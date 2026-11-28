@@ -1,6 +1,6 @@
 # Original Xbox local asset import
 
-This report records an earlier importer. For 0.9.5 installation and source
+This report records an earlier importer. For current installation and source
 selection, use the [complete PC and Original Xbox variant guide](../overlay/docs/QUEST_MODELSETS.md).
 
 Local Windows validation, 2026-11-06. Original disc data stayed local and is not

@@ -1,8 +1,8 @@
 # Liberty City VR Manager
 
-Included with **Liberty City VR 0.9.5 Release Candidate**. Quest build/install and update
-read the Android version code (**905**) from the source kit. See the
-[release changelog](../../CHANGELOG.md#095--release-candidate) for the latest changes.
+Included with **Liberty City VR 0.9.6 Release Candidate**. Quest build/install and update
+read the Android version code (**906**) from the source kit. See the
+[release changelog](../../CHANGELOG.md#096--release-candidate) for the latest changes.
 
 Quest Build and install includes an optional **Convert and compress radio stations**
 checkbox. Configure FFmpeg and ffprobe in Settings. Selecting Install PC variant

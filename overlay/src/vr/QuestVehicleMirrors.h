@@ -24,9 +24,14 @@ inline constexpr int FirstField = 3;
 inline constexpr int ResetRow = FirstField + AimPitch;
 inline constexpr int BackRow = ResetRow + 1;
 inline constexpr int MenuRows = BackRow + 1;
+#ifdef __ANDROID__
+inline constexpr bool defaultVisible = false;
+#else
+inline constexpr bool defaultVisible = true;
+#endif
 inline int selectedMirror = Centre;
 inline bool aimAndQuality = false;
-inline bool visible = true;
+inline bool visible = defaultVisible;
 inline bool loaded = false;
 inline char status[96] = "";
 inline constexpr const char *settings = ".\\vr_settings.ini";
@@ -34,7 +39,7 @@ inline constexpr const char *settings = ".\\vr_settings.ini";
 inline void Load()
 {
     if (loaded) return;
-    visible = GetPrivateProfileIntA("VR", "VehicleMirrors", 1, settings) != 0;
+    visible = GetPrivateProfileIntA("VR", "VehicleMirrors", defaultVisible, settings) != 0;
     loaded = true;
 }
 

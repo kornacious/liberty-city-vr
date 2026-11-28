@@ -1,13 +1,13 @@
 # Liberty City VR — source build kit
 
-> **0.9.5 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR is experimental.**
+> **0.9.6 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR and Quest 2 installation are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
 > select your GTA III files, and follow the checklist. A source checkout
 > can also start Setup with `sh SETUP.sh` on Linux and the .NET 10 SDK.
 > PCVR Setup kits with bundled desktop binaries install without a compiler.
-> Quest 3 builds the APK on your computer.
+> Quest Setup builds the APK on your computer.
 >
 > Downloads of portable build tools retain pinned SHA256 checks. SDK package
 > installation requires explicit license consent. Game data comes only from
@@ -29,10 +29,11 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and **experimental Linux PCVR** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.5 Release Candidate |
+| Target | Status in 0.9.6 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
-| Windows PCVR / x64 / OpenXR + Vulkan | Release candidate. The maintainer completed the main story, all payphone missions and the off-road missions with Original Xbox assets and Upstate Liberty enabled after the progression fixes. |
+| Quest 2 / Android ARM64 | Experimental installation. Launch, gameplay and performance await hardware validation. |
+| Windows PCVR / x64 / OpenXR + Vulkan | Release candidate. In 0.9.5 the maintainer completed the main story, all payphone missions and the off-road missions with Original Xbox assets and Upstate Liberty enabled. |
 | Linux PCVR / x64 / OpenXR + Vulkan | Experimental. Earlier native CachyOS/WiVRn testing covered build, launch, PC/Xbox audio, first mission and saving. A later Linux playtest confirmed the crowded-scene audio fix. The mission fixes await a native retest. See [validation scope](PLATFORMS.md). |
 
 Manager/editor host support and PCVR game support are validated separately.
@@ -47,7 +48,7 @@ The game also opens a [desktop eye preview](overlay/windows/README.md#desktop-pr
 with ImGui/F1–F12 display controls and keyboard/mouse/PC gamepad input.
 Captured Quest workload profiles and local matched replay comparisons are available;
 see [benchmark setup and measurement limits](BENCHMARKS.md).
-All three targets can use a complete PC or Original Xbox base. Install either or both, then
+Quest and PCVR installations can use a complete PC or Original Xbox base. Install either or both, then
 select **Appearance > Asset Source** and restart to switch. The Xbox base supplies its
 own scripts, collision, animations, models, textures and audio. The [vehicle editor](tools/vehicle-editor/README.md#quest-and-pcvr-targets)
 authors wheels, vehicle HUD/dashboard panels, radio/music and speedometer placement
@@ -65,14 +66,14 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-**New in 0.9.5 RC:** mission selection and progression fixes, an optional immersive
-fall view, and a desktop renderer debug viewer. PCVR now keeps saves in the
-persistent user directory. Reimport existing Xbox assets to get the corrected
-head texture coordinates for Maria, Curly Bob and Catalina.
+The 0.9.6 release adds graphical Setup and portable PCVR kits, adjustable
+first-person mirrors, HUD notification controls, and Quest rendering improvements
+with optional ASTC texture caches. It also fixes cockpit controls, tracked weapon
+calibration, outfit-change camera behavior and vehicle physics.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#095--release-candidate) for changes since 0.9.0.
+[the changelog](CHANGELOG.md#096--release-candidate) for changes since 0.9.5.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes

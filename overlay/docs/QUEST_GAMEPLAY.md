@@ -1,9 +1,10 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.5 Release Candidate
+## 0.9.6 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Linux PCVR includes the shared
-gameplay changes and remains experimental. See [platform validation](../../PLATFORMS.md).
+gameplay changes and remains experimental. Quest 2 installation is experimental
+pending hardware validation. See [platform validation](../../PLATFORMS.md).
 Report mission progression, comfort and compatibility issues with the target, mission name,
 PC or Original Xbox asset source and steps to reproduce. Keep saves and game data
 local and omit personal device identifiers from reports.
@@ -16,7 +17,9 @@ passenger views retain the body, tracked hands and immersive HUD, with adjusted
 eye/neck clearance. R3 switches cinematic views.
 
 Show Car Windows is available in first-person car view with Default, Motion and
-Immersive driving. Vehicles settings include digital/analog speedometers with
+Immersive driving. Live first-person mirrors default to Off on Quest 2 and
+Quest 3. You can turn them on and adjust each mirror in the Vehicles settings.
+Vehicles settings include digital/analog speedometers with
 shared placement. The Dodo uses full fixed-wing flight physics. Optional
 pistol/SMG dual wielding uses separate magazines; the rocket launcher requires
 both hands. Holster grab distance is adjustable independently of front holster
@@ -24,7 +27,7 @@ placement. See the [weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.
 
 Flight/Noclip, weather/time, mission countdown and paginated vehicle spawn
 controls are in the cheat menus. See the
-[changelog](../../CHANGELOG.md#095--release-candidate) for the release changes.
+[changelog](../../CHANGELOG.md#096--release-candidate) for the release changes.
 
 ## Controls and behavior
 

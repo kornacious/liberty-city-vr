@@ -1,12 +1,14 @@
 # Release checklist
 
-The **0.9.5 Release Candidate** covers Quest 3 and Windows PCVR. Linux PCVR
-remains experimental pending a native retest. See
-[the changelog](CHANGELOG.md#095--release-candidate) for changes since 0.9.0 and
+The **0.9.6 Release Candidate** covers Quest 3 and Windows PCVR. Linux PCVR
+remains experimental pending a native retest, and Quest 2 installation awaits
+hardware validation. See
+[the changelog](CHANGELOG.md#096--release-candidate) for changes since 0.9.5 and
 [platform scope](PLATFORMS.md) for gameplay validation.
 
-Keep Android `versionName` and the CMake project versions at `0.9.5`. Android
-`versionCode` and OpenXR application versions use `905`. The shared native version
+Keep Android `versionName` and the CMake project versions at `0.9.6`. Android
+`versionCode` and OpenXR application versions use `906`. Vulkan application
+metadata packs `0, 9, 6` with `VK_MAKE_VERSION`. The shared native version
 and `RELEASE CANDIDATE` menu label are in `overlay/src/vr/OculusVR.h`.
 
 The local `liberty-city-vr-build` directory is a private development/build tree containing a

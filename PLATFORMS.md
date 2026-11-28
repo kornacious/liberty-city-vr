@@ -1,12 +1,12 @@
 # Liberty City VR platform scope
 
-Liberty City VR 0.9.5 Release Candidate is a GTA III VR project built on re3,
+Liberty City VR 0.9.6 Release Candidate is a GTA III VR project built on re3,
 OpenXR and the bundled librw Vulkan renderer. Its official repository is
 [kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
 | Game target | Status | Current workflow |
 | --- | --- | --- |
-| Standalone Quest 3, Android ARM64 | Release candidate | Manager source assembly, APK build and local headset installation. |
+| Standalone Quest 3, Android ARM64 | Release candidate | Setup and the manager assemble sources, build the APK and install it locally. |
 | Standalone Quest 2, Android ARM64 | Experimental installation, pending hardware validation | Setup and Manager build the shared Quest APK and accept Quest 2 for deployment. Launch, gameplay and performance await headset testing. |
 | Windows PCVR, x64, OpenXR + Vulkan | Release candidate | Setup installs one portable game version per folder. The manager supports source builds, isolated data preparation, versioned installs, launch and runtime diagnostics. |
 | Linux PCVR, x64, OpenXR + Vulkan | Experimental, pending native retest | Setup uses the same portable layout. The manager supports native builds, separate data/save settings, and XDG runtime discovery. |
@@ -27,8 +27,8 @@ mixer. The previous Windows backend remains available as a migration fallback
 while broader desktop/runtime coverage is assessed. Linux builds
 under WSL do not establish native Linux VR support.
 
-The maintainer completed the main story, all payphone missions and the off-road
-missions on Windows PCVR with Original Xbox assets and Upstate Liberty enabled.
+In 0.9.5 the maintainer completed the main story, all payphone missions and the
+off-road missions on Windows PCVR with Original Xbox assets and Upstate Liberty enabled.
 The reported mission blockers were fixed and the affected missions were completed.
 
 Earlier native Linux PCVR validation was confirmed by the maintainer on 2026-11-14
@@ -75,8 +75,9 @@ Manager target selection, Windows toolchain checks, versioned local installation
 launch and runtime diagnostics are implemented. Windows builds never invoke APK
 installation or ADB. A desktop eye preview provides ImGui/F1–F12 display options
 and focused keyboard/mouse/XInput input alongside VR controls; the user confirmed
-the preview options and desktop controls work through VirtualDesktopXR. Public desktop
-binary packaging remains future work. Captured Quest workload profiles and matched
+the preview options and desktop controls work through VirtualDesktopXR. The
+[Setup packaging workflow](tools/setup/README.md#build-and-package-setup)
+produces portable desktop kits. Captured Quest workload profiles and matched
 replay reporting are implemented and validated with three completed runs on each
 target, matching source/content/settings and no dropped recorder rows. PCVR
 gameplay at 120 FPS was confirmed after correcting a headset optimizer limit;
@@ -84,7 +85,7 @@ see [benchmark workflow and limits](BENCHMARKS.md). Broader runtime/controller
 compatibility and any fallback for unavailable Vulkan features need validation;
 OpenXR alone does not establish support for every headset/runtime combination.
 
-Complete Original Xbox bases can be installed on all three targets from the same
+Quest and both PCVR targets can install a complete Original Xbox base from the same
 verified local conversion. The vehicle editor uses shared per-vehicle/modelset
 templates with separate Quest/PCVR personal overrides, conflict-aware transfer
 and live reload acknowledgements. See the [editor workflow](tools/vehicle-editor/README.md#quest-and-pcvr-targets).

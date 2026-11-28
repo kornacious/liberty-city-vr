@@ -3,6 +3,59 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.6 — Release Candidate
+
+Changes since the 0.9.5 release notes through `a71b14b`. Quest 3 and Windows
+PCVR retain release-candidate status. Linux PCVR remains experimental. Quest 2
+installation is experimental, with launch, gameplay and performance still
+pending hardware validation.
+
+### Setup and installation
+
+- Added graphical Setup for Windows and Linux. PCVR Setup supports both local
+  source builds and prebuilt kits. Its portable layout puts the executable in
+  `app`, prepared game content in `data`, and saves and settings in `user`.
+- Setup can install Upstate Liberty and bundles the Xbox conversion tools in its
+  release kits. Setup and the terminal manager support an explicit opt-in for a
+  trusted US Xbox ISO that fails the retail fingerprint check, subject to title,
+  region, required-file and conversion checks.
+- Quest Setup asks for Android SDK license consent before installing missing SDK
+  packages. Setup and the manager can deploy the shared Quest APK to Quest 2
+  experimentally. See the [Setup guide](tools/setup/README.md).
+- Updated the Flat2VR Discord channel link.
+
+### Gameplay and VR controls
+
+- Added individually adjustable first-person vehicle mirrors for PC and Original
+  Xbox assets, with tracked-hand reflections and per-mirror aim, distance,
+  resolution and update interval settings in VR and the vehicle editor.
+  The editor also reads prepared PC and Xbox variants with matching placements.
+- Added HUD notification visibility settings. Fixed HUD text clipping into
+  geometry, kept the HUD inset consistent across fades, and corrected tutorial
+  control labels for both asset bases.
+- Made Show Car Windows work across Default, Motion and Immersive first-person
+  driving. Restored the dashboard HUD in first-person Default, corrected
+  third-person grip, handbrake and radio input routing, and moved forward
+  drive-by shot origins to the driver seat.
+- Applied weapon aim offsets and local rotation calibration to tracked weapons
+  and guarded the VR camera during player outfit changes.
+- Fixed wrecks and abandoned cars going to sleep in midair and corrected player
+  body contact with unattended cars. Bounded collision-ray traversal to the
+  world grid.
+
+### Rendering and runtime
+
+- Improved Quest world submission, stereo mesh culling, static road and building
+  batching, and texture residency. Added replay metrics and reduced texture
+  replacement scans by deferring searches until layers can be reused.
+- Added optional Quest 3 ASTC texture caches and an opt-in Classic Foliage Cutout
+  setting. See the [asset guide](overlay/docs/QUEST_MODELSETS.md#quest-3-texture-comparison)
+  and [capture guide](overlay/docs/PERFORMANCE_CAPTURE.md).
+- Added a 50% VR render scale preset and made OpenXR initialization prefer 1.1
+  with a 1.0 fallback.
+- Updated Android, CMake, Vulkan, diagnostic and in-game versions to **0.9.6**, with
+  Android and OpenXR application version codes set to **906**.
+
 ## 0.9.5 — Release Candidate
 
 Source-build release covering changes after the 0.9.0 release commit `4fea4ff`,
