@@ -2682,8 +2682,8 @@ ReturnFromCurrentMenuPage(void)
 	if(gVrMenuPage == VR_MENU_PAGE_HEAD_CALIBRATION){
 		gVrMenuPage=VR_MENU_PAGE_LOCOMOTION; return;
 	}
-	if(gVrMenuPage == VR_MENU_PAGE_MIRRORS) { gVrMenuPage = VR_MENU_PAGE_VEHICLE; return; }
 	if(gVrMenuPage == VR_MENU_PAGE_SPEEDOMETER) { gVrMenuPage = gVrSpeedometerReturnPage; return; }
+	if(gVrMenuPage == VR_MENU_PAGE_MIRRORS) { gVrMenuPage = VR_MENU_PAGE_VEHICLE; return; }
 	if(gVrMenuPage == VR_MENU_PAGE_CALIBRATION){
 		if(gVrCalibrationGroup >= 0){
 			gVrCalibrationSelection = VrWeaponCalibrationMenu::AIM_OFFSET+gVrCalibrationGroup;
@@ -3886,10 +3886,10 @@ VrDebugUpdate(const PadInput &in)
 			case VR_WRIST_BACK:
 				gVrMenuPage = VR_MENU_PAGE_HUD;
 				break;
+			}
 		}else if(gVrMenuPage == VR_MENU_PAGE_MIRRORS && (positivePulse || decreasePulse)){
 			if(*CurrentMenuSelection() == QuestVehicleMirrors::BackRow) ReturnFromCurrentMenuPage();
 			else QuestVehicleMirrors::MenuAction(*CurrentMenuSelection(), (decreasePulse ? -1 : 1)*repeatMagnitude);
-			}
 		}else if(gVrMenuPage == VR_MENU_PAGE_SPEEDOMETER && (positivePulse || decreasePulse)){
 			if(*CurrentMenuSelection() == QuestSpeedometer::BackRow) ReturnFromCurrentMenuPage();
 			else QuestSpeedometer::MenuAction(*CurrentMenuSelection(), (decreasePulse ? -1 : 1)*repeatMagnitude);
@@ -3994,10 +3994,10 @@ VrDebugUpdate(const PadInput &in)
 			case VR_VEHICLE_SPEEDOMETER:
 				gVrSpeedometerReturnPage = VR_MENU_PAGE_VEHICLE;
 				gVrMenuPage = VR_MENU_PAGE_SPEEDOMETER;
+				break;
 			case VR_VEHICLE_MIRRORS:
 				gVrMenuPage = VR_MENU_PAGE_MIRRORS;
 				*CurrentMenuSelection() = 0;
-				break;
 				break;
 			case VR_VEHICLE_CALIBRATION:
 				if(OculusVR::IsQuestVehicleCalibrationAvailable()){
@@ -5307,8 +5307,8 @@ DrawQuestVehiclePage(void)
 		"CONTROL CALIBRATION  < %s >",
 		OculusVR::IsQuestVehicleCalibrationAvailable() ?
 			"OPEN" : "ENTER VEHICLE");
-	strcpy(rows[VR_VEHICLE_MIRRORS], "MIRRORS  < OPEN >");
 	strcpy(rows[VR_VEHICLE_SPEEDOMETER], "SPEEDOMETER  < OPEN >");
+	strcpy(rows[VR_VEHICLE_MIRRORS], "MIRRORS  < OPEN >");
 	strcpy(rows[VR_VEHICLE_BACK], gVrVehicleSubpage ? "BACK TO VIEW SETTINGS" : "BACK TO SETTINGS");
 	int visibleRow = 0;
 	for(int item = 0; item < VR_VEHICLE_ITEM_COUNT; item++){
@@ -5327,6 +5327,7 @@ DrawQuestVehiclePage(void)
 		"LEFT STICK SELECT   L2 PREVIOUS   R2 OR A NEXT   B BACK",
 		VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
 }
+
 static void
 DrawQuestMirrorsPage(void)
 {
@@ -5339,7 +5340,6 @@ DrawQuestMirrorsPage(void)
 	}
 	DrawVrMenuText(QuestVehicleMirrors::Status(), VR_MENU_WIDTH/2, 640, 2, 240, 178, 48);
 }
-
 
 static void
 DrawQuestSpeedometerPage(void)
@@ -5935,9 +5935,9 @@ DrawSharedSettingsPage()
 			break;
 		case VR_MENU_PAGE_MODEL_ASSETS:
 			DrawQuestModelAssetsPage();
+			break;
 		case VR_MENU_PAGE_MIRRORS:
 			DrawQuestMirrorsPage();
-			break;
 			break;
 		case VR_MENU_PAGE_SPEEDOMETER:
 			DrawQuestSpeedometerPage();
