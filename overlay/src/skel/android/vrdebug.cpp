@@ -1922,7 +1922,7 @@ VrControlsRowSource(int item)
 	return -1;
 }
 
-static const char *
+const char *
 VrPadSourceName(int source)
 {
 	switch(source){

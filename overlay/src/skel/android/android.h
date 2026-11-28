@@ -112,6 +112,8 @@ enum eVrPadTarget
 
 int VrPadBinding(int source);
 int VrPadBindingDefault(int source);
+const char *VrPadSourceName(int source);
+const char *VrControlPrompt(int action);
 // Clears every pad button a binding can reach and rebuilds them from the
 // current assignment. The triggers are the analogue accelerator and brake in a
 // vehicle and belong to the weapon on foot, so the on-foot pass leaves them

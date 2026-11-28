@@ -31,6 +31,7 @@
 #include "Frontend.h"
 #include "Game.h"
 #include "Pad.h"
+#include "ControllerConfig.h"
 #include "Text.h"
 #include "Timer.h"
 #include "Camera.h"
@@ -517,6 +518,80 @@ const PadInput &
 GetPadInput(void)
 {
 	return gPadInput;
+}
+
+const char *
+VrControlPrompt(int action)
+{
+	if(gVrFrameTimeNs == 0)
+		return nil;
+
+	CVehicle *vehicle = FindPlayerVehicle();
+	const bool remote = CWorld::Players[CWorld::PlayerInFocus].IsPlayerInRemoteMode();
+	const int mode = CPad::GetPad(0)->GetMode();
+	const auto bound = [vehicle, remote](int target) -> const char * {
+		for(int source = VR_PAD_SOURCE_A; source < VR_PAD_SOURCE_COUNT; source++){
+			if(source == VR_PAD_SOURCE_LEFT_TRIGGER || source == VR_PAD_SOURCE_RIGHT_TRIGGER)
+				continue;
+			const int binding = vehicle || remote ? VrPadBindingDefault(source) : VrPadBinding(source);
+			if(binding == target)
+				return VrPadSourceName(source);
+		}
+		return "Unassigned in VR Controls";
+	};
+
+	switch(action){
+	case VEHICLE_ACCELERATE:
+		if(OculusVR::IsImmersiveBikeDrivingActive() && OculusVR::IsQuestBikeManualThrottle())
+			return "Twist the right handlebar grip";
+		return mode == 3 ? "Right Stick Up" : "Right Trigger";
+	case VEHICLE_BRAKE: return mode == 3 ? "Right Stick Down" : "Left Trigger";
+	case VEHICLE_HANDBRAKE: return "A Button";
+	case TOGGLE_SUBMISSIONS: return "Right Stick Click";
+	case VEHICLE_ENTER_EXIT:
+		return bound(mode == 2 ? VR_PAD_TARGET_L1 : VR_PAD_TARGET_TRIANGLE);
+	case VEHICLE_CHANGE_RADIO_STATION:
+		if(OculusVR::IsVrRadioControlActive()) return "X Button";
+		if(mode == 1) return "Vehicle radio controls";
+		return bound(mode == 2 ? VR_PAD_TARGET_L3 :
+			mode == 3 ? VR_PAD_TARGET_CIRCLE : VR_PAD_TARGET_L1);
+	case VEHICLE_HORN:
+		if(OculusVR::IsImmersiveCarDrivingActive()) return "Press the steering wheel hub";
+		return bound(mode == 1 ? VR_PAD_TARGET_L1 :
+			mode == 2 ? VR_PAD_TARGET_R1 : VR_PAD_TARGET_L3);
+	case VEHICLE_FIREWEAPON:
+		if(remote) return "A Button";
+		if(OculusVR::IsImmersiveDrivingActive() &&
+		   (OculusVR::IsTrackedWeaponHeld(0) || OculusVR::IsTrackedWeaponHeld(1)))
+			return "Trigger on the weapon hand";
+		if(vehicle && (vehicle->GetModelIndex() == MI_PREDATOR ||
+		   vehicle->GetModelIndex() == MI_RHINO || vehicle->GetModelIndex() == MI_FIRETRUCK))
+			return "B Button";
+		if(vehicle && (vehicle->IsCar() || vehicle->IsBike()) &&
+		   OculusVR::IsQuestVehicleForwardFireEnabled() && !OculusVR::IsImmersiveDrivingActive())
+			return "B Button";
+		return "Hold a steering grip and press B";
+	case VEHICLE_LOOKLEFT: return "Left Trigger";
+	case VEHICLE_LOOKRIGHT: return "Right Trigger";
+	case CAMERA_CHANGE_VIEW_ALL_SITUATIONS: return "VR Menu - Vehicles - View";
+	case PED_FIREWEAPON: return "Trigger on the weapon hand";
+	case PED_CYCLE_WEAPON_LEFT:
+		return OculusVR::AreTrackedHandsEnabled() ? "Grip a weapon at its holster" :
+			"Hold both grips and move Right Stick left";
+	case PED_CYCLE_WEAPON_RIGHT:
+		return OculusVR::AreTrackedHandsEnabled() ? "Grip a weapon at its holster" :
+			"Hold both grips and move Right Stick right";
+	case PED_SNIPER_ZOOM_IN: return "Right Stick Up";
+	case PED_SNIPER_ZOOM_OUT: return "Right Stick Down";
+	case PED_CYCLE_TARGET_LEFT: return bound(VR_PAD_TARGET_L2);
+	case PED_CYCLE_TARGET_RIGHT: return bound(VR_PAD_TARGET_R2);
+	case PED_LOCK_TARGET: return bound(mode == 3 ? VR_PAD_TARGET_L1 : VR_PAD_TARGET_R1);
+	case PED_LOOKBEHIND:
+		return VrStickLookBehindEnabled() ? bound(VR_PAD_TARGET_R3) : "Enable R3 Looks Behind in VR Controls";
+	case PED_JUMPING: return bound(VR_PAD_TARGET_SQUARE);
+	case PED_SPRINT: return bound(mode == 2 ? VR_PAD_TARGET_CIRCLE : VR_PAD_TARGET_CROSS);
+	default: return nil;
+	}
 }
 
 // The pad button a binding target names. Anything the remapping page cannot

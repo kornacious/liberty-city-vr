@@ -11,6 +11,8 @@ static bool lookup(const char *action,char16_t *out,std::size_t capacity)
     Text keys;
     if(!std::strcmp(action,"CAMERA_CHANGE_VIEW_ALL_SITUATIONS")) keys=u"VIEW";
     else if(!std::strcmp(action,"VEHICLE_FIREWEAPON")) keys=u"~X~";
+    else if(!std::strcmp(action,"VEHICLE_HANDBRAKE")) keys=u"A Button";
+    else if(!std::strcmp(action,"TOGGLE_SUBMISSIONS")) keys=u"Right Stick Click";
     else return false;
     assert(keys.size()<capacity);
     std::copy(keys.begin(),keys.end(),out);
@@ -32,6 +34,9 @@ int main()
     assert(expand(u"~w~View: ~k~~CYCLE_CAMERA_MODE~.")==u"~w~View: VIEW.");
     assert(expand(u"~k~~CAMERA_CHANGE_VIEW_ALL_SITUATIONS~")==u"VIEW");
     assert(expand(u"~k~~CAR_GUN~ ~k~~VEHICLE_FIREWEAPON~")==u"~X~ ~X~");
+    assert(expand(u"Brake: ~h~ ~k~~VEHICLE_HANDBRAKE~")==u"Brake: ~h~ A Button");
+    assert(expand(u"Taxi: ~h~~k~~TOGGLE_SUBMISSIONS~")==u"Taxi: ~h~Right Stick Click");
+    assert(expand(u"Brake: ~h~~k~~VEHICLE_HANDBRAKE~~w~.")==u"Brake: ~h~A Button~w~.");
     assert(expand(u"~k~~UNKNOWN_ACTION~ tail")==u"UNKNOWN ACTION tail");
     assert(expand(u"~k~~UNKNOWN_ACTION")==u"UNKNOWN ACTION");
     assert(expand(u"end~")==u"end");

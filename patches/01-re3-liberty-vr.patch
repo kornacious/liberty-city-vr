@@ -6199,38 +6199,47 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	POP_RENDERGROUP();
  }
  
-@@ -1470,6 +2698,30 @@ void
+@@ -1469,7 +2697,39 @@
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++static void
++SetGameplayHudSafeArea(void)
++{
++	if(androidgame::VrShouldUseTheaterMode() ||
++	   OculusVR::IsTrackedScopeOverlayActive()){
++		rw::vulkan::setIm2DSafeAreaScale(1.0f);
++		return;
++	}
++
++	int widthPercent, scalePercent, offsetXCm, offsetYCm;
++	androidgame::VrGetGameplayHudSettings(
++		&widthPercent, &scalePercent, &offsetXCm, &offsetYCm);
++	// Leave extra room at the corners of the headset's visible field.
++	const float uniform = 0.50f*(float)scalePercent/130.0f;
++	const float scaleX = uniform*(float)widthPercent/100.0f;
++	float viewWindowX = 0.6f, viewWindowY = 0.6f;
++	androidgame::GetIm2DViewWindow(&viewWindowX, &viewWindowY);
++	const float planeDistance = 2.0f;
++	const float offsetX =
++		(float)offsetXCm*0.01f*(float)RsGlobal.width/
++		(2.0f*planeDistance*Max(viewWindowX, 0.01f));
++	const float offsetY =
++		-(float)offsetYCm*0.01f*(float)RsGlobal.height/
++		(2.0f*planeDistance*Max(viewWindowY, 0.01f));
++	rw::vulkan::setIm2DSafeAreaTransform(scaleX, uniform, offsetX, offsetY);
++}
++#endif
++
+ void
  Render2dStuff(void)
  {
  	PUSH_RENDERGROUP("Render2dStuff");
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+	if(androidgame::VrShouldUseTheaterMode() ||
-+	   OculusVR::IsTrackedScopeOverlayActive()){
-+		rw::vulkan::setIm2DSafeAreaTransform(
-+			1.0f, 1.0f, 0.0f, 0.0f);
-+	}else{
-+		int widthPercent, scalePercent, offsetXCm, offsetYCm;
-+		androidgame::VrGetGameplayHudSettings(
-+			&widthPercent, &scalePercent, &offsetXCm, &offsetYCm);
-+		const float uniform = 0.58f*(float)scalePercent/130.0f;
-+		const float scaleX = uniform*(float)widthPercent/100.0f;
-+		float viewWindowX = 0.6f, viewWindowY = 0.6f;
-+		androidgame::GetIm2DViewWindow(&viewWindowX, &viewWindowY);
-+		const float planeDistance = 2.0f;
-+		const float offsetX =
-+			(float)offsetXCm*0.01f*(float)RsGlobal.width/
-+			(2.0f*planeDistance*Max(viewWindowX, 0.01f));
-+		const float offsetY =
-+			-(float)offsetYCm*0.01f*(float)RsGlobal.height/
-+			(2.0f*planeDistance*Max(viewWindowY, 0.01f));
-+		rw::vulkan::setIm2DSafeAreaTransform(
-+			scaleX, uniform, offsetX, offsetY);
-+	}
++	SetGameplayHudSafeArea();
 +#endif
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-@@ -1483,6 +2735,9 @@ Render2dStuff(void)
+@@ -1483,6 +2743,9 @@ Render2dStuff(void)
  	if(TheCamera.m_WideScreenOn
  #ifdef CUTSCENE_BORDERS_SWITCH
  		&& CMenuManager::m_PrefsCutsceneBorders
@@ -6240,18 +6249,35 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #endif
  		)
  		TheCamera.DrawBordersForWideScreen();
-@@ -1534,6 +2789,10 @@ Render2dStuff(void)
+@@ -1534,6 +2797,9 @@ Render2dStuff(void)
  
  #ifdef DEBUGMENU
  	DebugMenuRender();
 +#endif
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+	rw::vulkan::setIm2DSafeAreaTransform(
-+		1.0f, 1.0f, 0.0f, 0.0f);
++	rw::vulkan::setIm2DSafeAreaScale(1.0f);
  #endif
  	POP_RENDERGROUP();
  }
-@@ -1572,6 +2831,9 @@ Idle(void *arg)
+@@ -1556,11 +2822,17 @@ Render2dStuffAfterFade(void)
+ {
+ 	PUSH_RENDERGROUP("Render2dStuffAfterFade");
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	SetGameplayHudSafeArea();
++#endif
+ #ifndef MASTER
+ 	DisplayGameDebugText();
+ #endif
+ 
+ 	CHud::DrawAfterFade();
+ 	CFont::DrawFonts();
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	rw::vulkan::setIm2DSafeAreaScale(1.0f);
++#endif
+ 	POP_RENDERGROUP();
+ }
+ 
+@@ -1572,6 +2844,9 @@ Idle(void *arg)
  #endif
  
  	CTimer::Update();
@@ -6261,7 +6287,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	tbInit();
  
-@@ -1591,12 +2853,40 @@ Idle(void *arg)
+@@ -1591,12 +2866,40 @@ Idle(void *arg)
  		PUSH_MEMID(MEMID_GAME_PROCESS);
  		CPointLights::InitPerFrame();
  		tbStartTimer(0, "CGame::Process");
@@ -6302,7 +6328,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  		tbEndTimer("DMAudio.Service");
  	}
  
-@@ -1608,30 +2898,68 @@ Idle(void *arg)
+@@ -1608,30 +2911,68 @@ Idle(void *arg)
  	CPointLights::InitPerFrame();
  
  	tbStartTimer(0, "CGame::Process");
@@ -6372,7 +6398,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	PUSH_MEMID(MEMID_RENDER);
  
-@@ -1650,6 +2978,13 @@ Idle(void *arg)
+@@ -1650,6 +2991,13 @@ Idle(void *arg)
  
  		PUSH_MEMID(MEMID_RENDERLIST);
  		tbStartTimer(0, "CnstrRenderList");
@@ -6386,7 +6412,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef NEW_RENDERER
  		if(gbNewRenderer){
  			CWorld::AdvanceCurrentScanCode();	// don't think this is even necessary
-@@ -1657,13 +2992,51 @@ Idle(void *arg)
+@@ -1657,13 +3005,51 @@ Idle(void *arg)
  		}
  #endif
  		CRenderer::ConstructRenderList();
@@ -6438,7 +6464,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef FIX_BUGS
  		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE); // TODO: temp? this fixes OpenGL render but there should be a better place for this
  		// This has to be done BEFORE RwCameraBeginUpdate
-@@ -1682,6 +3055,13 @@ Idle(void *arg)
+@@ -1682,6 +3068,13 @@ Idle(void *arg)
  		}
  
  		DefinedState();
@@ -6452,7 +6478,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  #ifndef FIX_BUGS
  		RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
-@@ -1689,34 +3069,89 @@ Idle(void *arg)
+@@ -1689,34 +3082,89 @@ Idle(void *arg)
  #endif
  
  		tbStartTimer(0, "RenderScene");
@@ -6550,7 +6576,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef ASPECT_RATIO_SCALE
  		CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
  #else
-@@ -1755,15 +3190,39 @@ Idle(void *arg)
+@@ -1755,15 +3203,39 @@ Idle(void *arg)
  	if (gbShowTimebars)
  		tbDisplay();
  
@@ -11112,14 +11138,23 @@ index 9ebc16ecc6a5168190a22d1be6628f18e3f2a1ec..2414b977235f6bccb825ecb6d72fbd19
  			if (NewLine) {
  				NewLine = false;
  				break;
-@@ -1028,6 +1031,7 @@ CFont::PrintString(float x, float y, wchar *start, wchar *&end, float spwidth, f
- 	for (s = start; s < end; s++) {
- 		if (*s == '~' || (IsJapanese() && *s == JAP_TERMINATION))
- 			s = ParseToken(s, &unused);
-+		if(!*s) break;
- 		if (NewLine && IsJapanese()) {
- 			NewLine = false;
+@@ -1033,7 +1036,6 @@ CFont::PrintString(float x, float y, wchar *start, wchar *&end, float spwidth, f
  			end = s;
+ 			return true;
+ 		}
+-		c = *s - ' ';
+ 		if (Details.slant != 0.0f && !IsJapanese())
+ 			y = (Details.slantRefX - x) * Details.slant + Details.slantRefY;
+ 
+@@ -1045,6 +1047,8 @@ CFont::PrintString(float x, float y, wchar *start, wchar *&end, float spwidth, f
+ 		}
+ #endif
+ 
++		if(!*s) break;
++		c = *s - ' ';
+ 		PrintChar(x, y, c);
+ 		x += GetCharacterSize(c);
+ 		if (c == 0 && (!NewLine || !IsJapanese()))	// space
 @@ -1061,6 +1065,7 @@ CFont::PrintString(float x, float y, wchar *start, wchar *end, float spwidth)
  	for(s = start; s < end; s++){
  		if(*s == '~')
@@ -14517,7 +14552,7 @@ index 3fef07335e9eb92b50e0d84cd3bd72a9c9327df1..ff91ab4de122dc5ba3399fee9f444fcf
  	if(nSpriteBufferIndex >= SPRITEBUFFERSIZE)
  		FlushSpriteBuffer();
 diff --git a/src/renderer/Sprite2d.cpp b/src/renderer/Sprite2d.cpp
-index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e70ff1749 100644
+index cbb447addab7f463831dbedf2d3047309f59541d..6fcb5bf8168913d40673a2bf1ab1f873b3406558 100644
 --- a/src/renderer/Sprite2d.cpp
 +++ b/src/renderer/Sprite2d.cpp
 @@ -5,8 +5,9 @@
@@ -14531,16 +14566,24 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  float CSprite2d::RecipNearClip;
  int32 CSprite2d::mCurrentBank;
  RwTexture *CSprite2d::mpBankTextures[10];
-@@ -72,7 +73,7 @@ CSprite2d::DrawBank(int32 bank)
+@@ -72,7 +73,15 @@ CSprite2d::DrawBank(int32 bank)
  #endif
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
  	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 -	RwIm2DRenderPrimitive(rwPRIMTYPETRILIST, &maBankVertices[6*mBankStart[bank]], 6*mCurrentSprite[bank]);
++	// Font batches also flush when full, while the caller may still be depth testing.
++	uint32 depthTest, depthWrite;
++	RwRenderStateGet(rwRENDERSTATEZTESTENABLE, &depthTest);
++	RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &depthWrite);
++	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
++	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 +	GameRender::SubmitImmediate2D(rwPRIMTYPETRILIST, &maBankVertices[6*mBankStart[bank]], 6*mCurrentSprite[bank]);
++	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)(uintptr_t)depthTest);
++	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)(uintptr_t)depthWrite);
  	mCurrentSprite[bank] = 0;
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
  }
-@@ -124,7 +125,7 @@ CSprite2d::Draw(float x, float y, float w, float h, const CRGBA &col)
+@@ -124,7 +133,7 @@ CSprite2d::Draw(float x, float y, float w, float h, const CRGBA &col)
  {
  	SetVertices(CRect(x, y, x + w, y + h), col, col, col, col, 0);
  	SetRenderState();
@@ -14549,7 +14592,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  }
  
  void
-@@ -132,7 +133,7 @@ CSprite2d::Draw(const CRect &rect, const CRGBA &col)
+@@ -132,7 +141,7 @@ CSprite2d::Draw(const CRect &rect, const CRGBA &col)
  {
  	SetVertices(rect, col, col, col, col, 0);
  	SetRenderState();
@@ -14558,7 +14601,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  }
  
  void
-@@ -141,7 +142,7 @@ CSprite2d::Draw(const CRect &rect, const CRGBA &col,
+@@ -141,7 +150,7 @@ CSprite2d::Draw(const CRect &rect, const CRGBA &col,
  {
  	SetVertices(rect, col, col, col, col, u0, v0, u1, v1, u3, v3, u2, v2);
  	SetRenderState();
@@ -14567,7 +14610,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  }
  
  void
-@@ -149,7 +150,7 @@ CSprite2d::Draw(const CRect &rect, const CRGBA &c0, const CRGBA &c1, const CRGBA
+@@ -149,7 +158,7 @@ CSprite2d::Draw(const CRect &rect, const CRGBA &c0, const CRGBA &c1, const CRGBA
  {
  	SetVertices(rect, c0, c1, c2, c3, 0);
  	SetRenderState();
@@ -14576,7 +14619,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  }
  
  void
-@@ -157,7 +158,7 @@ CSprite2d::Draw(float x1, float y1, float x2, float y2, float x3, float y3, floa
+@@ -157,7 +166,7 @@ CSprite2d::Draw(float x1, float y1, float x2, float y2, float x3, float y3, floa
  {
  	SetVertices(x1, y1, x2, y2, x3, y3, x4, y4, col, col, col, col);
  	SetRenderState();
@@ -14585,7 +14628,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  }
  
  
-@@ -166,11 +167,11 @@ CSprite2d::Draw(float x1, float y1, float x2, float y2, float x3, float y3, floa
+@@ -166,11 +175,11 @@ CSprite2d::Draw(float x1, float y1, float x2, float y2, float x3, float y3, floa
  // |   |
  // 0---1
  void
@@ -14599,7 +14642,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  		screenz = RwIm2DGetFarScreenZ();
  		z = RwCameraGetFarClipPlane(Scene.camera);
  	}else{
-@@ -445,7 +446,7 @@ CSprite2d::DrawRect(const CRect &r, const CRGBA &col)
+@@ -445,7 +454,7 @@ CSprite2d::DrawRect(const CRect &r, const CRGBA &col)
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(col.a != 255));
@@ -14608,7 +14651,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
  	RwRenderStateSet(rwRENDERSTATESHADEMODE, (void*)rwSHADEMODEGOURAUD);
-@@ -459,7 +460,7 @@ CSprite2d::DrawRect(const CRect &r, const CRGBA &c0, const CRGBA &c1, const CRGB
+@@ -459,7 +468,7 @@ CSprite2d::DrawRect(const CRect &r, const CRGBA &c0, const CRGBA &c1, const CRGB
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
@@ -14617,7 +14660,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
  }
-@@ -474,7 +475,7 @@ CSprite2d::DrawRectXLU(const CRect &r, const CRGBA &c0, const CRGBA &c1, const C
+@@ -474,7 +483,7 @@ CSprite2d::DrawRectXLU(const CRect &r, const CRGBA &c0, const CRGBA &c1, const C
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
  	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
  	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
@@ -14626,7 +14669,7 @@ index cbb447addab7f463831dbedf2d3047309f59541d..356cb9e8db2750221a09ff5fea6baf8e
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
  }
-@@ -487,7 +488,7 @@ void CSprite2d::Draw2DPolygon(float x1, float y1, float x2, float y2, float x3,
+@@ -487,7 +496,7 @@ void CSprite2d::Draw2DPolygon(float x1, float y1, float x2, float y2, float x3,
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)(color.a != 255));
@@ -15988,17 +16031,18 @@ index c9821bb24a5c70a4e8c7b3ec8011c57538329388..a735fc6bfaac773d4674ff151e71f1e8
  
  #include "Messages.h"
  #include "RwHelper.h"
-@@ -10,6 +11,9 @@
+@@ -10,6 +11,10 @@
  #include "ControllerConfig.h"
  
  #include "Font.h"
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
++#include "android.h"
 +#include "QuestHudNotifications.h"
 +#endif
  
  tMessage CMessages::BriefMessages[NUMBRIEFMESSAGES];
  tPreviousBrief CMessages::PreviousBriefs[NUMPREVIOUSBRIEFS];
-@@ -124,6 +128,20 @@ CMessages::Display()
+@@ -124,6 +129,20 @@ CMessages::Display()
  	DefinedState();
  
  	for (int32 i = 0; i < NUMBIGMESSAGES; i++) {
@@ -16019,7 +16063,7 @@ index c9821bb24a5c70a4e8c7b3ec8011c57538329388..a735fc6bfaac773d4674ff151e71f1e8
  		InsertNumberInString(
  			BIGMessages[i].m_Stack[0].m_pText,
  			BIGMessages[i].m_Stack[0].m_nNumber[0],
-@@ -445,50 +463,23 @@ void
+@@ -445,50 +464,29 @@ void
  CMessages::InsertPlayerControlKeysInString(wchar *str)
  {
  #ifdef GTA_PC_CONTROLS
@@ -16040,8 +16084,14 @@ index c9821bb24a5c70a4e8c7b3ec8011c57538329388..a735fc6bfaac773d4674ff151e71f1e8
 +        for(int32 cont=0;cont<MAX_CONTROLLERACTIONS;++cont) {
 +            if(length && length==CMessages::GetWideStringLength(ControlsManager.m_aActionNames[cont]) &&
 +               CMessages::WideStringCompare(name,ControlsManager.m_aActionNames[cont],length)) {
++#if defined(GTA_VR_WEAPONS) && defined(RW_VULKAN) && (defined(__ANDROID__) || defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
++                if(const char *prompt = androidgame::VrControlPrompt(cont)) {
++                    AsciiToUnicode(prompt,keys);
++                    return true;
++                }
++#endif
 +                ControlsManager.GetWideStringOfCommandKeys(cont,keys,(uint16)capacity);
-+                return true;
++                return keys[0] != 0;
 +            }
 +        }
 +        return false;
