@@ -3449,7 +3449,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  	return !!NewState.RightShock;
  }
  
-@@ -2127,6 +3026,11 @@ bool CPad::WeaponJustDown(void)
+@@ -2246,6 +3145,11 @@ bool CPad::ChangeStationJustDown(void)
  	if ( ArePlayerControlsDisabled() )
  		return false;
  
@@ -11556,7 +11556,7 @@ index 3446f620736da852d5387e038a6836e28d6054c3..76890d459d1081ca9dd61aae12be05ec
 +{
 +	return OculusVR::IsQuestTrainInterior() ||
 +		(androidgame::VrWristPanelsInVehicle() &&
-+		 OculusVR::IsImmersiveDrivingActive());
++		 OculusVR::IsQuestVehicleHudActive());
 +}
 +
 +static bool
@@ -18579,7 +18579,7 @@ index d6af8202fc6398451861bcedf2eea2a86ed4daaa..dde171a1846f71783bdc6245bbd696d5
  		}
  	}
  
-@@ -1713,8 +2066,9 @@ CWeapon::FireM16_1stPerson(CEntity *shooter)
+@@ -1713,14 +2066,25 @@ CWeapon::FireM16_1stPerson(CEntity *shooter)
  }
  
  bool
@@ -18590,18 +18590,37 @@ index d6af8202fc6398451861bcedf2eea2a86ed4daaa..dde171a1846f71783bdc6245bbd696d5
  	CWeaponInfo *info = GetInfo();
  
  	CVehicleModelInfo *modelInfo = shooter->GetModelInfo();
-@@ -1739,6 +2093,11 @@ CWeapon::FireInstantHitFromCar(CAutomobile *shooter, bool left)
- 												modelInfo->GetFrontSeatPosn().z + 0.5f);
- 		source += CTimer::GetTimeStep() * shooter->m_vecMoveSpeed;
  
-+#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+		if(!right && OculusVR::GetQuestVehicleButtonFireDirection(shooter) == 0)
-+			target = source + info->m_fRange * shooter->GetForward();
-+		else
-+#endif
- 		target = shooter->GetMatrix() * CVector(info->m_fRange,
- 													modelInfo->GetFrontSeatPosn().y,
- 													modelInfo->GetFrontSeatPosn().z + 0.5f);
+ 	CVector source, target;
+-	if ( left )
++	const bool forward = !left && !right;
++	if ( forward )
++	{
++		// The model stores the passenger-side seat marker. Mirror it as the
++		// seated driver does, then place the muzzle ahead of the driver.
++		const CVector seat = modelInfo->GetFrontSeatPosn();
++		source = shooter->GetMatrix() * CVector(-seat.x, seat.y + 0.3f, seat.z + 0.5f);
++		source += CTimer::GetTimeStep() * shooter->m_vecMoveSpeed;
++		target = source + info->m_fRange * shooter->GetForward();
++	}
++	else if ( left )
+ 	{
+ 		source = shooter->GetMatrix() * CVector(-shooter->GetColModel()->boundingBox.max.x + -0.2f,
+ 												float(CGeneral::GetRandomNumber() & 255) * 0.001f + modelInfo->GetFrontSeatPosn().y,
+@@ -1771,7 +2135,13 @@ CWeapon::FireInstantHitFromCar(CAutomobile *shooter, bool left)
+ 
+ 	CColPoint point;
+ 	CEntity *victim;
++	// The forward trace begins in the cabin. Let it pass out of the car.
++	CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
++	if ( forward )
++		CWorld::pIgnoreEntity = shooter;
+ 	ProcessLineOfSight(source, target, point, victim, m_eWeaponType, shooter, true, true, true, true, true, true, false);
++	if ( forward )
++		CWorld::pIgnoreEntity = savedIgnoreEntity;
+ 
+ 	if ( !(CTimer::GetFrameCounter() & 3) )
+ 		MakePedsJumpAtShot(shooter, &source, &target);
 @@ -2147,7 +2506,7 @@ FireOneInstantHitRound(CVector *source, CVector *target, int32 damage)
  
  	CColPoint point;

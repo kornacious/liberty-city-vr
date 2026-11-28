@@ -135,6 +135,7 @@ bool AreTrackedHandsEnabled();
 bool IsImmersiveDrivingActive(){return immersive;}
 static bool thirdPerson=false;
 bool IsQuestVehicleThirdPerson(){return thirdPerson;}
+bool IsQuestVehicleHudActive(){return immersive && !thirdPerson;}
 void ResetQuestDrivingInteraction(){++recenters;}
 struct DefaultVehicleViewOffset { int seatDistanceCm=22,seatHeightCm=31; };
 struct VehicleViewCalibration { int defaultSeatHeightCm=7,defaultSeatDistanceCm=-3,seatHeightCm=11,seatDistanceCm=-8; };

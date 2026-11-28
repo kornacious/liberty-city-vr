@@ -5076,7 +5076,7 @@ DrawQuestHudPage(void)
 		"LOOK RANGE  < %d CM >", gWristPanelGazeRangeCm);
 	snprintf(rows[VR_HUD_WRIST_IN_VEHICLE], sizeof(rows[0]),
 		"WRIST PANELS WHILE DRIVING  < %s >",
-		gWristPanelsInVehicle ? "IMMERSIVE ONLY" : "OFF");
+		gWristPanelsInVehicle ? "FIRST PERSON" : "OFF");
 	snprintf(rows[VR_HUD_WEAPON_PANEL], sizeof(rows[0]),
 		"WEAPON ICON AND AMMO  < %s >", gHudWeaponPanel ? "ON" : "OFF");
 	snprintf(rows[VR_HUD_CLOCK], sizeof(rows[0]),

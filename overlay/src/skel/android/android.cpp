@@ -2596,6 +2596,15 @@ CapturePad(RwInt32 padID)
 	androidgame::PadInput bound = in;
 	if(remoteMode)
 		bound.a = false;
+	CVehicle *vehicle = FindPlayerVehicle();
+	if(vehicle && vehicle->IsCar() && vehicle->pDriver == FindPlayerPed() &&
+	   !vehicle->IsRealHeli() && !vehicle->IsRealPlane() &&
+	   gVrFirstPersonActive){
+		// Driving interactions use the raw grips. Keep them out of the legacy
+		// shoulder inputs before merging any independent desktop gamepad.
+		bound.leftGrip = 0.0f;
+		bound.rightGrip = 0.0f;
+	}
 	// Every mapped button goes through the binding table, so the CONTROLS page
 	// can move it on foot. Trigger and grip routing is the desktop VR layer's
 	// default: the right trigger is the accelerator (Cross), the left is

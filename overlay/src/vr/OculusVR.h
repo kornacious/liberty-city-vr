@@ -187,6 +187,7 @@ bool IsQuestCarDrivingDefault();
 bool IsQuestBikeDrivingDefault();
 // Neutral control centre of the vehicle being driven, for the dashboard HUD.
 bool GetQuestVehicleHudAnchor(CMatrix *matrix);
+bool IsQuestVehicleHudActive();
 bool IsImmersiveCarDrivingActive();
 bool IsVehicleMirrorDrivingActive(CVehicle *vehicle);
 bool IsImmersiveBikeDrivingActive();

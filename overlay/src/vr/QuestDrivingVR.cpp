@@ -2344,6 +2344,16 @@ MapButtonDriveBy(CControllerState *state,
 	// Pad mode 3 uses R1 for firing; the raw right grip must not fire on its own.
 	if(CPad::GetPad(0)->GetMode() == 3)
 		state->RightShoulder1 = 0;
+	const bool left = input.leftGrip >= 0.55f;
+	const bool rightGrip = input.rightGrip >= 0.55f;
+	const bool thirdPersonCar = vehicle->IsCar() && IsQuestVehicleThirdPerson();
+	if(thirdPersonCar){
+		// The chase camera reads both look buttons for its rear view.
+		if(left)
+			state->LeftShoulder2 = 255;
+		if(rightGrip)
+			state->RightShoulder2 = 255;
+	}
 	if(!input.b || (IsVrDrivingActive() &&
 	    (IsTrackedWeaponHeld(0) || IsTrackedWeaponHeld(1))))
 		return;
@@ -2359,13 +2369,12 @@ MapButtonDriveBy(CControllerState *state,
 			state->Circle = 255;
 		return;
 	}
-	// Both grips select the driver's window; one right grip selects the right.
-	const bool left = input.leftGrip >= 0.55f;
-	const bool right =
-		input.rightGrip >= 0.55f && input.leftGrip < 0.55f;
 	const bool effectiveDefault =
 		GetDrivingTypeForVehicle(vehicle) == VR_DRIVING_DEFAULT ||
 		IsQuestVehicleThirdPerson();
+	// Both grips select the driver's window. In Default, a lone right grip
+	// can select the passenger window.
+	const bool right = !left && effectiveDefault && rightGrip;
 	if(!left && !right && (!gVehicleForwardFireEnabled || !effectiveDefault ||
 	    (!vehicle->IsCar() && !vehicle->IsBike()))){
 		state->Circle = 0;
@@ -2377,8 +2386,10 @@ MapButtonDriveBy(CControllerState *state,
 	// controller. They must not also apply the handbrake or horn.
 	state->LeftShoulder1 = 0;
 	state->RightShoulder1 = 0;
-	state->LeftShoulder2 = left ? 255 : 0;
-	state->RightShoulder2 = right ? 255 : 0;
+	if(!thirdPersonCar){
+		state->LeftShoulder2 = left ? 255 : 0;
+		state->RightShoulder2 = right ? 255 : 0;
+	}
 	if(CPad::GetPad(0)->GetMode() == 3)
 		state->RightShoulder1 = 255;
 	else
@@ -2564,18 +2575,24 @@ IsQuestBikeDrivingDefault()
 // vehicle's own basis, with physical steering deliberately left out, so the
 // panels neither swing with the hands nor turn with the wheel.
 bool
+IsQuestVehicleHudActive()
+{
+	CVehicle *vehicle = FindPlayerVehicle();
+	return IsFirstPersonDrivingEnvironmentActive(vehicle) &&
+		(GetActivePlayerCar() || IsVrBikeActive(vehicle));
+}
+
+bool
 GetQuestVehicleHudAnchor(CMatrix *matrix)
 {
-	if(!matrix || !IsVrDrivingActive())
+	if(!matrix || !IsQuestVehicleHudActive())
 		return false;
 	CVehicle *vehicle = FindPlayerVehicle();
-	if(!vehicle)
-		return false;
-	CMatrix left, right;
 	if(vehicle->IsBike()){
 		BikeHandlePose pose;
 		if(!BuildBikeHandlePose((CBike*)vehicle, &pose))
 			return false;
+		CMatrix left, right;
 		if(BuildBikeHandleMatrix(0, &left, false) &&
 		   BuildBikeHandleMatrix(1, &right, false))
 			pose.center =
@@ -2587,11 +2604,14 @@ GetQuestVehicleHudAnchor(CMatrix *matrix)
 		matrix->GetPosition() = pose.center;
 		return true;
 	}
-	if(!BuildCarWheelMatrix(0, &left, false) ||
-	   !BuildCarWheelMatrix(1, &right, false))
+	CarWheelPose pose;
+	if(!BuildCarWheelPose(vehicle, &pose))
 		return false;
-	*matrix = left;
-	matrix->GetPosition() = (left.GetPosition()+right.GetPosition())*0.5f;
+	matrix->SetUnity();
+	matrix->GetPosition() = pose.center;
+	matrix->GetRight() = pose.right;
+	matrix->GetForward() = pose.normal;
+	matrix->GetUp() = CrossProduct(pose.right, pose.normal);
 	matrix->GetRight().Normalise();
 	matrix->GetUp().Normalise();
 	matrix->GetForward().Normalise();

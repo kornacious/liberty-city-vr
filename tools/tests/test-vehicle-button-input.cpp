@@ -56,14 +56,17 @@ int main()
         MapButtonDriveBy(&state,in,false);
         Check((mode==3?state.RightShoulder1:state.Circle)==255,"B fires native vehicle weapon without a look modifier");
         Check(gButtonDriveByVehicle==nullptr&&gButtonDriveByDirection==-1,"native fire does not request a Uzi drive-by");
-        Check(state.LeftShoulder2==17&&state.RightShoulder2==23,"native fire preserves steering/look input");
+        const bool chaseCar=third&&gVehicle.IsCar();
+        Check(state.LeftShoulder2==(chaseCar&&(grips&1)?255:17)&&
+              state.RightShoulder2==(chaseCar&&(grips&2)?255:23),
+              "native fire preserves independent chase-camera input");
         state={};MapButtonDriveBy(&state,in,true);
         Check(state.Circle==0&&state.RightShoulder1==0,"blocked gameplay does not reconstruct fire");
         in.b=false;state={};MapButtonDriveBy(&state,in,false);
         Check(state.Circle==0&&state.RightShoulder1==0,"grips alone never fire");
         ++cases;
     }
-    gVehicle.model=MI_NORMAL;physical=false;thirdPerson=true;
+    gVehicle.model=MI_NORMAL;physical=false;thirdPerson=false;
     CPad::GetPad(0)->mode=0;
     androidgame::PadInput in;in.b=true;CControllerState state;
     gVehicleForwardFireEnabled=false;MapButtonDriveBy(&state,in,false);
@@ -74,7 +77,26 @@ int main()
     Check(gButtonDriveByDirection==1,"left drive-by is preserved");
     in.leftGrip=0;in.rightGrip=1;MapButtonDriveBy(&state,in,false);
     Check(gButtonDriveByDirection==2,"right drive-by is preserved");
-    physical=true;weaponHeld=true;state={};MapButtonDriveBy(&state,in,false);
+    in.leftGrip=1;MapButtonDriveBy(&state,in,false);
+    Check(gButtonDriveByDirection==1,"both grips select the driver side");
+    physical=true;in.leftGrip=0;state={};state.Circle=255;
+    MapButtonDriveBy(&state,in,false);
+    Check(state.Circle==0&&gButtonDriveByDirection==-1,"right grip has no button drive-by in first-person physical driving");
+    in.leftGrip=1;MapButtonDriveBy(&state,in,false);
+    Check(gButtonDriveByDirection==1,"left drive-by is available in physical driving");
+    weaponHeld=true;state={};MapButtonDriveBy(&state,in,false);
     Check(state.Circle==0&&gButtonDriveByDirection==-1,"tracked sidearm retains input ownership");
+    physical=false;weaponHeld=false;thirdPerson=true;
+    for(int grips:{0,1,2,3})
+    for(bool fire:{false,true}){
+        in.b=fire;in.leftGrip=(grips&1)?1.0f:0.0f;in.rightGrip=(grips&2)?1.0f:0.0f;
+        state={};MapButtonDriveBy(&state,in,false);
+        Check(state.LeftShoulder2==((grips&1)?255:0)&&
+              state.RightShoulder2==((grips&2)?255:0),
+              "third-person look direction follows grips independently of B");
+        Check(gButtonDriveByDirection==(fire?((grips&1)?1:(grips&2)?2:0):-1),
+              "third-person shot direction follows B and grip priority");
+        Check(state.RightShoulder1==0,"third-person grip and B leave handbrake clear");
+    }
     std::printf("PASS: %u native vehicle input combinations and drive-by regressions\n",cases);
 }
