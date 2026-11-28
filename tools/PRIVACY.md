@@ -3,8 +3,8 @@
 ## Installer diagnostics
 
 The Windows and Linux build, model-install and game-file repair tools keep ADB
-device discovery local. Device menus show numbered model names; target status
-uses **personal Quest 3 device**. ADB output is captured and device identifiers
+device discovery local. Device menus show numbered model names. Target status
+uses **personal Quest 3 device** or **personal Quest 2 device**. ADB output is captured and device identifiers
 are replaced before console output, diagnostic logging or error reporting.
 Windows logs use explicit sanitized messages rather than transcript headers,
 which can include a private `-Serial` launch argument.
@@ -56,4 +56,4 @@ values. Diagnose locally; share only sanitized counts and locations.
 Hooks need installation in each clone, including cloud development clones.
 They can be bypassed and do not replace review or a credential scanner such as
 Gitleaks. They do not sanitize ADB output: capture device selection locally and
-report only "personal Quest 3 device", as required by AGENTS.md.
+report only the approved headset labels, as required by AGENTS.md.

@@ -92,7 +92,7 @@ public sealed class Toolchain(ManagerSettings settings, CommandRunner runner, Pr
         var missing = SdkPackages.Where(p => !File.Exists(Path.Combine(Sdk, p.Value))).Select(p => p.Key).ToArray();
         var hasLicense = HasAndroidSdkLicense;
         if ((!hasLicense || missing.Length > 0) && !acceptLicenses)
-            throw new IOException("Accept Google’s Android SDK license terms before installing or building for Quest 3.");
+            throw new IOException("Accept Google’s Android SDK license terms before installing or building for Quest.");
         if (!hasLicense)
         {
             // Record only the terms linked in Setup. `sdkmanager --licenses`

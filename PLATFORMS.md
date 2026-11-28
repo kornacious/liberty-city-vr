@@ -7,6 +7,7 @@ OpenXR and the bundled librw Vulkan renderer. Its official repository is
 | Game target | Status | Current workflow |
 | --- | --- | --- |
 | Standalone Quest 3, Android ARM64 | Release candidate | Manager source assembly, APK build and local headset installation. |
+| Standalone Quest 2, Android ARM64 | Experimental installation, pending hardware validation | Setup and Manager build the shared Quest APK and accept Quest 2 for deployment. Launch, gameplay and performance await headset testing. |
 | Windows PCVR, x64, OpenXR + Vulkan | Release candidate | Setup installs one portable game version per folder. The manager supports source builds, isolated data preparation, versioned installs, launch and runtime diagnostics. |
 | Linux PCVR, x64, OpenXR + Vulkan | Experimental, pending native retest | Setup uses the same portable layout. The manager supports native builds, separate data/save settings, and XDG runtime discovery. |
 

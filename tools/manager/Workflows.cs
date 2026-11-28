@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace LibertyManager;
 
 public sealed class Workflows(ManagerSettings settings, CommandRunner runner, PrivateLog log,
-    Func<int, Task<int?>>? chooseDevice = null)
+    Func<IReadOnlyList<string>, Task<int?>>? chooseDevice = null)
 {
     private readonly Toolchain tools = new(settings, runner, log);
     public string? LastApk { get; private set; }
@@ -80,12 +80,14 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         }
     }
 
-    private async Task<QuestDevice?> Connect(CancellationToken token)
+    private async Task<QuestDevice?> Connect(CancellationToken token) =>
+        connected ??= await DiscoverQuestDevice(token);
+
+    private async Task<QuestDevice?> DiscoverQuestDevice(CancellationToken token, bool allowQuest2 = false)
     {
-        if (connected is not null) return connected;
         var adb = tools.FindAdb();
         if (adb is null) { log.Write("ADB is unavailable. Device deployment skipped."); return null; }
-        return connected = await QuestDevice.Connect(runner, log, adb, chooseDevice, token);
+        return await QuestDevice.Connect(runner, log, adb, chooseDevice, token, allowQuest2);
     }
     public async Task<MusicLibrarySnapshot> MusicLibrary(CancellationToken token) => await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized Quest 3 and press Refresh."), settings, log).Read(token);
 
@@ -129,7 +131,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         log.Write("APK SHA256: " + Digests.Sha256(apk));
         if (options.BuildOnly) { log.Write("Build complete. Installation disabled by Build only."); return; }
         install?.Report(InstallStage.ConnectingHeadset);
-        var device = await Connect(token);
+        var device = await DiscoverQuestDevice(token, allowQuest2: true);
         if (device is null) return;
         install?.Report(InstallStage.InstallingApplication);
         if (install is null) await device.Run(["install", "-r", apk], token);
@@ -143,12 +145,12 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
                     : result.Output.Contains("INSTALL_FAILED_VERSION_DOWNGRADE", StringComparison.Ordinal)
                         ? "A newer game version is installed. Open Setup from a source kit at least as recent as that version."
                         : result.Output.Contains("INSTALL_FAILED_INSUFFICIENT_STORAGE", StringComparison.Ordinal)
-                            ? "Free some storage on your Quest 3 and try again."
+                            ? "Free some storage on your headset and try again."
                             : "The headset did not accept the application.";
                 throw new IOException(reason);
             }
         }
-        log.Write("APK updated on personal Quest 3 device.");
+        log.Write($"APK updated on personal {device.Model} device.");
         if (updateOnly) { log.Write("Update complete. Launch the game from the headset when ready."); return; }
         await device.Bootstrap(token);
         await device.Run(["shell", "am", "force-stop", QuestDevice.Package], token);

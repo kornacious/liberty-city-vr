@@ -515,14 +515,14 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
         });
     }
 
-    private Task<int?> ChooseDevice(int count)
+    private Task<int?> ChooseDevice(IReadOnlyList<string> models)
     {
         var completion = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         app.Invoke(() =>
         {
-            var choices = Enumerable.Range(1, count).Select(i => "Quest 3 #" + i).Append("Cancel").ToArray();
-            var selectedDevice = MessageBox.Query(app, "Select headset", "Multiple eligible Quest 3 headsets are connected. Select the target by connection order, or connect only the intended headset.", choices);
-            completion.SetResult(selectedDevice >= 0 && selectedDevice < count ? selectedDevice : null);
+            var choices = models.Select((model, index) => $"{model} #{index + 1}").Append("Cancel").ToArray();
+            var selectedDevice = MessageBox.Query(app, "Select headset", "Multiple eligible Quest headsets are connected. Select the intended headset, or connect only that headset.", choices);
+            completion.SetResult(selectedDevice >= 0 && selectedDevice < models.Count ? selectedDevice : null);
         });
         return completion.Task.WaitAsync(cancellation!.Token);
     }

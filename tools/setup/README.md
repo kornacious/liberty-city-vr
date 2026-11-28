@@ -14,10 +14,11 @@ disc image, or both.
    libraries. On Debian or Ubuntu, the packages are `libx11-6`, `libice6`,
    `libsm6`, and `libfontconfig1`. On Arch or CachyOS, install `libx11`,
    `libice`, `libsm`, and `fontconfig`.
-2. Choose **Quest 3 standalone** or your computer’s **PCVR** target. Linux PCVR
+2. Choose **Quest standalone** for Quest 3 or experimental Quest 2 installation,
+   or choose your computer’s **PCVR** target. Linux PCVR
    is experimental. For Quest, enable Developer Mode, connect the headset by USB
    and accept the USB debugging prompt inside the headset. Select **Install Upstate
-   Liberty** to add the map expansion. Enabling it may reduce performance on Quest 3.
+   Liberty** to add the map expansion. Enabling it may reduce performance on standalone Quest.
 3. For PCVR, choose the installation folder on the target screen. Setup puts
    the game in `app`, prepared content in `data`, and saves, settings and logs
    in `user`. To copy from an earlier install, select its install root or app

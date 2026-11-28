@@ -109,7 +109,8 @@ SHA256 and actual build path appear in the action log. Assembled source contains
 re3-derived code and is a private local build product; do not redistribute it.
 
 After a successful build, the manager discovers authorized devices locally,
-queries their model with a deadline and installs only on a responsive Quest 3.
+queries their model with a deadline and installs on a responsive Quest 3 or Quest 2.
+Quest 2 installation is experimental and gameplay awaits validation on hardware.
 Multiple eligible devices require a numbered choice. Missing ADB or an eligible
 device skips deployment and leaves the successful build available. Installation
 uses `install -r` with an explicit private target. A signing/version/install

@@ -149,10 +149,10 @@ public sealed partial class SetupWindow : Window
     private void RenderTargets()
     {
         Page.Children.Add(Copy("Choose where to install Liberty City VR."));
-        AddTarget(GameTarget.Quest, "Quest 3 standalone", "Install on your headset. Play without a PC.");
+        AddTarget(GameTarget.Quest, "Quest standalone", "Quest 3 and experimental Quest 2 installation.");
         AddTarget(SetupInstaller.DesktopTarget, OperatingSystem.IsWindows() ? "Windows PCVR" : "Linux PCVR (experimental)",
             "Run the game on this computer and play through your connected headset.");
-        const string warning = "Enabling Upstate Liberty may reduce performance on Quest 3.";
+        const string warning = "Enabling Upstate Liberty may reduce performance on standalone Quest.";
         var upstate = new CheckBox { IsChecked = installUpstate, Content = Copy("Install Upstate Liberty", "label") };
         AutomationProperties.SetName(upstate, "Install Upstate Liberty");
         AutomationProperties.SetHelpText(upstate, warning);
@@ -238,7 +238,7 @@ public sealed partial class SetupWindow : Window
                 accepted = consent.IsChecked == true;
                 NextButton.IsEnabled = accepted && readiness.CanInstall;
             };
-            Page.Children.Add(Card(Column(Copy("Required to install Quest 3 standalone.", "caption"),
+            Page.Children.Add(Card(Column(Copy("Required to install on a Quest headset.", "caption"),
                 Link("Read Android SDK license terms", AndroidTerms), consent)));
         }
         foreach (var check in readiness.Checks)
@@ -314,7 +314,7 @@ public sealed partial class SetupWindow : Window
             menuStatus.IsVisible = false;
             Page.Children.Add(menuStatus);
         }
-        Page.Children.Add(Link(Quest ? "Open the Quest 3 setup guide" : "Open the PCVR prerequisites guide",
+        Page.Children.Add(Link(Quest ? "Open the Quest setup guide" : "Open the PCVR prerequisites guide",
             Documentation + (Quest ? "BUILDING.md#quest-build-and-deployment" : "overlay/desktop/README.md#dependencies")));
         AddPath("Liberty City VR source kit", "The folder you extracted. It contains the overlay and patches folders.", settings.Repository, false,
             value => settings.Repository = value ?? "", clearable: false);
@@ -586,7 +586,7 @@ public sealed partial class SetupWindow : Window
 
     private string TargetName() => target switch
     {
-        GameTarget.Quest => "Quest 3 standalone",
+        GameTarget.Quest => "Quest standalone",
         GameTarget.WindowsPcvr => "Windows PCVR",
         _ => "Linux PCVR"
     };
@@ -603,7 +603,7 @@ public sealed partial class SetupWindow : Window
     {
         InstallStage.PreparingGameFiles => "Preparing your game files",
         InstallStage.BuildingGame => "Building Liberty City VR",
-        InstallStage.ConnectingHeadset => "Connecting to your Quest 3",
+        InstallStage.ConnectingHeadset => "Connecting to your headset",
         InstallStage.InstallingApplication => "Installing Liberty City VR",
         InstallStage.InstallingGameFiles => "Installing your game files",
         _ => "Checking setup"

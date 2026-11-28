@@ -168,7 +168,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                     sdkPending ? SetupCheckStatus.Automatic : SetupCheckStatus.Ready);
                 return Task.CompletedTask;
             });
-            Add("Quest 3", "Enable Developer Mode, connect the headset by USB and accept the USB debugging prompt. Setup checks the connection after the local build.",
+            Add("Quest 2 or Quest 3", "Enable Developer Mode, connect the headset by USB and accept the USB debugging prompt. Setup checks the connection after the local build.",
                 SetupCheckStatus.Automatic);
         }
         else if (PcvrWorkflow.SetupBundle(local.Repository, selection.Target) is { } bundle)
@@ -267,12 +267,12 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             var workflow = new Workflows(local, runner, log, _ => throw new SeveralHeadsetsException());
             await workflow.Build(options, false, token, run, converter, preparedMod);
             if (!run.Installed)
-                return Result(InstallStatus.HeadsetPending, "Connect your Quest 3, accept USB debugging inside the headset, then retry.");
-            return Result(InstallStatus.Installed, "Open the app library on your Quest 3, choose Unknown Sources, and open Liberty City VR.");
+                return Result(InstallStatus.HeadsetPending, "Connect your Quest 2 or Quest 3, accept USB debugging inside the headset, then retry.");
+            return Result(InstallStatus.Installed, "Open the app library on your headset, choose Unknown Sources, and open Liberty City VR.");
         }
         catch (SeveralHeadsetsException)
         {
-            return Result(InstallStatus.HeadsetPending, "More than one Quest 3 is connected. Leave only the headset you want to use connected, then retry.");
+            return Result(InstallStatus.HeadsetPending, "More than one eligible Quest headset is connected. Connect only the intended headset, then retry.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -284,7 +284,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             log.Write(detail);
             var message = detail;
             if (selection.Target == GameTarget.Quest && run.Stage == InstallStage.InstallingApplication)
-                message += " Check that your Quest 3 is connected and unlocked.";
+                message += " Check that your headset is connected and unlocked.";
             if (OperatingSystem.IsWindows() && run.Stage == InstallStage.BuildingGame)
                 message += " If the log shows a path-length error, choose a shorter folder on Where will you play? and try again.";
             return Result(InstallStatus.Failed, message);

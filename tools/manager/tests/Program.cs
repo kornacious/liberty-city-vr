@@ -191,14 +191,32 @@ await Test("Multiple eligible devices require explicit selection", async () =>
 {
     using var log = new PrivateLog(); var runner = new FakeRunner { Multiple = true };
     await ThrowsAsync<InvalidOperationException>(async () => await QuestDevice.Connect(runner, log, "adb", null, default));
-    var device = await QuestDevice.Connect(runner, log, "adb", n => Task.FromResult<int?>(n - 1), default);
+    var device = await QuestDevice.Connect(runner, log, "adb", models => Task.FromResult<int?>(models.Count - 1), default);
     Assert(device is not null); await device!.Run(["install", "-r", "personal.apk"]); Assert(runner.Calls.Last().Args[1] == "synthetic-other");
 });
 await Test("No eligible Quest skips deployment", async () =>
 {
     using var log = new PrivateLog(); var runner = new FakeRunner { WrongModel = true };
-    Assert(await QuestDevice.Connect(runner, log, "adb", null, default) is null);
+    Assert(await QuestDevice.Connect(runner, log, "adb", null, default, allowQuest2: true) is null);
     Assert(!runner.Calls.Any(c => c.Args.Contains("install")));
+});
+await Test("APK deployment accepts Quest 2 by itself or among explicitly selected headsets", async () =>
+{
+    using var log = new PrivateLog();
+    var single = new FakeRunner { Model = "Quest 2" };
+    Assert(await QuestDevice.Connect(single, log, "adb", null, default) is null);
+    Assert((await QuestDevice.Connect(single, log, "adb", null, default, allowQuest2: true))?.Model == "Quest 2");
+    var mixed = new FakeRunner { Multiple = true, OtherModel = "Quest 2" };
+    await ThrowsAsync<InvalidOperationException>(async () => await QuestDevice.Connect(mixed, log, "adb", null, default, allowQuest2: true));
+    var device = await QuestDevice.Connect(mixed, log, "adb", models =>
+    {
+        Assert(models.SequenceEqual(new[] { "Quest 3", "Quest 2" }));
+        return Task.FromResult<int?>(1);
+    }, default, allowQuest2: true);
+    Assert(device?.Model == "Quest 2");
+    await device!.Run(["install", "-r", "personal.apk"]);
+    Assert(mixed.Calls.Last().Args.SequenceEqual(new[] { "-s", "synthetic-other", "install", "-r", "personal.apk" }));
+    Assert(mixed.Calls.All(call => !call.Show));
 });
 await Test("Music duration validation uses invariant decimal parsing", () =>
 { Assert(MusicImporter.ValidateProbe(".mp3", 32, goodProbe) == 10200); return Task.CompletedTask; });
@@ -463,6 +481,8 @@ sealed class FakeRunner : ICommandRunner
     public List<Call> Calls { get; } = [];
     public bool Multiple { get; init; }
     public bool WrongModel { get; init; }
+    public string Model { get; init; } = "Quest 3";
+    public string OtherModel { get; init; } = "Quest 3";
     public string? Probe { get; init; }
     public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
         bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
@@ -471,7 +491,8 @@ sealed class FakeRunner : ICommandRunner
         if (a.Contains("-show_streams")) return Task.FromResult(new CommandResult(0, Probe!));
         if (a.SequenceEqual(new[] { "devices", "-l" })) return Task.FromResult(new CommandResult(0,
             "List of devices attached\nsynthetic-offline offline\nsynthetic-eligible device\n" + (Multiple ? "synthetic-other device\n" : "")));
-        if (a.Contains("ro.product.model")) return Task.FromResult(new CommandResult(0, WrongModel ? "Quest 3S\n" : "Quest 3\n"));
+        if (a.Contains("ro.product.model"))
+            return Task.FromResult(new CommandResult(0, (WrongModel ? "Quest 3S" : a[1] == "synthetic-other" ? OtherModel : Model) + "\n"));
         return Task.FromResult(new CommandResult(0, "Success\n"));
     }
 }

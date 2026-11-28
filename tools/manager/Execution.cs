@@ -107,6 +107,7 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
     public const string Package = "com.libertyvr.quest";
     public const string GameData = "/sdcard/Android/data/" + Package + "/files/gamedata";
     public const string SaveUri = "content://" + Package + ".saves";
+    public string Model { get; private init; } = "Quest 3";
     public Task<CommandResult> Run(IEnumerable<string> args, CancellationToken token = default, bool check = true)
         => runner.Run(executable, new[] { "-s", serial }.Concat(args), showOutput: false, check: check, token: token);
     internal Task<CommandResult> RunAuxiliary(string interpreter, IEnumerable<string> args, string directory, CancellationToken token)
@@ -116,7 +117,7 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
     public static string Quote(string text) => "'" + text.Replace("'", "'\"'\"'") + "'";
 
     public static async Task<QuestDevice?> Connect(ICommandRunner runner, PrivateLog log, string adb,
-        Func<int, Task<int?>>? choose, CancellationToken token)
+        Func<IReadOnlyList<string>, Task<int?>>? choose, CancellationToken token, bool allowQuest2 = false)
     {
         using var discovery = CancellationTokenSource.CreateLinkedTokenSource(token);
         discovery.CancelAfter(TimeSpan.FromSeconds(15));
@@ -124,7 +125,7 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
         var all = result.Output.Split('\n').Select(l => Regex.Match(l, @"^(\S+)\s+(device|offline|unauthorized)(?:\s|$)"))
             .Where(m => m.Success).ToList();
         foreach (var item in all) log.Remember(item.Groups[1].Value);
-        var eligible = new List<string>();
+        var eligible = new List<(string Id, string Model)>();
         foreach (var match in all.Where(m => m.Groups[2].Value == "device"))
         {
             var id = match.Groups[1].Value;
@@ -133,14 +134,21 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
             CommandResult model;
             try { model = await runner.Run(adb, ["-s", id, "shell", "getprop", "ro.product.model"], showOutput: false, check: false, token: limit.Token); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { continue; }
-            if (model.ExitCode == 0 && model.Output.Trim().Equals("Quest 3", StringComparison.OrdinalIgnoreCase)) eligible.Add(id);
+            if (model.ExitCode != 0) continue;
+            var name = model.StandardOutput.Trim();
+            if (name.Equals("Quest 3", StringComparison.OrdinalIgnoreCase))
+                eligible.Add((id, "Quest 3"));
+            else if (allowQuest2 && name.Equals("Quest 2", StringComparison.OrdinalIgnoreCase))
+                eligible.Add((id, "Quest 2"));
         }
-        if (eligible.Count == 0) { log.Write("No authorized, responsive Quest 3 found. Device deployment skipped."); return null; }
-        var selected = eligible.Count == 1 ? 0 : choose is null ? null : await choose(eligible.Count);
+        var models = allowQuest2 ? "Quest 2 or Quest 3" : "Quest 3";
+        if (eligible.Count == 0) { log.Write($"No authorized, responsive {models} found. Device deployment skipped."); return null; }
+        var selected = eligible.Count == 1 ? 0 : choose is null ? null : await choose(eligible.Select(device => device.Model).ToArray());
         if (selected is null || selected < 0 || selected >= eligible.Count)
-            throw new InvalidOperationException("Choose one of the connected Quest 3 devices before installing.");
-        log.Write("Using personal Quest 3 device.");
-        return new(runner, log, adb, eligible[selected.Value]);
+            throw new InvalidOperationException("Choose one of the connected eligible Quest headsets before continuing.");
+        var target = eligible[selected.Value];
+        log.Write($"Using personal {target.Model} device.");
+        return new(runner, log, adb, target.Id) { Model = target.Model };
     }
 
     public async Task Bootstrap(CancellationToken token)

@@ -14,7 +14,7 @@ public sealed record AuxiliaryTool(string Path, string Category, string Descript
 /// They are unpacked only into an isolated, local, source-only workspace, never into the checkout.
 /// Primary workflows use native C# services; obsolete installer modules are removed.
 /// </summary>
-public sealed class AuxiliaryTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, Func<int, Task<int?>>? chooseDevice = null)
+public sealed class AuxiliaryTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, Func<IReadOnlyList<string>, Task<int?>>? chooseDevice = null)
 {
     public static IReadOnlyDictionary<string, string> Sources { get; } = LoadSources();
     private static IReadOnlyDictionary<string, string> LoadSources()
