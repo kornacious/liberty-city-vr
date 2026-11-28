@@ -14,6 +14,8 @@
 #include "../../overlay/src/vr/QuestWeaponFactoryDefaults.h"
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define DEGTORAD(a) ((a)*3.14159265358979323846f/180.0f)
+static float Cos(float angle) { return std::cos(angle); }
+static float Sin(float angle) { return std::sin(angle); }
 namespace ModelSets {
 enum eModelSet { MODEL_SET_CLASSIC, MODEL_SET_MODERN, MODEL_SET_XBOX };
 enum { MODEL_CATEGORY_WEAPONS };
@@ -193,6 +195,68 @@ int main() {
     }
     using namespace VrWeaponCalibrationMenu;
     ModelSets::active=ModelSets::MODEL_SET_CLASSIC;
+    // Keep the weapon matrix fixed while the overlay edits the aim origin.
+    const int pistol = WEAPONTYPE_COLT45;
+    tracked.SetRotate(.31f, -.43f, .71f);
+    const CVector aimAxes[] = {tracked.r, tracked.u, tracked.f};
+    for(int hand = 0; hand < 2; ++hand){
+        WeaponCalibration defaults;
+        GetDefaultCalibrationForSet(pistol, hand, ModelSets::active, &defaults);
+        RestoreQuestCalibrationDefault(hand, pistol, true);
+        CMatrix rendered;
+        Check(BuildWeaponModelMatrixBase(hand, defaults, &rendered), "pistol model matrix builds");
+        CVector muzzle, boreDirection, source, direction;
+        Check(BuildWeaponMuzzleRay(rendered, pistol, &muzzle, &boreDirection), "pistol muzzle ray builds");
+        const WeaponCalibration &current = *GetCalibration(hand, pistol);
+        Check(BuildCalibratedWeaponAim(rendered, tracked, pistol, current, defaults, &source, &direction) &&
+            (source-muzzle).Magnitude() < .00001f, "factory aim offsets preserve the measured muzzle");
+        for(int axis = 0; axis < 3; ++axis){
+            AdjustQuestCalibrationValue(hand, pistol, axis, StepSize(false));
+            Check(BuildCalibratedWeaponAim(rendered, tracked, pistol, current, defaults, &source, &direction),
+                "edited aim ray builds");
+            Check((source-muzzle-aimAxes[axis]*.005f).Magnitude() < .00001f,
+                "one fine menu step translates the aim origin by half a centimetre along its axis");
+            Check((direction-boreDirection).Magnitude() < .00001f, "aim offset preserves barrel direction");
+            AdjustQuestCalibrationValue(hand, pistol, axis, -StepSize(false));
+        }
+
+        const CVector rotationAxes[] = {tracked.r, tracked.u, boreDirection};
+        const float angle = DEGTORAD(.5f);
+        for(int axis = 0; axis < 3; ++axis){
+            const int rotationItem = ValueItem(AIM_ROTATION-AIM_OFFSET, axis+2);
+            AdjustQuestCalibrationValue(hand, pistol, rotationItem, StepSize(false));
+            Check(BuildCalibratedWeaponAim(rendered, tracked, pistol, current, defaults, &source, &direction),
+                "rotated aim ray builds");
+            const CVector &rotationAxis = rotationAxes[axis];
+            const CVector parallel = rotationAxis*DotProduct(rotationAxis, boreDirection);
+            const CVector expected = parallel+(boreDirection-parallel)*std::cos(angle)+
+                CrossProduct(rotationAxis, boreDirection)*std::sin(angle);
+            Check((direction-expected).Magnitude() < .00001f, "fine rotation step applies a half degree around the selected axis");
+            Check((source-muzzle).Magnitude() < .00001f, "a centered origin stays at the muzzle during rotation");
+
+            AdjustQuestCalibrationValue(hand, pistol, 0, StepSize(true));
+            Check(BuildCalibratedWeaponAim(rendered, tracked, pistol, current, defaults, &source, &direction),
+                "rotated and offset aim ray builds");
+            const CVector offset = tracked.r*.10f;
+            const CVector parallelOffset = rotationAxis*DotProduct(rotationAxis, offset);
+            const CVector expectedOffset = parallelOffset+(offset-parallelOffset)*std::cos(angle)+
+                CrossProduct(rotationAxis, offset)*std::sin(angle);
+            Check((source-muzzle-expectedOffset).Magnitude() < .00001f, "aim rotation carries the calibrated offset");
+            AdjustQuestCalibrationValue(hand, pistol, 0, -StepSize(true));
+            AdjustQuestCalibrationValue(hand, pistol, rotationItem, -StepSize(false));
+        }
+
+        const int uzi = WEAPONTYPE_UZI;
+        WeaponCalibration uziDefaults;
+        GetDefaultCalibrationForSet(uzi, hand, ModelSets::active, &uziDefaults);
+        RestoreQuestCalibrationDefault(hand, uzi, true);
+        Check(BuildWeaponModelMatrixBase(hand, uziDefaults, &rendered), "Uzi model matrix builds");
+        Check(BuildWeaponMuzzleRay(rendered, uzi, &muzzle, &boreDirection), "Uzi muzzle ray builds");
+        const WeaponCalibration &uziCalibration = *GetCalibration(hand, uzi);
+        Check(uziDefaults.aimRotationX != 0 && BuildCalibratedWeaponAim(rendered, tracked, uzi,
+            uziCalibration, uziDefaults, &source, &direction) &&
+            (direction-boreDirection).Magnitude() < .00001f, "nonzero factory angles preserve the bore direction");
+    }
     // All operations below call the extracted production API, backed by an INI store.
     for(int item=0;item<19;++item){
         int minimum,maximum;int *v=QuestCalibrationValue(GetCalibration(0,WEAPONTYPE_AK47),item,&minimum,&maximum);

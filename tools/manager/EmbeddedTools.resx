@@ -7101,12 +7101,14 @@ function Extract([string]$pattern) {
     return $m.Value
 }
 $code = Extract '(?ms)^enum \{\r?\n\tVR_HAND_COUNT.*?(?=^struct DroppedWeapon)'
+$code += Extract '(?ms)^static CVector\r?\nRotateAroundAxis\(.*?^}'
 $code += Extract '(?ms)^static void\r?\nApplyBuiltInHandCalibration\(.*?(?=^static void\r?\nGetDefaultCalibration\()'
 $code += Extract '(?ms)^static bool\r?\nBuildWeaponModelMatrixBase\(int hand,.*?^}'
 $code += Extract '(?ms)^static void\r?\nGetSupportModelAxes\(.*?^}'
 $code += Extract '(?ms)^static CVector\r?\nGetWeaponLocalBarrelDirection\(.*?^}'
 $code += Extract '(?ms)^static CVector\r?\nGetWeaponLocalMuzzle\(.*?^}'
 $code += Extract '(?ms)^static bool\r?\nBuildWeaponMuzzleRay\(.*?^}'
+$code += Extract '(?ms)^static bool\r?\nBuildCalibratedWeaponAim\(.*?^}'
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'weapon-grip-production.inc'), $code)
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'weapon-calibration-production.inc'),
     (Extract '(?ms)^static int \*\r?\nQuestCalibrationValue\(.*?(?=^const char \*\r?\nGetQuestHolsterGrabDistanceName\()'))

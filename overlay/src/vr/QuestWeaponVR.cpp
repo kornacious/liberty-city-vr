@@ -2480,6 +2480,35 @@ BuildWeaponMuzzleRay(const CMatrix &weaponMatrix, int weaponType,
 }
 
 static bool
+BuildCalibratedWeaponAim(const CMatrix &weaponMatrix, const CMatrix &aimMatrix,
+	int weaponType, const WeaponCalibration &calibration,
+	const WeaponCalibration &defaults, CVector *source, CVector *direction)
+{
+	if(!BuildWeaponMuzzleRay(weaponMatrix, weaponType, source, direction))
+		return false;
+
+	// The measured muzzle is the factory zero. Keep the existing aim-space
+	// axes and half-centimetre units for saved per-hand adjustments.
+	CVector offset = aimMatrix.GetRight()*((calibration.aimOffsetX-defaults.aimOffsetX)/200.0f) +
+		aimMatrix.GetUp()*((calibration.aimOffsetY-defaults.aimOffsetY)/200.0f) +
+		aimMatrix.GetForward()*((calibration.aimOffsetZ-defaults.aimOffsetZ)/200.0f);
+	const int fullTurn = 360*WEAPON_VALUE_SCALE;
+	const float pitch = DEGTORAD((float)((calibration.aimRotationX-defaults.aimRotationX)%fullTurn)/WEAPON_VALUE_SCALE);
+	const float yaw = DEGTORAD((float)((calibration.aimRotationY-defaults.aimRotationY)%fullTurn)/WEAPON_VALUE_SCALE);
+	const float roll = DEGTORAD((float)((calibration.aimRotationZ-defaults.aimRotationZ)%fullTurn)/WEAPON_VALUE_SCALE);
+	if(pitch != 0.0f || yaw != 0.0f){
+		const CVector right = aimMatrix.GetRight();
+		const CVector up = RotateAroundAxis(aimMatrix.GetUp(), right, pitch);
+		*direction = RotateAroundAxis(RotateAroundAxis(*direction, right, pitch), up, yaw);
+		direction->Normalise();
+		offset = RotateAroundAxis(RotateAroundAxis(offset, right, pitch), up, yaw);
+	}
+	// Roll moves the offset around the resulting aim axis.
+	*source += RotateAroundAxis(offset, *direction, roll);
+	return true;
+}
+
+static bool
 BuildAim(int hand, int weaponType, CVector *source, CVector *direction)
 {
 	if(!source || !direction || hand < 0 || hand >= VR_HAND_COUNT ||
@@ -2495,6 +2524,10 @@ BuildAim(int hand, int weaponType, CVector *source, CVector *direction)
 		return true;
 	}
 
+	const WeaponCalibration *calibration = GetCalibration(hand, weaponType);
+	if(!calibration)
+		return false;
+
 	CMatrix weaponMatrix;
 	bool haveMatrix = false;
 	const uint32 frame = CTimer::GetFrameCounter();
@@ -2504,8 +2537,7 @@ BuildAim(int hand, int weaponType, CVector *source, CVector *direction)
 		weaponMatrix = gWeaponContactMatrix[hand];
 		haveMatrix = true;
 	}else{
-		WeaponCalibration *calibration = GetCalibration(hand, weaponType);
-		if(calibration && BuildWeaponModelMatrix(hand, *calibration, &weaponMatrix)){
+		if(BuildWeaponModelMatrix(hand, *calibration, &weaponMatrix)){
 			if(!VrBodyIK::WeaponOwnershipActive()){
 				CVector pivot, axis;
 				float angle;
@@ -2523,7 +2555,10 @@ BuildAim(int hand, int weaponType, CVector *source, CVector *direction)
 	if(!haveMatrix)
 		return false;
 
-	return BuildWeaponMuzzleRay(weaponMatrix, weaponType, source, direction);
+	WeaponCalibration defaults;
+	GetDefaultCalibration(weaponType, hand, &defaults);
+	return BuildCalibratedWeaponAim(weaponMatrix, gAimMatrix[hand], weaponType,
+		*calibration, defaults, source, direction);
 }
 
 static bool
@@ -3467,9 +3502,7 @@ GetTrackedWeaponAim(int hand, int weaponType, CVector *source,
 	if(gScopeHand != hand || gScopeWeaponType != weaponType)
 		return true;
 
-	// In both 2D dynamic-reticle overlay mode and 3D physical scope mode, shots
-	// travel authoritatively along the rifle barrel bore direction (*direction)
-	// rather than forcibly snapping to the center gaze of the HMD.
+	// Both scope modes fire along the calibrated weapon aim.
 	return true;
 }
 

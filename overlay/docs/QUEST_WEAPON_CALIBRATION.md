@@ -5,6 +5,11 @@ The heading identifies the weapon and the selected edit hand. Six submenus
 separate aim offset, aim rotation, weapon offset, weapon rotation, support
 offset, and support rotation. Each submenu contains Edit Hand, Step, X/Y/Z,
 and Back. Support grip style and the per-weapon laser switch stay on the root.
+Aim Offset moves the firing and laser origin along the controller's aim right,
+up, and forward axes. Aim Local Rotation pitches (X) and yaws (Y) the aim and
+its offset. Roll (Z) rotates the offset around the resulting aim direction, so a
+centered ray looks the same when rolled. Factory values align the ray with the
+barrel.
 
 - Left stick selects a row. L2 subtracts; R2 or A adds. Hold a trigger to repeat
   numeric changes. A or R2 also opens submenus and activates action rows.
