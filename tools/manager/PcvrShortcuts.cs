@@ -21,13 +21,16 @@ public static class PcvrShortcuts
         return Path.Combine(home,"Desktop");
     }
 
-    public static string LinuxEntry(string executable)
+    public static string LinuxEntry(string executable, string? icon = null)
     {
         if(executable.IndexOfAny(['\r','\n','\0'])>=0) throw new InvalidDataException("Invalid desktop executable path.");
         var quoted = executable.Replace("\\","\\\\").Replace("\"","\\\"").Replace("`","\\`").Replace("$","\\$").Replace("%","%%");
         // Desktop entry string escaping is applied before Exec argument parsing.
         quoted = quoted.Replace("\\","\\\\");
-        return "[Desktop Entry]\nType=Application\nName=Liberty City VR\nExec=\""+quoted+"\"\nTerminal=false\nCategories=Game;\n";
+        var entry = "[Desktop Entry]\nType=Application\nName=Liberty City VR\nExec=\""+quoted+"\"\nTerminal=false\nCategories=Game;\n";
+        if (icon is null) return entry;
+        if (icon.IndexOfAny(['\r','\n','\0']) >= 0) throw new InvalidDataException("Invalid desktop icon path.");
+        return entry + "Icon=" + icon.Replace("\\","\\\\") + "\n";
     }
 
     public static Task Create(PcvrPaths paths, CancellationToken token, string? desktop = null) =>
@@ -46,7 +49,8 @@ public static class PcvrShortcuts
         if (target == GameTarget.LinuxPcvr)
         {
             var destination = Path.Combine(desktop,"Liberty City VR.desktop");
-            File.WriteAllText(destination,LinuxEntry(executable),new UTF8Encoding(false));
+            var icon = Path.Combine(app,"libertyvr-game.png");
+            File.WriteAllText(destination,LinuxEntry(executable,File.Exists(icon) ? icon : null),new UTF8Encoding(false));
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(destination,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
         }
         else if (OperatingSystem.IsWindows()) CreateWindows(Path.Combine(desktop,"Liberty City VR.lnk"),executable);
@@ -62,7 +66,14 @@ public static class PcvrShortcuts
         try
         {
             dynamic shortcut = shell.CreateShortcut(destination);
-            try { shortcut.TargetPath=executable; shortcut.WorkingDirectory=Path.GetDirectoryName(executable); shortcut.Description="Liberty City VR"; shortcut.Save(); }
+            try
+            {
+                shortcut.TargetPath = executable;
+                shortcut.WorkingDirectory = Path.GetDirectoryName(executable);
+                shortcut.Description = "Liberty City VR";
+                shortcut.IconLocation = executable + ",0";
+                shortcut.Save();
+            }
             finally { Marshal.FinalReleaseComObject(shortcut); }
         }
         finally { Marshal.FinalReleaseComObject(shell); }

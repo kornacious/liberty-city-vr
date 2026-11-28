@@ -53,7 +53,8 @@ int main(int argc,char **argv) {
             else if(argument=="--frames") { size_t used=0; auto value=std::stoul(argv[++i],&used); if(used!=strlen(argv[i]) || value>1000000) throw std::runtime_error("Invalid frame limit."); frames=unsigned(value); }
             else throw std::runtime_error("Unknown option.");
         }
-        pcvrstartup::Defaults(pcvrstartup::ExecutableDirectory(),data,user,explicitData,explicitUser);
+        const auto app = pcvrstartup::ExecutableDirectory();
+        pcvrstartup::Defaults(app,data,user,explicitData,explicitUser);
         if(data.empty() || user.empty()) throw std::runtime_error("Provide --game-data and --user-data or pcvr-paths.ini beside the executable.");
 #ifdef LCVR_UPSTATE_ENGINE
         // Verify the pinned inventory before any engine state or save files open.
@@ -94,6 +95,11 @@ int main(int argc,char **argv) {
         if(!platform::configureDesktop(data,user)) throw std::runtime_error("Local data or Desktop media services unavailable.");
         configured=true;
         if(!Desktop::Open(user, assetvariants::settingsRoot)) throw std::runtime_error("Cannot create the desktop preview window.");
+        const auto iconPath = (app / "libertyvr-game.png").u8string();
+        if (auto *icon = SDL_LoadPNG(iconPath.c_str())) {
+            SDL_SetWindowIcon(static_cast<SDL_Window *>(Desktop::WindowHandle()), icon);
+            SDL_DestroySurface(icon);
+        }
         int result=RunDesktopGame(frames); Desktop::Close(); platform::shutdownDesktop();
 #ifdef LIBERTYVR_PORTABLE_ENGINE
         FinishStartup(result);

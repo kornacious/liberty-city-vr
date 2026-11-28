@@ -81,14 +81,25 @@ internal static class PcvrBuildChecks
             Check(PcvrBuilds.Discover(relocated).Single(b=>b.Directory.EndsWith("first")).Error is not null);
             return Task.CompletedTask;
         });
-        await test("Desktop shortcuts target current and Linux Exec escapes literal paths",async()=>
+        await test("Desktop shortcuts target current and Linux entries use the installed game icon",async()=>
         {
             var fixture=Path.Combine(root,"shortcut fixture"); var paths=new PcvrPaths(Path.Combine(fixture,"app"),"unused","unused",PcvrWorkflow.HostTarget);
             var desktop=Path.Combine(fixture,"Desktop");
             await PcvrShortcuts.Create(paths,default,desktop);
             Check(File.Exists(Path.Combine(desktop,OperatingSystem.IsWindows()?"Liberty City VR.lnk":"Liberty City VR.desktop")));
-            var entry=PcvrShortcuts.LinuxEntry("/tmp/a $b %c/libertyvr-game");
+            var entry=PcvrShortcuts.LinuxEntry("/tmp/a $b %c/libertyvr-game","/tmp/a $b %c \\d/libertyvr-game.png");
             Check(entry.Contains("%%c") && entry.Contains("\\\\$b") && !entry.Contains("--game-data"));
+            Check(entry.Contains("Icon=/tmp/a $b %c \\\\d/libertyvr-game.png\n"));
+            var linuxPaths=paths with {Target=GameTarget.LinuxPcvr};
+            var shortcutFile=Path.Combine(desktop,"Liberty City VR.desktop");
+            await PcvrShortcuts.Create(linuxPaths,default,desktop);
+            Check(!File.ReadAllText(shortcutFile).Contains("\nIcon="));
+            var app=Path.Combine(paths.Install,"current");
+            Directory.CreateDirectory(app);
+            var icon=Path.Combine(app,"libertyvr-game.png");
+            File.WriteAllText(icon,"synthetic");
+            await PcvrShortcuts.Create(linuxPaths,default,desktop);
+            Check(File.ReadAllText(shortcutFile).Contains("\nIcon="+icon.Replace("\\","\\\\")+"\n"));
         });
         await test("Linux physical packages retain target identity, paths and bundled library links",()=>
         {

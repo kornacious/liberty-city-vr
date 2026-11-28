@@ -65,8 +65,12 @@ if(LIBERTYVR_RE3_ROOT)
     set(LIBERTYVR_SOURCES game_main.cpp platform_windows.cpp WaveDecode.cpp renderdoc_windows.cpp streaming_windows.cpp DesktopGameInput.cpp
         "${LIBERTYVR_APP_DIR}/android_main.cpp" "${LIBERTYVR_APP_DIR}/xr_vulkan_session.cpp")
     include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyGameSources.cmake")
+    enable_language(RC)
+    set(game_icon_dir "${LIBERTYVR_OVERLAY_DIR}/desktop/assets")
+    set(game_icon_resource "${game_icon_dir}/libertyvr-game.rc")
+    set_source_files_properties("${game_icon_resource}" PROPERTIES OBJECT_DEPENDS "${game_icon_dir}/libertyvr-game.ico")
     foreach(game_target libertyvr-game libertyvr-upstate)
-        add_executable(${game_target} ${LIBERTYVR_SOURCES})
+        add_executable(${game_target} ${LIBERTYVR_SOURCES} "${game_icon_resource}")
         add_dependencies(${game_target} libertyvr_shaders)
         target_include_directories(${game_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_SOURCE_DIR}/compat" "${LIBERTYVR_OVERLAY_DIR}/src/xr"
@@ -75,7 +79,8 @@ if(LIBERTYVR_RE3_ROOT)
             AUDIO_ANDROID LIBERTYVR_WINDOWS WITHWINDOWS XR_USE_GRAPHICS_API_VULKAN
             LIBERTYVR_DEV_TOOLS=$<BOOL:${LIBERTYVR_DEV_TOOLS}>
             LIBERTYVR_VEHICLE_CAPTURE=0 CMAKE_NO_AUTOLINK NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-        target_compile_options(${game_target} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/compat/RuntimeCompat.h" /bigobj /MP8 /Zi)
+        target_compile_options(${game_target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_CURRENT_SOURCE_DIR}/compat/RuntimeCompat.h;/bigobj;/MP8;/Zi>")
         target_link_options(${game_target} PRIVATE /DEBUG)
         target_link_libraries(${game_target} PRIVATE librw libertyvr-desktop OpenXR::openxr_loader
             avrt winmm msacm32 mfplay mfplat mfreadwrite mfuuid ole32 propsys shlwapi shell32 dbghelp)
