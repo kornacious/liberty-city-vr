@@ -491,13 +491,20 @@ createInstance(android_app *app)
 	info.applicationInfo.applicationVersion = 905;
 	strcpy(info.applicationInfo.engineName, "re3");
 	info.applicationInfo.engineVersion = 1;
-#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
-    info.applicationInfo.apiVersion = XR_MAKE_VERSION(1,0,0);
-#else
-	info.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
-#endif
+	info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 1, XR_VERSION_PATCH(XR_CURRENT_API_VERSION));
 
-	XR_CHECK(xrCreateInstance(&info, &g.instance), "xrCreateInstance");
+	XrInstance instance = XR_NULL_HANDLE;
+	XrResult createResult = xrCreateInstance(&info, &instance);
+	if(createResult == XR_ERROR_API_VERSION_UNSUPPORTED){
+		LOGW("OpenXR 1.1 is unavailable; retrying with OpenXR 1.0");
+		info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+		instance = XR_NULL_HANDLE;
+		createResult = xrCreateInstance(&info, &instance);
+	}
+	XR_CHECK(createResult, "xrCreateInstance");
+	g.instance = instance;
+	LOGI("OpenXR API selected: %u.%u", (unsigned)XR_VERSION_MAJOR(info.applicationInfo.apiVersion),
+	     (unsigned)XR_VERSION_MINOR(info.applicationInfo.apiVersion));
 	if(g.hasRefreshRateExt){
 		const XrResult enumerateResult = xrGetInstanceProcAddr(
 			g.instance, "xrEnumerateDisplayRefreshRatesFB",
