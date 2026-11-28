@@ -4267,7 +4267,7 @@ index 99a161c6f886a86109207b5ba57998433b3eac70..70788e5ce6c9efa09d952be15b34c623
  	static int32 WorkOutPolicePresence(CVector posn, float radius);
  	static void SetMaximumWantedLevel(int32 level);
 diff --git a/src/core/World.cpp b/src/core/World.cpp
-index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198092c23a1 100644
+index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff31917c47 100644
 --- a/src/core/World.cpp
 +++ b/src/core/World.cpp
 @@ -1,4 +1,7 @@
@@ -4278,10 +4278,11 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  #include "Camera.h"
  #include "CarCtrl.h"
  #include "CopPed.h"
-@@ -22,6 +25,10 @@
+@@ -22,6 +25,11 @@
  #include "TempColModels.h"
  #include "WaterLevel.h"
  #include "World.h"
++#include <cmath>
 +#include "VrPlayerTraversal.h"
 +#ifdef GTA_VR_WEAPONS
 +#include "VrRagdoll.h"
@@ -4289,7 +4290,79 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  
  
  #define OBJECT_REPOSITION_OFFSET_Z 2.0f
-@@ -336,6 +343,7 @@ CWorld::ProcessLineOfSightSectorList(CPtrList &list, const CColLine &line, CColP
+@@ -160,6 +168,12 @@ CWorld::CameraToIgnoreThisObject(CEntity *ent)
+ 	return ((CObject *)ent)->m_bCameraToAvoidThisObject != 1;
+ }
+ 
++static bool
++IsFiniteCollisionPoint(const CVector &point)
++{
++	return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
++}
++
+ bool
+ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoint &point, CEntity *&entity,
+                            bool checkBuildings, bool checkVehicles, bool checkPeds, bool checkObjects,
+@@ -170,15 +184,16 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
+ 	int y1, y2;
+ 	float dist;
+ 
+-	AdvanceCurrentScanCode();
+-
+ 	entity = nil;
++	if(!IsFiniteCollisionPoint(point1) || !IsFiniteCollisionPoint(point2)) return false;
++	AdvanceCurrentScanCode();
+ 	dist = 1.0f;
+ 
+-	xstart = GetSectorIndexX(point1.x);
+-	ystart = GetSectorIndexY(point1.y);
+-	xend = GetSectorIndexX(point2.x);
+-	yend = GetSectorIndexY(point2.y);
++	// Keep the ray intact while limiting traversal to the collision grid.
++	xstart = GetClampedSectorIndexX(point1.x);
++	ystart = GetClampedSectorIndexY(point1.y);
++	xend = GetClampedSectorIndexX(point2.x);
++	yend = GetClampedSectorIndexY(point2.y);
+ 
+ #define LOSARGS                                                                                                        \
+ 	CColLine(point1, point2), point, dist, entity, checkBuildings, checkVehicles, checkPeds, checkObjects,         \
+@@ -207,7 +222,7 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
+ 			float m = (point2.y - point1.y) / (point2.x - point1.x);
+ 
+ 			y1 = ystart;
+-			y2 = GetSectorIndexY((GetWorldX(xstart + 1) - point1.x) * m + point1.y);
++			y2 = GetClampedSectorIndexY((GetWorldX(xstart + 1) - point1.x) * m + point1.y);
+ 			if(y1 < y2)
+ 				for(y = y1; y <= y2; y++) ProcessLineOfSightSector(*GetSector(xstart, y), LOSARGS);
+ 			else
+@@ -215,7 +230,7 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
+ 
+ 			for(x = xstart + 1; x < xend; x++) {
+ 				y1 = y2;
+-				y2 = GetSectorIndexY((GetWorldX(x + 1) - point1.x) * m + point1.y);
++				y2 = GetClampedSectorIndexY((GetWorldX(x + 1) - point1.x) * m + point1.y);
+ 				if(y1 < y2)
+ 					for(y = y1; y <= y2; y++) ProcessLineOfSightSector(*GetSector(x, y), LOSARGS);
+ 				else
+@@ -233,7 +248,7 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
+ 			float m = (point2.y - point1.y) / (point2.x - point1.x);
+ 
+ 			y1 = ystart;
+-			y2 = GetSectorIndexY((GetWorldX(xstart) - point1.x) * m + point1.y);
++			y2 = GetClampedSectorIndexY((GetWorldX(xstart) - point1.x) * m + point1.y);
+ 			if(y1 < y2)
+ 				for(y = y1; y <= y2; y++) ProcessLineOfSightSector(*GetSector(xstart, y), LOSARGS);
+ 			else
+@@ -241,7 +256,7 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
+ 
+ 			for(x = xstart - 1; x > xend; x--) {
+ 				y1 = y2;
+-				y2 = GetSectorIndexY((GetWorldX(x) - point1.x) * m + point1.y);
++				y2 = GetClampedSectorIndexY((GetWorldX(x) - point1.x) * m + point1.y);
+ 				if(y1 < y2)
+ 					for(y = y1; y <= y2; y++) ProcessLineOfSightSector(*GetSector(x, y), LOSARGS);
+ 				else
+@@ -336,6 +351,7 @@ CWorld::ProcessLineOfSightSectorList(CPtrList &list, const CColLine &line, CColP
  			e->m_scanCode = GetCurrentScanCode();
  
  			if(e->IsPed()) {
@@ -4297,7 +4370,19 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  				if(e->bUsesCollision || deadPeds && ((CPed *)e)->m_nPedState == PED_DEAD) {
  #ifdef PED_SKIN
  					if(IsClumpSkinned(e->GetClump()))
-@@ -445,6 +453,7 @@ CWorld::ProcessVerticalLineSectorList(CPtrList &list, const CColLine &line, CCol
+@@ -378,9 +394,10 @@ CWorld::ProcessVerticalLine(const CVector &point1, float z2, CColPoint &point, C
+                             bool checkVehicles, bool checkPeds, bool checkObjects, bool checkDummies,
+                             bool ignoreSeeThrough, CStoredCollPoly *poly)
+ {
++	if(!IsFiniteCollisionPoint(point1) || !std::isfinite(z2)) return false;
+ 	AdvanceCurrentScanCode();
+ 	CVector point2(point1.x, point1.y, z2);
+-	return ProcessVerticalLineSector(*GetSector(GetSectorIndexX(point1.x), GetSectorIndexY(point1.y)),
++	return ProcessVerticalLineSector(*GetSector(GetClampedSectorIndexX(point1.x), GetClampedSectorIndexY(point1.y)),
+ 	                                 CColLine(point1, point2), point, entity, checkBuildings, checkVehicles,
+ 	                                 checkPeds, checkObjects, checkDummies, ignoreSeeThrough, poly);
+ }
+@@ -445,6 +462,7 @@ CWorld::ProcessVerticalLineSectorList(CPtrList &list, const CColLine &line, CCol
  			e->m_scanCode = GetCurrentScanCode();
  
  			colmodel = CModelInfo::GetColModel(e->GetModelIndex());
@@ -4305,7 +4390,61 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  			if(CCollision::ProcessVerticalLine(line, e->GetMatrix(), *colmodel, point, mindist,
  			                                   ignoreSeeThrough, poly))
  				entity = e;
-@@ -956,6 +965,7 @@ CWorld::TestSphereAgainstSectorList(CPtrList &list, CVector spherePos, float rad
+@@ -467,12 +485,13 @@ CWorld::GetIsLineOfSightClear(const CVector &point1, const CVector &point2, bool
+ 	int y, ystart, yend;
+ 	int y1, y2;
+ 
++	if(!IsFiniteCollisionPoint(point1) || !IsFiniteCollisionPoint(point2)) return true;
+ 	AdvanceCurrentScanCode();
+ 
+-	xstart = GetSectorIndexX(point1.x);
+-	ystart = GetSectorIndexY(point1.y);
+-	xend = GetSectorIndexX(point2.x);
+-	yend = GetSectorIndexY(point2.y);
++	xstart = GetClampedSectorIndexX(point1.x);
++	ystart = GetClampedSectorIndexY(point1.y);
++	xend = GetClampedSectorIndexX(point2.x);
++	yend = GetClampedSectorIndexY(point2.y);
+ 
+ #define LOSARGS                                                                                                        \
+ 	CColLine(point1, point2), checkBuildings, checkVehicles, checkPeds, checkObjects, checkDummies,                \
+@@ -505,7 +524,7 @@ CWorld::GetIsLineOfSightClear(const CVector &point1, const CVector &point2, bool
+ 			float m = (point2.y - point1.y) / (point2.x - point1.x);
+ 
+ 			y1 = ystart;
+-			y2 = GetSectorIndexY((GetWorldX(xstart + 1) - point1.x) * m + point1.y);
++			y2 = GetClampedSectorIndexY((GetWorldX(xstart + 1) - point1.x) * m + point1.y);
+ 			if(y1 < y2) {
+ 				for(y = y1; y <= y2; y++)
+ 					if(!GetIsLineOfSightSectorClear(*GetSector(xstart, y), LOSARGS)) return false;
+@@ -516,7 +535,7 @@ CWorld::GetIsLineOfSightClear(const CVector &point1, const CVector &point2, bool
+ 
+ 			for(x = xstart + 1; x < xend; x++) {
+ 				y1 = y2;
+-				y2 = GetSectorIndexY((GetWorldX(x + 1) - point1.x) * m + point1.y);
++				y2 = GetClampedSectorIndexY((GetWorldX(x + 1) - point1.x) * m + point1.y);
+ 				if(y1 < y2) {
+ 					for(y = y1; y <= y2; y++)
+ 						if(!GetIsLineOfSightSectorClear(*GetSector(x, y), LOSARGS))
+@@ -542,7 +561,7 @@ CWorld::GetIsLineOfSightClear(const CVector &point1, const CVector &point2, bool
+ 			float m = (point2.y - point1.y) / (point2.x - point1.x);
+ 
+ 			y1 = ystart;
+-			y2 = GetSectorIndexY((GetWorldX(xstart) - point1.x) * m + point1.y);
++			y2 = GetClampedSectorIndexY((GetWorldX(xstart) - point1.x) * m + point1.y);
+ 			if(y1 < y2) {
+ 				for(y = y1; y <= y2; y++)
+ 					if(!GetIsLineOfSightSectorClear(*GetSector(xstart, y), LOSARGS)) return false;
+@@ -553,7 +572,7 @@ CWorld::GetIsLineOfSightClear(const CVector &point1, const CVector &point2, bool
+ 
+ 			for(x = xstart - 1; x > xend; x--) {
+ 				y1 = y2;
+-				y2 = GetSectorIndexY((GetWorldX(x) - point1.x) * m + point1.y);
++				y2 = GetClampedSectorIndexY((GetWorldX(x) - point1.x) * m + point1.y);
+ 				if(y1 < y2) {
+ 					for(y = y1; y <= y2; y++)
+ 						if(!GetIsLineOfSightSectorClear(*GetSector(x, y), LOSARGS))
+@@ -956,6 +975,7 @@ CWorld::TestSphereAgainstSectorList(CPtrList &list, CVector spherePos, float rad
  
  				if(e->GetBoundRadius() + radius > distance) {
  					CColModel *eCol = CModelInfo::GetColModel(e->GetModelIndex());
@@ -4313,7 +4452,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  					int collidedSpheres =
  					    CCollision::ProcessColModels(sphereMat, OurColModel, e->GetMatrix(), *eCol,
  					                                 gaTempSphereColPoints, nil, nil);
-@@ -1840,7 +1850,9 @@ CWorld::RemoveStaticObjects()
+@@ -1840,7 +1860,9 @@ CWorld::RemoveStaticObjects()
  void
  CWorld::Process(void)
  {
@@ -4324,7 +4463,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  
  	if(bProcessCutsceneOnly) {
  		for(int i = 0; i < NUMCUTSCENEOBJECTS; i++) {
-@@ -1862,6 +1874,12 @@ CWorld::Process(void)
+@@ -1862,6 +1884,12 @@ CWorld::Process(void)
  		CRecordDataForChase::ProcessControlCars();
  		CRecordDataForChase::SaveOrRetrieveCarPositions();
  	} else {
@@ -4337,7 +4476,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
  			CEntity *movingEnt = (CEntity *)node->item;
  #ifdef FIX_BUGS // from VC
-@@ -2001,9 +2019,10 @@ CWorld::Process(void)
+@@ -2001,9 +2029,10 @@ CWorld::Process(void)
  		CMessages::Process();
  		Players[PlayerInFocus].Process();
  		CRecordDataForChase::SaveOrRetrieveCarPositions();
@@ -4350,7 +4489,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  			RemoveFallenCars();
  		}
  	}
-@@ -2013,6 +2032,9 @@ void
+@@ -2013,6 +2042,9 @@ void
  CWorld::TriggerExplosion(const CVector &position, float fRadius, float fPower, CEntity *pCreator,
                           bool bProcessVehicleBombTimer)
  {
@@ -4360,7 +4499,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  	CVector2D vecStartPos(position.x - fRadius, position.y - fRadius);
  	CVector2D vecEndPos(position.x + fRadius, position.y + fRadius);
  	const int32 nStartX = Max(GetSectorIndexX(vecStartPos.x), 0);
-@@ -2038,6 +2060,7 @@ CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &position, floa
+@@ -2038,6 +2070,7 @@ CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &position, floa
  {
  	for(CPtrNode *pNode = list.first; pNode; pNode = pNode->next) {
  		CPhysical *pEntity = (CPhysical *)pNode->item;
@@ -4369,20 +4508,24 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..c52a2030e20724c25a74b2b8dc9e2198
  		float fMagnitude = vecDistance.Magnitude();
  		if(fRadius > fMagnitude) {
 diff --git a/src/core/World.h b/src/core/World.h
-index 05482d574dec02b35d3138a874932473ae68a629..e50cfdf0aeace70084643f21ff464b5d0d6c8d40 100644
+index 05482d574dec02b35d3138a874932473ae68a629..3bb53dc110eea351b7e7fb4861cf49a3cbea7de2 100644
 --- a/src/core/World.h
 +++ b/src/core/World.h
-@@ -126,6 +126,14 @@ public:
+@@ -126,6 +126,18 @@ public:
  	static float GetSectorY(float f) { return ((f - WORLD_MIN_Y)/SECTOR_SIZE_Y); }
  	static int GetSectorIndexX(float f) { return (int)GetSectorX(f); }
  	static int GetSectorIndexY(float f) { return (int)GetSectorY(f); }
 +	static int GetClampedSectorIndexX(float f) {
-+		int x = GetSectorIndexX(f);
-+		return x < 0 ? 0 : x > NUMSECTORS_X-1 ? NUMSECTORS_X-1 : x;
++		const float sector = GetSectorX(f);
++		if(!(sector >= 0.0f)) return 0;
++		if(sector >= NUMSECTORS_X) return NUMSECTORS_X - 1;
++		return (int)sector;
 +	}
 +	static int GetClampedSectorIndexY(float f) {
-+		int y = GetSectorIndexY(f);
-+		return y < 0 ? 0 : y > NUMSECTORS_Y-1 ? NUMSECTORS_Y-1 : y;
++		const float sector = GetSectorY(f);
++		if(!(sector >= 0.0f)) return 0;
++		if(sector >= NUMSECTORS_Y) return NUMSECTORS_Y - 1;
++		return (int)sector;
 +	}
  	static float GetWorldX(int x) { return x*SECTOR_SIZE_X + WORLD_MIN_X; }
  	static float GetWorldY(int y) { return y*SECTOR_SIZE_Y + WORLD_MIN_Y; }
