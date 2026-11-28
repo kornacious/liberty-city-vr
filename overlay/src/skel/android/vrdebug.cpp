@@ -2574,8 +2574,7 @@ IsMenuItemVisible(int page, int item)
 		const bool bikeDriven = driven && !wheelKind;
 		switch(item){
 		case VR_VEHICLE_WINDOWS_VISIBLE:
-			return kind == 0 && !thirdPerson &&
-				!strcmp(OculusVR::GetQuestVehicleKindDrivingTypeName(), "IMMERSIVE");
+			return kind == 0 && !thirdPerson;
 		case VR_VEHICLE_FORWARD_FIRE:
 			return !driven && kind != 2;
 		case VR_VEHICLE_WHEEL_VISIBLE:
@@ -3957,7 +3956,7 @@ VrDebugUpdate(const PadInput &in)
 					direction*repeatMagnitude);
 				break;
 			case VR_VEHICLE_WINDOWS_VISIBLE:
-				OculusVR::ToggleQuestImmersiveCarWindowsVisible();
+				OculusVR::ToggleQuestCarWindowsVisible();
 				break;
 			case VR_VEHICLE_PAGE:
 				gVrVehicleSubpage = 1-gVrVehicleSubpage;
@@ -5267,8 +5266,8 @@ DrawQuestVehiclePage(void)
 		strcpy(rows[VR_VEHICLE_MODEL_SEAT_FORWARD], "MODEL FORWARD  < ENTER VEHICLE >");
 	}
 	snprintf(rows[VR_VEHICLE_WINDOWS_VISIBLE], sizeof(rows[0]),
-		"IMMERSIVE CAR WINDOWS  < %s >",
-		OculusVR::AreQuestImmersiveCarWindowsVisible() ? "VISIBLE" : "HIDDEN");
+		"SHOW CAR WINDOWS  < %s >",
+		OculusVR::AreQuestCarWindowsVisible() ? "VISIBLE" : "HIDDEN");
 	snprintf(rows[VR_VEHICLE_PAGE], sizeof(rows[0]),
 		"%s  < OPEN >", gVrVehicleSubpage ? "VIEW SETTINGS (1/2)" : "CONTROLS (2/2)");
 	snprintf(rows[VR_VEHICLE_MOTION_HAND], sizeof(rows[0]),

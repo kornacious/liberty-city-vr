@@ -15,8 +15,9 @@ Ambient bathroom and stair cameras no longer take over the player view. Train
 passenger views retain the body, tracked hands and immersive HUD, with adjusted
 eye/neck clearance. R3 switches cinematic views.
 
-Vehicles settings include immersive car windows and digital/analog speedometers
-with shared placement. The Dodo uses full fixed-wing flight physics. Optional
+Show Car Windows is available in first-person car view with Default, Motion and
+Immersive driving. Vehicles settings include digital/analog speedometers with
+shared placement. The Dodo uses full fixed-wing flight physics. Optional
 pistol/SMG dual wielding uses separate magazines; the rocket launcher requires
 both hands. Holster grab distance is adjustable independently of front holster
 placement. See the [weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.

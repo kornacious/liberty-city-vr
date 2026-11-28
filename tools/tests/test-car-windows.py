@@ -46,8 +46,7 @@ static CVehicle *FindPlayerVehicle(){return active;}
 static CPlayerPed *FindPlayerPed(){return &player;}
 static CVehicle *GetActivePlayerCar(){return active && active->IsCar()?active:nil;}
 static bool IsQuestVehicleThirdPerson(){return thirdPerson;}
-static int GetDrivingTypeForVehicle(CVehicle*){return drivingType;}
-static bool gImmersiveCarWindowsVisible=true;
+static bool gCarWindowsVisible=true;
 static int saved=-1;
 static void SaveSetting(const char *key,int value){assert(!strcmp(key,"ImmersiveCarWindowsVisible"));saved=value;}
 static int gVrVehicleSubpage=0,kind=0;
@@ -56,20 +55,15 @@ namespace OculusVR {
 int GetQuestVehicleKind(){return kind;}
 bool IsQuestVehicleKindThirdPerson(){return thirdPerson;}
 bool IsQuestVehicleKindDrivingDefault(){return drivingType==VR_DRIVING_DEFAULT;}
-const char *GetQuestVehicleKindDrivingTypeName(){return drivingType==VR_DRIVING_IMMERSIVE?"IMMERSIVE":"OTHER";}
 bool HasQuestDefaultVehicleViewOffsetTarget(){return defaultSeat;}
 bool HasQuestVehicleSeatCalibrationTarget(){return seat;}
 }
 '''
 production = ''.join(function(driving, signature) for signature in [
-    'IsDrivingEnvironmentActive()', 'IsImmersiveEnvironmentActive()',
-    'IsImmersiveCarActive(CVehicle *expected = nil)',
-    'bool AreQuestImmersiveCarWindowsVisible()',
-    'void ToggleQuestImmersiveCarWindowsVisible()',
+    'bool\nIsFirstPersonDrivingEnvironmentActive(CVehicle *vehicle)',
+    'bool AreQuestCarWindowsVisible()',
+    'void ToggleQuestCarWindowsVisible()',
     'bool ShouldHideQuestCarWindows(CVehicle *vehicle)'])
-# The first three definitions put their return types on the preceding line.
-for signature in ['IsDrivingEnvironmentActive()', 'IsImmersiveEnvironmentActive()', 'IsImmersiveCarActive(CVehicle *expected = nil)']:
-    production = production.replace(signature, 'bool '+signature, 1)
 production += block(menu, 'enum eVrVehicleMenuItem') + ';\n'
 vehicle_visibility = block(menu, 'if(page == VR_MENU_PAGE_VEHICLE)')
 production += 'bool visible(int item){int page=0; const int VR_MENU_PAGE_VEHICLE=0;'+vehicle_visibility+'return false;}\n'
@@ -91,7 +85,7 @@ if len(sys.argv) > 1:
     production += 'namespace OculusVR {using ::ShouldHideQuestCarWindows;} namespace rw {namespace vulkan {using ::setHideVehicleWindows;using ::getHideVehicleWindows;}}\n'
     production += 'static bool glassDrawn,bodyDrawn,windscreenDrawn;void render(CVehicle *e){'+begin+'Material glass{{96}},body{{255}};glassDrawn=meshVisible(&glass);bodyDrawn=meshVisible(&body);windscreenDrawn=false;for(int i=0;i<1;++i){bool isWindscreen=true;'+windscreen+'windscreenDrawn=true;}'+end+'}\n'
     scope_checks = r"""
- thirdPerson=false;drivingType=VR_DRIVING_IMMERSIVE;ToggleQuestImmersiveCarWindowsVisible();
+ thirdPerson=false;drivingType=VR_DRIVING_DEFAULT;ToggleQuestCarWindowsVisible();
  render(&car);assert(!glassDrawn && bodyDrawn && !windscreenDrawn && !getHideVehicleWindows());
  render(&other);assert(glassDrawn && bodyDrawn && windscreenDrawn && !getHideVehicleWindows());
  thirdPerson=true;render(&car);assert(glassDrawn && bodyDrawn && windscreenDrawn);
@@ -101,13 +95,17 @@ else:
 
 checks = r'''
 int main(){
- assert(AreQuestImmersiveCarWindowsVisible());
+ assert(AreQuestCarWindowsVisible());
  assert(!ShouldHideQuestCarWindows(&car));
- ToggleQuestImmersiveCarWindowsVisible(); assert(saved==0);
+ ToggleQuestCarWindowsVisible(); assert(saved==0);
  assert(ShouldHideQuestCarWindows(&car));
  assert(!ShouldHideQuestCarWindows(&other)); assert(!ShouldHideQuestCarWindows(nullptr));
  thirdPerson=true; assert(!ShouldHideQuestCarWindows(&car)); thirdPerson=false;
- for(int mode:{VR_DRIVING_DEFAULT,VR_DRIVING_MOTION}){drivingType=mode;assert(!ShouldHideQuestCarWindows(&car));}
+ for(int mode:{VR_DRIVING_DEFAULT,VR_DRIVING_MOTION,VR_DRIVING_IMMERSIVE}){
+  drivingType=mode;
+  assert(ShouldHideQuestCarWindows(&car));
+  thirdPerson=true;assert(!ShouldHideQuestCarWindows(&car));thirdPerson=false;
+ }
  drivingType=VR_DRIVING_IMMERSIVE;
  gVrFirstPersonActive=false; assert(!ShouldHideQuestCarWindows(&car)); gVrFirstPersonActive=true;
  CCutsceneMgr::running=true; assert(!ShouldHideQuestCarWindows(&car)); CCutsceneMgr::running=false;
@@ -115,7 +113,7 @@ int main(){
  car.pDriver=nullptr; assert(!ShouldHideQuestCarWindows(&car)); car.pDriver=&player;
  car.car=false; assert(!ShouldHideQuestCarWindows(&car)); car.car=true;
  active=nullptr; assert(!ShouldHideQuestCarWindows(&car)); active=&car;
- ToggleQuestImmersiveCarWindowsVisible(); assert(saved==1 && !ShouldHideQuestCarWindows(&car));
+ ToggleQuestCarWindowsVisible(); assert(saved==1 && !ShouldHideQuestCarWindows(&car));
  // Every kind, mode, view and seat context must fit on both pages.
  int contexts=0,maxRows=0;
  for(kind=0;kind<3;++kind) for(drivingType=0;drivingType<3;++drivingType)
@@ -127,7 +125,7 @@ int main(){
    assert(rows>2);assert(158+(rows-1)*32+18<694);
    if(rows>maxRows)maxRows=rows;
    assert(visible(VR_VEHICLE_PAGE)&&visible(VR_VEHICLE_BACK)&&visible(VR_VEHICLE_KIND));
-   assert(visible(VR_VEHICLE_WINDOWS_VISIBLE)==(gVrVehicleSubpage==0 && kind==0 && !third && drivingType==VR_DRIVING_IMMERSIVE));
+   assert(visible(VR_VEHICLE_WINDOWS_VISIBLE)==(gVrVehicleSubpage==0 && kind==0 && !third));
    ++contexts;
   }
  }
@@ -137,7 +135,7 @@ int main(){
  assert(!meshVisible(&glass)&&meshVisible(&body)&&meshVisible(nullptr));
  for(int alpha=0;alpha<255;++alpha){glass.color.alpha=alpha;assert(!meshVisible(&glass));}
  assert(setHideVehicleWindows(0)==1);assert(meshVisible(&glass));
- printf("Car windows: immersive/third-person/motion gates, persistence toggle, glass/body separation and %d menu contexts passed (maximum %d rows).\n",contexts,maxRows);
+ printf("Car windows: all driving modes, view gates, persistence toggle, glass/body separation and %d menu contexts passed (maximum %d rows).\n",contexts,maxRows);
 }
 '''
 # initializer_list is used by the mode boundary cases.
