@@ -519,14 +519,9 @@ GetDrivingTypeForVehicle(CVehicle *vehicle)
 }
 
 static bool
-IsDrivingEnvironmentActive()
+IsFirstPersonDrivingEnvironmentActive(CVehicle *vehicle)
 {
-	LoadDrivingSettings();
-	CVehicle *vehicle = FindPlayerVehicle();
-	// The third-person view has no cockpit to reach into, so the physical
-	// wheel and motion steering stay off and the controls remain DEFAULT.
 	if(IsQuestVehicleThirdPerson() ||
-	   GetDrivingTypeForVehicle(vehicle) == VR_DRIVING_DEFAULT ||
 	   !gVrFirstPersonActive ||
 	   gGameState != GS_PLAYING_GAME ||
 	   FrontEndMenuManager.m_bGameNotLoaded ||
@@ -540,6 +535,15 @@ IsDrivingEnvironmentActive()
 	CPlayerPed *player = FindPlayerPed();
 	return player && !player->DyingOrDead() && vehicle &&
 		vehicle->pDriver == player;
+}
+
+static bool
+IsDrivingEnvironmentActive()
+{
+	LoadDrivingSettings();
+	CVehicle *vehicle = FindPlayerVehicle();
+	return GetDrivingTypeForVehicle(vehicle) != VR_DRIVING_DEFAULT &&
+		IsFirstPersonDrivingEnvironmentActive(vehicle);
 }
 
 static bool
@@ -2611,6 +2615,7 @@ GetQuestVehicleHudAnchor(CMatrix *matrix)
 	return true;
 }
 bool IsImmersiveCarDrivingActive() { return IsImmersiveCarActive(); }
+bool IsVehicleMirrorDrivingActive(CVehicle *vehicle) { return IsFirstPersonDrivingEnvironmentActive(vehicle); }
 bool IsImmersiveBikeDrivingActive() { return IsImmersiveBikeActive(); }
 bool IsVrCarDrivingActive() { return IsVrCarActive(); }
 bool IsVrBikeDrivingActive() { return IsVrBikeActive(); }

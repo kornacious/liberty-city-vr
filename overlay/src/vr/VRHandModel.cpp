@@ -324,7 +324,7 @@ Render(int hand, const CVector &position, const CVector &right,
 	bool rendered = false;
 	if(GameRender::BeginImmediate3D(&mesh.renderVertices[0], (uint32)mesh.renderVertices.size(), nil,
 	   rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA|rwIM3D_VERTEXUV,
-	   GameRender::IMMEDIATE3D_DRAW_VR_HAND)){
+	   GameRender::IMMEDIATE3D_DRAW_VR_HAND_MESH)){
 		rendered = GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST,
 			&mesh.indices[0], (int32)mesh.indices.size());
 		GameRender::EndImmediate3D();

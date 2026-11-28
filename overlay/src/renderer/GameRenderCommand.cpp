@@ -135,6 +135,7 @@ public:
 		rw::vulkan::setIm3DWater(
 			command.role == IMMEDIATE3D_DRAW_WATER);
 		rw::vulkan::setPhysicalScopeDrawRole(
+			command.role == IMMEDIATE3D_DRAW_VR_HAND_MESH ? rw::vulkan::AUXILIARY_DRAW_MIRROR_HAND :
 			command.role == IMMEDIATE3D_DRAW_VR_SCOPE ? 2 :
 			(command.role == IMMEDIATE3D_DRAW_VR_HAND ||
 			 command.role == IMMEDIATE3D_DRAW_VR_LASER ? 1 : 0));

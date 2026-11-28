@@ -547,7 +547,7 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
     VkBuffer indices, VkDeviceSize indexOffset, uint32 count, uint32 first,
     const uint32 *boneOffset = nil, Atomic *atomic = nil, const VkDescriptorSet *neoTextures = nil);
 bool32 physicalScopeCaptureActive(void);
-VkDescriptorSet uploadPhysicalScopeScene(const SceneData &scene);
+VkDescriptorSet uploadPhysicalScopeScene(const SceneData &scene, int32 slot = 0);
 
 // Stall checkpoints, provided by the application layer. Same binary, so this
 // is just a forward declaration rather than a dependency.

@@ -57,12 +57,10 @@ ADB or headset. Choose the corresponding prepared game-data folder for geometry.
 
 The editor labels the converted `modelsets/modern` collection **Original Xbox**.
 Existing Modern/Xbox selections and `xbox:` calibration IDs remain compatible.
-The game installs complete bases through **Build and install**. To preview a
-current installation, point **GTA III folder** directly at `variants/pc` or
-`variants/xbox` so the editor can read its `data` and `models` directories.
-The editor reads that folder through its Classic (root) lookup, which selects
-Classic placement records even when previewing Xbox geometry. Its Original
-Xbox preview option still looks for the older nested layout.
+The game installs complete bases through **Build and install**. Point **GTA III
+folder** at the prepared game-data root containing the variant folders. The
+editor reads each installed variant from its own archive and uses the matching
+placement records. Selecting a variant subfolder also opens its prepared root.
 
 Templates in `vehicle_placements.template.ini` are shared across targets. Quest
 personal overrides keep their existing workspace-root path; PCVR personal overrides
@@ -157,6 +155,22 @@ selections reopen as Original Xbox. These placement records retain the `xbox:` s
 prefix for compatibility with the game's HD calibration identity; existing
 placement files are preserved. Shared tyre and rim textures also come from
 `models/MISC.TXD` in the selected base game folder.
+
+## Mirror placement
+
+Select a left, centre or right mirror in **Element**. The preview outlines the
+fitted face. Position is relative to its mesh frame, while width and height
+are in centimetres. **Fit to mesh face** takes a viewport click and fits the
+position, angle and size to the connected surface on the selected mount. A
+factory fit remains the default after resetting the selected layer. Unfitted
+mirrors are disabled by default and can be enabled individually.
+
+The headset menu under **Vehicles → Mirrors** uses the same per-model and
+per-variant fields and saves personal overrides for the active car. In
+**Aim and quality**, aim pitch, yaw and roll adjust the reflected view while
+the glass stays fitted to the model. Draw distance is limited by the game’s
+available world geometry. Resolution has three presets, and update rate runs
+every frame or every two to six frames.
 
 ## Application preferences
 

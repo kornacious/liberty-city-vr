@@ -407,7 +407,7 @@ struct Application {
     }
 };
 
-void verifyProbePixels(Application &app, int grey = -1, bool textured = false) {
+void verifyProbePixels(Application &app, int grey = -1, bool textured = false, bool vehicleMirror = false) {
     struct Readback {
         VkDevice device;
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -485,17 +485,35 @@ void verifyProbePixels(Application &app, int grey = -1, bool textured = false) {
                     throw std::runtime_error("Encoded colour changed at the sRGB/UNORM attachment boundary.");
         }
     }
-    uint64_t count[2]{}, sumX[2]{};
+    uint64_t count[2]{}, sumX[2]{}, reflected[2]{};
     for(uint32_t eye = 0; eye < 2; ++eye)
         for(uint32_t y = 0; y < app.height; ++y)
             for(uint32_t x = 0; x < app.width; ++x) {
                 const auto *pixel = pixels + ((size_t(eye)*app.height+y)*app.width+x)*4;
                 if(pixel[0] < 120 && pixel[1] > 130 && pixel[2] > 150) { ++count[eye]; sumX[eye] += x; }
+                if(pixel[0] > 200 && pixel[1] < 100 && pixel[2] < 100) ++reflected[eye];
             }
     std::cout << "Stereo geometry pixels: left=" << count[0] << ", right=" << count[1] << '\n';
     if(count[0] < 500 || count[1] < 500) throw std::runtime_error("Missing triangle pixels in one or both eye layers.");
     if(double(sumX[0])/count[0] <= double(sumX[1])/count[1] + 1.0)
         throw std::runtime_error("Expected stereo disparity is missing or reversed.");
+    if(vehicleMirror && (reflected[0] < 100 || reflected[1] < 100))
+        throw std::runtime_error("Tracked hand geometry did not appear in the sampled mirror in both eyes.");
+    if(vehicleMirror) std::cout << "Vehicle mirror probe passed: presets, update cadence and reflected hand geometry.\n";
+}
+
+void probeMirrorTriangle(float x, float z, float size, bool textured) {
+    rw::vulkan::Im3DVertex vertices[3]{};
+    for(int i = 0; i < 3; i++) {
+        auto &vertex = vertices[i];
+        vertex.position = {x+(i == 0 ? -size : i == 1 ? size : 0.0f), i == 2 ? size : -size, z};
+        vertex.u = vertex.v = .5f;
+        vertex.setColor(255, textured ? 255 : 40, textured ? 255 : 40, 255);
+    }
+    rw::uint16 indices[] = {0, 1, 2};
+    rw::vulkan::im3DTransform(vertices, 3, nullptr, textured ? rw::im3d::VERTEXUV : 0);
+    rw::vulkan::im3DRenderIndexedPrimitive(rw::PRIMTYPETRILIST, indices, 3);
+    rw::vulkan::im3DEnd();
 }
 
 int vulkanProbe(bool render = false, bool colour = false, bool textures = false, bool burst = false, bool mirror = false) {
@@ -585,6 +603,7 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
                 preview[y*48+x]=(x>8+eye*4&&x<40&&y>8&&y<40)?(unsigned char)(64+y*3):0;
             return preview;
         });
+        const bool vehicleMirror = !colour && !textures && !mirror;
         for(int i = 0; i < (mirror ? 60 : burst ? 1 : colour ? 9 : 5); ++i) {
             if(mirror){
                 Desktop::Pump();
@@ -637,6 +656,32 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
                 rw::vulkan::renderdevice.setRenderState(rw::TEXTUREFILTER,reinterpret_cast<void*>(rw::Texture::LINEARMIPLINEAR));
                 rw::vulkan::renderdevice.setRenderState(rw::VERTEXALPHA,reinterpret_cast<void*>(0));
             }
+            if(vehicleMirror) {
+                const float centre[] = {0,0,-.6f}, rightAxis[] = {1,0,0}, up[] = {0,1,0};
+                const float normal[] = {0,0,1}, head[] = {0,0,0};
+                for(int slot = 0; slot < rw::vulkan::VEHICLE_MIRROR_COUNT; slot++)
+                    if(!rw::vulkan::setVehicleMirrorFrame(slot, centre, rightAxis, up, normal, .35f, .25f, head, 30, slot, 2))
+                        throw std::runtime_error("Failed to set the synthetic vehicle mirror projection.");
+                const float behind[] = {0,0,.5f};
+                if(bool(rw::vulkan::isVehicleMirrorWorldSphereVisible(behind, .1f)) != (i%2 == 0))
+                    throw std::runtime_error("Vehicle mirror capture ignored the requested frame interval.");
+                rw::vulkan::endVehicleMirrorCapture();
+                const auto oldRole = rw::vulkan::setPhysicalScopeDrawRole(rw::vulkan::AUXILIARY_DRAW_MIRROR_HAND);
+                probeMirrorTriangle(0, .5f, .75f, false);
+                rw::vulkan::setPhysicalScopeDrawRole(oldRole);
+                if(i > 0) {
+                    for(int slot = 0; slot < rw::vulkan::VEHICLE_MIRROR_COUNT; slot++) {
+                        const auto *raster = rw::vulkan::getVehicleMirrorRaster(slot);
+                        int32_t width, height;
+                        rw::vulkan::getVehicleMirrorResolution(slot, slot, width, height);
+                        if(!raster || raster->width != width || raster->height != height)
+                            throw std::runtime_error("Wrong vehicle mirror raster size.");
+                    }
+                    rw::vulkan::renderdevice.setRenderState(rw::TEXTURERASTER, rw::vulkan::getVehicleMirrorRaster(1));
+                    probeMirrorTriangle(.8f, -2, .24f, true);
+                    rw::vulkan::renderdevice.setRenderState(rw::TEXTURERASTER, nullptr);
+                }
+            }
             XrPosef triangle{{0,0,0,1},{0,0,-2}}; app.triangle(triangle,0.35f,false,textures);
             rw::vulkan::endFrame(); vkCheck(vkQueueWaitIdle(app.queue),"probe GPU completion");
             if(mirror){Desktop::Present(app.probeImage,output,app.width,app.height);Desktop::EndUi();}
@@ -647,7 +692,7 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
                 sampleTexture->destroy();
             }
         }
-        if(!colour && !textures) verifyProbePixels(app);
+        if(!colour && !textures) verifyProbePixels(app,-1,false,vehicleMirror);
         if(mirror && Desktop::PresentedFrames()==0)throw std::runtime_error("Desktop mirror presented no frames.");
         if(textures) std::cout << (burst ? "Upload burst probe: 4096 ordered 32x32 updates in one frame: " : "Texture probe: 80 RGBA 256x256 uploads with alpha-weighted mips: ") << textureMs << " ms CPU.\n";
         if(colour) std::cout << "Colour probe passed: sRGB images with UNORM attachments preserve nine encoded greys in both eyes.\n";

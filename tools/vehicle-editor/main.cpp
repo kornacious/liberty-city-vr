@@ -4,6 +4,7 @@
 #include "Preferences.h"
 #include "Process.h"
 #include "Speedometer.h"
+#include "VehicleMirrors.h"
 #ifdef _WIN32
 // Windows' obsolete memory-model macros collide with RenderWare math locals.
 #undef near
@@ -32,6 +33,7 @@ static Legacy legacy, radioLegacy, radioDefaults;
 static Store store;
 static Pack *editing = &store.personal;
 static int layer = 0, set = 0, selected = -1, element = 0, operation = 0;
+static int mirrorPick = -1, mirrorPickModel = -1, mirrorPickSet = -1;
 static int transferTarget = 0;
 static char pcvrData[1024] = "", pcvrUser[1024] = "";
 static bool importSharedTemplate = false;
@@ -282,6 +284,7 @@ static Values values(bool gamePreview = false) {
         return {};
     auto &v = assets.vehicles[selected];
     auto result = legacy.resolve(set, v);
+    VehicleMirrors::addDefaults(result, set, v.id);
     radioLegacy.radio(v.id, result, radioDefaults);
     auto name = section(set, v.id);
     if (!layer || (gamePreview && effectivePreview))
@@ -720,6 +723,44 @@ static void panelText(const Basis &p, float width, float height, const char *tex
         x += glyph->AdvanceX * scale;
     }
 }
+static bool mirrorParent(int mirror, Basis &parent) {
+    auto *frame = findFrame(clump->getFrame(), VehicleMirrors::mountName(assets.vehicles[selected].id, mirror));
+    if (!frame) return false;
+    const auto *m = frame->getLTM();
+    parent.position = {m->pos.x, m->pos.y, m->pos.z};
+    parent.right = {m->right.x, m->right.y, m->right.z};
+    parent.forward = {m->up.x, m->up.y, m->up.z};
+    parent.up = {m->at.x, m->at.y, m->at.z};
+    return true;
+}
+static VehicleMirrors::Fit mirrorFit(int mirror) {
+    const auto *fit = VehicleMirrors::findFit(set, assets.vehicles[selected].id, mirror);
+    return fit ? *fit : VehicleMirrors::fallback(mirror);
+}
+static void renderMirrorPlacements(const Values &v) {
+    for (int mirror = 0; mirror < VehicleMirrors::Count; mirror++) {
+        const bool active = element == 8 + mirror;
+        if (!active && !v.at(VehicleMirrors::key(mirror, 0))) continue;
+        Basis parent;
+        if (!mirrorParent(mirror, parent)) continue;
+        const auto fit = mirrorFit(mirror);
+        const auto pose = VehicleMirrors::mounted(fit, parent, v);
+        const float width = v.at(VehicleMirrors::key(mirror, 7))*.005f;
+        const float height = v.at(VehicleMirrors::key(mirror, 8))*.005f;
+        const Vec centre = pose.position - pose.forward*.0015f;
+        std::vector<Vec> outline;
+        for (int i = 0; i < fit.corners; i++) {
+            for (int c : {i, (i+1)%fit.corners})
+                outline.push_back(centre + pose.right*(fit.outline[c][0]*width) +
+                                  pose.up*(fit.outline[c][1]*height));
+        }
+        lines(outline, active ? rw::makeRGBA(255, 180, 40, 255) : rw::makeRGBA(70, 210, 220, 255));
+        if (active) {
+            const auto aim = VehicleMirrors::aimed(pose, mirror, v);
+            lines({centre, centre-aim.forward*.25f}, rw::makeRGBA(70, 210, 220, 255));
+        }
+    }
+}
 static void renderPlacement() {
     if (selected < 0 || !clump || fingerprintNow.empty())
         return;
@@ -733,6 +774,7 @@ static void renderPlacement() {
     rw::SetRenderState(rw::VERTEXALPHA, 1);
     rw::SetRenderState(rw::SRCBLEND, rw::BLENDSRCALPHA);
     rw::SetRenderState(rw::DESTBLEND, rw::BLENDINVSRCALPHA);
+    if (showHud || element >= 8) renderMirrorPlacements(v);
     if (showWheel && v["WheelVisible"]) {
         std::vector<Vec> points;
         for (int i = 0; i < 96; i++) {
@@ -794,10 +836,10 @@ static std::string status(int s, const Vehicle &car) {
     auto name = section(s, car.id);
     if (!car.supported())
         return "unsupported";
-    if (s && !assets.available[s])
+    if (!assets.available[s])
         return "missing set";
     if (assets.archives[s].index.count(car.name + ".dff") == 0 &&
-        assets.archives[0].index.count(car.name + ".dff") == 0)
+        (assets.managed || assets.archives[0].index.count(car.name + ".dff") == 0))
         return "missing";
     if (staleReviews.count(name))
         return "asset changed";
@@ -839,7 +881,7 @@ static void editField(const char *key, const char *label, Values &v) {
     }
     ImGui::SameLine();
     const char *sources[] = {"legacy", "bundled", "template", "personal"};
-    ImGui::TextDisabled("%s", sources[source]);
+    ImGui::TextDisabled("%s", source == 0 && std::strncmp(key, "Mirror", 6) == 0 ? "factory" : sources[source]);
     ImGui::SameLine();
     if (ImGui::SmallButton("Reset")) {
         remember();
@@ -927,7 +969,14 @@ static void gizmo() {
     radioParent.position = seat;
     if (!assets.vehicles[selected].boat())
         radioParent.position.x = -seat.x;
-    Basis b = element == 0   ? w
+    const bool isMirror = element >= 8;
+    if (isMirror && mirrorPick >= 0) return;
+    const int mirror = element - 8;
+    Basis mount;
+    if (isMirror && !mirrorParent(mirror, mount)) return;
+    const auto fit = isMirror ? mirrorFit(mirror) : VehicleMirrors::Fit{};
+    Basis b = isMirror       ? VehicleMirrors::mounted(fit, mount, v)
+              : element == 0 ? w
               : element == 1 ? d
               : element == 6 ? radio(seat, assets.vehicles[selected].boat(), v)
               : element == 7 ? namedPanel(d, v, "Speedometer")
@@ -943,7 +992,12 @@ static void gizmo() {
         remember();
         Vec p(m[12], m[13], m[14]);
         if (operation == 0) {
-            if (element == 0) {
+            if (isMirror) {
+                const Vec delta = p - mount.point(fit.centre);
+                setValue(VehicleMirrors::key(mirror, 1), dot(delta, mount.right)*100);
+                setValue(VehicleMirrors::key(mirror, 2), dot(delta, mount.forward)*100);
+                setValue(VehicleMirrors::key(mirror, 3), dot(delta, mount.up)*100);
+            } else if (element == 0) {
                 Vec base = seat;
                 if (!assets.vehicles[selected].boat())
                     base.x = -base.x;
@@ -970,7 +1024,8 @@ static void gizmo() {
             }
         } else {
             // Extract intrinsic X/Z/Y (right/up/forward) Euler angles in parent space.
-            Basis parent = element == 0   ? Basis()
+            Basis parent = isMirror       ? mount
+                           : element == 0 ? Basis()
                            : element == 1 ? (v["DashFollowWheel"] ? w : Basis())
                            : element == 6 ? radioParent
                                           : d;
@@ -978,8 +1033,13 @@ static void gizmo() {
             rotated.right = Vec(m[0], m[1], m[2]);
             rotated.forward = Vec(-m[8], -m[9], -m[10]);
             rotated.up = Vec(m[4], m[5], m[6]);
+            if (isMirror) {
+                for (int field = 4; field <= 6; field++) v[VehicleMirrors::key(mirror, field)] = 0;
+                parent = VehicleMirrors::mounted(fit, mount, v);
+            }
             auto angles = relativeAngles(rotated, parent);
-            std::string prefix = element == 0   ? "Wheel"
+            std::string prefix = isMirror       ? VehicleMirrors::prefixes[mirror]
+                                 : element == 0   ? "Wheel"
                                  : element == 1 ? "Dash"
                                  : element == 6 ? "Radio"
                                      : element == 7 ? "Speedometer"
@@ -1018,6 +1078,7 @@ static void ui() {
         try {
             Assets next;
             next.open(gamePath);
+            if (!next.available[set] && next.available[set == 0 ? 2 : 0]) set = set == 0 ? 2 : 0;
             clearModel();
             for (int i = 0; i < 3; i++) {
                 if (genericDictionaries[i])
@@ -1111,7 +1172,8 @@ static void ui() {
     ImGui::SameLine();
     if (ImGui::Button("Redo") && history.redo(*editing, reviews))
         dirty = true;
-    const char *sets[] = {"Classic", assets.available[2] ? "Original Xbox" : "Original Xbox (not installed)"};
+    const char *sets[] = {assets.available[0] ? "Classic" : "Classic (not installed)",
+        assets.available[2] ? "Original Xbox" : "Original Xbox (not installed)"};
     int visibleSet = set == 0 ? 0 : 1;
     if (ImGui::Combo("Modelset", &visibleSet, sets, 2)) {
         set = editor::visibleModelSets[visibleSet];
@@ -1218,8 +1280,9 @@ static void ui() {
         ImGui::Checkbox("Preview effective game values", &effectivePreview);
         auto v = values();
         const char *elements[] = {"Virtual wheel", "Dashboard group",     "Map", "Status", "Clock",
-                                  "Ammo",          "Radio / music player", "Speedometer"};
-        ImGui::Combo("Element", &element, elements, 8);
+                                  "Ammo", "Radio / music player", "Speedometer",
+                                  VehicleMirrors::names[0], VehicleMirrors::names[1], VehicleMirrors::names[2]};
+        ImGui::Combo("Element", &element, elements, IM_ARRAYSIZE(elements));
         const char *operations[] = {"Move gizmo", "Rotate gizmo"};
         ImGui::Combo("Gizmo", &operation, operations, 2);
         ImGui::PushItemWidth(160);
@@ -1250,6 +1313,53 @@ static void ui() {
                 v = values();
             }
             transformFields("Dash", v, true);
+        } else if (element >= 8) {
+            const int mirror = element - 8;
+            const auto enabledKey = VehicleMirrors::key(mirror, 0);
+            bool enabled = v.at(enabledKey) != 0.0f;
+            if (ImGui::Checkbox("Enabled in first-person driving", &enabled)) {
+                remember();
+                setValue(enabledKey, enabled ? 1 : 0);
+            }
+            const char *mirrorLabels[] = {"Right offset (cm)", "Forward offset (cm)", "Up offset (cm)",
+                "Pitch", "Yaw", "Roll", "Width (cm)", "Height (cm)"};
+            for (int field = 1; field < 9; field++)
+                editField(VehicleMirrors::key(mirror, field).c_str(), mirrorLabels[field-1], v);
+            if (ImGui::CollapsingHeader("Reflection aim and quality")) {
+                using namespace VehicleMirrors;
+                for (int field = AimPitch; field <= DrawDistance; field++)
+                    editField(key(mirror, field).c_str(), field == DrawDistance ? "Draw distance (m)" : labels[field], v);
+                int resolution = int(std::lround(v.at(key(mirror, Resolution))));
+                if (ImGui::Combo("Resolution", &resolution, resolutionNames, IM_ARRAYSIZE(resolutionNames))) {
+                    remember();
+                    setValue(key(mirror, Resolution), (float)resolution);
+                }
+                int interval = int(std::lround(v.at(key(mirror, UpdateInterval))))-1;
+                const char *rates[] = {"Every frame", "Every 2 frames", "Every 3 frames", "Every 4 frames",
+                    "Every 5 frames", "Every 6 frames"};
+                if (ImGui::Combo("Update rate", &interval, rates, IM_ARRAYSIZE(rates))) {
+                    remember();
+                    setValue(key(mirror, UpdateInterval), float(interval+1));
+                }
+            }
+            if (ImGui::Button("Reset this mirror")) {
+                remember();
+                for (int field = 0; field < VehicleMirrors::FieldCount; field++)
+                    editing->entries[currentSection()].erase(VehicleMirrors::key(mirror, field));
+                reviews.erase(currentSection());
+            }
+            if (mirrorPick == mirror) {
+                ImGui::TextWrapped("Click the mirror face in the viewport.");
+                if (ImGui::Button("Cancel picking")) mirrorPick = -1;
+            } else if (ImGui::Button("Fit to mesh face")) {
+                mirrorPick = mirror;
+                mirrorPickModel = selected;
+                mirrorPickSet = set;
+            }
+            if (VehicleMirrors::findFit(set, assets.vehicles[selected].id, mirror))
+                ImGui::TextWrapped("Factory fit from the model. Move and rotate relative to the fitted face.");
+            else
+                ImGui::TextWrapped("No reviewed fit for this mirror. Enable and position it to create a placement.");
         } else
             transformFields(element == 6 ? "Radio" : element == 7 ? "Speedometer" : panelName(element - 2), v, true);
         if (element == 7) {
@@ -1469,6 +1579,119 @@ static void ui() {
         ImGui::EndPopup();
     }
 }
+static void fitPickedMirror(int mirror, Vec origin, Vec direction) {
+    Basis mount;
+    if (!clump || !mirrorParent(mirror, mount)) {
+        message = "This model has no mount for that mirror.";
+        return;
+    }
+    rw::Geometry *geometry = nullptr;
+    auto *frame = findFrame(clump->getFrame(), VehicleMirrors::mountName(assets.vehicles[selected].id, mirror));
+    FORLIST(link, clump->atomics) {
+        auto *atomic = rw::Atomic::fromClump(link);
+        if (atomic->getFrame() == frame) {
+            geometry = atomic->geometry;
+            break;
+        }
+    }
+    if (!geometry || !geometry->triangles || !geometry->morphTargets ||
+        !geometry->morphTargets[0].vertices) return;
+    const auto *vertices = geometry->morphTargets[0].vertices;
+    const auto point = [&](int index) {
+        const auto &v = vertices[index];
+        return Vec(v.x, v.y, v.z);
+    };
+    const auto local = [&](Vec v) {
+        return Vec(dot(v, mount.right), dot(v, mount.forward), dot(v, mount.up));
+    };
+    origin = local(origin-mount.position);
+    direction = local(direction);
+    int hit = -1;
+    float nearest = 200.0f;
+    for (int i = 0; i < geometry->numTriangles; i++) {
+        const auto &face = geometry->triangles[i];
+        const Vec a = point(face.v[0]), b = point(face.v[1])-a, c = point(face.v[2])-a;
+        const Vec perpendicular = cross(direction, c);
+        const float det = dot(b, perpendicular);
+        if (std::abs(det) < 1e-7f) continue;
+        const Vec offset = origin-a;
+        const float u = dot(offset, perpendicular)/det;
+        const Vec q = cross(offset, b);
+        const float v = dot(direction, q)/det;
+        const float distance = dot(c, q)/det;
+        if (u >= 0 && v >= 0 && u+v <= 1 && distance > .01f && distance < nearest) {
+            nearest = distance;
+            hit = i;
+        }
+    }
+    if (hit < 0) {
+        message = "No face hit on the selected mirror's mount.";
+        return;
+    }
+    const auto &seed = geometry->triangles[hit];
+    const Vec anchor = point(seed.v[0]);
+    Vec normal = unit(cross(point(seed.v[1])-anchor, point(seed.v[2])-anchor));
+    if (dot(normal, direction) > 0) normal = normal*-1;
+    const Vec right = unit(cross(normal*-1, Vec(0,0,1)));
+    const Vec up = cross(right, normal*-1);
+
+    // Grow through coplanar neighbours on the same material. Match positions
+    // at UV seams, where RenderWare can have duplicated vertex indices.
+    std::vector<int> patch{hit};
+    std::vector<bool> visited(geometry->numTriangles, false);
+    visited[hit] = true;
+    float xmin = 1e3f, xmax = -1e3f, ymin = 1e3f, ymax = -1e3f;
+    for (size_t i = 0; i < patch.size() && patch.size() <= 128; i++) {
+        const auto &triangle = geometry->triangles[patch[i]];
+        for (int index : triangle.v) {
+            const Vec v = point(index)-anchor;
+            const float x = dot(v, right), y = dot(v, up);
+            xmin = std::min(xmin, x);
+            xmax = std::max(xmax, x);
+            ymin = std::min(ymin, y);
+            ymax = std::max(ymax, y);
+        }
+        for (int j = 0; j < geometry->numTriangles; j++) {
+            const auto &candidate = geometry->triangles[j];
+            if (visited[j] || candidate.matId != seed.matId) continue;
+            int shared = 0;
+            for (int index : candidate.v) {
+                const Vec p = point(index);
+                if (std::abs(dot(p-anchor, normal)) > .004f) { shared = 0; break; }
+                for (int edge : triangle.v) {
+                    const Vec delta = p-point(edge);
+                    if (dot(delta, delta) < 1e-6f) { shared++; break; }
+                }
+            }
+            if (shared >= 2) {
+                visited[j] = true;
+                patch.push_back(j);
+            }
+        }
+    }
+    const float width = (xmax-xmin)*100, height = (ymax-ymin)*100;
+    if (patch.size() > 128 || width < 2 || width > 70 || height < 2 || height > 70) {
+        message = "That surface is outside the mirror size range. Pick the mirror glass.";
+        return;
+    }
+
+    auto v = values();
+    const auto fit = mirrorFit(mirror);
+    for (int field = 4; field <= 6; field++) v[VehicleMirrors::key(mirror, field)] = 0;
+    Basis neutral = VehicleMirrors::mounted(fit, Basis(), v), picked;
+    picked.right = right;
+    picked.up = up;
+    picked.forward = normal*-1;
+    const Vec angles = relativeAngles(picked, neutral);
+    const Vec offset = (anchor + right*((xmin+xmax)*.5f) + up*((ymin+ymax)*.5f) - fit.centre)*100.0f;
+    const float fields[] = {1, offset.x, offset.y, offset.z, angles.x, angles.y, angles.z, width, height};
+    remember();
+    for (int field = 0; field < 9; field++) setValue(VehicleMirrors::key(mirror, field), fields[field]);
+    mirrorPick = -1;
+    message = "Mirror placement fitted to the selected face.";
+}
+
+
 static void draw(float dt) {
     if (glfwWindowShouldClose(*engineOpenParams.window)) {
         glfwSetWindowShouldClose(*engineOpenParams.window, GLFW_FALSE);
@@ -1526,6 +1749,13 @@ static void draw(float dt) {
     camera->clear(&clear, rw::Camera::CLEARIMAGE | rw::Camera::CLEARZ);
     camera->beginUpdate();
     renderModel();
+    if (mirrorPick >= 0 && (mirrorPickModel != selected || mirrorPickSet != set || element != 8+mirrorPick))
+        mirrorPick = -1;
+    if (mirrorPick >= 0 && !io.WantCaptureMouse && ImGui::IsMouseClicked(0)) {
+        const float x = (2*io.MousePos.x/std::max(1.0f, io.DisplaySize.x)-1)*vw.x;
+        const float y = (1-2*io.MousePos.y/std::max(1.0f, io.DisplaySize.y))*vw.y;
+        fitPickedMirror(mirrorPick, eye, unit(forward+right*x+up*y));
+    }
     renderPlacement();
     ui();
     gizmo();
@@ -1680,6 +1910,7 @@ sk::EventStatus AppEventHandler(sk::Event event, void *param) {
         if (*gamePath) {
             try {
                 assets.open(gamePath);
+                if (!assets.available[set] && assets.available[set == 0 ? 2 : 0]) set = set == 0 ? 2 : 0;
                 auto first = std::find_if(assets.vehicles.begin(), assets.vehicles.end(),
                                           [](const Vehicle &v) { return v.supported(); });
                 selected = first == assets.vehicles.end() ? 0 : (int)(first - assets.vehicles.begin());

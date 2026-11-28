@@ -18,6 +18,7 @@
 #include "DebugVisualization.h"
 #include "NeoRim.h"
 #include "PhysicalScopeMath.h"
+#include "VehicleMirrorProjection.h"
 #include "PostFxPolicy.h"
 
 #define PLUGIN_ID ID_DRIVER
@@ -105,7 +106,44 @@ bool32 getFrameBeginStats(FrameBeginStats *out)
 
 static VkRenderPass gScopeStorePass, gScopeLoadPass;
 static bool32 gScopeWanted, gScopeCapture, gScopeFrameValid;
-bool32 physicalScopeCaptureActive(void){return gScopeCapture;}
+static bool32 gMirrorCollect, gMirrorHands;
+static uint32 gMirrorFrame;
+static constexpr int32 MirrorTargetStart = WRIST_PANEL_COUNT+1;
+static constexpr int32 PanelTargetCount = MirrorTargetStart+VEHICLE_MIRROR_COUNT*VEHICLE_MIRROR_RESOLUTION_COUNT;
+static struct MirrorHistory {
+	uint32 seen, updated;
+	int32 target;
+	bool32 ready;
+} gMirrorHistory[VEHICLE_MIRROR_COUNT];
+static struct MirrorView {
+	bool32 valid, refresh;
+	int32 target;
+	float32 projection[16];
+	float32 virtualEye[3];
+	float32 direction[3];
+} gMirrorViews[VEHICLE_MIRROR_COUNT];
+bool32 physicalScopeCaptureActive(void){return gScopeCapture || gMirrorCollect;}
+
+void beginVehicleMirrors(bool32 resetHistory)
+{
+	gMirrorCollect = gMirrorHands = 0;
+	if(resetHistory) memset(gMirrorHistory, 0, sizeof(gMirrorHistory));
+	for(auto &view : gMirrorViews) view.valid = 0;
+}
+
+void endVehicleMirrorCapture(void) { gMirrorCollect = 0; }
+
+bool32 isVehicleMirrorWorldSphereVisible(const float32 centre[3], float32 radius)
+{
+	if(!gMirrorCollect) return 0;
+	float32 sphere[4] = {0.0f, 0.0f, 0.0f, radius};
+	for(int i = 0; i < 3; i++)
+		sphere[i] = gvk.worldToPlay[i]*centre[0] + gvk.worldToPlay[4+i]*centre[1] +
+			gvk.worldToPlay[8+i]*centre[2] + gvk.worldToPlay[12+i];
+	for(const auto &view : gMirrorViews)
+		if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisible(view.projection, sphere)) return 1;
+	return 0;
+}
 static int32 gScopeDrawRole;
 static float32 gScopePosition[3], gScopeRight[3], gScopeUp[3], gScopeForward[3];
 static float32 gScopeFov, gScopeAspect;
@@ -120,7 +158,7 @@ struct ScopeDraw {
 	float32 bounds[4]; // play-space sphere; negative radius = immediate geometry
 	VkDescriptorSet neoTextures[2];
 };
-static std::vector<ScopeDraw> gScopeWorldDraws, gScopeLensDraws;
+static std::vector<ScopeDraw> gScopeWorldDraws, gScopeLensDraws, gMirrorHandDraws;
 
 void setPhysicalScopeWanted(bool32 wanted) { gScopeWanted = wanted; }
 int32 setPhysicalScopeDrawRole(int32 role)
@@ -148,8 +186,9 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
     VkBuffer indices, VkDeviceSize indexOffset, uint32 count, uint32 first,
     const uint32 *boneOffset, Atomic *atomic, const VkDescriptorSet *neoTextures)
 {
-	if(!gScopeCapture || gvk.wristPanelOffscreen || gScopeDrawRole == 1)
-		return 0;
+	const bool32 hand = gScopeDrawRole == AUXILIARY_DRAW_MIRROR_HAND;
+	if(gvk.wristPanelOffscreen || gScopeDrawRole == 1 ||
+	   (hand ? !gMirrorHands : !physicalScopeCaptureActive())) return 0;
 	if(gScopeDrawRole == 2 && !gScopeFrameValid)
 		return 0;
 	const bool32 lens = gScopeDrawRole == 2 && gScopeFrameValid;
@@ -165,7 +204,7 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
 				gvk.worldToPlay[8+i]*sphere->center.z+gvk.worldToPlay[12+i];
 		draw.bounds[3] = sphere->radius;
 	}
-	(lens ? gScopeLensDraws : gScopeWorldDraws).push_back(draw);
+	(hand ? gMirrorHandDraws : lens ? gScopeLensDraws : gScopeWorldDraws).push_back(draw);
 	return lens;
 }
 
@@ -1968,13 +2007,31 @@ prepareMotionUniform(FrameContext &frame)
 // ---------------------------------------------------------------------------
 static const struct {
 	int32 width, height;
-} gWristPanelSize[WRIST_PANEL_COUNT+1] = {
+} gWristPanelSize[MirrorTargetStart] = {
 	{ 256, 256 },	// the map is square
 	{ 512, 192 },	// the status readout is a wide strip of small text
 	{ 256, 128 },	// the clock is four digits and a colon
 	{ 256, 128 },	// the ammo counter is reserve, a dash and a clip
-	{ 512, 512 }	// physical scope, same offscreen attachment machinery
+	{ 512, 512 }	// physical scope
 };
+
+void getVehicleMirrorResolution(int32 mirror, int32 resolution, int32 &width, int32 &height)
+{
+	const int32 scale = 1 << std::max(0, std::min(resolution, int32(VEHICLE_MIRROR_RESOLUTION_COUNT-1)));
+	width = (mirror == 1 ? 160 : 128)*scale;
+	height = 64*scale;
+}
+
+static void panelDimensions(int32 index, int32 &width, int32 &height)
+{
+	if(index >= MirrorTargetStart){
+		const int32 slot = index-MirrorTargetStart;
+		getVehicleMirrorResolution(slot%VEHICLE_MIRROR_COUNT, slot/VEHICLE_MIRROR_COUNT, width, height);
+		return;
+	}
+	width = gWristPanelSize[index].width;
+	height = gWristPanelSize[index].height;
+}
 
 static struct WristPanelTarget {
 	VkImage colour;
@@ -1996,7 +2053,7 @@ static struct WristPanelTarget {
 	bool32 rasterFilled;
 	bool32 sourceLayoutValid;
 	bool32 failed;
-} gWristPanels[WRIST_PANEL_COUNT+1];
+} gWristPanels[PanelTargetCount];
 
 static bool32
 createWristPanelImage(const WristPanelTarget &panel, int32 width, int32 height,
@@ -2092,8 +2149,8 @@ ensureWristPanelTarget(int32 index)
 		return 0;
 	destroyWristPanelTarget(panel);
 
-	const int32 width = gWristPanelSize[index].width;
-	const int32 height = gWristPanelSize[index].height;
+	int32 width, height;
+	panelDimensions(index, width, height);
 	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	const bool32 hasThird = multisampled || gvk.sgsrMode != SGSR_OFF;
 	VkImageUsageFlags colourUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -2219,13 +2276,15 @@ copyWristPanelToRaster(WristPanelTarget &panel, VkImage source,
 }
 
 static void
-replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection = nil)
+replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection = nil,
+                 bool32 mirror = 0)
 {
 	const VkCommandBuffer cmd = gvk.frameCommands;
 	const VkPipelineLayout layout = getPipelineLayout();
 	for(const ScopeDraw &draw : draws){
 		if(projection && draw.bounds[3] >= 0.0f &&
-		   !PhysicalScopeMath::sphereVisible(projection, draw.bounds)) continue;
+		   !(mirror ? VehicleMirrorProjection::sphereVisible(projection, draw.bounds) :
+		     PhysicalScopeMath::sphereVisible(projection, draw.bounds))) continue;
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
 			1, 1, &draw.texture, 0, nil);
@@ -2256,14 +2315,14 @@ Raster *getPhysicalScopeRaster(void)
 
 static void
 renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
-                      const float32 *scopeProjection = nil)
+                      const float32 *scopeProjection = nil, bool32 mirror = 0)
 {
 	WristPanelTarget &panel = gWristPanels[index];
 	if(!ensureWristPanelTarget(index))
 		return;
 
-	const int32 width = gWristPanelSize[index].width;
-	const int32 height = gWristPanelSize[index].height;
+	int32 width, height;
+	panelDimensions(index, width, height);
 	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	VkImage source = multisampled ? panel.extra : panel.colour;
 	if(!panel.sourceLayoutValid){
@@ -2326,13 +2385,71 @@ renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
 	gvk.wristPanelOffscreen = 1;
 	if(scopeScene){
 		rebindEnvironmentDescriptor(gvk.frameCommands);
-		replayScopeDraws(gScopeWorldDraws, scopeProjection);
+		replayScopeDraws(gScopeWorldDraws, scopeProjection, mirror);
+		if(mirror) replayScopeDraws(gMirrorHandDraws, scopeProjection, 1);
 	}else
 		gvk.wristPanelRenderer[index]();
 	gvk.wristPanelOffscreen = 0;
 	flushStaticInstances();
 	vkCmdEndRenderPass(gvk.frameCommands);
 	copyWristPanelToRaster(panel, source, width, height);
+}
+
+bool32 setVehicleMirrorFrame(int32 mirror, const float32 centre[3],
+    const float32 right[3], const float32 up[3], const float32 normal[3],
+    float32 halfWidth, float32 halfHeight, const float32 head[3],
+    float32 drawDistance, int32 resolution, uint32 updateInterval)
+{
+	if(mirror < 0 || mirror >= VEHICLE_MIRROR_COUNT || !gvk.frameCommands ||
+	   resolution < 0 || resolution >= VEHICLE_MIRROR_RESOLUTION_COUNT) return 0;
+	auto &view = gMirrorViews[mirror];
+	view.valid = VehicleMirrorProjection::build(view.projection, view.virtualEye,
+		view.direction, gvk.worldToPlay, centre, right, up, normal, halfWidth, halfHeight, head, drawDistance);
+	if(!view.valid) return 0;
+	view.target = MirrorTargetStart + resolution*VEHICLE_MIRROR_COUNT + mirror;
+	auto &history = gMirrorHistory[mirror];
+	const auto &panel = gWristPanels[view.target];
+	history.ready = history.ready && history.target == view.target &&
+		gMirrorFrame-history.seen <= 1 && panel.rasterFilled && panel.pass == gvk.renderPass;
+	history.target = view.target;
+	history.seen = gMirrorFrame;
+	view.refresh = !history.ready || gMirrorFrame-history.updated >= updateInterval;
+	gMirrorCollect |= view.refresh;
+	gMirrorHands |= view.refresh;
+	return 1;
+}
+
+Raster *
+getVehicleMirrorRaster(int32 mirror)
+{
+	if(mirror < 0 || mirror >= VEHICLE_MIRROR_COUNT || !gMirrorViews[mirror].valid) return nil;
+	return gMirrorHistory[mirror].ready ? gWristPanels[gMirrorViews[mirror].target].raster : nil;
+}
+
+static void
+renderVehicleMirrors(void)
+{
+	for(int32 mirror = 0; mirror < VEHICLE_MIRROR_COUNT; mirror++){
+		const auto &view = gMirrorViews[mirror];
+		if(!view.valid || !view.refresh) continue;
+		const int32 target = view.target;
+		SceneData scene = *getSceneData();
+		for(auto &eye : scene.viewProj) memcpy(eye, view.projection, sizeof(eye));
+		memcpy(scene.previousViewProj, scene.viewProj, sizeof(scene.viewProj));
+		scene.reflectionParams[0] = scene.reflectionParams[1] = 0.0f;
+		scene.waterParams1[3] = 0.0f;
+		int32 width, height;
+		panelDimensions(target, width, height);
+		scene.lightCount[2] = (float32)width;
+		scene.lightCount[3] = (float32)height;
+		for(int i = 0; i < 3; i++){
+			scene.neoRimView[i] = view.direction[i];
+			scene.im2dParams[i+1] = view.virtualEye[i];
+		}
+		renderWristPanelTarget(target, uploadPhysicalScopeScene(scene, 1+mirror), view.projection, 1);
+		gMirrorHistory[mirror].ready = gWristPanels[target].rasterFilled && gWristPanels[target].pass == gvk.renderPass;
+		gMirrorHistory[mirror].updated = gMirrorFrame;
+	}
 }
 
 // The world has finished, but the final post pass has not run. Render the
@@ -2698,6 +2815,9 @@ beginFrame(VkImage colourImage, VkImageView colourView)
 	// recording but no pass is open yet. It cannot be done later: the frame
 	// opens exactly one pass and runs every game draw inside it.
 	if(measure) sectionStarted = frameBeginNowMs();
+	++gMirrorFrame;
+	beginVehicleMirrors();
+	gMirrorHandDraws.clear();
 	gScopeCapture = gScopeWanted && ensureWristPanelTarget(WRIST_PANEL_COUNT);
 	gScopeFrameValid = 0;
 	gScopeDrawRole = 0;
@@ -2819,6 +2939,7 @@ endFrame(void)
 	beginGpuProfilePass(GpuPassProfile::Postprocess);
 	beginGpuProfilePass(GpuPassProfile::Scope);
 	renderPhysicalScope();
+	renderVehicleMirrors();
 	endGpuProfilePass(GpuPassProfile::Scope);
 	prepareMotionUniform(frame);
 	if(gvk.sgsrMode != SGSR_OFF){
@@ -4548,7 +4669,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			if(gvk.postFxDescriptorPool) vkDestroyDescriptorPool(gvk.device, gvk.postFxDescriptorPool, nil);
 			if(gvk.postFxDescriptorLayout) vkDestroyDescriptorSetLayout(gvk.device, gvk.postFxDescriptorLayout, nil);
 			if(gvk.postFxSampler) vkDestroySampler(gvk.device, gvk.postFxSampler, nil);
-			for(int32 panel = 0; panel <= WRIST_PANEL_COUNT; panel++){
+			for(int32 panel = 0; panel < PanelTargetCount; panel++){
 				destroyWristPanelTarget(gWristPanels[panel]);
 				if(gWristPanels[panel].raster){
 					gWristPanels[panel].raster->destroy();
@@ -4566,6 +4687,8 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			gScopeCapture = gScopeWanted = gScopeFrameValid = 0;
 			gScopeWorldDraws.clear();
 			gScopeLensDraws.clear();
+			gMirrorHandDraws.clear();
+			beginVehicleMirrors(1);
 			for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 				FrameContext &frame = gvk.frames[i];
 				if(frame.sceneColourView)

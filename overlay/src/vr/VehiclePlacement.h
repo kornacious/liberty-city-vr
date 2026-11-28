@@ -101,6 +101,18 @@ inline std::string section(int set, int model) {
 inline bool limits(const std::string &key, float &lo, float &hi) {
     lo = -200;
     hi = 200;
+    for (const std::string prefix : {"MirrorLeft", "MirrorCentre", "MirrorRight"}) {
+        if (key.compare(0, prefix.size(), prefix) != 0) continue;
+        const auto field = key.substr(prefix.size());
+        if (field == "Enabled") { lo = 0; hi = 1; return true; }
+        if (field == "AimPitch" || field == "AimYaw" || field == "AimRoll") { lo = -45; hi = 45; return true; }
+        if (field == "DrawDistance") { lo = 10; hi = 300; return true; }
+        if (field == "Resolution") { lo = 0; hi = 2; return true; }
+        if (field == "UpdateInterval") { lo = 1; hi = 6; return true; }
+        if (field == "Width" || field == "Height") { lo = 2; hi = 70; return true; }
+        if (field == "Pitch" || field == "Yaw" || field == "Roll") { lo = -180; hi = 180; return true; }
+        return field == "X" || field == "Y" || field == "Z";
+    }
     if (key == "WheelRadius") {
         lo = 8;
         hi = 40;

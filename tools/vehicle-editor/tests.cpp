@@ -1,4 +1,5 @@
 #include "Assets.h"
+#include "VehicleMirrors.h"
 #include "History.h"
 #include "Preferences.h"
 #include <iostream>
@@ -197,7 +198,8 @@ int main() {
         check(!inventory.vehicles[2].supported() && !inventory.vehicles[3].supported() &&
                   !inventory.vehicles[4].supported(),
               "unsupported train/aircraft stay visible");
-        inventory.root = root;
+        inventory.root = inventory.modelRoots[0] = root;
+        inventory.modelRoots[2] = root / "modelsets" / "modern";
         auto baseWheels = root / "models" / "generic",
              xboxWheels = root / "modelsets" / "modern" / "models" / "generic";
         editor::fs::create_directories(baseWheels);
@@ -226,6 +228,24 @@ int main() {
               "old Modern preference resolves the same Modern geometry as HD calibration ID");
         check(VehiclePlacement::section(editor::canonicalModelSet(1), 95) == "xbox:95",
               "Modern editor export targets the calibration record used by the game");
+
+        const auto managed = root / "prepared";
+        for (const auto *variant : {"pc", "xbox"}) {
+            const auto base = managed / "variants" / variant;
+            editor::fs::create_directories(base / "data");
+            editor::fs::create_directories(base / "models");
+            editor::fs::copy_file(root / "vehicles.ide", base / "data" / "default.ide",
+                                  editor::fs::copy_options::overwrite_existing);
+            std::ofstream(base / "VARIANT_INFO.txt") << "fixture";
+            std::ofstream(base / "models" / "kuruma.dff") << variant;
+        }
+        std::ofstream(managed / "variants" / "pc" / "models" / "pc-only.txd") << "classic";
+        editor::Assets prepared;
+        prepared.open(managed / "variants" / "xbox");
+        const auto shippedXbox = prepared.read(2, "kuruma.dff");
+        check(std::string(shippedXbox.begin(), shippedXbox.end()) == "xbox" &&
+                  prepared.read(2, "pc-only.txd").empty(),
+              "managed Xbox preview uses its variant assets and never falls back to PC");
 
         check(p.save((root / "pack.ini").string(), error), "atomic save");
         p.entries[key]["WheelY"] = 10;
@@ -280,16 +300,35 @@ int main() {
         history.capture(doc, reviewed);
         check(!history.redo(doc, reviewed), "branching edit clears redo");
         LiveStore live;
-        live.root = root.string();
+        live.root = live.personalRoot = root.string();
         Pack liveTemplate, livePersonal;
         liveTemplate.entries["xbox:106"]["RadioRoll"] = 61.64f;
         livePersonal.entries["xbox:106"]["RadioRoll"] = -90;
+        livePersonal.entries["xbox:106"]["MirrorCentreYaw"] = 12.5f;
+        livePersonal.entries["xbox:106"]["MirrorCentreAimYaw"] = 18;
+        livePersonal.entries["xbox:106"]["MirrorCentreDrawDistance"] = 80;
+        livePersonal.entries["xbox:106"]["MirrorCentreResolution"] = 2;
+        livePersonal.entries["xbox:106"]["MirrorCentreUpdateInterval"] = 3;
         check(liveTemplate.save((root / "vehicle_placements.template.ini").string(), error),
               "live template seed");
         check(livePersonal.save((root / "vehicle_placements.personal.ini").string(), error),
               "live personal seed");
         live.poll(true);
         check(live.store.value(2, 106, "RadioRoll", 0) == -90, "live effective personal masks template");
+        check(live.store.value(2, 106, "MirrorCentreYaw", 0) == 12.5f &&
+                  live.store.value(0, 106, "MirrorCentreYaw", 0) == 0,
+              "mirror overrides hot reload for their own modelset");
+        check(live.store.value(2, 106, "MirrorCentreAimYaw", 0) == 18 &&
+                  live.store.value(2, 106, "MirrorCentreDrawDistance", 0) == 80 &&
+                  live.store.value(2, 106, "MirrorCentreResolution", 0) == 2 &&
+                  live.store.value(2, 106, "MirrorCentreUpdateInterval", 0) == 3,
+              "mirror optics and quality fields hot reload");
+        VehiclePlacement::Values pc, xbox;
+        VehicleMirrors::addDefaults(pc, 0, 111);
+        VehicleMirrors::addDefaults(xbox, 2, 111);
+        check(pc.at("MirrorLeftEnabled") == 1 && xbox.at("MirrorRightEnabled") == 1 &&
+                  pc.at("MirrorCentreWidth") > 20 && xbox.at("MirrorCentreWidth") > 20,
+              "both Kuruma variants have fitted mirror defaults");
         auto revision = live.revision;
         livePersonal.entries["xbox:106"]["RadioRoll"] = 23.5f;
         check(livePersonal.save((root / "vehicle_placements.personal.ini").string(), error),
@@ -344,6 +383,18 @@ int main() {
         for (auto path : {baseWheels, root / "models", xboxWheels, xboxWheels.parent_path(),
                           xboxWheels.parent_path().parent_path(), root / "modelsets"})
             editor::fs::remove(path);
+        for (const auto *variant : {"pc", "xbox"}) {
+            const auto base = managed / "variants" / variant;
+            editor::fs::remove(base / "data" / "default.ide");
+            editor::fs::remove(base / "models" / "kuruma.dff");
+            editor::fs::remove(base / "models" / "pc-only.txd");
+            editor::fs::remove(base / "VARIANT_INFO.txt");
+            editor::fs::remove(base / "models");
+            editor::fs::remove(base / "data");
+            editor::fs::remove(base);
+        }
+        editor::fs::remove(managed / "variants");
+        editor::fs::remove(managed);
         editor::fs::remove(root);
         std::cout << "Placement/data tests passed\n";
         return 0;

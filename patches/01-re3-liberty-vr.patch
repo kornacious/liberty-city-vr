@@ -4740,7 +4740,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #include "Font.h"
  #include "Pad.h"
  #include "Hud.h"
-@@ -72,13 +92,22 @@
+@@ -72,13 +92,23 @@
  #include "custompipes.h"
  #include "screendroplets.h"
  #include "MemoryHeap.h"
@@ -4752,6 +4752,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
 +#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
 +#include "QuestRadio.h"
 +#include "QuestSpeedometer.h"
++#include "QuestVehicleMirrors.h"
 +#endif
  #ifdef USE_OUR_VERSIONING
  #include "GitSHA1.h"
@@ -4764,7 +4765,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  char gString[256];
  char gString2[512];
  wchar gUString[256];
-@@ -111,6 +140,12 @@ float NumberOfChunksLoaded;
+@@ -111,6 +141,12 @@ float NumberOfChunksLoaded;
  #define TOTALNUMCHUNKS 73.0f
  #endif
  
@@ -4777,7 +4778,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  bool g_SlowMode = false;
  char version_name[64];
  
-@@ -226,6 +261,14 @@ DoRWStuffStartOfFrame(int16 TopRed, int16 TopGreen, int16 TopBlue, int16 BottomR
+@@ -226,6 +262,14 @@ DoRWStuffStartOfFrame(int16 TopRed, int16 TopGreen, int16 TopBlue, int16 BottomR
  bool
  DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16 BottomRed, int16 BottomGreen, int16 BottomBlue, int16 Alpha)
  {
@@ -4792,7 +4793,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifndef ASPECT_RATIO_SCALE
  	CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, (CMenuManager::m_PrefsUseWideScreen ? 16.f/9.f : 4.f/3.f));
  #else
-@@ -234,11 +277,42 @@ DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16
+@@ -234,11 +278,42 @@ DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16
  	CVisibilityPlugins::SetRenderWareCamera(Scene.camera);
  	RwCameraClear(Scene.camera, &gColourTop, CLEARMODE);
  
@@ -4836,7 +4837,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	return true;
  }
-@@ -247,9 +321,54 @@ DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16
+@@ -247,9 +322,54 @@ DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16
  void
  DoRWRenderHorizon(void)
  {
@@ -4892,7 +4893,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  void
  DoFade(void)
  {
-@@ -288,6 +407,14 @@ DoFade(void)
+@@ -288,6 +408,14 @@ DoFade(void)
  	}
  
  	if(CDraw::FadeValue != 0 || CMenuManager::m_PrefsBrightness < 256){
@@ -4907,7 +4908,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  		CSprite2d *splash = LoadSplash(nil);
  
  		CRGBA fadeColor;
-@@ -347,7 +474,11 @@ DoFade(void)
+@@ -347,7 +475,11 @@ DoFade(void)
  			fadeColor.g = 255;
  			fadeColor.b = 255;
  			fadeColor.a = CDraw::FadeValue;
@@ -4919,7 +4920,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  		}
  	}
  }
-@@ -385,7 +516,46 @@ DoRWStuffEndOfFrame(void)
+@@ -385,7 +517,46 @@ DoRWStuffEndOfFrame(void)
  	CDebug::DebugDisplayTextBuffer();
  	FlushObrsPrintfs();
  	RwCameraEndUpdate(Scene.camera);
@@ -4966,7 +4967,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifndef MASTER
  	char s[48];
  #ifdef THIS_IS_STUPID
-@@ -550,6 +720,9 @@ Initialise3D(void *param)
+@@ -550,6 +721,9 @@ Initialise3D(void *param)
  static void 
  Terminate3D(void)
  {
@@ -4976,7 +4977,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	CGame::ShutdownRenderWare();
  #ifdef DEBUGMENU
  	DebugMenuShutdown();
-@@ -572,6 +745,10 @@ LoadSplash(const char *name)
+@@ -572,6 +746,10 @@ LoadSplash(const char *name)
  
  	if(name == nil)
  		return &splash;
@@ -4987,7 +4988,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	if(splashTxdId == -1)
  		splashTxdId = CTxdStore::AddTxdSlot("splash");
  
-@@ -685,7 +862,11 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
+@@ -685,7 +863,11 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
  		CFont::InitPerFrame();
  		DefinedState();
  		RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
@@ -4999,7 +5000,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  		if(str1){
  			NumberOfChunksLoaded += 1;
-@@ -754,7 +935,11 @@ LoadingIslandScreen(const char *levelName)
+@@ -754,7 +936,11 @@ LoadingIslandScreen(const char *levelName)
  	CFont::InitPerFrame();
  	DefinedState();
  	col = CRGBA(255, 255, 255, 255);
@@ -5011,7 +5012,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	CFont::SetBackgroundOff();
  #ifdef FIX_BUGS
  	CFont::SetScale(SCREEN_SCALE_X(1.5f), SCREEN_SCALE_Y(1.5f));
-@@ -1301,7 +1486,7 @@ if(gbRenderWorld0)
+@@ -1301,7 +1487,7 @@ if(gbRenderWorld0)
  	CRenderer::RenderWorld(0);	// roads
  	// CMattRenderer::ResetRenderStates
  	/// CRenderer::PreRender();	// has to be called before BeginUpdate because of cutscene shadows
@@ -5020,7 +5021,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  if(gbRenderWorld1)
  	CRenderer::RenderWorld(1);	// opaque
  if(gbRenderRoads)
-@@ -1325,7 +1510,7 @@ void
+@@ -1325,7 +1511,7 @@ void
  RenderScene_new(void)
  {
  	PUSH_RENDERGROUP("RenderScene_new");
@@ -5029,7 +5030,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	DoRWRenderHorizon();
  
  	MattRenderScene();
-@@ -1342,11 +1527,11 @@ RenderEffects_new(void)
+@@ -1342,11 +1528,11 @@ RenderEffects_new(void)
  {
  	PUSH_RENDERGROUP("RenderEffects_new");
  /*	// stupid to do this before the whole world is drawn!
@@ -5045,7 +5046,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  */
  
  	// these aren't really effects
-@@ -1372,30 +1557,40 @@ if(gbRenderFadingInEntities)
+@@ -1372,30 +1558,40 @@ if(gbRenderFadingInEntities)
  	// actual effects here
  
  	// from above
@@ -5098,7 +5099,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  void
  RenderScene(void)
  {
-@@ -1406,23 +1601,1033 @@ RenderScene(void)
+@@ -1406,23 +1602,1036 @@ RenderScene(void)
  	}
  #endif
  	PUSH_RENDERGROUP("RenderScene");
@@ -5115,6 +5116,9 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
 +		POP_RENDERGROUP();
 +		return;
 +	}
++#endif
++#if defined(RW_VULKAN) && defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
++	QuestVehicleMirrors::Begin();
 +#endif
 +	QUEST_RENDER_PROFILE_BEGIN(androidgame::QUEST_PROFILER_PHASE_RENDER_ROADS);
  	CRenderer::RenderRoads();
@@ -5376,7 +5380,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
 +		thumbRoot, thumbRight, up, thumbForward,
 +		0.038f, 0.030f, 0.0105f, grip*0.75f, red, green, blue);
 +	if(GameRender::BeginImmediate3D(vertices, vertexCount, nil,
-+		rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA, GameRender::IMMEDIATE3D_DRAW_VR_HAND)){
++		rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA, GameRender::IMMEDIATE3D_DRAW_VR_HAND_MESH)){
 +		GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST, indices, indexCount);
 +		GameRender::EndImmediate3D();
 +	}
@@ -6136,7 +6140,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  void
  RenderDebugShit(void)
  {
-@@ -1441,6 +2646,9 @@ RenderDebugShit(void)
+@@ -1441,6 +2650,9 @@ RenderDebugShit(void)
  void
  RenderEffects(void)
  {
@@ -6146,7 +6150,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef NEW_RENDERER
  	if(gbNewRenderer){
  		RenderEffects_new();
-@@ -1448,21 +2656,41 @@ RenderEffects(void)
+@@ -1448,21 +2660,42 @@ RenderEffects(void)
  	}
  #endif
  	PUSH_RENDERGROUP("RenderEffects");
@@ -6187,6 +6191,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	CRenderer::RenderFirstPersonVehicle();
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 +#ifdef GTA_VR_WEAPONS
++	QuestVehicleMirrors::Render();
 +	// Independent of hand visibility and physical steering mode.
 +	QuestRadio::Render();
 +	QuestSpeedometer::Render();
@@ -6199,7 +6204,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	POP_RENDERGROUP();
  }
  
-@@ -1469,7 +2697,39 @@
+@@ -1469,7 +2702,39 @@
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 +static void
 +SetGameplayHudSafeArea(void)
@@ -6239,7 +6244,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-@@ -1483,6 +2743,9 @@ Render2dStuff(void)
+@@ -1483,6 +2748,9 @@ Render2dStuff(void)
  	if(TheCamera.m_WideScreenOn
  #ifdef CUTSCENE_BORDERS_SWITCH
  		&& CMenuManager::m_PrefsCutsceneBorders
@@ -6249,7 +6254,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #endif
  		)
  		TheCamera.DrawBordersForWideScreen();
-@@ -1534,6 +2797,9 @@ Render2dStuff(void)
+@@ -1534,6 +2802,9 @@ Render2dStuff(void)
  
  #ifdef DEBUGMENU
  	DebugMenuRender();
@@ -6259,7 +6264,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #endif
  	POP_RENDERGROUP();
  }
-@@ -1556,11 +2822,17 @@ Render2dStuffAfterFade(void)
+@@ -1556,11 +2827,17 @@ Render2dStuffAfterFade(void)
  {
  	PUSH_RENDERGROUP("Render2dStuffAfterFade");
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
@@ -6277,7 +6282,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	POP_RENDERGROUP();
  }
  
-@@ -1572,6 +2844,9 @@ Idle(void *arg)
+@@ -1572,6 +2849,9 @@ Idle(void *arg)
  #endif
  
  	CTimer::Update();
@@ -6287,7 +6292,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	tbInit();
  
-@@ -1591,12 +2866,40 @@ Idle(void *arg)
+@@ -1591,12 +2871,40 @@ Idle(void *arg)
  		PUSH_MEMID(MEMID_GAME_PROCESS);
  		CPointLights::InitPerFrame();
  		tbStartTimer(0, "CGame::Process");
@@ -6328,7 +6333,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  		tbEndTimer("DMAudio.Service");
  	}
  
-@@ -1608,30 +2911,68 @@ Idle(void *arg)
+@@ -1608,30 +2916,68 @@ Idle(void *arg)
  	CPointLights::InitPerFrame();
  
  	tbStartTimer(0, "CGame::Process");
@@ -6398,7 +6403,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	PUSH_MEMID(MEMID_RENDER);
  
-@@ -1650,6 +2991,13 @@ Idle(void *arg)
+@@ -1650,6 +2996,13 @@ Idle(void *arg)
  
  		PUSH_MEMID(MEMID_RENDERLIST);
  		tbStartTimer(0, "CnstrRenderList");
@@ -6412,7 +6417,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef NEW_RENDERER
  		if(gbNewRenderer){
  			CWorld::AdvanceCurrentScanCode();	// don't think this is even necessary
-@@ -1657,13 +3005,51 @@ Idle(void *arg)
+@@ -1657,13 +3010,51 @@ Idle(void *arg)
  		}
  #endif
  		CRenderer::ConstructRenderList();
@@ -6464,7 +6469,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef FIX_BUGS
  		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE); // TODO: temp? this fixes OpenGL render but there should be a better place for this
  		// This has to be done BEFORE RwCameraBeginUpdate
-@@ -1682,6 +3068,13 @@ Idle(void *arg)
+@@ -1682,6 +3073,13 @@ Idle(void *arg)
  		}
  
  		DefinedState();
@@ -6478,7 +6483,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  #ifndef FIX_BUGS
  		RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
-@@ -1689,34 +3082,89 @@ Idle(void *arg)
+@@ -1689,34 +3087,89 @@ Idle(void *arg)
  #endif
  
  		tbStartTimer(0, "RenderScene");
@@ -6576,7 +6581,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef ASPECT_RATIO_SCALE
  		CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
  #else
-@@ -1755,15 +3203,39 @@ Idle(void *arg)
+@@ -1755,15 +3208,39 @@ Idle(void *arg)
  	if (gbShowTimebars)
  		tbDisplay();
  
@@ -13325,7 +13330,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		if(fadefactor > 1.0f)
  			fadefactor = 1.0f;
  		alpha = mi->m_alpha * fadefactor;
-@@ -736,10 +1060,144 @@ enum Visbility
+@@ -736,10 +1060,146 @@ enum Visbility
  #define OTHERUNAVAILABLE (other != -1 && CModelInfo::GetModelInfo(other)->GetRwObject() == nil)
  #define CANTIMECULL (!OTHERUNAVAILABLE)
  
@@ -13373,6 +13378,8 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +			VR_OCCLUSION_CULLING_AGGRESSIVE;
 +		const float radius = ent->GetBoundRadius();
 +		const CVector boundCentre = ent->GetBoundCentre();
++		if(rw::vulkan::isVehicleMirrorWorldSphereVisible(&boundCentre.x, radius))
++			return true;
 +		const float angularMarginTangent =
 +			ms_nVrOcclusionCullingMode == VR_OCCLUSION_CULLING_SAFE ?
 +			0.14054083f : (aggressive ? 0.05240778f : 0.08748866f);
@@ -13470,7 +13477,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	CTimeModelInfo *ti;
  	int32 other;
  	float dist;
-@@ -779,7 +1237,7 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
+@@ -779,7 +1239,7 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  			// All sorts of Clumps
  			if(ent->m_rwObject == nil || !ent->bIsVisible)
  				return VIS_INVISIBLE;
@@ -13479,7 +13486,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  				return VIS_OFFSCREEN;
  			if(ent->bDrawLast){
  				dist = (ent->GetPosition() - ms_vecCameraPosition).Magnitude();
-@@ -793,23 +1251,28 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
+@@ -793,23 +1253,28 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  		   ((CObject*)ent)->ObjectCreatedBy == TEMP_OBJECT){
  			if(ent->m_rwObject == nil || !ent->bIsVisible)
  				return VIS_INVISIBLE;
@@ -13512,7 +13519,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	if(a){
  		mi->m_isDamaged = false;
  		if(ent->m_rwObject == nil)
-@@ -824,15 +1287,27 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
+@@ -824,15 +1289,27 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  		if(ent->m_rwObject == nil || !ent->bIsVisible)
  			return VIS_INVISIBLE;
  
@@ -13541,7 +13548,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		}
  
  		if(mi->m_drawLast || ent->bDrawLast){
-@@ -845,21 +1320,21 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
+@@ -845,21 +1322,21 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  
  	// Object is not loaded, figure out what to do
  
@@ -13567,7 +13574,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  			return VIS_STREAMME;
  		return VIS_INVISIBLE;
  	}
-@@ -874,7 +1349,7 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
+@@ -874,7 +1351,7 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  	if(ent->m_rwObject == nil || !ent->bIsVisible)
  		return VIS_INVISIBLE;
  
@@ -13576,7 +13583,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		mi->m_alpha = 255;
  		return VIS_OFFSCREEN;
  	}else{
-@@ -888,6 +1363,8 @@ int32
+@@ -888,6 +1365,8 @@ int32
  CRenderer::SetupBigBuildingVisibility(CEntity *ent)
  {
  	CSimpleModelInfo *mi = (CSimpleModelInfo *)CModelInfo::GetModelInfo(ent->GetModelIndex());
@@ -13585,7 +13592,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	CTimeModelInfo *ti;
  	int32 other;
  
-@@ -900,15 +1377,20 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+@@ -900,15 +1379,20 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
  				return VIS_INVISIBLE;
  		// Draw like normal
  	} else if (mi->GetModelType() == MITYPE_VEHICLE)
@@ -13608,7 +13615,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		// No non-LOD or non-LOD is completely visible.
  		if(nonLOD == nil ||
  		   nonLOD->GetRwObject() && nonLOD->m_alpha == 255)
-@@ -924,7 +1406,7 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+@@ -924,7 +1408,7 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
  		}
  	}
  
@@ -13617,7 +13624,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	if(a){
  		if(ent->m_rwObject == nil)
  			ent->CreateRwObject();
-@@ -935,7 +1417,7 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+@@ -935,7 +1419,7 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
  		// that of an atomic for another draw distance.
  		if(RpAtomicGetGeometry(a) != RpAtomicGetGeometry(rwobj))
  			RpAtomicSetGeometry(rwobj, RpAtomicGetGeometry(a), rpATOMICSAMEBOUNDINGSPHERE); // originally 5 (mistake?)
@@ -13626,7 +13633,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  			return VIS_INVISIBLE;
  		if(mi->m_drawLast){
  			CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
-@@ -945,14 +1427,14 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+@@ -945,14 +1429,14 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
  		return VIS_VISIBLE;
  	}
  
@@ -13643,7 +13650,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	if(a == nil){
  		ent->DeleteRwObject();
  		return VIS_INVISIBLE;
-@@ -965,7 +1447,7 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+@@ -965,7 +1449,7 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
  	RpAtomic *rwobj = (RpAtomic*)ent->m_rwObject;
  	if(RpAtomicGetGeometry(a) != RpAtomicGetGeometry(rwobj))
  		RpAtomicSetGeometry(rwobj, RpAtomicGetGeometry(a), rpATOMICSAMEBOUNDINGSPHERE); // originally 5 (mistake?)
@@ -13652,7 +13659,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
  	return VIS_INVISIBLE;
  }
-@@ -1069,6 +1551,43 @@ CRenderer::ScanWorld(void)
+@@ -1069,6 +1553,43 @@ CRenderer::ScanWorld(void)
  	CVisibilityPlugins::InitAlphaEntityList();
  	CWorld::AdvanceCurrentScanCode();
  
@@ -13696,7 +13703,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	if(cammatrix->at.z > 0.0f){
  		// looking up, bottom corners are further away
  		vectors[CORNER_LOD_LEFT] = vectors[CORNER_FAR_BOTLEFT] * LOD_DISTANCE/f;
-@@ -1474,9 +1993,10 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
+@@ -1474,9 +1995,10 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
  
  #ifdef NEW_RENDERER
  	// TODO: there are more flags being checked here
@@ -13710,7 +13717,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		EntityInfo info;
  		info.ent = ent;
  		info.sort = -(ent->GetPosition() - ms_vecCameraPosition).MagnitudeSqr();
-@@ -1484,7 +2004,8 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
+@@ -1484,7 +2006,8 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
  //		ms_aVisibleBuildingPtrs[ms_nNoOfVisibleBuildings++] = ent;
  	}else
  #endif
@@ -13720,7 +13727,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  }
  
  void
-@@ -1754,11 +2275,14 @@ bool
+@@ -1754,11 +2277,14 @@ bool
  CRenderer::ShouldModelBeStreamed(CEntity *ent)
  {
  	CSimpleModelInfo *mi = (CSimpleModelInfo *)CModelInfo::GetModelInfo(ent->GetModelIndex());

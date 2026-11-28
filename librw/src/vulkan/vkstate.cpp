@@ -119,10 +119,12 @@ struct StateFrame
 	VkBuffer sceneBuffer;
 	VkDeviceMemory sceneMemory;
 	void *sceneMapped;
-	VkDescriptorSet scopeDescriptor;
-	VkBuffer scopeBuffer;
-	VkDeviceMemory scopeMemory;
-	void *scopeMapped;
+	struct AuxiliaryScene {
+		VkDescriptorSet descriptor;
+		VkBuffer buffer;
+		VkDeviceMemory memory;
+		void *mapped;
+	} auxiliaryScenes[1 + VEHICLE_MIRROR_COUNT];
 	// Interface coverage: the Im2D fragment shader marks the coarse screen
 	// cells it touched with atomics, and two frames later -- when this slot's
 	// fence has been waited and its image is the one the reflections sample
@@ -825,9 +827,9 @@ stateInit(void)
 
 	VkDescriptorPoolSize poolSizes[4] = {};
 	poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-	poolSizes[0].descriptorCount = 4;
+	poolSizes[0].descriptorCount = (2 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolSizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-	poolSizes[3].descriptorCount = 2*NUM_FRAME_CONTEXTS;
+	poolSizes[3].descriptorCount = (2 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	// +1 white, +3 per frame context for the env/reflection/water set.
 	poolSizes[1].descriptorCount =
@@ -842,7 +844,7 @@ stateInit(void)
 	// requires this flag on the pool.
 	poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	poolInfo.maxSets =
-		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 16 + NUM_FRAME_CONTEXTS;
+		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 16 + (1 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolInfo.poolSizeCount = 4;
 	poolInfo.pPoolSizes = poolSizes;
 	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gs.descriptorPool) != VK_SUCCESS)
@@ -901,19 +903,21 @@ stateInit(void)
 		vkUpdateDescriptorSets(gvk.device, 2, sceneWrites, 0, nil);
 		// A distinct UBO is essential: editing the main mapped scene would
 		// change every draw already recorded in this frame at submit time.
-		if(!createBuffer(sizeof(SceneData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-		                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-		                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-		                 &sf.scopeBuffer, &sf.scopeMemory) ||
-		   vkMapMemory(gvk.device, sf.scopeMemory, 0, sizeof(SceneData), 0,
-		               &sf.scopeMapped) != VK_SUCCESS ||
-		   vkAllocateDescriptorSets(gvk.device, &sceneSetInfo,
-		                            &sf.scopeDescriptor) != VK_SUCCESS)
-			return 0;
-		VkDescriptorBufferInfo scopeInfo = { sf.scopeBuffer, 0, sizeof(SceneData) };
-		sceneWrites[0].dstSet = sceneWrites[1].dstSet = sf.scopeDescriptor;
-		sceneWrites[0].pBufferInfo = &scopeInfo;
-		vkUpdateDescriptorSets(gvk.device, 2, sceneWrites, 0, nil);
+		for(auto &auxiliary : sf.auxiliaryScenes){
+			if(!createBuffer(sizeof(SceneData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+			                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			                 &auxiliary.buffer, &auxiliary.memory) ||
+			   vkMapMemory(gvk.device, auxiliary.memory, 0, sizeof(SceneData), 0,
+			               &auxiliary.mapped) != VK_SUCCESS ||
+			   vkAllocateDescriptorSets(gvk.device, &sceneSetInfo,
+			                            &auxiliary.descriptor) != VK_SUCCESS)
+				return 0;
+			VkDescriptorBufferInfo auxiliaryInfo = { auxiliary.buffer, 0, sizeof(SceneData) };
+			sceneWrites[0].dstSet = sceneWrites[1].dstSet = auxiliary.descriptor;
+			sceneWrites[0].pBufferInfo = &auxiliaryInfo;
+			vkUpdateDescriptorSets(gvk.device, 2, sceneWrites, 0, nil);
+		}
 	}
 
 	gs.neoModules[0]=createModule(kNeo0Spv,sizeof(kNeo0Spv));
@@ -1174,9 +1178,11 @@ stateShutdown(void)
 			vkDestroyBuffer(gvk.device, sf.sceneBuffer, nil);
 		if(sf.sceneMemory)
 			vkFreeMemory(gvk.device, sf.sceneMemory, nil);
-		if(sf.scopeMapped) vkUnmapMemory(gvk.device, sf.scopeMemory);
-		if(sf.scopeBuffer) vkDestroyBuffer(gvk.device, sf.scopeBuffer, nil);
-		if(sf.scopeMemory) vkFreeMemory(gvk.device, sf.scopeMemory, nil);
+		for(auto &auxiliary : sf.auxiliaryScenes){
+			if(auxiliary.mapped) vkUnmapMemory(gvk.device, auxiliary.memory);
+			if(auxiliary.buffer) vkDestroyBuffer(gvk.device, auxiliary.buffer, nil);
+			if(auxiliary.memory) vkFreeMemory(gvk.device, auxiliary.memory, nil);
+		}
 		if(sf.coverageMapped)
 			vkUnmapMemory(gvk.device, sf.coverageMemory);
 		if(sf.coverageBuffer)
@@ -1207,11 +1213,11 @@ getSceneDescriptor(void)
 }
 
 VkDescriptorSet
-uploadPhysicalScopeScene(const SceneData &scene)
+uploadPhysicalScopeScene(const SceneData &scene, int32 slot)
 {
-	StateFrame &sf = gs.frames[gs.activeFrame];
-	memcpy(sf.scopeMapped, &scene, sizeof(scene));
-	return sf.scopeDescriptor;
+	auto &auxiliary = gs.frames[gs.activeFrame].auxiliaryScenes[slot];
+	memcpy(auxiliary.mapped, &scene, sizeof(scene));
+	return auxiliary.descriptor;
 }
 
 VkDescriptorSet

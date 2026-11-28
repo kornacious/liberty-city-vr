@@ -107,7 +107,8 @@ struct Vehicle {
     }
 };
 struct Assets {
-    fs::path root;
+    fs::path root, modelRoots[3];
+    bool managed = false;
     Archive archives[3];
     bool available[3] = {false, false, false};
     std::vector<Vehicle> vehicles;
@@ -157,23 +158,35 @@ struct Assets {
         }
     }
     void open(fs::path path) {
-        root = fs::absolute(path);
+        root = fs::absolute(path).lexically_normal();
+        if (lower(root.parent_path().filename().string()) == "variants" &&
+            fs::is_regular_file(casePath(root, "VARIANT_INFO.txt")))
+            root = root.parent_path().parent_path();
+        const fs::path variants = casePath(root, "variants");
+        const fs::path classic = casePath(variants, "pc");
+        const fs::path xbox = casePath(variants, "xbox");
+        const bool haveClassic = fs::is_regular_file(casePath(classic, "VARIANT_INFO.txt"));
+        const bool haveXbox = fs::is_regular_file(casePath(xbox, "VARIANT_INFO.txt"));
+        managed = haveClassic || haveXbox;
+        modelRoots[0] = managed ? classic : root;
+        modelRoots[2] = managed ? xbox : casePath(casePath(root, "modelsets"), "modern");
+        const auto &catalogue = managed && !haveClassic ? modelRoots[2] : modelRoots[0];
         vehicles.clear();
         objects.clear();
         colors.clear();
         vehicleColors.clear();
-        ide(casePath(root, "data/default.ide"));
-        std::ifstream dat(casePath(root, "data/gta3.dat"));
+        ide(casePath(catalogue, "data/default.ide"));
+        std::ifstream dat(casePath(catalogue, "data/gta3.dat"));
         std::string line;
         while (std::getline(dat, line)) {
             std::istringstream in(line);
             std::string type, path;
             if (in >> type >> path && lower(type) == "ide")
-                ide(casePath(root, path));
+                ide(casePath(catalogue, path));
         }
         if (vehicles.empty())
             throw std::runtime_error("No GTA III vehicle definitions found");
-        std::ifstream carcols(casePath(root, "data/carcols.dat"));
+        std::ifstream carcols(casePath(catalogue, "data/carcols.dat"));
         std::string colorSection;
         while (std::getline(carcols, line)) {
             line = VehiclePlacement::trim(line.substr(0, line.find('#')));
@@ -202,10 +215,8 @@ struct Assets {
             available[i] = false;
         }
         for (int set : visibleModelSets) {
-            fs::path p =
-                set == 0 ? root
-                         : casePath(root, std::string("modelsets/modern"));
-            archives[set].open(casePath(p, "models"));
+            if (managed && !(set == 0 ? haveClassic : haveXbox)) continue;
+            archives[set].open(casePath(modelRoots[set], "models"));
             available[set] = !archives[set].index.empty();
         }
         std::sort(vehicles.begin(), vehicles.end(),
@@ -214,27 +225,18 @@ struct Assets {
     std::vector<uint8_t> read(int set, const std::string &name, int *source = nullptr) const {
         set = canonicalModelSet(set);
         if (set > 0) {
-            fs::path p = casePath(root, std::string("modelsets/modern") +
-                                            "/models/" + name);
-            auto b = bytes(p);
-            if (b.empty())
-                b = bytes(casePath(root, std::string("modelsets/modern") +
-                                             "/models/generic/" + name));
-            if (b.empty())
-                b = archives[set].read(name);
-            if (!b.empty()) {
-                if (source)
-                    *source = set;
+            auto b = bytes(casePath(modelRoots[set], "models/" + name));
+            if (b.empty()) b = bytes(casePath(modelRoots[set], "models/generic/" + name));
+            if (b.empty()) b = archives[set].read(name);
+            if (managed || !b.empty()) {
+                if (source) *source = set;
                 return b;
             }
         }
-        if (source)
-            *source = 0;
-        auto b = bytes(casePath(root, "models/" + name));
-        if (b.empty())
-            b = archives[0].read(name);
-        if (b.empty())
-            b = bytes(casePath(root, "models/generic/" + name));
+        if (source) *source = 0;
+        auto b = bytes(casePath(modelRoots[0], "models/" + name));
+        if (b.empty()) b = archives[0].read(name);
+        if (b.empty()) b = common(0, name);
         return b;
     }
     std::vector<uint8_t> common(int set, const std::string &name) const {
@@ -242,12 +244,10 @@ struct Assets {
         // MODELFILE assets use loose models/generic paths in re3; they are not
         // individual streamed vehicle entries in gta3.img.
         if (set > 0) {
-            auto data = bytes(casePath(root, std::string("modelsets/modern") +
-                                                 "/models/generic/" + name));
-            if (!data.empty())
-                return data;
+            auto data = bytes(casePath(modelRoots[set], "models/generic/" + name));
+            if (managed || !data.empty()) return data;
         }
-        return bytes(casePath(root, "models/generic/" + name));
+        return bytes(casePath(modelRoots[0], "models/generic/" + name));
     }
     std::pair<std::vector<uint8_t>, std::vector<uint8_t>> wheelData(int set, int wheel) const {
         auto object = objects.find(wheel);

@@ -64,7 +64,20 @@ void setPhysicalScopeFrame(const float32 position[3], const float32 right[3],
                            const float32 up[3], const float32 forward[3],
                            float32 verticalFov, float32 aspect);
 Raster *getPhysicalScopeRaster(void);
+
+enum { VEHICLE_MIRROR_COUNT = 3, VEHICLE_MIRROR_RESOLUTION_COUNT = 3 };
+// Mirror basis uses world-space screen right and up, with the normal facing the driver.
+void beginVehicleMirrors(bool32 resetHistory = 0);
+void getVehicleMirrorResolution(int32 mirror, int32 resolution, int32 &width, int32 &height);
+bool32 setVehicleMirrorFrame(int32 mirror, const float32 centre[3],
+    const float32 right[3], const float32 up[3], const float32 normal[3],
+    float32 halfWidth, float32 halfHeight, const float32 head[3],
+    float32 drawDistance = 100.0f, int32 resolution = 1, uint32 updateInterval = 1);
+bool32 isVehicleMirrorWorldSphereVisible(const float32 centre[3], float32 radius);
+Raster *getVehicleMirrorRaster(int32 mirror);
+void endVehicleMirrorCapture(void);
 // 0 world, 1 excluded (hands/weapons), 2 deferred lens/reticle.
+enum { AUXILIARY_DRAW_MIRROR_HAND = 3 };
 int32 setPhysicalScopeDrawRole(int32 role);
 
 void registerPlatformPlugins(void);

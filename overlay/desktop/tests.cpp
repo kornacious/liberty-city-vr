@@ -3,6 +3,7 @@
 #include "VulkanPolicy.h"
 #include "VulkanPlatform.h"
 #include "MirrorPolicy.h"
+#include "VehicleMirrorProjection.h"
 #include "MatchedProfile.h"
 #include "BenchmarkIdentity.h"
 #include <cmath>
@@ -11,8 +12,39 @@
 
 void require(bool value, const char *message) { if(!value) throw std::runtime_error(message); }
 bool near(float a, float b) { return std::abs(a-b) < 0.0001f; }
+static void checkVehicleMirrorProjection()
+{
+    const float fold[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    const float centre[3] = {0,0,0}, right[3] = {1,0,0}, up[3] = {0,0,1};
+    const float normal[3] = {0,-1,0}, head[3] = {.20f,-.60f,.025f};
+    float projection[16], reflected[3], direction[3];
+    require(VehicleMirrorProjection::build(projection, reflected, direction, fold, centre,
+            right, up, normal, .14f, .045f, head), "off-centre driver produces a mirror view");
+    require(near(reflected[0], head[0]) && near(reflected[1], -head[1]) && near(reflected[2], head[2]),
+            "virtual eye is reflected across the mirror plane");
+    const auto clip = [&](int row, float x, float y, float z) {
+        return projection[row]*x + projection[4+row]*y + projection[8+row]*z + projection[12+row];
+    };
+    const float w = clip(3, .14f, 0, .045f);
+    require(near(clip(0, .14f, 0, .045f)/w, -1) && near(clip(1, .14f, 0, .045f)/w, -1),
+            "mirror corners map to the texture for an off-centre driver");
+    const float rear[4] = {-.60f,-1.80f,-.075f,.01f};
+    const float inFrontOfMirror[4] = {0,.20f,0,.01f};
+    require(VehicleMirrorProjection::sphereVisible(projection, rear) &&
+            !VehicleMirrorProjection::sphereVisible(projection, inFrontOfMirror),
+            "the mirror sees behind the driver and clips the virtual-eye side of the glass");
+    const float distant[4] = {-8.0f,-24.0f,-1.0f,.01f};
+    require(VehicleMirrorProjection::sphereVisible(projection, distant), "normal draw distance includes distant traffic");
+    require(VehicleMirrorProjection::build(projection, reflected, direction, fold, centre,
+            right, up, normal, .14f, .045f, head, 10) &&
+            !VehicleMirrorProjection::sphereVisible(projection, distant), "mirror draw distance clips the reflected view");
+    require(!VehicleMirrorProjection::build(projection, reflected, direction, fold, centre,
+            right, up, normal, .14f, .045f, inFrontOfMirror), "mirror is inactive from its back");
+}
+
 int main() {
     try {
+        checkVehicleMirrorProjection();
         const auto stage = reinterpret_cast<XrSpace>(uintptr_t(1));
         const auto local = reinterpret_cast<XrSpace>(uintptr_t(2));
         const auto view = reinterpret_cast<XrSpace>(uintptr_t(3));

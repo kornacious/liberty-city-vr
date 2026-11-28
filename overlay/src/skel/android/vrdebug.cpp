@@ -19,6 +19,7 @@
 #include "QuestNativeSettings.h"
 #include "QuestSettingsMenu.h"
 #include "QuestSpeedometer.h"
+#include "QuestVehicleMirrors.h"
 #include "QuestMusic.h"
 #include "QuestProfiler.h"
 #include "SimulationReplay.h"
@@ -839,6 +840,7 @@ enum eVrVehicleMenuItem {
 	VR_VEHICLE_BIKE_VIEW_TILT,
 	VR_VEHICLE_BIKE_THROW_RIDER,
 	VR_VEHICLE_SPEEDOMETER,
+	VR_VEHICLE_MIRRORS,
 	VR_VEHICLE_CALIBRATION,
 	VR_VEHICLE_PAGE,
 	VR_VEHICLE_BACK,
@@ -2365,6 +2367,7 @@ CurrentMenuSelection(void)
 	static int audioSelection = 0;
 	static int languageSelection = 0;
 	static int speedometerSelection = 0;
+	static int mirrorSelection = 0;
 	switch(gVrMenuPage){
 	case VR_MENU_PAGE_SIMULATION: return &simulationSelection;
 	case VR_MENU_PAGE_AUDIO: return &audioSelection;
@@ -2384,6 +2387,7 @@ CurrentMenuSelection(void)
 	case VR_MENU_PAGE_MODEL_ASSETS: return &gVrModelAssetsSelection;
 	case VR_MENU_PAGE_RADIO: return &gVrRadioSelection;
 	case VR_MENU_PAGE_SPEEDOMETER: return &speedometerSelection;
+	case VR_MENU_PAGE_MIRRORS: return &mirrorSelection;
 	case VR_MENU_PAGE_VEHICLE: return &gVrVehicleSelection;
 	case VR_MENU_PAGE_VEHICLE_CALIBRATION:
 		return &gVrVehicleCalibrationSelection;
@@ -2425,6 +2429,7 @@ CurrentMenuItemCount(void)
 	case VR_MENU_PAGE_MODEL_ASSETS: return VR_MODEL_ASSETS_ITEM_COUNT;
 	case VR_MENU_PAGE_RADIO: return QuestRadio::MenuRows;
 	case VR_MENU_PAGE_SPEEDOMETER: return QuestSpeedometer::MenuRows;
+	case VR_MENU_PAGE_MIRRORS: return QuestVehicleMirrors::MenuRows;
 	case VR_MENU_PAGE_VEHICLE: return VR_VEHICLE_ITEM_COUNT;
 	case VR_MENU_PAGE_VEHICLE_CALIBRATION:
 		return Max(1,
@@ -2488,6 +2493,8 @@ IsFrontendMenuItemVisible(int page, int item)
 			item != VR_VEHICLE_CALIBRATION;
 	case VR_MENU_PAGE_RADIO:
 		return item == 0 || item == 1 || item == QuestRadio::BackRow-1 || item == QuestRadio::BackRow;
+	case VR_MENU_PAGE_MIRRORS:
+		return item == 0 || item == QuestVehicleMirrors::BackRow;
 	case VR_MENU_PAGE_SPEEDOMETER:
 		return item < QuestSpeedometer::FirstPlacementRow || item == QuestSpeedometer::BackRow;
 	default: return true;
@@ -2550,6 +2557,7 @@ IsMenuItemVisible(int page, int item)
 		}
 		return false;
 	}
+	if(page == VR_MENU_PAGE_MIRRORS) return QuestVehicleMirrors::MenuRowVisible(item);
 	if(page == VR_MENU_PAGE_VEHICLE){
 		const bool controlItem = (item >= VR_VEHICLE_MOTION_HAND &&
 			item <= VR_VEHICLE_BIKE_THROW_RIDER) || item == VR_VEHICLE_CALIBRATION;
@@ -2675,6 +2683,7 @@ ReturnFromCurrentMenuPage(void)
 	if(gVrMenuPage == VR_MENU_PAGE_HEAD_CALIBRATION){
 		gVrMenuPage=VR_MENU_PAGE_LOCOMOTION; return;
 	}
+	if(gVrMenuPage == VR_MENU_PAGE_MIRRORS) { gVrMenuPage = VR_MENU_PAGE_VEHICLE; return; }
 	if(gVrMenuPage == VR_MENU_PAGE_SPEEDOMETER) { gVrMenuPage = gVrSpeedometerReturnPage; return; }
 	if(gVrMenuPage == VR_MENU_PAGE_CALIBRATION){
 		if(gVrCalibrationGroup >= 0){
@@ -3878,6 +3887,9 @@ VrDebugUpdate(const PadInput &in)
 			case VR_WRIST_BACK:
 				gVrMenuPage = VR_MENU_PAGE_HUD;
 				break;
+		}else if(gVrMenuPage == VR_MENU_PAGE_MIRRORS && (positivePulse || decreasePulse)){
+			if(*CurrentMenuSelection() == QuestVehicleMirrors::BackRow) ReturnFromCurrentMenuPage();
+			else QuestVehicleMirrors::MenuAction(*CurrentMenuSelection(), (decreasePulse ? -1 : 1)*repeatMagnitude);
 			}
 		}else if(gVrMenuPage == VR_MENU_PAGE_SPEEDOMETER && (positivePulse || decreasePulse)){
 			if(*CurrentMenuSelection() == QuestSpeedometer::BackRow) ReturnFromCurrentMenuPage();
@@ -3983,6 +3995,10 @@ VrDebugUpdate(const PadInput &in)
 			case VR_VEHICLE_SPEEDOMETER:
 				gVrSpeedometerReturnPage = VR_MENU_PAGE_VEHICLE;
 				gVrMenuPage = VR_MENU_PAGE_SPEEDOMETER;
+			case VR_VEHICLE_MIRRORS:
+				gVrMenuPage = VR_MENU_PAGE_MIRRORS;
+				*CurrentMenuSelection() = 0;
+				break;
 				break;
 			case VR_VEHICLE_CALIBRATION:
 				if(OculusVR::IsQuestVehicleCalibrationAvailable()){
@@ -5292,6 +5308,7 @@ DrawQuestVehiclePage(void)
 		"CONTROL CALIBRATION  < %s >",
 		OculusVR::IsQuestVehicleCalibrationAvailable() ?
 			"OPEN" : "ENTER VEHICLE");
+	strcpy(rows[VR_VEHICLE_MIRRORS], "MIRRORS  < OPEN >");
 	strcpy(rows[VR_VEHICLE_SPEEDOMETER], "SPEEDOMETER  < OPEN >");
 	strcpy(rows[VR_VEHICLE_BACK], gVrVehicleSubpage ? "BACK TO VIEW SETTINGS" : "BACK TO SETTINGS");
 	int visibleRow = 0;
@@ -5311,6 +5328,19 @@ DrawQuestVehiclePage(void)
 		"LEFT STICK SELECT   L2 PREVIOUS   R2 OR A NEXT   B BACK",
 		VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
 }
+static void
+DrawQuestMirrorsPage(void)
+{
+	BeginFullVrMenuPage("VEHICLE MIRRORS");
+	for(int row = 0; row < QuestVehicleMirrors::MenuRows; row++){
+		if(!IsMenuItemVisible(VR_MENU_PAGE_MIRRORS, row)) continue;
+		char text[112];
+		QuestVehicleMirrors::MenuRow(row, text, sizeof(text));
+		DrawFullVrMenuRow(text, 145+row*33, 2, row == *CurrentMenuSelection(), true);
+	}
+	DrawVrMenuText(QuestVehicleMirrors::Status(), VR_MENU_WIDTH/2, 640, 2, 240, 178, 48);
+}
+
 
 static void
 DrawQuestSpeedometerPage(void)
@@ -5906,6 +5936,9 @@ DrawSharedSettingsPage()
 			break;
 		case VR_MENU_PAGE_MODEL_ASSETS:
 			DrawQuestModelAssetsPage();
+		case VR_MENU_PAGE_MIRRORS:
+			DrawQuestMirrorsPage();
+			break;
 			break;
 		case VR_MENU_PAGE_SPEEDOMETER:
 			DrawQuestSpeedometerPage();
