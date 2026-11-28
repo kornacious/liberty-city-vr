@@ -223,6 +223,7 @@ The source-only maintainer checks are in [RELEASING.md](RELEASING.md).
   the selection to game data, visuals and audio together.
 
 Quest defaults to 100% render scale and requests sustained CPU/GPU performance hints.
+The Graphics menu offers 50% render scale on Quest and PCVR. Restart the game to apply it.
 Ragdolls and vehicle deformation default to OFF; saved preferences take precedence.
 Normal frontend and save loading are used on startup. Experimental temporal AA,
 SGSR and runtime-only foveation remain disabled.

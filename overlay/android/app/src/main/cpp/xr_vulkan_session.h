@@ -12,6 +12,8 @@ struct android_app;
 // game session/input integration remains here until the Windows game port.
 namespace xrvk {
 
+inline constexpr int kRenderScalePresets[] = { 50, 75, 90, 100, 125, 150, 175 };
+
 // Creates the loader, instance, system, Vulkan device and session. Safe to
 // call once the activity exists; does not require a window surface.
 bool create(android_app *app);

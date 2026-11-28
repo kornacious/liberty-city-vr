@@ -1191,10 +1191,11 @@ createSwapchain(void)
 	}
 	int renderScalePercent = (int)GetPrivateProfileIntA(
 		"VR", "RenderScalePercent", 100, settingsPath);
-	if(renderScalePercent < 75)
-		renderScalePercent = 75;
-	else if(renderScalePercent > 175)
-		renderScalePercent = 175;
+	constexpr int presetCount = sizeof(kRenderScalePresets)/sizeof(kRenderScalePresets[0]);
+	if(renderScalePercent < kRenderScalePresets[0])
+		renderScalePercent = kRenderScalePresets[0];
+	else if(renderScalePercent > kRenderScalePresets[presetCount-1])
+		renderScalePercent = kRenderScalePresets[presetCount-1];
 	const uint32_t recommendedWidth =
 		g.viewConfigs[0].recommendedImageRectWidth;
 	const uint32_t recommendedHeight =
@@ -1285,13 +1286,14 @@ createSwapchain(void)
 	// reached. If the runtime cannot allocate the requested swapchain, retain
 	// the persisted request and retry the nearest lower menu presets for this
 	// launch only.
-	int scaleCandidates[6];
+	int scaleCandidates[presetCount];
 	int scaleCandidateCount = 0;
 	scaleCandidates[scaleCandidateCount++] = renderScalePercent;
-	static const int lowerScalePresets[] = { 150, 125, 100, 90, 75 };
-	for(int preset : lowerScalePresets)
+	for(int i = presetCount-1; i >= 0; i--){
+		const int preset = kRenderScalePresets[i];
 		if(preset < renderScalePercent)
 			scaleCandidates[scaleCandidateCount++] = preset;
+	}
 
 	uint32_t previousWidth = 0;
 	uint32_t previousHeight = 0;
