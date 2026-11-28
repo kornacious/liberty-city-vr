@@ -5183,9 +5183,19 @@ $clock=[IO.File]::ReadAllText((Join-Path $StageRoot 'src/core/QuestGameTime.h'))
 $helperPath=Join-Path $StageRoot 'src/core/QuestPhysicsSleep.h'
 if(-not(Test-Path $helperPath)){$helperPath=Join-Path $PSScriptRoot '../../overlay/src/core/QuestPhysicsSleep.h'}
 $helper=[IO.File]::ReadAllText($helperPath).Replace('#include "QuestGameTime.h"','// Extracted gameplay clock above.').Replace('#include "World.h"','// Fixture world adapter.')
+$vehicleSleep=[regex]::Match($auto,'(?s)bool skipPhysics = false;.*?(?=// Postpone)')
+if(-not $vehicleSleep.Success){throw 'Missing production vehicle sleep block.'}
+$vehicleSettling=[regex]::Match($auto,'(?ms)^\tif\(bInfiniteMass\)\{\r?\n\t\tm_vecMoveSpeed.*?^\}\s*(?=#pragma optimize)')
+if(-not $vehicleSettling.Success){throw 'Missing production vehicle low-speed cleanup.'}
+$gravity=(Extract $physical '(?m)^void\s+CPhysical::ApplyGravity\(void\)\s*\{').
+    Replace('CPhysical::ApplyGravity', 'CAutomobile::ApplyFlightGravity')
+$physicalHeader=[IO.File]::ReadAllText((Join-Path $StageRoot 'src/entities/Physical.h'))
+$gravityConstant=[regex]::Match($physicalHeader,'(?m)^#define GRAVITY [^\r\n]+')
+if(-not $gravityConstant.Success){throw 'Missing production gravity constant.'}
 $functions=(Extract $physical '(?m)^void\s+CPhysical::ProcessControl\(void\)\s*\{')+"`n"+
-    'bool CAutomobile::CheckSleep(){ bool skipPhysics=false;'+"`n"+
-    (Extract $auto 'if\(!bIsStuck &amp;&amp; \(GetStatus\(\) == STATUS_ABANDONED \|\| GetStatus\(\) == STATUS_WRECKED\)\)\s*\{')+"`nreturn skipPhysics; }`n"
+    'bool CAutomobile::CheckSleep(){'+"`n"+$vehicleSleep.Value+"`nreturn skipPhysics; }`n"+
+    $gravityConstant.Value+"`n"+$gravity+"`n"+
+    'void CAutomobile::ClearLowSpeed(float brake, bool skipPhysics){'+"`n"+$vehicleSettling.Value
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'physics-sleep-timing-production.inc'),$clock+"`n"+$helper+"`n"+$functions,[Text.UTF8Encoding]::new($false))
 &amp; (Join-Path $PSScriptRoot 'test-ragdoll.ps1') -KitRoot $StageRoot -OutDir $OutDir -Sources @('test-physics-sleep-timing.cpp')
 if($LASTEXITCODE-ne0){throw 'Physics sleep timing regression failed.'}
@@ -5193,7 +5203,7 @@ if($LASTEXITCODE-ne0){throw 'Physics sleep timing regression failed.'}
 foreach($s in @($physical,$auto)){
     foreach($m in [regex]::Matches($s,'m_fDistanceTravelled = [^;]+;')){
         $tail=$s.Substring($m.Index+$m.Length)
-        if($tail -notmatch '^\s*#if defined\(__ANDROID__\) &amp;&amp; defined\(FIX_BUGS\)\s*m_fSleepDistance = QuestPhysicsSleep::ReferenceDistance\(m_fDistanceTravelled\);'){
+        if($tail -notmatch '^\s*#if[^\r\n]*defined\(FIX_BUGS\)\s*m_fSleepDistance = QuestPhysicsSleep::ReferenceDistance\(m_fDistanceTravelled\);'){
             throw 'Displacement producer/reset is missing sleep-distance integration.'
         }
     }

@@ -17,6 +17,7 @@ using uint8=unsigned char;using uint32=unsigned;using uint64=unsigned long long;
 inline float Pow(float a,float b){return std::pow(a,b);}
 template<class T> T Min(T a,T b){return std::min(a,b);}
 static float sq(float a){return a*a;}
+static float Abs(float a){return std::fabs(a);}
 struct CTimer {
     static float step;static uint32 ticks;static uint64 counter;
     static float GetTimeStep(){return step;}static float GetTimeStepInSeconds(){return step/50;}
@@ -38,7 +39,11 @@ struct CPhysical {
 };
 struct CAutomobile:CPhysical {
     bool bVehicleColProcessed=true;float m_aSuspensionSpringRatioPrev[4]={1,1,1,1};
+    bool m_bSleepSupported=true,bInfiniteMass=false,bAffectedByGravity=true;
+    float m_fGasPedal=0.0f;
     bool CheckSleep();
+    void ApplyFlightGravity();
+    void ClearLowSpeed(float brake, bool skipPhysics=false);
 };
 struct CCarCtrl {static bool movingMap;static bool MapCouldMoveInThisArea(float,float){return movingMap;}};
 bool CCarCtrl::movingMap;
@@ -152,7 +157,57 @@ static void GatesAndWake(){
     Check(retried.m_nStaticFrames==firstCount&&retried.m_vecMoveSpeedAvg.x==firstAverage,"postponed control retry does not count time or averaging twice");
     CWorld::bForceProcessControl=false;
 }
+
+static void AirborneCarsStayAwake(){
+    CTimer::step=50.0f/144;
+    CTimer::ticks=1;
+    for(int status:{STATUS_ABANDONED,STATUS_WRECKED}){
+        CAutomobile car;
+        car.status=status;
+        car.m_bSleepSupported=false;
+        car.bVehicleColProcessed=false;
+        car.m_aSuspensionSpringRatioPrev[3]=0.5f;
+        car.m_nStaticFrames=11;
+        for(int i=0;i<20;++i)
+            Check(!car.CheckSleep()&&car.m_nStaticFrames==0,"airborne car ignores stale suspension and sleep history");
+        car.m_bSleepSupported=true;
+        Check(car.CheckSleep(),"a supported stationary car can still use the sleep shortcut");
+    }
+}
+
+static void WrecksFallAfterTheBlast(){
+    for(int fps:{30,60,72,80,90,120,144}){
+        for(float scale:{0.5f,1.0f}){
+            for(bool jitter:{false,true}){
+                CAutomobile wreck;
+                wreck.status=STATUS_WRECKED;
+                wreck.m_bSleepSupported=false;
+                wreck.m_vecMoveSpeed.z=0.13f;
+                float height=0.0f;
+                for(int frame=0;frame<3*fps/scale;++frame){
+                    const float pacing=jitter ? (frame%2 ? 1.1f : 0.9f) : 1.0f;
+                    CTimer::step=50.0f*scale*pacing/fps;
+                    wreck.ApplyFlightGravity();
+                    wreck.ClearLowSpeed(0.0f);
+                    height+=wreck.m_vecMoveSpeed.z*CTimer::step;
+                    if(height<0.0f)
+                        break;
+                }
+                Check(height<0.0f,"wreck falls back below its launch height");
+            }
+        }
+    }
+    CAutomobile settled;
+    settled.status=STATUS_WRECKED;
+    settled.m_vecMoveSpeed.z=0.001f;
+    settled.ClearLowSpeed(0.0f);
+    Check(settled.m_vecMoveSpeed.IsZero(),"supported wreck still clears near-zero speed");
+}
+
 int main(){
     Reference30();for(int fps:{15,18,20,30,36,60,72,80,90,120,144})for(float scale:{0.5f,1.0f})for(bool jitter:{false,true})Rates(fps,scale,jitter);
-    GatesAndWake();std::printf("PASS: %u production physics sleep timing checks\n",checks);
+    GatesAndWake();
+    AirborneCarsStayAwake();
+    WrecksFallAfterTheBlast();
+    std::printf("PASS: %u production physics sleep timing checks\n",checks);
 }
