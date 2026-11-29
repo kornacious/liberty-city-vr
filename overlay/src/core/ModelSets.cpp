@@ -5,6 +5,11 @@
 #include "QuestUpstate.h"
 #include "AssetVariants.h"
 #include "crossplatform.h"
+#include "VehiclePlacement.h"
+#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+#include "PcTriPack.h"
+#define LCVR_PC_TRI_PACK
+#endif
 
 #ifdef __ANDROID__
 #include "QuestAstcCache.h"
@@ -54,6 +59,12 @@ char gGameRoot[1024] = {};
 char gSettingsPath[1024] = {};
 std::string gContentRoot;
 bool gPcAvailable;
+#ifdef LCVR_PC_TRI_PACK
+std::string gTriPackRoot, gTriPackArchive;
+bool gTriPackAvailable, gTriPackRequested, gTriPackActive;
+bool gTriPackPoliceBetaRequested, gTriPackPoliceBetaActive;
+int gTriPackBatch;
+#endif
 
 #ifdef __ANDROID__
 bool gAstcRequested;
@@ -287,6 +298,22 @@ void InitializeStartup(const char *gameRoot)
     const int selected = assetvariants::Select(gGameRoot);
     gActiveModelSet = gRequestedModelSet = selected == 1 ? MODEL_SET_MODERN : MODEL_SET_CLASSIC;
     gContentRoot = selected < 0 ? "" : assetvariants::ContentRoot(gGameRoot,selected);
+#ifdef LCVR_PC_TRI_PACK
+    if(selected == 0 && !QuestUpstate::Active() && !gContentRoot.empty()) {
+        auto package = std::filesystem::u8path(gGameRoot) / PcTriPack::Directory;
+        gTriPackAvailable = PcTriPack::Validate(package, std::filesystem::u8path(gContentRoot), &gTriPackBatch);
+        gTriPackRequested = GetPrivateProfileIntA("VR", "TriPackVehicles", 0, gSettingsPath) != 0;
+        gTriPackActive = gTriPackAvailable && gTriPackRequested;
+        gTriPackPoliceBetaRequested = GetPrivateProfileIntA("VR", "TriPackPoliceBeta", 0, gSettingsPath) != 0;
+        gTriPackPoliceBetaActive = gTriPackActive && gTriPackBatch >= 10 && gTriPackPoliceBetaRequested;
+        if(gTriPackActive) {
+            gTriPackRoot = package.generic_u8string();
+            gTriPackArchive = (package / PcTriPack::Archive).generic_u8string();
+        }
+        if(gTriPackRequested)
+            ALOG("Tri-Pack III vehicles and wheels: %s", gTriPackActive ? "active" : "local package unavailable or invalid");
+    }
+#endif
 #ifdef __ANDROID__
     gAstcRequested = GetPrivateProfileIntA("VR", "AstcTextures", 0, gSettingsPath) != 0;
     for(int variant = 0; variant < 2; variant++){
@@ -429,6 +456,46 @@ eModelSet GetCalibrationSetForCategory(eModelCategory category)
 	return gOriginalXboxProfiles[set] ? MODEL_SET_XBOX : set;
 }
 
+int GetVehiclePlacementSet(int model)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if(IsTriPackActive()) {
+        switch(model) {
+        case 101: case 102: case 111: case 119:
+            return VehiclePlacement::TriPackSet;
+        case 95: case 96: case 110: case 116:
+            if(gTriPackBatch >= 2) return VehiclePlacement::TriPackSet;
+            break;
+        case 92: case 100: case 105: case 128:
+            if(gTriPackBatch >= 3) return VehiclePlacement::TriPackSet;
+            break;
+        case 90: case 99: case 107: case 108: case 112: case 130: case 134: case 136:
+            if(gTriPackBatch >= 4) return VehiclePlacement::TriPackSet;
+            break;
+        case 91: case 94: case 103: case 113: case 129: case 137:
+            if(gTriPackBatch >= 5) return VehiclePlacement::TriPackSet;
+            break;
+        case 104: case 109: case 118: case 135:
+            if(gTriPackBatch >= 6) return VehiclePlacement::TriPackSet;
+            break;
+        case 106: case 117: case 132: case 133: case 138: case 139: case 148: case 149:
+            if(gTriPackBatch >= 7) return VehiclePlacement::TriPackSet;
+            break;
+        case 93: case 97: case 98: case 115: case 123: case 144: case 145: case 146:
+            if(gTriPackBatch >= 8) return VehiclePlacement::TriPackSet;
+            break;
+        case 114: case 121: case 127:
+            if(gTriPackBatch >= 9) return VehiclePlacement::TriPackSet;
+            break;
+        case 151: case 152: case 153: case 156: case 157:
+            if(gTriPackBatch >= 10) return VehiclePlacement::TriPackSet;
+            break;
+        }
+    }
+#endif
+    return GetCalibrationSetForCategory(MODEL_CATEGORY_VEHICLES);
+}
+
 eModelSet GetRequestedForCategory(eModelCategory category)
 {
 	return category >= 0 && category < MODEL_CATEGORY_COUNT ? gRequestedModelSet : MODEL_SET_CLASSIC;
@@ -509,8 +576,130 @@ static bool IsOverlayPath(eModelSet modelSet, const char *path)
 bool IsModernAssetPath(const char *path) { return IsOverlayPath(MODEL_SET_MODERN, path); }
 bool IsXboxAssetPath(const char *) { return false; }
 
+bool IsTriPackAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackAvailable && gRequestedModelSet == MODEL_SET_CLASSIC;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackActive;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackRequested;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackRequested(bool enabled)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if(!IsTriPackAvailable() ||
+       !WritePrivateProfileStringA("VR", "TriPackVehicles", enabled ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackRequested = enabled;
+    return true;
+#else
+    (void)enabled;
+    return false;
+#endif
+}
+
+const char *TriPackArchivePath()
+{
+#ifdef LCVR_PC_TRI_PACK
+    if(gTriPackActive) return gTriPackArchive.c_str();
+#endif
+    return nullptr;
+}
+
+bool IsTriPackPoliceAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 10;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackPoliceBetaRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackPoliceBetaRequested;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackPoliceBetaActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackPoliceBetaActive;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackPoliceBetaRequested(bool beta)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackPoliceAvailable() ||
+        !WritePrivateProfileStringA("VR", "TriPackPoliceBeta", beta ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackPoliceBetaRequested = beta;
+    return true;
+#else
+    (void)beta;
+    return false;
+#endif
+}
+
+uint16_t *TriPackBonusVehicleName(const char *key)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (key && gTriPackActive && gTriPackBatch >= 10) {
+        struct Name {
+            const char *key;
+            uint16_t text[16] = {};
+            Name(const char *tag, const char *display) : key(tag) {
+                for (size_t i = 0; display[i] && i + 1 < sizeof(text) / sizeof(*text); ++i)
+                    text[i] = static_cast<unsigned char>(display[i]);
+            }
+        };
+        static Name names[] = {
+            {"CUBAN", "Cuban Hermes"}, {"ZTYPE", "Z-Type"}, {"HERMES", "Hermes"},
+            {"SABRE", "Sabre Turbo"}, {"DELUXO", "Deluxo"},
+        };
+        for (auto &name : names)
+            if (strcmp(key, name.key) == 0) return name.text;
+    }
+#else
+    (void)key;
+#endif
+    return nullptr;
+}
+
 int GetArchivePriority(const char *path)
 {
+#ifdef LCVR_PC_TRI_PACK
+    if(gTriPackActive && path) {
+        std::string normalized = path;
+        for(char &c : normalized) if(c == '\\') c = '/';
+        if(MODELSET_STRICMP(normalized.c_str(), gTriPackArchive.c_str()) == 0) return 2;
+    }
+#endif
 #ifdef LCVR_UPSTATE_ENGINE
 	if(QuestUpstate::IsAssetPath(path)) return 2;
 #endif
@@ -526,6 +715,13 @@ const char *ResolveAssetPath(const char *originalPath, char *resolvedPath, size_
     if(!gInitialized || !originalPath || !resolvedPath || !size || gContentRoot.empty()) return originalPath;
     std::string relative=originalPath;
     for(char &c:relative) if(c=='\\') c='/';
+#ifdef LCVR_PC_TRI_PACK
+    if (gTriPackPoliceBetaActive &&
+        MODELSET_STRICMP(relative.c_str(), (gTriPackRoot + "/models/tripack.dir").c_str()) == 0) {
+        snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),PcTriPack::BetaDirectory);
+        return resolvedPath;
+    }
+#endif
     const auto first=relative.find_first_not_of(" \t\r\n");
     if(first==std::string::npos) return originalPath;
     relative=relative.substr(first,relative.find_last_not_of(" \t\r\n")-first+1);
@@ -534,6 +730,25 @@ const char *ResolveAssetPath(const char *originalPath, char *resolvedPath, size_
     while(relative.compare(0,2,"./")==0) relative.erase(0,2);
     if(!assetvariants::Safe(relative)) return originalPath;
     std::string lower=relative; for(char &c:lower) if(c>='A'&&c<='Z') c+=32;
+#ifdef LCVR_PC_TRI_PACK
+    if (gTriPackActive && gTriPackBatch >= 10) {
+        // The stock loader opens this file by basename from the DATA directory.
+        if (lower == "carcols.dat") lower = "data/carcols.dat";
+        for (const char *file : PcTriPack::ExpandedLooseFiles)
+            if (lower == file) {
+                const char *selected = gTriPackPoliceBetaActive && lower == "data/carcols.dat" ?
+                    PcTriPack::BetaColors : file;
+                snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),selected);
+                return resolvedPath;
+            }
+    }
+    if(gTriPackActive)
+        for(const char *file : PcTriPack::LooseFiles)
+            if(lower == file) {
+                snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),file);
+                return resolvedPath;
+            }
+#endif
     if(lower.compare(0,6,"skins/")==0) {
         snprintf(resolvedPath,size,"%s%s",gGameRoot,relative.c_str());return resolvedPath;
     }

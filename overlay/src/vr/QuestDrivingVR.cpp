@@ -147,9 +147,9 @@ struct BikeLeanCalibration
 };
 
 static bool gSettingsLoaded;
-static int PlacementSet() { return (int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES); }
+static int PlacementSet(int model) { return ModelSets::GetVehiclePlacementSet(model); }
 static float PlacementValue(int model, const char *key, float fallback) {
-	return VehiclePlacement::runtime().value(PlacementSet(), model, key, fallback);
+	return VehiclePlacement::runtime().value(PlacementSet(model), model, key, fallback);
 }
 static int gCarDrivingType;
 static int gBikeDrivingType;
@@ -921,7 +921,7 @@ static VehicleViewCalibration
 GetDefaultViewCalibration(int model)
 {
     VehicleViewCalibration out;
-    const int set=PlacementSet();
+    const int set=PlacementSet(model);
     CVehicleModelInfo *info=(CVehicleModelInfo*)CModelInfo::GetModelInfo(model);
     const bool boat=info && info->m_vehicleType==VEHICLE_TYPE_BOAT;
     const VehiclePlacement::Values base=VehiclePlacement::legacyDefaults(set,-1,boat);
@@ -959,8 +959,10 @@ RefreshViewPlacement(int model,VehicleViewCalibration &calibration)
 {
 	VehicleCategoryCalibration *category=GetCategoryCalibration(FindPlayerVehicle());
 	VehiclePlacement::Store &store=VehiclePlacement::runtime();
-	const std::string section=VehiclePlacement::section(PlacementSet(),model);
-	if(!store.personal.entries.count(section) && !store.templates.entries.count(section) && !store.bundled.entries.count(section))return;
+	const int set=PlacementSet(model);
+	const std::string section=VehiclePlacement::section(set,model);
+	if(set != VehiclePlacement::TriPackSet && !store.personal.entries.count(section) &&
+	   !store.templates.entries.count(section) && !store.bundled.entries.count(section))return;
 	if(category){
 		int *fields[]={&calibration.wheelCenterXCm,&calibration.wheelCenterYCm,&calibration.wheelCenterZCm,
 			&calibration.carWheelPitchHalfDeg,&calibration.carWheelYawHalfDeg,&calibration.carWheelRollHalfDeg,
@@ -970,11 +972,11 @@ RefreshViewPlacement(int model,VehicleViewCalibration &calibration)
 			category->seatHeightCm,category->seatDistanceCm};
 		const char *keys[]={"WheelX","WheelY","WheelZ","WheelPitch","WheelYaw","WheelRoll","SeatHeight","SeatDistance"};
 		for(int i=0;i<8;i++){float scale=i>=3&&i<=5?.5f:1.f;
-			int source=0;float value=store.value(PlacementSet(),model,keys[i],0,&source);
+			int source=0;float value=store.value(set,model,keys[i],0,&source);
 			if(source)*fields[i]=(int)roundf(value/scale)-base[i];}
-		int source=0;float value=store.value(PlacementSet(),model,"WheelRadius",0,&source);
+		int source=0;float value=store.value(set,model,"WheelRadius",0,&source);
 		if(source)calibration.carWheelRadiusCm=(int)roundf(value);
-		value=store.value(PlacementSet(),model,"WheelVisible",0,&source);
+		value=store.value(set,model,"WheelVisible",0,&source);
 		if(source)calibration.carWheelVisibilityOverride=value==0?0:-1;
 		CVehicle *active=FindPlayerVehicle();const int type=active&&active->IsBoat()?VR_DEFAULT_VIEW_BOAT:VR_DEFAULT_VIEW_CAR;
 		calibration.defaultSeatHeightCm=(int)roundf(PlacementValue(model,"DefaultSeatHeight",
@@ -1062,7 +1064,7 @@ SaveViewCalibrationValue(int model, const char *name, int value)
 	if(field){
 		float lo,hi;
 		if(VehiclePlacement::limits(field,lo,hi))effective=std::max(lo,std::min(hi,effective));
-		if(!VehiclePlacement::savePersonal(PlacementSet(),model,field,effective))
+		if(!VehiclePlacement::savePersonal(PlacementSet(model),model,field,effective))
 			LOGE("Vehicle placement: personal pack could not be saved; prior file preserved");
 		return;
 	}
@@ -1303,7 +1305,7 @@ BuildCarWheelPose(CVehicle *car, CarWheelPose *pose)
 		(float)((category?category->wheelCenterZCm:0)+(view?view->wheelCenterZCm:0)));
 	values.angles=VehiclePlacement::Vec(pitchHalfDeg*.5f,yawHalfDeg*.5f,rollHalfDeg*.5f);
 	values.radius=pose->radius*100.f;
-	values=VehiclePlacement::resolveWheel(VehiclePlacement::runtime(),PlacementSet(),car->GetModelIndex(),values);
+	values=VehiclePlacement::resolveWheel(VehiclePlacement::runtime(),PlacementSet(car->GetModelIndex()),car->GetModelIndex(),values);
 	CVector seat=model->GetFrontSeatPosn();
 	VehiclePlacement::Basis shared=VehiclePlacement::wheel(VehiclePlacement::Vec(seat.x,seat.y,seat.z),car->IsBoat(),values);
 	CVector p(shared.position.x,shared.position.y,shared.position.z);
@@ -1375,6 +1377,8 @@ UpdateImmersiveCarModelSteeringWheelInternal(CVehicle *vehicle)
 		physicalAngle = gImmersiveCarPhysicalAngle;
 	else if(IsMotionEnvironmentActive() && IsVrCarActive(car))
 		physicalAngle = gMotionVehiclePhysicalAngle;
+	else if(IsFirstPersonDrivingEnvironmentActive(car) && PlacementSet(car->GetModelIndex()) == VehiclePlacement::TriPackSet)
+		physicalAngle = clamp(car->m_fSteerInput, -1.0f, 1.0f) * kCarWheelMaxAngle;
 	const float visualAngle = -physicalAngle;
 	if(Abs(visualAngle-car->m_fVrSteeringWheelAppliedAngle) < 0.0001f)
 		return;
@@ -2618,7 +2622,7 @@ GetQuestVehicleHudAnchor(CMatrix *matrix)
 	// A fixed dashboard is authored in vehicle space; linked dashboards retain
 	// the neutral wheel basis and never receive physical steering rotation.
 	const int model=vehicle->GetModelIndex();
-	VehiclePlacement::DashboardSpec v=VehiclePlacement::resolveDashboard(VehiclePlacement::runtime(),PlacementSet(),model);
+	VehiclePlacement::DashboardSpec v=VehiclePlacement::resolveDashboard(VehiclePlacement::runtime(),PlacementSet(model),model);
 	VehiclePlacement::Basis b;
 	if(v.followWheel){
 		CVector delta=matrix->GetPosition()-vehicle->GetPosition();

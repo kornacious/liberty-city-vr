@@ -32,15 +32,15 @@ void Load() {
     metric=GetPrivateProfileIntA("VR","SpeedometerMetric",0,settings)!=0;
     loaded=true;
 }
-int Set() { return (int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES); }
 CVehicle *Vehicle() {
     CVehicle *v=FindPlayerVehicle();
     return v && v->pDriver==FindPlayerPed() && v->IsCar() && !v->IsRealHeli() && !v->IsRealPlane()?v:nil;
 }
 VehiclePlacement::Values Values(CVehicle *v) {
     auto &store=VehiclePlacement::runtime();
-    auto values=VehiclePlacement::legacyDefaults(Set(),v->GetModelIndex(),false);
-    return VehiclePlacement::resolve(store,Set(),v->GetModelIndex(),values);
+    const int set=ModelSets::GetVehiclePlacementSet(v->GetModelIndex());
+    auto values=VehiclePlacement::legacyDefaults(set,v->GetModelIndex(),false);
+    return VehiclePlacement::resolve(store,set,v->GetModelIndex(),values);
 }
 void Toggle(const char *key,bool &value) {
     if(WritePrivateProfileStringA("VR",key,value?"0":"1",settings)) value=!value;
@@ -67,7 +67,7 @@ void MenuAction(int row,int direction) {
     else if(row>=FirstPlacementRow && row<=10) {
         CVehicle *v=Vehicle(); if(!v) { std::snprintf(notice,sizeof(notice),"ENTER A CAR TO EDIT PLACEMENT"); return; }
         auto &store=VehiclePlacement::runtime(); auto next=store.personal;
-        auto &entry=next.entries[VehiclePlacement::section(Set(),v->GetModelIndex())];
+        auto &entry=next.entries[VehiclePlacement::section(ModelSets::GetVehiclePlacementSet(v->GetModelIndex()),v->GetModelIndex())];
         if(row==10) for(auto key:keys) entry.erase(key);
         else {
             int i=row-FirstPlacementRow; float lo,hi;

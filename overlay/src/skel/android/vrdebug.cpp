@@ -552,6 +552,8 @@ static int gVrTrafficSelection;
 static int gVrRagdollSelection;
 static int gVrDeformationSelection;
 static int gVrModelAssetsSelection;
+static int gVrTriPackSelection;
+static bool gVrTriPackSaveFailed;
 static bool gVrUpstateAvailable, gVrUpstateRequested, gVrUpstateSaveFailed;
 static int gVrCheatSelection;
 static int gVrSpawnVehiclePage;
@@ -803,6 +805,9 @@ enum eVrModelAssetsMenuItem {
 	VR_MODEL_ASSETS_DROPLETS,
 	VR_MODEL_ASSETS_SKIN,
 	VR_MODEL_ASSETS_UPSTATE,
+#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+	VR_MODEL_ASSETS_TRI_PACK,
+#endif
 	VR_MODEL_ASSETS_BACK,
 	VR_MODEL_ASSETS_ITEM_COUNT
 };
@@ -2385,6 +2390,7 @@ CurrentMenuSelection(void)
 	case VR_MENU_PAGE_RAGDOLL: return &gVrRagdollSelection;
 	case VR_MENU_PAGE_DEFORMATION: return &gVrDeformationSelection;
 	case VR_MENU_PAGE_MODEL_ASSETS: return &gVrModelAssetsSelection;
+	case VR_MENU_PAGE_TRI_PACK: return &gVrTriPackSelection;
 	case VR_MENU_PAGE_RADIO: return &gVrRadioSelection;
 	case VR_MENU_PAGE_SPEEDOMETER: return &speedometerSelection;
 	case VR_MENU_PAGE_MIRRORS: return &mirrorSelection;
@@ -2427,6 +2433,7 @@ CurrentMenuItemCount(void)
 	case VR_MENU_PAGE_RAGDOLL: return VR_RAGDOLL_ITEM_COUNT;
 	case VR_MENU_PAGE_DEFORMATION: return VR_DEFORMATION_ITEM_COUNT;
 	case VR_MENU_PAGE_MODEL_ASSETS: return VR_MODEL_ASSETS_ITEM_COUNT;
+	case VR_MENU_PAGE_TRI_PACK: return 3;
 	case VR_MENU_PAGE_RADIO: return QuestRadio::MenuRows;
 	case VR_MENU_PAGE_SPEEDOMETER: return QuestSpeedometer::MenuRows;
 	case VR_MENU_PAGE_MIRRORS: return QuestVehicleMirrors::MenuRows;
@@ -2684,6 +2691,7 @@ ReturnFromCurrentMenuPage(void)
 	}
 	if(gVrMenuPage == VR_MENU_PAGE_SPEEDOMETER) { gVrMenuPage = gVrSpeedometerReturnPage; return; }
 	if(gVrMenuPage == VR_MENU_PAGE_MIRRORS) { gVrMenuPage = VR_MENU_PAGE_VEHICLE; return; }
+	if(gVrMenuPage == VR_MENU_PAGE_TRI_PACK) { gVrMenuPage = VR_MENU_PAGE_MODEL_ASSETS; return; }
 	if(gVrMenuPage == VR_MENU_PAGE_CALIBRATION){
 		if(gVrCalibrationGroup >= 0){
 			gVrCalibrationSelection = VrWeaponCalibrationMenu::AIM_OFFSET+gVrCalibrationGroup;
@@ -3455,9 +3463,22 @@ VrDebugUpdate(const PadInput &in)
 			}else if(gVrModelAssetsSelection == VR_MODEL_ASSETS_UPSTATE && gVrUpstateAvailable){
 				gVrUpstateSaveFailed = !QuestUpstate::Request(platform::gameDataRoot(), !gVrUpstateRequested);
 				if(!gVrUpstateSaveFailed) gVrUpstateRequested = !gVrUpstateRequested;
+#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+			}else if(gVrModelAssetsSelection == VR_MODEL_ASSETS_TRI_PACK && positivePulse){
+				gVrMenuPage = VR_MENU_PAGE_TRI_PACK;
+				gVrTriPackSelection = 0;
+				gVrTriPackSaveFailed = false;
+#endif
 			}else if(gVrModelAssetsSelection == VR_MODEL_ASSETS_BACK &&
 			         positivePulse)
 				gVrMenuPage = VR_MENU_PAGE_SETTINGS;
+		}else if(gVrMenuPage == VR_MENU_PAGE_TRI_PACK && (positivePulse || decreasePulse)){
+			if(gVrTriPackSelection == 2 && positivePulse)
+				gVrMenuPage = VR_MENU_PAGE_MODEL_ASSETS;
+			else if(gVrTriPackSelection == 0 && ModelSets::IsTriPackAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackRequested(!ModelSets::IsTriPackRequested());
+			else if(gVrTriPackSelection == 1 && ModelSets::IsTriPackPoliceAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackPoliceBetaRequested(!ModelSets::IsTriPackPoliceBetaRequested());
 		}else if(gVrMenuPage == VR_MENU_PAGE_LIGHTING &&
 		         (positivePulse || decreasePulse)){
 			const int direction = decreasePulse ? -1 : 1;
@@ -3761,8 +3782,8 @@ VrDebugUpdate(const PadInput &in)
 			bool placementHandled=false;
 			if(context!=WRIST_CONTEXT_DEFAULT && placementVehicle &&
 			   context==ActiveWristContext() && (placementVehicle->IsCar() || placementVehicle->IsBoat())){
-				const int set=(int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES);
 				const int model=placementVehicle->GetModelIndex();
+				const int set=ModelSets::GetVehiclePlacementSet(model);
 				const std::string prefix=VehiclePlacement::panelName(panel);
 				const char *suffix=nil;float fallback=0,increment=placementStep*.1f;
 				switch(gVrWristRadarSelection){
@@ -5008,7 +5029,13 @@ DrawQuestModelAssetsPage(void)
 		gVrUpstateAvailable ? (gVrUpstateRequested ? "< ON >" : "< OFF >") : "N/A",
 		gVrUpstateAvailable && gVrUpstateRequested != QuestUpstate::Active() ? "  RESTART REQUIRED" : "");
 	DrawFullVrMenuRow(row, 378 + textureRowSpace, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_UPSTATE, gVrUpstateAvailable);
-	DrawFullVrMenuRow("BACK TO SETTINGS", 420 + textureRowSpace, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_BACK, true);
+#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+	DrawFullVrMenuRow("TRI-PACK III  < OPEN >", 420, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_TRI_PACK, true);
+	constexpr int triPackRowSpace = 42;
+#else
+	constexpr int triPackRowSpace = 0;
+#endif
+	DrawFullVrMenuRow("BACK TO SETTINGS", 420 + textureRowSpace + triPackRowSpace, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_BACK, true);
 #ifdef __ANDROID__
 	DrawVrMenuText(ModelSets::IsAstcTextureActive() ? "ACTIVE TEXTURES: ASTC 6X6 CACHE" :
 		"ACTIVE TEXTURES: ORIGINAL", VR_MENU_WIDTH/2, 466, 2, 245, 205, 90);
@@ -5031,6 +5058,31 @@ DrawQuestModelAssetsPage(void)
 #else
 	DrawVrMenuText("ASSET SOURCE CHANGES REQUIRE A FULL RESTART", VR_MENU_WIDTH/2, 650, 2, 245, 205, 90);
 #endif
+}
+
+static void
+DrawQuestTriPackPage(void)
+{
+	BeginFullVrMenuPage("TRI-PACK III", "PC CLASSIC VEHICLES");
+	const bool available = ModelSets::IsTriPackAvailable() && !WorldSession::IsViewer();
+	const bool requested = ModelSets::IsTriPackRequested();
+	const bool active = ModelSets::IsTriPackActive();
+	char row[112];
+	snprintf(row, sizeof(row), "HD VEHICLES & WHEELS  %s",
+		available ? (requested ? "< ON >" : "< OFF >") : "N/A");
+	DrawFullVrMenuRow(row, 210, 2, gVrTriPackSelection == 0, available);
+	const bool policeAvailable = available && ModelSets::IsTriPackPoliceAvailable();
+	snprintf(row, sizeof(row), "POLICE CAR  %s", policeAvailable ?
+		(ModelSets::IsTriPackPoliceBetaRequested() ? "< BETA >" : "< RELEASE >") : "N/A");
+	DrawFullVrMenuRow(row, 252, 2, gVrTriPackSelection == 1, policeAvailable);
+	DrawFullVrMenuRow("BACK TO APPEARANCE", 294, 2, gVrTriPackSelection == 2, true);
+	DrawVrMenuText(active ? "ACTIVE: ON" : "ACTIVE: OFF", VR_MENU_WIDTH/2, 345, 2, 245, 205, 90);
+	const char *status = gVrTriPackSaveFailed ? "COULD NOT SAVE SETTING" :
+		!available ? "REQUIRES A PREPARED PC CLASSIC PACKAGE AND BASE GAME" :
+		requested != active || (active && policeAvailable &&
+		ModelSets::IsTriPackPoliceBetaRequested() != ModelSets::IsTriPackPoliceBetaActive()) ?
+		"FULL RESTART REQUIRED" : "CHANGES APPLY AFTER A FULL RESTART";
+	DrawVrMenuText(status, VR_MENU_WIDTH/2, 391, 2, 245, 205, 90);
 }
 
 static void
@@ -5128,7 +5180,7 @@ DrawQuestWristRadarPage(void)
 		gWristPitch[panel][slot]*.1f,gWristYaw[panel][slot]*.1f,gWristRoll[panel][slot]*.1f,(float)gWristSize[panel][slot]};
 	CVehicle *vehicle=FindPlayerVehicle();
 	if(context!=WRIST_CONTEXT_DEFAULT && vehicle && context==ActiveWristContext()){
-		const int set=(int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES);
+		const int set=ModelSets::GetVehiclePlacementSet(vehicle->GetModelIndex());
 		const std::string prefix=VehiclePlacement::panelName(panel);
 		const char *suffix[]={"Y","X","Z","Pitch","Yaw","Roll","Size"};
 		for(int i=0;i<7;i++)display[i]=VehiclePlacement::runtime().value(set,vehicle->GetModelIndex(),prefix+suffix[i],i>=3&&i<=5?0:display[i]);
@@ -5936,6 +5988,9 @@ DrawSharedSettingsPage()
 		case VR_MENU_PAGE_MODEL_ASSETS:
 			DrawQuestModelAssetsPage();
 			break;
+		case VR_MENU_PAGE_TRI_PACK:
+			DrawQuestTriPackPage();
+			break;
 		case VR_MENU_PAGE_MIRRORS:
 			DrawQuestMirrorsPage();
 			break;
@@ -6734,8 +6789,8 @@ VrGetWristPanelCalibration(int panel, float *alongCm, float *acrossCm,
 	if(scale) *scale = (float)gWristSize[panel][slot]/100.0f;
 	CVehicle *vehicle=FindPlayerVehicle();
 	if(vehicle && (vehicle->IsCar() || vehicle->IsBoat())){
-		const int set=(int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES);
 		const int model=vehicle->GetModelIndex();
+		const int set=ModelSets::GetVehiclePlacementSet(model);
 		const std::string p=VehiclePlacement::panelName(panel);
 		const VehiclePlacement::Store &s=VehiclePlacement::runtime();
 		const float group=s.value(set,model,"DashSize",100.f)*.01f;

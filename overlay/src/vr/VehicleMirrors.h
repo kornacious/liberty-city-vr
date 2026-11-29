@@ -10,10 +10,13 @@ using VehiclePlacement::Vec;
 enum { Left, Centre, Right, Count };
 inline constexpr const char *names[] = {"Left mirror", "Rear-view mirror", "Right mirror"};
 inline constexpr const char *frames[] = {"door_lf_hi_ok", "chassis_hi", "door_rf_hi_ok"};
-inline int mountIndex(int model, int mirror)
+inline int mountIndex(int model, int mirror, int set = 0)
 {
-    // The Infernus carries both outer mirrors on the fixed bodywork.
-    return model == 101 ? Centre : mirror;
+    const bool bodyMounted = model == 101 ||
+        (set == VehiclePlacement::TriPackSet &&
+         (model == 93 || model == 96 || model == 97 || model == 121 || model == 127 ||
+          model == 151 || model == 153));
+    return bodyMounted ? Centre : mirror;
 }
 inline const char *mountName(int model, int mirror) { return frames[mountIndex(model, mirror)]; }
 inline constexpr const char *prefixes[] = {"MirrorLeft", "MirrorCentre", "MirrorRight"};

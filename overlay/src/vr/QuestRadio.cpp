@@ -86,7 +86,7 @@ void Load() {
     CVehicle *current=Vehicle();
     if(current!=touchVehicle) { for(auto &t:touch) t.Reset(); touchVehicle=current; }
     int id=current?current->GetModelIndex():-1;
-    int set=(int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES);
+    int set=ModelSets::GetVehiclePlacementSet(id);
     if(id!=modelId || set!=placementSet) {
         placementSet=set;
         if(edit) CloseEditor();
@@ -94,7 +94,7 @@ void Load() {
     }
 }
 const char *packKeys[]={"RadioX","RadioY","RadioZ","RadioPitch","RadioYaw","RadioRoll","RadioSize"};
-int PlacementSet() { return (int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES); }
+int PlacementSet() { return ModelSets::GetVehiclePlacementSet(modelId); }
 Placement Resolved() {
     Placement p=RadioBoard::Resolve(model,global,bundledModel,bundledGlobal);
     if(modelId>=0) for(int i=0;i<7;++i) {
@@ -119,7 +119,11 @@ void SavePlacement(bool own=true) {
         std::string error;
         if(!next.save(VehiclePlacement::personalPath(),error)) { snprintf(notice,sizeof(notice),"SAVE FAILED"); return; }
         store.personal=next;
-        if(own) { edit=false; snprintf(notice,sizeof(notice),"PLACEMENT SAVED"); return; }
+        if(own || PlacementSet()==VehiclePlacement::TriPackSet) {
+            edit=false;
+            snprintf(notice,sizeof(notice),"%s",own?"PLACEMENT SAVED":"MODEL PLACEMENT RESET");
+            return;
+        }
     }
     // Preserve other personal sections, then rename the completed replacement.
     std::string temp=personal+".tmp";

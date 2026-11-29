@@ -51,16 +51,13 @@ inline CVehicle *Vehicle()
     return car;
 }
 
-inline int Modelset()
-{
-    return (int)ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_VEHICLES);
-}
-
 inline Values GetValues(CVehicle *car)
 {
     Values values;
-    addDefaults(values, Modelset(), car->GetModelIndex());
-    return VehiclePlacement::resolve(VehiclePlacement::runtime(), Modelset(), car->GetModelIndex(), values);
+    const int model = car->GetModelIndex();
+    const int set = ModelSets::GetVehiclePlacementSet(model);
+    addDefaults(values, set, model);
+    return VehiclePlacement::resolve(VehiclePlacement::runtime(), set, model, values);
 }
 
 inline int MenuField(int row)
@@ -130,7 +127,8 @@ inline void MenuAction(int row, int direction)
     if (!car || !MenuRowVisible(row)) return;
     auto &store = VehiclePlacement::runtime();
     auto next = store.personal;
-    auto &entry = next.entries[VehiclePlacement::section(Modelset(), car->GetModelIndex())];
+    const int model = car->GetModelIndex();
+    auto &entry = next.entries[VehiclePlacement::section(ModelSets::GetVehiclePlacementSet(model), model)];
     if (row == ResetRow) {
         for (int field = 0; field < FieldCount; field++) entry.erase(key(selectedMirror, field));
     } else {
@@ -200,12 +198,14 @@ inline void Begin()
     const float head[3] = {(eyes[0][0]+eyes[1][0])*.5f, (eyes[0][1]+eyes[1][1])*.5f,
                            (eyes[0][2]+eyes[1][2])*.5f};
     const auto values = GetValues(car);
+    const int model = car->GetModelIndex();
+    const int set = ModelSets::GetVehiclePlacementSet(model);
     RwFrame *mounts[Count] = {};
     RpClumpForAllAtomics(car->GetClump(), FindMount, mounts);
     for (int i = 0; i < Count; i++) {
-        const int mount = mountIndex(car->GetModelIndex(), i);
+        const int mount = mountIndex(car->GetModelIndex(), i, set);
         if (!mounts[mount] || values.at(key(i, 0)) == 0.0f) continue;
-        const auto *fit = findFit(Modelset(), car->GetModelIndex(), i);
+        const auto *fit = findFit(set, model, i);
         Surface &surface = surfaces[i];
         surface.fit = fit ? *fit : fallback(i);
         const auto *matrix = RwFrameGetLTM(mounts[mount]);

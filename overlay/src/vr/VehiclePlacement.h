@@ -92,8 +92,10 @@ inline std::string trim(std::string s) {
     return a == s.npos ? "" : s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
 typedef std::map<std::string, float> Values;
+inline constexpr int TriPackSet = 3;
 inline std::string section(int set, int model) {
-    return std::string(set == 2   ? "xbox"
+    return std::string(set == TriPackSet ? "tripack"
+                       : set == 2 ? "xbox"
                        : set == 1 ? "modern"
                                   : "classic") +
            ":" + std::to_string(model);
@@ -101,6 +103,11 @@ inline std::string section(int set, int model) {
 inline bool limits(const std::string &key, float &lo, float &hi) {
     lo = -200;
     hi = 200;
+    if (key == "DashY") {
+        // Trucks and buses can have a fixed dashboard far ahead of the model origin.
+        hi = 600;
+        return true;
+    }
     for (const std::string prefix : {"MirrorLeft", "MirrorCentre", "MirrorRight"}) {
         if (key.compare(0, prefix.size(), prefix) != 0) continue;
         const auto field = key.substr(prefix.size());
@@ -151,7 +158,8 @@ inline bool limits(const std::string &key, float &lo, float &hi) {
 inline bool validSection(const std::string &s) {
     auto p = s.find(':');
     if (p == s.npos ||
-        (s.substr(0, p) != "classic" && s.substr(0, p) != "modern" && s.substr(0, p) != "xbox"))
+        (s.substr(0, p) != "classic" && s.substr(0, p) != "modern" && s.substr(0, p) != "xbox" &&
+         s.substr(0, p) != "tripack"))
         return false;
     std::string id = s.substr(p + 1);
     return !id.empty() && id.find_first_not_of("0123456789") == id.npos && id.size() < 6;
@@ -285,6 +293,126 @@ struct Pack {
         return true;
     }
 };
+// Wheel and radio offsets are relative to the mirrored front-seat dummy.
+// The dashboard basis and instrument placement are in the cabin's coordinates.
+inline constexpr const char *triPackFields[] = {
+    "WheelX", "WheelY", "WheelZ", "WheelPitch", "WheelYaw", "WheelRoll", "WheelRadius", "WheelVisible",
+    "RadioX", "RadioY", "RadioZ", "RadioPitch", "RadioYaw", "RadioRoll", "RadioSize",
+    "DashFollowWheel", "DashX", "DashY", "DashZ", "DashPitch", "DashYaw", "DashRoll", "DashSize",
+    "SpeedometerX", "SpeedometerY", "SpeedometerZ", "SpeedometerPitch", "SpeedometerYaw", "SpeedometerRoll", "SpeedometerSize",
+};
+inline bool triPackDefault(int model, const std::string &key, float &value) {
+    // These variants share their donor models' cockpit geometry.
+    if (model == 115) model = 100; // Mission Manana
+    if (model == 132 || model == 133) model = 104; // Mule delivery variants
+    if (model == 134) model = 95; // Mafia Sentinel
+    if (model == 136) model = 92; // Yakuza Stinger
+    if (model == 137) model = 129; // Diablo Stallion
+    if (model == 144) model = 103; // Panlantic van
+    if (model == 145) model = 123; // Flatbed
+    if (model == 148) model = 128; // Borgnine
+    if (model == 149) model = 103; // Toyz van
+    if (model == 151) model = 153; // Cuban Hermes
+    struct Row { int model; float values[sizeof(triPackFields) / sizeof(*triPackFields)]; };
+    static constexpr Row fits[] = {
+        {90, {.2f,4.3f,.6f,-11.5f,0,0,23,0, 47.5f,55.5f,44.5f,7,0,0,48,
+              0,-47,64.9f,7.7f,-3.5f,0,0,85, 20,0,0,0,0,0,79}}, // Landstalker
+        {91, {2.2f,8.2f,-8.5f,-6,0,0,22,0, 44.5f,66.5f,29.6f,0,0,0,45,
+              0,-44,61.7f,9,-18,0,0,85, 20,0,0,0,0,0,74}}, // Idaho
+        {92, {-2.4f,-2.1f,3.1f,-10,0,0,16,0, 40.3f,59.6f,26.6f,6,0,0,45,
+              0,-45,34,23.3f,4,7.5f,0,85, 13,0,0,0,0,0,66}}, // Stinger
+        {93, {1.9f,-8.3f,4.7f,-20,0,0,24,0, 49.5f,48.5f,36.6f,-8,0,0,48,
+              0,-47,198.5f,70.7f,0,0,0,85, 20,0,0,0,0,0,74}}, // Linerunner
+        {94, {.3f,11.9f,5.8f,-30,0,0,22,0, 44.8f,65.5f,36.5f,0,0,0,40,
+              0,-43,63.8f,22.7f,-12,0,0,85, 18,0,0,0,0,0,55}}, // Perennial
+        {95, {-2.4f,-1.3f,4.1f,-8,0,0,21,0, 40.3f,55.4f,22.7f,-4,0,0,43,
+              0,-43,60,12,-10,0,0,85, 15,0,0,0,0,0,70}}, // Sentinel
+        {96, {.5f,-6.7f,.5f,-6.5f,0,0,21,0, 68.7f,26.7f,31.1f,-20,0,0,57,
+              0,-68,71,-3,-21,0,0,85, 14,0,0,0,0,0,72}}, // Patriot
+        {97, {-.7f,3.9f,5.9f,-21.5f,0,0,25,0, 44.3f,57.5f,27.4f,0,0,0,51,
+              0,-60,360,44.4f,0,0,0,85, 20,0,0,0,0,0,74}}, // Fire Truck
+        {98, {.1f,11.8f,.3f,-21.5f,0,0,24,0, 52.9f,68.8f,21.3f,0,0,0,47,
+              0,-51,326.5f,36.5f,-8,0,0,85, 20,0,0,0,0,0,74}}, // Trashmaster
+        {99, {3,1.5f,5.2f,-8.5f,0,0,20,0, 45.8f,59.5f,24.6f,0,0,0,42,
+              0,-43,164.5f,13.6f,4,0,0,85, 17,0,0,0,0,0,68}}, // Stretch
+        {100, {-1.5f,12.4f,5.2f,-11,0,0,21,0, 41.7f,66.2f,27.1f,2,0,0,41,
+               0,-43,48.9f,28.9f,0,0,0,85, 16,0,0,0,0,0,74}}, // Manana
+        {101, {-3.9f,-6.2f,5.5f,-10.5f,0,0,16,0, 41.5f,52.6f,25.3f,-16,0,0,63,
+               0,-42,64,11,-10,0,0,82, 22,2,7,0,0,0,82}}, // Infernus
+        {102, {2.9f,19.7f,-2.1f,-11.5f,0,0,23,0, 48.9f,79.8f,4.3f,-14,0,0,53,
+               0,-46,100,15,0,0,0,90, 24,1,8,0,0,0,77}}, // Blista
+        {103, {.1f,18.4f,-2.7f,-17.5f,0,0,19,0, 48.4f,77,23.3f,13,0,0,42,
+               0,-49.5f,152.1f,23,12,0,0,85, 19,0,0,0,0,0,70}}, // Pony
+        {104, {-7.8f,-2.3f,-.4f,-16.5f,0,0,22,0, 45.8f,54.8f,33.4f,4,0,0,44,
+               0,-51,162,32,-5,0,0,85, 19,0,0,0,0,0,72}}, // Mule
+        {105, {.1f,-1.6f,4.1f,-7,0,0,15,0, 51.4f,47.2f,14.2f,-19,0,0,48,
+               0,-54,60.6f,18,0,0,0,85, 14,0,0,0,0,0,66}}, // Cheetah
+        {106, {.1f,9.6f,2.7f,-16.5f,0,0,21,0, 44.9f,61.5f,30.8f,10,0,0,44,
+               0,-46,151.5f,34,8,0,0,85, 18,0,0,0,0,0,72}}, // Ambulance
+        {107, {-2.5f,-1.1f,-1.8f,-11.5f,0,0,21,0, 40.2f,53.9f,20.2f,-7,0,0,43,
+               0,-42,72.8f,7.1f,0,0,0,85, 20,0,0,0,0,0,70}}, // FBI Car
+        {108, {-2,25.5f,7.7f,-10,0,0,19,0, 44.2f,84,18,10,0,0,46,
+               0,-46,118.4f,22.3f,0,0,0,85, 15,0,0,0,0,0,76}}, // Moonbeam
+        {109, {-1,2.8f,-2.6f,-10,0,0,23,0, 44,65.4f,38.3f,-7,0,0,45,
+               0,-47,47,10,-8,0,0,85, 20,0,0,0,0,0,70}}, // Esperanto
+        {110, {3.5f,-10.2f,2.3f,-11.5f,0,0,21,0, 46.3f,41.4f,37.9f,0,0,0,37,
+               0,-42,52,18,0,0,0,85, 17,0,0,0,0,0,72}}, // Taxi
+        {111, {-2.5f,-1.1f,-1.8f,-11.5f,0,0,21,0, 40.2f,53.9f,20.2f,-7,0,0,43,
+               0,-42,65,8,0,0,0,85, 22,1,5,0,0,0,76}}, // Kuruma
+        {112, {-.9f,-8.7f,8.2f,-11.5f,0,0,21,0, 33.1f,48.9f,48.7f,0,0,0,38,
+               0,-42,60.5f,13.5f,-26,0,0,85, 17,0,0,0,0,0,69}}, // Bobcat
+        {113, {.4f,-3.4f,-1.8f,-21.5f,0,0,20,0, 47.2f,48.8f,14.5f,12,0,0,42,
+               0,-49,176.7f,28.5f,0,0,0,85, 18,0,0,0,0,0,73}}, // Mr Whoopee
+        {114, {-5.3f,5.1f,6,-20,0,0,23,0, 22.4f,66,15.2f,0,0,0,42,
+               0,-43.5f,36.5f,27.2f,0,0,0,85, 18,0,0,0,0,0,64}}, // BF Injection
+        {116, {3.5f,-10.2f,2.3f,-11.5f,0,0,21,0, 46.3f,41.4f,37.9f,0,0,0,37,
+               0,-42,52,18,0,0,0,85, 17,0,0,0,0,0,72}}, // Police
+        {117, {-3.3f,.8f,8.2f,-21.5f,0,0,24,0, 46.8f,61.4f,47.4f,0,5,0,44,
+               0,-42,146.5f,75,0,0,0,85, 19,0,0,0,0,0,72}}, // Enforcer
+        {118, {5.3f,10.2f,10.6f,-11.5f,0,0,25,0, 53.4f,61.5f,24.2f,28,0,0,46,
+               0,-55,129,35,0,0,0,85, 19,0,0,0,0,0,74}}, // Securicar
+        {119, {10.2f,.2f,5.1f,-10,0,0,16,0, 46.1f,54.4f,19.3f,-15,0,0,55,
+               0,-35,4,19,-12,0,0,82, 23,1,4,0,0,0,77}}, // Banshee
+        {121, {-.7f,-3.9f,-1.1f,-30,0,0,24,0, 33.5f,54.9f,8.3f,8,0,0,42,
+               0,-54,317.5f,22.7f,8,0,0,85, 20,0,0,0,0,0,74}}, // Bus
+        {123, {-4.8f,1.9f,15.2f,-30,0,0,29,0, 78.6f,60.9f,29.4f,0,0,0,47,
+               0,-44,177.5f,62,0,0,0,85, 20,0,0,0,0,0,73}}, // Barracks OL
+        {127, {-.1f,19.9f,-9.9f,-38.5f,0,0,18,0, 46.2f,70.1f,-2.9f,0,0,0,45,
+               0,-70,530.7f,45.8f,0,0,0,85, 19,0,0,0,0,0,74}}, // Coach
+        {128, {-.1f,-.6f,7.6f,-20,0,0,23,0, 48.5f,65.6f,45.9f,-10,0,0,55,
+               0,-47,98.4f,10.7f,-11,0,0,85, 16,0,0,0,0,0,78}}, // Cabbie
+        {129, {-.1f,12.1f,3.2f,-9,0,0,22,0, 44,69.7f,46.5f,-2,0,0,48,
+               0,-44,28.9f,7.8f,-2,0,0,85, 20,0,0,0,0,0,74}}, // Stallion
+        {130, {.1f,24.7f,-1.8f,-17.5f,0,0,19,0, 48.4f,82,23.4f,18,0,0,42,
+               0,-47,144.5f,18,18,0,0,85, 18,0,0,0,0,0,76}}, // Rumpo
+        {135, {-6.4f,10.9f,-.9f,-10,0,0,24,0, 40.4f,73.4f,40,-7,0,0,46,
+               0,-49,53,9,-8,0,0,85, 20,0,0,0,0,0,70}}, // Yardie Lobo
+        {138, {-4.3f,12.4f,5.9f,-10,0,0,26,0, 46.3f,65.1f,43.6f,-15,0,0,44,
+               0,-50,107.5f,31.5f,-8,0,0,85, 20,0,0,0,0,0,73}}, // Cartel Cruiser
+        {139, {.2f,27.1f,1,-17.5f,0,0,23,0, 53.8f,83.3f,36.1f,10,0,0,45,
+               0,-55,153.5f,22.5f,18,0,0,85, 20,0,0,0,0,0,74}}, // Hoods Rumpo XL
+        {146, {1.1f,-2.7f,3.4f,-16.5f,0,0,23,0, 38.5f,50.1f,45.1f,0,0,0,44,
+               0,-45,176.4f,59.2f,0,0,0,85, 18,0,0,0,0,0,72}}, // Yankee
+        {152, {6.4f,-5,6.2f,-14.5f,0,0,20,0, 36.4f,50.5f,40,0,0,0,40,
+               0,-34,13.5f,16,-5,0,0,85, 18,0,0,0,0,0,68}}, // Z-Type
+        {153, {-.5f,-3.5f,6,-20,0,0,23,0, 53.7f,56.2f,23.7f,0,0,0,44,
+               0,-56,32.9f,19.8f,0,0,0,85, 21,0,0,0,0,0,72}}, // Hermes
+        {156, {-11.1f,-21.4f,2.7f,-15,0,0,19,0, 34.5f,32.6f,11.7f,0,0,0,44,
+               0,-54,35,14,0,0,0,85, 22,0,0,0,0,0,70}}, // Sabre Turbo
+        {157, {1.1f,-5.3f,8.1f,-7,0,0,22,0, 44.8f,52.1f,34.8f,0,0,0,44,
+               0,-44,36.5f,11,0,0,0,85, 20,0,0,0,0,0,69}}, // Deluxo
+    };
+    for (const auto &fit : fits) {
+        if (fit.model != model) continue;
+        for (size_t i = 0; i < sizeof(triPackFields) / sizeof(*triPackFields); ++i)
+            if (key == triPackFields[i]) {
+                value = fit.values[i];
+                return true;
+            }
+        break;
+    }
+    return false;
+}
 struct Store {
     Pack bundled, templates, personal;
     float value(int set, int model, const std::string &key, float fallback, int *source = 0) const {
@@ -296,6 +424,10 @@ struct Store {
                     *source = 3 - i;
                 return fallback;
             }
+        if (set == TriPackSet && triPackDefault(model, key, fallback)) {
+            if (source) *source = 1;
+            return fallback;
+        }
         if (source)
             *source = 0;
         return fallback;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 namespace ModelSets
 {
@@ -56,6 +57,7 @@ const char *GetSourceName(eModelSet modelSet);
 eModelSet GetActiveForCategory(eModelCategory category);
 // Retail Xbox uses the existing Xbox geometry calibration; verify fit in VR.
 eModelSet GetCalibrationSetForCategory(eModelCategory category);
+int GetVehiclePlacementSet(int model);
 eModelSet GetRequestedForCategory(eModelCategory category);
 void SetRequestedForCategory(eModelCategory category, eModelSet modelSet);
 void CycleRequestedCategory(eModelCategory category, int direction);
@@ -79,6 +81,16 @@ bool IsModernAssetPath(const char *path);
 bool GetXboxAssetPath(const char *relativePath, char *resolvedPath,
 	size_t resolvedPathSize);
 bool IsXboxAssetPath(const char *path);
+bool IsTriPackAvailable();
+bool IsTriPackActive();
+bool IsTriPackRequested();
+bool SetTriPackRequested(bool enabled);
+bool IsTriPackPoliceAvailable();
+bool IsTriPackPoliceBetaRequested();
+bool IsTriPackPoliceBetaActive();
+bool SetTriPackPoliceBetaRequested(bool beta);
+uint16_t *TriPackBonusVehicleName(const char *key);
+const char *TriPackArchivePath();
 // Streaming directories are first-wins: mod (2), selected source (1), base (0).
 int GetArchivePriority(const char *path);
 

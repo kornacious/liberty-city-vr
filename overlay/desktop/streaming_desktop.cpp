@@ -49,6 +49,8 @@ void RemoveFirstInQueue(Queue *q){if(q->head!=q->tail)q->head=(q->head+1)%q->siz
 extern "C" bool CdStreamAddModelSetImages(const char *basePath) {
     char resolved[1024];
     if(!CdStreamAddImage(ModelSets::ResolveAssetPath(basePath,resolved,sizeof(resolved)))) return false;
+    if(const char *triPack = ModelSets::TriPackArchivePath())
+        if(!CdStreamAddImage(triPack)) return false;
     char overlay[1024];
     if(ModelSets::IsModernActive() && ModelSets::GetModernAssetPath("models/gta3.img",overlay,sizeof(overlay)) && !CdStreamAddImage(overlay)) return false;
     if(ModelSets::IsXboxActive() && ModelSets::GetXboxAssetPath("models/gta3.img",overlay,sizeof(overlay)) && !CdStreamAddImage(overlay)) return false;
