@@ -27,12 +27,12 @@ layout(set = 2, binding = 0, std140) uniform CrossArrayObjects {
 } crossArray;
 #endif
 
-layout(location = 0) out vec4 fragColour;
+layout(location = 0) out mediump vec4 fragColour;
 layout(location = 1) out vec2 fragTexCoord;
-layout(location = 2) out vec2 fragFog;
-layout(location = 3) flat out vec2 fragDynamicMotion;
+layout(location = 2) out mediump vec2 fragFog;
+layout(location = 3) flat out mediump vec2 fragDynamicMotion;
 layout(location = 4) out vec3 fragWorldPos;
-layout(location = 5) out vec3 fragNormal;
+layout(location = 5) out mediump vec3 fragNormal;
 layout(location = 6) out vec2 fragTexCoord1;
 
 // Lighting is evaluated per vertex, matching what the original fixed-function
@@ -72,17 +72,17 @@ void main()
 	// push.model carries the game camera as well as the object transform, so
 	// the normal lands in play space; the light direction was rotated into the
 	// same space on the CPU, keeping the dot product honest.
-	vec3 normal = normalize(mat3(model) * inNormal);
+	mediump vec3 normal = normalize(mat3(model) * inNormal);
 #ifdef RW_STATIC_ARRAY
-	vec4 materialColour = inMaterialColour;
-	vec2 surface = inSurface;
+	mediump vec4 materialColour = inMaterialColour;
+	mediump vec2 surface = inSurface;
 	fragTextureLayer = inTextureLayer & 63u;
 #else
-	vec4 materialColour = push.materialColour;
-	vec2 surface = push.surfaceProps.xy;
+	mediump vec4 materialColour = push.materialColour;
+	mediump vec2 surface = push.surfaceProps.xy;
 #endif
-	vec3 colour = inColour.rgb + ambientLight.rgb * surface.x;
-	vec4 dirColour = unpackUnorm4x8(floatBitsToUint(lightDirColour.w));
+	mediump vec3 colour = inColour.rgb + ambientLight.rgb * surface.x;
+	mediump vec4 dirColour = unpackUnorm4x8(floatBitsToUint(lightDirColour.w));
 	if(scene.neoControl.x>0.5 && (int(ambientLight.w)&8)!=0) dirColour.rgb=scene.neoDiffuse.rgb*scene.neoSpec.a;
 	colour += dirColour.rgb *
 	          max(dot(normal, -lightDirColour.xyz), 0.0) *

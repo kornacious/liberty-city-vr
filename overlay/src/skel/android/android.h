@@ -23,6 +23,7 @@ struct VulkanContext
 	VkPhysicalDevice physicalDevice;
 	VkDevice device;
 	bool fragmentStoresAndAtomicsEnabled;
+	bool fragmentDensityMapEnabled;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float maxSamplerAnisotropy;
 	VkQueue queue;

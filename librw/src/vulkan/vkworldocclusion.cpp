@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <cassert>
 #include "../rwbase.h"
@@ -16,289 +18,352 @@
 #ifdef RW_VULKAN
 namespace rw { namespace vulkan {
 namespace {
-bool enabled=false,building=false,ready=false;
-WorldOcclusion::Stereo grid;
+constexpr unsigned HizSize = 64;
+constexpr unsigned HizLevels = 7; // 64, 32, 16, 8, 4, 2, 1
+constexpr unsigned HizTotalTexels = 4096 + 1024 + 256 + 64 + 16 + 4 + 1;
+constexpr unsigned HizLevelOffsets[HizLevels] = { 0, 4096, 5120, 5376, 5440, 5456, 5460 };
+constexpr unsigned HizLevelDims[HizLevels] = { 64, 32, 16, 8, 4, 2, 1 };
+
+bool enabled = false;
+bool gpuHizReady = false;
+uint32 gpuHizViews = 0;
+float gpuHizPyramid[2][HizTotalTexels];
+float gpuHizClip[2][16];
+float gpuHizMotionPad = 1.0f;
+bool gpuHizAllowEdgeClamp = true;
 WorldOcclusion::Stats stats;
-WorldOcclusion::PolygonSelection selection;
-constexpr unsigned MaxSourceMeshes=64;
-struct Source {
-    Atomic *atomic;InstanceDataHeader *header;double matrix[2][16];
-    unsigned samples,order,rangeCount;int32 model;double priority;
-    WorldOcclusion::MeshRange ranges[MaxSourceMeshes];
-    bool Eligible(unsigned face) const {
-        for(unsigned i=0;i<rangeCount;++i)if(WorldOcclusion::ContainsFace(ranges[i],face))return true;
-        return false;
-    }
-    unsigned FaceAt(unsigned rank) const {
-        for(unsigned i=0;i<rangeCount;++i){
-            const unsigned count=ranges[i].count/3;
-            if(rank<count)return ranges[i].first/3+rank;
-            rank-=count;
-        }
-        return ~0u;
-    }
-};
-Source sources[WorldOcclusion::MaxSourceObjects];
-unsigned sourceCount=0;
-float views[2][16],world[16];
-double clip[2][16];
-std::chrono::steady_clock::time_point started;
-WorldOcclusion::BuildTimeline buildTimeline;
-uint64_t nanoseconds(std::chrono::steady_clock::time_point time){
-    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count());
-}
-void buildPhase(WorldOcclusion::BuildPhase next){
-    if(!buildTimeline.active)return;
-    ++stats.phaseClockReads;
-    buildTimeline.Switch(next,nanoseconds(std::chrono::steady_clock::now()));
-}
-struct ScopedBuildPhase {
-    WorldOcclusion::BuildPhase previous;
-    explicit ScopedBuildPhase(WorldOcclusion::BuildPhase next):previous(buildTimeline.phase){buildPhase(next);}
-    ~ScopedBuildPhase(){buildPhase(previous);}
-};
 
-bool mainView(){
-    return gvk.inFrame&&gvk.firstPersonActive&&gvk.stereoCullPlanesValid&&
-        !gvk.wristPanelOffscreen&&!physicalScopeCaptureActive()&&!worldEffectsActive()&&
-        !gvk.im3dWaterDraw&&gvk.sgsrMode==SGSR_OFF;
-}
-bool sameView(){
-    return mainView()&&!getWorldBackfaceEnabled()&&!std::memcmp(world,gvk.worldToPlay,sizeof(world))&&
-        !std::memcmp(views,getSceneData()->viewProj,sizeof(views));
-}
-InstanceDataHeader *source(Atomic *a){
-    if(!a||!a->getFrame()||!isDefaultWorldRenderCallback(a))return nil;
-    auto *pipe=a->getPipeline();auto *g=a->geometry;
-    if(!pipe||pipe->platform!=PLATFORM_VULKAN||
-       ((ObjPipeline*)pipe)->instanceCB!=defaultInstanceCB||((ObjPipeline*)pipe)->renderCB!=defaultRenderCB||
-       !g||g->numMorphTargets!=1||g->lockedSinceInst||(g->flags&Geometry::NATIVE)||
-       !g->instData||g->instData->platform!=PLATFORM_VULKAN||!g->meshHeader)return nil;
-    auto *h=(InstanceDataHeader*)g->instData;
-    if(!h->orderBoundsValid||!h->vertexBuffer||!h->indexBuffer||!h->inst||!h->numMeshes||
-       h->primType!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST||h->serialNumber!=g->meshHeader->serialNum)return nil;
-    return h;
-}
-// Recheck materials every frame; cached face selection is never a material proof.
-bool opaqueRanges(Source &candidate,uint64_t &key){
-    auto *h=candidate.header;candidate.rangeCount=0;key=1469598103934665603ull;
-    uint64_t totalEligible=0;
-    if(h->numMeshes>MaxSourceMeshes){++stats.meshUnsupported;return false;}
-    for(unsigned i=0;i<h->numMeshes;++i){
-        const auto &mesh=h->inst[i];auto *m=mesh.material;
-        if(!m || MatFX::getEffects(m)!=MatFX::NOTHING || mesh.offset%6 || mesh.numIndex%3 ||
-           uint64_t(mesh.offset/2)+mesh.numIndex>h->totalNumIndex){++stats.meshUnsupported;continue;}
-        if(mesh.vertexAlpha || m->color.alpha!=255){++stats.meshAlpha;continue;}
-        auto *r=m->texture?m->texture->raster:nil;
-        if(r && (r->platform!=PLATFORM_VULKAN || (r->type&0xF)!=Raster::TEXTURE ||
-                 (r->parent&&r->parent!=r))){++stats.meshUnsupported;continue;}
-        if(r && rasterHasAlpha(r)){++stats.meshAlpha;continue;}
-        if(m->texture){
-            const unsigned u=m->texture->getAddressU(),v=m->texture->getAddressV();
-            if((u!=Texture::WRAP&&u!=Texture::MIRROR&&u!=Texture::CLAMP)||
-               (v!=Texture::WRAP&&v!=Texture::MIRROR&&v!=Texture::CLAMP)){++stats.meshUnsupported;continue;}
-        }
-        if(!mesh.numIndex)continue;
-        totalEligible+=mesh.numIndex;
-        if(totalEligible>h->totalNumIndex){++stats.meshUnsupported;return false;}
-        auto &range=candidate.ranges[candidate.rangeCount++];range={mesh.offset/2,mesh.numIndex};
-        key=(key^range.first)*1099511628211ull;key=(key^range.count)*1099511628211ull;
-        ++stats.meshOpaque;
-    }
-    return candidate.rangeCount!=0;
-}
-void matrices(Atomic *a,double (&out)[2][16]){
-    const auto *m=a->getFrame()->getLTM();
-    const double object[16]={m->right.x,m->right.y,m->right.z,0,m->up.x,m->up.y,m->up.z,0,
-        m->at.x,m->at.y,m->at.z,0,m->pos.x,m->pos.y,m->pos.z,1};
-    for(unsigned e=0;e<2;++e)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row){
-        out[e][col*4+row]=0;
-        for(unsigned k=0;k<4;++k)out[e][col*4+row]+=clip[e][k*4+row]*object[col*4+k];
-    }
-}
+void multiply4x4(const float a[16], const float b[16], float out[16])
+{
+	for(unsigned col = 0; col < 4; ++col){
+		for(unsigned row = 0; row < 4; ++row){
+			out[col * 4 + row] =
+				a[0 * 4 + row] * b[col * 4 + 0] +
+				a[1 * 4 + row] * b[col * 4 + 1] +
+				a[2 * 4 + row] * b[col * 4 + 2] +
+				a[3 * 4 + row] * b[col * 4 + 3];
+		}
+	}
 }
 
-void setWorldOcclusionEnabled(bool32 value){
-    if(enabled!=(value!=0)){flushStaticInstances();enabled=value!=0;ready=building=false;}
+bool mainViewForOcclusion(void)
+{
+	return gvk.inFrame && gvk.firstPersonActive &&
+		!gvk.wristPanelOffscreen && !physicalScopeCaptureActive() &&
+		!gvk.im3dWaterDraw && gvk.sgsrMode == SGSR_OFF;
 }
-bool32 getWorldOcclusionEnabled(void){return enabled;}
-void resetWorldOcclusion(void){ready=building=false;stats={};buildTimeline.Start(false,0);}
-WorldOcclusion::Stats getWorldOcclusionStats(void){return stats;}
-WorldOcclusion::Preview getWorldOcclusionPreview(void){return grid.MakePreview(stats.builds>0 && !building && enabled);}
-bool32 beginWorldOcclusion(void){
-    if(!enabled||building||ready)return 0;
-    // Keep this experiment independent of the backface experiment: the map
-    // rasterizes both sides of real triangles, matching the ordinary path.
-    if(!mainView()||getWorldBackfaceEnabled()||!gstate.zTestEnabled||!gstate.zWriteEnabled||gstate.cullMode!=CULLNONE){++stats.invalid;return 0;}
-#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-    if(gvk.debugVizActive){++stats.invalid;return 0;}
-#endif
-    if(gstate.alphaTestFunction!=ALPHAALWAYS &&
-       (gstate.alphaTestFunction!=ALPHAGREATEREQUAL||gstate.alphaTestRef>=254)){
-        ++stats.invalid;return 0;
-    }
-    std::memcpy(views,getSceneData()->viewProj,sizeof(views));
-    std::memcpy(world,gvk.worldToPlay,sizeof(world));
-    for(unsigned e=0;e<2;++e)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row){
-        clip[e][col*4+row]=0;
-        for(unsigned k=0;k<4;++k)clip[e][col*4+row]+=double(views[e][k*4+row])*world[col*4+k];
-    }
-    started=std::chrono::steady_clock::now();
-    stats.buildPhasesValid=gvk.frameTimestampEnabled!=0;
-    buildTimeline.Start(stats.buildPhasesValid,nanoseconds(started));
-    grid.Clear();selection.Clear();sourceCount=0;building=true;++stats.builds;
-    buildPhase(WorldOcclusion::BuildGather);
-    return 1;
-}
-void addWorldOccluder(Atomic *a,int32 model){
-    if(!building)return;
-    ScopedBuildPhase boundsPhase(WorldOcclusion::BuildBounds);
-    ++stats.occluderCandidates;
-    if(stats.occluderCandidates>WorldOcclusion::MaxSourceObjects){++stats.budget;return;}
-    auto *h=source(a);
-    if(!h||h->totalNumIndex%3||!h->totalNumIndex){++stats.invalid;++stats.sourceGeometryRejected;return;}
-    ++stats.footprintCandidates;
-    Source candidate{};candidate.atomic=a;candidate.header=h;candidate.order=sourceCount;candidate.model=model;matrices(a,candidate.matrix);
-    const auto left=WorldOcclusion::ProjectedFootprint(candidate.matrix[0],h->orderMin,h->orderMax);
-    const auto right=WorldOcclusion::ProjectedFootprint(candidate.matrix[1],h->orderMin,h->orderMax);
-    if(!left.valid||!right.valid)++stats.footprintUncertain;
-    candidate.priority=std::min(left.area,right.area)+.25*std::max(left.area,right.area);
-    if(candidate.priority<=0){++stats.footprintRejected;return;}
-    sources[sourceCount++]=candidate;
-}
-void finishWorldOcclusion(void){
-    if(!building)return;
-    // Prefer current projected coverage before expensive material checks,
-    // cold cache scans or triangle projection. Rejected sources still render.
-    buildPhase(WorldOcclusion::BuildSelect);
-    std::sort(sources,sources+sourceCount,[](const Source &a,const Source &b){
-        return a.priority!=b.priority?a.priority>b.priority:a.order<b.order;
-    });
-    const unsigned candidates=sourceCount;sourceCount=0;
-    for(unsigned i=0;i<candidates;++i){
-        buildPhase(WorldOcclusion::BuildMaterials);
-        if(sourceCount==WorldOcclusion::MaxFootprintSources){stats.footprintCapacitySkipped=candidates-i;break;}
-        auto &candidate=sources[i];auto *h=source(candidate.atomic);
-        if(!h){++stats.invalid;++stats.sourceGeometryRejected;continue;}
-        uint64_t eligibilityKey=0;
-        if(!opaqueRanges(candidate,eligibilityKey)){++stats.sourceNoOpaque;continue;}
-        buildPhase(WorldOcclusion::BuildCache);
-        const auto *v=(const WorldVertex*)h->vertexBuffer;
-        unsigned faces=0;
-        for(unsigned range=0;range<candidate.rangeCount;++range)faces+=candidate.ranges[range].count/3;
-        auto &cache=h->occlusionSource;
-        if(!cache.ready || cache.eligibilityKey!=eligibilityKey){
-            const unsigned scan=std::min(faces,WorldOcclusion::MaxCacheScan);
-            if(stats.cacheScanned+scan>WorldOcclusion::MaxCacheScanPerFrame){++stats.cacheDeferred;continue;}
-            stats.cacheScanned+=scan;++stats.cacheBuilds;
-            cache.BuildMapped(faces,[&](unsigned face,WorldOcclusion::Point (&p)[3]){
-                if(!candidate.Eligible(face))return false;
-                const uint16 *ix=h->indexBuffer+face*3;
-                for(unsigned k=0;k<3;++k){
-                    if(ix[k]>=h->totalNumVertex){++stats.invalid;return false;}
-                    const auto &position=v[ix[k]].position;p[k]={position[0],position[1],position[2]};
-                }
-                return true;
-            },[&](unsigned rank){return candidate.FaceAt(rank);});
-            cache.eligibilityKey=eligibilityKey;
-        }else ++stats.cacheHits;
-        if(!cache.count)continue;
-        if(sourceCount!=i)sources[sourceCount]=candidate;
-        ++sourceCount;++stats.sourceObjects;++stats.footprintSelected;
-    }
-    stats.contributionCount=sourceCount;
-    for(unsigned i=0;i<sourceCount;++i)stats.contributions[i].model=sources[i].model;
-    buildPhase(WorldOcclusion::BuildProjection);
-    unsigned available=0;for(unsigned i=0;i<sourceCount;++i)available+=sources[i].header->occlusionSource.count;
-    stats.triangles=WorldOcclusion::Distribute(sourceCount,
-      [&](unsigned object){return sources[object].header->occlusionSource.count;},
-      [&](unsigned object,unsigned rank){
-        auto &src=sources[object];auto *h=src.header;
-        ++src.samples;
-        if(src.samples>stats.sourceTopSamples){stats.sourceTopSamples=src.samples;stats.sourceTopModel=src.model;}
-        const unsigned face=h->occlusionSource.faces[rank];
-        if(!src.Eligible(face))return; // Revalidate even on a cache hit/key collision.
-        const uint16 *ix=h->indexBuffer+face*3;
-        if(ix[0]>=h->totalNumVertex||ix[1]>=h->totalNumVertex||ix[2]>=h->totalNumVertex){++stats.invalid;return;}
-        const auto *v=(const WorldVertex*)h->vertexBuffer;
-        WorldOcclusion::Point points[3];
-        for(unsigned k=0;k<3;++k){const auto &p=v[ix[k]].position;points[k]={p[0],p[1],p[2]};}
-        WorldOcclusion::PolygonCandidate polygon;polygon.owner=object;double score[2]={};
-        for(unsigned eye=0;eye<2;++eye){
-            polygon.eye[eye]=WorldOcclusion::ClipPolygon(src.matrix[eye],points,&stats.clipProfile);
-            score[eye]=WorldOcclusion::Priority(polygon.eye[eye]);
-        }
-        if(polygon.eye[0].changed||polygon.eye[1].changed)++stats.sourceClipped;
-        if(!polygon.eye[0].count&&!polygon.eye[1].count){++stats.sourceProjectionRejected;return;}
-        ++stats.sourceProjected;
-        stats.clipTriangles+=std::max(polygon.eye[0].count,polygon.eye[1].count)-2;
-        polygon.priority=std::min(score[0],score[1])+.25*std::max(score[0],score[1]);
-        if(polygon.priority<=0)++stats.sourceSmall;
-        else {
-            ++stats.polygonCandidates;
-            ScopedBuildPhase selectionPhase(WorldOcclusion::BuildSelect);
-            selection.Add(polygon);
-        }
 
-      });
-    buildPhase(WorldOcclusion::BuildSelect);
-    stats.sourceBudgetSkipped=available-stats.triangles;
-    if(stats.sourceBudgetSkipped)++stats.budget;
-    stats.selectedPolygons=selection.Count();
-    stats.selectionDropped=stats.polygonCandidates-stats.selectedPolygons;
-    bool contributing[WorldOcclusion::MaxSourceObjects]={};
-    selection.Sort();
-    buildPhase(WorldOcclusion::BuildRaster);
-    selection.VisitSorted([&](const WorldOcclusion::PolygonCandidate &surface){
-        auto &contribution=stats.contributions[surface.owner];
-        stats.selectedTriangles+=std::max(surface.eye[0].count,surface.eye[1].count)-2;
-        if(stats.rasterTests>=WorldOcclusion::MaxRasterTests||stats.rasterRows>=WorldOcclusion::MaxRasterRows||stats.edgeTests>=WorldOcclusion::MaxRasterEdges){++stats.budget;++stats.rasterBudgetSkipped;contribution.Record(false,true,0,false);return;}
-        if(!contributing[surface.owner]&&stats.occluders>=WorldOcclusion::MaxOccluders){++stats.budget;++stats.rasterBudgetSkipped;contribution.Record(false,true,0,false);return;}
-        const unsigned previous=stats.cells,budgetBefore=stats.budget,redundantBefore=stats.redundantEyes;
-        for(unsigned eye=0;eye<2;++eye)grid.eye[eye].RasterPolygon(surface.eye[eye],stats);
-        if(stats.budget!=budgetBefore)++stats.rasterBudgetSkipped;
-        if(stats.cells>previous&&!contributing[surface.owner]){contributing[surface.owner]=true;++stats.occluders;}
-        if(stats.cells==previous)++stats.noDepthPolygons;
-        const unsigned validEyes=(surface.eye[0].count>=3?1u:0u)+(surface.eye[1].count>=3?1u:0u);
-        const bool fullyRedundant=validEyes && stats.redundantEyes-redundantBefore==validEyes;
-        if(fullyRedundant)++stats.redundantPolygons;
-        contribution.Record(true,stats.budget!=budgetBefore,stats.cells-previous,fullyRedundant);
-    });
-    buildPhase(WorldOcclusion::BuildFinalize);
-    building=false;ready=sameView();
-    if(!ready)++stats.invalid;
-    stats.leftCells=grid.eye[0].Coverage();stats.rightCells=grid.eye[1].Coverage();
-    ready=ready&&stats.leftCells>0&&stats.rightCells>0;
-    const auto finished=std::chrono::steady_clock::now();
-    stats.buildMs+=std::chrono::duration<double,std::milli>(finished-started).count();
-    buildTimeline.Finish(nanoseconds(finished));
-    if(stats.buildPhasesValid)for(unsigned phase=0;phase<WorldOcclusion::BuildPhaseCount;++phase)
-        stats.buildPhaseMs[phase]+=double(buildTimeline.ns[phase])/1000000.0;
+bool hizBoxHiddenEye(unsigned eye, float left, float right, float bottom, float top, float nearDepth)
+{
+	if(!std::isfinite(nearDepth) || nearDepth <= 0.0f || nearDepth >= 1.0f)
+		return false;
+	if(!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(bottom) || !std::isfinite(top))
+		return false;
+	left -= gpuHizMotionPad;
+	right += gpuHizMotionPad;
+	bottom -= gpuHizMotionPad;
+	top += gpuHizMotionPad;
+	if(left >= right || bottom >= top)
+		return false;
+	// If the camera is rotating noticeably, fail open if the box spills off-edge.
+	if(!gpuHizAllowEdgeClamp && (left < 0.0f || bottom < 0.0f || right > float(HizSize) || top > float(HizSize)))
+		return false;
+	if(right <= 0.0f || top <= 0.0f || left >= float(HizSize) || bottom >= float(HizSize))
+		return false;
+
+	const int x0 = std::max(0, std::min(int(HizSize) - 1, int(std::floor(left))));
+	const int y0 = std::max(0, std::min(int(HizSize) - 1, int(std::floor(bottom))));
+	const int x1 = std::max(x0, std::min(int(HizSize) - 1, int(std::ceil(right)) - 1));
+	const int y1 = std::max(y0, std::min(int(HizSize) - 1, int(std::ceil(top)) - 1));
+
+	const int span = std::max(x1 - x0 + 1, y1 - y0 + 1);
+	unsigned mip = 0;
+	while(mip + 1 < HizLevels && (span >> mip) > 2)
+		++mip;
+
+	const int mx0 = x0 >> mip;
+	const int my0 = y0 >> mip;
+	const int mx1 = x1 >> mip;
+	const int my1 = y1 >> mip;
+	const unsigned dim = HizLevelDims[mip];
+	const float *level = gpuHizPyramid[eye] + HizLevelOffsets[mip];
+
+	float maxDepth = 0.0f;
+	for(int y = my0; y <= my1; ++y){
+		const unsigned rowOff = unsigned(y) * dim;
+		for(int x = mx0; x <= mx1; ++x){
+			++stats.queryTests;
+			const float d = level[rowOff + unsigned(x)];
+			if(d > maxDepth)
+				maxDepth = d;
+		}
+	}
+	if(maxDepth >= 0.99999f)
+		return false;
+	// Conservative depth guard so coplanar surfaces never self-occlude.
+	return nearDepth > maxDepth + 0.00018f;
 }
-bool32 isWorldOccluded(Atomic *a){
-    if(!enabled||!ready)return 0;
-    if(stats.queryTests>=WorldOcclusion::MaxQueryTests){++stats.budget;return 0;}
-    const auto time=std::chrono::steady_clock::now();++stats.candidates;
-    const auto result=[&](){
-        if(!sameView()||!gstate.zTestEnabled){++stats.invalid;++stats.queryInvalid;return false;}
-        auto *h=source(a);
-        if(!h){++stats.invalid;++stats.queryInvalid;return false;}
-        double m[2][16];matrices(a,m);WorldOcclusion::Box box[2];
-        for(unsigned e=0;e<2;++e){
-            WorldOcclusion::Point corners[8];
-            for(unsigned c=0;c<8;++c){
-                double p[3];for(unsigned axis=0;axis<3;++axis)p[axis]=(c&(1<<axis))?h->orderMax[axis]:h->orderMin[axis];
-                if(!WorldOcclusion::Project(m[e],p,corners[c])){++stats.invalid;++stats.queryInvalid;return false;}
-            }
-            box[e]=WorldOcclusion::Bounds(corners);
-            // If visible to the left eye, avoid projecting/testing the right.
-            if(!grid.eye[e].Hidden(box[e],stats))return false;
-        }
-        ++stats.rejected;stats.indices+=h->totalNumIndex;stats.vertices+=h->totalNumVertex;return true;
-    }();
-    if(!result)++stats.visible;
-    stats.queryMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-time).count();
-    return result;
+
+bool testAabbWithMatrix(const float m[2][16], const float minP[3], const float maxP[3])
+{
+	const unsigned views = gpuHizViews > 1 ? 2u : 1u;
+	for(unsigned e = 0; e < views; ++e){
+		const float *mat = m[e];
+		float left = 1e30f, right = -1e30f, bottom = 1e30f, top = -1e30f, nearDepth = 1.0f;
+		for(unsigned c = 0; c < 8; ++c){
+			const float px = (c & 1) ? maxP[0] : minP[0];
+			const float py = (c & 2) ? maxP[1] : minP[1];
+			const float pz = (c & 4) ? maxP[2] : minP[2];
+			const float cx = mat[0] * px + mat[4] * py + mat[8] * pz + mat[12];
+			const float cy = mat[1] * px + mat[5] * py + mat[9] * pz + mat[13];
+			const float cz = mat[2] * px + mat[6] * py + mat[10] * pz + mat[14];
+			const float cw = mat[3] * px + mat[7] * py + mat[11] * pz + mat[15];
+			// Fail open conservatively if any AABB corner crosses behind the near plane.
+			if(!std::isfinite(cw) || cw <= 0.05f || !std::isfinite(cz) || cz <= 0.0f || cz >= cw){
+				++stats.invalid;
+				++stats.queryInvalid;
+				return false;
+			}
+			const float invW = 1.0f / cw;
+			const float sx = (cx * invW + 1.0f) * (float(HizSize) * 0.5f);
+			const float sy = (cy * invW + 1.0f) * (float(HizSize) * 0.5f);
+			const float sz = cz * invW;
+			if(sx < left) left = sx;
+			if(sx > right) right = sx;
+			if(sy < bottom) bottom = sy;
+			if(sy > top) top = sy;
+			if(sz < nearDepth) nearDepth = sz;
+		}
+		if(!hizBoxHiddenEye(e, left, right, bottom, top, nearDepth))
+			return false;
+	}
+	return true;
+}
+} // namespace
+
+void setWorldOcclusionEnabled(bool32 value)
+{
+	if(enabled != (value != 0)){
+		flushStaticInstances();
+		enabled = value != 0;
+		if(!enabled)
+			gpuHizReady = false;
+	}
+}
+
+bool32 getWorldOcclusionEnabled(void)
+{
+	return enabled ? 1 : 0;
+}
+
+void clearGpuWorldOcclusion(void)
+{
+	gpuHizReady = false;
+}
+
+bool32 isGpuWorldOcclusionActive(void)
+{
+	return (enabled && gpuHizReady) ? 1 : 0;
+}
+
+void resetWorldOcclusion(void)
+{
+	stats = {};
+}
+
+WorldOcclusion::Stats getWorldOcclusionStats(void)
+{
+	return stats;
+}
+
+WorldOcclusion::Preview getWorldOcclusionPreview(void)
+{
+	WorldOcclusion::Preview out;
+	out.valid = enabled && gpuHizReady;
+	if(!out.valid)
+		return out;
+	const unsigned views = gpuHizViews > 1 ? 2u : 1u;
+	for(unsigned e = 0; e < 2; ++e){
+		const float *mip0 = gpuHizPyramid[e < views ? e : 0];
+		for(unsigned y = 0; y < WorldOcclusion::Size; ++y){
+			const unsigned sy = (y * HizSize) / WorldOcclusion::Size;
+			for(unsigned x = 0; x < WorldOcclusion::Size; ++x){
+				const unsigned sx = (x * HizSize) / WorldOcclusion::Size;
+				out.eye[e][y * WorldOcclusion::Size + x] =
+					WorldOcclusion::PreviewValue(double(mip0[sy * HizSize + sx]));
+			}
+		}
+	}
+	return out;
+}
+
+void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
+                             const float32 viewProj[2][16],
+                             const float32 worldToPlay[16],
+                             const float32 headPos[3],
+                             const float32 headQuat[4])
+{
+	gpuHizReady = false;
+	if(!enabled || cells64x64 == nil || viewCount == 0 || viewCount > 2)
+		return;
+	const auto started = std::chrono::steady_clock::now();
+
+	// Guard against teleports, cutscenes, or violent head whips.
+	const float dx = gvk.headPosition[0] - headPos[0];
+	const float dy = gvk.headPosition[1] - headPos[1];
+	const float dz = gvk.headPosition[2] - headPos[2];
+	const float moveDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+	float qdot = std::abs(
+		gvk.headQuat[0] * headQuat[0] +
+		gvk.headQuat[1] * headQuat[1] +
+		gvk.headQuat[2] * headQuat[2] +
+		gvk.headQuat[3] * headQuat[3]);
+	if(qdot > 1.0f) qdot = 1.0f;
+	const float angleDeg = 2.0f * std::acos(qdot) * 57.2957795f;
+	if(!std::isfinite(moveDist) || !std::isfinite(angleDeg) ||
+	   moveDist > 3.0f || angleDeg > 20.0f){
+		++stats.invalid;
+		return;
+	}
+	gpuHizMotionPad = std::min(8.0f, 1.0f + angleDeg * 0.75f + moveDist * 0.5f);
+	gpuHizAllowEdgeClamp = angleDeg < 1.5f;
+
+	gpuHizViews = viewCount;
+	for(unsigned e = 0; e < viewCount; ++e)
+		multiply4x4(viewProj[e], worldToPlay, gpuHizClip[e]);
+
+	uint32 covered[2] = { 0, 0 };
+	for(unsigned e = 0; e < viewCount; ++e){
+		const float *src = cells64x64 + e * (HizSize * HizSize);
+		float *dst0 = gpuHizPyramid[e];
+		// Conservative 3x3 clamped max-depth dilation: erodes thin poles/hands
+		// without creating any edge border gap on full-screen walls.
+		for(int y = 0; y < int(HizSize); ++y){
+			const int ym = std::max(0, y - 1);
+			const int yp = std::min(int(HizSize) - 1, y + 1);
+			for(int x = 0; x < int(HizSize); ++x){
+				const int xm = std::max(0, x - 1);
+				const int xp = std::min(int(HizSize) - 1, x + 1);
+				float d = src[y * int(HizSize) + x];
+				d = std::max(d, src[ym * int(HizSize) + x]);
+				d = std::max(d, src[yp * int(HizSize) + x]);
+				d = std::max(d, src[y * int(HizSize) + xm]);
+				d = std::max(d, src[y * int(HizSize) + xp]);
+				d = std::max(d, src[ym * int(HizSize) + xm]);
+				d = std::max(d, src[ym * int(HizSize) + xp]);
+				d = std::max(d, src[yp * int(HizSize) + xm]);
+				d = std::max(d, src[yp * int(HizSize) + xp]);
+				if(!std::isfinite(d) || d <= 0.0f || d >= 1.0f)
+					d = 1.0f;
+				else
+					++covered[e];
+				dst0[y * int(HizSize) + x] = d;
+			}
+		}
+		// Build Hi-Z mip levels 1..6 (32x32 down to 1x1) using 2x2 max-depth.
+		for(unsigned lvl = 1; lvl < HizLevels; ++lvl){
+			const unsigned prevDim = HizLevelDims[lvl - 1];
+			const unsigned dim = HizLevelDims[lvl];
+			const float *prev = gpuHizPyramid[e] + HizLevelOffsets[lvl - 1];
+			float *curr = gpuHizPyramid[e] + HizLevelOffsets[lvl];
+			for(unsigned y = 0; y < dim; ++y){
+				const unsigned py = y * 2;
+				for(unsigned x = 0; x < dim; ++x){
+					const unsigned px = x * 2;
+					const float d00 = prev[py * prevDim + px];
+					const float d10 = prev[py * prevDim + px + 1];
+					const float d01 = prev[(py + 1) * prevDim + px];
+					const float d11 = prev[(py + 1) * prevDim + px + 1];
+					curr[y * dim + x] = std::max(std::max(d00, d10), std::max(d01, d11));
+				}
+			}
+		}
+	}
+	if(viewCount == 1)
+		covered[1] = covered[0];
+	const unsigned scaleNum = WorldOcclusion::Size * WorldOcclusion::Size;
+	const unsigned scaleDen = HizSize * HizSize;
+	stats.builds = 1;
+	stats.occluders = 1;
+	stats.leftCells = (covered[0] * scaleNum + scaleDen / 2) / scaleDen;
+	stats.rightCells = (covered[1] * scaleNum + scaleDen / 2) / scaleDen;
+	stats.cells = stats.leftCells + stats.rightCells;
+	gpuHizReady = covered[0] > 0 && covered[1] > 0;
+	const auto finished = std::chrono::steady_clock::now();
+	stats.buildMs += std::chrono::duration<double, std::milli>(finished - started).count();
+}
+
+bool32 beginWorldOcclusion(void)
+{
+	// GPU Hi-Z builds directly from the previous frame's completed depth buffer
+	// in beginFrame(); skip the legacy CPU triangle rasterizer completely.
+	return 0;
+}
+
+void addWorldOccluder(Atomic *, int32) {}
+void finishWorldOcclusion(void) {}
+
+bool32 isWorldBoundsOccluded(const float32 minWorld[3], const float32 maxWorld[3],
+                             float32 expandMeters)
+{
+	if(!enabled || !gpuHizReady || !mainViewForOcclusion())
+		return 0;
+	const auto started = std::chrono::steady_clock::now();
+	++stats.candidates;
+	const float minP[3] = {
+		minWorld[0] - expandMeters,
+		minWorld[1] - expandMeters,
+		minWorld[2] - expandMeters
+	};
+	const float maxP[3] = {
+		maxWorld[0] + expandMeters,
+		maxWorld[1] + expandMeters,
+		maxWorld[2] + expandMeters
+	};
+	const bool hidden = testAabbWithMatrix(gpuHizClip, minP, maxP);
+	if(hidden)
+		++stats.rejected;
+	else
+		++stats.visible;
+	stats.queryMs += std::chrono::duration<double, std::milli>(
+		std::chrono::steady_clock::now() - started).count();
+	return hidden ? 1 : 0;
+}
+
+bool32 isWorldOccluded(Atomic *a)
+{
+	if(!enabled || !gpuHizReady || !mainViewForOcclusion() || !gstate.zTestEnabled)
+		return 0;
+	if(!a || !a->getFrame() || !a->geometry || !a->geometry->instData ||
+	   a->geometry->instData->platform != PLATFORM_VULKAN)
+		return 0;
+	auto *h = (InstanceDataHeader *)a->geometry->instData;
+	if(!h->orderBoundsValid)
+		return 0;
+	const auto started = std::chrono::steady_clock::now();
+	++stats.candidates;
+	const Matrix *ltm = a->getFrame()->getLTM();
+	const float obj[16] = {
+		ltm->right.x, ltm->right.y, ltm->right.z, 0.0f,
+		ltm->up.x,    ltm->up.y,    ltm->up.z,    0.0f,
+		ltm->at.x,    ltm->at.y,    ltm->at.z,    0.0f,
+		ltm->pos.x,   ltm->pos.y,   ltm->pos.z,   1.0f
+	};
+	float m[2][16];
+	const unsigned views = gpuHizViews > 1 ? 2u : 1u;
+	for(unsigned e = 0; e < views; ++e)
+		multiply4x4(gpuHizClip[e], obj, m[e]);
+	const bool hidden = testAabbWithMatrix(m, h->orderMin, h->orderMax);
+	if(hidden){
+		++stats.rejected;
+		stats.indices += h->totalNumIndex;
+		stats.vertices += h->totalNumVertex;
+	}else{
+		++stats.visible;
+	}
+	stats.queryMs += std::chrono::duration<double, std::milli>(
+		std::chrono::steady_clock::now() - started).count();
+	return hidden ? 1 : 0;
 }
 } }
 #endif

@@ -247,6 +247,7 @@ void flushStaticInstances(void){
 		for(unsigned j=0;j<n;++j)used[selected[j]]=true;
 	}
 	gInstanceCount=0;
+	invalidateCommandBindCache();
 	if(gStaticSubmissionCacheEnabled&&gvk.frameTimestampEnabled)
 		gAtomicSubmissionStats.Add(bindings.state.stats);
 	gStaticInstanceStats.flushMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -655,6 +656,7 @@ static void emitArrayDraw(const CrossArrayDraw &draw,bool queued)
 	}
 	if(changes&CrossBindings::BindPipeline)
 		vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,draw.pipeline);
+	invalidateCommandBindCache();
 	vkCmdBindVertexBuffers(command,0,1,&draw.buffer,&zero);
 	vkCmdBindIndexBuffer(command,draw.buffer,draw.indexOffset,VK_INDEX_TYPE_UINT32);
 	if(changes&CrossBindings::BindTexture)
@@ -880,6 +882,7 @@ static void flushCrossArrayDraws()
 	crossArrayDrawCount=0;
 	crossArrayElements=0;
 	crossArrayDraining=false;
+	invalidateCommandBindCache();
 	if(profile){
 		const auto end=Clock::now();
 		gStaticArrayStats.crossFlushMs+=std::chrono::duration<double,std::milli>(end-start).count();
@@ -1077,31 +1080,78 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 
 	header->serialNumber = meshh->serialNum;
 	header->numMeshes = meshh->numMeshes;
-	header->primType = meshh->flags == 1 ?
-		VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	const bool isStrip = meshh->flags == 1;
+	header->primType = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 	header->totalNumVertex = geo->numVertices;
-	header->totalNumIndex = meshh->totalIndices;
 	header->inst = rwNewT(InstanceData, header->numMeshes,
 	                      MEMDUR_EVENT | ID_GEOMETRY);
 
-	header->indexBuffer = rwNewT(uint16, header->totalNumIndex,
-	                             MEMDUR_EVENT | ID_GEOMETRY);
-	InstanceData *inst = header->inst;
-	Mesh *mesh = meshh->getMeshes();
-	uint32 offset = 0;
-	for(uint32 i = 0; i < header->numMeshes; i++){
-		findMinVertAndNumVertices(mesh->indices, mesh->numIndices,
-		                          &inst->minVert, &inst->numVertices);
-		inst->numIndex = mesh->numIndices;
-		inst->material = mesh->material;
-		inst->vertexAlpha = 0;
-		inst->visibilityBounds.valid=false;
-		inst->offset = offset;
-		memcpy((uint8*)header->indexBuffer + inst->offset,
-		       mesh->indices, inst->numIndex*2);
-		offset += inst->numIndex*2;
-		mesh++;
-		inst++;
+	if(isStrip){
+		// Expand static TRIANGLE_STRIP meshes into clean TRIANGLE_LIST indices
+		// (skipping degenerate strip-restart triangles) so 100% of static
+		// world/road/prop geometry is eligible for instancing, texture-array
+		// batching, and backface culling.
+		std::vector<uint16> expanded;
+		expanded.reserve((size_t)meshh->totalIndices * 3);
+		InstanceData *inst = header->inst;
+		Mesh *mesh = meshh->getMeshes();
+		for(uint32 i = 0; i < header->numMeshes; i++){
+			const uint32 startIdx = (uint32)expanded.size();
+			if(mesh->numIndices >= 3){
+				for(uint32 t = 0; t + 2 < mesh->numIndices; t++){
+					const uint16 a = mesh->indices[t];
+					const uint16 b = mesh->indices[t + 1];
+					const uint16 c = mesh->indices[t + 2];
+					if(a == b || b == c || a == c)
+						continue;
+					if((t & 1) == 0){
+						expanded.push_back(a);
+						expanded.push_back(b);
+						expanded.push_back(c);
+					}else{
+						expanded.push_back(a);
+						expanded.push_back(c);
+						expanded.push_back(b);
+					}
+				}
+			}
+			const uint32 count = (uint32)expanded.size() - startIdx;
+			findMinVertAndNumVertices(count ? expanded.data() + startIdx : nil, count,
+			                          &inst->minVert, &inst->numVertices);
+			inst->numIndex = count;
+			inst->material = mesh->material;
+			inst->vertexAlpha = 0;
+			inst->visibilityBounds.valid = false;
+			inst->offset = startIdx * 2;
+			mesh++;
+			inst++;
+		}
+		header->totalNumIndex = (uint32)expanded.size();
+		header->indexBuffer = header->totalNumIndex ?
+			rwNewT(uint16, header->totalNumIndex, MEMDUR_EVENT | ID_GEOMETRY) : nil;
+		if(header->totalNumIndex)
+			memcpy(header->indexBuffer, expanded.data(), header->totalNumIndex * 2);
+	}else{
+		header->totalNumIndex = meshh->totalIndices;
+		header->indexBuffer = rwNewT(uint16, header->totalNumIndex,
+		                             MEMDUR_EVENT | ID_GEOMETRY);
+		InstanceData *inst = header->inst;
+		Mesh *mesh = meshh->getMeshes();
+		uint32 offset = 0;
+		for(uint32 i = 0; i < header->numMeshes; i++){
+			findMinVertAndNumVertices(mesh->indices, mesh->numIndices,
+			                          &inst->minVert, &inst->numVertices);
+			inst->numIndex = mesh->numIndices;
+			inst->material = mesh->material;
+			inst->vertexAlpha = 0;
+			inst->visibilityBounds.valid=false;
+			inst->offset = offset;
+			memcpy((uint8*)header->indexBuffer + inst->offset,
+			       mesh->indices, inst->numIndex*2);
+			offset += inst->numIndex*2;
+			mesh++;
+			inst++;
+		}
 	}
 
 	header->vertexBuffer = nil;
@@ -1462,7 +1512,7 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
        gInstanceOwner.entityClass!=0||gInstanceOwner.model<0||
        (gInstanceOwner.flags&DrawProfile::Distance)||
        !gvk.firstPersonActive||!gvk.stereoCullPlanesValid||gvk.wristPanelOffscreen||
-       physicalScopeCaptureActive()||worldEffectsActive()||gvk.im3dWaterDraw||gvk.sgsrMode!=SGSR_OFF||
+       physicalScopeCaptureActive()||gvk.im3dWaterDraw||gvk.sgsrMode!=SGSR_OFF||
        !OpaqueOrder::IsDefaultCallback(atomic->renderCB,Atomic::defaultRenderCB,gOpaqueOrderDefaultWrapper)||
        geometry->numMorphTargets!=1||geometry->lockedSinceInst||
        (geometry->flags&Geometry::NATIVE)||header->primType!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST){
@@ -1514,7 +1564,11 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
         }
     }
     const float radius=sqrtf(extent[0]*extent[0]+extent[1]*extent[1]+extent[2]*extent[2]);
-    if(!WorldBackface::ViewerOutside(gvk.fpHeadWorld,centre,radius)){
+    const bool viewerOutside = WorldBackface::ViewerOutside(gvk.fpHeadWorld,centre,radius);
+    const bool viewerAbove = std::isfinite(gvk.fpHeadWorld[2]) &&
+        std::isfinite(centre[2]) && std::isfinite(extent[2]) &&
+        gvk.fpHeadWorld[2] > centre[2] + extent[2] + 0.10f;
+    if(!viewerOutside && !viewerAbove){
         ++gWorldBackfaceStats.rejectView;return false;
     }
     if(header->backfaceCertificate<0){
@@ -1524,17 +1578,48 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
         try {
             if(header->vertexBuffer&&header->indexBuffer){
                 const auto *v=(const WorldVertex*)header->vertexBuffer;
-                header->backfaceCertificate=WorldBackface::ClosedOutward(header->totalNumVertex,
-                    header->totalNumIndex,header->indexBuffer,[&](unsigned i){
-                        return WorldBackface::Point{v[i].position[0],v[i].position[1],v[i].position[2]};
-                    })?1:0;
+                auto pos = [&](unsigned i){
+                    return WorldBackface::Point{v[i].position[0],v[i].position[1],v[i].position[2]};
+                };
+                if(WorldBackface::ClosedOutward(header->totalNumVertex,header->totalNumIndex,header->indexBuffer,pos))
+                    header->backfaceCertificate=1;
+                else if(WorldBackface::UpwardOpenSurface(header->totalNumVertex,header->totalNumIndex,header->indexBuffer,pos))
+                    header->backfaceCertificate=2;
             }
         }catch(const std::bad_alloc&){ /* original two-sided rendering */ }
         gWorldBackfaceStats.certifyMs+=std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-start).count();
     }
-    if(!header->backfaceCertificate){++gWorldBackfaceStats.rejectGeometry;return false;}
-    return true;
+    if(header->backfaceCertificate==1){
+        if(!viewerOutside){++gWorldBackfaceStats.rejectView;return false;}
+        return true;
+    }
+    if(header->backfaceCertificate==2){
+        if(!viewerAbove){++gWorldBackfaceStats.rejectView;return false;}
+        return true;
+    }
+    ++gWorldBackfaceStats.rejectGeometry;return false;
+}
+
+static bool
+atomicUsesNeoEffects(const Geometry *geometry, const InstanceDataHeader *header)
+{
+	if(!gvk.neoEnabled) return false;
+	for(uint32 i = 0; i < header->numMeshes; i++){
+		Material *m = header->inst[i].material;
+		if(!m) continue;
+		MatFX *fx = MatFX::get(m);
+		if(fx && ((geometry->numTexCoordSets > 1 && fx->getEffects(m) == MatFX::DUAL) ||
+		          fx->getEffectIndex(MatFX::ENVMAP) >= 0))
+			return true;
+		if(m->texture && gvk.neoTextures){
+			char name[64];
+			snprintf(name, sizeof(name), "%s_gloss", m->texture->name);
+			if(gvk.neoTextures->find(name))
+				return true;
+		}
+	}
+	return false;
 }
 
 struct DebugWireDraw {
@@ -1780,7 +1865,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
         atomic,geometry,header,shader,boneOffset,push.model,objectToWorld);
 	const bool cacheBindings = shader == SHADER_WORLD && boneOffset == nil &&
 		!dynamicObjectPass && !vehicleAlphaPass;
-	bool instanceSubmission=!DebugVisualization::MeshDebug() && !gvk.neoEnabled && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
+	const bool neoActiveForAtomic = atomicUsesNeoEffects(geometry, header);
+	bool instanceSubmission=!DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
 		!gvk.wristPanelOffscreen && !physicalScopeCaptureActive() && !worldEffectsActive() && !gvk.im3dWaterDraw;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(gvk.debugVizActive)instanceSubmission=false;
@@ -1809,8 +1895,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	const bool arrayAtomic=gStaticArrayBatchEnabled && staticAtomic &&
 		gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 && gInstanceOwner.flags==0 &&
 		gvk.firstPersonActive && gvk.viewCount==2 && !gvk.wristPanelOffscreen &&
-		!physicalScopeCaptureActive() && !gvk.im3dWaterDraw && !gWorldBackfaceEnabled &&
-		!DebugVisualization::MeshDebug() && !worldEffectsActive() && !gvk.neoEnabled &&
+		!physicalScopeCaptureActive() && !gvk.im3dWaterDraw &&
+		!DebugVisualization::MeshDebug() && !worldEffectsActive() && !neoActiveForAtomic &&
 		gvk.sgsrMode==SGSR_OFF
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 		&& !gvk.debugVizActive
@@ -1832,7 +1918,9 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		meshFrusta.emplace(gvk.stereoCullPlanes,push.model);
 	}
 	const bool measureBatch = gOpaqueMeshBatchEnabled && gvk.frameTimestampEnabled;
-	bool bufferStatic=instanceSubmission && staticAtomic && gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0;
+	bool bufferStatic=instanceSubmission && staticAtomic &&
+		(gInstanceOwner.entityClass==0 || gInstanceOwner.entityClass==3) &&
+		gInstanceOwner.model>=0;
 	StaticInstances::Bounds instanceBounds;
 	if(bufferStatic){
 		instanceBounds=staticInstanceBounds(header,push);
@@ -1846,8 +1934,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	bool legacyGeometryBound=false;
 	// The collector or its immediate fallback binds these before the first draw.
 	if(!instanceSubmission||!gStaticSubmissionCacheEnabled){
-		vkCmdBindVertexBuffers(commandBuffer, 0, 1, &header->vbo, &vertexOffset);
-		vkCmdBindIndexBuffer(commandBuffer, header->ibo, 0, VK_INDEX_TYPE_UINT16);
+		bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
+		bindCachedIndexBuffer16(commandBuffer, header->ibo);
 		legacyGeometryBound=true;
 	}
 
@@ -2047,20 +2135,19 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		if(pipeline == VK_NULL_HANDLE)
 			continue;
 		if(!instanceSubmission && !legacyGeometryBound){
-			vkCmdBindVertexBuffers(commandBuffer,0,1,&header->vbo,&vertexOffset);
-			vkCmdBindIndexBuffer(commandBuffer,header->ibo,0,VK_INDEX_TYPE_UINT16);
+			bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
+			bindCachedIndexBuffer16(commandBuffer, header->ibo);
 			legacyGeometryBound=true;
 		}
 		if(!instanceSubmission && bindings.PipelineBind(pipeline))
-			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			bindCachedPipeline(commandBuffer, pipeline);
 		if(!cacheBindings || !textureResolved){
 			textureSet = getTextureDescriptor(raster);
 			textureResolved = true;
 			bindings.TextureLookup();
 		}
 		if(!instanceSubmission && bindings.TextureBind(layout,textureSet))
-			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			                        layout, 1, 1, &textureSet, 0, nil);
+			bindCachedTextureSet(commandBuffer, layout, textureSet);
 
 		VkDescriptorSet neoSets[2]={};
 		uint32 neoFlags=0;
@@ -2257,10 +2344,10 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 				++gStaticInstanceStats.rejectState;flushStaticInstances();
 				// A flush may have changed every graphics binding. Restore this
 				// draw fully; bone set 2 is untouched by the instanced emitter.
-				vkCmdBindPipeline(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
-				vkCmdBindVertexBuffers(commandBuffer,0,1,&header->vbo,&vertexOffset);
-				vkCmdBindIndexBuffer(commandBuffer,header->ibo,0,VK_INDEX_TYPE_UINT16);
-				vkCmdBindDescriptorSets(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,1,1,&textureSet,0,nil);
+				bindCachedPipeline(commandBuffer, pipeline);
+				bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
+				bindCachedIndexBuffer16(commandBuffer, header->ibo);
+				bindCachedTextureSet(commandBuffer, layout, textureSet);
 			}
 		}
 		if(instanceSubmission && bufferDraw){
@@ -2297,9 +2384,9 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		return;
     // Reject before pipeline/descriptor binds, mesh iteration or draw emission.
     // Entity attribution is maintained even when per-draw GPU sampling is off.
-    if(getWorldOcclusionEnabled()&&!dynamicObjectPass&&!vehicleAlphaPass&&
-       gInstanceOwner.entityClass==0&&gInstanceOwner.model>=0&&
-       !(gInstanceOwner.flags&DrawProfile::Distance)&&isWorldOccluded(atomic))return;
+    if(getWorldOcclusionEnabled() && !vehicleAlphaPass &&
+       (gInstanceOwner.entityClass == 0 || gInstanceOwner.entityClass == 3) &&
+       gInstanceOwner.model >= 0 && isWorldOccluded(atomic)) return;
 	drawAtomicMeshes(atomic, header, SHADER_WORLD, nil);
 }
 

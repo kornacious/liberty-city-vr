@@ -1,0 +1,68 @@
+#version 450
+#extension GL_EXT_multiview : require
+
+// Quarter-resolution multiview pass for OpenXR XR_FB_space_warp.
+// Samples the completed Scene depth buffer, writes gl_FragDepth into the
+// AppSW depth swapchain, and reconstructs per-pixel NDC motion vectors into
+// the RGBA16F AppSW motion-vector swapchain.
+//
+// Pixels within params.x meters (player body/hands/weapon on foot, or the
+// driven vehicle cabin/hood while driving) use play-space reprojection so they
+// move smoothly with the player instead of smearing against the moving world.
+
+#ifndef RW_SW_MSAA
+#define RW_SW_MSAA 0
+#endif
+
+#if RW_SW_MSAA
+layout(set = 0, binding = 0) uniform sampler2DMSArray sceneDepth;
+#else
+layout(set = 0, binding = 0) uniform sampler2DArray sceneDepth;
+#endif
+
+layout(set = 0, binding = 1) uniform SpaceWarpUniform {
+	mat4 clipToPrevClip[2];
+	mat4 clipToPrevPlayClip[2];
+	ivec4 dims;   // xy = sceneWidth/Height, zw = swWidth/Height
+	ivec4 flags;  // x = historyValid
+	vec4 params;  // x = playSpaceRadius (m), y = nearZ (m)
+} sw;
+
+layout(location = 0) out vec4 outMotion;
+
+void main()
+{
+	vec2 swSize = max(vec2(sw.dims.zw), vec2(1.0));
+	vec2 uv = gl_FragCoord.xy / swSize;
+#if RW_SW_MSAA
+	ivec2 px = clamp(ivec2(uv * vec2(sw.dims.xy)), ivec2(0), max(sw.dims.xy - ivec2(1), ivec2(0)));
+	float depth = texelFetch(sceneDepth, ivec3(px, int(gl_ViewIndex)), 0).r;
+#else
+	float depth = texture(sceneDepth, vec3(uv, float(gl_ViewIndex))).r;
+#endif
+	gl_FragDepth = depth;
+
+	if(sw.flags.x == 0 || depth >= 0.99999){
+		outMotion = vec4(0.0);
+		return;
+	}
+
+	vec3 currNdc = vec3(uv * 2.0 - 1.0, depth);
+	float zView = sw.params.y / max(1.0 - depth, 1e-6);
+	mat4 reproject = (zView < sw.params.x) ?
+		sw.clipToPrevPlayClip[gl_ViewIndex] :
+		sw.clipToPrevClip[gl_ViewIndex];
+	vec4 prevClip = reproject * vec4(currNdc, 1.0);
+	if(abs(prevClip.w) < 1e-5){
+		outMotion = vec4(0.0);
+		return;
+	}
+	vec3 prevNdc = prevClip.xyz / prevClip.w;
+	vec3 motion = currNdc - prevNdc;
+	// Meta OpenXR XR_FB_space_warp expects Y-up NDC motion vectors even on
+	// Vulkan (whose clip-space Y grows downward).
+	motion.y = -motion.y;
+	if(any(isnan(motion)) || any(isinf(motion)))
+		motion = vec3(0.0);
+	outMotion = vec4(clamp(motion, vec3(-2.0), vec3(2.0)), 0.0);
+}

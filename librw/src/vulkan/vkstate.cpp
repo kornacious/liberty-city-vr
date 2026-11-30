@@ -56,6 +56,9 @@ static const uint32_t kWorldNoEffectsFragSpv[] =
 static const uint32_t kWorldEarlyDepthFragSpv[] =
 #include "rw_world_early_depth_frag.h"
 ;
+static const uint32_t kWorldEffectsEarlyDepthFragSpv[] =
+#include "rw_world_effects_early_depth_frag.h"
+;
 static const uint32_t kIm2DVertSpv[] =
 #include "rw_im2d_vert.h"
 ;
@@ -86,12 +89,20 @@ struct TextureDescriptorEntry
 };
 static std::unordered_map<VulkanRaster*, std::vector<TextureDescriptorEntry>>
 	textureDescriptors;
+static std::unordered_map<uint64, VkPipeline> pipelineMap;
 
 static void
 clearTextureDescriptorCache(void)
 {
 	// DEVICECLOSE waits for the GPU before stateShutdown. The descriptor pool
 	// owns the Vulkan sets and releases them together during that shutdown.
+	for(auto &kv : textureDescriptors){
+		if(kv.first){
+			kv.first->cachedDescriptorView = VK_NULL_HANDLE;
+			kv.first->cachedDescriptorSet = VK_NULL_HANDLE;
+			kv.first->cachedDescriptorKey = 0;
+		}
+	}
 	textureDescriptors.clear();
 }
 
@@ -174,6 +185,7 @@ struct State
 	VkShaderModule im2dCoverageModule;
 	VkShaderModule worldNoEffectsModule;
 	VkShaderModule worldEarlyDepthModule;
+	VkShaderModule worldEffectsEarlyDepthModule;
 	VkShaderModule neoModules[2];
 
 	std::vector<PipelineEntry> pipelines;
@@ -340,7 +352,10 @@ getSampler(uint32 key, uint32 filter, uint32 addressU, uint32 addressV)
 	// and the radar would start minifying along with the world.
 	info.maxLod = filter == Texture::NEAREST || filter == Texture::LINEAR ?
 		0.0f : VK_LOD_CLAMP_NONE;
-	if(gvk.deviceFeatures.samplerAnisotropy){
+	// Only enable anisotropic filtering on mipmapped samplers. 2D HUD, fonts,
+	// radar and single-level textures clamp maxLod to 0 and get no benefit
+	// from anisotropy while paying extra sampler-unit cycles on mobile GPUs.
+	if(gvk.deviceFeatures.samplerAnisotropy && info.maxLod != 0.0f){
 		info.anisotropyEnable = VK_TRUE;
 		// Vice City's texture set is low resolution; past 4x the sampling cost
 		// on a tiler buys nothing visible.
@@ -936,6 +951,7 @@ stateInit(void)
 	if(gs.worldNoEffectsModule == VK_NULL_HANDLE)
 		return 0;
 	gs.worldEarlyDepthModule = createModule(kWorldEarlyDepthFragSpv,sizeof(kWorldEarlyDepthFragSpv));
+	gs.worldEffectsEarlyDepthModule = createModule(kWorldEffectsEarlyDepthFragSpv,sizeof(kWorldEffectsEarlyDepthFragSpv));
 	gs.modules[SHADER_IM2D][0] = createModule(kIm2DVertSpv, sizeof(kIm2DVertSpv));
 	gs.modules[SHADER_IM2D][1] = createModule(kIm2DNoCoverageFragSpv,
 		sizeof(kIm2DNoCoverageFragSpv));
@@ -1108,6 +1124,7 @@ stateShutdown(void)
 	for(size_t i = 0; i < gs.pipelines.size(); i++)
 		vkDestroyPipeline(gvk.device, gs.pipelines[i].pipeline, nil);
 	gs.pipelines.clear();
+	pipelineMap.clear();
 	if(gs.pipelineCache) vkDestroyPipelineCache(gvk.device, gs.pipelineCache, nil);
 	gs.pipelineCache = VK_NULL_HANDLE;
 	if(gs.worldNoEffectsModule)
@@ -1116,6 +1133,9 @@ stateShutdown(void)
 	if(gs.worldEarlyDepthModule)
 		vkDestroyShaderModule(gvk.device,gs.worldEarlyDepthModule,nil);
 	gs.worldEarlyDepthModule=VK_NULL_HANDLE;
+	if(gs.worldEffectsEarlyDepthModule)
+		vkDestroyShaderModule(gvk.device,gs.worldEffectsEarlyDepthModule,nil);
+	gs.worldEffectsEarlyDepthModule=VK_NULL_HANDLE;
 	for(auto &module:gs.neoModules){if(module) vkDestroyShaderModule(gvk.device,module,nil);module=VK_NULL_HANDLE;}
 
 	// SHADER_IM3D's fragment module aliases SHADER_WORLD's, so it must not be
@@ -1279,10 +1299,8 @@ findEffectsOffFallback(uint64 key)
 	if((key & (uint64(1) << 23)) != 0)
 		gvk.frames[gvk.activeFrame].reflectionCoverageComplete = 0;
 	const uint64 baselineKey = key & ~effectBits;
-	for(size_t i = 0; i < gs.pipelines.size(); i++)
-		if(gs.pipelines[i].key == baselineKey)
-			return gs.pipelines[i].pipeline;
-	return VK_NULL_HANDLE;
+	auto it = pipelineMap.find(baselineKey);
+	return it != pipelineMap.end() ? it->second : VK_NULL_HANDLE;
 }
 
 static VkPipeline
@@ -1296,13 +1314,13 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	if(gs.lastPipelineValid && gs.lastPipelineKey == key)
 		return gs.lastPipeline;
 
-	for(size_t i = 0; i < gs.pipelines.size(); i++)
-		if(gs.pipelines[i].key == key){
-			gs.lastPipelineKey = key;
-			gs.lastPipeline = gs.pipelines[i].pipeline;
-			gs.lastPipelineValid = 1;
-			return gs.pipelines[i].pipeline;
-		}
+	auto it = pipelineMap.find(key);
+	if(it != pipelineMap.end()){
+		gs.lastPipelineKey = key;
+		gs.lastPipeline = it->second;
+		gs.lastPipelineValid = 1;
+		return it->second;
+	}
 
 	// Never compile inside a render pass.
 	//
@@ -1366,13 +1384,22 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	if((key & (uint64(1) << 23)) != 0)
 		stages[1].module = gs.im2dCoverageModule;
 	if(key & (uint64(1)<<24)) stages[1].module=gs.neoModules[(key>>22)&1];
-	const bool earlyWorldDepth=gs.worldEarlyDepthModule && stages[1].module==gs.worldNoEffectsModule &&
-		(shader==SHADER_WORLD || shader==SHADER_WORLD_INSTANCED) &&
-		topology==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST &&
+	const VkShaderModule preEarlyDepthModule = stages[1].module;
+	bool earlyWorldDepth = false;
+	const bool opaqueEarlyDepthEligible =
+		(shader == SHADER_WORLD || shader == SHADER_WORLD_INSTANCED || shader == SHADER_SKIN) &&
+		topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST &&
 		!alphaTest && !gstate.vertexAlphaEnabled && gstate.zTestEnabled && gstate.zWriteEnabled &&
-		!(key & (uint64(1)<<26));
-	if(earlyWorldDepth)
-		stages[1].module=gs.worldEarlyDepthModule;
+		!(key & (uint64(1) << 26));
+	if(opaqueEarlyDepthEligible){
+		if(gs.worldEarlyDepthModule && stages[1].module == gs.worldNoEffectsModule){
+			stages[1].module = gs.worldEarlyDepthModule;
+			earlyWorldDepth = true;
+		}else if(gs.worldEffectsEarlyDepthModule && stages[1].module == gs.modules[SHADER_WORLD][1]){
+			stages[1].module = gs.worldEffectsEarlyDepthModule;
+			earlyWorldDepth = true;
+		}
+	}
 	stages[1].pName = "main";
 	stages[1].pSpecializationInfo = &specInfo;
 
@@ -1591,7 +1618,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	if(created!=VK_SUCCESS && earlyWorldDepth){
 		if(entry.pipeline) vkDestroyPipeline(gvk.device,entry.pipeline,nil);
 		entry.pipeline=VK_NULL_HANDLE;
-		stages[1].module=gs.worldNoEffectsModule;
+		stages[1].module=preEarlyDepthModule;
 		created=vkCreateGraphicsPipelines(gvk.device,gs.pipelineCache,1,&info,nil,&entry.pipeline);
 	}
 	if(created!=VK_SUCCESS){
@@ -1601,6 +1628,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	}
 	VK_CHECKPOINT("vk/pipelineReady");
 	gs.pipelines.push_back(entry);
+	pipelineMap[key] = entry.pipeline;
 	gs.lastPipelineKey = key;
 	gs.lastPipeline = entry.pipeline;
 	gs.lastPipelineValid = 1;
@@ -1661,6 +1689,9 @@ void
 retireRasterTextureDescriptors(VulkanRaster *native)
 {
 	invalidateStaticArrayRaster(native);
+	native->cachedDescriptorView = VK_NULL_HANDLE;
+	native->cachedDescriptorSet = VK_NULL_HANDLE;
+	native->cachedDescriptorKey = 0;
 	auto found = textureDescriptors.find(native);
 	if(found == textureDescriptors.end())
 		return;
@@ -2180,10 +2211,19 @@ getTextureDescriptor(Raster *raster)
 	                                  gstate.textureAddressU,
 	                                  gstate.textureAddressV,
 	                                  gstate.mipLodBias);
+	if(native->cachedDescriptorSet != VK_NULL_HANDLE &&
+	   native->cachedDescriptorView == native->view &&
+	   native->cachedDescriptorKey == key)
+		return native->cachedDescriptorSet;
+
 	auto &entries = textureDescriptors[native];
 	for(const TextureDescriptorEntry &entry : entries)
-		if(entry.view == native->view && entry.samplerKey == key)
+		if(entry.view == native->view && entry.samplerKey == key){
+			native->cachedDescriptorView = native->view;
+			native->cachedDescriptorKey = key;
+			native->cachedDescriptorSet = entry.set;
 			return entry.set;
+		}
 
 	VkDescriptorSet set = VK_NULL_HANDLE;
 	VkDescriptorSetAllocateInfo setInfo = {};
@@ -2216,6 +2256,9 @@ getTextureDescriptor(Raster *raster)
 	// Publish only after the sole write. Never update a cached set, even if
 	// another draw or frame requests a different sampler for this raster.
 	entries.push_back({ native->view, key, set });
+	native->cachedDescriptorView = native->view;
+	native->cachedDescriptorKey = key;
+	native->cachedDescriptorSet = set;
 	return set;
 }
 

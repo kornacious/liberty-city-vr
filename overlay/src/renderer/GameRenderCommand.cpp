@@ -1,6 +1,7 @@
 #include "common.h"
 
 #include "Entity.h"
+#include "World.h"
 #include "QuestVisualization.h"
 #include "GameRenderCommand.h"
 #ifdef RW_VULKAN
@@ -30,7 +31,8 @@ ProfileEntity::ProfileEntity(CEntity *entity){
 	previousPedestrianRim=rw::vulkan::setPedestrianRimPass(entity && entity->IsPed())!=0;
 	const bool foliageCutout=rw::vulkan::getClassicFoliageCutoutEnabled();
 	if(entity && (rw::vulkan::getStaticInstancesEnabled()||rw::vulkan::getWorldBackfaceEnabled()||
-	              rw::vulkan::getWorldOcclusionEnabled()||foliageCutout)){
+	              rw::vulkan::getWorldOcclusionEnabled()||rw::vulkan::getStaticArrayBatchEnabled()||
+	              rw::vulkan::getStaticMeshCullEnabled()||foliageCutout)){
 		const char *name=CModelInfo::GetModelInfo(entity->GetModelIndex())->GetModelName();
 		const bool classicFoliage=foliageCutout && entity->IsBuilding() && !entity->bDistanceFade &&
 			!entity->bRenderDamaged && !entity->bRenderScorched &&
@@ -65,6 +67,27 @@ public:
 	{
 		if(command.entity == nil || command.entity->m_rwObject == nil || !QuestVisualization::Visible(command.entity))
 			return;
+#ifdef RW_VULKAN
+		if(rw::vulkan::isGpuWorldOcclusionActive() &&
+		   command.role == ENTITY_DRAW_WORLD &&
+		   !command.entity->IsBuilding()){
+			CEntity *e = command.entity;
+			const bool isPlayerOrRide =
+				(e == (CEntity *)FindPlayerPed()) ||
+				(e == (CEntity *)FindPlayerVehicle());
+			if(!isPlayerOrRide){
+				const float r = e->GetBoundRadius();
+				if(r > 0.0f && r < 250.0f){
+					const CVector c = e->GetBoundCentre();
+					const float minW[3] = { c.x - r, c.y - r, c.z - r };
+					const float maxW[3] = { c.x + r, c.y + r, c.z + r };
+					const float expand = (e->IsVehicle() || e->IsPed()) ? 1.5f : 0.35f;
+					if(rw::vulkan::isWorldBoundsOccluded(minW, maxW, expand))
+						return;
+				}
+			}
+		}
+#endif
 		ProfileEntity profile(command.entity);
 		command.entity->Render();
 		QuestVisualization::Overlay(command.entity);

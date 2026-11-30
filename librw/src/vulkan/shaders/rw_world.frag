@@ -43,15 +43,15 @@ layout(set = 3, binding = 1) uniform sampler2DArray envScene;
 layout(set = 3, binding = 2) uniform sampler2D waterNormals;
 #endif
 
-layout(location = 0) in vec4 fragColour;
+layout(location = 0) in mediump vec4 fragColour;
 layout(location = 1) in vec2 fragTexCoord;
-layout(location = 2) in vec2 fragFog;
-layout(location = 3) flat in vec2 fragDynamicMotion;
+layout(location = 2) in mediump vec2 fragFog;
+layout(location = 3) flat in mediump vec2 fragDynamicMotion;
 layout(location = 4) in vec3 fragWorldPos;
-layout(location = 5) in vec3 fragNormal;
+layout(location = 5) in mediump vec3 fragNormal;
 
-layout(location = 0) out vec4 outColour;
-layout(location = 1) out vec2 outDynamicMotion;
+layout(location = 0) out mediump vec4 outColour;
+layout(location = 1) out mediump vec2 outDynamicMotion;
 
 #if RW_WORLD_EFFECTS_RESOURCES
 // How much of the previous-frame lookup at this clip position survives:
@@ -84,15 +84,15 @@ void main()
 	// Untextured materials bind a 1x1 white texture, so there is no separate
 	// untextured variant to compile or select.
 #ifdef RW_STATIC_ARRAY
-	vec4 texColour = texture(diffuseTexture, vec3(fragTexCoord, float(fragTextureLayer)));
+	mediump vec4 texColour = texture(diffuseTexture, vec3(fragTexCoord, float(fragTextureLayer)));
 #else
-	vec4 texColour = texture(diffuseTexture, fragTexCoord);
+	mediump vec4 texColour = texture(diffuseTexture, fragTexCoord);
 #endif
-	vec4 colour = fragColour * texColour;
+	mediump vec4 colour = fragColour * texColour;
 #if RW_NEO_RESOURCES
 	const int neoFlags=int(push.ambientLight.w);
 	if((neoFlags & 2)!=0){
-		vec3 lightmap=texture(neoLightmap,fragTexCoord1).rgb;
+		mediump vec3 lightmap=texture(neoLightmap,fragTexCoord1).rgb;
 		colour.rgb*=1.0+scene.neoParams.x*(2.0*lightmap-1.0);
 	}
 #endif
@@ -188,8 +188,8 @@ void main()
 			rayLen = length(rayDir);
 			rayDir = rayLen > 0.0 ? rayDir/rayLen : vec3(0.0);
 		}
-		vec3 lit = vec3(0.0);
-		vec3 airGlow = vec3(0.0);
+		mediump vec3 lit = vec3(0.0);
+		mediump vec3 airGlow = vec3(0.0);
 		for(int i = 0; i < lightTotal; i++){
 			const int bit = 1 << i;
 			if(((surfaceMask | glowMask) & bit) == 0)
@@ -294,10 +294,10 @@ void main()
 		// wraps once per turn around the car, so the implicit level swung
 		// from pixel to pixel across a curved panel. The art is a small
 		// streak sheet; its base level costs nothing to keep resident.
-		vec3 streaks = textureLod(envTexture, envUV, 0.0).rgb;
-		float up = clamp(reflected.y*0.5 + 0.5, 0.0, 1.0);
-		vec3 tint = mix(scene.fogColour.rgb, scene.skyColour.rgb, up*up);
-		vec3 env = streaks*(tint*1.6);
+		mediump vec3 streaks = textureLod(envTexture, envUV, 0.0).rgb;
+		mediump float up = clamp(reflected.y*0.5 + 0.5, 0.0, 1.0);
+		mediump vec3 tint = mix(scene.fogColour.rgb, scene.skyColour.rgb, up*up);
+		mediump vec3 env = streaks*(tint*1.6);
 
 		// The real surroundings: walk a short way along the reflected ray
 		// and look that point up in the previous frame's image, through the
@@ -446,16 +446,16 @@ void main()
 		// Where the lookup has no answer -- screen edges, cells the
 		// interface drew over -- a little sky lands additively instead,
 		// so the mirror does not cut off at the frame border.
-		vec3 sheen = mix(scene.fogColour.rgb, scene.skyColour.rgb,
-		                 clamp(mirror.y*2.0, 0.0, 1.0));
+		mediump vec3 sheen = mix(scene.fogColour.rgb, scene.skyColour.rgb,
+		                         clamp(mirror.y*2.0, 0.0, 1.0));
 		colour.rgb += sheen*((1.0 - seenWeight)*(fresnel*0.30 + 0.03)*
 		                     scene.waterParams2.x);
 
 		if(scene.waterParams2.y > 0.0){
-		vec4 sunColour =
+		mediump vec4 sunColour =
 			unpackUnorm4x8(floatBitsToUint(scene.waterSun.w));
-		float glint = pow(max(dot(reflected, scene.waterSun.xyz), 0.0),
-		                  96.0);
+		mediump float glint = pow(max(dot(reflected, scene.waterSun.xyz), 0.0),
+		                          96.0);
 		colour.rgb += sunColour.rgb*(glint*1.4*scene.waterParams2.y);
 		}
 
@@ -466,7 +466,7 @@ void main()
 		// it off still walked every light on every water pixel.
 		const int waterLights = scene.waterParams2.z > 0.0 ?
 			int(scene.lightCount.x) : 0;
-		vec3 sparks = vec3(0.0);
+		mediump vec3 sparks = vec3(0.0);
 		for(int i = 0; i < waterLights; i++){
 			vec3 toLight = scene.lightPosRad[i].xyz - fragWorldPos;
 			float lightDist = length(toLight);
@@ -513,7 +513,7 @@ void main()
 		}
 	}
 #endif
-	vec3 fogTarget = mix(scene.fogColour.rgb, scene.skyColour.rgb, fragFog.y);
+	mediump vec3 fogTarget = mix(scene.fogColour.rgb, scene.skyColour.rgb, fragFog.y);
 	colour.rgb = mix(fogTarget, colour.rgb, fragFog.x);
 	outColour = colour;
 	// Compact dynamic-vector transport. The post pass divides by the same gain.

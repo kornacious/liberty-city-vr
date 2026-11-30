@@ -12,15 +12,15 @@ layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec4 inColour;
 layout(location = 2) in vec2 inTexCoord;
 
-layout(location = 0) out vec4 fragColour;
+layout(location = 0) out mediump vec4 fragColour;
 layout(location = 1) out vec2 fragTexCoord;
-layout(location = 2) out vec2 fragFog;
-layout(location = 3) flat out vec2 fragDynamicMotion;
+layout(location = 2) out mediump vec2 fragFog;
+layout(location = 3) flat out mediump vec2 fragDynamicMotion;
 // Present only because this stage shares rw_world.frag with the atomic
 // pipelines. Immediate geometry pushes a zero diffuse coefficient, which is
 // what makes the fragment stage skip the dynamic lights entirely.
 layout(location = 4) out vec3 fragWorldPos;
-layout(location = 5) out vec3 fragNormal;
+layout(location = 5) out mediump vec3 fragNormal;
 
 void main()
 {

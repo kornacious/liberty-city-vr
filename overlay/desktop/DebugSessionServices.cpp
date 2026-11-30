@@ -8,6 +8,8 @@ namespace xrvk {
 bool create(android_app*){return false;}void destroy(){}bool pollEvents(){return true;}
 void triggerHaptic(int,float,float,float){}void setPreferredDisplayRefreshRate(float){}int getSupportedDisplayRefreshRates(float*,int){return 0;}
 void setPerformanceMode(int){}int getPerformanceMode(){return PERFORMANCE_MODE_AUTO;}void setGpuPerformanceMode(int){}int getGpuPerformanceMode(){return PERFORMANCE_MODE_AUTO;}int getActiveGpuPerformanceMode(){return -1;}bool isPerformanceModeSupported(){return false;}bool isPerformanceBoostBlocked(){return false;}int getActivePerformanceMode(){return -1;}
+void setFoveationLevel(int){}int getFoveationLevel(){return FOVEATION_LEVEL_OFF;}bool isFoveationSupported(){return false;}VkImageView getCurrentFoveationView(){return VK_NULL_HANDLE;}
+void setSpaceWarpEnabled(bool){}bool getSpaceWarpEnabled(){return false;}bool isSpaceWarpSupported(){return false;}bool getCurrentSpaceWarpTargets(VkImageView*,VkImageView*,unsigned int*,unsigned int*,VkFormat*){return false;}
 bool shouldRender(){return true;}bool hasTrackedGameplayHeadPose(){return false;}void renderFrame(){}
 bool getContext(GraphicsContext *out){if(!out)return false;*out=RenderDebug::sessionGraphics;return out->device!=VK_NULL_HANDLE;}
 bool writeQuestProfile(const char*){return false;}

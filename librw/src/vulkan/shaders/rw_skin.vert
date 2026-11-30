@@ -17,12 +17,12 @@ layout(location = 3) in vec2 inTexCoord;
 layout(location = 4) in vec4 inWeights;
 layout(location = 5) in uvec4 inBoneIndices;
 
-layout(location = 0) out vec4 fragColour;
+layout(location = 0) out mediump vec4 fragColour;
 layout(location = 1) out vec2 fragTexCoord;
-layout(location = 2) out vec2 fragFog;
-layout(location = 3) flat out vec2 fragDynamicMotion;
+layout(location = 2) out mediump vec2 fragFog;
+layout(location = 3) flat out mediump vec2 fragDynamicMotion;
 layout(location = 4) out vec3 fragWorldPos;
-layout(location = 5) out vec3 fragNormal;
+layout(location = 5) out mediump vec3 fragNormal;
 layout(location = 6) out vec2 fragTexCoord1;
 
 layout(set = 2, binding = 0) uniform BoneData {
@@ -47,9 +47,9 @@ void main()
 	fragDynamicMotion = gl_ViewIndex == 0 ? rootMotion.xy : rootMotion.zw;
 
 	// Same additive fixed-function sum as rw_world.vert; see the comment there.
-	vec3 normal = normalize(mat3(model) * mat3(pose) * inNormal);
-	vec3 colour = inColour.rgb + push.ambientLight.rgb * push.surfaceProps.x;
-	vec4 dirColour = unpackUnorm4x8(floatBitsToUint(push.lightDirColour.w));
+	mediump vec3 normal = normalize(mat3(model) * mat3(pose) * inNormal);
+	mediump vec3 colour = inColour.rgb + push.ambientLight.rgb * push.surfaceProps.x;
+	mediump vec4 dirColour = unpackUnorm4x8(floatBitsToUint(push.lightDirColour.w));
 	if(scene.neoControl.x>0.5 && (int(push.ambientLight.w)&8)!=0) dirColour.rgb=scene.neoDiffuse.rgb*scene.neoSpec.a;
 	colour += dirColour.rgb *
 	          max(dot(normal, -push.lightDirColour.xyz), 0.0) *

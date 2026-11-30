@@ -62,6 +62,32 @@ bool isPerformanceBoostBlocked(void);
 // restore the runtime's true default policy.
 int getActivePerformanceMode(void);
 
+// Fixed/dynamic foveated rendering via XR_FB_foveation + VK_EXT_fragment_density_map.
+// 0 = OFF, 1 = LOW, 2 = MEDIUM, 3 = HIGH, 4 = DYNAMIC (up to HIGH).
+enum FoveationLevel
+{
+	FOVEATION_LEVEL_OFF = 0,
+	FOVEATION_LEVEL_LOW = 1,
+	FOVEATION_LEVEL_MEDIUM = 2,
+	FOVEATION_LEVEL_HIGH = 3,
+	FOVEATION_LEVEL_DYNAMIC = 4,
+	FOVEATION_LEVEL_COUNT = 5,
+};
+void setFoveationLevel(int level);
+int getFoveationLevel(void);
+bool isFoveationSupported(void);
+VkImageView getCurrentFoveationView(void);
+
+// Experimental Application SpaceWarp (XR_FB_space_warp).
+// Off by default; when enabled on supported runtimes, submits quarter-res
+// motion-vector and depth swapchains for 2x frame synthesis.
+void setSpaceWarpEnabled(bool enabled);
+bool getSpaceWarpEnabled(void);
+bool isSpaceWarpSupported(void);
+bool getCurrentSpaceWarpTargets(VkImageView *motionView, VkImageView *depthView,
+                                unsigned int *width, unsigned int *height,
+                                VkFormat *depthFormat);
+
 // True once the session reached a state in which frames must be submitted.
 bool shouldRender(void);
 
@@ -80,6 +106,7 @@ struct GraphicsContext
 	VkPhysicalDevice physicalDevice;
 	VkDevice device;
 	bool fragmentStoresAndAtomicsEnabled;
+	bool fragmentDensityMapEnabled;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float maxSamplerAnisotropy;
 	VkQueue queue;

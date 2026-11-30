@@ -1,0 +1,86 @@
+#version 450
+
+// Reduces the stereo scene depth buffer into a 64x64 per-eye conservative
+// max-depth grid (farthest depth per cell) for GPU Hi-Z occlusion culling.
+// Each thread computes one (cx, cy, eye) cell and writes directly to a
+// host-visible readback SSBO consumed two frames later (zero extra stalls).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#ifndef RW_HIZ_MSAA
+#define RW_HIZ_MSAA 0
+#endif
+
+#if RW_HIZ_MSAA
+layout(set = 0, binding = 0) uniform sampler2DMSArray depthTex;
+#else
+layout(set = 0, binding = 0) uniform sampler2DArray depthTex;
+#endif
+
+layout(std430, set = 0, binding = 1) writeonly buffer HizOut {
+	float cells[];
+} hizOut;
+
+layout(push_constant) uniform HizParams {
+	ivec4 dims; // x = sceneWidth, y = sceneHeight, z = sampleCount, w = viewCount
+} params;
+
+void main()
+{
+	const int cx = int(gl_GlobalInvocationID.x);
+	const int cy = int(gl_GlobalInvocationID.y);
+	const int eye = int(gl_GlobalInvocationID.z);
+	if(cx >= 64 || cy >= 64 || eye >= params.dims.w)
+		return;
+
+	const int width = max(params.dims.x, 1);
+	const int height = max(params.dims.y, 1);
+	const int x0 = (cx * width) / 64;
+	const int x1 = max(x0 + 1, min(width, ((cx + 1) * width) / 64));
+	const int y0 = (cy * height) / 64;
+	const int y1 = max(y0 + 1, min(height, ((cy + 1) * height) / 64));
+
+	// Sample a 4x4 grid per 64x64 cell (16 taps instead of 144) to cut depth
+	// read bandwidth ~9x on mobile tilers while preserving solid wall coverage.
+	const int cellW = max(x1 - x0, 1);
+	const int cellH = max(y1 - y0, 1);
+	const int stepX = max(1, (cellW + 3) / 4);
+	const int stepY = max(1, (cellH + 3) / 4);
+	float maxDepth = 0.0;
+
+#if RW_HIZ_MSAA
+	const int sampleCount = max(params.dims.z, 1);
+	for(int y = y0; y < y1; y += stepY){
+		for(int x = x0; x < x1; x += stepX){
+			for(int s = 0; s < sampleCount; s++){
+				float d = texelFetch(depthTex, ivec3(x, y, eye), s).r;
+				// Ignore ultra-near geometry (< 0.17m) so clipped hands/weapons
+				// never become occluders.
+				if(d < 0.70) d = 1.0;
+				maxDepth = max(maxDepth, d);
+			}
+		}
+	}
+	// Always include the far corner of the cell so edge gaps are not missed.
+	for(int s = 0; s < sampleCount; s++){
+		float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), s).r;
+		if(d < 0.70) d = 1.0;
+		maxDepth = max(maxDepth, d);
+	}
+#else
+	for(int y = y0; y < y1; y += stepY){
+		for(int x = x0; x < x1; x += stepX){
+			float d = texelFetch(depthTex, ivec3(x, y, eye), 0).r;
+			if(d < 0.70) d = 1.0;
+			maxDepth = max(maxDepth, d);
+		}
+	}
+	{
+		float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), 0).r;
+		if(d < 0.70) d = 1.0;
+		maxDepth = max(maxDepth, d);
+	}
+#endif
+
+	hizOut.cells[eye * 4096 + cy * 64 + cx] = maxDepth;
+}

@@ -26,6 +26,7 @@ struct EngineOpenParams
 	VkPhysicalDevice physicalDevice;
 	VkDevice device;
 	bool32 fragmentStoresAndAtomicsEnabled;
+	bool32 fragmentDensityMapEnabled;
 	bool32 hasEnabledFeatures;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float32 maxSamplerAnisotropy;
@@ -265,7 +266,11 @@ struct Im2DVertex
 // both eyes in a single pass.
 // ---------------------------------------------------------------------------
 #ifdef RW_VULKAN
-bool32 beginFrame(VkImage colourImage, VkImageView colourView);
+void setSpaceWarpTargets(VkImageView motionView, VkImageView depthView,
+                         uint32 width, uint32 height, VkFormat depthFormat,
+                         float32 playSpaceRadius = 0.95f);
+bool32 beginFrame(VkImage colourImage, VkImageView colourView,
+                  VkImageView foveationView = VK_NULL_HANDLE);
 #endif
 void endFrame(void);
 
@@ -313,6 +318,15 @@ bool32 beginWorldOcclusion(void);
 void addWorldOccluder(Atomic *atomic, int32 model=-1);
 void finishWorldOcclusion(void);
 bool32 isWorldOccluded(Atomic *atomic);
+bool32 isWorldBoundsOccluded(const float32 minWorld[3], const float32 maxWorld[3],
+                             float32 expandMeters = 0.0f);
+void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
+                             const float32 viewProj[2][16],
+                             const float32 worldToPlay[16],
+                             const float32 headPos[3],
+                             const float32 headQuat[4]);
+void clearGpuWorldOcclusion(void);
+bool32 isGpuWorldOcclusionActive(void);
 WorldOcclusion::Stats getWorldOcclusionStats(void);
 WorldOcclusion::Preview getWorldOcclusionPreview(void);
 void setWorldBackfaceEnabled(bool32 enabled);

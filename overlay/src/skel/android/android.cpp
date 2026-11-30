@@ -2815,6 +2815,8 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 	backendParams.device = context.device;
 	backendParams.fragmentStoresAndAtomicsEnabled =
 		context.fragmentStoresAndAtomicsEnabled;
+	backendParams.fragmentDensityMapEnabled =
+		context.fragmentDensityMapEnabled ? 1 : 0;
 	backendParams.hasEnabledFeatures = 1;
 	backendParams.enabledFeatures = context.enabledFeatures;
 	backendParams.maxSamplerAnisotropy = context.maxSamplerAnisotropy;

@@ -926,7 +926,9 @@ static void UpdateRenderingDetails()
 	snprintf(row,sizeof(row),"CPU LIST %.2f PRE %.2f RENDER %.2f MS\n",p.cpuWorldListMs,p.cpuPreRenderMs,p.cpuWorldRenderMs); lines += row;
 	snprintf(row,sizeof(row),"VIEW MODE %d BACKFACE %s\n",CRenderer::GetVrOcclusionCullingMode(),rw::vulkan::getWorldBackfaceEnabled()?"ON":"OFF"); lines += row;
 	const auto o = rw::vulkan::getWorldOcclusionStats();
-	snprintf(row,sizeof(row),"GEOMETRY OCCLUSION %s (CPU)\n",rw::vulkan::getWorldOcclusionEnabled()?"ON":"OFF"); lines += row;
+	snprintf(row,sizeof(row),"GEOMETRY OCCLUSION %s (%s)\n",
+		rw::vulkan::getWorldOcclusionEnabled()?"ON":"OFF",
+		rw::vulkan::isGpuWorldOcclusionActive()?"GPU HI-Z":"IDLE"); lines += row;
 	snprintf(row,sizeof(row),"TESTED %u CULLED %u VISIBLE %u\n",o.candidates,o.rejected,o.visible); lines += row;
 	snprintf(row,sizeof(row),"FAIL OPEN INVALID %u BUDGET %u\n",o.invalid,o.budget); lines += row;
 	snprintf(row,sizeof(row),"OCCLUDERS %u CELLS L/R %u/%u\n",o.occluders,o.leftCells,o.rightCells); lines += row;

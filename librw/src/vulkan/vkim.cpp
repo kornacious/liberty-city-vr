@@ -125,7 +125,7 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 	gstate.zWriteEnabled = savedZWrite;
 	if(pipeline == VK_NULL_HANDLE)
 		return 0;
-	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	bindCachedPipeline(commandBuffer, pipeline);
 
 	Raster *raster = (Raster*)GetRenderStatePtr(TEXTURERASTER);
 	// The masked-geometry mip bias belongs to the world pipe and is
@@ -134,8 +134,7 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 	// foliage before it asked for.
 	gstate.mipLodBias = 0;
 	VkDescriptorSet textureSet = getTextureDescriptor(raster);
-	vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-	                        getPipelineLayout(), 1, 1, &textureSet, 0, nil);
+	bindCachedTextureSet(commandBuffer, getPipelineLayout(), textureSet);
 
 	// Zero-initialised: immediate geometry never uses the lighting fields, and
 	// garbage in them would still reach the shader.
@@ -365,6 +364,7 @@ drawIm2D(PrimitiveType primType, void *vertices, int32 numVertices,
 	gIm2DDrawn++;
 
 	vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertexBuffer, &vertexOffset);
+	invalidateCommandBufferBinds();
 
 	countGpuProfileDraw(indexCount>0?uint32(indexCount):uint32(numVertices), uint32(topologyFromPrimitiveType(primType)));
 	if(indexCount > 0){
@@ -407,6 +407,7 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 		return;
 
 	vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertexBuffer, &vertexOffset);
+	invalidateCommandBufferBinds();
 
 	countGpuProfileDraw(indexCount>0?uint32(indexCount):uint32(gim3d.numVertices), uint32(topologyFromPrimitiveType(primType)));
 	if(indexCount > 0){

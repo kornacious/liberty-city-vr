@@ -44,6 +44,18 @@ static const uint32_t kMotionFragSpv[] =
 static const uint32_t kSgsr2ConvertFragSpv[] =
 #include "rw_sgsr2_convert_frag.h"
 ;
+static const uint32_t kHizReduceCompSpv[] =
+#include "rw_hiz_reduce_comp.h"
+;
+static const uint32_t kHizReduceMsaaCompSpv[] =
+#include "rw_hiz_reduce_msaa_comp.h"
+;
+static const uint32_t kSpaceWarpFragSpv[] =
+#include "rw_spacewarp_frag.h"
+;
+static const uint32_t kSpaceWarpMsaaFragSpv[] =
+#include "rw_spacewarp_msaa_frag.h"
+;
 #endif
 
 namespace rw {
@@ -105,6 +117,9 @@ bool32 getFrameBeginStats(FrameBeginStats *out)
 }
 
 static VkRenderPass gScopeStorePass, gScopeLoadPass;
+static VkImage gFullDensityFdmImage;
+static VkDeviceMemory gFullDensityFdmMemory;
+static VkImageView gFullDensityFdmView;
 static bool32 gScopeWanted, gScopeCapture, gScopeFrameValid;
 static bool32 gMirrorCollect, gMirrorHands;
 static uint32 gMirrorFrame;
@@ -520,6 +535,9 @@ createDepthBuffer(FrameContext &frame)
 				required |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
 			if((properties.optimalTilingFeatures & required) == required){
 				gvk.depthFormat = candidates[i];
+				gvk.depthSampledSupported =
+					(properties.optimalTilingFeatures &
+					 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? 1 : 0;
 				break;
 			}
 		}
@@ -541,8 +559,11 @@ createDepthBuffer(FrameContext &frame)
 	imageInfo.samples = gvk.sceneSamples;
 	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
 	imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-	if(gvk.sgsrMode != SGSR_OFF)
+	const bool32 sampledDepth = gvk.sgsrMode != SGSR_OFF || gvk.depthSampledSupported != 0;
+	if(sampledDepth)
 		imageInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+	else
+		imageInfo.usage |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	if(vkCreateImage(gvk.device, &imageInfo, nil, &frame.depthImage) != VK_SUCCESS)
 		return 0;
@@ -550,7 +571,12 @@ createDepthBuffer(FrameContext &frame)
 	VkMemoryRequirements requirements;
 	vkGetImageMemoryRequirements(gvk.device, frame.depthImage, &requirements);
 	uint32 typeIndex = 0;
-	if(!findMemoryType(requirements.memoryTypeBits,
+	const bool32 lazyDepth = !sampledDepth &&
+		findMemoryType(requirements.memoryTypeBits,
+			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+			VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, &typeIndex);
+	if(!lazyDepth &&
+	   !findMemoryType(requirements.memoryTypeBits,
 	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex))
 		return 0;
 
@@ -849,6 +875,9 @@ createSceneMsaaColour(FrameContext &frame)
 	                             &requirements);
 	uint32 typeIndex = UINT32_MAX;
 	if(!findMemoryType(requirements.memoryTypeBits,
+	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+	                   VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, &typeIndex) &&
+	   !findMemoryType(requirements.memoryTypeBits,
 	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex))
 		return 0;
 	VkMemoryAllocateInfo allocInfo = {};
@@ -1024,8 +1053,11 @@ createMotionImage(FrameContext &frame)
 static bool32
 createRenderPass(void)
 {
-	VkAttachmentDescription attachments[3] = {};
+	VkAttachmentDescription attachments[4] = {};
 	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	const uint32 baseAttachmentCount =
+		(multisampled || gvk.sgsrMode != SGSR_OFF) ? 3u : 2u;
+	const bool32 useFdm = gvk.fragmentDensityMapEnabled != 0;
 	// World/HUD target. It is stored because the following post pass samples
 	// neighbouring texels for FXAA.
 	attachments[0].format = gvk.colourFormat;
@@ -1109,22 +1141,51 @@ createRenderPass(void)
 	multiview.correlationMaskCount = 1;
 	multiview.pCorrelationMasks = &correlationMask;
 
+	VkRenderPassFragmentDensityMapCreateInfoEXT fdmCreateInfo = {};
+	if(useFdm){
+		attachments[baseAttachmentCount].format = VK_FORMAT_R8G8_UNORM;
+		attachments[baseAttachmentCount].samples = VK_SAMPLE_COUNT_1_BIT;
+		attachments[baseAttachmentCount].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		attachments[baseAttachmentCount].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		attachments[baseAttachmentCount].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		attachments[baseAttachmentCount].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		attachments[baseAttachmentCount].initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+		attachments[baseAttachmentCount].finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+		fdmCreateInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_FRAGMENT_DENSITY_MAP_CREATE_INFO_EXT;
+		fdmCreateInfo.fragmentDensityMapAttachment.attachment = baseAttachmentCount;
+		fdmCreateInfo.fragmentDensityMapAttachment.layout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+		if(gvk.viewCount > 1)
+			multiview.pNext = &fdmCreateInfo;
+	}
+
 	VkRenderPassCreateInfo info = {};
 	info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-	info.pNext = gvk.viewCount > 1 ? &multiview : nil;
-	info.attachmentCount =
-		(multisampled || gvk.sgsrMode != SGSR_OFF) ? 3 : 2;
+	info.pNext = gvk.viewCount > 1 ? (const void *)&multiview :
+		(useFdm ? (const void *)&fdmCreateInfo : nil);
+	info.attachmentCount = baseAttachmentCount + (useFdm ? 1u : 0u);
 	info.pAttachments = attachments;
 	info.subpassCount = 1;
 	info.pSubpasses = &subpass;
 	if(vkCreateRenderPass(gvk.device, &info, nil, &gvk.renderPass) != VK_SUCCESS)
 		return 0;
+	// Compatible render pass that stores depth for the GPU Hi-Z compute
+	// reduction when WorldOcclusion is enabled.
+	if(gvk.sgsrMode == SGSR_OFF){
+		const VkAttachmentStoreOp prevDepthStore = attachments[1].storeOp;
+		const VkImageLayout prevDepthFinal = attachments[1].finalLayout;
+		attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		if(vkCreateRenderPass(gvk.device, &info, nil, &gvk.hizDepthStorePass) != VK_SUCCESS)
+			gvk.hizDepthStorePass = VK_NULL_HANDLE;
+		attachments[1].storeOp = prevDepthStore;
+		attachments[1].finalLayout = prevDepthFinal;
+	}
 	// Compatible passes keep the existing scene pipelines. Only scope frames
 	// store tile depth/MSAA colour, then load them to draw the completed lens.
 	attachments[0].storeOp = attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	if(vkCreateRenderPass(gvk.device, &info, nil, &gScopeStorePass) != VK_SUCCESS)
 		return 0;
-	for(uint32 i = 0; i < info.attachmentCount; i++){
+	for(uint32 i = 0; i < baseAttachmentCount; i++){
 		attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		attachments[i].initialLayout = attachments[i].finalLayout;
 	}
@@ -1137,7 +1198,8 @@ createRenderPass(void)
 	const bool32 resolvedHistory =
 		gvk.sgsrMode == SGSR2_RESOLVED_TEMPORAL_V3 ||
 		gvk.sgsrMode == SGSR2_OFFICIAL_QUALITY;
-	VkAttachmentDescription destinations[2] = {};
+	const uint32 postBaseAttachmentCount = resolvedHistory ? 2u : 1u;
+	VkAttachmentDescription destinations[3] = {};
 	destinations[0].format = gvk.colourFormat;
 	destinations[0].samples = VK_SAMPLE_COUNT_1_BIT;
 	destinations[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -1160,13 +1222,31 @@ createRenderPass(void)
 	destinationRefs[1].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	VkSubpassDescription postSubpass = {};
 	postSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-	postSubpass.colorAttachmentCount = resolvedHistory ? 2 : 1;
+	postSubpass.colorAttachmentCount = postBaseAttachmentCount;
 	postSubpass.pColorAttachments = destinationRefs;
 	VkRenderPassMultiviewCreateInfo postMultiview = multiview;
+	postMultiview.pNext = nil;
+	VkRenderPassFragmentDensityMapCreateInfoEXT postFdmCreateInfo = {};
+	if(useFdm){
+		destinations[postBaseAttachmentCount].format = VK_FORMAT_R8G8_UNORM;
+		destinations[postBaseAttachmentCount].samples = VK_SAMPLE_COUNT_1_BIT;
+		destinations[postBaseAttachmentCount].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		destinations[postBaseAttachmentCount].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		destinations[postBaseAttachmentCount].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		destinations[postBaseAttachmentCount].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		destinations[postBaseAttachmentCount].initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+		destinations[postBaseAttachmentCount].finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+		postFdmCreateInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_FRAGMENT_DENSITY_MAP_CREATE_INFO_EXT;
+		postFdmCreateInfo.fragmentDensityMapAttachment.attachment = postBaseAttachmentCount;
+		postFdmCreateInfo.fragmentDensityMapAttachment.layout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+		if(gvk.viewCount > 1)
+			postMultiview.pNext = &postFdmCreateInfo;
+	}
 	VkRenderPassCreateInfo postInfo = {};
 	postInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-	postInfo.pNext = gvk.viewCount > 1 ? &postMultiview : nil;
-	postInfo.attachmentCount = resolvedHistory ? 2 : 1;
+	postInfo.pNext = gvk.viewCount > 1 ? (const void *)&postMultiview :
+		(useFdm ? (const void *)&postFdmCreateInfo : nil);
+	postInfo.attachmentCount = postBaseAttachmentCount + (useFdm ? 1u : 0u);
 	postInfo.pAttachments = destinations;
 	postInfo.subpassCount = 1;
 	postInfo.pSubpasses = &postSubpass;
@@ -1195,6 +1275,7 @@ createRenderPass(void)
 		motionSubpass.colorAttachmentCount = 1;
 		motionSubpass.pColorAttachments = &motionRef;
 		VkRenderPassMultiviewCreateInfo motionMultiview = multiview;
+		motionMultiview.pNext = nil;
 		VkRenderPassCreateInfo motionInfo = {};
 		motionInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
 		motionInfo.pNext = gvk.viewCount > 1 ? &motionMultiview : nil;
@@ -1224,6 +1305,7 @@ createRenderPass(void)
 		convertSubpass.colorAttachmentCount = 1;
 		convertSubpass.pColorAttachments = &convertRef;
 		VkRenderPassMultiviewCreateInfo convertMultiview = multiview;
+		convertMultiview.pNext = nil;
 		VkRenderPassCreateInfo convertInfo = {};
 		convertInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
 		convertInfo.pNext = gvk.viewCount > 1 ? &convertMultiview : nil;
@@ -1253,28 +1335,343 @@ createPostFxModule(const uint32_t *code, size_t byteSize)
 }
 
 static bool32
-createSceneFramebuffer(FrameContext &frame)
+createFullDensityFdm(void)
 {
-	const VkImageView attachments[3] = {
+	if(!gvk.fragmentDensityMapEnabled)
+		return 1;
+	VkImageCreateInfo imageInfo = {};
+	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = VK_FORMAT_R8G8_UNORM;
+	imageInfo.extent = { 64, 64, 1 };
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = gvk.viewCount;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.usage = VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT |
+	                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	if(vkCreateImage(gvk.device, &imageInfo, nil, &gFullDensityFdmImage) != VK_SUCCESS)
+		return 0;
+	VkMemoryRequirements requirements;
+	vkGetImageMemoryRequirements(gvk.device, gFullDensityFdmImage, &requirements);
+	uint32 typeIndex = 0;
+	if(!findMemoryType(requirements.memoryTypeBits,
+	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex))
+		return 0;
+	VkMemoryAllocateInfo allocInfo = {};
+	allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	allocInfo.allocationSize = requirements.size;
+	allocInfo.memoryTypeIndex = typeIndex;
+	if(vkAllocateMemory(gvk.device, &allocInfo, nil, &gFullDensityFdmMemory) != VK_SUCCESS ||
+	   vkBindImageMemory(gvk.device, gFullDensityFdmImage, gFullDensityFdmMemory, 0) != VK_SUCCESS)
+		return 0;
+	VkImageViewCreateInfo viewInfo = {};
+	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	viewInfo.image = gFullDensityFdmImage;
+	viewInfo.viewType = gvk.viewCount > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+	viewInfo.format = VK_FORMAT_R8G8_UNORM;
+	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	viewInfo.subresourceRange.levelCount = 1;
+	viewInfo.subresourceRange.layerCount = gvk.viewCount;
+	if(vkCreateImageView(gvk.device, &viewInfo, nil, &gFullDensityFdmView) != VK_SUCCESS)
+		return 0;
+	VkCommandBuffer cmd = beginOneShot();
+	if(cmd == VK_NULL_HANDLE)
+		return 0;
+	VkImageSubresourceRange range = {};
+	range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	range.levelCount = 1;
+	range.layerCount = gvk.viewCount;
+	VkImageMemoryBarrier toClear = {};
+	toClear.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	toClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	toClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	toClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toClear.image = gFullDensityFdmImage;
+	toClear.subresourceRange = range;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+	                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+	                     0, nil, 0, nil, 1, &toClear);
+	VkClearColorValue fullDensity = { { 1.0f, 1.0f, 1.0f, 1.0f } };
+	vkCmdClearColorImage(cmd, gFullDensityFdmImage,
+	                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	                     &fullDensity, 1, &range);
+	VkImageMemoryBarrier toFdm = {};
+	toFdm.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	toFdm.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	toFdm.dstAccessMask = VK_ACCESS_FRAGMENT_DENSITY_MAP_READ_BIT_EXT;
+	toFdm.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toFdm.newLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+	toFdm.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toFdm.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toFdm.image = gFullDensityFdmImage;
+	toFdm.subresourceRange = range;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+	                     VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT, 0,
+	                     0, nil, 0, nil, 1, &toFdm);
+	return endOneShot(cmd);
+}
+
+static void
+destroyFullDensityFdm(void)
+{
+	if(gFullDensityFdmView){
+		vkDestroyImageView(gvk.device, gFullDensityFdmView, nil);
+		gFullDensityFdmView = VK_NULL_HANDLE;
+	}
+	if(gFullDensityFdmImage){
+		vkDestroyImage(gvk.device, gFullDensityFdmImage, nil);
+		gFullDensityFdmImage = VK_NULL_HANDLE;
+	}
+	if(gFullDensityFdmMemory){
+		vkFreeMemory(gvk.device, gFullDensityFdmMemory, nil);
+		gFullDensityFdmMemory = VK_NULL_HANDLE;
+	}
+}
+
+static void
+destroyHizCompute(void)
+{
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		FrameContext &frame = gvk.frames[i];
+		if(frame.hizMapped && frame.hizMemory){
+			vkUnmapMemory(gvk.device, frame.hizMemory);
+			frame.hizMapped = nil;
+		}
+		if(frame.hizBuffer){
+			vkDestroyBuffer(gvk.device, frame.hizBuffer, nil);
+			frame.hizBuffer = VK_NULL_HANDLE;
+		}
+		if(frame.hizMemory){
+			vkFreeMemory(gvk.device, frame.hizMemory, nil);
+			frame.hizMemory = VK_NULL_HANDLE;
+		}
+		frame.hizDescriptor = VK_NULL_HANDLE;
+		frame.hizValid = 0;
+		frame.hizRecorded = 0;
+	}
+	if(gvk.hizPipeline){
+		vkDestroyPipeline(gvk.device, gvk.hizPipeline, nil);
+		gvk.hizPipeline = VK_NULL_HANDLE;
+	}
+	if(gvk.hizPipelineLayout){
+		vkDestroyPipelineLayout(gvk.device, gvk.hizPipelineLayout, nil);
+		gvk.hizPipelineLayout = VK_NULL_HANDLE;
+	}
+	if(gvk.hizDescriptorPool){
+		vkDestroyDescriptorPool(gvk.device, gvk.hizDescriptorPool, nil);
+		gvk.hizDescriptorPool = VK_NULL_HANDLE;
+	}
+	if(gvk.hizDescriptorLayout){
+		vkDestroyDescriptorSetLayout(gvk.device, gvk.hizDescriptorLayout, nil);
+		gvk.hizDescriptorLayout = VK_NULL_HANDLE;
+	}
+	if(gvk.hizSampler){
+		vkDestroySampler(gvk.device, gvk.hizSampler, nil);
+		gvk.hizSampler = VK_NULL_HANDLE;
+	}
+}
+
+static bool32
+createHizCompute(void)
+{
+	if(!gvk.depthSampledSupported || gvk.hizDepthStorePass == VK_NULL_HANDLE || gvk.viewCount > 2)
+		return 1;
+	VkSamplerCreateInfo samplerInfo = {};
+	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	samplerInfo.magFilter = VK_FILTER_NEAREST;
+	samplerInfo.minFilter = VK_FILTER_NEAREST;
+	samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	if(vkCreateSampler(gvk.device, &samplerInfo, nil, &gvk.hizSampler) != VK_SUCCESS){
+		destroyHizCompute();
+		return 1;
+	}
+	VkDescriptorSetLayoutBinding bindings[2] = {};
+	bindings[0].binding = 0;
+	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[0].descriptorCount = 1;
+	bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	bindings[1].binding = 1;
+	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+	bindings[1].descriptorCount = 1;
+	bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	VkDescriptorSetLayoutCreateInfo layoutInfo = {};
+	layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	layoutInfo.bindingCount = 2;
+	layoutInfo.pBindings = bindings;
+	if(vkCreateDescriptorSetLayout(gvk.device, &layoutInfo, nil, &gvk.hizDescriptorLayout) != VK_SUCCESS){
+		destroyHizCompute();
+		return 1;
+	}
+	VkDescriptorPoolSize poolSizes[2] = {
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NUM_FRAME_CONTEXTS },
+		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NUM_FRAME_CONTEXTS }
+	};
+	VkDescriptorPoolCreateInfo poolInfo = {};
+	poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	poolInfo.maxSets = NUM_FRAME_CONTEXTS;
+	poolInfo.poolSizeCount = 2;
+	poolInfo.pPoolSizes = poolSizes;
+	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gvk.hizDescriptorPool) != VK_SUCCESS){
+		destroyHizCompute();
+		return 1;
+	}
+	VkPushConstantRange pushRange = {};
+	pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	pushRange.offset = 0;
+	pushRange.size = sizeof(int32) * 4;
+	VkPipelineLayoutCreateInfo plInfo = {};
+	plInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	plInfo.setLayoutCount = 1;
+	plInfo.pSetLayouts = &gvk.hizDescriptorLayout;
+	plInfo.pushConstantRangeCount = 1;
+	plInfo.pPushConstantRanges = &pushRange;
+	if(vkCreatePipelineLayout(gvk.device, &plInfo, nil, &gvk.hizPipelineLayout) != VK_SUCCESS){
+		destroyHizCompute();
+		return 1;
+	}
+	const bool32 msaa = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	VkShaderModule compModule = createPostFxModule(
+		msaa ? kHizReduceMsaaCompSpv : kHizReduceCompSpv,
+		msaa ? sizeof(kHizReduceMsaaCompSpv) : sizeof(kHizReduceCompSpv));
+	if(compModule == VK_NULL_HANDLE){
+		destroyHizCompute();
+		return 1;
+	}
+	VkComputePipelineCreateInfo pipeInfo = {};
+	pipeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+	pipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	pipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+	pipeInfo.stage.module = compModule;
+	pipeInfo.stage.pName = "main";
+	pipeInfo.layout = gvk.hizPipelineLayout;
+	const VkResult pipeRes = vkCreateComputePipelines(
+		gvk.device, VK_NULL_HANDLE, 1, &pipeInfo, nil, &gvk.hizPipeline);
+	vkDestroyShaderModule(gvk.device, compModule, nil);
+	if(pipeRes != VK_SUCCESS){
+		destroyHizCompute();
+		return 1;
+	}
+	const VkDeviceSize bufferSize = (VkDeviceSize)(64u * 64u * 2u * sizeof(float32));
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		FrameContext &frame = gvk.frames[i];
+		VkBufferCreateInfo bufInfo = {};
+		bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufInfo.size = bufferSize;
+		bufInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+		bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		if(vkCreateBuffer(gvk.device, &bufInfo, nil, &frame.hizBuffer) != VK_SUCCESS){
+			destroyHizCompute();
+			return 1;
+		}
+		VkMemoryRequirements req;
+		vkGetBufferMemoryRequirements(gvk.device, frame.hizBuffer, &req);
+		uint32 typeIndex = 0;
+		if(!findMemoryType(req.memoryTypeBits,
+		                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+		                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+		                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &typeIndex) &&
+		   !findMemoryType(req.memoryTypeBits,
+		                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+		                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &typeIndex)){
+			destroyHizCompute();
+			return 1;
+		}
+		VkMemoryAllocateInfo allocInfo = {};
+		allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+		allocInfo.allocationSize = req.size;
+		allocInfo.memoryTypeIndex = typeIndex;
+		void *mapped = nil;
+		if(vkAllocateMemory(gvk.device, &allocInfo, nil, &frame.hizMemory) != VK_SUCCESS ||
+		   vkBindBufferMemory(gvk.device, frame.hizBuffer, frame.hizMemory, 0) != VK_SUCCESS ||
+		   vkMapMemory(gvk.device, frame.hizMemory, 0, bufferSize, 0, &mapped) != VK_SUCCESS){
+			destroyHizCompute();
+			return 1;
+		}
+		frame.hizMapped = (float32 *)mapped;
+		VkDescriptorSetAllocateInfo dsAlloc = {};
+		dsAlloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		dsAlloc.descriptorPool = gvk.hizDescriptorPool;
+		dsAlloc.descriptorSetCount = 1;
+		dsAlloc.pSetLayouts = &gvk.hizDescriptorLayout;
+		if(vkAllocateDescriptorSets(gvk.device, &dsAlloc, &frame.hizDescriptor) != VK_SUCCESS){
+			destroyHizCompute();
+			return 1;
+		}
+		VkDescriptorImageInfo depthInfo = {};
+		depthInfo.sampler = gvk.hizSampler;
+		depthInfo.imageView = frame.depthView;
+		depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		VkDescriptorBufferInfo outInfo = {};
+		outInfo.buffer = frame.hizBuffer;
+		outInfo.offset = 0;
+		outInfo.range = bufferSize;
+		VkWriteDescriptorSet writes[2] = {};
+		writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[0].dstSet = frame.hizDescriptor;
+		writes[0].dstBinding = 0;
+		writes[0].descriptorCount = 1;
+		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[0].pImageInfo = &depthInfo;
+		writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[1].dstSet = frame.hizDescriptor;
+		writes[1].dstBinding = 1;
+		writes[1].descriptorCount = 1;
+		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		writes[1].pBufferInfo = &outInfo;
+		vkUpdateDescriptorSets(gvk.device, 2, writes, 0, nil);
+	}
+	VKLOG("GPU Hi-Z occlusion compute ready (64x64x%u, msaa=%d)", gvk.viewCount, (int)msaa);
+	return 1;
+}
+
+static bool32
+createSceneFramebufferWithFdm(FrameContext &frame, VkImageView foveationView,
+                              VkFramebuffer *outFramebuffer)
+{
+	const uint32 baseCount =
+		(gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ||
+		 gvk.sgsrMode != SGSR_OFF) ? 3u : 2u;
+	VkImageView attachments[4] = {
 		gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ? frame.sceneMsaaView :
 			frame.sceneColourView,
 		frame.depthView,
 		gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ? frame.sceneColourView :
-			frame.motionView
+			frame.motionView,
+		VK_NULL_HANDLE
 	};
+	uint32 attachmentCount = baseCount;
+	if(gvk.fragmentDensityMapEnabled){
+		if(foveationView == VK_NULL_HANDLE)
+			return 0;
+		attachments[baseCount] = foveationView;
+		attachmentCount = baseCount + 1u;
+	}
 	VkFramebufferCreateInfo info = {};
 	info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
 	info.renderPass = gvk.renderPass;
-	info.attachmentCount =
-		(gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ||
-		 gvk.sgsrMode != SGSR_OFF) ? 3 : 2;
+	info.attachmentCount = attachmentCount;
 	info.pAttachments = attachments;
 	info.width = gvk.sceneWidth;
 	info.height = gvk.sceneHeight;
 	// Multiview derives the layers from the render-pass view mask.
 	info.layers = 1;
 	return vkCreateFramebuffer(gvk.device, &info, nil,
-	                           &frame.sceneFramebuffer) == VK_SUCCESS;
+	                           outFramebuffer) == VK_SUCCESS;
+}
+
+static bool32
+createSceneFramebuffer(FrameContext &frame)
+{
+	if(gvk.fragmentDensityMapEnabled)
+		return 1;
+	return createSceneFramebufferWithFdm(frame, VK_NULL_HANDLE, &frame.sceneFramebuffer);
 }
 
 static bool32
@@ -1991,6 +2388,490 @@ prepareMotionUniform(FrameContext &frame)
 }
 
 // ---------------------------------------------------------------------------
+// Application SpaceWarp (XR_FB_space_warp) motion + depth pass
+// ---------------------------------------------------------------------------
+struct SpaceWarpUniformData {
+	float32 clipToPrevClip[2][16];
+	float32 clipToPrevPlayClip[2][16];
+	int32 dims[4];
+	int32 flags[4];
+	float32 params[4];
+};
+struct SpaceWarpFramebufferEntry {
+	VkImageView motionView;
+	VkImageView depthView;
+	VkFramebuffer framebuffer;
+};
+static constexpr uint32 kMaxSpaceWarpFramebuffers = 16;
+static VkImageView gSpaceWarpPendingMotionView = VK_NULL_HANDLE;
+static VkImageView gSpaceWarpPendingDepthView = VK_NULL_HANDLE;
+static uint32 gSpaceWarpPendingWidth = 0;
+static uint32 gSpaceWarpPendingHeight = 0;
+static VkFormat gSpaceWarpPendingDepthFormat = VK_FORMAT_UNDEFINED;
+static float32 gSpaceWarpPendingPlayRadius = 0.95f;
+static bool32 gSpaceWarpFrameActive = 0;
+static bool32 gSpaceWarpHistoryValid = 0;
+static float32 gSpaceWarpPrevWorldClip[2][16] = {};
+static float32 gSpaceWarpPrevPlayClip[2][16] = {};
+
+static VkRenderPass gSpaceWarpRenderPass = VK_NULL_HANDLE;
+static VkFormat gSpaceWarpRenderPassDepthFormat = VK_FORMAT_UNDEFINED;
+static VkDescriptorSetLayout gSpaceWarpDescriptorLayout = VK_NULL_HANDLE;
+static VkDescriptorPool gSpaceWarpDescriptorPool = VK_NULL_HANDLE;
+static VkPipelineLayout gSpaceWarpPipelineLayout = VK_NULL_HANDLE;
+static VkPipeline gSpaceWarpPipeline = VK_NULL_HANDLE;
+static VkBuffer gSpaceWarpUniformBuffers[NUM_FRAME_CONTEXTS] = {};
+static VkDeviceMemory gSpaceWarpUniformMemories[NUM_FRAME_CONTEXTS] = {};
+static void *gSpaceWarpUniformMapped[NUM_FRAME_CONTEXTS] = {};
+static VkDescriptorSet gSpaceWarpDescriptors[NUM_FRAME_CONTEXTS] = {};
+static SpaceWarpFramebufferEntry gSpaceWarpFramebuffers[kMaxSpaceWarpFramebuffers] = {};
+static uint32 gSpaceWarpFramebufferCount = 0;
+
+void
+setSpaceWarpTargets(VkImageView motionView, VkImageView depthView,
+                    uint32 width, uint32 height, VkFormat depthFormat,
+                    float32 playSpaceRadius)
+{
+	gSpaceWarpPendingMotionView = motionView;
+	gSpaceWarpPendingDepthView = depthView;
+	gSpaceWarpPendingWidth = width;
+	gSpaceWarpPendingHeight = height;
+	gSpaceWarpPendingDepthFormat = depthFormat;
+	gSpaceWarpPendingPlayRadius = playSpaceRadius;
+}
+
+static void
+destroySpaceWarpResources(void)
+{
+	if(gvk.device != VK_NULL_HANDLE){
+		for(uint32 i = 0; i < gSpaceWarpFramebufferCount; i++){
+			if(gSpaceWarpFramebuffers[i].framebuffer)
+				vkDestroyFramebuffer(gvk.device, gSpaceWarpFramebuffers[i].framebuffer, nil);
+		}
+		if(gSpaceWarpPipeline) vkDestroyPipeline(gvk.device, gSpaceWarpPipeline, nil);
+		if(gSpaceWarpPipelineLayout) vkDestroyPipelineLayout(gvk.device, gSpaceWarpPipelineLayout, nil);
+		if(gSpaceWarpDescriptorPool) vkDestroyDescriptorPool(gvk.device, gSpaceWarpDescriptorPool, nil);
+		if(gSpaceWarpDescriptorLayout) vkDestroyDescriptorSetLayout(gvk.device, gSpaceWarpDescriptorLayout, nil);
+		if(gSpaceWarpRenderPass) vkDestroyRenderPass(gvk.device, gSpaceWarpRenderPass, nil);
+		for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+			if(gSpaceWarpUniformMapped[i] && gSpaceWarpUniformMemories[i])
+				vkUnmapMemory(gvk.device, gSpaceWarpUniformMemories[i]);
+			if(gSpaceWarpUniformBuffers[i])
+				vkDestroyBuffer(gvk.device, gSpaceWarpUniformBuffers[i], nil);
+			if(gSpaceWarpUniformMemories[i])
+				vkFreeMemory(gvk.device, gSpaceWarpUniformMemories[i], nil);
+		}
+	}
+	memset(gSpaceWarpFramebuffers, 0, sizeof(gSpaceWarpFramebuffers));
+	gSpaceWarpFramebufferCount = 0;
+	gSpaceWarpPipeline = VK_NULL_HANDLE;
+	gSpaceWarpPipelineLayout = VK_NULL_HANDLE;
+	gSpaceWarpDescriptorPool = VK_NULL_HANDLE;
+	gSpaceWarpDescriptorLayout = VK_NULL_HANDLE;
+	gSpaceWarpRenderPass = VK_NULL_HANDLE;
+	gSpaceWarpRenderPassDepthFormat = VK_FORMAT_UNDEFINED;
+	memset(gSpaceWarpUniformBuffers, 0, sizeof(gSpaceWarpUniformBuffers));
+	memset(gSpaceWarpUniformMemories, 0, sizeof(gSpaceWarpUniformMemories));
+	memset(gSpaceWarpUniformMapped, 0, sizeof(gSpaceWarpUniformMapped));
+	memset(gSpaceWarpDescriptors, 0, sizeof(gSpaceWarpDescriptors));
+	gSpaceWarpPendingMotionView = VK_NULL_HANDLE;
+	gSpaceWarpPendingDepthView = VK_NULL_HANDLE;
+	gSpaceWarpPendingWidth = 0;
+	gSpaceWarpPendingHeight = 0;
+	gSpaceWarpPendingDepthFormat = VK_FORMAT_UNDEFINED;
+	gSpaceWarpFrameActive = 0;
+	gSpaceWarpHistoryValid = 0;
+}
+
+static bool32
+ensureSpaceWarpResources(VkFormat depthFormat)
+{
+	if(gSpaceWarpPipeline != VK_NULL_HANDLE &&
+	   gSpaceWarpRenderPassDepthFormat == depthFormat)
+		return 1;
+	if(gSpaceWarpRenderPass != VK_NULL_HANDLE){
+		vkDeviceWaitIdle(gvk.device);
+		destroySpaceWarpResources();
+	}
+	if(gvk.device == VK_NULL_HANDLE || gvk.motionDepthSampler == VK_NULL_HANDLE)
+		return 0;
+
+	VkAttachmentDescription attachments[2] = {};
+	attachments[0].format = VK_FORMAT_R16G16B16A16_SFLOAT;
+	attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+	attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachments[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+	attachments[1].format = depthFormat;
+	attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+	attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+	VkAttachmentReference colourRef = {};
+	colourRef.attachment = 0;
+	colourRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	VkAttachmentReference depthRef = {};
+	depthRef.attachment = 1;
+	depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+	VkSubpassDescription subpass = {};
+	subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+	subpass.colorAttachmentCount = 1;
+	subpass.pColorAttachments = &colourRef;
+	subpass.pDepthStencilAttachment = &depthRef;
+
+	const uint32 viewMask = gvk.viewCount > 1 ? ((1u << gvk.viewCount) - 1u) : 0u;
+	VkRenderPassMultiviewCreateInfo mvInfo = {};
+	mvInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+	mvInfo.subpassCount = 1;
+	mvInfo.pViewMasks = &viewMask;
+	mvInfo.correlationMaskCount = 1;
+	mvInfo.pCorrelationMasks = &viewMask;
+
+	VkRenderPassCreateInfo rpInfo = {};
+	rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+	rpInfo.pNext = gvk.viewCount > 1 ? &mvInfo : nil;
+	rpInfo.attachmentCount = 2;
+	rpInfo.pAttachments = attachments;
+	rpInfo.subpassCount = 1;
+	rpInfo.pSubpasses = &subpass;
+	if(vkCreateRenderPass(gvk.device, &rpInfo, nil, &gSpaceWarpRenderPass) != VK_SUCCESS){
+		destroySpaceWarpResources();
+		return 0;
+	}
+	gSpaceWarpRenderPassDepthFormat = depthFormat;
+
+	VkDescriptorSetLayoutBinding bindings[2] = {};
+	bindings[0].binding = 0;
+	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[0].descriptorCount = 1;
+	bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	bindings[1].binding = 1;
+	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	bindings[1].descriptorCount = 1;
+	bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	VkDescriptorSetLayoutCreateInfo dslInfo = {};
+	dslInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	dslInfo.bindingCount = 2;
+	dslInfo.pBindings = bindings;
+	if(vkCreateDescriptorSetLayout(gvk.device, &dslInfo, nil,
+	                               &gSpaceWarpDescriptorLayout) != VK_SUCCESS){
+		destroySpaceWarpResources();
+		return 0;
+	}
+
+	VkDescriptorPoolSize poolSizes[2] = {};
+	poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	poolSizes[0].descriptorCount = NUM_FRAME_CONTEXTS;
+	poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	poolSizes[1].descriptorCount = NUM_FRAME_CONTEXTS;
+	VkDescriptorPoolCreateInfo poolInfo = {};
+	poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	poolInfo.maxSets = NUM_FRAME_CONTEXTS;
+	poolInfo.poolSizeCount = 2;
+	poolInfo.pPoolSizes = poolSizes;
+	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil,
+	                          &gSpaceWarpDescriptorPool) != VK_SUCCESS){
+		destroySpaceWarpResources();
+		return 0;
+	}
+
+	VkDescriptorSetLayout layouts[NUM_FRAME_CONTEXTS];
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++)
+		layouts[i] = gSpaceWarpDescriptorLayout;
+	VkDescriptorSetAllocateInfo allocInfo = {};
+	allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocInfo.descriptorPool = gSpaceWarpDescriptorPool;
+	allocInfo.descriptorSetCount = NUM_FRAME_CONTEXTS;
+	allocInfo.pSetLayouts = layouts;
+	if(vkAllocateDescriptorSets(gvk.device, &allocInfo, gSpaceWarpDescriptors) != VK_SUCCESS){
+		destroySpaceWarpResources();
+		return 0;
+	}
+
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		VkBufferCreateInfo bufInfo = {};
+		bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bufInfo.size = sizeof(SpaceWarpUniformData);
+		bufInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+		bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		if(vkCreateBuffer(gvk.device, &bufInfo, nil, &gSpaceWarpUniformBuffers[i]) != VK_SUCCESS){
+			destroySpaceWarpResources();
+			return 0;
+		}
+		VkMemoryRequirements req;
+		vkGetBufferMemoryRequirements(gvk.device, gSpaceWarpUniformBuffers[i], &req);
+		uint32 memType = 0;
+		if(!findMemoryType(req.memoryTypeBits,
+		                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+		                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &memType)){
+			destroySpaceWarpResources();
+			return 0;
+		}
+		VkMemoryAllocateInfo memInfo = {};
+		memInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+		memInfo.allocationSize = req.size;
+		memInfo.memoryTypeIndex = memType;
+		if(vkAllocateMemory(gvk.device, &memInfo, nil, &gSpaceWarpUniformMemories[i]) != VK_SUCCESS ||
+		   vkBindBufferMemory(gvk.device, gSpaceWarpUniformBuffers[i],
+		                      gSpaceWarpUniformMemories[i], 0) != VK_SUCCESS ||
+		   vkMapMemory(gvk.device, gSpaceWarpUniformMemories[i], 0,
+		               sizeof(SpaceWarpUniformData), 0, &gSpaceWarpUniformMapped[i]) != VK_SUCCESS){
+			destroySpaceWarpResources();
+			return 0;
+		}
+
+		VkDescriptorImageInfo depthInfo = {};
+		depthInfo.sampler = gvk.motionDepthSampler;
+		depthInfo.imageView = gvk.frames[i].depthView;
+		depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		VkDescriptorBufferInfo uboInfo = {};
+		uboInfo.buffer = gSpaceWarpUniformBuffers[i];
+		uboInfo.range = sizeof(SpaceWarpUniformData);
+		VkWriteDescriptorSet writes[2] = {};
+		writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[0].dstSet = gSpaceWarpDescriptors[i];
+		writes[0].dstBinding = 0;
+		writes[0].descriptorCount = 1;
+		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[0].pImageInfo = &depthInfo;
+		writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[1].dstSet = gSpaceWarpDescriptors[i];
+		writes[1].dstBinding = 1;
+		writes[1].descriptorCount = 1;
+		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		writes[1].pBufferInfo = &uboInfo;
+		vkUpdateDescriptorSets(gvk.device, 2, writes, 0, nil);
+	}
+
+	VkPipelineLayoutCreateInfo plInfo = {};
+	plInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	plInfo.setLayoutCount = 1;
+	plInfo.pSetLayouts = &gSpaceWarpDescriptorLayout;
+	if(vkCreatePipelineLayout(gvk.device, &plInfo, nil, &gSpaceWarpPipelineLayout) != VK_SUCCESS){
+		destroySpaceWarpResources();
+		return 0;
+	}
+
+	VkShaderModule vert = createPostFxModule(kPostFxVertSpv, sizeof(kPostFxVertSpv));
+	const bool32 useMsaa = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	VkShaderModule frag = createPostFxModule(
+		useMsaa ? kSpaceWarpMsaaFragSpv : kSpaceWarpFragSpv,
+		useMsaa ? sizeof(kSpaceWarpMsaaFragSpv) : sizeof(kSpaceWarpFragSpv));
+	if(vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE){
+		if(vert) vkDestroyShaderModule(gvk.device, vert, nil);
+		if(frag) vkDestroyShaderModule(gvk.device, frag, nil);
+		destroySpaceWarpResources();
+		return 0;
+	}
+	VkPipelineShaderStageCreateInfo stages[2] = {};
+	stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+	stages[0].module = vert;
+	stages[0].pName = "main";
+	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	stages[1].module = frag;
+	stages[1].pName = "main";
+
+	VkPipelineVertexInputStateCreateInfo vi = {};
+	vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+	VkPipelineInputAssemblyStateCreateInfo ia = {};
+	ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+	ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	VkPipelineViewportStateCreateInfo vp = {};
+	vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+	vp.viewportCount = 1;
+	vp.scissorCount = 1;
+	VkPipelineRasterizationStateCreateInfo rs = {};
+	rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+	rs.polygonMode = VK_POLYGON_MODE_FILL;
+	rs.cullMode = VK_CULL_MODE_NONE;
+	rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+	rs.lineWidth = 1.0f;
+	VkPipelineMultisampleStateCreateInfo ms = {};
+	ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+	ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+	VkPipelineDepthStencilStateCreateInfo ds = {};
+	ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+	ds.depthTestEnable = VK_TRUE;
+	ds.depthWriteEnable = VK_TRUE;
+	ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+	VkPipelineColorBlendAttachmentState cbAtt = {};
+	cbAtt.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+	                       VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	VkPipelineColorBlendStateCreateInfo cb = {};
+	cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	cb.attachmentCount = 1;
+	cb.pAttachments = &cbAtt;
+	const VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+	VkPipelineDynamicStateCreateInfo dyn = {};
+	dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+	dyn.dynamicStateCount = 2;
+	dyn.pDynamicStates = dynStates;
+
+	VkGraphicsPipelineCreateInfo gpInfo = {};
+	gpInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	gpInfo.stageCount = 2;
+	gpInfo.pStages = stages;
+	gpInfo.pVertexInputState = &vi;
+	gpInfo.pInputAssemblyState = &ia;
+	gpInfo.pViewportState = &vp;
+	gpInfo.pRasterizationState = &rs;
+	gpInfo.pMultisampleState = &ms;
+	gpInfo.pDepthStencilState = &ds;
+	gpInfo.pColorBlendState = &cb;
+	gpInfo.pDynamicState = &dyn;
+	gpInfo.layout = gSpaceWarpPipelineLayout;
+	gpInfo.renderPass = gSpaceWarpRenderPass;
+	const VkResult res = vkCreateGraphicsPipelines(
+		gvk.device, VK_NULL_HANDLE, 1, &gpInfo, nil, &gSpaceWarpPipeline);
+	vkDestroyShaderModule(gvk.device, vert, nil);
+	vkDestroyShaderModule(gvk.device, frag, nil);
+	if(res != VK_SUCCESS){
+		destroySpaceWarpResources();
+		return 0;
+	}
+	VKLOG("SpaceWarp motion+depth Vulkan pipeline ready (depthFormat=%d msaa=%d)",
+	      (int)depthFormat, useMsaa ? 1 : 0);
+	return 1;
+}
+
+static VkFramebuffer
+getSpaceWarpFramebuffer(VkImageView motionView, VkImageView depthView,
+                        uint32 width, uint32 height)
+{
+	for(uint32 i = 0; i < gSpaceWarpFramebufferCount; i++)
+		if(gSpaceWarpFramebuffers[i].motionView == motionView &&
+		   gSpaceWarpFramebuffers[i].depthView == depthView)
+			return gSpaceWarpFramebuffers[i].framebuffer;
+	if(gSpaceWarpFramebufferCount >= kMaxSpaceWarpFramebuffers ||
+	   gSpaceWarpRenderPass == VK_NULL_HANDLE)
+		return VK_NULL_HANDLE;
+	VkImageView atts[2] = { motionView, depthView };
+	VkFramebufferCreateInfo fbInfo = {};
+	fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+	fbInfo.renderPass = gSpaceWarpRenderPass;
+	fbInfo.attachmentCount = 2;
+	fbInfo.pAttachments = atts;
+	fbInfo.width = width;
+	fbInfo.height = height;
+	fbInfo.layers = 1;
+	VkFramebuffer fb = VK_NULL_HANDLE;
+	if(vkCreateFramebuffer(gvk.device, &fbInfo, nil, &fb) != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+	SpaceWarpFramebufferEntry &entry = gSpaceWarpFramebuffers[gSpaceWarpFramebufferCount++];
+	entry.motionView = motionView;
+	entry.depthView = depthView;
+	entry.framebuffer = fb;
+	return fb;
+}
+
+static void
+recordSpaceWarpPass(FrameContext &frame)
+{
+	if(!gSpaceWarpFrameActive || gSpaceWarpPipeline == VK_NULL_HANDLE ||
+	   gSpaceWarpUniformMapped[gvk.activeFrame] == nil){
+		gSpaceWarpHistoryValid = 0;
+		return;
+	}
+	VkFramebuffer fb = getSpaceWarpFramebuffer(
+		gSpaceWarpPendingMotionView, gSpaceWarpPendingDepthView,
+		gSpaceWarpPendingWidth, gSpaceWarpPendingHeight);
+	if(fb == VK_NULL_HANDLE){
+		gSpaceWarpHistoryValid = 0;
+		return;
+	}
+
+	SpaceWarpUniformData swData = {};
+	bool32 histValid = gSpaceWarpHistoryValid && gvk.firstPersonActive;
+	for(int32 eye = 0; eye < 2; eye++){
+		float32 currWorldClip[16];
+		float32 invCurr[16];
+		float32 invCurrPlay[16];
+		multiplyMatrix(currWorldClip,
+		               gvk.stereoViewProjectionUnjittered[eye],
+		               gvk.worldToPlay);
+		if(histValid && invertMatrix4(invCurr, currWorldClip) &&
+		   invertMatrix4(invCurrPlay, gvk.stereoViewProjectionUnjittered[eye])){
+			multiplyMatrix(swData.clipToPrevClip[eye],
+			               gSpaceWarpPrevWorldClip[eye], invCurr);
+			multiplyMatrix(swData.clipToPrevPlayClip[eye],
+			               gSpaceWarpPrevPlayClip[eye], invCurrPlay);
+		}else{
+			setIdentityMatrix(swData.clipToPrevClip[eye]);
+			setIdentityMatrix(swData.clipToPrevPlayClip[eye]);
+			histValid = 0;
+		}
+		memcpy(gSpaceWarpPrevWorldClip[eye], currWorldClip, sizeof(currWorldClip));
+		memcpy(gSpaceWarpPrevPlayClip[eye], gvk.stereoViewProjectionUnjittered[eye],
+		       sizeof(gSpaceWarpPrevPlayClip[eye]));
+	}
+	swData.dims[0] = (int32)gvk.sceneWidth;
+	swData.dims[1] = (int32)gvk.sceneHeight;
+	swData.dims[2] = (int32)gSpaceWarpPendingWidth;
+	swData.dims[3] = (int32)gSpaceWarpPendingHeight;
+	swData.flags[0] = histValid ? 1 : 0;
+	swData.flags[1] = 0;
+	swData.flags[2] = 0;
+	swData.flags[3] = 0;
+	swData.params[0] = gSpaceWarpPendingPlayRadius;
+	swData.params[1] = 0.05f;
+	swData.params[2] = 0.0f;
+	swData.params[3] = 0.0f;
+	memcpy(gSpaceWarpUniformMapped[gvk.activeFrame], &swData, sizeof(swData));
+	gSpaceWarpHistoryValid = gvk.firstPersonActive;
+
+	VkImageMemoryBarrier depthBarrier = {};
+	depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	depthBarrier.oldLayout = (gScopeCapture && gvk.sgsrMode == SGSR_OFF) ?
+		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
+		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	depthBarrier.image = frame.depthImage;
+	depthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+	depthBarrier.subresourceRange.levelCount = 1;
+	depthBarrier.subresourceRange.layerCount = gvk.viewCount;
+	vkCmdPipelineBarrier(gvk.frameCommands,
+	                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+	                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+	                     0, 0, nil, 0, nil, 1, &depthBarrier);
+
+	VkRenderPassBeginInfo rpBegin = {};
+	rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+	rpBegin.renderPass = gSpaceWarpRenderPass;
+	rpBegin.framebuffer = fb;
+	rpBegin.renderArea.extent = { gSpaceWarpPendingWidth, gSpaceWarpPendingHeight };
+	vkCmdBeginRenderPass(gvk.frameCommands, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+	VkViewport vp = {};
+	vp.width = (float32)gSpaceWarpPendingWidth;
+	vp.height = (float32)gSpaceWarpPendingHeight;
+	vp.maxDepth = 1.0f;
+	VkRect2D sc = {};
+	sc.extent = { gSpaceWarpPendingWidth, gSpaceWarpPendingHeight };
+	vkCmdSetViewport(gvk.frameCommands, 0, 1, &vp);
+	vkCmdSetScissor(gvk.frameCommands, 0, 1, &sc);
+	vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, gSpaceWarpPipeline);
+	vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+	                        gSpaceWarpPipelineLayout, 0, 1,
+	                        &gSpaceWarpDescriptors[gvk.activeFrame], 0, nil);
+	vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
+	vkCmdEndRenderPass(gvk.frameCommands);
+}
+
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Wrist panel targets
 //
@@ -2180,13 +3061,19 @@ ensureWristPanelTarget(int32 index)
 			&panel.extra, &panel.extraMemory, &panel.extraView);
 	}
 	if(ok){
-		const VkImageView attachments[3] = {
-			panel.colourView, panel.depthView, panel.extraView
+		const uint32 baseCount = hasThird ? 3u : 2u;
+		VkImageView attachments[4] = {
+			panel.colourView, panel.depthView, panel.extraView, VK_NULL_HANDLE
 		};
+		uint32 attachmentCount = baseCount;
+		if(gvk.fragmentDensityMapEnabled){
+			attachments[baseCount] = gFullDensityFdmView;
+			attachmentCount = baseCount + 1u;
+		}
 		VkFramebufferCreateInfo info = {};
 		info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
 		info.renderPass = gvk.renderPass;
-		info.attachmentCount = hasThird ? 3 : 2;
+		info.attachmentCount = attachmentCount;
 		info.pAttachments = attachments;
 		info.width = (uint32)width;
 		info.height = (uint32)height;
@@ -2367,6 +3254,7 @@ renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
 	passInfo.pClearValues = clears;
 	vkCmdBeginRenderPass(gvk.frameCommands, &passInfo,
 	                     VK_SUBPASS_CONTENTS_INLINE);
+	invalidateCommandBindCache();
 
 	VkDescriptorSet sceneSet = scopeScene ? scopeScene : getSceneDescriptor();
 	vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2497,6 +3385,7 @@ renderPhysicalScope(void)
 	pass.framebuffer = gvk.frames[gvk.activeFrame].sceneFramebuffer;
 	pass.renderArea.extent = { gvk.sceneWidth, gvk.sceneHeight };
 	vkCmdBeginRenderPass(gvk.frameCommands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+	invalidateCommandBindCache();
 	VkViewport viewport = {};
 	viewport.width = (float32)gvk.sceneWidth;
 	viewport.height = (float32)gvk.sceneHeight;
@@ -2569,7 +3458,7 @@ getWristPanelRaster(int32 panel)
 }
 
 bool32
-beginFrame(VkImage colourImage, VkImageView colourView)
+beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationView)
 {
 	gFxaaIntegerStencilActive=0;
 	resetFrameBeginStats();
@@ -2615,7 +3504,15 @@ beginFrame(VkImage colourImage, VkImageView colourView)
 		}
 		flushRetired(frameIndex);
 		if(measure) gFrameBeginStats.retirementMs = (float32)(frameBeginNowMs()-sectionStarted);
+		if(frame.hizValid && frame.hizMapped != nil && getWorldOcclusionEnabled() && gvk.firstPersonActive)
+			ingestGpuWorldOcclusion(frame.hizMapped, gvk.viewCount,
+			                        frame.hizViewProj, frame.hizWorldToPlay,
+			                        frame.hizHeadPos, frame.hizHeadQuat);
 	}
+	frame.hizValid = 0;
+	frame.hizRecorded = 0;
+	if(!getWorldOcclusionEnabled() || !gvk.firstPersonActive)
+		clearGpuWorldOcclusion();
 	gvk.activeFrame = frameIndex;
 	frame.reflectionCoverageComplete = 1;
 	gvk.frameCommands = frame.commandBuffer;
@@ -2635,15 +3532,23 @@ beginFrame(VkImage colourImage, VkImageView colourView)
 			VKERR("OpenXR framebuffer cache exhausted");
 			return 0;
 		}
-		const VkImageView attachments[2] = {
-			colourView, frame.resolvedHistoryView
+		const uint32 postBaseCount =
+			(gvk.sgsrMode == SGSR2_RESOLVED_TEMPORAL_V3 ||
+			 gvk.sgsrMode == SGSR2_OFFICIAL_QUALITY) ? 2u : 1u;
+		VkImageView attachments[3] = {
+			colourView, frame.resolvedHistoryView, VK_NULL_HANDLE
 		};
+		uint32 postAttachmentCount = postBaseCount;
+		if(gvk.fragmentDensityMapEnabled){
+			if(foveationView == VK_NULL_HANDLE)
+				return 0;
+			attachments[postBaseCount] = foveationView;
+			postAttachmentCount = postBaseCount + 1u;
+		}
 		VkFramebufferCreateInfo framebufferInfo = {};
 		framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
 		framebufferInfo.renderPass = gvk.postFxRenderPass;
-		framebufferInfo.attachmentCount =
-			(gvk.sgsrMode == SGSR2_RESOLVED_TEMPORAL_V3 ||
-			 gvk.sgsrMode == SGSR2_OFFICIAL_QUALITY) ? 2 : 1;
+		framebufferInfo.attachmentCount = postAttachmentCount;
 		framebufferInfo.pAttachments = attachments;
 		framebufferInfo.width = gvk.width;
 		framebufferInfo.height = gvk.height;
@@ -2661,6 +3566,27 @@ beginFrame(VkImage colourImage, VkImageView colourView)
 		if(measure) gFrameBeginStats.framebufferCreated = 1;
 		VKLOG("cached OpenXR framebuffer frame=%u image=%u",
 		      frameIndex, cacheSlot);
+	}
+	if(gvk.fragmentDensityMapEnabled){
+		frame.sceneFramebuffer = VK_NULL_HANDLE;
+		for(uint32 i = 0; i < frame.numSceneFramebuffers; i++)
+			if(frame.sceneFdmViews[i] == foveationView){
+				frame.sceneFramebuffer = frame.sceneFramebuffers[i];
+				break;
+			}
+		if(frame.sceneFramebuffer == VK_NULL_HANDLE){
+			if(frame.numSceneFramebuffers >= MAX_FRAMEBUFFERS_PER_CONTEXT){
+				VKERR("OpenXR FDM scene framebuffer cache exhausted");
+				return 0;
+			}
+			VkFramebuffer sceneFb = VK_NULL_HANDLE;
+			if(!createSceneFramebufferWithFdm(frame, foveationView, &sceneFb))
+				return 0;
+			const uint32 cacheSlot = frame.numSceneFramebuffers++;
+			frame.sceneFdmViews[cacheSlot] = foveationView;
+			frame.sceneFramebuffers[cacheSlot] = sceneFb;
+			frame.sceneFramebuffer = sceneFb;
+		}
 	}
 
 	vkResetCommandBuffer(gvk.frameCommands, 0);
@@ -2845,11 +3771,28 @@ beginFrame(VkImage colourImage, VkImageView colourView)
 	clears[2].color.float32[0] = 0.0f;
 	clears[2].color.float32[1] = 0.0f;
 
+	gSpaceWarpFrameActive =
+		gSpaceWarpPendingMotionView != VK_NULL_HANDLE &&
+		gSpaceWarpPendingDepthView != VK_NULL_HANDLE &&
+		gSpaceWarpPendingWidth > 0 && gSpaceWarpPendingHeight > 0 &&
+		gSpaceWarpPendingDepthFormat != VK_FORMAT_UNDEFINED &&
+		(gScopeCapture || gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE) &&
+		ensureSpaceWarpResources(gSpaceWarpPendingDepthFormat);
+	const bool32 wantHiz =
+		gvk.sgsrMode == SGSR_OFF && gvk.hizPipeline != VK_NULL_HANDLE &&
+		gvk.hizDepthStorePass != VK_NULL_HANDLE &&
+		getWorldOcclusionEnabled() && gvk.firstPersonActive;
+
 	VkRenderPassBeginInfo passInfo = {};
 	passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	passInfo.renderPass = gvk.renderPass;
 	passInfo.framebuffer = frame.sceneFramebuffer;
 	if(gScopeCapture) passInfo.renderPass = gScopeStorePass;
+	else if(gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass != VK_NULL_HANDLE &&
+	        (wantHiz || gSpaceWarpFrameActive)){
+		passInfo.renderPass = gvk.hizDepthStorePass;
+		frame.hizRecorded = wantHiz ? 1 : 0;
+	}
 	passInfo.renderArea.extent.width = gvk.sceneWidth;
 	passInfo.renderArea.extent.height = gvk.sceneHeight;
 	passInfo.clearValueCount =
@@ -2860,6 +3803,7 @@ beginFrame(VkImage colourImage, VkImageView colourView)
 	// only one tile (or almost nothing) on the Quest tiler.
 	beginGpuProfilePass(GpuPassProfile::Scene);
 	vkCmdBeginRenderPass(gvk.frameCommands, &passInfo, VK_SUBPASS_CONTENTS_INLINE);
+	invalidateCommandBindCache();
 
 	// Set 0 is the same scene buffer for every world and immediate-mode draw
 	// in this frame. All librw scene pipelines share getPipelineLayout(), so
@@ -2934,13 +3878,68 @@ endFrame(void)
 	// pixels.
 	flushStaticInstances();
 	flushDebugWires();
+	invalidateCommandBindCache();
 	vkCmdEndRenderPass(gvk.frameCommands);
 	endGpuProfilePass(GpuPassProfile::Scene);
+	if(frame.hizRecorded && gvk.hizPipeline != VK_NULL_HANDLE &&
+	   frame.hizDescriptor != VK_NULL_HANDLE){
+		VkImageMemoryBarrier hizDepthBarrier = {};
+		hizDepthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		hizDepthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		hizDepthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		hizDepthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		hizDepthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		hizDepthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		hizDepthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		hizDepthBarrier.image = frame.depthImage;
+		hizDepthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		hizDepthBarrier.subresourceRange.levelCount = 1;
+		hizDepthBarrier.subresourceRange.layerCount = gvk.viewCount;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+		                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		                     0, 0, nil, 0, nil, 1, &hizDepthBarrier);
+		vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE,
+		                  gvk.hizPipeline);
+		vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE,
+		                        gvk.hizPipelineLayout, 0, 1,
+		                        &frame.hizDescriptor, 0, nil);
+		const int32 dims[4] = {
+			(int32)gvk.sceneWidth, (int32)gvk.sceneHeight,
+			(int32)gvk.sceneSamples, (int32)gvk.viewCount
+		};
+		vkCmdPushConstants(gvk.frameCommands, gvk.hizPipelineLayout,
+		                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
+		vkCmdDispatch(gvk.frameCommands, 8, 8, gvk.viewCount);
+		VkBufferMemoryBarrier hizHostBarrier = {};
+		hizHostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+		hizHostBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+		hizHostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+		hizHostBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		hizHostBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		hizHostBarrier.buffer = frame.hizBuffer;
+		hizHostBarrier.offset = 0;
+		hizHostBarrier.size = VK_WHOLE_SIZE;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		                     VK_PIPELINE_STAGE_HOST_BIT,
+		                     0, 0, nil, 1, &hizHostBarrier, 0, nil);
+		memcpy(frame.hizViewProj, getSceneData()->viewProj, sizeof(frame.hizViewProj));
+		memcpy(frame.hizWorldToPlay, gvk.worldToPlaySubmitted, sizeof(frame.hizWorldToPlay));
+		memcpy(frame.hizHeadPos, gvk.headPosition, sizeof(frame.hizHeadPos));
+		memcpy(frame.hizHeadQuat, gvk.headQuat, sizeof(frame.hizHeadQuat));
+		frame.hizValid = 1;
+	}
 	beginGpuProfilePass(GpuPassProfile::Postprocess);
 	beginGpuProfilePass(GpuPassProfile::Scope);
 	renderPhysicalScope();
 	renderVehicleMirrors();
 	endGpuProfilePass(GpuPassProfile::Scope);
+	recordSpaceWarpPass(frame);
+	gSpaceWarpPendingMotionView = VK_NULL_HANDLE;
+	gSpaceWarpPendingDepthView = VK_NULL_HANDLE;
+	gSpaceWarpFrameActive = 0;
 	prepareMotionUniform(frame);
 	if(gvk.sgsrMode != SGSR_OFF){
 		VkImageMemoryBarrier depthBarrier = {};
@@ -4420,6 +5419,11 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			(uint32)(gvk.renderScaleEffectivePercent+0.5f);
 		gvk.viewCount = params->viewCount ? params->viewCount : 1;
 		gvk.colourFormat = params->colourFormat;
+		gvk.fragmentDensityMapEnabled =
+			(params->fragmentDensityMapEnabled != 0 &&
+			 gvk.sceneWidth == gvk.width &&
+			 gvk.sceneHeight == gvk.height &&
+			 gvk.sgsrMode == SGSR_OFF) ? 1 : 0;
 
 		vkGetPhysicalDeviceProperties(gvk.physicalDevice, &gvk.deviceProperties);
 		vkGetPhysicalDeviceMemoryProperties(gvk.physicalDevice, &gvk.memoryProperties);
@@ -4575,8 +5579,9 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 				return 0;
 			}
 		}
-		if(!createRenderPass())
+		if(!createRenderPass() || !createFullDensityFdm())
 			return 0;
+		createHizCompute();
 		for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 			if(!createSceneFramebuffer(gvk.frames[i])){
 				gLastDeviceOpenRenderTargetFailure = 1;
@@ -4632,9 +5637,13 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			for(uint32 frameIndex = 0;
 			    frameIndex < NUM_FRAME_CONTEXTS; frameIndex++){
 				FrameContext &frame = gvk.frames[frameIndex];
-				if(frame.sceneFramebuffer)
+				if(!gvk.fragmentDensityMapEnabled && frame.sceneFramebuffer)
 					vkDestroyFramebuffer(
 						gvk.device, frame.sceneFramebuffer, nil);
+				for(uint32 i = 0; i < frame.numSceneFramebuffers; i++)
+					if(frame.sceneFramebuffers[i])
+						vkDestroyFramebuffer(
+							gvk.device, frame.sceneFramebuffers[i], nil);
 				for(uint32 i = 0; i < frame.numFramebuffers; i++)
 					if(frame.framebuffers[i])
 						vkDestroyFramebuffer(
@@ -4681,9 +5690,14 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			if(gvk.sgsrConvertRenderPass)
 				vkDestroyRenderPass(gvk.device, gvk.sgsrConvertRenderPass, nil);
 			if(gvk.renderPass) vkDestroyRenderPass(gvk.device, gvk.renderPass, nil);
+			if(gvk.hizDepthStorePass) vkDestroyRenderPass(gvk.device, gvk.hizDepthStorePass, nil);
+			gvk.hizDepthStorePass = VK_NULL_HANDLE;
 			if(gScopeStorePass) vkDestroyRenderPass(gvk.device, gScopeStorePass, nil);
 			if(gScopeLoadPass) vkDestroyRenderPass(gvk.device, gScopeLoadPass, nil);
 			gScopeStorePass = gScopeLoadPass = VK_NULL_HANDLE;
+			destroyFullDensityFdm();
+			destroyHizCompute();
+			destroySpaceWarpResources();
 			gScopeCapture = gScopeWanted = gScopeFrameValid = 0;
 			gScopeWorldDraws.clear();
 			gScopeLensDraws.clear();

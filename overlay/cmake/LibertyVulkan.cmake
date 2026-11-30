@@ -84,10 +84,10 @@ compile_shader("${LIBRW_SHADER_DIR}/rw_world.vert" vertex
                "${LIBRW_SHADER_DIR}" -DRW_STATIC_ARRAY=1 -DRW_STATIC_ARRAY_CROSS=1)
 compile_shader("${LIBRW_SHADER_DIR}/rw_world.frag" fragment
                "rw_world_array_frag" "${LIBRW_SPIRV_DIR}"
-               "${LIBRW_SHADER_DIR}" -DRW_STATIC_ARRAY=1 -DRW_WORLD_EFFECTS_RESOURCES=0)
+               "${LIBRW_SHADER_DIR}" -DRW_STATIC_ARRAY=1 -DRW_WORLD_EFFECTS_RESOURCES=0 -DRW_WORLD_EARLY_DEPTH=1)
 compile_shader("${LIBRW_SHADER_DIR}/rw_world.frag" fragment
                "rw_world_array_cross_frag" "${LIBRW_SPIRV_DIR}"
-               "${LIBRW_SHADER_DIR}" -DRW_STATIC_ARRAY=1 -DRW_STATIC_ARRAY_CROSS=1 -DRW_WORLD_EFFECTS_RESOURCES=0)
+               "${LIBRW_SHADER_DIR}" -DRW_STATIC_ARRAY=1 -DRW_STATIC_ARRAY_CROSS=1 -DRW_WORLD_EFFECTS_RESOURCES=0 -DRW_WORLD_EARLY_DEPTH=1)
 list(APPEND LIBRW_SPIRV_HEADERS ${SHADER_OUTPUTS})
 
 # Build the baseline world fragment interface without effects resources. A
@@ -99,6 +99,9 @@ compile_shader("${LIBRW_SHADER_DIR}/rw_world.frag" fragment
 compile_shader("${LIBRW_SHADER_DIR}/rw_world.frag" fragment
                "rw_world_early_depth_frag" "${LIBRW_SPIRV_DIR}"
                "${LIBRW_SHADER_DIR}" -DRW_WORLD_EFFECTS_RESOURCES=0 -DRW_WORLD_EARLY_DEPTH=1)
+compile_shader("${LIBRW_SHADER_DIR}/rw_world.frag" fragment
+               "rw_world_effects_early_depth_frag" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_WORLD_EFFECTS_RESOURCES=1 -DRW_WORLD_EARLY_DEPTH=1)
 list(APPEND LIBRW_SPIRV_HEADERS ${SHADER_OUTPUTS})
 
 set(SHADER_OUTPUTS "")
@@ -117,6 +120,18 @@ set(SHADER_OUTPUTS "")
 compile_shader("${LIBRW_SHADER_DIR}/rw_im2d.frag" fragment
                "rw_im2d_nocoverage_frag" "${LIBRW_SPIRV_DIR}"
                "${LIBRW_SHADER_DIR}" -DRW_IM2D_COVERAGE=0)
+compile_shader("${LIBRW_SHADER_DIR}/rw_hiz_reduce.comp" compute
+               "rw_hiz_reduce_comp" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_HIZ_MSAA=0)
+compile_shader("${LIBRW_SHADER_DIR}/rw_hiz_reduce.comp" compute
+               "rw_hiz_reduce_msaa_comp" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_HIZ_MSAA=1)
+compile_shader("${LIBRW_SHADER_DIR}/rw_spacewarp.frag" fragment
+               "rw_spacewarp_frag" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=0)
+compile_shader("${LIBRW_SHADER_DIR}/rw_spacewarp.frag" fragment
+               "rw_spacewarp_msaa_frag" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=1)
 list(APPEND LIBRW_SPIRV_HEADERS ${SHADER_OUTPUTS})
 add_custom_target(librw_shaders DEPENDS ${LIBRW_SPIRV_HEADERS})
 

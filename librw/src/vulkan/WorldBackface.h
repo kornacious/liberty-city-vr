@@ -87,4 +87,27 @@ bool ClosedOutward(unsigned vertices,unsigned count,const uint16_t *indices,Posi
     for(unsigned f=0;f<faces;++f)if(root(f)==f&&sums[f]<=tolerance)return false;
     return true;
 }
+
+// Certifies open upward-facing surfaces (roads, sidewalks, flat ground tiles)
+// whose triangles all face +Z in GTA world space; safe to backface-cull when
+// the viewer's head is above the surface's top Z bound.
+template<class Position>
+bool UpwardOpenSurface(unsigned vertices,unsigned count,const uint16_t *indices,Position position){
+    if(!indices||vertices<3||vertices>MaxVertices||count<3||count>MaxIndices||count%3)return false;
+    const unsigned faces=count/3;
+    unsigned validFaces=0;
+    for(unsigned f=0;f<faces;++f){
+        unsigned v[3];
+        for(unsigned k=0;k<3;++k){if(indices[f*3+k]>=vertices)return false;v[k]=indices[f*3+k];}
+        if(v[0]==v[1]||v[1]==v[2]||v[0]==v[2])continue;
+        const Point a=position(v[0]),b=position(v[1]),c=position(v[2]);
+        for(const Point &p:{a,b,c})for(double val:p)if(!std::isfinite(val))return false;
+        const Point n=Cross(Sub(b,a),Sub(c,a));
+        const double lenSq=Dot(n,n);
+        if(lenSq<=1e-18)continue;
+        if(n[2]<=0.0 || n[2]*n[2] < 0.1225*lenSq)return false;
+        ++validFaces;
+    }
+    return validFaces>0;
+}
 }

@@ -225,6 +225,13 @@ static int gWorldBackface = 0;
 static int gWorldOcclusion = 0;
 static int gMaskedAlphaPassSkip = 0;
 static int gClassicFoliageCutout = 0;
+static int gFoveationLevel =
+#ifdef __ANDROID__
+	xrvk::FOVEATION_LEVEL_MEDIUM;
+#else
+	xrvk::FOVEATION_LEVEL_OFF;
+#endif
+static int gSpaceWarp = 0;
 // The game's point lights -- headlights, explosions, street lamps --
 // evaluated per pixel against the world instead of being folded into the
 // per-entity directionals the fixed function used. 0 off, 1 on, 2 adds the
@@ -726,7 +733,9 @@ enum eVrWristRadarMenuItem {
 
 
 enum eVrOptimizationMenuItem {
-	VR_OPT_WORLD_LOD=0,
+	VR_OPT_FOVEATION=0,
+	VR_OPT_SPACE_WARP,
+	VR_OPT_WORLD_LOD,
 	VR_OPT_LOD_FADE,
 	VR_OPT_FXAA_INTEGER,
 	VR_OPT_OPAQUE_WORLD,
@@ -1378,6 +1387,17 @@ LoadVrSettings(void)
 	gOpaqueMeshBatch = GetPrivateProfileIntA("VR", "OpaqueMeshBatch", 0, ".\\vr_settings.ini") != 0;
 	gMaskedAlphaPassSkip = GetPrivateProfileIntA("VR", "MaskedAlphaPassSkip", 0, ".\\vr_settings.ini") != 0;
 	gClassicFoliageCutout = GetPrivateProfileIntA("VR", "ClassicFoliageCutout", 0, ".\\vr_settings.ini") != 0;
+	gFoveationLevel = clamp((int)(int32)GetPrivateProfileIntA("VR",
+		"FoveationLevel",
+#ifdef __ANDROID__
+		xrvk::FOVEATION_LEVEL_MEDIUM,
+#else
+		xrvk::FOVEATION_LEVEL_OFF,
+#endif
+		".\\vr_settings.ini"), 0, xrvk::FOVEATION_LEVEL_COUNT - 1);
+	xrvk::setFoveationLevel(gFoveationLevel);
+	gSpaceWarp = GetPrivateProfileIntA("VR", "SpaceWarp", 0, ".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
 	gOpaqueWorldAlphaFastPath = GetPrivateProfileIntA("VR",
 		"OpaqueWorldAlphaFastPath", 1, ".\\vr_settings.ini") != 0 ? 1 : 0;
 	gDynamicLights = clamp((int)(int32)GetPrivateProfileIntA("VR",
@@ -3230,7 +3250,19 @@ VrDebugUpdate(const PadInput &in)
             else if(row==VR_VIZ_RANGE) s.range=s.range==25?(direction>0?50:100):s.range==50?(direction>0?100:25):(direction>0?25:50);
             else if(row>=VR_VIZ_FIRST_LAYER && row<VR_VIZ_RESET) s.visible[row-VR_VIZ_FIRST_LAYER]=!s.visible[row-VR_VIZ_FIRST_LAYER];
         }else if(gVrMenuPage == VR_MENU_PAGE_OPTIMIZATIONS && (positivePulse || decreasePulse)){
-			if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
+			if(gVrOptimizationSelection == VR_OPT_FOVEATION){
+				if(xrvk::isFoveationSupported()){
+					gFoveationLevel = (gFoveationLevel+(positivePulse?1:xrvk::FOVEATION_LEVEL_COUNT-1))%xrvk::FOVEATION_LEVEL_COUNT;
+					SaveVrInteger("FoveationLevel", gFoveationLevel);
+					xrvk::setFoveationLevel(gFoveationLevel);
+				}
+			}else if(gVrOptimizationSelection == VR_OPT_SPACE_WARP){
+				if(xrvk::isSpaceWarpSupported()){
+					gSpaceWarp = !gSpaceWarp;
+					SaveVrInteger("SpaceWarp", gSpaceWarp);
+					xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
+				}
+			}else if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
 				gWorldLodMode = (gWorldLodMode+(positivePulse?1:WorldLodPolicy::Count-1))%WorldLodPolicy::Count;
 				SaveVrInteger("WorldLodMode",gWorldLodMode);
 				VrWorldLod::SetMode(gWorldLodMode);
@@ -3244,18 +3276,10 @@ VrDebugUpdate(const PadInput &in)
                 VrWorldLod::SetFadeTransitions(gLodFadeTransitions!=0);
 			}else if(gVrOptimizationSelection == VR_OPT_WORLD_OCCLUSION){
                 gWorldOcclusion=!gWorldOcclusion;
-                if(gWorldOcclusion&&gWorldBackface){
-                    gWorldBackface=0;SaveVrInteger("WorldBackface",0);
-                    rw::vulkan::setWorldBackfaceEnabled(0);
-                }
                 SaveVrInteger("WorldOcclusion",gWorldOcclusion);
                 rw::vulkan::setWorldOcclusionEnabled(gWorldOcclusion);
 			}else if(gVrOptimizationSelection == VR_OPT_WORLD_BACKFACE){
                 gWorldBackface=!gWorldBackface;
-                if(gWorldBackface&&gWorldOcclusion){
-                    gWorldOcclusion=0;SaveVrInteger("WorldOcclusion",0);
-                    rw::vulkan::setWorldOcclusionEnabled(0);
-                }
                 SaveVrInteger("WorldBackface",gWorldBackface);
                 rw::vulkan::setWorldBackfaceEnabled(gWorldBackface);
 			}else if(gVrOptimizationSelection == VR_OPT_CROSS_ARRAY_BATCH){
@@ -4474,6 +4498,14 @@ DrawQuestOptimizationsPage(void)
 {
 	BeginFullVrMenuPage("OPTIMIZATIONS", "WORLD DETAIL AND RENDERER EXPERIMENTS");
 	char rows[VR_OPT_ITEM_COUNT][112];
+	const char *fovNames[xrvk::FOVEATION_LEVEL_COUNT] = {
+		"OFF", "LOW", "MEDIUM", "HIGH", "DYNAMIC"
+	};
+	const int fovIdx = clamp(gFoveationLevel, 0, xrvk::FOVEATION_LEVEL_COUNT - 1);
+	snprintf(rows[VR_OPT_FOVEATION],sizeof(rows[0]),"FOVEATED RENDERING  < %s >",
+		xrvk::isFoveationSupported() ? fovNames[fovIdx] : "UNAVAILABLE");
+	snprintf(rows[VR_OPT_SPACE_WARP],sizeof(rows[0]),"OPENXR SPACEWARP  < %s >",
+		xrvk::isSpaceWarpSupported() ? (gSpaceWarp ? "ON" : "OFF") : "UNAVAILABLE");
 	const char *mode=gWorldLodMode==WorldLodPolicy::Off?"OFF - HIGH DETAIL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"AGGRESSIVE - EARLY / HIDE":gWorldLodMode==WorldLodPolicy::Performance?"PERFORMANCE - 1X SWITCH":"ON - CURRENT 2.2X MIN";
 	snprintf(rows[VR_OPT_WORLD_LOD],sizeof(rows[0]),"WORLD MODEL LOD  < %s >",mode);
@@ -4496,14 +4528,16 @@ DrawQuestOptimizationsPage(void)
 	int visibleRow = 0;
 	for(int item=0;item<VR_OPT_ITEM_COUNT;++item){
 		if(item == VR_OPT_SIMULATION && !IsSimulationReplayAvailable()) continue;
-		DrawFullVrMenuRow(rows[item],160+visibleRow++*24,2,item==gVrOptimizationSelection,true,false,
+		DrawFullVrMenuRow(rows[item],174+visibleRow++*23,2,item==gVrOptimizationSelection,true,false,
 			item!=VR_OPT_BACK && item!=VR_OPT_SIMULATION, item==VR_OPT_SIMULATION);
 	}
-	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FXAA_INTEGER?"NATIVE 1:1 ONLY; OFF FILTERED / ON INTEGER STENCIL":
+	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FOVEATION?"HARDWARE FRAGMENT DENSITY FOVEATION - LIVE ON OPENXR":
+        gVrOptimizationSelection==VR_OPT_SPACE_WARP?"OPENXR MOTION-VECTOR FRAME SYNTHESIS - EXPERIMENTAL":
+        gVrOptimizationSelection==VR_OPT_FXAA_INTEGER?"NATIVE 1:1 ONLY; OFF FILTERED / ON INTEGER STENCIL":
         gVrOptimizationSelection==VR_OPT_LOD_FADE?"LOD DISTANCE FADES; ASSET-LOADING FADES ARE SEPARATE":
         gVrOptimizationSelection==VR_OPT_CLASSIC_FOLIAGE_CUTOUT?"SELECTED CLASSIC FOLIAGE; SHARPER ALPHA EDGES":
-        gVrOptimizationSelection==VR_OPT_WORLD_OCCLUSION?"BOTH EYES MUST BE HIDDEN; SWITCHES BACKFACE CULL OFF":
-        gVrOptimizationSelection==VR_OPT_WORLD_BACKFACE?"CLOSED OPAQUE MESHES; SWITCHES WORLD OCCLUSION OFF":
+        gVrOptimizationSelection==VR_OPT_WORLD_OCCLUSION?"GPU HI-Z OCCLUSION - BOTH EYES, CULLS ALL ENTITIES":
+        gVrOptimizationSelection==VR_OPT_WORLD_BACKFACE?"CLOSED OPAQUE MESHES; COMPATIBLE WITH GPU HI-Z":
         gVrOptimizationSelection==VR_OPT_STATIC_SUBMISSION_CACHE?"REQUIRES STATIC INSTANCING":
         gVrOptimizationSelection==VR_OPT_STATIC_MESH_CULL?"KEEP MESHES VISIBLE IN EITHER EYE":
         gVrOptimizationSelection==VR_OPT_STATIC_ARRAY_BATCH?"MERGE ADJACENT OPAQUE WORLD MATERIALS":
@@ -4511,7 +4545,7 @@ DrawQuestOptimizationsPage(void)
         gWorldLodMode==WorldLodPolicy::Off?"OFF HIDES SCENERY THAT HAS NO HIGH-DETAIL MODEL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"EARLIER SWITCHING; UNPAIRED DETAIL HIDDEN":
 		gWorldLodMode==WorldLodPolicy::Performance?"EARLIER WORLD LOD SWITCHING; DISTANT COVERAGE KEPT":
-		"ON PRESERVES THE CURRENT WORLD LOD DISTANCES",VR_MENU_WIDTH/2,580,2,240,178,48);
+		"ON PRESERVES THE CURRENT WORLD LOD DISTANCES",VR_MENU_WIDTH/2,618,2,240,178,48);
 }
 
 static void
@@ -7065,6 +7099,8 @@ static const Control controls[]={
 {"OpaqueMeshBatch",0,1,false,[](){LoadVrSettings();return int(gOpaqueMeshBatch);},[](int value){gOpaqueMeshBatch=static_cast<decltype(gOpaqueMeshBatch)>(value);}},
 {"MaskedAlphaPassSkip",0,1,false,[](){LoadVrSettings();return int(gMaskedAlphaPassSkip);},[](int value){gMaskedAlphaPassSkip=static_cast<decltype(gMaskedAlphaPassSkip)>(value);}},
 {"ClassicFoliageCutout",0,1,false,[](){LoadVrSettings();return gClassicFoliageCutout;},[](int value){gClassicFoliageCutout=value;}},
+{"FoveationLevel",0,xrvk::FOVEATION_LEVEL_COUNT-1,false,[](){LoadVrSettings();return gFoveationLevel;},[](int value){gFoveationLevel=value;xrvk::setFoveationLevel(value);}},
+{"SpaceWarp",0,1,false,[](){LoadVrSettings();return gSpaceWarp;},[](int value){gSpaceWarp=value!=0;xrvk::setSpaceWarpEnabled(gSpaceWarp!=0);}},
 {"OpaqueWorldAlphaFastPath",0,1,false,[](){LoadVrSettings();return int(gOpaqueWorldAlphaFastPath);},[](int value){gOpaqueWorldAlphaFastPath=static_cast<decltype(gOpaqueWorldAlphaFastPath)>(value);}},
 {"DynamicLights",0,2,false,[](){LoadVrSettings();return int(gDynamicLights);},[](int value){gDynamicLights=static_cast<decltype(gDynamicLights)>(value);}},
 {"DynamicLightIntensity",25,200,false,[](){LoadVrSettings();return int(gDynamicLightIntensity);},[](int value){gDynamicLightIntensity=static_cast<decltype(gDynamicLightIntensity)>(value);}},

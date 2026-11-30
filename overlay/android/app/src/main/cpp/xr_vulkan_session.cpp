@@ -119,6 +119,8 @@ struct SwapchainImage
 {
 	VkImage image;
 	VkImageView view;
+	VkImage foveationImage;
+	VkImageView foveationView;
 	VkFramebuffer framebuffer;
 	VkCommandBuffer commandBuffer;
 	VkFence fence;
@@ -181,6 +183,33 @@ struct State
 	VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
 	VkDevice device = VK_NULL_HANDLE;
 	bool fragmentStoresAndAtomicsEnabled = false;
+	bool hasFoveationExt = false;
+	bool fragmentDensityMapEnabled = false;
+	bool foveationSwapchainReady = false;
+	PFN_xrCreateFoveationProfileFB createFoveationProfile = nullptr;
+	PFN_xrDestroyFoveationProfileFB destroyFoveationProfile = nullptr;
+	PFN_xrUpdateSwapchainFB updateSwapchain = nullptr;
+	int requestedFoveationLevel =
+#ifdef __ANDROID__
+		FOVEATION_LEVEL_MEDIUM;
+#else
+		FOVEATION_LEVEL_OFF;
+#endif
+	VkImageView currentFoveationView = VK_NULL_HANDLE;
+	bool hasSpaceWarpExt = false;
+	bool spaceWarpReady = false;
+	bool spaceWarpEnabled = false;
+	bool spaceWarpFrameSubmitted = false;
+	bool spaceWarpHistoryValid = false;
+	uint32_t spaceWarpWidth = 0;
+	uint32_t spaceWarpHeight = 0;
+	VkFormat spaceWarpDepthFormat = VK_FORMAT_UNDEFINED;
+	XrSwapchain spaceWarpMotionSwapchain = XR_NULL_HANDLE;
+	XrSwapchain spaceWarpDepthSwapchain = XR_NULL_HANDLE;
+	std::vector<VkImageView> spaceWarpMotionViews;
+	std::vector<VkImageView> spaceWarpDepthViews;
+	VkImageView currentSpaceWarpMotionView = VK_NULL_HANDLE;
+	VkImageView currentSpaceWarpDepthView = VK_NULL_HANDLE;
 	uint32_t queueFamily = 0;
 	VkQueue queue = VK_NULL_HANDLE;
 
@@ -471,6 +500,20 @@ createInstance(android_app *app)
 		has(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
 	if(g.hasPerformanceSettingsExt)
 		enabled.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+	g.hasFoveationExt =
+		has(XR_FB_FOVEATION_EXTENSION_NAME) &&
+		has(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME) &&
+		has(XR_FB_FOVEATION_VULKAN_EXTENSION_NAME) &&
+		has(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+	if(g.hasFoveationExt){
+		enabled.push_back(XR_FB_FOVEATION_EXTENSION_NAME);
+		enabled.push_back(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME);
+		enabled.push_back(XR_FB_FOVEATION_VULKAN_EXTENSION_NAME);
+		enabled.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+	}
+	g.hasSpaceWarpExt = has(XR_FB_SPACE_WARP_EXTENSION_NAME);
+	if(g.hasSpaceWarpExt)
+		enabled.push_back(XR_FB_SPACE_WARP_EXTENSION_NAME);
 #ifdef __ANDROID__
 	g.hasAndroidThreadSettingsExt =
 		has(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME);
@@ -505,6 +548,27 @@ createInstance(android_app *app)
 	g.instance = instance;
 	LOGI("OpenXR API selected: %u.%u", (unsigned)XR_VERSION_MAJOR(info.applicationInfo.apiVersion),
 	     (unsigned)XR_VERSION_MINOR(info.applicationInfo.apiVersion));
+	if(g.hasFoveationExt){
+		const XrResult createRes = xrGetInstanceProcAddr(
+			g.instance, "xrCreateFoveationProfileFB",
+			(PFN_xrVoidFunction *)&g.createFoveationProfile);
+		const XrResult destroyRes = xrGetInstanceProcAddr(
+			g.instance, "xrDestroyFoveationProfileFB",
+			(PFN_xrVoidFunction *)&g.destroyFoveationProfile);
+		const XrResult updateRes = xrGetInstanceProcAddr(
+			g.instance, "xrUpdateSwapchainFB",
+			(PFN_xrVoidFunction *)&g.updateSwapchain);
+		if(XR_FAILED(createRes) || XR_FAILED(destroyRes) || XR_FAILED(updateRes) ||
+		   !g.createFoveationProfile || !g.destroyFoveationProfile || !g.updateSwapchain){
+			LOGW("XR_FB_foveation entry points unavailable; foveation disabled");
+			g.hasFoveationExt = false;
+			g.createFoveationProfile = nullptr;
+			g.destroyFoveationProfile = nullptr;
+			g.updateSwapchain = nullptr;
+		}else{
+			LOGI("XR_FB_foveation + XR_FB_foveation_vulkan enabled");
+		}
+	}
 	if(g.hasRefreshRateExt){
 		const XrResult enumerateResult = xrGetInstanceProcAddr(
 			g.instance, "xrEnumerateDisplayRefreshRatesFB",
@@ -615,6 +679,24 @@ createVulkan(void)
 	systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
 	XR_CHECK(xrGetSystem(g.instance, &systemInfo, &g.systemId), "xrGetSystem");
 
+	if(g.hasSpaceWarpExt){
+		XrSystemSpaceWarpPropertiesFB swProps = {
+			XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB };
+		XrSystemProperties sysProps = { XR_TYPE_SYSTEM_PROPERTIES };
+		sysProps.next = &swProps;
+		if(XR_SUCCEEDED(xrGetSystemProperties(g.instance, g.systemId, &sysProps)) &&
+		   swProps.recommendedMotionVectorImageRectWidth > 0 &&
+		   swProps.recommendedMotionVectorImageRectHeight > 0){
+			g.spaceWarpWidth = swProps.recommendedMotionVectorImageRectWidth;
+			g.spaceWarpHeight = swProps.recommendedMotionVectorImageRectHeight;
+			LOGI("XR_FB_space_warp recommended motion vector size: %ux%u",
+			     g.spaceWarpWidth, g.spaceWarpHeight);
+		}else{
+			g.spaceWarpWidth = 384;
+			g.spaceWarpHeight = 384;
+		}
+	}
+
 	PFN_xrGetVulkanGraphicsRequirements2KHR getRequirements = nullptr;
 	PFN_xrCreateVulkanInstanceKHR createVulkanInstance = nullptr;
 	PFN_xrGetVulkanGraphicsDevice2KHR getGraphicsDevice = nullptr;
@@ -717,13 +799,43 @@ createVulkan(void)
 	// explicitly rather than relying on it being enabled by default.
 	VkPhysicalDeviceMultiviewFeatures multiviewFeatures = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES };
+	VkPhysicalDeviceFragmentDensityMapFeaturesEXT fdmFeatures = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT };
+	bool hasFdmDeviceExt = false;
+	if(g.hasFoveationExt){
+		uint32_t devExtCount = 0;
+		vkEnumerateDeviceExtensionProperties(g.physicalDevice, nullptr, &devExtCount, nullptr);
+		std::vector<VkExtensionProperties> devExts(devExtCount);
+		if(devExtCount > 0)
+			vkEnumerateDeviceExtensionProperties(g.physicalDevice, nullptr, &devExtCount, devExts.data());
+		for(const VkExtensionProperties &ext : devExts)
+			if(strcmp(ext.extensionName, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) == 0){
+				hasFdmDeviceExt = true;
+				break;
+			}
+	}
     VkPhysicalDeviceFeatures2 supported = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported.pNext = &multiviewFeatures;
+	if(hasFdmDeviceExt)
+		multiviewFeatures.pNext = &fdmFeatures;
     vkGetPhysicalDeviceFeatures2(g.physicalDevice,&supported);
     if(!multiviewFeatures.multiview){ LOGE("stereo multiview is required by the shared renderer"); return false; }
     multiviewFeatures.multiviewGeometryShader = VK_FALSE;
     multiviewFeatures.multiviewTessellationShader = VK_FALSE;
 	multiviewFeatures.multiview = VK_TRUE;
+	g.fragmentDensityMapEnabled = hasFdmDeviceExt &&
+		fdmFeatures.fragmentDensityMap == VK_TRUE &&
+		fdmFeatures.fragmentDensityMapNonSubsampledImages == VK_TRUE;
+	if(g.fragmentDensityMapEnabled){
+		fdmFeatures.pNext = nullptr;
+		fdmFeatures.fragmentDensityMap = VK_TRUE;
+		fdmFeatures.fragmentDensityMapDynamic = VK_FALSE;
+		fdmFeatures.fragmentDensityMapNonSubsampledImages = VK_TRUE;
+		multiviewFeatures.pNext = &fdmFeatures;
+		LOGI("VK_EXT_fragment_density_map (non-subsampled) enabled for OpenXR foveation");
+	}else{
+		multiviewFeatures.pNext = nullptr;
+	}
 
 	VkPhysicalDeviceFeatures deviceFeatures = {};
 	VkPhysicalDeviceFeatures availableFeatures = {};
@@ -759,10 +871,14 @@ createVulkan(void)
 	deviceInfo.queueCreateInfoCount = 1;
 	deviceInfo.pQueueCreateInfos = &queueInfo;
 	deviceInfo.pEnabledFeatures = &deviceFeatures;
+	std::vector<const char *> deviceExtensions;
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
-    const char *desktopExtensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-    deviceInfo.enabledExtensionCount=1;deviceInfo.ppEnabledExtensionNames=desktopExtensions;
+    deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 #endif
+	if(g.fragmentDensityMapEnabled)
+		deviceExtensions.push_back(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME);
+	deviceInfo.enabledExtensionCount = (uint32_t)deviceExtensions.size();
+	deviceInfo.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
 
 	XrVulkanDeviceCreateInfoKHR xrDeviceInfo = { XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR };
 	xrDeviceInfo.systemId = g.systemId;
@@ -1271,6 +1387,13 @@ createSwapchain(void)
 	// One swapchain with two array layers, not two swapchains. Multiview reads
 	// gl_ViewIndex to pick the layer, so both eyes come out of a single pass.
 	XrSwapchainCreateInfo info = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+	XrSwapchainCreateInfoFoveationFB foveationCreateInfo = {
+		XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB };
+	if(g.hasFoveationExt && g.fragmentDensityMapEnabled){
+		foveationCreateInfo.flags =
+			XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB;
+		info.next = &foveationCreateInfo;
+	}
 	info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
 	                  XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
 	if(g.attachmentFormat != g.swapchainFormat)
@@ -1420,17 +1543,173 @@ createSwapchain(void)
 	xrEnumerateSwapchainImages(g.swapchain, 0, &imageCount, nullptr);
 	std::vector<XrSwapchainImageVulkan2KHR> xrImages(
 		imageCount, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+	std::vector<XrSwapchainImageFoveationVulkanFB> xrFoveation(
+		imageCount, { XR_TYPE_SWAPCHAIN_IMAGE_FOVEATION_VULKAN_FB });
+	if(g.hasFoveationExt && g.fragmentDensityMapEnabled){
+		for(uint32_t i = 0; i < imageCount; i++)
+			xrImages[i].next = &xrFoveation[i];
+	}
 	XR_CHECK(xrEnumerateSwapchainImages(
 	             g.swapchain, imageCount, &imageCount,
 	             (XrSwapchainImageBaseHeader *)xrImages.data()),
 	         "xrEnumerateSwapchainImages");
 
 	g.images.resize(imageCount);
-	for(uint32_t i = 0; i < imageCount; i++)
+	g.foveationSwapchainReady = g.hasFoveationExt && g.fragmentDensityMapEnabled && imageCount > 0;
+	for(uint32_t i = 0; i < imageCount; i++){
 		g.images[i].image = xrImages[i].image;
+		g.images[i].foveationImage = VK_NULL_HANDLE;
+		g.images[i].foveationView = VK_NULL_HANDLE;
+		if(g.foveationSwapchainReady){
+			if(xrFoveation[i].image == VK_NULL_HANDLE){
+				g.foveationSwapchainReady = false;
+			}else{
+				g.images[i].foveationImage = xrFoveation[i].image;
+				VkImageViewCreateInfo fdmViewInfo = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+				fdmViewInfo.image = xrFoveation[i].image;
+				fdmViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+				fdmViewInfo.format = VK_FORMAT_R8G8_UNORM;
+				fdmViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				fdmViewInfo.subresourceRange.baseMipLevel = 0;
+				fdmViewInfo.subresourceRange.levelCount = 1;
+				fdmViewInfo.subresourceRange.baseArrayLayer = 0;
+				fdmViewInfo.subresourceRange.layerCount = 2;
+				if(vkCreateImageView(g.device, &fdmViewInfo, nullptr, &g.images[i].foveationView) != VK_SUCCESS){
+					LOGW("vkCreateImageView for foveation image %u failed; disabling FDM", i);
+					g.foveationSwapchainReady = false;
+				}
+			}
+		}
+	}
+	if(!g.foveationSwapchainReady){
+		for(SwapchainImage &img : g.images){
+			if(img.foveationView){
+				vkDestroyImageView(g.device, img.foveationView, nullptr);
+				img.foveationView = VK_NULL_HANDLE;
+			}
+			img.foveationImage = VK_NULL_HANDLE;
+		}
+	}else{
+		LOGI("foveation FDM swapchain ready: %u images (%ux%u density map)",
+		     imageCount, xrFoveation[0].width, xrFoveation[0].height);
+		const int savedFov = GetPrivateProfileIntA("VR", "FoveationLevel",
+			g.requestedFoveationLevel, settingsPath);
+		xrvk::setFoveationLevel(savedFov);
+	}
 	LOGI("swapchain: %u images, format %lld", imageCount, (long long)g.swapchainFormat);
 	LOGI("colour output: swapchain format %lld, attachment format %d",
 	     (long long)g.swapchainFormat, (int)g.attachmentFormat);
+
+	if(g.hasSpaceWarpExt && g.spaceWarpWidth > 0 && g.spaceWarpHeight > 0){
+		auto hasSwapFormat = [&](int64_t want){
+			for(int64_t have : formats)
+				if(have == want) return true;
+			return false;
+		};
+		const VkFormat swDepthCandidates[] = {
+			VK_FORMAT_D24_UNORM_S8_UINT,
+			VK_FORMAT_D32_SFLOAT,
+			VK_FORMAT_D32_SFLOAT_S8_UINT,
+			VK_FORMAT_D16_UNORM,
+		};
+		VkFormat swDepthFormat = VK_FORMAT_UNDEFINED;
+		for(VkFormat cand : swDepthCandidates){
+			if(hasSwapFormat((int64_t)cand)){
+				swDepthFormat = cand;
+				break;
+			}
+		}
+		if(hasSwapFormat((int64_t)VK_FORMAT_R16G16B16A16_SFLOAT) &&
+		   swDepthFormat != VK_FORMAT_UNDEFINED){
+			XrSwapchainCreateInfo mvInfo = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+			mvInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
+			                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+			mvInfo.format = (int64_t)VK_FORMAT_R16G16B16A16_SFLOAT;
+			mvInfo.sampleCount = 1;
+			mvInfo.width = g.spaceWarpWidth;
+			mvInfo.height = g.spaceWarpHeight;
+			mvInfo.faceCount = 1;
+			mvInfo.arraySize = 2;
+			mvInfo.mipCount = 1;
+
+			XrSwapchainCreateInfo dpInfo = mvInfo;
+			dpInfo.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+			                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+			dpInfo.format = (int64_t)swDepthFormat;
+
+			bool swOk =
+				XR_SUCCEEDED(xrCreateSwapchain(g.session, &mvInfo, &g.spaceWarpMotionSwapchain)) &&
+				XR_SUCCEEDED(xrCreateSwapchain(g.session, &dpInfo, &g.spaceWarpDepthSwapchain));
+			if(swOk){
+				uint32_t mvCount = 0, dpCount = 0;
+				xrEnumerateSwapchainImages(g.spaceWarpMotionSwapchain, 0, &mvCount, nullptr);
+				xrEnumerateSwapchainImages(g.spaceWarpDepthSwapchain, 0, &dpCount, nullptr);
+				std::vector<XrSwapchainImageVulkan2KHR> mvImgs(
+					mvCount, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+				std::vector<XrSwapchainImageVulkan2KHR> dpImgs(
+					dpCount, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+				swOk = mvCount > 0 && dpCount > 0 &&
+					XR_SUCCEEDED(xrEnumerateSwapchainImages(
+						g.spaceWarpMotionSwapchain, mvCount, &mvCount,
+						(XrSwapchainImageBaseHeader *)mvImgs.data())) &&
+					XR_SUCCEEDED(xrEnumerateSwapchainImages(
+						g.spaceWarpDepthSwapchain, dpCount, &dpCount,
+						(XrSwapchainImageBaseHeader *)dpImgs.data()));
+				if(swOk){
+					g.spaceWarpMotionViews.resize(mvCount, VK_NULL_HANDLE);
+					for(uint32_t i = 0; i < mvCount && swOk; i++){
+						VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+						vi.image = mvImgs[i].image;
+						vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+						vi.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+						vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+						vi.subresourceRange.levelCount = 1;
+						vi.subresourceRange.layerCount = 2;
+						if(vkCreateImageView(g.device, &vi, nullptr, &g.spaceWarpMotionViews[i]) != VK_SUCCESS)
+							swOk = false;
+					}
+					g.spaceWarpDepthViews.resize(dpCount, VK_NULL_HANDLE);
+					for(uint32_t i = 0; i < dpCount && swOk; i++){
+						VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+						vi.image = dpImgs[i].image;
+						vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+						vi.format = swDepthFormat;
+						vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+						vi.subresourceRange.levelCount = 1;
+						vi.subresourceRange.layerCount = 2;
+						if(vkCreateImageView(g.device, &vi, nullptr, &g.spaceWarpDepthViews[i]) != VK_SUCCESS)
+							swOk = false;
+					}
+				}
+			}
+			if(swOk){
+				g.spaceWarpDepthFormat = swDepthFormat;
+				g.spaceWarpReady = true;
+				g.spaceWarpEnabled = GetPrivateProfileIntA("VR", "SpaceWarp", 0, settingsPath) != 0;
+				LOGI("XR_FB_space_warp ready: %ux%u motion=%u depth=%u format=%d enabled=%d",
+				     g.spaceWarpWidth, g.spaceWarpHeight,
+				     (unsigned)g.spaceWarpMotionViews.size(),
+				     (unsigned)g.spaceWarpDepthViews.size(),
+				     (int)swDepthFormat, g.spaceWarpEnabled ? 1 : 0);
+			}else{
+				for(VkImageView v : g.spaceWarpMotionViews)
+					if(v) vkDestroyImageView(g.device, v, nullptr);
+				for(VkImageView v : g.spaceWarpDepthViews)
+					if(v) vkDestroyImageView(g.device, v, nullptr);
+				g.spaceWarpMotionViews.clear();
+				g.spaceWarpDepthViews.clear();
+				if(g.spaceWarpMotionSwapchain){
+					xrDestroySwapchain(g.spaceWarpMotionSwapchain);
+					g.spaceWarpMotionSwapchain = XR_NULL_HANDLE;
+				}
+				if(g.spaceWarpDepthSwapchain){
+					xrDestroySwapchain(g.spaceWarpDepthSwapchain);
+					g.spaceWarpDepthSwapchain = XR_NULL_HANDLE;
+				}
+				LOGW("XR_FB_space_warp swapchain setup failed; disabled");
+			}
+		}
+	}
 
 	// UI overlay swapchain. It accommodates both the compact 512x128 debug
 	// strip and the desktop-sized 1024x768 menu without recreating an OpenXR
@@ -1986,9 +2265,46 @@ renderLayer(const XrView trackedViews[2])
 			eyeQuat[eye][2] = views[eye].pose.orientation.z;
 			eyeQuat[eye][3] = views[eye].pose.orientation.w;
 		}
+		g.currentFoveationView = g.foveationSwapchainReady ? image.foveationView : VK_NULL_HANDLE;
+		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
+		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
+		g.spaceWarpFrameSubmitted = false;
+		bool swMotionAcquired = false;
+		bool swDepthAcquired = false;
+		if(g.spaceWarpEnabled && g.spaceWarpReady && !g.theaterMode){
+			uint32_t mvIndex = 0, dpIndex = 0;
+			if(XR_SUCCEEDED(xrAcquireSwapchainImage(g.spaceWarpMotionSwapchain, &acquireInfo, &mvIndex))){
+				swMotionAcquired = true;
+				if(XR_SUCCEEDED(xrWaitSwapchainImage(g.spaceWarpMotionSwapchain, &waitInfo)) &&
+				   XR_SUCCEEDED(xrAcquireSwapchainImage(g.spaceWarpDepthSwapchain, &acquireInfo, &dpIndex))){
+					swDepthAcquired = true;
+					if(XR_SUCCEEDED(xrWaitSwapchainImage(g.spaceWarpDepthSwapchain, &waitInfo)) &&
+					   mvIndex < g.spaceWarpMotionViews.size() &&
+					   dpIndex < g.spaceWarpDepthViews.size()){
+						g.currentSpaceWarpMotionView = g.spaceWarpMotionViews[mvIndex];
+						g.currentSpaceWarpDepthView = g.spaceWarpDepthViews[dpIndex];
+					}
+				}
+			}
+		}
 		g.frameRenderer(image.image, image.view, matrices, im2dWorld.m,
 		                im2dDistance, headPos, headYaw, headQuat, eyeFovDeg,
 		                eyePos, eyeQuat);
+		const bool swUsed = g.currentSpaceWarpMotionView != VK_NULL_HANDLE &&
+		                    g.currentSpaceWarpDepthView != VK_NULL_HANDLE;
+		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
+		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
+		g.currentFoveationView = VK_NULL_HANDLE;
+		if(swMotionAcquired || swDepthAcquired){
+			XrSwapchainImageReleaseInfo swRelease = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+			if(swMotionAcquired)
+				xrReleaseSwapchainImage(g.spaceWarpMotionSwapchain, &swRelease);
+			if(swDepthAcquired)
+				xrReleaseSwapchainImage(g.spaceWarpDepthSwapchain, &swRelease);
+			g.spaceWarpFrameSubmitted = swUsed;
+		}
+		if(!g.spaceWarpFrameSubmitted)
+			g.spaceWarpHistoryValid = false;
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
         if(!MatchedProfile::benchmark)
             Desktop::Present(image.image,image.view,g.renderWidth,g.renderHeight,g.theaterMode ? androidgame::VrTheaterAspectRatio() : 0.f);
@@ -2422,6 +2738,7 @@ getContext(GraphicsContext *out)
 	out->physicalDevice = g.physicalDevice;
 	out->device = g.device;
 	out->fragmentStoresAndAtomicsEnabled = g.fragmentStoresAndAtomicsEnabled;
+	out->fragmentDensityMapEnabled = g.foveationSwapchainReady;
 	out->enabledFeatures = g.enabledFeatures;
 	out->maxSamplerAnisotropy = g.maxSamplerAnisotropy;
 	out->queue = g.queue;
@@ -2890,6 +3207,117 @@ getActivePerformanceMode(void)
 }
 
 void
+setFoveationLevel(int level)
+{
+	if(level < FOVEATION_LEVEL_OFF)
+		level = FOVEATION_LEVEL_OFF;
+	if(level >= FOVEATION_LEVEL_COUNT)
+		level = FOVEATION_LEVEL_COUNT - 1;
+	g.requestedFoveationLevel = level;
+	if(!g.foveationSwapchainReady || g.session == XR_NULL_HANDLE ||
+	   g.swapchain == XR_NULL_HANDLE || !g.createFoveationProfile ||
+	   !g.destroyFoveationProfile || !g.updateSwapchain)
+		return;
+	XrFoveationLevelProfileCreateInfoFB levelInfo = {
+		XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB };
+	levelInfo.verticalOffset = 0.0f;
+	levelInfo.dynamic = level == FOVEATION_LEVEL_DYNAMIC ?
+		XR_FOVEATION_DYNAMIC_LEVEL_ENABLED_FB :
+		XR_FOVEATION_DYNAMIC_DISABLED_FB;
+	switch(level){
+	case FOVEATION_LEVEL_LOW:
+		levelInfo.level = XR_FOVEATION_LEVEL_LOW_FB;
+		break;
+	case FOVEATION_LEVEL_MEDIUM:
+		levelInfo.level = XR_FOVEATION_LEVEL_MEDIUM_FB;
+		break;
+	case FOVEATION_LEVEL_HIGH:
+	case FOVEATION_LEVEL_DYNAMIC:
+		levelInfo.level = XR_FOVEATION_LEVEL_HIGH_FB;
+		break;
+	default:
+		levelInfo.level = XR_FOVEATION_LEVEL_NONE_FB;
+		break;
+	}
+	XrFoveationProfileCreateInfoFB profileInfo = {
+		XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB };
+	profileInfo.next = &levelInfo;
+	XrFoveationProfileFB profile = XR_NULL_HANDLE;
+	const XrResult createRes = g.createFoveationProfile(g.session, &profileInfo, &profile);
+	if(XR_FAILED(createRes) || profile == XR_NULL_HANDLE){
+		LOGW("xrCreateFoveationProfileFB(level=%d) failed: %d", level, (int)createRes);
+		return;
+	}
+	XrSwapchainStateFoveationFB state = { XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB };
+	state.flags = 0;
+	state.profile = profile;
+	const XrResult updateRes = g.updateSwapchain(
+		g.swapchain, (const XrSwapchainStateBaseHeaderFB *)&state);
+	g.destroyFoveationProfile(profile);
+	if(XR_FAILED(updateRes))
+		LOGW("xrUpdateSwapchainFB(foveation level=%d) failed: %d", level, (int)updateRes);
+	else
+		LOGI("OpenXR foveation updated: level=%d (dynamic=%d)",
+		     level, level == FOVEATION_LEVEL_DYNAMIC ? 1 : 0);
+}
+
+int
+getFoveationLevel(void)
+{
+	return g.requestedFoveationLevel;
+}
+
+bool
+isFoveationSupported(void)
+{
+	return g.foveationSwapchainReady;
+}
+
+VkImageView
+getCurrentFoveationView(void)
+{
+	return g.currentFoveationView;
+}
+
+void
+setSpaceWarpEnabled(bool enabled)
+{
+	if(g.spaceWarpEnabled != enabled){
+		g.spaceWarpEnabled = enabled;
+		g.spaceWarpHistoryValid = false;
+		LOGI("XR_FB_space_warp %s (ready=%d)", enabled ? "enabled" : "disabled", g.spaceWarpReady ? 1 : 0);
+	}
+}
+
+bool
+getSpaceWarpEnabled(void)
+{
+	return g.spaceWarpEnabled;
+}
+
+bool
+isSpaceWarpSupported(void)
+{
+	return g.spaceWarpReady;
+}
+
+bool
+getCurrentSpaceWarpTargets(VkImageView *motionViewOut, VkImageView *depthViewOut,
+                           uint32_t *widthOut, uint32_t *heightOut,
+                           VkFormat *depthFormatOut)
+{
+	if(g.currentSpaceWarpMotionView == VK_NULL_HANDLE ||
+	   g.currentSpaceWarpDepthView == VK_NULL_HANDLE)
+		return false;
+	if(motionViewOut) *motionViewOut = g.currentSpaceWarpMotionView;
+	if(depthViewOut) *depthViewOut = g.currentSpaceWarpDepthView;
+	if(widthOut) *widthOut = g.spaceWarpWidth;
+	if(heightOut) *heightOut = g.spaceWarpHeight;
+	if(depthFormatOut) *depthFormatOut = g.spaceWarpDepthFormat;
+	return true;
+}
+
+void
 triggerHaptic(int hand, float amplitude, float frequencyHz, float durationMs)
 {
 	if(hand < 0 || hand > 1 || g.session == XR_NULL_HANDLE ||
@@ -3095,6 +3523,7 @@ renderFrame(void)
 	syncInput();
 
 	XrCompositionLayerProjectionView projectionViews[2] = {};
+	XrCompositionLayerSpaceWarpInfoFB spaceWarpInfo[2] = {};
 	XrCompositionLayerProjection layer = { XR_TYPE_COMPOSITION_LAYER_PROJECTION };
 	XrCompositionLayerQuad theaterLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
 	XrCompositionLayerQuad debugLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
@@ -3174,6 +3603,7 @@ renderFrame(void)
 					(const XrCompositionLayerBaseHeader *)&theaterLayer;
 				layerCount = theaterLayer.space != XR_NULL_HANDLE ? 1 : 0;
 			}else{
+				const bool submitSpaceWarp = g.spaceWarpFrameSubmitted && g.spaceWarpReady;
 				for(int eye = 0; eye < 2; eye++){
 					projectionViews[eye] = {
 						XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW };
@@ -3187,7 +3617,32 @@ renderFrame(void)
 					// separates them, matching the multiview layer.
 					projectionViews[eye].subImage.imageArrayIndex =
 						(uint32_t)eye;
+					if(submitSpaceWarp){
+						spaceWarpInfo[eye] = {
+							XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB };
+						spaceWarpInfo[eye].layerFlags = g.spaceWarpHistoryValid ? 0 :
+							XR_COMPOSITION_LAYER_SPACE_WARP_INFO_FRAME_SKIP_BIT_FB;
+						spaceWarpInfo[eye].motionVectorSubImage.swapchain =
+							g.spaceWarpMotionSwapchain;
+						spaceWarpInfo[eye].motionVectorSubImage.imageRect.extent = {
+							(int32_t)g.spaceWarpWidth, (int32_t)g.spaceWarpHeight };
+						spaceWarpInfo[eye].motionVectorSubImage.imageArrayIndex =
+							(uint32_t)eye;
+						spaceWarpInfo[eye].appSpaceDeltaPose.orientation.w = 1.0f;
+						spaceWarpInfo[eye].depthSubImage.swapchain =
+							g.spaceWarpDepthSwapchain;
+						spaceWarpInfo[eye].depthSubImage.imageRect.extent = {
+							(int32_t)g.spaceWarpWidth, (int32_t)g.spaceWarpHeight };
+						spaceWarpInfo[eye].depthSubImage.imageArrayIndex =
+							(uint32_t)eye;
+						spaceWarpInfo[eye].minDepth = 0.0f;
+						spaceWarpInfo[eye].maxDepth = 1.0f;
+						spaceWarpInfo[eye].nearZ = 0.05f;
+						spaceWarpInfo[eye].farZ = 10000.0f;
+						projectionViews[eye].next = &spaceWarpInfo[eye];
+					}
 				}
+				g.spaceWarpHistoryValid = submitSpaceWarp;
 
 				layer.space = submitSpace;
 				layer.viewCount = 2;
@@ -3352,6 +3807,7 @@ destroy(void)
 	for(SwapchainImage &image : g.images){
 		if(image.fence) vkDestroyFence(g.device, image.fence, nullptr);
 		if(image.framebuffer) vkDestroyFramebuffer(g.device, image.framebuffer, nullptr);
+		if(image.foveationView) vkDestroyImageView(g.device, image.foveationView, nullptr);
 		if(image.view) vkDestroyImageView(g.device, image.view, nullptr);
 		if(image.uniformMapped)
 			vkUnmapMemory(g.device, image.uniformMemory);
@@ -3383,6 +3839,14 @@ destroy(void)
 	if(g.debugStagingMemory) vkFreeMemory(g.device, g.debugStagingMemory, nullptr);
 
 	if(g.debugSwapchain) xrDestroySwapchain(g.debugSwapchain);
+	for(VkImageView v : g.spaceWarpMotionViews)
+		if(v) vkDestroyImageView(g.device, v, nullptr);
+	for(VkImageView v : g.spaceWarpDepthViews)
+		if(v) vkDestroyImageView(g.device, v, nullptr);
+	g.spaceWarpMotionViews.clear();
+	g.spaceWarpDepthViews.clear();
+	if(g.spaceWarpMotionSwapchain) xrDestroySwapchain(g.spaceWarpMotionSwapchain);
+	if(g.spaceWarpDepthSwapchain) xrDestroySwapchain(g.spaceWarpDepthSwapchain);
 	if(g.swapchain) xrDestroySwapchain(g.swapchain);
 	for(int hand = 0; hand < 2; hand++){
 		if(g.gripSpace[hand]) xrDestroySpace(g.gripSpace[hand]);

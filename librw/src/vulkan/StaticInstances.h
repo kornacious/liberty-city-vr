@@ -4,8 +4,8 @@
 #include <cstdint>
 
 namespace StaticInstances {
-constexpr unsigned Window=64,MaxInstances=16;
-constexpr float Radius=32.0f,ScreenMargin=0.004f;
+constexpr unsigned Window=128,MaxInstances=32;
+constexpr float Radius=64.0f,ScreenMargin=0.004f;
 struct Bounds {
     OpaqueOrder::Interval depth{};
     float left[2]{},right[2]{},bottom[2]{},top[2]{};

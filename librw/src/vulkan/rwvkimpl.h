@@ -55,8 +55,12 @@ struct VulkanRaster
 	StaticArrayBatch::DemandHistory staticArrayDemand;
 	StaticArrayBatch::DemandHistory staticArrayAdjacentDemand;
 
-	// Immutable texture descriptors are owned by vkstate's raster/view/sampler
-	// cache. Keep them outside this memset-initialised plugin record.
+	// Inline 1-entry fast-path descriptor cache for O(1) getTextureDescriptor()
+	// (avoids unordered_map lookup + vector scan on every mesh draw).
+	// Cleared by invalidateTextureDescriptor() and memset-initialised to 0.
+	VkImageView cachedDescriptorView;
+	uint32 cachedDescriptorKey;
+	VkDescriptorSet cachedDescriptorSet;
 };
 
 // Mirrors the state the fixed-function RenderWare pipeline expects. Vulkan has
@@ -184,6 +188,21 @@ struct FrameContext
 	VkFramebuffer framebuffers[MAX_FRAMEBUFFERS_PER_CONTEXT];
 	uint32 numFramebuffers;
 	VkFramebuffer framebuffer;
+	VkImageView sceneFdmViews[MAX_FRAMEBUFFERS_PER_CONTEXT];
+	VkFramebuffer sceneFramebuffers[MAX_FRAMEBUFFERS_PER_CONTEXT];
+	uint32 numSceneFramebuffers;
+
+	// GPU Hi-Z occlusion readback (64x64 per eye, float32 max-depth).
+	VkBuffer hizBuffer;
+	VkDeviceMemory hizMemory;
+	float32 *hizMapped;
+	VkDescriptorSet hizDescriptor;
+	bool32 hizRecorded;
+	bool32 hizValid;
+	float32 hizViewProj[2][16];
+	float32 hizWorldToPlay[16];
+	float32 hizHeadPos[3];
+	float32 hizHeadQuat[4];
 };
 
 struct Globals
@@ -214,8 +233,16 @@ struct Globals
 	float32 frameGpuMilliseconds;
 
 	VkRenderPass renderPass;
+	VkRenderPass hizDepthStorePass;
 	VkRenderPass postFxRenderPass;
 	VkFormat depthFormat;
+	bool32 depthSampledSupported;
+
+	VkDescriptorSetLayout hizDescriptorLayout;
+	VkDescriptorPool hizDescriptorPool;
+	VkSampler hizSampler;
+	VkPipelineLayout hizPipelineLayout;
+	VkPipeline hizPipeline;
 
 	VkDescriptorSetLayout postFxDescriptorLayout;
 	VkDescriptorPool postFxDescriptorPool;
@@ -245,8 +272,18 @@ struct Globals
 	uint32 sceneHeight;
 	uint32 sgsrMode;
 	VkSampleCountFlagBits sceneSamples;
+	bool32 fragmentDensityMapEnabled;
 	uint32 viewCount;
 	VkFormat colourFormat;
+
+	// Frame-scoped Vulkan graphics bind cache (reset per render pass).
+	VkCommandBuffer bindCacheCmd;
+	VkPipeline bindCachePipeline;
+	VkDescriptorSet bindCacheTexSet;
+	VkPipelineLayout bindCacheTexLayout;
+	VkBuffer bindCacheVbo;
+	VkDeviceSize bindCacheVboOffset;
+	VkBuffer bindCacheIbo;
 
 	bool32 initialised;
 	bool32 inFrame;
@@ -406,6 +443,75 @@ inline bool32 reflectionCoverageActive(void)
 	return gvk.fragmentStoresAndAtomicsEnabled && sceneReflectionsActive();
 }
 extern RenderState gstate;
+
+inline void invalidateCommandBindCache(void)
+{
+	gvk.bindCacheCmd = VK_NULL_HANDLE;
+	gvk.bindCachePipeline = VK_NULL_HANDLE;
+	gvk.bindCacheTexSet = VK_NULL_HANDLE;
+	gvk.bindCacheTexLayout = VK_NULL_HANDLE;
+	gvk.bindCacheVbo = VK_NULL_HANDLE;
+	gvk.bindCacheVboOffset = 0;
+	gvk.bindCacheIbo = VK_NULL_HANDLE;
+}
+
+inline void invalidateCommandBufferBinds(void)
+{
+	gvk.bindCacheVbo = VK_NULL_HANDLE;
+	gvk.bindCacheVboOffset = 0;
+	gvk.bindCacheIbo = VK_NULL_HANDLE;
+}
+
+inline void bindCachedPipeline(VkCommandBuffer cmd, VkPipeline pipe)
+{
+	if(gvk.bindCacheCmd != cmd){
+		invalidateCommandBindCache();
+		gvk.bindCacheCmd = cmd;
+	}
+	if(gvk.bindCachePipeline != pipe){
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+		gvk.bindCachePipeline = pipe;
+	}
+}
+
+inline void bindCachedTextureSet(VkCommandBuffer cmd, VkPipelineLayout layout, VkDescriptorSet set)
+{
+	if(gvk.bindCacheCmd != cmd){
+		invalidateCommandBindCache();
+		gvk.bindCacheCmd = cmd;
+	}
+	if(gvk.bindCacheTexSet != set || gvk.bindCacheTexLayout != layout){
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		                        layout, 1, 1, &set, 0, nil);
+		gvk.bindCacheTexSet = set;
+		gvk.bindCacheTexLayout = layout;
+	}
+}
+
+inline void bindCachedVertexBuffer0(VkCommandBuffer cmd, VkBuffer vbo, VkDeviceSize offset)
+{
+	if(gvk.bindCacheCmd != cmd){
+		invalidateCommandBindCache();
+		gvk.bindCacheCmd = cmd;
+	}
+	if(gvk.bindCacheVbo != vbo || gvk.bindCacheVboOffset != offset){
+		vkCmdBindVertexBuffers(cmd, 0, 1, &vbo, &offset);
+		gvk.bindCacheVbo = vbo;
+		gvk.bindCacheVboOffset = offset;
+	}
+}
+
+inline void bindCachedIndexBuffer16(VkCommandBuffer cmd, VkBuffer ibo)
+{
+	if(gvk.bindCacheCmd != cmd){
+		invalidateCommandBindCache();
+		gvk.bindCacheCmd = cmd;
+	}
+	if(gvk.bindCacheIbo != ibo){
+		vkCmdBindIndexBuffer(cmd, ibo, 0, VK_INDEX_TYPE_UINT16);
+		gvk.bindCacheIbo = ibo;
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Shader variants and pipeline state

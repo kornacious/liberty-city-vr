@@ -412,7 +412,19 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	platform::setCheckpoint("vk/beginFrame");
 	androidgame::QuestProfilerBeginVkBegin();
 	const int64_t beginStartNs = monotonicNowNs();
-	if(!rw::vulkan::beginFrame(image, view)){
+	{
+		VkImageView swMotion = VK_NULL_HANDLE, swDepth = VK_NULL_HANDLE;
+		unsigned int swWidth = 0, swHeight = 0;
+		VkFormat swDepthFormat = VK_FORMAT_UNDEFINED;
+		if(xrvk::getCurrentSpaceWarpTargets(&swMotion, &swDepth, &swWidth, &swHeight, &swDepthFormat)){
+			float vPos[3], vRight[3], vUp[3], vFwd[3];
+			const bool inVehicle = androidgame::VrGetWristVehicleAnchorPose(vPos, vRight, vUp, vFwd);
+			rw::vulkan::setSpaceWarpTargets(swMotion, swDepth, swWidth, swHeight, swDepthFormat,
+			                                inVehicle ? 2.3f : 0.95f);
+		}else
+			rw::vulkan::setSpaceWarpTargets(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED, 0.95f);
+	}
+	if(!rw::vulkan::beginFrame(image, view, xrvk::getCurrentFoveationView())){
 		androidgame::QuestProfilerCancelAppFrame();
 		return;
 	}
@@ -559,6 +571,8 @@ gameThreadMain(android_app *app, AppState *state)
 			context.device = graphics.device;
 			context.fragmentStoresAndAtomicsEnabled =
 				graphics.fragmentStoresAndAtomicsEnabled;
+			context.fragmentDensityMapEnabled =
+				graphics.fragmentDensityMapEnabled;
 			context.enabledFeatures=graphics.enabledFeatures;
 			context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
 			context.queue = graphics.queue;
@@ -1037,6 +1051,7 @@ int RunWindowsGame(unsigned frameLimit)
     androidgame::VulkanContext context{};
     context.instance=graphics.instance; context.physicalDevice=graphics.physicalDevice;
     context.device=graphics.device; context.fragmentStoresAndAtomicsEnabled=graphics.fragmentStoresAndAtomicsEnabled;
+    context.fragmentDensityMapEnabled=graphics.fragmentDensityMapEnabled;
     context.enabledFeatures=graphics.enabledFeatures; context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
     context.queue=graphics.queue; context.queueFamilyIndex=graphics.queueFamilyIndex;
     context.width=graphics.width; context.height=graphics.height;

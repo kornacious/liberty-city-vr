@@ -13705,9 +13705,9 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +    static std::vector<CEntity*> ordered;
 +    ordered.assign(source, source+count);
 +    struct Entry { CEntity *entity; OpaqueOrder::Interval depth{}; bool eligible=false; };
-+    for(int start=0;start<count;start+=32){
-+        Entry entries[32];
-+        const int size=std::min(32,count-start);
++    for(int start=0;start<count;start+=128){
++        Entry entries[128];
++        const int size=std::min(128,count-start);
 +        for(int i=0;i<size;++i){
 +            CEntity *e=entries[i].entity=source[start+i];
 +            if(!e || !e->IsBuilding() || !e->m_rwObject ||
