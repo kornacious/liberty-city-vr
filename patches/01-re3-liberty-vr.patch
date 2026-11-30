@@ -3955,7 +3955,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  			ms_lastVehicleDeleted = 0;
  		id = ms_vehiclesLoaded[ms_lastVehicleDeleted];
  		if(id != -1 &&
-@@ -1188,7 +1209,7 @@ CStreaming::RemoveAllUnusedModels(void)
+@@ -1188,12 +1209,15 @@ CStreaming::RemoveAllUnusedModels(void)
  {
  	int i;
  
@@ -3964,7 +3964,15 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		RemoveLoadedVehicle();
  
  	for(i = NUM_DEFAULT_MODELS; i < MODELINFOSIZE; i++){
-@@ -1258,7 +1279,7 @@ int32
+ 		if(ms_aInfoForModel[i].m_loadState == STREAMSTATE_LOADED &&
+ 		   ms_aInfoForModel[i].m_flags & STREAMFLAGS_DONT_REMOVE &&
++		   // MODELFILE assets (such as Tri-Pack wheels) placed above
++		   // NUM_DEFAULT_MODELS are not in any IMG and cannot stream back in.
++		   IsObjectInCdImage(i) &&
+ 		    CModelInfo::GetModelInfo(i)->GetNumRefs() == 0) {
+ 			RemoveModel(i);
+ 			ms_aInfoForModel[i].m_loadState = STREAMSTATE_NOTLOADED;
+@@ -1258,7 +1282,7 @@ int32
  CStreaming::GetAvailableVehicleSlot(void)
  {
  	int i;
@@ -3973,7 +3981,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		if(ms_vehiclesLoaded[i] == -1)
  			return i;
  	return -1;
-@@ -1272,24 +1293,24 @@ CStreaming::AddToLoadedVehiclesList(int32 modelId)
+@@ -1272,24 +1296,24 @@ CStreaming::AddToLoadedVehiclesList(int32 modelId)
  
  	if(ms_numVehiclesLoaded < desiredNumVehiclesLoaded){
  		// still room for vehicles
@@ -4002,7 +4010,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  				ms_lastVehicleDeleted = 0;
  		}
  		id = -1;
-@@ -1307,7 +1328,7 @@ found:
+@@ -1307,7 +1331,7 @@ found:
  	}
  
  	ms_vehiclesLoaded[ms_lastVehicleDeleted++] = modelId;
@@ -4011,7 +4019,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		ms_lastVehicleDeleted = 0;
  	return true;
  }
-@@ -1711,7 +1732,7 @@ CStreaming::RequestModelStream(int32 ch)
+@@ -1711,7 +1735,7 @@ CStreaming::RequestModelStream(int32 ch)
  	int totalSize;
  	uint32 posn, size, unused;
  	int i;
@@ -4020,7 +4028,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  
  	lastPosn = CdStreamGetLastPosn();
  	imgOffset = GetCdImageOffset(lastPosn);
-@@ -1745,6 +1766,7 @@ CStreaming::RequestModelStream(int32 ch)
+@@ -1745,6 +1769,7 @@ CStreaming::RequestModelStream(int32 ch)
  	// Load up to 4 adjacent files
  	haveBigFile = 0;
  	havePed = 0;
@@ -4028,7 +4036,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  	totalSize = 0;
  	for(i = 0; i < 4; i++){
  		// no more files we can read
-@@ -1756,6 +1778,11 @@ CStreaming::RequestModelStream(int32 ch)
+@@ -1756,6 +1781,11 @@ CStreaming::RequestModelStream(int32 ch)
  		if(ms_numPriorityRequests != 0 && !ms_aInfoForModel[streamId].IsPriority())
  			break;
  
@@ -4040,7 +4048,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		// Can't load certain combinations of files together
  		if(streamId < STREAM_OFFSET_TXD){
  			if (havePed && CModelInfo::GetModelInfo(streamId)->GetModelType() == MITYPE_PED ||
-@@ -1763,8 +1790,8 @@ CStreaming::RequestModelStream(int32 ch)
+@@ -1763,8 +1793,8 @@ CStreaming::RequestModelStream(int32 ch)
  			    TxdNotLoaded(CModelInfo::GetModelInfo(streamId)->GetTxdSlot()))
  				break;
  		}else{
@@ -4051,7 +4059,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		}
  
  		// Now add the file
-@@ -1785,6 +1812,7 @@ CStreaming::RequestModelStream(int32 ch)
+@@ -1785,6 +1815,7 @@ CStreaming::RequestModelStream(int32 ch)
  		}else{
  			if(size > 200)
  				haveBigFile = 1;
@@ -4059,7 +4067,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		}
  		ms_aInfoForModel[streamId].m_loadState = STREAMSTATE_READING;
  		ms_aInfoForModel[streamId].RemoveFromList();
-@@ -1807,6 +1835,14 @@ CStreaming::RequestModelStream(int32 ch)
+@@ -1807,6 +1838,14 @@ CStreaming::RequestModelStream(int32 ch)
  	ms_channel[ch].numTries = 0;
  }
  
@@ -4074,7 +4082,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  // Load data previously read from disc
  bool
  CStreaming::ProcessLoadingChannel(int32 ch)
-@@ -1826,10 +1862,21 @@ CStreaming::ProcessLoadingChannel(int32 ch)
+@@ -1826,10 +1865,21 @@ CStreaming::ProcessLoadingChannel(int32 ch)
  	}
  
  	if(ms_channel[ch].state == CHANNELSTATE_STARTED){
@@ -4098,7 +4106,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  	}else{
  		ms_channel[ch].state = CHANNELSTATE_IDLE;
  		for(i = 0; i < 4; i++){
-@@ -1849,9 +1896,15 @@ CStreaming::ProcessLoadingChannel(int32 ch)
+@@ -1849,9 +1899,15 @@ CStreaming::ProcessLoadingChannel(int32 ch)
  				else if(CTxdStore::GetNumRefs(CModelInfo::GetModelInfo(id)->GetTxdSlot()) == 0)
  					RemoveTxd(CModelInfo::GetModelInfo(id)->GetTxdSlot());
  			}else{
@@ -4114,7 +4122,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  				if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_STARTED){
  					// queue for second part
  					ms_channel[ch].state = CHANNELSTATE_STARTED;
-@@ -2043,7 +2096,7 @@ CStreaming::LoadAllRequestedModels(bool priority)
+@@ -2043,7 +2099,7 @@ CStreaming::LoadAllRequestedModels(bool priority)
  
  		MakeSpaceFor(streamSizes[nextChannel] * CDSTREAM_SECTOR_SIZE);
  		ConvertBufferToObject(ms_pStreamingBuffer[nextChannel], streamIds[nextChannel]);
@@ -4123,7 +4131,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  			FinishLoadingLargeFile(ms_pStreamingBuffer[nextChannel], streamIds[nextChannel]);
  
  		if(streamIds[nextChannel] < STREAM_OFFSET_TXD){
-@@ -2095,7 +2148,7 @@ CStreaming::LoadAllRequestedModels(bool priority)
+@@ -2095,7 +2151,7 @@ CStreaming::LoadAllRequestedModels(bool priority)
  
  			MakeSpaceFor(size * CDSTREAM_SECTOR_SIZE);
  			ConvertBufferToObject(ms_pStreamingBuffer[0], streamId);
@@ -4132,7 +4140,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  				FinishLoadingLargeFile(ms_pStreamingBuffer[0], streamId);
  
  			if(streamId < STREAM_OFFSET_TXD){
-@@ -2122,21 +2175,21 @@ CStreaming::LoadAllRequestedModels(bool priority)
+@@ -2122,21 +2178,21 @@ CStreaming::LoadAllRequestedModels(bool priority)
  void
  CStreaming::FlushChannels(void)
  {
@@ -4157,7 +4165,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  		ProcessLoadingChannel(1);
  }
  
-@@ -2185,7 +2238,21 @@ CStreaming::UpdateMemoryUsed(void)
+@@ -2185,7 +2241,21 @@ CStreaming::UpdateMemoryUsed(void)
  #endif
  }
  
@@ -4180,7 +4188,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  
  void
  CStreaming::AddModelsToRequestList(const CVector &pos)
-@@ -2195,11 +2262,12 @@ CStreaming::AddModelsToRequestList(const CVector &pos)
+@@ -2195,11 +2265,12 @@ CStreaming::AddModelsToRequestList(const CVector &pos)
  	int ix, iy;
  	int dx, dy, d;
  	CSector *sect;
@@ -4197,7 +4205,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  
  	ixmin = CWorld::GetSectorIndexX(xmin);
  	if(ixmin < 0) ixmin = 0;
-@@ -2244,6 +2312,7 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list, float x, float y, float
+@@ -2244,6 +2315,7 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list, float x, float y, float
  	CEntity *e;
  	float lodDistSq;
  	CVector2D pos;
@@ -4205,7 +4213,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  
  	for(node = list.first; node; node = node->next){
  		e = (CEntity*)node->item;
-@@ -2257,7 +2326,7 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list, float x, float y, float
+@@ -2257,7 +2329,7 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list, float x, float y, float
  			CTimeModelInfo *mi = (CTimeModelInfo*)CModelInfo::GetModelInfo(e->GetModelIndex());
  			if (mi->GetModelType() != MITYPE_TIME || CClock::GetIsTimeInRange(mi->GetTimeOn(), mi->GetTimeOff())) {
  				lodDistSq = sq(mi->GetLargestLodDistance());
@@ -4214,7 +4222,7 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  				pos = CVector2D(e->GetPosition());
  				if(xmin < pos.x && pos.x < xmax &&
  				   ymin < pos.y && pos.y < ymax &&
-@@ -2295,6 +2364,14 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list)
+@@ -2295,6 +2367,14 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list)
  void
  CStreaming::DeleteFarAwayRwObjects(const CVector &pos)
  {
