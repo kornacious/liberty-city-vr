@@ -698,7 +698,9 @@ def prepare(archive, data, seven_zip, output=None):
     for ide in (base / "data").rglob("*.ide"):
         used_ids.update(map(int, re.findall(r"(?m)^[ \t]*(\d+)\s*,", ide.read_text(encoding="latin1"))))
     require(not used_ids.intersection({151, 152, 153, 156, 157}), "Bonus vehicle IDs already in use")
-    slots = [slot for slot in range(167, 200) if slot not in used_ids]
+    # IDs 185–199 include cutscene objects and hardcoded debris/body parts.
+    # The engine relocates conflicting wheels from older packs to 5492–5499.
+    slots = [slot for slot in (*range(167, 185), *range(5480, 5492)) if slot not in used_ids]
 
     def extract(member, output=subprocess.PIPE):
         return subprocess.run([seven_zip, "x", "-so", str(archive), PREFIX + member],

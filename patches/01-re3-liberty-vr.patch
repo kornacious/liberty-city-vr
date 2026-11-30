@@ -1839,7 +1839,7 @@ index 0534406599ab705ab20093b976be81e52f3abe73..b91f2be4da337b451100d5d14df51186
  
  void
 diff --git a/src/core/FileLoader.cpp b/src/core/FileLoader.cpp
-index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..b9603c56126a0335a79594ad15345e7c6bfbfb51 100644
+index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..7292a4989db39a2a19ef4c5a0818e76acc67a649 100644
 --- a/src/core/FileLoader.cpp
 +++ b/src/core/FileLoader.cpp
 @@ -1,4 +1,5 @@
@@ -1965,6 +1965,44 @@ index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..b9603c56126a0335a79594ad15345e7c
  	mi->m_bIsDoubleSided = !!(flags & 0x200000);
  	// new value otherwise unused
  	mi->m_bCanBeIgnored =  !!(flags & 0x10000);
+@@ -1088,6 +1154,17 @@
+ #endif
+ 
+ #endif
++}
++
++// Older Tri-Pack IDEs assigned some wheels to the hardcoded debris and body
++// part IDs. Keep their DFF frame names and move those model slots above the
++// Classic map IDs so the engine's stock temporary collision models survive.
++static int
++LegacyTriPackWheelSlot(int id)
++{
++	if(ModelSets::IsTriPackActive() && id >= MI_CAR_DOOR && id <= MI_BODYPARTB)
++		return MODELINFOSIZE - 1 - (MI_BODYPARTB - id);
++	return id;
+ }
+ 
+ void
+@@ -1125,6 +1202,8 @@
+ 		break;
+ 	}
+ 
++	if(strncmp(model, "triwheel", 8) == 0)
++		id = LegacyTriPackWheelSlot(id);
+ 	mi = CModelInfo::AddSimpleModel(id);
+ 	mi->SetModelName(model);
+ 	mi->SetNumAtomics(numObjs);
+@@ -1278,7 +1357,9 @@
+ 	mi->m_compRules = comprules;
+ 
+ 	if(strcmp(type, "car") == 0){
+-		mi->m_wheelId = misc;
++		const int wheelId = LegacyTriPackWheelSlot(misc);
++		auto *wheel = wheelId == misc ? nil : CModelInfo::GetModelInfo(wheelId);
++		mi->m_wheelId = wheel && strncmp(wheel->GetModelName(), "triwheel", 8) == 0 ? wheelId : misc;
+ 		mi->m_wheelScale = wheelScale;
+ 		mi->m_vehicleType = VEHICLE_TYPE_CAR;
+ 	}else if(strcmp(type, "boat") == 0){
 diff --git a/src/core/FileMgr.cpp b/src/core/FileMgr.cpp
 index e22cf889edb849228ce096a13f4aa39b939213db..8096440d70aaf79fe852563482857746fcafa721 100644
 --- a/src/core/FileMgr.cpp
