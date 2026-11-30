@@ -37,7 +37,9 @@ Fresh installations request:
 - adaptive Physics Director V2, QUALITY preset, with an ORIGINAL/OFF fallback
 - stock vehicle visual LOD behavior
 - generated mipmaps enabled and stereo MSAA OFF (1x)
-- ragdolls and vehicle deformation OFF
+- hardware Fragment Density Map foveated rendering set to MEDIUM on Quest (OFF on desktop)
+- GPU Hi-Z World Occlusion, World Backface Culling, Static Instancing, Static Submission Cache, Static Mesh Frustum Culling, Static and Cross-Object Texture Array Batching, Opaque Mesh Batching, Opaque World Fast Path, and Masked Alpha Pass Skip enabled
+- OpenXR SpaceWarp, Opaque Order Experiment, Classic Foliage Cutout, ragdolls and vehicle deformation OFF
 
 Saved preferences normally take precedence. The one-time Quest baseline
 migration initializes older settings, and its version 2 migration resets render
@@ -48,7 +50,9 @@ high-resolution allocation fails, the next launch recovers to 100% and records
 the fallback instead of continuing to claim the unavailable scale.
 
 Stereo MSAA is a player setting with OFF/2X/4X choices; restart after changing
-it. Temporal AA/SGSR and runtime-only foveation remain disabled research paths.
+it. Hardware foveated rendering (OFF/LOW/MEDIUM/HIGH/DYNAMIC) and experimental
+OpenXR SpaceWarp are live OpenXR settings under Graphics > Optimizations.
+Temporal AA/SGSR remains a disabled research path.
 
 ## Logs and updates
 

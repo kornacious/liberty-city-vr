@@ -215,15 +215,15 @@ static int gLodFadeTransitions = 0;
 static int gFxaaIntegerStencil = 0;
 static int gOpaqueWorldAlphaFastPath = 1;
 static int gOpaqueOrderExperiment = 0;
-static int gOpaqueMeshBatch = 0;
-static int gStaticInstances = 0;
-static int gStaticSubmissionCache = 0;
-static int gStaticMeshCull = 0;
-static int gStaticArrayBatch = 0;
-static int gCrossArrayBatch = 0;
-static int gWorldBackface = 0;
-static int gWorldOcclusion = 0;
-static int gMaskedAlphaPassSkip = 0;
+static int gOpaqueMeshBatch = 1;
+static int gStaticInstances = 1;
+static int gStaticSubmissionCache = 1;
+static int gStaticMeshCull = 1;
+static int gStaticArrayBatch = 1;
+static int gCrossArrayBatch = 1;
+static int gWorldBackface = 1;
+static int gWorldOcclusion = 1;
+static int gMaskedAlphaPassSkip = 1;
 static int gClassicFoliageCutout = 0;
 static int gFoveationLevel =
 #ifdef __ANDROID__
@@ -1377,15 +1377,15 @@ LoadVrSettings(void)
 	gFxaaIntegerStencil = GetPrivateProfileIntA("VR", "FxaaIntegerStencil", 0, ".\\vr_settings.ini") != 0;
 	gWorldLodMode = WorldLodPolicy::ClampMode(GetPrivateProfileIntA("VR", "WorldLodMode", WorldLodPolicy::On, ".\\vr_settings.ini"));
 	gOpaqueOrderExperiment = GetPrivateProfileIntA("VR", "OpaqueOrderExperiment", 0, ".\\vr_settings.ini") != 0;
-	gWorldOcclusion = GetPrivateProfileIntA("VR", "WorldOcclusion", 0, ".\\vr_settings.ini") != 0;
-	gWorldBackface = GetPrivateProfileIntA("VR", "WorldBackface", 0, ".\\vr_settings.ini") != 0;
-	gStaticInstances = GetPrivateProfileIntA("VR", "StaticInstances", 0, ".\\vr_settings.ini") != 0;
-	gStaticSubmissionCache = GetPrivateProfileIntA("VR", "StaticSubmissionCache", 0, ".\\vr_settings.ini") != 0;
-	gStaticMeshCull = GetPrivateProfileIntA("VR", "StaticMeshCull", 0, ".\\vr_settings.ini") != 0;
-	gStaticArrayBatch = GetPrivateProfileIntA("VR", "StaticArrayBatch", 0, ".\\vr_settings.ini") != 0;
-	gCrossArrayBatch = GetPrivateProfileIntA("VR", "CrossArrayBatch", 0, ".\\vr_settings.ini") != 0;
-	gOpaqueMeshBatch = GetPrivateProfileIntA("VR", "OpaqueMeshBatch", 0, ".\\vr_settings.ini") != 0;
-	gMaskedAlphaPassSkip = GetPrivateProfileIntA("VR", "MaskedAlphaPassSkip", 0, ".\\vr_settings.ini") != 0;
+	gWorldOcclusion = GetPrivateProfileIntA("VR", "WorldOcclusion", 1, ".\\vr_settings.ini") != 0;
+	gWorldBackface = GetPrivateProfileIntA("VR", "WorldBackface", 1, ".\\vr_settings.ini") != 0;
+	gStaticInstances = GetPrivateProfileIntA("VR", "StaticInstances", 1, ".\\vr_settings.ini") != 0;
+	gStaticSubmissionCache = GetPrivateProfileIntA("VR", "StaticSubmissionCache", 1, ".\\vr_settings.ini") != 0;
+	gStaticMeshCull = GetPrivateProfileIntA("VR", "StaticMeshCull", 1, ".\\vr_settings.ini") != 0;
+	gStaticArrayBatch = GetPrivateProfileIntA("VR", "StaticArrayBatch", 1, ".\\vr_settings.ini") != 0;
+	gCrossArrayBatch = GetPrivateProfileIntA("VR", "CrossArrayBatch", 1, ".\\vr_settings.ini") != 0;
+	gOpaqueMeshBatch = GetPrivateProfileIntA("VR", "OpaqueMeshBatch", 1, ".\\vr_settings.ini") != 0;
+	gMaskedAlphaPassSkip = GetPrivateProfileIntA("VR", "MaskedAlphaPassSkip", 1, ".\\vr_settings.ini") != 0;
 	gClassicFoliageCutout = GetPrivateProfileIntA("VR", "ClassicFoliageCutout", 0, ".\\vr_settings.ini") != 0;
 	gFoveationLevel = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"FoveationLevel",

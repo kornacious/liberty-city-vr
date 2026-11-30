@@ -3,6 +3,50 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.7 — Release Candidate
+
+Changes since the 0.9.6 release notes through `58f07fa`, plus updated default
+rendering optimizations. Quest 3 and Windows PCVR retain release-candidate
+status. Linux PCVR remains experimental. Quest 2 installation remains
+experimental pending hardware validation.
+
+### Tri-Pack III modset (Classic assets)
+
+- Added **Tri-Pack III** modset support for Classic PC assets, including the
+  60-vehicle pack with per-model VR cockpit, mirror, speedometer and radio
+  calibrations, a Release or Beta Police Car choice, Tri-Pack weapon fits,
+  an airport runway test scenario, and Setup/Manager installation workflows.
+- Enabled Tri-Pack III alongside Upstate Liberty, fixed Tri-Pack particle
+  transparency, kept Tri-Pack wheels out of reserved vehicle debris slots, and
+  kept non-IMG `MODELFILE` assets resident across save loads.
+
+### Rendering and runtime optimizations
+
+- Added Vulkan/OpenXR renderer optimizations: hardware Fragment Density Map
+  foveated rendering (`OFF`, `LOW`, `MEDIUM`, `HIGH`, `DYNAMIC`; defaults to
+  `MEDIUM` on Android), GPU compute Hi-Z world occlusion culling across both
+  eyes for all entities (buildings, vehicles, peds and objects) with
+  compatibility for world backface culling, improved static instancing and
+  texture-array batching, and experimental OpenXR SpaceWarp motion-vector
+  frame synthesis (opt-in).
+- Pre-enabled the high-impact rendering optimizations by default in VR
+  settings: **World Occlusion** (GPU Hi-Z), **World Backface Cull**,
+  **Static Instancing**, **Static Submission Cache**, **Static Mesh Frustum
+  Cull**, **Static Texture Array Batching**, **Cross-Object Array Batching**,
+  **Opaque Mesh Batch**, and **Masked Alpha Pass Skip**. Experimental
+  SpaceWarp, Opaque Order Experiment and Classic Foliage Cutout remain opt-in.
+
+### Setup, Manager and packaging
+
+- Added Windows and Linux PCVR release installer creation to the Manager
+  (native Windows ZIP and WSL-assisted experimental Linux tarball on Windows,
+  native tarball on Linux).
+- Improved PCVR builds with an optional desktop renderer debug viewer,
+  portable Vulkan SDK support and persistent Windows dependency handling.
+- Set Night Shift as the PCVR game icon and shortcut artwork.
+- Updated Android, CMake, Vulkan, diagnostic, Manager and in-game versions to
+  **0.9.7**, with Android and OpenXR application version codes set to **907**.
+
 ## 0.9.6 — Release Candidate
 
 Changes since the 0.9.5 release notes through `a71b14b`. Quest 3 and Windows

@@ -137,7 +137,7 @@ they contain no game data. Tests exercise seek, pause, loop, output replacement,
 stream replacement and shutdown. Audio callback counters are diagnostics, not
 measurements of headset latency.
 
-Windows PCVR retains release-candidate status in 0.9.6. In 0.9.5 the maintainer completed the
+Windows PCVR retains release-candidate status in 0.9.7. In 0.9.5 the maintainer completed the
 main story, all payphone missions and the off-road missions with Original Xbox
 assets and Upstate Liberty enabled. Linux PCVR remains experimental pending a
 native mission-progression retest. A later Linux playtest confirmed the crowded-scene

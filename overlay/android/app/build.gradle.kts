@@ -118,8 +118,8 @@ android {
 		// Quest 3 / 3S ship Android 12L or newer. Nothing below that is a target.
 		minSdk = 32
 		targetSdk = 35
-		versionCode = 906
-		versionName = "0.9.6"
+		versionCode = 907
+		versionName = "0.9.7"
 
 		ndk {
 			abiFilters += "arm64-v8a"
