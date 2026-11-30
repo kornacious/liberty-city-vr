@@ -129,12 +129,123 @@ def font_assets(source):
     return make_txd(source, textures)
 
 
+# Tri-Pack III's particle.txd replaces shad_exp with solid white at alpha 0
+# (turning additive streetlight/explosion pools into solid rectangles),
+# downsizes shad_car to 32x32, and re-compresses unchanged stock coronas,
+# clouds and shadows with lossy DXT1/DXT3 blocks. Retain the smooth PC Classic
+# originals for those entries.
+STOCK_PARTICLES = (
+    "shad_exp", "shad_car", "shad_ped", "shad_heli",
+    "coronastar", "corona", "coronaringa", "coronacircle",
+    "coronahex", "coronareflect", "streek",
+    "cloud1", "cloud2", "cloud3",
+)
+# Drawn with rwBLENDONE/rwBLENDONE (ignoring texture alpha), but stored in
+# Tri-Pack III as straight 32-bit BGRA with non-black RGB behind alpha=0.
+PREMULTIPLY_OPAQUE_PARTICLES = ("headlight", "cloudhilit")
+# Drawn with both additive ONE/ONE (PARTICLE_TREE_LEAVES) and alpha blend
+# SRCALPHA/INVSRCALPHA (PARTICLE_DEBRIS); keep alpha intact while blacking RGB
+# by alpha so additive passes never show the solid green background.
+PREMULTIPLY_ALPHA_PARTICLES = ("gameleaf01_64",)
+DEFAULT_FILTER_ADDRESSING = 0x00001102  # LINEAR, WRAP, WRAP
+
+
+def decode_dxt3_bgra(data, width, height):
+    out = bytearray(width * height * 4)
+    blocks_x = max(1, (width + 3) // 4)
+    blocks_y = max(1, (height + 3) // 4)
+    require(len(data) >= blocks_x * blocks_y * 16, "Truncated DXT3 particle texture")
+    for by in range(blocks_y):
+        for bx in range(blocks_x):
+            offset = (by * blocks_x + bx) * 16
+            c0, c1, indices = struct.unpack_from("<HHI", data, offset + 8)
+            r0, g0, b0 = ((c0 >> 11) & 31) * 255 // 31, ((c0 >> 5) & 63) * 255 // 63, (c0 & 31) * 255 // 31
+            r1, g1, b1 = ((c1 >> 11) & 31) * 255 // 31, ((c1 >> 5) & 63) * 255 // 63, (c1 & 31) * 255 // 31
+            lut = (
+                (b0, g0, r0),
+                (b1, g1, r1),
+                ((2 * b0 + b1) // 3, (2 * g0 + g1) // 3, (2 * r0 + r1) // 3),
+                ((b0 + 2 * b1) // 3, (g0 + 2 * g1) // 3, (r0 + 2 * r1) // 3),
+            )
+            for py in range(4):
+                y = by * 4 + py
+                if y >= height:
+                    continue
+                for px in range(4):
+                    x = bx * 4 + px
+                    if x >= width:
+                        continue
+                    slot = py * 4 + px
+                    alpha_byte = data[offset + (slot >> 1)]
+                    alpha = ((alpha_byte >> 4) if (slot & 1) else (alpha_byte & 0xF)) * 17
+                    b, g, r = lut[(indices >> (slot * 2)) & 3]
+                    dst = (y * width + x) * 4
+                    out[dst:dst + 4] = bytes((b, g, r, alpha))
+    return out
+
+
+def premultiply_particle_texture(part, keep_alpha):
+    kind, version, payload = part
+    parts = list(chunks(payload))
+    raster = one(parts, 1)[2]
+    platform, filter_addr = struct.unpack_from("<II", raster, 0)
+    require(platform == 8, "Unexpected Tri-Pack particle raster platform")
+    rformat, _, width, height, depth, mips, rtype, comp = struct.unpack_from("<IIHHBBBB", raster, 72)
+    require(mips == 1 and rtype == 4, "Unexpected Tri-Pack particle raster layout")
+    pixel_size = struct.unpack_from("<I", raster, 88)[0]
+    raw = raster[92:92 + pixel_size]
+    if comp == 0 and depth == 32:
+        require(len(raw) == width * height * 4, "Truncated 32-bit Tri-Pack particle texture")
+        pixels = bytearray(raw)
+    elif comp == 3:
+        pixels = decode_dxt3_bgra(raw, width, height)
+    else:
+        raise ValueError(f"Unsupported Tri-Pack particle raster format {rformat:#x}/{comp}")
+    for i in range(0, len(pixels), 4):
+        alpha = pixels[i + 3]
+        pixels[i] = (pixels[i] * alpha + 127) // 255
+        pixels[i + 1] = (pixels[i + 1] * alpha + 127) // 255
+        pixels[i + 2] = (pixels[i + 2] * alpha + 127) // 255
+        if not keep_alpha:
+            pixels[i + 3] = 255
+    new_filter = filter_addr or DEFAULT_FILTER_ADDRESSING
+    mask = raster[40:72] if keep_alpha else b"\0" * 32
+    new_format = 0x0500 if keep_alpha else 0x0600
+    header = (struct.pack("<II", platform, new_filter) + raster[8:40] + mask +
+              struct.pack("<IIHHBBBBI", new_format, 1 if keep_alpha else 0,
+                          width, height, 32, 1, 4, 0, len(pixels)))
+    return kind, version, replace(parts, 1, header + bytes(pixels))
+
+
+def normalize_particle_filter(part):
+    kind, version, payload = part
+    parts = list(chunks(payload))
+    raster = one(parts, 1)[2]
+    platform, filter_addr = struct.unpack_from("<II", raster, 0)
+    if platform != 8 or filter_addr != 0:
+        return part
+    raster = struct.pack("<II", platform, DEFAULT_FILTER_ADDRESSING) + raster[8:]
+    return kind, version, replace(parts, 1, raster)
+
+
 def particle_assets(base, texture_pack, config_pack):
     stock_txd = (base / "models/particle.txd").read_bytes()
     _, _, textures = texture_parts(texture_pack)
     _, _, stock_textures = texture_parts(stock_txd)
-    for name, texture in stock_textures.items():
-        textures.setdefault(name, texture)
+    for key in STOCK_PARTICLES:
+        require(key in stock_textures, f"Missing PC Classic particle texture {key}")
+        textures[key] = stock_textures[key]
+    for key in PREMULTIPLY_OPAQUE_PARTICLES:
+        require(key in textures, f"Missing Tri-Pack particle texture {key}")
+        textures[key] = premultiply_particle_texture(textures[key], keep_alpha=False)
+    for key in PREMULTIPLY_ALPHA_PARTICLES:
+        require(key in textures, f"Missing Tri-Pack particle texture {key}")
+        textures[key] = premultiply_particle_texture(textures[key], keep_alpha=True)
+    for key in list(textures):
+        if key not in STOCK_PARTICLES:
+            textures[key] = normalize_particle_filter(textures[key])
+    for key, texture in stock_textures.items():
+        textures.setdefault(key, texture)
 
     def rows(text):
         return [row.split() for line in text.splitlines()
@@ -698,9 +809,10 @@ def prepare(archive, data, seven_zip, output=None):
     for ide in (base / "data").rglob("*.ide"):
         used_ids.update(map(int, re.findall(r"(?m)^[ \t]*(\d+)\s*,", ide.read_text(encoding="latin1"))))
     require(not used_ids.intersection({151, 152, 153, 156, 157}), "Bonus vehicle IDs already in use")
-    # IDs 185–199 include cutscene objects and hardcoded debris/body parts.
-    # The engine relocates conflicting wheels from older packs to 5492–5499.
-    slots = [slot for slot in (*range(167, 185), *range(5480, 5492)) if slot not in used_ids]
+    # IDs 185–199 include cutscene objects and hardcoded debris/body parts, and
+    # 5480–5499 overlap Upstate Liberty's Ghost Town LOD models. IDs 3440–3459
+    # are unused in both PC Classic and Upstate Liberty.
+    slots = [slot for slot in (*range(167, 185), *range(3440, 3460)) if slot not in used_ids]
 
     def extract(member, output=subprocess.PIPE):
         return subprocess.run([seven_zip, "x", "-so", str(archive), PREFIX + member],

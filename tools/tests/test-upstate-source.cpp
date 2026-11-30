@@ -3,9 +3,12 @@
 #include <cstring>
 #include <vector>
 #include "../../overlay/src/core/QuestUpstatePackage.h"
+#include "../../overlay/src/core/PcTriPack.h"
 // Isolate engine initialization; use production helpers at the overlay boundary.
+namespace VehiclePlacement { inline constexpr int TriPackSet = 3; }
 namespace QuestUpstate {
 static std::string root;
+static bool Active() { return true; }
 static const char *Resolve(const char *path, char *out, size_t size) {
  if(root.empty()) return path;
  const char *relative=questpackage::RelativeFile(root,root,path);
@@ -17,6 +20,7 @@ static const char *Resolve(const char *path, char *out, size_t size) {
 static bool IsAssetPath(const char *path) { return questpackage::IsPackageAssetPath(root,path); }
 }
 #define LCVR_UPSTATE_ENGINE 1
+#define LCVR_PC_TRI_PACK 1
 #define main ClassicFixtureMain
 #include "test-modelset-profiles.cpp"
 #undef main
@@ -87,6 +91,42 @@ int main()
  std::filesystem::remove(root/"variants/xbox/models/gta3.dir");reset(root);
  require(GetActive()==MODEL_SET_CLASSIC,"incomplete Xbox source falls back while retaining Upstate");
  require(QuestUpstate::IsAssetPath(ResolveAssetPath("data/main.scm",out,sizeof(out))),"mod remains active after Xbox fallback");
+ // Verify Tri-Pack III activates on PC Classic under Upstate while keeping
+ // Upstate's expanded radar tiles (ul.img, layer 2) above tripack-radar.img (layer 1).
+ {
+  auto hashFile=[](const std::filesystem::path &path){
+   std::ifstream stream(path,std::ios::binary); questpackage::Sha256 sha; char buf[1024];
+   while(stream.read(buf,sizeof(buf))||stream.gcount()) sha.update(buf,size_t(stream.gcount()));
+   return sha.finish();
+  };
+  auto pc=root/"variants/pc"; touch(pc/"data/default.ide");
+  auto tp=root/"mods/tri-pack-iii";
+  const char *tpFiles[]={
+   "models/tripack.img","models/tripack.dir",
+   "data/default.dat","data/default.ide","models/generic/triwheels.dff","models/generic/triwheels.txd",
+   "models/tripack-beta.dir","data/carcols-beta.dat","models/coll/vehicles.col","data/carcols.dat",
+   "models/hud.txd","models/tripack-radar.img","models/tripack-radar.dir"
+  };
+  for(const char *rel:tpFiles) touch(tp/rel);
+  std::ofstream inv(tp/"inventory.txt");
+  inv<<"LCVR_TRI_PACK_PC_11\n"
+     <<hashFile(pc/"data/default.dat")<<'\n'
+     <<hashFile(pc/"data/default.ide")<<'\n'
+     <<hashFile(pc/"models/gta3.dir")<<'\n';
+  for(const char *rel:tpFiles) inv<<hashFile(tp/rel)<<'\n';
+  inv.close();
+  settings["ModelSet"]=0; settings["TriPackVehicles"]=1; settings["TriPackHudRadar"]=1;
+  reset(root);
+  require(IsTriPackAvailable()&&IsTriPackActive()&&IsTriPackHudActive(),"Tri-Pack III activates on PC Classic with Upstate Liberty");
+  require(GetArchivePriority(mod.c_str())==2,"Upstate archive remains layer 2");
+  require(GetArchivePriority(TriPackArchivePath())==2,"Tri-Pack vehicle archive uses layer 2");
+  require(GetArchivePriority(TriPackRadarArchivePath())==1,"Tri-Pack radar archive stays below Upstate ul.img (layer 2) and above gta3.img (layer 0)");
+  require(QuestUpstate::IsAssetPath(ResolveAssetPath("data/main.scm",out,sizeof(out))),"Upstate script keeps precedence with Tri-Pack active");
+  require(std::string(ResolveAssetPath("data/default.ide",out,sizeof(out))).find("mods/tri-pack-iii/data/default.ide")!=std::string::npos,"Tri-Pack default.ide resolves with Upstate active");
+  require(std::string(ResolveAssetPath("models/hud.txd",out,sizeof(out))).find("mods/tri-pack-iii/models/hud.txd")!=std::string::npos,"Tri-Pack hud.txd resolves with Upstate active");
+  variant(root,1); settings["ModelSet"]=1; reset(root);
+  require(!IsTriPackAvailable(),"Tri-Pack III stays inactive when Xbox Asset Source is selected");
+ }
  std::filesystem::remove_all(root);
- printf("PASS %d production Upstate/Xbox routing and priority checks\n",checks);
+ printf("PASS %d production Upstate/Xbox/Tri-Pack routing and priority checks\n",checks);
 }

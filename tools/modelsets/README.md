@@ -27,8 +27,10 @@ Preparing the pack requires Python 3.11 or later and full 7-Zip with RAR
 support. Both tools can discover these locally or use the executables you
 select in Settings or Setup help. The tools prepare the pack inside the
 isolated PCVR data directory. New managed installs enable the HD assets in
-PC Classic by default. You can adjust them under **Assets → Tri-Pack III**.
-The pack requires the Classic engine and PC Classic game data.
+PC Classic by default. You can adjust them under **Appearance → Tri-Pack III**.
+The pack requires PC Classic game data and works with both the base engine and
+Upstate Liberty (where Upstate's `radar00`–`radar27` map tiles stay above
+Tri-Pack's base-city radar archive so the expanded map remains visible).
 
 ### Command-line preparation
 
@@ -94,7 +96,11 @@ font textures independently of **HD HUD & Radar**. A full restart applies
 the change. Polish, Russian and Japanese use their separate font atlases.
 
 **Assets → Tri-Pack III → HD Particles** switches the particle textures and
-matching effect definitions together. It works independently of the other
+matching effect definitions together. Preparation retains PC Classic's smooth
+coronas, clouds and ground shadow masks where the pack's copy is blank or
+lossy, premultiplies straight-RGBA additive sprites (`headlight`, `cloudhilit`,
+`gameleaf01_64`) so GTA III's additive blend modes respect their transparency,
+and normalizes missing TXD sampler flags. It works independently of the other
 Tri-Pack settings and applies after a full restart.
 
 **Assets → Tri-Pack III → HD Claude** switches Claude's gameplay model and

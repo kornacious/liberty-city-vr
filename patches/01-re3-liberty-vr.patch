@@ -1839,7 +1839,7 @@ index 0534406599ab705ab20093b976be81e52f3abe73..b91f2be4da337b451100d5d14df51186
  
  void
 diff --git a/src/core/FileLoader.cpp b/src/core/FileLoader.cpp
-index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..7292a4989db39a2a19ef4c5a0818e76acc67a649 100644
+index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..6ff3fabae911f24fdab6a70e757be0bbb5b38ec1 100644
 --- a/src/core/FileLoader.cpp
 +++ b/src/core/FileLoader.cpp
 @@ -1,4 +1,5 @@
@@ -1965,25 +1965,34 @@ index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..7292a4989db39a2a19ef4c5a0818e76a
  	mi->m_bIsDoubleSided = !!(flags & 0x200000);
  	// new value otherwise unused
  	mi->m_bCanBeIgnored =  !!(flags & 0x10000);
-@@ -1088,6 +1154,17 @@
+@@ -1090,6 +1156,26 @@ SetModelInfoFlags(CSimpleModelInfo *mi, uint32 flags)
  #endif
+ }
  
- #endif
-+}
-+
 +// Older Tri-Pack IDEs assigned some wheels to the hardcoded debris and body
-+// part IDs. Keep their DFF frame names and move those model slots above the
-+// Classic map IDs so the engine's stock temporary collision models survive.
++// part IDs, or to 5480-5491 which overlap Upstate Liberty's Ghost Town LOD
++// models. Keep their DFF frame names and move conflicting wheel slots to
++// unused IDs so both Classic and Upstate models survive.
 +static int
 +LegacyTriPackWheelSlot(int id)
 +{
-+	if(ModelSets::IsTriPackActive() && id >= MI_CAR_DOOR && id <= MI_BODYPARTB)
++	if(!ModelSets::IsTriPackActive()) return id;
++	if(QuestUpstate::Active()){
++		if(id >= 5480 && id <= 5491)
++			return 3440 + (id - 5480);
++		if(id >= MI_CAR_DOOR && id <= MI_BODYPARTB)
++			return 3452 + (id - MI_CAR_DOOR);
++		return id;
++	}
++	if(id >= MI_CAR_DOOR && id <= MI_BODYPARTB)
 +		return MODELINFOSIZE - 1 - (MI_BODYPARTB - id);
 +	return id;
- }
- 
++}
++
  void
-@@ -1125,6 +1202,8 @@
+ CFileLoader::LoadObject(const char *line)
+ {
+@@ -1125,6 +1211,8 @@ CFileLoader::LoadObject(const char *line)
  		break;
  	}
  
@@ -1992,7 +2001,7 @@ index f6581e9ea300bcc6e0ead6ac3a3cce68727128d0..7292a4989db39a2a19ef4c5a0818e76a
  	mi = CModelInfo::AddSimpleModel(id);
  	mi->SetModelName(model);
  	mi->SetNumAtomics(numObjs);
-@@ -1278,7 +1357,9 @@
+@@ -1278,7 +1366,9 @@ CFileLoader::LoadVehicleObject(const char *line)
  	mi->m_compRules = comprules;
  
  	if(strcmp(type, "car") == 0){
@@ -4771,10 +4780,10 @@ index 1c2aee00aef36be7475dc34b1f88a57141eedd5d..02985a62b059c0cd94136f593ba19c5d
  
  #define Clamp2(v, center, radius) ((v) > (center) ? Min(v, center + radius) : Max(v, center - radius))
 diff --git a/src/core/config.h b/src/core/config.h
-index 085490f1e71b0e16105f4543558af753d798931e..768b9685825ac85ad343aa899856735120c2fa31 100644
+index 085490f1e71b0e16105f4543558af753d798931e..e1b68b75a355210088d0f73fc7202b86869aa70c 100644
 --- a/src/core/config.h
 +++ b/src/core/config.h
-@@ -6,6 +6,12 @@
+@@ -6,45 +6,62 @@
  #define VANILLA_DEFINES
  #endif
  
@@ -4787,7 +4796,9 @@ index 085490f1e71b0e16105f4543558af753d798931e..768b9685825ac85ad343aa8998567351
  enum Config {
  	NUMPLAYERS = 1,	// 4 on PS2
  
-@@ -14,37 +20,48 @@ enum Config {
+ 	NUMCDIMAGES = 12, // gta3.img duplicates (not used on PC)
+-	MAX_CDIMAGES = 8, // additional cdimages
++	MAX_CDIMAGES = 16, // additional cdimages
  	MAX_CDCHANNELS = 5,
  
  	MODELINFOSIZE = 5500,	// 3150 on PS2

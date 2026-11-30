@@ -203,7 +203,7 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
                 catch (IOException error) { log.Write("The previous Tri-Pack III package was retained at " + backup + ". " + error.Message); }
                 catch (UnauthorizedAccessException error) { log.Write("The previous Tri-Pack III package was retained at " + backup + ". " + error.Message); }
             }
-            log.Write("Tri-Pack III installed. Launch PC Classic and use Assets → Tri-Pack III to adjust its settings.");
+            log.Write("Tri-Pack III installed. Select Asset Source: PC and use Appearance → Tri-Pack III to adjust its settings.");
         }
         finally { Directory.Delete(job, recursive: true); }
     }

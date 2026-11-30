@@ -5139,7 +5139,9 @@ DrawQuestTriPackPage(void)
 		ModelSets::IsTriPackClaudeActive() ? "ON" : "OFF");
 	DrawVrMenuText(row, VR_MENU_WIDTH/2, 696, 2, 245, 205, 90);
 	const char *status = gVrTriPackSaveFailed ? "COULD NOT SAVE SETTING" :
-		!available ? "REQUIRES A PREPARED PC CLASSIC PACKAGE AND BASE GAME" :
+		!available ? (ModelSets::GetActive() != ModelSets::MODEL_SET_CLASSIC ?
+			"SWITCH ASSET SOURCE TO PC AND RESTART" :
+			"INSTALL TRI-PACK III IN MANAGER OR SETUP") :
 		requested != active || (active && policeAvailable &&
 		ModelSets::IsTriPackPoliceBetaRequested() != ModelSets::IsTriPackPoliceBetaActive()) ||
 		(hudAvailable && ModelSets::IsTriPackHudRequested() != ModelSets::IsTriPackHudActive()) ||

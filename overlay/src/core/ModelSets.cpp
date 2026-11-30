@@ -24,8 +24,8 @@
 #define ALOG(...) __android_log_print(ANDROID_LOG_INFO, "LibertyVR", __VA_ARGS__)
 #define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LibertyVR", __VA_ARGS__)
 #else
-#define ALOG(...)
-#define ALOGE(...)
+#define ALOG(...) ((void)0)
+#define ALOGE(...) ((void)0)
 #endif
 
 #ifdef _WIN32
@@ -309,7 +309,7 @@ void InitializeStartup(const char *gameRoot)
     gActiveModelSet = gRequestedModelSet = selected == 1 ? MODEL_SET_MODERN : MODEL_SET_CLASSIC;
     gContentRoot = selected < 0 ? "" : assetvariants::ContentRoot(gGameRoot,selected);
 #ifdef LCVR_PC_TRI_PACK
-    if(selected == 0 && !QuestUpstate::Active() && !gContentRoot.empty()) {
+    if(selected == 0 && !gContentRoot.empty()) {
         auto package = std::filesystem::u8path(gGameRoot) / PcTriPack::Directory;
         gTriPackAvailable = PcTriPack::Validate(package, std::filesystem::u8path(gContentRoot), &gTriPackBatch);
         std::error_code defaultsError;
@@ -540,6 +540,8 @@ int GetVehiclePlacementSet(int model)
             break;
         }
     }
+#else
+    (void)model;
 #endif
     return GetCalibrationSetForCategory(MODEL_CATEGORY_VEHICLES);
 }
@@ -1013,21 +1015,24 @@ uint16_t *TriPackBonusVehicleName(const char *key)
 
 int GetArchivePriority(const char *path)
 {
+#ifdef LCVR_UPSTATE_ENGINE
+	if(QuestUpstate::IsAssetPath(path)) return 2;
+#endif
 #ifdef LCVR_PC_TRI_PACK
     if ((gTriPackActive || gTriPackHudActive || gTriPackClaudeActive) && path) {
         std::string normalized = path;
         for(char &c : normalized) if(c == '\\') c = '/';
+        // Keep Upstate's expanded map tiles (radar00-radar27 in ul.img) above
+        // Tri-Pack's base-city radar archive while still overriding gta3.img.
+        if (gTriPackHudActive && MODELSET_STRICMP(normalized.c_str(), gTriPackRadarArchive.c_str()) == 0)
+            return QuestUpstate::Active() ? 1 : 2;
         if ((gTriPackActive && MODELSET_STRICMP(normalized.c_str(), gTriPackArchive.c_str()) == 0) ||
-            (gTriPackHudActive && MODELSET_STRICMP(normalized.c_str(), gTriPackRadarArchive.c_str()) == 0) ||
             (gTriPackClaudeActive && MODELSET_STRICMP(normalized.c_str(), gTriPackClaudeArchive.c_str()) == 0))
             return 2;
         for (const auto &livery : gTriPackLiveryArchives)
             if (!livery.empty() && MODELSET_STRICMP(normalized.c_str(), livery.c_str()) == 0)
                 return 2;
     }
-#endif
-#ifdef LCVR_UPSTATE_ENGINE
-	if(QuestUpstate::IsAssetPath(path)) return 2;
 #endif
 	return IsModernAssetPath(path) || IsXboxAssetPath(path) ? 1 : 0;
 }
