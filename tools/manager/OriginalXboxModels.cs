@@ -186,11 +186,11 @@ public sealed class OriginalXboxModels(ManagerSettings settings, ICommandRunner 
             if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
         }
     }
-    internal async Task<string> Converter(CancellationToken token)
+    internal async Task<string> Converter(CancellationToken token, string? buildRoot = null)
     {
         if (runner is CommandRunner commands) await WindowsCompiler.Configure(commands, token);
         var tools = new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log);
-        var cmake = tools.FindCMake(); var build = Path.Combine(settings.Workplace, "original-xbox/converter");
+        var cmake = tools.FindCMake(); var build = Path.Combine(buildRoot ?? settings.Workplace, "original-xbox/converter");
         var args = new List<string> { "-S", Path.Combine(settings.Repository, "tools/modelsets"), "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release" };
         var ninja = tools.FindNinja(cmake);
         if (ninja is not null) args.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);

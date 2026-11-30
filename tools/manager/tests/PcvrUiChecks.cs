@@ -118,6 +118,28 @@ internal static class PcvrUiChecks
                         Button("Build and install").InvokeCommand(Command.Accept);
                         Button("Renderer debug viewer").InvokeCommand(Command.Accept);
                         Check(All(ui.Window).OfType<TextField>().Count()==7,"Reopening the renderer viewer page failed.");
+                        Button("Release installers").InvokeCommand(Command.Accept);
+                        Check(ManagerUi.LastPage>=(int)ManagerAction.CreateInstallers,"Release installers page is outside the valid page range.");
+                        Check(All(ui.Window).OfType<FrameView>().Any(v=>v.Title=="CREATE RELEASE INSTALLERS"),"Release installers page title is missing.");
+                        Check(All(ui.Window).OfType<CheckBox>().Any(c=>c.Text.Contains("Windows x64 installer")),"Windows installer checkbox is missing.");
+                        var linuxRelease=All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Linux x64 installer"));
+                        if (OperatingSystem.IsWindows())
+                        {
+                            Check(linuxRelease.Value==CheckState.UnChecked,"Linux installer should default unchecked on Windows.");
+                            linuxRelease.Value=CheckState.Checked;
+                            break;
+                        }
+                        Button("_Cancel").InvokeCommand(Command.Accept);
+                        Check(ui.Window.MostFocused?.Text=="Release installers","Release installers Cancel did not return navigation focus.");
+                        File.WriteAllText(Path.Combine(directory,"release-installers.txt"),app.ToString());
+                        app.RequestStop(); return false;
+                    case 8:
+                        Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("WSL distribution")),"WSL distribution field did not appear when Linux installer was checked on Windows.");
+                        Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("WSL workplace")),"WSL workplace field did not appear when Linux installer was checked on Windows.");
+                        File.WriteAllText(Path.Combine(directory,"release-installers.txt"),app.ToString());
+                        Button("_Cancel").InvokeCommand(Command.Accept);
+                        Check(ui.Window.MostFocused?.Text=="Release installers","Release installers Cancel did not return navigation focus.");
+                        Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Linux x64 installer")).Value==CheckState.UnChecked,"Release installers Cancel did not reset target toggle.");
                         app.RequestStop(); return false;
                 }
             }

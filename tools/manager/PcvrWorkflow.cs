@@ -189,7 +189,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             " found. No Android tools or headset deployment required.");
         return (cmake, ninja, vulkan.Include, vulkan.Library, vulkan.Shader);
     }
-    internal async Task<string> BuildPortablePackage(string package, CancellationToken token, bool runChecks = true)
+    internal async Task<string> BuildPortablePackage(string package, CancellationToken token, bool runChecks = true, string? buildRoot = null)
     {
         RequireHost();
         var found = await FindTools(token);
@@ -197,8 +197,9 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         var tools = new Toolchain(settings, runner, log);
         var sdk = await OpenXrSource(tools, token);
         var source = await tools.Re3(token);
-        var assembled = Paths.Child(settings.Workplace, "portable-source");
-        var build = Paths.Child(settings.Workplace, "portable-build");
+        var scratch = buildRoot ?? settings.Workplace;
+        var assembled = Paths.Child(scratch, "portable-source");
+        var build = Paths.Child(scratch, "portable-build");
         await Workflows.Assemble(settings.Repository, source, assembled, await tools.Git(token), runner, log, token);
         await runner.Run(found.Cmake, ["-S", Path.Combine(assembled, "desktop"), "-B", build, "-G", "Ninja",
             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MAKE_PROGRAM=" + found.Ninja,

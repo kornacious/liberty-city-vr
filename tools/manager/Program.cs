@@ -34,6 +34,25 @@ internal static class Program
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
+        if (args is ["--build-release-installer", var releaseRequestPath])
+        {
+            using var releaseCancellation = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; releaseCancellation.Cancel(); };
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var request = JsonSerializer.Deserialize<ReleaseInstallerRequest>(File.ReadAllText(releaseRequestPath))
+                    ?? throw new InvalidDataException("Missing release installer request.");
+                var runner = new CommandRunner(log);
+                var result = await new ReleaseInstallers(new ManagerSettings { Repository = request.Repository, Workplace = request.Workplace }, runner, log)
+                    .BuildFromRequest(request, releaseCancellation.Token);
+                log.Write($"Created release installer: {result.ArchivePath}  SHA256={result.Sha256}");
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
         if (args.Length >= 2 && args[0] == "--privacy")
         {
             try
@@ -57,7 +76,12 @@ internal static class Program
                 --benchmark-align-quest OUTPUT  Prepare a new isolated PCVR benchmark copy matching local Quest assets.
                 Actions: BuildAndInstall, BuildVehicleEditor, ManageMusic (ImportMusic alias),
                          InstallModernModels, RepairGameFiles, Update, TransferSave, ManageMods,
-                         LaunchPcvr, DiagnosePcvr.
+                         LaunchPcvr, DiagnosePcvr, LaunchRenderDebug, CreateInstallers.
+                CreateInstallers options: ReleaseTag (blank: current version), ReleaseOutputDirectory,
+                                          ReleaseBuildWindows, ReleaseBuildLinux (uses WSL on Windows),
+                                          ReleaseWslDistro, ReleaseWslWorkplace (blank: ~/LCVRBuild),
+                                          optional ReleaseWindowsSevenZip, ReleaseLinuxSevenZip,
+                                          ReleaseSevenZipLicense, ReleaseSevenZipSource (blank: pinned 7-Zip).
                 BuildAndInstall Target: 0 Quest (default), 1 WindowsPcvr, 2 LinuxPcvr.
                 Variant options: InstallPcVariant, InstallXboxVariant, XboxIsoPath.
                 AllowUnverifiedXboxIso opts into importing a trusted US GTA III image without retail fingerprints.

@@ -80,7 +80,7 @@ public sealed class SettingsStore(string? directory = null)
     }
 }
 
-public enum ManagerAction { BuildAndInstall, BuildVehicleEditor, ManageMusic, InstallModernModels, RepairGameFiles, Update, TransferSave, ManageMods, LaunchPcvr = 10, DiagnosePcvr = 11, LaunchRenderDebug = 12, ImportMusic = ManageMusic }
+public enum ManagerAction { BuildAndInstall, BuildVehicleEditor, ManageMusic, InstallModernModels, RepairGameFiles, Update, TransferSave, ManageMods, LaunchPcvr = 10, DiagnosePcvr = 11, LaunchRenderDebug = 12, CreateInstallers = 13, ImportMusic = ManageMusic }
 public enum GameTarget { Quest = 0, WindowsPcvr = 1, LinuxPcvr = 2 }
 
 public enum ModOperation { Status, Install, Enable, Disable, Delete, Validate }
@@ -140,6 +140,16 @@ public sealed record ActionOptions
     public string MusicRevision { get; set; } = "";
     public string[] MusicOrder { get; set; } = [];
     public string[] MusicDeleted { get; set; } = [];
+    public string ReleaseTag { get; set; } = "";
+    public string ReleaseOutputDirectory { get; set; } = "";
+    public bool ReleaseBuildWindows { get; set; }
+    public bool ReleaseBuildLinux { get; set; }
+    public string ReleaseWslDistro { get; set; } = "";
+    public string ReleaseWslWorkplace { get; set; } = "";
+    public string ReleaseWindowsSevenZip { get; set; } = "";
+    public string ReleaseLinuxSevenZip { get; set; } = "";
+    public string ReleaseSevenZipLicense { get; set; } = "";
+    public string ReleaseSevenZipSource { get; set; } = "";
 }
 
 public static class Paths

@@ -12,7 +12,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
 {
     public const int SettingsPage = 8;
     public const int ToolsPage = 9;
-    public const int LastPage = (int)ManagerAction.LaunchRenderDebug;
+    public const int LastPage = (int)ManagerAction.CreateInstallers;
     private static bool IsActionPage(int page) => page < SettingsPage || page > ToolsPage;
     // GTA III menu cyan, amber HUD, cream lettering and the dark blue of its cover art.
     public static readonly Color Midnight = new(16, 24, 32);
@@ -68,7 +68,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
         activity.Add(output);
         var footer = new Label { Text = "Tab: move  |  Enter: select  |  Ctrl+Q: quit", Y = Pos.AnchorEnd(1), Width = Dim.Fill() };
         Window.Add(footer);
-        string[] pages = ["Build and install", "Vehicle editor", "Manage music", "Original Xbox assets", "Repair game files", "Update", "Transfer save", "Mods", "Settings", "Tools and tests", "Launch PCVR", "PCVR diagnostics", "Renderer debug viewer"];
+        string[] pages = ["Build and install", "Vehicle editor", "Manage music", "Original Xbox assets", "Repair game files", "Update", "Transfer save", "Mods", "Settings", "Tools and tests", "Launch PCVR", "PCVR diagnostics", "Renderer debug viewer", "Release installers"];
         for (var i = 0; i < pages.Length; i++)
         {
             var index = i;
@@ -132,7 +132,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
         configuration.Add(form);
         if (cancel.SuperView is null) configuration.Add(cancel, perform);
         perform.Text = page == SettingsPage ? "_Save" : "_Perform";
-        string[] titles = ["BUILD AND INSTALL", "BUILD VEHICLE EDITOR", "MANAGE MUSIC", "INSTALL MODERN MODELS", "REPAIR GAME FILES", "UPDATE", "TRANSFER SAVE", "CURATED MODS", "SETTINGS", "TOOLS AND TESTS", "LAUNCH PCVR", "PCVR DIAGNOSTICS", "RENDERER DEBUG VIEWER"];
+        string[] titles = ["BUILD AND INSTALL", "BUILD VEHICLE EDITOR", "MANAGE MUSIC", "INSTALL MODERN MODELS", "REPAIR GAME FILES", "UPDATE", "TRANSFER SAVE", "CURATED MODS", "SETTINGS", "TOOLS AND TESTS", "LAUNCH PCVR", "PCVR DIAGNOSTICS", "RENDERER DEBUG VIEWER", "CREATE RELEASE INSTALLERS"];
         configuration.Title = titles[page];
         switch (page)
         {
@@ -319,6 +319,49 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Note("No headset or OpenXR runtime required. F1 opens the collapsible ImGui tools.");
                 Note("Viewer settings are isolated under a render-debug child of the selected user directory.");
                 break;
+            case (int)ManagerAction.CreateInstallers:
+                if (!preserveDraft && !options.ReleaseBuildWindows && !options.ReleaseBuildLinux)
+                {
+                    options.ReleaseBuildWindows = OperatingSystem.IsWindows();
+                    options.ReleaseBuildLinux = OperatingSystem.IsLinux();
+                }
+                if (!OperatingSystem.IsWindows()) options.ReleaseBuildWindows = false;
+                var defaultTag = ReleaseInstallers.DefaultReleaseTag(draft.Repository);
+                var previewTag = string.IsNullOrWhiteSpace(options.ReleaseTag) ? defaultTag : options.ReleaseTag.Trim();
+                Note("Create GitHub release Setup kits (.zip for Windows, .tar.gz for Linux) with SHA-256 checksums.");
+                var buildWindows = Toggle("Build Windows x64 installer (.zip)", options.ReleaseBuildWindows, v => options.ReleaseBuildWindows = v);
+                buildWindows.Enabled = OperatingSystem.IsWindows();
+                var buildLinux = Toggle(OperatingSystem.IsWindows() ? "Build Linux x64 installer (.tar.gz via WSL)" : "Build Linux x64 installer (.tar.gz)", options.ReleaseBuildLinux, v => options.ReleaseBuildLinux = v);
+                void RefreshRelease()
+                {
+                    foreach (var read in readFields.ToArray()) read();
+                    app.Invoke(() => { if (!disposed && selected == (int)ManagerAction.CreateInstallers) Render(selected, preserveDraft: true); });
+                }
+                buildWindows.ValueChanged += (_, _) => RefreshRelease();
+                buildLinux.ValueChanged += (_, _) => RefreshRelease();
+                PlainField($"Release tag (blank: {defaultTag})", options.ReleaseTag, v => options.ReleaseTag = v);
+                Field($"Output folder (blank: workplace/releases/{previewTag})", options.ReleaseOutputDirectory, v => options.ReleaseOutputDirectory = v, OpenMode.Directory, false);
+                if (OperatingSystem.IsWindows() && options.ReleaseBuildLinux)
+                {
+                    Note(ReleaseInstallers.IsWslAvailable()
+                        ? "WSL detected: Linux installer builds inside WSL x64 and copies .tar.gz + .sha256 to Output folder."
+                        : "WSL (wsl.exe) was not found. Install WSL with an x64 Linux distro, or run Manager on a Linux x64 host.");
+                    PlainField("WSL distribution (blank: default WSL distro)", options.ReleaseWslDistro, v => options.ReleaseWslDistro = v);
+                    PlainField("WSL workplace (blank: ~/LCVRBuild)", options.ReleaseWslWorkplace, v => options.ReleaseWslWorkplace = v);
+                }
+                else if (!OperatingSystem.IsWindows())
+                {
+                    Note("Windows installer requires a native Windows x64 host. Linux installer builds natively on this host.");
+                }
+                Note($"Optional 7-Zip override (blank downloads/caches pinned 7-Zip {SevenZipReleaseTools.Version}; supply all three together if overriding).");
+                if (options.ReleaseBuildWindows)
+                    Field($"Windows 7za.exe (blank: pinned 7-Zip {SevenZipReleaseTools.Version})", options.ReleaseWindowsSevenZip, v => options.ReleaseWindowsSevenZip = v, OpenMode.File);
+                if (options.ReleaseBuildLinux)
+                    Field($"Linux 7zz (blank: pinned 7-Zip {SevenZipReleaseTools.Version})", options.ReleaseLinuxSevenZip, v => options.ReleaseLinuxSevenZip = v, OpenMode.File, false);
+                Field($"7-Zip License.txt (blank: pinned 7-Zip {SevenZipReleaseTools.Version})", options.ReleaseSevenZipLicense, v => options.ReleaseSevenZipLicense = v, OpenMode.File, false);
+                Field($"7-Zip source 7zNNNN-src.tar.xz (blank: pinned 7-Zip {SevenZipReleaseTools.Version})", options.ReleaseSevenZipSource, v => options.ReleaseSevenZipSource = v, OpenMode.File, false);
+                Note("Requires a clean Git checkout. Stages portable PCVR, Xbox converter, Setup/Manager and verified archives.");
+                break;
         }
         if (page != 2) form.SetContentHeight(row + 1);
     }
@@ -421,6 +464,15 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
             if (!dialog.Canceled) field.Text = dialog.Path;
         };
         form.Add(field, browse); row += 3;
+        readFields.Add(() => set(field.Text.Trim()));
+        return field;
+    }
+    private TextField PlainField(string label, string value, Action<string> set)
+    {
+        form!.Add(new Label { Text = label, X = 1, Y = row, Width = Dim.Fill(2) });
+        var field = new TextField { Text = value, X = 1, Y = row + 1, Width = Dim.Fill(2) };
+        field.SetScheme(Theme());
+        form.Add(field); row += 3;
         readFields.Add(() => set(field.Text.Trim()));
         return field;
     }

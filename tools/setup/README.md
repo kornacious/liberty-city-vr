@@ -64,7 +64,19 @@ tool-specific settings, the vehicle editor, diagnostics, or developer tools.
 
 ## Build and package Setup
 
-Run [New-PcvrSetupRelease.ps1](New-PcvrSetupRelease.ps1) from a clean release
+The easiest way to build GitHub release Setup kits is from the terminal manager's
+**Release installers** page (`MANAGE.bat` / `./MANAGE.sh`, or `--page CreateInstallers`
+/ `--run CreateInstallers REQUEST.json`). From a clean release checkout it builds
+and tests the portable PCVR game and Xbox converter, publishes self-contained
+`LibertySetup` and `LibertyManager`, stages pinned 7-Zip `26.06` (or custom supplied
+7-Zip files) with licenses and source archive, and writes
+`Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` and/or
+`Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz` with matching `.sha256`
+checksums. On Windows x64, the Linux installer can be created directly via an x86_64
+WSL distribution (with .NET 10 SDK, CMake, Ninja, C++, `tar`/`xz` and Linux SDL3/FFmpeg
+dev packages); on a Linux x64 host it builds natively.
+
+You can also run [New-PcvrSetupRelease.ps1](New-PcvrSetupRelease.ps1) directly from a clean release
 checkout, once on native Windows x64 and once on native Linux x64. Pass
 `-ReleaseTag`, the Manager build settings JSON via `-SettingsFile`, the native
 standalone 7-Zip executable, license and matching source archive via
