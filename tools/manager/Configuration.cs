@@ -112,6 +112,7 @@ public sealed record ActionOptions
     public string RenderDebugOutput { get; set; } = "";
     public string ModId { get; set; } = "upstate-liberty";
     public string ModArchive { get; set; } = "";
+    public string? TriPackArchive { get; set; }
     public ModOperation ModOperation { get; set; }
     public bool BuildOnly { get; set; }
     public bool Release { get; set; }

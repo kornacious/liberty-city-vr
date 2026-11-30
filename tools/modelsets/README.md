@@ -13,10 +13,26 @@ IMG inspection/injection and TXD merge auxiliary modules remain available throug
 `--list-tools`; they need their configured Python/PowerShell runtime. The old
 downloaded HD-pack builder and compressor are retired.
 
-## Tri-Pack III PC Classic test batches
+## Tri-Pack III for Windows PCVR
 
-Use Python 3.11 or later and 7-Zip to prepare the audited Tri-Pack III v1.0
-RAR against a local, prepared Windows PCVR data copy.
+In **Manager → Mods**, select **Windows PCVR**, **Tri-Pack III**, then
+**Install**. In Liberty City Setup, select **Install Tri-Pack III** for
+Windows PCVR and supply the archive on the game files page. Both tools accept
+the verified `GTA3HDVEHICLES-Tri-Pack-III.rar` (v1.0) or a direct HTTPS archive
+URL. Leaving the source blank attempts a download from the host. If it asks
+you to finish in a browser, use **Open download page**, download the RAR,
+and select it in the tool. [LibertyCity download page](https://libertycity.net/files/gta-3/38239-gta3-hd-vehicles-tri-pack-iii.html)
+
+Preparing the pack requires Python 3.11 or later and full 7-Zip with RAR
+support. Both tools can discover these locally or use the executables you
+select in Settings or Setup help. The tools prepare the pack inside the
+isolated PCVR data directory. New managed installs enable the HD assets in
+PC Classic by default. You can adjust them under **Assets → Tri-Pack III**.
+The pack requires the Classic engine and PC Classic game data.
+
+### Command-line preparation
+
+Use the same archive and tools to prepare a Windows PCVR data copy manually.
 
 ```powershell
 python tools/modelsets/prepare-tripack-pc.py --archive <rar> --data <test-data> --seven-zip <7z.exe>
@@ -55,6 +71,37 @@ In **Assets → Tri-Pack III**, **Police Car** selects **Release** (black and
 white) or **Beta** (blue and white) in the existing Police slot. Fully restart
 to apply the selection. Release is the default in the expanded package.
 
+**Assets → Tri-Pack III → HD HUD & Radar** selects the pack's HUD icons,
+radar blips and 64 radar map tiles. Off uses the PC Classic textures. This
+option is independent of **HD Vehicles & Wheels** and takes effect after a
+full restart. Prepare a fresh package with the current script to enable it.
+
+**Assets → Tri-Pack III → HD Weapons** selects the pack's weapon models and
+their textures. This setting is independent of the vehicle and HUD options.
+It defaults to Off and requires a full restart. Prepare the current package
+to enable the option.
+HD firearms use their own grip and muzzle defaults. Weapon calibration edits
+and saved defaults are stored under the active weapon pack.
+
+With **HD Vehicles & Wheels** enabled, **Patriot Livery** selects Default or
+Paint 1–5, and **Cuban Hermes Livery** selects GTA III or Vice City. The
+**Vehicle Data** setting selects Classic or the Tri-Pack handling, paint
+palette and collision shapes together. The engine reads the first eight
+paint combinations per model. These options apply after a full restart.
+
+**Assets → Tri-Pack III → HD Fonts** switches the game's Western-language
+font textures independently of **HD HUD & Radar**. A full restart applies
+the change. Polish, Russian and Japanese use their separate font atlases.
+
+**Assets → Tri-Pack III → HD Particles** switches the particle textures and
+matching effect definitions together. It works independently of the other
+Tri-Pack settings and applies after a full restart.
+
+**Assets → Tri-Pack III → HD Claude** switches Claude's gameplay model and
+his separate animated cutscene head. It works independently of the other
+Tri-Pack settings and applies after a full restart. HD Claude uses its
+bundled textures. Switching back restores the selected Classic skin.
+
 ### Runway driving test
 
 `prepare-tripack-runway.py` writes a startup script for the PC Classic
@@ -68,3 +115,4 @@ side. The RC Bandit is parked as a display model and uses the game's native
 remote-control system in standard gameplay.
 The bonus cars extend the opposite row toward Claude's spawn. The three
 boats spawn in the water south of the airport.
+Pass `--weapons` to start with the regular weapons available for testing.

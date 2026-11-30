@@ -213,7 +213,41 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                     app.Invoke(() => { if (!disposed && selected == (int)ManagerAction.ManageMods) Render(selected, preserveDraft: true); });
                 };
                 if (options.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr) PcvrDirectories();
-                options.ModId = CuratedMods.Upstate.Id;
+                if (options.Target == GameTarget.WindowsPcvr && OperatingSystem.IsWindows())
+                {
+                    var mods = new OptionSelector { X = 1, Y = row, Labels = ["Upstate Liberty", "Tri-Pack III"],
+                        Value = options.ModId == PcvrTriPack.Id ? 1 : 0, Width = Dim.Fill(2), Height = 2 };
+                    mods.SetScheme(Theme()); form.Add(mods); row += 3;
+                    readFields.Add(() => options.ModId = mods.Value == 1 ? PcvrTriPack.Id : CuratedMods.Upstate.Id);
+                    mods.ValueChanged += (_, _) =>
+                    {
+                        foreach (var read in readFields.ToArray()) read();
+                        app.Invoke(() => { if (!disposed && selected == (int)ManagerAction.ManageMods) Render(selected, preserveDraft: true); });
+                    };
+                }
+                else options.ModId = CuratedMods.Upstate.Id;
+                if (options.ModId == PcvrTriPack.Id)
+                {
+                    Note("Tri-Pack III for Windows PCVR and PC Classic game data.");
+                    ModOperation[] operations = [ModOperation.Status, ModOperation.Install, ModOperation.Validate];
+                    var operation = new OptionSelector { X = 1, Y = row, Labels = ["Status", "Install", "Validate locally"],
+                        Value = Math.Max(0, Array.IndexOf(operations, options.ModOperation)), Width = Dim.Fill(2), Height = 3 };
+                    operation.SetScheme(Theme()); form.Add(operation); row += 4;
+                    readFields.Add(() => options.ModOperation = operations[operation.Value ?? 0]);
+                    Field("Tri-Pack III RAR or direct HTTPS URL (blank attempts download)", options.TriPackArchive ?? "",
+                        value => options.TriPackArchive = value, OpenMode.File);
+                    var pageButton = new Button { Text = "Open download page", X = 1, Y = row, ShadowStyle = ShadowStyles.None };
+                    pageButton.SetScheme(Theme());
+                    pageButton.Accepting += (_, e) =>
+                    {
+                        e.Handled = true;
+                        try { PcvrTriPack.OpenPage(); }
+                        catch (Exception) { pending.Enqueue("Could not open the browser. Open " + PcvrTriPack.Page); }
+                    };
+                    form.Add(pageButton); row += 2;
+                    Note("Use Assets → Tri-Pack III in the game to adjust the installed pack.");
+                    break;
+                }
                 Note("Upstate Liberty v1.1.2 — map expansion for Classic or Original Xbox assets.");
                 var modOperation = new OptionSelector { X = 1, Y = row, Labels = ["Status", "Install", "Enable", "Disable", "Delete", "Validate locally"],
                     Value = (int)options.ModOperation, Width = Dim.Fill(2), Height = 6 };

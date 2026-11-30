@@ -2433,7 +2433,7 @@ CurrentMenuItemCount(void)
 	case VR_MENU_PAGE_RAGDOLL: return VR_RAGDOLL_ITEM_COUNT;
 	case VR_MENU_PAGE_DEFORMATION: return VR_DEFORMATION_ITEM_COUNT;
 	case VR_MENU_PAGE_MODEL_ASSETS: return VR_MODEL_ASSETS_ITEM_COUNT;
-	case VR_MENU_PAGE_TRI_PACK: return 3;
+	case VR_MENU_PAGE_TRI_PACK: return 11;
 	case VR_MENU_PAGE_RADIO: return QuestRadio::MenuRows;
 	case VR_MENU_PAGE_SPEEDOMETER: return QuestSpeedometer::MenuRows;
 	case VR_MENU_PAGE_MIRRORS: return QuestVehicleMirrors::MenuRows;
@@ -3473,12 +3473,27 @@ VrDebugUpdate(const PadInput &in)
 			         positivePulse)
 				gVrMenuPage = VR_MENU_PAGE_SETTINGS;
 		}else if(gVrMenuPage == VR_MENU_PAGE_TRI_PACK && (positivePulse || decreasePulse)){
-			if(gVrTriPackSelection == 2 && positivePulse)
+			if(gVrTriPackSelection == 10 && positivePulse)
 				gVrMenuPage = VR_MENU_PAGE_MODEL_ASSETS;
 			else if(gVrTriPackSelection == 0 && ModelSets::IsTriPackAvailable() && !WorldSession::IsViewer())
 				gVrTriPackSaveFailed = !ModelSets::SetTriPackRequested(!ModelSets::IsTriPackRequested());
 			else if(gVrTriPackSelection == 1 && ModelSets::IsTriPackPoliceAvailable() && !WorldSession::IsViewer())
 				gVrTriPackSaveFailed = !ModelSets::SetTriPackPoliceBetaRequested(!ModelSets::IsTriPackPoliceBetaRequested());
+			else if(gVrTriPackSelection == 2 && ModelSets::IsTriPackHudAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackHudRequested(!ModelSets::IsTriPackHudRequested());
+			else if(gVrTriPackSelection == 3 && ModelSets::IsTriPackWeaponsAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackWeaponsRequested(!ModelSets::IsTriPackWeaponsRequested());
+			else if(gVrTriPackSelection >= 4 && gVrTriPackSelection <= 6 &&
+			        ModelSets::IsTriPackVehicleOptionsAvailable() && ModelSets::IsTriPackRequested() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::CycleTriPackVehicleOption(
+					static_cast<ModelSets::eTriPackVehicleOption>(gVrTriPackSelection - 4),
+					positivePulse ? 1 : -1);
+			else if(gVrTriPackSelection == 7 && ModelSets::IsTriPackFontsAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackFontsRequested(!ModelSets::IsTriPackFontsRequested());
+			else if(gVrTriPackSelection == 8 && ModelSets::IsTriPackParticlesAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackParticlesRequested(!ModelSets::IsTriPackParticlesRequested());
+			else if(gVrTriPackSelection == 9 && ModelSets::IsTriPackClaudeAvailable() && !WorldSession::IsViewer())
+				gVrTriPackSaveFailed = !ModelSets::SetTriPackClaudeRequested(!ModelSets::IsTriPackClaudeRequested());
 		}else if(gVrMenuPage == VR_MENU_PAGE_LIGHTING &&
 		         (positivePulse || decreasePulse)){
 			const int direction = decreasePulse ? -1 : 1;
@@ -5063,7 +5078,7 @@ DrawQuestModelAssetsPage(void)
 static void
 DrawQuestTriPackPage(void)
 {
-	BeginFullVrMenuPage("TRI-PACK III", "PC CLASSIC VEHICLES");
+	BeginFullVrMenuPage("TRI-PACK III", "PC CLASSIC ASSETS");
 	const bool available = ModelSets::IsTriPackAvailable() && !WorldSession::IsViewer();
 	const bool requested = ModelSets::IsTriPackRequested();
 	const bool active = ModelSets::IsTriPackActive();
@@ -5075,14 +5090,67 @@ DrawQuestTriPackPage(void)
 	snprintf(row, sizeof(row), "POLICE CAR  %s", policeAvailable ?
 		(ModelSets::IsTriPackPoliceBetaRequested() ? "< BETA >" : "< RELEASE >") : "N/A");
 	DrawFullVrMenuRow(row, 252, 2, gVrTriPackSelection == 1, policeAvailable);
-	DrawFullVrMenuRow("BACK TO APPEARANCE", 294, 2, gVrTriPackSelection == 2, true);
-	DrawVrMenuText(active ? "ACTIVE: ON" : "ACTIVE: OFF", VR_MENU_WIDTH/2, 345, 2, 245, 205, 90);
+	const bool hudAvailable = available && ModelSets::IsTriPackHudAvailable();
+	snprintf(row, sizeof(row), "HD HUD & RADAR  %s", hudAvailable ?
+		(ModelSets::IsTriPackHudRequested() ? "< ON >" : "< OFF >") : "N/A");
+	DrawFullVrMenuRow(row, 294, 2, gVrTriPackSelection == 2, hudAvailable);
+	const bool weaponsAvailable = available && ModelSets::IsTriPackWeaponsAvailable();
+	snprintf(row, sizeof(row), "HD WEAPONS  %s", weaponsAvailable ?
+		(ModelSets::IsTriPackWeaponsRequested() ? "< ON >" : "< OFF >") : "N/A");
+	DrawFullVrMenuRow(row, 336, 2, gVrTriPackSelection == 3, weaponsAvailable);
+	const bool vehicleOptions = available && ModelSets::IsTriPackVehicleOptionsAvailable();
+	const bool vehicleOptionsEnabled = vehicleOptions && requested;
+	static const char *labels[] = {"PATRIOT LIVERY", "CUBAN HERMES LIVERY", "VEHICLE DATA"};
+	static const char *choices[][6] = {
+		{"DEFAULT", "PAINT 1", "PAINT 2", "PAINT 3", "PAINT 4", "PAINT 5"},
+		{"GTA III", "VICE CITY"},
+		{"CLASSIC", "TRI-PACK"},
+	};
+	bool vehicleOptionsPending = false;
+	for (int i = 0; i < ModelSets::TRI_PACK_VEHICLE_OPTION_COUNT; ++i) {
+		const auto option = static_cast<ModelSets::eTriPackVehicleOption>(i);
+		const int value = ModelSets::GetTriPackVehicleOption(option);
+		if (vehicleOptions)
+			snprintf(row, sizeof(row), "%s  < %s >", labels[i], choices[i][value]);
+		else
+			snprintf(row, sizeof(row), "%s  N/A", labels[i]);
+		DrawFullVrMenuRow(row, 378 + 42*i, 2, gVrTriPackSelection == 4 + i, vehicleOptionsEnabled);
+		vehicleOptionsPending |= vehicleOptionsEnabled && value != ModelSets::GetTriPackVehicleOption(option, true);
+	}
+	const bool fontsAvailable = available && ModelSets::IsTriPackFontsAvailable();
+	snprintf(row, sizeof(row), "HD FONTS  %s", fontsAvailable ?
+		(ModelSets::IsTriPackFontsRequested() ? "ON" : "OFF") : "N/A");
+	DrawFullVrMenuRow(row, 504, 2, gVrTriPackSelection == 7, fontsAvailable);
+	const bool particlesAvailable = available && ModelSets::IsTriPackParticlesAvailable();
+	snprintf(row, sizeof(row), "HD PARTICLES  %s", particlesAvailable ?
+		(ModelSets::IsTriPackParticlesRequested() ? "ON" : "OFF") : "N/A");
+	DrawFullVrMenuRow(row, 546, 2, gVrTriPackSelection == 8, particlesAvailable);
+	const bool claudeAvailable = available && ModelSets::IsTriPackClaudeAvailable();
+	snprintf(row, sizeof(row), "HD CLAUDE  %s", claudeAvailable ?
+		(ModelSets::IsTriPackClaudeRequested() ? "ON" : "OFF") : "N/A");
+	DrawFullVrMenuRow(row, 588, 2, gVrTriPackSelection == 9, claudeAvailable);
+	DrawFullVrMenuRow("BACK TO APPEARANCE", 630, 2, gVrTriPackSelection == 10, true);
+	snprintf(row, sizeof(row), "ACTIVE: VEHICLES %s / HUD %s / WEAPONS %s",
+		active ? "ON" : "OFF", ModelSets::IsTriPackHudActive() ? "ON" : "OFF",
+		ModelSets::IsTriPackWeaponsActive() ? "ON" : "OFF");
+	DrawVrMenuText(row, VR_MENU_WIDTH/2, 672, 2, 245, 205, 90);
+	snprintf(row, sizeof(row), "FONTS %s / PARTICLES %s / CLAUDE %s",
+		ModelSets::IsTriPackFontsActive() ? "ON" : "OFF", ModelSets::IsTriPackParticlesActive() ? "ON" : "OFF",
+		ModelSets::IsTriPackClaudeActive() ? "ON" : "OFF");
+	DrawVrMenuText(row, VR_MENU_WIDTH/2, 696, 2, 245, 205, 90);
 	const char *status = gVrTriPackSaveFailed ? "COULD NOT SAVE SETTING" :
 		!available ? "REQUIRES A PREPARED PC CLASSIC PACKAGE AND BASE GAME" :
 		requested != active || (active && policeAvailable &&
-		ModelSets::IsTriPackPoliceBetaRequested() != ModelSets::IsTriPackPoliceBetaActive()) ?
-		"FULL RESTART REQUIRED" : "CHANGES APPLY AFTER A FULL RESTART";
-	DrawVrMenuText(status, VR_MENU_WIDTH/2, 391, 2, 245, 205, 90);
+		ModelSets::IsTriPackPoliceBetaRequested() != ModelSets::IsTriPackPoliceBetaActive()) ||
+		(hudAvailable && ModelSets::IsTriPackHudRequested() != ModelSets::IsTriPackHudActive()) ||
+		(weaponsAvailable && ModelSets::IsTriPackWeaponsRequested() != ModelSets::IsTriPackWeaponsActive()) ||
+		(fontsAvailable && ModelSets::IsTriPackFontsRequested() != ModelSets::IsTriPackFontsActive()) ||
+		(particlesAvailable && ModelSets::IsTriPackParticlesRequested() != ModelSets::IsTriPackParticlesActive()) ||
+		(claudeAvailable && ModelSets::IsTriPackClaudeRequested() != ModelSets::IsTriPackClaudeActive()) ||
+		vehicleOptionsPending ? "FULL RESTART REQUIRED" :
+		vehicleOptions && !requested ? "ENABLE HD VEHICLES & WHEELS FOR LIVERIES AND VEHICLE DATA" :
+		"CHANGES APPLY AFTER A FULL RESTART";
+	DrawVrMenuText(status, VR_MENU_WIDTH/2, 720, 2, 245, 205, 90);
 }
 
 static void

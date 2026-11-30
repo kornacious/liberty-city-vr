@@ -16,6 +16,7 @@
     <Compile Remove="tests/**/*.cs" />
     <None Update="NOTICE.md;ONIGWRAP-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="../modelsets/xbox-disc.json" Link="xbox-disc.json" />
+    <EmbeddedResource Include="../modelsets/prepare-tripack-pc.py" LogicalName="LibertyManager.PrepareTriPack.py" />
     <EmbeddedResource Include="../vehicle-editor/device_bridge.py" LogicalName="LibertyManager.VehicleBridge.py" />
   </ItemGroup>
 </Project>

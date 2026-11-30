@@ -36,9 +36,22 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             case ManagerAction.RepairGameFiles: await Repair(options, token); break;
             case ManagerAction.ManageMods:
                 if (!Enum.IsDefined(options.Target)) throw new InvalidDataException("Select a valid game target.");
+                if (!Enum.IsDefined(options.ModOperation)) throw new InvalidDataException("Select a valid mod operation.");
+                if (options.ModId == PcvrTriPack.Id)
+                {
+                    PcvrTriPack.RequireTarget(options.Target);
+                    var paths = PcvrMods.Layout(settings, options.Target);
+                    if (options.ModOperation == ModOperation.Status)
+                        log.Write(PcvrTriPack.IsInstalled(paths.Data) ? "Tri-Pack III is installed. Manage each setting in Assets → Tri-Pack III." :
+                            "The current Tri-Pack III package is not installed.");
+                    else if (options.ModOperation is ModOperation.Install or ModOperation.Validate)
+                        await new PcvrTriPack(settings, runner, log).Install(paths, options.TriPackArchive ?? options.ModArchive,
+                            options.ModOperation == ModOperation.Validate, token);
+                    else throw new InvalidDataException("Use Assets → Tri-Pack III in the game to switch individual Tri-Pack III settings.");
+                    break;
+                }
                 var mods = new CuratedMods(settings, runner, log);
                 var mod = CuratedMods.Find(options.ModId);
-                if (!Enum.IsDefined(options.ModOperation)) throw new InvalidDataException("Select a valid mod operation.");
                 string? prepared = null;
                 if (options.ModOperation is ModOperation.Install or ModOperation.Validate)
                     prepared = await mods.Prepare(mod, options.ModArchive, token);

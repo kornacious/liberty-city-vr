@@ -11,8 +11,16 @@
 // Isolate the production archive/worker adapter from game asset selection.
 namespace ModelSets {
 static std::string triPackArchive;
+static std::string triPackRadarArchive;
+static std::string triPackClaudeArchive;
+static std::string triPackLivery;
 const char *ResolveAssetPath(const char *path,char*,size_t){return path;}
 const char *TriPackArchivePath(){return triPackArchive.empty()?nullptr:triPackArchive.c_str();}
+const char *TriPackRadarArchivePath(){return triPackRadarArchive.empty()?nullptr:triPackRadarArchive.c_str();}
+const char *TriPackClaudeArchivePath(){return triPackClaudeArchive.empty()?nullptr:triPackClaudeArchive.c_str();}
+const char *TriPackLiveryArchivePath(eTriPackVehicleOption option){
+    return option==TRI_PACK_PATRIOT_LIVERY&&!triPackLivery.empty()?triPackLivery.c_str():nullptr;
+}
 bool IsModernActive(){return false;}
 bool IsXboxActive(){return false;}
 bool GetModernAssetPath(const char*,char*,size_t){return false;}
@@ -33,8 +41,21 @@ int main(){auto root=std::filesystem::temp_directory_path()/("lcvr-stream-"+std:
   require(CdStreamRead(0,first,0x02000000,1)==STREAM_ERROR,"Unknown archive accepted");
   require(CdStreamRead(0,first,20,1)==STREAM_SUCCESS,"Out-of-range submit");require(CdStreamSync(0)==STREAM_ERROR,"Short read not reported");
   require(CdStreamRead(0,first,0,1)==STREAM_SUCCESS,"Recovery submit");CdStreamRemoveImages();require(first[0]=='A' && CdStreamGetNumImages()==0,"Close failed to drain reads");
-  CdStreamShutdown();CdStreamInit(1);ModelSets::triPackArchive.clear();
+  CdStreamShutdown();CdStreamInit(1);
+  ModelSets::triPackRadarArchive=b;
+  require(CdStreamAddModelSetImages(a.c_str())&&CdStreamGetNumImages()==3,"Base, vehicle and radar archives");
+  CdStreamRemoveImages();ModelSets::triPackLivery=b;
+  require(CdStreamAddModelSetImages(a.c_str())&&CdStreamGetNumImages()==4,"Selected livery archive");
+  require(CdStreamRead(0,first,0x02000000,1)==STREAM_SUCCESS && CdStreamSync(0)==STREAM_NONE && first[0]=='B',"Read from livery archive");
+  ModelSets::triPackLivery.clear();
+  CdStreamRemoveImages();ModelSets::triPackArchive.clear();
+  require(CdStreamAddModelSetImages(a.c_str())&&CdStreamGetNumImages()==2,"Radar archive without vehicles");
+  require(CdStreamRead(0,first,0x01000000,1)==STREAM_SUCCESS && CdStreamSync(0)==STREAM_NONE && first[0]=='B',"Read from radar archive");
+  CdStreamRemoveImages();ModelSets::triPackRadarArchive.clear();
   require(CdStreamAddModelSetImages(a.c_str())&&CdStreamGetNumImages()==1,"Disabled Tri-Pack archive");
+  CdStreamRemoveImages();ModelSets::triPackClaudeArchive=b;
+  require(CdStreamAddModelSetImages(a.c_str())&&CdStreamGetNumImages()==2,"Claude archive without other Tri-Pack archives");
+  require(CdStreamRead(0,first,0x01000000,1)==STREAM_SUCCESS && CdStreamSync(0)==STREAM_NONE && first[0]=='B',"Read from Claude archive");
   CdStreamShutdown();std::filesystem::remove_all(root);std::cout<<"Desktop streaming checks passed\n";return 0;
  }catch(const std::exception &error){CdStreamShutdown();std::filesystem::remove_all(root);std::cerr<<error.what()<<'\n';return 1;}
 }

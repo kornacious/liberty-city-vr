@@ -68,6 +68,8 @@ internal static class Program
                                     Target 0 Quest (default), 1 WindowsPcvr, 2 LinuxPcvr,
                                     ModOperation 0 Status, 1 Install, 2 Enable, 3 Disable,
                                                  4 Delete, 5 Validate locally (no device access).
+                Tri-Pack III: ModId "tri-pack-iii", Target 1, operation 0, 1 or 5.
+                ModArchive accepts the local RAR or a direct HTTPS URL. Blank tries the source host.
                 TransferSave options: SaveDirection 0 (Quest to PC) or 1 (PC to Quest),
                                       SaveSlots [1..9], PcSaveDirectory (9 = Autosave).
                                       Legacy SaveSlot selects one slot when SaveSlots is omitted.

@@ -39,7 +39,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             throw new IOException("Choose a dedicated PCVR install folder.");
         Paths.NoLinks(Root);
         foreach (var source in new[] { settings.Repository, selection.PcFolder, selection.XboxImage,
-                     selection.UpstateArchive, selection.LegacyInstall }.Where(p => !string.IsNullOrWhiteSpace(p)))
+                     selection.UpstateArchive, selection.LegacyInstall, TriPackLocalArchive }.Where(p => !string.IsNullOrWhiteSpace(p)))
             if (Paths.Within(source!, Root) || Paths.Within(Root, source!))
                 throw new IOException("Choose an install folder separate from the kit, originals and migration source.");
         if (!Directory.Exists(Root)) return;
@@ -53,6 +53,18 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             throw new IOException("Choose an empty folder or an existing portable installation for this target.");
         if (owned && !string.IsNullOrWhiteSpace(selection.LegacyInstall))
             throw new IOException("Copy an existing installation into an empty destination.");
+    }
+
+    private string? TriPackLocalArchive => selection.InstallTriPack && selection.TriPackArchive is { } path &&
+        Path.IsPathFullyQualified(path) ? path : null;
+
+    internal void RequireTriPackSource()
+    {
+        if (!string.IsNullOrWhiteSpace(selection.PcFolder)) return;
+        var source = FindLegacy()?.Data ?? Paths.Child(Root, "data");
+        if (!Directory.Exists(Paths.Child(source, "variants/pc")))
+            throw new IOException("Choose a GTA III PC copy or an existing PC Classic installation to install Tri-Pack III.");
+        PcvrTriPack.RequireClassic(source);
     }
 
     internal (string Data, string User)? FindLegacy()
@@ -230,6 +242,9 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             File.WriteAllText(Paths.Child(app, Ownership), Target.ToString());
             File.WriteAllText(Paths.Child(app, PcvrBuilds.Identity), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
             ValidateApp(app, Target);
+            if (selection.InstallTriPack)
+                await new PcvrTriPack(local, runner, log).Install(new(app, data, user, Target),
+                    selection.TriPackArchive, validateOnly: false, token);
             if (selection.InstallUpstate)
             {
                 var mods = new CuratedMods(local, runner, log);
@@ -281,6 +296,10 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             VariantInstaller.Validate(variant, id);
             Paths.CopyTree(variant, Paths.Child(data, "variants/" + id), token);
         }
+        var triPack = "mods/" + PcvrTriPack.Id;
+        if (PcvrTriPack.IsInstalled(source))
+            Paths.CopyTree(Paths.Child(source, triPack), Paths.Child(data, triPack), token);
+
         var relative = "mods/" + CuratedMods.Upstate.Id;
         var mod = Paths.Child(source, relative);
         if (!Directory.Exists(mod)) return;

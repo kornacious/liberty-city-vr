@@ -28,6 +28,7 @@
 #include "QuestDualWield.h"
 #include "QuestScopeZoom.h"
 #include "QuestWeaponFactoryDefaults.h"
+#include "QuestTriPackWeaponFits.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "World.h"
 #include "ModelSets.h"
@@ -824,6 +825,17 @@ GetFallbackCalibrationForSet(int weaponType, int hand,
 }
 
 static void
+GetWeaponModelRotation(const WeaponCalibration &calibration, CMatrix *rotation)
+{
+	CMatrix base, rotationX, rotationY, rotationZ;
+	base.SetRotate(DEGTORAD(90.0f), 0.0f, DEGTORAD(-90.0f));
+	rotationX.SetRotateX(DEGTORAD((float)calibration.rotationX/WEAPON_VALUE_SCALE));
+	rotationY.SetRotateY(DEGTORAD((float)calibration.rotationY/WEAPON_VALUE_SCALE));
+	rotationZ.SetRotateZ(DEGTORAD((float)calibration.rotationZ/WEAPON_VALUE_SCALE));
+	*rotation = base*rotationX*rotationY*rotationZ;
+}
+
+static void
 GetDefaultCalibrationForSet(int weaponType, int hand,
 	ModelSets::eModelSet modelSet, WeaponCalibration *calibration)
 {
@@ -844,6 +856,29 @@ GetDefaultCalibrationForSet(int weaponType, int hand,
 	calibration->supportRotationZ = profile->support[5];
 	calibration->supportGripType = profile->support[6];
 	calibration->supportPoseVersion = profile->supportPoseVersion;
+	if (ModelSets::IsTriPackWeaponsActive()) {
+		const auto *fit = QuestTriPackWeaponFits::Find(weaponType);
+		if (!fit) return;
+		CMatrix rotation;
+		GetWeaponModelRotation(*calibration, &rotation);
+		const CVector contact = Multiply3x3(rotation, fit->primaryDelta);
+		// The tracked model basis negates the first two hand axes.
+		calibration->offsetX += (int)roundf(contact.x * 200.0f);
+		calibration->offsetY += (int)roundf(contact.y * 200.0f);
+		calibration->offsetZ -= (int)roundf(contact.z * 200.0f);
+		calibration->supportY += fit->supportForward;
+		calibration->supportZ += fit->supportUp;
+	}
+}
+
+static void
+QuestCalibrationSection(int weaponType, bool defaults, char *section)
+{
+	sprintf(section, ModelSets::IsTriPackWeaponsActive() ? "VRWeaponTriPack%s_%02d_%s" :
+		ModelSets::GetCalibrationSetForCategory(
+		ModelSets::MODEL_CATEGORY_WEAPONS) == ModelSets::MODEL_SET_MODERN ?
+		"VRWeaponModern%s_%02d_%s" : "VRWeapon%s_%02d_%s",
+		defaults ? "Default" : "", weaponType, GetVrWeaponName(weaponType));
 }
 
 static void
@@ -869,8 +904,7 @@ GetCalibration(int hand, int weaponType)
 		ModelSets::MODEL_CATEGORY_WEAPONS) == ModelSets::MODEL_SET_MODERN;
 	ModelSets::eModelSet calibrationSet = modern ?
 		ModelSets::MODEL_SET_MODERN : ModelSets::MODEL_SET_CLASSIC;
-	sprintf(section, modern ? "VRWeaponModern_%02d_%s" :
-		"VRWeapon_%02d_%s", weaponType, GetVrWeaponName(weaponType));
+	QuestCalibrationSection(weaponType, false, section);
 	if(modern && !SectionHasCalibration(section)){
 		char classicSection[96];
 		sprintf(classicSection, "VRWeapon_%02d_%s", weaponType,
@@ -1358,15 +1392,9 @@ BuildWeaponModelMatrixBase(int hand, const WeaponCalibration &calibration,
 		right*((float)calibration.offsetX/200.0f)+
 		forward*((float)calibration.offsetY/200.0f)+
 		up*((float)calibration.offsetZ/200.0f);
-	CMatrix base, rotationX, rotationY, rotationZ;
-	base.SetRotate(DEGTORAD(90.0f), 0.0f, DEGTORAD(-90.0f));
-	rotationX.SetRotateX(DEGTORAD((float)calibration.rotationX/
-		WEAPON_VALUE_SCALE));
-	rotationY.SetRotateY(DEGTORAD((float)calibration.rotationY/
-		WEAPON_VALUE_SCALE));
-	rotationZ.SetRotateZ(DEGTORAD((float)calibration.rotationZ/
-		WEAPON_VALUE_SCALE));
-	*matrix = *matrix*base*rotationX*rotationY*rotationZ;
+	CMatrix rotation;
+	GetWeaponModelRotation(calibration, &rotation);
+	*matrix = *matrix*rotation;
 	return true;
 }
 
@@ -2187,6 +2215,9 @@ UpdateHolsterInput(uint32 blockedHands)
 static CVector
 GetWeaponLocalMuzzle(int weaponType)
 {
+	if (ModelSets::IsTriPackWeaponsActive())
+		if (const auto *fit = QuestTriPackWeaponFits::Find(weaponType))
+			return fit->muzzle;
 	switch(weaponType){
 	case WEAPONTYPE_COLT45:
 		return CVector(0.275f, 0.0004f, 0.0812f);
@@ -2453,6 +2484,8 @@ GetWeaponLocalBarrelDirection(int weaponType)
 			return CVector(-0.295286557f, 0.132528077f, 0.946172372f);
 		return CVector(1.0f, 0.0f, 0.0f);
 	case WEAPONTYPE_FLAMETHROWER:
+		if (ModelSets::IsTriPackWeaponsActive())
+			return CVector(0.995f, -0.100f, 0.0f);
 		return CVector(1.0f, 0.0f, 0.0f);
 	default:
 		return CVector(1.0f, 0.0f, 0.0f);
@@ -4298,15 +4331,6 @@ SaveQuestCalibrationToSection(const char *section, int hand,
 	WriteCalibrationInt(section, hand, "SupportGripPoseVersion",
 		calibration.supportPoseVersion);
 	WriteCalibrationInt(section, hand, "SupportGripStyle", calibration.supportGripType);
-}
-
-static void
-QuestCalibrationSection(int weaponType, bool defaults, char *section)
-{
-	sprintf(section, ModelSets::GetCalibrationSetForCategory(
-		ModelSets::MODEL_CATEGORY_WEAPONS) == ModelSets::MODEL_SET_MODERN ?
-		"VRWeaponModern%s_%02d_%s" : "VRWeapon%s_%02d_%s",
-		defaults ? "Default" : "", weaponType, GetVrWeaponName(weaponType));
 }
 
 static void

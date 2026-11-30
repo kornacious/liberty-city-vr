@@ -60,9 +60,19 @@ char gSettingsPath[1024] = {};
 std::string gContentRoot;
 bool gPcAvailable;
 #ifdef LCVR_PC_TRI_PACK
-std::string gTriPackRoot, gTriPackArchive;
+std::string gTriPackRoot, gTriPackArchive, gTriPackRadarArchive, gTriPackClaudeArchive;
 bool gTriPackAvailable, gTriPackRequested, gTriPackActive;
 bool gTriPackPoliceBetaRequested, gTriPackPoliceBetaActive;
+bool gTriPackHudRequested, gTriPackHudActive;
+bool gTriPackFontsRequested, gTriPackFontsActive;
+bool gTriPackParticlesRequested, gTriPackParticlesActive;
+bool gTriPackClaudeRequested, gTriPackClaudeActive;
+bool gTriPackWeaponsRequested, gTriPackWeaponsActive;
+constexpr const char *TriPackVehicleKeys[] = {"TriPackPatriotLivery", "TriPackCubanLivery", "TriPackVehicleData"};
+constexpr int TriPackVehicleChoices[] = {6, 2, 2};
+int gTriPackVehicleRequested[TRI_PACK_VEHICLE_OPTION_COUNT];
+int gTriPackVehicleActive[TRI_PACK_VEHICLE_OPTION_COUNT];
+std::string gTriPackLiveryArchives[2];
 int gTriPackBatch;
 #endif
 
@@ -302,16 +312,54 @@ void InitializeStartup(const char *gameRoot)
     if(selected == 0 && !QuestUpstate::Active() && !gContentRoot.empty()) {
         auto package = std::filesystem::u8path(gGameRoot) / PcTriPack::Directory;
         gTriPackAvailable = PcTriPack::Validate(package, std::filesystem::u8path(gContentRoot), &gTriPackBatch);
-        gTriPackRequested = GetPrivateProfileIntA("VR", "TriPackVehicles", 0, gSettingsPath) != 0;
+        std::error_code defaultsError;
+        const int installDefault = gTriPackAvailable && gTriPackBatch >= 16 &&
+            std::filesystem::is_regular_file(package / ".install-defaults", defaultsError) ? 1 : 0;
+        gTriPackRequested = GetPrivateProfileIntA("VR", "TriPackVehicles", installDefault, gSettingsPath) != 0;
         gTriPackActive = gTriPackAvailable && gTriPackRequested;
         gTriPackPoliceBetaRequested = GetPrivateProfileIntA("VR", "TriPackPoliceBeta", 0, gSettingsPath) != 0;
         gTriPackPoliceBetaActive = gTriPackActive && gTriPackBatch >= 10 && gTriPackPoliceBetaRequested;
-        if(gTriPackActive) {
+        gTriPackHudRequested = GetPrivateProfileIntA("VR", "TriPackHudRadar", installDefault, gSettingsPath) != 0;
+        gTriPackHudActive = gTriPackAvailable && gTriPackBatch >= 11 && gTriPackHudRequested;
+        gTriPackFontsRequested = GetPrivateProfileIntA("VR", "TriPackFonts", installDefault, gSettingsPath) != 0;
+        gTriPackFontsActive = gTriPackAvailable && gTriPackBatch >= 14 && gTriPackFontsRequested;
+        gTriPackParticlesRequested = GetPrivateProfileIntA("VR", "TriPackParticles", installDefault, gSettingsPath) != 0;
+        gTriPackParticlesActive = gTriPackAvailable && gTriPackBatch >= 15 && gTriPackParticlesRequested;
+        gTriPackClaudeRequested = GetPrivateProfileIntA("VR", "TriPackClaude", installDefault, gSettingsPath) != 0;
+        gTriPackClaudeActive = gTriPackAvailable && gTriPackBatch >= 16 && gTriPackClaudeRequested;
+        gTriPackWeaponsRequested = GetPrivateProfileIntA("VR", "TriPackWeapons", installDefault, gSettingsPath) != 0;
+        gTriPackWeaponsActive = gTriPackAvailable && gTriPackBatch >= 12 && gTriPackWeaponsRequested;
+        if (gTriPackAvailable)
             gTriPackRoot = package.generic_u8string();
+        if (gTriPackActive)
             gTriPackArchive = (package / PcTriPack::Archive).generic_u8string();
+        if (gTriPackHudActive)
+            gTriPackRadarArchive = (package / PcTriPack::RadarArchive).generic_u8string();
+        if (gTriPackClaudeActive)
+            gTriPackClaudeArchive = (package / PcTriPack::ClaudeArchive).generic_u8string();
+        if (gTriPackAvailable && gTriPackBatch >= 13) {
+            for (int i = 0; i < TRI_PACK_VEHICLE_OPTION_COUNT; ++i) {
+                const unsigned value = GetPrivateProfileIntA("VR", TriPackVehicleKeys[i], 0, gSettingsPath);
+                if (value < (unsigned)TriPackVehicleChoices[i]) gTriPackVehicleRequested[i] = value;
+                if (gTriPackActive) gTriPackVehicleActive[i] = gTriPackVehicleRequested[i];
+            }
+            const int patriot = gTriPackVehicleActive[TRI_PACK_PATRIOT_LIVERY];
+            const int cuban = gTriPackVehicleActive[TRI_PACK_CUBAN_LIVERY];
+            if (patriot) gTriPackLiveryArchives[0] = (package / PcTriPack::LiveryArchives[patriot - 1]).generic_u8string();
+            if (cuban) gTriPackLiveryArchives[1] = (package / PcTriPack::LiveryArchives[5]).generic_u8string();
         }
         if(gTriPackRequested)
             ALOG("Tri-Pack III vehicles and wheels: %s", gTriPackActive ? "active" : "local package unavailable or invalid");
+        if (gTriPackHudRequested)
+            ALOG("Tri-Pack III HUD and radar: %s", gTriPackHudActive ? "active" : "local package unavailable or invalid");
+        if (gTriPackFontsRequested)
+            ALOG("Tri-Pack III fonts: %s", gTriPackFontsActive ? "active" : "local package unavailable or invalid");
+        if (gTriPackParticlesRequested)
+            ALOG("Tri-Pack III particles: %s", gTriPackParticlesActive ? "active" : "local package unavailable or invalid");
+        if (gTriPackClaudeRequested)
+            ALOG("Tri-Pack III Claude: %s", gTriPackClaudeActive ? "active" : "local package unavailable or invalid");
+        if (gTriPackWeaponsRequested)
+            ALOG("Tri-Pack III weapons: %s", gTriPackWeaponsActive ? "active" : "local package unavailable or invalid");
     }
 #endif
 #ifdef __ANDROID__
@@ -625,11 +673,283 @@ const char *TriPackArchivePath()
     return nullptr;
 }
 
+const char *TriPackRadarArchivePath()
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (gTriPackHudActive) return gTriPackRadarArchive.c_str();
+#endif
+    return nullptr;
+}
+
+bool IsTriPackVehicleOptionsAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 13;
+#else
+    return false;
+#endif
+}
+
+int GetTriPackVehicleOption(eTriPackVehicleOption option, bool active)
+{
+#ifdef LCVR_PC_TRI_PACK
+    return active ? gTriPackVehicleActive[option] : gTriPackVehicleRequested[option];
+#else
+    (void)option;
+    (void)active;
+    return 0;
+#endif
+}
+
+bool CycleTriPackVehicleOption(eTriPackVehicleOption option, int direction)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackVehicleOptionsAvailable()) return false;
+    const int count = TriPackVehicleChoices[option];
+    const int value = (gTriPackVehicleRequested[option] + count + (direction < 0 ? -1 : 1)) % count;
+    char text[16];
+    snprintf(text, sizeof(text), "%d", value);
+    if (!WritePrivateProfileStringA("VR", TriPackVehicleKeys[option], text, gSettingsPath)) return false;
+    gTriPackVehicleRequested[option] = value;
+    return true;
+#else
+    (void)option;
+    (void)direction;
+    return false;
+#endif
+}
+
+const char *TriPackLiveryArchivePath(eTriPackVehicleOption option)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (option == TRI_PACK_PATRIOT_LIVERY || option == TRI_PACK_CUBAN_LIVERY) {
+        const auto &path = gTriPackLiveryArchives[option];
+        if (!path.empty()) return path.c_str();
+    }
+#else
+    (void)option;
+#endif
+    return nullptr;
+}
+
+bool IsTriPackHudAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 11;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackHudRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackHudRequested;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackHudActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackHudActive;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackHudRequested(bool enabled)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackHudAvailable() ||
+        !WritePrivateProfileStringA("VR", "TriPackHudRadar", enabled ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackHudRequested = enabled;
+    return true;
+#else
+    (void)enabled;
+    return false;
+#endif
+}
+
 bool IsTriPackPoliceAvailable()
 {
 #ifdef LCVR_PC_TRI_PACK
     return IsTriPackAvailable() && gTriPackBatch >= 10;
 #else
+    return false;
+#endif
+}
+
+bool IsTriPackFontsAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 14;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackFontsRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackFontsRequested;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackFontsActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackFontsActive;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackFontsRequested(bool enabled)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackFontsAvailable() ||
+        !WritePrivateProfileStringA("VR", "TriPackFonts", enabled ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackFontsRequested = enabled;
+    return true;
+#else
+    (void)enabled;
+    return false;
+#endif
+}
+
+bool IsTriPackWeaponsAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 12;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackParticlesAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 15;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackParticlesRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackParticlesRequested;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackParticlesActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackParticlesActive;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackParticlesRequested(bool enabled)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackParticlesAvailable() ||
+        !WritePrivateProfileStringA("VR", "TriPackParticles", enabled ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackParticlesRequested = enabled;
+    return true;
+#else
+    (void)enabled;
+    return false;
+#endif
+}
+
+bool IsTriPackWeaponsRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackWeaponsRequested;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackClaudeAvailable()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return IsTriPackAvailable() && gTriPackBatch >= 16;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackClaudeRequested()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackClaudeRequested;
+#else
+    return false;
+#endif
+}
+
+bool IsTriPackClaudeActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackClaudeActive;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackClaudeRequested(bool enabled)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackClaudeAvailable() ||
+        !WritePrivateProfileStringA("VR", "TriPackClaude", enabled ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackClaudeRequested = enabled;
+    return true;
+#else
+    (void)enabled;
+    return false;
+#endif
+}
+
+const char *TriPackClaudeArchivePath()
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (gTriPackClaudeActive) return gTriPackClaudeArchive.c_str();
+#endif
+    return nullptr;
+}
+
+bool IsTriPackWeaponsActive()
+{
+#ifdef LCVR_PC_TRI_PACK
+    return gTriPackWeaponsActive;
+#else
+    return false;
+#endif
+}
+
+bool SetTriPackWeaponsRequested(bool enabled)
+{
+#ifdef LCVR_PC_TRI_PACK
+    if (!IsTriPackWeaponsAvailable() ||
+        !WritePrivateProfileStringA("VR", "TriPackWeapons", enabled ? "1" : "0", gSettingsPath))
+        return false;
+    gTriPackWeaponsRequested = enabled;
+    return true;
+#else
+    (void)enabled;
     return false;
 #endif
 }
@@ -694,10 +1014,16 @@ uint16_t *TriPackBonusVehicleName(const char *key)
 int GetArchivePriority(const char *path)
 {
 #ifdef LCVR_PC_TRI_PACK
-    if(gTriPackActive && path) {
+    if ((gTriPackActive || gTriPackHudActive || gTriPackClaudeActive) && path) {
         std::string normalized = path;
         for(char &c : normalized) if(c == '\\') c = '/';
-        if(MODELSET_STRICMP(normalized.c_str(), gTriPackArchive.c_str()) == 0) return 2;
+        if ((gTriPackActive && MODELSET_STRICMP(normalized.c_str(), gTriPackArchive.c_str()) == 0) ||
+            (gTriPackHudActive && MODELSET_STRICMP(normalized.c_str(), gTriPackRadarArchive.c_str()) == 0) ||
+            (gTriPackClaudeActive && MODELSET_STRICMP(normalized.c_str(), gTriPackClaudeArchive.c_str()) == 0))
+            return 2;
+        for (const auto &livery : gTriPackLiveryArchives)
+            if (!livery.empty() && MODELSET_STRICMP(normalized.c_str(), livery.c_str()) == 0)
+                return 2;
     }
 #endif
 #ifdef LCVR_UPSTATE_ENGINE
@@ -731,9 +1057,44 @@ const char *ResolveAssetPath(const char *originalPath, char *resolvedPath, size_
     if(!assetvariants::Safe(relative)) return originalPath;
     std::string lower=relative; for(char &c:lower) if(c>='A'&&c<='Z') c+=32;
 #ifdef LCVR_PC_TRI_PACK
+    if (gTriPackHudActive && lower == PcTriPack::Hud) {
+        snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),PcTriPack::Hud);
+        return resolvedPath;
+    }
+    if (gTriPackFontsActive && lower == PcTriPack::Fonts) {
+        snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),PcTriPack::Fonts);
+        return resolvedPath;
+    }
+    if (gTriPackParticlesActive) {
+        // The PC particle manager opens the config by basename from DATA.
+        if (lower == "particle.cfg") lower = PcTriPack::ParticleConfig;
+        if (lower == PcTriPack::ParticleConfig || lower == PcTriPack::ParticleTextures) {
+            snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),lower.c_str());
+            return resolvedPath;
+        }
+    }
+    if (gTriPackWeaponsActive)
+        for (const char *file : PcTriPack::WeaponFiles)
+            if (lower == file) {
+                snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),file);
+                return resolvedPath;
+            }
     if (gTriPackActive && gTriPackBatch >= 10) {
-        // The stock loader opens this file by basename from the DATA directory.
+        // The stock loaders open the two DATA files by basename.
         if (lower == "carcols.dat") lower = "data/carcols.dat";
+        if (gTriPackVehicleActive[TRI_PACK_VEHICLE_DATA]) {
+            const char *tuned = nullptr;
+            if (lower == "handling.cfg" || lower == "data/handling.cfg")
+                tuned = PcTriPack::TunedHandling;
+            else if (lower == "data/carcols.dat")
+                tuned = gTriPackPoliceBetaActive ? PcTriPack::TunedBetaColors : PcTriPack::TunedColors;
+            else if (lower == "models/coll/vehicles.col")
+                tuned = PcTriPack::TunedCollisions;
+            if (tuned) {
+                snprintf(resolvedPath,size,"%s/%s",gTriPackRoot.c_str(),tuned);
+                return resolvedPath;
+            }
+        }
         for (const char *file : PcTriPack::ExpandedLooseFiles)
             if (lower == file) {
                 const char *selected = gTriPackPoliceBetaActive && lower == "data/carcols.dat" ?

@@ -29,7 +29,8 @@ internal sealed class InstallRun(IProgress<InstallProgress>? progress)
 
 public sealed record SetupSelection(GameTarget Target, string? PcFolder, string? XboxImage,
     bool AcceptAndroidLicenses = false, bool? UseReleaseSigning = null, bool AllowUnverifiedXboxIso = false,
-    bool InstallUpstate = false, string? UpstateArchive = null, string? InstallRoot = null, string? LegacyInstall = null);
+    bool InstallUpstate = false, string? UpstateArchive = null, string? InstallRoot = null, string? LegacyInstall = null,
+    bool InstallTriPack = false, string? TriPackArchive = null);
 
 public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
 {
@@ -135,6 +136,20 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 : "Found the selected files. Setup verifies them as it prepares the game.");
             return Task.CompletedTask;
         });
+        if (selection.InstallTriPack)
+            await Probe("Tri-Pack III", async () =>
+            {
+                PcvrTriPack.RequireTarget(selection.Target);
+                portable!.RequireTriPackSource();
+                if (portable.Bundle is { } bundle)
+                    PcvrTriPack.RequireEngineAt(Paths.Child(bundle, "app"));
+                var triPack = new PcvrTriPack(portable.ScratchSettings, runner, log);
+                var available = triPack.CheckArchive(selection.TriPackArchive);
+                await triPack.CheckTools(token);
+                Add("Tri-Pack III", available ? "Verified the Tri-Pack III v1.0 RAR." :
+                    "Setup will attempt a direct download. If the host opens a web page, use Open download page on the previous step and choose the RAR.",
+                    available ? SetupCheckStatus.Ready : SetupCheckStatus.Automatic);
+            });
         if (selection.InstallUpstate)
             await Probe("Upstate Liberty", () =>
             {

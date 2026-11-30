@@ -21,6 +21,9 @@ public sealed partial class SetupWindow : Window
     private string? xboxImage;
     private bool installUpstate;
     private string? upstateArchive;
+    private bool installTriPack;
+    private string? triPackArchive;
+    private string? triPackUrl;
     private string? legacyInstall;
     private string installRoot = ManagerSettings.DefaultWorkplace(OperatingSystem.IsWindows()) + "-PCVR";
     private bool allowUnverifiedXboxIso;
@@ -42,7 +45,8 @@ public sealed partial class SetupWindow : Window
 
     private bool Quest => target == GameTarget.Quest;
     private SetupSelection Selection => new(target, pcFolder, xboxImage, accepted, releaseSigning, allowUnverifiedXboxIso,
-        installUpstate, upstateArchive, Quest ? null : installRoot, Quest ? null : legacyInstall);
+        installUpstate, upstateArchive, Quest ? null : installRoot, Quest ? null : legacyInstall,
+        target == GameTarget.WindowsPcvr && installTriPack, triPackArchive ?? triPackUrl);
 
     public SetupWindow()
     {
@@ -158,6 +162,13 @@ public sealed partial class SetupWindow : Window
         AutomationProperties.SetHelpText(upstate, warning);
         upstate.IsCheckedChanged += (_, _) => installUpstate = upstate.IsChecked == true;
         Page.Children.Add(Card(Column(upstate, Copy(warning, "caption"))));
+        if (target == GameTarget.WindowsPcvr)
+        {
+            var triPack = new CheckBox { IsChecked = installTriPack, Content = Copy("Install Tri-Pack III", "label") };
+            AutomationProperties.SetName(triPack, "Install Tri-Pack III");
+            triPack.IsCheckedChanged += (_, _) => { installTriPack = triPack.IsChecked == true; ResetChecks(); };
+            Page.Children.Add(Card(Column(triPack, Copy("HD vehicles, weapons, HUD, fonts, particles and Claude for PC Classic.", "caption"))));
+        }
         AddPath(Quest ? "Build folder" : "Install folder",
             Quest ? "Choose a writable folder for tools, build files and prepared game data."
                 : "Choose an empty folder or an existing portable PCVR installation.",
@@ -214,6 +225,20 @@ public sealed partial class SetupWindow : Window
             AddPath("Upstate Liberty archive", "Choose the official v1.1.2 UL.7z or leave this blank to download it.",
                 upstateArchive, true, value => upstateArchive = value,
                 [new FilePickerFileType("Upstate Liberty archive") { Patterns = ["*.7z"] }]);
+        if (target == GameTarget.WindowsPcvr && installTriPack)
+        {
+            AddPath("Tri-Pack III archive", "Choose the Tri-Pack III v1.0 RAR. Leave the file and URL blank to try the source host.",
+                triPackArchive, true, value => triPackArchive = value,
+                [new FilePickerFileType("Tri-Pack III archive") { Patterns = ["*.rar"] }]);
+            if (triPackArchive is null)
+            {
+                var url = new TextBox { Text = triPackUrl, PlaceholderText = "https://" };
+                AutomationProperties.SetName(url, "Direct Tri-Pack III archive URL");
+                url.TextChanged += (_, _) => { triPackUrl = url.Text?.Trim(); ResetChecks(); };
+                Page.Children.Add(Card(Column(Copy("Direct archive URL (optional)", "label"), url)));
+            }
+            Page.Children.Add(Link("Open download page", PcvrTriPack.Page));
+        }
     }
 
     private void RenderChecklist()
@@ -263,6 +288,8 @@ public sealed partial class SetupWindow : Window
             Page.Children.Add(Copy(result.Message));
             if (result.Status is InstallStatus.Cancelled or InstallStatus.Failed)
                 Page.Children.Add(Copy($"Stopped at: {StageTitle(result.Stage)}.", "status"));
+            if (result.Status == InstallStatus.Failed && Selection.InstallTriPack)
+                Page.Children.Add(Link("Open download page", PcvrTriPack.Page));
             if (result.InstallFolder is { } folder)
             {
                 Page.Children.Add(Link("Open install folder", folder));
@@ -342,6 +369,8 @@ public sealed partial class SetupWindow : Window
         AddTool(toolPaths, "FFmpeg executable", settings.Ffmpeg == "ffmpeg" ? "" : settings.Ffmpeg, value => settings.Ffmpeg = string.IsNullOrEmpty(value) ? "ffmpeg" : value);
         AddTool(toolPaths, "ffprobe executable", settings.Ffprobe == "ffprobe" ? "" : settings.Ffprobe, value => settings.Ffprobe = string.IsNullOrEmpty(value) ? "ffprobe" : value);
         AddTool(toolPaths, "7-Zip executable", settings.SevenZip, value => settings.SevenZip = value);
+        if (target == GameTarget.WindowsPcvr)
+            AddTool(toolPaths, "Python 3 executable", settings.Python, value => settings.Python = value);
         var locations = new Expander { Header = "Tool locations", Content = toolPaths, IsExpanded = toolLocationsOpen };
         locations.PropertyChanged += (_, args) =>
         {

@@ -22,8 +22,10 @@ OPCODES = {
     "police_restart": 0x016D,
     "player_heading": 0x0171,
     "car_heading": 0x0175,
+    "give_player_weapon": 0x01B1,
     "player_control": 0x01B4,
     "force_weather": 0x01B6,
+    "select_player_weapon": 0x01B8,
     "traffic_density": 0x01EB,
     "wanted_cap": 0x01F0,
     "door_lock": 0x020A,
@@ -55,7 +57,7 @@ def local(index):
     return struct.pack("<BH", 3, index)
 
 
-def build_script(models):
+def build_script(models, weapons=False):
     player = local(0)
     car = local(1)
     start = tuple(map(real, (-1016, -1000, -100)))
@@ -90,6 +92,11 @@ def build_script(models):
             command("car_heading", car, real(heading)),
             command("door_lock", car, integer(1)),  # Unlocked
         ))
+    if weapons:
+        # Inventory weapon IDs run from the bat through the grenade. The detonator is mission-only.
+        code.extend(command("give_player_weapon", player, integer(weapon), integer(60))
+                    for weapon in range(1, 13))
+        code.append(command("select_player_weapon", player, integer(2)))  # Pistol
     code.extend((
         command("player_control", player, integer(1)),
         command("set_intro_playing", integer(0)),
@@ -139,10 +146,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path, help="Source PC Classic test data")
     parser.add_argument("--output", required=True, type=Path, help="New script path in an isolated copy")
+    parser.add_argument("--weapons", action="store_true", help="Start with the regular weapons available for testing")
     args = parser.parse_args()
     template = args.data / "variants/pc/data/main.scm"
     model_ids = pack_models(args.data)
-    payload = build_script(model_ids)
+    payload = build_script(model_ids, args.weapons)
     size = template.stat().st_size
     if len(payload) > size:
         raise ValueError("Runway script exceeds the existing PC file size")

@@ -92,7 +92,7 @@ if(LIBERTYVR_RE3_ROOT)
             target_compile_definitions(${game_target} PRIVATE LCVR_UPSTATE_ENGINE=1)
         endif()
     endforeach()
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/pcvr-mod-capabilities.txt" "upstate-liberty/1\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/pcvr-mod-capabilities.txt" "upstate-liberty/1\ntri-pack-iii/1\n")
 endif()
 add_executable(libertyvr-pcvr main.cpp)
 target_compile_definitions(libertyvr-pcvr PRIVATE

@@ -31,13 +31,15 @@ public static class VariantInstaller
         File.WriteAllText(Path.Combine(root,".variant-hashes.json"),JsonSerializer.Serialize(hashes));
         return hashes;
     }
-    public static Dictionary<string,string> Validate(string root,string id)
+    public static Dictionary<string,string> Validate(string root,string id, bool allowAdditionalFiles = false)
     {
         Paths.NoLinks(root);
         var hashes=JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(Paths.Child(root,".variant-hashes.json"))) ?? throw new InvalidDataException("Invalid variant manifest.");
         if(File.ReadLines(Paths.Child(root,Marker)).FirstOrDefault()!=Identity(id) || Required.Any(p=>!hashes.ContainsKey(p)))throw new InvalidDataException("Incomplete variant manifest.");
         var actual=OriginalXboxModels.SafeFiles(root).Select(p=>Path.GetRelativePath(root,p).Replace('\\','/')).ToHashSet(StringComparer.Ordinal);
-        if(!actual.SetEquals(hashes.Keys.Append(".variant-hashes.json")))throw new InvalidDataException("Missing or unmanifested variant content.");
+        var expected = hashes.Keys.Append(".variant-hashes.json");
+        if (!(allowAdditionalFiles ? actual.IsSupersetOf(expected) : actual.SetEquals(expected)))
+            throw new InvalidDataException("Missing or unmanifested variant content.");
         foreach(var (p,h) in hashes)if(!Digests.Sha256(Paths.Child(root,p)).Equals(h,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Variant checksum mismatch: "+p);
         return hashes;
     }

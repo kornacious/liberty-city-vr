@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the audited Tri-Pack III vehicles in a local Windows PCVR data copy."""
+"""Prepare the audited Tri-Pack III assets in a local Windows PCVR data copy."""
 
 import argparse
 import hashlib
@@ -29,6 +29,12 @@ VEHICLES = (
 BONUS_HANDLING = {"hermes": "STALLION", "cuban": "DIABLOS", "sabretur": "STALLION",
                   "ztype": "ESPERANT", "deluxo": "CHEETAH"}
 BOATS = {"predator", "speeder", "reefer"}
+RADAR_TILES = {f"radar{i:02}.txd" for i in range(64)}
+CLAUDE_ASSETS = tuple(name + ext for name in ("player", "playerh") for ext in (".dff", ".txd"))
+LIVERIES = {
+    "patriot": ("patriotskin", tuple(f"patriotpaint{i}" for i in range(1, 6))),
+    "cuban": ("cubanpaintgta3", ("cubanpaintvcs",)),
+}
 # The tank, aircraft and RC car retain their source geometry and native controls.
 NATIVE_CONTROL_VEHICLES = {"rhino", "dodo", "rcbandit"} | BOATS
 SECTOR = 2048
@@ -111,6 +117,39 @@ def make_txd(data, textures):
                  b"".join(chunk(*part) for part in textures.values()) + chunk(*extension))
 
 
+def font_assets(source):
+    _, _, textures = texture_parts(source)
+    require(textures.keys() == {"font1", "font2", "pager"}, "Unexpected Tri-Pack font dictionary")
+    kind, version, payload = textures["font1"]
+    parts = list(chunks(payload))
+    raster = one(parts, 1)[2]
+    require(name(raster[40:72]) == "font1a", "Unexpected Tri-Pack bank font mask")
+    raster = raster[:40] + b"font1_mask".ljust(32, b"\0") + raster[72:]
+    textures["font1"] = (kind, version, replace(parts, 1, raster))
+    return make_txd(source, textures)
+
+
+def particle_assets(base, texture_pack, config_pack):
+    stock_txd = (base / "models/particle.txd").read_bytes()
+    _, _, textures = texture_parts(texture_pack)
+    _, _, stock_textures = texture_parts(stock_txd)
+    for name, texture in stock_textures.items():
+        textures.setdefault(name, texture)
+
+    def rows(text):
+        return [row.split() for line in text.splitlines()
+                if (row := line.partition(";")[0].strip())]
+
+    stock = rows((base / "data/particle.cfg").read_text(encoding="latin1"))
+    pack = rows(config_pack.decode("latin1"))
+    # The game indexes particle records by row order.
+    require([row[0] for row in stock] == [row[0] for row in pack] and
+            all(len(row) == 38 and len(" ".join(row)) < 500 for row in pack),
+            "Tri-Pack particle definitions do not match PC Classic")
+    cfg = "\n".join(" ".join(row) for row in pack) + "\n;the end\n"
+    return make_txd(texture_pack, textures), cfg.encode("latin1")
+
+
 def merged_vehicle_txd(vehicle, original, mod):
     source = mod[vehicle + ".txd"]
     _, _, textures = texture_parts(source)
@@ -173,7 +212,7 @@ def edit_ide(base, pack, slots):
     return "".join(lines), {source: f"triwheel{slot}" for source, slot in wheel_atoms.items()}
 
 
-def rename_wheel_textures(geometry, texture_names):
+def rename_material_textures(geometry, texture_names, prefix):
     parts = list(chunks(geometry))
     materials = []
     for kind, version, material in chunks(one(parts, 8)[2]):
@@ -183,7 +222,7 @@ def rename_wheel_textures(geometry, texture_names):
                 texture = list(chunks(one(material_parts, 6)[2]))
                 string_kind, string_version, original = next(p for p in texture if p[0] == 2)
                 key = name(original)
-                renamed = texture_names.setdefault(key, f"tripw_{key}")
+                renamed = texture_names.setdefault(key, prefix + key)
                 value = (renamed.encode("ascii") + b"\0")
                 value += bytes(-len(value) % 4)
                 first = texture.index((string_kind, string_version, original))
@@ -191,6 +230,33 @@ def rename_wheel_textures(geometry, texture_names):
                 material = replace(material_parts, 6, b"".join(chunk(*part) for part in texture))
         materials.append(chunk(kind, version, material))
     return replace(parts, 8, b"".join(materials))
+
+
+def renamed_texture_dictionary(misc, texture_names):
+    _, _, available = texture_parts(misc)
+    textures = {}
+    for key, renamed in texture_names.items():
+        require(key in available, f"Missing Tri-Pack texture {key}")
+        kind, flags, payload = available[key]
+        parts = list(chunks(payload))
+        raster = one(parts, 1)[2]
+        encoded = renamed.encode("ascii")
+        require(len(encoded) < 32, "Texture name exceeds RenderWare limit")
+        raster = raster[:8] + encoded.ljust(32, b"\0") + raster[40:]
+        textures[renamed] = (kind, flags, replace(parts, 1, raster))
+    return make_txd(misc, textures)
+
+
+def weapon_assets(dff, misc):
+    version, parts = root(dff, 16)
+    geometry_kind, _, geometries = one(parts, 26)
+    texture_names = {}
+    geometry_list = b"".join(
+        chunk(kind, flags, rename_material_textures(payload, texture_names, "tripweap_") if kind == 15 else payload)
+        for kind, flags, payload in chunks(geometries)
+    )
+    return (chunk(16, version, replace(parts, geometry_kind, geometry_list)),
+            renamed_texture_dictionary(misc, texture_names))
 
 
 def wheel_assets(dff, misc, wheel_names):
@@ -228,7 +294,7 @@ def wheel_assets(dff, misc, wheel_names):
         selected[base].add(lod)
         if geometry_id not in index_map:
             k, v, geometry = geometries[geometry_id]
-            index_map[geometry_id] = (len(index_map), chunk(k, v, rename_wheel_textures(geometry, texture_names)))
+            index_map[geometry_id] = (len(index_map), chunk(k, v, rename_material_textures(geometry, texture_names, "tripw_")))
         fields = fields[:4] + struct.pack("<I", index_map[geometry_id][0]) + fields[8:]
         atomics.append(chunk(kind, flags, replace(atomic, 1, fields)))
     require(selected == {key: {"0", "1"} for key in wheel_names}, "Missing requested wheel LODs")
@@ -240,17 +306,7 @@ def wheel_assets(dff, misc, wheel_names):
     output += chunk(26, one(parts, 26)[1], geometry_header + b"".join(part for _, part in index_map.values()))
     output += b"".join(atomics) + chunk(*one(parts, 3))
 
-    _, _, available = texture_parts(misc)
-    wheel_textures = {}
-    for key, renamed in texture_names.items():
-        kind, flags, payload = available[key]
-        parts = list(chunks(payload))
-        raster = one(parts, 1)[2]
-        encoded = renamed.encode("ascii")
-        require(len(encoded) < 32, "Wheel texture name exceeds RenderWare limit")
-        raster = raster[:8] + encoded.ljust(32, b"\0") + raster[40:]
-        wheel_textures[renamed] = (kind, flags, replace(parts, 1, raster))
-    return chunk(16, version, output), make_txd(misc, wheel_textures)
+    return chunk(16, version, output), renamed_texture_dictionary(misc, texture_names)
 
 
 # Only the indexed rim and hub components rotate. The steering column and
@@ -495,26 +551,28 @@ def animated_steering_wheel(dff, vehicle):
     return chunk(16, version, output + chunk(*one(clump, 3)))
 
 
-def write_archive(package, assets, beta_police):
+def write_archive(package, stem, assets, beta_police=None):
     directory = bytearray()
-    with (package / "models/tripack.img").open("wb") as stream:
+    with (package / f"models/{stem}.img").open("wb") as stream:
         for key, data in assets.items():
             sectors = (len(data) + SECTOR - 1) // SECTOR
             directory += DIR.pack(stream.tell() // SECTOR, sectors, key.encode("ascii"))
             stream.write(data)
             stream.write(bytes(sectors * SECTOR - len(data)))
+        (package / f"models/{stem}.dir").write_bytes(directory)
+        if beta_police is None:
+            return
         offset = stream.tell() // SECTOR
         sectors = (len(beta_police) + SECTOR - 1) // SECTOR
         stream.write(beta_police)
         stream.write(bytes(sectors * SECTOR - len(beta_police)))
-    (package / "models/tripack.dir").write_bytes(directory)
     beta = bytearray(directory)
     police = list(assets).index("police.dff") * DIR.size
     DIR.pack_into(beta, police, offset, sectors, b"police.dff")
     (package / "models/tripack-beta.dir").write_bytes(beta)
 
 
-def collision_models(data, wanted=None):
+def collision_models(data, wanted=None, allow_replacements=False):
     position = 0
     output = {}
     while position < len(data):
@@ -523,17 +581,18 @@ def collision_models(data, wanted=None):
         require(magic == b"COLL" and size >= 24 and end <= len(data), "Invalid vehicle collision record")
         model = name(data[position + 8:position + 32]).strip()
         if wanted is None or model in wanted:
-            require(model not in output, "Duplicate vehicle collision record")
+            require(allow_replacements or model not in output, "Duplicate vehicle collision record")
             output[model] = data[position:end]
         position = end
     return output
 
 
-def merge_collisions(stock, mod):
+def merge_collisions(stock, mod, full=False):
     models = collision_models(stock)
     wanted = BOATS | BONUS_HANDLING.keys()
-    added = collision_models(mod, wanted)
-    require(added.keys() == wanted, "Missing Tri-Pack vehicle collision record")
+    # The original file loads the second Enforcer record last.
+    added = collision_models(mod, models.keys() | wanted if full else wanted, allow_replacements=full)
+    require(wanted <= added.keys(), "Missing Tri-Pack vehicle collision record")
     models.update(added)
     return b"".join(models.values())
 
@@ -568,7 +627,64 @@ def merge_colors(stock, mod):
     return head + match + "\n".join(colors.values()) + "\n" + rest
 
 
-def prepare(archive, data, seven_zip):
+def pack_handling(stock, mod):
+    def rows(text):
+        return [line.split(";", 1)[0].split() for line in text.splitlines()
+                if line.split(";", 1)[0].strip()]
+
+    original = rows(stock)
+    tuned = rows(mod)
+    require([row[0] for row in tuned] == [row[0] for row in original] and
+            all(len(row) == 32 and len(" ".join(row)) < 201 for row in tuned),
+            "Tri-Pack handling rows do not match PC Classic")
+    return "\n".join(" ".join(row) for row in tuned) + "\n;the end\n"
+
+
+def pack_colors(mod, police_blue):
+    lines = []
+    section = ""
+    count = 0
+    for line in mod.splitlines():
+        row = line.partition("#")[0].strip().rstrip(",")
+        if not row:
+            continue
+        if row in ("col", "car", "end"):
+            section = row
+        elif section == "col":
+            values = [int(value) for value in row.split(",")]
+            require(len(values) == 3 and all(0 <= v <= 255 for v in values), "Invalid Tri-Pack paint")
+            count += 1
+        elif section == "car":
+            model, *fields = (field.strip() for field in row.split(","))
+            colors = [int(field) for field in fields]
+            require(colors and len(colors) % 2 == 0 and all(0 <= v < count <= 256 for v in colors),
+                    f"Invalid Tri-Pack paint combinations for {model}")
+            if model == "police":
+                colors = [2 if police_blue else 0, 1]
+            # GTA III's vehicle info stores eight pairs.
+            row = model + ", " + ",".join(map(str, colors[:16]))
+        lines.append(row)
+    return "\n".join(lines) + "\n"
+
+
+def write_liveries(stage, assets):
+    files = []
+    for model, (target, choices) in LIVERIES.items():
+        key = model + ".txd"
+        source = assets[key]
+        textures = texture_parts(source)[2]
+        base = {name: texture for name, texture in textures.items() if name not in choices}
+        require(target in base, "Missing base livery texture")
+        for index, choice in enumerate(choices, 1):
+            alt = renamed_texture_dictionary(source, {choice: target})
+            base[target] = texture_parts(alt)[2][target]
+            stem = f"tripack-{model}-{index}"
+            write_archive(stage, stem, {key: make_txd(source, base)})
+            files.extend((f"models/{stem}.img", f"models/{stem}.dir"))
+    return files
+
+
+def prepare(archive, data, seven_zip, output=None):
     require((data / ".libertyvr-pcvr-data").is_file(), "Use a prepared local Windows PCVR data root")
     base = data / "variants/pc"
     require((base / "VARIANT_INFO.txt").read_text().splitlines()[0] == "LCVR_VARIANT_PC_1", "PC Classic is required")
@@ -590,11 +706,25 @@ def prepare(archive, data, seven_zip):
 
     with tempfile.TemporaryFile() as stream:
         extract("models\\gta3.img", stream)
-        mod = archive_subset(extract("models\\gta3.dir"), stream, keys | {"policeoriginal.dff"})
+        mod = archive_subset(extract("models\\gta3.dir"), stream,
+                             keys | RADAR_TILES | set(CLAUDE_ASSETS) | {"policeoriginal.dff"})
+    radar = {key: mod.pop(key) for key in sorted(RADAR_TILES)}
+    claude = {key: mod.pop(key) for key in CLAUDE_ASSETS}
+    for key, tile in radar.items():
+        require(key[:-4] in texture_parts(tile)[2], f"Missing map texture in {key}")
+    hud = extract("models\\hud.txd")
+    fonts = font_assets(extract("models\\fonts.txd"))
+    particles, particle_config = particle_assets(base, extract("models\\particle.txd"),
+                                                  extract("data\\particle.cfg"))
+    _, _, hud_textures = texture_parts(hud)
+    _, _, stock_hud_textures = texture_parts((base / "models/hud.txd").read_bytes())
+    for key, texture in stock_hud_textures.items():
+        hud_textures.setdefault(key, texture)
     ide, wheel_names = edit_ide((base / "data/default.ide").read_text(encoding="latin1"),
                                 extract("data\\default.ide").decode("latin1"), slots)
-    wheels, textures = wheel_assets(extract("models\\Generic\\wheels.dff"),
-                                    extract("models\\MISC.TXD"), wheel_names)
+    misc = extract("models\\MISC.TXD")
+    wheels, textures = wheel_assets(extract("models\\Generic\\wheels.dff"), misc, wheel_names)
+    weapons, weapon_textures = weapon_assets(extract("models\\Generic\\weapons.dff"), misc)
     dat = (base / "data/default.dat").read_text(encoding="latin1")
     marker = re.compile(r"(?im)^MODELFILE\s+MODELS[\\/]GENERIC[\\/]WHEELS\.DFF[ \t]*$")
     dat, count = marker.subn(lambda match: match[0] + "\nMODELFILE MODELS\\GENERIC\\TRIWHEELS.DFF", dat)
@@ -607,16 +737,19 @@ def prepare(archive, data, seven_zip):
         assets[vehicle + ".txd"] = merged_vehicle_txd(vehicle, original, mod)
     beta_police = assets["police.dff"]
     assets["police.dff"] = animated_steering_wheel(mod["policeoriginal.dff"], "police")
-    collisions = merge_collisions((base / "models/coll/vehicles.col").read_bytes(),
-                                  extract("models\\Coll\\vehicles.col"))
-    colors = merge_colors((base / "data/carcols.dat").read_text(encoding="latin1"),
-                          extract("data\\carcols.dat").decode("latin1"))
+    stock_collisions = (base / "models/coll/vehicles.col").read_bytes()
+    mod_collisions = extract("models\\Coll\\vehicles.col")
+    collisions = merge_collisions(stock_collisions, mod_collisions)
+    mod_colors = extract("data\\carcols.dat").decode("latin1")
+    colors = merge_colors((base / "data/carcols.dat").read_text(encoding="latin1"), mod_colors)
+    handling = pack_handling((base / "data/handling.cfg").read_text(encoding="latin1"),
+                             extract("data\\handling.cfg").decode("latin1"))
     beta_colors, police_rows = re.subn(r"(?m)^police,.*$", "police, 2,1", colors)
     require(police_rows == 1, "Missing PC Classic Police color row")
 
-    parent = data / "mods"
+    target = output or data / "mods/tri-pack-iii"
+    parent = target.parent
     parent.mkdir(exist_ok=True)
-    target = parent / "tri-pack-iii"
     require(not target.exists(), "A Tri-Pack package already exists in that data root")
     with tempfile.TemporaryDirectory(prefix=".tri-pack-", dir=parent) as temp:
         stage = Path(temp) / "payload"
@@ -630,13 +763,35 @@ def prepare(archive, data, seven_zip):
         (stage / "models/coll/vehicles.col").write_bytes(collisions)
         (stage / "data/carcols.dat").write_bytes(colors.encode("latin1"))
         (stage / "data/carcols-beta.dat").write_bytes(beta_colors.encode("latin1"))
-        write_archive(stage, assets, beta_police)
+        write_archive(stage, "tripack", assets, beta_police)
+        write_archive(stage, "tripack-radar", radar)
+        write_archive(stage, "tripack-claude", claude)
+        (stage / "models/hud.txd").write_bytes(make_txd(hud, hud_textures))
+        (stage / "models/generic/weapons.dff").write_bytes(weapons)
+        (stage / "models/generic/weapons.txd").write_bytes(weapon_textures)
+        tuned_files = {
+            "data/handling-tripack.cfg": handling.encode("latin1"),
+            "data/carcols-tripack.dat": pack_colors(mod_colors, False).encode("latin1"),
+            "data/carcols-tripack-beta.dat": pack_colors(mod_colors, True).encode("latin1"),
+            "models/coll/vehicles-tripack.col": merge_collisions(stock_collisions, mod_collisions, full=True),
+        }
+        for relative, payload in tuned_files.items():
+            (stage / relative).write_bytes(payload)
+        liveries = write_liveries(stage, assets)
+        (stage / "models/fonts.txd").write_bytes(fonts)
+        (stage / "models/particle.txd").write_bytes(particles)
+        (stage / "data/particle.cfg").write_bytes(particle_config)
         files = [base / p for p in ("data/default.dat", "data/default.ide", "models/gta3.dir")]
         files += [stage / p for p in ("models/tripack.img", "models/tripack.dir", "data/default.dat",
                                       "data/default.ide", "models/generic/triwheels.dff", "models/generic/triwheels.txd")]
         files += [stage / p for p in ("models/tripack-beta.dir", "data/carcols-beta.dat",
                                       "models/coll/vehicles.col", "data/carcols.dat")]
-        (stage / "inventory.txt").write_text("\n".join(["LCVR_TRI_PACK_PC_10", *map(digest, files)]) + "\n", encoding="ascii")
+        files += [stage / p for p in ("models/hud.txd", "models/tripack-radar.img", "models/tripack-radar.dir")]
+        files += [stage / p for p in ("models/generic/weapons.dff", "models/generic/weapons.txd")]
+        files += [stage / p for p in (*tuned_files, *liveries)]
+        files += [stage / p for p in ("models/fonts.txd", "models/particle.txd", "data/particle.cfg")]
+        files += [stage / p for p in ("models/tripack-claude.img", "models/tripack-claude.dir")]
+        (stage / "inventory.txt").write_text("\n".join(["LCVR_TRI_PACK_PC_16", *map(digest, files)]) + "\n", encoding="ascii")
         stage.rename(target)
     print("Prepared PC Classic Tri-Pack III: " + ", ".join(VEHICLES))
 
@@ -646,5 +801,6 @@ if __name__ == "__main__":
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--seven-zip", default="7z")
+    parser.add_argument("--output", type=Path, help="Write a new package at this path")
     args = parser.parse_args()
-    prepare(args.archive, args.data, args.seven_zip)
+    prepare(args.archive, args.data, args.seven_zip, args.output)

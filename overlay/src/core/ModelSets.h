@@ -91,6 +91,38 @@ bool IsTriPackPoliceBetaActive();
 bool SetTriPackPoliceBetaRequested(bool beta);
 uint16_t *TriPackBonusVehicleName(const char *key);
 const char *TriPackArchivePath();
+const char *TriPackRadarArchivePath();
+bool IsTriPackHudAvailable();
+bool IsTriPackHudRequested();
+bool IsTriPackHudActive();
+bool SetTriPackHudRequested(bool enabled);
+bool IsTriPackFontsAvailable();
+bool IsTriPackFontsRequested();
+bool IsTriPackFontsActive();
+bool SetTriPackFontsRequested(bool enabled);
+bool IsTriPackParticlesAvailable();
+bool IsTriPackParticlesRequested();
+bool IsTriPackParticlesActive();
+bool SetTriPackParticlesRequested(bool enabled);
+bool IsTriPackClaudeAvailable();
+bool IsTriPackClaudeRequested();
+bool IsTriPackClaudeActive();
+bool SetTriPackClaudeRequested(bool enabled);
+const char *TriPackClaudeArchivePath();
+bool IsTriPackWeaponsAvailable();
+bool IsTriPackWeaponsRequested();
+bool IsTriPackWeaponsActive();
+bool SetTriPackWeaponsRequested(bool enabled);
+enum eTriPackVehicleOption {
+    TRI_PACK_PATRIOT_LIVERY,
+    TRI_PACK_CUBAN_LIVERY,
+    TRI_PACK_VEHICLE_DATA,
+    TRI_PACK_VEHICLE_OPTION_COUNT
+};
+bool IsTriPackVehicleOptionsAvailable();
+int GetTriPackVehicleOption(eTriPackVehicleOption option, bool active = false);
+bool CycleTriPackVehicleOption(eTriPackVehicleOption option, int direction);
+const char *TriPackLiveryArchivePath(eTriPackVehicleOption option);
 // Streaming directories are first-wins: mod (2), selected source (1), base (0).
 int GetArchivePriority(const char *path);
 
