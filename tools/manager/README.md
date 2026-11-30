@@ -60,11 +60,15 @@ in the tree, selects that folder and scrolls it into view.
 
 ## Windows PCVR
 
-Windows PCVR now defaults to the shared SDL3/FFmpeg backend. Build the pinned
-[desktop dependencies](../../overlay/desktop/README.md#dependencies) first;
-the dependency prefix defaults to `repository/.cache/desktop-deps/windows` and
-can be changed in the desktop build form/settings. The old backend remains a
-direct-CMake migration fallback.
+Windows PCVR defaults to the shared SDL3/FFmpeg backend. With the dependency
+prefix left blank, **Build and install** builds the pinned SDL3 and FFmpeg
+dependencies automatically at `repository/.cache/desktop-deps/windows` when
+missing (using an installed MSYS2 with `make`/`diffutils`/`nasm`, or
+automatically preparing pinned portable MSYS2 and NASM copies in the workplace
+when tool downloads are enabled). A custom dependency prefix must already
+contain a complete dependency build. You can also build dependencies manually
+using the [desktop dependencies](../../overlay/desktop/README.md#dependencies)
+script. The old backend remains a direct-CMake migration fallback.
 
 ### Linux PCVR
 
@@ -96,19 +100,28 @@ preserves unsaved options; Cancel discards them. The other headset asset/music,
 repair and update actions remain Quest workflows. Update PCVR by building and
 installing its target again; the **Update** page still updates official main and Quest.
 
-Configure Visual Studio Desktop C++ x64 tools, CMake (with CTest), Ninja and a
-Vulkan SDK in **Settings**. The SDK must provide `Include/vulkan/vulkan.h`, x64
-`Lib/vulkan-1.lib` and `Bin/glslc.exe`; a separate glslc path is optional. The
-manager reads the Visual Studio compiler environment automatically. OpenXR uses
-the pinned, SHA256-checked 1.1.58 source loader and includes its license notices.
-Choose a local complete OpenXR-SDK source directory for offline builds, or allow
-the existing pinned download/cache workflow. MSVC, CMake/Ninja and Vulkan SDK
-installation are prerequisites; the manager does not download those tools for PCVR.
+Configure Visual Studio Desktop C++ x64 tools, CMake (with CTest) and Ninja in
+**Settings**. For Vulkan headers, loader library and `glslc`, the manager uses
+your configured **Vulkan SDK directory**, an active `VULKAN_SDK` environment
+variable (or installed system Vulkan headers/loader/`glslc` packages on Linux),
+or automatically downloads and extracts the pinned, SHA256-checked portable
+LunarG Vulkan SDK (`1.4.363.1`) into `workplace/.tools/vulkan-sdk-1.4.363.1`
+when **Vulkan SDK directory** is blank and pinned tool downloads are enabled.
+On Windows, extraction uses LunarG's `copy_only=1` core mode without modifying
+the registry or system environment variables; a separate `glslc` path remains
+optional. The manager reads the Visual Studio compiler environment
+automatically. OpenXR uses the pinned, SHA256-checked 1.1.58 source loader and
+includes its license notices. Choose a local complete OpenXR-SDK source
+directory for offline builds, or allow the existing pinned download/cache
+workflow. MSVC and CMake/Ninja installation remain host prerequisites on Windows.
 
-The Windows build assembles fresh sources, compiles Release and always runs
-CPU/CLI checks. GPU and audio checks are opt-in because they require an active
-Vulkan GPU/audio endpoint. Build only skips installation and data preparation.
-It does not request Android licenses, build an APK, or invoke ADB.
+The desktop build assembles fresh sources, compiles Release and always runs
+CPU/CLI checks. **Build renderer debug viewer (slower build)** defaults off in
+the manager to avoid compiling the extra viewer executables during normal PCVR
+builds; enable it before using **Renderer debug viewer**. GPU and audio checks
+are opt-in because they require an active Vulkan GPU/audio endpoint. Build only
+skips installation and data preparation. It does not request Android licenses,
+build an APK, or invoke ADB.
 
 For a first playable install, select **Install PC variant**, **Install Original Xbox
 variant**, or both in **Build and install**, and provide the enabled folder/ISO
@@ -198,7 +211,7 @@ These operations require local headset access and must never run against cloud
 storage or publish original assets.
 
 CLI callers use `--run BuildAndInstall REQUEST.json` with `Options.Target` set to 1 (Windows) or 2 (Linux) and
-PCVR-specific flags `PcvrBuildOnly`, `PcvrGpuTests` and
+PCVR-specific flags `PcvrBuildOnly`, `PcvrBuildRenderDebug`, `PcvrGpuTests` and
 `PcvrAudioTests`. `BuildOnly`, `Release`, `CopyGameData` and radio flags remain
 Quest options. Select either or both `InstallPcVariant` / `InstallXboxVariant` and
 provide `XboxIsoPath` for Xbox; PC uses `Settings.GameDirectory`. The old

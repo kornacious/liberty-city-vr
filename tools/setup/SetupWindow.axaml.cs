@@ -364,7 +364,11 @@ public sealed partial class SetupWindow : Window
             AddTool(toolPaths, "Vulkan SDK folder", settings.VulkanSdk, value => settings.VulkanSdk = value, false);
             AddTool(toolPaths, "Desktop libraries folder", settings.PcvrDependencyPrefix, value => settings.PcvrDependencyPrefix = value, false);
         }
-        else AddTool(toolPaths, "Desktop libraries folder", settings.LinuxPcvrDependencyPrefix, value => settings.LinuxPcvrDependencyPrefix = value, false);
+        else
+        {
+            AddTool(toolPaths, "Vulkan SDK folder", settings.VulkanSdk, value => settings.VulkanSdk = value, false);
+            AddTool(toolPaths, "Desktop libraries folder", settings.LinuxPcvrDependencyPrefix, value => settings.LinuxPcvrDependencyPrefix = value, false);
+        }
         AddTool(toolPaths, "CMake executable", settings.CMake, value => settings.CMake = value);
         AddTool(toolPaths, "FFmpeg executable", settings.Ffmpeg == "ffmpeg" ? "" : settings.Ffmpeg, value => settings.Ffmpeg = string.IsNullOrEmpty(value) ? "ffmpeg" : value);
         AddTool(toolPaths, "ffprobe executable", settings.Ffprobe == "ffprobe" ? "" : settings.Ffprobe, value => settings.Ffprobe = string.IsNullOrEmpty(value) ? "ffprobe" : value);

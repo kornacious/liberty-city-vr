@@ -24,11 +24,131 @@ internal static class PcvrChecks
         await test("Legacy settings retain Quest defaults and PCVR options remain separate",()=>
         {
             var old=JsonSerializer.Deserialize<ActionOptions>("{\"BuildOnly\":true,\"Release\":true,\"CopyGameData\":true}")!;
-            Check(old.Target==GameTarget.Quest && !old.PcvrBuildOnly && !old.PcvrPrepareData);
-            old.Target=GameTarget.WindowsPcvr; old.PcvrBuildOnly=true;
+            Check(old.Target==GameTarget.Quest && !old.PcvrBuildOnly && !old.PcvrBuildRenderDebug && !old.PcvrPrepareData);
+            old.Target=GameTarget.WindowsPcvr; old.PcvrBuildOnly=true; old.PcvrBuildRenderDebug=true;
             var copy=JsonSerializer.Deserialize<ActionOptions>(JsonSerializer.Serialize(old))!;
-            Check(copy.Target==GameTarget.WindowsPcvr && copy.BuildOnly && copy.Release && copy.CopyGameData && copy.PcvrBuildOnly);
+            Check(copy.Target==GameTarget.WindowsPcvr && copy.BuildOnly && copy.Release && copy.CopyGameData && copy.PcvrBuildOnly && copy.PcvrBuildRenderDebug);
             return Task.CompletedTask;
+        });
+        await test("Renderer debug viewer validation explains when a PCVR build excludes the viewer",()=>
+        {
+            var gameOnly=Path.Combine(fixture,"game-only-build");
+            foreach (var name in new[] { "libertyvr-game.exe", "libertyvr-pcvr.exe", "openxr_loader.dll", "openxr-notices/LICENSE", "openxr-notices/JsonCpp-LICENSE", "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt" })
+            { var path=Path.Combine(gameOnly,name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path,"synthetic"); }
+            PcvrWorkflow.ValidateBinaries(gameOnly,GameTarget.WindowsPcvr,viewer:false);
+            try { PcvrWorkflow.ValidateBinaries(gameOnly,GameTarget.WindowsPcvr,viewer:true); throw new Exception("Expected missing viewer rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("Build renderer debug viewer")); }
+            return Task.CompletedTask;
+        });
+        await test("Portable Vulkan SDK resolves configured, cached and auto-download states for Windows and Linux",async()=>
+        {
+            using var log=new PrivateLog();
+            var runner=new ShaderProbeRunner();
+            var vkWork=Path.Combine(fixture,"vulkan-sdk-work");
+            var baseSettings=settings with { Workplace=vkWork, VulkanSdk="", PcvrShaderCompiler="", AllowToolDownloads=false };
+            Directory.CreateDirectory(vkWork);
+            void CreateFakeSdk(string dir,bool linux)
+            {
+                var include=Path.Combine(dir,linux?"include":"Include","vulkan");
+                var lib=Path.Combine(dir,linux?"lib":"Lib");
+                var bin=Path.Combine(dir,linux?"bin":"Bin");
+                Directory.CreateDirectory(include); Directory.CreateDirectory(lib); Directory.CreateDirectory(bin);
+                File.WriteAllText(Path.Combine(include,"vulkan.h"),"/* synthetic */");
+                File.WriteAllText(Path.Combine(lib,linux?"libvulkan.so":"vulkan-1.lib"),"synthetic");
+                var shader=Path.Combine(bin,linux?"glslc":"glslc.exe");
+                File.WriteAllText(shader,"synthetic");
+                runner.Working.Add(Path.GetFullPath(shader));
+            }
+            // Disabled downloads with no local SDK must reject cleanly.
+            var winTools=new VulkanSdkTools(baseSettings,runner,log,GameTarget.WindowsPcvr);
+            try { await winTools.Check(default,checkEnvironment:false); throw new Exception("Expected missing Windows Vulkan SDK rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("Vulkan SDK")); }
+            // Enabled downloads reports automatic preparation without downloading during Check().
+            var winAuto=new VulkanSdkTools(baseSettings with { AllowToolDownloads=true },runner,log,GameTarget.WindowsPcvr);
+            Check(!await winAuto.Check(default,checkEnvironment:false));
+            // Cached portable Windows SDK resolves cleanly.
+            CreateFakeSdk(winTools.Cache,linux:false);
+            Check(await winTools.Check(default,checkEnvironment:false));
+            var resolvedWin=await winTools.Resolve(default,checkEnvironment:false);
+            Check(resolvedWin.Portable && resolvedWin.Include.EndsWith("Include") && resolvedWin.Library.EndsWith("vulkan-1.lib") && resolvedWin.Shader.EndsWith("glslc.exe"));
+            // Explicit configured SDK takes precedence over cached portable SDK.
+            var customWin=Path.Combine(fixture,"custom-win-vulkan");
+            CreateFakeSdk(customWin,linux:false);
+            var resolvedCustom=await new VulkanSdkTools(baseSettings with { VulkanSdk=customWin },runner,log,GameTarget.WindowsPcvr).Resolve(default,checkEnvironment:false);
+            Check(!resolvedCustom.Portable && resolvedCustom.Include==Path.GetFullPath(Path.Combine(customWin,"Include")));
+            // Broken explicit SDK rejects instead of silently ignoring user setting.
+            var brokenWin=Path.Combine(fixture,"broken-win-vulkan"); Directory.CreateDirectory(brokenWin);
+            try { await new VulkanSdkTools(baseSettings with { VulkanSdk=brokenWin },runner,log,GameTarget.WindowsPcvr).Check(default,checkEnvironment:false); throw new Exception("Expected broken Vulkan SDK rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("Configured Vulkan SDK")); }
+            // Linux nested x86_64 layout resolves cleanly.
+            var customLinux=Path.Combine(fixture,"custom-linux-vulkan");
+            CreateFakeSdk(Path.Combine(customLinux,"x86_64"),linux:true);
+            var resolvedLinux=await new VulkanSdkTools(baseSettings with { VulkanSdk=customLinux },runner,log,GameTarget.LinuxPcvr).Resolve(default,checkEnvironment:false);
+            Check(!resolvedLinux.Portable && resolvedLinux.Include==Path.GetFullPath(Path.Combine(customLinux,"x86_64","include")) && resolvedLinux.Library.EndsWith("libvulkan.so"));
+            // Corrupt cached download fails SHA-256 verification.
+            var badWork=Path.Combine(fixture,"vulkan-bad-hash");
+            Directory.CreateDirectory(Path.Combine(badWork,".downloads"));
+            File.WriteAllText(Path.Combine(badWork,".downloads","vulkansdk-windows-X64-"+VulkanSdkTools.Version+".exe"),"corrupt");
+            try { await new VulkanSdkTools(baseSettings with { Workplace=badWork },runner,log,GameTarget.WindowsPcvr).Resolve(default,checkEnvironment:false); throw new Exception("Expected SHA-256 mismatch."); }
+            catch (InvalidDataException error) { Check(error.Message.Contains("checksum")); }
+            // Cancellation is respected.
+            using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
+            try { await winAuto.Resolve(cancelled.Token,checkEnvironment:false); throw new Exception("Cancellation ignored."); }
+            catch (OperationCanceledException) { }
+        });
+        await test("Windows dependency tools resolve system, cached and portable MSYS2/NASM states",async()=>
+        {
+            using var log=new PrivateLog();
+            var runner=new ShaderProbeRunner();
+            var depWork=Path.Combine(fixture,"win-deps-work");
+            Directory.CreateDirectory(depWork);
+            var baseSettings=settings with { Workplace=depWork, Bash="", AllowToolDownloads=false };
+            void CreateFakeMsys(string usrBin,bool includeMake=true,bool includeNasm=false)
+            {
+                Directory.CreateDirectory(usrBin);
+                foreach (var tool in new[] { "bash.exe", "diff.exe", "curl.exe", "tar.exe", "sha256sum.exe" })
+                    File.WriteAllText(Path.Combine(usrBin,tool),"synthetic");
+                if (includeMake) File.WriteAllText(Path.Combine(usrBin,"make.exe"),"synthetic");
+                if (includeNasm) File.WriteAllText(Path.Combine(usrBin,"nasm.exe"),"synthetic");
+            }
+            var disabled=new WindowsDependencyTools(baseSettings,runner,log);
+            try { disabled.Check(checkSystem:false); throw new Exception("Expected missing Windows dependency tools rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("MSYS2")); }
+            var auto=new WindowsDependencyTools(baseSettings with { AllowToolDownloads=true },runner,log);
+            if (OperatingSystem.IsWindows()) Check(!auto.Check(checkSystem:false));
+            // Git-like bash without make.exe must not be accepted as a complete MSYS2 build shell.
+            var gitLikeBin=Path.Combine(fixture,"git-like-usr-bin");
+            CreateFakeMsys(gitLikeBin,includeMake:false);
+            Check(!WindowsDependencyTools.IsCompleteMsysBash(Path.Combine(gitLikeBin,"bash.exe")));
+            // Cached portable MSYS2 + cached portable NASM resolve even if settings.Bash points to Git Bash.
+            CreateFakeMsys(Path.GetDirectoryName(disabled.CachedMsysBash)!);
+            Directory.CreateDirectory(disabled.NasmCache);
+            File.WriteAllText(disabled.CachedNasm,"synthetic");
+            var withGitBash=new WindowsDependencyTools(baseSettings with { Bash=Path.Combine(gitLikeBin,"bash.exe") },runner,log);
+            Check(withGitBash.Check(checkSystem:false));
+            var resolvedCached=await withGitBash.Resolve(default,checkSystem:false);
+            Check(resolvedCached.PortableMsys2 && resolvedCached.PortableNasm &&
+                resolvedCached.Bash==disabled.CachedMsysBash && resolvedCached.NasmDirectory==disabled.NasmCache);
+            // Complete configured MSYS2 with mingw64/bin/nasm.exe takes precedence over portable cache.
+            var customMsys=Path.Combine(fixture,"custom-msys64");
+            CreateFakeMsys(Path.Combine(customMsys,"usr","bin"));
+            Directory.CreateDirectory(Path.Combine(customMsys,"mingw64","bin"));
+            File.WriteAllText(Path.Combine(customMsys,"mingw64","bin","nasm.exe"),"synthetic");
+            var customTools=new WindowsDependencyTools(baseSettings with { Bash=Path.Combine(customMsys,"usr","bin","bash.exe") },runner,log);
+            var resolvedCustom=await customTools.Resolve(default,checkSystem:false);
+            Check(!resolvedCustom.PortableMsys2 && !resolvedCustom.PortableNasm &&
+                resolvedCustom.Bash==Path.GetFullPath(Path.Combine(customMsys,"usr","bin","bash.exe")) &&
+                resolvedCustom.NasmDirectory==Path.GetFullPath(Path.Combine(customMsys,"mingw64","bin")));
+            // Corrupt cached MSYS2 archive fails SHA-256 verification.
+            var badWork=Path.Combine(fixture,"msys-bad-hash");
+            Directory.CreateDirectory(Path.Combine(badWork,".downloads"));
+            File.WriteAllText(Path.Combine(badWork,".downloads",WindowsDependencyTools.Msys2Archive),"corrupt");
+            try { await new WindowsDependencyTools(baseSettings with { Workplace=badWork },runner,log).Resolve(default,checkSystem:false); throw new Exception("Expected MSYS2 SHA-256 mismatch."); }
+            catch (InvalidDataException error) { Check(error.Message.Contains("checksum")); }
+            // Cancellation is respected.
+            using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
+            try { await auto.Resolve(cancelled.Token,checkSystem:false); throw new Exception("Cancellation ignored."); }
+            catch (OperationCanceledException) { }
         });
         await test("PCVR directories reject retail/source overlap and shared live saves",()=>
         {
@@ -205,6 +325,15 @@ internal static class PcvrChecks
             try { await workflow.Perform(ManagerAction.BuildAndInstall,new ActionOptions { Target=(GameTarget)99 },default); throw new Exception("Undefined target accepted."); }
             catch(InvalidDataException error) { Check(error.Message.Contains("valid game target")); }
         });
+    }
+    sealed class ShaderProbeRunner : ICommandRunner
+    {
+        public HashSet<string> Working { get; } = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        public Task<CommandResult> Run(string executable,IEnumerable<string> args,string? workingDirectory=null,bool showOutput=true,bool check=true,CancellationToken token=default,string? input=null)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(new CommandResult(Working.Contains(Path.GetFullPath(executable)) ? 0 : 1, "shaderc"));
+        }
     }
     sealed class ProbeRunner : ICommandRunner
     {

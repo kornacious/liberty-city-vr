@@ -27,7 +27,11 @@ manager, then from the repository root:
 bash tools/desktop/build-deps.sh "$PWD/.cache/desktop-deps" "$PWD/.cache/desktop-deps/linux" linux
 ```
 
-On Windows install MSYS2 with `make`, `nasm` and `diffutils`. The PowerShell
+On Windows, the manager builds missing dependencies automatically at the
+default prefix when **Desktop SDL3/FFmpeg prefix** is blank (reusing installed
+MSYS2 if present, or preparing verified portable MSYS2 and NASM tools in the
+workplace when pinned downloads are enabled). To build manually outside the
+manager, install MSYS2 with `make`, `nasm` and `diffutils`; the PowerShell
 wrapper imports the Visual Studio x64 compiler environment automatically:
 
 ```powershell
@@ -65,7 +69,8 @@ its diagnostic executables remain in the top-level build output directory.
 For the game, first assemble a clean pinned re3 checkout using the manager's
 `--assemble RE3 OUTPUT` command, with OUTPUT outside both source repositories.
 Configure the assembled `desktop` directory and set `LIBERTYVR_RE3_ROOT` to
-the assembled root. Keep original game data outside the source tree and use
+the assembled root. Pass `-DLIBERTYVR_BUILD_RENDER_DEBUG=OFF` to skip building
+the renderer debug viewer executables for faster game-only builds. Keep original game data outside the source tree and use
 explicit `--game-data` and `--user-data` directories when launching, or provide
 `pcvr-paths.ini` beside the game executable. Manager installations generate this
 UTF-8 file with `version=1`, `data=PATH` and `user=PATH`, one key per line. Relative

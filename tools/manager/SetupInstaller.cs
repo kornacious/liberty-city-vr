@@ -200,8 +200,8 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             await Probe("PCVR build tools", async () =>
             {
                 var ready = await new PcvrWorkflow(portable!.ScratchSettings, runner, log, selection.Target).CheckSetupTools(token);
-                Add("PCVR build tools", ready ? "Found the compiler, build tools and desktop libraries." :
-                    "Setup will prepare the desktop libraries using verified downloads.",
+                Add("PCVR build tools", ready ? "Found the compiler, build tools, Vulkan SDK and desktop libraries." :
+                    "Setup will prepare the required PCVR build tools and desktop libraries using verified downloads.",
                     ready ? SetupCheckStatus.Ready : SetupCheckStatus.Automatic);
             });
 

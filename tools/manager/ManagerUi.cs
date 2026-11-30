@@ -153,6 +153,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                     var shortcut = Toggle("Create/update desktop shortcut to current build", options.PcvrDesktopShortcut, v => options.PcvrDesktopShortcut = v);
                     shortcut.Enabled = !options.PcvrBuildOnly;
                     buildOnly.ValueChanged += (_, _) => shortcut.Enabled = buildOnly.Value != CheckState.Checked;
+                    Toggle("Build renderer debug viewer (slower build)", options.PcvrBuildRenderDebug, v => options.PcvrBuildRenderDebug = v);
                     Toggle("Run Vulkan GPU tests (requires an active GPU)", options.PcvrGpuTests, v => options.PcvrGpuTests = v);
                     Toggle("Run audio tests (requires an audio endpoint)", options.PcvrAudioTests, v => options.PcvrAudioTests = v);
                     VariantFields();
@@ -277,9 +278,9 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Field("PowerShell 7 executable (auxiliary tests)", draft.PowerShell, v => draft.PowerShell = v, OpenMode.File);
                 Field("Bash executable (auxiliary tools)", draft.Bash, v => draft.Bash = v, OpenMode.File);
                 Field("7-Zip executable (blank: installed 7zz/7z)", draft.SevenZip, v => draft.SevenZip = v, OpenMode.File);
-                Note("Windows PCVR build tools. These are separate from the Android toolchain.");
-                Field("Vulkan SDK directory", draft.VulkanSdk, v => draft.VulkanSdk = v, OpenMode.Directory);
-                Field("PCVR glslc executable (blank: Vulkan SDK/Bin)", draft.PcvrShaderCompiler, v => draft.PcvrShaderCompiler = v, OpenMode.File);
+                Note("PCVR build tools. These are separate from the Android toolchain.");
+                Field("Vulkan SDK directory (blank: system or portable download)", draft.VulkanSdk, v => draft.VulkanSdk = v, OpenMode.Directory);
+                Field("PCVR glslc executable (blank: Vulkan SDK/PATH)", draft.PcvrShaderCompiler, v => draft.PcvrShaderCompiler = v, OpenMode.File);
                 Field("OpenXR-SDK 1.1.58 sources (blank: pinned download/cache)", draft.PcvrOpenXrSource, v => draft.PcvrOpenXrSource = v, OpenMode.Directory);
                 PcvrDirectories();
                 Toggle("Allow pinned build-tool downloads", draft.AllowToolDownloads, v => draft.AllowToolDownloads = v);

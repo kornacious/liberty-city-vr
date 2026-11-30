@@ -10,8 +10,12 @@ to run the viewer. Synthetic stereo is rendered on the desktop GPU.
 ## Build and launch
 
 Build the shared desktop project with an assembled re3 source tree as described
-in [README.md](README.md). A normal desktop build/install includes the viewer
-and its `libertyvr-render-debug-upstate` sibling. The manager's **Renderer debug
+in [README.md](README.md). Direct CMake builds include `libertyvr-render-debug`
+and its `libertyvr-render-debug-upstate` sibling by default (`-DLIBERTYVR_BUILD_RENDER_DEBUG=OFF`
+skips them for faster game-only builds). In the manager, enable **Build renderer
+debug viewer** under **Build and install** (or set `Options.PcvrBuildRenderDebug`
+to `true`) to include them in a desktop build; the manager leaves this off by
+default to keep PCVR build times shorter. The manager's **Renderer debug
 viewer** action launches it without the PCVR runtime/headset diagnostics.
 Use the same prepared content directory as the game. Assets remain local.
 

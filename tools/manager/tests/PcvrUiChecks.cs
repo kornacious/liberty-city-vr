@@ -36,7 +36,10 @@ internal static class PcvrUiChecks
                         Check(!All(ui.Window).OfType<CheckBox>().Any(c=>c.Text.Contains("Convert and compress radio")),"Windows page contains Quest radio controls.");
                         var buildOnly=All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.StartsWith("Build only"));
                         var shortcut=All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.StartsWith("Create/update desktop"));
+                        var renderDebug=All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.StartsWith("Build renderer debug viewer"));
                         Check(shortcut.Enabled && shortcut.Value==CheckState.UnChecked,"Shortcut default is incorrect.");
+                        Check(renderDebug.Value==CheckState.UnChecked,"Renderer debug viewer build option should default off.");
+                        renderDebug.Value=CheckState.Checked;
                         buildOnly.Value=CheckState.Checked;
                         Check(!shortcut.Enabled,"Build-only did not disable shortcuts.");
                         buildOnly.Value=CheckState.UnChecked;
@@ -59,9 +62,11 @@ internal static class PcvrUiChecks
                         break;
                     case 2:
                         Check(Prepare().Value==CheckState.Checked,"Target switching lost unsaved PCVR options.");
+                        Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.StartsWith("Build renderer debug viewer")).Value==CheckState.Checked,"Target switching lost unsaved renderer debug option.");
                         Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text=="Install Original Xbox variant").Value==CheckState.Checked,"Both variant choices were not retained.");
                         Button("_Cancel").InvokeCommand(Command.Accept);
                         Check(Prepare().Value==CheckState.UnChecked,"Cancel did not discard PCVR option edits.");
+                        Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.StartsWith("Build renderer debug viewer")).Value==CheckState.UnChecked,"Cancel did not discard renderer debug option.");
                         File.WriteAllText(Path.Combine(directory,"pcvr-build.txt"),app.ToString());
                         Button("Launch PCVR").InvokeCommand(Command.Accept);
                         Check(All(ui.Window).OfType<TextField>().Count()==5,"Launch page lacks profile, dependencies or isolated PCVR directories.");

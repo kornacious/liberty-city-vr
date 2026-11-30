@@ -117,7 +117,10 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         foreach (var name in requiredFiles)
             if (portable && name is "libertyvr-pcvr" or "libertyvr-pcvr.exe") continue;
             else if(name=="libopenxr_loader.so.1") ValidateBundledLibrary(directory,Path.Combine(directory,name));
-            else if (!File.Exists(Paths.Child(directory,name))) throw new IOException("PCVR installation is incomplete: " + name);
+            else if (!File.Exists(Paths.Child(directory,name)))
+                throw new IOException(viewer && name is "libertyvr-render-debug" or "libertyvr-render-debug.exe"
+                    ? "This PCVR build does not include the renderer debug viewer. Enable \"Build renderer debug viewer\" under Build and install and rebuild."
+                    : "PCVR installation is incomplete: " + name);
         if (portable)
             foreach (var mode in new[] { "classic", "upstate" })
                 if (!File.Exists(Paths.Child(directory, PcvrMods.PortableEngine(target, mode))))
@@ -156,40 +159,41 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    private async Task<(string Cmake,string Ninja,string Include,string Library,string Shader)> FindTools(CancellationToken token)
+    private async Task<(string Cmake, string Ninja)> FindBuildTools(CancellationToken token)
     {
-        if(Linux) {
-            var cm=Paths.FindExecutable(settings.CMake.Length>0?settings.CMake:"cmake") ?? throw new IOException("Install CMake.");
-            var nj=Paths.FindExecutable("ninja") ?? throw new IOException("Install Ninja.");
-            var linuxShader=Paths.FindExecutable("glslc") ?? throw new IOException("Install glslc/shaderc.");
-            if(Paths.FindExecutable("c++") is null)throw new IOException("Install GCC or Clang C++ tools.");
-            return (cm,nj,"","",linuxShader);
+        if (Linux)
+        {
+            var cm = Paths.FindExecutable(settings.CMake.Length > 0 ? settings.CMake : "cmake") ?? throw new IOException("Install CMake.");
+            var nj = Paths.FindExecutable("ninja") ?? throw new IOException("Install Ninja.");
+            if (Paths.FindExecutable("c++") is null) throw new IOException("Install GCC or Clang C++ tools.");
+            return (cm, nj);
         }
-        await WindowsCompiler.Configure(runner,token);
+        await WindowsCompiler.Configure(runner, token);
         var tools = new Toolchain(settings, runner, log);
         if (tools.FindCompilerTool("cl") is null) throw new IOException("Install Visual Studio C++ x64 build tools.");
-        var cmake=string.IsNullOrWhiteSpace(settings.CMake) ? tools.FindCompilerTool("cmake") : Paths.FindExecutable(settings.CMake);
+        var cmake = string.IsNullOrWhiteSpace(settings.CMake) ? tools.FindCompilerTool("cmake") : Paths.FindExecutable(settings.CMake);
         if (cmake is null) throw new IOException("Install CMake and configure its executable in Settings.");
         var ninja = tools.FindNinja(cmake);
         if (ninja is null) throw new IOException("Install Ninja (included with Visual Studio CMake tools) and add it to PATH.");
-        var sdk=settings.VulkanSdk;
-        if (string.IsNullOrWhiteSpace(sdk)) throw new IOException("Install a Vulkan SDK and select its directory in Settings (or set VULKAN_SDK).");
-        var include=Path.Combine(sdk,"Include");
-        var library=new[] { Path.Combine(sdk,"Lib/vulkan-1.lib"), Path.Combine(sdk,"vulkan-1.lib") }.FirstOrDefault(File.Exists);
-        var shader=string.IsNullOrWhiteSpace(settings.PcvrShaderCompiler) ? Path.Combine(sdk,"Bin/glslc.exe") : settings.PcvrShaderCompiler;
-        if (!File.Exists(Path.Combine(include,"vulkan/vulkan.h")) || library is null || !File.Exists(shader))
-            throw new IOException("Vulkan SDK headers, x64 vulkan-1.lib and glslc are required. Configure the SDK and optional shader compiler in Settings.");
-        await runner.Run(cmake,["--version"],token:token);
-        await runner.Run(ninja,["--version"],token:token);
-        await runner.Run(shader,["--version"],token:token);
-        log.Write("Windows x64 C++ tools, CMake, Ninja and Vulkan SDK found. No Android tools or headset deployment required.");
-        return (cmake,ninja,Path.GetFullPath(include),Path.GetFullPath(library),Path.GetFullPath(shader));
+        return (cmake, ninja);
+    }
+    private async Task<(string Cmake, string Ninja, string Include, string Library, string Shader)> FindTools(CancellationToken token)
+    {
+        var (cmake, ninja) = await FindBuildTools(token);
+        var vulkan = await new VulkanSdkTools(settings, runner, log, target).Resolve(token);
+        await runner.Run(cmake, ["--version"], token: token);
+        await runner.Run(ninja, ["--version"], token: token);
+        await runner.Run(vulkan.Shader, ["--version"], token: token);
+        log.Write((Linux ? "Linux" : "Windows") + " x64 C++ tools, CMake, Ninja and " +
+            (vulkan.Portable ? "portable Vulkan SDK" : "Vulkan SDK") +
+            " found. No Android tools or headset deployment required.");
+        return (cmake, ninja, vulkan.Include, vulkan.Library, vulkan.Shader);
     }
     internal async Task<string> BuildPortablePackage(string package, CancellationToken token, bool runChecks = true)
     {
         RequireHost();
         var found = await FindTools(token);
-        await EnsureDependencies(token);
+        await EnsureDependencies(found.Cmake, found.Ninja, token);
         var tools = new Toolchain(settings, runner, log);
         var sdk = await OpenXrSource(tools, token);
         var source = await tools.Re3(token);
@@ -201,7 +205,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             "-DLIBERTYVR_RE3_ROOT=" + assembled, "-DLIBERTYVR_DESKTOP_PREFIX=" + Prefix, "-DGLSLC=" + found.Shader,
             "-DCMAKE_DISABLE_FIND_PACKAGE_OpenXR=TRUE", "-DFETCHCONTENT_SOURCE_DIR_OPENXR_SDK=" + sdk,
             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON", "-DLIBERTYVR_PORTABLE_SETUP=ON", "-DBUILD_TESTING=" + (runChecks ? "ON" : "OFF"),
-            .. (Linux ? Array.Empty<string>() : new[] { "-DVulkan_INCLUDE_DIR=" + found.Include, "-DVulkan_LIBRARY=" + found.Library })], token: token);
+            .. (string.IsNullOrWhiteSpace(found.Include) ? Array.Empty<string>() : new[] { "-DVulkan_INCLUDE_DIR=" + found.Include, "-DVulkan_LIBRARY=" + found.Library })], token: token);
         await runner.Run(found.Cmake, ["--build", build, "--parallel", "8"], token: token);
         if (runChecks)
             await runner.Run(Path.Combine(Path.GetDirectoryName(found.Cmake)!, Executable("ctest")),
@@ -301,27 +305,50 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         return false;
     }
 
-    private bool CanBuildDependencies => Linux && string.IsNullOrWhiteSpace(settings.LinuxPcvrDependencyPrefix);
+    private bool CanBuildDependencies => string.IsNullOrWhiteSpace(ConfiguredPrefix);
 
     private static readonly string[] DependencyTools = ["curl", "tar", "sha256sum", "make", "pkg-config", "nasm"];
+    private static readonly string[] DependencyArchives = ["SDL3-3.4.16.tar.gz", "ffmpeg-9.0.2.tar.xz"];
+    private string DependencyCache => Path.Combine(settings.Repository, ".cache", "desktop-deps");
+
+    private void RequireDependencySources()
+    {
+        if (!settings.AllowToolDownloads && DependencyArchives.Any(name => !File.Exists(Path.Combine(DependencyCache, name))))
+            throw new IOException("Desktop dependency source archives are missing and pinned build-tool downloads are disabled in Settings.");
+    }
 
     internal async Task<bool> CheckSetupTools(CancellationToken token)
     {
         RequireHost();
-        var tools = await FindTools(token);
-        if (!File.Exists(Path.Combine(Path.GetDirectoryName(tools.Cmake)!, Executable("ctest"))))
+        var (cmake, _) = await FindBuildTools(token);
+        if (!File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, Executable("ctest"))))
             throw new IOException("Install CMake with CTest.");
-        if (HasDependencies(Prefix, Linux)) return true;
-        if (PinnedDependencies() is { } bundle) return CheckDependencyBundle(bundle);
-        if (!CanBuildDependencies)
-            throw new IOException("Prepare the desktop libraries using the PCVR build guide, then check again.");
-        var missing = DependencyTools.Prepend("bash").Where(name => Paths.FindExecutable(name) is null).ToArray();
-        if (missing.Length > 0)
-            throw new IOException("Install these Linux build tools: " + string.Join(", ", missing) + ".");
-        return false;
+        var vulkanReady = await new VulkanSdkTools(settings, runner, log, target).Check(token);
+        var depsReady = HasDependencies(Prefix, Linux);
+        if (!depsReady)
+        {
+            if (PinnedDependencies() is { } bundle) depsReady = CheckDependencyBundle(bundle);
+            else if (!CanBuildDependencies)
+                throw new IOException("Prepare the desktop libraries using the PCVR build guide, then check again.");
+            else
+            {
+                RequireDependencySources();
+                if (Linux)
+                {
+                    var missing = DependencyTools.Prepend("bash").Where(name => Paths.FindExecutable(name) is null).ToArray();
+                    if (missing.Length > 0)
+                        throw new IOException("Install these Linux build tools: " + string.Join(", ", missing) + ".");
+                }
+                else
+                {
+                    new WindowsDependencyTools(settings, runner, log).Check();
+                }
+            }
+        }
+        return vulkanReady && depsReady;
     }
 
-    private async Task EnsureDependencies(CancellationToken token)
+    private async Task EnsureDependencies(string cmake, string ninja, CancellationToken token)
     {
         if (HasDependencies(Prefix, Linux)) return;
         if (PinnedDependencies() is { } bundle)
@@ -350,14 +377,43 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         }
         if (!CanBuildDependencies)
             throw new IOException("Desktop dependencies are missing or incomplete at " + Prefix +
-                ". Build them with tools/desktop/build-deps.sh CACHE PREFIX linux (Linux) or tools/desktop/build-deps.ps1 (Windows). On Linux, clear the dependency prefix setting to build them automatically at the default location. See overlay/desktop/README.md for prerequisites.");
-        var bash=Paths.FindExecutable("bash") ?? throw new IOException("Install Bash to build Linux desktop dependencies.");
-        foreach (var command in DependencyTools)
-            if (Paths.FindExecutable(command) is null)
-                throw new IOException("Install " + command + " to build Linux desktop dependencies. See overlay/desktop/README.md for prerequisites.");
-        log.Write("Building pinned SDL3 and FFmpeg dependencies. The first build downloads verified source archives and can take several minutes. Linux X11, Wayland/EGL and audio development packages must already be installed; see overlay/desktop/README.md.");
-        await runner.Run(bash,[Path.Combine(settings.Repository,"tools","desktop","build-deps.sh"),
-            Path.Combine(settings.Repository,".cache","desktop-deps"),Prefix,"linux"],settings.Repository,token:token);
+                ". Clear the dependency prefix setting to build them automatically at the default location, or build the custom prefix with tools/desktop/build-deps.sh (Linux) or tools/desktop/build-deps.ps1 (Windows). See overlay/desktop/README.md for prerequisites.");
+        RequireDependencySources();
+        var script = Path.Combine(settings.Repository, "tools", "desktop", "build-deps.sh");
+        if (Linux)
+        {
+            var bash = Paths.FindExecutable("bash") ?? throw new IOException("Install Bash to build Linux desktop dependencies.");
+            foreach (var command in DependencyTools)
+                if (Paths.FindExecutable(command) is null)
+                    throw new IOException("Install " + command + " to build Linux desktop dependencies. See overlay/desktop/README.md for prerequisites.");
+            log.Write("Building pinned SDL3 and FFmpeg dependencies. The first build downloads verified source archives and can take several minutes. Linux X11, Wayland/EGL and audio development packages must already be installed; see overlay/desktop/README.md.");
+            await runner.Run(bash, [script, DependencyCache, Prefix, "linux"], settings.Repository, token: token);
+        }
+        else
+        {
+            var winDeps = await new WindowsDependencyTools(settings, runner, log).Resolve(token);
+            log.Write("Building pinned Windows SDL3 and FFmpeg dependencies. The first build downloads verified source archives and can take several minutes.");
+            var hadPath = runner.EnvironmentOverrides.TryGetValue("PATH", out var previousPath);
+            var hadCc = runner.EnvironmentOverrides.TryGetValue("CC", out var previousCc);
+            var hadCxx = runner.EnvironmentOverrides.TryGetValue("CXX", out var previousCxx);
+            try
+            {
+                var currentPath = hadPath ? previousPath : Environment.GetEnvironmentVariable("PATH") ?? "";
+                var extraPaths = new[] { Path.GetDirectoryName(cmake), Path.GetDirectoryName(ninja), winDeps.NasmDirectory }
+                    .Where(dir => !string.IsNullOrWhiteSpace(dir))
+                    .Distinct(StringComparer.OrdinalIgnoreCase);
+                runner.EnvironmentOverrides["PATH"] = string.Join(Path.PathSeparator, extraPaths.Append(currentPath));
+                runner.EnvironmentOverrides["CC"] = "cl";
+                runner.EnvironmentOverrides["CXX"] = "cl";
+                await runner.Run(winDeps.Bash, [script, DependencyCache, Prefix, "windows"], settings.Repository, token: token);
+            }
+            finally
+            {
+                if (hadPath) runner.EnvironmentOverrides["PATH"] = previousPath!; else runner.EnvironmentOverrides.Remove("PATH");
+                if (hadCc) runner.EnvironmentOverrides["CC"] = previousCc!; else runner.EnvironmentOverrides.Remove("CC");
+                if (hadCxx) runner.EnvironmentOverrides["CXX"] = previousCxx!; else runner.EnvironmentOverrides.Remove("CXX");
+            }
+        }
         if (!HasDependencies(Prefix, Linux)) throw new IOException("Desktop dependency build did not produce a complete prefix at " + Prefix + ". See the preceding build output.");
     }
     public Task Build(ActionOptions options, CancellationToken token) => Build(options, token, null);
@@ -379,7 +435,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             if (options.InstallXboxVariant && converter is null) converter = ValidateSetupBundle(setupBundle, target);
         }
         var found = setupBundle is null ? await FindTools(token) : default;
-        if (setupBundle is null) await EnsureDependencies(token);
+        if (setupBundle is null) await EnsureDependencies(found.Cmake, found.Ninja, token);
         var tools=new Toolchain(settings,runner,log);
         var sdk = setupBundle is null ? await OpenXrSource(tools,token) : "";
         var source=await tools.Re3(token);
@@ -398,8 +454,10 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
                 "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_MAKE_PROGRAM="+found.Ninja,"-DLIBERTYVR_RE3_ROOT="+assembled,
                 "-DLIBERTYVR_DESKTOP_PREFIX="+Prefix,"-DGLSLC="+found.Shader,
                 "-DCMAKE_DISABLE_FIND_PACKAGE_OpenXR=TRUE","-DFETCHCONTENT_SOURCE_DIR_OPENXR_SDK="+sdk,
-                "-DFETCHCONTENT_FULLY_DISCONNECTED=ON","-DLIBERTYVR_GPU_TESTS="+(options.PcvrGpuTests ? "ON" : "OFF"),
-                "-DLIBERTYVR_AUDIO_TESTS="+(options.PcvrAudioTests ? "ON" : "OFF"),..(Linux?Array.Empty<string>():new[]{"-DVulkan_INCLUDE_DIR="+found.Include,"-DVulkan_LIBRARY="+found.Library})],token:token);
+                "-DFETCHCONTENT_FULLY_DISCONNECTED=ON","-DLIBERTYVR_BUILD_RENDER_DEBUG="+(options.PcvrBuildRenderDebug ? "ON" : "OFF"),
+                "-DLIBERTYVR_GPU_TESTS="+(options.PcvrGpuTests ? "ON" : "OFF"),
+                "-DLIBERTYVR_AUDIO_TESTS="+(options.PcvrAudioTests ? "ON" : "OFF"),
+                ..(string.IsNullOrWhiteSpace(found.Include)?Array.Empty<string>():new[]{"-DVulkan_INCLUDE_DIR="+found.Include,"-DVulkan_LIBRARY="+found.Library})],token:token);
             await runner.Run(found.Cmake,["--build",build,"--parallel","8"],token:token);
             var ctest=Path.Combine(Path.GetDirectoryName(found.Cmake)!,Executable("ctest"));
             await runner.Run(ctest,["--test-dir",build,"--output-on-failure"],token:token);
@@ -539,7 +597,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         if(!string.IsNullOrWhiteSpace(options.PcvrLaunchUser))paths=paths with {User=Path.GetFullPath(options.PcvrLaunchUser)};
         paths.Validate(settings);ValidatePreparedData(paths.Data);var install=ResolveInstallation(paths.Install,target,viewer:true);
         var executable=Path.Combine(install,Executable("libertyvr-render-debug"));
-        if(!File.Exists(executable))throw new IOException("This installation predates the renderer viewer. Build and install the desktop target first.");
+        if(!File.Exists(executable))throw new IOException("This PCVR build does not include the renderer debug viewer. Enable \"Build renderer debug viewer\" under Build and install and rebuild.");
         var arguments=LaunchArguments(paths,options.PcvrFrameLimit,options.PcvrQuestProfile).ToList();
         if(!string.IsNullOrWhiteSpace(options.RenderDebugScenario)) {Paths.NoLinks(options.RenderDebugScenario);if(!File.Exists(options.RenderDebugScenario))throw new IOException("Scenario file is missing.");arguments.AddRange(["--scenario",Path.GetFullPath(options.RenderDebugScenario)]);}
         if(!string.IsNullOrWhiteSpace(options.RenderDebugOutput)) {Paths.NoLinks(options.RenderDebugOutput);arguments.AddRange(["--output",Path.GetFullPath(options.RenderDebugOutput)]);}
