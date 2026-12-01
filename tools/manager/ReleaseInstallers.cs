@@ -701,7 +701,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             var wslOutputDir = await ToWslPath(outputDirectory) ?? throw new IOException("Could not map output directory into WSL.");
 
             var runId = $"{tag}-linux-x64-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
-            wslRunDir = $"{resolvedWork.TrimEnd('/')}/release-work/{runId}";
+            wslRunDir = $"{resolvedWork.TrimEnd('/')}-handoff/{runId}";
             var wslSourceDir = $"{wslRunDir}/source";
             var wslRequestPath = $"{wslRunDir}/request.json";
             var wslDepsCache = $"{resolvedWork.TrimEnd('/')}/desktop-deps";
@@ -755,7 +755,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             }
             if (wslRunDir is not null)
             {
-                try { await runner.Run(wsl, BuildWslArgs(distro, "rm", ["-rf", "--", wslRunDir]), showOutput: false, check: false, token: CancellationToken.None); }
+                try { await runner.Run(wsl, BuildWslArgs(distro, "bash", ["-c", "rm -rf -- \"$1\" && rmdir -- \"$(dirname \"$1\")\" 2>/dev/null || true", "_", wslRunDir]), showOutput: false, check: false, token: CancellationToken.None); }
                 catch (Exception) { }
             }
         }

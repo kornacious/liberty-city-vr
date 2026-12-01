@@ -261,6 +261,7 @@ internal static class ReleaseInstallerChecks
             Require(okRunner.CapturedRequestJson is not null);
             var parsed = JsonSerializer.Deserialize<ReleaseInstallerRequest>(okRunner.CapturedRequestJson!)!;
             Require(parsed.ReleaseTag == "v0.9.6" && parsed.Revision == "0123456789abcdef" && parsed.Workplace == "/home/tester/MyLCVR" && parsed.UsePersistentDesktopDeps);
+            Require(!parsed.Repository.StartsWith(parsed.Workplace + "/", StringComparison.Ordinal) && parsed.Repository != parsed.Workplace);
             Require(okRunner.Calls.Any(call => call.Args.Contains("-d") && call.Args.Contains("Ubuntu") && call.Args.Contains("--build-release-installer")));
         });
 
