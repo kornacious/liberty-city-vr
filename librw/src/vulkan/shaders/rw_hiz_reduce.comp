@@ -22,7 +22,8 @@ layout(std430, set = 0, binding = 1) writeonly buffer HizOut {
 } hizOut;
 
 layout(push_constant) uniform HizParams {
-	ivec4 dims; // x = sceneWidth, y = sceneHeight, z = sampleCount, w = viewCount
+	ivec4 dims;  // x = sceneWidth, y = sceneHeight, z = sampleCount, w = viewCount
+	vec4 extra;  // x = nearCutoffDepth (ignore closer hands/vehicles/train glass)
 } params;
 
 void main()
@@ -46,6 +47,7 @@ void main()
 	const int cellH = max(y1 - y0, 1);
 	const int stepX = max(1, (cellW + 3) / 4);
 	const int stepY = max(1, (cellH + 3) / 4);
+	const float nearCutoff = params.extra.x;
 	float maxDepth = 0.0;
 
 #if RW_HIZ_MSAA
@@ -54,9 +56,9 @@ void main()
 		for(int x = x0; x < x1; x += stepX){
 			for(int s = 0; s < sampleCount; s++){
 				float d = texelFetch(depthTex, ivec3(x, y, eye), s).r;
-				// Ignore ultra-near geometry (< 0.17m) so clipped hands/weapons
-				// never become occluders.
-				if(d < 0.70) d = 1.0;
+				// Ignore ultra-near geometry (hands/weapons on foot, or vehicle/train
+				// doors & glass while riding) so moving close surfaces never occlude the world.
+				if(d < nearCutoff) d = 1.0;
 				maxDepth = max(maxDepth, d);
 			}
 		}
@@ -64,23 +66,23 @@ void main()
 	// Always include the far corner of the cell so edge gaps are not missed.
 	for(int s = 0; s < sampleCount; s++){
 		float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), s).r;
-		if(d < 0.70) d = 1.0;
+		if(d < nearCutoff) d = 1.0;
 		maxDepth = max(maxDepth, d);
 	}
 #else
 	for(int y = y0; y < y1; y += stepY){
 		for(int x = x0; x < x1; x += stepX){
 			float d = texelFetch(depthTex, ivec3(x, y, eye), 0).r;
-			if(d < 0.70) d = 1.0;
+			if(d < nearCutoff) d = 1.0;
 			maxDepth = max(maxDepth, d);
 		}
 	}
 	{
 		float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), 0).r;
-		if(d < 0.70) d = 1.0;
+		if(d < nearCutoff) d = 1.0;
 		maxDepth = max(maxDepth, d);
 	}
 #endif
 
-	hizOut.cells[eye * 4096 + cy * 64 + cx] = maxDepth;
+	hizOut.cells[eye * (64 * 64) + cy * 64 + cx] = maxDepth;
 }

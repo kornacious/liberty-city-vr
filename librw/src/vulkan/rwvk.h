@@ -273,6 +273,7 @@ bool32 beginFrame(VkImage colourImage, VkImageView colourView,
                   VkImageView foveationView = VK_NULL_HANDLE);
 #endif
 void endFrame(void);
+void setPlayerInVehicle(bool32 inVehicle);
 
 // Native profiler support. GPU time brackets the render command buffer,
 // including wrist/scope targets and resolve/post-processing. The value

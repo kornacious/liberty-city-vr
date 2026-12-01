@@ -63,9 +63,11 @@ namespace vulkan {
 
 static bool32 gLastDeviceOpenRenderTargetFailure;
 static bool32 gFxaaIntegerStencilEnabled=0,gFxaaIntegerStencilActive=0;
+static bool32 gPlayerInVehicle=0;
 void setFxaaIntegerStencilEnabled(bool32 value){gFxaaIntegerStencilEnabled=value!=0;}
 bool32 getFxaaIntegerStencilEnabled(void){return gFxaaIntegerStencilEnabled;}
 bool32 getFxaaIntegerStencilActive(void){return gFxaaIntegerStencilActive;}
+void setPlayerInVehicle(bool32 inVehicle){gPlayerInVehicle=inVehicle!=0;}
 
 #ifdef RW_VULKAN
 
@@ -1525,7 +1527,7 @@ createHizCompute(void)
 	VkPushConstantRange pushRange = {};
 	pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 	pushRange.offset = 0;
-	pushRange.size = sizeof(int32) * 4;
+	pushRange.size = sizeof(int32) * 4 + sizeof(float32) * 4;
 	VkPipelineLayoutCreateInfo plInfo = {};
 	plInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 	plInfo.setLayoutCount = 1;
@@ -3905,12 +3907,19 @@ endFrame(void)
 		vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE,
 		                        gvk.hizPipelineLayout, 0, 1,
 		                        &frame.hizDescriptor, 0, nil);
-		const int32 dims[4] = {
-			(int32)gvk.sceneWidth, (int32)gvk.sceneHeight,
-			(int32)gvk.sceneSamples, (int32)gvk.viewCount
+		struct HizPushConstants {
+			int32 dims[4];
+			float32 extra[4];
+		};
+		const HizPushConstants hizPush = {
+			{ (int32)gvk.sceneWidth, (int32)gvk.sceneHeight,
+			  (int32)gvk.sceneSamples, (int32)gvk.viewCount },
+			// On foot: ignore < 0.25m (hands/weapons). In vehicle/train: ignore < 3.5m
+			// (doors, glass, cabin pillars) so moving vehicle/train windows never occlude roads.
+			{ gPlayerInVehicle ? 0.9857f : 0.80f, 0.0f, 0.0f, 0.0f }
 		};
 		vkCmdPushConstants(gvk.frameCommands, gvk.hizPipelineLayout,
-		                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
+		                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(hizPush), &hizPush);
 		vkCmdDispatch(gvk.frameCommands, 8, 8, gvk.viewCount);
 		VkBufferMemoryBarrier hizHostBarrier = {};
 		hizHostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;

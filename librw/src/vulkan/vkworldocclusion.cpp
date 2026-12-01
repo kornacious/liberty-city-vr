@@ -208,11 +208,28 @@ void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
 		return;
 	const auto started = std::chrono::steady_clock::now();
 
-	// Guard against teleports, cutscenes, or violent head whips.
+	// Guard against teleports, cutscenes, or violent head whips, measuring both
+	// play-space head movement and world-space travel (e.g. riding a train or fast car).
 	const float dx = gvk.headPosition[0] - headPos[0];
 	const float dy = gvk.headPosition[1] - headPos[1];
 	const float dz = gvk.headPosition[2] - headPos[2];
-	const float moveDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+	const float localMoveDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+	auto playToWorld = [](const float m[16], const float p[3], float out[3]){
+		const float tx = p[0] - m[12];
+		const float ty = p[1] - m[13];
+		const float tz = p[2] - m[14];
+		out[0] = m[0] * tx + m[1] * ty + m[2] * tz;
+		out[1] = m[4] * tx + m[5] * ty + m[6] * tz;
+		out[2] = m[8] * tx + m[9] * ty + m[10] * tz;
+	};
+	float currWorldHead[3], prevWorldHead[3];
+	playToWorld(gvk.worldToPlay, gvk.headPosition, currWorldHead);
+	playToWorld(worldToPlay, headPos, prevWorldHead);
+	const float wdx = currWorldHead[0] - prevWorldHead[0];
+	const float wdy = currWorldHead[1] - prevWorldHead[1];
+	const float wdz = currWorldHead[2] - prevWorldHead[2];
+	const float worldMoveDist = std::sqrt(wdx * wdx + wdy * wdy + wdz * wdz);
+	const float moveDist = std::max(localMoveDist, worldMoveDist);
 	float qdot = std::abs(
 		gvk.headQuat[0] * headQuat[0] +
 		gvk.headQuat[1] * headQuat[1] +
@@ -221,12 +238,12 @@ void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
 	if(qdot > 1.0f) qdot = 1.0f;
 	const float angleDeg = 2.0f * std::acos(qdot) * 57.2957795f;
 	if(!std::isfinite(moveDist) || !std::isfinite(angleDeg) ||
-	   moveDist > 3.0f || angleDeg > 20.0f){
+	   moveDist > 4.0f || angleDeg > 20.0f){
 		++stats.invalid;
 		return;
 	}
-	gpuHizMotionPad = std::min(8.0f, 1.0f + angleDeg * 0.75f + moveDist * 0.5f);
-	gpuHizAllowEdgeClamp = angleDeg < 1.5f;
+	gpuHizMotionPad = std::min(10.0f, 1.0f + angleDeg * 0.75f + moveDist * 1.5f);
+	gpuHizAllowEdgeClamp = angleDeg < 1.5f && moveDist < 0.25f;
 
 	gpuHizViews = viewCount;
 	for(unsigned e = 0; e < viewCount; ++e)

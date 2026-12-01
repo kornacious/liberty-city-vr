@@ -3012,12 +3012,15 @@ Step(void)
 	// Hand the backend the time cycle planes the desktop renderer takes from
 	// the RenderWare camera. Without them the world ends at the far clip with
 	// a hard edge, which is plain to see from anything that can gain height.
-	if(gGameState == GS_PLAYING_GAME)
+	if(gGameState == GS_PLAYING_GAME){
 		rw::vulkan::setFogParams(
 			androidgame::VrDistanceFogEnabled() ?
 				CTimeCycle::GetFogStart() : 0.0f,
 			androidgame::VrDistanceFogEnabled() ?
 				CTimeCycle::GetFarClip() : 0.0f);
+		rw::vulkan::setPlayerInVehicle(FindPlayerVehicle() != nil ? 1 : 0);
+	}else
+		rw::vulkan::setPlayerInVehicle(0);
 
 	static RwUInt32 reportedState = 0xFFFFFFFF;
 	if(gGameState != reportedState){
