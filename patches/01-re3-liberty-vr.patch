@@ -2118,16 +2118,18 @@ index 8b184622257a1377571d26a156f1ed95d1f87efd..39bbeac1a7e64bf78907b6d76c3265ed
  	CVehicle *veh = (CVehicle *)entityOnFire;
  
 diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
-index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4fadfb2f4 100644
+index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb8b43a0be 100644
 --- a/src/core/Frontend.cpp
 +++ b/src/core/Frontend.cpp
-@@ -34,6 +34,13 @@
+@@ -34,6 +34,15 @@
  #include "Messages.h"
  #include "FileLoader.h"
  #include "frontendoption.h"
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++#include "ModelSets.h"
 +#include "QuestNativeSettings.h"
 +#include "QuestGameSettings.h"
++#include "QuestUpstate.h"
 +#endif
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
 +#include "OculusVR.h"
@@ -2135,7 +2137,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  
  // Game has colors inlined in code.
  // For easier modification we collect them here:
-@@ -138,8 +145,12 @@ int8 CMenuManager::m_nDisplayMSAALevel = 0;
+@@ -138,8 +147,12 @@ int8 CMenuManager::m_nDisplayMSAALevel = 0;
  #endif
  
  #ifdef NO_ISLAND_LOADING
@@ -2148,7 +2150,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  
  #ifdef GAMEPAD_MENU
  #ifdef __SWITCH__
-@@ -1367,6 +1378,10 @@ CMenuManager::Draw()
+@@ -1367,6 +1380,10 @@ CMenuManager::Draw()
  					sprintf(gString, "FEM_SL%d", i);
  					leftText = TheText.Get(gString);
  				}
@@ -2159,7 +2161,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  			} else {
  				leftText = TheText.Get(aScreens[m_nCurrScreen].m_aEntries[i].m_EntryName);
  			}
-@@ -2540,6 +2555,10 @@ CMenuManager::DrawControllerSetupScreen()
+@@ -2540,6 +2557,10 @@ CMenuManager::DrawControllerSetupScreen()
  void
  CMenuManager::DrawFrontEnd()
  {
@@ -2170,7 +2172,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  	CFont::SetAlphaFade(255.0f);
  
  #ifdef PS2_LIKE_MENU
-@@ -3032,6 +3051,29 @@ CMenuManager::DrawFrontEndNormal()
+@@ -3032,6 +3053,29 @@ CMenuManager::DrawFrontEndNormal()
  
  	CFont::DrawFonts();
  
@@ -2200,7 +2202,38 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  	// Draw mouse
  	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
  	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
-@@ -4135,6 +4177,13 @@ CMenuManager::PrintStats()
+@@ -3647,6 +3691,30 @@ CMenuManager::LoadAllTextures()
+ 		m_aMenuSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+ 	}
+ #ifdef MENU_MAP
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	const char *hdMapPath =
++#ifdef __ANDROID__
++		QuestUpstate::Active() ? "models/menu_map_upstate_quest.txd" : "models/menu_map_quest.txd";
++#else
++		QuestUpstate::Active() ? "models/menu_map_upstate_pcvr.txd" : "models/menu_map_pcvr.txd";
++#endif
++	char resolvedHdMapPath[1024];
++	const char *openHdMapPath = ModelSets::ResolveAssetPath(hdMapPath, resolvedHdMapPath, sizeof(resolvedHdMapPath));
++	RwStream *hdMapStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, openHdMapPath);
++	if (hdMapStream == nil && openHdMapPath != hdMapPath)
++		hdMapStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, hdMapPath);
++	if (hdMapStream != nil) {
++		int mapTxdSlot = CTxdStore::FindTxdSlot("menu_map");
++		if (mapTxdSlot == -1)
++			mapTxdSlot = CTxdStore::AddTxdSlot("menu_map");
++		if (CTxdStore::LoadTxd(mapTxdSlot, hdMapStream)) {
++			CTxdStore::AddRef(mapTxdSlot);
++			CTxdStore::SetCurrentTxd(mapTxdSlot);
++			printf("LOAD HD menu map: %s\n", openHdMapPath);
++		}
++		RwStreamClose(hdMapStream, nil);
++	}
++#endif
+ 	static bool menuOptionAdded = false;
+ 	for (int i = 0; i < ARRAY_SIZE(MapFilenames); i++) {
+ 		RwTexture *firstTile;
+@@ -4135,6 +4203,13 @@ CMenuManager::PrintStats()
  void
  CMenuManager::Process(void)
  {
@@ -2214,7 +2247,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  	m_bMenuStateChanged = false;
  
  	if (!m_bSaveMenuActive && TheCamera.GetScreenFadeStatus() != FADE_0)
-@@ -4964,12 +5013,16 @@ CMenuManager::ProcessButtonPresses(void)
+@@ -4964,12 +5039,16 @@ CMenuManager::ProcessButtonPresses(void)
  
  					if (saveSlot >= 2 && saveSlot <= 9) {
  						m_nCurrSaveSlot = saveSlot - 2;
@@ -2232,7 +2265,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  				case MENUACTION_NEWGAME:
  					DoSettingsBeforeStartingAGame();
  					break;
-@@ -5132,7 +5185,9 @@ CMenuManager::ProcessButtonPresses(void)
+@@ -5132,7 +5211,9 @@ CMenuManager::ProcessButtonPresses(void)
  						ControlsManager.MakeControllerActionsBlank();
  						ControlsManager.InitDefaultControlConfiguration();
  						ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
@@ -2243,8 +2276,214 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..3cbe00a2a5ad9b13c23f96d347f02fc4
  						if (AllValidWinJoys.m_aJoys[JOYSTICK1].m_bInitialised) {
  							DIDEVCAPS devCaps;
  							devCaps.dwSize = sizeof(DIDEVCAPS);
+@@ -5792,6 +5873,11 @@ CMenuManager::UnloadTextures()
+ #ifdef MENU_MAP
+ 	for (int i = 0; i < ARRAY_SIZE(MapFilenames); ++i)
+ 		m_aMapSprites[i].Delete();
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	int mapSlot = CTxdStore::FindTxdSlot("menu_map");
++	if (mapSlot != -1 && CTxdStore::GetSlot(mapSlot) && CTxdStore::GetSlot(mapSlot)->texDict)
++		CTxdStore::RemoveTxd(mapSlot);
++#endif
+ #endif
+ 	int menu = CTxdStore::FindTxdSlot("menu");
+ 	CTxdStore::RemoveTxd(menu);
+@@ -6372,6 +6458,15 @@ CMenuManager::PrintController(void)
+ 		fMapSize *= z2; \
+ 	} while(0) \
+ 
++float
++CMenuManager::GetMapSizeX(void)
++{
++	const float aspect = CDraw::GetAspectRatio();
++	if (aspect > 0.0f && SCREEN_HEIGHT > 0.0f)
++		return fMapSize * (SCREEN_WIDTH / (SCREEN_HEIGHT * aspect));
++	return fMapSize;
++}
++
+ void
+ CMenuManager::PrintMap(void)
+ {
+@@ -6390,58 +6485,65 @@ CMenuManager::PrintMap(void)
+ 	}
+ 
+ 	// Because fMapSize is half of the map length, and map consists of 3x3 tiles.
+-	float halfTile = fMapSize / 3.0f;
++	// Compensate horizontal scale for non-square display pixels (e.g. 16:9 VR theater on square eye buffer).
++	const float mapSizeX = GetMapSizeX();
++	const float halfTileX = mapSizeX / 3.0f;
++	const float halfTileY = fMapSize / 3.0f;
+ 
+ 	// Darken background a bit
+ 	CSprite2d::DrawRect(CRect(0, 0,
+ 		SCREEN_WIDTH, SCREEN_HEIGHT),
+ 		CRGBA(0, 0, 0, FadeIn(128)));
+ 
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEARMIPLINEAR);
++#else
+ 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
++#endif
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX - fMapSize || SCREEN_HEIGHT >= fMapCenterY - fMapSize) {
+-		m_aMapSprites[MAPTOP1].Draw(CRect(fMapCenterX - fMapSize, fMapCenterY - fMapSize,
+-			fMapCenterX - halfTile, fMapCenterY - halfTile), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX - mapSizeX || SCREEN_HEIGHT >= fMapCenterY - fMapSize) {
++		m_aMapSprites[MAPTOP1].Draw(CRect(fMapCenterX - mapSizeX, fMapCenterY - fMapSize,
++			fMapCenterX - halfTileX, fMapCenterY - halfTileY), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX - halfTile || SCREEN_HEIGHT >= fMapCenterY - fMapSize) {
+-		m_aMapSprites[MAPTOP2].Draw(CRect(fMapCenterX - halfTile, fMapCenterY - fMapSize,
+-			fMapCenterX + halfTile, fMapCenterY - halfTile), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX - halfTileX || SCREEN_HEIGHT >= fMapCenterY - fMapSize) {
++		m_aMapSprites[MAPTOP2].Draw(CRect(fMapCenterX - halfTileX, fMapCenterY - fMapSize,
++			fMapCenterX + halfTileX, fMapCenterY - halfTileY), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX + halfTile || SCREEN_HEIGHT >= fMapCenterY - fMapSize) {
+-		m_aMapSprites[MAPTOP3].Draw(CRect(fMapCenterX + halfTile, fMapCenterY - fMapSize,
+-			fMapCenterX + fMapSize, fMapCenterY - halfTile), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX + halfTileX || SCREEN_HEIGHT >= fMapCenterY - fMapSize) {
++		m_aMapSprites[MAPTOP3].Draw(CRect(fMapCenterX + halfTileX, fMapCenterY - fMapSize,
++			fMapCenterX + mapSizeX, fMapCenterY - halfTileY), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX - fMapSize || SCREEN_HEIGHT >= fMapCenterY - halfTile) {
+-		m_aMapSprites[MAPMID1].Draw(CRect(fMapCenterX - fMapSize, fMapCenterY - halfTile,
+-			fMapCenterX - halfTile, fMapCenterY + halfTile), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX - mapSizeX || SCREEN_HEIGHT >= fMapCenterY - halfTileY) {
++		m_aMapSprites[MAPMID1].Draw(CRect(fMapCenterX - mapSizeX, fMapCenterY - halfTileY,
++			fMapCenterX - halfTileX, fMapCenterY + halfTileY), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX - halfTile || SCREEN_HEIGHT >= fMapCenterY - halfTile) {
+-		m_aMapSprites[MAPMID2].Draw(CRect(fMapCenterX - halfTile, fMapCenterY - halfTile,
+-			fMapCenterX + halfTile, fMapCenterY + halfTile), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX - halfTileX || SCREEN_HEIGHT >= fMapCenterY - halfTileY) {
++		m_aMapSprites[MAPMID2].Draw(CRect(fMapCenterX - halfTileX, fMapCenterY - halfTileY,
++			fMapCenterX + halfTileX, fMapCenterY + halfTileY), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX + halfTile || SCREEN_HEIGHT >= fMapCenterY - halfTile) {
+-		m_aMapSprites[MAPMID3].Draw(CRect(fMapCenterX + halfTile, fMapCenterY - halfTile,
+-			fMapCenterX + fMapSize, fMapCenterY + halfTile), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX + halfTileX || SCREEN_HEIGHT >= fMapCenterY - halfTileY) {
++		m_aMapSprites[MAPMID3].Draw(CRect(fMapCenterX + halfTileX, fMapCenterY - halfTileY,
++			fMapCenterX + mapSizeX, fMapCenterY + halfTileY), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX - fMapSize || SCREEN_HEIGHT >= fMapCenterY + halfTile) {
+-		m_aMapSprites[MAPBOT1].Draw(CRect(fMapCenterX - fMapSize, fMapCenterY + halfTile,
+-			fMapCenterX - halfTile, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX - mapSizeX || SCREEN_HEIGHT >= fMapCenterY + halfTileY) {
++		m_aMapSprites[MAPBOT1].Draw(CRect(fMapCenterX - mapSizeX, fMapCenterY + halfTileY,
++			fMapCenterX - halfTileX, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX - halfTile || SCREEN_HEIGHT >= fMapCenterY + halfTile) {
+-		m_aMapSprites[MAPBOT2].Draw(CRect(fMapCenterX - halfTile, fMapCenterY + halfTile,
+-			fMapCenterX + halfTile, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX - halfTileX || SCREEN_HEIGHT >= fMapCenterY + halfTileY) {
++		m_aMapSprites[MAPBOT2].Draw(CRect(fMapCenterX - halfTileX, fMapCenterY + halfTileY,
++			fMapCenterX + halfTileX, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+-	if (SCREEN_WIDTH >= fMapCenterX + halfTile || SCREEN_HEIGHT >= fMapCenterY + halfTile) {
+-		m_aMapSprites[MAPBOT3].Draw(CRect(fMapCenterX + halfTile, fMapCenterY + halfTile,
+-			fMapCenterX + fMapSize, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
++	if (SCREEN_WIDTH >= fMapCenterX + halfTileX || SCREEN_HEIGHT >= fMapCenterY + halfTileY) {
++		m_aMapSprites[MAPBOT3].Draw(CRect(fMapCenterX + halfTileX, fMapCenterY + halfTileY,
++			fMapCenterX + mapSizeX, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+ 	CRadar::DrawBlips();
+@@ -6466,10 +6568,10 @@ CMenuManager::PrintMap(void)
+ 	if (m_nMenuFadeAlpha >= 255) {
+ 		if (CPad::GetPad(0)->GetRightMouseJustDown() || CPad::GetPad(0)->GetCrossJustDown()) {
+ 			if (mapCrosshair.y > fMapCenterY - fMapSize && mapCrosshair.y < fMapCenterY + fMapSize &&
+-				mapCrosshair.x > fMapCenterX - fMapSize && mapCrosshair.x < fMapCenterX + fMapSize) {
++				mapCrosshair.x > fMapCenterX - mapSizeX && mapCrosshair.x < fMapCenterX + mapSizeX) {
+ 
+-				float diffX = fMapCenterX - fMapSize, diffY = fMapCenterY - fMapSize;
+-				float x = ((mapCrosshair.x - diffX) / (fMapSize * 2)) * 4000.0f - 2000.0f;
++				float diffX = fMapCenterX - mapSizeX, diffY = fMapCenterY - fMapSize;
++				float x = ((mapCrosshair.x - diffX) / (mapSizeX * 2)) * 4000.0f - 2000.0f;
+ 				float y = 2000.0f - ((mapCrosshair.y - diffY) / (fMapSize * 2)) * 4000.0f;
+ 				CRadar::ToggleTargetMarker(x, y);
+ 				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+@@ -6481,11 +6583,11 @@ CMenuManager::PrintMap(void)
+ 		fMapCenterX += m_nMousePosX - m_nMouseOldPosX;
+ 		fMapCenterY += m_nMousePosY - m_nMouseOldPosY;
+ 	} else if (CPad::GetPad(0)->GetLeft() || CPad::GetPad(0)->GetDPadLeft()) {
+-		fMapCenterX += 15.0f;
++		fMapCenterX += 15.0f * (mapSizeX / fMapSize);
+ 	} else if (CPad::GetPad(0)->GetRight() || CPad::GetPad(0)->GetDPadRight()) {
+-		fMapCenterX -= 15.0f;
++		fMapCenterX -= 15.0f * (mapSizeX / fMapSize);
+ 	} else if (CPad::GetPad(0)->GetLeftStickX()) {
+-		fMapCenterX -= CPad::GetPad(0)->GetLeftStickX() / 128.0f * 20.0f;
++		fMapCenterX -= CPad::GetPad(0)->GetLeftStickX() / 128.0f * 20.0f * (mapSizeX / fMapSize);
+ 	}
+ 
+ 	if (CPad::GetPad(0)->GetUp() || CPad::GetPad(0)->GetDPadUp()) {
+@@ -6508,11 +6610,12 @@ CMenuManager::PrintMap(void)
+ 			ZOOM(SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2, true);
+ 	}
+ 	
+-	if (fMapCenterX - fMapSize > SCREEN_WIDTH / 2)
+-		fMapCenterX = fMapSize + SCREEN_WIDTH / 2;
++	const float clampedMapSizeX = GetMapSizeX();
++	if (fMapCenterX - clampedMapSizeX > SCREEN_WIDTH / 2)
++		fMapCenterX = clampedMapSizeX + SCREEN_WIDTH / 2;
+ 
+-	if (fMapCenterX + fMapSize < SCREEN_WIDTH / 2)
+-		fMapCenterX = SCREEN_WIDTH / 2 - fMapSize;
++	if (fMapCenterX + clampedMapSizeX < SCREEN_WIDTH / 2)
++		fMapCenterX = SCREEN_WIDTH / 2 - clampedMapSizeX;
+ 
+ 	if (fMapCenterY + fMapSize < SCREEN_HEIGHT - MENU_Y(60.0f))
+ 		fMapCenterY = SCREEN_HEIGHT - MENU_Y(60.0f) - fMapSize;
+@@ -6544,6 +6647,29 @@ CMenuManager::PrintMap(void)
+ 	text = TheText.Get(key); CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), text); nextX += CFont::GetStringWidth(text, true) + MENU_X(extraSpace);
+ #endif
+ 
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	wchar vrLabel[64];
++#define VR_ASCII_PIECE(str, extraSpace) \
++	AsciiToUnicode(str, vrLabel); \
++	CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), vrLabel); \
++	nextX += CFont::GetStringWidth(vrLabel, true) + MENU_X(extraSpace);
++	VR_ASCII_PIECE("R TRIGGER / R GRIP", 2.0f);
++	TEXT_PIECE("FEC_IBT", 1.0f);
++	TEXT_PIECE("FEC_ZIN", 16.0f);
++	VR_ASCII_PIECE("L TRIGGER / L GRIP", 2.0f);
++	TEXT_PIECE("FEC_IBT", 1.0f);
++	CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), TheText.Get("FEC_ZOT")); nextX = MENU_X(30.0f); nextY -= 11.0f;
++	VR_ASCII_PIECE("LEFT STICK", 2.0f);
++	TEXT_PIECE("FEC_IBT", 1.0f);
++	CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), TheText.Get("FEC_MOV")); nextX = MENU_X(30.0f); nextY -= 11.0f;
++	VR_ASCII_PIECE("A", 2.0f);
++	TEXT_PIECE("FEC_IBT", 1.0f);
++	TEXT_PIECE("FEM_TWP", 16.0f);
++	VR_ASCII_PIECE("B", 2.0f);
++	TEXT_PIECE("FEC_IBT", 1.0f);
++	CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), TheText.Get("FEDS_TB"));
++#undef VR_ASCII_PIECE
++#else
+ 	TEXT_PIECE("FEC_MWF", 3.0f);
+ 	TEXT_PIECE("FEC_PGU", 1.0f);
+ 	TEXT_PIECE("FEC_IBT", 1.0f);
+@@ -6562,6 +6688,7 @@ CMenuManager::PrintMap(void)
+ 	TEXT_PIECE("FEC_MSR", 2.0f);
+ 	TEXT_PIECE("FEC_IBT", 1.0f);
+ 	CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), TheText.Get("FEM_TWP"));
++#endif
+ #undef TEXT_PIECE
+ }
+ 
 diff --git a/src/core/Frontend.h b/src/core/Frontend.h
-index 8b3eb2909bfdafce165be04e17f84d33e1de9a0e..9829469b0f60d11d9969ffff8d0f3ace8c3a2477 100644
+index 8b3eb2909bfdafce165be04e17f84d33e1de9a0e..22bbc7cf28eac2a727abc7eaa68be56a8535b113 100644
 --- a/src/core/Frontend.h
 +++ b/src/core/Frontend.h
 @@ -379,6 +379,7 @@ enum eMenuAction
@@ -2255,6 +2494,14 @@ index 8b3eb2909bfdafce165be04e17f84d33e1de9a0e..9829469b0f60d11d9969ffff8d0f3ace
  //#ifdef ANISOTROPIC_FILTERING
  //	MENUACTION_MIPMAPS,
  //	MENUACTION_TEXTURE_FILTERING,
+@@ -730,6 +731,7 @@ public:
+ #ifdef MENU_MAP
+ 	static bool bMenuMapActive;
+ 	static float fMapSize;
++	static float GetMapSizeX(void);
+ 	static float fMapCenterY;
+ 	static float fMapCenterX;
+ 	static CSprite2d m_aMapSprites[NUM_MAP_SPRITES];
 diff --git a/src/core/Game.cpp b/src/core/Game.cpp
 index 9e017903ab1af86f57b8f5afead2171fc61b6489..8f1d44d25c647f1fd6e4a8fd1fbef57d64d270ff 100644
 --- a/src/core/Game.cpp
@@ -3647,7 +3894,7 @@ index 2507d8bbc80ee4b0e1711f349ddd1cee94172222..1a8116f79c91c476a096011845998f34
  		return ped->m_pMyVehicle->GetPosition();
  	else
 diff --git a/src/core/Radar.cpp b/src/core/Radar.cpp
-index b29c19ebe058c38f6d766a68d42dc371b140a708..95b2131688de880b57d8a6058a73cbc4a2fc6a13 100644
+index b29c19ebe058c38f6d766a68d42dc371b140a708..7be22bfeca1296a5a22aaf9133755ddf9361c8ba 100644
 --- a/src/core/Radar.cpp
 +++ b/src/core/Radar.cpp
 @@ -19,6 +19,7 @@
@@ -3850,6 +4097,17 @@ index b29c19ebe058c38f6d766a68d42dc371b140a708..95b2131688de880b57d8a6058a73cbc4
  }
  
  void CRadar::DrawRadarSprite(uint16 sprite, float x, float y, uint8 alpha)
+@@ -1412,8 +1532,9 @@ void CRadar::TransformRadarPointToScreenSpace(CVector2D &out, const CVector2D &i
+ {
+ #ifdef MENU_MAP
+ 	if (CMenuManager::bMenuMapActive) {
++		const float mapSizeX = CMenuManager::GetMapSizeX();
+ 		// fMapSize is actually half map size. Radar range is 1000, so if x is -2000, in.x + 2.0f is 0.
+-		out.x = (CMenuManager::fMapCenterX - CMenuManager::fMapSize) + (in.x + 2.0f) * CMenuManager::fMapSize * 2.0f / 4.0f;
++		out.x = (CMenuManager::fMapCenterX - mapSizeX) + (in.x + 2.0f) * mapSizeX * 2.0f / 4.0f;
+ 		out.y = (CMenuManager::fMapCenterY - CMenuManager::fMapSize) + (2.0f - in.y) * CMenuManager::fMapSize * 2.0f / 4.0f;
+ 	} else
+ #endif
 diff --git a/src/core/Streaming.cpp b/src/core/Streaming.cpp
 index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb6b3ca3b2 100644
 --- a/src/core/Streaming.cpp

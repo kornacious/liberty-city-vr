@@ -2625,6 +2625,13 @@ CapturePad(RwInt32 padID)
 #else
 		state.Square = in.b ? 255 : 0;
 #endif
+#ifdef MENU_MAP
+		if(FrontEndMenuManager.m_bMenuActive &&
+		   FrontEndMenuManager.m_nCurrScreen == MENUPAGE_MAP){
+			state.RightShoulder1 = (in.rightTrigger > 0.5f || in.rightGrip > 0.5f) ? 255 : 0;
+			state.RightShoulder2 = (in.leftTrigger > 0.5f || in.leftGrip > 0.5f) ? 255 : 0;
+		}
+#endif
 	}
 	state.Start = in.menu ? 255 : 0;
 	if(remoteMode && in.a){

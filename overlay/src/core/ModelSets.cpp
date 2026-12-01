@@ -1118,6 +1118,13 @@ const char *ResolveAssetPath(const char *originalPath, char *resolvedPath, size_
     if(lower.compare(0,6,"skins/")==0) {
         snprintf(resolvedPath,size,"%s%s",gGameRoot,relative.c_str());return resolvedPath;
     }
+    if(lower == "models/menu_map_pcvr.txd" || lower == "models/menu_map_upstate_pcvr.txd" ||
+       lower == "models/menu_map_quest.txd" || lower == "models/menu_map_upstate_quest.txd") {
+        snprintf(resolvedPath,size,"%s/%s",gContentRoot.c_str(),relative.c_str());
+        if(FILE *f = fopen(resolvedPath,"rb")) { fclose(f); return resolvedPath; }
+        snprintf(resolvedPath,size,"%s%s",gGameRoot,relative.c_str());
+        return resolvedPath;
+    }
     // Only retail-content paths are redirected. Saves, INIs, captures and mods
     // retain the installation root; bare names use the active CFileMgr directory.
     bool content=false;
