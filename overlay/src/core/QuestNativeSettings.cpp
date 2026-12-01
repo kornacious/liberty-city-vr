@@ -1,6 +1,7 @@
 #include "common.h"
 #if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestNativeSettings.h"
+#include "QuestVrLocalization.h"
 #include "Frontend.h"
 #include "Font.h"
 #include "Sprite2d.h"
@@ -51,12 +52,13 @@ void VrDrawNativeSettings()
         CRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), CRGBA(255,255,255,255));
     CFont::SetDropShadowPosition(1);
     CFont::SetDropColor(CRGBA(0,0,0,220));
+    const int lang = FrontEndMenuManager.m_PrefsLanguage;
     CFont::SetFontStyle(FONT_HEADING);
     // The original player/settings texture carries its yellow title strip
     // near the bottom. Keep black headings there and the rows above it.
-    NativeText(page.heading, 600, 355, MENUHEADER_WIDTH, MENUHEADER_HEIGHT, CRGBA(0,0,0,255), true);
+    NativeText(QuestVrLoc::Translate(lang, page.heading), 600, 355, MENUHEADER_WIDTH, MENUHEADER_HEIGHT, CRGBA(0,0,0,255), true);
     CFont::SetFontStyle(FONT_BANK);
-    NativeText(page.subtitle, 110, 32, SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(210,190,145,255));
+    NativeText(QuestVrLoc::Translate(lang, page.subtitle), 110, 32, SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(210,190,145,255));
     CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
     const int first = page.First();
     const bool showRadioStrip = page.radioStation >= 0 && first == 0;
@@ -70,14 +72,14 @@ void VrDrawNativeSettings()
         const CRGBA colour = !row.available ? CRGBA(160,146,114,255) :
             row.selected ? CRGBA(255,217,106,255) : CRGBA(235,170,50,255);
         if(page.categories) {
-            NativeText(row.label, 320, y, BIGTEXT_X_SCALE, BIGTEXT_Y_SCALE, colour, false, true);
+            NativeText(QuestVrLoc::Translate(lang, row.label), 320, y, BIGTEXT_X_SCALE, BIGTEXT_Y_SCALE, colour, false, true);
         } else {
-            NativeText(row.label, 110, y, MEDIUMTEXT_X_SCALE, MEDIUMTEXT_Y_SCALE, colour);
+            NativeText(QuestVrLoc::Translate(lang, row.label), 110, y, MEDIUMTEXT_X_SCALE, MEDIUMTEXT_Y_SCALE, colour);
             if(row.sliderProgress >= 0.0f) {
                 const float progress = row.sliderProgress > 1.0f ? 1.0f : row.sliderProgress;
                 FrontEndMenuManager.DisplaySlider(X(330),Y(y),Y(2),Y(16),X(190),progress);
             } else if(!row.value.empty()) {
-                NativeText(row.value, 530, y, MEDIUMTEXT_X_SCALE, MEDIUMTEXT_Y_SCALE, colour, true);
+                NativeText(QuestVrLoc::Translate(lang, row.value), 530, y, MEDIUMTEXT_X_SCALE, MEDIUMTEXT_Y_SCALE, colour, true);
             }
         }
     }
@@ -108,15 +110,15 @@ void VrDrawNativeSettings()
     CFont::SetFontStyle(FONT_BANK);
     // Non-editable explanatory text uses the original helper font.
     if(page.rows.empty()) for(size_t i=0;i<page.notes.size() && i<15;++i)
-        NativeText(page.notes[i],40,64.0f+(float)i*18.0f,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(235,170,50,255));
+        NativeText(QuestVrLoc::Translate(lang, page.notes[i]),40,64.0f+(float)i*18.0f,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(235,170,50,255));
     if(page.showStatusNotes && !page.rows.empty()) for(size_t i=0;i<page.notes.size() && i<3;++i)
-        NativeText(page.notes[i],40,280.0f+(float)i*18.0f,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(235,170,50,255));
+        NativeText(QuestVrLoc::Translate(lang, page.notes[i]),40,280.0f+(float)i*18.0f,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(235,170,50,255));
     if(!page.categories && page.rows.size()>QuestNativeSettings::Page::RowsPerPage) {
         char number[64];
         snprintf(number,sizeof(number),"%d / %d",page.Selected()+1,(int)page.rows.size());
         NativeText(number,598,333,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(210,190,145,255),true);
     }
-    NativeText("STICK SELECT / ADJUST   L2 / R2 ADJUST   A SELECT   B BACK",(page.categories ? 40.0f : 110.0f),420,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(210,190,145,255));
+    NativeText(QuestVrLoc::Translate(lang, "STICK SELECT / ADJUST   L2 / R2 ADJUST   A SELECT   B BACK"),(page.categories ? 40.0f : 110.0f),420,SMALLESTTEXT_X_SCALE,SMALLESTTEXT_Y_SCALE,CRGBA(210,190,145,255));
     CFont::DrawFonts();
     CFont::SetRightJustifyOff();
 }

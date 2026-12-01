@@ -163,6 +163,36 @@ int main() {
 		assert(QuestPdaMesh::kIndices[i] < QuestPdaMesh::VertexCount);
 	}
 
+	// 8. 5-language localization (English, French, German, Italian, Spanish)
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangEnglish, "SETTINGS") == "SETTINGS");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangFrench, "SETTINGS") == "PARAMETRES");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "SETTINGS") == "EINSTELLUNGEN");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "SETTINGS") == "IMPOSTAZIONI");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangSpanish, "SETTINGS") == "AJUSTES");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangFrench, "BACK TO SETTINGS") == "RETOUR A PARAMETRES");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "GOD MODE - OFF") == "GOTT-MODUS - AUS");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "PAGE 1 OF 2") == "PAGINA 1 DI 2");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangSpanish, "THEME: CLASSIC GREEN LCD") == "TEMA LOVEPAD: LCD VERDE CLASICO");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "FULL - RESTART") == "COMPLETO - RIAVVIO");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "SUSTAINED  ACTIVE PENDING") == "SOSTENUTA  ATTIVO IN ATTESA");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "ON - CURRENT 2.2X") == "SI - ATTUALE 2.2X");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "120 SECONDS") == "120 SECONDI");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "IDLE 0.0 S") == "INATTIVO 0.0 S");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "ACTIVE PERFORMANCE PROFILING") == "AKTIVE LEISTUNGSMESSUNG");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "SHOW SKY / CLOUDS") == "ZEIGE HIMMEL / WOLKEN");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "OPEN   LIGHTS OFF") == "OEFFNEN  LICHTER AUS");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "COPY FROM OUTER SIDE") == "VON SEITE AUSSEN KOPIEREN");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "RESET INNER SIDE") == "SEITE INNEN ZURUECKS.");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "COPY VALUES TO LEFT HAND") == "WERTE KOPIEREN AUF LINKE HAND");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "OUTPUT ACTIVE 100%  2496 X 2688  BASE 2496 X 2688") == "AUSGABE AKTIV 100%  2496 X 2688  BASIS 2496 X 2688");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "NEVER WANTED - OFF") == "NIE GESUCHT - AUS");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "SPRINT [CROSS]") == "SPRINT [KREUZ]");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "100/100% / MEASURED") == "100/100% / GEMESSEN");
+	for(int lang = 0; lang < QuestVrLoc::LangCount; ++lang) {
+		ui.language = lang;
+		QuestPdaUi::Render(ui, rgba.data());
+	}
+
 	std::printf("test-pda-layout: ALL PASSED\n");
 	return 0;
 }

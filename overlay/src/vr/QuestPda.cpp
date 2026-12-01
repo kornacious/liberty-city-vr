@@ -617,6 +617,7 @@ uint64_t HashState(const QuestPdaUi::RenderState &s) {
 		for(unsigned char ch : str) mix(ch);
 	};
 	mix((uint64_t)s.theme);
+	mix((uint64_t)s.language);
 	mix((uint64_t)s.activeTopTab);
 	mix((uint64_t)s.activeSubTab);
 	mix((uint64_t)s.scrollOffset);
@@ -1254,6 +1255,7 @@ void Render() {
 
 		QuestPdaUi::RenderState ui;
 		ui.theme = gTheme;
+		ui.language = FrontEndMenuManager.m_PrefsLanguage;
 		ui.activeTopTab = gActiveTopTab;
 		ui.activeSubTab = gActiveSubTab;
 		ui.scrollOffset = gScrollOffset;

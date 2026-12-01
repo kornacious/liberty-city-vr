@@ -1,5 +1,6 @@
 #pragma once
 #include "QuestPdaLayout.h"
+#include "../core/QuestVrLocalization.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -21,6 +22,7 @@ struct RowView {
 
 struct RenderState {
 	int theme = QuestPdaLayout::ThemeClassicGreenLcd;
+	int language = QuestVrLoc::LangEnglish;
 	int activeTopTab = 0;
 	int activeSubTab = 0;
 	int scrollOffset = 0;
@@ -271,11 +273,12 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, 1);
 		c.DrawTextCentered(label, (int)((r.left + r.right) * 0.5f), (int)r.top + 6, 2, textCol, 5);
 	};
-	drawTitleBtn(BackButtonRect, "<BACK", false,
+	const int lang = QuestVrLoc::ClampLang(state.language);
+	drawTitleBtn(BackButtonRect, QuestVrLoc::Translate(lang, "<BACK").c_str(), false,
 	             state.hover.kind == HitTarget::Back);
-	drawTitleBtn(PinButtonRect, state.pinned ? "PIN*" : "PIN", state.pinned,
+	drawTitleBtn(PinButtonRect, QuestVrLoc::Translate(lang, state.pinned ? "PIN*" : "PIN").c_str(), state.pinned,
 	             state.hover.kind == HitTarget::Pin);
-	drawTitleBtn(RecenterButtonRect, "CTR", false,
+	drawTitleBtn(RecenterButtonRect, QuestVrLoc::Translate(lang, "CTR").c_str(), false,
 	             state.hover.kind == HitTarget::Recenter);
 	drawTitleBtn(CloseButtonRect, "X", false,
 	             state.hover.kind == HitTarget::Close);
@@ -293,7 +296,8 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, active ? 2 : 1);
 		const int cx = (int)((r.left + r.right) * 0.5f);
 		c.DrawIcon8x8(detail::TabIcon8x8(tabs[i].iconId), cx - 8, (int)r.top + 5, 2, fg);
-		c.DrawTextCentered(tabs[i].label, cx, (int)r.top + 25, 2, fg, 4);
+		const std::string tabLabel = QuestVrLoc::Translate(lang, tabs[i].label);
+		c.DrawTextCentered(tabLabel.c_str(), cx, (int)r.top + 25, 2, fg, 5);
 	}
 
 	// --- Sub-Tab Strip (y = 84..112) ---
@@ -307,7 +311,8 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		const Color fg = active ? pal.accentInk : pal.ink;
 		c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, bg);
 		c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, active ? 2 : 1);
-		c.DrawTextCentered(tabs[activeTop].subTabs[i].label,
+		const std::string subLabel = QuestVrLoc::Translate(lang, tabs[activeTop].subTabs[i].label);
+		c.DrawTextCentered(subLabel.c_str(),
 		                   (int)((r.left + r.right) * 0.5f), (int)r.top + 7, 2, fg, 10);
 	}
 
@@ -335,19 +340,22 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, rowBg);
 		c.Fill((int)r.left, (int)r.bottom, (int)r.right, (int)r.bottom + 1, pal.border);
 
+		const std::string dispLabel = QuestVrLoc::Translate(lang, row.label);
+		const std::string dispValue = row.value.empty() ? std::string() : QuestVrLoc::Translate(lang, row.value);
+
 		// Label on left (auto-scale down to 1x for long read-only info lines like About)
-		if(!row.hasStepper && row.value.empty() && row.label.size() > 58) {
-			c.DrawText(row.label.c_str(), (int)r.left + 8, (int)r.top + 13, 1, rowFg, 120);
+		if(!row.hasStepper && dispValue.empty() && dispLabel.size() > 58) {
+			c.DrawText(dispLabel.c_str(), (int)r.left + 8, (int)r.top + 13, 1, rowFg, 120);
 		} else {
-			const int maxLabelChars = row.hasStepper ? 34 : (row.value.empty() ? 60 : 40);
-			c.DrawText(row.label.c_str(), (int)r.left + 8, (int)r.top + 10, 2, rowFg, maxLabelChars);
+			const int maxLabelChars = row.hasStepper ? 34 : (dispValue.empty() ? 60 : 40);
+			c.DrawText(dispLabel.c_str(), (int)r.left + 8, (int)r.top + 10, 2, rowFg, maxLabelChars);
 		}
 
 		// Value / Slider / Stepper on right
 		if(row.hasStepper) {
 			// Value text to the left of the [<] [>] buttons
-			if(!row.value.empty()) {
-				c.DrawTextCentered(row.value.c_str(), 536, (int)r.top + 10, 2, rowFg, 17);
+			if(!dispValue.empty()) {
+				c.DrawTextCentered(dispValue.c_str(), 536, (int)r.top + 10, 2, rowFg, 17);
 			}
 			const Rect decR = RowDecRect(vis);
 			const Rect incR = RowIncRect(vis);
@@ -362,8 +370,8 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			};
 			drawStep(decR, "<", decHov);
 			drawStep(incR, ">", incHov);
-		} else if(!row.value.empty()) {
-			c.DrawTextCentered(row.value.c_str(), 660, (int)r.top + 10, 2, rowFg, 16);
+		} else if(!dispValue.empty()) {
+			c.DrawTextCentered(dispValue.c_str(), 660, (int)r.top + 10, 2, rowFg, 16);
 		}
 
 		// Optional pixel slider bar under value
@@ -403,10 +411,11 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 	// --- Bottom Status / Love Media Footer (y = 439..476) ---
 	c.Fill(6, 439, Width - 6, 474, pal.panel);
 	c.Frame(6, 439, Width - 6, 474, pal.border, 1);
-	const char *footer = !state.statusLine.empty()
-		? state.statusLine.c_str()
-		: "LOVE MEDIA | TOUCH GLASS OR HOLD A (CAR: X) + TRIGGER | GRIP BEZEL TO MOVE";
-	c.DrawTextCentered(footer, Width / 2, 449, 1, pal.ink, 120);
+	const std::string rawFooter = !state.statusLine.empty()
+		? state.statusLine
+		: std::string("LOVE MEDIA | TOUCH GLASS OR HOLD A (CAR: X) + TRIGGER | GRIP BEZEL TO MOVE");
+	const std::string dispFooter = QuestVrLoc::Translate(lang, rawFooter);
+	c.DrawTextCentered(dispFooter.c_str(), Width / 2, 449, 1, pal.ink, 120);
 
 	// Pointer reticle drawn crisply on the LCD when aiming/hovering
 	if(state.hasPointer && state.pointerX >= 0.0f && state.pointerX < (float)Width &&
