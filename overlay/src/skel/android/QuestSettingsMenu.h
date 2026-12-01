@@ -33,6 +33,7 @@ enum eQuestSettingsPage {
 	VR_MENU_PAGE_HUD_NOTIFICATIONS,
 	VR_MENU_PAGE_MIRRORS,
 	VR_MENU_PAGE_TRI_PACK,
+	VR_MENU_PAGE_PDA,
 };
 
 enum eVrMainMenuItem {

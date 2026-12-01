@@ -44,7 +44,7 @@ Placement global,model,bundledGlobal,bundledModel,draft;
 bool loaded=false, visible=true, edit=false, modelTarget=false, interacting=false, xDown=false;
 bool triggerDown[2]={true,true};
 bool touchMode=false;
-unsigned interactingHands=0;
+unsigned interactingHands=0, blockedHandsMask=0;
 RadioBoard::Touch touch[2];
 CVehicle *touchVehicle=nil;
 int modelId=-1, hover=-1, placementSet=-1;
@@ -217,6 +217,23 @@ void CloseEditor() { edit=false; }
 bool Interacting() { return interacting; }
 unsigned InteractingHands() { return interactingHands; }
 bool TouchEnabled() { Plane p; return BuildPlane(p) && touchMode; }
+bool RayHitDistance(int hand, float &distanceOut) {
+    Plane p; if(!BuildPlane(p)) return false;
+    if(OculusVR::IsImmersiveSteeringHandleGrabbed(hand) || OculusVR::IsTrackedWeaponHeld(hand)) return false;
+    const auto &aim=androidgame::GetPadInput().aimPose[hand];
+    if(!aim.valid) return false;
+    float right[3],up[3],forward[3],origin[3];
+    if(!rw::vulkan::playPoseToFirstPersonWorld(aim.position,aim.orientation,right,up,forward,origin)) return false;
+    CVector delta=CVector(origin[0],origin[1],origin[2])-p.origin;
+    CVector dir(forward[0],forward[1],forward[2]);
+    float oz=DotProduct(delta,p.normal), dz=DotProduct(dir,p.normal);
+    float px,py;
+    if(!RadioBoard::Intersect(DotProduct(delta,p.right),DotProduct(delta,p.up),oz,
+       DotProduct(dir,p.right),DotProduct(dir,p.up),dz,p.width,px,py)) return false;
+    distanceOut=-oz/dz;
+    return true;
+}
+void SetBlockedHands(unsigned hands) { blockedHandsMask=hands; }
 bool Update(bool blocked) {
     Load(); const auto &input=androidgame::GetPadInput();
     double now=Now(); bool tap=false;
@@ -233,7 +250,7 @@ bool Update(bool blocked) {
         const auto &aim=input.aimPose[hand];
         // The wheel keeps ownership of a grabbed hand in either UI mode.
         // Still seed trigger edges so releasing the wheel cannot click the UI.
-        if(OculusVR::IsImmersiveSteeringHandleGrabbed(hand)) {
+        if(OculusVR::IsImmersiveSteeringHandleGrabbed(hand) || (blockedHandsMask & (1u<<hand))) {
             touch[hand].Reset(); triggerDown[hand]=trigger; continue;
         }
         if(touchMode) {

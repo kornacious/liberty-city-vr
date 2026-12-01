@@ -4,6 +4,7 @@
 
 #include "OculusVR.h"
 #include "QuestRadio.h"
+#include "QuestPda.h"
 
 #include "android.h"
 #include "platform_android.h"
@@ -2411,6 +2412,10 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 	const androidgame::PadInput &input = androidgame::GetPadInput();
 	CVehicle *vehicle = FindPlayerVehicle();
 
+	QuestPda::Update(blocked);
+	const bool pdaInteracting = QuestPda::Interacting();
+	const uint32 pdaHands = QuestPda::InteractingHands();
+	QuestRadio::SetBlockedHands(pdaHands);
 	gVrRadioChangeJustPressed = QuestRadio::Update(blocked);
 	const bool radioInteracting = QuestRadio::Interacting();
 	const uint32 radioHands = QuestRadio::InteractingHands();
@@ -2429,11 +2434,11 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 	const float grips[VR_HAND_COUNT] = {
 		input.leftGrip, input.rightGrip
 	};
-	const uint32 blockedHands = blocked ? 3u : radioHands;
+	const uint32 blockedHands = blocked ? 3u : (radioHands | pdaHands);
 	uint32 captured = UpdateImmersiveBikeInput(
 		grips, input, blockedHands);
 	captured |= UpdateImmersiveCarInput(grips, blockedHands);
-	UpdateMotionInput(input, blocked || radioInteracting);
+	UpdateMotionInput(input, blocked || radioInteracting || pdaInteracting);
 
 	if(IsVrCarActive()){
 		// Car grips belong to the virtual wheel/horn system, even while the
@@ -2458,17 +2463,25 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 		}
 	}
 	MapHornToPad(state);
-	return captured | radioHands;
+	return captured | radioHands | pdaHands;
 }
 
 void
 ApplyQuestVehicleButtonInput(CControllerState *state, bool blocked)
 {
 	const androidgame::PadInput &input = androidgame::GetPadInput();
-	MapButtonDriveBy(state, input, blocked || QuestRadio::Interacting());
+	MapButtonDriveBy(state, input, blocked || QuestRadio::Interacting() || QuestPda::Interacting());
 	// The explicit handbrake remains available while firing.
 	MapHandbrakeToPad(state, FindPlayerVehicle() && !blocked && input.a);
 	QuestRadio::SuppressDriving(state);
+	if(FindPlayerVehicle() && QuestPda::Interacting() && !QuestPda::IsHeldInHand() && state) {
+		// Suppress vehicle pedals/steering only while actively tapping/aiming a floating PDA in a car;
+		// never block looking around or on-foot movement/turning.
+		state->Cross = 0;
+		state->Square = 0;
+		state->LeftStickX = 0;
+		state->LeftStickY = 0;
+	}
 }
 
 void

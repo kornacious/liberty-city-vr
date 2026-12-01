@@ -24,6 +24,7 @@
 #include "VrBodyIK.h"
 #include "QuestMovementDirection.h"
 #include "QuestUpstate.h"
+#include "QuestPda.h"
 #include "xr_vulkan_session.h"
 
 #include "main.h"
@@ -629,7 +630,7 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 	const int16 rightTrigger =
 		(int16)(clamp(input.rightTrigger, 0.0f, 1.0f)*255.0f);
 	const int16 values[VR_PAD_SOURCE_COUNT] = {
-		(int16)(input.a ? 255 : 0),
+		(int16)((input.a && !QuestPda::ConsumesOnFootA()) ? 255 : 0),
 		(int16)(input.b ? 255 : 0),
 		(int16)(input.x ? 255 : 0),
 		(int16)(input.y ? 255 : 0),

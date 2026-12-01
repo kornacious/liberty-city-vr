@@ -43,7 +43,7 @@ namespace QuestRadio {
 using RadioBoard::Placement;
 struct Plane { CVector origin,right={1,0,0},up={0,1,0},normal={0,0,1}; float width=.4f; };
 bool touchMode=false,interacting=false,xDown=false,triggerDown[2]={true,true};
-unsigned interactingHands=0;
+unsigned interactingHands=0, blockedHandsMask=0;
 bool boardAvailable=true,vehicle=true,visible=true,edit=false,modelTarget=false;
 RadioBoard::Touch touch[2];
 int hover=-1,modelId=1,activations=0,last=-1;

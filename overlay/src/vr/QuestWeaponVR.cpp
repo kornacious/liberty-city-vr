@@ -4,6 +4,7 @@
 
 #include "OculusVR.h"
 #include "QuestRadio.h"
+#include "QuestPda.h"
 #include "QuestSurrender.h"
 #include "CopPed.h"
 #include "Pools.h"
@@ -2878,7 +2879,7 @@ ApplyTouchInput(CControllerState *state)
 	const bool inVehicle = FindPlayerVehicle() != nil;
 	if(!inVehicle)
 		UpdateWeaponTriggerEdges(menu || !gameplay, vehicleCapturedHands, input);
-	UpdateTrackedDetonatorInput(menu || !gameplay || IsQuestTrainPassenger() || QuestRadio::Interacting());
+	UpdateTrackedDetonatorInput(menu || !gameplay || IsQuestTrainPassenger() || QuestRadio::Interacting() || QuestPda::Interacting());
 	// Quest has no in-vehicle magazine insertion path. Entering any vehicle
 	// makes ManualReloadAvailable false, which also clears an in-progress
 	// reload instead of leaving a magazine hand reserved behind the wheel.
@@ -2892,7 +2893,7 @@ ApplyTouchInput(CControllerState *state)
 		ResetInteraction();
 	// A draw or holster can change which firing path owns B during this frame.
 	if(inVehicle)
-		UpdateWeaponTriggerEdges(menu || !gameplay || QuestRadio::Interacting(), vehicleCapturedHands, input);
+		UpdateWeaponTriggerEdges(menu || !gameplay || QuestRadio::Interacting() || QuestPda::Interacting(), vehicleCapturedHands, input);
 	ApplyQuestVehicleButtonInput(state, menu || !gameplay);
 	const bool vehicleWeaponButtonConsumed =
 		gameplay && !menu && inVehicle && IsImmersiveDrivingActive() &&
@@ -3994,6 +3995,59 @@ GetTrackedVisualHandMatrix(int hand, CMatrix *matrix, float *grip,
 	// Last, over whatever produced the pose: the rendered hand only, never
 	// the anchor the wheel maths and the grab test run against.
 	ApplyQuestWheelHandPullBack(hand, matrix);
+	if(QuestPda::IsHeldInHand(hand)){
+		if(grip) *grip = 0.90f;
+		if(trigger) *trigger = 0.70f;
+		float pDeg = 0.0f, yDeg = 0.0f, rDeg = 0.0f;
+		QuestPda::GetHoldHandRotationDeg(hand, pDeg, yDeg, rDeg);
+		if(matrix && (pDeg != 0.0f || yDeg != 0.0f || rDeg != 0.0f)){
+			const float kRad = 3.14159265f / 180.0f;
+			if(pDeg != 0.0f){
+				const float a = pDeg * kRad;
+				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetRight(), a);
+				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetRight(), a);
+			}
+			if(yDeg != 0.0f){
+				const float a = yDeg * kRad;
+				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetUp(), a);
+				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetUp(), a);
+			}
+			if(rDeg != 0.0f){
+				const float a = rDeg * kRad;
+				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetForward(), a);
+				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetForward(), a);
+			}
+			matrix->GetRight().Normalise();
+			matrix->GetUp().Normalise();
+			matrix->GetForward().Normalise();
+		}
+	}else if(QuestPda::IsPointingHand(hand)){
+		if(grip) *grip = 1.0f;
+		if(trigger) *trigger = 0.0f;
+		float pDeg = 0.0f, yDeg = 0.0f, rDeg = 0.0f;
+		QuestPda::GetPointHandRotationDeg(hand, pDeg, yDeg, rDeg);
+		if(matrix && (pDeg != 0.0f || yDeg != 0.0f || rDeg != 0.0f)){
+			const float kRad = 3.14159265f / 180.0f;
+			if(pDeg != 0.0f){
+				const float a = pDeg * kRad;
+				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetRight(), a);
+				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetRight(), a);
+			}
+			if(yDeg != 0.0f){
+				const float a = yDeg * kRad;
+				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetUp(), a);
+				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetUp(), a);
+			}
+			if(rDeg != 0.0f){
+				const float a = rDeg * kRad;
+				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetForward(), a);
+				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetForward(), a);
+			}
+			matrix->GetRight().Normalise();
+			matrix->GetUp().Normalise();
+			matrix->GetForward().Normalise();
+		}
+	}
 	return true;
 }
 
@@ -4037,6 +4091,12 @@ GetTrackedIndexTip(int hand, CVector *tip)
     if(VrBodyIK::WeaponOwnershipActive() &&
        VrBodyIK::GetRigidWeaponHandBasis(hand,&position,&right,&up,&forward) && hand==0) up*= -1.f;
     return VRHandModel::IndexTip(hand,position,right,up,forward,grip,trigger,tip);
+}
+
+bool
+GetQuestHolsterBodyFrame(CVector *origin, CVector *right, CVector *up, CVector *forward)
+{
+	return GetBodyFrame(origin, right, up, forward);
 }
 
 bool
@@ -4585,6 +4645,7 @@ PrepareForGameShutdown()
 	gBodyForward = CVector(0.0f, 1.0f, 0.0f);
 	gBodyForwardValid = false;
 	VRHandModel::Shutdown();
+	QuestPda::Shutdown();
 }
 
 } // namespace OculusVR

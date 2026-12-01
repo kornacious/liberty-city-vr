@@ -14,6 +14,7 @@
 #include "platform_android.h"
 #include "OculusVR.h"
 #include "QuestRadio.h"
+#include "QuestPda.h"
 #include "QuestGameSettings.h"
 #include "QuestHudNotifications.h"
 #include "QuestNativeSettings.h"
@@ -532,6 +533,9 @@ static const char *const kVrPadBindingKey[androidgame::VR_PAD_SOURCE_COUNT] = {
 static int gVrPadBinding[androidgame::VR_PAD_SOURCE_COUNT];
 static int gVrMenuPage;
 static int gVrMenuSelection;
+static int gVrPdaSelection;
+static bool gPdaPendingAction;
+static int gPdaPendingMode;
 static int gVrGraphicsSelection;
 static int gVrVisualizationSelection;
 static int gVrOptimizationSelection;
@@ -2412,6 +2416,7 @@ CurrentMenuSelection(void)
 	case VR_MENU_PAGE_MODEL_ASSETS: return &gVrModelAssetsSelection;
 	case VR_MENU_PAGE_TRI_PACK: return &gVrTriPackSelection;
 	case VR_MENU_PAGE_RADIO: return &gVrRadioSelection;
+	case VR_MENU_PAGE_PDA: return &gVrPdaSelection;
 	case VR_MENU_PAGE_SPEEDOMETER: return &speedometerSelection;
 	case VR_MENU_PAGE_MIRRORS: return &mirrorSelection;
 	case VR_MENU_PAGE_VEHICLE: return &gVrVehicleSelection;
@@ -2455,6 +2460,7 @@ CurrentMenuItemCount(void)
 	case VR_MENU_PAGE_MODEL_ASSETS: return VR_MODEL_ASSETS_ITEM_COUNT;
 	case VR_MENU_PAGE_TRI_PACK: return 11;
 	case VR_MENU_PAGE_RADIO: return QuestRadio::MenuRows;
+	case VR_MENU_PAGE_PDA: return QuestPda::MenuRows;
 	case VR_MENU_PAGE_SPEEDOMETER: return QuestSpeedometer::MenuRows;
 	case VR_MENU_PAGE_MIRRORS: return QuestVehicleMirrors::MenuRows;
 	case VR_MENU_PAGE_VEHICLE: return VR_VEHICLE_ITEM_COUNT;
@@ -2726,6 +2732,10 @@ ReturnFromCurrentMenuPage(void)
 		gVrMenuPage = VR_MENU_PAGE_AUDIO;
 		return;
 	}
+	if(gVrMenuPage == VR_MENU_PAGE_PDA) {
+		gVrMenuPage = VR_MENU_PAGE_HUD;
+		return;
+	}
 	if(gVrMenuPage == VR_MENU_PAGE_CHEATS){
 		ReturnFromCheatMenu();
 		return;
@@ -2953,8 +2963,12 @@ VrDebugUpdate(const PadInput &in)
 		   gVrMenuPage == VR_MENU_PAGE_VEHICLE_CALIBRATION)
 			OculusVR::SetQuestVehicleCalibrationPreview(false);
 		gVrMenuVisible = !gVrMenuVisible;
-		if(gVrMenuVisible)
+		if(gVrMenuVisible) {
 			OculusVR::InvalidateQuestWeaponLaserOverrides();
+			QuestPda::OnMenuOpened();
+		} else {
+			QuestPda::OnMenuClosed();
+		}
 		gVrMenuPage = VR_MENU_PAGE_SETTINGS;
 		gVrMenuSelection = 0;
 		gVrMenuSelectDown = false;
@@ -2982,8 +2996,12 @@ VrDebugUpdate(const PadInput &in)
 		   gVrMenuPage == VR_MENU_PAGE_VEHICLE_CALIBRATION)
 			OculusVR::SetQuestVehicleCalibrationPreview(false);
 		gVrMenuVisible = !closingCheats;
-		if(gVrMenuVisible)
+		if(gVrMenuVisible) {
 			OculusVR::InvalidateQuestWeaponLaserOverrides();
+			QuestPda::OnMenuOpened();
+		} else {
+			QuestPda::OnMenuClosed();
+		}
 		OpenCheatMenu();
 		gVrMenuSelectDown = false;
 		gVrMenuBackDown = in.b || in.leftStickClick;
@@ -3004,9 +3022,12 @@ VrDebugUpdate(const PadInput &in)
 		gVrMenuVisible = !closingReplay;
 		if(gVrMenuVisible){
 			OculusVR::InvalidateQuestWeaponLaserOverrides();
+			QuestPda::OnMenuOpened();
 			gVrMenuPage = VR_MENU_PAGE_SIMULATION;
 			*CurrentMenuSelection() = 0;
 			SimulationReplayMenuAction(-1, 0);
+		} else {
+			QuestPda::OnMenuClosed();
 		}
 		gVrMenuSelectDown = in.a || in.rightStickClick;
 		gVrMenuBackDown = in.b || in.leftStickClick;
@@ -3160,9 +3181,10 @@ VrDebugUpdate(const PadInput &in)
 		}
 		NormalizeMenuSelection();
 		const int itemCount = CurrentMenuItemCount();
+		const bool pdaWorldMode = QuestPda::IsActive();
 		const int previousPage = gVrMenuPage;
 		const int previousSelection = *CurrentMenuSelection();
-		const int navigationPulse = MenuNavigationPulse(in.leftStickY, now);
+		const int navigationPulse = pdaWorldMode ? 0 : MenuNavigationPulse(in.leftStickY, now);
 		if(navigationPulse != 0 && itemCount > 0){
 			int *selection = CurrentMenuSelection();
 			int guard = itemCount;
@@ -3172,7 +3194,7 @@ VrDebugUpdate(const PadInput &in)
 			}while(!IsMenuItemVisible(gVrMenuPage, *selection) &&
 			       --guard > 0);
 		}
-		const bool cheatCycle = gVrMenuPage == VR_MENU_PAGE_CHEATS &&
+		const bool cheatCycle = !pdaWorldMode && gVrMenuPage == VR_MENU_PAGE_CHEATS &&
 			(Abs(in.leftStickX) >= 0.65f);
 		if(cheatCycle && !gVrCheatCycleDown){
 			const int direction = in.leftStickX > 0.0f ? 1 : -1;
@@ -3181,25 +3203,33 @@ VrDebugUpdate(const PadInput &in)
 		gVrCheatCycleDown = cheatCycle;
 		const int actionSelection = *CurrentMenuSelection();
 
-		const bool select = in.a || in.rightStickClick;
-		const bool selectPulse = select && !gVrMenuSelectDown;
+		const bool select = !pdaWorldMode && (in.a || in.rightStickClick);
+		bool selectPulse = select && !gVrMenuSelectDown;
 		gVrMenuSelectDown = select;
 		const bool repeatValue = CurrentMenuValueRepeats();
-		const bool increaseHeld = in.rightTrigger >= 0.55f || (gSettingsFromFrontend && in.leftStickX >= 0.65f);
-		const bool decreaseHeld = in.leftTrigger >= 0.55f || (gSettingsFromFrontend && in.leftStickX <= -0.65f);
-		const bool increasePulse = MenuRepeatPulse(
+		const bool increaseHeld = !pdaWorldMode && (in.rightTrigger >= 0.55f || (gSettingsFromFrontend && in.leftStickX >= 0.65f));
+		const bool decreaseHeld = !pdaWorldMode && (in.leftTrigger >= 0.55f || (gSettingsFromFrontend && in.leftStickX <= -0.65f));
+		bool increasePulse = !pdaWorldMode && MenuRepeatPulse(
 			increaseHeld, gVrMenuIncreaseDown,
 			gVrMenuIncreaseRepeatAt, gVrMenuIncreaseHoldStart,
 			now, repeatValue);
-		const bool decreasePulse = MenuRepeatPulse(
+		bool decreasePulse = !pdaWorldMode && MenuRepeatPulse(
 			decreaseHeld, gVrMenuDecreaseDown,
 			gVrMenuDecreaseRepeatAt, gVrMenuDecreaseHoldStart,
 			now, repeatValue);
-		const int repeatMagnitude = decreasePulse ?
+		int repeatMagnitude = decreasePulse ?
 			MenuRepeatMagnitude(decreaseHeld,
 				gVrMenuDecreaseHoldStart, now) :
 			MenuRepeatMagnitude(increaseHeld,
 				gVrMenuIncreaseHoldStart, now);
+		if(pdaWorldMode && gPdaPendingAction) {
+			selectPulse = (gPdaPendingMode == 0);
+			increasePulse = (gPdaPendingMode > 0);
+			decreasePulse = (gPdaPendingMode < 0);
+			repeatMagnitude = 1;
+			gPdaPendingAction = false;
+			gPdaPendingMode = 0;
+		}
 		const bool positivePulse = selectPulse || increasePulse;
 
 		if(gVrMenuPage == VR_MENU_PAGE_SETTINGS &&
@@ -3956,6 +3986,9 @@ VrDebugUpdate(const PadInput &in)
 		}else if(gVrMenuPage == VR_MENU_PAGE_RADIO && (positivePulse || decreasePulse)){
             if(gVrRadioSelection == QuestRadio::BackRow) ReturnFromCurrentMenuPage();
             else QuestRadio::MenuAction(gVrRadioSelection, (decreasePulse ? -1 : 1)*repeatMagnitude);
+		}else if(gVrMenuPage == VR_MENU_PAGE_PDA && (positivePulse || decreasePulse)){
+			if(gVrPdaSelection == QuestPda::BackRow) ReturnFromCurrentMenuPage();
+			else QuestPda::MenuAction(gVrPdaSelection, (decreasePulse ? -1 : 1)*repeatMagnitude);
 		}else if(gVrMenuPage == VR_MENU_PAGE_VEHICLE &&
 		         (positivePulse || decreasePulse)){
 			const int direction = decreasePulse ? -1 : 1;
@@ -4354,7 +4387,7 @@ VrDebugUpdate(const PadInput &in)
 			}
 		}
 
-		const bool back = in.b || in.leftStickClick;
+		const bool back = !pdaWorldMode && (in.b || in.leftStickClick);
 		const bool backPulse = back && !gVrMenuBackDown;
 		if(backPulse)
 			ReturnFromCurrentMenuPage();
@@ -5526,6 +5559,18 @@ DrawQuestRadioPage(void)
 }
 
 static void
+DrawQuestPdaPage(void)
+{
+	BeginFullVrMenuPage("LOVEPAD 2001 SETTINGS");
+	for(int row = 0; row < QuestPda::MenuRows; ++row) {
+		char text[112];
+		QuestPda::MenuRow(row, text, sizeof(text));
+		DrawFullVrMenuRow(text, 158 + row * 40, 2, row == gVrPdaSelection, true);
+	}
+	DrawVrMenuText(QuestPda::MenuStatus(), VR_MENU_WIDTH / 2, 654, 2, 240, 178, 48);
+}
+
+static void
 DrawQuestVehicleCalibrationPage(void)
 {
 	char heading[128];
@@ -6104,6 +6149,9 @@ DrawSharedSettingsPage()
 		case VR_MENU_PAGE_RADIO:
 			DrawQuestRadioPage();
 			break;
+		case VR_MENU_PAGE_PDA:
+			DrawQuestPdaPage();
+			break;
 		case VR_MENU_PAGE_VEHICLE:
 			DrawQuestVehiclePage();
 			break;
@@ -6159,6 +6207,134 @@ VrCollectNativeSettings(QuestNativeSettings::Page &page)
 	return true;
 }
 
+bool
+VrCollectPdaSettingsPage(QuestNativeSettings::Page &page)
+{
+	if(!gVrMenuVisible) return false;
+	NormalizeMenuSelection();
+	gNativeSettingsPage = &page;
+	DrawSharedSettingsPage();
+	page.categories = gVrMenuPage == VR_MENU_PAGE_SETTINGS;
+	if(gVrMenuPage == VR_MENU_PAGE_AUDIO) {
+		page.radioStation = QuestGameSettings::RadioStation();
+		page.customRadioAvailable = QuestGameSettings::CustomRadioAvailable();
+	}
+	gNativeSettingsPage = nil;
+	return true;
+}
+
+bool
+VrIsMenuVisible(void)
+{
+	return gVrMenuVisible;
+}
+
+bool
+VrIsMenuFromFrontend(void)
+{
+	return gSettingsFromFrontend;
+}
+
+int
+VrGetMenuPage(void)
+{
+	return gVrMenuPage;
+}
+
+void
+VrSelectPdaPage(int page)
+{
+	if(gVrMenuPage == VR_MENU_PAGE_VEHICLE_CALIBRATION &&
+	   page != VR_MENU_PAGE_VEHICLE_CALIBRATION)
+		OculusVR::SetQuestVehicleCalibrationPreview(false);
+	gVrMenuPage = page;
+	if(gVrMenuPage == VR_MENU_PAGE_MODEL_ASSETS){
+		const char *root = platform::gameDataRoot();
+		gVrUpstateAvailable = !WorldSession::IsViewer() && QuestUpstate::Available(root);
+		gVrUpstateRequested = gVrUpstateAvailable && QuestUpstate::Requested(root);
+		gVrUpstateSaveFailed = false;
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_CHEATS) OpenCheatMenu();
+	if(gVrMenuPage == VR_MENU_PAGE_MISSIONS) {
+		gVrMissionCategory = -1;
+		gVrMissionCategorySelection = 0;
+		gVrMissionSelection = 0;
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_CALIBRATION) {
+		gVrCalibrationGroup = -1;
+		gVrCalibrationNotice[0] = '\0';
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_SIMULATION) SimulationReplayMenuAction(-1, 0);
+	if(gVrMenuPage == VR_MENU_PAGE_ABOUT) {
+		gVrWelcomeFirstRun = false;
+		gVrWelcomePending = false;
+		gVrAboutDismissArmed = false;
+	}
+	*CurrentMenuSelection() = 0;
+	NormalizeMenuSelection();
+}
+
+void
+VrDispatchPdaRowAction(int visibleRowIndex, int actionMode)
+{
+	if(!gVrMenuVisible || visibleRowIndex < 0) return;
+	const int itemCount = CurrentMenuItemCount();
+	int visibleIdx = 0;
+	int targetItem = -1;
+	for(int item = 0; item < itemCount; ++item) {
+		if(!IsMenuItemVisible(gVrMenuPage, item)) continue;
+		if(visibleIdx == visibleRowIndex) {
+			targetItem = item;
+			break;
+		}
+		++visibleIdx;
+	}
+	if(targetItem < 0) return;
+	*CurrentMenuSelection() = targetItem;
+	gPdaPendingAction = true;
+	gPdaPendingMode = actionMode;
+}
+
+void
+VrPdaNavigateBack(void)
+{
+	if(!gVrMenuVisible) return;
+	const int prevPage = gVrMenuPage;
+	ReturnFromCurrentMenuPage();
+	// In the tabbed LovePad UI, never drop to the hidden flat category page or
+	// accidentally close the PDA when pressing BACK at a top-level tab page.
+	if(!gVrMenuVisible || gVrMenuPage == VR_MENU_PAGE_SETTINGS) {
+		gVrMenuVisible = true;
+		gVrMenuPage = prevPage;
+	}
+	NormalizeMenuSelection();
+}
+
+void
+VrOpenPdaMenu(void)
+{
+	if(FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_bGameNotLoaded) return;
+	if(!gVrMenuVisible) {
+		gVrMenuVisible = true;
+		OculusVR::InvalidateQuestWeaponLaserOverrides();
+		if(gVrMenuPage == VR_MENU_PAGE_SETTINGS)
+			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
+		*CurrentMenuSelection() = 0;
+		NormalizeMenuSelection();
+	}
+}
+
+void
+VrClosePdaMenu(void)
+{
+	if(gVrMenuPage == VR_MENU_PAGE_VEHICLE_CALIBRATION)
+		OculusVR::SetQuestVehicleCalibrationPreview(false);
+	QuestRadio::CloseEditor();
+	gVrMenuVisible = false;
+	gPdaPendingAction = false;
+	gPdaPendingMode = 0;
+}
+
 const unsigned char *
 VrDebugPixels(int *width, int *height)
 {
@@ -6167,12 +6343,13 @@ VrDebugPixels(int *width, int *height)
 		*width = *height = 0;
 		return nil;
 	}
+	const bool legacyQuadMenu = gVrMenuVisible && !QuestPda::IsActive();
 	gProfilerDisplayMode = QuestProfilerGetDisplayMode();
 	const bool minimalProfiler = gProfilerDisplayMode == 2;
 	const bool profilerVisible = gProfilerDisplayMode != 0;
 	const bool anchorCalibration =
 		androidgame::VrCutsceneCameraAnchorCalibrationActive();
-	const bool anchorNotice = !gVrMenuVisible && !anchorCalibration &&
+	const bool anchorNotice = !legacyQuadMenu && !anchorCalibration &&
 		gCutsceneAnchorNotice[0] != '\0' &&
 		MonotonicMilliseconds() < gCutsceneAnchorNoticeUntilMs;
 	if(anchorCalibration || anchorNotice){
@@ -6184,15 +6361,15 @@ VrDebugPixels(int *width, int *height)
 			DrawCutsceneCameraAnchorNotice();
 		return gVrMenuPixels;
 	}
-	*width = gVrMenuVisible ? VR_MENU_WIDTH : VR_DEBUG_WIDTH;
-	*height = gVrMenuVisible ? VR_MENU_HEIGHT :
+	*width = legacyQuadMenu ? VR_MENU_WIDTH : VR_DEBUG_WIDTH;
+	*height = legacyQuadMenu ? VR_MENU_HEIGHT :
 		(gProfilerDisplayMode == 3 ? VR_DETAILS_HEIGHT :
 		 minimalProfiler ? VR_MINIMAL_HEIGHT :
 		 profilerVisible ? VR_DEBUG_HEIGHT : VR_FPS_HEIGHT);
-	if(!gDebugVisible && !gVrMenuVisible && !profilerVisible)
+	if(!gDebugVisible && !legacyQuadMenu && !profilerVisible)
 		return nil;
 
-	if(gVrMenuVisible){
+	if(legacyQuadMenu){
 		DrawSharedSettingsPage();
 		return gVrMenuPixels;
 	}
@@ -6529,7 +6706,10 @@ VrMenuConsumesInput(void)
 {
 	// Keep the service chord from leaking through as Pause when the menu is
 	// opened or closed. Gameplay resumes only after Menu has been released.
-	return gVrMenuVisible || gSettingsReleaseGate || gVrMenuShortcutDown ||
+	// When the in-game 3D LovePad 2001 is open, gameplay stays active and only
+	// hands actively interacting with the PDA are suppressed.
+	const bool modalMenu = gVrMenuVisible && !QuestPda::IsActive();
+	return modalMenu || gSettingsReleaseGate || gVrMenuShortcutDown ||
 		gVrCheatShortcutDown || gVrReplayShortcutDown ||
 		gCutsceneAnchorConsumeUntilRelease ||
 		androidgame::VrCutsceneCameraAnchorCalibrationActive();

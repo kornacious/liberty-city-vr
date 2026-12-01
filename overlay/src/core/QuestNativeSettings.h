@@ -42,5 +42,6 @@ struct Page {
 }
 namespace androidgame {
 bool VrCollectNativeSettings(QuestNativeSettings::Page &page);
+bool VrCollectPdaSettingsPage(QuestNativeSettings::Page &page);
 void VrDrawNativeSettings();
 }

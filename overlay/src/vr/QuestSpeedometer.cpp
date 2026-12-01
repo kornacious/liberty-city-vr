@@ -1,6 +1,7 @@
 #include "common.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestSpeedometer.h"
+#include "QuestPda.h"
 #include "Speedometer.h"
 #include "VehiclePlacement.h"
 #include "ModelSets.h"
@@ -82,6 +83,7 @@ void MenuAction(int row,int direction) {
     }
 }
 void Render() {
+    QuestPda::Render();
     Load(); CVehicle *v=Vehicle(); CMatrix anchor;
     if(!visible || !v || !gVrFirstPersonActive || !OculusVR::IsImmersiveCarDrivingActive() ||
        OculusVR::IsQuestVehicleThirdPerson() || FindPlayerPed()->DyingOrDead() ||
