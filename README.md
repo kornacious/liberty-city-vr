@@ -1,6 +1,6 @@
 # Liberty City VR — source build kit
 
-> **0.9.7 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR and Quest 2 installation are experimental.**
+> **0.9.8 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR and Quest 2 installation are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
@@ -29,7 +29,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and **experimental Linux PCVR** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.7 Release Candidate |
+| Target | Status in 0.9.8 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation. Launch, gameplay and performance await hardware validation. |
@@ -66,16 +66,14 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-The 0.9.7 release adds **Tri-Pack III** modset support for Classic PC assets
-(including Upstate Liberty compatibility, calibrated vehicle cockpits and weapon
-fits) and major Vulkan/OpenXR rendering optimizations: hardware foveated
-rendering, GPU Hi-Z occlusion culling across all entities, enhanced static
-instancing and texture-array batching, and experimental OpenXR SpaceWarp. The
-high-impact rendering optimizations are now pre-enabled by default.
+The 0.9.8 release adds the 3D world-space **LovePad 2001 (LoveOS 3.1)** VR PDA
+overlay replacer (translated across all 5 game languages, with refined holster
+proximity, weapon priority, pause focus, and hand rotation) and calibrates VR
+100% traffic and pedestrian density to match stock `re3`.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#097--release-candidate) for changes since 0.9.6.
+[the changelog](CHANGELOG.md#098--release-candidate) for changes since 0.9.7.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes

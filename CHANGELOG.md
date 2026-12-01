@@ -3,6 +3,26 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.8 — Release Candidate
+
+Changes since the 0.9.7 release through `070dd3a`. Quest 3 and Windows PCVR
+retain release-candidate status. Linux PCVR and Quest 2 installation remain
+experimental.
+
+### VR UI & Localization
+
+- Added the 3D world-space **LovePad 2001 (LoveOS 3.1)** VR PDA menu as an
+  in-world VR overlay replacer, with refined holster proximity, weapon
+  priority, pause focus, and hand rotation.
+- Translated VR settings and LovePad 2001 PDA menus across all 5 supported
+  game languages.
+
+### Gameplay & Calibration
+
+- Calibrated VR 100% traffic and pedestrian density to match stock `re3`.
+- Updated Android, CMake, Vulkan, diagnostic, Manager and in-game versions to
+  **0.9.8**, with Android and OpenXR application version codes set to **908**.
+
 ## 0.9.7 — Release Candidate
 
 Changes since the 0.9.6 release notes through `58f07fa`, plus updated default
