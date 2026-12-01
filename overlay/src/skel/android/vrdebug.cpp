@@ -36,6 +36,7 @@
 #include "QuestNeoEffects.h"
 #include "VehiclePlacement.h"
 #include "CarCtrl.h"
+#include "QuestTrafficVisibility.h"
 #include "vulkan/rwvk.h"
 #include "vulkan/DebugVisualization.h"
 #include "Pools.h"
@@ -600,7 +601,7 @@ static char gVrCheatStatus[48];
 static int gVrMissionCategory = -1;
 static int gVrMissionCategorySelection;
 static int gVrMissionSelection;
-static int gTrafficPedPercent = 135;
+static int gTrafficPedPercent = 100;
 static int gTrafficCarPercent = 100;
 // Verlet ragdolls for dying ambient peds; the canned death animations
 // play when this is off.
@@ -1077,12 +1078,14 @@ OwnWristContext(int panel, int context)
 static void
 ApplyTrafficSettings(void)
 {
-	CIniFile::PedNumberMultiplier = gTrafficPedPercent/100.0f;
-	CIniFile::CarNumberMultiplier = gTrafficCarPercent/100.0f;
+	CIniFile::PedNumberMultiplier =
+		QuestTrafficVisibility::PedMultiplierFromPercent(gTrafficPedPercent);
+	CIniFile::CarNumberMultiplier =
+		QuestTrafficVisibility::CarMultiplierFromPercent(gTrafficCarPercent);
 	CPopulation::MaxNumberOfPedsInUse =
-		(int32)(25.0f*CIniFile::PedNumberMultiplier);
+		QuestTrafficVisibility::MaxPedsFromPercent(gTrafficPedPercent);
 	CCarCtrl::MaxNumberOfCarsInUse =
-		(int32)(12.0f*CIniFile::CarNumberMultiplier);
+		QuestTrafficVisibility::MaxCarsFromPercent(gTrafficCarPercent);
 }
 
 static void
@@ -1696,11 +1699,9 @@ LoadVrSettings(void)
 		0, ".\\vr_settings.ini") != 0 ? 1 : 0;
 	gVrStickCrouch = GetPrivateProfileIntA("VR", "StickCrouch",
 		0, ".\\vr_settings.ini") != 0 ? 1 : 0;
-	const int defaultPedPercent = Min(Max(
-		(int)(CIniFile::PedNumberMultiplier*100.0f+0.5f), 50), 300);
-	// Vehicles stay at the stock count. reVC opens at 135% and it is too
-	// much for a headset: a full street is the most expensive thing the
-	// GPU draws, and the pedestrians carry the life of the place anyway.
+	// 100% is calibrated to match stock re3 on-street density for both
+	// pedestrians and vehicles within the VR spawn/retention rings.
+	const int defaultPedPercent = 100;
 	const int defaultCarPercent = 100;
 	// Down to nothing at all. Half density was the old floor, which
 	// left no way to actually empty a street -- for looking at one
@@ -3702,7 +3703,7 @@ VrDebugUpdate(const PadInput &in)
 				break;
 			}
 			case VR_TRAFFIC_DEFAULTS:
-				gTrafficPedPercent = 135;
+				gTrafficPedPercent = 100;
 				gTrafficCarPercent = 100;
 				QuestPhysicsDirectorSetMode(
 					QUEST_PHYSICS_DIRECTOR_ADAPTIVE);
@@ -4921,7 +4922,7 @@ DrawQuestTrafficPage(void)
 		VehicleDeformation::IsVehicleDeformationEnabled() ? "ON" : "OFF");
 	strcpy(rows[VR_TRAFFIC_RAGDOLLS], "RAGDOLL  < OPEN >");
 	strcpy(rows[VR_TRAFFIC_DEFAULTS],
-		"RESTORE DEFAULTS < 135/100% / MEASURE / BALANCED / STOCK / DEFORM OFF >");
+		"RESTORE DEFAULTS < 100/100% / MEASURE / BALANCED / STOCK / DEFORM OFF >");
 	strcpy(rows[VR_TRAFFIC_BACK], "BACK TO SETTINGS");
 	const bool modernVehicles = ModelSets::GetActiveForCategory(
 		ModelSets::MODEL_CATEGORY_VEHICLES) == ModelSets::MODEL_SET_MODERN;

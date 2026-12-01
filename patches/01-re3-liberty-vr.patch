@@ -576,7 +576,7 @@ index 17adc1228b26edf66bdfd70eefb0c89b8567f48b..75bf45a044aaaf92a06f954065ee492a
  	CVuVector *aSpheresA = (CVuVector*)SPR(0x0000);
  	CVuVector *aSpheresB = (CVuVector*)SPR(0x0800);
 diff --git a/src/control/CarCtrl.cpp b/src/control/CarCtrl.cpp
-index 2085681a08635e1364f9e8e854c52c884816d278..13aa95174d1d88b0bd880dd80b928b9f4c33dadb 100644
+index 2085681a08635e1364f9e8e854c52c884816d278..8fdc79f18eda05fb19a227ff043c03687b8d51f0 100644
 --- a/src/control/CarCtrl.cpp
 +++ b/src/control/CarCtrl.cpp
 @@ -1,7 +1,12 @@
@@ -592,7 +592,26 @@ index 2085681a08635e1364f9e8e854c52c884816d278..13aa95174d1d88b0bd880dd80b928b9f
  #include "Accident.h"
  #include "Automobile.h"
  #include "Camera.h"
-@@ -119,7 +124,7 @@ CCarCtrl::GenerateOneRandomCar()
+@@ -92,7 +97,11 @@ CCarCtrl::GenerateRandomCars()
+ {
+ 	if (CCutsceneMgr::IsRunning())
+ 		return;
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++	if (NumRandomCars < Max(30, MaxNumberOfCarsInUse)){
++#else
+ 	if (NumRandomCars < 30){
++#endif
+ 		if (CountDownToCarsAtStart == 0){
+ 			GenerateOneRandomCar();
+ 		}
+@@ -116,10 +125,14 @@ CCarCtrl::GenerateOneRandomCar()
+ 	CVector2D vecPlayerSpeed = FindPlayerSpeed();
+ 	CZoneInfo zone;
+ 	CTheZones::GetZoneInfoForTimeOfDay(&vecTargetPos, &zone);
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++	if (CPools::GetVehiclePool()->GetNoOfFreeSpaces() <= QuestTrafficVisibility::kVehiclePoolAmbientReserve)
++		return;
++#endif
  	pPlayer->m_nTrafficMultiplier = pPlayer->m_fRoadDensity * zone.carDensity;
  	if (NumRandomCars >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier)
  		return;
@@ -601,27 +620,41 @@ index 2085681a08635e1364f9e8e854c52c884816d278..13aa95174d1d88b0bd880dd80b928b9f
  		return;
  	CWanted* pWanted = pPlayer->m_pPed->m_pWanted;
  	int carClass;
-@@ -265,6 +270,11 @@ CCarCtrl::GenerateOneRandomCar()
+@@ -265,6 +278,12 @@ CCarCtrl::GenerateOneRandomCar()
  			break;
  		}
  	}
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
-+	// The mono camera's side/rear sectors are still visible in the headset.
-+	// Never use the stock 40 m offscreen spawn ring in VR.
-+	preferredDistance = QuestTrafficVisibility::SpawnDistance(TheCamera.GenerationDistMultiplier);
++	// Keep visible spawns on the calibrated VR full-circle ring, while allowing
++	// off-axis near spawns only when buildings block LOS to the headset.
++	const bool preferOccludedNear = preferredDistance < 100.0f;
++	preferredDistance = QuestTrafficVisibility::SpawnDistance(TheCamera.GenerationDistMultiplier, preferOccludedNear);
 +#endif
  	if (!ThePaths.NewGenerateCarCreationCoors(vecTargetPos.x, vecTargetPos.y, frontX, frontY,
  		preferredDistance, angleLimit, invertAngleLimitTest, &spawnPosition, &curNodeId, &nextNodeId,
  		&positionBetweenNodes, carClass == COPS && pWanted->GetWantedLevel() >= 1))
-@@ -542,6 +552,15 @@ CCarCtrl::GenerateOneRandomCar()
+@@ -542,6 +561,28 @@ CCarCtrl::GenerateOneRandomCar()
  		break;
  	}
  	CVisibilityPlugins::SetClumpAlpha(pVehicle->GetClump(), 0);
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++	const float playerDist = (vecTargetPos - pVehicle->GetPosition()).Magnitude2D();
++	const float cameraDist = (TheCamera.GetPosition() - pVehicle->GetPosition()).Magnitude2D();
++	bool occludedByBuilding = false;
++	if (preferOccludedNear &&
++	    playerDist >= QuestTrafficVisibility::kOccludedMinPlayerDistance &&
++	    playerDist <= QuestTrafficVisibility::kOccludedMaxPlayerDistance &&
++	    cameraDist >= QuestTrafficVisibility::kOccludedMinCameraDistance){
++		CVector roofProbe = pVehicle->GetPosition();
++		roofProbe.z += 1.5f;
++		occludedByBuilding = !CWorld::GetIsLineOfSightClear(
++			TheCamera.GetPosition(), roofProbe, true, false, false, false, false, false);
++	}
 +	if (!QuestTrafficVisibility::CanSpawn(
-+		(vecTargetPos - pVehicle->GetPosition()).Magnitude2D(),
-+		(TheCamera.GetPosition() - pVehicle->GetPosition()).Magnitude2D(),
-+		TheCamera.GenerationDistMultiplier)){
++		playerDist,
++		cameraDist,
++		TheCamera.GenerationDistMultiplier,
++		occludedByBuilding)){
 +		delete pVehicle;
 +		return;
 +	}
@@ -629,7 +662,7 @@ index 2085681a08635e1364f9e8e854c52c884816d278..13aa95174d1d88b0bd880dd80b928b9f
  	if (!pVehicle->GetIsOnScreen()){
  		if ((vecTargetPos - pVehicle->GetPosition()).Magnitude2D() > 50.0f) {
  			/* Too far away cars that are not visible aren't needed. */
-@@ -556,6 +575,7 @@ CCarCtrl::GenerateOneRandomCar()
+@@ -556,6 +597,7 @@ CCarCtrl::GenerateOneRandomCar()
  		delete pVehicle;
  		return;
  	}
@@ -637,18 +670,27 @@ index 2085681a08635e1364f9e8e854c52c884816d278..13aa95174d1d88b0bd880dd80b928b9f
  	CVehicleModelInfo* pVehicleModel = pVehicle->GetModelInfo();
  	float radiusToTest = pVehicleModel->GetColModel()->boundingSphere.radius;
  	if (testForCollision){
-@@ -747,6 +767,10 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
+@@ -731,6 +773,11 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
+ 		}
+ 		float distanceToPlayer = (pVehicle->GetPosition() - vecPlayerPos).Magnitude2D();
+ 		float threshold = 50.0f;
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++		// Head turning must not trigger the mono camera's 50 m cleanup, while
++		// keeping retention on VR's calibrated traffic ring instead of the 2.0x LOD floor.
++		threshold = Max(threshold, QuestTrafficVisibility::RetentionDistance(TheCamera.GenerationDistMultiplier));
++#else
+ #ifndef EXTENDED_OFFSCREEN_DESPAWN_RANGE
+ 		if (pVehicle->GetIsOnScreen() ||
+ 			TheCamera.Cams[TheCamera.ActiveCam].LookingLeft ||
+@@ -747,6 +794,7 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
  		{
  			threshold = 130.0f * TheCamera.GenerationDistMultiplier;
  		}
-+#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
-+		// Head turning must not trigger the mono camera's 50 m cleanup.
-+		threshold = Max(threshold, QuestTrafficVisibility::RetentionDistance(TheCamera.GenerationDistMultiplier));
 +#endif
  		if (pVehicle->bExtendedRange)
  			threshold *= 1.5f;
  		if (distanceToPlayer > threshold && !CGarages::IsPointWithinHideOutGarage(pVehicle->GetPosition())){
-@@ -762,7 +786,13 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
+@@ -762,7 +810,13 @@ CCarCtrl::PossiblyRemoveVehicle(CVehicle* pVehicle)
  	if ((pVehicle->GetStatus() == STATUS_SIMPLE || pVehicle->GetStatus() == STATUS_PHYSICS && pVehicle->AutoPilot.m_nDrivingStyle == DRIVINGSTYLE_STOP_FOR_CARS) &&
  		CTimer::GetTimeInMilliseconds() - pVehicle->AutoPilot.m_nTimeToStartMission > 5000 &&
  		!pVehicle->GetIsOnScreen() &&
@@ -662,7 +704,7 @@ index 2085681a08635e1364f9e8e854c52c884816d278..13aa95174d1d88b0bd880dd80b928b9f
  		!IsThisVehicleInteresting(pVehicle) &&
  		!pVehicle->bIsLocked &&
  		pVehicle->CanBeDeleted() &&
-@@ -2661,7 +2691,7 @@ void CCarCtrl::GenerateEmergencyServicesCar(void)
+@@ -2661,7 +2715,7 @@ void CCarCtrl::GenerateEmergencyServicesCar(void)
  {
  	if (FindPlayerPed()->m_pWanted->GetWantedLevel() > 3)
  		return;
@@ -10346,7 +10388,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	ProcessAnimGroups();
  	if (padUsed) {
 diff --git a/src/peds/Population.cpp b/src/peds/Population.cpp
-index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c907066379 100644
+index 5c80702fd0c1849866d44d70494caa32f5040a94..52ae0fab57cd84342ad15f57faec86a768e87cae 100644
 --- a/src/peds/Population.cpp
 +++ b/src/peds/Population.cpp
 @@ -1,4 +1,6 @@
@@ -10356,7 +10398,17 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  #include "Game.h"
  #include "General.h"
-@@ -23,6 +25,9 @@
+@@ -16,6 +18,9 @@
+ #include "Camera.h"
+ #include "CutsceneMgr.h"
+ #include "CarCtrl.h"
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++#include "QuestTrafficVisibility.h"
++#endif
+ #include "IniFile.h"
+ #include "VisibilityPlugins.h"
+ #include "PedPlacement.h"
+@@ -23,6 +28,9 @@
  #include "Script.h"
  #include "Shadows.h"
  #include "Bike.h"
@@ -10366,7 +10418,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  #define MIN_CREATION_DIST		40.0f // not for start of the game (look at the GeneratePedsAtStartOfGame)
  #define CREATION_RANGE			10.0f // added over the MIN_CREATION_DIST.
-@@ -54,6 +59,133 @@ PedGroup CPopulation::ms_pPedGroups[NUMPEDGROUPS];
+@@ -54,6 +62,133 @@ PedGroup CPopulation::ms_pPedGroups[NUMPEDGROUPS];
  bool CPopulation::ms_bGivePedsWeapons;
  int32 CPopulation::m_AllRandomPedsThisType = -1;
  float CPopulation::PedDensityMultiplier = 1.0f;
@@ -10380,7 +10432,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
 +static const uint32 VR_PED_SPAWN_GRACE_MS = 6000;
 +static const uint32 VR_PED_HIDDEN_GRACE_MS = 4000;
 +static const uint32 VR_COP_HIDDEN_GRACE_MS = 10000;
-+static const float VR_PED_REMOVE_HYSTERESIS = 18.0f;
++static const float VR_PED_REMOVE_HYSTERESIS = 12.0f;
 +static const float VR_PED_OBSERVABLE_RANGE = 150.0f;
 +static const float VR_PED_HEAD_CONE_DOT = 0.20f;
 +static const float VR_PED_POOL_SAFE_DISTANCE = 30.0f;
@@ -10500,7 +10552,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  uint32 CPopulation::ms_nTotalMissionPeds;
  int32 CPopulation::MaxNumberOfPedsInUse = DEFAULT_MAX_NUMBER_OF_PEDS;
  uint32 CPopulation::ms_nNumCivMale;
-@@ -108,6 +240,9 @@ CPopulation::Initialise()
+@@ -108,6 +243,9 @@ CPopulation::Initialise()
  	ms_nTotalPeds = 0;
  	ms_nTotalGangPeds = 0;
  	ms_nTotalCivPeds = 0;
@@ -10510,7 +10562,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  	LoadPedGroups();
  	DealWithZoneChange(LEVEL_COMMERCIAL, LEVEL_INDUSTRIAL, true);
-@@ -427,12 +562,16 @@ CPopulation::Update()
+@@ -427,16 +565,26 @@ CPopulation::Update()
  			if (--m_CountDownToPedsAtStart == 0)
  				GeneratePedsAtStartOfGame();
  		} else {
@@ -10526,8 +10578,18 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
 +#endif
  			if (!CCutsceneMgr::IsRunning()) {
  				float pcdm = PedCreationDistMultiplier();
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++				const float pedDistScale = QuestTrafficVisibility::PedScale(TheCamera.GenerationDistMultiplier);
++				AddToPopulation(pcdm * (MIN_CREATION_DIST * pedDistScale),
++					pcdm * ((MIN_CREATION_DIST + CREATION_RANGE) * pedDistScale),
++#else
  				AddToPopulation(pcdm * (MIN_CREATION_DIST * TheCamera.GenerationDistMultiplier),
-@@ -448,12 +587,16 @@ void
+ 					pcdm * ((MIN_CREATION_DIST + CREATION_RANGE) * TheCamera.GenerationDistMultiplier),
++#endif
+ 					pcdm * (MIN_CREATION_DIST + CREATION_RANGE) * OFFSCREEN_CREATION_MULT - CREATION_RANGE,
+ 					pcdm * (MIN_CREATION_DIST + CREATION_RANGE) * OFFSCREEN_CREATION_MULT);
+ 			}
+@@ -448,12 +596,16 @@ void
  CPopulation::GeneratePedsAtStartOfGame()
  {
  	for (int i = 0; i < 50; i++) {
@@ -10544,7 +10606,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  		// Min dist is 10.0f only for start of the game (naturally)
  		AddToPopulation(10.0f, PedCreationDistMultiplier() * (MIN_CREATION_DIST + CREATION_RANGE),
-@@ -490,6 +633,14 @@ CPopulation::PedCreationDistMultiplier()
+@@ -490,6 +642,14 @@ CPopulation::PedCreationDistMultiplier()
  CPed*
  CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  {
@@ -10559,7 +10621,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  	switch (pedType) {
  		case PEDTYPE_CIVMALE:
  		case PEDTYPE_CIVFEMALE:
-@@ -504,6 +655,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
+@@ -504,6 +664,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  					ped->SetCurrentWeapon(ped->GiveWeapon(weapon, 25001));
  				}
  			}
@@ -10569,7 +10631,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			return ped;
  		}
  		case PEDTYPE_COP:
-@@ -512,6 +666,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
+@@ -512,6 +675,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  			ped->SetPosition(coors);
  			ped->SetOrientation(0.0f, 0.0f, 0.0f);
  			CWorld::Add(ped);
@@ -10579,7 +10641,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			return ped;
  		}
  		case PEDTYPE_GANG1:
-@@ -535,6 +692,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
+@@ -535,6 +701,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  			else
  				weapon = ped->GiveWeapon((eWeaponType)CGangs::GetGangInfo(pedType - PEDTYPE_GANG1)->m_Weapon1, 25001);
  			ped->SetCurrentWeapon(weapon);
@@ -10589,7 +10651,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			return ped;
  		}
  		case PEDTYPE_EMERGENCY:
-@@ -543,6 +703,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
+@@ -543,6 +712,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  		    ped->SetPosition(coors);
  			ped->SetOrientation(0.0f, 0.0f, 0.0f);
  			CWorld::Add(ped);
@@ -10599,7 +10661,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			return ped;
  		}
  		case PEDTYPE_FIREMAN:
-@@ -551,6 +714,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
+@@ -551,6 +723,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  		    ped->SetPosition(coors);
  			ped->SetOrientation(0.0f, 0.0f, 0.0f);
  			CWorld::Add(ped);
@@ -10609,7 +10671,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			return ped;
  		}
  		case PEDTYPE_CRIMINAL:
-@@ -560,6 +726,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
+@@ -560,6 +735,9 @@ CPopulation::AddPed(ePedType pedType, uint32 miOrCopType, CVector const &coors)
  			ped->SetPosition(coors);
  			ped->SetOrientation(0.0f, 0.0f, 0.0f);
  			CWorld::Add(ped);
@@ -10619,7 +10681,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			return ped;
  		}
  		default:
-@@ -596,6 +765,16 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
+@@ -596,6 +774,16 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
  	// Yeah, float
  	float maxPossiblePedsForArea = (zoneInfo.pedDensity + zoneInfo.carDensity) * playerInfo->m_fRoadDensity * PedDensityMultiplier * CIniFile::PedNumberMultiplier;
  	maxPossiblePedsForArea = Min(maxPossiblePedsForArea, MaxNumberOfPedsInUse);
@@ -10636,7 +10698,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  	if (ms_nTotalPeds < maxPossiblePedsForArea || addCop) {
  		int decisionThreshold = CGeneral::GetRandomNumberInRange(0, 1000);
-@@ -641,6 +820,12 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
+@@ -641,6 +829,12 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
  		} else
  			pedAmount = 1;
  
@@ -10649,7 +10711,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  		CVector generatedCoors;
  		int node1, node2;
  		float randomPos;
-@@ -706,13 +891,22 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
+@@ -706,13 +900,22 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
  				generatedCoors.z = Max(generatedCoors.z, groundZ);
  			}
  			bool farEnoughToAdd = true;
@@ -10672,7 +10734,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			newPed->SetWanderPath(CGeneral::GetRandomNumberInRange(0, 8));
  
  			if (i != 0) {
-@@ -744,6 +938,9 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
+@@ -744,6 +947,9 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
  CPed*
  CPopulation::AddPedInCar(CVehicle* car)
  {
@@ -10682,7 +10744,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  	int defaultModel = MI_MALE01;
  	bool imSureThatModelIsLoaded = true;
  	CVector coors = FindPlayerCoors();
-@@ -826,6 +1023,8 @@ CPopulation::AddPedInCar(CVehicle* car)
+@@ -826,6 +1032,8 @@ CPopulation::AddPedInCar(CVehicle* car)
  	}
  
  	CPed *newPed = CPopulation::AddPed((ePedType)pedType, preferredModel, car->GetPosition());
@@ -10691,7 +10753,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  	newPed->bUsesCollision = false;
  
  	// what??
-@@ -857,9 +1056,10 @@ CPopulation::AddPedInCar(CVehicle* car)
+@@ -857,9 +1065,10 @@ CPopulation::AddPedInCar(CVehicle* car)
  void
  CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
  {
@@ -10703,7 +10765,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  	if (frame == 1) {
  		int movedVehicleCount = 0;
  		int poolSize = CPools::GetVehiclePool()->GetSize();
-@@ -939,6 +1139,8 @@ CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
+@@ -939,6 +1148,8 @@ CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
  			}
  		}
  	}
@@ -10712,7 +10774,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  }
  
  void
-@@ -982,6 +1184,8 @@ void
+@@ -982,6 +1193,8 @@ void
  CPopulation::ConvertToDummyObject(CObject *obj)
  {
  	CDummyObject *dummy = new CDummyObject(obj);
@@ -10721,7 +10783,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  	dummy->GetMatrix() = obj->m_objectMatrix;
  	dummy->GetMatrix().UpdateRW();
-@@ -1069,7 +1273,8 @@ CPopulation::TestSafeForRealObject(CDummyObject *dummy)
+@@ -1069,7 +1282,8 @@ CPopulation::TestSafeForRealObject(CDummyObject *dummy)
  void
  CPopulation::ManagePopulation(void)
  {
@@ -10731,7 +10793,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  	CVector playerPos = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
  
  	// Why this code is here?! Delete temporary objects when they got too far, and convert others to "dummy" objects. (like lamp posts)
-@@ -1090,6 +1295,26 @@ CPopulation::ManagePopulation(void)
+@@ -1090,6 +1304,26 @@ CPopulation::ManagePopulation(void)
  				} else if (obj->ObjectCreatedBy != CUTSCENE_OBJECT && TestRoomForDummyObject(obj)) {
  					ConvertToDummyObject(obj);
  				}
@@ -10758,12 +10820,12 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			}
  		}
  	}
-@@ -1124,6 +1349,23 @@ CPopulation::ManagePopulation(void)
+@@ -1124,6 +1358,23 @@ CPopulation::ManagePopulation(void)
  			float dist = (ped->GetPosition() - playerPos).Magnitude2D();
  
  			bool pedIsFarAway = false;
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
-+			const float distanceScale = PedCreationDistMultiplier() * TheCamera.GenerationDistMultiplier;
++			const float distanceScale = PedCreationDistMultiplier() * QuestTrafficVisibility::PedScale(TheCamera.GenerationDistMultiplier);
 +			const float regularRemoveDist = (PED_REMOVE_DIST + VR_PED_REMOVE_HYSTERESIS) * distanceScale;
 +			const float specialRemoveDist = (PED_REMOVE_DIST_SPECIAL + VR_PED_REMOVE_HYSTERESIS) * distanceScale;
 +			const bool outsideKeepRange = dist > (ped->bCullExtraFarAway ? specialRemoveDist : regularRemoveDist);
@@ -10782,7 +10844,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  			if (PedCreationDistMultiplier() * (PED_REMOVE_DIST_SPECIAL * TheCamera.GenerationDistMultiplier) < dist
  				|| (!ped->bCullExtraFarAway && PedCreationDistMultiplier() * PED_REMOVE_DIST * TheCamera.GenerationDistMultiplier < dist)
  #ifndef EXTENDED_OFFSCREEN_DESPAWN_RANGE
-@@ -1137,6 +1379,7 @@ CPopulation::ManagePopulation(void)
+@@ -1137,6 +1388,7 @@ CPopulation::ManagePopulation(void)
  #endif
  				)
  				pedIsFarAway = true;
@@ -10790,7 +10852,7 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..07d43bfae830da841370ce72023cb1c9
  
  			if (!pedIsFarAway)
  				continue;
-@@ -1171,4 +1414,6 @@ CPopulation::ManagePopulation(void)
+@@ -1171,4 +1423,6 @@ CPopulation::ManagePopulation(void)
  				RemovePed(ped);
  		}
  	}

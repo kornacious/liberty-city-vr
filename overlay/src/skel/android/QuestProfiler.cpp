@@ -15,6 +15,7 @@
 #include "xr_vulkan_session.h"
 #include "vulkan/rwvk.h"
 #include "CarCtrl.h"
+#include "QuestTrafficVisibility.h"
 #include "Entity.h"
 #include "Game.h"
 #include "IniFile.h"
@@ -530,9 +531,9 @@ SampleDiagnostics(void)
 	gSnapshot.streamingVehiclesLoaded = CStreaming::ms_numVehiclesLoaded;
 	gSnapshot.streamingPedsLoaded = 0;
 	gSnapshot.pedTrafficPercent =
-		(int32)(CIniFile::PedNumberMultiplier*100.0f+0.5f);
+		QuestTrafficVisibility::PedPercentFromMultiplier(CIniFile::PedNumberMultiplier);
 	gSnapshot.carTrafficPercent =
-		(int32)(CIniFile::CarNumberMultiplier*100.0f+0.5f);
+		QuestTrafficVisibility::CarPercentFromMultiplier(CIniFile::CarNumberMultiplier);
 	gSnapshot.ambientPeds = (int32)CPopulation::ms_nTotalPeds;
 	gSnapshot.targetAmbientPeds = CPopulation::VrTargetAmbientPeds;
 	gSnapshot.ambientPedCap = CPopulation::MaxNumberOfPedsInUse;
