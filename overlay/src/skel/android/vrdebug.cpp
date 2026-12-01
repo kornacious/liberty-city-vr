@@ -2827,6 +2827,14 @@ DidPlayerTakeWelcomeStep(const PadInput &in)
 static bool
 ServiceFrontendSettings(const PadInput &in)
 {
+	// Opening the regular Pause / Frontend menu while the in-game PDA or VR
+	// overlay was open must close the in-game overlay so the Pause menu owns input.
+	if(!gSettingsFromFrontend && gVrMenuVisible &&
+	   FrontEndMenuManager.m_bMenuActive &&
+	   FrontEndMenuManager.m_nCurrScreen != MENUPAGE_OPTIONS) {
+		gVrMenuVisible = false;
+		QuestPda::OnMenuClosed();
+	}
 	if(gSettingsFromFrontend && (!gVrMenuVisible || !FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_nCurrScreen != MENUPAGE_OPTIONS)) {
 		gSettingsFromFrontend = false;
 		gVrMenuVisible = false;

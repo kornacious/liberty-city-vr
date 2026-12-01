@@ -3998,55 +3998,9 @@ GetTrackedVisualHandMatrix(int hand, CMatrix *matrix, float *grip,
 	if(QuestPda::IsHeldInHand(hand)){
 		if(grip) *grip = 0.90f;
 		if(trigger) *trigger = 0.70f;
-		float pDeg = 0.0f, yDeg = 0.0f, rDeg = 0.0f;
-		QuestPda::GetHoldHandRotationDeg(hand, pDeg, yDeg, rDeg);
-		if(matrix && (pDeg != 0.0f || yDeg != 0.0f || rDeg != 0.0f)){
-			const float kRad = 3.14159265f / 180.0f;
-			if(pDeg != 0.0f){
-				const float a = pDeg * kRad;
-				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetRight(), a);
-				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetRight(), a);
-			}
-			if(yDeg != 0.0f){
-				const float a = yDeg * kRad;
-				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetUp(), a);
-				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetUp(), a);
-			}
-			if(rDeg != 0.0f){
-				const float a = rDeg * kRad;
-				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetForward(), a);
-				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetForward(), a);
-			}
-			matrix->GetRight().Normalise();
-			matrix->GetUp().Normalise();
-			matrix->GetForward().Normalise();
-		}
 	}else if(QuestPda::IsPointingHand(hand)){
 		if(grip) *grip = 1.0f;
 		if(trigger) *trigger = 0.0f;
-		float pDeg = 0.0f, yDeg = 0.0f, rDeg = 0.0f;
-		QuestPda::GetPointHandRotationDeg(hand, pDeg, yDeg, rDeg);
-		if(matrix && (pDeg != 0.0f || yDeg != 0.0f || rDeg != 0.0f)){
-			const float kRad = 3.14159265f / 180.0f;
-			if(pDeg != 0.0f){
-				const float a = pDeg * kRad;
-				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetRight(), a);
-				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetRight(), a);
-			}
-			if(yDeg != 0.0f){
-				const float a = yDeg * kRad;
-				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetUp(), a);
-				matrix->GetForward() = RotateAroundAxis(matrix->GetForward(), matrix->GetUp(), a);
-			}
-			if(rDeg != 0.0f){
-				const float a = rDeg * kRad;
-				matrix->GetRight() = RotateAroundAxis(matrix->GetRight(), matrix->GetForward(), a);
-				matrix->GetUp() = RotateAroundAxis(matrix->GetUp(), matrix->GetForward(), a);
-			}
-			matrix->GetRight().Normalise();
-			matrix->GetUp().Normalise();
-			matrix->GetForward().Normalise();
-		}
 	}
 	return true;
 }
@@ -4097,6 +4051,30 @@ bool
 GetQuestHolsterBodyFrame(CVector *origin, CVector *right, CVector *up, CVector *forward)
 {
 	return GetBodyFrame(origin, right, up, forward);
+}
+
+bool
+IsHandNearHeldWeaponSupportOrBody(int hand)
+{
+	if(hand < 0 || hand >= VR_HAND_COUNT || !gPoseValid[hand])
+		return false;
+	const int other = 1 - hand;
+	const int slot = gHeldSlot[other];
+	if(slot < 0)
+		return false;
+	const CVector handPos = gGripMatrix[hand].GetPosition();
+	const int weaponType = GetVrWeaponTypeForSlot(slot);
+	if(IsTwoHanded(weaponType)){
+		CVector pivot, expected;
+		if(BuildSupportVector(other, weaponType, &pivot, &expected) &&
+		   (handPos - (pivot + expected)).Magnitude() <= 0.22f)
+			return true;
+	}
+	const CVector gunPos =
+		gWeaponRenderSlot[other] == slot ?
+		gWeaponRenderMatrix[other].GetPosition() :
+		gGripMatrix[other].GetPosition();
+	return (handPos - gunPos).Magnitude() <= 0.22f;
 }
 
 bool

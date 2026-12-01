@@ -5,7 +5,9 @@
 #include "Timecycle.h"
 #include "rtpng.h"
 #include "VRHandModel.h"
+#include "QuestPda.h"
 
+#include <math.h>
 #include <string.h>
 #include <vector>
 
@@ -209,6 +211,46 @@ ShadeChannel(float shade)
 	if(value > 255) value = 255;
 	return (uint8)value;
 }
+
+void
+ApplyPdaHandRotation(int hand, CVector &right, CVector &up, CVector &forward)
+{
+#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
+	float pDeg = 0.0f, yDeg = 0.0f, rDeg = 0.0f;
+	if(QuestPda::IsHeldInHand(hand))
+		QuestPda::GetHoldHandRotationDeg(hand, pDeg, yDeg, rDeg);
+	else if(QuestPda::IsPointingHand(hand))
+		QuestPda::GetPointHandRotationDeg(hand, pDeg, yDeg, rDeg);
+	else
+		return;
+	if(pDeg == 0.0f && yDeg == 0.0f && rDeg == 0.0f)
+		return;
+	const float kRad = 3.14159265f / 180.0f;
+	if(pDeg != 0.0f){
+		const float c = cosf(pDeg * kRad), s = sinf(pDeg * kRad);
+		const CVector newUp = up * c - forward * s;
+		const CVector newFwd = forward * c + up * s;
+		up = newUp; forward = newFwd;
+	}
+	if(yDeg != 0.0f){
+		const float c = cosf(yDeg * kRad), s = sinf(yDeg * kRad);
+		const CVector newRight = right * c + forward * s;
+		const CVector newFwd = forward * c - right * s;
+		right = newRight; forward = newFwd;
+	}
+	if(rDeg != 0.0f){
+		const float c = cosf(rDeg * kRad), s = sinf(rDeg * kRad);
+		const CVector newRight = right * c + up * s;
+		const CVector newUp = up * c - right * s;
+		right = newRight; up = newUp;
+	}
+	right.Normalise();
+	up.Normalise();
+	forward.Normalise();
+#else
+	(void)hand; (void)right; (void)up; (void)forward;
+#endif
+}
 }
 
 void
@@ -230,10 +272,12 @@ Shutdown(void)
 }
 
 bool
-IndexTip(int hand, const CVector &position, const CVector &right,
-    const CVector &up, const CVector &forward, float grip, float trigger, CVector *tip)
+IndexTip(int hand, const CVector &position, const CVector &rightIn,
+    const CVector &upIn, const CVector &forwardIn, float grip, float trigger, CVector *tip)
 {
     if(!tip || hand<0 || hand>=HAND_COUNT) return false;
+    CVector right = rightIn, up = upIn, forward = forwardIn;
+    ApplyPdaHandRotation(hand, right, up, forward);
     grip=Clamp01(grip); trigger=Clamp01(trigger);
     if(LoadHand(hand) && LoadAlbedo()) {
         const HandMesh &mesh=gHands[hand];
@@ -249,11 +293,13 @@ IndexTip(int hand, const CVector &position, const CVector &right,
 }
 
 bool
-Render(int hand, const CVector &position, const CVector &right,
-	const CVector &up, const CVector &forward, float grip, float trigger)
+Render(int hand, const CVector &position, const CVector &rightIn,
+	const CVector &upIn, const CVector &forwardIn, float grip, float trigger)
 {
 	if(hand < 0 || hand >= HAND_COUNT || !LoadHand(hand) || !LoadAlbedo())
 		return false;
+	CVector right = rightIn, up = upIn, forward = forwardIn;
+	ApplyPdaHandRotation(hand, right, up, forward);
 	HandMesh &mesh = gHands[hand];
 	grip = Clamp01(grip);
 	trigger = Clamp01(trigger);

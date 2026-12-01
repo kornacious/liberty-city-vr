@@ -68,6 +68,7 @@ bool gLoaded = false;
 int gTheme = ThemeClassicGreenLcd;
 int gHolsterSlot = HolsterLeftChest;
 bool gHolsterVisible = true;
+int gHolsterGrabDist = GrabClose;
 AnchorConfig gAnchor;
 Plane gPinnedPlane;
 bool gHasPinnedPlane = false;
@@ -146,6 +147,7 @@ void LoadSettings() {
 	gTheme = ClampTheme((int)GetPrivateProfileIntA("LovePad", "Theme", ThemeClassicGreenLcd, path.c_str()));
 	gHolsterSlot = ClampHolsterSlot((int)GetPrivateProfileIntA("LovePad", "HolsterSlot", HolsterLeftChest, path.c_str()));
 	gHolsterVisible = GetPrivateProfileIntA("LovePad", "HolsterVisible", 1, path.c_str()) != 0;
+	gHolsterGrabDist = ClampGrabDistance((int)GetPrivateProfileIntA("LovePad", "HolsterGrabDist", GrabClose, path.c_str()));
 	gAnchor.right = (float)(int)GetPrivateProfileIntA("LovePad", "RightMm", 0, path.c_str()) * 0.001f;
 	gAnchor.forward = (float)(int)GetPrivateProfileIntA("LovePad", "ForwardMm", 560, path.c_str()) * 0.001f;
 	gAnchor.up = (float)(int)GetPrivateProfileIntA("LovePad", "UpMm", -80, path.c_str()) * 0.001f;
@@ -178,6 +180,7 @@ void SaveSettings() {
 	writeInt("Theme", gTheme);
 	writeInt("HolsterSlot", gHolsterSlot);
 	writeInt("HolsterVisible", gHolsterVisible ? 1 : 0);
+	writeInt("HolsterGrabDist", gHolsterGrabDist);
 	writeInt("RightMm", (int)std::round(gAnchor.right * 1000.0f));
 	writeInt("ForwardMm", (int)std::round(gAnchor.forward * 1000.0f));
 	writeInt("UpMm", (int)std::round(gAnchor.up * 1000.0f));
@@ -286,11 +289,11 @@ bool BuildHolsterPlane(Plane &p) {
 	float ox = -0.12f, oy = 0.16f, oz = -0.28f;
 	float yawDeg = 18.0f;
 	switch(gHolsterSlot) {
-	case HolsterLeftChest:   ox = -0.12f; oy = 0.16f; oz = -0.28f; yawDeg = 18.0f; break;
-	case HolsterCenterChest: ox =  0.00f; oy = 0.10f; oz = -0.24f; yawDeg =  0.0f; break;
-	case HolsterRightChest:  ox =  0.12f; oy = 0.16f; oz = -0.28f; yawDeg = -18.0f; break;
-	case HolsterLeftWaist:   ox = -0.24f; oy = 0.10f; oz = -0.54f; yawDeg = 72.0f; break;
-	case HolsterRightWaist:  ox =  0.24f; oy = 0.10f; oz = -0.54f; yawDeg = -72.0f; break;
+	case HolsterLeftChest:   ox = -0.12f; oy = 0.09f; oz = -0.28f; yawDeg = 18.0f; break;
+	case HolsterCenterChest: ox =  0.00f; oy = 0.06f; oz = -0.24f; yawDeg =  0.0f; break;
+	case HolsterRightChest:  ox =  0.12f; oy = 0.09f; oz = -0.28f; yawDeg = -18.0f; break;
+	case HolsterLeftWaist:   ox = -0.21f; oy = 0.05f; oz = -0.54f; yawDeg = 72.0f; break;
+	case HolsterRightWaist:  ox =  0.21f; oy = 0.05f; oz = -0.54f; yawDeg = -72.0f; break;
 	default: return false;
 	}
 
@@ -875,13 +878,14 @@ void Update(bool blocked) {
 					const bool gripEdge = grip && !gGripDown[hand];
 					if(!gripEdge) continue;
 					if(OculusVR::IsTrackedWeaponHeld(hand) ||
-					   OculusVR::IsImmersiveSteeringHandleGrabbed(hand))
+					   OculusVR::IsImmersiveSteeringHandleGrabbed(hand) ||
+					   OculusVR::IsHandNearHeldWeaponSupportOrBody(hand))
 						continue;
 					CVector handOrigin, handFwd;
 					if(!GetHandWorldPose(hand, true, handOrigin, handFwd)) continue;
 					const CVector diff = handOrigin - holsterPlane.origin;
 					const float dist = std::sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
-					if(dist <= kHolsterGrabRadiusM) {
+					if(dist <= GrabDistanceMetres(gHolsterGrabDist)) {
 						gHeldHand = hand;
 						gHeldGripLatched = true;
 						gAnchor.pinned = false;
@@ -1335,21 +1339,22 @@ void MenuRow(int row, char *text, int length) {
 	case 0:  std::snprintf(text, length, "LOVEPAD THEME  < %s >", GetPalette(gTheme).name); break;
 	case 1:  std::snprintf(text, length, "LOVEPAD HOLSTER  < %s >", HolsterSlotName(gHolsterSlot)); break;
 	case 2:  std::snprintf(text, length, "HOLSTERED PDA  < %s >", gHolsterVisible ? "VISIBLE" : "HIDDEN"); break;
-	case 3:  std::snprintf(text, length, "FOLLOW MODE  < %s >", gAnchor.pinned ? "PINNED" : "FOLLOW PLAYER"); break;
-	case 4:  std::snprintf(text, length, "RESET FLOATING POS & SIZE"); break;
-	case 5:  std::snprintf(text, length, "HELD PDA X (SIDE)  < %+d MM >", gCalib.pdaXmm); break;
-	case 6:  std::snprintf(text, length, "HELD PDA Y (UP)  < %+d MM >", gCalib.pdaYmm); break;
-	case 7:  std::snprintf(text, length, "HELD PDA Z (DEPTH)  < %+d MM >", gCalib.pdaZmm); break;
-	case 8:  std::snprintf(text, length, "HELD PDA PITCH  < %+d DEG >", gCalib.pdaPitchDeg); break;
-	case 9:  std::snprintf(text, length, "HELD PDA YAW  < %+d DEG >", gCalib.pdaYawDeg); break;
-	case 10: std::snprintf(text, length, "HELD PDA ROLL  < %+d DEG >", gCalib.pdaRollDeg); break;
-	case 11: std::snprintf(text, length, "HOLD HAND PITCH  < %+d DEG >", gCalib.holdHandPitchDeg); break;
-	case 12: std::snprintf(text, length, "HOLD HAND YAW  < %+d DEG >", gCalib.holdHandYawDeg); break;
-	case 13: std::snprintf(text, length, "HOLD HAND ROLL  < %+d DEG >", gCalib.holdHandRollDeg); break;
-	case 14: std::snprintf(text, length, "POINT HAND PITCH  < %+d DEG >", gCalib.pointHandPitchDeg); break;
-	case 15: std::snprintf(text, length, "POINT HAND YAW  < %+d DEG >", gCalib.pointHandYawDeg); break;
-	case 16: std::snprintf(text, length, "POINT HAND ROLL  < %+d DEG >", gCalib.pointHandRollDeg); break;
-	case 17: std::snprintf(text, length, "RESET HANDHELD CALIBRATION"); break;
+	case 3:  std::snprintf(text, length, "PDA GRAB DISTANCE  < %s >", GrabDistanceName(gHolsterGrabDist)); break;
+	case 4:  std::snprintf(text, length, "FOLLOW MODE  < %s >", gAnchor.pinned ? "PINNED" : "FOLLOW PLAYER"); break;
+	case 5:  std::snprintf(text, length, "RESET FLOATING POS & SIZE"); break;
+	case 6:  std::snprintf(text, length, "HELD PDA X (SIDE)  < %+d MM >", gCalib.pdaXmm); break;
+	case 7:  std::snprintf(text, length, "HELD PDA Y (UP)  < %+d MM >", gCalib.pdaYmm); break;
+	case 8:  std::snprintf(text, length, "HELD PDA Z (DEPTH)  < %+d MM >", gCalib.pdaZmm); break;
+	case 9:  std::snprintf(text, length, "HELD PDA PITCH  < %+d DEG >", gCalib.pdaPitchDeg); break;
+	case 10: std::snprintf(text, length, "HELD PDA YAW  < %+d DEG >", gCalib.pdaYawDeg); break;
+	case 11: std::snprintf(text, length, "HELD PDA ROLL  < %+d DEG >", gCalib.pdaRollDeg); break;
+	case 12: std::snprintf(text, length, "HOLD HAND PITCH  < %+d DEG >", gCalib.holdHandPitchDeg); break;
+	case 13: std::snprintf(text, length, "HOLD HAND YAW  < %+d DEG >", gCalib.holdHandYawDeg); break;
+	case 14: std::snprintf(text, length, "HOLD HAND ROLL  < %+d DEG >", gCalib.holdHandRollDeg); break;
+	case 15: std::snprintf(text, length, "POINT HAND PITCH  < %+d DEG >", gCalib.pointHandPitchDeg); break;
+	case 16: std::snprintf(text, length, "POINT HAND YAW  < %+d DEG >", gCalib.pointHandYawDeg); break;
+	case 17: std::snprintf(text, length, "POINT HAND ROLL  < %+d DEG >", gCalib.pointHandRollDeg); break;
+	case 18: std::snprintf(text, length, "RESET HANDHELD CALIBRATION"); break;
 	default: std::snprintf(text, length, "BACK TO HUD"); break;
 	}
 }
@@ -1378,7 +1383,13 @@ void MenuAction(int row, int direction) {
 		gTextureDirty = true;
 		std::snprintf(gNotice, sizeof(gNotice), "HOLSTERED PDA: %s", gHolsterVisible ? "VISIBLE" : "HIDDEN");
 		break;
-	case 3: {
+	case 3:
+		gHolsterGrabDist = (gHolsterGrabDist + GrabCount + (direction < 0 ? -1 : 1)) % GrabCount;
+		SaveSettings();
+		gTextureDirty = true;
+		std::snprintf(gNotice, sizeof(gNotice), "PDA GRAB DISTANCE: %s", GrabDistanceName(gHolsterGrabDist));
+		break;
+	case 4: {
 		Plane p;
 		if(!gAnchor.pinned && BuildPlane(p)) {
 			gHeldHand = -1;
@@ -1395,7 +1406,7 @@ void MenuAction(int row, int direction) {
 		gTextureDirty = true;
 		break;
 	}
-	case 4:
+	case 5:
 		gHeldHand = -1;
 		gHeldGripLatched = false;
 		gAnchor.Reset();
@@ -1404,19 +1415,19 @@ void MenuAction(int row, int direction) {
 		gTextureDirty = true;
 		std::snprintf(gNotice, sizeof(gNotice), "LOVEPAD POSITION AND SIZE RESET");
 		break;
-	case 5:  adjMm(gCalib.pdaXmm); break;
-	case 6:  adjMm(gCalib.pdaYmm); break;
-	case 7:  adjMm(gCalib.pdaZmm); break;
-	case 8:  adjDeg(gCalib.pdaPitchDeg); break;
-	case 9:  adjDeg(gCalib.pdaYawDeg); break;
-	case 10: adjDeg(gCalib.pdaRollDeg); break;
-	case 11: adjDeg(gCalib.holdHandPitchDeg); break;
-	case 12: adjDeg(gCalib.holdHandYawDeg); break;
-	case 13: adjDeg(gCalib.holdHandRollDeg); break;
-	case 14: adjDeg(gCalib.pointHandPitchDeg); break;
-	case 15: adjDeg(gCalib.pointHandYawDeg); break;
-	case 16: adjDeg(gCalib.pointHandRollDeg); break;
-	case 17:
+	case 6:  adjMm(gCalib.pdaXmm); break;
+	case 7:  adjMm(gCalib.pdaYmm); break;
+	case 8:  adjMm(gCalib.pdaZmm); break;
+	case 9:  adjDeg(gCalib.pdaPitchDeg); break;
+	case 10: adjDeg(gCalib.pdaYawDeg); break;
+	case 11: adjDeg(gCalib.pdaRollDeg); break;
+	case 12: adjDeg(gCalib.holdHandPitchDeg); break;
+	case 13: adjDeg(gCalib.holdHandYawDeg); break;
+	case 14: adjDeg(gCalib.holdHandRollDeg); break;
+	case 15: adjDeg(gCalib.pointHandPitchDeg); break;
+	case 16: adjDeg(gCalib.pointHandYawDeg); break;
+	case 17: adjDeg(gCalib.pointHandRollDeg); break;
+	case 18:
 		gCalib.Reset();
 		SaveSettings();
 		gTextureDirty = true;

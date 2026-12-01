@@ -150,6 +150,8 @@ int main() {
 	assert(std::strcmp(HolsterSlotName(HolsterLeftChest), "LEFT CHEST") == 0);
 	assert(std::strcmp(HolsterSlotName(HolsterCenterChest), "CENTER CHEST") == 0);
 	assert(std::strcmp(HolsterSlotName(HolsterOff), "OFF") == 0);
+	assert(ClampGrabDistance(-1) == GrabClose && GrabDistanceMetres(GrabClose) < GrabDistanceMetres(GrabMedium));
+	assert(std::strcmp(GrabDistanceName(GrabClose), "CLOSE") == 0);
 	static_assert(QuestPdaMesh::VertexCount > 100, "Expected baked Blender PDA vertices");
 	static_assert(QuestPdaMesh::IndexCount % 3 == 0, "Indices must form triangles");
 	for(int i = 0; i < QuestPdaMesh::VertexCount; ++i) {

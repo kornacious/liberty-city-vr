@@ -565,4 +565,25 @@ inline const char *HolsterSlotName(int slot) {
 	return kNames[ClampHolsterSlot(slot)];
 }
 
+enum GrabDistance {
+	GrabClose = 0,
+	GrabMedium = 1,
+	GrabFar = 2,
+	GrabCount = 3
+};
+
+inline int ClampGrabDistance(int d) {
+	return d < 0 ? 0 : (d >= GrabCount ? GrabCount - 1 : d);
+}
+
+inline float GrabDistanceMetres(int d) {
+	static const float kRadii[GrabCount] = { 0.11f, 0.16f, 0.22f };
+	return kRadii[ClampGrabDistance(d)];
+}
+
+inline const char *GrabDistanceName(int d) {
+	static const char *kNames[GrabCount] = { "CLOSE", "MEDIUM", "FAR" };
+	return kNames[ClampGrabDistance(d)];
+}
+
 } // namespace QuestPdaLayout

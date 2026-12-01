@@ -1,7 +1,7 @@
 #pragma once
 
 namespace QuestPda {
-enum { MenuRows = 19, BackRow = 18 };
+enum { MenuRows = 20, BackRow = 19 };
 
 bool IsActive();
 bool IsHeldInHand(int hand = -1);
