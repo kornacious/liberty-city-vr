@@ -218,9 +218,9 @@ internal static class ReleaseInstallerChecks
         await test("WSL Linux installer builds safe arguments, validates environment and verifies output SHA-256", async () =>
         {
             var args = ReleaseInstallers.BuildWslArgs("Ubuntu-24.04", "dotnet", ["--version"]);
-            Require(args.SequenceEqual(["-d", "Ubuntu-24.04", "--", "bash", "-lc", "export PATH=\"$HOME/.dotnet:$HOME/.local/bin:$PATH\"; exec \"$@\"", "_", "dotnet", "--version"]));
+            Require(args.SequenceEqual(["-d", "Ubuntu-24.04", "--exec", "bash", "-lc", "export PATH=\"$HOME/.dotnet:$HOME/.local/bin:$PATH\"; exec \"$@\"", "_", "dotnet", "--version"]));
             var defaultArgs = ReleaseInstallers.BuildWslArgs("", "uname", ["-m"]);
-            Require(defaultArgs[0] == "--" && defaultArgs[^2] == "uname" && defaultArgs[^1] == "-m");
+            Require(defaultArgs[0] == "--exec" && defaultArgs[^2] == "uname" && defaultArgs[^1] == "-m");
             Reject<InvalidDataException>(() => ReleaseInstallers.ValidateWslDistro("Ubuntu; rm -rf /"));
             Reject<InvalidDataException>(() => ReleaseInstallers.ValidateWslDistro("-bad"));
             Require(ReleaseInstallers.IsLinuxPath("/home/user/LCVRBuild") && ReleaseInstallers.IsLinuxPath("~/LCVRBuild") && !ReleaseInstallers.IsLinuxPath(@"C:\LCVRBuild"));

@@ -281,7 +281,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             list.Add("-d");
             list.Add(distro.Trim());
         }
-        list.Add("--");
+        list.Add("--exec");
         list.Add("bash");
         list.Add("-lc");
         list.Add("export PATH=\"$HOME/.dotnet:$HOME/.local/bin:$PATH\"; exec \"$@\"");
