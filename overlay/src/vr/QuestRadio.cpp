@@ -44,7 +44,7 @@ Placement global,model,bundledGlobal,bundledModel,draft;
 bool loaded=false, visible=true, edit=false, modelTarget=false, interacting=false, xDown=false;
 bool triggerDown[2]={true,true};
 bool touchMode=false;
-unsigned interactingHands=0, blockedHandsMask=0;
+unsigned interactingHands=0, pointingHands=0, blockedHandsMask=0;
 RadioBoard::Touch touch[2];
 CVehicle *touchVehicle=nil;
 int modelId=-1, hover=-1, placementSet=-1;
@@ -216,6 +216,7 @@ const char *MenuStatus() { return notice; }
 void CloseEditor() { edit=false; }
 bool Interacting() { return interacting; }
 unsigned InteractingHands() { return interactingHands; }
+bool IsPointingHand(int hand) { return hand >= 0 && hand < 2 && (pointingHands & (1u << hand)) != 0; }
 bool TouchEnabled() { Plane p; return BuildPlane(p) && touchMode; }
 bool RayHitDistance(int hand, float &distanceOut) {
     Plane p; if(!BuildPlane(p)) return false;
@@ -243,6 +244,7 @@ bool Update(bool blocked) {
     if(!x && xDown && available && now-xSince<.30) tap=true;
     const bool laserRequested=!touchMode && x && now-xSince>=.30;
     interactingHands=0;
+    pointingHands=0;
     xDown=x; hover=-1;
     bool activated=false;
     for(int hand=0;hand<2;++hand) {
@@ -257,9 +259,11 @@ bool Update(bool blocked) {
             CVector tip;
             if(available && OculusVR::GetTrackedIndexTip(hand,&tip)) {
                 CVector delta=tip-plane.origin; int nearbyControl=-1;
-                int press=touch[hand].Update(DotProduct(delta,plane.right),DotProduct(delta,plane.up),
-                    DotProduct(delta,plane.normal),plane.width,nearbyControl);
-                if(nearbyControl>=0) { hover=nearbyControl; interactingHands|=1u<<hand; }
+                const float dx=DotProduct(delta,plane.right), dy=DotProduct(delta,plane.up), dz=DotProduct(delta,plane.normal);
+                if(fabsf(dx)<=plane.width*0.70f && fabsf(dy)<=plane.width*0.45f && dz>=-0.05f && dz<=0.25f)
+                    pointingHands|=1u<<hand;
+                int press=touch[hand].Update(dx,dy,dz,plane.width,nearbyControl);
+                if(nearbyControl>=0) { hover=nearbyControl; interactingHands|=1u<<hand; pointingHands|=1u<<hand; }
                 if(press>=0 && !activated) { Activate(press); activated=true; }
             } else touch[hand].Reset();
         } else if(laserRequested && !OculusVR::IsTrackedWeaponHeld(hand)) {
@@ -306,7 +310,7 @@ void MenuAction(int row,int direction) {
     if(row==1) {
         bool next=!touchMode;
         if(WritePrivateProfileStringA("RadioBoard","InteractionMode",next?"1":"0",personal.c_str())) {
-            touchMode=next; for(auto &t:touch) t.Reset(); interacting=false; interactingHands=0;
+            touchMode=next; for(auto &t:touch) t.Reset(); interacting=false; interactingHands=0; pointingHands=0;
             snprintf(notice,sizeof(notice),"%s",touchMode?"TOUCH BUTTONS WITH YOUR INDEX FINGER":"HOLD X, POINT, THEN CLICK TRIGGER");
         } else snprintf(notice,sizeof(notice),"INTERACTION SETTING SAVE FAILED");
         return;

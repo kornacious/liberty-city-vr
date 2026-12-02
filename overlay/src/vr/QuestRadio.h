@@ -6,6 +6,7 @@ bool Update(bool blocked); // true for a short X release, preserving station tap
 void SetBlockedHands(unsigned hands); // hands currently claimed by higher-priority 3D UI
 bool Interacting();
 unsigned InteractingHands(); // dashboard ownership; excludes hands gripping the wheel
+bool IsPointingHand(int hand);
 bool TouchEnabled();
 bool RayHitDistance(int hand, float &distanceOut);
 void SuppressDriving(CControllerState *state);

@@ -29,8 +29,12 @@
 - **Qualcomm SGSR2 research code** — adapted under the BSD 3-Clause License.
   It is disabled in the release player path; the original notice is preserved
   at `librw/src/vulkan/SGSR_LICENSE.txt`.
-- **VR hand meshes** (`overlay/gamefiles/models/vrhands/`) — baked from the
-  UltimateXR SDK hand models, copyright VRMADA, MIT License.
+- **VR hand meshes** (`overlay/gamefiles/models/vrhands/`) — adapted from
+  [Free Pack - VR Hands (Rigged)](https://sketchfab.com/3d-models/free-pack-vr-hands-rigged-b3b8309e59c748e3956531c8f57dd233)
+  by **PolyOne Studio**, licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (modified: authored
+  four VR hand poses baked to `UXRH` and downscaled/color-matched albedo
+  textures). See `overlay/gamefiles/models/vrhands/SOURCE.md`.
 - **VR Port Foundations & Contributions**:
   - **GeT_RiCh** — Original author (based on his Discord account) of the [vice-city-vr-quest](https://github.com/dubrovskiy-yevhen-stakelogic/vice-city-vr-quest) VR port for the major implementation made for GTA Vice City using the reVC engine as a contribution for VR support.
   - **whachuvr** — For the full body IK implementation fork on top of GeT_RiCh's repository ([whachuvr/vice-city-vr-quest](https://github.com/whachuvr/vice-city-vr-quest)).

@@ -24,6 +24,7 @@ bool GetRigidWeaponHandBasis(int hand, CVector *position, CVector *right,
 	CVector *up, CVector *forward);
 bool GetSolvedHandWorldBasis(int hand, CVector *position, CVector *right,
 	CVector *up, CVector *forward);
+bool GetSolvedForearmDirection(int hand, CVector *direction);
 bool GetVehicleNeckWorld(CPed *ped, CVector *position);
 // Original Xbox native pose, sampled before presentation IK/head hiding.
 bool GetCameraHeadPose(CPed *ped, CVector *position, CVector *right,

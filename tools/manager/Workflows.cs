@@ -257,10 +257,45 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
 
     public static void RefreshWindowsPortFiles(string repository,string destination,CancellationToken token)
     {
-        Paths.CopyTree(Path.Combine(repository,"overlay/gamefiles"),destination,token);
+        var gamefiles=Path.Combine(repository,"overlay/gamefiles");
+        Paths.CopyTree(gamefiles,destination,token);
         var baseline=Paths.Child(repository,"overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
         var target=Paths.Child(destination,"vehicle_placements.bundled.ini");
         token.ThrowIfCancellationRequested();File.Copy(baseline,target,true);
+
+        // Also refresh and re-seal any already-installed managed variants so
+        // updated bundled assets (such as models/vrhands) take effect without
+        // forcing a full variant re-import.
+        var variantsRoot=Path.Combine(destination,"variants");
+        if (!Directory.Exists(variantsRoot)) return;
+        Paths.NoLinks(variantsRoot);
+        foreach (var id in new[]{"pc","xbox"})
+        {
+            var variantDir=Path.Combine(variantsRoot,id);
+            if (!Directory.Exists(variantDir)) continue;
+            Paths.NoLinks(variantDir);
+            if (!File.Exists(Path.Combine(variantDir,VariantInstaller.Marker)) ||
+                !File.Exists(Path.Combine(variantDir,".variant-hashes.json")))
+                continue;
+            CopyPortFilesIntoVariant(gamefiles,variantDir,token);
+            token.ThrowIfCancellationRequested();
+            File.Copy(baseline,Paths.Child(variantDir,"vehicle_placements.bundled.ini"),true);
+            VariantInstaller.Seal(variantDir,id);
+        }
+    }
+
+    private static void CopyPortFilesIntoVariant(string sourceRoot,string variantRoot,CancellationToken token)
+    {
+        foreach (var source in OriginalXboxModels.SafeFiles(sourceRoot))
+        {
+            token.ThrowIfCancellationRequested();
+            var relative=Path.GetRelativePath(sourceRoot,source).Replace('\\','/');
+            var lower=relative.ToLowerInvariant();
+            var lowerTarget=Paths.Child(variantRoot,lower);
+            var target=File.Exists(lowerTarget)?lowerTarget:Paths.Child(variantRoot,relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source,target,true);
+        }
     }
 
     public static async Task PushGameTree(QuestDevice device, string source, string relative, CancellationToken token, bool convertedRadio = false)

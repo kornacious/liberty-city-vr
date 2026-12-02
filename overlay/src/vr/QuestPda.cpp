@@ -1121,7 +1121,7 @@ void Update(bool blocked) {
 			const float lx = std::fabs(DotProduct(d, plane.right));
 			const float ly = std::fabs(DotProduct(d, plane.up));
 			const float lz = DotProduct(d, plane.normal);
-			if(lx <= plane.width * 0.70f && ly <= plane.width * 0.50f && lz >= -0.05f && lz <= 0.28f) {
+			if(lx <= plane.width * 0.95f && ly <= plane.width * 0.75f && lz >= -0.06f && lz <= 0.55f) {
 				gPointingHands |= (1u << hand);
 			}
 		}
@@ -1174,8 +1174,13 @@ void Update(bool blocked) {
 
 		// B. Hold-A (on foot) / Hold-X (in vehicle, shared with Radio Board) laser pointer
 		if(!gGrab.active && laserRequested) {
+			if(hand != gHeldHand && !OculusVR::IsTrackedWeaponHeld(hand))
+				gPointingHands |= (1u << hand);
 			CVector origin, dir;
 			if(GetHandWorldPose(hand, false, origin, dir)) {
+				CVector tipOrigin;
+				if(IsPointingHand(hand) && OculusVR::GetTrackedIndexTip(hand, &tipOrigin))
+					origin = tipOrigin;
 				const CVector delta = origin - plane.origin;
 				float px = 0.0f, py = 0.0f, pdaDist = 0.0f;
 				const bool pdaHit = Intersect(
@@ -1187,6 +1192,7 @@ void Update(bool blocked) {
 				const bool radioHit = inVehicle && QuestRadio::RayHitDistance(hand, radioDist);
 
 				if(PdaWinsRayPriority(pdaHit, pdaDist, radioHit, radioDist)) {
+					gPointingHands |= (1u << hand);
 					gInteractingHands |= (1u << hand);
 					gLaserActive = true;
 					const HitTarget rayHit = HitTest(px, py, gActiveTopTab, visibleRows, stepperFlags);
@@ -1291,6 +1297,9 @@ void Render() {
 				if(gHeldHand == hand || !(gInteractingHands & (1u << hand))) continue;
 				CVector from, dir;
 				if(!GetHandWorldPose(hand, false, from, dir)) continue;
+				CVector tip;
+				if(IsPointingHand(hand) && OculusVR::GetTrackedIndexTip(hand, &tip))
+					from = tip;
 				const CVector delta = from - p.origin;
 				float px = 0.0f, py = 0.0f, t = 0.0f;
 				CVector end;

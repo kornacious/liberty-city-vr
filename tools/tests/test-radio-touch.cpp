@@ -43,7 +43,7 @@ namespace QuestRadio {
 using RadioBoard::Placement;
 struct Plane { CVector origin,right={1,0,0},up={0,1,0},normal={0,0,1}; float width=.4f; };
 bool touchMode=false,interacting=false,xDown=false,triggerDown[2]={true,true};
-unsigned interactingHands=0, blockedHandsMask=0;
+unsigned interactingHands=0, pointingHands=0, blockedHandsMask=0;
 bool boardAvailable=true,vehicle=true,visible=true,edit=false,modelTarget=false;
 RadioBoard::Touch touch[2];
 int hover=-1,modelId=1,activations=0,last=-1;
@@ -59,11 +59,12 @@ void CloseEditor(){edit=false;} void BeginEdit(){edit=true;} void SavePlacement(
 bool Write(const std::string&,int,const Placement&){return false;}
 }
 namespace VRHandModel {
-constexpr int HAND_COUNT=2,POSE_COUNT=4;
-struct Vertex { CVector position[4]; };
-struct HandMesh { size_t indexTip=0; std::vector<Vertex> vertices; } gHands[2];
+constexpr int HAND_COUNT=2,POSE_COUNT_V1=4,POSE_COUNT_V2=9,MAX_POSE_COUNT=9;
+struct Vertex { CVector position[MAX_POSE_COUNT]; };
+struct HandMesh { int gridSize=2; size_t indexTip=0; std::vector<Vertex> vertices; } gHands[2];
 bool meshAvailable=true;
 bool LoadHand(int) { return meshAvailable; } bool LoadAlbedo() { return meshAvailable; }
+inline void ApplyPdaHandRotation(int, CVector&, CVector&, CVector&) {}
 }
 #include "radio-touch-production.inc"
 void Finger(int hand,int button,float depth,float width=.4f) {

@@ -266,6 +266,8 @@ static ArmSolveAnchor gArmSolve[2];
 static RigidWeaponHandLink gRigidWeaponLink[2];
 static CMatrix gSolvedHandWorld[2];
 static bool gSolvedHandValid[2];
+static CVector gSolvedForearmDir[2];
+static bool gSolvedForearmValid[2];
 
 static bool gVehicleNeckValid;
 static CVehicle *gVehicleNeckVehicle;
@@ -1223,6 +1225,8 @@ void Reset(void)
 	gRigidWeaponLink[1] = RigidWeaponHandLink();
 	gSolvedHandValid[0] = false;
 	gSolvedHandValid[1] = false;
+	gSolvedForearmValid[0] = false;
+	gSolvedForearmValid[1] = false;
 	gVehicleNeckValid = false;
 	gVehicleNeckVehicle = nil;
 	gBikeBodyVehicle = nil;
@@ -1244,6 +1248,7 @@ void ResetVehicleTransition(void)
 		gWrist[i].clickDown = false;
 		gWrist[i].lastPoseValid = false;
 		gSolvedHandValid[i] = false;
+		gSolvedForearmValid[i] = false;
 		gRigidWeaponLink[i] = RigidWeaponHandLink();
 	}
 
@@ -1308,6 +1313,24 @@ GetSolvedHandWorldBasis(int hand, CVector *position, CVector *right,
 	right->Normalise();
 	up->Normalise();
 	forward->Normalise();
+	return true;
+#endif
+}
+
+bool
+GetSolvedForearmDirection(int hand, CVector *direction)
+{
+#if !(defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) || !defined(GTA_VR_WEAPONS)
+	(void)hand;
+	(void)direction;
+	return false;
+#else
+	if(hand < 0 || hand > 1 || !direction || !gSolvedForearmValid[hand])
+		return false;
+	*direction = gSolvedForearmDir[hand];
+	if(direction->MagnitudeSqr() <= 1.0e-8f)
+		return false;
+	direction->Normalise();
 	return true;
 #endif
 }
@@ -1761,6 +1784,7 @@ static void ApplySkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 		   physicalPitchAxis[handIndex], pitchWeaponHand,
 		   handGrip[handIndex], weaponSupportLocked[handIndex])){
 			RwMatrix &finalHand = mats[arms[handIndex].hand];
+			RwMatrix &finalForearm = mats[arms[handIndex].forearm];
 			gSolvedHandWorld[handIndex].GetPosition() =
 				CVector(finalHand.pos);
 			gSolvedHandWorld[handIndex].GetRight() =
@@ -1771,8 +1795,17 @@ static void ApplySkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 				CVector(finalHand.at);
 			OrthonormaliseBasis(gSolvedHandWorld[handIndex]);
 			gSolvedHandValid[handIndex] = true;
+			CVector forearmDir = CVector(finalHand.pos) - CVector(finalForearm.pos);
+			if(forearmDir.MagnitudeSqr() > 1.0e-6f){
+				forearmDir.Normalise();
+				gSolvedForearmDir[handIndex] = forearmDir;
+				gSolvedForearmValid[handIndex] = true;
+			}else{
+				gSolvedForearmValid[handIndex] = false;
+			}
 		}else{
 			gSolvedHandValid[handIndex] = false;
+			gSolvedForearmValid[handIndex] = false;
 		}
 	}
 }
@@ -2076,8 +2109,17 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 			gSolvedHandWorld[handIndex].GetForward() = CVector(handMat.at);
 			OrthonormaliseBasis(gSolvedHandWorld[handIndex]);
 			gSolvedHandValid[handIndex] = true;
+			CVector forearmDir = CVector(handMat.pos) - CVector(forearmMat.pos);
+			if(forearmDir.MagnitudeSqr() > 1.0e-6f){
+				forearmDir.Normalise();
+				gSolvedForearmDir[handIndex] = forearmDir;
+				gSolvedForearmValid[handIndex] = true;
+			}else{
+				gSolvedForearmValid[handIndex] = false;
+			}
 		}else{
 			gSolvedHandValid[handIndex] = false;
+			gSolvedForearmValid[handIndex] = false;
 		}
 	}
 }
@@ -2126,6 +2168,8 @@ void Apply(CPed *ped)
 	if(gVehicleTransitionActive && isSkinned){
 		gSolvedHandValid[0] = false;
 		gSolvedHandValid[1] = false;
+		gSolvedForearmValid[0] = false;
+		gSolvedForearmValid[1] = false;
 		gRigidWeaponLink[0] = RigidWeaponHandLink();
 		gRigidWeaponLink[1] = RigidWeaponHandLink();
 		return;
@@ -2157,6 +2201,8 @@ void Apply(CPed *ped)
 
 	gSolvedHandValid[0] = false;
 	gSolvedHandValid[1] = false;
+	gSolvedForearmValid[0] = false;
+	gSolvedForearmValid[1] = false;
 
 	if(isSkinned){
 		ApplySkinned(ped, onFootIK, vehicleIK);

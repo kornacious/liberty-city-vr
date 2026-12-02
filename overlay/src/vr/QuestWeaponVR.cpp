@@ -205,23 +205,23 @@ static const BuiltInWeaponDefaults gBuiltInWeaponV050Overrides[] = {
 // Classic table above; user INI data still has higher priority.
 static const BuiltInWeaponSetDefaults gBuiltInWeaponSetDefaults[] = {
 	{ WEAPONTYPE_COLT45, ModelSets::MODEL_SET_MODERN, {
-		{ { 0,-3,-7, 2,10,-8, 0,0,0, -4,16,-8 }, { 0,60,-10 } },
-		{ { 0,-3,-7, -2,10,-8, 0,0,0, -4,16,-8 }, { 0,60,-10 } } } },
+		{ { 2,-8,-7, 2,10,-8, 0,0,0, -4,16,-8 }, { 0,60,-10 } },
+		{ { 2,-8,-7, -2,10,-8, 0,0,0, -4,16,-8 }, { 0,60,-10 } } } },
 	{ WEAPONTYPE_SHOTGUN, ModelSets::MODEL_SET_MODERN, {
-		{ { 3,1,-10, 0,7,0, 0,0,0, 2,19,11 }, { 0,60,-10 } },
-		{ { 3,1,-10, 0,7,0, 0,0,0, 2,19,11 }, { 0,60,-10 } } } },
+		{ { 5,-4,-10, 0,7,0, 0,0,0, 2,19,11 }, { 0,60,-10 } },
+		{ { 5,-4,-10, 0,7,0, 0,0,0, 2,19,11 }, { 0,60,-10 } } } },
 	{ WEAPONTYPE_UZI, ModelSets::MODEL_SET_MODERN, {
-		{ { 0,-3,-10, 2,9,0, -10,-1,0, 0,18,14 }, { 0,60,-10 } },
-		{ { 0,-3,-10, -2,9,0, -10,1,0, 0,18,14 }, { 0,60,-10 } } } },
+		{ { 2,-8,-10, 2,9,0, -10,-1,0, 0,18,14 }, { 0,60,-10 } },
+		{ { 2,-8,-10, -2,9,0, -10,1,0, 0,18,14 }, { 0,60,-10 } } } },
 	{ WEAPONTYPE_M16, ModelSets::MODEL_SET_MODERN, {
-		{ { 5,0,-12, 2,16,48, 2,0,0, 0,0,11 }, { -1,41,-20 } },
-		{ { 1,-5,-8, -2,16,48, 2,0,0, 0,0,11 }, { -1,41,-20 } } } },
+		{ { 7,-5,-12, 2,16,48, 2,0,0, 0,0,11 }, { -1,41,-20 } },
+		{ { 3,-10,-8, -2,16,48, 2,0,0, 0,0,11 }, { -1,41,-20 } } } },
 	{ WEAPONTYPE_AK47, ModelSets::MODEL_SET_MODERN, {
-		{ { -1,0,-11, 2,8,87, 1,-3,0, 0,8,11 }, { 0,51,-7 } },
-		{ { 1,-6,-12, -2,8,87, 1,3,0, 0,8,11 }, { 0,50,-6 } } } },
+		{ { 1,-5,-11, 2,8,87, 1,-3,0, 0,8,11 }, { 0,51,-7 } },
+		{ { 3,-11,-12, -2,8,87, 1,3,0, 0,8,11 }, { 0,50,-6 } } } },
 	{ WEAPONTYPE_ROCKETLAUNCHER, ModelSets::MODEL_SET_MODERN, {
-		{ { -2,26,-11, 4,15,71, 0,0,0, 0,0,0 }, { 0,60,-10 } },
-		{ { -2,26,-11, -4,15,71, 0,0,0, 0,0,0 }, { 0,45,-10 } } } },
+		{ { 0,21,-11, 4,15,71, 0,0,0, 0,0,0 }, { 0,60,-10 } },
+		{ { 0,21,-11, -4,15,71, 0,0,0, 0,0,0 }, { 0,45,-10 } } } },
 };
 
 // PC v0.5.0 support-hand profiles. The socket is RIGHT-canonical and bound to
@@ -3996,9 +3996,9 @@ GetTrackedVisualHandMatrix(int hand, CMatrix *matrix, float *grip,
 	// the anchor the wheel maths and the grab test run against.
 	ApplyQuestWheelHandPullBack(hand, matrix);
 	if(QuestPda::IsHeldInHand(hand)){
-		if(grip) *grip = 0.90f;
-		if(trigger) *trigger = 0.70f;
-	}else if(QuestPda::IsPointingHand(hand)){
+		if(grip) *grip = 0.78f;
+		if(trigger) *trigger = 0.55f;
+	}else if(QuestPda::IsPointingHand(hand) || QuestRadio::IsPointingHand(hand)){
 		if(grip) *grip = 1.0f;
 		if(trigger) *trigger = 0.0f;
 	}

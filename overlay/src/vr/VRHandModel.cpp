@@ -6,6 +6,9 @@
 #include "rtpng.h"
 #include "VRHandModel.h"
 #include "QuestPda.h"
+#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
+#include "VrBodyIK.h"
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -19,7 +22,9 @@ namespace
 {
 enum {
 	HAND_COUNT = 2,
-	POSE_COUNT = 4,
+	POSE_COUNT_V1 = 4,
+	POSE_COUNT_V2 = 9,
+	MAX_POSE_COUNT = POSE_COUNT_V2,
 	MAX_VERTEX_COUNT = 65535,
 	MAX_INDEX_COUNT = 1000000
 };
@@ -32,18 +37,26 @@ struct DiskHeader
 	uint32 indexCount;
 };
 
-struct DiskVertex
+struct DiskVertexV1
 {
-	float position[POSE_COUNT][3];
-	float normal[POSE_COUNT][3];
+	float position[POSE_COUNT_V1][3];
+	float normal[POSE_COUNT_V1][3];
+	float u;
+	float v;
+};
+
+struct DiskVertexV2
+{
+	float position[POSE_COUNT_V2][3];
+	float normal[POSE_COUNT_V2][3];
 	float u;
 	float v;
 };
 
 struct HandVertex
 {
-	CVector position[POSE_COUNT];
-	CVector normal[POSE_COUNT];
+	CVector position[MAX_POSE_COUNT];
+	CVector normal[MAX_POSE_COUNT];
 	float u;
 	float v;
 };
@@ -52,12 +65,13 @@ struct HandMesh
 {
 	bool attempted;
 	bool loaded;
+	int gridSize;
 	size_t indexTip=0;
 	std::vector<HandVertex> vertices;
 	std::vector<RwImVertexIndex> indices;
 	std::vector<RwIm3DVertex> renderVertices;
 
-	HandMesh(void) : attempted(false), loaded(false) {}
+	HandMesh(void) : attempted(false), loaded(false), gridSize(2) {}
 };
 
 HandMesh gHands[HAND_COUNT];
@@ -65,7 +79,8 @@ RwTexture *gAlbedo;
 bool gAlbedoAttempted;
 
 static_assert(sizeof(DiskHeader) == 16, "Unexpected UXRH header layout");
-static_assert(sizeof(DiskVertex) == sizeof(float)*26, "Unexpected UXRH vertex layout");
+static_assert(sizeof(DiskVertexV1) == sizeof(float)*26, "Unexpected UXRH v1 vertex layout");
+static_assert(sizeof(DiskVertexV2) == sizeof(float)*56, "Unexpected UXRH v2 vertex layout");
 
 float
 Clamp01(float value)
@@ -109,7 +124,8 @@ LoadHand(int hand)
 
 	DiskHeader header;
 	bool ok = ReadExact(file, &header, sizeof(header));
-	if(!ok || memcmp(header.magic, "UXRH", 4) != 0 || header.version != 1 ||
+	if(!ok || memcmp(header.magic, "UXRH", 4) != 0 ||
+	   (header.version != 1 && header.version != 2) ||
 	   header.vertexCount == 0 || header.vertexCount > MAX_VERTEX_COUNT ||
 	   header.indexCount == 0 || header.indexCount > MAX_INDEX_COUNT ||
 	   header.indexCount % 3 != 0){
@@ -117,22 +133,39 @@ LoadHand(int hand)
 		return false;
 	}
 
+	const int poseCount = header.version == 2 ? POSE_COUNT_V2 : POSE_COUNT_V1;
+	mesh.gridSize = header.version == 2 ? 3 : 2;
 	mesh.vertices.resize(header.vertexCount);
 	mesh.indices.resize(header.indexCount);
 	mesh.renderVertices.resize(header.vertexCount);
 	for(uint32 i = 0; i < header.vertexCount && ok; i++){
-		DiskVertex vertex;
-		ok = ReadExact(file, &vertex, sizeof(vertex));
-		if(!ok)
-			break;
-		for(int pose = 0; pose < POSE_COUNT; pose++){
-			mesh.vertices[i].position[pose] = CVector(
-				vertex.position[pose][0], vertex.position[pose][1], vertex.position[pose][2]);
-			mesh.vertices[i].normal[pose] = CVector(
-				vertex.normal[pose][0], vertex.normal[pose][1], vertex.normal[pose][2]);
+		if(header.version == 2){
+			DiskVertexV2 vertex;
+			ok = ReadExact(file, &vertex, sizeof(vertex));
+			if(!ok)
+				break;
+			for(int pose = 0; pose < poseCount; pose++){
+				mesh.vertices[i].position[pose] = CVector(
+					vertex.position[pose][0], vertex.position[pose][1], vertex.position[pose][2]);
+				mesh.vertices[i].normal[pose] = CVector(
+					vertex.normal[pose][0], vertex.normal[pose][1], vertex.normal[pose][2]);
+			}
+			mesh.vertices[i].u = vertex.u;
+			mesh.vertices[i].v = vertex.v;
+		}else{
+			DiskVertexV1 vertex;
+			ok = ReadExact(file, &vertex, sizeof(vertex));
+			if(!ok)
+				break;
+			for(int pose = 0; pose < poseCount; pose++){
+				mesh.vertices[i].position[pose] = CVector(
+					vertex.position[pose][0], vertex.position[pose][1], vertex.position[pose][2]);
+				mesh.vertices[i].normal[pose] = CVector(
+					vertex.normal[pose][0], vertex.normal[pose][1], vertex.normal[pose][2]);
+			}
+			mesh.vertices[i].u = vertex.u;
+			mesh.vertices[i].v = vertex.v;
 		}
-		mesh.vertices[i].u = vertex.u;
-		mesh.vertices[i].v = vertex.v;
 	}
 	if(ok)
 		ok = ReadExact(file, &mesh.indices[0], mesh.indices.size()*sizeof(mesh.indices[0]));
@@ -152,11 +185,13 @@ LoadHand(int hand)
 		return false;
 	}
 	mesh.loaded = true;
-	// Pose 1 closes the other fingers but leaves the index extended. Its most
-	// distal surface vertex is the touch point, shared by every animated pose.
+	// The grip=1, trigger=0 pose closes the other fingers while leaving the
+	// index extended (pose 1 in v1, pose 6 in v2's 3x3 grid). Its most distal
+	// surface vertex is the touch point, shared by every animated pose.
+	const int pointPose = mesh.gridSize == 3 ? 6 : 1;
 	mesh.indexTip=0;
 	for(size_t i=1; i<mesh.vertices.size(); ++i)
-		if(mesh.vertices[i].position[1].x>mesh.vertices[mesh.indexTip].position[1].x)
+		if(mesh.vertices[i].position[pointPose].x>mesh.vertices[mesh.indexTip].position[pointPose].x)
 			mesh.indexTip=i;
 	return true;
 }
@@ -193,8 +228,25 @@ LoadAlbedo(void)
 }
 
 CVector
-InterpolatePose(const CVector pose[POSE_COUNT], float grip, float trigger)
+InterpolatePose(const CVector pose[MAX_POSE_COUNT], int gridSize, float grip, float trigger)
 {
+	if(gridSize == 3){
+		const float gs = grip * 2.0f;
+		const float ts = trigger * 2.0f;
+		const int gi = gs < 1.0f ? 0 : 1;
+		const int ti = ts < 1.0f ? 0 : 1;
+		const float gu = gs - (float)gi;
+		const float tu = ts - (float)ti;
+		const int i00 = gi * 3 + ti;
+		const int i10 = (gi + 1) * 3 + ti;
+		const int i01 = gi * 3 + (ti + 1);
+		const int i11 = (gi + 1) * 3 + (ti + 1);
+		const float w00 = (1.0f - gu) * (1.0f - tu);
+		const float w10 = gu * (1.0f - tu);
+		const float w01 = (1.0f - gu) * tu;
+		const float w11 = gu * tu;
+		return pose[i00]*w00 + pose[i10]*w10 + pose[i01]*w01 + pose[i11]*w11;
+	}
 	const float openWeight = (1.0f-grip)*(1.0f-trigger);
 	const float gripWeight = grip*(1.0f-trigger);
 	const float triggerWeight = (1.0f-grip)*trigger;
@@ -281,7 +333,7 @@ IndexTip(int hand, const CVector &position, const CVector &rightIn,
     grip=Clamp01(grip); trigger=Clamp01(trigger);
     if(LoadHand(hand) && LoadAlbedo()) {
         const HandMesh &mesh=gHands[hand];
-        const CVector local=InterpolatePose(mesh.vertices[mesh.indexTip].position,grip,trigger);
+        const CVector local=InterpolatePose(mesh.vertices[mesh.indexTip].position,mesh.gridSize,grip,trigger);
         *tip=position+forward*(local.x-.055f)+right*local.z-up*local.y;
     } else {
         // Same two index segments as the procedural fallback in main.cpp.
@@ -321,21 +373,71 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 	const float tcDirG = 0.50f + 0.50f*Clamp01(CTimeCycle::GetDirectionalGreen()*1.25f + 0.20f);
 	const float tcDirB = 0.50f + 0.50f*Clamp01(CTimeCycle::GetDirectionalBlue()*1.25f + 0.20f);
 
+	// Build a minimal-twist forearm-aligned basis anchored at the wrist pivot so
+	// the darkened wrist stub stays welded inside Claude's sleeve and bends
+	// smoothly across the wrist crease instead of poking out when rotated.
+	const CVector wristPivot = position - forward * 0.055f;
+	CVector armForward = forward, armRight = right, armUp = up;
+	bool hasForearm = false;
+#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
+	CVector solvedForearm;
+	if(VrBodyIK::GetSolvedForearmDirection(hand, &solvedForearm)){
+		const float cosAngle = DotProduct(forward, solvedForearm);
+		if(cosAngle > -0.85f){
+			armForward = solvedForearm;
+			const CVector axis = CrossProduct(forward, armForward);
+			const float sinLenSq = axis.MagnitudeSqr();
+			if(sinLenSq > 1.0e-6f){
+				const float sinLen = sqrtf(sinLenSq);
+				const CVector k = axis * (1.0f / sinLen);
+				const float c = cosAngle;
+				const float oneMinusC = 1.0f - c;
+				auto swing = [&](const CVector &v) {
+					return v * c + CrossProduct(k, v) * sinLen + k * (DotProduct(k, v) * oneMinusC);
+				};
+				armRight = swing(right);
+				armUp = swing(up);
+				armRight -= armForward * DotProduct(armRight, armForward);
+				armUp -= armForward * DotProduct(armUp, armForward);
+				if(armRight.MagnitudeSqr() > 1.0e-6f && armUp.MagnitudeSqr() > 1.0e-6f){
+					armRight.Normalise();
+					armUp.Normalise();
+					hasForearm = true;
+				}
+			}
+		}
+	}
+#endif
+
 	for(size_t i = 0; i < mesh.vertices.size(); i++){
 		const HandVertex &source = mesh.vertices[i];
-		const CVector localPosition = InterpolatePose(source.position, grip, trigger);
-		CVector localNormal = InterpolatePose(source.normal, grip, trigger);
+		const CVector localPosition = InterpolatePose(source.position, mesh.gridSize, grip, trigger);
+		CVector localNormal = InterpolatePose(source.normal, mesh.gridSize, grip, trigger);
 		if(localNormal.MagnitudeSqr() > 0.000001f)
 			localNormal.Normalise();
 
-		// UltimateXR's baked model uses +X along the fingers, +Y along the
-		// palm normal and +Z across the palm. Position the wrist 5.5 cm behind
-		// the OpenXR controller origin to match the former procedural hand.
-		const CVector worldPosition = position +
-			forward*(localPosition.x-0.055f) +
-			right*localPosition.z - up*localPosition.y;
-		CVector worldNormal = forward*localNormal.x +
-			right*localNormal.z - up*localNormal.y;
+		// Local +X runs along the fingers, +Y along the palm normal and +Z across
+		// the palm. Anchor the wrist pivot 5.5 cm behind the controller origin.
+		const CVector handOffset = forward * localPosition.x +
+			right * localPosition.z - up * localPosition.y;
+		CVector worldPosition;
+		CVector worldNormal;
+		if(hasForearm && localPosition.x < 0.020f){
+			const float wt = Clamp01((localPosition.x + 0.014f) / 0.034f);
+			const float w = wt * wt * (3.0f - 2.0f * wt);
+			const CVector armOffset = armForward * localPosition.x +
+				armRight * localPosition.z - armUp * localPosition.y;
+			worldPosition = wristPivot + armOffset * (1.0f - w) + handOffset * w;
+			const CVector handNrm = forward * localNormal.x +
+				right * localNormal.z - up * localNormal.y;
+			const CVector armNrm = armForward * localNormal.x +
+				armRight * localNormal.z - armUp * localNormal.y;
+			worldNormal = armNrm * (1.0f - w) + handNrm * w;
+		}else{
+			worldPosition = wristPivot + handOffset;
+			worldNormal = forward * localNormal.x +
+				right * localNormal.z - up * localNormal.y;
+		}
 		if(worldNormal.MagnitudeSqr() > 0.000001f)
 			worldNormal.Normalise();
 		const float diffuse = DotProduct(worldNormal, lightDirection);

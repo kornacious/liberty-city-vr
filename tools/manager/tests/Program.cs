@@ -336,6 +336,17 @@ await Test("Windows data preparation isolates assets and refuses overwrites or o
     File.WriteAllText(Path.Combine(output,"vehicle_placements.template.ini"),"template");
     Workflows.RefreshWindowsPortFiles(repository,output,default);
     Assert(File.ReadAllText(Path.Combine(output,"vehicle_placements.personal.ini"))=="personal" && File.ReadAllText(Path.Combine(output,"vehicle_placements.template.ini"))=="template");
+    // RefreshWindowsPortFiles also refreshes and re-seals existing managed variants.
+    var pcVariant = Path.Combine(output,"variants","pc");
+    foreach(var req in VariantInstaller.Required) { var p = Paths.Child(pcVariant,req); Directory.CreateDirectory(Path.GetDirectoryName(p)!); File.WriteAllText(p,"req"); }
+    var oldHand = Paths.Child(pcVariant,"models/vrhands/bighandleft.uxrh");
+    Directory.CreateDirectory(Path.GetDirectoryName(oldHand)!); File.WriteAllText(oldHand,"old-v1");
+    VariantInstaller.Seal(pcVariant,"pc");
+    var newHandSrc = Paths.Child(repository,"overlay/gamefiles/models/vrhands/BigHandLeft.uxrh");
+    Directory.CreateDirectory(Path.GetDirectoryName(newHandSrc)!); File.WriteAllText(newHandSrc,"new-v2-hand");
+    Workflows.RefreshWindowsPortFiles(repository,output,default);
+    Assert(File.ReadAllText(oldHand)=="new-v2-hand");
+    VariantInstaller.Validate(pcVariant,"pc");
     Assert(!File.Exists(Path.Combine(output,"re3.ini")));
     Assert(File.ReadAllText(Path.Combine(retail,"re3.ini"))=="original preferences");
     Throws<IOException>(()=>Workflows.PrepareWindowsData(repository,retail,output,default));
