@@ -147,6 +147,14 @@ void TogglePause() { if(active) { userPaused=!userPaused; platform::audioPauseSt
 bool UserPaused() { return userPaused; }
 const char *Title() { return title.c_str(); }
 const char *Status() { return status; }
+std::vector<TrackInfo> GetTracks() {
+    std::vector<TrackInfo> out;
+    out.reserve(library.tracks.size());
+    for(const auto &t : library.tracks) {
+        out.push_back({root + "/" + t.name, t.display, t.duration, t.failed});
+    }
+    return out;
+}
 void Service() {
     uint32_t clock=CTimer::GetTimeInMillisecondsPauseMode();
     if(clock-lastMarkerCheck>1000) {

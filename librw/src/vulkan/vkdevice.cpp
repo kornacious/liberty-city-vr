@@ -123,9 +123,16 @@ static VkImage gFullDensityFdmImage;
 static VkDeviceMemory gFullDensityFdmMemory;
 static VkImageView gFullDensityFdmView;
 static bool32 gScopeWanted, gScopeCapture, gScopeFrameValid;
+static bool32 gPdaCameraWanted, gPdaCameraCapture, gPdaCameraFrameValid;
+static bool32 gPdaCameraCullPoseValid, gPdaCameraCullProjValid, gPdaCameraCullProjDirty;
+static float32 gPdaCameraPosition[3], gPdaCameraRight[3], gPdaCameraUp[3], gPdaCameraForward[3];
+static float32 gPdaCameraFov = 1.0f, gPdaCameraAspect = 16.0f / 9.0f;
+static float32 gPdaCameraCullProj[16];
+static uint64 gFrameSubmitSerial = 0;
 static bool32 gMirrorCollect, gMirrorHands;
 static uint32 gMirrorFrame;
-static constexpr int32 MirrorTargetStart = WRIST_PANEL_COUNT+1;
+static constexpr int32 PdaCameraTargetIndex = WRIST_PANEL_COUNT+1;
+static constexpr int32 MirrorTargetStart = WRIST_PANEL_COUNT+2;
 static constexpr int32 PanelTargetCount = MirrorTargetStart+VEHICLE_MIRROR_COUNT*VEHICLE_MIRROR_RESOLUTION_COUNT;
 static struct MirrorHistory {
 	uint32 seen, updated;
@@ -139,7 +146,7 @@ static struct MirrorView {
 	float32 virtualEye[3];
 	float32 direction[3];
 } gMirrorViews[VEHICLE_MIRROR_COUNT];
-bool32 physicalScopeCaptureActive(void){return gScopeCapture || gMirrorCollect;}
+bool32 physicalScopeCaptureActive(void){return gScopeCapture || gMirrorCollect || gPdaCameraCapture;}
 
 void beginVehicleMirrors(bool32 resetHistory)
 {
@@ -150,15 +157,44 @@ void beginVehicleMirrors(bool32 resetHistory)
 
 void endVehicleMirrorCapture(void) { gMirrorCollect = 0; }
 
+static bool32 ensurePdaCameraCullProjection(void)
+{
+	if(!gPdaCameraCapture || !gPdaCameraCullPoseValid) return 0;
+	if(gPdaCameraCullProjDirty || !gPdaCameraCullProjValid){
+		float32 cullPos[3] = {
+			gPdaCameraPosition[0] - gPdaCameraForward[0] * 0.5f,
+			gPdaCameraPosition[1] - gPdaCameraForward[1] * 0.5f,
+			gPdaCameraPosition[2] - gPdaCameraForward[2] * 0.5f
+		};
+		const float32 cullFov = fminf(gPdaCameraFov + 0.35f, 2.40f);
+		gPdaCameraCullProjValid = PhysicalScopeMath::projection(
+			gPdaCameraCullProj, gvk.worldToPlay,
+			cullPos, gPdaCameraRight, gPdaCameraUp, gPdaCameraForward,
+			cullFov, gPdaCameraAspect);
+		gPdaCameraCullProjDirty = 0;
+	}
+	return gPdaCameraCullProjValid;
+}
+
 bool32 isVehicleMirrorWorldSphereVisible(const float32 centre[3], float32 radius)
 {
-	if(!gMirrorCollect) return 0;
+	const bool32 checkMirrors = gMirrorCollect != 0;
+	const bool32 checkPda = gPdaCameraCapture && ensurePdaCameraCullProjection();
+	if(!checkMirrors && !checkPda) return 0;
 	float32 sphere[4] = {0.0f, 0.0f, 0.0f, radius};
 	for(int i = 0; i < 3; i++)
 		sphere[i] = gvk.worldToPlay[i]*centre[0] + gvk.worldToPlay[4+i]*centre[1] +
 			gvk.worldToPlay[8+i]*centre[2] + gvk.worldToPlay[12+i];
-	for(const auto &view : gMirrorViews)
-		if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisible(view.projection, sphere)) return 1;
+	if(checkMirrors){
+		for(const auto &view : gMirrorViews)
+			if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisible(view.projection, sphere)) return 1;
+	}
+	if(checkPda){
+		float32 pdaSphere[4] = {
+			sphere[0], sphere[1], sphere[2], fmaxf(0.0f, radius) + 1.5f
+		};
+		if(PhysicalScopeMath::sphereVisible(gPdaCameraCullProj, pdaSphere)) return 1;
+	}
 	return 0;
 }
 static int32 gScopeDrawRole;
@@ -174,8 +210,9 @@ struct ScopeDraw {
 	bool32 skinned;
 	float32 bounds[4]; // play-space sphere; negative radius = immediate geometry
 	VkDescriptorSet neoTextures[2];
+	bool32 excludePda;
 };
-static std::vector<ScopeDraw> gScopeWorldDraws, gScopeLensDraws, gMirrorHandDraws;
+static std::vector<ScopeDraw> gScopeWorldDraws, gScopeLensDraws, gMirrorHandDraws, gPdaWeaponDraws;
 
 void setPhysicalScopeWanted(bool32 wanted) { gScopeWanted = wanted; }
 int32 setPhysicalScopeDrawRole(int32 role)
@@ -204,25 +241,32 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
     const uint32 *boneOffset, Atomic *atomic, const VkDescriptorSet *neoTextures)
 {
 	const bool32 hand = gScopeDrawRole == AUXILIARY_DRAW_MIRROR_HAND;
+	const bool32 weapon = gScopeDrawRole == AUXILIARY_DRAW_VR_WEAPON;
+	const bool32 pdaOnly = gScopeDrawRole == AUXILIARY_DRAW_PDA_ONLY;
+	const bool32 excludePda = gScopeDrawRole == AUXILIARY_DRAW_EXCLUDE_PDA;
 	if(gvk.wristPanelOffscreen || gScopeDrawRole == 1 ||
-	   (hand ? !gMirrorHands : !physicalScopeCaptureActive())) return 0;
+	   (hand ? !(gMirrorHands || gPdaCameraCapture) :
+	    (weapon || pdaOnly) ? !gPdaCameraCapture : !physicalScopeCaptureActive()))
+		return pdaOnly;
 	if(gScopeDrawRole == 2 && !gScopeFrameValid)
 		return 0;
 	const bool32 lens = gScopeDrawRole == 2 && gScopeFrameValid;
 	ScopeDraw draw = { pipeline, texture, push, vertices, indices,
 		vertexOffset, indexOffset, count, first, boneOffset ? *boneOffset : 0,
-		boneOffset != nil, {0.0f,0.0f,0.0f,-1.0f} };
+		boneOffset != nil, {0.0f,0.0f,0.0f,-1.0f}, {VK_NULL_HANDLE, VK_NULL_HANDLE}, excludePda };
 	if(neoTextures) memcpy(draw.neoTextures,neoTextures,sizeof(draw.neoTextures));
 	if(atomic){
 		const Sphere *sphere = atomic->getWorldBoundingSphere();
-		for(int i = 0; i < 3; i++)
-			draw.bounds[i] = gvk.worldToPlay[i]*sphere->center.x+
-				gvk.worldToPlay[4+i]*sphere->center.y+
-				gvk.worldToPlay[8+i]*sphere->center.z+gvk.worldToPlay[12+i];
-		draw.bounds[3] = sphere->radius;
+		if(sphere && sphere->radius > 0.0f){
+			for(int i = 0; i < 3; i++)
+				draw.bounds[i] = gvk.worldToPlay[i]*sphere->center.x+
+					gvk.worldToPlay[4+i]*sphere->center.y+
+					gvk.worldToPlay[8+i]*sphere->center.z+gvk.worldToPlay[12+i];
+			draw.bounds[3] = sphere->radius;
+		}
 	}
-	(hand ? gMirrorHandDraws : lens ? gScopeLensDraws : gScopeWorldDraws).push_back(draw);
-	return lens;
+	((weapon || pdaOnly) ? gPdaWeaponDraws : hand ? gMirrorHandDraws : lens ? gScopeLensDraws : gScopeWorldDraws).push_back(draw);
+	return lens || pdaOnly;
 }
 
 struct RetiredBuffer
@@ -2895,7 +2939,8 @@ static const struct {
 	{ 512, 192 },	// the status readout is a wide strip of small text
 	{ 256, 128 },	// the clock is four digits and a colon
 	{ 256, 128 },	// the ammo counter is reserve, a dash and a clip
-	{ 512, 512 }	// physical scope
+	{ 512, 512 },	// physical scope
+	{ 640, 480 }	// LovePad 2001 rear camera viewfinder
 };
 
 void getVehicleMirrorResolution(int32 mirror, int32 resolution, int32 &width, int32 &height)
@@ -3023,17 +3068,15 @@ destroyWristPanelTarget(WristPanelTarget &panel)
 }
 
 static bool32
-ensureWristPanelTarget(int32 index)
+ensureOffscreenTarget(WristPanelTarget &panel, int32 width, int32 height,
+                      bool32 createRaster, int32 labelIndex)
 {
-	WristPanelTarget &panel = gWristPanels[index];
 	if(panel.pass == gvk.renderPass && panel.framebuffer != VK_NULL_HANDLE)
 		return 1;
-	if(panel.failed || gvk.renderPass == VK_NULL_HANDLE)
+	if(panel.failed || gvk.renderPass == VK_NULL_HANDLE || width <= 0 || height <= 0)
 		return 0;
 	destroyWristPanelTarget(panel);
 
-	int32 width, height;
-	panelDimensions(index, width, height);
 	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	const bool32 hasThird = multisampled || gvk.sgsrMode != SGSR_OFF;
 	VkImageUsageFlags colourUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -3049,9 +3092,6 @@ ensureWristPanelTarget(int32 index)
 		gvk.sceneSamples, depthUsage, VK_IMAGE_ASPECT_DEPTH_BIT,
 		&panel.depth, &panel.depthMemory, &panel.depthView);
 	if(ok && hasThird){
-		// Under MSAA this is the resolve target, and the surface the finished
-		// panel is read back from; under SGSR it is a motion buffer nothing
-		// ever looks at.
 		VkImageUsageFlags extraUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 		if(multisampled)
 			extraUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -3083,19 +3123,27 @@ ensureWristPanelTarget(int32 index)
 		ok = vkCreateFramebuffer(gvk.device, &info, nil,
 			&panel.framebuffer) == VK_SUCCESS;
 	}
-	if(ok && panel.raster == nil){
+	if(ok && createRaster && panel.raster == nil){
 		panel.raster = Raster::create(width, height, 32,
 			Raster::C8888 | Raster::TEXTURE);
 		ok = panel.raster != nil;
 	}
 	if(!ok){
-		VKERR("wrist panel %d target could not be created", index);
+		VKERR("offscreen target %d could not be created", labelIndex);
 		panel.failed = 1;
 		destroyWristPanelTarget(panel);
 		return 0;
 	}
 	panel.pass = gvk.renderPass;
 	return 1;
+}
+
+static bool32
+ensureWristPanelTarget(int32 index)
+{
+	int32 width, height;
+	panelDimensions(index, width, height);
+	return ensureOffscreenTarget(gWristPanels[index], width, height, 1, index);
 }
 
 // Moves the finished panel out of the pass target and into the raster the game
@@ -3166,11 +3214,12 @@ copyWristPanelToRaster(WristPanelTarget &panel, VkImage source,
 
 static void
 replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection = nil,
-                 bool32 mirror = 0)
+                 bool32 mirror = 0, bool32 isPdaCamera = 0)
 {
 	const VkCommandBuffer cmd = gvk.frameCommands;
 	const VkPipelineLayout layout = getPipelineLayout();
 	for(const ScopeDraw &draw : draws){
+		if(isPdaCamera && draw.excludePda) continue;
 		if(projection && draw.bounds[3] >= 0.0f &&
 		   !(mirror ? VehicleMirrorProjection::sphereVisible(projection, draw.bounds) :
 		     PhysicalScopeMath::sphereVisible(projection, draw.bounds))) continue;
@@ -3202,21 +3251,122 @@ Raster *getPhysicalScopeRaster(void)
 		gWristPanels[WRIST_PANEL_COUNT].raster : nil;
 }
 
-static void
-renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
-                      const float32 *scopeProjection = nil, bool32 mirror = 0)
-{
-	WristPanelTarget &panel = gWristPanels[index];
-	if(!ensureWristPanelTarget(index))
-		return;
+static struct PdaCaptureState {
+	WristPanelTarget target;
+	int32 width = 0, height = 0;
+	VkImage readbackImage = VK_NULL_HANDLE;
+	VkDeviceMemory readbackMemory = VK_NULL_HANDLE;
+	VkBuffer stagingBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+	void *stagingMapped = nullptr;
+	VkDeviceSize stagingSize = 0;
+	bool32 readbackLayoutValid = 0;
+	bool32 pending = 0;
+	bool32 inFlight = 0;
+	uint32 frameIndex = 0;
+	uint64 submitSerial = 0;
+	int32 reqWidth = 0, reqHeight = 0;
+} gPdaCapture;
 
-	int32 width, height;
-	panelDimensions(index, width, height);
+static void
+destroyPdaCaptureResources(void)
+{
+	if(gvk.device == VK_NULL_HANDLE)
+		return;
+	destroyWristPanelTarget(gPdaCapture.target);
+	if(gPdaCapture.readbackImage)
+		vkDestroyImage(gvk.device, gPdaCapture.readbackImage, nil);
+	if(gPdaCapture.readbackMemory)
+		vkFreeMemory(gvk.device, gPdaCapture.readbackMemory, nil);
+	if(gPdaCapture.stagingMapped)
+		vkUnmapMemory(gvk.device, gPdaCapture.stagingMemory);
+	if(gPdaCapture.stagingBuffer)
+		vkDestroyBuffer(gvk.device, gPdaCapture.stagingBuffer, nil);
+	if(gPdaCapture.stagingMemory)
+		vkFreeMemory(gvk.device, gPdaCapture.stagingMemory, nil);
+	gPdaCapture = {};
+}
+
+static bool32
+ensurePdaCaptureTarget(int32 width, int32 height)
+{
+	if(width <= 0 || height <= 0 || gvk.renderPass == VK_NULL_HANDLE)
+		return 0;
+	if(gPdaCapture.width == width && gPdaCapture.height == height &&
+	   gPdaCapture.target.pass == gvk.renderPass &&
+	   gPdaCapture.target.framebuffer != VK_NULL_HANDLE &&
+	   gPdaCapture.readbackImage != VK_NULL_HANDLE &&
+	   gPdaCapture.stagingBuffer != VK_NULL_HANDLE)
+		return 1;
+
+	const bool32 pending = gPdaCapture.pending;
+	const int32 reqW = gPdaCapture.reqWidth;
+	const int32 reqH = gPdaCapture.reqHeight;
+	destroyPdaCaptureResources();
+	gPdaCapture.pending = pending;
+	gPdaCapture.reqWidth = reqW;
+	gPdaCapture.reqHeight = reqH;
+
+	if(!ensureOffscreenTarget(gPdaCapture.target, width, height, 0, -1))
+		return 0;
+
+	VkImageCreateInfo imageInfo = {};
+	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+	imageInfo.extent.width = (uint32)width;
+	imageInfo.extent.height = (uint32)height;
+	imageInfo.extent.depth = 1;
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = 1;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	if(vkCreateImage(gvk.device, &imageInfo, nil, &gPdaCapture.readbackImage) != VK_SUCCESS){
+		destroyPdaCaptureResources();
+		return 0;
+	}
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(gvk.device, gPdaCapture.readbackImage, &req);
+	uint32 memType = 0;
+	if(!findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &memType)){
+		destroyPdaCaptureResources();
+		return 0;
+	}
+	VkMemoryAllocateInfo allocInfo = {};
+	allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	allocInfo.allocationSize = req.size;
+	allocInfo.memoryTypeIndex = memType;
+	if(vkAllocateMemory(gvk.device, &allocInfo, nil, &gPdaCapture.readbackMemory) != VK_SUCCESS ||
+	   vkBindImageMemory(gvk.device, gPdaCapture.readbackImage, gPdaCapture.readbackMemory, 0) != VK_SUCCESS){
+		destroyPdaCaptureResources();
+		return 0;
+	}
+
+	const VkDeviceSize byteSize = (VkDeviceSize)width * (VkDeviceSize)height * 4u;
+	if(!createBuffer(byteSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	                 &gPdaCapture.stagingBuffer, &gPdaCapture.stagingMemory, nil) ||
+	   vkMapMemory(gvk.device, gPdaCapture.stagingMemory, 0, byteSize, 0, &gPdaCapture.stagingMapped) != VK_SUCCESS){
+		destroyPdaCaptureResources();
+		return 0;
+	}
+	gPdaCapture.stagingSize = byteSize;
+	gPdaCapture.width = width;
+	gPdaCapture.height = height;
+	return 1;
+}
+
+static VkImage
+renderOffscreenPass(WristPanelTarget &panel, int32 width, int32 height,
+                    int32 panelIndex, VkDescriptorSet scopeScene,
+                    const float32 *scopeProjection, bool32 mirror,
+                    bool32 includePdaFirstPerson = 0)
+{
 	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	VkImage source = multisampled ? panel.extra : panel.colour;
 	if(!panel.sourceLayoutValid){
-		// The pass expects to be handed back the layout it left behind, so the
-		// blit source starts out where the pass will want it.
 		VkImageMemoryBarrier barrier = {};
 		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 		barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -3235,8 +3385,6 @@ renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
 		panel.sourceLayoutValid = 1;
 	}
 
-	// Cleared to nothing, alpha included: the interface writes its own alpha
-	// where it draws, so what it does not cover stays transparent.
 	VkClearValue clears[3];
 	memset(clears, 0, sizeof(clears));
 	if(scopeScene){
@@ -3275,14 +3423,241 @@ renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
 	gvk.wristPanelOffscreen = 1;
 	if(scopeScene){
 		rebindEnvironmentDescriptor(gvk.frameCommands);
-		replayScopeDraws(gScopeWorldDraws, scopeProjection, mirror);
-		if(mirror) replayScopeDraws(gMirrorHandDraws, scopeProjection, 1);
-	}else
-		gvk.wristPanelRenderer[index]();
+		replayScopeDraws(gScopeWorldDraws, scopeProjection, mirror, includePdaFirstPerson);
+		if(mirror || includePdaFirstPerson) replayScopeDraws(gMirrorHandDraws, scopeProjection, mirror, includePdaFirstPerson);
+		if(includePdaFirstPerson) replayScopeDraws(gPdaWeaponDraws, scopeProjection, 0, 1);
+	}else if(panelIndex >= 0)
+		gvk.wristPanelRenderer[panelIndex]();
 	gvk.wristPanelOffscreen = 0;
 	flushStaticInstances();
 	vkCmdEndRenderPass(gvk.frameCommands);
+	return source;
+}
+
+static void
+renderWristPanelTarget(int32 index, VkDescriptorSet scopeScene = VK_NULL_HANDLE,
+                      const float32 *scopeProjection = nil, bool32 mirror = 0,
+                      bool32 includePdaFirstPerson = 0)
+{
+	WristPanelTarget &panel = gWristPanels[index];
+	if(!ensureWristPanelTarget(index))
+		return;
+
+	int32 width, height;
+	panelDimensions(index, width, height);
+	VkImage source = renderOffscreenPass(panel, width, height, index, scopeScene, scopeProjection, mirror, includePdaFirstPerson);
 	copyWristPanelToRaster(panel, source, width, height);
+}
+
+void setPdaCameraWanted(bool32 wanted)
+{
+	gPdaCameraWanted = wanted;
+	if(!wanted)
+		gPdaCameraCullPoseValid = gPdaCameraCullProjValid = gPdaCameraCullProjDirty = 0;
+}
+bool32 isPdaCameraCaptureActive(void) { return gPdaCameraCapture; }
+
+void setPdaCameraFrame(const float32 position[3], const float32 right[3],
+    const float32 up[3], const float32 forward[3], float32 verticalFov, float32 aspect)
+{
+	if((!gPdaCameraWanted && !gPdaCameraCapture) || !position || !right || !up || !forward) return;
+	memcpy(gPdaCameraPosition, position, sizeof(gPdaCameraPosition));
+	memcpy(gPdaCameraRight, right, sizeof(gPdaCameraRight));
+	memcpy(gPdaCameraUp, up, sizeof(gPdaCameraUp));
+	memcpy(gPdaCameraForward, forward, sizeof(gPdaCameraForward));
+	gPdaCameraFov = verticalFov;
+	gPdaCameraAspect = aspect;
+	gPdaCameraCullPoseValid = 1;
+	gPdaCameraCullProjDirty = 1;
+	if(!gPdaCameraCapture) return;
+	float32 test[16];
+	gPdaCameraFrameValid = PhysicalScopeMath::projection(test, gvk.worldToPlay,
+		position, right, up, forward, verticalFov, aspect);
+}
+
+Raster *getPdaCameraRaster(void)
+{
+	if(!gPdaCameraCapture || !gPdaCameraFrameValid) return nil;
+	return gWristPanels[PdaCameraTargetIndex].rasterFilled ?
+		gWristPanels[PdaCameraTargetIndex].raster : nil;
+}
+
+void getSceneResolution(int32 *widthOut, int32 *heightOut)
+{
+	if(widthOut) *widthOut = (int32)gvk.sceneWidth;
+	if(heightOut) *heightOut = (int32)gvk.sceneHeight;
+}
+
+bool32 requestPdaCameraCapture(int32 width, int32 height)
+{
+	if(!gvk.initialised || gPdaCapture.pending || gPdaCapture.inFlight) return 0;
+	if(width < 64 || height < 64 || width > 4096 || height > 4096) return 0;
+	gPdaCapture.reqWidth = width;
+	gPdaCapture.reqHeight = height;
+	gPdaCapture.pending = 1;
+	return 1;
+}
+
+bool32 pollPdaCameraCapture(uint8 **rgbaOut, int32 *widthOut, int32 *heightOut)
+{
+	if(!rgbaOut || !widthOut || !heightOut) return 0;
+	if(!gvk.initialised || !gPdaCapture.inFlight) return 0;
+	if(gFrameSubmitSerial < gPdaCapture.submitSerial) return 0;
+	const FrameContext &frame = gvk.frames[gPdaCapture.frameIndex];
+	if(frame.submissionPending && vkGetFenceStatus(gvk.device, frame.fence) != VK_SUCCESS)
+		return 0;
+	if(!gPdaCapture.stagingMapped || gPdaCapture.width <= 0 || gPdaCapture.height <= 0){
+		gPdaCapture.inFlight = 0;
+		return 0;
+	}
+	const size_t pixelCount = (size_t)gPdaCapture.width * (size_t)gPdaCapture.height;
+	uint8 *copy = new uint8[pixelCount * 4u];
+	const uint8 *src = static_cast<const uint8 *>(gPdaCapture.stagingMapped);
+	memcpy(copy, src, pixelCount * 4u);
+	for(size_t i = 3; i < pixelCount * 4u; i += 4u)
+		copy[i] = 255;
+	*rgbaOut = copy;
+	*widthOut = gPdaCapture.width;
+	*heightOut = gPdaCapture.height;
+	gPdaCapture.inFlight = 0;
+	return 1;
+}
+
+void releasePdaCameraCapture(uint8 *rgba)
+{
+	delete[] rgba;
+}
+
+static void
+buildPdaCameraScene(SceneData &scene, float32 aspect, int32 width, int32 height)
+{
+	scene = *getSceneData();
+	PhysicalScopeMath::projection(scene.viewProj[0], gvk.worldToPlay,
+		gPdaCameraPosition, gPdaCameraRight, gPdaCameraUp, gPdaCameraForward,
+		gPdaCameraFov, aspect);
+	memcpy(scene.viewProj[1], scene.viewProj[0], sizeof(scene.viewProj[0]));
+	memcpy(scene.previousViewProj, scene.viewProj, sizeof(scene.viewProj));
+	scene.reflectionParams[0] = scene.reflectionParams[1] = 0.0f;
+	scene.waterParams1[3] = 0.0f;
+	scene.lightCount[2] = (float32)width;
+	scene.lightCount[3] = (float32)height;
+	for(int i = 0; i < 3; i++)
+		scene.neoRimView[i] = gvk.worldToPlay[i]*gPdaCameraForward[0]+
+			gvk.worldToPlay[4+i]*gPdaCameraForward[1]+gvk.worldToPlay[8+i]*gPdaCameraForward[2];
+	for(int i = 0; i < 3; i++)
+		scene.im2dParams[i+1] = gvk.worldToPlay[i]*gPdaCameraPosition[0]+
+			gvk.worldToPlay[4+i]*gPdaCameraPosition[1]+
+			gvk.worldToPlay[8+i]*gPdaCameraPosition[2]+gvk.worldToPlay[12+i];
+}
+
+static void
+renderPdaCamera(void)
+{
+	if(!gPdaCameraCapture || !gPdaCameraFrameValid) return;
+
+	// 1. Live viewfinder texture (640x480)
+	{
+		int32 vw = 0, vh = 0;
+		panelDimensions(PdaCameraTargetIndex, vw, vh);
+		SceneData scene;
+		buildPdaCameraScene(scene, gPdaCameraAspect, vw, vh);
+		renderWristPanelTarget(PdaCameraTargetIndex,
+			uploadPhysicalScopeScene(scene, 1 + VEHICLE_MIRROR_COUNT),
+			scene.viewProj[0], 0, 1);
+	}
+
+	// 2. Single-shot high-resolution capture to staging buffer
+	if(gPdaCapture.pending && !gPdaCapture.inFlight){
+		gPdaCapture.pending = 0;
+		const int32 cw = gPdaCapture.reqWidth;
+		const int32 ch = gPdaCapture.reqHeight;
+		if(ensurePdaCaptureTarget(cw, ch)){
+			SceneData capScene;
+			buildPdaCameraScene(capScene, (float32)cw / (float32)ch, cw, ch);
+			VkImage source = renderOffscreenPass(gPdaCapture.target, cw, ch, -1,
+				uploadPhysicalScopeScene(capScene, 2 + VEHICLE_MIRROR_COUNT),
+				capScene.viewProj[0], 0, 1);
+
+			VkImageMemoryBarrier pre[2] = {};
+			pre[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			pre[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+			pre[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+			pre[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			pre[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			pre[0].image = source;
+			pre[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			pre[0].subresourceRange.levelCount = 1;
+			pre[0].subresourceRange.layerCount = gvk.viewCount;
+
+			pre[1] = pre[0];
+			pre[1].srcAccessMask = 0;
+			pre[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			pre[1].oldLayout = gPdaCapture.readbackLayoutValid ?
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+			pre[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			pre[1].image = gPdaCapture.readbackImage;
+			pre[1].subresourceRange.layerCount = 1;
+			vkCmdPipelineBarrier(gvk.frameCommands,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nil, 0, nil, 2, pre);
+
+			VkImageBlit blit = {};
+			blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			blit.srcSubresource.layerCount = 1;
+			blit.srcOffsets[1].x = cw;
+			blit.srcOffsets[1].y = ch;
+			blit.srcOffsets[1].z = 1;
+			blit.dstSubresource = blit.srcSubresource;
+			blit.dstOffsets[1] = blit.srcOffsets[1];
+			vkCmdBlitImage(gvk.frameCommands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				gPdaCapture.readbackImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				1, &blit, VK_FILTER_NEAREST);
+
+			VkImageMemoryBarrier mid[2] = {};
+			mid[0] = pre[0];
+			mid[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+			mid[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+			mid[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			mid[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+			mid[1] = pre[1];
+			mid[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			mid[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+			mid[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			mid[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			vkCmdPipelineBarrier(gvk.frameCommands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0, 0, nil, 0, nil, 2, mid);
+
+			VkBufferImageCopy copy = {};
+			copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			copy.imageSubresource.layerCount = 1;
+			copy.imageExtent.width = (uint32)cw;
+			copy.imageExtent.height = (uint32)ch;
+			copy.imageExtent.depth = 1;
+			vkCmdCopyImageToBuffer(gvk.frameCommands, gPdaCapture.readbackImage,
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, gPdaCapture.stagingBuffer, 1, &copy);
+
+			VkBufferMemoryBarrier hostBarrier = {};
+			hostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+			hostBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			hostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+			hostBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			hostBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			hostBarrier.buffer = gPdaCapture.stagingBuffer;
+			hostBarrier.offset = 0;
+			hostBarrier.size = gPdaCapture.stagingSize;
+			vkCmdPipelineBarrier(gvk.frameCommands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nil, 1, &hostBarrier, 0, nil);
+
+			gPdaCapture.readbackLayoutValid = 1;
+			gPdaCapture.frameIndex = gvk.activeFrame;
+			gPdaCapture.submitSerial = gFrameSubmitSerial + 1;
+			gPdaCapture.inFlight = 1;
+		}
+	}
 }
 
 bool32 setVehicleMirrorFrame(int32 mirror, const float32 centre[3],
@@ -3746,8 +4121,15 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	++gMirrorFrame;
 	beginVehicleMirrors();
 	gMirrorHandDraws.clear();
+	gPdaWeaponDraws.clear();
 	gScopeCapture = gScopeWanted && ensureWristPanelTarget(WRIST_PANEL_COUNT);
 	gScopeFrameValid = 0;
+	gPdaCameraCapture = gPdaCameraWanted && ensureWristPanelTarget(PdaCameraTargetIndex);
+	gPdaCameraFrameValid = 0;
+	if(!gPdaCameraCapture)
+		gPdaCameraCullPoseValid = gPdaCameraCullProjValid = gPdaCameraCullProjDirty = 0;
+	else
+		gPdaCameraCullProjDirty = 1;
 	gScopeDrawRole = 0;
 	gScopeWorldDraws.clear();
 	gScopeLensDraws.clear();
@@ -3944,6 +4326,7 @@ endFrame(void)
 	beginGpuProfilePass(GpuPassProfile::Scope);
 	renderPhysicalScope();
 	renderVehicleMirrors();
+	renderPdaCamera();
 	endGpuProfilePass(GpuPassProfile::Scope);
 	recordSpaceWarpPass(frame);
 	gSpaceWarpPendingMotionView = VK_NULL_HANDLE;
@@ -4128,6 +4511,7 @@ endFrame(void)
 	// frame command buffer belongs to FrameContext and is reset on slot reuse.
 	uploads.pop_back();
 	if(submitted == VK_SUCCESS){
+		++gFrameSubmitSerial;
 		frame.submissionPending = 1;
 		frame.timestampPending = frame.gpuTimingActive;
 		gvk.lastSubmittedFrame = gvk.activeFrame;
@@ -4144,6 +4528,7 @@ endFrame(void)
 			gvk.frames[i].timestampPending = 0;
 			flushRetired(i);
 		}
+		gPdaCapture.inFlight = 0;
 		gvk.hasSubmittedFrame = 0;
 		clearStaticArrayGeometry();
 		clearStaticArrayPages();
@@ -4332,6 +4717,7 @@ getFirstPersonPlayBasis(float32 px[3], float32 py[3], float32 pz[3])
 static void
 updateWorldToPlay(Camera *cam)
 {
+	gPdaCameraCullProjDirty = 1;
 	// First person: the anchor is the player's head in the world, not the
 	// follow camera. The basis is a fixed yaw latched at activation, so the
 	// game world stays still while the player physically turns; the head
@@ -5694,6 +6080,9 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 					gWristPanels[panel].raster = nil;
 				}
 			}
+			destroyPdaCaptureResources();
+			gPdaCameraCapture = gPdaCameraWanted = gPdaCameraFrameValid = 0;
+			gPdaCameraCullPoseValid = gPdaCameraCullProjValid = gPdaCameraCullProjDirty = 0;
 			if(gvk.postFxRenderPass) vkDestroyRenderPass(gvk.device, gvk.postFxRenderPass, nil);
 			if(gvk.motionRenderPass) vkDestroyRenderPass(gvk.device, gvk.motionRenderPass, nil);
 			if(gvk.sgsrConvertRenderPass)
@@ -5711,6 +6100,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			gScopeWorldDraws.clear();
 			gScopeLensDraws.clear();
 			gMirrorHandDraws.clear();
+			gPdaWeaponDraws.clear();
 			beginVehicleMirrors(1);
 			for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 				FrameContext &frame = gvk.frames[i];

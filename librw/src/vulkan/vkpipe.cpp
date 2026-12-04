@@ -2357,8 +2357,13 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 		                   0, sizeof(push), &push);
 
-		capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
+		const bool32 auxiliaryOnly = capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
 			header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets);
+		if(auxiliaryOnly){
+			i += batchMeshes - 1;
+			inst += batchMeshes - 1;
+			continue;
+		}
         if(DebugVisualization::Get().mesh != DebugVisualization::Wire || DebugVisualization::IsOverdraw()){
             countGpuProfileDraw(drawIndices, header->primType,profileFlags);
             vkCmdDrawIndexed(commandBuffer, drawIndices, 1, inst->offset / 2, 0, 0);

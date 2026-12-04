@@ -148,4 +148,28 @@ writePNG(Image *image, const char *filename)
 	free(raw);
 }
 
+#ifdef RW_VULKAN
+namespace vulkan {
+bool32 writeRgbaPng(const char *path, const uint8 *rgba, int32 width, int32 height)
+{
+	if(!path || !rgba || width <= 0 || height <= 0) return 0;
+	unsigned char *png = nil;
+	size_t pngSize = 0;
+	const unsigned err = lodepng_encode32(&png, &pngSize, rgba, (unsigned)width, (unsigned)height);
+	if(err || !png) {
+		if(png) free(png);
+		return 0;
+	}
+	FILE *f = fopen(path, "wb");
+	bool32 ok = 0;
+	if(f) {
+		ok = (fwrite(png, 1, pngSize, f) == pngSize) ? 1 : 0;
+		fclose(f);
+	}
+	free(png);
+	return ok;
+}
+}
+#endif
+
 }

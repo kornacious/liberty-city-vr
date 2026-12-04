@@ -2013,6 +2013,8 @@ UpdateWeaponTriggerEdges(bool blocked, uint32 blockedHands,
 		const bool pressed = !blocked &&
 			(useVehicleWeaponButton ||
 			 (blockedHands & (1u << hand)) == 0) &&
+			!QuestPda::IsHeldInHand(hand) &&
+			!QuestPda::ConsumesHandheldCameraControls(hand) &&
 			gPoseValid[hand] &&
 			(useVehicleWeaponButton ? input.b : !inVehicle &&
 			 (gTriggerPressed[hand] ? gTrigger[hand] >= 0.45f :
@@ -2308,7 +2310,8 @@ UpdateMelee()
 		   frame-gMeleeStrike[hand].frame > 1U)
 			gMeleeStrike[hand].pending = false;
 		if(!IsGameplayAvailable() || FindPlayerVehicle() ||
-		   !gPoseValid[hand] || IsSupportHand(hand)){
+		   !gPoseValid[hand] || IsSupportHand(hand) ||
+		   QuestPda::IsHeldInHand(hand)){
 			gMeleeStrike[hand].pending = false;
 			gMeleeMotion[hand] = MeleeMotion();
 			continue;
@@ -3983,9 +3986,8 @@ ApplyBikeVisualGripAlignment(int hand, CMatrix *matrix)
 	}
 }
 
-bool
-GetTrackedVisualHandMatrix(int hand, CMatrix *matrix, float *grip,
-	float *trigger)
+static bool
+BuildTrackedHandMatrixUnclamped(int hand, CMatrix *matrix, float *grip, float *trigger)
 {
 	if(!GetTrackedHandMatrix(hand, matrix, grip, trigger))
 		return false;
@@ -4001,6 +4003,43 @@ GetTrackedVisualHandMatrix(int hand, CMatrix *matrix, float *grip,
 	}else if(QuestPda::IsPointingHand(hand) || QuestRadio::IsPointingHand(hand)){
 		if(grip) *grip = 1.0f;
 		if(trigger) *trigger = 0.0f;
+	}
+	return true;
+}
+
+static bool
+ComputeIndexTipFromMatrix(int hand, const CMatrix &matrix, float grip, float trigger, CVector *tip, bool useIkWrist = true)
+{
+	if(!tip || hand < 0 || hand >= VR_HAND_COUNT) return false;
+	// Match RenderVrTrackedHand's basis and optional body-IK wrist exactly.
+	CVector up = matrix.GetRight() * (hand == 1 ? 1.f : -1.f), origin, forward;
+	if(!GetTrackedVisualHandAimRay(hand, &origin, &forward)) forward = matrix.GetUp();
+	if(forward.MagnitudeSqr() < .0001f) return false;
+	forward.Normalise(); up -= forward * DotProduct(up, forward);
+	if(up.MagnitudeSqr() < .0001f) up = matrix.GetRight() * (hand == 1 ? 1.f : -1.f);
+	up.Normalise(); CVector right = CrossProduct(up, forward); right.Normalise();
+	if(DotProduct(right, matrix.GetForward()) < 0) right *= -1.f;
+	CVector position = matrix.GetPosition();
+	if(useIkWrist && VrBodyIK::WeaponOwnershipActive() &&
+	   VrBodyIK::GetRigidWeaponHandBasis(hand, &position, &right, &up, &forward) && hand == 0) up *= -1.f;
+	return VRHandModel::IndexTip(hand, position, right, up, forward, grip, trigger, tip);
+}
+
+bool
+GetTrackedVisualHandMatrix(int hand, CMatrix *matrix, float *grip,
+	float *trigger)
+{
+	float g = 0.0f, t = 0.0f;
+	if(!BuildTrackedHandMatrixUnclamped(hand, matrix, &g, &t))
+		return false;
+	if(grip) *grip = g;
+	if(trigger) *trigger = t;
+	CVector rawTip;
+	if(AreTrackedHandsEnabled() &&
+	   !IsTrackedWeaponHeld(hand) && !IsTrackedDetonatorActive(hand) &&
+	   !IsImmersiveSteeringHandleGrabbed(hand) && !IsImmersiveBikeHandleGrabbed(hand) &&
+	   ComputeIndexTipFromMatrix(hand, *matrix, g, t, &rawTip, false)){
+		QuestPda::ApplyFingerCollision(hand, matrix->GetPosition(), rawTip);
 	}
 	return true;
 }
@@ -4026,6 +4065,17 @@ GetTrackedHandAimRay(int hand, CVector *origin, CVector *direction)
 }
 
 bool
+GetTrackedRawIndexTip(int hand, CVector *tip)
+{
+	if(!tip || hand<0 || hand>=VR_HAND_COUNT || !AreTrackedHandsEnabled() || !gPoseValid[hand] ||
+	   IsTrackedWeaponHeld(hand) || IsTrackedDetonatorActive(hand) ||
+	   IsImmersiveSteeringHandleGrabbed(hand) || IsImmersiveBikeHandleGrabbed(hand)) return false;
+	CMatrix matrix; float grip=0,trigger=0;
+	if(!BuildTrackedHandMatrixUnclamped(hand,&matrix,&grip,&trigger)) return false;
+	return ComputeIndexTipFromMatrix(hand, matrix, grip, trigger, tip, false);
+}
+
+bool
 GetTrackedIndexTip(int hand, CVector *tip)
 {
     if(!tip || hand<0 || hand>=VR_HAND_COUNT || !AreTrackedHandsEnabled() || !gPoseValid[hand] ||
@@ -4033,18 +4083,7 @@ GetTrackedIndexTip(int hand, CVector *tip)
        IsImmersiveSteeringHandleGrabbed(hand) || IsImmersiveBikeHandleGrabbed(hand)) return false;
     CMatrix matrix; float grip=0,trigger=0;
     if(!GetTrackedVisualHandMatrix(hand,&matrix,&grip,&trigger)) return false;
-    // Match RenderVrTrackedHand's basis and optional body-IK wrist exactly.
-    CVector up=matrix.GetRight()*(hand==1?1.f:-1.f),origin,forward;
-    if(!GetTrackedVisualHandAimRay(hand,&origin,&forward)) forward=matrix.GetUp();
-    if(forward.MagnitudeSqr()<.0001f) return false;
-    forward.Normalise(); up-=forward*DotProduct(up,forward);
-    if(up.MagnitudeSqr()<.0001f) up=matrix.GetRight()*(hand==1?1.f:-1.f);
-    up.Normalise(); CVector right=CrossProduct(up,forward); right.Normalise();
-    if(DotProduct(right,matrix.GetForward())<0) right*= -1.f;
-    CVector position=matrix.GetPosition();
-    if(VrBodyIK::WeaponOwnershipActive() &&
-       VrBodyIK::GetRigidWeaponHandBasis(hand,&position,&right,&up,&forward) && hand==0) up*= -1.f;
-    return VRHandModel::IndexTip(hand,position,right,up,forward,grip,trigger,tip);
+    return ComputeIndexTipFromMatrix(hand, matrix, grip, trigger, tip);
 }
 
 bool

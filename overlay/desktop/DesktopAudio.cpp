@@ -53,9 +53,11 @@ struct Decoder {
   }}
 };
 struct Media {
+  static constexpr unsigned VisSize=512;
   Decoder decoder;std::thread worker;std::atomic<bool> stop{false},paused{false},loop{false},eof{false};
   std::atomic<float> left{1},right{1};std::atomic<uint64_t> read{0},write{0},played{0};
   std::array<float,Capacity*2> samples{};int duration=0,startMs=0;
+  std::array<float,VisSize> visSamples{};std::atomic<uint32_t> visWrite{0};
   ~Media(){stop=true;if(worker.joinable())worker.join();}
   void Push(const float *pcm,int frames){for(int i=0;i<frames && !stop;){
     auto w=write.load(std::memory_order_relaxed),r=read.load(std::memory_order_acquire);
@@ -84,7 +86,7 @@ struct Media {
 };
 SDL_AudioStream *output=nullptr;SDL_AudioDeviceID device=0;
 NativeAudioOutput::Callback sfx=nullptr;void *sfxUser=nullptr;
-std::array<std::unique_ptr<Media>,3> media;
+std::array<std::unique_ptr<Media>,4> media;
 std::string preference,preferenceFile,status="Audio not initialized";
 bool initialized=false,audioReady=false;std::atomic<uint64_t> underruns{0},maxCallbackUs{0};
 struct Lock {Lock(){if(output)SDL_LockAudioStream(output);}~Lock(){if(output)SDL_UnlockAudioStream(output);}};
@@ -93,7 +95,13 @@ void SDLCALL Mix(void*,SDL_AudioStream *stream,int additional,int) {
   std::array<int16_t,2048> pcm{};
   for(int remain=(additional+3)/4;remain>0;){int count=std::min(remain,1024);std::fill(pcm.begin(),pcm.end(),0);if(sfx)sfx(sfxUser,pcm.data(),count);
     for(auto &slot:media){auto *m=slot.get();if(!m || m->paused)continue;auto r=m->read.load(std::memory_order_relaxed),w=m->write.load(std::memory_order_acquire);int available=int(std::min<uint64_t>(count,w-r));
-      float l=m->left.load(),rr=m->right.load();for(int n=0;n<available;++n){for(int channel=0;channel<2;++channel){float sample=pcm[n*2+channel]+m->samples[((r+n)%Capacity)*2+channel]*32767.f*(channel?rr:l);pcm[n*2+channel]=int16_t(std::clamp(sample,-32768.f,32767.f));}}
+      float l=m->left.load(),rr=m->right.load();uint32_t vw=m->visWrite.load(std::memory_order_relaxed);
+      for(int n=0;n<available;++n){
+        const float sl=m->samples[((r+n)%Capacity)*2],sr=m->samples[((r+n)%Capacity)*2+1];
+        m->visSamples[(vw+uint32_t(n))%Media::VisSize]=0.5f*(sl+sr);
+        for(int channel=0;channel<2;++channel){float sample=pcm[n*2+channel]+(channel?sr:sl)*32767.f*(channel?rr:l);pcm[n*2+channel]=int16_t(std::clamp(sample,-32768.f,32767.f));}
+      }
+      if(available>0)m->visWrite.store(vw+uint32_t(available),std::memory_order_release);
       m->read.store(r+available,std::memory_order_release);m->played+=available;if(available<count && !m->eof)++underruns;
     }
     SDL_PutAudioStreamData(stream,pcm.data(),count*4);remain-=count;
@@ -137,4 +145,36 @@ void audioSetStreamLoop(int i,bool loop){Lock lock;if(auto m=Slot(i))m->loop=loo
 int audioGetStreamPosition(int i){Lock lock;auto m=Slot(i);if(!m)return 0;uint64_t ms=m->startMs+m->played.load()*1000/Rate;return m->loop && m->duration?int(ms%m->duration):int(std::min<uint64_t>(INT32_MAX,ms));}
 int audioGetStreamDuration(int i){Lock lock;auto m=Slot(i);return m?m->duration:0;}
 bool audioIsStreamPlaying(int i){Lock lock;auto m=Slot(i);return m && !m->paused && !(m->eof && m->read==m->write);}
+bool audioGetStreamSpectrum(int i,float outBands[16]){
+  if(!outBands)return false;
+  std::fill_n(outBands,16,0.f);
+  std::array<float,Media::VisSize> win{};
+  {
+    Lock lock;auto m=Slot(i);
+    if(!m || m->paused || (m->eof && m->read==m->write))return false;
+    const uint32_t end=m->visWrite.load(std::memory_order_acquire);
+    const uint32_t start=end-Media::VisSize;
+    constexpr float kTwoPi=6.28318530718f;
+    for(unsigned k=0;k<Media::VisSize;++k){
+      const float hann=0.5f*(1.f-std::cos(kTwoPi*float(k)/float(Media::VisSize-1)));
+      win[k]=m->visSamples[(start+k)%Media::VisSize]*hann;
+    }
+  }
+  constexpr float kTwoPi=6.28318530718f;
+  for(int b=0;b<16;++b){
+    const float freq=65.f*std::pow(11000.f/65.f,float(b)/15.f);
+    const float omega=kTwoPi*freq/float(Rate);
+    const float coeff=2.f*std::cos(omega);
+    float s0=0.f,s1=0.f,s2=0.f;
+    for(unsigned k=0;k<Media::VisSize;++k){
+      s0=win[k]+coeff*s1-s2;
+      s2=s1;
+      s1=s0;
+    }
+    const float power=std::max(0.f,s1*s1+s2*s2-coeff*s1*s2);
+    const float mag=std::sqrt(power)*(2.f/float(Media::VisSize));
+    outBands[b]=std::clamp(std::log1pf(mag*20.f)/2.2f,0.f,1.f);
+  }
+  return true;
+}
 }

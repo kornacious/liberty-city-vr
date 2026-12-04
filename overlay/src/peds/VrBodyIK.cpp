@@ -26,6 +26,10 @@ extern void VrUpdateFirstPersonAnchor(bool postPhysics);
 #include <math.h>
 #include "QuestHeadAttachment.h"
 #include "QuestBodyPosture.h"
+#include "QuestPda.h"
+#ifdef RW_VULKAN
+#include "vulkan/rwvk.h"
+#endif
 
 // First stage of the body solver: controller-driven arms on the real player
 // skeleton. The weapon system remains authoritative and completely untouched.
@@ -64,6 +68,39 @@ UsesOutfitHands(void)
 
 static QuestHeadAttachment::Snapshot gNativeCameraHead;
 static bool gNativeCameraHeadFromPreRender;
+
+enum { MAX_SELFIE_BONES = 128 };
+static RwMatrix gSelfiePoseMatrices[MAX_SELFIE_BONES];
+static RwMatrix gSelfieBackupMatrices[MAX_SELFIE_BONES];
+static int gSelfiePoseCount = 0;
+static bool gSelfieBackupActive = false;
+static CPed *gSelfiePosePed = nil;
+static RpClump *gSelfiePoseClump = nil;
+static uint32 gSelfiePoseFrame = 0;
+
+static void CaptureSelfieSkinnedPose(CPed *ped)
+{
+#if defined(RW_VULKAN) && defined(PED_SKIN)
+	if(!rw::vulkan::isPdaCameraCaptureActive())
+		return;
+	if(ped == nil || !ped->IsPlayer() || ped->GetClump() == nil ||
+	   !IsClumpSkinned(ped->GetClump()))
+		return;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(ped->GetClump());
+	RwMatrix *matrices = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+	if(hier == nil || matrices == nil || hier->numNodes <= 0 ||
+	   hier->numNodes > MAX_SELFIE_BONES)
+		return;
+	memcpy(gSelfiePoseMatrices, matrices,
+		(size_t)hier->numNodes * sizeof(RwMatrix));
+	gSelfiePoseCount = hier->numNodes;
+	gSelfiePosePed = ped;
+	gSelfiePoseClump = ped->GetClump();
+	gSelfiePoseFrame = CTimer::GetFrameCounter();
+#else
+	(void)ped;
+#endif
+}
 
 static bool UsesNativeCameraHead(CPed *ped)
 {
@@ -950,6 +987,14 @@ static bool GetFloatingHandPresentationPose(int handIndex, CMatrix &pose)
 		right *= -1.0f;
 
 	pose.GetPosition() = grip.GetPosition();
+	if(!OculusVR::IsTrackedWeaponHeld(handIndex) &&
+	   !OculusVR::IsTrackedDetonatorActive(handIndex) &&
+	   !OculusVR::IsImmersiveSteeringHandleGrabbed(handIndex) &&
+	   !OculusVR::IsImmersiveBikeHandleGrabbed(handIndex)){
+		CVector rawTip;
+		if(OculusVR::GetTrackedRawIndexTip(handIndex, &rawTip))
+			QuestPda::ApplyFingerCollision(handIndex, pose.GetPosition(), rawTip);
+	}
 	pose.GetRight() = right;
 	pose.GetUp() = up;
 	pose.GetForward() = forward;
@@ -2134,6 +2179,11 @@ void Apply(CPed *ped)
 	if(ped == nil || !ped->IsPlayer())
 		return;
 
+	struct SelfieCaptureGuard {
+		CPed *ped;
+		~SelfieCaptureGuard() { CaptureSelfieSkinnedPose(ped); }
+	} selfieCaptureGuard{ ped };
+
 	// CPed::PreRender has just rebuilt native/ragdoll matrices. Refresh even
 	// when body IK is disabled, a vehicle transition owns the body, or the
 	// player is knocked down. Resetting IK must not discard this camera pose.
@@ -2209,6 +2259,64 @@ void Apply(CPed *ped)
 	}else{
 		ApplyNonSkinned(ped, onFootIK, vehicleIK);
 	}
+#endif
+}
+
+bool HasSelfieSkinnedPose(CPed *ped)
+{
+#ifdef PED_SKIN
+	if(ped == nil || !ped->IsPlayer() || ped != gSelfiePosePed ||
+	   ped->GetClump() == nil || ped->GetClump() != gSelfiePoseClump ||
+	   gSelfiePoseFrame != CTimer::GetFrameCounter() ||
+	   gSelfiePoseCount <= 0 || !IsClumpSkinned(ped->GetClump()))
+		return false;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(ped->GetClump());
+	RwMatrix *matrices = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+	return hier != nil && matrices != nil && hier->numNodes == gSelfiePoseCount;
+#else
+	(void)ped;
+	return false;
+#endif
+}
+
+bool BeginSelfieSkinnedPose(CPed *ped)
+{
+#ifdef PED_SKIN
+	if(gSelfieBackupActive || !HasSelfieSkinnedPose(ped))
+		return false;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(ped->GetClump());
+	RwMatrix *matrices = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+	if(hier == nil || matrices == nil || hier->numNodes != gSelfiePoseCount)
+		return false;
+	const size_t bytes = (size_t)gSelfiePoseCount * sizeof(RwMatrix);
+	memcpy(gSelfieBackupMatrices, matrices, bytes);
+	memcpy(matrices, gSelfiePoseMatrices, bytes);
+	gSelfieBackupActive = true;
+	return true;
+#else
+	(void)ped;
+	return false;
+#endif
+}
+
+void EndSelfieSkinnedPose(CPed *ped)
+{
+#ifdef PED_SKIN
+	if(!gSelfieBackupActive || ped == nil || ped->GetClump() == nil ||
+	   !IsClumpSkinned(ped->GetClump())) {
+		gSelfieBackupActive = false;
+		return;
+	}
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(ped->GetClump());
+	RwMatrix *matrices = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+	if(hier != nil && matrices != nil && hier->numNodes == gSelfiePoseCount) {
+		memcpy(matrices, gSelfieBackupMatrices,
+			(size_t)gSelfiePoseCount * sizeof(RwMatrix));
+	}
+	gSelfieBackupActive = false;
+#else
+	(void)ped;
+	gSelfieBackupActive = false;
 #endif
 }
 }

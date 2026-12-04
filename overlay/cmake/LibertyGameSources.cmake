@@ -84,6 +84,7 @@
 		"${RE3_ROOT}/src/vr/VRHandModel.cpp"
 		"${RE3_ROOT}/src/vr/QuestDrivingVR.cpp"
 		"${RE3_ROOT}/src/vr/QuestRadio.cpp"
+		"${RE3_ROOT}/src/audio/QuestPortableAudio.cpp"
 		"${RE3_ROOT}/src/vr/QuestPda.cpp"
 		"${RE3_ROOT}/src/vr/QuestSpeedometer.cpp"
 		"${RE3_ROOT}/src/vr/QuestWeaponVR.cpp")

@@ -13,8 +13,8 @@
 #endif
 
 #include "common.h"
-#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 #include "GenericGameStorage.h"
+#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 #endif
 #include "crossplatform.h"
 #include "platform.h"
@@ -629,11 +629,12 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 		(int16)(clamp(input.leftTrigger, 0.0f, 1.0f)*255.0f);
 	const int16 rightTrigger =
 		(int16)(clamp(input.rightTrigger, 0.0f, 1.0f)*255.0f);
+	const bool blockCamFace = QuestPda::ConsumesHandheldCameraControls();
 	const int16 values[VR_PAD_SOURCE_COUNT] = {
-		(int16)((input.a && !QuestPda::ConsumesOnFootA()) ? 255 : 0),
-		(int16)(input.b ? 255 : 0),
-		(int16)(input.x ? 255 : 0),
-		(int16)(input.y ? 255 : 0),
+		(int16)((input.a && !QuestPda::ConsumesOnFootA() && !blockCamFace) ? 255 : 0),
+		(int16)((input.b && !blockCamFace) ? 255 : 0),
+		(int16)((input.x && !blockCamFace) ? 255 : 0),
+		(int16)((input.y && !blockCamFace) ? 255 : 0),
 		includeTriggers ? leftTrigger : (int16)0,
 		includeTriggers ? rightTrigger : (int16)0,
 		(int16)(clamp(input.leftGrip,  0.0f, 1.0f)*255.0f),
@@ -847,6 +848,20 @@ androidgame::VrGetOnFootSkeletonHead(float position[3])
 	position[1]=gVrOnFootSkeletonHead.y;
 	position[2]=gVrOnFootSkeletonHead.z;
 	return true;
+}
+
+struct PdaGameTransitionState {
+	bool active = false;
+	bool isLoad = false;
+	int slot = 0;
+	bool splashPresented = false;
+};
+static PdaGameTransitionState gPdaGameTransition;
+
+bool
+androidgame::VrHasPendingPdaGameTransition(void)
+{
+	return gPdaGameTransition.active || QuestPda::HasPendingGameTransition();
 }
 
 bool
@@ -3040,6 +3055,44 @@ Step(void)
 	// moving whenever the game is somewhere that has none, and an idle-but-
 	// healthy frontend looks identical to a hang.
 	RE3_CHECKPOINT("game/Step running");
+
+	if(!gPdaGameTransition.active && !FrontEndMenuManager.m_bWantToRestart) {
+		bool isLoad = false;
+		int slot = 0;
+		if(QuestPda::ConsumePendingGameTransition(isLoad, slot)) {
+			char probeName[sizeof(LoadFileName)] = {};
+			if(!isLoad || CheckDataNotCorrupt(slot, probeName)) {
+				gPdaGameTransition = { true, isLoad, slot, false };
+			}
+		}
+	}
+	if(gPdaGameTransition.active) {
+		if(!gPdaGameTransition.splashPresented) {
+			gPdaGameTransition.splashPresented = true;
+			DMAudio.SetEffectsFadeVol(0);
+			DMAudio.SetMusicFadeVol(0);
+			DMAudio.ResetTimers(CTimer::GetTimeInMilliseconds());
+			LoadingScreen(gPdaGameTransition.isLoad ? "Loading the Game" : "Starting Game", nil, "loadsc0");
+			return;
+		}
+		const bool isLoad = gPdaGameTransition.isLoad;
+		const int slot = gPdaGameTransition.slot;
+		gPdaGameTransition.active = false;
+		LoadingScreen(isLoad ? "Loading the Game" : "Starting Game", nil, "loadsc0");
+		if(isLoad) {
+			if(CheckSlotDataValid(slot)) {
+				FrontEndMenuManager.m_nCurrSaveSlot = slot;
+				FrontEndMenuManager.m_bWantToLoad = true;
+				b_FoundRecentSavedGameWantToLoad = true;
+				FrontEndMenuManager.m_bWantToRestart = true;
+			}
+		} else {
+			FrontEndMenuManager.DoSettingsBeforeStartingAGame();
+			FrontEndMenuManager.m_bWantToLoad = false;
+			FrontEndMenuManager.m_bFirstTime = false;
+			FrontEndMenuManager.m_bWantToRestart = true;
+		}
+	}
 
 	// Starting a new game or loading a save asks for a restart rather than
 	// continuing the current state machine. Mirrors the desktop skeleton's

@@ -66,6 +66,19 @@ void setPhysicalScopeFrame(const float32 position[3], const float32 right[3],
                            float32 verticalFov, float32 aspect);
 Raster *getPhysicalScopeRaster(void);
 
+// LovePad 2001 rear-facing camera viewfinder and high-res single-shot capture.
+void setPdaCameraWanted(bool32 wanted);
+bool32 isPdaCameraCaptureActive(void);
+void setPdaCameraFrame(const float32 position[3], const float32 right[3],
+                       const float32 up[3], const float32 forward[3],
+                       float32 verticalFov, float32 aspect);
+Raster *getPdaCameraRaster(void);
+bool32 requestPdaCameraCapture(int32 width, int32 height);
+bool32 pollPdaCameraCapture(uint8 **rgbaOut, int32 *widthOut, int32 *heightOut);
+void releasePdaCameraCapture(uint8 *rgba);
+void getSceneResolution(int32 *widthOut, int32 *heightOut);
+bool32 writeRgbaPng(const char *path, const uint8 *rgba, int32 width, int32 height);
+
 enum { VEHICLE_MIRROR_COUNT = 3, VEHICLE_MIRROR_RESOLUTION_COUNT = 3 };
 // Mirror basis uses world-space screen right and up, with the normal facing the driver.
 void beginVehicleMirrors(bool32 resetHistory = 0);
@@ -77,8 +90,13 @@ bool32 setVehicleMirrorFrame(int32 mirror, const float32 centre[3],
 bool32 isVehicleMirrorWorldSphereVisible(const float32 centre[3], float32 radius);
 Raster *getVehicleMirrorRaster(int32 mirror);
 void endVehicleMirrorCapture(void);
-// 0 world, 1 excluded (hands/weapons), 2 deferred lens/reticle.
-enum { AUXILIARY_DRAW_MIRROR_HAND = 3 };
+// 0 world, 1 excluded (PDA/misc), 2 deferred lens/reticle.
+enum {
+	AUXILIARY_DRAW_MIRROR_HAND = 3,
+	AUXILIARY_DRAW_VR_WEAPON = 4,
+	AUXILIARY_DRAW_PDA_ONLY = 5,
+	AUXILIARY_DRAW_EXCLUDE_PDA = 6
+};
 int32 setPhysicalScopeDrawRole(int32 role);
 
 void registerPlatformPlugins(void);
@@ -90,6 +108,7 @@ uint8 *rasterLock(Raster *raster, int32 level, int32 lockMode);
 void rasterUnlock(Raster *raster, int32 level);
 int32 rasterNumLevels(Raster *raster);
 bool32 rasterHasGeneratedMips(Raster *raster);
+void setRasterForceAutoMipmaps(Raster *raster, bool32 enabled);
 bool32 imageFindRasterFormat(Image *image, int32 type,
                              int32 *width, int32 *height,
                              int32 *depth, int32 *format);

@@ -1812,7 +1812,8 @@ rasterUnlock(Raster *raster, int32 level)
 		if(native->staticArrayCopySource)
 			syncStaticArrayRasterUpload(native,commandBuffer);
 
-		const bool generatesChain=gvk.generateMipmaps && native->generateMips &&
+		const bool generatesChain=((gvk.generateMipmaps && native->generateMips == 1) ||
+		                           native->generateMips == 2) &&
 			level==0 && native->numLevels>1;
 		if(generatesChain)
 			uploadGeneratedMips(native, width, height,
@@ -1864,6 +1865,16 @@ rasterNumLevels(Raster *raster)
 // Whether this backend built the chain rather than taking it from the
 // dictionary. Only the ones built here are filtered with the colour
 // weighted by alpha.
+void
+setRasterForceAutoMipmaps(Raster *raster, bool32 enabled)
+{
+	if(raster == nil)
+		return;
+	VulkanRaster *native = GETVULKANRASTER(raster);
+	if(native->numLevels > 1)
+		native->generateMips = enabled ? 2 : 0;
+}
+
 bool32
 rasterHasGeneratedMips(Raster *raster)
 {

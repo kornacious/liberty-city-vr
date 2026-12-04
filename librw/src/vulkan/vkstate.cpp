@@ -135,7 +135,7 @@ struct StateFrame
 		VkBuffer buffer;
 		VkDeviceMemory memory;
 		void *mapped;
-	} auxiliaryScenes[1 + VEHICLE_MIRROR_COUNT];
+	} auxiliaryScenes[1 + VEHICLE_MIRROR_COUNT + 2];
 	// Interface coverage: the Im2D fragment shader marks the coarse screen
 	// cells it touched with atomics, and two frames later -- when this slot's
 	// fence has been waited and its image is the one the reflections sample
@@ -842,9 +842,9 @@ stateInit(void)
 
 	VkDescriptorPoolSize poolSizes[4] = {};
 	poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-	poolSizes[0].descriptorCount = (2 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
+	poolSizes[0].descriptorCount = (4 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolSizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-	poolSizes[3].descriptorCount = (2 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
+	poolSizes[3].descriptorCount = (4 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	// +1 white, +3 per frame context for the env/reflection/water set.
 	poolSizes[1].descriptorCount =
@@ -859,7 +859,7 @@ stateInit(void)
 	// requires this flag on the pool.
 	poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	poolInfo.maxSets =
-		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 16 + (1 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
+		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 16 + (3 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolInfo.poolSizeCount = 4;
 	poolInfo.pPoolSizes = poolSizes;
 	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gs.descriptorPool) != VK_SUCCESS)

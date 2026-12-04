@@ -62,7 +62,8 @@ struct MediaStreamState {
 	int durationMs = 0;
 	std::string cachePath;
 };
-static MediaStreamState gMediaStreams[3];
+static constexpr int kMediaStreamCount = 4;
+static MediaStreamState gMediaStreams[kMediaStreamCount];
 
 static JNIEnv *
 getEnv(bool *attached)
@@ -664,7 +665,7 @@ bool
 audioLoadStream(int stream, const char *absolutePath, int positionMs,
 	bool loop, bool autoStart)
 {
-	if(stream < 0 || stream >= 3 || absolutePath == nullptr ||
+	if(stream < 0 || stream >= kMediaStreamCount || absolutePath == nullptr ||
 	   gMediaPlayerClass == nullptr)
 		return false;
 	struct stat st{};
@@ -790,7 +791,7 @@ audioLoadStream(int stream, const char *absolutePath, int positionMs,
 
 void audioPlayStream(int stream)
 {
-	if(stream < 0 || stream >= 3) return;
+	if(stream < 0 || stream >= kMediaStreamCount) return;
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
@@ -804,7 +805,7 @@ void audioPlayStream(int stream)
 
 void audioPauseStream(int stream, bool pause)
 {
-	if(stream < 0 || stream >= 3) return;
+	if(stream < 0 || stream >= kMediaStreamCount) return;
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
@@ -819,7 +820,7 @@ void audioPauseStream(int stream, bool pause)
 
 void audioStopStream(int stream)
 {
-	if(stream < 0 || stream >= 3) return;
+	if(stream < 0 || stream >= kMediaStreamCount) return;
 	MediaStreamState &state = gMediaStreams[stream];
 	state.generation.fetch_add(1);
 	jobject retiredPlayer = nullptr;
@@ -837,7 +838,7 @@ void audioStopStream(int stream)
 
 void audioSetStreamVolume(int stream, float left, float right)
 {
-	if(stream < 0 || stream >= 3) return;
+	if(stream < 0 || stream >= kMediaStreamCount) return;
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
@@ -853,7 +854,7 @@ void audioSetStreamVolume(int stream, float left, float right)
 
 void audioSetStreamLoop(int stream, bool loop)
 {
-	if(stream < 0 || stream >= 3) return;
+	if(stream < 0 || stream >= kMediaStreamCount) return;
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
@@ -868,7 +869,7 @@ void audioSetStreamLoop(int stream, bool loop)
 
 int audioGetStreamPosition(int stream)
 {
-	if(stream < 0 || stream >= 3) return 0;
+	if(stream < 0 || stream >= kMediaStreamCount) return 0;
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached); jint value = 0;
 	if(env){
@@ -884,14 +885,14 @@ int audioGetStreamPosition(int stream)
 
 int audioGetStreamDuration(int stream)
 {
-	if(stream < 0 || stream >= 3) return 0;
+	if(stream < 0 || stream >= kMediaStreamCount) return 0;
 	std::lock_guard<std::mutex> lock(gMediaStreams[stream].mutex);
 	return gMediaStreams[stream].durationMs;
 }
 
 bool audioIsStreamPlaying(int stream)
 {
-	if(stream < 0 || stream >= 3) return false;
+	if(stream < 0 || stream >= kMediaStreamCount) return false;
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached); jboolean value = JNI_FALSE;
 	if(env){
@@ -903,6 +904,14 @@ bool audioIsStreamPlaying(int stream)
 		checkJavaException(env, "audioIsPlaying");
 	}
 	releaseEnv(attached); return value == JNI_TRUE;
+}
+
+bool audioGetStreamSpectrum(int, float outBands[16])
+{
+	if(outBands) {
+		for(int i = 0; i < 16; ++i) outBands[i] = 0.0f;
+	}
+	return false;
 }
 
 const char *storageRoot(void) { return gStorageRoot; }

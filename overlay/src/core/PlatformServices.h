@@ -70,6 +70,7 @@ void audioSetStreamLoop(int stream, bool loop);
 int audioGetStreamPosition(int stream);
 int audioGetStreamDuration(int stream);
 bool audioIsStreamPlaying(int stream);
+bool audioGetStreamSpectrum(int stream, float outBands[16]);
 
 } // namespace platform
 

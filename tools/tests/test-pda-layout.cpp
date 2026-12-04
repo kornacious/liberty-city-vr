@@ -193,6 +193,200 @@ int main() {
 		QuestPdaUi::Render(ui, rgba.data());
 	}
 
+	// 9. LovePad OS 3.1 physical bezel buttons & Lock button
+	{
+		HitContext ctx;
+		ctx.activeApp = AppHome;
+		auto centerHit = [&](const Rect &r) {
+			return HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
+		};
+		assert(centerHit(BezelBackRect).kind == HitTarget::BezelBack);
+		assert(centerHit(BezelPrevPageRect).kind == HitTarget::BezelPrevPage);
+		assert(centerHit(BezelHomeRect).kind == HitTarget::BezelHome);
+		assert(centerHit(BezelNextPageRect).kind == HitTarget::BezelNextPage);
+		assert(centerHit(BezelLockRect).kind == HitTarget::BezelLock);
+		assert(centerHit(LockButtonRect).kind == HitTarget::Lock);
+	}
+
+	// 10. Multi-app HitContext tests (Home, Game/Logs tabs & modal, Map, Music, Camera)
+	{
+		HitContext ctx;
+		ctx.activeApp = AppHome;
+		for(int i = 0; i < HomeTileCount; ++i) {
+			const Rect r = HomeTileRect(i);
+			auto h = HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
+			assert(h.kind == HitTarget::HomeTile && h.index == i);
+		}
+
+		ctx.activeApp = AppGame;
+		ctx.visibleRowCount = 5;
+		for(int t = 0; t < 2; ++t) {
+			const Rect r = AppTabRect(t, 2);
+			auto h = HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
+			assert(h.kind == HitTarget::AppTab && h.index == t);
+		}
+		// Modal dialog must capture Ok/Cancel and block background hits.
+		ctx.modalOpen = true;
+		assert(HitTest((ModalOkRect.left + ModalOkRect.right) * 0.5f,
+		               (ModalOkRect.top + ModalOkRect.bottom) * 0.5f, ctx).kind == HitTarget::DialogOk);
+		assert(HitTest((ModalCancelRect.left + ModalCancelRect.right) * 0.5f,
+		               (ModalCancelRect.top + ModalCancelRect.bottom) * 0.5f, ctx).kind == HitTarget::DialogCancel);
+		assert(HitTest(300.0f, 100.0f, ctx).kind == HitTarget::None);
+		ctx.modalOpen = false;
+
+		ctx.activeApp = AppMap;
+		assert(HitTest((MapViewportRect.left + MapViewportRect.right) * 0.5f,
+		               (MapViewportRect.top + MapViewportRect.bottom) * 0.5f, ctx).kind == HitTarget::MapViewport);
+		assert(HitTest((MapZoomOutRect.left + MapZoomOutRect.right) * 0.5f,
+		               (MapZoomOutRect.top + MapZoomOutRect.bottom) * 0.5f, ctx).kind == HitTarget::MapZoomOut);
+		assert(HitTest((MapZoomInRect.left + MapZoomInRect.right) * 0.5f,
+		               (MapZoomInRect.top + MapZoomInRect.bottom) * 0.5f, ctx).kind == HitTarget::MapZoomIn);
+		assert(HitTest((MapTrackRect.left + MapTrackRect.right) * 0.5f,
+		               (MapTrackRect.top + MapTrackRect.bottom) * 0.5f, ctx).kind == HitTarget::MapTrack);
+		assert(HitTest((MapCenterOnceRect.left + MapCenterOnceRect.right) * 0.5f,
+		               (MapCenterOnceRect.top + MapCenterOnceRect.bottom) * 0.5f, ctx).kind == HitTarget::MapCenterOnce);
+		assert(HitTest((MapMarkRect.left + MapMarkRect.right) * 0.5f,
+		               (MapMarkRect.top + MapMarkRect.bottom) * 0.5f, ctx).kind == HitTarget::MapMark);
+		{
+			auto h = HitTest((MapZoomSliderRect.left + MapZoomSliderRect.right) * 0.5f,
+			                 (MapZoomSliderRect.top + MapZoomSliderRect.bottom) * 0.5f, ctx);
+			assert(h.kind == HitTarget::MapZoomSlider && h.scrollRatio > 0.45f && h.scrollRatio < 0.55f);
+		}
+		assert(std::fabs(MapZoomFromNormalized(0.0f) - MapMinZoom) < 0.001f);
+		assert(std::fabs(MapZoomFromNormalized(1.0f) - MapMaxZoom) < 0.001f);
+		assert(std::fabs(MapZoomToNormalized(MapZoomFromNormalized(0.5f)) - 0.5f) < 0.001f);
+		assert(MapZoomToNormalized(MapMinZoom) == 0.0f && MapZoomToNormalized(MapMaxZoom) == 1.0f);
+
+		ctx.activeApp = AppMusic;
+		ctx.subTab = 0;
+		ctx.visibleRowCount = 9;
+		assert(HitTest((AppRowRect(2).left + AppRowRect(2).right) * 0.5f,
+		               (AppRowRect(2).top + AppRowRect(2).bottom) * 0.5f, ctx).kind == HitTarget::MusicRadioStation);
+		assert(HitTest((RadioPlayStopRect.left + RadioPlayStopRect.right) * 0.5f,
+		               (RadioPlayStopRect.top + RadioPlayStopRect.bottom) * 0.5f, ctx).kind == HitTarget::MusicPlayPause);
+
+		ctx.subTab = 1;
+		ctx.visibleRowCount = 6;
+		assert(HitTest((Mp3RowRect(1).left + Mp3RowRect(1).right) * 0.5f,
+		               (Mp3RowRect(1).top + Mp3RowRect(1).bottom) * 0.5f, ctx).kind == HitTarget::MusicTrack);
+		assert(HitTest((Mp3PlayPauseRect.left + Mp3PlayPauseRect.right) * 0.5f,
+		               (Mp3PlayPauseRect.top + Mp3PlayPauseRect.bottom) * 0.5f, ctx).kind == HitTarget::MusicPlayPause);
+		assert(HitTest((Mp3NextRect.left + Mp3NextRect.right) * 0.5f,
+		               (Mp3NextRect.top + Mp3NextRect.bottom) * 0.5f, ctx).kind == HitTarget::MusicNext);
+
+		ctx.activeApp = AppCamera;
+		assert(HitTest((CamAspectRect.left + CamAspectRect.right) * 0.5f,
+		               (CamAspectRect.top + CamAspectRect.bottom) * 0.5f, ctx).kind == HitTarget::CamAspect);
+		assert(HitTest((CamFlipRect.left + CamFlipRect.right) * 0.5f,
+		               (CamFlipRect.top + CamFlipRect.bottom) * 0.5f, ctx).kind == HitTarget::CamFlip);
+		assert(HitTest((CamCaptureRect.left + CamCaptureRect.right) * 0.5f,
+		               (CamCaptureRect.top + CamCaptureRect.bottom) * 0.5f, ctx).kind == HitTarget::CamCapture);
+		assert(HitTest((CamZoomSliderRect.left + CamZoomSliderRect.right) * 0.5f,
+		               (CamZoomSliderRect.top + CamZoomSliderRect.bottom) * 0.5f, ctx).kind == HitTarget::CamZoomSlider);
+	}
+
+	// 11. Touch continuous drag deltas vs poke debounce + ComputeFingerCollisionPush
+	{
+		Touch t;
+		HitContext ctx;
+		ctx.activeApp = AppMap;
+		HitTarget hover;
+		float dragPx = 0.0f, dragPy = 0.0f;
+		bool dragNear = false;
+		// Arm above glass
+		assert(t.Update(0.0f, 0.0f, 0.04f, DefaultWidth, ctx, hover, dragPx, dragPy, dragNear).kind == HitTarget::None);
+		// Press onto MapViewport center
+		auto pressed = t.Update(0.0f, 0.0f, 0.004f, DefaultWidth, ctx, hover, dragPx, dragPy, dragNear);
+		assert(pressed.kind == HitTarget::MapViewport);
+		assert(t.touching && t.activeDragTarget.kind == HitTarget::MapViewport);
+		// Slide right while staying on glass: must emit dragDx > 0 without re-clicking
+		auto dragged = t.Update(0.056f, 0.0f, 0.004f, DefaultWidth, ctx, hover, dragPx, dragPy, dragNear);
+		assert(dragged.kind == HitTarget::None);
+		assert(t.touching && t.dragDx > 75.0f && t.dragDx < 85.0f);
+		// Lift finger past 16mm -> releases drag
+		t.Update(0.056f, 0.0f, 0.025f, DefaultWidth, ctx, hover, dragPx, dragPy, dragNear);
+		assert(!t.touching);
+
+		// Collision push: front approach pushes out flush to contactZ (including deeper reach to 0.35m)
+		const float contactZ = DefaultWidth * 0.0052f + 0.007f;
+		const float pushFront = ComputeFingerCollisionPush(0.0f, 0.0f, -0.020f, DefaultWidth, true, contactZ);
+		assert(std::fabs(pushFront - (contactZ + 0.020f)) < 0.001f);
+		const float pushDeep = ComputeFingerCollisionPush(0.0f, 0.0f, -0.250f, DefaultWidth, true, contactZ);
+		assert(pushDeep > 0.25f && pushDeep <= 0.35f);
+		// Beyond 0.35m behind releases safely
+		assert(ComputeFingerCollisionPush(0.0f, 0.0f, -0.360f, DefaultWidth, true, contactZ) == 0.0f);
+		// Behind approach must not snag
+		assert(ComputeFingerCollisionPush(0.0f, 0.0f, -0.020f, DefaultWidth, false, contactZ) == 0.0f);
+		// Outside bezel bounds must release
+		assert(ComputeFingerCollisionPush(0.40f, 0.0f, -0.020f, DefaultWidth, true, contactZ) == 0.0f);
+	}
+
+	// 12. Render all 7 AppId screens, LCD visualizer dots, Modal, and Map/Camera alpha cutouts
+	{
+		QuestPdaUi::RenderState appUi;
+		appUi.language = QuestVrLoc::LangEnglish;
+		appUi.hasPrevNextPage = true;
+		appUi.pageIndicator = "1/3";
+		appUi.rows.push_back({ "SLOT 1", "GIVE ME LIBERTY", true, true, false, -1.0f });
+		appUi.musicTracks = { "01. TRACK ONE", "02. TRACK TWO" };
+		for(int b = 0; b < 16; ++b)
+			for(int r = 0; r < 10; ++r)
+				appUi.visualizerDots[b][r] = (r < 6) ? 0.9f : 0.2f;
+
+		for(int theme = 0; theme < ThemeCount; ++theme) {
+			appUi.theme = theme;
+			for(int app = 0; app < AppCount; ++app) {
+				appUi.activeApp = app;
+				appUi.appSubTab = (app == AppMusic) ? 1 : 0;
+				appUi.modalOpen = (app == AppGame);
+				if(appUi.modalOpen) {
+					appUi.modalTitle = "CONFIRM";
+					appUi.modalBody = "DELETE SAVE SLOT 1?";
+				}
+				QuestPdaUi::Render(appUi, rgba.data());
+
+				if(app == AppMap) {
+					// Map viewport interior must have transparent alpha == 0 for live Vulkan cutout
+					const int mx = (int)((MapViewportRect.left + MapViewportRect.right) * 0.5f);
+					const int my = (int)((MapViewportRect.top + MapViewportRect.bottom) * 0.5f);
+					const size_t off = ((size_t)my * Width + (size_t)mx) * 4u;
+					assert(rgba[off + 3] == 0);
+					// Upper-right overlay buttons [circle+dot] and [X] must remain opaque over the viewport
+					const int ocx = (int)((MapCenterOnceRect.left + MapCenterOnceRect.right) * 0.5f);
+					const int ocy = (int)((MapCenterOnceRect.top + MapCenterOnceRect.bottom) * 0.5f);
+					assert(rgba[((size_t)ocy * Width + (size_t)ocx) * 4u + 3] >= 235);
+					const int mkx = (int)((MapMarkRect.left + MapMarkRect.right) * 0.5f);
+					const int mky = (int)((MapMarkRect.top + MapMarkRect.bottom) * 0.5f);
+					assert(rgba[((size_t)mky * Width + (size_t)mkx) * 4u + 3] >= 235);
+					// Title bar above must stay opaque
+					assert(rgba[(10u * Width + 100u) * 4u + 3] == 255);
+
+					// Verify TRACK active, MARK mode banner, and lock-mode crosshair render cleanly
+					QuestPdaUi::RenderState mapActive = appUi;
+					mapActive.mapTracking = true;
+					mapActive.mapMarkMode = true;
+					mapActive.mapHasWaypoint = true;
+					mapActive.locked = true;
+					QuestPdaUi::Render(mapActive, rgba.data());
+					assert(rgba[((size_t)(MapViewportRect.top + 48.0f) * Width + (size_t)(MapViewportRect.left + 20.0f)) * 4u + 3] >= 235);
+					assert(rgba[((size_t)my * Width + (size_t)(mx + 5)) * 4u + 3] >= 235);
+				} else if(app == AppCamera) {
+					appUi.camAspect = Aspect4x3;
+					appUi.camFront = true;
+					QuestPdaUi::Render(appUi, rgba.data());
+					const Rect camSub = CameraSubRect(Aspect4x3);
+					const int cx = (int)((camSub.left + camSub.right) * 0.5f);
+					const int cy = (int)((camSub.top + camSub.bottom) * 0.5f);
+					assert(rgba[((size_t)cy * Width + (size_t)cx) * 4u + 3] == 0);
+					const int fx = (int)((CamFlipRect.left + CamFlipRect.right) * 0.5f);
+					const int fy = (int)((CamFlipRect.top + CamFlipRect.bottom) * 0.5f);
+					assert(rgba[((size_t)fy * Width + (size_t)fx) * 4u + 3] >= 215);
+					assert(rgba[(10u * Width + 100u) * 4u + 3] == 255);
+				}
+			}
+		}
+	}
+
 	std::printf("test-pda-layout: ALL PASSED\n");
 	return 0;
 }

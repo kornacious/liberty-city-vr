@@ -8,6 +8,49 @@ namespace QuestPdaLayout {
 constexpr int Width = 800;
 constexpr int Height = 480;
 constexpr int RowsVisible = 9;
+constexpr int AppRowsVisible = 11;
+
+enum AppId {
+	AppHome = 0,
+	AppGame = 1,
+	AppMap = 2,
+	AppMusic = 3,
+	AppCamera = 4,
+	AppLogs = 5,
+	AppSettings = 6,
+	AppCount = 7
+};
+
+enum CameraAspect {
+	Aspect16x9 = 0,
+	Aspect16x10 = 1,
+	Aspect4x3 = 2,
+	Aspect1x1 = 3,
+	AspectCount = 4
+};
+
+inline int ClampApp(int app) {
+	return (app >= 0 && app < AppCount) ? app : AppHome;
+}
+
+inline int ClampCameraAspect(int aspect) {
+	return (aspect >= 0 && aspect < AspectCount) ? aspect : Aspect16x9;
+}
+
+inline float CameraAspectRatio(int aspect) {
+	switch(ClampCameraAspect(aspect)) {
+	case Aspect16x9:  return 16.0f / 9.0f;
+	case Aspect16x10: return 16.0f / 10.0f;
+	case Aspect4x3:   return 4.0f / 3.0f;
+	case Aspect1x1:   return 1.0f;
+	default:          return 16.0f / 9.0f;
+	}
+}
+
+inline const char *CameraAspectLabel(int aspect) {
+	static const char *kLabels[AspectCount] = { "16:9", "16:10", "4:3", "1:1" };
+	return kLabels[ClampCameraAspect(aspect)];
+}
 
 // Outer 3D casing/bezel extent in logical screen pixels.
 constexpr float BezelLeft = -28.0f;
@@ -287,10 +330,130 @@ struct Rect {
 };
 
 // Title bar buttons
+constexpr Rect LockButtonRect     = { 488.0f, 4.0f, 544.0f, 30.0f };
 constexpr Rect BackButtonRect     = { 548.0f, 4.0f, 622.0f, 30.0f };
 constexpr Rect PinButtonRect      = { 626.0f, 4.0f, 682.0f, 30.0f };
 constexpr Rect RecenterButtonRect = { 686.0f, 4.0f, 742.0f, 30.0f };
 constexpr Rect CloseButtonRect    = { 746.0f, 4.0f, 794.0f, 30.0f };
+
+// 5 Physical bottom-bezel hardware buttons (mapped from QuestPdaMesh.h)
+constexpr Rect BezelBackRect      = { 26.0f, 494.0f, 86.0f, 534.0f };
+constexpr Rect BezelPrevPageRect  = { 98.0f, 494.0f, 158.0f, 534.0f };
+constexpr Rect BezelHomeRect      = { 370.0f, 494.0f, 430.0f, 534.0f };
+constexpr Rect BezelNextPageRect  = { 642.0f, 494.0f, 702.0f, 534.0f };
+constexpr Rect BezelLockRect      = { 714.0f, 494.0f, 774.0f, 534.0f };
+
+// Home screen 2x3 app tiles
+constexpr int HomeTileCount = 6;
+inline Rect HomeTileRect(int index) {
+	const int col = index % 3;
+	const int row = index / 3;
+	const float x0 = 24.0f + (float)col * 256.0f;
+	const float y0 = 48.0f + (float)row * 192.0f;
+	return { x0, y0, x0 + 240.0f, y0 + 176.0f };
+}
+
+// App 2-tab strip (Game, Music, Logs)
+constexpr float AppTabTop = 40.0f;
+constexpr float AppTabBottom = 70.0f;
+constexpr float AppTabLeft = 10.0f;
+constexpr float AppTabRight = 790.0f;
+inline Rect AppTabRect(int index, int count) {
+	if(count <= 0) return { 0, 0, 0, 0 };
+	const float w = (AppTabRight - AppTabLeft) / (float)count;
+	const float x0 = AppTabLeft + index * w;
+	return { x0 + 2.0f, AppTabTop, x0 + w - 2.0f, AppTabBottom };
+}
+
+// App list rows & scrollbar (Game, Logs)
+constexpr float AppRowTop = 76.0f;
+constexpr float AppRowHeight = 30.0f;
+constexpr float AppRowPitch = 32.0f;
+inline Rect AppRowRect(int visibleIndex) {
+	const float y0 = AppRowTop + visibleIndex * AppRowPitch;
+	return { 10.0f, y0, 760.0f, y0 + AppRowHeight };
+}
+constexpr Rect AppScrollUpRect    = { 766.0f, 76.0f, 792.0f, 104.0f };
+constexpr Rect AppScrollTrackRect = { 766.0f, 106.0f, 792.0f, 398.0f };
+constexpr Rect AppScrollDownRect  = { 766.0f, 400.0f, 792.0f, 428.0f };
+
+// Confirmation Modal Dialog
+constexpr Rect ModalBoxRect    = { 170.0f, 148.0f, 630.0f, 332.0f };
+constexpr Rect ModalOkRect     = { 210.0f, 274.0f, 380.0f, 314.0f };
+constexpr Rect ModalCancelRect = { 420.0f, 274.0f, 590.0f, 314.0f };
+
+// Map screen
+constexpr float MapMinZoom = 1.0f;
+constexpr float MapMaxZoom = 14.0f;
+
+inline float MapZoomFromNormalized(float normalized) {
+	const float t = normalized < 0.0f ? 0.0f : (normalized > 1.0f ? 1.0f : normalized);
+	return MapMinZoom * std::pow(MapMaxZoom / MapMinZoom, t);
+}
+
+inline float MapZoomToNormalized(float zoom) {
+	if(zoom <= MapMinZoom) return 0.0f;
+	if(zoom >= MapMaxZoom) return 1.0f;
+	const float t = std::log(zoom / MapMinZoom) / std::log(MapMaxZoom / MapMinZoom);
+	return t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+}
+
+constexpr Rect MapViewportRect   = { 10.0f, 40.0f, 790.0f, 390.0f };
+constexpr Rect MapCenterOnceRect = { 694.0f, 46.0f, 736.0f, 84.0f };
+constexpr Rect MapMarkRect       = { 742.0f, 46.0f, 784.0f, 84.0f };
+constexpr Rect MapZoomOutRect    = { 14.0f, 396.0f, 74.0f, 428.0f };
+constexpr Rect MapZoomSliderRect = { 82.0f, 396.0f, 540.0f, 428.0f };
+constexpr Rect MapZoomInRect     = { 548.0f, 396.0f, 608.0f, 428.0f };
+constexpr Rect MapTrackRect      = { 618.0f, 396.0f, 786.0f, 428.0f };
+
+// Music screen - Radio tab
+constexpr Rect RadioPlayStopRect  = { 14.0f, 392.0f, 174.0f, 428.0f };
+constexpr Rect RadioVolDecRect    = { 184.0f, 392.0f, 240.0f, 428.0f };
+constexpr Rect RadioVolSliderRect = { 248.0f, 392.0f, 722.0f, 428.0f };
+constexpr Rect RadioVolIncRect    = { 730.0f, 392.0f, 786.0f, 428.0f };
+
+// Music screen - MP3 tab (left track list + right controls/visualizer)
+constexpr int Mp3RowsVisible = 11;
+inline Rect Mp3RowRect(int visibleIndex) {
+	const float y0 = AppRowTop + visibleIndex * AppRowPitch;
+	return { 10.0f, y0, 388.0f, y0 + AppRowHeight };
+}
+constexpr Rect Mp3ScrollUpRect    = { 392.0f, 76.0f, 416.0f, 104.0f };
+constexpr Rect Mp3ScrollTrackRect = { 392.0f, 106.0f, 416.0f, 398.0f };
+constexpr Rect Mp3ScrollDownRect  = { 392.0f, 400.0f, 416.0f, 428.0f };
+constexpr Rect Mp3VisRect         = { 430.0f, 124.0f, 784.0f, 284.0f };
+constexpr Rect Mp3PrevRect        = { 430.0f, 292.0f, 496.0f, 330.0f };
+constexpr Rect Mp3PlayPauseRect   = { 502.0f, 292.0f, 578.0f, 330.0f };
+constexpr Rect Mp3NextRect        = { 584.0f, 292.0f, 650.0f, 330.0f };
+constexpr Rect Mp3ShuffleRect     = { 656.0f, 292.0f, 722.0f, 330.0f };
+constexpr Rect Mp3StopRect        = { 728.0f, 292.0f, 784.0f, 330.0f };
+constexpr Rect Mp3VolDecRect      = { 430.0f, 386.0f, 482.0f, 424.0f };
+constexpr Rect Mp3VolSliderRect   = { 490.0f, 386.0f, 724.0f, 424.0f };
+constexpr Rect Mp3VolIncRect      = { 732.0f, 386.0f, 784.0f, 424.0f };
+
+// Camera screen
+constexpr Rect CamViewportRect   = { 4.0f, 38.0f, 796.0f, 444.0f };
+constexpr Rect CamAspectRect     = { 14.0f, 402.0f, 86.0f, 438.0f };
+constexpr Rect CamFlipRect       = { 92.0f, 402.0f, 198.0f, 438.0f };
+constexpr Rect CamZoomOutRect    = { 204.0f, 402.0f, 248.0f, 438.0f };
+constexpr Rect CamZoomSliderRect = { 254.0f, 402.0f, 540.0f, 438.0f };
+constexpr Rect CamZoomInRect     = { 546.0f, 402.0f, 590.0f, 438.0f };
+constexpr Rect CamCaptureRect    = { 600.0f, 402.0f, 786.0f, 438.0f };
+
+inline Rect CameraSubRect(int aspect) {
+	const float availW = CamViewportRect.right - CamViewportRect.left;
+	const float availH = CamViewportRect.bottom - CamViewportRect.top;
+	const float ratio = CameraAspectRatio(aspect);
+	float w = availW;
+	float h = w / ratio;
+	if(h > availH) {
+		h = availH;
+		w = h * ratio;
+	}
+	const float cx = (CamViewportRect.left + CamViewportRect.right) * 0.5f;
+	const float cy = (CamViewportRect.top + CamViewportRect.bottom) * 0.5f;
+	return { cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f };
+}
 
 // Tab bars
 constexpr float TopTabTop = 36.0f;
@@ -353,6 +516,39 @@ struct HitTarget {
 		Back,
 		Pin,
 		Recenter,
+		Lock,
+		BezelBack,
+		BezelPrevPage,
+		BezelHome,
+		BezelNextPage,
+		BezelLock,
+		HomeTile,
+		AppTab,
+		DialogOk,
+		DialogCancel,
+		MapViewport,
+		MapZoomOut,
+		MapZoomSlider,
+		MapZoomIn,
+		MapTrack,
+		MapCenterOnce,
+		MapMark,
+		MusicRadioStation,
+		MusicTrack,
+		MusicPlayPause,
+		MusicStop,
+		MusicPrev,
+		MusicNext,
+		MusicShuffle,
+		MusicVolDec,
+		MusicVolSlider,
+		MusicVolInc,
+		CamCapture,
+		CamZoomOut,
+		CamZoomSlider,
+		CamZoomIn,
+		CamAspect,
+		CamFlip,
 		TopTab,
 		SubTab,
 		RowBody,
@@ -374,15 +570,37 @@ struct HitTarget {
 	bool operator!=(const HitTarget &o) const { return !(*this == o); }
 };
 
-// Hit-test a logical pixel coordinate (may be inside bezel bounds).
-inline HitTarget HitTest(float x, float y, int activeTopTab, int visibleRowCount,
-                         const bool *rowHasStepper = nullptr) {
+struct HitContext {
+	int activeApp = AppSettings;
+	int activeTopTab = 0;
+	int visibleRowCount = 0;
+	const bool *rowHasStepper = nullptr;
+	int subTab = 0; // For Game/Music/Logs active sub-tab
+	bool modalOpen = false;
+};
+
+inline float RatioX(float x, const Rect &r) {
+	const float span = r.right - r.left;
+	return span > 0.0f ? std::clamp((x - r.left) / span, 0.0f, 1.0f) : 0.0f;
+}
+
+inline float RatioY(float y, const Rect &r) {
+	const float span = r.bottom - r.top;
+	return span > 0.0f ? std::clamp((y - r.top) / span, 0.0f, 1.0f) : 0.0f;
+}
+
+inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 	HitTarget hit;
 	if(!std::isfinite(x) || !std::isfinite(y)) return hit;
 	if(x < BezelLeft || x > BezelRight || y < BezelTop || y > BezelBottom) return hit;
 
-	// Outer bezel region (for moving & resizing)
+	// Outer bezel region (5 hardware buttons take priority over BezelMove/BezelResize)
 	if(x < 0.0f || x > (float)Width || y < 0.0f || y > (float)Height) {
+		if(BezelBackRect.Contains(x, y))     { hit.kind = HitTarget::BezelBack; return hit; }
+		if(BezelPrevPageRect.Contains(x, y)) { hit.kind = HitTarget::BezelPrevPage; return hit; }
+		if(BezelHomeRect.Contains(x, y))     { hit.kind = HitTarget::BezelHome; return hit; }
+		if(BezelNextPageRect.Contains(x, y)) { hit.kind = HitTarget::BezelNextPage; return hit; }
+		if(BezelLockRect.Contains(x, y))     { hit.kind = HitTarget::BezelLock; return hit; }
 		if(x >= ResizeMinX && y >= ResizeMinY) {
 			hit.kind = HitTarget::BezelResize;
 		} else {
@@ -395,6 +613,141 @@ inline HitTarget HitTest(float x, float y, int activeTopTab, int visibleRowCount
 	if(RecenterButtonRect.Contains(x, y)) { hit.kind = HitTarget::Recenter; return hit; }
 	if(PinButtonRect.Contains(x, y))      { hit.kind = HitTarget::Pin; return hit; }
 	if(BackButtonRect.Contains(x, y))     { hit.kind = HitTarget::Back; return hit; }
+	if(LockButtonRect.Contains(x, y))     { hit.kind = HitTarget::Lock; return hit; }
+
+	if(ctx.modalOpen) {
+		if(ModalOkRect.Contains(x, y))     { hit.kind = HitTarget::DialogOk; return hit; }
+		if(ModalCancelRect.Contains(x, y)) { hit.kind = HitTarget::DialogCancel; return hit; }
+		return hit;
+	}
+
+	switch(ctx.activeApp) {
+	case AppHome:
+		for(int i = 0; i < HomeTileCount; ++i) {
+			if(HomeTileRect(i).Contains(x, y)) {
+				hit.kind = HitTarget::HomeTile;
+				hit.index = i;
+				return hit;
+			}
+		}
+		return hit;
+
+	case AppGame:
+	case AppLogs: {
+		for(int i = 0; i < 2; ++i) {
+			if(AppTabRect(i, 2).Contains(x, y)) {
+				hit.kind = HitTarget::AppTab;
+				hit.index = i;
+				return hit;
+			}
+		}
+		if(AppScrollUpRect.Contains(x, y))   { hit.kind = HitTarget::ScrollUp; return hit; }
+		if(AppScrollDownRect.Contains(x, y)) { hit.kind = HitTarget::ScrollDown; return hit; }
+		if(AppScrollTrackRect.Contains(x, y)) {
+			hit.kind = HitTarget::ScrollTrack;
+			hit.scrollRatio = RatioY(y, AppScrollTrackRect);
+			return hit;
+		}
+		const int rows = std::clamp(ctx.visibleRowCount, 0, AppRowsVisible);
+		for(int i = 0; i < rows; ++i) {
+			if(AppRowRect(i).Contains(x, y)) {
+				hit.kind = HitTarget::RowBody;
+				hit.index = i;
+				return hit;
+			}
+		}
+		return hit;
+	}
+
+	case AppMap:
+		if(MapZoomOutRect.Contains(x, y))    { hit.kind = HitTarget::MapZoomOut; return hit; }
+		if(MapZoomInRect.Contains(x, y))     { hit.kind = HitTarget::MapZoomIn; return hit; }
+		if(MapTrackRect.Contains(x, y))      { hit.kind = HitTarget::MapTrack; return hit; }
+		if(MapZoomSliderRect.Contains(x, y)) {
+			hit.kind = HitTarget::MapZoomSlider;
+			hit.scrollRatio = RatioX(x, MapZoomSliderRect);
+			return hit;
+		}
+		if(MapCenterOnceRect.Contains(x, y)) { hit.kind = HitTarget::MapCenterOnce; return hit; }
+		if(MapMarkRect.Contains(x, y))       { hit.kind = HitTarget::MapMark; return hit; }
+		if(MapViewportRect.Contains(x, y))   { hit.kind = HitTarget::MapViewport; return hit; }
+		return hit;
+
+	case AppMusic:
+		for(int i = 0; i < 2; ++i) {
+			if(AppTabRect(i, 2).Contains(x, y)) {
+				hit.kind = HitTarget::AppTab;
+				hit.index = i;
+				return hit;
+			}
+		}
+		if(ctx.subTab == 0) {
+			// Radio tab
+			if(RadioPlayStopRect.Contains(x, y)) { hit.kind = HitTarget::MusicPlayPause; return hit; }
+			if(RadioVolDecRect.Contains(x, y))   { hit.kind = HitTarget::MusicVolDec; return hit; }
+			if(RadioVolIncRect.Contains(x, y))   { hit.kind = HitTarget::MusicVolInc; return hit; }
+			if(RadioVolSliderRect.Contains(x, y)) {
+				hit.kind = HitTarget::MusicVolSlider;
+				hit.scrollRatio = RatioX(x, RadioVolSliderRect);
+				return hit;
+			}
+			const int rows = std::clamp(ctx.visibleRowCount, 0, 9);
+			for(int i = 0; i < rows; ++i) {
+				if(AppRowRect(i).Contains(x, y)) {
+					hit.kind = HitTarget::MusicRadioStation;
+					hit.index = i;
+					return hit;
+				}
+			}
+		} else {
+			// MP3 tab
+			if(Mp3ScrollUpRect.Contains(x, y))   { hit.kind = HitTarget::ScrollUp; return hit; }
+			if(Mp3ScrollDownRect.Contains(x, y)) { hit.kind = HitTarget::ScrollDown; return hit; }
+			if(Mp3ScrollTrackRect.Contains(x, y)) {
+				hit.kind = HitTarget::ScrollTrack;
+				hit.scrollRatio = RatioY(y, Mp3ScrollTrackRect);
+				return hit;
+			}
+			if(Mp3PrevRect.Contains(x, y))      { hit.kind = HitTarget::MusicPrev; return hit; }
+			if(Mp3PlayPauseRect.Contains(x, y)) { hit.kind = HitTarget::MusicPlayPause; return hit; }
+			if(Mp3NextRect.Contains(x, y))      { hit.kind = HitTarget::MusicNext; return hit; }
+			if(Mp3ShuffleRect.Contains(x, y))   { hit.kind = HitTarget::MusicShuffle; return hit; }
+			if(Mp3StopRect.Contains(x, y))      { hit.kind = HitTarget::MusicStop; return hit; }
+			if(Mp3VolDecRect.Contains(x, y))    { hit.kind = HitTarget::MusicVolDec; return hit; }
+			if(Mp3VolIncRect.Contains(x, y))    { hit.kind = HitTarget::MusicVolInc; return hit; }
+			if(Mp3VolSliderRect.Contains(x, y)) {
+				hit.kind = HitTarget::MusicVolSlider;
+				hit.scrollRatio = RatioX(x, Mp3VolSliderRect);
+				return hit;
+			}
+			const int rows = std::clamp(ctx.visibleRowCount, 0, Mp3RowsVisible);
+			for(int i = 0; i < rows; ++i) {
+				if(Mp3RowRect(i).Contains(x, y)) {
+					hit.kind = HitTarget::MusicTrack;
+					hit.index = i;
+					return hit;
+				}
+			}
+		}
+		return hit;
+
+	case AppCamera:
+		if(CamAspectRect.Contains(x, y))  { hit.kind = HitTarget::CamAspect; return hit; }
+		if(CamFlipRect.Contains(x, y))    { hit.kind = HitTarget::CamFlip; return hit; }
+		if(CamZoomOutRect.Contains(x, y)) { hit.kind = HitTarget::CamZoomOut; return hit; }
+		if(CamZoomInRect.Contains(x, y))  { hit.kind = HitTarget::CamZoomIn; return hit; }
+		if(CamCaptureRect.Contains(x, y)) { hit.kind = HitTarget::CamCapture; return hit; }
+		if(CamZoomSliderRect.Contains(x, y)) {
+			hit.kind = HitTarget::CamZoomSlider;
+			hit.scrollRatio = RatioX(x, CamZoomSliderRect);
+			return hit;
+		}
+		return hit;
+
+	case AppSettings:
+	default:
+		break;
+	}
 
 	if(y >= TopTabTop && y <= TopTabBottom) {
 		for(int i = 0; i < TopTabCount; ++i) {
@@ -406,8 +759,8 @@ inline HitTarget HitTest(float x, float y, int activeTopTab, int visibleRowCount
 		}
 	}
 
-	if(y >= SubTabTop && y <= SubTabBottom && activeTopTab >= 0 && activeTopTab < TopTabCount) {
-		const int subCount = GetTopTabs()[activeTopTab].subTabCount;
+	if(y >= SubTabTop && y <= SubTabBottom && ctx.activeTopTab >= 0 && ctx.activeTopTab < TopTabCount) {
+		const int subCount = GetTopTabs()[ctx.activeTopTab].subTabCount;
 		for(int i = 0; i < subCount; ++i) {
 			if(SubTabRect(i, subCount).Contains(x, y)) {
 				hit.kind = HitTarget::SubTab;
@@ -421,15 +774,14 @@ inline HitTarget HitTest(float x, float y, int activeTopTab, int visibleRowCount
 	if(ScrollDownRect.Contains(x, y)) { hit.kind = HitTarget::ScrollDown; return hit; }
 	if(ScrollTrackRect.Contains(x, y)) {
 		hit.kind = HitTarget::ScrollTrack;
-		const float span = ScrollTrackRect.bottom - ScrollTrackRect.top;
-		hit.scrollRatio = span > 0.0f ? std::clamp((y - ScrollTrackRect.top) / span, 0.0f, 1.0f) : 0.0f;
+		hit.scrollRatio = RatioY(y, ScrollTrackRect);
 		return hit;
 	}
 
-	const int rows = std::clamp(visibleRowCount, 0, RowsVisible);
+	const int rows = std::clamp(ctx.visibleRowCount, 0, RowsVisible);
 	for(int i = 0; i < rows; ++i) {
 		if(RowRect(i).Contains(x, y)) {
-			const bool stepper = rowHasStepper != nullptr && rowHasStepper[i];
+			const bool stepper = ctx.rowHasStepper != nullptr && ctx.rowHasStepper[i];
 			if(stepper && RowDecRect(i).Contains(x, y)) {
 				hit.kind = HitTarget::RowDec;
 				hit.index = i;
@@ -447,6 +799,17 @@ inline HitTarget HitTest(float x, float y, int activeTopTab, int visibleRowCount
 	}
 
 	return hit;
+}
+
+// Backwards-compatible settings HitTest helper.
+inline HitTarget HitTest(float x, float y, int activeTopTab, int visibleRowCount,
+                         const bool *rowHasStepper = nullptr) {
+	HitContext ctx;
+	ctx.activeApp = AppSettings;
+	ctx.activeTopTab = activeTopTab;
+	ctx.visibleRowCount = visibleRowCount;
+	ctx.rowHasStepper = rowHasStepper;
+	return HitTest(x, y, ctx);
 }
 
 // Convert panel-local metres (origin at screen center, +X right, +Y up) to logical pixels.
@@ -481,37 +844,106 @@ inline bool PdaWinsRayPriority(bool pdaHit, float pdaDist, bool radioHit, float 
 	return pdaDist <= radioDist + 0.01f;
 }
 
-// Direct fingertip touch state machine (matches RadioBoard::Touch semantics).
+// Direct fingertip touch state machine + continuous glass drag + physical collision math.
 struct Touch {
 	bool armed = false;
-	void Reset() { armed = false; }
+	bool touching = false;
+	float lastPx = 0.0f;
+	float lastPy = 0.0f;
+	float dragDx = 0.0f;
+	float dragDy = 0.0f;
+	HitTarget activeDragTarget;
 
-	HitTarget Update(float ox, float oy, float oz, float width,
-	                 int activeTopTab, int visibleRowCount, const bool *rowHasStepper,
+	void Reset() {
+		armed = false;
+		touching = false;
+		lastPx = 0.0f;
+		lastPy = 0.0f;
+		dragDx = 0.0f;
+		dragDy = 0.0f;
+		activeDragTarget = {};
+	}
+
+	HitTarget Update(float ox, float oy, float oz, float width, const HitContext &ctx,
 	                 HitTarget &hoverOut, float &pxOut, float &pyOut, bool &nearSurfaceOut) {
 		hoverOut = {};
 		nearSurfaceOut = false;
+		dragDx = 0.0f;
+		dragDy = 0.0f;
+
 		if(!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) ||
 		   !std::isfinite(width) || width <= 0.0f) {
 			Reset();
 			return {};
 		}
 		if(oz >= 0.03f) armed = true;
-		if(oz < -0.025f) { Reset(); return {}; }
-		if(oz > 0.07f) return {};
+		if(oz < -0.045f) { Reset(); return {}; }
+		if(oz > 0.07f) {
+			touching = false;
+			activeDragTarget = {};
+			return {};
+		}
 
 		LocalToPixel(ox, oy, width, pxOut, pyOut);
-		if(pxOut < BezelLeft || pxOut > BezelRight || pyOut < BezelTop || pyOut > BezelBottom)
+		if(pxOut < BezelLeft || pxOut > BezelRight || pyOut < BezelTop || pyOut > BezelBottom) {
+			touching = false;
+			activeDragTarget = {};
 			return {};
+		}
 
 		nearSurfaceOut = true;
-		hoverOut = HitTest(pxOut, pyOut, activeTopTab, visibleRowCount, rowHasStepper);
+		hoverOut = HitTest(pxOut, pyOut, ctx);
+
+		if(touching) {
+			if(oz <= 0.016f) {
+				dragDx = pxOut - lastPx;
+				dragDy = pyOut - lastPy;
+				lastPx = pxOut;
+				lastPy = pyOut;
+			} else {
+				touching = false;
+				activeDragTarget = {};
+			}
+			return {};
+		}
+
 		if(oz > 0.008f || !armed) return {};
-		// Contact anywhere on the glass consumes this poke; sliding cannot click.
+		// Contact anywhere on the glass consumes this poke; sliding cannot click buttons.
 		armed = false;
+		touching = true;
+		lastPx = pxOut;
+		lastPy = pyOut;
+		activeDragTarget = hoverOut;
 		return hoverOut;
 	}
+
+	HitTarget Update(float ox, float oy, float oz, float width,
+	                 int activeTopTab, int visibleRowCount, const bool *rowHasStepper,
+	                 HitTarget &hoverOut, float &pxOut, float &pyOut, bool &nearSurfaceOut) {
+		HitContext ctx;
+		ctx.activeApp = AppSettings;
+		ctx.activeTopTab = activeTopTab;
+		ctx.visibleRowCount = visibleRowCount;
+		ctx.rowHasStepper = rowHasStepper;
+		return Update(ox, oy, oz, width, ctx, hoverOut, pxOut, pyOut, nearSurfaceOut);
+	}
 };
+
+// Returns distance (>= 0) to push the pointing hand out along +plane.normal so the
+// fingertip cannot penetrate past contactZ when approaching the front glass.
+inline float ComputeFingerCollisionPush(float ox, float oy, float oz, float width,
+                                        bool approachedFromFront, float contactZ = 0.005f) {
+	if(!approachedFromFront || !std::isfinite(ox) || !std::isfinite(oy) ||
+	   !std::isfinite(oz) || !std::isfinite(width) || width <= 0.0f)
+		return 0.0f;
+	float px = 0.0f, py = 0.0f;
+	LocalToPixel(ox, oy, width, px, py);
+	if(px < BezelLeft || px > BezelRight || py < BezelTop || py > BezelBottom)
+		return 0.0f;
+	if(oz >= contactZ || oz <= -0.35f)
+		return 0.0f;
+	return std::clamp(contactZ - oz, 0.0f, 0.35f);
+}
 
 // Player-relative floating anchor state (body-relative offset + scale).
 struct AnchorConfig {

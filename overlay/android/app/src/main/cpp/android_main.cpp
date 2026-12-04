@@ -375,7 +375,8 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	// Loading keeps the immersive projection for the world revealed by its
 	// shared overlay plane. Latch before Step, which can enter PLAYING_GAME.
 	const bool loadingFrame = gGameState == GS_INIT_PLAYING_GAME ||
-		FrontEndMenuManager.m_bWantToRestart;
+		FrontEndMenuManager.m_bWantToRestart ||
+		androidgame::VrHasPendingPdaGameTransition();
 	const bool theaterBefore = !loadingFrame && androidgame::VrShouldUseTheaterMode();
 	xrvk::setTheaterMode(theaterBefore);
 	if(theaterBefore){

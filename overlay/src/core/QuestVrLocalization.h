@@ -86,6 +86,34 @@ inline const char *LookupExact(int lang, const std::string &upper) {
 		{ "REPLAY", "REPLAY", "REPLAY", "REPLAY", "REPET." },
 		{ "ABOUT", "INFOS", "UEBER", "INFO", "INFO" },
 
+		// --- LovePad OS 3.1 Multi-App UI ---
+		{ "HOME", "ACCUEIL", "START", "HOME", "INICIO" },
+		{ "GAME", "JEU", "SPIEL", "GIOCO", "JUEGO" },
+		{ "MAP", "CARTE", "KARTE", "MAPPA", "MAPA" },
+		{ "MUSIC", "MUSIQUE", "MUSIK", "MUSICA", "MUSICA" },
+		{ "CAMERA", "CAMERA", "KAMERA", "FOTOCAM.", "CAMARA" },
+		{ "LOGS", "JOURNAUX", "PROTOK.", "REGISTRI", "REGISTRO" },
+		{ "LOCK", "VERR.", "SPERR.", "BLOCCO", "BLOQ." },
+		{ "LOCK*", "VERR*", "SPERR*", "BLOC*", "BLOQ*" },
+		{ "NEW / LOAD", "NOUV. / CHARG.", "NEU / LADEN", "NUOVO / CAR.", "NUEVA / CARG." },
+		{ "DELETE", "SUPPRIMER", "LOESCHEN", "ELIMINA", "BORRAR" },
+		{ "NEW GAME", "NOUVELLE PARTIE", "NEUES SPIEL", "NUOVA PARTITA", "NUEVA PARTIDA" },
+		{ "AUTOSAVE", "SAUV. AUTO", "AUTOSAVE", "SALV. AUTO", "AUTOGUARDADO" },
+		{ "MP3", "MP3", "MP3", "MP3", "MP3" },
+		{ "STATS", "STATS", "STATISTIK", "STATIST.", "ESTADIST." },
+		{ "BRIEF", "RESUME", "BERICHT", "RIEPILOGO", "RESUMEN" },
+		{ "OK", "OK", "OK", "OK", "OK" },
+		{ "CANCEL", "ANNULER", "ABBRECHEN", "ANNULLA", "CANCELAR" },
+		{ "PLAY", "LIRE", "PLAY", "RIPROD.", "REPROD." },
+		{ "PAUSE", "PAUSE", "PAUSE", "PAUSA", "PAUSA" },
+		{ "SHUF", "ALEAT.", "ZUFALL", "CASUALE", "ALEAT." },
+		{ "SHOT", "PHOTO", "FOTO", "SCATTA", "CAPTURA" },
+		{ "FRONT", "AVANT", "FRONT", "FRONT", "FRONT" },
+		{ "LOC", "CENTRER", "ZENTRUM", "CENTRA", "CENTRAR" },
+		{ "TRACK", "SUIVRE", "FOLGEN", "SEGUI", "SEGUIR" },
+		{ "MARK: TAP MAP", "MARQ.: TOUCHER", "ZIEL: TIPPEN", "SEGNA: TOCCA", "MARCAR: TOCAR" },
+		{ "PAUSED BY CAR RADIO", "EN PAUSE (RADIO AUTO)", "PAUSIERT (AUTORADIO)", "IN PAUSA (RADIO AUTO)", "EN PAUSA (RADIO COCHE)" },
+
 		// --- Main Categories & Page Headings ---
 		{ "SETTINGS", "PARAMETRES", "EINSTELLUNGEN", "IMPOSTAZIONI", "AJUSTES" },
 		{ "GRAPHICS", "GRAPHISMES", "GRAFIK", "GRAFICA", "GRAFICOS" },
@@ -182,6 +210,7 @@ inline const char *LookupExact(int lang, const std::string &upper) {
 
 		// --- LovePad 2001 Settings & Themes & Holsters ---
 		{ "LOVEPAD THEME", "THEME LOVEPAD", "LOVEPAD-DESIGN", "TEMA LOVEPAD", "TEMA LOVEPAD" },
+		{ "SCREEN ANTI-ALIASING", "ANTICRENELAGE ECRAN", "BILDSCHIRM-GLATTUNG", "ANTI-ALIASING SCHERMO", "ANTIALIASING PANTALLA" },
 		{ "CLASSIC GREEN LCD", "LCD VERT CLASSIQUE", "KLASSIK GRUEN LCD", "LCD VERDE CLASSICO", "LCD VERDE CLASICO" },
 		{ "BEIGE PAPER LCD", "LCD PAPIER BEIGE", "BEIGE PAPIER LCD", "LCD CARTA BEIGE", "LCD PAPEL BEIGE" },
 		{ "NIGHT BACKLIT", "RETRO-ECLAIRAGE NUIT", "NACHT-BELEUCHTUNG", "RETROILLUM. NOTTE", "LUZ NOCTURNA" },
@@ -1245,10 +1274,10 @@ inline std::string Translate(int lang, const std::string &text) {
 		}
 	}
 
-	// Compound pattern: "THEME: <X>", "HOLSTER: <X>", "HOLSTERED PDA: <X>", "PDA GRAB DISTANCE: <X>"
-	const char *prefixes[] = { "THEME: ", "HOLSTER: ", "HOLSTERED PDA: ", "PDA GRAB DISTANCE: " };
-	const char *prefixKeys[] = { "LOVEPAD THEME", "LOVEPAD HOLSTER", "HOLSTERED PDA", "PDA GRAB DISTANCE" };
-	for(int i = 0; i < 4; ++i) {
+	// Compound pattern: "THEME: <X>", "SCREEN ANTI-ALIASING: <X>", "HOLSTER: <X>", "HOLSTERED PDA: <X>", "PDA GRAB DISTANCE: <X>"
+	const char *prefixes[] = { "THEME: ", "SCREEN ANTI-ALIASING: ", "HOLSTER: ", "HOLSTERED PDA: ", "PDA GRAB DISTANCE: " };
+	const char *prefixKeys[] = { "LOVEPAD THEME", "SCREEN ANTI-ALIASING", "LOVEPAD HOLSTER", "HOLSTERED PDA", "PDA GRAB DISTANCE" };
+	for(int i = 0; i < 5; ++i) {
 		const size_t n = std::strlen(prefixes[i]);
 		if(up.compare(0, n, prefixes[i]) == 0) {
 			return Translate(lang, prefixKeys[i]) + ": " + Translate(lang, text.substr(n));

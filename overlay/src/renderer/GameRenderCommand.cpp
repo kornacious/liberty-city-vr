@@ -9,6 +9,12 @@
 #include "ModelSets.h"
 #include "vulkan/rwvk.h"
 #include "vulkan/DebugVisualization.h"
+#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
+#include "PlayerPed.h"
+#include "PedModelInfo.h"
+#include "VrBodyIK.h"
+#include "OculusVR.h"
+#endif
 #endif
 
 #ifdef RW_D3D12
@@ -22,6 +28,10 @@ void setImmediate2DStrictDepth(bool32 enabled);
 void setIm3DWater(bool32 water);
 int32 setPhysicalScopeDrawRole(int32 role);
 } }
+#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
+extern bool gVrCameraInsidePlayerHead;
+extern bool gVrHidePlayerBody;
+#endif
 #endif
 
 namespace GameRender
@@ -60,6 +70,17 @@ ProfileEntity::~ProfileEntity(){
 }
 namespace
 {
+#if defined(RW_VULKAN) && (defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS))
+RwObject *
+RenderSelfieAtomicCB(RwObject *object, void *)
+{
+	if(object && RwObjectGetType(object) == rpATOMIC &&
+	   (RpAtomicGetFlags((RpAtomic *)object) & rpATOMICRENDER) != 0)
+		RpAtomicRender((RpAtomic *)object);
+	return object;
+}
+#endif
+
 class RenderWareBackend : public IBackend
 {
 public:
@@ -89,7 +110,68 @@ public:
 		}
 #endif
 		ProfileEntity profile(command.entity);
-		command.entity->Render();
+		bool handled = false;
+#if defined(RW_VULKAN) && (defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS))
+		if(rw::vulkan::isPdaCameraCaptureActive()) {
+			CPlayerPed *player = FindPlayerPed();
+			if(player != nil && command.entity == (CEntity *)player &&
+			   ::gVrCameraInsidePlayerHead && !::gVrHidePlayerBody &&
+			   !OculusVR::IsTrackedScopeOverlayActive() &&
+			   !player->DyingOrDead() &&
+			   !(player->bBodyPartJustCameOff && player->m_bodyPartBleeding == PED_HEAD) &&
+			   !(player->bInVehicle && player->m_nPedState != PED_EXIT_CAR &&
+			     player->m_nPedState != PED_DRAG_FROM_CAR && !player->bRenderPedInCar) &&
+			   player->GetClump() != nil) {
+#ifdef PED_SKIN
+				if(IsClumpSkinned(player->GetClump())) {
+					if(VrBodyIK::HasSelfieSkinnedPose(player)) {
+						CPedModelInfo *mi = (CPedModelInfo *)CModelInfo::GetModelInfo(player->GetModelIndex());
+						RpAtomic *detachedHead = mi ? mi->getHead() : nil;
+						if(detachedHead == nil) {
+							const int32 savedRole = rw::vulkan::setPhysicalScopeDrawRole(rw::vulkan::AUXILIARY_DRAW_EXCLUDE_PDA);
+							command.entity->Render();
+							if(VrBodyIK::BeginSelfieSkinnedPose(player)) {
+								rw::vulkan::setPhysicalScopeDrawRole(rw::vulkan::AUXILIARY_DRAW_PDA_ONLY);
+								RpClumpRender(player->GetClump());
+								VrBodyIK::EndSelfieSkinnedPose(player);
+							}
+							rw::vulkan::setPhysicalScopeDrawRole(savedRole);
+							handled = true;
+						} else {
+							command.entity->Render();
+							if(VrBodyIK::BeginSelfieSkinnedPose(player)) {
+								RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(player->GetClump());
+								RwMatrix *mats = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+								int idx = (hier && player->m_pFrames[PED_HEAD]) ? RpHAnimIDGetIndex(hier, player->m_pFrames[PED_HEAD]->nodeID) : -1;
+								if(mats && idx >= 0) {
+									RwFrame *hFrame = RpAtomicGetFrame(detachedHead);
+									*RwFrameGetMatrix(hFrame) = mats[idx];
+									RwFrameUpdateObjects(hFrame);
+									const int32 savedRole = rw::vulkan::setPhysicalScopeDrawRole(rw::vulkan::AUXILIARY_DRAW_PDA_ONLY);
+									RpAtomicRender(detachedHead);
+									rw::vulkan::setPhysicalScopeDrawRole(savedRole);
+								}
+								VrBodyIK::EndSelfieSkinnedPose(player);
+							}
+							handled = true;
+						}
+					}
+				} else
+#endif
+				{
+					command.entity->Render();
+					if(player->m_pFrames[PED_HEAD] && player->m_pFrames[PED_HEAD]->frame) {
+						const int32 savedRole = rw::vulkan::setPhysicalScopeDrawRole(rw::vulkan::AUXILIARY_DRAW_PDA_ONLY);
+						RwFrameForAllObjects(player->m_pFrames[PED_HEAD]->frame, RenderSelfieAtomicCB, nil);
+						rw::vulkan::setPhysicalScopeDrawRole(savedRole);
+					}
+					handled = true;
+				}
+			}
+		}
+#endif
+		if(!handled)
+			command.entity->Render();
 		QuestVisualization::Overlay(command.entity);
 	}
 
@@ -106,7 +188,7 @@ public:
 #ifdef RW_VULKAN
 			const bool32 previousRim=rw::vulkan::setPedestrianRimPass(command.role==OBJECT_DRAW_PED_LIMB);
 			const int32 savedScopeRole = rw::vulkan::setPhysicalScopeDrawRole(
-				command.role == OBJECT_DRAW_VR_WEAPON ||
+				command.role == OBJECT_DRAW_VR_WEAPON ? rw::vulkan::AUXILIARY_DRAW_VR_WEAPON :
 				command.role == OBJECT_DRAW_PLAYER_PREVIEW ? 1 : 0);
 			// The near water is not immediate-mode at all: the wavy and
 			// mask patches are atomics. Without this hint the modern-water
@@ -134,7 +216,7 @@ public:
 #endif
 #ifdef RW_VULKAN
 		const int32 savedScopeRole = rw::vulkan::setPhysicalScopeDrawRole(
-			command.role == OBJECT_DRAW_VR_WEAPON ||
+			command.role == OBJECT_DRAW_VR_WEAPON ? rw::vulkan::AUXILIARY_DRAW_VR_WEAPON :
 			command.role == OBJECT_DRAW_PLAYER_PREVIEW ? 1 : 0);
 #endif
 		if(command.clump)

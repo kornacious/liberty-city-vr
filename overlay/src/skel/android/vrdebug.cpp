@@ -15,6 +15,7 @@
 #include "OculusVR.h"
 #include "QuestRadio.h"
 #include "QuestPda.h"
+#include "QuestPdaLayout.h"
 #include "QuestGameSettings.h"
 #include "QuestHudNotifications.h"
 #include "QuestNativeSettings.h"
@@ -3008,6 +3009,7 @@ VrDebugUpdate(const PadInput &in)
 		if(gVrMenuVisible) {
 			OculusVR::InvalidateQuestWeaponLaserOverrides();
 			QuestPda::OnMenuOpened();
+			QuestPda::OpenApp(QuestPdaLayout::AppSettings);
 		} else {
 			QuestPda::OnMenuClosed();
 		}
@@ -3032,6 +3034,7 @@ VrDebugUpdate(const PadInput &in)
 		if(gVrMenuVisible){
 			OculusVR::InvalidateQuestWeaponLaserOverrides();
 			QuestPda::OnMenuOpened();
+			QuestPda::OpenApp(QuestPdaLayout::AppSettings);
 			gVrMenuPage = VR_MENU_PAGE_SIMULATION;
 			*CurrentMenuSelection() = 0;
 			SimulationReplayMenuAction(-1, 0);
@@ -3190,7 +3193,18 @@ VrDebugUpdate(const PadInput &in)
 		}
 		NormalizeMenuSelection();
 		const int itemCount = CurrentMenuItemCount();
-		const bool pdaWorldMode = QuestPda::IsActive();
+		const bool pdaActive = QuestPda::IsActive();
+		bool pdaLocked = pdaActive && QuestPda::IsLockModeActive();
+		bool allowLockedSettings = false;
+		bool lockedSettingsHomeReturn = false;
+		if(pdaLocked) {
+			QuestPda::UpdateLockedInput(in, now, allowLockedSettings, lockedSettingsHomeReturn);
+			pdaLocked = QuestPda::IsActive() && QuestPda::IsLockModeActive();
+			if(lockedSettingsHomeReturn) {
+				QuestPda::OpenApp(QuestPdaLayout::AppHome);
+			}
+		}
+		const bool pdaWorldMode = pdaActive && !(pdaLocked && allowLockedSettings);
 		const int previousPage = gVrMenuPage;
 		const int previousSelection = *CurrentMenuSelection();
 		const int navigationPulse = pdaWorldMode ? 0 : MenuNavigationPulse(in.leftStickY, now);
@@ -3212,7 +3226,7 @@ VrDebugUpdate(const PadInput &in)
 		gVrCheatCycleDown = cheatCycle;
 		const int actionSelection = *CurrentMenuSelection();
 
-		const bool select = !pdaWorldMode && (in.a || in.rightStickClick);
+		const bool select = !pdaWorldMode && (in.a || (!pdaLocked && in.rightStickClick));
 		bool selectPulse = select && !gVrMenuSelectDown;
 		gVrMenuSelectDown = select;
 		const bool repeatValue = CurrentMenuValueRepeats();
@@ -3231,7 +3245,7 @@ VrDebugUpdate(const PadInput &in)
 				gVrMenuDecreaseHoldStart, now) :
 			MenuRepeatMagnitude(increaseHeld,
 				gVrMenuIncreaseHoldStart, now);
-		if(pdaWorldMode && gPdaPendingAction) {
+		if(pdaActive && gPdaPendingAction) {
 			selectPulse = (gPdaPendingMode == 0);
 			increasePulse = (gPdaPendingMode > 0);
 			decreasePulse = (gPdaPendingMode < 0);
@@ -4396,10 +4410,17 @@ VrDebugUpdate(const PadInput &in)
 			}
 		}
 
-		const bool back = !pdaWorldMode && (in.b || in.leftStickClick);
+		const bool back = !pdaWorldMode && (in.b || (!pdaLocked && in.leftStickClick));
 		const bool backPulse = back && !gVrMenuBackDown;
-		if(backPulse)
-			ReturnFromCurrentMenuPage();
+		if(backPulse) {
+			if(pdaLocked && pdaActive) {
+				if(!VrPdaNavigateBack()) {
+					QuestPda::OpenApp(QuestPdaLayout::AppHome);
+				}
+			} else {
+				ReturnFromCurrentMenuPage();
+			}
+		}
 		PlaySharedSettingsFeedback(previousPage, actionSelection, itemCount,
 			positivePulse || decreasePulse, backPulse, actionSelection != previousSelection);
 		gVrMenuBackDown = back;
@@ -5195,15 +5216,15 @@ DrawQuestTriPackPage(void)
 	}
 	const bool fontsAvailable = available && ModelSets::IsTriPackFontsAvailable();
 	snprintf(row, sizeof(row), "HD FONTS  %s", fontsAvailable ?
-		(ModelSets::IsTriPackFontsRequested() ? "ON" : "OFF") : "N/A");
+		(ModelSets::IsTriPackFontsRequested() ? "< ON >" : "< OFF >") : "N/A");
 	DrawFullVrMenuRow(row, 504, 2, gVrTriPackSelection == 7, fontsAvailable);
 	const bool particlesAvailable = available && ModelSets::IsTriPackParticlesAvailable();
 	snprintf(row, sizeof(row), "HD PARTICLES  %s", particlesAvailable ?
-		(ModelSets::IsTriPackParticlesRequested() ? "ON" : "OFF") : "N/A");
+		(ModelSets::IsTriPackParticlesRequested() ? "< ON >" : "< OFF >") : "N/A");
 	DrawFullVrMenuRow(row, 546, 2, gVrTriPackSelection == 8, particlesAvailable);
 	const bool claudeAvailable = available && ModelSets::IsTriPackClaudeAvailable();
 	snprintf(row, sizeof(row), "HD CLAUDE  %s", claudeAvailable ?
-		(ModelSets::IsTriPackClaudeRequested() ? "ON" : "OFF") : "N/A");
+		(ModelSets::IsTriPackClaudeRequested() ? "< ON >" : "< OFF >") : "N/A");
 	DrawFullVrMenuRow(row, 588, 2, gVrTriPackSelection == 9, claudeAvailable);
 	DrawFullVrMenuRow("BACK TO APPEARANCE", 630, 2, gVrTriPackSelection == 10, true);
 	snprintf(row, sizeof(row), "ACTIVE: VEHICLES %s / HUD %s / WEAPONS %s",
@@ -6304,19 +6325,60 @@ VrDispatchPdaRowAction(int visibleRowIndex, int actionMode)
 	gPdaPendingMode = actionMode;
 }
 
-void
+bool
 VrPdaNavigateBack(void)
 {
-	if(!gVrMenuVisible) return;
+	if(!gVrMenuVisible) return false;
 	const int prevPage = gVrMenuPage;
 	ReturnFromCurrentMenuPage();
-	// In the tabbed LovePad UI, never drop to the hidden flat category page or
-	// accidentally close the PDA when pressing BACK at a top-level tab page.
+	// In the tabbed LovePad UI, popping a nested sub-screen returns true.
+	// Reaching the hidden flat root page means we're ready to return to Home.
 	if(!gVrMenuVisible || gVrMenuPage == VR_MENU_PAGE_SETTINGS) {
 		gVrMenuVisible = true;
 		gVrMenuPage = prevPage;
+		NormalizeMenuSelection();
+		return false;
 	}
 	NormalizeMenuSelection();
+	return true;
+}
+
+bool
+VrPdaCyclePage(int direction)
+{
+	if(!gVrMenuVisible || direction == 0) return false;
+	if(gVrMenuPage == VR_MENU_PAGE_CHEATS &&
+	   gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR) {
+		const bool ok = CycleQuestCheatMenuSelection(direction);
+		NormalizeMenuSelection();
+		return ok;
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_VEHICLE) {
+		gVrVehicleSubpage = 1 - gVrVehicleSubpage;
+		*CurrentMenuSelection() = 0;
+		NormalizeMenuSelection();
+		return true;
+	}
+	return false;
+}
+
+bool
+VrPdaCanCyclePage(int *curPageOut, int *totalPagesOut)
+{
+	if(!gVrMenuVisible) return false;
+	if(gVrMenuPage == VR_MENU_PAGE_CHEATS &&
+	   gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR) {
+		const int total = SpawnVehiclePageCount();
+		if(curPageOut) *curPageOut = gVrSpawnVehiclePage + 1;
+		if(totalPagesOut) *totalPagesOut = total;
+		return total > 1;
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_VEHICLE) {
+		if(curPageOut) *curPageOut = gVrVehicleSubpage + 1;
+		if(totalPagesOut) *totalPagesOut = 2;
+		return true;
+	}
+	return false;
 }
 
 void
@@ -6717,7 +6779,7 @@ VrMenuConsumesInput(void)
 	// opened or closed. Gameplay resumes only after Menu has been released.
 	// When the in-game 3D LovePad 2001 is open, gameplay stays active and only
 	// hands actively interacting with the PDA are suppressed.
-	const bool modalMenu = gVrMenuVisible && !QuestPda::IsActive();
+	const bool modalMenu = gVrMenuVisible && (!QuestPda::IsActive() || QuestPda::IsLockModeActive());
 	return modalMenu || gSettingsReleaseGate || gVrMenuShortcutDown ||
 		gVrCheatShortcutDown || gVrReplayShortcutDown ||
 		gCutsceneAnchorConsumeUntilRelease ||

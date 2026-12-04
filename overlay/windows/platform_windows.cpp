@@ -96,7 +96,7 @@ public:
     }
 };
 struct MediaStream { ComPtr<IMFPMediaPlayer> player; ComPtr<MediaCallback> callback; };
-std::array<MediaStream,3> streams;
+std::array<MediaStream,4> streams;
 MediaStream *stream(int i) { return i>=0 && i<int(streams.size()) ? &streams[i] : nullptr; }
 int mediaTime(IMFPMediaPlayer *player,bool duration) {
     if(!player) return 0;
@@ -126,7 +126,7 @@ bool configureWindows(const std::string &data,const std::string &user) {
     if(FAILED(MFStartup(MF_VERSION))) { CoUninitialize(); return false; }
     SetConsoleCtrlHandler(controlEvent,TRUE); SetUnhandledExceptionFilter(crashReport); return true;
 }
-void shutdownWindows() { for(int i=0;i<3;++i) audioStopStream(i); NativeAudioOutput::Close(); MFShutdown(); CoUninitialize(); }
+void shutdownWindows() { for(int i=0;i<int(streams.size());++i) audioStopStream(i); NativeAudioOutput::Close(); MFShutdown(); CoUninitialize(); }
 bool exitRequested() { return quit.load(); }
 void requestExit() { quit=true; }
 void redirectStdioToLog() {}
@@ -186,6 +186,10 @@ bool audioIsStreamPlaying(int i) {
     // end-of-track, so include a requested start (and loop restart) until the
     // completion/error callback clears it. Preloaded and paused streams stay idle.
     return s && s->player && s->callback && s->callback->play.load();
+}
+bool audioGetStreamSpectrum(int,float outBands[16]) {
+    if(outBands) std::fill_n(outBands,16,0.0f);
+    return false;
 }
 }
 namespace NativeAudioOutput {

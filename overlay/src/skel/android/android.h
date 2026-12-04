@@ -171,7 +171,9 @@ bool VrIsMenuFromFrontend(void);
 int VrGetMenuPage(void);
 void VrSelectPdaPage(int page);
 void VrDispatchPdaRowAction(int visibleRowIndex, int actionMode);
-void VrPdaNavigateBack(void);
+bool VrPdaNavigateBack(void);
+bool VrPdaCyclePage(int direction);
+bool VrPdaCanCyclePage(int *curPageOut, int *totalPagesOut);
 void VrOpenPdaMenu(void);
 void VrClosePdaMenu(void);
 const unsigned char *VrRadioGlyph(char character);
@@ -290,6 +292,7 @@ float VrScopeZoomFactor(void);
 // once and submitted to both eyes on a world-locked cinema quad instead of
 // being interpreted as an immersive stereo world.
 bool VrShouldUseTheaterMode(void);
+bool VrHasPendingPdaGameTransition(void);
 bool VrHasTrackedSceneCamera(void);
 
 // The basis the frame is actually rendered with, in game space. Effects that

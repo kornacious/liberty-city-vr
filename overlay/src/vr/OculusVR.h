@@ -164,6 +164,7 @@ bool GetTrackedVisualHandMatrix(int hand, CMatrix *handMatrix,
 bool GetCarWheelHandVisualBasis(int hand, CVector *right, CVector *up,
 	CVector *forward);
 bool GetTrackedIndexTip(int hand, CVector *tip);
+bool GetTrackedRawIndexTip(int hand, CVector *tip);
 bool GetQuestHolsterBodyFrame(CVector *origin, CVector *right, CVector *up, CVector *forward);
 bool IsHandNearHeldWeaponSupportOrBody(int hand);
 // Replaces only an active two-handed weapon's support-hand presentation pose
