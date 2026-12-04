@@ -1,6 +1,6 @@
 # Liberty City VR — source build kit
 
-> **0.9.8 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR and Quest 2 installation are experimental.**
+> **0.9.9 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR and Quest 2 installation are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
@@ -29,7 +29,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and **experimental Linux PCVR** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.8 Release Candidate |
+| Target | Status in 0.9.9 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation. Launch, gameplay and performance await hardware validation. |
@@ -66,14 +66,18 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-The 0.9.8 release adds the 3D world-space **LovePad 2001 (LoveOS 3.1)** VR PDA
-overlay replacer (translated across all 5 game languages, with refined holster
-proximity, weapon priority, pause focus, and hand rotation) and calibrates VR
-100% traffic and pedestrian density to match stock `re3`.
+The 0.9.9 release expands the 3D world-space **LovePad 2001 (LoveOS 3.1)**
+into a multi-app VR PDA (Game, Map, portable Radio/MP3 Music player, Camera
+with selfie mode and PNG capture, Logs, and Settings, plus physical bezel
+navigation, Screen Anti-Aliasing, and 5-language localization), replaces the VR
+hands with rigged **PolyOne Studio** hands (`UXRH` v2 9-pose grid with
+wrist-bend skinning and an index pointing pose), and adds target-specific HD
+and Upstate Liberty pause-menu maps with VR zoom/legends and 16:9 aspect-ratio
+fixes.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#098--release-candidate) for changes since 0.9.7.
+[the changelog](CHANGELOG.md#099--release-candidate) for changes since 0.9.8.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes
@@ -136,7 +140,7 @@ Upstate Liberty keeps its own save folder.
 | `tools/` | Cross-platform .NET manager, embedded auxiliary tools and native fixtures |
 
 Modified upstream re3 files are distributed as patches, not as a second copy
-of the re3 repository. The only bundled runtime art is the credited MIT-licensed VR
+of the re3 repository. The only bundled runtime art is the credited CC BY 4.0 VR
 hand asset under `overlay/gamefiles/models/vrhands/`.
 
 ## Custom music and radio board
@@ -269,14 +273,18 @@ removed; active build compatibility aliases remain where required.
 - **re3 and reVC teams** — Huge thanks for their amazing effort and groundbreaking reverse-engineering work.
 - **Gemini 4 Argon and Gemini 3.8 Flash** — Huge thanks for porting GeT_RiCh and whachuvr's work from reVC / Vice City to re3 / GTA 3.
 - Their collective work offered a huge contribution for a solid starting point for the GTA III VR for standalone Quest porting efforts.
-- **OpenAI Codex** — Assisted with ongoing Liberty City VR development,
+- **OpenAI Codex** — Assisted with earlier Liberty City VR development,
   including implementation, debugging, regression testing and documentation.
+- **Gemini 4 models** — Used for ongoing Liberty City VR development since 0.9.7,
+  and currently handling planned development under the project maintainer's
+  direction and review.
 
-## Planned development with Codex
+## Planned development with Gemini 4
 
-Codex is planned to take over the ongoing coding-assistance role for Liberty
-City VR across its Quest and Windows/Linux PCVR targets, with priorities and changes
-directed and reviewed by the project maintainer. Planned work includes:
+Gemini 4 models have been used since 0.9.7 and currently handle the ongoing
+coding-assistance and planned development role for Liberty City VR across its
+Quest and Windows/Linux PCVR targets, with priorities and changes directed and
+reviewed by the project maintainer. Planned work includes:
 
 - Fixing reported gameplay, audio, save-system and VR interaction issues.
 - Refining tracked controls, vehicle interactions and cutscene comfort.

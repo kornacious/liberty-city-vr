@@ -33,19 +33,21 @@
   [Free Pack - VR Hands (Rigged)](https://sketchfab.com/3d-models/free-pack-vr-hands-rigged-b3b8309e59c748e3956531c8f57dd233)
   by **PolyOne Studio**, licensed under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (modified: authored
-  four VR hand poses baked to `UXRH` and downscaled/color-matched albedo
-  textures). See `overlay/gamefiles/models/vrhands/SOURCE.md`.
+  a 3x3 VR hand pose grid of 9 poses baked to `UXRH` v2 and
+  downscaled/color-matched albedo textures). See
+  `overlay/gamefiles/models/vrhands/SOURCE.md`.
 - **VR Port Foundations & Contributions**:
   - **GeT_RiCh** — Original author (based on his Discord account) of the [vice-city-vr-quest](https://github.com/dubrovskiy-yevhen-stakelogic/vice-city-vr-quest) VR port for the major implementation made for GTA Vice City using the reVC engine as a contribution for VR support.
   - **whachuvr** — For the full body IK implementation fork on top of GeT_RiCh's repository ([whachuvr/vice-city-vr-quest](https://github.com/whachuvr/vice-city-vr-quest)).
   - **re3 and reVC teams** — For their amazing effort and reverse-engineering work.
   - **Gemini 4 Argon and Gemini 3.8 Flash** — For porting GeT_RiCh and whachuvr's work from reVC / Vice City to re3 / GTA 3.
   - Their collective work offered a huge contribution for a solid starting point for the GTA III VR for standalone Quest porting efforts.
-  - **OpenAI Codex** — Assisted with ongoing Liberty City VR development,
+  - **OpenAI Codex** — Assisted with earlier Liberty City VR development,
     including implementation, debugging, regression testing and documentation.
-    Codex is planned to take over the ongoing coding-assistance role under the
-    project maintainer's direction and review; see the
-    [planned development areas](README.md#planned-development-with-codex).
+  - **Gemini 4 models** — Used for ongoing Liberty City VR development since
+    0.9.7 and currently handling the ongoing coding-assistance and planned
+    development role under the project maintainer's direction and review; see the
+    [planned development areas](README.md#planned-development-with-gemini-4).
 - **This repository contains no complete re3 source tree and no assets from
   the original game or its publishers.** The patch files contain only the
   modifications and context required to transform a user-supplied re3 tree.

@@ -3,6 +3,69 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.9 — Release Candidate
+
+Changes since the 0.9.8 release through `36c8d46`. Quest 3 and Windows PCVR
+retain release-candidate status. Linux PCVR and Quest 2 installation remain
+experimental.
+
+### LovePad 2001 (LoveOS 3.1) Multi-App PDA
+
+- Extended the 3D world-space **LovePad 2001 (LoveOS 3.1)** into a multi-app VR
+  PDA with a Home screen, physical bezel navigation (`Home`, `Prev/Next Page`,
+  `Lock/Unlock` with thumbstick navigation and drowning/fallback auto-lock),
+  persistent handheld app/page state, and touch collision stop at the screen
+  glass.
+- Added **Game** (New Game, Load with mission names, and Delete confirmation),
+  **Map** (HD and Upstate Liberty TXD support, touch/ray panning, logarithmic
+  zoom, `Track` toggle, center-once `Loc`, and `X` waypoint mark), **Logs**
+  (`Stats` and `Brief` tabs), and a portable **Music** player (Radio + MP3 with
+  an LCD dot-matrix visualizer and simultaneous playback in non-radio special
+  vehicles).
+- Added a **Camera** app with rear and mirrored `Front` selfie modes, player
+  head and held-weapon visibility, zoom controls, multi-aspect PNG capture
+  (`16:9`, `16:10`, `4:3`, `1:1`), and PDA-frustum entity un-culling.
+- Added per-PDA **Screen Anti-Aliasing** (enabled by default) and localized
+  strings across all 5 supported game languages for all new LovePad OS 3.1
+  entries.
+
+### VR Hands & Interactions
+
+- Replaced the previous UltimateXR VR hand models with rigged **PolyOne Studio
+  VR Hands** (CC BY 4.0) baked into a `UXRH` v2 3x3 pose grid (9 poses) to
+  eliminate half-press finger shrinking and add a colinear index pointing pose.
+- Added `UXRH` v2 support and forearm-anchored 2-bone wrist-bend skinning in
+  `VRHandModel` and `VrBodyIK`.
+- Enabled the pointing pose for PDA laser/proximity interaction and radio
+  dashboard touch, with a fingertip-anchored PDA laser ray.
+- Updated weapon grip defaults for the new hand grip pocket (shared across
+  Classic, Original Xbox, and Tri-Pack III), tuned the PDA hold grip, refreshed
+  and re-sealed existing managed Windows variants in
+  `Workflows.RefreshWindowsPortFiles`, and updated CC BY 4.0 attribution in
+  `NOTICE.md` and `overlay/gamefiles/models/vrhands/SOURCE.md`.
+
+### Pause Map & Rendering
+
+- Added target-specific HD pause-menu map TXD support (`1024x1024`/tile on
+  Quest, `2048x2048`/tile on PCVR) with stock and Upstate Liberty variants,
+  automatic fallback to `menu.txd`, shared `models/menu_map_*.txd` resolution
+  across PC Classic and Original Xbox asset variants in `ModelSets`, trilinear
+  mipmap filtering on Vulkan, clean TXD slot unloading, and the reproducible
+  `tools/modelsets/generate-hd-menu-maps.py` generator script.
+- Mapped VR Right Trigger/Grip to zoom in and Left Trigger/Grip to zoom out on
+  `MENUPAGE_MAP`, updated the pause-map legend to VR controller labels, and
+  fixed horizontal pause-map stretching on the 16:9 VR theater screen via
+  `CMenuManager::GetMapSizeX()` across tiles, radar blips, waypoint placement,
+  pan speed, and clamping.
+
+### Release & Packaging
+
+- Updated Android, CMake, Vulkan, diagnostic, Manager and in-game versions to
+  **0.9.9**, with Android and OpenXR application version codes set to **909**.
+- Updated project credits and planned-development documentation to note that
+  **Gemini 4** models have been used since 0.9.7 and currently handle planned
+  development.
+
 ## 0.9.8 — Release Candidate
 
 Changes since the 0.9.7 release through `070dd3a`. Quest 3 and Windows PCVR

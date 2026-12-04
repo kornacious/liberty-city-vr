@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(LibertyVRDesktop VERSION 0.9.8 LANGUAGES C CXX)
+project(LibertyVRDesktop VERSION 0.9.9 LANGUAGES C CXX)
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()

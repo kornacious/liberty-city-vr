@@ -1,6 +1,6 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.8 Release Candidate
+## 0.9.9 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Linux PCVR includes the shared
 gameplay changes and remains experimental. Quest 2 installation is experimental
@@ -27,7 +27,7 @@ placement. See the [weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.
 
 Flight/Noclip, weather/time, mission countdown and paginated vehicle spawn
 controls are in the cheat menus. See the
-[changelog](../../CHANGELOG.md#098--release-candidate) for the release changes.
+[changelog](../../CHANGELOG.md#099--release-candidate) for the release changes.
 
 ## Controls and behavior
 
