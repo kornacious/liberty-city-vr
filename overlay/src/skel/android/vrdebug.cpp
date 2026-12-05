@@ -2527,7 +2527,7 @@ IsFrontendMenuItemVisible(int page, int item)
 			item != VR_VEHICLE_WHEEL_HAND_PULL_BACK && item != VR_VEHICLE_MODEL_WHEEL_VISIBLE &&
 			item != VR_VEHICLE_CALIBRATION;
 	case VR_MENU_PAGE_RADIO:
-		return item == 0 || item == 1 || item == QuestRadio::BackRow-1 || item == QuestRadio::BackRow;
+		return item == 0 || item == QuestRadio::BackRow-1 || item == QuestRadio::BackRow;
 	case VR_MENU_PAGE_MIRRORS:
 		return item == 0 || item == QuestVehicleMirrors::BackRow;
 	case VR_MENU_PAGE_SPEEDOMETER:

@@ -5,6 +5,7 @@
 #include "VehiclePlacement.h"
 #include "ModelSets.h"
 #include "RadioBoardLayout.h"
+#include "RadioBoardUi.h"
 #include "RadioTitleMarquee.h"
 #include "QuestMusic.h"
 #include "android.h"
@@ -13,6 +14,7 @@
 #include "Vehicle.h"
 #include "VehicleModelInfo.h"
 #include "ModelInfo.h"
+#include "ModelIndices.h"
 #include "PlayerPed.h"
 #include "PlayerInfo.h"
 #include "MusicManager.h"
@@ -35,6 +37,8 @@ extern CVehicle *FindPlayerVehicle(void);
 extern const char *GetVrVehicleModelName(int model);
 extern int32 gNumRetunePresses;
 extern int32 gRetuneCounter;
+static_assert(MI_FIRST_VEHICLE == 90 && MI_KURUMA == 111 && MI_BANSHEE == 119 && MI_GHOST == 150,
+              "RadioBoardUi vehicle IDs must match ModelIndices.h");
 namespace QuestRadio {
 namespace {
 using RadioBoard::Placement;
@@ -43,13 +47,13 @@ const char *labels[]={"RIGHT","FORWARD","UP","PITCH","YAW","ROLL","SIZE"};
 Placement global,model,bundledGlobal,bundledModel,draft;
 bool loaded=false, visible=true, edit=false, modelTarget=false, interacting=false, xDown=false;
 bool triggerDown[2]={true,true};
-bool touchMode=false;
+bool laserActive=false;
 unsigned interactingHands=0, pointingHands=0, blockedHandsMask=0;
 RadioBoard::Touch touch[2];
 CVehicle *touchVehicle=nil;
 int modelId=-1, hover=-1, placementSet=-1;
 double xSince=0;
-char notice[96]="HOLD X, POINT, THEN CLICK TRIGGER";
+char notice[96]="TOUCH BUTTONS OR HOLD X + TRIGGER";
 std::string personal,defaults;
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 std::string Section(int id) { return id<0?"Global":"Vehicle."+std::to_string(id); }
@@ -79,8 +83,6 @@ void Load() {
         defaults=std::string(platform::storageRoot())+"/radio_board_defaults.ini";
         global=Read(personal,-1); bundledGlobal=Read(defaults,-1);
         visible=GetPrivateProfileIntA("RadioBoard","Visible",1,personal.c_str())!=0;
-        touchMode=GetPrivateProfileIntA("RadioBoard","InteractionMode",0,personal.c_str())==1;
-        if(touchMode) snprintf(notice,sizeof(notice),"TOUCH BUTTONS WITH YOUR INDEX FINGER");
         loaded=true;
     }
     CVehicle *current=Vehicle();
@@ -174,41 +176,119 @@ const char *StationName() {
     static const char *names[]={"HEAD RADIO","DOUBLE CLEF","K-JAH","RISE FM","LIPS 106","GAME FM","MSX FM","FLASHBACK","CHATTERBOX","CUSTOM SOUNDTRACKS","POLICE RADIO","RADIO OFF"};
     int station=MusicManager.GetRadioInCar(); return station>=0 && station<12?names[station]:"RADIO OFF";
 }
-std::vector<RwIm3DVertex> vertices;
-std::vector<RwImVertexIndex> indices;
-void Rect(const Plane &p,float x,float y,float w,float h,int r,int g,int b,float depth) {
-    if(vertices.size()+4>65000) return;
-    RwImVertexIndex base=(RwImVertexIndex)vertices.size();
-    const float xs[]={x,x+w,x+w,x},ys[]={y,y,y+h,y+h};
-    for(int i=0;i<4;++i) {
-        CVector v=p.origin+p.right*((xs[i]-256)*p.width/512)+p.up*((128-ys[i])*p.width/512)+p.normal*depth;
-        RwIm3DVertex vert{}; RwIm3DVertexSetPos(&vert,v.x,v.y,v.z); RwIm3DVertexSetRGBA(&vert,r,g,b,255); vertices.push_back(vert);
-    }
-    for(int i:{0,1,2,0,2,3}) indices.push_back(base+i);
+uint8_t gPixels[RadioBoardUi::Width * RadioBoardUi::Height * 4];
+RwRaster *gRaster = nil;
+RwTexture *gTexture = nil;
+uint64_t gLastHash = 0;
+double gLastAnimUpload = 0.0;
+bool gTextureDirty = true;
+std::string gMarqueePrev;
+double gMarqueeStart = 0.0;
+
+uint64_t HashState(const RadioBoardUi::RenderState &s) {
+    uint64_t h = 14695981039346656037ull;
+    auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+    auto mixStr = [&](const char *str) {
+        if(!str) { mix(0xFFu); return; }
+        for(const unsigned char *p = (const unsigned char*)str; *p; ++p) mix(*p);
+        mix(0x100u);
+    };
+    mix((uint64_t)(int)s.style);
+    mix((uint64_t)s.stationIndex);
+    mix((uint64_t)s.volumePercent);
+    mix((uint64_t)(s.hoverButton + 2));
+    mix((uint64_t)((s.isCustomStation ? 1 : 0) | (s.isPaused ? 2 : 0) |
+                   (s.isPoliceRadio ? 4 : 0) | (s.isRadioOff ? 8 : 0) |
+                   (s.isPlacementPreview ? 16 : 0)));
+    mixStr(s.stationName);
+    mixStr(s.trackTitle);
+    mixStr(s.libraryStatus);
+    mixStr(s.notice);
+    return h;
 }
-void Text(const Plane &p,const char *text,float cx,float y,float scale,int r,int g,int b) {
-    int count=std::min(40,(int)strlen(text)); float x=cx-count*6*scale/2;
-    for(int i=0;i<count;++i,x+=6*scale) {
-        const unsigned char *rows=androidgame::VrRadioGlyph(text[i]);
-        for(int row=0;row<7;++row) for(int col=0;col<5;++col)
-            if(rows[row]&(1<<(4-col))) Rect(p,x+col*scale,y+row*scale,scale,scale,r,g,b,.002f);
+
+bool EnsureTexture() {
+    if(gTexture != nil && gRaster != nil) return true;
+    gRaster = RwRasterCreate(RadioBoardUi::Width, RadioBoardUi::Height, 32,
+                             rwRASTERTYPETEXTURE | rwRASTERFORMAT8888 | rwRASTERFORMATMIPMAP);
+    if(gRaster == nil) return false;
+    rw::vulkan::setRasterForceAutoMipmaps(gRaster, 1);
+    gTexture = RwTextureCreate(gRaster);
+    if(gTexture == nil) {
+        RwRasterDestroy(gRaster);
+        gRaster = nil;
+        return false;
+    }
+    RwTextureSetFilterMode(gTexture, rwFILTERLINEARMIPLINEAR);
+    gTextureDirty = true;
+    return true;
+}
+
+void UploadTextureIfNeeded(const RadioBoardUi::RenderState &state, double now) {
+    const uint64_t hash = HashState(state);
+    const bool animActive = !state.isRadioOff && !(state.isCustomStation && state.isPaused);
+    const bool animDue = animActive && (now - gLastAnimUpload >= 0.05);
+    if(!gTextureDirty && hash == gLastHash && !animDue) return;
+    if(!EnsureTexture()) return;
+    RadioBoardUi::Render(state, gPixels);
+    uint8_t *dst = RwRasterLock(gRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+    if(dst != nil) {
+        std::memcpy(dst, gPixels, sizeof(gPixels));
+        RwRasterUnlock(gRaster);
+        gLastHash = hash;
+        gLastAnimUpload = now;
+        gTextureDirty = false;
     }
 }
-void TrackTitle(const Plane &p,const char *text) {
-    static std::string previous; static double start=0;
-    std::string value=RadioTitle::Glyphs(text);
-    if(value!=previous) { previous=value; start=Now(); }
-    const float scale=1.6f, left=16, right=496;
-    float x=RadioTitle::LeftToRight(Now()-start,value.size()*6*scale,left,right);
-    for(char c:value) {
-        if(x+5*scale>=left && x<right) {
-            const unsigned char *rows=androidgame::VrRadioGlyph(c);
-            for(int row=0;row<7;++row) for(int col=0;col<5;++col) if(rows[row]&(1<<(4-col))) {
-                float l=std::max(left,x+col*scale), r=std::min(right,x+(col+1)*scale);
-                if(r>l) Rect(p,l,40+row*scale,r-l,scale,110,240,180,.002f);
-            }
-        }
-        x+=6*scale;
+
+void PushQuad(std::vector<RwIm3DVertex> &verts, std::vector<RwImVertexIndex> &idx,
+              const CVector &a, const CVector &b, const CVector &c, const CVector &d,
+              uint8_t cr, uint8_t cg, uint8_t cb) {
+    RwImVertexIndex base = (RwImVertexIndex)verts.size();
+    const CVector pts[4] = { a, b, c, d };
+    for(int i = 0; i < 4; ++i) {
+        RwIm3DVertex v{};
+        RwIm3DVertexSetPos(&v, pts[i].x, pts[i].y, pts[i].z);
+        RwIm3DVertexSetRGBA(&v, cr, cg, cb, 255);
+        verts.push_back(v);
+    }
+    for(int i : { 0, 1, 2, 0, 2, 3 }) idx.push_back((RwImVertexIndex)(base + i));
+}
+
+void RenderHousing(const Plane &p, RadioBoardUi::DashboardStyle style) {
+    const float hw = p.width * 0.5f;
+    const float hh = p.width * 0.25f;
+    const float zFront = 0.0f;
+    const float zBack = -0.014f * (p.width / 0.40f);
+    const uint8_t cr = (style == RadioBoardUi::DashboardStyle::LoveSonicVfd) ? 34 : 26;
+    const uint8_t cg = (style == RadioBoardUi::DashboardStyle::LoveSonicVfd) ? 38 : 28;
+    const uint8_t cb = (style == RadioBoardUi::DashboardStyle::LoveSonicVfd) ? 44 : 31;
+    const uint8_t br = (uint8_t)(cr * 2 / 3), bg = (uint8_t)(cg * 2 / 3), bb = (uint8_t)(cb * 2 / 3);
+
+    const CVector flt = p.origin - p.right * hw + p.up * hh + p.normal * zFront;
+    const CVector frt = p.origin + p.right * hw + p.up * hh + p.normal * zFront;
+    const CVector frb = p.origin + p.right * hw - p.up * hh + p.normal * zFront;
+    const CVector flb = p.origin - p.right * hw - p.up * hh + p.normal * zFront;
+    const CVector blt = p.origin - p.right * hw + p.up * hh + p.normal * zBack;
+    const CVector brt = p.origin + p.right * hw + p.up * hh + p.normal * zBack;
+    const CVector brb = p.origin + p.right * hw - p.up * hh + p.normal * zBack;
+    const CVector blb = p.origin - p.right * hw - p.up * hh + p.normal * zBack;
+
+    std::vector<RwIm3DVertex> verts;
+    std::vector<RwImVertexIndex> idx;
+    verts.reserve(20);
+    idx.reserve(30);
+    PushQuad(verts, idx, flt, frt, brt, blt, (uint8_t)(cr + 10), (uint8_t)(cg + 10), (uint8_t)(cb + 10)); // top
+    PushQuad(verts, idx, blb, brb, frb, flb, br, bg, bb);               // bottom
+    PushQuad(verts, idx, blt, flt, flb, blb, cr, cg, cb);               // left
+    PushQuad(verts, idx, frt, brt, brb, frb, cr, cg, cb);               // right
+    PushQuad(verts, idx, brt, blt, blb, brb, br, bg, bb);               // back
+
+    if(GameRender::BeginImmediate3D(verts.data(), verts.size(), nil,
+                                    rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA,
+                                    GameRender::IMMEDIATE3D_DRAW_VR_HAND)) {
+        GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST, idx.data(), idx.size());
+        GameRender::EndImmediate3D();
     }
 }
 }
@@ -217,7 +297,7 @@ void CloseEditor() { edit=false; }
 bool Interacting() { return interacting; }
 unsigned InteractingHands() { return interactingHands; }
 bool IsPointingHand(int hand) { return hand >= 0 && hand < 2 && (pointingHands & (1u << hand)) != 0; }
-bool TouchEnabled() { Plane p; return BuildPlane(p) && touchMode; }
+bool TouchEnabled() { Plane p; return BuildPlane(p); }
 bool RayHitDistance(int hand, float &distanceOut) {
     Plane p; if(!BuildPlane(p)) return false;
     if(OculusVR::IsImmersiveSteeringHandleGrabbed(hand) || OculusVR::IsTrackedWeaponHeld(hand)) return false;
@@ -242,7 +322,8 @@ bool Update(bool blocked) {
     bool x=available && input.x;
     if(x && !xDown) xSince=now;
     if(!x && xDown && available && now-xSince<.30) tap=true;
-    const bool laserRequested=!touchMode && x && now-xSince>=.30;
+    const bool laserRequested=available && x && now-xSince>=.30;
+    laserActive=false;
     interactingHands=0;
     pointingHands=0;
     xDown=x; hover=-1;
@@ -250,24 +331,27 @@ bool Update(bool blocked) {
     for(int hand=0;hand<2;++hand) {
         bool trigger=(hand?input.rightTrigger:input.leftTrigger)>=.55f;
         const auto &aim=input.aimPose[hand];
-        // The wheel keeps ownership of a grabbed hand in either UI mode.
+        // The wheel keeps ownership of a grabbed hand for both touch and laser.
         // Still seed trigger edges so releasing the wheel cannot click the UI.
         if(OculusVR::IsImmersiveSteeringHandleGrabbed(hand) || (blockedHandsMask & (1u<<hand))) {
             touch[hand].Reset(); triggerDown[hand]=trigger; continue;
         }
-        if(touchMode) {
-            CVector tip;
-            if(available && OculusVR::GetTrackedIndexTip(hand,&tip)) {
-                CVector delta=tip-plane.origin; int nearbyControl=-1;
-                const float dx=DotProduct(delta,plane.right), dy=DotProduct(delta,plane.up), dz=DotProduct(delta,plane.normal);
-                if(fabsf(dx)<=plane.width*0.70f && fabsf(dy)<=plane.width*0.45f && dz>=-0.05f && dz<=0.25f)
-                    pointingHands|=1u<<hand;
-                int press=touch[hand].Update(dx,dy,dz,plane.width,nearbyControl);
-                if(nearbyControl>=0) { hover=nearbyControl; interactingHands|=1u<<hand; pointingHands|=1u<<hand; }
-                if(press>=0 && !activated) { Activate(press); activated=true; }
-            } else touch[hand].Reset();
-        } else if(laserRequested && !OculusVR::IsTrackedWeaponHeld(hand)) {
+        // A. Direct fingertip touch (always active)
+        CVector tip;
+        if(available && !OculusVR::IsTrackedWeaponHeld(hand) && OculusVR::GetTrackedIndexTip(hand,&tip)) {
+            CVector delta=tip-plane.origin; int nearbyControl=-1;
+            const float dx=DotProduct(delta,plane.right), dy=DotProduct(delta,plane.up), dz=DotProduct(delta,plane.normal);
+            if(fabsf(dx)<=plane.width*0.70f && fabsf(dy)<=plane.width*0.45f && dz>=-0.05f && dz<=0.25f)
+                pointingHands|=1u<<hand;
+            int press=touch[hand].Update(dx,dy,dz,plane.width,nearbyControl);
+            if(nearbyControl>=0) { hover=nearbyControl; interactingHands|=1u<<hand; pointingHands|=1u<<hand; }
+            if(press>=0 && !activated) { Activate(press); activated=true; }
+        } else touch[hand].Reset();
+        // B. Hold-X laser pointer (coexists with direct touch)
+        if(laserRequested && !OculusVR::IsTrackedWeaponHeld(hand)) {
+            laserActive=true;
             interactingHands|=1u<<hand;
+            pointingHands|=1u<<hand;
             if(!aim.valid) { triggerDown[hand]=trigger; continue; }
             float right[3],up[3],forward[3],origin[3];
             if(rw::vulkan::playPoseToFirstPersonWorld(aim.position,aim.orientation,right,up,forward,origin)) {
@@ -276,7 +360,7 @@ bool Update(bool blocked) {
                 if(RadioBoard::Intersect(DotProduct(delta,plane.right),DotProduct(delta,plane.up),DotProduct(delta,plane.normal),
                    DotProduct(dir,plane.right),DotProduct(dir,plane.up),DotProduct(dir,plane.normal),plane.width,px,py)) {
                     int hit=RadioBoard::Hit(px,py); if(hit>=0) {
-                        hover=hit; if(trigger && !triggerDown[hand]) Activate(hit);
+                        hover=hit; if(trigger && !triggerDown[hand] && !activated) { Activate(hit); activated=true; }
                     }
                 }
             }
@@ -295,8 +379,6 @@ bool Update(bool blocked) {
 void SuppressDriving(CControllerState *state) { if(interacting && state) state->Clear(); }
 void MenuRow(int row,char *text,int length) {
     Load(); Placement p=edit?draft:TargetPlacement();
-    if(row==1) { snprintf(text,length,"INTERACTION  < %s >",touchMode?"TOUCH":"LASER POINTER"); return; }
-    if(row>1) --row;
     if(row==0) snprintf(text,length,"RADIO BOARD  < %s >",visible?"VISIBLE":"HIDDEN");
     else if(row==1) snprintf(text,length,"EDIT  < %s >",modelTarget?(modelId>=0?GetVrVehicleModelName(modelId):"ENTER VEHICLE"):"GLOBAL");
     else if(row>=2 && row<=8) snprintf(text,length,"%s  < %+d %s >",labels[row-2],p.v[row-2],row<5?"MM":row<8?"DEG":"%");
@@ -307,15 +389,6 @@ void MenuRow(int row,char *text,int length) {
 }
 void MenuAction(int row,int direction) {
     Load();
-    if(row==1) {
-        bool next=!touchMode;
-        if(WritePrivateProfileStringA("RadioBoard","InteractionMode",next?"1":"0",personal.c_str())) {
-            touchMode=next; for(auto &t:touch) t.Reset(); interacting=false; interactingHands=0; pointingHands=0;
-            snprintf(notice,sizeof(notice),"%s",touchMode?"TOUCH BUTTONS WITH YOUR INDEX FINGER":"HOLD X, POINT, THEN CLICK TRIGGER");
-        } else snprintf(notice,sizeof(notice),"INTERACTION SETTING SAVE FAILED");
-        return;
-    }
-    if(row>1) --row;
     if(row==0) { visible=!visible; WritePrivateProfileStringA("RadioBoard","Visible",visible?"1":"0",personal.c_str()); }
     else if(row==1) { CloseEditor(); modelTarget=!modelTarget; }
     else if(row>=2 && row<=8) {
@@ -335,53 +408,147 @@ void MenuAction(int row,int direction) {
         else snprintf(notice,sizeof(notice),"EXPORT FAILED");
     } else if(row==13) QuestMusic::Rescan();
 }
+void Shutdown() {
+    if(gTexture != nil) {
+        RwTextureDestroy(gTexture);
+        gTexture = nil;
+        gRaster = nil;
+    } else if(gRaster != nil) {
+        RwRasterDestroy(gRaster);
+        gRaster = nil;
+    }
+    gLastHash = 0;
+    gTextureDirty = true;
+}
 void Render() {
     Plane p; if(!BuildPlane(p)) return;
-    vertices.clear(); indices.clear();
-    Rect(p,0,0,512,256,18,19,25,0);
-    Rect(p,8,8,496,58,4,14,12,.001f);
-    Text(p,StationName(),256,14,2,255,206,104);
-    TrackTitle(p,MusicManager.GetNextTrack()==USERTRACK?QuestMusic::Title():"LIBERTY CITY RADIO");
-    bool custom=MusicManager.GetNextTrack()==USERTRACK;
-    for(int i=0;i<8;++i) {
-        const auto &b=RadioBoard::Buttons[i]; bool disabled=i>=4 && i<=6 && !custom;
-        Rect(p,b.left,b.top,b.right-b.left,b.bottom-b.top,hover==i?90:35,hover==i?79:39,hover==i?36:48,.001f);
-        Text(p,i==5 && QuestMusic::UserPaused()?"PLAY":b.text,(b.left+b.right)/2,b.top+16,1.6f,disabled?95:245,disabled?95:220,disabled?95:170);
+    CVehicle *v = Vehicle(); if(!v) return;
+    const int vehModel = v->GetModelIndex();
+    auto *vehInfo = (CVehicleModelInfo*)CModelInfo::GetModelInfo(vehModel);
+    const int vehClass = vehInfo ? vehInfo->m_vehicleClass : -1;
+    const RadioBoardUi::DashboardStyle style = RadioBoardUi::StyleForVehicle(vehModel, vehClass, v->IsBoat());
+
+    const double now = Now();
+    const int station = MusicManager.GetRadioInCar();
+    const bool custom = MusicManager.GetNextTrack() == USERTRACK;
+    const bool paused = custom && QuestMusic::UserPaused();
+    const bool police = MusicManager.UsesPoliceRadio(v) || station == 10;
+    const bool radioOff = (station < 0 || station >= 11);
+    const char *rawTitle = custom ? QuestMusic::Title() : "LIBERTY CITY RADIO";
+    std::string titleGlyphs = RadioTitle::Glyphs(rawTitle ? rawTitle : "");
+    if(titleGlyphs != gMarqueePrev) {
+        gMarqueePrev = titleGlyphs;
+        gMarqueeStart = now;
     }
-    char volume[64]; snprintf(volume,sizeof(volume),"VOLUME %d%% / %s",FrontEndMenuManager.m_PrefsMusicVolume*100/127,QuestMusic::Status());
-    Text(p,volume,184,204,1,150,190,180);
-    Text(p,edit?"PLACEMENT PREVIEW - SAVE OR CANCEL":notice,184,228,1,210,210,190);
-    RwIm3DVertex rays[4]{}; int rayCount=0;
-    if(interacting && !touchMode) for(int hand=0;hand<2;++hand) {
-        const auto &aim=androidgame::GetPadInput().aimPose[hand];
-        if(!(interactingHands & (1u<<hand)) || !aim.valid ||
-           OculusVR::IsImmersiveSteeringHandleGrabbed(hand) || OculusVR::IsTrackedWeaponHeld(hand)) continue;
-        float right[3],up[3],forward[3],origin[3];
-        if(!rw::vulkan::playPoseToFirstPersonWorld(aim.position,aim.orientation,right,up,forward,origin)) continue;
-        CVector from(origin[0],origin[1],origin[2]),dir(forward[0],forward[1],forward[2]),delta=from-p.origin;
-        CVector end=from+dir;
-        float px,py;
-        if(RadioBoard::Intersect(DotProduct(delta,p.right),DotProduct(delta,p.up),DotProduct(delta,p.normal),
-           DotProduct(dir,p.right),DotProduct(dir,p.up),DotProduct(dir,p.normal),p.width,px,py)) {
-            end=p.origin+p.right*((px-256)*p.width/512)+p.up*((128-py)*p.width/512)+p.normal*.003f;
-            Rect(p,px-3,py-3,6,6,255,235,150,.004f);
+
+    RadioBoardUi::RenderState uiState;
+    uiState.style = style;
+    uiState.stationIndex = (station >= 0 && station < 12) ? station : 11;
+    uiState.stationName = StationName();
+    uiState.trackTitle = rawTitle;
+    uiState.volumePercent = FrontEndMenuManager.m_PrefsMusicVolume * 100 / 127;
+    uiState.libraryStatus = QuestMusic::Status();
+    uiState.notice = notice;
+    uiState.hoverButton = hover;
+    uiState.isCustomStation = custom;
+    uiState.isPaused = paused;
+    uiState.isPoliceRadio = police;
+    uiState.isRadioOff = radioOff;
+    uiState.isPlacementPreview = edit;
+    uiState.animTimeSec = now;
+    uiState.marqueeElapsedSec = now - gMarqueeStart;
+
+    UploadTextureIfNeeded(uiState, now);
+
+    const RwRenderState states[] = {
+        rwRENDERSTATETEXTURERASTER,
+        rwRENDERSTATEVERTEXALPHAENABLE,
+        rwRENDERSTATEZTESTENABLE,
+        rwRENDERSTATEZWRITEENABLE,
+        rwRENDERSTATECULLMODE,
+        rwRENDERSTATETEXTUREFILTER
+    };
+    void *old[6] = {};
+    for(int i = 0; i < 6; ++i) RwRenderStateGet(states[i], &old[i]);
+    RwRenderStateSet(states[0], nil);
+    RwRenderStateSet(states[1], (void*)FALSE);
+    RwRenderStateSet(states[2], (void*)TRUE);
+    RwRenderStateSet(states[3], (void*)TRUE);
+    RwRenderStateSet(states[4], (void*)rwCULLMODECULLNONE);
+    RwRenderStateSet(states[5], (void*)(intptr_t)rwFILTERNEAREST);
+
+    RenderHousing(p, style);
+
+    if(gRaster != nil) {
+        const float hw = p.width * 0.5f;
+        const float hh = p.width * 0.25f;
+        const float zFace = 0.0005f;
+        const CVector pts[4] = {
+            p.origin - p.right * hw + p.up * hh + p.normal * zFace,
+            p.origin + p.right * hw + p.up * hh + p.normal * zFace,
+            p.origin + p.right * hw - p.up * hh + p.normal * zFace,
+            p.origin - p.right * hw - p.up * hh + p.normal * zFace
+        };
+        const float us[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+        const float vs[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+        RwIm3DVertex quad[4]{};
+        for(int i = 0; i < 4; ++i) {
+            RwIm3DVertexSetPos(&quad[i], pts[i].x, pts[i].y, pts[i].z);
+            RwIm3DVertexSetRGBA(&quad[i], 255, 255, 255, 255);
+            RwIm3DVertexSetU(&quad[i], us[i]);
+            RwIm3DVertexSetV(&quad[i], vs[i]);
         }
-        RwIm3DVertexSetPos(&rays[rayCount],from.x,from.y,from.z);
-        RwIm3DVertexSetRGBA(&rays[rayCount],110,220,180,255); ++rayCount;
-        RwIm3DVertexSetPos(&rays[rayCount],end.x,end.y,end.z);
-        RwIm3DVertexSetRGBA(&rays[rayCount],255,235,150,255); ++rayCount;
+        RwImVertexIndex qidx[6] = { 0, 1, 2, 0, 2, 3 };
+        RwRenderStateSet(states[0], gRaster);
+        RwRenderStateSet(states[5], (void*)(intptr_t)rwFILTERLINEARMIPLINEAR);
+        if(GameRender::BeginImmediate3D(quad, 4, nil,
+                                        rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA | rwIM3D_VERTEXUV,
+                                        GameRender::IMMEDIATE3D_DRAW_VR_HAND)) {
+            GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST, qidx, 6);
+            GameRender::EndImmediate3D();
+        }
+        RwRenderStateSet(states[0], nil);
+        RwRenderStateSet(states[5], (void*)(intptr_t)rwFILTERNEAREST);
     }
-    const RwRenderState states[]={rwRENDERSTATETEXTURERASTER,rwRENDERSTATEVERTEXALPHAENABLE,rwRENDERSTATEZTESTENABLE,rwRENDERSTATEZWRITEENABLE,rwRENDERSTATECULLMODE};
-    void *old[5]={}; for(int i=0;i<5;++i) RwRenderStateGet(states[i],&old[i]);
-    RwRenderStateSet(states[0],nil); RwRenderStateSet(states[1],(void*)FALSE); RwRenderStateSet(states[2],(void*)TRUE); RwRenderStateSet(states[3],(void*)TRUE); RwRenderStateSet(states[4],(void*)rwCULLMODECULLNONE);
-    if(GameRender::BeginImmediate3D(vertices.data(),vertices.size(),nil,rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA,GameRender::IMMEDIATE3D_DRAW_VR_HAND)) {
-        GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST,indices.data(),indices.size()); GameRender::EndImmediate3D();
+
+    RwIm3DVertex rays[4]{}; int rayCount = 0;
+    std::vector<RwIm3DVertex> dotVerts;
+    std::vector<RwImVertexIndex> dotIndices;
+    if(laserActive) for(int hand = 0; hand < 2; ++hand) {
+        const auto &aim = androidgame::GetPadInput().aimPose[hand];
+        if(!(interactingHands & (1u << hand)) || !aim.valid ||
+           OculusVR::IsImmersiveSteeringHandleGrabbed(hand) || OculusVR::IsTrackedWeaponHeld(hand)) continue;
+        float right[3], up[3], forward[3], origin[3];
+        if(!rw::vulkan::playPoseToFirstPersonWorld(aim.position, aim.orientation, right, up, forward, origin)) continue;
+        CVector from(origin[0], origin[1], origin[2]), dir(forward[0], forward[1], forward[2]), delta = from - p.origin;
+        CVector end = from + dir;
+        float px, py;
+        if(RadioBoard::Intersect(DotProduct(delta, p.right), DotProduct(delta, p.up), DotProduct(delta, p.normal),
+           DotProduct(dir, p.right), DotProduct(dir, p.up), DotProduct(dir, p.normal), p.width, px, py)) {
+            end = p.origin + p.right * ((px - 256) * p.width / 512) + p.up * ((128 - py) * p.width / 512) + p.normal * .003f;
+            const float hs = 3.0f * p.width / 512.0f;
+            const CVector c = end + p.normal * .001f;
+            PushQuad(dotVerts, dotIndices,
+                     c - p.right * hs + p.up * hs, c + p.right * hs + p.up * hs,
+                     c + p.right * hs - p.up * hs, c - p.right * hs - p.up * hs,
+                     255, 235, 150);
+        }
+        RwIm3DVertexSetPos(&rays[rayCount], from.x, from.y, from.z);
+        RwIm3DVertexSetRGBA(&rays[rayCount], 110, 220, 180, 255); ++rayCount;
+        RwIm3DVertexSetPos(&rays[rayCount], end.x, end.y, end.z);
+        RwIm3DVertexSetRGBA(&rays[rayCount], 255, 235, 150, 255); ++rayCount;
     }
-    if(rayCount && GameRender::BeginImmediate3D(rays,rayCount,nil,rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA,GameRender::IMMEDIATE3D_DRAW_LINES)) {
-        for(int i=0;i<rayCount;i+=2) GameRender::SubmitImmediate3DLine(i,i+1);
+    if(!dotVerts.empty() && GameRender::BeginImmediate3D(dotVerts.data(), dotVerts.size(), nil,
+                                                         rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA,
+                                                         GameRender::IMMEDIATE3D_DRAW_VR_HAND)) {
+        GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST, dotIndices.data(), dotIndices.size());
         GameRender::EndImmediate3D();
     }
-    for(int i=0;i<5;++i) RwRenderStateSet(states[i],old[i]);
+    if(rayCount && GameRender::BeginImmediate3D(rays, rayCount, nil, rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA, GameRender::IMMEDIATE3D_DRAW_LINES)) {
+        for(int i = 0; i < rayCount; i += 2) GameRender::SubmitImmediate3DLine(i, i + 1);
+        GameRender::EndImmediate3D();
+    }
+    for(int i = 0; i < 6; ++i) RwRenderStateSet(states[i], old[i]);
 }
 }
 #endif

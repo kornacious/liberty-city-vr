@@ -79,7 +79,7 @@ int main(){
  for(int row:{VR_HUD_PANEL_HAND,VR_HUD_PANEL_SIDE,VR_HUD_PANEL_CALIBRATE})Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_HUD,row),"wrist calibration links hidden");
  for(int row=VR_VEHICLE_DEFAULT_SEAT_HEIGHT;row<=VR_VEHICLE_MODEL_SEAT_FORWARD;++row)Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_VEHICLE,row),"all seat placement contexts hidden");
  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_VEHICLE,VR_VEHICLE_CALIBRATION)&&!IsFrontendMenuItemVisible(VR_MENU_PAGE_VEHICLE,VR_VEHICLE_WHEEL_HAND_PULL_BACK),"wheel calibration hidden");
- for(int row=2;row<QuestRadio::BackRow-1;++row)Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_RADIO,row),"radio placement editing and export hidden");
+ for(int row=1;row<QuestRadio::BackRow-1;++row)Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_RADIO,row),"radio placement editing and export hidden");
  for(int row=QuestSpeedometer::FirstPlacementRow;row<QuestSpeedometer::BackRow;++row)Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_SPEEDOMETER,row),"speedometer placement and reset hidden");
  Check(IsFrontendMenuItemVisible(VR_MENU_PAGE_HUD,VR_HUD_ENABLED)&&IsFrontendMenuItemVisible(VR_MENU_PAGE_SPEEDOMETER,0)&&IsFrontendMenuItemVisible(VR_MENU_PAGE_WEAPONS,VR_WEAPONS_MANUAL_RELOAD),"persistent gameplay preferences remain editable");
  gVrMenuPage=VR_MENU_PAGE_GRAPHICS;gVrMenuSelection=VR_GRAPHICS_PROFILER;menuCount=VR_GRAPHICS_ITEM_COUNT;

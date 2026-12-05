@@ -42,7 +42,7 @@ namespace QuestMusic { int rescans=0; void Rescan(){++rescans;} }
 namespace QuestRadio {
 using RadioBoard::Placement;
 struct Plane { CVector origin,right={1,0,0},up={0,1,0},normal={0,0,1}; float width=.4f; };
-bool touchMode=false,interacting=false,xDown=false,triggerDown[2]={true,true};
+bool laserActive=false,interacting=false,xDown=false,triggerDown[2]={true,true};
 unsigned interactingHands=0, pointingHands=0, blockedHandsMask=0;
 bool boardAvailable=true,vehicle=true,visible=true,edit=false,modelTarget=false;
 RadioBoard::Touch touch[2];
@@ -74,15 +74,15 @@ void Finger(int hand,int button,float depth,float width=.4f) {
 }
 int main() {
     using namespace QuestRadio;
-    char text[120]; MenuRow(1,text,sizeof(text)); assert(strstr(text,"LASER POINTER"));
-    MenuAction(1,1); assert(touchMode && savedMode==1);
-    MenuRow(1,text,sizeof(text)); assert(strstr(text,"TOUCH"));
-    MenuRow(3,text,sizeof(text)); assert(strstr(text,"RIGHT"));
-    MenuRow(15,text,sizeof(text)); assert(!strcmp(text,"BACK TO SETTINGS"));
+    char text[120]; MenuRow(0,text,sizeof(text)); assert(strstr(text,"RADIO BOARD"));
+    MenuRow(1,text,sizeof(text)); assert(strstr(text,"EDIT"));
+    MenuRow(2,text,sizeof(text)); assert(strstr(text,"RIGHT"));
+    MenuRow(14,text,sizeof(text)); assert(!strcmp(text,"BACK TO SETTINGS"));
+    // Direct fingertip touch works immediately with no setting toggle (laser stays off).
     OculusVR::valid[0]=true;
-    Finger(0,1,.005f); Update(false); assert(activations==0); // tracked inside: unarmed
-    Finger(0,1,.04f); Update(false); assert(interacting && hover==1);
-    Finger(0,1,.005f); Update(false); assert(activations==1 && last==1);
+    Finger(0,1,.005f); Update(false); assert(activations==0 && !laserActive); // tracked inside: unarmed
+    Finger(0,1,.04f); Update(false); assert(interacting && hover==1 && !laserActive);
+    Finger(0,1,.005f); Update(false); assert(activations==1 && last==1 && !laserActive);
     for(int i=0;i<60;++i) Update(false);
     assert(activations==1); // holding contact never repeats
     Finger(0,0,.005f); Update(false); assert(activations==1); // sliding never clicks
@@ -103,16 +103,19 @@ int main() {
     OculusVR::valid[1]=true;Finger(0,1,.04f);Finger(1,1,.04f);Update(false);
     Finger(0,1,.005f);Finger(1,1,.005f);Update(false);assert(activations==3);
     Update(false);assert(activations==3);
-    MenuAction(1,1);assert(!touchMode && savedMode==0);
-    // Ordinary laser short-X tap and hold-to-trigger still work.
+    // Withdraw both fingers before testing Hold-X laser pointer alongside touch.
+    Finger(0,1,.2f);Finger(1,1,.2f);Update(false);assert(!interacting);
+    // Ordinary laser short-X tap and hold-to-trigger coexist without changing any setting.
     auto &in=androidgame::input;
-    in.x=true;clockNow=1;assert(!Update(false));in.x=false;clockNow=1.1;assert(Update(false));
-    in.x=true;clockNow=2;Update(false);clockNow=2.4;Update(false);assert(interacting);
+    in.x=true;clockNow=1;assert(!Update(false) && !laserActive);in.x=false;clockNow=1.1;assert(Update(false));
+    in.x=true;clockNow=2;Update(false);clockNow=2.4;Update(false);assert(interacting && laserActive);
     in.aimPose[0].valid=true;
     Finger(0,6,1);memcpy(in.aimPose[0].position,&OculusVR::tips[0].x,12);
-    in.leftTrigger=1;Update(false);assert(activations==4 && last==6);
+    in.leftTrigger=1;Update(false);assert(activations==4 && last==6 && laserActive);
     Update(false);assert(activations==4);
-    writeOK=false;MenuAction(1,1);assert(!touchMode && savedMode==0);
+    // Touch with hand 1 while hand 0 aims laser still coexists cleanly.
+    Finger(1,2,.04f);Update(false);Finger(1,2,.005f);Update(false);assert(activations==5 && last==2);
+    Finger(1,2,.2f);Update(false);
     // A held X belongs only to free hands, for either steering hand.
     in.aimPose[1]=in.aimPose[0];
     for(int steeringHand=0;steeringHand<2;++steeringHand) {
@@ -124,17 +127,17 @@ int main() {
         Update(false);assert(activations==before);
         in.leftTrigger=in.rightTrigger=1;Update(false);assert(activations==before+1);
         OculusVR::steering[1-steeringHand]=true;Update(false);
-        assert(!interacting && interactingHands==0);
+        assert(!interacting && interactingHands==0 && !laserActive);
         OculusVR::steering[0]=OculusVR::steering[1]=false;
         Update(false);assert(activations==before+1); // held trigger cannot click on release
     }
     // Direct contact must also leave the steering hand out of UI ownership.
-    touchMode=true;in.x=false;
+    in.x=false;
     for(int steeringHand=0;steeringHand<2;++steeringHand) {
         for(auto &t:touch) t.Reset();
         OculusVR::steering[steeringHand]=true;
         Finger(0,1,.04f);Finger(1,1,.04f);Update(false);
-        assert(interactingHands==(1u<<(1-steeringHand)));
+        assert(interactingHands==(1u<<(1-steeringHand)) && !laserActive);
         int before=activations;
         Finger(0,1,.005f);Finger(1,1,.005f);Update(false);
         assert(activations==before+1 && interactingHands==(1u<<(1-steeringHand)));

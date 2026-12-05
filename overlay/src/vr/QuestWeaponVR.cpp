@@ -4663,6 +4663,7 @@ PrepareForGameShutdown()
 	gBodyForwardValid = false;
 	VRHandModel::Shutdown();
 	QuestPda::Shutdown();
+	QuestRadio::Shutdown();
 }
 
 } // namespace OculusVR
