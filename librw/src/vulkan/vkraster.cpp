@@ -1544,7 +1544,26 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 	                  VK_IMAGE_USAGE_SAMPLED_BIT;
-	if(vkCreateImage(gvk.device, &imageInfo, nil, &native->image) != VK_SUCCESS){
+	if(format == VK_FORMAT_ASTC_6x6_UNORM_BLOCK &&
+	   native->numLevels == 1 && !native->hasAlpha){
+		VkFormatProperties properties = {};
+		vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, format, &properties);
+		const VkFormatFeatureFlags arrayCopyFlags =
+			VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+			VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
+			VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+		if((properties.optimalTilingFeatures & arrayCopyFlags) == arrayCopyFlags){
+			imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+			native->staticArrayCopySource = 1;
+		}
+	}
+	VkResult created = vkCreateImage(gvk.device, &imageInfo, nil, &native->image);
+	if(created != VK_SUCCESS && native->staticArrayCopySource){
+		imageInfo.usage &= ~VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		native->staticArrayCopySource = 0;
+		created = vkCreateImage(gvk.device, &imageInfo, nil, &native->image);
+	}
+	if(created != VK_SUCCESS){
 		raster->destroy();
 		return nil;
 	}

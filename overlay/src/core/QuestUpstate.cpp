@@ -7,8 +7,10 @@
 #include "World.h"
 #include "Zones.h"
 #include <algorithm>
-#include <map>
+#include <cstring>
 #include <string>
+#include <unordered_set>
+#include <map>
 #include <vector>
 #include <cstdio>
 #include <unistd.h>
@@ -32,9 +34,38 @@ static_assert(NUM_PATHNODES == 32767 && NUM_PATHCONNECTIONS == 32767, "Upstate s
 namespace QuestUpstate {
 namespace {
 std::string gameRoot, packageRoot;
-std::map<std::string,std::vector<std::string>> traits;
+enum TraitBit : uint8_t {
+    TRAIT_DOOR = 1 << 0,
+    TRAIT_TREE = 1 << 1,
+    TRAIT_BANNER = 1 << 2,
+    TRAIT_GLASS = 1 << 3
+};
+std::unordered_set<std::string> traitDoor, traitTree, traitBanner, traitGlass;
+uint8_t traitMask[MODELINFOSIZE] = {};
+const CBaseModelInfo *traitInfo[MODELINFOSIZE] = {};
+int ruralZones[5] = {-1, -1, -1, -1, -1};
+bool ruralZonesReady = false;
 std::map<std::string,std::vector<uint16_t>> text;
 std::string lower(std::string s) { for(char &c:s) { if(c=='\\') c='/'; if(c>='A'&&c<='Z') c+=32; } return s; }
+
+uint8_t TraitBitFromName(const char *trait) {
+    if(!trait) return 0;
+    if(std::strcmp(trait, "door") == 0) return TRAIT_DOOR;
+    if(std::strcmp(trait, "tree") == 0) return TRAIT_TREE;
+    if(std::strcmp(trait, "banner") == 0) return TRAIT_BANNER;
+    if(std::strcmp(trait, "glass") == 0) return TRAIT_GLASS;
+    return 0;
+}
+
+std::unordered_set<std::string> *TraitSet(uint8_t bit) {
+    switch(bit) {
+    case TRAIT_DOOR: return &traitDoor;
+    case TRAIT_TREE: return &traitTree;
+    case TRAIT_BANNER: return &traitBanner;
+    case TRAIT_GLASS: return &traitGlass;
+    default: return nullptr;
+    }
+}
 }
 bool Available(const char *root) {
     if(!root || !questpackage::Installed(root)) return false;
@@ -72,15 +103,20 @@ bool Initialize(const char *root) {
     if(!questpackage::CanActivate(root)) return false;
     gameRoot=root; while(!gameRoot.empty()&&gameRoot.back()=='/') gameRoot.pop_back();
     packageRoot=gameRoot+"/mods/upstate-liberty/";
-    traits.clear(); text.clear();
+    traitDoor.clear(); traitTree.clear(); traitBanner.clear(); traitGlass.clear();
+    std::memset(traitMask, 0, sizeof(traitMask));
+    std::memset(traitInfo, 0, sizeof(traitInfo));
+    ruralZonesReady = false;
+    text.clear();
     FILE *f=fopen((packageRoot+"data/modelTraits.dat").c_str(),"rt");
-    char line[1024], section[24]="";
+    char line[1024];
+    uint8_t sectionBit = 0;
     if(f) {
         while(fgets(line,sizeof(line),f)) {
             char word[128]; if(sscanf(line,"%127s",word)!=1||word[0]=='#') continue;
-            if(!strcmp(word,"door")||!strcmp(word,"tree")||!strcmp(word,"banner")||!strcmp(word,"glass")) strcpy(section,word);
-            else if(!strcmp(word,"end")) section[0]=0;
-            else if(section[0]) traits[section].push_back(lower(word));
+            if(uint8_t bit = TraitBitFromName(word)) sectionBit = bit;
+            else if(!strcmp(word,"end")) sectionBit = 0;
+            else if(auto *set = TraitSet(sectionBit)) set->insert(lower(word));
         }
         fclose(f);
     }
@@ -114,23 +150,40 @@ bool IsAssetPath(const char *path) {
     return Active() && questpackage::IsPackageAssetPath(gameRoot,path);
 }
 bool HasTrait(int id,const char *trait) {
-    if(!Active()||id<0||id>=MODELINFOSIZE) return false;
+    if(!Active()||!trait||id<0||id>=MODELINFOSIZE) return false;
+    const uint8_t bit=TraitBitFromName(trait); if(!bit) return false;
     CBaseModelInfo *info=CModelInfo::GetModelInfo(id); if(!info) return false;
-    return HasNameTrait(info->GetModelName(),trait);
+    if(traitInfo[id]!=info) {
+        uint8_t mask=0;
+        const char *modelName=info->GetModelName();
+        if(modelName) {
+            const auto name=lower(modelName);
+            if(traitDoor.find(name)!=traitDoor.end()) mask|=TRAIT_DOOR;
+            if(traitTree.find(name)!=traitTree.end()) mask|=TRAIT_TREE;
+            if(traitBanner.find(name)!=traitBanner.end()) mask|=TRAIT_BANNER;
+            if(traitGlass.find(name)!=traitGlass.end()) mask|=TRAIT_GLASS;
+        }
+        traitMask[id]=mask;
+        traitInfo[id]=info;
+    }
+    return (traitMask[id]&bit)!=0;
 }
 bool HasNameTrait(const char *modelName,const char *trait) {
     if(!Active()||!modelName) return false;
-    const auto found=traits.find(trait); if(found==traits.end()) return false;
-    auto name=lower(modelName);
-    return std::find(found->second.begin(),found->second.end(),name)!=found->second.end();
+    const auto *set=TraitSet(TraitBitFromName(trait)); if(!set) return false;
+    return set->find(lower(modelName))!=set->end();
 }
 uint16_t *Text(const char *key) { if(!Active()||!key) return nullptr; auto it=text.find(key); return it==text.end()?nullptr:it->second.data(); }
 bool RuralRubbish() {
     if(!Active()) return false;
     CPlayerPed *player=FindPlayerPed(); if(!player) return false;
-    const char *labels[]={"UL_ZON0","GT_ZON0","BAXTER","WARSAW","CARRIN"};
+    if(!ruralZonesReady) {
+        const char *labels[]={"UL_ZON0","GT_ZON0","BAXTER","WARSAW","CARRIN"};
+        for(int i=0;i<5;i++) ruralZones[i]=CTheZones::FindZoneByLabelAndReturnIndex(labels[i]);
+        if(ruralZones[0]>=0) ruralZonesReady=true;
+    }
     bool inside=false;
-    for(int i=0;i<5;i++) { int id=CTheZones::FindZoneByLabelAndReturnIndex(labels[i]); if(id<0) continue;
+    for(int i=0;i<5;i++) { int id=ruralZones[i]; if(id<0) continue;
         CZone *zone=CTheZones::GetZone(id); bool hit=zone&&CTheZones::PointLiesWithinZone(&player->GetPosition(),zone);
         if(i==0) inside=hit; else if(hit) return false;
     }

@@ -405,10 +405,15 @@ CEntity::PreRender(void)
 			CShadows::StoreShadowForPole(this, 0.0f, -10.949f, 5.0f, 8.0f, 1.0f, 0);
 			CShadows::StoreShadowForPole(this, 0.0f, 10.949f, 5.0f, 8.0f, 1.0f, 1);
 		}else if(IsTreeModel(GetModelIndex())){
-			CShadows::StoreShadowForTree(this);
-			ModifyMatrixForTreeInWind();
+			if(!bIsBIGBuilding &&
+			   (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr2D() <= sq(120.0f)){
+				CShadows::StoreShadowForTree(this);
+				ModifyMatrixForTreeInWind();
+			}
 		}else if(IsBannerModel(GetModelIndex())){
-			ModifyMatrixForBannerInWind();
+			if(!bIsBIGBuilding &&
+			   (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr2D() <= sq(120.0f))
+				ModifyMatrixForBannerInWind();
 		}
 		break;
 	case ENTITY_TYPE_OBJECT:

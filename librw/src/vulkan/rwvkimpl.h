@@ -62,6 +62,10 @@ struct VulkanRaster
 	VkImageView cachedDescriptorView;
 	uint32 cachedDescriptorKey;
 	VkDescriptorSet cachedDescriptorSet;
+	uint32 cachedArrayPage; // 1-based page index (0 = none)
+	uint32 cachedArrayLayer;
+	uint32 cachedArraySamplerKey;
+	VkDescriptorSet cachedArrayDescriptor;
 };
 
 // Mirrors the state the fixed-function RenderWare pipeline expects. Vulkan has
@@ -713,6 +717,7 @@ struct StaticArrayTexture {
 	VulkanRaster *native;
 	uint32 width,height,samplerKey;
 	VkSampler sampler;
+	VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
 };
 struct StaticArrayLayer {
 	VkDescriptorSet page=VK_NULL_HANDLE;

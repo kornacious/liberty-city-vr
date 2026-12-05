@@ -551,6 +551,8 @@ static void retireArrayGeometry(ArrayGeometry &batch)
 
 static void forgetStaticArrayGeometry(InstanceDataHeader *header)
 {
+	if(!header->arrayBatches) return;
+	header->arrayBatches=nil;
 	auto found=arrayGeometry.find(header);
 	if(found==arrayGeometry.end()) return;
 	for(auto &batch:found->second){
@@ -684,24 +686,21 @@ static void emitArrayDraw(const CrossArrayDraw &draw,bool queued)
 	const auto command=gvk.frameCommands;
 	const auto layout=getPipelineLayout();
 	const VkDeviceSize zero=0;
-	unsigned changes=CrossBindings::BindPipeline|CrossBindings::BindTexture;
 	if(queued){
 		// Both array variants use the same layout. A texture bind leaves
 		// the cached set 2 transform range valid for the next merged draw.
-		changes=crossBindings.UpdateDraw(draw.pipeline,draw.texture);
+		const unsigned changes=crossBindings.UpdateDraw(draw.pipeline,draw.texture);
 		++gStaticArrayStats.crossOrdinaryDraws;
 		gStaticArrayStats.crossOrdinaryPipelineBinds+=bool(changes&CrossBindings::BindPipeline);
 		gStaticArrayStats.crossOrdinaryTextureBinds+=bool(changes&CrossBindings::BindTexture);
 	}else{
 		crossBindings.Invalidate();
 	}
-	if(changes&CrossBindings::BindPipeline)
-		vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,draw.pipeline);
-	invalidateCommandBindCache();
-	vkCmdBindVertexBuffers(command,0,1,&draw.buffer,&zero);
+	bindCachedPipeline(command,draw.pipeline);
+	bindCachedVertexBuffer0(command,draw.buffer,zero);
 	vkCmdBindIndexBuffer(command,draw.buffer,draw.indexOffset,VK_INDEX_TYPE_UINT32);
-	if(changes&CrossBindings::BindTexture)
-		vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,1,1,&draw.texture,0,nil);
+	gvk.bindCacheIbo=VK_NULL_HANDLE;
+	bindCachedTextureSet(command,layout,draw.texture);
 	vkCmdPushConstants(command,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(draw.push),&draw.push);
 	profileArrayDraw(draw.elements,draw.owner);
 	vkCmdDrawIndexed(command,draw.elements,1,0,0,0);
@@ -884,18 +883,26 @@ static bool emitCrossArrayBatch(CrossFlushTiming &timing)
 	const VkDeviceSize vertexOffset=VkDeviceSize(cached->firstBlock)*StaticArrayBatch::CrossGeometryBlockBytes;
 	const unsigned changes=crossBindings.Update(first.crossPipeline,first.texture,stream.descriptor,stream.pageOffset);
 	if(changes&CrossBindings::BindPipeline){
-		vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,first.crossPipeline);
 		++gStaticArrayStats.crossPipelineBinds;
 	}
-	vkCmdBindVertexBuffers(command,0,1,&crossGeometryBuffer,&vertexOffset);
+	bindCachedPipeline(command,first.crossPipeline);
+	bindCachedVertexBuffer0(command,crossGeometryBuffer,vertexOffset);
 	vkCmdBindIndexBuffer(command,crossGeometryBuffer,cached->indexOffset,VK_INDEX_TYPE_UINT32);
+	gvk.bindCacheIbo=VK_NULL_HANDLE;
 	const bool bindTexture=changes&CrossBindings::BindTexture;
 	const bool bindTransforms=changes&CrossBindings::BindTransforms;
-	if(bindTexture || bindTransforms){
+	const bool needTexture=bindTexture && (gvk.bindCacheTexSet!=first.texture || gvk.bindCacheTexLayout!=layout);
+	if(needTexture || bindTransforms){
 		const VkDescriptorSet sets[]={first.texture,stream.descriptor};
 		vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,
-		                       bindTexture?1:2,unsigned(bindTexture)+unsigned(bindTransforms),
-		                       sets+(bindTexture?0:1),bindTransforms?1:0,bindTransforms?&stream.pageOffset:nil);
+		                       needTexture?1:2,unsigned(needTexture)+unsigned(bindTransforms),
+		                       sets+(needTexture?0:1),bindTransforms?1:0,bindTransforms?&stream.pageOffset:nil);
+		if(needTexture){
+			gvk.bindCacheTexSet=first.texture;
+			gvk.bindCacheTexLayout=layout;
+		}
+	}
+	if(bindTexture || bindTransforms){
 		++gStaticArrayStats.crossDescriptorBinds;
 		if(bindTransforms) ++gStaticArrayStats.crossTransformBinds;
 	}
@@ -917,13 +924,12 @@ static void flushCrossArrayDraws()
 	using Clock=CrossFlushTiming::Clock;
 	const auto start=profile?Clock::now():Clock::time_point{};
 	CrossFlushTiming timing{profile && crossArrayTimingSampling,start};
-	const bool merged=emitCrossArrayBatch(timing);
+	const bool merged=crossArrayDrawCount>1 && emitCrossArrayBatch(timing);
 	if(!merged)
 		for(unsigned i=0;i<crossArrayDrawCount;++i) emitArrayDraw(crossArrayDraws[i],true);
 	crossArrayDrawCount=0;
 	crossArrayElements=0;
 	crossArrayDraining=false;
-	invalidateCommandBindCache();
 	if(profile){
 		const auto end=Clock::now();
 		gStaticArrayStats.crossFlushMs+=std::chrono::duration<double,std::milli>(end-start).count();
@@ -1008,7 +1014,12 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	}
 	if(available<2 && count>1) return gStaticArrayStats.Fallback(layerResult);
 
-	auto &batches=arrayGeometry[header];
+	auto *batchesPtr=static_cast<std::vector<ArrayGeometry> *>(header->arrayBatches);
+	if(!batchesPtr){
+		batchesPtr=&arrayGeometry[header];
+		header->arrayBatches=batchesPtr;
+	}
+	auto &batches=*batchesPtr;
 	const auto found=std::find_if(batches.begin(),batches.end(),[first](const ArrayGeometry &item){return item.first==first;});
 	ArrayGeometry created;
 	ArrayGeometry *batch=found==batches.end()?&created:&*found;
@@ -1018,7 +1029,10 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	const auto geometryResult=cached?Result::Ready:
 		buildStaticArrayGeometry(header,first,materials,available,elements,*batch,crossPipeline!=VK_NULL_HANDLE);
 	if(geometryResult!=Result::Ready){
-		if(batches.empty()) arrayGeometry.erase(header);
+		if(batches.empty()){
+			header->arrayBatches=nil;
+			arrayGeometry.erase(header);
+		}
 		return gStaticArrayStats.Fallback(geometryResult);
 	}
 	if(batch==&created){
@@ -1051,11 +1065,13 @@ static bool flushPendingCrossArray()
 void clearStaticArrayGeometry(void)
 {
 	// Called after the queue has drained on shutdown or failed submission.
-	for(auto &entry:arrayGeometry)
+	for(auto &entry:arrayGeometry){
+		if(entry.first) entry.first->arrayBatches=nil;
 		for(auto &batch:entry.second){
 			if(batch.buffer) vkDestroyBuffer(gvk.device,batch.buffer,nil);
 			if(batch.memory) vkFreeMemory(gvk.device,batch.memory,nil);
 		}
+	}
 	arrayGeometry.clear();
 	arrayGeometryBytes=0;
 	for(auto &staging:crossGeometryStaging){
@@ -1120,6 +1136,7 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 	header->orderBoundsValid = 0;
 	header->backfaceCertificate = -1;
 	header->occlusionSource.Reset();
+	header->arrayBatches = nil;
 
 	header->serialNumber = meshh->serialNum;
 	header->numMeshes = meshh->numMeshes;

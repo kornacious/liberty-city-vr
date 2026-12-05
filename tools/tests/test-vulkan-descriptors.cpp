@@ -8,11 +8,15 @@
 #include <unordered_map>
 #include <vector>
 #include "../../librw/src/vulkan/OpaqueMeshBatch.h"
+#include "../../librw/src/vulkan/UniformAlphaPolicy.h"
+using namespace rw::vulkan;
 
 using uint8 = uint8_t;
 using uint32 = uint32_t;
+using uint64 = uint64_t;
 using int32 = int32_t;
 using bool32 = int;
+using VkPipeline = uint64_t;
 using VkImage = uint64_t;
 using VkImageView = uint64_t;
 using VkBuffer = uint64_t;
@@ -28,7 +32,9 @@ enum {
     VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO = 1,
     VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET = 2,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER = 3,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 4
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 4,
+    VK_FORMAT_R8G8B8A8_UNORM = 37,
+    VK_FORMAT_ASTC_6x6_UNORM_BLOCK = 165
 };
 #define nil nullptr
 #define nelem(a) (sizeof(a)/sizeof((a)[0]))
@@ -106,6 +112,7 @@ static int vkFreeDescriptorSets(uint64_t, uint64_t, uint32 count, const VkDescri
     return VK_SUCCESS;
 }
 static uint64_t getSampler(uint32 key, uint32, uint32, uint32) { return key+1; }
+static int vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
 static void vkFreeCommandBuffers(uint64_t, uint64_t, uint32, const VkCommandBuffer *) {}
 static void vkDestroyBuffer(uint64_t, VkBuffer, const void *) {}
 static void vkFreeMemory(uint64_t, VkDeviceMemory, const void *) {}
@@ -127,6 +134,7 @@ struct StaticArrayTexture {
     VulkanRaster *native;
     uint32 width,height,samplerKey;
     uint64_t sampler;
+    VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
 };
 struct StaticArrayLayer {
     VkDescriptorSet page=0;
@@ -139,6 +147,7 @@ struct StaticArrayLayer {
 struct StaticTexturePage {
     VkImageView view=0;
     uint32 width=64,height=64,layers=2;
+    VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
     struct Slot { VulkanRaster *owner=nullptr; uint64_t releasedFrame=0,lastReference=0; bool adjacentAdmitted=false; } slots[2];
     StaticArrayBatch::DemandPageSearch demandSearch;
     struct Descriptor { uint32 key; VkDescriptorSet set; };
@@ -263,6 +272,12 @@ int main() {
         Check(!getStaticArrayLayer(linearTexture,StaticArrayBatch::MaxPages,true).page && staticArrayUploads==0,
               "resident-only lookup never enrolls a texture");
         const auto first=getStaticArrayLayer(linearTexture,StaticArrayBatch::MaxPages);
+        Check(raster.native.cachedArrayPage==first.pageIndex+1 &&
+              raster.native.cachedArrayLayer==first.layer &&
+              raster.native.cachedArrayDescriptor==first.page,
+              "first array admission populates inline O(1) cache on VulkanRaster");
+        Check(getStaticArrayLayer(linearTexture,StaticArrayBatch::MaxPages).layer==first.layer,
+              "repeat lookup hits inline array cache cleanly");
         auto alternate=linearTexture;
         alternate.samplerKey=80;
         alternate.sampler=81;
@@ -309,6 +324,8 @@ int main() {
         coldTexture.native=&cold;
         const auto coldLayer=getStaticArrayLayer(coldTexture,1);
         Check(coldLayer.page && coldLayer.layer!=other.layer,"populate the last free layer");
+        Check(cold.cachedArrayPage==2 && cold.cachedArrayLayer==coldLayer.layer &&
+              cold.cachedArrayDescriptor==coldLayer.page,"cold texture caches its array slot");
         staticArrayFrame+=StaticArrayBatch::DemandColdFrames;
         for(unsigned i=0;i<2;++i,++staticArrayFrame){
             Check(getStaticArrayLayer(linearTexture,1).duplicate,"refresh the in-use duplicate");
@@ -324,6 +341,8 @@ int main() {
         arrayUploadFails=false;
         ++staticArrayFrame;
         const auto promoted=getStaticArrayLayer(missingTexture,1);
+        Check(cold.cachedArrayPage==0 && cold.cachedArrayDescriptor==0,
+              "evicting a layer clears its inline array cache");
         Check(promoted.page && promoted.layer==coldLayer.layer &&
               staticArrayLocations.count(&cold)==0 && getStaticArrayLayer(linearTexture,1).duplicate &&
               staticArrayDemandProbes==1 && staticArrayDemandReplacements==1 &&
@@ -362,6 +381,25 @@ int main() {
               "adjacent admission fills only the queued page after repeated demand");
         Check(getStaticArrayLayer(singletonTexture,anyPage,true).adjacentAdmitted,
               "subsequent resident draws retain the admission tag");
+        Check(StaticArrayBatch::LayerBytes(64, 64, false) == 16384 &&
+              StaticArrayBatch::LayerBytes(64, 64, true) == 1936 &&
+              StaticArrayBatch::LayerBytes(128, 128, true) == 7744,
+              "layer byte helper computes RGBA8 and ASTC 6x6 layer sizes accurately");
+        auto &astcPage = staticArrayPages.emplace_back();
+        astcPage.view = 23;
+        astcPage.width = 64;
+        astcPage.height = 64;
+        astcPage.format = VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+        VulkanRaster astcRaster{};
+        astcRaster.format = VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+        StaticArrayTexture astcTexture{&astcRaster, 64, 64, 16, 17, VK_FORMAT_ASTC_6x6_UNORM_BLOCK};
+        Check(getStaticArrayLayer(astcTexture, 0).result == StaticArrayBatch::Result::PreferredPageFull,
+              "ASTC 6x6 texture cannot reuse an RGBA8 array page");
+        const size_t bytesBeforeAstc = staticArrayUploadBytes;
+        const auto astcLayer = getStaticArrayLayer(astcTexture, 3);
+        Check(astcLayer.page && astcLayer.pageIndex == 3 &&
+              staticArrayUploadBytes - bytesBeforeAstc == 1936,
+              "ASTC 6x6 texture installs onto matching ASTC page with block-aligned byte accounting");
         Complete(0);
         Complete(1);
         for(auto &arrayPage:staticArrayPages)

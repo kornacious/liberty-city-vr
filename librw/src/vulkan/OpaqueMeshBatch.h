@@ -6,6 +6,10 @@
 
 namespace StaticArrayBatch {
 constexpr unsigned MaxPages=32;
+inline uint32_t LayerBytes(uint32_t width, uint32_t height, bool astc6x6) {
+    if(astc6x6) return ((width + 5u) / 6u) * ((height + 5u) / 6u) * 16u;
+    return width * height * 4u;
+}
 constexpr unsigned OccupancySampleInterval=8;
 constexpr uint32_t SharedPageSamplerKey=512;
 constexpr unsigned CrossObjectLimit=8;

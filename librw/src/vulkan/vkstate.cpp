@@ -1733,6 +1733,7 @@ struct StaticTexturePage {
 	VkImageView view=VK_NULL_HANDLE;
 	VkDeviceMemory memory=VK_NULL_HANDLE;
 	uint32 width=0,height=0,layers=0,bytes=0;
+	VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
 	struct SamplerDescriptor {
 		uint32 key;
 		VkDescriptorSet set;
@@ -1752,7 +1753,8 @@ static bool matchesTextureShape(const StaticTexturePage &page,const StaticArrayT
 {
 	// Array admission supports one format and mip level. Sampling state
 	// lives in the descriptor, independently of the image's layers.
-	return page.width==texture.width && page.height==texture.height;
+	return page.width==texture.width && page.height==texture.height &&
+	       page.format==texture.format;
 }
 
 static std::vector<StaticTexturePage> staticArrayPages;
@@ -1766,7 +1768,7 @@ static uint32 staticArrayAdjacentMisses=0,staticArrayAdjacentAdmissions=0;
 static uint64 staticArrayFrame=1;
 // A two-layer image's minimum allocation depends on its shape, not its sampler.
 // Keep this device-local and bounded. The cache is cleared with the page pool.
-static std::unordered_map<uint32,VkDeviceSize> staticArrayMinimumPageBytes;
+static std::unordered_map<uint64_t,VkDeviceSize> staticArrayMinimumPageBytes;
 struct LayerLocation { uint32 page,layer; };
 static std::unordered_map<VulkanRaster*, std::vector<LayerLocation>> staticArrayLocations;
 static StaticArrayBatch::ResidencyStats staticArrayResidency;
@@ -1788,17 +1790,19 @@ static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &
 	StaticTexturePage page;
 	page.width=texture.width;
 	page.height=texture.height;
+	page.format=texture.format;
 	page.layers=gvk.deviceProperties.limits.maxImageArrayLayers;
 	if(page.layers>StaticArrayLayerLimit) page.layers=StaticArrayLayerLimit;
 	if(page.layers<2) return Result::LayerDeviceLimit;
 	const auto remaining=staticArrayBudget.Remaining(small);
-	const uint32 layerBytes=page.width*page.height*4;
+	const uint32 layerBytes=StaticArrayBatch::LayerBytes(
+		page.width,page.height,page.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
 	const uint32 memoryLayers=(uint32)(remaining/layerBytes);
 	const uint32 pageMemoryLayers=(4*1024*1024)/layerBytes;
 	if(page.layers>memoryLayers) page.layers=memoryLayers;
 	if(page.layers>pageMemoryLayers) page.layers=pageMemoryLayers;
 	if(page.layers<2) return staticArrayBudget.MemoryFailure(2*layerBytes);
-	const uint32 shape=(page.width<<16)|page.height;
+	const uint64_t shape=(uint64_t(page.format)<<32)|(uint64_t(page.width)<<16)|page.height;
 	const auto minimum=staticArrayMinimumPageBytes.find(shape);
 	if(minimum!=staticArrayMinimumPageBytes.end() && minimum->second>remaining){
 		++staticArrayPageMemoryCacheHits;
@@ -1815,7 +1819,7 @@ static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &
 
 	VkImageCreateInfo image={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
 	image.imageType=VK_IMAGE_TYPE_2D;
-	image.format=VK_FORMAT_R8G8B8A8_UNORM;
+	image.format=page.format;
 	image.extent={page.width,page.height,1};
 	image.mipLevels=1;
 	image.samples=VK_SAMPLE_COUNT_1_BIT;
@@ -1948,12 +1952,14 @@ bool getStaticArrayTexture(Raster *raster,uint32 filter,uint32 u,uint32 v,Static
 	   u<Texture::WRAP || u>Texture::CLAMP || v<Texture::WRAP || v>Texture::CLAMP) return false;
 	auto *native=PLUGINOFFSET(VulkanRaster,raster,nativeRasterOffset);
 	if(!native->staticArrayCopySource || native->numLevels!=1 || native->hasAlpha ||
+	   (native->format!=VK_FORMAT_R8G8B8A8_UNORM &&
+	    native->format!=VK_FORMAT_ASTC_6x6_UNORM_BLOCK) ||
 	   !native->image || !native->view || native->lockedLevel>=0 ||
 	   native->layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return false;
 	const uint32 key=makeSamplerKey(filter,u,v,0);
 	const VkSampler sampler=getSampler(key,filter,u,v);
 	if(!sampler) return false;
-	out={native,(uint32)raster->width,(uint32)raster->height,key,sampler};
+	out={native,(uint32)raster->width,(uint32)raster->height,key,sampler,native->format};
 	return true;
 }
 
@@ -1963,6 +1969,16 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 	using Result=StaticArrayBatch::Result;
 	bool preferred=preferredPage!=StaticArrayBatch::MaxPages;
 	bool elsewhere=false;
+	const uint32 cachedPage1=texture.native->cachedArrayPage;
+	if(cachedPage1 && (!preferred || preferredPage==cachedPage1-1) &&
+	   texture.native->cachedArraySamplerKey==texture.samplerKey &&
+	   texture.native->cachedArrayDescriptor!=VK_NULL_HANDLE){
+		const uint32 pageIdx=cachedPage1-1;
+		auto &slot=staticArrayPages[pageIdx].slots[texture.native->cachedArrayLayer];
+		slot.lastReference=staticArrayFrame;
+		return {texture.native->cachedArrayDescriptor,texture.native->cachedArrayLayer,
+		        Result::Ready,pageIdx,false,slot.adjacentAdmitted};
+	}
 	auto found=staticArrayLocations.find(texture.native);
 	if(found!=staticArrayLocations.end()){
 		for(const auto &location:found->second){
@@ -1976,8 +1992,13 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 			const auto descriptor=getStaticArrayPageDescriptor(page,texture);
 			if(!descriptor) return {VK_NULL_HANDLE,0,Result::PageAllocation};
 			page.slots[location.layer].lastReference=staticArrayFrame;
+			const bool isPrimary=&location==&found->second.front();
+			if(!isPrimary || (texture.native->cachedArrayPage=location.page+1,
+			                  texture.native->cachedArrayLayer=location.layer,
+			                  texture.native->cachedArraySamplerKey=texture.samplerKey,
+			                  texture.native->cachedArrayDescriptor=descriptor,false)){}
 			return {descriptor,location.layer,Result::Ready,location.page,
-			        staticArrayResidency.sampled && &location!=&found->second.front(),
+			        staticArrayResidency.sampled && !isPrimary,
 			        page.slots[location.layer].adjacentAdmitted};
 		}
 	}
@@ -2000,7 +2021,8 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 		return layer;
 	};
 	if(residentOnly) return finishMiss({VK_NULL_HANDLE,0,Result::PreferredPageFull});
-	const size_t bytes=size_t(texture.width)*texture.height*4;
+	const size_t bytes=StaticArrayBatch::LayerBytes(
+		texture.width,texture.height,texture.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
 	if(staticArrayUploads>=16 || staticArrayUploadBytes>=StaticArrayUploadLimit ||
 	   bytes>StaticArrayUploadLimit-staticArrayUploadBytes)
 		return finishMiss({VK_NULL_HANDLE,0,Result::TextureUploadBudget});
@@ -2016,6 +2038,8 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 		if(!uploadStaticArrayLayer(texture,page,layer))
 			return StaticArrayLayer{VK_NULL_HANDLE,0,Result::TextureUpload};
 		if(slot.owner){
+			slot.owner->cachedArrayPage=0;
+			slot.owner->cachedArrayDescriptor=VK_NULL_HANDLE;
 			auto victim=staticArrayLocations.find(slot.owner);
 			auto &oldLocations=victim->second;
 			const auto old=std::find_if(oldLocations.begin(),oldLocations.end(),[&](const LayerLocation &loc){
@@ -2033,6 +2057,12 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 		slot.lastReference=staticArrayFrame;
 		slot.adjacentAdmitted=adjacent;
 		locations.push_back({pageIndex,layer});
+		if(locations.size()==1){
+			texture.native->cachedArrayPage=pageIndex+1;
+			texture.native->cachedArrayLayer=layer;
+			texture.native->cachedArraySamplerKey=texture.samplerKey;
+			texture.native->cachedArrayDescriptor=descriptor;
+		}
 		texture.native->staticArrayDemand={};
 		texture.native->staticArrayAdjacentDemand={};
 		if(adjacent) ++staticArrayAdjacentAdmissions;
@@ -2096,6 +2126,8 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 void invalidateStaticArrayRaster(VulkanRaster *native)
 {
 	if(!native->staticArrayCopySource) return;
+	native->cachedArrayPage=0;
+	native->cachedArrayDescriptor=VK_NULL_HANDLE;
 	native->staticArrayDemand={};
 	native->staticArrayAdjacentDemand={};
 	auto found=staticArrayLocations.find(native);
@@ -2129,7 +2161,8 @@ void syncStaticArrayRasterUpload(VulkanRaster *native,VkCommandBuffer command)
 		copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,location.layer,1};
 		copy.imageExtent={page.width,page.height,1};
 		vkCmdCopyBufferToImage(command,native->stagingBuffer,page.image,destination,1,&copy);
-		staticArrayUploadBytes+=size_t(page.width)*page.height*4;
+		staticArrayUploadBytes+=StaticArrayBatch::LayerBytes(
+			page.width,page.height,page.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
 		const auto readable=arrayBarrier(page.image,location.layer,1,destination,sampled,
 		                                 VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
 		vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -2139,6 +2172,12 @@ void syncStaticArrayRasterUpload(VulkanRaster *native,VkCommandBuffer command)
 
 void clearStaticArrayPages(void)
 {
+	for(auto &kv:staticArrayLocations){
+		if(kv.first){
+			kv.first->cachedArrayPage=0;
+			kv.first->cachedArrayDescriptor=VK_NULL_HANDLE;
+		}
+	}
 	for(auto &page:staticArrayPages) destroyStaticArrayPage(page);
 	staticArrayPages.clear();
 	staticArrayLocations.clear();

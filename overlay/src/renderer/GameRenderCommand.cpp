@@ -7,6 +7,7 @@
 #ifdef RW_VULKAN
 #include "ModelInfo.h"
 #include "ModelSets.h"
+#include "QuestUpstate.h"
 #include "vulkan/rwvk.h"
 #include "vulkan/DebugVisualization.h"
 #if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
@@ -38,6 +39,68 @@ namespace GameRender
 {
 static CEntity *sActiveProfileEntity = nullptr;
 
+#ifdef RW_VULKAN
+static bool
+StartsWithCI(const char *s, const char *prefix)
+{
+	if(!s || !prefix) return false;
+	while(*prefix){
+		unsigned char a = (unsigned char)*s++;
+		unsigned char b = (unsigned char)*prefix++;
+		if(a >= 'A' && a <= 'Z') a += 32;
+		if(b >= 'A' && b <= 'Z') b += 32;
+		if(a != b) return false;
+	}
+	return true;
+}
+
+static bool
+IsClassicFoliageModel(int32 modelIndex, CBaseModelInfo *info)
+{
+	if(!info || modelIndex < 0 || modelIndex >= MODELINFOSIZE)
+		return false;
+	static uint8_t cachedFoliage[MODELINFOSIZE] = {};
+	static const CBaseModelInfo *cachedFoliageInfo[MODELINFOSIZE] = {};
+	static ModelSets::eModelSet cachedModelSet = ModelSets::MODEL_SET_COUNT;
+	static bool cachedUpstate = false;
+	const ModelSets::eModelSet activeSet = ModelSets::GetActive();
+	const bool upstate = QuestUpstate::Active();
+	if(cachedModelSet != activeSet || cachedUpstate != upstate){
+		memset(cachedFoliage, 0, sizeof(cachedFoliage));
+		memset(cachedFoliageInfo, 0, sizeof(cachedFoliageInfo));
+		cachedModelSet = activeSet;
+		cachedUpstate = upstate;
+	}
+	if(activeSet != ModelSets::MODEL_SET_CLASSIC)
+		return false;
+	if(cachedFoliageInfo[modelIndex] == info)
+		return cachedFoliage[modelIndex] != 0;
+
+	const char *name = info->GetModelName();
+	bool match = false;
+	if(name){
+		match = StartsWithCI(name, "veg_tree") ||
+		        StartsWithCI(name, "veg_bush") ||
+		        StartsWithCI(name, "vegclubtree") ||
+		        StartsWithCI(name, "vegpathtree") ||
+		        StartsWithCI(name, "indtreepatch") ||
+		        StartsWithCI(name, "pinetree_");
+		if(!match && upstate){
+			match = StartsWithCI(name, "LOD_tree") ||
+			        StartsWithCI(name, "LOD_fir_") ||
+			        StartsWithCI(name, "ulv_tree") ||
+			        StartsWithCI(name, "ulv_fir_") ||
+			        StartsWithCI(name, "ulv_bush") ||
+			        StartsWithCI(name, "ulv_flowerpatch") ||
+			        QuestUpstate::HasTrait(modelIndex, "tree");
+		}
+	}
+	cachedFoliage[modelIndex] = match ? 1 : 0;
+	cachedFoliageInfo[modelIndex] = info;
+	return match;
+}
+#endif
+
 ProfileEntity::ProfileEntity(CEntity *entity){
 	if(entity != nullptr && entity == sActiveProfileEntity){
 		skipped = true;
@@ -49,22 +112,19 @@ ProfileEntity::ProfileEntity(CEntity *entity){
 	previousPedestrianRim=rw::vulkan::setPedestrianRimPass(entity && entity->IsPed())!=0;
 	const bool foliageCutout=rw::vulkan::getClassicFoliageCutoutEnabled();
 	if(entity){
-		const char *name=CModelInfo::GetModelInfo(entity->GetModelIndex())->GetModelName();
-		const bool classicFoliage=foliageCutout && name &&
-			name[0]=='v' && name[1]=='e' && name[2]=='g' && name[3]=='_' &&
+		CBaseModelInfo *info=CModelInfo::GetModelInfo(entity->GetModelIndex());
+		const char *name=info?info->GetModelName():nullptr;
+		const bool classicFoliage=foliageCutout && info &&
 			entity->IsBuilding() && !entity->bDistanceFade &&
 			!entity->bRenderDamaged && !entity->bRenderScorched &&
-			ModelSets::GetActive()==ModelSets::MODEL_SET_CLASSIC &&
-			(strcmp(name,"veg_tree3")==0 || strcmp(name,"veg_treenew05")==0 ||
-			 strcmp(name,"veg_bush14")==0);
+			IsClassicFoliageModel(entity->GetModelIndex(),info);
+		const int entityClass=entity->IsBuilding()?0:entity->IsVehicle()?1:entity->IsPed()?2:entity->IsObject()?3:4;
+		const uint32_t entityFlags=entity->bDistanceFade?DrawProfile::Distance:0;
 		instanceActive=rw::vulkan::beginStaticInstanceEntity(entity->GetModelIndex(),
-			entity->IsBuilding()?0:entity->IsVehicle()?1:entity->IsPed()?2:entity->IsObject()?3:4,
-			name,entity->bDistanceFade?DrawProfile::Distance:0,classicFoliage)!=0;
+			entityClass,name,entityFlags,classicFoliage)!=0;
+		if(rw::vulkan::gpuProfileSampling())active=rw::vulkan::beginGpuProfileEntity(entity->GetModelIndex(),
+			entityClass,name,entityFlags)!=0;
 	}
-	if(entity&&rw::vulkan::gpuProfileSampling())active=rw::vulkan::beginGpuProfileEntity(entity->GetModelIndex(),
-		entity->IsBuilding()?0:entity->IsVehicle()?1:entity->IsPed()?2:entity->IsObject()?3:4,
-		CModelInfo::GetModelInfo(entity->GetModelIndex())->GetModelName(),
-		entity->bDistanceFade?DrawProfile::Distance:0)!=0;
 #else
 	(void)entity;
 #endif

@@ -188,6 +188,7 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint16 lastFrameDraws;
 	uint16 currentFrameDraws;
 	WorldOcclusion::SourceCache occlusionSource;
+	void *arrayBatches;
 };
 
 class ObjPipeline : public rw::ObjPipeline
