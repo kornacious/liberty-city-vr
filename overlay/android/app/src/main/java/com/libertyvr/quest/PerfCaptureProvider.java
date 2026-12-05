@@ -14,8 +14,9 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.Arrays;
 
-/** Read-only ADB diagnostics export. RenderDoc files can contain game resources;
- * they are restricted to the app's capture folder and must remain local. */
+/** ADB diagnostics provider. Captures, RenderDoc files, and asset reports are
+ * strictly read-only; only recorded simulation replay routes (*.sim.csv) may
+ * be written into simulation-replays for matching cross-device benchmarks. */
 public final class PerfCaptureProvider extends ContentProvider {
     private void enforce() {
         int caller = Binder.getCallingUid();
@@ -43,11 +44,29 @@ public final class PerfCaptureProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         enforce();
-        if (!"r".equals(mode)) throw new FileNotFoundException("Performance exports are read-only");
         try {
-            File file = capture(uri);
-            if (!file.isFile()) throw new IOException("Capture not found");
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+            if ("r".equals(mode)) {
+                File file = capture(uri);
+                if (!file.isFile()) throw new IOException("Capture not found");
+                return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+            }
+            if (!"w".equals(mode) && !"wt".equals(mode)) {
+                throw new FileNotFoundException("Unsupported mode");
+            }
+            if (uri == null || uri.getPathSegments().size() != 2
+                    || !"replay".equals(uri.getPathSegments().get(0))
+                    || !PerfCaptureFiles.validWritableReplayName(uri.getLastPathSegment())) {
+                throw new FileNotFoundException("Performance exports are read-only");
+            }
+            File file = PerfCaptureFiles.resolve(getContext().getExternalFilesDir(null), uri.getLastPathSegment(), true);
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("Unable to create simulation-replays directory");
+            }
+            return ParcelFileDescriptor.open(file,
+                    ParcelFileDescriptor.MODE_WRITE_ONLY
+                            | ParcelFileDescriptor.MODE_CREATE
+                            | ParcelFileDescriptor.MODE_TRUNCATE);
         } catch (IOException error) {
             throw new FileNotFoundException(error.getMessage());
         }

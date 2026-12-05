@@ -52,6 +52,10 @@ final class PerfCaptureFiles {
         return expected;
     }
 
+    static boolean validWritableReplayName(String name) {
+        return name != null && name.length() <= 128 && name.matches("[0-9]{8}T[0-9]{6}Z-[0-9]+\\.sim\\.csv");
+    }
+
     static File resolve(File externalRoot, String name) throws IOException {
         return resolve(externalRoot, name, false);
     }

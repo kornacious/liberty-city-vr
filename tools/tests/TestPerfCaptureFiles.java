@@ -34,6 +34,10 @@ public final class TestPerfCaptureFiles {
         check(!PerfCaptureFiles.validName(demo, false));
         File replay = PerfCaptureFiles.resolve(external, demo, true);
         check(replay.getParentFile().equals(new File(external, "simulation-replays")));
+        check(PerfCaptureFiles.validWritableReplayName(demo));
+        for (String nonWritable : new String[] {run, valid, profile, "../" + demo, "name.sim.csv"}) {
+            check(!PerfCaptureFiles.validWritableReplayName(nonWritable));
+        }
         for (String invalid : new String[] {"../saves", "20261027T001530Z-1.sim.csv/../../saves",
                 "/sdcard/game/gta3.img", "20261027T001530Z-1.sim.csv.tmp", "", "name.sim.csv"}) {
             check(!PerfCaptureFiles.validName(invalid, true));
