@@ -184,6 +184,9 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	float32 orderMin[3], orderMax[3];
 	bool32 orderBoundsValid;
 	int32 backfaceCertificate; // -1 untested; reset whenever geometry is instanced
+	uint32 lastInstanceFrame;
+	uint16 lastFrameDraws;
+	uint16 currentFrameDraws;
 	WorldOcclusion::SourceCache occlusionSource;
 };
 

@@ -49,7 +49,7 @@ void multiply4x4(const float a[16], const float b[16], float out[16])
 bool mainViewForOcclusion(void)
 {
 	return gvk.inFrame && gvk.firstPersonActive &&
-		!gvk.wristPanelOffscreen && !physicalScopeCaptureActive() &&
+		!gvk.wristPanelOffscreen && !fullSceneAuxiliaryCaptureActive() &&
 		!gvk.im3dWaterDraw && gvk.sgsrMode == SGSR_OFF;
 }
 
@@ -107,17 +107,25 @@ bool hizBoxHiddenEye(unsigned eye, float left, float right, float bottom, float 
 bool testAabbWithMatrix(const float m[2][16], const float minP[3], const float maxP[3])
 {
 	const unsigned views = gpuHizViews > 1 ? 2u : 1u;
+	const float sx = maxP[0] - minP[0];
+	const float sy = maxP[1] - minP[1];
+	const float sz = maxP[2] - minP[2];
+	const float halfHiz = float(HizSize) * 0.5f;
 	for(unsigned e = 0; e < views; ++e){
 		const float *mat = m[e];
+		float b[4], dx[4], dy[4], dz[4];
+		for(unsigned r = 0; r < 4; ++r){
+			b[r] = mat[r] * minP[0] + mat[4 + r] * minP[1] + mat[8 + r] * minP[2] + mat[12 + r];
+			dx[r] = mat[r] * sx;
+			dy[r] = mat[4 + r] * sy;
+			dz[r] = mat[8 + r] * sz;
+		}
 		float left = 1e30f, right = -1e30f, bottom = 1e30f, top = -1e30f, nearDepth = 1.0f;
 		for(unsigned c = 0; c < 8; ++c){
-			const float px = (c & 1) ? maxP[0] : minP[0];
-			const float py = (c & 2) ? maxP[1] : minP[1];
-			const float pz = (c & 4) ? maxP[2] : minP[2];
-			const float cx = mat[0] * px + mat[4] * py + mat[8] * pz + mat[12];
-			const float cy = mat[1] * px + mat[5] * py + mat[9] * pz + mat[13];
-			const float cz = mat[2] * px + mat[6] * py + mat[10] * pz + mat[14];
-			const float cw = mat[3] * px + mat[7] * py + mat[11] * pz + mat[15];
+			const float cx = b[0] + ((c & 1) ? dx[0] : 0.0f) + ((c & 2) ? dy[0] : 0.0f) + ((c & 4) ? dz[0] : 0.0f);
+			const float cy = b[1] + ((c & 1) ? dx[1] : 0.0f) + ((c & 2) ? dy[1] : 0.0f) + ((c & 4) ? dz[1] : 0.0f);
+			const float cz = b[2] + ((c & 1) ? dx[2] : 0.0f) + ((c & 2) ? dy[2] : 0.0f) + ((c & 4) ? dz[2] : 0.0f);
+			const float cw = b[3] + ((c & 1) ? dx[3] : 0.0f) + ((c & 2) ? dy[3] : 0.0f) + ((c & 4) ? dz[3] : 0.0f);
 			// Fail open conservatively if any AABB corner crosses behind the near plane.
 			if(!std::isfinite(cw) || cw <= 0.05f || !std::isfinite(cz) || cz <= 0.0f || cz >= cw){
 				++stats.invalid;
@@ -125,14 +133,14 @@ bool testAabbWithMatrix(const float m[2][16], const float minP[3], const float m
 				return false;
 			}
 			const float invW = 1.0f / cw;
-			const float sx = (cx * invW + 1.0f) * (float(HizSize) * 0.5f);
-			const float sy = (cy * invW + 1.0f) * (float(HizSize) * 0.5f);
-			const float sz = cz * invW;
-			if(sx < left) left = sx;
-			if(sx > right) right = sx;
-			if(sy < bottom) bottom = sy;
-			if(sy > top) top = sy;
-			if(sz < nearDepth) nearDepth = sz;
+			const float sxp = (cx * invW + 1.0f) * halfHiz;
+			const float syp = (cy * invW + 1.0f) * halfHiz;
+			const float szp = cz * invW;
+			if(sxp < left) left = sxp;
+			if(sxp > right) right = sxp;
+			if(syp < bottom) bottom = syp;
+			if(syp > top) top = syp;
+			if(szp < nearDepth) nearDepth = szp;
 		}
 		if(!hizBoxHiddenEye(e, left, right, bottom, top, nearDepth))
 			return false;
@@ -325,7 +333,22 @@ bool32 isWorldBoundsOccluded(const float32 minWorld[3], const float32 maxWorld[3
 {
 	if(!enabled || !gpuHizReady || !mainViewForOcclusion())
 		return 0;
-	const auto started = std::chrono::steady_clock::now();
+	if(physicalScopeCaptureActive()){
+		const float32 centre[3] = {
+			(minWorld[0] + maxWorld[0]) * 0.5f,
+			(minWorld[1] + maxWorld[1]) * 0.5f,
+			(minWorld[2] + maxWorld[2]) * 0.5f
+		};
+		const float32 dx = maxWorld[0] - minWorld[0];
+		const float32 dy = maxWorld[1] - minWorld[1];
+		const float32 dz = maxWorld[2] - minWorld[2];
+		const float32 radius = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz) +
+			std::max(0.0f, expandMeters);
+		if(isVehicleMirrorWorldSphereVisible(centre, radius))
+			return 0;
+	}
+	const bool measure = gvk.frameTimestampEnabled != 0;
+	const auto started = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	++stats.candidates;
 	const float minP[3] = {
 		minWorld[0] - expandMeters,
@@ -342,12 +365,13 @@ bool32 isWorldBoundsOccluded(const float32 minWorld[3], const float32 maxWorld[3
 		++stats.rejected;
 	else
 		++stats.visible;
-	stats.queryMs += std::chrono::duration<double, std::milli>(
-		std::chrono::steady_clock::now() - started).count();
+	if(measure)
+		stats.queryMs += std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - started).count();
 	return hidden ? 1 : 0;
 }
 
-bool32 isWorldOccluded(Atomic *a)
+bool32 isWorldOccludedNoAuxCheck(Atomic *a)
 {
 	if(!enabled || !gpuHizReady || !mainViewForOcclusion() || !gstate.zTestEnabled)
 		return 0;
@@ -357,7 +381,8 @@ bool32 isWorldOccluded(Atomic *a)
 	auto *h = (InstanceDataHeader *)a->geometry->instData;
 	if(!h->orderBoundsValid)
 		return 0;
-	const auto started = std::chrono::steady_clock::now();
+	const bool measure = gvk.frameTimestampEnabled != 0;
+	const auto started = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	++stats.candidates;
 	const Matrix *ltm = a->getFrame()->getLTM();
 	const float obj[16] = {
@@ -378,9 +403,19 @@ bool32 isWorldOccluded(Atomic *a)
 	}else{
 		++stats.visible;
 	}
-	stats.queryMs += std::chrono::duration<double, std::milli>(
-		std::chrono::steady_clock::now() - started).count();
+	if(measure)
+		stats.queryMs += std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - started).count();
 	return hidden ? 1 : 0;
+}
+
+bool32 isWorldOccluded(Atomic *a)
+{
+	if(!enabled || !gpuHizReady || !mainViewForOcclusion() || !gstate.zTestEnabled)
+		return 0;
+	if(auxiliaryCaptureNeedsAtomic(a))
+		return 0;
+	return isWorldOccludedNoAuxCheck(a);
 }
 } }
 #endif

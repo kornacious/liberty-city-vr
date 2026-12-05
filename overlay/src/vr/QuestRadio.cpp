@@ -226,7 +226,15 @@ bool EnsureTexture() {
 
 void UploadTextureIfNeeded(const RadioBoardUi::RenderState &state, double now) {
     const uint64_t hash = HashState(state);
-    const bool animActive = !state.isRadioOff && !(state.isCustomStation && state.isPaused);
+    const bool hasVfdEq = (state.style == RadioBoardUi::DashboardStyle::LoveSonicVfd) &&
+                          !state.isRadioOff && !(state.isCustomStation && state.isPaused);
+    const std::string glyphs = RadioTitle::Glyphs(state.trackTitle ? state.trackTitle : "");
+    const float logicalWidth = (float)(glyphs.size() * 9);
+    const float marqueeSpan = (state.style == RadioBoardUi::DashboardStyle::MaibatsuOem)
+        ? (346.0f - 20.0f)
+        : (358.0f - 20.0f);
+    const bool hasScrollingMarquee = !state.isRadioOff && (logicalWidth > marqueeSpan);
+    const bool animActive = hasVfdEq || hasScrollingMarquee;
     const bool animDue = animActive && (now - gLastAnimUpload >= 0.05);
     if(!gTextureDirty && hash == gLastHash && !animDue) return;
     if(!EnsureTexture()) return;

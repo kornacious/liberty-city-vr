@@ -45,6 +45,25 @@ inline bool build(float out[16], float eye[3], float forward[3], const float fol
 	return true;
 }
 
+inline void extractPlanes(const float m[16], float planes[6][4])
+{
+	PhysicalScopeMath::extractPlanes(m, planes);
+	const float farPlane[4] = {m[3]-m[2], m[7]-m[6], m[11]-m[10], m[15]-m[14]};
+	const float lenSq = farPlane[0]*farPlane[0]+farPlane[1]*farPlane[1]+farPlane[2]*farPlane[2];
+	if(lenSq > 0.0f){
+		const float inv = 1.0f/sqrtf(lenSq);
+		for(int i = 0; i < 4; i++) planes[5][i] = farPlane[i]*inv;
+	}else{
+		planes[5][0] = planes[5][1] = planes[5][2] = 0.0f;
+		planes[5][3] = farPlane[3] < 0.0f ? -1e30f : 1e30f;
+	}
+}
+inline bool sphereVisiblePlanes(const float planes[6][4], const float sphere[4])
+{
+	if(!PhysicalScopeMath::sphereVisiblePlanes(planes, sphere)) return false;
+	const float *p = planes[5];
+	return p[0]*sphere[0]+p[1]*sphere[1]+p[2]*sphere[2]+p[3] >= -sphere[3];
+}
 inline bool sphereVisible(const float m[16], const float sphere[4])
 {
 	if(!PhysicalScopeMath::sphereVisible(m, sphere)) return false;

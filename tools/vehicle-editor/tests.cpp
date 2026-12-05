@@ -336,6 +336,10 @@ int main() {
         live.poll(true);
         check(live.revision > revision && live.store.value(2, 106, "RadioRoll", 0) == 23.5f,
               "live hot reload update");
+        const auto stableRevision = live.revision;
+        live.lastPoll = {};
+        check(!live.poll(false) && live.revision == stableRevision,
+              "unchanged live files skip redundant reload on non-forced poll");
         {
             std::ofstream bad(root / "vehicle_placements.personal.ini");
             bad << "[Placement]\nVersion=99\n";

@@ -36,15 +36,23 @@ extern bool gVrHidePlayerBody;
 
 namespace GameRender
 {
+static CEntity *sActiveProfileEntity = nullptr;
+
 ProfileEntity::ProfileEntity(CEntity *entity){
+	if(entity != nullptr && entity == sActiveProfileEntity){
+		skipped = true;
+		return;
+	}
+	previousEntity = sActiveProfileEntity;
+	sActiveProfileEntity = entity;
 #ifdef RW_VULKAN
 	previousPedestrianRim=rw::vulkan::setPedestrianRimPass(entity && entity->IsPed())!=0;
 	const bool foliageCutout=rw::vulkan::getClassicFoliageCutoutEnabled();
-	if(entity && (rw::vulkan::getStaticInstancesEnabled()||rw::vulkan::getWorldBackfaceEnabled()||
-	              rw::vulkan::getWorldOcclusionEnabled()||rw::vulkan::getStaticArrayBatchEnabled()||
-	              rw::vulkan::getStaticMeshCullEnabled()||foliageCutout)){
+	if(entity){
 		const char *name=CModelInfo::GetModelInfo(entity->GetModelIndex())->GetModelName();
-		const bool classicFoliage=foliageCutout && entity->IsBuilding() && !entity->bDistanceFade &&
+		const bool classicFoliage=foliageCutout && name &&
+			name[0]=='v' && name[1]=='e' && name[2]=='g' && name[3]=='_' &&
+			entity->IsBuilding() && !entity->bDistanceFade &&
 			!entity->bRenderDamaged && !entity->bRenderScorched &&
 			ModelSets::GetActive()==ModelSets::MODEL_SET_CLASSIC &&
 			(strcmp(name,"veg_tree3")==0 || strcmp(name,"veg_treenew05")==0 ||
@@ -62,6 +70,9 @@ ProfileEntity::ProfileEntity(CEntity *entity){
 #endif
 }
 ProfileEntity::~ProfileEntity(){
+	if(skipped)
+		return;
+	sActiveProfileEntity = previousEntity;
 #ifdef RW_VULKAN
 	rw::vulkan::setPedestrianRimPass(previousPedestrianRim);
 	if(active)rw::vulkan::endGpuProfileEntity();

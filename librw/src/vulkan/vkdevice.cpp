@@ -128,6 +128,7 @@ static bool32 gPdaCameraCullPoseValid, gPdaCameraCullProjValid, gPdaCameraCullPr
 static float32 gPdaCameraPosition[3], gPdaCameraRight[3], gPdaCameraUp[3], gPdaCameraForward[3];
 static float32 gPdaCameraFov = 1.0f, gPdaCameraAspect = 16.0f / 9.0f;
 static float32 gPdaCameraCullProj[16];
+static float32 gPdaCameraCullPlanes[5][4];
 static uint64 gFrameSubmitSerial = 0;
 static bool32 gMirrorCollect, gMirrorHands;
 static uint32 gMirrorFrame;
@@ -143,10 +144,45 @@ static struct MirrorView {
 	bool32 valid, refresh;
 	int32 target;
 	float32 projection[16];
+	float32 cullPlanes[6][4];
 	float32 virtualEye[3];
 	float32 direction[3];
 } gMirrorViews[VEHICLE_MIRROR_COUNT];
 bool32 physicalScopeCaptureActive(void){return gScopeCapture || gMirrorCollect || gPdaCameraCapture;}
+bool32 fullSceneAuxiliaryCaptureActive(void){return gScopeCapture || gPdaCameraCapture;}
+
+static int32 gScopeDrawRole;
+
+bool32 auxiliaryCaptureNeedsAtomic(Atomic *atomic)
+{
+	if(gvk.wristPanelOffscreen || gScopeDrawRole == 1)
+		return 0;
+	if(gScopeDrawRole == AUXILIARY_DRAW_MIRROR_HAND)
+		return (gMirrorHands || gPdaCameraCapture) ? 1 : 0;
+	if(gScopeDrawRole == AUXILIARY_DRAW_VR_WEAPON)
+		return gPdaCameraCapture ? 1 : 0;
+	if(gScopeDrawRole == AUXILIARY_DRAW_PDA_ONLY)
+		return 1;
+	if(gScopeCapture || gPdaCameraCapture)
+		return 1;
+	if(!gMirrorCollect)
+		return 0;
+	if(atomic == nil)
+		return 1;
+	const Sphere *sphere = atomic->getWorldBoundingSphere();
+	if(!sphere || sphere->radius <= 0.0f)
+		return 1;
+	float32 playSphere[4] = {0.0f, 0.0f, 0.0f, sphere->radius};
+	for(int i = 0; i < 3; i++)
+		playSphere[i] = gvk.worldToPlay[i]*sphere->center.x +
+			gvk.worldToPlay[4+i]*sphere->center.y +
+			gvk.worldToPlay[8+i]*sphere->center.z +
+			gvk.worldToPlay[12+i];
+	for(const auto &view : gMirrorViews)
+		if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisiblePlanes(view.cullPlanes, playSphere))
+			return 1;
+	return 0;
+}
 
 void beginVehicleMirrors(bool32 resetHistory)
 {
@@ -171,6 +207,8 @@ static bool32 ensurePdaCameraCullProjection(void)
 			gPdaCameraCullProj, gvk.worldToPlay,
 			cullPos, gPdaCameraRight, gPdaCameraUp, gPdaCameraForward,
 			cullFov, gPdaCameraAspect);
+		if(gPdaCameraCullProjValid)
+			PhysicalScopeMath::extractPlanes(gPdaCameraCullProj, gPdaCameraCullPlanes);
 		gPdaCameraCullProjDirty = 0;
 	}
 	return gPdaCameraCullProjValid;
@@ -187,17 +225,16 @@ bool32 isVehicleMirrorWorldSphereVisible(const float32 centre[3], float32 radius
 			gvk.worldToPlay[8+i]*centre[2] + gvk.worldToPlay[12+i];
 	if(checkMirrors){
 		for(const auto &view : gMirrorViews)
-			if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisible(view.projection, sphere)) return 1;
+			if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisiblePlanes(view.cullPlanes, sphere)) return 1;
 	}
 	if(checkPda){
 		float32 pdaSphere[4] = {
 			sphere[0], sphere[1], sphere[2], fmaxf(0.0f, radius) + 1.5f
 		};
-		if(PhysicalScopeMath::sphereVisible(gPdaCameraCullProj, pdaSphere)) return 1;
+		if(PhysicalScopeMath::sphereVisiblePlanes(gPdaCameraCullPlanes, pdaSphere)) return 1;
 	}
 	return 0;
 }
-static int32 gScopeDrawRole;
 static float32 gScopePosition[3], gScopeRight[3], gScopeUp[3], gScopeForward[3];
 static float32 gScopeFov, gScopeAspect;
 struct ScopeDraw {
@@ -265,6 +302,18 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
 			draw.bounds[3] = sphere->radius;
 		}
 	}
+	if(!hand && !weapon && !pdaOnly && !lens && !gScopeCapture && !gPdaCameraCapture &&
+	   gMirrorCollect && draw.bounds[3] >= 0.0f){
+		bool32 mirrorVisible = 0;
+		for(const auto &view : gMirrorViews){
+			if(view.valid && view.refresh && VehicleMirrorProjection::sphereVisiblePlanes(view.cullPlanes, draw.bounds)){
+				mirrorVisible = 1;
+				break;
+			}
+		}
+		if(!mirrorVisible)
+			return 0;
+	}
 	((weapon || pdaOnly) ? gPdaWeaponDraws : hand ? gMirrorHandDraws : lens ? gScopeLensDraws : gScopeWorldDraws).push_back(draw);
 	return lens || pdaOnly;
 }
@@ -290,6 +339,40 @@ static std::vector<RetiredImage> retiredImages[NUM_FRAME_CONTEXTS];
 // then submitted immediately before it in the same batch. The frame fence
 // therefore owns both their temporary resources and their command buffers.
 static std::vector<VkCommandBuffer> frameUploadCommands[NUM_FRAME_CONTEXTS];
+static VkCommandBuffer activeUploadCmd[NUM_FRAME_CONTEXTS];
+static uint32 activeUploadOps[NUM_FRAME_CONTEXTS];
+static constexpr uint32 MaxOpsPerUploadCmd = 256;
+
+struct FrameStagingSlab
+{
+	VkBuffer buffer;
+	VkDeviceMemory memory;
+	uint8 *mapped;
+	VkDeviceSize capacity;
+	VkDeviceSize offset;
+};
+static FrameStagingSlab frameStaging[NUM_FRAME_CONTEXTS];
+
+static bool32
+closeActiveUploadCommand(uint32 frameIndex)
+{
+	VkCommandBuffer cmd = activeUploadCmd[frameIndex];
+	if(cmd == VK_NULL_HANDLE)
+		return 1;
+	activeUploadCmd[frameIndex] = VK_NULL_HANDLE;
+	activeUploadOps[frameIndex] = 0;
+	if(vkEndCommandBuffer(cmd) != VK_SUCCESS){
+		vkFreeCommandBuffers(gvk.device, gvk.commandPool, 1, &cmd);
+		return 0;
+	}
+	try {
+		frameUploadCommands[frameIndex].push_back(cmd);
+	} catch(const std::bad_alloc &) {
+		vkFreeCommandBuffers(gvk.device, gvk.commandPool, 1, &cmd);
+		return 0;
+	}
+	return 1;
+}
 
 static uint32
 retirementFrame(void)
@@ -361,6 +444,13 @@ retireTextureDescriptorSets(VkDescriptorSet *sets, uint32 count)
 static void
 flushRetired(uint32 frameIndex)
 {
+	if(activeUploadCmd[frameIndex] != VK_NULL_HANDLE){
+		vkEndCommandBuffer(activeUploadCmd[frameIndex]);
+		vkFreeCommandBuffers(gvk.device, gvk.commandPool, 1, &activeUploadCmd[frameIndex]);
+		activeUploadCmd[frameIndex] = VK_NULL_HANDLE;
+		activeUploadOps[frameIndex] = 0;
+	}
+	frameStaging[frameIndex].offset = 0;
 	if(!frameUploadCommands[frameIndex].empty()){
 		vkFreeCommandBuffers(gvk.device, gvk.commandPool,
 		                     (uint32)frameUploadCommands[frameIndex].size(),
@@ -450,6 +540,31 @@ createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
 VkCommandBuffer
 beginOneShot(void)
 {
+	if(gvk.inFrame){
+		VkCommandBuffer &shared = activeUploadCmd[gvk.activeFrame];
+		if(shared != VK_NULL_HANDLE)
+			return shared;
+		VkCommandBufferAllocateInfo allocInfo = {};
+		allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+		allocInfo.commandPool = gvk.commandPool;
+		allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		allocInfo.commandBufferCount = 1;
+		if(vkAllocateCommandBuffers(gvk.device, &allocInfo, &shared) != VK_SUCCESS){
+			shared = VK_NULL_HANDLE;
+			return VK_NULL_HANDLE;
+		}
+		VkCommandBufferBeginInfo beginInfo = {};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		if(vkBeginCommandBuffer(shared, &beginInfo) != VK_SUCCESS){
+			vkFreeCommandBuffers(gvk.device, gvk.commandPool, 1, &shared);
+			shared = VK_NULL_HANDLE;
+			return VK_NULL_HANDLE;
+		}
+		activeUploadOps[gvk.activeFrame] = 0;
+		return shared;
+	}
+
 	VkCommandBufferAllocateInfo allocInfo = {};
 	allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 	allocInfo.commandPool = gvk.commandPool;
@@ -475,6 +590,11 @@ endOneShot(VkCommandBuffer commandBuffer)
 {
 	if(commandBuffer == VK_NULL_HANDLE)
 		return 0;
+	if(gvk.inFrame && commandBuffer == activeUploadCmd[gvk.activeFrame]){
+		if(++activeUploadOps[gvk.activeFrame] >= MaxOpsPerUploadCmd)
+			return closeActiveUploadCommand(gvk.activeFrame);
+		return 1;
+	}
 	if(vkEndCommandBuffer(commandBuffer) != VK_SUCCESS){
 		vkFreeCommandBuffers(gvk.device, gvk.commandPool, 1, &commandBuffer);
 		return 0;
@@ -509,6 +629,56 @@ endOneShot(VkCommandBuffer commandBuffer)
 	const VkResult waited=vkQueueWaitIdle(gvk.queue);
 	vkFreeCommandBuffers(gvk.device, gvk.commandPool, 1, &commandBuffer);
 	return waited==VK_SUCCESS;
+}
+
+bool32
+allocateFrameStaging(VkDeviceSize size, VkDeviceSize alignment,
+                     VkBuffer *bufferOut, VkDeviceSize *offsetOut,
+                     void **mappedOut)
+{
+	if(!gvk.inFrame || size == 0 || size > 4u * 1024u * 1024u)
+		return 0;
+	const VkDeviceSize align = alignment < 16 ? 16 : alignment;
+	FrameStagingSlab &slab = frameStaging[gvk.activeFrame];
+	VkDeviceSize aligned = (slab.offset + (align - 1)) & ~(align - 1);
+	if(slab.buffer == VK_NULL_HANDLE || aligned + size > slab.capacity){
+		const VkDeviceSize minCap = 2u * 1024u * 1024u;
+		const VkDeviceSize doubled = slab.capacity > 0 ? slab.capacity * 2 : minCap;
+		const VkDeviceSize needed = size < minCap ? minCap : size;
+		const VkDeviceSize newCap = doubled > needed ? doubled : needed;
+		VkBuffer newBuf = VK_NULL_HANDLE;
+		VkDeviceMemory newMem = VK_NULL_HANDLE;
+		if(!createBuffer(newCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+		                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+		                 &newBuf, &newMem))
+			return 0;
+		void *newMapped = nil;
+		if(vkMapMemory(gvk.device, newMem, 0, newCap, 0, &newMapped) != VK_SUCCESS || newMapped == nil){
+			vkDestroyBuffer(gvk.device, newBuf, nil);
+			vkFreeMemory(gvk.device, newMem, nil);
+			return 0;
+		}
+		if(slab.buffer != VK_NULL_HANDLE){
+			if(slab.mapped){
+				vkUnmapMemory(gvk.device, slab.memory);
+				slab.mapped = nil;
+			}
+			RetiredBuffer retired = { slab.buffer, slab.memory };
+			retiredBuffers[gvk.activeFrame].push_back(retired);
+		}
+		slab.buffer = newBuf;
+		slab.memory = newMem;
+		slab.mapped = (uint8 *)newMapped;
+		slab.capacity = newCap;
+		slab.offset = 0;
+		aligned = 0;
+	}
+	*bufferOut = slab.buffer;
+	*offsetOut = aligned;
+	*mappedOut = slab.mapped + aligned;
+	slab.offset = aligned + size;
+	return 1;
 }
 
 void
@@ -3218,27 +3388,61 @@ replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection 
 {
 	const VkCommandBuffer cmd = gvk.frameCommands;
 	const VkPipelineLayout layout = getPipelineLayout();
+	VkPipeline lastPipeline = VK_NULL_HANDLE;
+	VkDescriptorSet lastTexture = VK_NULL_HANDLE;
+	VkDescriptorSet lastNeo[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+	VkBuffer lastVbo = VK_NULL_HANDLE;
+	VkDeviceSize lastVboOffset = 0;
+	VkBuffer lastIbo = VK_NULL_HANDLE;
+	VkDeviceSize lastIboOffset = 0;
+	bool32 lastBoneBound = 0;
+	uint32 lastBoneOffset = 0;
+	float32 cullPlanes[6][4];
+	if(projection){
+		if(mirror) VehicleMirrorProjection::extractPlanes(projection, cullPlanes);
+		else PhysicalScopeMath::extractPlanes(projection, cullPlanes);
+	}
 	for(const ScopeDraw &draw : draws){
 		if(isPdaCamera && draw.excludePda) continue;
 		if(projection && draw.bounds[3] >= 0.0f &&
-		   !(mirror ? VehicleMirrorProjection::sphereVisible(projection, draw.bounds) :
-		     PhysicalScopeMath::sphereVisible(projection, draw.bounds))) continue;
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
-		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
-			1, 1, &draw.texture, 0, nil);
-		if(draw.neoTextures[0]) vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,4,2,draw.neoTextures,0,nil);
-		if(draw.skinned){
+		   !(mirror ? VehicleMirrorProjection::sphereVisiblePlanes(cullPlanes, draw.bounds) :
+		     PhysicalScopeMath::sphereVisiblePlanes(cullPlanes, draw.bounds))) continue;
+		if(draw.pipeline != lastPipeline){
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
+			lastPipeline = draw.pipeline;
+		}
+		if(draw.texture != lastTexture){
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+				1, 1, &draw.texture, 0, nil);
+			lastTexture = draw.texture;
+		}
+		if(draw.neoTextures[0] && (draw.neoTextures[0] != lastNeo[0] || draw.neoTextures[1] != lastNeo[1])){
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 4, 2, draw.neoTextures, 0, nil);
+			lastNeo[0] = draw.neoTextures[0];
+			lastNeo[1] = draw.neoTextures[1];
+		}
+		if(draw.skinned && (!lastBoneBound || draw.boneOffset != lastBoneOffset)){
 			VkDescriptorSet bones = getBoneDescriptor();
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
 				2, 1, &bones, 1, &draw.boneOffset);
+			lastBoneBound = 1;
+			lastBoneOffset = draw.boneOffset;
 		}
 		vkCmdPushConstants(cmd, layout,
 			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 			0, sizeof(draw.push), &draw.push);
-		vkCmdBindVertexBuffers(cmd, 0, 1, &draw.vertices, &draw.vertexOffset);
+		if(draw.vertices != lastVbo || draw.vertexOffset != lastVboOffset){
+			vkCmdBindVertexBuffers(cmd, 0, 1, &draw.vertices, &draw.vertexOffset);
+			lastVbo = draw.vertices;
+			lastVboOffset = draw.vertexOffset;
+		}
 		countGpuProfileDraw();
 		if(draw.indices){
-			vkCmdBindIndexBuffer(cmd, draw.indices, draw.indexOffset, VK_INDEX_TYPE_UINT16);
+			if(draw.indices != lastIbo || draw.indexOffset != lastIboOffset){
+				vkCmdBindIndexBuffer(cmd, draw.indices, draw.indexOffset, VK_INDEX_TYPE_UINT16);
+				lastIbo = draw.indices;
+				lastIboOffset = draw.indexOffset;
+			}
 			vkCmdDrawIndexed(cmd, draw.count, 1, draw.first, 0, 0);
 		}else
 			vkCmdDraw(cmd, draw.count, 1, draw.first, 0);
@@ -3671,6 +3875,7 @@ bool32 setVehicleMirrorFrame(int32 mirror, const float32 centre[3],
 	view.valid = VehicleMirrorProjection::build(view.projection, view.virtualEye,
 		view.direction, gvk.worldToPlay, centre, right, up, normal, halfWidth, halfHeight, head, drawDistance);
 	if(!view.valid) return 0;
+	VehicleMirrorProjection::extractPlanes(view.projection, view.cullPlanes);
 	view.target = MirrorTargetStart + resolution*VEHICLE_MIRROR_COUNT + mirror;
 	auto &history = gMirrorHistory[mirror];
 	const auto &panel = gWristPanels[view.target];
@@ -4492,6 +4697,7 @@ endFrame(void)
 	// vkQueueSubmit exhausts host-side submission storage on desktop drivers.
 	// Bound each batch without adding GPU waits; the fence on the final batch
 	// still covers every preceding upload and owns their staging lifetimes.
+	closeActiveUploadCommand(gvk.activeFrame);
 	std::vector<VkCommandBuffer> &uploads =
 		frameUploadCommands[gvk.activeFrame];
 	uploads.push_back(gvk.frameCommands);
@@ -5311,7 +5517,7 @@ isFirstPersonWorldBoxVisibleInStereo(const float32 worldCorners[8][3],
 	const float32 clampedMarginTangent =
 		fmaxf(0.0f, fminf(angularMarginTangent, 0.17632698f));
 	float32 playCorners[8][3];
-	float32 farthestDistance = 0.0f;
+	float32 farthestDistSq = 0.0f;
 	const float32 *m = gvk.worldToPlay;
 	for(int32 corner = 0; corner < 8; corner++){
 		const float32 *world = worldCorners[corner];
@@ -5325,11 +5531,14 @@ isFirstPersonWorldBoxVisibleInStereo(const float32 worldCorners[8][3],
 		const float32 dx = world[0]-gvk.fpHeadWorld[0];
 		const float32 dy = world[1]-gvk.fpHeadWorld[1];
 		const float32 dz = world[2]-gvk.fpHeadWorld[2];
-		const float32 distance = sqrtf(dx*dx+dy*dy+dz*dz);
-		if(!isfinite(distance))
+		const float32 distSq = dx*dx+dy*dy+dz*dz;
+		if(!isfinite(distSq))
 			return 1;
-		farthestDistance = fmaxf(farthestDistance, distance);
+		farthestDistSq = fmaxf(farthestDistSq, distSq);
 	}
+	const float32 farthestDistance = sqrtf(farthestDistSq);
+	if(!isfinite(farthestDistance))
+		return 1;
 	const float32 safeMargin = 0.25f+
 		farthestDistance*clampedMarginTangent;
 	for(int32 eye = 0; eye < 2; eye++){
@@ -6026,8 +6235,23 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		if(gvk.device != VK_NULL_HANDLE){
 			vkDeviceWaitIdle(gvk.device);
 			resetAtomicMotionHistory();
-			for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++)
+			for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 				flushRetired(i);
+				if(frameStaging[i].mapped){
+					vkUnmapMemory(gvk.device, frameStaging[i].memory);
+					frameStaging[i].mapped = nil;
+				}
+				if(frameStaging[i].buffer){
+					vkDestroyBuffer(gvk.device, frameStaging[i].buffer, nil);
+					frameStaging[i].buffer = VK_NULL_HANDLE;
+				}
+				if(frameStaging[i].memory){
+					vkFreeMemory(gvk.device, frameStaging[i].memory, nil);
+					frameStaging[i].memory = VK_NULL_HANDLE;
+				}
+				frameStaging[i].capacity = 0;
+				frameStaging[i].offset = 0;
+			}
 			stateShutdown();
 			for(uint32 frameIndex = 0;
 			    frameIndex < NUM_FRAME_CONTEXTS; frameIndex++){

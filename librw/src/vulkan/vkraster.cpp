@@ -504,19 +504,31 @@ rasterCreate(Raster *raster)
 	   (raster->type & 0xF) == Raster::CAMERA)
 		imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	if((raster->type & 0xF)==Raster::TEXTURE &&
-	   native->format==VK_FORMAT_R8G8B8A8_UNORM && native->numLevels==1){
+	   native->format==VK_FORMAT_R8G8B8A8_UNORM){
 		VkFormatProperties properties={};
 		vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice,native->format,&properties);
-		if(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT){
-			imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-			native->staticArrayCopySource=1;
+		if(native->numLevels==1){
+			if(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT){
+				imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+				native->staticArrayCopySource=1;
+			}
+		}else{
+			const VkFormatFeatureFlags blitFlags =
+				VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+				VK_FORMAT_FEATURE_BLIT_DST_BIT |
+				VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+			if((properties.optimalTilingFeatures & blitFlags) == blitFlags){
+				imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+				native->gpuBlitMips=1;
+			}
 		}
 	}
 
 	VkResult created=vkCreateImage(gvk.device,&imageInfo,nil,&native->image);
-	if(created!=VK_SUCCESS && native->staticArrayCopySource){
+	if(created!=VK_SUCCESS && (native->staticArrayCopySource || native->gpuBlitMips)){
 		imageInfo.usage &= ~VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 		native->staticArrayCopySource=0;
+		native->gpuBlitMips=0;
 		created=vkCreateImage(gvk.device,&imageInfo,nil,&native->image);
 	}
 	if(created!=VK_SUCCESS){
@@ -1678,9 +1690,16 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 	const uint32 height = levelDimension((uint32)raster->height, level);
 	const uint32 bytesPerPixel = (uint32)(raster->depth / 8);
 	const VkDeviceSize size = (VkDeviceSize)width * height * bytesPerPixel;
-	// The generated chain rides behind the base in this same allocation.
+	// The generated chain rides behind the base in this same allocation unless
+	// GPU linear blit generates the mips on unlock.
+	const bool32 useGpuBlitMips =
+		(native->generateMips == 2) && native->gpuBlitMips &&
+		level == 0 && native->numLevels > 1;
+	const bool32 cpuGenMips =
+		(native->generateMips != 0) && !useGpuBlitMips &&
+		level == 0 && native->numLevels > 1;
 	const VkDeviceSize total = size +
-		(native->generateMips && level == 0 ?
+		(cpuGenMips ?
 			alignLevel(size)-size +
 			generatedMipBytes(native->numLevels, width, height,
 				bytesPerPixel) : 0);
@@ -1705,7 +1724,7 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 	// is commonly write-combined; repeatedly reading it while filtering mips
 	// can cost tens of milliseconds per texture. Build the chain in ordinary
 	// CPU memory and copy it once, while retaining direct writes on cached heaps.
-	if(native->generateMips && level == 0 && native->numLevels > 1 &&
+	if(cpuGenMips &&
 	   !(stagingProperties & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)){
 		native->stagingCpu = (uint8*)rwMalloc((size_t)total, MEMDUR_EVENT | ID_IMAGE);
 		if(native->stagingCpu == nil){
@@ -1812,27 +1831,90 @@ rasterUnlock(Raster *raster, int32 level)
 		if(native->staticArrayCopySource)
 			syncStaticArrayRasterUpload(native,commandBuffer);
 
+		const bool useGpuBlitMips = (native->generateMips == 2) && native->gpuBlitMips &&
+			level == 0 && native->numLevels > 1;
 		const bool generatesChain=((gvk.generateMipmaps && native->generateMips == 1) ||
 		                           native->generateMips == 2) &&
-			level==0 && native->numLevels>1;
-		if(generatesChain)
-			uploadGeneratedMips(native, width, height,
-				(uint32)(raster->depth/8), commandBuffer);
-		transitionImageLayout(commandBuffer, native->image,
-		                      VK_IMAGE_ASPECT_COLOR_BIT,
-		                      (uint32)native->numLevels,
-		                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-		                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			level==0 && native->numLevels>1 && !useGpuBlitMips;
 		auto alpha=native->uploadedAlpha;
-		if((raster->type&0xF)==Raster::TEXTURE && native->format==VK_FORMAT_R8G8B8A8_UNORM){
-			if(generatesChain || native->numLevels==1)alpha={};
-			const bool written=native->hasAlpha && (native->lockedFlags&Raster::LOCKWRITE) &&
-				level==native->lockedLevel && raster->depth==32;
-			const uint8 *pixels=native->stagingCpu?native->stagingCpu:native->stagingMapped;
-			// The RGBA8 mip generator rounds an average of the source alphas.
-			// Every generated level therefore stays inside the base envelope.
-			alpha.Observe(written?pixels:nil,size_t(width)*height,unsigned(level),
-			              generatesChain?unsigned(native->numLevels):1u);
+		if(useGpuBlitMips){
+			VkImageMemoryBarrier barrier = {};
+			barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barrier.image = native->image;
+			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			barrier.subresourceRange.levelCount = 1;
+			barrier.subresourceRange.layerCount = 1;
+			int32 mipW = (int32)width;
+			int32 mipH = (int32)height;
+			for(int32 mip = 1; mip < native->numLevels; mip++){
+				barrier.subresourceRange.baseMipLevel = (uint32)(mip - 1);
+				barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+				barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+				barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+				barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+				vkCmdPipelineBarrier(commandBuffer,
+				                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+				                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+				                     0, 0, nil, 0, nil, 1, &barrier);
+
+				const int32 nextW = (int32)levelDimension(width, mip);
+				const int32 nextH = (int32)levelDimension(height, mip);
+				VkImageBlit blit = {};
+				blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				blit.srcSubresource.mipLevel = (uint32)(mip - 1);
+				blit.srcSubresource.layerCount = 1;
+				blit.srcOffsets[1] = { mipW, mipH, 1 };
+				blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				blit.dstSubresource.mipLevel = (uint32)mip;
+				blit.dstSubresource.layerCount = 1;
+				blit.dstOffsets[1] = { nextW, nextH, 1 };
+				vkCmdBlitImage(commandBuffer,
+				               native->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				               native->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				               1, &blit, VK_FILTER_LINEAR);
+
+				barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+				barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+				barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+				barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+				vkCmdPipelineBarrier(commandBuffer,
+				                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+				                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+				                     0, 0, nil, 0, nil, 1, &barrier);
+				mipW = nextW;
+				mipH = nextH;
+			}
+			barrier.subresourceRange.baseMipLevel = (uint32)(native->numLevels - 1);
+			barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			vkCmdPipelineBarrier(commandBuffer,
+			                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+			                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			                     0, 0, nil, 0, nil, 1, &barrier);
+			alpha={};
+		}else{
+			if(generatesChain)
+				uploadGeneratedMips(native, width, height,
+					(uint32)(raster->depth/8), commandBuffer);
+			transitionImageLayout(commandBuffer, native->image,
+			                      VK_IMAGE_ASPECT_COLOR_BIT,
+			                      (uint32)native->numLevels,
+			                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			if((raster->type&0xF)==Raster::TEXTURE && native->format==VK_FORMAT_R8G8B8A8_UNORM){
+				if(generatesChain || native->numLevels==1)alpha={};
+				const bool written=native->hasAlpha && (native->lockedFlags&Raster::LOCKWRITE) &&
+					level==native->lockedLevel && raster->depth==32;
+				const uint8 *pixels=native->stagingCpu?native->stagingCpu:native->stagingMapped;
+				// The RGBA8 mip generator rounds an average of the source alphas.
+				// Every generated level therefore stays inside the base envelope.
+				alpha.Observe(written?pixels:nil,size_t(width)*height,unsigned(level),
+				              generatesChain?unsigned(native->numLevels):1u);
+			}
 		}
 		if(native->stagingCpu)
 			memcpy(native->stagingMapped, native->stagingCpu, (size_t)native->stagingBytes);

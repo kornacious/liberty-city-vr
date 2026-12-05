@@ -52,6 +52,7 @@ struct VulkanRaster
 	// natively and had to be decompressed on upload.
 	bool32 wasTranscoded;
 	bool32 staticArrayCopySource;
+	bool32 gpuBlitMips;
 	StaticArrayBatch::DemandHistory staticArrayDemand;
 	StaticArrayBatch::DemandHistory staticArrayAdjacentDemand;
 
@@ -653,6 +654,9 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
     VkBuffer indices, VkDeviceSize indexOffset, uint32 count, uint32 first,
     const uint32 *boneOffset = nil, Atomic *atomic = nil, const VkDescriptorSet *neoTextures = nil);
 bool32 physicalScopeCaptureActive(void);
+bool32 fullSceneAuxiliaryCaptureActive(void);
+bool32 auxiliaryCaptureNeedsAtomic(Atomic *atomic);
+bool32 isWorldOccludedNoAuxCheck(Atomic *atomic);
 VkDescriptorSet uploadPhysicalScopeScene(const SceneData &scene, int32 slot = 0);
 
 // Stall checkpoints, provided by the application layer. Same binary, so this
@@ -685,7 +689,7 @@ bool32 uploadStaticBuffer(const void *data, VkDeviceSize size,
 // mesh before the opaque mesh behind it leaves nothing to blend against: the
 // triangle shows the background through the model.
 void drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
-                      const uint32 *boneOffset);
+                      const uint32 *boneOffset, int32 precomputedNeedsAux = -1);
 void resetAtomicMotionHistory(void);
 
 bool32 stateInit(void);
@@ -780,6 +784,9 @@ bool32 allocateDynamic(VkDeviceSize size, VkDeviceSize alignment,
                        void **mappedOut);
 void resetDynamic(void);
 bool32 allocateStaticInstanceTransforms(unsigned count,VkBuffer *buffer,VkDeviceSize *offset,void **mapped);
+bool32 allocateFrameStaging(VkDeviceSize size, VkDeviceSize alignment,
+                            VkBuffer *bufferOut, VkDeviceSize *offsetOut,
+                            void **mappedOut);
 
 // Streaming frees GPU objects on the game thread.  With more than one frame
 // submitted those destroys are retired behind the frame fence that last used

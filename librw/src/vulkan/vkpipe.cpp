@@ -77,8 +77,13 @@ bool32 getOpaqueOrderEnabled(void){return gOpaqueOrderEnabled;}
 OpaqueOrder::Stats getOpaqueOrderStats(void){return gOpaqueOrderStats;}
 void recordOpaqueOrderSwaps(uint32 swaps){gOpaqueOrderStats.swaps+=swaps;}
 static void resetStaticInstanceStats(void);
+static uint32 gStaticInstanceFrameSerial = 1;
 static StaticArrayBatch::Stats gStaticArrayStats;
-void resetAtomicSubmissionStats(void){resetStaticInstanceStats();gStaticArrayStats={};gAtomicSubmissionStats={};gOpaqueOrderStats={};gAlphaBoundStats={};gOpaqueMeshBatchStats={};gWorldBackfaceStats={};resetWorldOcclusion();resetStaticReuseSample(0,0);}
+void resetAtomicSubmissionStats(void){
+	++gStaticInstanceFrameSerial;
+	if(gStaticInstanceFrameSerial == 0) gStaticInstanceFrameSerial = 1;
+	resetStaticInstanceStats();gStaticArrayStats={};gAtomicSubmissionStats={};gOpaqueOrderStats={};gAlphaBoundStats={};gOpaqueMeshBatchStats={};gWorldBackfaceStats={};resetWorldOcclusion();resetStaticReuseSample(0,0);
+}
 AtomicSubmissionStats getAtomicSubmissionStats(void){return gAtomicSubmissionStats;}
 UniformAlphaPolicy::BoundStats getAlphaBoundStats(void){return gAlphaBoundStats;}
 
@@ -94,7 +99,7 @@ static bool32 gStaticSubmissionCacheEnabled;
 static bool32 gStaticMeshCullEnabled;
 static bool32 gStaticArrayBatchEnabled;
 static bool32 gCrossArrayBatchEnabled;
-static void flushPendingCrossArray();
+static bool flushPendingCrossArray();
 static StaticInstances::Stats gStaticInstanceStats;
 static DrawProfile::Context gInstanceOwner,gInstanceParents[DrawProfile::ContextDepth];
 static unsigned gInstanceDepth;
@@ -165,24 +170,34 @@ static void emitStaticInstanceDraw(const StaticInstanceDraw &d,VkPipeline pipeli
 	const VkCommandBuffer cb=gvk.frameCommands;
 	const VkDeviceSize zero=0;
 	const VkPipelineLayout layout=getPipelineLayout();
-	if(bindings.state.PipelineBind(pipeline))
-		vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
-	if(!bindings.enabled||bindings.vertices!=d.vertices){
+	if(bindings.enabled){
+		if(bindings.state.PipelineBind(pipeline)){}
+		bindCachedPipeline(cb,pipeline);
+		bindCachedVertexBuffer0(cb,d.vertices,zero);
+		if(instances>1&&(bindings.transforms!=transforms||bindings.transformOffset!=transformOffset)){
+			vkCmdBindVertexBuffers(cb,1,1,&transforms,&transformOffset);
+			bindings.transforms=transforms;
+			bindings.transformOffset=transformOffset;
+		}
+		bindCachedIndexBuffer16(cb,d.indices);
+		if(bindings.state.TextureBind(layout,d.texture)){}
+		bindCachedTextureSet(cb,layout,d.texture);
+	}else{
+		if(bindings.state.PipelineBind(pipeline))
+			vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
 		vkCmdBindVertexBuffers(cb,0,1,&d.vertices,&zero);
 		bindings.vertices=d.vertices;
-	}
-	if(instances>1&&(!bindings.enabled||bindings.transforms!=transforms||bindings.transformOffset!=transformOffset)){
-		vkCmdBindVertexBuffers(cb,1,1,&transforms,&transformOffset);
-		bindings.transforms=transforms;
-		bindings.transformOffset=transformOffset;
-	}
-	if(!bindings.enabled||bindings.indices!=d.indices){
+		if(instances>1){
+			vkCmdBindVertexBuffers(cb,1,1,&transforms,&transformOffset);
+			bindings.transforms=transforms;
+			bindings.transformOffset=transformOffset;
+		}
 		vkCmdBindIndexBuffer(cb,d.indices,0,VK_INDEX_TYPE_UINT16);
 		bindings.indices=d.indices;
+		if(bindings.state.TextureBind(layout,d.texture))
+			vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,1,1,&d.texture,0,nil);
 	}
-	if(bindings.state.TextureBind(layout,d.texture))
-		vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,1,1,&d.texture,0,nil);
-	vkCmdPushConstants(cb,getPipelineLayout(),VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(d.push),&d.push);
+	vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(d.push),&d.push);
 	const bool sampled=gpuProfileSampling();
 	DrawProfile::Context previousOwner;
 	if(sampled){previousOwner=gvk.frames[gvk.activeFrame].gpuProfile.geometry.entity;
@@ -196,61 +211,79 @@ void flushStaticInstances(void){
 	flushPendingCrossArray();
 	if(!gInstanceCount)return;
 	assert(gvk.inFrame);
-	const auto start=std::chrono::steady_clock::now();
+	const bool measure=gvk.frameTimestampEnabled!=0;
+	const auto start=measure?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
 	StaticDrawBindings bindings(gStaticSubmissionCacheEnabled,
-		gStaticSubmissionCacheEnabled&&gvk.frameTimestampEnabled);
-	unsigned nextCandidate[StaticInstances::Window];
-	if(gStaticSubmissionCacheEnabled){
-		// Group potential matches by geometry and texture in submission order.
-		// Hash collisions still go through the full state and stereo proofs.
-		constexpr unsigned BucketCount=StaticInstances::Window*2;
-		unsigned head[BucketCount];
-		for(auto &entry:head)entry=gInstanceCount;
-		for(unsigned i=gInstanceCount;i>0;){
-			--i;
-			const auto &draw=gInstanceDraws[i];
-			const size_t key=(std::hash<VkBuffer>{}(draw.indices)>>4) ^
-				(std::hash<VkDescriptorSet>{}(draw.texture)>>3) ^ (size_t(draw.first)*31);
-			const unsigned bucket=unsigned(key%BucketCount);
-			nextCandidate[i]=head[bucket];
-			head[bucket]=i;
-		}
-	}
-	bool used[StaticInstances::Window]={};
-	for(unsigned i=0;i<gInstanceCount;++i){
-		if(used[i])continue;
-		unsigned selected[StaticInstances::MaxInstances];
-		const auto match=[](const StaticInstanceDraw &a,const StaticInstanceDraw &b){
-			return a.object!=b.object && a.pipeline==b.pipeline && a.instanced && a.instanced==b.instanced &&
-				a.vertices==b.vertices && a.indices==b.indices && a.first==b.first && a.count==b.count &&
-				a.texture==b.texture && a.flags==b.flags && a.owner.model==b.owner.model &&
-				a.owner.flags==b.owner.flags &&
-				memcmp(a.push.materialColour,b.push.materialColour,64)==0;
-		};
-		unsigned n=StaticInstances::Plan(gInstanceDraws,gInstanceCount,i,used,selected,match,
-			gStaticInstanceStats,gStaticSubmissionCacheEnabled?nextCandidate:nullptr);
-		VkBuffer buffer=VK_NULL_HANDLE;VkDeviceSize offset=0;void *mapped=nil;
-		if(n>1 && (gInstanceDraws[i].count>~0u/n || !allocateStaticInstanceTransforms(n,&buffer,&offset,&mapped))){
-			++gStaticInstanceStats.allocationFailure;n=1;
-		}
-		if(n>1){
-			for(unsigned j=0;j<n;++j){
-				float *model=(float*)mapped+j*16;
-				memcpy(model,gInstanceDraws[selected[j]].push.model,64);
-				// RwModelMatrix restores the root-motion transport row likewise.
-				model[3]=model[7]=model[11]=0;model[15]=1;
+		gStaticSubmissionCacheEnabled&&measure);
+	if(gInstanceCount==1){
+		emitStaticInstanceDraw(gInstanceDraws[0],gInstanceDraws[0].pipeline,VK_NULL_HANDLE,0,1,bindings);
+	}else{
+		unsigned nextCandidate[StaticInstances::Window];
+		bool anyDuplicate=!gStaticSubmissionCacheEnabled;
+		if(gStaticSubmissionCacheEnabled){
+			// Group potential matches by geometry and texture in submission order.
+			// Hash collisions still go through the full state and stereo proofs.
+			constexpr unsigned BucketCount=StaticInstances::Window*2;
+			unsigned head[BucketCount];
+			for(auto &entry:head)entry=gInstanceCount;
+			for(unsigned i=gInstanceCount;i>0;){
+				--i;
+				const auto &draw=gInstanceDraws[i];
+				if(!draw.opaque || !draw.instanced){
+					nextCandidate[i]=gInstanceCount;
+					continue;
+				}
+				const size_t key=(std::hash<VkBuffer>{}(draw.indices)>>4) ^
+					(std::hash<VkDescriptorSet>{}(draw.texture)>>3) ^ (size_t(draw.first)*31);
+				const unsigned bucket=unsigned(key%BucketCount);
+				const unsigned prev=head[bucket];
+				if(prev!=gInstanceCount)anyDuplicate=true;
+				nextCandidate[i]=prev;
+				head[bucket]=i;
 			}
-			++gStaticInstanceStats.groups;gStaticInstanceStats.instances+=n;
-			gStaticInstanceStats.savedDraws+=n-1;
 		}
-		emitStaticInstanceDraw(gInstanceDraws[i],n>1?gInstanceDraws[i].instanced:gInstanceDraws[i].pipeline,buffer,offset,n,bindings);
-		for(unsigned j=0;j<n;++j)used[selected[j]]=true;
+		if(!anyDuplicate){
+			for(unsigned i=0;i<gInstanceCount;++i)
+				emitStaticInstanceDraw(gInstanceDraws[i],gInstanceDraws[i].pipeline,VK_NULL_HANDLE,0,1,bindings);
+		}else{
+			bool used[StaticInstances::Window]={};
+			for(unsigned i=0;i<gInstanceCount;++i){
+				if(used[i])continue;
+				unsigned selected[StaticInstances::MaxInstances];
+				const auto match=[](const StaticInstanceDraw &a,const StaticInstanceDraw &b){
+					return a.object!=b.object && a.pipeline==b.pipeline && a.instanced && a.instanced==b.instanced &&
+						a.vertices==b.vertices && a.indices==b.indices && a.first==b.first && a.count==b.count &&
+						a.texture==b.texture && a.flags==b.flags && a.owner.model==b.owner.model &&
+						a.owner.flags==b.owner.flags &&
+						memcmp(a.push.materialColour,b.push.materialColour,64)==0;
+				};
+				unsigned n=StaticInstances::Plan(gInstanceDraws,gInstanceCount,i,used,selected,match,
+					gStaticInstanceStats,gStaticSubmissionCacheEnabled?nextCandidate:nullptr);
+				VkBuffer buffer=VK_NULL_HANDLE;VkDeviceSize offset=0;void *mapped=nil;
+				if(n>1 && (gInstanceDraws[i].count>~0u/n || !allocateStaticInstanceTransforms(n,&buffer,&offset,&mapped))){
+					++gStaticInstanceStats.allocationFailure;n=1;
+				}
+				if(n>1){
+					for(unsigned j=0;j<n;++j){
+						float *model=(float*)mapped+j*16;
+						memcpy(model,gInstanceDraws[selected[j]].push.model,64);
+						// RwModelMatrix restores the root-motion transport row likewise.
+						model[3]=model[7]=model[11]=0;model[15]=1;
+					}
+					++gStaticInstanceStats.groups;gStaticInstanceStats.instances+=n;
+					gStaticInstanceStats.savedDraws+=n-1;
+				}
+				emitStaticInstanceDraw(gInstanceDraws[i],n>1?gInstanceDraws[i].instanced:gInstanceDraws[i].pipeline,buffer,offset,n,bindings);
+				for(unsigned j=0;j<n;++j)used[selected[j]]=true;
+			}
+		}
 	}
 	gInstanceCount=0;
-	invalidateCommandBindCache();
-	if(gStaticSubmissionCacheEnabled&&gvk.frameTimestampEnabled)
+	if(!bindings.enabled)invalidateCommandBindCache();
+	if(gStaticSubmissionCacheEnabled&&measure)
 		gAtomicSubmissionStats.Add(bindings.state.stats);
-	gStaticInstanceStats.flushMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+	if(measure)
+		gStaticInstanceStats.flushMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
 }
 
 struct AtomicMotionRecord
@@ -386,6 +419,15 @@ uploadStaticBuffer(const void *data, VkDeviceSize size, VkBufferUsageFlags usage
 
 	VkBuffer staging = VK_NULL_HANDLE;
 	VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+	VkDeviceSize stagingOffset = 0;
+	void *mapped = nil;
+	if(gvk.inFrame && allocateFrameStaging(size, 16, &staging, &stagingOffset, &mapped)){
+		memcpy(mapped, data, (size_t)size);
+		const bool32 uploaded = copyStaticBufferRange(staging, *bufferOut, stagingOffset, 0, size);
+		if(!uploaded) destroyStaticBuffer(*bufferOut, *memoryOut);
+		return uploaded;
+	}
+
 	if(!createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 	                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
 	                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -394,7 +436,6 @@ uploadStaticBuffer(const void *data, VkDeviceSize size, VkBufferUsageFlags usage
 		return 0;
 	}
 
-	void *mapped = nil;
 	if(vkMapMemory(gvk.device, stagingMemory, 0, size, 0, &mapped)!=VK_SUCCESS){
 		retireBuffer(staging,stagingMemory);
 		destroyStaticBuffer(*bufferOut,*memoryOut);
@@ -998,11 +1039,13 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 
 }
 
-static void flushPendingCrossArray()
+static bool flushPendingCrossArray()
 {
+	const bool flushed = crossArrayDrawCount != 0;
 	flushCrossArrayDraws();
 	// Other renderers can change graphics bindings after a public drain.
 	crossBindings.Invalidate();
+	return flushed;
 }
 
 void clearStaticArrayGeometry(void)
@@ -1156,6 +1199,9 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 
 	header->vertexBuffer = nil;
 	header->vbo = VK_NULL_HANDLE;
+	header->lastInstanceFrame = 0;
+	header->lastFrameDraws = 0;
+	header->currentFrameDraws = 0;
 	header->vboMemory = VK_NULL_HANDLE;
 	header->ibo = VK_NULL_HANDLE;
 	header->iboMemory = VK_NULL_HANDLE;
@@ -1244,7 +1290,12 @@ destroyNativeGeometryData(void *object, int32, int32)
 void
 defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
-	if(reinstance) forgetStaticArrayGeometry(header);
+	if(reinstance){
+		forgetStaticArrayGeometry(header);
+		header->lastInstanceFrame = 0;
+		header->lastFrameDraws = 0;
+		header->currentFrameDraws = 0;
+	}
     header->backfaceCertificate=-1;
     header->occlusionSource.Reset();
 	const bool isPrelit = !!(geo->flags & Geometry::PRELIT);
@@ -1477,27 +1528,40 @@ sameOpaqueBatchMaterial(const Material *a,const Material *b)
 static StaticInstances::Bounds staticInstanceBounds(const InstanceDataHeader *header,const PushConstants &push){
 	StaticInstances::Bounds out;
 	if(!header->orderBoundsValid)return out;
+	const uint32 dimension=gvk.sceneWidth<gvk.sceneHeight?gvk.sceneWidth:gvk.sceneHeight;
+	if(!dimension)return out;
+	const float padding=2.0f/dimension;
 	float model[16];memcpy(model,push.model,64);model[3]=model[7]=model[11]=0;model[15]=1;
+	const float sx=header->orderMax[0]-header->orderMin[0];
+	const float sy=header->orderMax[1]-header->orderMin[1];
+	const float sz=header->orderMax[2]-header->orderMin[2];
+	const SceneData *scene=getSceneData();
 	for(unsigned eye=0;eye<2;++eye){
-		float clip[16];multiplyMatrix(clip,getSceneData()->viewProj[eye],model);
+		float clip[16];multiplyMatrix(clip,scene->viewProj[eye],model);
+		float b[4],dx[4],dy[4],dz[4];
+		for(unsigned r=0;r<4;++r){
+			b[r]=clip[r]*header->orderMin[0]+clip[4+r]*header->orderMin[1]+clip[8+r]*header->orderMin[2]+clip[12+r];
+			dx[r]=clip[r]*sx;
+			dy[r]=clip[4+r]*sy;
+			dz[r]=clip[8+r]*sz;
+		}
 		out.left[eye]=out.bottom[eye]=out.depth.nearDepth[eye]=1e30f;
 		out.right[eye]=out.top[eye]=out.depth.farDepth[eye]=-1e30f;
 		for(unsigned corner=0;corner<8;++corner){
-			float p[3];for(unsigned a=0;a<3;++a)p[a]=(corner&(1u<<a))?header->orderMax[a]:header->orderMin[a];
-			float c[4];for(unsigned r=0;r<4;++r)c[r]=clip[r]*p[0]+clip[4+r]*p[1]+clip[8+r]*p[2]+clip[12+r];
-			if(!isfinite(c[3])||c[3]<=0.001f)return out;
-			const float x=c[0]/c[3],y=c[1]/c[3],z=c[2]/c[3];
+			const float mx=(corner&1)?dx[0]:0.0f,my=(corner&2)?dy[0]:0.0f,mz=(corner&4)?dz[0]:0.0f;
+			const float c0=b[0]+mx+my+mz;
+			const float c1=b[1]+((corner&1)?dx[1]:0.0f)+((corner&2)?dy[1]:0.0f)+((corner&4)?dz[1]:0.0f);
+			const float c2=b[2]+((corner&1)?dx[2]:0.0f)+((corner&2)?dy[2]:0.0f)+((corner&4)?dz[2]:0.0f);
+			const float c3=b[3]+((corner&1)?dx[3]:0.0f)+((corner&2)?dy[3]:0.0f)+((corner&4)?dz[3]:0.0f);
+			if(!isfinite(c3)||c3<=0.001f)return out;
+			const float invW=1.0f/c3;
+			const float x=c0*invW,y=c1*invW,z=c2*invW;
 			if(!isfinite(x)||!isfinite(y)||!isfinite(z)||z<0||z>1)return out;
 			out.left[eye]=fminf(out.left[eye],x);out.right[eye]=fmaxf(out.right[eye],x);
 			out.bottom[eye]=fminf(out.bottom[eye],y);out.top[eye]=fmaxf(out.top[eye],y);
 			out.depth.nearDepth[eye]=fminf(out.depth.nearDepth[eye],z);
 			out.depth.farDepth[eye]=fmaxf(out.depth.farDepth[eye],z);
 		}
-		// Expand by one raster pixel as well as the plan's fixed margin.
-		// This remains conservative at reduced or externally overridden sizes.
-		const uint32 dimension=gvk.sceneWidth<gvk.sceneHeight?gvk.sceneWidth:gvk.sceneHeight;
-		if(!dimension)return out;
-		const float padding=2.0f/dimension;
 		out.left[eye]-=padding;out.right[eye]+=padding;
 		out.bottom[eye]-=padding;out.top[eye]+=padding;
 	}
@@ -1506,13 +1570,15 @@ static StaticInstances::Bounds staticInstanceBounds(const InstanceDataHeader *he
 
 static bool
 worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header,
-                    uint32 shader,const uint32 *bones,const float *model,const float *object)
+                    uint32 shader,const uint32 *bones,const float *model,const float *object,
+                    bool needsAuxCapture)
 {
-    if(shader!=SHADER_WORLD||bones||dynamicObjectPass||vehicleAlphaPass||
+    if(gstate.cullMode!=CULLNONE||needsAuxCapture||shader!=SHADER_WORLD||bones||
+       dynamicObjectPass||vehicleAlphaPass||
        gInstanceOwner.entityClass!=0||gInstanceOwner.model<0||
        (gInstanceOwner.flags&DrawProfile::Distance)||
        !gvk.firstPersonActive||!gvk.stereoCullPlanesValid||gvk.wristPanelOffscreen||
-       physicalScopeCaptureActive()||gvk.im3dWaterDraw||gvk.sgsrMode!=SGSR_OFF||
+       gvk.im3dWaterDraw||gvk.sgsrMode!=SGSR_OFF||
        !OpaqueOrder::IsDefaultCallback(atomic->renderCB,Atomic::defaultRenderCB,gOpaqueOrderDefaultWrapper)||
        geometry->numMorphTargets!=1||geometry->lockedSinceInst||
        (geometry->flags&Geometry::NATIVE)||header->primType!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST){
@@ -1526,6 +1592,9 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
        ((ObjPipeline*)base)->instanceCB!=defaultInstanceCB||
        ((ObjPipeline*)base)->renderCB!=defaultRenderCB){
         ++gWorldBackfaceStats.rejectState;return false;
+    }
+    if(header->backfaceCertificate==0){
+        ++gWorldBackfaceStats.rejectGeometry;return false;
     }
     // Reject the complete geometry if any submesh is intentionally two-sided
     // or uses uncertain alpha/effect state; do not infer sidedness by its name.
@@ -1705,7 +1774,7 @@ static void DrawDebugEdges(VkCommandBuffer commandBuffer, InstanceDataHeader *he
 
 void
 drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
-                 const uint32 *boneOffset)
+                 const uint32 *boneOffset, int32 precomputedNeedsAux)
 {
 	VkCommandBuffer commandBuffer = gvk.frameCommands;
 
@@ -1861,19 +1930,37 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 
 	// The cache is local to this atomic: no other command writer runs between
 	// its meshes. Dynamic/skinned/vehicle paths retain their original binds.
-    const bool backfaceAtomic=gWorldBackfaceEnabled && worldBackfaceAtomic(
-        atomic,geometry,header,shader,boneOffset,push.model,objectToWorld);
+	const bool needsAuxCapture = precomputedNeedsAux >= 0 ? (precomputedNeedsAux != 0) :
+		(auxiliaryCaptureNeedsAtomic(atomic) != 0);
+	bool mirrorOnly = false;
+	if(needsAuxCapture && !fullSceneAuxiliaryCaptureActive() &&
+	   gvk.firstPersonActive && gvk.stereoCullPlanesValid && gvk.viewCount == 2 &&
+	   boneOffset == nil && header->orderBoundsValid && !gvk.wristPanelOffscreen){
+		float32 worldCorners[8][3];
+		for(int c = 0; c < 8; ++c){
+			const float32 lx = (c & 1) ? header->orderMax[0] : header->orderMin[0];
+			const float32 ly = (c & 2) ? header->orderMax[1] : header->orderMin[1];
+			const float32 lz = (c & 4) ? header->orderMax[2] : header->orderMin[2];
+			worldCorners[c][0] = objectToWorld[0]*lx + objectToWorld[4]*ly + objectToWorld[8]*lz + objectToWorld[12];
+			worldCorners[c][1] = objectToWorld[1]*lx + objectToWorld[5]*ly + objectToWorld[9]*lz + objectToWorld[13];
+			worldCorners[c][2] = objectToWorld[2]*lx + objectToWorld[6]*ly + objectToWorld[10]*lz + objectToWorld[14];
+		}
+		if(!isFirstPersonWorldBoxVisibleInStereo(worldCorners, 0.15f))
+			mirrorOnly = true;
+	}
+    const bool backfaceAtomic=!mirrorOnly && gWorldBackfaceEnabled && worldBackfaceAtomic(
+        atomic,geometry,header,shader,boneOffset,push.model,objectToWorld,needsAuxCapture);
 	const bool cacheBindings = shader == SHADER_WORLD && boneOffset == nil &&
 		!dynamicObjectPass && !vehicleAlphaPass;
 	const bool neoActiveForAtomic = atomicUsesNeoEffects(geometry, header);
-	bool instanceSubmission=!DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
-		!gvk.wristPanelOffscreen && !physicalScopeCaptureActive() && !worldEffectsActive() && !gvk.im3dWaterDraw;
+	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
+		!gvk.wristPanelOffscreen && !needsAuxCapture && !worldEffectsActive() && !gvk.im3dWaterDraw;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(gvk.debugVizActive)instanceSubmission=false;
 #endif
-	if(!instanceSubmission)flushStaticInstances();
-	const bool measureBindings = cacheBindings && gvk.frameTimestampEnabled && !instanceSubmission;
-	const bool auditSampling = gStaticReuse.stats.sampled!=0;
+	if(!instanceSubmission && !mirrorOnly)flushStaticInstances();
+	const bool measureBindings = !mirrorOnly && cacheBindings && gvk.frameTimestampEnabled && !instanceSubmission;
+	const bool auditSampling = !mirrorOnly && gStaticReuse.stats.sampled!=0;
 	const bool foliageOwner=gClassicFoliageCutoutEnabled && gInstanceOwner.classicFoliage;
 	const bool staticAtomic = (gOpaqueMeshBatchEnabled || auditSampling || instanceSubmission ||
 	                           gStaticMeshCullEnabled || gStaticArrayBatchEnabled || foliageOwner) && cacheBindings &&
@@ -1884,18 +1971,18 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		((ObjPipeline*)atomic->getPipeline())->renderCB==defaultRenderCB &&
 		!(geometry->flags & Geometry::NATIVE) &&
 		header->primType==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-	bool foliageCutout=foliageOwner && staticAtomic && gvk.firstPersonActive && gvk.viewCount==2 &&
-		!gvk.wristPanelOffscreen && !physicalScopeCaptureActive() && !gvk.im3dWaterDraw &&
+	bool foliageCutout=!mirrorOnly && foliageOwner && staticAtomic && gvk.firstPersonActive && gvk.viewCount==2 &&
+		!gvk.wristPanelOffscreen && !needsAuxCapture && !gvk.im3dWaterDraw &&
 		!DebugVisualization::MeshDebug() && !worldEffectsActive() && !gvk.neoEnabled &&
 		gvk.sgsrMode==SGSR_OFF;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	foliageCutout=foliageCutout && !gvk.debugVizActive;
 #endif
 	const bool batchAtomic = !DebugVisualization::MeshDebug() && gOpaqueMeshBatchEnabled && staticAtomic;
-	const bool arrayAtomic=gStaticArrayBatchEnabled && staticAtomic &&
+	const bool arrayAtomic=!mirrorOnly && gStaticArrayBatchEnabled && staticAtomic &&
 		gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 && gInstanceOwner.flags==0 &&
 		gvk.firstPersonActive && gvk.viewCount==2 && !gvk.wristPanelOffscreen &&
-		!physicalScopeCaptureActive() && !gvk.im3dWaterDraw &&
+		!needsAuxCapture && !gvk.im3dWaterDraw &&
 		!DebugVisualization::MeshDebug() && !worldEffectsActive() && !neoActiveForAtomic &&
 		gvk.sgsrMode==SGSR_OFF
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
@@ -1904,12 +1991,12 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		;
 	// Drain before any unsupported writer can bind its own per-draw state
 	// (especially the bone descriptor, which the merged pipeline also uses).
-	if(!arrayAtomic) flushPendingCrossArray();
+	if(!arrayAtomic && !mirrorOnly) flushPendingCrossArray();
 	std::optional<StaticMeshVisibility::Frusta> meshFrusta;
-	if(gStaticMeshCullEnabled && staticAtomic && header->numMeshes>1 &&
+	if(!mirrorOnly && gStaticMeshCullEnabled && staticAtomic && header->numMeshes>1 &&
 	   gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 &&
 	   gvk.firstPersonActive && gvk.stereoCullPlanesValid && gvk.viewCount==2 &&
-	   !gvk.wristPanelOffscreen && !physicalScopeCaptureActive() && !DebugVisualization::MeshDebug() &&
+	   !gvk.wristPanelOffscreen && !needsAuxCapture && !DebugVisualization::MeshDebug() &&
 	   gvk.sgsrMode==SGSR_OFF && !gvk.neoEnabled && !worldEffectsActive()
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	   && !gvk.debugVizActive
@@ -1917,15 +2004,31 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	){
 		meshFrusta.emplace(gvk.stereoCullPlanes,push.model);
 	}
-	const bool measureBatch = gOpaqueMeshBatchEnabled && gvk.frameTimestampEnabled;
+	const bool measureBatch = !mirrorOnly && gOpaqueMeshBatchEnabled && gvk.frameTimestampEnabled;
+	const bool allowCrossArray = gCrossArrayBatchEnabled && instanceSubmission;
 	bool bufferStatic=instanceSubmission && staticAtomic &&
 		(gInstanceOwner.entityClass==0 || gInstanceOwner.entityClass==3) &&
 		gInstanceOwner.model>=0;
-	StaticInstances::Bounds instanceBounds;
+	bool skippedUniqueInstance = false;
+	bool repeatedGeometry = true;
 	if(bufferStatic){
-		instanceBounds=staticInstanceBounds(header,push);
-		if(!StaticInstances::FiniteBounds(instanceBounds)){++gStaticInstanceStats.rejectBounds;bufferStatic=false;}
+		if(header->lastInstanceFrame != gStaticInstanceFrameSerial){
+			header->lastFrameDraws = (header->lastInstanceFrame + 1 == gStaticInstanceFrameSerial)
+				? header->currentFrameDraws : 0;
+			header->currentFrameDraws = 0;
+			header->lastInstanceFrame = gStaticInstanceFrameSerial;
+		}
+		if(header->currentFrameDraws < 65535) ++header->currentFrameDraws;
+		repeatedGeometry = header->lastFrameDraws > 1 || header->currentFrameDraws > 1;
+		if(!repeatedGeometry && gInstanceCount == 0){
+			instanceSubmission = false;
+			bufferStatic = false;
+			skippedUniqueInstance = true;
+		}
 	}
+	StaticInstances::Bounds instanceBounds;
+	bool instanceBoundsComputed = false;
+	bool instanceBoundsValid = false;
 	AtomicSubmission::Cache<VkPipeline,VkDescriptorSet,VkPipelineLayout>
 		bindings(cacheBindings,measureBindings);
 	const VkPipelineLayout layout = getPipelineLayout();
@@ -1933,7 +2036,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	const VkDeviceSize vertexOffset = 0;
 	bool legacyGeometryBound=false;
 	// The collector or its immediate fallback binds these before the first draw.
-	if(!instanceSubmission||!gStaticSubmissionCacheEnabled){
+	if(!mirrorOnly && !arrayAtomic && (!instanceSubmission||!gStaticSubmissionCacheEnabled)){
 		bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
 		bindCachedIndexBuffer16(commandBuffer, header->ibo);
 		legacyGeometryBound=true;
@@ -2105,7 +2208,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			unsigned merged=0;
 			try {
 				merged=drawStaticArrayBatch(atomic,geometry,header,i,arrayPush,meshFrusta?&*meshFrusta:nullptr,
-				                           gCrossArrayBatchEnabled&&instanceSubmission);
+				                           allowCrossArray);
 			} catch(const std::bad_alloc &) {
 				gStaticArrayStats.Fallback(StaticArrayBatch::Result::HostAllocation);
 			}
@@ -2121,11 +2224,14 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 				continue;
 			}
 		}
-		flushPendingCrossArray();
+		if(!mirrorOnly && flushPendingCrossArray()){
+			bindings.Invalidate();
+			legacyGeometryBound=false;
+		}
 		VkPipeline pipeline = getPipeline(shader,
 		                                  (VkPrimitiveTopology)header->primType);
 		VkPipeline instancePipeline=VK_NULL_HANDLE;
-		if(bufferStatic && !wantsBlend && !gsSplit && gstate.zTestEnabled && !gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest){
+		if(bufferStatic && repeatedGeometry && !wantsBlend && !gsSplit && gstate.zTestEnabled && !gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest){
 			instancePipeline=getPipeline(SHADER_WORLD_INSTANCED,(VkPrimitiveTopology)header->primType);
 			if(!instancePipeline)++gStaticInstanceStats.pipelineMiss;
 		}
@@ -2134,19 +2240,19 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		gstate.alphaTestFunction = savedAlphaFunction;
 		if(pipeline == VK_NULL_HANDLE)
 			continue;
-		if(!instanceSubmission && !legacyGeometryBound){
+		if(!mirrorOnly && !instanceSubmission && !legacyGeometryBound){
 			bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
 			bindCachedIndexBuffer16(commandBuffer, header->ibo);
 			legacyGeometryBound=true;
 		}
-		if(!instanceSubmission && bindings.PipelineBind(pipeline))
+		if(!mirrorOnly && !instanceSubmission && bindings.PipelineBind(pipeline))
 			bindCachedPipeline(commandBuffer, pipeline);
 		if(!cacheBindings || !textureResolved){
 			textureSet = getTextureDescriptor(raster);
 			textureResolved = true;
 			bindings.TextureLookup();
 		}
-		if(!instanceSubmission && bindings.TextureBind(layout,textureSet))
+		if(!mirrorOnly && !instanceSubmission && bindings.TextureBind(layout,textureSet))
 			bindCachedTextureSet(commandBuffer, layout, textureSet);
 
 		VkDescriptorSet neoSets[2]={};
@@ -2173,7 +2279,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			    (geometry->flags&Geometry::LIGHT)!=0,
 			    (geometry->flags&Geometry::NORMALS)!=0)) neoFlags|=16;
 			neoSets[0]=getTextureDescriptor(lightmap);neoSets[1]=getTextureDescriptor(gloss);
-			if(neoSets[0]!=boundNeo[0] || neoSets[1]!=boundNeo[1]){
+			if(!mirrorOnly && (neoSets[0]!=boundNeo[0] || neoSets[1]!=boundNeo[1])){
 				vkCmdBindDescriptorSets(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,4,2,neoSets,0,nil);
 				boundNeo[0]=neoSets[0];boundNeo[1]=neoSets[1];
 			}
@@ -2326,43 +2432,90 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             (gsSplit&&!vehicleSplit?DrawProfile::Ps2:0) |
             (vehicleSplit?DrawProfile::Vehicle:0) |
             (boneOffset?DrawProfile::Skin:0);
+		const bool opaqueDraw = !wantsBlend && !gsSplit && gstate.zTestEnabled &&
+			!gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest;
 		const bool bufferDraw=bufferStatic && material && !MatFX::get(material) &&
 			drawIndices && drawIndices%3==0 && isfinite(material->surfaceProps.ambient) &&
 			isfinite(material->surfaceProps.diffuse);
-		if(gStaticInstancesEnabled && !instanceSubmission)++gStaticInstanceStats.rejectState;
+		if(mirrorOnly){
+			capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
+				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets);
+			i += batchMeshes - 1;
+			inst += batchMeshes - 1;
+			continue;
+		}
+		if(gStaticInstancesEnabled && !instanceSubmission && !skippedUniqueInstance)++gStaticInstanceStats.rejectState;
 		if(instanceSubmission){
-			if(bufferDraw){
-				if(gInstanceCount==StaticInstances::Window)flushStaticInstances();
-				StaticInstanceDraw &d=gInstanceDraws[gInstanceCount++];
-				d.pipeline=pipeline;d.instanced=instancePipeline;d.texture=textureSet;
-				d.vertices=header->vbo;d.indices=header->ibo;d.first=inst->offset/2;d.count=drawIndices;
-				d.flags=profileFlags;d.push=push;d.owner=gInstanceOwner;d.object=(uint64)(uintptr_t)atomic;
-				d.position[0]=ltm->pos.x;d.position[1]=ltm->pos.y;d.position[2]=ltm->pos.z;d.bounds=instanceBounds;
-				d.opaque=!wantsBlend && !gsSplit && gstate.zTestEnabled && !gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest;
-				++gStaticInstanceStats.queued;gStaticInstanceStats.sourceIndices+=drawIndices;
-			}else{
-				++gStaticInstanceStats.rejectState;flushStaticInstances();
-				// A flush may have changed every graphics binding. Restore this
-				// draw fully; bone set 2 is untouched by the instanced emitter.
-				bindCachedPipeline(commandBuffer, pipeline);
+			bool queuedDraw = false;
+			if(bufferDraw && (opaqueDraw || gInstanceCount > 0)){
+				if(!instanceBoundsComputed){
+					instanceBounds = staticInstanceBounds(header, push);
+					instanceBoundsValid = StaticInstances::FiniteBounds(instanceBounds);
+					instanceBoundsComputed = true;
+					if(!instanceBoundsValid){
+						++gStaticInstanceStats.rejectBounds;
+						bufferStatic = false;
+					}
+				}
+				if(instanceBoundsValid){
+					if(gInstanceCount == StaticInstances::Window){
+						flushStaticInstances();
+						bindings.Invalidate();
+						legacyGeometryBound = false;
+					}
+					if(opaqueDraw || gInstanceCount > 0){
+						StaticInstanceDraw &d=gInstanceDraws[gInstanceCount++];
+						d.pipeline=pipeline;d.instanced=instancePipeline;d.texture=textureSet;
+						d.vertices=header->vbo;d.indices=header->ibo;d.first=inst->offset/2;d.count=drawIndices;
+						d.flags=profileFlags;d.push=push;d.owner=gInstanceOwner;d.object=(uint64)(uintptr_t)atomic;
+						d.position[0]=ltm->pos.x;d.position[1]=ltm->pos.y;d.position[2]=ltm->pos.z;d.bounds=instanceBounds;
+						d.opaque=opaqueDraw;
+						++gStaticInstanceStats.queued;gStaticInstanceStats.sourceIndices+=drawIndices;
+						queuedDraw = true;
+					}
+				}else{
+					++gStaticInstanceStats.rejectState;
+					if(gInstanceCount > 0){
+						flushStaticInstances();
+						bindings.Invalidate();
+						legacyGeometryBound = false;
+					}
+				}
+			}else if(!bufferDraw){
+				++gStaticInstanceStats.rejectState;
+				if(gInstanceCount > 0){
+					flushStaticInstances();
+					bindings.Invalidate();
+					legacyGeometryBound = false;
+				}
+			}
+			if(queuedDraw){
+				i+=batchMeshes-1;inst+=batchMeshes-1;continue;
+			}
+			// A flush may have changed every graphics binding. Restore this
+			// draw cleanly; bone set 2 is untouched by the instanced emitter.
+			if(!legacyGeometryBound){
 				bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
 				bindCachedIndexBuffer16(commandBuffer, header->ibo);
-				bindCachedTextureSet(commandBuffer, layout, textureSet);
+				legacyGeometryBound = true;
 			}
-		}
-		if(instanceSubmission && bufferDraw){
-			i+=batchMeshes-1;inst+=batchMeshes-1;continue;
+			if(bindings.PipelineBind(pipeline))
+				bindCachedPipeline(commandBuffer, pipeline);
+			if(bindings.TextureBind(layout, textureSet))
+				bindCachedTextureSet(commandBuffer, layout, textureSet);
 		}
 		vkCmdPushConstants(commandBuffer, getPipelineLayout(),
 		                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 		                   0, sizeof(push), &push);
 
-		const bool32 auxiliaryOnly = capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
-			header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets);
-		if(auxiliaryOnly){
-			i += batchMeshes - 1;
-			inst += batchMeshes - 1;
-			continue;
+		if(needsAuxCapture){
+			const bool32 auxiliaryOnly = capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
+				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets);
+			if(auxiliaryOnly){
+				i += batchMeshes - 1;
+				inst += batchMeshes - 1;
+				continue;
+			}
 		}
         if(DebugVisualization::Get().mesh != DebugVisualization::Wire || DebugVisualization::IsOverdraw()){
             countGpuProfileDraw(drawIndices, header->primType,profileFlags);
@@ -2387,12 +2540,13 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	if(!gvk.inFrame || header->vbo == VK_NULL_HANDLE ||
 	   header->ibo == VK_NULL_HANDLE)
 		return;
+	const bool32 needsAux = auxiliaryCaptureNeedsAtomic(atomic);
     // Reject before pipeline/descriptor binds, mesh iteration or draw emission.
     // Entity attribution is maintained even when per-draw GPU sampling is off.
-    if(getWorldOcclusionEnabled() && !vehicleAlphaPass &&
+    if(!needsAux && getWorldOcclusionEnabled() && !vehicleAlphaPass &&
        (gInstanceOwner.entityClass == 0 || gInstanceOwner.entityClass == 3) &&
-       gInstanceOwner.model >= 0 && isWorldOccluded(atomic)) return;
-	drawAtomicMeshes(atomic, header, SHADER_WORLD, nil);
+       gInstanceOwner.model >= 0 && isWorldOccludedNoAuxCheck(atomic)) return;
+	drawAtomicMeshes(atomic, header, SHADER_WORLD, nil, needsAux);
 }
 
 bool32
@@ -2447,17 +2601,35 @@ getOpaqueOrderInterval(Atomic *atomic, OpaqueOrder::Interval &depth, bool32 stat
 	float object[16]={ltm->right.x,ltm->right.y,ltm->right.z,0,
 		ltm->up.x,ltm->up.y,ltm->up.z,0,ltm->at.x,ltm->at.y,ltm->at.z,0,
 		ltm->pos.x,ltm->pos.y,ltm->pos.z,1};
-	float model[16],clipMatrix[16];
-	multiplyMatrix(model,gvk.worldToPlay,object);
 	const SceneData *scene=getSceneData();
+	static float32 cachedViewProj[2][16];
+	static float32 cachedWorldToPlay[16];
+	static float32 cachedWorldToClip[2][16];
+	static bool32 worldToClipValid=0;
+	if(!worldToClipValid ||
+	   memcmp(cachedViewProj,scene->viewProj,sizeof(cachedViewProj))!=0 ||
+	   memcmp(cachedWorldToPlay,gvk.worldToPlay,sizeof(cachedWorldToPlay))!=0){
+		memcpy(cachedViewProj,scene->viewProj,sizeof(cachedViewProj));
+		memcpy(cachedWorldToPlay,gvk.worldToPlay,sizeof(cachedWorldToPlay));
+		for(int eye=0;eye<2;++eye)
+			multiplyMatrix(cachedWorldToClip[eye],scene->viewProj[eye],gvk.worldToPlay);
+		worldToClipValid=1;
+	}
+	const float sx=header->orderMax[0]-header->orderMin[0];
+	const float sy=header->orderMax[1]-header->orderMin[1];
+	const float sz=header->orderMax[2]-header->orderMin[2];
+	float clipMatrix[16];
 	for(int eye=0;eye<2;++eye){
-		multiplyMatrix(clipMatrix,scene->viewProj[eye],model);
+		multiplyMatrix(clipMatrix,cachedWorldToClip[eye],object);
+		const float bz=clipMatrix[2]*header->orderMin[0]+clipMatrix[6]*header->orderMin[1]+clipMatrix[10]*header->orderMin[2]+clipMatrix[14];
+		const float bw=clipMatrix[3]*header->orderMin[0]+clipMatrix[7]*header->orderMin[1]+clipMatrix[11]*header->orderMin[2]+clipMatrix[15];
+		const float dxz=clipMatrix[2]*sx, dxw=clipMatrix[3]*sx;
+		const float dyz=clipMatrix[6]*sy, dyw=clipMatrix[7]*sy;
+		const float dzz=clipMatrix[10]*sz, dzw=clipMatrix[11]*sz;
 		depth.nearDepth[eye]=1;depth.farDepth[eye]=0;
 		for(int corner=0;corner<8;++corner){
-			float p[3];for(int axis=0;axis<3;++axis)
-				p[axis]=(corner&(1<<axis)) ? header->orderMax[axis] : header->orderMin[axis];
-			const float w=clipMatrix[3]*p[0]+clipMatrix[7]*p[1]+clipMatrix[11]*p[2]+clipMatrix[15];
-			const float z=clipMatrix[2]*p[0]+clipMatrix[6]*p[1]+clipMatrix[10]*p[2]+clipMatrix[14];
+			const float z=bz+((corner&1)?dxz:0.0f)+((corner&2)?dyz:0.0f)+((corner&4)?dzz:0.0f);
+			const float w=bw+((corner&1)?dxw:0.0f)+((corner&2)?dyw:0.0f)+((corner&4)?dzw:0.0f);
 			if(!isfinite(w)||!isfinite(z)||w<=0.001f) return Reject(gOpaqueOrderStats,Projection);
 			const float d=z/w;
 			if(!isfinite(d)||d<0||d>1) return Reject(gOpaqueOrderStats,Projection);

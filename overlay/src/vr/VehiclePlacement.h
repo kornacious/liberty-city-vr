@@ -450,30 +450,86 @@ inline uint64_t contentHash(const std::string &text) {
     return hash;
 }
 struct LiveStore {
+    struct FileStamp {
+        bool exists = false;
+        uint64_t size = 0;
+        int64_t mtimeSec = 0;
+        int64_t mtimeNsec = 0;
+        bool operator==(const FileStamp &other) const {
+            return exists == other.exists && size == other.size &&
+                   mtimeSec == other.mtimeSec && mtimeNsec == other.mtimeNsec;
+        }
+        bool operator!=(const FileStamp &other) const { return !(*this == other); }
+    };
     Store store;
     std::string root = ".", acknowledged;
     std::string personalRoot = ".";
     uint64_t revision = 0;
     std::string hashes[3];
     std::chrono::steady_clock::time_point lastPoll{};
+    FileStamp fileStamps[4];
+    bool stampsInitialized = false;
+    static bool readFileStamp(const std::string &path, FileStamp &out) {
+        struct stat info;
+        if (stat(path.c_str(), &info) != 0) {
+            if (errno != ENOENT)
+                return false;
+            out = {};
+            return true;
+        }
+        out.exists = true;
+        out.size = (uint64_t)info.st_size;
+        out.mtimeSec = (int64_t)info.st_mtime;
+#if !defined(_WIN32) && !defined(__APPLE__)
+        out.mtimeNsec = (int64_t)info.st_mtim.tv_nsec;
+#else
+        out.mtimeNsec = 0;
+#endif
+        return true;
+    }
     bool poll(bool force = false) {
         auto now = std::chrono::steady_clock::now();
         if (!force && now - lastPoll < std::chrono::milliseconds(250))
             return false;
         lastPoll = now;
         const char *names[] = {"bundled", "template", "personal"};
+        std::string paths[4];
+        for (int i = 0; i < 3; i++)
+            paths[i] = (i == 0 ? root : personalRoot) + "/vehicle_placements." + names[i] + ".ini";
+        paths[3] = personalRoot + "/vehicle_placements.reload";
+        FileStamp currentStamps[4];
+        for (int i = 0; i < 4; i++) {
+            if (!readFileStamp(paths[i], currentStamps[i]))
+                return false;
+        }
+        if (!force && stampsInitialized) {
+            bool unchanged = true;
+            for (int i = 0; i < 4; i++) {
+                if (currentStamps[i] != fileStamps[i]) {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged && currentStamps[3].exists) {
+                std::string req;
+                std::ifstream file(paths[3]);
+                std::getline(file, req);
+                if (req.size() != 32 || req.find_first_not_of("0123456789abcdef") != req.npos)
+                    req.clear();
+                if (req != acknowledged)
+                    unchanged = false;
+            }
+            if (unchanged)
+                return false;
+        }
         Pack incoming[3];
         std::string nextHash[3];
         for (int i = 0; i < 3; i++) {
-            std::string path = (i == 0 ? root : personalRoot) + "/vehicle_placements." + names[i] + ".ini", raw, error;
-            struct stat info;
-            if (stat(path.c_str(), &info) != 0) {
-                if (errno != ENOENT)
+            std::string raw, error;
+            if (currentStamps[i].exists) {
+                if (currentStamps[i].size > 4 * 1024 * 1024)
                     return false;
-            } else {
-                if (info.st_size > 4 * 1024 * 1024)
-                    return false;
-                std::ifstream file(path, std::ios::binary);
+                std::ifstream file(paths[i], std::ios::binary);
                 if (!file)
                     return false;
                 std::ostringstream bytes;
@@ -497,8 +553,8 @@ struct LiveStore {
             ++revision;
         }
         std::string request;
-        {
-            std::ifstream file(personalRoot + "/vehicle_placements.reload");
+        if (currentStamps[3].exists) {
+            std::ifstream file(paths[3]);
             std::getline(file, request);
         }
         if (request.size() != 32 || request.find_first_not_of("0123456789abcdef") != request.npos)
@@ -524,6 +580,9 @@ struct LiveStore {
                 }
             }
         }
+        for (int i = 0; i < 4; i++)
+            fileStamps[i] = currentStamps[i];
+        stampsInitialized = true;
         return changed;
     }
 };
@@ -536,6 +595,7 @@ inline void configureRuntime(const std::string &root, const std::string &persona
     live.root = root;
     live.personalRoot = personalRoot.empty() ? root : personalRoot;
     live.lastPoll = {};
+    live.stampsInitialized = false;
     live.poll(true);
 }
 inline Store &runtime() {

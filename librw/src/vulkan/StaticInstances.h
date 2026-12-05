@@ -61,8 +61,10 @@ unsigned Plan(const Item *items,unsigned count,unsigned first,const bool *used,
               unsigned *selected,Match match,Stats &stats,const unsigned *nextCandidate=nullptr){
     unsigned n=1;selected[0]=first;
     if(!items[first].opaque)return n;
+    const unsigned startCandidate=nextCandidate?nextCandidate[first]:first+1;
+    if(startCandidate>=count)return n;
     bool member[Window]={};member[first]=true;
-    for(unsigned j=nextCandidate?nextCandidate[first]:first+1;
+    for(unsigned j=startCandidate;
         j<count && n<MaxInstances;j=nextCandidate?nextCandidate[j]:j+1){
         if(used[j]||!items[j].opaque||!match(items[first],items[j]))continue;
         if(!Nearby(items[first].position,items[j].position)){++stats.rejectSpatial;continue;}

@@ -190,6 +190,11 @@ struct State
 
 	std::vector<PipelineEntry> pipelines;
 	std::vector<PendingPipeline> pending;
+	struct PipelineL1Slot {
+		uint64 key;
+		VkPipeline pipeline;
+	};
+	PipelineL1Slot pipelineL1[64];
 	uint64 lastPipelineKey;
 	VkPipeline lastPipeline;
 	bool32 lastPipelineValid;
@@ -1125,6 +1130,7 @@ stateShutdown(void)
 		vkDestroyPipeline(gvk.device, gs.pipelines[i].pipeline, nil);
 	gs.pipelines.clear();
 	pipelineMap.clear();
+	memset(gs.pipelineL1, 0, sizeof(gs.pipelineL1));
 	if(gs.pipelineCache) vkDestroyPipelineCache(gvk.device, gs.pipelineCache, nil);
 	gs.pipelineCache = VK_NULL_HANDLE;
 	if(gs.worldNoEffectsModule)
@@ -1314,11 +1320,21 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	if(gs.lastPipelineValid && gs.lastPipelineKey == key)
 		return gs.lastPipeline;
 
+	auto &l1 = gs.pipelineL1[(key ^ (key >> 11) ^ (key >> 22)) & 63];
+	if(l1.pipeline != VK_NULL_HANDLE && l1.key == key){
+		gs.lastPipelineKey = key;
+		gs.lastPipeline = l1.pipeline;
+		gs.lastPipelineValid = 1;
+		return l1.pipeline;
+	}
+
 	auto it = pipelineMap.find(key);
 	if(it != pipelineMap.end()){
 		gs.lastPipelineKey = key;
 		gs.lastPipeline = it->second;
 		gs.lastPipelineValid = 1;
+		l1.key = key;
+		l1.pipeline = it->second;
 		return it->second;
 	}
 
@@ -1632,6 +1648,9 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	gs.lastPipelineKey = key;
 	gs.lastPipeline = entry.pipeline;
 	gs.lastPipelineValid = 1;
+	auto &l1New = gs.pipelineL1[(key ^ (key >> 11) ^ (key >> 22)) & 63];
+	l1New.key = key;
+	l1New.pipeline = entry.pipeline;
 	return entry.pipeline;
 }
 

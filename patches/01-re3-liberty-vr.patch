@@ -13753,7 +13753,15 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  bool CRenderer::m_loadingPriority;
  #ifdef GTA_PS2
  float CRenderer::ms_lodDistScale = 1.0f;
-@@ -158,9 +187,21 @@ CRenderer::PreRender(void)
+@@ -158,9 +187,29 @@ CRenderer::PreRender(void)
++#if defined(GTA_VR_OCULUS) || defined(RW_VULKAN)
++static bool s_vrSkipRenderViewCheck = false;
++struct ScopedVrSkipViewCheck {
++	bool saved;
++	ScopedVrSkipViewCheck() : saved(s_vrSkipRenderViewCheck) { s_vrSkipRenderViewCheck = true; }
++	~ScopedVrSkipViewCheck() { s_vrSkipRenderViewCheck = saved; }
++};
++#endif
  void
  CRenderer::RenderOneRoad(CEntity *e)
  {
@@ -13763,7 +13771,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +#if defined(GTA_VR_OCULUS) || defined(RW_VULKAN)
 +	// Reject roads outside both tracked eyes before profiling or submitting.
 +	// Keep the shared 360-degree list intact for subsequent head turns.
-+	if(!ShouldRenderInCurrentView(e))
++	if(!s_vrSkipRenderViewCheck && !ShouldRenderInCurrentView(e))
 +		return;
 +#endif
  #ifndef MASTER
@@ -13802,7 +13810,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +		return;
 +#if defined(GTA_VR_OCULUS) || defined(RW_VULKAN)
 +	// Apply the same tracked-view rejection as the other submission points.
-+	if(!ShouldRenderInCurrentView(e))
++	if(!fadingPath && !s_vrSkipRenderViewCheck && !ShouldRenderInCurrentView(e))
 +		return;
 +#endif
 +#ifdef RW_VULKAN
@@ -14018,28 +14026,37 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  }
  
  void
-@@ -284,20 +485,98 @@ CRenderer::RenderFirstPersonVehicle(void)
+@@ -284,20 +493,110 @@ CRenderer::RenderFirstPersonVehicle(void)
  
  inline bool IsRoad(CEntity *e) { return e->IsBuilding() && ((CBuilding*)e)->GetIsATreadable(); }
  
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 +// Local remapping only: never mutate visibility or transparent submission lists.
-+static CEntity **OrderOpaqueBuildings(CEntity **source, int count, bool roads)
++static CEntity **OrderOpaqueBuildings(CEntity **source, int count, bool roads, int &outCount)
 +{
-+    if(!rw::vulkan::getOpaqueOrderEnabled() || count<=0) return source;
-+#ifndef MASTER
-+    if(gbShowCarRoadGroups || gbShowPedRoadGroups) return source;
-+#endif
++    outCount = 0;
++    if(count<=0) return source;
 +    static std::vector<CEntity*> ordered;
-+    ordered.assign(source, source+count);
++    ordered.clear();
++    if((int)ordered.capacity() < count) ordered.reserve((size_t)count);
++    for(int i=0;i<count;++i){
++        CEntity *e=source[i];
++        if(!e || !e->m_rwObject || IsRoad(e)!=roads || !CRenderer::ShouldRenderInCurrentView(e))
++            continue;
++        ordered.push_back(e);
++    }
++    outCount=(int)ordered.size();
++    if(outCount<=1 || !rw::vulkan::getOpaqueOrderEnabled()) return ordered.data();
++#ifndef MASTER
++    if(gbShowCarRoadGroups || gbShowPedRoadGroups) return ordered.data();
++#endif
 +    struct Entry { CEntity *entity; OpaqueOrder::Interval depth{}; bool eligible=false; };
-+    for(int start=0;start<count;start+=128){
++    for(int start=0;start<outCount;start+=128){
 +        Entry entries[128];
-+        const int size=std::min(128,count-start);
++        const int size=std::min(128,outCount-start);
 +        for(int i=0;i<size;++i){
-+            CEntity *e=entries[i].entity=source[start+i];
-+            if(!e || !e->IsBuilding() || !e->m_rwObject ||
-+               RwObjectGetType(e->m_rwObject)!=rpATOMIC || IsRoad(e)!=roads ||
++            CEntity *e=entries[i].entity=ordered[start+i];
++            if(!e->IsBuilding() || RwObjectGetType(e->m_rwObject)!=rpATOMIC ||
 +               e->bDistanceFade || e->bDrawLast || e->bRenderScorched || e->bRenderDamaged)
 +                continue;
 +            entries[i].eligible=rw::vulkan::getOpaqueOrderInterval(
@@ -14108,36 +14125,38 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	SetAmbientColours();
  
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+    CEntity **phaseEntities=OrderOpaqueBuildings(ms_aVisibleEntityPtrs,ms_nNoOfVisibleEntities,true);
++    int phaseCount=0;
++    CEntity **phaseEntities=OrderOpaqueBuildings(ms_aVisibleEntityPtrs,ms_nNoOfVisibleEntities,true,phaseCount);
++    ScopedVrSkipViewCheck vrSkipViewCheck;
 +#else
++    int phaseCount=ms_nNoOfVisibleEntities;
 +    CEntity **phaseEntities=ms_aVisibleEntityPtrs;
 +#endif
- 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
+-	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 -		t = (CTreadable*)ms_aVisibleEntityPtrs[i];
++	for(i = 0; i < phaseCount; i++){
 +		t = (CTreadable*)phaseEntities[i];
  		if(IsRoad(t)){
  #ifndef MASTER
  			if(gbShowCarRoadGroups || gbShowPedRoadGroups){
-@@ -331,8 +610,21 @@ CRenderer::RenderEverythingBarRoads(void)
+@@ -331,8 +630,18 @@ CRenderer::RenderEverythingBarRoads(void)
  	BACKFACE_CULLING_ON;
  	gSortedVehiclesAndPeds.Clear();
  
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+    CEntity **phaseEntities=OrderOpaqueBuildings(ms_aVisibleEntityPtrs,ms_nNoOfVisibleEntities,false);
++    int phaseCount=0;
++    CEntity **phaseEntities=OrderOpaqueBuildings(ms_aVisibleEntityPtrs,ms_nNoOfVisibleEntities,false,phaseCount);
++    ScopedVrSkipViewCheck vrSkipViewCheck;
 +#else
++    int phaseCount=ms_nNoOfVisibleEntities;
 +    CEntity **phaseEntities=ms_aVisibleEntityPtrs;
 +#endif
- 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
+-	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 -		e = ms_aVisibleEntityPtrs[i];
++	for(i = 0; i < phaseCount; i++){
 +		e = phaseEntities[i];
 +		if(e == nil || e->m_rwObject == nil)
 +			continue;
-+#if defined(GTA_VR_OCULUS) || defined(RW_VULKAN)
-+		// Cull before transparent vehicles and peds enter the sorted list;
-+		// otherwise the full 360 degree set accumulates once per eye.
-+		if(!ShouldRenderInCurrentView(e))
-+			continue;
-+#endif
  
  		if(IsRoad(e))
  			continue;
@@ -14206,7 +14225,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		if(fadefactor > 1.0f)
  			fadefactor = 1.0f;
  		alpha = mi->m_alpha * fadefactor;
-@@ -736,10 +1060,146 @@ enum Visbility
+@@ -736,10 +1060,150 @@ enum Visbility
  #define OTHERUNAVAILABLE (other != -1 && CModelInfo::GetModelInfo(other)->GetRwObject() == nil)
  #define CANTIMECULL (!OTHERUNAVAILABLE)
  
@@ -14266,13 +14285,17 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +			if(colModel != nil){
 +				const CVector &boxMin = colModel->boundingBox.min;
 +				const CVector &boxMax = colModel->boundingBox.max;
++				const CMatrix &mat = ent->GetMatrix();
++				const CVector base = mat * boxMin;
++				const CVector dx = mat.GetRight() * (boxMax.x - boxMin.x);
++				const CVector dy = mat.GetForward() * (boxMax.y - boxMin.y);
++				const CVector dz = mat.GetUp() * (boxMax.z - boxMin.z);
 +				float worldCorners[8][3];
 +				for(int corner = 0; corner < 8; corner++){
-+					const CVector local(
-+						(corner & 1) ? boxMax.x : boxMin.x,
-+						(corner & 2) ? boxMax.y : boxMin.y,
-+						(corner & 4) ? boxMax.z : boxMin.z);
-+					const CVector world = ent->GetMatrix()*local;
++					const CVector world = base
++						+ ((corner & 1) ? dx : CVector(0.0f, 0.0f, 0.0f))
++						+ ((corner & 2) ? dy : CVector(0.0f, 0.0f, 0.0f))
++						+ ((corner & 4) ? dz : CVector(0.0f, 0.0f, 0.0f));
 +					worldCorners[corner][0] = world.x;
 +					worldCorners[corner][1] = world.y;
 +					worldCorners[corner][2] = world.z;
@@ -16091,9 +16114,12 @@ diff --git a/src/rw/VisibilityPlugins.cpp b/src/rw/VisibilityPlugins.cpp
 index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e30d18612 100644
 --- a/src/rw/VisibilityPlugins.cpp
 +++ b/src/rw/VisibilityPlugins.cpp
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,9 @@
  #include "common.h"
 +#include "VrWorldLod.h"
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
 +#include <vector>
  
  #include "RwHelper.h"
@@ -16132,23 +16158,98 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  	m_alphaList.Init(NUMALPHALIST);
  	m_alphaList.head.item.sort = 0.0f;
  	m_alphaList.tail.item.sort = 100000000.0f;
-@@ -207,6 +229,15 @@ CVisibilityPlugins::InsertEntityIntoSortedList(CEntity *e, float dist)
+@@ -195,28 +220,89 @@ CVisibilityPlugins::Shutdown(void)
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++namespace {
++struct AlphaDedupSlot {
++	CEntity *entity;
++	uint32 gen;
++};
++struct VisibleAlphaEntry {
++	CEntity *entity;
++	float sort;
++	uint32 order;
++};
++static constexpr size_t AlphaDedupSize = 16384;
++static AlphaDedupSlot s_alphaDedupTable[AlphaDedupSize];
++static uint32 s_alphaDedupGen = 1;
++static std::vector<CVisibilityPlugins::AlphaObjectInfo> s_alphaEntities;
++static std::vector<VisibleAlphaEntry> s_visibleAlphaEntities;
++}
++#endif
++
+ void
+ CVisibilityPlugins::InitAlphaEntityList(void)
+ {
+ 	m_alphaEntityList.Clear();
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++	s_alphaEntities.clear();
++	if(++s_alphaDedupGen == 0){
++		memset(s_alphaDedupTable, 0, sizeof(s_alphaDedupTable));
++		s_alphaDedupGen = 1;
++	}
++#endif
+ #ifdef NEW_RENDERER
+ 	m_alphaBuildingList.Clear();
+ #endif
+ }
+ 
+ bool
+ CVisibilityPlugins::InsertEntityIntoSortedList(CEntity *e, float dist)
+ {
  #ifdef FIX_BUGS
  	if (!e->m_rwObject) return true;
  #endif
+-
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
 +	// The desktop pass and both eyes share this list. A transparent entity only
 +	// needs one entry because all three views sort from the same head centre.
-+	CLink<AlphaObjectInfo> *existing;
-+	for(existing = m_alphaEntityList.head.next;
-+	    existing != &m_alphaEntityList.tail; existing = existing->next)
-+		if(existing->item.entity == e)
++	const size_t mask = AlphaDedupSize - 1;
++	size_t idx = (size_t)(((uintptr_t)e >> 4) * 11400714819323198485ull) & mask;
++	size_t emptyIdx = AlphaDedupSize;
++	for(size_t probe = 0; probe < AlphaDedupSize; ++probe){
++		const AlphaDedupSlot &slot = s_alphaDedupTable[idx];
++		if(slot.gen != s_alphaDedupGen){
++			emptyIdx = idx;
++			break;
++		}
++		if(slot.entity == e)
 +			return true;
++		idx = (idx + 1) & mask;
++	}
++	AlphaObjectInfo item;
++	item.entity = e;
++	item.sort = dist;
++#ifdef NEW_RENDERER
++	if(gbNewRenderer && e->IsBuilding())
++		return !!m_alphaBuildingList.InsertSorted(item);
 +#endif
- 
++	// O(1) head insert keeps CRenderer::PreRender() traversal and NUMALPHAENTITYLIST
++	// capacity enforcement intact; RenderFadingEntities sorts s_alphaEntities once.
++	bool ret = !!m_alphaEntityList.Insert(item);
++	if(ret){
++		if(emptyIdx < AlphaDedupSize){
++			s_alphaDedupTable[emptyIdx].entity = e;
++			s_alphaDedupTable[emptyIdx].gen = s_alphaDedupGen;
++		}
++		s_alphaEntities.push_back(item);
++	}
++	return ret;
++#else
  	AlphaObjectInfo item;
  	item.entity = e;
-@@ -265,8 +296,17 @@ CVisibilityPlugins::SetRenderWareCamera(RwCamera *camera)
+ 	item.sort = dist;
+ #ifdef NEW_RENDERER
+ 	if(gbNewRenderer && e->IsBuilding())
+ 		return !!m_alphaBuildingList.InsertSorted(item);
+ #endif
+ 	bool ret = !!m_alphaEntityList.InsertSorted(item);
+ //	if(!ret)
+ //		printf("list full %d\n", m_alphaEntityList.Count());
+ 	return ret;
++#endif
+ }
+@@ -265,8 +299,17 @@ CVisibilityPlugins::SetRenderWareCamera(RwCamera *camera)
          ms_bigVehicleLod0Dist = sq(60.0f * VEHICLE_LODDIST_MULTIPLIER);
          ms_bigVehicleLod1Dist = sq(150.0f * VEHICLE_LODDIST_MULTIPLIER);
          ms_pedLod0Dist = sq(25.0f * TheCamera.LODDistMultiplier);
@@ -16204,13 +16305,39 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  }
  
  void
-@@ -304,11 +369,16 @@ CVisibilityPlugins::RenderFadingEntities(void)
+@@ -298,17 +450,41 @@ CVisibilityPlugins::RenderFadingEntities(void)
+ {
+-	CLink<AlphaObjectInfo> *node;
+ 	CSimpleModelInfo *mi;
++#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
++	s_visibleAlphaEntities.clear();
++	if(s_visibleAlphaEntities.capacity() < s_alphaEntities.size())
++		s_visibleAlphaEntities.reserve(s_alphaEntities.size());
++	for(uint32 order = 0; order < (uint32)s_alphaEntities.size(); ++order){
++		const AlphaObjectInfo &entry = s_alphaEntities[order];
++		CEntity *e = entry.entity;
++		if(e->m_rwObject == nil || !CRenderer::ShouldRenderInCurrentView(e))
++			continue;
++		s_visibleAlphaEntities.push_back({e, entry.sort, order});
++	}
++	std::sort(s_visibleAlphaEntities.begin(), s_visibleAlphaEntities.end(),
++		[](const VisibleAlphaEntry &a, const VisibleAlphaEntry &b){
++			return a.sort != b.sort ? a.sort > b.sort : a.order < b.order;
++		});
++	for(const VisibleAlphaEntry &entry : s_visibleAlphaEntities){
++		CEntity *e = entry.entity;
++		const float sortDist = entry.sort;
++#else
++	CLink<AlphaObjectInfo> *node;
+ 	for(node = m_alphaEntityList.tail.prev;
+ 	    node != &m_alphaEntityList.head;
+ 	    node = node->prev){
  		CEntity *e = node->item.entity;
++		const float sortDist = node->item.sort;
++#endif
++#if !defined(GTA_VR_OCULUS) && !defined(GTA_VR_WEAPONS)
  		if(e->m_rwObject == nil)
  			continue;
-+#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
-+		if(!CRenderer::ShouldRenderInCurrentView(e))
-+			continue;
 +#endif
  #ifdef EXTENDED_PIPELINES
  		if(CustomPipes::bRenderingEnvMap && (e->IsPed() || e->IsVehicle()))
@@ -16221,7 +16348,7 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  
  #ifdef FIX_BUGS
  		if(mi->GetModelType() == MITYPE_SIMPLE && mi->m_noZwrite)
-@@ -324,15 +394,23 @@ CVisibilityPlugins::RenderFadingEntities(void)
+@@ -324,15 +491,23 @@ CVisibilityPlugins::RenderFadingEntities(void)
  #endif
  
  		if(e->bDistanceFade){
@@ -16236,7 +16363,8 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  			PUSH_RENDERGROUP(mi->GetModelName());
 +            if(VrWorldLod::Mode()==WorldLodPolicy::Aggressive)
 +                mi->m_isDamaged=e->IsObject()&&e->bRenderDamaged;
- 			RenderFadingAtomic((RpAtomic*)e->m_rwObject, node->item.sort);
+-			RenderFadingAtomic((RpAtomic*)e->m_rwObject, node->item.sort);
++			RenderFadingAtomic((RpAtomic*)e->m_rwObject, sortDist);
 +            mi->m_isDamaged=false;
  			POP_RENDERGROUP();
  			e->bImBeingRendered = false;
@@ -16246,7 +16374,7 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  
  #ifdef EXTRA_MODEL_FLAGS
  		if(mi->m_bIsTree)
-@@ -407,6 +485,13 @@ CVisibilityPlugins::RenderAlphaAtomic(RpAtomic *atomic, int alpha)
+@@ -407,6 +495,13 @@ CVisibilityPlugins::RenderAlphaAtomic(RpAtomic *atomic, int alpha)
  	return atomic;
  }
  
@@ -16260,7 +16388,7 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  RpAtomic*
  CVisibilityPlugins::RenderFadingAtomic(RpAtomic *atomic, float camdist)
  {
-@@ -416,13 +501,60 @@ CVisibilityPlugins::RenderFadingAtomic(RpAtomic *atomic, float camdist)
+@@ -416,13 +511,60 @@ CVisibilityPlugins::RenderFadingAtomic(RpAtomic *atomic, float camdist)
  	CSimpleModelInfo *mi;
  
  	mi = GetAtomicModelInfo(atomic);
@@ -16323,7 +16451,7 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  		if(fadefactor > 1.0f)
  			fadefactor = 1.0f;
  		alpha = mi->m_alpha * fadefactor;
-@@ -742,7 +874,16 @@ CVisibilityPlugins::RenderPedCB(RpAtomic *atomic)
+@@ -742,7 +884,16 @@ CVisibilityPlugins::RenderPedCB(RpAtomic *atomic)
  	RwV3d cam2atm;
  
  	RwV3dSub(&cam2atm, &RwFrameGetLTM(RpAtomicGetFrame(atomic))->pos, ms_pCameraPosn);

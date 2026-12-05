@@ -3,6 +3,31 @@
 #include <string.h>
 
 namespace PhysicalScopeMath {
+inline void extractPlanes(const float m[16], float planes[5][4])
+{
+	for(int plane = 0; plane < 5; plane++){
+		float p[4];
+		for(int i = 0; i < 4; i++)
+			p[i] = plane == 4 ? m[4*i+2] :
+				m[4*i+3]+(plane%2 == 0 ? 1.0f : -1.0f)*m[4*i+plane/2];
+		const float lenSq = p[0]*p[0]+p[1]*p[1]+p[2]*p[2];
+		if(lenSq > 0.0f){
+			const float inv = 1.0f/sqrtf(lenSq);
+			for(int i = 0; i < 4; i++) planes[plane][i] = p[i]*inv;
+		}else{
+			planes[plane][0] = planes[plane][1] = planes[plane][2] = 0.0f;
+			planes[plane][3] = p[3] < 0.0f ? -1e30f : 1e30f;
+		}
+	}
+}
+inline bool sphereVisiblePlanes(const float planes[5][4], const float sphere[4])
+{
+	for(int plane = 0; plane < 5; plane++){
+		const float *p = planes[plane];
+		if(p[0]*sphere[0]+p[1]*sphere[1]+p[2]*sphere[2]+p[3] < -sphere[3]) return false;
+	}
+	return true;
+}
 inline bool sphereVisible(const float m[16], const float sphere[4])
 {
 	// The captured main-view render list is broad. Reject objects outside the
