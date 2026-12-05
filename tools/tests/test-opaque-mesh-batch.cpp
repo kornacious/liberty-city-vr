@@ -26,6 +26,7 @@ int main(){
     {
         using StaticArrayBatch::Result;
         using StaticArrayBatch::TexturePageBudget;
+        static_assert(StaticArrayBatch::MaxPages==64 && TexturePageBudget::OtherPages==32,"astc static array page budget");
         constexpr uint32_t MiB=1024*1024;
         TexturePageBudget budget;
         assert(TexturePageBudget::IsSmall(64,64));

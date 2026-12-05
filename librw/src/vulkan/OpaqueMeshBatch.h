@@ -5,7 +5,7 @@
 #include <cstring>
 
 namespace StaticArrayBatch {
-constexpr unsigned MaxPages=32;
+constexpr unsigned MaxPages=64;
 inline uint32_t LayerBytes(uint32_t width, uint32_t height, bool astc6x6) {
     if(astc6x6) return ((width + 5u) / 6u) * ((height + 5u) / 6u) * 16u;
     return width * height * 4u;
@@ -266,7 +266,7 @@ struct ResidencyStats {
 struct TexturePageBudget {
     static constexpr uint32_t PoolBytes=24*1024*1024;
     static constexpr uint32_t OtherBytes=10*1024*1024;
-    static constexpr unsigned OtherPages=MaxPages-17;
+    static constexpr unsigned OtherPages=MaxPages-32;
     uint32_t bytes=0,otherBytes=0;
     unsigned otherPages=0;
 
