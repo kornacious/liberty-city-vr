@@ -1146,6 +1146,7 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 	// Custom instancers share this header but do not establish ordering bounds.
 	header->orderBoundsValid = 0;
 	header->backfaceCertificate = -1;
+	header->backfaceOpenMaxZ = 0.0f;
 	header->occlusionSource.Reset();
 	header->arrayBatches = nil;
 
@@ -1325,6 +1326,7 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 		header->currentFrameDraws = 0;
 	}
     header->backfaceCertificate=-1;
+    header->backfaceOpenMaxZ=0.0f;
     header->occlusionSource.Reset();
 	const bool isPrelit = !!(geo->flags & Geometry::PRELIT);
 	const bool hasNormals = !!(geo->flags & Geometry::NORMALS);
@@ -1597,6 +1599,25 @@ static StaticInstances::Bounds staticInstanceBounds(const InstanceDataHeader *he
 }
 
 static bool
+isBackfaceOpaqueMesh(const InstanceData &mesh)
+{
+    Material *m=mesh.material;
+    if(!m||mesh.vertexAlpha||m->color.alpha!=255||MatFX::getEffects(m)!=MatFX::NOTHING)
+        return false;
+    Raster *r=m->texture?m->texture->raster:nil;
+    if(r&&(r->platform!=PLATFORM_VULKAN||(r->type&0xF)!=Raster::TEXTURE||
+        (r->parent&&r->parent!=r)||rasterHasAlpha(r)))
+        return false;
+    if(m->texture){
+        const uint32 u=m->texture->getAddressU(),v=m->texture->getAddressV();
+        if((u!=Texture::WRAP&&u!=Texture::MIRROR&&u!=Texture::CLAMP)||
+           (v!=Texture::WRAP&&v!=Texture::MIRROR&&v!=Texture::CLAMP))
+            return false;
+    }
+    return true;
+}
+
+static bool
 worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header,
                     uint32 shader,const uint32 *bones,const float *model,const float *object,
                     bool needsAuxCapture)
@@ -1624,25 +1645,16 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
     if(header->backfaceCertificate==0){
         ++gWorldBackfaceStats.rejectGeometry;return false;
     }
-    // Reject the complete geometry if any submesh is intentionally two-sided
-    // or uses uncertain alpha/effect state; do not infer sidedness by its name.
+    // Check that at least one submesh is unconditionally opaque before certifying;
+    // drawAtomicMeshes applies CULLBACK only to individual opaque submeshes.
+    bool hasOpaqueMesh=false;
     for(uint32 i=0;i<header->numMeshes;++i){
-        const auto &mesh=header->inst[i];Material *m=mesh.material;
-        if(!m||mesh.vertexAlpha||m->color.alpha!=255||MatFX::getEffects(m)!=MatFX::NOTHING){
-            ++gWorldBackfaceStats.rejectState;return false;
+        if(isBackfaceOpaqueMesh(header->inst[i])){
+            hasOpaqueMesh=true;break;
         }
-        Raster *r=m->texture?m->texture->raster:nil;
-        if(r&&(r->platform!=PLATFORM_VULKAN||(r->type&0xF)!=Raster::TEXTURE||
-            (r->parent&&r->parent!=r)||rasterHasAlpha(r))){
-            ++gWorldBackfaceStats.rejectState;return false;
-        }
-        if(m->texture){
-            const uint32 u=m->texture->getAddressU(),v=m->texture->getAddressV();
-            if((u!=Texture::WRAP&&u!=Texture::MIRROR&&u!=Texture::CLAMP)||
-               (v!=Texture::WRAP&&v!=Texture::MIRROR&&v!=Texture::CLAMP)){
-                ++gWorldBackfaceStats.rejectState;return false;
-            }
-        }
+    }
+    if(!hasOpaqueMesh){
+        ++gWorldBackfaceStats.rejectState;return false;
     }
     if(!WorldBackface::PositiveTransform(model)){
         ++gWorldBackfaceStats.rejectTransform;return false;
@@ -1661,7 +1673,8 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
         }
     }
     const float radius=sqrtf(extent[0]*extent[0]+extent[1]*extent[1]+extent[2]*extent[2]);
-    const bool viewerOutside = WorldBackface::ViewerOutside(gvk.fpHeadWorld,centre,radius);
+    const bool viewerOutside = WorldBackface::ViewerOutside(gvk.fpHeadWorld,centre,radius) ||
+        WorldBackface::ViewerOutsideBox(gvk.fpHeadWorld,centre,extent);
     const bool viewerAbove = std::isfinite(gvk.fpHeadWorld[2]) &&
         std::isfinite(centre[2]) && std::isfinite(extent[2]) &&
         gvk.fpHeadWorld[2] > centre[2] + extent[2] + 0.10f;
@@ -1672,16 +1685,46 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
         const auto start=std::chrono::steady_clock::now();
         ++gWorldBackfaceStats.certifications;
         header->backfaceCertificate=0;
+        header->backfaceOpenMaxZ=0.0f;
         try {
             if(header->vertexBuffer&&header->indexBuffer){
                 const auto *v=(const WorldVertex*)header->vertexBuffer;
                 auto pos = [&](unsigned i){
                     return WorldBackface::Point{v[i].position[0],v[i].position[1],v[i].position[2]};
                 };
-                if(WorldBackface::ClosedOutward(header->totalNumVertex,header->totalNumIndex,header->indexBuffer,pos))
+                bool allOpaque=true;
+                for(uint32 i=0;i<header->numMeshes;++i){
+                    if(!isBackfaceOpaqueMesh(header->inst[i])){allOpaque=false;break;}
+                }
+                const uint16_t *certIndices=header->indexBuffer;
+                uint32 certCount=header->totalNumIndex;
+                std::vector<uint16_t> opaqueIndices;
+                if(!allOpaque){
+                    opaqueIndices.reserve(header->totalNumIndex);
+                    for(uint32 i=0;i<header->numMeshes;++i){
+                        const auto &mesh=header->inst[i];
+                        if(!isBackfaceOpaqueMesh(mesh))continue;
+                        if((mesh.offset&1)||mesh.offset/2>header->totalNumIndex||
+                           mesh.numIndex>header->totalNumIndex-mesh.offset/2){
+                            opaqueIndices.clear();break;
+                        }
+                        const uint16_t *src=header->indexBuffer+mesh.offset/2;
+                        opaqueIndices.insert(opaqueIndices.end(),src,src+mesh.numIndex);
+                    }
+                    certIndices=opaqueIndices.empty()?nullptr:opaqueIndices.data();
+                    certCount=uint32(opaqueIndices.size());
+                }
+                double openMaxZ=0.0;
+                if(!certIndices||!certCount){
+                    header->backfaceCertificate=0;
+                }else if(WorldBackface::ClosedOutward(header->totalNumVertex,certCount,certIndices,pos)){
                     header->backfaceCertificate=1;
-                else if(WorldBackface::UpwardOpenSurface(header->totalNumVertex,header->totalNumIndex,header->indexBuffer,pos))
+                }else if(WorldBackface::OpenBottomOutward(header->totalNumVertex,certCount,certIndices,pos,openMaxZ)){
+                    header->backfaceCertificate=3;
+                    header->backfaceOpenMaxZ=float32(openMaxZ);
+                }else if(WorldBackface::UpwardOpenSurface(header->totalNumVertex,certCount,certIndices,pos)){
                     header->backfaceCertificate=2;
+                }
             }
         }catch(const std::bad_alloc&){ /* original two-sided rendering */ }
         gWorldBackfaceStats.certifyMs+=std::chrono::duration<double,std::milli>(
@@ -1693,6 +1736,22 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
     }
     if(header->backfaceCertificate==2){
         if(!viewerAbove){++gWorldBackfaceStats.rejectView;return false;}
+        return true;
+    }
+    if(header->backfaceCertificate==3){
+        if(!viewerOutside){++gWorldBackfaceStats.rejectView;return false;}
+        const float midX=(header->orderMin[0]+header->orderMax[0])*0.5f;
+        const float halfX=(header->orderMax[0]-header->orderMin[0])*0.5f;
+        const float midY=(header->orderMin[1]+header->orderMax[1])*0.5f;
+        const float halfY=(header->orderMax[1]-header->orderMin[1])*0.5f;
+        const float bMidZ=(header->orderMin[2]+header->backfaceOpenMaxZ)*0.5f;
+        const float bHalfZ=fabsf(header->backfaceOpenMaxZ-header->orderMin[2])*0.5f;
+        const float worldOpenMaxZ=object[14]+object[2]*midX+object[6]*midY+object[10]*bMidZ+
+            fabsf(object[2])*halfX+fabsf(object[6])*halfY+fabsf(object[10])*bHalfZ;
+        if(!std::isfinite(worldOpenMaxZ)||!std::isfinite(gvk.fpHeadWorld[2])||
+           gvk.fpHeadWorld[2]<=worldOpenMaxZ+0.15f){
+            ++gWorldBackfaceStats.rejectView;return false;
+        }
         return true;
     }
     ++gWorldBackfaceStats.rejectGeometry;return false;
@@ -2241,6 +2300,11 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 				gStaticArrayStats.Fallback(StaticArrayBatch::Result::HostAllocation);
 			}
 			if(merged){
+				if(backfaceMesh){
+					++gWorldBackfaceStats.draws;
+					for(unsigned k=0;k<merged;++k)
+						gWorldBackfaceStats.indices+=header->inst[i+k].numIndex;
+				}
 				gstate.cullMode=savedCull;
 				gstate.zWriteEnabled=savedZWrite;
 				gstate.alphaTestFunction=savedAlphaFunction;

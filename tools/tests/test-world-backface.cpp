@@ -37,5 +37,63 @@ int main(){
     const float centre[3]={0,0,0},inside[3]={0,0,0},edge[3]={1.25f,0,0},outside[3]={2,0,0};
     assert(!ViewerOutside(inside,centre,1));assert(!ViewerOutside(edge,centre,1));
     assert(ViewerOutside(outside,centre,1));assert(!ViewerOutside(outside,centre,-1));
+    {
+        // Open-bottom cube (drop bottom face indices 0..5).
+        std::vector<uint16_t> openBottom(original.begin()+6,original.end());
+        double openMaxZ=99.0;
+        assert(OpenBottomOutward(unsigned(cube.size()),unsigned(openBottom.size()),openBottom.data(),
+                                 [&](unsigned i){return cube[i];},openMaxZ));
+        assert(std::abs(openMaxZ-0.0)<1e-9);
+
+        // Open-top cube (drop roof indices 6..11) must be rejected.
+        std::vector<uint16_t> openTop;
+        openTop.insert(openTop.end(),original.begin(),original.begin()+6);
+        openTop.insert(openTop.end(),original.begin()+12,original.end());
+        assert(!OpenBottomOutward(unsigned(cube.size()),unsigned(openTop.size()),openTop.data(),
+                                  [&](unsigned i){return cube[i];},openMaxZ));
+
+        // Open side wall must be rejected.
+        std::vector<uint16_t> openSide(openBottom.begin(),openBottom.end()-6);
+        assert(!OpenBottomOutward(unsigned(cube.size()),unsigned(openSide.size()),openSide.data(),
+                                  [&](unsigned i){return cube[i];},openMaxZ));
+
+        // Inverted open-bottom shell must be rejected.
+        auto invOpen=openBottom;
+        for(unsigned i=0;i<invOpen.size();i+=3) std::swap(invOpen[i+1],invOpen[i+2]);
+        assert(!OpenBottomOutward(unsigned(cube.size()),unsigned(invOpen.size()),invOpen.data(),
+                                  [&](unsigned i){return cube[i];},openMaxZ));
+
+        // Flat vertical 2-triangle quad must be rejected.
+        std::vector<Point> quadP={{0,0,0},{1,0,0},{1,0,1},{0,0,1}};
+        std::vector<uint16_t> quadIx={0,1,2,0,2,3};
+        assert(!OpenBottomOutward(4,6,quadIx.data(),[&](unsigned i){return quadP[i];},openMaxZ));
+
+        // Sloped foundation (z=0..0.4 on a 3m tall building) tracks max boundary Z.
+        auto sloped=cube;
+        for(unsigned i=0;i<4;++i) sloped[i+4][2]=3.0;
+        sloped[1][2]=0.4; sloped[2][2]=0.4;
+        assert(OpenBottomOutward(unsigned(sloped.size()),unsigned(openBottom.size()),openBottom.data(),
+                                 [&](unsigned i){return sloped[i];},openMaxZ));
+        assert(std::abs(openMaxZ-0.4)<1e-9);
+
+        // Two open-bottom shells where the second is inverted must be rejected.
+        auto twoP=cube;
+        for(auto pt:cube){pt[0]+=3;twoP.push_back(pt);}
+        auto twoIx=openBottom;
+        for(auto idx:invOpen) twoIx.push_back(uint16_t(idx+8));
+        assert(!OpenBottomOutward(unsigned(twoP.size()),unsigned(twoIx.size()),twoIx.data(),
+                                  [&](unsigned i){return twoP[i];},openMaxZ));
+
+        // ViewerOutsideBox on elongated block where bounding sphere would miss.
+        const float boxExtent[3]={50.0f,5.0f,5.0f};
+        const float sideOutside[3]={0.0f,6.0f,0.0f};
+        const float sideMargin[3]={0.0f,5.2f,0.0f};
+        const float nanEye[3]={0.0f,std::numeric_limits<float>::quiet_NaN(),0.0f};
+        assert(!ViewerOutside(sideOutside,centre,50.5f));
+        assert(ViewerOutsideBox(sideOutside,centre,boxExtent));
+        assert(!ViewerOutsideBox(sideMargin,centre,boxExtent));
+        assert(!ViewerOutsideBox(inside,centre,boxExtent));
+        assert(!ViewerOutsideBox(nanEye,centre,boxExtent));
+    }
     std::puts("PASS: closed outward shells, exact seam welding, open/two-sided and malformed rejection, component winding, transforms and stereo viewer margin.");
 }
