@@ -610,37 +610,103 @@ inline float HizMotionPad(float angleDeg,float moveDist){
 inline bool HizAllowEdgeClamp(float angleDeg,float moveDist){
     return angleDeg<1.5f && moveDist<1.5f;
 }
+struct AdaptiveGatePose {
+    bool valid = false;
+    float pos[3] = { 0.0f, 0.0f, 0.0f };
+    float forward[3] = { 0.0f, 0.0f, 0.0f };
+};
+
 struct AdaptiveGate {
-    static constexpr uint32_t WakeCandidates = 950;
-    static constexpr uint32_t StayCandidates = 800;
-    static constexpr uint32_t KeepRejected = 60;
-    static constexpr uint32_t ProbeFrames = 6;
-    static constexpr uint32_t SleepCooldown = 45;
-    static constexpr uint32_t LowYieldLimit = 8;
+    using Pose = AdaptiveGatePose;
+
+    static constexpr uint32_t WakeCandidates = 750;
+    static constexpr uint32_t StayCandidates = 620;
+    static constexpr uint32_t RejectedWeight = 150;
+    static constexpr uint32_t KeepYieldScore = 26000;
+    static constexpr uint32_t MaxWarmupFrames = 4;
+    static constexpr uint32_t ProbeEvalFrames = 2;
+    static constexpr uint32_t LowYieldLimit = 6;
+    static constexpr uint32_t MaxInvalidFrames = 4;
+    static constexpr uint32_t CooldownBase = 45;
+    static constexpr uint32_t CooldownMid = 75;
+    static constexpr uint32_t CooldownMax = 120;
+    static constexpr uint32_t WakeCandidateSurge = 250;
+    static constexpr float WakeTurnCos = 0.9510565f; // cos(18 deg)
+    static constexpr float WakeMoveDistSq = 45.0f * 45.0f;
 
     bool active = false;
-    uint32_t probeRemaining = 0;
+    bool probing = false;
+    uint32_t warmupFrames = 0;
+    uint32_t probeLowFrames = 0;
     uint32_t lowYieldStreak = 0;
+    uint32_t invalidStreak = 0;
     uint32_t cooldownRemaining = 0;
+    uint32_t consecutiveLowProbes = 0;
     uint32_t sleepPeakCandidates = 0;
+    Pose sleepPose;
+
+    static bool HasUsefulYield(uint32_t rejected, uint32_t indicesAvoided) {
+        return uint64_t(rejected) * uint64_t(RejectedWeight) + uint64_t(indicesAvoided) >= uint64_t(KeepYieldScore);
+    }
+
+    static bool PoseTurned(const Pose &a, const Pose &b) {
+        if(!a.valid || !b.valid)
+            return false;
+        const float dot = a.forward[0] * b.forward[0] +
+                          a.forward[1] * b.forward[1] +
+                          a.forward[2] * b.forward[2];
+        return dot < WakeTurnCos;
+    }
+
+    static bool PoseMoved(const Pose &a, const Pose &b) {
+        if(!a.valid || !b.valid)
+            return false;
+        const float dx = a.pos[0] - b.pos[0];
+        const float dy = a.pos[1] - b.pos[1];
+        const float dz = a.pos[2] - b.pos[2];
+        return dx * dx + dy * dy + dz * dz >= WakeMoveDistSq;
+    }
 
     void Reset() {
         active = false;
-        probeRemaining = 0;
+        probing = false;
+        warmupFrames = 0;
+        probeLowFrames = 0;
         lowYieldStreak = 0;
+        invalidStreak = 0;
         cooldownRemaining = 0;
+        consecutiveLowProbes = 0;
         sleepPeakCandidates = 0;
+        sleepPose = {};
     }
 
-    bool Step(uint32_t candidates, uint32_t rejected, bool hizWasReady) {
+    void EnterSleep(uint32_t candidates, const Pose &pose, bool incrementBackoff) {
+        active = false;
+        probing = false;
+        warmupFrames = 0;
+        probeLowFrames = 0;
+        lowYieldStreak = 0;
+        invalidStreak = 0;
+        if(incrementBackoff && consecutiveLowProbes < 3)
+            ++consecutiveLowProbes;
+        cooldownRemaining = consecutiveLowProbes <= 1 ? CooldownBase :
+                            consecutiveLowProbes == 2 ? CooldownMid : CooldownMax;
+        sleepPeakCandidates = candidates;
+        sleepPose = pose;
+    }
+
+    bool Step(uint32_t candidates, uint32_t rejected, uint32_t indicesAvoided,
+              bool hizWasReady, const Pose &pose = {}) {
         if(!active){
             if(candidates < WakeCandidates){
-                cooldownRemaining = 0;
-                sleepPeakCandidates = 0;
+                Reset();
                 return false;
             }
             if(cooldownRemaining > 0){
-                if(candidates >= sleepPeakCandidates + 350u){
+                if(PoseTurned(pose, sleepPose) || candidates >= sleepPeakCandidates + WakeCandidateSurge){
+                    cooldownRemaining = 0;
+                    consecutiveLowProbes = 0;
+                }else if(PoseMoved(pose, sleepPose)){
                     cooldownRemaining = 0;
                 }else{
                     --cooldownRemaining;
@@ -648,31 +714,56 @@ struct AdaptiveGate {
                 }
             }
             active = true;
-            probeRemaining = ProbeFrames;
+            probing = true;
+            warmupFrames = 0;
+            probeLowFrames = 0;
             lowYieldStreak = 0;
+            invalidStreak = 0;
             return true;
         }
         if(candidates < StayCandidates){
             Reset();
             return false;
         }
-        if(probeRemaining > 0){
-            --probeRemaining;
-            if(hizWasReady && rejected >= KeepRejected)
-                probeRemaining = 0;
+        const bool useful = HasUsefulYield(rejected, indicesAvoided);
+        if(probing){
+            if(!hizWasReady){
+                if(++warmupFrames >= MaxWarmupFrames){
+                    EnterSleep(candidates, pose, true);
+                    return false;
+                }
+                return true;
+            }
+            if(useful){
+                probing = false;
+                warmupFrames = 0;
+                probeLowFrames = 0;
+                lowYieldStreak = 0;
+                invalidStreak = 0;
+                consecutiveLowProbes = 0;
+                return true;
+            }
+            if(++probeLowFrames >= ProbeEvalFrames){
+                EnterSleep(candidates, pose, true);
+                return false;
+            }
             return true;
         }
-        if(!hizWasReady)
+        if(!hizWasReady){
+            if(++invalidStreak >= MaxInvalidFrames){
+                EnterSleep(candidates, pose, false);
+                return false;
+            }
             return true;
-        if(rejected >= KeepRejected){
+        }
+        invalidStreak = 0;
+        if(useful){
             lowYieldStreak = 0;
+            consecutiveLowProbes = 0;
             return true;
         }
         if(++lowYieldStreak >= LowYieldLimit){
-            active = false;
-            lowYieldStreak = 0;
-            cooldownRemaining = SleepCooldown;
-            sleepPeakCandidates = candidates;
+            EnterSleep(candidates, pose, true);
             return false;
         }
         return true;

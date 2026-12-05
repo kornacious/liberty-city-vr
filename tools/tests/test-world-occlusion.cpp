@@ -499,24 +499,112 @@ int main(){
     assert(!HizAllowEdgeClamp(2.0f,0.1f));
     assert(!HizAllowEdgeClamp(0.0f,2.0f));
     {
+        auto makePose = [](float x, float y, float z, float yawDeg) {
+            const float rad = yawDeg * 3.14159265f / 180.0f;
+            AdaptiveGate::Pose p;
+            p.valid = true;
+            p.pos[0] = x; p.pos[1] = y; p.pos[2] = z;
+            p.forward[0] = std::cos(rad);
+            p.forward[1] = std::sin(rad);
+            p.forward[2] = 0.0f;
+            return p;
+        };
+        const auto pose0 = makePose(0.0f, 0.0f, 0.0f, 0.0f);
+
+        // 1. Density wake threshold & fast probe abort (Upstate-OFF style low yield).
         AdaptiveGate gate;
-        assert(!gate.Step(904, 20, false));
+        assert(!gate.Step(AdaptiveGate::WakeCandidates - 1, 20, 5000, false, pose0));
+        assert(!gate.active && !gate.probing);
+        assert(gate.Step(AdaptiveGate::WakeCandidates, 0, 0, false, pose0));
+        assert(gate.active && gate.probing);
+        assert(gate.Step(750, 0, 0, false, pose0)); // 2 warmup frames (!hizWasReady)
+        assert(gate.Step(750, 0, 0, false, pose0));
+        assert(gate.active && gate.probing);
+        assert(gate.Step(750, 67, 13857, true, pose0)); // 67*150+13857 = 23907 < 26000
+        assert(!gate.Step(750, 67, 13857, true, pose0)); // 2nd low-yield frame aborts probe
+        assert(!gate.active && gate.cooldownRemaining == AdaptiveGate::CooldownBase);
+        assert(gate.consecutiveLowProbes == 1);
+
+        // 2. Stepped cooldown backoff (45 -> 75 -> 120) and pose/surge fast-wake.
+        for(unsigned f = 0; f < AdaptiveGate::CooldownBase; ++f)
+            assert(!gate.Step(750, 0, 0, false, pose0));
+        assert(gate.Step(750, 0, 0, false, pose0)); // 2nd probe
+        assert(gate.Step(750, 10, 500, true, pose0));
+        assert(!gate.Step(750, 10, 500, true, pose0));
+        assert(!gate.active && gate.cooldownRemaining == AdaptiveGate::CooldownMid);
+        assert(gate.consecutiveLowProbes == 2);
+
+        // Small turn (10 deg) and short travel (40 m) stay in cooldown.
+        assert(!gate.Step(750, 0, 0, false, makePose(40.0f, 0.0f, 0.0f, 10.0f)));
         assert(!gate.active);
-        assert(gate.Step(950, 0, false));
-        assert(gate.active);
-        for(unsigned f = 0; f < AdaptiveGate::ProbeFrames; ++f)
-            assert(gate.Step(1337, 22, true));
-        for(unsigned f = 0; f < 10; ++f)
-            assert(gate.Step(1630, 180, true));
+        // 20 deg turn breaks cooldown immediately and resets backoff.
+        assert(gate.Step(750, 0, 0, false, makePose(40.0f, 0.0f, 0.0f, 20.0f)));
+        assert(gate.active && gate.probing && gate.consecutiveLowProbes == 0);
+
+        // Probe abort again (cooldown=45), wait out, next abort -> 75, next abort -> 120.
+        assert(gate.Step(750, 5, 100, true, pose0));
+        assert(!gate.Step(750, 5, 100, true, pose0));
+        assert(gate.cooldownRemaining == AdaptiveGate::CooldownBase);
+        for(unsigned f = 0; f < AdaptiveGate::CooldownBase; ++f)
+            assert(!gate.Step(750, 0, 0, false, pose0));
+        assert(gate.Step(750, 0, 0, false, pose0));
+        assert(gate.Step(750, 5, 100, true, pose0));
+        assert(!gate.Step(750, 5, 100, true, pose0));
+        assert(gate.cooldownRemaining == AdaptiveGate::CooldownMid);
+        for(unsigned f = 0; f < AdaptiveGate::CooldownMid; ++f)
+            assert(!gate.Step(750, 0, 0, false, pose0));
+        assert(gate.Step(750, 0, 0, false, pose0));
+        assert(gate.Step(750, 5, 100, true, pose0));
+        assert(!gate.Step(750, 5, 100, true, pose0));
+        assert(gate.cooldownRemaining == AdaptiveGate::CooldownMax);
+
+        // Travel >= 45m wakes immediately from cooldown (keeps backoff unless yield succeeds).
+        assert(gate.Step(750, 0, 0, false, makePose(46.0f, 0.0f, 0.0f, 0.0f)));
+        assert(gate.active && gate.probing);
+        assert(gate.Step(750, 5, 100, true, pose0));
+        assert(!gate.Step(750, 5, 100, true, pose0));
+        // Candidate surge (+250) wakes immediately and resets backoff.
+        assert(gate.Step(750 + AdaptiveGate::WakeCandidateSurge, 0, 0, false, pose0));
+        assert(gate.active && gate.probing && gate.consecutiveLowProbes == 0);
+
+        // 3. Value-based promotion (high-triangle low-count & high-count distant LOD).
+        gate.Reset();
+        assert(gate.Step(900, 0, 0, false, pose0));
+        assert(gate.Step(900, 40, 21000, true, pose0)); // 40*150+21000 = 27000 >= 26000
+        assert(gate.active && !gate.probing);
+
+        gate.Reset();
+        assert(gate.Step(900, 0, 0, false, pose0));
+        assert(gate.Step(900, 150, 5000, true, pose0)); // 150*150+5000 = 27500 >= 26000
+        assert(gate.active && !gate.probing);
+
+        // 4. Steady-state invalidation timeout (MaxInvalidFrames=4) & low-yield hysteresis (LowYieldLimit=6).
+        for(unsigned f = 0; f + 1 < AdaptiveGate::MaxInvalidFrames; ++f)
+            assert(gate.Step(900, 0, 0, false, pose0));
+        assert(!gate.Step(900, 0, 0, false, pose0));
+        assert(!gate.active);
+
+        gate.Reset();
+        assert(gate.Step(1200, 0, 0, false, pose0));
+        assert(gate.Step(1200, 200, 10000, true, pose0));
+        assert(!gate.probing);
         for(unsigned f = 0; f + 1 < AdaptiveGate::LowYieldLimit; ++f)
-            assert(gate.Step(1337, 22, true));
-        assert(!gate.Step(1337, 22, true));
+            assert(gate.Step(1200, 20, 1000, true, pose0));
+        assert(!gate.Step(1200, 20, 1000, true, pose0));
         assert(!gate.active);
-        assert(!gate.Step(1350, 0, false));
-        assert(gate.Step(1337 + 350u, 0, false));
-        assert(gate.active);
-        assert(!gate.Step(799, 100, true));
+
+        // 5. Warmup timeout (MaxWarmupFrames=4) & StayCandidates immediate drop (619).
+        gate.Reset();
+        assert(gate.Step(800, 0, 0, false, pose0));
+        for(unsigned f = 0; f + 1 < AdaptiveGate::MaxWarmupFrames; ++f)
+            assert(gate.Step(800, 0, 0, false, pose0));
+        assert(!gate.Step(800, 0, 0, false, pose0));
         assert(!gate.active);
+
+        gate.Reset();
+        assert(gate.Step(800, 0, 0, false, pose0));
+        assert(!gate.Step(AdaptiveGate::StayCandidates - 1, 200, 30000, true, pose0));
+        assert(!gate.active && !gate.probing);
     }
     std::printf("Clip paths: %llu differential cases; polygon-plane traversals %u versus %llu; reference coverage/depth preserved.\n",(unsigned long long)clipComparisons,fastRoutes.planeVisits,(unsigned long long)referencePlanes);
     std::puts("PASS: clip fast paths and boundary fallback, phase/source accounting, certified spans, depth reuse, holes, bounded work, previews and 3.6 million triangle checks.");

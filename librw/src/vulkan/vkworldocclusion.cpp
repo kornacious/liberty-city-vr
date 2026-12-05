@@ -14,6 +14,7 @@
 #include "../rwplugins.h"
 #include "rwvk.h"
 #include "rwvkimpl.h"
+#include "NeoRim.h"
 
 #ifdef RW_VULKAN
 namespace rw { namespace vulkan {
@@ -62,6 +63,41 @@ void multiply4x4Affine(const float a[16], const Matrix *ltm, float out[16])
 		out[8 + row]  = a0 * col2[0] + a1 * col2[1] + a2 * col2[2];
 		out[12 + row] = a0 * col3[0] + a1 * col3[1] + a2 * col3[2] + a3;
 	}
+}
+
+void playToWorldPoint(const float m[16], const float p[3], float out[3])
+{
+	const float tx = p[0] - m[12];
+	const float ty = p[1] - m[13];
+	const float tz = p[2] - m[14];
+	out[0] = m[0] * tx + m[1] * ty + m[2] * tz;
+	out[1] = m[4] * tx + m[5] * ty + m[6] * tz;
+	out[2] = m[8] * tx + m[9] * ty + m[10] * tz;
+}
+
+WorldOcclusion::AdaptiveGate::Pose currentWorldGatePose(void)
+{
+	WorldOcclusion::AdaptiveGate::Pose pose;
+	const float *m = gvk.worldToPlay;
+	if(m[15] == 0.0f)
+		return pose;
+	playToWorldPoint(m, gvk.headPosition, pose.pos);
+	if(!std::isfinite(pose.pos[0]) || !std::isfinite(pose.pos[1]) || !std::isfinite(pose.pos[2]))
+		return {};
+	float pf[4] = {};
+	NeoRim::CameraForward(gvk.headQuat, pf);
+	const float fx = m[0] * pf[0] + m[1] * pf[1] + m[2] * pf[2];
+	const float fy = m[4] * pf[0] + m[5] * pf[1] + m[6] * pf[2];
+	const float fz = m[8] * pf[0] + m[9] * pf[1] + m[10] * pf[2];
+	const float lenSq = fx * fx + fy * fy + fz * fz;
+	if(!std::isfinite(lenSq) || lenSq < 1e-6f)
+		return {};
+	const float invLen = 1.0f / std::sqrt(lenSq);
+	pose.forward[0] = fx * invLen;
+	pose.forward[1] = fy * invLen;
+	pose.forward[2] = fz * invLen;
+	pose.valid = true;
+	return pose;
 }
 
 bool mainViewForOcclusion(void)
@@ -203,7 +239,9 @@ bool32 shouldRecordGpuWorldOcclusion(void)
 void resetWorldOcclusion(void)
 {
 	if(enabled && gvk.firstPersonActive)
-		wantGpuHizNextFrame = adaptiveGate.Step(observedCandidates, stats.rejected, gpuHizReady);
+		wantGpuHizNextFrame = adaptiveGate.Step(
+			observedCandidates, stats.rejected, stats.indices,
+			gpuHizReady, currentWorldGatePose());
 	else{
 		adaptiveGate.Reset();
 		wantGpuHizNextFrame = false;
@@ -255,17 +293,9 @@ void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
 	const float dy = gvk.headPosition[1] - headPos[1];
 	const float dz = gvk.headPosition[2] - headPos[2];
 	const float localMoveDist = std::sqrt(dx * dx + dy * dy + dz * dz);
-	auto playToWorld = [](const float m[16], const float p[3], float out[3]){
-		const float tx = p[0] - m[12];
-		const float ty = p[1] - m[13];
-		const float tz = p[2] - m[14];
-		out[0] = m[0] * tx + m[1] * ty + m[2] * tz;
-		out[1] = m[4] * tx + m[5] * ty + m[6] * tz;
-		out[2] = m[8] * tx + m[9] * ty + m[10] * tz;
-	};
 	float currWorldHead[3], prevWorldHead[3];
-	playToWorld(gvk.worldToPlay, gvk.headPosition, currWorldHead);
-	playToWorld(worldToPlay, headPos, prevWorldHead);
+	playToWorldPoint(gvk.worldToPlay, gvk.headPosition, currWorldHead);
+	playToWorldPoint(worldToPlay, headPos, prevWorldHead);
 	const float wdx = currWorldHead[0] - prevWorldHead[0];
 	const float wdy = currWorldHead[1] - prevWorldHead[1];
 	const float wdz = currWorldHead[2] - prevWorldHead[2];
