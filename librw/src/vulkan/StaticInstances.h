@@ -5,7 +5,7 @@
 
 namespace StaticInstances {
 constexpr unsigned Window=128,MaxInstances=32;
-constexpr float Radius=64.0f,ScreenMargin=0.004f;
+constexpr float Radius=64.0f,CutoutRadius=1024.0f,ScreenMargin=0.004f;
 struct Bounds {
     OpaqueOrder::Interval depth{};
     float left[2]{},right[2]{},bottom[2]{},top[2]{};
@@ -31,8 +31,7 @@ inline bool FiniteBounds(const Bounds &a){
 }
 // Opaque depth-writing draws commute if their conservative depth intervals
 // are separated. Across a blending/alpha barrier, require pixel separation.
-inline bool CanCross(const Bounds &moving,const Bounds &barrier,bool opaqueBarrier){
-    if(!FiniteBounds(moving)||!FiniteBounds(barrier))return false;
+inline bool CanCrossValid(const Bounds &moving,const Bounds &barrier,bool opaqueBarrier){
     for(unsigned e=0;e<2;++e){
         const bool screen=moving.right[e]+ScreenMargin<barrier.left[e] ||
             barrier.right[e]+ScreenMargin<moving.left[e] ||
@@ -45,13 +44,24 @@ inline bool CanCross(const Bounds &moving,const Bounds &barrier,bool opaqueBarri
     }
     return true;
 }
-inline bool Nearby(const float a[3],const float b[3]){
+inline bool CanCross(const Bounds &moving,const Bounds &barrier,bool opaqueBarrier){
+    if(!FiniteBounds(moving)||!FiniteBounds(barrier))return false;
+    return CanCrossValid(moving,barrier,opaqueBarrier);
+}
+inline bool NearbyRadius(const float a[3],const float b[3],float radius){
     double squared=0;
     for(unsigned j=0;j<3;++j){
         if(!std::isfinite(a[j])||!std::isfinite(b[j]))return false;
         const double d=double(a[j])-b[j];squared+=d*d;
     }
-    return squared<=double(Radius)*Radius;
+    return squared<=double(radius)*radius;
+}
+inline bool Nearby(const float a[3],const float b[3]){
+    return NearbyRadius(a,b,Radius);
+}
+namespace detail {
+template<class T> inline bool IsCutout(const T &,int){return false;}
+template<class T> inline auto IsCutout(const T &x,long)->decltype(bool(x.cutout)){return bool(x.cutout);}
 }
 // A planned group is emitted at its first draw. Every unconsumed draw crossed
 // by each later member must be proven independent; selected members retain
@@ -60,19 +70,32 @@ template<class Item,class Match>
 unsigned Plan(const Item *items,unsigned count,unsigned first,const bool *used,
               unsigned *selected,Match match,Stats &stats,const unsigned *nextCandidate=nullptr){
     unsigned n=1;selected[0]=first;
-    if(!items[first].opaque)return n;
+    const bool firstOpaque=items[first].opaque;
+    const bool firstCutout=!firstOpaque && detail::IsCutout(items[first],0L);
+    if(!firstOpaque && !firstCutout)return n;
+    const float radius=firstCutout?CutoutRadius:Radius;
     const unsigned startCandidate=nextCandidate?nextCandidate[first]:first+1;
     if(startCandidate>=count)return n;
     bool member[Window]={};member[first]=true;
+    uint8_t validBounds[Window]={};
+    auto isValidBounds=[&](unsigned idx){
+        uint8_t &state=validBounds[idx];
+        if(!state)state=FiniteBounds(items[idx].bounds)?1:2;
+        return state==1;
+    };
     for(unsigned j=startCandidate;
         j<count && n<MaxInstances;j=nextCandidate?nextCandidate[j]:j+1){
-        if(used[j]||!items[j].opaque||!match(items[first],items[j]))continue;
-        if(!Nearby(items[first].position,items[j].position)){++stats.rejectSpatial;continue;}
-        bool safe=true;
-        for(unsigned k=first+1;k<j;++k)
-            if(!used[k]&&!member[k]&&!CanCross(items[j].bounds,items[k].bounds,items[k].opaque)){
+        const bool candOpaque=items[j].opaque;
+        const bool candCutout=!candOpaque && detail::IsCutout(items[j],0L);
+        if(used[j]||candOpaque!=firstOpaque||candCutout!=firstCutout||!match(items[first],items[j]))continue;
+        if(!NearbyRadius(items[first].position,items[j].position,radius)){++stats.rejectSpatial;continue;}
+        bool safe=isValidBounds(j);
+        for(unsigned k=first+1;safe && k<j;++k){
+            const bool allowDepthCross=firstOpaque && items[k].opaque;
+            if(!used[k]&&!member[k]&&(!isValidBounds(k)||!CanCrossValid(items[j].bounds,items[k].bounds,allowDepthCross))){
                 safe=false;break;
             }
+        }
         if(!safe){++stats.rejectOrder;continue;}
         member[j]=true;selected[n++]=j;
     }

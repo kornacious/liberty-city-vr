@@ -114,6 +114,7 @@ struct StaticInstanceDraw {
 	float position[3]{};
 	StaticInstances::Bounds bounds;
 	bool opaque=false;
+	bool cutout=false;
 };
 static StaticInstanceDraw gInstanceDraws[StaticInstances::Window];
 static unsigned gInstanceCount;
@@ -229,7 +230,7 @@ void flushStaticInstances(void){
 			for(unsigned i=gInstanceCount;i>0;){
 				--i;
 				const auto &draw=gInstanceDraws[i];
-				if(!draw.opaque || !draw.instanced){
+				if((!draw.opaque && !draw.cutout) || !draw.instanced){
 					nextCandidate[i]=gInstanceCount;
 					continue;
 				}
@@ -251,7 +252,8 @@ void flushStaticInstances(void){
 				if(used[i])continue;
 				unsigned selected[StaticInstances::MaxInstances];
 				const auto match=[](const StaticInstanceDraw &a,const StaticInstanceDraw &b){
-					return a.object!=b.object && a.pipeline==b.pipeline && a.instanced && a.instanced==b.instanced &&
+					return a.object!=b.object && a.opaque==b.opaque && a.cutout==b.cutout &&
+						a.pipeline==b.pipeline && a.instanced && a.instanced==b.instanced &&
 						a.vertices==b.vertices && a.indices==b.indices && a.first==b.first && a.count==b.count &&
 						a.texture==b.texture && a.flags==b.flags && a.owner.model==b.owner.model &&
 						a.owner.flags==b.owner.flags &&
@@ -962,6 +964,7 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 {
 	using Result=StaticArrayBatch::Result;
 	if((!allowCross && first+1>=header->numMeshes) || !header->vertexBuffer || !header->indexBuffer) return 0;
+	if(first+1>=header->numMeshes && !crossArrayDrawCount) return 0;
 	StaticArrayTexture textures[MaxArrayMeshes];
 	unsigned count=0;
 	uint32 elements=0;
@@ -978,13 +981,21 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 		elements+=range.numIndex;
 	}
 	if(!count || (count<2&&!allowCross)) return 0;
+	if(count==1){
+		if(!crossArrayDrawCount ||
+		   !StaticArrayBatch::FitsCrossBatch(crossArrayDrawCount,crossArrayElements,elements))
+			return 0;
+		const auto &firstQueued=crossArrayDraws[0];
+		if(firstQueued.atomic==atomic || firstQueued.samplerKey!=textures[0].samplerKey)
+			return 0;
+	}
 	const auto alphaFunction=gstate.alphaTestFunction;
 	gstate.alphaTestFunction=ALPHAALWAYS;
 	const VkPipeline pipeline=getPipeline(SHADER_WORLD_ARRAY,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
 	const VkPipeline crossPipeline=allowCross?getPipeline(SHADER_WORLD_ARRAY_CROSS,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST):VK_NULL_HANDLE;
 	gstate.alphaTestFunction=alphaFunction;
 	if(!pipeline) return gStaticArrayStats.Fallback(Result::PipelineUnavailable);
-	if(count==1 && !crossPipeline) return 0;
+	if(count==1 && (!crossPipeline || crossArrayDraws[0].crossPipeline!=crossPipeline)) return 0;
 
 	uint32 adjacentPage=StaticArrayBatch::MaxPages;
 	if(count==1 && crossArrayDrawCount &&
@@ -996,7 +1007,7 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	}
 	const auto baseLayer=getStaticArrayLayer(textures[0],StaticArrayBatch::MaxPages,count==1,
 	                                        count>1?&textures[1]:nil,adjacentPage);
-	if(count==1 && !baseLayer.page) return 0;
+	if(count==1 && (!baseLayer.page || baseLayer.page!=crossArrayDraws[0].texture)) return 0;
 	if(!baseLayer.page) return gStaticArrayStats.Fallback(baseLayer.result);
 	ArrayMaterial materials[MaxArrayMeshes];
 	elements=0;
@@ -2247,8 +2258,17 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		}
 		VkPipeline pipeline = getPipeline(shader,
 		                                  (VkPrimitiveTopology)header->primType);
+		const bool opaqueDraw = !wantsBlend && !gsSplit && gstate.zTestEnabled &&
+			!gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest;
+		const bool cutoutDraw = foliageCutout && masked && gsSplit && gsPass == 0 &&
+			alphaPasses == UniformAlphaPolicy::Solid && textureAlpha &&
+			header->numMeshes == 1 && header->totalNumIndex <= 96 &&
+			material && material->color.alpha == 255 && !inst->vertexAlpha &&
+			!MatFX::get(material) && gstate.zTestEnabled && profileDepthWrite &&
+			profileAlphaTest && gstate.vertexAlphaEnabled &&
+			gstate.srcBlend == BLENDSRCALPHA && gstate.dstBlend == BLENDINVSRCALPHA;
 		VkPipeline instancePipeline=VK_NULL_HANDLE;
-		if(bufferStatic && repeatedGeometry && !wantsBlend && !gsSplit && gstate.zTestEnabled && !gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest){
+		if(bufferStatic && repeatedGeometry && (opaqueDraw || cutoutDraw)){
 			instancePipeline=getPipeline(SHADER_WORLD_INSTANCED,(VkPrimitiveTopology)header->primType);
 			if(!instancePipeline)++gStaticInstanceStats.pipelineMiss;
 		}
@@ -2449,8 +2469,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             (gsSplit&&!vehicleSplit?DrawProfile::Ps2:0) |
             (vehicleSplit?DrawProfile::Vehicle:0) |
             (boneOffset?DrawProfile::Skin:0);
-		const bool opaqueDraw = !wantsBlend && !gsSplit && gstate.zTestEnabled &&
-			!gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest;
+		const bool instanceEligible = opaqueDraw || cutoutDraw;
 		const bool bufferDraw=bufferStatic && material && !MatFX::get(material) &&
 			drawIndices && drawIndices%3==0 && isfinite(material->surfaceProps.ambient) &&
 			isfinite(material->surfaceProps.diffuse);
@@ -2464,7 +2483,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		if(gStaticInstancesEnabled && !instanceSubmission && !skippedUniqueInstance)++gStaticInstanceStats.rejectState;
 		if(instanceSubmission){
 			bool queuedDraw = false;
-			if(bufferDraw && (opaqueDraw || gInstanceCount > 0)){
+			if(bufferDraw && (instanceEligible || gInstanceCount > 0)){
 				if(!instanceBoundsComputed){
 					instanceBounds = staticInstanceBounds(header, push);
 					instanceBoundsValid = StaticInstances::FiniteBounds(instanceBounds);
@@ -2480,13 +2499,13 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 						bindings.Invalidate();
 						legacyGeometryBound = false;
 					}
-					if(opaqueDraw || gInstanceCount > 0){
+					if(instanceEligible || gInstanceCount > 0){
 						StaticInstanceDraw &d=gInstanceDraws[gInstanceCount++];
 						d.pipeline=pipeline;d.instanced=instancePipeline;d.texture=textureSet;
 						d.vertices=header->vbo;d.indices=header->ibo;d.first=inst->offset/2;d.count=drawIndices;
 						d.flags=profileFlags;d.push=push;d.owner=gInstanceOwner;d.object=(uint64)(uintptr_t)atomic;
 						d.position[0]=ltm->pos.x;d.position[1]=ltm->pos.y;d.position[2]=ltm->pos.z;d.bounds=instanceBounds;
-						d.opaque=opaqueDraw;
+						d.opaque=opaqueDraw;d.cutout=cutoutDraw;
 						++gStaticInstanceStats.queued;gStaticInstanceStats.sourceIndices+=drawIndices;
 						queuedDraw = true;
 					}

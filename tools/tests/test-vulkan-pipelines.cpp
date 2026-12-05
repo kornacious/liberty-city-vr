@@ -97,9 +97,15 @@ int main()
     const auto beforeArray=gstate;
     gstate.zTestEnabled=1; gstate.zWriteEnabled=1; gstate.vertexAlphaEnabled=0;
     gstate.alphaTestFunction=ALPHAALWAYS;
+    assert(warmed.count(makePipelineKey(SHADER_WORLD_INSTANCED,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==1);
     assert(warmed.count(makePipelineKey(SHADER_WORLD_ARRAY,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==1);
     assert(warmed.count(makePipelineKey(SHADER_WORLD_ARRAY_CROSS,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==1);
+    gstate.vertexAlphaEnabled=1; gstate.alphaTestFunction=ALPHAGREATEREQUAL;
+    assert(warmed.count(makePipelineKey(SHADER_WORLD_INSTANCED,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==1);
+    assert(warmed.count(makePipelineKey(SHADER_WORLD_ARRAY,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==0);
+    gstate.vertexAlphaEnabled=0; gstate.alphaTestFunction=ALPHAALWAYS;
     gstate.zWriteEnabled=0;
+    assert(warmed.count(makePipelineKey(SHADER_WORLD_INSTANCED,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==0);
     assert(warmed.count(makePipelineKey(SHADER_WORLD_ARRAY,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==0);
     assert(warmed.count(makePipelineKey(SHADER_WORLD_ARRAY_CROSS,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))==0);
     gstate=beforeArray;

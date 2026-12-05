@@ -1,5 +1,6 @@
 #include "../../librw/src/vulkan/StaticInstances.h"
 #include <cassert>
+#include <cstring>
 #include <vector>
 #include <random>
 #include <limits>
@@ -66,7 +67,7 @@ int main(){
     a[1]=Make(1,2,-.8f,.8f,.6f);assert(Plan(a,3,0,used,selected,s)==1); // depth tie
     a[1].bounds.left[0]=std::numeric_limits<float>::quiet_NaN();
     assert(Plan(a,3,0,used,selected,s)==1);
-    a[2].position[0]=33;assert(Plan(a,3,0,used,selected,s)==1);
+    a[2].position[0]=StaticInstances::Radius+1.0f;assert(Plan(a,3,0,used,selected,s)==1);
     a[2].position[0]=0;
     for(unsigned i=0;i<StaticInstances::Window;++i)a[i]=Make(int(i),1,-.8f,.8f,.4f);
     assert(Plan(a,StaticInstances::Window,0,used,selected,s)==StaticInstances::MaxInstances);
@@ -90,4 +91,43 @@ int main(){
         assert(planned.size()==count);
         for(int eye=0;eye<2;++eye)assert(Raster(a,original,eye)==Raster(a,planned,eye));
     }
+    struct CutoutItem {
+        StaticInstances::Bounds bounds;
+        float position[3]={};
+        bool opaque=false,cutout=false;
+        int key=0,id=0;
+    };
+    auto makeCutout=[](int id,int key,float left,float right,float depth,bool opaque,bool cutout){
+        CutoutItem out;out.id=id;out.key=key;out.opaque=opaque;out.cutout=cutout;out.bounds.valid=true;
+        for(int e=0;e<2;++e){
+            out.bounds.left[e]=left;out.bounds.right[e]=right;
+            out.bounds.bottom[e]=-.8f;out.bounds.top[e]=.8f;
+            out.bounds.depth.nearDepth[e]=out.bounds.depth.farDepth[e]=depth;
+        }
+        return out;
+    };
+    auto planCutout=[&](const CutoutItem *items,unsigned n){
+        std::memset(used,0,sizeof(used));s={};
+        return StaticInstances::Plan(items,n,0,used,selected,
+            [](const CutoutItem &x,const CutoutItem &y){return x.key==y.key;},s);
+    };
+    CutoutItem c[4];
+    c[0]=makeCutout(0,1,-.9f,-.6f,.4f,false,true);
+    c[1]=makeCutout(1,2,-.2f,.2f,.8f,true,false);
+    c[2]=makeCutout(2,1,.6f,.9f,.4f,false,true);
+    c[2].position[0]=500.0f;
+    assert(planCutout(c,3)==2); // screen-disjoint cutout batches up to CutoutRadius
+    c[1].opaque=false;
+    assert(planCutout(c,3)==2); // screen-disjoint blended barrier also allows crossing
+    c[1]=makeCutout(1,2,-.9f,.9f,.8f,true,false);
+    assert(planCutout(c,3)==1 && s.rejectOrder==1); // screen-overlapping opaque barrier blocks cutout crossing
+    c[1]=makeCutout(1,2,-.2f,.2f,.8f,true,false);
+    c[2].position[0]=StaticInstances::CutoutRadius+1.0f;
+    assert(planCutout(c,3)==1 && s.rejectSpatial==1);
+    c[2].position[0]=0.0f;
+    c[2].cutout=false;c[2].opaque=true;
+    assert(planCutout(c,3)==1); // cutout and opaque never merge
+    c[0].cutout=false;c[0].opaque=true;
+    c[2].cutout=true;c[2].opaque=false;
+    assert(planCutout(c,3)==1); // opaque and cutout never merge
 }

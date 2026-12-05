@@ -738,8 +738,10 @@ warmStandardPipelines(void)
 		gstate.cullMode = cull ? CULLBACK : CULLNONE;
 		gstate.alphaTestFunction = alphaTest ? ALPHAGREATEREQUAL : ALPHAALWAYS;
 		for(uint32 shader = 0; shader < SHADER_COUNT; shader++){
-			if((shader==SHADER_WORLD_INSTANCED || shader==SHADER_WORLD_ARRAY || shader==SHADER_WORLD_ARRAY_CROSS) &&
+			if((shader==SHADER_WORLD_ARRAY || shader==SHADER_WORLD_ARRAY_CROSS) &&
 			   (blend||!depthTest||!depthWrite||alphaTest)) continue;
+			if(shader==SHADER_WORLD_INSTANCED &&
+			   (!depthTest||!depthWrite||(!blend&&alphaTest)||(blend&&!alphaTest))) continue;
 			getPipeline(shader, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
 		}
 	}

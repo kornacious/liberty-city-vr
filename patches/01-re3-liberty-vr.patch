@@ -14512,7 +14512,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	if(a){
  		mi->m_isDamaged = false;
  		if(ent->m_rwObject == nil)
-@@ -824,15 +1289,27 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
+@@ -824,21 +1289,34 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  		if(ent->m_rwObject == nil || !ent->bIsVisible)
  			return VIS_INVISIBLE;
  
@@ -14541,6 +14541,13 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		}
  
  		if(mi->m_drawLast || ent->bDrawLast){
+ 			CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
+ 			ent->bDistanceFade = false;
+ 			return VIS_INVISIBLE;
+ 		}
++		ent->bDistanceFade = false;
+ 		return VIS_VISIBLE;
+ 	}
 @@ -845,21 +1322,21 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
  
  	// Object is not loaded, figure out what to do
@@ -14626,7 +14633,11 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  			return VIS_INVISIBLE;
  		if(mi->m_drawLast){
  			CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
-@@ -945,14 +1429,14 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+@@ -942,17 +1426,18 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
+ 			ent->bDistanceFade = false;
+ 			return VIS_INVISIBLE;
+ 		}
++		ent->bDistanceFade = false;
  		return VIS_VISIBLE;
  	}
  

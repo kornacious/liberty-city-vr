@@ -20,11 +20,14 @@ static bool gStaticSubmissionCacheEnabled=false;
 static struct {bool inFrame=true,frameTimestampEnabled=false;uint32 sceneWidth=64,sceneHeight=64;} gvk;
 struct StaticDrawBindings {
     AtomicSubmission::Cache<VkPipeline,VkDescriptorSet,uint64_t> state;
-    StaticDrawBindings(bool cache,bool profile):state(cache,profile){}
+    bool enabled;
+    StaticDrawBindings(bool cache,bool profile):state(cache,profile),enabled(cache){}
 };
 struct InstanceDataHeader {bool orderBoundsValid=true;float orderMin[3]={-.2f,-.2f,.2f},orderMax[3]={.2f,.2f,.4f};};
 static struct Scene {float viewProj[2][16]{};} scene;
+using SceneData = Scene;
 static Scene *getSceneData(){return &scene;}
+static void invalidateCommandBindCache() {}
 static void multiplyMatrix(float *out,const float *a,const float *b){
     for(unsigned c=0;c<4;++c)for(unsigned r=0;r<4;++r){out[c*4+r]=0;
         for(unsigned k=0;k<4;++k)out[c*4+r]+=a[k*4+r]*b[c*4+k];}
@@ -91,9 +94,10 @@ int main(){
     assert(gStaticInstanceStats.savedDraws==0 && gStaticInstanceStats.allocationFailure==1);
     assert(gStaticInstanceStats.sourceIndices==gStaticInstanceStats.emittedIndices);
     Fill(StaticInstances::Window);flushStaticInstances();
-    assert(emitted.size()==StaticInstances::Window && gStaticInstanceStats.groups==4);
+    assert(emitted.size()==StaticInstances::Window &&
+           gStaticInstanceStats.groups==StaticInstances::Window/StaticInstances::MaxInstances);
     for(unsigned i=0;i<emitted.size();++i)assert(emitted[i]==i);
-    assert(gStaticInstanceStats.savedDraws==60);
+    assert(gStaticInstanceStats.savedDraws==StaticInstances::Window-gStaticInstanceStats.groups);
     assert(gStaticInstanceStats.sourceIndices==gStaticInstanceStats.emittedIndices);
     Fill(3);for(auto &d:gInstanceDraws)d.instanced=0;
     flushStaticInstances();assert((emitted==std::vector<unsigned>{0,1,2}));
@@ -114,4 +118,31 @@ int main(){
     assert((emitted==std::vector<unsigned>{0,1,2}));
     assert(gAtomicSubmissionStats.pipelineRequests==3 && gAtomicSubmissionStats.pipelineBinds==1);
     assert(gAtomicSubmissionStats.textureRequests==3 && gAtomicSubmissionStats.textureBinds==1);
+    for(int cached=0;cached<2;++cached){
+        gStaticSubmissionCacheEnabled=cached!=0;
+        Fill(3);
+        for(unsigned k=0;k<3;++k){gInstanceDraws[k].opaque=false;gInstanceDraws[k].cutout=true;}
+        for(unsigned e=0;e<2;++e){
+            gInstanceDraws[0].bounds.left[e]=-.9f;gInstanceDraws[0].bounds.right[e]=-.6f;
+            gInstanceDraws[1].bounds.left[e]=-.2f;gInstanceDraws[1].bounds.right[e]=.2f;
+            gInstanceDraws[2].bounds.left[e]=.6f;gInstanceDraws[2].bounds.right[e]=.9f;
+            gInstanceDraws[1].bounds.depth.nearDepth[e]=gInstanceDraws[1].bounds.depth.farDepth[e]=.8f;
+        }
+        gInstanceDraws[1].texture=99;gInstanceDraws[1].cutout=false;gInstanceDraws[1].opaque=true;
+        gInstanceDraws[2].position[0]=500.f;
+        flushStaticInstances();
+        assert((emitted==std::vector<unsigned>{0,2,1}));
+        assert(gStaticInstanceStats.groups==1 && gStaticInstanceStats.savedDraws==1);
+        assert(gStaticInstanceStats.sourceIndices==gStaticInstanceStats.emittedIndices);
+        Fill(3);
+        for(unsigned k=0;k<3;++k){gInstanceDraws[k].opaque=false;gInstanceDraws[k].cutout=true;}
+        for(unsigned e=0;e<2;++e){
+            gInstanceDraws[1].bounds.left[e]=-.9f;gInstanceDraws[1].bounds.right[e]=.9f;
+            gInstanceDraws[1].bounds.depth.nearDepth[e]=gInstanceDraws[1].bounds.depth.farDepth[e]=.8f;
+        }
+        gInstanceDraws[1].texture=99;gInstanceDraws[1].cutout=false;gInstanceDraws[1].opaque=true;
+        flushStaticInstances();
+        assert((emitted==std::vector<unsigned>{0,1,2}));
+        assert(gStaticInstanceStats.savedDraws==0);
+    }
 }
