@@ -4086,14 +4086,14 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 		}
 		flushRetired(frameIndex);
 		if(measure) gFrameBeginStats.retirementMs = (float32)(frameBeginNowMs()-sectionStarted);
-		if(frame.hizValid && frame.hizMapped != nil && getWorldOcclusionEnabled() && gvk.firstPersonActive)
+		if(frame.hizValid && frame.hizMapped != nil && shouldRecordGpuWorldOcclusion() && gvk.firstPersonActive)
 			ingestGpuWorldOcclusion(frame.hizMapped, gvk.viewCount,
 			                        frame.hizViewProj, frame.hizWorldToPlay,
 			                        frame.hizHeadPos, frame.hizHeadQuat);
 	}
 	frame.hizValid = 0;
 	frame.hizRecorded = 0;
-	if(!getWorldOcclusionEnabled() || !gvk.firstPersonActive)
+	if(!shouldRecordGpuWorldOcclusion() || !gvk.firstPersonActive)
 		clearGpuWorldOcclusion();
 	gvk.activeFrame = frameIndex;
 	frame.reflectionCoverageComplete = 1;
@@ -4370,7 +4370,7 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	const bool32 wantHiz =
 		gvk.sgsrMode == SGSR_OFF && gvk.hizPipeline != VK_NULL_HANDLE &&
 		gvk.hizDepthStorePass != VK_NULL_HANDLE &&
-		getWorldOcclusionEnabled() && gvk.firstPersonActive;
+		shouldRecordGpuWorldOcclusion() && gvk.firstPersonActive;
 
 	VkRenderPassBeginInfo passInfo = {};
 	passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -4507,7 +4507,7 @@ endFrame(void)
 		};
 		vkCmdPushConstants(gvk.frameCommands, gvk.hizPipelineLayout,
 		                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(hizPush), &hizPush);
-		vkCmdDispatch(gvk.frameCommands, 8, 8, gvk.viewCount);
+		vkCmdDispatch(gvk.frameCommands, 16, 16, gvk.viewCount);
 		VkBufferMemoryBarrier hizHostBarrier = {};
 		hizHostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
 		hizHostBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

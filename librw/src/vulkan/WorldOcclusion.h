@@ -610,4 +610,72 @@ inline float HizMotionPad(float angleDeg,float moveDist){
 inline bool HizAllowEdgeClamp(float angleDeg,float moveDist){
     return angleDeg<1.5f && moveDist<1.5f;
 }
+struct AdaptiveGate {
+    static constexpr uint32_t WakeCandidates = 950;
+    static constexpr uint32_t StayCandidates = 800;
+    static constexpr uint32_t KeepRejected = 60;
+    static constexpr uint32_t ProbeFrames = 6;
+    static constexpr uint32_t SleepCooldown = 45;
+    static constexpr uint32_t LowYieldLimit = 8;
+
+    bool active = false;
+    uint32_t probeRemaining = 0;
+    uint32_t lowYieldStreak = 0;
+    uint32_t cooldownRemaining = 0;
+    uint32_t sleepPeakCandidates = 0;
+
+    void Reset() {
+        active = false;
+        probeRemaining = 0;
+        lowYieldStreak = 0;
+        cooldownRemaining = 0;
+        sleepPeakCandidates = 0;
+    }
+
+    bool Step(uint32_t candidates, uint32_t rejected, bool hizWasReady) {
+        if(!active){
+            if(candidates < WakeCandidates){
+                cooldownRemaining = 0;
+                sleepPeakCandidates = 0;
+                return false;
+            }
+            if(cooldownRemaining > 0){
+                if(candidates >= sleepPeakCandidates + 350u){
+                    cooldownRemaining = 0;
+                }else{
+                    --cooldownRemaining;
+                    return false;
+                }
+            }
+            active = true;
+            probeRemaining = ProbeFrames;
+            lowYieldStreak = 0;
+            return true;
+        }
+        if(candidates < StayCandidates){
+            Reset();
+            return false;
+        }
+        if(probeRemaining > 0){
+            --probeRemaining;
+            if(hizWasReady && rejected >= KeepRejected)
+                probeRemaining = 0;
+            return true;
+        }
+        if(!hizWasReady)
+            return true;
+        if(rejected >= KeepRejected){
+            lowYieldStreak = 0;
+            return true;
+        }
+        if(++lowYieldStreak >= LowYieldLimit){
+            active = false;
+            lowYieldStreak = 0;
+            cooldownRemaining = SleepCooldown;
+            sleepPeakCandidates = candidates;
+            return false;
+        }
+        return true;
+    }
+};
 }

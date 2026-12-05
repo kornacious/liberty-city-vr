@@ -1,4 +1,5 @@
 #include "vulkan/UniformAlphaPolicy.h"
+#include "../../overlay/src/core/QuestAstcCache.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -14,7 +15,14 @@ enum {BLENDSRCALPHA=1,BLENDINVSRCALPHA=2};
 struct InstanceData {bool vertexAlpha=false;unsigned numIndex=120;};
 struct Material {struct {unsigned char alpha=255;}color;bool effects=false;};
 struct MatFX {static bool get(const Material *material){return material->effects;}};
-enum {VK_NULL_HANDLE=0,VK_FORMAT_R8G8B8A8_UNORM=37};
+enum {
+    VK_NULL_HANDLE=0,
+    VK_FORMAT_R8G8B8A8_UNORM=37,
+    VK_FORMAT_BC1_RGBA_UNORM_BLOCK=132,
+    VK_FORMAT_BC2_UNORM_BLOCK=135,
+    VK_FORMAT_BC3_UNORM_BLOCK=137,
+    VK_FORMAT_ASTC_6x6_UNORM_BLOCK=165
+};
 struct VulkanRaster {
     int view=1,format=VK_FORMAT_R8G8B8A8_UNORM,numLevels=1;
     UniformAlphaPolicy::UploadedRange uploadedAlpha{};
@@ -113,7 +121,20 @@ int main(){
     assert(select(true,false,false,SHADER_WORLD,nullptr,&raster)==Solid);
     assert(rasterHasNormalizedAlpha(&raster));
     raster.native.view=0;assert(!rasterHasNormalizedAlpha(&raster));raster.native.view=1;
-    raster.native.format=99;assert(!rasterHasNormalizedAlpha(&raster));raster.native.format=VK_FORMAT_R8G8B8A8_UNORM;
+    raster.native.format=99;assert(!rasterHasNormalizedAlpha(&raster));
+    for(int fmt : {VK_FORMAT_ASTC_6x6_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+                   VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK}){
+        raster.native.format=fmt;
+        assert(rasterHasNormalizedAlpha(&raster));
+    }
+    setMaskedAlphaPassSkipEnabled(true);
+    const unsigned char prevAlpha=material.color.alpha;
+    material.color.alpha=64;
+    raster.native.format=VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+    assert(selectAtomicAlphaPasses(&inst,&material,&raster,&geometry,SHADER_WORLD,nullptr,true,false,true,0.5f)==Faint);
+    material.color.alpha=prevAlpha;
+    setMaskedAlphaPassSkipEnabled(false);
+    raster.native.format=VK_FORMAT_R8G8B8A8_UNORM;
     raster.type=Raster::CAMERATEXTURE;assert(select(true,false,false,SHADER_WORLD,nullptr,&raster)==Both);raster.type=Raster::TEXTURE;
     raster.platform=0;assert(select(true,false,false,SHADER_WORLD,nullptr,&raster)==Both);
     raster.platform=PLATFORM_VULKAN;raster.parent=&raster;
@@ -283,6 +304,40 @@ int main(){
     gstate.alphaTestFunction=ALPHAALWAYS;gstate.zWriteEnabled=0;
     assert(InspectPipeline(true,true,1,alpha,depth)==1);
     assert(lookupAlpha==ALPHAGREATEREQUAL&&alpha&&!depth&&gstate.alphaTestFunction==ALPHAALWAYS&&gstate.zWriteEnabled==1);
+    {
+        auto makeDxt = [](int compression, uint16_t w, uint16_t h, const uint8_t *block, size_t blockBytes){
+            std::vector<uint8_t> buf(88 + 4 + blockBytes, 0);
+            buf[80] = uint8_t(w & 0xff); buf[81] = uint8_t(w >> 8);
+            buf[82] = uint8_t(h & 0xff); buf[83] = uint8_t(h >> 8);
+            buf[85] = 1;
+            buf[87] = uint8_t(compression);
+            buf[88] = uint8_t(blockBytes & 0xff);
+            buf[89] = uint8_t((blockBytes >> 8) & 0xff);
+            std::memcpy(buf.data() + 92, block, blockBytes);
+            return buf;
+        };
+        uint8_t outMin = 0, outMax = 0;
+        const uint8_t dxt1Opaque[8] = { 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff };
+        auto b1 = makeDxt(1, 4, 4, dxt1Opaque, sizeof(dxt1Opaque));
+        assert(QuestAstcCache::AnalyzeD3d8AlphaRange(b1.data(), b1.size(), outMin, outMax));
+        assert(outMin == 255 && outMax == 255);
+
+        const uint8_t dxt1Cutout[8] = { 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00 };
+        auto b2 = makeDxt(1, 4, 4, dxt1Cutout, sizeof(dxt1Cutout));
+        assert(QuestAstcCache::AnalyzeD3d8AlphaRange(b2.data(), b2.size(), outMin, outMax));
+        assert(outMin == 0 && outMax == 255);
+
+        const uint8_t dxt3Half[16] = { 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+                                       0,0,0,0,0,0,0,0 };
+        auto b3 = makeDxt(3, 4, 4, dxt3Half, sizeof(dxt3Half));
+        assert(QuestAstcCache::AnalyzeD3d8AlphaRange(b3.data(), b3.size(), outMin, outMax));
+        assert(outMin == 68 && outMax == 68);
+
+        const uint8_t dxt5Opaque[16] = { 255, 255, 0, 0, 0, 0, 0, 0, 0,0,0,0,0,0,0,0 };
+        auto b4 = makeDxt(5, 4, 4, dxt5Opaque, sizeof(dxt5Opaque));
+        assert(QuestAstcCache::AnalyzeD3d8AlphaRange(b4.data(), b4.size(), outMin, outMax));
+        assert(outMin == 255 && outMax == 255);
+    }
     std::printf("PASS: opaque-world selector, %u differential coverage checks, %u eligible references; fallback policies, actual pipeline key inputs/profile flags and state restoration on success/failure.\n",opaqueChecks,opaqueReferences);
     std::printf("PASS: production selector, %u differential shader coverage checks, %u optimized alpha/reference pairs; endpoint/threshold guards, invalid inputs, MODULATE, texture, vehicle/dynamic/skin and alpha-test fallbacks.\n",checks,optimized);
 }

@@ -84,6 +84,7 @@ IsClassicFoliageModel(int32 modelIndex, CBaseModelInfo *info)
 		        StartsWithCI(name, "vegclubtree") ||
 		        StartsWithCI(name, "vegpathtree") ||
 		        StartsWithCI(name, "indtreepatch") ||
+		        StartsWithCI(name, "treepatch") ||
 		        StartsWithCI(name, "pinetree_");
 		if(!match && upstate){
 			match = StartsWithCI(name, "LOD_tree") ||

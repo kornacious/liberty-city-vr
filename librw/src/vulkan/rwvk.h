@@ -351,6 +351,7 @@ void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
                              const float32 headQuat[4]);
 void clearGpuWorldOcclusion(void);
 bool32 isGpuWorldOcclusionActive(void);
+bool32 shouldRecordGpuWorldOcclusion(void);
 WorldOcclusion::Stats getWorldOcclusionStats(void);
 WorldOcclusion::Preview getWorldOcclusionPreview(void);
 void setWorldBackfaceEnabled(bool32 enabled);
@@ -741,7 +742,9 @@ Raster *rasterFromDXT(int32 width, int32 height, int32 dxt, bool32 hasAlpha,
 bool32 deviceSupportsAstc6x6(void);
 Raster *rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha,
                          const uint8 *blocks, uint32 size,
-                         const uint32 *levelSizes, int32 levels);
+                         const uint32 *levelSizes, int32 levels,
+                         bool32 alphaRangeValid = 0, uint8 minAlpha = 0,
+                         uint8 maxAlpha = 255);
 
 // Immediate mode, implemented in vkim.cpp and wired into the device table.
 void im2DRenderLine(void *vertices, int32 numVertices, int32 vert1, int32 vert2);

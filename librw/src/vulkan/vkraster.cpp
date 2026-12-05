@@ -1509,7 +1509,8 @@ deviceSupportsAstc6x6(void)
 
 Raster *
 rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha, const uint8 *blocks,
-                  uint32 size, const uint32 *levelSizes, int32 levels)
+                  uint32 size, const uint32 *levelSizes, int32 levels,
+                  bool32 alphaRangeValid, uint8 minAlpha, uint8 maxAlpha)
 {
 	Raster *raster = Raster::create(width, height, 32,
 		Raster::TEXTURE | Raster::C8888 | Raster::DONTALLOCATE);
@@ -1520,7 +1521,15 @@ rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha, const uint8 *block
 	native->numLevels = levels;
 	native->generateMips = 0;
 	native->hasAlpha = hasAlpha;
-	return uploadBlockTexture(raster, blocks, size, levelSizes, levels, 0);
+	Raster *out = uploadBlockTexture(raster, blocks, size, levelSizes, levels, 0);
+	if(out && alphaRangeValid && levels > 0 && levels <= 31){
+		VulkanRaster *outNative = GETVULKANRASTER(out);
+		outNative->uploadedAlpha.levels = ((uint32_t(1) << unsigned(levels)) - 1u);
+		outNative->uploadedAlpha.minimum = minAlpha;
+		outNative->uploadedAlpha.maximum = maxAlpha;
+		outNative->nativeAssetAlpha = true;
+	}
+	return out;
 }
 
 static Raster *
@@ -2122,9 +2131,19 @@ rasterHasNormalizedAlpha(const Raster *raster)
 	   (raster->parent != nil && raster->parent != raster))
 		return 0;
 	const VulkanRaster *native = GETVULKANRASTER(raster);
-	// Prove sampled alpha is bounded, rather than infer it from the hasAlpha
-	// hint. Unknown/compressed/float images retain both passes conservatively.
-	return native->view != VK_NULL_HANDLE && native->format == VK_FORMAT_R8G8B8A8_UNORM;
+	// Prove sampled alpha is bounded in [0, 1], including UNORM compressed formats.
+	if(native->view == VK_NULL_HANDLE)
+		return 0;
+	switch(native->format){
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
+	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+	case VK_FORMAT_BC2_UNORM_BLOCK:
+	case VK_FORMAT_BC3_UNORM_BLOCK:
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 void

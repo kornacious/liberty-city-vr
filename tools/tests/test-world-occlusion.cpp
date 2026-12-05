@@ -498,6 +498,26 @@ int main(){
     assert(HizAllowEdgeClamp(0.5f,1.0f));
     assert(!HizAllowEdgeClamp(2.0f,0.1f));
     assert(!HizAllowEdgeClamp(0.0f,2.0f));
+    {
+        AdaptiveGate gate;
+        assert(!gate.Step(904, 20, false));
+        assert(!gate.active);
+        assert(gate.Step(950, 0, false));
+        assert(gate.active);
+        for(unsigned f = 0; f < AdaptiveGate::ProbeFrames; ++f)
+            assert(gate.Step(1337, 22, true));
+        for(unsigned f = 0; f < 10; ++f)
+            assert(gate.Step(1630, 180, true));
+        for(unsigned f = 0; f + 1 < AdaptiveGate::LowYieldLimit; ++f)
+            assert(gate.Step(1337, 22, true));
+        assert(!gate.Step(1337, 22, true));
+        assert(!gate.active);
+        assert(!gate.Step(1350, 0, false));
+        assert(gate.Step(1337 + 350u, 0, false));
+        assert(gate.active);
+        assert(!gate.Step(799, 100, true));
+        assert(!gate.active);
+    }
     std::printf("Clip paths: %llu differential cases; polygon-plane traversals %u versus %llu; reference coverage/depth preserved.\n",(unsigned long long)clipComparisons,fastRoutes.planeVisits,(unsigned long long)referencePlanes);
     std::puts("PASS: clip fast paths and boundary fallback, phase/source accounting, certified spans, depth reuse, holes, bounded work, previews and 3.6 million triangle checks.");
 }

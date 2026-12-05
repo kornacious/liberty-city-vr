@@ -2,8 +2,8 @@
 
 // Reduces the stereo scene depth buffer into a 64x64 per-eye conservative
 // max-depth grid (farthest depth per cell) for GPU Hi-Z occlusion culling.
-// Each thread computes one (cx, cy, eye) cell and writes directly to a
-// host-visible readback SSBO consumed two frames later (zero extra stalls).
+// 4 threads cooperate per output cell (8x8 threads = 4x4 cells/workgroup)
+// using textureGather on the non-MSAA path to coalesce UBWC depth reads.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -26,63 +26,79 @@ layout(push_constant) uniform HizParams {
 	vec4 extra;  // x = nearCutoffDepth (ignore closer hands/vehicles/train glass)
 } params;
 
+shared float sMax[64];
+
 void main()
 {
-	const int cx = int(gl_GlobalInvocationID.x);
-	const int cy = int(gl_GlobalInvocationID.y);
-	const int eye = int(gl_GlobalInvocationID.z);
-	if(cx >= 64 || cy >= 64 || eye >= params.dims.w)
-		return;
+	const int lx = int(gl_LocalInvocationID.x);
+	const int ly = int(gl_LocalInvocationID.y);
+	const int cx = int(gl_WorkGroupID.x) * 4 + (lx >> 1);
+	const int cy = int(gl_WorkGroupID.y) * 4 + (ly >> 1);
+	const int eye = int(gl_WorkGroupID.z);
+	const int qx = lx & 1;
+	const int qy = ly & 1;
+	const bool valid = cx < 64 && cy < 64 && eye < params.dims.w;
 
-	const int width = max(params.dims.x, 1);
-	const int height = max(params.dims.y, 1);
-	const int x0 = (cx * width) / 64;
-	const int x1 = max(x0 + 1, min(width, ((cx + 1) * width) / 64));
-	const int y0 = (cy * height) / 64;
-	const int y1 = max(y0 + 1, min(height, ((cy + 1) * height) / 64));
-
-	// Sample a 4x4 grid per 64x64 cell (16 taps instead of 144) to cut depth
-	// read bandwidth ~9x on mobile tilers while preserving solid wall coverage.
-	const int cellW = max(x1 - x0, 1);
-	const int cellH = max(y1 - y0, 1);
-	const int stepX = max(1, (cellW + 3) / 4);
-	const int stepY = max(1, (cellH + 3) / 4);
-	const float nearCutoff = params.extra.x;
 	float maxDepth = 0.0;
+	if(valid){
+		const int width = max(params.dims.x, 1);
+		const int height = max(params.dims.y, 1);
+		const int x0 = (cx * width) / 64;
+		const int x1 = max(x0 + 1, min(width, ((cx + 1) * width) / 64));
+		const int y0 = (cy * height) / 64;
+		const int y1 = max(y0 + 1, min(height, ((cy + 1) * height) / 64));
+		const int cellW = max(x1 - x0, 1);
+		const int cellH = max(y1 - y0, 1);
+		const float nearCutoff = params.extra.x;
 
 #if RW_HIZ_MSAA
-	const int sampleCount = max(params.dims.z, 1);
-	for(int y = y0; y < y1; y += stepY){
-		for(int x = x0; x < x1; x += stepX){
+		const int sampleCount = max(params.dims.z, 1);
+		const int qx0 = x0 + qx * (cellW / 2);
+		const int qx1 = (qx == 0) ? max(qx0 + 1, x0 + cellW / 2) : x1;
+		const int qy0 = y0 + qy * (cellH / 2);
+		const int qy1 = (qy == 0) ? max(qy0 + 1, y0 + cellH / 2) : y1;
+		const int stepX = max(1, (qx1 - qx0 + 1) / 2);
+		const int stepY = max(1, (qy1 - qy0 + 1) / 2);
+		for(int y = qy0; y < qy1; y += stepY){
+			for(int x = qx0; x < qx1; x += stepX){
+				for(int s = 0; s < sampleCount; s++){
+					float d = texelFetch(depthTex, ivec3(x, y, eye), s).r;
+					if(d < nearCutoff) d = 1.0;
+					maxDepth = max(maxDepth, d);
+				}
+			}
+		}
+		if(qx == 1 && qy == 1){
 			for(int s = 0; s < sampleCount; s++){
-				float d = texelFetch(depthTex, ivec3(x, y, eye), s).r;
-				// Ignore ultra-near geometry (hands/weapons on foot, or vehicle/train
-				// doors & glass while riding) so moving close surfaces never occlude the world.
+				float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), s).r;
 				if(d < nearCutoff) d = 1.0;
 				maxDepth = max(maxDepth, d);
 			}
 		}
-	}
-	// Always include the far corner of the cell so edge gaps are not missed.
-	for(int s = 0; s < sampleCount; s++){
-		float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), s).r;
-		if(d < nearCutoff) d = 1.0;
-		maxDepth = max(maxDepth, d);
-	}
 #else
-	for(int y = y0; y < y1; y += stepY){
-		for(int x = x0; x < x1; x += stepX){
-			float d = texelFetch(depthTex, ivec3(x, y, eye), 0).r;
-			if(d < nearCutoff) d = 1.0;
-			maxDepth = max(maxDepth, d);
-		}
-	}
-	{
-		float d = texelFetch(depthTex, ivec3(x1 - 1, y1 - 1, eye), 0).r;
-		if(d < nearCutoff) d = 1.0;
-		maxDepth = max(maxDepth, d);
-	}
+		const float invW = 1.0 / float(width);
+		const float invH = 1.0 / float(height);
+		const float eyeF = float(eye);
+		const float ox = (qx == 0) ? (float(x0) + 1.0) : max(float(x0) + 1.0, float(x1) - 1.0);
+		const float oy = (qy == 0) ? (float(y0) + 1.0) : max(float(y0) + 1.0, float(y1) - 1.0);
+		const float ix = float(x0) + float(cellW) * ((qx == 0) ? 0.34 : 0.66);
+		const float iy = float(y0) + float(cellH) * ((qy == 0) ? 0.34 : 0.66);
+		vec4 g0 = textureGather(depthTex, vec3(ox * invW, oy * invH, eyeF), 0);
+		g0 = mix(g0, vec4(1.0), lessThan(g0, vec4(nearCutoff)));
+		vec4 g1 = textureGather(depthTex, vec3(ix * invW, iy * invH, eyeF), 0);
+		g1 = mix(g1, vec4(1.0), lessThan(g1, vec4(nearCutoff)));
+		vec4 gm = max(g0, g1);
+		vec2 m2 = max(gm.xy, gm.zw);
+		maxDepth = max(m2.x, m2.y);
 #endif
+	}
 
-	hizOut.cells[eye * (64 * 64) + cy * 64 + cx] = maxDepth;
+	const uint tid = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+	sMax[tid] = maxDepth;
+	barrier();
+	if((lx & 1) == 0 && (ly & 1) == 0 && valid){
+		float m0 = max(sMax[tid], sMax[tid + 1u]);
+		float m1 = max(sMax[tid + 8u], sMax[tid + 9u]);
+		hizOut.cells[eye * (64 * 64) + cy * 64 + cx] = max(m0, m1);
+	}
 }

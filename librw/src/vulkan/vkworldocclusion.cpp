@@ -32,6 +32,9 @@ float gpuHizClip[2][16];
 float gpuHizMotionPad = 1.0f;
 bool gpuHizAllowEdgeClamp = true;
 WorldOcclusion::Stats stats;
+WorldOcclusion::AdaptiveGate adaptiveGate;
+bool wantGpuHizNextFrame = false;
+uint32 observedCandidates = 0;
 
 void multiply4x4(const float a[16], const float b[16], float out[16])
 {
@@ -169,6 +172,9 @@ void setWorldOcclusionEnabled(bool32 value)
 	if(enabled != (value != 0)){
 		flushStaticInstances();
 		enabled = value != 0;
+		adaptiveGate.Reset();
+		wantGpuHizNextFrame = false;
+		observedCandidates = 0;
 		if(!enabled)
 			gpuHizReady = false;
 	}
@@ -189,8 +195,20 @@ bool32 isGpuWorldOcclusionActive(void)
 	return (enabled && gpuHizReady) ? 1 : 0;
 }
 
+bool32 shouldRecordGpuWorldOcclusion(void)
+{
+	return (enabled && wantGpuHizNextFrame) ? 1 : 0;
+}
+
 void resetWorldOcclusion(void)
 {
+	if(enabled && gvk.firstPersonActive)
+		wantGpuHizNextFrame = adaptiveGate.Step(observedCandidates, stats.rejected, gpuHizReady);
+	else{
+		adaptiveGate.Reset();
+		wantGpuHizNextFrame = false;
+	}
+	observedCandidates = 0;
 	stats = {};
 }
 
@@ -388,7 +406,10 @@ bool32 isWorldBoundsOccluded(const float32 minWorld[3], const float32 maxWorld[3
 
 bool32 isWorldOccludedNoAuxCheck(Atomic *a)
 {
-	if(!enabled || !gpuHizReady || !mainViewForOcclusion() || !gstate.zTestEnabled)
+	if(!enabled || !mainViewForOcclusion() || !gstate.zTestEnabled)
+		return 0;
+	++observedCandidates;
+	if(!gpuHizReady)
 		return 0;
 	if(!a || !a->getFrame() || !a->geometry || !a->geometry->instData ||
 	   a->geometry->instData->platform != PLATFORM_VULKAN)

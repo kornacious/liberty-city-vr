@@ -108,8 +108,28 @@ rw::Raster *LoadAstcTexture(rw::Stream *stream, rw::uint32 start, rw::uint32 siz
 	const auto *entry = gAstcCache.Find(hash.finish());
 	std::vector<uint8_t> blocks;
 	if(entry && entry->width == width && entry->height == height && gAstcCache.Read(*entry, blocks)){
-		if(auto *raster = rw::vulkan::rasterFromAstc6x6(width, height, entry->alpha, blocks.data(),
-			entry->size, entry->levelSizes.data(), entry->levels)){
+		rw::bool32 effectiveAlpha = entry->alpha ? 1 : 0;
+		rw::bool32 alphaRangeValid = 0;
+		rw::uint8 minAlpha = 0, maxAlpha = 255;
+		if(entry->alpha && size <= 4u * 1024u * 1024u){
+			std::vector<uint8_t> sourceBytes(size);
+			stream->seek(rw::int32(start), SEEK_SET);
+			if(stream->read8(sourceBytes.data(), size) == size){
+				uint8_t rawMin = 0, rawMax = 255;
+				if(QuestAstcCache::AnalyzeD3d8AlphaRange(sourceBytes.data(), size, rawMin, rawMax)){
+					if(rawMin == 255){
+						effectiveAlpha = 0;
+					}else{
+						alphaRangeValid = 1;
+						minAlpha = rawMin > 4 ? uint8_t(rawMin - 4) : 0;
+						maxAlpha = rawMax < 251 ? uint8_t(rawMax + 4) : 255;
+					}
+				}
+			}
+		}
+		if(auto *raster = rw::vulkan::rasterFromAstc6x6(width, height, effectiveAlpha, blocks.data(),
+			entry->size, entry->levelSizes.data(), entry->levels,
+			alphaRangeValid, minAlpha, maxAlpha)){
 			static std::atomic_flag reported = ATOMIC_FLAG_INIT;
 			if(!reported.test_and_set(std::memory_order_relaxed))
 				ALOG("Quest ASTC 6x6 texture cache upload active.");
