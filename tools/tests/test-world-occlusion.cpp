@@ -481,6 +481,23 @@ int main(){
     assert(uint64_t(fastRoutes.inside)+fastRoutes.outside+fastRoutes.crossing+fastRoutes.boundary+fastRoutes.invalid==clipComparisons);
     assert(fastRoutes.inside>0&&fastRoutes.outside>0&&fastRoutes.crossing>0&&fastRoutes.boundary>0&&fastRoutes.invalid>0);
     assert(fastRoutes.planeVisits<referencePlanes);
+    assert(std::abs(HizDepthGuard(0.99f)-0.00018f)<1e-7f);
+    for(float occDist:{50.0f,100.0f,200.0f,400.0f}){
+        const float d=1.0f-0.05f/occDist;
+        const float guard=HizDepthGuard(d);
+        const float zFarBehind=1.0f-0.05f/(occDist*1.06f);
+        const float zJustBehind=1.0f-0.05f/(occDist*1.02f);
+        assert(zFarBehind>d+guard);
+        assert(zJustBehind<=d+guard);
+    }
+    assert(HizDepthGuard(0.0f)==1.0f && HizDepthGuard(1.0f)==1.0f);
+    assert(HizDepthGuard(std::numeric_limits<float>::quiet_NaN())==1.0f);
+    assert(std::abs(HizMotionPad(0.0f,0.0f)-0.5f)<1e-6f);
+    assert(std::abs(HizMotionPad(100.0f,100.0f)-6.0f)<1e-6f);
+    assert(HizMotionPad(0.3f,0.7f)<1.1f);
+    assert(HizAllowEdgeClamp(0.5f,1.0f));
+    assert(!HizAllowEdgeClamp(2.0f,0.1f));
+    assert(!HizAllowEdgeClamp(0.0f,2.0f));
     std::printf("Clip paths: %llu differential cases; polygon-plane traversals %u versus %llu; reference coverage/depth preserved.\n",(unsigned long long)clipComparisons,fastRoutes.planeVisits,(unsigned long long)referencePlanes);
     std::puts("PASS: clip fast paths and boundary fallback, phase/source accounting, certified spans, depth reuse, holes, bounded work, previews and 3.6 million triangle checks.");
 }

@@ -599,4 +599,15 @@ public:
         return out;
     }
 };
+inline float HizDepthGuard(float maxDepth){
+    if(!std::isfinite(maxDepth)||maxDepth<=0.0f||maxDepth>=1.0f)return 1.0f;
+    const float rel=(1.0f-maxDepth)*0.04f;
+    return std::min(0.00018f,std::max(2e-6f,rel));
+}
+inline float HizMotionPad(float angleDeg,float moveDist){
+    return std::min(6.0f,0.5f+angleDeg*0.15f+moveDist*0.65f);
+}
+inline bool HizAllowEdgeClamp(float angleDeg,float moveDist){
+    return angleDeg<1.5f && moveDist<1.5f;
+}
 }

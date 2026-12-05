@@ -46,6 +46,21 @@ void multiply4x4(const float a[16], const float b[16], float out[16])
 	}
 }
 
+void multiply4x4Affine(const float a[16], const Matrix *ltm, float out[16])
+{
+	const float col0[3] = { ltm->right.x, ltm->right.y, ltm->right.z };
+	const float col1[3] = { ltm->up.x,    ltm->up.y,    ltm->up.z    };
+	const float col2[3] = { ltm->at.x,    ltm->at.y,    ltm->at.z    };
+	const float col3[3] = { ltm->pos.x,   ltm->pos.y,   ltm->pos.z   };
+	for(unsigned row = 0; row < 4; ++row){
+		const float a0 = a[0 + row], a1 = a[4 + row], a2 = a[8 + row], a3 = a[12 + row];
+		out[0 + row]  = a0 * col0[0] + a1 * col0[1] + a2 * col0[2];
+		out[4 + row]  = a0 * col1[0] + a1 * col1[1] + a2 * col1[2];
+		out[8 + row]  = a0 * col2[0] + a1 * col2[1] + a2 * col2[2];
+		out[12 + row] = a0 * col3[0] + a1 * col3[1] + a2 * col3[2] + a3;
+	}
+}
+
 bool mainViewForOcclusion(void)
 {
 	return gvk.inFrame && gvk.firstPersonActive &&
@@ -88,61 +103,61 @@ bool hizBoxHiddenEye(unsigned eye, float left, float right, float bottom, float 
 	const unsigned dim = HizLevelDims[mip];
 	const float *level = gpuHizPyramid[eye] + HizLevelOffsets[mip];
 
-	float maxDepth = 0.0f;
 	for(int y = my0; y <= my1; ++y){
 		const unsigned rowOff = unsigned(y) * dim;
 		for(int x = mx0; x <= mx1; ++x){
 			++stats.queryTests;
 			const float d = level[rowOff + unsigned(x)];
-			if(d > maxDepth)
-				maxDepth = d;
+			if(d >= 0.99999f || nearDepth <= d + WorldOcclusion::HizDepthGuard(d))
+				return false;
 		}
 	}
-	if(maxDepth >= 0.99999f)
-		return false;
-	// Conservative depth guard so coplanar surfaces never self-occlude.
-	return nearDepth > maxDepth + 0.00018f;
+	return true;
+}
+
+bool testAabbEye(unsigned eye, const float mat[16], const float minP[3], const float maxP[3])
+{
+	const float sx = maxP[0] - minP[0];
+	const float sy = maxP[1] - minP[1];
+	const float sz = maxP[2] - minP[2];
+	const float halfHiz = float(HizSize) * 0.5f;
+	float b[4], dx[4], dy[4], dz[4];
+	for(unsigned r = 0; r < 4; ++r){
+		b[r] = mat[r] * minP[0] + mat[4 + r] * minP[1] + mat[8 + r] * minP[2] + mat[12 + r];
+		dx[r] = mat[r] * sx;
+		dy[r] = mat[4 + r] * sy;
+		dz[r] = mat[8 + r] * sz;
+	}
+	float left = 1e30f, right = -1e30f, bottom = 1e30f, top = -1e30f, nearDepth = 1.0f;
+	for(unsigned c = 0; c < 8; ++c){
+		const float cx = b[0] + ((c & 1) ? dx[0] : 0.0f) + ((c & 2) ? dy[0] : 0.0f) + ((c & 4) ? dz[0] : 0.0f);
+		const float cy = b[1] + ((c & 1) ? dx[1] : 0.0f) + ((c & 2) ? dy[1] : 0.0f) + ((c & 4) ? dz[1] : 0.0f);
+		const float cz = b[2] + ((c & 1) ? dx[2] : 0.0f) + ((c & 2) ? dy[2] : 0.0f) + ((c & 4) ? dz[2] : 0.0f);
+		const float cw = b[3] + ((c & 1) ? dx[3] : 0.0f) + ((c & 2) ? dy[3] : 0.0f) + ((c & 4) ? dz[3] : 0.0f);
+		// Fail open conservatively if any AABB corner crosses behind the near plane.
+		if(!std::isfinite(cw) || cw <= 0.05f || !std::isfinite(cz) || cz <= 0.0f || cz >= cw){
+			++stats.invalid;
+			++stats.queryInvalid;
+			return false;
+		}
+		const float invW = 1.0f / cw;
+		const float sxp = (cx * invW + 1.0f) * halfHiz;
+		const float syp = (cy * invW + 1.0f) * halfHiz;
+		const float szp = cz * invW;
+		if(sxp < left) left = sxp;
+		if(sxp > right) right = sxp;
+		if(syp < bottom) bottom = syp;
+		if(syp > top) top = syp;
+		if(szp < nearDepth) nearDepth = szp;
+	}
+	return hizBoxHiddenEye(eye, left, right, bottom, top, nearDepth);
 }
 
 bool testAabbWithMatrix(const float m[2][16], const float minP[3], const float maxP[3])
 {
 	const unsigned views = gpuHizViews > 1 ? 2u : 1u;
-	const float sx = maxP[0] - minP[0];
-	const float sy = maxP[1] - minP[1];
-	const float sz = maxP[2] - minP[2];
-	const float halfHiz = float(HizSize) * 0.5f;
 	for(unsigned e = 0; e < views; ++e){
-		const float *mat = m[e];
-		float b[4], dx[4], dy[4], dz[4];
-		for(unsigned r = 0; r < 4; ++r){
-			b[r] = mat[r] * minP[0] + mat[4 + r] * minP[1] + mat[8 + r] * minP[2] + mat[12 + r];
-			dx[r] = mat[r] * sx;
-			dy[r] = mat[4 + r] * sy;
-			dz[r] = mat[8 + r] * sz;
-		}
-		float left = 1e30f, right = -1e30f, bottom = 1e30f, top = -1e30f, nearDepth = 1.0f;
-		for(unsigned c = 0; c < 8; ++c){
-			const float cx = b[0] + ((c & 1) ? dx[0] : 0.0f) + ((c & 2) ? dy[0] : 0.0f) + ((c & 4) ? dz[0] : 0.0f);
-			const float cy = b[1] + ((c & 1) ? dx[1] : 0.0f) + ((c & 2) ? dy[1] : 0.0f) + ((c & 4) ? dz[1] : 0.0f);
-			const float cz = b[2] + ((c & 1) ? dx[2] : 0.0f) + ((c & 2) ? dy[2] : 0.0f) + ((c & 4) ? dz[2] : 0.0f);
-			const float cw = b[3] + ((c & 1) ? dx[3] : 0.0f) + ((c & 2) ? dy[3] : 0.0f) + ((c & 4) ? dz[3] : 0.0f);
-			// Fail open conservatively if any AABB corner crosses behind the near plane.
-			if(!std::isfinite(cw) || cw <= 0.05f || !std::isfinite(cz) || cz <= 0.0f || cz >= cw){
-				++stats.invalid;
-				++stats.queryInvalid;
-				return false;
-			}
-			const float invW = 1.0f / cw;
-			const float sxp = (cx * invW + 1.0f) * halfHiz;
-			const float syp = (cy * invW + 1.0f) * halfHiz;
-			const float szp = cz * invW;
-			if(sxp < left) left = sxp;
-			if(sxp > right) right = sxp;
-			if(syp < bottom) bottom = syp;
-			if(syp > top) top = syp;
-			if(szp < nearDepth) nearDepth = szp;
-		}
-		if(!hizBoxHiddenEye(e, left, right, bottom, top, nearDepth))
+		if(!testAabbEye(e, m[e], minP, maxP))
 			return false;
 	}
 	return true;
@@ -250,8 +265,8 @@ void ingestGpuWorldOcclusion(const float32 *cells64x64, uint32 viewCount,
 		++stats.invalid;
 		return;
 	}
-	gpuHizMotionPad = std::min(10.0f, 1.0f + angleDeg * 0.75f + moveDist * 1.5f);
-	gpuHizAllowEdgeClamp = angleDeg < 1.5f && moveDist < 0.25f;
+	gpuHizMotionPad = WorldOcclusion::HizMotionPad(angleDeg, moveDist);
+	gpuHizAllowEdgeClamp = WorldOcclusion::HizAllowEdgeClamp(angleDeg, moveDist);
 
 	gpuHizViews = viewCount;
 	for(unsigned e = 0; e < viewCount; ++e)
@@ -385,17 +400,13 @@ bool32 isWorldOccludedNoAuxCheck(Atomic *a)
 	const auto started = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	++stats.candidates;
 	const Matrix *ltm = a->getFrame()->getLTM();
-	const float obj[16] = {
-		ltm->right.x, ltm->right.y, ltm->right.z, 0.0f,
-		ltm->up.x,    ltm->up.y,    ltm->up.z,    0.0f,
-		ltm->at.x,    ltm->at.y,    ltm->at.z,    0.0f,
-		ltm->pos.x,   ltm->pos.y,   ltm->pos.z,   1.0f
-	};
-	float m[2][16];
-	const unsigned views = gpuHizViews > 1 ? 2u : 1u;
-	for(unsigned e = 0; e < views; ++e)
-		multiply4x4(gpuHizClip[e], obj, m[e]);
-	const bool hidden = testAabbWithMatrix(m, h->orderMin, h->orderMax);
+	float mat[16];
+	multiply4x4Affine(gpuHizClip[0], ltm, mat);
+	bool hidden = testAabbEye(0, mat, h->orderMin, h->orderMax);
+	if(hidden && gpuHizViews > 1){
+		multiply4x4Affine(gpuHizClip[1], ltm, mat);
+		hidden = testAabbEye(1, mat, h->orderMin, h->orderMax);
+	}
 	if(hidden){
 		++stats.rejected;
 		stats.indices += h->totalNumIndex;

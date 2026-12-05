@@ -4501,9 +4501,9 @@ endFrame(void)
 		const HizPushConstants hizPush = {
 			{ (int32)gvk.sceneWidth, (int32)gvk.sceneHeight,
 			  (int32)gvk.sceneSamples, (int32)gvk.viewCount },
-			// On foot: ignore < 0.25m (hands/weapons). In vehicle/train: ignore < 3.5m
-			// (doors, glass, cabin pillars) so moving vehicle/train windows never occlude roads.
-			{ gPlayerInVehicle ? 0.9857f : 0.80f, 0.0f, 0.0f, 0.0f }
+			// On foot: ignore < 0.25m (hands/weapons). In vehicle/train: ignore < 2.5m
+			// (doors, glass, cabin pillars, hood) so moving vehicle/train windows never occlude roads.
+			{ gPlayerInVehicle ? 0.9800f : 0.80f, 0.0f, 0.0f, 0.0f }
 		};
 		vkCmdPushConstants(gvk.frameCommands, gvk.hizPipelineLayout,
 		                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(hizPush), &hizPush);
