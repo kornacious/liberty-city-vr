@@ -20,6 +20,8 @@
 #include "QuestHudNotifications.h"
 #include "QuestNativeSettings.h"
 #include "QuestSettingsMenu.h"
+#include "VrControllerProfiles.h"
+#include "VrControllerDiagram.h"
 #include "QuestSpeedometer.h"
 #include "QuestVehicleMirrors.h"
 #include "QuestMusic.h"
@@ -149,19 +151,47 @@ static bool gTouchRecenterShortcutDown;
 // is the player's own head, so looking behind turns the world around him, and
 // a crouch fires from the same click that recenters. CONTROLS hands back
 // either one for anyone who wants it.
-static int gVrStickLookBehind;
-static int gVrStickCrouch;
+static VrControllerProfiles::ProfileStore gVrProfileStore;
+static bool gVrControlsDeleteArmed;
+static int gVrDiagramLegendMode = VrControllerDiagram::LEGEND_ON_FOOT;
+static int gVrDiagramSelection;
+static bool gVrLeftTrackpadWasDown;
+static bool gVrRightTrackpadWasDown;
+
+static std::string
+VrProfilesIniPath(void)
+{
+	const char *root = platform::configurationRoot();
+	return (root && root[0]) ?
+		(std::string(root) + "/vr_input_profiles.ini") :
+		std::string("./vr_input_profiles.ini");
+}
+
+static std::string
+VrLegacySettingsIniPath(void)
+{
+	const char *root = platform::configurationRoot();
+	return (root && root[0]) ?
+		(std::string(root) + "/vr_settings.ini") :
+		std::string("./vr_settings.ini");
+}
+
+namespace androidgame { static void LoadVrSettings(void); }
 
 bool
 androidgame::VrStickLookBehindEnabled(void)
 {
-	return gVrStickLookBehind != 0;
+	androidgame::LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	return gVrProfileStore.ActiveProfile(ctrl).stickLookBehind;
 }
 
 bool
 androidgame::VrStickCrouchEnabled(void)
 {
-	return gVrStickCrouch != 0;
+	androidgame::LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	return gVrProfileStore.ActiveProfile(ctrl).stickCrouch;
 }
 
 // Rebuild the reference space around the pose being held now. Physical wheel
@@ -509,30 +539,49 @@ static int gQuestTurnMode;
 static int gQuestTurnSensitivityPercent = 100;
 static int gQuestHeadSteeringSensitivityPercent = 50;
 static int gQuestSnapTurnAngleDegrees = 30;
-// Button assignment, one entry per physical input, filled in by LoadVrSettings
-// and read through androidgame::VrPadBinding. The defaults reproduce the layout
-// the port shipped with. The triggers are in the table because the pad assembly
-// walks all of it, not because the CONTROLS page offers them: they are the
-// accelerator and the brake, and the weapon trigger on foot.
-static const int kVrPadBindingDefault[androidgame::VR_PAD_SOURCE_COUNT] = {
-	androidgame::VR_PAD_TARGET_CROSS,     // A
-	androidgame::VR_PAD_TARGET_CIRCLE,    // B
-	androidgame::VR_PAD_TARGET_SQUARE,    // X
-	androidgame::VR_PAD_TARGET_TRIANGLE,  // Y
-	androidgame::VR_PAD_TARGET_SQUARE,    // left trigger
-	androidgame::VR_PAD_TARGET_CROSS,     // right trigger
-	androidgame::VR_PAD_TARGET_L1,        // left grip
-	androidgame::VR_PAD_TARGET_R1,        // right grip
-	androidgame::VR_PAD_TARGET_L3,        // left stick click
-	androidgame::VR_PAD_TARGET_R3         // right stick click
+// Controls page rows are built dynamically for the active controller family.
+enum eVrControlsRowKind {
+	VR_CTRL_ROW_CONTROLLER = 0,
+	VR_CTRL_ROW_PROFILE,
+	VR_CTRL_ROW_DIAGRAM,
+	VR_CTRL_ROW_NEW_PROFILE,
+	VR_CTRL_ROW_DELETE_PROFILE,
+	VR_CTRL_ROW_BINDING,
+	VR_CTRL_ROW_LOOK_BEHIND,
+	VR_CTRL_ROW_CROUCH,
+	VR_CTRL_ROW_GRIP_FORCE_GATE,
+	VR_CTRL_ROW_GRIP_THRESHOLD,
+	VR_CTRL_ROW_BACK
 };
-static const char *const kVrPadBindingKey[androidgame::VR_PAD_SOURCE_COUNT] = {
-	"BindA", "BindB", "BindX", "BindY",
-	"BindLeftTrigger", "BindRightTrigger",
-	"BindLeftGrip", "BindRightGrip",
-	"BindLeftStickClick", "BindRightStickClick"
+
+struct VrControlsRow {
+	int kind;
+	int source;
 };
-static int gVrPadBinding[androidgame::VR_PAD_SOURCE_COUNT];
+
+static void
+BuildVrControlsRows(std::vector<VrControlsRow> &rows)
+{
+	rows.clear();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	const auto &desc = VrControllerProfiles::GetControllerDescriptor(ctrl);
+	rows.push_back({ VR_CTRL_ROW_CONTROLLER, -1 });
+	rows.push_back({ VR_CTRL_ROW_PROFILE, -1 });
+	rows.push_back({ VR_CTRL_ROW_DIAGRAM, -1 });
+	rows.push_back({ VR_CTRL_ROW_NEW_PROFILE, -1 });
+	rows.push_back({ VR_CTRL_ROW_DELETE_PROFILE, -1 });
+	for(int src = 0; src < VrControllerProfiles::INPUT_SOURCE_COUNT; ++src){
+		if(VrControllerProfiles::IsInputRemappable(ctrl, src))
+			rows.push_back({ VR_CTRL_ROW_BINDING, src });
+	}
+	rows.push_back({ VR_CTRL_ROW_LOOK_BEHIND, -1 });
+	rows.push_back({ VR_CTRL_ROW_CROUCH, -1 });
+	if(desc.supportsGripForce){
+		rows.push_back({ VR_CTRL_ROW_GRIP_FORCE_GATE, -1 });
+		rows.push_back({ VR_CTRL_ROW_GRIP_THRESHOLD, -1 });
+	}
+	rows.push_back({ VR_CTRL_ROW_BACK, -1 });
+}
 static int gVrMenuPage;
 static int gVrMenuSelection;
 static int gVrPdaSelection;
@@ -885,34 +934,7 @@ enum eVrLocomotionMenuItem {
 	VR_LOCOMOTION_ITEM_COUNT
 };
 
-// Which physical input each row of the CONTROLS page edits; the triggers are
-// deliberately absent. VrControlsRowSource maps a row back to its input.
-enum eVrControlsMenuItem {
-	VR_CONTROLS_LAYOUT = 0,
-	VR_CONTROLS_A,
-	VR_CONTROLS_B,
-	VR_CONTROLS_X,
-	VR_CONTROLS_Y,
-	VR_CONTROLS_LEFT_GRIP,
-	VR_CONTROLS_RIGHT_GRIP,
-	VR_CONTROLS_LEFT_STICK_CLICK,
-	VR_CONTROLS_RIGHT_STICK_CLICK,
-	VR_CONTROLS_LOOK_BEHIND,
-	VR_CONTROLS_CROUCH,
-	VR_CONTROLS_RESET,
-	VR_CONTROLS_BACK,
-	VR_CONTROLS_ITEM_COUNT
-};
-
-// SWAPPED HANDS is the reason the page exists: it moves jump and enter/exit to
-// the right controller and attack and sprint to the left, for players who read
-// the shipped layout as inverted.
-enum eVrControlsLayout {
-	VR_CONTROLS_LAYOUT_DEFAULT = 0,
-	VR_CONTROLS_LAYOUT_SWAPPED_HANDS,
-	VR_CONTROLS_LAYOUT_CUSTOM,
-	VR_CONTROLS_LAYOUT_COUNT
-};
+// Controls page row kinds and layouts are handled by BuildVrControlsRows.
 
 enum eQuestMovementOrientation {
 	QUEST_MOVEMENT_ORIENTATION_BODY = 0,
@@ -1696,17 +1718,8 @@ LoadVrSettings(void)
 			50, ".\\vr_settings.ini"), 25), 300);
 	gQuestSnapTurnAngleDegrees = Min(Max(GetPrivateProfileIntA("VR",
 		"SnapTurnAngleDegrees", 30, ".\\vr_settings.ini"), 15), 90);
-	gVrStickLookBehind = GetPrivateProfileIntA("VR", "StickLookBehind",
-		0, ".\\vr_settings.ini") != 0 ? 1 : 0;
-	gVrStickCrouch = GetPrivateProfileIntA("VR", "StickCrouch",
-		0, ".\\vr_settings.ini") != 0 ? 1 : 0;
-	// 100% is calibrated to match stock re3 on-street density for both
-	// pedestrians and vehicles within the VR spawn/retention rings.
 	const int defaultPedPercent = 100;
 	const int defaultCarPercent = 100;
-	// Down to nothing at all. Half density was the old floor, which
-	// left no way to actually empty a street -- for looking at one
-	// car, or for measuring anything against a stable frame.
 	gTrafficPedPercent = Min(Max(GetPrivateProfileIntA("VR",
 		"PedTrafficPercent", defaultPedPercent,
 		".\\vr_settings.ini"), 0), 300);
@@ -1733,16 +1746,7 @@ LoadVrSettings(void)
 	gVrWelcomePending = GetPrivateProfileIntA("VR", "WelcomeShown", 0,
 		".\\vr_settings.ini") == 0;
 	gVrWelcomeFirstRun = gVrWelcomePending;
-	// A binding out of range is an INI written by a different build; fall back
-	// to the shipped assignment for that input rather than to no button at all.
-	for(int source = 0; source < VR_PAD_SOURCE_COUNT; source++){
-		const int target = GetPrivateProfileIntA("VR",
-			kVrPadBindingKey[source], kVrPadBindingDefault[source],
-			".\\vr_settings.ini");
-		gVrPadBinding[source] =
-			target >= VR_PAD_TARGET_NONE && target < VR_PAD_TARGET_COUNT ?
-				target : kVrPadBindingDefault[source];
-	}
+	gVrProfileStore.Load(VrProfilesIniPath(), VrLegacySettingsIniPath());
 	ApplyTrafficSettings();
 	gVrSettingsLoaded = true;
 }
@@ -1937,107 +1941,188 @@ SaveXboxHeadFit(bool saveDefault=false)
 	}
 }
 
-static int
-VrControlsRowSource(int item)
-{
-	switch(item){
-	case VR_CONTROLS_A: return androidgame::VR_PAD_SOURCE_A;
-	case VR_CONTROLS_B: return androidgame::VR_PAD_SOURCE_B;
-	case VR_CONTROLS_X: return androidgame::VR_PAD_SOURCE_X;
-	case VR_CONTROLS_Y: return androidgame::VR_PAD_SOURCE_Y;
-	case VR_CONTROLS_LEFT_GRIP: return androidgame::VR_PAD_SOURCE_LEFT_GRIP;
-	case VR_CONTROLS_RIGHT_GRIP: return androidgame::VR_PAD_SOURCE_RIGHT_GRIP;
-	case VR_CONTROLS_LEFT_STICK_CLICK:
-		return androidgame::VR_PAD_SOURCE_LEFT_STICK_CLICK;
-	case VR_CONTROLS_RIGHT_STICK_CLICK:
-		return androidgame::VR_PAD_SOURCE_RIGHT_STICK_CLICK;
-	}
-	return -1;
-}
-
 const char *
 VrPadSourceName(int source)
 {
-	switch(source){
-	case androidgame::VR_PAD_SOURCE_A: return "A BUTTON";
-	case androidgame::VR_PAD_SOURCE_B: return "B BUTTON";
-	case androidgame::VR_PAD_SOURCE_X: return "X BUTTON";
-	case androidgame::VR_PAD_SOURCE_Y: return "Y BUTTON";
-	case androidgame::VR_PAD_SOURCE_LEFT_GRIP: return "LEFT GRIP";
-	case androidgame::VR_PAD_SOURCE_RIGHT_GRIP: return "RIGHT GRIP";
-	case androidgame::VR_PAD_SOURCE_LEFT_STICK_CLICK: return "LEFT STICK CLICK";
-	case androidgame::VR_PAD_SOURCE_RIGHT_STICK_CLICK:
-		return "RIGHT STICK CLICK";
-	}
-	return "UNKNOWN";
+	LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	return VrControllerProfiles::InputLabel(ctrl, source);
 }
 
-// The action is what the default controller setup does with that pad button on
-// foot; the pad button itself is spelled out beside it because the frontend can
-// still change what it means.
 static const char *
 VrPadTargetName(int target)
 {
-	switch(target){
-	case androidgame::VR_PAD_TARGET_SQUARE: return "JUMP [SQUARE]";
-	case androidgame::VR_PAD_TARGET_CROSS: return "SPRINT [CROSS]";
-	case androidgame::VR_PAD_TARGET_CIRCLE: return "ATTACK [CIRCLE]";
-	case androidgame::VR_PAD_TARGET_TRIANGLE: return "ENTER / EXIT [TRIANGLE]";
-	case androidgame::VR_PAD_TARGET_L1: return "PICK UP / RADIO [L1]";
-	case androidgame::VR_PAD_TARGET_R1: return "TARGET [R1]";
-	case androidgame::VR_PAD_TARGET_L2: return "PREVIOUS WEAPON [L2]";
-	case androidgame::VR_PAD_TARGET_R2: return "NEXT WEAPON [R2]";
-	case androidgame::VR_PAD_TARGET_L3: return "HORN / CROUCH [L3]";
-	case androidgame::VR_PAD_TARGET_R3: return "LOOK BEHIND [R3]";
-	}
-	return "UNUSED";
+	return VrControllerProfiles::ActionTargetName(target);
 }
 
 static void
-SavePadBinding(int source)
+FormatControllerSelectorLabel(char *out, size_t cap)
 {
-	SaveVrInteger(kVrPadBindingKey[source], gVrPadBinding[source]);
-}
-
-static const int kVrSwappedHandsBinding[androidgame::VR_PAD_SOURCE_COUNT] = {
-	androidgame::VR_PAD_TARGET_SQUARE,    // A
-	androidgame::VR_PAD_TARGET_TRIANGLE,  // B
-	androidgame::VR_PAD_TARGET_CROSS,     // X
-	androidgame::VR_PAD_TARGET_CIRCLE,    // Y
-	androidgame::VR_PAD_TARGET_SQUARE,    // left trigger
-	androidgame::VR_PAD_TARGET_CROSS,     // right trigger
-	androidgame::VR_PAD_TARGET_L1,        // left grip
-	androidgame::VR_PAD_TARGET_R1,        // right grip
-	androidgame::VR_PAD_TARGET_L3,        // left stick click
-	androidgame::VR_PAD_TARGET_R3         // right stick click
-};
-
-static bool
-PadBindingsMatch(const int *layout)
-{
-	for(int source = 0; source < androidgame::VR_PAD_SOURCE_COUNT; source++)
-		if(gVrPadBinding[source] != layout[source])
-			return false;
-	return true;
-}
-
-static int
-CurrentControlsLayout(void)
-{
-	if(PadBindingsMatch(kVrPadBindingDefault))
-		return VR_CONTROLS_LAYOUT_DEFAULT;
-	if(PadBindingsMatch(kVrSwappedHandsBinding))
-		return VR_CONTROLS_LAYOUT_SWAPPED_HANDS;
-	return VR_CONTROLS_LAYOUT_CUSTOM;
-}
-
-static void
-ApplyControlsLayout(const int *layout)
-{
-	for(int source = 0; source < androidgame::VR_PAD_SOURCE_COUNT; source++){
-		gVrPadBinding[source] = layout[source];
-		SavePadBinding(source);
+	const auto mode = gVrProfileStore.SelectionMode();
+	if(mode == VrControllerProfiles::CONTROLLER_SELECT_AUTO){
+		const auto &det = VrControllerProfiles::GetControllerDescriptor(
+			gVrProfileStore.DetectedController());
+		snprintf(out, cap, "AUTO (%s)", det.displayName);
+	}else{
+		const auto &eff = VrControllerProfiles::GetControllerDescriptor(
+			gVrProfileStore.EffectiveController());
+		snprintf(out, cap, "%s", eff.displayName);
 	}
+}
+
+void
+VrNotifyDetectedController(int controllerType, bool known)
+{
+	LoadVrSettings();
+	gVrProfileStore.SetDetectedController(
+		VrControllerProfiles::ClampControllerType(controllerType), known);
+}
+
+void
+VrResolveActivePadInput(PadInput &pad)
+{
+	LoadVrSettings();
+	pad.rawLeftGrip = pad.leftGrip;
+	pad.rawRightGrip = pad.rightGrip;
+	pad.rawMenu = pad.menu;
+
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	const auto &profile = gVrProfileStore.ActiveProfile(ctrl);
+	const auto &desc = VrControllerProfiles::GetControllerDescriptor(ctrl);
+
+	gVrLeftTrackpadWasDown = VrControllerProfiles::EvaluateTrackpadClick(
+		gVrLeftTrackpadWasDown, pad.leftTrackpadForce,
+		profile.trackpadForceThresholdPercent);
+	gVrRightTrackpadWasDown = VrControllerProfiles::EvaluateTrackpadClick(
+		gVrRightTrackpadWasDown, pad.rightTrackpadForce,
+		profile.trackpadForceThresholdPercent);
+	pad.leftTrackpadClick = gVrLeftTrackpadWasDown;
+	pad.rightTrackpadClick = gVrRightTrackpadWasDown;
+
+	pad.leftGrip = VrControllerProfiles::ComputeEffectiveGrip(
+		profile, pad.rawLeftGrip, pad.leftGripForce);
+	pad.rightGrip = VrControllerProfiles::ComputeEffectiveGrip(
+		profile, pad.rawRightGrip, pad.rightGripForce);
+
+	auto sourcePressed = [&](int source) -> bool {
+		switch(source){
+		case VrControllerProfiles::INPUT_RIGHT_FACE_PRIMARY:   return pad.a;
+		case VrControllerProfiles::INPUT_RIGHT_FACE_SECONDARY: return pad.b;
+		case VrControllerProfiles::INPUT_LEFT_FACE_PRIMARY:    return pad.x;
+		case VrControllerProfiles::INPUT_LEFT_FACE_SECONDARY:  return pad.y;
+		case VrControllerProfiles::INPUT_LEFT_GRIP:            return pad.leftGrip >= 0.55f;
+		case VrControllerProfiles::INPUT_RIGHT_GRIP:           return pad.rightGrip >= 0.55f;
+		case VrControllerProfiles::INPUT_LEFT_STICK_CLICK:     return pad.leftStickClick;
+		case VrControllerProfiles::INPUT_RIGHT_STICK_CLICK:    return pad.rightStickClick;
+		case VrControllerProfiles::INPUT_LEFT_TRACKPAD_CLICK:  return pad.leftTrackpadClick;
+		case VrControllerProfiles::INPUT_RIGHT_TRACKPAD_CLICK: return pad.rightTrackpadClick;
+		case VrControllerProfiles::INPUT_LEFT_MENU:            return pad.rawMenu;
+		default: return false;
+		}
+	};
+
+	bool pausePressed = false;
+	for(int src = 0; src < VrControllerProfiles::INPUT_SOURCE_COUNT; ++src){
+		if((desc.supportedInputMask & VrControllerProfiles::InputBit(src)) == 0)
+			continue;
+		if(profile.bindings[src] == VrControllerProfiles::ACTION_PAUSE_MENU &&
+		   sourcePressed(src)){
+			pausePressed = true;
+			break;
+		}
+	}
+	if((VrMenuConsumesInput() || FrontEndMenuManager.m_bMenuActive) && pad.rawMenu)
+		pausePressed = true;
+	pad.menu = pausePressed;
+}
+
+int
+VrGetEffectiveControllerType(void)
+{
+	LoadVrSettings();
+	return static_cast<int>(gVrProfileStore.EffectiveController());
+}
+
+int
+VrGetDetectedControllerType(void)
+{
+	LoadVrSettings();
+	return static_cast<int>(gVrProfileStore.DetectedController());
+}
+
+bool
+VrIsDetectedControllerKnown(void)
+{
+	LoadVrSettings();
+	return gVrProfileStore.IsDetectedControllerKnown();
+}
+
+bool
+VrControlsCanDeleteActiveProfile(void)
+{
+	LoadVrSettings();
+	return gVrProfileStore.CanDeleteActiveProfile(gVrProfileStore.EffectiveController());
+}
+
+bool
+VrControlsIsDeleteProfileRow(int rowIndex)
+{
+	LoadVrSettings();
+	std::vector<VrControlsRow> rows;
+	BuildVrControlsRows(rows);
+	return rowIndex >= 0 && rowIndex < static_cast<int>(rows.size()) &&
+	       rows[rowIndex].kind == VR_CTRL_ROW_DELETE_PROFILE;
+}
+
+const char *
+VrControlsActiveProfileName(void)
+{
+	LoadVrSettings();
+	return gVrProfileStore.ActiveProfile(gVrProfileStore.EffectiveController()).name.c_str();
+}
+
+bool
+VrControlsDeleteActiveProfileConfirmed(void)
+{
+	LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	const bool ok = gVrProfileStore.DeleteActiveProfile(ctrl);
+	if(ok){
+		gVrProfileStore.Save(VrProfilesIniPath());
+		gVrControlsDeleteArmed = false;
+	}
+	return ok;
+}
+
+void
+VrDiagramCycleController(int direction)
+{
+	LoadVrSettings();
+	const int cur = static_cast<int>(gVrProfileStore.EffectiveController());
+	const int step = direction < 0 ? -1 : 1;
+	const int next = (cur + VrControllerProfiles::CONTROLLER_COUNT + step) %
+	                 VrControllerProfiles::CONTROLLER_COUNT;
+	gVrProfileStore.SetSelectionMode(
+		static_cast<VrControllerProfiles::ControllerSelectionMode>(next + 1));
+	gVrProfileStore.Save(VrProfilesIniPath());
+}
+
+void
+VrDiagramCycleProfile(int direction)
+{
+	LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	if(gVrProfileStore.CycleActiveProfile(ctrl, direction))
+		gVrProfileStore.Save(VrProfilesIniPath());
+}
+
+void
+VrDiagramToggleLegendMode(void)
+{
+	gVrDiagramLegendMode =
+		(gVrDiagramLegendMode == VrControllerDiagram::LEGEND_ON_FOOT) ?
+		VrControllerDiagram::LEGEND_VEHICLE :
+		VrControllerDiagram::LEGEND_ON_FOOT;
 }
 
 static void
@@ -2427,6 +2512,7 @@ CurrentMenuSelection(void)
 	case VR_MENU_PAGE_LOCOMOTION: return &gVrLocomotionSelection;
 	case VR_MENU_PAGE_HEAD_CALIBRATION: return &gVrHeadCalibrationSelection;
 	case VR_MENU_PAGE_CONTROLS: return &gVrControlsSelection;
+	case VR_MENU_PAGE_CONTROLLER_DIAGRAM: return &gVrDiagramSelection;
 	case VR_MENU_PAGE_CALIBRATION: return &gVrCalibrationSelection;
 	case VR_MENU_PAGE_HOLSTERS: return &gVrHolsterSelection;
 	case VR_MENU_PAGE_CHEATS:
@@ -2471,7 +2557,12 @@ CurrentMenuItemCount(void)
 			OculusVR::GetQuestVehicleCalibrationItemCount()+1);
 	case VR_MENU_PAGE_LOCOMOTION: return VR_LOCOMOTION_ITEM_COUNT;
 	case VR_MENU_PAGE_HEAD_CALIBRATION: return QuestHeadCalibration::COUNT;
-	case VR_MENU_PAGE_CONTROLS: return VR_CONTROLS_ITEM_COUNT;
+	case VR_MENU_PAGE_CONTROLS: {
+		std::vector<VrControlsRow> rows;
+		BuildVrControlsRows(rows);
+		return static_cast<int>(rows.size());
+	}
+	case VR_MENU_PAGE_CONTROLLER_DIAGRAM: return 1;
 	case VR_MENU_PAGE_CALIBRATION: return VrWeaponCalibrationMenu::Count(gVrCalibrationGroup);
 	case VR_MENU_PAGE_HOLSTERS:
 		return OculusVR::GetQuestHolsterPointCount()+3;
@@ -2714,6 +2805,13 @@ ReturnFromCurrentMenuPage(void)
 		gVrOptimizationSelection = VR_OPT_SIMULATION;
 		return;
 	}
+	if(gVrMenuPage == VR_MENU_PAGE_CONTROLLER_DIAGRAM){
+		gVrControlsDeleteArmed = false;
+		gVrMenuPage = VR_MENU_PAGE_CONTROLS;
+		return;
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_CONTROLS)
+		gVrControlsDeleteArmed = false;
 	if(gVrMenuPage == VR_MENU_PAGE_HEAD_CALIBRATION){
 		gVrMenuPage=VR_MENU_PAGE_LOCOMOTION; return;
 	}
@@ -4305,36 +4403,97 @@ VrDebugUpdate(const PadInput &in)
 		}else if(gVrMenuPage == VR_MENU_PAGE_CONTROLS &&
 		         (positivePulse || decreasePulse)){
 			const int direction = decreasePulse ? -1 : 1;
-			const int source = VrControlsRowSource(gVrControlsSelection);
-			if(source >= 0){
-				// NONE is a real choice here: it is how a player switches an
-				// input off, and the row it belongs to says UNUSED.
-				int target = gVrPadBinding[source]+direction;
-				if(target < VR_PAD_TARGET_NONE)
-					target = VR_PAD_TARGET_COUNT-1;
-				if(target >= VR_PAD_TARGET_COUNT)
-					target = VR_PAD_TARGET_NONE;
-				gVrPadBinding[source] = target;
-				SavePadBinding(source);
-			}else if(gVrControlsSelection == VR_CONTROLS_LAYOUT){
-				// CUSTOM describes an assignment, it is not one to step into:
-				// the row cycles between the two layouts that are.
-				ApplyControlsLayout(
-					CurrentControlsLayout() ==
-						VR_CONTROLS_LAYOUT_DEFAULT ?
-						kVrSwappedHandsBinding :
-						kVrPadBindingDefault);
-			}else if(gVrControlsSelection == VR_CONTROLS_LOOK_BEHIND){
-				gVrStickLookBehind = !gVrStickLookBehind;
-				SaveVrInteger("StickLookBehind", gVrStickLookBehind);
-			}else if(gVrControlsSelection == VR_CONTROLS_CROUCH){
-				gVrStickCrouch = !gVrStickCrouch;
-				SaveVrInteger("StickCrouch", gVrStickCrouch);
-			}else if(gVrControlsSelection == VR_CONTROLS_RESET){
-				ApplyControlsLayout(kVrPadBindingDefault);
-			}else if(gVrControlsSelection == VR_CONTROLS_BACK){
-				gVrMenuPage = VR_MENU_PAGE_SETTINGS;
+			std::vector<VrControlsRow> rows;
+			BuildVrControlsRows(rows);
+			if(gVrControlsSelection >= 0 &&
+			   gVrControlsSelection < static_cast<int>(rows.size())){
+				const VrControlsRow row = rows[gVrControlsSelection];
+				const auto ctrl = gVrProfileStore.EffectiveController();
+				const auto &profile = gVrProfileStore.ActiveProfile(ctrl);
+				if(row.kind != VR_CTRL_ROW_DELETE_PROFILE)
+					gVrControlsDeleteArmed = false;
+
+				switch(row.kind){
+				case VR_CTRL_ROW_CONTROLLER: {
+					const int cur = static_cast<int>(gVrProfileStore.SelectionMode());
+					const int next = (cur + VrControllerProfiles::CONTROLLER_SELECT_COUNT + direction) %
+					                 VrControllerProfiles::CONTROLLER_SELECT_COUNT;
+					gVrProfileStore.SetSelectionMode(
+						static_cast<VrControllerProfiles::ControllerSelectionMode>(next));
+					gVrProfileStore.Save(VrProfilesIniPath());
+					break;
+				}
+				case VR_CTRL_ROW_PROFILE:
+					if(gVrProfileStore.CycleActiveProfile(ctrl, direction))
+						gVrProfileStore.Save(VrProfilesIniPath());
+					break;
+				case VR_CTRL_ROW_DIAGRAM:
+					if(selectPulse || increasePulse){
+						gVrMenuPage = VR_MENU_PAGE_CONTROLLER_DIAGRAM;
+						gVrDiagramSelection = 0;
+					}
+					break;
+				case VR_CTRL_ROW_NEW_PROFILE:
+					if(selectPulse || increasePulse){
+						if(gVrProfileStore.CreateProfileFromDefault(ctrl) > 0)
+							gVrProfileStore.Save(VrProfilesIniPath());
+					}
+					break;
+				case VR_CTRL_ROW_DELETE_PROFILE:
+					if(!decreasePulse && gVrProfileStore.CanDeleteActiveProfile(ctrl)){
+						if(!gVrControlsDeleteArmed){
+							gVrControlsDeleteArmed = true;
+						}else if(gVrProfileStore.DeleteActiveProfile(ctrl)){
+							gVrProfileStore.Save(VrProfilesIniPath());
+							gVrControlsDeleteArmed = false;
+						}
+					}else{
+						gVrControlsDeleteArmed = false;
+					}
+					break;
+				case VR_CTRL_ROW_BINDING:
+					if(gVrProfileStore.CanEditActiveProfile(ctrl) && row.source >= 0){
+						int target = profile.bindings[row.source] + direction;
+						if(target < VrControllerProfiles::ACTION_NONE)
+							target = VrControllerProfiles::ACTION_TARGET_COUNT - 1;
+						if(target >= VrControllerProfiles::ACTION_TARGET_COUNT)
+							target = VrControllerProfiles::ACTION_NONE;
+						if(gVrProfileStore.SetBinding(ctrl, row.source, target))
+							gVrProfileStore.Save(VrProfilesIniPath());
+					}
+					break;
+				case VR_CTRL_ROW_LOOK_BEHIND:
+					if(gVrProfileStore.SetStickLookBehind(ctrl, !profile.stickLookBehind))
+						gVrProfileStore.Save(VrProfilesIniPath());
+					break;
+				case VR_CTRL_ROW_CROUCH:
+					if(gVrProfileStore.SetStickCrouch(ctrl, !profile.stickCrouch))
+						gVrProfileStore.Save(VrProfilesIniPath());
+					break;
+				case VR_CTRL_ROW_GRIP_FORCE_GATE:
+					if(gVrProfileStore.SetGripForceGate(ctrl, !profile.gripForceGate))
+						gVrProfileStore.Save(VrProfilesIniPath());
+					break;
+				case VR_CTRL_ROW_GRIP_THRESHOLD:
+					if(profile.gripForceGate){
+						if(gVrProfileStore.SetGripThresholdPercent(ctrl,
+							profile.gripThresholdPercent + direction * 5))
+							gVrProfileStore.Save(VrProfilesIniPath());
+					}
+					break;
+				case VR_CTRL_ROW_BACK:
+					gVrMenuPage = VR_MENU_PAGE_SETTINGS;
+					break;
+				}
 			}
+		}else if(gVrMenuPage == VR_MENU_PAGE_CONTROLLER_DIAGRAM &&
+		         (positivePulse || decreasePulse)){
+			if(selectPulse)
+				androidgame::VrDiagramToggleLegendMode();
+			else if(increasePulse)
+				androidgame::VrDiagramCycleController(1);
+			else if(decreasePulse)
+				androidgame::VrDiagramCycleController(-1);
 		}else if(gVrMenuPage == VR_MENU_PAGE_CALIBRATION && (positivePulse || decreasePulse)){
 			using namespace VrWeaponCalibrationMenu;
 			const int row = gVrCalibrationSelection;
@@ -4421,6 +4580,8 @@ VrDebugUpdate(const PadInput &in)
 				ReturnFromCurrentMenuPage();
 			}
 		}
+		if(actionSelection != previousSelection)
+			gVrControlsDeleteArmed = false;
 		PlaySharedSettingsFeedback(previousPage, actionSelection, itemCount,
 			positivePulse || decreasePulse, backPulse, actionSelection != previousSelection);
 		gVrMenuBackDown = back;
@@ -5739,32 +5900,138 @@ DrawQuestHeadCalibrationPage(void)
 static void
 DrawQuestControlsPage(void)
 {
-	static const char *const layoutNames[VR_CONTROLS_LAYOUT_COUNT] = {
-		"DEFAULT", "SWAPPED HANDS", "CUSTOM"
-	};
+	LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	const auto &profile = gVrProfileStore.ActiveProfile(ctrl);
+	const bool editable = gVrProfileStore.CanEditActiveProfile(ctrl);
+
 	BeginFullVrMenuPage("CONTROLS",
-		"ON FOOT BUTTONS - DRIVING AND WEAPON GESTURES ARE FIXED");
-	char rows[VR_CONTROLS_ITEM_COUNT][112];
-	snprintf(rows[VR_CONTROLS_LAYOUT], sizeof(rows[0]),
-		"LAYOUT  < %s >", layoutNames[CurrentControlsLayout()]);
-	for(int item = VR_CONTROLS_A; item <= VR_CONTROLS_RIGHT_STICK_CLICK;
-	    item++){
-		const int source = VrControlsRowSource(item);
-		snprintf(rows[item], sizeof(rows[0]), "%s  < %s >",
-			VrPadSourceName(source),
-			VrPadTargetName(gVrPadBinding[source]));
+		profile.isDefault ?
+			"DEFAULT PROFILE IS LOCKED - CREATE NEW PROFILE TO REMAP" :
+			"ON FOOT BUTTONS - DRIVING AND WEAPON GESTURES ARE FIXED");
+
+	std::vector<VrControlsRow> rows;
+	BuildVrControlsRows(rows);
+
+	const int total = static_cast<int>(rows.size());
+	const int visibleWindow = 12;
+	const int first = gNativeSettingsPage ? 0 : (gVrControlsSelection / visibleWindow) * visibleWindow;
+	const int last = gNativeSettingsPage ? total : Min(total, first + visibleWindow);
+
+	char ctrlLabel[64];
+	FormatControllerSelectorLabel(ctrlLabel, sizeof(ctrlLabel));
+
+	for(int idx = first; idx < last; ++idx){
+		const VrControlsRow row = rows[idx];
+		char line[112];
+		bool available = true;
+		switch(row.kind){
+		case VR_CTRL_ROW_CONTROLLER:
+			snprintf(line, sizeof(line), "CONTROLLER  < %s >", ctrlLabel);
+			break;
+		case VR_CTRL_ROW_PROFILE:
+			if(profile.isDefault)
+				snprintf(line, sizeof(line), "PROFILE  < DEFAULT (LOCKED) >");
+			else
+				snprintf(line, sizeof(line), "PROFILE  < %s >", profile.name.c_str());
+			break;
+		case VR_CTRL_ROW_DIAGRAM:
+			strcpy(line, "CONTROLLER DIAGRAM  < VIEW >");
+			break;
+		case VR_CTRL_ROW_NEW_PROFILE:
+			available = gVrProfileStore.CanCreateProfile(ctrl);
+			snprintf(line, sizeof(line), "NEW PROFILE (COPY DEFAULT)  < %s >",
+			         available ? "CREATE" : "FULL");
+			break;
+		case VR_CTRL_ROW_DELETE_PROFILE:
+			available = gVrProfileStore.CanDeleteActiveProfile(ctrl);
+			if(!available)
+				strcpy(line, "DELETE PROFILE");
+			else if(gVrControlsDeleteArmed)
+				strcpy(line, "DELETE PROFILE  < CONFIRM? >");
+			else
+				strcpy(line, "DELETE PROFILE");
+			break;
+		case VR_CTRL_ROW_BINDING:
+			available = editable;
+			snprintf(line, sizeof(line), "%s  < %s >",
+			         VrPadSourceName(row.source),
+			         VrPadTargetName(profile.bindings[row.source]));
+			break;
+		case VR_CTRL_ROW_LOOK_BEHIND:
+			available = editable;
+			snprintf(line, sizeof(line), "R3 LOOKS BEHIND  < %s >",
+			         profile.stickLookBehind ? "ON" : "OFF");
+			break;
+		case VR_CTRL_ROW_CROUCH:
+			available = editable;
+			snprintf(line, sizeof(line), "L3 CROUCHES  < %s >",
+			         profile.stickCrouch ? "ON" : "OFF");
+			break;
+		case VR_CTRL_ROW_GRIP_FORCE_GATE:
+			available = editable;
+			snprintf(line, sizeof(line), "INDEX GRIP FORCE GATE  < %s >",
+			         profile.gripForceGate ? "ON" : "OFF");
+			break;
+		case VR_CTRL_ROW_GRIP_THRESHOLD:
+			available = editable && profile.gripForceGate;
+			snprintf(line, sizeof(line), "GRIP FORCE THRESHOLD  < %d%% >",
+			         profile.gripThresholdPercent);
+			break;
+		case VR_CTRL_ROW_BACK:
+		default:
+			strcpy(line, "BACK TO SETTINGS");
+			break;
+		}
+		DrawFullVrMenuRow(line, 162 + (idx - first) * 42, 2,
+		                  idx == gVrControlsSelection, available);
 	}
-	snprintf(rows[VR_CONTROLS_LOOK_BEHIND], sizeof(rows[0]),
-		"R3 LOOKS BEHIND  < %s >", gVrStickLookBehind ? "ON" : "OFF");
-	snprintf(rows[VR_CONTROLS_CROUCH], sizeof(rows[0]),
-		"L3 CROUCHES  < %s >", gVrStickCrouch ? "ON" : "OFF");
-	strcpy(rows[VR_CONTROLS_RESET], "RESET TO DEFAULTS");
-	strcpy(rows[VR_CONTROLS_BACK], "BACK TO SETTINGS");
-	for(int item = 0; item < VR_CONTROLS_ITEM_COUNT; item++)
-		DrawFullVrMenuRow(rows[item], 185+item*46, 3,
-			item == gVrControlsSelection);
+	if(!gNativeSettingsPage && total > visibleWindow){
+		char pageBuf[32];
+		snprintf(pageBuf, sizeof(pageBuf), "PAGE %d / %d",
+		         (first / visibleWindow) + 1,
+		         (total + visibleWindow - 1) / visibleWindow);
+		DrawVrMenuText(pageBuf, VR_MENU_WIDTH/2, 676, 2, 255, 205, 90);
+	}
 	DrawVrMenuText(
 		"LEFT STICK SELECT   L2 PREVIOUS   R2 OR A NEXT   B BACK",
+		VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
+}
+
+static void
+DrawQuestControllerDiagramPage(void)
+{
+	LoadVrSettings();
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	const auto &profile = gVrProfileStore.ActiveProfile(ctrl);
+	const bool isDetected = gVrProfileStore.IsDetectedControllerKnown() &&
+	                        ctrl == gVrProfileStore.DetectedController();
+
+	BeginFullVrMenuPage("CONTROLLER DIAGRAM",
+		"LIVE BUTTON MAP FOR ACTIVE PROFILE");
+
+#if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+	if(gNativeSettingsPage){
+		gNativeSettingsPage->controllerDiagram = true;
+		gNativeSettingsPage->diagramController = static_cast<int>(ctrl);
+		gNativeSettingsPage->diagramLegendMode = gVrDiagramLegendMode;
+		gNativeSettingsPage->diagramDetected = isDetected;
+		gNativeSettingsPage->diagramProfile = profile;
+		return;
+	}
+#endif
+	VrControllerDiagram::RenderRequest req;
+	req.controller = ctrl;
+	req.profile = profile;
+	req.legendMode = VrControllerDiagram::ClampLegendMode(gVrDiagramLegendMode);
+	req.isDetectedController = isDetected;
+	req.showHeader = true;
+	VrControllerDiagram::Render(
+		gVrMenuPixels, VR_MENU_WIDTH, VR_MENU_HEIGHT,
+		44, 134, VR_MENU_WIDTH - 88, 548,
+		req, VrControllerDiagram::MakeVrOverlayPalette());
+	DrawVrMenuText(
+		"L2 / R2 CONTROLLER   A ON-FOOT / VEHICLE   B BACK",
 		VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
 }
 
@@ -6196,6 +6463,9 @@ DrawSharedSettingsPage()
 			break;
 		case VR_MENU_PAGE_CONTROLS:
 			DrawQuestControlsPage();
+			break;
+		case VR_MENU_PAGE_CONTROLLER_DIAGRAM:
+			DrawQuestControllerDiagramPage();
 			break;
 		case VR_MENU_PAGE_CALIBRATION:
 			DrawQuestWeaponCalibrationPage();
@@ -7298,15 +7568,18 @@ VrPadBinding(int source)
 	LoadVrSettings();
 	if(source < 0 || source >= VR_PAD_SOURCE_COUNT)
 		return VR_PAD_TARGET_NONE;
-	return gVrPadBinding[source];
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	return gVrProfileStore.ActiveProfile(ctrl).bindings[source];
 }
 
 int
 VrPadBindingDefault(int source)
 {
+	LoadVrSettings();
 	if(source < 0 || source >= VR_PAD_SOURCE_COUNT)
 		return VR_PAD_TARGET_NONE;
-	return kVrPadBindingDefault[source];
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	return gVrProfileStore.DefaultProfile(ctrl).bindings[source];
 }
 
 float

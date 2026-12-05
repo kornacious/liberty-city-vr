@@ -2,16 +2,64 @@
 #if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestNativeSettings.h"
 #include "QuestVrLocalization.h"
+#include "VrControllerDiagram.h"
 #include "Frontend.h"
 #include "Font.h"
 #include "Sprite2d.h"
 #include "Text.h"
 #include "ModelSets.h"
 #include <stdio.h>
+#include <cstring>
 
 namespace androidgame {
 static float X(float value) { return value*SCREEN_WIDTH/640.0f; }
 static float Y(float value) { return value*SCREEN_HEIGHT/448.0f; }
+
+static constexpr int kDiagramTexW = 768;
+static constexpr int kDiagramTexH = 384;
+static RwRaster *gDiagramRaster = nil;
+static RwTexture *gDiagramTexture = nil;
+static uint8_t gDiagramPixels[kDiagramTexW * kDiagramTexH * 4];
+static uint64_t gDiagramHash = 0;
+
+static RwTexture *UpdateControllerDiagramTexture(const QuestNativeSettings::Page &page)
+{
+    if(!gDiagramRaster || !gDiagramTexture) {
+        gDiagramRaster = RwRasterCreate(kDiagramTexW, kDiagramTexH, 32,
+                                        rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+        if(!gDiagramRaster) return nil;
+        gDiagramTexture = RwTextureCreate(gDiagramRaster);
+        if(!gDiagramTexture) {
+            RwRasterDestroy(gDiagramRaster);
+            gDiagramRaster = nil;
+            return nil;
+        }
+        RwTextureSetFilterMode(gDiagramTexture, rwFILTERLINEAR);
+        gDiagramHash = 0;
+    }
+
+    VrControllerDiagram::RenderRequest req;
+    req.controller = VrControllerProfiles::ClampControllerType(page.diagramController);
+    req.profile = page.diagramProfile;
+    req.legendMode = VrControllerDiagram::ClampLegendMode(page.diagramLegendMode);
+    req.isDetectedController = page.diagramDetected;
+    req.showHeader = true;
+
+    const uint64_t hash = VrControllerDiagram::HashRequest(req);
+    if(hash != gDiagramHash) {
+        VrControllerDiagram::Render(
+            gDiagramPixels, kDiagramTexW, kDiagramTexH,
+            0, 0, kDiagramTexW, kDiagramTexH,
+            req, VrControllerDiagram::MakeNativeMenuPalette());
+        uint8_t *dst = RwRasterLock(gDiagramRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+        if(dst) {
+            std::memcpy(dst, gDiagramPixels, sizeof(gDiagramPixels));
+            RwRasterUnlock(gDiagramRaster);
+            gDiagramHash = hash;
+        }
+    }
+    return gDiagramTexture;
+}
 
 static void NativeText(const std::string &text, float x, float y,
                        float scaleX, float scaleY, const CRGBA &colour,
@@ -59,6 +107,20 @@ void VrDrawNativeSettings()
     NativeText(QuestVrLoc::Translate(lang, page.heading), 600, 355, MENUHEADER_WIDTH, MENUHEADER_HEIGHT, CRGBA(0,0,0,255), true);
     CFont::SetFontStyle(FONT_BANK);
     NativeText(QuestVrLoc::Translate(lang, page.subtitle), 110, 32, SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(210,190,145,255));
+    if(page.controllerDiagram) {
+        if(RwTexture *tex = UpdateControllerDiagramTexture(page)) {
+            CSprite2d diagramSprite;
+            diagramSprite.m_pTexture = tex;
+            diagramSprite.Draw(CRect(X(24), Y(50), X(616), Y(340)), CRGBA(255,255,255,255));
+            diagramSprite.m_pTexture = nil;
+        }
+        CFont::SetFontStyle(FONT_BANK);
+        NativeText(QuestVrLoc::Translate(lang, "L2 / R2 CONTROLLER   A ON-FOOT / VEHICLE   B BACK"),
+                   40.0f, 420, SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(210,190,145,255));
+        CFont::DrawFonts();
+        CFont::SetRightJustifyOff();
+        return;
+    }
     CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
     const int first = page.First();
     const bool showRadioStrip = page.radioStation >= 0 && first == 0;

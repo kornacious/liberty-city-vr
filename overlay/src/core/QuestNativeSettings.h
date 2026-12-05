@@ -1,4 +1,5 @@
 #pragma once
+#include "VrControllerProfiles.h"
 #include <string>
 #include <vector>
 
@@ -27,6 +28,11 @@ struct Row {
 struct Page {
     bool categories = false;
     bool showStatusNotes = false;
+    bool controllerDiagram = false;
+    int diagramController = 0;
+    int diagramLegendMode = 0;
+    bool diagramDetected = false;
+    VrControllerProfiles::InputProfile diagramProfile;
     int radioStation = -1;
     bool customRadioAvailable = false;
     std::string heading, subtitle;

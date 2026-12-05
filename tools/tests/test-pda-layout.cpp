@@ -19,9 +19,10 @@ int main() {
 	static_assert(PageAudio == VR_MENU_PAGE_AUDIO, "PageAudio mismatch");
 	static_assert(PageTriPack == VR_MENU_PAGE_TRI_PACK, "PageTriPack mismatch");
 	static_assert(PagePda == VR_MENU_PAGE_PDA, "PagePda mismatch");
+	static_assert(PageControllerDiagram == VR_MENU_PAGE_CONTROLLER_DIAGRAM, "PageControllerDiagram mismatch");
 
 	// Every non-root settings page must map to one of the 8 top tabs.
-	for(int page = VR_MENU_PAGE_GRAPHICS; page <= VR_MENU_PAGE_PDA; ++page) {
+	for(int page = VR_MENU_PAGE_GRAPHICS; page <= VR_MENU_PAGE_CONTROLLER_DIAGRAM; ++page) {
 		int t = -1, s = -1;
 		assert(FindTabForPage(page, t, s));
 		assert(t >= 0 && t < TopTabCount);

@@ -490,16 +490,21 @@ namespace androidgame {
 void
 SetPadInput(const PadInput &input)
 {
+	PadInput resolved = input;
+	VrNotifyDetectedController(resolved.detectedController,
+	                           resolved.detectedControllerKnown);
+	VrResolveActivePadInput(resolved);
+
 	const bool oldL3 = gPadInput.leftStickClick;
 	gVrRawCrouchJustDown =
-		input.leftStickClick && !oldL3;
+		resolved.leftStickClick && !oldL3;
 
 	// A physical L3 rising edge can be queried by several game systems during
 	// the same frame. Reset the consume latch only for a NEW physical press.
 	if(gVrRawCrouchJustDown)
 		gVrRawCrouchConsumed = false;
 
-	gPadInput = input;
+	gPadInput = resolved;
 }
 
 bool
@@ -547,12 +552,12 @@ VrControlPrompt(int action)
 			return "Twist the right handlebar grip";
 		return mode == 3 ? "Right Stick Up" : "Right Trigger";
 	case VEHICLE_BRAKE: return mode == 3 ? "Right Stick Down" : "Left Trigger";
-	case VEHICLE_HANDBRAKE: return "A Button";
+	case VEHICLE_HANDBRAKE: return VrPadSourceName(VR_PAD_SOURCE_A);
 	case TOGGLE_SUBMISSIONS: return "Right Stick Click";
 	case VEHICLE_ENTER_EXIT:
 		return bound(mode == 2 ? VR_PAD_TARGET_L1 : VR_PAD_TARGET_TRIANGLE);
 	case VEHICLE_CHANGE_RADIO_STATION:
-		if(OculusVR::IsVrRadioControlActive()) return "X Button";
+		if(OculusVR::IsVrRadioControlActive()) return VrPadSourceName(VR_PAD_SOURCE_X);
 		if(mode == 1) return "Vehicle radio controls";
 		return bound(mode == 2 ? VR_PAD_TARGET_L3 :
 			mode == 3 ? VR_PAD_TARGET_CIRCLE : VR_PAD_TARGET_L1);
@@ -561,17 +566,17 @@ VrControlPrompt(int action)
 		return bound(mode == 1 ? VR_PAD_TARGET_L1 :
 			mode == 2 ? VR_PAD_TARGET_R1 : VR_PAD_TARGET_L3);
 	case VEHICLE_FIREWEAPON:
-		if(remote) return "A Button";
+		if(remote) return VrPadSourceName(VR_PAD_SOURCE_A);
 		if(OculusVR::IsImmersiveDrivingActive() &&
 		   (OculusVR::IsTrackedWeaponHeld(0) || OculusVR::IsTrackedWeaponHeld(1)))
 			return "Trigger on the weapon hand";
 		if(vehicle && (vehicle->GetModelIndex() == MI_PREDATOR ||
 		   vehicle->GetModelIndex() == MI_RHINO || vehicle->GetModelIndex() == MI_FIRETRUCK))
-			return "B Button";
+			return VrPadSourceName(VR_PAD_SOURCE_B);
 		if(vehicle && (vehicle->IsCar() || vehicle->IsBike()) &&
 		   OculusVR::IsQuestVehicleForwardFireEnabled() && !OculusVR::IsImmersiveDrivingActive())
-			return "B Button";
-		return "Hold a steering grip and press B";
+			return VrPadSourceName(VR_PAD_SOURCE_B);
+		return "Hold a steering grip and press Drive-By";
 	case VEHICLE_LOOKLEFT: return "Left Trigger";
 	case VEHICLE_LOOKRIGHT: return "Right Trigger";
 	case CAMERA_CHANGE_VIEW_ALL_SITUATIONS: return "VR Menu - Vehicles - View";
@@ -640,7 +645,10 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 		(int16)(clamp(input.leftGrip,  0.0f, 1.0f)*255.0f),
 		(int16)(clamp(input.rightGrip, 0.0f, 1.0f)*255.0f),
 		(int16)(input.leftStickClick  ? 255 : 0),
-		(int16)(input.rightStickClick ? 255 : 0)
+		(int16)(input.rightStickClick ? 255 : 0),
+		(int16)(input.leftTrackpadClick  ? 255 : 0),
+		(int16)(input.rightTrackpadClick ? 255 : 0),
+		(int16)(input.rawMenu ? 255 : 0)
 	};
 
 	// Remapping is an on-foot feature; see the enum in android.h for why a
@@ -650,6 +658,8 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 
 	for(int target = VR_PAD_TARGET_NONE+1; target < VR_PAD_TARGET_COUNT;
 	    target++){
+		if(target == VR_PAD_TARGET_PAUSE_MENU)
+			continue;
 		int16 *field = PadTargetField(state, target);
 		if(field)
 			*field = 0;
@@ -659,6 +669,8 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 	for(int source = 0; source < VR_PAD_SOURCE_COUNT; source++){
 		const int target = onFoot ?
 			VrPadBinding(source) : VrPadBindingDefault(source);
+		if(target == VR_PAD_TARGET_PAUSE_MENU)
+			continue;
 		int16 *field = PadTargetField(state, target);
 		if(field)
 			*field = Max(*field, values[source]);

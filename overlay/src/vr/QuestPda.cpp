@@ -57,6 +57,8 @@ namespace QuestPda {
 namespace {
 
 using namespace QuestPdaLayout;
+static_assert(QuestPdaLayout::PageControllerDiagram == VR_MENU_PAGE_CONTROLLER_DIAGRAM,
+              "PageControllerDiagram must match VR_MENU_PAGE_CONTROLLER_DIAGRAM");
 
 struct Plane {
 	CVector origin, right, up, normal;
@@ -82,6 +84,7 @@ enum ModalKind {
 	ModalNewGame = 1,
 	ModalLoadSlot = 2,
 	ModalDeleteSlot = 3,
+	ModalDeleteInputProfile = 4,
 };
 
 struct GameEntry {
@@ -1031,6 +1034,10 @@ void ExecuteModalOk() {
 		} else {
 			std::snprintf(gNotice, sizeof(gNotice), "DELETE SAVE FAILED");
 		}
+	} else if(kind == ModalDeleteInputProfile) {
+		if(androidgame::VrControlsDeleteActiveProfileConfirmed()) {
+			std::snprintf(gNotice, sizeof(gNotice), "INPUT PROFILE DELETED");
+		}
 	}
 }
 
@@ -1524,6 +1531,22 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 	case HitTarget::ScrollTrack:
 		ApplyDragAction(HitTarget::ScrollTrack, hitPx, hitPy, 0.0f, 0.0f);
 		break;
+	case HitTarget::DiagramPrevCtrl:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		androidgame::VrDiagramCycleController(-1);
+		break;
+	case HitTarget::DiagramNextCtrl:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		androidgame::VrDiagramCycleController(1);
+		break;
+	case HitTarget::DiagramCycleProfile:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		androidgame::VrDiagramCycleProfile(1);
+		break;
+	case HitTarget::DiagramToggleMode:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		androidgame::VrDiagramToggleLegendMode();
+		break;
 	case HitTarget::RowBody:
 	case HitTarget::RowDec:
 	case HitTarget::RowInc:
@@ -1550,8 +1573,15 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 			const int idx = gScrollOffset + hit.index;
 			if(idx >= 0 && idx < totalRows && sourceIndices[idx] >= 0) {
 				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
-				const int mode = (hit.kind == HitTarget::RowDec) ? -1 : (hit.kind == HitTarget::RowInc ? 1 : 0);
-				androidgame::VrDispatchPdaRowAction(sourceIndices[idx], mode);
+				if(androidgame::VrGetMenuPage() == PageControls &&
+				   androidgame::VrControlsIsDeleteProfileRow(sourceIndices[idx]) &&
+				   androidgame::VrControlsCanDeleteActiveProfile()) {
+					gModal = ModalDeleteInputProfile;
+					gModalFocus = 1;
+				} else {
+					const int mode = (hit.kind == HitTarget::RowDec) ? -1 : (hit.kind == HitTarget::RowInc ? 1 : 0);
+					androidgame::VrDispatchPdaRowAction(sourceIndices[idx], mode);
+				}
 			}
 		}
 		break;
@@ -1614,6 +1644,16 @@ uint64_t HashState(const QuestPdaUi::RenderState &s) {
 	mix((uint64_t)(int)(s.camShutterFlash * 20.0f));
 	mixStr(s.camToast);
 	mixStr(s.logsHeader);
+	mix((uint64_t)s.controllerDiagram);
+	if(s.controllerDiagram) {
+		VrControllerDiagram::RenderRequest dreq;
+		dreq.controller = VrControllerProfiles::ClampControllerType(s.diagramController);
+		dreq.profile = s.diagramProfile;
+		dreq.legendMode = VrControllerDiagram::ClampLegendMode(s.diagramLegendMode);
+		dreq.isDetectedController = s.diagramDetected;
+		dreq.showHeader = true;
+		mix(VrControllerDiagram::HashRequest(dreq));
+	}
 	mix(s.rows.size());
 	for(const auto &r : s.rows) {
 		mixStr(r.label);
@@ -1996,13 +2036,15 @@ void RenderScreenQuad(const Plane &p, bool alphaBlend) {
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)(intptr_t)rwFILTERNEAREST);
 }
 
-HitContext BuildCurrentHitContext(int visibleRows, const bool *stepperFlags) {
+HitContext BuildCurrentHitContext(int visibleRows, const bool *stepperFlags,
+                                   bool controllerDiagram = false) {
 	HitContext ctx;
 	ctx.activeApp = gActiveApp;
 	ctx.activeTopTab = gActiveTopTab;
 	ctx.visibleRowCount = visibleRows;
 	ctx.rowHasStepper = stepperFlags;
 	ctx.modalOpen = (gModal != ModalNone);
+	ctx.controllerDiagram = controllerDiagram;
 	if(gActiveApp == AppGame) ctx.subTab = gGameTab;
 	else if(gActiveApp == AppMusic) ctx.subTab = gMusicTab;
 	else if(gActiveApp == AppLogs) ctx.subTab = gLogsTab;
@@ -2668,11 +2710,15 @@ void Update(bool blocked) {
 	std::vector<int> sourceIndices;
 	bool stepperFlags[RowsVisible] = {};
 	int visibleRows = 0;
+	bool settingsControllerDiagram = false;
 	if(gActiveApp == AppSettings) {
 		QuestNativeSettings::Page nativePage;
 		androidgame::VrCollectPdaSettingsPage(nativePage);
-		BuildRowViews(nativePage, settingsRowViews, sourceIndices, stepperFlags);
-		visibleRows = std::min((int)settingsRowViews.size() - gScrollOffset, RowsVisible);
+		settingsControllerDiagram = nativePage.controllerDiagram;
+		if(!settingsControllerDiagram) {
+			BuildRowViews(nativePage, settingsRowViews, sourceIndices, stepperFlags);
+			visibleRows = std::min((int)settingsRowViews.size() - gScrollOffset, RowsVisible);
+		}
 	} else if(gActiveApp == AppGame) {
 		visibleRows = std::min((int)gGameEntries.size() - gGameScroll, AppRowsVisible);
 	} else if(gActiveApp == AppLogs) {
@@ -2683,7 +2729,7 @@ void Update(bool blocked) {
 		else visibleRows = std::min((int)QuestPortableAudio::Tracks().size() - gMusicMp3Scroll, Mp3RowsVisible);
 	}
 
-	const HitContext hitCtx = BuildCurrentHitContext(visibleRows, stepperFlags);
+	const HitContext hitCtx = BuildCurrentHitContext(visibleRows, stepperFlags, settingsControllerDiagram);
 
 	// --- Handheld Camera dedicated zoom & shutter controls ---
 	if(gActiveApp == AppCamera && gHeldHand >= 0 && gModal == ModalNone) {
@@ -3075,6 +3121,9 @@ void Render() {
 			} else if(gModal == ModalDeleteSlot) {
 				ui.modalTitle = "DELETE SAVE";
 				ui.modalBody = "DELETE SLOT " + std::to_string(gModalSlot + 1) + "?";
+			} else if(gModal == ModalDeleteInputProfile) {
+				ui.modalTitle = "DELETE INPUT PROFILE";
+				ui.modalBody = std::string("DELETE ") + androidgame::VrControlsActiveProfileName() + "?";
 			}
 		}
 
@@ -3150,12 +3199,19 @@ void Render() {
 			androidgame::VrCollectPdaSettingsPage(nativePage);
 			ui.scrollOffset = gScrollOffset;
 			ui.pageHeading = nativePage.heading;
+			ui.controllerDiagram = nativePage.controllerDiagram;
+			ui.diagramController = nativePage.diagramController;
+			ui.diagramLegendMode = nativePage.diagramLegendMode;
+			ui.diagramDetected = nativePage.diagramDetected;
+			ui.diagramProfile = nativePage.diagramProfile;
 			if(!nativePage.rows.empty() && !nativePage.notes.empty()) {
 				ui.statusLine = nativePage.notes.front();
 			}
-			std::vector<int> sourceIndices;
-			bool stepperFlags[RowsVisible] = {};
-			BuildRowViews(nativePage, ui.rows, sourceIndices, stepperFlags);
+			if(!ui.controllerDiagram) {
+				std::vector<int> sourceIndices;
+				bool stepperFlags[RowsVisible] = {};
+				BuildRowViews(nativePage, ui.rows, sourceIndices, stepperFlags);
+			}
 
 			int curPg = 0, totPg = 0;
 			if(androidgame::VrPdaCanCyclePage(&curPg, &totPg)) {

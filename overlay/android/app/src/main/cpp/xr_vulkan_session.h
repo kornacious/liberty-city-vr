@@ -177,14 +177,22 @@ struct ControllerInput
 	float rightStickX, rightStickY;
 	float leftTrigger, rightTrigger;
 	float leftGrip, rightGrip;
+	float leftGripForce, rightGripForce;
+	float leftTrackpadX, leftTrackpadY;
+	float rightTrackpadX, rightTrackpadY;
+	float leftTrackpadForce, rightTrackpadForce;
+	bool leftTrackpadTouch, rightTrackpadTouch;
 	bool a, b, x, y;
 	bool menu;
 	bool leftStickClick, rightStickClick;
+	int detectedController;
+	bool detectedControllerKnown;
 	TrackedPose gripPose[2];
 	TrackedPose aimPose[2];
 };
 
 void getInput(ControllerInput *out);
+const char *getActiveInteractionProfilePath(void);
 
 // Draws the contents of one frame, called between swapchain image acquire and
 // release with the image already waited on. viewProj holds the per-eye

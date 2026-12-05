@@ -15,6 +15,6 @@ bool getContext(GraphicsContext *out){if(!out)return false;*out=RenderDebug::ses
 bool writeQuestProfile(const char*){return false;}
 bool getRenderScaleStatus(RenderScaleStatus *out){if(!out)return false;*out={};out->requestedPercent=out->selectedPresetPercent=100;out->effectivePercent=100;out->actualWidth=out->recommendedWidth=RenderDebug::sessionGraphics.width;out->actualHeight=out->recommendedHeight=RenderDebug::sessionGraphics.height;return true;}
 const char *getRenderScaleFallbackReasonName(int){return "unavailable (desktop viewer)";}void confirmRenderScaleRendererReady(){}
-void getInput(ControllerInput *out){if(out)*out={};}void setFrameRenderer(FrameRenderer){}void setTheaterMode(bool){}bool isReplayForwardViewActive(){return false;}long long getPredictedDisplayTimeNs(){return RenderDebug::sessionTime;}
+void getInput(ControllerInput *out){if(out)*out={};}const char *getActiveInteractionProfilePath(){return "";}void setFrameRenderer(FrameRenderer){}void setTheaterMode(bool){}bool isReplayForwardViewActive(){return false;}long long getPredictedDisplayTimeNs(){return RenderDebug::sessionTime;}
 void setDebugOverlay(const unsigned char*,int,int,const unsigned char*){}void setPerformanceMetricsEnabled(bool){}bool getPerformanceMetrics(PerformanceMetrics *out){if(out)*out={};return false;}
 }

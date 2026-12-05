@@ -1,6 +1,7 @@
 #pragma once
 #include "QuestPdaLayout.h"
 #include "../core/QuestVrLocalization.h"
+#include "../xr/VrControllerDiagram.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -86,6 +87,13 @@ struct RenderState {
 
 	// Logs header (e.g., Criminal Rating)
 	std::string logsHeader;
+
+	// Controller diagram sub-view (AppSettings -> CTRL -> VIEW)
+	bool controllerDiagram = false;
+	int diagramController = 0;
+	int diagramLegendMode = 0;
+	bool diagramDetected = false;
+	VrControllerProfiles::InputProfile diagramProfile;
 };
 
 namespace detail {
@@ -823,6 +831,42 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		}
 
 		c.Frame(8, 115, 763, 434, pal.border, 1);
+		if(state.controllerDiagram) {
+			VrControllerDiagram::RenderRequest req;
+			req.controller = VrControllerProfiles::ClampControllerType(state.diagramController);
+			req.profile = state.diagramProfile;
+			req.legendMode = VrControllerDiagram::ClampLegendMode(state.diagramLegendMode);
+			req.isDetectedController = state.diagramDetected;
+			req.showHeader = true;
+
+			const auto dpal = VrControllerDiagram::MakePdaPalette(
+				pal.bg.r, pal.bg.g, pal.bg.b,
+				pal.bgAlt.r, pal.bgAlt.g, pal.bgAlt.b,
+				pal.panel.r, pal.panel.g, pal.panel.b,
+				pal.ink.r, pal.ink.g, pal.ink.b,
+				pal.inkMuted.r, pal.inkMuted.g, pal.inkMuted.b,
+				pal.border.r, pal.border.g, pal.border.b,
+				pal.accent.r, pal.accent.g, pal.accent.b,
+				pal.accentInk.r, pal.accentInk.g, pal.accentInk.b,
+				pal.titleBg.r, pal.titleBg.g, pal.titleBg.b,
+				pal.titleInk.r, pal.titleInk.g, pal.titleInk.b,
+				pal.monochrome);
+
+			VrControllerDiagram::Render(rgbaOut, Width, Height, 8, 116, 784, 282, req, dpal);
+
+			detail::DrawButton(c, pal, DiagramPrevCtrlRect, "< CTRL",
+			                   false, state.hover.kind == HitTarget::DiagramPrevCtrl, 255, 2);
+			detail::DrawButton(c, pal, DiagramNextCtrlRect, "CTRL >",
+			                   false, state.hover.kind == HitTarget::DiagramNextCtrl, 255, 2);
+			std::string profBtn = "PROFILE: " + req.profile.name;
+			detail::DrawButton(c, pal, DiagramCycleProfileRect, profBtn.c_str(),
+			                   false, state.hover.kind == HitTarget::DiagramCycleProfile, 255, 2);
+			const std::string modeLbl = QuestVrLoc::Translate(
+				lang, req.legendMode == VrControllerDiagram::LEGEND_VEHICLE ? "VEHICLE" : "ON-FOOT");
+			detail::DrawButton(c, pal, DiagramToggleModeRect, modeLbl.c_str(),
+			                   req.legendMode == VrControllerDiagram::LEGEND_VEHICLE,
+			                   state.hover.kind == HitTarget::DiagramToggleMode, 255, 2);
+		} else {
 		const int totalRows = (int)state.rows.size();
 		const int maxScroll = std::max(0, totalRows - RowsVisible);
 		const int scroll = std::clamp(state.scrollOffset, 0, maxScroll);
@@ -887,6 +931,7 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 
 		detail::DrawScrollbar(c, pal, ScrollUpRect, ScrollTrackRect, ScrollDownRect,
 		                      totalRows, RowsVisible, scroll, state.hover);
+		}
 	}
 
 	// --- Status Line (y = 435..454) & Hardware Bottom Button Legend Strip (y = 456..476) ---

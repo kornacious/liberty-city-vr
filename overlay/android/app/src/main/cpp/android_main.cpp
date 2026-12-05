@@ -320,7 +320,7 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	androidgame::QuestProfilerBeginAppFrame();
 	xrvk::ControllerInput controllers;
 	xrvk::getInput(&controllers);
-	androidgame::PadInput pad;
+	androidgame::PadInput pad{};
 	pad.leftStickX = controllers.leftStickX;
 	pad.leftStickY = controllers.leftStickY;
 	pad.rightStickX = controllers.rightStickX;
@@ -329,6 +329,16 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	pad.rightTrigger = controllers.rightTrigger;
 	pad.leftGrip = controllers.leftGrip;
 	pad.rightGrip = controllers.rightGrip;
+	pad.leftGripForce = controllers.leftGripForce;
+	pad.rightGripForce = controllers.rightGripForce;
+	pad.leftTrackpadX = controllers.leftTrackpadX;
+	pad.leftTrackpadY = controllers.leftTrackpadY;
+	pad.rightTrackpadX = controllers.rightTrackpadX;
+	pad.rightTrackpadY = controllers.rightTrackpadY;
+	pad.leftTrackpadForce = controllers.leftTrackpadForce;
+	pad.rightTrackpadForce = controllers.rightTrackpadForce;
+	pad.leftTrackpadTouch = controllers.leftTrackpadTouch;
+	pad.rightTrackpadTouch = controllers.rightTrackpadTouch;
 	pad.a = controllers.a;
 	pad.b = controllers.b;
 	pad.x = controllers.x;
@@ -336,6 +346,8 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	pad.menu = controllers.menu;
 	pad.leftStickClick = controllers.leftStickClick;
 	pad.rightStickClick = controllers.rightStickClick;
+	pad.detectedController = controllers.detectedController;
+	pad.detectedControllerKnown = controllers.detectedControllerKnown;
 	for(int hand = 0; hand < 2; hand++){
 		for(int axis = 0; axis < 3; axis++){
 			pad.gripPose[hand].position[axis] =

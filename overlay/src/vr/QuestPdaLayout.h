@@ -249,6 +249,7 @@ enum PageId {
 	PageMirrors = 29,
 	PageTriPack = 30,
 	PagePda = 31,
+	PageControllerDiagram = 32,
 };
 
 inline const TopTab (&GetTopTabs())[TopTabCount] {
@@ -273,8 +274,9 @@ inline const TopTab (&GetTopTabs())[TopTabCount] {
 			{ "MIRROR", PageMirrors },
 			{ "CALIB",  PageVehicleCalibration },
 		} },
-		{ "CTRL", 3, 4, {
+		{ "CTRL", 3, 5, {
 			{ "CTRL",  PageControls },
+			{ "VIEW",  PageControllerDiagram },
 			{ "MOVE",  PageLocomotion },
 			{ "HEAD",  PageHeadCalibration },
 			{ "CALIB", PageCalibration },
@@ -481,6 +483,12 @@ constexpr Rect ScrollUpRect    = { 766.0f, 118.0f, 792.0f, 146.0f };
 constexpr Rect ScrollTrackRect = { 766.0f, 148.0f, 792.0f, 403.0f };
 constexpr Rect ScrollDownRect  = { 766.0f, 405.0f, 792.0f, 433.0f };
 
+// Controller Diagram interactive footer bar (inside CTRL -> VIEW)
+constexpr Rect DiagramPrevCtrlRect     = {  12.0f, 402.0f, 112.0f, 430.0f };
+constexpr Rect DiagramNextCtrlRect     = { 118.0f, 402.0f, 218.0f, 430.0f };
+constexpr Rect DiagramCycleProfileRect = { 230.0f, 402.0f, 540.0f, 430.0f };
+constexpr Rect DiagramToggleModeRect   = { 552.0f, 402.0f, 788.0f, 430.0f };
+
 inline Rect TopTabRect(int index) {
 	const float w = (TopTabRight - TopTabLeft) / (float)TopTabCount;
 	const float x0 = TopTabLeft + index * w;
@@ -557,6 +565,10 @@ struct HitTarget {
 		ScrollUp,
 		ScrollDown,
 		ScrollTrack,
+		DiagramPrevCtrl,
+		DiagramNextCtrl,
+		DiagramCycleProfile,
+		DiagramToggleMode,
 		BezelMove,
 		BezelResize,
 	};
@@ -577,6 +589,7 @@ struct HitContext {
 	const bool *rowHasStepper = nullptr;
 	int subTab = 0; // For Game/Music/Logs active sub-tab
 	bool modalOpen = false;
+	bool controllerDiagram = false;
 };
 
 inline float RatioX(float x, const Rect &r) {
@@ -768,6 +781,14 @@ inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 				return hit;
 			}
 		}
+	}
+
+	if(ctx.controllerDiagram) {
+		if(DiagramPrevCtrlRect.Contains(x, y))     { hit.kind = HitTarget::DiagramPrevCtrl; return hit; }
+		if(DiagramNextCtrlRect.Contains(x, y))     { hit.kind = HitTarget::DiagramNextCtrl; return hit; }
+		if(DiagramCycleProfileRect.Contains(x, y)) { hit.kind = HitTarget::DiagramCycleProfile; return hit; }
+		if(DiagramToggleModeRect.Contains(x, y))   { hit.kind = HitTarget::DiagramToggleMode; return hit; }
+		return hit;
 	}
 
 	if(ScrollUpRect.Contains(x, y))   { hit.kind = HitTarget::ScrollUp; return hit; }

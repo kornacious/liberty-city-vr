@@ -58,24 +58,34 @@ struct PadInput
 		bool valid;
 	};
 
-	float leftStickX, leftStickY;
-	float rightStickX, rightStickY;
-	float leftTrigger, rightTrigger;
-	float leftGrip, rightGrip;
-	bool a, b, x, y;
-	bool menu;
-	bool leftStickClick, rightStickClick;
-	Pose gripPose[2];
-	Pose aimPose[2];
+	float leftStickX = 0.0f, leftStickY = 0.0f;
+	float rightStickX = 0.0f, rightStickY = 0.0f;
+	float leftTrigger = 0.0f, rightTrigger = 0.0f;
+	float leftGrip = 0.0f, rightGrip = 0.0f;
+	float rawLeftGrip = 0.0f, rawRightGrip = 0.0f;
+	float leftGripForce = 0.0f, rightGripForce = 0.0f;
+	float leftTrackpadX = 0.0f, leftTrackpadY = 0.0f;
+	float rightTrackpadX = 0.0f, rightTrackpadY = 0.0f;
+	float leftTrackpadForce = 0.0f, rightTrackpadForce = 0.0f;
+	bool leftTrackpadTouch = false, rightTrackpadTouch = false;
+	bool leftTrackpadClick = false, rightTrackpadClick = false;
+	bool a = false, b = false, x = false, y = false;
+	bool menu = false;
+	bool rawMenu = false;
+	bool leftStickClick = false, rightStickClick = false;
+	int detectedController = 0;
+	bool detectedControllerKnown = false;
+	Pose gripPose[2] = {};
+	Pose aimPose[2] = {};
 };
 
-// Controller remapping. Every physical Touch input the game reads as a plain
-// button drives one of GTA III's pad buttons, and the CONTROLS page of the VR
-// menu decides which. It is an on-foot feature: the VR driving layer reads X, A
-// and B straight from the controller for the radio, the handbrake and the
-// drive-by weapon, so a vehicle keeps the shipped assignment rather than firing
-// a moved binding alongside the gesture. The thumbsticks, the menu button and
-// the weapon triggers are outside it entirely.
+// Controller remapping. Every remappable physical input the game reads as a
+// button drives one of GTA III's pad buttons or Pause/Menu, and the CONTROLS
+// page of the VR menu decides which per controller profile. It is an on-foot
+// feature: the VR driving layer reads X, A and B straight from the controller
+// for the radio, the handbrake and the drive-by weapon, so a vehicle keeps the
+// shipped assignment rather than firing a moved binding alongside the gesture.
+// The thumbsticks and weapon triggers remain outside on-foot remapping.
 enum eVrPadSource
 {
 	VR_PAD_SOURCE_A = 0,
@@ -88,13 +98,13 @@ enum eVrPadSource
 	VR_PAD_SOURCE_RIGHT_GRIP,
 	VR_PAD_SOURCE_LEFT_STICK_CLICK,
 	VR_PAD_SOURCE_RIGHT_STICK_CLICK,
+	VR_PAD_SOURCE_LEFT_TRACKPAD_CLICK,
+	VR_PAD_SOURCE_RIGHT_TRACKPAD_CLICK,
+	VR_PAD_SOURCE_LEFT_MENU,
 	VR_PAD_SOURCE_COUNT
 };
 
-// The PlayStation pad buttons a source can be routed to. What each one does is
-// the game's business and follows the controller setup chosen in the frontend;
-// with the default setup SQUARE jumps, CROSS sprints, CIRCLE attacks and
-// TRIANGLE enters or leaves a vehicle.
+// The PlayStation pad buttons (plus Pause/Menu) a source can be routed to.
 enum eVrPadTarget
 {
 	VR_PAD_TARGET_NONE = 0,
@@ -108,6 +118,7 @@ enum eVrPadTarget
 	VR_PAD_TARGET_R2,
 	VR_PAD_TARGET_L3,
 	VR_PAD_TARGET_R3,
+	VR_PAD_TARGET_PAUSE_MENU,
 	VR_PAD_TARGET_COUNT
 };
 
@@ -115,6 +126,18 @@ int VrPadBinding(int source);
 int VrPadBindingDefault(int source);
 const char *VrPadSourceName(int source);
 const char *VrControlPrompt(int action);
+void VrNotifyDetectedController(int controllerType, bool known);
+void VrResolveActivePadInput(PadInput &pad);
+int VrGetEffectiveControllerType(void);
+int VrGetDetectedControllerType(void);
+bool VrIsDetectedControllerKnown(void);
+bool VrControlsCanDeleteActiveProfile(void);
+bool VrControlsIsDeleteProfileRow(int rowIndex);
+const char *VrControlsActiveProfileName(void);
+bool VrControlsDeleteActiveProfileConfirmed(void);
+void VrDiagramCycleController(int direction);
+void VrDiagramCycleProfile(int direction);
+void VrDiagramToggleLegendMode(void);
 // Clears every pad button a binding can reach and rebuilds them from the
 // current assignment. The triggers are the analogue accelerator and brake in a
 // vehicle and belong to the weapon on foot, so the on-foot pass leaves them
