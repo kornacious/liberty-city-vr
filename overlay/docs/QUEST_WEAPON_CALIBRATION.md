@@ -53,12 +53,10 @@ are unchanged. Held and dropped weapons remain visible.
 The centre chest holster cycles through Molotov, grenade and EMPTY; EMPTY is
 saved and leaves that holster unused after restarting.
 
-Pistol and SMG each have a saved **Dual Wield** switch, off by default. The
-Weapons page edits the right-hand weapon (or the available held/current weapon);
-Weapon Calibration lets you choose the hand to edit. The switch shows
-UNAVAILABLE for other weapons. Enable it, then assign the same sidearm to one
-left and one right point in Holster Loadout. Disabling it keeps the first
-assignment and saves the duplicate as EMPTY, releasing the second copy if held.
+Colt45 (Pistol) and SMG dual wielding are enabled by default, and the Weapons
+page no longer shows a separate Dual Wield toggle row. Weapon Calibration
+lets you choose the hand to edit; assign the same sidearm to one left and one
+right point in Holster Loadout to dual-wield it, or clear a point to EMPTY.
 Each copy keeps its own magazine, reload timer and firing cooldown through
 hand transfers and holstering. Both use the inventory ammunition total; rounds
 loaded in the other gun cannot be used to reload this one. A new second copy

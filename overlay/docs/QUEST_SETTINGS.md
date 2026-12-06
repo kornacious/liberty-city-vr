@@ -28,7 +28,7 @@ it owns no copies of the settings or action handlers.
 
 Frontend settings hide weapon/hand and head/body calibration, HUD placement,
 vehicle seat/wheel calibration, radio and speedometer placement, recenter,
-holster loadout, Dual Wield, About, cheats, spawning, missions, replay, profiler and renderer
+holster loadout, About, cheats, spawning, missions, replay, profiler and renderer
 diagnostics. Drawing, navigation and activation use the same availability rules.
 Persistent preferences such as HUD visibility, speedometer style/units, weapon
 behaviour, traffic and graphics quality remain editable before loading a game.

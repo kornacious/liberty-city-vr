@@ -5,7 +5,7 @@ port from GTA Vice City to GTA III. Later entries describe Liberty City VR relea
 
 ## 0.9.10 — Release Candidate
 
-Changes since the 0.9.9 release through `637313f`. Quest 3 and Windows PCVR
+Changes since the 0.9.9 release through `15ecc40`. Quest 3 and Windows PCVR
 retain release-candidate status. Standalone **Pico 4** is experimental with
 initial hardware validation (PICO OS 5.13.8); standalone **Pico 4 Pro**,
 **Quest 2**, and **Linux PCVR** remain experimental.
@@ -99,6 +99,36 @@ initial hardware validation (PICO OS 5.13.8); standalone **Pico 4 Pro**,
   (`isBackfaceOpaqueMesh()`) on mixed-alpha atomics.
 - Verified across host unit suites, Windows PCVR CTest checks, and personal
   Quest 3 benchmark routes.
+
+### Setup, Asset Verification, Update Checks & Updated VR Defaults
+
+- **Verify-and-Skip Asset Pipeline & Settings Preservation**: Added variant and
+  mod integrity verification with targeted repair across Windows PCVR, Linux
+  PCVR, and standalone Quest/Pico installations (`AssetVerification.cs`), plus
+  portable configuration routing and non-destructive INI merging
+  (`IniMerge.cs`) for `vr_settings.ini` and `radio_board.ini`.
+- **GitHub Release Update Checks**: Added release availability checks in
+  graphical Setup, the terminal Manager, the PCVR in-game About screen, and
+  opt-in standalone APK builds (`-PlibertyvrUpdateCheck`).
+- **Adaptive Setup Step Indicator & Standalone Install Fixes**: Added an
+  adaptive Windows XP-style vertical installation step sidebar in graphical
+  Setup (`SetupInstaller.PlanSteps`, granular `InstallStage`/detail reporting
+  across `PortablePcvrSetup` and standalone `Workflows.Build`). Replaced
+  `adb shell chmod` and `mkdir -p` during standalone port refresh/repair with
+  `SaveProvider` `mkdir` calls, fixed mixed-case `overlay/gamefiles` hash
+  matching, and surfaced exact `INSTALL_*` ADB error tokens in Manager and
+  Setup (`Workflows.FormatAdbInstallError`).
+- **Updated Default VR Settings & Standalone Refresh Rates**: Enabled **Body
+  IK**, **Sitting Body IK**, **Immersive Fall View**, and **Stereo Cutscene
+  Mode** by default; disabled all-cars virtual wheel and vehicle grip
+  highlights by default; enabled **Colt45 and SMG dual-wield** by default and
+  removed the dual-wield toggle row from Weapons settings; displayed the legacy
+  OpenXR About overlay on initial launch; preserved PC-first asset selection on
+  standalone installs when PC or PC + Original Xbox are installed; kept
+  **Upstate Liberty** disabled by default on standalone installs; recognized
+  **Pico 4 Ultra** (`A9210`) alongside Pico 4 Pro for Quest 3 graphics
+  defaults; and set default standalone refresh rates to **120 Hz** (Quest 3 /
+  3S) and **90 Hz** (Quest 2, Pico 4, Pico 4 Pro, Pico 4 Ultra).
 
 ### Tooling, Diagnostics & Release Packaging
 

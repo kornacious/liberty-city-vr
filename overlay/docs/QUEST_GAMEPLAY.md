@@ -22,8 +22,8 @@ Show Car Windows is available in first-person car view with Default, Motion and
 Immersive driving. Live first-person mirrors default to Off on standalone Android
 headsets (Quest 2, Quest 3, Pico 4 / 4 Pro). You can turn them on and adjust each mirror in the Vehicles settings.
 Vehicles settings include digital/analog speedometers with
-shared placement. The Dodo uses full fixed-wing flight physics. Optional
-pistol/SMG dual wielding uses separate magazines; the rocket launcher requires
+shared placement. The Dodo uses full fixed-wing flight physics.
+Pistol/SMG dual wielding is enabled by default and uses separate magazines; the rocket launcher requires
 both hands. Holster grab distance is adjustable independently of front holster
 placement. Multi-controller input profiles support Quest Touch, Valve Index, and
 Pico 4 / 4 Pro controllers with custom remapping and live Left + Right

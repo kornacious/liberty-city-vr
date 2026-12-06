@@ -32,7 +32,7 @@ See the [asset guide](QUEST_MODELSETS.md) for selection and integrity checks.
 
 Fresh installations request:
 
-- 72 Hz
+- 120 Hz on Quest 3 / 3S; 90 Hz on Quest 2, Pico 4, Pico 4 Pro, and Pico 4 Ultra
 - 100% render scale relative to the OpenXR-recommended eye size
 - sustained CPU and GPU performance hints
 - Spatial AA enabled
@@ -48,7 +48,7 @@ On **Pico 4** and **Quest 2** (XR2 Gen 1), fresh installations apply an adjusted
 default baseline profile (`Mipmaps` OFF, `Spatial AA` OFF, `FXAA Integer Stencil`
 ON, `World LOD` Aggressive, `Opaque Order Experiment` ON, `Classic Foliage Cutout`
 ON, `Occlusion Culling` Aggressive, and a 140% Draw Distance baseline).
-**Quest 3** and **Pico 4 Pro** retain the Quest 3 defaults above.
+**Quest 3**, **Pico 4 Pro**, and **Pico 4 Ultra** retain the Quest 3 graphics defaults above. Standalone installations also preserve PC-first asset selection when PC or PC + Original Xbox are installed, and keep **Upstate Liberty** disabled by default.
 
 Saved preferences normally take precedence. The one-time Quest baseline
 migration initializes older settings, and its version 2 migration resets render
