@@ -21,6 +21,7 @@ endif()
 # uniform and draw tint do not exist in player builds.
 option(LIBERTYVR_DEV_TOOLS "Include developer-only diagnostics and test tools" OFF)
 option(LIBERTYVR_VEHICLE_CAPTURE "Include opt-in vehicle capture/replay diagnostics" OFF)
+option(LIBERTYVR_ENABLE_UPDATE_CHECK "Enable in-game GitHub release update check" OFF)
 option(MIAMIVR_DEV_TOOLS "Alias for LIBERTYVR_DEV_TOOLS" OFF)
 if(MIAMIVR_DEV_TOOLS)
 	set(LIBERTYVR_DEV_TOOLS ON)
@@ -89,6 +90,7 @@ target_include_directories(${QUEST_ENGINE} PRIVATE
 target_compile_definitions(${QUEST_ENGINE} PRIVATE
 	LIBERTYVR_VEHICLE_CAPTURE=$<BOOL:${LIBERTYVR_VEHICLE_CAPTURE}>
 	LIBERTYVR_DEV_TOOLS=$<BOOL:${LIBERTYVR_DEV_TOOLS}>
+	LIBERTYVR_ENABLE_UPDATE_CHECK=$<BOOL:${LIBERTYVR_ENABLE_UPDATE_CHECK}>
 	XR_USE_PLATFORM_ANDROID
 	XR_USE_GRAPHICS_API_VULKAN
 	VK_USE_PLATFORM_ANDROID_KHR)

@@ -515,6 +515,7 @@ await PcvrChecks.Run(root, Test);
 await PcvrBuildChecks.Run(root, Test);
 await BenchmarkChecks.Run(root, Test);
 await BenchmarkAssetChecks.Run(root, Test);
+await ReleaseUpdateChecks.Run(Test);
 Console.WriteLine($"{total - failures}/{total} manager checks passed.");
 return failures == 0 ? 0 : 1;
 

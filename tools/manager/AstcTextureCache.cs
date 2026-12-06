@@ -84,7 +84,7 @@ internal static class AstcTextureCache
             writer.Write(entries.Count);
         }
         token.ThrowIfCancellationRequested();
-        File.Move(Path.Combine(scratch.Path, "cache.bin"), Path.Combine(root, "texture-cache-astc.bin"));
+        File.Move(Path.Combine(scratch.Path, "cache.bin"), Path.Combine(root, "texture-cache-astc.bin"), overwrite: true);
         log.Write($"Quest ASTC cache prepared with {entries.Count} unique textures. {seen.Count - entries.Count} unsupported textures will use the original loader.");
     }
 

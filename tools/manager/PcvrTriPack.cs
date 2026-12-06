@@ -53,6 +53,60 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
     internal static bool IsInstalled(string data) =>
         Inventory(Paths.Child(data, "mods/" + Id)) == InventoryVersion;
 
+    private static readonly string[] ExpectedInventoryFiles =
+    [
+        "models/tripack.img", "models/tripack.dir",
+        "data/default.dat", "data/default.ide", "models/generic/triwheels.dff", "models/generic/triwheels.txd",
+        "models/tripack-beta.dir", "data/carcols-beta.dat", "models/coll/vehicles.col", "data/carcols.dat",
+        "models/hud.txd", "models/tripack-radar.img", "models/tripack-radar.dir",
+        "models/generic/weapons.dff", "models/generic/weapons.txd",
+        "data/handling-tripack.cfg", "data/carcols-tripack.dat", "data/carcols-tripack-beta.dat", "models/coll/vehicles-tripack.col",
+        "models/tripack-patriot-1.img", "models/tripack-patriot-1.dir",
+        "models/tripack-patriot-2.img", "models/tripack-patriot-2.dir",
+        "models/tripack-patriot-3.img", "models/tripack-patriot-3.dir",
+        "models/tripack-patriot-4.img", "models/tripack-patriot-4.dir",
+        "models/tripack-patriot-5.img", "models/tripack-patriot-5.dir",
+        "models/tripack-cuban-1.img", "models/tripack-cuban-1.dir",
+        "models/fonts.txd", "models/particle.txd", "data/particle.cfg",
+        "models/tripack-claude.img", "models/tripack-claude.dir"
+    ];
+
+    internal static bool ValidateInstalled(string data)
+    {
+        try
+        {
+            var package = Paths.Child(data, "mods/" + Id);
+            var pc = Paths.Child(data, "variants/pc");
+            if (!Directory.Exists(package) || !Directory.Exists(pc)) return false;
+            Paths.NoLinks(package);
+            Paths.NoLinks(pc);
+            var inventory = Paths.Child(package, "inventory.txt");
+            if (!File.Exists(inventory) || new FileInfo(inventory).Length > 8192) return false;
+            var lines = File.ReadAllLines(inventory);
+            string[] baseFiles = ["data/default.dat", "data/default.ide", "models/gta3.dir"];
+            if (lines.Length != 1 + baseFiles.Length + ExpectedInventoryFiles.Length || lines[0] != InventoryVersion)
+                return false;
+            var index = 1;
+            foreach (var rel in baseFiles)
+            {
+                var file = Paths.Child(pc, rel);
+                if (!File.Exists(file) || !Digests.Sha256(file).Equals(lines[index++], StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            foreach (var rel in ExpectedInventoryFiles)
+            {
+                var file = Paths.Child(package, rel);
+                if (!File.Exists(file) || !Digests.Sha256(file).Equals(lines[index++], StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     internal bool CheckArchive(string? source)
     {
         if (LocalArchive(source) is { } archive)
@@ -141,11 +195,19 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
         VerifyArchive(path);
     }
 
-    internal async Task Install(PcvrPaths paths, string? source, bool validateOnly, CancellationToken token)
+    internal Task Install(PcvrPaths paths, string? source, bool validateOnly, CancellationToken token) =>
+        Install(paths, source, validateOnly, token, forceReinstall: false);
+
+    internal async Task Install(PcvrPaths paths, string? source, bool validateOnly, CancellationToken token, bool forceReinstall)
     {
         RequireTarget(paths.Target);
         RequireClassic(paths.Data);
         if (!validateOnly) { RequireEngine(paths); PcvrMods.RequireStopped(); }
+        if (!validateOnly && !forceReinstall && ValidateInstalled(paths.Data))
+        {
+            log.Write("Verified Tri-Pack III is already installed and up to date; skipping reinstall.");
+            return;
+        }
         var archive = LocalArchive(source);
         if (archive is null && !settings.AllowToolDownloads)
             throw new IOException("Choose the Tri-Pack III RAR or allow verified downloads.");

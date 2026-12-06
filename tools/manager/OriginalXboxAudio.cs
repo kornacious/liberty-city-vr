@@ -109,23 +109,37 @@ public sealed class OriginalXboxAudio(ManagerSettings settings, ICommandRunner r
             (p.EndsWith(".wav", StringComparison.Ordinal) || p.EndsWith(".wma", StringComparison.Ordinal))).Order(StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
-            var input = Paths.Child(disc, source); var output = Paths.Child(stage, ConvertedPath(source));
-            log.Write("Preparing Xbox audio: " + Path.GetFileName(source));
+            await ConvertTrack(source, Paths.Child(disc, source), Paths.Child(stage, ConvertedPath(source)), token);
+        }
+        File.WriteAllLines(Path.Combine(audio, "READY.txt"), new[] { Identity }.Concat(RequiredFiles.Where(p => p != "audio/READY.txt").Order(StringComparer.Ordinal)));
+    }
+
+    internal async Task ConvertTrack(string sourceRelative, string input, string output, CancellationToken token)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        var temporary = output + ".partial-" + Guid.NewGuid().ToString("N");
+        log.Write("Preparing Xbox audio: " + Path.GetFileName(sourceRelative));
+        try
+        {
             var before = await Probe(input, token);
-            if (source.EndsWith(".wav", StringComparison.Ordinal)) before.Seconds = WaveDuration(input, before.Rate, before.Channels);
+            if (sourceRelative.EndsWith(".wav", StringComparison.Ordinal)) before.Seconds = WaveDuration(input, before.Rate, before.Channels);
             await runner.Run(settings.Ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-i", input,
-                "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", "flac", "-sample_fmt", "s16", "-n", output], showOutput: false, token: token);
-            var after = await Probe(output, token);
+                "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", "flac", "-sample_fmt", "s16", "-f", "flac", "-n", temporary], showOutput: false, token: token);
+            var after = await Probe(temporary, token);
             if (before.Rate != after.Rate || before.Channels != after.Channels ||
-                (source.EndsWith(".wav", StringComparison.Ordinal) && Math.Abs(before.Seconds - after.Seconds) > 1.0 / before.Rate))
-                throw new InvalidDataException("Converted Xbox audio metadata mismatch: " + source);
+                (sourceRelative.EndsWith(".wav", StringComparison.Ordinal) && Math.Abs(before.Seconds - after.Seconds) > 1.0 / before.Rate))
+                throw new InvalidDataException("Converted Xbox audio metadata mismatch: " + sourceRelative);
             // ASF/WMA header duration can include encoder padding. Validate the
             // entire decoded PCM signal instead: catches truncation and proves
             // FLAC adds no signal changes, including across padding boundaries.
-            if (await PcmHash(input, token) != await PcmHash(output, token))
-                throw new InvalidDataException("Converted Xbox audio differs from the decoded source: " + source);
+            if (await PcmHash(input, token) != await PcmHash(temporary, token))
+                throw new InvalidDataException("Converted Xbox audio differs from the decoded source: " + sourceRelative);
+            File.Move(temporary, output, overwrite: true);
         }
-        File.WriteAllLines(Path.Combine(audio, "READY.txt"), new[] { Identity }.Concat(RequiredFiles.Where(p => p != "audio/READY.txt").Order(StringComparer.Ordinal)));
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
 
     private async Task<string> PcmHash(string path, CancellationToken token)

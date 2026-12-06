@@ -58,6 +58,7 @@ plugins {
 val questNdkVersion = "27.2.12479018"
 val questVehicleCapture = providers.gradleProperty("libertyvrVehicleCapture").orNull == "true"
 val questAsan = providers.gradleProperty("libertyvrAsan").orNull == "true"
+val questUpdateCheck = providers.gradleProperty("libertyvrUpdateCheck").orNull == "true"
 
 // Developer tools require an explicit invocation: -PlibertyvrDevTools=true.
 // Debug APK packaging and native debug symbols are independent of this flag.
@@ -139,6 +140,7 @@ android {
 					"-DCMAKE_BUILD_TYPE=RelWithDebInfo",
 					// Sanitizer runtimes are excluded from normal Quest packages.
 					"-DLIBERTYVR_ASAN=${if (questAsan) "ON" else "OFF"}",
+					"-DLIBERTYVR_ENABLE_UPDATE_CHECK=${if (questUpdateCheck) "ON" else "OFF"}",
 					"-DANDROID_STL=c++_shared",
 					// Legacy engine code requires both C++ runtime features.
 					"-DANDROID_CPP_FEATURES=exceptions rtti"
@@ -251,6 +253,9 @@ androidComponents {
 			stageSharedStl,
 			StageNdkSharedStl::outputDirectory
 		)
+		if (questUpdateCheck) {
+			variant.sources.manifests.addStaticManifestFile("src/updatecheck/AndroidManifest.xml")
+		}
 		if (questAsan && variant.buildType == "debug") {
 			val stageAsan = tasks.register<StageQuestAsan>("stage${taskSuffix}Asan") {
 				runtime.set(sdkComponents.sdkDirectory.map { sdkDirectory ->

@@ -50,8 +50,11 @@ const char *configurationRoot(){return assetvariants::settingsRoot.c_str();}
 char *resolveGamePath(char *out,size_t capacity,const char *relative){
   auto path=assetvariants::Resolve(dataRoot,relative);
 #ifdef LIBERTYVR_PORTABLE_ENGINE
-  if(std::strcmp(relative,"re3.ini")==0)
-    path=(std::filesystem::u8path(configurationRoot())/relative).u8string();
+  std::string normalized=relative?relative:"";
+  for(char &c:normalized)if(c=='\\')c='/';
+  while(normalized.rfind("./",0)==0)normalized.erase(0,2);
+  if(normalized=="re3.ini" || normalized=="vr_settings.ini" || normalized=="radio_board.ini" || normalized=="vr_input_profiles.ini")
+    path=(std::filesystem::u8path(configurationRoot())/normalized).u8string();
 #endif
   if(path.size()+1>capacity){if(capacity)*out=0;return out;}
   memcpy(out,path.c_str(),path.size()+1);return out;

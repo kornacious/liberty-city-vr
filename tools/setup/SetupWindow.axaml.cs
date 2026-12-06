@@ -27,6 +27,10 @@ public sealed partial class SetupWindow : Window
     private string? legacyInstall;
     private string installRoot = ManagerSettings.DefaultWorkplace(OperatingSystem.IsWindows()) + "-PCVR";
     private bool allowUnverifiedXboxIso;
+    private bool forceReinstallAssets;
+    private bool enableStandaloneUpdateCheck;
+    private bool updateExistingQuestInstall;
+    private ReleaseUpdateStatus? releaseUpdate;
     private int step;
     private bool helpOpen;
     private bool toolLocationsOpen;
@@ -46,7 +50,8 @@ public sealed partial class SetupWindow : Window
     private bool Quest => target == GameTarget.Quest;
     private SetupSelection Selection => new(target, pcFolder, xboxImage, accepted, releaseSigning, allowUnverifiedXboxIso,
         installUpstate, upstateArchive, Quest ? null : installRoot, Quest ? null : legacyInstall,
-        target == GameTarget.WindowsPcvr && installTriPack, triPackArchive ?? triPackUrl);
+        target == GameTarget.WindowsPcvr && installTriPack, triPackArchive ?? triPackUrl,
+        forceReinstallAssets, Quest && enableStandaloneUpdateCheck, Quest && updateExistingQuestInstall);
 
     public SetupWindow()
     {
@@ -69,6 +74,7 @@ public sealed partial class SetupWindow : Window
             }
         var options = settings.Actions.GetValueOrDefault(ManagerAction.BuildAndInstall);
         releaseSigning = options is { Target: GameTarget.Quest, Release: true };
+        enableStandaloneUpdateCheck = options is { EnableStandaloneUpdateCheck: true };
         if (options?.Target == SetupInstaller.DesktopTarget) target = options.Target;
         if (Directory.Exists(settings.GameDirectory)) pcFolder = settings.GameDirectory;
         if (File.Exists(options?.XboxIsoPath)) xboxImage = options!.XboxIsoPath;
@@ -89,6 +95,23 @@ public sealed partial class SetupWindow : Window
             Stop();
         };
         Render();
+        StartReleaseCheck();
+    }
+
+    private void StartReleaseCheck()
+    {
+        if (!settings.AllowToolDownloads) return;
+        var current = ReleaseInstallers.DefaultReleaseTag(settings.Repository);
+        _ = Task.Run(async () =>
+        {
+            var status = await ReleaseUpdateChecker.CheckAsync(current);
+            if (status is { IsUpdateAvailable: true })
+                Dispatcher.UIThread.Post(() =>
+                {
+                    releaseUpdate = status;
+                    if (!helpOpen && step < 3 && work is null) Render(focusHeading: false);
+                });
+        });
     }
 
     private void Render(bool focusHeading = true)
@@ -133,6 +156,12 @@ public sealed partial class SetupWindow : Window
         title.Focusable = true;
         title.IsTabStop = false;
         Page.Children.Add(title);
+        if (!helpOpen && step < 3 && releaseUpdate is { IsUpdateAvailable: true } update)
+        {
+            Page.Children.Add(Card(Column(
+                Copy($"New GitHub release available: {update.LatestTag} (this Setup kit: {update.CurrentTag})", "label"),
+                Link("Open release page", update.ReleaseUrl))));
+        }
         if (error is not null) Page.Children.Add(Copy(error, "status"));
         if (helpOpen) RenderHelp();
         else
@@ -168,6 +197,15 @@ public sealed partial class SetupWindow : Window
             AutomationProperties.SetName(triPack, "Install Tri-Pack III");
             triPack.IsCheckedChanged += (_, _) => { installTriPack = triPack.IsChecked == true; ResetChecks(); };
             Page.Children.Add(Card(Column(triPack, Copy("HD vehicles, weapons, HUD, fonts, particles and Claude for PC Classic.", "caption"))));
+        }
+        if (Quest)
+        {
+            const string netNote = "Adds Android Internet permission to the built APK so the headset can check GitHub for newer releases. Leave unchecked for an offline APK.";
+            var updateCheck = new CheckBox { IsChecked = enableStandaloneUpdateCheck, Content = Copy("Check for new GitHub releases in-game", "label") };
+            AutomationProperties.SetName(updateCheck, "Check for new GitHub releases in-game");
+            AutomationProperties.SetHelpText(updateCheck, netNote);
+            updateCheck.IsCheckedChanged += (_, _) => enableStandaloneUpdateCheck = updateCheck.IsChecked == true;
+            Page.Children.Add(Card(Column(updateCheck, Copy(netNote, "caption"))));
         }
         AddPath(Quest ? "Build folder" : "Install folder",
             Quest ? "Choose a writable folder for tools, build files and prepared game data."
@@ -239,6 +277,23 @@ public sealed partial class SetupWindow : Window
             }
             Page.Children.Add(Link("Open download page", PcvrTriPack.Page));
         }
+        if (Quest)
+        {
+            var updateOnlyBox = new CheckBox
+            {
+                IsChecked = updateExistingQuestInstall,
+                Content = Copy("Update existing headset installation only (keep installed game files)", "label")
+            };
+            updateOnlyBox.IsCheckedChanged += (_, _) => { updateExistingQuestInstall = updateOnlyBox.IsChecked == true; ResetChecks(); };
+            Page.Children.Add(Card(Column(updateOnlyBox, Copy("Allow updating the APK and port assets when your headset already has verified game files.", "caption"))));
+        }
+        var forceBox = new CheckBox
+        {
+            IsChecked = forceReinstallAssets,
+            Content = Copy("Force reinstall selected game files and mods", "label")
+        };
+        forceBox.IsCheckedChanged += (_, _) => { forceReinstallAssets = forceBox.IsChecked == true; ResetChecks(); };
+        Page.Children.Add(Card(Column(forceBox, Copy("Unchecked by default: verified game files and mods are kept and only missing, corrupt or outdated files are replaced.", "caption"))));
     }
 
     private void RenderChecklist()

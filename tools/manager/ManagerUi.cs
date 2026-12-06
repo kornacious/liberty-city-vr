@@ -57,6 +57,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
     private string auxiliaryArguments = "";
     private MusicManagementView? music;
     private bool musicRefresh;
+    private ReleaseUpdateStatus? releaseUpdate;
 
     public void Initialize(int page = 0)
     {
@@ -106,6 +107,25 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
         });
         Render(page);
         navigationButtons[page].SetFocus();
+        if (settings.AllowToolDownloads)
+        {
+            var currentTag = ReleaseInstallers.DefaultReleaseTag(settings.Repository);
+            _ = Task.Run(async () =>
+            {
+                var status = await ReleaseUpdateChecker.CheckAsync(currentTag);
+                if (status is { IsUpdateAvailable: true })
+                {
+                    pending.Enqueue($"New GitHub release available: {status.LatestTag} (current: {status.CurrentTag}) — {status.ReleaseUrl}");
+                    app.Invoke(() =>
+                    {
+                        if (disposed) return;
+                        releaseUpdate = status;
+                        if (selected == (int)ManagerAction.Update && running is not { IsCompleted: false })
+                            Render(selected, preserveDraft: true);
+                    });
+                }
+            });
+        }
     }
 
     private void Quit()
@@ -164,6 +184,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Note("Build a personal standalone Android APK (Quest / Pico) from the pinned source.");
                 Toggle("Build only (skip installation)", options.BuildOnly, v => options.BuildOnly = v);
                 Toggle("Release (requires your signing configuration)", options.Release, v => options.Release = v);
+                Toggle("Check for new GitHub releases in-game (adds Android Internet permission)", options.EnableStandaloneUpdateCheck, v => options.EnableStandaloneUpdateCheck = v);
                 VariantFields();
                 Toggle("Convert and compress radio stations", options.ConvertRadioStations, v => options.ConvertRadioStations = v);
                 Note("AAC radio: converts PC stations when copying, otherwise existing headset WAVs. Requires FFmpeg.");
@@ -185,6 +206,23 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Note("Retail game data is not a source for these replacement files."); break;
             case 5:
                 Note("Fast-forward official main, build and update the APK.");
+                if (releaseUpdate is { IsUpdateAvailable: true } update)
+                {
+                    Note($"New GitHub release available: {update.LatestTag} (installed kit: {update.CurrentTag})");
+                    var releaseButton = new Button { Text = "Open release page", X = 1, Y = row, ShadowStyle = ShadowStyles.None };
+                    releaseButton.SetScheme(Theme());
+                    releaseButton.Accepting += (_, e) =>
+                    {
+                        e.Handled = true;
+                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(update.ReleaseUrl) { UseShellExecute = true })?.Dispose(); }
+                        catch (Exception) { pending.Enqueue("Could not open the browser. Open " + update.ReleaseUrl); }
+                    };
+                    form.Add(releaseButton); row += 2;
+                }
+                else
+                {
+                    Note($"Release page: {ReleaseUpdateChecker.DisplayReleaseUrl}");
+                }
                 Toggle("Dry run (local checks only)", options.UpdateDryRun, v => options.UpdateDryRun = v);
                 Toggle("Build only (skip installation)", options.BuildOnly, v => options.BuildOnly = v);
                 Toggle("Release (requires signing configuration)", options.Release, v => options.Release = v);
@@ -246,6 +284,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                         catch (Exception) { pending.Enqueue("Could not open the browser. Open " + PcvrTriPack.Page); }
                     };
                     form.Add(pageButton); row += 2;
+                    Toggle("Force reinstall Tri-Pack III (skip verification)", options.ForceReinstallAssets, v => options.ForceReinstallAssets = v);
                     Note("Use Assets → Tri-Pack III in the game to adjust the installed pack.");
                     break;
                 }
@@ -255,6 +294,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 modOperation.SetScheme(Theme()); form.Add(modOperation); row += 7;
                 readFields.Add(() => options.ModOperation = (ModOperation)(modOperation.Value ?? 0));
                 Field("UL.7z package (blank: download v1.1.2)", options.ModArchive, v => options.ModArchive = v, OpenMode.File);
+                Toggle("Force reinstall Upstate Liberty (skip verification)", options.ForceReinstallAssets, v => options.ForceReinstallAssets = v);
                 Note("Install: choose UL.7z or leave blank to download v1.1.2. SHA256 verified.");
                 Note("Upstate uses a separate native engine and save folder.");
                 Note("Install auto-enables when the selected target has Upstate runtime support. Rebuild PCVR to add it.");
@@ -512,7 +552,8 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
             if (astc.Enabled)
                 Note("Uses Arm astcenc to prepare an optional texture cache for each selected variant.");
         }
-        Note("Select either or both variants. Leave both unchecked to update only the application. Saves and existing variants are preserved.");
+        Toggle("Force reinstall selected variants (skip verification)", options.ForceReinstallAssets, v => options.ForceReinstallAssets = v);
+        Note("Select either or both variants. Verified variants are kept by default; missing or corrupt files are repaired. Saves are preserved.");
     }
     private void Licenses()
     {

@@ -30,7 +30,9 @@ internal sealed class InstallRun(IProgress<InstallProgress>? progress)
 public sealed record SetupSelection(GameTarget Target, string? PcFolder, string? XboxImage,
     bool AcceptAndroidLicenses = false, bool? UseReleaseSigning = null, bool AllowUnverifiedXboxIso = false,
     bool InstallUpstate = false, string? UpstateArchive = null, string? InstallRoot = null, string? LegacyInstall = null,
-    bool InstallTriPack = false, string? TriPackArchive = null);
+    bool InstallTriPack = false, string? TriPackArchive = null,
+    bool ForceReinstallAssets = false, bool EnableStandaloneUpdateCheck = false,
+    bool UpdateExistingQuestInstall = false);
 
 public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
 {
@@ -53,7 +55,9 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             CacheAstcTextures = quest && (pc || xbox),
             ConvertRadioStations = quest && pc,
             AcceptSdkLicenses = quest && selection.AcceptAndroidLicenses,
-            Release = quest && release
+            Release = quest && release,
+            ForceReinstallAssets = selection.ForceReinstallAssets,
+            EnableStandaloneUpdateCheck = quest && selection.EnableStandaloneUpdateCheck
         });
     }
 
@@ -61,8 +65,9 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
     public static string? CheckGameFiles(SetupSelection selection, bool checkXboxIntegrity = false, CancellationToken token = default)
     {
         if (string.IsNullOrWhiteSpace(selection.PcFolder) && string.IsNullOrWhiteSpace(selection.XboxImage) &&
-            (selection.Target == GameTarget.Quest || string.IsNullOrWhiteSpace(selection.LegacyInstall) &&
-                (selection.InstallRoot is null || !PortablePcvrSetup.CanUpdate(selection.InstallRoot, selection.Target))))
+            ((selection.Target == GameTarget.Quest && !selection.UpdateExistingQuestInstall) ||
+             (selection.Target != GameTarget.Quest && string.IsNullOrWhiteSpace(selection.LegacyInstall) &&
+                (selection.InstallRoot is null || !PortablePcvrSetup.CanUpdate(selection.InstallRoot, selection.Target)))))
             throw new InvalidDataException("Choose the folder for your PC copy, the disc image for your Original Xbox copy, or both.");
         if (!string.IsNullOrWhiteSpace(selection.PcFolder))
             Workflows.ValidateGameDirectory(selection.PcFolder);
@@ -131,9 +136,23 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
         await Probe("Your game files", () =>
         {
             CheckGameFiles(selection);
+            if (portable is not null && !selection.ForceReinstallAssets && selection.InstallRoot is { } root &&
+                PortablePcvrSetup.CanUpdate(root, selection.Target))
+            {
+                var summary = DescribePortableAssetPlan(root, selection, local.Repository);
+                Add("Your game files", summary.Message, summary.NeedsAttention ? SetupCheckStatus.NeedsAttention : SetupCheckStatus.Ready);
+                return Task.CompletedTask;
+            }
+            if (quest && selection.UpdateExistingQuestInstall && string.IsNullOrWhiteSpace(selection.PcFolder) && string.IsNullOrWhiteSpace(selection.XboxImage))
+            {
+                Add("Your game files", "Setup will verify and update the game files already installed on your headset.", SetupCheckStatus.Automatic);
+                return Task.CompletedTask;
+            }
             Add("Your game files", selection.AllowUnverifiedXboxIso
                 ? "The unverified Xbox image has the required files. Setup checks conversions during installation."
-                : "Found the selected files. Setup verifies them as it prepares the game.");
+                : selection.ForceReinstallAssets
+                    ? "Found the selected files. Force reinstall is enabled; Setup will rebuild selected variants."
+                    : "Found the selected files. Existing verified variants on target will be kept; missing or changed files will be updated.");
             return Task.CompletedTask;
         });
         if (selection.InstallTriPack)
@@ -143,6 +162,12 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 portable!.RequireTriPackSource();
                 if (portable.Bundle is { } bundle)
                     PcvrTriPack.RequireEngineAt(Paths.Child(bundle, "app"));
+                var liveData = Paths.Child(selection.InstallRoot ?? local.Workplace, "data");
+                if (!selection.ForceReinstallAssets && Directory.Exists(liveData) && PcvrTriPack.ValidateInstalled(liveData))
+                {
+                    Add("Tri-Pack III", "Verified existing Tri-Pack III installation (will keep).", SetupCheckStatus.Ready);
+                    return;
+                }
                 var triPack = new PcvrTriPack(portable.ScratchSettings, runner, log);
                 var available = triPack.CheckArchive(selection.TriPackArchive);
                 await triPack.CheckTools(token);
@@ -153,6 +178,13 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
         if (selection.InstallUpstate)
             await Probe("Upstate Liberty", () =>
             {
+                var liveData = selection.InstallRoot is not null && !quest ? Paths.Child(selection.InstallRoot, "data") : null;
+                if (!selection.ForceReinstallAssets && liveData is not null && Directory.Exists(liveData) &&
+                    AssetVerification.InspectInstalledLocalMod(liveData, CuratedMods.Upstate).State == ModInstallState.UpToDate)
+                {
+                    Add("Upstate Liberty", "Verified existing Upstate Liberty v1.1.2 installation (will keep).", SetupCheckStatus.Ready);
+                    return Task.CompletedTask;
+                }
                 var available = new CuratedMods(portable?.ScratchSettings ?? local, runner, log).CheckSetupArchive(CuratedMods.Upstate, selection.UpstateArchive);
                 Add("Upstate Liberty", available ? "Verified the official v1.1.2 archive." :
                     "Setup will download and verify the official v1.1.2 archive.",
@@ -276,11 +308,10 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             run.Report(InstallStage.PreparingGameFiles);
             if (options.ConvertRadioStations || options.InstallXboxVariant)
                 local = await new FfmpegTools(local, runner, log).Resolve(token);
-            var preparedMod = selection.InstallUpstate
-                ? await new CuratedMods(local, runner, log).Prepare(CuratedMods.Upstate, selection.UpstateArchive ?? "", token) : null;
             var converter = options.InstallXboxVariant ? SetupKitTools.XboxConverter(local.Repository) : null;
             var workflow = new Workflows(local, runner, log, _ => throw new SeveralHeadsetsException());
-            await workflow.Build(options, false, token, run, converter, preparedMod);
+            await workflow.Build(options, false, token, run, converter,
+                installUpstate: selection.InstallUpstate, upstateArchive: selection.UpstateArchive);
             if (!run.Installed)
                 return Result(InstallStatus.HeadsetPending, "Connect your Quest 3, Quest 2, or Pico 4 / 4 Pro, accept USB debugging inside the headset, then retry.");
             return Result(InstallStatus.Installed, "Open the app library on your headset (Unknown Sources on Quest, or Unknown on Pico), and open Liberty City VR.");
@@ -304,6 +335,51 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 message += " If the log shows a path-length error, choose a shorter folder on Where will you play? and try again.";
             return Result(InstallStatus.Failed, message);
         }
+    }
+
+    private static (string Message, bool NeedsAttention) DescribePortableAssetPlan(string installRoot, SetupSelection selection, string repository)
+    {
+        var variantsRoot = Paths.Child(installRoot, "data/variants");
+        var parts = new List<string>();
+        var needsAttention = false;
+        var hasPc = !string.IsNullOrWhiteSpace(selection.PcFolder);
+        var hasXbox = !string.IsNullOrWhiteSpace(selection.XboxImage);
+        var ids = new[] { "pc", "xbox" }.Where(id =>
+            (id == "pc" && (hasPc || (!hasXbox && Directory.Exists(Paths.Child(variantsRoot, "pc"))))) ||
+            (id == "xbox" && (hasXbox || (!hasPc && Directory.Exists(Paths.Child(variantsRoot, "xbox"))))));
+        foreach (var id in ids)
+        {
+            var dir = Paths.Child(variantsRoot, id);
+            var inspection = AssetVerification.InspectLocalVariant(dir, id, repository, null,
+                convertRadio: false, wantAstc: false, forceReinstall: false);
+            var label = id == "pc" ? "PC" : "Xbox";
+            switch (inspection.State)
+            {
+                case VariantInstallState.UpToDate:
+                    parts.Add($"{label}: installed & verified (will keep)");
+                    break;
+                case VariantInstallState.PortRefreshOnly:
+                    parts.Add($"{label}: will refresh {inspection.OutdatedPortFiles.Count} port asset(s)");
+                    break;
+                case VariantInstallState.Repairable:
+                case VariantInstallState.StageRebuildNeeded:
+                    var missingSource = (id == "pc" && !hasPc) || (id == "xbox" && !hasXbox);
+                    if (missingSource)
+                    {
+                        needsAttention = true;
+                        parts.Add($"{label}: {inspection.Reason} Choose your {(id == "pc" ? "GTA III PC folder" : "Original Xbox ISO")} on the previous step to repair.");
+                    }
+                    else
+                    {
+                        parts.Add($"{label}: {inspection.Reason} (will repair)");
+                    }
+                    break;
+                default:
+                    parts.Add($"{label}: will install from selected source");
+                    break;
+            }
+        }
+        return (parts.Count == 0 ? "Found existing installation." : string.Join("  ", parts), needsAttention);
     }
 
     private sealed class SeveralHeadsetsException : Exception;

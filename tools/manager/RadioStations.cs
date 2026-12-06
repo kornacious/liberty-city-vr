@@ -14,22 +14,34 @@ public sealed class RadioStations(ManagerSettings settings, ICommandRunner runne
 
     public static string CompressedPath(string path) => path[..^4] + ".m4a";
 
-    public async Task ConvertLocal(string audio,CancellationToken token)
+    public async Task ConvertStationLocal(string sourceWav, string destinationM4a, CancellationToken token)
     {
-        foreach(var source in Directory.EnumerateFiles(audio).Where(p=>IsStation(p,".wav"))) {
-            var output=Path.ChangeExtension(source,".m4a");var temporary=Path.Combine(audio,".radio-"+Guid.NewGuid().ToString("N")+".m4a");
-            var original=await runner.Run(settings.Ffprobe,["-v","error","-show_format","-show_streams","-of","json",source],showOutput:false,token:token);
-            using var metadata=JsonDocument.Parse(original.StandardOutput);
-            var seconds=double.Parse(metadata.RootElement.GetProperty("format").GetProperty("duration").GetString()!,CultureInfo.InvariantCulture);
-            if(!double.IsFinite(seconds)||seconds<=0)throw new IOException("Invalid PC radio duration.");
-            try {
-                await runner.Run(settings.Ffmpeg,["-nostdin","-v","error","-xerror","-i",source,"-map","0:a:0","-vn","-map_metadata","-1","-c:a","aac","-profile:a","aac_low","-b:a","128k","-ar","48000","-ac","2","-movflags","+faststart","-n",temporary],showOutput:false,token:token);
-                var probe=await runner.Run(settings.Ffprobe,["-v","error","-show_format","-show_streams","-of","json",temporary],showOutput:false,token:token);
-                var duration=MusicImporter.ValidateProbe(".m4a",new FileInfo(temporary).Length,probe.StandardOutput);
-                if(Math.Abs(duration-seconds*1000)>250)throw new IOException("Converted PC radio duration differs from source.");
-                await runner.Run(settings.Ffmpeg,["-nostdin","-v","error","-xerror","-i",temporary,"-f","null","-"],showOutput:false,token:token);
-                File.Move(temporary,output,true);File.Delete(source);
-            } finally {if(File.Exists(temporary))File.Delete(temporary);}
+        var directory = Path.GetDirectoryName(destinationM4a)!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, ".radio-" + Guid.NewGuid().ToString("N") + ".m4a");
+        var original = await runner.Run(settings.Ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", sourceWav], showOutput: false, token: token);
+        using var metadata = JsonDocument.Parse(original.StandardOutput);
+        var seconds = double.Parse(metadata.RootElement.GetProperty("format").GetProperty("duration").GetString()!, CultureInfo.InvariantCulture);
+        if (!double.IsFinite(seconds) || seconds <= 0) throw new IOException("Invalid PC radio duration.");
+        try
+        {
+            await runner.Run(settings.Ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-i", sourceWav, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", "-n", temporary], showOutput: false, token: token);
+            var probe = await runner.Run(settings.Ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", temporary], showOutput: false, token: token);
+            var duration = MusicImporter.ValidateProbe(".m4a", new FileInfo(temporary).Length, probe.StandardOutput);
+            if (Math.Abs(duration - seconds * 1000) > 250) throw new IOException("Converted PC radio duration differs from source.");
+            await runner.Run(settings.Ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-i", temporary, "-f", "null", "-"], showOutput: false, token: token);
+            File.Move(temporary, destinationM4a, true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    public async Task ConvertLocal(string audio, CancellationToken token)
+    {
+        foreach (var source in Directory.EnumerateFiles(audio).Where(p => IsStation(p, ".wav")))
+        {
+            var output = Path.ChangeExtension(source, ".m4a");
+            await ConvertStationLocal(source, output, token);
+            File.Delete(source);
         }
         log.Write("PC radio prepared locally; retail source files preserved.");
     }

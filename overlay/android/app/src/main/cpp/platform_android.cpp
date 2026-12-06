@@ -30,6 +30,8 @@ static char gGameDataRoot[512] = "";
 static JavaVM *gJavaVm = nullptr;
 static AAssetManager *gAssets = nullptr;
 static jclass gMediaPlayerClass = nullptr;
+static jclass gReleaseUpdateHelperClass = nullptr;
+static jmethodID gFetchLatestReleaseMethod = nullptr;
 
 struct MediaPlayerMethods {
 	jmethodID ctor = nullptr;
@@ -259,6 +261,33 @@ setNativeActivity(ANativeActivity *activity)
 		"getDuration", "()I");
 	gMediaMethods.isPlaying = env->GetMethodID(gMediaPlayerClass, "isPlaying", "()Z");
 	checkJavaException(env, "setNativeActivity");
+#if defined(LIBERTYVR_ENABLE_UPDATE_CHECK) && LIBERTYVR_ENABLE_UPDATE_CHECK
+	if(gReleaseUpdateHelperClass == nullptr && activity->clazz != nullptr){
+		jclass activityClass = env->GetObjectClass(activity->clazz);
+		jmethodID getClassLoader = activityClass ? env->GetMethodID(activityClass, "getClassLoader", "()Ljava/lang/ClassLoader;") : nullptr;
+		jobject classLoader = getClassLoader ? env->CallObjectMethod(activity->clazz, getClassLoader) : nullptr;
+		jclass loaderClass = classLoader ? env->FindClass("java/lang/ClassLoader") : nullptr;
+		jmethodID loadClass = loaderClass ? env->GetMethodID(loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : nullptr;
+		if(loadClass != nullptr){
+			jstring name = env->NewStringUTF("com.libertyvr.quest.ReleaseUpdateHelper");
+			jobject helperObj = env->CallObjectMethod(classLoader, loadClass, name);
+			if(name) env->DeleteLocalRef(name);
+			if(!env->ExceptionCheck() && helperObj != nullptr){
+				jclass helperClass = static_cast<jclass>(helperObj);
+				jmethodID method = env->GetStaticMethodID(helperClass, "fetchLatestReleaseLocation", "()Ljava/lang/String;");
+				if(!env->ExceptionCheck() && method != nullptr){
+					gReleaseUpdateHelperClass = static_cast<jclass>(env->NewGlobalRef(helperClass));
+					gFetchLatestReleaseMethod = method;
+				}
+				env->DeleteLocalRef(helperObj);
+			}
+		}
+		if(env->ExceptionCheck()) env->ExceptionClear();
+		if(loaderClass) env->DeleteLocalRef(loaderClass);
+		if(classLoader) env->DeleteLocalRef(classLoader);
+		if(activityClass) env->DeleteLocalRef(activityClass);
+	}
+#endif
 	releaseEnv(attached);
 }
 
@@ -986,6 +1015,36 @@ resolveGamePathCaseInsensitive(char *buffer, size_t bufferSize, const char *rela
 
 	snprintf(buffer, bufferSize, "%s", resolved.c_str());
 	return true;
+}
+
+std::string
+fetchLatestReleaseLocation(void)
+{
+#if defined(LIBERTYVR_ENABLE_UPDATE_CHECK) && LIBERTYVR_ENABLE_UPDATE_CHECK
+	if(gJavaVm == nullptr || gReleaseUpdateHelperClass == nullptr || gFetchLatestReleaseMethod == nullptr)
+		return {};
+	bool attached = false;
+	JNIEnv *env = getEnv(&attached);
+	if(env == nullptr)
+		return {};
+	std::string result;
+	jobject obj = env->CallStaticObjectMethod(gReleaseUpdateHelperClass, gFetchLatestReleaseMethod);
+	if(env->ExceptionCheck()){
+		env->ExceptionClear();
+	}else if(obj != nullptr){
+		jstring str = static_cast<jstring>(obj);
+		const char *utf = env->GetStringUTFChars(str, nullptr);
+		if(utf != nullptr){
+			result = utf;
+			env->ReleaseStringUTFChars(str, utf);
+		}
+		env->DeleteLocalRef(obj);
+	}
+	releaseEnv(attached);
+	return result;
+#else
+	return {};
+#endif
 }
 
 } // namespace platform

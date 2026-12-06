@@ -79,7 +79,7 @@ CVehicle *Vehicle() {
 void Load() {
     VehiclePlacement::runtime(); // Service live packs even when the player is on foot.
     if(!loaded) {
-        personal=std::string(platform::gameDataRoot())+"/radio_board.ini";
+        personal=std::string(platform::configurationRoot())+"/radio_board.ini";
         defaults=std::string(platform::storageRoot())+"/radio_board_defaults.ini";
         global=Read(personal,-1); bundledGlobal=Read(defaults,-1);
         visible=GetPrivateProfileIntA("RadioBoard","Visible",1,personal.c_str())!=0;

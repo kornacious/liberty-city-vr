@@ -12,6 +12,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
     private static readonly string[] Folders = ["app", "data", "user"];
     private static readonly string[] PersonalConfigs = ["re3.ini", "vr_settings.ini", "vr_body_ik.cfg",
         "vr_cutscene_camera_anchors.cfg", "vr_cutscene_mode.cfg", "desktop-preview.cfg",
+        "radio_board.ini", "vr_input_profiles.ini",
         "vehicle_placements.template.ini", "vehicle_placements.personal.ini", "vehicle_placements.personal.ini.bak"];
     private GameTarget Target => selection.Target;
     private string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(selection.InstallRoot ?? settings.Workplace));
@@ -157,17 +158,16 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         var runner = new CommandRunner(log);
         var local = ScratchSettings;
         var app = Paths.Child(Scratch, "incoming/app");
-        var data = Paths.Child(Scratch, "incoming/data");
-        var user = Paths.Child(Scratch, "incoming/user");
-        Directory.CreateDirectory(data);
-        Directory.CreateDirectory(user);
         var liveData = Paths.Child(Root, "data");
         var liveUser = Paths.Child(Root, "user");
+        var inPlaceUpdate = legacy is null && Directory.Exists(liveData) && Directory.Exists(liveUser);
+        var data = inPlaceUpdate ? liveData : Paths.Child(Scratch, "incoming/data");
+        var user = inPlaceUpdate ? liveUser : Paths.Child(Scratch, "incoming/user");
+        Directory.CreateDirectory(data);
+        Directory.CreateDirectory(user);
         try
         {
             run.Report(InstallStage.PreparingGameFiles);
-            if (Directory.Exists(liveData)) Paths.CopyTree(liveData, data, token);
-            if (Directory.Exists(liveUser)) Paths.CopyTree(liveUser, user, token);
             var configs = Paths.Child(user, "configs");
             Directory.CreateDirectory(configs);
             Directory.CreateDirectory(Paths.Child(user, "userfiles"));
@@ -183,15 +183,16 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                 {
                     var configured = Paths.Child(old.User, "configs/" + name);
                     var previous = Paths.Child(old.User, name);
-                    if (File.Exists(configured)) File.Copy(configured, Paths.Child(configs, name));
-                    else if (File.Exists(previous)) File.Copy(previous, Paths.Child(configs, name));
+                    if (File.Exists(configured)) IniMerge.MigratePersonalFile(configured, Paths.Child(configs, name), mergeIfBothExist: name == "vr_settings.ini");
+                    else if (File.Exists(previous)) IniMerge.MigratePersonalFile(previous, Paths.Child(configs, name), mergeIfBothExist: name == "vr_settings.ini");
                 }
             }
             foreach (var name in PersonalConfigs)
             {
                 var source = Paths.Child(legacy?.Data ?? data, name);
                 var destination = Paths.Child(configs, name);
-                if (File.Exists(source) && !File.Exists(destination)) File.Copy(source, destination);
+                if (File.Exists(source))
+                    IniMerge.MigratePersonalFile(source, destination, mergeIfBothExist: name == "vr_settings.ini");
                 File.Delete(Paths.Child(data, name));
             }
             File.Delete(Paths.Child(data, "vehicle_placements.live.ini"));
@@ -208,23 +209,69 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             {
                 PcvrBuilds.CopyPackage(Paths.Child(bundle, "app"), app, token);
                 if (VariantInstaller.WantsAny(options))
-                    portFiles = await PortablePortAssets.Prepare(bundle, local, log, token);
+                {
+                    var requestedIds = new[] { "pc", "xbox" }.Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant).ToArray();
+                    var needsPortAssets = requestedIds.Any(id =>
+                        AssetVerification.InspectLocalVariant(Paths.Child(variants, id), id, local.Repository, null,
+                            options.ConvertRadioStations, wantAstc: false, selection.ForceReinstallAssets, verifyChecksums: false).State
+                        is VariantInstallState.Missing or VariantInstallState.FullReinstallNeeded);
+                    if (needsPortAssets)
+                        portFiles = await PortablePortAssets.Prepare(bundle, local, log, token);
+                }
             }
-            if (options.InstallXboxVariant) local = await new FfmpegTools(local, runner, log).Resolve(token);
             var converter = options.InstallXboxVariant ? SetupKitTools.XboxConverter(local.Repository) : null;
             if (VariantInstaller.WantsAny(options))
             {
                 run.Report(InstallStage.PreparingGameFiles);
-                var prepared = await VariantInstaller.Prepare(local, options, portFiles!, runner, log, token,
-                    xboxConverter: converter, portable: true);
-                run.Report(InstallStage.InstallingGameFiles);
-                foreach (var (id, source) in prepared)
+                var requestedIds = new[] { "pc", "xbox" }.Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant).ToArray();
+                foreach (var id in requestedIds)
                 {
-                    VariantInstaller.Validate(source, id);
+                    token.ThrowIfCancellationRequested();
                     var destination = Paths.Child(variants, id);
+                    var inspection = AssetVerification.InspectLocalVariant(destination, id, local.Repository, portFiles,
+                        options.ConvertRadioStations, wantAstc: false, selection.ForceReinstallAssets);
+                    log.Write($"Variant {id}: {inspection.Reason}");
+                    if (inspection.State == VariantInstallState.UpToDate)
+                        continue;
+                    if (inspection.State is VariantInstallState.PortRefreshOnly or VariantInstallState.Repairable or VariantInstallState.StageRebuildNeeded)
+                    {
+                        if (inspection.MissingOrCorruptAudioFiles.Count > 0)
+                            local = await new FfmpegTools(local, runner, log).Resolve(token);
+                        await AssetVerification.RepairOrRefreshLocalVariant(destination, inspection, local, options,
+                            local.Repository, portFiles, runner, log, token);
+                        continue;
+                    }
+                    if (id == "xbox")
+                        local = await new FfmpegTools(local, runner, log).Resolve(token);
+                    if (portFiles is null && bundle is not null)
+                        portFiles = await PortablePortAssets.Prepare(bundle, local, log, token);
+                    var singleOptions = options with
+                    {
+                        InstallPcVariant = id == "pc",
+                        CopyGameData = false,
+                        PcvrPrepareData = false,
+                        InstallXboxVariant = id == "xbox"
+                    };
+                    var prepared = await VariantInstaller.Prepare(local, singleOptions, portFiles ?? Path.Combine(local.Repository, "overlay/gamefiles"),
+                        runner, log, token, xboxConverter: converter, portable: true);
+                    run.Report(InstallStage.InstallingGameFiles);
+                    var source = prepared[id];
+                    VariantInstaller.Validate(source, id);
                     if (Directory.Exists(destination)) VariantInstaller.Validate(destination, id);
-                    RemoveTree(destination);
-                    Directory.Move(source, destination);
+                    var backup = Paths.Child(variants, ".backup-" + id + "-" + Guid.NewGuid().ToString("N"));
+                    var existed = Directory.Exists(destination);
+                    if (existed) Directory.Move(destination, backup);
+                    try
+                    {
+                        Directory.Move(source, destination);
+                        if (existed) RemoveTree(backup);
+                    }
+                    catch
+                    {
+                        if (existed && !Directory.Exists(destination) && Directory.Exists(backup))
+                            Directory.Move(backup, destination);
+                        throw;
+                    }
                 }
             }
             File.WriteAllText(Paths.Child(variants, "MANAGED.txt"), "Liberty City VR complete variants v1\n");
@@ -244,19 +291,20 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             ValidateApp(app, Target);
             if (selection.InstallTriPack)
                 await new PcvrTriPack(local, runner, log).Install(new(app, data, user, Target),
-                    selection.TriPackArchive, validateOnly: false, token);
+                    selection.TriPackArchive, validateOnly: false, token, selection.ForceReinstallAssets);
             if (selection.InstallUpstate)
             {
                 var mods = new CuratedMods(local, runner, log);
-                var preparedMod = await mods.Prepare(CuratedMods.Upstate, selection.UpstateArchive ?? "", token);
-                var status = PcvrMods.Install(new(app, data, user, Target), CuratedMods.Upstate, preparedMod, token);
+                var status = await PcvrMods.InstallOrRepair(new(app, data, user, Target), CuratedMods.Upstate,
+                    () => mods.Prepare(CuratedMods.Upstate, selection.UpstateArchive ?? "", token),
+                    selection.ForceReinstallAssets, log, token);
                 if (!status.Enabled) throw new IOException("Could not enable Upstate Liberty.");
             }
             var modPath = Paths.Child(data, "mods/" + CuratedMods.Upstate.Id);
             if (Directory.Exists(modPath)) CuratedMods.ValidatePackage(modPath, CuratedMods.Upstate);
             token.ThrowIfCancellationRequested();
             PcvrMods.RequireStopped();
-            Publish();
+            Publish(inPlaceUpdate ? ["app"] : Folders);
         }
         catch
         {
@@ -271,18 +319,18 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         log.Write("PCVR installed: " + Root);
     }
 
-    private void Publish()
+    private void Publish(string[] folders)
     {
         Directory.CreateDirectory(Paths.Child(Scratch, "previous"));
         File.WriteAllText(Paths.Child(Scratch, "publishing"), "");
-        foreach (var folder in Folders)
+        foreach (var folder in folders)
         {
             var live = Paths.Child(Root, folder);
             File.WriteAllText(Paths.Child(Scratch, "moving-" + folder), "");
             if (Directory.Exists(live)) Directory.Move(live, Paths.Child(Scratch, "previous/" + folder));
         }
         // Publish the executable only after its sibling data and user directories are ready.
-        foreach (var folder in Folders.Reverse())
+        foreach (var folder in folders.Reverse())
             Directory.Move(Paths.Child(Scratch, "incoming/" + folder), Paths.Child(Root, folder));
         File.WriteAllText(Paths.Child(Scratch, "committed"), "");
     }

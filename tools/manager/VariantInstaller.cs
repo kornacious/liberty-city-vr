@@ -3,9 +3,24 @@ using System.Text.Json;
 
 namespace LibertyManager;
 
+public sealed record VariantMetadata(
+    int SchemaVersion,
+    string VariantId,
+    int PipelineVersion,
+    string? XboxBuilderVersion,
+    string RadioMode,
+    string AstcVersion,
+    string[] PortFiles);
+
 public static class VariantInstaller
 {
     public const string Marker = "VARIANT_INFO.txt";
+    public const string HashesFile = ".variant-hashes.json";
+    public const string MetaFile = ".variant-meta.json";
+    public const int PcPipelineVersion = 1;
+    public const int XboxPipelineVersion = 1;
+    public const int RadioPipelineVersion = 1;
+    public const int AstcPipelineVersion = 1;
     public static bool WantsPc(ActionOptions o) => o.InstallPcVariant || o.CopyGameData || o.PcvrPrepareData;
     public static bool WantsAny(ActionOptions o) => WantsPc(o) || o.InstallXboxVariant;
     public static string Identity(string id) => id == "pc" ? "LCVR_VARIANT_PC_1" : id == "xbox" ? "LCVR_VARIANT_XBOX_1" : throw new InvalidDataException("Unknown variant.");
@@ -19,25 +34,33 @@ public static class VariantInstaller
         if (o.InstallXboxVariant && (string.IsNullOrWhiteSpace(o.XboxIsoPath) || !File.Exists(o.XboxIsoPath)))
             throw new IOException("Choose your local Original Xbox GTA III US ISO.");
     }
-    public static Dictionary<string,string> Seal(string root, string id)
+    public static Dictionary<string,string> Seal(string root, string id) => Seal(root, id, null);
+
+    public static Dictionary<string,string> Seal(string root, string id, VariantMetadata? metadata)
     {
-        var files = OriginalXboxModels.SafeFiles(root).Where(p => Path.GetFileName(p) != Marker && Path.GetFileName(p) != ".variant-hashes.json")
+        var files = OriginalXboxModels.SafeFiles(root).Where(p =>
+            Path.GetFileName(p) is not (Marker or HashesFile or MetaFile))
             .ToDictionary(p => Path.GetRelativePath(root,p).Replace('\\','/'), p => p, StringComparer.Ordinal);
         if(files.Count>20000 || files.Keys.Any(p=>p.Contains("..",StringComparison.Ordinal)||p.Contains(':')||p.IndexOfAny(['\t','\r','\n'])>=0))throw new InvalidDataException("Unsafe or excessive variant inventory.");
         if (Required.Any(p => !files.ContainsKey(p))) throw new InvalidDataException("Incomplete " + id + " variant: missing " + string.Join(", ", Required.Where(p => !files.ContainsKey(p))));
         File.WriteAllText(Path.Combine(root, Marker), string.Join("\n", new[] { Identity(id) }.Concat(files.OrderBy(p => p.Key,StringComparer.Ordinal).Select(p => new FileInfo(p.Value).Length + "\t" + p.Key)))+"\n", new UTF8Encoding(false));
+        if (metadata is not null)
+            File.WriteAllText(Path.Combine(root, MetaFile), JsonSerializer.Serialize(metadata, new JsonSerializerOptions { WriteIndented = true }));
         var hashes = files.ToDictionary(p => p.Key,p => Digests.Sha256(p.Value),StringComparer.Ordinal);
         hashes[Marker] = Digests.Sha256(Path.Combine(root,Marker));
-        File.WriteAllText(Path.Combine(root,".variant-hashes.json"),JsonSerializer.Serialize(hashes));
+        var metaPath = Path.Combine(root, MetaFile);
+        if (File.Exists(metaPath))
+            hashes[MetaFile] = Digests.Sha256(metaPath);
+        File.WriteAllText(Path.Combine(root, HashesFile), JsonSerializer.Serialize(hashes));
         return hashes;
     }
     public static Dictionary<string,string> Validate(string root,string id, bool allowAdditionalFiles = false)
     {
         Paths.NoLinks(root);
-        var hashes=JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(Paths.Child(root,".variant-hashes.json"))) ?? throw new InvalidDataException("Invalid variant manifest.");
+        var hashes=JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(Paths.Child(root, HashesFile))) ?? throw new InvalidDataException("Invalid variant manifest.");
         if(File.ReadLines(Paths.Child(root,Marker)).FirstOrDefault()!=Identity(id) || Required.Any(p=>!hashes.ContainsKey(p)))throw new InvalidDataException("Incomplete variant manifest.");
         var actual=OriginalXboxModels.SafeFiles(root).Select(p=>Path.GetRelativePath(root,p).Replace('\\','/')).ToHashSet(StringComparer.Ordinal);
-        var expected = hashes.Keys.Append(".variant-hashes.json");
+        var expected = hashes.Keys.Append(HashesFile);
         if (!(allowAdditionalFiles ? actual.IsSupersetOf(expected) : actual.SetEquals(expected)))
             throw new InvalidDataException("Missing or unmanifested variant content.");
         foreach(var (p,h) in hashes)if(!Digests.Sha256(Paths.Child(root,p)).Equals(h,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Variant checksum mismatch: "+p);
@@ -74,10 +97,23 @@ public static class VariantInstaller
             if (astcEncoder is not null)
                 await AstcTextureCache.Build(stage, astcEncoder, runner, log, token);
             // Normalize overlay file casing too, so runtime inventories are portable.
-            Seal(stage,id); Validate(stage,id);prepared[id]=stage;
+            var metadata = BuildMetadata(id, s.Repository, portFiles, o.ConvertRadioStations, astcEncoder is not null);
+            Seal(stage,id,metadata); Validate(stage,id);prepared[id]=stage;
             log.Write("Complete "+id+" variant prepared and checksummed locally.");
         }
         return prepared;
+    }
+    public static VariantMetadata BuildMetadata(string id, string repository, string? portFiles, bool convertRadio, bool astcEnabled)
+    {
+        var portPaths = AssetVerification.ExpectedPortFiles(repository, portFiles, id).Keys.Order(StringComparer.Ordinal).ToArray();
+        return new VariantMetadata(
+            SchemaVersion: 1,
+            VariantId: id,
+            PipelineVersion: id == "pc" ? PcPipelineVersion : XboxPipelineVersion,
+            XboxBuilderVersion: id == "xbox" ? OriginalXboxModels.Disc.BuilderVersion : null,
+            RadioMode: id == "pc" && convertRadio ? $"aac-v{RadioPipelineVersion}" : "none",
+            AstcVersion: astcEnabled ? $"astc-6x6-v{AstcPipelineVersion}" : "none",
+            PortFiles: portPaths);
     }
     private static void CopyLower(string source,string destination,CancellationToken token)
     {

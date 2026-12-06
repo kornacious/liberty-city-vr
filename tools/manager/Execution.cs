@@ -111,12 +111,12 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
     public const string GameData = "/sdcard/Android/data/" + Package + "/files/gamedata";
     public const string SaveUri = "content://" + Package + ".saves";
     public string Model { get; private init; } = "Quest 3";
-    public Task<CommandResult> Run(IEnumerable<string> args, CancellationToken token = default, bool check = true)
-        => runner.Run(executable, new[] { "-s", serial }.Concat(args), showOutput: false, check: check, token: token);
+    public Task<CommandResult> Run(IEnumerable<string> args, CancellationToken token = default, bool check = true, string? input = null)
+        => runner.Run(executable, new[] { "-s", serial }.Concat(args), showOutput: false, check: check, token: token, input: input);
     internal Task<CommandResult> RunAuxiliary(string interpreter, IEnumerable<string> args, string directory, CancellationToken token)
         => runner.Run(interpreter, args.Select(a => a == "__LCVR_SELECTED_DEVICE__" ? serial : a), directory, token: token);
-    public Task<CommandResult> Shell(string command, CancellationToken token = default, bool check = true)
-        => Run(["shell", command], token, check);
+    public Task<CommandResult> Shell(string command, CancellationToken token = default, bool check = true, string? input = null)
+        => Run(["shell", command], token, check, input);
     public static string Quote(string text) => "'" + text.Replace("'", "'\"'\"'") + "'";
 
     public static async Task<QuestDevice?> Connect(ICommandRunner runner, PrivateLog log, string adb,
@@ -194,5 +194,49 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
             hash, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Transferred file SHA256 verification failed.");
         log.Write("Verified " + Path.GetFileName(file));
+    }
+
+    public async Task<string?> TryReadRemoteFile(string remotePath, CancellationToken token)
+    {
+        var check = await Shell("test ! -L " + Quote(remotePath) + " && test -f " + Quote(remotePath) + " && echo EXISTS", token, check: false);
+        if (!check.StandardOutput.Contains("EXISTS", StringComparison.Ordinal)) return null;
+        var read = await Shell("cat " + Quote(remotePath), token, check: false);
+        return read.ExitCode == 0 ? read.StandardOutput : null;
+    }
+
+    public async Task<IReadOnlyList<string>> VerifyRemoteHashes(string remoteDir, IReadOnlyDictionary<string, string> expected, CancellationToken token)
+    {
+        if (expected.Count == 0) return [];
+        var ordered = expected.Keys.Order(StringComparer.Ordinal).ToArray();
+        var stdin = string.Join('\n', ordered) + "\n";
+        var dirCheck = await Shell("test ! -L " + Quote(remoteDir) + " && test -d " + Quote(remoteDir) + " && echo OK", token, check: false);
+        if (!dirCheck.StandardOutput.Contains("OK", StringComparison.Ordinal)) return ordered;
+        var script = "cd " + Quote(remoteDir) + " && while IFS= read -r p; do [ -z \"$p\" ] && continue; " +
+            "if [ ! -L \"$p\" ] && [ -f \"$p\" ]; then sha256sum -- \"$p\" || printf 'MISSING  %s\\n' \"$p\"; " +
+            "else printf 'MISSING  %s\\n' \"$p\"; fi; done";
+        var result = await Shell(script, token, check: false, input: stdin);
+        return ParseRemoteVerifyOutput(expected, result.StandardOutput);
+    }
+
+    public static IReadOnlyList<string> ParseRemoteVerifyOutput(IReadOnlyDictionary<string, string> expected, string output)
+    {
+        var actual = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var raw in output.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var split = raw.Split("  ", 2, StringSplitOptions.None);
+            if (split.Length != 2) continue;
+            var hash = split[0].Trim();
+            var path = split[1].Trim();
+            if (path.StartsWith("./", StringComparison.Ordinal)) path = path[2..];
+            actual[path] = hash;
+        }
+        var mismatches = new List<string>();
+        foreach (var (relative, expectedHash) in expected.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            if (!actual.TryGetValue(relative, out var foundHash) ||
+                !foundHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                mismatches.Add(relative);
+        }
+        return mismatches;
     }
 }

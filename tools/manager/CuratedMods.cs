@@ -147,7 +147,7 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
         finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
     }
 
-    private static readonly string[] Required = ["data/gta3.dat", "data/main.scm", "data/main_d.scm", "data/modelTraits.dat",
+    internal static readonly string[] Required = ["data/gta3.dat", "data/main.scm", "data/main_d.scm", "data/modelTraits.dat",
         "data/object.dat", "data/waterpro.dat", "data/map.zon", "data/gta3.zon", "data/maps/UL/ul.img", "data/maps/UL/ul.dir",
         "CLEO/CLEO_TEXT/ul_text.fxt"];
     private static bool IsPayload(string path) => (path.StartsWith("data/", StringComparison.Ordinal) ||
@@ -242,6 +242,54 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
         if (activated) log.Write(supported ? "Upstate Liberty installed and enabled. Fully restart the game." :
             "Upstate Liberty installed, disabled. This APK has not advertised Upstate runtime support; engine adaptation is still required.");
         return (await Status(device, mod, token)) with { Supported = supported };
+    }
+
+    internal async Task<ModStatus> InstallOrRepairQuest(QuestDevice device, CuratedMod mod, Func<Task<string>> prepareSource,
+        bool forceReinstall, bool verifiedApkSupport, CancellationToken token)
+    {
+        await Stop(device, token);
+        var before = await Status(device, mod, token);
+        var supported = before.Supported || verifiedApkSupport;
+        if (!forceReinstall)
+        {
+            var inspection = await AssetVerification.InspectInstalledQuestMod(device, mod, token);
+            if (inspection.State == ModInstallState.UpToDate)
+            {
+                if (supported && !before.Enabled)
+                {
+                    var enabled = EnabledPath(mod);
+                    await device.Shell("set -e; printf '%s\\n' " + Q(Marker(mod)) + " > " + Q(enabled + ".new") +
+                        "; mv " + Q(enabled + ".new") + " " + Q(enabled), token);
+                }
+                log.Write($"Verified {mod.Name} v{mod.Version} on headset is up to date; skipping upload.");
+                return (await Status(device, mod, token)) with { Supported = supported };
+            }
+            if (inspection.State == ModInstallState.Repairable)
+            {
+                var prepared = await prepareSource();
+                var package = ValidatePackage(prepared, mod);
+                var final = DirectoryPath(mod);
+                foreach (var relative in inspection.MismatchedFiles)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!package.Files.TryGetValue(relative, out var expectedHash)) continue;
+                    var remoteTarget = final + "/" + relative;
+                    await device.Shell("mkdir -p " + Q(remoteTarget[..remoteTarget.LastIndexOf('/')]), token);
+                    await device.Push(Paths.Child(prepared, relative), remoteTarget, token, expectedHash);
+                    log.Write($"Repaired headset {mod.Name} file: {relative}");
+                }
+                await device.Shell("chmod -R a+rX " + Q(final), token);
+                if (supported && !before.Enabled)
+                {
+                    var enabled = EnabledPath(mod);
+                    await device.Shell("set -e; printf '%s\\n' " + Q(Marker(mod)) + " > " + Q(enabled + ".new") +
+                        "; mv " + Q(enabled + ".new") + " " + Q(enabled), token);
+                }
+                return (await Status(device, mod, token)) with { Supported = supported };
+            }
+        }
+        var output = await prepareSource();
+        return await Install(device, mod, output, token, verifiedApkSupport);
     }
 
     public async Task<ModStatus> Change(QuestDevice device, CuratedMod mod, ModOperation operation, CancellationToken token)

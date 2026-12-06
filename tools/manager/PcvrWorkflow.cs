@@ -447,7 +447,35 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         if (setupBundle is null)
             await Workflows.Assemble(settings.Repository,source,assembled,await tools.Git(token),runner,log,token);
         var portFiles = Path.Combine(setupBundle is null ? assembled : source, "gamefiles");
-        var variants = !options.PcvrBuildOnly ? await VariantInstaller.Prepare(settings,options,portFiles,runner,log,token,xboxConverter:converter) : new Dictionary<string,string>();
+        var preparedVariants = new Dictionary<string, string>();
+        var variantsToRepair = new List<VariantInspection>();
+        if (!options.PcvrBuildOnly && VariantInstaller.WantsAny(options))
+        {
+            var requestedIds = new[] { "pc", "xbox" }.Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant).ToArray();
+            foreach (var variantId in requestedIds)
+            {
+                var existingDir = Path.Combine(paths.Data, "variants", variantId);
+                var inspection = AssetVerification.InspectLocalVariant(existingDir, variantId, settings.Repository, portFiles,
+                    options.ConvertRadioStations, wantAstc: false, options.ForceReinstallAssets);
+                log.Write($"Variant {variantId}: {inspection.Reason}");
+                if (inspection.State == VariantInstallState.UpToDate)
+                    continue;
+                if (inspection.State is VariantInstallState.PortRefreshOnly or VariantInstallState.Repairable or VariantInstallState.StageRebuildNeeded)
+                {
+                    variantsToRepair.Add(inspection);
+                    continue;
+                }
+                var singleOptions = options with
+                {
+                    InstallPcVariant = variantId == "pc",
+                    CopyGameData = false,
+                    PcvrPrepareData = false,
+                    InstallXboxVariant = variantId == "xbox"
+                };
+                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, xboxConverter: converter);
+                preparedVariants[variantId] = prepared[variantId];
+            }
+        }
         if (setupBundle is null)
         {
             progress?.Report(InstallStage.BuildingGame);
@@ -468,12 +496,20 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         if (options.PcvrBuildOnly) { log.Write("Build only: installation and game-data preparation skipped."); return; }
         Directory.CreateDirectory(paths.Data);
         Directory.CreateDirectory(Path.Combine(paths.Data,"variants"));
+        var totalUpdates = preparedVariants.Count + variantsToRepair.Count;
         var installedVariants = 0;
-        foreach (var (variant, prepared) in variants)
+        foreach (var inspection in variantsToRepair)
         {
-            progress?.Report(InstallStage.InstallingGameFiles, installedVariants, variants.Count);
+            progress?.Report(InstallStage.InstallingGameFiles, installedVariants, totalUpdates);
+            await AssetVerification.RepairOrRefreshLocalVariant(Path.Combine(paths.Data, "variants", inspection.VariantId),
+                inspection, settings, options, settings.Repository, portFiles, runner, log, token);
+            progress?.Report(InstallStage.InstallingGameFiles, ++installedVariants, totalUpdates);
+        }
+        foreach (var (variant, prepared) in preparedVariants)
+        {
+            progress?.Report(InstallStage.InstallingGameFiles, installedVariants, totalUpdates);
             VariantInstaller.InstallLocal(paths.Data, variant, prepared, token);
-            progress?.Report(InstallStage.InstallingGameFiles, ++installedVariants, variants.Count);
+            progress?.Report(InstallStage.InstallingGameFiles, ++installedVariants, totalUpdates);
         }
         File.WriteAllText(Path.Combine(paths.Data,".libertyvr-pcvr-data"),"Liberty City VR local Windows data v1\n");
         Workflows.RefreshWindowsPortFiles(settings.Repository,paths.Data,token);

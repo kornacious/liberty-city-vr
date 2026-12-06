@@ -106,10 +106,14 @@ int32_t WritePrivateProfileStringA(const char *section, const char *key,
 #include <string>
 inline std::string LcvrSettingsPath(const char *file) {
     if(!file || file[0]=='/' || file[0]=='\\' || (file[0] && file[1]==':')) return file?file:"";
+    std::string relative=file;for(char &c:relative)if(c=='\\')c='/';
+    while(relative.rfind("./",0)==0)relative.erase(0,2);
     if(WorldSession::IsViewer()) {
-        std::string relative=file;for(char &c:relative)if(c=='\\')c='/';
         return std::string(platform::storageRoot())+"/"+relative;
     }
+    const char *configRoot=platform::configurationRoot();
+    if(configRoot && configRoot[0]!='\0')
+        return std::string(configRoot)+"/"+relative;
     char path[2048];platform::resolveGamePath(path,sizeof(path),file);return path;
 }
 inline int32_t LcvrProfileInt(const char *section,const char *key,int32_t fallback,const char *file) {

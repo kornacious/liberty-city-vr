@@ -172,6 +172,178 @@ internal static class SetupChecks
             Require(PcvrBuilds.ReadPaths(Path.Combine(relocated, "app")) ==
                 (Path.Combine(relocated, "data"), Path.Combine(relocated, "user")));
         });
+        await test("Portable PCVR update preserves personal configs, merges split-brain vr_settings.ini, and refreshes bundled placements", async () =>
+        {
+            var kit = Path.Combine(root, "merge-kit");
+            var host = PcvrWorkflow.HostTarget;
+            var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
+            var bundle = Directory.CreateDirectory(Path.Combine(kit, "PCVR", SetupKitTools.HostRid, "app")).FullName;
+            var install = Path.GetFullPath(Path.Combine(root, "merge-installed"));
+            var android = Directory.CreateDirectory(Path.Combine(kit, "overlay/android/app/src/main/assets")).FullName;
+            Directory.CreateDirectory(Path.Combine(kit, "patches"));
+            Directory.CreateDirectory(Path.Combine(kit, "overlay/gamefiles"));
+            File.WriteAllText(Path.Combine(kit, "overlay/android/app/build.gradle.kts"), "");
+            File.WriteAllText(Path.Combine(android, "vehicle_placements.bundled.ini"), "[Placement]\nVersion=2\n");
+            foreach (var notice in new[] { "LICENSE", "NOTICE.md" }) File.WriteAllText(Path.Combine(kit, notice), notice);
+            var required = OperatingSystem.IsWindows()
+                ? new[] { "openxr_loader.dll", "openxr-notices/LICENSE", "openxr-notices/JsonCpp-LICENSE" }
+                : new[] { "libopenxr_loader.so.1", "desktop-backend.txt", "libSDL3.so.0", "libavformat.so.63",
+                    "libavcodec.so.63", "libavutil.so.61", "libswresample.so.7", "dependency-notices/SDL_LICENSE.txt",
+                    "dependency-notices/FFMPEG_LICENSE.txt", "dependency-notices/config.mak" };
+            foreach (var name in required.Concat(["libertyvr-game" + suffix, "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt"]))
+            {
+                var path = Path.Combine(bundle, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, name);
+            }
+            foreach (var mode in new[] { "classic", "upstate" }) File.WriteAllText(Path.Combine(bundle, PcvrMods.PortableEngine(host, mode)), "");
+            File.WriteAllText(Path.Combine(bundle, PcvrMods.Capabilities), "upstate-liberty/1\nportable-engine/1\n");
+
+            var appDir = Directory.CreateDirectory(Path.Combine(install, "app")).FullName;
+            File.WriteAllText(Path.Combine(appDir, ".portable-pcvr"), host.ToString());
+            var dataDir = Directory.CreateDirectory(Path.Combine(install, "data")).FullName;
+            var userDir = Directory.CreateDirectory(Path.Combine(install, "user")).FullName;
+            var configsDir = Directory.CreateDirectory(Path.Combine(userDir, "configs")).FullName;
+            Directory.CreateDirectory(Path.Combine(userDir, "userfiles"));
+            foreach (var name in VariantInstaller.Required)
+            {
+                var path = Path.Combine(dataDir, "variants/pc", name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, name);
+            }
+            VariantInstaller.Seal(Path.Combine(dataDir, "variants/pc"), "pc");
+
+            var userSettings = Path.Combine(configsDir, "vr_settings.ini");
+            var straySettings = Path.Combine(dataDir, "vr_settings.ini");
+            File.WriteAllText(userSettings, "[VR]\nModelSet = 1\nTriPackVehicles = 1\n");
+            File.SetLastWriteTimeUtc(userSettings, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            File.WriteAllText(straySettings, "[VR]\nTurnSensitivityPercent = 140\nSnapTurnAngleDegrees = 45\n");
+            File.SetLastWriteTimeUtc(straySettings, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+            File.WriteAllText(Path.Combine(configsDir, "vehicle_placements.template.ini"), "user-template");
+            File.WriteAllText(Path.Combine(configsDir, "vehicle_placements.personal.ini"), "user-personal");
+            File.WriteAllText(Path.Combine(configsDir, "radio_board.ini"), "user-radio");
+            File.WriteAllText(Path.Combine(configsDir, "vr_input_profiles.ini"), "user-profiles");
+            File.WriteAllText(Path.Combine(dataDir, "vehicle_placements.bundled.ini"), "[Placement]\nVersion=1\n");
+
+            var setup = new SetupInstaller(settings with { Repository = kit }, log);
+            var update = await setup.Install(new(host, null, null, InstallRoot: install), null, default);
+            if (update.Status != InstallStatus.Installed) throw new Exception(update.Message);
+            var mergedText = File.ReadAllText(userSettings);
+            Require(mergedText.Contains("ModelSet = 1") && mergedText.Contains("TriPackVehicles = 1"));
+            Require(mergedText.Contains("TurnSensitivityPercent = 140") && mergedText.Contains("SnapTurnAngleDegrees = 45"));
+            Require(File.Exists(userSettings + ".pre-merge.bak") && !File.Exists(straySettings));
+            Require(File.ReadAllText(Path.Combine(dataDir, "vehicle_placements.bundled.ini")) == "[Placement]\nVersion=2\n");
+            Require(File.ReadAllText(Path.Combine(configsDir, "vehicle_placements.template.ini")) == "user-template");
+            Require(File.ReadAllText(Path.Combine(configsDir, "vehicle_placements.personal.ini")) == "user-personal");
+            Require(File.ReadAllText(Path.Combine(configsDir, "radio_board.ini")) == "user-radio");
+            Require(File.ReadAllText(Path.Combine(configsDir, "vr_input_profiles.ini")) == "user-profiles");
+        });
+        await test("Portable PCVR Setup skips verified variants, refreshes port assets, repairs corrupted files, and blocks corrupt update without source", async () =>
+        {
+            var kit = Path.Combine(root, "verify-kit");
+            var host = PcvrWorkflow.HostTarget;
+            var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
+            var bundle = Directory.CreateDirectory(Path.Combine(kit, "PCVR", SetupKitTools.HostRid, "app")).FullName;
+            var install = Path.GetFullPath(Path.Combine(root, "verify-installed"));
+            var retail = Path.Combine(root, "verify-retail");
+            var android = Directory.CreateDirectory(Path.Combine(kit, "overlay/android/app/src/main/assets")).FullName;
+            Directory.CreateDirectory(Path.Combine(kit, "patches"));
+            Directory.CreateDirectory(Path.Combine(kit, "overlay/gamefiles/models/vrhands"));
+            File.WriteAllText(Path.Combine(kit, "overlay/android/app/build.gradle.kts"), "");
+            File.WriteAllText(Path.Combine(android, "vehicle_placements.bundled.ini"), "bundled-v1");
+            File.WriteAllText(Path.Combine(kit, "overlay/gamefiles/models/vrhands/BigHandLeft.uxrh"), "hand-v1");
+            foreach (var notice in new[] { "LICENSE", "NOTICE.md" }) File.WriteAllText(Path.Combine(kit, notice), notice);
+            var required = OperatingSystem.IsWindows()
+                ? new[] { "openxr_loader.dll", "openxr-notices/LICENSE", "openxr-notices/JsonCpp-LICENSE" }
+                : new[] { "libopenxr_loader.so.1", "desktop-backend.txt", "libSDL3.so.0", "libavformat.so.63",
+                    "libavcodec.so.63", "libavutil.so.61", "libswresample.so.7", "dependency-notices/SDL_LICENSE.txt",
+                    "dependency-notices/FFMPEG_LICENSE.txt", "dependency-notices/config.mak" };
+            foreach (var name in required.Concat(["libertyvr-game" + suffix, "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt"]))
+            {
+                var path = Path.Combine(bundle, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, name);
+            }
+            foreach (var mode in new[] { "classic", "upstate" }) File.WriteAllText(Path.Combine(bundle, PcvrMods.PortableEngine(host, mode)), "");
+            File.WriteAllText(Path.Combine(bundle, PcvrMods.Capabilities), "upstate-liberty/1\nportable-engine/1\n");
+            foreach (var asset in Workflows.PortAssets(true))
+            {
+                var p = Paths.Child(kit, "overlay/gamefiles/" + asset);
+                Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+                if (!File.Exists(p)) File.WriteAllText(p, "port-" + asset);
+            }
+            File.WriteAllText(Path.Combine(kit, "PCVR", SetupKitTools.HostRid, PortablePortAssets.Manifest), "{}");
+
+            foreach (var dir in new[] { "data", "TEXT", "anim", "models", "movies", "Audio" })
+                Directory.CreateDirectory(Path.Combine(retail, dir));
+            foreach (var req in VariantInstaller.Required)
+            {
+                var retailPath = Path.Combine(retail, req);
+                Directory.CreateDirectory(Path.GetDirectoryName(retailPath)!);
+                File.WriteAllText(retailPath, "retail-" + req);
+            }
+
+            var appDir = Directory.CreateDirectory(Path.Combine(install, "app")).FullName;
+            File.WriteAllText(Path.Combine(appDir, ".portable-pcvr"), host.ToString());
+            File.WriteAllText(Path.Combine(appDir, "sentinel.txt"), "old-app");
+            var pcVariant = Directory.CreateDirectory(Path.Combine(install, "data/variants/pc")).FullName;
+            foreach (var req in VariantInstaller.Required)
+            {
+                var p = Paths.Child(pcVariant, req);
+                Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+                File.WriteAllText(p, "retail-" + req);
+            }
+            var handFile = Paths.Child(pcVariant, "models/vrhands/bighandleft.uxrh");
+            Directory.CreateDirectory(Path.GetDirectoryName(handFile)!);
+            File.WriteAllText(handFile, "hand-v1");
+            var bundledVariant = Paths.Child(pcVariant, "vehicle_placements.bundled.ini");
+            File.WriteAllText(bundledVariant, "bundled-v1");
+            foreach (var asset in Workflows.PortAssets(true))
+            {
+                var rel = asset.Replace('\\', '/').ToLowerInvariant();
+                var p = Paths.Child(pcVariant, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+                File.WriteAllText(p, File.ReadAllText(Paths.Child(kit, "overlay/gamefiles/" + asset)));
+            }
+            VariantInstaller.Seal(pcVariant, "pc", VariantInstaller.BuildMetadata("pc", kit, null, false, false));
+            Directory.CreateDirectory(Path.Combine(install, "user"));
+
+            var mainScm = Paths.Child(pcVariant, "data/main.scm");
+            var gtaImg = Paths.Child(pcVariant, "models/gta3.img");
+            var fixedTime = new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(mainScm, fixedTime);
+            File.SetLastWriteTimeUtc(gtaImg, fixedTime);
+
+            var setup = new SetupInstaller(settings with { Repository = kit }, log);
+            var readiness = await setup.Check(new(host, retail, null, InstallRoot: install), default);
+            Require(readiness.CanInstall && readiness.Checks.Any(c => c.Title == "Your game files" && c.Message.Contains("will keep")));
+
+            // 1. Valid variant is skipped (timestamps preserved).
+            var skipResult = await setup.Install(new(host, retail, null, InstallRoot: install), null, default);
+            if (skipResult.Status != InstallStatus.Installed) throw new Exception(skipResult.Message);
+            Require(File.GetLastWriteTimeUtc(mainScm) == fixedTime && File.GetLastWriteTimeUtc(gtaImg) == fixedTime);
+
+            // 2. Port asset update refreshes only port files without retail folder.
+            File.WriteAllText(Path.Combine(kit, "overlay/gamefiles/models/vrhands/BigHandLeft.uxrh"), "hand-v2");
+            var portResult = await setup.Install(new(host, null, null, InstallRoot: install), null, default);
+            if (portResult.Status != InstallStatus.Installed) throw new Exception(portResult.Message);
+            Require(File.ReadAllText(handFile) == "hand-v2");
+            Require(File.GetLastWriteTimeUtc(mainScm) == fixedTime);
+
+            // 3. Corrupt file with no source fails before replacing app.
+            File.WriteAllText(mainScm, "corrupted");
+            File.WriteAllText(Path.Combine(appDir, "sentinel.txt"), "old-app-before-fail");
+            var noSourceCheck = await setup.Check(new(host, null, null, InstallRoot: install), default);
+            Require(!noSourceCheck.CanInstall);
+            var failed = await setup.Install(new(host, null, null, InstallRoot: install), null, default);
+            Require(failed.Status == InstallStatus.Failed && File.ReadAllText(Path.Combine(appDir, "sentinel.txt")) == "old-app-before-fail");
+
+            // 4. Corrupt file with source selected repairs only that file.
+            var repaired = await setup.Install(new(host, retail, null, InstallRoot: install), null, default);
+            if (repaired.Status != InstallStatus.Installed) throw new Exception(repaired.Message);
+            Require(File.ReadAllText(mainScm) == "retail-data/main.scm");
+            Require(File.GetLastWriteTimeUtc(gtaImg) == fixedTime);
+        });
     }
 
     private sealed class ProbeRunner : ICommandRunner

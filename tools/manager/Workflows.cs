@@ -47,23 +47,25 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
                             "The current Tri-Pack III package is not installed.");
                     else if (options.ModOperation is ModOperation.Install or ModOperation.Validate)
                         await new PcvrTriPack(settings, runner, log).Install(paths, options.TriPackArchive ?? options.ModArchive,
-                            options.ModOperation == ModOperation.Validate, token);
+                            options.ModOperation == ModOperation.Validate, token, options.ForceReinstallAssets);
                     else throw new InvalidDataException("Use Assets → Tri-Pack III in the game to switch individual Tri-Pack III settings.");
                     break;
                 }
                 var mods = new CuratedMods(settings, runner, log);
                 var mod = CuratedMods.Find(options.ModId);
-                string? prepared = null;
-                if (options.ModOperation is ModOperation.Install or ModOperation.Validate)
-                    prepared = await mods.Prepare(mod, options.ModArchive, token);
                 if (options.ModOperation == ModOperation.Validate)
-                { log.Write("Package verified and prepared locally. No device access. " + prepared); break; }
+                {
+                    var validated = await mods.Prepare(mod, options.ModArchive, token);
+                    log.Write("Package verified and prepared locally. No device access. " + validated);
+                    break;
+                }
                 if (options.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
                 {
-                    var modPaths = PcvrMods.Layout(settings,options.Target);
+                    var modPaths = PcvrMods.Layout(settings, options.Target);
                     var status = options.ModOperation switch
                     {
-                        ModOperation.Install => PcvrMods.Install(modPaths, mod, prepared!, token),
+                        ModOperation.Install => await PcvrMods.InstallOrRepair(modPaths, mod,
+                            () => mods.Prepare(mod, options.ModArchive, token), options.ForceReinstallAssets, log, token),
                         ModOperation.Status => PcvrMods.Status(modPaths, mod),
                         _ => PcvrMods.Change(modPaths, mod, options.ModOperation, token)
                     };
@@ -74,7 +76,9 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
                 var modDevice = await Connect(token) ?? throw new IOException("Connect an authorized standalone headset to manage installed mods.");
                 var modStatus = options.ModOperation switch
                 {
-                    ModOperation.Install => await mods.Install(modDevice, mod, prepared!, token),
+                    ModOperation.Install => await mods.InstallOrRepairQuest(modDevice, mod,
+                        () => mods.Prepare(mod, options.ModArchive, token), options.ForceReinstallAssets,
+                        verifiedApkSupport: false, token),
                     ModOperation.Status => await mods.Status(modDevice, mod, token),
                     _ => await mods.Change(modDevice, mod, options.ModOperation, token)
                 };
@@ -109,15 +113,13 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         Build(options, updateOnly, token, null);
 
     internal async Task Build(ActionOptions options, bool updateOnly, CancellationToken token, InstallRun? install,
-        string? xboxConverter = null, string? preparedUpstate = null)
+        string? xboxConverter = null, string? preparedUpstate = null, bool installUpstate = false, string? upstateArchive = null)
     {
         if (options.Target != GameTarget.Quest) throw new InvalidDataException("The updater builds Quest only. Select Windows PCVR under Build and install for desktop updates.");
         if (updateOnly && File.Exists(Path.Combine(settings.Repository, "tools/update-required-assets.txt")))
             throw new IOException("This version needs updated bundled assets. Use Build and install instead of Update.");
         // Validate requested retail inputs before changing anything on a device.
-        if(!options.BuildOnly && !updateOnly) VariantInstaller.ValidateSource(settings,options);
-        var astcEncoder = !options.BuildOnly && !updateOnly && options.CacheAstcTextures && VariantInstaller.WantsAny(options)
-            ? await tools.AstcEncoder(token) : null;
+        if (!options.BuildOnly && !updateOnly) VariantInstaller.ValidateSource(settings, options);
         await tools.EnsureJava(token);
         await tools.EnsureSdk(options.AcceptSdkLicenses, token);
         var git = await tools.Git(token);
@@ -127,25 +129,68 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         install?.Report(InstallStage.PreparingGameFiles);
         log.Write("Assembling private Quest source. Previous build directories are preserved.");
         await Assemble(settings.Repository, source, assembled, git, runner, log, token);
-        var variants = !options.BuildOnly && !updateOnly
-            ? await VariantInstaller.Prepare(settings,options,Path.Combine(assembled,"gamefiles"),runner,log,token,astcEncoder,xboxConverter)
-            : new Dictionary<string,string>();
+        var portFiles = Path.Combine(assembled, "gamefiles");
+
+        QuestDevice? earlyDevice = null;
+        var remoteInspections = new Dictionary<string, VariantInspection>(StringComparer.Ordinal);
+        if (!options.BuildOnly && !updateOnly && !options.ForceReinstallAssets && VariantInstaller.WantsAny(options))
+        {
+            earlyDevice = await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
+            if (earlyDevice is not null)
+            {
+                connected = earlyDevice;
+                foreach (var id in new[] { "pc", "xbox" }.Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant))
+                {
+                    var inspection = await AssetVerification.InspectQuestVariant(earlyDevice, id, settings.Repository,
+                        portFiles, options.ConvertRadioStations, options.CacheAstcTextures, options.ForceReinstallAssets, token);
+                    remoteInspections[id] = inspection;
+                    log.Write($"Headset variant {id}: {inspection.Reason}");
+                }
+            }
+        }
+
+        var variantsToPrepare = new[] { "pc", "xbox" }
+            .Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant)
+            .Where(id => !remoteInspections.TryGetValue(id, out var inspection) ||
+                inspection.State is not (VariantInstallState.UpToDate or VariantInstallState.PortRefreshOnly))
+            .ToArray();
+
+        var variants = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!options.BuildOnly && !updateOnly && variantsToPrepare.Length > 0)
+        {
+            var astcEncoder = options.CacheAstcTextures ? await tools.AstcEncoder(token) : null;
+            foreach (var id in variantsToPrepare)
+            {
+                var singleOptions = options with
+                {
+                    InstallPcVariant = id == "pc",
+                    CopyGameData = false,
+                    PcvrPrepareData = false,
+                    InstallXboxVariant = id == "xbox"
+                };
+                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, astcEncoder, xboxConverter);
+                variants[id] = prepared[id];
+            }
+        }
+
         var gradle = await tools.Gradle(token);
         var variant = options.Release ? "release" : "debug";
         install?.Report(InstallStage.BuildingGame);
         await runner.Run(tools.Java, ["-Xmx64m", "-Xms64m", "-Dorg.gradle.appname=gradle", "-classpath",
             Path.Combine(gradle, "lib/gradle-gradle-cli-main-8.13.jar"), "org.gradle.launcher.GradleMain",
-            ":app:assemble" + (options.Release ? "Release" : "Debug"), "--no-daemon"], Path.Combine(assembled, "android"), token: token);
+            ":app:assemble" + (options.Release ? "Release" : "Debug"),
+            "-PlibertyvrUpdateCheck=" + (options.EnableStandaloneUpdateCheck ? "true" : "false"),
+            "--no-daemon"], Path.Combine(assembled, "android"), token: token);
         var apk = Path.Combine(assembled, $"android/app/build/outputs/apk/{variant}/app-{variant}.apk");
         if (!File.Exists(apk)) throw new IOException("Build did not produce the expected signed APK. Configure release signing for release builds.");
-        if (preparedUpstate is not null) RequireUpstateApk(apk);
+        if (preparedUpstate is not null || installUpstate) RequireUpstateApk(apk);
         LastApk = apk;
         if (install is not null) install.Built = true;
         log.Write("APK: " + apk);
         log.Write("APK SHA256: " + Digests.Sha256(apk));
         if (options.BuildOnly) { log.Write("Build complete. Installation disabled by Build only."); return; }
         install?.Report(InstallStage.ConnectingHeadset);
-        var device = await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
+        var device = earlyDevice ?? await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
         if (device is null) return;
         install?.Report(InstallStage.InstallingApplication);
         if (install is null) await device.Run(["install", "-r", apk], token);
@@ -168,22 +213,75 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         if (updateOnly) { log.Write("Update complete. Launch the game from the headset when ready."); return; }
         await device.Bootstrap(token);
         await device.Run(["shell", "am", "force-stop", QuestDevice.Package], token);
-        if (options.ConvertRadioStations && !VariantInstaller.WantsAny(options))
-            await new RadioStations(settings, runner, log).ConvertAndInstall(device,
-                null, token);
-        foreach (var (id, prepared) in variants)
+
+        if (!VariantInstaller.WantsAny(options))
         {
-            install?.Report(InstallStage.InstallingGameFiles);
-            await VariantInstaller.InstallQuest(device, id, prepared, token, install is null ? null :
-                (completed, total) => install.Report(InstallStage.InstallingGameFiles, completed, total, countingFiles: true));
+            var managedCheck = await device.Shell("test -f " + QuestDevice.Quote(QuestDevice.GameData + "/variants/MANAGED.txt") + " && echo MANAGED", token, check: false);
+            if (!managedCheck.Output.Contains("MANAGED", StringComparison.Ordinal))
+            {
+                var legacyCheck = await device.Shell("test -f " + QuestDevice.Quote(QuestDevice.GameData + "/models/gta3.img") + " && echo LEGACY", token, check: false);
+                if (!legacyCheck.Output.Contains("LEGACY", StringComparison.Ordinal))
+                    throw new IOException("No game files are installed on the headset. Choose your PC or Original Xbox copy on Your game files.");
+                if (options.ConvertRadioStations)
+                    await new RadioStations(settings, runner, log).ConvertAndInstall(device, null, token);
+                await CopyPortAssets(device, portFiles, includeHands: true, token);
+            }
+            else
+            {
+                foreach (var id in new[] { "pc", "xbox" })
+                {
+                    var inspection = await AssetVerification.InspectQuestVariant(device, id, settings.Repository,
+                        portFiles, options.ConvertRadioStations, options.CacheAstcTextures, forceReinstall: false, token);
+                    if (inspection.State == VariantInstallState.PortRefreshOnly)
+                    {
+                        install?.Report(InstallStage.InstallingGameFiles);
+                        await AssetVerification.ApplyQuestPortRefresh(device, inspection, settings.Repository, portFiles, log, token);
+                    }
+                    else if (inspection.State == VariantInstallState.UpToDate)
+                        log.Write($"Headset variant {id} is verified and up to date.");
+                    else if (inspection.State != VariantInstallState.Missing)
+                        throw new IOException($"Headset variant {id} needs repair ({inspection.Reason}). Select your {(id == "pc" ? "PC" : "Original Xbox")} game files and try again.");
+                }
+            }
         }
-        // Preserve the legacy-root repair path for application-only updates.
-        if(variants.Count==0) await CopyPortAssets(device,Path.Combine(assembled,"gamefiles"),includeHands:true,token);
-        if (preparedUpstate is not null)
+        else
+        {
+            foreach (var id in new[] { "pc", "xbox" }.Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant))
+            {
+                var hasInspection = remoteInspections.TryGetValue(id, out var inspection);
+                if (hasInspection && inspection!.State == VariantInstallState.UpToDate)
+                {
+                    log.Write($"Headset variant {id} is verified and up to date; skipping upload.");
+                    continue;
+                }
+                if (hasInspection && inspection!.State == VariantInstallState.PortRefreshOnly)
+                {
+                    install?.Report(InstallStage.InstallingGameFiles);
+                    await AssetVerification.ApplyQuestPortRefresh(device, inspection, settings.Repository, portFiles, log, token);
+                    continue;
+                }
+                if (!variants.TryGetValue(id, out var prepared)) continue;
+                install?.Report(InstallStage.InstallingGameFiles);
+                if (hasInspection && inspection!.State == VariantInstallState.Repairable)
+                {
+                    await AssetVerification.ApplyQuestTargetedRepair(device, inspection, prepared, log, token,
+                        install is null ? null : (completed, total) => install.Report(InstallStage.InstallingGameFiles, completed, total, countingFiles: true));
+                }
+                else
+                {
+                    await VariantInstaller.InstallQuest(device, id, prepared, token, install is null ? null :
+                        (completed, total) => install.Report(InstallStage.InstallingGameFiles, completed, total, countingFiles: true));
+                }
+            }
+        }
+
+        if (preparedUpstate is not null || installUpstate)
         {
             install?.Report(InstallStage.InstallingGameFiles);
-            var status = await new CuratedMods(settings, runner, log).Install(device, CuratedMods.Upstate,
-                preparedUpstate, token, verifiedApkSupport: true);
+            var mods = new CuratedMods(settings, runner, log);
+            var status = await mods.InstallOrRepairQuest(device, CuratedMods.Upstate,
+                async () => preparedUpstate ?? await mods.Prepare(CuratedMods.Upstate, upstateArchive ?? "", token),
+                options.ForceReinstallAssets, verifiedApkSupport: true, token);
             if (!status.Installed || !status.Enabled) throw new IOException("Setup could not verify Upstate Liberty activation on Quest.");
         }
         await device.Run(["shell", "am", "force-stop", QuestDevice.Package], token);
@@ -258,14 +356,14 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
     public static void RefreshWindowsPortFiles(string repository,string destination,CancellationToken token)
     {
         var gamefiles=Path.Combine(repository,"overlay/gamefiles");
-        Paths.CopyTree(gamefiles,destination,token);
+        CopyTreeIfChanged(gamefiles,destination,token);
         var baseline=Paths.Child(repository,"overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
         var target=Paths.Child(destination,"vehicle_placements.bundled.ini");
-        token.ThrowIfCancellationRequested();File.Copy(baseline,target,true);
+        token.ThrowIfCancellationRequested();
+        CopyFileIfChanged(baseline,target);
 
-        // Also refresh and re-seal any already-installed managed variants so
-        // updated bundled assets (such as models/vrhands) take effect without
-        // forcing a full variant re-import.
+        // Also refresh and re-seal any already-installed managed variants only when
+        // bundled port assets (such as models/vrhands) actually changed.
         var variantsRoot=Path.Combine(destination,"variants");
         if (!Directory.Exists(variantsRoot)) return;
         Paths.NoLinks(variantsRoot);
@@ -275,17 +373,46 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             if (!Directory.Exists(variantDir)) continue;
             Paths.NoLinks(variantDir);
             if (!File.Exists(Path.Combine(variantDir,VariantInstaller.Marker)) ||
-                !File.Exists(Path.Combine(variantDir,".variant-hashes.json")))
+                !File.Exists(Path.Combine(variantDir,VariantInstaller.HashesFile)))
                 continue;
-            CopyPortFilesIntoVariant(gamefiles,variantDir,token);
+            var changed = CopyPortFilesIntoVariant(gamefiles,variantDir,token);
             token.ThrowIfCancellationRequested();
-            File.Copy(baseline,Paths.Child(variantDir,"vehicle_placements.bundled.ini"),true);
-            VariantInstaller.Seal(variantDir,id);
+            changed |= CopyFileIfChanged(baseline,Paths.Child(variantDir,"vehicle_placements.bundled.ini"));
+            if (changed) VariantInstaller.Seal(variantDir,id);
         }
     }
 
-    private static void CopyPortFilesIntoVariant(string sourceRoot,string variantRoot,CancellationToken token)
+    private static bool CopyFileIfChanged(string source, string target)
     {
+        if (File.Exists(target) && new FileInfo(source).Length == new FileInfo(target).Length &&
+            Digests.Sha256(source).Equals(Digests.Sha256(target), StringComparison.OrdinalIgnoreCase))
+            return false;
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Copy(source, target, true);
+        return true;
+    }
+
+    private static void CopyTreeIfChanged(string source, string destination, CancellationToken token)
+    {
+        Paths.NoLinks(source);
+        Paths.NoLinks(destination);
+        Directory.CreateDirectory(destination);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(source))
+        {
+            token.ThrowIfCancellationRequested();
+            if (Path.GetFileName(entry) == ".git") continue;
+            NoLinksEntry(entry);
+            var target = Path.Combine(destination, Path.GetFileName(entry));
+            NoLinksEntry(target);
+            if (Directory.Exists(entry)) CopyTreeIfChanged(entry, target, token);
+            else CopyFileIfChanged(entry, target);
+        }
+        static void NoLinksEntry(string path) => Paths.NoLinks(path);
+    }
+
+    private static bool CopyPortFilesIntoVariant(string sourceRoot,string variantRoot,CancellationToken token)
+    {
+        var changed = false;
         foreach (var source in OriginalXboxModels.SafeFiles(sourceRoot))
         {
             token.ThrowIfCancellationRequested();
@@ -293,9 +420,9 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             var lower=relative.ToLowerInvariant();
             var lowerTarget=Paths.Child(variantRoot,lower);
             var target=File.Exists(lowerTarget)?lowerTarget:Paths.Child(variantRoot,relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(source,target,true);
+            changed |= CopyFileIfChanged(source,target);
         }
+        return changed;
     }
 
     public static async Task PushGameTree(QuestDevice device, string source, string relative, CancellationToken token, bool convertedRadio = false)

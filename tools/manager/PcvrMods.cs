@@ -114,6 +114,52 @@ public static class PcvrMods
         if (committed && had) Directory.Delete(backup, true);
         return Status(paths, mod);
     }
+
+    internal static async Task<ModStatus> InstallOrRepair(PcvrPaths paths, CuratedMod mod, Func<Task<string>> prepareSource,
+        bool forceReinstall, PrivateLog log, CancellationToken token)
+    {
+        RequireStopped();
+        if (!forceReinstall)
+        {
+            var inspection = AssetVerification.InspectInstalledLocalMod(paths.Data, mod);
+            if (inspection.State == ModInstallState.UpToDate)
+            {
+                var status = Status(paths, mod);
+                if (status.Supported && !status.Enabled)
+                    status = Change(paths, mod, ModOperation.Enable, token);
+                log.Write($"Verified {mod.Name} v{mod.Version} is already installed and up to date; skipping reinstall.");
+                return status;
+            }
+            if (inspection.State == ModInstallState.Repairable)
+            {
+                var prepared = await prepareSource();
+                var package = CuratedMods.ValidatePackage(prepared, mod);
+                var final = Payload(paths.Data, mod);
+                var expectedFiles = package.Files.Keys.Append(CuratedMods.Manifest).ToHashSet(StringComparer.Ordinal);
+                foreach (var relative in inspection.MismatchedFiles)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var target = Paths.Child(final, relative);
+                    if (!expectedFiles.Contains(relative))
+                    {
+                        if (File.Exists(target)) File.Delete(target);
+                        continue;
+                    }
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(Paths.Child(prepared, relative), target, overwrite: true);
+                    log.Write($"Repaired {mod.Name} file: {relative}");
+                }
+                File.Copy(Paths.Child(prepared, CuratedMods.Manifest), Paths.Child(final, CuratedMods.Manifest), overwrite: true);
+                CuratedMods.ValidatePackage(final, mod);
+                var currentStatus = Status(paths, mod);
+                if (currentStatus.Supported && !currentStatus.Enabled)
+                    currentStatus = Change(paths, mod, ModOperation.Enable, token);
+                return currentStatus;
+            }
+        }
+        var source = await prepareSource();
+        return Install(paths, mod, source, token);
+    }
     private static void ValidateOwnership(string path, CuratedMod mod)
     {
         var manifest = Paths.Child(path, CuratedMods.Manifest);

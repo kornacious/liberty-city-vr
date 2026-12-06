@@ -27,6 +27,7 @@
 #include "QuestVehicleMirrors.h"
 #include "QuestMusic.h"
 #include "QuestProfiler.h"
+#include "ReleaseUpdateCheck.h"
 #include "SimulationReplay.h"
 #include "PhysicsDirector.h"
 #include "VehicleVisualDirector.h"
@@ -1769,6 +1770,7 @@ LoadVrSettings(void)
 		SaveVrInteger("PendingDrawDistanceBaseline", 0);
 	}
 	gVrSettingsLoaded = true;
+	ReleaseUpdateCheck::StartAsync(LIBERTYVR_VERSION_TEXT);
 }
 
 static void
@@ -6295,6 +6297,13 @@ DrawQuestAboutPage(void)
 	BeginFullVrMenuPage(gVrWelcomeFirstRun ?
 		"WELCOME TO LIBERTY CITY VR" : "ABOUT LIBERTY CITY VR",
 		"VERSION " LIBERTYVR_VERSION_TEXT " " LIBERTYVR_RELEASE_STAGE " - NOT FOR SALE");
+	ReleaseUpdateCheck::Snapshot updateSnapshot;
+	ReleaseUpdateCheck::GetSnapshot(updateSnapshot);
+	std::string updateBanner;
+	if(updateSnapshot.updateAvailable && !updateSnapshot.latestVersion.empty()){
+		updateBanner = "NEW RELEASE AVAILABLE: V" + updateSnapshot.latestVersion +
+			" (INSTALLED: V" LIBERTYVR_VERSION_TEXT ")";
+	}
 	static const char *lines[] = {
 		"OPEN THE VR MENU: HOLD BOTH GRIPS + MENU",
 		"CHEATS: VR MENU OR BOTH GRIPS + B",
@@ -6312,10 +6321,19 @@ DrawQuestAboutPage(void)
 		"discord.com/channels/747967102895390741/1574137259706548284",
 		"PRESS ANY BUTTON TO CLOSE"
 	};
+	const bool hasUpdate = !updateBanner.empty();
+	const int rowPitch = hasUpdate ? 29 : 32;
+	int y = 170;
+	if(hasUpdate){
+		DrawVrMenuText(updateBanner.c_str(), VR_MENU_WIDTH/2, y, 2, 145, 235, 145);
+		y += rowPitch;
+		DrawVrMenuText(ReleaseUpdateCheck::kDisplayReleaseUrl, VR_MENU_WIDTH/2, y, 2, 145, 235, 145);
+		y += rowPitch;
+	}
 	for(int index = 0; index < (int)ARRAY_SIZE(lines); index++){
 		const bool warning = index >= 6 && index <= 10;
 		const bool close = index == (int)ARRAY_SIZE(lines)-1;
-		DrawVrMenuText(lines[index], VR_MENU_WIDTH/2, 170+index*32,
+		DrawVrMenuText(lines[index], VR_MENU_WIDTH/2, y + index * rowPitch,
 			2, close ? 255 : (warning ? 255 : 240),
 			close ? 205 : (warning ? 145 : 178),
 			close ? 80 : (warning ? 70 : 48));
