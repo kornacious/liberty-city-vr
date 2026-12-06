@@ -1,10 +1,24 @@
 namespace LibertyManager;
 
-public enum InstallStage { CheckingSetup, PreparingGameFiles, BuildingGame, ConnectingHeadset, InstallingApplication, InstallingGameFiles }
+public enum InstallStage
+{
+    CheckingSetup,
+    PreparingGameFiles,
+    PreparingPcFiles,
+    PreparingXboxFiles,
+    BuildingGame,
+    ConnectingHeadset,
+    InstallingApplication,
+    InstallingGameFiles,
+    InstallingTriPack,
+    InstallingUpstate,
+    Finalizing
+}
 public enum InstallStatus { Installed, HeadsetPending, Cancelled, Failed }
 public enum SetupCheckStatus { Ready, Automatic, NeedsAttention }
 
-public sealed record InstallProgress(InstallStage Stage, int Completed = 0, int Total = 0, bool CountingFiles = false);
+public sealed record InstallStep(InstallStage Stage, string Title);
+public sealed record InstallProgress(InstallStage Stage, int Completed = 0, int Total = 0, bool CountingFiles = false, string? Detail = null);
 public sealed record InstallResult(InstallStatus Status, InstallStage Stage, bool Built, string Message, string? InstallFolder = null);
 public sealed record SetupCheck(string Title, string Message, SetupCheckStatus Status);
 public sealed record SetupReadiness(IReadOnlyList<SetupCheck> Checks, bool NeedsAndroidConsent)
@@ -20,10 +34,10 @@ internal sealed class InstallRun(IProgress<InstallProgress>? progress)
     public bool ShortcutFailed { get; set; }
     public string? OutputPath { get; set; }
 
-    public void Report(InstallStage stage, int completed = 0, int total = 0, bool countingFiles = false)
+    public void Report(InstallStage stage, int completed = 0, int total = 0, bool countingFiles = false, string? detail = null)
     {
         Stage = stage;
-        progress?.Report(new(stage, completed, total, countingFiles));
+        progress?.Report(new(stage, completed, total, countingFiles, detail));
     }
 }
 
@@ -37,6 +51,44 @@ public sealed record SetupSelection(GameTarget Target, string? PcFolder, string?
 public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
 {
     public static GameTarget DesktopTarget => PcvrWorkflow.HostTarget;
+
+    public static IReadOnlyList<InstallStep> PlanSteps(SetupSelection selection, bool hasPrebuiltBundle = false)
+    {
+        var steps = new List<InstallStep>();
+        var hasPc = !string.IsNullOrWhiteSpace(selection.PcFolder);
+        var hasXbox = !string.IsNullOrWhiteSpace(selection.XboxImage);
+        if (selection.Target == GameTarget.Quest)
+        {
+            steps.Add(new(InstallStage.CheckingSetup, "Checking setup and tools"));
+            if (hasPc) steps.Add(new(InstallStage.PreparingPcFiles, "Preparing PC game files"));
+            if (hasXbox) steps.Add(new(InstallStage.PreparingXboxFiles, "Preparing Original Xbox game files"));
+            steps.Add(new(InstallStage.BuildingGame, selection.EnableStandaloneUpdateCheck
+                ? "Building standalone APK (with update check)"
+                : "Building standalone APK"));
+            steps.Add(new(InstallStage.ConnectingHeadset, "Connecting to headset"));
+            steps.Add(new(InstallStage.InstallingApplication, "Installing standalone APK"));
+            steps.Add(new(InstallStage.InstallingGameFiles, hasPc || hasXbox
+                ? "Updating headset game files"
+                : "Verifying headset game files"));
+            if (selection.InstallUpstate) steps.Add(new(InstallStage.InstallingUpstate, "Installing Upstate Liberty"));
+            steps.Add(new(InstallStage.Finalizing, "Finalizing installation"));
+            return steps;
+        }
+
+        steps.Add(new(InstallStage.CheckingSetup, "Checking setup"));
+        if (!hasPrebuiltBundle)
+            steps.Add(new(InstallStage.BuildingGame, selection.Target == GameTarget.WindowsPcvr
+                ? "Building Windows PCVR"
+                : "Building Linux PCVR"));
+        if (hasPc) steps.Add(new(InstallStage.PreparingPcFiles, "Preparing PC game files"));
+        if (hasXbox) steps.Add(new(InstallStage.PreparingXboxFiles, "Preparing Original Xbox game files"));
+        if (!hasPc && !hasXbox) steps.Add(new(InstallStage.InstallingGameFiles, "Verifying existing game files"));
+        steps.Add(new(InstallStage.InstallingApplication, "Installing Liberty City VR"));
+        if (selection.InstallTriPack) steps.Add(new(InstallStage.InstallingTriPack, "Installing Tri-Pack III"));
+        if (selection.InstallUpstate) steps.Add(new(InstallStage.InstallingUpstate, "Installing Upstate Liberty"));
+        steps.Add(new(InstallStage.Finalizing, "Finalizing installation"));
+        return steps;
+    }
 
     private (ManagerSettings Settings, ActionOptions Options) Request(SetupSelection selection)
     {
@@ -284,7 +336,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
     public async Task<InstallResult> Install(SetupSelection selection, IProgress<InstallProgress>? progress, CancellationToken token)
     {
         var run = new InstallRun(progress);
-        run.Report(InstallStage.CheckingSetup);
+        run.Report(InstallStage.CheckingSetup, detail: "Checking setup requirements and tools…");
         InstallResult Result(InstallStatus status, string message) => new(status, run.Stage, run.Built, message, run.OutputPath);
         try
         {
@@ -305,7 +357,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             Paths.NoLinks(lockPath);
             using var installLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             var runner = new CommandRunner(log);
-            run.Report(InstallStage.PreparingGameFiles);
+            run.Report(InstallStage.CheckingSetup, detail: "Preparing FFmpeg and build tools…");
             if (options.ConvertRadioStations || options.InstallXboxVariant)
                 local = await new FfmpegTools(local, runner, log).Resolve(token);
             var converter = options.InstallXboxVariant ? SetupKitTools.XboxConverter(local.Repository) : null;

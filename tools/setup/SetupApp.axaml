@@ -11,6 +11,11 @@
     <SolidColorBrush x:Key="MutedBrush" Color="#AFC1D2" />
     <SolidColorBrush x:Key="CyanBrush" Color="#72DFF1" />
     <SolidColorBrush x:Key="AmberBrush" Color="#FFC56E" />
+    <SolidColorBrush x:Key="DoneBrush" Color="#6C8299" />
+    <SolidColorBrush x:Key="DoneDotBgBrush" Color="#1D334A" />
+    <SolidColorBrush x:Key="DoneDotBorderBrush" Color="#4B657F" />
+    <SolidColorBrush x:Key="PendingDotBorderBrush" Color="#526E8A" />
+    <SolidColorBrush x:Key="FailedBrush" Color="#F28B82" />
     <SolidColorBrush x:Key="AccentButtonForeground" Color="#091424" />
     <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#091424" />
     <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#091424" />
@@ -50,6 +55,65 @@
     <Style Selector="TextBlock.current">
       <Setter Property="Foreground" Value="{StaticResource CyanBrush}" />
       <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style Selector="TextBlock.step-done">
+      <Setter Property="Foreground" Value="{StaticResource DoneBrush}" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="TextBlock.step-active">
+      <Setter Property="Foreground" Value="{StaticResource AmberBrush}" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="TextBlock.step-pending">
+      <Setter Property="Foreground" Value="{StaticResource CreamBrush}" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="TextBlock.step-failed">
+      <Setter Property="Foreground" Value="{StaticResource FailedBrush}" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="Border.step-dot">
+      <Setter Property="Width" Value="18" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="CornerRadius" Value="9" />
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.step-dot > TextBlock">
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="LineHeight" Value="13" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="TextAlignment" Value="Center" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+    <Style Selector="Border.step-dot.done">
+      <Setter Property="Background" Value="{StaticResource DoneDotBgBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource DoneDotBorderBrush}" />
+    </Style>
+    <Style Selector="Border.step-dot.done > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource DoneBrush}" />
+    </Style>
+    <Style Selector="Border.step-dot.active">
+      <Setter Property="Background" Value="{StaticResource AmberBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CreamBrush}" />
+    </Style>
+    <Style Selector="Border.step-dot.active > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource CanvasBrush}" />
+    </Style>
+    <Style Selector="Border.step-dot.pending">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{StaticResource PendingDotBorderBrush}" />
+    </Style>
+    <Style Selector="Border.step-dot.failed">
+      <Setter Property="Background" Value="{StaticResource FailedBrush}" />
+      <Setter Property="BorderBrush" Value="{StaticResource CreamBrush}" />
+    </Style>
+    <Style Selector="Border.step-dot.failed > TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource CanvasBrush}" />
     </Style>
     <Style Selector="Border.card">
       <Setter Property="Background" Value="{StaticResource PanelBrush}" />

@@ -43,7 +43,11 @@ public sealed partial class SetupWindow : Window
     private InstallProgress? progress;
     private InstallResult? result;
     private CancellationTokenSource? work;
+    private IReadOnlyList<InstallStep> installSteps = [];
+    private int activeInstallStepIndex = -1;
+    private readonly List<(InstallStep Step, Border Dot, TextBlock Icon, TextBlock Label)> installStepRows = [];
     private TextBlock? progressLabel;
+    private TextBlock? progressDetail;
     private ProgressBar? progressBar;
     private TextBlock? progressCount;
 
@@ -121,7 +125,8 @@ public sealed partial class SetupWindow : Window
         for (var index = 0; index < Steps.Length; index++)
         {
             var marker = index == step ? "●" : index < step ? "✓" : "○";
-            var label = Copy($"{marker}  {Steps[index]}", index == step ? "current" : "caption");
+            var style = index == step ? "current" : index < step ? "step-done" : "caption";
+            var label = Copy($"{marker}  {Steps[index]}", style);
             AutomationProperties.SetName(label, index == step ? $"{Steps[index]}, current step" : Steps[index]);
             StepList.Children.Add(label);
         }
@@ -338,11 +343,26 @@ public sealed partial class SetupWindow : Window
 
     private void RenderInstall()
     {
+        installStepRows.Clear();
+        if (installSteps.Count == 0)
+            installSteps = SetupInstaller.PlanSteps(Selection, PcvrWorkflow.SetupBundle(settings.Repository, target) is not null);
         if (result is not null)
         {
             Page.Children.Add(Copy(result.Message));
-            if (result.Status is InstallStatus.Cancelled or InstallStatus.Failed)
-                Page.Children.Add(Copy($"Stopped at: {StageTitle(result.Stage)}.", "status"));
+            if (result.Status == InstallStatus.Installed)
+            {
+                activeInstallStepIndex = installSteps.Count;
+                Page.Children.Add(BuildStepChecklist(failedStepIndex: null));
+            }
+            else
+            {
+                var stoppedIndex = ResolveInstallStepIndex(result.Stage, Math.Max(0, activeInstallStepIndex));
+                Page.Children.Add(BuildStepChecklist(failedStepIndex: stoppedIndex));
+                var stoppedTitle = stoppedIndex >= 0 && stoppedIndex < installSteps.Count
+                    ? installSteps[stoppedIndex].Title
+                    : StageTitle(result.Stage);
+                Page.Children.Add(Copy($"Stopped at: {stoppedTitle}.", "status"));
+            }
             if (result.Status == InstallStatus.Failed && Selection.InstallTriPack)
                 Page.Children.Add(Link("Open download page", PcvrTriPack.Page));
             if (result.InstallFolder is { } folder)
@@ -366,14 +386,94 @@ public sealed partial class SetupWindow : Window
             if (logPath is not null && File.Exists(logPath)) Page.Children.Add(Link("Open setup log", logPath));
             return;
         }
-        Page.Children.Add(Copy($"Installing for {TargetName()}. Preparing the game files can take a while."));
+        Page.Children.Add(Copy($"Installing for {TargetName()}. Completed steps dim automatically as setup progresses."));
+        Page.Children.Add(BuildStepChecklist(failedStepIndex: null));
         progressLabel = Copy("", "label");
+        progressDetail = Copy("", "caption");
         progressBar = new ProgressBar();
         AutomationProperties.SetName(progressBar, "Installation stage progress");
         progressCount = Copy("", "caption");
-        Page.Children.Add(Card(Column(progressLabel, progressBar, progressCount)));
+        Page.Children.Add(Card(Column(progressLabel, progressDetail, progressBar, progressCount)));
         Page.Children.Add(Copy("You can cancel and return to setup. Keep your computer awake while the installation runs.", "caption"));
         UpdateProgress(progress ?? new InstallProgress(InstallStage.CheckingSetup));
+    }
+
+    private Border BuildStepChecklist(int? failedStepIndex)
+    {
+        var panel = new StackPanel { Spacing = 9 };
+        foreach (var item in installSteps)
+        {
+            var icon = new TextBlock();
+            var dot = new Border { Child = icon };
+            var label = new TextBlock { Text = item.Title, VerticalAlignment = VerticalAlignment.Center };
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                ColumnSpacing = 12
+            };
+            Grid.SetColumn(dot, 0);
+            Grid.SetColumn(label, 1);
+            row.Children.Add(dot);
+            row.Children.Add(label);
+            panel.Children.Add(row);
+            installStepRows.Add((item, dot, icon, label));
+        }
+        ApplyStepRowVisuals(failedStepIndex);
+        return Card(panel);
+    }
+
+    private void ApplyStepRowVisuals(int? failedStepIndex)
+    {
+        for (var i = 0; i < installStepRows.Count; i++)
+        {
+            var (item, dot, icon, label) = installStepRows[i];
+            string state;
+            if (failedStepIndex is int failed)
+            {
+                state = i < failed ? "done" : i == failed ? "failed" : "pending";
+            }
+            else if (activeInstallStepIndex >= installSteps.Count)
+            {
+                state = "done";
+            }
+            else
+            {
+                state = i < activeInstallStepIndex ? "done" : i == activeInstallStepIndex ? "active" : "pending";
+            }
+            icon.Text = state switch
+            {
+                "done" => "✓",
+                "active" => "●",
+                "failed" => "✕",
+                _ => ""
+            };
+            dot.Classes.Clear();
+            dot.Classes.Add("step-dot");
+            dot.Classes.Add(state);
+            label.Classes.Clear();
+            label.Classes.Add("step-" + state);
+            AutomationProperties.SetName(label, state switch
+            {
+                "done" => $"{item.Title}, completed",
+                "active" => $"{item.Title}, in progress",
+                "failed" => $"{item.Title}, failed",
+                _ => $"{item.Title}, pending"
+            });
+        }
+    }
+
+    private int ResolveInstallStepIndex(InstallStage stage, int minIndex)
+    {
+        if (installSteps.Count == 0) return -1;
+        var start = Math.Clamp(minIndex, 0, installSteps.Count - 1);
+        for (var i = start; i < installSteps.Count; i++)
+        {
+            if (installSteps[i].Stage == stage) return i;
+            if (stage == InstallStage.PreparingGameFiles &&
+                installSteps[i].Stage is InstallStage.PreparingPcFiles or InstallStage.PreparingXboxFiles or InstallStage.InstallingGameFiles)
+                return i;
+        }
+        return start;
     }
 
     private void RenderHelp()
@@ -609,6 +709,8 @@ public sealed partial class SetupWindow : Window
     private async Task Install()
     {
         var selection = Selection;
+        installSteps = SetupInstaller.PlanSteps(selection, PcvrWorkflow.SetupBundle(settings.Repository, selection.Target) is not null);
+        activeInstallStepIndex = 0;
         step = 3;
         result = null;
         progress = null;
@@ -650,15 +752,29 @@ public sealed partial class SetupWindow : Window
     private void UpdateProgress(InstallProgress update)
     {
         progress = update;
-        if (work?.IsCancellationRequested == true || progressLabel is null || progressBar is null || progressCount is null) return;
-        progressLabel.Text = StageTitle(update.Stage);
+        if (work?.IsCancellationRequested == true || progressLabel is null || progressDetail is null || progressBar is null || progressCount is null) return;
+        activeInstallStepIndex = ResolveInstallStepIndex(update.Stage, Math.Max(0, activeInstallStepIndex));
+        ApplyStepRowVisuals(failedStepIndex: null);
+        progressLabel.Text = activeInstallStepIndex >= 0 && activeInstallStepIndex < installSteps.Count
+            ? installSteps[activeInstallStepIndex].Title
+            : StageTitle(update.Stage);
+        progressDetail.Text = update.Detail ?? "";
+        progressDetail.IsVisible = !string.IsNullOrWhiteSpace(update.Detail);
         progressBar.IsIndeterminate = update.Total == 0;
         progressBar.Maximum = Math.Max(1, update.Total);
         progressBar.Value = update.Completed;
-        progressCount.IsVisible = update.Total > 0;
-        progressCount.Text = update.CountingFiles
-            ? $"{update.Completed} of {update.Total} files verified for this copy"
-            : $"{update.Completed} of {update.Total} game file sets installed";
+        var stepCounter = installSteps.Count > 0 && activeInstallStepIndex >= 0
+            ? $"Step {Math.Min(activeInstallStepIndex + 1, installSteps.Count)} of {installSteps.Count}"
+            : "";
+        var detailCounter = update.Total > 0
+            ? update.CountingFiles
+                ? $"{update.Completed} of {update.Total} files verified for this copy"
+                : $"{update.Completed} of {update.Total} game file sets installed"
+            : "";
+        progressCount.Text = !string.IsNullOrEmpty(stepCounter) && !string.IsNullOrEmpty(detailCounter)
+            ? $"{stepCounter}  ·  {detailCounter}"
+            : stepCounter + detailCounter;
+        progressCount.IsVisible = !string.IsNullOrEmpty(progressCount.Text);
     }
 
     private Button Link(string name, string destination) => ButtonFor(name, () =>
@@ -690,10 +806,15 @@ public sealed partial class SetupWindow : Window
     private static string StageTitle(InstallStage stage) => stage switch
     {
         InstallStage.PreparingGameFiles => "Preparing your game files",
+        InstallStage.PreparingPcFiles => "Preparing PC game files",
+        InstallStage.PreparingXboxFiles => "Preparing Original Xbox game files",
         InstallStage.BuildingGame => "Building Liberty City VR",
         InstallStage.ConnectingHeadset => "Connecting to your headset",
         InstallStage.InstallingApplication => "Installing Liberty City VR",
         InstallStage.InstallingGameFiles => "Installing your game files",
+        InstallStage.InstallingTriPack => "Installing Tri-Pack III",
+        InstallStage.InstallingUpstate => "Installing Upstate Liberty",
+        InstallStage.Finalizing => "Finalizing installation",
         _ => "Checking setup"
     };
 

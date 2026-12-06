@@ -318,10 +318,22 @@ internal static class SetupChecks
             var readiness = await setup.Check(new(host, retail, null, InstallRoot: install), default);
             Require(readiness.CanInstall && readiness.Checks.Any(c => c.Title == "Your game files" && c.Message.Contains("will keep")));
 
-            // 1. Valid variant is skipped (timestamps preserved).
-            var skipResult = await setup.Install(new(host, retail, null, InstallRoot: install), null, default);
+            // 1. Valid variant is skipped (timestamps preserved), and reported stages follow PlanSteps monotonically.
+            var recorded = new List<InstallProgress>();
+            var planned = SetupInstaller.PlanSteps(new(host, retail, null, InstallRoot: install), hasPrebuiltBundle: true);
+            var skipResult = await setup.Install(new(host, retail, null, InstallRoot: install), new SyncProgress(recorded.Add), default);
             if (skipResult.Status != InstallStatus.Installed) throw new Exception(skipResult.Message);
             Require(File.GetLastWriteTimeUtc(mainScm) == fixedTime && File.GetLastWriteTimeUtc(gtaImg) == fixedTime);
+            var lastStepIndex = 0;
+            foreach (var p in recorded)
+            {
+                var found = -1;
+                for (var i = lastStepIndex; i < planned.Count; i++)
+                    if (planned[i].Stage == p.Stage) { found = i; break; }
+                Require(found >= lastStepIndex);
+                lastStepIndex = found;
+            }
+            Require(lastStepIndex == planned.Count - 1 && planned[lastStepIndex].Stage == InstallStage.Finalizing);
 
             // 2. Port asset update refreshes only port files without retail folder.
             File.WriteAllText(Path.Combine(kit, "overlay/gamefiles/models/vrhands/BigHandLeft.uxrh"), "hand-v2");
@@ -344,6 +356,54 @@ internal static class SetupChecks
             Require(File.ReadAllText(mainScm) == "retail-data/main.scm");
             Require(File.GetLastWriteTimeUtc(gtaImg) == fixedTime);
         });
+        await test("SetupInstaller.PlanSteps adapts ordered steps to target, build mode, sources, and mods", () =>
+        {
+            var winPrebuiltWithMods = SetupInstaller.PlanSteps(
+                new(GameTarget.WindowsPcvr, "C:/pc", null, InstallUpstate: true, InstallRoot: "C:/install", InstallTriPack: true),
+                hasPrebuiltBundle: true);
+            Require(winPrebuiltWithMods.Select(s => s.Stage).SequenceEqual([
+                InstallStage.CheckingSetup, InstallStage.PreparingPcFiles, InstallStage.InstallingApplication,
+                InstallStage.InstallingTriPack, InstallStage.InstallingUpstate, InstallStage.Finalizing
+            ]));
+
+            var linuxSourceBoth = SetupInstaller.PlanSteps(
+                new(GameTarget.LinuxPcvr, "/pc", "/xbox.iso", InstallRoot: "/install"),
+                hasPrebuiltBundle: false);
+            Require(linuxSourceBoth.Select(s => s.Stage).SequenceEqual([
+                InstallStage.CheckingSetup, InstallStage.BuildingGame, InstallStage.PreparingPcFiles,
+                InstallStage.PreparingXboxFiles, InstallStage.InstallingApplication, InstallStage.Finalizing
+            ]));
+
+            var pcvrUpdateOnly = SetupInstaller.PlanSteps(
+                new(GameTarget.WindowsPcvr, null, null, InstallRoot: "C:/install"),
+                hasPrebuiltBundle: true);
+            Require(pcvrUpdateOnly.Select(s => s.Stage).SequenceEqual([
+                InstallStage.CheckingSetup, InstallStage.InstallingGameFiles, InstallStage.InstallingApplication, InstallStage.Finalizing
+            ]));
+
+            var questFull = SetupInstaller.PlanSteps(
+                new(GameTarget.Quest, "C:/pc", "C:/xbox.iso", InstallUpstate: true, EnableStandaloneUpdateCheck: true));
+            Require(questFull.Select(s => s.Stage).SequenceEqual([
+                InstallStage.CheckingSetup, InstallStage.PreparingPcFiles, InstallStage.PreparingXboxFiles,
+                InstallStage.BuildingGame, InstallStage.ConnectingHeadset, InstallStage.InstallingApplication,
+                InstallStage.InstallingGameFiles, InstallStage.InstallingUpstate, InstallStage.Finalizing
+            ]));
+            Require(questFull.Any(s => s.Stage == InstallStage.BuildingGame && s.Title.Contains("update check", StringComparison.OrdinalIgnoreCase)));
+
+            var questUpdateOnly = SetupInstaller.PlanSteps(
+                new(GameTarget.Quest, null, null, UpdateExistingQuestInstall: true));
+            Require(questUpdateOnly.Select(s => s.Stage).SequenceEqual([
+                InstallStage.CheckingSetup, InstallStage.BuildingGame, InstallStage.ConnectingHeadset,
+                InstallStage.InstallingApplication, InstallStage.InstallingGameFiles, InstallStage.Finalizing
+            ]));
+            Require(questUpdateOnly.Any(s => s.Stage == InstallStage.InstallingGameFiles && s.Title.Contains("Verifying", StringComparison.Ordinal)));
+            return Task.CompletedTask;
+        });
+    }
+
+    private sealed class SyncProgress(Action<InstallProgress> onReport) : IProgress<InstallProgress>
+    {
+        public void Report(InstallProgress value) => onReport(value);
     }
 
     private sealed class ProbeRunner : ICommandRunner
