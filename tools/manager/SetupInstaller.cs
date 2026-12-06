@@ -183,7 +183,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                     sdkPending ? SetupCheckStatus.Automatic : SetupCheckStatus.Ready);
                 return Task.CompletedTask;
             });
-            Add("Quest 2 or Quest 3", "Enable Developer Mode, connect the headset by USB and accept the USB debugging prompt. Setup checks the connection after the local build.",
+            Add("Standalone VR headset", "Enable Developer Mode / USB debugging, connect your Quest 3, Quest 2, or Pico 4 / 4 Pro by USB and accept the USB debugging prompt. Setup checks the connection after the local build.",
                 SetupCheckStatus.Automatic);
         }
         else if (PcvrWorkflow.SetupBundle(local.Repository, selection.Target) is { } bundle)
@@ -282,12 +282,12 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             var workflow = new Workflows(local, runner, log, _ => throw new SeveralHeadsetsException());
             await workflow.Build(options, false, token, run, converter, preparedMod);
             if (!run.Installed)
-                return Result(InstallStatus.HeadsetPending, "Connect your Quest 2 or Quest 3, accept USB debugging inside the headset, then retry.");
-            return Result(InstallStatus.Installed, "Open the app library on your headset, choose Unknown Sources, and open Liberty City VR.");
+                return Result(InstallStatus.HeadsetPending, "Connect your Quest 3, Quest 2, or Pico 4 / 4 Pro, accept USB debugging inside the headset, then retry.");
+            return Result(InstallStatus.Installed, "Open the app library on your headset (Unknown Sources on Quest, or Unknown on Pico), and open Liberty City VR.");
         }
         catch (SeveralHeadsetsException)
         {
-            return Result(InstallStatus.HeadsetPending, "More than one eligible Quest headset is connected. Connect only the intended headset, then retry.");
+            return Result(InstallStatus.HeadsetPending, "More than one eligible standalone headset is connected. Connect only the intended headset, then retry.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

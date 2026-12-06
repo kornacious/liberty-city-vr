@@ -1959,13 +1959,20 @@ def find_device(adb):
         fields = line.split()
         if len(fields) &gt; 1 and fields[1] == "device":
             try:
-                model = run(adb, ["-s", fields[0], "shell", "getprop", "ro.product.model"])
+                model = run(adb, ["-s", fields[0], "shell", "getprop", "ro.product.model"]).strip()
             except RuntimeError:
                 continue
-            if model.strip() == b"Quest 3":
+            if model in (b"Quest 3", b"Quest 2"):
                 eligible.append(fields[0])
+            elif model in (b"A8110", b"A8150", b"PICO 4", b"PICO 4 Pro"):
+                try:
+                    mfg = run(adb, ["-s", fields[0], "shell", "getprop", "ro.product.manufacturer"]).strip()
+                except RuntimeError:
+                    continue
+                if mfg.lower() == b"pico":
+                    eligible.append(fields[0])
     if len(eligible) != 1:
-        raise RuntimeError("Connect exactly one authorized, responsive personal Quest 3 device.")
+        raise RuntimeError("Connect exactly one authorized, responsive standalone headset.")
     return eligible[0]  # Local selection only; never printed or persisted.
 
 
@@ -7338,7 +7345,12 @@ function Invoke-Adb([string[]]$Arguments){
     $result
 }
 $model=(Invoke-Adb -Arguments @('shell','getprop','ro.product.model') | Out-String).Trim()
-if($model-ne'Quest 3'){throw "Expected a verified Quest 3; $Serial reports '$model'."}
+$pico=$false
+if($model-in@('A8110','A8150','PICO 4','PICO 4 Pro')){
+    $mfg=(Invoke-Adb -Arguments @('shell','getprop','ro.product.manufacturer') | Out-String).Trim()
+    $pico=$mfg-ieq'Pico'
+}
+if(-not(($model-in@('Quest 3','Quest 2'))-or $pico)){throw "Expected a verified Quest or Pico 4 headset; connected device reports '$model'."}
 if($Action-eq'Status'){Invoke-Adb -Arguments @('shell','cat',"$remote/status.txt");exit}
 if($Action-eq'Pull'){$command='stop'}
 elseif($Action-eq'Record'){$command="record $Label $Seconds"}

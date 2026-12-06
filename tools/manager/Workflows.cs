@@ -27,7 +27,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             case ManagerAction.BuildVehicleEditor: await Editor(options, token); break;
             case ManagerAction.ManageMusic:
                 if (!options.ValidateMusicOnly && options.MusicRevision.Length > 0)
-                    await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized Quest 3."), settings, log).Apply(options.MusicRevision, options.MusicOrder, options.MusicDeleted, token);
+                    await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset."), settings, log).Apply(options.MusicRevision, options.MusicOrder, options.MusicDeleted, token);
                 if (options.MusicSources.Length > 0 || !string.IsNullOrWhiteSpace(options.MusicSource) || !string.IsNullOrWhiteSpace(options.BoardExport))
                     await new MusicImporter(settings, runner, log, Connect).Import(options, token);
                 else if (options.MusicRevision.Length == 0) log.Write("No imports or playlist changes selected. Use Refresh to load the headset library.");
@@ -71,7 +71,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
                     log.Write("Launch PCVR selects the enabled engine. Quit PCVR before changes. Base data and all saves are preserved.");
                     break;
                 }
-                var modDevice = await Connect(token) ?? throw new IOException("Connect an authorized Quest 3 to manage installed mods.");
+                var modDevice = await Connect(token) ?? throw new IOException("Connect an authorized standalone headset to manage installed mods.");
                 var modStatus = options.ModOperation switch
                 {
                     ModOperation.Install => await mods.Install(modDevice, mod, prepared!, token),
@@ -86,7 +86,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             case ManagerAction.TransferSave:
                 await new SaveTransfer(settings, log, async (temporary, cancellation) =>
                 {
-                    var device = await Connect(cancellation) ?? throw new IOException("Save transfer requires an authorized, responsive Quest 3.");
+                    var device = await Connect(cancellation) ?? throw new IOException("Save transfer requires an authorized, responsive standalone headset.");
                     return new QuestSaveSlots(device, temporary, log);
                 }).Perform(options, token);
                 break;
@@ -95,15 +95,15 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
     }
 
     private async Task<QuestDevice?> Connect(CancellationToken token) =>
-        connected ??= await DiscoverQuestDevice(token);
+        connected ??= await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
 
-    private async Task<QuestDevice?> DiscoverQuestDevice(CancellationToken token, bool allowQuest2 = false)
+    private async Task<QuestDevice?> DiscoverQuestDevice(CancellationToken token, bool allowQuest2 = false, bool allowPico4 = false)
     {
         var adb = tools.FindAdb();
         if (adb is null) { log.Write("ADB is unavailable. Device deployment skipped."); return null; }
-        return await QuestDevice.Connect(runner, log, adb, chooseDevice, token, allowQuest2);
+        return await QuestDevice.Connect(runner, log, adb, chooseDevice, token, allowQuest2, allowPico4);
     }
-    public async Task<MusicLibrarySnapshot> MusicLibrary(CancellationToken token) => await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized Quest 3 and press Refresh."), settings, log).Read(token);
+    public async Task<MusicLibrarySnapshot> MusicLibrary(CancellationToken token) => await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset and press Refresh."), settings, log).Read(token);
 
     public Task Build(ActionOptions options, bool updateOnly, CancellationToken token) =>
         Build(options, updateOnly, token, null);
@@ -145,7 +145,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         log.Write("APK SHA256: " + Digests.Sha256(apk));
         if (options.BuildOnly) { log.Write("Build complete. Installation disabled by Build only."); return; }
         install?.Report(InstallStage.ConnectingHeadset);
-        var device = await DiscoverQuestDevice(token, allowQuest2: true);
+        var device = await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
         if (device is null) return;
         install?.Report(InstallStage.InstallingApplication);
         if (install is null) await device.Run(["install", "-r", apk], token);
@@ -342,7 +342,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         else source = Path.Combine(await tools.Re3(token), "gamefiles");
         foreach (var relative in PortAssets(false))
             if (!File.Exists(Paths.Child(source, relative))) throw new IOException("Selected gamefiles directory lacks " + relative);
-        var device = await Connect(token) ?? throw new IOException("Repair needs an authorized Quest 3.");
+        var device = await Connect(token) ?? throw new IOException("Repair needs an authorized standalone headset.");
         var variants=await device.Shell("test -f "+QuestDevice.Quote(QuestDevice.GameData+"/variants/MANAGED.txt")+" && echo COMPLETE_VARIANTS",token,check:false);
         if(variants.Output.Contains("COMPLETE_VARIANTS",StringComparison.Ordinal)) {
             log.Write("Repair complete variants through Build and install: select the PC/Xbox variant to reinstall. The other variant and saves are preserved.");return;

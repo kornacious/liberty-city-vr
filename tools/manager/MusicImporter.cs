@@ -80,7 +80,7 @@ public sealed class MusicImporter(ManagerSettings settings, ICommandRunner runne
         }
         if (accepted.Count > 1000 || accepted.Sum(t => t.Duration) > MaximumDuration) throw new IOException("Selection exceeds 1000 tracks or 24 days total duration.");
         if (options.ValidateMusicOnly) { log.Write($"Validation complete: {accepted.Count} tracks. No headset accessed."); return; }
-        var device = await connect(token) ?? throw new IOException("Music import requires an authorized Quest 3.");
+        var device = await connect(token) ?? throw new IOException("Music import requires an authorized standalone headset.");
         if (!string.IsNullOrWhiteSpace(options.BoardExport))
         {
             if (File.Exists(options.BoardExport)) throw new IOException("Board export destination already exists. Choose a new filename.");

@@ -137,7 +137,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
         switch (page)
         {
             case 0:
-                var target = new OptionSelector { X = 1, Y = row, Labels = ["Quest standalone", "Windows PCVR", "Linux PCVR (experimental)"],
+                var target = new OptionSelector { X = 1, Y = row, Labels = ["Standalone VR (Quest / Pico)", "Windows PCVR", "Linux PCVR (experimental)"],
                     Value = (int)options.Target, Width = Dim.Fill(2), Height = 3 };
                 target.SetScheme(Theme()); form.Add(target); row += 4;
                 readFields.Add(() => options.Target = (GameTarget)(target.Value ?? 0));
@@ -161,7 +161,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                     Note("Existing prepared data and saves are preserved. Use Launch PCVR after installation.");
                     break;
                 }
-                Note("Build a personal Quest APK from the pinned source.");
+                Note("Build a personal standalone Android APK (Quest / Pico) from the pinned source.");
                 Toggle("Build only (skip installation)", options.BuildOnly, v => options.BuildOnly = v);
                 Toggle("Release (requires your signing configuration)", options.Release, v => options.Release = v);
                 VariantFields();
@@ -190,7 +190,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Toggle("Release (requires signing configuration)", options.Release, v => options.Release = v);
                 Licenses(); break;
             case 6:
-                var direction = new OptionSelector { X = 1, Y = row, Labels = ["Quest → PC", "PC → Quest"], Value = (int)options.SaveDirection, Width = Dim.Fill(2), Height = 2 };
+                var direction = new OptionSelector { X = 1, Y = row, Labels = ["Headset → PC", "PC → Headset"], Value = (int)options.SaveDirection, Width = Dim.Fill(2), Height = 2 };
                 direction.SetScheme(Theme()); form.Add(direction); row += 3;
                 readFields.Add(() => options.SaveDirection = (SaveTransferDirection)(direction.Value ?? 0));
                 form.Add(new Label { Text = "Save slots · click/Space: toggle · Ctrl+A: all", X = 1, Y = row }); row++;
@@ -201,11 +201,11 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 readFields.Add(() => { options.SaveSlots = slots.GetAllMarkedItems().Select(i => i + 1).ToArray(); options.SaveSlot = options.SaveSlots.FirstOrDefault(1); });
                 Field("PC save folder (manual saves and Autosave)", string.IsNullOrWhiteSpace(options.PcSaveDirectory) ? SaveTransfer.DefaultPcDirectory(draft) : options.PcSaveDirectory,
                     v => options.PcSaveDirectory = v, OpenMode.Directory, false);
-                Note("Close the PC game first. The Quest game will be stopped. Existing destination saves are backed up before replacement.");
+                Note("Close the PC game first. The headset game will be stopped. Existing destination saves are backed up before replacement.");
                 Note("Compatible GTA III/re3 saves only. Backups: " + Path.Combine(draft.Workplace, "save-transfer", "backups"));
                 break;
             case (int)ManagerAction.ManageMods:
-                var modTarget = new OptionSelector { X = 1, Y = row, Labels = ["Quest standalone", "Windows PCVR", "Linux PCVR (experimental)"],
+                var modTarget = new OptionSelector { X = 1, Y = row, Labels = ["Standalone VR (Quest / Pico)", "Windows PCVR", "Linux PCVR (experimental)"],
                     Value = (int)options.Target, Width = Dim.Fill(2), Height = 3 };
                 modTarget.SetScheme(Theme()); form.Add(modTarget); row += 4;
                 readFields.Add(() => options.Target = (GameTarget)(modTarget.Value ?? 0));
@@ -507,7 +507,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
         pc.ValueChanged+=(_,_)=>Refresh();xbox.ValueChanged+=(_,_)=>Refresh();
         if (options.Target == GameTarget.Quest)
         {
-            var astc = Toggle("Cache ASTC textures for Quest 3", options.CacheAstcTextures, v => options.CacheAstcTextures = v);
+            var astc = Toggle("Cache ASTC textures for standalone headset", options.CacheAstcTextures, v => options.CacheAstcTextures = v);
             astc.Enabled = VariantInstaller.WantsAny(options);
             if (astc.Enabled)
                 Note("Uses Arm astcenc to prepare an optional texture cache for each selected variant.");

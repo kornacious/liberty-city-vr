@@ -104,6 +104,28 @@ def merge(base, remote, local, sections, preference=None):
     return out, conflicts
 
 
+def _classify_device(adb, serial):
+    try:
+        model = subprocess.run([adb, '-s', serial, 'shell', 'getprop', 'ro.product.model'], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if model.returncode != 0:
+        return None
+    name = model.stdout.strip().lower()
+    if name == b'quest 3':
+        return 'personal Quest 3 device'
+    if name == b'quest 2':
+        return 'personal Quest 2 device'
+    if name in (b'a8110', b'a8150', b'pico 4', b'pico 4 pro'):
+        try:
+            mfg = subprocess.run([adb, '-s', serial, 'shell', 'getprop', 'ro.product.manufacturer'], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if mfg.returncode == 0 and mfg.stdout.strip().lower() == b'pico':
+            return 'personal Pico 4 Pro device' if name in (b'a8150', b'pico 4 pro') else 'personal Pico 4 device'
+    return None
+
+
 class Device:
     def __init__(self, adb, index=None):
         self.adb = adb
@@ -119,20 +141,17 @@ class Device:
             if len(fields) < 2 or fields[1] != 'device':
                 continue
             serial = fields[0]
-            try:
-                model = subprocess.run([adb, '-s', serial, 'shell', 'getprop', 'ro.product.model'], capture_output=True, timeout=10)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if model.returncode == 0 and model.stdout.strip().lower() == b'quest 3':
-                candidates.append(serial)
+            label = _classify_device(adb, serial)
+            if label is not None:
+                candidates.append((serial, label))
         if not candidates:
-            raise BridgeError('No authorized, responsive Quest 3 is connected')
+            raise BridgeError('No authorized, responsive standalone headset is connected')
         if index is None and len(candidates) > 1:
             raise BridgeError(f'{len(candidates)} eligible headsets; choose a device index (1 through {len(candidates)})')
         choice = 0 if index is None else index - 1
         if not 0 <= choice < len(candidates):
             raise BridgeError('Invalid device index')
-        self.serial = candidates[choice]  # local memory only; never returned
+        self.serial, self.label = candidates[choice]  # local memory only; never returned
         self.count = len(candidates)
 
     def run(self, *args, check=True):
@@ -354,7 +373,7 @@ def main(argv=None):
         if a.target == 'pcvr' and (a.pcvr_data is None or a.pcvr_user is None):
             raise BridgeError('Choose PCVR data and user directories')
         d = LocalDevice(a.pcvr_data, a.pcvr_user) if a.target == 'pcvr' else Device(a.adb, a.device_index)
-        label = 'PCVR installation' if a.target == 'pcvr' else 'personal Quest 3 device'
+        label = 'PCVR installation' if a.target == 'pcvr' else d.label
         if a.action == 'status':
             print(f'{label}: available; eligible targets: {d.count}')
             return 0

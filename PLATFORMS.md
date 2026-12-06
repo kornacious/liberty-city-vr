@@ -8,6 +8,8 @@ OpenXR and the bundled librw Vulkan renderer. Its official repository is
 | --- | --- | --- |
 | Standalone Quest 3, Android ARM64 | Release candidate | Setup and the manager assemble sources, build the APK and install it locally. |
 | Standalone Quest 2, Android ARM64 | Experimental installation, pending hardware validation | Setup and Manager build the shared Quest APK and accept Quest 2 for deployment. Launch, gameplay and performance await headset testing. |
+| Standalone Pico 4, Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation | Setup and the manager build the shared standalone APK (`minSdk 29`, Khronos OpenXR loader, `pvr.app.type=vr`) and accept Pico 4 for deployment. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed launch with game data, eye-level flatscreen menus, Pico sRGB swapchain color/brightness rendering, and in-game rendering with Pico 4 / Quest 2 baseline defaults; full mission progression and sustained performance benchmarks await further testing. |
+| Standalone Pico 4 Pro, Android ARM64 (PICO OS 5.9+) | Experimental installation, pending hardware validation | Setup and the manager accept Pico 4 Pro for deployment using the shared standalone APK and Quest 3 baseline defaults. Launch, gameplay and performance await headset testing. |
 | Windows PCVR, x64, OpenXR + Vulkan | Release candidate | Setup installs one portable game version per folder. The manager supports source builds, isolated data preparation, versioned installs, launch and runtime diagnostics. |
 | Linux PCVR, x64, OpenXR + Vulkan | Experimental, pending native retest | Setup uses the same portable layout. The manager supports native builds, separate data/save settings, and XDG runtime discovery. |
 
@@ -18,7 +20,7 @@ The shared desktop build also includes a headset-independent
 controls and batch camera-path rendering. Its measurements describe the desktop
 device; native runtime validation must be reported separately for each host.
 The `QUEST_*.md` filenames predate PCVR. The gameplay and asset guides also cover
-the desktop games. Android storage, APK installation and ADB apply to Quest.
+the desktop games. Android storage, APK installation and ADB apply to standalone Android headsets (Quest and Pico).
 
 The shared [desktop implementation](overlay/desktop/README.md) uses SDL3 for
 windows, input, Vulkan surfaces and audio output, plus FFmpeg audio decoding.

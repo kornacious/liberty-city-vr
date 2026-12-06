@@ -153,10 +153,10 @@ public sealed partial class SetupWindow : Window
     private void RenderTargets()
     {
         Page.Children.Add(Copy("Choose where to install Liberty City VR."));
-        AddTarget(GameTarget.Quest, "Quest standalone", "Quest 3 and experimental Quest 2 installation.");
+        AddTarget(GameTarget.Quest, "Standalone VR headset", "Quest 3, experimental Quest 2, and experimental Pico 4 / 4 Pro installation.");
         AddTarget(SetupInstaller.DesktopTarget, OperatingSystem.IsWindows() ? "Windows PCVR" : "Linux PCVR (experimental)",
             "Run the game on this computer and play through your connected headset.");
-        const string warning = "Enabling Upstate Liberty may reduce performance on standalone Quest.";
+        const string warning = "Enabling Upstate Liberty may reduce performance on standalone headsets.";
         var upstate = new CheckBox { IsChecked = installUpstate, Content = Copy("Install Upstate Liberty", "label") };
         AutomationProperties.SetName(upstate, "Install Upstate Liberty");
         AutomationProperties.SetHelpText(upstate, warning);

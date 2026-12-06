@@ -220,6 +220,36 @@ await Test("APK deployment accepts Quest 2 by itself or among explicitly selecte
     Assert(mixed.Calls.Last().Args.SequenceEqual(new[] { "-s", "synthetic-other", "install", "-r", "personal.apk" }));
     Assert(mixed.Calls.All(call => !call.Show));
 });
+await Test("APK deployment accepts Pico 4 and Pico 4 Pro, verifies manufacturer, and redacts with Pico labels", async () =>
+{
+    using var log = new PrivateLog();
+    var pico4 = new FakeRunner { Model = "A8110", Manufacturer = "Pico" };
+    Assert(await QuestDevice.Connect(pico4, log, "adb", null, default, allowQuest2: true) is null);
+    var device4 = await QuestDevice.Connect(pico4, log, "adb", null, default, allowQuest2: true, allowPico4: true);
+    Assert(device4?.Model == "Pico 4");
+    Assert(log.Sanitize("synthetic-eligible") == "personal Pico 4 device");
+
+    using var proLog = new PrivateLog();
+    var pico4Pro = new FakeRunner { Model = "A8150", Manufacturer = "Pico" };
+    var devicePro = await QuestDevice.Connect(pico4Pro, proLog, "adb", null, default, allowPico4: true);
+    Assert(devicePro?.Model == "Pico 4 Pro");
+    Assert(proLog.Sanitize("synthetic-eligible") == "personal Pico 4 Pro device");
+
+    using var spoofLog = new PrivateLog();
+    var spoof = new FakeRunner { Model = "A8110", Manufacturer = "Generic" };
+    Assert(await QuestDevice.Connect(spoof, spoofLog, "adb", null, default, allowQuest2: true, allowPico4: true) is null);
+
+    using var mixedLog = new PrivateLog();
+    var mixed = new FakeRunner { Multiple = true, OtherModel = "A8110", OtherManufacturer = "Pico" };
+    await ThrowsAsync<InvalidOperationException>(async () =>
+        await QuestDevice.Connect(mixed, mixedLog, "adb", null, default, allowQuest2: true, allowPico4: true));
+    var chosen = await QuestDevice.Connect(mixed, mixedLog, "adb", models =>
+    {
+        Assert(models.SequenceEqual(new[] { "Quest 3", "Pico 4" }));
+        return Task.FromResult<int?>(1);
+    }, default, allowQuest2: true, allowPico4: true);
+    Assert(chosen?.Model == "Pico 4");
+});
 await Test("Music duration validation uses invariant decimal parsing", () =>
 { Assert(MusicImporter.ValidateProbe(".mp3", 32, goodProbe) == 10200); return Task.CompletedTask; });
 await Test("Music rejects surround channels, wrong codec and excessive size", () =>
@@ -496,6 +526,8 @@ sealed class FakeRunner : ICommandRunner
     public bool WrongModel { get; init; }
     public string Model { get; init; } = "Quest 3";
     public string OtherModel { get; init; } = "Quest 3";
+    public string Manufacturer { get; init; } = "Meta";
+    public string OtherManufacturer { get; init; } = "Meta";
     public string? Probe { get; init; }
     public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
         bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
@@ -506,6 +538,8 @@ sealed class FakeRunner : ICommandRunner
             "List of devices attached\nsynthetic-offline offline\nsynthetic-eligible device\n" + (Multiple ? "synthetic-other device\n" : "")));
         if (a.Contains("ro.product.model"))
             return Task.FromResult(new CommandResult(0, (WrongModel ? "Quest 3S" : a[1] == "synthetic-other" ? OtherModel : Model) + "\n"));
+        if (a.Contains("ro.product.manufacturer"))
+            return Task.FromResult(new CommandResult(0, (a[1] == "synthetic-other" ? OtherManufacturer : Manufacturer) + "\n"));
         return Task.FromResult(new CommandResult(0, "Success\n"));
     }
 }

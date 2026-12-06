@@ -1439,7 +1439,7 @@ static void ui() {
     ImGui::SetNextWindowSize(ImVec2(600, 280), ImGuiCond_Once);
     ImGui::Begin("Quest / PCVR placement transfer");
     int nextTarget=transferTarget;
-    if(ImGui::Combo("Transfer target", &nextTarget, "Quest standalone\0Windows PCVR\0") && nextTarget!=transferTarget) {
+    if(ImGui::Combo("Transfer target", &nextTarget, "Standalone VR (Quest / Pico)\0Windows PCVR\0") && nextTarget!=transferTarget) {
         if(!deviceTask.valid() && (!dirty || save())) {
             transferTarget=nextTarget; liveSync=false; liveObserved.clear(); liveSent.clear(); openWorkspace();
         }
@@ -1546,7 +1546,7 @@ static void ui() {
         if (!deviceTask.valid())
             ImGui::CloseCurrentPopup();
         else
-            ImGui::Text("Working locally with the personal Quest 3 device...");
+            ImGui::Text("Working locally with the personal standalone headset...");
         ImGui::EndPopup();
     }
     if (showDeviceOutput) {

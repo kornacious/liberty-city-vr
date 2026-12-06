@@ -101,7 +101,7 @@ public sealed class AuxiliaryTools(ManagerSettings settings, ICommandRunner runn
         if (Regex.IsMatch(Sources[module].Split("$ErrorActionPreference", 2)[0], @"\[string\]\$Serial\b", RegexOptions.IgnoreCase))
         {
             if (adb is null) throw new IOException("Configure ADB before using this device tool.");
-            selectedDevice = await QuestDevice.Connect(runner, log, adb, chooseDevice, token) ?? throw new IOException("An authorized Quest 3 is required.");
+            selectedDevice = await QuestDevice.Connect(runner, log, adb, chooseDevice, token, allowQuest2: true, allowPico4: true) ?? throw new IOException("An authorized standalone headset is required.");
             if (arguments.Any(a => a.Equals("-Serial", StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Device selection is managed by the application. Omit -Serial.");
             arguments = arguments.Concat(new[] { "-Serial", "__LCVR_SELECTED_DEVICE__" }).ToArray();
         }

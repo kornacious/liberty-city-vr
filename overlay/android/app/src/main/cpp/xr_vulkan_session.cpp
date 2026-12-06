@@ -4,6 +4,7 @@
 #include "TheaterAnchor.h"
 #include "VulkanPolicy.h"
 #include "LegacyColour.h"
+#include "StandaloneDeviceProfile.h"
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 #include "DesktopMirror.h"
 #endif
@@ -294,7 +295,11 @@ struct State
 	bool hasBdControllerExt = false;
 	bool hasMetaTouchPlusExt = false;
 	bool hasFbTouchProExt = false;
+	bool hasColorSpaceExt = false;
+	bool isPicoRuntime = false;
 	bool performanceMetricsEnabled = false;
+	PFN_xrEnumerateColorSpacesFB enumerateColorSpaces = nullptr;
+	PFN_xrSetColorSpaceFB setColorSpace = nullptr;
 	PFN_xrEnumeratePerformanceMetricsCounterPathsMETA
 		enumeratePerformanceCounterPaths = nullptr;
 	PFN_xrSetPerformanceMetricsStateMETA
@@ -534,6 +539,11 @@ createInstance(android_app *app)
 	g.hasFbTouchProExt = has(XR_FB_TOUCH_CONTROLLER_PRO_EXTENSION_NAME);
 	if(g.hasFbTouchProExt)
 		enabled.push_back(XR_FB_TOUCH_CONTROLLER_PRO_EXTENSION_NAME);
+	if(StandaloneDeviceProfile::IsCurrentAndroidPico()){
+		g.hasColorSpaceExt = has(XR_FB_COLOR_SPACE_EXTENSION_NAME);
+		if(g.hasColorSpaceExt)
+			enabled.push_back(XR_FB_COLOR_SPACE_EXTENSION_NAME);
+	}
 #ifdef __ANDROID__
 	g.hasAndroidThreadSettingsExt =
 		has(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME);
@@ -587,6 +597,21 @@ createInstance(android_app *app)
 			g.updateSwapchain = nullptr;
 		}else{
 			LOGI("XR_FB_foveation + XR_FB_foveation_vulkan enabled");
+		}
+	}
+	if(g.hasColorSpaceExt){
+		const XrResult enumRes = xrGetInstanceProcAddr(
+			g.instance, "xrEnumerateColorSpacesFB",
+			(PFN_xrVoidFunction *)&g.enumerateColorSpaces);
+		const XrResult setRes = xrGetInstanceProcAddr(
+			g.instance, "xrSetColorSpaceFB",
+			(PFN_xrVoidFunction *)&g.setColorSpace);
+		if(XR_FAILED(enumRes) || XR_FAILED(setRes) ||
+		   !g.enumerateColorSpaces || !g.setColorSpace){
+			LOGW("XR_FB_color_space entry points unavailable; skipping color space setup");
+			g.hasColorSpaceExt = false;
+			g.enumerateColorSpaces = nullptr;
+			g.setColorSpace = nullptr;
 		}
 	}
 	if(g.hasRefreshRateExt){
@@ -687,8 +712,21 @@ createInstance(android_app *app)
 	}
 
 	XrInstanceProperties properties = { XR_TYPE_INSTANCE_PROPERTIES };
-	if(XR_SUCCEEDED(xrGetInstanceProperties(g.instance, &properties)))
+	const char *runtimeName = "";
+	if(XR_SUCCEEDED(xrGetInstanceProperties(g.instance, &properties))){
+		runtimeName = properties.runtimeName;
 		LOGI("OpenXR runtime: %s", properties.runtimeName);
+	}
+#ifdef __ANDROID__
+	char manufacturer[128] = {};
+	StandaloneDeviceProfile::ReadAndroidProp(
+		"ro.product.manufacturer", manufacturer, sizeof(manufacturer));
+	g.isPicoRuntime = StandaloneDeviceProfile::IsPicoRuntime(runtimeName, manufacturer);
+#else
+	g.isPicoRuntime = StandaloneDeviceProfile::IsPicoRuntime(runtimeName, nullptr);
+#endif
+	if(g.isPicoRuntime)
+		LOGI("Detected Pico OpenXR runtime/device profile");
 	return true;
 }
 
@@ -933,6 +971,36 @@ createSession(void)
 	// initialised, then reassert at READY/FOCUSED for runtimes which reset
 	// scheduling attributes across lifecycle transitions.
 	applyAndroidThreadSettings("session created");
+	if(g.isPicoRuntime && g.hasColorSpaceExt &&
+	   g.enumerateColorSpaces && g.setColorSpace){
+		uint32_t csCount = 0;
+		if(XR_SUCCEEDED(g.enumerateColorSpaces(g.session, 0, &csCount, nullptr)) &&
+		   csCount > 0){
+			std::vector<XrColorSpaceFB> colorSpaces(csCount);
+			if(XR_SUCCEEDED(g.enumerateColorSpaces(
+				g.session, csCount, &csCount, colorSpaces.data()))){
+				XrColorSpaceFB chosenColorSpace = XR_COLOR_SPACE_MAX_ENUM_FB;
+				for(uint32_t i = 0; i < csCount; i++){
+					if(colorSpaces[i] == XR_COLOR_SPACE_REC709_FB){
+						chosenColorSpace = XR_COLOR_SPACE_REC709_FB;
+						break;
+					}
+					if(colorSpaces[i] == XR_COLOR_SPACE_QUEST_FB &&
+					   chosenColorSpace == XR_COLOR_SPACE_MAX_ENUM_FB){
+						chosenColorSpace = XR_COLOR_SPACE_QUEST_FB;
+					}
+				}
+				if(chosenColorSpace != XR_COLOR_SPACE_MAX_ENUM_FB){
+					const XrResult setRes = g.setColorSpace(g.session, chosenColorSpace);
+					LOGI("XR_FB_color_space set to %d -> %d",
+					     (int)chosenColorSpace, (int)setRes);
+				}else{
+					LOGW("XR_FB_color_space did not expose REC709 or QUEST (%u entries)",
+					     csCount);
+				}
+			}
+		}
+	}
 	// Thermal blocks and effective hints belong to one OpenXR session. A new
 	// session starts from runtime policy again while retaining the requested
 	// menu mode so READY can apply it.
@@ -1435,7 +1503,8 @@ createSwapchain(void)
 		"VR", "QuestBaselineProfileVersion", 0, settingsPath);
 	if(baselineVersion < 1){
 		struct BaselineSetting { const char *key; const char *value; };
-		static const BaselineSetting settings[] = {
+		const bool pico4OrQuest2 = StandaloneDeviceProfile::IsCurrentAndroidPico4OrQuest2();
+		static const BaselineSetting defaultSettings[] = {
 			{ "RenderScalePercent", "100" },
 			{ "Sgsr2Mode", "0" },
 			{ "CpuPerformanceMode", "1" },
@@ -1452,14 +1521,65 @@ createSwapchain(void)
 			{ "ModelSetPeds", "0" },
 			{ "ModelSetWeapons", "1" }
 		};
+		static const BaselineSetting pico4OrQuest2Settings[] = {
+			{ "RenderScalePercent", "100" },
+			{ "Sgsr2Mode", "0" },
+			{ "MsaaSamples", "1" },
+			{ "AntiAliasing", "0" },
+			{ "GenerateMipmaps", "0" },
+			{ "Ps2AlphaTest", "0" },
+			{ "FoliageSoftness", "0" },
+			{ "ColorFilter", "1" },
+			{ "ShowProfiler", "0" },
+			{ "CpuPerformanceMode", "1" },
+			{ "GpuPerformanceMode", "1" },
+			{ "ShadowsEnabled", "1" },
+			{ "DynamicLights", "0" },
+			{ "OcclusionCulling", "1" },
+			{ "OcclusionCullingModeV2", "3" },
+			{ "ActivePerformanceProfiling", "0" },
+			{ "DistanceFog", "1" },
+			{ "PendingDrawDistanceBaseline", "140" },
+			{ "FoveationLevel", "2" },
+			{ "SpaceWarp", "0" },
+			{ "WorldLodMode", "3" },
+			{ "LodFadeTransitions", "0" },
+			{ "FxaaIntegerStencil", "1" },
+			{ "OpaqueWorldAlphaFastPath", "1" },
+			{ "MaskedAlphaPassSkip", "1" },
+			{ "ClassicFoliageCutout", "1" },
+			{ "OpaqueMeshBatch", "1" },
+			{ "StaticInstances", "1" },
+			{ "StaticSubmissionCache", "1" },
+			{ "StaticMeshCull", "1" },
+			{ "StaticArrayBatch", "1" },
+			{ "CrossArrayBatch", "1" },
+			{ "WorldBackface", "1" },
+			{ "WorldOcclusion", "1" },
+			{ "OpaqueOrderExperiment", "1" },
+			{ "PhysicsDirectorMode", "3" },
+			{ "PhysicsDirectorPreset", "0" },
+			{ "VehicleVisualBudgetMode", "0" },
+			{ "ModelSet", "1" },
+			{ "ModelSetWorld", "1" },
+			{ "ModelSetVegetation", "0" },
+			{ "ModelSetVehicles", "0" },
+			{ "ModelSetPeds", "0" },
+			{ "ModelSetWeapons", "1" }
+		};
+		const BaselineSetting *settings = pico4OrQuest2 ? pico4OrQuest2Settings : defaultSettings;
+		const size_t settingCount = pico4OrQuest2
+			? sizeof(pico4OrQuest2Settings)/sizeof(pico4OrQuest2Settings[0])
+			: sizeof(defaultSettings)/sizeof(defaultSettings[0]);
 		bool migrated = true;
-		for(size_t i = 0; i < sizeof(settings)/sizeof(settings[0]); i++)
+		for(size_t i = 0; i < settingCount; i++)
 			migrated = WritePrivateProfileStringA("VR", settings[i].key,
 				settings[i].value, settingsPath) && migrated;
 		if(migrated)
 			migrated = WritePrivateProfileStringA("VR",
 				"QuestBaselineProfileVersion", "1", settingsPath);
-		LOGI("Quest baseline profile migration: version=%d result=%s path=%s",
+		LOGI("Quest baseline profile migration (%s): version=%d result=%s path=%s",
+		     pico4OrQuest2 ? "Pico4/Quest2" : "Default",
 		     baselineVersion, migrated ? "applied" : "FAILED", settingsPath);
 	}
 	// 0.5.4 moves the baseline down to native resolution. The old 125%
@@ -1527,27 +1647,37 @@ createSwapchain(void)
 	g.swapchainFormat = LegacyColour::selectSrgb(formats.data(), formats.size());
 	g.attachmentFormat = LegacyColour::attachmentFormat((VkFormat)g.swapchainFormat);
 #else
-	// UNORM before SRGB on purpose. The game writes colours that are already
-	// sRGB-encoded, so an sRGB attachment would encode them a second time and
-	// wash the whole image out. With UNORM the bytes reach the compositor
-	// exactly as the game produced them.
-	const int64_t preferred[] = {
-		VK_FORMAT_R8G8B8A8_UNORM,
-		VK_FORMAT_B8G8R8A8_UNORM,
-		VK_FORMAT_R8G8B8A8_SRGB,
-		VK_FORMAT_B8G8R8A8_SRGB,
-	};
 	g.swapchainFormat = 0;
-	for(int64_t want : preferred){
-		for(int64_t have : formats)
-			if(have == want){
-				g.swapchainFormat = want;
-				break;
-			}
-		if(g.swapchainFormat != 0)
-			break;
+	if(g.isPicoRuntime){
+		// Pico(XRT) treats swapchain colour bytes as sRGB when submitted with an
+		// SRGB swapchain format and applies UNORM->sRGB double-encoding or
+		// brightness flicker otherwise. Select SRGB with a mutable UNORM
+		// attachment view, falling back to UNORM if unavailable.
+		g.swapchainFormat = LegacyColour::selectSrgb(formats.data(), formats.size());
+		g.attachmentFormat = LegacyColour::attachmentFormat((VkFormat)g.swapchainFormat);
 	}
-	g.attachmentFormat = (VkFormat)g.swapchainFormat;
+	if(g.swapchainFormat == 0){
+		// UNORM before SRGB on purpose. The game writes colours that are already
+		// sRGB-encoded, so an sRGB attachment would encode them a second time and
+		// wash the whole image out. With UNORM the bytes reach the compositor
+		// exactly as the game produced them.
+		const int64_t preferred[] = {
+			VK_FORMAT_R8G8B8A8_UNORM,
+			VK_FORMAT_B8G8R8A8_UNORM,
+			VK_FORMAT_R8G8B8A8_SRGB,
+			VK_FORMAT_B8G8R8A8_SRGB,
+		};
+		for(int64_t want : preferred){
+			for(int64_t have : formats)
+				if(have == want){
+					g.swapchainFormat = want;
+					break;
+				}
+			if(g.swapchainFormat != 0)
+				break;
+		}
+		g.attachmentFormat = (VkFormat)g.swapchainFormat;
+	}
 #endif
 	if(g.swapchainFormat == 0){
 		LOGE("no supported swapchain format");
@@ -1635,8 +1765,45 @@ createSwapchain(void)
 		info.width = candidateWidth;
 		info.height = candidateHeight;
 		XrSwapchain candidateSwapchain = XR_NULL_HANDLE;
-		const XrResult createResult =
+		XrResult createResult =
 			xrCreateSwapchain(g.session, &info, &candidateSwapchain);
+		if(XR_FAILED(createResult) && g.isPicoRuntime &&
+		   g.attachmentFormat != g.swapchainFormat && !MatchedProfile::active){
+			int64_t unormFallback = 0;
+			const int64_t fallbackOrder[] = {
+				VK_FORMAT_R8G8B8A8_UNORM,
+				VK_FORMAT_B8G8R8A8_UNORM,
+			};
+			for(int64_t want : fallbackOrder){
+				for(int64_t have : formats){
+					if(have == want){
+						unormFallback = want;
+						break;
+					}
+				}
+				if(unormFallback != 0)
+					break;
+			}
+			if(unormFallback != 0){
+				LOGW("xrCreateSwapchain mutable SRGB format %lld failed (%d); "
+				     "retrying UNORM fallback %lld",
+				     (long long)g.swapchainFormat, (int)createResult,
+				     (long long)unormFallback);
+				info.format = unormFallback;
+				info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
+				                  XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+				createResult = xrCreateSwapchain(g.session, &info, &candidateSwapchain);
+				if(XR_SUCCEEDED(createResult)){
+					g.swapchainFormat = unormFallback;
+					g.attachmentFormat = (VkFormat)unormFallback;
+				}else{
+					info.format = g.swapchainFormat;
+					info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
+					                  XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+					                  XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT;
+				}
+			}
+		}
 		if(XR_SUCCEEDED(createResult)){
 			g.swapchain = candidateSwapchain;
 			g.renderWidth = candidateWidth;
@@ -3768,11 +3935,41 @@ renderFrame(void)
 		   renderLayer(views)){
 
 			if(g.theaterMode){
+				// Anchor the theater quad in LOCAL space (eye-level origin) when
+				// available, because some runtimes place STAGE floor origin well
+				// below headset eye height on initial startup.
+				XrSpace theaterBaseSpace = submitSpace;
+				XrView theaterViews[2] = { views[0], views[1] };
+				XrViewStateFlags theaterViewFlags = viewState.viewStateFlags;
+				if(g.localSpace != XR_NULL_HANDLE && submitSpace != g.localSpace){
+					XrViewState localState = { XR_TYPE_VIEW_STATE };
+					XrViewLocateInfo localLocate = locateInfo;
+					localLocate.space = g.localSpace;
+					XrView localViews[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+					uint32_t localViewCount = 0;
+					const XrResult localRes = xrLocateViews(
+						g.session, &localLocate, &localState,
+						2, &localViewCount, localViews);
+					if(XR_SUCCEEDED(localRes) && localViewCount == 2 &&
+					   (localState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0){
+						theaterBaseSpace = g.localSpace;
+						theaterViews[0] = localViews[0];
+						theaterViews[1] = localViews[1];
+						theaterViewFlags = localState.viewStateFlags;
+					}
+				}
+				const bool wasValid = g.theaterAnchor.valid;
 				// Latch yaw/eye height only after tracking and focus are ready.
 				// Until then, show an eye-level VIEW-space screen rather than
-				// freezing the startup runtime's provisional floor-level pose.
-				g.theaterAnchor.update(submitSpace, views, viewState.viewStateFlags,
+				// freezing the startup runtime's provisional pose.
+				g.theaterAnchor.update(theaterBaseSpace, theaterViews, theaterViewFlags,
 					g.sessionState == XR_SESSION_STATE_FOCUSED);
+				if(!wasValid && g.theaterAnchor.valid){
+					const XrPosef p = g.theaterAnchor.layerPose();
+					LOGI("Theater anchor latched in %s space at pos=(%.2f, %.2f, %.2f)",
+					     theaterBaseSpace == g.localSpace ? "LOCAL" : "STAGE",
+					     p.position.x, p.position.y, p.position.z);
+				}
 				theaterLayer.space = g.theaterAnchor.layerSpace(g.viewSpace);
 				theaterLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
 				theaterLayer.subImage.swapchain = g.swapchain;

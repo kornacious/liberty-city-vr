@@ -4,7 +4,7 @@
 
 The Windows and Linux build, model-install and game-file repair tools keep ADB
 device discovery local. Device menus show numbered model names. Target status
-uses **personal Quest 3 device** or **personal Quest 2 device**. ADB output is captured and device identifiers
+uses **personal Quest 3 device**, **personal Quest 2 device**, **personal Pico 4 device**, or **personal Pico 4 Pro device**. ADB output is captured and device identifiers
 are replaced before console output, diagnostic logging or error reporting.
 Windows logs use explicit sanitized messages rather than transcript headers,
 which can include a private `-Serial` launch argument.
@@ -33,7 +33,7 @@ the exact outgoing tips, including binary blobs. It also blocks publishing
 local checkpoint refs. These checks reject Quest device serial patterns and
 private Tailscale hostnames without printing matched content or filenames.
 
-For other personal identifiers, put one private value per line in the local
+For other personal identifiers (such as Pico 4 / 4 Pro serials), put one private value per line in the local
 Git metadata file `info/privacy-denylist` (normally `.git/info/privacy-denylist`).
 Never commit that file or copy its contents into a shared command or report.
 Values are checked case-insensitively. Store only intentional private values;

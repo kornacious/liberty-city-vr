@@ -7,7 +7,7 @@ namespace LibertyManager;
 
 public sealed class PrivateLog : IDisposable
 {
-    private readonly List<string> secrets = [];
+    private readonly Dictionary<string, string> secrets = new(StringComparer.OrdinalIgnoreCase);
     private readonly object gate = new();
     private readonly StreamWriter? writer;
     public event Action<string>? Line;
@@ -18,12 +18,15 @@ public sealed class PrivateLog : IDisposable
         writer = new StreamWriter(path, append: false) { AutoFlush = true };
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
-    public void Remember(string secret) { if (secret.Length > 0) lock (gate) secrets.Add(secret); }
+    public void Remember(string secret, string replacement = "personal Quest 3 device")
+    {
+        if (secret.Length > 0) lock (gate) secrets[secret] = replacement;
+    }
     public string Sanitize(string value)
     {
         lock (gate)
-            foreach (var secret in secrets.OrderByDescending(s => s.Length))
-                value = value.Replace(secret, "personal Quest 3 device", StringComparison.OrdinalIgnoreCase);
+            foreach (var entry in secrets.OrderByDescending(s => s.Key.Length))
+                value = value.Replace(entry.Key, entry.Value, StringComparison.OrdinalIgnoreCase);
         value = Regex.Replace(value, @"(?<![A-Za-z0-9])2G[A-Z0-9]{12}(?![A-Za-z0-9])", "personal Quest 3 device", RegexOptions.IgnoreCase);
         value = Regex.Replace(value, @"\b[A-Za-z0-9.-]+\.ts\.net\b", "[private host]", RegexOptions.IgnoreCase);
         // Do not allow child tools to inject terminal control sequences.
@@ -117,7 +120,7 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
     public static string Quote(string text) => "'" + text.Replace("'", "'\"'\"'") + "'";
 
     public static async Task<QuestDevice?> Connect(ICommandRunner runner, PrivateLog log, string adb,
-        Func<IReadOnlyList<string>, Task<int?>>? choose, CancellationToken token, bool allowQuest2 = false)
+        Func<IReadOnlyList<string>, Task<int?>>? choose, CancellationToken token, bool allowQuest2 = false, bool allowPico4 = false)
     {
         using var discovery = CancellationTokenSource.CreateLinkedTokenSource(token);
         discovery.CancelAfter(TimeSpan.FromSeconds(15));
@@ -136,16 +139,40 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { continue; }
             if (model.ExitCode != 0) continue;
             var name = model.StandardOutput.Trim();
+            string? classified = null;
             if (name.Equals("Quest 3", StringComparison.OrdinalIgnoreCase))
-                eligible.Add((id, "Quest 3"));
+                classified = "Quest 3";
             else if (allowQuest2 && name.Equals("Quest 2", StringComparison.OrdinalIgnoreCase))
-                eligible.Add((id, "Quest 2"));
+                classified = "Quest 2";
+            else if (allowPico4 && (name.Equals("A8110", StringComparison.OrdinalIgnoreCase) ||
+                                    name.Equals("A8150", StringComparison.OrdinalIgnoreCase) ||
+                                    name.Equals("PICO 4", StringComparison.OrdinalIgnoreCase) ||
+                                    name.Equals("PICO 4 Pro", StringComparison.OrdinalIgnoreCase)))
+            {
+                CommandResult manufacturer;
+                try { manufacturer = await runner.Run(adb, ["-s", id, "shell", "getprop", "ro.product.manufacturer"], showOutput: false, check: false, token: limit.Token); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { continue; }
+                if (manufacturer.ExitCode == 0 && manufacturer.StandardOutput.Trim().Equals("Pico", StringComparison.OrdinalIgnoreCase))
+                    classified = name.Equals("A8150", StringComparison.OrdinalIgnoreCase) || name.Equals("PICO 4 Pro", StringComparison.OrdinalIgnoreCase)
+                        ? "Pico 4 Pro" : "Pico 4";
+            }
+            if (classified is not null)
+            {
+                log.Remember(id, $"personal {classified} device");
+                eligible.Add((id, classified));
+            }
         }
-        var models = allowQuest2 ? "Quest 2 or Quest 3" : "Quest 3";
+        var models = (allowQuest2, allowPico4) switch
+        {
+            (false, false) => "Quest 3",
+            (true, false) => "Quest 2 or Quest 3",
+            (false, true) => "Quest 3 or Pico 4 / 4 Pro",
+            (true, true) => "Quest 3, Quest 2 or Pico 4 / 4 Pro"
+        };
         if (eligible.Count == 0) { log.Write($"No authorized, responsive {models} found. Device deployment skipped."); return null; }
         var selected = eligible.Count == 1 ? 0 : choose is null ? null : await choose(eligible.Select(device => device.Model).ToArray());
         if (selected is null || selected < 0 || selected >= eligible.Count)
-            throw new InvalidOperationException("Choose one of the connected eligible Quest headsets before continuing.");
+            throw new InvalidOperationException("Choose one of the connected eligible standalone headsets before continuing.");
         var target = eligible[selected.Value];
         log.Write($"Using personal {target.Model} device.");
         return new(runner, log, adb, target.Id) { Model = target.Model };

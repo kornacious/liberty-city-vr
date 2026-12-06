@@ -21,6 +21,7 @@
 #include "QuestNativeSettings.h"
 #include "QuestSettingsMenu.h"
 #include "VrControllerProfiles.h"
+#include "StandaloneDeviceProfile.h"
 #include "VrControllerDiagram.h"
 #include "QuestSpeedometer.h"
 #include "QuestVehicleMirrors.h"
@@ -1399,14 +1400,20 @@ LoadVrSettings(void)
 			GetPrivateProfileIntA("VR", "ViceCityColor", 1,
 				".\\vr_settings.ini"),
 			".\\vr_settings.ini") != 0;
-	gGenerateMipmaps = GetPrivateProfileIntA("VR", "GenerateMipmaps", 1,
-		".\\vr_settings.ini") != 0 ? 1 : 0;
+	const bool xr2Gen1Default =
+		StandaloneDeviceProfile::IsCurrentAndroidPico4OrQuest2();
+	gGenerateMipmaps = GetPrivateProfileIntA("VR", "GenerateMipmaps",
+		xr2Gen1Default ? 0 : 1, ".\\vr_settings.ini") != 0 ? 1 : 0;
 	gPs2AlphaTest = GetPrivateProfileIntA("VR", "Ps2AlphaTest", 0,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gLodFadeTransitions = GetPrivateProfileIntA("VR", "LodFadeTransitions", 0, ".\\vr_settings.ini") != 0;
-	gFxaaIntegerStencil = GetPrivateProfileIntA("VR", "FxaaIntegerStencil", 0, ".\\vr_settings.ini") != 0;
-	gWorldLodMode = WorldLodPolicy::ClampMode(GetPrivateProfileIntA("VR", "WorldLodMode", WorldLodPolicy::On, ".\\vr_settings.ini"));
-	gOpaqueOrderExperiment = GetPrivateProfileIntA("VR", "OpaqueOrderExperiment", 0, ".\\vr_settings.ini") != 0;
+	gFxaaIntegerStencil = GetPrivateProfileIntA("VR", "FxaaIntegerStencil",
+		xr2Gen1Default ? 1 : 0, ".\\vr_settings.ini") != 0;
+	gWorldLodMode = WorldLodPolicy::ClampMode(GetPrivateProfileIntA("VR", "WorldLodMode",
+		xr2Gen1Default ? WorldLodPolicy::Aggressive : WorldLodPolicy::On,
+		".\\vr_settings.ini"));
+	gOpaqueOrderExperiment = GetPrivateProfileIntA("VR", "OpaqueOrderExperiment",
+		xr2Gen1Default ? 1 : 0, ".\\vr_settings.ini") != 0;
 	gWorldOcclusion = GetPrivateProfileIntA("VR", "WorldOcclusion", 1, ".\\vr_settings.ini") != 0;
 	gWorldBackface = GetPrivateProfileIntA("VR", "WorldBackface", 1, ".\\vr_settings.ini") != 0;
 	gStaticInstances = GetPrivateProfileIntA("VR", "StaticInstances", 1, ".\\vr_settings.ini") != 0;
@@ -1416,7 +1423,8 @@ LoadVrSettings(void)
 	gCrossArrayBatch = GetPrivateProfileIntA("VR", "CrossArrayBatch", 1, ".\\vr_settings.ini") != 0;
 	gOpaqueMeshBatch = GetPrivateProfileIntA("VR", "OpaqueMeshBatch", 1, ".\\vr_settings.ini") != 0;
 	gMaskedAlphaPassSkip = GetPrivateProfileIntA("VR", "MaskedAlphaPassSkip", 1, ".\\vr_settings.ini") != 0;
-	gClassicFoliageCutout = GetPrivateProfileIntA("VR", "ClassicFoliageCutout", 0, ".\\vr_settings.ini") != 0;
+	gClassicFoliageCutout = GetPrivateProfileIntA("VR", "ClassicFoliageCutout",
+		xr2Gen1Default ? 1 : 0, ".\\vr_settings.ini") != 0;
 	gFoveationLevel = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"FoveationLevel",
 #ifdef __ANDROID__
@@ -1487,8 +1495,8 @@ LoadVrSettings(void)
 		"ShowProfiler", 0, ".\\vr_settings.ini"), 0, 3);
 	QuestProfilerSetDisplayMode(gProfilerDisplayMode);
 	QuestProfilerSetEnabled(GetPrivateProfileIntA("VR", "ActivePerformanceProfiling", 0, ".\\vr_settings.ini") != 0);
-	gSpatialAaMode = GetPrivateProfileIntA("VR", "AntiAliasing", 1,
-		".\\vr_settings.ini") != 0;
+	gSpatialAaMode = GetPrivateProfileIntA("VR", "AntiAliasing",
+		xr2Gen1Default ? 0 : 1, ".\\vr_settings.ini") != 0;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	gQuestQuickTestStart =
 		GetPrivateProfileIntA("VR", "QuickTestStart", 0,
@@ -1524,8 +1532,11 @@ LoadVrSettings(void)
 		// V2 adds a correctness-first STEREO SAFE mode before the two authored
 		// experimental modes. Do not reinterpret the old value 2 (AGGRESSIVE) as
 		// a new experimental mode after an update; migrate everyone to SAFE/OFF.
+		const int defaultOcclusion =
+			xr2Gen1Default && legacyOcclusion != VR_OCCLUSION_CULLING_OFF ?
+			(int)VR_OCCLUSION_CULLING_AGGRESSIVE : legacyOcclusion;
 		gOcclusionCullingMode = Min(Max(GetPrivateProfileIntA("VR",
-			"OcclusionCullingModeV2", legacyOcclusion, ".\\vr_settings.ini"),
+			"OcclusionCullingModeV2", defaultOcclusion, ".\\vr_settings.ini"),
 			(int)VR_OCCLUSION_CULLING_OFF),
 			(int)VR_OCCLUSION_CULLING_MODE_COUNT-1);
 		CRenderer::SetVrOcclusionCullingMode(gOcclusionCullingMode);
@@ -1748,6 +1759,15 @@ LoadVrSettings(void)
 	gVrWelcomeFirstRun = gVrWelcomePending;
 	gVrProfileStore.Load(VrProfilesIniPath(), VrLegacySettingsIniPath());
 	ApplyTrafficSettings();
+	const int pendingDrawDistance = GetPrivateProfileIntA(
+		"VR", "PendingDrawDistanceBaseline", 0, ".\\vr_settings.ini");
+	if(pendingDrawDistance >= 80 && pendingDrawDistance <= 180){
+		const float lod = clamp((float)pendingDrawDistance / 100.0f, 0.8f, 1.8f);
+		FrontEndMenuManager.m_PrefsLOD = lod;
+		CRenderer::ms_lodDistScale = lod;
+		FrontEndMenuManager.SaveSettings();
+		SaveVrInteger("PendingDrawDistanceBaseline", 0);
+	}
 	gVrSettingsLoaded = true;
 }
 

@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-	<!-- 6DOF headset with tracked controllers. Required, not optional: the
-	     game has no flat-screen path on this platform. -->
-	<uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1" />
+	<!-- 6DOF headset with tracked controllers. Marked optional because PICO OS
+	     does not advertise android.hardware.vr.headtracking in pm features,
+	     while Horizon OS still recognizes the declaration. -->
+	<uses-feature android:name="android.hardware.vr.headtracking" android:required="false" android:version="1" />
 	<uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="true" />
 	<uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
 
@@ -54,6 +55,10 @@
 		<meta-data
 			android:name="com.oculus.supportedDevices"
 			android:value="quest2|questpro|quest3|quest3s" />
+
+		<!-- Identify this APK as an immersive VR application to PICO OS 5.x
+		     so it launches into OpenXR rather than a 2D Android window. -->
+		<meta-data android:name="pvr.app.type" android:value="vr" />
 
 		<activity
 			android:name="android.app.NativeActivity"
