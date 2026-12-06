@@ -185,6 +185,108 @@ internal static class VariantChecks
             File.WriteAllText(Paths.Child(triDir, "models/hud.txd"), "corrupt-hud");
             check(!PcvrTriPack.ValidateInstalled(data));
         });
+        await test("Mixed-case port files, Quest refresh/repair ADB commands, and ADB install error formatting", async () =>
+        {
+            var repo = Path.Combine(fixture, "case-repo");
+            Directory.CreateDirectory(Path.Combine(repo, "overlay/gamefiles/models/vrhands"));
+            Directory.CreateDirectory(Path.Combine(repo, "overlay/android/app/src/main/assets"));
+            var leftHand = Path.Combine(repo, "overlay/gamefiles/models/vrhands/BigHandLeft.uxrh");
+            var claudeAlbedo = Path.Combine(repo, "overlay/gamefiles/models/vrhands/ClaudeHandsAlbedo.png");
+            var sourceMd = Path.Combine(repo, "overlay/gamefiles/models/vrhands/SOURCE.md");
+            var licenseTxt = Path.Combine(repo, "overlay/gamefiles/models/vrhands/ULTIMATEXR_LICENSE.txt");
+            var bundledIni = Path.Combine(repo, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+            File.WriteAllText(leftHand, "hand-1");
+            File.WriteAllText(claudeAlbedo, "claude-1");
+            File.WriteAllText(sourceMd, "source-1");
+            File.WriteAllText(licenseTxt, "license-1");
+            File.WriteAllText(bundledIni, "bundled-1");
+
+            var variantDir = Create("pc", "case-variant");
+            foreach (var (rel, content) in new[]
+            {
+                ("models/vrhands/bighandleft.uxrh", "hand-1"),
+                ("models/vrhands/ClaudeHandsAlbedo.png", "claude-1"),
+                ("models/vrhands/SOURCE.md", "source-1"),
+                ("models/vrhands/ULTIMATEXR_LICENSE.txt", "license-1"),
+                ("vehicle_placements.bundled.ini", "bundled-1")
+            })
+            {
+                var dest = Paths.Child(variantDir, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.WriteAllText(dest, content);
+            }
+            VariantInstaller.Seal(variantDir, "pc", VariantInstaller.BuildMetadata("pc", repo, null, false, false));
+
+            check(AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false).State == VariantInstallState.UpToDate);
+
+            // Lowercase legacy key with matching hash should not false-positive either.
+            var legacyLowerVariant = Create("pc", "case-legacy-lower");
+            foreach (var (rel, content) in new[]
+            {
+                ("models/vrhands/bighandleft.uxrh", "hand-1"),
+                ("models/vrhands/claudehandsalbedo.png", "claude-1"),
+                ("models/vrhands/source.md", "source-1"),
+                ("models/vrhands/ultimatexr_license.txt", "license-1"),
+                ("vehicle_placements.bundled.ini", "bundled-1")
+            })
+            {
+                var dest = Paths.Child(legacyLowerVariant, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.WriteAllText(dest, content);
+            }
+            VariantInstaller.Seal(legacyLowerVariant, "pc", VariantInstaller.BuildMetadata("pc", repo, null, false, false));
+            check(AssetVerification.InspectLocalVariant(legacyLowerVariant, "pc", repo, null, false, false, false).State == VariantInstallState.UpToDate);
+
+            // Updating mixed-case file refreshes under its existing key without duplicating keys.
+            File.WriteAllText(claudeAlbedo, "claude-2");
+            var mixedOutdated = AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false);
+            check(mixedOutdated.State == VariantInstallState.PortRefreshOnly);
+            check(mixedOutdated.OutdatedPortFiles.Count == 1 && mixedOutdated.OutdatedPortFiles.ContainsKey("models/vrhands/ClaudeHandsAlbedo.png"));
+
+            using var log = new PrivateLog();
+            await AssetVerification.RepairOrRefreshLocalVariant(variantDir, mixedOutdated, new ManagerSettings { Repository = repo }, new ActionOptions(), repo, null, new VerifyRunner(), log, default);
+            var updatedHashes = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Paths.Child(variantDir, VariantInstaller.HashesFile)))!;
+            check(updatedHashes.ContainsKey("models/vrhands/ClaudeHandsAlbedo.png"));
+            check(!updatedHashes.ContainsKey("models/vrhands/claudehandsalbedo.png"));
+            check(AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false).State == VariantInstallState.UpToDate);
+
+            // ApplyQuestPortRefresh & ApplyQuestTargetedRepair must use SaveProvider mkdir and never chmod/mkdir -p.
+            File.WriteAllText(claudeAlbedo, "claude-3");
+            var questInspection = AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false);
+            var questRunner = new FakeQuestRunner();
+            var remoteRoot = $"{QuestDevice.GameData}/variants/pc";
+            questRunner.SeedText($"{remoteRoot}/{VariantInstaller.Marker}", File.ReadAllText(Paths.Child(variantDir, VariantInstaller.Marker)));
+            var device = new QuestDevice(questRunner, log, "adb", "personal");
+
+            await AssetVerification.ApplyQuestPortRefresh(device, questInspection, repo, null, log, default);
+            check(questRunner.Commands.Any(c => c.Contains("content", StringComparison.Ordinal) && c.Contains("mkdir", StringComparison.Ordinal) && c.Contains(QuestDevice.SaveUri, StringComparison.Ordinal)));
+            check(!questRunner.Commands.Any(c => c.Contains("chmod", StringComparison.Ordinal) || c.Contains("mkdir -p", StringComparison.Ordinal)));
+
+            // ApplyQuestTargetedRepair check.
+            File.WriteAllText(Paths.Child(variantDir, "models/vrhands/ClaudeHandsAlbedo.png"), "claude-3");
+            VariantInstaller.Seal(variantDir, "pc", VariantInstaller.BuildMetadata("pc", repo, null, false, false));
+            var repairInspection = new VariantInspection(
+                "pc", VariantInstallState.Repairable,
+                new Dictionary<string, string> { ["models/vrhands/ClaudeHandsAlbedo.png"] = claudeAlbedo },
+                ["data/handling.cfg"], [], [], false, false, false, "repair needed");
+            var repairRunner = new FakeQuestRunner();
+            var repairDevice = new QuestDevice(repairRunner, log, "adb", "personal");
+            await AssetVerification.ApplyQuestTargetedRepair(repairDevice, repairInspection, variantDir, log, default);
+            check(repairRunner.Commands.Any(c => c.Contains("content", StringComparison.Ordinal) && c.Contains("mkdir", StringComparison.Ordinal) && c.Contains(QuestDevice.SaveUri, StringComparison.Ordinal)));
+            check(!repairRunner.Commands.Any(c => c.Contains("chmod", StringComparison.Ordinal) || c.Contains("mkdir -p", StringComparison.Ordinal)));
+
+            // FormatAdbInstallError checks.
+            check(Workflows.FormatAdbInstallError("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signature]")
+                .Contains("different signing key", StringComparison.Ordinal));
+            check(Workflows.FormatAdbInstallError("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]")
+                .Contains("newer game version", StringComparison.Ordinal));
+            check(Workflows.FormatAdbInstallError("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]")
+                .Contains("storage", StringComparison.Ordinal));
+            var permissionDeniedMsg = Workflows.FormatAdbInstallError("adb: failed to install foo.apk: Failure [INSTALL_PARSE_FAILED_MANIFEST_MALFORMED: secret-serial-123]");
+            check(permissionDeniedMsg == "The headset did not accept the application (INSTALL_PARSE_FAILED_MANIFEST_MALFORMED).");
+            check(!permissionDeniedMsg.Contains("secret-serial-123", StringComparison.Ordinal));
+            check(Workflows.FormatAdbInstallError("unknown error text") == "The headset did not accept the application.");
+        });
     }
 
     private sealed class VerifyRunner : ICommandRunner
@@ -192,5 +294,56 @@ internal static class VariantChecks
         public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
             bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null) =>
             Task.FromResult(new CommandResult(0, ""));
+    }
+
+    private sealed class FakeQuestRunner : ICommandRunner
+    {
+        private readonly Dictionary<string, string> remoteTexts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> remoteHashes = new(StringComparer.Ordinal);
+        public List<string> Commands { get; } = [];
+
+        public void SeedText(string remotePath, string content)
+        {
+            remoteTexts[remotePath] = content;
+            var bytes = Encoding.UTF8.GetBytes(content);
+            remoteHashes[remotePath] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        }
+
+        public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
+            bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
+        {
+            var argList = args.ToArray();
+            Commands.Add(string.Join(" ", argList));
+            if (argList.Length >= 5 && argList[2] == "push")
+            {
+                var local = argList[3];
+                var remote = argList[4];
+                remoteHashes[remote] = Digests.Sha256(local);
+                remoteTexts[remote] = File.ReadAllText(local);
+                return Task.FromResult(new CommandResult(0, ""));
+            }
+            if (argList.Length >= 4 && argList[2] == "shell")
+            {
+                var shellCmd = argList[3];
+                if (shellCmd.Contains("echo EXISTS", StringComparison.Ordinal))
+                {
+                    var match = remoteTexts.Keys.FirstOrDefault(k => shellCmd.Contains("'" + k + "'", StringComparison.Ordinal));
+                    return Task.FromResult(match is not null ? new CommandResult(0, "EXISTS\n") : new CommandResult(1, ""));
+                }
+                if (shellCmd.StartsWith("cat ", StringComparison.Ordinal))
+                {
+                    var match = remoteTexts.FirstOrDefault(p => shellCmd.Contains("'" + p.Key + "'", StringComparison.Ordinal));
+                    return Task.FromResult(match.Key is not null ? new CommandResult(0, match.Value) : new CommandResult(1, ""));
+                }
+                if (shellCmd.StartsWith("sha256sum ", StringComparison.Ordinal))
+                {
+                    var match = remoteHashes.FirstOrDefault(p => shellCmd.Contains("'" + p.Key + "'", StringComparison.Ordinal));
+                    return Task.FromResult(match.Key is not null
+                        ? new CommandResult(0, $"{match.Value.ToLowerInvariant()}  {match.Key}\n")
+                        : new CommandResult(1, ""));
+                }
+            }
+            return Task.FromResult(new CommandResult(0, ""));
+        }
     }
 }

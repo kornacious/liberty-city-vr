@@ -34,6 +34,9 @@ public static class AssetVerification
 {
     public static Dictionary<string, string> ExpectedPortFiles(string repository, string? portFilesRoot, string variantId)
     {
+        var portAssetsLower = Workflows.PortAssets(true)
+            .Select(p => p.Replace('\\', '/').ToLowerInvariant())
+            .ToHashSet(StringComparer.Ordinal);
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(portFilesRoot) && Directory.Exists(portFilesRoot))
         {
@@ -54,8 +57,10 @@ public static class AssetVerification
         {
             foreach (var file in OriginalXboxModels.SafeFiles(gamefiles))
             {
-                var relative = Path.GetRelativePath(gamefiles, file).Replace('\\', '/').ToLowerInvariant();
-                result[relative] = file;
+                var original = Path.GetRelativePath(gamefiles, file).Replace('\\', '/');
+                var lower = original.ToLowerInvariant();
+                var key = portAssetsLower.Contains(lower) || result.ContainsKey(lower) ? lower : original;
+                result[key] = file;
             }
         }
 
@@ -253,15 +258,19 @@ public static class AssetVerification
             }
         }
 
+        var expectedPortCi = new HashSet<string>(expectedPort.Keys, StringComparer.OrdinalIgnoreCase);
         var outdatedPort = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (relative, sourcePath) in expectedPort)
         {
             var expectedHash = Digests.Sha256(sourcePath);
-            if (!hashes.TryGetValue(relative, out var installedHash) ||
-                !installedHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase) ||
-                missingOrCorrupt.Contains(relative, StringComparer.Ordinal))
+            var existingKey = hashes.ContainsKey(relative)
+                ? relative
+                : hashes.Keys.FirstOrDefault(k => k.Equals(relative, StringComparison.OrdinalIgnoreCase));
+            if (existingKey is null ||
+                !hashes[existingKey].Equals(expectedHash, StringComparison.OrdinalIgnoreCase) ||
+                missingOrCorrupt.Contains(existingKey, StringComparer.Ordinal))
             {
-                outdatedPort[relative] = sourcePath;
+                outdatedPort[existingKey ?? relative] = sourcePath;
             }
         }
 
@@ -275,7 +284,7 @@ public static class AssetVerification
         foreach (var file in missingOrCorrupt)
         {
             if (file is VariantInstaller.Marker or VariantInstaller.MetaFile) continue;
-            if (expectedPort.ContainsKey(file)) continue;
+            if (expectedPortCi.Contains(file)) continue;
             if (file == "texture-cache-astc.bin")
             {
                 missingAstc = true;
@@ -674,11 +683,14 @@ public static class AssetVerification
         Directory.CreateDirectory(tempDir);
         try
         {
+            var createdDirs = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (relative, sourcePath) in inspection.OutdatedPortFiles)
             {
                 token.ThrowIfCancellationRequested();
                 var remoteTarget = $"{remoteDir}/{relative}";
-                await device.Shell("mkdir -p " + QuestDevice.Quote(remoteTarget[..remoteTarget.LastIndexOf('/')]), token);
+                var subdir = relative.Contains('/') ? $"variants/{id}/{relative[..relative.LastIndexOf('/')]}" : $"variants/{id}";
+                if (createdDirs.Add(subdir))
+                    await device.Run(["shell", "content", "call", "--uri", QuestDevice.SaveUri, "--method", "mkdir", "--arg", QuestDevice.Quote(subdir)], token);
                 var hash = Digests.Sha256(sourcePath);
                 await device.Push(sourcePath, remoteTarget, token, hash);
                 sizes[relative] = new FileInfo(sourcePath).Length;
@@ -706,7 +718,6 @@ public static class AssetVerification
             await device.Push(infoPath, $"{remoteDir}/{VariantInstaller.Marker}", token, updatedHashes[VariantInstaller.Marker]);
             await device.Push(metaPath, $"{remoteDir}/{VariantInstaller.MetaFile}", token, updatedHashes[VariantInstaller.MetaFile]);
             await device.Push(hashesPath, $"{remoteDir}/{VariantInstaller.HashesFile}", token);
-            await device.Shell("chmod -R a+rX " + QuestDevice.Quote(remoteDir), token);
         }
         finally
         {
@@ -725,10 +736,13 @@ public static class AssetVerification
         var id = inspection.VariantId;
         var remoteDir = $"{QuestDevice.GameData}/variants/{id}";
         var hashes = VariantInstaller.Validate(preparedDir, id);
+        var hashesCi = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var k in hashes.Keys) hashesCi.TryAdd(k, k);
         var toPush = new HashSet<string>(StringComparer.Ordinal);
         foreach (var f in inspection.MissingOrCorruptRetailFiles) toPush.Add(f);
         foreach (var f in inspection.MissingOrCorruptAudioFiles) toPush.Add(f);
-        foreach (var f in inspection.OutdatedPortFiles.Keys) toPush.Add(f);
+        foreach (var f in inspection.OutdatedPortFiles.Keys)
+            toPush.Add(hashes.ContainsKey(f) ? f : hashesCi.GetValueOrDefault(f, f));
         if (inspection.NeedsAstcRebuild && hashes.ContainsKey("texture-cache-astc.bin"))
             toPush.Add("texture-cache-astc.bin");
         if (inspection.NeedsRadioConversion)
@@ -742,17 +756,19 @@ public static class AssetVerification
         var completed = 0;
         onVerified?.Invoke(completed, total);
 
+        var createdDirs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var relative in pushList)
         {
             token.ThrowIfCancellationRequested();
             var remoteTarget = $"{remoteDir}/{relative}";
-            await device.Shell("mkdir -p " + QuestDevice.Quote(remoteTarget[..remoteTarget.LastIndexOf('/')]), token);
+            var subdir = relative.Contains('/') ? $"variants/{id}/{relative[..relative.LastIndexOf('/')]}" : $"variants/{id}";
+            if (createdDirs.Add(subdir))
+                await device.Run(["shell", "content", "call", "--uri", QuestDevice.SaveUri, "--method", "mkdir", "--arg", QuestDevice.Quote(subdir)], token);
             await device.Push(Paths.Child(preparedDir, relative), remoteTarget, token, hashes[relative]);
             log.Write($"Repaired headset {id} file: {relative}");
             onVerified?.Invoke(++completed, total);
         }
         await device.Push(Paths.Child(preparedDir, VariantInstaller.HashesFile), $"{remoteDir}/{VariantInstaller.HashesFile}", token);
         onVerified?.Invoke(++completed, total);
-        await device.Shell("chmod -R a+rX " + QuestDevice.Quote(remoteDir), token);
     }
 }

@@ -93,7 +93,7 @@ public static class VariantInstaller
                 if(id=="xbox" && relative is "models/generic.txd" or "models/particle.txd")continue;
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);File.Copy(source,target,true);
             }
-            Workflows.RefreshWindowsPortFiles(s.Repository,stage,token);
+            Workflows.RefreshVariantPortFiles(s.Repository,stage,token);
             if (astcEncoder is not null)
                 await AstcTextureCache.Build(stage, astcEncoder, runner, log, token);
             // Normalize overlay file casing too, so runtime inventories are portable.

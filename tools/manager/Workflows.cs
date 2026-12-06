@@ -193,22 +193,9 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         var device = earlyDevice ?? await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
         if (device is null) return;
         install?.Report(InstallStage.InstallingApplication);
-        if (install is null) await device.Run(["install", "-r", apk], token);
-        else
-        {
-            var result = await device.Run(["install", "-r", apk], token, check: false);
-            if (result.ExitCode != 0)
-            {
-                var reason = result.Output.Contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", StringComparison.Ordinal)
-                    ? "This build uses a different signing key from the installed game. Use the original key to keep your game data and saves."
-                    : result.Output.Contains("INSTALL_FAILED_VERSION_DOWNGRADE", StringComparison.Ordinal)
-                        ? "A newer game version is installed. Open Setup from a source kit at least as recent as that version."
-                        : result.Output.Contains("INSTALL_FAILED_INSUFFICIENT_STORAGE", StringComparison.Ordinal)
-                            ? "Free some storage on your headset and try again."
-                            : "The headset did not accept the application.";
-                throw new IOException(reason);
-            }
-        }
+        var installResult = await device.Run(["install", "-r", apk], token, check: false);
+        if (installResult.ExitCode != 0)
+            throw new IOException(FormatAdbInstallError(installResult.Output));
         log.Write($"APK updated on personal {device.Model} device.");
         if (updateOnly) { log.Write("Update complete. Launch the game from the headset when ready."); return; }
         await device.Bootstrap(token);
@@ -351,6 +338,15 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         RefreshWindowsPortFiles(repository,destination,token);
         // Marker is written last so an interrupted preparation cannot be launched as complete.
         File.WriteAllText(Path.Combine(destination, ".libertyvr-pcvr-data"), "Liberty City VR local Windows data v1\n");
+    }
+
+    internal static void RefreshVariantPortFiles(string repository, string variantDir, CancellationToken token)
+    {
+        var gamefiles = Path.Combine(repository, "overlay/gamefiles");
+        CopyPortFilesIntoVariant(gamefiles, variantDir, token);
+        token.ThrowIfCancellationRequested();
+        var baseline = Paths.Child(repository, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+        CopyFileIfChanged(baseline, Paths.Child(variantDir, "vehicle_placements.bundled.ini"));
     }
 
     public static void RefreshWindowsPortFiles(string repository,string destination,CancellationToken token)
@@ -571,6 +567,20 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         }
         finally { if (File.Exists(request)) File.Delete(request); }
         log.Write("Update complete. Restart the manager to load the updated application.");
+    }
+
+    public static string FormatAdbInstallError(string output)
+    {
+        if (output.Contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", StringComparison.Ordinal))
+            return "This build uses a different signing key from the installed game. Use the original key to keep your game data and saves.";
+        if (output.Contains("INSTALL_FAILED_VERSION_DOWNGRADE", StringComparison.Ordinal))
+            return "A newer game version is installed. Open Setup from a source kit at least as recent as that version.";
+        if (output.Contains("INSTALL_FAILED_INSUFFICIENT_STORAGE", StringComparison.Ordinal))
+            return "Free some storage on your headset and try again.";
+        var match = Regex.Match(output, @"\b(INSTALL_(?:FAILED|PARSE_FAILED)_[A-Z0-9_]+)\b");
+        return match.Success
+            ? $"The headset did not accept the application ({match.Groups[1].Value})."
+            : "The headset did not accept the application.";
     }
 
     public static int ReadVersion(string source)
