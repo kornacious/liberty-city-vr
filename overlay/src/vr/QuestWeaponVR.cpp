@@ -369,7 +369,7 @@ struct WeaponLaserOverride {
 static WeaponLaserOverride gWeaponLaserOverrides[2][WEAPONTYPE_TOTALWEAPONS];
 static bool gManualReload;
 static bool gPistolHoldToRepeat;
-static bool gDualWieldPistol, gDualWieldSmg;
+static bool gDualWieldPistol = true, gDualWieldSmg = true;
 enum eScopeAimMode {
 	SCOPE_AIM_OFF = 0,
 	SCOPE_AIM_2D_OVERLAY = 1,
@@ -516,8 +516,8 @@ LoadSettings()
 		kSettingsPath) != 0;
 	gPistolHoldToRepeat = GetPrivateProfileIntA("VR", "PistolHoldToRepeat", 0,
 		kSettingsPath) != 0;
-	gDualWieldPistol = GetPrivateProfileIntA("VR", "DualWieldPistol", 0, kSettingsPath) != 0;
-	gDualWieldSmg = GetPrivateProfileIntA("VR", "DualWieldSmg", 0, kSettingsPath) != 0;
+	gDualWieldPistol = GetPrivateProfileIntA("VR", "DualWieldPistol", 1, kSettingsPath) != 0;
+	gDualWieldSmg = GetPrivateProfileIntA("VR", "DualWieldSmg", 1, kSettingsPath) != 0;
 	const int storedScope = (int)(int32)GetPrivateProfileIntA("VR", "PhysicalScopeAim", 1,
 		kSettingsPath);
 	if(storedScope >= 0 && storedScope < SCOPE_AIM_MODE_COUNT)

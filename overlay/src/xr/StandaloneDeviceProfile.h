@@ -51,18 +51,39 @@ inline bool IsPicoRuntime(const char *runtimeName, const char *manufacturer) {
 	       IsPicoManufacturer(manufacturer);
 }
 
+inline bool IsPico4Ultra(const char *manufacturer, const char *model, const char *device) {
+	if (!IsPicoManufacturer(manufacturer))
+		return false;
+	return EqualsIgnoreCase(model, "A9210") ||
+	       EqualsIgnoreCase(device, "PICOA9210") ||
+	       ContainsIgnoreCase(model, "PICO 4 Ultra") ||
+	       ContainsIgnoreCase(model, "Ultra");
+}
+
 inline bool IsPico4OrQuest2(const char *manufacturer, const char *model, const char *device) {
 	if (ContainsIgnoreCase(model, "Quest 2") || ContainsIgnoreCase(device, "hollywood"))
 		return true;
 	if (!IsPicoManufacturer(manufacturer))
 		return false;
-	// Pico 4 Pro (A8150 / PICO 4 Pro) keeps Quest 3 defaults.
+	// Pico 4 Pro (A8150 / PICO 4 Pro) and Pico 4 Ultra (A9210 / PICO 4 Ultra)
+	// keep Quest 3 graphics defaults.
 	if (ContainsIgnoreCase(model, "A8150") || ContainsIgnoreCase(model, "Pro") ||
-	    ContainsIgnoreCase(device, "A8150"))
+	    ContainsIgnoreCase(device, "A8150") ||
+	    IsPico4Ultra(manufacturer, model, device))
 		return false;
 	return EqualsIgnoreCase(model, "A8110") ||
 	       EqualsIgnoreCase(device, "PICOA8110") ||
 	       ContainsIgnoreCase(model, "PICO 4");
+}
+
+inline int DefaultRefreshRateHz(const char *manufacturer, const char *model, const char *device) {
+	// Quest 2, Pico 4, Pico 4 Pro, and Pico 4 Ultra default to 90 Hz.
+	// Quest 3 / Quest 3S default to 120 Hz.
+	if (IsPico4OrQuest2(manufacturer, model, device) ||
+	    IsPico4Ultra(manufacturer, model, device) ||
+	    IsPicoManufacturer(manufacturer))
+		return 90;
+	return 120;
 }
 
 #ifdef __ANDROID__
@@ -96,6 +117,16 @@ inline bool IsCurrentAndroidPico4OrQuest2() {
 	ReadAndroidProp("ro.product.device", device, sizeof(device));
 	return IsPico4OrQuest2(manufacturer, model, device);
 }
+
+inline int CurrentAndroidDefaultRefreshRateHz() {
+	char manufacturer[128] = {};
+	char model[128] = {};
+	char device[128] = {};
+	ReadAndroidProp("ro.product.manufacturer", manufacturer, sizeof(manufacturer));
+	ReadAndroidProp("ro.product.model", model, sizeof(model));
+	ReadAndroidProp("ro.product.device", device, sizeof(device));
+	return DefaultRefreshRateHz(manufacturer, model, device);
+}
 #else
 inline bool IsCurrentAndroidPico() {
 	return false;
@@ -103,6 +134,10 @@ inline bool IsCurrentAndroidPico() {
 
 inline bool IsCurrentAndroidPico4OrQuest2() {
 	return false;
+}
+
+inline int CurrentAndroidDefaultRefreshRateHz() {
+	return 72;
 }
 #endif
 

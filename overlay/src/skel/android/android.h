@@ -191,6 +191,7 @@ const unsigned char *VrSimulationRecordingPixels(void);
 bool VrMenuConsumesInput(void);
 bool VrIsMenuVisible(void);
 bool VrIsMenuFromFrontend(void);
+bool VrIsWelcomeFirstRunActive(void);
 int VrGetMenuPage(void);
 void VrSelectPdaPage(int page);
 void VrDispatchPdaRowAction(int visibleRowIndex, int actionMode);

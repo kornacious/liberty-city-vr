@@ -130,7 +130,7 @@ bool
 androidgame::VrImmersiveFallViewEnabled(void)
 {
 	if(gImmersiveFallView < 0)
-		gImmersiveFallView = GetPrivateProfileIntA("VR", "ImmersiveFallView", 0,
+		gImmersiveFallView = GetPrivateProfileIntA("VR", "ImmersiveFallView", 1,
 			".\\vr_settings.ini") != 0;
 	return gImmersiveFallView != 0;
 }

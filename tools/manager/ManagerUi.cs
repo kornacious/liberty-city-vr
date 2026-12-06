@@ -297,7 +297,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Toggle("Force reinstall Upstate Liberty (skip verification)", options.ForceReinstallAssets, v => options.ForceReinstallAssets = v);
                 Note("Install: choose UL.7z or leave blank to download v1.1.2. SHA256 verified.");
                 Note("Upstate uses a separate native engine and save folder.");
-                Note("Install auto-enables when the selected target has Upstate runtime support. Rebuild PCVR to add it.");
+                Note("Standalone installs keep Upstate disabled by default; PCVR auto-enables when supported.");
                 Note("Status reads the selected target. Validate locally never accesses a device.");
                 Note("Disable keeps files. Enable verifies files. Delete keeps saves and the PC archive.");
                 Note("Quest stops before changes. Quit PCVR before changes; Launch PCVR loads the enabled mod.");

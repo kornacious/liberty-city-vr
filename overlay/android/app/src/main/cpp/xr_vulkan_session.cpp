@@ -1513,13 +1513,7 @@ createSwapchain(void)
 			{ "OcclusionCullingModeV2", "2" },
 			{ "PhysicsDirectorMode", "3" },
 			{ "PhysicsDirectorPreset", "0" },
-			{ "VehicleVisualBudgetMode", "0" },
-			{ "ModelSet", "1" },
-			{ "ModelSetWorld", "1" },
-			{ "ModelSetVegetation", "0" },
-			{ "ModelSetVehicles", "0" },
-			{ "ModelSetPeds", "0" },
-			{ "ModelSetWeapons", "1" }
+			{ "VehicleVisualBudgetMode", "0" }
 		};
 		static const BaselineSetting pico4OrQuest2Settings[] = {
 			{ "RenderScalePercent", "100" },
@@ -1559,13 +1553,7 @@ createSwapchain(void)
 			{ "OpaqueOrderExperiment", "1" },
 			{ "PhysicsDirectorMode", "3" },
 			{ "PhysicsDirectorPreset", "0" },
-			{ "VehicleVisualBudgetMode", "0" },
-			{ "ModelSet", "1" },
-			{ "ModelSetWorld", "1" },
-			{ "ModelSetVegetation", "0" },
-			{ "ModelSetVehicles", "0" },
-			{ "ModelSetPeds", "0" },
-			{ "ModelSetWeapons", "1" }
+			{ "VehicleVisualBudgetMode", "0" }
 		};
 		const BaselineSetting *settings = pico4OrQuest2 ? pico4OrQuest2Settings : defaultSettings;
 		const size_t settingCount = pico4OrQuest2
@@ -1595,6 +1583,15 @@ createSwapchain(void)
 		LOGI("Quest render scale baseline reset to 100%%: result=%s",
 		     rescaled ? "applied" : "FAILED");
 	}
+#ifdef __ANDROID__
+	{
+		const int defaultHz = StandaloneDeviceProfile::CurrentAndroidDefaultRefreshRateHz();
+		int savedHz = (int)GetPrivateProfileIntA("VR", "RefreshRate", defaultHz, settingsPath);
+		if(savedHz < 60) savedHz = 60;
+		else if(savedHz > 144) savedHz = 144;
+		g.targetRefreshRateHz = (float)savedHz;
+	}
+#endif
 	int renderScalePercent = (int)GetPrivateProfileIntA(
 		"VR", "RenderScalePercent", 100, settingsPath);
 	constexpr int presetCount = sizeof(kRenderScalePresets)/sizeof(kRenderScalePresets[0]);

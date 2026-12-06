@@ -204,6 +204,7 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
         await Stop(device, token);
         var before = await Status(device, mod, token);
         var supported = before.Supported || verifiedApkSupport;
+        var keepEnabled = supported && before.Enabled;
         var final = DirectoryPath(mod);
         var suffix = Guid.NewGuid().ToString("N");
         var stage = RemoteRoot + "/.incoming-" + suffix;
@@ -228,7 +229,7 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
                 "rollback() { if [ \"$moved\" = 1 ]; then rm -rf " + Q(final) + "; fi; if [ \"$had\" = 1 ]; then mv " + Q(backup) + " " + Q(final) + "; fi; }; " +
                 "trap rollback EXIT; if [ -d " + Q(final) + " ]; then mv " + Q(final) + " " + Q(backup) + "; had=1; fi; " +
                 "mv " + Q(stage) + " " + Q(final) + "; moved=1; " +
-                (supported ? "printf '%s\\n' " + Q(Marker(mod)) + " > " + Q(enabled + ".new") + "; mv " + Q(enabled + ".new") + " " + Q(enabled) + "; " : "rm -f " + Q(enabled) + "; ") +
+                (keepEnabled ? "printf '%s\\n' " + Q(Marker(mod)) + " > " + Q(enabled + ".new") + "; mv " + Q(enabled + ".new") + " " + Q(enabled) + "; " : "rm -f " + Q(enabled) + "; ") +
                 "trap - EXIT; rm -rf " + Q(backup);
             await device.Shell(script, token);
             activated = true;
@@ -239,8 +240,11 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
             try { await device.Shell("rm -rf " + Q(stage) + "; rm -f " + Q(enabled + ".new"), cleanup.Token); }
             catch (Exception error) when (error is IOException or OperationCanceledException) { log.Write("Mod staging cleanup could not finish. Previous saves were preserved."); }
         }
-        if (activated) log.Write(supported ? "Upstate Liberty installed and enabled. Fully restart the game." :
-            "Upstate Liberty installed, disabled. This APK has not advertised Upstate runtime support; engine adaptation is still required.");
+        if (activated) log.Write(!supported
+            ? "Upstate Liberty installed, disabled. This APK has not advertised Upstate runtime support; engine adaptation is still required."
+            : keepEnabled
+                ? "Upstate Liberty updated and remains enabled. Fully restart the game."
+                : "Upstate Liberty installed, disabled by default. Enable it in the in-game Appearance menu or Manager when ready.");
         return (await Status(device, mod, token)) with { Supported = supported };
     }
 
@@ -255,12 +259,6 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
             var inspection = await AssetVerification.InspectInstalledQuestMod(device, mod, token);
             if (inspection.State == ModInstallState.UpToDate)
             {
-                if (supported && !before.Enabled)
-                {
-                    var enabled = EnabledPath(mod);
-                    await device.Shell("set -e; printf '%s\\n' " + Q(Marker(mod)) + " > " + Q(enabled + ".new") +
-                        "; mv " + Q(enabled + ".new") + " " + Q(enabled), token);
-                }
                 log.Write($"Verified {mod.Name} v{mod.Version} on headset is up to date; skipping upload.");
                 return (await Status(device, mod, token)) with { Supported = supported };
             }
@@ -279,12 +277,6 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
                     log.Write($"Repaired headset {mod.Name} file: {relative}");
                 }
                 await device.Shell("chmod -R a+rX " + Q(final), token);
-                if (supported && !before.Enabled)
-                {
-                    var enabled = EnabledPath(mod);
-                    await device.Shell("set -e; printf '%s\\n' " + Q(Marker(mod)) + " > " + Q(enabled + ".new") +
-                        "; mv " + Q(enabled + ".new") + " " + Q(enabled), token);
-                }
                 return (await Status(device, mod, token)) with { Supported = supported };
             }
         }

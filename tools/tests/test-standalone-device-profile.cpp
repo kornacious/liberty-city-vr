@@ -36,8 +36,31 @@ int main() {
 	       "Pico 4 Pro A8150 keeps Quest 3 defaults");
 	Expect(IsPico4OrQuest2("Pico", "PICO 4 Pro", "phoenix_pro"), false,
 	       "Pico 4 Pro label keeps Quest 3 defaults");
+	Expect(IsPico4OrQuest2("Pico", "A9210", "PICOA9210"), false,
+	       "Pico 4 Ultra A9210 keeps Quest 3 graphics defaults");
+	Expect(IsPico4OrQuest2("Bytedance", "PICO 4 Ultra", "phoenix_ultra"), false,
+	       "Pico 4 Ultra label keeps Quest 3 graphics defaults");
+	Expect(IsPico4Ultra("Pico", "A9210", "PICOA9210"), true,
+	       "IsPico4Ultra matches A9210");
+	Expect(IsPico4Ultra("Bytedance", "PICO 4 Ultra", "phoenix_ultra"), true,
+	       "IsPico4Ultra matches PICO 4 Ultra");
+	Expect(IsPico4Ultra("Pico", "A8110", "PICOA8110"), false,
+	       "IsPico4Ultra rejects Pico 4 A8110");
 	Expect(IsPico4OrQuest2("Generic", "A8110", "A8110"), false,
 	       "Non-Pico manufacturer with A8110 does not match Pico 4");
+
+	Expect(DefaultRefreshRateHz("Meta", "Quest 3", "eureka") == 120, true,
+	       "Quest 3 defaults to 120 Hz");
+	Expect(DefaultRefreshRateHz("Oculus", "Quest 3S", "panther") == 120, true,
+	       "Quest 3S defaults to 120 Hz");
+	Expect(DefaultRefreshRateHz("Oculus", "Quest 2", "hollywood") == 90, true,
+	       "Quest 2 defaults to 90 Hz");
+	Expect(DefaultRefreshRateHz("Pico", "A8110", "PICOA8110") == 90, true,
+	       "Pico 4 defaults to 90 Hz");
+	Expect(DefaultRefreshRateHz("Pico", "PICO 4 Pro", "phoenix_pro") == 90, true,
+	       "Pico 4 Pro defaults to 90 Hz");
+	Expect(DefaultRefreshRateHz("Bytedance", "PICO 4 Ultra", "A9210") == 90, true,
+	       "Pico 4 Ultra defaults to 90 Hz");
 
 	Expect(IsPicoRuntime("Pico(XRT) by Pico et al '99d719953'", "Meta"), true,
 	       "Pico OpenXR runtime name");
@@ -52,6 +75,6 @@ int main() {
 		std::fprintf(stderr, "Total failures: %d\n", gFailures);
 		return 1;
 	}
-	std::printf("test-standalone-device-profile: all 13 assertions passed.\n");
+	std::printf("test-standalone-device-profile: all 24 assertions passed.\n");
 	return 0;
 }

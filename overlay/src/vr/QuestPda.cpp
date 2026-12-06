@@ -374,6 +374,7 @@ bool CanUseWorldVr() {
 bool CanShowWorldPda() {
 	if(!androidgame::VrIsMenuVisible()) return false;
 	if(androidgame::VrIsMenuFromFrontend()) return false;
+	if(androidgame::VrIsWelcomeFirstRunActive()) return false;
 	return CanUseWorldVr();
 }
 

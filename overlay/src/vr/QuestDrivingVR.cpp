@@ -194,13 +194,13 @@ VehicleKindFor(CVehicle *vehicle)
 // dashboard already draws one, says nothing about a boat, where the helm
 // is the only thing to hold.
 static bool gCarWindowsVisible = true;
-static bool gImmersiveCarWheelVisible[2] = { true, true };
+static bool gImmersiveCarWheelVisible[2] = { false, false };
 // The marker teaches the grip, and every immersive vehicle has one to
 // teach, so each kind carries its own switch. On until a player who has
 // learned that kind turns it off; a rider who knows the bars may still
 // want the helm marked.
 static bool gHandleHighlights[VR_VEHICLE_KIND_COUNT] =
-	{ true, true, true };
+	{ false, false, false };
 static bool gCalibrationPreview;
 
 static HandleCalibration
@@ -426,7 +426,7 @@ LoadDrivingSettings()
 		// The bike key came first and stood for every vehicle, so it is
 		// the fallback for all three.
 		const int legacy = GetPrivateProfileIntA("VR",
-			"BikeHandleHighlights", 1, kSettingsPath) != 0 ? 1 : 0;
+			"BikeHandleHighlights", 0, kSettingsPath) != 0 ? 1 : 0;
 		for(int kind = 0; kind < VR_VEHICLE_KIND_COUNT; kind++)
 			gHandleHighlights[kind] = GetPrivateProfileIntA("VR",
 				key[kind], legacy, kSettingsPath) != 0;
@@ -449,7 +449,7 @@ LoadDrivingSettings()
 	gCarWindowsVisible = GetPrivateProfileIntA(
 		"VR", "ImmersiveCarWindowsVisible", 1, kSettingsPath) != 0;
 	gImmersiveCarWheelVisible[0] = GetPrivateProfileIntA(
-		"VR", "ImmersiveCarWheelVisible", 1, kSettingsPath) != 0;
+		"VR", "ImmersiveCarWheelVisible", 0, kSettingsPath) != 0;
 	// The car key is the boat's fallback, so a choice made before boats had
 	// a helm carries over rather than resetting.
 	gImmersiveCarWheelVisible[1] = GetPrivateProfileIntA(

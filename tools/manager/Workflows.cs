@@ -285,7 +285,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             var status = await mods.InstallOrRepairQuest(device, CuratedMods.Upstate,
                 async () => preparedUpstate ?? await mods.Prepare(CuratedMods.Upstate, upstateArchive ?? "", token),
                 options.ForceReinstallAssets, verifiedApkSupport: true, token);
-            if (!status.Installed || !status.Enabled) throw new IOException("Setup could not verify Upstate Liberty activation on Quest.");
+            if (!status.Installed) throw new IOException("Setup could not verify Upstate Liberty installation on Quest.");
         }
         install?.Report(InstallStage.Finalizing, detail: "Finalizing headset installation…");
         await device.Run(["shell", "am", "force-stop", QuestDevice.Package], token);

@@ -336,12 +336,12 @@ static int gFoliageSoftness;
 // the flat theater screen, which is where it has always gone; the other
 // modes let the headset render it in stereo instead, so the scene has
 // depth and the player can look around inside the shot.
-static int gCutsceneMode;
-// Full-body IK is opt-in. Default preserves the shipped floating-hand experience.
-static int gBodyIKEnabled;
+static int gCutsceneMode = 1;
+// Full-body IK is enabled by default on foot.
+static int gBodyIKEnabled = 1;
 // Vehicle IK is independent: OFF keeps floating vehicle hands; ON preserves
 // the native seated body and solves only its arms to the vehicle hand poses.
-static int gVehicleBodyIKEnabled;
+static int gVehicleBodyIKEnabled = 1;
 // Which camera this cutscene is being watched from: 0 is the director's
 // own, 1 and up are the staged actors in the order the scene put them
 // there. Picking the right one automatically never worked -- what the
@@ -1304,20 +1304,20 @@ LoadPersistentBodyIKSettings(void)
 				"[BodyIKSettings] cannot create %s", path);
 			return;
 		}
-		fprintf(f, "BodyIK=0\nVehicleBodyIK=0\n");
+		fprintf(f, "BodyIK=1\nVehicleBodyIK=1\n");
 		fflush(f);
 		fclose(f);
 
-		gBodyIKEnabled = 0;
-		gVehicleBodyIKEnabled = 0;
+		gBodyIKEnabled = 1;
+		gVehicleBodyIKEnabled = 1;
 		gBodyIKSettingsLoaded = true;
 		__android_log_print(ANDROID_LOG_INFO, "LibertyVR",
 			"[BodyIKSettings] created defaults at %s", path);
 		return;
 	}
 
-	int body = 0;
-	int vehicle = 0;
+	int body = 1;
+	int vehicle = 1;
 	bool bodySeen = false;
 	bool vehicleSeen = false;
 	char line[128];
@@ -1485,7 +1485,7 @@ LoadVrSettings(void)
 	gFoliageSoftness = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"FoliageSoftness", 0, ".\\vr_settings.ini"), 0, 3);
 	gCutsceneMode = clamp((int)(int32)GetPrivateProfileIntA("VR",
-		"CutsceneMode", 0, ".\\vr_settings.ini"), 0, 1);
+		"CutsceneMode", 1, ".\\vr_settings.ini"), 0, 1);
 	// These Android-specific settings live in gameDataRoot-backed files,
 	// rather than relying on a possibly relative process working directory.
 	LoadPersistentCutsceneModeSettings();
@@ -1701,8 +1701,10 @@ LoadVrSettings(void)
 		(int)QUEST_MOVEMENT_ORIENTATION_COUNT-1);
 	gQuestHeadBobbing = GetPrivateProfileIntA("VR", "HeadBobbing", 0,
 		".\\vr_settings.ini") != 0;
+	const int defaultRefreshRateHz =
+		StandaloneDeviceProfile::CurrentAndroidDefaultRefreshRateHz();
 	gQuestRefreshRateHz = Min(Max(GetPrivateProfileIntA("VR",
-		"RefreshRate", 72, ".\\vr_settings.ini"), 60), 144);
+		"RefreshRate", defaultRefreshRateHz, ".\\vr_settings.ini"), 60), 144);
 	androidgame::SetPreferredRefreshRate(gQuestRefreshRateHz);
 	const int persistedCpuPerformanceMode = GetPrivateProfileIntA("VR",
 		"CpuPerformanceMode", QUEST_CPU_PERFORMANCE_SUSTAINED,
@@ -2652,6 +2654,8 @@ IsFrontendMenuItemVisible(int page, int item)
 static bool
 IsMenuItemVisible(int page, int item)
 {
+	if(page == VR_MENU_PAGE_WEAPONS && item == VR_WEAPONS_DUAL_WIELD)
+		return false;
 	if((FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_bGameNotLoaded) &&
 	   !IsFrontendMenuItemVisible(page, item)) return false;
 	if(page == VR_MENU_PAGE_OPTIMIZATIONS && item == VR_OPT_SIMULATION)
@@ -3046,6 +3050,7 @@ VrDebugUpdate(const PadInput &in)
 		gVrWelcomeFirstRun = true;
 		gVrAboutDismissArmed = false;
 		gVrAboutReleaseGate = false;
+		QuestPda::OnMenuClosed();
 	}
 	if(gVrMenuVisible && gVrMenuPage == VR_MENU_PAGE_ABOUT){
 		const bool button = AnyVrAboutButtonDown(in);
@@ -5008,11 +5013,13 @@ DrawQuestWeaponsPage(void)
 			(OculusVR::IsQuestDualWieldEnabled(dualType) ? "ON" : "OFF") : "UNAVAILABLE");
 	strcpy(rows[VR_WEAPONS_CALIBRATION], "WEAPON CALIBRATION  < OPEN >");
 	strcpy(rows[VR_WEAPONS_BACK], "BACK TO SETTINGS");
+	int visibleRow = 0;
 	for(int item = 0; item < VR_WEAPONS_ITEM_COUNT; item++){
+		if(item == VR_WEAPONS_DUAL_WIELD) continue;
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(!IsMenuItemVisible(VR_MENU_PAGE_WEAPONS, item)) continue;
 #endif
-		DrawFullVrMenuRow(rows[item], 170+item*49, 3,
+		DrawFullVrMenuRow(rows[item], 170+visibleRow++*49, 3,
 			item == gVrWeaponsSelection);
 	}
 }
@@ -6573,6 +6580,12 @@ VrIsMenuFromFrontend(void)
 	return gSettingsFromFrontend;
 }
 
+bool
+VrIsWelcomeFirstRunActive(void)
+{
+	return gVrMenuVisible && gVrMenuPage == VR_MENU_PAGE_ABOUT && gVrWelcomeFirstRun;
+}
+
 int
 VrGetMenuPage(void)
 {
@@ -7090,6 +7103,7 @@ VrMenuConsumesInput(void)
 	const bool modalMenu = gVrMenuVisible && (!QuestPda::IsActive() || QuestPda::IsLockModeActive());
 	return modalMenu || gSettingsReleaseGate || gVrMenuShortcutDown ||
 		gVrCheatShortcutDown || gVrReplayShortcutDown ||
+		gVrAboutReleaseGate ||
 		gCutsceneAnchorConsumeUntilRelease ||
 		androidgame::VrCutsceneCameraAnchorCalibrationActive();
 }

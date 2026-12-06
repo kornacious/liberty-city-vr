@@ -52,7 +52,7 @@ int main(){
     Require(std::strcmp(OculusVR::GetQuestWeaponSettingName(setting),"PISTOL FIRE")==0,"pistol option has explicit label");
     for(int pass=0;pass<2;pass++){
         gVrWeaponsSelection=VR_WEAPONS_PISTOL_FIRE;DrawQuestWeaponsPage();
-        Require(capturedRows.size()==VR_WEAPONS_ITEM_COUNT,"every menu item renders");
+        Require(capturedRows.size()==VR_WEAPONS_ITEM_COUNT-1,"every visible weapons menu item renders without dual wield");
         const auto &pistol=capturedRows[VR_WEAPONS_PISTOL_FIRE];
         Require(pistol.text.find(pass==0?"SINGLE SHOT":"HOLD TO REPEAT")!=std::string::npos,"menu names the actual trigger behavior");
         Require(pistol.selected,"new option participates in menu selection");
@@ -72,8 +72,9 @@ int main(){
     Require(QuestWeaponSettingForWeaponItem(VR_WEAPONS_CALIBRATION)==-1&&QuestWeaponSettingForWeaponItem(VR_WEAPONS_BACK)==-1,"navigation capturedRows stay outside settings range");
     for(int type:{0,2,3,4})for(bool on:{false,true}) {
         OculusVR::dualType=type;OculusVR::dualValue=on;DrawQuestWeaponsPage();
-        const auto &row=capturedRows[VR_WEAPONS_DUAL_WIELD].text;
-        Require(row.find(type==2||type==3?(on?"ON":"OFF"):"UNAVAILABLE")!=std::string::npos,"dual option reflects eligible weapon and saved mode");
+        Require(capturedRows.size()==VR_WEAPONS_ITEM_COUNT-1,"dual wield remains hidden from weapons settings page");
+        for(const auto &row : capturedRows)
+            Require(row.text.find("DUAL WIELD")==std::string::npos,"dual wield row is hidden from weapons settings");
     }
     std::printf("Pistol setting and menu: %d checks passed.\n",checks);
 }

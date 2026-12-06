@@ -91,16 +91,19 @@ internal static class ModChecks
             await Reject(() => mods.Change(device, CuratedMods.Upstate, ModOperation.Enable, default));
             Check(!File.Exists(shell.Enabled));
         });
-        await Fixture("Verified Setup APK enables Upstate before its first launch", async (mods, device, shell, local) =>
+        await Fixture("Verified Setup APK installs Upstate disabled by default", async (mods, device, shell, local) =>
         {
             var status = await mods.Install(device, CuratedMods.Upstate, local, default, verifiedApkSupport: true);
-            Check(status.Installed && status.Enabled && status.Supported);
-            Check(File.Exists(shell.Enabled));
+            Check(status.Installed && !status.Enabled && status.Supported);
+            Check(!File.Exists(shell.Enabled));
         });
-        await Fixture("Supported runtime installs enabled, disables, re-enables and deletes while preserving saves", async (mods, device, shell, local) =>
+        await Fixture("Supported runtime installs disabled, enables, disables, re-enables and deletes while preserving saves", async (mods, device, shell, local) =>
         {
             shell.Support(); var saves = Path.Combine(shell.Root, "mod-saves/upstate-liberty/save.b"); Directory.CreateDirectory(Path.GetDirectoryName(saves)!); File.WriteAllText(saves, "personal save fixture");
-            Check((await mods.Install(device, CuratedMods.Upstate, local, default)).Enabled);
+            var installed = await mods.Install(device, CuratedMods.Upstate, local, default);
+            Check(installed.Installed && !installed.Enabled && installed.Supported);
+            Check(!File.Exists(shell.Enabled));
+            Check((await mods.Change(device, CuratedMods.Upstate, ModOperation.Enable, default)).Enabled);
             Check(!(await mods.Change(device, CuratedMods.Upstate, ModOperation.Disable, default)).Enabled && Directory.Exists(shell.Final));
             Check((await mods.Change(device, CuratedMods.Upstate, ModOperation.Enable, default)).Enabled);
             Check(!(await mods.Change(device, CuratedMods.Upstate, ModOperation.Delete, default)).Installed);
@@ -109,6 +112,7 @@ internal static class ModChecks
         await Fixture("Upload hash failure preserves the previous package and enable marker", async (mods, device, shell, local) =>
         {
             shell.Support(); await mods.Install(device, CuratedMods.Upstate, local, default);
+            await mods.Change(device, CuratedMods.Upstate, ModOperation.Enable, default);
             var old = File.ReadAllText(Path.Combine(shell.Final, "data/main.scm")); var marker = File.ReadAllText(shell.Enabled);
             shell.CorruptUpload = true; await Reject(() => mods.Install(device, CuratedMods.Upstate, local, default));
             Check(File.ReadAllText(Path.Combine(shell.Final, "data/main.scm")) == old && File.ReadAllText(shell.Enabled) == marker);
@@ -117,6 +121,7 @@ internal static class ModChecks
         await Fixture("Failed activation shell transaction rolls back the previous payload", async (mods, device, shell, local) =>
         {
             shell.Support(); await mods.Install(device, CuratedMods.Upstate, local, default);
+            await mods.Change(device, CuratedMods.Upstate, ModOperation.Enable, default);
             File.WriteAllText(Path.Combine(shell.Final, "keep-old.txt"), "previous payload");
             shell.FailActivation = true; await Reject(() => mods.Install(device, CuratedMods.Upstate, local, default));
             Check(File.ReadAllText(Path.Combine(shell.Final, "keep-old.txt")) == "previous payload" && File.Exists(shell.Enabled));
@@ -124,6 +129,7 @@ internal static class ModChecks
         await Fixture("Cancelled upload cleans staging with an independent token and preserves the installed mod", async (mods, device, shell, local) =>
         {
             shell.Support(); await mods.Install(device, CuratedMods.Upstate, local, default);
+            await mods.Change(device, CuratedMods.Upstate, ModOperation.Enable, default);
             shell.CancelUpload = true;
             try { await mods.Install(device, CuratedMods.Upstate, local, default); throw new Exception("Cancellation was ignored."); }
             catch (OperationCanceledException) { }
