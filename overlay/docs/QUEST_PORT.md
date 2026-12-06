@@ -1,8 +1,11 @@
-# Quest runtime and data layout
+# Standalone runtime and data layout
 
-The Quest variant of Liberty City VR is a native arm64 Android/OpenXR application.
-The Meta runtime creates the Vulkan instance/device and the renderer submits
-both eyes in one multiview pass to a two-layer OpenXR swapchain.
+The standalone Android variant of Liberty City VR is a native arm64
+Android/OpenXR application (`minSdk 29`, PICO OS 5.9+ and Quest 2/3/3S). It
+targets Quest 3 (release candidate), experimental Quest 2, and experimental
+Pico 4 / 4 Pro. The Meta or Pico OpenXR runtime creates the Vulkan
+instance/device and the renderer submits both eyes in one multiview pass to a
+two-layer OpenXR swapchain.
 
 ## Runtime layout
 
@@ -40,6 +43,12 @@ Fresh installations request:
 - hardware Fragment Density Map foveated rendering set to MEDIUM on Quest (OFF on desktop)
 - GPU Hi-Z World Occlusion, World Backface Culling, Static Instancing, Static Submission Cache, Static Mesh Frustum Culling, Static and Cross-Object Texture Array Batching, Opaque Mesh Batching, Opaque World Fast Path, and Masked Alpha Pass Skip enabled
 - OpenXR SpaceWarp, Opaque Order Experiment, Classic Foliage Cutout, ragdolls and vehicle deformation OFF
+
+On **Pico 4** and **Quest 2** (XR2 Gen 1), fresh installations apply an adjusted
+default baseline profile (`Mipmaps` OFF, `Spatial AA` OFF, `FXAA Integer Stencil`
+ON, `World LOD` Aggressive, `Opaque Order Experiment` ON, `Classic Foliage Cutout`
+ON, `Occlusion Culling` Aggressive, and a 140% Draw Distance baseline).
+**Quest 3** and **Pico 4 Pro** retain the Quest 3 defaults above.
 
 Saved preferences normally take precedence. The one-time Quest baseline
 migration initializes older settings, and its version 2 migration resets render

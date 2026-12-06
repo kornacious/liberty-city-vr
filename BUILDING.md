@@ -1,17 +1,17 @@
 # Build and manage Liberty City VR
 
-This guide builds **0.9.9 Release Candidate**. Android uses version code **909**.
+This guide builds **0.9.10 Release Candidate**. Android uses version code **910**.
 The in-game main menu and VR About page display the full release label. See the
-[changelog](CHANGELOG.md#099--release-candidate) for the release changes.
+[changelog](CHANGELOG.md#0910--release-candidate) for the release changes.
 
-The manager builds the **Quest Android application**, **Windows PCVR** and
+The manager builds the **standalone Quest/Pico Android application**, **Windows PCVR** and
 **Linux PCVR**. Select the desktop target matching your native host to build,
 check, install locally, launch and diagnose it. Both desktop targets use the
 [shared SDL3/FFmpeg CMake workflow](overlay/desktop/README.md), with isolated
 data/save locations and pinned dependencies. See the
 [PCVR workflow](tools/manager/README.md#windows-pcvr), including Linux prerequisites
-and automatic default-prefix dependency builds. Quest APK installation and its
-ADB steps below apply only to the Quest target.
+and automatic default-prefix dependency builds. Standalone APK installation and its
+ADB steps below apply only to standalone Android headsets (Quest 3, experimental Quest 2, and experimental Pico 4 / 4 Pro).
 
 For a guided installation on Windows or Linux, open [Liberty City VR Setup](tools/setup/README.md).
 The rest of this guide covers the .NET 10 terminal manager and advanced workflows.
@@ -44,7 +44,7 @@ are never printed or saved in settings/logs.
 
 ## Build and install
 
-Choose **Build and install**, select Quest standalone, Windows PCVR or experimental Linux PCVR, and enable **Install
+Choose **Build and install**, select Standalone VR headset (Quest/Pico), Windows PCVR or experimental Linux PCVR, and enable **Install
 PC variant**, **Install Original Xbox variant**, or both. The PC checkbox enables
 its installation-folder field. Xbox enables the US GTA III ISO field.
 The Manager checks the retail US 1.0 fingerprints by default. If you trust a
@@ -109,8 +109,10 @@ SHA256 and actual build path appear in the action log. Assembled source contains
 re3-derived code and is a private local build product; do not redistribute it.
 
 After a successful build, the manager discovers authorized devices locally,
-queries their model with a deadline and installs on a responsive Quest 3 or Quest 2.
-Quest 2 installation is experimental and gameplay awaits validation on hardware.
+queries their model with a deadline and installs on a responsive Quest 3,
+experimental Quest 2, or experimental Pico 4 / 4 Pro.
+Pico 4 has initial hardware validation (PICO OS 5.13.8); Quest 2 and Pico 4 Pro
+gameplay await validation on hardware.
 Multiple eligible devices require a numbered choice. Missing ADB or an eligible
 device skips deployment and leaves the successful build available. Installation
 uses `install -r` with an explicit private target. A signing/version/install

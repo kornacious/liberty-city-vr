@@ -1,14 +1,15 @@
 # Release checklist
 
-The **0.9.9 Release Candidate** covers Quest 3 and Windows PCVR. Linux PCVR
-remains experimental pending a native retest, and Quest 2 installation awaits
-hardware validation. See
-[the changelog](CHANGELOG.md#099--release-candidate) for changes since 0.9.8 and
+The **0.9.10 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
+experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
+remains experimental pending a native retest, and Quest 2 and Pico 4 Pro
+installations await hardware validation. See
+[the changelog](CHANGELOG.md#0910--release-candidate) for changes since 0.9.9 and
 [platform scope](PLATFORMS.md) for gameplay validation.
 
-Keep Android `versionName` and the CMake project versions at `0.9.9`. Android
-`versionCode` and OpenXR application versions use `909`. Vulkan application
-metadata packs `0, 9, 9` with `VK_MAKE_VERSION`. The shared native version
+Keep Android `versionName` and the CMake project versions at `0.9.10`. Android
+`versionCode` and OpenXR application versions use `910`. Vulkan application
+metadata packs `0, 9, 10` with `VK_MAKE_VERSION`. The shared native version
 and `RELEASE CANDIDATE` menu label are in `overlay/src/vr/OculusVR.h`.
 
 The local `liberty-city-vr-build` directory is a private development/build tree containing a

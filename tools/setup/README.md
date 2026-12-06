@@ -1,9 +1,9 @@
 # Liberty City VR Setup
 
 Use Setup on a Windows x64 or Linux x64 computer. A prebuilt PCVR kit installs
-the desktop game on this computer. Quest standalone builds its APK locally.
+the desktop game on this computer. Standalone VR headsets (Quest / Pico) build the APK locally.
 Source kits also support local PCVR builds. Bring
-your own original GTA III PC installation folder, Original Xbox US
+your own GTA III PC files (from Steam or the original CD version), Original Xbox US 1.0
 disc image, or both.
 
 1. Extract the entire Setup kit to a writable folder. On Windows, open

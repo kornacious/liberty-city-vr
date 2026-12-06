@@ -46,7 +46,10 @@ The shared menu adds:
   station changes and stop when leaving Audio or selecting Radio Off. The
   gameplay overlay retains its normal radio behaviour. Defaults affect volumes only.
 - Language and Subtitles: installed game languages and subtitle visibility.
-  The settings interface itself uses English labels.
+  The VR settings interface and LovePad 2001 PDA menus are localized across all 5 supported game languages.
+- Controls and Input Profiles: controller profiles for Quest Touch, Valve Index,
+  and Pico 4 / 4 Pro with custom remapping and live Left + Right controller
+  preview diagrams (`CTRL -> VIEW`).
 - Appearance: **Asset Source** selects the complete PC or Original Xbox base. A source change requires restart;
   skin changes apply immediately to a loaded player, or at the next game load.
 - Graphics: the inherited draw-distance preference, subject to the existing VR

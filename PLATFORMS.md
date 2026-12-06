@@ -1,6 +1,6 @@
 # Liberty City VR platform scope
 
-Liberty City VR 0.9.9 Release Candidate is a GTA III VR project built on re3,
+Liberty City VR 0.9.10 Release Candidate is a GTA III VR project built on re3,
 OpenXR and the bundled librw Vulkan renderer. Its official repository is
 [kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
@@ -87,7 +87,7 @@ see [benchmark workflow and limits](BENCHMARKS.md). Broader runtime/controller
 compatibility and any fallback for unavailable Vulkan features need validation;
 OpenXR alone does not establish support for every headset/runtime combination.
 
-Quest and both PCVR targets can install a complete Original Xbox base from the same
+Standalone headsets (Quest / Pico) and both PCVR targets can install a complete Original Xbox base from the same
 verified local conversion. The vehicle editor uses shared per-vehicle/modelset
 templates with separate Quest/PCVR personal overrides, conflict-aware transfer
 and live reload acknowledgements. See the [editor workflow](tools/vehicle-editor/README.md#quest-and-pcvr-targets).

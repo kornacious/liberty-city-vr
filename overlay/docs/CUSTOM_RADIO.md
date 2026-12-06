@@ -8,7 +8,7 @@ Uninstalling the app removes its music, settings and game data; keep originals.
 ## Manage music from a computer
 
 Open **Manage music** in the Windows/Linux manager with the updated APK installed
-and an authorized Quest 3 connected. The page loads its current library. **Refresh**
+and an authorized standalone headset (Quest 3, Quest 2, or Pico 4 / 4 Pro) connected. The page loads its current library. **Refresh**
 reloads the list. Select a row to inspect filename, artist, album, title, track
 number, genre, year, size, duration, format, sample rate, channels and bitrate.
 Missing metadata fields remain empty. Captions use **Artist - Album - Title**,

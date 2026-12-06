@@ -1,17 +1,17 @@
 # Liberty City VR — source build kit
 
-> **0.9.9 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR and Quest 2 installation are experimental.**
+> **0.9.10 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
-> select your GTA III files, and follow the checklist. A source checkout
+> select your GTA III PC files (from Steam or the original CD version) or Original Xbox disc image, and follow the checklist. A source checkout
 > can also start Setup with `sh SETUP.sh` on Linux and the .NET 10 SDK.
 > PCVR Setup kits with bundled desktop binaries install without a compiler.
-> Quest Setup builds the APK on your computer.
+> Standalone headset Setup builds the APK on your computer.
 >
 > Downloads of portable build tools retain pinned SHA256 checks. SDK package
 > installation requires explicit license consent. Game data comes only from
-> your local GTA III PC installation or supported Original Xbox US 1.0 disc image. Existing app data and saves
+> your local GTA III PC files (obtained from Steam or the original CD version) or a supported Original Xbox US 1.0 disc image. Existing app data and saves
 > are preserved; an incompatible Quest signing key stops APK installation.
 >
 > See the [Setup guide](tools/setup/README.md) for first-time setup. Open
@@ -22,17 +22,25 @@
 > **[Join the Flat2VR Discord!][flat2vr-discord]** Development updates, player
 > feedback, testing, and discussion of the mod take place there.
 
+> [!NOTE]
+> Liberty City VR can also be tracked on the official
+> **[UnflatVR website][unflatvr]**. Huge thanks to the UnflatVR team for adding
+> the project for shoutout and tracking!
+
 [flat2vr-discord]: https://discord.com/channels/747967102895390741/1574137259706548284
+[unflatvr]: https://unflatvr.com/game/quest/liberty-city-vr-kornacious/
 
 Liberty City VR brings GTA III to VR using re3, OpenXR and the bundled librw
-Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR**
-and **experimental Linux PCVR** in one source repository:
+Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR**,
+and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.9 Release Candidate |
+| Target | Status in 0.9.10 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
-| Quest 2 / Android ARM64 | Experimental installation. Launch, gameplay and performance await hardware validation. |
+| Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
+| Pico 4 / Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed launch with game data, eye-level flatscreen menus, Pico sRGB rendering, and XR2 Gen 1 baseline defaults; full mission progression and sustained benchmarks await further testing. |
+| Pico 4 Pro / Android ARM64 (PICO OS 5.9+) | Experimental installation using Quest 3 baseline defaults. Launch, gameplay and performance await hardware validation. |
 | Windows PCVR / x64 / OpenXR + Vulkan | Release candidate. In 0.9.5 the maintainer completed the main story, all payphone missions and the off-road missions with Original Xbox assets and Upstate Liberty enabled. |
 | Linux PCVR / x64 / OpenXR + Vulkan | Experimental. Earlier native CachyOS/WiVRn testing covered build, launch, PC/Xbox audio, first mission and saving. A later Linux playtest confirmed the crowded-scene audio fix. The mission fixes await a native retest. See [validation scope](PLATFORMS.md). |
 
@@ -48,7 +56,7 @@ The game also opens a [desktop eye preview](overlay/windows/README.md#desktop-pr
 with ImGui/F1–F12 display controls and keyboard/mouse/PC gamepad input.
 Captured Quest workload profiles and local matched replay comparisons are available;
 see [benchmark setup and measurement limits](BENCHMARKS.md).
-Quest and PCVR installations can use a complete PC or Original Xbox base. Install either or both, then
+Standalone and PCVR installations can use a complete PC files base (obtained from Steam or the original CD version) or an Original Xbox base. Install either or both, then
 select **Appearance > Asset Source** and restart to switch. The Xbox base supplies its
 own scripts, collision, animations, models, textures and audio. The [vehicle editor](tools/vehicle-editor/README.md#quest-and-pcvr-targets)
 authors wheels, vehicle HUD/dashboard panels, radio/music and speedometer placement
@@ -66,18 +74,19 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-The 0.9.9 release expands the 3D world-space **LovePad 2001 (LoveOS 3.1)**
-into a multi-app VR PDA (Game, Map, portable Radio/MP3 Music player, Camera
-with selfie mode and PNG capture, Logs, and Settings, plus physical bezel
-navigation, Screen Anti-Aliasing, and 5-language localization), replaces the VR
-hands with rigged **PolyOne Studio** hands (`UXRH` v2 9-pose grid with
-wrist-bend skinning and an index pointing pose), and adds target-specific HD
-and Upstate Liberty pause-menu maps with VR zoom/legends and 16:9 aspect-ratio
-fixes.
+The **0.9.10** release adds experimental standalone **Pico 4 / 4 Pro** support
+(PICO OS 5.9+ / `minSdk 29`, `LOCAL`-space theater anchoring, Pico sRGB
+swapchain + `XR_FB_color_space` support, and XR2 Gen 1 baseline defaults for
+Pico 4 and Quest 2), **multi-controller input profiles** (Quest Touch, Valve
+Index, and Pico 4 / 4 Pro with live Left + Right controller preview diagrams),
+**2000s vehicle radio dashboard themes** (**LoveSonic CDX-2001 VFD** and
+**Maibatsu OEM double-DIN**) with simultaneous direct touch and Hold-X laser
+input, and broad PCVR/Quest 3 Vulkan rendering, adaptive GPU Hi-Z occlusion,
+expanded `WorldBackface`, and ASTC 6x6 array-batching optimizations.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#099--release-candidate) for changes since 0.9.8.
+[the changelog](CHANGELOG.md#0910--release-candidate) for changes since 0.9.9.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes
@@ -86,7 +95,7 @@ and weapon calibration improvements, physical scopes, custom music and the
 vehicle radio board, safer autosaves, and rendering, audio and gameplay fixes.
 **v0.8.0** introduced the cross-platform manager, bidirectional save transfer,
 headset playlist management, tracked spatial audio, the vehicle placement editor
-and calibrated defaults, Classic/Original Xbox models, dual wielding, immersive
+and calibrated defaults, PC files/Original Xbox models, dual wielding, immersive
 speedometers, train/camera/mission fixes, and expanded graphics/profiling tools.
 **v0.8.5** adds local Original Xbox ISO import, tracked Xbox body/camera improvements,
 hands-up surrender, shared native/VR settings, curated Upstate Liberty management
@@ -96,10 +105,14 @@ updates the official repository URL. PCVR was planned at that release.
 **v0.9.0** adds buildable Windows and Linux PCVR games, sharing SDL3 window/input/
 audio output and FFmpeg media decoding for maintainability alongside the existing
 shared game, OpenXR integration and Vulkan renderer. It adds portable versioned
-PCVR installations, independent PC/Original Xbox asset variants, PCVR Upstate
+PCVR installations, independent PC files/Original Xbox asset variants, PCVR Upstate
 Liberty, matched replay benchmarks, vehicle authoring improvements and gameplay,
-audio, rendering and manager fixes through `6f13a4b`. See the
-[0.9.0 release notes](CHANGELOG.md#090--release-candidate) for the complete changes.
+audio, rendering and manager fixes through `6f13a4b`. **v0.9.7–v0.9.9** added
+Tri-Pack III modset support, hardware foveated rendering and GPU Hi-Z world
+occlusion, the 3D world-space **LovePad 2001 (LoveOS 3.1)** multi-app VR PDA
+with 5-language localization, rigged **PolyOne Studio** VR hands (`UXRH` v2),
+and HD pause-menu maps. See the
+[0.9.0 release notes](CHANGELOG.md#090--release-candidate) for the earlier PCVR baseline changes.
 See the [gameplay guide](overlay/docs/QUEST_GAMEPLAY.md),
 [spatial audio notes](overlay/docs/SPATIAL_AUDIO.md),
 [model guide](overlay/docs/QUEST_MODELSETS.md),
@@ -109,8 +122,8 @@ Existing graphics and calibration preferences are preserved. See
 [the changelog](CHANGELOG.md) for the release history and
 [performance notes](PERFORMANCE.md) for the inherited rendering optimizations.
 
-It intentionally contains **no APK, complete re3 source tree, original game
-files, saves, logs or original Xbox assets**. Build the application for your target and supply one complete local asset base.
+It intentionally contains **no APK, complete re3 source tree, GTA III PC
+files, saves, logs or Original Xbox assets**. Build the application for your target and supply one complete local asset base.
 
 ## Updating an existing installation
 
@@ -188,8 +201,10 @@ The source-only maintainer checks are in [RELEASING.md](RELEASING.md).
 ## VR gameplay and rendering on Quest and PCVR
 - Room-scale movement, physical weapons, two-hand support, holsters, scoped
   aiming and physical steering for cars and boats.
-- Remappable face buttons, grips and stick clicks; a swapped-hands layout;
-  per-weapon and per-seat calibration.
+- Multi-controller input profiles for Quest Touch (including Touch Pro/Plus),
+  Valve Index, and Pico 4 / 4 Pro controllers with custom remapping and live
+  Left + Right controller preview diagrams (`CTRL -> VIEW`), plus a
+  swapped-hands layout and per-weapon and per-seat calibration.
 - Hands-up surrender: while wanted and on foot, hold both tracked hands at
   head height or higher, within 65 cm of each other, for three seconds. A law
   enforcement officer attacking Claude within 15 metres and with clear sight
@@ -224,24 +239,24 @@ The source-only maintainer checks are in [RELEASING.md](RELEASING.md).
 - Physics Director V2 with an ORIGINAL/OFF fallback; separate pedestrian and
   vehicle density controls from OFF to 300%. OFF prevents new spawns rather
   than deleting existing traffic.
-- PC (Classic) or Original Xbox as the active asset source. A full restart applies
+- GTA III PC files (obtained from Steam or the original CD version) or Original Xbox as the active asset source. A full restart applies
   the selection to game data, visuals and audio together.
 
-Quest defaults to 100% render scale and requests sustained CPU/GPU performance hints.
-The Graphics menu offers 50% render scale on Quest and PCVR. Restart the game to apply it.
+Quest 3 and Pico 4 Pro default to 100% render scale and request sustained CPU/GPU performance hints; Pico 4 and Quest 2 use an XR2 Gen 1 default optimization baseline.
+The Graphics menu offers 50% render scale on standalone headsets and PCVR. Restart the game to apply it.
 Ragdolls and vehicle deformation default to OFF; saved preferences take precedence.
 Normal frontend and save loading are used on startup. Experimental temporal AA,
 SGSR and runtime-only foveation remain disabled.
 
-The Quest runtime and storage layout are documented in
+The Quest/standalone runtime and storage layout are documented in
 [QUEST_PORT.md](overlay/docs/QUEST_PORT.md). See
 [QUEST_GAMEPLAY.md](overlay/docs/QUEST_GAMEPLAY.md) for gameplay changes,
 [QUEST_RAGDOLL.md](overlay/docs/QUEST_RAGDOLL.md) for ragdoll behavior and limits,
 [QUEST_VEHICLE_DEFORMATION.md](overlay/docs/QUEST_VEHICLE_DEFORMATION.md) for
 body deformation, and [QUEST_MODELSETS.md](overlay/docs/QUEST_MODELSETS.md)
-for Classic/Original Xbox asset selection.
+for PC files / Original Xbox asset selection.
 The [asset guide](overlay/docs/QUEST_MODELSETS.md) also describes the current
-local preparation from a user-provided original Xbox US 1.0 ISO,
+local preparation from a user-provided Original Xbox US 1.0 ISO,
 including conversion requirements and renderer/cutscene compatibility limits.
 
 ## Game data locations
@@ -273,6 +288,8 @@ removed; active build compatibility aliases remain where required.
 - **re3 and reVC teams** — Huge thanks for their amazing effort and groundbreaking reverse-engineering work.
 - **Gemini 4 Argon and Gemini 3.8 Flash** — Huge thanks for porting GeT_RiCh and whachuvr's work from reVC / Vice City to re3 / GTA 3.
 - Their collective work offered a huge contribution for a solid starting point for the GTA III VR for standalone Quest porting efforts.
+- **UnflatVR team** — Huge thanks for adding Liberty City VR for shoutout and
+  tracking on the official [UnflatVR website][unflatvr].
 - **OpenAI Codex** — Assisted with earlier Liberty City VR development,
   including implementation, debugging, regression testing and documentation.
 - **Gemini 4 models** — Used for ongoing Liberty City VR development since 0.9.7,
@@ -302,13 +319,14 @@ sessions; headset behavior and performance still require local device testing.
 
 ## Distribution boundary
 
-Do not upload assembled source trees, APKs, original game files, saves, prepared
+Do not upload assembled source trees, APKs, GTA III PC files, saves, prepared
 asset variants or signing keys to this repository. Publish only this
-build kit. Each player must obtain re3 and the original game separately and
-perform the documented build locally.
+build kit. Each player must obtain re3 and their own GTA III PC files (from
+Steam or the original CD version) or Original Xbox US 1.0 disc image separately
+and perform the documented build locally.
 
 ## No affiliation
 
 This is an unofficial fan project. It is not affiliated with or endorsed by
-the publishers or developers of GTA III, Meta, Khronos, Qualcomm or
+the publishers or developers of GTA III, Meta, Pico, Valve, Khronos, Qualcomm or
 NVIDIA. All trademarks belong to their owners.

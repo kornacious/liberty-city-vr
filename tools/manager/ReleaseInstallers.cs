@@ -207,14 +207,14 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
-        return "v0.9.9";
+        return "v0.9.10";
     }
 
     public static string ValidateTag(string? raw, string repository)
     {
         var tag = string.IsNullOrWhiteSpace(raw) ? DefaultReleaseTag(repository) : raw.Trim();
         if (!ReleaseTagPattern().IsMatch(tag) || tag is "." or ".." || tag.StartsWith('.') || tag.StartsWith('-'))
-            throw new InvalidDataException("Release tag must use only letters, digits, dots and hyphens (for example v0.9.9).");
+            throw new InvalidDataException("Release tag must use only letters, digits, dots and hyphens (for example v0.9.10).");
         return tag;
     }
 

@@ -3,6 +3,116 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.10 — Release Candidate
+
+Changes since the 0.9.9 release through `637313f`. Quest 3 and Windows PCVR
+retain release-candidate status. Standalone **Pico 4** is experimental with
+initial hardware validation (PICO OS 5.13.8); standalone **Pico 4 Pro**,
+**Quest 2**, and **Linux PCVR** remain experimental.
+
+### Standalone Pico 4 / 4 Pro Support & Baseline Profiles
+
+- Lowered standalone Android `minSdk` from `32` to `29` (supporting PICO OS
+  5.9+ on Android 10), marked `android.hardware.vr.headtracking` optional, and
+  added `pvr.app.type=vr` in `AndroidManifest.xml`.
+- Anchored the flatscreen theater quad in `LOCAL` (eye-level) space when
+  available, added mutable sRGB swapchain selection with UNORM fallback, and
+  enabled `XR_FB_color_space` (`XR_COLOR_SPACE_REC709_FB`) on Pico OpenXR
+  runtimes for accurate color and brightness.
+- Added `StandaloneDeviceProfile.h` and an XR2 Gen 1 default graphics and
+  optimization baseline for **Pico 4** and **Quest 2** (Mipmaps OFF, Spatial AA
+  OFF, FXAA Integer Stencil ON, World LOD Aggressive, Opaque Order Experiment
+  ON, Classic Foliage Cutout ON, Occlusion Culling Aggressive, and a 140% Draw
+  Distance baseline), while keeping **Pico 4 Pro** on Quest 3 defaults.
+- Extended Manager, graphical Setup, Vehicle Editor (`device_bridge.py` /
+  `main.cpp`), privacy rules, and tests (`test-standalone-device-profile.cpp`,
+  Manager tests) for Pico 4 / 4 Pro standalone targets. Initial maintainer
+  testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed launch with
+  game data, eye-level flatscreen menus, Pico sRGB rendering, and baseline
+  in-game rendering; full campaign and sustained benchmarks await further
+  testing.
+
+### Multi-Controller Input Profiles & Preview Diagrams
+
+- Added `VrControllerProfiles` registry supporting **Quest Touch** (including
+  Touch Pro/Plus), **Valve Index**, and **Pico 4 / 4 Pro** controllers with
+  immutable Default profiles, clone/remap/delete custom profiles, Valve Index
+  force-gated grip, trackpad hysteresis, and `vr_input_profiles.ini`
+  persistence.
+- Extended OpenXR session bindings and interaction-profile detection
+  (`xr_vulkan_session.cpp`) for Touch Pro/Plus, Valve Index, and Pico 4 / 4 Pro
+  controllers.
+- Added procedural Left + Right controller preview sketches with live binding
+  callouts (`VrControllerDiagram.h`) in the Main/Pause Menu, VR Overlay, and
+  LovePad 2001 PDA (`CTRL -> VIEW`), localized across all 5 supported game
+  languages, plus unit tests (`vr_input_profiles_tests.cpp`,
+  `test-pda-layout.cpp`).
+
+### 2000s Radio Dashboard & Unified Touch / Laser Input
+
+- Added `RadioBoardUi.h` with 1024x512 period-authentic 2000s car stereo
+  themes (**LoveSonic CDX-2001 VFD** and **Maibatsu OEM double-DIN**) selected
+  by vehicle model/class, rendered with textured stereo faceplates, 3D housing,
+  and clean shutdown in `QuestRadio.cpp`.
+- Removed the `InteractionMode` toggle so direct index-tip touch and Hold-X
+  laser pointer coexist simultaneously on the radio board (matching the
+  LovePad 2001 PDA), and updated `CUSTOM_RADIO.md` and radio/settings unit
+  tests (`test-radio-ui.cpp`, `test-radio-touch.cpp`).
+
+### Rendering, GPU Hi-Z Occlusion & ASTC Batching Optimizations
+
+- **PCVR & Shared CPU/Upload Optimizations**: Added selective mirror culling,
+  GPU `vkCmdBlitImage` mipmaps, pre-extracted frustum planes, deduplicated
+  auxiliary checks, shared per-frame static buffer upload command buffers and
+  persistent linear staging slabs, pipeline L1 caching, world backface
+  early-out, `ProfileEntity` deduplication, view-filtered zero-allocation
+  fading entity sorting, cached `VehiclePlacement` LiveStore metadata, and
+  animation-gated `QuestRadio` VFD uploads.
+- **ASTC 6x6 Static Array Batching & Pre-Render Hot Paths**: Enabled ASTC 6x6
+  opaque textures as static array copy sources with format-segregated pages,
+  inline O(1) `VulkanRaster` array-slot caching, raised
+  `StaticArrayBatch::MaxPages` from `32` to `64` (keeping the 24 MiB total / 10
+  MiB other VRAM caps) to eliminate page-count limit fallbacks, enabled UNORM
+  compressed alpha analysis (`ASTC_6x6`, `BC1`–`BC3`) and D3D8 alpha-bounds
+  caching on ASTC hits (`QuestAstcCache.h`), added `treepatch` to foliage
+  cutout matching, replaced Upstate trait linear scans with O(1) caches,
+  skipped distant/LOD tree shadows and wind bends, and added
+  `GetPreRenderModelMask` + `PreRenderEntityFast` + contiguous alpha entity
+  iteration.
+- **Foliage Cutout Instancing & Visibility Fix**: Reset stale
+  `ent->bDistanceFade = false` on solid `VIS_VISIBLE` returns in
+  `CRenderer::SetupEntityVisibility` and `SetupBigBuildingVisibility`
+  (`patches/01-re3-liberty-vr.patch`), extended `StaticInstances` to
+  single-pass cutout foliage billboards (`<= 96` indices) with screen-disjoint
+  crossing proofs, and eliminated unnecessary single-mesh cross-array batch
+  fallbacks to restore repeated road instancing.
+- **Adaptive GPU Hi-Z Occlusion**: Rewrote `rw_hiz_reduce.comp` as a
+  cooperative 4-threads-per-cell reduction (`16x16` dispatch, `textureGather`
+  on non-MSAA); scaled `HizDepthGuard` to infinite-far standard-Z with
+  `HizMotionPad` and affine 3x4 Eye-0-first rejection; tightened in-vehicle
+  `nearCutoff` (`3.5 m` -> `2.5 m`); and added `WorldOcclusion::AdaptiveGate`
+  with weighted yield scoring, fast low-yield probe abort (`2+2` frames,
+  stepped cooldown `45 -> 75 -> 120`), and pose/candidate-surge early wake.
+- **Expanded WorldBackface Certification**: Added `OpenBottomOutward()` and
+  `ViewerOutsideBox()` (`WorldBackface.h`) to certify buildings without
+  underground floors, and independent opaque submesh certification
+  (`isBackfaceOpaqueMesh()`) on mixed-alpha atomics.
+- Verified across host unit suites, Windows PCVR CTest checks, and personal
+  Quest 3 benchmark routes.
+
+### Tooling, Diagnostics & Release Packaging
+
+- Restricted `PerfCaptureProvider` `openFile` writes strictly to
+  `replay/<timestamp>-<id>.sim.csv` inside `simulation-replays` for ADB-only
+  Scoped Storage-compatible replay route uploads while keeping profiler
+  captures, logs, RenderDoc dumps, and asset reports read-only.
+- Updated Android, CMake, Vulkan, diagnostic, Manager, and in-game versions to
+  **0.9.10**, with Android and OpenXR application version codes set to **910**.
+- Unified README terminology around **PC files** (Steam or original CD
+  version), added the **UnflatVR** project tracking link and team
+  acknowledgment, and updated platform and setup documentation for Pico 4 / 4
+  Pro standalone targets.
+
 ## 0.9.9 — Release Candidate
 
 Changes since the 0.9.8 release through `36c8d46`. Quest 3 and Windows PCVR

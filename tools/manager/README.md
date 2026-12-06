@@ -1,8 +1,8 @@
 # Liberty City VR Manager
 
-Included with **Liberty City VR 0.9.9 Release Candidate**. Quest build/install and update
-read the Android version code (**909**) from the source kit. See the
-[release changelog](../../CHANGELOG.md#099--release-candidate) for the latest changes.
+Included with **Liberty City VR 0.9.10 Release Candidate**. Quest/Pico build/install and update
+read the Android version code (**910**) from the source kit. See the
+[release changelog](../../CHANGELOG.md#0910--release-candidate) for the latest changes.
 
 Quest Build and install includes an optional **Convert and compress radio stations**
 checkbox. Configure FFmpeg and ffprobe in Settings. Selecting Install PC variant
@@ -12,7 +12,7 @@ Conversion-only from an installed headset remains a legacy-root workflow; comple
 variants must be reimported so their checksums and inventory stay coherent.
 See [the build guide](../../BUILDING.md#build-and-install).
 
-The interactive manager builds Quest, Windows PCVR and experimental Linux PCVR. Both desktop targets have
+The interactive manager builds standalone Quest/Pico, Windows PCVR and experimental Linux PCVR. Both desktop targets have
 versioned local installation, isolated data preparation, launch and runtime diagnostics.
 Developer CLI commands `--assemble RE3 OUTPUT` and
 `--prepare-windows-data GTA OUTPUT` prepare sources and an isolated local asset

@@ -272,7 +272,7 @@ continue to use the existing fallback; Modern retains its previous defaults.
 
 ## Device import and deployment
 
-Connect an authorized Quest 3. Import and deployment can run while the updated game is running. **Import** reads the
+Connect an authorized standalone headset (Quest 3, Quest 2, or Pico 4 / 4 Pro). Import and deployment can run while the updated game is running. **Import** reads the
 three placement layers plus legacy `vr_settings.ini` and saves a local baseline.
 Existing workspace files get `.before-import` backups. Import does not copy game
 assets or saves. If multiple eligible headsets exist, choose an index from the

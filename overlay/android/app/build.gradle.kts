@@ -118,8 +118,8 @@ android {
 		// Pico 4 / 4 Pro ship PICO OS 5.x on Android 10 (API 29); Quest 2/3/3S are API 32+.
 		minSdk = 29
 		targetSdk = 35
-		versionCode = 909
-		versionName = "0.9.9"
+		versionCode = 910
+		versionName = "0.9.10"
 
 		ndk {
 			abiFilters += "arm64-v8a"
