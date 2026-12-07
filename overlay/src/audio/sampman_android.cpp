@@ -7,6 +7,7 @@
 #include "MusicManager.h"
 #include "QuestMusic.h"
 #include "QuestAudio.h"
+#include "QuestAudioDsp.h"
 #include "QuestHrtf.h"
 #include "QuestRadioStream.h"
 #include "QuestFlacDuration.h"
@@ -52,6 +53,7 @@ struct AndroidChannel {
 	float minDistance = 25.0f;
 	float maxDistance = 100.0f;
 	float distanceGain = 1.0f;
+	float occlusion = 0.0f;
 	QuestHrtf::Filter filter;
 	bool spatial = true;
 	bool sourceEnded = false;
@@ -66,6 +68,7 @@ static AndroidChannel gChannels[MAXCHANNELS + MAX2DCHANNELS];
 // Only the AAudio callback touches convolution history. Control updates never
 // copy it back or reset it while a burst is in flight.
 static QuestHrtf::History gHrtfHistory[MAXCHANNELS + MAX2DCHANNELS];
+static QuestAudioDsp::OnePoleLowPass gOcclusionLpf[MAXCHANNELS + MAX2DCHANNELS];
 static std::mutex gMixerMutex;
 static bool gOutputOpen = false;
 static uint8 *gRawSamples = nullptr;
@@ -139,8 +142,13 @@ mixBlock(int32_t *mix, int32_t numFrames)
 		if(!channel.playing || !channel.valid || channel.frameCount == 0)
 			continue;
 		QuestHrtf::History &history = gHrtfHistory[channelIndex];
-		if(history.revision != channel.revision)
+		QuestAudioDsp::OnePoleLowPass &lpf = gOcclusionLpf[channelIndex];
+		if(history.revision != channel.revision){
 			history.Reset(channel.revision, channel.filter);
+			lpf.Reset();
+		}
+		const QuestAudioDsp::OcclusionParams occ =
+			QuestAudioDsp::ComputeOcclusionParams(channel.spatial ? channel.occlusion : 0.0f, float(gOutputRate));
 
 		const int16_t *samples = reinterpret_cast<const int16_t *>(
 			gRawSamples + gAndroidSampleTable[channel.sample].nOffset);
@@ -193,6 +201,8 @@ mixBlock(int32_t *mix, int32_t numFrames)
 				sample = float(samples[index] +
 					(samples[next] - samples[index]) * fraction);
 			}
+			if(occ.alpha < 0.9999f)
+				sample = lpf.Process(sample, occ.alpha) * occ.gain;
 			float leftSample = sample * leftPan, rightSample = sample * rightPan;
 			if(channel.filter.active)
 				history.Process(sample, channel.filter, leftSample, rightSample);
@@ -239,8 +249,9 @@ audioCallback(void *, void *audioData, int32_t numFrames)
 		std::fill_n(mix, frames * 2, 0);
 		mixBlock(mix, frames);
 		// Opposite-polarity voices can cancel even after a partial sum overloads.
+		// Apply soft-knee limiting above -2.5 dBFS to avoid harsh digital clipping.
 		for(int32_t i = 0; i < frames * 2; ++i)
-			*output++ = int16_t(clampSample(mix[i]));
+			*output++ = QuestAudioDsp::SoftClipSample(mix[i]);
 		numFrames -= frames;
 	}
 	return 0;
@@ -338,7 +349,18 @@ QuestAudio::SetChannel2D(unsigned int channel, bool is2D)
 	std::lock_guard<std::mutex> lock(gMixerMutex);
 	AndroidChannel &out = gChannels[channel];
 	out.spatial = !is2D;
+	if(is2D)
+		out.occlusion = 0.0f;
 	updateSpatialization(out);
+}
+
+void
+QuestAudio::SetChannelOcclusion(unsigned int channel, float occlusion)
+{
+	if(channel >= MAXCHANNELS) return;
+	std::lock_guard<std::mutex> lock(gMixerMutex);
+	gChannels[channel].occlusion =
+		std::isfinite(occlusion) ? std::max(0.0f, std::min(1.0f, occlusion)) : 0.0f;
 }
 
 cSampleManager::cSampleManager(void)

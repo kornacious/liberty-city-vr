@@ -11,4 +11,6 @@ void TranslateEntity(const CVector &world, CVector &local);
 // World positions use the game's LEFT-positive listener coordinate system.
 // Synthetic frontend positions encode stereo pan directly and bypass HRTFs.
 void SetChannel2D(unsigned int channel, bool is2D);
+// Per-channel acoustic occlusion [0.0 = clear, 1.0 = muffled/occluded].
+void SetChannelOcclusion(unsigned int channel, float occlusion);
 }

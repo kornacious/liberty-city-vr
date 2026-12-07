@@ -53,6 +53,7 @@ endfunction()
 # Standalone header-only / self-contained C++17 host unit tests (no .inc extraction or game data required).
 set(LIBERTY_STANDALONE_HOST_TESTS
 	test-ambient-camera
+	test-audio-dsp
 	test-cd-stream-sync
 	test-gta3-ragdoll-rig
 	test-minimal-profiler
