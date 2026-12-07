@@ -74,7 +74,8 @@ and tests the portable PCVR game and Xbox converter, publishes self-contained
 `Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz` with matching `.sha256`
 checksums. On Windows x64, the Linux installer can be created directly via an x86_64
 WSL distribution (with .NET 10 SDK, CMake, Ninja, C++, `tar`/`xz` and Linux SDL3/FFmpeg
-dev packages); on a Linux x64 host it builds natively.
+dev packages); on a Linux x64 host it builds the Linux installer natively and can
+cross-build the Windows x64 installer using portable `llvm-mingw` (UCRT).
 
 You can also run [New-PcvrSetupRelease.ps1](New-PcvrSetupRelease.ps1) directly from a clean release
 checkout, once on native Windows x64 and once on native Linux x64. Pass

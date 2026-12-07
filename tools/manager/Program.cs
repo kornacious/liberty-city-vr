@@ -7,8 +7,11 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--build-pcvr-setup", var settingsPath, var outputPath])
+        if (args.Length is 3 or 4 && args[0] == "--build-pcvr-setup")
         {
+            var settingsPath = args[1];
+            var outputPath = args[2];
+            var targetRid = args.Length == 4 ? args[3] : null;
             using var log = new PrivateLog();
             log.Line += Console.Error.WriteLine;
             try
@@ -24,12 +27,18 @@ internal static class Program
                     throw new IOException("Use a fresh PCVR release staging directory.");
                 Directory.CreateDirectory(output);
                 var runner = new CommandRunner(log);
-                var host = PcvrWorkflow.HostTarget;
+                var target = targetRid switch
+                {
+                    null => PcvrWorkflow.HostTarget,
+                    "win-x64" => GameTarget.WindowsPcvr,
+                    "linux-x64" => GameTarget.LinuxPcvr,
+                    _ => throw new InvalidDataException("Unsupported PCVR setup target (use win-x64 or linux-x64): " + targetRid)
+                };
                 var app = Paths.Child(output, "app");
-                var assets = await new PcvrWorkflow(settings, runner, log, host).BuildPortablePackage(app, default);
-                PortablePcvrSetup.ValidateApp(app, host);
+                var assets = await new PcvrWorkflow(settings, runner, log, target).BuildPortablePackage(app, default);
+                PortablePcvrSetup.ValidateApp(app, target);
                 PortablePortAssets.Write(settings.Repository, assets, Paths.Child(output, PortablePortAssets.Manifest));
-                Console.WriteLine(await new OriginalXboxModels(settings, runner, log).Converter(default));
+                Console.WriteLine(await new OriginalXboxModels(settings, runner, log).Converter(default, target: target));
                 return 0;
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
@@ -78,7 +87,8 @@ internal static class Program
                          InstallModernModels, RepairGameFiles, Update, TransferSave, ManageMods,
                          LaunchPcvr, DiagnosePcvr, LaunchRenderDebug, CreateInstallers.
                 CreateInstallers options: ReleaseTag (blank: current version), ReleaseOutputDirectory,
-                                          ReleaseBuildWindows, ReleaseBuildLinux (uses WSL on Windows),
+                                          ReleaseBuildWindows (cross-builds via llvm-mingw on Linux),
+                                          ReleaseBuildLinux (uses WSL on Windows),
                                           ReleaseWslDistro, ReleaseWslWorkplace (blank: ~/LCVRBuild),
                                           optional ReleaseWindowsSevenZip, ReleaseLinuxSevenZip,
                                           ReleaseSevenZipLicense, ReleaseSevenZipSource (blank: pinned 7-Zip).

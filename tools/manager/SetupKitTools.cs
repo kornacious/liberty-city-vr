@@ -4,9 +4,9 @@ internal static class SetupKitTools
 {
     internal static string HostRid => OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
 
-    internal static string? Find(string repository, string name)
+    internal static string? Find(string repository, string name, string? rid = null)
     {
-        var path = Paths.Child(repository, $"Setup/tools/{HostRid}/{name}");
+        var path = Paths.Child(repository, $"Setup/tools/{rid ?? HostRid}/{name}");
         var manifest = path + ".sha256";
         Paths.NoLinks(manifest);
         if (!File.Exists(path) && !File.Exists(manifest)) return null;

@@ -1,12 +1,18 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace LibertyManager;
 
 internal sealed record VulkanSdkLayout(string Include, string Library, string Shader, bool Portable = false);
 
-internal sealed class VulkanSdkTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, GameTarget target = GameTarget.WindowsPcvr)
+internal sealed partial class VulkanSdkTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, GameTarget target = GameTarget.WindowsPcvr)
 {
+    [GeneratedRegex(@"VKAPI_ATTR\s+[^\r\n;]*?\s+VKAPI_CALL\s+(vk[A-Za-z0-9_]+)\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex VulkanExportPattern();
+
     internal const string Version = "1.4.363.1";
     private const string WindowsArchive = "vulkansdk-windows-X64-" + Version + ".exe";
     private const string LinuxArchive = "vulkansdk-linux-x86_64-" + Version + ".tar.xz";
@@ -20,6 +26,204 @@ internal sealed class VulkanSdkTools(ManagerSettings settings, ICommandRunner ru
     private string Url => Linux ? LinuxUrl : WindowsUrl;
     private string Hash => Linux ? LinuxHash : WindowsHash;
     internal string Cache => Paths.Child(settings.Workplace, ".tools/vulkan-sdk-" + Version);
+    internal string CrossWindowsCache => Paths.Child(settings.Workplace, ".tools/vulkan-win-x64");
+
+    internal static string[] ParseVulkanExports(string vulkanCoreHeader, string? vulkanWin32Header = null)
+    {
+        var exports = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var header in new[] { vulkanCoreHeader, vulkanWin32Header })
+        {
+            if (string.IsNullOrWhiteSpace(header) || !File.Exists(header)) continue;
+            foreach (Match match in VulkanExportPattern().Matches(File.ReadAllText(header)))
+                exports.Add(match.Groups[1].Value);
+        }
+        if (!exports.Contains("vkCreateInstance") || !exports.Contains("vkGetInstanceProcAddr"))
+            throw new InvalidDataException("Vulkan headers did not contain expected core API declarations: " + vulkanCoreHeader);
+        return [.. exports];
+    }
+
+    internal static (string Include, string Library)? InspectWindowsHeadersAndLibrary(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return null;
+        var fullRoot = Path.GetFullPath(root);
+        Paths.NoLinks(fullRoot);
+        var include = Path.Combine(fullRoot, "Include");
+        if (!File.Exists(Path.Combine(include, "vulkan", "vulkan.h"))) return null;
+        var library = new[] { Path.Combine(fullRoot, "Lib", "vulkan-1.lib"), Path.Combine(fullRoot, "vulkan-1.lib") }
+            .FirstOrDefault(File.Exists);
+        return library is null ? null : (Path.GetFullPath(include), Path.GetFullPath(library));
+    }
+
+    private static string? FindSystemLinuxVulkanIncludeDir() =>
+        new[] { "/usr/include", "/usr/local/include" }
+            .FirstOrDefault(dir => File.Exists(Path.Combine(dir, "vulkan", "vulkan.h")) &&
+                                   File.Exists(Path.Combine(dir, "vulkan", "vulkan_core.h")));
+
+    internal static string? FindDlltool(LlvmMingwLayout? mingw)
+    {
+        if (mingw is not null)
+        {
+            foreach (var name in new[] { "llvm-dlltool", "x86_64-w64-mingw32-dlltool" })
+            {
+                var candidate = Path.Combine(mingw.BinDirectory, name);
+                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            }
+        }
+        return Paths.FindExecutable("llvm-dlltool") ?? Paths.FindExecutable("x86_64-w64-mingw32-dlltool");
+    }
+
+    private static void CopyHeaderSubtree(string sourceDir, string destinationDir, CancellationToken token)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(sourceDir))
+        {
+            token.ThrowIfCancellationRequested();
+            var targetPath = Path.Combine(destinationDir, Path.GetFileName(entry));
+            if (Directory.Exists(entry))
+                CopyHeaderSubtree(entry, targetPath, token);
+            else
+                File.Copy(entry, targetPath, overwrite: true);
+        }
+    }
+
+    private static string ComputeHeadersHash(string coreHeader, string? win32Header)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var path in new[] { coreHeader, win32Header })
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
+            hash.AppendData(Encoding.UTF8.GetBytes(Path.GetFileName(path) + "\n"));
+            hash.AppendData(File.ReadAllBytes(path));
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    internal async Task<VulkanSdkLayout> ResolveForCrossWindows(LlvmMingwLayout mingw, CancellationToken token, bool checkEnvironment = true)
+    {
+        token.ThrowIfCancellationRequested();
+        var shaderOverride = ResolveShaderOverride();
+
+        // Allow an explicit Windows Vulkan SDK directory when paired with a working Linux host glslc.
+        if (!string.IsNullOrWhiteSpace(settings.VulkanSdk) && InspectWindowsHeadersAndLibrary(settings.VulkanSdk) is { } explicitWin)
+        {
+            var hostShader = shaderOverride ?? Paths.FindExecutable("glslc");
+            if (hostShader is null || !await Works(hostShader, token))
+            {
+                var linuxSdk = await new VulkanSdkTools(settings with { VulkanSdk = "" }, runner, log, GameTarget.LinuxPcvr)
+                    .Resolve(token, checkEnvironment);
+                hostShader = linuxSdk.Shader;
+            }
+            return new(explicitWin.Include, explicitWin.Library, Path.GetFullPath(hostShader), Portable: false);
+        }
+
+        string sourceInclude;
+        string shader;
+        bool portable;
+
+        if (!string.IsNullOrWhiteSpace(settings.VulkanSdk))
+        {
+            var configured = InspectDirectory(settings.VulkanSdk, shaderOverride, linux: true);
+            if (configured is null || !await Works(configured.Shader, token))
+                throw new IOException("Configured Vulkan SDK is missing Vulkan headers, loader library or glslc. Fix Vulkan SDK in Settings or clear it to use the portable Vulkan SDK.");
+            sourceInclude = configured.Include;
+            shader = configured.Shader;
+            portable = false;
+        }
+        else if (checkEnvironment && Environment.GetEnvironmentVariable("VULKAN_SDK") is { Length: > 0 } envSdk &&
+                 InspectDirectory(envSdk, shaderOverride, linux: true) is { } fromEnv &&
+                 await Works(fromEnv.Shader, token))
+        {
+            sourceInclude = fromEnv.Include;
+            shader = fromEnv.Shader;
+            portable = false;
+        }
+        else if (checkEnvironment && FindSystemLinuxVulkanIncludeDir() is { } sysInclude &&
+                 (shaderOverride ?? Paths.FindExecutable("glslc")) is { } sysShader &&
+                 await Works(sysShader, token))
+        {
+            sourceInclude = sysInclude;
+            shader = Path.GetFullPath(sysShader);
+            portable = false;
+        }
+        else
+        {
+            var linuxTools = new VulkanSdkTools(settings, runner, log, GameTarget.LinuxPcvr);
+            var linuxSdk = await linuxTools.Resolve(token, checkEnvironment);
+            sourceInclude = string.IsNullOrWhiteSpace(linuxSdk.Include)
+                ? FindSystemLinuxVulkanIncludeDir() ?? throw new IOException("Could not locate Vulkan headers for Windows cross-compilation.")
+                : linuxSdk.Include;
+            shader = linuxSdk.Shader;
+            portable = linuxSdk.Portable;
+        }
+
+        var coreHeader = Path.Combine(sourceInclude, "vulkan", "vulkan_core.h");
+        if (!File.Exists(coreHeader))
+            throw new IOException("Vulkan core header was not found: " + coreHeader);
+        var win32Header = Path.Combine(sourceInclude, "vulkan", "vulkan_win32.h");
+        if (!File.Exists(win32Header)) win32Header = null;
+
+        var sourceHash = ComputeHeadersHash(coreHeader, win32Header);
+        var stagedInclude = Path.Combine(CrossWindowsCache, "include");
+        var stagedLib = Path.Combine(CrossWindowsCache, "lib", "libvulkan-1.dll.a");
+        var stampPath = Path.Combine(CrossWindowsCache, ".source-hash");
+        if (File.Exists(Path.Combine(stagedInclude, "vulkan", "vulkan.h")) &&
+            File.Exists(stagedLib) &&
+            File.Exists(stampPath) &&
+            File.ReadAllText(stampPath).Trim().Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
+        {
+            log.Write($"Using cached cross-build Windows Vulkan import library at {CrossWindowsCache}.");
+            return new(Path.GetFullPath(stagedInclude), Path.GetFullPath(stagedLib), shader, portable);
+        }
+
+        var dlltool = FindDlltool(mingw)
+            ?? throw new IOException("llvm-dlltool was not found in llvm-mingw or PATH to generate libvulkan-1.dll.a for Windows cross-compilation.");
+
+        var stage = Paths.Child(settings.Workplace, ".tools/.vulkan-win-x64-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try
+        {
+            var stageInclude = Path.Combine(stage, "include");
+            CopyHeaderSubtree(Path.Combine(sourceInclude, "vulkan"), Path.Combine(stageInclude, "vulkan"), token);
+            var vkVideo = Path.Combine(sourceInclude, "vk_video");
+            if (Directory.Exists(vkVideo))
+                CopyHeaderSubtree(vkVideo, Path.Combine(stageInclude, "vk_video"), token);
+
+            var exports = ParseVulkanExports(coreHeader, win32Header);
+            var defPath = Path.Combine(stage, "vulkan-1.def");
+            File.WriteAllText(defPath, "LIBRARY vulkan-1.dll\nEXPORTS\n" + string.Join('\n', exports) + "\n", Encoding.ASCII);
+
+            var stageLibDir = Path.Combine(stage, "lib");
+            Directory.CreateDirectory(stageLibDir);
+            var stageLib = Path.Combine(stageLibDir, "libvulkan-1.dll.a");
+            log.Write($"Generating Windows x64 Vulkan import library ({exports.Length} exports) with {Path.GetFileName(dlltool)}...");
+            await runner.Run(dlltool, ["-m", "i386:x86-64", "-d", defPath, "-l", stageLib], showOutput: false, token: token);
+            if (!File.Exists(stageLib) || new FileInfo(stageLib).Length == 0)
+                throw new IOException("Failed to generate Windows x64 libvulkan-1.dll.a import library.");
+
+            File.WriteAllText(Path.Combine(stage, ".source-hash"), sourceHash + "\n", Encoding.ASCII);
+
+            token.ThrowIfCancellationRequested();
+            var previous = Paths.Child(settings.Workplace, ".tools/.vulkan-win-x64-prev-" + Guid.NewGuid().ToString("N"));
+            if (Directory.Exists(CrossWindowsCache)) Directory.Move(CrossWindowsCache, previous);
+            try
+            {
+                Directory.Move(stage, CrossWindowsCache);
+                if (Directory.Exists(previous)) Directory.Delete(previous, recursive: true);
+            }
+            catch
+            {
+                if (Directory.Exists(previous) && !Directory.Exists(CrossWindowsCache)) Directory.Move(previous, CrossWindowsCache);
+                throw;
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
+        }
+
+        log.Write($"Prepared cross-build Windows Vulkan headers and libvulkan-1.dll.a at {CrossWindowsCache}.");
+        return new(Path.GetFullPath(stagedInclude), Path.GetFullPath(stagedLib), shader, portable);
+    }
 
     internal static VulkanSdkLayout? InspectDirectory(string root, string? shaderOverride, bool linux, bool verifyInternalLinks = false)
     {

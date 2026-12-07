@@ -186,22 +186,39 @@ public sealed class OriginalXboxModels(ManagerSettings settings, ICommandRunner 
             if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
         }
     }
-    internal async Task<string> Converter(CancellationToken token, string? buildRoot = null)
+    internal async Task<string> Converter(CancellationToken token, string? buildRoot = null, GameTarget? target = null)
     {
-        LlvmMingwLayout? mingw = OperatingSystem.IsWindows()
+        var effectiveTarget = target ?? PcvrWorkflow.HostTarget;
+        if (effectiveTarget is not (GameTarget.WindowsPcvr or GameTarget.LinuxPcvr))
+            throw new InvalidDataException("Xbox converter target must be Windows PCVR or Linux PCVR.");
+        var windows = effectiveTarget == GameTarget.WindowsPcvr;
+        var crossWindows = windows && OperatingSystem.IsLinux();
+        if (!windows && !OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("Building the Linux Xbox converter requires a Linux x64 host.");
+        LlvmMingwLayout? mingw = windows
             ? await new LlvmMingwTools(settings, runner, log).Resolve(token)
             : null;
         var tools = new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log);
-        var cmake = tools.FindCMake(); var build = Path.Combine(buildRoot ?? settings.Workplace, "original-xbox/converter");
+        var cmake = tools.FindCMake();
+        var build = Path.Combine(buildRoot ?? settings.Workplace, crossWindows ? "original-xbox/converter-win-x64" : "original-xbox/converter");
         var args = new List<string> { "-S", Path.Combine(settings.Repository, "tools/modelsets"), "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release" };
         if (mingw is not null) args.AddRange(LlvmMingwTools.CMakeArguments(settings.Repository, mingw));
         var ninja = tools.FindNinja(cmake);
         if (ninja is not null) args.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
         await runner.Run(cmake, args, token: token);
         await runner.Run(cmake, ["--build", build, "--config", "Release", "--parallel", "4"], token: token);
-        var ctest = Path.Combine(Path.GetDirectoryName(cmake)!, "ctest" + (OperatingSystem.IsWindows() ? ".exe" : ""));
-        await runner.Run(ctest, ["--test-dir", build, "--output-on-failure", "-C", "Release"], token: token);
-        return Path.Combine(build, "xbox-convert" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        var output = Path.Combine(build, "xbox-convert" + (windows ? ".exe" : ""));
+        if (crossWindows)
+        {
+            WindowsPeValidator.ValidateStandaloneExecutable(output, "Xbox converter");
+            log.Write("Cross-compiled Windows x64 xbox-convert.exe with llvm-mingw; verified PE64 standalone imports (native Windows CTest skipped on Linux).");
+        }
+        else
+        {
+            var ctest = Path.Combine(Path.GetDirectoryName(cmake)!, "ctest" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+            await runner.Run(ctest, ["--test-dir", build, "--output-on-failure", "-C", "Release"], token: token);
+        }
+        return output;
     }
     private static void CopyBytes(Stream source, Stream output, long count, CancellationToken token)
     {

@@ -27,7 +27,10 @@ internal sealed record ReleaseInstallerRequest(
     string? VulkanSdk = null,
     string? PcvrShaderCompiler = null,
     string? CMake = null,
-    bool UsePersistentDesktopDeps = false);
+    bool UsePersistentDesktopDeps = false,
+    GameTarget? Target = null,
+    string? PcvrDependencyPrefix = null,
+    string? PcvrOpenXrSource = null);
 
 internal sealed class SevenZipReleaseTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, GameTarget target)
 {
@@ -44,6 +47,7 @@ internal sealed class SevenZipReleaseTools(ManagerSettings settings, ICommandRun
     private const string SourceArchiveHash = "a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4";
 
     private bool Linux => target == GameTarget.LinuxPcvr;
+    private bool CrossWindows => !Linux && OperatingSystem.IsLinux();
     private string Rid => Linux ? "linux-x64" : "win-x64";
     internal string CacheDirectory => Paths.Child(settings.Workplace, $".tools/7zip-{Version}-{Rid}");
 
@@ -97,6 +101,13 @@ internal sealed class SevenZipReleaseTools(ManagerSettings settings, ICommandRun
                 var archive = await tools.Download(BaseUrl + LinuxArchive, LinuxArchive, LinuxArchiveHash, token);
                 log.Write($"Extracting pinned 7-Zip {Version} ({Rid})...");
                 await runner.Run(tar, ["-xJf", archive, "-C", stage], token: token);
+            }
+            else if (CrossWindows)
+            {
+                var extractor = await ResolveLinuxSevenZipExtractor(token);
+                var archive = await tools.Download(BaseUrl + WindowsExtraArchive, WindowsExtraArchive, WindowsExtraHash, token);
+                log.Write($"Extracting pinned 7-Zip {Version} ({Rid}) using {Path.GetFileName(extractor)}...");
+                await runner.Run(extractor, ["x", "-y", "-o" + stage, archive], showOutput: false, token: token);
             }
             else
             {
@@ -170,8 +181,24 @@ internal sealed class SevenZipReleaseTools(ManagerSettings settings, ICommandRun
         return null;
     }
 
+    private async Task<string> ResolveLinuxSevenZipExtractor(CancellationToken token)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.SevenZip) && Paths.FindExecutable(settings.SevenZip) is { } configured)
+            return configured;
+        if ((Paths.FindExecutable("7zz") ?? Paths.FindExecutable("7z") ?? Paths.FindExecutable("7za")) is { } onPath)
+            return onPath;
+        var linuxBundle = await new SevenZipReleaseTools(settings, runner, log, GameTarget.LinuxPcvr)
+            .Resolve(null, null, null, token);
+        return linuxBundle.Executable;
+    }
+
     internal async Task VerifyStandalone(string executable, CancellationToken token)
     {
+        if (CrossWindows)
+        {
+            WindowsPeValidator.ValidateStandaloneExecutable(executable, "7-Zip");
+            return;
+        }
         CommandResult result;
         try { result = await runner.Run(executable, ["i"], showOutput: false, check: false, token: token); }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException)
@@ -318,8 +345,6 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             throw new PlatformNotSupportedException("Create release installers on a Windows x64 or Linux x64 host.");
         if (!options.ReleaseBuildWindows && !options.ReleaseBuildLinux)
             throw new InvalidDataException("Select Windows x64, Linux x64, or both installers to create.");
-        if (options.ReleaseBuildWindows && !OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Creating the Windows x64 installer requires a native Windows x64 host.");
 
         var tag = ValidateTag(options.ReleaseTag, settings.Repository);
         var outputDirectory = string.IsNullOrWhiteSpace(options.ReleaseOutputDirectory)
@@ -357,7 +382,10 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                 SevenZipSource: options.ReleaseSevenZipSource,
                 VulkanSdk: settings.VulkanSdk,
                 PcvrShaderCompiler: settings.PcvrShaderCompiler,
-                CMake: settings.CMake);
+                CMake: settings.CMake,
+                Target: GameTarget.WindowsPcvr,
+                PcvrDependencyPrefix: settings.PcvrDependencyPrefix,
+                PcvrOpenXrSource: settings.PcvrOpenXrSource);
             results.Add(await BuildNative(GameTarget.WindowsPcvr, request, token));
         }
         if (options.ReleaseBuildLinux)
@@ -398,7 +426,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
 
     internal async Task<ReleaseInstallerResult> BuildFromRequest(ReleaseInstallerRequest request, CancellationToken token)
     {
-        var target = OperatingSystem.IsLinux() ? GameTarget.LinuxPcvr : GameTarget.WindowsPcvr;
+        var target = request.Target ?? (OperatingSystem.IsLinux() ? GameTarget.LinuxPcvr : GameTarget.WindowsPcvr);
         var expandedWorkplace = ExpandHome(request.Workplace);
         var expandedOutput = ExpandHome(request.OutputDirectory);
         var expandedRepo = ExpandHome(request.Repository);
@@ -413,6 +441,8 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             SevenZipSource = string.IsNullOrWhiteSpace(request.SevenZipSource) ? null : Path.GetFullPath(ExpandHome(request.SevenZipSource)),
             LinuxPcvrDependencyPrefix = string.IsNullOrWhiteSpace(request.LinuxPcvrDependencyPrefix) ? "" : Path.GetFullPath(ExpandHome(request.LinuxPcvrDependencyPrefix)),
             LinuxPcvrOpenXrSource = string.IsNullOrWhiteSpace(request.LinuxPcvrOpenXrSource) ? "" : Path.GetFullPath(ExpandHome(request.LinuxPcvrOpenXrSource)),
+            PcvrDependencyPrefix = string.IsNullOrWhiteSpace(request.PcvrDependencyPrefix) ? "" : Path.GetFullPath(ExpandHome(request.PcvrDependencyPrefix)),
+            PcvrOpenXrSource = string.IsNullOrWhiteSpace(request.PcvrOpenXrSource) ? "" : Path.GetFullPath(ExpandHome(request.PcvrOpenXrSource)),
             VulkanSdk = string.IsNullOrWhiteSpace(request.VulkanSdk) ? "" : Path.GetFullPath(ExpandHome(request.VulkanSdk)),
             PcvrShaderCompiler = string.IsNullOrWhiteSpace(request.PcvrShaderCompiler) ? "" : Path.GetFullPath(ExpandHome(request.PcvrShaderCompiler)),
             CMake = string.IsNullOrWhiteSpace(request.CMake) ? "" : Path.GetFullPath(ExpandHome(request.CMake))
@@ -423,8 +453,10 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
     internal async Task<ReleaseInstallerResult> BuildNative(GameTarget target, ReleaseInstallerRequest request, CancellationToken token)
     {
         var linux = target == GameTarget.LinuxPcvr;
-        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || (linux ? !OperatingSystem.IsLinux() : !OperatingSystem.IsWindows()))
-            throw new PlatformNotSupportedException("Build each release installer on its matching Windows or Linux x64 host.");
+        var crossWindows = !linux && OperatingSystem.IsLinux();
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            (linux ? !OperatingSystem.IsLinux() : (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())))
+            throw new PlatformNotSupportedException("Build release installers on a Windows x64 or Linux x64 host.");
 
         var tag = ValidateTag(request.ReleaseTag, request.Repository);
         if (string.IsNullOrWhiteSpace(request.Revision) || request.Revision.Length < 7 || !request.Revision.All(char.IsAsciiHexDigit))
@@ -446,6 +478,8 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             AllowToolDownloads = request.AllowToolDownloads,
             LinuxPcvrDependencyPrefix = request.LinuxPcvrDependencyPrefix ?? settings.LinuxPcvrDependencyPrefix,
             LinuxPcvrOpenXrSource = request.LinuxPcvrOpenXrSource ?? settings.LinuxPcvrOpenXrSource,
+            PcvrDependencyPrefix = request.PcvrDependencyPrefix ?? settings.PcvrDependencyPrefix,
+            PcvrOpenXrSource = request.PcvrOpenXrSource ?? settings.PcvrOpenXrSource,
             VulkanSdk = request.VulkanSdk ?? settings.VulkanSdk,
             PcvrShaderCompiler = request.PcvrShaderCompiler ?? settings.PcvrShaderCompiler,
             CMake = request.CMake ?? settings.CMake
@@ -492,15 +526,19 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         var bundle = Paths.Child(kit, $"PCVR/{rid}");
         var app = Paths.Child(bundle, "app");
         Directory.CreateDirectory(bundle);
-        log.Write($"Building portable {rid} PCVR package and running CTest...");
+        log.Write(crossWindows
+            ? $"Cross-building portable {rid} PCVR package on Linux with llvm-mingw (native Windows CTest skipped)..."
+            : $"Building portable {rid} PCVR package and running CTest...");
         var cmdRunner = runner as CommandRunner ?? new CommandRunner(log);
         var portAssets = await new PcvrWorkflow(effectiveSettings, cmdRunner, log, target)
             .BuildPortablePackage(app, token, runChecks: true, buildRoot: buildWork);
         PortablePcvrSetup.ValidateApp(app, target);
         PortablePortAssets.Write(effectiveSettings.Repository, portAssets, Paths.Child(bundle, PortablePortAssets.Manifest));
 
-        log.Write($"Building and testing {rid} Original Xbox converter...");
-        var converter = await new OriginalXboxModels(effectiveSettings, cmdRunner, log).Converter(token, buildRoot: buildWork);
+        log.Write(crossWindows
+            ? $"Cross-compiling {rid} Original Xbox converter with llvm-mingw..."
+            : $"Building and testing {rid} Original Xbox converter...");
+        var converter = await new OriginalXboxModels(effectiveSettings, cmdRunner, log).Converter(token, buildRoot: buildWork, target: target);
 
         var setupOutput = Paths.Child(kit, "Setup");
         var managerOutput = Paths.Child(staging, "manager");
@@ -526,8 +564,17 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         }
 
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
-        log.Write($"Verifying packaged {engineName} --help...");
-        await runner.Run(Paths.Child(app, engineName), ["--help"], showOutput: false, token: token);
+        if (crossWindows)
+        {
+            log.Write($"Verifying cross-compiled {rid} PE binaries and DLL imports...");
+            WindowsPeValidator.ValidatePortableAppDirectory(app);
+            log.Write("Cross-compiled Windows x64 PE validation passed (native Windows --help check skipped on Linux).");
+        }
+        else
+        {
+            log.Write($"Verifying packaged {engineName} --help...");
+            await runner.Run(Paths.Child(app, engineName), ["--help"], showOutput: false, token: token);
+        }
 
         File.WriteAllText(Paths.Child(kit, "SOURCE-REVISION.txt"), request.Revision + "\n", Encoding.ASCII);
         File.WriteAllText(Paths.Child(kit, "PACKAGE-BUILD.txt"), $"Release {tag}, {rid}, source {request.Revision}\n", Encoding.ASCII);
@@ -539,11 +586,15 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         string repository, CancellationToken token)
     {
         var linux = target == GameTarget.LinuxPcvr;
+        var crossWindows = !linux && OperatingSystem.IsLinux();
         var rid = Rid(target);
         var destination = Paths.Child(kit, $"Setup/tools/{rid}");
         Directory.CreateDirectory(destination);
 
-        await SetupKitTools.TestXboxConverter(runner, xboxConverter, token);
+        if (crossWindows)
+            WindowsPeValidator.ValidateStandaloneExecutable(xboxConverter, "Xbox converter");
+        else
+            await SetupKitTools.TestXboxConverter(runner, xboxConverter, token);
 
         async Task CopyTool(string source, string name)
         {
@@ -560,7 +611,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         await CopyTool(sevenZip.Executable, sevenZipName);
 
         var stagedSevenZip = Paths.Child(destination, sevenZipName);
-        if ((await runner.Run(stagedSevenZip, ["i"], showOutput: false, check: false, token: token)).ExitCode != 0)
+        if (crossWindows)
+            WindowsPeValidator.ValidateStandaloneExecutable(stagedSevenZip, "7-Zip");
+        else if ((await runner.Run(stagedSevenZip, ["i"], showOutput: false, check: false, token: token)).ExitCode != 0)
             throw new IOException("Use a standalone 7-Zip console binary that runs without companion DLLs.");
 
         File.Copy(sevenZip.License, Paths.Child(destination, "7-Zip-LICENSE.txt"), overwrite: true);

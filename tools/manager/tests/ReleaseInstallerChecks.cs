@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -106,6 +107,62 @@ internal static class ReleaseInstallerChecks
                 ReleaseTag = "v0.9.6",
                 ReleaseOutputDirectory = outDir
             }, default));
+
+            // On Linux x64, Windows x64 installer selection is allowed (cross-compiled with llvm-mingw)
+            // and runs the same clean-checkout validation rather than throwing PlatformNotSupportedException.
+            if (OperatingSystem.IsLinux())
+            {
+                await RejectAsync<IOException>(() => installer.Create(new ActionOptions
+                {
+                    ReleaseBuildWindows = true,
+                    ReleaseTag = "v0.9.6",
+                    ReleaseOutputDirectory = outDir
+                }, default));
+            }
+        });
+
+        await test("Windows PE64 validator checks architecture, image type and standalone/bundled DLL imports", () =>
+        {
+            var peDir = Path.Combine(fixture, "pe-validation");
+            Directory.CreateDirectory(peDir);
+
+            var standaloneExe = Path.Combine(peDir, "standalone.exe");
+            WriteSyntheticPe64(standaloneExe, isDll: false, "KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "ucrtbase.dll");
+            WindowsPeValidator.ValidateStandaloneExecutable(standaloneExe, "Xbox converter");
+
+            var nonStandaloneExe = Path.Combine(peDir, "needs-7z-dll.exe");
+            WriteSyntheticPe64(nonStandaloneExe, isDll: false, "KERNEL32.dll", "7z.dll");
+            Reject<IOException>(() => WindowsPeValidator.ValidateStandaloneExecutable(nonStandaloneExe, "7-Zip"));
+
+            var mingwDynamicExe = Path.Combine(peDir, "dynamic-mingw.exe");
+            WriteSyntheticPe64(mingwDynamicExe, isDll: false, "KERNEL32.dll", "libc++.dll", "libwinpthread-1.dll");
+            Reject<IOException>(() => WindowsPeValidator.ValidateStandaloneExecutable(mingwDynamicExe, "Xbox converter"));
+
+            var dllImage = Path.Combine(peDir, "library.dll");
+            WriteSyntheticPe64(dllImage, isDll: true, "KERNEL32.dll");
+            Reject<IOException>(() => WindowsPeValidator.ValidateStandaloneExecutable(dllImage, "Xbox converter"));
+
+            var garbage = Path.Combine(peDir, "not-a-pe.exe");
+            File.WriteAllText(garbage, "not a pe binary");
+            Reject<IOException>(() => WindowsPeValidator.ValidateStandaloneExecutable(garbage, "7-Zip"));
+
+            var appDir = Path.Combine(peDir, "portable-app");
+            Directory.CreateDirectory(appDir);
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-game.exe"), isDll: false, "KERNEL32.dll", "SHELL32.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-classic.dll"), isDll: true, "KERNEL32.dll", "vulkan-1.dll", "openxr_loader.dll", "SDL3.dll", "avformat-63.dll", "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "winhttp.dll", "dbghelp.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-upstate.dll"), isDll: true, "KERNEL32.dll", "vulkan-1.dll", "openxr_loader.dll", "SDL3.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "openxr_loader.dll"), isDll: true, "KERNEL32.dll", "ADVAPI32.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "SDL3.dll"), isDll: true, "KERNEL32.dll", "USER32.dll", "GDI32.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "avformat-63.dll"), isDll: true, "KERNEL32.dll", "avcodec-63.dll", "avutil-61.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "avcodec-63.dll"), isDll: true, "KERNEL32.dll", "avutil-61.dll", "swresample-7.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "avutil-61.dll"), isDll: true, "KERNEL32.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "swresample-7.dll"), isDll: true, "KERNEL32.dll", "avutil-61.dll");
+            WindowsPeValidator.ValidatePortableAppDirectory(appDir);
+
+            // An unbundled runtime DLL import (e.g. accidental dynamic libc++.dll) must be rejected.
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-upstate.dll"), isDll: true, "KERNEL32.dll", "libc++.dll");
+            Reject<IOException>(() => WindowsPeValidator.ValidatePortableAppDirectory(appDir));
+            return Task.CompletedTask;
         });
 
         await test("7-Zip release tool resolver enforces complete overrides, source archive naming and standalone probe", async () =>
@@ -120,10 +177,12 @@ internal static class ReleaseInstallerChecks
             var tools = new SevenZipReleaseTools(settings, fake, log, GameTarget.WindowsPcvr);
 
             var exe = Path.GetFullPath(Path.Combine(fixture, "7za.exe"));
+            var badExe = Path.GetFullPath(Path.Combine(fixture, "7z-nonstandalone.exe"));
             var lic = Path.GetFullPath(Path.Combine(fixture, "License.txt"));
             var src = Path.GetFullPath(Path.Combine(fixture, "7z2606-src.tar.xz"));
             var badSrc = Path.GetFullPath(Path.Combine(fixture, "7zip-source.zip"));
-            File.WriteAllText(exe, "exe");
+            WriteSyntheticPe64(exe, isDll: false, "KERNEL32.dll", "OLEAUT32.dll");
+            WriteSyntheticPe64(badExe, isDll: false, "KERNEL32.dll", "7z.dll");
             File.WriteAllText(lic, "LGPL");
             File.WriteAllText(src, "src");
             File.WriteAllText(badSrc, "src");
@@ -133,9 +192,24 @@ internal static class ReleaseInstallerChecks
             await RejectAsync<InvalidDataException>(() => tools.Resolve(exe, lic, "", default));
             // Wrong source filename must be rejected.
             await RejectAsync<InvalidDataException>(() => tools.Resolve(exe, lic, badSrc, default));
-            // Non-working standalone probe must be rejected.
-            fake.ExitCodes[exe] = 1;
-            await RejectAsync<IOException>(() => tools.Resolve(exe, lic, src, default));
+            // Non-working standalone probe (or non-standalone PE on Linux cross-build) must be rejected.
+            if (OperatingSystem.IsLinux())
+            {
+                await RejectAsync<IOException>(() => tools.Resolve(badExe, lic, src, default));
+                var linuxTools = new SevenZipReleaseTools(settings, fake, log, GameTarget.LinuxPcvr);
+                var linuxExe = Path.GetFullPath(Path.Combine(fixture, "7zz"));
+                File.WriteAllText(linuxExe, "elf");
+                fake.ExitCodes[linuxExe] = 1;
+                await RejectAsync<IOException>(() => linuxTools.Resolve(linuxExe, lic, src, default));
+                fake.ExitCodes[linuxExe] = 0;
+                var resolvedLinux = await linuxTools.Resolve(linuxExe, lic, src, default);
+                Require(!resolvedLinux.Portable && resolvedLinux.Executable == linuxExe);
+            }
+            else
+            {
+                fake.ExitCodes[exe] = 1;
+                await RejectAsync<IOException>(() => tools.Resolve(exe, lic, src, default));
+            }
             // Working explicit triple succeeds.
             fake.ExitCodes[exe] = 0;
             var resolved = await tools.Resolve(exe, lic, src, default);
@@ -178,16 +252,16 @@ internal static class ReleaseInstallerChecks
             var sevenZipExe = Path.GetFullPath(Path.Combine(fixture, "stage-7za.exe"));
             var sevenZipLic = Path.GetFullPath(Path.Combine(fixture, "stage-License.txt"));
             var sevenZipSrc = Path.GetFullPath(Path.Combine(fixture, "7z2606-src.tar.xz"));
-            File.WriteAllText(converter, "converter");
-            File.WriteAllText(sevenZipExe, "7za");
+            WriteSyntheticPe64(converter, isDll: false, "KERNEL32.dll", "ucrtbase.dll");
+            WriteSyntheticPe64(sevenZipExe, isDll: false, "KERNEL32.dll", "USER32.dll");
             File.WriteAllText(sevenZipLic, "license");
             File.WriteAllText(sevenZipSrc, "source");
             fake.ExitCodes[converter] = 0;
             fake.ExitCodes[Path.GetFullPath(Path.Combine(winKit, "Setup/tools/win-x64/7za.exe"))] = 0;
 
             await installer.StageTools(winKit, GameTarget.WindowsPcvr, converter, new(sevenZipExe, sevenZipLic, sevenZipSrc), repo, default);
-            Require(SetupKitTools.Find(winKit, "xbox-convert.exe") == Path.GetFullPath(Path.Combine(winKit, "Setup/tools/win-x64/xbox-convert.exe")));
-            Require(SetupKitTools.Find(winKit, "7za.exe") == Path.GetFullPath(Path.Combine(winKit, "Setup/tools/win-x64/7za.exe")));
+            Require(SetupKitTools.Find(winKit, "xbox-convert.exe", "win-x64") == Path.GetFullPath(Path.Combine(winKit, "Setup/tools/win-x64/xbox-convert.exe")));
+            Require(SetupKitTools.Find(winKit, "7za.exe", "win-x64") == Path.GetFullPath(Path.Combine(winKit, "Setup/tools/win-x64/7za.exe")));
             Require(File.Exists(Path.Combine(winKit, "Setup/tools/win-x64/7-Zip-LICENSE.txt")));
             Require(File.Exists(Path.Combine(winKit, "Setup/tools/win-x64/LZOKAY_LICENSE.txt")));
             Require(File.Exists(Path.Combine(winKit, "Setup/tools/win-x64/7z2606-src.tar.xz")));
@@ -296,6 +370,74 @@ internal static class ReleaseInstallerChecks
             if (check && code != 0) throw new IOException($"{executable} failed (exit {code}).");
             return Task.FromResult(new CommandResult(code, ""));
         }
+    }
+
+    private static void WriteSyntheticPe64(string path, bool isDll, params string[] importedDlls)
+    {
+        // Minimal valid PE32+ (AMD64) image with a single .rdata section holding an Import Directory Table.
+        const int peOffset = 0x80;
+        const int optionalHeaderSize = 0xF0;
+        const int sectionHeaderOffset = peOffset + 4 + 20 + optionalHeaderSize;
+        const int rawDataOffset = 0x200;
+        const uint sectionRva = 0x1000;
+
+        var descriptorBytes = (importedDlls.Length + 1) * 20;
+        var nameOffsets = new int[importedDlls.Length];
+        var cursor = descriptorBytes;
+        for (var i = 0; i < importedDlls.Length; i++)
+        {
+            nameOffsets[i] = cursor;
+            cursor += Encoding.ASCII.GetByteCount(importedDlls[i]) + 1;
+        }
+        var rawSectionSize = Math.Max(0x200, ((cursor + 0x1FF) / 0x200) * 0x200);
+        var image = new byte[rawDataOffset + rawSectionSize];
+
+        // DOS header
+        image[0] = (byte)'M'; image[1] = (byte)'Z';
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x3C), peOffset);
+
+        // PE signature + COFF header
+        image[peOffset] = (byte)'P'; image[peOffset + 1] = (byte)'E';
+        var coff = peOffset + 4;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(coff + 0), 0x8664); // Machine = AMD64
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(coff + 2), 1);      // NumberOfSections
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(coff + 16), optionalHeaderSize);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(coff + 18), (ushort)(isDll ? 0x2022 : 0x0022));
+
+        // Optional header (PE32+)
+        var opt = coff + 20;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(opt + 0), 0x020B);      // PE32+
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 32), 0x1000);     // SectionAlignment
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 36), 0x200);      // FileAlignment
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 56), sectionRva + (uint)rawSectionSize); // SizeOfImage
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 60), rawDataOffset); // SizeOfHeaders
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(opt + 68), 3);          // Subsystem = CUI
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 108), 16);        // NumberOfRvaAndSizes
+        if (importedDlls.Length > 0)
+        {
+            // DataDirectory[1] = Import Table (offset 112 + 8 = 120)
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 120), sectionRva);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(opt + 124), (uint)descriptorBytes);
+        }
+
+        // Section header (.rdata)
+        Encoding.ASCII.GetBytes(".rdata").CopyTo(image, sectionHeaderOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sectionHeaderOffset + 8), (uint)cursor); // VirtualSize
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sectionHeaderOffset + 12), sectionRva);  // VirtualAddress
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sectionHeaderOffset + 16), (uint)rawSectionSize); // SizeOfRawData
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sectionHeaderOffset + 20), rawDataOffset); // PointerToRawData
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sectionHeaderOffset + 36), 0x40000040); // InitializedData | Read
+
+        // Import descriptors + DLL names
+        for (var i = 0; i < importedDlls.Length; i++)
+        {
+            var desc = rawDataOffset + i * 20;
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(desc + 12), sectionRva + (uint)nameOffsets[i]); // Name RVA
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(desc + 16), sectionRva + (uint)nameOffsets[i]); // FirstThunk (non-zero)
+            Encoding.ASCII.GetBytes(importedDlls[i]).CopyTo(image, rawDataOffset + nameOffsets[i]);
+        }
+
+        File.WriteAllBytes(path, image);
     }
 
     private sealed class FakeWslRunner(string outputDirectory, string tag) : ICommandRunner

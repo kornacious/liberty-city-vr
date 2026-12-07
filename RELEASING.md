@@ -67,7 +67,9 @@ Use the manager's **Release installers** page (`--page CreateInstallers` or
 [PCVR release starter](tools/setup/New-PcvrSetupRelease.ps1) — from the
 same clean source revision. On Windows x64, the manager builds the Windows ZIP
 natively and can build the experimental Linux `.tar.gz` inside an x86_64 WSL
-distribution; on Linux x64 it builds the Linux tarball natively. It compiles and tests
+distribution; on Linux x64 it builds the Linux tarball natively and can
+cross-build the Windows x64 ZIP with portable `llvm-mingw` (UCRT) (skipping
+native Windows CTest/`--help` execution and validating PE64 imports instead). It compiles and tests
 the portable game and Xbox converter, stages one game executable, libraries,
 Setup tools and notices, and writes the archive and its SHA-256 checksum.
 Verify the extracted executables and library resolution. Test the Windows

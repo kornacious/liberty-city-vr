@@ -121,25 +121,37 @@ internal static class PcvrUiChecks
                         Button("Release installers").InvokeCommand(Command.Accept);
                         Check(ManagerUi.LastPage>=(int)ManagerAction.CreateInstallers,"Release installers page is outside the valid page range.");
                         Check(All(ui.Window).OfType<FrameView>().Any(v=>v.Title=="CREATE RELEASE INSTALLERS"),"Release installers page title is missing.");
-                        Check(All(ui.Window).OfType<CheckBox>().Any(c=>c.Text.Contains("Windows x64 installer")),"Windows installer checkbox is missing.");
+                        var windowsRelease=All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Windows x64 installer"));
                         var linuxRelease=All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Linux x64 installer"));
+                        Check(windowsRelease.Enabled,"Windows installer checkbox should be enabled on Windows and Linux x64.");
+                        Check(linuxRelease.Enabled,"Linux installer checkbox should be enabled on Windows and Linux x64.");
                         if (OperatingSystem.IsWindows())
                         {
                             Check(linuxRelease.Value==CheckState.UnChecked,"Linux installer should default unchecked on Windows.");
                             linuxRelease.Value=CheckState.Checked;
                             break;
                         }
-                        Button("_Cancel").InvokeCommand(Command.Accept);
-                        Check(ui.Window.MostFocused?.Text=="Release installers","Release installers Cancel did not return navigation focus.");
-                        File.WriteAllText(Path.Combine(directory,"release-installers.txt"),app.ToString());
-                        app.RequestStop(); return false;
+                        Check(windowsRelease.Value==CheckState.UnChecked,"Windows installer should default unchecked on Linux.");
+                        windowsRelease.Value=CheckState.Checked;
+                        break;
                     case 8:
-                        Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("WSL distribution")),"WSL distribution field did not appear when Linux installer was checked on Windows.");
-                        Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("WSL workplace")),"WSL workplace field did not appear when Linux installer was checked on Windows.");
+                        if (OperatingSystem.IsWindows())
+                        {
+                            Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("WSL distribution")),"WSL distribution field did not appear when Linux installer was checked on Windows.");
+                            Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("WSL workplace")),"WSL workplace field did not appear when Linux installer was checked on Windows.");
+                        }
+                        else
+                        {
+                            Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("Windows 7za.exe")),"Windows 7za.exe override field did not appear when Windows installer was checked on Linux.");
+                            Check(All(ui.Window).OfType<Label>().Any(l=>l.Text.Contains("llvm-mingw")),"llvm-mingw cross-build notice did not appear when Windows installer was checked on Linux.");
+                        }
                         File.WriteAllText(Path.Combine(directory,"release-installers.txt"),app.ToString());
                         Button("_Cancel").InvokeCommand(Command.Accept);
                         Check(ui.Window.MostFocused?.Text=="Release installers","Release installers Cancel did not return navigation focus.");
-                        Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Linux x64 installer")).Value==CheckState.UnChecked,"Release installers Cancel did not reset target toggle.");
+                        if (OperatingSystem.IsWindows())
+                            Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Linux x64 installer")).Value==CheckState.UnChecked,"Release installers Cancel did not reset Linux target toggle.");
+                        else
+                            Check(All(ui.Window).OfType<CheckBox>().Single(c=>c.Text.Contains("Windows x64 installer")).Value==CheckState.UnChecked,"Release installers Cancel did not reset Windows target toggle.");
                         app.RequestStop(); return false;
                 }
             }

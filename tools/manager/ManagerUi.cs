@@ -365,13 +365,18 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                     options.ReleaseBuildWindows = OperatingSystem.IsWindows();
                     options.ReleaseBuildLinux = OperatingSystem.IsLinux();
                 }
-                if (!OperatingSystem.IsWindows()) options.ReleaseBuildWindows = false;
+                if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+                {
+                    options.ReleaseBuildWindows = false;
+                    options.ReleaseBuildLinux = false;
+                }
                 var defaultTag = ReleaseInstallers.DefaultReleaseTag(draft.Repository);
                 var previewTag = string.IsNullOrWhiteSpace(options.ReleaseTag) ? defaultTag : options.ReleaseTag.Trim();
                 Note("Create GitHub release Setup kits (.zip for Windows, .tar.gz for Linux) with SHA-256 checksums.");
-                var buildWindows = Toggle("Build Windows x64 installer (.zip)", options.ReleaseBuildWindows, v => options.ReleaseBuildWindows = v);
-                buildWindows.Enabled = OperatingSystem.IsWindows();
+                var buildWindows = Toggle(OperatingSystem.IsLinux() ? "Build Windows x64 installer (.zip via llvm-mingw)" : "Build Windows x64 installer (.zip)", options.ReleaseBuildWindows, v => options.ReleaseBuildWindows = v);
+                buildWindows.Enabled = OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
                 var buildLinux = Toggle(OperatingSystem.IsWindows() ? "Build Linux x64 installer (.tar.gz via WSL)" : "Build Linux x64 installer (.tar.gz)", options.ReleaseBuildLinux, v => options.ReleaseBuildLinux = v);
+                buildLinux.Enabled = OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
                 void RefreshRelease()
                 {
                     foreach (var read in readFields.ToArray()) read();
@@ -389,9 +394,13 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                     PlainField("WSL distribution (blank: default WSL distro)", options.ReleaseWslDistro, v => options.ReleaseWslDistro = v);
                     PlainField("WSL workplace (blank: ~/LCVRBuild)", options.ReleaseWslWorkplace, v => options.ReleaseWslWorkplace = v);
                 }
-                else if (!OperatingSystem.IsWindows())
+                else if (OperatingSystem.IsLinux() && options.ReleaseBuildWindows)
                 {
-                    Note("Windows installer requires a native Windows x64 host. Linux installer builds natively on this host.");
+                    Note("Windows x64 installer cross-compiles with portable llvm-mingw (UCRT) on Linux; native Windows runtime checks are skipped.");
+                }
+                else if (OperatingSystem.IsLinux())
+                {
+                    Note("Linux installer builds natively on this host. You can also cross-build the Windows x64 installer with portable llvm-mingw.");
                 }
                 Note($"Optional 7-Zip override (blank downloads/caches pinned 7-Zip {SevenZipReleaseTools.Version}; supply all three together if overriding).");
                 if (options.ReleaseBuildWindows)

@@ -183,7 +183,9 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
     private async Task<(string Cmake, string Ninja, string Include, string Library, string Shader, LlvmMingwLayout? Mingw)> FindTools(CancellationToken token)
     {
         var (cmake, ninja, mingw) = await FindBuildTools(token, resolveMingw: true);
-        var vulkan = await new VulkanSdkTools(settings, runner, log, target).Resolve(token);
+        var vulkan = CrossWindows
+            ? await new VulkanSdkTools(settings, runner, log, GameTarget.LinuxPcvr).ResolveForCrossWindows(mingw!, token)
+            : await new VulkanSdkTools(settings, runner, log, target).Resolve(token);
         await runner.Run(cmake, ["--version"], token: token);
         await runner.Run(ninja, ["--version"], token: token);
         await runner.Run(vulkan.Shader, ["--version"], token: token);
@@ -281,7 +283,8 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
     private DependencyBundle? PinnedDependencies()
     {
         if (!string.IsNullOrWhiteSpace(ConfiguredPrefix)) return null;
-        var manifest = Paths.Child(settings.Repository, $"Setup/tools/{SetupKitTools.HostRid}/desktop-deps.json");
+        var rid = Linux ? "linux-x64" : "win-x64";
+        var manifest = Paths.Child(settings.Repository, $"Setup/tools/{rid}/desktop-deps.json");
         if (!File.Exists(manifest)) return null;
         var bundle = JsonSerializer.Deserialize<DependencyBundle>(File.ReadAllText(manifest));
         var extension = Linux ? ".tar.gz" : ".zip";
@@ -390,8 +393,14 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
                 if (Paths.FindExecutable(command) is null)
                     throw new IOException("Install " + command + " to build desktop dependencies. See overlay/desktop/README.md for prerequisites.");
             var hadMingw = runner.EnvironmentOverrides.TryGetValue("LLVM_MINGW_ROOT", out var previousMingw);
+            var hadPath = runner.EnvironmentOverrides.TryGetValue("PATH", out var previousPath);
             try
             {
+                var currentPath = hadPath ? previousPath : Environment.GetEnvironmentVariable("PATH") ?? "";
+                var extraPaths = new[] { Path.GetDirectoryName(cmake), Path.GetDirectoryName(ninja) }
+                    .Where(dir => !string.IsNullOrWhiteSpace(dir))
+                    .Distinct(StringComparer.Ordinal);
+                runner.EnvironmentOverrides["PATH"] = string.Join(Path.PathSeparator, extraPaths.Append(currentPath));
                 if (CrossWindows && mingw is not null) runner.EnvironmentOverrides["LLVM_MINGW_ROOT"] = mingw.Root;
                 log.Write(CrossWindows
                     ? "Cross-building pinned Windows SDL3 and FFmpeg dependencies with llvm-mingw. The first build downloads verified source archives and can take several minutes."
@@ -400,6 +409,8 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             }
             finally
             {
+                if (hadPath) runner.EnvironmentOverrides["PATH"] = previousPath!;
+                else runner.EnvironmentOverrides.Remove("PATH");
                 if (hadMingw) runner.EnvironmentOverrides["LLVM_MINGW_ROOT"] = previousMingw!;
                 else runner.EnvironmentOverrides.Remove("LLVM_MINGW_ROOT");
             }

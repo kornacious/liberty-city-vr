@@ -206,6 +206,53 @@ internal static class PcvrChecks
             }
             Check(PcvrWorkflow.HasDependencies(mingwPrefix,linux:false));
         });
+        await test("Linux-to-Windows Vulkan cross-build stages isolated headers and generates libvulkan-1.dll.a",async()=>
+        {
+            if(!OperatingSystem.IsLinux()) return;
+            using var log=new PrivateLog();
+            var crossWork=Path.Combine(fixture,"cross-vulkan-work");
+            var fakeSdk=Path.Combine(fixture,"cross-linux-vulkan-sdk");
+            var fakeMingw=Path.Combine(fixture,"cross-fake-mingw");
+            Directory.CreateDirectory(Path.Combine(fakeSdk,"include","vulkan"));
+            Directory.CreateDirectory(Path.Combine(fakeSdk,"include","vk_video"));
+            Directory.CreateDirectory(Path.Combine(fakeSdk,"lib"));
+            Directory.CreateDirectory(Path.Combine(fakeSdk,"bin"));
+            Directory.CreateDirectory(Path.Combine(fakeMingw,"bin"));
+            File.WriteAllText(Path.Combine(fakeSdk,"include","vulkan","vulkan.h"),"#include \"vulkan_core.h\"\n");
+            File.WriteAllText(Path.Combine(fakeSdk,"include","vulkan","vulkan_core.h"),
+                "VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const void* a, const void* b, void* c);\n" +
+                "VKAPI_ATTR void* VKAPI_CALL vkGetInstanceProcAddr(void* i, const char* n);\n");
+            File.WriteAllText(Path.Combine(fakeSdk,"include","vulkan","vulkan_win32.h"),
+                "VKAPI_ATTR VkResult VKAPI_CALL vkCreateWin32SurfaceKHR(void* i, const void* ci, const void* a, void* s);\n");
+            File.WriteAllText(Path.Combine(fakeSdk,"include","vk_video","vulkan_video_codec_h264std.h"),"/* synthetic */\n");
+            File.WriteAllText(Path.Combine(fakeSdk,"lib","libvulkan.so"),"synthetic");
+            var fakeShader=Path.Combine(fakeSdk,"bin","glslc");
+            File.WriteAllText(fakeShader,"synthetic");
+            var fakeDlltool=Path.Combine(fakeMingw,"bin","llvm-dlltool");
+            File.WriteAllText(fakeDlltool,"synthetic");
+
+            var exports=VulkanSdkTools.ParseVulkanExports(
+                Path.Combine(fakeSdk,"include","vulkan","vulkan_core.h"),
+                Path.Combine(fakeSdk,"include","vulkan","vulkan_win32.h"));
+            Check(exports.SequenceEqual(["vkCreateInstance","vkCreateWin32SurfaceKHR","vkGetInstanceProcAddr"]));
+
+            var runner=new CrossVulkanRunner(fakeShader,fakeDlltool);
+            var crossSettings=settings with { Workplace=crossWork, VulkanSdk=fakeSdk, PcvrShaderCompiler="", AllowToolDownloads=false };
+            var tools=new VulkanSdkTools(crossSettings,runner,log,GameTarget.LinuxPcvr);
+            var mingwLayout=new LlvmMingwLayout(fakeMingw,Portable:true);
+
+            var resolved=await tools.ResolveForCrossWindows(mingwLayout,default,checkEnvironment:false);
+            Check(resolved.Shader==Path.GetFullPath(fakeShader));
+            Check(resolved.Include.StartsWith(Path.GetFullPath(tools.CrossWindowsCache),StringComparison.Ordinal));
+            Check(resolved.Library.EndsWith("libvulkan-1.dll.a",StringComparison.Ordinal) && File.Exists(resolved.Library));
+            Check(File.Exists(Path.Combine(resolved.Include,"vulkan","vulkan_win32.h")));
+            Check(File.Exists(Path.Combine(resolved.Include,"vk_video","vulkan_video_codec_h264std.h")));
+            Check(runner.DlltoolCalls==1 && runner.CapturedDef is not null && runner.CapturedDef.Contains("LIBRARY vulkan-1.dll") && runner.CapturedDef.Contains("vkCreateWin32SurfaceKHR"));
+
+            // Second resolve must hit the hash-verified cache without invoking llvm-dlltool again.
+            var cached=await tools.ResolveForCrossWindows(mingwLayout,default,checkEnvironment:false);
+            Check(cached.Library==resolved.Library && runner.DlltoolCalls==1);
+        });
         await test("PCVR directories reject retail/source overlap and shared live saves",()=>
         {
             var paths=PcvrPaths.From(settings); paths.Validate(settings);
@@ -381,6 +428,31 @@ internal static class PcvrChecks
             try { await workflow.Perform(ManagerAction.BuildAndInstall,new ActionOptions { Target=(GameTarget)99 },default); throw new Exception("Undefined target accepted."); }
             catch(InvalidDataException error) { Check(error.Message.Contains("valid game target")); }
         });
+    }
+    sealed class CrossVulkanRunner(string workingShader, string dlltoolPath) : ICommandRunner
+    {
+        public int DlltoolCalls { get; private set; }
+        public string? CapturedDef { get; private set; }
+        public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null, bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
+        {
+            token.ThrowIfCancellationRequested();
+            var full = Path.GetFullPath(executable);
+            if (full == Path.GetFullPath(workingShader))
+                return Task.FromResult(new CommandResult(0, "shaderc"));
+            if (full == Path.GetFullPath(dlltoolPath))
+            {
+                DlltoolCalls++;
+                var list = args.ToArray();
+                var dIndex = Array.IndexOf(list, "-d");
+                var lIndex = Array.IndexOf(list, "-l");
+                if (dIndex >= 0 && dIndex + 1 < list.Length)
+                    CapturedDef = File.ReadAllText(list[dIndex + 1]);
+                if (lIndex >= 0 && lIndex + 1 < list.Length)
+                    File.WriteAllText(list[lIndex + 1], "synthetic import lib");
+                return Task.FromResult(new CommandResult(0, ""));
+            }
+            return Task.FromResult(new CommandResult(1, ""));
+        }
     }
     sealed class ShaderProbeRunner : ICommandRunner
     {
