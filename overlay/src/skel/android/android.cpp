@@ -1687,6 +1687,8 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		!vehicleTransition &&
 		player->m_pMyVehicle != nil &&
 		!thirdPersonVehicle;
+	QuestAudio::SetCabinOcclusion(
+		gVrInVehicle && !player->m_pMyVehicle->IsBoat() && !player->m_pMyVehicle->IsBike());
 	UpdateQuestVehicleSeatRecenter(player,
 		gVrInVehicle && !trainPassenger && !vehicleTransition && playerVehicleState == PED_DRIVING &&
 		!FrontEndMenuManager.m_bGameNotLoaded && !FrontEndMenuManager.m_bWantToRestart &&

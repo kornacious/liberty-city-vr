@@ -6,6 +6,7 @@
 #include "ModelSets.h"
 #include "RadioBoardLayout.h"
 #include "RadioBoardUi.h"
+#include "VrHapticProfiles.h"
 #include "RadioTitleMarquee.h"
 #include "QuestMusic.h"
 #include "android.h"
@@ -353,7 +354,11 @@ bool Update(bool blocked) {
                 pointingHands|=1u<<hand;
             int press=touch[hand].Update(dx,dy,dz,plane.width,nearbyControl);
             if(nearbyControl>=0) { hover=nearbyControl; interactingHands|=1u<<hand; pointingHands|=1u<<hand; }
-            if(press>=0 && !activated) { Activate(press); activated=true; }
+            if(press>=0 && !activated) {
+                const VrHapticProfiles::HapticPulse p = VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
+                androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+                Activate(press); activated=true;
+            }
         } else touch[hand].Reset();
         // B. Hold-X laser pointer (coexists with direct touch)
         if(laserRequested && !OculusVR::IsTrackedWeaponHeld(hand)) {
@@ -368,7 +373,11 @@ bool Update(bool blocked) {
                 if(RadioBoard::Intersect(DotProduct(delta,plane.right),DotProduct(delta,plane.up),DotProduct(delta,plane.normal),
                    DotProduct(dir,plane.right),DotProduct(dir,plane.up),DotProduct(dir,plane.normal),plane.width,px,py)) {
                     int hit=RadioBoard::Hit(px,py); if(hit>=0) {
-                        hover=hit; if(trigger && !triggerDown[hand] && !activated) { Activate(hit); activated=true; }
+                        hover=hit; if(trigger && !triggerDown[hand] && !activated) {
+                            const VrHapticProfiles::HapticPulse p = VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
+                            androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+                            Activate(hit); activated=true;
+                        }
                     }
                 }
             }

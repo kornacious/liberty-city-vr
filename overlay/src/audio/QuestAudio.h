@@ -13,4 +13,6 @@ void TranslateEntity(const CVector &world, CVector &local);
 void SetChannel2D(unsigned int channel, bool is2D);
 // Per-channel acoustic occlusion [0.0 = clear, 1.0 = muffled/occluded].
 void SetChannelOcclusion(unsigned int channel, float occlusion);
+// Global closed-cabin state: applies subtle low-pass muffling to exterior 3D sounds (> 1.8m).
+void SetCabinOcclusion(bool closedCabin);
 }

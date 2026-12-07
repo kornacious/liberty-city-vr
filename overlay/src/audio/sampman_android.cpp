@@ -7,6 +7,7 @@
 #include "MusicManager.h"
 #include "QuestMusic.h"
 #include "QuestAudio.h"
+#include <atomic>
 #include "QuestAudioDsp.h"
 #include "QuestHrtf.h"
 #include "QuestRadioStream.h"
@@ -69,6 +70,7 @@ static AndroidChannel gChannels[MAXCHANNELS + MAX2DCHANNELS];
 // copy it back or reset it while a burst is in flight.
 static QuestHrtf::History gHrtfHistory[MAXCHANNELS + MAX2DCHANNELS];
 static QuestAudioDsp::OnePoleLowPass gOcclusionLpf[MAXCHANNELS + MAX2DCHANNELS];
+static std::atomic<bool> gCabinOccluded{false};
 static std::mutex gMixerMutex;
 static bool gOutputOpen = false;
 static uint8 *gRawSamples = nullptr;
@@ -147,8 +149,14 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			history.Reset(channel.revision, channel.filter);
 			lpf.Reset();
 		}
+		float effectiveOcclusion = channel.spatial ? channel.occlusion : 0.0f;
+		if(channel.spatial && gCabinOccluded.load(std::memory_order_relaxed)){
+			const float distSq = channel.x * channel.x + channel.y * channel.y + channel.z * channel.z;
+			if(distSq > 1.8f * 1.8f)
+				effectiveOcclusion = std::max(effectiveOcclusion, 0.55f);
+		}
 		const QuestAudioDsp::OcclusionParams occ =
-			QuestAudioDsp::ComputeOcclusionParams(channel.spatial ? channel.occlusion : 0.0f, float(gOutputRate));
+			QuestAudioDsp::ComputeOcclusionParams(effectiveOcclusion, float(gOutputRate));
 
 		const int16_t *samples = reinterpret_cast<const int16_t *>(
 			gRawSamples + gAndroidSampleTable[channel.sample].nOffset);
@@ -361,6 +369,12 @@ QuestAudio::SetChannelOcclusion(unsigned int channel, float occlusion)
 	std::lock_guard<std::mutex> lock(gMixerMutex);
 	gChannels[channel].occlusion =
 		std::isfinite(occlusion) ? std::max(0.0f, std::min(1.0f, occlusion)) : 0.0f;
+}
+
+void
+QuestAudio::SetCabinOcclusion(bool closedCabin)
+{
+	gCabinOccluded.store(closedCabin, std::memory_order_relaxed);
 }
 
 cSampleManager::cSampleManager(void)

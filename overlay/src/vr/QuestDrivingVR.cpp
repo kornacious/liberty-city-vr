@@ -7,6 +7,7 @@
 #include "QuestPda.h"
 
 #include "android.h"
+#include "VrHapticProfiles.h"
 #include "platform_android.h"
 #include "Automobile.h"
 #include "Bike.h"
@@ -1743,6 +1744,11 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		   gCarWheelDistance[hand] <= 0.23f){
 			gCarWheelGrabbed[hand] = true;
 			justGrabbed[hand] = true;
+			{
+				const VrHapticProfiles::HapticPulse p =
+					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB);
+				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+			}
 		}
 		if(grips[hand] <= 0.30f)
 			gCarWheelGripDown[hand] = false;
