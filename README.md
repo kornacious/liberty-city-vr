@@ -181,10 +181,10 @@ The exact patch base comes from the public upstream re3 project:
 
 The tested public `master` commit is
 `b050e1cc63b1869e6b514ab2f1a00ef4969e0c84`. The assembly action never modifies
-that checkout: it copies it to a new directory, applies the consolidated
-`patches/01-re3-liberty-vr.patch`, and adds the port overlay and bundled librw fork.
-The single patch contains shared and platform-guarded changes for every target;
-see [patch maintenance](patches/README.md).
+that checkout: it copies it to a new directory, applies the subsystem patch
+series in `patches/` (`01`–`05`), and adds the port overlay and bundled librw
+fork. The patch series contains shared and platform-guarded changes for every
+target; see [patch maintenance](patches/README.md).
 No private repository is required or referenced.
 
 Complete prerequisites and copy-paste commands are in

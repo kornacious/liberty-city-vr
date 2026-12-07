@@ -107,6 +107,55 @@ internal static class Program
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
+        if (args.Length >= 2 && args[0] == "--dev")
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var subcommand = args[1];
+                var repo = ManagerSettings.FindRepository();
+                if (subcommand == "patch-status")
+                {
+                    var report = PatchSeriesTool.AnalyzePatchDirectory(Path.Combine(repo, "patches"));
+                    foreach (var p in report.Patches)
+                        Console.WriteLine($"  {p.FileName,-34} {p.FileCount,4} files   {p.ByteSize / 1024.0,7:F1} KB");
+                    Console.WriteLine($"Total: {report.Patches.Count} patch(es), {report.Patches.Sum(p => p.FileCount)} file diffs, {report.BaseSeriesOverlaps.Count} base overlap(s).");
+                    if (report.BaseSeriesOverlaps.Count > 0)
+                    {
+                        Console.Error.WriteLine("Overlaps: " + string.Join("; ", report.BaseSeriesOverlaps));
+                        return 1;
+                    }
+                    return 0;
+                }
+                if (subcommand == "patch-check" && args.Length == 3)
+                {
+                    var runner = new CommandRunner(log);
+                    await PatchSeriesTool.CheckPatchSeriesAsync(repo, Path.GetFullPath(args[2]), "git", runner, log, default);
+                    return 0;
+                }
+                if (subcommand == "patch-split" && args.Length == 3)
+                {
+                    var sourcePatch = Path.GetFullPath(args[2]);
+                    var buckets = PatchSeriesTool.SplitMonolithicPatch(File.ReadAllText(sourcePatch));
+                    var patchesDir = Path.Combine(repo, "patches");
+                    PatchSeriesTool.WriteSplitPatches(patchesDir, buckets);
+                    foreach (var name in PatchSeriesTool.CanonicalBasePatches)
+                        Console.WriteLine($"  wrote {name}: {buckets[name].Count} files");
+                    return 0;
+                }
+                if (subcommand == "doctor")
+                {
+                    var checks = PatchSeriesTool.RunDoctor(repo);
+                    foreach (var c in checks)
+                        Console.WriteLine($"  [{(c.Ok ? "OK" : "MISSING")}] {c.Name,-20} {c.Detail}");
+                    return checks.Take(3).All(c => c.Ok) ? 0 : 1;
+                }
+                Console.Error.WriteLine("Usage: --dev patch-status | patch-check RE3_DIR | patch-split PATCH_FILE | doctor");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
         if (args.Length >= 2 && args[0] == "--privacy")
         {
             try
@@ -159,6 +208,7 @@ internal static class Program
                 --tool NAME [-- ARGS...]    Run an integrated auxiliary tool.
                 --export-diagnostics [ZIP] Export a privacy-filtered diagnostics ZIP (logs, settings, status).
                 --vehicle-bridge MODE ...  Validate or format vehicle_placements.*.ini without Python.
+                --dev CMD [ARGS...]        Maintainer CLI: patch-status, patch-check RE3_DIR, patch-split PATCH, doctor.
                 --privacy MODE [FILE]      staged, message, history, pre-push, install-hooks.
                 Auxiliary modules require their Python 3, PowerShell 7 or Bash runtime.
                 """);

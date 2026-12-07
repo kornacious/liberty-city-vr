@@ -97,4 +97,7 @@ public sealed class ManagerXunitSuite
 
     [Fact]
     public Task CoreServices() => RunSuite("core-services", CoreServicesChecks.Run);
+
+    [Fact]
+    public void PatchSeries() => PatchSeriesChecks.Run();
 }
