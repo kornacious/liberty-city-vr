@@ -37,6 +37,11 @@ internal static class ReleaseInstallerChecks
             Directory.CreateDirectory(Path.GetDirectoryName(header)!);
             File.WriteAllText(header, "#define LIBERTYVR_VERSION_TEXT \"0.9.6\"\n");
             Require(ReleaseInstallers.DefaultReleaseTag(repo) == "v0.9.6");
+            var versionFile = Path.Combine(repo, "overlay/VERSION");
+            File.WriteAllText(versionFile, "VERSION_NAME=0.9.11\nVERSION_CODE=911\nRELEASE_STAGE=RELEASE CANDIDATE\n");
+            Require(ReleaseInstallers.DefaultReleaseTag(repo) == "v0.9.11");
+            File.Delete(versionFile);
+            Require(ReleaseInstallers.DefaultReleaseTag(repo) == "v0.9.6");
             Require(ReleaseInstallers.ValidateTag("", repo) == "v0.9.6");
             Require(ReleaseInstallers.ValidateTag("v0.9.7-rc1", repo) == "v0.9.7-rc1");
             Reject<InvalidDataException>(() => ReleaseInstallers.ValidateTag("../bad", repo));

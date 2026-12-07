@@ -55,9 +55,26 @@ plugins {
 	id("com.android.application")
 }
 
+val libertyVersionFile = listOf(
+	rootProject.file("../VERSION"),
+	rootProject.file("VERSION")
+).firstOrNull { it.isFile }
+	?: throw GradleException("Missing Liberty City VR VERSION file.")
+val libertyVersionProps = Properties().apply {
+	libertyVersionFile.inputStream().use { load(it) }
+}
+val libertyVersionName = libertyVersionProps.getProperty("VERSION_NAME")?.trim()
+	?.takeIf { it.isNotEmpty() }
+	?: throw GradleException("Missing VERSION_NAME in ${libertyVersionFile.path}.")
+val libertyVersionCode = libertyVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+	?: throw GradleException("Invalid or missing VERSION_CODE in ${libertyVersionFile.path}.")
+
 val questNdkVersion = "27.2.12479018"
 val questVehicleCapture = providers.gradleProperty("libertyvrVehicleCapture").orNull == "true"
 val questAsan = providers.gradleProperty("libertyvrAsan").orNull == "true"
+val questUbsan = providers.gradleProperty("libertyvrUbsan").orNull == "true"
+val questThinLto = providers.gradleProperty("libertyvrThinLto").orNull != "false"
+val questCompilerCache = providers.gradleProperty("libertyvrCompilerCache").orNull?.takeIf { it.isNotBlank() } ?: "AUTO"
 val questUpdateCheck = providers.gradleProperty("libertyvrUpdateCheck").orNull == "true"
 
 // Developer tools require an explicit invocation: -PlibertyvrDevTools=true.
@@ -119,8 +136,8 @@ android {
 		// Pico 4 / 4 Pro ship PICO OS 5.x on Android 10 (API 29); Quest 2/3/3S are API 32+.
 		minSdk = 29
 		targetSdk = 35
-		versionCode = 910
-		versionName = "0.9.10"
+		versionCode = libertyVersionCode
+		versionName = libertyVersionName
 
 		ndk {
 			abiFilters += "arm64-v8a"
@@ -140,6 +157,9 @@ android {
 					"-DCMAKE_BUILD_TYPE=RelWithDebInfo",
 					// Sanitizer runtimes are excluded from normal Quest packages.
 					"-DLIBERTYVR_ASAN=${if (questAsan) "ON" else "OFF"}",
+					"-DLIBERTYVR_UBSAN=${if (questUbsan) "ON" else "OFF"}",
+					"-DLIBERTYVR_THIN_LTO=${if (questThinLto) "ON" else "OFF"}",
+					"-DLIBERTYVR_COMPILER_CACHE=$questCompilerCache",
 					"-DLIBERTYVR_ENABLE_UPDATE_CHECK=${if (questUpdateCheck) "ON" else "OFF"}",
 					"-DANDROID_STL=c++_shared",
 					// Legacy engine code requires both C++ runtime features.

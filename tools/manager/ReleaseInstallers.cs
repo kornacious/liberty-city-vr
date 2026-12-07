@@ -222,10 +222,19 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
     [GeneratedRegex(@"#define\s+LIBERTYVR_VERSION_TEXT\s+""([A-Za-z0-9.-]+)""", RegexOptions.CultureInvariant)]
     private static partial Regex VersionDefinePattern();
 
+    [GeneratedRegex(@"(?m)^\s*VERSION_NAME\s*=\s*([A-Za-z0-9.-]+)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex VersionFilePattern();
+
     public static string DefaultReleaseTag(string repository)
     {
         try
         {
+            var versionFile = Path.Combine(repository, "overlay", "VERSION");
+            if (File.Exists(versionFile))
+            {
+                var match = VersionFilePattern().Match(File.ReadAllText(versionFile));
+                if (match.Success) return "v" + match.Groups[1].Value;
+            }
             var header = Path.Combine(repository, "overlay", "src", "vr", "OculusVR.h");
             if (File.Exists(header))
             {

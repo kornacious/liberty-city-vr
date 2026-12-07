@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(LibertyVRDesktop VERSION 0.9.10 LANGUAGES C CXX)
+get_filename_component(LIBERTYVR_OVERLAY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyVersion.cmake")
+libertyvr_load_version()
+project(LibertyVRDesktop VERSION ${LIBERTYVR_VERSION_NUMERIC} LANGUAGES C CXX)
+include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyBuildOptions.cmake")
+libertyvr_configure_compiler_cache()
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
@@ -58,7 +63,6 @@ if(NOT TARGET OpenXR::openxr_loader)
         endif()
     endif()
 endif()
-get_filename_component(LIBERTYVR_OVERLAY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(LIBRW_DIR "${LIBERTYVR_OVERLAY_DIR}/../librw" CACHE PATH "Bundled librw source")
 if(NOT EXISTS "${LIBRW_DIR}/rw.h")
     # Also support a manager-assembled source tree.
@@ -85,6 +89,10 @@ set(DESKTOP_IMGUI "${LIBRW_DIR}/skeleton/imgui")
 add_library(libertyvr-desktop STATIC DesktopWindow.cpp DesktopGpu.cpp DesktopAudio.cpp
     "${DESKTOP_IMGUI}/imgui.cpp" "${DESKTOP_IMGUI}/imgui_draw.cpp" "${DESKTOP_IMGUI}/imgui_demo.cpp")
 add_dependencies(libertyvr-desktop desktop_shaders)
+libertyvr_apply_build_options(librw)
+libertyvr_apply_build_options(libertyvr-desktop)
+libertyvr_resolve_thin_lto(_lcvr_desktop_thin_lto)
+message(STATUS "libertyvr: desktop build options (version=${LIBERTYVR_VERSION_NAME}/${LIBERTYVR_VERSION_CODE}, ThinLTO=${_lcvr_desktop_thin_lto}, ASan=${LIBERTYVR_ASAN}, UBSan=${LIBERTYVR_UBSAN})")
 target_include_directories(libertyvr-desktop PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${LIBERTYVR_OVERLAY_DIR}/src/xr" "${LIBERTYVR_OVERLAY_DIR}/src/core" PRIVATE "${DESKTOP_IMGUI}" "${SPIRV_OUT_DIR}" "${LIBERTYVR_OVERLAY_DIR}/src/audio" "${LIBERTYVR_OVERLAY_DIR}/android/app/src/main/cpp")
 target_compile_definitions(libertyvr-desktop PRIVATE NOMINMAX $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 target_link_libraries(libertyvr-desktop PUBLIC Vulkan::Vulkan SDL3::SDL3 libertyvr-media Threads::Threads)
@@ -94,59 +102,111 @@ endif()
 if(LIBERTYVR_RE3_ROOT)
     set(RE3_ROOT "${LIBERTYVR_RE3_ROOT}")
     set(LIBERTYVR_APP_DIR "${LIBERTYVR_OVERLAY_DIR}/android/app/src/main/cpp")
-    set(LIBERTYVR_SOURCES game_main.cpp platform_desktop.cpp platform_native.cpp profile_posix.cpp renderdoc_desktop.cpp streaming_desktop.cpp DesktopGameInput.cpp
-        "${LIBERTYVR_APP_DIR}/android_main.cpp" "${LIBERTYVR_APP_DIR}/xr_vulkan_session.cpp")
+    set(LIBERTYVR_SOURCES "")
     include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyGameSources.cmake")
+
+    # Shared helper to configure common compile definitions, includes, flags, and options
+    # for both OBJECT libraries and final engine targets.
+    function(libertyvr_configure_desktop_engine_target TARGET_NAME)
+        add_dependencies(${TARGET_NAME} libertyvr_shaders)
+        target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${LIBERTYVR_OVERLAY_DIR}/src/audio" "${LIBERTYVR_OVERLAY_DIR}/src/xr"
+            "${LIBERTYVR_OVERLAY_DIR}/src/core" "${LIBERTYVR_APP_DIR}" "${SPIRV_OUT_DIR}" ${GAME_INCLUDES})
+        target_compile_definitions(${TARGET_NAME} PRIVATE LIBRW RW_VULKAN GTA_VR_WEAPONS
+            AUDIO_ANDROID LIBERTYVR_DESKTOP XR_USE_GRAPHICS_API_VULKAN
+            LIBERTYVR_ENABLE_UPDATE_CHECK=1
+            LIBERTYVR_DEV_TOOLS=$<BOOL:${LIBERTYVR_DEV_TOOLS}>
+            LIBERTYVR_VEHICLE_CAPTURE=0 CMAKE_NO_AUTOLINK NOMINMAX WIN32_LEAN_AND_MEAN $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+        libertyvr_apply_version_definitions(${TARGET_NAME})
+        if(WIN32)
+            target_compile_definitions(${TARGET_NAME} PRIVATE WITHWINDOWS)
+        endif()
+        if(MSVC)
+            target_include_directories(${TARGET_NAME} PRIVATE "${LIBERTYVR_OVERLAY_DIR}/windows/compat")
+            target_compile_options(${TARGET_NAME} PRIVATE
+                "$<$<COMPILE_LANGUAGE:CXX>:/FI${LIBERTYVR_OVERLAY_DIR}/windows/compat/RuntimeCompat.h;/bigobj;/MP8;/Zi>")
+        elseif(MINGW)
+            target_compile_options(${TARGET_NAME} PRIVATE
+                "$<$<COMPILE_LANGUAGE:CXX>:-include;${LIBERTYVR_OVERLAY_DIR}/windows/compat/MinGwCompat.h>"
+                -g -Wno-invalid-offsetof)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                target_compile_options(${TARGET_NAME} PRIVATE -gcodeview)
+            endif()
+        else()
+            target_compile_options(${TARGET_NAME} PRIVATE -g -Wno-invalid-offsetof)
+        endif()
+        libertyvr_apply_build_options(${TARGET_NAME})
+    endfunction()
+
+    # OpenXR Vulkan session (4k+ lines) does not depend on LCVR_UPSTATE_ENGINE or
+    # LIBERTYVR_PORTABLE_ENGINE; compile it once and share across classic and upstate.
+    add_library(libertyvr-xr-session-objects OBJECT "${LIBERTYVR_APP_DIR}/xr_vulkan_session.cpp")
+    libertyvr_configure_desktop_engine_target(libertyvr-xr-session-objects)
+    target_link_libraries(libertyvr-xr-session-objects PRIVATE librw libertyvr-desktop OpenXR::headers Vulkan::Vulkan)
+
+    set(LIBERTYVR_DESKTOP_SHARED_SOURCES
+        platform_desktop.cpp platform_native.cpp profile_posix.cpp
+        renderdoc_desktop.cpp streaming_desktop.cpp DesktopGameInput.cpp
+        ${LIBERTYVR_SOURCES})
+
     if(LIBERTYVR_PORTABLE_SETUP)
         set(game_targets libertyvr-engine-classic libertyvr-engine-upstate)
     else()
+        # Share compiled game/platform OBJECT libraries between the VR executable and
+        # the corresponding render-debug executable (classic and upstate separately,
+        # since LCVR_UPSTATE_ENGINE changes compile-time pool constants in config.h).
+        foreach(variant classic upstate)
+            set(obj_target "libertyvr-game-objects-${variant}")
+            add_library(${obj_target} OBJECT ${LIBERTYVR_DESKTOP_SHARED_SOURCES})
+            libertyvr_configure_desktop_engine_target(${obj_target})
+            target_link_libraries(${obj_target} PRIVATE librw libertyvr-desktop OpenXR::headers Vulkan::Vulkan SDL3::SDL3)
+            if(variant STREQUAL "upstate")
+                target_compile_definitions(${obj_target} PRIVATE LCVR_UPSTATE_ENGINE=1)
+            endif()
+        endforeach()
+
         set(game_targets libertyvr-game libertyvr-upstate)
         if(LIBERTYVR_BUILD_RENDER_DEBUG)
             list(APPEND game_targets libertyvr-render-debug libertyvr-render-debug-upstate)
         endif()
     endif()
     foreach(game_target IN LISTS game_targets)
-        set(target_sources ${LIBERTYVR_SOURCES})
-        if(game_target MATCHES "^libertyvr-render-debug")
-            list(REMOVE_ITEM target_sources game_main.cpp "${LIBERTYVR_APP_DIR}/xr_vulkan_session.cpp")
-            list(APPEND target_sources render_debug_main.cpp RenderDebugClient.cpp DebugWorld.cpp DebugVulkan.cpp DebugSessionServices.cpp)
-        endif()
         if(LIBERTYVR_PORTABLE_SETUP)
+            set(target_sources game_main.cpp "${LIBERTYVR_APP_DIR}/android_main.cpp"
+                ${LIBERTYVR_DESKTOP_SHARED_SOURCES}
+                $<TARGET_OBJECTS:libertyvr-xr-session-objects>)
             add_library(${game_target} SHARED ${target_sources})
             set_target_properties(${game_target} PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
             target_compile_definitions(${game_target} PRIVATE LIBERTYVR_PORTABLE_ENGINE=1)
         else()
+            if(game_target MATCHES "upstate$")
+                set(variant_obj_target libertyvr-game-objects-upstate)
+            else()
+                set(variant_obj_target libertyvr-game-objects-classic)
+            endif()
+            if(game_target MATCHES "^libertyvr-render-debug")
+                set(target_sources render_debug_main.cpp "${LIBERTYVR_APP_DIR}/android_main.cpp"
+                    RenderDebugClient.cpp DebugWorld.cpp DebugVulkan.cpp DebugSessionServices.cpp
+                    $<TARGET_OBJECTS:${variant_obj_target}>)
+            else()
+                set(target_sources game_main.cpp "${LIBERTYVR_APP_DIR}/android_main.cpp"
+                    $<TARGET_OBJECTS:${variant_obj_target}>
+                    $<TARGET_OBJECTS:libertyvr-xr-session-objects>)
+            endif()
             add_executable(${game_target} ${target_sources})
         endif()
-        add_dependencies(${game_target} libertyvr_shaders)
-        target_include_directories(${game_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
-            "${LIBERTYVR_OVERLAY_DIR}/src/audio" "${LIBERTYVR_OVERLAY_DIR}/src/xr"
-            "${LIBERTYVR_OVERLAY_DIR}/src/core" "${LIBERTYVR_APP_DIR}" "${SPIRV_OUT_DIR}" ${GAME_INCLUDES})
-        target_compile_definitions(${game_target} PRIVATE LIBRW RW_VULKAN GTA_VR_WEAPONS
-            AUDIO_ANDROID LIBERTYVR_DESKTOP XR_USE_GRAPHICS_API_VULKAN
-            LIBERTYVR_ENABLE_UPDATE_CHECK=1
-            LIBERTYVR_DEV_TOOLS=$<BOOL:${LIBERTYVR_DEV_TOOLS}>
-            LIBERTYVR_VEHICLE_CAPTURE=0 CMAKE_NO_AUTOLINK NOMINMAX WIN32_LEAN_AND_MEAN $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+        libertyvr_configure_desktop_engine_target(${game_target})
         if(WIN32)
             target_link_libraries(${game_target} PRIVATE dbghelp shell32)
-            target_compile_definitions(${game_target} PRIVATE WITHWINDOWS)
         endif()
         if(MSVC)
-            target_include_directories(${game_target} PRIVATE "${LIBERTYVR_OVERLAY_DIR}/windows/compat")
-            target_compile_options(${game_target} PRIVATE
-                "$<$<COMPILE_LANGUAGE:CXX>:/FI${LIBERTYVR_OVERLAY_DIR}/windows/compat/RuntimeCompat.h;/bigobj;/MP8;/Zi>")
             target_link_options(${game_target} PRIVATE /DEBUG)
         elseif(MINGW)
-            target_compile_options(${game_target} PRIVATE
-                "$<$<COMPILE_LANGUAGE:CXX>:-include;${LIBERTYVR_OVERLAY_DIR}/windows/compat/MinGwCompat.h>"
-                -g -Wno-invalid-offsetof)
             if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-                target_compile_options(${game_target} PRIVATE -gcodeview)
                 target_link_options(${game_target} PRIVATE -Wl,--pdb=)
             endif()
             target_link_libraries(${game_target} PRIVATE Threads::Threads)
         else()
-            target_compile_options(${game_target} PRIVATE -g -Wno-invalid-offsetof)
             target_link_libraries(${game_target} PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
         endif()
         target_link_libraries(${game_target} PRIVATE librw libertyvr-desktop)
@@ -204,6 +264,8 @@ if(NOT LIBERTYVR_PORTABLE_SETUP OR BUILD_TESTING)
 add_executable(libertyvr-pcvr main.cpp)
 target_compile_definitions(libertyvr-pcvr PRIVATE
     XR_USE_GRAPHICS_API_VULKAN NOMINMAX WIN32_LEAN_AND_MEAN $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+libertyvr_apply_version_definitions(libertyvr-pcvr)
+libertyvr_apply_build_options(libertyvr-pcvr)
 target_include_directories(libertyvr-pcvr PRIVATE "${LIBERTYVR_OVERLAY_DIR}/src/xr")
 target_link_libraries(libertyvr-pcvr PRIVATE librw libertyvr-desktop OpenXR::openxr_loader)
 if(TARGET openxr_loader)

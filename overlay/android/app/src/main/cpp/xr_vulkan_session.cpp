@@ -560,8 +560,11 @@ createInstance(android_app *app)
 #endif
 	info.enabledExtensionCount = (uint32_t)enabled.size();
 	info.enabledExtensionNames = enabled.data();
+#ifndef LIBERTYVR_VERSION_CODE
+#define LIBERTYVR_VERSION_CODE 910
+#endif
 	strcpy(info.applicationInfo.applicationName, "Liberty City VR");
-	info.applicationInfo.applicationVersion = 910;
+	info.applicationInfo.applicationVersion = LIBERTYVR_VERSION_CODE;
 	strcpy(info.applicationInfo.engineName, "re3");
 	info.applicationInfo.engineVersion = 1;
 	info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 1, XR_VERSION_PATCH(XR_CURRENT_API_VERSION));

@@ -98,9 +98,15 @@ struct Application {
         })) throw std::runtime_error("The active OpenXR runtime does not support XR_KHR_vulkan_enable2.");
         const char *extension = XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
+#ifndef LIBERTYVR_VERSION_TEXT
+#define LIBERTYVR_VERSION_TEXT "0.9.10"
+#endif
+#ifndef LIBERTYVR_VERSION_CODE
+#define LIBERTYVR_VERSION_CODE 910
+#endif
         std::strcpy(info.applicationInfo.applicationName, "Liberty City VR Desktop bring-up");
         std::strcpy(info.applicationInfo.engineName, "librw Vulkan");
-        info.applicationInfo.applicationVersion = 910;
+        info.applicationInfo.applicationVersion = LIBERTYVR_VERSION_CODE;
         // Vulkan enable2 works with OpenXR 1.0; do not require a 1.1 runtime.
         info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
         info.enabledExtensionCount = 1; info.enabledExtensionNames = &extension;
@@ -708,7 +714,7 @@ int main(int argc, char **argv) {
         for(int i = 1; i < argc; ++i) {
             const std::string argument = argv[i];
             if(argument == "--help") {
-                std::cout << "Liberty City VR 0.9.10 Desktop OpenXR/Vulkan bring-up (not the game)\n"
+                std::cout << "Liberty City VR " LIBERTYVR_VERSION_TEXT " Desktop OpenXR/Vulkan bring-up (not the game)\n"
                     "--probe          Negotiate OpenXR GPU/device/session, then exit\n"
                     "--vulkan-probe   Check desktop Vulkan without a headset/runtime\n"
                     "--renderer-probe Render five offscreen stereo frames without OpenXR\n"

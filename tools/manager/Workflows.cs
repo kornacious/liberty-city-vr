@@ -550,7 +550,20 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         {
             if (await Git("status", "--porcelain", "--untracked-files=no") != "") throw new IOException("Tracked local changes prevent updating. Commit or preserve your work; nothing was reset or stashed.");
         }
-        var floor = Math.Max(520, ReadVersion(File.ReadAllText(Path.Combine(settings.Repository, "overlay/android/app/build.gradle.kts"))));
+        int ReadRepoVersion(string repoPath)
+        {
+            var versionFile = Path.Combine(repoPath, "overlay/VERSION");
+            return ReadVersion(File.Exists(versionFile)
+                ? File.ReadAllText(versionFile)
+                : File.ReadAllText(Path.Combine(repoPath, "overlay/android/app/build.gradle.kts")));
+        }
+        async Task<int> ReadCommitVersion(string commit)
+        {
+            var verRes = await runner.Run(git, ["-C", source, "show", commit + ":overlay/VERSION"], showOutput: false, check: false, token: token);
+            if (verRes.ExitCode == 0) return ReadVersion(verRes.Output);
+            return ReadVersion(await Git("show", commit + ":overlay/android/app/build.gradle.kts"));
+        }
+        var floor = Math.Max(520, ReadRepoVersion(settings.Repository));
         if (!Directory.Exists(source))
         {
             if (options.UpdateDryRun) { log.Write("Dry run: would clone official main into the workplace. No network, build or installation."); return; }
@@ -560,11 +573,11 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         if (await Git("symbolic-ref", "--short", "HEAD") != "main") throw new IOException("Update requires the main branch. Your branch was left untouched.");
         await RequireClean();
         var before = await Git("rev-parse", "HEAD");
-        floor = Math.Max(floor, ReadVersion(await Git("show", before + ":overlay/android/app/build.gradle.kts")));
+        floor = Math.Max(floor, await ReadCommitVersion(before));
         if (options.UpdateDryRun) { log.Write($"Dry run: clean main; version floor {floor}. No network, build or installation."); return; }
         await Git("fetch", "--no-tags", official, "refs/heads/main");
         var fetched = await Git("rev-parse", "FETCH_HEAD");
-        var version = ReadVersion(await Git("show", fetched + ":overlay/android/app/build.gradle.kts"));
+        var version = await ReadCommitVersion(fetched);
         if (version < floor) throw new IOException("Official main is older than your source kit. Update stopped.");
         var assetMarker = await runner.Run(git, ["-C", source, "cat-file", "-e", fetched + ":tools/update-required-assets.txt"], showOutput: false, check: false, token: token);
         if (assetMarker.ExitCode == 0) throw new IOException("This update requires bundled assets. Use Build and install for that version.");
@@ -605,7 +618,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
 
     public static int ReadVersion(string source)
     {
-        var matches = Regex.Matches(source, @"(?m)^\s*versionCode\s*=\s*(\d+)\s*$");
+        var matches = Regex.Matches(source, @"(?m)^\s*(?:VERSION_CODE|versionCode)\s*=\s*(\d+)\s*$");
         if (matches.Count != 1 || !int.TryParse(matches[0].Groups[1].Value, out var version)) throw new InvalidDataException("Cannot read a unique numeric versionCode.");
         return version;
     }

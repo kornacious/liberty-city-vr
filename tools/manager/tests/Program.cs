@@ -387,7 +387,9 @@ await Test("Windows data preparation isolates assets and refuses overwrites or o
 await Test("Version parsing rejects missing and duplicate versionCode", () =>
 {
     Assert(Workflows.ReadVersion("versionCode = 600\n") == 600);
+    Assert(Workflows.ReadVersion("VERSION_NAME=0.9.10\nVERSION_CODE=910\n") == 910);
     Throws<InvalidDataException>(() => Workflows.ReadVersion("versionCode = 600\nversionCode = 601\n"));
+    Throws<InvalidDataException>(() => Workflows.ReadVersion("VERSION_CODE=910\nVERSION_CODE=911\n"));
     Throws<InvalidDataException>(() => Workflows.ReadVersion("nothing")); return Task.CompletedTask;
 });
 await Test("Argument parsing preserves paths and avoids shell evaluation", () =>

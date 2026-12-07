@@ -10,9 +10,16 @@ class CPed;
 class CVehicle;
 
 // Shared native version for the flat main menu, VR About page and profiler.
-// Keep the Android APK version in build.gradle.kts in sync.
+// Driven from overlay/VERSION via CMake; fallbacks keep standalone host tests self-contained.
+#ifndef LIBERTYVR_VERSION_TEXT
 #define LIBERTYVR_VERSION_TEXT "0.9.10"
+#endif
+#ifndef LIBERTYVR_VERSION_CODE
+#define LIBERTYVR_VERSION_CODE 910
+#endif
+#ifndef LIBERTYVR_RELEASE_STAGE
 #define LIBERTYVR_RELEASE_STAGE "RELEASE CANDIDATE"
+#endif
 
 namespace OculusVR
 {
