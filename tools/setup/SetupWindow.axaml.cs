@@ -33,7 +33,14 @@ public sealed partial class SetupWindow : Window
     private ReleaseUpdateStatus? releaseUpdate;
     private int step;
     private bool helpOpen;
+    private bool toolsOpen;
     private bool toolLocationsOpen;
+    private SaveTransferDirection saveDirection = SaveTransferDirection.QuestToPc;
+    private string savePcFolder = "";
+    private readonly HashSet<int> selectedSaveSlots = [1];
+    private string? saveStatus;
+    private string? modStatusMessage;
+    private string? placementStatus;
     private bool accepted;
     private bool releaseSigning;
     private bool closeAfterWork;
@@ -89,6 +96,16 @@ public sealed partial class SetupWindow : Window
         {
             error = null;
             helpOpen = !helpOpen;
+            if (helpOpen) toolsOpen = false;
+            Render();
+        };
+        ToolsButton.Click += (_, _) =>
+        {
+            error = null;
+            toolsOpen = !toolsOpen;
+            if (toolsOpen) helpOpen = false;
+            if (string.IsNullOrWhiteSpace(savePcFolder))
+                savePcFolder = SaveTransfer.DefaultPcDirectory(settings);
             Render();
         };
         Closing += (_, args) =>
@@ -133,10 +150,13 @@ public sealed partial class SetupWindow : Window
 
         HelpButton.IsEnabled = work is null;
         HelpButton.Content = helpOpen ? "Close help" : "Setup help";
-        BackButton.IsVisible = !helpOpen && (step > 0 || work is not null);
+        ToolsButton.IsEnabled = work is null;
+        ToolsButton.Content = toolsOpen ? "Close tools" : "Tools";
+        var overlayOpen = helpOpen || toolsOpen;
+        BackButton.IsVisible = !overlayOpen && (step > 0 || work is not null);
         BackButton.Content = work is null ? "Back" : "Cancel";
         BackButton.IsEnabled = work?.IsCancellationRequested != true;
-        NextButton.IsVisible = !helpOpen;
+        NextButton.IsVisible = !overlayOpen;
         NextButton.IsEnabled = work is null;
         NextButton.Content = step switch
         {
@@ -150,7 +170,7 @@ public sealed partial class SetupWindow : Window
             NextButton.IsEnabled = false;
         if (work is not null && step == 3) NextButton.IsVisible = false;
 
-        var title = Copy(helpOpen ? "Setup help" : step switch
+        var title = Copy(helpOpen ? "Setup help" : toolsOpen ? "Tools & Utilities" : step switch
         {
             0 => "Where will you play?",
             1 => "Find your GTA III files",
@@ -161,7 +181,7 @@ public sealed partial class SetupWindow : Window
         title.Focusable = true;
         title.IsTabStop = false;
         Page.Children.Add(title);
-        if (!helpOpen && step < 3 && releaseUpdate is { IsUpdateAvailable: true } update)
+        if (!overlayOpen && step < 3 && releaseUpdate is { IsUpdateAvailable: true } update)
         {
             Page.Children.Add(Card(Column(
                 Copy($"New GitHub release available: {update.LatestTag} (this Setup kit: {update.CurrentTag})", "label"),
@@ -169,6 +189,7 @@ public sealed partial class SetupWindow : Window
         }
         if (error is not null) Page.Children.Add(Copy(error, "status"));
         if (helpOpen) RenderHelp();
+        else if (toolsOpen) RenderTools();
         else
             switch (step)
             {
@@ -474,6 +495,165 @@ public sealed partial class SetupWindow : Window
                 return i;
         }
         return start;
+    }
+
+    private void RenderTools()
+    {
+        Page.Children.Add(Copy("Manage saves, PCVR curated mods, diagnostics, and vehicle placement packs directly from Setup."));
+
+        // 1. Save Transfer (Quest <-> PC)
+        var dirRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        var qToPc = new RadioButton { GroupName = "SaveDir", Content = "Quest → PC", IsChecked = saveDirection == SaveTransferDirection.QuestToPc };
+        var pcToQ = new RadioButton { GroupName = "SaveDir", Content = "PC → Quest", IsChecked = saveDirection == SaveTransferDirection.PcToQuest };
+        qToPc.IsCheckedChanged += (_, _) => { if (qToPc.IsChecked == true) saveDirection = SaveTransferDirection.QuestToPc; };
+        pcToQ.IsCheckedChanged += (_, _) => { if (pcToQ.IsChecked == true) saveDirection = SaveTransferDirection.PcToQuest; };
+        dirRow.Children.Add(qToPc);
+        dirRow.Children.Add(pcToQ);
+
+        var slotPanel = new WrapPanel { Orientation = Orientation.Horizontal };
+        for (var s = 1; s <= 9; s++)
+        {
+            var slot = s;
+            var cb = new CheckBox
+            {
+                Content = SaveTransfer.SlotLabel(slot),
+                IsChecked = selectedSaveSlots.Contains(slot),
+                Margin = new Thickness(0, 0, 12, 4)
+            };
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                if (cb.IsChecked == true) selectedSaveSlots.Add(slot);
+                else selectedSaveSlots.Remove(slot);
+            };
+            slotPanel.Children.Add(cb);
+        }
+
+        var saveSection = Column(
+            Copy("Save Transfer (Quest ↔ PC)", "label"),
+            Copy("Close the game on both headset and PC before transferring. Existing destinations are backed up automatically.", "caption"),
+            dirRow,
+            slotPanel);
+        AddTool(saveSection, "PC save folder", savePcFolder, v => savePcFolder = v, false);
+        saveSection.Children.Add(ButtonFor("Transfer selected saves", async () =>
+        {
+            if (selectedSaveSlots.Count == 0)
+            {
+                saveStatus = "Select at least one save slot first.";
+                Render(focusHeading: false);
+                return;
+            }
+            saveStatus = "Transferring saves…";
+            Render(focusHeading: false);
+            try
+            {
+                var slots = selectedSaveSlots.OrderBy(x => x).ToArray();
+                var opts = new ActionOptions
+                {
+                    SaveDirection = saveDirection,
+                    SaveSlots = slots,
+                    PcSaveDirectory = savePcFolder
+                };
+                var lines = new List<string>();
+                await Task.Run(async () =>
+                {
+                    using var log = new PrivateLog();
+                    log.Line += l => lines.Add(l);
+                    var runner = new CommandRunner(log);
+                    await new Workflows(settings, runner, log).Perform(ManagerAction.TransferSave, opts, CancellationToken.None);
+                });
+                saveStatus = lines.LastOrDefault() ?? $"Transferred {slots.Length} save slot(s).";
+            }
+            catch (Exception ex) { saveStatus = "Save transfer failed: " + ex.Message; }
+            Render(focusHeading: false);
+        }, HorizontalAlignment.Left));
+        if (!string.IsNullOrWhiteSpace(saveStatus))
+            saveSection.Children.Add(Copy(saveStatus, "caption"));
+        Page.Children.Add(Card(saveSection));
+
+        // 2. PCVR Curated Mods (Upstate Liberty & Tri-Pack III)
+        var modSection = Column(Copy("PCVR Curated Mods", "label"));
+        try
+        {
+            var desktopTarget = SetupInstaller.DesktopTarget;
+            using var log = new PrivateLog();
+            var pcvrPaths = new PcvrWorkflow(settings, new CommandRunner(log), log, desktopTarget).Layout();
+            var upstate = CuratedMods.Upstate;
+            var upStatus = PcvrMods.Status(pcvrPaths, upstate);
+            modSection.Children.Add(Copy(
+                $"Upstate Liberty: {(upStatus.Installed ? (upStatus.Enabled ? "Installed & Enabled" : "Installed (Disabled)") : "Not installed")}",
+                "caption"));
+            if (upStatus.Installed && upStatus.Supported)
+            {
+                var nextOp = upStatus.Enabled ? ModOperation.Disable : ModOperation.Enable;
+                modSection.Children.Add(ButtonFor(upStatus.Enabled ? "Disable Upstate Liberty" : "Enable Upstate Liberty", () =>
+                {
+                    try
+                    {
+                        var updated = PcvrMods.Change(pcvrPaths, upstate, nextOp, CancellationToken.None);
+                        modStatusMessage = $"Upstate Liberty is now {(updated.Enabled ? "enabled" : "disabled")}.";
+                    }
+                    catch (Exception ex) { modStatusMessage = "Could not toggle Upstate Liberty: " + ex.Message; }
+                    Render(focusHeading: false);
+                    return Task.CompletedTask;
+                }, HorizontalAlignment.Left));
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                var triInstalled = PcvrTriPack.IsInstalled(pcvrPaths.Data);
+                modSection.Children.Add(Copy(
+                    $"Tri-Pack III: {(triInstalled ? "Installed" : "Not installed")}",
+                    "caption"));
+            }
+        }
+        catch (Exception ex)
+        {
+            modSection.Children.Add(Copy("PCVR mod status unavailable: " + ex.Message, "caption"));
+        }
+        if (!string.IsNullOrWhiteSpace(modStatusMessage))
+            modSection.Children.Add(Copy(modStatusMessage, "caption"));
+        Page.Children.Add(Card(modSection));
+
+        // 3. Diagnostics & Vehicle Placement Validator
+        var utilSection = Column(Copy("Diagnostics & Utilities", "label"));
+        var diagCaption = Copy("", "caption");
+        diagCaption.IsVisible = false;
+        utilSection.Children.Add(ButtonFor("Export redacted diagnostics bundle", () =>
+        {
+            try
+            {
+                var path = DiagnosticsBundle.DefaultOutputPath();
+                var exported = DiagnosticsBundle.Export(settings, path, logsDirectory);
+                diagCaption.Text = $"Saved redacted diagnostics bundle ({exported.EntryCount} files) to {exported.OutputPath}";
+            }
+            catch (Exception ex) { diagCaption.Text = "Couldn’t export diagnostics: " + ex.Message; }
+            diagCaption.IsVisible = true;
+            return Task.CompletedTask;
+        }, HorizontalAlignment.Left));
+        utilSection.Children.Add(diagCaption);
+
+        utilSection.Children.Add(ButtonFor("Validate vehicle placement INI…", async () =>
+        {
+            try
+            {
+                var picked = (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "Select vehicle_placements.*.ini",
+                    FileTypeFilter = [new FilePickerFileType("INI files") { Patterns = ["*.ini"] }]
+                })).FirstOrDefault();
+                using (picked)
+                {
+                    if (picked is null) return;
+                    var local = picked.TryGetLocalPath() ?? throw new IOException("Choose a local INI file.");
+                    var parsed = VehiclePlacementBridge.Parse(File.ReadAllText(local));
+                    placementStatus = $"Valid vehicle placement pack: {parsed.Count} vehicle section(s) in {Path.GetFileName(local)}.";
+                }
+            }
+            catch (Exception ex) { placementStatus = "Validation failed: " + ex.Message; }
+            Render(focusHeading: false);
+        }, HorizontalAlignment.Left));
+        if (!string.IsNullOrWhiteSpace(placementStatus))
+            utilSection.Children.Add(Copy(placementStatus, "caption"));
+        Page.Children.Add(Card(utilSection));
     }
 
     private void RenderHelp()
