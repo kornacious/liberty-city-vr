@@ -1007,9 +1007,12 @@ createSceneReflection(FrameContext &frame)
 static bool32
 reduceSceneForReflection(FrameContext &frame)
 {
-	if(!sceneReflectionsActive() || !gvk.sceneReflectionBlit ||
-	   frame.sceneReflectionImage == VK_NULL_HANDLE)
+	if(!sceneReflectionsActive() || !gvk.sceneReflectionBlit)
 		return 0;
+	if(frame.sceneReflectionImage == VK_NULL_HANDLE){
+		if(!createSceneReflection(frame))
+			return 0;
+	}
 
 	VkImageMemoryBarrier barriers[2] = {};
 	barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -6162,7 +6165,9 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 				gLastDeviceOpenRenderTargetFailure = 1;
 				return 0;
 			}
-			if(!createSceneReflection(gvk.frames[i])){
+			// Lazy-allocate reduced-reflection copies only when reflections are active;
+			// reduceSceneForReflection() allocates on demand if enabled later.
+			if(sceneReflectionsActive() && !createSceneReflection(gvk.frames[i])){
 				gLastDeviceOpenRenderTargetFailure = 1;
 				return 0;
 			}

@@ -1040,6 +1040,10 @@ EndVrWristPanel(void)
 int RunWindowsGame(unsigned frameLimit)
 {
     androidgame::QuestProfilerSetLogDirectory(platform::storageRoot());
+    if(const char *storage = platform::storageRoot(); storage && storage[0]){
+        const std::string cachePath = std::string(storage) + "/vulkan_pipeline_cache.bin";
+        rw::vulkan::setPipelineCachePath(cachePath.c_str());
+    }
     VehiclePlacement::configureRuntime(platform::gameDataRoot(), platform::configurationRoot());
     if(!xrvk::create(nullptr)) { xrvk::destroy(); return 1; }
     xrvk::GraphicsContext graphics{};
@@ -1110,6 +1114,10 @@ android_main(android_app *app)
 	platform::startStallWatchdog();
 	platform::setNativeActivity(app->activity);
 	platform::setStorageRoot(app->activity->externalDataPath);
+	if(const char *storage = platform::storageRoot(); storage && storage[0]){
+		const std::string cachePath = std::string(storage) + "/vulkan_pipeline_cache.bin";
+		rw::vulkan::setPipelineCachePath(cachePath.c_str());
+	}
 #ifndef MIAMIVR_BRINGUP
     VehiclePlacement::configureRuntime(platform::gameDataRoot());
 #endif

@@ -56,6 +56,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-cd-stream-sync
 	test-gta3-ragdoll-rig
 	test-minimal-profiler
+	test-mip-queue-policy
 	test-music-order
 	test-neo-rim
 	test-opaque-order
@@ -63,6 +64,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-pda-layout
 	test-ped-ground-probe
 	test-perf-capture
+	test-pipeline-cache-io
 	test-player-rig
 	test-portable-audio
 	test-postfx-native

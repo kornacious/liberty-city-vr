@@ -9,6 +9,7 @@
 #include "../rwobjects.h"
 #include "../rwengine.h"
 #include "rwvk.h"
+#include "MipQueuePolicy.h"
 #include "rwvkimpl.h"
 
 #define PLUGIN_ID ID_DRIVER
@@ -1088,12 +1089,14 @@ struct GeneratedMipJob
 	uint8 *source;
 	uint8 *result;
 	VkDeviceSize resultBytes;
+	size_t totalBytes;
 	bool cancelled;
 };
 
 static std::mutex gMipMutex;
 static std::condition_variable gMipSignal;
 static std::deque<GeneratedMipJob*> gMipPending;
+static size_t gMipPendingBytes = 0;
 static std::deque<GeneratedMipJob*> gMipFinished;
 // The job being filtered right now. It sits in neither queue while that
 // runs, so a raster destroyed in that window walks straight past the
@@ -1125,6 +1128,7 @@ discardGeneratedMipJobs(void)
 		freeMipJob(gMipPending.front());
 		gMipPending.pop_front();
 	}
+	gMipPendingBytes = 0;
 	while(!gMipFinished.empty()){
 		freeMipJob(gMipFinished.front());
 		gMipFinished.pop_front();
@@ -1160,6 +1164,8 @@ mipWorkerBody(void)
 				return;
 			job = gMipPending.front();
 			gMipPending.pop_front();
+			gMipPendingBytes = gMipPendingBytes >= job->totalBytes
+				? gMipPendingBytes - job->totalBytes : 0;
 			if(job->cancelled){
 				job->native = nil;
 				freeMipJob(job);
@@ -1194,6 +1200,8 @@ cancelGeneratedMips(VulkanRaster *native)
 	std::lock_guard<std::mutex> lock(gMipMutex);
 	for(auto job = gMipPending.begin(); job != gMipPending.end(); )
 		if((*job)->native == native){
+			gMipPendingBytes = gMipPendingBytes >= (*job)->totalBytes
+				? gMipPendingBytes - (*job)->totalBytes : 0;
 			freeMipJob(*job);
 			job = gMipPending.erase(job);
 		}else
@@ -1238,6 +1246,7 @@ queueGeneratedMips(VulkanRaster *native, VkFormat sourceFormat,
 	job->height = height;
 	job->numLevels = numLevels;
 	job->resultBytes = resultBytes;
+	job->totalBytes = (size_t)sourceBytes + (size_t)resultBytes;
 	job->source = (uint8*)rwMalloc((size_t)sourceBytes,
 		MEMDUR_GLOBAL | ID_IMAGE);
 	job->result = (uint8*)rwMalloc((size_t)resultBytes,
@@ -1253,7 +1262,15 @@ queueGeneratedMips(VulkanRaster *native, VkFormat sourceFormat,
 		gMipWorkerStarted = true;
 		gMipWorker = std::thread(mipWorkerBody);
 	}
+	while(shouldEvictOldestMipJob(gMipPending.size(), gMipPendingBytes, job->totalBytes)){
+		GeneratedMipJob *evicted = gMipPending.front();
+		gMipPending.pop_front();
+		gMipPendingBytes = gMipPendingBytes >= evicted->totalBytes
+			? gMipPendingBytes - evicted->totalBytes : 0;
+		freeMipJob(evicted);
+	}
 	gMipPending.push_back(job);
+	gMipPendingBytes += job->totalBytes;
 	gMipSignal.notify_one();
 }
 

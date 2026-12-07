@@ -61,6 +61,9 @@ namespace vulkan {
 // Physical optic: one current-frame magnified scene, shared by both eyes.
 // The game supplies world-space lens position and bore-aligned axes.
 void setPhysicalScopeWanted(bool32 wanted);
+// Persistent VkPipelineCache storage path (optional). Call before device/state init.
+void setPipelineCachePath(const char *path);
+void savePipelineCache(void);
 void setPhysicalScopeFrame(const float32 position[3], const float32 right[3],
                            const float32 up[3], const float32 forward[3],
                            float32 verticalFov, float32 aspect);

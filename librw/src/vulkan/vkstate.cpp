@@ -10,6 +10,7 @@
 #include "../rwobjects.h"
 #include "../rwengine.h"
 #include "rwvk.h"
+#include "PipelineCacheIO.h"
 #include "rwvkimpl.h"
 #include "DebugVisualization.h"
 
@@ -424,6 +425,8 @@ createModule(const uint32_t *code, size_t byteSize)
 // and the falling spectrum across fifty-odd components is what reads as
 // chop where a handful of sines reads as interference bands. Generated here
 // so the repository ships no binary asset and the player pushes nothing.
+static std::string gPipelineCachePath;
+
 bool32
 createWaterNormalTexture(void)
 {
@@ -1048,13 +1051,43 @@ stateInit(void)
 	if(!createWhiteTexture())
 		return 0;
 
-	// Share driver compilation results between related variants in this device
-	// lifetime. Failure is nonfatal: VK_NULL_HANDLE preserves the old path.
+	// Share driver compilation results between related variants and across launches.
+	// Failure is nonfatal: VK_NULL_HANDLE or an empty cache preserves the old path.
+	std::vector<uint8_t> initialCacheBlob;
+	bool loadedDiskCache = false;
+	if(!gPipelineCachePath.empty() && readPipelineCacheFile(gPipelineCachePath.c_str(), initialCacheBlob)){
+		if(validatePipelineCacheBlob(initialCacheBlob.data(), initialCacheBlob.size(),
+		                             gvk.deviceProperties.vendorID,
+		                             gvk.deviceProperties.deviceID,
+		                             gvk.deviceProperties.pipelineCacheUUID)){
+			loadedDiskCache = true;
+		}else{
+			VKLOG("discarding incompatible Vulkan pipeline cache on disk");
+			initialCacheBlob.clear();
+		}
+	}
 	VkPipelineCacheCreateInfo cacheInfo = {};
 	cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+	if(loadedDiskCache){
+		cacheInfo.initialDataSize = initialCacheBlob.size();
+		cacheInfo.pInitialData = initialCacheBlob.data();
+	}
 	if(vkCreatePipelineCache(gvk.device, &cacheInfo, nil, &gs.pipelineCache) != VK_SUCCESS){
-		gs.pipelineCache = VK_NULL_HANDLE;
-		VKERR("pipeline cache unavailable; using uncached creation");
+		if(loadedDiskCache){
+			// Retry with an empty cache if the driver rejected the persisted blob.
+			cacheInfo.initialDataSize = 0;
+			cacheInfo.pInitialData = nil;
+			loadedDiskCache = false;
+			if(vkCreatePipelineCache(gvk.device, &cacheInfo, nil, &gs.pipelineCache) != VK_SUCCESS){
+				gs.pipelineCache = VK_NULL_HANDLE;
+				VKERR("pipeline cache unavailable; using uncached creation");
+			}
+		}else{
+			gs.pipelineCache = VK_NULL_HANDLE;
+			VKERR("pipeline cache unavailable; using uncached creation");
+		}
+	}else if(loadedDiskCache){
+		VKLOG("loaded Vulkan pipeline cache (%zu bytes)", initialCacheBlob.size());
 	}
 	gs.initialised = 1;
 
@@ -1102,6 +1135,7 @@ stateInit(void)
 
 		gstate = saved;
 		VKLOG("pipeline warm-up finished");
+		savePipelineCache();
 	}
 
 	// Defaults that keep geometry visible before the game supplies anything.
@@ -1119,6 +1153,31 @@ stateInit(void)
 }
 
 void
+setPipelineCachePath(const char *path)
+{
+	if(path && path[0])
+		gPipelineCachePath = path;
+	else
+		gPipelineCachePath.clear();
+}
+
+void
+savePipelineCache(void)
+{
+	if(gPipelineCachePath.empty() || !gvk.device || gs.pipelineCache == VK_NULL_HANDLE)
+		return;
+	size_t dataSize = 0;
+	if(vkGetPipelineCacheData(gvk.device, gs.pipelineCache, &dataSize, nil) != VK_SUCCESS ||
+	   dataSize < sizeof(PipelineCacheHeaderV1) || dataSize > kMaxPipelineCacheBytes)
+		return;
+	std::vector<uint8_t> blob(dataSize);
+	if(vkGetPipelineCacheData(gvk.device, gs.pipelineCache, &dataSize, blob.data()) != VK_SUCCESS)
+		return;
+	if(writePipelineCacheFileAtomic(gPipelineCachePath.c_str(), blob.data(), dataSize))
+		VKLOG("saved Vulkan pipeline cache (%zu bytes)", dataSize);
+}
+
+void
 stateShutdown(void)
 {
 	clearTextureDescriptorCache();
@@ -1133,6 +1192,7 @@ stateShutdown(void)
 	gs.pipelines.clear();
 	pipelineMap.clear();
 	memset(gs.pipelineL1, 0, sizeof(gs.pipelineL1));
+	savePipelineCache();
 	if(gs.pipelineCache) vkDestroyPipelineCache(gvk.device, gs.pipelineCache, nil);
 	gs.pipelineCache = VK_NULL_HANDLE;
 	if(gs.worldNoEffectsModule)

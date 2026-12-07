@@ -296,6 +296,7 @@ struct State
 	bool hasMetaTouchPlusExt = false;
 	bool hasFbTouchProExt = false;
 	bool hasColorSpaceExt = false;
+	bool hasLocalDimmingExt = false;
 	bool isPicoRuntime = false;
 	bool performanceMetricsEnabled = false;
 	PFN_xrEnumerateColorSpacesFB enumerateColorSpaces = nullptr;
@@ -544,6 +545,9 @@ createInstance(android_app *app)
 		if(g.hasColorSpaceExt)
 			enabled.push_back(XR_FB_COLOR_SPACE_EXTENSION_NAME);
 	}
+	g.hasLocalDimmingExt = has(XR_META_LOCAL_DIMMING_EXTENSION_NAME);
+	if(g.hasLocalDimmingExt)
+		enabled.push_back(XR_META_LOCAL_DIMMING_EXTENSION_NAME);
 #ifdef __ANDROID__
 	g.hasAndroidThreadSettingsExt =
 		has(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME);
@@ -4109,6 +4113,11 @@ renderFrame(void)
 	endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 	endInfo.layerCount = layerCount;
 	endInfo.layers = layers;
+	XrLocalDimmingFrameEndInfoMETA localDimming = { XR_TYPE_LOCAL_DIMMING_FRAME_END_INFO_META };
+	if(g.hasLocalDimmingExt){
+		localDimming.localDimmingMode = XR_LOCAL_DIMMING_MODE_ON_META;
+		endInfo.next = &localDimming;
+	}
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 	const int64_t pacingEndStart = monotonicTimeNs();
 #endif
