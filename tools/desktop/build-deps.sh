@@ -55,21 +55,24 @@ else
   cmake --install "$cache/sdl-$target-build"
 fi
 
+rm -rf "$cache/ffmpeg-$target-build"
 mkdir -p "$cache/ffmpeg-$target-build"
 cd "$cache/ffmpeg-$target-build"
 extra=()
+make_extra=()
 if [[ "$target" == windows ]]; then
   extra+=(--target-os=mingw64 --arch=x86_64
     --cc=x86_64-w64-mingw32-clang --cxx=x86_64-w64-mingw32-clang++
     --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip
     --windres=x86_64-w64-mingw32-windres)
+  make_extra+=(DLLTOOL=llvm-dlltool)
   if [[ "$(uname -s)" == Linux ]]; then
-    extra+=(--enable-cross-compile)
+    extra+=(--enable-cross-compile --cross-prefix=x86_64-w64-mingw32-)
   fi
 fi
 "$cache/ffmpeg-9.0.2/configure" --prefix="$prefix" --enable-shared --disable-static --disable-autodetect --disable-programs --disable-doc --disable-debug --disable-network --disable-gpl --disable-nonfree --disable-everything --enable-avcodec --enable-avformat --enable-avutil --enable-swresample --enable-protocol=file --enable-demuxer=mp3,mov,ogg,flac,wav --enable-decoder=mp3,mp3float,aac,aac_fixed,vorbis,opus,flac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,adpcm_ms,adpcm_ima_wav --enable-parser=mpegaudio,aac,vorbis,opus,flac "${extra[@]}"
-make -j8
-make install
+make -j8 "${make_extra[@]}"
+make install "${make_extra[@]}"
 mkdir -p "$prefix/share/libertyvr-dependencies"
 cp ffbuild/config.mak config.h "$prefix/share/libertyvr-dependencies/"
 cp "$cache/ffmpeg-9.0.2/COPYING.LGPLv2.1" "$prefix/share/libertyvr-dependencies/FFMPEG_LICENSE.txt"
