@@ -27,6 +27,12 @@
 	set(QUEST_RENDERDOC_SOURCE "${RE3_ROOT}/src/skel/android/QuestRenderDoc.cpp")
 	list(REMOVE_ITEM GAME_SOURCES "${QUEST_RENDERDOC_SOURCE}")
 	list(APPEND GAME_SOURCES "${QUEST_RENDERDOC_SOURCE}")
+	set(VR_DEBUG_CANVAS_SOURCE "${RE3_ROOT}/src/skel/android/VrDebugCanvas.cpp")
+	list(REMOVE_ITEM GAME_SOURCES "${VR_DEBUG_CANVAS_SOURCE}")
+	list(APPEND GAME_SOURCES "${VR_DEBUG_CANVAS_SOURCE}")
+	set(VR_PERSISTENT_MODES_SOURCE "${RE3_ROOT}/src/skel/android/VrPersistentModes.cpp")
+	list(REMOVE_ITEM GAME_SOURCES "${VR_PERSISTENT_MODES_SOURCE}")
+	list(APPEND GAME_SOURCES "${VR_PERSISTENT_MODES_SOURCE}")
 	# Like QuestProfiler, keep the newly introduced source explicit so an
 	# already-configured Ninja graph notices it immediately.
 	set(PHYSICS_DIRECTOR_SOURCE
@@ -86,11 +92,13 @@
 	list(APPEND GAME_SOURCES
 		"${RE3_ROOT}/src/vr/VRHandModel.cpp"
 		"${RE3_ROOT}/src/vr/QuestDrivingVR.cpp"
+		"${RE3_ROOT}/src/vr/QuestDrivingCalibration.cpp"
 		"${RE3_ROOT}/src/vr/QuestRadio.cpp"
 		"${RE3_ROOT}/src/audio/QuestPortableAudio.cpp"
 		"${RE3_ROOT}/src/vr/QuestPda.cpp"
 		"${RE3_ROOT}/src/vr/QuestSpeedometer.cpp"
-		"${RE3_ROOT}/src/vr/QuestWeaponVR.cpp")
+		"${RE3_ROOT}/src/vr/QuestWeaponVR.cpp"
+		"${RE3_ROOT}/src/vr/QuestWeaponCalibration.cpp")
 	# Player full-body presentation IK is intentionally isolated from the
 	# weapon module. Keep it explicit so incremental Ninja graphs notice the
 	# newly introduced translation unit after CMake reruns.

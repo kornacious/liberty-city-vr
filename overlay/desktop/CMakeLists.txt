@@ -138,9 +138,12 @@ if(LIBERTYVR_RE3_ROOT)
         libertyvr_apply_build_options(${TARGET_NAME})
     endfunction()
 
-    # OpenXR Vulkan session (4k+ lines) does not depend on LCVR_UPSTATE_ENGINE or
+    # OpenXR Vulkan session does not depend on LCVR_UPSTATE_ENGINE or
     # LIBERTYVR_PORTABLE_ENGINE; compile it once and share across classic and upstate.
-    add_library(libertyvr-xr-session-objects OBJECT "${LIBERTYVR_APP_DIR}/xr_vulkan_session.cpp")
+    add_library(libertyvr-xr-session-objects OBJECT
+        "${LIBERTYVR_APP_DIR}/xr_vulkan_session.cpp"
+        "${LIBERTYVR_APP_DIR}/xr_vulkan_setup.cpp"
+        "${LIBERTYVR_APP_DIR}/xr_vulkan_input.cpp")
     libertyvr_configure_desktop_engine_target(libertyvr-xr-session-objects)
     target_link_libraries(libertyvr-xr-session-objects PRIVATE librw libertyvr-desktop OpenXR::headers Vulkan::Vulkan)
 

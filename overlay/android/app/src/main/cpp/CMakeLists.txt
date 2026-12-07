@@ -73,6 +73,8 @@ set_target_properties(native_app_glue PROPERTIES COMPILE_FLAGS "-Wno-unused-para
 # ---------------------------------------------------------------------------
 set(LIBERTYVR_SHARED_PLATFORM_SOURCES
 	xr_vulkan_session.cpp
+	xr_vulkan_setup.cpp
+	xr_vulkan_input.cpp
 	platform_android.cpp)
 set(LIBERTYVR_SOURCES
 	android_main.cpp)

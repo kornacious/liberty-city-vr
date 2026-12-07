@@ -1,0 +1,355 @@
+#pragma once
+
+#include "xr_vulkan_session.h"
+#include "XrMath.h"
+#include "VrControllerProfiles.h"
+#include "TheaterAnchor.h"
+#include "VulkanPolicy.h"
+#include "LegacyColour.h"
+#include "StandaloneDeviceProfile.h"
+#include "platform_android.h"
+
+#ifdef __ANDROID__
+#include <android_native_app_glue.h>
+#endif
+#include <vulkan/vulkan.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include <stdint.h>
+#include <vector>
+
+#define XR_CHECK(expr, what) \
+	do { \
+		XrResult xrCheckResult = (expr); \
+		if(XR_FAILED(xrCheckResult)){ \
+			LOGE("%s failed: %d", what, (int)xrCheckResult); \
+			return false; \
+		} \
+	} while(0)
+
+#define VK_CHECK(expr, what) \
+	do { \
+		VkResult vkCheckResult = (expr); \
+		if(vkCheckResult != VK_SUCCESS){ \
+			LOGE("%s failed: %d", what, (int)vkCheckResult); \
+			return false; \
+		} \
+	} while(0)
+
+namespace xrvk {
+namespace detail {
+
+using namespace XrMath;
+
+// One atlas and upload submission serve the menu/profiler and recording HUD.
+inline constexpr int kDebugMenuHeight = 768;
+inline constexpr int kRecordingHudWidth = 512;
+inline constexpr int kRecordingHudHeight = 64;
+inline constexpr float kTargetDisplayRefreshRateHz = 72.0f;
+
+// ---------------------------------------------------------------------------
+// Bring-up geometry
+// ---------------------------------------------------------------------------
+
+struct Vertex { float position[3]; float normal[3]; };
+
+inline constexpr Vertex kCubeVertices[] = {
+	// +X
+	{{ 0.5f,-0.5f,-0.5f},{ 1, 0, 0}}, {{ 0.5f, 0.5f,-0.5f},{ 1, 0, 0}},
+	{{ 0.5f, 0.5f, 0.5f},{ 1, 0, 0}}, {{ 0.5f,-0.5f, 0.5f},{ 1, 0, 0}},
+	// -X
+	{{-0.5f,-0.5f, 0.5f},{-1, 0, 0}}, {{-0.5f, 0.5f, 0.5f},{-1, 0, 0}},
+	{{-0.5f, 0.5f,-0.5f},{-1, 0, 0}}, {{-0.5f,-0.5f,-0.5f},{-1, 0, 0}},
+	// +Y
+	{{-0.5f, 0.5f,-0.5f},{ 0, 1, 0}}, {{-0.5f, 0.5f, 0.5f},{ 0, 1, 0}},
+	{{ 0.5f, 0.5f, 0.5f},{ 0, 1, 0}}, {{ 0.5f, 0.5f,-0.5f},{ 0, 1, 0}},
+	// -Y
+	{{-0.5f,-0.5f, 0.5f},{ 0,-1, 0}}, {{-0.5f,-0.5f,-0.5f},{ 0,-1, 0}},
+	{{ 0.5f,-0.5f,-0.5f},{ 0,-1, 0}}, {{ 0.5f,-0.5f, 0.5f},{ 0,-1, 0}},
+	// +Z
+	{{-0.5f,-0.5f, 0.5f},{ 0, 0, 1}}, {{ 0.5f,-0.5f, 0.5f},{ 0, 0, 1}},
+	{{ 0.5f, 0.5f, 0.5f},{ 0, 0, 1}}, {{-0.5f, 0.5f, 0.5f},{ 0, 0, 1}},
+	// -Z
+	{{-0.5f,-0.5f,-0.5f},{ 0, 0,-1}}, {{-0.5f,-0.5f,-0.5f},{ 0, 0,-1}},
+	{{-0.5f, 0.5f,-0.5f},{ 0, 0,-1}}, {{ 0.5f, 0.5f,-0.5f},{ 0, 0,-1}},
+};
+
+inline constexpr uint16_t kCubeIndices[] = {
+	 0, 1, 2,  0, 2, 3,      4, 5, 6,  4, 6, 7,
+	 8, 9,10,  8,10,11,     12,13,14, 12,14,15,
+	16,17,18, 16,18,19,     20,21,22, 20,22,23,
+};
+
+struct PushConstants { Mat4 model; float tint[4]; };
+
+// ---------------------------------------------------------------------------
+// Shared session state
+// ---------------------------------------------------------------------------
+
+struct SwapchainImage
+{
+	VkImage image;
+	VkImageView view;
+	VkImage foveationImage;
+	VkImageView foveationView;
+	VkFramebuffer framebuffer;
+	VkCommandBuffer commandBuffer;
+	VkFence fence;
+	VkBuffer uniformBuffer;
+	VkDeviceMemory uniformMemory;
+	void *uniformMapped;
+	VkDescriptorSet descriptorSet;
+};
+
+struct State
+{
+	XrInstance instance = XR_NULL_HANDLE;
+	XrSystemId systemId = XR_NULL_SYSTEM_ID;
+	XrSession session = XR_NULL_HANDLE;
+	XrSpace space = XR_NULL_HANDLE;
+	XrSessionState sessionState = XR_SESSION_STATE_UNKNOWN;
+	bool running = false;
+	bool exitRequested = false;
+
+	XrViewConfigurationView viewConfigs[2];
+	// STAGE is preferred because a standing game wants a floor-relative origin,
+	// but it depends on a configured play area and stops reporting a valid
+	// position without one. LOCAL always tracks, so it is kept as a fallback.
+	XrSpace localSpace = XR_NULL_HANDLE;
+	XrSpace viewSpace = XR_NULL_HANDLE;
+
+	// Head-locked UI overlay quad. The swapchain is allocated for the largest
+	// menu; a smaller imageRect carries the compact diagnostic/settings strip.
+	XrSwapchain debugSwapchain = XR_NULL_HANDLE;
+	std::vector<VkImage> debugImages;
+	int debugWidth = 0, debugHeight = 0;
+	int debugContentWidth = 0, debugContentHeight = 0;
+	VkBuffer debugStaging = VK_NULL_HANDLE;
+	VkDeviceMemory debugStagingMemory = VK_NULL_HANDLE;
+	void *debugStagingMapped = nullptr;
+	VkCommandBuffer debugCommand = VK_NULL_HANDLE;
+	VkFence debugFence = VK_NULL_HANDLE;
+	bool debugSubmissionPending = false;
+	bool debugVisible = false;
+	bool recordingVisible = false;
+	XrTime lastCompactDebugUploadTime = 0;
+	XrSwapchain swapchain = XR_NULL_HANDLE;
+	int64_t swapchainFormat = 0;
+	VkFormat attachmentFormat = VK_FORMAT_UNDEFINED;
+	uint32_t renderWidth = 0;
+	uint32_t renderHeight = 0;
+	int renderScaleRequestedPercent = 100;
+	int renderScaleSelectedPresetPercent = 100;
+	float renderScaleEffectivePercent = 100.0f;
+	uint32_t renderScaleRecommendedWidth = 0;
+	uint32_t renderScaleRecommendedHeight = 0;
+	uint32_t renderScaleRuntimeMaxWidth = 0;
+	uint32_t renderScaleRuntimeMaxHeight = 0;
+	int renderScaleFallbackReason = RENDER_SCALE_FALLBACK_NONE;
+	int previousRenderScaleFallbackRequestedPercent = 0;
+	int previousRenderScaleFallbackPercent = 0;
+	int previousRenderScaleFallbackReason = RENDER_SCALE_FALLBACK_NONE;
+
+	VkInstance vkInstance = VK_NULL_HANDLE;
+	VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+	VkDevice device = VK_NULL_HANDLE;
+	bool fragmentStoresAndAtomicsEnabled = false;
+	bool hasFoveationExt = false;
+	bool hasEyeTrackedFoveationExt = false;
+	bool fragmentDensityMapEnabled = false;
+	bool foveationSwapchainReady = false;
+	PFN_xrCreateFoveationProfileFB createFoveationProfile = nullptr;
+	PFN_xrDestroyFoveationProfileFB destroyFoveationProfile = nullptr;
+	PFN_xrUpdateSwapchainFB updateSwapchain = nullptr;
+	int requestedFoveationLevel =
+#ifdef __ANDROID__
+		FOVEATION_LEVEL_MEDIUM;
+#else
+		FOVEATION_LEVEL_OFF;
+#endif
+	VkImageView currentFoveationView = VK_NULL_HANDLE;
+	bool hasSpaceWarpExt = false;
+	bool spaceWarpReady = false;
+	bool spaceWarpEnabled = false;
+	bool spaceWarpFrameSubmitted = false;
+	bool spaceWarpHistoryValid = false;
+	uint32_t spaceWarpWidth = 0;
+	uint32_t spaceWarpHeight = 0;
+	VkFormat spaceWarpDepthFormat = VK_FORMAT_UNDEFINED;
+	XrSwapchain spaceWarpMotionSwapchain = XR_NULL_HANDLE;
+	XrSwapchain spaceWarpDepthSwapchain = XR_NULL_HANDLE;
+	std::vector<VkImageView> spaceWarpMotionViews;
+	std::vector<VkImageView> spaceWarpDepthViews;
+	VkImageView currentSpaceWarpMotionView = VK_NULL_HANDLE;
+	VkImageView currentSpaceWarpDepthView = VK_NULL_HANDLE;
+	uint32_t queueFamily = 0;
+	VkQueue queue = VK_NULL_HANDLE;
+
+	VkCommandPool commandPool = VK_NULL_HANDLE;
+	VkRenderPass renderPass = VK_NULL_HANDLE;
+	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+
+	VkImage depthImage = VK_NULL_HANDLE;
+	VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+	VkImageView depthView = VK_NULL_HANDLE;
+	VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
+
+	VkBuffer vertexBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory vertexMemory = VK_NULL_HANDLE;
+	VkBuffer indexBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory indexMemory = VK_NULL_HANDLE;
+
+	std::vector<SwapchainImage> images;
+
+	XrTime predictedDisplayTime = 0;
+	long long lastPredictedDisplayTimeNs = 0;
+	bool hasRefreshRateExt = false;
+	PFN_xrEnumerateDisplayRefreshRatesFB enumerateRefreshRates = nullptr;
+	PFN_xrGetDisplayRefreshRateFB getRefreshRate = nullptr;
+	PFN_xrRequestDisplayRefreshRateFB requestRefreshRate = nullptr;
+	bool refreshRateRequestAttempted = false;
+	int refreshRateRetryCount = 0;
+	XrTime nextRefreshRateRetryTime = 0;
+	float currentRefreshRateHz = kTargetDisplayRefreshRateHz;
+	// Runtime-configurable target (vr_settings "RefreshRate"); the constant
+	// above remains the safe default.
+	float targetRefreshRateHz = kTargetDisplayRefreshRateHz;
+	float elapsed = 0.0f;
+
+	// XR_EXT_performance_settings supplies hints rather than hard clock locks.
+	// Keep the requested menu value separate from the effective hint because
+	// the extension deliberately has no API for clearing a hint in-place.
+	bool hasPerformanceSettingsExt = false;
+	PFN_xrPerfSettingsSetPerformanceLevelEXT setPerformanceLevel = nullptr;
+	int requestedPerformanceMode = PERFORMANCE_MODE_SUSTAINED_HIGH;
+	int activePerformanceMode = -1;
+	// The headset-validated 125% profile holds 72 Hz with sustained CPU/GPU
+	// hints. Keep both domains on the thermally sustainable public OpenXR level;
+	// Boost remains an explicit short test rather than a shipping default.
+	int requestedGpuPerformanceMode = PERFORMANCE_MODE_SUSTAINED_HIGH;
+	int activeGpuPerformanceMode = -1;
+	bool gpuPerformanceHintSucceededThisSession = false;
+	bool cpuPerformanceHintSucceededThisSession = false;
+	bool cpuBoostActive = false;
+	bool boostThermallyBlocked = false;
+	int boostReturnMode = PERFORMANCE_MODE_AUTO;
+	XrTime boostExpiryDisplayTime = 0;
+	long long boostExpiryMonotonicNs = 0;
+	bool performanceAutoLogged = false;
+
+	// This port runs game logic and rendering on the same dedicated thread.
+	// XR_KHR_android_thread_settings lets the runtime identify that time-critical
+	// CPU thread without the application forcing a Linux scheduling policy.
+	bool hasAndroidThreadSettingsExt = false;
+#ifdef __ANDROID__
+	PFN_xrSetAndroidApplicationThreadKHR setAndroidApplicationThread = nullptr;
+#endif
+	uint32_t applicationMainThreadId = 0;
+	bool applicationMainThreadRegistered = false;
+
+	FrameRenderer frameRenderer = nullptr;
+	bool headPoseTrackedForFrame = false;
+	bool replayForwardViewActive = false;
+	VkPhysicalDeviceFeatures enabledFeatures{};
+	float maxSamplerAnisotropy = 1;
+	bool theaterMode = true;
+	XrMath::TheaterAnchor theaterAnchor;
+
+	// XR_META_performance_metrics is the authoritative Quest-side app timing
+	// source. Vulkan timestamps remain useful because they isolate this
+	// backend's command buffer and validate the runtime GPU number.
+	bool hasPerformanceMetricsExt = false;
+	bool hasBdControllerExt = false;
+	bool hasMetaTouchPlusExt = false;
+	bool hasFbTouchProExt = false;
+	bool hasHpMixedRealityExt = false;
+	bool hasColorSpaceExt = false;
+	bool hasLocalDimmingExt = false;
+	bool isPicoRuntime = false;
+	bool performanceMetricsEnabled = false;
+	PFN_xrEnumerateColorSpacesFB enumerateColorSpaces = nullptr;
+	PFN_xrSetColorSpaceFB setColorSpace = nullptr;
+	PFN_xrEnumeratePerformanceMetricsCounterPathsMETA
+		enumeratePerformanceCounterPaths = nullptr;
+	PFN_xrSetPerformanceMetricsStateMETA
+		setPerformanceMetricsState = nullptr;
+	PFN_xrQueryPerformanceMetricsCounterMETA
+		queryPerformanceCounter = nullptr;
+	XrPath appCpuFrameTimePath = XR_NULL_PATH;
+	XrPath appGpuFrameTimePath = XR_NULL_PATH;
+	float appCpuFrameTimeMs = 0.0f;
+	float appGpuFrameTimeMs = 0.0f;
+	bool appCpuFrameTimeValid = false;
+	bool appGpuFrameTimeValid = false;
+
+	// Input
+	XrActionSet actionSet = XR_NULL_HANDLE;
+	XrPath handPath[2] = { XR_NULL_PATH, XR_NULL_PATH };
+	XrAction gripPoseAction = XR_NULL_HANDLE;
+	XrAction aimPoseAction = XR_NULL_HANDLE;
+	XrSpace gripSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
+	XrSpace aimSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
+	XrAction thumbstickAction = XR_NULL_HANDLE;
+	XrAction hapticAction = XR_NULL_HANDLE;
+	XrAction triggerAction = XR_NULL_HANDLE;
+	XrAction squeezeAction = XR_NULL_HANDLE;
+	XrAction squeezeForceAction = XR_NULL_HANDLE;
+	XrAction trackpadAction = XR_NULL_HANDLE;
+	XrAction trackpadForceAction = XR_NULL_HANDLE;
+	XrAction trackpadTouchAction = XR_NULL_HANDLE;
+	XrAction thumbClickAction = XR_NULL_HANDLE;
+	XrAction aAction = XR_NULL_HANDLE;
+	XrAction bAction = XR_NULL_HANDLE;
+	XrAction xAction = XR_NULL_HANDLE;
+	XrAction yAction = XR_NULL_HANDLE;
+	XrAction menuAction = XR_NULL_HANDLE;
+	char activeInteractionProfilePath[256] = {};
+	int detectedController = VrControllerProfiles::CONTROLLER_QUEST_TOUCH;
+	bool detectedControllerKnown = false;
+	ControllerInput input = {};
+	bool inputSynced = false;
+};
+
+extern State g;
+
+// ---------------------------------------------------------------------------
+// Setup & Vulkan resource helpers (xr_vulkan_setup.cpp)
+// ---------------------------------------------------------------------------
+
+bool findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags properties, uint32_t *out);
+bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
+                  VkMemoryPropertyFlags properties,
+                  VkBuffer *buffer, VkDeviceMemory *memory);
+bool uploadThroughHostBuffer(const void *data, VkDeviceSize size,
+                             VkBufferUsageFlags usage,
+                             VkBuffer *buffer, VkDeviceMemory *memory);
+bool initialiseLoader(android_app *app);
+bool applyAndroidThreadSettings(const char *reason);
+bool createInstance(android_app *app);
+bool createVulkan(void);
+bool createSession(void);
+bool createSwapchain(void);
+bool createDepthBuffer(void);
+bool createRenderPass(void);
+bool createPipeline(void);
+bool createSwapchainImageViews(void);
+bool createPerImageBringupResources(void);
+
+// ---------------------------------------------------------------------------
+// OpenXR action & pose input (xr_vulkan_input.cpp)
+// ---------------------------------------------------------------------------
+
+bool createActions(void);
+void refreshActiveInteractionProfile(void);
+void clearInput(void);
+void syncInput(void);
+void locateTrackedPose(XrSpace actionSpace, XrSpace baseSpace, XrTime time,
+                       TrackedPose *out);
+void locateControllerPoses(XrSpace baseSpace, XrTime time);
+
+} // namespace detail
+} // namespace xrvk
