@@ -56,6 +56,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-audio-dsp
 	test-cd-stream-sync
 	test-gta3-ragdoll-rig
+	test-hrtf-profiles
 	test-minimal-profiler
 	test-mip-queue-policy
 	test-music-order

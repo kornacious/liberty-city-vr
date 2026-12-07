@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "QuestHrtfProfiles.h"
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__SSE2__) || defined(_M_X64)
@@ -23,14 +25,64 @@ struct Filter {
     bool active = false;
 };
 
-inline float Coefficient(const Ring &ring, int azimuth, int ear, int tap)
+inline std::atomic<int> &ActiveProfileStorage()
+{
+    static std::atomic<int> profile{int(QuestHrtfProfiles::HRTF_PROFILE_KEMAR)};
+    return profile;
+}
+
+inline QuestHrtfProfiles::CustomHrirTable &CustomTableStorage()
+{
+    static QuestHrtfProfiles::CustomHrirTable table;
+    return table;
+}
+
+inline void SetHeadProfile(QuestHrtfProfiles::HrtfHeadProfile profile)
+{
+    ActiveProfileStorage().store(int(QuestHrtfProfiles::ClampProfile(profile)), std::memory_order_relaxed);
+}
+
+inline QuestHrtfProfiles::HrtfHeadProfile GetHeadProfile()
+{
+    return QuestHrtfProfiles::ClampProfile(ActiveProfileStorage().load(std::memory_order_relaxed));
+}
+
+inline bool LoadCustomTable(const char *path, std::string *errorOut = nullptr)
+{
+    QuestHrtfProfiles::CustomHrirTable loaded;
+    if(!QuestHrtfProfiles::LoadCustomHrirFile(path, loaded, errorOut))
+        return false;
+    CustomTableStorage() = std::move(loaded);
+    return true;
+}
+
+inline bool HasCustomTable()
+{
+    return CustomTableStorage().loaded;
+}
+
+inline void ClearCustomTable()
+{
+    CustomTableStorage().loaded = false;
+    CustomTableStorage().samples.clear();
+}
+
+inline float Coefficient(const Ring &ring, int azimuth, int ear, int tap, bool useCustom)
 {
     azimuth %= ring.count;
     if(azimuth > ring.count / 2){
         azimuth = ring.count - azimuth;
         ear = 1 - ear;
     }
-    return float(Responses[ring.offset + azimuth][ear][tap]) / 32768.0f;
+    const int16_t raw = useCustom
+        ? CustomTableStorage().At(ring.offset + azimuth, ear, tap)
+        : Responses[ring.offset + azimuth][ear][tap];
+    return float(raw) / 32768.0f;
+}
+
+inline float Coefficient(const Ring &ring, int azimuth, int ear, int tap)
+{
+    return Coefficient(ring, azimuth, ear, tap, false);
 }
 
 inline void Build(Filter &filter, float left, float forward, float up, bool spatial)
@@ -46,7 +98,11 @@ inline void Build(Filter &filter, float left, float forward, float up, bool spat
         (std::atan2(double(up), horizontal) * Degrees + 40.0) / 10.0));
     const int low = int(elevation), high = std::min(13, low + 1);
     const float vertical = float(elevation - low);
+    const QuestHrtfProfiles::HrtfHeadProfile profile = GetHeadProfile();
+    const bool useCustom = (profile == QuestHrtfProfiles::HRTF_PROFILE_CUSTOM) && HasCustomTable();
+    const float timeScale = QuestHrtfProfiles::TimeScaleForProfile(profile);
     for(int ear = 0; ear < 2; ++ear){
+        float rawTaps[Taps];
         for(int tap = 0; tap < Taps; ++tap){
             float values[2];
             int row = 0;
@@ -55,12 +111,16 @@ inline void Build(Filter &filter, float left, float forward, float up, bool spat
                 const double bearing = azimuth * ring.count / 360.0;
                 const int first = int(bearing);
                 const float fraction = float(bearing - first);
-                const float a = Coefficient(ring, first, ear, tap);
-                const float b = Coefficient(ring, first + 1, ear, tap);
+                const float a = Coefficient(ring, first, ear, tap, useCustom);
+                const float b = Coefficient(ring, first + 1, ear, tap, useCustom);
                 values[row++] = a + (b - a) * fraction;
             }
+            rawTaps[tap] = values[0] + (values[1] - values[0]) * vertical;
+        }
+        for(int tap = 0; tap < Taps; ++tap){
             // Reverse the FIR to convolve contiguous, aligned history with SIMD.
-            filter.ear[ear][Taps - 1 - tap] = values[0] + (values[1] - values[0]) * vertical;
+            filter.ear[ear][Taps - 1 - tap] =
+                QuestHrtfProfiles::SampleScaledTap(rawTaps, Taps, tap, timeScale);
         }
     }
 }
