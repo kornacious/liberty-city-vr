@@ -213,11 +213,13 @@ static void GatherTests() {
 	fixture.model.numSpheres=1; fixture.model.spheres=&fixture.sphere; fixture.model.numBoxes=1; fixture.model.boxes=&fixture.box;
 	W::BeginGather(cache,W::Around(CVector(0,0,0),CVector(0,0,0),2)); W::GatherEntity(cache,&entity);
 	Check(cache.shapeCount==2,"gather retains COL spheres and boxes");
-	for(int exclusion=0;exclusion<4;++exclusion){
+	// GTA III has a single world area (no Vice City m_area interior filtering):
+	// test nonstatic, collision-disabled, and removed-from-world exclusions.
+	for(int exclusion=0;exclusion<3;++exclusion){
 		entity.type=exclusion==0?1:0; entity.isStatic=exclusion!=0; entity.bUsesCollision=exclusion!=1;
-		entity.bRemoveFromWorld=exclusion==2; entity.m_area=exclusion==3?1:0;
+		entity.bRemoveFromWorld=exclusion==2; entity.m_area=0;
 		W::BeginGather(cache,W::Around(CVector(0,0,0),CVector(0,0,0),2)); W::GatherEntity(cache,&entity);
-		Check(cache.shapeCount+cache.triangleCount==0,"nonstatic/disabled/removed/hidden-area entity excluded");
+		Check(cache.shapeCount+cache.triangleCount==0,"nonstatic/disabled/removed entity excluded");
 	}
 	entity=CEntity(); entity.model=&fixture.model; fixture.model.numBoxes=fixture.model.numSpheres=0;
 	fixture.faces.assign(W::MAX_PRIMITIVE_SCAN+10,CColTriangle{4,5,6}); fixture.faces.back()={0,1,2}; fixture.Sync();

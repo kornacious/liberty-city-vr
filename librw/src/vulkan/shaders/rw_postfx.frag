@@ -1,4 +1,6 @@
 #version 450
+precision highp int;
+precision highp float;
 #extension GL_EXT_multiview : require
 
 #ifndef RW_POSTFX_NATIVE

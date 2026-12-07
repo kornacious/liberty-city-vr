@@ -58,7 +58,7 @@ namespace QuestPda {
 namespace {
 
 using namespace QuestPdaLayout;
-static_assert(QuestPdaLayout::PageControllerDiagram == VR_MENU_PAGE_CONTROLLER_DIAGRAM,
+static_assert(static_cast<int>(QuestPdaLayout::PageControllerDiagram) == static_cast<int>(VR_MENU_PAGE_CONTROLLER_DIAGRAM),
               "PageControllerDiagram must match VR_MENU_PAGE_CONTROLLER_DIAGRAM");
 
 struct Plane {

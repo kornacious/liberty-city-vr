@@ -87,7 +87,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-ragdoll-support-reaction
 	test-ragdoll-torque
 	test-ragdoll-vehicle-impact
-	# test-ragdoll-world expects Vice City m_area interior filtering; excluded from GTA III CTest.
+	test-ragdoll-world
 	test-renderdoc-frame
 	test-replay-benchmark-view
 	test-save-compatibility

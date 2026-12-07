@@ -12,14 +12,14 @@ int main() {
 	using namespace QuestPdaLayout;
 
 	// 1. Verify PageId constants stay in lockstep with QuestSettingsMenu.h
-	static_assert(PageSettings == VR_MENU_PAGE_SETTINGS, "PageSettings mismatch");
-	static_assert(PageGraphics == VR_MENU_PAGE_GRAPHICS, "PageGraphics mismatch");
-	static_assert(PageRadio == VR_MENU_PAGE_RADIO, "PageRadio mismatch");
-	static_assert(PageCheats == VR_MENU_PAGE_CHEATS, "PageCheats mismatch");
-	static_assert(PageAudio == VR_MENU_PAGE_AUDIO, "PageAudio mismatch");
-	static_assert(PageTriPack == VR_MENU_PAGE_TRI_PACK, "PageTriPack mismatch");
-	static_assert(PagePda == VR_MENU_PAGE_PDA, "PagePda mismatch");
-	static_assert(PageControllerDiagram == VR_MENU_PAGE_CONTROLLER_DIAGRAM, "PageControllerDiagram mismatch");
+	static_assert(static_cast<int>(PageSettings) == static_cast<int>(VR_MENU_PAGE_SETTINGS), "PageSettings mismatch");
+	static_assert(static_cast<int>(PageGraphics) == static_cast<int>(VR_MENU_PAGE_GRAPHICS), "PageGraphics mismatch");
+	static_assert(static_cast<int>(PageRadio) == static_cast<int>(VR_MENU_PAGE_RADIO), "PageRadio mismatch");
+	static_assert(static_cast<int>(PageCheats) == static_cast<int>(VR_MENU_PAGE_CHEATS), "PageCheats mismatch");
+	static_assert(static_cast<int>(PageAudio) == static_cast<int>(VR_MENU_PAGE_AUDIO), "PageAudio mismatch");
+	static_assert(static_cast<int>(PageTriPack) == static_cast<int>(VR_MENU_PAGE_TRI_PACK), "PageTriPack mismatch");
+	static_assert(static_cast<int>(PagePda) == static_cast<int>(VR_MENU_PAGE_PDA), "PagePda mismatch");
+	static_assert(static_cast<int>(PageControllerDiagram) == static_cast<int>(VR_MENU_PAGE_CONTROLLER_DIAGRAM), "PageControllerDiagram mismatch");
 
 	// Every non-root settings page must map to one of the 8 top tabs.
 	for(int page = VR_MENU_PAGE_GRAPHICS; page <= VR_MENU_PAGE_CONTROLLER_DIAGRAM; ++page) {

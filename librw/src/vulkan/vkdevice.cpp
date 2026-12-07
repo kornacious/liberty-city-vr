@@ -6406,7 +6406,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		}
 		// The device itself belongs to OpenXR and is destroyed with the
 		// session, never here.
-		memset(&gvk, 0, sizeof(gvk));
+		gvk = Globals{};
 		return 1;
 
 	case DEVICEINIT:

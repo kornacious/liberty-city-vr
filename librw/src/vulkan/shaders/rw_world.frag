@@ -1,4 +1,6 @@
 #version 450
+precision highp int;
+precision highp float;
 
 #include "rw_common.glsl"
 #ifdef RW_WORLD_EARLY_DEPTH

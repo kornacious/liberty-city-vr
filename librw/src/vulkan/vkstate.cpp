@@ -756,7 +756,7 @@ stateInit(void)
 {
 	if(gs.initialised)
 		return 1;
-	memset(&gs, 0, sizeof(gs));
+	gs = State{};
 
 	VkDescriptorSetLayoutBinding sceneBindings[2] = {};
 	sceneBindings[0].binding = 0;
@@ -1285,7 +1285,7 @@ stateShutdown(void)
 	if(gs.textureLayout) vkDestroyDescriptorSetLayout(gvk.device, gs.textureLayout, nil);
 	if(gs.sceneLayout) vkDestroyDescriptorSetLayout(gvk.device, gs.sceneLayout, nil);
 
-	memset(&gs, 0, sizeof(gs));
+	gs = State{};
 }
 
 VkPipelineLayout
