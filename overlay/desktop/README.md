@@ -9,7 +9,9 @@ owned game data. No original assets belong in source/dependency bundles.
 ## Dependencies
 
 Use CMake 3.22.1+, Ninja, a C++17 compiler, Vulkan headers/loader and `glslc`.
-Windows uses MSVC Desktop C++ tools; Linux uses GCC or Clang and pthread/dl.
+Windows builds use the portable `llvm-mingw` UCRT x64 toolchain
+(`overlay/cmake/llvm-mingw-x64.cmake`, usable on both Windows and Linux hosts);
+Linux builds use GCC or Clang and pthread/dl.
 The existing pinned OpenXR SDK source fallback remains available, including
 `FETCHCONTENT_SOURCE_DIR_OPENXR_SDK` for offline builds.
 
@@ -29,13 +31,20 @@ bash tools/desktop/build-deps.sh "$PWD/.cache/desktop-deps" "$PWD/.cache/desktop
 
 On Windows, the manager builds missing dependencies automatically at the
 default prefix when **Desktop SDL3/FFmpeg prefix** is blank (reusing installed
-MSYS2 if present, or preparing verified portable MSYS2 and NASM tools in the
-workplace when pinned downloads are enabled). To build manually outside the
-manager, install MSYS2 with `make`, `nasm` and `diffutils`; the PowerShell
-wrapper imports the Visual Studio x64 compiler environment automatically:
+MSYS2 if present, or preparing verified portable `llvm-mingw`, MSYS2 and NASM
+tools in the workplace when pinned downloads are enabled). To build manually
+outside the manager, install MSYS2 with `make`, `nasm` and `diffutils` and pass
+your `llvm-mingw` UCRT directory (or set `LLVM_MINGW_ROOT`):
 
 ```powershell
-./tools/desktop/build-deps.ps1 -Cache "$PWD/.cache/desktop-deps" -Prefix "$PWD/.cache/desktop-deps/windows" -Bash C:/msys64/usr/bin/bash.exe
+./tools/desktop/build-deps.ps1 -Cache "$PWD/.cache/desktop-deps" -Prefix "$PWD/.cache/desktop-deps/windows" -Bash C:/msys64/usr/bin/bash.exe -LlvmMingw C:/LCVRBuild/.tools/llvm-mingw-20261202
+```
+
+To cross-build Windows dependencies from a Linux x64 host, set `LLVM_MINGW_ROOT`
+to the Linux `llvm-mingw` UCRT toolchain and run:
+
+```sh
+LLVM_MINGW_ROOT=/path/to/llvm-mingw bash tools/desktop/build-deps.sh "$PWD/.cache/desktop-deps" "$PWD/.cache/desktop-deps/windows" windows
 ```
 
 The game links FFmpeg libraries directly; it does not spawn `ffmpeg` during
@@ -147,12 +156,8 @@ Original Xbox audio, first-mission completion and saving. See [platform status](
 Broader native acceptance must cover Windows/VirtualDesktopXR and Linux/WiVRn,
 both X11 and native Wayland, controller bindings, audio routing, session/focus
 recovery, Classic/Xbox/Upstate and clean shutdown. WSL builds do not establish
-native Linux display or VR acceptance. Keep the migration fallback until that
-acceptance is complete:
-
-```text
-cmake -S overlay/windows -B out/windows-legacy -DLIBERTYVR_LEGACY_WINDOWS_BACKEND=ON
-```
+native Linux display or VR acceptance. The earlier Media Foundation/WASAPI
+fallback backend has been removed.
 
 Debug builds retain symbols. Windows retains DbgHelp crash stacks; Linux logs
 the last checkpoint and permits ordinary core-dump debugging with gdb. RenderDoc

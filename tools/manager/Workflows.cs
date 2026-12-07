@@ -496,12 +496,14 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
 
     private async Task Editor(ActionOptions options, CancellationToken token)
     {
+        LlvmMingwLayout? mingw = OperatingSystem.IsWindows()
+            ? await new LlvmMingwTools(settings, runner, log).Resolve(token)
+            : null;
         var cmake = tools.FindCMake();
-        await WindowsCompiler.Configure(runner, token);
         var bin = Path.GetDirectoryName(cmake)!;
         var ctest = Path.Combine(bin, "ctest" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var cpack = Path.Combine(bin, "cpack" + (OperatingSystem.IsWindows() ? ".exe" : ""));
-        var build = Path.Combine(settings.Workplace, OperatingSystem.IsWindows() ? "vehicle-editor-build" : "vehicle-editor-linux-build");
+        var build = Path.Combine(settings.Workplace, OperatingSystem.IsWindows() ? "vehicle-editor-mingw-build" : "vehicle-editor-linux-build");
         var cache = Path.Combine(build, "CMakeCache.txt");
         if (File.Exists(cache) && !File.ReadAllText(cache).Contains("CMAKE_GENERATOR:INTERNAL=Ninja", StringComparison.Ordinal))
         {
@@ -515,6 +517,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             throw new IOException("Editor output must be separate from the repository and its build directory.");
         Paths.NoLinks(build); Paths.NoLinks(output);
         List<string> arguments = ["-S", Path.Combine(settings.Repository, "tools/vehicle-editor"), "-B", build, "-DCMAKE_BUILD_TYPE=Release"];
+        if (mingw is not null) arguments.AddRange(LlvmMingwTools.CMakeArguments(settings.Repository, mingw));
         if(!string.IsNullOrWhiteSpace(settings.Python))arguments.Add("-DPython3_EXECUTABLE="+settings.Python);
         var managerRuntime = Path.Combine(settings.Workplace, "editor-manager-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(managerRuntime);
@@ -526,8 +529,8 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         arguments.Add("-DVEHICLE_EDITOR_MANAGER_RUNTIME=" + managerRuntime);
         if (!File.Exists(Path.Combine(build, "CMakeCache.txt")))
             arguments.AddRange(["-G", "Ninja"]);
-        var ninja = Path.Combine(bin, "ninja" + (OperatingSystem.IsWindows() ? ".exe" : ""));
-        if (File.Exists(ninja)) arguments.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
+        var ninja = tools.FindNinja(cmake);
+        if (ninja is not null) arguments.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
         await runner.Run(cmake, arguments, token: token);
         await runner.Run(cmake, ["--build", build, "--config", "Release", "--target", "liberty-vehicle-editor", "placement-tests", "placement-runtime-tests", "placement-process-tests", "speedometer-tests", "--parallel"], token: token);
         await runner.Run(ctest, ["--test-dir", build, "-C", "Release", "--output-on-failure"], token: token);

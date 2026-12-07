@@ -127,7 +127,8 @@ Launch it from the headset when ready.
 
 **Vehicle editor** builds and tests the C++ desktop editor, installs it into the
 workplace (or chosen output folder), and optionally creates a ZIP. Windows
-requires Visual Studio/Build Tools with the Desktop C++ workload. Linux needs a C++ compiler,
+uses the portable `llvm-mingw` UCRT x64 toolchain (resolved automatically when
+pinned tool downloads are enabled, or via `LLVM_MINGW_ROOT`/`PATH`), CMake and Ninja. Linux needs a C++ compiler,
 Ninja, OpenGL/X11/GLFW development dependencies. Device transfer is routed through
 the packaged manager; its embedded bridge needs configured Python 3 and ADB.
 

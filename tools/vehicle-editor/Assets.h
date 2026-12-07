@@ -24,7 +24,7 @@ inline std::string lower(std::string s) {
 }
 inline fs::path casePath(fs::path root, std::string relative) {
     std::replace(relative.begin(), relative.end(), '\\', '/');
-    for (auto &part : fs::path(relative)) {
+    for (const auto &part : fs::path(relative)) {
         std::string name = part.string();
         if (name == ".." || part.is_absolute())
             throw std::runtime_error("Unsafe asset path");

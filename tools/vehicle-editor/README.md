@@ -21,8 +21,9 @@ Open Liberty City VR Manager (`MANAGE.bat` or `dotnet run --project tools/manage
 ZIP packaging, then **Perform**. The manager builds four native test targets and runs them plus the synthetic
 device-bridge suite through CTest, then installs and packages the editor.
 
-Windows requires Visual Studio/Build Tools with the Desktop C++ workload and CMake 3.22+.
-Linux requires C++17, CMake, Ninja, OpenGL/X11 and GLFW development dependencies.
+Windows uses the portable `llvm-mingw` UCRT x64 toolchain (resolved automatically
+by the manager when pinned tool downloads are enabled, or via `LLVM_MINGW_ROOT`/`PATH`),
+CMake 3.22+ and Ninja. Linux requires C++17, CMake, Ninja, OpenGL/X11 and GLFW development dependencies.
 CMake can obtain pinned GLFW 3.3.8 if it is not installed. Builds are stored under
 the configured workplace; default installation is `<workplace>/vehicle-editor`.
 The manager runtime is included beside the editor in `manager/`.

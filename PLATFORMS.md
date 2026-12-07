@@ -25,9 +25,9 @@ the desktop games. Android storage, APK installation and ADB apply to standalone
 The shared [desktop implementation](overlay/desktop/README.md) uses SDL3 for
 windows, input, Vulkan surfaces and audio output, plus FFmpeg audio decoding.
 Windows and Linux reuse the same game, renderer, XR integration and spatial
-mixer. The previous Windows backend remains available as a migration fallback
-while broader desktop/runtime coverage is assessed. Linux builds
-under WSL do not establish native Linux VR support.
+mixer. Windows builds use the portable `llvm-mingw` (UCRT x64) toolchain on
+either Windows or Linux hosts. Linux builds under WSL do not establish native
+Linux VR support.
 
 In 0.9.5 the maintainer completed the main story, all payphone missions and the
 off-road missions on Windows PCVR with Original Xbox assets and Upstate Liberty enabled.
@@ -68,11 +68,9 @@ The implemented sequence is:
    consider PC-specific graphics features after feature parity is validated.
 
 The shared Vulkan/game source builds, logging/timing boundary, stereo math,
-OpenXR game lifecycle/input and Windows diagnostic/game entry points are implemented.
-The original Windows services provided local data/save paths, WASAPI effects
-output, Media Foundation music and local ACM ADPCM conversion; those audio
-services now remain in the optional legacy backend. Menus, New Game, tracking and
-music and clean engine/siren playback have been confirmed through VirtualDesktopXR.
+OpenXR game lifecycle/input and desktop diagnostic/game entry points are implemented.
+Menus, New Game, tracking, music and clean engine/siren playback have been confirmed
+through VirtualDesktopXR.
 Manager target selection, Windows toolchain checks, versioned local installation,
 launch and runtime diagnostics are implemented. Windows builds never invoke APK
 installation or ADB. A desktop eye preview provides ImGui/F1–F12 display options

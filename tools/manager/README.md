@@ -100,20 +100,26 @@ preserves unsaved options; Cancel discards them. The other headset asset/music,
 repair and update actions remain Quest workflows. Update PCVR by building and
 installing its target again; the **Update** page still updates official main and Quest.
 
-Configure Visual Studio Desktop C++ x64 tools, CMake (with CTest) and Ninja in
-**Settings**. For Vulkan headers, loader library and `glslc`, the manager uses
-your configured **Vulkan SDK directory**, an active `VULKAN_SDK` environment
-variable (or installed system Vulkan headers/loader/`glslc` packages on Linux),
-or automatically downloads and extracts the pinned, SHA256-checked portable
-LunarG Vulkan SDK (`1.4.363.1`) into `workplace/.tools/vulkan-sdk-1.4.363.1`
-when **Vulkan SDK directory** is blank and pinned tool downloads are enabled.
-On Windows, extraction uses LunarG's `copy_only=1` core mode without modifying
-the registry or system environment variables; a separate `glslc` path remains
-optional. The manager reads the Visual Studio compiler environment
-automatically. OpenXR uses the pinned, SHA256-checked 1.1.58 source loader and
+Configure CMake (with CTest) and Ninja in **Settings** (or reuse the CMake/Ninja
+installed with the Android SDK). For the Windows C++17 compiler, the manager uses
+`LLVM_MINGW_ROOT`, `x86_64-w64-mingw32-clang++` on `PATH`, or automatically
+downloads and extracts the pinned, SHA256-checked portable `llvm-mingw` UCRT x64
+toolchain (`20261202`) into `workplace/.tools/llvm-mingw-20261202` when pinned
+tool downloads are enabled — no Visual Studio installation is required. The same
+portable toolchain also allows cross-building Windows PCVR binaries and release
+installers on a Linux x64 host (skipping native Windows CTest execution). For
+Vulkan headers, loader library and `glslc`, the manager uses your configured
+**Vulkan SDK directory**, an active `VULKAN_SDK` environment variable (or
+installed system Vulkan headers/loader/`glslc` packages on Linux), or
+automatically downloads and extracts the pinned, SHA256-checked portable LunarG
+Vulkan SDK (`1.4.363.1`) into `workplace/.tools/vulkan-sdk-1.4.363.1` when
+**Vulkan SDK directory** is blank and pinned tool downloads are enabled. On
+Windows, extraction uses LunarG's `copy_only=1` core mode without modifying the
+registry or system environment variables; a separate `glslc` path remains
+optional. OpenXR uses the pinned, SHA256-checked 1.1.58 source loader and
 includes its license notices. Choose a local complete OpenXR-SDK source
 directory for offline builds, or allow the existing pinned download/cache
-workflow. MSVC and CMake/Ninja installation remain host prerequisites on Windows.
+workflow.
 
 The desktop build assembles fresh sources, compiles Release and always runs
 CPU/CLI checks. **Build renderer debug viewer (slower build)** defaults off in
@@ -235,7 +241,7 @@ see the [target transfer workflow](../vehicle-editor/README.md#quest-and-pcvr-ta
 
 | Page | Configuration and behavior |
 | --- | --- |
-| Build and install | Select Quest standalone, Windows PCVR or experimental Linux PCVR. Quest retains debug/release APK builds, optional data/radio conversion and SDK consent. Windows builds Release with local MSVC/CMake/Ninja/Vulkan, runs checks, optionally prepares local data, and installs a versioned desktop build. Linux uses the native Linux toolchain and the same versioned layout. |
+| Build and install | Select Quest standalone, Windows PCVR or experimental Linux PCVR. Quest retains debug/release APK builds, optional data/radio conversion and SDK consent. Windows builds Release with portable `llvm-mingw`/CMake/Ninja/Vulkan, runs checks, optionally prepares local data, and installs a versioned desktop build. Linux uses the native Linux toolchain and the same versioned layout (and can also cross-build Windows PCVR packages). |
 | Release installers | Build GitHub release Setup kits (`Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` and/or `Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz`) with matching `.sha256` checksums from a clean checkout. On Windows x64, creates the Windows installer natively and can build the Linux installer via WSL x86_64; on Linux x64, builds the Linux installer natively and can cross-build the Windows x64 installer using portable `llvm-mingw` (UCRT) with PE64 import validation (native Windows runtime checks are skipped on Linux). Uses pinned 7-Zip `26.06` (`7za.exe` / `7zz`, license, and `7z2606-src.tar.xz`) when override fields are left blank and tool downloads are enabled. Headless CLI: `--run CreateInstallers REQUEST.json`. |
 | Renderer debug viewer | Runs the desktop renderer with flycam controls or a batch scenario on Windows or Linux. See the [viewer guide](../../overlay/desktop/RENDER_DEBUG.md). |
 | Launch PCVR | Validate installed files, prepared data and active runtime, probe Vulkan/OpenXR, then run the game with isolated saves. Quit in-game to return; Cancel stops the process. |
@@ -320,7 +326,7 @@ Gradle 8.13, Platform 35, Build Tools 34.0.0, NDK 27.2.12479018 and CMake 3.22.1
 Linux needs Git installed. Automatic portable tool downloads support x64;
 other architectures need compatible configured tools. ffprobe is required for
 music, and Linux model conversion needs a C++ compiler. The editor needs desktop
-C++/OpenGL development tools (Visual Studio/Build Tools with Desktop C++ on Windows; C++, Ninja and X11/
+C++/OpenGL development tools (portable `llvm-mingw` UCRT x64 on Windows; C++, Ninja and X11/
 GLFW dependencies on Linux). No game data is downloaded by the manager.
 
 Auxiliary implementations and historical regression adapters are compiled into

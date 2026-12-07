@@ -1,10 +1,10 @@
 # Windows OpenXR/Vulkan development builds
 
-The default build now uses the [shared SDL3/FFmpeg desktop layer](../desktop/README.md).
+`overlay/windows` forwards directly to the [shared SDL3/FFmpeg desktop layer](../desktop/README.md).
 Build its pinned dependencies first and configure `LIBERTYVR_DESKTOP_PREFIX`.
-The earlier Win32/WASAPI/Media Foundation implementation remains available with
-`LIBERTYVR_LEGACY_WINDOWS_BACKEND=ON` during native acceptance. Historical
-Windows validation below applies to the implementation tested at that time.
+The earlier Win32/WASAPI/Media Foundation fallback backend has been removed;
+historical Windows validation notes below apply to the implementation tested at
+that time.
 
 Build and install now prepares independent PC and Original Xbox variants. Either
 can be the sole installation; see the [asset guide](../docs/QUEST_MODELSETS.md).
@@ -82,24 +82,28 @@ under its working directory's `.cache` for inspection.
 
 ## Build
 
-Use Windows x64, an MSVC-compatible C++17 toolchain (Visual Studio Desktop C++ tools), CMake 3.22.1
-or newer, Ninja and a Vulkan SDK providing headers, `vulkan-1.lib` and `glslc`.
-Use a CMake version that supports your installed Visual Studio, or build with
-Ninja inside its x64 developer terminal. From the source-kit root:
+Use Windows x64 (or a Linux x64 cross-compile host) with the portable
+`llvm-mingw` UCRT x64 toolchain (`overlay/cmake/llvm-mingw-x64.cmake`), CMake
+3.22.1 or newer, Ninja, and a Vulkan SDK providing headers, `vulkan-1.lib` and
+`glslc`. From the source-kit root:
 
 ```text
-cmake -S overlay/windows -B out/windows-pcvr -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBERTYVR_DESKTOP_PREFIX=PATH_TO_DESKTOP_DEPENDENCIES
+cmake -S overlay/windows -B out/windows-pcvr -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_TOOLCHAIN_FILE=overlay/cmake/llvm-mingw-x64.cmake ^
+  -DLLVM_MINGW_ROOT=C:/LCVRBuild/.tools/llvm-mingw-20261202 ^
+  -DLIBERTYVR_DESKTOP_PREFIX=PATH_TO_DESKTOP_DEPENDENCIES
 cmake --build out/windows-pcvr --parallel
 ctest --test-dir out/windows-pcvr --output-on-failure
 out\windows-pcvr\libertyvr-pcvr.exe --help
 ```
 
-For a Visual Studio generator, select x64 and add `--config Release` to the build
-and `-C Release` to CTest. The executable is then under `Release` in the build
-directory. `GLSLC` can explicitly select a shader compiler; normal SDK discovery
-uses `VULKAN_SDK`/PATH. `Vulkan_INCLUDE_DIR` and `Vulkan_LIBRARY` support an
-existing SDK in a custom location. Do not add an Android sysroot's entire include
-directory to MSVC: its C runtime headers are incompatible with Windows.
+The toolchain statically links `libc++`, `libunwind` and `winpthreads` against
+built-in Windows UCRT and emits `.pdb` debug symbols with LLD so `dbghelp`
+crash stack traces continue to work. `GLSLC` can explicitly select a host shader
+compiler; normal SDK discovery uses `VULKAN_SDK`/PATH. `Vulkan_INCLUDE_DIR` and
+`Vulkan_LIBRARY` support an existing SDK in a custom location. Do not add an
+Android sysroot's entire include directory to Windows builds: its C runtime
+headers are incompatible with Windows.
 
 CMake first tries an installed `OpenXR` CMake package. Otherwise it fetches the
 official OpenXR-SDK `release-1.1.58` source archive, checked against SHA256
@@ -143,10 +147,7 @@ isolated data copy. Do not share live writable saves with another game instance.
 Reassemble sources after changing patches/overlays; rebuild after source changes.
 
 The shared game integration includes head/controller tracking, VR menus, gameplay
-and spatial/HRTF sound effects. The default Windows build uses SDL3 and FFmpeg.
-The optional legacy backend uses event-driven WASAPI for 48 kHz stereo
-effects and Media Foundation for music. Retail IMA/MS ADPCM WAVs are decoded locally
-through Windows ACM to `audio-cache` under the user directory; originals stay intact.
+and spatial/HRTF sound effects using SDL3 audio output and FFmpeg decoding.
 Logs report output buffer exhaustion and longest mixer callback to help investigate
 crackle. Endpoint changes during playback currently require restarting the game.
 RenderDoc integration uses an already injected DLL and never loads one automatically.

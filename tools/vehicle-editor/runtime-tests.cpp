@@ -68,7 +68,7 @@ static VehicleViewCalibration *GetViewCalibration(int) {
 static VehicleCategoryCalibration *GetCategoryCalibration(CVehicle *) {
     return &category;
 }
-static int PlacementSet() {
+static int PlacementSet(int = 0) {
     return 0;
 }
 static float PlacementValue(int id, const char *key, float fallback) {
