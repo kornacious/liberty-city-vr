@@ -5035,6 +5035,8 @@ void
 setModernWaterEnabled(bool32 enabled)
 {
 	gvk.modernWater = enabled;
+	if(enabled && !gvk.inFrame)
+		ensureWaterNormalTexture();
 }
 
 void

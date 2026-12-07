@@ -1046,7 +1046,9 @@ stateInit(void)
 	if(gs.boneAlignment == 0)
 		gs.boneAlignment = 256;
 
-	if(!createWaterNormalTexture())
+	// Lazy-allocate the 256x256 procedural water normal map only when Modern Water
+	// is enabled; ensureWaterNormalTexture() creates it on demand if toggled ON later.
+	if(gvk.modernWater && !createWaterNormalTexture())
 		return 0;
 	if(!createWhiteTexture())
 		return 0;
@@ -1150,6 +1152,16 @@ stateInit(void)
 
 	VKLOG("pipeline state initialised");
 	return 1;
+}
+
+bool32
+ensureWaterNormalTexture(void)
+{
+	if(gs.waterView != VK_NULL_HANDLE)
+		return 1;
+	if(!gs.initialised || !gvk.device)
+		return 0;
+	return createWaterNormalTexture();
 }
 
 void

@@ -73,6 +73,16 @@ inline OcclusionParams ComputeOcclusionParams(float occlusion, float sampleRate 
 	return { alpha, gain };
 }
 
+// Subtle distance-based high-frequency air absorption for far-away world sources (> 35 m).
+// Returns an occlusion amount in [0.0, 0.45] that blends with explicit/cabin occlusion.
+inline float ComputeDistanceAirAbsorption(float distanceMetres)
+{
+	if(!std::isfinite(distanceMetres) || distanceMetres <= 35.0f)
+		return 0.0f;
+	const float t = std::min(1.0f, (distanceMetres - 35.0f) / 105.0f);
+	return t * 0.45f;
+}
+
 // Diegetic 3D car radio stereo balance in the game's LEFT-positive listener frame
 // (X left, Y forward, Z up). Turning the head shifts the dashboard radio across the
 // ears while preserving stereo width so music never collapses to mono.

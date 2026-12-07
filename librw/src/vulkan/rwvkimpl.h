@@ -697,6 +697,7 @@ void drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 void resetAtomicMotionHistory(void);
 
 bool32 stateInit(void);
+bool32 ensureWaterNormalTexture(void);
 void stateShutdown(void);
 
 // Builds (or returns a cached) pipeline for the given shader variant and

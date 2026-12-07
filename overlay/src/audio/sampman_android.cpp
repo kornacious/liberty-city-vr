@@ -150,10 +150,12 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			lpf.Reset();
 		}
 		float effectiveOcclusion = channel.spatial ? channel.occlusion : 0.0f;
-		if(channel.spatial && gCabinOccluded.load(std::memory_order_relaxed)){
+		if(channel.spatial){
 			const float distSq = channel.x * channel.x + channel.y * channel.y + channel.z * channel.z;
-			if(distSq > 1.8f * 1.8f)
+			if(gCabinOccluded.load(std::memory_order_relaxed) && distSq > 1.8f * 1.8f)
 				effectiveOcclusion = std::max(effectiveOcclusion, 0.55f);
+			if(distSq > 35.0f * 35.0f)
+				effectiveOcclusion = std::max(effectiveOcclusion, QuestAudioDsp::ComputeDistanceAirAbsorption(std::sqrt(distSq)));
 		}
 		const QuestAudioDsp::OcclusionParams occ =
 			QuestAudioDsp::ComputeOcclusionParams(effectiveOcclusion, float(gOutputRate));

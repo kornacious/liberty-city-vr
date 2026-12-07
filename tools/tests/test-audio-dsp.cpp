@@ -53,6 +53,15 @@ int main()
 	const OcclusionParams nanOcc = ComputeOcclusionParams(std::numeric_limits<float>::quiet_NaN());
 	check(nanOcc.alpha == 1.0f && nanOcc.gain == 1.0f, "NaN occlusion safely bypasses");
 
+	// 2b. Distance-based air absorption (> 35 m).
+	check(ComputeDistanceAirAbsorption(0.0f) == 0.0f, "near source has zero air absorption");
+	check(ComputeDistanceAirAbsorption(35.0f) == 0.0f, "threshold 35m has zero air absorption");
+	const float midAir = ComputeDistanceAirAbsorption(87.5f);
+	const float farAir = ComputeDistanceAirAbsorption(200.0f);
+	check(midAir > 0.15f && midAir < 0.30f, "mid-distance source has moderate air absorption");
+	check(std::fabs(farAir - 0.45f) < 1e-5f, "far source caps air absorption at 0.45");
+	check(ComputeDistanceAirAbsorption(std::numeric_limits<float>::quiet_NaN()) == 0.0f, "NaN distance safely returns 0");
+
 	// 3. Diegetic dashboard radio stereo balance (LEFT-positive X, forward Y).
 	const DashboardRadioGains center = ComputeDashboardRadioPan(0.0f, 1.0f);
 	check(std::fabs(center.leftGain - center.rightGain) < 1e-5f, "centered dash has balanced L/R");

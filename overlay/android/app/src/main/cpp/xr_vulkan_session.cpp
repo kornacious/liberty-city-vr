@@ -186,6 +186,7 @@ struct State
 	VkDevice device = VK_NULL_HANDLE;
 	bool fragmentStoresAndAtomicsEnabled = false;
 	bool hasFoveationExt = false;
+	bool hasEyeTrackedFoveationExt = false;
 	bool fragmentDensityMapEnabled = false;
 	bool foveationSwapchainReady = false;
 	PFN_xrCreateFoveationProfileFB createFoveationProfile = nullptr;
@@ -528,6 +529,11 @@ createInstance(android_app *app)
 		enabled.push_back(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME);
 		enabled.push_back(XR_FB_FOVEATION_VULKAN_EXTENSION_NAME);
 		enabled.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+		g.hasEyeTrackedFoveationExt = has(XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
+		if(g.hasEyeTrackedFoveationExt){
+			enabled.push_back(XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
+			LOGI("OpenXR runtime exposes %s", XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
+		}
 	}
 	g.hasSpaceWarpExt = has(XR_FB_SPACE_WARP_EXTENSION_NAME);
 	if(g.hasSpaceWarpExt)
