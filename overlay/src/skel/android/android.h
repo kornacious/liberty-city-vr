@@ -151,6 +151,8 @@ const PadInput &GetPadInput(void);
 void TriggerWeaponHaptic(int hand, float strength);
 // Differentiated haptic pulse (amplitude [0..1], frequency Hz, duration ms).
 void TriggerHapticPulse(int hand, float amplitude, float frequencyHz, float durationMs);
+// Apply a curated VR comfort preset (0=Seated, 1=Standard, 2=Full Physical) and persist to vr_settings.ini.
+void ApplyVrComfortPreset(int presetId);
 // Preferred display refresh rate in Hz; forwarded to the OpenXR session.
 void SetPreferredRefreshRate(int hz);
 int GetSupportedRefreshRates(int *outRates, int maxRates);

@@ -20,6 +20,9 @@
 #include "QuestHudNotifications.h"
 #include "QuestNativeSettings.h"
 #include "QuestSettingsMenu.h"
+#include "QuestAudio.h"
+#include "QuestHrtf.h"
+#include "VrComfortPresets.h"
 #include "VrControllerProfiles.h"
 #include "StandaloneDeviceProfile.h"
 #include "VrControllerDiagram.h"
@@ -1732,6 +1735,21 @@ LoadVrSettings(void)
 			50, ".\\vr_settings.ini"), 25), 300);
 	gQuestSnapTurnAngleDegrees = Min(Max(GetPrivateProfileIntA("VR",
 		"SnapTurnAngleDegrees", 30, ".\\vr_settings.ini"), 15), 90);
+	{
+		const int hrtfProf = GetPrivateProfileIntA("VR", "HrtfHeadProfile",
+			int(QuestHrtfProfiles::HRTF_PROFILE_KEMAR), ".\\vr_settings.ini");
+		const auto clampedHrtf = QuestHrtfProfiles::ClampProfile(hrtfProf);
+		if(clampedHrtf == QuestHrtfProfiles::HRTF_PROFILE_CUSTOM){
+			const char *storage = platform::storageRoot();
+			if(storage && storage[0]){
+				const std::string hrirPath = std::string(storage) + "/custom_hrtf.hrir";
+				QuestHrtf::LoadCustomTable(hrirPath.c_str());
+			}
+		}
+		QuestHrtf::SetHeadProfile(clampedHrtf);
+		const bool dash3d = GetPrivateProfileIntA("VR", "DashboardRadio3D", 0, ".\\vr_settings.ini") != 0;
+		QuestAudio::SetDashboardRadio3DEnabled(dash3d);
+	}
 	const int defaultPedPercent = 100;
 	const int defaultCarPercent = 100;
 	gTrafficPedPercent = Min(Max(GetPrivateProfileIntA("VR",
@@ -7612,6 +7630,19 @@ VrSnapTurnAngleDegrees(void)
 {
 	LoadVrSettings();
 	return gQuestSnapTurnAngleDegrees;
+}
+
+void
+ApplyVrComfortPreset(int presetId)
+{
+	LoadVrSettings();
+	const VrComfortPresets::ComfortPresetValues p =
+		VrComfortPresets::GetComfortPreset(VrComfortPresets::ClampPreset(presetId));
+	gQuestTurnMode = p.snapTurn ? QUEST_TURN_SNAP : QUEST_TURN_SMOOTH;
+	if(p.snapTurnDegrees >= 15 && p.snapTurnDegrees <= 90)
+		gQuestSnapTurnAngleDegrees = p.snapTurnDegrees;
+	SaveVrInteger("TurnMode", gQuestTurnMode);
+	SaveVrInteger("SnapTurnAngleDegrees", gQuestSnapTurnAngleDegrees);
 }
 
 int

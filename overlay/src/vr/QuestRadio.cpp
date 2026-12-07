@@ -5,6 +5,8 @@
 #include "VehiclePlacement.h"
 #include "ModelSets.h"
 #include "RadioBoardLayout.h"
+#include "QuestAudio.h"
+#include "QuestAudioDsp.h"
 #include "RadioBoardUi.h"
 #include "VrHapticProfiles.h"
 #include "RadioTitleMarquee.h"
@@ -328,6 +330,17 @@ bool Update(bool blocked) {
     Load(); const auto &input=androidgame::GetPadInput();
     double now=Now(); bool tap=false;
     Plane plane; bool available=!blocked && BuildPlane(plane);
+    if(QuestAudio::IsDashboardRadio3DEnabled()){
+        if(available){
+            CVector local;
+            QuestAudio::TranslateEntity(plane.origin, local);
+            const QuestAudioDsp::DashboardRadioGains gains =
+                QuestAudioDsp::ComputeDashboardRadioPan(local.x, local.y);
+            QuestAudio::SetDashboardRadioBalance(gains.leftGain, gains.rightGain);
+        } else {
+            QuestAudio::SetDashboardRadioBalance(1.0f, 1.0f);
+        }
+    }
     bool x=available && input.x;
     if(x && !xDown) xSince=now;
     if(!x && xDown && available && now-xSince<.30) tap=true;

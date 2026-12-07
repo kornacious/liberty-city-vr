@@ -15,4 +15,8 @@ void SetChannel2D(unsigned int channel, bool is2D);
 void SetChannelOcclusion(unsigned int channel, float occlusion);
 // Global closed-cabin state: applies subtle low-pass muffling to exterior 3D sounds (> 1.8m).
 void SetCabinOcclusion(bool closedCabin);
+// Diegetic 3D dashboard car radio stereo balance (opt-in via DashboardRadio3D=1 in vr_settings.ini).
+void SetDashboardRadio3DEnabled(bool enabled);
+bool IsDashboardRadio3DEnabled();
+void SetDashboardRadioBalance(float leftGain, float rightGain);
 }

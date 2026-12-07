@@ -71,6 +71,9 @@ static AndroidChannel gChannels[MAXCHANNELS + MAX2DCHANNELS];
 static QuestHrtf::History gHrtfHistory[MAXCHANNELS + MAX2DCHANNELS];
 static QuestAudioDsp::OnePoleLowPass gOcclusionLpf[MAXCHANNELS + MAX2DCHANNELS];
 static std::atomic<bool> gCabinOccluded{false};
+static std::atomic<bool> gDashboardRadio3D{false};
+static std::atomic<float> gDashboardRadioLeft{1.0f};
+static std::atomic<float> gDashboardRadioRight{1.0f};
 static std::mutex gMixerMutex;
 static bool gOutputOpen = false;
 static uint8 *gRawSamples = nullptr;
@@ -343,10 +346,14 @@ applyStreamVolume(uint8 stream)
 	// SetStreamedVolumeAndPan stores an already game-scaled gain below; this
 	// helper only turns its 0..127 level and pan into MediaPlayer L/R gains.
 	const float gain = float(gStreamVolume[stream]) / float(MAX_VOLUME);
-	const float left = gain * (gStreamPan[stream] <= 63 ? 1.0f :
+	float left = gain * (gStreamPan[stream] <= 63 ? 1.0f :
 		float(127 - gStreamPan[stream]) / 64.0f);
-	const float right = gain * (gStreamPan[stream] >= 63 ? 1.0f :
+	float right = gain * (gStreamPan[stream] >= 63 ? 1.0f :
 		float(gStreamPan[stream]) / 63.0f);
+	if(stream == 0 && gDashboardRadio3D.load(std::memory_order_relaxed)){
+		left = std::min(1.0f, std::max(0.0f, left * gDashboardRadioLeft.load(std::memory_order_relaxed)));
+		right = std::min(1.0f, std::max(0.0f, right * gDashboardRadioRight.load(std::memory_order_relaxed)));
+	}
 	platform::audioSetStreamVolume(stream, left, right);
 }
 
@@ -377,6 +384,40 @@ void
 QuestAudio::SetCabinOcclusion(bool closedCabin)
 {
 	gCabinOccluded.store(closedCabin, std::memory_order_relaxed);
+}
+
+void
+QuestAudio::SetDashboardRadio3DEnabled(bool enabled)
+{
+	const bool prev = gDashboardRadio3D.exchange(enabled, std::memory_order_relaxed);
+	if(prev != enabled){
+		if(!enabled){
+			gDashboardRadioLeft.store(1.0f, std::memory_order_relaxed);
+			gDashboardRadioRight.store(1.0f, std::memory_order_relaxed);
+		}
+		applyStreamVolume(0);
+	}
+}
+
+bool
+QuestAudio::IsDashboardRadio3DEnabled()
+{
+	return gDashboardRadio3D.load(std::memory_order_relaxed);
+}
+
+void
+QuestAudio::SetDashboardRadioBalance(float leftGain, float rightGain)
+{
+	const float clampedL = std::isfinite(leftGain) ? std::min(1.25f, std::max(0.0f, leftGain)) : 1.0f;
+	const float clampedR = std::isfinite(rightGain) ? std::min(1.25f, std::max(0.0f, rightGain)) : 1.0f;
+	const float prevL = gDashboardRadioLeft.load(std::memory_order_relaxed);
+	const float prevR = gDashboardRadioRight.load(std::memory_order_relaxed);
+	if(std::fabs(clampedL - prevL) > 0.01f || std::fabs(clampedR - prevR) > 0.01f){
+		gDashboardRadioLeft.store(clampedL, std::memory_order_relaxed);
+		gDashboardRadioRight.store(clampedR, std::memory_order_relaxed);
+		if(gDashboardRadio3D.load(std::memory_order_relaxed))
+			applyStreamVolume(0);
+	}
 }
 
 cSampleManager::cSampleManager(void)
