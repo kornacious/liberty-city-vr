@@ -33,6 +33,7 @@
 #include "FileMgr.h"
 #include "ModelSets.h"
 #include "QuestUpstate.h"
+#include "VrHapticProfiles.h"
 #include "Zones.h"
 #include "World.h"
 #include "vulkan/rwvk.h"
@@ -2932,7 +2933,9 @@ void Update(bool blocked) {
 				gPointerY = py;
 
 				if(gTouch[hand].touching && !gWasTouching[hand]) {
-					androidgame::TriggerWeaponHaptic(hand, 0.16f);
+					const VrHapticProfiles::HapticPulse p =
+						VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_HOVER);
+					androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
 				}
 				gWasTouching[hand] = gTouch[hand].touching;
 
@@ -2969,7 +2972,9 @@ void Update(bool blocked) {
 				gWasTouching[hand] = false;
 			}
 			if(press.kind != HitTarget::None && !activated) {
-				androidgame::TriggerWeaponHaptic(hand, 0.32f);
+				const VrHapticProfiles::HapticPulse p =
+					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
+				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
 				ActivateHit(press, px, py, sourceIndices);
 				activated = true;
 			}

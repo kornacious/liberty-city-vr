@@ -149,6 +149,8 @@ void SetPadInput(const PadInput &input);
 const PadInput &GetPadInput(void);
 // Weapon-fire vibration on one controller; forwarded to the OpenXR session.
 void TriggerWeaponHaptic(int hand, float strength);
+// Differentiated haptic pulse (amplitude [0..1], frequency Hz, duration ms).
+void TriggerHapticPulse(int hand, float amplitude, float frequencyHz, float durationMs);
 // Preferred display refresh rate in Hz; forwarded to the OpenXR session.
 void SetPreferredRefreshRate(int hz);
 int GetSupportedRefreshRates(int *outRates, int maxRates);

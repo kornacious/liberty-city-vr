@@ -295,6 +295,7 @@ struct State
 	bool hasBdControllerExt = false;
 	bool hasMetaTouchPlusExt = false;
 	bool hasFbTouchProExt = false;
+	bool hasHpMixedRealityExt = false;
 	bool hasColorSpaceExt = false;
 	bool hasLocalDimmingExt = false;
 	bool isPicoRuntime = false;
@@ -540,6 +541,9 @@ createInstance(android_app *app)
 	g.hasFbTouchProExt = has(XR_FB_TOUCH_CONTROLLER_PRO_EXTENSION_NAME);
 	if(g.hasFbTouchProExt)
 		enabled.push_back(XR_FB_TOUCH_CONTROLLER_PRO_EXTENSION_NAME);
+	g.hasHpMixedRealityExt = has(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
+	if(g.hasHpMixedRealityExt)
+		enabled.push_back(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
 	if(StandaloneDeviceProfile::IsCurrentAndroidPico()){
 		g.hasColorSpaceExt = has(XR_FB_COLOR_SPACE_EXTENSION_NAME);
 		if(g.hasColorSpaceExt)
@@ -1213,6 +1217,50 @@ createActions(void)
 		{ g.yAction,             "/user/hand/left/input/b/click" },
 	};
 
+	// HTC Vive Wand: maps trackpad to thumbstick locomotion/turning and squeeze/click to grip.
+	const Binding viveBindings[] = {
+		{ g.gripPoseAction,   "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,   "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,    "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,    "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,     "/user/hand/left/output/haptic" },
+		{ g.hapticAction,     "/user/hand/right/output/haptic" },
+		{ g.thumbstickAction, "/user/hand/left/input/trackpad" },
+		{ g.thumbstickAction, "/user/hand/right/input/trackpad" },
+		{ g.thumbClickAction, "/user/hand/left/input/trackpad/click" },
+		{ g.thumbClickAction, "/user/hand/right/input/trackpad/click" },
+		{ g.triggerAction,    "/user/hand/left/input/trigger/value" },
+		{ g.triggerAction,    "/user/hand/right/input/trigger/value" },
+		{ g.squeezeAction,    "/user/hand/left/input/squeeze/click" },
+		{ g.squeezeAction,    "/user/hand/right/input/squeeze/click" },
+		{ g.menuAction,       "/user/hand/left/input/menu/click" },
+		{ g.bAction,          "/user/hand/right/input/menu/click" },
+	};
+
+	// Windows Mixed Reality motion controllers: thumbsticks + trackpad click as primary face buttons.
+	const Binding wmrBindings[] = {
+		{ g.gripPoseAction,   "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,   "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,    "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,    "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,     "/user/hand/left/output/haptic" },
+		{ g.hapticAction,     "/user/hand/right/output/haptic" },
+		{ g.thumbstickAction, "/user/hand/left/input/thumbstick" },
+		{ g.thumbstickAction, "/user/hand/right/input/thumbstick" },
+		{ g.thumbClickAction, "/user/hand/left/input/thumbstick/click" },
+		{ g.thumbClickAction, "/user/hand/right/input/thumbstick/click" },
+		{ g.trackpadAction,   "/user/hand/left/input/trackpad" },
+		{ g.trackpadAction,   "/user/hand/right/input/trackpad" },
+		{ g.triggerAction,    "/user/hand/left/input/trigger/value" },
+		{ g.triggerAction,    "/user/hand/right/input/trigger/value" },
+		{ g.squeezeAction,    "/user/hand/left/input/squeeze/click" },
+		{ g.squeezeAction,    "/user/hand/right/input/squeeze/click" },
+		{ g.aAction,          "/user/hand/right/input/trackpad/click" },
+		{ g.xAction,          "/user/hand/left/input/trackpad/click" },
+		{ g.menuAction,       "/user/hand/left/input/menu/click" },
+		{ g.bAction,          "/user/hand/right/input/menu/click" },
+	};
+
 	const Binding simpleBindings[] = {
 		{ g.gripPoseAction, "/user/hand/left/input/grip/pose" },
 		{ g.gripPoseAction, "/user/hand/right/input/grip/pose" },
@@ -1250,6 +1298,17 @@ createActions(void)
 		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
 			acceptedProfiles++;
 	}
+	if(g.hasHpMixedRealityExt){
+		if(suggestProfile("/interaction_profiles/hp/mixed_reality_controller",
+		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+			acceptedProfiles++;
+	}
+	if(suggestProfile("/interaction_profiles/htc/vive_controller",
+	                  viveBindings, sizeof(viveBindings)/sizeof(viveBindings[0])))
+		acceptedProfiles++;
+	if(suggestProfile("/interaction_profiles/microsoft/motion_controller",
+	                  wmrBindings, sizeof(wmrBindings)/sizeof(wmrBindings[0])))
+		acceptedProfiles++;
 	if(suggestProfile("/interaction_profiles/khr/simple_controller",
 	                  simpleBindings, sizeof(simpleBindings)/sizeof(simpleBindings[0])))
 		acceptedProfiles++;

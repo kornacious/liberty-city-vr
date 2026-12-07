@@ -99,7 +99,9 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-upstate-package
 	test-vehicle-capture-off
 	test-visualization-debug
+	test-vr-comfort-presets
 	test-vr-crouch-view
+	test-vr-haptic-profiles
 	test-world-backface
 	test-world-billboards
 	test-world-occlusion

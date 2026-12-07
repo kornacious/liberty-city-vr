@@ -10,6 +10,7 @@
 #include "Pools.h"
 #include "Wanted.h"
 #include "VrBodyIK.h"
+#include "VrHapticProfiles.h"
 
 #include "android.h"
 #include "Camera.h"
@@ -3592,8 +3593,12 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 {
 	gActiveFire = true;
 	gActiveFireHand = hand;
-	// 0.4.1 PC parity: controller kick on every shot.
-	androidgame::TriggerWeaponHaptic(hand, 0.8f);
+	// Differentiated weapon-class recoil envelope (light pistol/SMG vs rifle vs shotgun/sniper/launcher).
+	{
+		const VrHapticProfiles::HapticPulse pulse =
+			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::ClassifyWeaponHaptic(weaponType));
+		androidgame::TriggerHapticPulse(hand, pulse.amplitude, pulse.frequencyHz, pulse.durationMs);
+	}
 	gActiveFireWeaponType = weaponType;
 	gActiveFireSource = source;
 	gActiveFireDirection = direction;

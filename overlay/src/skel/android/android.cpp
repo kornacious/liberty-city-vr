@@ -685,6 +685,12 @@ TriggerWeaponHaptic(int hand, float strength)
 }
 
 void
+TriggerHapticPulse(int hand, float amplitude, float frequencyHz, float durationMs)
+{
+	xrvk::triggerHaptic(hand, amplitude, frequencyHz, durationMs);
+}
+
+void
 SetPreferredRefreshRate(int hz)
 {
 	xrvk::setPreferredDisplayRefreshRate((float)hz);
