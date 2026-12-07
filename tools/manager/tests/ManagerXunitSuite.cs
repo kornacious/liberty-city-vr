@@ -103,4 +103,7 @@ public sealed class ManagerXunitSuite
 
     [Fact]
     public void HrirTool() => HrirToolChecks.Run();
+
+    [Fact]
+    public void VisualRegression() => VisualRegressionChecks.Run();
 }

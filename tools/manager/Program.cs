@@ -107,6 +107,35 @@ internal static class Program
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
+        if (args.Length >= 4 && args[0] == "--regression-check")
+        {
+            using var log = new PrivateLog();
+            try
+            {
+                var mode = args[1];
+                var baselinePath = Path.GetFullPath(args[2]);
+                var candidatePath = Path.GetFullPath(args[3]);
+                Paths.NoLinks(baselinePath);
+                Paths.NoLinks(candidatePath);
+                if (mode == "metrics")
+                {
+                    var baseline = VisualRegressionTool.LoadMetricsJson(baselinePath);
+                    var candidate = VisualRegressionTool.LoadMetricsJson(candidatePath);
+                    var result = VisualRegressionTool.CompareMetrics(baseline, candidate);
+                    Console.WriteLine(result.Summary);
+                    return result.Passed ? 0 : 1;
+                }
+                if (mode == "image")
+                {
+                    var result = VisualRegressionTool.ComparePpmImages(baselinePath, candidatePath);
+                    Console.WriteLine(result.Summary);
+                    return result.Passed ? 0 : 1;
+                }
+                Console.Error.WriteLine("Usage: --regression-check metrics BASE.json CAND.json | image BASE.ppm CAND.ppm");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
         if (args.Length is 3 or 4 && args[0] == "--hrtf")
         {
             using var log = new PrivateLog();
@@ -246,6 +275,7 @@ internal static class Program
                 --export-diagnostics [ZIP] Export a privacy-filtered diagnostics ZIP (logs, settings, status).
                 --vehicle-bridge MODE ...  Validate or format vehicle_placements.*.ini without Python.
                 --hrtf MODE ...            Validate .hrir tables or convert AES69 .sofa to custom_hrtf.hrir.
+                --regression-check MODE .. Compare draw-call/GPU JSON or PPM screenshot baselines.
                 --dev CMD [ARGS...]        Maintainer CLI: patch-status, patch-check RE3_DIR, patch-split PATCH, doctor.
                 --privacy MODE [FILE]      staged, message, history, pre-push, install-hooks.
                 Auxiliary modules require their Python 3, PowerShell 7 or Bash runtime.

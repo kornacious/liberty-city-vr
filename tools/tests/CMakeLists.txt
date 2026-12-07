@@ -55,6 +55,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-ambient-camera
 	test-audio-dsp
 	test-cd-stream-sync
+	test-drawcall-budget
 	test-gta3-ragdoll-rig
 	test-hrtf-profiles
 	test-minimal-profiler

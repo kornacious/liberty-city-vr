@@ -35,8 +35,10 @@ jobs:
           git -C /tmp/re3 fetch --depth 1 origin b050e1cc63b1869e6b514ab2f1a00ef4969e0c84
           git -C /tmp/re3 checkout --detach FETCH_HEAD
 
-      - name: Verify patch series applies cleanly
-        run: dotnet run --project tools/manager -c Release -- --tool tools/tests/test-patch-series.py -- /tmp/re3
+      - name: Verify patch series status and clean apply
+        run: |
+          dotnet run --project tools/manager -c Release -- --dev patch-status
+          dotnet run --project tools/manager -c Release -- --dev patch-check /tmp/re3
 
   manager-and-setup:
     name: Manager & Setup (${{ matrix.os }})
@@ -146,3 +148,85 @@ jobs:
 
       - name: Build Android Debug APK (compile check only)
         run: gradle -p /tmp/re3/android :app:assembleDebug --no-daemon --console=plain
+
+  linux-pcvr-check:
+    name: Linux PCVR Compile & Desktop CTest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux PCVR build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build clang pkg-config git curl \
+            libvulkan-dev glslc mesa-vulkan-drivers \
+            libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
+            libopenxr-dev libgl-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxext-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Cache pinned SDL3 3.4.16 prefix
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: /tmp/lcvr-linux-prefix
+          key: sdl3-3.4.16-ubuntu-latest-v1
+
+      - name: Build pinned SDL3 3.4.16 into prefix
+        if: steps.cache-sdl3.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch release-3.4.16 https://github.com/libsdl-org/SDL.git /tmp/sdl3-src
+          cmake -S /tmp/sdl3-src -B /tmp/sdl3-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/tmp/lcvr-linux-prefix \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build /tmp/sdl3-build --parallel 4
+          cmake --install /tmp/sdl3-build
+          mkdir -p /tmp/lcvr-linux-prefix/share/libertyvr-dependencies
+          cp /tmp/sdl3-src/LICENSE.txt /tmp/lcvr-linux-prefix/share/libertyvr-dependencies/SDL3-LICENSE.txt
+
+      - name: Assemble clean re3 + patches + overlay + librw tree
+        run: |
+          git init /tmp/re3
+          git -C /tmp/re3 remote add origin https://github.com/mrxenginner/re3.git
+          git -C /tmp/re3 fetch --depth 1 origin b050e1cc63b1869e6b514ab2f1a00ef4969e0c84
+          git -C /tmp/re3 checkout --detach FETCH_HEAD
+          for p in patches/*.patch; do
+            git -C /tmp/re3 apply --check "${GITHUB_WORKSPACE}/${p}"
+            git -C /tmp/re3 apply "${GITHUB_WORKSPACE}/${p}"
+          done
+          cp -a overlay/. /tmp/re3/
+          mkdir -p /tmp/re3/vendor/librw
+          cp -a librw/. /tmp/re3/vendor/librw/
+
+      - name: Configure Linux PCVR build
+        run: |
+          cmake -S /tmp/re3/desktop -B /tmp/pcvr-out -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DLIBERTYVR_DESKTOP_PREFIX=/tmp/lcvr-linux-prefix \
+            -DLIBERTYVR_RE3_ROOT=/tmp/re3 \
+            -DLIBERTYVR_BUILD_RENDER_DEBUG=OFF \
+            -DLIBERTYVR_THIN_LTO=OFF \
+            -DBUILD_TESTING=ON
+
+      - name: Build Linux PCVR targets and desktop tests
+        run: |
+          cmake --build /tmp/pcvr-out --parallel 4 --target \
+            libertyvr-pcvr libertyvr-game \
+            text-token-tests asset-variant-tests desktop-settings-path-tests \
+            release-update-tests desktop-audio-tests pcvr-core-tests vr-input-profiles-tests
+
+      - name: Run Linux PCVR non-GPU desktop CTests
+        run: |
+          ctest --test-dir /tmp/pcvr-out --output-on-failure --parallel 4 \
+            -E "desktop-streaming|pcvr-upstate"
+
+      - name: Software Vulkan (Lavapipe) renderer probe smoke check
+        continue-on-error: true
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: /tmp/pcvr-out/libertyvr-pcvr --renderer-probe
