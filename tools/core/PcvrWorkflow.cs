@@ -175,9 +175,8 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         var mingwTools = new LlvmMingwTools(settings, runner, log);
         LlvmMingwLayout? mingw = resolveMingw ? await mingwTools.Resolve(token) : null;
         var tools = new Toolchain(settings, runner, log);
-        var cmake = tools.FindCMake();
-        var ninja = tools.FindNinja(cmake);
-        if (ninja is null) throw new IOException("Install Ninja or select a CMake installation that includes it.");
+        var cmake = await tools.EnsureCMake(token);
+        var ninja = await tools.EnsureNinja(cmake, token);
         return (cmake, ninja, mingw);
     }
     private async Task<(string Cmake, string Ninja, string Include, string Library, string Shader, LlvmMingwLayout? Mingw)> FindTools(CancellationToken token)
@@ -325,9 +324,24 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
     internal async Task<bool> CheckSetupTools(CancellationToken token)
     {
         RequireHost();
-        var (cmake, _, _) = await FindBuildTools(token, resolveMingw: false);
-        if (!File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, HostExecutable("ctest"))))
-            throw new IOException("Install CMake with CTest.");
+        bool buildToolsReady;
+        if (Linux)
+        {
+            var (cmake, _, _) = await FindBuildTools(token, resolveMingw: false);
+            if (!File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, HostExecutable("ctest"))))
+                throw new IOException("Install CMake with CTest.");
+            buildToolsReady = true;
+        }
+        else
+        {
+            var tools = new Toolchain(settings, runner, log);
+            var cmakeReady = tools.CheckCMake();
+            var cmake = cmakeReady ? tools.TryFindCMake() : null;
+            if (cmake is not null && !File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, HostExecutable("ctest"))))
+                throw new IOException("Install CMake with CTest.");
+            var ninjaReady = tools.CheckNinja(cmake);
+            buildToolsReady = cmakeReady && ninjaReady;
+        }
         var compilerReady = Linux || new LlvmMingwTools(settings, runner, log).Check();
         var vulkanReady = await new VulkanSdkTools(settings, runner, log, target).Check(token);
         var depsReady = HasDependencies(Prefix, Linux);
@@ -351,7 +365,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
                 }
             }
         }
-        return compilerReady && vulkanReady && depsReady;
+        return buildToolsReady && compilerReady && vulkanReady && depsReady;
     }
 
     private async Task EnsureDependencies(string cmake, string ninja, LlvmMingwLayout? mingw, CancellationToken token)

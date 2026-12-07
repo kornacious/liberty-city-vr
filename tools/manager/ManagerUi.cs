@@ -193,7 +193,7 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Note("Build, test and install the native vehicle editor.");
                 Field("Editor output (blank: workplace/vehicle-editor)", options.EditorOutput, v => options.EditorOutput = v, OpenMode.Directory, false);
                 Toggle("Create a ZIP package", options.PackageEditor, v => options.PackageEditor = v);
-                Note("Windows: portable llvm-mingw UCRT x64 (auto-downloaded or LLVM_MINGW_ROOT), CMake and Ninja. Linux: C++, Ninja and GLFW build dependencies."); break;
+                Note("Windows: portable llvm-mingw UCRT x64, CMake and Ninja (auto-downloaded if not installed). Linux: C++, CMake, Ninja and GLFW build dependencies."); break;
             case 2:
                 music = new MusicManagementView(app, options, draft); form.Add(music);
                 readFields.Add(() => music.ReadOptions(options));

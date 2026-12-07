@@ -199,12 +199,12 @@ public sealed class OriginalXboxModels(ManagerSettings settings, ICommandRunner 
             ? await new LlvmMingwTools(settings, runner, log).Resolve(token)
             : null;
         var tools = new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log);
-        var cmake = tools.FindCMake();
+        var cmake = await tools.EnsureCMake(token);
         var build = Path.Combine(buildRoot ?? settings.Workplace, crossWindows ? "original-xbox/converter-win-x64" : "original-xbox/converter");
         var args = new List<string> { "-S", Path.Combine(settings.Repository, "tools/modelsets"), "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release" };
         if (mingw is not null) args.AddRange(LlvmMingwTools.CMakeArguments(settings.Repository, mingw));
-        var ninja = tools.FindNinja(cmake);
-        if (ninja is not null) args.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
+        var ninja = await tools.EnsureNinja(cmake, token);
+        args.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
         await runner.Run(cmake, args, token: token);
         await runner.Run(cmake, ["--build", build, "--config", "Release", "--parallel", "4"], token: token);
         var output = Path.Combine(build, "xbox-convert" + (windows ? ".exe" : ""));

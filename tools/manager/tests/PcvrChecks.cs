@@ -206,6 +206,51 @@ internal static class PcvrChecks
             }
             Check(PcvrWorkflow.HasDependencies(mingwPrefix,linux:false));
         });
+        await test("Portable CMake and Ninja resolve cached, auto-download, corrupt-hash and cancellation states",async()=>
+        {
+            using var log=new PrivateLog();
+            var runner=new CommandRunner(log);
+            var buildWork=Path.Combine(fixture,"portable-cmake-ninja-work");
+            Directory.CreateDirectory(buildWork);
+            var baseSettings=settings with { Workplace=buildWork, CMake="", AllowToolDownloads=false };
+            var disabled=new Toolchain(baseSettings,runner,log);
+            try { disabled.CheckCMake(checkEnvironment:false); throw new Exception("Expected missing CMake rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("CMake")); }
+            try { disabled.CheckNinja(null,checkEnvironment:false); throw new Exception("Expected missing Ninja rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("Ninja")); }
+            var auto=new Toolchain(baseSettings with { AllowToolDownloads=true },runner,log);
+            if (OperatingSystem.IsWindows())
+            {
+                Check(!auto.CheckCMake(checkEnvironment:false));
+                Check(!auto.CheckNinja(null,checkEnvironment:false));
+                // Cached portable CMake and Ninja resolve cleanly even with downloads disabled.
+                Directory.CreateDirectory(Path.GetDirectoryName(disabled.PortableCMakeExecutable)!);
+                File.WriteAllText(disabled.PortableCMakeExecutable,"synthetic");
+                File.WriteAllText(Path.Combine(Path.GetDirectoryName(disabled.PortableCMakeExecutable)!,"ctest.exe"),"synthetic");
+                Directory.CreateDirectory(disabled.PortableNinjaDirectory);
+                File.WriteAllText(disabled.PortableNinjaExecutable,"synthetic");
+                Check(disabled.CheckCMake(checkEnvironment:false));
+                Check(disabled.CheckNinja(disabled.PortableCMakeExecutable,checkEnvironment:false));
+                Check(await disabled.EnsureCMake(default,checkEnvironment:false)==disabled.PortableCMakeExecutable);
+                Check(await disabled.EnsureNinja(disabled.PortableCMakeExecutable,default,checkEnvironment:false)==disabled.PortableNinjaExecutable);
+                // Corrupt cached archives fail SHA-256 verification.
+                var badWork=Path.Combine(fixture,"cmake-ninja-bad-hash");
+                Directory.CreateDirectory(Path.Combine(badWork,".downloads"));
+                File.WriteAllText(Path.Combine(badWork,".downloads",Toolchain.PortableCMakeArchive),"corrupt");
+                File.WriteAllText(Path.Combine(badWork,".downloads",Toolchain.PortableNinjaArchive),"corrupt");
+                var badTools=new Toolchain(baseSettings with { Workplace=badWork },runner,log);
+                try { await badTools.EnsureCMake(default,checkEnvironment:false); throw new Exception("Expected CMake SHA-256 mismatch."); }
+                catch (InvalidDataException error) { Check(error.Message.Contains("checksum")); }
+                try { await badTools.EnsureNinja(null,default,checkEnvironment:false); throw new Exception("Expected Ninja SHA-256 mismatch."); }
+                catch (InvalidDataException error) { Check(error.Message.Contains("checksum")); }
+                // Cancellation is respected.
+                using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
+                try { await auto.EnsureCMake(cancelled.Token,checkEnvironment:false); throw new Exception("CMake cancellation ignored."); }
+                catch (OperationCanceledException) { }
+                try { await auto.EnsureNinja(null,cancelled.Token,checkEnvironment:false); throw new Exception("Ninja cancellation ignored."); }
+                catch (OperationCanceledException) { }
+            }
+        });
         await test("Linux-to-Windows Vulkan cross-build stages isolated headers and generates libvulkan-1.dll.a",async()=>
         {
             if(!OperatingSystem.IsLinux()) return;

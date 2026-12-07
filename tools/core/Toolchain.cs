@@ -193,11 +193,98 @@ public sealed class Toolchain(ManagerSettings settings, CommandRunner runner, Pr
         return useAvx2 && File.Exists(avx2) ? avx2 : fallback;
     }
 
-    public string FindCMake() => !string.IsNullOrWhiteSpace(settings.CMake)
-        ? Paths.FindExecutable(settings.CMake) ?? throw new IOException("Configured CMake was not found.")
-        : Paths.FindExecutable("cmake") ?? (File.Exists(Path.Combine(Sdk, "cmake/3.22.1/bin/cmake" + Exe))
-            ? Path.Combine(Sdk, "cmake/3.22.1/bin/cmake" + Exe) : FindCompilerTool("cmake") ??
-                throw new IOException("Install CMake 3.22+ or configure its executable in Settings."));
+    internal const string PortableCMakeVersion = "3.31.11";
+    internal const string PortableCMakeArchive = "cmake-" + PortableCMakeVersion + "-windows-x86_64.zip";
+    private const string PortableCMakeUrl = "https://github.com/Kitware/CMake/releases/download/v" + PortableCMakeVersion + "/" + PortableCMakeArchive;
+    private const string PortableCMakeHash = "1210542E49BE1A88EDFCFD7A3C68407804F5E85945509CF1C5EB5470B5E35BEB";
+
+    internal const string PortableNinjaVersion = "1.13.2";
+    internal const string PortableNinjaArchive = "ninja-" + PortableNinjaVersion + "-win.zip";
+    private const string PortableNinjaUrl = "https://github.com/ninja-build/ninja/releases/download/v" + PortableNinjaVersion + "/ninja-win.zip";
+    private const string PortableNinjaHash = "07FC8261B42B20E71D1720B39068C2E14FFCEE6396B76FB7A795FB460B78DC65";
+
+    internal string PortableCMakeDirectory => Paths.Child(Tools, "cmake-" + PortableCMakeVersion);
+    internal string PortableCMakeExecutable => Paths.Child(PortableCMakeDirectory, "bin/cmake.exe");
+    internal string PortableNinjaDirectory => Paths.Child(Tools, "ninja-" + PortableNinjaVersion);
+    internal string PortableNinjaExecutable => Paths.Child(PortableNinjaDirectory, "ninja.exe");
+
+    private static bool IsPortableWindowsX64 =>
+        OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+
+    internal bool CanDownloadPortableCMake =>
+        IsPortableWindowsX64 && string.IsNullOrWhiteSpace(settings.CMake) &&
+        (settings.AllowToolDownloads || File.Exists(Path.Combine(Downloads, PortableCMakeArchive)));
+
+    internal bool CanDownloadPortableNinja =>
+        IsPortableWindowsX64 &&
+        (settings.AllowToolDownloads || File.Exists(Path.Combine(Downloads, PortableNinjaArchive)));
+
+    internal string? TryFindCMake(bool checkEnvironment = true)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.CMake))
+            return Paths.FindExecutable(settings.CMake) ?? throw new IOException("Configured CMake was not found.");
+        if (checkEnvironment)
+        {
+            if (Paths.FindExecutable("cmake") is { } onPath) return onPath;
+            var sdkCmake = Path.Combine(Sdk, "cmake/3.22.1/bin/cmake" + Exe);
+            if (File.Exists(sdkCmake)) return sdkCmake;
+            if (FindCompilerTool("cmake") is { } compilerCmake) return compilerCmake;
+        }
+        if (OperatingSystem.IsWindows() && File.Exists(PortableCMakeExecutable))
+            return PortableCMakeExecutable;
+        return null;
+    }
+
+    public string FindCMake() => TryFindCMake() ??
+        throw new IOException("Install CMake 3.22+ or configure its executable in Settings.");
+
+    internal bool CheckCMake(bool checkEnvironment = true)
+    {
+        if (TryFindCMake(checkEnvironment) is not null) return true;
+        if (CanDownloadPortableCMake) return false;
+        throw new IOException(IsPortableWindowsX64
+            ? "Install CMake 3.22+, configure its executable in Settings, or enable pinned build-tool downloads."
+            : "Install CMake 3.22+ or configure its executable in Settings.");
+    }
+
+    internal async Task<string> EnsureCMake(CancellationToken token, bool checkEnvironment = true)
+    {
+        token.ThrowIfCancellationRequested();
+        if (TryFindCMake(checkEnvironment) is { } existing)
+        {
+            if (OperatingSystem.IsWindows() && Paths.Within(PortableCMakeDirectory, existing))
+                log.Write($"Using cached portable CMake {PortableCMakeVersion} at {PortableCMakeDirectory}.");
+            return existing;
+        }
+        if (!CanDownloadPortableCMake)
+            throw new IOException(IsPortableWindowsX64
+                ? "Install CMake 3.22+, configure its executable in Settings, or enable pinned build-tool downloads."
+                : "Install CMake 3.22+ or configure its executable in Settings.");
+        var archive = await Download(PortableCMakeUrl, PortableCMakeArchive, PortableCMakeHash, token);
+        var stage = Paths.Child(Tools, ".cmake-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try
+        {
+            log.Write($"Extracting portable CMake {PortableCMakeVersion} (Windows x64)...");
+            ExtractZip(archive, stage, token);
+            static bool HasCMakeBinaries(string root) =>
+                File.Exists(Path.Combine(root, "bin", "cmake.exe")) &&
+                File.Exists(Path.Combine(root, "bin", "ctest.exe"));
+            var unpacked = Directory.EnumerateDirectories(stage).SingleOrDefault(HasCMakeBinaries)
+                ?? (HasCMakeBinaries(stage) ? stage : null)
+                ?? throw new InvalidDataException("The downloaded portable CMake archive is incomplete.");
+            token.ThrowIfCancellationRequested();
+            SwapDirectory(unpacked, PortableCMakeDirectory, ".cmake-prev-");
+        }
+        finally
+        {
+            if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
+        }
+        if (!File.Exists(PortableCMakeExecutable))
+            throw new IOException("Portable CMake installation could not be verified.");
+        log.Write($"Using portable CMake {PortableCMakeVersion} at {PortableCMakeDirectory}.");
+        return PortableCMakeExecutable;
+    }
 
     internal string? FindCompilerTool(string name)
     {
@@ -210,14 +297,88 @@ public sealed class Toolchain(ManagerSettings settings, CommandRunner runner, Pr
         return Paths.FindExecutable(name);
     }
 
-    internal string? FindNinja(string cmake)
+    internal string? FindNinja(string? cmake, bool checkEnvironment = true)
     {
-        var directory = Path.GetDirectoryName(cmake)!;
-        return FindCompilerTool("ninja") ?? new[]
+        if (checkEnvironment)
         {
-            Path.Combine(directory, "ninja" + Exe),
-            Path.GetFullPath(Path.Combine(directory, "../../Ninja/ninja" + Exe))
-        }.FirstOrDefault(File.Exists);
+            if (FindCompilerTool("ninja") is { } onPath) return onPath;
+            if (!string.IsNullOrWhiteSpace(cmake))
+            {
+                var directory = Path.GetDirectoryName(cmake)!;
+                var bundled = new[]
+                {
+                    Path.Combine(directory, "ninja" + Exe),
+                    Path.GetFullPath(Path.Combine(directory, "../../Ninja/ninja" + Exe))
+                }.FirstOrDefault(File.Exists);
+                if (bundled is not null) return bundled;
+            }
+        }
+        if (OperatingSystem.IsWindows() && File.Exists(PortableNinjaExecutable))
+            return PortableNinjaExecutable;
+        return null;
+    }
+
+    internal bool CheckNinja(string? cmake, bool checkEnvironment = true)
+    {
+        if (FindNinja(cmake, checkEnvironment) is not null) return true;
+        if (CanDownloadPortableNinja) return false;
+        throw new IOException(IsPortableWindowsX64
+            ? "Install Ninja, select a CMake installation that includes it, or enable pinned build-tool downloads in Settings."
+            : "Install Ninja or select a CMake installation that includes it.");
+    }
+
+    internal async Task<string> EnsureNinja(string? cmake, CancellationToken token, bool checkEnvironment = true)
+    {
+        token.ThrowIfCancellationRequested();
+        if (FindNinja(cmake, checkEnvironment) is { } existing)
+        {
+            if (OperatingSystem.IsWindows() && Paths.Within(PortableNinjaDirectory, existing))
+                log.Write($"Using cached portable Ninja {PortableNinjaVersion} at {PortableNinjaDirectory}.");
+            return existing;
+        }
+        if (!CanDownloadPortableNinja)
+            throw new IOException(IsPortableWindowsX64
+                ? "Install Ninja, select a CMake installation that includes it, or enable pinned build-tool downloads in Settings."
+                : "Install Ninja or select a CMake installation that includes it.");
+        var archive = await Download(PortableNinjaUrl, PortableNinjaArchive, PortableNinjaHash, token);
+        var stage = Paths.Child(Tools, ".ninja-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try
+        {
+            log.Write($"Extracting portable Ninja {PortableNinjaVersion} (Windows x64)...");
+            ExtractZip(archive, stage, token);
+            var unpacked = File.Exists(Path.Combine(stage, "ninja.exe"))
+                ? stage
+                : Directory.EnumerateDirectories(stage).SingleOrDefault(d => File.Exists(Path.Combine(d, "ninja.exe")))
+                ?? throw new InvalidDataException("The downloaded portable Ninja archive is incomplete.");
+            token.ThrowIfCancellationRequested();
+            SwapDirectory(unpacked, PortableNinjaDirectory, ".ninja-prev-");
+        }
+        finally
+        {
+            if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
+        }
+        if (!File.Exists(PortableNinjaExecutable))
+            throw new IOException("Portable Ninja installation could not be verified.");
+        log.Write($"Using portable Ninja {PortableNinjaVersion} at {PortableNinjaDirectory}.");
+        return PortableNinjaExecutable;
+    }
+
+    private void SwapDirectory(string source, string destination, string backupPrefix)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        var previous = Paths.Child(Tools, backupPrefix + Guid.NewGuid().ToString("N"));
+        if (Directory.Exists(destination)) Directory.Move(destination, previous);
+        try
+        {
+            Directory.Move(source, destination);
+            if (Directory.Exists(previous)) Directory.Delete(previous, recursive: true);
+        }
+        catch
+        {
+            if (Directory.Exists(previous) && !Directory.Exists(destination)) Directory.Move(previous, destination);
+            throw;
+        }
     }
 
     public async Task<string> Download(string url, string name, string sha256, CancellationToken token)

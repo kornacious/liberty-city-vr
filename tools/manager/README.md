@@ -100,8 +100,11 @@ preserves unsaved options; Cancel discards them. The other headset asset/music,
 repair and update actions remain Quest workflows. Update PCVR by building and
 installing its target again; the **Update** page still updates official main and Quest.
 
-Configure CMake (with CTest) and Ninja in **Settings** (or reuse the CMake/Ninja
-installed with the Android SDK). For the Windows C++17 compiler, the manager uses
+For CMake (with CTest) and Ninja, the manager uses your configured **CMake** path,
+system `PATH`, Android SDK's bundled CMake/Ninja, or automatically downloads and
+extracts the pinned, SHA256-checked portable CMake (`3.31.11`) and Ninja (`1.13.2`)
+into `workplace/.tools/cmake-3.31.11` and `workplace/.tools/ninja-1.13.2` when
+pinned tool downloads are enabled. For the Windows C++17 compiler, the manager uses
 `LLVM_MINGW_ROOT`, `x86_64-w64-mingw32-clang++` on `PATH`, or automatically
 downloads and extracts the pinned, SHA256-checked portable `llvm-mingw` UCRT x64
 toolchain (`20261202`) into `workplace/.tools/llvm-mingw-20261202` when pinned

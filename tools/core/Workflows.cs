@@ -508,7 +508,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         LlvmMingwLayout? mingw = OperatingSystem.IsWindows()
             ? await new LlvmMingwTools(settings, runner, log).Resolve(token)
             : null;
-        var cmake = tools.FindCMake();
+        var cmake = await tools.EnsureCMake(token);
         var bin = Path.GetDirectoryName(cmake)!;
         var ctest = Path.Combine(bin, "ctest" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var cpack = Path.Combine(bin, "cpack" + (OperatingSystem.IsWindows() ? ".exe" : ""));
@@ -538,8 +538,8 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         arguments.Add("-DVEHICLE_EDITOR_MANAGER_RUNTIME=" + managerRuntime);
         if (!File.Exists(Path.Combine(build, "CMakeCache.txt")))
             arguments.AddRange(["-G", "Ninja"]);
-        var ninja = tools.FindNinja(cmake);
-        if (ninja is not null) arguments.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
+        var ninja = await tools.EnsureNinja(cmake, token);
+        arguments.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
         await runner.Run(cmake, arguments, token: token);
         await runner.Run(cmake, ["--build", build, "--config", "Release", "--target", "liberty-vehicle-editor", "placement-tests", "placement-runtime-tests", "placement-process-tests", "speedometer-tests", "--parallel"], token: token);
         await runner.Run(ctest, ["--test-dir", build, "-C", "Release", "--output-on-failure"], token: token);

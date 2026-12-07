@@ -304,11 +304,11 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 else if (Paths.FindExecutable("c++") is null) throw new IOException("Install GCC or Clang C++ tools, then check again.");
                 if (!quest || !tools.NeedsSdkPackages || !string.IsNullOrWhiteSpace(local.CMake))
                 {
-                    var cmake = tools.FindCMake();
-                    if (tools.FindNinja(cmake) is null)
-                        throw new IOException("Install Ninja or select a CMake installation that includes it.");
-                    if (!File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, OperatingSystem.IsWindows() ? "ctest.exe" : "ctest")))
+                    var cmakeReady = tools.CheckCMake();
+                    var cmake = cmakeReady ? tools.TryFindCMake() : null;
+                    if (cmake is not null && !File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, OperatingSystem.IsWindows() ? "ctest.exe" : "ctest")))
                         throw new IOException("Choose a CMake installation that includes CTest.");
+                    tools.CheckNinja(cmake);
                 }
                 Add("Xbox conversion tools", "Setup will compile the Xbox converter using CMake, Ninja and your C++ compiler.",
                     SetupCheckStatus.Automatic);
