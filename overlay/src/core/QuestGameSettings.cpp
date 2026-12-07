@@ -1,5 +1,7 @@
 #include "common.h"
 #include "QuestGameSettings.h"
+#include "QuestAudio.h"
+#include "QuestHrtf.h"
 #include "Frontend.h"
 #include "DMAudio.h"
 #include "FileMgr.h"
@@ -45,6 +47,14 @@ void AudioText(int row, char *text, int size)
     else if(row == Station) {
         const int station = RadioStation();
         snprintf(text, size, "RADIO STATION  < %s >", stations[station >= 0 && station < 12 ? station : 11]);
+    } else if(row == HrtfProfile) {
+        const auto profile = QuestHrtf::GetHeadProfile();
+        if(profile == QuestHrtfProfiles::HRTF_PROFILE_CUSTOM && !QuestHrtf::HasCustomTable())
+            snprintf(text, size, "HRTF HEAD PROFILE  < CUSTOM (KEMAR FALLBACK) >");
+        else
+            snprintf(text, size, "HRTF HEAD PROFILE  < %s >", QuestHrtfProfiles::ProfileName(profile));
+    } else if(row == DashboardRadio3D) {
+        snprintf(text, size, "3D DASHBOARD RADIO  < %s >", QuestAudio::IsDashboardRadio3DEnabled() ? "ON" : "OFF");
     } else snprintf(text, size, "%s", row == RadioBoard ? "RADIO BOARD AND CUSTOM MUSIC  < OPEN >" :
         row == AudioDefaults ? "RESTORE AUDIO DEFAULTS" : "BACK TO SETTINGS");
 }

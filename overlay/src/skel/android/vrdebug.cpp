@@ -492,6 +492,7 @@ static int gQuestTurnMode;
 static int gQuestTurnSensitivityPercent = 100;
 static int gQuestHeadSteeringSensitivityPercent = 50;
 static int gQuestSnapTurnAngleDegrees = 30;
+static int gVrComfortPreset = VrComfortPresets::COMFORT_PRESET_STANDARD;
 // Controls page rows are built dynamically for the active controller family.
 enum eVrControlsRowKind {
 	VR_CTRL_ROW_CONTROLLER = 0,
@@ -870,7 +871,8 @@ enum eVrVehicleMenuItem {
 };
 
 enum eVrLocomotionMenuItem {
-	VR_LOCOMOTION_MOVEMENT_ORIENTATION = 0,
+	VR_LOCOMOTION_COMFORT_PRESET = 0,
+	VR_LOCOMOTION_MOVEMENT_ORIENTATION,
 	VR_LOCOMOTION_TURN_MODE,
 	VR_LOCOMOTION_TURN_SENSITIVITY,
 	VR_LOCOMOTION_SNAP_ANGLE,
@@ -1348,6 +1350,9 @@ LoadVrSettings(void)
 			50, ".\\vr_settings.ini"), 25), 300);
 	gQuestSnapTurnAngleDegrees = Min(Max(GetPrivateProfileIntA("VR",
 		"SnapTurnAngleDegrees", 30, ".\\vr_settings.ini"), 15), 90);
+	gVrComfortPreset = int(VrComfortPresets::ClampPreset(GetPrivateProfileIntA("VR",
+		"ComfortPreset", int(VrComfortPresets::COMFORT_PRESET_STANDARD),
+		".\\vr_settings.ini")));
 	{
 		const int hrtfProf = GetPrivateProfileIntA("VR", "HrtfHeadProfile",
 			int(QuestHrtfProfiles::HRTF_PROFILE_KEMAR), ".\\vr_settings.ini");
@@ -3031,11 +3036,36 @@ VrDebugUpdate(const PadInput &in)
 			}
 		}else if(gVrMenuPage == VR_MENU_PAGE_AUDIO && (positivePulse || decreasePulse)) {
 			const int row = *CurrentMenuSelection();
+			const int direction = decreasePulse ? -1 : 1;
 			if(row == QuestGameSettings::RadioBoard) {
 				gVrMenuPage = VR_MENU_PAGE_RADIO;
 				gVrRadioSelection = 0;
+			} else if(row == QuestGameSettings::HrtfProfile) {
+				const int cur = int(QuestHrtf::GetHeadProfile());
+				const auto next = QuestHrtfProfiles::ClampProfile(
+					(cur + QuestHrtfProfiles::HRTF_PROFILE_COUNT + direction) %
+					QuestHrtfProfiles::HRTF_PROFILE_COUNT);
+				if(next == QuestHrtfProfiles::HRTF_PROFILE_CUSTOM && !QuestHrtf::HasCustomTable()){
+					const char *storage = platform::storageRoot();
+					if(storage && storage[0]){
+						const std::string hrirPath = std::string(storage) + "/custom_hrtf.hrir";
+						QuestHrtf::LoadCustomTable(hrirPath.c_str());
+					}
+				}
+				QuestHrtf::SetHeadProfile(next);
+				SaveVrInteger("HrtfHeadProfile", int(next));
+			} else if(row == QuestGameSettings::DashboardRadio3D) {
+				const bool next = !QuestAudio::IsDashboardRadio3DEnabled();
+				QuestAudio::SetDashboardRadio3DEnabled(next);
+				SaveVrInteger("DashboardRadio3D", next ? 1 : 0);
+			} else if(row == QuestGameSettings::AudioDefaults) {
+				QuestGameSettings::AudioAction(row, direction);
+				QuestHrtf::SetHeadProfile(QuestHrtfProfiles::HRTF_PROFILE_KEMAR);
+				SaveVrInteger("HrtfHeadProfile", int(QuestHrtfProfiles::HRTF_PROFILE_KEMAR));
+				QuestAudio::SetDashboardRadio3DEnabled(false);
+				SaveVrInteger("DashboardRadio3D", 0);
 			} else if(row == QuestGameSettings::AudioBack) ReturnFromCurrentMenuPage();
-			else QuestGameSettings::AudioAction(row, decreasePulse ? -1 : 1);
+			else QuestGameSettings::AudioAction(row, direction);
 		}else if(gVrMenuPage == VR_MENU_PAGE_LANGUAGE && (positivePulse || decreasePulse)) {
 			const int row = *CurrentMenuSelection();
 			if(row == QuestGameSettings::LanguageBack) ReturnFromCurrentMenuPage();
@@ -3910,6 +3940,12 @@ VrDebugUpdate(const PadInput &in)
 		         (positivePulse || decreasePulse)){
 			const int direction = decreasePulse ? -1 : 1;
 			switch(gVrLocomotionSelection){
+			case VR_LOCOMOTION_COMFORT_PRESET: {
+				const int next = (gVrComfortPreset + VrComfortPresets::COMFORT_PRESET_COUNT + direction) %
+					VrComfortPresets::COMFORT_PRESET_COUNT;
+				ApplyVrComfortPreset(next);
+				break;
+			}
 			case VR_LOCOMOTION_MOVEMENT_ORIENTATION:
 				// BODY ignores physical rotation: a standing player who turns
 				// around and pushes forward walks the way they used to face.
@@ -4292,7 +4328,7 @@ DrawQuestGameSettingsPage(bool audio)
 		char text[112];
 		if(audio) QuestGameSettings::AudioText(row, text, sizeof(text));
 		else QuestGameSettings::LanguageText(row, text, sizeof(text));
-		DrawFullVrMenuRow(text, 180+row*52, 2, row == *CurrentMenuSelection(), true);
+		DrawFullVrMenuRow(text, 172+row*48, 2, row == *CurrentMenuSelection(), true);
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(gNativeSettingsPage && audio && (row == QuestGameSettings::Music || row == QuestGameSettings::Effects))
 			gNativeSettingsPage->rows.back().sliderProgress = (row == QuestGameSettings::Music ?
@@ -5421,6 +5457,9 @@ DrawQuestLocomotionPage(void)
 	BeginFullVrMenuPage("LOCOMOTION",
 		"MOVEMENT AND COMFORT TURNING");
 	char rows[VR_LOCOMOTION_ITEM_COUNT][112];
+	snprintf(rows[VR_LOCOMOTION_COMFORT_PRESET], sizeof(rows[0]),
+		"COMFORT PRESET  < %s >",
+		VrComfortPresets::ComfortPresetName(VrComfortPresets::ClampPreset(gVrComfortPreset)));
 	snprintf(rows[VR_LOCOMOTION_MOVEMENT_ORIENTATION], sizeof(rows[0]),
 		"MOVEMENT DIRECTION  < %s >",
 		gQuestMovementOrientation ==
@@ -5467,7 +5506,7 @@ DrawQuestLocomotionPage(void)
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(!IsMenuItemVisible(VR_MENU_PAGE_LOCOMOTION, item)) continue;
 #endif
-		DrawFullVrMenuRow(rows[item], 150+item*38, 3,
+		DrawFullVrMenuRow(rows[item], 146+item*35, 3,
 			item == gVrLocomotionSelection);
 	}
 	// The one setting a standing player can be hurt by without knowing why.
@@ -7197,13 +7236,22 @@ void
 ApplyVrComfortPreset(int presetId)
 {
 	LoadVrSettings();
-	const VrComfortPresets::ComfortPresetValues p =
-		VrComfortPresets::GetComfortPreset(VrComfortPresets::ClampPreset(presetId));
+	const VrComfortPresets::ComfortPresetId clamped = VrComfortPresets::ClampPreset(presetId);
+	const VrComfortPresets::ComfortPresetValues p = VrComfortPresets::GetComfortPreset(clamped);
+	gVrComfortPreset = int(clamped);
 	gQuestTurnMode = p.snapTurn ? QUEST_TURN_SNAP : QUEST_TURN_SMOOTH;
 	if(p.snapTurnDegrees >= 15 && p.snapTurnDegrees <= 90)
 		gQuestSnapTurnAngleDegrees = p.snapTurnDegrees;
+	gQuestMovementOrientation = p.bodyRelativeMovement ?
+		QUEST_MOVEMENT_ORIENTATION_BODY : QUEST_MOVEMENT_ORIENTATION_HEAD;
+	LoadPersistentCutsceneModeSettings();
+	gCutsceneMode = p.immersiveCutscenes ? 1 : 0;
+	SavePersistentCutsceneModeSettings();
+	SaveVrInteger("ComfortPreset", gVrComfortPreset);
 	SaveVrInteger("TurnMode", gQuestTurnMode);
 	SaveVrInteger("SnapTurnAngleDegrees", gQuestSnapTurnAngleDegrees);
+	SaveVrInteger("MovementOrientation", gQuestMovementOrientation);
+	SaveVrInteger("CutsceneMode", gCutsceneMode);
 }
 
 int
