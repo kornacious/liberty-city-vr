@@ -62,6 +62,33 @@ internal static class Program
             catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
+        if (args.Length is 3 or 4 && args[0] == "--vehicle-bridge")
+        {
+            using var log = new PrivateLog();
+            try
+            {
+                var mode = args[1];
+                var inputPath = args[2];
+                Paths.NoLinks(inputPath);
+                var parsed = VehiclePlacementBridge.Parse(File.ReadAllText(inputPath));
+                if (mode == "validate")
+                {
+                    Console.WriteLine($"Valid vehicle placement pack: {parsed.Count} vehicle section(s).");
+                    return 0;
+                }
+                if (mode == "format" && args.Length == 4)
+                {
+                    var outputPath = args[3];
+                    if (File.Exists(outputPath)) Paths.NoLinks(outputPath);
+                    File.WriteAllText(outputPath, VehiclePlacementBridge.Serialize(parsed), new System.Text.UTF8Encoding(false));
+                    Console.WriteLine($"Formatted {parsed.Count} vehicle section(s) to {outputPath}");
+                    return 0;
+                }
+                Console.Error.WriteLine("Usage: --vehicle-bridge validate INPUT.ini | format INPUT.ini OUTPUT.ini");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
         if (args.Length is 1 or 2 && args[0] == "--export-diagnostics")
         {
             using var log = new PrivateLog();
@@ -131,6 +158,7 @@ internal static class Program
                 --list-tools               List embedded auxiliary tools and test adapters.
                 --tool NAME [-- ARGS...]    Run an integrated auxiliary tool.
                 --export-diagnostics [ZIP] Export a privacy-filtered diagnostics ZIP (logs, settings, status).
+                --vehicle-bridge MODE ...  Validate or format vehicle_placements.*.ini without Python.
                 --privacy MODE [FILE]      staged, message, history, pre-push, install-hooks.
                 Auxiliary modules require their Python 3, PowerShell 7 or Bash runtime.
                 """);

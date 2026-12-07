@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to v<VERSION_NAME>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify-version-and-privacy:
+    name: Verify VERSION Tag & Privacy
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Verify overlay/VERSION matches tag
+        id: meta
+        run: |
+          VER_NAME=$(grep -E '^VERSION_NAME=' overlay/VERSION | cut -d= -f2 | tr -d '\r\n')
+          EXPECTED_TAG="v${VER_NAME}"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            ACTUAL_TAG="${GITHUB_REF_NAME}"
+            if [ "${ACTUAL_TAG}" != "${EXPECTED_TAG}" ]; then
+              echo "Tag ${ACTUAL_TAG} does not match overlay/VERSION (${EXPECTED_TAG})."
+              exit 1
+            fi
+          else
+            ACTUAL_TAG="${{ inputs.tag || '' }}"
+            ACTUAL_TAG="${ACTUAL_TAG:-$EXPECTED_TAG}"
+          fi
+          echo "release_tag=${ACTUAL_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Run privacy history audit
+        run: dotnet run --project tools/manager -c Release -- --privacy history
+
+  publish-tools:
+    name: Publish Manager & Setup (${{ matrix.rid }})
+    needs: verify-version-and-privacy
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            ext: zip
+          - rid: linux-x64
+            os: ubuntu-latest
+            ext: tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish LibertyManager and LibertySetup
+        shell: bash
+        run: |
+          dotnet publish tools/manager/LibertyManager.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/tools-${{ matrix.rid }}/manager
+          dotnet publish tools/setup/LibertySetup.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/tools-${{ matrix.rid }}/setup
+
+      - name: Package tools archive & SHA-256
+        shell: bash
+        run: |
+          TAG="${{ needs.verify-version-and-privacy.outputs.release_tag }}"
+          mkdir -p dist/out
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            7z a -tzip "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.zip" ./dist/tools-${{ matrix.rid }}/*
+            sha256sum "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.zip" > "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.zip.sha256"
+          else
+            tar -czf "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.tar.gz" -C "dist/tools-${{ matrix.rid }}" .
+            sha256sum "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.tar.gz" > "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.tar.gz.sha256"
+          fi
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tools-${{ matrix.rid }}
+          path: dist/out/*
+
+  draft-release:
+    name: Draft GitHub Release
+    needs: [verify-version-and-privacy, publish-tools]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all tool artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.verify-version-and-privacy.outputs.release_tag }}"
+          gh release create "${TAG}" release-assets/* \
+            --draft \
+            --title "Liberty City VR ${TAG}" \
+            --generate-notes

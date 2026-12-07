@@ -513,6 +513,24 @@ public sealed partial class SetupWindow : Window
             return Task.CompletedTask;
         }, HorizontalAlignment.Left));
         Page.Children.Add(diagnosticsStatus);
+        var managerLauncher = Path.Combine(settings.Repository, OperatingSystem.IsWindows() ? "MANAGE.bat" : "MANAGE.sh");
+        if (File.Exists(managerLauncher))
+        {
+            var managerStatus = Copy("", "caption");
+            managerStatus.IsVisible = false;
+            Page.Children.Add(ButtonFor("Open Liberty Manager (Save Transfer, Radio, Mods)", () =>
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(managerLauncher) { WorkingDirectory = settings.Repository, UseShellExecute = true })?.Dispose();
+                    managerStatus.Text = "Opened Liberty Manager in a new terminal window.";
+                }
+                catch (Exception exception) { managerStatus.Text = "Couldn’t launch Liberty Manager. " + exception.Message; }
+                managerStatus.IsVisible = true;
+                return Task.CompletedTask;
+            }, HorizontalAlignment.Left));
+            Page.Children.Add(managerStatus);
+        }
         AddPath("Liberty City VR source kit", "The folder you extracted. It contains the overlay and patches folders.", settings.Repository, false,
             value => settings.Repository = value ?? "", clearable: false);
         var downloads = new CheckBox { IsChecked = settings.AllowToolDownloads, Content = Copy("Allow verified downloads for Setup") };
