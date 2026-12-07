@@ -1,0 +1,111 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(LibertyHostTests LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+get_filename_component(LIBERTYVR_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(LIBERTYVR_OVERLAY_DIR "${LIBERTYVR_REPO_ROOT}/overlay")
+set(LIBRW_DIR "${LIBERTYVR_REPO_ROOT}/librw")
+
+include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyBuildOptions.cmake")
+libertyvr_configure_compiler_cache()
+# Host tests default to ThinLTO=OFF for fastest compile-and-run iteration unless explicitly requested.
+set(LIBERTYVR_THIN_LTO OFF CACHE BOOL "Enable ThinLTO for Release/RelWithDebInfo builds" FORCE)
+
+include(CTest)
+
+set(LIBERTY_HOST_TEST_INCLUDES
+	"${CMAKE_CURRENT_SOURCE_DIR}"
+	"${LIBERTYVR_OVERLAY_DIR}/src"
+	"${LIBERTYVR_OVERLAY_DIR}/src/audio"
+	"${LIBERTYVR_OVERLAY_DIR}/src/control"
+	"${LIBERTYVR_OVERLAY_DIR}/src/core"
+	"${LIBERTYVR_OVERLAY_DIR}/src/entities"
+	"${LIBERTYVR_OVERLAY_DIR}/src/peds"
+	"${LIBERTYVR_OVERLAY_DIR}/src/renderer"
+	"${LIBERTYVR_OVERLAY_DIR}/src/save"
+	"${LIBERTYVR_OVERLAY_DIR}/src/skel/android"
+	"${LIBERTYVR_OVERLAY_DIR}/src/vehicles"
+	"${LIBERTYVR_OVERLAY_DIR}/src/vr"
+	"${LIBERTYVR_OVERLAY_DIR}/src/xr"
+	"${LIBERTYVR_OVERLAY_DIR}/android/app/src/main/cpp"
+	"${LIBERTYVR_OVERLAY_DIR}/vendor/openxr-1.1.58/include"
+	"${LIBRW_DIR}/src"
+	"${LIBRW_DIR}/src/vulkan"
+)
+
+function(libertyvr_add_host_test TEST_NAME SOURCE_FILE)
+	add_executable(${TEST_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_FILE}")
+	target_include_directories(${TEST_NAME} PRIVATE ${LIBERTY_HOST_TEST_INCLUDES})
+	target_compile_definitions(${TEST_NAME} PRIVATE NOMINMAX ${ARGN})
+	if(MSVC)
+		target_compile_options(${TEST_NAME} PRIVATE /UNDEBUG /utf-8)
+	else()
+		target_compile_options(${TEST_NAME} PRIVATE -UNDEBUG)
+	endif()
+	libertyvr_apply_build_options(${TEST_NAME})
+	add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
+	set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 30)
+endfunction()
+
+# Standalone header-only / self-contained C++17 host unit tests (no .inc extraction or game data required).
+set(LIBERTY_STANDALONE_HOST_TESTS
+	test-ambient-camera
+	test-cd-stream-sync
+	test-gta3-ragdoll-rig
+	test-minimal-profiler
+	test-music-order
+	test-neo-rim
+	test-opaque-order
+	test-particle-frame
+	test-pda-layout
+	test-ped-ground-probe
+	test-perf-capture
+	test-player-rig
+	test-portable-audio
+	test-postfx-native
+	test-postfx-texels
+	test-radio-music
+	test-radio-ui
+	test-ragdoll-anatomy
+	test-ragdoll-brake
+	test-ragdoll-col
+	test-ragdoll-contacts
+	test-ragdoll-hood
+	test-ragdoll-impact
+	test-ragdoll-motion
+	test-ragdoll-physics
+	test-ragdoll-pose
+	test-ragdoll-ray
+	test-ragdoll-reaction
+	test-ragdoll-self-contact
+	test-ragdoll-support-reaction
+	test-ragdoll-torque
+	test-ragdoll-vehicle-impact
+	# test-ragdoll-world expects Vice City m_area interior filtering; excluded from GTA III CTest.
+	test-renderdoc-frame
+	test-replay-benchmark-view
+	test-save-compatibility
+	test-scope-overlay-stereo
+	test-siren-input
+	test-standalone-device-profile
+	test-static-instances
+	test-static-reuse-audit
+	test-traffic-visibility
+	test-upstate-package
+	test-vehicle-capture-off
+	test-visualization-debug
+	test-vr-crouch-view
+	test-world-backface
+	test-world-billboards
+	test-world-occlusion
+)
+
+foreach(_test IN LISTS LIBERTY_STANDALONE_HOST_TESTS)
+	libertyvr_add_host_test(${_test} "${_test}.cpp")
+endforeach()
+
+# Ambient camera also has Android-specific policy branches; exercise both desktop and Android defines.
+libertyvr_add_host_test(test-ambient-camera-android "test-ambient-camera.cpp" __ANDROID__=1)
