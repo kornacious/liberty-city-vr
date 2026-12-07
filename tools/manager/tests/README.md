@@ -28,8 +28,8 @@ and validation pipeline. No retail station files are used.
 
 Compile `radio-stream-path.cpp` with a host C++17 compiler and run the result to
 check the production resolver's compressed preference, WAV fallback, missing
-station and dialogue behavior. For example, in a Visual Studio developer shell:
-`cl /EHsc /std:c++17 tools/manager/tests/radio-stream-path.cpp /Fe.cache/radio-stream-path.exe /Fo.cache/radio-stream-path.obj`.
+station and dialogue behavior. For example, with `llvm-mingw`:
+`x86_64-w64-mingw32-clang++ -std=c++17 tools/manager/tests/radio-stream-path.cpp -o .cache/radio-stream-path.exe`.
 
 The checks cover settings persistence and failed-write preservation; corrupt and
 unsupported settings; path/archive traversal; log redaction; binary privacy

@@ -13,48 +13,41 @@ Set-StrictMode -Version 2.0
 $KitRoot = [IO.Path]::GetFullPath($KitRoot)
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 if (Test-Path -LiteralPath $OutDir) { throw 'Test output already exists; choose a new output directory.' }
-$programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
-$vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-    throw 'Visual Studio 2022 or Build Tools with the Desktop development with C++ workload is required.'
+$compiler = $null
+if ($env:LLVM_MINGW_ROOT) {
+    $candidate = Join-Path $env:LLVM_MINGW_ROOT 'bin\x86_64-w64-mingw32-clang++.exe'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $compiler = $candidate }
 }
-$install = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or [string]::IsNullOrWhiteSpace($install[0])) {
-    throw 'Cannot locate a Visual Studio installation with the x64 C++ tools.'
+if (-not $compiler) {
+    $found = Get-Command 'x86_64-w64-mingw32-clang++.exe' -ErrorAction SilentlyContinue
+    if ($found) { $compiler = $found.Source }
 }
-$toolchainRoot = Join-Path $install[0] 'VC\Tools\MSVC'
-$versions = @(Get-ChildItem -LiteralPath $toolchainRoot -Directory | Where-Object {
-    Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cl.exe') -PathType Leaf
-} | Sort-Object { [version]$_.Name } -Descending)
-if ($versions.Count -eq 0) { throw 'No x64-hosted MSVC compiler was found.' }
-$vc = $versions[0].FullName
-$compiler = Join-Path $vc 'bin\Hostx64\x64\cl.exe'
-$sdk = Join-Path $programFilesX86 'Windows Kits\10'
-$sdkRegistry = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue
-if ($sdkRegistry -and $sdkRegistry.PSObject.Properties.Name -contains 'KitsRoot10') {
-    $sdk = $sdkRegistry.KitsRoot10.TrimEnd('\')
+if (-not $compiler) {
+    $repoParent = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+    foreach ($toolsDir in @('C:\LCVRBuild\.tools', (Join-Path $repoParent 'LCVRBuild\.tools'))) {
+        if (Test-Path -LiteralPath $toolsDir -PathType Container) {
+            $dirs = @(Get-ChildItem -LiteralPath $toolsDir -Directory -Filter 'llvm-mingw-*' | Sort-Object Name -Descending)
+            foreach ($dir in $dirs) {
+                $candidate = Join-Path $dir.FullName 'bin\x86_64-w64-mingw32-clang++.exe'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $compiler = $candidate; break }
+            }
+            if ($compiler) { break }
+        }
+    }
 }
-$sdkVersions = @(Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory | Where-Object {
-    (Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt\stdlib.h') -PathType Leaf) -and
-    (Test-Path -LiteralPath (Join-Path $sdk ('Lib\' + $_.Name + '\um\x64\kernel32.lib')) -PathType Leaf)
-} | Sort-Object { [version]$_.Name } -Descending)
-if ($sdkVersions.Count -eq 0) { throw 'Windows 10/11 SDK headers and x64 libraries are required.' }
-$sdkVersion = $sdkVersions[0].Name
+if (-not $compiler) {
+    throw 'Portable llvm-mingw x64 compiler not found. Set LLVM_MINGW_ROOT or add x86_64-w64-mingw32-clang++.exe to PATH.'
+}
 
 [void][IO.Directory]::CreateDirectory($OutDir)
 foreach ($sourceName in $Sources) {
     $source = Join-Path $PSScriptRoot $sourceName
     $stem = [IO.Path]::GetFileNameWithoutExtension($sourceName)
     $exe = Join-Path $OutDir ($stem + '.exe')
-    $obj = Join-Path $OutDir ($stem + '.obj')
-    & $compiler /nologo /EHsc /W4 /WX /std:c++17 /MT /O2 `
-        ('/I' + $PSScriptRoot) `
-        ('/I' + (Join-Path $vc 'include')) `
-        ('/I' + (Join-Path $sdk ('Include\' + $sdkVersion + '\ucrt'))) `
-        $source ('/Fo' + $obj) ('/Fe' + $exe) /link `
-        ('/LIBPATH:' + (Join-Path $vc 'lib\x64')) `
-        ('/LIBPATH:' + (Join-Path $sdk ('Lib\' + $sdkVersion + '\ucrt\x64'))) `
-        ('/LIBPATH:' + (Join-Path $sdk ('Lib\' + $sdkVersion + '\um\x64')))
+    & $compiler -std=c++17 -O2 -Wall -Wextra -Werror `
+        -static-libgcc -static-libstdc++ `
+        ('-I' + $PSScriptRoot) `
+        $source -o $exe
     if ($LASTEXITCODE -ne 0) { throw "Host compilation failed: $sourceName ($LASTEXITCODE)" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "Host fixture failed: $sourceName ($LASTEXITCODE)" }

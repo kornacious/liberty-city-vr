@@ -175,7 +175,7 @@ Theft Auto deliveries on the headset to verify door behavior in the mission.
 lookup and render selection with synthetic original and skinned actors. It
 checks named head-frame detection, actor/director switching, unavailable heads,
 streaming guards, and live-world vehicle occupants. It requires a C++17 compiler
-(Visual Studio on Windows); it reads no game data. Headset appearance and physical
+(portable `llvm-mingw` UCRT on Windows, or `c++` on Linux); it reads no game data. Headset appearance and physical
 R3/calibration controls still require in-game validation.
 
 `test-boat-window-depth.ps1 -StageRoot <assembled-tree>` executes the boat
@@ -242,8 +242,8 @@ appearance flashing and inherited alignment/background/font settings when the
 clock and timer are absent. It verifies right-anchored labels and fixed meter
 bounds; actual glyph rendering still requires headset verification.
 
-Windows tests require Visual Studio 2022 or Build Tools with the Desktop
-development with C++ workload. Run from a disposable source-kit copy because
+Windows C++ test scripts use portable `llvm-mingw` (`LLVM_MINGW_ROOT`, `PATH`,
+or cached `workplace/.tools/llvm-mingw-*`). Run from a disposable source-kit copy because
 some extraction runners write temporary `.inc` files beside the test source.
 Those files are ignored and must not be included in a release archive.
 

@@ -92,21 +92,23 @@ with tempfile.TemporaryDirectory(prefix='lcvr-horn-pitch-') as temp:
     cpp.write_text('#include <cmath>\n' + fixture + function + checks)
     env = os.environ.copy()
     if os.name == 'nt':
-        if not shutil.which('cl'):
-            vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
-            install = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-requires',
-                'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], text=True).strip()
-            vcvars = Path(install) / 'VC/Auxiliary/Build/vcvars64.bat'
-            output = subprocess.check_output(f'"{vcvars}" >nul && set', shell=True, text=True)
-            for line in output.splitlines():
-                key, sep, value = line.partition('=')
-                if sep and key:
-                    for existing in list(env):
-                        if existing.lower() == key.lower(): del env[existing]
-                    env[key] = value
+        compiler = os.environ.get('CXX')
+        if not compiler:
+            root = os.environ.get('LLVM_MINGW_ROOT')
+            if root:
+                candidate = Path(root) / 'bin' / 'x86_64-w64-mingw32-clang++.exe'
+                if candidate.is_file(): compiler = str(candidate)
+        if not compiler:
+            compiler = shutil.which('x86_64-w64-mingw32-clang++') or shutil.which('clang++') or shutil.which('g++')
+        if not compiler:
+            for base in (Path('C:/LCVRBuild/.tools'), Path(__file__).resolve().parents[3] / 'LCVRBuild/.tools'):
+                if base.is_dir():
+                    matches = sorted(base.glob('llvm-mingw-*/bin/x86_64-w64-mingw32-clang++.exe'), reverse=True)
+                    if matches: compiler = str(matches[0]); break
+        if not compiler:
+            raise RuntimeError('Portable llvm-mingw x64 compiler not found; set LLVM_MINGW_ROOT or CXX.')
         exe = temp / 'test.exe'
-        compiler = shutil.which('cl', path=next(v for k, v in env.items() if k.lower() == 'path'))
-        command = [compiler, '/nologo', '/std:c++17', '/EHsc', str(cpp), '/Fe:' + str(exe)]
+        command = [compiler, '-std=c++17', '-static-libgcc', '-static-libstdc++', str(cpp), '-o', str(exe)]
     else:
         exe = temp / 'test'
         command = [os.environ.get('CXX', 'c++'), '-std=c++17', str(cpp), '-o', str(exe)]

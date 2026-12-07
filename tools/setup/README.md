@@ -29,7 +29,7 @@ disc image, or both.
    only the required port assets and uses FFmpeg and ffprobe for Xbox
    disc imports. Setup downloads verified FFmpeg tools when working executables
    are unavailable. Windows Setup release kits include a converter that runs
-   without Visual Studio, CMake or Ninja. If building PCVR from source, see the
+   without a C++ compiler, CMake or Ninja. If building PCVR from source, see the
    [desktop build prerequisites](../../overlay/desktop/README.md#dependencies).
    If you selected Upstate Liberty, choose the official v1.1.2 `UL.7z` or leave
    the archive field blank for the verified download.
