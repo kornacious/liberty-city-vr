@@ -165,14 +165,16 @@ jobs:
             libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
             libopenxr-dev libgl-dev \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxext-dev \
-            libwayland-dev libxkbcommon-dev
+            libxss-dev libxfixes-dev libxtst-dev \
+            libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libdbus-1-dev libudev-dev
 
       - name: Cache pinned SDL3 3.4.16 prefix
         id: cache-sdl3
         uses: actions/cache@v4
         with:
           path: /tmp/lcvr-linux-prefix
-          key: sdl3-3.4.16-ubuntu-latest-v1
+          key: sdl3-3.4.16-ubuntu-latest-v2
 
       - name: Build pinned SDL3 3.4.16 into prefix
         if: steps.cache-sdl3.outputs.cache-hit != 'true'
