@@ -100,4 +100,7 @@ public sealed class ManagerXunitSuite
 
     [Fact]
     public void PatchSeries() => PatchSeriesChecks.Run();
+
+    [Fact]
+    public void HrirTool() => HrirToolChecks.Run();
 }

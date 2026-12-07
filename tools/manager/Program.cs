@@ -107,6 +107,43 @@ internal static class Program
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
+        if (args.Length is 3 or 4 && args[0] == "--hrtf")
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var mode = args[1];
+                if (mode == "validate" && args.Length == 3)
+                {
+                    var inputPath = Path.GetFullPath(args[2]);
+                    Paths.NoLinks(inputPath);
+                    var info = HrirTool.Validate(inputPath);
+                    Console.WriteLine($"Valid LCVRHRIR v{info.Version}: {info.SampleRate} Hz, {info.ResponseCount}x2x{info.Taps}, peak={info.PeakAmplitude:F4}, rms={info.RmsAmplitude:F5} ({info.ByteSize} bytes)");
+                    return 0;
+                }
+                if (mode == "convert" && args.Length == 4)
+                {
+                    var repo = ManagerSettings.FindRepository();
+                    var script = Path.Combine(repo, "tools", "sofa-to-hrir.py");
+                    if (!File.Exists(script))
+                        throw new FileNotFoundException("Missing converter script: " + script);
+                    var inputPath = Path.GetFullPath(args[2]);
+                    var outputPath = Path.GetFullPath(args[3]);
+                    Paths.NoLinks(inputPath);
+                    if (File.Exists(outputPath)) Paths.NoLinks(outputPath);
+                    var runner = new CommandRunner(log);
+                    var python = OperatingSystem.IsWindows() ? "python" : "python3";
+                    await runner.Run(python, [script, inputPath, outputPath], repo, token: default);
+                    var info = HrirTool.Validate(outputPath);
+                    Console.WriteLine($"Converted & verified LCVRHRIR v{info.Version}: {outputPath} ({info.ByteSize} bytes, peak={info.PeakAmplitude:F4})");
+                    return 0;
+                }
+                Console.Error.WriteLine("Usage: --hrtf validate FILE.hrir | convert INPUT.sofa OUTPUT.hrir");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
         if (args.Length >= 2 && args[0] == "--dev")
         {
             using var log = new PrivateLog();
@@ -208,6 +245,7 @@ internal static class Program
                 --tool NAME [-- ARGS...]    Run an integrated auxiliary tool.
                 --export-diagnostics [ZIP] Export a privacy-filtered diagnostics ZIP (logs, settings, status).
                 --vehicle-bridge MODE ...  Validate or format vehicle_placements.*.ini without Python.
+                --hrtf MODE ...            Validate .hrir tables or convert AES69 .sofa to custom_hrtf.hrir.
                 --dev CMD [ARGS...]        Maintainer CLI: patch-status, patch-check RE3_DIR, patch-split PATCH, doctor.
                 --privacy MODE [FILE]      staged, message, history, pre-push, install-hooks.
                 Auxiliary modules require their Python 3, PowerShell 7 or Bash runtime.
