@@ -150,6 +150,62 @@ internal static class PcvrChecks
             try { await auto.Resolve(cancelled.Token,checkSystem:false); throw new Exception("Cancellation ignored."); }
             catch (OperationCanceledException) { }
         });
+        await test("Portable llvm-mingw resolves cached/auto-download states and MinGW dependency prefixes",async()=>
+        {
+            using var log=new PrivateLog();
+            var runner=new ShaderProbeRunner();
+            var mingwWork=Path.Combine(fixture,"llvm-mingw-work");
+            Directory.CreateDirectory(mingwWork);
+            var baseSettings=settings with { Workplace=mingwWork, AllowToolDownloads=false };
+            var exe=OperatingSystem.IsLinux()?"":".exe";
+            void CreateFakeMingw(string root)
+            {
+                var bin=Path.Combine(root,"bin");
+                Directory.CreateDirectory(bin);
+                foreach (var tool in new[] { "x86_64-w64-mingw32-clang", "x86_64-w64-mingw32-clang++", "x86_64-w64-mingw32-windres", "llvm-ar", "ld.lld" })
+                    File.WriteAllText(Path.Combine(bin,tool+exe),"synthetic");
+            }
+            var disabled=new LlvmMingwTools(baseSettings,runner,log);
+            try { disabled.Check(checkEnvironment:false); throw new Exception("Expected missing llvm-mingw rejection."); }
+            catch (IOException error) { Check(error.Message.Contains("llvm-mingw")); }
+            var auto=new LlvmMingwTools(baseSettings with { AllowToolDownloads=true },runner,log);
+            Check(!auto.Check(checkEnvironment:false));
+            // Cached portable toolchain resolves cleanly.
+            CreateFakeMingw(disabled.Cache);
+            Check(disabled.Check(checkEnvironment:false));
+            var resolved=await disabled.Resolve(default,checkEnvironment:false);
+            Check(resolved.Portable && resolved.Root==Path.GetFullPath(disabled.Cache));
+            // Corrupt cached archive fails SHA-256 verification.
+            var badWork=Path.Combine(fixture,"mingw-bad-hash");
+            Directory.CreateDirectory(Path.Combine(badWork,".downloads"));
+            File.WriteAllText(Path.Combine(badWork,".downloads",OperatingSystem.IsLinux()?LlvmMingwTools.LinuxArchive:LlvmMingwTools.WindowsArchive),"corrupt");
+            try { await new LlvmMingwTools(baseSettings with { Workplace=badWork },runner,log).Resolve(default,checkEnvironment:false); throw new Exception("Expected llvm-mingw SHA-256 mismatch."); }
+            catch (InvalidDataException error) { Check(error.Message.Contains("checksum")); }
+            // Cancellation is respected.
+            using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
+            try { await auto.Resolve(cancelled.Token,checkEnvironment:false); throw new Exception("Cancellation ignored."); }
+            catch (OperationCanceledException) { }
+            // Windows dependency prefix accepts MinGW .dll.a import libraries.
+            var mingwPrefix=Path.Combine(fixture,"mingw-deps-prefix");
+            foreach (var file in new[]
+            {
+                "include/SDL3/SDL.h", "include/libavcodec/avcodec.h", "include/libavformat/avformat.h",
+                "include/libavutil/avutil.h", "include/libswresample/swresample.h",
+                "share/libertyvr-dependencies/config.mak", "share/libertyvr-dependencies/SDL_LICENSE.txt",
+                "share/libertyvr-dependencies/FFMPEG_LICENSE.txt",
+                "lib/libSDL3.dll.a", "bin/SDL3.dll",
+                "lib/libavcodec.dll.a", "bin/avcodec-63.dll",
+                "lib/libavformat.dll.a", "bin/avformat-63.dll",
+                "lib/libavutil.dll.a", "bin/avutil-61.dll",
+                "lib/libswresample.dll.a", "bin/swresample-7.dll"
+            })
+            {
+                var path=Path.Combine(mingwPrefix,file);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path,"synthetic");
+            }
+            Check(PcvrWorkflow.HasDependencies(mingwPrefix,linux:false));
+        });
         await test("PCVR directories reject retail/source overlap and shared live saves",()=>
         {
             var paths=PcvrPaths.From(settings); paths.Validate(settings);

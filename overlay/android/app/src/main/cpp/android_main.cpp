@@ -1033,13 +1033,9 @@ EndVrWristPanel(void)
 
 }  // namespace androidgame
 
-#if (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)) && !defined(LIBERTYVR_RENDER_DEBUG)
-#ifdef LIBERTYVR_DESKTOP
+#if defined(LIBERTYVR_DESKTOP) && !defined(LIBERTYVR_RENDER_DEBUG)
 #include "platform_desktop.h"
 #define RunWindowsGame RunDesktopGame
-#else
-#include "platform_windows.h"
-#endif
 #include "DesktopMirror.h"
 int RunWindowsGame(unsigned frameLimit)
 {

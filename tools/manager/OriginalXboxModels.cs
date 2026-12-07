@@ -188,10 +188,13 @@ public sealed class OriginalXboxModels(ManagerSettings settings, ICommandRunner 
     }
     internal async Task<string> Converter(CancellationToken token, string? buildRoot = null)
     {
-        if (runner is CommandRunner commands) await WindowsCompiler.Configure(commands, token);
+        LlvmMingwLayout? mingw = OperatingSystem.IsWindows()
+            ? await new LlvmMingwTools(settings, runner, log).Resolve(token)
+            : null;
         var tools = new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log);
         var cmake = tools.FindCMake(); var build = Path.Combine(buildRoot ?? settings.Workplace, "original-xbox/converter");
         var args = new List<string> { "-S", Path.Combine(settings.Repository, "tools/modelsets"), "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release" };
+        if (mingw is not null) args.AddRange(LlvmMingwTools.CMakeArguments(settings.Repository, mingw));
         var ninja = tools.FindNinja(cmake);
         if (ninja is not null) args.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
         await runner.Run(cmake, args, token: token);

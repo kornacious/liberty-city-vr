@@ -165,8 +165,11 @@ if(ANDROID)
 else()
     target_link_libraries(librw Vulkan::Vulkan)
 endif()
+if(WIN32)
+    target_compile_definitions(librw PRIVATE NOMINMAX)
+endif()
 if(MSVC)
-    target_compile_definitions(librw PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    target_compile_definitions(librw PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
 target_compile_options(librw PRIVATE
 	-Wno-unused-parameter

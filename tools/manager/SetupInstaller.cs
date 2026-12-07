@@ -300,7 +300,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 }
                 if (portable?.Bundle is not null)
                     throw new IOException("The PCVR kit is missing its Xbox converter. Extract the complete matching kit.");
-                if (OperatingSystem.IsWindows()) await WindowsCompiler.Configure(runner, token);
+                if (OperatingSystem.IsWindows()) new LlvmMingwTools(local, runner, log).Check();
                 else if (Paths.FindExecutable("c++") is null) throw new IOException("Install GCC or Clang C++ tools, then check again.");
                 if (!quest || !tools.NeedsSdkPackages || !string.IsNullOrWhiteSpace(local.CMake))
                 {

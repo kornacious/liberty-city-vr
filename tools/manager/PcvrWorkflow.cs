@@ -76,9 +76,13 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
     private string? resolvedDependencyPrefix;
     private const string OpenXrArchive = "https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-1.1.58.zip";
     private const string OpenXrHash = "43d75ce00e31be8f662b58e8c74af8c04156bcaa7acbfc19112aa2880f3a3669";
-    private void RequireHost()
+    private bool CrossWindows => !Linux && OperatingSystem.IsLinux();
+    private string HostExecutable(string name) => name + (OperatingSystem.IsLinux() ? "" : ".exe");
+    private void RequireHost(bool allowCrossWindows = false)
     {
-        if (target is not (GameTarget.WindowsPcvr or GameTarget.LinuxPcvr) || RuntimeInformation.ProcessArchitecture != Architecture.X64 || (Linux ? !OperatingSystem.IsLinux() : !OperatingSystem.IsWindows()))
+        if (target is not (GameTarget.WindowsPcvr or GameTarget.LinuxPcvr) || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            throw new PlatformNotSupportedException("Build and run PCVR on its matching Windows/Linux x64 host.");
+        if (Linux ? !OperatingSystem.IsLinux() : (!OperatingSystem.IsWindows() && !(allowCrossWindows && OperatingSystem.IsLinux())))
             throw new PlatformNotSupportedException("Build and run PCVR on its matching Windows/Linux x64 host.");
     }
     private PcvrPaths Layout()
@@ -159,41 +163,41 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    private async Task<(string Cmake, string Ninja)> FindBuildTools(CancellationToken token)
+    private async Task<(string Cmake, string Ninja, LlvmMingwLayout? Mingw)> FindBuildTools(CancellationToken token, bool resolveMingw = true)
     {
         if (Linux)
         {
             var cm = Paths.FindExecutable(settings.CMake.Length > 0 ? settings.CMake : "cmake") ?? throw new IOException("Install CMake.");
             var nj = Paths.FindExecutable("ninja") ?? throw new IOException("Install Ninja.");
             if (Paths.FindExecutable("c++") is null) throw new IOException("Install GCC or Clang C++ tools.");
-            return (cm, nj);
+            return (cm, nj, null);
         }
-        await WindowsCompiler.Configure(runner, token);
+        var mingwTools = new LlvmMingwTools(settings, runner, log);
+        LlvmMingwLayout? mingw = resolveMingw ? await mingwTools.Resolve(token) : null;
         var tools = new Toolchain(settings, runner, log);
-        if (tools.FindCompilerTool("cl") is null) throw new IOException("Install Visual Studio C++ x64 build tools.");
-        var cmake = string.IsNullOrWhiteSpace(settings.CMake) ? tools.FindCompilerTool("cmake") : Paths.FindExecutable(settings.CMake);
-        if (cmake is null) throw new IOException("Install CMake and configure its executable in Settings.");
+        var cmake = tools.FindCMake();
         var ninja = tools.FindNinja(cmake);
-        if (ninja is null) throw new IOException("Install Ninja (included with Visual Studio CMake tools) and add it to PATH.");
-        return (cmake, ninja);
+        if (ninja is null) throw new IOException("Install Ninja or select a CMake installation that includes it.");
+        return (cmake, ninja, mingw);
     }
-    private async Task<(string Cmake, string Ninja, string Include, string Library, string Shader)> FindTools(CancellationToken token)
+    private async Task<(string Cmake, string Ninja, string Include, string Library, string Shader, LlvmMingwLayout? Mingw)> FindTools(CancellationToken token)
     {
-        var (cmake, ninja) = await FindBuildTools(token);
+        var (cmake, ninja, mingw) = await FindBuildTools(token, resolveMingw: true);
         var vulkan = await new VulkanSdkTools(settings, runner, log, target).Resolve(token);
         await runner.Run(cmake, ["--version"], token: token);
         await runner.Run(ninja, ["--version"], token: token);
         await runner.Run(vulkan.Shader, ["--version"], token: token);
-        log.Write((Linux ? "Linux" : "Windows") + " x64 C++ tools, CMake, Ninja and " +
+        log.Write((Linux ? "Linux" : (CrossWindows ? "Linux->Windows llvm-mingw" : "Windows llvm-mingw")) +
+            " x64 C++ tools, CMake, Ninja and " +
             (vulkan.Portable ? "portable Vulkan SDK" : "Vulkan SDK") +
             " found. No Android tools or headset deployment required.");
-        return (cmake, ninja, vulkan.Include, vulkan.Library, vulkan.Shader);
+        return (cmake, ninja, vulkan.Include, vulkan.Library, vulkan.Shader, mingw);
     }
     internal async Task<string> BuildPortablePackage(string package, CancellationToken token, bool runChecks = true, string? buildRoot = null)
     {
-        RequireHost();
+        RequireHost(allowCrossWindows: true);
         var found = await FindTools(token);
-        await EnsureDependencies(found.Cmake, found.Ninja, token);
+        await EnsureDependencies(found.Cmake, found.Ninja, found.Mingw, token);
         var tools = new Toolchain(settings, runner, log);
         var sdk = await OpenXrSource(tools, token);
         var source = await tools.Re3(token);
@@ -203,26 +207,18 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         await Workflows.Assemble(settings.Repository, source, assembled, await tools.Git(token), runner, log, token);
         await runner.Run(found.Cmake, ["-S", Path.Combine(assembled, "desktop"), "-B", build, "-G", "Ninja",
             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MAKE_PROGRAM=" + found.Ninja,
+            .. (found.Mingw is null ? Array.Empty<string>() : LlvmMingwTools.CMakeArguments(assembled, found.Mingw)),
             "-DLIBERTYVR_RE3_ROOT=" + assembled, "-DLIBERTYVR_DESKTOP_PREFIX=" + Prefix, "-DGLSLC=" + found.Shader,
             "-DCMAKE_DISABLE_FIND_PACKAGE_OpenXR=TRUE", "-DFETCHCONTENT_SOURCE_DIR_OPENXR_SDK=" + sdk,
-            "-DFETCHCONTENT_FULLY_DISCONNECTED=ON", "-DLIBERTYVR_PORTABLE_SETUP=ON", "-DBUILD_TESTING=" + (runChecks ? "ON" : "OFF"),
+            "-DFETCHCONTENT_FULLY_DISCONNECTED=ON", "-DLIBERTYVR_PORTABLE_SETUP=ON", "-DBUILD_TESTING=" + (runChecks && !CrossWindows ? "ON" : "OFF"),
             .. (string.IsNullOrWhiteSpace(found.Include) ? Array.Empty<string>() : new[] { "-DVulkan_INCLUDE_DIR=" + found.Include, "-DVulkan_LIBRARY=" + found.Library })], token: token);
         await runner.Run(found.Cmake, ["--build", build, "--parallel", "8"], token: token);
-        if (runChecks)
-            await runner.Run(Path.Combine(Path.GetDirectoryName(found.Cmake)!, Executable("ctest")),
+        if (runChecks && !CrossWindows)
+            await runner.Run(Path.Combine(Path.GetDirectoryName(found.Cmake)!, HostExecutable("ctest")),
                 ["--test-dir", build, "--output-on-failure"], token: token);
+        else if (runChecks && CrossWindows)
+            log.Write("Cross-compiled Windows PCVR portable package on Linux; native Windows CTest checks were skipped.");
         await runner.Run(found.Cmake, ["--install", build, "--prefix", package], token: token);
-        if (!Linux)
-        {
-            var redist = runner.EnvironmentOverrides.GetValueOrDefault("VCToolsRedistDir")
-                ?? Environment.GetEnvironmentVariable("VCToolsRedistDir");
-            var x64 = string.IsNullOrWhiteSpace(redist) ? "" : Path.Combine(redist, "x64");
-            var crt = Directory.Exists(x64)
-                ? Directory.EnumerateDirectories(x64, "Microsoft.VC*.CRT").SingleOrDefault() : null;
-            if (crt is null) throw new IOException("Install the Visual Studio x64 C++ redistributable files, then retry.");
-            foreach (var library in Directory.EnumerateFiles(crt, "*.dll"))
-                File.Copy(library, Paths.Child(package, Path.GetFileName(library)), overwrite: true);
-        }
         return Path.Combine(source, "gamefiles");
     }
 
@@ -267,10 +263,15 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             }
             else
             {
-                var library = "lib/" + name + ".lib";
+                var importFound = new[]
+                {
+                    "lib/" + name + ".lib",
+                    "bin/" + name + ".lib",
+                    "lib/lib" + name + ".dll.a",
+                    "lib/lib" + name + ".a"
+                }.Any(candidate => File.Exists(Paths.Child(prefix, candidate)));
                 var runtime = name == "SDL3" ? "SDL3.dll" : name + "-" + major + ".dll";
-                if ((!File.Exists(Paths.Child(prefix, library)) && !File.Exists(Paths.Child(prefix, "bin/" + name + ".lib"))) ||
-                    !File.Exists(Paths.Child(prefix, "bin/" + runtime))) return false;
+                if (!importFound || !File.Exists(Paths.Child(prefix, "bin/" + runtime))) return false;
             }
         }
         return true;
@@ -321,9 +322,10 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
     internal async Task<bool> CheckSetupTools(CancellationToken token)
     {
         RequireHost();
-        var (cmake, _) = await FindBuildTools(token);
-        if (!File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, Executable("ctest"))))
+        var (cmake, _, _) = await FindBuildTools(token, resolveMingw: false);
+        if (!File.Exists(Path.Combine(Path.GetDirectoryName(cmake)!, HostExecutable("ctest"))))
             throw new IOException("Install CMake with CTest.");
+        var compilerReady = Linux || new LlvmMingwTools(settings, runner, log).Check();
         var vulkanReady = await new VulkanSdkTools(settings, runner, log, target).Check(token);
         var depsReady = HasDependencies(Prefix, Linux);
         if (!depsReady)
@@ -346,10 +348,10 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
                 }
             }
         }
-        return vulkanReady && depsReady;
+        return compilerReady && vulkanReady && depsReady;
     }
 
-    private async Task EnsureDependencies(string cmake, string ninja, CancellationToken token)
+    private async Task EnsureDependencies(string cmake, string ninja, LlvmMingwLayout? mingw, CancellationToken token)
     {
         if (HasDependencies(Prefix, Linux)) return;
         if (PinnedDependencies() is { } bundle)
@@ -381,38 +383,47 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
                 ". Clear the dependency prefix setting to build them automatically at the default location, or build the custom prefix with tools/desktop/build-deps.sh (Linux) or tools/desktop/build-deps.ps1 (Windows). See overlay/desktop/README.md for prerequisites.");
         RequireDependencySources();
         var script = Path.Combine(settings.Repository, "tools", "desktop", "build-deps.sh");
-        if (Linux)
+        if (Linux || CrossWindows)
         {
-            var bash = Paths.FindExecutable("bash") ?? throw new IOException("Install Bash to build Linux desktop dependencies.");
+            var bash = Paths.FindExecutable("bash") ?? throw new IOException("Install Bash to build desktop dependencies.");
             foreach (var command in DependencyTools)
                 if (Paths.FindExecutable(command) is null)
-                    throw new IOException("Install " + command + " to build Linux desktop dependencies. See overlay/desktop/README.md for prerequisites.");
-            log.Write("Building pinned SDL3 and FFmpeg dependencies. The first build downloads verified source archives and can take several minutes. Linux X11, Wayland/EGL and audio development packages must already be installed; see overlay/desktop/README.md.");
-            await runner.Run(bash, [script, DependencyCache, Prefix, "linux"], settings.Repository, token: token);
+                    throw new IOException("Install " + command + " to build desktop dependencies. See overlay/desktop/README.md for prerequisites.");
+            var hadMingw = runner.EnvironmentOverrides.TryGetValue("LLVM_MINGW_ROOT", out var previousMingw);
+            try
+            {
+                if (CrossWindows && mingw is not null) runner.EnvironmentOverrides["LLVM_MINGW_ROOT"] = mingw.Root;
+                log.Write(CrossWindows
+                    ? "Cross-building pinned Windows SDL3 and FFmpeg dependencies with llvm-mingw. The first build downloads verified source archives and can take several minutes."
+                    : "Building pinned SDL3 and FFmpeg dependencies. The first build downloads verified source archives and can take several minutes. Linux X11, Wayland/EGL and audio development packages must already be installed; see overlay/desktop/README.md.");
+                await runner.Run(bash, [script, DependencyCache, Prefix, Linux ? "linux" : "windows"], settings.Repository, token: token);
+            }
+            finally
+            {
+                if (hadMingw) runner.EnvironmentOverrides["LLVM_MINGW_ROOT"] = previousMingw!;
+                else runner.EnvironmentOverrides.Remove("LLVM_MINGW_ROOT");
+            }
         }
         else
         {
             var winDeps = await new WindowsDependencyTools(settings, runner, log).Resolve(token);
-            log.Write("Building pinned Windows SDL3 and FFmpeg dependencies. The first build downloads verified source archives and can take several minutes.");
+            log.Write("Building pinned Windows SDL3 and FFmpeg dependencies with llvm-mingw. The first build downloads verified source archives and can take several minutes.");
             var hadPath = runner.EnvironmentOverrides.TryGetValue("PATH", out var previousPath);
-            var hadCc = runner.EnvironmentOverrides.TryGetValue("CC", out var previousCc);
-            var hadCxx = runner.EnvironmentOverrides.TryGetValue("CXX", out var previousCxx);
+            var hadMingw = runner.EnvironmentOverrides.TryGetValue("LLVM_MINGW_ROOT", out var previousMingw);
             try
             {
                 var currentPath = hadPath ? previousPath : Environment.GetEnvironmentVariable("PATH") ?? "";
-                var extraPaths = new[] { Path.GetDirectoryName(cmake), Path.GetDirectoryName(ninja), winDeps.NasmDirectory }
+                var extraPaths = new[] { mingw?.BinDirectory, Path.GetDirectoryName(cmake), Path.GetDirectoryName(ninja), winDeps.NasmDirectory }
                     .Where(dir => !string.IsNullOrWhiteSpace(dir))
                     .Distinct(StringComparer.OrdinalIgnoreCase);
                 runner.EnvironmentOverrides["PATH"] = string.Join(Path.PathSeparator, extraPaths.Append(currentPath));
-                runner.EnvironmentOverrides["CC"] = "cl";
-                runner.EnvironmentOverrides["CXX"] = "cl";
+                if (mingw is not null) runner.EnvironmentOverrides["LLVM_MINGW_ROOT"] = mingw.Root;
                 await runner.Run(winDeps.Bash, [script, DependencyCache, Prefix, "windows"], settings.Repository, token: token);
             }
             finally
             {
                 if (hadPath) runner.EnvironmentOverrides["PATH"] = previousPath!; else runner.EnvironmentOverrides.Remove("PATH");
-                if (hadCc) runner.EnvironmentOverrides["CC"] = previousCc!; else runner.EnvironmentOverrides.Remove("CC");
-                if (hadCxx) runner.EnvironmentOverrides["CXX"] = previousCxx!; else runner.EnvironmentOverrides.Remove("CXX");
+                if (hadMingw) runner.EnvironmentOverrides["LLVM_MINGW_ROOT"] = previousMingw!; else runner.EnvironmentOverrides.Remove("LLVM_MINGW_ROOT");
             }
         }
         if (!HasDependencies(Prefix, Linux)) throw new IOException("Desktop dependency build did not produce a complete prefix at " + Prefix + ". See the preceding build output.");
@@ -422,7 +433,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
     internal async Task Build(ActionOptions options, CancellationToken token, InstallRun? progress, string? setupBundle = null,
         string? xboxConverter = null, string? preparedUpstate = null)
     {
-        RequireHost(); var paths=Layout();
+        RequireHost(allowCrossWindows: options.PcvrBuildOnly); var paths=Layout();
         if (preparedUpstate is not null) PcvrMods.RequireStopped();
         if (!options.PcvrBuildOnly)
         {
@@ -436,7 +447,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             if (options.InstallXboxVariant && converter is null) converter = ValidateSetupBundle(setupBundle, target);
         }
         var found = setupBundle is null ? await FindTools(token) : default;
-        if (setupBundle is null) await EnsureDependencies(found.Cmake, found.Ninja, token);
+        if (setupBundle is null) await EnsureDependencies(found.Cmake, found.Ninja, found.Mingw, token);
         var tools=new Toolchain(settings,runner,log);
         var sdk = setupBundle is null ? await OpenXrSource(tools,token) : "";
         var source=await tools.Re3(token);
@@ -480,18 +491,26 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         {
             progress?.Report(InstallStage.BuildingGame);
             await runner.Run(found.Cmake,["-S",Path.Combine(assembled,"desktop"),"-B",build,"-G","Ninja",
-                "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_MAKE_PROGRAM="+found.Ninja,"-DLIBERTYVR_RE3_ROOT="+assembled,
+                "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_MAKE_PROGRAM="+found.Ninja,
+                ..(found.Mingw is null ? Array.Empty<string>() : LlvmMingwTools.CMakeArguments(assembled, found.Mingw)),
+                "-DLIBERTYVR_RE3_ROOT="+assembled,
                 "-DLIBERTYVR_DESKTOP_PREFIX="+Prefix,"-DGLSLC="+found.Shader,
                 "-DCMAKE_DISABLE_FIND_PACKAGE_OpenXR=TRUE","-DFETCHCONTENT_SOURCE_DIR_OPENXR_SDK="+sdk,
                 "-DFETCHCONTENT_FULLY_DISCONNECTED=ON","-DLIBERTYVR_BUILD_RENDER_DEBUG="+(options.PcvrBuildRenderDebug ? "ON" : "OFF"),
-                "-DLIBERTYVR_GPU_TESTS="+(options.PcvrGpuTests ? "ON" : "OFF"),
-                "-DLIBERTYVR_AUDIO_TESTS="+(options.PcvrAudioTests ? "ON" : "OFF"),
+                "-DLIBERTYVR_GPU_TESTS="+(options.PcvrGpuTests && !CrossWindows ? "ON" : "OFF"),
+                "-DLIBERTYVR_AUDIO_TESTS="+(options.PcvrAudioTests && !CrossWindows ? "ON" : "OFF"),
+                "-DBUILD_TESTING="+(CrossWindows ? "OFF" : "ON"),
                 ..(string.IsNullOrWhiteSpace(found.Include)?Array.Empty<string>():new[]{"-DVulkan_INCLUDE_DIR="+found.Include,"-DVulkan_LIBRARY="+found.Library})],token:token);
             await runner.Run(found.Cmake,["--build",build,"--parallel","8"],token:token);
-            var ctest=Path.Combine(Path.GetDirectoryName(found.Cmake)!,Executable("ctest"));
-            await runner.Run(ctest,["--test-dir",build,"--output-on-failure"],token:token);
+            if (!CrossWindows)
+            {
+                var ctest=Path.Combine(Path.GetDirectoryName(found.Cmake)!,HostExecutable("ctest"));
+                await runner.Run(ctest,["--test-dir",build,"--output-on-failure"],token:token);
+            }
             if (progress is not null) progress.Built = true;
-            log.Write(Name+" Release build and selected checks passed: "+build);
+            log.Write(CrossWindows
+                ? Name+" Release cross-build succeeded on Linux (native Windows CTest/runtime checks skipped): "+build
+                : Name+" Release build and selected checks passed: "+build);
         }
         if (options.PcvrBuildOnly) { log.Write("Build only: installation and game-data preparation skipped."); return; }
         Directory.CreateDirectory(paths.Data);

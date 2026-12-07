@@ -9,8 +9,10 @@
 #include <cstdio>
 #ifdef _WIN32
 #include <windows.h>
+#ifdef _MSC_VER
 int strcasecmp(const char *a,const char *b){return _stricmp(a,b);}
 int strncasecmp(const char *a,const char *b,size_t n){return _strnicmp(a,b,n);}
+#endif
 #else
 #include <unistd.h>
 #endif
