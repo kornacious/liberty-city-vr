@@ -94,4 +94,7 @@ public sealed class ManagerXunitSuite
 
     [Fact]
     public Task FileBrowser() => FileBrowserChecks.Run();
+
+    [Fact]
+    public Task CoreServices() => RunSuite("core-services", CoreServicesChecks.Run);
 }

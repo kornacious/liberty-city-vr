@@ -85,7 +85,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
         if (Linux ? !OperatingSystem.IsLinux() : (!OperatingSystem.IsWindows() && !(allowCrossWindows && OperatingSystem.IsLinux())))
             throw new PlatformNotSupportedException("Build and run PCVR on its matching Windows/Linux x64 host.");
     }
-    private PcvrPaths Layout()
+    internal PcvrPaths Layout()
     {
         var paths=PcvrPaths.From(settings,target); paths.Validate(settings); return paths;
     }

@@ -62,6 +62,24 @@ internal static class Program
             catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
+        if (args.Length is 1 or 2 && args[0] == "--export-diagnostics")
+        {
+            using var log = new PrivateLog();
+            try
+            {
+                var store = new SettingsStore();
+                ManagerSettings settings;
+                try { settings = store.Load(); }
+                catch (Exception) { settings = new ManagerSettings(); }
+                var output = args.Length == 2 && !string.IsNullOrWhiteSpace(args[1])
+                    ? args[1]
+                    : DiagnosticsBundle.DefaultOutputPath();
+                var result = DiagnosticsBundle.Export(settings, output, Path.Combine(store.DirectoryPath, "logs"), store.DirectoryPath);
+                Console.WriteLine($"Exported redacted diagnostics bundle: {result.OutputPath} ({result.EntryCount} files, {result.ByteSize} bytes)");
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
         if (args.Length >= 2 && args[0] == "--privacy")
         {
             try
@@ -112,6 +130,7 @@ internal static class Program
                 --page ACTION              Open an action page (or Settings/Tools).
                 --list-tools               List embedded auxiliary tools and test adapters.
                 --tool NAME [-- ARGS...]    Run an integrated auxiliary tool.
+                --export-diagnostics [ZIP] Export a privacy-filtered diagnostics ZIP (logs, settings, status).
                 --privacy MODE [FILE]      staged, message, history, pre-push, install-hooks.
                 Auxiliary modules require their Python 3, PowerShell 7 or Bash runtime.
                 """);

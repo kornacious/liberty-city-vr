@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>LibertyCore</AssemblyName>
+    <RootNamespace>LibertyManager</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LibertyManager" />
+    <InternalsVisibleTo Include="LibertySetup" />
+    <InternalsVisibleTo Include="LibertyManager.Tests" />
+    <EmbeddedResource Include="../modelsets/xbox-disc.json" Link="xbox-disc.json" />
+    <EmbeddedResource Include="../modelsets/prepare-tripack-pc.py" LogicalName="LibertyManager.PrepareTriPack.py" />
+    <EmbeddedResource Include="../vehicle-editor/device_bridge.py" LogicalName="LibertyManager.VehicleBridge.py" />
+  </ItemGroup>
+</Project>

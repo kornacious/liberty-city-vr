@@ -31,7 +31,7 @@ internal sealed class WindowsDependencyTools(ManagerSettings settings, ICommandR
         return RequiredMsysTools.All(tool => File.Exists(Path.Combine(bin, tool)));
     }
 
-    internal static string? FindNasmDirectory(string? msysBash, string? cachedNasm)
+    internal static string? FindNasmDirectory(string? msysBash, string? cachedNasm, bool checkSystem = true)
     {
         if (!string.IsNullOrWhiteSpace(msysBash))
         {
@@ -47,7 +47,7 @@ internal sealed class WindowsDependencyTools(ManagerSettings settings, ICommandR
                 if (dir is not null && File.Exists(Path.Combine(dir, "nasm.exe")))
                     return Path.GetFullPath(dir);
         }
-        if (Paths.FindExecutable("nasm") is { } onPath)
+        if (checkSystem && Paths.FindExecutable("nasm") is { } onPath)
             return Path.GetDirectoryName(Path.GetFullPath(onPath));
         if (!string.IsNullOrWhiteSpace(cachedNasm) && File.Exists(cachedNasm))
             return Path.GetDirectoryName(Path.GetFullPath(cachedNasm));
@@ -89,7 +89,7 @@ internal sealed class WindowsDependencyTools(ManagerSettings settings, ICommandR
     public bool Check(bool checkSystem = true)
     {
         var (bash, _) = FindExistingMsys2(checkSystem);
-        var nasm = FindNasmDirectory(bash, CachedNasm);
+        var nasm = FindNasmDirectory(bash, CachedNasm, checkSystem);
         if (bash is null) RequireDownload(Msys2Archive, needsTar: true);
         if (nasm is null) RequireDownload(NasmArchive, needsTar: false);
         return bash is not null && nasm is not null;
@@ -145,7 +145,7 @@ internal sealed class WindowsDependencyTools(ManagerSettings settings, ICommandR
             log.Write($"Using cached portable MSYS2 {Msys2Version} at {Msys2Cache}.");
         }
 
-        var nasmDir = FindNasmDirectory(bash, CachedNasm);
+        var nasmDir = FindNasmDirectory(bash, CachedNasm, checkSystem);
         var portableNasm = nasmDir is not null && Paths.Within(NasmCache, nasmDir);
         if (nasmDir is null)
         {

@@ -498,6 +498,21 @@ public sealed partial class SetupWindow : Window
         }
         Page.Children.Add(Link(Quest ? "Open the Quest setup guide" : "Open the PCVR prerequisites guide",
             Documentation + (Quest ? "BUILDING.md#quest-build-and-deployment" : "overlay/desktop/README.md#dependencies")));
+        var diagnosticsStatus = Copy("", "caption");
+        diagnosticsStatus.IsVisible = false;
+        Page.Children.Add(ButtonFor("Export diagnostics bundle", () =>
+        {
+            try
+            {
+                var path = DiagnosticsBundle.DefaultOutputPath();
+                var exported = DiagnosticsBundle.Export(settings, path, logsDirectory);
+                diagnosticsStatus.Text = $"Saved redacted diagnostics bundle ({exported.EntryCount} files) to {exported.OutputPath}";
+            }
+            catch (Exception exception) { diagnosticsStatus.Text = "Couldn’t export diagnostics. " + exception.Message; }
+            diagnosticsStatus.IsVisible = true;
+            return Task.CompletedTask;
+        }, HorizontalAlignment.Left));
+        Page.Children.Add(diagnosticsStatus);
         AddPath("Liberty City VR source kit", "The folder you extracted. It contains the overlay and patches folders.", settings.Repository, false,
             value => settings.Repository = value ?? "", clearable: false);
         var downloads = new CheckBox { IsChecked = settings.AllowToolDownloads, Content = Copy("Allow verified downloads for Setup") };

@@ -61,11 +61,14 @@ internal static class VariantChecks
             File.WriteAllText(Path.Combine(repo, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini"), "bundled-1");
 
             var pcSource = Path.Combine(fixture, "verify-retail");
-            foreach (var dir in new[] { "data", "TEXT", "anim", "models", "movies", "Audio" })
-                Directory.CreateDirectory(Path.Combine(pcSource, dir));
+            var retailDirs = new[] { "data", "TEXT", "anim", "models", "movies", "Audio" }
+                .ToDictionary(d => d, d => Directory.CreateDirectory(Path.Combine(pcSource, d)).FullName, StringComparer.OrdinalIgnoreCase);
             foreach (var rel in VariantInstaller.Required)
             {
-                var p = Path.Combine(pcSource, rel);
+                var slash = rel.IndexOf('/');
+                var p = slash > 0 && retailDirs.TryGetValue(rel[..slash], out var dir)
+                    ? Path.Combine(dir, rel[(slash + 1)..])
+                    : Path.Combine(pcSource, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(p)!);
                 File.WriteAllText(p, "source-" + rel);
             }

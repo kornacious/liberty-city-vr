@@ -333,12 +333,21 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
     {
         if (!Directory.Exists(root)) throw new IOException("Choose your legally owned GTA III PC installation in Settings before copying game data.");
         Paths.NoLinks(root);
-        var directories = Directory.GetDirectories(root).ToDictionary(p => Path.GetFileName(p), p => p, StringComparer.OrdinalIgnoreCase);
         string[] required = ["data", "TEXT", "anim", "models", "movies", "Audio"];
+        string[] optional = ["mp3", "skins", "txd"];
+        var known = required.Concat(optional).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var directories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.GetDirectories(root))
+        {
+            var name = Path.GetFileName(dir);
+            if (!known.Contains(name)) continue;
+            if (!directories.TryAdd(name, dir))
+                throw new IOException($"The game folder contains duplicate '{name}' directories with different casing. Merge or remove the duplicate folder and try again.");
+        }
         if (required.Any(name => !directories.ContainsKey(name))) throw new IOException("The game folder must contain data, TEXT, anim, models, movies and Audio.");
         var audio = Directory.GetFiles(directories["Audio"]).Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!audio.Contains("sfx.raw") || !audio.Contains("sfx.sdt")) throw new IOException("Audio/sfx.RAW and sfx.SDT are required. Use a complete PC installation.");
-        return required.Concat(new[] { "mp3", "skins", "txd" }.Where(directories.ContainsKey)).Select(n => directories[n]).ToList();
+        return required.Concat(optional.Where(directories.ContainsKey)).Select(n => directories[n]).ToList();
     }
 
     public static void PrepareWindowsData(string repository, string source, string destination, CancellationToken token)

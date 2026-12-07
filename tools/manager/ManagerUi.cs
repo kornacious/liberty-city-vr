@@ -349,6 +349,20 @@ public sealed class ManagerUi(IApplication app, SettingsStore store, ManagerSett
                 Note("Check the active OpenXR runtime, Vulkan GPU and headset session.");
                 PcvrDirectories();
                 Note("Requires a PCVR install. No game assets or ADB. Each probe times out after 60 seconds.");
+                var exportDiagnostics = new Button { Text = "Export diagnostics bundle", X = 1, Y = row };
+                exportDiagnostics.Accepting += (_, e) =>
+                {
+                    e.Handled = true;
+                    try
+                    {
+                        var path = DiagnosticsBundle.DefaultOutputPath();
+                        var exported = DiagnosticsBundle.Export(settings, path, Path.Combine(store.DirectoryPath, "logs"), store.DirectoryPath);
+                        pending.Enqueue($"Exported redacted diagnostics bundle ({exported.EntryCount} files): {exported.OutputPath}");
+                    }
+                    catch (Exception ex) { pending.Enqueue("Diagnostics export failed: " + ex.Message); }
+                };
+                form.Add(exportDiagnostics);
+                row += 2;
                 break;
             case (int)ManagerAction.LaunchRenderDebug:
                 DesktopTarget();

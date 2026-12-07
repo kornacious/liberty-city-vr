@@ -274,11 +274,14 @@ internal static class SetupChecks
             }
             File.WriteAllText(Path.Combine(kit, "PCVR", SetupKitTools.HostRid, PortablePortAssets.Manifest), "{}");
 
-            foreach (var dir in new[] { "data", "TEXT", "anim", "models", "movies", "Audio" })
-                Directory.CreateDirectory(Path.Combine(retail, dir));
+            var retailDirs = new[] { "data", "TEXT", "anim", "models", "movies", "Audio" }
+                .ToDictionary(d => d, d => Directory.CreateDirectory(Path.Combine(retail, d)).FullName, StringComparer.OrdinalIgnoreCase);
             foreach (var req in VariantInstaller.Required)
             {
-                var retailPath = Path.Combine(retail, req);
+                var slash = req.IndexOf('/');
+                var retailPath = slash > 0 && retailDirs.TryGetValue(req[..slash], out var dir)
+                    ? Path.Combine(dir, req[(slash + 1)..])
+                    : Path.Combine(retail, req);
                 Directory.CreateDirectory(Path.GetDirectoryName(retailPath)!);
                 File.WriteAllText(retailPath, "retail-" + req);
             }

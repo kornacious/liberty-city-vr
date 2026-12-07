@@ -13,7 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
-    <ProjectReference Include="../manager/LibertyManager.csproj" />
+    <ProjectReference Include="../core/LibertyCore.csproj" />
     <AvaloniaResource Include="Assets/StreetMarker.png" />
     <None Update="Assets/StreetMarker.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
