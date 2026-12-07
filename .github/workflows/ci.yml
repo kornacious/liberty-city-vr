@@ -219,6 +219,7 @@ jobs:
         run: |
           cmake --build /tmp/pcvr-out --parallel 4 --target \
             libertyvr-pcvr libertyvr-game \
+            desktop-save-directory-tests render-debug-core-tests desktop-startup-tests \
             text-token-tests asset-variant-tests desktop-settings-path-tests \
             release-update-tests desktop-audio-tests pcvr-core-tests vr-input-profiles-tests
 
