@@ -3575,7 +3575,7 @@ index 9001933c857e6dff823adf30fe8a20580ce38cb5..67323feff9165df4ad9aa13837c7550b
  	static int32 MaxNumberOfPedsInUse;
  	static uint32 ms_nNumCivMale;
 diff --git a/src/vehicles/Automobile.cpp b/src/vehicles/Automobile.cpp
-index 899398e..b08d476 100644
+index 899398e..59970be 100644
 --- a/src/vehicles/Automobile.cpp
 +++ b/src/vehicles/Automobile.cpp
 @@ -1,4 +1,12 @@
@@ -3591,7 +3591,7 @@ index 899398e..b08d476 100644
  #include "main.h"
  
  #include "General.h"
-@@ -46,6 +54,16 @@
+@@ -46,6 +54,17 @@
  #include "Automobile.h"
  #include "Wanted.h"
  #include "SaveBuf.h"
@@ -3604,11 +3604,12 @@ index 899398e..b08d476 100644
 +#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
 +#include "PhysicsDirector.h"
 +#include "VehicleDeformation.h"
++#include "VrDamagedHood.h"
 +#endif
  
  bool bAllCarCheat;	// unused
  
-@@ -74,13 +92,17 @@ CAutomobile::CAutomobile(int32 id, uint8 CreatedBy)
+@@ -74,13 +93,17 @@ CAutomobile::CAutomobile(int32 id, uint8 CreatedBy)
  	bFixedColour = false;
  	bBigWheels = false;
  	bWaterTight = false;
@@ -3627,7 +3628,7 @@ index 899398e..b08d476 100644
  
  	mi->ChooseVehicleColour(m_currentColour1, m_currentColour2);
  
-@@ -211,6 +233,12 @@ CAutomobile::CAutomobile(int32 id, uint8 CreatedBy)
+@@ -211,6 +234,12 @@ CAutomobile::CAutomobile(int32 id, uint8 CreatedBy)
  void
  CAutomobile::SetModelIndex(uint32 id)
  {
@@ -3640,7 +3641,7 @@ index 899398e..b08d476 100644
  	CVehicle::SetModelIndex(id);
  	SetupModelNodes();
  }
-@@ -372,7 +400,20 @@ CAutomobile::ProcessControl(void)
+@@ -372,7 +401,20 @@ CAutomobile::ProcessControl(void)
  		break;
  
  	case STATUS_SIMPLE:
@@ -3662,7 +3663,7 @@ index 899398e..b08d476 100644
  		CPhysical::ProcessControl();
  		CCarCtrl::UpdateCarOnRails(this);
  
-@@ -391,6 +432,7 @@ CAutomobile::ProcessControl(void)
+@@ -391,6 +433,7 @@ CAutomobile::ProcessControl(void)
  		bVehicleColProcessed = false;
  		// that's all we do for simple vehicles
  		return;
@@ -3670,7 +3671,7 @@ index 899398e..b08d476 100644
  
  	case STATUS_PHYSICS:
  		CCarAI::UpdateCarAI(this);
-@@ -427,6 +469,9 @@ CAutomobile::ProcessControl(void)
+@@ -427,6 +470,9 @@ CAutomobile::ProcessControl(void)
  	default: break;
  	}
  
@@ -3680,7 +3681,7 @@ index 899398e..b08d476 100644
  	// what's going on here?
  	if(GetPosition().z < -0.6f &&
  	   Abs(m_vecMoveSpeed.x) < 0.05f &&
-@@ -435,7 +480,7 @@ CAutomobile::ProcessControl(void)
+@@ -435,7 +481,7 @@ CAutomobile::ProcessControl(void)
  
  	// Skip physics if object is found to have been static recently
  	bool skipPhysics = false;
@@ -3689,7 +3690,7 @@ index 899398e..b08d476 100644
  		bool makeStatic = false;
  		float moveSpeedLimit, turnSpeedLimit, distanceLimit;
  
-@@ -455,19 +500,24 @@ CAutomobile::ProcessControl(void)
+@@ -455,19 +501,24 @@ CAutomobile::ProcessControl(void)
  			distanceLimit = 0.005f;
  		}
  
@@ -3720,7 +3721,7 @@ index 899398e..b08d476 100644
  
  					skipPhysics = true;
  
-@@ -476,7 +526,8 @@ CAutomobile::ProcessControl(void)
+@@ -476,7 +527,8 @@ CAutomobile::ProcessControl(void)
  				}
  		}else
  			m_nStaticFrames = 0;
@@ -3730,7 +3731,7 @@ index 899398e..b08d476 100644
  
  	// Postpone
  	for(i = 0; i < 4; i++)
-@@ -564,21 +615,40 @@ CAutomobile::ProcessControl(void)
+@@ -564,21 +616,40 @@ CAutomobile::ProcessControl(void)
  		// This has to be done if ProcessEntityCollision wasn't called
  		if(!bVehicleColProcessed){
  			CMatrix mat(GetMatrix());
@@ -3771,7 +3772,7 @@ index 899398e..b08d476 100644
  			bIsInSafePosition = true;
  			bIsStuck = false;			
  		}
-@@ -1000,6 +1070,16 @@ CAutomobile::ProcessControl(void)
+@@ -1000,6 +1071,16 @@ CAutomobile::ProcessControl(void)
  					printf("m_bSirenOrAlarm toggled to %d\n", m_bSirenOrAlarm);
  				}
  			}else if(UsesSiren(GetModelIndex())){
@@ -3788,7 +3789,7 @@ index 899398e..b08d476 100644
  				if(Pads[0].bHornHistory[Pads[0].iCurrHornHistory]){
  					if(Pads[0].bHornHistory[(Pads[0].iCurrHornHistory+CPad::HORNHISTORY_SIZE-1) % CPad::HORNHISTORY_SIZE] &&
  					   Pads[0].bHornHistory[(Pads[0].iCurrHornHistory+CPad::HORNHISTORY_SIZE-2) % CPad::HORNHISTORY_SIZE])
-@@ -1012,6 +1092,7 @@ CAutomobile::ProcessControl(void)
+@@ -1012,6 +1093,7 @@ CAutomobile::ProcessControl(void)
  					m_bSirenOrAlarm = !m_bSirenOrAlarm;
  				}else
  					m_nCarHornTimer = 0;
@@ -3796,7 +3797,7 @@ index 899398e..b08d476 100644
  			}else if(GetModelIndex() != MI_YARDIE && !CVehicle::bCheat3){
  				if(Pads[0].GetHorn())
  					m_nCarHornTimer = 1;
-@@ -1025,6 +1106,12 @@ CAutomobile::ProcessControl(void)
+@@ -1025,6 +1107,12 @@ CAutomobile::ProcessControl(void)
  		if(GetStatus() != STATUS_PLAYER && GetStatus() != STATUS_PLAYER_REMOTE && GetStatus() != STATUS_PHYSICS){
  			if(GetModelIndex() == MI_MIAMI_RCRAIDER || GetModelIndex() == MI_MIAMI_SPARROW)
  				m_aWheelSpeed[0] = Max(m_aWheelSpeed[0]-0.0005f, 0.0f);
@@ -3809,7 +3810,47 @@ index 899398e..b08d476 100644
  		}else if((GetModelIndex() == MI_DODO || CVehicle::bAllDodosCheat) &&
  		         m_vecMoveSpeed.Magnitude() > 0.0f && CTimer::GetTimeStep() > 0.0f){
  #ifdef ALT_DODO_CHEAT
-@@ -1088,7 +1175,7 @@ CAutomobile::ProcessControl(void)
+@@ -1054,6 +1142,39 @@ CAutomobile::ProcessControl(void)
+ 
+ 
+ 
++#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	if(Damage.GetDoorStatus(DOOR_BONNET) == DOOR_STATUS_SWINGING &&
++	   m_aCarNodes[CAR_BONNET] != nil &&
++	   !androidgame::SimulationReplayProtected(this)){
++		const int damagedHoodMode = OculusVR::GetQuestDamagedHoodModeForVehicle(this);
++		if(damagedHoodMode != VrDamagedHood::MODE_VANILLA){
++			const float forwardSpeed = DotProduct(m_vecMoveSpeed, GetForward());
++			if(VrDamagedHood::ShouldDetachAtSpeed(damagedHoodMode, forwardSpeed)){
++				CObject *bonnetObj = SpawnFlyingComponent(CAR_BONNET, COMPGROUP_BONNET);
++				if(bonnetObj && damagedHoodMode == VrDamagedHood::MODE_CRACKED_LATCH_BREAKAWAY &&
++				   GetUp().z > 0.0f){
++					bonnetObj->GetMatrix().Translate(GetUp() * VrDamagedHood::kBreakawayUpOffset);
++					bonnetObj->m_vecMoveSpeed += GetUp() * VrDamagedHood::kBreakawayUpSpeed;
++					const CVector spinAxis = (pHandling->Flags & HANDLING_REV_BONNET) ? -GetRight() : GetRight();
++					bonnetObj->m_vecTurnSpeed += spinAxis * VrDamagedHood::kBreakawayPitchSpin;
++					bonnetObj->GetMatrix().UpdateRW();
++					bonnetObj->UpdateRwFrame();
++				}
++				SetComponentVisibility(m_aCarNodes[CAR_BONNET], ATOMIC_FLAG_NONE);
++				Damage.SetDoorStatus(DOOR_BONNET, DOOR_STATUS_MISSING);
++			}else if(damagedHoodMode == VrDamagedHood::MODE_CRACKED_LATCH_BREAKAWAY){
++				VrDamagedHood::ApplyCrackedLatchAirflowTick(
++					Doors[DOOR_BONNET].m_fAngle,
++					Doors[DOOR_BONNET].m_fAngVel,
++					Doors[DOOR_BONNET].m_fMinAngle,
++					Doors[DOOR_BONNET].m_fMaxAngle,
++					forwardSpeed,
++					CTimer::GetTimeStepInSeconds());
++			}
++		}
++	}
++#endif
++
+ 	// Process car on fire
+ 	// A similar calculation of damagePos is done elsewhere for smoke
+ 
+@@ -1088,7 +1209,7 @@ CAutomobile::ProcessControl(void)
  	if(m_fHealth < 250.0f && GetStatus() != STATUS_WRECKED){
  		// Car is on fire
  
@@ -3818,7 +3859,7 @@ index 899398e..b08d476 100644
  			CVector(0.0f, 0.0f, CGeneral::GetRandomNumberInRange(0.01125f, 0.09f)),
  			nil, 0.9f);
  
-@@ -1111,12 +1198,17 @@ CAutomobile::ProcessControl(void)
+@@ -1111,12 +1232,17 @@ CAutomobile::ProcessControl(void)
  
  	// Decrease car health if engine is damaged badly
  	if(engineStatus > ENGINE_STATUS_ON_FIRE && m_fHealth > 250.0f)
@@ -3837,7 +3878,7 @@ index 899398e..b08d476 100644
  	   UsesSiren(GetModelIndex()) && GetModelIndex() != MI_MRWHOOP)
  		CCarAI::MakeWayForCarWithSiren(this);
  
-@@ -1211,8 +1303,9 @@ CAutomobile::ProcessControl(void)
+@@ -1211,8 +1337,9 @@ CAutomobile::ProcessControl(void)
  		m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
  		m_vecMoveFriction = CVector(0.0f, 0.0f, 0.0f);
  		m_vecTurnFriction = CVector(0.0f, 0.0f, 0.0f);
@@ -3848,7 +3889,7 @@ index 899398e..b08d476 100644
  		if(Abs(m_vecMoveSpeed.x) < 0.005f &&
  		   Abs(m_vecMoveSpeed.y) < 0.005f &&
  		   Abs(m_vecMoveSpeed.z) < 0.005f){
-@@ -1235,6 +1328,8 @@ CAutomobile::Teleport(CVector pos)
+@@ -1235,6 +1362,8 @@ CAutomobile::Teleport(CVector pos)
  	SetTurnSpeed(0.0f, 0.0f, 0.0f);
  
  	ResetSuspension();
@@ -3857,7 +3898,7 @@ index 899398e..b08d476 100644
  
  	CWorld::Add(this);
  }
-@@ -1245,6 +1340,12 @@ CAutomobile::PreRender(void)
+@@ -1245,6 +1374,12 @@ CAutomobile::PreRender(void)
  	int i, j, n;
  	CVehicleModelInfo *mi = (CVehicleModelInfo*)CModelInfo::GetModelInfo(GetModelIndex());
  
@@ -3870,7 +3911,7 @@ index 899398e..b08d476 100644
  	if(GetModelIndex() == MI_RCBANDIT){
  		CVector pos = GetMatrix() * CVector(0.218f, -0.444f, 0.391f);
  		CAntennas::RegisterOne((uintptr)this, GetUp(), pos, 1.0f);
-@@ -1676,6 +1777,15 @@ CAutomobile::PreRender(void)
+@@ -1676,6 +1811,15 @@ CAutomobile::PreRender(void)
  		CVector lightR = GetMatrix() * headLightPos;
  		CVector lightL = lightR;
  		lightL -= GetRight()*2.0f*headLightPos.x;
@@ -3886,7 +3927,7 @@ index 899398e..b08d476 100644
  
  		// Headlight coronas
  		if(behindness < 0.0f){
-@@ -1715,35 +1825,35 @@ CAutomobile::PreRender(void)
+@@ -1715,35 +1859,35 @@ CAutomobile::PreRender(void)
  					CCoronas::RegisterCorona((uintptr)this, 0, 0, 0, 0,
  						lightL, size, 0.0f,
  						CCoronas::TYPE_STREAK, CCoronas::FLARE_NONE, CCoronas::REFLECTION_ON,
@@ -3928,7 +3969,7 @@ index 899398e..b08d476 100644
  				}
  			}
  		}else{
-@@ -1986,7 +2096,7 @@ CAutomobile::Render(void)
+@@ -1986,7 +2130,7 @@ CAutomobile::Render(void)
  	mat.Translate(pos);
  	mat.UpdateRW();
  	if(CVehicle::bWheelsOnlyCheat)
@@ -3937,7 +3978,7 @@ index 899398e..b08d476 100644
  
  	// Rear left wheel
  	mat.Attach(RwFrameGetMatrix(m_aCarNodes[CAR_WHEEL_LB]));
-@@ -2001,7 +2111,7 @@ CAutomobile::Render(void)
+@@ -2001,7 +2145,7 @@ CAutomobile::Render(void)
  	mat.Translate(pos);
  	mat.UpdateRW();
  	if(CVehicle::bWheelsOnlyCheat)
@@ -3946,7 +3987,7 @@ index 899398e..b08d476 100644
  
  	// Mid right wheel
  	if(m_aCarNodes[CAR_WHEEL_RM]){
-@@ -2017,7 +2127,7 @@ CAutomobile::Render(void)
+@@ -2017,7 +2161,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -3955,7 +3996,7 @@ index 899398e..b08d476 100644
  	}
  
  	// Mid left wheel
-@@ -2034,7 +2144,7 @@ CAutomobile::Render(void)
+@@ -2034,7 +2178,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -3964,7 +4005,7 @@ index 899398e..b08d476 100644
  	}
  
  	if(GetModelIndex() == MI_DODO){
-@@ -2051,7 +2161,7 @@ CAutomobile::Render(void)
+@@ -2051,7 +2195,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -3973,7 +4014,7 @@ index 899398e..b08d476 100644
  
  		// Rotate propeller
  		if(m_aCarNodes[CAR_WINDSCREEN]){
-@@ -2090,7 +2200,7 @@ CAutomobile::Render(void)
+@@ -2090,7 +2234,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -3982,7 +4023,7 @@ index 899398e..b08d476 100644
  
  		// Front left wheel
  		mat.Attach(RwFrameGetMatrix(m_aCarNodes[CAR_WHEEL_LF]));
-@@ -2103,7 +2213,7 @@ CAutomobile::Render(void)
+@@ -2103,7 +2247,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -3991,7 +4032,7 @@ index 899398e..b08d476 100644
  	}else{
  		// Front right wheel
  		mat.Attach(RwFrameGetMatrix(m_aCarNodes[CAR_WHEEL_RF]));
-@@ -2118,7 +2228,7 @@ CAutomobile::Render(void)
+@@ -2118,7 +2262,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -4000,7 +4041,7 @@ index 899398e..b08d476 100644
  
  		// Front left wheel
  		mat.Attach(RwFrameGetMatrix(m_aCarNodes[CAR_WHEEL_LF]));
-@@ -2133,7 +2243,7 @@ CAutomobile::Render(void)
+@@ -2133,7 +2277,7 @@ CAutomobile::Render(void)
  		mat.Translate(pos);
  		mat.UpdateRW();
  		if(CVehicle::bWheelsOnlyCheat)
@@ -4009,7 +4050,7 @@ index 899398e..b08d476 100644
  
  		ProcessSwingingDoor(CAR_DOOR_LF, DOOR_FRONT_LEFT);
  		ProcessSwingingDoor(CAR_DOOR_RF, DOOR_FRONT_RIGHT);
-@@ -2152,6 +2262,7 @@ CAutomobile::Render(void)
+@@ -2152,6 +2296,7 @@ CAutomobile::Render(void)
  int32
  CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
  {
@@ -4017,7 +4058,7 @@ index 899398e..b08d476 100644
  	int i;
  	CColModel *colModel;
  
-@@ -2168,10 +2279,27 @@ CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
+@@ -2168,10 +2313,27 @@ CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
  	for(i = 0; i < 4; i++)
  		prevRatios[i] = m_aSuspensionSpringRatio[i];
  
@@ -4045,7 +4086,7 @@ index 899398e..b08d476 100644
  
  	// m_aSuspensionSpringRatio are now set to the point where the tyre touches ground.
  	// In ProcessControl these will be re-normalized to ignore the tyre radius.
-@@ -2185,6 +2313,8 @@ CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
+@@ -2185,6 +2347,8 @@ CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
  		for(i = 0; i < 4; i++)
  			if(m_aSuspensionSpringRatio[i] < 1.0f && m_aSuspensionSpringRatio[i] < prevRatios[i]){
  				numWheelCollisions++;
@@ -4054,7 +4095,7 @@ index 899398e..b08d476 100644
  
  				// wheel is touching a physical
  				if(ent->IsVehicle() || ent->IsObject()){
-@@ -2228,6 +2358,10 @@ CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
+@@ -2228,6 +2392,10 @@ CAutomobile::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
  			   ent->IsObject() && ((CPhysical*)ent)->bInfiniteMass)
  				bHasHitWall = true;
  	}
@@ -4065,7 +4106,7 @@ index 899398e..b08d476 100644
  
  	return numCollisions;
  }
-@@ -2248,6 +2382,16 @@ CAutomobile::ProcessControlInputs(uint8 pad)
+@@ -2248,6 +2416,16 @@ CAutomobile::ProcessControlInputs(uint8 pad)
  		bIsHandbrakeOn = !!CPad::GetPad(pad)->GetHandBrake();
  
  	// Steer left/right
@@ -4082,7 +4123,7 @@ index 899398e..b08d476 100644
  #ifdef GTA_PC_CONTROLS
  	if(CCamera::m_bUseMouse3rdPerson && !CVehicle::m_bDisableMouseSteering){
  		if(CPad::GetPad(pad)->GetMouseX() != 0.0f){
-@@ -3049,6 +3193,88 @@ void
+@@ -3049,6 +3227,88 @@ void
  CAutomobile::DoDriveByShootings(void)
  {
  	CAnimBlendAssociation *anim;
@@ -4171,7 +4212,7 @@ index 899398e..b08d476 100644
  	CWeapon *weapon = pDriver->GetWeapon();
  	if(weapon->m_eWeaponType != WEAPONTYPE_UZI)
  		return;
-@@ -3057,6 +3283,7 @@ CAutomobile::DoDriveByShootings(void)
+@@ -3057,6 +3317,7 @@ CAutomobile::DoDriveByShootings(void)
  
  	bool lookingLeft = false;
  	bool lookingRight = false;
@@ -4179,7 +4220,7 @@ index 899398e..b08d476 100644
  	if(TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TOPDOWN){
  		if(CPad::GetPad(0)->GetLookLeft())
  			lookingLeft = true;
-@@ -3068,9 +3295,18 @@ CAutomobile::DoDriveByShootings(void)
+@@ -3068,9 +3329,18 @@ CAutomobile::DoDriveByShootings(void)
  		if(TheCamera.Cams[TheCamera.ActiveCam].LookingRight)
  			lookingRight = true;
  	}
@@ -4200,7 +4241,7 @@ index 899398e..b08d476 100644
  			anim = RpAnimBlendClumpGetAssociation(pDriver->GetClump(), ANIM_STD_CAR_DRIVEBY_RIGHT);
  			if(anim)
  				anim->blendDelta = -1000.0f;
-@@ -3091,8 +3327,9 @@ CAutomobile::DoDriveByShootings(void)
+@@ -3091,8 +3361,9 @@ CAutomobile::DoDriveByShootings(void)
  		}
  
  		if(CPad::GetPad(0)->GetCarGunFired() && CTimer::GetTimeInMilliseconds() > weapon->m_nTimer){
@@ -4212,7 +4253,7 @@ index 899398e..b08d476 100644
  		}
  	}else{
  		weapon->Reload();
-@@ -3227,6 +3464,7 @@ CAutomobile::PlaceOnRoadProperly(void)
+@@ -3227,6 +3498,7 @@ CAutomobile::PlaceOnRoadProperly(void)
  void
  CAutomobile::VehicleDamage(float impulse, uint16 damagedPiece)
  {
@@ -4220,7 +4261,7 @@ index 899398e..b08d476 100644
  	int i;
  	float damageMultiplier = 0.2f;
  	bool doubleMoney = false;
-@@ -3849,13 +4087,16 @@ CAutomobile::RemoveRefsToVehicle(CEntity *ent)
+@@ -3849,13 +4121,16 @@ CAutomobile::RemoveRefsToVehicle(CEntity *ent)
  void
  CAutomobile::BlowUpCar(CEntity *culprit)
  {
@@ -4238,7 +4279,7 @@ index 899398e..b08d476 100644
  	m_vecMoveSpeed.z += 0.13f;
  	SetStatus(STATUS_WRECKED);
  	bRenderScorched = true;
-@@ -3965,6 +4206,7 @@ float fBurstForceMult = 0.03f;
+@@ -3965,6 +4240,7 @@ float fBurstForceMult = 0.03f;
  void
  CAutomobile::BurstTyre(uint8 wheel)
  {
@@ -4246,7 +4287,24 @@ index 899398e..b08d476 100644
  	switch(wheel){
  	case CAR_PIECE_WHEEL_LF: wheel = CARWHEEL_FRONT_LEFT; break;
  	case CAR_PIECE_WHEEL_RF: wheel = CARWHEEL_FRONT_RIGHT; break;
-@@ -4364,6 +4606,10 @@ CAutomobile::Fix(void)
+@@ -4353,6 +4629,16 @@ CAutomobile::ProcessSwingingDoor(int32 component, eDoors door)
+ 	float axes[3] = { 0.0f, 0.0f, 0.0f };
+ 
+ 	Doors[door].Process(this);
++#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	if(door == DOOR_BONNET &&
++	   OculusVR::GetQuestDamagedHoodModeForVehicle(this) == VrDamagedHood::MODE_CRACKED_LATCH_BREAKAWAY){
++		VrDamagedHood::ClampCrackedLatchDoor(
++			Doors[door].m_fAngle,
++			Doors[door].m_fAngVel,
++			Doors[door].m_fMinAngle,
++			Doors[door].m_fMaxAngle);
++	}
++#endif
+ 	axes[Doors[door].m_nAxis] = Doors[door].m_fAngle;
+ 	mat.SetRotate(axes[0], axes[1], axes[2]);
+ 	mat.Translate(pos);
+@@ -4364,6 +4650,10 @@ CAutomobile::Fix(void)
  {
  	int component;
  
@@ -4257,7 +4315,7 @@ index 899398e..b08d476 100644
  	Damage.ResetDamageStatus();
  
  	if(pHandling->Flags & HANDLING_NO_DOORS){
-@@ -4377,6 +4623,13 @@ CAutomobile::Fix(void)
+@@ -4377,6 +4667,13 @@ CAutomobile::Fix(void)
  	RpClumpForAllAtomics((RpClump*)m_rwObject, CVehicleModelInfo::HideAllComponentsAtomicCB, (void*)ATOMIC_FLAG_DAM);
  
  	for(component = CAR_BUMP_FRONT; component < NUM_CAR_NODES; component++){
@@ -4271,7 +4329,7 @@ index 899398e..b08d476 100644
  		if(m_aCarNodes[component]){
  			CMatrix mat(RwFrameGetMatrix(m_aCarNodes[component]));
  			mat.SetTranslate(mat.GetPosition());
-@@ -4480,6 +4733,12 @@ CAutomobile::SpawnFlyingComponent(int32 component, uint32 type)
+@@ -4480,6 +4777,12 @@ CAutomobile::SpawnFlyingComponent(int32 component, uint32 type)
  	matrix = RwFrameGetLTM(m_aCarNodes[component]);
  	frame = RwFrameCreate();
  	atomic = RpAtomicClone(atomic);
@@ -4284,7 +4342,21 @@ index 899398e..b08d476 100644
  	*RwFrameGetMatrix(frame) = *matrix;
  	RpAtomicSetFrame(atomic, frame);
  	CVisibilityPlugins::SetAtomicRenderCallback(atomic, nil);
-@@ -4679,6 +4938,38 @@ CAutomobile::SetupModelNodes(void)
+@@ -4626,6 +4929,13 @@ CAutomobile::SetDoorDamage(int32 component, eDoors door, bool noFlyingComponents
+ 		Damage.SetDoorStatus(DOOR_BOOT, DOOR_STATUS_MISSING);
+ 		status = DOOR_STATUS_MISSING;
+ 	}
++#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	if(door == DOOR_BONNET && status == DOOR_STATUS_SWINGING &&
++	   OculusVR::GetQuestDamagedHoodModeForVehicle(this) == VrDamagedHood::MODE_INSTANT_BREAKAWAY){
++		Damage.SetDoorStatus(DOOR_BONNET, DOOR_STATUS_MISSING);
++		status = DOOR_STATUS_MISSING;
++	}
++#endif
+ 
+ 	switch(status){
+ 	case DOOR_STATUS_SMASHED:
+@@ -4679,6 +4989,38 @@ CAutomobile::SetupModelNodes(void)
  	for(i = 0; i < NUM_CAR_NODES; i++)
  		m_aCarNodes[i] = nil;
  	CClumpModelInfo::FillFrameArray(GetClump(), m_aCarNodes);

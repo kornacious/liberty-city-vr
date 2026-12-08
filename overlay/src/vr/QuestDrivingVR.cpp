@@ -21,6 +21,7 @@
 #include "ModelIndices.h"
 #include "ModelSets.h"
 #include "VehiclePlacement.h"
+#include "VrDamagedHood.h"
 #include "Pad.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
@@ -114,6 +115,7 @@ VehicleKindFor(CVehicle *vehicle)
 // dashboard already draws one, says nothing about a boat, where the helm
 // is the only thing to hold.
 static bool gCarWindowsVisible = true;
+static int gDamagedHoodMode = VrDamagedHood::MODE_CRACKED_LATCH_BREAKAWAY;
 static bool gImmersiveCarWheelVisible[2] = { false, false };
 // The marker teaches the grip, and every immersive vehicle has one to
 // teach, so each kind carries its own switch. On until a player who has
@@ -340,6 +342,9 @@ LoadDrivingSettings()
 	}
 	gCarWindowsVisible = GetPrivateProfileIntA(
 		"VR", "ImmersiveCarWindowsVisible", 1, kSettingsPath) != 0;
+	gDamagedHoodMode = VrDamagedHood::ClampMode(GetPrivateProfileIntA(
+		"VR", "DamagedHoodMode", VrDamagedHood::MODE_CRACKED_LATCH_BREAKAWAY,
+		kSettingsPath));
 	gImmersiveCarWheelVisible[0] = GetPrivateProfileIntA(
 		"VR", "ImmersiveCarWheelVisible", 0, kSettingsPath) != 0;
 	// The car key is the boat's fallback, so a choice made before boats had
@@ -2667,6 +2672,39 @@ bool ShouldHideQuestCarWindows(CVehicle *vehicle)
 	return !gCarWindowsVisible && vehicle && vehicle->IsCar() &&
 		vehicle == GetActivePlayerCar() &&
 		IsFirstPersonDrivingEnvironmentActive(vehicle);
+}
+
+int GetQuestDamagedHoodMode()
+{
+	LoadDrivingSettings();
+	return gDamagedHoodMode;
+}
+
+const char *GetQuestDamagedHoodModeName()
+{
+	LoadDrivingSettings();
+	return VrDamagedHood::GetModeName(gDamagedHoodMode);
+}
+
+void CycleQuestDamagedHoodMode(int direction)
+{
+	LoadDrivingSettings();
+	gDamagedHoodMode = VrDamagedHood::CycleMode(gDamagedHoodMode, direction);
+	SaveSetting("DamagedHoodMode", gDamagedHoodMode);
+}
+
+int GetQuestDamagedHoodModeForVehicle(CVehicle *vehicle)
+{
+	LoadDrivingSettings();
+	if(gDamagedHoodMode == VrDamagedHood::MODE_VANILLA)
+		return VrDamagedHood::MODE_VANILLA;
+	if(!vehicle || !vehicle->IsCar() ||
+	   vehicle->GetModelIndex() == MI_RHINO ||
+	   vehicle->GetModelIndex() == MI_DODO ||
+	   vehicle != GetActivePlayerCar() ||
+	   !IsFirstPersonDrivingEnvironmentActive(vehicle))
+		return VrDamagedHood::MODE_VANILLA;
+	return gDamagedHoodMode;
 }
 
 bool IsQuestImmersiveCarWheelVisible()

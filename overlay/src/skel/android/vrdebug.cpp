@@ -852,6 +852,7 @@ enum eVrVehicleMenuItem {
 	VR_VEHICLE_MODEL_SEAT_HEIGHT,
 	VR_VEHICLE_MODEL_SEAT_FORWARD,
 	VR_VEHICLE_WINDOWS_VISIBLE,
+	VR_VEHICLE_DAMAGED_HOOD,
 	VR_VEHICLE_MOTION_HAND,
 	VR_VEHICLE_WHEEL_VISIBLE,
 	VR_VEHICLE_MODEL_WHEEL_VISIBLE,
@@ -2362,6 +2363,7 @@ IsMenuItemVisible(int page, int item)
 		const bool bikeDriven = driven && !wheelKind;
 		switch(item){
 		case VR_VEHICLE_WINDOWS_VISIBLE:
+		case VR_VEHICLE_DAMAGED_HOOD:
 			return kind == 0 && !thirdPerson;
 		case VR_VEHICLE_FORWARD_FIRE:
 			return !driven && kind != 2;
@@ -3860,6 +3862,9 @@ VrDebugUpdate(const PadInput &in)
 			case VR_VEHICLE_WINDOWS_VISIBLE:
 				OculusVR::ToggleQuestCarWindowsVisible();
 				break;
+			case VR_VEHICLE_DAMAGED_HOOD:
+				OculusVR::CycleQuestDamagedHoodMode(direction);
+				break;
 			case VR_VEHICLE_PAGE:
 				gVrVehicleSubpage = 1-gVrVehicleSubpage;
 				break;
@@ -5292,6 +5297,9 @@ DrawQuestVehiclePage(void)
 	snprintf(rows[VR_VEHICLE_WINDOWS_VISIBLE], sizeof(rows[0]),
 		"SHOW CAR WINDOWS  < %s >",
 		OculusVR::AreQuestCarWindowsVisible() ? "VISIBLE" : "HIDDEN");
+	snprintf(rows[VR_VEHICLE_DAMAGED_HOOD], sizeof(rows[0]),
+		"DAMAGED HOOD  < %s >",
+		OculusVR::GetQuestDamagedHoodModeName());
 	snprintf(rows[VR_VEHICLE_PAGE], sizeof(rows[0]),
 		"%s  < OPEN >", gVrVehicleSubpage ? "VIEW SETTINGS (1/2)" : "CONTROLS (2/2)");
 	snprintf(rows[VR_VEHICLE_MOTION_HAND], sizeof(rows[0]),
