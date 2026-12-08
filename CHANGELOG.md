@@ -5,11 +5,10 @@ port from GTA Vice City to GTA III. Later entries describe Liberty City VR relea
 
 ## 0.9.11 — Release Candidate
 
-Changes since the 0.9.10 release (`4938972` through `26f7dcd` and release
-version bump). Quest 3 and Windows PCVR retain release-candidate status.
-Standalone **Pico 4** is experimental with initial hardware validation (PICO OS
-5.13.8); standalone **Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain
-experimental.
+Changes since the 0.9.10 release (`4938972` through `0725f3a`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** is
+experimental with initial hardware validation (PICO OS 5.13.8); standalone
+**Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain experimental.
 
 ### Avalonia Liberty City VR Launcher, Dedicated `LibertyCli` & Streamlined Setup
 
@@ -114,22 +113,28 @@ experimental.
 ### Portable `llvm-mingw` Toolchain, Unified CI/CD & Visual Regression Harness
 
 - **Portable `llvm-mingw` & Auto-Downloaded Build Tools (`4938972`, `f1fb982`,
-  `33b61a9`, `48a7aaa`, `0f8ec7c`, `f73b6e4`, `7236e6e`)**: Migrated Windows
-  PCVR, Original Xbox converter, Vehicle Editor, and test scripts from MSVC to
-  portable **`llvm-mingw`** (UCRT x64), enabled Linux-hosted Windows x64
-  release installer cross-builds, and added automatic SHA-256-verified portable
-  CMake and Ninja downloads on Windows x64.
+  `33b61a9`, `48a7aaa`, `0f8ec7c`, `f73b6e4`, `7236e6e`, `0725f3a`)**: Migrated
+  Windows PCVR, Original Xbox converter, Vehicle Editor, and test scripts from
+  MSVC to portable **`llvm-mingw`** (UCRT x64), enabled Linux-hosted Windows
+  x64 release installer cross-builds, added automatic SHA-256-verified portable
+  CMake and Ninja downloads on Windows x64, and pinned `FfmpegTools` to a
+  long-term retained end-of-month `FFmpeg-Builds` release
+  (`autobuild-2026-11-30-12-45` / `ffmpeg-n9.1-7-gb19b76de55`) so clean Xbox
+  ISO Setup installs no longer hit expired 14-day daily autobuild 404s.
 - **Build System & Version Centralization (`7a1838b`)**: Deduplicated engine
   `OBJECT` libraries, added ThinLTO/sanitizers/compiler-cache build options,
   and centralized release metadata in `overlay/VERSION` (**0.9.11** / version
   code **911**).
-- **Testing, Regression Harness & GitHub Actions CI (`5d73d06`, `a389f18`,
-  `67428d8`, `990aa30`, `28cbe17`, `2820c7c`)**: Added unified host CTest
-  suite, xUnit `dotnet test` runner, visual/draw-call regression harness
-  (`--regression-check`), native `--vehicle-bridge` and `--dev` maintainer
-  CLIs, tag-triggered GitHub Release workflow, and GitHub Actions CI jobs
+- **Testing, Regression Harness & GitHub Actions CI/Release (`5d73d06`,
+  `a389f18`, `67428d8`, `990aa30`, `28cbe17`, `2820c7c`, `1d64e26`,
+  `0725f3a`)**: Added unified host CTest suite, xUnit `dotnet test` runner,
+  visual/draw-call regression harness (`--regression-check`), native
+  `--vehicle-bridge` and `--dev` maintainer CLIs, GitHub Actions CI jobs
   covering Privacy Guard, split patch verification, Linux PCVR + desktop test
-  executables, and `.NET` suites.
+  executables, and `.NET` suites, and a tag-triggered GitHub Release workflow
+  that builds full Windows x64 and Linux x64 Setup kits via `LibertyCli
+  create-installers` and drafts the release with `CHANGELOG.md` notes and
+  auto-injected SHA-256 checksums.
 
 ## 0.9.10 — Release Candidate
 
