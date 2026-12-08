@@ -1,7 +1,7 @@
 # Liberty City VR save transfer
 
-Open the manager (`MANAGE.bat` on Windows or `./MANAGE.sh` on Linux) and choose
-**Transfer save** in the left navigation.
+Open the Launcher (`LAUNCHER.bat` on Windows or `./LAUNCHER.sh` on Linux) and choose
+**Transfer & Saves** in Configuration.
 
 1. Select **Quest → PC** or **PC → Quest**.
 2. Check one or more manual save slots **1 through 8**, and/or **Autosave**.

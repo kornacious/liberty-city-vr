@@ -16,9 +16,9 @@ CMake installs the librw, ImGui, ImGuizmo and GLFW license files with the editor
 
 ## Build and run
 
-Open Liberty City VR Manager (`MANAGE.bat` or `dotnet run --project tools/manager
--c Release`) and choose **Vehicle editor**. Configure the output directory and
-ZIP packaging, then **Perform**. The manager builds four native test targets and runs them plus the synthetic
+Open Liberty City VR Launcher (`LAUNCHER.bat` or `./LAUNCHER.sh`) and click
+**Vehicle Editor** in the bottom-left corner (or run `CLI.bat tool vehicle-editor`
+for headless builds and ZIP packaging). The builder compiles four native test targets and runs them plus the synthetic
 device-bridge suite through CTest, then installs and packages the editor.
 
 Windows uses the portable `llvm-mingw` UCRT x64 toolchain (resolved automatically

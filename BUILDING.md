@@ -1,8 +1,8 @@
 # Build and manage Liberty City VR
 
-This guide builds **0.9.10 Release Candidate**. Android uses version code **910**.
+This guide builds **0.9.11 Release Candidate**. Android uses version code **911**.
 The in-game main menu and VR About page display the full release label. See the
-[changelog](CHANGELOG.md#0910--release-candidate) for the release changes.
+[changelog](CHANGELOG.md#0911--release-candidate) for the release changes.
 
 The manager builds the **standalone Quest/Pico Android application**, **Windows PCVR** and
 **Linux PCVR**. Select the desktop target matching your native host to build,
@@ -14,18 +14,20 @@ and automatic default-prefix dependency builds. Standalone APK installation and 
 ADB steps below apply only to standalone Android headsets (Quest 3, experimental Quest 2, and experimental Pico 4 / 4 Pro).
 
 For a guided installation on Windows or Linux, open [Liberty City VR Setup](tools/setup/README.md).
-The rest of this guide covers the .NET 10 terminal manager and advanced workflows.
+The rest of this guide covers the .NET 10 **Liberty City VR Launcher** (`LibertyVRLauncher`),
+headless **`LibertyCli`**, and advanced workflows.
 
 ```text
-dotnet run --project tools/manager -c Release
+dotnet run --project tools/manager/LibertyVRLauncher.csproj -c Release
 ```
 
-Launch it with `MANAGE.bat` on Windows or `./MANAGE.sh` on Linux. The launchers
-prefer the published manager in `out/manager-windows` or `out/manager-linux`,
-falling back to the .NET 10 SDK. Keep the complete source kit together. The old
-per-action root BAT shortcuts have been removed; select actions in the manager.
-Standalone PowerShell, Bash and Python action entrypoints have been integrated into the manager.
-See [the manager guide](tools/manager/README.md) for publishing standalone Windows
+Launch the desktop GUI with `LAUNCHER.bat` on Windows or `./LAUNCHER.sh` on Linux
+(preferring the published binaries in `out/launcher-windows` or `out/launcher-linux`,
+falling back to the .NET 10 SDK). For headless CLI operations, release installer
+creation, tests, and privacy checks, use `CLI.bat` / `./CLI.sh`
+(`tools/cli/LibertyCli.csproj`). Keep the complete source kit together. The old
+per-action root BAT shortcuts have been removed; select actions in the Launcher or CLI.
+See [the Launcher guide](tools/manager/README.md) for publishing standalone Windows
 and Linux binaries, dependencies, auxiliary runtimes and command-line use.
 
 ## Configure once

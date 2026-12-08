@@ -1,6 +1,6 @@
 # Liberty City VR — source build kit
 
-> **0.9.10 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
+> **0.9.11 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
@@ -15,8 +15,9 @@
 > are preserved; an incompatible Quest signing key stops APK installation.
 >
 > See the [Setup guide](tools/setup/README.md) for first-time setup. Open
-> `MANAGE.bat` or `./MANAGE.sh` for the [terminal manager](tools/manager/README.md),
-> advanced options, and automated installs.
+> `LAUNCHER.bat` or `./LAUNCHER.sh` for the [Liberty City VR Launcher](tools/manager/README.md)
+> (Avalonia desktop GUI), or `CLI.bat` / `./CLI.sh` for headless commands, tests,
+> and automated builds.
 
 > [!TIP]
 > **[Join the Flat2VR Discord!][flat2vr-discord]** Development updates, player
@@ -35,7 +36,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.10 Release Candidate |
+| Target | Status in 0.9.11 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
@@ -74,19 +75,24 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-The **0.9.10** release adds experimental standalone **Pico 4 / 4 Pro** support
-(PICO OS 5.9+ / `minSdk 29`, `LOCAL`-space theater anchoring, Pico sRGB
-swapchain + `XR_FB_color_space` support, and XR2 Gen 1 baseline defaults for
-Pico 4 and Quest 2), **multi-controller input profiles** (Quest Touch, Valve
-Index, and Pico 4 / 4 Pro with live Left + Right controller preview diagrams),
-**2000s vehicle radio dashboard themes** (**LoveSonic CDX-2001 VFD** and
-**Maibatsu OEM double-DIN**) with simultaneous direct touch and Hold-X laser
-input, and broad PCVR/Quest 3 Vulkan rendering, adaptive GPU Hi-Z occlusion,
-expanded `WorldBackface`, and ASTC 6x6 array-batching optimizations.
+The **0.9.11** release replaces the legacy terminal Manager with the cross-platform
+Avalonia **Liberty City VR Launcher** (`LAUNCHER.bat` / `./LAUNCHER.sh`) and
+dedicated headless **`LibertyCli`** (`CLI.bat` / `./CLI.sh`), adding
+pre-launch **PC Classic / Original Xbox** and **Stock / Upstate Liberty**
+switching, a dedicated **Tri-Pack III** appearance configuration tab, unified
+standalone headset refresh with APK downgrade protection, **Quick-Save Anywhere**
+(with a LovePad 2001 PDA **SAVE** tab), configurable **VR Damaged Hood** modes,
+**HTC Vive / WMR / HP Reverb G2** OpenXR controller profiles, **VR Comfort
+Presets**, differentiated driving/radio haptics, selectable **HRTF head-size
+profiles** with `.sofa` → `.hrir` conversion, **diegetic 3D dashboard radio**
+and cabin audio occlusion, persistent **`VkPipelineCache`** +
+**`XR_META_local_dimming`** + **`XR_META_foveation_eye_tracked`**, portable
+**`llvm-mingw`** Windows/cross-platform builds, and a unified CI & visual
+regression harness.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#0910--release-candidate) for changes since 0.9.9.
+[the changelog](CHANGELOG.md#0911--release-candidate) for changes since 0.9.10.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes
@@ -111,7 +117,10 @@ audio, rendering and manager fixes through `6f13a4b`. **v0.9.7–v0.9.9** added
 Tri-Pack III modset support, hardware foveated rendering and GPU Hi-Z world
 occlusion, the 3D world-space **LovePad 2001 (LoveOS 3.1)** multi-app VR PDA
 with 5-language localization, rigged **PolyOne Studio** VR hands (`UXRH` v2),
-and HD pause-menu maps. See the
+and HD pause-menu maps. **v0.9.10** added experimental standalone **Pico 4 / 4
+Pro** support, multi-controller input profiles with live preview diagrams,
+2000s car radio dashboards with unified touch/laser input, adaptive GPU Hi-Z
+occlusion, ASTC 6x6 array batching, and verify-and-skip asset management. See the
 [0.9.0 release notes](CHANGELOG.md#090--release-candidate) for the earlier PCVR baseline changes.
 See the [gameplay guide](overlay/docs/QUEST_GAMEPLAY.md),
 [spatial audio notes](overlay/docs/SPATIAL_AUDIO.md),

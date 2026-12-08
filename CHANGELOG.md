@@ -3,6 +3,134 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.11 — Release Candidate
+
+Changes since the 0.9.10 release (`4938972` through `26f7dcd` and release
+version bump). Quest 3 and Windows PCVR retain release-candidate status.
+Standalone **Pico 4** is experimental with initial hardware validation (PICO OS
+5.13.8); standalone **Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain
+experimental.
+
+### Avalonia Liberty City VR Launcher, Dedicated `LibertyCli` & Streamlined Setup
+
+- **Liberty City VR Launcher (`LibertyVRLauncher`, Avalonia 12.1.6)**: Replaced
+  the legacy terminal Manager TUI with a native cross-platform desktop GUI
+  (`LAUNCHER.bat` / `./LAUNCHER.sh`, hidden console startup on Windows,
+  consistent `1400×1000` layout across PCVR and Standalone Headset modes).
+  - **Launcher Home & Pre-Launch Asset Controls**: Auto-checks GitHub updates
+    on startup (**Tagged Releases ≥ v0.9.11** or **Bleeding Edge `main`
+    HEAD**), switches cleanly between PCVR and Standalone Headset without
+    layout shifts, tracks installed PCVR versions right next to **Play**,
+    provides one-click **Vehicle Editor** and **Renderer Debug** launch/build
+    buttons, and adds direct **Pre-Launch Assets & Mode** controls for
+    switching **PC Classic ↔ Original Xbox** (`ModelSet`), **Stock
+    (Non-Upstate) ↔ Upstate Liberty**, and standalone **Original ↔ ASTC 6x6**
+    textures before launching.
+  - **Dedicated Appearance & Tri-Pack III Configuration (`PreLaunchAssets.cs`,
+    `LauncherWindow.Appearance.cs`)**: Validates installed complete **PC
+    Classic** and **Original Xbox** variants, updates `[VR]` keys in
+    `vr_settings.ini` atomically without disturbing unrelated settings or
+    comments (supporting standard `<data>/vr_settings.ini`, portable
+    `<user>/configs/vr_settings.ini`, and standalone headset storage), and adds
+    a PCVR-only **Tri-Pack III** secondary tab exposing all 10 in-game options
+    (**HD Vehicles & Wheels**, **Police Car** Release/Beta, **Patriot Livery**,
+    **Cuban Hermes Livery**, **Vehicle Data**, **HD HUD & Radar**, **HD
+    Weapons**, **HD Fonts**, **HD Particles**, **HD Claude**) plus **Enable All
+    HD** / **Disable All** presets.
+  - **Unified Standalone Headset Refresh & APK Downgrade Guard**: Replaced the
+    standalone check chip with an on-demand **↻ Refresh Headset** action that
+    inspects the connected headset model, installed APK version (`versionName`
+    / `versionCode`), installed PC/Xbox variants, active asset configuration,
+    ASTC cache availability, and Upstate Liberty status in one pass. Prevents
+    Android APK downgrades directly in the Launcher before builds start.
+  - **Configuration Workflows**: Added auto-redirecting **Build & Install**
+    game asset validation (jumping straight to **Settings** with red per-field
+    highlights when an enabled PC or Xbox path is missing/invalid),
+    color-coded **Mods** management, two-pane **Manage Music** (with `ffprobe`
+    resolution fixes), dual PCVR/Headset **Transfer & Saves** with Upstate
+    Liberty save format validation and partial/full ZIP export/import,
+    **Update** (tracking tags `≥ v0.9.11` and `main` HEAD with safe checkout
+    and restart), **Diagnostics** (with redacted diagnostics bundle export),
+    and tabbed **Settings** with pinned Game Assets and auto-detected path
+    indicators.
+- **Extracted `LibertyCore` & Dedicated `LibertyCli`**: Factored shared domain
+  logic into `tools/core/LibertyCore.csproj` and added headless
+  `tools/cli/LibertyCli.csproj` (`CLI.bat` / `./CLI.sh`) covering
+  `create-installers`, `build-pcvr` (including `--gpu-tests` / `--audio-tests`),
+  `tool`, `privacy`, `dev`, `--vehicle-bridge`, `--hrtf`, and
+  `--regression-check`.
+- **Streamlined Graphical Setup (`LibertySetup`)**: Focused `LibertySetup` on
+  guided first-time installation and updates, handing off post-install
+  management cleanly to `LibertyVRLauncher`.
+
+### Quick-Save Anywhere & VR Damaged Hood Gameplay
+
+- **Quick-Save Anywhere (`bd5e1da`)**: Added quick-saving anywhere on foot or
+  inside a vehicle with full pose and vehicle state restoration, integrated
+  into the **LovePad 2001 (LoveOS 3.1) VR PDA** with a new **SAVE** tab
+  alongside UI layout fixes.
+- **VR Damaged Hood Setting (`307f61c`)**: Added configurable damaged hood
+  visibility and behavior in first-person VR driving with **Cracked Latch**,
+  **Breakaway**, and **Vanilla** modes.
+
+### Expanded OpenXR Controllers, VR Comfort Presets & Differentiated Haptics
+
+- **New OpenXR Controller Profiles (`e85cec2`)**: Added **HTC Vive**, **Windows
+  Mixed Reality (WMR)**, and **HP Reverb G2** controller profiles alongside
+  Quest Touch, Valve Index, and Pico 4 / 4 Pro.
+- **VR Comfort Presets (`e85cec2`, `0e585e9`, `06e34ad`)**: Added selectable VR
+  comfort presets surfaced in both the in-game VR Menu and the LovePad 2001
+  PDA.
+- **Differentiated Haptics (`e85cec2`, `cdfa544`)**: Added context-aware
+  differentiated controller haptics wired into driving, vehicle interactions,
+  and dashboard radio controls.
+
+### Spatial Audio, HRTF Profiles, Custom `.hrir` & 3D Dashboard Radio
+
+- **Selectable HRTF Head-Size Profiles & `.sofa` → `.hrir` Pipeline
+  (`a421990`, `0e585e9`, `06e34ad`, `9111226`)**: Added selectable HRTF
+  head-size profiles and custom `.hrir` table loading in the VR Menu and PDA,
+  alongside an AES69 `.sofa`-to-`.hrir` converter tool, native validator, and
+  `--hrtf` CLI workflow.
+- **Diegetic 3D Dashboard Radio, Cabin Occlusion & Air Absorption (`c116798`,
+  `cdfa544`, `0e585e9`, `06e34ad`, `4f17898`)**: Wired diegetic 3D dashboard
+  radio panning, per-voice cabin occlusion low-pass filtering, soft-knee
+  output limiting, and distance-based air absorption into spatial audio
+  playback.
+
+### Vulkan Rendering, OpenXR Extensions & Engine Modularization
+
+- **Vulkan & OpenXR Enhancements (`6e996e8`, `4f17898`)**: Added persistent
+  `VkPipelineCache`, bounded mipmap generation queue, lazy reflection render
+  targets, lazy water normal texture creation, **`XR_META_local_dimming`**, and
+  **`XR_META_foveation_eye_tracked`** support.
+- **Modularization & Code Health (`d677eae`, `0b086d6`, `7528570`)**:
+  Modularized monolithic XR, Vulkan, VR debug, weapon, and driving C++ units;
+  split the re3 patch cleanly by subsystem (`patches/01-re3-core-platform.patch`,
+  `02-re3-rendering-rw.patch`, `03-re3-gameplay-vr.patch`); eliminated
+  nontrivial `memset` UB; silenced shader/enum warnings; and enabled
+  `test-ragdoll-world`.
+
+### Portable `llvm-mingw` Toolchain, Unified CI/CD & Visual Regression Harness
+
+- **Portable `llvm-mingw` & Auto-Downloaded Build Tools (`4938972`, `f1fb982`,
+  `33b61a9`, `48a7aaa`, `0f8ec7c`, `f73b6e4`, `7236e6e`)**: Migrated Windows
+  PCVR, Original Xbox converter, Vehicle Editor, and test scripts from MSVC to
+  portable **`llvm-mingw`** (UCRT x64), enabled Linux-hosted Windows x64
+  release installer cross-builds, and added automatic SHA-256-verified portable
+  CMake and Ninja downloads on Windows x64.
+- **Build System & Version Centralization (`7a1838b`)**: Deduplicated engine
+  `OBJECT` libraries, added ThinLTO/sanitizers/compiler-cache build options,
+  and centralized release metadata in `overlay/VERSION` (**0.9.11** / version
+  code **911**).
+- **Testing, Regression Harness & GitHub Actions CI (`5d73d06`, `a389f18`,
+  `67428d8`, `990aa30`, `28cbe17`, `2820c7c`)**: Added unified host CTest
+  suite, xUnit `dotnet test` runner, visual/draw-call regression harness
+  (`--regression-check`), native `--vehicle-bridge` and `--dev` maintainer
+  CLIs, tag-triggered GitHub Release workflow, and GitHub Actions CI jobs
+  covering Privacy Guard, split patch verification, Linux PCVR + desktop test
+  executables, and `.NET` suites.
+
 ## 0.9.10 — Release Candidate
 
 Changes since the 0.9.9 release through `15ecc40`. Quest 3 and Windows PCVR

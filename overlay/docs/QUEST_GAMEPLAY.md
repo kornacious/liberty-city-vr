@@ -1,6 +1,6 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.10 Release Candidate
+## 0.9.11 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Standalone Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
@@ -25,15 +25,21 @@ Vehicles settings include digital/analog speedometers with
 shared placement. The Dodo uses full fixed-wing flight physics.
 Pistol/SMG dual wielding is enabled by default and uses separate magazines; the rocket launcher requires
 both hands. Holster grab distance is adjustable independently of front holster
-placement. Multi-controller input profiles support Quest Touch, Valve Index, and
-Pico 4 / 4 Pro controllers with custom remapping and live Left + Right
-controller preview diagrams (`CTRL -> VIEW`), alongside 2000s vehicle radio
-dashboards (**LoveSonic CDX-2001 VFD** and **Maibatsu OEM double-DIN**) with
-unified direct touch and Hold-X laser input. See the [weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.
+placement. Multi-controller input profiles support Quest Touch, Valve Index,
+Pico 4 / 4 Pro, HTC Vive, Windows Mixed Reality (WMR), and HP Reverb G2
+controllers with custom remapping, differentiated driving/radio haptics, VR
+comfort presets, and live Left + Right controller preview diagrams
+(`CTRL -> VIEW`), alongside 2000s vehicle radio dashboards (**LoveSonic
+CDX-2001 VFD** and **Maibatsu OEM double-DIN**) with diegetic 3D dashboard
+panning, cabin audio occlusion, selectable HRTF head-size profiles (with custom
+`.hrir` loading), and unified direct touch / Hold-X laser input. **Quick-Save
+Anywhere** saves on foot or in vehicles with pose/vehicle restoration from the
+LovePad 2001 PDA **SAVE** tab, and **VR Damaged Hood** offers **Cracked Latch**,
+**Breakaway**, and **Vanilla** modes while driving. See the [weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.
 
 Flight/Noclip, weather/time, mission countdown and paginated vehicle spawn
 controls are in the cheat menus. See the
-[changelog](../../CHANGELOG.md#0910--release-candidate) for the release changes.
+[changelog](../../CHANGELOG.md#0911--release-candidate) for the release changes.
 
 ## Controls and behavior
 

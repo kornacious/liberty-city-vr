@@ -252,7 +252,7 @@ createInstance(android_app *app)
 	info.enabledExtensionCount = (uint32_t)enabled.size();
 	info.enabledExtensionNames = enabled.data();
 #ifndef LIBERTYVR_VERSION_CODE
-#define LIBERTYVR_VERSION_CODE 910
+#define LIBERTYVR_VERSION_CODE 911
 #endif
 	strcpy(info.applicationInfo.applicationName, "Liberty City VR");
 	info.applicationInfo.applicationVersion = LIBERTYVR_VERSION_CODE;
@@ -481,7 +481,7 @@ createVulkan(void)
 	// extensions it needs for swapchain sharing.
 	VkApplicationInfo appInfo = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
 	appInfo.pApplicationName = "Liberty City VR";
-	appInfo.applicationVersion = VK_MAKE_VERSION(0, 9, 10);
+	appInfo.applicationVersion = VK_MAKE_VERSION(0, 9, 11);
 	appInfo.pEngineName = "re3";
 	appInfo.engineVersion = 1;
 	appInfo.apiVersion = VK_API_VERSION_1_1;

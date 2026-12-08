@@ -99,10 +99,10 @@ struct Application {
         const char *extension = XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
 #ifndef LIBERTYVR_VERSION_TEXT
-#define LIBERTYVR_VERSION_TEXT "0.9.10"
+#define LIBERTYVR_VERSION_TEXT "0.9.11"
 #endif
 #ifndef LIBERTYVR_VERSION_CODE
-#define LIBERTYVR_VERSION_CODE 910
+#define LIBERTYVR_VERSION_CODE 911
 #endif
         std::strcpy(info.applicationInfo.applicationName, "Liberty City VR Desktop bring-up");
         std::strcpy(info.applicationInfo.engineName, "librw Vulkan");
@@ -127,7 +127,7 @@ struct Application {
                 requirements.maxApiVersionSupported, VK_API_VERSION_1_1))
             throw std::runtime_error("This renderer requires Vulkan 1.1 within the runtime's supported range.");
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "Liberty City VR"; app.applicationVersion = VK_MAKE_VERSION(0,9,10);
+        app.pApplicationName = "Liberty City VR"; app.applicationVersion = VK_MAKE_VERSION(0,9,11);
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo = &app;
         XrVulkanInstanceCreateInfoKHR xrInfo{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};

@@ -1,6 +1,6 @@
 # Liberty City VR platform scope
 
-Liberty City VR 0.9.10 Release Candidate is a GTA III VR project built on re3,
+Liberty City VR 0.9.11 Release Candidate is a GTA III VR project built on re3,
 OpenXR and the bundled librw Vulkan renderer. Its official repository is
 [kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
