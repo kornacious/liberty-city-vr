@@ -26,7 +26,7 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Run privacy history audit
-        run: dotnet run --project tools/manager -c Release -- --privacy history
+        run: dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --privacy history
 
       - name: Checkout pinned upstream re3
         run: |
@@ -37,11 +37,11 @@ jobs:
 
       - name: Verify patch series status and clean apply
         run: |
-          dotnet run --project tools/manager -c Release -- --dev patch-status
-          dotnet run --project tools/manager -c Release -- --dev patch-check /tmp/re3
+          dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --dev patch-status
+          dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --dev patch-check /tmp/re3
 
   manager-and-setup:
-    name: Manager & Setup (${{ matrix.os }})
+    name: Launcher, CLI & Setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -56,10 +56,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Build LibertyManager and LibertySetup
+      - name: Build LibertyCli, LibertyVRLauncher, and LibertySetup
         run: |
-          dotnet build tools/manager -c Release
-          dotnet build tools/setup -c Release
+          dotnet build tools/cli/LibertyCli.csproj -c Release
+          dotnet build tools/manager/LibertyVRLauncher.csproj -c Release
+          dotnet build tools/setup/LibertySetup.csproj -c Release
 
       - name: Run Manager xUnit test suite
         run: dotnet test tools/manager/tests -c Release --logger "trx;LogFileName=manager-tests-${{ matrix.os }}.trx"

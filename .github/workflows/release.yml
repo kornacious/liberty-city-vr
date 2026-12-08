@@ -49,10 +49,10 @@ jobs:
           echo "release_tag=${ACTUAL_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Run privacy history audit
-        run: dotnet run --project tools/manager -c Release -- --privacy history
+        run: dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --privacy history
 
   publish-tools:
-    name: Publish Manager & Setup (${{ matrix.rid }})
+    name: Publish Launcher, CLI & Setup (${{ matrix.rid }})
     needs: verify-version-and-privacy
     runs-on: ${{ matrix.os }}
     strategy:
@@ -74,11 +74,12 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Publish LibertyManager and LibertySetup
+      - name: Publish LibertyVRLauncher, LibertyCli, and LibertySetup
         shell: bash
         run: |
-          dotnet publish tools/manager/LibertyManager.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/tools-${{ matrix.rid }}/manager
-          dotnet publish tools/setup/LibertySetup.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/tools-${{ matrix.rid }}/setup
+          dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:RestoreLockedMode=true -o dist/tools-${{ matrix.rid }}/launcher
+          dotnet publish tools/cli/LibertyCli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/tools-${{ matrix.rid }}/cli
+          dotnet publish tools/setup/LibertySetup.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:RestoreLockedMode=true -o dist/tools-${{ matrix.rid }}/setup
 
       - name: Package tools archive & SHA-256
         shell: bash
