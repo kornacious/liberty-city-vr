@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      release_stage: ${{ steps.meta.outputs.release_stage }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,6 +37,7 @@ jobs:
         id: meta
         run: |
           VER_NAME=$(grep -E '^VERSION_NAME=' overlay/VERSION | cut -d= -f2 | tr -d '\r\n')
+          REL_STAGE=$(grep -E '^RELEASE_STAGE=' overlay/VERSION | cut -d= -f2 | tr -d '\r\n')
           EXPECTED_TAG="v${VER_NAME}"
           if [ "${{ github.event_name }}" = "push" ]; then
             ACTUAL_TAG="${GITHUB_REF_NAME}"
@@ -47,70 +50,169 @@ jobs:
             ACTUAL_TAG="${ACTUAL_TAG:-$EXPECTED_TAG}"
           fi
           echo "release_tag=${ACTUAL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_stage=${REL_STAGE:-RELEASE CANDIDATE}" >> "$GITHUB_OUTPUT"
 
       - name: Run privacy history audit
         run: dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --privacy history
 
-  publish-tools:
-    name: Publish Launcher, CLI & Setup (${{ matrix.rid }})
+  build-installers:
+    name: Build Setup Kit Installer (${{ matrix.rid }})
     needs: verify-version-and-privacy
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - rid: win-x64
             os: windows-latest
-            ext: zip
+            cli_flag: --windows
+            workplace: C:/lcvr-work
+            out_dir: C:/lcvr-out
           - rid: linux-x64
             os: ubuntu-latest
-            ext: tar.gz
+            cli_flag: --linux
+            workplace: /tmp/lcvr-work
+            out_dir: /tmp/lcvr-out
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
-      - name: Publish LibertyVRLauncher, LibertyCli, and LibertySetup
-        shell: bash
+      - name: Install Linux PCVR & SDL3/FFmpeg build dependencies
+        if: runner.os == 'Linux'
         run: |
-          dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:RestoreLockedMode=true -o dist/tools-${{ matrix.rid }}/launcher
-          dotnet publish tools/cli/LibertyCli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/tools-${{ matrix.rid }}/cli
-          dotnet publish tools/setup/LibertySetup.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:RestoreLockedMode=true -o dist/tools-${{ matrix.rid }}/setup
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config nasm yasm git curl xz-utils tar gzip \
+            libvulkan-dev glslc \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxinerama-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libegl-dev libgl-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev \
+            libfontconfig1-dev libice-dev libsm-dev
 
-      - name: Package tools archive & SHA-256
+      - name: Cache desktop SDL3/FFmpeg dependency prefix
+        uses: actions/cache@v4
+        with:
+          path: .cache/desktop-deps
+          key: release-desktop-deps-${{ matrix.rid }}-${{ hashFiles('tools/desktop/dependencies.json', 'tools/desktop/build-deps.sh', 'tools/desktop/build-deps.ps1') }}
+
+      - name: Cache workplace downloaded tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ matrix.workplace }}/.downloads
+            ${{ matrix.workplace }}/.tools
+          key: release-tools-${{ matrix.rid }}-${{ hashFiles('tools/core/LlvmMingwTools.cs', 'tools/core/VulkanSdkTools.cs', 'tools/core/WindowsDependencyTools.cs', 'tools/core/ReleaseInstallers.cs') }}
+
+      - name: Build & package full Setup kit via LibertyCli
         shell: bash
         run: |
           TAG="${{ needs.verify-version-and-privacy.outputs.release_tag }}"
-          mkdir -p dist/out
-          if [ "${{ matrix.ext }}" = "zip" ]; then
-            7z a -tzip "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.zip" ./dist/tools-${{ matrix.rid }}/*
-            sha256sum "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.zip" > "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.zip.sha256"
-          else
-            tar -czf "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.tar.gz" -C "dist/tools-${{ matrix.rid }}" .
-            sha256sum "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.tar.gz" > "dist/out/Liberty-City-VR-Tools-${TAG}-${{ matrix.rid }}.tar.gz.sha256"
-          fi
+          rm -rf "${{ matrix.out_dir }}"
+          dotnet run --project tools/cli/LibertyCli.csproj -c Release -- \
+            create-installers ${{ matrix.cli_flag }} \
+            --tag "${TAG}" \
+            --workplace "${{ matrix.workplace }}" \
+            --output "${{ matrix.out_dir }}"
 
-      - name: Upload release artifacts
+      - name: Upload Setup kit installer & SHA-256
         uses: actions/upload-artifact@v4
         with:
-          name: tools-${{ matrix.rid }}
-          path: dist/out/*
+          name: installer-${{ matrix.rid }}
+          path: ${{ matrix.out_dir }}/*
+          if-no-files-found: error
 
   draft-release:
     name: Draft GitHub Release
-    needs: [verify-version-and-privacy, publish-tools]
+    needs: [verify-version-and-privacy, build-installers]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - name: Download all tool artifacts
+      - name: Checkout repository (for CHANGELOG notes)
+        uses: actions/checkout@v4
+
+      - name: Download all Setup kit installers
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Compose release notes with computed SHA-256 checksums
+        env:
+          TAG: ${{ needs.verify-version-and-privacy.outputs.release_tag }}
+          VER: ${{ needs.verify-version-and-privacy.outputs.version_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          repo = os.environ["REPO"]
+          assets = pathlib.Path("release-assets")
+
+          win_name = f"Liberty-City-VR-{tag}-Windows-PCVR-x64.zip"
+          linux_name = f"Liberty-City-VR-{tag}-Linux-PCVR-x64-experimental.tar.gz"
+
+          def read_sha(file_name: str) -> str:
+              sha_path = assets / (file_name + ".sha256")
+              if not sha_path.is_file():
+                  raise SystemExit(f"Missing checksum file: {sha_path}")
+              token = sha_path.read_text(encoding="ascii").strip().split()[0]
+              if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+                  raise SystemExit(f"Invalid SHA-256 in {sha_path}: {token!r}")
+              return token.lower()
+
+          win_sha = read_sha(win_name)
+          linux_sha = read_sha(linux_name)
+
+          changelog_text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          heading_re = re.compile(rf"(?m)^##\s+{re.escape(ver)}\b.*$")
+          m = heading_re.search(changelog_text)
+          section = ""
+          if m:
+              start = m.end()
+              next_h = re.search(r"(?m)^##\s+", changelog_text[start:])
+              section = changelog_text[start:start + next_h.start()] if next_h else changelog_text[start:]
+              section = section.strip()
+
+          anchor = re.sub(r"[^a-z0-9 -]", "", f"{ver} — release candidate".lower()).replace(" ", "-")
+          lines = [
+              f"## Liberty City VR {ver} — Release Candidate",
+              "",
+              "> **Important:** These kits contain **no GTA III game assets, saves, or standalone APKs**. Supply your own legally owned GTA III PC files (Steam or original CD version) or a supported Original Xbox US 1.0 disc image during Setup. Standalone headset users (Quest / Pico) build the APK locally through Setup or the Launcher.",
+              "",
+          ]
+          if section:
+              lines.append(section)
+              lines.append("")
+          lines.extend([
+              "---",
+              "",
+              "### Setup Kits & SHA-256 Checksums",
+              "",
+              f"- **Windows PCVR + Standalone Setup Kit (`win-x64`)**: `{win_name}`",
+              f"  - SHA-256: `{win_sha}`",
+              f"- **Linux PCVR (Experimental) + Standalone Setup Kit (`linux-x64`)**: `{linux_name}`",
+              f"  - SHA-256: `{linux_sha}`",
+              "",
+              f"Full changelog: [CHANGELOG.md](https://github.com/{repo}/blob/main/CHANGELOG.md#{anchor})",
+              f"Platform scope & validation boundaries: [PLATFORMS.md](https://github.com/{repo}/blob/main/PLATFORMS.md)",
+              "",
+          ])
+          pathlib.Path("release-notes.md").write_text("\n".join(lines), encoding="utf-8")
+          PY
+          cat release-notes.md
 
       - name: Create or update draft GitHub Release
         env:
@@ -118,12 +220,17 @@ jobs:
         run: |
           TAG="${{ needs.verify-version-and-privacy.outputs.release_tag }}"
           REPO="${{ github.repository }}"
+          TITLE="Liberty City VR ${TAG} — Release Candidate"
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "${REPO}" \
+              --title "${TITLE}" \
+              --notes-file release-notes.md
             gh release upload "${TAG}" release-assets/* --repo "${REPO}" --clobber
           else
             gh release create "${TAG}" release-assets/* \
               --repo "${REPO}" \
               --draft \
-              --title "Liberty City VR ${TAG}" \
-              --generate-notes
+              --title "${TITLE}" \
+              --notes-file release-notes.md
           fi

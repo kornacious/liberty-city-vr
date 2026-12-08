@@ -4,14 +4,15 @@ namespace LibertyManager;
 
 internal sealed class FfmpegTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log)
 {
-    private const string Build = "ffmpeg-n9.0.2-62-gac1c6e003f";
-    private const string Release = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-23-12-43/";
+    // Use an end-of-month FFmpeg-Builds release (retained long-term); mid-month daily autobuilds expire after 14 days.
+    private const string Build = "ffmpeg-n9.1-7-gb19b76de55";
+    private const string Release = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/";
     private static bool Windows => OperatingSystem.IsWindows();
-    private static string Package => Build + (Windows ? "-win64-lgpl-9.0" : "-linux64-lgpl-9.0");
+    private static string Package => Build + (Windows ? "-win64-lgpl-9.1" : "-linux64-lgpl-9.1");
     private static string Archive => Package + (Windows ? ".zip" : ".tar.xz");
     private static string Hash => Windows
-        ? "e174af1bc75771db087a1e9ab789d1f004215ca5b545d5ce826e2c8eec873efb"
-        : "63648ca32d6f831b6829f60d9fef3c9745f4dc4ad33d9ddd98ba2b5bca87e9e3";
+        ? "b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536"
+        : "bf268ec74d429d326b1aabcce78012d463f383ada0a2d1c438f9343a753cb1d6";
     private string Cache => Paths.Child(settings.Workplace, ".tools/" + Package);
     private static string Executable(string name) => name + (Windows ? ".exe" : "");
     private string CachedTool(string name) => Paths.Child(Cache, "bin/" + Executable(name));

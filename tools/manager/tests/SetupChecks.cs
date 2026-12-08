@@ -62,7 +62,7 @@ internal static class SetupChecks
             await Reject<IOException>(() => tools.Check(default));
             var downloadsEnabled = new FfmpegTools(settings with { AllowToolDownloads = true, Ffmpeg = configured }, runner, log);
             Require(!await downloadsEnabled.Check(default));
-            var package = "ffmpeg-n9.0.2-62-gac1c6e003f-" + (OperatingSystem.IsWindows() ? "win64" : "linux64") + "-lgpl-9.0";
+            var package = "ffmpeg-n9.1-7-gb19b76de55-" + (OperatingSystem.IsWindows() ? "win64" : "linux64") + "-lgpl-9.1";
             var bin = Directory.CreateDirectory(Path.Combine(workplace, ".tools", package, "bin")).FullName;
             var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
             var ffmpeg = Path.Combine(bin, "ffmpeg" + suffix);
