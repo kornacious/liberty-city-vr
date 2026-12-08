@@ -93,7 +93,7 @@ public sealed class ManagerXunitSuite
     public Task ReleaseUpdates() => RunSuite("release-updates", (_, test) => ReleaseUpdateChecks.Run(test));
 
     [Fact]
-    public Task FileBrowser() => FileBrowserChecks.Run();
+    public Task LauncherAndCli() => RunSuite("launcher-and-cli", LauncherAndCliChecks.Run);
 
     [Fact]
     public Task CoreServices() => RunSuite("core-services", CoreServicesChecks.Run);

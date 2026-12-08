@@ -13,6 +13,8 @@ public static partial class ReleaseUpdateChecker
     public const string LatestReleaseUrl = "https://github.com/kornacious/liberty-city-vr/releases/latest";
     public const string DisplayReleaseUrl = "github.com/kornacious/liberty-city-vr/releases/latest";
     private const string TagPathPrefix = "/kornacious/liberty-city-vr/releases/tag/";
+    public static readonly SemVer MinimumLauncherVersion = new(0, 9, 11, false);
+    public const string MinimumLauncherTag = "v0.9.11";
 
     [GeneratedRegex(@"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", RegexOptions.CultureInvariant)]
     private static partial Regex SemVerPattern();
@@ -53,6 +55,13 @@ public static partial class ReleaseUpdateChecker
             return false;
         return candidate.CompareTo(current) > 0;
     }
+
+    /// <summary>
+    /// Enforces the v0.9.11 minimum tag floor so the Launcher never offers or rolls back
+    /// to pre-Launcher releases that lack the Avalonia Launcher and LibertyCli.
+    /// </summary>
+    public static bool IsLauncherEligibleTag(string? tag) =>
+        TryParseSemVer(tag, out var parsed) && parsed.CompareTo(MinimumLauncherVersion) >= 0;
 
     public static string? ParseTagFromLocation(Uri? location)
     {

@@ -373,7 +373,7 @@ def main(argv=None):
         if a.target == 'pcvr' and (a.pcvr_data is None or a.pcvr_user is None):
             raise BridgeError('Choose PCVR data and user directories')
         d = LocalDevice(a.pcvr_data, a.pcvr_user) if a.target == 'pcvr' else Device(a.adb, a.device_index)
-        label = 'PCVR installation' if a.target == 'pcvr' else d.label
+        label = 'PCVR installation' if a.target == 'pcvr' else getattr(d, 'label', 'personal Quest 3 device')
         if a.action == 'status':
             print(f'{label}: available; eligible targets: {d.count}')
             return 0

@@ -550,15 +550,20 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         var converter = await new OriginalXboxModels(effectiveSettings, cmdRunner, log).Converter(token, buildRoot: buildWork, target: target);
 
         var setupOutput = Paths.Child(kit, "Setup");
-        var managerOutput = Paths.Child(staging, "manager");
+        var launcherOutput = Paths.Child(staging, "launcher");
         var setupProject = Paths.Child(publishSource, "tools/setup/LibertySetup.csproj");
-        var managerProject = Paths.Child(publishSource, "tools/manager/LibertyManager.csproj");
-        log.Write($"Publishing self-contained LibertySetup and LibertyManager ({rid})...");
-        foreach (var (project, destination) in new[] { (setupProject, setupOutput), (managerProject, managerOutput) })
+        var launcherProject = Paths.Child(publishSource, "tools/manager/LibertyVRLauncher.csproj");
+        log.Write($"Publishing self-contained LibertySetup and LibertyVRLauncher ({rid})...");
+        foreach (var (project, destination) in new[] { (setupProject, setupOutput), (launcherProject, launcherOutput) })
             await runner.Run(dotnet, ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
                 "-p:RestoreLockedMode=true", "-o", destination], token: token);
-        foreach (var file in Directory.EnumerateFiles(managerOutput, "LibertyManager*", SearchOption.TopDirectoryOnly))
-            File.Copy(file, Paths.Child(setupOutput, Path.GetFileName(file)), overwrite: true);
+        foreach (var file in Directory.EnumerateFiles(launcherOutput, "*", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(file);
+            var dest = Paths.Child(setupOutput, name);
+            if (name.StartsWith("LibertyVRLauncher", StringComparison.OrdinalIgnoreCase) || !File.Exists(dest))
+                File.Copy(file, dest, overwrite: true);
+        }
 
         await StageTools(kit, target, converter, sevenZip, effectiveSettings.Repository, token);
 
@@ -567,9 +572,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             var chmod = Paths.FindExecutable("chmod") ?? "chmod";
             await runner.Run(chmod, ["+x",
                 Paths.Child(kit, "SETUP.sh"),
-                Paths.Child(kit, "MANAGE.sh"),
+                Paths.Child(kit, "LAUNCHER.sh"),
                 Paths.Child(setupOutput, "LibertySetup"),
-                Paths.Child(setupOutput, "LibertyManager")], showOutput: false, token: token);
+                Paths.Child(setupOutput, "LibertyVRLauncher")], showOutput: false, token: token);
         }
 
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
@@ -639,7 +644,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         var rid = Rid(target);
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
         var setupExe = linux ? "LibertySetup" : "LibertySetup.exe";
-        var managerExe = linux ? "LibertyManager" : "LibertyManager.exe";
+        var launcherExe = linux ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
         var converterExe = linux ? "xbox-convert" : "xbox-convert.exe";
         var sevenZipExe = linux ? "7zz" : "7za.exe";
         string[] requiredEntries =
@@ -647,7 +652,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             $"{KitFolderName}/PCVR/{rid}/app/{engineName}",
             $"{KitFolderName}/PCVR/{rid}/{PortablePortAssets.Manifest}",
             $"{KitFolderName}/Setup/{setupExe}",
-            $"{KitFolderName}/Setup/{managerExe}",
+            $"{KitFolderName}/Setup/{launcherExe}",
             $"{KitFolderName}/Setup/tools/{rid}/{converterExe}",
             $"{KitFolderName}/Setup/tools/{rid}/{sevenZipExe}",
             $"{KitFolderName}/SOURCE-REVISION.txt",
@@ -800,7 +805,8 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             await Wsl("bash", ["-c", "cat > \"$1\"", "_", wslRequestPath], showOutput: false, input: requestJson);
 
             log.Write("Running Linux x64 release installer build inside WSL...");
-            await Wsl("dotnet", ["run", "--project", $"{wslSourceDir}/tools/manager/LibertyManager.csproj", "-c", "Release", "--",
+            var wslProject = $"{wslSourceDir}/tools/cli/LibertyCli.csproj";
+            await Wsl("dotnet", ["run", "--project", wslProject, "-c", "Release", "--",
                 "--build-release-installer", wslRequestPath], showOutput: true);
 
             var expectedArchive = Path.Combine(outputDirectory, ArchiveName(tag, GameTarget.LinuxPcvr));

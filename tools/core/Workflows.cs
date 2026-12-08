@@ -120,6 +120,22 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
             throw new IOException("This version needs updated bundled assets. Use Build and install instead of Update.");
         // Validate requested retail inputs before changing anything on a device.
         if (!options.BuildOnly && !updateOnly) VariantInstaller.ValidateSource(settings, options);
+
+        // Pre-flight APK downgrade check before spending time building if a headset is already connected.
+        QuestDevice? earlyDevice = null;
+        var (sourceVersionCode, sourceVersionName) = TryReadSourceKitVersion(settings.Repository);
+        if (!options.BuildOnly)
+        {
+            earlyDevice = await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
+            if (earlyDevice is not null)
+            {
+                connected = earlyDevice;
+                var installedApk = await earlyDevice.GetInstalledApkVersionAsync(token);
+                if (installedApk is not null && sourceVersionCode > 0)
+                    EnsureNoDowngrade(sourceVersionCode, sourceVersionName, installedApk, earlyDevice.Model);
+            }
+        }
+
         await tools.EnsureJava(token);
         await tools.EnsureSdk(options.AcceptSdkLicenses, token);
         var git = await tools.Git(token);
@@ -131,12 +147,11 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         await Assemble(settings.Repository, source, assembled, git, runner, log, token);
         var portFiles = Path.Combine(assembled, "gamefiles");
 
-        QuestDevice? earlyDevice = null;
         var remoteInspections = new Dictionary<string, VariantInspection>(StringComparer.Ordinal);
         var variants = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!options.BuildOnly && !updateOnly && VariantInstaller.WantsAny(options))
         {
-            if (!options.ForceReinstallAssets)
+            if (earlyDevice is null && !options.ForceReinstallAssets)
             {
                 earlyDevice = await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
                 if (earlyDevice is not null) connected = earlyDevice;
@@ -203,6 +218,12 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         install?.Report(InstallStage.ConnectingHeadset, detail: "Waiting for an authorized Quest or Pico headset…");
         var device = earlyDevice ?? await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
         if (device is null) return;
+        if (sourceVersionCode > 0)
+        {
+            var installedOnDevice = await device.GetInstalledApkVersionAsync(token);
+            if (installedOnDevice is not null)
+                EnsureNoDowngrade(sourceVersionCode, sourceVersionName, installedOnDevice, device.Model);
+        }
         install?.Report(InstallStage.InstallingApplication, detail: "Installing standalone APK and bootstrapping app storage…");
         var installResult = await device.Run(["install", "-r", apk], token, check: false);
         if (installResult.ExitCode != 0)
@@ -530,11 +551,20 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         if(!string.IsNullOrWhiteSpace(settings.Python))arguments.Add("-DPython3_EXECUTABLE="+settings.Python);
         var managerRuntime = Path.Combine(settings.Workplace, "editor-manager-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(managerRuntime);
-        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory).Where(p => !p.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) &&
-                     !Path.GetFileName(p).StartsWith("LibertyManager.previous",StringComparison.OrdinalIgnoreCase)))
-            File.Copy(file, Path.Combine(managerRuntime, Path.GetFileName(file)));
-        foreach (var directory in Directory.GetDirectories(AppContext.BaseDirectory).Where(d => Directory.GetFiles(d, "*.resources.dll").Length > 0))
-            Paths.CopyTree(directory, Path.Combine(managerRuntime, Path.GetFileName(directory)), token);
+        var cliProject = Path.Combine(settings.Repository, "tools", "cli", "LibertyCli.csproj");
+        var dotnetExe = Paths.FindExecutable("dotnet");
+        if (File.Exists(cliProject) && dotnetExe is not null)
+        {
+            await runner.Run(dotnetExe, ["build", cliProject, "-c", "Release", "-o", managerRuntime], settings.Repository, token: token);
+        }
+        else
+        {
+            foreach (var file in Directory.GetFiles(AppContext.BaseDirectory).Where(p => !p.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) &&
+                         !Path.GetFileName(p).StartsWith("LibertyManager.previous", StringComparison.OrdinalIgnoreCase)))
+                File.Copy(file, Path.Combine(managerRuntime, Path.GetFileName(file)));
+            foreach (var directory in Directory.GetDirectories(AppContext.BaseDirectory).Where(d => Directory.GetFiles(d, "*.resources.dll").Length > 0))
+                Paths.CopyTree(directory, Path.Combine(managerRuntime, Path.GetFileName(directory)), token);
+        }
         arguments.Add("-DVEHICLE_EDITOR_MANAGER_RUNTIME=" + managerRuntime);
         if (!File.Exists(Path.Combine(build, "CMakeCache.txt")))
             arguments.AddRange(["-G", "Ninja"]);
@@ -596,7 +626,13 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         await Git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
         await RequireClean();
         if (await Git("rev-parse", "HEAD") != fetched) throw new IOException("Updated checkout differs from verified commit.");
-        var project = Path.Combine(source, "tools/manager/LibertyManager.csproj");
+        var project = Path.Combine(source, "tools/cli/LibertyCli.csproj");
+        var entryDll = "LibertyCli.dll";
+        if (!File.Exists(project))
+        {
+            project = Path.Combine(source, "tools/manager/LibertyManager.csproj");
+            entryDll = "LibertyManager.dll";
+        }
         if (!File.Exists(project)) throw new IOException("Updated kit does not contain the integrated manager. Source updated; no APK was built or installed.");
         var dotnet = Paths.FindExecutable("dotnet") ?? throw new IOException("Install the .NET 10 SDK to rebuild the updated manager.");
         var updated = Path.Combine(settings.Workplace, "manager-updates", fetched);
@@ -605,7 +641,7 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         try
         {
             File.WriteAllText(request, System.Text.Json.JsonSerializer.Serialize(new RunRequest(settings with { Repository = source }, options with { CopyGameData = false })));
-            await runner.Run(dotnet, [Path.Combine(updated, "LibertyManager.dll"), "--update-build", request], token: token);
+            await runner.Run(dotnet, [Path.Combine(updated, entryDll), "--update-build", request], token: token);
         }
         finally { if (File.Exists(request)) File.Delete(request); }
         log.Write("Update complete. Restart the manager to load the updated application.");
@@ -630,6 +666,37 @@ public sealed class Workflows(ManagerSettings settings, CommandRunner runner, Pr
         var matches = Regex.Matches(source, @"(?m)^\s*(?:VERSION_CODE|versionCode)\s*=\s*(\d+)\s*$");
         if (matches.Count != 1 || !int.TryParse(matches[0].Groups[1].Value, out var version)) throw new InvalidDataException("Cannot read a unique numeric versionCode.");
         return version;
+    }
+
+    public static (int VersionCode, string VersionName) TryReadSourceKitVersion(string repository)
+    {
+        try
+        {
+            var versionFile = Path.Combine(repository, "overlay", "VERSION");
+            var gradleFile = Path.Combine(repository, "overlay", "android", "app", "build.gradle.kts");
+            var text = File.Exists(versionFile) ? File.ReadAllText(versionFile)
+                : File.Exists(gradleFile) ? File.ReadAllText(gradleFile) : "";
+            if (string.IsNullOrWhiteSpace(text)) return (0, "");
+            var code = ReadVersion(text);
+            var nameMatch = Regex.Match(text, @"(?m)^\s*(?:VERSION_NAME|versionName)\s*=\s*""?([^""\r\n]+)""?\s*$");
+            var name = nameMatch.Success ? nameMatch.Groups[1].Value.Trim() : ReleaseInstallers.DefaultReleaseTag(repository).TrimStart('v', 'V');
+            return (code, name);
+        }
+        catch (Exception)
+        {
+            return (0, "");
+        }
+    }
+
+    public static void EnsureNoDowngrade(int sourceVersionCode, string sourceVersionName, InstalledApkVersion? installed, string headsetModel)
+    {
+        if (installed is null || sourceVersionCode <= 0 || sourceVersionCode >= installed.VersionCode)
+            return;
+        var srcDisplay = string.IsNullOrWhiteSpace(sourceVersionName) ? sourceVersionCode.ToString() : sourceVersionName.TrimStart('v', 'V');
+        var instDisplay = installed.VersionName.TrimStart('v', 'V');
+        throw new IOException(
+            $"Cannot install Liberty City VR {srcDisplay} (code {sourceVersionCode}) over newer installed version {instDisplay} (code {installed.VersionCode}) on personal {headsetModel} device. " +
+            $"Android blocks APK downgrades without uninstalling (which would erase saves). Update your repository to {instDisplay} or newer first.");
     }
 }
 

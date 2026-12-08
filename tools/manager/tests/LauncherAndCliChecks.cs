@@ -1,0 +1,408 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using LibertyCli;
+using LibertyManager;
+
+internal static class LauncherAndCliChecks
+{
+    private static void Require(bool condition, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string? expr = null)
+    {
+        if (!condition) throw new Exception("Launcher/CLI check failed: " + expr);
+    }
+
+    private static byte[] MakeValidSave(byte marker)
+    {
+        // Build a minimal valid GTA III/re3 COMPATIBLE_SAVES payload passing LibertySave.Validate.
+        // 20 blocks totaling LibertySave.PayloadBytes (201728) bytes + 4-byte checksum.
+        using var ms = new MemoryStream();
+        void WriteU32(uint v)
+        {
+            Span<byte> b = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(b, v);
+            ms.Write(b);
+        }
+
+        // Block 0: 192 header + 16 script bytes = 208 bytes
+        var b0 = new byte[208];
+        BinaryPrimitives.WriteUInt32LittleEndian(b0.AsSpan(64, 4), 201729);
+        BinaryPrimitives.WriteUInt32LittleEndian(b0.AsSpan(188, 4), 16);
+        b0[0] = marker;
+        WriteU32((uint)b0.Length);
+        ms.Write(b0);
+
+        var remaining = LibertySave.PayloadBytes - b0.Length;
+        for (var i = 1; i < 20; i++)
+        {
+            int innerSize;
+            if (i == 2) innerSize = 5484; // Garages must be 5484
+            else if (i < 19) innerSize = 10888; // 4 + 10888 = 10892 (4-byte aligned, <= 55000)
+            else innerSize = remaining - 4;
+
+            var blockSize = 4 + innerSize;
+            var block = new byte[blockSize];
+            BinaryPrimitives.WriteUInt32LittleEndian(block.AsSpan(0, 4), (uint)innerSize);
+            block[4] = marker;
+            WriteU32((uint)blockSize);
+            ms.Write(block);
+            remaining -= blockSize;
+        }
+        Require(remaining == 0);
+
+        var body = ms.ToArray();
+        uint sum = 0;
+        foreach (var v in body) sum += v;
+        WriteU32(sum);
+        var full = ms.ToArray();
+        LibertySave.Validate(full);
+        return full;
+    }
+
+    private static byte[] MakeValidUpstateSave(byte marker)
+    {
+        // Build a minimal valid Upstate Liberty COMPATIBLE_SAVES payload (identity 806916, payload 806912, garages 7480).
+        using var ms = new MemoryStream();
+        void WriteU32(uint v)
+        {
+            Span<byte> b = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(b, v);
+            ms.Write(b);
+        }
+
+        var b0 = new byte[208];
+        BinaryPrimitives.WriteUInt32LittleEndian(b0.AsSpan(64, 4), 806916);
+        BinaryPrimitives.WriteUInt32LittleEndian(b0.AsSpan(188, 4), 16);
+        b0[0] = marker;
+        WriteU32((uint)b0.Length);
+        ms.Write(b0);
+
+        var remaining = LibertySave.UpstatePayloadBytes - b0.Length;
+        for (var i = 1; i < 20; i++)
+        {
+            int innerSize;
+            if (i == 2) innerSize = 7480; // Upstate garages must be 7480
+            else if (i < 19) innerSize = 43000;
+            else innerSize = remaining - 4;
+
+            var blockSize = 4 + innerSize;
+            var block = new byte[blockSize];
+            BinaryPrimitives.WriteUInt32LittleEndian(block.AsSpan(0, 4), (uint)innerSize);
+            block[4] = marker;
+            WriteU32((uint)blockSize);
+            ms.Write(block);
+            remaining -= blockSize;
+        }
+        Require(remaining == 0);
+
+        var body = ms.ToArray();
+        uint sum = 0;
+        foreach (var v in body) sum += v;
+        WriteU32(sum);
+        var full = ms.ToArray();
+        Require(LibertySave.InspectProfile(full) == SaveProfile.Upstate);
+        return full;
+    }
+
+    public static async Task Run(string root, Func<string, Func<Task>, Task> test)
+    {
+        await test("ToolPathResolver displays auto-managed grayed-out paths and respects custom overrides", () =>
+        {
+            var work = Path.Combine(root, "tool-resolver-work");
+            var repo = Path.Combine(root, "tool-resolver-repo");
+            var s = new ManagerSettings
+            {
+                Repository = repo,
+                Workplace = work,
+                AndroidSdk = "",
+                JavaHome = "",
+                Adb = "",
+                VulkanSdk = "",
+                PcvrInstallDirectory = "",
+                PcvrDataDirectory = "",
+                PcvrUserDirectory = "",
+                PcvrDependencyPrefix = ""
+            };
+
+            var sdk = ToolPathResolver.AndroidSdk(s);
+            Require(sdk.Source == ToolPathSource.AutoManaged && sdk.DisplayPath.Contains(".android-sdk"));
+            var jdk = ToolPathResolver.JavaHome(s);
+            Require(jdk.Source == ToolPathSource.AutoManaged && jdk.DisplayPath.Contains("jdk-21.0.11+10"));
+            var pcvrApp = ToolPathResolver.PcvrInstallDirectory(s, GameTarget.WindowsPcvr);
+            Require(pcvrApp.Source == ToolPathSource.AutoManaged && pcvrApp.DisplayPath.Contains("windows-pcvr"));
+            var deps = ToolPathResolver.DesktopDependencyPrefix(s, GameTarget.WindowsPcvr);
+            Require(deps.Source == ToolPathSource.AutoManaged && deps.DisplayPath.Contains("desktop-deps"));
+
+            var customJdk = Path.Combine(root, "custom-jdk");
+            s.JavaHome = customJdk;
+            var resolvedCustom = ToolPathResolver.JavaHome(s);
+            Require(resolvedCustom.Source == ToolPathSource.Custom && resolvedCustom.Badge == "Custom");
+            return Task.CompletedTask;
+        });
+
+        await test("GameAssetValidator reports per-variant missing and invalid paths for Settings redirect", () =>
+        {
+            var validPc = Path.Combine(root, "valid-pc-gta3");
+            foreach (var d in new[] { "data", "TEXT", "anim", "models", "movies", "Audio" })
+                Directory.CreateDirectory(Path.Combine(validPc, d));
+            File.WriteAllText(Path.Combine(validPc, "Audio", "sfx.RAW"), "raw");
+            File.WriteAllText(Path.Combine(validPc, "Audio", "sfx.SDT"), "sdt");
+
+            var badPc = Path.Combine(root, "bad-pc-gta3");
+            Directory.CreateDirectory(badPc);
+            var badIso = Path.Combine(root, "bad-xbox.iso");
+            File.WriteAllText(badIso, "not an xdvdfs iso");
+
+            var s = new ManagerSettings { Workplace = Path.Combine(root, "gav-work"), GameDirectory = "", XboxIsoPath = "" };
+
+            // Both enabled & missing -> both flagged
+            var bothMissing = GameAssetValidator.ValidateForBuild(s, new ActionOptions { Target = GameTarget.WindowsPcvr, InstallPcVariant = true, InstallXboxVariant = true });
+            Require(!bothMissing.IsValid && bothMissing.PcError is not null && bothMissing.XboxError is not null);
+
+            // PC enabled & invalid, Xbox unchecked -> only PC flagged
+            var pcInvalid = GameAssetValidator.ValidateForBuild(s with { GameDirectory = badPc }, new ActionOptions { Target = GameTarget.WindowsPcvr, InstallPcVariant = true, InstallXboxVariant = false });
+            Require(!pcInvalid.IsValid && pcInvalid.PcError is not null && pcInvalid.XboxError is null);
+
+            // PC valid, Xbox enabled & invalid -> only Xbox flagged
+            var xboxInvalid = GameAssetValidator.ValidateForBuild(s with { GameDirectory = validPc, XboxIsoPath = badIso }, new ActionOptions { Target = GameTarget.WindowsPcvr, InstallPcVariant = true, InstallXboxVariant = true });
+            Require(!xboxInvalid.IsValid && xboxInvalid.PcError is null && xboxInvalid.XboxError is not null);
+
+            // PC valid, Xbox unchecked -> valid!
+            var ok = GameAssetValidator.ValidateForBuild(s with { GameDirectory = validPc }, new ActionOptions { Target = GameTarget.WindowsPcvr, InstallPcVariant = true, InstallXboxVariant = false });
+            Require(ok.IsValid);
+
+            // BuildOnly bypasses retail asset checks
+            var buildOnly = GameAssetValidator.ValidateForBuild(s, new ActionOptions { Target = GameTarget.WindowsPcvr, PcvrBuildOnly = true, InstallPcVariant = true });
+            Require(buildOnly.IsValid);
+            return Task.CompletedTask;
+        });
+
+        await test("ReleaseUpdateChecker and RepoUpdater enforce v0.9.11 minimum tag floor and safe git switching", async () =>
+        {
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.10"));
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.9"));
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("0.9.0"));
+            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.11"));
+            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.12"));
+            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v1.0.0"));
+
+            const string lsRemote = """
+                1111111111111111111111111111111111111111	refs/tags/v0.9.9
+                2222222222222222222222222222222222222222	refs/tags/v0.9.10
+                3333333333333333333333333333333333333333	refs/tags/v0.9.11
+                4444444444444444444444444444444444444444	refs/tags/v0.9.12
+                """;
+            var parsed = RepoUpdater.ParseEligibleLsRemoteTags(lsRemote);
+            Require(parsed.Count == 2);
+            Require(parsed[0].Tag == "v0.9.12");
+            Require(parsed[1].Tag == "v0.9.11");
+
+            // End-to-end local bare Git repository test for tag checkout + bleeding edge HEAD + floor guard.
+            using var log = new PrivateLog();
+            var runner = new CommandRunner(log);
+            var bare = Path.Combine(root, "remote-bare.git");
+            var seed = Path.Combine(root, "remote-seed");
+            var client = Path.Combine(root, "client-checkout");
+            Directory.CreateDirectory(bare);
+            Directory.CreateDirectory(seed);
+
+            await runner.Run("git", ["init", "--bare", "-q", bare], showOutput: false);
+            await runner.Run("git", ["init", "-q", "--initial-branch=main", seed], showOutput: false);
+            async Task SeedGit(params string[] a) => await runner.Run("git", new[] { "-C", seed }.Concat(a), showOutput: false);
+            async Task CommitSeed(string msg) => await SeedGit("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", msg);
+
+            // Commit 1: v0.9.10 (pre-Launcher: no tools/cli)
+            Directory.CreateDirectory(Path.Combine(seed, "overlay/android/app"));
+            Directory.CreateDirectory(Path.Combine(seed, "patches"));
+            Directory.CreateDirectory(Path.Combine(seed, "tools/manager"));
+            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=910\nVERSION_NAME=0.9.10\n");
+            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 910\n");
+            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyManager.csproj"), "<Project />");
+            await SeedGit("add", ".");
+            await CommitSeed("v0.9.10");
+            await SeedGit("tag", "v0.9.10");
+
+            // Commit 2: v0.9.11 (with Launcher + LibertyCli)
+            Directory.CreateDirectory(Path.Combine(seed, "tools/cli"));
+            File.WriteAllText(Path.Combine(seed, "tools/cli/LibertyCli.csproj"), "<Project />");
+            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyVRLauncher.csproj"), "<Project />");
+            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=911\nVERSION_NAME=0.9.11\n");
+            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 911\n");
+            await SeedGit("add", ".");
+            await CommitSeed("v0.9.11");
+            await SeedGit("tag", "v0.9.11");
+
+            // Commit 3: main HEAD (bleeding edge)
+            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=912\nVERSION_NAME=0.9.12\n");
+            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 912\n");
+            await SeedGit("add", ".");
+            await CommitSeed("bleeding edge");
+            await SeedGit("push", "-q", bare, "main", "--tags");
+
+            await runner.Run("git", ["clone", "-q", "--branch", "main", bare, client], showOutput: false);
+            var settings = new ManagerSettings { Repository = client, Workplace = Path.Combine(root, "updater-work"), AllowToolDownloads = true };
+            var updater = new RepoUpdater(settings, runner, log);
+
+            var overview = await updater.FetchOverviewAsync(default, queryRemote: true, remoteUrl: bare);
+            Require(overview.EligibleTags.Count == 1 && overview.EligibleTags[0].Tag == "v0.9.11");
+            Require(overview.BleedingEdge is not null);
+
+            // Reject pre-v0.9.11 rollback
+            var rejectedOld = false;
+            try { await updater.UpdateRepositoryAsync(new(false, "v0.9.10"), default, remoteUrl: bare); }
+            catch (InvalidDataException) { rejectedOld = true; }
+            Require(rejectedOld);
+
+            // Switch to v0.9.11 tag (detached)
+            await updater.UpdateRepositoryAsync(new(false, "v0.9.11"), default, remoteUrl: bare);
+            var tagVer = File.ReadAllText(Path.Combine(client, "overlay/VERSION"));
+            Require(tagVer.Contains("911"));
+
+            // Switch back to Bleeding Edge (main HEAD)
+            await updater.UpdateRepositoryAsync(new(true, null), default, remoteUrl: bare);
+            var headVer = File.ReadAllText(Path.Combine(client, "overlay/VERSION"));
+            Require(headVer.Contains("912"));
+        });
+
+        await test("SaveArchive exports/imports partial and full ZIP sets and detects occupied slot conflicts", () =>
+        {
+            var srcDir = Path.Combine(root, "save-src");
+            var emptyDest = Path.Combine(root, "save-empty-dest");
+            var occupiedDest = Path.Combine(root, "save-occ-dest");
+            var backups = Path.Combine(root, "save-backups");
+            Directory.CreateDirectory(srcDir);
+            Directory.CreateDirectory(occupiedDest);
+
+            var slot1 = MakeValidSave(1);
+            var slot2 = MakeValidSave(2);
+            var upstateSlot3 = MakeValidUpstateSave(3);
+            var autosave = MakeValidSave(9);
+            var existingSlot1 = MakeValidSave(77);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "GTA3sf1.b"), slot1);
+            File.WriteAllBytes(Path.Combine(srcDir, "GTA3sf2.b"), slot2);
+            File.WriteAllBytes(Path.Combine(srcDir, "GTA3sf3.b"), upstateSlot3);
+            File.WriteAllBytes(Path.Combine(srcDir, "GTA3sfautosave.b"), autosave);
+            File.WriteAllBytes(Path.Combine(occupiedDest, "GTA3sf1.b"), existingSlot1);
+
+            var inspected = SaveArchive.InspectDirectory(srcDir);
+            Require(inspected[0].Occupied && inspected[0].IsValid && inspected[0].DetectedProfile == SaveProfile.Classic);
+            Require(inspected[1].Occupied && inspected[1].IsValid && inspected[1].DetectedProfile == SaveProfile.Classic);
+            Require(inspected[2].Occupied && inspected[2].IsValid && inspected[2].DetectedProfile == SaveProfile.Upstate);
+            Require(!inspected[3].Occupied);
+            Require(inspected[8].Occupied && inspected[8].IsValid);
+
+            // Partial export (Slot 1 & Autosave)
+            var partialZip = Path.Combine(root, "partial-saves.zip");
+            var exportedPartial = SaveArchive.ExportZip(srcDir, [1, 9], partialZip, SaveProfile.Classic);
+            Require(exportedPartial.Slots.SequenceEqual([1, 9]));
+
+            // Full export (all occupied including Upstate slot 3)
+            var fullZip = Path.Combine(root, "full-saves.zip");
+            var exportedFull = SaveArchive.ExportZip(srcDir, null, fullZip, SaveProfile.Upstate);
+            Require(exportedFull.Slots.SequenceEqual([1, 2, 3, 9]));
+
+            // Inspect against empty destination -> 0 conflicts (proceed without warning!)
+            var emptyCheck = SaveArchive.InspectZip(fullZip, emptyDest);
+            Require(emptyCheck.ContainedSlots.SequenceEqual([1, 2, 3, 9]));
+            Require(emptyCheck.OccupiedDestinationSlots.Length == 0);
+            Require(emptyCheck.ArchiveProfile == SaveProfile.Upstate);
+
+            var emptyImport = SaveArchive.ImportZip(fullZip, emptyDest, backups);
+            Require(emptyImport.Slots.SequenceEqual([1, 2, 3, 9]) && emptyImport.BackedUpCount == 0);
+            Require(File.ReadAllBytes(Path.Combine(emptyDest, "GTA3sf1.b")).SequenceEqual(slot1));
+            Require(File.ReadAllBytes(Path.Combine(emptyDest, "GTA3sf3.b")).SequenceEqual(upstateSlot3));
+
+            // Inspect against occupied destination -> Slot 1 conflict detected!
+            var conflictCheck = SaveArchive.InspectZip(partialZip, occupiedDest);
+            Require(conflictCheck.OccupiedDestinationSlots.SequenceEqual([1]));
+
+            var overwriteImport = SaveArchive.ImportZip(partialZip, occupiedDest, backups);
+            Require(overwriteImport.Slots.SequenceEqual([1, 9]) && overwriteImport.BackedUpCount == 1);
+            Require(File.ReadAllBytes(Path.Combine(occupiedDest, "GTA3sf1.b")).SequenceEqual(slot1));
+            Require(Directory.GetFiles(Path.Combine(backups, "backups"), "*.zip-import.bak", SearchOption.AllDirectories).Length == 1);
+
+            // Active PCVR save directory resolution (Classic vs Upstate)
+            var s = new ManagerSettings { Workplace = Path.Combine(root, "save-resolve-work") };
+            var classicDir = SaveTransfer.ResolvePcvrSaveDirectory(s, GameTarget.WindowsPcvr, SaveProfile.Classic);
+            var upstateDir = SaveTransfer.ResolvePcvrSaveDirectory(s, GameTarget.WindowsPcvr, SaveProfile.Upstate);
+            Require(classicDir.EndsWith(Path.Combine("user", "userfiles"), Paths.Comparison));
+            Require(upstateDir.EndsWith(Path.Combine("user", "userfiles", "upstate-liberty-1.1.2"), Paths.Comparison));
+            return Task.CompletedTask;
+        });
+
+        await test("AuxiliaryBuildDetector accurately detects built vs unbuilt Vehicle Editor", () =>
+        {
+            var work = Path.Combine(root, "aux-detect-work");
+            var s = new ManagerSettings { Workplace = work };
+            var unbuilt = AuxiliaryBuildDetector.DetectVehicleEditor(s);
+            Require(!unbuilt.IsBuilt);
+
+            var editorDir = Directory.CreateDirectory(Path.Combine(work, "vehicle-editor")).FullName;
+            var exe = Path.Combine(editorDir, OperatingSystem.IsWindows() ? "liberty-vehicle-editor.exe" : "liberty-vehicle-editor");
+            File.WriteAllText(exe, "fixture");
+            var built = AuxiliaryBuildDetector.DetectVehicleEditor(s);
+            Require(built.IsBuilt && built.ExecutablePath == Path.GetFullPath(exe));
+            return Task.CompletedTask;
+        });
+
+        await test("LibertyCli parses out-of-the-box create-installers and build-pcvr flags cleanly", async () =>
+        {
+            var baseSettings = new ManagerSettings { Repository = ManagerSettings.FindRepository(), Workplace = Path.Combine(root, "cli-work") };
+
+            // Zero-argument create-installers defaults to host OS
+            var (winDefault, _) = CliRunner.ParseCreateInstallersArgs([], baseSettings, isWindowsOverride: true, isLinuxOverride: false);
+            Require(winDefault.ReleaseBuildWindows && !winDefault.ReleaseBuildLinux);
+
+            var (linuxDefault, _) = CliRunner.ParseCreateInstallersArgs([], baseSettings, isWindowsOverride: false, isLinuxOverride: true);
+            Require(!linuxDefault.ReleaseBuildWindows && linuxDefault.ReleaseBuildLinux);
+
+            var (allOpts, allSettings) = CliRunner.ParseCreateInstallersArgs(["--all", "--tag", "v0.9.11", "--output", Path.Combine(root, "rel"), "--no-downloads"], baseSettings);
+            Require(allOpts.ReleaseBuildWindows && allOpts.ReleaseBuildLinux);
+            Require(allOpts.ReleaseTag == "v0.9.11");
+            Require(!allSettings.AllowToolDownloads);
+
+            var (pcvrOpts, _) = CliRunner.ParseBuildPcvrArgs(["--gpu-tests", "--audio-tests", "--render-debug", "--build-only"], baseSettings);
+            Require(pcvrOpts.PcvrGpuTests && pcvrOpts.PcvrAudioTests && pcvrOpts.PcvrBuildRenderDebug && pcvrOpts.PcvrBuildOnly);
+
+            var helpCode = await CliRunner.ExecuteAsync(["--help"], default);
+            Require(helpCode == 0);
+            var listCode = await CliRunner.ExecuteAsync(["tool", "--list"], default);
+            Require(listCode == 0);
+        });
+
+        await test("QuestDevice parses installed APK version and Workflows prevents Android APK downgrades", () =>
+        {
+            const string sampleDumpsys = """
+                Packages:
+                  Package [com.libertyvr.quest] (1234abcd):
+                    versionCode=911 minSdk=29 targetSdk=34
+                    versionName=0.9.11
+                """;
+            var parsed = QuestDevice.ParseDumpsysPackageVersion(sampleDumpsys);
+            Require(parsed is { VersionCode: 911, VersionName: "0.9.11" });
+            Require(QuestDevice.ParseDumpsysPackageVersion("Unable to find package: com.libertyvr.quest") is null);
+
+            // Same version or upgrade or fresh install -> allowed
+            Workflows.EnsureNoDowngrade(911, "0.9.11", parsed, "Quest 3");
+            Workflows.EnsureNoDowngrade(912, "0.9.12", parsed, "Quest 3");
+            Workflows.EnsureNoDowngrade(910, "0.9.10", null, "Quest 3");
+
+            // Downgrade (910 over 911) -> blocked before build!
+            var blocked = false;
+            try { Workflows.EnsureNoDowngrade(910, "0.9.10", parsed, "Quest 3"); }
+            catch (IOException ex) { blocked = ex.Message.Contains("0.9.11") && ex.Message.Contains("personal Quest 3 device"); }
+            Require(blocked);
+            return Task.CompletedTask;
+        });
+
+        await test("LibertySetup removes Tools & Utilities from SetupWindow UI", () =>
+        {
+            var repo = ManagerSettings.FindRepository();
+            var axaml = File.ReadAllText(Path.Combine(repo, "tools", "setup", "SetupWindow.axaml"));
+            var cs = File.ReadAllText(Path.Combine(repo, "tools", "setup", "SetupWindow.axaml.cs"));
+            Require(!axaml.Contains("ToolsButton", StringComparison.Ordinal));
+            Require(!cs.Contains("RenderTools(", StringComparison.Ordinal));
+            Require(cs.Contains("Open Liberty City VR Launcher", StringComparison.Ordinal));
+            return Task.CompletedTask;
+        });
+    }
+}

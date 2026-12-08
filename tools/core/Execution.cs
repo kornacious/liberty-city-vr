@@ -105,6 +105,8 @@ public static class Digests
     public static string Sha256(string file) { using var stream = File.OpenRead(file); return Convert.ToHexString(SHA256.HashData(stream)); }
 }
 
+public sealed record InstalledApkVersion(int VersionCode, string VersionName);
+
 public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string executable, string serial)
 {
     public const string Package = "com.libertyvr.quest";
@@ -182,6 +184,32 @@ public sealed class QuestDevice(ICommandRunner runner, PrivateLog log, string ex
     {
         var result = await Run(["shell", "content", "query", "--uri", SaveUri + "/slot/1", "--projection", "_display_name:_size"], token);
         if (!result.Output.Contains("_display_name=GTA3sf1.b")) throw new IOException("Safe application storage bootstrap failed.");
+    }
+
+    public async Task<InstalledApkVersion?> GetInstalledApkVersionAsync(CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var result = await Run(["shell", "dumpsys", "package", Package], limit.Token, check: false);
+            return result.ExitCode == 0 ? ParseDumpsysPackageVersion(result.StandardOutput) : null;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        catch (IOException) { return null; }
+    }
+
+    public static InstalledApkVersion? ParseDumpsysPackageVersion(string dumpsysOutput)
+    {
+        if (string.IsNullOrWhiteSpace(dumpsysOutput) ||
+            dumpsysOutput.Contains("Unable to find package", StringComparison.OrdinalIgnoreCase))
+            return null;
+        var codeMatch = Regex.Match(dumpsysOutput, @"\bversionCode=(\d+)\b", RegexOptions.CultureInvariant);
+        if (!codeMatch.Success || !int.TryParse(codeMatch.Groups[1].Value, out var versionCode))
+            return null;
+        var nameMatch = Regex.Match(dumpsysOutput, @"\bversionName=([^\s\r\n]+)", RegexOptions.CultureInvariant);
+        var versionName = nameMatch.Success ? nameMatch.Groups[1].Value.Trim() : versionCode.ToString();
+        return new InstalledApkVersion(versionCode, versionName);
     }
     public async Task Push(string file, string remote, CancellationToken token, string? expectedHash = null)
     {

@@ -1,62 +1,37 @@
-# Liberty City VR Manager
+# Liberty City VR Launcher (`tools/manager`)
 
-Included with **Liberty City VR 0.9.10 Release Candidate**. Quest/Pico build/install and update
-read the Android version code (**910**) from the source kit. See the
-[release changelog](../../CHANGELOG.md#0910--release-candidate) for the latest changes.
+The Liberty City VR Launcher (`LibertyVRLauncher`) is a .NET 10 **Avalonia 12.1.6** desktop
+GUI application sharing `LibertyCore` (`tools/core`). It provides a dedicated Launcher
+Home screen and a sidebar-navigated Configuration view at a consistent window size,
+styled with Liberty City VR’s midnight-blue, cyan, and HUD-amber palette.
 
-Quest Build and install includes an optional **Convert and compress radio stations**
-checkbox. Configure FFmpeg and ffprobe in Settings. Selecting Install PC variant
-prepares AAC-LC/M4A radio in that variant before sealing and installation. Reimport
-the PC variant without conversion to restore WAVs. Original PC files are preserved.
-Conversion-only from an installed headset remains a legacy-root workflow; complete
-variants must be reimported so their checksums and inventory stay coherent.
-See [the build guide](../../BUILDING.md#build-and-install).
+- **Launcher Home**: Auto-checks GitHub updates on startup (configurable for **Tagged Releases ≥ v0.9.11** or **Bleeding Edge `main` HEAD**), switches cleanly between **PCVR** and **Standalone Headset**, tracks installed PCVR versions right next to the **Play** button (version first, Play next), provides a dedicated **Build** button, and offers corner buttons for **Vehicle Editor** and **Renderer Debug** (launching immediately if built, or prompting Yes/No to build and start).
+- **Configuration View**:
+  - **Build & Install**: Focused build options (GPU/audio tests moved to `LibertyCli`; PCVR app/data/saves and SDL3/FFmpeg prefix are auto-managed). Automatically redirects to **Settings** with red per-field highlights if an enabled PC or Original Xbox game asset path is missing or invalid.
+  - **Mods**: Color-coded status pills and direct action buttons for **Upstate Liberty** and **Tri-Pack III** on your current PCVR install or standalone headset.
+  - **Manage Music**: Streamlined two-pane playlist editor and importer.
+  - **Transfer & Saves**: Auto-resolves saves from the active PCVR install (with **Classic / Xbox** vs. **Upstate Liberty** profile switching), live 9-slot occupancy indicators, partial/full **.zip export & import** (warning only when destination slots are occupied), and **Headset ↔ PC** transfer.
+  - **Update**: Lists Launcher-compatible GitHub tags (**`v0.9.11` and newer**) plus **Bleeding Edge (`main` HEAD)**, checks out the chosen version safely, rebuilds, and restarts the Launcher automatically.
+  - **Diagnostics**: OpenXR/Vulkan probes and redacted diagnostics bundle export.
+  - **Settings**: Pinned **Game Assets** at the top with 3 compact tool tabs below (**Android / Standalone Builder Tools**, **PCVR Builder Tools** with collapsed advanced path overrides, and **Common Tools & General**) showing grayed-out auto-managed/detected paths instead of blank fields.
 
-The interactive manager builds standalone Quest/Pico, Windows PCVR and experimental Linux PCVR. Both desktop targets have
-versioned local installation, isolated data preparation, launch and runtime diagnostics.
-Developer CLI commands `--assemble RE3 OUTPUT` and
-`--prepare-windows-data GTA OUTPUT` prepare sources and an isolated local asset
-copy for the [Windows CMake build](../../overlay/windows/README.md).
-Assembly requires the clean pinned public re3 commit; data preparation refuses
-existing or overlapping destinations and never accesses a headset. Updates use
-[the renamed official repository](https://github.com/kornacious/liberty-city-vr).
-Existing local checkout paths and saved settings remain valid after the rename.
-See [platform scope](../../PLATFORMS.md).
-
-The Windows/Linux project manager is a .NET 10 console application using
-Terminal.Gui **2.5.0**. Its GTA III inspired palette uses midnight blue,
-cream, menu cyan and HUD amber. Use a terminal of at least 80 × 24; 110 × 36
-shows more configuration without scrolling.
-
-From the repository root:
+Use **`LAUNCHER.bat`** (Windows) or **`./LAUNCHER.sh`** (Linux) to open the GUI Launcher, or:
 
 ```text
-dotnet run --project tools/manager -c Release
+dotnet run --project tools/manager/LibertyVRLauncher.csproj -c Release
 ```
 
-Windows users can double-click `MANAGE.bat`; Linux users run `./MANAGE.sh`.
-The Windows launcher opens a new classic Console Host window so Virtual Desktop
-touch taps reach the TUI; it does not change the system's default terminal.
-Both launchers prefer the published executable in `out/manager-windows` or
-`out/manager-linux`, then the manager bundled in the graphical Setup kit,
-then the .NET 10 SDK. The Linux launcher also
-works from another working directory and forwards command-line arguments.
-The six per-action root BAT shortcuts have been removed; select actions in the
-manager or pass `--page ACTION` to either launcher. Keep the complete checkout.
+For headless workflows, **Tools & Tests**, **Create Release Installers**, GPU/audio test
+builds, privacy hooks, and developer commands, use **`CLI.bat`** / **`./CLI.sh`**
+(`tools/cli/LibertyCli.csproj`):
 
-Choose an action on the left, configure it on the right, then **Perform**.
-**Cancel** discards unperformed edits and returns focus to navigation. During
-an action it cancels the tool process, waits for cleanup, then returns focus.
-Only one action runs at a time. Tab, Shift+Tab, arrows, Enter and the mouse
-work throughout the interface; Ctrl+Q quits after cancelling active work.
-Forms scroll and every path field has a terminal file/directory browser.
-The browser always shows its places tree. Windows starts with an expanded
-**User** containing Desktop, Downloads, Documents, Music, Pictures and Video,
-in that order, followed by fixed, removable and mapped network drive letters
-at the root level. Drive contents expand on demand. Linux starts with an
-expanded `/` as its only root.
-Navigating in the file list or path field expands the current folder's ancestors
-in the tree, selects that folder and scrolls it into view.
+```text
+CLI.bat create-installers
+CLI.bat tool --list
+CLI.bat build-pcvr --gpu-tests --audio-tests
+CLI.bat privacy install-hooks
+CLI.bat dev doctor
+```
 
 ## Windows PCVR
 
@@ -388,11 +363,11 @@ For example, build only with an already installed SDK:
 ## Build and verification
 
 ```text
-dotnet build tools/manager -c Release
+dotnet build tools/manager/LibertyVRLauncher.csproj -c Release
 dotnet run --project tools/manager/tests -c Release
 dotnet run --project tools/manager/tests -c Release -- --desktop
-dotnet publish tools/manager -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out/manager-windows
-dotnet publish tools/manager -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o out/manager-linux
+dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -o out/launcher-windows
+dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o out/launcher-linux
 ```
 
 Published platform binaries do not need an installed .NET runtime. Building the

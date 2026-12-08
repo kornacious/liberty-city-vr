@@ -1,0 +1,43 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibertyManager.LauncherWindow"
+        Title="Liberty City VR Launcher"
+        Icon="avares://LibertyVRLauncher/Assets/StreetMarker.png"
+        Width="1400" Height="1000"
+        MinWidth="1040" MinHeight="760"
+        WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="*,Auto">
+    <ContentControl x:Name="RootHost" Grid.Row="0" />
+    <Border x:Name="ActivityDrawer" Grid.Row="1" IsVisible="False"
+            Background="#08121F" BorderBrush="{StaticResource LineBrush}"
+            BorderThickness="0,1,0,0" Padding="20,12">
+      <StackPanel Spacing="8">
+        <Grid ColumnDefinitions="*,Auto,Auto">
+          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <TextBlock x:Name="ActivityTitle" Classes="label" Text="Working…" />
+            <TextBlock x:Name="ActivityStatus" Classes="caption" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button x:Name="ActivityToggleLogButton" Grid.Column="1" Content="Show Log" Margin="0,0,8,0" MinHeight="30" Padding="10,4" />
+          <Button x:Name="ActivityActionButton" Grid.Column="2" Classes="danger" Content="Cancel" MinHeight="30" Padding="12,4" />
+        </Grid>
+        <ProgressBar x:Name="ActivityProgress" IsIndeterminate="True" Height="5" />
+        <TextBox x:Name="ActivityLogBox"
+                 IsVisible="False"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 Height="144"
+                 FontFamily="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace"
+                 FontSize="12"
+                 Background="#060E18"
+                 Foreground="{StaticResource MutedBrush}"
+                 BorderBrush="{StaticResource LineBrush}"
+                 BorderThickness="1"
+                 CornerRadius="6"
+                 Padding="10,8"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

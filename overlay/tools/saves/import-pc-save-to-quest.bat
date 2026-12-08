@@ -1,3 +1,3 @@
 @echo off
-call "%~dp0..\..\..\MANAGE.bat" --page PcToQuest
+call "%~dp0..\..\..\LAUNCHER.bat" --page PcToQuest
 exit /b %ERRORLEVEL%

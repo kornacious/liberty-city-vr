@@ -51,20 +51,24 @@ Invoke-Checked git @('-C', $repository, 'archive', '--format=tar', "--output=$tr
 Invoke-Checked tar @('-xf', $tracked, '-C', $kit)
 
 $bundle = Join-Path $kit "PCVR/$rid"
-$managerProject = Join-Path $repository 'tools/manager/LibertyManager.csproj'
+$cliProject = Join-Path $repository 'tools/cli/LibertyCli.csproj'
+$launcherProject = Join-Path $repository 'tools/manager/LibertyVRLauncher.csproj'
 $setupProject = Join-Path $repository 'tools/setup/LibertySetup.csproj'
 New-Item -ItemType Directory -Path (Split-Path $bundle -Parent) -Force | Out-Null
-Invoke-Checked dotnet @('run', '--project', $managerProject, '-c', 'Release', '--', '--build-pcvr-setup', $config, $bundle)
+Invoke-Checked dotnet @('run', '--project', $cliProject, '-c', 'Release', '--', '--build-pcvr-setup', $config, $bundle)
 $converterName = if ($IsWindows) { 'xbox-convert.exe' } else { 'xbox-convert' }
 $converter = Join-Path $settings.Workplace "original-xbox/converter/$converterName"
 $setup = Join-Path $kit 'Setup'
-$manager = Join-Path $releaseWork 'manager'
-foreach ($publish in @(@{ Project=$setupProject; Output=$setup }, @{ Project=$managerProject; Output=$manager })) {
+$launcher = Join-Path $releaseWork 'launcher'
+foreach ($publish in @(@{ Project=$setupProject; Output=$setup }, @{ Project=$launcherProject; Output=$launcher })) {
     Invoke-Checked dotnet @('publish', $publish.Project, '-c', 'Release', '-r', $rid, '--self-contained', 'true',
         '-p:RestoreLockedMode=true', '-o', $publish.Output)
 }
-foreach ($file in Get-ChildItem -LiteralPath $manager -Filter 'LibertyManager*' -File) {
-    Copy-Item -LiteralPath $file.FullName -Destination $setup -Force
+foreach ($file in Get-ChildItem -LiteralPath $launcher -File) {
+    $dest = Join-Path $setup $file.Name
+    if ($file.Name -like 'LibertyVRLauncher*' -or -not (Test-Path -LiteralPath $dest)) {
+        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+    }
 }
 $toolInputs = @{ Kit = $kit; Rid = $rid; XboxConverter = $converter; SevenZip = $SevenZip; SevenZipLicense = $SevenZipLicense }
 & (Join-Path $PSScriptRoot 'Stage-SetupTools.ps1') @toolInputs
@@ -72,8 +76,8 @@ Copy-Item -LiteralPath $source -Destination (Join-Path $setup "tools/$rid")
 $lzokay = Join-Path $repository 'tools/modelsets/vendor/lzokay/LICENSE'
 Copy-Item -LiteralPath $lzokay -Destination (Join-Path $setup "tools/$rid/LZOKAY_LICENSE.txt")
 if (!$IsWindows) {
-    Invoke-Checked chmod @('+x', (Join-Path $kit 'SETUP.sh'), (Join-Path $kit 'MANAGE.sh'),
-        (Join-Path $setup 'LibertySetup'), (Join-Path $setup 'LibertyManager'))
+    Invoke-Checked chmod @('+x', (Join-Path $kit 'SETUP.sh'), (Join-Path $kit 'LAUNCHER.sh'),
+        (Join-Path $setup 'LibertySetup'), (Join-Path $setup 'LibertyVRLauncher'))
 }
 $engineName = if ($IsWindows) { 'libertyvr-game.exe' } else { 'libertyvr-game' }
 Invoke-Checked (Join-Path $bundle "app/$engineName") @('--help')

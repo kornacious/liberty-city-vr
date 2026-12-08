@@ -5,52 +5,93 @@ namespace LibertyManager;
 
 /// <summary>
 /// GTA III/re3 COMPATIBLE_SAVES serializes the same layout on Win64, Linux and Quest.
-/// GenericGameStorage writes 20 data blocks, up to four padding blocks and a byte-sum
-/// checksum. Garages is 5484 bytes; the inherited Vice City garage converter is unrelated.
+/// Supports both Classic/Base GTA III (identity 201729, payload 201728, garages 5484)
+/// and Upstate Liberty v1.1.2 (identity 806916, payload 806912, garages 7480), matching
+/// overlay/src/save/QuestSaveCompatibility.h.
 /// </summary>
 public static class LibertySave
 {
-    public const int PayloadBytes = 201728; // align4(SIZE_OF_ONE_GAME_IN_BYTES - 4)
+    public const int PayloadBytes = 201728; // align4(201729 - 4) — Base / Classic GTA III
     public const int MaximumBytes = PayloadBytes + 24 * 4 + 4;
-    public static void Validate(ReadOnlySpan<byte> data)
+    public const int UpstatePayloadBytes = 806912; // align4(806916 - 4) — Upstate Liberty
+    public const int UpstateMaximumBytes = UpstatePayloadBytes + 24 * 4 + 4;
+
+    public static void Validate(ReadOnlySpan<byte> data) => _ = InspectProfile(data);
+
+    public static SaveProfile InspectProfile(ReadOnlySpan<byte> data)
     {
-        if (data.Length < PayloadBytes + 20 * 4 + 4 || data.Length > MaximumBytes)
-            throw new InvalidDataException("Unsupported GTA III save size. Use a compatible Liberty City/re3 save.");
+        var isClassicSize = data.Length >= PayloadBytes + 20 * 4 + 4 && data.Length <= MaximumBytes;
+        var isUpstateSize = data.Length >= UpstatePayloadBytes + 20 * 4 + 4 && data.Length <= UpstateMaximumBytes;
+        if (!isClassicSize && !isUpstateSize)
+            throw new InvalidDataException($"Unsupported GTA III save size ({data.Length:N0} bytes). Use a compatible Liberty City/re3 save.");
+
         uint sum = 0;
         foreach (var value in data[..^4]) sum += value;
         if (sum != BinaryPrimitives.ReadUInt32LittleEndian(data[^4..]))
             throw new InvalidDataException("Save checksum mismatch. No destination was changed.");
-        var offset = 0; var payload = 0; var blocks = 0;
+
+        var offset = 0;
+        var payload = 0;
+        var blocks = 0;
+        var targetPayload = PayloadBytes;
+        uint maxBlockSize = 55000;
+        uint expectedGarages = 5484;
+        var profile = SaveProfile.Classic;
+
         while (offset < data.Length - 4 && blocks < 24)
         {
             if (offset + 4 > data.Length - 4) throw new InvalidDataException("Truncated save block header.");
             var size = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
-            if (size is 0 or > 55000) throw new InvalidDataException("Invalid save block length.");
+            if (size == 0 || size > (blocks == 0 ? 220000U : maxBlockSize))
+                throw new InvalidDataException("Invalid save block length.");
             var aligned = ((int)size + 3) & ~3;
             offset += 4;
             if (aligned > data.Length - 4 - offset) throw new InvalidDataException("Save block overruns its container.");
             var block = data.Slice(offset, (int)size);
             if (blocks == 0)
             {
-                if (size < 192 || (BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(64, 4)) & 0xFFFFFF) != 201729)
+                if (size < 192)
                     throw new InvalidDataException("The selected file is not a supported GTA III/re3 save.");
+                var identity = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(64, 4)) & 0xFFFFFF;
+                if (identity == 201729)
+                {
+                    profile = SaveProfile.Classic;
+                    targetPayload = PayloadBytes;
+                    maxBlockSize = 55000;
+                    expectedGarages = 5484;
+                }
+                else if (identity == 806916)
+                {
+                    profile = SaveProfile.Upstate;
+                    targetPayload = UpstatePayloadBytes;
+                    maxBlockSize = 220000;
+                    expectedGarages = 7480;
+                }
+                else
+                {
+                    throw new InvalidDataException("The selected file is not a supported GTA III/re3 save.");
+                }
+                if (size > maxBlockSize) throw new InvalidDataException("Invalid save block length.");
                 var scripts = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(188, 4));
-                if (scripts == 0 || scripts > 55000 || 192 + ((scripts + 3) & ~3U) != size)
+                if (scripts == 0 || scripts > maxBlockSize || 192 + ((scripts + 3) & ~3U) != size)
                     throw new InvalidDataException("Invalid saved script block.");
             }
             else if (blocks < 20)
             {
                 if (size < 4) throw new InvalidDataException("Missing saved subsystem block.");
                 var inner = BinaryPrimitives.ReadUInt32LittleEndian(block[..4]);
-                if (inner == 0 || inner > 55000 || 4 + ((inner + 3) & ~3U) != size)
+                if (inner == 0 || inner > maxBlockSize || 4 + ((inner + 3) & ~3U) != size)
                     throw new InvalidDataException("Invalid saved subsystem layout.");
-                if (blocks == 2 && inner != 5484)
+                if (blocks == 2 && inner != expectedGarages)
                     throw new InvalidDataException("Unsupported garages layout. Vice City and incompatible custom saves cannot be transferred.");
             }
-            payload += aligned; offset += aligned; blocks++;
+            payload += aligned;
+            offset += aligned;
+            blocks++;
         }
-        if (offset != data.Length - 4 || payload != PayloadBytes || blocks < 20)
+        if (offset != data.Length - 4 || payload != targetPayload || blocks < 20)
             throw new InvalidDataException("Invalid GTA III save block stream.");
+        return profile;
     }
 }
 
@@ -77,6 +118,34 @@ public sealed class QuestSaveSlots(QuestDevice device, string temporaryDirectory
         if (!installed.Output.Contains("package:", StringComparison.Ordinal)) throw new IOException("Liberty City VR is not installed on the selected headset.");
         await device.Run(["shell", "am", "force-stop", QuestDevice.Package], limit.Token);
     }
+    public async Task<SaveSlotInfo[]> InspectSlotsAsync(CancellationToken token)
+    {
+        var result = new SaveSlotInfo[9];
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        for (var slot = 1; slot <= 9; slot++)
+        {
+            var fileName = SaveTransfer.FileName(slot);
+            var label = SaveTransfer.SlotLabel(slot);
+            var uri = Uri(slot);
+            var query = await device.Run(["shell", "content", "query", "--uri", uri, "--projection", "_display_name:_size"], limit.Token, check: false);
+            var sizes = Regex.Matches(query.Output, @"\b_size=(\d+)\b");
+            if (query.ExitCode == 0 && query.Output.Contains("_display_name=" + fileName, StringComparison.Ordinal) &&
+                sizes.Count == 1 && long.TryParse(sizes[0].Groups[1].Value, out var size) && size > 0)
+            {
+                SaveProfile? guessedProfile = size >= LibertySave.UpstatePayloadBytes ? SaveProfile.Upstate
+                    : size >= LibertySave.PayloadBytes ? SaveProfile.Classic : null;
+                result[slot - 1] = new(slot, fileName, label, true, null, size, guessedProfile is not null, guessedProfile,
+                    guessedProfile is null ? $"Unexpected size ({size:N0} bytes)" : null);
+            }
+            else
+            {
+                result[slot - 1] = new(slot, fileName, label, false, null, 0, false, null, null);
+            }
+        }
+        return result;
+    }
+
     public async Task<byte[]?> Read(int slot, CancellationToken token)
     {
         var uri = Uri(slot);
@@ -143,6 +212,46 @@ public sealed class SaveTransfer(ManagerSettings settings, PrivateLog log,
         return selected.Order().ToArray();
     }
     public static string DefaultPcDirectory(ManagerSettings settings) => Path.Combine(settings.Workplace, "save-transfer", "pc");
+
+    /// <summary>
+    /// Resolves the save directory for the currently installed PCVR build (Classic/Xbox or Upstate Liberty).
+    /// Falls back to the configured PCVR user root when no active build is discovered yet.
+    /// </summary>
+    public static string ResolvePcvrSaveDirectory(ManagerSettings settings, GameTarget? target = null, SaveProfile profile = SaveProfile.Classic)
+    {
+        var desktopTarget = target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr ? target.Value : PcvrWorkflow.HostTarget;
+        var paths = PcvrPaths.From(settings, desktopTarget);
+        var userRoot = paths.User;
+        try
+        {
+            var builds = PcvrBuilds.Discover(paths);
+            var active = (!string.IsNullOrWhiteSpace(settings.SelectedPcvrVersion)
+                ? builds.FirstOrDefault(b => b.Error is null && string.Equals(b.Directory, settings.SelectedPcvrVersion, Paths.Comparison))
+                : null) ?? builds.FirstOrDefault(b => b.Error is null);
+            if (active is not null && !string.IsNullOrWhiteSpace(active.User))
+                userRoot = active.User;
+        }
+        catch (Exception) { }
+
+        return profile == SaveProfile.Upstate
+            ? Path.Combine(userRoot, "userfiles", "upstate-liberty-1.1.2")
+            : Path.Combine(userRoot, "userfiles");
+    }
+
+    public static SaveProfile ActivePcvrSaveProfile(ManagerSettings settings, GameTarget? target = null)
+    {
+        var desktopTarget = target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr ? target.Value : PcvrWorkflow.HostTarget;
+        try
+        {
+            var paths = PcvrPaths.From(settings, desktopTarget);
+            var status = PcvrMods.Status(paths, CuratedMods.Upstate);
+            return status.Installed && status.Enabled ? SaveProfile.Upstate : SaveProfile.Classic;
+        }
+        catch (Exception)
+        {
+            return SaveProfile.Classic;
+        }
+    }
     public async Task Perform(ActionOptions options, CancellationToken token)
     {
         if (!Enum.IsDefined(options.SaveDirection)) throw new ArgumentException("Select a transfer direction.");

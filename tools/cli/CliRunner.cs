@@ -1,0 +1,712 @@
+using System.Text.Json;
+using LibertyManager;
+
+namespace LibertyCli;
+
+public static class CliRunner
+{
+    public static (ActionOptions Options, ManagerSettings Settings) ParseCreateInstallersArgs(
+        string[] args, ManagerSettings baseSettings, bool? isWindowsOverride = null, bool? isLinuxOverride = null)
+    {
+        var isWindows = isWindowsOverride ?? OperatingSystem.IsWindows();
+        var isLinux = isLinuxOverride ?? OperatingSystem.IsLinux();
+        var settings = baseSettings with { };
+        var options = new ActionOptions();
+        var explicitTarget = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            string Next(string flag) => i + 1 < args.Length
+                ? args[++i]
+                : throw new ArgumentException($"Missing value for {flag}.");
+
+            switch (arg)
+            {
+                case "--windows" or "-w":
+                    options.ReleaseBuildWindows = true;
+                    explicitTarget = true;
+                    break;
+                case "--linux" or "-l":
+                    options.ReleaseBuildLinux = true;
+                    explicitTarget = true;
+                    break;
+                case "--all" or "-a":
+                    options.ReleaseBuildWindows = true;
+                    options.ReleaseBuildLinux = true;
+                    explicitTarget = true;
+                    break;
+                case "--tag":
+                    options.ReleaseTag = Next(arg);
+                    break;
+                case "--output" or "-o":
+                    options.ReleaseOutputDirectory = Next(arg);
+                    break;
+                case "--workplace":
+                    settings.Workplace = Next(arg);
+                    break;
+                case "--repo":
+                    settings.Repository = Next(arg);
+                    break;
+                case "--wsl-distro":
+                    options.ReleaseWslDistro = Next(arg);
+                    break;
+                case "--wsl-workplace":
+                    options.ReleaseWslWorkplace = Next(arg);
+                    break;
+                case "--win-7zip":
+                    options.ReleaseWindowsSevenZip = Next(arg);
+                    break;
+                case "--linux-7zip":
+                    options.ReleaseLinuxSevenZip = Next(arg);
+                    break;
+                case "--7zip-license":
+                    options.ReleaseSevenZipLicense = Next(arg);
+                    break;
+                case "--7zip-source":
+                    options.ReleaseSevenZipSource = Next(arg);
+                    break;
+                case "--no-downloads":
+                    settings.AllowToolDownloads = false;
+                    break;
+                default:
+                    throw new ArgumentException("Unknown create-installers option: " + arg);
+            }
+        }
+
+        if (!explicitTarget)
+        {
+            options.ReleaseBuildWindows = isWindows;
+            options.ReleaseBuildLinux = isLinux;
+        }
+
+        return (options, settings);
+    }
+
+    public static (ActionOptions Options, ManagerSettings Settings) ParseBuildPcvrArgs(
+        string[] args, ManagerSettings baseSettings)
+    {
+        var settings = baseSettings with { };
+        var options = new ActionOptions
+        {
+            Target = PcvrWorkflow.HostTarget
+        };
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            string Next(string flag) => i + 1 < args.Length
+                ? args[++i]
+                : throw new ArgumentException($"Missing value for {flag}.");
+
+            switch (arg)
+            {
+                case "--windows": options.Target = GameTarget.WindowsPcvr; break;
+                case "--linux": options.Target = GameTarget.LinuxPcvr; break;
+                case "--build-only": options.PcvrBuildOnly = true; break;
+                case "--render-debug": options.PcvrBuildRenderDebug = true; break;
+                case "--gpu-tests": options.PcvrGpuTests = true; break;
+                case "--audio-tests": options.PcvrAudioTests = true; break;
+                case "--shortcut": options.PcvrDesktopShortcut = true; break;
+                case "--install-pc": options.InstallPcVariant = true; break;
+                case "--install-xbox": options.InstallXboxVariant = true; break;
+                case "--xbox-iso":
+                    var iso = Next(arg);
+                    options.XboxIsoPath = iso;
+                    settings.XboxIsoPath = iso;
+                    options.InstallXboxVariant = true;
+                    break;
+                case "--game-dir":
+                    settings.GameDirectory = Next(arg);
+                    options.InstallPcVariant = true;
+                    break;
+                case "--force-reinstall": options.ForceReinstallAssets = true; break;
+                default: throw new ArgumentException("Unknown build-pcvr option: " + arg);
+            }
+        }
+
+        if (options.InstallXboxVariant && string.IsNullOrWhiteSpace(options.XboxIsoPath))
+            options.XboxIsoPath = settings.XboxIsoPath;
+
+        return (options, settings);
+    }
+
+    public static async Task<int> ExecuteAsync(string[] rawArgs, CancellationToken cancellationToken)
+    {
+        string? settingsOverride = null;
+        var filtered = new List<string>(rawArgs.Length);
+        for (var i = 0; i < rawArgs.Length; i++)
+        {
+            if (rawArgs[i] == "--settings" && i + 1 < rawArgs.Length)
+            {
+                settingsOverride = rawArgs[++i];
+                continue;
+            }
+            filtered.Add(rawArgs[i]);
+        }
+        var args = filtered.ToArray();
+
+        if (args.Length == 0 || args is ["--help"] or ["-h"] or ["help"])
+        {
+            PrintHelp();
+            return 0;
+        }
+
+        var cmd = args[0];
+        var rest = args.Skip(1).ToArray();
+
+        SettingsStore CreateStore() => settingsOverride is not null ? new SettingsStore(settingsOverride) : new SettingsStore();
+        ManagerSettings LoadSettings()
+        {
+            var store = CreateStore();
+            try { return store.Load(); }
+            catch (Exception) { return new ManagerSettings(); }
+        }
+
+        // 1. Out-of-the-box Release Installer creation
+        if (cmd is "create-installers" or "--create-installers")
+        {
+            if (rest is ["--help"] or ["-h"])
+            {
+                PrintCreateInstallersHelp();
+                return 0;
+            }
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var (options, settings) = ParseCreateInstallersArgs(rest, LoadSettings());
+                settings.Validate();
+                var runner = new CommandRunner(log);
+                await new ReleaseInstallers(settings, runner, log).Create(options, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 2. Headless PCVR build with optional Vulkan GPU & audio tests
+        if (cmd is "build-pcvr")
+        {
+            if (rest is ["--help"] or ["-h"])
+            {
+                Console.WriteLine("Usage: LibertyCli build-pcvr [--windows|--linux] [--build-only] [--render-debug] [--gpu-tests] [--audio-tests] [--install-pc] [--install-xbox] [--xbox-iso PATH] [--game-dir PATH] [--shortcut] [--force-reinstall]");
+                return 0;
+            }
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var (options, settings) = ParseBuildPcvrArgs(rest, LoadSettings());
+                settings.Validate();
+                var runner = new CommandRunner(log);
+                await new Workflows(settings, runner, log).Perform(ManagerAction.BuildAndInstall, options, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 3. Legacy Quest game files repair
+        if (cmd is "repair-quest")
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var gameFiles = rest is ["--gamefiles", var dir] ? dir : rest.FirstOrDefault() ?? "";
+                var settings = LoadSettings();
+                var runner = new CommandRunner(log);
+                await new Workflows(settings, runner, log).Perform(ManagerAction.RepairGameFiles, new ActionOptions { GameFiles = gameFiles }, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 4. Internal / Release helper: --build-pcvr-setup
+        if (cmd == "--build-pcvr-setup" && rest.Length is 2 or 3)
+        {
+            var settingsPath = rest[0];
+            var outputPath = rest[1];
+            var targetRid = rest.Length == 3 ? rest[2] : null;
+            using var log = new PrivateLog();
+            log.Line += Console.Error.WriteLine;
+            try
+            {
+                var settings = JsonSerializer.Deserialize<ManagerSettings>(File.ReadAllText(settingsPath))
+                    ?? throw new InvalidDataException("Missing PCVR release build settings.");
+                Paths.RequireRepository(settings.Repository);
+                if (!Path.IsPathFullyQualified(settings.Workplace))
+                    throw new IOException("Choose an absolute PCVR release workspace.");
+                Paths.NoLinks(settings.Workplace);
+                var output = Path.GetFullPath(outputPath);
+                if (Directory.Exists(output) || File.Exists(output))
+                    throw new IOException("Use a fresh PCVR release staging directory.");
+                Directory.CreateDirectory(output);
+                var runner = new CommandRunner(log);
+                var target = targetRid switch
+                {
+                    null => PcvrWorkflow.HostTarget,
+                    "win-x64" => GameTarget.WindowsPcvr,
+                    "linux-x64" => GameTarget.LinuxPcvr,
+                    _ => throw new InvalidDataException("Unsupported PCVR setup target (use win-x64 or linux-x64): " + targetRid)
+                };
+                var app = Paths.Child(output, "app");
+                var assets = await new PcvrWorkflow(settings, runner, log, target).BuildPortablePackage(app, cancellationToken);
+                PortablePcvrSetup.ValidateApp(app, target);
+                PortablePortAssets.Write(settings.Repository, assets, Paths.Child(output, PortablePortAssets.Manifest));
+                Console.WriteLine(await new OriginalXboxModels(settings, runner, log).Converter(cancellationToken, target: target));
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 5. Internal / WSL release builder: --build-release-installer
+        if (cmd == "--build-release-installer" && rest.Length == 1)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var request = JsonSerializer.Deserialize<ReleaseInstallerRequest>(File.ReadAllText(rest[0]))
+                    ?? throw new InvalidDataException("Missing release installer request.");
+                var runner = new CommandRunner(log);
+                var result = await new ReleaseInstallers(new ManagerSettings { Repository = request.Repository, Workplace = request.Workplace }, runner, log)
+                    .BuildFromRequest(request, cancellationToken);
+                log.Write($"Created release installer: {result.ArchivePath}  SHA256={result.Sha256}");
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 6. Vehicle bridge (validate / format / Python device bridge)
+        if (cmd is "vehicle-bridge" or "--vehicle-bridge")
+        {
+            if (rest.Length is 2 or 3 && rest[0] is "validate" or "format")
+            {
+                using var log = new PrivateLog();
+                try
+                {
+                    var mode = rest[0];
+                    var inputPath = rest[1];
+                    Paths.NoLinks(inputPath);
+                    var parsed = VehiclePlacementBridge.Parse(File.ReadAllText(inputPath));
+                    if (mode == "validate")
+                    {
+                        Console.WriteLine($"Valid vehicle placement pack: {parsed.Count} vehicle section(s).");
+                        return 0;
+                    }
+                    if (mode == "format" && rest.Length == 3)
+                    {
+                        var outputPath = rest[2];
+                        if (File.Exists(outputPath)) Paths.NoLinks(outputPath);
+                        File.WriteAllText(outputPath, VehiclePlacementBridge.Serialize(parsed), new System.Text.UTF8Encoding(false));
+                        Console.WriteLine($"Formatted {parsed.Count} vehicle section(s) to {outputPath}");
+                        return 0;
+                    }
+                }
+                catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+            }
+            using var bridgeLog = new PrivateLog();
+            bridgeLog.Line += Console.WriteLine;
+            try
+            {
+                var toolSettings = LoadSettings();
+                await new AuxiliaryTools(toolSettings, new CommandRunner(bridgeLog), bridgeLog).Bridge(rest, cancellationToken);
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(bridgeLog.Sanitize(error.Message)); return 1; }
+        }
+
+        // 7. Export redacted diagnostics bundle
+        if (cmd is "export-diagnostics" or "--export-diagnostics")
+        {
+            using var log = new PrivateLog();
+            try
+            {
+                var store = CreateStore();
+                var settings = LoadSettings();
+                var output = rest.Length >= 1 && !string.IsNullOrWhiteSpace(rest[0])
+                    ? rest[0]
+                    : DiagnosticsBundle.DefaultOutputPath();
+                var result = DiagnosticsBundle.Export(settings, output, Path.Combine(store.DirectoryPath, "logs"), store.DirectoryPath);
+                Console.WriteLine($"Exported redacted diagnostics bundle: {result.OutputPath} ({result.EntryCount} files, {result.ByteSize} bytes)");
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 8. Visual regression checks
+        if (cmd is "regression-check" or "--regression-check" && rest.Length >= 3)
+        {
+            using var log = new PrivateLog();
+            try
+            {
+                var mode = rest[0];
+                var baselinePath = Path.GetFullPath(rest[1]);
+                var candidatePath = Path.GetFullPath(rest[2]);
+                Paths.NoLinks(baselinePath);
+                Paths.NoLinks(candidatePath);
+                if (mode == "metrics")
+                {
+                    var baseline = VisualRegressionTool.LoadMetricsJson(baselinePath);
+                    var candidate = VisualRegressionTool.LoadMetricsJson(candidatePath);
+                    var result = VisualRegressionTool.CompareMetrics(baseline, candidate);
+                    Console.WriteLine(result.Summary);
+                    return result.Passed ? 0 : 1;
+                }
+                if (mode == "image")
+                {
+                    var result = VisualRegressionTool.ComparePpmImages(baselinePath, candidatePath);
+                    Console.WriteLine(result.Summary);
+                    return result.Passed ? 0 : 1;
+                }
+                Console.Error.WriteLine("Usage: regression-check metrics BASE.json CAND.json | image BASE.ppm CAND.ppm");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 9. HRTF validate / convert
+        if (cmd is "hrtf" or "--hrtf" && rest.Length is 2 or 3)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var mode = rest[0];
+                if (mode == "validate" && rest.Length == 2)
+                {
+                    var inputPath = Path.GetFullPath(rest[1]);
+                    Paths.NoLinks(inputPath);
+                    var info = HrirTool.Validate(inputPath);
+                    Console.WriteLine($"Valid LCVRHRIR v{info.Version}: {info.SampleRate} Hz, {info.ResponseCount}x2x{info.Taps}, peak={info.PeakAmplitude:F4}, rms={info.RmsAmplitude:F5} ({info.ByteSize} bytes)");
+                    return 0;
+                }
+                if (mode == "convert" && rest.Length == 3)
+                {
+                    var repo = ManagerSettings.FindRepository();
+                    var script = Path.Combine(repo, "tools", "sofa-to-hrir.py");
+                    if (!File.Exists(script)) throw new FileNotFoundException("Missing converter script: " + script);
+                    var inputPath = Path.GetFullPath(rest[1]);
+                    var outputPath = Path.GetFullPath(rest[2]);
+                    Paths.NoLinks(inputPath);
+                    if (File.Exists(outputPath)) Paths.NoLinks(outputPath);
+                    var runner = new CommandRunner(log);
+                    var python = OperatingSystem.IsWindows() ? "python" : "python3";
+                    await runner.Run(python, [script, inputPath, outputPath], repo, token: cancellationToken);
+                    var info = HrirTool.Validate(outputPath);
+                    Console.WriteLine($"Converted & verified LCVRHRIR v{info.Version}: {outputPath} ({info.ByteSize} bytes, peak={info.PeakAmplitude:F4})");
+                    return 0;
+                }
+                Console.Error.WriteLine("Usage: hrtf validate FILE.hrir | convert INPUT.sofa OUTPUT.hrir");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 10. Maintainer dev commands
+        if (cmd is "dev" or "--dev" && rest.Length >= 1)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var subcommand = rest[0];
+                var repo = ManagerSettings.FindRepository();
+                if (subcommand == "patch-status")
+                {
+                    var report = PatchSeriesTool.AnalyzePatchDirectory(Path.Combine(repo, "patches"));
+                    foreach (var p in report.Patches)
+                        Console.WriteLine($"  {p.FileName,-34} {p.FileCount,4} files   {p.ByteSize / 1024.0,7:F1} KB");
+                    Console.WriteLine($"Total: {report.Patches.Count} patch(es), {report.Patches.Sum(p => p.FileCount)} file diffs, {report.BaseSeriesOverlaps.Count} base overlap(s).");
+                    if (report.BaseSeriesOverlaps.Count > 0)
+                    {
+                        Console.Error.WriteLine("Overlaps: " + string.Join("; ", report.BaseSeriesOverlaps));
+                        return 1;
+                    }
+                    return 0;
+                }
+                if (subcommand == "patch-check" && rest.Length == 2)
+                {
+                    var runner = new CommandRunner(log);
+                    await PatchSeriesTool.CheckPatchSeriesAsync(repo, Path.GetFullPath(rest[1]), "git", runner, log, cancellationToken);
+                    return 0;
+                }
+                if (subcommand == "patch-split" && rest.Length == 2)
+                {
+                    var sourcePatch = Path.GetFullPath(rest[1]);
+                    var buckets = PatchSeriesTool.SplitMonolithicPatch(File.ReadAllText(sourcePatch));
+                    var patchesDir = Path.Combine(repo, "patches");
+                    PatchSeriesTool.WriteSplitPatches(patchesDir, buckets);
+                    foreach (var name in PatchSeriesTool.CanonicalBasePatches)
+                        Console.WriteLine($"  wrote {name}: {buckets[name].Count} files");
+                    return 0;
+                }
+                if (subcommand == "doctor")
+                {
+                    var checks = PatchSeriesTool.RunDoctor(repo);
+                    foreach (var c in checks)
+                        Console.WriteLine($"  [{(c.Ok ? "OK" : "MISSING")}] {c.Name,-20} {c.Detail}");
+                    return checks.Take(3).All(c => c.Ok) ? 0 : 1;
+                }
+                Console.Error.WriteLine("Usage: dev patch-status | patch-check RE3_DIR | patch-split PATCH_FILE | doctor");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 11. Privacy guard (Git hooks & history scans)
+        if (cmd is "privacy" or "--privacy" && rest.Length >= 1)
+        {
+            try
+            {
+                await new PrivacyGuard(ManagerSettings.FindRepository()).Run(rest[0], rest.ElementAtOrDefault(1));
+                Console.WriteLine("Privacy check passed.");
+                return 0;
+            }
+            catch
+            {
+                Console.Error.WriteLine("Privacy check failed. Sensitive content and diagnostic values are suppressed.");
+                return 1;
+            }
+        }
+
+        // 12. Tools & tests catalog / runner
+        if (cmd == "--list-tools" || (cmd == "tool" && rest is ["--list"] or ["list"]))
+        {
+            foreach (var tool in AuxiliaryTools.Catalog)
+                Console.WriteLine(tool.Category + "  " + tool.Path);
+            return 0;
+        }
+        if (cmd is "tool" or "--tool" && rest.Length >= 1)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var toolSettings = LoadSettings();
+                var host = new AuxiliaryTools(toolSettings, new CommandRunner(log), log);
+                var toolArgs = rest.Skip(rest.ElementAtOrDefault(1) == "--" ? 2 : 1).ToArray();
+                await host.Run(rest[0], toolArgs, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 13. Benchmarks
+        if (cmd == "benchmark" && rest.Length >= 1)
+        {
+            var sub = rest[0];
+            var bArgs = rest.Skip(1).ToArray();
+            return sub switch
+            {
+                "compare" when bArgs.Length == 2 => RunBenchmarkCompare(bArgs[0], bArgs[1]),
+                "collect" when bArgs.Length == 1 => await RunBenchmarkCollect(bArgs[0], CreateStore(), cancellationToken),
+                "inventory" when bArgs.Length is 1 or 2 => await RunBenchmarkAsset("--benchmark-inventory", bArgs[0], bArgs.ElementAtOrDefault(1), CreateStore(), cancellationToken),
+                "align-quest" when bArgs.Length is 1 or 2 => await RunBenchmarkAsset("--benchmark-align-quest", bArgs[0], bArgs.ElementAtOrDefault(1), CreateStore(), cancellationToken),
+                _ => InvalidUsage("Usage: benchmark compare LEFT RIGHT | collect OUTPUT | inventory OUTPUT [REQ.json] | align-quest OUTPUT [REQ.json]")
+            };
+        }
+        if (cmd == "--benchmark-compare" && rest.Length == 2) return RunBenchmarkCompare(rest[0], rest[1]);
+        if (cmd == "--benchmark-collect" && rest.Length == 1) return await RunBenchmarkCollect(rest[0], CreateStore(), cancellationToken);
+        if (cmd is "--benchmark-inventory" or "--benchmark-align-quest" && rest.Length is 1 or 2)
+            return await RunBenchmarkAsset(cmd, rest[0], rest.ElementAtOrDefault(1), CreateStore(), cancellationToken);
+
+        // 14. Assemble / Prepare Windows data
+        if (cmd is "prepare-windows-data" or "--prepare-windows-data" && rest.Length == 2)
+        {
+            try
+            {
+                Workflows.PrepareWindowsData(ManagerSettings.FindRepository(), Path.GetFullPath(rest[0]), Path.GetFullPath(rest[1]), cancellationToken);
+                Console.WriteLine("Windows game data prepared locally; original files and saves preserved.");
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+        }
+        if (cmd is "assemble" or "--assemble" && rest.Length == 2)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var runner = new CommandRunner(log);
+                var git = Paths.FindExecutable("git") ?? throw new IOException("Git is required for source assembly.");
+                var source = Path.GetFullPath(rest[0]);
+                var head = await runner.Run(git, ["-C", source, "rev-parse", "HEAD"], showOutput: false, token: cancellationToken);
+                var changes = await runner.Run(git, ["-C", source, "status", "--porcelain"], showOutput: false, token: cancellationToken);
+                if (head.Output.Trim() != Toolchain.Re3Commit || changes.Output.Trim().Length != 0)
+                    throw new IOException("Source assembly requires the clean pinned public re3 checkout. Existing sources were not changed.");
+                await Workflows.Assemble(ManagerSettings.FindRepository(), source, Path.GetFullPath(rest[1]), git, runner, log, cancellationToken);
+                log.Write("Source assembly complete. No game data or device access.");
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        // 15. Unattended JSON --run / --update-build
+        if (cmd is "run" or "--run" && rest.Length == 2 && Enum.TryParse<ManagerAction>(rest[0], true, out var action))
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var request = JsonSerializer.Deserialize<RunRequest>(File.ReadAllText(rest[1]))
+                    ?? throw new InvalidDataException("Invalid action request.");
+                await new Workflows(request.Settings, new CommandRunner(log), log).Perform(action, request.Options, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+        if (cmd == "--update-build" && rest.Length == 1)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var request = JsonSerializer.Deserialize<RunRequest>(File.ReadAllText(rest[0]))
+                    ?? throw new InvalidDataException("Invalid update request.");
+                request.Settings.Validate();
+                await new Workflows(request.Settings, new CommandRunner(log), log).Build(request.Options, true, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
+        Console.Error.WriteLine("Unknown command or arguments. Run 'LibertyCli --help' for usage.");
+        return 2;
+    }
+
+    private static int InvalidUsage(string message)
+    {
+        Console.Error.WriteLine(message);
+        return 2;
+    }
+
+    private static int RunBenchmarkCompare(string leftRun, string rightRun)
+    {
+        try
+        {
+            var comparison = BenchmarkReports.Compare(leftRun, rightRun);
+            Console.WriteLine(JsonSerializer.Serialize(comparison, new JsonSerializerOptions { WriteIndented = true }));
+            return comparison.WorkloadMatched ? 0 : 2;
+        }
+        catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+    }
+
+    private static async Task<int> RunBenchmarkCollect(string benchmarkOutput, SettingsStore store, CancellationToken token)
+    {
+        using var log = new PrivateLog();
+        log.Line += Console.WriteLine;
+        try
+        {
+            var settings = store.Load();
+            var runner = new CommandRunner(log);
+            var adb = new Toolchain(settings, runner, log).FindAdb() ?? throw new IOException("Configure ADB to collect local Quest diagnostics.");
+            var device = await QuestDevice.Connect(runner, log, adb, null, token) ?? throw new IOException("Connect the personal Quest 3 device.");
+            await BenchmarkTransfer.Collect(device, benchmarkOutput, log, token);
+            return 0;
+        }
+        catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+    }
+
+    private static async Task<int> RunBenchmarkAsset(string mode, string destinationArg, string? requestPath, SettingsStore store, CancellationToken token)
+    {
+        using var log = new PrivateLog();
+        log.Line += Console.WriteLine;
+        try
+        {
+            var settings = requestPath is not null
+                ? (JsonSerializer.Deserialize<RunRequest>(File.ReadAllText(requestPath)) ?? throw new InvalidDataException("Invalid benchmark settings request.")).Settings
+                : store.Load();
+            settings.Validate();
+            var runner = new CommandRunner(log);
+            var adb = new Toolchain(settings, runner, log).FindAdb() ?? throw new IOException("Configure ADB for local benchmark preparation.");
+            var device = await QuestDevice.Connect(runner, log, adb, null, token) ?? throw new IOException("Connect the personal Quest 3 device.");
+            var reference = await BenchmarkAssets.Inventory(device, token);
+            var assetPaths = PcvrPaths.From(settings, PcvrWorkflow.HostTarget);
+            assetPaths.Validate(settings);
+            if (mode == "--benchmark-inventory")
+            {
+                var destination = Path.GetFullPath(destinationArg);
+                Paths.NoLinks(destination);
+                if (Directory.Exists(destination) || File.Exists(destination))
+                    throw new IOException("Choose a new inventory output directory.");
+                var differences = BenchmarkAssets.Compare(reference, BenchmarkAssets.LocalInventory(assetPaths.Data));
+                Directory.CreateDirectory(destination);
+                File.WriteAllText(Paths.Child(destination, "quest-inventory.json"), JsonSerializer.Serialize(reference, new JsonSerializerOptions { WriteIndented = true }));
+                File.WriteAllText(Paths.Child(destination, "differences.json"), JsonSerializer.Serialize(differences, new JsonSerializerOptions { WriteIndented = true }));
+                log.Write($"Compared local asset inventories: {differences.Length} differences. No game assets or saves transferred.");
+            }
+            else
+            {
+                var setup = await BenchmarkAssets.Prepare(settings, destinationArg, reference, (asset, path, ct) => BenchmarkAssets.CopyFromDevice(device, asset, path, ct), token);
+                log.Write($"Prepared isolated benchmark data: {setup.LocalCopies} local copies, {setup.DeviceCopies} verified headset copies. Existing data and saves preserved.");
+            }
+            return 0;
+        }
+        catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+    }
+
+    private static void PrintCreateInstallersHelp()
+    {
+        Console.WriteLine("""
+            LibertyCli create-installers — Out-of-the-box GitHub Release Setup kit builder
+
+            Run with no options to build the host platform installer using pinned 7-Zip
+            and the version tag from overlay/VERSION, writing archives + .sha256 into
+            <workplace>/releases/<tag>.
+
+            Options:
+              -w, --windows            Build Windows x64 installer (.zip)
+              -l, --linux              Build Linux x64 installer (.tar.gz; uses WSL on Windows)
+              -a, --all                Build both Windows x64 and Linux x64 installers
+              --tag TAG                Override release tag (default: overlay/VERSION)
+              -o, --output DIR         Override output folder (default: workplace/releases/<tag>)
+              --workplace DIR          Override build workplace folder
+              --wsl-distro NAME        WSL distribution name when building Linux on Windows
+              --wsl-workplace DIR      WSL workplace path (default: ~/LCVRBuild)
+              --win-7zip PATH          Optional custom Windows 7za.exe override
+              --linux-7zip PATH        Optional custom Linux 7zz override
+              --7zip-license PATH      Optional custom 7-Zip License.txt override
+              --7zip-source PATH       Optional custom 7zNNNN-src.tar.xz override
+              --no-downloads           Disable automatic pinned tool downloads
+            """);
+    }
+
+    private static void PrintHelp()
+    {
+        Console.WriteLine("""
+            Liberty City VR CLI (.NET 10) — Headless Tools, Tests & Release Packaging
+
+            Primary commands:
+              create-installers [OPTIONS]   Build GitHub release Setup kits out-of-the-box (.zip / .tar.gz + .sha256)
+              tool --list                   List embedded auxiliary tools and test adapters
+              tool NAME [-- ARGS...]        Run an integrated auxiliary tool or regression adapter
+              build-pcvr [OPTIONS]          Build PCVR headlessly (supports --gpu-tests, --audio-tests, --render-debug)
+              repair-quest [--gamefiles D]  Repair legacy Quest replacement text/frontend assets
+              privacy MODE [FILE]           Run privacy guard: staged, message, history, pre-push, install-hooks
+              dev CMD [ARGS...]             Maintainer tools: patch-status, patch-check RE3, patch-split PATCH, doctor
+              benchmark SUBCMD [ARGS...]    compare, collect, inventory, align-quest
+              run ACTION REQUEST.json       Run any ManagerAction headlessly from a JSON request
+              assemble RE3 OUTPUT           Assemble patched sources locally without building
+              prepare-windows-data GTA OUT  Prepare an isolated local PCVR data copy
+              export-diagnostics [ZIP]      Export a privacy-filtered diagnostics ZIP
+              vehicle-bridge MODE ...       Validate/format vehicle_placements.*.ini or run device bridge
+              hrtf MODE ...                 Validate .hrir tables or convert .sofa to custom_hrtf.hrir
+              regression-check MODE ...     Compare draw-call/GPU JSON or PPM screenshot baselines
+
+            Global options:
+              --settings DIR                Use an alternate settings directory
+              -h, --help                    Show this help text
+
+            Note: Legacy --flag forms (--privacy, --dev, --tool, --list-tools, --run, --benchmark-*, etc.)
+            remain supported for existing scripts and hooks.
+            """);
+    }
+}

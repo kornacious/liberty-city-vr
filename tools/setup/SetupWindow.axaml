@@ -39,7 +39,6 @@
         <Grid ColumnDefinitions="*,Auto,Auto">
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
             <Button x:Name="HelpButton" Content="Setup help" />
-            <Button x:Name="ToolsButton" Content="Tools" />
           </StackPanel>
           <Button x:Name="BackButton" Grid.Column="1" Content="Back" Margin="0,0,8,0" />
           <Button x:Name="NextButton" Grid.Column="2" Classes="accent" MinWidth="110" Content="Continue" />

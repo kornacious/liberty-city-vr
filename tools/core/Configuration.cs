@@ -10,6 +10,7 @@ public sealed record ManagerSettings
     public string AndroidSdk { get; set; } = Environment.GetEnvironmentVariable("ANDROID_HOME") ?? Environment.GetEnvironmentVariable("ANDROID_SDK_ROOT") ?? "";
     public string JavaHome { get; set; } = Environment.GetEnvironmentVariable("JAVA_HOME") ?? "";
     public string GameDirectory { get; set; } = "";
+    public string XboxIsoPath { get; set; } = "";
     public string Adb { get; set; } = "";
     public string Ffprobe { get; set; } = "ffprobe";
     public string Ffmpeg { get; set; } = "ffmpeg";
@@ -32,6 +33,11 @@ public sealed record ManagerSettings
     public string LinuxPcvrDataDirectory { get; set; } = "";
     public string LinuxPcvrUserDirectory { get; set; } = "";
     public bool AllowToolDownloads { get; set; } = true;
+    public UpdateChannel UpdateChannel { get; set; } = UpdateChannel.TaggedReleases;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public string SelectedPcvrVersion { get; set; } = "";
+    public GameTarget LauncherTarget { get; set; } = PcvrWorkflow.HostTarget;
+    public bool PendingPostUpdateBuild { get; set; }
     public Dictionary<ManagerAction, ActionOptions> Actions { get; set; } = [];
     public static string DefaultWorkplace(bool windows) => windows ? @"C:\LCVRBuild" : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "LCVRBuild");
     public static string ConfigurationDirectory => OperatingSystem.IsWindows()
@@ -61,9 +67,20 @@ public sealed class SettingsStore(string? directory = null)
 {
     public string DirectoryPath { get; } = directory ?? Environment.GetEnvironmentVariable("LCVR_SETTINGS_DIR") ?? ManagerSettings.ConfigurationDirectory;
     public string FilePath => Path.Combine(DirectoryPath, "settings.json");
-    public ManagerSettings Load() => File.Exists(FilePath)
-        ? JsonSerializer.Deserialize<ManagerSettings>(File.ReadAllText(FilePath)) ?? throw new InvalidDataException("Settings file is empty.")
-        : new();
+    public ManagerSettings Load()
+    {
+        var loaded = File.Exists(FilePath)
+            ? JsonSerializer.Deserialize<ManagerSettings>(File.ReadAllText(FilePath)) ?? throw new InvalidDataException("Settings file is empty.")
+            : new();
+        // Migrate legacy Xbox ISO location from BuildAndInstall options into top-level Game Assets setting.
+        if (string.IsNullOrWhiteSpace(loaded.XboxIsoPath) &&
+            loaded.Actions.TryGetValue(ManagerAction.BuildAndInstall, out var buildOpts) &&
+            !string.IsNullOrWhiteSpace(buildOpts.XboxIsoPath))
+        {
+            loaded.XboxIsoPath = buildOpts.XboxIsoPath;
+        }
+        return loaded;
+    }
 
     public void Save(ManagerSettings settings)
     {
@@ -86,6 +103,10 @@ public enum GameTarget { Quest = 0, WindowsPcvr = 1, LinuxPcvr = 2 }
 public enum ModOperation { Status, Install, Enable, Disable, Delete, Validate }
 
 public enum SaveTransferDirection { QuestToPc, PcToQuest }
+
+public enum UpdateChannel { TaggedReleases = 0, BleedingEdge = 1 }
+
+public enum SaveProfile { Classic = 0, Upstate = 1 }
 
 public sealed record ActionOptions
 {

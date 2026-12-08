@@ -59,23 +59,21 @@ On Linux, open **Setup help** and choose **Add Setup to app menu** to use the
 Street Marker launcher. If you move the kit, use the button again to update the
 launcher’s location.
 
-Use the [terminal manager](../manager/README.md) for command-line parameters,
-tool-specific settings, the vehicle editor, diagnostics, or developer tools.
+Use the [Liberty City VR Launcher](../manager/README.md) (`LAUNCHER.bat` / `./LAUNCHER.sh`) for launching tracked PCVR versions, managing mods, custom radio music, saves/ZIP backups, updates, and build settings. Use [LibertyCli](../cli/LibertyCli.csproj) (`CLI.bat` / `./CLI.sh`) for headless commands, Tools & Tests, diagnostics, and release installer creation.
 
 ## Build and package Setup
 
-The easiest way to build GitHub release Setup kits is from the terminal manager's
-**Release installers** page (`MANAGE.bat` / `./MANAGE.sh`, or `--page CreateInstallers`
-/ `--run CreateInstallers REQUEST.json`). From a clean release checkout it builds
-and tests the portable PCVR game and Xbox converter, publishes self-contained
-`LibertySetup` and `LibertyManager`, stages pinned 7-Zip `26.06` (or custom supplied
-7-Zip files) with licenses and source archive, and writes
-`Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` and/or
-`Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz` with matching `.sha256`
-checksums. On Windows x64, the Linux installer can be created directly via an x86_64
-WSL distribution (with .NET 10 SDK, CMake, Ninja, C++, `tar`/`xz` and Linux SDL3/FFmpeg
-dev packages); on a Linux x64 host it builds the Linux installer natively and can
-cross-build the Windows x64 installer using portable `llvm-mingw` (UCRT).
+The easiest way to build GitHub release Setup kits is via the out-of-the-box CLI command:
+
+```text
+CLI.bat create-installers
+# or on Linux:
+./CLI.sh create-installers
+# or build both Windows & Linux kits:
+CLI.bat create-installers --all
+```
+
+From a clean release checkout it builds and tests the portable PCVR game and Xbox converter, publishes self-contained `LibertySetup` and the Avalonia `LibertyVRLauncher`, stages pinned 7-Zip `26.06` (or custom supplied 7-Zip files) with licenses and source archive, and writes `Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` and/or `Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz` with matching `.sha256` checksums. On Windows x64, the Linux installer can be created directly via an x86_64 WSL distribution (with .NET 10 SDK, CMake, Ninja, C++, `tar`/`xz` and Linux SDL3/FFmpeg dev packages); on a Linux x64 host it builds the Linux installer natively and can cross-build the Windows x64 installer using portable `llvm-mingw` (UCRT).
 
 You can also run [New-PcvrSetupRelease.ps1](New-PcvrSetupRelease.ps1) directly from a clean release
 checkout, once on native Windows x64 and once on native Linux x64. Pass
@@ -99,7 +97,7 @@ dotnet publish tools/setup -c Release -r linux-x64 --self-contained true -p:Rest
 For each release archive, start with the tracked files of the corresponding
 source tag and put that target’s complete publish output in a top-level
 `Setup/` folder. Keep the launchers at the archive root. Make
-`Setup/LibertySetup` and `Setup/LibertyManager` executable before creating the Linux tarball. The Windows
+`Setup/LibertySetup` and `Setup/LibertyVRLauncher` executable before creating the Linux tarball. The Windows
 kit is a ZIP. Include the runtime license and third-party notices described in
 the [release checklist](../../RELEASING.md). Each archive contains the installer
 and source kit. A prebuilt PCVR kit also contains the matching desktop CMake

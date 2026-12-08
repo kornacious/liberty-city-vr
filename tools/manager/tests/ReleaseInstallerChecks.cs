@@ -249,7 +249,7 @@ internal static class ReleaseInstallerChecks
             File.WriteAllText(Path.Combine(winKit, "PCVR/win-x64/app/libertyvr-game.exe"), "game");
             File.WriteAllText(Path.Combine(winKit, "PCVR/win-x64/port-assets.json"), "{}");
             File.WriteAllText(Path.Combine(winKit, "Setup/LibertySetup.exe"), "setup");
-            File.WriteAllText(Path.Combine(winKit, "Setup/LibertyManager.exe"), "manager");
+            File.WriteAllText(Path.Combine(winKit, "Setup/LibertyVRLauncher.exe"), "launcher");
             File.WriteAllText(Path.Combine(winKit, "SOURCE-REVISION.txt"), "deadbeef\n");
             File.WriteAllText(Path.Combine(winKit, "PACKAGE-BUILD.txt"), "Release v0.9.6, win-x64, source deadbeef\n");
 
@@ -281,7 +281,7 @@ internal static class ReleaseInstallerChecks
                 var names = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
                 Require(names.Contains("Liberty City VR Setup/PCVR/win-x64/app/libertyvr-game.exe"));
                 Require(names.Contains("Liberty City VR Setup/Setup/LibertySetup.exe"));
-                Require(names.Contains("Liberty City VR Setup/Setup/LibertyManager.exe"));
+                Require(names.Contains("Liberty City VR Setup/Setup/LibertyVRLauncher.exe"));
                 Require(names.Contains("Liberty City VR Setup/Setup/tools/win-x64/xbox-convert.exe"));
                 Require(names.Contains("Liberty City VR Setup/Setup/tools/win-x64/7za.exe"));
                 Require(names.Contains("Liberty City VR Setup/SOURCE-REVISION.txt"));

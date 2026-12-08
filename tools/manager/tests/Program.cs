@@ -4,10 +4,6 @@ using System.Text;
 using System.Text.Json;
 using LibertyManager;
 
-if (args is ["--ui", var uiDirectory]) return UiChecks.Run(uiDirectory);
-if (args is ["--ui-pcvr", var pcvrUiDirectory]) return PcvrUiChecks.Run(pcvrUiDirectory);
-if (args is ["--file-browser"]) { await FileBrowserChecks.Run(); Console.WriteLine("PASS file browser"); return 0; }
-
 if (args is ["--probe-noise"])
 {
     Console.Error.WriteLine("[mp3 @ synthetic] probe diagnostic");
@@ -123,7 +119,6 @@ await Test("Quest Setup requires consent even when Android tools and licenses ar
     Assert(!Directory.Exists(installWork));
 });
 
-await Test("File browser places, expansion, navigation and layout", FileBrowserChecks.Run);
 await Test("Windows and Linux workplace defaults", () =>
 { Assert(ManagerSettings.DefaultWorkplace(true) == @"C:\LCVRBuild"); Assert(ManagerSettings.DefaultWorkplace(false).EndsWith("LCVRBuild")); return Task.CompletedTask; });
 await Test("Settings survive save/load without device identifiers", () =>
@@ -518,6 +513,7 @@ await PcvrBuildChecks.Run(root, Test);
 await BenchmarkChecks.Run(root, Test);
 await BenchmarkAssetChecks.Run(root, Test);
 await ReleaseUpdateChecks.Run(Test);
+await LauncherAndCliChecks.Run(root, Test);
 Console.WriteLine($"{total - failures}/{total} manager checks passed.");
 return failures == 0 ? 0 : 1;
 

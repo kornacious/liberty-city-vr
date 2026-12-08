@@ -57,9 +57,9 @@ static fs::path targetWorkspace(int target) {
     return target ? fs::path(workPath) / "targets" / "pcvr" : fs::path(workPath);
 }
 #ifdef _WIN32
-static char managerPath[1024] = "LibertyManager.exe";
+static char managerPath[1024] = "LibertyCli.exe";
 #else
-static char managerPath[1024] = "LibertyManager";
+static char managerPath[1024] = "LibertyCli";
 #endif
 static char importPath[1024] = "";
 static std::string message, fingerprintNow;
@@ -1809,11 +1809,15 @@ sk::EventStatus AppEventHandler(sk::Event event, void *param) {
         imguiSettingsPath = (executableFolder / "vehicle-editor-ui.ini").string();
         ImGui::GetIO().IniFilename = imguiSettingsPath.c_str();
 #ifdef _WIN32
+        auto portableCli = executableFolder / "manager" / "LibertyCli.exe";
         auto portableManager = executableFolder / "manager" / "LibertyManager.exe";
 #else
+        auto portableCli = executableFolder / "manager" / "LibertyCli";
         auto portableManager = executableFolder / "manager" / "LibertyManager";
 #endif
-        if (fs::exists(portableManager))
+        if (fs::exists(portableCli))
+            std::snprintf(managerPath, sizeof(managerPath), "%s", portableCli.string().c_str());
+        else if (fs::exists(portableManager))
             std::snprintf(managerPath, sizeof(managerPath), "%s", portableManager.string().c_str());
         std::snprintf(workPath, sizeof(workPath), "%s",
                       (executableFolder / "workspace").string().c_str());

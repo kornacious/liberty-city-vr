@@ -63,6 +63,7 @@ public sealed class MusicImporter(ManagerSettings settings, ICommandRunner runne
     {
         var paths = SourcePaths(options);
         if (paths.Length == 0 && string.IsNullOrWhiteSpace(options.BoardExport)) throw new IOException("Choose a music file, a folder containing audio, or a board export destination.");
+        var ffprobe = paths.Length > 0 ? await ResolveFfprobeAsync(token) : "";
         var accepted = new List<MusicTrack>();
         var seen = new HashSet<string>();
         foreach (var path in paths)
@@ -71,7 +72,7 @@ public sealed class MusicImporter(ManagerSettings settings, ICommandRunner runne
             Paths.NoLinks(path);
             var file = new FileInfo(path);
             if (!file.Exists) throw new IOException("Music file does not exist.");
-            var probe = await runner.Run(settings.Ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.FullName], showOutput: false, token: token);
+            var probe = await runner.Run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.FullName], showOutput: false, token: token);
             var duration = ValidateProbe(file.Extension, file.Length, probe.StandardOutput);
             var hash = Digests.Sha256(file.FullName);
             if (!seen.Add(hash)) { log.Write("Skipping duplicate: " + file.Name); continue; }
@@ -136,6 +137,25 @@ public sealed class MusicImporter(ManagerSettings settings, ICommandRunner runne
             }
         }
         log.Write($"Music import complete: {fresh.Count} imported. The game rescans automatically.");
+    }
+
+    private async Task<string> ResolveFfprobeAsync(CancellationToken token)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.Ffprobe))
+        {
+            var configured = Paths.FindExecutable(settings.Ffprobe);
+            if (configured is not null) return configured;
+            if (Path.IsPathRooted(settings.Ffprobe) && File.Exists(settings.Ffprobe)) return settings.Ffprobe;
+            if (runner is not CommandRunner) return settings.Ffprobe;
+        }
+        if (Paths.FindExecutable("ffprobe") is { } onPath) return onPath;
+        try
+        {
+            var resolved = await new FfmpegTools(settings, runner, log).Resolve(token);
+            if (!string.IsNullOrWhiteSpace(resolved.Ffprobe)) return resolved.Ffprobe;
+        }
+        catch (Exception) when (!settings.AllowToolDownloads) { }
+        throw new IOException("ffprobe executable was not found. Configure ffprobe in Settings → Common Tools & General or enable pinned tool downloads.");
     }
 
     public static async Task<JsonElement> Provider(QuestDevice device, string method, string? arg, CancellationToken token)
