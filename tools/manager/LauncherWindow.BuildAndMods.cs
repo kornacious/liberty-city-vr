@@ -275,7 +275,7 @@ public sealed partial class LauncherWindow
             _ => ("PCVR Data Not Prepared", "pill-muted")
         };
 
-        var upHeader = HStack(10, Copy("Upstate Liberty v1.1.2", "label"), Pill(upBadgeText, upBadgeClass));
+        var upHeader = LabelWithPills("Upstate Liberty v1.1.2", Pill(upBadgeText, upBadgeClass));
         var upArchiveDisplay = string.IsNullOrWhiteSpace(upstateLocalArchive)
             ? "Auto-download verified UL.7z (v1.1.2, SHA-256 checked)"
             : upstateLocalArchive;
@@ -343,7 +343,7 @@ public sealed partial class LauncherWindow
 
         if (!isPcvr)
         {
-            var checkBtn = MakeAsyncButton("Check Headset Status", () => RunModActionAsync(CuratedMods.Upstate.Id, ModOperation.Status));
+            var checkBtn = MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync);
             checkBtn.Margin = new Thickness(0, 0, 8, 6);
             checkBtn.IsEnabled = !IsBusy;
             upActions.Children.Add(checkBtn);
@@ -367,8 +367,7 @@ public sealed partial class LauncherWindow
             }
             catch (Exception) { }
 
-            var triHeader = HStack(10,
-                Copy("Tri-Pack III", "label"),
+            var triHeader = LabelWithPills("Tri-Pack III",
                 Pill(triInstalled ? "Installed" : "Not Installed", triInstalled ? "pill-green" : "pill-muted"));
 
             var triArchiveDisplay = string.IsNullOrWhiteSpace(triPackLocalArchive)
@@ -405,6 +404,11 @@ public sealed partial class LauncherWindow
             }
             else
             {
+                var configure = MakeButton("Configure Appearance →", () => NavigateToAppearance(AppearanceTab.TriPack, GameTarget.WindowsPcvr), "accent");
+                configure.Margin = new Thickness(0, 0, 8, 6);
+                configure.IsEnabled = !IsBusy;
+                triActions.Children.Add(configure);
+
                 var verify = MakeAsyncButton("Verify Archive", () => RunModActionAsync(PcvrTriPack.Id, ModOperation.Validate));
                 verify.Margin = new Thickness(0, 0, 8, 6);
                 verify.IsEnabled = !IsBusy;
@@ -421,7 +425,7 @@ public sealed partial class LauncherWindow
 
             page.Children.Add(Card(VStack(12,
                 triHeader,
-                Copy("HD vehicles, weapons, HUD, fonts, particles, and Claude for PC Classic game data. Individual visual options can be toggled in-game under Assets → Tri-Pack III.", "caption"),
+                Copy("HD vehicles, weapons, HUD, fonts, particles, and Claude for PC Classic game data. Configure individual HD packs and vehicle liveries before launching on the Appearance page.", "caption"),
                 triRow,
                 new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 },
                 triActions)));
@@ -465,7 +469,10 @@ public sealed partial class LauncherWindow
                 {
                     var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true);
                     if (device is not null)
-                        cachedQuestUpstateStatus = await new CuratedMods(settings, runner, log).Status(device, CuratedMods.Upstate, token);
+                    {
+                        var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+                        ApplyHeadsetAssetState(state, log);
+                    }
                 }
             }
             modStatusBanner = $"{modId}: {op} completed.";

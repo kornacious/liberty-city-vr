@@ -155,10 +155,12 @@ public sealed partial class LauncherWindow
 
         var subtitle = Copy(
             isPcvr
-                ? "Launch any tracked PCVR installation with isolated data and saves, or open Configuration to manage builds, curated mods, custom radio music, saves, and updates."
-                : "Build the shared standalone APK locally and deploy over USB ADB. Headset checks only run on demand and personal device identifiers are never exposed.",
+                ? "Launch any tracked PCVR installation with isolated data and saves, or configure base assets, Upstate Liberty, and Tri-Pack III before playing."
+                : "Build the shared standalone APK locally, deploy over USB ADB, and refresh or switch your headset's base assets and Upstate Liberty mode on demand.",
             "caption");
-        subtitle.MinHeight = 64;
+        subtitle.MinHeight = 46;
+
+        var pcvrAssets = isPcvr ? (cachedPcvrAssets ?? TryInspectPcvrAssets()) : null;
 
         var statusStrip = new WrapPanel { Orientation = Orientation.Horizontal, MinHeight = 42 };
         if (isPcvr)
@@ -166,21 +168,32 @@ public sealed partial class LauncherWindow
             var validCount = discoveredBuilds.Count(b => b.Error is null);
             statusStrip.Children.Add(MakeStatusChip("Installed Builds:", validCount > 0 ? $"{validCount} tracked" : "Not built yet", validCount > 0 ? "GreenBrush" : "AmberBrush"));
 
-            var upStatus = TryReadPcvrUpstateStatus();
-            var upLabel = upStatus is { Installed: true, Enabled: true } ? "Enabled"
-                : upStatus is { Installed: true } ? "Disabled" : "Not installed";
+            var variantLabel = pcvrAssets?.Variants.ActiveDisplayName ?? "Not installed";
+            var variantDot = pcvrAssets?.Variants.AnyInstalled == true ? "GreenBrush" : "AmberBrush";
+            statusStrip.Children.Add(MakeClickableStatusChip("Base Assets:", variantLabel, variantDot, () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Appearance)));
+
+            var upStatus = pcvrAssets?.Upstate;
+            var upLabel = upStatus is { Installed: true, Enabled: true } ? "Upstate Liberty"
+                : upStatus is { Installed: true } ? "Stock" : "Not installed";
             var upDot = upStatus is { Installed: true, Enabled: true } ? "GreenBrush" : "AmberBrush";
-            statusStrip.Children.Add(MakeClickableStatusChip("Upstate Liberty:", upLabel, upDot, () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Mods)));
-            statusStrip.Children.Add(MakeClickableStatusChip("Diagnostics:", "OpenXR & Vulkan →", "CyanBrush", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Diagnostics)));
+            statusStrip.Children.Add(MakeClickableStatusChip("Mode:", upLabel, upDot, () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Appearance)));
         }
         else
         {
             var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
-            var headsetText = standaloneHeadsetSummary ?? "Not checked (click to check)";
-            var isConnected = standaloneHeadsetSummary is not null && standaloneHeadsetModel is not null;
+            var refreshBtn = MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync, "accent");
+            refreshBtn.MinHeight = 32;
+            refreshBtn.Padding = new Thickness(12, 5);
+            refreshBtn.Margin = new Thickness(0, 0, 8, 8);
+            refreshBtn.IsEnabled = !IsBusy;
+            ToolTip.SetTip(refreshBtn, "Inspect connected headset model, installed APK version, PC/Xbox variants, active asset config, and Upstate Liberty status.");
+            statusStrip.Children.Add(refreshBtn);
+
+            var headsetText = standaloneHeadsetSummary ?? "Not checked — press Refresh";
+            var isConnected = standaloneHeadsetState is not null;
             var isDowngrade = isConnected && standaloneInstalledApk is not null && sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode;
             var headsetDot = isDowngrade ? "FailedBrush" : isConnected ? "GreenBrush" : "AmberBrush";
-            statusStrip.Children.Add(MakeClickableStatusChip("Headset:", headsetText, headsetDot, () => _ = CheckStandaloneHeadsetAsync()));
+            statusStrip.Children.Add(MakeStatusChip("Headset:", headsetText, headsetDot));
             statusStrip.Children.Add(MakeStatusChip("Source Kit:", string.IsNullOrWhiteSpace(sourceName) ? ReleaseInstallers.DefaultReleaseTag(settings.Repository) : sourceName, "CyanBrush"));
             if (isDowngrade && standaloneInstalledApk is not null)
             {
@@ -188,7 +201,9 @@ public sealed partial class LauncherWindow
             }
         }
 
-        var leftCol = VStack(14, targetBadge, headline, subtitle, statusStrip);
+        var preLaunchCard = BuildHomePreLaunchCard(isPcvr, pcvrAssets);
+
+        var leftCol = VStack(12, targetBadge, headline, subtitle, statusStrip, preLaunchCard);
         leftCol.VerticalAlignment = VerticalAlignment.Center;
 
         // Right Quick Access Card (identical size across both targets)
@@ -202,16 +217,20 @@ public sealed partial class LauncherWindow
         var qaGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto"),
             ColumnSpacing = 10,
             RowSpacing = 10
         };
-        AddQuickTile(qaGrid, 0, 0, "Curated Mods", "Upstate Liberty & Tri-Pack", ConfigSection.Mods);
-        AddQuickTile(qaGrid, 0, 1, "Transfer & Saves", "ZIP backup & headset sync", ConfigSection.TransferSaves);
-        AddQuickTile(qaGrid, 1, 0, "Manage Music", "Custom radio playlists", ConfigSection.ManageMusic);
-        AddQuickTile(qaGrid, 1, 1, "Version & Update",
+        AddQuickTile(qaGrid, 0, 0, "Appearance & Assets",
+            isPcvr && pcvrAssets?.TriPack.Installed == true ? "PC / Xbox, Upstate & Tri-Pack III" : "PC / Xbox, Upstate & textures",
+            ConfigSection.Appearance);
+        AddQuickTile(qaGrid, 0, 1, "Curated Mods", "Install Upstate Liberty & Tri-Pack", ConfigSection.Mods);
+        AddQuickTile(qaGrid, 1, 0, "Transfer & Saves", "ZIP backup & headset sync", ConfigSection.TransferSaves);
+        AddQuickTile(qaGrid, 1, 1, "Manage Music", "Custom radio playlists", ConfigSection.ManageMusic);
+        AddQuickTile(qaGrid, 2, 0, "Version & Update",
             updateOverview is { HasUpdateForSelectedChannel: true, UpdateBannerText: { } bt } ? bt : "Check GitHub tags / main",
             ConfigSection.Update);
+        AddQuickTile(qaGrid, 2, 1, "Diagnostics", "OpenXR, Vulkan & logs", ConfigSection.Diagnostics);
 
         var quickCard = Card(VStack(14, qaHeader, qaGrid));
         quickCard.VerticalAlignment = VerticalAlignment.Center;
@@ -423,56 +442,395 @@ public sealed partial class LauncherWindow
         grid.Children.Add(btn);
     }
 
+    private Border BuildHomePreLaunchCard(bool isPcvr, PcvrAssetState? pcvrAssets)
+    {
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        header.Children.Add(Copy("PRE-LAUNCH ASSETS & MODE", "section"));
+        var openAppearance = MakeButton(
+            isPcvr ? "Appearance & Tri-Pack →" : "Full Appearance →",
+            () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Appearance));
+        openAppearance.Padding = new Thickness(10, 4);
+        openAppearance.MinHeight = 28;
+        openAppearance.FontSize = 11.5;
+        openAppearance.IsEnabled = !IsBusy;
+        Grid.SetColumn(openAppearance, 1);
+        header.Children.Add(openAppearance);
+
+        // Row 1: Base Game Assets (PC Classic vs Original Xbox)
+        var variants = isPcvr ? pcvrAssets?.Variants : standaloneHeadsetState?.Variants;
+        var baseSummary = isPcvr
+            ? (variants?.InstalledSummary ?? "PCVR data not prepared yet")
+            : (standaloneHeadsetState is null
+                ? "Press Refresh Headset to inspect installed variants"
+                : standaloneHeadsetState.Variants.InstalledSummary);
+
+        var pcActive = variants?.ActiveVariant == "pc";
+        var xboxActive = variants?.ActiveVariant == "xbox";
+        var pcInstalled = variants?.PcInstalled == true;
+        var xboxInstalled = variants?.XboxInstalled == true;
+
+        var pcBtn = MakeAsyncButton("PC Classic",
+            () => pcActive ? Task.CompletedTask : (isPcvr ? SwitchPcvrVariantAsync("pc") : SwitchHeadsetVariantAsync("pc")),
+            pcActive ? "tab-active" : "tab-idle");
+        pcBtn.IsEnabled = !IsBusy && pcInstalled;
+        ToolTip.SetTip(pcBtn, pcInstalled
+            ? (pcActive ? "PC Classic is currently active." : "Switch pre-launch base assets to PC Classic.")
+            : (isPcvr ? "PC Classic variant is not installed. Install it under Build & Install." : "Connect headset & Refresh, or install PC Classic variant under Build & Install."));
+
+        var xboxBtn = MakeAsyncButton("Original Xbox",
+            () => xboxActive ? Task.CompletedTask : (isPcvr ? SwitchPcvrVariantAsync("xbox") : SwitchHeadsetVariantAsync("xbox")),
+            xboxActive ? "tab-active" : "tab-idle");
+        xboxBtn.IsEnabled = !IsBusy && xboxInstalled;
+        ToolTip.SetTip(xboxBtn, xboxInstalled
+            ? (xboxActive ? "Original Xbox is currently active." : "Switch pre-launch base assets to Original Xbox.")
+            : (isPcvr ? "Original Xbox variant is not installed. Install it under Build & Install." : "Connect headset & Refresh, or install Original Xbox variant under Build & Install."));
+
+        var variantRow = BuildPreLaunchRow("Base Assets", baseSummary, MakeEqualSegmentedBox(pcBtn, xboxBtn));
+
+        // Row 2: Game Mode (Stock non-Upstate vs Upstate Liberty)
+        var upStatus = isPcvr ? pcvrAssets?.Upstate : standaloneHeadsetState?.Upstate;
+        var upInstalled = upStatus?.Installed == true;
+        var upEnabled = upStatus is { Installed: true, Enabled: true };
+        var upSupported = upStatus?.Supported == true;
+        var hasModeState = isPcvr || standaloneHeadsetState is not null;
+        var modeSummary = !isPcvr && standaloneHeadsetState is null
+            ? "Press Refresh Headset to inspect Upstate Liberty"
+            : upEnabled
+                ? "Upstate Liberty v1.1.2 active (separate saves)"
+                : upInstalled
+                    ? (upSupported ? "Stock (Non-Upstate) active · Upstate installed" : "Stock active · Upstate runtime support required")
+                    : "Stock (Non-Upstate) · Upstate Liberty not installed";
+
+        var stockActive = hasModeState && !upEnabled;
+        var stockBtn = MakeAsyncButton("Stock",
+            () => !upEnabled ? Task.CompletedTask : (isPcvr ? SwitchPcvrUpstateAsync(false) : SwitchHeadsetUpstateAsync(false)),
+            stockActive ? "tab-active" : "tab-idle");
+        stockBtn.IsEnabled = !IsBusy && hasModeState;
+        ToolTip.SetTip(stockBtn, upEnabled ? "Switch back to Stock (Non-Upstate Liberty) before launching." : "Stock (Non-Upstate) mode is already active.");
+
+        var upBtn = MakeAsyncButton("Upstate Liberty",
+            () => upEnabled ? Task.CompletedTask : (isPcvr ? SwitchPcvrUpstateAsync(true) : SwitchHeadsetUpstateAsync(true)),
+            upEnabled ? "tab-active" : "tab-idle");
+        upBtn.IsEnabled = !IsBusy && upInstalled && upSupported;
+        ToolTip.SetTip(upBtn, upEnabled
+            ? "Upstate Liberty is currently active."
+            : !upInstalled
+                ? "Install Upstate Liberty in Mods to enable."
+                : !upSupported
+                    ? "Rebuild/update engine with Upstate Liberty support first."
+                    : "Switch to Upstate Liberty v1.1.2 before launching.");
+
+        var modeRow = BuildPreLaunchRow("Game Mode", modeSummary, MakeEqualSegmentedBox(stockBtn, upBtn));
+
+        // Row 3: Tri-Pack III (PCVR) / Texture Format (Standalone Headset)
+        Grid row3;
+        if (isPcvr)
+        {
+            var tri = pcvrAssets?.TriPack;
+            var triInstalled = tri?.Installed == true;
+            var triSummary = !OperatingSystem.IsWindows()
+                ? "Tri-Pack III visual pack is Windows PCVR only"
+                : !triInstalled
+                    ? "Not installed (install from Curated Mods)"
+                    : variants?.ActiveVariant == "xbox"
+                        ? $"Installed ({tri!.ActivePackCount}/{tri.AvailablePackCount} enabled) · applies to PC Classic"
+                        : $"Installed · {tri!.ActivePackCount} of {tri.AvailablePackCount} HD packs enabled";
+
+            var triAction = triInstalled
+                ? MakeButton("Configure Tri-Pack →", () => NavigateToAppearance(AppearanceTab.TriPack, PcvrWorkflow.HostTarget))
+                : MakeButton("Install in Mods →", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Mods));
+            triAction.Width = PreLaunchControlWidth;
+            triAction.Height = PreLaunchControlHeight;
+            triAction.MinHeight = PreLaunchControlHeight;
+            triAction.Padding = new Thickness(10, 4);
+            triAction.HorizontalContentAlignment = HorizontalAlignment.Center;
+            triAction.VerticalContentAlignment = VerticalAlignment.Center;
+            triAction.IsEnabled = !IsBusy && (OperatingSystem.IsWindows() || !triInstalled);
+
+            row3 = BuildPreLaunchRow("Tri-Pack III", triSummary, triAction);
+        }
+        else
+        {
+            var hs = standaloneHeadsetState;
+            var astcAvail = hs?.AstcAvailableForActive == true;
+            var astcOn = hs is not null && astcAvail && hs.AstcRequested;
+            var texSummary = hs is null
+                ? "Press Refresh Headset to check ASTC 6x6 texture cache"
+                : !astcAvail
+                    ? "Original textures (no ASTC cache for active variant)"
+                    : astcOn ? "ASTC 6x6 texture cache enabled" : "Original textures (ASTC 6x6 cache available)";
+
+            var origActive = hs is not null && !astcOn;
+            var origTexBtn = MakeAsyncButton("Original",
+                () => !astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(false),
+                origActive ? "tab-active" : "tab-idle");
+            origTexBtn.IsEnabled = !IsBusy && hs is not null;
+
+            var astcTexBtn = MakeAsyncButton("ASTC 6x6",
+                () => astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(true),
+                astcOn ? "tab-active" : "tab-idle");
+            astcTexBtn.IsEnabled = !IsBusy && hs is not null && astcAvail;
+
+            row3 = BuildPreLaunchRow("Headset Textures", texSummary, MakeEqualSegmentedBox(origTexBtn, astcTexBtn));
+        }
+
+        var card = Card(VStack(10,
+            header,
+            new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 },
+            variantRow,
+            modeRow,
+            row3));
+        card.MinHeight = 196;
+        return card;
+    }
+
+    private const double PreLaunchControlWidth = 276;
+    private const double PreLaunchControlHeight = 38;
+
+    private Border MakeEqualSegmentedBox(Button leftBtn, Button rightBtn)
+    {
+        foreach (var b in new[] { leftBtn, rightBtn })
+        {
+            b.HorizontalAlignment = HorizontalAlignment.Stretch;
+            b.VerticalAlignment = VerticalAlignment.Stretch;
+            b.HorizontalContentAlignment = HorizontalAlignment.Center;
+            b.VerticalContentAlignment = VerticalAlignment.Center;
+            b.MinHeight = 30;
+            b.Padding = new Thickness(8, 4);
+        }
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            ColumnSpacing = 4
+        };
+        Grid.SetColumn(leftBtn, 0);
+        Grid.SetColumn(rightBtn, 1);
+        grid.Children.Add(leftBtn);
+        grid.Children.Add(rightBtn);
+
+        return new Border
+        {
+            Width = PreLaunchControlWidth,
+            Height = PreLaunchControlHeight,
+            Background = BrushRes("InputAutoBrush"),
+            BorderBrush = BrushRes("LineBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(3),
+            Child = grid
+        };
+    }
+
+    private Grid BuildPreLaunchRow(string label, string summary, Control rightControl)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        var left = VStack(1,
+            new TextBlock { Text = label, FontSize = 12.5, LineHeight = 16, FontWeight = Avalonia.Media.FontWeight.SemiBold, Foreground = BrushRes("CreamBrush") },
+            new TextBlock { Text = summary, FontSize = 11.5, LineHeight = 15, Foreground = BrushRes("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        left.VerticalAlignment = VerticalAlignment.Center;
+        rightControl.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(left, 0);
+        Grid.SetColumn(rightControl, 1);
+        grid.Children.Add(left);
+        grid.Children.Add(rightControl);
+        return grid;
+    }
+
+    private Border MakeSegmentedBox(params Control[] buttons) => new()
+    {
+        Background = BrushRes("InputAutoBrush"),
+        BorderBrush = BrushRes("LineBrush"),
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(8),
+        Padding = new Thickness(3),
+        Child = HStack(4, buttons)
+    };
+
+    private PcvrAssetState? TryInspectPcvrAssets()
+    {
+        try { return PreLaunchAssets.InspectPcvr(settings, PcvrWorkflow.HostTarget, selectedBuildDir); }
+        catch (Exception) { return null; }
+    }
+
     private ModStatus? TryReadPcvrUpstateStatus()
     {
         try
         {
-            var paths = PcvrPaths.From(settings, PcvrWorkflow.HostTarget);
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
             return PcvrMods.Status(paths, CuratedMods.Upstate);
         }
         catch (Exception) { return null; }
     }
 
-    private async Task CheckStandaloneHeadsetAsync()
+    private async Task SwitchPcvrVariantAsync(string variant)
     {
-        await RunBackgroundWorkAsync("Checking Standalone Headset", async (log, runner, token) =>
+        try
+        {
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+            PreLaunchAssets.SetPcvrVariant(paths, variant);
+            RefreshPcvrAssetState();
+            var label = variant == "xbox" ? "Original Xbox" : "PC Classic";
+            appearanceStatusBanner = $"PCVR base assets switched to {label}.";
+            ShowQuickNotice("Pre-Launch Assets", appearanceStatusBanner, isError: false);
+            Render();
+        }
+        catch (Exception ex)
+        {
+            appearanceStatusBanner = "Could not switch base assets: " + ex.Message;
+            ShowQuickNotice("Pre-Launch Assets", appearanceStatusBanner, isError: true);
+            Render();
+        }
+        await Task.CompletedTask;
+    }
+
+    private async Task SwitchPcvrUpstateAsync(bool enable)
+    {
+        try
+        {
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+            PreLaunchAssets.SetPcvrUpstate(paths, enable, CancellationToken.None);
+            saveProfile = SaveTransfer.ActivePcvrSaveProfile(settings, PcvrWorkflow.HostTarget);
+            RefreshPcvrAssetState();
+            appearanceStatusBanner = enable
+                ? "PCVR switched to Upstate Liberty v1.1.2."
+                : "PCVR switched to Stock (Non-Upstate) mode.";
+            ShowQuickNotice("Game Mode", appearanceStatusBanner, isError: false);
+            Render();
+        }
+        catch (Exception ex)
+        {
+            appearanceStatusBanner = "Could not change Upstate Liberty mode: " + ex.Message;
+            ShowQuickNotice("Game Mode", appearanceStatusBanner, isError: true);
+            Render();
+        }
+        await Task.CompletedTask;
+    }
+
+    private async Task RefreshStandaloneHeadsetAsync()
+    {
+        await RunBackgroundWorkAsync("Refreshing Standalone Headset", async (log, runner, token) =>
         {
             var adb = new Toolchain(settings, runner, log).FindAdb();
             if (adb is null)
             {
+                standaloneHeadsetState = null;
                 standaloneHeadsetModel = null;
                 standaloneInstalledApk = null;
                 standaloneHeadsetSummary = "ADB not found";
+                cachedQuestUpstateStatus = null;
                 log.Write("ADB is not configured or installed yet.");
                 return;
             }
             var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true);
             if (device is null)
             {
+                standaloneHeadsetState = null;
                 standaloneHeadsetModel = null;
                 standaloneInstalledApk = null;
                 standaloneHeadsetSummary = "No authorized headset connected";
+                cachedQuestUpstateStatus = null;
                 log.Write(standaloneHeadsetSummary);
                 return;
             }
 
-            standaloneHeadsetModel = device.Model;
-            standaloneInstalledApk = await device.GetInstalledApkVersionAsync(token);
-            if (standaloneInstalledApk is not null)
-            {
-                var verDisplay = standaloneInstalledApk.VersionName.TrimStart('v', 'V');
-                standaloneHeadsetSummary = $"personal {device.Model} device · APK {verDisplay}";
-                log.Write($"Connected to personal {device.Model} device (installed APK: {verDisplay}, versionCode {standaloneInstalledApk.VersionCode}).");
-                var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
-                if (sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode)
-                    log.Write($"Warning: installed APK {verDisplay} is newer than source kit {sourceName}. Android blocks downgrades without uninstalling.");
-            }
-            else
-            {
-                standaloneHeadsetSummary = $"personal {device.Model} device · APK not installed";
-                log.Write($"Connected to personal {device.Model} device (Liberty City VR APK is not installed yet).");
-            }
+            var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            ApplyHeadsetAssetState(state, log);
         });
+    }
+
+    private async Task SwitchHeadsetVariantAsync(string variant)
+    {
+        var label = variant == "xbox" ? "Original Xbox" : "PC Classic";
+        await RunBackgroundWorkAsync($"Switching Headset Base Assets to {label}", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is not configured or installed yet.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("No authorized standalone headset connected.");
+
+            await PreLaunchAssets.SetHeadsetVariantAsync(device, variant, token);
+            log.Write($"Updated headset vr_settings.ini to {label}.");
+            var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            ApplyHeadsetAssetState(state, log);
+            appearanceStatusBanner = $"Headset base assets switched to {state.Variants.ActiveDisplayName}.";
+        });
+    }
+
+    private async Task SwitchHeadsetUpstateAsync(bool enable)
+    {
+        var title = enable ? "Enabling Upstate Liberty on Headset" : "Switching Headset to Stock Mode";
+        await RunBackgroundWorkAsync(title, async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is not configured or installed yet.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("No authorized standalone headset connected.");
+
+            await PreLaunchAssets.SetHeadsetUpstateAsync(device, settings, runner, log, enable, token);
+            var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            ApplyHeadsetAssetState(state, log);
+            appearanceStatusBanner = state.Upstate.Enabled
+                ? "Headset switched to Upstate Liberty v1.1.2."
+                : "Headset switched to Stock (Non-Upstate) mode.";
+        });
+    }
+
+    private async Task SwitchHeadsetAstcAsync(bool enableAstc)
+    {
+        var label = enableAstc ? "ASTC 6x6" : "Original";
+        await RunBackgroundWorkAsync($"Setting Headset Texture Format to {label}", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is not configured or installed yet.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("No authorized standalone headset connected.");
+
+            await PreLaunchAssets.SetHeadsetAstcAsync(device, enableAstc, token);
+            log.Write($"Updated headset texture format preference to {label}.");
+            var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            ApplyHeadsetAssetState(state, log);
+            appearanceStatusBanner = $"Headset texture format set to {(state.AstcRequested ? "ASTC 6x6" : "Original")}.";
+        });
+    }
+
+    private void ApplyHeadsetAssetState(HeadsetAssetState state, PrivateLog log)
+    {
+        standaloneHeadsetState = state;
+        standaloneHeadsetModel = state.Model;
+        standaloneInstalledApk = state.InstalledApk;
+        cachedQuestUpstateStatus = state.Upstate;
+
+        if (state.InstalledApk is not null)
+        {
+            var verDisplay = state.InstalledApk.VersionName.TrimStart('v', 'V');
+            standaloneHeadsetSummary = $"personal {state.Model} device · APK {verDisplay}";
+            log.Write($"Connected to personal {state.Model} device (installed APK: {verDisplay}, versionCode {state.InstalledApk.VersionCode}).");
+            var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
+            if (sourceCode > 0 && sourceCode < state.InstalledApk.VersionCode)
+                log.Write($"Warning: installed APK {verDisplay} is newer than source kit {sourceName}. Android blocks downgrades without uninstalling.");
+        }
+        else
+        {
+            standaloneHeadsetSummary = $"personal {state.Model} device · APK not installed";
+            log.Write($"Connected to personal {state.Model} device (Liberty City VR APK is not installed yet).");
+        }
+
+        log.Write($"Base assets: {state.Variants.ActiveDisplayName} ({state.Variants.InstalledSummary}).");
+        log.Write($"Upstate Liberty: {state.Upstate}.");
+        if (state.AstcAvailableForActive)
+            log.Write($"Texture format: {(state.AstcRequested ? "ASTC 6x6 cache" : "Original textures")}.");
+    }
+
+    private void ShowQuickNotice(string title, string message, bool isError)
+    {
+        ActivityDrawer.IsVisible = true;
+        ActivityTitle.Text = title;
+        ActivityStatus.Text = message;
+        ActivityProgress.IsIndeterminate = false;
+        ActivityProgress.Maximum = 1;
+        ActivityProgress.Value = isError ? 0 : 1;
+        ActivityActionButton.Content = "Dismiss";
+        ActivityActionButton.Classes.Clear();
     }
 
     private async Task LaunchSelectedPcvrAsync()

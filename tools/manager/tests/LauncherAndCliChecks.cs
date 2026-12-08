@@ -404,5 +404,158 @@ internal static class LauncherAndCliChecks
             Require(cs.Contains("Open Liberty City VR Launcher", StringComparison.Ordinal));
             return Task.CompletedTask;
         });
+
+        await test("PreLaunchAssets detects PC/Xbox variants, preserves vr_settings.ini, and saves all Tri-Pack III options", () =>
+        {
+            var work = Path.Combine(root, "prelaunch-pcvr-work");
+            var settings = new ManagerSettings { Workplace = work };
+            var paths = PcvrPaths.From(settings, GameTarget.WindowsPcvr);
+            Directory.CreateDirectory(paths.Data);
+            Directory.CreateDirectory(paths.User);
+            File.WriteAllText(Path.Combine(paths.Data, ".libertyvr-pcvr-data"), "pcvr\n");
+
+            static void SeedVariant(string dataRoot, string id)
+            {
+                var dir = Path.Combine(dataRoot, "variants", id);
+                Directory.CreateDirectory(dir);
+                foreach (var rel in VariantInstaller.Required)
+                {
+                    var full = Path.Combine(dir, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                    File.WriteAllText(full, id + ":" + rel);
+                }
+                VariantInstaller.Seal(dir, id);
+            }
+
+            // 1. Xbox-only detection before vr_settings.ini exists
+            SeedVariant(paths.Data, "xbox");
+            var xboxOnly = PreLaunchAssets.InspectPcvr(settings, GameTarget.WindowsPcvr);
+            Require(!xboxOnly.Variants.PcInstalled && xboxOnly.Variants.XboxInstalled);
+            Require(xboxOnly.Variants.ActiveVariant == "xbox");
+            Require(!xboxOnly.TriPack.Installed);
+
+            var rejectedMissingPc = false;
+            try { PreLaunchAssets.SetPcvrVariant(paths, "pc"); }
+            catch (IOException) { rejectedMissingPc = true; }
+            Require(rejectedMissingPc);
+
+            // 2. Both PC & Xbox + Tri-Pack III v16 with .install-defaults + existing vr_settings.ini
+            SeedVariant(paths.Data, "pc");
+            var triDir = Path.Combine(paths.Data, "mods", PcvrTriPack.Id);
+            Directory.CreateDirectory(triDir);
+            File.WriteAllText(Path.Combine(triDir, "inventory.txt"), "LCVR_TRI_PACK_PC_16\n");
+            File.WriteAllText(Path.Combine(triDir, ".install-defaults"), "1\n");
+
+            var iniPath = PreLaunchAssets.ResolvePcvrSettingsPath(paths);
+            Require(iniPath == Path.Combine(paths.Data, "vr_settings.ini"));
+            File.WriteAllText(iniPath, "; user comment\n[Audio]\nVolume=80\n\n[VR]\nDynamicLights=2\nTurnMode=1\n");
+
+            var both = PreLaunchAssets.InspectPcvr(settings, GameTarget.WindowsPcvr);
+            Require(both.Variants.PcInstalled && both.Variants.XboxInstalled && both.Variants.ActiveVariant == "pc");
+            Require(both.TriPack.Installed && both.TriPack.Batch == 16 && both.TriPack.InstallDefaultsMarker);
+            Require(both.TriPack.Vehicles && both.TriPack.HudRadar && both.TriPack.Weapons && both.TriPack.Fonts && both.TriPack.Particles && both.TriPack.Claude);
+            Require(!both.TriPack.PoliceBeta && both.TriPack.PatriotLivery == 0 && both.TriPack.CubanLivery == 0 && both.TriPack.VehicleData == 0);
+
+            // Switch to Original Xbox and verify unrelated keys/comments survive
+            PreLaunchAssets.SetPcvrVariant(paths, "xbox");
+            var afterXbox = PreLaunchAssets.InspectPcvr(settings, GameTarget.WindowsPcvr);
+            Require(afterXbox.Variants.ActiveVariant == "xbox");
+            var iniAfterXbox = File.ReadAllText(iniPath);
+            Require(iniAfterXbox.Contains("; user comment") && iniAfterXbox.Contains("[Audio]") && iniAfterXbox.Contains("Volume=80"));
+            Require(iniAfterXbox.Contains("DynamicLights=2") && iniAfterXbox.Contains("TurnMode=1") && iniAfterXbox.Contains("ModelSet=1"));
+
+            // Save custom Tri-Pack III options (all 10 keys)
+            var customTri = afterXbox.TriPack with
+            {
+                Vehicles = true,
+                PoliceBeta = true,
+                PatriotLivery = 4,
+                CubanLivery = 1,
+                VehicleData = 1,
+                HudRadar = false,
+                Weapons = true,
+                Fonts = true,
+                Particles = false,
+                Claude = true
+            };
+            PreLaunchAssets.SavePcvrTriPack(paths, customTri);
+            var afterTri = PreLaunchAssets.InspectPcvr(settings, GameTarget.WindowsPcvr);
+            Require(afterTri.Variants.ActiveVariant == "xbox");
+            Require(afterTri.TriPack.Vehicles && afterTri.TriPack.PoliceBeta);
+            Require(afterTri.TriPack.PatriotLivery == 4 && afterTri.TriPack.CubanLivery == 1 && afterTri.TriPack.VehicleData == 1);
+            Require(!afterTri.TriPack.HudRadar && afterTri.TriPack.Weapons && afterTri.TriPack.Fonts && !afterTri.TriPack.Particles && afterTri.TriPack.Claude);
+            Require(afterTri.TriPack.ActivePackCount == 4);
+
+            // 3. Portable PCVR settings path resolves under <user>/configs/vr_settings.ini
+            Directory.CreateDirectory(paths.Install);
+            File.WriteAllText(Path.Combine(paths.Install, ".portable-pcvr"), "WindowsPcvr\n");
+            var portableIni = PreLaunchAssets.ResolvePcvrSettingsPath(paths);
+            Require(portableIni == Path.Combine(paths.User, "configs", "vr_settings.ini"));
+            return Task.CompletedTask;
+        });
+
+        await test("PreLaunchAssets inspects and updates standalone headset variants, ASTC, and Upstate Liberty", async () =>
+        {
+            var pushedIni = "";
+            var forceStopped = false;
+            var runner = new FakeHeadsetRunner(
+                onPushedIni: text => pushedIni = text,
+                onForceStop: () => forceStopped = true);
+            using var log = new PrivateLog(Path.Combine(root, "headset-prelaunch.log"));
+            var device = new QuestDevice(runner, log, "adb", "TEST_SYNTHETIC_HEADSET");
+            var settings = new ManagerSettings { Workplace = Path.Combine(root, "hs-work") };
+
+            var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, default);
+            Require(state.InstalledApk is { VersionCode: 911, VersionName: "0.9.11" });
+            Require(state.Variants.PcInstalled && state.Variants.XboxInstalled && state.Variants.ActiveVariant == "xbox");
+            Require(state.Upstate.Installed && state.Upstate.Enabled && state.Upstate.Supported);
+            Require(state.PcAstcAvailable && state.XboxAstcAvailable && state.AstcRequested && state.AstcAvailableForActive);
+
+            await PreLaunchAssets.SetHeadsetVariantAsync(device, "pc", default);
+            Require(forceStopped);
+            Require(pushedIni.Contains("ModelSet=0") && pushedIni.Contains("AstcTextures=1") && pushedIni.Contains("DynamicLights=2"));
+        });
+    }
+
+    private sealed class FakeHeadsetRunner(Action<string> onPushedIni, Action onForceStop) : ICommandRunner
+    {
+        private string? lastPushedHash;
+
+        public Task<CommandResult> Run(string file, IEnumerable<string> args, string? workingDirectory = null,
+            bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
+        {
+            var list = args.ToList();
+            if (list.Contains("dumpsys"))
+            {
+                return Task.FromResult(new CommandResult(0,
+                    "Package [com.libertyvr.quest]:\n  versionCode=911 minSdk=29\n  versionName=0.9.11\n"));
+            }
+            if (list.Contains("pm") && list.Contains("path"))
+                return Task.FromResult(new CommandResult(0, "package:/data/app/com.libertyvr.quest/base.apk\n"));
+            if (list.Contains("force-stop"))
+            {
+                onForceStop();
+                return Task.FromResult(new CommandResult(0, ""));
+            }
+            if (list.Contains("push"))
+            {
+                var localFile = list[list.IndexOf("push") + 1];
+                onPushedIni(File.ReadAllText(localFile));
+                lastPushedHash = Digests.Sha256(localFile);
+                return Task.FromResult(new CommandResult(0, "1 file pushed.\n"));
+            }
+            var cmd = list.LastOrDefault() ?? "";
+            if (cmd.StartsWith("sha256sum ", StringComparison.Ordinal))
+                return Task.FromResult(new CommandResult(0, (lastPushedHash ?? "") + "  file\n"));
+            if (cmd.Contains("PC_VARIANT", StringComparison.Ordinal))
+                return Task.FromResult(new CommandResult(0, "PC_VARIANT\nXBOX_VARIANT\nPC_ASTC\nXBOX_ASTC\n"));
+            if (cmd.Contains("echo EXISTS", StringComparison.Ordinal))
+                return Task.FromResult(new CommandResult(0, "EXISTS\n"));
+            if (cmd.StartsWith("cat ", StringComparison.Ordinal))
+                return Task.FromResult(new CommandResult(0, "[VR]\nModelSet=1\nAstcTextures=1\nDynamicLights=2\n"));
+            if (cmd.Contains(".runtime-capabilities", StringComparison.Ordinal))
+                return Task.FromResult(new CommandResult(0, "installed\nenabled\nsupported\n"));
+            return Task.FromResult(new CommandResult(0, ""));
+        }
     }
 }

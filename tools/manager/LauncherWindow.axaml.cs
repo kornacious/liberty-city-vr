@@ -10,7 +10,8 @@ using Avalonia.Threading;
 namespace LibertyManager;
 
 public enum LauncherViewMode { Home, Configuration }
-public enum ConfigSection { BuildAndInstall, Mods, ManageMusic, TransferSaves, Update, Diagnostics, Settings }
+public enum ConfigSection { BuildAndInstall, Appearance, Mods, ManageMusic, TransferSaves, Update, Diagnostics, Settings }
+public enum AppearanceTab { BaseAndMode, TriPack }
 public enum SettingsToolTab { Android, Pcvr, Common }
 
 public sealed partial class LauncherWindow : Window
@@ -30,11 +31,18 @@ public sealed partial class LauncherWindow : Window
     private GameTarget launcherTarget;
     private IReadOnlyList<PcvrBuild> discoveredBuilds = [];
     private string selectedBuildDir = "";
+    private PcvrAssetState? cachedPcvrAssets;
+    private HeadsetAssetState? standaloneHeadsetState;
     private string? standaloneHeadsetSummary;
     private string? standaloneHeadsetModel;
     private InstalledApkVersion? standaloneInstalledApk;
     private bool standaloneReleaseSigning;
     private ActionOptions buildOptions;
+
+    // Appearance / Pre-launch Assets state
+    private GameTarget appearanceTarget;
+    private AppearanceTab appearanceTab = AppearanceTab.BaseAndMode;
+    private string? appearanceStatusBanner;
 
     // Game Asset validation redirect state
     private string? pcAssetError;
@@ -126,6 +134,7 @@ public sealed partial class LauncherWindow : Window
         if (launcherTarget == GameTarget.WindowsPcvr && OperatingSystem.IsLinux()) launcherTarget = GameTarget.LinuxPcvr;
 
         modTarget = PcvrWorkflow.HostTarget;
+        appearanceTarget = launcherTarget;
         buildOptions = settings.Actions.TryGetValue(ManagerAction.BuildAndInstall, out var savedBuild)
             ? savedBuild with { }
             : new ActionOptions { Target = PcvrWorkflow.HostTarget, InstallPcVariant = true };
@@ -199,6 +208,7 @@ public sealed partial class LauncherWindow : Window
         configSection = page.ToLowerInvariant() switch
         {
             "buildandinstall" or "build" => ConfigSection.BuildAndInstall,
+            "appearance" or "assets" or "tripack" or "tri-pack" => ConfigSection.Appearance,
             "managemods" or "mods" => ConfigSection.Mods,
             "managemusic" or "music" => ConfigSection.ManageMusic,
             "transfersave" or "saves" or "questtopc" or "pctoquest" => ConfigSection.TransferSaves,
@@ -240,6 +250,19 @@ public sealed partial class LauncherWindow : Window
             discoveredBuilds = [];
             selectedBuildDir = "";
         }
+        RefreshPcvrAssetState();
+    }
+
+    private void RefreshPcvrAssetState()
+    {
+        try
+        {
+            cachedPcvrAssets = PreLaunchAssets.InspectPcvr(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+        }
+        catch (Exception)
+        {
+            cachedPcvrAssets = null;
+        }
     }
 
     private bool IsBusy => workCts is not null;
@@ -254,14 +277,35 @@ public sealed partial class LauncherWindow : Window
 
     private void NavigateTo(LauncherViewMode mode, ConfigSection? section = null)
     {
-        if (section is { } s) configSection = s;
+        if (section is { } s)
+        {
+            configSection = s;
+            if (s == ConfigSection.Appearance)
+            {
+                appearanceTarget = launcherTarget;
+                appearanceTab = AppearanceTab.BaseAndMode;
+                appearanceStatusBanner = null;
+            }
+        }
         viewMode = mode;
-        if (mode == LauncherViewMode.Home) RefreshDiscoveredBuilds();
+        if (mode == LauncherViewMode.Home || configSection == ConfigSection.Appearance)
+            RefreshDiscoveredBuilds();
         if (mode == LauncherViewMode.Configuration && configSection == ConfigSection.TransferSaves &&
             !headsetSavesConnected && !headsetSavesChecking && headsetSavesStatus is null)
         {
             _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true);
         }
+        Render();
+    }
+
+    private void NavigateToAppearance(AppearanceTab tab, GameTarget? target = null)
+    {
+        appearanceTarget = target ?? launcherTarget;
+        appearanceTab = appearanceTarget == GameTarget.Quest ? AppearanceTab.BaseAndMode : tab;
+        appearanceStatusBanner = null;
+        configSection = ConfigSection.Appearance;
+        viewMode = LauncherViewMode.Configuration;
+        RefreshDiscoveredBuilds();
         Render();
     }
 
@@ -310,6 +354,7 @@ public sealed partial class LauncherWindow : Window
         var hasUpdate = updateOverview is { HasUpdateForSelectedChannel: true };
 
         AddNavItem(navItems, ConfigSection.BuildAndInstall, "Build & Install");
+        AddNavItem(navItems, ConfigSection.Appearance, "Appearance");
         AddNavItem(navItems, ConfigSection.Mods, "Mods");
         AddNavItem(navItems, ConfigSection.ManageMusic, "Manage Music");
         AddNavItem(navItems, ConfigSection.TransferSaves, "Transfer & Saves");
@@ -339,6 +384,7 @@ public sealed partial class LauncherWindow : Window
         var pageBody = configSection switch
         {
             ConfigSection.BuildAndInstall => BuildInstallPage(),
+            ConfigSection.Appearance => BuildAppearancePage(),
             ConfigSection.Mods => BuildModsPage(),
             ConfigSection.ManageMusic => BuildMusicPage(),
             ConfigSection.TransferSaves => BuildTransferSavesPage(),
@@ -387,6 +433,8 @@ public sealed partial class LauncherWindow : Window
         {
             if (configSection == section) return;
             configSection = section;
+            if (section == ConfigSection.Appearance)
+                RefreshPcvrAssetState();
             if (section == ConfigSection.Update && updateOverview is null && !updateCheckRunning)
                 _ = CheckUpdatesAsync(silent: true);
             if (section == ConfigSection.TransferSaves && !headsetSavesConnected && !headsetSavesChecking && headsetSavesStatus is null)
@@ -685,8 +733,37 @@ public sealed partial class LauncherWindow : Window
         return new Border
         {
             Classes = { "pill", pillClass },
-            Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeight.SemiBold, Foreground = fg, TextWrapping = TextWrapping.NoWrap }
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 11.5,
+                LineHeight = 16,
+                FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                Foreground = fg,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.NoWrap
+            }
         };
+    }
+
+    private static StackPanel LabelWithPills(string title, params Control[] pills)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var lbl = Copy(title, "label");
+        lbl.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(lbl);
+        foreach (var pill in pills)
+        {
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(pill);
+        }
+        return row;
     }
 
     private static Button MakeButton(string text, Action onClick, string? cssClass = null)

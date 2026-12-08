@@ -309,7 +309,9 @@ public sealed partial class LauncherWindow
 
         // Right: Standalone Headset Slots (disabled unless connected!)
         var headsetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        headsetHeader.Children.Add(Copy("STANDALONE HEADSET SAVE SLOTS", "section"));
+        var hsTitle = Copy("STANDALONE HEADSET SAVE SLOTS", "section");
+        hsTitle.VerticalAlignment = VerticalAlignment.Center;
+        headsetHeader.Children.Add(hsTitle);
         var headsetBadge = headsetSavesChecking
             ? Pill("Checking…", "pill-cyan")
             : headsetSavesConnected

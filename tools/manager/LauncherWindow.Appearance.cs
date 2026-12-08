@@ -1,0 +1,555 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+
+namespace LibertyManager;
+
+public sealed partial class LauncherWindow
+{
+    private Control BuildAppearancePage()
+    {
+        var isPcvr = appearanceTarget != GameTarget.Quest;
+        var hostPcvr = PcvrWorkflow.HostTarget;
+        var pcvrAssets = isPcvr ? (cachedPcvrAssets ?? TryInspectPcvrAssets()) : null;
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        header.Children.Add(VStack(4,
+            Copy("Appearance & Pre-Launch Assets", "heading"),
+            Copy(isPcvr
+                ? "Validate installed PC / Original Xbox variants, switch between Stock and Upstate Liberty, and configure Tri-Pack III options before launching."
+                : "Refresh your connected standalone headset to validate installed PC / Original Xbox variants, ASTC texture cache, and Upstate Liberty mode.",
+                "caption")));
+
+        var pcvrBtn = MakeButton("Current PCVR Install", () =>
+        {
+            appearanceTarget = hostPcvr;
+            appearanceStatusBanner = null;
+            RefreshPcvrAssetState();
+            Render();
+        }, isPcvr ? "tab-active" : "tab-idle");
+        var questBtn = MakeButton("Standalone Headset", () =>
+        {
+            appearanceTarget = GameTarget.Quest;
+            appearanceTab = AppearanceTab.BaseAndMode;
+            appearanceStatusBanner = null;
+            Render();
+        }, !isPcvr ? "tab-active" : "tab-idle");
+
+        var toggleBox = MakeSegmentedBox(pcvrBtn, questBtn);
+
+        Control refreshBtn = isPcvr
+            ? MakeButton("↻ Refresh", () =>
+            {
+                RefreshDiscoveredBuilds();
+                appearanceStatusBanner = "Refreshed PCVR asset and appearance settings from disk.";
+                Render();
+            })
+            : MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync, "accent");
+        refreshBtn.IsEnabled = !IsBusy;
+
+        var headerRight = HStack(8, toggleBox, refreshBtn);
+        headerRight.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(headerRight, 1);
+        header.Children.Add(headerRight);
+
+        var page = VStack(16, header);
+
+        // Secondary tab strip — ONLY in Current PCVR Install (Tab 1: Base Assets & Mode, Tab 2: Tri-Pack III Appearance)
+        if (isPcvr)
+        {
+            var tri = pcvrAssets?.TriPack;
+            var triTabLabel = tri is { Installed: true }
+                ? $"Tri-Pack III ({tri.ActivePackCount}/{tri.AvailablePackCount})"
+                : "Tri-Pack III";
+
+            var baseTabBtn = MakeButton("Base Assets & Mode", () =>
+            {
+                if (appearanceTab == AppearanceTab.BaseAndMode) return;
+                appearanceTab = AppearanceTab.BaseAndMode;
+                Render();
+            }, appearanceTab == AppearanceTab.BaseAndMode ? "tab-active" : "tab-idle");
+            baseTabBtn.MinWidth = 176;
+
+            var triTabBtn = MakeButton(triTabLabel, () =>
+            {
+                if (appearanceTab == AppearanceTab.TriPack) return;
+                appearanceTab = AppearanceTab.TriPack;
+                Render();
+            }, appearanceTab == AppearanceTab.TriPack ? "tab-active" : "tab-idle");
+            triTabBtn.MinWidth = 160;
+
+            var tabStrip = MakeSegmentedBox(baseTabBtn, triTabBtn);
+            tabStrip.HorizontalAlignment = HorizontalAlignment.Left;
+            page.Children.Add(tabStrip);
+        }
+
+        if (!string.IsNullOrWhiteSpace(appearanceStatusBanner))
+            page.Children.Add(Card(Copy(appearanceStatusBanner, "caption"), "card-subtle"));
+
+        if (!isPcvr && standaloneHeadsetState is null)
+        {
+            var connectBanner = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            connectBanner.Children.Add(VStack(4,
+                Copy("Headset not inspected yet", "label"),
+                Copy(standaloneHeadsetSummary is not null
+                    ? $"Last check: {standaloneHeadsetSummary}. Connect an authorized standalone headset over USB and press Refresh Headset to inspect APK version, base variants, and Upstate Liberty."
+                    : "Headset checks run only on demand. Connect an authorized Quest 3, Quest 2, or Pico 4 / 4 Pro over USB and press Refresh Headset.",
+                    "caption")));
+            var checkNow = MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync, "accent");
+            checkNow.VerticalAlignment = VerticalAlignment.Center;
+            checkNow.IsEnabled = !IsBusy;
+            Grid.SetColumn(checkNow, 1);
+            connectBanner.Children.Add(checkNow);
+            page.Children.Add(Card(connectBanner, "card-subtle"));
+        }
+
+        if (isPcvr && appearanceTab == AppearanceTab.TriPack)
+        {
+            page.Children.Add(BuildTriPackAppearanceCard(pcvrAssets));
+        }
+        else
+        {
+            // 1. Base Game Assets Card (PC Classic vs Original Xbox)
+            page.Children.Add(BuildBaseAssetsCard(isPcvr, pcvrAssets));
+
+            // 2. Game Mode Card (Stock non-Upstate vs Upstate Liberty)
+            page.Children.Add(BuildUpstateModeCard(isPcvr, pcvrAssets));
+        }
+
+        return page;
+    }
+
+    private Border BuildBaseAssetsCard(bool isPcvr, PcvrAssetState? pcvrAssets)
+    {
+        var variants = isPcvr ? pcvrAssets?.Variants : standaloneHeadsetState?.Variants;
+        var pcInstalled = variants?.PcInstalled == true;
+        var xboxInstalled = variants?.XboxInstalled == true;
+        var activeVariant = variants?.ActiveVariant;
+
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        var badges = LabelWithPills("Base Game Assets",
+            Pill(
+                variants is null
+                    ? (isPcvr ? "Data Not Prepared" : "Not Checked")
+                    : $"Active: {variants.ActiveDisplayName}",
+                activeVariant is not null ? "pill-cyan" : "pill-muted"));
+        titleRow.Children.Add(badges);
+
+        var buildLink = MakeButton("Install Variants in Build & Install →", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall));
+        buildLink.IsEnabled = !IsBusy;
+        Grid.SetColumn(buildLink, 1);
+        titleRow.Children.Add(buildLink);
+
+        // Two side-by-side variant status & selector tiles
+        var tilesGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 12 };
+
+        var pcTile = BuildVariantOptionTile(
+            title: "PC Classic",
+            description: variants is null
+                ? (isPcvr ? "Prepare PCVR data in Build & Install." : "Press Refresh Headset to check.")
+                : pcInstalled
+                    ? (variants.PcLegacy ? "Legacy PC installation detected." : "Complete PC Classic variant validated.")
+                    : "Not installed. Install from your PC GTA III folder in Build & Install.",
+            installed: pcInstalled,
+            active: activeVariant == "pc",
+            canSelect: !IsBusy && pcInstalled && activeVariant != "pc",
+            onSelect: () => isPcvr ? SwitchPcvrVariantAsync("pc") : SwitchHeadsetVariantAsync("pc"));
+
+        var xboxTile = BuildVariantOptionTile(
+            title: "Original Xbox",
+            description: variants is null
+                ? (isPcvr ? "Prepare PCVR data in Build & Install." : "Press Refresh Headset to check.")
+                : xboxInstalled
+                    ? "Complete Original Xbox variant validated (models, textures, and audio)."
+                    : "Not installed. Install from your Original Xbox GTA III US ISO in Build & Install.",
+            installed: xboxInstalled,
+            active: activeVariant == "xbox",
+            canSelect: !IsBusy && xboxInstalled && activeVariant != "xbox",
+            onSelect: () => isPcvr ? SwitchPcvrVariantAsync("xbox") : SwitchHeadsetVariantAsync("xbox"));
+
+        Grid.SetColumn(pcTile, 0);
+        Grid.SetColumn(xboxTile, 1);
+        tilesGrid.Children.Add(pcTile);
+        tilesGrid.Children.Add(xboxTile);
+
+        var content = VStack(12,
+            titleRow,
+            Copy("Choose which installed base asset set the engine loads on startup. Switching updates [VR] ModelSet in vr_settings.ini while preserving all other settings.", "caption"),
+            tilesGrid);
+
+        // Standalone headset ASTC 6x6 Texture Format row (mirrors in-game Appearance -> Texture Format)
+        if (!isPcvr && standaloneHeadsetState is { } hs)
+        {
+            var astcAvail = hs.AstcAvailableForActive;
+            var astcOn = astcAvail && hs.AstcRequested;
+            var texRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            texRow.Children.Add(VStack(2,
+                LabelWithPills("Texture Format (Standalone)",
+                    Pill(astcOn ? "ASTC 6x6 Cache" : "Original", astcOn ? "pill-green" : "pill-muted")),
+                Copy(astcAvail
+                    ? "ASTC 6x6 cache is available for the active variant and reduces headset GPU memory usage."
+                    : "No ASTC 6x6 cache detected for the active variant. Rebuild/deploy with ASTC encoding to enable.", "caption")));
+
+            var origBtn = MakeAsyncButton("Original", () => !astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(false), !astcOn ? "tab-active" : "tab-idle");
+            origBtn.MinWidth = 96;
+            origBtn.IsEnabled = !IsBusy;
+            var astcBtn = MakeAsyncButton("ASTC 6x6", () => astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(true), astcOn ? "tab-active" : "tab-idle");
+            astcBtn.MinWidth = 104;
+            astcBtn.IsEnabled = !IsBusy && astcAvail;
+            var seg = MakeSegmentedBox(origBtn, astcBtn);
+            seg.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(seg, 1);
+            texRow.Children.Add(seg);
+
+            content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+            content.Children.Add(texRow);
+        }
+
+        if (variants is not null)
+        {
+            content.Children.Add(Copy($"Config file: {variants.SettingsPath}", "dim"));
+        }
+
+        return Card(content);
+    }
+
+    private Border BuildVariantOptionTile(string title, string description, bool installed, bool active, bool canSelect, Func<Task> onSelect)
+    {
+        var titleBlock = new TextBlock
+        {
+            Text = title,
+            FontSize = 13.5,
+            LineHeight = 18,
+            FontWeight = Avalonia.Media.FontWeight.Bold,
+            Foreground = BrushRes("CreamBrush"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var header = HStack(8,
+            titleBlock,
+            Pill(active ? "Active" : installed ? "Installed" : "Not Installed",
+                active ? "pill-green" : installed ? "pill-cyan" : "pill-muted"));
+        header.VerticalAlignment = VerticalAlignment.Center;
+
+        var actionBtn = MakeAsyncButton(
+            active ? "Currently Selected" : installed ? $"Use {title}" : "Not Installed",
+            onSelect,
+            active ? null : installed ? "accent" : null);
+        actionBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        actionBtn.IsEnabled = canSelect;
+
+        var border = new Border
+        {
+            Classes = { "card-subtle" },
+            Padding = new Thickness(14),
+            BorderBrush = active ? BrushRes("CyanBrush") : BrushRes("LineBrush"),
+            BorderThickness = new Thickness(active ? 1.5 : 1),
+            Child = VStack(8, header, Copy(description, "caption"), actionBtn)
+        };
+        return border;
+    }
+
+    private Border BuildUpstateModeCard(bool isPcvr, PcvrAssetState? pcvrAssets)
+    {
+        var upStatus = isPcvr ? pcvrAssets?.Upstate : standaloneHeadsetState?.Upstate;
+        var installed = upStatus?.Installed == true;
+        var enabled = upStatus is { Installed: true, Enabled: true };
+        var supported = upStatus?.Supported == true;
+
+        var (pillText, pillClass) = upStatus switch
+        {
+            null when !isPcvr => ("Not Checked", "pill-muted"),
+            null => ("PCVR Data Not Prepared", "pill-muted"),
+            { Installed: true, Enabled: true } => ("Upstate Liberty Active", "pill-green"),
+            { Installed: true, Supported: true } => ("Stock (Non-Upstate) Active", "pill-cyan"),
+            { Installed: true, Supported: false } => ("Stock Active (Engine Update Needed)", "pill-amber"),
+            _ => ("Stock Active (Upstate Not Installed)", "pill-muted")
+        };
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        header.Children.Add(LabelWithPills("Upstate Liberty Mode", Pill(pillText, pillClass)));
+
+        var stockBtn = MakeAsyncButton("Stock (Non-Upstate)",
+            () => !enabled ? Task.CompletedTask : (isPcvr ? SwitchPcvrUpstateAsync(false) : SwitchHeadsetUpstateAsync(false)),
+            upStatus is not null && !enabled ? "tab-active" : "tab-idle");
+        stockBtn.MinWidth = 148;
+        stockBtn.IsEnabled = !IsBusy && upStatus is not null;
+
+        var upBtn = MakeAsyncButton("Upstate Liberty v1.1.2",
+            () => enabled ? Task.CompletedTask : (isPcvr ? SwitchPcvrUpstateAsync(true) : SwitchHeadsetUpstateAsync(true)),
+            enabled ? "tab-active" : "tab-idle");
+        upBtn.MinWidth = 160;
+        upBtn.IsEnabled = !IsBusy && installed && supported;
+
+        var rightControls = HStack(8,
+            MakeSegmentedBox(stockBtn, upBtn),
+            MakeButton("Manage Mods →", () =>
+            {
+                modTarget = isPcvr ? PcvrWorkflow.HostTarget : GameTarget.Quest;
+                NavigateTo(LauncherViewMode.Configuration, ConfigSection.Mods);
+            }));
+        rightControls.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(rightControls, 1);
+        header.Children.Add(rightControls);
+
+        var note = !installed
+            ? "Upstate Liberty is not installed on this target yet. Install it from the Mods page to switch between Stock Liberty City and Upstate Liberty."
+            : !supported
+                ? "Upstate Liberty files are installed, but the active build does not advertise Upstate runtime support yet. Rebuild or deploy an Upstate-capable build first."
+                : enabled
+                    ? "Upstate Liberty v1.1.2 will launch with isolated Upstate save slots. Click Stock (Non-Upstate) above to return to classic Liberty City before launching."
+                    : "Stock (Non-Upstate) Liberty City is active. Click Upstate Liberty v1.1.2 above to enable the map expansion before launching.";
+
+        return Card(VStack(10, header, Copy(note, "caption")));
+    }
+
+    private Border BuildTriPackAppearanceCard(PcvrAssetState? pcvrAssets)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Card(VStack(8,
+                LabelWithPills("Tri-Pack III Appearance", Pill("Windows PCVR Only", "pill-muted")),
+                Copy("Tri-Pack III HD vehicle, weapon, HUD, font, particle, and Claude overrides are supported on Windows PCVR with PC Classic game data.", "caption")));
+        }
+
+        var tri = pcvrAssets?.TriPack;
+        if (pcvrAssets is null || tri is null || !tri.Installed)
+        {
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            header.Children.Add(LabelWithPills("Tri-Pack III Appearance", Pill("Not Installed", "pill-muted")));
+            var installBtn = MakeButton("Install Tri-Pack III in Mods →", () =>
+            {
+                modTarget = GameTarget.WindowsPcvr;
+                NavigateTo(LauncherViewMode.Configuration, ConfigSection.Mods);
+            }, "accent");
+            installBtn.IsEnabled = !IsBusy;
+            Grid.SetColumn(installBtn, 1);
+            header.Children.Add(installBtn);
+
+            return Card(VStack(10,
+                header,
+                Copy("Install Tri-Pack III from the Mods page to unlock pre-launch configuration for HD Vehicles & Wheels, Police Car variant, Patriot & Cuban Hermes liveries, Vehicle Data, HD HUD & Radar, HD Weapons, HD Fonts, HD Particles, and HD Claude.", "caption")));
+        }
+
+        var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        topRow.Children.Add(LabelWithPills("Tri-Pack III Appearance",
+            Pill($"{tri.ActivePackCount} / {tri.AvailablePackCount} HD Packs On", tri.ActivePackCount > 0 ? "pill-green" : "pill-muted"),
+            Pill($"Package v{tri.Batch}", "pill-cyan")));
+
+        var enableAllBtn = MakeButton("Enable All HD", () => ApplyTriPackChange(tri with
+        {
+            Vehicles = tri.VehiclesAvailable,
+            HudRadar = tri.HudAvailable,
+            Weapons = tri.WeaponsAvailable,
+            Fonts = tri.FontsAvailable,
+            Particles = tri.ParticlesAvailable,
+            Claude = tri.ClaudeAvailable
+        }));
+        enableAllBtn.IsEnabled = !IsBusy;
+
+        var disableAllBtn = MakeButton("Disable All", () => ApplyTriPackChange(tri with
+        {
+            Vehicles = false,
+            HudRadar = false,
+            Weapons = false,
+            Fonts = false,
+            Particles = false,
+            Claude = false
+        }));
+        disableAllBtn.IsEnabled = !IsBusy;
+
+        var quickButtons = HStack(8, enableAllBtn, disableAllBtn);
+        quickButtons.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(quickButtons, 1);
+        topRow.Children.Add(quickButtons);
+
+        var content = VStack(12,
+            topRow,
+            Copy("Configure every Tri-Pack III option normally found in the in-game Appearance → Tri-Pack III menu. Changes are saved immediately to vr_settings.ini for your next launch.", "caption"));
+
+        if (pcvrAssets.Variants.ActiveVariant != "pc")
+        {
+            var xboxNotice = new Border
+            {
+                Background = new SolidColorBrush(Color.Parse("#2B2314")),
+                BorderBrush = BrushRes("AmberBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 8),
+                Child = Copy("Original Xbox is currently selected as your Base Assets source. Tri-Pack III only loads when PC Classic is active — your choices below are still saved for PC Classic.", "caption")
+            };
+            content.Children.Add(xboxNotice);
+        }
+
+        if (!tri.EngineSupported)
+        {
+            var engineNotice = new Border
+            {
+                Background = new SolidColorBrush(Color.Parse("#2B2314")),
+                BorderBrush = BrushRes("AmberBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 8),
+                Child = Copy("Your active Windows PCVR build does not advertise Tri-Pack III runtime support yet. Rebuild Windows PCVR under Build & Install to activate these packs in-game.", "caption")
+            };
+            content.Children.Add(engineNotice);
+        }
+
+        // Two-column layout: Left = 6 HD asset toggles; Right = 4 Vehicle Variant & Livery selectors
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 18 };
+
+        var packsPanel = VStack(8,
+            Copy("HD ASSET PACKS", "section"),
+            BuildTriPackToggle(
+                "HD Vehicles & Wheels",
+                "Replaces GTA III car models and wheel meshes (required for Police Car, liveries, and Vehicle Data).",
+                tri.Vehicles,
+                tri.VehiclesAvailable,
+                v => ApplyTriPackChange(tri with { Vehicles = v })),
+            BuildTriPackToggle(
+                "HD HUD & Radar",
+                "High-resolution HUD icons, weapon icons, and radar map tiles.",
+                tri.HudRadar,
+                tri.HudAvailable,
+                v => ApplyTriPackChange(tri with { HudRadar = v })),
+            BuildTriPackToggle(
+                "HD Weapons",
+                "High-resolution first-person and world weapon models and textures.",
+                tri.Weapons,
+                tri.WeaponsAvailable,
+                v => ApplyTriPackChange(tri with { Weapons = v })),
+            BuildTriPackToggle(
+                "HD Fonts",
+                "Sharp HD menu, subtitle, and HUD font textures.",
+                tri.Fonts,
+                tri.FontsAvailable,
+                v => ApplyTriPackChange(tri with { Fonts = v })),
+            BuildTriPackToggle(
+                "HD Particles",
+                "Upgraded smoke, flames, blood, sparks, and explosion textures.",
+                tri.Particles,
+                tri.ParticlesAvailable,
+                v => ApplyTriPackChange(tri with { Particles = v })),
+            BuildTriPackToggle(
+                "HD Claude",
+                "Upgraded player character model and textures.",
+                tri.Claude,
+                tri.ClaudeAvailable,
+                v => ApplyTriPackChange(tri with { Claude = v })));
+
+        var vehicleOptsEnabled = tri.VehiclesAvailable && tri.Vehicles;
+        var vehiclePanel = VStack(10,
+            Copy("VEHICLE VARIANTS & LIVERIES", "section"),
+            Copy(vehicleOptsEnabled
+                ? "These options customize the Tri-Pack III HD vehicle pack."
+                : "Enable HD Vehicles & Wheels on the left to activate Police Car, liveries, and Vehicle Data options.", "caption"),
+            BuildTriPackChoice(
+                "Police Car",
+                "Choose between the release LCPD cruiser or the beta blue-and-white police cruiser.",
+                TriPackConfig.PoliceChoices,
+                tri.PoliceBeta ? 1 : 0,
+                tri.PoliceAvailable && vehicleOptsEnabled,
+                idx => ApplyTriPackChange(tri with { PoliceBeta = idx == 1 })),
+            BuildTriPackChoice(
+                "Patriot Livery",
+                "Select the paint scheme used for the Tri-Pack III Patriot.",
+                TriPackConfig.PatriotLiveryChoices,
+                tri.PatriotLivery,
+                tri.VehicleOptionsAvailable && vehicleOptsEnabled,
+                idx => ApplyTriPackChange(tri with { PatriotLivery = idx })),
+            BuildTriPackChoice(
+                "Cuban Hermes Livery",
+                "Select GTA III or Vice City flame livery styling for the Cuban Hermes.",
+                TriPackConfig.CubanLiveryChoices,
+                tri.CubanLivery,
+                tri.VehicleOptionsAvailable && vehicleOptsEnabled,
+                idx => ApplyTriPackChange(tri with { CubanLivery = idx })),
+            BuildTriPackChoice(
+                "Vehicle Data",
+                "Classic preserves original handling/colors/collisions; Tri-Pack uses tuned Tri-Pack vehicle data.",
+                TriPackConfig.VehicleDataChoices,
+                tri.VehicleData,
+                tri.VehicleOptionsAvailable && vehicleOptsEnabled,
+                idx => ApplyTriPackChange(tri with { VehicleData = idx })));
+
+        Grid.SetColumn(packsPanel, 0);
+        Grid.SetColumn(vehiclePanel, 1);
+        grid.Children.Add(packsPanel);
+        grid.Children.Add(vehiclePanel);
+
+        content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+        content.Children.Add(grid);
+        return Card(content);
+    }
+
+    private Border BuildTriPackToggle(string title, string description, bool isChecked, bool available, Action<bool> onChanged)
+    {
+        var cb = new CheckBox
+        {
+            IsChecked = isChecked,
+            IsEnabled = !IsBusy && available,
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = VStack(1,
+                new TextBlock { Text = title, FontSize = 13, LineHeight = 17, FontWeight = Avalonia.Media.FontWeight.SemiBold, Foreground = BrushRes(available ? "CreamBrush" : "DimBrush") },
+                new TextBlock { Text = available ? description : "Not included in this installed Tri-Pack package version.", FontSize = 11.5, LineHeight = 15, Foreground = BrushRes("MutedBrush"), TextWrapping = TextWrapping.Wrap })
+        };
+        cb.IsCheckedChanged += (_, _) => onChanged(cb.IsChecked == true);
+        return new Border
+        {
+            Classes = { "card-subtle" },
+            Padding = new Thickness(12, 8),
+            Child = cb
+        };
+    }
+
+    private Border BuildTriPackChoice(string title, string description, string[] choices, int selectedIndex, bool enabled, Action<int> onChanged)
+    {
+        var combo = new ComboBox
+        {
+            MinWidth = 144,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = !IsBusy && enabled
+        };
+        foreach (var choice in choices) combo.Items.Add(choice);
+        combo.SelectedIndex = Math.Clamp(selectedIndex, 0, choices.Length - 1);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedIndex >= 0 && combo.SelectedIndex != selectedIndex)
+                onChanged(combo.SelectedIndex);
+        };
+
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        var left = VStack(2,
+            new TextBlock { Text = title, FontSize = 13, LineHeight = 17, FontWeight = Avalonia.Media.FontWeight.SemiBold, Foreground = BrushRes(enabled ? "CreamBrush" : "DimBrush") },
+            new TextBlock { Text = description, FontSize = 11.5, LineHeight = 15, Foreground = BrushRes("MutedBrush"), TextWrapping = TextWrapping.Wrap });
+        Grid.SetColumn(left, 0);
+        Grid.SetColumn(combo, 1);
+        row.Children.Add(left);
+        row.Children.Add(combo);
+
+        return new Border
+        {
+            Classes = { "card-subtle" },
+            Padding = new Thickness(12, 10),
+            Child = row
+        };
+    }
+
+    private void ApplyTriPackChange(TriPackConfig updated)
+    {
+        try
+        {
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, GameTarget.WindowsPcvr, selectedBuildDir);
+            PreLaunchAssets.SavePcvrTriPack(paths, updated);
+            RefreshPcvrAssetState();
+            appearanceStatusBanner = "Saved Tri-Pack III appearance settings to vr_settings.ini.";
+            Render();
+        }
+        catch (Exception ex)
+        {
+            appearanceStatusBanner = "Could not save Tri-Pack III settings: " + ex.Message;
+            ShowQuickNotice("Tri-Pack III Settings", appearanceStatusBanner, isError: true);
+            Render();
+        }
+    }
+}

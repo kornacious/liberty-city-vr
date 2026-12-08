@@ -72,7 +72,7 @@ public sealed partial class LauncherWindow
 
         var edgeInner = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         edgeInner.Children.Add(VStack(4,
-            HStack(8, Copy("Bleeding Edge — origin/main (HEAD)", "label"),
+            LabelWithPills("Bleeding Edge — origin/main (HEAD)",
                 edgeInfo is { IsUpdateAvailable: true } ? Pill("Latest HEAD", "pill-cyan") : Pill("HEAD", "pill-muted")),
             Copy(edgeSub, "mono")));
         var edgeMarker = Copy(selectBleedingEdge ? "● Selected" : "Select", "caption");
