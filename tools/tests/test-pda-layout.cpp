@@ -189,6 +189,12 @@ int main() {
 	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "NEVER WANTED - OFF") == "NIE GESUCHT - AUS");
 	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "SPRINT [CROSS]") == "SPRINT [KREUZ]");
 	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "100/100% / MEASURED") == "100/100% / GEMESSEN");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangFrench, "SAVE") == "SAUVEGARDER");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "SAVE") == "SPEICHERN");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangItalian, "SAVE") == "SALVA");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangSpanish, "SAVE") == "GUARDAR");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangFrench, "SAVE GAME") == "SAUVER PARTIE");
+	assert(QuestVrLoc::Translate(QuestVrLoc::LangGerman, "SAVE UNAVAILABLE DURING MISSION") == "SPEICHERN IN MISSION NICHT MOEGLICH");
 	for(int lang = 0; lang < QuestVrLoc::LangCount; ++lang) {
 		ui.language = lang;
 		QuestPdaUi::Render(ui, rgba.data());
@@ -221,11 +227,19 @@ int main() {
 
 		ctx.activeApp = AppGame;
 		ctx.visibleRowCount = 5;
+		static_assert(GameTabCount == 3, "Game screen must have NEW / LOAD, SAVE, and DELETE tabs");
+		for(int t = 0; t < GameTabCount; ++t) {
+			const Rect r = AppTabRect(t, GameTabCount);
+			auto h = HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
+			assert(h.kind == HitTarget::AppTab && h.index == t);
+		}
+		ctx.activeApp = AppLogs;
 		for(int t = 0; t < 2; ++t) {
 			const Rect r = AppTabRect(t, 2);
 			auto h = HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
 			assert(h.kind == HitTarget::AppTab && h.index == t);
 		}
+		ctx.activeApp = AppGame;
 		// Modal dialog must capture Ok/Cancel and block background hits.
 		ctx.modalOpen = true;
 		assert(HitTest((ModalOkRect.left + ModalOkRect.right) * 0.5f,
@@ -339,6 +353,46 @@ int main() {
 			for(int app = 0; app < AppCount; ++app) {
 				appUi.activeApp = app;
 				appUi.appSubTab = (app == AppMusic) ? 1 : 0;
+				if(app == AppGame) {
+					// Verify full DD MMM YYYY HH:MM:SS timestamp renders without cropping seconds or colliding with label
+					QuestPdaUi::RenderState tsUi = appUi;
+					tsUi.appSubTab = 0;
+					tsUi.modalOpen = false;
+					tsUi.rows = {
+						{ "AUTOSAVE: 'BOMB DA BASE: ACT II'", "08 DEC 2026 11:16:04", false, true, false }
+					};
+					QuestPdaUi::Render(tsUi, rgba.data());
+					const Rect r0 = AppRowRect(0);
+					const Palette &pal = GetPalette(theme);
+					int secInkPixels = 0;
+					int gapInkPixels = 0;
+					for(int y = (int)r0.top + 8; y < (int)r0.top + 22; ++y) {
+						for(int x = (int)r0.right - 20; x < (int)r0.right - 8; ++x) {
+							const size_t off = ((size_t)y * Width + (size_t)x) * 4u;
+							if(rgba[off] == pal.ink.r && rgba[off + 1] == pal.ink.g && rgba[off + 2] == pal.ink.b)
+								++secInkPixels;
+						}
+						// Expected gap between label and 20-char timestamp (x = 504..513)
+						for(int x = 504; x < 514; ++x) {
+							const size_t off = ((size_t)y * Width + (size_t)x) * 4u;
+							if(rgba[off] == pal.ink.r && rgba[off + 1] == pal.ink.g && rgba[off + 2] == pal.ink.b)
+								++gapInkPixels;
+						}
+					}
+					assert(secInkPixels > 0);
+					assert(gapInkPixels == 0);
+
+					for(int tab = 0; tab < GameTabCount; ++tab) {
+						appUi.appSubTab = tab;
+						appUi.modalOpen = (tab == 1);
+						if(appUi.modalOpen) {
+							appUi.modalTitle = "SAVE GAME";
+							appUi.modalBody = "OVERWRITE SLOT 1?";
+						}
+						QuestPdaUi::Render(appUi, rgba.data());
+					}
+					appUi.appSubTab = 0;
+				}
 				appUi.modalOpen = (app == AppGame);
 				if(appUi.modalOpen) {
 					appUi.modalTitle = "CONFIRM";

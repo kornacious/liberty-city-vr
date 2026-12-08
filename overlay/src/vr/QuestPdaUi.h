@@ -503,19 +503,18 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			c.DrawTextCentered(lbl.c_str(), cx, (int)r.bottom - 34, 2, tileFg, 16);
 		}
 	} else if(app == AppGame || app == AppLogs) {
-		const char *tabNames[2] = {
-			app == AppGame ? "NEW / LOAD" : "STATS",
-			app == AppGame ? "DELETE" : "BRIEF"
-		};
-		for(int i = 0; i < 2; ++i) {
-			const Rect r = AppTabRect(i, 2);
+		const int tabCount = (app == AppGame) ? GameTabCount : 2;
+		static const char *kGameTabs[GameTabCount] = { "NEW / LOAD", "SAVE", "DELETE" };
+		static const char *kLogsTabs[2] = { "STATS", "BRIEF" };
+		for(int i = 0; i < tabCount; ++i) {
+			const Rect r = AppTabRect(i, tabCount);
 			const bool active = (state.appSubTab == i);
 			const bool hovered = (state.hover.kind == HitTarget::AppTab && state.hover.index == i);
 			const Color bg = active ? pal.accent : (hovered ? pal.panel : pal.bgAlt);
 			const Color fg = active ? pal.accentInk : pal.ink;
 			c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, bg);
 			c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, active ? 2 : 1);
-			const std::string lbl = QuestVrLoc::Translate(lang, tabNames[i]);
+			const std::string lbl = QuestVrLoc::Translate(lang, app == AppGame ? kGameTabs[i] : kLogsTabs[i]);
 			c.DrawTextCentered(lbl.c_str(), (int)((r.left + r.right) * 0.5f), (int)r.top + 8, 2, fg, 18);
 		}
 
@@ -545,14 +544,21 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			const Color rowFg = !row.available ? pal.inkMuted : (highlight ? pal.invertInk : pal.ink);
 			c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, rowBg);
 			c.Fill((int)r.left, (int)r.bottom, (int)r.right, (int)r.bottom + 1, pal.border);
-			if(!row.label.empty()) {
-				const std::string dispLabel = QuestVrLoc::Translate(lang, row.label);
-				const int maxLen = row.value.empty() ? 58 : 38;
-				c.DrawText(dispLabel.c_str(), (int)r.left + 8, (int)r.top + 8, 2, rowFg, maxLen);
-			}
+			const int labelX = (int)r.left + 8;
+			const int rightEdge = (int)r.right - 8;
+			int labelMaxChars = std::max(1, (rightEdge - labelX) / 12);
 			if(!row.value.empty()) {
 				const std::string dispVal = QuestVrLoc::Translate(lang, row.value);
-				c.DrawTextCentered(dispVal.c_str(), 660, (int)r.top + 8, 2, rowFg, 16);
+				const int valMaxChars = (app == AppGame) ? 24 : 20;
+				const int valLen = std::min(valMaxChars, (int)dispVal.size());
+				const int valW = valLen > 0 ? valLen * 12 - 2 : 0;
+				const int valX = std::max(labelX + 120, rightEdge - valW);
+				c.DrawText(dispVal.c_str(), valX, (int)r.top + 8, 2, rowFg, valLen);
+				labelMaxChars = std::max(1, (valX - 10 - labelX) / 12);
+			}
+			if(!row.label.empty()) {
+				const std::string dispLabel = QuestVrLoc::Translate(lang, row.label);
+				c.DrawText(dispLabel.c_str(), labelX, (int)r.top + 8, 2, rowFg, labelMaxChars);
 			}
 		}
 		detail::DrawScrollbar(c, pal, AppScrollUpRect, AppScrollTrackRect, AppScrollDownRect,

@@ -355,7 +355,8 @@ inline Rect HomeTileRect(int index) {
 	return { x0, y0, x0 + 240.0f, y0 + 176.0f };
 }
 
-// App 2-tab strip (Game, Music, Logs)
+// App tab strip (Game: 3 tabs, Music/Logs: 2 tabs)
+constexpr int GameTabCount = 3;
 constexpr float AppTabTop = 40.0f;
 constexpr float AppTabBottom = 70.0f;
 constexpr float AppTabLeft = 10.0f;
@@ -647,8 +648,9 @@ inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 
 	case AppGame:
 	case AppLogs: {
-		for(int i = 0; i < 2; ++i) {
-			if(AppTabRect(i, 2).Contains(x, y)) {
+		const int tabCount = (ctx.activeApp == AppGame) ? GameTabCount : 2;
+		for(int i = 0; i < tabCount; ++i) {
+			if(AppTabRect(i, tabCount).Contains(x, y)) {
 				hit.kind = HitTarget::AppTab;
 				hit.index = i;
 				return hit;

@@ -843,7 +843,7 @@ index 8b184622257a1377571d26a156f1ed95d1f87efd..39bbeac1a7e64bf78907b6d76c3265ed
  	CVehicle *veh = (CVehicle *)entityOnFire;
  
 diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
-index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb8b43a0be 100644
+index 666774f..5a4f577 100644
 --- a/src/core/Frontend.cpp
 +++ b/src/core/Frontend.cpp
 @@ -34,6 +34,15 @@
@@ -875,6 +875,15 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  
  #ifdef GAMEPAD_MENU
  #ifdef __SWITCH__
+@@ -1238,7 +1251,7 @@ CMenuManager::Draw()
+ 			break;
+ 		case MENUPAGE_PAUSE_MENU:
+ 			columnWidth = 320;
+-			headerHeight = 117;
++			headerHeight = 82;
+ 			lineHeight = 24;
+ 			CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
+ 			CFont::SetScale(MENU_X(MENU_TEXT_SIZE_X = BIGTEXT_X_SCALE), MENU_Y(MENU_TEXT_SIZE_Y = BIGTEXT_Y_SCALE));
 @@ -1367,6 +1380,10 @@ CMenuManager::Draw()
  					sprintf(gString, "FEM_SL%d", i);
  					leftText = TheText.Get(gString);
@@ -886,7 +895,18 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  			} else {
  				leftText = TheText.Get(aScreens[m_nCurrScreen].m_aEntries[i].m_EntryName);
  			}
-@@ -2540,6 +2557,10 @@ CMenuManager::DrawControllerSetupScreen()
+@@ -1749,7 +1766,9 @@ CMenuManager::Draw()
+ 
+ 					CFont::PrintString(MENU_X_RIGHT_ALIGNED(columnWidth - textLayer), itemY, rightText);
+ 				}
+-				if (i == m_nCurrOption && itemsAreSelectable){
++				if (aScreens[m_nCurrScreen].m_aEntries[i].m_Action == MENUACTION_QUICKSAVE && !CanQuickSaveGame()) {
++					CFont::SetColor(CRGBA(DARKMENUOPTION_COLOR.r, DARKMENUOPTION_COLOR.g, DARKMENUOPTION_COLOR.b, FadeIn(255)));
++				} else if (i == m_nCurrOption && itemsAreSelectable){
+ 					CFont::SetColor(CRGBA(SELECTEDMENUOPTION_COLOR.r, SELECTEDMENUOPTION_COLOR.g, SELECTEDMENUOPTION_COLOR.b, FadeIn(255)));
+ 				} else {
+ 					CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
+@@ -2540,6 +2559,10 @@ CMenuManager::DrawControllerSetupScreen()
  void
  CMenuManager::DrawFrontEnd()
  {
@@ -897,7 +917,21 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	CFont::SetAlphaFade(255.0f);
  
  #ifdef PS2_LIKE_MENU
-@@ -3032,6 +3053,29 @@ CMenuManager::DrawFrontEndNormal()
+@@ -3009,10 +3032,11 @@ CMenuManager::DrawFrontEndNormal()
+ 	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
+ 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
+ 	if (m_nCurrScreen == MENUPAGE_START_MENU || m_nCurrScreen == MENUPAGE_PAUSE_MENU) {
++		const float logoShiftY = m_nCurrScreen == MENUPAGE_PAUSE_MENU ? 40.0f : 0.0f;
+ 		if (CGame::frenchGame || CGame::germanGame || !CGame::nastyGame)
+-			m_aMenuSprites[MENUSPRITE_GTA3LOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(205.0f), MENU_Y(70.0f), MENU_X_LEFT_ALIGNED(435.0f), MENU_Y(180.0f)), CRGBA(255, 255, 255, FadeIn(255)));
++			m_aMenuSprites[MENUSPRITE_GTA3LOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(205.0f), MENU_Y(70.0f - logoShiftY), MENU_X_LEFT_ALIGNED(435.0f), MENU_Y(180.0f - logoShiftY)), CRGBA(255, 255, 255, FadeIn(255)));
+ 		else
+-			m_aMenuSprites[MENUSPRITE_GTALOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(225.0f), MENU_Y(40.0f), MENU_X_LEFT_ALIGNED(415.0f), MENU_Y(210.0f)), CRGBA(255, 255, 255, FadeIn(255)));
++			m_aMenuSprites[MENUSPRITE_GTALOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(225.0f), MENU_Y(40.0f - logoShiftY), MENU_X_LEFT_ALIGNED(415.0f), MENU_Y(210.0f - logoShiftY)), CRGBA(255, 255, 255, FadeIn(255)));
+ 	}
+ 
+ 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERNEAREST);
+@@ -3032,6 +3056,29 @@ CMenuManager::DrawFrontEndNormal()
  
  	CFont::DrawFonts();
  
@@ -927,7 +961,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	// Draw mouse
  	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
  	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
-@@ -3647,6 +3691,30 @@ CMenuManager::LoadAllTextures()
+@@ -3647,12 +3694,36 @@ CMenuManager::LoadAllTextures()
  		m_aMenuSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
  	}
  #ifdef MENU_MAP
@@ -958,7 +992,14 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	static bool menuOptionAdded = false;
  	for (int i = 0; i < ARRAY_SIZE(MapFilenames); i++) {
  		RwTexture *firstTile;
-@@ -4135,6 +4203,13 @@ CMenuManager::PrintStats()
+ 		if (!menuOptionAdded && (firstTile = RwTextureRead(MapFilenames[i][0], MapFilenames[i][1]))) {
+ 			RwTextureDestroy(firstTile);
+-			FrontendOptionSetCursor(MENUPAGE_PAUSE_MENU, 2, false);
++			FrontendOptionSetCursor(MENUPAGE_PAUSE_MENU, 3, false);
+ 			FrontendOptionAddBuiltinAction("FEG_MAP", MENUACTION_CHANGEMENU, MENUPAGE_MAP, SAVESLOT_NONE);
+ 			menuOptionAdded = true;
+ 		}
+@@ -4135,6 +4206,13 @@ CMenuManager::PrintStats()
  void
  CMenuManager::Process(void)
  {
@@ -972,7 +1013,38 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	m_bMenuStateChanged = false;
  
  	if (!m_bSaveMenuActive && TheCamera.GetScreenFadeStatus() != FADE_0)
-@@ -4964,12 +5039,16 @@ CMenuManager::ProcessButtonPresses(void)
+@@ -4170,8 +4248,13 @@ CMenuManager::Process(void)
+ 				SaveLoadFileError_SetUpErrorScreen();
+ 		}
+ 		if (m_nCurrScreen == MENUPAGE_SAVING_IN_PROGRESS) {
+-			int8 SaveSlot = PcSaveHelper.SaveSlot(m_nCurrSaveSlot);
+-			PcSaveHelper.PopulateSlotInfo();
++			int8 SaveSlot;
++			if (m_bQuickSaveMenu) {
++				SaveSlot = QuickSaveToSlot(m_nCurrSaveSlot);
++			} else {
++				SaveSlot = PcSaveHelper.SaveSlot(m_nCurrSaveSlot);
++				PcSaveHelper.PopulateSlotInfo();
++			}
+ 			if (SaveSlot)
+ 				ChangeScreen(MENUPAGE_SAVE_SUCCESSFUL, 0, true, false);
+ 			else
+@@ -4808,6 +4891,14 @@ CMenuManager::ProcessButtonPresses(void)
+ 					DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+ 				}
+ 			}
++		} else if (option == MENUACTION_QUICKSAVE) {
++			if (CanQuickSaveGame()) {
++				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
++			} else {
++				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
++			}
++		} else if (option == MENUACTION_RESUME_FROM_SAVEZONE && m_bQuickSaveMenu && m_nCurrScreen == MENUPAGE_CHOOSE_SAVE_SLOT) {
++			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+ 		} else if (option != MENUACTION_CHANGEMENU && option != MENUACTION_BRIGHTNESS && option != MENUACTION_DRAWDIST
+ 			&& option != MENUACTION_MUSICVOLUME && option != MENUACTION_SFXVOLUME
+ 			&& option != MENUACTION_CHECKSAVE && option != MENUACTION_UNK24
+@@ -4964,12 +5055,23 @@ CMenuManager::ProcessButtonPresses(void)
  
  					if (saveSlot >= 2 && saveSlot <= 9) {
  						m_nCurrSaveSlot = saveSlot - 2;
@@ -987,10 +1059,39 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
 +					m_nCurrSaveSlot = AUTOSAVE_SLOT;
 +					ChangeScreen(MENUPAGE_LOAD_SLOT_CONFIRM, 0, true, true);
 +					break;
++				case MENUACTION_QUICKSAVE:
++					if (CanQuickSaveGame()) {
++						PcSaveHelper.PopulateSlotInfo();
++						m_bQuickSaveMenu = true;
++						ChangeScreen(MENUPAGE_CHOOSE_SAVE_SLOT, 0, true, true);
++					}
++					break;
  				case MENUACTION_NEWGAME:
  					DoSettingsBeforeStartingAGame();
  					break;
-@@ -5132,7 +5211,9 @@ CMenuManager::ProcessButtonPresses(void)
+@@ -4985,7 +5087,20 @@ CMenuManager::ProcessButtonPresses(void)
+ 				case MENUACTION_MEMCARDSAVECONFIRM:
+ 					return;
+ 				case MENUACTION_RESUME_FROM_SAVEZONE:
+-					RequestFrontEndShutDown();
++					if (m_bQuickSaveMenu && m_nCurrScreen == MENUPAGE_CHOOSE_SAVE_SLOT) {
++						m_bQuickSaveMenu = false;
++						int pauseOption = 2;
++						for (int i = 0; i < NUM_MENUROWS; i++) {
++							if (aScreens[MENUPAGE_PAUSE_MENU].m_aEntries[i].m_Action == MENUACTION_QUICKSAVE) {
++								pauseOption = i;
++								break;
++							}
++						}
++						ChangeScreen(MENUPAGE_PAUSE_MENU, pauseOption, true, true);
++					} else {
++						m_bQuickSaveMenu = false;
++						RequestFrontEndShutDown();
++					}
+ 					break;
+ 				case MENUACTION_MPMAP_LIBERTY:
+ 				case MENUACTION_MPMAP_REDLIGHT:
+@@ -5132,7 +5247,9 @@ CMenuManager::ProcessButtonPresses(void)
  						ControlsManager.MakeControllerActionsBlank();
  						ControlsManager.InitDefaultControlConfiguration();
  						ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
@@ -1001,7 +1102,42 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  						if (AllValidWinJoys.m_aJoys[JOYSTICK1].m_bInitialised) {
  							DIDEVCAPS devCaps;
  							devCaps.dwSize = sizeof(DIDEVCAPS);
-@@ -5792,6 +5873,11 @@ CMenuManager::UnloadTextures()
+@@ -5255,6 +5372,18 @@ CMenuManager::ProcessButtonPresses(void)
+ #else
+ 		else if (m_nCurrScreen == MENUPAGE_CHOOSE_SAVE_SLOT) {
+ #endif
++			if (m_bQuickSaveMenu) {
++				m_bQuickSaveMenu = false;
++				int pauseOption = 2;
++				for (int i = 0; i < NUM_MENUROWS; i++) {
++					if (aScreens[MENUPAGE_PAUSE_MENU].m_aEntries[i].m_Action == MENUACTION_QUICKSAVE) {
++						pauseOption = i;
++						break;
++					}
++				}
++				ChangeScreen(MENUPAGE_PAUSE_MENU, pauseOption, true, true);
++				return;
++			}
+ 			RequestFrontEndShutDown();
+ 		}
+ 		// It's now in ThingsToDoBeforeGoingBack()
+@@ -5653,6 +5782,7 @@ CMenuManager::ShutdownJustMenu()
+ 	glfwSetInputMode(PSGLOBAL(window), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+ #endif
+ 	m_bMenuActive = false;
++	m_bQuickSaveMenu = false;
+ 	CTimer::EndUserPause();
+ }
+ 
+@@ -5735,6 +5865,7 @@ CMenuManager::SwitchMenuOnAndOff()
+ 	// Just entered the save/safe zone
+ 	if (m_bSaveMenuActive && !m_bQuitGameNoCD) {
+ 		m_bSaveMenuActive = false;
++		m_bQuickSaveMenu = false;
+ 		m_bMenuActive = true;
+ 		CTimer::StartUserPause();
+ #ifdef PS2_SAVE_DIALOG
+@@ -5792,6 +5923,11 @@ CMenuManager::UnloadTextures()
  #ifdef MENU_MAP
  	for (int i = 0; i < ARRAY_SIZE(MapFilenames); ++i)
  		m_aMapSprites[i].Delete();
@@ -1013,7 +1149,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  #endif
  	int menu = CTxdStore::FindTxdSlot("menu");
  	CTxdStore::RemoveTxd(menu);
-@@ -6372,6 +6458,15 @@ CMenuManager::PrintController(void)
+@@ -6372,6 +6508,15 @@ CMenuManager::PrintController(void)
  		fMapSize *= z2; \
  	} while(0) \
  
@@ -1029,7 +1165,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  void
  CMenuManager::PrintMap(void)
  {
-@@ -6390,58 +6485,65 @@ CMenuManager::PrintMap(void)
+@@ -6390,58 +6535,65 @@ CMenuManager::PrintMap(void)
  	}
  
  	// Because fMapSize is half of the map length, and map consists of 3x3 tiles.
@@ -1123,7 +1259,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	}
  
  	CRadar::DrawBlips();
-@@ -6466,10 +6568,10 @@ CMenuManager::PrintMap(void)
+@@ -6466,10 +6618,10 @@ CMenuManager::PrintMap(void)
  	if (m_nMenuFadeAlpha >= 255) {
  		if (CPad::GetPad(0)->GetRightMouseJustDown() || CPad::GetPad(0)->GetCrossJustDown()) {
  			if (mapCrosshair.y > fMapCenterY - fMapSize && mapCrosshair.y < fMapCenterY + fMapSize &&
@@ -1137,7 +1273,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  				float y = 2000.0f - ((mapCrosshair.y - diffY) / (fMapSize * 2)) * 4000.0f;
  				CRadar::ToggleTargetMarker(x, y);
  				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
-@@ -6481,11 +6583,11 @@ CMenuManager::PrintMap(void)
+@@ -6481,11 +6633,11 @@ CMenuManager::PrintMap(void)
  		fMapCenterX += m_nMousePosX - m_nMouseOldPosX;
  		fMapCenterY += m_nMousePosY - m_nMouseOldPosY;
  	} else if (CPad::GetPad(0)->GetLeft() || CPad::GetPad(0)->GetDPadLeft()) {
@@ -1152,7 +1288,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	}
  
  	if (CPad::GetPad(0)->GetUp() || CPad::GetPad(0)->GetDPadUp()) {
-@@ -6508,11 +6610,12 @@ CMenuManager::PrintMap(void)
+@@ -6508,11 +6660,12 @@ CMenuManager::PrintMap(void)
  			ZOOM(SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2, true);
  	}
  	
@@ -1169,7 +1305,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  
  	if (fMapCenterY + fMapSize < SCREEN_HEIGHT - MENU_Y(60.0f))
  		fMapCenterY = SCREEN_HEIGHT - MENU_Y(60.0f) - fMapSize;
-@@ -6544,6 +6647,29 @@ CMenuManager::PrintMap(void)
+@@ -6544,6 +6697,29 @@ CMenuManager::PrintMap(void)
  	text = TheText.Get(key); CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), text); nextX += CFont::GetStringWidth(text, true) + MENU_X(extraSpace);
  #endif
  
@@ -1199,7 +1335,7 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  	TEXT_PIECE("FEC_MWF", 3.0f);
  	TEXT_PIECE("FEC_PGU", 1.0f);
  	TEXT_PIECE("FEC_IBT", 1.0f);
-@@ -6562,6 +6688,7 @@ CMenuManager::PrintMap(void)
+@@ -6562,6 +6738,7 @@ CMenuManager::PrintMap(void)
  	TEXT_PIECE("FEC_MSR", 2.0f);
  	TEXT_PIECE("FEC_IBT", 1.0f);
  	CFont::PrintString(nextX, SCREEN_SCALE_FROM_BOTTOM(nextY), TheText.Get("FEM_TWP"));
@@ -1208,18 +1344,27 @@ index 666774feb20680ca974e129af6c28eeebd62d37b..45c268813ae764c34c9aaf02df323ddb
  }
  
 diff --git a/src/core/Frontend.h b/src/core/Frontend.h
-index 8b3eb2909bfdafce165be04e17f84d33e1de9a0e..22bbc7cf28eac2a727abc7eaa68be56a8535b113 100644
+index 8b3eb2909bfdafce165be04e17f84d33e1de9a0e..6daf94889540cdca3a8ad256680ce5733b2888f8 100644
 --- a/src/core/Frontend.h
 +++ b/src/core/Frontend.h
-@@ -379,6 +379,7 @@ enum eMenuAction
+@@ -379,6 +379,8 @@ enum eMenuAction
  	MENUACTION_UNK112,
  	MENUACTION_REJECT_RETRY,
  	MENUACTION_UNK114,
 +	MENUACTION_LOADAUTOSAVE,
++	MENUACTION_QUICKSAVE,
  //#ifdef ANISOTROPIC_FILTERING
  //	MENUACTION_MIPMAPS,
  //	MENUACTION_TEXTURE_FILTERING,
-@@ -730,6 +731,7 @@ public:
+@@ -625,6 +627,7 @@ public:
+ 	bool m_bQuitGameNoCD;
+  bool m_bRenderGameInMenu;
+ 	bool m_bSaveMenuActive;
++	bool m_bQuickSaveMenu;
+ 	bool m_bWantToLoad;
+  char field_455;
+ 	bool m_bStartWaitingForKeyBind;
+@@ -730,6 +733,7 @@ public:
  #ifdef MENU_MAP
  	static bool bMenuMapActive;
  	static float fMapSize;
@@ -1448,9 +1593,27 @@ index 9e017903ab1af86f57b8f5afead2171fc61b6489..8f1d44d25c647f1fd6e4a8fd1fbef57d
  		}
  	}
 diff --git a/src/core/MenuScreens.cpp b/src/core/MenuScreens.cpp
-index 247de98af5da809a066cc36e49cc2ad4f1c800ac..4681a33673cd809fb622e088ca0d4daa2f763570 100644
+index 247de98af5da809a066cc36e49cc2ad4f1c800ac..cd2e491cda84c967355d45ceb6c1909e42a59862 100644
 --- a/src/core/MenuScreens.cpp
 +++ b/src/core/MenuScreens.cpp
+@@ -11,7 +11,7 @@ CMenuScreen aScreens[MENUPAGES] = {
+ 	{ "", 1, MENUPAGE_DISABLED, MENUPAGE_DISABLED, 0, 0, },
+ 
+ 	// MENUPAGE_STATS = 1
+-	{ "FET_STA", 1, MENUPAGE_NONE, MENUPAGE_NONE, 5, 2,
++	{ "FET_STA", 1, MENUPAGE_NONE, MENUPAGE_NONE, 5, 3,
+ 		MENUACTION_CHANGEMENU, "FEDS_TB", SAVESLOT_NONE, MENUPAGE_NONE,
+ 	},
+ 
+@@ -24,7 +24,7 @@ CMenuScreen aScreens[MENUPAGES] = {
+ 	},
+ 
+ 	// MENUPAGE_BRIEFS = 3
+-	{ "FET_BRE", 1, MENUPAGE_NONE, MENUPAGE_NONE, 6, 3,
++	{ "FET_BRE", 1, MENUPAGE_NONE, MENUPAGE_NONE, 6, 4,
+ 		MENUACTION_CHANGEMENU, "FEDS_TB", SAVESLOT_NONE, MENUPAGE_NONE,
+ 	},
+ 
 @@ -87,6 +87,9 @@ CMenuScreen aScreens[MENUPAGES] = {
  		MENUACTION_CHECKSAVE,	"FEM_SL5", SAVESLOT_6,		MENUPAGE_LOAD_SLOT_CONFIRM,
  		MENUACTION_CHECKSAVE,	"FEM_SL6", SAVESLOT_7,		MENUPAGE_LOAD_SLOT_CONFIRM,
@@ -1461,8 +1624,34 @@ index 247de98af5da809a066cc36e49cc2ad4f1c800ac..4681a33673cd809fb622e088ca0d4daa
  	},
  
  	// MENUPAGE_CHOOSE_DELETE_SLOT = 9
+@@ -327,7 +330,7 @@ CMenuScreen aScreens[MENUPAGES] = {
+    },
+ 
+    // MENUPAGE_OPTIONS = 41
+-   { "FET_OPT", 1, MENUPAGE_NONE, MENUPAGE_NONE, 1, 4,
++   { "FET_OPT", 1, MENUPAGE_NONE, MENUPAGE_NONE, 1, 5,
+ 		MENUACTION_CHANGEMENU,		"FET_CTL", SAVESLOT_NONE, MENUPAGE_CONTROLLER_PC,
+ 		MENUACTION_LOADRADIO,		"FET_AUD", SAVESLOT_NONE, MENUPAGE_SOUND_SETTINGS,
+ 		MENUACTION_CHANGEMENU,		"FET_DIS", SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS,
+@@ -337,7 +340,7 @@ CMenuScreen aScreens[MENUPAGES] = {
+    },
+ 
+    // MENUPAGE_EXIT = 42
+-   { "FET_QG", 1, MENUPAGE_NONE, MENUPAGE_NONE, 2, 5,
++   { "FET_QG", 1, MENUPAGE_NONE, MENUPAGE_NONE, 2, 6,
+ 	   MENUACTION_LABEL,		"FEQ_SRE",	SAVESLOT_NONE, MENUPAGE_NONE,
+ 	   MENUACTION_DONTCANCEL,	"FEM_NO",	SAVESLOT_NONE, MENUPAGE_NONE,
+ 	   MENUACTION_CANCELGAME,	"FEM_YES",	SAVESLOT_NONE, MENUPAGE_NONE,
+@@ -398,6 +401,7 @@ CMenuScreen aScreens[MENUPAGES] = {
+    { "FET_PAU", 1, MENUPAGE_DISABLED, MENUPAGE_DISABLED, 0, 0,
+ 	   MENUACTION_RESUME,		"FEM_RES",	SAVESLOT_NONE, MENUPAGE_NONE,
+ 	   MENUACTION_CHANGEMENU,	"FEN_STA",	SAVESLOT_NONE, MENUPAGE_NEW_GAME,
++	   MENUACTION_QUICKSAVE,	"FET_SG",	SAVESLOT_NONE, MENUPAGE_CHOOSE_SAVE_SLOT,
+ 	   MENUACTION_CHANGEMENU,	"FEP_STA",	SAVESLOT_NONE, MENUPAGE_STATS,
+ 	   MENUACTION_CHANGEMENU,	"FEP_BRI",	SAVESLOT_NONE, MENUPAGE_BRIEFS,
+ 	   MENUACTION_CHANGEMENU,	"FET_OPT",	SAVESLOT_NONE, MENUPAGE_OPTIONS,
 diff --git a/src/core/MenuScreensCustom.cpp b/src/core/MenuScreensCustom.cpp
-index d33650f8b8f0307105aa6027ae5f19497b2a9780..838f4b4e50f97b8ddc352f0d3b5fd7e115d3b90f 100644
+index d33650f8b8f0307105aa6027ae5f19497b2a9780..1a0fc9376169e80d095a0128287516bddb4e98f8 100644
 --- a/src/core/MenuScreensCustom.cpp
 +++ b/src/core/MenuScreensCustom.cpp
 @@ -508,6 +508,9 @@ CMenuScreenCustom aScreens[MENUPAGES] = {
@@ -1475,6 +1664,14 @@ index d33650f8b8f0307105aa6027ae5f19497b2a9780..838f4b4e50f97b8ddc352f0d3b5fd7e1
  	},
  
  	// MENUPAGE_CHOOSE_DELETE_SLOT = 9
+@@ -832,6 +835,7 @@ CMenuScreenCustom aScreens[MENUPAGES] = {
+    { "FET_PAU", MENUPAGE_DISABLED, MENUPAGE_DISABLED, nil, nil,
+ 	   MENUACTION_RESUME,		"FEM_RES",	{ nil, SAVESLOT_NONE, MENUPAGE_NONE },
+ 	   MENUACTION_CHANGEMENU,	"FEN_STA",	{ nil, SAVESLOT_NONE, MENUPAGE_NEW_GAME },
++	   MENUACTION_QUICKSAVE,	"FET_SG",	{ nil, SAVESLOT_NONE, MENUPAGE_CHOOSE_SAVE_SLOT },
+ 	   // CMenuManager::LoadAllTextures will add map here, if MENU_MAP enabled and map textures are found
+ 	   MENUACTION_CHANGEMENU,	"FEP_STA",	{ nil, SAVESLOT_NONE, MENUPAGE_STATS },
+ 	   MENUACTION_CHANGEMENU,	"FEP_BRI",	{ nil, SAVESLOT_NONE, MENUPAGE_BRIEFS },
 diff --git a/src/core/Pad.cpp b/src/core/Pad.cpp
 index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f7e706dd8 100644
 --- a/src/core/Pad.cpp
@@ -7085,24 +7282,37 @@ index 34c1fa648d54d69e21bf07a5ae934c8f237c4427..0da806592ad11392731755adff622b45
  	static CParticleObject *AddObject(uint16 type, CVector const &pos,                                                                          uint8 remove);
  	static CParticleObject *AddObject(uint16 type, CVector const &pos,                        float size,                                       uint8 remove);
 diff --git a/src/save/GenericGameStorage.cpp b/src/save/GenericGameStorage.cpp
-index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989d6243165 100644
+index 2913b8d..83e114d 100644
 --- a/src/save/GenericGameStorage.cpp
 +++ b/src/save/GenericGameStorage.cpp
-@@ -17,6 +17,7 @@
+@@ -9,6 +9,7 @@
+ #include "CarGen.h"
+ #include "Cranes.h"
+ #include "Clock.h"
++#include "CutsceneMgr.h"
+ #include "Date.h"
+ #include "FileMgr.h"
+ #include "Font.h"
+@@ -16,7 +17,9 @@
+ #include "GameLogic.h"
  #include "Gangs.h"
  #include "Garages.h"
++#include "General.h"
  #include "GenericGameStorage.h"
 +#include "Hud.h"
  #include "Pad.h"
  #include "Particle.h"
  #include "ParticleObject.h"
-@@ -35,13 +36,30 @@
+@@ -34,14 +37,33 @@
+ #include "Streaming.h"
  #include "Timer.h"
  #include "TimeStep.h"
++#include "Vehicle.h"
  #include "Weather.h"
 -#include "World.h"
  #include "Zones.h"
- 
++#include <cmath>
++
 +#if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 +#include "RuntimeLog.h"
 +#include <fcntl.h>
@@ -7120,7 +7330,7 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
 +#else
 +#define LIBERTYVR_COMPATIBLE_SAVE_BUILD 0
 +#endif
-+
+ 
  #define BLOCK_COUNT 20
  #define SIZE_OF_SIMPLEVARS 0xBC
  
@@ -7129,7 +7339,113 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  
  #ifdef MISSION_REPLAY
  int8 IsQuickSave;
-@@ -72,9 +90,16 @@ uint32 TimeToStayFadedBeforeFadeOut = 1750;
+@@ -65,6 +87,105 @@ bool StillToFadeOut;
+ uint32 TimeStartedCountingForFade;
+ uint32 TimeToStayFadedBeforeFadeOut = 1750;
+ 
++namespace {
++enum {
++	kQuickSavePoseMagic = 0x31505351u, // "QSP1"
++	kQuickSavePoseFlagHeading = 1u << 0,
++	kQuickSavePoseFlagInVehicleDriver = 1u << 1,
++	kQuickSavePoseFlagInVehiclePassenger = 1u << 2,
++};
++
++struct QuickSavePlayerPose {
++	uint32 magic;
++	uint32 flags;
++	float heading;
++	int32 vehicleRef;
++	int32 seatIndex;
++};
++static_assert(sizeof(QuickSavePlayerPose) == 20, "QuickSavePlayerPose fits in CPlayerPed save trailer");
++
++struct PendingQuickSavePlayerPose {
++	bool valid;
++	uint32 flags;
++	float heading;
++	int32 vehicleRef;
++	int32 seatIndex;
++};
++
++PendingQuickSavePlayerPose gPendingQuickSavePose = {};
++
++void
++ResetQuickSavePlayerPoseRestore(void)
++{
++	gPendingQuickSavePose = {};
++}
++
++void
++ApplyQuickSavePlayerPoseAfterLoad(void)
++{
++	if (!gPendingQuickSavePose.valid)
++		return;
++	const PendingQuickSavePlayerPose pose = gPendingQuickSavePose;
++	ResetQuickSavePlayerPoseRestore();
++
++	CPlayerPed *pPed = CWorld::Players[CWorld::PlayerInFocus].m_pPed;
++	if (!pPed)
++		return;
++
++	bool restoredInVehicle = false;
++	const bool wantDriver = (pose.flags & kQuickSavePoseFlagInVehicleDriver) != 0;
++	const bool wantPassenger = (pose.flags & kQuickSavePoseFlagInVehiclePassenger) != 0;
++	if ((wantDriver || wantPassenger) && pose.vehicleRef >= 0 && !pPed->bInVehicle) {
++		CVehicle *pVehicle = CPools::GetVehiclePool()->GetAt(pose.vehicleRef);
++		if (pVehicle && (pVehicle->IsCar() || pVehicle->IsBoat()) &&
++		    pVehicle->GetStatus() != STATUS_WRECKED) {
++			pVehicle->m_fGasPedal = 0.0f;
++			pVehicle->m_fBrakePedal = 0.0f;
++			pVehicle->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
++			pVehicle->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
++			if (wantDriver && pVehicle->pDriver == nil) {
++				pPed->SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER, pVehicle);
++				pPed->WarpPedIntoCar(pVehicle);
++				pPed->m_objective = OBJECTIVE_NONE;
++				pPed->m_carInObjective = nil;
++				restoredInVehicle = pPed->bInVehicle && pPed->m_pMyVehicle == pVehicle;
++			} else if (wantPassenger) {
++				pPed->SetObjective(OBJECTIVE_ENTER_CAR_AS_PASSENGER, pVehicle);
++				pPed->WarpPedIntoCar(pVehicle);
++				pPed->m_objective = OBJECTIVE_NONE;
++				pPed->m_carInObjective = nil;
++				restoredInVehicle = pPed->bInVehicle && pPed->m_pMyVehicle == pVehicle;
++			}
++			if (restoredInVehicle) {
++				const float vehHeading = CGeneral::LimitRadianAngle(pVehicle->GetForward().Heading());
++				pPed->m_fRotationCur = vehHeading;
++				pPed->m_fRotationDest = vehHeading;
++				pPed->SetHeading(vehHeading);
++				pVehicle->GetMatrix().UpdateRW();
++				pVehicle->UpdateRwFrame();
++			}
++		}
++	}
++
++	if (!restoredInVehicle && (pose.flags & kQuickSavePoseFlagHeading) != 0 && std::isfinite(pose.heading)) {
++		const float heading = CGeneral::LimitRadianAngle(pose.heading);
++		pPed->m_fRotationCur = heading;
++		pPed->m_fRotationDest = heading;
++		pPed->SetHeading(heading);
++	}
++	pPed->GetMatrix().UpdateRW();
++	pPed->UpdateRwFrame();
++
++	if ((TheCamera.GetPosition() - pPed->GetPosition()).MagnitudeSqr() > 25.0f)
++		CStreaming::LoadScene(pPed->GetPosition());
++	TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
++
++	const CVector &pos = pPed->GetPosition();
++	SAVELOG("QuickSave pose restored pos=(%.2f,%.2f,%.2f) heading=%.3f inVehicle=%d vehRef=%d",
++	        pos.x, pos.y, pos.z, pPed->m_fRotationCur, restoredInVehicle ? 1 : 0, pose.vehicleRef);
++}
++}
++
+ #define ReadDataFromBufferPointer(buf, to) memcpy(&to, buf, sizeof(to)); buf += align4bytes(sizeof(to));
+ #define WriteDataToBufferPointer(buf, from) memcpy(buf, &from, sizeof(from)); buf += align4bytes(sizeof(from));
+ 
+@@ -72,9 +193,16 @@ uint32 TimeToStayFadedBeforeFadeOut = 1750;
  do {\
  	if (!ReadDataFromFile(file, (uint8 *) &size, 4))\
  		return false;\
@@ -7146,7 +7462,7 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  	buf = work_buff;\
  } while (0)
  
-@@ -82,7 +107,9 @@ do {\
+@@ -82,7 +210,9 @@ do {\
  do {\
  	debug(msg);\
  	ReadDataFromBufferPointer(buf, size);\
@@ -7156,12 +7472,42 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  	size = align4bytes(size);\
  	buf += size;\
  } while (0)
-@@ -263,16 +290,29 @@ GenericLoad()
+@@ -110,7 +240,7 @@ GenericSave(int file)
+ 	
+ 	wchar *lastMissionPassed;
+ 	wchar suffix[6];
+-	wchar saveName[24];
++	wchar saveName[24] = {};
+ 	SYSTEMTIME saveTime;
+ 	CPad *currPad;
+ 
+@@ -119,8 +249,8 @@ GenericSave(int file)
+ 	reserved = 0;
+ 
+ 	// Save simple vars
+-	lastMissionPassed = TheText.Get(CStats::LastMissionPassedName);
+-	if (lastMissionPassed[0] != '\0') {
++	lastMissionPassed = CStats::LastMissionPassedName[0] != '\0' ? TheText.Get(CStats::LastMissionPassedName) : nil;
++	if (lastMissionPassed != nil && lastMissionPassed[0] != '\0') {
+ 		AsciiToUnicode("...'", suffix);
+ #ifdef FIX_BUGS
+ 		// fix buffer overflow
+@@ -136,6 +266,8 @@ GenericSave(int file)
+ 		if (len > ARRAY_SIZE(saveName)-2)
+ 			TextCopy(&saveName[ARRAY_SIZE(saveName)-ARRAY_SIZE(suffix)], suffix);
+ 		saveName[ARRAY_SIZE(saveName)-1] = '\0';
++	} else {
++		AsciiToUnicode("QUICK SAVE", saveName);
+ 	}
+ 	WriteDataToBufferPointer(buf, saveName);
+ 	GetLocalTime(&saveTime);
+@@ -263,16 +395,30 @@ GenericLoad()
  	int32 saveSize;
  	CPad *currPad;
  
 +	SAVELOG("GenericLoad begin file=%s pointerSize=%zu compatible=%d",
 +	        LoadFileName, sizeof(void *), LIBERTYVR_COMPATIBLE_SAVE_BUILD);
++	ResetQuickSavePlayerPoseRestore();
 +
  	// Load SimpleVars and Scripts
  	CheckSum = 0;
@@ -7187,15 +7533,18 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  #ifdef MISSION_REPLAY // a hack to keep compatibility but get new data from save
  	qs = saveSize >> 24;
  #endif
-@@ -377,6 +417,7 @@ GenericLoad()
+@@ -375,8 +521,10 @@ GenericLoad()
+ 		return false;
+ 	}
  
++	ApplyQuickSavePlayerPoseAfterLoad();
  	DoGameSpecificStuffAfterSucessLoad();
  	debug("Game successfully loaded \n");
 +	SAVELOG("GenericLoad success file=%s", LoadFileName);
  	return true;
  }
  
-@@ -469,12 +510,32 @@ DoGameSpecificStuffBeforeSave()
+@@ -469,12 +617,32 @@ DoGameSpecificStuffBeforeSave()
  }
  
  
@@ -7230,7 +7579,7 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  }
  
  wchar *
-@@ -489,32 +550,39 @@ GetNameOfSavedGame(int32 slot)
+@@ -489,32 +657,39 @@ GetNameOfSavedGame(int32 slot)
  	return SlotFileName[slot];
  }
  
@@ -7282,7 +7631,7 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  		if (!ReadDataFromFile(file, work_buff, align4bytes(blocksize))) {
  			CloseFile(file);
  			return false;
-@@ -534,9 +602,15 @@ CheckDataNotCorrupt(int32 slot, char *name)
+@@ -534,9 +709,15 @@ CheckDataNotCorrupt(int32 slot, char *name)
  			memcpy(&level, work_buff+4, sizeof(level));
  		blocknum++;
  	}
@@ -7298,7 +7647,7 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  			if (CheckSum == _checkSum) {
  				m_LevelToLoad = level;
  				return true;
-@@ -550,6 +624,25 @@ CheckDataNotCorrupt(int32 slot, char *name)
+@@ -550,6 +731,25 @@ CheckDataNotCorrupt(int32 slot, char *name)
  	return false;
  }
  
@@ -7324,7 +7673,7 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  bool
  RestoreForStartLoad()
  {
-@@ -1159,7 +1252,11 @@ bool SaveGameForPause(int type)
+@@ -1159,7 +1359,11 @@ bool SaveGameForPause(int type)
  	if (type != SAVE_TYPE_QUICKSAVE_FOR_MISSION_REPLAY && WaitForSave > CTimer::GetTimeInMilliseconds())
  		return false;
  	WaitForSave = 0;
@@ -7337,11 +7686,10 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
  		DisplaySaveResult(3, CStats::LastMissionPassedName);
  		return false;
  	}
-@@ -1169,6 +1266,164 @@ bool SaveGameForPause(int type)
+@@ -1169,6 +1373,294 @@ bool SaveGameForPause(int type)
  	PcSaveHelper.PopulateSlotInfo();
  	IsQuickSave = 0;
  	DisplaySaveResult(res, CStats::LastMissionPassedName);
--	return true;
 +	return res != 0;
 +}
 +
@@ -7501,24 +7849,159 @@ index 2913b8d6686dcb5e6a9d6824b9b00069819ed758..4912f636543f65a1829ce50f3a9dc989
 +		CHud::SetHelpMessage(msg, true);
 +	}
 +	return res;
++}
++#endif
++
++void
++WriteQuickSavePlayerPose(CPlayerPed *ped, uint8 *dst, uint32 capacity)
++{
++	if (!dst || capacity == 0)
++		return;
++	memset(dst, 0, capacity);
++#ifdef MISSION_REPLAY
++	if (IsQuickSave != SAVE_TYPE_QUICKSAVE || !ped || capacity < sizeof(QuickSavePlayerPose))
++		return;
++	QuickSavePlayerPose pose = {};
++	pose.magic = kQuickSavePoseMagic;
++	pose.flags = kQuickSavePoseFlagHeading;
++	pose.heading = CGeneral::LimitRadianAngle(ped->m_fRotationCur);
++	pose.vehicleRef = -1;
++	pose.seatIndex = -1;
++	if (ped->bInVehicle && ped->m_pMyVehicle &&
++	    (ped->m_pMyVehicle->IsCar() || ped->m_pMyVehicle->IsBoat())) {
++		CVehicle *veh = ped->m_pMyVehicle;
++		pose.heading = CGeneral::LimitRadianAngle(veh->GetForward().Heading());
++		pose.vehicleRef = CPools::GetVehicleRef(veh);
++		if (veh->pDriver == ped) {
++			pose.flags |= kQuickSavePoseFlagInVehicleDriver;
++		} else {
++			for (int i = 0; i < ARRAY_SIZE(veh->pPassengers); i++) {
++				if (veh->pPassengers[i] == ped) {
++					pose.flags |= kQuickSavePoseFlagInVehiclePassenger;
++					pose.seatIndex = i;
++					break;
++				}
++			}
++		}
++	}
++	memcpy(dst, &pose, sizeof(pose));
++#else
++	(void)ped;
++#endif
++}
++
++void
++ReadQuickSavePlayerPose(CPlayerPed *ped, const uint8 *src, uint32 capacity)
++{
++	if (!src || !ped || capacity < sizeof(QuickSavePlayerPose))
++		return;
++	QuickSavePlayerPose pose = {};
++	memcpy(&pose, src, sizeof(pose));
++	if (pose.magic != kQuickSavePoseMagic)
++		return;
++	if ((pose.flags & kQuickSavePoseFlagHeading) != 0 && std::isfinite(pose.heading)) {
++		const float heading = CGeneral::LimitRadianAngle(pose.heading);
++		ped->m_fRotationCur = heading;
++		ped->m_fRotationDest = heading;
++		ped->SetHeading(heading);
++	}
++	gPendingQuickSavePose.valid = true;
++	gPendingQuickSavePose.flags = pose.flags;
++	gPendingQuickSavePose.heading = pose.heading;
++	gPendingQuickSavePose.vehicleRef = pose.vehicleRef;
++	gPendingQuickSavePose.seatIndex = pose.seatIndex;
++}
++
++bool
++CanQuickSaveGame(void)
++{
++	if (CPad::bMissionCheatUsed)
++		return false;
++	if (gGameState != GS_PLAYING_GAME || FrontEndMenuManager.m_bGameNotLoaded)
++		return false;
++	CPlayerInfo *pPlayerInfo = &CWorld::Players[CWorld::PlayerInFocus];
++	if (!pPlayerInfo || !pPlayerInfo->m_pPed)
++		return false;
++	if (pPlayerInfo->m_WBState != WBSTATE_PLAYING)
++		return false;
++	CPlayerPed *pPed = pPlayerInfo->m_pPed;
++	if (pPed->DyingOrDead() || pPed->GetPedState() == PED_ARRESTED)
++		return false;
++	if (pPlayerInfo->IsRestartingAfterDeath() || pPlayerInfo->IsRestartingAfterArrest())
++		return false;
++	if (pPlayerInfo->IsPlayerInRemoteMode())
++		return false;
++	if (CTheScripts::FailCurrentMission != 0)
++		return false;
++	if (CTheScripts::IsPlayerOnAMission())
++		return false;
++	if (CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
++		return false;
++	if (pPed->bInVehicle) {
++		if (pPed->GetPedState() != PED_DRIVING)
++			return false;
++		if (!pPed->m_pMyVehicle ||
++		    (!pPed->m_pMyVehicle->IsCar() && !pPed->m_pMyVehicle->IsBoat()) ||
++		    pPed->m_pMyVehicle->GetStatus() == STATUS_WRECKED)
++			return false;
++	} else {
++		if (!pPed->IsPedInControl())
++			return false;
++	}
+ 	return true;
  }
++
++bool
++QuickSaveToSlot(int32 slot)
++{
++	if (slot < 0 || slot >= SLOT_COUNT || !CanQuickSaveGame()) {
++		PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
++		SAVELOG("QuickSaveToSlot rejected slot=%d canSave=%d", slot + 1, CanQuickSaveGame() ? 1 : 0);
++		return false;
++	}
++#ifdef MISSION_REPLAY
++	const int8 previousQuickSave = IsQuickSave;
++	IsQuickSave = SAVE_TYPE_QUICKSAVE;
++#endif
++	const bool res = PcSaveHelper.SaveSlot(slot);
++#ifdef MISSION_REPLAY
++	IsQuickSave = previousQuickSave;
  #endif
++	PcSaveHelper.PopulateSlotInfo();
++	if (!res && PcSaveHelper.nErrorCode == SAVESTATUS_SUCCESSFUL)
++		PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
++	CPlayerPed *pPed = CWorld::Players[CWorld::PlayerInFocus].m_pPed;
++	if (pPed) {
++		const CVector &pos = pPed->GetPosition();
++		SAVELOG("QuickSaveToSlot result=%d slot=%d file=%s pos=(%.2f,%.2f,%.2f) heading=%.3f inVehicle=%d",
++		        res ? 1 : 0, slot + 1, ValidSaveName, pos.x, pos.y, pos.z,
++		        pPed->m_fRotationCur, pPed->bInVehicle ? 1 : 0);
++	} else {
++		SAVELOG("QuickSaveToSlot result=%d slot=%d file=%s", res ? 1 : 0, slot + 1, ValidSaveName);
++	}
++	return res;
++}
 diff --git a/src/save/GenericGameStorage.h b/src/save/GenericGameStorage.h
-index 9ebf414289d86918c9b592d821c331d9ab0617d7..ca5b707cb043576ff1760d99692db967a92b5fb8 100644
+index 9ebf414..0befb50 100644
 --- a/src/save/GenericGameStorage.h
 +++ b/src/save/GenericGameStorage.h
-@@ -6,6 +6,10 @@
+@@ -6,6 +6,15 @@
  
  #define SLOT_COUNT (8)
  
 +// A distinct load target, never an index into the eight manual-slot arrays.
 +enum { AUTOSAVE_SLOT = -1 };
++class CPlayerPed;
 +bool GetSaveFileName(int32 slot, char *destination, size_t capacity);
++bool CanQuickSaveGame(void);
++bool QuickSaveToSlot(int32 slot);
++void WriteQuickSavePlayerPose(CPlayerPed *ped, uint8 *dst, uint32 capacity);
++void ReadQuickSavePlayerPose(CPlayerPed *ped, const uint8 *src, uint32 capacity);
 +
  bool GenericSave(int file);
  bool GenericLoad();
  bool ReadInSizeofSaveFileBuffer(int32 &file, uint32 &size);
-@@ -53,6 +57,7 @@ const char TopLineEmptyFile[] = "THIS FILE IS NOT VALID YET";
+@@ -53,6 +62,7 @@ const char TopLineEmptyFile[] = "THIS FILE IS NOT VALID YET";
  extern int8 IsQuickSave; // originally int
  
  bool SaveGameForPause(int);

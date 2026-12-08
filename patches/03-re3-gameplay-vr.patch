@@ -1954,7 +1954,7 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
  	// Killing gang members with car wasn't triggering a fight, until now... Taken from VC.
  	if (IsGangMember()) {
 diff --git a/src/peds/PlayerPed.cpp b/src/peds/PlayerPed.cpp
-index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee552cb5c2a 100644
+index ef87796..766b84a 100644
 --- a/src/peds/PlayerPed.cpp
 +++ b/src/peds/PlayerPed.cpp
 @@ -1,7 +1,9 @@
@@ -1967,9 +1967,11 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  #include "Wanted.h"
  #include "Fire.h"
  #include "DMAudio.h"
-@@ -17,9 +19,82 @@
+@@ -16,10 +18,84 @@
+ #include "Pools.h"
  #include "Darkel.h"
  #include "CarCtrl.h"
++#include "GenericGameStorage.h"
  #include "SaveBuf.h"
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
 +#include "OculusVR.h"
@@ -2050,7 +2052,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  #ifdef VC_PED_PORTS
  bool CPlayerPed::bDontAllowWeaponChange;
  #endif
-@@ -33,6 +108,7 @@ const uint32 CPlayerPed::nSaveStructSize =
+@@ -33,6 +109,7 @@ const uint32 CPlayerPed::nSaveStructSize =
  
  CPlayerPed::~CPlayerPed()
  {
@@ -2058,7 +2060,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	delete m_pWanted;
  }
  
-@@ -173,6 +249,11 @@ CPlayerPed::ReactivatePlayerPed(int32 index)
+@@ -173,6 +250,11 @@ CPlayerPed::ReactivatePlayerPed(int32 index)
  void
  CPlayerPed::UseSprintEnergy(void)
  {
@@ -2070,7 +2072,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	if (m_fCurrentStamina > -150.0f && !CWorld::Players[CWorld::PlayerInFocus].m_bInfiniteSprint
  		&& !m_bAdrenalineActive) {
  		m_fCurrentStamina = m_fCurrentStamina - CTimer::GetTimeStep();
-@@ -230,6 +311,7 @@ CPlayerPed::ReApplyMoveAnims(void)
+@@ -230,6 +312,7 @@ CPlayerPed::ReApplyMoveAnims(void)
  void
  CPlayerPed::SetInitialState(void)
  {
@@ -2078,7 +2080,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	m_bAdrenalineActive = false;
  	m_nAdrenalineTime = 0;
  	CTimer::SetTimeScale(1.0f);
-@@ -264,9 +346,64 @@ CPlayerPed::SetInitialState(void)
+@@ -264,9 +347,64 @@ CPlayerPed::SetInitialState(void)
  	m_fWalkAngle = 0.0f;
  }
  
@@ -2143,7 +2145,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	CAnimBlendAssociation *curWalkAssoc = RpAnimBlendClumpGetAssociation(GetClump(), ANIM_STD_WALK);
  	CAnimBlendAssociation *curRunAssoc = RpAnimBlendClumpGetAssociation(GetClump(), ANIM_STD_RUN);
  	CAnimBlendAssociation *curSprintAssoc = RpAnimBlendClumpGetAssociation(GetClump(), ANIM_STD_RUNFAST);
-@@ -387,7 +524,7 @@ CPlayerPed::SetRealMoveAnim(void)
+@@ -387,7 +525,7 @@ CPlayerPed::SetRealMoveAnim(void)
  				curRunAssoc->SetRun();
  			}
  			if (m_nMoveState == PEDMOVE_SPRINT) {
@@ -2152,7 +2154,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  					m_nMoveState = PEDMOVE_STILL;
  
  				if (curWalkStartAssoc)
-@@ -505,6 +642,8 @@ CPlayerPed::RestoreSprintEnergy(float restoreSpeed)
+@@ -505,6 +643,8 @@ CPlayerPed::RestoreSprintEnergy(float restoreSpeed)
  bool
  CPlayerPed::DoWeaponSmoothSpray(void)
  {
@@ -2161,7 +2163,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	if (m_nPedState == PED_ATTACK && !m_pPointGunAt) {
  		eWeaponType weapon = GetWeapon()->m_eWeaponType;
  #ifdef FREE_CAM
-@@ -521,6 +660,7 @@ CPlayerPed::DoWeaponSmoothSpray(void)
+@@ -521,6 +661,7 @@ CPlayerPed::DoWeaponSmoothSpray(void)
  void
  CPlayerPed::DoStuffToGoOnFire(void)
  {
@@ -2169,7 +2171,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	if (m_nPedState == PED_SNIPER_MODE)
  		TheCamera.ClearPlayerWeaponMode();
  }
-@@ -607,6 +747,41 @@ CPlayerPed::ProcessWeaponSwitch(CPad *padUsed)
+@@ -607,6 +748,41 @@ CPlayerPed::ProcessWeaponSwitch(CPad *padUsed)
  	if (CDarkel::FrenzyOnGoing())
  		goto switchDetectDone;
  
@@ -2211,7 +2213,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  #ifdef VC_PED_PORTS
  	if (padUsed->CycleWeaponRightJustDown() && !m_pPointGunAt && !bDontAllowWeaponChange) {
  #else
-@@ -681,10 +856,37 @@ CPlayerPed::PlayerControlM16(CPad *padUsed)
+@@ -681,10 +857,37 @@ CPlayerPed::PlayerControlM16(CPad *padUsed)
  		TheCamera.ClearPlayerWeaponMode();
  	}
  
@@ -2251,7 +2253,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	}
  	GetWeapon()->Update(m_audioEntityId);
  }
-@@ -692,6 +894,38 @@ CPlayerPed::PlayerControlM16(CPad *padUsed)
+@@ -692,6 +895,38 @@ CPlayerPed::PlayerControlM16(CPad *padUsed)
  void
  CPlayerPed::PlayerControlFighter(CPad *padUsed)
  {
@@ -2290,7 +2292,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	float leftRight = padUsed->GetPedWalkLeftRight();
  	float upDown = padUsed->GetPedWalkUpDown();
  	float padMove = CVector2D(leftRight, upDown).Magnitude();
-@@ -703,7 +937,7 @@ CPlayerPed::PlayerControlFighter(CPad *padUsed)
+@@ -703,7 +938,7 @@ CPlayerPed::PlayerControlFighter(CPad *padUsed)
  			bIsAttacking = false;
  	}
  
@@ -2299,7 +2301,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  		if (m_nEvadeAmount != 0 && m_pEvadingFrom) {
  			SetEvasiveDive((CPhysical*)m_pEvadingFrom, 1);
  			m_nEvadeAmount = 0;
-@@ -714,14 +948,38 @@ CPlayerPed::PlayerControlFighter(CPad *padUsed)
+@@ -714,14 +949,38 @@ CPlayerPed::PlayerControlFighter(CPad *padUsed)
  	}
  }
  
@@ -2338,7 +2340,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  		m_fRotationDest = CGeneral::LimitRadianAngle(TheCamera.Orientation);
  		m_fMoveSpeed = Min(padMoveInGameUnit, 0.07f * CTimer::GetTimeStep() + m_fMoveSpeed);
  	} else {
-@@ -741,13 +999,13 @@ CPlayerPed::PlayerControl1stPersonRunAround(CPad *padUsed)
+@@ -741,13 +1000,13 @@ CPlayerPed::PlayerControl1stPersonRunAround(CPad *padUsed)
  			m_fMoveSpeed = 0.0f;
  		}
  	}
@@ -2354,7 +2356,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  		&& padUsed->JumpJustDown() && m_nPedState != PED_JUMP) {
  		ClearAttack();
  		ClearWeaponTarget();
-@@ -956,27 +1214,63 @@ CPlayerPed::FindWeaponLockOnTarget(void)
+@@ -956,27 +1215,63 @@ CPlayerPed::FindWeaponLockOnTarget(void)
  void
  CPlayerPed::ProcessAnimGroups(void)
  {
@@ -2425,7 +2427,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  				groupToSet = ASSOCGRP_ROCKETBACK;
  			else
  				groupToSet = ASSOCGRP_PLAYERBACK;
-@@ -984,13 +1278,13 @@ CPlayerPed::ProcessAnimGroups(void)
+@@ -984,13 +1279,13 @@ CPlayerPed::ProcessAnimGroups(void)
  	} else
  #endif
  	{
@@ -2443,7 +2445,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  					groupToSet = ASSOCGRP_PLAYER;
  				} else {
  					groupToSet = ASSOCGRP_PLAYER2ARMED;
-@@ -1007,15 +1301,530 @@ CPlayerPed::ProcessAnimGroups(void)
+@@ -1007,15 +1302,530 @@ CPlayerPed::ProcessAnimGroups(void)
  	}
  }
  
@@ -2974,7 +2976,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	if (!m_pFire) {
  		if (GetWeapon()->m_eWeaponType == WEAPONTYPE_ROCKETLAUNCHER ||
  			GetWeapon()->m_eWeaponType == WEAPONTYPE_SNIPERRIFLE || GetWeapon()->m_eWeaponType == WEAPONTYPE_M16) {
-@@ -1216,6 +2025,9 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
+@@ -1216,6 +2026,9 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
  void
  CPlayerPed::PlayerControlZelda(CPad *padUsed)
  {
@@ -2984,7 +2986,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	bool doSmoothSpray = DoWeaponSmoothSpray();
  	float camOrientation = TheCamera.Orientation;
  	float leftRight = padUsed->GetPedWalkLeftRight();
-@@ -1252,6 +2064,16 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
+@@ -1252,6 +2065,16 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
  
  		float maxAcc = 0.07f * CTimer::GetTimeStep();
  		m_fMoveSpeed = Min(padMoveInGameUnit, m_fMoveSpeed + maxAcc);
@@ -3001,7 +3003,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  
  	} else {
  		m_fMoveSpeed = 0.0f;
-@@ -1271,13 +2093,15 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
+@@ -1271,13 +2094,15 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
  		}
  	}
  
@@ -3020,7 +3022,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  		&& padUsed->JumpJustDown() && m_nPedState != PED_JUMP) {
  		ClearAttack();
  		ClearWeaponTarget();
-@@ -1294,6 +2118,7 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
+@@ -1294,6 +2119,7 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
  void
  CPlayerPed::ProcessControl(void)
  {
@@ -3028,7 +3030,7 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	if (m_nEvadeAmount != 0)
  		--m_nEvadeAmount;
  
-@@ -1487,7 +2312,35 @@ CPlayerPed::ProcessControl(void)
+@@ -1487,7 +2313,35 @@ CPlayerPed::ProcessControl(void)
  	}
  	if (padUsed && IsPedShootable()) {
  		ProcessWeaponSwitch(padUsed);
@@ -3065,6 +3067,27 @@ index ef877965084eb18cecf77dacac3f41afb6671b00..3a4a4750d72ffe5eed4150ef914bcee5
  	}
  	ProcessAnimGroups();
  	if (padUsed) {
+@@ -1560,7 +2414,8 @@ CPlayerPed::Save(uint8*& buf)
+ 	CopyToBuf(buf, m_nTargettableObjects[1]);
+ 	CopyToBuf(buf, m_nTargettableObjects[2]);
+ 	CopyToBuf(buf, m_nTargettableObjects[3]);
+-	ZeroSaveBuf(buf, 116);
++	WriteQuickSavePlayerPose(this, buf, 116);
++	SkipSaveBuf(buf, 116);
+ }
+ 
+ void
+@@ -1574,7 +2429,10 @@ CPlayerPed::Load(uint8*& buf)
+ 	CopyFromBuf(buf, m_nTargettableObjects[1]);
+ 	CopyFromBuf(buf, m_nTargettableObjects[2]);
+ 	CopyFromBuf(buf, m_nTargettableObjects[3]);
++	ReadQuickSavePlayerPose(this, buf, 116);
+ 	SkipSaveBuf(buf, 116);
++	GetMatrix().UpdateRW();
++	UpdateRwFrame();
+ }
+ #undef CopyFromBuf
+ #undef CopyToBuf
 diff --git a/src/peds/Population.cpp b/src/peds/Population.cpp
 index 5c80702fd0c1849866d44d70494caa32f5040a94..52ae0fab57cd84342ad15f57faec86a768e87cae 100644
 --- a/src/peds/Population.cpp

@@ -53,6 +53,7 @@ int main(int argc,char **argv) {
    bad=bytes;bad.resize(length);require(inspect(bad)==Profile::Unknown,"truncated saves remain corrupted");
   }
   bad=bytes;bad[71]=2;checksum(bad);require(inspect(bad)==expected,"mission replay flag does not change configuration");
+  bad=bytes;bad[71]=1;checksum(bad);require(inspect(bad)==expected,"quicksave flag does not change configuration");
  }
  require(!DescribeMismatch(Profile::Unknown,false,1,text,sizeof(text)),"invalid save does not receive mod label");
  require(!DescribeMismatch(Profile::Base,true,1,nullptr,0),"empty destination is safe");

@@ -16,6 +16,7 @@
 #include "main.h"
 #include "PlayerPed.h"
 #include "PlayerInfo.h"
+#include "Pad.h"
 #include "Pools.h"
 #include "Script.h"
 #include "Vehicle.h"
@@ -86,6 +87,7 @@ enum ModalKind {
 	ModalLoadSlot = 2,
 	ModalDeleteSlot = 3,
 	ModalDeleteInputProfile = 4,
+	ModalSaveSlot = 5,
 };
 
 struct GameEntry {
@@ -96,6 +98,7 @@ struct GameEntry {
 		ActionLoadAutosave = 3,
 		ActionLoadSlot = 4,
 		ActionDeleteSlot = 5,
+		ActionSaveSlot = 6,
 	};
 	Action action = ActionNone;
 	int slot = 0; // AUTOSAVE_SLOT (-1) or 0..7
@@ -167,9 +170,10 @@ int gScrollOffset = 0;
 int gLastPage = -1;
 
 // Game app state
-int gGameTab = 0; // 0 = NEW / LOAD, 1 = DELETE
+int gGameTab = 0; // 0 = NEW / LOAD, 1 = SAVE, 2 = DELETE
 int gGameScroll = 0;
 int gGameSelection = 0;
+bool gGameLastCanQuickSave = false;
 std::vector<GameEntry> gGameEntries;
 
 // Modal confirmation dialog
@@ -636,10 +640,26 @@ void RefreshGameEntries() {
 					if(!name.empty()) {
 						autoMission = name;
 						autoValid = true;
-						char dbuf[32];
-						std::snprintf(dbuf, sizeof(dbuf), "%02d/%02d %02d:%02d",
-						              (int)hdr.SaveDateTime.wDay, (int)hdr.SaveDateTime.wMonth,
-						              (int)hdr.SaveDateTime.wHour, (int)hdr.SaveDateTime.wMinute);
+						static const char *const kMonthKeys[12] = {
+							"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+							"JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+						};
+						std::string monthStr;
+						if(hdr.SaveDateTime.wMonth >= 1 && hdr.SaveDateTime.wMonth <= 12) {
+							monthStr = WideToCleanAscii(TheText.Get(kMonthKeys[hdr.SaveDateTime.wMonth - 1]));
+						}
+						char dbuf[40];
+						if(!monthStr.empty()) {
+							std::snprintf(dbuf, sizeof(dbuf), "%02d %s %04d %02d:%02d:%02d",
+							              (int)hdr.SaveDateTime.wDay, monthStr.c_str(),
+							              (int)hdr.SaveDateTime.wYear, (int)hdr.SaveDateTime.wHour,
+							              (int)hdr.SaveDateTime.wMinute, (int)hdr.SaveDateTime.wSecond);
+						} else {
+							std::snprintf(dbuf, sizeof(dbuf), "%02d/%02d/%04d %02d:%02d:%02d",
+							              (int)hdr.SaveDateTime.wDay, (int)hdr.SaveDateTime.wMonth,
+							              (int)hdr.SaveDateTime.wYear, (int)hdr.SaveDateTime.wHour,
+							              (int)hdr.SaveDateTime.wMinute, (int)hdr.SaveDateTime.wSecond);
+						}
 						autoDate = dbuf;
 					}
 				}
@@ -678,6 +698,47 @@ void RefreshGameEntries() {
 				date = WideToCleanAscii(GetSavedGameDateAndTime(s));
 			}
 			gGameEntries.push_back({ GameEntry::ActionLoadSlot, s, title, date, ok });
+		}
+	} else if(gGameTab == 1) {
+		// SAVE tab: quick-save anywhere (except on a mission / unavailable states)
+		const bool canSave = CanQuickSaveGame();
+		gGameLastCanQuickSave = canSave;
+		if(!canSave) {
+			const char *reason = CTheScripts::IsPlayerOnAMission()
+				? "SAVE UNAVAILABLE DURING MISSION"
+				: (CPad::bMissionCheatUsed ? "SAVE DISABLED (MISSION CHEAT)" : "SAVE CURRENTLY UNAVAILABLE");
+			gGameEntries.push_back({ GameEntry::ActionNone, 0, reason, "", false });
+			gGameEntries.push_back({ GameEntry::ActionSpacer, 0, "", "", false });
+		}
+		for(int s = 0; s < SLOT_COUNT; ++s) {
+			const int status = Slots[s + 1];
+			std::string title;
+			std::string date;
+			if(status == SLOT_EMPTY) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (EMPTY)", s + 1);
+				title = buf;
+				if(canSave) date = "SAVE";
+			} else if(status == SLOT_INCOMPATIBLE) {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) title = "INCOMPATIBLE SAVE";
+				if(canSave) date = "OVERWRITE";
+			} else if(status == SLOT_CORRUPTED) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (CORRUPT)", s + 1);
+				title = buf;
+				if(canSave) date = "OVERWRITE";
+			} else {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) {
+					char buf[32];
+					std::snprintf(buf, sizeof(buf), "SAVE SLOT %d", s + 1);
+					title = buf;
+				}
+				date = WideToCleanAscii(GetSavedGameDateAndTime(s));
+				if(date.empty() && canSave) date = "OVERWRITE";
+			}
+			gGameEntries.push_back({ GameEntry::ActionSaveSlot, s, title, date, canSave });
 		}
 	} else {
 		// DELETE tab: manual save slots 1..8 only (no New Game, no Autosave)
@@ -1029,6 +1090,20 @@ void ExecuteModalOk() {
 		} else {
 			std::snprintf(gNotice, sizeof(gNotice), "SAVE SLOT CORRUPT OR INVALID");
 		}
+	} else if(kind == ModalSaveSlot) {
+		if(!CanQuickSaveGame()) {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "SAVE UNAVAILABLE RIGHT NOW");
+		} else if(QuickSaveToSlot(slot)) {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "SAVED TO SLOT %d", slot + 1);
+		} else {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "SAVE GAME FAILED");
+		}
 	} else if(kind == ModalDeleteSlot) {
 		if(PcSaveHelper.DeleteSlot(slot)) {
 			RefreshGameEntries();
@@ -1341,7 +1416,7 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 	case HitTarget::AppTab:
 		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 		if(gActiveApp == AppGame) {
-			gGameTab = hit.index ? 1 : 0;
+			gGameTab = std::clamp(hit.index, 0, GameTabCount - 1);
 			gGameScroll = 0;
 			gGameSelection = 0;
 			RefreshGameEntries();
@@ -1565,6 +1640,16 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 					gModal = ModalLoadSlot;
 					gModalSlot = ge.slot;
 					gModalFocus = 1;
+				} else if(ge.action == GameEntry::ActionSaveSlot) {
+					if(CanQuickSaveGame()) {
+						gModal = ModalSaveSlot;
+						gModalSlot = ge.slot;
+						gModalFocus = 1;
+					} else {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+						RefreshGameEntries();
+						std::snprintf(gNotice, sizeof(gNotice), "SAVE UNAVAILABLE RIGHT NOW");
+					}
 				} else if(ge.action == GameEntry::ActionDeleteSlot) {
 					gModal = ModalDeleteSlot;
 					gModalSlot = ge.slot;
@@ -2333,7 +2418,8 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 
 	if(gActiveApp == AppGame) {
 		if(xEdge || yEdge) {
-			gGameTab = 1 - gGameTab;
+			const int step = xEdge ? -1 : 1;
+			gGameTab = (gGameTab + GameTabCount + step) % GameTabCount;
 			gGameScroll = 0;
 			gGameSelection = 0;
 			RefreshGameEntries();
@@ -2358,6 +2444,14 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 				if(ge.action == GameEntry::ActionNewGame) { gModal = ModalNewGame; gModalFocus = 1; }
 				else if(ge.action == GameEntry::ActionLoadAutosave || ge.action == GameEntry::ActionLoadSlot) {
 					gModal = ModalLoadSlot; gModalSlot = ge.slot; gModalFocus = 1;
+				} else if(ge.action == GameEntry::ActionSaveSlot) {
+					if(CanQuickSaveGame()) {
+						gModal = ModalSaveSlot; gModalSlot = ge.slot; gModalFocus = 1;
+					} else {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+						RefreshGameEntries();
+						std::snprintf(gNotice, sizeof(gNotice), "SAVE UNAVAILABLE RIGHT NOW");
+					}
 				} else if(ge.action == GameEntry::ActionDeleteSlot) {
 					gModal = ModalDeleteSlot; gModalSlot = ge.slot; gModalFocus = 1;
 				}
@@ -2704,6 +2798,10 @@ void Update(bool blocked) {
 	}
 
 	SyncTabsWithMenuPage();
+	if(gActiveApp == AppGame && gGameTab == 1 && CanQuickSaveGame() != gGameLastCanQuickSave) {
+		RefreshGameEntries();
+		gTextureDirty = true;
+	}
 	if(gActiveApp == AppMap && gMapTracking) {
 		RecenterMapOnPlayer();
 	}
@@ -3124,6 +3222,10 @@ void Render() {
 			} else if(gModal == ModalLoadSlot) {
 				ui.modalTitle = "LOAD GAME";
 				ui.modalBody = gModalSlot == AUTOSAVE_SLOT ? "LOAD AUTOSAVE?" : ("LOAD SLOT " + std::to_string(gModalSlot + 1) + "?");
+			} else if(gModal == ModalSaveSlot) {
+				ui.modalTitle = "SAVE GAME";
+				const bool isEmpty = (gModalSlot >= 0 && gModalSlot < SLOT_COUNT && Slots[gModalSlot + 1] == SLOT_EMPTY);
+				ui.modalBody = (isEmpty ? "SAVE TO SLOT " : "OVERWRITE SLOT ") + std::to_string(gModalSlot + 1) + "?";
 			} else if(gModal == ModalDeleteSlot) {
 				ui.modalTitle = "DELETE SAVE";
 				ui.modalBody = "DELETE SLOT " + std::to_string(gModalSlot + 1) + "?";
