@@ -21,23 +21,6 @@ public sealed partial class LauncherWindow
                 : "Refresh your connected standalone headset to validate installed PC / Original Xbox variants, ASTC texture cache, and Upstate Liberty mode.",
                 "caption")));
 
-        var pcvrBtn = MakeButton("Current PCVR Install", () =>
-        {
-            appearanceTarget = hostPcvr;
-            appearanceStatusBanner = null;
-            RefreshPcvrAssetState();
-            Render();
-        }, isPcvr ? "tab-active" : "tab-idle");
-        var questBtn = MakeButton("Standalone Headset", () =>
-        {
-            appearanceTarget = GameTarget.Quest;
-            appearanceTab = AppearanceTab.BaseAndMode;
-            appearanceStatusBanner = null;
-            Render();
-        }, !isPcvr ? "tab-active" : "tab-idle");
-
-        var toggleBox = MakeSegmentedBox(pcvrBtn, questBtn);
-
         Control refreshBtn = isPcvr
             ? MakeButton("↻ Refresh", () =>
             {
@@ -48,7 +31,29 @@ public sealed partial class LauncherWindow
             : MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync, "accent");
         refreshBtn.IsEnabled = !IsBusy;
 
-        var headerRight = HStack(8, toggleBox, refreshBtn);
+        StackPanel headerRight;
+        if (IsFullMode)
+        {
+            var pcvrBtn = MakeButton("Current PCVR Install", () =>
+            {
+                appearanceTarget = hostPcvr;
+                appearanceStatusBanner = null;
+                RefreshPcvrAssetState();
+                Render();
+            }, isPcvr ? "tab-active" : "tab-idle");
+            var questBtn = MakeButton("Standalone Headset", () =>
+            {
+                appearanceTarget = GameTarget.Quest;
+                appearanceTab = AppearanceTab.BaseAndMode;
+                appearanceStatusBanner = null;
+                Render();
+            }, !isPcvr ? "tab-active" : "tab-idle");
+            headerRight = HStack(8, MakeSegmentedBox(pcvrBtn, questBtn), refreshBtn);
+        }
+        else
+        {
+            headerRight = HStack(8, refreshBtn);
+        }
         headerRight.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(headerRight, 1);
         header.Children.Add(headerRight);
@@ -136,10 +141,15 @@ public sealed partial class LauncherWindow
                 activeVariant is not null ? "pill-cyan" : "pill-muted"));
         titleRow.Children.Add(badges);
 
-        var buildLink = MakeButton("Install Variants in Build & Install →", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall));
-        buildLink.IsEnabled = !IsBusy;
-        Grid.SetColumn(buildLink, 1);
-        titleRow.Children.Add(buildLink);
+        if (IsFullMode || (IsStandaloneOnly && HasSourceKit))
+        {
+            var buildLink = MakeButton(
+                IsStandaloneOnly ? "Install Variants in Build & Deploy →" : "Install Variants in Build & Install →",
+                () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall));
+            buildLink.IsEnabled = !IsBusy;
+            Grid.SetColumn(buildLink, 1);
+            titleRow.Children.Add(buildLink);
+        }
 
         // Two side-by-side variant status & selector tiles
         var tilesGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 12 };
@@ -150,11 +160,16 @@ public sealed partial class LauncherWindow
                 ? (isPcvr ? "Prepare PCVR data in Build & Install." : "Press Refresh Headset to check.")
                 : pcInstalled
                     ? (variants.PcLegacy ? "Legacy PC installation detected." : "Complete PC Classic variant validated.")
-                    : "Not installed. Install from your PC GTA III folder in Build & Install.",
+                    : (IsPcvrPortable
+                        ? "Not installed yet. Install directly from your local GTA III PC folder."
+                        : "Not installed. Install from your PC GTA III folder in Build & Install."),
             installed: pcInstalled,
             active: activeVariant == "pc",
-            canSelect: !IsBusy && pcInstalled && activeVariant != "pc",
-            onSelect: () => isPcvr ? SwitchPcvrVariantAsync("pc") : SwitchHeadsetVariantAsync("pc"));
+            canSelect: !IsBusy && (pcInstalled ? activeVariant != "pc" : IsPcvrPortable),
+            actionTextOverride: !pcInstalled && IsPcvrPortable ? "Install PC Classic…" : null,
+            onSelect: () => !pcInstalled && IsPcvrPortable
+                ? InstallPortableVariantAsync("pc")
+                : (isPcvr ? SwitchPcvrVariantAsync("pc") : SwitchHeadsetVariantAsync("pc")));
 
         var xboxTile = BuildVariantOptionTile(
             title: "Original Xbox",
@@ -162,11 +177,16 @@ public sealed partial class LauncherWindow
                 ? (isPcvr ? "Prepare PCVR data in Build & Install." : "Press Refresh Headset to check.")
                 : xboxInstalled
                     ? "Complete Original Xbox variant validated (models, textures, and audio)."
-                    : "Not installed. Install from your Original Xbox GTA III US ISO in Build & Install.",
+                    : (IsPcvrPortable
+                        ? "Not installed yet. Install directly from your local Original Xbox GTA III US ISO."
+                        : "Not installed. Install from your Original Xbox GTA III US ISO in Build & Install."),
             installed: xboxInstalled,
             active: activeVariant == "xbox",
-            canSelect: !IsBusy && xboxInstalled && activeVariant != "xbox",
-            onSelect: () => isPcvr ? SwitchPcvrVariantAsync("xbox") : SwitchHeadsetVariantAsync("xbox"));
+            canSelect: !IsBusy && (xboxInstalled ? activeVariant != "xbox" : IsPcvrPortable),
+            actionTextOverride: !xboxInstalled && IsPcvrPortable ? "Install Original Xbox…" : null,
+            onSelect: () => !xboxInstalled && IsPcvrPortable
+                ? InstallPortableVariantAsync("xbox")
+                : (isPcvr ? SwitchPcvrVariantAsync("xbox") : SwitchHeadsetVariantAsync("xbox")));
 
         Grid.SetColumn(pcTile, 0);
         Grid.SetColumn(xboxTile, 1);
@@ -214,7 +234,7 @@ public sealed partial class LauncherWindow
         return Card(content);
     }
 
-    private Border BuildVariantOptionTile(string title, string description, bool installed, bool active, bool canSelect, Func<Task> onSelect)
+    private Border BuildVariantOptionTile(string title, string description, bool installed, bool active, bool canSelect, Func<Task> onSelect, string? actionTextOverride = null)
     {
         var titleBlock = new TextBlock
         {
@@ -231,10 +251,11 @@ public sealed partial class LauncherWindow
                 active ? "pill-green" : installed ? "pill-cyan" : "pill-muted"));
         header.VerticalAlignment = VerticalAlignment.Center;
 
+        var buttonText = actionTextOverride ?? (active ? "Currently Selected" : installed ? $"Use {title}" : "Not Installed");
         var actionBtn = MakeAsyncButton(
-            active ? "Currently Selected" : installed ? $"Use {title}" : "Not Installed",
+            buttonText,
             onSelect,
-            active ? null : installed ? "accent" : null);
+            active ? null : (installed || actionTextOverride is not null) ? "accent" : null);
         actionBtn.HorizontalAlignment = HorizontalAlignment.Left;
         actionBtn.IsEnabled = canSelect;
 
@@ -533,6 +554,48 @@ public sealed partial class LauncherWindow
             Padding = new Thickness(12, 10),
             Child = row
         };
+    }
+
+    private async Task InstallPortableVariantAsync(string variantId)
+    {
+        var isPc = variantId == "pc";
+        var source = isPc ? settings.GameDirectory : settings.XboxIsoPath;
+        if (isPc)
+        {
+            if (string.IsNullOrWhiteSpace(source) || GameAssetValidator.ValidatePcFolder(source) is not null)
+            {
+                source = await PickFolderAsync("Select GTA III PC installation folder (contains data, models, Audio)", source);
+                if (string.IsNullOrWhiteSpace(source)) return;
+                settings.GameDirectory = draft.GameDirectory = source;
+                TryPersistSettings(settings);
+            }
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(source) || GameAssetValidator.ValidateXboxIso(source) is not null)
+            {
+                source = await PickOpenFileAsync("Select Original Xbox GTA III US 1.0 ISO", source,
+                    [new Avalonia.Platform.Storage.FilePickerFileType("Xbox disc image") { Patterns = ["*.iso", "*.ISO"] }]);
+                if (string.IsNullOrWhiteSpace(source)) return;
+                settings.XboxIsoPath = draft.XboxIsoPath = source;
+                TryPersistSettings(settings);
+            }
+        }
+
+        var label = isPc ? "PC Classic" : "Original Xbox";
+        await RunBackgroundWorkAsync($"Installing {label} Variant", async (log, runner, token) =>
+        {
+            await PortablePcvrSetup.InstallVariantIntoPortableAsync(
+                profile,
+                settings,
+                variantId,
+                source,
+                allowUnverifiedXboxIso: false,
+                runner,
+                log,
+                token);
+            appearanceStatusBanner = $"{label} variant installed and validated. You can now switch to it anytime.";
+        });
     }
 
     private void ApplyTriPackChange(TriPackConfig updated)

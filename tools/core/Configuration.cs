@@ -171,6 +171,8 @@ public sealed record ActionOptions
     public string ReleaseLinuxSevenZip { get; set; } = "";
     public string ReleaseSevenZipLicense { get; set; } = "";
     public string ReleaseSevenZipSource { get; set; } = "";
+    public bool ReleaseIncludeUpdateArchive { get; set; } = true;
+    public bool ReleaseUpdateOnly { get; set; }
     public bool ForceReinstallAssets { get; set; }
     public bool EnableStandaloneUpdateCheck { get; set; }
 }

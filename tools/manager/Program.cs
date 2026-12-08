@@ -4,7 +4,13 @@ using Avalonia.Markup.Xaml;
 
 namespace LibertyManager;
 
-public sealed record LauncherStartupOptions(string? SettingsDirectory, string? InitialPage, bool PostUpdateBuild);
+public sealed record LauncherStartupOptions(
+    string? SettingsDirectory,
+    string? InitialPage,
+    bool PostUpdateBuild,
+    string? ProfilePath = null,
+    string? ModeOverride = null,
+    string? InstallRootOverride = null);
 
 internal static class Program
 {
@@ -33,14 +39,20 @@ internal static class Program
     {
         string? settingsDir = null;
         string? page = null;
+        string? profilePath = null;
+        string? modeOverride = null;
+        string? installRootOverride = null;
         var postUpdateBuild = false;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--settings" && i + 1 < args.Length) settingsDir = args[++i];
             else if (args[i] == "--page" && i + 1 < args.Length) page = args[++i];
             else if (args[i] == "--post-update-build") postUpdateBuild = true;
+            else if (args[i] == "--profile" && i + 1 < args.Length) profilePath = args[++i];
+            else if (args[i] == "--mode" && i + 1 < args.Length) modeOverride = args[++i];
+            else if (args[i] == "--install-root" && i + 1 < args.Length) installRootOverride = args[++i];
         }
-        return new(settingsDir, page, postUpdateBuild);
+        return new(settingsDir, page, postUpdateBuild, profilePath, modeOverride, installRootOverride);
     }
 }
 

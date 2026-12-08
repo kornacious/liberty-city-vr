@@ -9,7 +9,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
     private const string Ownership = ".portable-pcvr";
     private const string ScratchOwner = ".setup-owned";
     private const string Capability = "portable-engine/1";
-    private static readonly string[] Folders = ["app", "data", "user"];
+    private static readonly string[] Folders = ["app", "data", "user", "launcher"];
     private static readonly string[] PersonalConfigs = ["re3.ini", "vr_settings.ini", "vr_body_ik.cfg",
         "vr_cutscene_camera_anchors.cfg", "vr_cutscene_mode.cfg", "desktop-preview.cfg",
         "radio_board.ini", "vr_input_profiles.ini",
@@ -328,8 +328,22 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             if (Directory.Exists(modPath)) CuratedMods.ValidatePackage(modPath, CuratedMods.Upstate);
             token.ThrowIfCancellationRequested();
             PcvrMods.RequireStopped();
+
+            run.Report(InstallStage.Finalizing, detail: "Installing portable Liberty City VR Launcher…");
+            var stagedLauncher = Paths.Child(Scratch, "incoming/launcher");
+            var launcherProfile = new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.PcvrPortable),
+                InstallRoot = "..",
+                Target = Target.ToString(),
+                InstalledTag = ReleaseInstallers.DefaultReleaseTag(settings.Repository),
+                ToolsDirectory = "tools",
+                PortFilesDirectory = "port-files"
+            };
+            LauncherProfiles.Deploy(settings.Repository, Target, stagedLauncher, launcherProfile, token, includePortFiles: true);
+
             run.Report(InstallStage.Finalizing, detail: "Publishing installation and cleaning up temporary files…");
-            Publish(inPlaceUpdate ? ["app"] : Folders);
+            Publish(inPlaceUpdate ? ["app", "launcher"] : Folders);
         }
         catch
         {
@@ -358,6 +372,119 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         foreach (var folder in folders.Reverse())
             Directory.Move(Paths.Child(Scratch, "incoming/" + folder), Paths.Child(Root, folder));
         File.WriteAllText(Paths.Child(Scratch, "committed"), "");
+    }
+
+    /// <summary>
+    /// Installs or repairs a missing PC Classic or Original Xbox variant directly into an existing
+    /// portable PCVR installation using bundled helper tools (no compiler or full Setup kit required).
+    /// </summary>
+    public static async Task InstallVariantIntoPortableAsync(
+        ResolvedLauncherProfile profile,
+        ManagerSettings settings,
+        string variantId,
+        string sourcePath,
+        bool allowUnverifiedXboxIso,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token)
+    {
+        if (!profile.IsPcvrPortable || string.IsNullOrWhiteSpace(profile.InstallRoot))
+            throw new InvalidOperationException("Portable variant installation requires a Portable PCVR installation.");
+        var id = variantId.Trim().ToLowerInvariant();
+        if (id is not ("pc" or "xbox"))
+            throw new InvalidDataException("Unknown variant: " + variantId);
+        if (string.IsNullOrWhiteSpace(sourcePath))
+            throw new IOException(id == "pc" ? "Choose your GTA III PC folder first." : "Choose your Original Xbox GTA III US ISO first.");
+
+        PcvrMods.RequireStopped();
+        var root = profile.InstallRoot;
+        var data = Paths.Child(root, "data");
+        var variants = Paths.Child(data, "variants");
+        Directory.CreateDirectory(variants);
+
+        var scratch = Paths.Child(root, "tools/.variant-install-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            var effectiveRepo = !string.IsNullOrWhiteSpace(profile.PortFilesDirectory) &&
+                                Directory.Exists(Paths.Child(profile.PortFilesDirectory, "overlay/gamefiles"))
+                ? profile.PortFilesDirectory
+                : settings.Repository;
+
+            var local = settings with
+            {
+                Repository = effectiveRepo,
+                Workplace = scratch,
+                GameDirectory = id == "pc" ? sourcePath : settings.GameDirectory,
+                XboxIsoPath = id == "xbox" ? sourcePath : settings.XboxIsoPath
+            };
+
+            string? portFiles = null;
+            if (!string.IsNullOrWhiteSpace(profile.PortFilesDirectory) &&
+                File.Exists(Paths.Child(profile.PortFilesDirectory, PortablePortAssets.Manifest)))
+            {
+                portFiles = await PortablePortAssets.Prepare(profile.PortFilesDirectory, local, log, token);
+            }
+
+            string? converter = null;
+            if (id == "xbox")
+            {
+                converter = profile.FindBundledXboxConverter() ?? SetupKitTools.XboxConverter(settings.Repository);
+                local = await new FfmpegTools(local, runner, log).Resolve(token);
+            }
+
+            var options = new ActionOptions
+            {
+                Target = profile.DesktopTarget,
+                InstallPcVariant = id == "pc",
+                InstallXboxVariant = id == "xbox",
+                XboxIsoPath = id == "xbox" ? sourcePath : "",
+                AllowUnverifiedXboxIso = allowUnverifiedXboxIso,
+                ConvertRadioStations = false
+            };
+
+            var prepared = await VariantInstaller.Prepare(
+                local,
+                options,
+                portFiles ?? Paths.Child(effectiveRepo, "overlay/gamefiles"),
+                runner,
+                log,
+                token,
+                xboxConverter: converter,
+                portable: true);
+
+            var preparedVariant = prepared[id];
+            VariantInstaller.Validate(preparedVariant, id);
+
+            var destination = Paths.Child(variants, id);
+            var backup = Paths.Child(variants, ".backup-" + id + "-" + Guid.NewGuid().ToString("N"));
+            var existed = Directory.Exists(destination);
+            if (existed) Directory.Move(destination, backup);
+            try
+            {
+                Directory.Move(preparedVariant, destination);
+                if (existed) RemoveTree(backup);
+            }
+            catch
+            {
+                if (existed && !Directory.Exists(destination) && Directory.Exists(backup))
+                    Directory.Move(backup, destination);
+                throw;
+            }
+
+            File.WriteAllText(Paths.Child(variants, "MANAGED.txt"), "Liberty City VR complete variants v1\n");
+            File.WriteAllText(Paths.Child(data, ".libertyvr-pcvr-data"), "Liberty City VR local Windows data v1\n");
+            if (Directory.Exists(Paths.Child(effectiveRepo, "overlay/gamefiles")))
+                Workflows.RefreshWindowsPortFiles(effectiveRepo, data, token);
+            log.Write($"Installed complete {(id == "pc" ? "PC Classic" : "Original Xbox")} variant into portable PCVR installation.");
+        }
+        finally
+        {
+            if (Directory.Exists(scratch))
+            {
+                try { RemoveTree(scratch); } catch (IOException) { }
+            }
+        }
     }
 
     private static void CopyLegacyData(string source, string data, CancellationToken token)

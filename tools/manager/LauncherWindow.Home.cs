@@ -70,11 +70,11 @@ public sealed partial class LauncherWindow
                 new TextBlock { Text = "LAUNCHER", FontSize = 12, LineHeight = 16, FontWeight = Avalonia.Media.FontWeight.Bold, Foreground = BrushRes("CyanBrush"), LetterSpacing = 2.8, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 3) }));
         brandRow.Children.Add(titleBlock);
 
-        if (updateOverview is { HasUpdateForSelectedChannel: true, UpdateBannerText: { Length: > 0 } banner })
+        if (AvailableUpdateBannerText() is { Length: > 0 } banner)
         {
             var updateBtn = new Button
             {
-                Content = Pill(banner, settings.UpdateChannel == UpdateChannel.BleedingEdge ? "pill-cyan" : "pill-amber"),
+                Content = Pill(banner, !IsPcvrPortable && settings.UpdateChannel == UpdateChannel.BleedingEdge ? "pill-cyan" : "pill-amber"),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Padding = new Thickness(0),
@@ -84,45 +84,54 @@ public sealed partial class LauncherWindow
             brandRow.Children.Add(updateBtn);
         }
 
-        // Right controls: Target Switcher + Configuration + Settings
+        // Right controls: Target Switcher (Full mode only) + Configuration + Settings
         var desktopName = OperatingSystem.IsLinux() ? "Linux PCVR" : "Windows PCVR";
-        var pcvrTab = MakeButton(desktopName, () =>
-        {
-            if (launcherTarget == PcvrWorkflow.HostTarget) return;
-            launcherTarget = PcvrWorkflow.HostTarget;
-            settings.LauncherTarget = launcherTarget;
-            TryPersistSettings(settings);
-            RefreshDiscoveredBuilds();
-            Render();
-        }, isPcvr ? "tab-active" : "tab-idle");
-        pcvrTab.MinWidth = 126;
-
-        var standaloneTab = MakeButton("Standalone Headset", () =>
-        {
-            if (launcherTarget == GameTarget.Quest) return;
-            launcherTarget = GameTarget.Quest;
-            settings.LauncherTarget = launcherTarget;
-            TryPersistSettings(settings);
-            Render();
-        }, !isPcvr ? "tab-active" : "tab-idle");
-        standaloneTab.MinWidth = 152;
-
-        var targetSwitcher = new Border
-        {
-            Background = BrushRes("InputAutoBrush"),
-            BorderBrush = BrushRes("LineBrush"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(3),
-            Child = HStack(4, pcvrTab, standaloneTab)
-        };
-
-        var configBtn = MakeButton("Configuration", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall));
+        var defaultConfigSection = IsFullMode ? ConfigSection.BuildAndInstall : ConfigSection.Appearance;
+        var configBtn = MakeButton("Configuration", () => NavigateTo(LauncherViewMode.Configuration, defaultConfigSection));
         var settingsBtn = MakeButton("Settings", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Settings));
         configBtn.IsEnabled = !IsBusy;
         settingsBtn.IsEnabled = !IsBusy;
 
-        var topRight = HStack(10, targetSwitcher, configBtn, settingsBtn);
+        StackPanel topRight;
+        if (IsFullMode)
+        {
+            var pcvrTab = MakeButton(desktopName, () =>
+            {
+                if (launcherTarget == PcvrWorkflow.HostTarget) return;
+                launcherTarget = PcvrWorkflow.HostTarget;
+                settings.LauncherTarget = launcherTarget;
+                TryPersistSettings(settings);
+                RefreshDiscoveredBuilds();
+                Render();
+            }, isPcvr ? "tab-active" : "tab-idle");
+            pcvrTab.MinWidth = 126;
+
+            var standaloneTab = MakeButton("Standalone Headset", () =>
+            {
+                if (launcherTarget == GameTarget.Quest) return;
+                launcherTarget = GameTarget.Quest;
+                settings.LauncherTarget = launcherTarget;
+                TryPersistSettings(settings);
+                Render();
+            }, !isPcvr ? "tab-active" : "tab-idle");
+            standaloneTab.MinWidth = 152;
+
+            var targetSwitcher = new Border
+            {
+                Background = BrushRes("InputAutoBrush"),
+                BorderBrush = BrushRes("LineBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(3),
+                Child = HStack(4, pcvrTab, standaloneTab)
+            };
+            topRight = HStack(10, targetSwitcher, configBtn, settingsBtn);
+        }
+        else
+        {
+            var modePill = Pill(IsPcvrPortable ? $"Portable {desktopName}" : "Standalone Headset Companion", "pill-cyan");
+            topRight = HStack(10, modePill, configBtn, settingsBtn);
+        }
         topRight.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(brandRow, 0);
         Grid.SetColumn(topRight, 1);
@@ -166,7 +175,14 @@ public sealed partial class LauncherWindow
         if (isPcvr)
         {
             var validCount = discoveredBuilds.Count(b => b.Error is null);
-            statusStrip.Children.Add(MakeStatusChip("Installed Builds:", validCount > 0 ? $"{validCount} tracked" : "Not built yet", validCount > 0 ? "GreenBrush" : "AmberBrush"));
+            if (IsPcvrPortable)
+            {
+                statusStrip.Children.Add(MakeStatusChip("Portable Install:", validCount > 0 ? CurrentVersionTag : "App missing", validCount > 0 ? "GreenBrush" : "AmberBrush"));
+            }
+            else
+            {
+                statusStrip.Children.Add(MakeStatusChip("Installed Builds:", validCount > 0 ? $"{validCount} tracked" : "Not built yet", validCount > 0 ? "GreenBrush" : "AmberBrush"));
+            }
 
             var variantLabel = pcvrAssets?.Variants.ActiveDisplayName ?? "Not installed";
             var variantDot = pcvrAssets?.Variants.AnyInstalled == true ? "GreenBrush" : "AmberBrush";
@@ -206,11 +222,13 @@ public sealed partial class LauncherWindow
         var leftCol = VStack(12, targetBadge, headline, subtitle, statusStrip, preLaunchCard);
         leftCol.VerticalAlignment = VerticalAlignment.Center;
 
-        // Right Quick Access Card (identical size across both targets)
-        var channelText = settings.UpdateChannel == UpdateChannel.BleedingEdge ? "Bleeding Edge (main)" : "Tagged (≥ v0.9.11)";
+        // Right Quick Access Card (identical size across all modes)
+        var channelText = IsPcvrPortable
+            ? "GitHub Releases (≥ v0.9.11)"
+            : settings.UpdateChannel == UpdateChannel.BleedingEdge ? "Bleeding Edge (main)" : "Tagged (≥ v0.9.11)";
         var qaHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         qaHeader.Children.Add(Copy("QUICK ACCESS", "section"));
-        var chanLabel = Copy("Channel: " + channelText, "dim");
+        var chanLabel = Copy(IsPcvrPortable ? "Updates: " + channelText : "Channel: " + channelText, "dim");
         Grid.SetColumn(chanLabel, 1);
         qaHeader.Children.Add(chanLabel);
 
@@ -221,16 +239,41 @@ public sealed partial class LauncherWindow
             ColumnSpacing = 10,
             RowSpacing = 10
         };
-        AddQuickTile(qaGrid, 0, 0, "Appearance & Assets",
-            isPcvr && pcvrAssets?.TriPack.Installed == true ? "PC / Xbox, Upstate & Tri-Pack III" : "PC / Xbox, Upstate & textures",
-            ConfigSection.Appearance);
-        AddQuickTile(qaGrid, 0, 1, "Curated Mods", "Install Upstate Liberty & Tri-Pack", ConfigSection.Mods);
-        AddQuickTile(qaGrid, 1, 0, "Transfer & Saves", "ZIP backup & headset sync", ConfigSection.TransferSaves);
-        AddQuickTile(qaGrid, 1, 1, "Manage Music", "Custom radio playlists", ConfigSection.ManageMusic);
-        AddQuickTile(qaGrid, 2, 0, "Version & Update",
-            updateOverview is { HasUpdateForSelectedChannel: true, UpdateBannerText: { } bt } ? bt : "Check GitHub tags / main",
-            ConfigSection.Update);
-        AddQuickTile(qaGrid, 2, 1, "Diagnostics", "OpenXR, Vulkan & logs", ConfigSection.Diagnostics);
+        var updateTileSub = AvailableUpdateBannerText() ?? (IsPcvrPortable ? "Check GitHub Releases" : "Check GitHub tags / main");
+        if (IsPcvrPortable)
+        {
+            AddQuickTile(qaGrid, 0, 0, "Appearance & Assets",
+                pcvrAssets?.TriPack.Installed == true ? "PC / Xbox, Upstate & Tri-Pack III" : "PC / Xbox & Upstate Liberty",
+                ConfigSection.Appearance);
+            AddQuickTile(qaGrid, 0, 1, "Curated Mods", "Install Upstate Liberty & Tri-Pack", ConfigSection.Mods);
+            AddQuickTile(qaGrid, 1, 0, "Transfer & Saves", "PCVR save slots & ZIP backups", ConfigSection.TransferSaves);
+            AddQuickTile(qaGrid, 1, 1, "Version & Update", updateTileSub, ConfigSection.Update);
+            AddQuickTile(qaGrid, 2, 0, "Diagnostics", "OpenXR, Vulkan & logs", ConfigSection.Diagnostics);
+            AddQuickTile(qaGrid, 2, 1, "Settings", "Game assets & install folders", ConfigSection.Settings);
+        }
+        else if (IsStandaloneOnly)
+        {
+            AddQuickTile(qaGrid, 0, 0, "Appearance & Assets", "PC / Xbox, ASTC & Upstate", ConfigSection.Appearance);
+            AddQuickTile(qaGrid, 0, 1, "Curated Mods", "Headset Upstate Liberty", ConfigSection.Mods);
+            AddQuickTile(qaGrid, 1, 0, "Manage Music", "Custom headset radio playlists", ConfigSection.ManageMusic);
+            AddQuickTile(qaGrid, 1, 1, "Transfer & Saves", "Headset saves & ZIP backups", ConfigSection.TransferSaves);
+            AddQuickTile(qaGrid, 2, 0, "Version & Update", updateTileSub, ConfigSection.Update);
+            if (HasSourceKit)
+                AddQuickTile(qaGrid, 2, 1, "Build & Deploy", "Rebuild & deploy APK via USB", ConfigSection.BuildAndInstall);
+            else
+                AddQuickTile(qaGrid, 2, 1, "Settings", "Game assets & ADB tools", ConfigSection.Settings);
+        }
+        else
+        {
+            AddQuickTile(qaGrid, 0, 0, "Appearance & Assets",
+                isPcvr && pcvrAssets?.TriPack.Installed == true ? "PC / Xbox, Upstate & Tri-Pack III" : "PC / Xbox, Upstate & textures",
+                ConfigSection.Appearance);
+            AddQuickTile(qaGrid, 0, 1, "Curated Mods", "Install Upstate Liberty & Tri-Pack", ConfigSection.Mods);
+            AddQuickTile(qaGrid, 1, 0, "Transfer & Saves", "ZIP backup & headset sync", ConfigSection.TransferSaves);
+            AddQuickTile(qaGrid, 1, 1, "Manage Music", "Custom radio playlists", ConfigSection.ManageMusic);
+            AddQuickTile(qaGrid, 2, 0, "Version & Update", updateTileSub, ConfigSection.Update);
+            AddQuickTile(qaGrid, 2, 1, "Diagnostics", "OpenXR, Vulkan & logs", ConfigSection.Diagnostics);
+        }
 
         var quickCard = Card(VStack(14, qaHeader, qaGrid));
         quickCard.VerticalAlignment = VerticalAlignment.Center;
@@ -241,7 +284,7 @@ public sealed partial class LauncherWindow
         heroGrid.Children.Add(quickCard);
         heroHost.Children.Add(heroGrid);
 
-        // 3. BOTTOM BAR: Left Corner (Vehicle Editor + Renderer Debug) | Right Side (Build + Version Selector FIRST + Play NEXT)
+        // 3. BOTTOM BAR
         var bottomBar = new Border
         {
             Background = BrushRes("SideBrush"),
@@ -251,104 +294,142 @@ public sealed partial class LauncherWindow
         };
         var bottomGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
 
-        var editorInfo = AuxiliaryBuildDetector.DetectVehicleEditor(settings, settings.Actions.GetValueOrDefault(ManagerAction.BuildVehicleEditor));
-        var renderDebugInfo = AuxiliaryBuildDetector.DetectRenderDebug(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+        Control leftCorner;
+        if (IsFullMode)
+        {
+            var editorInfo = AuxiliaryBuildDetector.DetectVehicleEditor(settings, settings.Actions.GetValueOrDefault(ManagerAction.BuildVehicleEditor));
+            var renderDebugInfo = AuxiliaryBuildDetector.DetectRenderDebug(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
 
-        var editorBtn = MakeToolCornerButton("Vehicle Editor", editorInfo.IsBuilt, () => _ = LaunchOrBuildVehicleEditorAsync());
-        var renderDebugBtn = MakeToolCornerButton("Renderer Debug", renderDebugInfo.IsBuilt, () => _ = LaunchOrBuildRenderDebugAsync());
-        editorBtn.IsEnabled = !IsBusy;
-        renderDebugBtn.IsEnabled = !IsBusy;
-
-        var leftCorner = HStack(10, editorBtn, renderDebugBtn);
+            var editorBtn = MakeToolCornerButton("Vehicle Editor", editorInfo.IsBuilt, () => _ = LaunchOrBuildVehicleEditorAsync());
+            var renderDebugBtn = MakeToolCornerButton("Renderer Debug", renderDebugInfo.IsBuilt, () => _ = LaunchOrBuildRenderDebugAsync());
+            editorBtn.IsEnabled = !IsBusy;
+            renderDebugBtn.IsEnabled = !IsBusy;
+            leftCorner = HStack(10, editorBtn, renderDebugBtn);
+        }
+        else if (IsPcvrPortable && !string.IsNullOrWhiteSpace(profile.InstallRoot))
+        {
+            var openInstallBtn = MakeButton("Open Install Folder", () => OpenLocalFolder(profile.InstallRoot));
+            openInstallBtn.MinHeight = 38;
+            var pathNote = Copy(profile.InstallRoot, "dim");
+            pathNote.VerticalAlignment = VerticalAlignment.Center;
+            leftCorner = HStack(12, openInstallBtn, pathNote);
+        }
+        else
+        {
+            var hsNote = Copy(
+                HasSourceKit ? $"Companion workplace: {settings.Workplace}" : "Standalone Headset Companion · USB ADB tools",
+                "dim");
+            hsNote.VerticalAlignment = VerticalAlignment.Center;
+            leftCorner = hsNote;
+        }
         leftCorner.VerticalAlignment = VerticalAlignment.Center;
 
-        // Right side: Build button + fixed-width Version selector FIRST + fixed-width Play/Deploy button NEXT
-        var buildBtn = MakeAsyncButton("Build", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: true));
-        buildBtn.MinWidth = 92;
-        buildBtn.MinHeight = 42;
-        buildBtn.IsEnabled = !IsBusy;
-
-        var rightControls = HStack(10, buildBtn);
+        var rightControls = HStack(10);
         rightControls.VerticalAlignment = VerticalAlignment.Center;
 
         if (isPcvr)
         {
             var validBuilds = discoveredBuilds.Where(b => b.Error is null).ToList();
-            var versionCombo = new ComboBox
+            if (IsFullMode)
             {
-                Width = 250,
-                MinHeight = 42,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                IsEnabled = !IsBusy && validBuilds.Count > 0
-            };
+                var buildBtn = MakeAsyncButton("Build", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: true));
+                buildBtn.MinWidth = 92;
+                buildBtn.MinHeight = 42;
+                buildBtn.IsEnabled = !IsBusy;
+                rightControls.Children.Add(buildBtn);
 
-            if (validBuilds.Count == 0)
-            {
-                versionCombo.Items.Add("No PCVR build installed yet");
-                versionCombo.SelectedIndex = 0;
-            }
-            else
-            {
-                var selectedIndex = 0;
-                for (var i = 0; i < validBuilds.Count; i++)
+                var versionCombo = new ComboBox
                 {
-                    versionCombo.Items.Add(validBuilds[i].Label);
-                    if (string.Equals(validBuilds[i].Directory, selectedBuildDir, Paths.Comparison))
-                        selectedIndex = i;
-                }
-                versionCombo.SelectedIndex = selectedIndex;
-                versionCombo.SelectionChanged += (_, _) =>
-                {
-                    if (versionCombo.SelectedIndex < 0 || versionCombo.SelectedIndex >= validBuilds.Count) return;
-                    selectedBuildDir = validBuilds[versionCombo.SelectedIndex].Directory;
-                    settings.SelectedPcvrVersion = selectedBuildDir;
-                    TryPersistSettings(settings);
-                    Render();
+                    Width = 250,
+                    MinHeight = 42,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    IsEnabled = !IsBusy && validBuilds.Count > 0
                 };
+
+                if (validBuilds.Count == 0)
+                {
+                    versionCombo.Items.Add("No PCVR build installed yet");
+                    versionCombo.SelectedIndex = 0;
+                }
+                else
+                {
+                    var selectedIndex = 0;
+                    for (var i = 0; i < validBuilds.Count; i++)
+                    {
+                        versionCombo.Items.Add(validBuilds[i].Label);
+                        if (string.Equals(validBuilds[i].Directory, selectedBuildDir, Paths.Comparison))
+                            selectedIndex = i;
+                    }
+                    versionCombo.SelectedIndex = selectedIndex;
+                    versionCombo.SelectionChanged += (_, _) =>
+                    {
+                        if (versionCombo.SelectedIndex < 0 || versionCombo.SelectedIndex >= validBuilds.Count) return;
+                        selectedBuildDir = validBuilds[versionCombo.SelectedIndex].Directory;
+                        settings.SelectedPcvrVersion = selectedBuildDir;
+                        TryPersistSettings(settings);
+                        Render();
+                    };
+                }
+                rightControls.Children.Add(versionCombo);
             }
 
             var playBtn = MakeAsyncButton("▶  Play", LaunchSelectedPcvrAsync, "accent");
-            playBtn.MinWidth = 148;
+            playBtn.MinWidth = IsPcvrPortable ? 188 : 148;
             playBtn.MinHeight = 42;
             playBtn.FontSize = 15;
             playBtn.IsEnabled = !IsBusy && validBuilds.Count > 0;
-
-            rightControls.Children.Add(versionCombo);
             rightControls.Children.Add(playBtn);
         }
         else
         {
-            var apkCombo = new ComboBox
+            if (HasSourceKit || IsFullMode)
             {
-                Width = 250,
-                MinHeight = 42,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                IsEnabled = !IsBusy
-            };
-            var tag = ReleaseInstallers.DefaultReleaseTag(settings.Repository);
-            apkCombo.Items.Add($"Standalone APK — {tag} (Debug)");
-            apkCombo.Items.Add($"Standalone APK — {tag} (Release signed)");
-            apkCombo.SelectedIndex = standaloneReleaseSigning ? 1 : 0;
-            apkCombo.SelectionChanged += (_, _) =>
+                var buildBtn = MakeAsyncButton("Build", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: true));
+                buildBtn.MinWidth = 92;
+                buildBtn.MinHeight = 42;
+                buildBtn.IsEnabled = !IsBusy;
+                rightControls.Children.Add(buildBtn);
+
+                var apkCombo = new ComboBox
+                {
+                    Width = 250,
+                    MinHeight = 42,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    IsEnabled = !IsBusy
+                };
+                var tag = CurrentVersionTag;
+                apkCombo.Items.Add($"Standalone APK — {tag} (Debug)");
+                apkCombo.Items.Add($"Standalone APK — {tag} (Release signed)");
+                apkCombo.SelectedIndex = standaloneReleaseSigning ? 1 : 0;
+                apkCombo.SelectionChanged += (_, _) =>
+                {
+                    standaloneReleaseSigning = apkCombo.SelectedIndex == 1;
+                    buildOptions.Release = standaloneReleaseSigning;
+                };
+
+                var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
+                var isDowngradeBlocked = standaloneInstalledApk is not null && sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode;
+                var deployBtn = MakeAsyncButton(
+                    isDowngradeBlocked ? "Downgrade Blocked" : "Deploy to Headset",
+                    () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: true, forceTarget: GameTarget.Quest),
+                    isDowngradeBlocked ? "danger" : "amber");
+                deployBtn.MinWidth = 148;
+                deployBtn.MinHeight = 42;
+                deployBtn.IsEnabled = !IsBusy && !isDowngradeBlocked;
+                if (isDowngradeBlocked && standaloneInstalledApk is not null)
+                    ToolTip.SetTip(deployBtn, $"Headset already has version {standaloneInstalledApk.VersionName} installed (newer than source {sourceName}). Android blocks APK downgrades.");
+
+                rightControls.Children.Add(apkCombo);
+                rightControls.Children.Add(deployBtn);
+            }
+            else
             {
-                standaloneReleaseSigning = apkCombo.SelectedIndex == 1;
-                buildOptions.Release = standaloneReleaseSigning;
-            };
-
-            var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
-            var isDowngradeBlocked = standaloneInstalledApk is not null && sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode;
-            var deployBtn = MakeAsyncButton(
-                isDowngradeBlocked ? "Downgrade Blocked" : "Deploy to Headset",
-                () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: true, forceTarget: GameTarget.Quest),
-                isDowngradeBlocked ? "danger" : "amber");
-            deployBtn.MinWidth = 148;
-            deployBtn.MinHeight = 42;
-            deployBtn.IsEnabled = !IsBusy && !isDowngradeBlocked;
-            if (isDowngradeBlocked && standaloneInstalledApk is not null)
-                ToolTip.SetTip(deployBtn, $"Headset already has version {standaloneInstalledApk.VersionName} installed (newer than source {sourceName}). Android blocks APK downgrades.");
-
-            rightControls.Children.Add(apkCombo);
-            rightControls.Children.Add(deployBtn);
+                var refreshBottom = MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync, "accent");
+                refreshBottom.MinWidth = 180;
+                refreshBottom.MinHeight = 42;
+                refreshBottom.IsEnabled = !IsBusy;
+                rightControls.Children.Add(refreshBottom);
+            }
         }
 
         Grid.SetColumn(leftCorner, 0);

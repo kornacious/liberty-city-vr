@@ -264,16 +264,22 @@ public sealed partial class LauncherWindow
             VerticalAlignment = VerticalAlignment.Center,
             Child = HStack(4, classicBtn, upstateBtn)
         };
-        var topRight = HStack(10, profileBox, reconnectBtn);
+        var topRight = IsPcvrPortable
+            ? HStack(10, profileBox)
+            : HStack(10, profileBox, reconnectBtn);
         topRight.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(topRight, 1);
         header.Children.Add(topRight);
 
         // Resolved PC save folder card
         var folderGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
-        var folderHeading = string.IsNullOrWhiteSpace(customSaveFolder)
-            ? $"ACTIVE PCVR SAVE FOLDER ({(saveProfile == SaveProfile.Upstate ? "UPSTATE LIBERTY" : "CLASSIC / XBOX")} — AUTO-RESOLVED)"
-            : "CUSTOM PC SAVE FOLDER OVERRIDE";
+        var folderHeading = IsStandaloneOnly
+            ? (string.IsNullOrWhiteSpace(customSaveFolder)
+                ? "LOCAL PC TRANSFER / BACKUP FOLDER (DEFAULT)"
+                : "LOCAL PC TRANSFER / BACKUP FOLDER")
+            : string.IsNullOrWhiteSpace(customSaveFolder)
+                ? $"ACTIVE PCVR SAVE FOLDER ({(saveProfile == SaveProfile.Upstate ? "UPSTATE LIBERTY" : "CLASSIC / XBOX")} — AUTO-RESOLVED)"
+                : "CUSTOM PC SAVE FOLDER OVERRIDE";
         folderGrid.Children.Add(VStack(3, Copy(folderHeading, "section"), Copy(saveDir, "mono")));
         var customFolderBtn = MakeAsyncButton("Custom Folder…", async () =>
         {
@@ -295,50 +301,17 @@ public sealed partial class LauncherWindow
         selAll.MinHeight = clrAll.MinHeight = 28;
         selAll.Padding = clrAll.Padding = new Thickness(10, 3);
 
-        // DUAL SAVE SLOTS VIEW: Left = PCVR Save Slots | Right = Standalone Headset Save Slots
-        var dualGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 14 };
-
-        // Left: PCVR Slots
+        // Left: PCVR / Local Backup Slots
         var pcHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        pcHeader.Children.Add(Copy($"PCVR SAVE SLOTS ({selectedSaveSlots.Count} selected)", "section"));
+        pcHeader.Children.Add(Copy($"{(IsStandaloneOnly ? "LOCAL PC FOLDER SLOTS" : "PCVR SAVE SLOTS")} ({selectedSaveSlots.Count} selected)", "section"));
         var pcSelBtns = HStack(6, selAll, clrAll);
         Grid.SetColumn(pcSelBtns, 1);
         pcHeader.Children.Add(pcSelBtns);
         var pcSlotGrid = BuildSaveSlotGrid(pcSlotInfos, interactive: true, expectedProfile: saveProfile, isHeadset: false);
         var pcCard = Card(VStack(10, pcHeader, pcSlotGrid));
 
-        // Right: Standalone Headset Slots (disabled unless connected!)
-        var headsetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var hsTitle = Copy("STANDALONE HEADSET SAVE SLOTS", "section");
-        hsTitle.VerticalAlignment = VerticalAlignment.Center;
-        headsetHeader.Children.Add(hsTitle);
-        var headsetBadge = headsetSavesChecking
-            ? Pill("Checking…", "pill-cyan")
-            : headsetSavesConnected
-                ? Pill(headsetSavesStatus ?? "Connected", "pill-green")
-                : Pill(headsetSavesStatus ?? "Disconnected", "pill-muted");
-        Grid.SetColumn(headsetBadge, 1);
-        headsetHeader.Children.Add(headsetBadge);
-
-        var headsetSlotsToRender = headsetSaveSlots ?? Enumerable.Range(1, 9)
-            .Select(s => new SaveSlotInfo(s, SaveTransfer.FileName(s), SaveTransfer.SlotLabel(s), false, null, 0, false))
-            .ToArray();
-        var headsetSlotGrid = BuildSaveSlotGrid(headsetSlotsToRender, interactive: headsetSavesConnected, expectedProfile: null, isHeadset: true);
-        var headsetContent = VStack(10, headsetHeader, headsetSlotGrid);
-        if (!headsetSavesConnected)
-        {
-            headsetContent.Children.Add(Copy("No authorized standalone headset detected. Connect your headset over USB and click Refresh / Reconnect Headset to inspect headset saves and enable transfers.", "dim"));
-        }
-        var headsetSlotsCard = Card(headsetContent);
-        headsetSlotsCard.Opacity = headsetSavesConnected ? 1.0 : 0.58;
-
-        Grid.SetColumn(pcCard, 0);
-        Grid.SetColumn(headsetSlotsCard, 1);
-        dualGrid.Children.Add(pcCard);
-        dualGrid.Children.Add(headsetSlotsCard);
-
-        // Bottom 2 cards: ZIP Backup & Restore | Headset <-> PC Transfer
-        var actionsSplit = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 14 };
+        Control slotsSection;
+        Control actionsSection;
 
         var exportSelBtn = MakeAsyncButton("Export Selected (.zip)", () => ExportSavesZipAsync(exportAll: false));
         var exportAllBtn = MakeAsyncButton("Export All (.zip)", () => ExportSavesZipAsync(exportAll: true));
@@ -354,38 +327,79 @@ public sealed partial class LauncherWindow
         zipBtns.Children.Add(importZipBtn);
 
         var zipCard = Card(VStack(10,
-            Copy("ZIP BACKUP & RESTORE (PCVR)", "section"),
+            Copy(IsStandaloneOnly ? "ZIP BACKUP & RESTORE (LOCAL FOLDER)" : "ZIP BACKUP & RESTORE (PCVR)", "section"),
             Copy("Export selected slots or all occupied saves to a .zip archive. Importing warns only if target slots are occupied.", "caption"),
             zipBtns));
 
-        var qToPc = new RadioButton { GroupName = "SaveDir", Content = "Headset → PC", IsChecked = saveDirection == SaveTransferDirection.QuestToPc, IsEnabled = headsetSavesConnected && !IsBusy };
-        var pcToQ = new RadioButton { GroupName = "SaveDir", Content = "PC → Headset", IsChecked = saveDirection == SaveTransferDirection.PcToQuest, IsEnabled = headsetSavesConnected && !IsBusy };
-        qToPc.IsCheckedChanged += (_, _) => { if (qToPc.IsChecked == true) saveDirection = SaveTransferDirection.QuestToPc; };
-        pcToQ.IsCheckedChanged += (_, _) => { if (pcToQ.IsChecked == true) saveDirection = SaveTransferDirection.PcToQuest; };
-        var transferBtn = MakeAsyncButton("Transfer Selected Slots", TransferSavesHeadsetAsync, headsetSavesConnected ? "accent" : null);
-        transferBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        transferBtn.IsEnabled = headsetSavesConnected && !IsBusy;
+        if (IsPcvrPortable)
+        {
+            slotsSection = pcCard;
+            actionsSection = zipCard;
+        }
+        else
+        {
+            var headsetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var hsTitle = Copy("STANDALONE HEADSET SAVE SLOTS", "section");
+            hsTitle.VerticalAlignment = VerticalAlignment.Center;
+            headsetHeader.Children.Add(hsTitle);
+            var headsetBadge = headsetSavesChecking
+                ? Pill("Checking…", "pill-cyan")
+                : headsetSavesConnected
+                    ? Pill(headsetSavesStatus ?? "Connected", "pill-green")
+                    : Pill(headsetSavesStatus ?? "Disconnected", "pill-muted");
+            Grid.SetColumn(headsetBadge, 1);
+            headsetHeader.Children.Add(headsetBadge);
 
-        var headsetTransferCard = Card(VStack(10,
-            Copy("HEADSET ↔ PC TRANSFER", "section"),
-            HStack(16, qToPc, pcToQ),
-            transferBtn,
-            Copy(headsetSavesConnected
-                ? "Close the game before transferring. Existing destination saves are backed up automatically."
-                : "Connect an authorized headset and click Refresh / Reconnect Headset to enable transfers.", "dim")));
-        headsetTransferCard.Opacity = headsetSavesConnected ? 1.0 : 0.62;
+            var headsetSlotsToRender = headsetSaveSlots ?? Enumerable.Range(1, 9)
+                .Select(s => new SaveSlotInfo(s, SaveTransfer.FileName(s), SaveTransfer.SlotLabel(s), false, null, 0, false))
+                .ToArray();
+            var headsetSlotGrid = BuildSaveSlotGrid(headsetSlotsToRender, interactive: headsetSavesConnected, expectedProfile: null, isHeadset: true);
+            var headsetContent = VStack(10, headsetHeader, headsetSlotGrid);
+            if (!headsetSavesConnected)
+            {
+                headsetContent.Children.Add(Copy("No authorized standalone headset detected. Connect your headset over USB and click Refresh / Reconnect Headset to inspect headset saves and enable transfers.", "dim"));
+            }
+            var headsetSlotsCard = Card(headsetContent);
+            headsetSlotsCard.Opacity = headsetSavesConnected ? 1.0 : 0.58;
 
-        Grid.SetColumn(zipCard, 0);
-        Grid.SetColumn(headsetTransferCard, 1);
-        actionsSplit.Children.Add(zipCard);
-        actionsSplit.Children.Add(headsetTransferCard);
+            var dualGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 14 };
+            Grid.SetColumn(pcCard, 0);
+            Grid.SetColumn(headsetSlotsCard, 1);
+            dualGrid.Children.Add(pcCard);
+            dualGrid.Children.Add(headsetSlotsCard);
+            slotsSection = dualGrid;
+
+            var qToPc = new RadioButton { GroupName = "SaveDir", Content = "Headset → PC", IsChecked = saveDirection == SaveTransferDirection.QuestToPc, IsEnabled = headsetSavesConnected && !IsBusy };
+            var pcToQ = new RadioButton { GroupName = "SaveDir", Content = "PC → Headset", IsChecked = saveDirection == SaveTransferDirection.PcToQuest, IsEnabled = headsetSavesConnected && !IsBusy };
+            qToPc.IsCheckedChanged += (_, _) => { if (qToPc.IsChecked == true) saveDirection = SaveTransferDirection.QuestToPc; };
+            pcToQ.IsCheckedChanged += (_, _) => { if (pcToQ.IsChecked == true) saveDirection = SaveTransferDirection.PcToQuest; };
+            var transferBtn = MakeAsyncButton("Transfer Selected Slots", TransferSavesHeadsetAsync, headsetSavesConnected ? "accent" : null);
+            transferBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            transferBtn.IsEnabled = headsetSavesConnected && !IsBusy;
+
+            var headsetTransferCard = Card(VStack(10,
+                Copy("HEADSET ↔ PC TRANSFER", "section"),
+                HStack(16, qToPc, pcToQ),
+                transferBtn,
+                Copy(headsetSavesConnected
+                    ? "Close the game before transferring. Existing destination saves are backed up automatically."
+                    : "Connect an authorized headset and click Refresh / Reconnect Headset to enable transfers.", "dim")));
+            headsetTransferCard.Opacity = headsetSavesConnected ? 1.0 : 0.62;
+
+            var actionsSplit = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 14 };
+            Grid.SetColumn(zipCard, 0);
+            Grid.SetColumn(headsetTransferCard, 1);
+            actionsSplit.Children.Add(zipCard);
+            actionsSplit.Children.Add(headsetTransferCard);
+            actionsSection = actionsSplit;
+        }
 
         var page = VStack(14, header);
         if (!string.IsNullOrWhiteSpace(saveStatusBanner))
             page.Children.Add(Card(Copy(saveStatusBanner, "caption"), "card-subtle"));
         page.Children.Add(Card(folderGrid));
-        page.Children.Add(dualGrid);
-        page.Children.Add(actionsSplit);
+        page.Children.Add(slotsSection);
+        page.Children.Add(actionsSection);
         return page;
     }
 

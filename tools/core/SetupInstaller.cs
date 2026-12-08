@@ -19,7 +19,7 @@ public enum SetupCheckStatus { Ready, Automatic, NeedsAttention }
 
 public sealed record InstallStep(InstallStage Stage, string Title);
 public sealed record InstallProgress(InstallStage Stage, int Completed = 0, int Total = 0, bool CountingFiles = false, string? Detail = null);
-public sealed record InstallResult(InstallStatus Status, InstallStage Stage, bool Built, string Message, string? InstallFolder = null);
+public sealed record InstallResult(InstallStatus Status, InstallStage Stage, bool Built, string Message, string? InstallFolder = null, string? LauncherDirectory = null);
 public sealed record SetupCheck(string Title, string Message, SetupCheckStatus Status);
 public sealed record SetupReadiness(IReadOnlyList<SetupCheck> Checks, bool NeedsAndroidConsent)
 {
@@ -337,7 +337,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
     {
         var run = new InstallRun(progress);
         run.Report(InstallStage.CheckingSetup, detail: "Checking setup requirements and tools…");
-        InstallResult Result(InstallStatus status, string message) => new(status, run.Stage, run.Built, message, run.OutputPath);
+        InstallResult Result(InstallStatus status, string message, string? launcherDir = null) => new(status, run.Stage, run.Built, message, run.OutputPath, launcherDir);
         try
         {
             var readiness = await Check(selection, token);
@@ -349,7 +349,8 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             if (options.Target != GameTarget.Quest)
             {
                 await new PortablePcvrSetup(local, selection, log).Install(options, run, token);
-                return Result(InstallStatus.Installed, "Connect your headset through your PCVR software, then open Liberty City VR from the install folder.");
+                var launcherDir = run.OutputPath is not null ? Paths.Child(run.OutputPath, "launcher") : null;
+                return Result(InstallStatus.Installed, "Connect your headset through your PCVR software, then open Liberty City VR Launcher from the install folder or desktop shortcut.", launcherDir);
             }
             Directory.CreateDirectory(local.Workplace);
             // Setup windows sharing a workplace must not install over each other.
@@ -366,7 +367,28 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 installUpstate: selection.InstallUpstate, upstateArchive: selection.UpstateArchive);
             if (!run.Installed)
                 return Result(InstallStatus.HeadsetPending, "Connect your Quest 3, Quest 2, or Pico 4 / 4 Pro, accept USB debugging inside the headset, then retry.");
-            return Result(InstallStatus.Installed, "Open the app library on your headset (Unknown Sources on Quest, or Unknown on Pico), and open Liberty City VR.");
+
+            var headsetLauncherDir = Paths.Child(local.Workplace, "HeadsetLauncher");
+            try
+            {
+                run.Report(InstallStage.Finalizing, detail: "Installing Standalone Headset Launcher…");
+                var headsetProfile = new LauncherProfile
+                {
+                    Mode = nameof(LauncherMode.StandaloneHeadset),
+                    Workplace = "..",
+                    Repository = local.Repository,
+                    InstalledTag = ReleaseInstallers.DefaultReleaseTag(local.Repository),
+                    ToolsDirectory = "tools"
+                };
+                LauncherProfiles.Deploy(local.Repository, DesktopTarget, headsetLauncherDir, headsetProfile, token);
+                log.Write("Installed Standalone Headset Launcher: " + headsetLauncherDir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log.Write("Could not deploy Standalone Headset Launcher: " + ex.Message);
+                headsetLauncherDir = null;
+            }
+            return Result(InstallStatus.Installed, "Open the app library on your headset (Unknown Sources on Quest, or Unknown on Pico), and open Liberty City VR.", headsetLauncherDir);
         }
         catch (SeveralHeadsetsException)
         {

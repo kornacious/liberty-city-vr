@@ -376,16 +376,31 @@ public sealed partial class SetupWindow : Window
                         try
                         {
                             await PcvrShortcuts.CreatePortable(folder, target, CancellationToken.None);
-                            status.Text = "Desktop shortcut created.";
+                            status.Text = "Desktop shortcut to Liberty City VR Launcher created.";
                         }
                         catch (Exception exception) { status.Text = "Couldn’t create the shortcut. " + exception.Message; }
                     }, HorizontalAlignment.Left));
                     Page.Children.Add(status);
                 }
             }
+            if (Quest && result.Status == InstallStatus.Installed && result.LauncherDirectory is { } headsetLauncherDir && Directory.Exists(headsetLauncherDir))
+            {
+                Page.Children.Add(Link("Open Headset Launcher folder", headsetLauncherDir));
+                var hsShortcutStatus = Copy("", "caption");
+                Page.Children.Add(ButtonFor("Create desktop shortcut to Headset Launcher", async () =>
+                {
+                    try
+                    {
+                        await PcvrShortcuts.CreateHeadsetLauncherShortcut(headsetLauncherDir, CancellationToken.None);
+                        hsShortcutStatus.Text = "Desktop shortcut to Liberty City VR Headset Launcher created.";
+                    }
+                    catch (Exception exception) { hsShortcutStatus.Text = "Couldn’t create the shortcut. " + exception.Message; }
+                }, HorizontalAlignment.Left));
+                Page.Children.Add(hsShortcutStatus);
+            }
             if (result.Status == InstallStatus.Installed)
             {
-                AddLauncherButton(Page);
+                AddLauncherButton(Page, result.LauncherDirectory);
             }
             if (logPath is not null && File.Exists(logPath)) Page.Children.Add(Link("Open setup log", logPath));
             return;
@@ -480,35 +495,40 @@ public sealed partial class SetupWindow : Window
         return start;
     }
 
-    private void AddLauncherButton(StackPanel container)
+    private void AddLauncherButton(StackPanel container, string? preferredLauncherDir = null)
     {
-        var launcherExe = ResolveLauncherExecutable();
+        var launcherExe = ResolveLauncherExecutable(preferredLauncherDir);
         if (launcherExe is null) return;
+        var launcherLabel = Quest && !string.IsNullOrWhiteSpace(preferredLauncherDir)
+            ? "Open Headset Launcher"
+            : "Open Liberty City VR Launcher";
         var launcherStatus = Copy("", "caption");
         launcherStatus.IsVisible = false;
-        container.Children.Add(ButtonFor("Open Liberty City VR Launcher", () =>
+        container.Children.Add(ButtonFor(launcherLabel, () =>
         {
             try
             {
-                Process.Start(new ProcessStartInfo(launcherExe) { WorkingDirectory = settings.Repository, UseShellExecute = true })?.Dispose();
-                launcherStatus.Text = "Opened Liberty City VR Launcher.";
+                var workingDir = Path.GetDirectoryName(launcherExe) ?? settings.Repository;
+                Process.Start(new ProcessStartInfo(launcherExe) { WorkingDirectory = workingDir, UseShellExecute = true })?.Dispose();
+                launcherStatus.Text = $"Opened {launcherLabel.Replace("Open ", "")}.";
             }
-            catch (Exception exception) { launcherStatus.Text = "Couldn’t launch Liberty City VR Launcher. " + exception.Message; }
+            catch (Exception exception) { launcherStatus.Text = $"Couldn’t launch {launcherLabel.Replace("Open ", "")}. " + exception.Message; }
             launcherStatus.IsVisible = true;
             return Task.CompletedTask;
         }, HorizontalAlignment.Left));
         container.Children.Add(launcherStatus);
     }
 
-    private string? ResolveLauncherExecutable()
+    private string? ResolveLauncherExecutable(string? preferredLauncherDir = null)
     {
         var exeName = OperatingSystem.IsWindows() ? "LibertyVRLauncher.exe" : "LibertyVRLauncher";
-        foreach (var candidate in new[]
-        {
-            Path.Combine(AppContext.BaseDirectory, exeName),
-            Path.Combine(settings.Repository, "Setup", exeName),
-            Path.Combine(settings.Repository, OperatingSystem.IsWindows() ? "LAUNCHER.bat" : "LAUNCHER.sh")
-        })
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(preferredLauncherDir))
+            candidates.Add(Path.Combine(preferredLauncherDir, exeName));
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, exeName));
+        candidates.Add(Path.Combine(settings.Repository, "Setup", exeName));
+        candidates.Add(Path.Combine(settings.Repository, OperatingSystem.IsWindows() ? "LAUNCHER.bat" : "LAUNCHER.sh"));
+        foreach (var candidate in candidates)
         {
             if (File.Exists(candidate)) return candidate;
         }

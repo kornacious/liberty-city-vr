@@ -163,11 +163,15 @@ jobs:
 
           win_name = f"Liberty-City-VR-{tag}-Windows-PCVR-x64.zip"
           linux_name = f"Liberty-City-VR-{tag}-Linux-PCVR-x64-experimental.tar.gz"
+          win_update_name = f"Liberty-City-VR-{tag}-Windows-PCVR-x64-update.zip"
+          linux_update_name = f"Liberty-City-VR-{tag}-Linux-PCVR-x64-update.tar.gz"
 
-          def read_sha(file_name: str) -> str:
+          def read_sha(file_name: str, required: bool = True) -> str | None:
               sha_path = assets / (file_name + ".sha256")
               if not sha_path.is_file():
-                  raise SystemExit(f"Missing checksum file: {sha_path}")
+                  if required:
+                      raise SystemExit(f"Missing checksum file: {sha_path}")
+                  return None
               token = sha_path.read_text(encoding="ascii").strip().split()[0]
               if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
                   raise SystemExit(f"Invalid SHA-256 in {sha_path}: {token!r}")
@@ -175,6 +179,8 @@ jobs:
 
           win_sha = read_sha(win_name)
           linux_sha = read_sha(linux_name)
+          win_update_sha = read_sha(win_update_name, required=False)
+          linux_update_sha = read_sha(linux_update_name, required=False)
 
           changelog_text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
           heading_re = re.compile(rf"(?m)^##\s+{re.escape(ver)}\b.*$")
@@ -205,6 +211,24 @@ jobs:
               f"  - SHA-256: `{win_sha}`",
               f"- **Linux PCVR (Experimental) + Standalone Setup Kit (`linux-x64`)**: `{linux_name}`",
               f"  - SHA-256: `{linux_sha}`",
+          ])
+          if win_update_sha or linux_update_sha:
+              lines.extend([
+                  "",
+                  "### Lightweight PCVR Update Archives (app + launcher only, no game data or saves)",
+                  "",
+              ])
+              if win_update_sha:
+                  lines.extend([
+                      f"- **Windows PCVR Update (`win-x64`)**: `{win_update_name}`",
+                      f"  - SHA-256: `{win_update_sha}`",
+                  ])
+              if linux_update_sha:
+                  lines.extend([
+                      f"- **Linux PCVR Update (`linux-x64`)**: `{linux_update_name}`",
+                      f"  - SHA-256: `{linux_update_sha}`",
+                  ])
+          lines.extend([
               "",
               f"Full changelog: [CHANGELOG.md](https://github.com/{repo}/blob/main/CHANGELOG.md#{anchor})",
               f"Platform scope & validation boundaries: [PLATFORMS.md](https://github.com/{repo}/blob/main/PLATFORMS.md)",

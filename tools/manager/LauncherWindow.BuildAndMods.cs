@@ -9,28 +9,36 @@ public sealed partial class LauncherWindow
 {
     private Control BuildInstallPage()
     {
+        if (IsStandaloneOnly)
+            buildOptions.Target = GameTarget.Quest;
         var isPcvr = buildOptions.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr;
 
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         header.Children.Add(VStack(4,
-            Copy("Build & Install", "heading"),
-            Copy("Compile Liberty City VR from source and prepare selected game variants. PCVR app, data, saves, and desktop SDL3/FFmpeg dependencies are managed automatically.", "caption")));
-        var runBuildBtn = MakeAsyncButton("Build & Install", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: false), "accent");
+            Copy(IsStandaloneOnly ? "Build & Deploy APK" : "Build & Install", "heading"),
+            Copy(IsStandaloneOnly
+                ? "Compile the standalone Android ARM64 APK locally and deploy to your connected Quest 3, Quest 2, or Pico 4 / 4 Pro over USB ADB."
+                : "Compile Liberty City VR from source and prepare selected game variants. PCVR app, data, saves, and desktop SDL3/FFmpeg dependencies are managed automatically.", "caption")));
+        var runBuildBtn = MakeAsyncButton(IsStandaloneOnly ? "Build & Deploy" : "Build & Install", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: false), "accent");
         runBuildBtn.VerticalAlignment = VerticalAlignment.Center;
         runBuildBtn.IsEnabled = !IsBusy;
         Grid.SetColumn(runBuildBtn, 1);
         header.Children.Add(runBuildBtn);
 
-        // Target Platform selector
-        var targetGrid = new Grid
+        // Target Platform selector (hidden in StandaloneHeadset mode)
+        Border? targetCard = null;
+        if (IsFullMode)
         {
-            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
-            ColumnSpacing = 10
-        };
-        AddBuildTargetCard(targetGrid, 0, GameTarget.WindowsPcvr, "Windows PCVR", "Native x64 OpenXR + Vulkan");
-        AddBuildTargetCard(targetGrid, 1, GameTarget.LinuxPcvr, "Linux PCVR", "Experimental x64 OpenXR");
-        AddBuildTargetCard(targetGrid, 2, GameTarget.Quest, "Standalone VR", "Quest 3 / Quest 2 / Pico 4");
-        var targetCard = Card(VStack(10, Copy("TARGET PLATFORM", "section"), targetGrid));
+            var targetGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*,*"),
+                ColumnSpacing = 10
+            };
+            AddBuildTargetCard(targetGrid, 0, GameTarget.WindowsPcvr, "Windows PCVR", "Native x64 OpenXR + Vulkan");
+            AddBuildTargetCard(targetGrid, 1, GameTarget.LinuxPcvr, "Linux PCVR", "Experimental x64 OpenXR");
+            AddBuildTargetCard(targetGrid, 2, GameTarget.Quest, "Standalone VR", "Quest 3 / Quest 2 / Pico 4");
+            targetCard = Card(VStack(10, Copy("TARGET PLATFORM", "section"), targetGrid));
+        }
 
         // Build Options card (GPU/Audio tests and PCVR app/data/saves/deps prefix completely hidden!)
         var optionsPanel = VStack(10, Copy("BUILD OPTIONS", "section"));
@@ -141,7 +149,11 @@ public sealed partial class LauncherWindow
         var variantsCard = Card(VStack(10, variantHeader, variantGrid, forceCb,
             Copy("If a selected variant’s source path is missing or invalid when you build, the Launcher will automatically jump to Settings and highlight the required Game Asset(s).", "dim")));
 
-        return VStack(16, header, targetCard, Card(optionsPanel), variantsCard);
+        var buildPage = VStack(16, header);
+        if (targetCard is not null) buildPage.Children.Add(targetCard);
+        buildPage.Children.Add(Card(optionsPanel));
+        buildPage.Children.Add(variantsCard);
+        return buildPage;
     }
 
     private void AddBuildTargetCard(Grid grid, int col, GameTarget target, string title, string subtitle)
@@ -245,20 +257,23 @@ public sealed partial class LauncherWindow
                 ? "Manage curated mods for your current PCVR installation. Paths and variants are resolved automatically."
                 : "Manage curated mods on your connected standalone VR headset.", "caption")));
 
-        var pcvrBtn = MakeButton("Current PCVR Install", () => { modTarget = hostPcvr; modStatusBanner = null; Render(); }, isPcvr ? "tab-active" : "tab-idle");
-        var questBtn = MakeButton("Standalone Headset", () => { modTarget = GameTarget.Quest; modStatusBanner = null; Render(); }, !isPcvr ? "tab-active" : "tab-idle");
-        var toggleBox = new Border
+        if (IsFullMode)
         {
-            Background = BrushRes("InputAutoBrush"),
-            BorderBrush = BrushRes("LineBrush"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(3),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = HStack(4, pcvrBtn, questBtn)
-        };
-        Grid.SetColumn(toggleBox, 1);
-        header.Children.Add(toggleBox);
+            var pcvrBtn = MakeButton("Current PCVR Install", () => { modTarget = hostPcvr; modStatusBanner = null; Render(); }, isPcvr ? "tab-active" : "tab-idle");
+            var questBtn = MakeButton("Standalone Headset", () => { modTarget = GameTarget.Quest; modStatusBanner = null; Render(); }, !isPcvr ? "tab-active" : "tab-idle");
+            var toggleBox = new Border
+            {
+                Background = BrushRes("InputAutoBrush"),
+                BorderBrush = BrushRes("LineBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(3),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = HStack(4, pcvrBtn, questBtn)
+            };
+            Grid.SetColumn(toggleBox, 1);
+            header.Children.Add(toggleBox);
+        }
 
         var page = VStack(16, header);
         if (!string.IsNullOrWhiteSpace(modStatusBanner))

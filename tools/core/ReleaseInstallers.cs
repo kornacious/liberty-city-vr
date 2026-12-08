@@ -9,7 +9,14 @@ namespace LibertyManager;
 
 internal sealed record SevenZipBundle(string Executable, string License, string SourceArchive, bool Portable = false);
 
-internal sealed record ReleaseInstallerResult(GameTarget Target, string ArchivePath, string Sha256Path, string Sha256);
+public sealed record ReleaseInstallerResult(
+    GameTarget Target,
+    string ArchivePath,
+    string Sha256Path,
+    string Sha256,
+    string? UpdateArchivePath = null,
+    string? UpdateSha256Path = null,
+    string? UpdateSha256 = null);
 
 internal sealed record ReleaseInstallerRequest(
     string ReleaseTag,
@@ -30,7 +37,9 @@ internal sealed record ReleaseInstallerRequest(
     bool UsePersistentDesktopDeps = false,
     GameTarget? Target = null,
     string? PcvrDependencyPrefix = null,
-    string? PcvrOpenXrSource = null);
+    string? PcvrOpenXrSource = null,
+    bool IncludeUpdateArchive = true,
+    bool UpdateOnly = false);
 
 internal sealed class SevenZipReleaseTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, GameTarget target)
 {
@@ -366,9 +375,18 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         if (options.ReleaseBuildLinux) targets.Add(GameTarget.LinuxPcvr);
         foreach (var target in targets)
         {
-            var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, target));
-            if (File.Exists(archivePath) || File.Exists(archivePath + ".sha256"))
-                throw new IOException("Release output already exists; choose a fresh output folder or remove the previous archive: " + archivePath);
+            if (!options.ReleaseUpdateOnly)
+            {
+                var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, target));
+                if (File.Exists(archivePath) || File.Exists(archivePath + ".sha256"))
+                    throw new IOException("Release output already exists; choose a fresh output folder or remove the previous archive: " + archivePath);
+            }
+            if (options.ReleaseIncludeUpdateArchive || options.ReleaseUpdateOnly)
+            {
+                var updatePath = Path.Combine(outputDirectory, PcvrPortableUpdater.UpdateArchiveName(tag, target));
+                if (File.Exists(updatePath) || File.Exists(updatePath + ".sha256"))
+                    throw new IOException("Release update output already exists; choose a fresh output folder or remove the previous archive: " + updatePath);
+            }
         }
 
         var git = await new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log).Git(token);
@@ -394,7 +412,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                 CMake: settings.CMake,
                 Target: GameTarget.WindowsPcvr,
                 PcvrDependencyPrefix: settings.PcvrDependencyPrefix,
-                PcvrOpenXrSource: settings.PcvrOpenXrSource);
+                PcvrOpenXrSource: settings.PcvrOpenXrSource,
+                IncludeUpdateArchive: options.ReleaseIncludeUpdateArchive,
+                UpdateOnly: options.ReleaseUpdateOnly);
             results.Add(await BuildNative(GameTarget.WindowsPcvr, request, token));
         }
         if (options.ReleaseBuildLinux)
@@ -415,7 +435,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                     LinuxPcvrOpenXrSource: settings.LinuxPcvrOpenXrSource,
                     VulkanSdk: settings.VulkanSdk,
                     PcvrShaderCompiler: settings.PcvrShaderCompiler,
-                    CMake: settings.CMake);
+                    CMake: settings.CMake,
+                    IncludeUpdateArchive: options.ReleaseIncludeUpdateArchive,
+                    UpdateOnly: options.ReleaseUpdateOnly);
                 results.Add(await BuildNative(GameTarget.LinuxPcvr, request, token));
             }
             else
@@ -429,7 +451,12 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             throw new IOException("The source checkout changed during the release build.");
 
         foreach (var result in results)
-            log.Write($"Ready ({Rid(result.Target)}): {result.ArchivePath}  SHA256={result.Sha256}");
+        {
+            if (!string.IsNullOrWhiteSpace(result.ArchivePath))
+                log.Write($"Ready ({Rid(result.Target)}): {result.ArchivePath}  SHA256={result.Sha256}");
+            if (!string.IsNullOrWhiteSpace(result.UpdateArchivePath))
+                log.Write($"Ready ({Rid(result.Target)} update): {result.UpdateArchivePath}  SHA256={result.UpdateSha256}");
+        }
         return results;
     }
 
@@ -476,8 +503,12 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         ValidateOutputDirectory(outputDir, request.Repository);
         var finalArchive = Path.Combine(outputDir, ArchiveName(tag, target));
         var finalSha256 = finalArchive + ".sha256";
-        if (File.Exists(finalArchive) || File.Exists(finalSha256))
+        if (!request.UpdateOnly && (File.Exists(finalArchive) || File.Exists(finalSha256)))
             throw new IOException("Release output already exists: " + finalArchive);
+        var wantUpdate = request.IncludeUpdateArchive || request.UpdateOnly;
+        var finalUpdateArchive = Path.Combine(outputDir, PcvrPortableUpdater.UpdateArchiveName(tag, target));
+        if (wantUpdate && (File.Exists(finalUpdateArchive) || File.Exists(finalUpdateArchive + ".sha256")))
+            throw new IOException("Release update output already exists: " + finalUpdateArchive);
 
         var dotnet = await RequireDotnetSdk10(token);
         var effectiveSettings = settings with
@@ -593,7 +624,44 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         File.WriteAllText(Paths.Child(kit, "SOURCE-REVISION.txt"), request.Revision + "\n", Encoding.ASCII);
         File.WriteAllText(Paths.Child(kit, "PACKAGE-BUILD.txt"), $"Release {tag}, {rid}, source {request.Revision}\n", Encoding.ASCII);
 
-        return await PackageAndVerifyKit(kitParent, kit, target, outputDir, finalArchive, staging, token);
+        ReleaseInstallerResult? updateResult = null;
+        if (wantUpdate)
+        {
+            updateResult = await PcvrPortableUpdater.PackageUpdateArchive(
+                stagedAppDir: app,
+                stagedLauncherRuntimeDir: setupOutput,
+                stagedToolsDir: Paths.Child(kit, $"Setup/tools/{rid}"),
+                repository: effectiveSettings.Repository,
+                portAssetsManifestPath: Paths.Child(bundle, PortablePortAssets.Manifest),
+                tag: tag,
+                revision: request.Revision,
+                target: target,
+                outputDir: outputDir,
+                stagingDir: staging,
+                runner: runner,
+                log: log,
+                token: token);
+        }
+
+        if (request.UpdateOnly && updateResult is not null)
+        {
+            return new ReleaseInstallerResult(
+                target,
+                ArchivePath: "",
+                Sha256Path: "",
+                Sha256: "",
+                UpdateArchivePath: updateResult.ArchivePath,
+                UpdateSha256Path: updateResult.Sha256Path,
+                UpdateSha256: updateResult.Sha256);
+        }
+
+        var kitResult = await PackageAndVerifyKit(kitParent, kit, target, outputDir, finalArchive, staging, token);
+        return kitResult with
+        {
+            UpdateArchivePath = updateResult?.ArchivePath,
+            UpdateSha256Path = updateResult?.Sha256Path,
+            UpdateSha256 = updateResult?.Sha256
+        };
     }
 
     internal async Task StageTools(string kit, GameTarget target, string xboxConverter, SevenZipBundle sevenZip,
@@ -800,7 +868,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                     ? settings.LinuxPcvrDependencyPrefix.Trim() : "",
                 LinuxPcvrOpenXrSource: !string.IsNullOrWhiteSpace(settings.LinuxPcvrOpenXrSource) && IsLinuxPath(settings.LinuxPcvrOpenXrSource.Trim())
                     ? settings.LinuxPcvrOpenXrSource.Trim() : "",
-                UsePersistentDesktopDeps: true);
+                UsePersistentDesktopDeps: true,
+                IncludeUpdateArchive: options.ReleaseIncludeUpdateArchive,
+                UpdateOnly: options.ReleaseUpdateOnly);
             var requestJson = JsonSerializer.Serialize(wslRequest, new JsonSerializerOptions { WriteIndented = true });
             await Wsl("bash", ["-c", "cat > \"$1\"", "_", wslRequestPath], showOutput: false, input: requestJson);
 
@@ -809,11 +879,25 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             await Wsl("dotnet", ["run", "--project", wslProject, "-c", "Release", "--",
                 "--build-release-installer", wslRequestPath], showOutput: true);
 
-            var expectedArchive = Path.Combine(outputDirectory, ArchiveName(tag, GameTarget.LinuxPcvr));
-            var expectedSha256 = expectedArchive + ".sha256";
-            VerifySha256File(expectedArchive, expectedSha256);
-            var hash = Digests.Sha256(expectedArchive).ToLowerInvariant();
-            return new(GameTarget.LinuxPcvr, expectedArchive, expectedSha256, hash);
+            string archivePath = "", shaPath = "", hash = "";
+            if (!options.ReleaseUpdateOnly)
+            {
+                archivePath = Path.Combine(outputDirectory, ArchiveName(tag, GameTarget.LinuxPcvr));
+                shaPath = archivePath + ".sha256";
+                VerifySha256File(archivePath, shaPath);
+                hash = Digests.Sha256(archivePath).ToLowerInvariant();
+            }
+
+            string? updateArchive = null, updateSha = null, updateHash = null;
+            if (options.ReleaseIncludeUpdateArchive || options.ReleaseUpdateOnly)
+            {
+                updateArchive = Path.Combine(outputDirectory, PcvrPortableUpdater.UpdateArchiveName(tag, GameTarget.LinuxPcvr));
+                updateSha = updateArchive + ".sha256";
+                VerifySha256File(updateArchive, updateSha);
+                updateHash = Digests.Sha256(updateArchive).ToLowerInvariant();
+            }
+
+            return new(GameTarget.LinuxPcvr, archivePath, shaPath, hash, updateArchive, updateSha, updateHash);
         }
         finally
         {

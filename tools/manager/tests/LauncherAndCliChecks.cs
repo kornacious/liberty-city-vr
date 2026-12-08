@@ -515,6 +515,134 @@ internal static class LauncherAndCliChecks
             Require(forceStopped);
             Require(pushedIni.Contains("ModelSet=0") && pushedIni.Contains("AstcTextures=1") && pushedIni.Contains("DynamicLights=2"));
         });
+
+        await test("LauncherProfiles resolves Full, PcvrPortable (movable), and StandaloneHeadset modes cleanly", () =>
+        {
+            var emptyDir = Directory.CreateDirectory(Path.Combine(root, "profile-full")).FullName;
+            var full = LauncherProfiles.Load(emptyDir);
+            Require(full.IsFull && !full.IsPcvrPortable && !full.IsStandaloneHeadset && full.IsolatedSettingsDirectory is null);
+
+            // Simulate a portable PCVR install at rootA, then move it to rootB to prove full portability
+            var rootA = Directory.CreateDirectory(Path.Combine(root, "portable-a")).FullName;
+            var launcherA = Directory.CreateDirectory(Path.Combine(rootA, "launcher")).FullName;
+            var toolsA = Directory.CreateDirectory(Path.Combine(launcherA, "tools")).FullName;
+            var convName = OperatingSystem.IsLinux() ? "xbox-convert" : "xbox-convert.exe";
+            File.WriteAllText(Path.Combine(toolsA, convName), "tool");
+            LauncherProfiles.Write(Path.Combine(launcherA, LauncherProfile.FileName), new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.PcvrPortable),
+                InstallRoot = "..",
+                Target = PcvrWorkflow.HostTarget.ToString(),
+                InstalledTag = "v0.9.12",
+                ToolsDirectory = "tools"
+            });
+
+            var rootB = Path.Combine(root, "portable-b");
+            Directory.Move(rootA, rootB);
+            var loaded = LauncherProfiles.Load(Path.Combine(rootB, "launcher"));
+            Require(loaded.IsPcvrPortable);
+            Require(string.Equals(loaded.InstallRoot, Path.GetFullPath(rootB), Paths.Comparison));
+            Require(loaded.PortablePcvrPaths is { } pp && string.Equals(pp.Data, Path.Combine(rootB, "data"), Paths.Comparison));
+            Require(loaded.IsolatedSettingsDirectory is not null && loaded.IsolatedSettingsDirectory.StartsWith(Path.Combine(rootB, "user"), Paths.Comparison));
+            Require(loaded.FindBundledXboxConverter() is not null);
+            Require(loaded.InstalledTag == "v0.9.12");
+
+            // StandaloneHeadset profile
+            var hsWork = Directory.CreateDirectory(Path.Combine(root, "hs-workplace")).FullName;
+            var hsDir = Directory.CreateDirectory(Path.Combine(hsWork, "HeadsetLauncher")).FullName;
+            LauncherProfiles.Write(Path.Combine(hsDir, LauncherProfile.FileName), new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.StandaloneHeadset),
+                Workplace = "..",
+                InstalledTag = "v0.9.12"
+            });
+            var hsLoaded = LauncherProfiles.Load(hsDir);
+            Require(hsLoaded.IsStandaloneHeadset);
+            Require(string.Equals(hsLoaded.Workplace, Path.GetFullPath(hsWork), Paths.Comparison));
+            return Task.CompletedTask;
+        });
+
+        await test("PcvrPortableUpdater packages app+launcher only (no data/user) and applies atomic updates preserving saves", async () =>
+        {
+            var target = GameTarget.WindowsPcvr;
+            var repo = Directory.CreateDirectory(Path.Combine(root, "upd-repo")).FullName;
+            File.WriteAllText(Path.Combine(repo, "LICENSE"), "MIT\n");
+            File.WriteAllText(Path.Combine(repo, "NOTICE.md"), "Notices\n");
+
+            static void SeedPortableApp(string appDir, string markerContent)
+            {
+                Directory.CreateDirectory(Path.Combine(appDir, "openxr-notices"));
+                File.WriteAllText(Path.Combine(appDir, "libertyvr-game.exe"), markerContent);
+                File.WriteAllText(Path.Combine(appDir, "openxr_loader.dll"), "oxr");
+                File.WriteAllText(Path.Combine(appDir, "openxr-notices", "LICENSE"), "lic");
+                File.WriteAllText(Path.Combine(appDir, "openxr-notices", "JsonCpp-LICENSE"), "lic");
+                File.WriteAllText(Path.Combine(appDir, "IMGUI_LICENSE.txt"), "lic");
+                File.WriteAllText(Path.Combine(appDir, "LIBRW_LICENSE.txt"), "lic");
+                File.WriteAllText(Path.Combine(appDir, "libertyvr-engine-classic.dll"), "classic-" + markerContent);
+                File.WriteAllText(Path.Combine(appDir, "libertyvr-engine-upstate.dll"), "upstate-" + markerContent);
+                File.WriteAllText(Path.Combine(appDir, PcvrMods.Capabilities), "portable-engine/1\nupstate-liberty/1\n");
+                File.WriteAllText(Path.Combine(appDir, ".portable-pcvr"), "WindowsPcvr\n");
+            }
+
+            // Build staged v0.9.12 update archive
+            var stagedApp = Path.Combine(root, "upd-staged-app");
+            SeedPortableApp(stagedApp, "v0.9.12-engine");
+            var stagedRuntime = Directory.CreateDirectory(Path.Combine(root, "upd-staged-runtime")).FullName;
+            File.WriteAllText(Path.Combine(stagedRuntime, "LibertyVRLauncher.exe"), "v0.9.12-launcher");
+            File.WriteAllText(Path.Combine(stagedRuntime, "LibertySetup.exe"), "must-be-excluded");
+            var outDir = Directory.CreateDirectory(Path.Combine(root, "upd-out")).FullName;
+            var staging = Directory.CreateDirectory(Path.Combine(root, "upd-stage")).FullName;
+
+            using var log = new PrivateLog(Path.Combine(root, "upd.log"));
+            var runner = new CommandRunner(log);
+            var pkg = await PcvrPortableUpdater.PackageUpdateArchive(
+                stagedApp, stagedRuntime, null, repo, null,
+                "v0.9.12", "0123456789abcdef", target, outDir, staging, runner, log, default);
+            Require(File.Exists(pkg.ArchivePath) && File.Exists(pkg.Sha256Path));
+            Require(Path.GetFileName(pkg.ArchivePath) == "Liberty-City-VR-v0.9.12-Windows-PCVR-x64-update.zip");
+
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(pkg.ArchivePath))
+            {
+                var names = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToArray();
+                Require(names.Any(n => n.EndsWith("/app/libertyvr-game.exe", StringComparison.Ordinal)));
+                Require(names.Any(n => n.EndsWith("/launcher/LibertyVRLauncher.exe", StringComparison.Ordinal)));
+                Require(!names.Any(n => n.Contains("LibertySetup", StringComparison.OrdinalIgnoreCase)));
+                Require(!names.Any(n => n.Contains("/data/", StringComparison.OrdinalIgnoreCase)));
+                Require(!names.Any(n => n.Contains("/user/", StringComparison.OrdinalIgnoreCase)));
+            }
+
+            // Prepare existing portable PCVR install with user save + config + data
+            var install = Directory.CreateDirectory(Path.Combine(root, "upd-live-install")).FullName;
+            SeedPortableApp(Path.Combine(install, "app"), "v0.9.11-engine");
+            var dataFile = Path.Combine(install, "data", "variants", "pc", "models", "gta3.img");
+            Directory.CreateDirectory(Path.GetDirectoryName(dataFile)!);
+            File.WriteAllText(dataFile, "MY_LOCAL_GTA3_DATA");
+            var saveFile = Path.Combine(install, "user", "userfiles", "GTA3sf1.b");
+            Directory.CreateDirectory(Path.GetDirectoryName(saveFile)!);
+            File.WriteAllText(saveFile, "MY_PERSONAL_SAVE");
+            var cfgFile = Path.Combine(install, "user", "configs", "vr_settings.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(cfgFile)!);
+            File.WriteAllText(cfgFile, "[VR]\nModelSet=1\n");
+
+            var applied = await PcvrPortableUpdater.ApplyUpdateFromArchiveAsync(
+                install, target, pkg.ArchivePath, pkg.Sha256Path, "v0.9.12",
+                runner, log, default, applyLauncherImmediately: true);
+            Require(applied.AppUpdated && applied.Tag == "v0.9.12");
+            Require(File.ReadAllText(Path.Combine(install, "app", "libertyvr-game.exe")) == "v0.9.12-engine");
+            Require(File.ReadAllText(Path.Combine(install, "launcher", "LibertyVRLauncher.exe")) == "v0.9.12-launcher");
+            Require(LauncherProfiles.Load(Path.Combine(install, "launcher")).InstalledTag == "v0.9.12");
+            // Data and user saves/configs MUST be untouched!
+            Require(File.ReadAllText(dataFile) == "MY_LOCAL_GTA3_DATA");
+            Require(File.ReadAllText(saveFile) == "MY_PERSONAL_SAVE");
+            Require(File.ReadAllText(cfgFile) == "[VR]\nModelSet=1\n");
+
+            // CLI create-installers update-archive flags
+            var baseSettings = new ManagerSettings { Repository = ManagerSettings.FindRepository(), Workplace = Path.Combine(root, "cli-upd-work") };
+            var (updOnly, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--update-only"], baseSettings);
+            Require(updOnly.ReleaseUpdateOnly && updOnly.ReleaseIncludeUpdateArchive);
+            var (noUpd, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--no-update-archive"], baseSettings);
+            Require(!noUpd.ReleaseUpdateOnly && !noUpd.ReleaseIncludeUpdateArchive);
+        });
     }
 
     private sealed class FakeHeadsetRunner(Action<string> onPushedIni, Action onForceStop) : ICommandRunner

@@ -152,7 +152,11 @@ internal static class SetupChecks
             var result = attempts.Single(attempt => attempt.Status == InstallStatus.Installed);
             if (result is not { Status: InstallStatus.Installed, Built: false } || result.InstallFolder != install)
                 throw new Exception(result.Message);
-            Require(Directory.GetDirectories(install).Select(Path.GetFileName).Order().SequenceEqual(["app", "data", "user"]));
+            Require(Directory.GetDirectories(install).Select(Path.GetFileName).Order().SequenceEqual(["app", "data", "launcher", "user"]));
+            Require(result.LauncherDirectory == Path.Combine(install, "launcher"));
+            Require(File.Exists(Path.Combine(install, "launcher", LauncherProfile.FileName)));
+            var deployedProfile = LauncherProfiles.Load(Path.Combine(install, "launcher"));
+            Require(deployedProfile.Mode == LauncherMode.PcvrPortable && deployedProfile.InstallRoot == install);
             Require(File.ReadAllText(Path.Combine(install, "user/configs/vr_settings.ini")) == "saved preference");
             Require(File.ReadAllText(Path.Combine(install, "user/userfiles/save.b")) == "saved game");
             Require(File.Exists(Path.Combine(oldData, "vr_settings.ini")) && !File.Exists(Path.Combine(install, "data/vr_settings.ini")));
@@ -171,6 +175,8 @@ internal static class SetupChecks
             Directory.Move(install, relocated);
             Require(PcvrBuilds.ReadPaths(Path.Combine(relocated, "app")) ==
                 (Path.Combine(relocated, "data"), Path.Combine(relocated, "user")));
+            var relocatedProfile = LauncherProfiles.Load(Path.Combine(relocated, "launcher"));
+            Require(relocatedProfile.Mode == LauncherMode.PcvrPortable && relocatedProfile.InstallRoot == relocated);
         });
         await test("Portable PCVR update preserves personal configs, merges split-brain vr_settings.ini, and refreshes bundled placements", async () =>
         {

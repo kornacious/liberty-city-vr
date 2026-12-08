@@ -69,6 +69,14 @@ public static class CliRunner
                 case "--no-downloads":
                     settings.AllowToolDownloads = false;
                     break;
+                case "--update-only":
+                    options.ReleaseUpdateOnly = true;
+                    options.ReleaseIncludeUpdateArchive = true;
+                    break;
+                case "--no-update-archive":
+                    options.ReleaseIncludeUpdateArchive = false;
+                    options.ReleaseUpdateOnly = false;
+                    break;
                 default:
                     throw new ArgumentException("Unknown create-installers option: " + arg);
             }
@@ -676,6 +684,8 @@ public static class CliRunner
               --7zip-license PATH      Optional custom 7-Zip License.txt override
               --7zip-source PATH       Optional custom 7zNNNN-src.tar.xz override
               --no-downloads           Disable automatic pinned tool downloads
+              --update-only            Build only the lightweight PCVR app + launcher update archive
+              --no-update-archive      Skip creating the lightweight PCVR update archive
             """);
     }
 
