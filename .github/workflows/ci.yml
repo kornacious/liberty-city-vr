@@ -112,6 +112,38 @@ jobs:
       - name: Run host CTest suite
         run: ctest --test-dir out/host-tests --output-on-failure --parallel 4
 
+      - name: Configure and run C++ parser fuzz smoke harnesses
+        shell: bash
+        run: |
+          cmake -S tools/fuzz -B out/fuzz-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            ${{ matrix.compiler_args }}
+          cmake --build out/fuzz-tests --parallel
+          ctest --test-dir out/fuzz-tests --output-on-failure --parallel 4
+
+      - name: Configure and test xbox-convert and vehicle-editor (headless)
+        shell: bash
+        run: |
+          cmake -S tools/modelsets -B out/modelsets-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DLIBERTYVR_THIN_LTO=OFF \
+            ${{ matrix.compiler_args }}
+          cmake --build out/modelsets-tests --parallel
+          ctest --test-dir out/modelsets-tests --output-on-failure
+          cmake -S tools/vehicle-editor -B out/vehicle-editor-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DVEHICLE_EDITOR_HEADLESS=ON \
+            -DLIBERTYVR_THIN_LTO=OFF \
+            ${{ matrix.compiler_args }}
+          cmake --build out/vehicle-editor-tests --parallel
+          ctest --test-dir out/vehicle-editor-tests --output-on-failure
+
+      - name: Verify sofa-to-hrir KEMAR round-trip
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/sofa-to-hrir.py --export-kemar /tmp/kemar-ci.hrir
+          python3 tools/sofa-to-hrir.py --verify /tmp/kemar-ci.hrir
+
   android-apk-check:
     name: Android Debug APK Compile Check
     runs-on: ubuntu-latest
@@ -124,6 +156,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      - name: Run standalone Java unit tests
+        run: python3 tools/tests/run_java_tests.py
 
       - name: Setup Gradle 8.13
         uses: gradle/actions/setup-gradle@v4

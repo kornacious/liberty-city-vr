@@ -105,6 +105,44 @@ inline bool IsSofaHdf5Header(const uint8_t *bytes, size_t len)
 	return bytes && len >= 8 && std::memcmp(bytes, kHdf5Magic, 8) == 0;
 }
 
+inline bool LoadCustomHrirFromMemory(const uint8_t *data, size_t size, CustomHrirTable &out, std::string *errorOut = nullptr)
+{
+	out.loaded = false;
+	out.samples.clear();
+	if(!data || size < 8){
+		if(errorOut) *errorOut = "HRIR file is truncated.";
+		return false;
+	}
+	if(IsSofaHdf5Header(data, size)){
+		if(errorOut) *errorOut = "HDF5/SOFA container detected; convert to 48kHz .hrir table first.";
+		return false;
+	}
+	if(size < sizeof(HrirFileHeader)){
+		if(errorOut) *errorOut = "Incomplete HRIR header.";
+		return false;
+	}
+
+	HrirFileHeader hdr{};
+	std::memcpy(&hdr, data, sizeof(hdr));
+	if(std::memcmp(hdr.magic, "LCVRHRIR", 8) != 0 || hdr.version != 1 ||
+	   hdr.sampleRate != kExpectedSampleRate || hdr.responseCount != kExpectedResponses ||
+	   hdr.taps != kExpectedTaps){
+		if(errorOut) *errorOut = "Invalid or unsupported HRIR header (expected LCVRHRIR v1, 48kHz, 368x2x144).";
+		return false;
+	}
+
+	if(size != sizeof(HrirFileHeader) + kHrirPayloadBytes){
+		if(errorOut) *errorOut = "HRIR payload size mismatch.";
+		return false;
+	}
+
+	std::vector<int16_t> buf(kHrirPayloadSamples);
+	std::memcpy(buf.data(), data + sizeof(HrirFileHeader), kHrirPayloadBytes);
+	out.samples = std::move(buf);
+	out.loaded = true;
+	return true;
+}
+
 inline bool LoadCustomHrirFile(const char *path, CustomHrirTable &out, std::string *errorOut = nullptr)
 {
 	out.loaded = false;
@@ -119,46 +157,10 @@ inline bool LoadCustomHrirFile(const char *path, CustomHrirTable &out, std::stri
 		return false;
 	}
 
-	uint8_t headerBytes[sizeof(HrirFileHeader)] = {};
-	const size_t gotHdr = std::fread(headerBytes, 1, sizeof(headerBytes), fp);
-	if(gotHdr < 8){
-		std::fclose(fp);
-		if(errorOut) *errorOut = "HRIR file is truncated.";
-		return false;
-	}
-	if(IsSofaHdf5Header(headerBytes, gotHdr)){
-		std::fclose(fp);
-		if(errorOut) *errorOut = "HDF5/SOFA container detected; convert to 48kHz .hrir table first.";
-		return false;
-	}
-	if(gotHdr != sizeof(HrirFileHeader)){
-		std::fclose(fp);
-		if(errorOut) *errorOut = "Incomplete HRIR header.";
-		return false;
-	}
-
-	HrirFileHeader hdr{};
-	std::memcpy(&hdr, headerBytes, sizeof(hdr));
-	if(std::memcmp(hdr.magic, "LCVRHRIR", 8) != 0 || hdr.version != 1 ||
-	   hdr.sampleRate != kExpectedSampleRate || hdr.responseCount != kExpectedResponses ||
-	   hdr.taps != kExpectedTaps){
-		std::fclose(fp);
-		if(errorOut) *errorOut = "Invalid or unsupported HRIR header (expected LCVRHRIR v1, 48kHz, 368x2x144).";
-		return false;
-	}
-
-	std::vector<int16_t> buf(kHrirPayloadSamples);
-	const size_t gotSamples = std::fread(buf.data(), sizeof(int16_t), buf.size(), fp);
-	const int extraByte = std::fgetc(fp);
+	std::vector<uint8_t> raw(sizeof(HrirFileHeader) + kHrirPayloadBytes + 1u);
+	const size_t got = std::fread(raw.data(), 1, raw.size(), fp);
 	std::fclose(fp);
-	if(gotSamples != buf.size() || extraByte != EOF){
-		if(errorOut) *errorOut = "HRIR payload size mismatch.";
-		return false;
-	}
-
-	out.samples = std::move(buf);
-	out.loaded = true;
-	return true;
+	return LoadCustomHrirFromMemory(raw.data(), got, out, errorOut);
 }
 
 inline bool WriteCustomHrirFile(const char *path, const int16_t *samples, size_t sampleCount)

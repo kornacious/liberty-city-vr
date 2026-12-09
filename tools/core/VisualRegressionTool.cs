@@ -95,9 +95,10 @@ public static class VisualRegressionTool
         var magic = NextToken();
         if (magic != "P6")
             throw new InvalidDataException("Expected binary PPM P6 image, got: " + magic);
-        var width = int.Parse(NextToken(), CultureInfo.InvariantCulture);
-        var height = int.Parse(NextToken(), CultureInfo.InvariantCulture);
-        var maxVal = int.Parse(NextToken(), CultureInfo.InvariantCulture);
+        if (!int.TryParse(NextToken(), NumberStyles.None, CultureInfo.InvariantCulture, out var width) ||
+            !int.TryParse(NextToken(), NumberStyles.None, CultureInfo.InvariantCulture, out var height) ||
+            !int.TryParse(NextToken(), NumberStyles.None, CultureInfo.InvariantCulture, out var maxVal))
+            throw new InvalidDataException("Malformed PPM header dimensions or maxval.");
         if (width <= 0 || height <= 0 || maxVal != 255)
             throw new InvalidDataException($"Unsupported PPM dimensions/maxval: {width}x{height} max={maxVal}");
 
@@ -105,9 +106,10 @@ public static class VisualRegressionTool
         if (pos < data.Length && data[pos] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
             pos++;
 
-        var expectedBytes = checked(width * height * 3);
-        if (data.Length - pos < expectedBytes)
-            throw new InvalidDataException($"Truncated PPM payload ({data.Length - pos} bytes; expected {expectedBytes}).");
+        long expectedLong = (long)width * height * 3L;
+        if (expectedLong <= 0 || expectedLong > int.MaxValue || (long)(data.Length - pos) < expectedLong)
+            throw new InvalidDataException($"Truncated or oversized PPM payload ({data.Length - pos} bytes; expected {expectedLong}).");
+        var expectedBytes = (int)expectedLong;
 
         var rgb = new byte[expectedBytes];
         Buffer.BlockCopy(data, pos, rgb, 0, expectedBytes);

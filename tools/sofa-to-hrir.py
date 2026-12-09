@@ -148,6 +148,11 @@ def resample_ir(ir, src_rate: float, dst_rate: float, np):
         down = int(round(src_rate)) // g
         return resample_poly(ir.astype(np.float64), up, down, axis=-1)
     except ImportError:
+        sys.stderr.write(
+            f"WARNING: scipy is not installed; falling back to linear interpolation for "
+            f"{src_rate:.0f} Hz -> {dst_rate:.0f} Hz resampling (may introduce high-frequency aliasing). "
+            f"Install scipy for polyphase anti-aliased resampling.\n"
+        )
         n_in = ir.shape[-1]
         n_out = max(1, int(round(n_in * dst_rate / src_rate)))
         x_old = np.linspace(0.0, 1.0, n_in, endpoint=False)

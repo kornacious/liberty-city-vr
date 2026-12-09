@@ -44,7 +44,7 @@ internal static class SaveTransferChecks
         {
             var data = Save(); data[192] ^= 3;
             await Reject<InvalidDataException>(() => { LibertySave.Validate(data); return Task.CompletedTask; });
-            await Reject<InvalidDataException>(() => { LibertySave.Validate(data[..^1]); return Task.CompletedTask; });
+            await Reject<InvalidDataException>(() => { LibertySave.Validate(data.AsSpan(..^1)); return Task.CompletedTask; });
         });
         await test("Save validator rejects Vice City and invalid block layouts", async () =>
         {

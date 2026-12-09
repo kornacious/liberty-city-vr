@@ -474,12 +474,12 @@ internal static class CoreWorkflowChecks
             var dir = Path.ChangeExtension(img, ".dir");
             File.WriteAllBytes(img, new byte[2048]);
             File.WriteAllBytes(dir, [1]);
-            Throws<InvalidDataException>(() => ModernModels.ReadImg(img, dir).ToArray());
+            Throws<InvalidDataException>(() => _ = ModernModels.ReadImg(img, dir).ToArray());
             var bytes = new byte[32];
             BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), 2);
             Encoding.ASCII.GetBytes("car.dff").CopyTo(bytes, 8);
             File.WriteAllBytes(dir, bytes);
-            Throws<InvalidDataException>(() => ModernModels.ReadImg(img, dir).ToArray());
+            Throws<InvalidDataException>(() => _ = ModernModels.ReadImg(img, dir).ToArray());
             return Task.CompletedTask;
         });
 

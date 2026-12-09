@@ -25,3 +25,17 @@ end_of_line = crlf
 
 [*.{cmake,txt}]
 charset = utf-8
+
+[tools/**/*.cs]
+# Keep security (CA3xxx/CA5xxx), disposal (CA1001/CA2000), and reliability analyzers as errors
+# via TreatWarningsAsErrors=true while demoting purely stylistic/locale-pedantic rules to suggestions.
+dotnet_diagnostic.CA1036.severity = suggestion
+dotnet_diagnostic.CA1068.severity = suggestion
+dotnet_diagnostic.CA1305.severity = suggestion
+dotnet_diagnostic.CA1310.severity = suggestion
+dotnet_diagnostic.CA1822.severity = suggestion
+dotnet_diagnostic.CA1826.severity = suggestion
+dotnet_diagnostic.CA1859.severity = suggestion
+dotnet_diagnostic.CA1861.severity = suggestion
+dotnet_diagnostic.CA1869.severity = suggestion
+dotnet_diagnostic.CA2201.severity = suggestion

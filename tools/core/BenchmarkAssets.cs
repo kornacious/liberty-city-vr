@@ -92,9 +92,9 @@ public static partial class BenchmarkAssets
     {
         var a=reference.ToDictionary(f=>Key(f.Path),StringComparer.Ordinal);var b=local.ToDictionary(f=>Key(f.Path),StringComparer.Ordinal);
         return a.Keys.Union(b.Keys,StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(key=>
-            !a.ContainsKey(key)?new BenchmarkAssetDifference(b[key].Path,"PCVR-only file"):
-            !b.ContainsKey(key)?new BenchmarkAssetDifference(a[key].Path,"Quest-only file"):
-            a[key].Size!=b[key].Size || !a[key].Sha256.Equals(b[key].Sha256,StringComparison.OrdinalIgnoreCase)?new BenchmarkAssetDifference(a[key].Path,"Different content"):null)
+            !a.TryGetValue(key, out var left)?new BenchmarkAssetDifference(b[key].Path,"PCVR-only file"):
+            !b.TryGetValue(key, out var right)?new BenchmarkAssetDifference(left.Path,"Quest-only file"):
+            left.Size!=right.Size || !left.Sha256.Equals(right.Sha256,StringComparison.OrdinalIgnoreCase)?new BenchmarkAssetDifference(left.Path,"Different content"):null)
             .Where(v=>v is not null).Select(v=>v!).ToArray();
     }
     public static string Fingerprint(string root)

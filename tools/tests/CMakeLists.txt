@@ -109,6 +109,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-world-backface
 	test-world-billboards
 	test-world-occlusion
+	vehicle-contact-tests
 )
 
 foreach(_test IN LISTS LIBERTY_STANDALONE_HOST_TESTS)

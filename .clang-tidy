@@ -1,0 +1,25 @@
+---
+# Targeted static analysis profile for Liberty City VR authored C++17 code
+# (overlay/src/**, librw/src/vulkan/**, tools/tests/**, tools/fuzz/**).
+# Focuses on high-signal correctness, UB, and performance diagnostics while
+# suppressing legacy re3/C-API style noise.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-branch-clone,
+  -bugprone-macro-parentheses,
+  -bugprone-reserved-identifier,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  performance-*,
+  -performance-no-int-to-ptr,
+  modernize-use-nullptr,
+  misc-redundant-expression,
+  misc-unused-using-decls
+WarningsAsErrors: ''
+HeaderFilterRegex: '^(overlay/src|librw/src/vulkan|tools/fuzz)/'
+FormatStyle: none
+...

@@ -14,7 +14,7 @@ public enum ConfigSection { BuildAndInstall, Appearance, Mods, ManageMusic, Tran
 public enum AppearanceTab { BaseAndMode, TriPack }
 public enum SettingsToolTab { Android, Pcvr, Common }
 
-public sealed partial class LauncherWindow : Window
+public sealed partial class LauncherWindow : Window, IDisposable
 {
     private readonly ResolvedLauncherProfile profile;
     private readonly SettingsStore store;
@@ -241,6 +241,7 @@ public sealed partial class LauncherWindow : Window
             workCts.Cancel();
             ActivityStatus.Text = "Cancelling before exit…";
         };
+        Closed += (_, _) => Dispose();
 
         UpdateWindowTitle();
         Render();
@@ -397,6 +398,14 @@ public sealed partial class LauncherWindow : Window
     }
 
     private bool IsBusy => workCts is not null;
+
+    public void Dispose()
+    {
+        var cts = Interlocked.Exchange(ref workCts, null);
+        if (cts is null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        cts.Dispose();
+    }
 
     private void Render()
     {

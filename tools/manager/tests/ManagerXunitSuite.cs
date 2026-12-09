@@ -116,4 +116,7 @@ public sealed class ManagerXunitSuite
 
     [Fact]
     public void VisualRegression() => VisualRegressionChecks.Run();
+
+    [Fact]
+    public Task ParserFuzzing() => RunSuite("parser-fuzzing", ParserFuzzChecks.Run);
 }
