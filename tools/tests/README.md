@@ -1,7 +1,7 @@
 # Host regression tests
 
 Run embedded adapters by their module IDs from **Tools and tests** or with
-`dotnet run --project tools/manager -c Release -- --tool MODULE -- ARGUMENTS`.
+`dotnet run --project tools/cli -c Release -- --tool MODULE -- ARGUMENTS`.
 Use `--list-tools` for the available module IDs. Some newer regression scripts
 are standalone files under `tools/tests`.
 
@@ -188,7 +188,7 @@ Device discovery, explicit target routing, log redaction and save/music provider
 boundaries are covered by the active C# manager checks using fake devices. The
 old script installer diagnostics tests were removed with those installers.
 
-`dotnet run --project tools/manager -c Release -- --tool tools/tests/test-patch-series.py -- <local-re3-clone>` checks that every
+`dotnet run --project tools/cli -c Release -- --tool tools/tests/test-patch-series.py -- <local-re3-clone>` checks that every
 patch uses LF and applies the complete series to the pinned upstream revision.
 It exports tracked source with `core.autocrlf=false` so Windows also exercises
 the clean Linux source bytes. It needs Python 3.12+ and Git, uses a temporary
@@ -220,7 +220,7 @@ configurations. It checks planes outside the mono view remain eligible during
 the shared VR scan, while unloaded/hidden planes and mono/theater clipping
 retain their previous behavior. Headset appearance requires an in-game check.
 
-`dotnet run --project tools/manager -c Release -- --tool tools/tests/test-loading-artwork.py -- <assembled-tree>` uses a C++17
+`dotnet run --project tools/cli -c Release -- --tool tools/tests/test-loading-artwork.py -- <assembled-tree>` uses a C++17
 compiler (`--cxx` selects it; `--cxx msvc` discovers the Windows toolchain) to
 exercise the production splash loader, artwork fit, `DoFade` and Vulkan
 fullscreen transform. It checks cyan texture selection/cache reuse, native
@@ -288,7 +288,7 @@ adapters; live mission playback still requires headset verification.
 Run the supported Liberty City suites together from a normal PowerShell session:
 
 ```powershell
-dotnet run --project tools/manager -c Release -- --tool tools/tests/test-current-sources.ps1 -- -Re3Root C:\LCVRBuild\re3-public-b050e1c
+dotnet run --project tools/cli -c Release -- --tool tools/tests/test-current-sources.ps1 -- -Re3Root C:\LCVRBuild\re3-public-b050e1c
 ```
 
 Use the clean GTA III/re3 upstream described in BUILDING.md. The runner rejects
@@ -445,7 +445,7 @@ still require headset testing.
 The header-only ragdoll suite works directly against the kit:
 
 ```powershell
-dotnet run --project tools/manager -c Release -- --tool tools/tests/test-ragdoll.ps1 -- -KitRoot .
+dotnet run --project tools/cli -c Release -- --tool tools/tests/test-ragdoll.ps1 -- -KitRoot .
 ```
 
 `test-gta3-ragdoll-rig.ps1 -StageRoot <assembled-tree>` compiles the production
@@ -490,7 +490,7 @@ remain available; see [manager validation](../manager/VALIDATION.md).
 
 Superseded script installer/updater, old save converter, privacy script and
 HD-pack preparation tests were removed with the implementations they exercised.
-Use `dotnet run --project tools/manager/tests -c Release` for the active native
+Use `dotnet test tools/manager/tests -c Release` for the active native
 manager, save, privacy, music and retail ISO workflows. See
 [the tool inventory](../README.md) and [notices](../../NOTICE.md) for prerequisites.
 Asset diagnostics and optional baseline modes remain separate from synthetic
@@ -499,7 +499,7 @@ host suites and are never silently counted as passing.
 Actual-mesh diagnostics require the player's local, legally owned game data:
 
 ```powershell
-dotnet run --project tools/manager -c Release -- --tool tools/tests/test-vehicle-deformation-body.ps1 -- `
+dotnet run --project tools/cli -c Release -- --tool tools/tests/test-vehicle-deformation-body.ps1 -- `
   -StageRoot C:\LCVRBuild\liberty-city-vr-build `
   -GameDataRoot 'C:\Games\Grand Theft Auto III'
 ```
@@ -593,7 +593,7 @@ checks independently complete PC/Xbox sources and the retained Xbox calibration 
 `test-perf-capture.ps1` validates the production per-frame writer: raw timing
 precision, CSV schema, event transitions, queue overflow accounting, shutdown
 draining and exclusive session creation. It is included in the current-source
-gate. `dotnet run --project tools/manager -c Release -- --tool tools/tests/test-perf-analysis.py` separately tests the comparison
+gate. `dotnet run --project tools/cli -c Release -- --tool tools/tests/test-perf-analysis.py` separately tests the comparison
 tool's percentiles, validity masks, activity selection and incomplete sessions.
 Capture tests also cover mode switching policy, vehicle speed conversion and
 per-occupancy peak resets. Analysis tests cover schema 1 compatibility and schema

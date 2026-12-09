@@ -235,9 +235,21 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             {
                 var zip=await tools.Download(OpenXrArchive,"openxr-sdk-1.1.58.zip",OpenXrHash,token);
                 var extracted=Path.Combine(settings.Workplace,".tools/openxr-extract-"+Guid.NewGuid().ToString("N"));
-                Toolchain.ExtractZip(zip,extracted,token);
-                var unpacked=Path.Combine(extracted,"OpenXR-SDK-release-1.1.58");
-                Directory.Move(unpacked,source);
+                try
+                {
+                    Toolchain.ExtractZip(zip,extracted,token);
+                    var unpacked=Path.Combine(extracted,"OpenXR-SDK-release-1.1.58");
+                    Directory.Move(unpacked,source);
+                }
+                finally
+                {
+                    if (Directory.Exists(extracted))
+                    {
+                        try { Directory.Delete(extracted, recursive: true); }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                }
             }
         }
         Paths.NoLinks(source);

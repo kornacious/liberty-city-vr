@@ -291,8 +291,8 @@ See [save transfer](../../overlay/tools/saves/README.md) for the supported forma
 
 ## Dependencies
 
-See [NOTICE.md](NOTICE.md) for Terminal.Gui, every locked transitive NuGet
-package and native Oniguruma attribution, and the [root tools inventory](../README.md)
+See [NOTICE.md](NOTICE.md) for Avalonia, SkiaSharp, HarfBuzzSharp, and every locked transitive NuGet
+package attribution, and the [root tools inventory](../README.md)
 for tool roles, optional authoring packages and external licenses. FFmpeg and
 FFprobe are user-installed external processes. Xbox extraction uses the native
 XDVDFS reader plus librw/lzokay; extract-xiso and a downloaded HD pack are not needed.
@@ -330,12 +330,16 @@ See the [tools audit](../README.md#removed-inherited-workflows).
 
 ## Command interface
 
+`LibertyVRLauncher` (`tools/manager`) is the desktop Avalonia GUI (`--settings`, `--page`, `--profile`, `--mode`, `--install-root`).
+Headless automation, privacy checks, maintainer commands, and auxiliary tools run through `LibertyCli` (`tools/cli`, `CLI.bat`, or `./CLI.sh`):
+
 ```text
-dotnet run --project tools/manager -c Release -- --help
 dotnet run --project tools/manager -c Release -- --page Settings
-dotnet run --project tools/manager -c Release -- --list-tools
-dotnet run --project tools/manager -c Release -- --tool tools/vehicle-editor/test_device_bridge.py -- -v
-dotnet run --project tools/manager -c Release -- --privacy install-hooks
+dotnet run --project tools/cli -c Release -- --help
+dotnet run --project tools/cli -c Release -- --list-tools
+dotnet run --project tools/cli -c Release -- --tool tools/vehicle-editor/test_device_bridge.py -- -v
+dotnet run --project tools/cli -c Release -- --privacy install-hooks
+dotnet run --project tools/cli -c Release -- --dev doctor
 ```
 
 Module names are resource identifiers; those paths need not exist on disk.
@@ -364,8 +368,8 @@ For example, build only with an already installed SDK:
 ## Build and verification
 
 ```text
-dotnet build tools/manager/LibertyVRLauncher.csproj -c Release
-dotnet run --project tools/manager/tests -c Release
+dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true
+dotnet test tools/manager/tests -c Release --no-build
 dotnet run --project tools/manager/tests -c Release -- --desktop
 dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -o out/launcher-windows
 dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o out/launcher-linux

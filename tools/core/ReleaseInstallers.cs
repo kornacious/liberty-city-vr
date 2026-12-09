@@ -601,11 +601,17 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         if (linux)
         {
             var chmod = Paths.FindExecutable("chmod") ?? "chmod";
-            await runner.Run(chmod, ["+x",
+            var chmodTargets = new List<string>
+            {
+                "+x",
                 Paths.Child(kit, "SETUP.sh"),
                 Paths.Child(kit, "LAUNCHER.sh"),
                 Paths.Child(setupOutput, "LibertySetup"),
-                Paths.Child(setupOutput, "LibertyVRLauncher")], showOutput: false, token: token);
+                Paths.Child(setupOutput, "LibertyVRLauncher")
+            };
+            var cliSh = Paths.Child(kit, "CLI.sh");
+            if (File.Exists(cliSh)) chmodTargets.Add(cliSh);
+            await runner.Run(chmod, chmodTargets, showOutput: false, token: token);
         }
 
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";

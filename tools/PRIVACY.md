@@ -19,7 +19,7 @@ a fresh diagnostic log with the updated tools when requesting support.
 Before committing or pushing from any new clone, run with the .NET 10 SDK:
 
 ```text
-dotnet run --project tools/manager -c Release -- --privacy install-hooks
+dotnet run --project tools/cli -c Release -- --privacy install-hooks
 ```
 
 This configures the repository's tracked pre-commit, commit-msg and pre-push
@@ -43,10 +43,10 @@ backups and replacement lists local, outside the published history.
 Manual checks:
 
 ```text
-dotnet run --project tools/manager -c Release -- --privacy staged
-dotnet run --project tools/manager -c Release -- --privacy message PATH_TO_LOCAL_MESSAGE_FILE
-dotnet run --project tools/manager -c Release -- --privacy history
-dotnet run --project tools/manager/tests -c Release
+dotnet run --project tools/cli -c Release -- --privacy staged
+dotnet run --project tools/cli -c Release -- --privacy message PATH_TO_LOCAL_MESSAGE_FILE
+dotnet run --project tools/cli -c Release -- --privacy history
+dotnet test tools/manager/tests -c Release
 ```
 
 The history command checks all local refs, which can include private checkpoint

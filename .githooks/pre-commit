@@ -4,4 +4,8 @@ dotnet_path=$(git config --local --get privacy.dotnet) || {
     echo 'Install privacy hooks with: dotnet run --project tools/cli -- privacy install-hooks' >&2
     exit 1
 }
-exec "$dotnet_path" run --project "$repo_root/tools/cli/LibertyCli.csproj" -c Release --no-restore -- --privacy staged
+cli_dll="$repo_root/tools/cli/bin/Release/net10.0/LibertyCli.dll"
+if [ -f "$cli_dll" ] && [ ! "$repo_root/tools/core/PrivacyGuard.cs" -nt "$cli_dll" ] && [ ! "$repo_root/tools/cli/CliRunner.cs" -nt "$cli_dll" ]; then
+    exec "$dotnet_path" "$cli_dll" --privacy staged
+fi
+exec "$dotnet_path" run --project "$repo_root/tools/cli/LibertyCli.csproj" -c Release -- --privacy staged

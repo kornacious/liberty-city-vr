@@ -30,7 +30,7 @@
 - Always skip ADB discovery, APK installation and device file transfers in cloud execution, even if a remote device is reachable. Report deployment as skipped because execution is in cloud.
 
 ## Device privacy — mandatory
-- Before any commit or push in a new clone, use the .NET 10 SDK to run `dotnet run --project tools/manager -c Release -- --privacy install-hooks`. Keep hooks enabled. Before publishing, run `dotnet run --project tools/manager -c Release -- --privacy history` and resolve findings locally. See `tools/PRIVACY.md`.
+- Before any commit or push in a new clone, use the .NET 10 SDK to run `dotnet run --project tools/cli -c Release -- --privacy install-hooks`. Keep hooks enabled. Before publishing, run `dotnet run --project tools/cli -c Release -- --privacy history` and resolve findings locally. See `tools/PRIVACY.md`.
 - Personal device serials and other unique personal device identifiers are private, including in private repositories. Never disclose them to collaborators, other agents, external services or shared artifacts.
 - Refer to the headset as **“personal Quest 3 device”**, **“personal Quest 2 device”**, **“personal Pico 4 device”**, or **“personal Pico 4 Pro device”** in reports, chat, documentation, commits, pull requests, issues, screenshots and shared logs. Never include actual or partially masked identifiers.
 - Use identifiers only locally when needed to select a verified target. Keep them in local variables; sanitize command echo, output, errors and captured logs before they enter chat, agent context or shareable artifacts. Never paste identifiers into visible tool arguments or command text, or expose raw ADB discovery output.

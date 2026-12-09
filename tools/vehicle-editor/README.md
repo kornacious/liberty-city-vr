@@ -17,7 +17,7 @@ CMake installs the librw, ImGui, ImGuizmo and GLFW license files with the editor
 ## Build and run
 
 Open Liberty City VR Launcher (`LAUNCHER.bat` or `./LAUNCHER.sh`) and click
-**Vehicle Editor** in the bottom-left corner (or run `CLI.bat tool vehicle-editor`
+**Vehicle Editor** in the bottom-left corner (or run `CLI.bat --run BuildVehicleEditor REQUEST.json`
 for headless builds and ZIP packaging). The builder compiles four native test targets and runs them plus the synthetic
 device-bridge suite through CTest, then installs and packages the editor.
 
@@ -295,8 +295,8 @@ startup. Direct CLI transfers require `--live` to allow a running game; restorat
 still requires closing the game. No APK uninstall, data erasure or automatic game-asset transfer
 is performed. Offline Save always remains available.
 
-The helper is also usable directly; run `LibertyManager --vehicle-bridge --help`.
-To restore a backup reported by deployment, use `LibertyManager --vehicle-bridge restore
+The helper is also usable directly; run `LibertyCli --vehicle-bridge --help`.
+To restore a backup reported by deployment, use `LibertyCli --vehicle-bridge restore
 --workspace <folder> --kind personal --backup <reported-backup-filename>` (choose
 `--kind template` for a template backup). Restore validates the backup and saves
 the current configuration as a new backup; import again before subsequent edits.
@@ -306,7 +306,7 @@ helper process and its locally invoked ADB argument array.
 ## Validation
 
 `ctest --test-dir <build> --output-on-failure` runs portable pack/math/data tests.
-`dotnet run --project tools/manager -c Release -- --tool tools/vehicle-editor/test_device_bridge.py -- -v` tests merge conflicts,
+`dotnet run --project tools/cli -c Release -- --tool tools/vehicle-editor/test_device_bridge.py -- -v` tests merge conflicts,
 eligibility/privacy, corrupted/interrupted transfers and backups without a device.
 `--smoke 3` renders three frames; `--smoke-all` visits every supported vehicle in
 available modelsets and reports failures. It reads only local game assets.

@@ -24,7 +24,8 @@ disc image, or both.
    in `user`. To copy from an earlier install, select its install root or app
    folder on the game files screen. Select your GTA III files and follow the
    checklist. Prebuilt PCVR kits need a working Vulkan driver and OpenXR
-   runtime. The Windows game bundle includes the x64 Visual C++ runtime.
+   runtime. The Windows game bundle is built with `llvm-mingw` (UCRT) with its
+   C++/unwind/winpthreads runtime statically linked, so no separate Visual C++ redistributable is required.
    Prebuilt Setup fetches and verifies
    only the required port assets and uses FFmpeg and ffprobe for Xbox
    disc imports. Setup downloads verified FFmpeg tools when working executables

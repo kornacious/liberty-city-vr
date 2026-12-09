@@ -190,11 +190,11 @@ has its own native regression checks.
 ## Maintainer verification
 
 ```text
-dotnet build tools/manager -c Release
-dotnet run --project tools/manager/tests -c Release
-dotnet run --project tools/manager -c Release -- --tool tools/tests/test-patch-series.py -- C:/LCVRBuild/re3-public-b050e1c
-dotnet run --project tools/manager -c Release -- --privacy install-hooks
-dotnet run --project tools/manager -c Release -- --privacy history
+dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true
+dotnet test tools/manager/tests -c Release --no-build
+dotnet run --project tools/cli -c Release -- --tool tools/tests/test-patch-series.py -- C:/LCVRBuild/re3-public-b050e1c
+dotnet run --project tools/cli -c Release -- --privacy install-hooks
+dotnet run --project tools/cli -c Release -- --privacy history
 ```
 
 The optional ASan Android shell wrapper is generated only in the private build

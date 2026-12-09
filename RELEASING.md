@@ -4,15 +4,12 @@ The **0.9.12 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
 remains experimental pending a native retest, and Quest 2 and Pico 4 Pro
 installations await hardware validation. See
-[the changelog](CHANGELOG.md#0911--release-candidate) for changes since 0.9.10 and
+[the changelog](CHANGELOG.md#0912--release-candidate) for changes since 0.9.11 and
 [platform scope](PLATFORMS.md) for gameplay validation.
 
 Keep `overlay/VERSION` (which drives Android `versionName`, CMake project
-versions, and native/menu macros) at `0.9.12` with `VERSION_CODE=912`, and keep
-the fallback defines in `overlay/src/vr/OculusVR.h`, `overlay/desktop/main.cpp`,
-`overlay/android/app/src/main/cpp/xr_vulkan_setup.cpp`, and
-`overlay/windows/CMakeLists.txt` aligned. Vulkan application metadata packs
-`0, 9, 11` with `VK_MAKE_VERSION`.
+versions, `VK_MAKE_VERSION` metadata, and native/menu macros) aligned for the target release,
+and keep fallback defines in `overlay/src/vr/OculusVR.h` updated when bumping versions.
 
 The local `liberty-city-vr-build` directory is a private development/build tree containing a
 complete re3 checkout. **Never publish or archive that directory.** The public
@@ -49,8 +46,8 @@ Before a tag or GitHub release:
    listed in `BUILDING.md`. Do not treat an incremental `liberty-city-vr-build` build as the
    reproducibility test.
 6. Inspect the generated APK locally. It should contain only application
-   metadata/resources and the arm64 `liblibertyvr.so`, `libc++_shared.so` and
-   Khronos OpenXR loader. Do not add the APK to this source repository.
+   metadata/resources and the arm64 `liblibertyvr.so`, `liblibertyvr_classic.so`,
+   `liblibertyvr_upstate.so`, `libc++_shared.so`, and Khronos OpenXR loader. Do not add the APK to this source repository.
 7. Review [NOTICE.md](NOTICE.md), [tools/README.md](tools/README.md) and the
    manager and Setup lock files whenever dependencies change. Retain the actual
    .NET runtime, NuGet and native component license and notice files in each
@@ -64,8 +61,8 @@ Before a tag or GitHub release:
    on each available desktop. Quest users build the APK locally. Keep APKs,
    assembled re3, retail data, and prepared asset variants out of release attachments.
 
-Use the manager's **Release installers** page (`--page CreateInstallers` or
-`--run CreateInstallers REQUEST.json`) — or run the
+Use `LibertyCli` (`CLI.bat create-installers` / `./CLI.sh create-installers`, or
+`dotnet run --project tools/cli -c Release -- --run CreateInstallers REQUEST.json`) — or run the
 [PCVR release starter](tools/setup/New-PcvrSetupRelease.ps1) — from the
 same clean source revision. On Windows x64, the manager builds the Windows ZIP
 natively and can build the experimental Linux `.tar.gz` inside an x86_64 WSL
@@ -84,9 +81,10 @@ For the Windows PCVR RC, build the desktop game and run its CTest checks on
 Windows with the [desktop build workflow](overlay/desktop/README.md). Record the
 OpenXR runtime and gameplay coverage separately for each tested target.
 
-The manager assembles into a fresh output directory. Release signing fails unless
+The CLI assembles into a fresh output directory. Release signing fails unless
 the builder supplies their own private keystore configuration. Build and test the
-manager with `dotnet run --project tools/manager/tests -c Release`; verify the
+tools with `dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true` and
+`dotnet test tools/manager/tests -c Release --no-build`; verify the
 self-contained Windows/Linux publishes outside version control. Run the native
 privacy history check described in `tools/PRIVACY.md` before publishing. Embedded
 auxiliary resources must contain source only, never game data or private values.

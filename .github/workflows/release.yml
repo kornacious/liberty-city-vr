@@ -53,8 +53,11 @@ jobs:
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
           echo "release_stage=${REL_STAGE:-RELEASE CANDIDATE}" >> "$GITHUB_OUTPUT"
 
-      - name: Run privacy history audit
-        run: dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --privacy history
+      - name: Run privacy history audit and Manager xUnit test gate
+        run: |
+          dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true
+          dotnet run --project tools/cli/LibertyCli.csproj -c Release --no-build -- --privacy history
+          dotnet test tools/manager/tests -c Release --no-build
 
   build-installers:
     name: Build Setup Kit Installer (${{ matrix.rid }})
@@ -192,9 +195,12 @@ jobs:
               section = changelog_text[start:start + next_h.start()] if next_h else changelog_text[start:]
               section = section.strip()
 
-          anchor = re.sub(r"[^a-z0-9 -]", "", f"{ver} — release candidate".lower()).replace(" ", "-")
+          stage_raw = "${{ needs.verify-version-and-privacy.outputs.release_stage }}".strip()
+          stage_label = "" if stage_raw.upper() in ("", "RELEASE", "STABLE") else stage_raw.title()
+          stage_suffix = f" — {stage_label}" if stage_label else ""
+          anchor = re.sub(r"[^a-z0-9 -]", "", f"{ver}{stage_suffix}".lower()).replace(" ", "-")
           lines = [
-              f"## Liberty City VR {ver} — Release Candidate",
+              f"## Liberty City VR {ver}{stage_suffix}",
               "",
               "> **Important:** These kits contain **no GTA III game assets, saves, or standalone APKs**. Supply your own legally owned GTA III PC files (Steam or original CD version) or a supported Original Xbox US 1.0 disc image during Setup. Standalone headset users (Quest / Pico) build the APK locally through Setup or the Launcher.",
               "",
@@ -243,8 +249,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ needs.verify-version-and-privacy.outputs.release_tag }}"
+          STAGE_RAW="${{ needs.verify-version-and-privacy.outputs.release_stage }}"
           REPO="${{ github.repository }}"
-          TITLE="Liberty City VR ${TAG} — Release Candidate"
+          STAGE_UPPER=$(printf '%s' "${STAGE_RAW}" | tr '[:lower:]' '[:upper:]')
+          if [ -z "${STAGE_UPPER}" ] || [ "${STAGE_UPPER}" = "RELEASE" ] || [ "${STAGE_UPPER}" = "STABLE" ]; then
+            TITLE="Liberty City VR ${TAG}"
+          else
+            STAGE_TITLE=$(python3 -c 'import sys; print(sys.argv[1].strip().title())' "${STAGE_RAW}")
+            TITLE="Liberty City VR ${TAG} — ${STAGE_TITLE}"
+          fi
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh release edit "${TAG}" \
               --repo "${REPO}" \

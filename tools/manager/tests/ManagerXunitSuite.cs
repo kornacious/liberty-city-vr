@@ -31,9 +31,7 @@ public sealed class ManagerXunitSuite
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            TestCleanup.DeleteDirectory(root);
         }
         if (failures.Count > 0)
             Xunit.Assert.Fail($"{suiteName} failed ({failures.Count}):\n" + string.Join("\n", failures));
@@ -43,6 +41,18 @@ public sealed class ManagerXunitSuite
     {
         if (!condition) throw new Exception(message);
     }
+
+    [Fact]
+    public Task SettingsAndPaths() => RunSuite("settings-and-paths", CoreWorkflowChecks.RunSettingsAndPaths);
+
+    [Fact]
+    public Task PrivacyAndDevices() => RunSuite("privacy-and-devices", CoreWorkflowChecks.RunPrivacyAndDevices);
+
+    [Fact]
+    public Task MusicAndModernModels() => RunSuite("music-and-modern-models", CoreWorkflowChecks.RunMusicAndModernModels);
+
+    [Fact]
+    public Task WorkflowsAndRunner() => RunSuite("workflows-and-runner", CoreWorkflowChecks.RunWorkflowsAndRunner);
 
     [Fact]
     public Task Setup() => RunSuite("setup", SetupChecks.Run);

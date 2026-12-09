@@ -261,11 +261,40 @@ public static partial class PatchSeriesTool
             ("CTest", "ctest"),
             ("Clang++", "clang++"),
             ("glslc", "glslc"),
+            ("ADB", "adb"),
         })
         {
             var found = FindOnPath(exe);
             results.Add(new DoctorCheckResult(label, found != null, found ?? "not on PATH"));
         }
+
+        var llvmMingwRoot = Environment.GetEnvironmentVariable("LLVM_MINGW_ROOT");
+        var llvmMingwClang = !string.IsNullOrWhiteSpace(llvmMingwRoot)
+            ? Path.Combine(llvmMingwRoot, "bin", OperatingSystem.IsWindows() ? "x86_64-w64-mingw32-clang++.exe" : "x86_64-w64-mingw32-clang++")
+            : null;
+        var resolvedMingw = (llvmMingwClang != null && File.Exists(llvmMingwClang))
+            ? llvmMingwClang
+            : FindOnPath("x86_64-w64-mingw32-clang++");
+        results.Add(new DoctorCheckResult("llvm-mingw", resolvedMingw != null, resolvedMingw ?? "set LLVM_MINGW_ROOT or install portable toolchain"));
+
+        var javaHome = Environment.GetEnvironmentVariable("JAVA_HOME");
+        var javaHomeBin = !string.IsNullOrWhiteSpace(javaHome)
+            ? Path.Combine(javaHome, "bin", OperatingSystem.IsWindows() ? "java.exe" : "java")
+            : null;
+        var resolvedJava = (javaHomeBin != null && File.Exists(javaHomeBin)) ? javaHomeBin : FindOnPath("java");
+        results.Add(new DoctorCheckResult("JDK", resolvedJava != null, resolvedJava ?? "set JAVA_HOME or install JDK 21 (for Quest APK)"));
+
+        var vulkanSdk = Environment.GetEnvironmentVariable("VULKAN_SDK");
+        var resolvedVulkan = (!string.IsNullOrWhiteSpace(vulkanSdk) && Directory.Exists(vulkanSdk))
+            ? vulkanSdk
+            : FindOnPath("glslc");
+        results.Add(new DoctorCheckResult("Vulkan SDK", resolvedVulkan != null, resolvedVulkan ?? "set VULKAN_SDK or use portable Vulkan SDK"));
+
+        var python = FindOnPath("python3") ?? FindOnPath("python");
+        results.Add(new DoctorCheckResult("Python 3", python != null, python ?? "not on PATH (optional, used by helper scripts)"));
+
+        var cache = FindOnPath("sccache") ?? FindOnPath("ccache");
+        results.Add(new DoctorCheckResult("Compiler cache", cache != null, cache ?? "not on PATH (optional: sccache or ccache)"));
 
         return results;
     }

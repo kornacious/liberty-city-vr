@@ -167,7 +167,7 @@ Upstate Liberty keeps its own save folder.
 | Path | Contents |
 |---|---|
 | `overlay/` | Shared VR/OpenXR integration, Android and SDL3/FFmpeg desktop services, and tooling |
-| `patches/` | One consolidated diff applied to the pinned user-supplied re3 checkout |
+| `patches/` | Split subsystem patches (`01`–`05`) applied to the pinned user-supplied re3 checkout |
 | `librw/` | MIT-licensed librw fork with the shared Quest/PCVR Vulkan backend |
 | `tools/` | Cross-platform .NET manager, embedded auxiliary tools and native fixtures |
 

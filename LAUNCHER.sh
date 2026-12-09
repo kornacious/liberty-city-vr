@@ -12,8 +12,16 @@ if [ -x "$launcher_root/Setup/LibertyVRLauncher" ]; then
     exec "$launcher_root/Setup/LibertyVRLauncher" "$@"
 fi
 
-if [ -x "$launcher_root/tools/manager/bin/Release/net10.0/LibertyVRLauncher" ]; then
-    exec "$launcher_root/tools/manager/bin/Release/net10.0/LibertyVRLauncher" "$@"
+built_exe="$launcher_root/tools/manager/bin/Release/net10.0/LibertyVRLauncher"
+if [ -x "$built_exe" ]; then
+    stale=""
+    if [ -d "$launcher_root/tools/manager" ] && [ -d "$launcher_root/tools/core" ]; then
+        stale=$(find "$launcher_root/tools/manager" "$launcher_root/tools/core" -maxdepth 2 \
+            \( -name '*.cs' -o -name '*.axaml' -o -name '*.csproj' \) -newer "$built_exe" -print 2>/dev/null | head -n 1 || true)
+    fi
+    if [ -z "$stale" ]; then
+        exec "$built_exe" "$@"
+    fi
 fi
 
 if ! command -v dotnet >/dev/null 2>&1; then
