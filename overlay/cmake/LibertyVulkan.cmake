@@ -144,13 +144,13 @@ add_custom_target(librw_shaders DEPENDS ${LIBRW_SPIRV_HEADERS})
 # ps2::readNativeTexture and so on -- so their stub definitions have to exist
 # or the link fails.
 # ---------------------------------------------------------------------------
-file(GLOB LIBRW_CORE_SOURCES "${LIBRW_DIR}/src/*.cpp")
+file(GLOB LIBRW_CORE_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/*.cpp")
 file(GLOB LIBRW_VULKAN_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/vulkan/*.cpp")
-file(GLOB LIBRW_D3D_SOURCES "${LIBRW_DIR}/src/d3d/*.cpp")
-file(GLOB LIBRW_D3D12_SOURCES "${LIBRW_DIR}/src/d3d12/*.cpp")
-file(GLOB LIBRW_GL_SOURCES "${LIBRW_DIR}/src/gl/*.cpp")
-file(GLOB LIBRW_PS2_SOURCES "${LIBRW_DIR}/src/ps2/*.cpp")
-file(GLOB LIBRW_LODEPNG_SOURCES "${LIBRW_DIR}/src/lodepng/*.cpp")
+file(GLOB LIBRW_D3D_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/d3d/*.cpp")
+file(GLOB LIBRW_D3D12_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/d3d12/*.cpp")
+file(GLOB LIBRW_GL_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/gl/*.cpp")
+file(GLOB LIBRW_PS2_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/ps2/*.cpp")
+file(GLOB LIBRW_LODEPNG_SOURCES CONFIGURE_DEPENDS "${LIBRW_DIR}/src/lodepng/*.cpp")
 
 add_library(librw STATIC
 	${LIBRW_CORE_SOURCES} ${LIBRW_VULKAN_SOURCES}

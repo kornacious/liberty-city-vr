@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="core/LibertyCore.csproj" />
+  <Project Path="cli/LibertyCli.csproj" />
+  <Project Path="manager/LibertyVRLauncher.csproj" />
+  <Project Path="setup/LibertySetup.csproj" />
+  <Project Path="manager/tests/LibertyManager.Tests.csproj" />
+</Solution>

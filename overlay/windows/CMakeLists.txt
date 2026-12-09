@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(LibertyVRWindows VERSION 0.9.12 LANGUAGES C CXX)
+get_filename_component(LIBERTYVR_OVERLAY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyVersion.cmake")
+libertyvr_load_version()
+project(LibertyVRWindows VERSION ${LIBERTYVR_VERSION_NUMERIC} LANGUAGES C CXX)
 include(CTest)
 add_subdirectory(../desktop desktop)

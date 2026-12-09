@@ -41,9 +41,15 @@ function(libertyvr_load_version)
 		set(_ver_stage "RELEASE")
 	endif()
 
-	string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" _ver_numeric "${_ver_name}")
+	string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ver_numeric "${_ver_name}")
+	set(_ver_major "${CMAKE_MATCH_1}")
+	set(_ver_minor "${CMAKE_MATCH_2}")
+	set(_ver_patch "${CMAKE_MATCH_3}")
 	set(LIBERTYVR_VERSION_NAME "${_ver_name}" PARENT_SCOPE)
 	set(LIBERTYVR_VERSION_NUMERIC "${_ver_numeric}" PARENT_SCOPE)
+	set(LIBERTYVR_VERSION_MAJOR "${_ver_major}" PARENT_SCOPE)
+	set(LIBERTYVR_VERSION_MINOR "${_ver_minor}" PARENT_SCOPE)
+	set(LIBERTYVR_VERSION_PATCH "${_ver_patch}" PARENT_SCOPE)
 	set(LIBERTYVR_VERSION_CODE "${_ver_code}" PARENT_SCOPE)
 	set(LIBERTYVR_RELEASE_STAGE "${_ver_stage}" PARENT_SCOPE)
 endfunction()
@@ -51,6 +57,9 @@ endfunction()
 function(libertyvr_apply_version_definitions TARGET_NAME)
 	target_compile_definitions(${TARGET_NAME} PRIVATE
 		"LIBERTYVR_VERSION_TEXT=\"${LIBERTYVR_VERSION_NAME}\""
+		"LIBERTYVR_VERSION_MAJOR=${LIBERTYVR_VERSION_MAJOR}"
+		"LIBERTYVR_VERSION_MINOR=${LIBERTYVR_VERSION_MINOR}"
+		"LIBERTYVR_VERSION_PATCH=${LIBERTYVR_VERSION_PATCH}"
 		"LIBERTYVR_VERSION_CODE=${LIBERTYVR_VERSION_CODE}"
 		"LIBERTYVR_RELEASE_STAGE=\"${LIBERTYVR_RELEASE_STAGE}\"")
 endfunction()

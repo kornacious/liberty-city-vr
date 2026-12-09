@@ -127,7 +127,8 @@ struct Application {
                 requirements.maxApiVersionSupported, VK_API_VERSION_1_1))
             throw std::runtime_error("This renderer requires Vulkan 1.1 within the runtime's supported range.");
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "Liberty City VR"; app.applicationVersion = VK_MAKE_VERSION(0,9,11);
+        app.pApplicationName = "Liberty City VR";
+        app.applicationVersion = VK_MAKE_VERSION(LIBERTYVR_VERSION_MAJOR, LIBERTYVR_VERSION_MINOR, LIBERTYVR_VERSION_PATCH);
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo = &app;
         XrVulkanInstanceCreateInfoKHR xrInfo{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};

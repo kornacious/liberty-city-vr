@@ -481,7 +481,8 @@ createVulkan(void)
 	// extensions it needs for swapchain sharing.
 	VkApplicationInfo appInfo = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
 	appInfo.pApplicationName = "Liberty City VR";
-	appInfo.applicationVersion = VK_MAKE_VERSION(0, 9, 12);
+	appInfo.applicationVersion = VK_MAKE_VERSION(
+		LIBERTYVR_VERSION_MAJOR, LIBERTYVR_VERSION_MINOR, LIBERTYVR_VERSION_PATCH);
 	appInfo.pEngineName = "re3";
 	appInfo.engineVersion = 1;
 	appInfo.apiVersion = VK_API_VERSION_1_1;

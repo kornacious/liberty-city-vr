@@ -1,11 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <AssemblyName>LibertyVRLauncher</AssemblyName>
     <ApplicationIcon>../setup/Assets/StreetMarker.ico</ApplicationIcon>
@@ -13,8 +9,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="LibertyManager.Tests" />
     <ProjectReference Include="../core/LibertyCore.csproj" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
     <AvaloniaResource Include="../setup/Assets/StreetMarker.png" Link="Assets/StreetMarker.png" />
     <Compile Remove="tests/**/*.cs" />
     <None Update="NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
