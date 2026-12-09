@@ -451,6 +451,16 @@ public static class CliRunner
                     PatchSeriesTool.WriteSplitPatches(patchesDir, buckets);
                     foreach (var name in PatchSeriesTool.CanonicalBasePatches)
                         Console.WriteLine($"  wrote {name}: {buckets[name].Count} files");
+                    var canonical = PatchSeriesTool.CanonicalBasePatches.ToHashSet(StringComparer.Ordinal);
+                    var layered = Directory.GetFiles(patchesDir, "*.patch")
+                        .Select(Path.GetFileName)
+                        .Where(n => n is not null && !canonical.Contains(n))
+                        .Order(StringComparer.Ordinal)
+                        .ToArray();
+                    if (layered.Length > 0)
+                        Console.Error.WriteLine("Warning: layered patch(es) still exist alongside 01..04 (" +
+                            string.Join(", ", layered) +
+                            "). If your input diff already included their hunks, remove or re-extract them before running --dev patch-check.");
                     return 0;
                 }
                 if (subcommand == "doctor")

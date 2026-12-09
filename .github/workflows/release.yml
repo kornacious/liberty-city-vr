@@ -12,11 +12,11 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify-version-and-privacy:
-    name: Verify VERSION Tag & Privacy
+    name: Verify VERSION Tag, Privacy & Test Gate
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
@@ -53,11 +53,35 @@ jobs:
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
           echo "release_stage=${REL_STAGE:-RELEASE CANDIDATE}" >> "$GITHUB_OUTPUT"
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('tools/Directory.Packages.props', 'tools/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
       - name: Run privacy history audit and Manager xUnit test gate
         run: |
           dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true
           dotnet run --project tools/cli/LibertyCli.csproj -c Release --no-build -- --privacy history
           dotnet test tools/manager/tests -c Release --no-build
+
+      - name: Run host C++ and parser fuzz smoke test gate
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build clang
+          cmake -S tools/tests -B /tmp/release-host-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DLIBERTYVR_ASAN=ON -DLIBERTYVR_UBSAN=ON
+          cmake --build /tmp/release-host-tests --parallel
+          ctest --test-dir /tmp/release-host-tests --output-on-failure --parallel 4
+          cmake -S tools/fuzz -B /tmp/release-fuzz-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DLIBERTYVR_ASAN=ON -DLIBERTYVR_UBSAN=ON
+          cmake --build /tmp/release-fuzz-tests --parallel
+          ctest --test-dir /tmp/release-fuzz-tests --output-on-failure --parallel 4
 
   build-installers:
     name: Build Setup Kit Installer (${{ matrix.rid }})
@@ -88,6 +112,14 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('tools/Directory.Packages.props', 'tools/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
 
       - name: Install Linux PCVR & SDL3/FFmpeg build dependencies
         if: runner.os == 'Linux'
@@ -140,6 +172,10 @@ jobs:
     needs: [verify-version-and-privacy, build-installers]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository (for CHANGELOG notes)
         uses: actions/checkout@v4
@@ -243,6 +279,11 @@ jobs:
           pathlib.Path("release-notes.md").write_text("\n".join(lines), encoding="utf-8")
           PY
           cat release-notes.md
+
+      - name: Generate Sigstore build provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
 
       - name: Create or update draft GitHub Release
         env:

@@ -34,7 +34,7 @@ and Linux binaries, dependencies, auxiliary runtimes and command-line use.
 
 Open **Settings** in the left navigation panel. Choose the source repository,
 workplace, optional legally owned GTA III PC installation, Android SDK, JDK,
-ADB, ffprobe and CMake paths. Every path has a terminal file/directory browser.
+ADB, ffprobe and CMake paths. Every path has a native file/folder browser.
 Blank toolchain paths use the workplace cache or normal discovery. **Save**
 stores settings atomically; **Cancel** discards edits and returns to navigation.
 

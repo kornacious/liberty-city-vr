@@ -104,7 +104,7 @@ import baselines and backups stay local and outside version control.
    A background color picker and Reset steering button are available. X and Y
    inversion toggles affect look/orbit and pan independently. Enable VSync to
    synchronize presentation with the display; the FPS limit accepts 0 (unlimited)
-   or 1�1000. With both enabled, the slower constraint determines the frame rate.
+   or 1–1000. With both enabled, the slower constraint determines the frame rate.
    The seated head animation is approximated by the adjustable eye-above-seat
    value; final viewpoint, reach and comfort need a headset check.
 6. Newly authored layouts default to a dashboard fixed in vehicle space.

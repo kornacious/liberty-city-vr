@@ -56,7 +56,7 @@
 
 This inventory distinguishes bundled code from tools obtained on the builder's
 computer. It does not relicense upstream code or original game data. The exact
-versions/download pins live in `tools/manager/Toolchain.cs`, the Android Gradle
+versions/download pins live in `tools/core/Toolchain.cs`, the Android Gradle
 files and CMake configuration. The [tools README](tools/README.md) maps each
 workflow to its dependencies; [manager notices](tools/manager/NOTICE.md) list
 all locked NuGet dependencies, including transitive native components.

@@ -1,0 +1,55 @@
+name: Assemble pinned re3 tree
+description: Fetch pinned upstream re3 and optionally apply patches, overlay, and librw into a clean directory.
+
+inputs:
+  dest:
+    description: Destination directory for the upstream or assembled re3 tree.
+    required: false
+    default: /tmp/re3
+  commit:
+    description: Pinned upstream re3 commit SHA.
+    required: false
+    default: b050e1cc63b1869e6b514ab2f1a00ef4969e0c84
+  apply-patches:
+    description: Apply patches/*.patch cleanly after checking out re3.
+    required: false
+    default: "true"
+  copy-overlay:
+    description: Copy overlay/ and librw/ into the destination tree.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch pinned upstream re3
+      shell: bash
+      run: |
+        set -euo pipefail
+        DEST="${{ inputs.dest }}"
+        rm -rf "${DEST}"
+        git init "${DEST}"
+        git -C "${DEST}" remote add origin https://github.com/mrxenginner/re3.git
+        git -C "${DEST}" fetch --depth 1 origin "${{ inputs.commit }}"
+        git -C "${DEST}" checkout --detach FETCH_HEAD
+
+    - name: Apply subsystem patches
+      if: inputs.apply-patches == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        DEST="${{ inputs.dest }}"
+        for p in patches/*.patch; do
+          git -C "${DEST}" apply --check "${GITHUB_WORKSPACE}/${p}"
+          git -C "${DEST}" apply "${GITHUB_WORKSPACE}/${p}"
+        done
+
+    - name: Overlay Liberty City VR sources and librw
+      if: inputs.copy-overlay == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        DEST="${{ inputs.dest }}"
+        cp -a overlay/. "${DEST}/"
+        mkdir -p "${DEST}/vendor/librw"
+        cp -a librw/. "${DEST}/vendor/librw/"

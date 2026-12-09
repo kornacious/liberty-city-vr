@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -29,11 +32,11 @@ jobs:
         run: dotnet run --project tools/cli/LibertyCli.csproj -c Release -- --privacy history
 
       - name: Checkout pinned upstream re3
-        run: |
-          git init /tmp/re3
-          git -C /tmp/re3 remote add origin https://github.com/mrxenginner/re3.git
-          git -C /tmp/re3 fetch --depth 1 origin b050e1cc63b1869e6b514ab2f1a00ef4969e0c84
-          git -C /tmp/re3 checkout --detach FETCH_HEAD
+        uses: ./.github/actions/assemble-re3
+        with:
+          dest: /tmp/re3
+          apply-patches: "false"
+          copy-overlay: "false"
 
       - name: Verify patch series status and clean apply
         run: |
@@ -104,6 +107,7 @@ jobs:
         run: |
           cmake -S tools/tests -B out/host-tests -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             ${{ matrix.compiler_args }}
 
       - name: Build host C++ tests
@@ -198,18 +202,9 @@ jobs:
             ccache-android-
 
       - name: Assemble clean re3 + patches + overlay + librw tree
-        run: |
-          git init /tmp/re3
-          git -C /tmp/re3 remote add origin https://github.com/mrxenginner/re3.git
-          git -C /tmp/re3 fetch --depth 1 origin b050e1cc63b1869e6b514ab2f1a00ef4969e0c84
-          git -C /tmp/re3 checkout --detach FETCH_HEAD
-          for p in patches/*.patch; do
-            git -C /tmp/re3 apply --check "${GITHUB_WORKSPACE}/${p}"
-            git -C /tmp/re3 apply "${GITHUB_WORKSPACE}/${p}"
-          done
-          cp -a overlay/. /tmp/re3/
-          mkdir -p /tmp/re3/vendor/librw
-          cp -a librw/. /tmp/re3/vendor/librw/
+        uses: ./.github/actions/assemble-re3
+        with:
+          dest: /tmp/re3
 
       - name: Build Android Debug APK (compile check only)
         env:
@@ -266,18 +261,9 @@ jobs:
           cp /tmp/sdl3-src/LICENSE.txt /tmp/lcvr-linux-prefix/share/libertyvr-dependencies/SDL3-LICENSE.txt
 
       - name: Assemble clean re3 + patches + overlay + librw tree
-        run: |
-          git init /tmp/re3
-          git -C /tmp/re3 remote add origin https://github.com/mrxenginner/re3.git
-          git -C /tmp/re3 fetch --depth 1 origin b050e1cc63b1869e6b514ab2f1a00ef4969e0c84
-          git -C /tmp/re3 checkout --detach FETCH_HEAD
-          for p in patches/*.patch; do
-            git -C /tmp/re3 apply --check "${GITHUB_WORKSPACE}/${p}"
-            git -C /tmp/re3 apply "${GITHUB_WORKSPACE}/${p}"
-          done
-          cp -a overlay/. /tmp/re3/
-          mkdir -p /tmp/re3/vendor/librw
-          cp -a librw/. /tmp/re3/vendor/librw/
+        uses: ./.github/actions/assemble-re3
+        with:
+          dest: /tmp/re3
 
       - name: Configure Linux PCVR build
         env:
