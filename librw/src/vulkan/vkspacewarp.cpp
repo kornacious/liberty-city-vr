@@ -554,6 +554,7 @@ bool32
 prepareSpaceWarpForFrame(void)
 {
 	gSpaceWarpFrameActive =
+		gvk.depthSampledActive != 0 &&
 		gSpaceWarpPendingMotionView != VK_NULL_HANDLE &&
 		gSpaceWarpPendingDepthView != VK_NULL_HANDLE &&
 		gSpaceWarpPendingWidth > 0 && gSpaceWarpPendingHeight > 0 &&

@@ -12,6 +12,8 @@
 #include "rwvk.h"
 #include "PipelineCacheIO.h"
 #include "rwvkimpl.h"
+#include "vkbindless_slots.h"
+#include "vkshadow.h"
 #include "DebugVisualization.h"
 
 #define PLUGIN_ID ID_DRIVER
@@ -98,6 +100,7 @@ struct StereoPipelineDesc {
 	RenderState state;
 };
 static std::unordered_map<VkPipeline, StereoPipelineDesc> pipelineDescMap;
+static BindlessSlotAllocator gBindlessSlots(BindlessSlotAllocator::kDefaultCapacity);
 
 static void
 clearTextureDescriptorCache(void)
@@ -179,9 +182,13 @@ struct State
 	VkDescriptorSetLayout sceneLayout;
 	VkDescriptorSetLayout textureLayout;
 	VkDescriptorSetLayout boneLayout;
+	VkDescriptorSetLayout bindlessLayout;
 	VkPipelineLayout pipelineLayout;
 	VkPipelineCache pipelineCache;
 	VkDescriptorPool descriptorPool;
+	VkDescriptorPool bindlessPool;
+	VkDescriptorSet bindlessSet;
+	bool32 bindlessReady;
 
 	VkDeviceSize boneAlignment;
 
@@ -848,23 +855,23 @@ stateInit(void)
 	                               &gs.boneLayout) != VK_SUCCESS)
 		return 0;
 
-	// Set 3: what the reflection block in rw_world.frag samples -- the
-	// vehicle env streak art and the previous frame's scene colour, written
-	// and bound once per frame in beginFrame.
-	VkDescriptorSetLayoutBinding envBindings[3] = {};
+	// Set 3: vehicle env streak art, previous frame scene colour, generated
+	// water normal map, and directional sun shadow map (binding 3).
+	VkDescriptorSetLayoutBinding envBindings[4] = {};
 	envBindings[0].binding = 0;
 	envBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	envBindings[0].descriptorCount = 1;
 	envBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	envBindings[1] = envBindings[0];
 	envBindings[1].binding = 1;
-	// The generated water normal map.
 	envBindings[2] = envBindings[0];
 	envBindings[2].binding = 2;
+	envBindings[3] = envBindings[0];
+	envBindings[3].binding = 3;
 
 	VkDescriptorSetLayoutCreateInfo envLayoutInfo = {};
 	envLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-	envLayoutInfo.bindingCount = 3;
+	envLayoutInfo.bindingCount = 4;
 	envLayoutInfo.pBindings = envBindings;
 	if(vkCreateDescriptorSetLayout(gvk.device, &envLayoutInfo, nil,
 	                               &gs.envLayout) != VK_SUCCESS)
@@ -896,10 +903,10 @@ stateInit(void)
 	poolSizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 	poolSizes[3].descriptorCount = (4 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	// +1 white, +3 per frame context for the env/reflection/water set.
+	// +1 white, +4 per frame context for env/reflection/water/sun-shadow set.
 	poolSizes[1].descriptorCount =
 		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 1 +
-		3*NUM_FRAME_CONTEXTS;
+		4*NUM_FRAME_CONTEXTS;
 	poolSizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 	poolSizes[2].descriptorCount = 2*NUM_FRAME_CONTEXTS;
 
@@ -1092,6 +1099,82 @@ stateInit(void)
 		return 0;
 	if(!createWhiteTexture())
 		return 0;
+	if(!initSunShadowFallback())
+		return 0;
+
+	// Optional VK_EXT_descriptor_indexing bindless texture table (4096 slots,
+	// UPDATE_AFTER_BIND + PARTIALLY_BOUND). Slot 0 is the fallback white view.
+	gBindlessSlots.reset(BindlessSlotAllocator::kDefaultCapacity);
+	gs.bindlessReady = 0;
+	if(gvk.bindlessTexturesEnabled){
+		VkDescriptorBindingFlagsEXT bindFlags =
+			VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT |
+			VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT_EXT;
+		VkDescriptorSetLayoutBindingFlagsCreateInfoEXT flagsInfo = {};
+		flagsInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO_EXT;
+		flagsInfo.bindingCount = 1;
+		flagsInfo.pBindingFlags = &bindFlags;
+
+		VkDescriptorSetLayoutBinding bindlessBinding = {};
+		bindlessBinding.binding = 0;
+		bindlessBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		bindlessBinding.descriptorCount = BindlessSlotAllocator::kDefaultCapacity;
+		bindlessBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+		VkDescriptorSetLayoutCreateInfo blLayoutInfo = {};
+		blLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+		blLayoutInfo.pNext = &flagsInfo;
+		blLayoutInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT_EXT;
+		blLayoutInfo.bindingCount = 1;
+		blLayoutInfo.pBindings = &bindlessBinding;
+
+		VkDescriptorPoolSize blPoolSize = {};
+		blPoolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		blPoolSize.descriptorCount = BindlessSlotAllocator::kDefaultCapacity;
+
+		VkDescriptorPoolCreateInfo blPoolInfo = {};
+		blPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+		blPoolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT_EXT;
+		blPoolInfo.maxSets = 1;
+		blPoolInfo.poolSizeCount = 1;
+		blPoolInfo.pPoolSizes = &blPoolSize;
+
+		if(vkCreateDescriptorSetLayout(gvk.device, &blLayoutInfo, nil, &gs.bindlessLayout) == VK_SUCCESS &&
+		   vkCreateDescriptorPool(gvk.device, &blPoolInfo, nil, &gs.bindlessPool) == VK_SUCCESS){
+			VkDescriptorSetAllocateInfo blAlloc = {};
+			blAlloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+			blAlloc.descriptorPool = gs.bindlessPool;
+			blAlloc.descriptorSetCount = 1;
+			blAlloc.pSetLayouts = &gs.bindlessLayout;
+			if(vkAllocateDescriptorSets(gvk.device, &blAlloc, &gs.bindlessSet) == VK_SUCCESS){
+				VkDescriptorImageInfo whiteImg = {};
+				whiteImg.sampler = getSampler(
+					makeSamplerKey(Texture::LINEAR, Texture::WRAP, Texture::WRAP, 0),
+					Texture::LINEAR, Texture::WRAP, Texture::WRAP);
+				whiteImg.imageView = gs.whiteView;
+				whiteImg.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+				VkWriteDescriptorSet write = {};
+				write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				write.dstSet = gs.bindlessSet;
+				write.dstBinding = 0;
+				write.dstArrayElement = BindlessSlotAllocator::kFallbackSlot;
+				write.descriptorCount = 1;
+				write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+				write.pImageInfo = &whiteImg;
+				vkUpdateDescriptorSets(gvk.device, 1, &write, 0, nil);
+				gs.bindlessReady = 1;
+				VKLOG("VK_EXT_descriptor_indexing bindless texture table ready (%u slots)",
+				      BindlessSlotAllocator::kDefaultCapacity);
+			}
+		}
+		if(!gs.bindlessReady){
+			if(gs.bindlessPool) vkDestroyDescriptorPool(gvk.device, gs.bindlessPool, nil);
+			if(gs.bindlessLayout) vkDestroyDescriptorSetLayout(gvk.device, gs.bindlessLayout, nil);
+			gs.bindlessPool = VK_NULL_HANDLE;
+			gs.bindlessLayout = VK_NULL_HANDLE;
+			gs.bindlessSet = VK_NULL_HANDLE;
+		}
+	}
 
 	// Share driver compilation results between related variants and across launches.
 	// Failure is nonfatal: VK_NULL_HANDLE or an empty cache preserves the old path.
@@ -1351,6 +1434,14 @@ stateShutdown(void)
 	if(gs.waterView) vkDestroyImageView(gvk.device, gs.waterView, nil);
 	if(gs.waterImage) vkDestroyImage(gvk.device, gs.waterImage, nil);
 	if(gs.waterMemory) vkFreeMemory(gvk.device, gs.waterMemory, nil);
+	destroySunShadowResources();
+	if(gs.bindlessPool) vkDestroyDescriptorPool(gvk.device, gs.bindlessPool, nil);
+	if(gs.bindlessLayout) vkDestroyDescriptorSetLayout(gvk.device, gs.bindlessLayout, nil);
+	gs.bindlessPool = VK_NULL_HANDLE;
+	gs.bindlessLayout = VK_NULL_HANDLE;
+	gs.bindlessSet = VK_NULL_HANDLE;
+	gs.bindlessReady = 0;
+	gBindlessSlots.reset(BindlessSlotAllocator::kDefaultCapacity);
 	if(gs.envLayout)
 		vkDestroyDescriptorSetLayout(gvk.device, gs.envLayout, nil);
 
@@ -1416,6 +1507,54 @@ VkDescriptorSetLayout
 getSceneLayout(void)
 {
 	return gs.sceneLayout;
+}
+
+bool32
+isBindlessTexturesEnabled(void)
+{
+	return gs.bindlessReady ? 1 : 0;
+}
+
+uint32
+getBindlessTextureSlot(Raster *raster, uint32 filter, uint32 u, uint32 v)
+{
+	if(!gs.bindlessReady || raster == nil)
+		return BindlessSlotAllocator::kFallbackSlot;
+	if(raster->parent != nil)
+		raster = raster->parent;
+	VulkanRaster *native = PLUGINOFFSET(VulkanRaster, raster, nativeRasterOffset);
+	if(native->view == VK_NULL_HANDLE)
+		return BindlessSlotAllocator::kFallbackSlot;
+	const uint32 samplerKey = makeSamplerKey(filter, u, v, 0);
+	bool isNew = false;
+	const uint32 slot = gBindlessSlots.acquire(
+		static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native)),
+		samplerKey, isNew);
+	if(isNew && slot != BindlessSlotAllocator::kFallbackSlot){
+		VkDescriptorImageInfo imgInfo = {};
+		imgInfo.sampler = getSampler(samplerKey, filter, u, v);
+		imgInfo.imageView = native->view;
+		imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet write = {};
+		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.dstSet = gs.bindlessSet;
+		write.dstBinding = 0;
+		write.dstArrayElement = slot;
+		write.descriptorCount = 1;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		write.pImageInfo = &imgInfo;
+		vkUpdateDescriptorSets(gvk.device, 1, &write, 0, nil);
+	}
+	return slot;
+}
+
+void
+recycleBindlessSlots(const uint32 *slots, uint32 count)
+{
+	if(!slots || count == 0)
+		return;
+	std::vector<uint32_t> batch(slots, slots + count);
+	gBindlessSlots.recycle(batch);
 }
 
 VkDescriptorSet
@@ -1936,6 +2075,12 @@ void
 retireRasterTextureDescriptors(VulkanRaster *native)
 {
 	invalidateStaticArrayRaster(native);
+	if(gs.bindlessReady && native){
+		std::vector<uint32> detached;
+		gBindlessSlots.detachOwner(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(native)), detached);
+		if(!detached.empty())
+			retireBindlessSlots(detached.data(), static_cast<uint32>(detached.size()));
+	}
 	native->cachedDescriptorView = VK_NULL_HANDLE;
 	native->cachedDescriptorSet = VK_NULL_HANDLE;
 	native->cachedDescriptorKey = 0;
@@ -1960,7 +2105,7 @@ struct StaticTexturePage {
 	VkImage image=VK_NULL_HANDLE;
 	VkImageView view=VK_NULL_HANDLE;
 	VkDeviceMemory memory=VK_NULL_HANDLE;
-	uint32 width=0,height=0,layers=0,bytes=0;
+	uint32 width=0,height=0,layers=0,bytes=0,mipLevels=1;
 	VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
 	struct SamplerDescriptor {
 		uint32 key;
@@ -1979,10 +2124,10 @@ struct StaticTexturePage {
 
 static bool matchesTextureShape(const StaticTexturePage &page,const StaticArrayTexture &texture)
 {
-	// Array admission supports one format and mip level. Sampling state
-	// lives in the descriptor, independently of the image's layers.
+	// Array pages match width, height, format, and mip chain length.
+	// Sampling state lives in the descriptor, independently of the layers.
 	return page.width==texture.width && page.height==texture.height &&
-	       page.format==texture.format;
+	       page.format==texture.format && page.mipLevels==texture.mipLevels;
 }
 
 static std::vector<StaticTexturePage> staticArrayPages;
@@ -2019,18 +2164,26 @@ static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &
 	page.width=texture.width;
 	page.height=texture.height;
 	page.format=texture.format;
+	page.mipLevels=texture.mipLevels > 0 ? texture.mipLevels : 1u;
 	page.layers=gvk.deviceProperties.limits.maxImageArrayLayers;
 	if(page.layers>StaticArrayLayerLimit) page.layers=StaticArrayLayerLimit;
 	if(page.layers<2) return Result::LayerDeviceLimit;
 	const auto remaining=staticArrayBudget.Remaining(small);
-	const uint32 layerBytes=StaticArrayBatch::LayerBytes(
-		page.width,page.height,page.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
+	const bool compressedFormat =
+		page.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+		page.format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
+		page.format==VK_FORMAT_BC2_UNORM_BLOCK ||
+		page.format==VK_FORMAT_BC3_UNORM_BLOCK;
+	uint32 layerBytes=StaticArrayBatch::LayerBytes(
+		page.width,page.height,compressedFormat);
+	if(page.mipLevels>1)
+		layerBytes = (layerBytes * 4u) / 3u + 64u;
 	const uint32 memoryLayers=(uint32)(remaining/layerBytes);
 	const uint32 pageMemoryLayers=(4*1024*1024)/layerBytes;
 	if(page.layers>memoryLayers) page.layers=memoryLayers;
 	if(page.layers>pageMemoryLayers) page.layers=pageMemoryLayers;
 	if(page.layers<2) return staticArrayBudget.MemoryFailure(2*layerBytes);
-	const uint64_t shape=(uint64_t(page.format)<<32)|(uint64_t(page.width)<<16)|page.height;
+	const uint64_t shape=(uint64_t(page.format)<<36)|(uint64_t(page.mipLevels & 0xFu)<<32)|(uint64_t(page.width)<<16)|page.height;
 	const auto minimum=staticArrayMinimumPageBytes.find(shape);
 	if(minimum!=staticArrayMinimumPageBytes.end() && minimum->second>remaining){
 		++staticArrayPageMemoryCacheHits;
@@ -2049,7 +2202,7 @@ static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &
 	image.imageType=VK_IMAGE_TYPE_2D;
 	image.format=page.format;
 	image.extent={page.width,page.height,1};
-	image.mipLevels=1;
+	image.mipLevels=page.mipLevels;
 	image.samples=VK_SAMPLE_COUNT_1_BIT;
 	image.tiling=VK_IMAGE_TILING_OPTIMAL;
 	image.usage=VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -2084,7 +2237,7 @@ static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &
 	view.image=page.image;
 	view.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 	view.format=image.format;
-	view.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,page.layers};
+	view.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,page.mipLevels,0,page.layers};
 	if(vkCreateImageView(gvk.device,&view,nil,&page.view)!=VK_SUCCESS){
 		destroyStaticArrayPage(page);
 		return Result::PageAllocation;
@@ -2122,7 +2275,8 @@ static VkDescriptorSet getStaticArrayPageDescriptor(StaticTexturePage &page,cons
 
 static VkImageMemoryBarrier arrayBarrier(VkImage image, uint32 layer, uint32 layers,
                                          VkImageLayout from, VkImageLayout to,
-                                         VkAccessFlags source, VkAccessFlags destination)
+                                         VkAccessFlags source, VkAccessFlags destination,
+                                         uint32 mipLevels = 1)
 {
 	VkImageMemoryBarrier barrier={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 	barrier.srcAccessMask=source;
@@ -2131,7 +2285,7 @@ static VkImageMemoryBarrier arrayBarrier(VkImage image, uint32 layer, uint32 lay
 	barrier.newLayout=to;
 	barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
 	barrier.image=image;
-	barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,layer,layers};
+	barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,mipLevels,layer,layers};
 	return barrier;
 }
 
@@ -2142,25 +2296,35 @@ static bool uploadStaticArrayLayer(const StaticArrayTexture &texture, StaticText
 	constexpr auto sampled=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	constexpr auto transferSource=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	constexpr auto transferDestination=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	const uint32 levels = page.mipLevels > 0 ? page.mipLevels : 1u;
 	if(!page.initialized){
-		const auto initialize=arrayBarrier(page.image,0,page.layers,VK_IMAGE_LAYOUT_UNDEFINED,sampled,0,0);
+		const auto initialize=arrayBarrier(page.image,0,page.layers,VK_IMAGE_LAYOUT_UNDEFINED,sampled,0,0,levels);
 		vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 		                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nil,0,nil,1,&initialize);
 	}
 	const VkImageMemoryBarrier copyBarriers[]={
 		arrayBarrier(texture.native->image,0,1,sampled,transferSource,
-		             VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT),
-		arrayBarrier(page.image,layer,1,sampled,transferDestination,VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT)
+		             VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,levels),
+		arrayBarrier(page.image,layer,1,sampled,transferDestination,VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,levels)
 	};
 	vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
 	                     VK_PIPELINE_STAGE_TRANSFER_BIT,
 	                     0,0,nil,0,nil,2,copyBarriers);
-	const VkImageCopy region={{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{},{VK_IMAGE_ASPECT_COLOR_BIT,0,layer,1},{},
-	                          {page.width,page.height,1}};
-	vkCmdCopyImage(command,texture.native->image,transferSource,page.image,transferDestination,1,&region);
+	VkImageCopy regions[12] = {};
+	const uint32 copyLevels = levels <= 12u ? levels : 12u;
+	for(uint32 mip = 0; mip < copyLevels; ++mip){
+		const uint32 mw = (page.width >> mip) > 0 ? (page.width >> mip) : 1u;
+		const uint32 mh = (page.height >> mip) > 0 ? (page.height >> mip) : 1u;
+		regions[mip] = {
+			{VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 1}, {},
+			{VK_IMAGE_ASPECT_COLOR_BIT, mip, layer, 1}, {},
+			{mw, mh, 1}
+		};
+	}
+	vkCmdCopyImage(command,texture.native->image,transferSource,page.image,transferDestination,copyLevels,regions);
 	const VkImageMemoryBarrier sampleBarriers[]={
-		arrayBarrier(texture.native->image,0,1,transferSource,sampled,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_SHADER_READ_BIT),
-		arrayBarrier(page.image,layer,1,transferDestination,sampled,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT)
+		arrayBarrier(texture.native->image,0,1,transferSource,sampled,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_SHADER_READ_BIT,levels),
+		arrayBarrier(page.image,layer,1,transferDestination,sampled,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,levels)
 	};
 	vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 	                     0,0,nil,0,nil,2,sampleBarriers);
@@ -2179,15 +2343,20 @@ bool getStaticArrayTexture(Raster *raster,uint32 filter,uint32 u,uint32 v,Static
 	   filter<Texture::NEAREST || filter>Texture::LINEARMIPLINEAR ||
 	   u<Texture::WRAP || u>Texture::CLAMP || v<Texture::WRAP || v>Texture::CLAMP) return false;
 	auto *native=PLUGINOFFSET(VulkanRaster,raster,nativeRasterOffset);
-	if(!native->staticArrayCopySource || native->numLevels!=1 || native->hasAlpha ||
-	   (native->format!=VK_FORMAT_R8G8B8A8_UNORM &&
-	    native->format!=VK_FORMAT_ASTC_6x6_UNORM_BLOCK) ||
+	const bool formatOk =
+		native->format==VK_FORMAT_R8G8B8A8_UNORM ||
+		native->format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+		native->format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
+		native->format==VK_FORMAT_BC2_UNORM_BLOCK ||
+		native->format==VK_FORMAT_BC3_UNORM_BLOCK;
+	if(!native->staticArrayCopySource || native->numLevels<1 || native->numLevels>12 ||
+	   native->mipsPending || native->hasAlpha || !formatOk ||
 	   !native->image || !native->view || native->lockedLevel>=0 ||
 	   native->layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return false;
 	const uint32 key=makeSamplerKey(filter,u,v,0);
 	const VkSampler sampler=getSampler(key,filter,u,v);
 	if(!sampler) return false;
-	out={native,(uint32)raster->width,(uint32)raster->height,key,sampler,native->format};
+	out={native,(uint32)raster->width,(uint32)raster->height,key,sampler,native->format,(uint32)native->numLevels};
 	return true;
 }
 
@@ -2381,6 +2550,10 @@ void syncStaticArrayRasterUpload(VulkanRaster *native,VkCommandBuffer command)
 	constexpr auto destination=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	for(const auto &location:found->second){
 		const auto &page=staticArrayPages[location.page];
+		if(page.mipLevels>1){
+			invalidateStaticArrayRaster(native);
+			return;
+		}
 		const auto writable=arrayBarrier(page.image,location.layer,1,sampled,destination,
 		                                 VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
 		vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2571,7 +2744,7 @@ bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
 			streakView = native->view;
 	}
 
-	VkDescriptorImageInfo images[3] = {};
+	VkDescriptorImageInfo images[4] = {};
 	images[0].sampler = getSampler(makeSamplerKey(Texture::LINEAR,
 	                                              Texture::WRAP,
 	                                              Texture::WRAP, 0),
@@ -2596,9 +2769,13 @@ bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
 	images[2].imageView = gs.waterView != VK_NULL_HANDLE ?
 		gs.waterView : gs.whiteView;
 	images[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	// Directional sun shadow map (1x1 D16 fallback when sun shadows are off).
+	images[3].sampler = getSunShadowSampler();
+	images[3].imageView = getSunShadowView();
+	images[3].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
-	VkWriteDescriptorSet writes[3] = {};
-	for(uint32 i = 0; i < 3; i++){
+	VkWriteDescriptorSet writes[4] = {};
+	for(uint32 i = 0; i < 4; i++){
 		writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		writes[i].dstSet = set;
 		writes[i].dstBinding = i;
@@ -2607,7 +2784,7 @@ bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
 			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		writes[i].pImageInfo = &images[i];
 	}
-	vkUpdateDescriptorSets(gvk.device, 3, writes, 0, nil);
+	vkUpdateDescriptorSets(gvk.device, 4, writes, 0, nil);
 	vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 	                        gs.pipelineLayout, 3, 1, &set, 0, nil);
 }

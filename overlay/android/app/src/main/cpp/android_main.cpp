@@ -586,6 +586,8 @@ gameThreadMain(android_app *app, AppState *state)
 				graphics.fragmentStoresAndAtomicsEnabled;
 			context.fragmentDensityMapEnabled =
 				graphics.fragmentDensityMapEnabled;
+			context.bindlessTexturesEnabled =
+				graphics.bindlessTexturesEnabled;
 			context.enabledFeatures=graphics.enabledFeatures;
 			context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
 			context.queue = graphics.queue;
@@ -1065,6 +1067,7 @@ int RunWindowsGame(unsigned frameLimit)
     context.instance=graphics.instance; context.physicalDevice=graphics.physicalDevice;
     context.device=graphics.device; context.fragmentStoresAndAtomicsEnabled=graphics.fragmentStoresAndAtomicsEnabled;
     context.fragmentDensityMapEnabled=graphics.fragmentDensityMapEnabled;
+    context.bindlessTexturesEnabled=graphics.bindlessTexturesEnabled;
     context.enabledFeatures=graphics.enabledFeatures; context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
     context.queue=graphics.queue; context.queueFamilyIndex=graphics.queueFamilyIndex;
     context.width=graphics.width; context.height=graphics.height;

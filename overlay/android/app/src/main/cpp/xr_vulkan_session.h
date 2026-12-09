@@ -107,6 +107,7 @@ struct GraphicsContext
 	VkDevice device;
 	bool fragmentStoresAndAtomicsEnabled;
 	bool fragmentDensityMapEnabled;
+	bool bindlessTexturesEnabled;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float maxSamplerAnisotropy;
 	VkQueue queue;

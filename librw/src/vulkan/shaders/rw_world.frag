@@ -43,6 +43,8 @@ layout(set = 3, binding = 0) uniform sampler2D envTexture;
 layout(set = 3, binding = 1) uniform sampler2DArray envScene;
 // The generated water wave normal map; see createWaterNormalTexture.
 layout(set = 3, binding = 2) uniform sampler2D waterNormals;
+// Optional directional sun shadow map (hardware PCF comparison sampler).
+layout(set = 3, binding = 3) uniform sampler2DShadow sunShadowMap;
 #endif
 
 layout(location = 0) in mediump vec4 fragColour;
@@ -540,6 +542,30 @@ void main()
 					}
 				}
 			}
+		}
+	}
+
+	// Optional directional sun shadow map (PCVR visual tier, 4-tap hardware PCF).
+	if(scene.sunShadowParams.x > 0.001 && (lightBits & 0x1000000u) == 0u){
+		vec4 lightClip = scene.sunShadowViewProj * vec4(fragWorldPos, 1.0);
+		vec3 shadowCoord = vec3(lightClip.xy * 0.5 + 0.5, lightClip.z);
+		if(shadowCoord.x > 0.01 && shadowCoord.x < 0.99 &&
+		   shadowCoord.y > 0.01 && shadowCoord.y < 0.99 &&
+		   shadowCoord.z > 0.0 && shadowCoord.z < 1.0){
+			float t = scene.sunShadowParams.y;
+			float zRef = shadowCoord.z - scene.sunShadowParams.w;
+			float pcf = 0.25 * (
+				texture(sunShadowMap, vec3(shadowCoord.xy + vec2(-t, -t), zRef)) +
+				texture(sunShadowMap, vec3(shadowCoord.xy + vec2( t, -t), zRef)) +
+				texture(sunShadowMap, vec3(shadowCoord.xy + vec2(-t,  t), zRef)) +
+				texture(sunShadowMap, vec3(shadowCoord.xy + vec2( t,  t), zRef)));
+			vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
+			float dist = length(fromEye);
+			float edge = min(min(shadowCoord.x, 1.0 - shadowCoord.x),
+			                 min(shadowCoord.y, 1.0 - shadowCoord.y));
+			float fade = smoothstep(0.01, 0.12, edge) *
+			             (1.0 - smoothstep(scene.sunShadowParams.z * 0.75, scene.sunShadowParams.z, dist));
+			colour.rgb *= mix(1.0, 0.58, (1.0 - pcf) * scene.sunShadowParams.x * fade);
 		}
 	}
 

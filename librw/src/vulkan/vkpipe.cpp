@@ -25,6 +25,7 @@
 #include "rwvk.h"
 #include "rwvkimpl.h"
 #include "vkmem.h"
+#include "vkshadow.h"
 
 #define PLUGIN_ID ID_DRIVER
 
@@ -383,6 +384,8 @@ setDynamicObjectPass(bool32 enabled)
 void
 destroyStaticBuffer(VkBuffer &buffer, VkDeviceMemory &memory)
 {
+	if(buffer != VK_NULL_HANDLE)
+		removeSunShadowCasterBuffer(buffer);
 	if(buffer != VK_NULL_HANDLE || memory != VK_NULL_HANDLE)
 		retireBuffer(buffer, memory);
 	buffer = VK_NULL_HANDLE;
@@ -2057,7 +2060,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	// when Car Reflections, Modern Water, or Dynamic Lights are enabled globally.
 	const bool atomicNeedsWorldEffects =
 		(lightMask != 0u) || (gvk.im3dWaterDraw != 0) ||
-		(gvk.wetRoadStrength > 0.001f) ||
+		(gvk.wetRoadStrength > 0.001f) || (gvk.sunShadowsEnabled != 0) ||
 		(carReflectionsActive() && (geometry->flags & Geometry::NORMALS) != 0);
 	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects;
@@ -2554,6 +2557,11 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             (gsSplit&&!vehicleSplit?DrawProfile::Ps2:0) |
             (vehicleSplit?DrawProfile::Vehicle:0) |
             (boneOffset?DrawProfile::Skin:0);
+		if(gvk.sunShadowsEnabled && shader == SHADER_WORLD && boneOffset == nil &&
+		   opaqueDraw && !mirrorOnly){
+			recordSunShadowCaster(header->vbo, header->ibo, drawIndices,
+			                      inst->offset / 2, push.model);
+		}
 		const bool instanceEligible = opaqueDraw || cutoutDraw;
 		const bool bufferDraw=bufferStatic && material && !MatFX::get(material) &&
 			drawIndices && drawIndices%3==0 && isfinite(material->surfaceProps.ambient) &&

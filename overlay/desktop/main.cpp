@@ -80,6 +80,7 @@ struct Application {
     uint32_t queueFamily = UINT32_MAX, width = 0, height = 0;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkPhysicalDeviceFeatures enabled{};
+    bool bindlessTextures = false;
     std::vector<XrSwapchainImageVulkanKHR> images;
     std::vector<VkImageView> imageViews;
     bool engineInitialized = false, engineOpened = false, engineStarted = false;
@@ -167,14 +168,31 @@ struct Application {
                 requirements.maxApiVersionSupported, properties.apiVersion))
             throw std::runtime_error("The runtime-selected GPU lacks Vulkan 1.1.");
         std::cout << "Runtime-selected GPU: " << properties.deviceName << '\n';
+        VkPhysicalDeviceDescriptorIndexingFeatures indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
         VkPhysicalDeviceMultiviewFeatures multiview{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+        multiview.pNext = &indexing;
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; features.pNext = &multiview;
         vkGetPhysicalDeviceFeatures2(physical, &features);
+        VkPhysicalDeviceDescriptorIndexingProperties indexingProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
         VkPhysicalDeviceMultiviewProperties multiProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES};
+        multiProperties.pNext = &indexingProps;
         VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; properties2.pNext = &multiProperties;
         vkGetPhysicalDeviceProperties2(physical, &properties2);
         if(!multiview.multiview || multiProperties.maxMultiviewViewCount < 2)
             throw std::runtime_error("Stereo multiview is required; no multipass fallback is implemented.");
+        uint32_t devExtCount = 0; vkEnumerateDeviceExtensionProperties(physical, nullptr, &devExtCount, nullptr);
+        std::vector<VkExtensionProperties> devExts(devExtCount);
+        vkEnumerateDeviceExtensionProperties(physical, nullptr, &devExtCount, devExts.data());
+        bool hasIndexingExt = false;
+        for(const auto &e : devExts)
+            if(std::strcmp(e.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) hasIndexingExt = true;
+        const bool enableBindless = hasIndexingExt &&
+            indexing.shaderSampledImageArrayNonUniformIndexing &&
+            indexing.descriptorBindingSampledImageUpdateAfterBind &&
+            indexing.descriptorBindingPartiallyBound &&
+            indexing.runtimeDescriptorArray &&
+            indexingProps.maxDescriptorSetUpdateAfterBindSampledImages >= 4096;
+        bindlessTextures = enableBindless;
         uint32_t count = 0; vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
         std::vector<VkQueueFamilyProperties> families(count); vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
         queueFamily = XrVulkanPolicy::graphicsQueue(families.data(), count);
@@ -185,9 +203,21 @@ struct Application {
         queueInfo.queueFamilyIndex = queueFamily; queueInfo.queueCount = 1; queueInfo.pQueuePriorities = &priority;
         // Only enable the multiview feature we use, not geometry/tessellation support.
         multiview = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES}; multiview.multiview = VK_TRUE;
+        VkPhysicalDeviceDescriptorIndexingFeatures enabledIndexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+        std::vector<const char*> enabledExtensions;
+        if(enableBindless) {
+            enabledIndexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            enabledIndexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            enabledIndexing.descriptorBindingPartiallyBound = VK_TRUE;
+            enabledIndexing.runtimeDescriptorArray = VK_TRUE;
+            multiview.pNext = &enabledIndexing;
+            enabledExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+        }
         VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         deviceInfo.pNext = &multiview; deviceInfo.queueCreateInfoCount = 1;
         deviceInfo.pQueueCreateInfos = &queueInfo; deviceInfo.pEnabledFeatures = &enabled;
+        deviceInfo.enabledExtensionCount = uint32_t(enabledExtensions.size());
+        deviceInfo.ppEnabledExtensionNames = enabledExtensions.empty() ? nullptr : enabledExtensions.data();
         XrVulkanDeviceCreateInfoKHR xrDevice{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
         xrDevice.systemId = system; xrDevice.pfnGetInstanceProcAddr = vkGetInstanceProcAddr;
         xrDevice.vulkanPhysicalDevice = physical; xrDevice.vulkanCreateInfo = &deviceInfo;
@@ -295,6 +325,7 @@ struct Application {
         rw::EngineOpenParams params{};
         params.instance = vkInstance; params.physicalDevice = physical; params.device = device;
         params.fragmentStoresAndAtomicsEnabled = enabled.fragmentStoresAndAtomics;
+        params.bindlessTexturesEnabled = bindlessTextures ? 1 : 0;
         params.queueFamilyIndex = queueFamily; params.queue = queue;
         params.width = width; params.height = height; params.viewCount = 2;
         params.colourFormat = format; params.renderScaleEffectivePercent = 100; params.sceneSampleCount = 1;
@@ -580,10 +611,43 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
         VkPhysicalDeviceFeatures available{}; vkGetPhysicalDeviceFeatures(app.physical, &available);
         app.enabled = XrVulkanPolicy::optionalFeatures(available);
         VkPhysicalDeviceMultiviewFeatures multiview{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES}; multiview.multiview = VK_TRUE;
+        VkPhysicalDeviceDescriptorIndexingFeaturesEXT indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+        std::vector<const char *> deviceExtensions;
+        if(mirror) deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        {
+            uint32_t extCount = 0;
+            vkEnumerateDeviceExtensionProperties(app.physical, nullptr, &extCount, nullptr);
+            std::vector<VkExtensionProperties> exts(extCount);
+            if(extCount > 0) vkEnumerateDeviceExtensionProperties(app.physical, nullptr, &extCount, exts.data());
+            bool hasIndexing = false;
+            for(const auto &e : exts)
+                if(std::strcmp(e.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) { hasIndexing = true; break; }
+            if(hasIndexing) {
+                VkPhysicalDeviceDescriptorIndexingFeaturesEXT supIdx{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+                VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; f2.pNext = &supIdx;
+                vkGetPhysicalDeviceFeatures2(app.physical, &f2);
+                VkPhysicalDeviceDescriptorIndexingPropertiesEXT idxProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES_EXT};
+                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; p2.pNext = &idxProps;
+                vkGetPhysicalDeviceProperties2(app.physical, &p2);
+                if(supIdx.shaderSampledImageArrayNonUniformIndexing &&
+                   supIdx.descriptorBindingSampledImageUpdateAfterBind &&
+                   supIdx.descriptorBindingPartiallyBound &&
+                   supIdx.runtimeDescriptorArray &&
+                   idxProps.maxDescriptorSetUpdateAfterBindSampledImages >= 4096) {
+                    indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+                    indexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                    indexing.descriptorBindingPartiallyBound = VK_TRUE;
+                    indexing.runtimeDescriptorArray = VK_TRUE;
+                    multiview.pNext = &indexing;
+                    deviceExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+                    app.bindlessTextures = true;
+                }
+            }
+        }
         VkDeviceCreateInfo createDevice{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; createDevice.pNext = &multiview;
         createDevice.pEnabledFeatures = &app.enabled; createDevice.queueCreateInfoCount = 1; createDevice.pQueueCreateInfos = &queueInfo;
-        const char *presentExtensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-        if(mirror){createDevice.enabledExtensionCount=1;createDevice.ppEnabledExtensionNames=presentExtensions;}
+        createDevice.enabledExtensionCount = uint32_t(deviceExtensions.size());
+        createDevice.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
         vkCheck(vkCreateDevice(app.physical, &createDevice, nullptr, &app.device), "probe device");
         vkGetDeviceQueue(app.device, app.queueFamily, 0, &app.queue);
         app.width = 640; app.height = 480; app.format = VK_FORMAT_R8G8B8A8_UNORM;

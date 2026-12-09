@@ -576,28 +576,42 @@ createVulkan(void)
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES };
 	VkPhysicalDeviceFragmentDensityMapFeaturesEXT fdmFeatures = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT };
+	VkPhysicalDeviceDescriptorIndexingFeaturesEXT indexingFeatures = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT };
 	bool hasFdmDeviceExt = false;
-	if(g.hasFoveationExt){
+	bool hasIndexingDeviceExt = false;
+	{
 		uint32_t devExtCount = 0;
 		vkEnumerateDeviceExtensionProperties(g.physicalDevice, nullptr, &devExtCount, nullptr);
 		std::vector<VkExtensionProperties> devExts(devExtCount);
 		if(devExtCount > 0)
 			vkEnumerateDeviceExtensionProperties(g.physicalDevice, nullptr, &devExtCount, devExts.data());
-		for(const VkExtensionProperties &ext : devExts)
-			if(strcmp(ext.extensionName, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) == 0){
+		for(const VkExtensionProperties &ext : devExts){
+			if(g.hasFoveationExt &&
+			   strcmp(ext.extensionName, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) == 0)
 				hasFdmDeviceExt = true;
-				break;
-			}
+			if(strcmp(ext.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0)
+				hasIndexingDeviceExt = true;
+		}
 	}
     VkPhysicalDeviceFeatures2 supported = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported.pNext = &multiviewFeatures;
-	if(hasFdmDeviceExt)
-		multiviewFeatures.pNext = &fdmFeatures;
+	void **nextFeaturePtr = &multiviewFeatures.pNext;
+	if(hasFdmDeviceExt){
+		*nextFeaturePtr = &fdmFeatures;
+		nextFeaturePtr = &fdmFeatures.pNext;
+	}
+	if(hasIndexingDeviceExt){
+		*nextFeaturePtr = &indexingFeatures;
+		nextFeaturePtr = &indexingFeatures.pNext;
+	}
     vkGetPhysicalDeviceFeatures2(g.physicalDevice,&supported);
     if(!multiviewFeatures.multiview){ LOGE("stereo multiview is required by the shared renderer"); return false; }
     multiviewFeatures.multiviewGeometryShader = VK_FALSE;
     multiviewFeatures.multiviewTessellationShader = VK_FALSE;
 	multiviewFeatures.multiview = VK_TRUE;
+	multiviewFeatures.pNext = nullptr;
+	void **enableNextPtr = &multiviewFeatures.pNext;
 	g.fragmentDensityMapEnabled = hasFdmDeviceExt &&
 		fdmFeatures.fragmentDensityMap == VK_TRUE &&
 		fdmFeatures.fragmentDensityMapNonSubsampledImages == VK_TRUE;
@@ -606,10 +620,35 @@ createVulkan(void)
 		fdmFeatures.fragmentDensityMap = VK_TRUE;
 		fdmFeatures.fragmentDensityMapDynamic = VK_FALSE;
 		fdmFeatures.fragmentDensityMapNonSubsampledImages = VK_TRUE;
-		multiviewFeatures.pNext = &fdmFeatures;
+		*enableNextPtr = &fdmFeatures;
+		enableNextPtr = &fdmFeatures.pNext;
 		LOGI("VK_EXT_fragment_density_map (non-subsampled) enabled for OpenXR foveation");
-	}else{
-		multiviewFeatures.pNext = nullptr;
+	}
+	g.bindlessTexturesEnabled = false;
+	if(hasIndexingDeviceExt &&
+	   indexingFeatures.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
+	   indexingFeatures.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
+	   indexingFeatures.descriptorBindingPartiallyBound == VK_TRUE &&
+	   indexingFeatures.runtimeDescriptorArray == VK_TRUE){
+		VkPhysicalDeviceDescriptorIndexingPropertiesEXT idxProps = {
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES_EXT };
+		VkPhysicalDeviceProperties2 props2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+		props2.pNext = &idxProps;
+		vkGetPhysicalDeviceProperties2(g.physicalDevice, &props2);
+		if(idxProps.maxDescriptorSetUpdateAfterBindSampledImages >= 4096){
+			VkPhysicalDeviceDescriptorIndexingFeaturesEXT enabledIndexing = {
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT };
+			enabledIndexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+			enabledIndexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+			enabledIndexing.descriptorBindingPartiallyBound = VK_TRUE;
+			enabledIndexing.runtimeDescriptorArray = VK_TRUE;
+			indexingFeatures = enabledIndexing;
+			*enableNextPtr = &indexingFeatures;
+			enableNextPtr = &indexingFeatures.pNext;
+			g.bindlessTexturesEnabled = true;
+			LOGI("VK_EXT_descriptor_indexing enabled (maxUpdateAfterBindSampledImages=%u)",
+			     idxProps.maxDescriptorSetUpdateAfterBindSampledImages);
+		}
 	}
 
 	VkPhysicalDeviceFeatures deviceFeatures = {};
@@ -652,6 +691,8 @@ createVulkan(void)
 #endif
 	if(g.fragmentDensityMapEnabled)
 		deviceExtensions.push_back(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME);
+	if(g.bindlessTexturesEnabled)
+		deviceExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
 	deviceInfo.enabledExtensionCount = (uint32_t)deviceExtensions.size();
 	deviceInfo.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
 

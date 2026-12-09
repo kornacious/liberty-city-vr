@@ -2860,6 +2860,8 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 		context.fragmentStoresAndAtomicsEnabled;
 	backendParams.fragmentDensityMapEnabled =
 		context.fragmentDensityMapEnabled ? 1 : 0;
+	backendParams.bindlessTexturesEnabled =
+		context.bindlessTexturesEnabled ? 1 : 0;
 	backendParams.hasEnabledFeatures = 1;
 	backendParams.enabledFeatures = context.enabledFeatures;
 	backendParams.maxSamplerAnisotropy = context.maxSamplerAnisotropy;
@@ -2906,6 +2908,25 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 	backendParams.sceneHeight = context.height;
 	backendParams.viewCount = context.viewCount;
 	backendParams.colourFormat = context.colourFormat;
+	// Push startup-time rendering preferences before DEVICEOPEN creates the
+	// main scene colour/depth attachments and initial texture samplers.
+	const bool startupHdrBloom = GetPrivateProfileIntA("VR", "HdrBloom", 0,
+		".\\vr_settings.ini") != 0;
+	rw::vulkan::setHdrBloomEnabled(startupHdrBloom ? 1 : 0);
+#ifdef __ANDROID__
+	const int startupAniso = GetPrivateProfileIntA("VR", "MaxAnisotropy", 4,
+		".\\vr_settings.ini");
+#else
+	const int startupAniso = GetPrivateProfileIntA("VR", "MaxAnisotropy", 16,
+		".\\vr_settings.ini");
+#endif
+	rw::vulkan::setMaxAnisotropy((rw::float32)startupAniso);
+	const bool startupSpaceWarp = GetPrivateProfileIntA("VR", "SpaceWarp", 0,
+		".\\vr_settings.ini") != 0;
+	const bool startupWorldOcclusion = GetPrivateProfileIntA("VR",
+		"WorldOcclusion", 0, ".\\vr_settings.ini") != 0;
+	rw::vulkan::setDepthSamplingRequested(
+		(startupSpaceWarp || startupWorldOcclusion) ? 1 : 0);
 	ALOG("stable native scene=%ux%u output=%ux%u temporal=off "
 	     "msaa=%dx",
 	     backendParams.sceneWidth, backendParams.sceneHeight,

@@ -16,6 +16,7 @@
 #include "rwvk.h"
 #include "rwvkimpl.h"
 #include "vkmem.h"
+#include "vkshadow.h"
 #include "vkdevice_internal.h"
 #include "DebugVisualization.h"
 #include "NeoRim.h"
@@ -227,6 +228,20 @@ retireImage(VkImageView view, VkImage image, VkDeviceMemory memory)
 }
 
 static std::vector<VkDescriptorSet> retiredDescriptorSets[NUM_FRAME_CONTEXTS];
+static std::vector<uint32> retiredBindlessSlots[NUM_FRAME_CONTEXTS];
+
+void
+retireBindlessSlots(const uint32 *slots, uint32 count)
+{
+	if(!slots || count == 0)
+		return;
+	if(!gvk.initialised || (!gvk.inFrame && !gvk.hasSubmittedFrame)){
+		recycleBindlessSlots(slots, count);
+		return;
+	}
+	auto &queue = retiredBindlessSlots[retirementFrame()];
+	queue.insert(queue.end(), slots, slots + count);
+}
 
 void
 retireTextureDescriptorSets(VkDescriptorSet *sets, uint32 count)
@@ -293,6 +308,11 @@ flushRetired(uint32 frameIndex)
 		freeTextureDescriptorSets(retiredDescriptorSets[frameIndex].data(),
 			(uint32)retiredDescriptorSets[frameIndex].size());
 		retiredDescriptorSets[frameIndex].clear();
+	}
+	if(!retiredBindlessSlots[frameIndex].empty()){
+		recycleBindlessSlots(retiredBindlessSlots[frameIndex].data(),
+			(uint32)retiredBindlessSlots[frameIndex].size());
+		retiredBindlessSlots[frameIndex].clear();
 	}
 }
 
@@ -604,7 +624,19 @@ createDepthBuffer(FrameContext &frame)
 	imageInfo.samples = gvk.sceneSamples;
 	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
 	imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-	const bool32 sampledDepth = gvk.sgsrMode != SGSR_OFF || gvk.depthSampledSupported != 0;
+#if defined(__ANDROID__)
+	// On mobile tilers (Quest/Pico), only back depth in RAM with SAMPLED_BIT
+	// when SGSR2, GPU Hi-Z occlusion, or SpaceWarp actually needs readable
+	// depth; otherwise keep depth in on-chip tile memory via LAZILY_ALLOCATED.
+	const bool32 needSampledDepth =
+		gvk.sgsrMode != SGSR_OFF || getWorldOcclusionEnabled() ||
+		gvk.depthSamplingRequested != 0;
+#else
+	const bool32 needSampledDepth = 1;
+#endif
+	const bool32 sampledDepth =
+		gvk.sgsrMode != SGSR_OFF || (gvk.depthSampledSupported != 0 && needSampledDepth);
+	gvk.depthSampledActive = sampledDepth;
 	if(sampledDepth)
 		imageInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	else
@@ -616,10 +648,20 @@ createDepthBuffer(FrameContext &frame)
 	VkMemoryRequirements requirements;
 	vkGetImageMemoryRequirements(gvk.device, frame.depthImage, &requirements);
 	uint32 typeIndex = 0;
-	const bool32 lazyDepth = !sampledDepth &&
-		findMemoryType(requirements.memoryTypeBits,
+	bool32 lazyDepth = 0;
+	if(!sampledDepth){
+		const VkMemoryPropertyFlags lazyFlags =
 			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-			VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, &typeIndex);
+			VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+		for(uint32 m = 0; m < gvk.memoryProperties.memoryTypeCount; m++){
+			if((requirements.memoryTypeBits & (1u << m)) &&
+			   (gvk.memoryProperties.memoryTypes[m].propertyFlags & lazyFlags) == lazyFlags){
+				typeIndex = m;
+				lazyDepth = 1;
+				break;
+			}
+		}
+	}
 	if(!lazyDepth &&
 	   !findMemoryType(requirements.memoryTypeBits,
 	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex))
@@ -1558,7 +1600,7 @@ createHizCompute(void)
 {
 	// Keep Hi-Z compute available both when SGSR is off (via hizDepthStorePass)
 	// and when SGSR is active (gvk.renderPass already stores readable depth).
-	if(!gvk.depthSampledSupported ||
+	if(!gvk.depthSampledActive ||
 	   (gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass == VK_NULL_HANDLE) ||
 	   gvk.viewCount > 2)
 		return 1;
@@ -1875,9 +1917,11 @@ createPostFxResources(void)
 		imageDescriptors[i][1].imageLayout =
 			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		imageDescriptors[i][2].sampler = gvk.motionDepthSampler;
-		imageDescriptors[i][2].imageView = gvk.frames[i].depthView;
-		imageDescriptors[i][2].imageLayout =
-			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		imageDescriptors[i][2].imageView = gvk.depthSampledActive ?
+			gvk.frames[i].depthView : gvk.frames[i].sceneColourView;
+		imageDescriptors[i][2].imageLayout = gvk.depthSampledActive ?
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL :
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		// Frame contexts rotate 0/1. The other slot therefore contains the
 		// immediately preceding submitted scene and remains alive until this
 		// queue submission has finished sampling it.
@@ -2893,6 +2937,7 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	// this frame re-derives them under the real one.
 	refreshScenePointLights();
 	refreshSceneReprojection();
+	renderSunShadowPass(gvk.frameCommands, scene->waterSun, gvk.headPosition, scene);
 	uploadSceneData();
 
 	// The wrist panels render into their own targets here, while the frame is
@@ -3726,6 +3771,8 @@ setWetRoadStrength(float32 strength)
 	if(strength < 0.0f) strength = 0.0f;
 	if(strength > 1.0f) strength = 1.0f;
 	gvk.wetRoadStrength = strength;
+	if(strength > 0.001f)
+		ensureWaterNormalTexture();
 }
 
 float32
@@ -3744,6 +3791,24 @@ bool32
 getHdrBloomEnabled(void)
 {
 	return gvk.hdrBloomEnabled;
+}
+
+void
+setSunShadowsEnabled(bool32 enabled)
+{
+	gvk.sunShadowsEnabled = enabled ? 1 : 0;
+}
+
+bool32
+getSunShadowsEnabled(void)
+{
+	return gvk.sunShadowsEnabled;
+}
+
+void
+setDepthSamplingRequested(bool32 requested)
+{
+	gvk.depthSamplingRequested = requested ? 1 : 0;
 }
 
 void
@@ -4706,6 +4771,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			 gvk.sceneWidth == gvk.width &&
 			 gvk.sceneHeight == gvk.height &&
 			 gvk.sgsrMode == SGSR_OFF) ? 1 : 0;
+		gvk.bindlessTexturesEnabled = params->bindlessTexturesEnabled != 0 ? 1 : 0;
 
 		vkGetPhysicalDeviceProperties(gvk.physicalDevice, &gvk.deviceProperties);
 		vkGetPhysicalDeviceMemoryProperties(gvk.physicalDevice, &gvk.memoryProperties);

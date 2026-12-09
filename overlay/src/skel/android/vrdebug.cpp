@@ -238,6 +238,18 @@ static int gDynamicLightGlowIntensity = 100;
 // lever for lamp-dense streets; visually four is already hard to tell from
 // eight, which is why four is the default.
 static int gDynamicLightMax = 4;
+// Optional directional sun shadow map, wet-road puddle reflections,
+// HDR+bloom (restart-time target format), RCAS sharpening, and anisotropy.
+static int gSunShadows = 0;
+#ifdef __ANDROID__
+static int gWetRoadPuddles = 0;
+static int gMaxAnisotropy = 4;
+#else
+static int gWetRoadPuddles = 1;
+static int gMaxAnisotropy = 16;
+#endif
+static int gHdrBloom = 0;
+static int gRcasSharpening = 0;
 // Reflections on vehicle env-map materials: the previous frame
 // reprojected onto the bodywork, over the DFF's own streak art as a
 // panorama where that lookup has no answer. The original drew these
@@ -629,6 +641,11 @@ enum eVrLightingMenuItem {
 	VR_LIGHTING_SSR_DISTANCE,
 	VR_LIGHTING_SSR_SCALE,
 	VR_LIGHTING_MODERN_WATER,
+	VR_LIGHTING_SUN_SHADOWS,
+	VR_LIGHTING_WET_ROADS,
+	VR_LIGHTING_HDR_BLOOM,
+	VR_LIGHTING_RCAS_SHARPENING,
+	VR_LIGHTING_MAX_ANISOTROPY,
 	VR_LIGHTING_BACK,
 	VR_LIGHTING_ITEM_COUNT
 };
@@ -1065,7 +1082,30 @@ LoadVrSettings(void)
 	gDynamicLightGlowIntensity = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"DynamicLightGlowIntensity", 100, ".\\vr_settings.ini"), 25, 200);
 	gDynamicLightMax = clamp((int)(int32)GetPrivateProfileIntA("VR",
-		"DynamicLightMax", 4, ".\\vr_settings.ini"), 2, 8) & ~1;
+		"DynamicLightMax", 4, ".\\vr_settings.ini"), 2,
+		(int)rw::vulkan::MAX_POINT_LIGHTS) & ~1;
+	gSunShadows = GetPrivateProfileIntA("VR", "SunShadows", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+#ifdef __ANDROID__
+	gWetRoadPuddles = GetPrivateProfileIntA("VR", "WetRoadPuddles", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gMaxAnisotropy = GetPrivateProfileIntA("VR", "MaxAnisotropy", 4,
+		".\\vr_settings.ini");
+#else
+	gWetRoadPuddles = GetPrivateProfileIntA("VR", "WetRoadPuddles", 1,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gMaxAnisotropy = GetPrivateProfileIntA("VR", "MaxAnisotropy", 16,
+		".\\vr_settings.ini");
+#endif
+	if(gMaxAnisotropy != 1 && gMaxAnisotropy != 4 &&
+	   gMaxAnisotropy != 8 && gMaxAnisotropy != 16)
+		gMaxAnisotropy = gMaxAnisotropy >= 12 ? 16 :
+			gMaxAnisotropy >= 6 ? 8 :
+			gMaxAnisotropy >= 2 ? 4 : 1;
+	gHdrBloom = GetPrivateProfileIntA("VR", "HdrBloom", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gRcasSharpening = clamp((int)(int32)GetPrivateProfileIntA("VR",
+		"RcasSharpening", 0, ".\\vr_settings.ini"), 0, 100);
 	gNeoEffects=GetPrivateProfileIntA("VR","XboxNeoEffects",1,".\\vr_settings.ini")!=0;
 	gNeoDroplets=GetPrivateProfileIntA("VR","XboxNeoDroplets",0,".\\vr_settings.ini")!=0;
 	gCarReflections = GetPrivateProfileIntA("VR", "CarReflections", 0,
@@ -2440,7 +2480,8 @@ CurrentMenuValueRepeats(void)
 			gVrLightingSelection == VR_LIGHTING_GLOW_INTENSITY ||
 			gVrLightingSelection == VR_LIGHTING_REFLECTION_INTENSITY ||
 			gVrLightingSelection == VR_LIGHTING_REFLECTION_SSR ||
-			gVrLightingSelection == VR_LIGHTING_SSR_DISTANCE;
+			gVrLightingSelection == VR_LIGHTING_SSR_DISTANCE ||
+			gVrLightingSelection == VR_LIGHTING_RCAS_SHARPENING;
 	if(gVrMenuPage == VR_MENU_PAGE_WATER)
 		return gVrWaterSelection >= VR_WATER_WAVES &&
 			gVrWaterSelection <= VR_WATER_SPARKS;
@@ -3378,7 +3419,7 @@ VrDebugUpdate(const PadInput &in)
 					gDynamicLightGlowIntensity);
 			}else if(gVrLightingSelection == VR_LIGHTING_MAX_LIGHTS){
 				gDynamicLightMax = clamp(gDynamicLightMax+direction*2,
-					2, 8);
+					2, (int)rw::vulkan::MAX_POINT_LIGHTS);
 				SaveVrInteger("DynamicLightMax", gDynamicLightMax);
 			}else if(gVrLightingSelection == VR_LIGHTING_CAR_REFLECTIONS){
 				gCarReflections = !gCarReflections;
@@ -3415,6 +3456,28 @@ VrDebugUpdate(const PadInput &in)
 			}else if(gVrLightingSelection == VR_LIGHTING_MODERN_WATER){
 				gVrMenuPage = VR_MENU_PAGE_WATER;
 				gVrWaterSelection = 0;
+			}else if(gVrLightingSelection == VR_LIGHTING_SUN_SHADOWS){
+				gSunShadows = !gSunShadows;
+				SaveVrInteger("SunShadows", gSunShadows);
+			}else if(gVrLightingSelection == VR_LIGHTING_WET_ROADS){
+				gWetRoadPuddles = !gWetRoadPuddles;
+				SaveVrInteger("WetRoadPuddles", gWetRoadPuddles);
+			}else if(gVrLightingSelection == VR_LIGHTING_HDR_BLOOM){
+				gHdrBloom = !gHdrBloom;
+				SaveVrInteger("HdrBloom", gHdrBloom);
+			}else if(gVrLightingSelection == VR_LIGHTING_RCAS_SHARPENING){
+				gRcasSharpening = clamp(gRcasSharpening+step*10, 0, 100);
+				SaveVrInteger("RcasSharpening", gRcasSharpening);
+			}else if(gVrLightingSelection == VR_LIGHTING_MAX_ANISOTROPY){
+				static const int anisoLevels[] = { 1, 4, 8, 16 };
+				int index = 0;
+				for(int i = 0; i < (int)ARRAY_SIZE(anisoLevels); i++)
+					if(anisoLevels[i] == gMaxAnisotropy)
+						index = i;
+				index = (index+direction+(int)ARRAY_SIZE(anisoLevels))%
+					(int)ARRAY_SIZE(anisoLevels);
+				gMaxAnisotropy = anisoLevels[index];
+				SaveVrInteger("MaxAnisotropy", gMaxAnisotropy);
 			}else if(gVrLightingSelection == VR_LIGHTING_BACK){
 				gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
 			}
@@ -4680,9 +4743,23 @@ DrawQuestLightingPage(void)
 		gCarReflectionScale == 4 ? "QUARTER" : "EIGHTH");
 	snprintf(rows[VR_LIGHTING_MODERN_WATER], sizeof(rows[0]),
 		"MODERN WATER  < OPEN - %s >", gModernWater ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_SUN_SHADOWS], sizeof(rows[0]),
+		"SUN SHADOW MAP  < %s >", gSunShadows ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_WET_ROADS], sizeof(rows[0]),
+		"WET ROAD PUDDLES  < %s >", gWetRoadPuddles ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_HDR_BLOOM], sizeof(rows[0]),
+		"HDR BLOOM  < %s - RESTART >", gHdrBloom ? "ON" : "OFF");
+	if(gRcasSharpening == 0)
+		snprintf(rows[VR_LIGHTING_RCAS_SHARPENING], sizeof(rows[0]),
+			"RCAS SHARPENING  < OFF >");
+	else
+		snprintf(rows[VR_LIGHTING_RCAS_SHARPENING], sizeof(rows[0]),
+			"RCAS SHARPENING  < %d%% >", gRcasSharpening);
+	snprintf(rows[VR_LIGHTING_MAX_ANISOTROPY], sizeof(rows[0]),
+		"ANISOTROPIC FILTER  < %dX >", gMaxAnisotropy);
 	strcpy(rows[VR_LIGHTING_BACK], "BACK TO GRAPHICS");
 	for(int item = 0; item < VR_LIGHTING_ITEM_COUNT; item++)
-		DrawFullVrMenuRow(rows[item], 166+item*40, 2,
+		DrawFullVrMenuRow(rows[item], 148+item*28, 2,
 			item == gVrLightingSelection, true, false);
 	DrawVrMenuText("INTENSITY TAMES NEON-DENSE STREETS LIKE OCEAN DRIVE",
 		VR_MENU_WIDTH/2, 620, 2, 210, 190, 145);
@@ -6893,6 +6970,10 @@ VrPushDynamicLights(void)
 	rw::vulkan::setWaterParams(gWaterWaves/100.0f, gWaterSpeed/100.0f,
 		gWaterDistortion/100.0f, gWaterReflection/100.0f,
 		gWaterSheen/100.0f, gWaterGlint/100.0f, gWaterSparks/100.0f);
+	rw::vulkan::setWetRoadStrength(gWetRoadPuddles ? CWeather::WetRoads : 0.0f);
+	rw::vulkan::setSunShadowsEnabled(gSunShadows != 0);
+	rw::vulkan::setSharpeningStrength(gRcasSharpening/100.0f);
+	rw::vulkan::setMaxAnisotropy((float)gMaxAnisotropy);
 	// Game time, so the ripples freeze with the pause menu. Wrapped as
 	// milliseconds, before the float: past four hours of play a 32-bit
 	// millisecond count no longer fits a float mantissa exactly, and
@@ -6964,7 +7045,7 @@ VrPushDynamicLights(void)
 			}
 	}
 
-	// The backend takes eight of up to thirty-two; the ones whose spheres
+	// The backend takes up to sixteen of up to thirty-two; the ones whose spheres
 	// reach closest to the camera matter most.
 	for(int i = 1; i < candidateCount; i++){
 		const Candidate candidate = candidates[i];
@@ -7329,7 +7410,12 @@ static const Control controls[]={
 {"DynamicLights",0,2,false,[](){LoadVrSettings();return int(gDynamicLights);},[](int value){gDynamicLights=static_cast<decltype(gDynamicLights)>(value);}},
 {"DynamicLightIntensity",25,200,false,[](){LoadVrSettings();return int(gDynamicLightIntensity);},[](int value){gDynamicLightIntensity=static_cast<decltype(gDynamicLightIntensity)>(value);}},
 {"DynamicLightGlowIntensity",25,200,false,[](){LoadVrSettings();return int(gDynamicLightGlowIntensity);},[](int value){gDynamicLightGlowIntensity=static_cast<decltype(gDynamicLightGlowIntensity)>(value);}},
-{"DynamicLightMax",2,8,false,[](){LoadVrSettings();return int(gDynamicLightMax);},[](int value){gDynamicLightMax=static_cast<decltype(gDynamicLightMax)>(value);}},
+{"DynamicLightMax",2,(int)rw::vulkan::MAX_POINT_LIGHTS,false,[](){LoadVrSettings();return int(gDynamicLightMax);},[](int value){gDynamicLightMax=clamp(value,2,(int)rw::vulkan::MAX_POINT_LIGHTS)&~1;}},
+{"SunShadows",0,1,false,[](){LoadVrSettings();return int(gSunShadows);},[](int value){gSunShadows=value!=0?1:0;}},
+{"WetRoadPuddles",0,1,false,[](){LoadVrSettings();return int(gWetRoadPuddles);},[](int value){gWetRoadPuddles=value!=0?1:0;}},
+{"HdrBloom",0,1,true,[](){LoadVrSettings();return int(gHdrBloom);},[](int value){gHdrBloom=value!=0?1:0;}},
+{"RcasSharpening",0,100,false,[](){LoadVrSettings();return int(gRcasSharpening);},[](int value){gRcasSharpening=clamp(value,0,100);}},
+{"MaxAnisotropy",1,16,false,[](){LoadVrSettings();return int(gMaxAnisotropy);},[](int value){gMaxAnisotropy=value>=12?16:value>=6?8:value>=2?4:1;}},
 {"XboxNeoEffects",0,1,false,[](){LoadVrSettings();return int(gNeoEffects);},[](int value){gNeoEffects=static_cast<decltype(gNeoEffects)>(value);}},
 {"XboxNeoDroplets",0,1,false,[](){LoadVrSettings();return int(gNeoDroplets);},[](int value){gNeoDroplets=static_cast<decltype(gNeoDroplets)>(value);}},
 {"CarReflections",0,1,false,[](){LoadVrSettings();return int(gCarReflections);},[](int value){gCarReflections=static_cast<decltype(gCarReflections)>(value);}},

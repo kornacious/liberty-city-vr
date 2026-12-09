@@ -158,6 +158,7 @@ struct State
 	bool hasFoveationExt = false;
 	bool hasEyeTrackedFoveationExt = false;
 	bool fragmentDensityMapEnabled = false;
+	bool bindlessTexturesEnabled = false;
 	bool foveationSwapchainReady = false;
 	PFN_xrCreateFoveationProfileFB createFoveationProfile = nullptr;
 	PFN_xrDestroyFoveationProfileFB destroyFoveationProfile = nullptr;

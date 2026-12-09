@@ -54,6 +54,7 @@ endfunction()
 set(LIBERTY_STANDALONE_HOST_TESTS
 	test-ambient-camera
 	test-audio-dsp
+	test-bindless-table
 	test-cd-stream-sync
 	test-damaged-hood
 	test-drawcall-budget

@@ -44,6 +44,7 @@ struct VulkanRaster
 	// off the full-size image. Set when the chain was allocated for a
 	// texture that arrived without one and has to be filled in here.
 	bool32 generateMips;
+	bool32 mipsPending;
 	bool32 hasAlpha;
 	UniformAlphaPolicy::UploadedRange uploadedAlpha;
 	bool32 nativeAssetAlpha;
@@ -250,6 +251,8 @@ struct Globals
 	VkRenderPass postFxRenderPass;
 	VkFormat depthFormat;
 	bool32 depthSampledSupported;
+	bool32 depthSampledActive;
+	bool32 depthSamplingRequested;
 
 	VkDescriptorSetLayout hizDescriptorLayout;
 	VkDescriptorPool hizDescriptorPool;
@@ -287,6 +290,7 @@ struct Globals
 	uint32 sgsrMode;
 	VkSampleCountFlagBits sceneSamples;
 	bool32 fragmentDensityMapEnabled;
+	bool32 bindlessTexturesEnabled;
 	uint32 viewCount;
 	// Original Xbox Neo effects cache (invalidated when setNeoEffects updates).
 	Raster *neoCarReflectionMask;
@@ -296,6 +300,7 @@ struct Globals
 	float32 wetRoadStrength;
 	bool32 hdrBloomEnabled;
 	bool32 hdrBloomActive;
+	bool32 sunShadowsEnabled;
 	VkFormat sceneColourFormat;
 	VkFormat colourFormat;
 
@@ -458,7 +463,8 @@ inline bool32 sceneReflectionsActive(void)
 
 inline bool32 worldEffectsActive(void)
 {
-	return gvk.pointLightCount > 0 || carReflectionsActive() || gvk.modernWater;
+	return gvk.pointLightCount > 0 || carReflectionsActive() || gvk.modernWater ||
+		gvk.sunShadowsEnabled || gvk.wetRoadStrength > 0.001f;
 }
 
 inline bool32 reflectionCoverageActive(void)
@@ -643,6 +649,10 @@ struct SceneData
 	float32 neoVehicle[4], neoDiffuse[4], neoSpec[4], neoControl[4];
 	float32 neoRimView[4];
 	float32 debugVisualization[4];
+	// Optional directional sun shadow map projection and PCF parameters
+	// (x = activeStrength, y = invMapSize, z = fadeDistance, w = depthBias).
+	float32 sunShadowViewProj[16];
+	float32 sunShadowParams[4];
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	// Culling visualizer: x != 0 puts every world draw into flat debug
 	// colour, its index carried per draw in surfaceProps.z. Zero in play.
@@ -740,6 +750,7 @@ struct StaticArrayTexture {
 	uint32 width,height,samplerKey;
 	VkSampler sampler;
 	VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
+	uint32 mipLevels=1;
 };
 struct StaticArrayLayer {
 	VkDescriptorSet page=VK_NULL_HANDLE;
@@ -830,6 +841,8 @@ void retireImage(VkImageView view, VkImage image, VkDeviceMemory memory);
 // later textures draw white.
 void retireTextureDescriptorSets(VkDescriptorSet *sets, uint32 count);
 void retireRasterTextureDescriptors(VulkanRaster *native);
+void retireBindlessSlots(const uint32 *slots, uint32 count);
+void recycleBindlessSlots(const uint32 *slots, uint32 count);
 // Implemented in vkstate.cpp, which owns the descriptor pool.
 void freeTextureDescriptorSets(VkDescriptorSet *sets, uint32 count);
 

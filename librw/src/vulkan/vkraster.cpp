@@ -509,12 +509,11 @@ rasterCreate(Raster *raster)
 	   native->format==VK_FORMAT_R8G8B8A8_UNORM){
 		VkFormatProperties properties={};
 		vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice,native->format,&properties);
-		if(native->numLevels==1){
-			if(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT){
-				imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-				native->staticArrayCopySource=1;
-			}
-		}else{
+		if(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT){
+			imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+			native->staticArrayCopySource=1;
+		}
+		if(native->numLevels>1){
 			const VkFormatFeatureFlags blitFlags =
 				VK_FORMAT_FEATURE_BLIT_SRC_BIT |
 				VK_FORMAT_FEATURE_BLIT_DST_BIT |
@@ -1253,10 +1252,12 @@ queueGeneratedMips(VulkanRaster *native, VkFormat sourceFormat,
 	while(shouldEvictOldestMipJob(gMipPending.size(), gMipPendingBytes, job->totalBytes)){
 		GeneratedMipJob *evicted = gMipPending.front();
 		gMipPending.pop_front();
+		if(evicted->native) evicted->native->mipsPending = 0;
 		gMipPendingBytes = gMipPendingBytes >= evicted->totalBytes
 			? gMipPendingBytes - evicted->totalBytes : 0;
 		freeMipJob(evicted);
 	}
+	if(job->native) job->native->mipsPending = 1;
 	gMipPending.push_back(job);
 	gMipPendingBytes += job->totalBytes;
 	gMipSignal.notify_one();
@@ -1380,6 +1381,7 @@ uploadFinishedMips(void)
 			retireRasterTextureDescriptors(native);
 			retireImage(native->view, VK_NULL_HANDLE, VK_NULL_HANDLE);
 			native->view = view;
+			native->mipsPending = 0;
 			gMipLanded++;
 		}
 		freeMipJob(job);
@@ -1569,8 +1571,11 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 	                  VK_IMAGE_USAGE_SAMPLED_BIT;
-	if(format == VK_FORMAT_ASTC_6x6_UNORM_BLOCK &&
-	   native->numLevels == 1 && !native->hasAlpha){
+	if((format == VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+	    format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
+	    format == VK_FORMAT_BC2_UNORM_BLOCK ||
+	    format == VK_FORMAT_BC3_UNORM_BLOCK) &&
+	   !native->hasAlpha){
 		VkFormatProperties properties = {};
 		vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, format, &properties);
 		const VkFormatFeatureFlags arrayCopyFlags =

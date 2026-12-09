@@ -666,6 +666,7 @@ getContext(GraphicsContext *out)
 	out->device = g.device;
 	out->fragmentStoresAndAtomicsEnabled = g.fragmentStoresAndAtomicsEnabled;
 	out->fragmentDensityMapEnabled = g.foveationSwapchainReady;
+	out->bindlessTexturesEnabled = g.bindlessTexturesEnabled;
 	out->enabledFeatures = g.enabledFeatures;
 	out->maxSamplerAnisotropy = g.maxSamplerAnisotropy;
 	out->queue = g.queue;

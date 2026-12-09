@@ -84,6 +84,9 @@ layout(set = 0, binding = 0) uniform SceneData {
 	vec4 neoRimView;
 	// x = shading view, y = depth range (metres)
 	vec4 debugVisualization;
+	// Optional directional sun shadow map (x = strength, y = invSize, z = fadeDist, w = bias)
+	mat4 sunShadowViewProj;
+	vec4 sunShadowParams;
 	// x != 0 = culling visualizer active; the draw's flat colour index then
 	// arrives in surfaceProps.z instead of the packed light mask.
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS

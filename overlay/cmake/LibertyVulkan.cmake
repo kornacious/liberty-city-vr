@@ -50,6 +50,7 @@ foreach(SHADER rw_world:vert:vertex rw_world:frag:fragment
                rw_im2d:vert:vertex  rw_im2d:frag:fragment
                rw_im3d:vert:vertex  rw_skin:vert:vertex
                rw_sky:vert:vertex   rw_sky:frag:fragment
+               rw_shadow:vert:vertex
                rw_postfx:vert:vertex rw_postfx:frag:fragment
                rw_sgsr2_convert:frag:fragment)
 	string(REPLACE ":" ";" PARTS "${SHADER}")

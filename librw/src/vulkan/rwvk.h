@@ -27,6 +27,7 @@ struct EngineOpenParams
 	VkDevice device;
 	bool32 fragmentStoresAndAtomicsEnabled;
 	bool32 fragmentDensityMapEnabled;
+	bool32 bindlessTexturesEnabled;
 	bool32 hasEnabledFeatures;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float32 maxSamplerAnisotropy;
@@ -666,6 +667,19 @@ float32 getWetRoadStrength(void);
 // Off by default to preserve Quest bandwidth and legacy SDR colour probes.
 void setHdrBloomEnabled(bool32 enabled);
 bool32 getHdrBloomEnabled(void);
+// Optional PCVR directional sun shadow map (2048x2048 D16 hardware PCF).
+// Off by default to preserve Quest bandwidth and baseline SDR probes.
+void setSunShadowsEnabled(bool32 enabled);
+bool32 getSunShadowsEnabled(void);
+// Requests RAM-backed SAMPLED depth on mobile tilers (needed for SpaceWarp /
+// Hi-Z when SGSR2 is off). When false on Android with SGSR2/Hi-Z off, main
+// scene depth uses LAZILY_ALLOCATED tile memory (~15-30 MB VRAM savings).
+void setDepthSamplingRequested(bool32 requested);
+// VK_EXT_descriptor_indexing bindless texture table (4096 combined samplers).
+// Active when the GPU exposes UPDATE_AFTER_BIND + PARTIALLY_BOUND + non-uniform
+// sampled-image indexing; returns slot 0 (fallback white) when inactive.
+bool32 isBindlessTexturesEnabled(void);
+uint32 getBindlessTextureSlot(Raster *raster, uint32 filter, uint32 u, uint32 v);
 // Culling visualizer. While active every world draw is replaced by a flat
 // debug colour whose index (1 = visible, 2 = frustum-culled, 3 = occluder-
 // culled, 4 = distance/LOD) the caller sets per entity with setDebugTint.
