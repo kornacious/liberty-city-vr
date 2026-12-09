@@ -559,6 +559,16 @@ internal static class LauncherAndCliChecks
             var hsLoaded = LauncherProfiles.Load(hsDir);
             Require(hsLoaded.IsStandaloneHeadset);
             Require(string.Equals(hsLoaded.Workplace, Path.GetFullPath(hsWork), Paths.Comparison));
+
+            // Parent launcher scripts (.bat for Windows, .sh for Linux) one folder above launcher / HeadsetLauncher
+            var winPcvrScript = LauncherProfiles.WriteParentLauncherScript(rootB, "launcher", GameTarget.WindowsPcvr);
+            Require(Path.GetFileName(winPcvrScript) == "LAUNCHER.bat" && File.ReadAllText(winPcvrScript).Contains(@"launcher\LibertyVRLauncher.exe", StringComparison.Ordinal));
+            var linuxPcvrScript = LauncherProfiles.WriteParentLauncherScript(rootB, "launcher", GameTarget.LinuxPcvr);
+            Require(Path.GetFileName(linuxPcvrScript) == "LAUNCHER.sh" && File.ReadAllText(linuxPcvrScript).Contains("launcher/LibertyVRLauncher", StringComparison.Ordinal));
+            var winHsScript = LauncherProfiles.WriteParentLauncherScript(hsWork, "HeadsetLauncher", GameTarget.WindowsPcvr);
+            Require(Path.GetFileName(winHsScript) == "HEADSET-LAUNCHER.bat" && File.ReadAllText(winHsScript).Contains(@"HeadsetLauncher\LibertyVRLauncher.exe", StringComparison.Ordinal));
+            var linuxHsScript = LauncherProfiles.WriteParentLauncherScript(hsWork, "HeadsetLauncher", GameTarget.LinuxPcvr);
+            Require(Path.GetFileName(linuxHsScript) == "HEADSET-LAUNCHER.sh" && File.ReadAllText(linuxHsScript).Contains("HeadsetLauncher/LibertyVRLauncher", StringComparison.Ordinal));
             return Task.CompletedTask;
         });
 
@@ -606,6 +616,8 @@ internal static class LauncherAndCliChecks
                 var names = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToArray();
                 Require(names.Any(n => n.EndsWith("/app/libertyvr-game.exe", StringComparison.Ordinal)));
                 Require(names.Any(n => n.EndsWith("/launcher/LibertyVRLauncher.exe", StringComparison.Ordinal)));
+                Require(names.Any(n => n.EndsWith("/LAUNCHER.bat", StringComparison.Ordinal)));
+                Require(!names.Any(n => n.EndsWith("/LAUNCHER.sh", StringComparison.Ordinal)));
                 Require(!names.Any(n => n.Contains("LibertySetup", StringComparison.OrdinalIgnoreCase)));
                 Require(!names.Any(n => n.Contains("/data/", StringComparison.OrdinalIgnoreCase)));
                 Require(!names.Any(n => n.Contains("/user/", StringComparison.OrdinalIgnoreCase)));
@@ -630,6 +642,7 @@ internal static class LauncherAndCliChecks
             Require(applied.AppUpdated && applied.Tag == "v0.9.12");
             Require(File.ReadAllText(Path.Combine(install, "app", "libertyvr-game.exe")) == "v0.9.12-engine");
             Require(File.ReadAllText(Path.Combine(install, "launcher", "LibertyVRLauncher.exe")) == "v0.9.12-launcher");
+            Require(File.Exists(Path.Combine(install, "LAUNCHER.bat")));
             Require(LauncherProfiles.Load(Path.Combine(install, "launcher")).InstalledTag == "v0.9.12");
             // Data and user saves/configs MUST be untouched!
             Require(File.ReadAllText(dataFile) == "MY_LOCAL_GTA3_DATA");

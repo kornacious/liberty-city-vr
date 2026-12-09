@@ -155,6 +155,8 @@ internal static class SetupChecks
             Require(Directory.GetDirectories(install).Select(Path.GetFileName).Order().SequenceEqual(["app", "data", "launcher", "user"]));
             Require(result.LauncherDirectory == Path.Combine(install, "launcher"));
             Require(File.Exists(Path.Combine(install, "launcher", LauncherProfile.FileName)));
+            var parentScript = Path.Combine(install, host == GameTarget.LinuxPcvr ? "LAUNCHER.sh" : "LAUNCHER.bat");
+            Require(File.Exists(parentScript) && File.ReadAllText(parentScript).Contains("launcher", StringComparison.Ordinal));
             var deployedProfile = LauncherProfiles.Load(Path.Combine(install, "launcher"));
             Require(deployedProfile.Mode == LauncherMode.PcvrPortable && deployedProfile.InstallRoot == install);
             Require(File.ReadAllText(Path.Combine(install, "user/configs/vr_settings.ini")) == "saved preference");

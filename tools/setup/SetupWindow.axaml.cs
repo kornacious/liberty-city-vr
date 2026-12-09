@@ -376,7 +376,7 @@ public sealed partial class SetupWindow : Window
                         try
                         {
                             await PcvrShortcuts.CreatePortable(folder, target, CancellationToken.None);
-                            status.Text = "Desktop shortcut to Liberty City VR Launcher created.";
+                            status.Text = $"Desktop shortcut '{PcvrShortcuts.PcvrDisplayName}' created.";
                         }
                         catch (Exception exception) { status.Text = "Couldn’t create the shortcut. " + exception.Message; }
                     }, HorizontalAlignment.Left));
@@ -392,7 +392,7 @@ public sealed partial class SetupWindow : Window
                     try
                     {
                         await PcvrShortcuts.CreateHeadsetLauncherShortcut(headsetLauncherDir, CancellationToken.None);
-                        hsShortcutStatus.Text = "Desktop shortcut to Liberty City VR Headset Launcher created.";
+                        hsShortcutStatus.Text = $"Desktop shortcut '{PcvrShortcuts.StandaloneDisplayName}' created.";
                     }
                     catch (Exception exception) { hsShortcutStatus.Text = "Couldn’t create the shortcut. " + exception.Message; }
                 }, HorizontalAlignment.Left));

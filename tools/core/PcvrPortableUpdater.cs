@@ -114,7 +114,10 @@ public static class PcvrPortableUpdater
             File.Copy(portAssetsManifestPath, Paths.Child(outPortFiles, PortablePortAssets.Manifest), overwrite: true);
         }
 
-        // 3. Write UPDATE-MANIFEST.json
+        // 3. Write platform launcher script (LAUNCHER.bat / LAUNCHER.sh) one folder above launcher/ and UPDATE-MANIFEST.json
+        var parentScriptPath = LauncherProfiles.WriteParentLauncherScript(updateRoot, "launcher", target, "LAUNCHER");
+        var parentScriptName = Path.GetFileName(parentScriptPath);
+
         var manifest = new PortableUpdateManifest(1, tag, target.ToString(), revision);
         File.WriteAllText(
             Paths.Child(updateRoot, ManifestFileName),
@@ -131,6 +134,8 @@ public static class PcvrPortableUpdater
             var launcherExe = Paths.Child(outLauncher, "LibertyVRLauncher");
             if (File.Exists(launcherExe))
                 await runner.Run(chmod, ["+x", launcherExe], showOutput: false, token: token);
+            if (File.Exists(parentScriptPath))
+                await runner.Run(chmod, ["+x", parentScriptPath], showOutput: false, token: token);
         }
 
         var archiveFileName = UpdateArchiveName(tag, target);
@@ -145,6 +150,7 @@ public static class PcvrPortableUpdater
         [
             $"{UpdateFolderName}/app/{engineName}",
             $"{UpdateFolderName}/launcher/{launcherName}",
+            $"{UpdateFolderName}/{parentScriptName}",
             $"{UpdateFolderName}/{ManifestFileName}"
         ];
 
@@ -529,10 +535,12 @@ public static class PcvrPortableUpdater
                             Directory.Move(prevLauncher, liveLauncher);
                         throw;
                     }
+                    LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", target, "LAUNCHER");
                     log.Write($"Updated Liberty City VR PCVR app and launcher to {tag}.");
                     return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: true, LauncherHandoffScheduled: false, HandoffStagedLauncherDir: null);
                 }
 
+                LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", target, "LAUNCHER");
                 stagedLauncherDir = pendingDir;
                 log.Write($"PCVR app updated to {tag}; staged launcher update for restart handoff.");
             }

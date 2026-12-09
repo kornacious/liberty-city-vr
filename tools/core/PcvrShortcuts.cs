@@ -5,6 +5,9 @@ namespace LibertyManager;
 
 public static class PcvrShortcuts
 {
+    public const string PcvrDisplayName = "Liberty City VR (PCVR)";
+    public const string StandaloneDisplayName = "Liberty City VR (Standalone headset)";
+
     public static string DesktopDirectory()
     {
         if (OperatingSystem.IsWindows()) return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -21,7 +24,7 @@ public static class PcvrShortcuts
         return Path.Combine(home,"Desktop");
     }
 
-    public static string LinuxEntry(string executable, string? icon = null, string name = "Liberty City VR")
+    public static string LinuxEntry(string executable, string? icon = null, string name = PcvrDisplayName)
     {
         if(executable.IndexOfAny(['\r','\n','\0'])>=0) throw new InvalidDataException("Invalid desktop executable path.");
         if(name.IndexOfAny(['\r','\n','\0'])>=0) throw new InvalidDataException("Invalid desktop entry name.");
@@ -44,7 +47,7 @@ public static class PcvrShortcuts
         if (File.Exists(launcherExe))
         {
             var icon = Path.Combine(Paths.Child(root, "app"), "libertyvr-game.png");
-            return CreateShortcutForExecutable(launcherExe, "Liberty City VR", target == GameTarget.LinuxPcvr, token, desktop, File.Exists(icon) ? icon : null);
+            return CreateShortcutForExecutable(launcherExe, PcvrDisplayName, target == GameTarget.LinuxPcvr, token, desktop, File.Exists(icon) ? icon : null);
         }
         return CreateForApp(Paths.Child(root, "app"), target, token, desktop);
     }
@@ -55,14 +58,14 @@ public static class PcvrShortcuts
         var launcherExe = Path.Combine(headsetLauncherDir, linux ? "LibertyVRLauncher" : "LibertyVRLauncher.exe");
         if (!File.Exists(launcherExe))
             throw new IOException("Headset Launcher executable was not found at " + launcherExe);
-        return CreateShortcutForExecutable(launcherExe, "Liberty City VR Headset Launcher", linux, token, desktop, null);
+        return CreateShortcutForExecutable(launcherExe, StandaloneDisplayName, linux, token, desktop, null);
     }
 
     private static Task CreateForApp(string app, GameTarget target, CancellationToken token, string? desktop)
     {
         var executable = Path.Combine(app, target == GameTarget.LinuxPcvr ? "libertyvr-game" : "libertyvr-game.exe");
         var icon = Path.Combine(app, "libertyvr-game.png");
-        return CreateShortcutForExecutable(executable, "Liberty City VR", target == GameTarget.LinuxPcvr, token, desktop, File.Exists(icon) ? icon : null);
+        return CreateShortcutForExecutable(executable, PcvrDisplayName, target == GameTarget.LinuxPcvr, token, desktop, File.Exists(icon) ? icon : null);
     }
 
     private static Task CreateShortcutForExecutable(string executable, string displayName, bool linux, CancellationToken token, string? desktop, string? linuxIcon)

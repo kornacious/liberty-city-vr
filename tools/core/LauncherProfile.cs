@@ -293,6 +293,68 @@ public static class LauncherProfiles
         return deployedBinary;
     }
 
+    /// <summary>
+    /// Writes a platform-appropriate .bat (Windows) or .sh (Linux) convenience launcher script
+    /// one folder above the deployed launcher or HeadsetLauncher directory.
+    /// </summary>
+    public static string WriteParentLauncherScript(
+        string parentDirectory,
+        string launcherFolderName,
+        GameTarget desktopTarget,
+        string? scriptBaseName = null)
+    {
+        if (string.IsNullOrWhiteSpace(parentDirectory))
+            throw new InvalidDataException("Parent directory for launcher script is required.");
+        if (string.IsNullOrWhiteSpace(launcherFolderName) ||
+            launcherFolderName.IndexOfAny(['/', '\\', '\r', '\n', '\0']) >= 0)
+            throw new InvalidDataException("Invalid launcher folder name: " + launcherFolderName);
+
+        var baseName = string.IsNullOrWhiteSpace(scriptBaseName)
+            ? (launcherFolderName.Equals("HeadsetLauncher", StringComparison.OrdinalIgnoreCase)
+                ? "HEADSET-LAUNCHER"
+                : "LAUNCHER")
+            : scriptBaseName.Trim();
+
+        Paths.NoLinks(parentDirectory);
+        Directory.CreateDirectory(parentDirectory);
+
+        if (desktopTarget == GameTarget.LinuxPcvr)
+        {
+            var scriptPath = Paths.Child(parentDirectory, baseName + ".sh");
+            var content =
+                "#!/bin/sh\n" +
+                "set -eu\n\n" +
+                "root=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n" +
+                $"exec \"$root/{launcherFolderName}/LibertyVRLauncher\" \"$@\"\n";
+            File.WriteAllText(scriptPath, content, new UTF8Encoding(false));
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(scriptPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
+            return scriptPath;
+        }
+        else
+        {
+            var scriptPath = Paths.Child(parentDirectory, baseName + ".bat");
+            var content =
+                "@echo off\r\n" +
+                "setlocal\r\n" +
+                "set \"ROOT=%~dp0\"\r\n" +
+                $"if exist \"%ROOT%{launcherFolderName}\\LibertyVRLauncher.exe\" (\r\n" +
+                $"  start \"\" \"%ROOT%{launcherFolderName}\\LibertyVRLauncher.exe\" %*\r\n" +
+                "  exit /b 0\r\n" +
+                ")\r\n" +
+                $"echo Liberty City VR Launcher was not found in \"%ROOT%{launcherFolderName}\".\r\n" +
+                "pause\r\n" +
+                "exit /b 1\r\n";
+            File.WriteAllText(scriptPath, content, new UTF8Encoding(false));
+            return scriptPath;
+        }
+    }
+
     internal static void CopyLauncherRuntime(string sourceDir, string destinationDir, GameTarget desktopTarget, CancellationToken token)
     {
         Paths.NoLinks(sourceDir);

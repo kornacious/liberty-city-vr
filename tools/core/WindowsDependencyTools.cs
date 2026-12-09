@@ -18,6 +18,15 @@ internal sealed class WindowsDependencyTools(ManagerSettings settings, ICommandR
 
     private static readonly string[] RequiredMsysTools = ["bash.exe", "make.exe", "diff.exe", "curl.exe", "tar.exe", "sha256sum.exe"];
 
+    internal const string Msys2InitCommand =
+        "for p in /etc/post-install/01-devices.post /etc/post-install/03-mtab.post /etc/post-install/05-home-dir.post /etc/post-install/06-windows-files.post; do [ -e \"$p\" ] && . \"$p\"; done; " +
+        "if [ ! -s /etc/pacman.d/gnupg/pubring.gpg ] && [ ! -s /etc/pacman.d/gnupg/pubring.kbx ]; then " +
+        "rm -rf /etc/pacman.d/gnupg; " +
+        "export GNUPGHOME=\"$(pacman-conf.exe gpgdir)\"; " +
+        "/usr/bin/pacman-key --init && /usr/bin/pacman-key --populate msys2; " +
+        "/usr/bin/gpgconf --kill all || true; " +
+        "fi";
+
     internal string Msys2Cache => Paths.Child(settings.Workplace, ".tools/msys2-" + Msys2Version);
     internal string NasmCache => Paths.Child(settings.Workplace, ".tools/nasm-" + NasmVersion);
     internal string CachedMsysBash => Paths.Child(Msys2Cache, "msys64/usr/bin/bash.exe");
@@ -114,7 +123,7 @@ internal sealed class WindowsDependencyTools(ManagerSettings settings, ICommandR
                 if (!File.Exists(stageBash))
                     throw new InvalidDataException("Portable MSYS2 archive did not contain msys64/usr/bin/bash.exe.");
                 log.Write("Initializing portable MSYS2 and installing make and diffutils...");
-                await runner.Run(stageBash, ["-lc", "exit 0"], showOutput: false, token: token);
+                await runner.Run(stageBash, ["-lc", Msys2InitCommand], showOutput: true, token: token);
                 await runner.Run(stageBash, ["-lc", "pacman -Sy --noconfirm --needed make diffutils"], token: token);
                 if (!IsCompleteMsysBash(stageBash))
                     throw new IOException("Portable MSYS2 setup did not produce make and diffutils. See the action log.");

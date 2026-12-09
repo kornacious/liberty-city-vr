@@ -381,6 +381,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                     ToolsDirectory = "tools"
                 };
                 LauncherProfiles.Deploy(local.Repository, DesktopTarget, headsetLauncherDir, headsetProfile, token);
+                LauncherProfiles.WriteParentLauncherScript(local.Workplace, "HeadsetLauncher", DesktopTarget, "HEADSET-LAUNCHER");
                 log.Write("Installed Standalone Headset Launcher: " + headsetLauncherDir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

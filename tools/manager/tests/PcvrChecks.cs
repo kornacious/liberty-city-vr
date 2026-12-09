@@ -145,6 +145,10 @@ internal static class PcvrChecks
             File.WriteAllText(Path.Combine(badWork,".downloads",WindowsDependencyTools.Msys2Archive),"corrupt");
             try { await new WindowsDependencyTools(baseSettings with { Workplace=badWork },runner,log).Resolve(default,checkSystem:false); throw new Exception("Expected MSYS2 SHA-256 mismatch."); }
             catch (InvalidDataException error) { Check(error.Message.Contains("checksum")); }
+            // Portable MSYS2 init command must explicitly initialize post-install and pacman keyring even when HOME already exists (e.g. Git Bash / CI).
+            Check(WindowsDependencyTools.Msys2InitCommand.Contains("/etc/post-install/01-devices.post") &&
+                WindowsDependencyTools.Msys2InitCommand.Contains("pacman-key --init") &&
+                WindowsDependencyTools.Msys2InitCommand.Contains("pacman-key --populate msys2"));
             // Cancellation is respected.
             using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
             try { await auto.Resolve(cancelled.Token,checkSystem:false); throw new Exception("Cancellation ignored."); }

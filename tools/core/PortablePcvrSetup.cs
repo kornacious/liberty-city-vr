@@ -10,6 +10,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
     private const string ScratchOwner = ".setup-owned";
     private const string Capability = "portable-engine/1";
     private static readonly string[] Folders = ["app", "data", "user", "launcher"];
+    private static readonly string[] OwnedRootFiles = ["LAUNCHER.bat", "LAUNCHER.sh"];
     private static readonly string[] PersonalConfigs = ["re3.ini", "vr_settings.ini", "vr_body_ik.cfg",
         "vr_cutscene_camera_anchors.cfg", "vr_cutscene_mode.cfg", "desktop-preview.cfg",
         "radio_board.ini", "vr_input_profiles.ini",
@@ -47,10 +48,12 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         var owned = OwnsApp(Paths.Child(Root, "app"), Target);
         var scratchOwned = File.Exists(Paths.Child(Scratch, ScratchOwner)) &&
             File.ReadAllText(Paths.Child(Scratch, ScratchOwner)).Trim() == Target.ToString();
+        var isExistingPortable = owned || scratchOwned && File.Exists(Path.Combine(Scratch, "publishing"));
         if (Directory.EnumerateFileSystemEntries(Root).Any(p =>
             !(Path.GetFileName(p) == "tools" && scratchOwned ||
-              Folders.Contains(Path.GetFileName(p), StringComparer.Ordinal) &&
-              (owned || scratchOwned && File.Exists(Path.Combine(Scratch, "publishing"))))))
+              isExistingPortable && (
+                  Folders.Contains(Path.GetFileName(p), StringComparer.Ordinal) && Directory.Exists(p) ||
+                  OwnedRootFiles.Contains(Path.GetFileName(p), StringComparer.OrdinalIgnoreCase) && File.Exists(p)))))
             throw new IOException("Choose an empty folder or an existing portable installation for this target.");
         if (owned && !string.IsNullOrWhiteSpace(selection.LegacyInstall))
             throw new IOException("Copy an existing installation into an empty destination.");
@@ -344,6 +347,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
 
             run.Report(InstallStage.Finalizing, detail: "Publishing installation and cleaning up temporary files…");
             Publish(inPlaceUpdate ? ["app", "launcher"] : Folders);
+            LauncherProfiles.WriteParentLauncherScript(Root, "launcher", Target, "LAUNCHER");
         }
         catch
         {

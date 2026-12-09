@@ -86,12 +86,12 @@ internal static class PcvrBuildChecks
             var fixture=Path.Combine(root,"shortcut fixture"); var paths=new PcvrPaths(Path.Combine(fixture,"app"),"unused","unused",PcvrWorkflow.HostTarget);
             var desktop=Path.Combine(fixture,"Desktop");
             await PcvrShortcuts.Create(paths,default,desktop);
-            Check(File.Exists(Path.Combine(desktop,OperatingSystem.IsWindows()?"Liberty City VR.lnk":"Liberty City VR.desktop")));
+            Check(File.Exists(Path.Combine(desktop,OperatingSystem.IsWindows()?"Liberty City VR (PCVR).lnk":"Liberty City VR (PCVR).desktop")));
             var entry=PcvrShortcuts.LinuxEntry("/tmp/a $b %c/libertyvr-game","/tmp/a $b %c \\d/libertyvr-game.png");
-            Check(entry.Contains("%%c") && entry.Contains("\\\\$b") && !entry.Contains("--game-data"));
+            Check(entry.Contains("Name=Liberty City VR (PCVR)\n") && entry.Contains("%%c") && entry.Contains("\\\\$b") && !entry.Contains("--game-data"));
             Check(entry.Contains("Icon=/tmp/a $b %c \\\\d/libertyvr-game.png\n"));
             var linuxPaths=paths with {Target=GameTarget.LinuxPcvr};
-            var shortcutFile=Path.Combine(desktop,"Liberty City VR.desktop");
+            var shortcutFile=Path.Combine(desktop,"Liberty City VR (PCVR).desktop");
             await PcvrShortcuts.Create(linuxPaths,default,desktop);
             Check(!File.ReadAllText(shortcutFile).Contains("\nIcon="));
             var app=Path.Combine(paths.Install,"current");
@@ -100,6 +100,10 @@ internal static class PcvrBuildChecks
             File.WriteAllText(icon,"synthetic");
             await PcvrShortcuts.Create(linuxPaths,default,desktop);
             Check(File.ReadAllText(shortcutFile).Contains("\nIcon="+icon.Replace("\\","\\\\")+"\n"));
+            var hsDir=Directory.CreateDirectory(Path.Combine(fixture,"HeadsetLauncher")).FullName;
+            File.WriteAllText(Path.Combine(hsDir,OperatingSystem.IsLinux()?"LibertyVRLauncher":"LibertyVRLauncher.exe"),"synthetic");
+            await PcvrShortcuts.CreateHeadsetLauncherShortcut(hsDir,default,desktop);
+            Check(File.Exists(Path.Combine(desktop,OperatingSystem.IsWindows()?"Liberty City VR (Standalone headset).lnk":"Liberty City VR (Standalone headset).desktop")));
         });
         await test("Linux physical packages retain target identity, paths and bundled library links",()=>
         {
