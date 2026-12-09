@@ -4,10 +4,21 @@ export PATH="$PATH:/usr/bin"
 # Usage: build-deps.sh CACHE PREFIX [linux|windows].
 # Windows builds use portable llvm-mingw (UCRT) on either Windows (MSYS2 bash)
 # or Linux (cross-compiling), with nasm, cmake, ninja and make on PATH.
-script_dir=$(cd "$(dirname "$0")" && pwd)
+script_path="$0"
+raw_cache="${1:?cache directory required}"
+raw_prefix="${2:?install prefix required}"
+if command -v cygpath >/dev/null 2>&1; then
+  script_path=$(cygpath -u "$script_path")
+  raw_cache=$(cygpath -u "$raw_cache")
+  raw_prefix=$(cygpath -u "$raw_prefix")
+  if [[ -d /tmp && -w /tmp ]]; then
+    export TMPDIR=/tmp
+  fi
+fi
+script_dir=$(cd "$(dirname "$script_path")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
-cache=$(realpath -m "${1:?cache directory required}")
-prefix=$(realpath -m "${2:?install prefix required}")
+cache=$(realpath -m "$raw_cache")
+prefix=$(realpath -m "$raw_prefix")
 target=${3:-linux}
 mkdir -p "$cache" "$prefix"
 fetch() {

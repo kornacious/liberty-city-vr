@@ -438,7 +438,7 @@ public sealed class PcvrWorkflow(ManagerSettings settings, CommandRunner runner,
             try
             {
                 var currentPath = hadPath ? previousPath : Environment.GetEnvironmentVariable("PATH") ?? "";
-                var extraPaths = new[] { mingw?.BinDirectory, Path.GetDirectoryName(cmake), Path.GetDirectoryName(ninja), winDeps.NasmDirectory }
+                var extraPaths = new[] { mingw?.BinDirectory, Path.GetDirectoryName(cmake), Path.GetDirectoryName(ninja), winDeps.NasmDirectory, Path.GetDirectoryName(winDeps.Bash) }
                     .Where(dir => !string.IsNullOrWhiteSpace(dir))
                     .Distinct(StringComparer.OrdinalIgnoreCase);
                 runner.EnvironmentOverrides["PATH"] = string.Join(Path.PathSeparator, extraPaths.Append(currentPath));
