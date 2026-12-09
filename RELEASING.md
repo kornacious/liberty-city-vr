@@ -1,6 +1,6 @@
 # Release checklist
 
-The **0.9.11 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
+The **0.9.12 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
 remains experimental pending a native retest, and Quest 2 and Pico 4 Pro
 installations await hardware validation. See
@@ -8,7 +8,7 @@ installations await hardware validation. See
 [platform scope](PLATFORMS.md) for gameplay validation.
 
 Keep `overlay/VERSION` (which drives Android `versionName`, CMake project
-versions, and native/menu macros) at `0.9.11` with `VERSION_CODE=911`, and keep
+versions, and native/menu macros) at `0.9.12` with `VERSION_CODE=912`, and keep
 the fallback defines in `overlay/src/vr/OculusVR.h`, `overlay/desktop/main.cpp`,
 `overlay/android/app/src/main/cpp/xr_vulkan_setup.cpp`, and
 `overlay/windows/CMakeLists.txt` aligned. Vulkan application metadata packs

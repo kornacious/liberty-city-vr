@@ -1,6 +1,6 @@
 # Liberty City VR — source build kit
 
-> **0.9.11 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
+> **0.9.12 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
@@ -36,7 +36,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.11 Release Candidate |
+| Target | Status in 0.9.12 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
@@ -75,7 +75,17 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-The **0.9.11** release replaces the legacy terminal Manager with the cross-platform
+The **0.9.12** release builds on the Avalonia **Liberty City VR Launcher** with
+specialized Setup-deployed profiles (**PCVR Lite** at `<InstallRoot>/launcher/`
+with `<InstallRoot>/LAUNCHER.bat`/`.sh`, in-launcher PC Classic / Original Xbox
+variant installation, and one-click lightweight `app/` + `launcher/` self-updates
+that preserve `data/` and `user/`; plus **Headset Companion** at
+`<Workplace>/HeadsetLauncher/` with `<Workplace>/HEADSET-LAUNCHER.bat`/`.sh`),
+clearly differentiated **`Liberty City VR (PCVR)`** and **`Liberty City VR
+(Standalone headset)`** desktop shortcuts, and portable MSYS2 keyring
+initialization fixes for Windows CI builds.
+
+The **0.9.11** release replaced the legacy terminal Manager with the cross-platform
 Avalonia **Liberty City VR Launcher** (`LAUNCHER.bat` / `./LAUNCHER.sh`) and
 dedicated headless **`LibertyCli`** (`CLI.bat` / `./CLI.sh`), adding
 pre-launch **PC Classic / Original Xbox** and **Stock / Upstate Liberty**
@@ -92,7 +102,7 @@ regression harness.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#0911--release-candidate) for changes since 0.9.10.
+[the changelog](CHANGELOG.md#0912--release-candidate) for changes since 0.9.11.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes

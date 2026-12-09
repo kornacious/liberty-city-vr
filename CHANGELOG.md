@@ -3,6 +3,76 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.12 — Release Candidate
+
+Changes since the 0.9.11 release (`ef65bd8` through `def16fa`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** is
+experimental with initial hardware validation (PICO OS 5.13.8); standalone
+**Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain experimental.
+
+### Specialized Setup-Deployed Launcher Profiles & Lightweight PCVR Updates
+
+- **Runtime Launcher Profiles (`LauncherProfile.cs`, `Program.cs`,
+  `LauncherWindow.*.cs`)**: A single `LibertyVRLauncher` binary now supports
+  three scoped runtime modes controlled by `launcher-profile.json` beside the
+  executable (or `--profile` / `--mode` / `--install-root` CLI flags):
+  - **`Full` (repository default)**: Unchanged all-in-one developer/builder
+    Launcher covering both PCVR and standalone headsets.
+  - **`PcvrPortable` (PCVR Lite)**: Deployed automatically by Setup into
+    `<InstallRoot>/launcher/` with relative `installRoot: ".."` (keeping the
+    entire install folder movable), isolated settings under
+    `<InstallRoot>/user/configs/launcher`, and logs under
+    `<InstallRoot>/user/logs/launcher`. Strictly scoped to that PCVR install —
+    hides Standalone Headset/ADB, source builds, Manage Music, Vehicle
+    Editor / Renderer Debug, and Builder Tool settings. Includes direct
+    **Install PC Classic…** and **Install Original Xbox…** buttons on the
+    **Appearance** page using bundled `xbox-convert` and `7za`/`7zz` so
+    missing variants can be added later without re-running Setup.
+  - **`StandaloneHeadset` (Headset Companion)**: Deployed automatically by
+    Setup into `<Workplace>/HeadsetLauncher/` with isolated config/logs.
+    Strictly scoped to standalone headset management over USB ADB — hides PCVR
+    Play/builds, Tri-Pack III, PCVR Diagnostics, Vehicle Editor / Renderer
+    Debug, and PCVR Builder Tools.
+- **Convenience Wrapper Scripts & Target-Suffixed Shortcuts
+  (`PortablePcvrSetup.cs`, `SetupInstaller.cs`, `PcvrShortcuts.cs`,
+  `SetupWindow.axaml.cs`)**:
+  - Setup writes a platform-appropriate wrapper script one folder above each
+    deployed launcher: `<InstallRoot>/LAUNCHER.bat` (Windows) /
+    `<InstallRoot>/LAUNCHER.sh` (Linux) above `launcher/`, and
+    `<Workplace>/HEADSET-LAUNCHER.bat` / `<Workplace>/HEADSET-LAUNCHER.sh`
+    above `HeadsetLauncher/`.
+  - Desktop shortcuts are now clearly differentiated as **`Liberty City VR
+    (PCVR)`** (pointing to `<InstallRoot>/launcher/LibertyVRLauncher(.exe)`)
+    and **`Liberty City VR (Standalone headset)`** (pointing to
+    `<Workplace>/HeadsetLauncher/LibertyVRLauncher(.exe)`), with both exposed
+    on Setup's Ready screen.
+- **Lightweight PCVR Update Archives & One-Click Self-Update
+  (`PcvrPortableUpdater.cs`, `ReleaseInstallers.cs`, `CliRunner.cs`,
+  `.github/workflows/release.yml`)**:
+  - `LibertyCli create-installers` and the GitHub Release workflow now also
+    package lightweight PCVR update archives
+    (`Liberty-City-VR-<tag>-Windows-PCVR-x64-update.zip` and
+    `Liberty-City-VR-<tag>-Linux-PCVR-x64-update.tar.gz` + `.sha256`)
+    containing strictly `app/`, `launcher/` (+ helper tools & port overlays),
+    `LAUNCHER.bat`/`.sh`, and `UPDATE-MANIFEST.json` — **never** `data/` or
+    `user/`. Added `--update-only` and `--no-update-archive` CLI flags.
+  - The **Update** page in **PCVR Lite** tracks GitHub releases, prefers the
+    lightweight `-update` archive (falling back to the full Setup kit),
+    verifies SHA-256 checksums, atomically swaps `<InstallRoot>/app/` with
+    rollback, refreshes port overlay assets non-destructively while preserving
+    original `data/` game files, mods, saves, and `vr_settings.ini`, and
+    performs an OS handoff script swap + restart for `<InstallRoot>/launcher/`.
+
+### Build & GitHub Actions Reliability
+
+- **Portable MSYS2 Keyring Initialization in CI & Git Bash
+  (`WindowsDependencyTools.cs`)**: Explicitly run MSYS2 post-install scripts
+  and `pacman-key --init && pacman-key --populate msys2` (followed by
+  `gpgconf --kill all`) when `/etc/pacman.d/gnupg/pubring.*` is missing or
+  empty, fixing `Public keyring not found` / `keyring is not writable`
+  failures on GitHub Actions `windows-latest` runners (and local Windows shells
+  where `HOME` already points to an existing directory).
+
 ## 0.9.11 — Release Candidate
 
 Changes since the 0.9.10 release (`4938972` through `0725f3a`). Quest 3 and

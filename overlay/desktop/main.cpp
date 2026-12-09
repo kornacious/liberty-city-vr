@@ -99,10 +99,10 @@ struct Application {
         const char *extension = XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
 #ifndef LIBERTYVR_VERSION_TEXT
-#define LIBERTYVR_VERSION_TEXT "0.9.11"
+#define LIBERTYVR_VERSION_TEXT "0.9.12"
 #endif
 #ifndef LIBERTYVR_VERSION_CODE
-#define LIBERTYVR_VERSION_CODE 911
+#define LIBERTYVR_VERSION_CODE 912
 #endif
         std::strcpy(info.applicationInfo.applicationName, "Liberty City VR Desktop bring-up");
         std::strcpy(info.applicationInfo.engineName, "librw Vulkan");

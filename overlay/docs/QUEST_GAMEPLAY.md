@@ -1,6 +1,6 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.11 Release Candidate
+## 0.9.12 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Standalone Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
@@ -39,7 +39,7 @@ LovePad 2001 PDA **SAVE** tab, and **VR Damaged Hood** offers **Cracked Latch**,
 
 Flight/Noclip, weather/time, mission countdown and paginated vehicle spawn
 controls are in the cheat menus. See the
-[changelog](../../CHANGELOG.md#0911--release-candidate) for the release changes.
+[changelog](../../CHANGELOG.md#0912--release-candidate) for the release changes.
 
 ## Controls and behavior
 
