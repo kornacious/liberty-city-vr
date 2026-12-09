@@ -219,112 +219,33 @@ float Luma(vec3 colour)
 
 vec3 ApplyFxaa(vec2 uv, vec3 middle);
 
-float SgsrFastLanczos2(float x)
+// Lightweight 5-tap AMD FidelityFX RCAS contrast-adaptive sharpening.
+// Runs only when temporal.dropParams.z > 0.001 (0 cost when disabled).
+vec3 ApplyRcas(vec2 uv, vec3 centre)
 {
-	float wA = x - 4.0;
-	float wB = x*wA - wA;
-	wA *= wA;
-	return wB*wA;
-}
-
-vec2 SgsrEdgeDirection(vec4 left, vec4 right)
-{
-	float rxLz = right.x-left.z;
-	float rwLy = right.w-left.y;
-	vec2 delta = vec2(rxLz+rwLy, rxLz-rwLy);
-	float inverseLength = inversesqrt(dot(delta, delta)+3.075740e-05);
-	return delta*inverseLength;
-}
-
-vec2 SgsrWeightY(float dx, float dy, float c, vec3 data)
-{
-	float edgeDistance = dx*data.z+dy*data.y;
-	float x = dx*dx+dy*dy + edgeDistance*edgeDistance*
-		(clamp(c*c*data.x, 0.0, 1.0)*0.7-1.0);
-	float weight = SgsrFastLanczos2(x);
-	return vec2(weight, weight*c);
-}
-
-// Qualcomm SGSR1 RGBA mode, using green as the edge channel just like the
-// reference mobile shader. The VR-recommended threshold is 4/255.
-vec3 ApplySgsr1(vec2 uv)
-{
-	const int edgeChannel = 1;
-	const float edgeThreshold = 4.0/255.0;
-	const float edgeSharpness = 2.0;
-	vec3 colour = SampleColour(uv);
-	// SGSR1 is reconstruction/sharpening, not temporal anti-aliasing. Feed it
-	// the available spatial AA result when FXAA is enabled; bypassing FXAA here
-	// made the lower-resolution geometry edges sharper but visibly more jagged.
-	if(postFx.mode.y != 0u)
-		colour = ApplyFxaa(uv, colour);
-	vec2 inputSize = ImageSize();
-	vec2 invInputSize = 1.0/inputSize;
-	vec2 imageCoord = uv*inputSize + vec2(-0.5, 0.5);
-	vec2 imagePixel = floor(imageCoord);
-	vec2 coord = imagePixel*invInputSize;
-	vec2 phase = imageCoord-imagePixel;
-	vec3 layerCoord = vec3(coord, float(gl_ViewIndex));
-	vec4 left = textureGather(sceneColour, layerCoord, edgeChannel);
-	float centreEdge = colour[edgeChannel];
-	float edgeVote = abs(left.z-left.y) + abs(centreEdge-left.y) +
-	                 abs(centreEdge-left.z);
-	if(edgeVote <= edgeThreshold)
-		return colour;
-
-	coord.x += invInputSize.x;
-	vec4 right = textureGather(sceneColour,
-		vec3(coord + vec2(invInputSize.x, 0.0), float(gl_ViewIndex)),
-		edgeChannel);
-	vec4 upDown;
-	upDown.xy = textureGather(sceneColour,
-		vec3(coord + vec2(0.0, -invInputSize.y), float(gl_ViewIndex)),
-		edgeChannel).wz;
-	upDown.zw = textureGather(sceneColour,
-		vec3(coord + vec2(0.0, invInputSize.y), float(gl_ViewIndex)),
-		edgeChannel).yx;
-	float mean = (left.y+left.z+right.x+right.w)*0.25;
-	left -= vec4(mean);
-	right -= vec4(mean);
-	upDown -= vec4(mean);
-	float centreDelta = centreEdge-mean;
-	float sum = dot(abs(left), vec4(1.0)) +
-	            dot(abs(right), vec4(1.0)) +
-	            dot(abs(upDown), vec4(1.0));
-	float sumMean = 10.14185/max(sum, 1.0e-5);
-	vec3 filterData = vec3(sumMean*sumMean,
-		SgsrEdgeDirection(left, right));
-	vec2 accumulated = SgsrWeightY(phase.x, phase.y+1.0,
-		upDown.x, filterData);
-	accumulated += SgsrWeightY(phase.x-1.0, phase.y+1.0,
-		upDown.y, filterData);
-	accumulated += SgsrWeightY(phase.x-1.0, phase.y-2.0,
-		upDown.z, filterData);
-	accumulated += SgsrWeightY(phase.x, phase.y-2.0,
-		upDown.w, filterData);
-	accumulated += SgsrWeightY(phase.x+1.0, phase.y-1.0,
-		left.x, filterData);
-	accumulated += SgsrWeightY(phase.x, phase.y-1.0,
-		left.y, filterData);
-	accumulated += SgsrWeightY(phase.x, phase.y,
-		left.z, filterData);
-	accumulated += SgsrWeightY(phase.x+1.0, phase.y,
-		left.w, filterData);
-	accumulated += SgsrWeightY(phase.x-1.0, phase.y-1.0,
-		right.x, filterData);
-	accumulated += SgsrWeightY(phase.x-2.0, phase.y-1.0,
-		right.y, filterData);
-	accumulated += SgsrWeightY(phase.x-2.0, phase.y,
-		right.z, filterData);
-	accumulated += SgsrWeightY(phase.x-1.0, phase.y,
-		right.w, filterData);
-	float filtered = accumulated.y/max(accumulated.x, 1.0e-5);
-	float maximum = max(max(left.y, left.z), max(right.x, right.w));
-	float minimum = min(min(left.y, left.z), min(right.x, right.w));
-	filtered = clamp(edgeSharpness*filtered, minimum, maximum);
-	float delta = clamp(filtered-centreDelta,
-	                   -23.0/255.0, 23.0/255.0);
-	return clamp(colour+vec3(delta), vec3(0.0), vec3(1.0));
+	float strength = clamp(temporal.dropParams.z, 0.0, 1.0);
+	if(strength <= 0.001)
+		return centre;
+	vec2 texel = 1.0 / ImageSize();
+#if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
+	ivec2 px = ivec2(gl_FragCoord.xy);
+	vec3 n = FetchNativeScene(px + ivec2( 0, -1));
+	vec3 s = FetchNativeScene(px + ivec2( 0,  1));
+	vec3 w = FetchNativeScene(px + ivec2(-1,  0));
+	vec3 e = FetchNativeScene(px + ivec2( 1,  0));
+#else
+	vec3 n = SampleColour(uv + vec2( 0.0, -texel.y));
+	vec3 s = SampleColour(uv + vec2( 0.0,  texel.y));
+	vec3 w = SampleColour(uv + vec2(-texel.x,  0.0));
+	vec3 e = SampleColour(uv + vec2( texel.x,  0.0));
+#endif
+	float mn = min(Luma(centre), min(min(Luma(n), Luma(s)), min(Luma(w), Luma(e))));
+	float mx = max(Luma(centre), max(max(Luma(n), Luma(s)), max(Luma(w), Luma(e))));
+	float hitMin = mn / max(4.0 * mx, 1e-4);
+	float hitMax = (1.0 - mx) / max(4.0 * (1.0 - mn), 1e-4);
+	float lobe = clamp(-min(hitMin, hitMax), -0.1875, 0.0) * strength;
+	vec3 sharp = (centre + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
+	return clamp(sharp, vec3(0.0), vec3(1.0));
 }
 
 vec3 ApplyFxaa(vec2 uv, vec3 middle)
@@ -551,7 +472,7 @@ void main()
 		return;
 	}
 	if(postFx.upscale.z == 5u){
-		vec4 source = vec4(ApplyOfficialSgsr2(uv), 1.0);
+		vec4 source = vec4(ApplyRcas(uv, ApplyOfficialSgsr2(uv)), 1.0);
 		if(postFx.mode.x != 1u){
 			StoreBoth(source);
 			return;
@@ -583,6 +504,7 @@ void main()
 	if(temporalEnabled)
 		source.rgb = ApplyTemporalStabilizer(uv, source.rgb);
 #endif
+	source.rgb = ApplyRcas(uv, source.rgb);
 	if(postFx.mode.x != 1u){
 		StoreBoth(vec4(source.rgb, 1.0));
 		return;

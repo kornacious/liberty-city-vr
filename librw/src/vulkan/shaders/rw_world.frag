@@ -155,20 +155,20 @@ void main()
 #endif
 #if RW_WORLD_EFFECTS_RESOURCES
 	if(RW_WORLD_EFFECTS != 0){
-	const int lightBits = int(push.surfaceProps.z);
-	const int surfaceMask = lightBits & 0xFF;
-	const int glowMask = (lightBits >> 8) & 0xFF;
+	const uint lightBits = floatBitsToUint(push.surfaceProps.z);
+	const uint surfaceMask = lightBits & 0xFFu;
+	const uint glowMask = (lightBits >> 8u) & 0xFFu;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-	if(!vizActive && (surfaceMask | glowMask) != 0 &&
+	if(!vizActive && (surfaceMask | glowMask) != 0u &&
 #else
-	if((surfaceMask | glowMask) != 0 &&
+	if((surfaceMask | glowMask) != 0u &&
 #endif
 	   push.surfaceProps.y > 0.0){
 		const int lightTotal = int(scene.lightCount.x);
 		const vec3 eye = scene.im2dParams.yzw;
 		vec3 normal = vec3(0.0);
-		if(surfaceMask != 0){
-			if((lightBits & 0x10000) != 0){
+		if(surfaceMask != 0u){
+			if((lightBits & 0x10000u) != 0u){
 				normal = normalize(fragNormal);
 			}else{
 				// Vice City's prelit world ships no normals -- the instancer
@@ -185,7 +185,7 @@ void main()
 		}
 		vec3 rayDir = vec3(0.0);
 		float rayLen = 0.0;
-		if(glowMask != 0){
+		if(glowMask != 0u){
 			rayDir = fragWorldPos - eye;
 			rayLen = length(rayDir);
 			rayDir = rayLen > 0.0 ? rayDir/rayLen : vec3(0.0);
@@ -193,11 +193,11 @@ void main()
 		mediump vec3 lit = vec3(0.0);
 		mediump vec3 airGlow = vec3(0.0);
 		for(int i = 0; i < lightTotal; i++){
-			const int bit = 1 << i;
-			if(((surfaceMask | glowMask) & bit) == 0)
+			const uint bit = 1u << uint(i);
+			if(((surfaceMask | glowMask) & bit) == 0u)
 				continue;
 			const float radius = scene.lightPosRad[i].w;
-			if((surfaceMask & bit) != 0){
+			if((surfaceMask & bit) != 0u){
 				vec3 toLight = scene.lightPosRad[i].xyz - fragWorldPos;
 				float distSq = dot(toLight, toLight);
 				if(distSq < radius*radius && distSq > 0.0){
@@ -221,7 +221,7 @@ void main()
 					lit += scene.lightColour[i].rgb*intensity;
 				}
 			}
-			if((glowMask & bit) != 0){
+			if((glowMask & bit) != 0u){
 				// Light in the air: how close the view ray passes to the
 				// source. A lamp then reads as a soft glow against whatever
 				// stands behind it, not only as its pool on the ground, and
@@ -263,7 +263,7 @@ void main()
 	// a reflection where a plain gradient only reads as brighter paint. The
 	// timecycle tints it (fog at the horizon, sky above) and the sun adds a
 	// glint.
-	const int envBits = (lightBits >> 17) & 0x3F;
+	const uint envBits = (lightBits >> 17u) & 0x3Fu;
 	// From the driver's seat the car's own body and glass wrap the entire
 	// view, so without the distance gate the reflection block became a
 	// full-screen pass the moment the player sat down -- the cockpit frame
@@ -273,8 +273,8 @@ void main()
 	// untouched.
 	// The water mask atomic carries MatFX; the water block below is its
 	// reflection, so it must not run this one too.
-	if(envBits != 0 && scene.reflectionParams.x > 0.0 &&
-	   (lightBits & 0x1000000) == 0){
+	if(envBits != 0u && scene.reflectionParams.x > 0.0 &&
+	   (lightBits & 0x1000000u) == 0u){
 		vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
 		const float eyeDistSq = dot(fromEye, fromEye);
 		if(eyeDistSq > 1.21){
@@ -317,7 +317,7 @@ void main()
 		// seat the screen-space lookup mostly finds the car itself, and the
 		// cockpit magnifies every artefact of the technique. Bit 23 comes
 		// from the CPU, which knows which car is occupied.
-		if((lightBits & 0x800000) == 0 && scene.reflectionParams.y > 0.0){
+		if((lightBits & 0x800000u) == 0u && scene.reflectionParams.y > 0.0){
 		float march = 10.0 + reflected.y*(reflected.y > 0.0 ? 18.0 : 7.0);
 		vec4 probe = vec4(fragWorldPos + reflected*march, 1.0);
 		// The lookup is MONO: both eyes project through the left eye's
@@ -376,7 +376,7 @@ void main()
 	// down it stays Rockstar's water art. Only the flat sky fallback is
 	// kept additive and small -- mixing that one in washed the authored
 	// texture out once already. One integer test when off.
-	if((lightBits & 0x1000000) != 0){
+	if((lightBits & 0x1000000u) != 0u){
 		const float t = scene.reflectionParams.w*scene.waterParams1.y;
 		// True world coordinates: play space moves with the camera and
 		// waves built from it would race across the sea.
@@ -495,7 +495,7 @@ void main()
 			vec3(1.00, 0.14, 0.10),   // frustum-culled
 			vec3(1.00, 0.55, 0.10),   // occluder-culled
 			vec3(1.00, 0.90, 0.15));  // distance / LOD
-		int idx = clamp(int(push.surfaceProps.z), 0, 4);
+		int idx = clamp(int(floatBitsToUint(push.surfaceProps.z)), 0, 4);
 		if(idx != 0)
 			colour.rgb = mix(colour.rgb, pal[idx], 0.6);
 	}
@@ -506,8 +506,10 @@ void main()
 		vec3 toEye=normalize(scene.im2dParams.yzw-fragWorldPos);
 		vec3 halfLight=normalize(toEye-push.lightDirColour.xyz);
 		if((neoFlags & 4)!=0){
-			float highlight=pow(max(halfLight.y,0.0),8.0);
-			colour.rgb+=texture(neoGlossTexture,fragTexCoord).rgb*highlight;
+			float highlight=pow(max(halfLight.y,0.0),10.0);
+			float grazing=pow(1.0-clamp(abs(toEye.y),0.0,1.0),3.0);
+			vec3 glossTex=texture(neoGlossTexture,fragTexCoord).rgb;
+			colour.rgb+=glossTex*(highlight+grazing*0.18*scene.skyColour.rgb);
 		}
 		if((neoFlags & 8)!=0){
 			float spec=pow(max(dot(normalize(fragNormal),halfLight),0.0),max(scene.neoVehicle.y,1.0));

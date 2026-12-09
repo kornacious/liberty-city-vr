@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -34,6 +35,24 @@ void xrCheck(XrResult result, const char *operation) {
 }
 void vkCheck(VkResult result, const char *operation) {
     if(result != VK_SUCCESS) throw std::runtime_error(std::string(operation) + " failed (Vulkan " + std::to_string(result) + ")");
+}
+void maybeEnableVulkanValidation(VkInstanceCreateInfo &info, const char *&layerNameOut) {
+    layerNameOut = "VK_LAYER_KHRONOS_validation";
+    const char *env = std::getenv("LIBERTYVR_VK_VALIDATION");
+    if(!env || !env[0] || std::strcmp(env, "0") == 0) return;
+    uint32_t layerCount = 0;
+    if(vkEnumerateInstanceLayerProperties(&layerCount, nullptr) != VK_SUCCESS || layerCount == 0) return;
+    std::vector<VkLayerProperties> layers(layerCount);
+    if(vkEnumerateInstanceLayerProperties(&layerCount, layers.data()) != VK_SUCCESS) return;
+    for(const auto &layer : layers) {
+        if(std::strcmp(layer.layerName, layerNameOut) == 0) {
+            info.enabledLayerCount = 1;
+            info.ppEnabledLayerNames = &layerNameOut;
+            std::cout << "Vulkan validation layer enabled (" << layerNameOut << ")\n";
+            return;
+        }
+    }
+    std::cout << "LIBERTYVR_VK_VALIDATION requested, but " << layerNameOut << " is not installed\n";
 }
 template<class T> T xrFunction(XrInstance instance, const char *name) {
     PFN_xrVoidFunction function = nullptr;
@@ -131,6 +150,8 @@ struct Application {
         app.applicationVersion = VK_MAKE_VERSION(LIBERTYVR_VERSION_MAJOR, LIBERTYVR_VERSION_MINOR, LIBERTYVR_VERSION_PATCH);
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo = &app;
+        const char *validationLayerName = nullptr;
+        maybeEnableVulkanValidation(info, validationLayerName);
         XrVulkanInstanceCreateInfoKHR xrInfo{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
         xrInfo.systemId = system; xrInfo.pfnGetInstanceProcAddr = vkGetInstanceProcAddr; xrInfo.vulkanCreateInfo = &info;
         VkResult result = VK_SUCCESS;
@@ -529,6 +550,8 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
     if(mirror && !Desktop::Open("")) throw std::runtime_error("Cannot create mirror probe window.");
     VkApplicationInfo info{VK_STRUCTURE_TYPE_APPLICATION_INFO}; info.apiVersion = VK_API_VERSION_1_1;
     VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; create.pApplicationInfo = &info;
+    const char *validationLayerName = nullptr;
+    maybeEnableVulkanValidation(create, validationLayerName);
     const char *windowExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,"VK_KHR_win32_surface"};
     if(mirror){create.enabledExtensionCount=2;create.ppEnabledExtensionNames=windowExtensions;}
     vkCheck(vkCreateInstance(&create, nullptr, &app.vkInstance), "Vulkan loader probe");

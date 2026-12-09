@@ -31,7 +31,7 @@ void main()
 	fragDynamicMotion = gl_ViewIndex == 0 ? rootMotion.xy : rootMotion.zw;
 	fragColour = inColour * push.materialColour;
 	fragTexCoord = inTexCoord;
-	if(RW_WORLD_EFFECTS != 0){
+	if(RW_WORLD_EFFECTS != 0 || scene.neoControl.x > 0.5 || RW_VISUALIZATION != 0){
 		fragWorldPos = world.xyz;
 		fragNormal = vec3(0.0, 0.0, 1.0);
 	}

@@ -856,6 +856,8 @@ bool32 pollPdaCameraCapture(uint8 **rgbaOut, int32 *widthOut, int32 *heightOut)
 	*widthOut = gPdaCapture.width;
 	*heightOut = gPdaCapture.height;
 	gPdaCapture.inFlight = 0;
+	if(!gPdaCapture.pending)
+		destroyPdaCaptureResources();
 	return 1;
 }
 

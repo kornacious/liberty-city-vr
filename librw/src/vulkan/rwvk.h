@@ -691,6 +691,13 @@ void reportGeneratedMips(void);
 // owned by the startup asset collection, not the transient streaming cache.
 void setNeoEffects(TexDictionary *textures, const float32 values[22], bool32 enabled);
 void setNeoDroplets(float32 rain);
+// Maximum sampler anisotropy for mipmapped world textures (clamped to device limits).
+// Defaults to 16.0 on desktop PCVR and 4.0 on mobile tilers.
+void setMaxAnisotropy(float32 maxAniso);
+float32 getMaxAnisotropy(void);
+// Optional FidelityFX RCAS contrast-adaptive sharpening strength in [0.0, 1.0] (0.0 = off).
+void setSharpeningStrength(float32 strength);
+float32 getSharpeningStrength(void);
 // Scoped semantic context for rigid pedestrian parts. Returns the old state.
 bool32 setPedestrianRimPass(bool32 enabled);
 void setRenderDiagnostics(bool32 enabled);

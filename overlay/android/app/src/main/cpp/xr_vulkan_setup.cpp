@@ -9,6 +9,8 @@
 #include <sys/syscall.h>
 #endif
 #include <math.h>
+#include <cstdlib>
+#include <cstring>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -489,6 +491,26 @@ createVulkan(void)
 
 	VkInstanceCreateInfo vkInstanceInfo = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 	vkInstanceInfo.pApplicationInfo = &appInfo;
+	const char *validationLayerName = "VK_LAYER_KHRONOS_validation";
+	const char *vkValidationEnv = std::getenv("LIBERTYVR_VK_VALIDATION");
+	if(vkValidationEnv && vkValidationEnv[0] && std::strcmp(vkValidationEnv, "0") != 0){
+		uint32_t layerCount = 0;
+		if(vkEnumerateInstanceLayerProperties(&layerCount, nullptr) == VK_SUCCESS && layerCount > 0){
+			std::vector<VkLayerProperties> layers(layerCount);
+			if(vkEnumerateInstanceLayerProperties(&layerCount, layers.data()) == VK_SUCCESS){
+				for(const auto &layer : layers){
+					if(std::strcmp(layer.layerName, validationLayerName) == 0){
+						vkInstanceInfo.enabledLayerCount = 1;
+						vkInstanceInfo.ppEnabledLayerNames = &validationLayerName;
+						LOGI("Vulkan validation layer enabled (%s)", validationLayerName);
+						break;
+					}
+				}
+			}
+		}
+		if(vkInstanceInfo.enabledLayerCount == 0)
+			LOGI("LIBERTYVR_VK_VALIDATION requested, but %s is not installed", validationLayerName);
+	}
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
     #ifdef LIBERTYVR_DESKTOP
     unsigned extensionCount=0;vkInstanceInfo.ppEnabledExtensionNames=Desktop::VulkanExtensions(extensionCount);vkInstanceInfo.enabledExtensionCount=extensionCount;

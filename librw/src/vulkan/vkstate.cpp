@@ -363,11 +363,16 @@ getSampler(uint32 key, uint32 filter, uint32 addressU, uint32 addressV)
 	// from anisotropy while paying extra sampler-unit cycles on mobile GPUs.
 	if(gvk.deviceFeatures.samplerAnisotropy && info.maxLod != 0.0f){
 		info.anisotropyEnable = VK_TRUE;
-		// Vice City's texture set is low resolution; past 4x the sampling cost
-		// on a tiler buys nothing visible.
-		info.maxAnisotropy = 4.0f;
-		if(info.maxAnisotropy > gvk.deviceProperties.limits.maxSamplerAnisotropy)
-			info.maxAnisotropy = gvk.deviceProperties.limits.maxSamplerAnisotropy;
+		float32 desired = gvk.maxAnisotropy > 0.0f ? gvk.maxAnisotropy :
+#if defined(__ANDROID__)
+			4.0f;
+#else
+			16.0f;
+#endif
+		if(desired < 1.0f) desired = 1.0f;
+		if(desired > gvk.deviceProperties.limits.maxSamplerAnisotropy)
+			desired = gvk.deviceProperties.limits.maxSamplerAnisotropy;
+		info.maxAnisotropy = desired;
 	}
 	if(vkCreateSampler(gvk.device, &info, nil, &gs.samplers[key]) != VK_SUCCESS){
 		VKERR("vkCreateSampler failed for key %u", key);
@@ -431,8 +436,8 @@ bool32
 createWaterNormalTexture(void)
 {
 	enum { SIZE = 256, MIPS = 6, WAVES = 52 };
-	static float32 height[SIZE*SIZE];
-	static uint8 pixels[(SIZE*SIZE*4*4)/3 + 256];
+	std::vector<float32> height(SIZE*SIZE, 0.0f);
+	std::vector<uint8> pixels((SIZE*SIZE*4*4)/3 + 256, 0);
 
 	// Fixed seed: the texture is part of the look, not a dice roll.
 	uint32 seed = 0x57A7E12Bu;
@@ -562,7 +567,7 @@ createWaterNormalTexture(void)
 		return 0;
 	void *mapped = nil;
 	vkMapMemory(gvk.device, stagingMemory, 0, offset, 0, &mapped);
-	memcpy(mapped, pixels, offset);
+	memcpy(mapped, pixels.data(), offset);
 	vkUnmapMemory(gvk.device, stagingMemory);
 
 	VkCommandBuffer commandBuffer = beginOneShot();
@@ -756,7 +761,12 @@ stateInit(void)
 {
 	if(gs.initialised)
 		return 1;
+	// Preserve a pipeline cache lazily created before stateInit() (e.g., by
+	// Hi-Z compute or PostFX pipeline creation) so it is reused and destroyed
+	// once in stateShutdown().
+	const VkPipelineCache existingPipelineCache = gs.pipelineCache;
 	gs = State{};
+	gs.pipelineCache = existingPipelineCache;
 
 	VkDescriptorSetLayoutBinding sceneBindings[2] = {};
 	sceneBindings[0].binding = 0;
@@ -1055,42 +1065,7 @@ stateInit(void)
 
 	// Share driver compilation results between related variants and across launches.
 	// Failure is nonfatal: VK_NULL_HANDLE or an empty cache preserves the old path.
-	std::vector<uint8_t> initialCacheBlob;
-	bool loadedDiskCache = false;
-	if(!gPipelineCachePath.empty() && readPipelineCacheFile(gPipelineCachePath.c_str(), initialCacheBlob)){
-		if(validatePipelineCacheBlob(initialCacheBlob.data(), initialCacheBlob.size(),
-		                             gvk.deviceProperties.vendorID,
-		                             gvk.deviceProperties.deviceID,
-		                             gvk.deviceProperties.pipelineCacheUUID)){
-			loadedDiskCache = true;
-		}else{
-			VKLOG("discarding incompatible Vulkan pipeline cache on disk");
-			initialCacheBlob.clear();
-		}
-	}
-	VkPipelineCacheCreateInfo cacheInfo = {};
-	cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-	if(loadedDiskCache){
-		cacheInfo.initialDataSize = initialCacheBlob.size();
-		cacheInfo.pInitialData = initialCacheBlob.data();
-	}
-	if(vkCreatePipelineCache(gvk.device, &cacheInfo, nil, &gs.pipelineCache) != VK_SUCCESS){
-		if(loadedDiskCache){
-			// Retry with an empty cache if the driver rejected the persisted blob.
-			cacheInfo.initialDataSize = 0;
-			cacheInfo.pInitialData = nil;
-			loadedDiskCache = false;
-			if(vkCreatePipelineCache(gvk.device, &cacheInfo, nil, &gs.pipelineCache) != VK_SUCCESS){
-				gs.pipelineCache = VK_NULL_HANDLE;
-				VKERR("pipeline cache unavailable; using uncached creation");
-			}
-		}else{
-			gs.pipelineCache = VK_NULL_HANDLE;
-			VKERR("pipeline cache unavailable; using uncached creation");
-		}
-	}else if(loadedDiskCache){
-		VKLOG("loaded Vulkan pipeline cache (%zu bytes)", initialCacheBlob.size());
-	}
+	(void)getPipelineCache();
 	gs.initialised = 1;
 
 	// Build the pipelines here rather than on first use.
@@ -1173,6 +1148,93 @@ setPipelineCachePath(const char *path)
 		gPipelineCachePath.clear();
 }
 
+static std::unordered_map<const Texture *, Raster *> gNeoGlossCache;
+
+void
+invalidateNeoTextureCache(void)
+{
+	gNeoGlossCache.clear();
+}
+
+Raster *
+findNeoGlossRaster(Texture *texture)
+{
+	if(!texture || !gvk.neoTextures)
+		return nil;
+	auto it = gNeoGlossCache.find(texture);
+	if(it != gNeoGlossCache.end())
+		return it->second;
+	char name[64];
+	snprintf(name, sizeof(name), "%s_gloss", texture->name);
+	Texture *glossTex = gvk.neoTextures->find(name);
+	Raster *raster = (glossTex && glossTex->raster) ? glossTex->raster : nil;
+	gNeoGlossCache.emplace(texture, raster);
+	return raster;
+}
+
+void
+setMaxAnisotropy(float32 maxAniso)
+{
+	if(maxAniso < 1.0f) maxAniso = 1.0f;
+	if(maxAniso > 16.0f) maxAniso = 16.0f;
+	gvk.maxAnisotropy = maxAniso;
+}
+
+float32
+getMaxAnisotropy(void)
+{
+	if(gvk.maxAnisotropy > 0.0f)
+		return gvk.maxAnisotropy;
+#if defined(__ANDROID__)
+	return 4.0f;
+#else
+	return 16.0f;
+#endif
+}
+
+VkPipelineCache
+getPipelineCache(void)
+{
+	if(gs.pipelineCache != VK_NULL_HANDLE || gvk.device == VK_NULL_HANDLE)
+		return gs.pipelineCache;
+	std::vector<uint8_t> initialCacheBlob;
+	bool loadedDiskCache = false;
+	if(!gPipelineCachePath.empty() && readPipelineCacheFile(gPipelineCachePath.c_str(), initialCacheBlob)){
+		if(validatePipelineCacheBlob(initialCacheBlob.data(), initialCacheBlob.size(),
+		                             gvk.deviceProperties.vendorID,
+		                             gvk.deviceProperties.deviceID,
+		                             gvk.deviceProperties.pipelineCacheUUID)){
+			loadedDiskCache = true;
+		}else{
+			VKLOG("discarding incompatible Vulkan pipeline cache on disk");
+			initialCacheBlob.clear();
+		}
+	}
+	VkPipelineCacheCreateInfo cacheInfo = {};
+	cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+	if(loadedDiskCache){
+		cacheInfo.initialDataSize = initialCacheBlob.size();
+		cacheInfo.pInitialData = initialCacheBlob.data();
+	}
+	if(vkCreatePipelineCache(gvk.device, &cacheInfo, nil, &gs.pipelineCache) != VK_SUCCESS){
+		if(loadedDiskCache){
+			cacheInfo.initialDataSize = 0;
+			cacheInfo.pInitialData = nil;
+			loadedDiskCache = false;
+			if(vkCreatePipelineCache(gvk.device, &cacheInfo, nil, &gs.pipelineCache) != VK_SUCCESS){
+				gs.pipelineCache = VK_NULL_HANDLE;
+				VKERR("pipeline cache unavailable; using uncached creation");
+			}
+		}else{
+			gs.pipelineCache = VK_NULL_HANDLE;
+			VKERR("pipeline cache unavailable; using uncached creation");
+		}
+	}else if(loadedDiskCache){
+		VKLOG("loaded Vulkan pipeline cache (%zu bytes)", initialCacheBlob.size());
+	}
+	return gs.pipelineCache;
+}
+
 void
 savePipelineCache(void)
 {
@@ -1192,9 +1254,16 @@ savePipelineCache(void)
 void
 stateShutdown(void)
 {
+	invalidateNeoTextureCache();
 	clearTextureDescriptorCache();
-	if(!gs.initialised)
+	if(!gs.initialised){
+		if(gvk.device != VK_NULL_HANDLE && gs.pipelineCache != VK_NULL_HANDLE){
+			savePipelineCache();
+			vkDestroyPipelineCache(gvk.device, gs.pipelineCache, nil);
+			gs.pipelineCache = VK_NULL_HANDLE;
+		}
 		return;
+	}
 	vkDeviceWaitIdle(gvk.device);
 	clearStaticArrayGeometry();
 	clearStaticArrayPages();

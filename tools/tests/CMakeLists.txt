@@ -106,6 +106,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-vr-comfort-presets
 	test-vr-crouch-view
 	test-vr-haptic-profiles
+	test-vulkan-surface-pack
 	test-world-backface
 	test-world-billboards
 	test-world-occlusion

@@ -182,9 +182,11 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 	// modern-water bit the fragment shader's water block keys off.
 	if(shader == SHADER_IM2D)
 		push.surfaceProps[2] = gImmediate2DStrictDepth ? 1.0f : 0.0f;
-	else
-		push.surfaceProps[2] = gvk.modernWater && gvk.im3dWaterDraw ?
-			(float32)0x1000000u : 0.0f;
+	else{
+		const uint32 waterBits = gvk.modernWater && gvk.im3dWaterDraw ?
+			0x1000000u : 0u;
+		memcpy(&push.surfaceProps[2], &waterBits, sizeof(waterBits));
+	}
 	push.surfaceProps[3] = gstate.alphaTestRef / 255.0f;
 	vkCmdPushConstants(commandBuffer, getPipelineLayout(),
 	                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,

@@ -373,7 +373,7 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 	gpInfo.layout = gSpaceWarpPipelineLayout;
 	gpInfo.renderPass = gSpaceWarpRenderPass;
 	const VkResult res = vkCreateGraphicsPipelines(
-		gvk.device, VK_NULL_HANDLE, 1, &gpInfo, nil, &gSpaceWarpPipeline);
+		gvk.device, getPipelineCache(), 1, &gpInfo, nil, &gSpaceWarpPipeline);
 	vkDestroyShaderModule(gvk.device, vert, nil);
 	vkDestroyShaderModule(gvk.device, frag, nil);
 	if(res != VK_SUCCESS){

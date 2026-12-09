@@ -150,6 +150,7 @@ struct FrameContext
 	VkImageView sceneMsaaView;
 	VkFramebuffer sceneFramebuffer;
 	VkDescriptorSet postFxDescriptor;
+	VkImageView boundDropletMaskView;
 	bool32 sceneColourInitialised;
 	// Reduced copy of the finished frame, for the reflection block to
 	// sample instead of the full image. Built on the theory that the
@@ -183,7 +184,6 @@ struct FrameContext
 	VkImage motionImage;
 	VkDeviceMemory motionMemory;
 	VkImageView motionView;
-	VkFramebuffer motionFramebuffer;
 	VkDescriptorSet motionDescriptor;
 	VkBuffer motionBuffer;
 	VkDeviceMemory motionBufferMemory;
@@ -258,7 +258,6 @@ struct Globals
 	VkPipeline postFxNativePipeline;
 	VkPipeline postFxNativeFilteredPipeline;
 	PostFxPushConstants postFxConstants;
-	VkRenderPass motionRenderPass;
 	VkFormat motionFormat;
 	VkDescriptorSetLayout motionDescriptorLayout;
 	VkDescriptorPool motionDescriptorPool;
@@ -279,6 +278,11 @@ struct Globals
 	VkSampleCountFlagBits sceneSamples;
 	bool32 fragmentDensityMapEnabled;
 	uint32 viewCount;
+	// Original Xbox Neo effects cache (invalidated when setNeoEffects updates).
+	Raster *neoCarReflectionMask;
+	Raster *neoDropMask;
+	float32 sharpeningStrength;
+	float32 maxAnisotropy;
 	VkFormat colourFormat;
 
 	// Frame-scoped Vulkan graphics bind cache (reset per render pass).
@@ -699,6 +703,9 @@ void resetAtomicMotionHistory(void);
 bool32 stateInit(void);
 bool32 ensureWaterNormalTexture(void);
 void stateShutdown(void);
+VkPipelineCache getPipelineCache(void);
+void invalidateNeoTextureCache(void);
+Raster *findNeoGlossRaster(Texture *texture);
 
 // Builds (or returns a cached) pipeline for the given shader variant and
 // topology, folding in the current render-state cache.

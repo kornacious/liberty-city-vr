@@ -1312,26 +1312,36 @@ uploadFinishedMips(void)
 
 		VkBuffer staging = VK_NULL_HANDLE;
 		VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-		if(!createBuffer(job->resultBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-		                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-		                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-		                 &staging, &stagingMemory)){
-			freeMipJob(job);
-			continue;
-		}
+		VkDeviceSize stagingOffset = 0;
 		void *mapped = nil;
-		if(vkMapMemory(gvk.device, stagingMemory, 0, job->resultBytes,
-		               0, &mapped) != VK_SUCCESS){
-			retireBuffer(staging, stagingMemory);
-			freeMipJob(job);
-			continue;
+		const VkDeviceSize copyAlign =
+			gvk.deviceProperties.limits.optimalBufferCopyOffsetAlignment > 16 ?
+			gvk.deviceProperties.limits.optimalBufferCopyOffsetAlignment : 16;
+		const bool32 usedFrameSlab = allocateFrameStaging(
+			job->resultBytes, copyAlign, &staging, &stagingOffset, &mapped);
+		if(!usedFrameSlab){
+			if(!createBuffer(job->resultBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+			                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			                 &staging, &stagingMemory)){
+				freeMipJob(job);
+				continue;
+			}
+			if(vkMapMemory(gvk.device, stagingMemory, 0, job->resultBytes,
+			               0, &mapped) != VK_SUCCESS){
+				retireBuffer(staging, stagingMemory);
+				freeMipJob(job);
+				continue;
+			}
 		}
 		memcpy(mapped, job->result, (size_t)job->resultBytes);
-		vkUnmapMemory(gvk.device, stagingMemory);
+		if(!usedFrameSlab)
+			vkUnmapMemory(gvk.device, stagingMemory);
 
 		VkCommandBuffer commandBuffer = beginOneShot();
 		if(commandBuffer == VK_NULL_HANDLE){
-			retireBuffer(staging, stagingMemory);
+			if(!usedFrameSlab)
+				retireBuffer(staging, stagingMemory);
 			freeMipJob(job);
 			continue;
 		}
@@ -1345,7 +1355,7 @@ uploadFinishedMips(void)
 			const uint32 width = levelDimension(job->width, level);
 			const uint32 height = levelDimension(job->height, level);
 			VkBufferImageCopy region = {};
-			region.bufferOffset = offset;
+			region.bufferOffset = stagingOffset + offset;
 			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.mipLevel = (uint32)level;
 			region.imageSubresource.layerCount = 1;
@@ -1364,7 +1374,8 @@ uploadFinishedMips(void)
 		endOneShot(commandBuffer);
 		uploadedBytes += job->resultBytes;
 		native->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		retireBuffer(staging, stagingMemory);
+		if(!usedFrameSlab)
+			retireBuffer(staging, stagingMemory);
 
 		// Only now may anything sample past level 0. Retire the old immutable
 		// descriptors along with their view; later draws allocate fresh sets.
@@ -1634,31 +1645,43 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 
 	VkBuffer staging = VK_NULL_HANDLE;
 	VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-	if(!createBuffer(stagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-	                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-	                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-	                 &staging, &stagingMemory)){
-		raster->destroy();
-		return nil;
+	VkDeviceSize stagingOffset = 0;
+	void *mappedRaw = nil;
+	const VkDeviceSize copyAlign =
+		gvk.deviceProperties.limits.optimalBufferCopyOffsetAlignment > 16 ?
+		gvk.deviceProperties.limits.optimalBufferCopyOffsetAlignment : 16;
+	const bool32 usedFrameSlab = allocateFrameStaging(
+		stagingSize, copyAlign, &staging, &stagingOffset, &mappedRaw);
+	if(!usedFrameSlab){
+		if(!createBuffer(stagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+		                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+		                 &staging, &stagingMemory)){
+			raster->destroy();
+			return nil;
+		}
+		if(vkMapMemory(gvk.device, stagingMemory, 0, stagingSize, 0,
+		               &mappedRaw) != VK_SUCCESS){
+			vkDestroyBuffer(gvk.device, staging, nil);
+			vkFreeMemory(gvk.device, stagingMemory, nil);
+			raster->destroy();
+			return nil;
+		}
 	}
-	uint8 *mapped = nil;
-	if(vkMapMemory(gvk.device, stagingMemory, 0, stagingSize, 0,
-	               (void**)&mapped) != VK_SUCCESS){
-		vkDestroyBuffer(gvk.device, staging, nil);
-		vkFreeMemory(gvk.device, stagingMemory, nil);
-		raster->destroy();
-		return nil;
-	}
+	uint8 *mapped = (uint8 *)mappedRaw;
 	if(promote)
 		promoteBc1ToBc3(blocks, (uint32)width, (uint32)height, mapped);
 	else
 		memcpy(mapped, blocks, size);
-	vkUnmapMemory(gvk.device, stagingMemory);
+	if(!usedFrameSlab)
+		vkUnmapMemory(gvk.device, stagingMemory);
 
 	VkCommandBuffer commandBuffer = beginOneShot();
 	if(commandBuffer == VK_NULL_HANDLE){
-		vkDestroyBuffer(gvk.device, staging, nil);
-		vkFreeMemory(gvk.device, stagingMemory, nil);
+		if(!usedFrameSlab){
+			vkDestroyBuffer(gvk.device, staging, nil);
+			vkFreeMemory(gvk.device, stagingMemory, nil);
+		}
 		raster->destroy();
 		return nil;
 	}
@@ -1671,7 +1694,7 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 		VkDeviceSize levelOffset = 0;
 		for(int32 level = 0; level < uploadLevels; level++){
 			VkBufferImageCopy region = {};
-			region.bufferOffset = levelOffset;
+			region.bufferOffset = stagingOffset + levelOffset;
 			region.imageSubresource.aspectMask =
 				VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.mipLevel = (uint32)level;
@@ -1693,9 +1716,10 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 		endOneShot(commandBuffer);
 		native->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	}
-	// endOneShot is asynchronous during a live frame. The active frame fence
-	// retires this staging allocation after both the copy and its consumers.
-	retireBuffer(staging, stagingMemory);
+	// endOneShot is asynchronous during a live frame. Frame-slab allocations
+	// live until the active frame fence resets; standalone allocations retire explicitly.
+	if(!usedFrameSlab)
+		retireBuffer(staging, stagingMemory);
 
 	return raster;
 }

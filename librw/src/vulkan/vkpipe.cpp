@@ -1768,12 +1768,8 @@ atomicUsesNeoEffects(const Geometry *geometry, const InstanceDataHeader *header)
 		if(fx && ((geometry->numTexCoordSets > 1 && fx->getEffects(m) == MatFX::DUAL) ||
 		          fx->getEffectIndex(MatFX::ENVMAP) >= 0))
 			return true;
-		if(m->texture && gvk.neoTextures){
-			char name[64];
-			snprintf(name, sizeof(name), "%s_gloss", m->texture->name);
-			if(gvk.neoTextures->find(name))
-				return true;
-		}
+		if(m->texture && findNeoGlossRaster(m->texture) != nil)
+			return true;
 	}
 	return false;
 }
@@ -2083,8 +2079,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	if(!mirrorOnly && gStaticMeshCullEnabled && staticAtomic && header->numMeshes>1 &&
 	   gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 &&
 	   gvk.firstPersonActive && gvk.stereoCullPlanesValid && gvk.viewCount==2 &&
-	   !gvk.wristPanelOffscreen && !needsAuxCapture && !DebugVisualization::MeshDebug() &&
-	   gvk.sgsrMode==SGSR_OFF && !gvk.neoEnabled && !worldEffectsActive()
+	   !gvk.wristPanelOffscreen && !needsAuxCapture && !DebugVisualization::MeshDebug()
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	   && !gvk.debugVizActive
 #endif
@@ -2365,16 +2360,15 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 				auto tex=fx->getDualTexture();if(tex && tex->raster){lightmap=tex->raster;neoFlags|=2;}
 			}
 			if(material && material->texture){
-				char name[64];snprintf(name,sizeof(name),"%s_gloss",material->texture->name);
-				auto tex=gvk.neoTextures->find(name);if(tex && tex->raster){gloss=tex->raster;neoFlags|=4;}
+				Raster *cachedGloss=findNeoGlossRaster(material->texture);
+				if(cachedGloss){gloss=cachedGloss;neoFlags|=4;}
 			}
 			if(fx && fx->getEffectIndex(MatFX::ENVMAP)>=0 && (geometry->flags&Geometry::NORMALS) &&
 			   !gvk.im3dWaterDraw){
 				neoFlags|=8;
 				const float32 spec=fminf(fmaxf(material->surfaceProps.specular,0.0f),1.0f);
 				neoFlags|=uint32(spec*63.0f+0.5f)<<5;
-				auto mask=gvk.neoTextures->find("carreflectionmask");
-				if(mask && mask->raster)gloss=mask->raster;
+				if(gvk.neoCarReflectionMask)gloss=gvk.neoCarReflectionMask;
 			}
 			if(gPedestrianRim.Eligible(shader==SHADER_SKIN,
 			    (geometry->flags&Geometry::LIGHT)!=0,
@@ -2439,15 +2433,19 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		}
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 		// The visualizer replaces the packed mask with a bare colour index.
-		// It cannot share the float: the normal bits already reach 2^24
-		// (water), and anything above that loses integer precision.
-		if(gvk.debugVizActive)
-			push.surfaceProps[2] = (float32)gvk.debugTint;
-		else
+		// Both paths bit-cast uint32 into surfaceProps[2] so all 32 bits
+		// survive without IEEE-754 24-bit significand rounding.
+		if(gvk.debugVizActive){
+			const uint32 tintBits = gvk.debugTint;
+			memcpy(&push.surfaceProps[2], &tintBits, sizeof(tintBits));
+		}else
 #endif
-			push.surfaceProps[2] = (float32)(lightMask |
+		{
+			const uint32 surfaceBits = lightMask |
 				((geometry->flags & Geometry::NORMALS) ? 0x10000u : 0u) |
-				envBits << 17 | ownVehicleBit | waterBit);
+				(envBits << 17) | ownVehicleBit | waterBit;
+			memcpy(&push.surfaceProps[2], &surfaceBits, sizeof(surfaceBits));
+		}
 		push.surfaceProps[3] = gsSplit ?
 			(gsPass == 0 ? splitReference : -splitReference) :
 			gstate.alphaTestRef/255.0f;

@@ -37,9 +37,6 @@ static const uint32_t kPostFxNativeFragSpv[] =
 static const uint32_t kPostFxNativeFilteredFragSpv[] =
 #include "rw_postfx_native_filtered_frag.h"
 ;
-static const uint32_t kMotionFragSpv[] =
-#include "rw_motion_frag.h"
-;
 static const uint32_t kSgsr2ConvertFragSpv[] =
 #include "rw_sgsr2_convert_frag.h"
 ;
@@ -1276,36 +1273,6 @@ createRenderPass(void)
 		return 0;
 	}
 
-	if(gvk.sgsrMode != SGSR_OFF){
-		VkAttachmentDescription motion = {};
-		motion.format = gvk.motionFormat;
-		motion.samples = VK_SAMPLE_COUNT_1_BIT;
-		motion.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-		motion.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		motion.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-		motion.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-		motion.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		motion.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		VkAttachmentReference motionRef = {};
-		motionRef.attachment = 0;
-		motionRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-		VkSubpassDescription motionSubpass = {};
-		motionSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-		motionSubpass.colorAttachmentCount = 1;
-		motionSubpass.pColorAttachments = &motionRef;
-		VkRenderPassMultiviewCreateInfo motionMultiview = multiview;
-		motionMultiview.pNext = nil;
-		VkRenderPassCreateInfo motionInfo = {};
-		motionInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-		motionInfo.pNext = gvk.viewCount > 1 ? &motionMultiview : nil;
-		motionInfo.attachmentCount = 1;
-		motionInfo.pAttachments = &motion;
-		motionInfo.subpassCount = 1;
-		motionInfo.pSubpasses = &motionSubpass;
-		if(vkCreateRenderPass(gvk.device, &motionInfo, nil,
-		                      &gvk.motionRenderPass) != VK_SUCCESS)
-			return 0;
-	}
 	if(gvk.sgsrMode == SGSR2_OFFICIAL_QUALITY){
 		VkAttachmentDescription convert = {};
 		convert.format = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -1323,6 +1290,13 @@ createRenderPass(void)
 		convertSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
 		convertSubpass.colorAttachmentCount = 1;
 		convertSubpass.pColorAttachments = &convertRef;
+		VkSubpassDependency convertDep = {};
+		convertDep.srcSubpass = 0;
+		convertDep.dstSubpass = VK_SUBPASS_EXTERNAL;
+		convertDep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		convertDep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		convertDep.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		convertDep.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 		VkRenderPassMultiviewCreateInfo convertMultiview = multiview;
 		convertMultiview.pNext = nil;
 		VkRenderPassCreateInfo convertInfo = {};
@@ -1332,6 +1306,8 @@ createRenderPass(void)
 		convertInfo.pAttachments = &convert;
 		convertInfo.subpassCount = 1;
 		convertInfo.pSubpasses = &convertSubpass;
+		convertInfo.dependencyCount = 1;
+		convertInfo.pDependencies = &convertDep;
 		if(vkCreateRenderPass(gvk.device, &convertInfo, nil,
 		                      &gvk.sgsrConvertRenderPass) != VK_SUCCESS)
 			return 0;
@@ -1497,7 +1473,11 @@ destroyHizCompute(void)
 static bool32
 createHizCompute(void)
 {
-	if(!gvk.depthSampledSupported || gvk.hizDepthStorePass == VK_NULL_HANDLE || gvk.viewCount > 2)
+	// Keep Hi-Z compute available both when SGSR is off (via hizDepthStorePass)
+	// and when SGSR is active (gvk.renderPass already stores readable depth).
+	if(!gvk.depthSampledSupported ||
+	   (gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass == VK_NULL_HANDLE) ||
+	   gvk.viewCount > 2)
 		return 1;
 	VkSamplerCreateInfo samplerInfo = {};
 	samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -1571,7 +1551,7 @@ createHizCompute(void)
 	pipeInfo.stage.pName = "main";
 	pipeInfo.layout = gvk.hizPipelineLayout;
 	const VkResult pipeRes = vkCreateComputePipelines(
-		gvk.device, VK_NULL_HANDLE, 1, &pipeInfo, nil, &gvk.hizPipeline);
+		gvk.device, getPipelineCache(), 1, &pipeInfo, nil, &gvk.hizPipeline);
 	vkDestroyShaderModule(gvk.device, compModule, nil);
 	if(pipeRes != VK_SUCCESS){
 		destroyHizCompute();
@@ -1694,23 +1674,6 @@ createSceneFramebuffer(FrameContext &frame)
 }
 
 static bool32
-createMotionFramebuffer(FrameContext &frame)
-{
-	if(gvk.sgsrMode == SGSR_OFF)
-		return 1;
-	VkFramebufferCreateInfo info = {};
-	info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-	info.renderPass = gvk.motionRenderPass;
-	info.attachmentCount = 1;
-	info.pAttachments = &frame.motionView;
-	info.width = gvk.sceneWidth;
-	info.height = gvk.sceneHeight;
-	info.layers = 1;
-	return vkCreateFramebuffer(gvk.device, &info, nil,
-	                           &frame.motionFramebuffer) == VK_SUCCESS;
-}
-
-static bool32
 createSgsr2ConvertFramebuffer(FrameContext &frame)
 {
 	if(gvk.sgsrMode != SGSR2_OFFICIAL_QUALITY)
@@ -1809,7 +1772,9 @@ createPostFxResources(void)
 
 	VkDescriptorImageInfo imageDescriptors[NUM_FRAME_CONTEXTS][5] = {};
 	VkDescriptorBufferInfo bufferDescriptors[NUM_FRAME_CONTEXTS] = {};
-	VkWriteDescriptorSet writes[NUM_FRAME_CONTEXTS][6] = {};
+	VkWriteDescriptorSet writes[NUM_FRAME_CONTEXTS * 6] = {};
+	uint32 writeCount = 0;
+	const VkImageView fallbackMaskView = getFallbackTextureView();
 	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 		gvk.frames[i].postFxDescriptor = descriptorSets[i];
 		imageDescriptors[i][0].sampler = gvk.postFxSampler;
@@ -1844,35 +1809,53 @@ createPostFxResources(void)
 		imageDescriptors[i][3].imageLayout =
 			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		for(uint32 binding = 0; binding < 3; binding++){
-			writes[i][binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[i][binding].dstSet = descriptorSets[i];
-			writes[i][binding].dstBinding = binding;
-			writes[i][binding].descriptorCount = 1;
-			writes[i][binding].descriptorType =
-			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			writes[i][binding].pImageInfo = &imageDescriptors[i][binding];
+			VkWriteDescriptorSet &w = writes[writeCount++];
+			w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			w.dstSet = descriptorSets[i];
+			w.dstBinding = binding;
+			w.descriptorCount = 1;
+			w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			w.pImageInfo = &imageDescriptors[i][binding];
 		}
 		bufferDescriptors[i].buffer = gvk.frames[i].motionBuffer;
 		bufferDescriptors[i].offset = 0;
 		bufferDescriptors[i].range = sizeof(MotionUniformData);
-		writes[i][3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		writes[i][3].dstSet = descriptorSets[i];
-		writes[i][3].dstBinding = 3;
-		writes[i][3].descriptorCount = 1;
-		writes[i][3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-		writes[i][3].pBufferInfo = &bufferDescriptors[i];
-		writes[i][4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		writes[i][4].dstSet = descriptorSets[i];
-		writes[i][4].dstBinding = 4;
-		writes[i][4].descriptorCount = 1;
-		writes[i][4].descriptorType =
-			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		writes[i][4].pImageInfo = &imageDescriptors[i][3];
-		imageDescriptors[i][4]=imageDescriptors[i][3];imageDescriptors[i][4].imageView=getFallbackTextureView();
-		writes[i][5]=writes[i][4];writes[i][5].dstBinding=5;writes[i][5].pImageInfo=&imageDescriptors[i][4];
+		{
+			VkWriteDescriptorSet &w = writes[writeCount++];
+			w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			w.dstSet = descriptorSets[i];
+			w.dstBinding = 3;
+			w.descriptorCount = 1;
+			w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+			w.pBufferInfo = &bufferDescriptors[i];
+		}
+		{
+			VkWriteDescriptorSet &w = writes[writeCount++];
+			w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			w.dstSet = descriptorSets[i];
+			w.dstBinding = 4;
+			w.descriptorCount = 1;
+			w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			w.pImageInfo = &imageDescriptors[i][3];
+		}
+		// Binding 5 (droplet mask) may not have a valid fallback image view yet
+		// because createPostFxResources() runs before stateInit(). Skip writing
+		// VK_NULL_HANDLE here; prepareMotionUniform() binds it before first use
+		// whenever boundDropletMaskView differs from the active mask view.
+		gvk.frames[i].boundDropletMaskView = fallbackMaskView;
+		if(fallbackMaskView != VK_NULL_HANDLE){
+			imageDescriptors[i][4] = imageDescriptors[i][3];
+			imageDescriptors[i][4].imageView = fallbackMaskView;
+			VkWriteDescriptorSet &w = writes[writeCount++];
+			w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			w.dstSet = descriptorSets[i];
+			w.dstBinding = 5;
+			w.descriptorCount = 1;
+			w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			w.pImageInfo = &imageDescriptors[i][4];
+		}
 	}
-	vkUpdateDescriptorSets(gvk.device, NUM_FRAME_CONTEXTS*6,
-	                      &writes[0][0], 0, nil);
+	vkUpdateDescriptorSets(gvk.device, writeCount, writes, 0, nil);
 
 	VkPushConstantRange pushRange = {};
 	pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1983,7 +1966,7 @@ createPostFxResources(void)
 	pipelineInfo.subpass = 0;
 
 	const VkResult pipelineResult =
-		vkCreateGraphicsPipelines(gvk.device, VK_NULL_HANDLE, 1,
+		vkCreateGraphicsPipelines(gvk.device, getPipelineCache(), 1,
 		                          &pipelineInfo, nil, &gvk.postFxPipeline);
 	// Optional native-size path. Keep the general pipeline as a fallback if
 	// the driver cannot create this variant. Both use the same layout and
@@ -1997,7 +1980,7 @@ createPostFxResources(void)
 				integer?sizeof(kPostFxNativeFragSpv):sizeof(kPostFxNativeFilteredFragSpv));
 			if(nativeModule != VK_NULL_HANDLE){
 				stages[1].module = nativeModule;
-				if(vkCreateGraphicsPipelines(gvk.device, VK_NULL_HANDLE, 1,
+				if(vkCreateGraphicsPipelines(gvk.device, getPipelineCache(), 1,
 					&pipelineInfo, nil, target) != VK_SUCCESS){
 					*target = VK_NULL_HANDLE;
 					VKERR("native post-FX variant %u unavailable",variant);
@@ -2233,7 +2216,7 @@ createSgsr2ConvertResources(void)
 	info.layout = gvk.sgsrConvertPipelineLayout;
 	info.renderPass = gvk.sgsrConvertRenderPass;
 	const VkResult result = vkCreateGraphicsPipelines(
-		gvk.device, VK_NULL_HANDLE, 1, &info, nil,
+		gvk.device, getPipelineCache(), 1, &info, nil,
 		&gvk.sgsrConvertPipeline);
 	vkDestroyShaderModule(gvk.device, vertex, nil);
 	vkDestroyShaderModule(gvk.device, fragment, nil);
@@ -2392,16 +2375,21 @@ prepareMotionUniform(FrameContext &frame)
 		else drops=false;
 	}
 	data.dropParams[0]=gvk.effectsTime;data.dropParams[1]=drops?gvk.neoDropletRain:0.0f;
+	data.dropParams[2]=gvk.sharpeningStrength;
+	data.dropParams[3]=0.0f;
 	VkImageView mask=getFallbackTextureView();
-	if(gvk.neoTextures){auto tex=gvk.neoTextures->find("dropmask");if(tex && tex->raster){
-		auto native=PLUGINOFFSET(VulkanRaster,tex->raster,nativeRasterOffset);
+	if(gvk.neoDropMask){
+		auto native=PLUGINOFFSET(VulkanRaster,gvk.neoDropMask,nativeRasterOffset);
 		if(native->view)mask=native->view;
-	}}
-	VkDescriptorImageInfo image={gvk.postFxSampler,mask,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-	VkWriteDescriptorSet write={};write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	write.dstSet=frame.postFxDescriptor;write.dstBinding=5;write.descriptorCount=1;
-	write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;
-	vkUpdateDescriptorSets(gvk.device,1,&write,0,nil);
+	}
+	if(frame.boundDropletMaskView != mask){
+		VkDescriptorImageInfo image={gvk.postFxSampler,mask,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+		VkWriteDescriptorSet write={};write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.dstSet=frame.postFxDescriptor;write.dstBinding=5;write.descriptorCount=1;
+		write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;
+		vkUpdateDescriptorSets(gvk.device,1,&write,0,nil);
+		frame.boundDropletMaskView = mask;
+	}
 	memcpy(frame.motionMapped, &data, sizeof(data));
 	if(gvk.sgsrMode != SGSR_OFF) gvk.temporalHistoryValid = gvk.firstPersonActive;
 }
@@ -2711,9 +2699,10 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	clears[2].color.float32[1] = 0.0f;
 
 	const bool32 spaceWarpActive = prepareSpaceWarpForFrame();
+	const bool32 hizPassAvailable =
+		gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE;
 	const bool32 wantHiz =
-		gvk.sgsrMode == SGSR_OFF && gvk.hizPipeline != VK_NULL_HANDLE &&
-		gvk.hizDepthStorePass != VK_NULL_HANDLE &&
+		gvk.hizPipeline != VK_NULL_HANDLE && hizPassAvailable &&
 		shouldRecordGpuWorldOcclusion() && gvk.firstPersonActive;
 
 	VkRenderPassBeginInfo passInfo = {};
@@ -2725,6 +2714,8 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	        (wantHiz || spaceWarpActive)){
 		passInfo.renderPass = gvk.hizDepthStorePass;
 		frame.hizRecorded = wantHiz ? 1 : 0;
+	}else if(gvk.sgsrMode != SGSR_OFF && wantHiz){
+		frame.hizRecorded = 1;
 	}
 	passInfo.renderArea.extent.width = gvk.sceneWidth;
 	passInfo.renderArea.extent.height = gvk.sceneHeight;
@@ -3351,9 +3342,34 @@ setPointLights(const PointLight *lights, uint32 count, float32 glowStrength)
 
 void setNeoDroplets(float32 rain) { gvk.neoDropletRain=rain>0.0f?(rain<1.0f?rain:1.0f):0.0f; }
 
+void setSharpeningStrength(float32 strength)
+{
+	if(strength < 0.0f) strength = 0.0f;
+	if(strength > 1.0f) strength = 1.0f;
+	gvk.sharpeningStrength = strength;
+}
+
+float32 getSharpeningStrength(void)
+{
+	return gvk.sharpeningStrength;
+}
+
 void
 setNeoEffects(TexDictionary *textures, const float32 values[22], bool32 enabled)
 {
+	if(textures != gvk.neoTextures){
+		invalidateNeoTextureCache();
+		gvk.neoCarReflectionMask = nil;
+		gvk.neoDropMask = nil;
+		if(textures){
+			Texture *maskTex = textures->find("carreflectionmask");
+			if(maskTex && maskTex->raster)
+				gvk.neoCarReflectionMask = maskTex->raster;
+			Texture *dropTex = textures->find("dropmask");
+			if(dropTex && dropTex->raster)
+				gvk.neoDropMask = dropTex->raster;
+		}
+	}
 	gvk.neoTextures=textures;
 	memcpy(gvk.neoValues,values,sizeof(gvk.neoValues));
 	const bool32 active=enabled && textures && gvk.deviceProperties.limits.maxBoundDescriptorSets>=6;
@@ -4534,10 +4550,6 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 				gLastDeviceOpenRenderTargetFailure = 1;
 				return 0;
 			}
-			if(!createMotionFramebuffer(gvk.frames[i])){
-				gLastDeviceOpenRenderTargetFailure = 1;
-				return 0;
-			}
 			if(!createSgsr2ConvertFramebuffer(gvk.frames[i])){
 				gLastDeviceOpenRenderTargetFailure = 1;
 				return 0;
@@ -4577,6 +4589,10 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		stopGeneratedMips();
 		if(gvk.device != VK_NULL_HANDLE){
 			vkDeviceWaitIdle(gvk.device);
+			// Destroy auxiliary targets before flushing retired queues and
+			// tearing down state so panel/mirror rasters release their
+			// descriptor sets and retired Vulkan images cleanly.
+			destroyAuxiliaryResources();
 			resetAtomicMotionHistory();
 			for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 				flushRetired(i);
@@ -4610,9 +4626,6 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 					if(frame.framebuffers[i])
 						vkDestroyFramebuffer(
 							gvk.device, frame.framebuffers[i], nil);
-				if(frame.motionFramebuffer)
-					vkDestroyFramebuffer(
-						gvk.device, frame.motionFramebuffer, nil);
 				if(frame.sgsrConvertFramebuffer)
 					vkDestroyFramebuffer(
 						gvk.device, frame.sgsrConvertFramebuffer, nil);
@@ -4640,9 +4653,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			if(gvk.postFxDescriptorPool) vkDestroyDescriptorPool(gvk.device, gvk.postFxDescriptorPool, nil);
 			if(gvk.postFxDescriptorLayout) vkDestroyDescriptorSetLayout(gvk.device, gvk.postFxDescriptorLayout, nil);
 			if(gvk.postFxSampler) vkDestroySampler(gvk.device, gvk.postFxSampler, nil);
-			destroyAuxiliaryResources();
 			if(gvk.postFxRenderPass) vkDestroyRenderPass(gvk.device, gvk.postFxRenderPass, nil);
-			if(gvk.motionRenderPass) vkDestroyRenderPass(gvk.device, gvk.motionRenderPass, nil);
 			if(gvk.sgsrConvertRenderPass)
 				vkDestroyRenderPass(gvk.device, gvk.sgsrConvertRenderPass, nil);
 			if(gvk.renderPass) vkDestroyRenderPass(gvk.device, gvk.renderPass, nil);

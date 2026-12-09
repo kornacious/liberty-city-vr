@@ -104,7 +104,7 @@ bool mainViewForOcclusion(void)
 {
 	return gvk.inFrame && gvk.firstPersonActive &&
 		!gvk.wristPanelOffscreen && !fullSceneAuxiliaryCaptureActive() &&
-		!gvk.im3dWaterDraw && gvk.sgsrMode == SGSR_OFF;
+		!gvk.im3dWaterDraw;
 }
 
 bool hizBoxHiddenEye(unsigned eye, float left, float right, float bottom, float top, float nearDepth)
