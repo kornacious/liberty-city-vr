@@ -158,16 +158,18 @@ void main()
 	const uint lightBits = floatBitsToUint(push.surfaceProps.z);
 	const uint surfaceMask = lightBits & 0xFFu;
 	const uint glowMask = (lightBits >> 8u) & 0xFFu;
+	const bool hasExtLights = (lightBits & 0x2000000u) != 0u;
+	const int lightTotal = int(scene.lightCount.x);
+	const bool runExtLights = hasExtLights && lightTotal > 8;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-	if(!vizActive && (surfaceMask | glowMask) != 0u &&
+	if(!vizActive && ((surfaceMask | glowMask) != 0u || runExtLights) &&
 #else
-	if((surfaceMask | glowMask) != 0u &&
+	if(((surfaceMask | glowMask) != 0u || runExtLights) &&
 #endif
 	   push.surfaceProps.y > 0.0){
-		const int lightTotal = int(scene.lightCount.x);
 		const vec3 eye = scene.im2dParams.yzw;
 		vec3 normal = vec3(0.0);
-		if(surfaceMask != 0u){
+		if(surfaceMask != 0u || runExtLights){
 			if((lightBits & 0x10000u) != 0u){
 				normal = normalize(fragNormal);
 			}else{
@@ -185,19 +187,30 @@ void main()
 		}
 		vec3 rayDir = vec3(0.0);
 		float rayLen = 0.0;
-		if(glowMask != 0u){
+		const bool wantGlow = glowMask != 0u || (runExtLights && scene.lightCount.y > 0.0);
+		if(wantGlow){
 			rayDir = fragWorldPos - eye;
 			rayLen = length(rayDir);
 			rayDir = rayLen > 0.0 ? rayDir/rayLen : vec3(0.0);
 		}
 		mediump vec3 lit = vec3(0.0);
 		mediump vec3 airGlow = vec3(0.0);
-		for(int i = 0; i < lightTotal; i++){
-			const uint bit = 1u << uint(i);
-			if(((surfaceMask | glowMask) & bit) == 0u)
-				continue;
+		const int loopEnd = runExtLights ? min(lightTotal, RW_MAX_LIGHTS) : min(lightTotal, 8);
+		for(int i = 0; i < loopEnd; i++){
+			bool doSurface = false;
+			bool doGlow = false;
+			if(i < 8){
+				const uint bit = 1u << uint(i);
+				doSurface = (surfaceMask & bit) != 0u;
+				doGlow = (glowMask & bit) != 0u;
+				if(!doSurface && !doGlow)
+					continue;
+			}else{
+				doSurface = true;
+				doGlow = scene.lightCount.y > 0.0;
+			}
 			const float radius = scene.lightPosRad[i].w;
-			if((surfaceMask & bit) != 0u){
+			if(doSurface){
 				vec3 toLight = scene.lightPosRad[i].xyz - fragWorldPos;
 				float distSq = dot(toLight, toLight);
 				if(distSq < radius*radius && distSq > 0.0){
@@ -221,7 +234,7 @@ void main()
 					lit += scene.lightColour[i].rgb*intensity;
 				}
 			}
-			if((glowMask & bit) != 0u){
+			if(doGlow){
 				// Light in the air: how close the view ray passes to the
 				// source. A lamp then reads as a soft glow against whatever
 				// stands behind it, not only as its pool on the ground, and
@@ -481,6 +494,53 @@ void main()
 				(spark*(1.0 - lightDist/reach)*1.5);
 		}
 		colour.rgb += sparks*scene.waterParams2.z;
+	}
+
+	// Optional wet-road puddle reflections (driven by scene.waterParams2.w).
+	// Applies only to flat upward-facing world geometry (roads/pavements).
+	if(scene.waterParams2.w > 0.001 && envBits == 0u &&
+	   (lightBits & 0x1000000u) == 0u){
+		vec3 fNorm = cross(dFdx(fragWorldPos), dFdy(fragWorldPos));
+		float fLenSq = dot(fNorm, fNorm);
+		if(fLenSq > 1e-8){
+			vec3 upN = fNorm * inversesqrt(fLenSq);
+			if(upN.y < 0.0) upN = -upN;
+			if(upN.y > 0.90){
+				vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
+				float eyeDistSq = dot(fromEye, fromEye);
+				if(eyeDistSq > 1.0 && eyeDistSq < 3600.0){
+					vec3 worldPos = (scene.playToWorld * vec4(fragWorldPos, 1.0)).xyz;
+					// Organic puddle mask + animated rain ripples from the bound water normal map.
+					float patchSample = textureLod(waterNormals, worldPos.xy * 0.035, 1.0).b;
+					float puddle = smoothstep(0.48, 0.72, patchSample) * scene.waterParams2.w;
+					if(puddle > 0.01){
+						vec2 ripple = (textureLod(waterNormals, worldPos.xy * 0.28 +
+							vec2(scene.reflectionParams.w * 0.12, -scene.reflectionParams.w * 0.09), 0.0).rg - 0.5) * 0.06;
+						vec3 viewDir = fromEye * inversesqrt(eyeDistSq);
+						vec3 reflN = normalize(vec3(ripple.x, 1.0, ripple.y));
+						vec3 reflected = reflect(viewDir, reflN);
+						float ndotv = clamp(dot(-viewDir, reflN), 0.0, 1.0);
+						float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 4.0);
+						mediump vec3 puddleRefl = mix(scene.fogColour.rgb, scene.skyColour.rgb,
+							clamp(reflected.y * 0.8 + 0.2, 0.0, 1.0));
+						if(scene.reflectionParams.y > 0.0){
+							vec4 probe = vec4(fragWorldPos + reflected * 14.0, 1.0);
+							vec4 prevClip = scene.reflectionReproject[0] * probe;
+							if(prevClip.w > 0.0){
+								vec2 prevUv = prevClip.xy / prevClip.w * 0.5 + 0.5;
+								if(all(greaterThan(prevUv, vec2(0.02))) && all(lessThan(prevUv, vec2(0.98)))){
+									mediump vec3 ssr = textureLod(envScene, vec3(prevUv, 0.0), 0.0).rgb;
+									puddleRefl = mix(puddleRefl, ssr, 0.65 * scene.reflectionParams.y);
+								}
+							}
+						}
+						// Darken wet asphalt slightly and add Fresnel puddle reflection.
+						colour.rgb = mix(colour.rgb * (1.0 - 0.22 * puddle), puddleRefl,
+							clamp(fresnel * puddle * 0.75, 0.0, 0.75));
+					}
+				}
+			}
+		}
 	}
 
 	}

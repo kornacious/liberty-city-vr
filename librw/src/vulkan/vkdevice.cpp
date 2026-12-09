@@ -15,6 +15,7 @@
 #include "../rwengine.h"
 #include "rwvk.h"
 #include "rwvkimpl.h"
+#include "vkmem.h"
 #include "vkdevice_internal.h"
 #include "DebugVisualization.h"
 #include "NeoRim.h"
@@ -39,6 +40,12 @@ static const uint32_t kPostFxNativeFilteredFragSpv[] =
 ;
 static const uint32_t kSgsr2ConvertFragSpv[] =
 #include "rw_sgsr2_convert_frag.h"
+;
+static const uint32_t kSkyVertSpv[] =
+#include "rw_sky_vert.h"
+;
+static const uint32_t kSkyFragSpv[] =
+#include "rw_sky_frag.h"
 ;
 static const uint32_t kHizReduceCompSpv[] =
 #include "rw_hiz_reduce_comp.h"
@@ -188,7 +195,10 @@ retireBuffer(VkBuffer buffer, VkDeviceMemory memory)
 	if(buffer == VK_NULL_HANDLE && memory == VK_NULL_HANDLE)
 		return;
 	if(!gvk.initialised || (!gvk.inFrame && !gvk.hasSubmittedFrame)){
-		if(buffer) vkDestroyBuffer(gvk.device, buffer, nil);
+		if(buffer){
+			vkDestroyBuffer(gvk.device, buffer, nil);
+			releaseBufferMemory(buffer);
+		}
 		if(memory) vkFreeMemory(gvk.device, memory, nil);
 		return;
 	}
@@ -205,7 +215,10 @@ retireImage(VkImageView view, VkImage image, VkDeviceMemory memory)
 		return;
 	if(!gvk.initialised || (!gvk.inFrame && !gvk.hasSubmittedFrame)){
 		if(view) vkDestroyImageView(gvk.device, view, nil);
-		if(image) vkDestroyImage(gvk.device, image, nil);
+		if(image){
+			vkDestroyImage(gvk.device, image, nil);
+			releaseImageMemory(image);
+		}
 		if(memory) vkFreeMemory(gvk.device, memory, nil);
 		return;
 	}
@@ -257,7 +270,10 @@ flushRetired(uint32 frameIndex)
 
 	for(size_t i = 0; i < retiredBuffers[frameIndex].size(); i++){
 		const RetiredBuffer &retired = retiredBuffers[frameIndex][i];
-		if(retired.buffer) vkDestroyBuffer(gvk.device, retired.buffer, nil);
+		if(retired.buffer){
+			vkDestroyBuffer(gvk.device, retired.buffer, nil);
+			releaseBufferMemory(retired.buffer);
+		}
 		if(retired.memory) vkFreeMemory(gvk.device, retired.memory, nil);
 	}
 	retiredBuffers[frameIndex].clear();
@@ -265,7 +281,10 @@ flushRetired(uint32 frameIndex)
 	for(size_t i = 0; i < retiredImages[frameIndex].size(); i++){
 		const RetiredImage &retired = retiredImages[frameIndex][i];
 		if(retired.view) vkDestroyImageView(gvk.device, retired.view, nil);
-		if(retired.image) vkDestroyImage(gvk.device, retired.image, nil);
+		if(retired.image){
+			vkDestroyImage(gvk.device, retired.image, nil);
+			releaseImageMemory(retired.image);
+		}
 		if(retired.memory) vkFreeMemory(gvk.device, retired.memory, nil);
 	}
 	retiredImages[frameIndex].clear();
@@ -308,6 +327,19 @@ createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
 	bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	if(vkCreateBuffer(gvk.device, &bufferInfo, nil, bufferOut) != VK_SUCCESS)
 		return 0;
+
+	// Sub-allocate non-host-visible device-local buffers from 16 MiB slabs to
+	// stay well below desktop maxMemoryAllocationCount (4096) and cut driver
+	// allocation stalls during streaming.
+	if((properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0){
+		if(!allocBindDeviceBufferMemory(*bufferOut, properties, actualPropertiesOut)){
+			vkDestroyBuffer(gvk.device, *bufferOut, nil);
+			*bufferOut = VK_NULL_HANDLE;
+			return 0;
+		}
+		*memoryOut = VK_NULL_HANDLE;
+		return 1;
+	}
 
 	VkMemoryRequirements requirements;
 	vkGetBufferMemoryRequirements(gvk.device, *bufferOut, &requirements);
@@ -620,7 +652,7 @@ createSceneColour(FrameContext &frame)
 	VkImageCreateInfo imageInfo = {};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageInfo.format = gvk.colourFormat;
+	imageInfo.format = gvk.sceneColourFormat;
 	imageInfo.extent.width = gvk.sceneWidth;
 	imageInfo.extent.height = gvk.sceneHeight;
 	imageInfo.extent.depth = 1;
@@ -675,7 +707,7 @@ createSceneColour(FrameContext &frame)
 	// The post shader always uses sampler2DArray so gl_ViewIndex can select the
 	// correct eye. A one-layer array is valid for the mono fallback too.
 	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-	viewInfo.format = gvk.colourFormat;
+	viewInfo.format = gvk.sceneColourFormat;
 	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	viewInfo.subresourceRange.levelCount = 1;
 	viewInfo.subresourceRange.layerCount = gvk.viewCount;
@@ -702,7 +734,7 @@ chooseSceneReflectionSize(void)
 {
 	VkFormatProperties properties = {};
 	vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice,
-	                                    gvk.colourFormat, &properties);
+	                                    gvk.sceneColourFormat, &properties);
 	const VkFormatFeatureFlags needed =
 		VK_FORMAT_FEATURE_BLIT_SRC_BIT |
 		VK_FORMAT_FEATURE_BLIT_DST_BIT |
@@ -738,7 +770,7 @@ createSceneReflection(FrameContext &frame)
 	VkImageCreateInfo imageInfo = {};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageInfo.format = gvk.colourFormat;
+	imageInfo.format = gvk.sceneColourFormat;
 	imageInfo.extent.width = gvk.sceneReflectionWidth;
 	imageInfo.extent.height = gvk.sceneReflectionHeight;
 	imageInfo.extent.depth = 1;
@@ -785,7 +817,7 @@ createSceneReflection(FrameContext &frame)
 	// Bound where the full-resolution scene used to be, so the shader still
 	// declares a sampler2DArray and nothing there changes.
 	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-	viewInfo.format = gvk.colourFormat;
+	viewInfo.format = gvk.sceneColourFormat;
 	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	viewInfo.subresourceRange.levelCount = 1;
 	viewInfo.subresourceRange.layerCount = gvk.viewCount;
@@ -874,7 +906,7 @@ createSceneMsaaColour(FrameContext &frame)
 	VkImageCreateInfo imageInfo = {};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
-	imageInfo.format = gvk.colourFormat;
+	imageInfo.format = gvk.sceneColourFormat;
 	imageInfo.extent = { gvk.sceneWidth, gvk.sceneHeight, 1 };
 	imageInfo.mipLevels = 1;
 	imageInfo.arrayLayers = gvk.viewCount;
@@ -909,7 +941,7 @@ createSceneMsaaColour(FrameContext &frame)
 	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	viewInfo.image = frame.sceneMsaaImage;
 	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-	viewInfo.format = gvk.colourFormat;
+	viewInfo.format = gvk.sceneColourFormat;
 	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	viewInfo.subresourceRange.levelCount = 1;
 	viewInfo.subresourceRange.layerCount = gvk.viewCount;
@@ -1076,7 +1108,7 @@ createRenderPass(void)
 	const bool32 useFdm = gvk.fragmentDensityMapEnabled != 0;
 	// World/HUD target. It is stored because the following post pass samples
 	// neighbouring texels for FXAA.
-	attachments[0].format = gvk.colourFormat;
+	attachments[0].format = gvk.sceneColourFormat;
 	attachments[0].samples = gvk.sceneSamples;
 	attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	attachments[0].storeOp = multisampled ? VK_ATTACHMENT_STORE_OP_DONT_CARE :
@@ -1106,7 +1138,7 @@ createRenderPass(void)
 		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL :
 		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 	if(multisampled){
-		attachments[2].format = gvk.colourFormat;
+		attachments[2].format = gvk.sceneColourFormat;
 		attachments[2].samples = VK_SAMPLE_COUNT_1_BIT;
 		attachments[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 		attachments[2].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1184,6 +1216,57 @@ createRenderPass(void)
 	info.pSubpasses = &subpass;
 	if(vkCreateRenderPass(gvk.device, &info, nil, &gvk.renderPass) != VK_SUCCESS)
 		return 0;
+
+	// Dedicated single-view (viewMask=0x1, 1x sample) render pass for auxiliary
+	// offscreen targets (vehicle mirrors, wrist panels, sniper scope, LovePad
+	// camera). Keeps gl_ViewIndex=0 valid under multiview while cutting GPU
+	// shading and auxiliary VRAM by 50-87.5% compared to stereo MSAA.
+	{
+		VkAttachmentDescription monoAtt[2] = {};
+		monoAtt[0].format = gvk.colourFormat;
+		monoAtt[0].samples = VK_SAMPLE_COUNT_1_BIT;
+		monoAtt[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		monoAtt[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		monoAtt[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		monoAtt[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		monoAtt[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		monoAtt[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+		monoAtt[1].format = gvk.depthFormat;
+		monoAtt[1].samples = VK_SAMPLE_COUNT_1_BIT;
+		monoAtt[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		monoAtt[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		monoAtt[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		monoAtt[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		monoAtt[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		monoAtt[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+		VkAttachmentReference monoColourRef = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+		VkAttachmentReference monoDepthRef = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+		VkSubpassDescription monoSubpass = {};
+		monoSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		monoSubpass.colorAttachmentCount = 1;
+		monoSubpass.pColorAttachments = &monoColourRef;
+		monoSubpass.pDepthStencilAttachment = &monoDepthRef;
+
+		const uint32 monoViewMask = 0x1u;
+		VkRenderPassMultiviewCreateInfo monoMv = {};
+		monoMv.sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+		monoMv.subpassCount = 1;
+		monoMv.pViewMasks = &monoViewMask;
+		monoMv.correlationMaskCount = 1;
+		monoMv.pCorrelationMasks = &monoViewMask;
+
+		VkRenderPassCreateInfo monoInfo = {};
+		monoInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+		monoInfo.pNext = &monoMv;
+		monoInfo.attachmentCount = 2;
+		monoInfo.pAttachments = monoAtt;
+		monoInfo.subpassCount = 1;
+		monoInfo.pSubpasses = &monoSubpass;
+		if(vkCreateRenderPass(gvk.device, &monoInfo, nil, &gvk.monoRenderPass) != VK_SUCCESS)
+			gvk.monoRenderPass = VK_NULL_HANDLE;
+	}
 	// Compatible render pass that stores depth for the GPU Hi-Z compute
 	// reduction when WorldOcclusion is enabled.
 	if(gvk.sgsrMode == SGSR_OFF){
@@ -2226,6 +2309,110 @@ createSgsr2ConvertResources(void)
 	return 1;
 }
 
+static bool32
+createSkyPipeline(void)
+{
+	if(gvk.device == VK_NULL_HANDLE || gvk.renderPass == VK_NULL_HANDLE ||
+	   getSceneLayout() == VK_NULL_HANDLE)
+		return 0;
+
+	const VkDescriptorSetLayout setLayout = getSceneLayout();
+	VkPushConstantRange pushRange = {};
+	pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	pushRange.offset = 0;
+	pushRange.size = sizeof(float32) * 32; // mat4 invViewProj[2]
+
+	VkPipelineLayoutCreateInfo layoutInfo = {};
+	layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	layoutInfo.setLayoutCount = 1;
+	layoutInfo.pSetLayouts = &setLayout;
+	layoutInfo.pushConstantRangeCount = 1;
+	layoutInfo.pPushConstantRanges = &pushRange;
+	if(vkCreatePipelineLayout(gvk.device, &layoutInfo, nil,
+	                          &gvk.skyPipelineLayout) != VK_SUCCESS)
+		return 0;
+
+	VkShaderModule vert = createPostFxModule(kSkyVertSpv, sizeof(kSkyVertSpv));
+	VkShaderModule frag = createPostFxModule(kSkyFragSpv, sizeof(kSkyFragSpv));
+	if(vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE){
+		if(vert) vkDestroyShaderModule(gvk.device, vert, nil);
+		if(frag) vkDestroyShaderModule(gvk.device, frag, nil);
+		return 0;
+	}
+
+	VkPipelineShaderStageCreateInfo stages[2] = {};
+	stages[0].sType = stages[1].sType =
+		VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+	stages[0].module = vert;
+	stages[0].pName = "main";
+	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	stages[1].module = frag;
+	stages[1].pName = "main";
+
+	VkPipelineVertexInputStateCreateInfo vertexInput = {};
+	vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+	VkPipelineInputAssemblyStateCreateInfo assembly = {};
+	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+	assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	VkPipelineViewportStateCreateInfo viewport = {};
+	viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+	viewport.viewportCount = 1;
+	viewport.scissorCount = 1;
+	VkPipelineRasterizationStateCreateInfo raster = {};
+	raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+	raster.polygonMode = VK_POLYGON_MODE_FILL;
+	raster.cullMode = VK_CULL_MODE_NONE;
+	raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+	raster.lineWidth = 1.0f;
+	VkPipelineMultisampleStateCreateInfo multisample = {};
+	multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+	multisample.rasterizationSamples = gvk.sceneSamples;
+	VkPipelineDepthStencilStateCreateInfo depthStencil = {};
+	depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+	depthStencil.depthTestEnable = VK_FALSE;
+	depthStencil.depthWriteEnable = VK_FALSE;
+	VkPipelineColorBlendAttachmentState blends[2] = {};
+	blends[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+	                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	blends[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+	VkPipelineColorBlendStateCreateInfo blend = {};
+	blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	blend.attachmentCount = gvk.sgsrMode != SGSR_OFF ? 2u : 1u;
+	blend.pAttachments = blends;
+	const VkDynamicState dynamicStates[2] = {
+		VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR
+	};
+	VkPipelineDynamicStateCreateInfo dynamic = {};
+	dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+	dynamic.dynamicStateCount = 2;
+	dynamic.pDynamicStates = dynamicStates;
+
+	VkGraphicsPipelineCreateInfo pipeInfo = {};
+	pipeInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	pipeInfo.stageCount = 2;
+	pipeInfo.pStages = stages;
+	pipeInfo.pVertexInputState = &vertexInput;
+	pipeInfo.pInputAssemblyState = &assembly;
+	pipeInfo.pViewportState = &viewport;
+	pipeInfo.pRasterizationState = &raster;
+	pipeInfo.pMultisampleState = &multisample;
+	pipeInfo.pDepthStencilState = &depthStencil;
+	pipeInfo.pColorBlendState = &blend;
+	pipeInfo.pDynamicState = &dynamic;
+	pipeInfo.layout = gvk.skyPipelineLayout;
+	pipeInfo.renderPass = gvk.renderPass;
+	const VkResult res = vkCreateGraphicsPipelines(
+		gvk.device, getPipelineCache(), 1, &pipeInfo, nil, &gvk.skyPipeline);
+	vkDestroyShaderModule(gvk.device, vert, nil);
+	vkDestroyShaderModule(gvk.device, frag, nil);
+	if(res != VK_SUCCESS){
+		gvk.skyPipeline = VK_NULL_HANDLE;
+		return 0;
+	}
+	return 1;
+}
+
 // ---------------------------------------------------------------------------
 // Frame
 // ---------------------------------------------------------------------------
@@ -2376,7 +2563,7 @@ prepareMotionUniform(FrameContext &frame)
 	}
 	data.dropParams[0]=gvk.effectsTime;data.dropParams[1]=drops?gvk.neoDropletRain:0.0f;
 	data.dropParams[2]=gvk.sharpeningStrength;
-	data.dropParams[3]=0.0f;
+	data.dropParams[3]=gvk.hdrBloomActive ? 1.0f : 0.0f;
 	VkImageView mask=getFallbackTextureView();
 	if(gvk.neoDropMask){
 		auto native=PLUGINOFFSET(VulkanRaster,gvk.neoDropMask,nativeRasterOffset);
@@ -2526,32 +2713,65 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 		}
 	}
 
+	// Decide whether this frame can render directly into the OpenXR swapchain
+	// target and skip the fullscreen passthrough PostFX pass. Only used when
+	// 1x MSAA, SGSR off, 1:1 scale, reflections off, scope off, and no active
+	// PostFX/fade/RCAS/droplet processing.
+	const bool32 directCandidate =
+		colourImage != VK_NULL_HANDLE &&
+		!gvk.hdrBloomActive &&
+		gvk.sceneSamples == VK_SAMPLE_COUNT_1_BIT &&
+		gvk.sgsrMode == SGSR_OFF &&
+		gvk.sceneWidth == gvk.width &&
+		gvk.sceneHeight == gvk.height &&
+		!sceneReflectionsActive() &&
+		!gvk.lastFrameHadScreenFade &&
+		gvk.postFxConstants.mode[0] == 0 &&
+		gvk.postFxConstants.mode[1] == 0 &&
+		gvk.postFxConstants.blurColour[3] <= 0.0f &&
+		gvk.sharpeningStrength <= 0.0f &&
+		!(gvk.neoEnabled && gvk.firstPersonActive && gvk.neoDropletRain > 0.0f);
+	frame.directToSwapchain = 0;
+	frame.directFramebuffer = VK_NULL_HANDLE;
+	if(directCandidate){
+		for(uint32 i = 0; i < frame.numDirectFramebuffers; i++){
+			if(frame.directColourViews[i] == colourView &&
+			   (!gvk.fragmentDensityMapEnabled || frame.directFdmViews[i] == foveationView)){
+				frame.directFramebuffer = frame.directFramebuffers[i];
+				break;
+			}
+		}
+		if(frame.directFramebuffer == VK_NULL_HANDLE &&
+		   frame.numDirectFramebuffers < MAX_FRAMEBUFFERS_PER_CONTEXT &&
+		   (!gvk.fragmentDensityMapEnabled || foveationView != VK_NULL_HANDLE)){
+			VkImageView directAttachments[3] = {
+				colourView, frame.depthView, foveationView
+			};
+			VkFramebufferCreateInfo directFbInfo = {};
+			directFbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+			directFbInfo.renderPass = gvk.renderPass;
+			directFbInfo.attachmentCount = gvk.fragmentDensityMapEnabled ? 3u : 2u;
+			directFbInfo.pAttachments = directAttachments;
+			directFbInfo.width = gvk.width;
+			directFbInfo.height = gvk.height;
+			directFbInfo.layers = 1;
+			VkFramebuffer directFb = VK_NULL_HANDLE;
+			if(vkCreateFramebuffer(gvk.device, &directFbInfo, nil, &directFb) == VK_SUCCESS){
+				const uint32 slot = frame.numDirectFramebuffers++;
+				frame.directColourViews[slot] = colourView;
+				frame.directFdmViews[slot] = foveationView;
+				frame.directFramebuffers[slot] = directFb;
+				frame.directFramebuffer = directFb;
+			}
+		}
+	}
+
 	vkResetCommandBuffer(gvk.frameCommands, 0);
 
 	VkCommandBufferBeginInfo beginInfo = {};
 	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(gvk.frameCommands, &beginInfo);
-	VkImageMemoryBarrier sceneWriteBarrier = {};
-	sceneWriteBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	sceneWriteBarrier.srcAccessMask = frame.sceneColourInitialised ?
-		VK_ACCESS_SHADER_READ_BIT : 0;
-	sceneWriteBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	sceneWriteBarrier.oldLayout = frame.sceneColourInitialised ?
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-	sceneWriteBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-	sceneWriteBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	sceneWriteBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	sceneWriteBarrier.image = frame.sceneColourImage;
-	sceneWriteBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	sceneWriteBarrier.subresourceRange.levelCount = 1;
-	sceneWriteBarrier.subresourceRange.layerCount = gvk.viewCount;
-	vkCmdPipelineBarrier(gvk.frameCommands,
-		frame.sceneColourInitialised ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT :
-		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-		0, 0, nil, 0, nil, 1, &sceneWriteBarrier);
-	frame.sceneColourInitialised = 1;
 	if(gvk.sgsrMode == SGSR2_RESOLVED_TEMPORAL_V3 ||
 	   gvk.sgsrMode == SGSR2_OFFICIAL_QUALITY){
 		VkImageMemoryBarrier historyWriteBarrier = {};
@@ -2657,6 +2877,7 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	       sizeof(scene->waterParams1));
 	memcpy(scene->waterParams2, gvk.waterParams+4,
 	       sizeof(scene->waterParams2));
+	scene->waterParams2[3] = gvk.wetRoadStrength;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	scene->vizParams[0] = gvk.debugVizActive ? 1.0f : 0.0f;
 	scene->vizParams[1] = 0.0f;
@@ -2680,6 +2901,50 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	if(measure) sectionStarted = frameBeginNowMs();
 	beginAuxiliaryFrame();
 	if(measure) gFrameBeginStats.wristMs = (float32)(frameBeginNowMs()-sectionStarted);
+
+	frame.directToSwapchain =
+		(frame.directFramebuffer != VK_NULL_HANDLE && !isScopeCaptureActive()) ? 1 : 0;
+	if(frame.directToSwapchain){
+		// Ensure the OpenXR swapchain target is in COLOR_ATTACHMENT_OPTIMAL
+		// matching gvk.renderPass::initialLayout (loadOp=CLEAR discards contents).
+		VkImageMemoryBarrier swapBarrier = {};
+		swapBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		swapBarrier.srcAccessMask = 0;
+		swapBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		swapBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		swapBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		swapBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		swapBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		swapBarrier.image = colourImage;
+		swapBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		swapBarrier.subresourceRange.levelCount = 1;
+		swapBarrier.subresourceRange.layerCount = gvk.viewCount;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			0, 0, nil, 0, nil, 1, &swapBarrier);
+	}else{
+		VkImageMemoryBarrier sceneWriteBarrier = {};
+		sceneWriteBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		sceneWriteBarrier.srcAccessMask = frame.sceneColourInitialised ?
+			VK_ACCESS_SHADER_READ_BIT : 0;
+		sceneWriteBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		sceneWriteBarrier.oldLayout = frame.sceneColourInitialised ?
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+		sceneWriteBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		sceneWriteBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		sceneWriteBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		sceneWriteBarrier.image = frame.sceneColourImage;
+		sceneWriteBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		sceneWriteBarrier.subresourceRange.levelCount = 1;
+		sceneWriteBarrier.subresourceRange.layerCount = gvk.viewCount;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+			frame.sceneColourInitialised ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT :
+			VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			0, 0, nil, 0, nil, 1, &sceneWriteBarrier);
+		frame.sceneColourInitialised = 1;
+	}
 
 	// Open the multiview pass for the whole frame. Every draw the game issues
 	// has to land inside a render pass; without this they are recorded outside
@@ -2708,7 +2973,8 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	VkRenderPassBeginInfo passInfo = {};
 	passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	passInfo.renderPass = gvk.renderPass;
-	passInfo.framebuffer = frame.sceneFramebuffer;
+	passInfo.framebuffer = frame.directToSwapchain ?
+		frame.directFramebuffer : frame.sceneFramebuffer;
 	if(isScopeCaptureActive()) passInfo.renderPass = gScopeStorePass;
 	else if(gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass != VK_NULL_HANDLE &&
 	        (wantHiz || spaceWarpActive)){
@@ -2766,6 +3032,30 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	flushStaticInstances();
 	vkCmdSetViewport(gvk.frameCommands, 0, 1, &viewport);
 	vkCmdSetScissor(gvk.frameCommands, 0, 1, &scissor);
+
+	// Paint the 360-degree VR horizon sky dome gradient behind all world
+	// geometry (depth write off) so clouds, particles and transparents blend
+	// naturally over a seamless zenith-to-horizon sky instead of a flat clear.
+	if(gvk.skyPipeline != VK_NULL_HANDLE && gvk.firstPersonActive &&
+	   DebugVisualization::Show(DebugVisualization::Sky) &&
+	   !DebugVisualization::IsOverdraw()){
+		float32 invVp[2][16];
+		if(invertMatrix4(invVp[0], gvk.stereoViewProjection[0]) &&
+		   invertMatrix4(invVp[1], gvk.stereoViewProjection[1])){
+			vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+			                  gvk.skyPipeline);
+			vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+			                        gvk.skyPipelineLayout, 0, 1, &sceneSet, 0, nil);
+			vkCmdPushConstants(gvk.frameCommands, gvk.skyPipelineLayout,
+			                   VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(invVp), invVp);
+			vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
+			// Restore main pipeline layout's Set 0 + Set 3 bindings.
+			vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+			                        getPipelineLayout(), 0, 1, &sceneSet, 0, nil);
+			rebindEnvironmentDescriptor(gvk.frameCommands);
+			invalidateCommandBindCache();
+		}
+	}
 
 	gvk.inFrame = 1;
 	gFxaaIntegerStencilActive=0;
@@ -2935,6 +3225,8 @@ endFrame(void)
 	vkCmdEndRenderPass(gvk.frameCommands);
 		}
 	}
+	gvk.lastFrameHadScreenFade = gvk.postFxConstants.screenFade[3] > 0.0f ? 1 : 0;
+	if(!frame.directToSwapchain){
 	// Take the reduced copy for the reflection first: it reads the scene
 	// image as a transfer source, which is a different layout from the
 	// one the post pass wants it in.
@@ -3013,6 +3305,9 @@ endFrame(void)
 	vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
 	flushStaticInstances();
 	vkCmdEndRenderPass(gvk.frameCommands);
+	}else{
+		frame.reflectionHistoryValid = 0;
+	}
 	endGpuProfilePass(GpuPassProfile::Postprocess);
 	if(frame.gpuTimingActive)
 		vkCmdWriteTimestamp(gvk.frameCommands,
@@ -3423,6 +3718,32 @@ setWaterParams(float32 waves, float32 speed, float32 distortion,
 	gvk.waterParams[4] = sheen > 0.0f ? sheen : 0.0f;
 	gvk.waterParams[5] = glint > 0.0f ? glint : 0.0f;
 	gvk.waterParams[6] = sparks > 0.0f ? sparks : 0.0f;
+}
+
+void
+setWetRoadStrength(float32 strength)
+{
+	if(strength < 0.0f) strength = 0.0f;
+	if(strength > 1.0f) strength = 1.0f;
+	gvk.wetRoadStrength = strength;
+}
+
+float32
+getWetRoadStrength(void)
+{
+	return gvk.wetRoadStrength;
+}
+
+void
+setHdrBloomEnabled(bool32 enabled)
+{
+	gvk.hdrBloomEnabled = enabled ? 1 : 0;
+}
+
+bool32
+getHdrBloomEnabled(void)
+{
+	return gvk.hdrBloomEnabled;
 }
 
 void
@@ -4423,6 +4744,23 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		   motionRequired)
 			gvk.motionFormat = VK_FORMAT_R16G16_SFLOAT;
 
+		gvk.sceneColourFormat = gvk.colourFormat;
+		gvk.hdrBloomActive = 0;
+		if(gvk.hdrBloomEnabled){
+			VkFormatProperties hdrProps = {};
+			vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice,
+				VK_FORMAT_R16G16B16A16_SFLOAT, &hdrProps);
+			const VkFormatFeatureFlags hdrReq =
+				VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+				VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+				VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+			if((hdrProps.optimalTilingFeatures & hdrReq) == hdrReq){
+				gvk.sceneColourFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+				gvk.hdrBloomActive = 1;
+				VKLOG("PCVR HDR scene target enabled (R16G16B16A16_SFLOAT + ACES bloom)");
+			}
+		}
+
 		VKLOG("adopting device %s, output=%ux%u scene=%ux%u x%u views, "
 		      "SGSR2-foundation=%u MSAA=%ux motion-format=%d BC=%d", gvk.deviceProperties.deviceName,
 		      gvk.width, gvk.height, gvk.sceneWidth, gvk.sceneHeight,
@@ -4571,6 +4909,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		// created once the render pass exists.
 		if(!stateInit())
 			return 0;
+		(void)createSkyPipeline();
 		gvk.activeFrame = 0;
 		gvk.nextFrame = 0;
 		gvk.lastSubmittedFrame = 0;
@@ -4626,6 +4965,10 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 					if(frame.framebuffers[i])
 						vkDestroyFramebuffer(
 							gvk.device, frame.framebuffers[i], nil);
+				for(uint32 i = 0; i < frame.numDirectFramebuffers; i++)
+					if(frame.directFramebuffers[i])
+						vkDestroyFramebuffer(
+							gvk.device, frame.directFramebuffers[i], nil);
 				if(frame.sgsrConvertFramebuffer)
 					vkDestroyFramebuffer(
 						gvk.device, frame.sgsrConvertFramebuffer, nil);
@@ -4635,6 +4978,10 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			if(gvk.sgsrConvertPipelineLayout)
 				vkDestroyPipelineLayout(gvk.device,
 				                        gvk.sgsrConvertPipelineLayout, nil);
+			if(gvk.skyPipeline)
+				vkDestroyPipeline(gvk.device, gvk.skyPipeline, nil);
+			if(gvk.skyPipelineLayout)
+				vkDestroyPipelineLayout(gvk.device, gvk.skyPipelineLayout, nil);
 			if(gvk.sgsrConvertDescriptorPool)
 				vkDestroyDescriptorPool(gvk.device,
 				                        gvk.sgsrConvertDescriptorPool, nil);
@@ -4657,6 +5004,8 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			if(gvk.sgsrConvertRenderPass)
 				vkDestroyRenderPass(gvk.device, gvk.sgsrConvertRenderPass, nil);
 			if(gvk.renderPass) vkDestroyRenderPass(gvk.device, gvk.renderPass, nil);
+			if(gvk.monoRenderPass) vkDestroyRenderPass(gvk.device, gvk.monoRenderPass, nil);
+			gvk.monoRenderPass = VK_NULL_HANDLE;
 			if(gvk.hizDepthStorePass) vkDestroyRenderPass(gvk.device, gvk.hizDepthStorePass, nil);
 			gvk.hizDepthStorePass = VK_NULL_HANDLE;
 			if(gScopeStorePass) vkDestroyRenderPass(gvk.device, gScopeStorePass, nil);
@@ -4737,6 +5086,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 					vkDestroyFence(gvk.device, frame.fence, nil);
 			}
 			if(gvk.commandPool) vkDestroyCommandPool(gvk.device, gvk.commandPool, nil);
+			shutdownMemorySubAllocator();
 		}
 		// The device itself belongs to OpenXR and is destroyed with the
 		// session, never here.

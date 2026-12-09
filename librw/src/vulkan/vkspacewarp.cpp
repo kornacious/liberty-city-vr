@@ -190,7 +190,7 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 	}
 	gSpaceWarpRenderPassDepthFormat = depthFormat;
 
-	VkDescriptorSetLayoutBinding bindings[2] = {};
+	VkDescriptorSetLayoutBinding bindings[3] = {};
 	bindings[0].binding = 0;
 	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	bindings[0].descriptorCount = 1;
@@ -199,9 +199,13 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 	bindings[1].descriptorCount = 1;
 	bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	bindings[2].binding = 2;
+	bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[2].descriptorCount = 1;
+	bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	VkDescriptorSetLayoutCreateInfo dslInfo = {};
 	dslInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-	dslInfo.bindingCount = 2;
+	dslInfo.bindingCount = 3;
 	dslInfo.pBindings = bindings;
 	if(vkCreateDescriptorSetLayout(gvk.device, &dslInfo, nil,
 	                               &gSpaceWarpDescriptorLayout) != VK_SUCCESS){
@@ -211,7 +215,7 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 
 	VkDescriptorPoolSize poolSizes[2] = {};
 	poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	poolSizes[0].descriptorCount = NUM_FRAME_CONTEXTS;
+	poolSizes[0].descriptorCount = NUM_FRAME_CONTEXTS * 2;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 	poolSizes[1].descriptorCount = NUM_FRAME_CONTEXTS;
 	VkDescriptorPoolCreateInfo poolInfo = {};
@@ -274,10 +278,15 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 		depthInfo.sampler = gvk.motionDepthSampler;
 		depthInfo.imageView = gvk.frames[i].depthView;
 		depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		VkDescriptorImageInfo motionInfo = {};
+		motionInfo.sampler = gvk.motionDepthSampler;
+		motionInfo.imageView = gvk.frames[i].motionView != VK_NULL_HANDLE ?
+			gvk.frames[i].motionView : gvk.frames[i].sceneColourView;
+		motionInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		VkDescriptorBufferInfo uboInfo = {};
 		uboInfo.buffer = gSpaceWarpUniformBuffers[i];
 		uboInfo.range = sizeof(SpaceWarpUniformData);
-		VkWriteDescriptorSet writes[2] = {};
+		VkWriteDescriptorSet writes[3] = {};
 		writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		writes[0].dstSet = gSpaceWarpDescriptors[i];
 		writes[0].dstBinding = 0;
@@ -290,7 +299,13 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 		writes[1].descriptorCount = 1;
 		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 		writes[1].pBufferInfo = &uboInfo;
-		vkUpdateDescriptorSets(gvk.device, 2, writes, 0, nil);
+		writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[2].dstSet = gSpaceWarpDescriptors[i];
+		writes[2].dstBinding = 2;
+		writes[2].descriptorCount = 1;
+		writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[2].pImageInfo = &motionInfo;
+		vkUpdateDescriptorSets(gvk.device, 3, writes, 0, nil);
 	}
 
 	VkPipelineLayoutCreateInfo plInfo = {};
@@ -455,12 +470,14 @@ recordSpaceWarpPass(FrameContext &frame)
 		memcpy(gSpaceWarpPrevPlayClip[eye], gvk.stereoViewProjectionUnjittered[eye],
 		       sizeof(gSpaceWarpPrevPlayClip[eye]));
 	}
+	const bool32 hasDynamicMotion =
+		frame.motionView != VK_NULL_HANDLE && gvk.sgsrMode != SGSR_OFF;
 	swData.dims[0] = (int32)gvk.sceneWidth;
 	swData.dims[1] = (int32)gvk.sceneHeight;
 	swData.dims[2] = (int32)gSpaceWarpPendingWidth;
 	swData.dims[3] = (int32)gSpaceWarpPendingHeight;
 	swData.flags[0] = histValid ? 1 : 0;
-	swData.flags[1] = 0;
+	swData.flags[1] = hasDynamicMotion ? 1 : 0;
 	swData.flags[2] = 0;
 	swData.flags[3] = 0;
 	swData.params[0] = gSpaceWarpPendingPlayRadius;
@@ -489,6 +506,24 @@ recordSpaceWarpPass(FrameContext &frame)
 	                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 	                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 	                     0, 0, nil, 0, nil, 1, &depthBarrier);
+	if(hasDynamicMotion){
+		VkImageMemoryBarrier motionBarrier = {};
+		motionBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		motionBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		motionBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		motionBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		motionBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		motionBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		motionBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		motionBarrier.image = frame.motionImage;
+		motionBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		motionBarrier.subresourceRange.levelCount = 1;
+		motionBarrier.subresourceRange.layerCount = gvk.viewCount;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		                     0, 0, nil, 0, nil, 1, &motionBarrier);
+	}
 
 	VkRenderPassBeginInfo rpBegin = {};
 	rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;

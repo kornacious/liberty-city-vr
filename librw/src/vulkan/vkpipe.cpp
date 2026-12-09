@@ -24,6 +24,7 @@
 #include "../rwplugins.h"
 #include "rwvk.h"
 #include "rwvkimpl.h"
+#include "vkmem.h"
 
 #define PLUGIN_ID ID_DRIVER
 
@@ -1079,7 +1080,10 @@ void clearStaticArrayGeometry(void)
 	for(auto &entry:arrayGeometry){
 		if(entry.first) entry.first->arrayBatches=nil;
 		for(auto &batch:entry.second){
-			if(batch.buffer) vkDestroyBuffer(gvk.device,batch.buffer,nil);
+			if(batch.buffer){
+				vkDestroyBuffer(gvk.device,batch.buffer,nil);
+				releaseBufferMemory(batch.buffer);
+			}
 			if(batch.memory) vkFreeMemory(gvk.device,batch.memory,nil);
 		}
 	}
@@ -1091,7 +1095,10 @@ void clearStaticArrayGeometry(void)
 		if(staging.memory) vkFreeMemory(gvk.device,staging.memory,nil);
 		staging={};
 	}
-	if(crossGeometryBuffer) vkDestroyBuffer(gvk.device,crossGeometryBuffer,nil);
+	if(crossGeometryBuffer){
+		vkDestroyBuffer(gvk.device,crossGeometryBuffer,nil);
+		releaseBufferMemory(crossGeometryBuffer);
+	}
 	if(crossGeometryMemory) vkFreeMemory(gvk.device,crossGeometryMemory,nil);
 	crossGeometryBuffer=VK_NULL_HANDLE;
 	crossGeometryMemory=VK_NULL_HANDLE;
@@ -1997,16 +2004,24 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			const float32 dy = bounds->center.y - light.position[1];
 			const float32 dz = bounds->center.z - light.position[2];
 			const float32 reach = bounds->radius + light.radius;
-			if(dx*dx + dy*dy + dz*dz < reach*reach)
-				lightMask |= 1u<<i;
+			if(dx*dx + dy*dy + dz*dz < reach*reach){
+				if(i < 8)
+					lightMask |= 1u<<i;
+				else
+					lightMask |= 0x2000000u;
+			}
 			if(gvk.pointLightGlowStrength > 0.0f){
 				// Matches the shader's glow radius of 0.4 of the light's.
 				const float32 glowReach =
 					bounds->radius + light.radius*0.4f;
 				if(pointSegmentDistSq(light.position, gvk.cameraWorldPos,
 				                      &bounds->center.x) <
-				   glowReach*glowReach)
-					lightMask |= 1u<<(8+i);
+				   glowReach*glowReach){
+					if(i < 8)
+						lightMask |= 1u<<(8+i);
+					else
+						lightMask |= 0x2000000u;
+				}
 			}
 		}
 	}
@@ -2036,8 +2051,16 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	const bool cacheBindings = shader == SHADER_WORLD && boneOffset == nil &&
 		!dynamicObjectPass && !vehicleAlphaPass;
 	const bool neoActiveForAtomic = atomicUsesNeoEffects(geometry, header);
+	// Static buildings/props untouched by dynamic lights, reflections, water, or
+	// wet-road puddles produce identical output without world-effects shading,
+	// so keep instancing, foliage cutout, and static array batching active even
+	// when Car Reflections, Modern Water, or Dynamic Lights are enabled globally.
+	const bool atomicNeedsWorldEffects =
+		(lightMask != 0u) || (gvk.im3dWaterDraw != 0) ||
+		(gvk.wetRoadStrength > 0.001f) ||
+		(carReflectionsActive() && (geometry->flags & Geometry::NORMALS) != 0);
 	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
-		!gvk.wristPanelOffscreen && !needsAuxCapture && !worldEffectsActive() && !gvk.im3dWaterDraw;
+		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(gvk.debugVizActive)instanceSubmission=false;
 #endif
@@ -2055,8 +2078,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		!(geometry->flags & Geometry::NATIVE) &&
 		header->primType==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 	bool foliageCutout=!mirrorOnly && foliageOwner && staticAtomic && gvk.firstPersonActive && gvk.viewCount==2 &&
-		!gvk.wristPanelOffscreen && !needsAuxCapture && !gvk.im3dWaterDraw &&
-		!DebugVisualization::MeshDebug() && !worldEffectsActive() && !gvk.neoEnabled &&
+		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects &&
+		!DebugVisualization::MeshDebug() && !gvk.neoEnabled &&
 		gvk.sgsrMode==SGSR_OFF;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	foliageCutout=foliageCutout && !gvk.debugVizActive;
@@ -2065,8 +2088,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	const bool arrayAtomic=!mirrorOnly && gStaticArrayBatchEnabled && staticAtomic &&
 		gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 && gInstanceOwner.flags==0 &&
 		gvk.firstPersonActive && gvk.viewCount==2 && !gvk.wristPanelOffscreen &&
-		!needsAuxCapture && !gvk.im3dWaterDraw &&
-		!DebugVisualization::MeshDebug() && !worldEffectsActive() && !neoActiveForAtomic &&
+		!needsAuxCapture && !atomicNeedsWorldEffects &&
+		!DebugVisualization::MeshDebug() && !neoActiveForAtomic &&
 		gvk.sgsrMode==SGSR_OFF
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 		&& !gvk.debugVizActive

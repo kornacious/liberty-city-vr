@@ -196,6 +196,12 @@ struct FrameContext
 	VkImageView sceneFdmViews[MAX_FRAMEBUFFERS_PER_CONTEXT];
 	VkFramebuffer sceneFramebuffers[MAX_FRAMEBUFFERS_PER_CONTEXT];
 	uint32 numSceneFramebuffers;
+	VkImageView directColourViews[MAX_FRAMEBUFFERS_PER_CONTEXT];
+	VkImageView directFdmViews[MAX_FRAMEBUFFERS_PER_CONTEXT];
+	VkFramebuffer directFramebuffers[MAX_FRAMEBUFFERS_PER_CONTEXT];
+	uint32 numDirectFramebuffers;
+	VkFramebuffer directFramebuffer;
+	bool32 directToSwapchain;
 
 	// GPU Hi-Z occlusion readback (64x64 per eye, float32 max-depth).
 	VkBuffer hizBuffer;
@@ -228,6 +234,7 @@ struct Globals
 	uint32 nextFrame;
 	uint32 lastSubmittedFrame;
 	bool32 hasSubmittedFrame;
+	bool32 lastFrameHadScreenFade;
 	// Alias used by draw code while a frame is being recorded.
 	VkCommandBuffer frameCommands;
 	// Optional total-frame and sampled pass queries. Readback uses an already
@@ -238,6 +245,7 @@ struct Globals
 	float32 frameGpuMilliseconds;
 
 	VkRenderPass renderPass;
+	VkRenderPass monoRenderPass;
 	VkRenderPass hizDepthStorePass;
 	VkRenderPass postFxRenderPass;
 	VkFormat depthFormat;
@@ -268,6 +276,8 @@ struct Globals
 	VkDescriptorPool sgsrConvertDescriptorPool;
 	VkPipelineLayout sgsrConvertPipelineLayout;
 	VkPipeline sgsrConvertPipeline;
+	VkPipelineLayout skyPipelineLayout;
+	VkPipeline skyPipeline;
 
 	uint32 width;
 	uint32 height;
@@ -283,6 +293,10 @@ struct Globals
 	Raster *neoDropMask;
 	float32 sharpeningStrength;
 	float32 maxAnisotropy;
+	float32 wetRoadStrength;
+	bool32 hdrBloomEnabled;
+	bool32 hdrBloomActive;
+	VkFormat sceneColourFormat;
 	VkFormat colourFormat;
 
 	// Frame-scoped Vulkan graphics bind cache (reset per render pass).
@@ -593,9 +607,9 @@ struct SceneData
 	float32 ambient[4];
 	// The frame's dynamic lights in play space; see refreshScenePointLights.
 	// xyz = position, w = radius / rgb = colour / xyz = cone axis, w = cone.
-	float32 lightPosRad[8][4];
-	float32 lightColour[8][4];
-	float32 lightDir[8][4];
+	float32 lightPosRad[MAX_POINT_LIGHTS][4];
+	float32 lightColour[MAX_POINT_LIGHTS][4];
+	float32 lightDir[MAX_POINT_LIGHTS][4];
 	float32 lightCount[4];
 	float32 im2dTransform[16];
 	// x = Im2D plane distance, yzw = eye position in play space.
@@ -761,6 +775,7 @@ void clearStaticArrayGeometry(void);
 VkImageView getFallbackTextureView(void);
 bool isFallbackTextureDescriptor(VkDescriptorSet set);
 VkDescriptorSet getSceneDescriptor(void);
+VkDescriptorSetLayout getSceneLayout(void);
 
 // Descriptor set 2: the bone matrix block, a dynamic uniform buffer aliased
 // over the per-frame allocator. One set exists for the whole run; each draw
@@ -795,6 +810,10 @@ void readAndResetCoverage(uint32 out[16]);
 bool32 allocateDynamic(VkDeviceSize size, VkDeviceSize alignment,
                        VkBuffer *bufferOut, VkDeviceSize *offsetOut,
                        void **mappedOut);
+bool32 allocateDynamicWithTail(VkDeviceSize advanceSize, VkDeviceSize minTailSize,
+                               VkDeviceSize alignment, VkBuffer *bufferOut,
+                               VkDeviceSize *offsetOut, void **mappedOut);
+VkPipeline getMonoPipelineFor(VkPipeline stereoPipeline);
 void resetDynamic(void);
 bool32 allocateStaticInstanceTransforms(unsigned count,VkBuffer *buffer,VkDeviceSize *offset,void **mapped);
 bool32 allocateFrameStaging(VkDeviceSize size, VkDeviceSize alignment,

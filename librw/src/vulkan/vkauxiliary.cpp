@@ -293,6 +293,8 @@ createWristPanelImage(const WristPanelTarget &panel, int32 width, int32 height,
                       VkImageView *viewOut)
 {
 	(void)panel;
+	const bool32 useMono = gvk.monoRenderPass != VK_NULL_HANDLE;
+	const uint32 layers = useMono ? 1u : gvk.viewCount;
 	VkImageCreateInfo imageInfo = {};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -301,7 +303,7 @@ createWristPanelImage(const WristPanelTarget &panel, int32 width, int32 height,
 	imageInfo.extent.height = (uint32)height;
 	imageInfo.extent.depth = 1;
 	imageInfo.mipLevels = 1;
-	imageInfo.arrayLayers = gvk.viewCount;
+	imageInfo.arrayLayers = layers;
 	imageInfo.samples = samples;
 	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
 	imageInfo.usage = usage;
@@ -312,7 +314,22 @@ createWristPanelImage(const WristPanelTarget &panel, int32 width, int32 height,
 	VkMemoryRequirements requirements;
 	vkGetImageMemoryRequirements(gvk.device, *imageOut, &requirements);
 	uint32 typeIndex = 0;
-	if(!findMemoryType(requirements.memoryTypeBits,
+	bool32 gotLazy = 0;
+	if((usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) != 0){
+		const VkMemoryPropertyFlags lazyFlags =
+			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+			VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+		for(uint32 m = 0; m < gvk.memoryProperties.memoryTypeCount; m++){
+			if((requirements.memoryTypeBits & (1u << m)) &&
+			   (gvk.memoryProperties.memoryTypes[m].propertyFlags & lazyFlags) == lazyFlags){
+				typeIndex = m;
+				gotLazy = 1;
+				break;
+			}
+		}
+	}
+	if(!gotLazy &&
+	   !findMemoryType(requirements.memoryTypeBits,
 	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex))
 		return 0;
 	VkMemoryAllocateInfo allocInfo = {};
@@ -327,12 +344,12 @@ createWristPanelImage(const WristPanelTarget &panel, int32 width, int32 height,
 	VkImageViewCreateInfo viewInfo = {};
 	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	viewInfo.image = *imageOut;
-	viewInfo.viewType = gvk.viewCount > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY :
-	                                        VK_IMAGE_VIEW_TYPE_2D;
+	viewInfo.viewType = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY :
+	                                 VK_IMAGE_VIEW_TYPE_2D;
 	viewInfo.format = format;
 	viewInfo.subresourceRange.aspectMask = aspect;
 	viewInfo.subresourceRange.levelCount = 1;
-	viewInfo.subresourceRange.layerCount = gvk.viewCount;
+	viewInfo.subresourceRange.layerCount = layers;
 	return vkCreateImageView(gvk.device, &viewInfo, nil, viewOut) == VK_SUCCESS;
 }
 
@@ -373,25 +390,31 @@ static bool32
 ensureOffscreenTarget(WristPanelTarget &panel, int32 width, int32 height,
                       bool32 createRaster, int32 labelIndex)
 {
-	if(panel.pass == gvk.renderPass && panel.framebuffer != VK_NULL_HANDLE)
+	const VkRenderPass targetPass =
+		gvk.monoRenderPass != VK_NULL_HANDLE ? gvk.monoRenderPass : gvk.renderPass;
+	const bool32 useMono = gvk.monoRenderPass != VK_NULL_HANDLE;
+	if(panel.pass == targetPass && panel.framebuffer != VK_NULL_HANDLE)
 		return 1;
-	if(panel.failed || gvk.renderPass == VK_NULL_HANDLE || width <= 0 || height <= 0)
+	if(panel.failed || targetPass == VK_NULL_HANDLE || width <= 0 || height <= 0)
 		return 0;
 	destroyWristPanelTarget(panel);
 
-	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
-	const bool32 hasThird = multisampled || gvk.sgsrMode != SGSR_OFF;
+	const bool32 multisampled = !useMono && gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	const bool32 hasThird = !useMono && (multisampled || gvk.sgsrMode != SGSR_OFF);
+	const VkSampleCountFlagBits samples = useMono ? VK_SAMPLE_COUNT_1_BIT : gvk.sceneSamples;
 	VkImageUsageFlags colourUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	if(!multisampled)
 		colourUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	bool32 ok = createWristPanelImage(panel, width, height, gvk.colourFormat,
-		gvk.sceneSamples, colourUsage, VK_IMAGE_ASPECT_COLOR_BIT,
+		samples, colourUsage, VK_IMAGE_ASPECT_COLOR_BIT,
 		&panel.colour, &panel.colourMemory, &panel.colourView);
 	VkImageUsageFlags depthUsage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-	if(gvk.sgsrMode != SGSR_OFF)
+	if(useMono)
+		depthUsage |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+	else if(gvk.sgsrMode != SGSR_OFF)
 		depthUsage |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	ok = ok && createWristPanelImage(panel, width, height, gvk.depthFormat,
-		gvk.sceneSamples, depthUsage, VK_IMAGE_ASPECT_DEPTH_BIT,
+		samples, depthUsage, VK_IMAGE_ASPECT_DEPTH_BIT,
 		&panel.depth, &panel.depthMemory, &panel.depthView);
 	if(ok && hasThird){
 		VkImageUsageFlags extraUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -410,13 +433,13 @@ ensureOffscreenTarget(WristPanelTarget &panel, int32 width, int32 height,
 			panel.colourView, panel.depthView, panel.extraView, VK_NULL_HANDLE
 		};
 		uint32 attachmentCount = baseCount;
-		if(gvk.fragmentDensityMapEnabled){
+		if(!useMono && gvk.fragmentDensityMapEnabled){
 			attachments[baseCount] = gFullDensityFdmView;
 			attachmentCount = baseCount + 1u;
 		}
 		VkFramebufferCreateInfo info = {};
 		info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-		info.renderPass = gvk.renderPass;
+		info.renderPass = targetPass;
 		info.attachmentCount = attachmentCount;
 		info.pAttachments = attachments;
 		info.width = (uint32)width;
@@ -436,7 +459,7 @@ ensureOffscreenTarget(WristPanelTarget &panel, int32 width, int32 height,
 		destroyWristPanelTarget(panel);
 		return 0;
 	}
-	panel.pass = gvk.renderPass;
+	panel.pass = targetPass;
 	return 1;
 }
 
@@ -472,7 +495,8 @@ copyWristPanelToRaster(WristPanelTarget &panel, VkImage source,
 	barriers[0].image = source;
 	barriers[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	barriers[0].subresourceRange.levelCount = 1;
-	barriers[0].subresourceRange.layerCount = gvk.viewCount;
+	barriers[0].subresourceRange.layerCount =
+		gvk.monoRenderPass != VK_NULL_HANDLE ? 1u : gvk.viewCount;
 	barriers[1] = barriers[0];
 	barriers[1].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
 	barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -539,9 +563,13 @@ replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection 
 		if(projection && draw.bounds[3] >= 0.0f &&
 		   !(mirror ? VehicleMirrorProjection::sphereVisiblePlanes(cullPlanes, draw.bounds) :
 		     PhysicalScopeMath::sphereVisiblePlanes(cullPlanes, draw.bounds))) continue;
-		if(draw.pipeline != lastPipeline){
-			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
-			lastPipeline = draw.pipeline;
+		const VkPipeline drawPipe = gvk.monoRenderPass != VK_NULL_HANDLE ?
+			getMonoPipelineFor(draw.pipeline) : draw.pipeline;
+		if(drawPipe == VK_NULL_HANDLE)
+			continue;
+		if(drawPipe != lastPipeline){
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawPipe);
+			lastPipeline = drawPipe;
 		}
 		if(draw.texture != lastTexture){
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
@@ -626,10 +654,12 @@ destroyPdaCaptureResources(void)
 static bool32
 ensurePdaCaptureTarget(int32 width, int32 height)
 {
-	if(width <= 0 || height <= 0 || gvk.renderPass == VK_NULL_HANDLE)
+	const VkRenderPass targetPass =
+		gvk.monoRenderPass != VK_NULL_HANDLE ? gvk.monoRenderPass : gvk.renderPass;
+	if(width <= 0 || height <= 0 || targetPass == VK_NULL_HANDLE)
 		return 0;
 	if(gPdaCapture.width == width && gPdaCapture.height == height &&
-	   gPdaCapture.target.pass == gvk.renderPass &&
+	   gPdaCapture.target.pass == targetPass &&
 	   gPdaCapture.target.framebuffer != VK_NULL_HANDLE &&
 	   gPdaCapture.readbackImage != VK_NULL_HANDLE &&
 	   gPdaCapture.stagingBuffer != VK_NULL_HANDLE)
@@ -700,7 +730,9 @@ renderOffscreenPass(WristPanelTarget &panel, int32 width, int32 height,
                     const float32 *scopeProjection, bool32 mirror,
                     bool32 includePdaFirstPerson = 0)
 {
-	const bool32 multisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	const bool32 useMono = gvk.monoRenderPass != VK_NULL_HANDLE;
+	const bool32 multisampled = !useMono && gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	const uint32 layers = useMono ? 1u : gvk.viewCount;
 	VkImage source = multisampled ? panel.extra : panel.colour;
 	if(!panel.sourceLayoutValid){
 		VkImageMemoryBarrier barrier = {};
@@ -713,7 +745,7 @@ renderOffscreenPass(WristPanelTarget &panel, int32 width, int32 height,
 		barrier.image = source;
 		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		barrier.subresourceRange.levelCount = 1;
-		barrier.subresourceRange.layerCount = gvk.viewCount;
+		barrier.subresourceRange.layerCount = layers;
 		vkCmdPipelineBarrier(gvk.frameCommands,
 			VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -731,12 +763,12 @@ renderOffscreenPass(WristPanelTarget &panel, int32 width, int32 height,
 	clears[1].depthStencil.depth = 1.0f;
 	VkRenderPassBeginInfo passInfo = {};
 	passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-	passInfo.renderPass = gvk.renderPass;
+	passInfo.renderPass = useMono ? gvk.monoRenderPass : gvk.renderPass;
 	passInfo.framebuffer = panel.framebuffer;
 	passInfo.renderArea.extent.width = (uint32)width;
 	passInfo.renderArea.extent.height = (uint32)height;
 	passInfo.clearValueCount =
-		(multisampled || gvk.sgsrMode != SGSR_OFF) ? 3 : 2;
+		(!useMono && (multisampled || gvk.sgsrMode != SGSR_OFF)) ? 3 : 2;
 	passInfo.pClearValues = clears;
 	vkCmdBeginRenderPass(gvk.frameCommands, &passInfo,
 	                     VK_SUBPASS_CONTENTS_INLINE);
@@ -927,7 +959,8 @@ renderPdaCamera(void)
 			pre[0].image = source;
 			pre[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 			pre[0].subresourceRange.levelCount = 1;
-			pre[0].subresourceRange.layerCount = gvk.viewCount;
+			pre[0].subresourceRange.layerCount =
+				gvk.monoRenderPass != VK_NULL_HANDLE ? 1u : gvk.viewCount;
 
 			pre[1] = pre[0];
 			pre[1].srcAccessMask = 0;
@@ -1013,8 +1046,10 @@ bool32 setVehicleMirrorFrame(int32 mirror, const float32 centre[3],
 	view.target = MirrorTargetStart + resolution*VEHICLE_MIRROR_COUNT + mirror;
 	auto &history = gMirrorHistory[mirror];
 	const auto &panel = gWristPanels[view.target];
+	const VkRenderPass auxPass =
+		gvk.monoRenderPass != VK_NULL_HANDLE ? gvk.monoRenderPass : gvk.renderPass;
 	history.ready = history.ready && history.target == view.target &&
-		gMirrorFrame-history.seen <= 1 && panel.rasterFilled && panel.pass == gvk.renderPass;
+		gMirrorFrame-history.seen <= 1 && panel.rasterFilled && panel.pass == auxPass;
 	history.target = view.target;
 	history.seen = gMirrorFrame;
 	view.refresh = !history.ready || gMirrorFrame-history.updated >= updateInterval;
@@ -1051,7 +1086,9 @@ renderVehicleMirrors(void)
 			scene.im2dParams[i+1] = view.virtualEye[i];
 		}
 		renderWristPanelTarget(target, uploadPhysicalScopeScene(scene, 1+mirror), view.projection, 1);
-		gMirrorHistory[mirror].ready = gWristPanels[target].rasterFilled && gWristPanels[target].pass == gvk.renderPass;
+		const VkRenderPass auxPass =
+			gvk.monoRenderPass != VK_NULL_HANDLE ? gvk.monoRenderPass : gvk.renderPass;
+		gMirrorHistory[mirror].ready = gWristPanels[target].rasterFilled && gWristPanels[target].pass == auxPass;
 		gMirrorHistory[mirror].updated = gMirrorFrame;
 	}
 }

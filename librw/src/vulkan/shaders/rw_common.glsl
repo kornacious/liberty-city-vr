@@ -6,7 +6,7 @@
 // thousands of small draws per frame and a descriptor update per draw would
 // dominate the CPU cost on this hardware.
 
-#define RW_MAX_LIGHTS 8
+#define RW_MAX_LIGHTS 16
 // Must match RW_MAX_BONES in rwvkimpl.h: RenderWare's own ceiling.
 #define RW_MAX_BONES 64
 

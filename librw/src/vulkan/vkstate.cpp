@@ -91,6 +91,13 @@ struct TextureDescriptorEntry
 static std::unordered_map<VulkanRaster*, std::vector<TextureDescriptorEntry>>
 	textureDescriptors;
 static std::unordered_map<uint64, VkPipeline> pipelineMap;
+struct StereoPipelineDesc {
+	uint64 key;
+	uint32 shader;
+	VkPrimitiveTopology topology;
+	RenderState state;
+};
+static std::unordered_map<VkPipeline, StereoPipelineDesc> pipelineDescMap;
 
 static void
 clearTextureDescriptorCache(void)
@@ -409,6 +416,7 @@ makePipelineKey(uint32 shader, VkPrimitiveTopology topology)
     key |= uint64(DebugVisualization::MeshDebug() && meshShader)<<26;
     key |= uint64(DebugVisualization::Get().shading==DebugVisualization::DepthOverdraw && meshShader)<<27;
     key |= uint64(DebugVisualization::IsHiddenWire() && meshShader && topology!=VK_PRIMITIVE_TOPOLOGY_LINE_LIST)<<28;
+    key |= uint64(gvk.wristPanelOffscreen != 0 && gvk.monoRenderPass != VK_NULL_HANDLE) << 29;
 	return key;
 }
 
@@ -752,6 +760,28 @@ warmStandardPipelines(void)
 			   (!depthTest||!depthWrite||(!blend&&alphaTest)||(blend&&!alphaTest))) continue;
 			getPipeline(shader, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
 		}
+	}
+	// Also warm the core 1x mono auxiliary pipelines (wrist panels, mirrors, scope)
+	// so offscreen targets render on frame 0 without mid-frame compilation drops.
+	if(gvk.monoRenderPass != VK_NULL_HANDLE){
+		const bool32 prevOffscreen = gvk.wristPanelOffscreen;
+		gvk.wristPanelOffscreen = 1;
+		for(int blend = 0; blend < 2; blend++)
+		for(int alphaTest = 0; alphaTest < 2; alphaTest++){
+			gstate.vertexAlphaEnabled = blend;
+			gstate.zTestEnabled = blend ? 0 : 1;
+			gstate.zWriteEnabled = blend ? 0 : 1;
+			gstate.cullMode = CULLNONE;
+			gstate.alphaTestFunction = alphaTest ? ALPHAGREATEREQUAL : ALPHAALWAYS;
+			getPipeline(SHADER_IM2D, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			getPipeline(SHADER_IM3D, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			gstate.zTestEnabled = 1;
+			gstate.zWriteEnabled = blend ? 0 : 1;
+			gstate.cullMode = CULLBACK;
+			getPipeline(SHADER_WORLD, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			getPipeline(SHADER_SKIN, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+		}
+		gvk.wristPanelOffscreen = prevOffscreen;
 	}
 	gstate = saved;
 }
@@ -1272,6 +1302,7 @@ stateShutdown(void)
 		vkDestroyPipeline(gvk.device, gs.pipelines[i].pipeline, nil);
 	gs.pipelines.clear();
 	pipelineMap.clear();
+	pipelineDescMap.clear();
 	memset(gs.pipelineL1, 0, sizeof(gs.pipelineL1));
 	savePipelineCache();
 	if(gs.pipelineCache) vkDestroyPipelineCache(gvk.device, gs.pipelineCache, nil);
@@ -1379,6 +1410,12 @@ VkDescriptorSet
 getSceneDescriptor(void)
 {
 	return gs.frames[gs.activeFrame].sceneDescriptor;
+}
+
+VkDescriptorSetLayout
+getSceneLayout(void)
+{
+	return gs.sceneLayout;
 }
 
 VkDescriptorSet
@@ -1666,9 +1703,11 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
         rasteriser.depthBiasConstantFactor=-1.0f;
     }
 
+	const bool monoPass = (key & (uint64(1) << 29)) != 0 && gvk.monoRenderPass != VK_NULL_HANDLE;
+
 	VkPipelineMultisampleStateCreateInfo multisample = {};
 	multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-	multisample.rasterizationSamples = gvk.sceneSamples;
+	multisample.rasterizationSamples = monoPass ? VK_SAMPLE_COUNT_1_BIT : gvk.sceneSamples;
 
 	VkPipelineDepthStencilStateCreateInfo depthStencil = {};
 	depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -1744,7 +1783,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
     VkPipelineColorBlendStateCreateInfo colourBlend = {};
 	colourBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
 	colourBlend.attachmentCount =
-		gvk.sgsrMode != SGSR_OFF ? 2 : 1;
+		(!monoPass && gvk.sgsrMode != SGSR_OFF) ? 2 : 1;
 	colourBlend.pAttachments = blendAttachments;
 
 	const VkDynamicState dynamicStates[] = { VK_DYNAMIC_STATE_VIEWPORT,
@@ -1767,7 +1806,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	info.pColorBlendState = &colourBlend;
 	info.pDynamicState = &dynamicState;
 	info.layout = gs.pipelineLayout;
-	info.renderPass = gvk.renderPass;
+	info.renderPass = monoPass ? gvk.monoRenderPass : gvk.renderPass;
 	info.subpass = 0;
 
 	PipelineEntry entry;
@@ -1788,6 +1827,8 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	VK_CHECKPOINT("vk/pipelineReady");
 	gs.pipelines.push_back(entry);
 	pipelineMap[key] = entry.pipeline;
+	if(!monoPass)
+		pipelineDescMap[entry.pipeline] = { key, shader, topology, gstate };
 	gs.lastPipelineKey = key;
 	gs.lastPipeline = entry.pipeline;
 	gs.lastPipelineValid = 1;
@@ -1801,6 +1842,28 @@ VkPipeline
 getPipeline(uint32 shader, VkPrimitiveTopology topology)
 {
 	return getPipelineForKey(shader, topology, makePipelineKey(shader, topology));
+}
+
+VkPipeline
+getMonoPipelineFor(VkPipeline stereoPipeline)
+{
+	if(stereoPipeline == VK_NULL_HANDLE)
+		return VK_NULL_HANDLE;
+	if(gvk.monoRenderPass == VK_NULL_HANDLE)
+		return stereoPipeline;
+	auto it = pipelineDescMap.find(stereoPipeline);
+	if(it == pipelineDescMap.end())
+		return VK_NULL_HANDLE;
+	const StereoPipelineDesc &desc = it->second;
+	const uint64 monoKey = desc.key | (uint64(1) << 29);
+	auto cached = pipelineMap.find(monoKey);
+	if(cached != pipelineMap.end())
+		return cached->second;
+	const RenderState saved = gstate;
+	gstate = desc.state;
+	const VkPipeline result = getPipelineForKey(desc.shader, desc.topology, monoKey);
+	gstate = saved;
+	return result;
 }
 
 void
@@ -1822,6 +1885,28 @@ compilePendingPipelines(FrameBeginStats *stats)
 			stats->pipelineFailures += pipeline == VK_NULL_HANDLE ? 1 : 0;
 			stats->lastPipelineKey = work[i].key;
 		}
+	}
+	// Also warm the core 1x mono auxiliary pipelines (wrist panels, mirrors, scope)
+	// so offscreen targets render on frame 0 without mid-frame compilation drops.
+	if(gvk.monoRenderPass != VK_NULL_HANDLE){
+		const bool32 prevOffscreen = gvk.wristPanelOffscreen;
+		gvk.wristPanelOffscreen = 1;
+		for(int blend = 0; blend < 2; blend++)
+		for(int alphaTest = 0; alphaTest < 2; alphaTest++){
+			gstate.vertexAlphaEnabled = blend;
+			gstate.zTestEnabled = blend ? 0 : 1;
+			gstate.zWriteEnabled = blend ? 0 : 1;
+			gstate.cullMode = CULLNONE;
+			gstate.alphaTestFunction = alphaTest ? ALPHAGREATEREQUAL : ALPHAALWAYS;
+			getPipeline(SHADER_IM2D, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			getPipeline(SHADER_IM3D, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			gstate.zTestEnabled = 1;
+			gstate.zWriteEnabled = blend ? 0 : 1;
+			gstate.cullMode = CULLBACK;
+			getPipeline(SHADER_WORLD, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			getPipeline(SHADER_SKIN, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+		}
+		gvk.wristPanelOffscreen = prevOffscreen;
 	}
 	gstate = saved;
 }
@@ -2540,17 +2625,19 @@ rebindEnvironmentDescriptor(VkCommandBuffer commandBuffer)
 }
 
 bool32
-allocateDynamic(VkDeviceSize size, VkDeviceSize alignment, VkBuffer *bufferOut,
-                VkDeviceSize *offsetOut, void **mappedOut)
+allocateDynamicWithTail(VkDeviceSize advanceSize, VkDeviceSize minTailSize,
+                        VkDeviceSize alignment, VkBuffer *bufferOut,
+                        VkDeviceSize *offsetOut, void **mappedOut)
 {
-	if(!gs.initialised || size == 0)
+	if(!gs.initialised || advanceSize == 0)
 		return 0;
 	if(alignment == 0)
 		alignment = 4;
 
 	StateFrame &sf = gs.frames[gs.activeFrame];
 	VkDeviceSize offset = (sf.dynamicOffset + alignment - 1) & ~(alignment - 1);
-	if(offset + size > sf.dynamicCapacity){
+	const VkDeviceSize required = advanceSize > minTailSize ? advanceSize : minTailSize;
+	if(offset + required > sf.dynamicCapacity){
 		if(!sf.dynamicOverflowReported){
 			VKERR("dynamic buffer exhausted at %llu bytes; immediate-mode "
 			      "geometry will be dropped this frame",
@@ -2563,8 +2650,15 @@ allocateDynamic(VkDeviceSize size, VkDeviceSize alignment, VkBuffer *bufferOut,
 	*bufferOut = sf.dynamicBuffer;
 	*offsetOut = offset;
 	*mappedOut = sf.dynamicMapped + offset;
-	sf.dynamicOffset = offset + size;
+	sf.dynamicOffset = offset + advanceSize;
 	return 1;
+}
+
+bool32
+allocateDynamic(VkDeviceSize size, VkDeviceSize alignment, VkBuffer *bufferOut,
+                VkDeviceSize *offsetOut, void **mappedOut)
+{
+	return allocateDynamicWithTail(size, size, alignment, bufferOut, offsetOut, mappedOut);
 }
 
 bool32

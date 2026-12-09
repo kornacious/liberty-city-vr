@@ -67,6 +67,7 @@ struct State {
   VkSurfaceKHR surface{};
   VkSwapchainKHR swapchain{};
   VkRenderPass pass{};
+  VkPipelineCache pipelineCache{};
   VkPipeline mirror{}, ui{}, overlay{};
   VkDescriptorSetLayout descriptors{};
   VkDescriptorPool descriptorPool{};
@@ -237,7 +238,7 @@ VkPipeline Pipeline(int kind) {
   info.layout = g.layout;
   info.renderPass = g.pass;
   VkPipeline result{};
-  auto status = vkCreateGraphicsPipelines(g.device, VK_NULL_HANDLE, 1, &info,
+  auto status = vkCreateGraphicsPipelines(g.device, g.pipelineCache, 1, &info,
                                           nullptr, &result);
   vkDestroyShaderModule(g.device, vertex, nullptr);
   vkDestroyShaderModule(g.device, fragment, nullptr);
@@ -552,6 +553,11 @@ bool InitializeGpu(VkInstance instance, VkPhysicalDevice physical,
   layout.pPushConstantRanges = &push;
   Check(vkCreatePipelineLayout(device, &layout, nullptr, &g.layout),
         "pipeline layout");
+  VkPipelineCacheCreateInfo cacheInfo{
+      VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  if (vkCreatePipelineCache(device, &cacheInfo, nullptr, &g.pipelineCache) !=
+      VK_SUCCESS)
+    g.pipelineCache = VK_NULL_HANDLE;
   VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
   sampler.addressModeU = sampler.addressModeV = sampler.addressModeW =
@@ -953,6 +959,8 @@ void ShutdownGpu() {
     vkDestroyDescriptorPool(g.device, g.descriptorPool, nullptr);
   if (g.layout)
     vkDestroyPipelineLayout(g.device, g.layout, nullptr);
+  if (g.pipelineCache)
+    vkDestroyPipelineCache(g.device, g.pipelineCache, nullptr);
   if (g.descriptors)
     vkDestroyDescriptorSetLayout(g.device, g.descriptors, nullptr);
   if (g.pool)

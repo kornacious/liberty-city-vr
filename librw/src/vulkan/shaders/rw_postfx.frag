@@ -245,7 +245,27 @@ vec3 ApplyRcas(vec2 uv, vec3 centre)
 	float hitMax = (1.0 - mx) / max(4.0 * (1.0 - mn), 1e-4);
 	float lobe = clamp(-min(hitMin, hitMax), -0.1875, 0.0) * strength;
 	vec3 sharp = (centre + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
+	if(temporal.dropParams.w > 0.5)
+		return max(sharp, vec3(0.0));
 	return clamp(sharp, vec3(0.0), vec3(1.0));
+}
+
+// Optional PCVR HDR bloom halo + soft ACES filmic tonemapping.
+// Driven by temporal.dropParams.w > 0.5 (0.0 on default SDR targets -> zero cost).
+vec3 ApplyHdrBloomAndTonemap(vec2 uv, vec3 colour)
+{
+	if(temporal.dropParams.w <= 0.5)
+		return colour;
+	vec2 stepPx = 2.0 / ImageSize();
+	vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
+	vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
+	vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
+	vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
+	vec3 bc = max(colour - vec3(1.0), vec3(0.0));
+	vec3 bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.35;
+	vec3 x = max(colour + bloom, vec3(0.0));
+	// Soft ACES filmic curve preserving SDR mid-tones while rolling off HDR highlights.
+	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
 vec3 ApplyFxaa(vec2 uv, vec3 middle)
@@ -472,7 +492,7 @@ void main()
 		return;
 	}
 	if(postFx.upscale.z == 5u){
-		vec4 source = vec4(ApplyRcas(uv, ApplyOfficialSgsr2(uv)), 1.0);
+		vec4 source = vec4(ApplyHdrBloomAndTonemap(uv, ApplyRcas(uv, ApplyOfficialSgsr2(uv))), 1.0);
 		if(postFx.mode.x != 1u){
 			StoreBoth(source);
 			return;
@@ -505,6 +525,7 @@ void main()
 		source.rgb = ApplyTemporalStabilizer(uv, source.rgb);
 #endif
 	source.rgb = ApplyRcas(uv, source.rgb);
+	source.rgb = ApplyHdrBloomAndTonemap(uv, source.rgb);
 	if(postFx.mode.x != 1u){
 		StoreBoth(vec4(source.rgb, 1.0));
 		return;

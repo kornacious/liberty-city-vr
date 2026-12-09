@@ -616,7 +616,7 @@ bool32 getPs2AlphaTestEnabled(void);
 // glowStrength additionally draws each light as a soft cloud where the view
 // ray passes near it, so a source reads in the air and not only as a pool on
 // surfaces; zero disables the term, 0.14 is the tuned baseline.
-enum { MAX_POINT_LIGHTS = 8 };
+enum { MAX_POINT_LIGHTS = 16 };
 struct PointLight
 {
 	float32 position[3];
@@ -658,6 +658,14 @@ void setIm3DWater(bool32 water);
 void setWaterParams(float32 waves, float32 speed, float32 distortion,
                     float32 reflection, float32 sheen, float32 glint,
                     float32 sparks);
+// Optional wet-road puddle reflections (0.0 = off, 1.0 = full rain puddles).
+void setWetRoadStrength(float32 strength);
+float32 getWetRoadStrength(void);
+// Optional PCVR HDR scene colour target (R16G16B16A16_SFLOAT) with soft ACES
+// filmic tonemapping and thresholded headlight/neon bloom in the post pass.
+// Off by default to preserve Quest bandwidth and legacy SDR colour probes.
+void setHdrBloomEnabled(bool32 enabled);
+bool32 getHdrBloomEnabled(void);
 // Culling visualizer. While active every world draw is replaced by a flat
 // debug colour whose index (1 = visible, 2 = frustum-culled, 3 = occluder-
 // culled, 4 = distance/LOD) the caller sets per entity with setDebugTint.

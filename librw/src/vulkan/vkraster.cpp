@@ -11,6 +11,7 @@
 #include "rwvk.h"
 #include "MipQueuePolicy.h"
 #include "rwvkimpl.h"
+#include "vkmem.h"
 
 #define PLUGIN_ID ID_DRIVER
 
@@ -538,30 +539,17 @@ rasterCreate(Raster *raster)
 		return raster;
 	}
 
-	VkMemoryRequirements requirements;
-	vkGetImageMemoryRequirements(gvk.device, native->image, &requirements);
-	uint32 typeIndex = 0;
-	if(!findMemoryType(requirements.memoryTypeBits,
-	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex)){
+	VkDeviceSize allocatedBytes = 0;
+	if(!allocBindDeviceImageMemory(native->image, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+	                               &allocatedBytes)){
 		vkDestroyImage(gvk.device, native->image, nil);
 		native->image = VK_NULL_HANDLE;
 		raster->flags |= Raster::DONTALLOCATE;
 		return raster;
 	}
-
-	VkMemoryAllocateInfo allocInfo = {};
-	allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-	allocInfo.allocationSize = requirements.size;
-	allocInfo.memoryTypeIndex = typeIndex;
-	if(vkAllocateMemory(gvk.device, &allocInfo, nil, &native->memory) != VK_SUCCESS){
-		vkDestroyImage(gvk.device, native->image, nil);
-		native->image = VK_NULL_HANDLE;
-		raster->flags |= Raster::DONTALLOCATE;
-		return raster;
-	}
-	native->memoryBytes = requirements.size;
-	gTextureMemoryUsed += (size_t)requirements.size;
-	vkBindImageMemory(gvk.device, native->image, native->memory, 0);
+	native->memory = VK_NULL_HANDLE;
+	native->memoryBytes = allocatedBytes;
+	gTextureMemoryUsed += (size_t)allocatedBytes;
 
 	VkImageViewCreateInfo viewInfo = {};
 	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -1605,25 +1593,15 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 		return nil;
 	}
 
-	VkMemoryRequirements requirements;
-	vkGetImageMemoryRequirements(gvk.device, native->image, &requirements);
-	uint32 typeIndex = 0;
-	if(!findMemoryType(requirements.memoryTypeBits,
-	                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &typeIndex)){
+	VkDeviceSize allocatedBytes = 0;
+	if(!allocBindDeviceImageMemory(native->image, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+	                               &allocatedBytes)){
 		raster->destroy();
 		return nil;
 	}
-	VkMemoryAllocateInfo allocInfo = {};
-	allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-	allocInfo.allocationSize = requirements.size;
-	allocInfo.memoryTypeIndex = typeIndex;
-	if(vkAllocateMemory(gvk.device, &allocInfo, nil, &native->memory) != VK_SUCCESS){
-		raster->destroy();
-		return nil;
-	}
-	native->memoryBytes = requirements.size;
-	gTextureMemoryUsed += (size_t)requirements.size;
-	vkBindImageMemory(gvk.device, native->image, native->memory, 0);
+	native->memory = VK_NULL_HANDLE;
+	native->memoryBytes = allocatedBytes;
+	gTextureMemoryUsed += (size_t)allocatedBytes;
 
 	VkImageViewCreateInfo viewInfo = {};
 	viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;

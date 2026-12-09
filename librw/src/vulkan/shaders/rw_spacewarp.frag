@@ -24,9 +24,11 @@ layout(set = 0, binding = 1) uniform SpaceWarpUniform {
 	mat4 clipToPrevClip[2];
 	mat4 clipToPrevPlayClip[2];
 	ivec4 dims;   // xy = sceneWidth/Height, zw = swWidth/Height
-	ivec4 flags;  // x = historyValid
+	ivec4 flags;  // x = historyValid, y = hasDynamicMotion
 	vec4 params;  // x = playSpaceRadius (m), y = nearZ (m)
 } sw;
+
+layout(set = 0, binding = 2) uniform sampler2DArray sceneMotion;
 
 layout(location = 0) out vec4 outMotion;
 
@@ -62,6 +64,13 @@ void main()
 	// Meta OpenXR XR_FB_space_warp expects Y-up NDC motion vectors even on
 	// Vulkan (whose clip-space Y grows downward).
 	motion.y = -motion.y;
+	// Override XY with per-object dynamic motion vectors (vehicles/peds) when
+	// the scene pass rendered them into the compact 8x-scaled motion attachment.
+	if(sw.flags.y != 0 && zView >= sw.params.x){
+		vec2 dynNdc = texture(sceneMotion, vec3(uv, float(gl_ViewIndex))).rg * 0.125;
+		if(dot(dynNdc, dynNdc) > 1e-8)
+			motion.xy = vec2(dynNdc.x, -dynNdc.y);
+	}
 	if(any(isnan(motion)) || any(isinf(motion)))
 		motion = vec3(0.0);
 	outMotion = vec4(clamp(motion, vec3(-2.0), vec3(2.0)), 0.0);

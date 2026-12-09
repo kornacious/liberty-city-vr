@@ -152,8 +152,9 @@ skinUninstanceCB(Geometry *, InstanceDataHeader *)
 // the hierarchy is not already local. Mirrors uploadSkinMatrices in
 // gl3skin.cpp, which is the reference for every other backend.
 int32
-buildBoneMatrices(Atomic *a)
+buildBoneMatrices(Atomic *a, int32 *padBonesOut)
 {
+	if(padBonesOut) *padBonesOut = 1;
 	Skin *skin = Skin::get(a->geometry);
 	if(skin == nil)
 		return 0;
@@ -166,6 +167,7 @@ buildBoneMatrices(Atomic *a)
 			skin->numBones : RW_MAX_BONES;
 		for(int32 i = 0; i < count; i++, m++)
 			m->setIdentity();
+		if(padBonesOut) *padBonesOut = count > 0 ? count : 1;
 		return count;
 	}
 
@@ -188,6 +190,10 @@ buildBoneMatrices(Atomic *a)
 
 	const int32 count = hier->numNodes < RW_MAX_BONES ?
 		hier->numNodes : RW_MAX_BONES;
+	const int32 skinBones = skin->numBones < RW_MAX_BONES ?
+		skin->numBones : RW_MAX_BONES;
+	if(padBonesOut)
+		*padBonesOut = skinBones > count ? skinBones : (count > 0 ? count : 1);
 	Matrix *invMats = (Matrix*)skin->inverseMatrices;
 
 	if(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES){
@@ -212,16 +218,20 @@ buildBoneMatrices(Atomic *a)
 // in which case the caller must not draw: a stale offset would pose the model
 // with another atomic's bones.
 bool32
-uploadBoneMatrices(int32 count, uint32 *dynamicOffsetOut)
+uploadBoneMatrices(int32 count, int32 padCount, uint32 *dynamicOffsetOut)
 {
-	// rw::Matrix is 4x3 in memory; the shader reads mat4. Expand into the
-	// destination rather than keeping a second staging copy.
-	const VkDeviceSize blockSize = RW_MAX_BONES*16*sizeof(float32);
+	// Pack each ped's bone upload to the bones the model actually references
+	// (~20 bones = ~1.25 KB instead of 4 KB), while keeping a full 4 KB tail
+	// reservation so the dynamic UBO binding range stays strictly within the
+	// dynamic buffer bounds for Vulkan validation.
+	const int32 usedBones = padCount > count ? padCount : (count > 0 ? count : 1);
+	const VkDeviceSize uboRange = RW_MAX_BONES * 16 * sizeof(float32);
+	const VkDeviceSize usedBytes = (VkDeviceSize)usedBones * 16 * sizeof(float32);
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VkDeviceSize offset = 0;
 	void *mapped = nil;
-	if(!allocateDynamic(blockSize, getBoneBlockAlignment(), &buffer, &offset,
-	                    &mapped))
+	if(!allocateDynamicWithTail(usedBytes, uboRange, getBoneBlockAlignment(),
+	                            &buffer, &offset, &mapped))
 		return 0;
 
 	// The skin path is verified correct: NPCs pose and face exactly as the
@@ -241,9 +251,9 @@ uploadBoneMatrices(int32 count, uint32 *dynamicOffsetOut)
 		dst[12] = src->pos.x;   dst[13] = src->pos.y;
 		dst[14] = src->pos.z;   dst[15] = 1.0f;
 	}
-	// Unused slots are identity, so a stray index poses the vertex at its bind
-	// position instead of collapsing it to the origin.
-	for(int32 i = count; i < RW_MAX_BONES; i++, dst += 16){
+	// Only pad up to skin->numBones (when skin > hierarchy); never waste ~2.7 KB
+	// zero-filling unreferenced bone slots.
+	for(int32 i = count; i < usedBones; i++, dst += 16){
 		memset(dst, 0, 16*sizeof(float32));
 		dst[0] = dst[5] = dst[10] = dst[15] = 1.0f;
 	}
@@ -259,9 +269,10 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	   header->ibo == VK_NULL_HANDLE)
 		return;
 
-	const int32 boneCount = buildBoneMatrices(atomic);
+	int32 padBones = 1;
+	const int32 boneCount = buildBoneMatrices(atomic, &padBones);
 	uint32 dynamicOffset = 0;
-	if(!uploadBoneMatrices(boneCount, &dynamicOffset))
+	if(!uploadBoneMatrices(boneCount, padBones, &dynamicOffset))
 		return;
 
 	drawAtomicMeshes(atomic, header, SHADER_SKIN, &dynamicOffset);
