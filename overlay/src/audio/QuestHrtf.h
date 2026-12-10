@@ -22,6 +22,7 @@ struct Ring { int count, offset; };
 
 struct Filter {
     float ear[2][Taps] = {};
+    uint32_t version = 0;
     bool active = false;
 };
 
@@ -88,8 +89,10 @@ inline float Coefficient(const Ring &ring, int azimuth, int ear, int tap)
 inline void Build(Filter &filter, float left, float forward, float up, bool spatial)
 {
     const double horizontal = std::hypot(double(left), double(forward));
+    const double distance = std::hypot(horizontal, double(up));
     filter.active = spatial && std::isfinite(horizontal) && std::isfinite(up) &&
-        std::hypot(horizontal, double(up)) > 0.01;
+        distance > 0.01;
+    filter.version++;
     if(!filter.active) return;
     constexpr double Degrees = 57.29577951308232;
     double azimuth = std::atan2(-double(left), double(forward)) * Degrees;
@@ -101,6 +104,16 @@ inline void Build(Filter &filter, float left, float forward, float up, bool spat
     const QuestHrtfProfiles::HrtfHeadProfile profile = GetHeadProfile();
     const bool useCustom = (profile == QuestHrtfProfiles::HRTF_PROFILE_CUSTOM) && HasCustomTable();
     const float timeScale = QuestHrtfProfiles::TimeScaleForProfile(profile);
+    // Subtle near-field ILD boost (< 1.4 m): intimate close-range sounds gain
+    // extra head-shadow contrast between the nearer and farther ear.
+    float earGain[2] = { 1.0f, 1.0f };
+    if(distance < 1.4 && distance > 0.05){
+        const float nearFactor = float((1.4 - distance) / 1.35);
+        const float lateral = float(std::max(-1.0, std::min(1.0, double(left) / distance)));
+        const float bias = nearFactor * lateral * 0.18f;
+        earGain[0] = 1.0f + bias; // left ear (LEFT-positive)
+        earGain[1] = 1.0f - bias; // right ear
+    }
     for(int ear = 0; ear < 2; ++ear){
         float rawTaps[Taps];
         for(int tap = 0; tap < Taps; ++tap){
@@ -117,10 +130,11 @@ inline void Build(Filter &filter, float left, float forward, float up, bool spat
             }
             rawTaps[tap] = values[0] + (values[1] - values[0]) * vertical;
         }
+        const float gain = earGain[ear];
         for(int tap = 0; tap < Taps; ++tap){
             // Reverse the FIR to convolve contiguous, aligned history with SIMD.
             filter.ear[ear][Taps - 1 - tap] =
-                QuestHrtfProfiles::SampleScaledTap(rawTaps, Taps, tap, timeScale);
+                QuestHrtfProfiles::SampleScaledTap(rawTaps, Taps, tap, timeScale) * gain;
         }
     }
 }
@@ -129,6 +143,8 @@ struct History {
     float samples[HistorySize * 2] = {};
     Filter current;
     uint32_t revision = ~uint32_t(0);
+    uint32_t lastTargetVersion = ~uint32_t(0);
+    int settleRemaining = 0;
     int cursor = 0;
 
     void Reset(uint32_t nextRevision, const Filter &filter)
@@ -136,6 +152,8 @@ struct History {
         memset(samples, 0, sizeof(samples));
         current = filter;
         revision = nextRevision;
+        lastTargetVersion = filter.version;
+        settleRemaining = 0;
         cursor = 0;
     }
 
@@ -143,39 +161,70 @@ struct History {
     {
         samples[cursor] = samples[cursor + HistorySize] = sample;
         const float *input = samples + cursor + HistorySize - Taps + 1;
+        if(target.version != lastTargetVersion){
+            lastTargetVersion = target.version;
+            // ~25 ms settling window at 48 kHz (5x the 5 ms smoothing tau).
+            // Once settled, stationary voices skip all 288 tap writes per sample.
+            settleRemaining = 1200;
+        }
+        const bool smoothingActive = settleRemaining > 0;
         float output[2] = {};
-        for(int ear = 0; ear < 2; ++ear){
-            // Smooth moving filters over approximately 5 ms. This preserves
-            // playback history across bearing changes without zipper clicks.
+        if(smoothingActive){
+            --settleRemaining;
+            for(int ear = 0; ear < 2; ++ear){
 #if defined(__aarch64__)
-            float32x4_t sum = vdupq_n_f32(0);
-            for(int tap = 0; tap < Taps; tap += 4){
-                float32x4_t coeff = vld1q_f32(current.ear[ear] + tap);
-                const float32x4_t goal = vld1q_f32(target.ear[ear] + tap);
-                coeff = vmlaq_n_f32(coeff, vsubq_f32(goal, coeff), 1.0f / 240.0f);
-                vst1q_f32(current.ear[ear] + tap, coeff);
-                sum = vmlaq_f32(sum, coeff, vld1q_f32(input + tap));
-            }
-            output[ear] = vaddvq_f32(sum);
+                float32x4_t sum = vdupq_n_f32(0);
+                for(int tap = 0; tap < Taps; tap += 4){
+                    float32x4_t coeff = vld1q_f32(current.ear[ear] + tap);
+                    const float32x4_t goal = vld1q_f32(target.ear[ear] + tap);
+                    coeff = vmlaq_n_f32(coeff, vsubq_f32(goal, coeff), 1.0f / 240.0f);
+                    vst1q_f32(current.ear[ear] + tap, coeff);
+                    sum = vmlaq_f32(sum, coeff, vld1q_f32(input + tap));
+                }
+                output[ear] = vaddvq_f32(sum);
 #elif defined(__SSE2__) || defined(_M_X64)
-            __m128 sum = _mm_setzero_ps();
-            const __m128 smoothing = _mm_set1_ps(1.0f / 240.0f);
-            for(int tap = 0; tap < Taps; tap += 4){
-                __m128 coeff = _mm_loadu_ps(current.ear[ear] + tap);
-                const __m128 goal = _mm_loadu_ps(target.ear[ear] + tap);
-                coeff = _mm_add_ps(coeff, _mm_mul_ps(_mm_sub_ps(goal, coeff), smoothing));
-                _mm_storeu_ps(current.ear[ear] + tap, coeff);
-                sum = _mm_add_ps(sum, _mm_mul_ps(coeff, _mm_loadu_ps(input + tap)));
-            }
-            const __m128 pairs = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
-            output[ear] = _mm_cvtss_f32(_mm_add_ss(pairs, _mm_shuffle_ps(pairs, pairs, 0x55)));
+                __m128 sum = _mm_setzero_ps();
+                const __m128 smoothing = _mm_set1_ps(1.0f / 240.0f);
+                for(int tap = 0; tap < Taps; tap += 4){
+                    __m128 coeff = _mm_loadu_ps(current.ear[ear] + tap);
+                    const __m128 goal = _mm_loadu_ps(target.ear[ear] + tap);
+                    coeff = _mm_add_ps(coeff, _mm_mul_ps(_mm_sub_ps(goal, coeff), smoothing));
+                    _mm_storeu_ps(current.ear[ear] + tap, coeff);
+                    sum = _mm_add_ps(sum, _mm_mul_ps(coeff, _mm_loadu_ps(input + tap)));
+                }
+                const __m128 pairs = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
+                output[ear] = _mm_cvtss_f32(_mm_add_ss(pairs, _mm_shuffle_ps(pairs, pairs, 0x55)));
 #else
-            for(int tap = 0; tap < Taps; ++tap){
-                float &coeff = current.ear[ear][tap];
-                coeff += (target.ear[ear][tap] - coeff) / 240.0f;
-                output[ear] += coeff * input[tap];
-            }
+                for(int tap = 0; tap < Taps; ++tap){
+                    float &coeff = current.ear[ear][tap];
+                    coeff += (target.ear[ear][tap] - coeff) / 240.0f;
+                    output[ear] += coeff * input[tap];
+                }
 #endif
+            }
+            if(settleRemaining == 0)
+                current = target;
+        }else{
+            // Fast stationary path: read-only SIMD dot product (zero tap writes).
+            for(int ear = 0; ear < 2; ++ear){
+#if defined(__aarch64__)
+                float32x4_t sum = vdupq_n_f32(0);
+                for(int tap = 0; tap < Taps; tap += 4){
+                    sum = vmlaq_f32(sum, vld1q_f32(current.ear[ear] + tap), vld1q_f32(input + tap));
+                }
+                output[ear] = vaddvq_f32(sum);
+#elif defined(__SSE2__) || defined(_M_X64)
+                __m128 sum = _mm_setzero_ps();
+                for(int tap = 0; tap < Taps; tap += 4){
+                    sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(current.ear[ear] + tap), _mm_loadu_ps(input + tap)));
+                }
+                const __m128 pairs = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
+                output[ear] = _mm_cvtss_f32(_mm_add_ss(pairs, _mm_shuffle_ps(pairs, pairs, 0x55)));
+#else
+                for(int tap = 0; tap < Taps; ++tap)
+                    output[ear] += current.ear[ear][tap] * input[tap];
+#endif
+            }
         }
         cursor = (cursor + 1) % HistorySize;
         left = output[0];

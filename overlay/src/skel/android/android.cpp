@@ -61,6 +61,8 @@
 #include "ModelIndices.h"
 #include "ModelInfo.h"
 #include "Vehicle.h"
+#include "Automobile.h"
+#include "HandlingMgr.h"
 #include "VehicleModelInfo.h"
 #include "World.h"
 #include "Draw.h"
@@ -1732,8 +1734,27 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		!vehicleTransition &&
 		player->m_pMyVehicle != nil &&
 		!thirdPersonVehicle;
-	QuestAudio::SetCabinOcclusion(
-		gVrInVehicle && !player->m_pMyVehicle->IsBoat() && !player->m_pMyVehicle->IsBike());
+	{
+		bool closedCabin = false;
+		if(gVrInVehicle && player->m_pMyVehicle != nil &&
+		   !player->m_pMyVehicle->IsBoat() && !player->m_pMyVehicle->IsBike()){
+			CVehicle *veh = player->m_pMyVehicle;
+			const int model = veh->GetModelIndex();
+			const bool openTop =
+				model == MI_BANSHEE || model == MI_BFINJECT ||
+				model == MI_STALLION || model == MI_DODO ||
+				(veh->pHandling != nil && (veh->pHandling->Flags & HANDLING_NO_DOORS) != 0);
+			bool missingDoor = false;
+			if(veh->IsCar()){
+				CAutomobile *car = static_cast<CAutomobile *>(veh);
+				missingDoor =
+					car->Damage.GetDoorStatus(DOOR_FRONT_LEFT) == DOOR_STATUS_MISSING ||
+					car->Damage.GetDoorStatus(DOOR_FRONT_RIGHT) == DOOR_STATUS_MISSING;
+			}
+			closedCabin = !openTop && !missingDoor;
+		}
+		QuestAudio::SetCabinOcclusion(closedCabin);
+	}
 	UpdateQuestVehicleSeatRecenter(player,
 		gVrInVehicle && !trainPassenger && !vehicleTransition && playerVehicleState == PED_DRIVING &&
 		!FrontEndMenuManager.m_bGameNotLoaded && !FrontEndMenuManager.m_bWantToRestart &&
@@ -2756,6 +2777,13 @@ CapturePad(RwInt32 padID)
 				walkNorm, turnNorm, latNorm, vehicle != nil) : 0.0f;
 		gComfortVignetteCurrent = VrComfortVignette::SmoothStep(gComfortVignetteCurrent, targetVig, dt);
 		rw::vulkan::setComfortVignette(gComfortVignetteCurrent);
+		// Subtle <120 Hz sub-bass / explosion audio-haptic rumble on controllers.
+		const float bassImpulse = QuestAudio::ConsumeSubBassHapticLevel();
+		if(gameplayActive && bassImpulse > 0.08f){
+			const float amp = clamp(0.06f + bassImpulse * 0.22f, 0.06f, 0.28f);
+			androidgame::TriggerHapticPulse(0, amp, 65.0f, 36.0f);
+			androidgame::TriggerHapticPulse(1, amp, 65.0f, 36.0f);
+		}
 	}
 	// Every mapped button goes through the binding table, so the CONTROLS page
 	// can move it on foot. Trigger and grip routing is the desktop VR layer's

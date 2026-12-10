@@ -48,6 +48,7 @@ struct AndroidChannel {
 	uint32 loopCount = 1;
 	uint32 baseFrequency = DIGITALRATE;
 	uint32 frequency = DIGITALRATE;
+	uint32 rawVolume = MAX_VOLUME;
 	uint32 volume = MAX_VOLUME;
 	uint32 pan = 63;
 	float x = 0.0f, y = 0.0f, z = 0.0f;
@@ -57,8 +58,11 @@ struct AndroidChannel {
 	float occlusion = 0.0f;
 	QuestHrtf::Filter filter;
 	bool spatial = true;
+	bool reverb = false;
+	bool isCutsceneDucked = false;
 	bool sourceEnded = false;
 	uint32 tailFrames = 0;
+	uint32 stopFadeFrames = 0;
 	double cursor = 0.0;
 	uint32 revision = 0;
 	bool valid = false;
@@ -66,10 +70,21 @@ struct AndroidChannel {
 };
 
 static AndroidChannel gChannels[MAXCHANNELS + MAX2DCHANNELS];
-// Only the AAudio callback touches convolution history. Control updates never
-// copy it back or reset it while a burst is in flight.
+// Persistent audio-thread-only mix snapshot (avoids 57 KB stack allocation on
+// every RT callback burst).
+static AndroidChannel gMixSnapshot[MAXCHANNELS + MAX2DCHANNELS];
+// Only the AAudio/SDL callback touches convolution, LPF, reverb, and sub-bass state.
 static QuestHrtf::History gHrtfHistory[MAXCHANNELS + MAX2DCHANNELS];
 static QuestAudioDsp::OnePoleLowPass gOcclusionLpf[MAXCHANNELS + MAX2DCHANNELS];
+static QuestAudioDsp::StereoFdnReverb gRoomReverb;
+static QuestAudioDsp::SubBassHapticDetector gSubBassHaptic;
+static std::atomic<float> gReverbProbe[5] = { 50.0f, 50.0f, 50.0f, 50.0f, 50.0f };
+static std::atomic<uint32_t> gReverbProbeVersion{0};
+static uint32_t gReverbAppliedVersion = 0;
+static std::atomic<float> gPendingSubBassHaptic{0.0f};
+static std::atomic<bool> gMonoMode{false};
+static std::atomic<bool> gDialogueActive{false};
+static float gSfxDialogueDuckGain = 1.0f;
 static std::atomic<bool> gCabinOccluded{false};
 static std::atomic<bool> gDashboardRadio3D{false};
 static std::atomic<float> gDashboardRadioLeft{1.0f};
@@ -95,13 +110,9 @@ clampSample(int value)
 }
 
 static void
-updateSpatialization(AndroidChannel &channel)
+updateDistanceGainOnly(AndroidChannel &channel)
 {
-	// EXTERNAL_3D_SOUND supplies emitting volume, not distance-scaled volume.
-	// Keep that gain separate so movement/range changes never compound a fade.
 	channel.distanceGain = 0.0f;
-	channel.pan = 63;
-	channel.filter.active = false;
 	if(!std::isfinite(channel.x) || !std::isfinite(channel.y) ||
 	   !std::isfinite(channel.z) || !std::isfinite(channel.minDistance) ||
 	   !std::isfinite(channel.maxDistance) || channel.maxDistance <= 0.0f)
@@ -110,13 +121,24 @@ updateSpatialization(AndroidChannel &channel)
 		double(channel.y) * channel.y + double(channel.z) * channel.z);
 	const double maximum = channel.maxDistance;
 	const double minimum = std::max(0.0, std::min(maximum, double(channel.minDistance)));
-	// Use the game's quadratic falloff, with the backend's supplied near range.
-	// Equal/reversed ranges become a hard cutoff without dividing by zero.
 	if(distance < maximum){
 		const double gain = distance <= minimum ? 1.0 :
 			(maximum - distance) / (maximum - minimum);
 		channel.distanceGain = float(gain * gain);
 	}
+}
+
+static void
+updatePanAndDistanceLocked(AndroidChannel &channel)
+{
+	// EXTERNAL_3D_SOUND supplies emitting volume, not distance-scaled volume.
+	// Keep that gain separate so movement/range changes never compound a fade.
+	updateDistanceGainOnly(channel);
+	channel.pan = 63;
+	if(!std::isfinite(channel.x) || !std::isfinite(channel.y) || !std::isfinite(channel.z))
+		return;
+	const double distance = std::sqrt(double(channel.x) * channel.x +
+		double(channel.y) * channel.y + double(channel.z) * channel.z);
 	// Pan by direction, independently of the attenuation radius. Frontend
 	// stereo pairs use positions at +/-1000 with a 100000-unit radius: dividing
 	// by that radius collapses both halves to the centre and blends their phase.
@@ -125,25 +147,58 @@ updateSpatialization(AndroidChannel &channel)
 	const float normal = distance > 0.01 ?
 		float(std::max(-1.0, std::min(1.0, channel.x / distance))) : 0.0f;
 	channel.pan = uint32(std::max(0.0f, std::min(127.0f, 63.0f + normal * 64.0f)));
-	QuestHrtf::Build(channel.filter, channel.x, channel.y, channel.z, channel.spatial);
+}
+
+static inline uint32
+wrapSampleIndex(int64 idx, uint32 loopStart, uint32 loopEnd, uint32 loopCount)
+{
+	if(idx < 0)
+		return 0;
+	const uint32 u = uint32(idx);
+	if(u < loopEnd)
+		return u;
+	if(loopCount != 1 && loopStart < loopEnd)
+		return loopStart + ((u - loopEnd) % (loopEnd - loopStart));
+	return loopEnd > 0 ? loopEnd - 1 : 0;
 }
 
 static void
 mixBlock(int32_t *mix, int32_t numFrames)
 {
-	// Never hold the control mutex while mixing a complete AAudio burst.  The
-	// game thread updates several channel properties every frame; keeping this
-	// mutex across all channels and samples could stall DMAudio.Service for a
-	// whole callback.  Snapshotting makes both critical sections tiny without
-	// dropping or repeating an entire burst when an update happens concurrently.
-	AndroidChannel channels[MAXCHANNELS + MAX2DCHANNELS];
+	// Never hold the control mutex while mixing a complete AAudio burst.
+	// Copy into a persistent audio-thread-only snapshot (no 57 KB stack frame).
 	{
 		std::lock_guard<std::mutex> lock(gMixerMutex);
-		memcpy(channels, gChannels, sizeof(channels));
+		memcpy(gMixSnapshot, gChannels, sizeof(gMixSnapshot));
 	}
 
-	for(size_t channelIndex = 0; channelIndex < ARRAY_SIZE(channels); ++channelIndex){
-		AndroidChannel &channel = channels[channelIndex];
+	// Refresh FDN room reverb parameters if the 5-ray acoustic probe updated.
+	const uint32_t probeVer = gReverbProbeVersion.load(std::memory_order_acquire);
+	if(probeVer != gReverbAppliedVersion){
+		gReverbAppliedVersion = probeVer;
+		float probe[5];
+		for(int i = 0; i < 5; ++i)
+			probe[i] = gReverbProbe[i].load(std::memory_order_relaxed);
+		gRoomReverb.ConfigureFromProbe(probe);
+	}
+
+	const bool monoMode = gMonoMode.load(std::memory_order_relaxed);
+	const bool dialogueNow = gDialogueActive.load(std::memory_order_relaxed);
+	const float targetDuck = dialogueNow ? 0.53f : 1.0f;
+	gSfxDialogueDuckGain += (targetDuck - gSfxDialogueDuckGain) * (dialogueNow ? 0.12f : 0.04f);
+	const float sfxDuck = gSfxDialogueDuckGain;
+
+	// Reverb stereo send buffer (audio-thread-only static to stay off the RT stack).
+	static float gReverbSendL[1024];
+	static float gReverbSendR[1024];
+	const bool reverbActive = gRoomReverb.IsActive();
+	if(reverbActive){
+		std::fill_n(gReverbSendL, numFrames, 0.0f);
+		std::fill_n(gReverbSendR, numFrames, 0.0f);
+	}
+
+	for(size_t channelIndex = 0; channelIndex < ARRAY_SIZE(gMixSnapshot); ++channelIndex){
+		AndroidChannel &channel = gMixSnapshot[channelIndex];
 		if(!channel.playing || !channel.valid || channel.frameCount == 0)
 			continue;
 		QuestHrtf::History &history = gHrtfHistory[channelIndex];
@@ -152,21 +207,26 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			history.Reset(channel.revision, channel.filter);
 			lpf.Reset();
 		}
-		float effectiveOcclusion = channel.spatial ? channel.occlusion : 0.0f;
+		// Keep wall/cabin occlusion (LPF + broadband gain) separate from pure-LPF
+		// distance air absorption so far sources roll off treble without double-attenuating.
+		float wallOcclusion = channel.spatial ? channel.occlusion : 0.0f;
+		float airAlpha = 1.0f;
 		if(channel.spatial){
 			const float distSq = channel.x * channel.x + channel.y * channel.y + channel.z * channel.z;
 			if(gCabinOccluded.load(std::memory_order_relaxed) && distSq > 1.8f * 1.8f)
-				effectiveOcclusion = std::max(effectiveOcclusion, 0.55f);
+				wallOcclusion = std::max(wallOcclusion, 0.55f);
 			if(distSq > 35.0f * 35.0f)
-				effectiveOcclusion = std::max(effectiveOcclusion, QuestAudioDsp::ComputeDistanceAirAbsorption(std::sqrt(distSq)));
+				airAlpha = QuestAudioDsp::ComputeAirAbsorptionAlpha(std::sqrt(distSq), float(gOutputRate));
 		}
 		const QuestAudioDsp::OcclusionParams occ =
-			QuestAudioDsp::ComputeOcclusionParams(effectiveOcclusion, float(gOutputRate));
+			QuestAudioDsp::ComputeOcclusionParams(wallOcclusion, float(gOutputRate));
+		const float finalLpfAlpha = std::min(occ.alpha, airAlpha);
 
 		const int16_t *samples = reinterpret_cast<const int16_t *>(
 			gRawSamples + gAndroidSampleTable[channel.sample].nOffset);
 
-		const float volume = float(channel.volume) / float(MAX_VOLUME) * channel.distanceGain;
+		const float duckMul = channel.spatial ? sfxDuck : 1.0f;
+		const float volume = float(channel.volume) / float(MAX_VOLUME) * channel.distanceGain * duckMul;
 		const float leftPan = channel.pan <= 63 ? 1.0f :
 			float(127 - channel.pan) / 64.0f;
 		const float rightPan = channel.pan >= 63 ? 1.0f :
@@ -177,6 +237,7 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			channel.loopEnd > channel.frameCount ?
 			channel.frameCount : channel.loopEnd;
 		uint32 loopStart = std::min(channel.loopStart, loopEnd);
+		const bool sendReverb = reverbActive && channel.reverb && channel.spatial;
 
 		for(int32 frame = 0; frame < numFrames; ++frame){
 			uint32 index = uint32(channel.cursor);
@@ -200,35 +261,70 @@ mixBlock(int32_t *mix, int32_t numFrames)
 				}
 			}
 
-			// SDT effects use many rates (some frontend sounds are only 6 kHz).
-			// Interpolate at the fractional source position instead of holding
-			// each value for several output frames, which adds strong images to
-			// low-rate sounds on the headset's 48 kHz output. Keep the cursor in
-			// source frames so game-requested pitch and duration stay unchanged.
+			// 4-point Catmull-Rom / Hermite cubic resampling cleans up high-frequency
+			// imaging artifacts in 6-22 kHz GTA III SFX before KEMAR pinna filtering.
 			float sample = 0.0f;
 			if(!channel.sourceEnded){
-				uint32 next = index + 1;
-				if(next >= loopEnd)
-					next = channel.loopCount != 1 && loopStart < loopEnd ? loopStart : index;
-				const double fraction = channel.cursor - double(index);
-				sample = float(samples[index] +
-					(samples[next] - samples[index]) * fraction);
+				const uint32 idxM1 = (index > 0) ? (index - 1) :
+					(channel.loopCount != 1 && loopStart < loopEnd ? loopEnd - 1 : 0);
+				const uint32 idx1 = wrapSampleIndex(int64(index) + 1, loopStart, loopEnd, channel.loopCount);
+				const uint32 idx2 = wrapSampleIndex(int64(index) + 2, loopStart, loopEnd, channel.loopCount);
+				const float frac = float(channel.cursor - double(index));
+				sample = QuestAudioDsp::HermiteInterpolate(
+					float(samples[idxM1]), float(samples[index]),
+					float(samples[idx1]), float(samples[idx2]), frac);
 			}
-			if(occ.alpha < 0.9999f)
-				sample = lpf.Process(sample, occ.alpha) * occ.gain;
+			// Always update the 1-pole LPF state (even when alpha == 1.0) to eliminate
+			// threshold clicks at 1.8 m cabin / 35 m air absorption boundaries.
+			sample = lpf.Process(sample, finalLpfAlpha) * occ.gain;
+
+			// 3 ms de-zippering fade-out on StopChannel prevents abrupt mute clicks.
+			float stopFade = 1.0f;
+			if(channel.stopFadeFrames > 0){
+				stopFade = float(channel.stopFadeFrames) / 144.0f;
+				if(--channel.stopFadeFrames == 0){
+					channel.playing = false;
+					break;
+				}
+			}
+
 			float leftSample = sample * leftPan, rightSample = sample * rightPan;
 			if(channel.filter.active)
 				history.Process(sample, channel.filter, leftSample, rightSample);
-			const int left = int(leftSample * volume);
-			const int right = int(rightSample * volume);
-			mix[frame * 2] += left;
-			mix[frame * 2 + 1] += right;
+			if(monoMode){
+				const float m = 0.5f * (leftSample + rightSample);
+				leftSample = m;
+				rightSample = m;
+			}
+			const float finalVol = volume * stopFade;
+			const float lOut = leftSample * finalVol;
+			const float rOut = rightSample * finalVol;
+			mix[frame * 2] += int32_t(lOut);
+			mix[frame * 2 + 1] += int32_t(rOut);
+			if(sendReverb){
+				gReverbSendL[frame] += lOut;
+				gReverbSendR[frame] += rOut;
+			}
 			if(!channel.sourceEnded)
 				channel.cursor += step;
 			else if(--channel.tailFrames == 0){
 				channel.playing = false;
 				break;
 			}
+		}
+	}
+
+	if(reverbActive){
+		for(int32 frame = 0; frame < numFrames; ++frame){
+			float wetL = 0.0f, wetR = 0.0f;
+			gRoomReverb.Process(gReverbSendL[frame], gReverbSendR[frame], wetL, wetR);
+			if(monoMode){
+				const float m = 0.5f * (wetL + wetR);
+				wetL = m;
+				wetR = m;
+			}
+			mix[frame * 2] += int32_t(wetL);
+			mix[frame * 2 + 1] += int32_t(wetR);
 		}
 	}
 
@@ -239,7 +335,7 @@ mixBlock(int32_t *mix, int32_t numFrames)
 		std::lock_guard<std::mutex> lock(gMixerMutex);
 		for(size_t i = 0; i < ARRAY_SIZE(gChannels); ++i){
 			AndroidChannel &live = gChannels[i];
-			const AndroidChannel &mixed = channels[i];
+			const AndroidChannel &mixed = gMixSnapshot[i];
 			if(live.revision != mixed.revision || !live.valid)
 				continue;
 			live.cursor = mixed.cursor;
@@ -247,6 +343,7 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			live.playing = mixed.playing;
 			live.sourceEnded = mixed.sourceEnded;
 			live.tailFrames = mixed.tailFrames;
+			live.stopFadeFrames = mixed.stopFadeFrames;
 		}
 	}
 }
@@ -257,15 +354,28 @@ audioCallback(void *, void *audioData, int32_t numFrames)
 	int16_t *output = static_cast<int16_t *>(audioData);
 	constexpr int32_t BlockFrames = 1024;
 	int32_t mix[BlockFrames * 2];
+	float peakBass = 0.0f;
 	while(numFrames > 0){
 		const int32_t frames = std::min(numFrames, BlockFrames);
 		std::fill_n(mix, frames * 2, 0);
 		mixBlock(mix, frames);
 		// Opposite-polarity voices can cancel even after a partial sum overloads.
-		// Apply soft-knee limiting above -2.5 dBFS to avoid harsh digital clipping.
-		for(int32_t i = 0; i < frames * 2; ++i)
-			*output++ = QuestAudioDsp::SoftClipSample(mix[i]);
+		// Apply soft-knee limiting above -2.5 dBFS and feed <120 Hz audio-haptic detector.
+		for(int32_t f = 0; f < frames; ++f){
+			const int16_t l = QuestAudioDsp::SoftClipSample(mix[f * 2]);
+			const int16_t r = QuestAudioDsp::SoftClipSample(mix[f * 2 + 1]);
+			*output++ = l;
+			*output++ = r;
+			const float monoNorm = (float(l) + float(r)) * (0.5f / 32768.0f);
+			const float bass = gSubBassHaptic.ProcessSample(monoNorm);
+			if(bass > peakBass)
+				peakBass = bass;
+		}
 		numFrames -= frames;
+	}
+	if(peakBass > 0.0f){
+		float prev = gPendingSubBassHaptic.load(std::memory_order_relaxed);
+		while(peakBass > prev && !gPendingSubBassHaptic.compare_exchange_weak(prev, peakBass, std::memory_order_relaxed)){}
 	}
 	return 0;
 }
@@ -354,6 +464,14 @@ applyStreamVolume(uint8 stream)
 		left = std::min(1.0f, std::max(0.0f, left * gDashboardRadioLeft.load(std::memory_order_relaxed)));
 		right = std::min(1.0f, std::max(0.0f, right * gDashboardRadioRight.load(std::memory_order_relaxed)));
 	}
+	// On Android MediaPlayer, apply ~7 dB ducking to car radio (stream 0) while
+	// mission dialogue (stream 1) is actively playing.
+#ifdef __ANDROID__
+	if(stream == 0 && gDialogueActive.load(std::memory_order_relaxed)){
+		left *= 0.45f;
+		right *= 0.45f;
+	}
+#endif
 	platform::audioSetStreamVolume(stream, left, right);
 }
 
@@ -363,12 +481,29 @@ void
 QuestAudio::SetChannel2D(unsigned int channel, bool is2D)
 {
 	if(channel >= MAXCHANNELS) return;
-	std::lock_guard<std::mutex> lock(gMixerMutex);
-	AndroidChannel &out = gChannels[channel];
-	out.spatial = !is2D;
-	if(is2D)
-		out.occlusion = 0.0f;
-	updateSpatialization(out);
+	float x = 0.0f, y = 0.0f, z = 0.0f;
+	uint32_t prevVersion = 0;
+	{
+		std::lock_guard<std::mutex> lock(gMixerMutex);
+		AndroidChannel &out = gChannels[channel];
+		out.spatial = !is2D;
+		if(is2D)
+			out.occlusion = 0.0f;
+		x = out.x;
+		y = out.y;
+		z = out.z;
+		prevVersion = out.filter.version;
+		updatePanAndDistanceLocked(out);
+	}
+	// Build HRIR filter outside gMixerMutex to avoid stalling the RT audio thread.
+	QuestHrtf::Filter built;
+	built.version = prevVersion;
+	QuestHrtf::Build(built, x, y, z, !is2D);
+	{
+		std::lock_guard<std::mutex> lock(gMixerMutex);
+		if(gChannels[channel].spatial == !is2D)
+			gChannels[channel].filter = built;
+	}
 }
 
 void
@@ -384,6 +519,21 @@ void
 QuestAudio::SetCabinOcclusion(bool closedCabin)
 {
 	gCabinOccluded.store(closedCabin, std::memory_order_relaxed);
+}
+
+void
+QuestAudio::SetRoomReverbProbe(const float distances[5])
+{
+	if(!distances) return;
+	for(int i = 0; i < 5; ++i)
+		gReverbProbe[i].store(distances[i], std::memory_order_relaxed);
+	gReverbProbeVersion.fetch_add(1, std::memory_order_release);
+}
+
+float
+QuestAudio::ConsumeSubBassHapticLevel()
+{
+	return gPendingSubBassHaptic.exchange(0.0f, std::memory_order_relaxed);
 }
 
 void
@@ -520,12 +670,36 @@ cSampleManager::Terminate(void)
 
 bool8 cSampleManager::CheckForAnAudioFileOnCD(void) { return gRawSamples != nullptr; }
 char cSampleManager::GetCDAudioDriveLetter(void) { return '\0'; }
-void cSampleManager::UpdateEffectsVolume(void) {}
-void cSampleManager::SetEffectsMasterVolume(uint8 volume) { m_nEffectsVolume = volume; }
+void cSampleManager::UpdateEffectsVolume(void)
+{
+	std::lock_guard<std::mutex> lock(gMixerMutex);
+	for(size_t i = 0; i < ARRAY_SIZE(gChannels); ++i){
+		AndroidChannel &ch = gChannels[i];
+		if(!ch.valid) continue;
+		uint32 vol = ch.rawVolume;
+		if(ch.isCutsceneDucked)
+			vol >>= 2;
+		vol = m_nEffectsFadeVolume * vol * m_nEffectsVolume >> 14;
+		ch.volume = std::min<uint32>(vol, MAX_VOLUME);
+	}
+}
+void cSampleManager::SetEffectsMasterVolume(uint8 volume)
+{
+	m_nEffectsVolume = volume;
+	UpdateEffectsVolume();
+}
 void cSampleManager::SetMusicMasterVolume(uint8 volume) { m_nMusicVolume = volume; }
-void cSampleManager::SetEffectsFadeVolume(uint8 volume) { m_nEffectsFadeVolume = volume; }
+void cSampleManager::SetEffectsFadeVolume(uint8 volume)
+{
+	m_nEffectsFadeVolume = volume;
+	UpdateEffectsVolume();
+}
 void cSampleManager::SetMusicFadeVolume(uint8 volume) { m_nMusicFadeVolume = volume; }
-void cSampleManager::SetMonoMode(bool8 mode) { m_nMonoMode = mode; }
+void cSampleManager::SetMonoMode(bool8 mode)
+{
+	m_nMonoMode = mode;
+	gMonoMode.store(mode != 0, std::memory_order_relaxed);
+}
 
 bool8
 cSampleManager::LoadSampleBank(uint8 bank)
@@ -575,8 +749,13 @@ uint32 cSampleManager::GetSampleLength(uint32 sample)
 {
 	return sample < TOTAL_AUDIO_SAMPLES ? m_aSamples[sample].nSize / 2 : 0;
 }
-bool8 cSampleManager::UpdateReverb(void) { return false; }
-void cSampleManager::SetChannelReverbFlag(uint32, uint8) {}
+bool8 cSampleManager::UpdateReverb(void) { return true; }
+void cSampleManager::SetChannelReverbFlag(uint32 channel, uint8 reverb)
+{
+	if(channel >= MAXCHANNELS + MAX2DCHANNELS) return;
+	std::lock_guard<std::mutex> lock(gMixerMutex);
+	gChannels[channel].reverb = reverb != 0;
+}
 
 bool8
 cSampleManager::InitialiseChannel(uint32 channel, uint32 sfx, uint8 bank)
@@ -607,24 +786,41 @@ void
 cSampleManager::SetChannelEmittingVolume(uint32 channel, uint32 volume)
 {
 	if(channel >= MAXCHANNELS) return;
-	volume = std::min<uint32>(volume, MAX_VOLUME);
-	if(MusicManager.GetMusicMode() == MUSICMODE_CUTSCENE)
-		volume >>= 2;
-	volume = m_nEffectsFadeVolume * volume * m_nEffectsVolume >> 14;
+	const uint32 raw = std::min<uint32>(volume, MAX_VOLUME);
+	const bool cutscene = MusicManager.GetMusicMode() == MUSICMODE_CUTSCENE;
+	uint32 scaled = cutscene ? (raw >> 2) : raw;
+	scaled = m_nEffectsFadeVolume * scaled * m_nEffectsVolume >> 14;
 	std::lock_guard<std::mutex> lock(gMixerMutex);
-	gChannels[channel].volume = std::min<uint32>(volume, MAX_VOLUME);
+	gChannels[channel].rawVolume = raw;
+	gChannels[channel].isCutsceneDucked = cutscene;
+	gChannels[channel].volume = std::min<uint32>(scaled, MAX_VOLUME);
 }
 
 void
 cSampleManager::SetChannel3DPosition(uint32 channel, float x, float y, float z)
 {
 	if(channel >= MAXCHANNELS) return;
-	std::lock_guard<std::mutex> lock(gMixerMutex);
-	AndroidChannel &out = gChannels[channel];
-	out.x = x;
-	out.y = y;
-	out.z = z;
-	updateSpatialization(out);
+	bool spatial = true;
+	uint32_t prevVersion = 0;
+	{
+		std::lock_guard<std::mutex> lock(gMixerMutex);
+		AndroidChannel &out = gChannels[channel];
+		out.x = x;
+		out.y = y;
+		out.z = z;
+		spatial = out.spatial;
+		prevVersion = out.filter.version;
+		updatePanAndDistanceLocked(out);
+	}
+	// Run 288-tap HRIR interpolation completely outside gMixerMutex so the
+	// real-time AAudio/SDL mixer never waits on game-thread filter builds.
+	QuestHrtf::Filter built;
+	built.version = prevVersion;
+	QuestHrtf::Build(built, x, y, z, spatial);
+	{
+		std::lock_guard<std::mutex> lock(gMixerMutex);
+		gChannels[channel].filter = built;
+	}
 }
 void cSampleManager::SetChannel3DDistances(uint32 channel, float maxDist, float minDist)
 {
@@ -635,15 +831,18 @@ void cSampleManager::SetChannel3DDistances(uint32 channel, float maxDist, float 
 	if(out.maxDistance == maxDist && out.minDistance == minDist) return;
 	out.maxDistance = maxDist;
 	out.minDistance = minDist;
-	updateSpatialization(out);
+	// Distance range changes never alter bearing: recompute distanceGain only.
+	updateDistanceGainOnly(out);
 }
 void cSampleManager::SetChannelVolume(uint32 channel, uint32 volume)
 {
 	if(channel != CHANNEL2D) return;
-	volume = std::min<uint32>(volume, MAX_VOLUME);
-	volume = m_nEffectsFadeVolume * volume * m_nEffectsVolume >> 14;
+	const uint32 raw = std::min<uint32>(volume, MAX_VOLUME);
+	const uint32 scaled = m_nEffectsFadeVolume * raw * m_nEffectsVolume >> 14;
 	std::lock_guard<std::mutex> lock(gMixerMutex);
-	gChannels[channel].volume = std::min<uint32>(volume, MAX_VOLUME);
+	gChannels[channel].rawVolume = raw;
+	gChannels[channel].isCutsceneDucked = false;
+	gChannels[channel].volume = std::min<uint32>(scaled, MAX_VOLUME);
 }
 void cSampleManager::SetChannelPan(uint32 channel, uint32 pan)
 {
@@ -687,6 +886,7 @@ void cSampleManager::StartChannel(uint32 channel)
 		gChannels[channel].cursor = 0.0;
 		gChannels[channel].sourceEnded = false;
 		gChannels[channel].tailFrames = 0;
+		gChannels[channel].stopFadeFrames = 0;
 		gChannels[channel].playing = true;
 		gChannels[channel].revision++;
 	}
@@ -695,8 +895,16 @@ void cSampleManager::StopChannel(uint32 channel)
 {
 	if(channel >= MAXCHANNELS + MAX2DCHANNELS) return;
 	std::lock_guard<std::mutex> lock(gMixerMutex);
-	gChannels[channel].playing = false;
-	gChannels[channel].revision++;
+	AndroidChannel &ch = gChannels[channel];
+	if(ch.playing && ch.stopFadeFrames == 0){
+		// Trigger a 3 ms (144 samples @ 48 kHz) de-zippering fade-out instead of
+		// an abrupt zeroing click. InitialiseChannel / StartChannel still override immediately.
+		ch.stopFadeFrames = 144;
+	}else{
+		ch.playing = false;
+		ch.stopFadeFrames = 0;
+		ch.revision++;
+	}
 }
 
 void cSampleManager::PreloadStreamedFile(uint8 file, uint8 stream)
@@ -780,7 +988,20 @@ bool8 cSampleManager::IsStreamPlaying(uint8 stream)
 	if(stream == 0 && gCustomMusic) return QuestMusic::Playing();
 	return stream < MAX_STREAMS && platform::audioIsStreamPlaying(stream);
 }
-void cSampleManager::Service(void) { QuestMusic::Service(); nNumMP3s = QuestMusic::Available() ? 1 : 0; }
+void cSampleManager::Service(void)
+{
+	QuestMusic::Service();
+	nNumMP3s = QuestMusic::Available() ? 1 : 0;
+	// Track mission dialogue (stream 1) activity for smart radio & background SFX ducking.
+	const bool dialogueNow = platform::audioIsStreamPlaying(1);
+	const bool prevDialogue = gDialogueActive.exchange(dialogueNow, std::memory_order_relaxed);
+#ifdef __ANDROID__
+	if(prevDialogue != dialogueNow)
+		applyStreamVolume(0);
+#else
+	(void)prevDialogue;
+#endif
+}
 
 bool8
 cSampleManager::InitialiseSampleBanks(void)

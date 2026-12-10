@@ -252,7 +252,20 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  }
  
  int32
-@@ -652,7 +697,7 @@ cAudioManager::InterrogateAudioEntities()
+@@ -610,7 +655,12 @@ cAudioManager::ComputeDopplerEffectedFrequency(uint32 oldFreq, float position1,
+ 	if (!TheCamera.Get_Just_Switched_Status() && speedMultiplier != 0.0f) {
+ 		float dist = position2 - position1;
+ 		if (dist != 0.0f) {
++#ifdef AUDIO_ANDROID
++			const float stepScale = Max(0.15f, CTimer::GetTimeStepFix());
++			float speedOfSource = (dist / (m_nTimeSpent * stepScale)) * speedMultiplier;
++#else
+ 			float speedOfSource = (dist / m_nTimeSpent) * speedMultiplier;
++#endif
+ 			if (m_fSpeedOfSound > Abs(speedOfSource)) {
+ 				speedOfSource = Clamp2(speedOfSource, 0.0f, 1.5f);
+ 				newFreq = (oldFreq * m_fSpeedOfSound) / (speedOfSource + m_fSpeedOfSound);
+@@ -652,7 +702,7 @@ cAudioManager::InterrogateAudioEntities()
  }
  
  void
@@ -261,7 +274,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  {
  	uint32 finalPriority;
  	uint8 sampleIndex;
-@@ -679,6 +724,7 @@ cAudioManager::AddSampleToRequestedQueue()
+@@ -679,6 +729,7 @@ cAudioManager::AddSampleToRequestedQueue()
  #endif
  		m_sQueueSample.m_nFinalPriority = finalPriority;
  		m_sQueueSample.m_bIsPlayingFinished = FALSE;
@@ -269,7 +282,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  #ifdef AUDIO_REFLECTIONS
  		if (m_sQueueSample.m_bIs2D) {
  			m_sQueueSample.m_bReflections = FALSE;
-@@ -701,7 +747,7 @@ cAudioManager::AddSampleToRequestedQueue()
+@@ -701,7 +752,7 @@ cAudioManager::AddSampleToRequestedQueue()
  		AddDetailsToRequestedOrderList(sampleIndex);
  #ifdef AUDIO_REFLECTIONS
  		if (bReflections)
@@ -278,7 +291,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  #endif
  	}
  }
-@@ -724,7 +770,7 @@ cAudioManager::AddDetailsToRequestedOrderList(uint8 sample)
+@@ -724,7 +775,7 @@ cAudioManager::AddDetailsToRequestedOrderList(uint8 sample)
  
  #ifdef AUDIO_REFLECTIONS
  void
@@ -287,7 +300,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  {
  	float reflectionDistance;
  	int32 noise;
-@@ -750,7 +796,7 @@ cAudioManager::AddReflectionsToRequestedQueue()
+@@ -750,7 +801,7 @@ cAudioManager::AddReflectionsToRequestedQueue()
  					}
  					m_sQueueSample.m_nPriority += 20;
  					m_sQueueSample.m_vecPos = m_avecReflectionsPos[i];
@@ -296,7 +309,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  				}
  			}
  		}
-@@ -765,7 +811,7 @@ cAudioManager::UpdateReflections()
+@@ -765,7 +816,7 @@ cAudioManager::UpdateReflections()
  	CEntity *ent;
  
  	if (m_FrameCounter % 8 == 0) {
@@ -305,7 +318,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		m_avecReflectionsPos[0] = camPos;
  		m_avecReflectionsPos[0].y += 50.0f;
  		if (CWorld::ProcessLineOfSight(camPos, m_avecReflectionsPos[0], colpoint, ent, true, false, false, true, false, true, true))
-@@ -773,7 +819,7 @@ cAudioManager::UpdateReflections()
+@@ -773,7 +824,7 @@ cAudioManager::UpdateReflections()
  		else
  			m_afReflectionsDistances[0] = 50.0f;
  	} else if ((m_FrameCounter + 1) % 8 == 0) {
@@ -314,7 +327,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		m_avecReflectionsPos[1] = camPos;
  		m_avecReflectionsPos[1].y -= 50.0f;
  		if (CWorld::ProcessLineOfSight(camPos, m_avecReflectionsPos[1], colpoint, ent, true, false, false, true, false, true, true))
-@@ -781,7 +827,7 @@ cAudioManager::UpdateReflections()
+@@ -781,7 +832,7 @@ cAudioManager::UpdateReflections()
  		else
  			m_afReflectionsDistances[1] = 50.0f;
  	} else if ((m_FrameCounter + 2) % 8 == 0) {
@@ -323,7 +336,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		m_avecReflectionsPos[2] = camPos;
  		m_avecReflectionsPos[2].x -= 50.0f;
  		if (CWorld::ProcessLineOfSight(camPos, m_avecReflectionsPos[2], colpoint, ent, true, false, false, true, false, true, true))
-@@ -789,7 +835,7 @@ cAudioManager::UpdateReflections()
+@@ -789,7 +840,7 @@ cAudioManager::UpdateReflections()
  		else
  			m_afReflectionsDistances[2] = 50.0f;
  	} else if ((m_FrameCounter + 3) % 8 == 0) {
@@ -332,7 +345,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		m_avecReflectionsPos[3] = camPos;
  		m_avecReflectionsPos[3].x += 50.0f;
  		if (CWorld::ProcessLineOfSight(camPos, m_avecReflectionsPos[3], colpoint, ent, true, false, false, true, false, true, true))
-@@ -797,7 +843,7 @@ cAudioManager::UpdateReflections()
+@@ -797,11 +848,14 @@ cAudioManager::UpdateReflections()
  		else
  			m_afReflectionsDistances[3] = 50.0f;
  	} else if ((m_FrameCounter + 4) % 8 == 0) {
@@ -341,7 +354,15 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		m_avecReflectionsPos[4] = camPos;
  		m_avecReflectionsPos[4].z += 50.0f;
  		if (CWorld::ProcessVerticalLine(camPos, m_avecReflectionsPos[4].z, colpoint, ent, true, false, false, false, true, false, nil))
-@@ -822,7 +868,7 @@ cAudioManager::AddReleasingSounds()
+ 			m_afReflectionsDistances[4] = colpoint.point.z - camPos.z;
+ 		else
+ 			m_afReflectionsDistances[4] = 50.0f;
+ 	}
++#ifdef AUDIO_ANDROID
++	QuestAudio::SetRoomReverbProbe(m_afReflectionsDistances);
++#endif
+ }
+@@ -822,7 +876,7 @@ cAudioManager::AddReleasingSounds()
  
  	for (uint8 i = 0; i < m_nRequestedCount[queue]; i++) {
  		tSound &sample = m_aRequestedQueue[queue][m_aRequestedOrderList[queue][i]];
@@ -350,7 +371,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  			continue;
  
  		toProcess[i] = FALSE;
-@@ -847,7 +893,7 @@ cAudioManager::AddReleasingSounds()
+@@ -847,7 +901,7 @@ cAudioManager::AddReleasingSounds()
  						sample.m_fDistance = Sqrt(GetDistanceSquared(sample.m_vecPos));
  						if (sample.m_nSampleIndex >= SAMPLEBANK_PED_START && sample.m_nSampleIndex <= SAMPLEBANK_PED_END) { // check if it's ped comment
  							uint8 vol;
@@ -359,7 +380,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  								vol = PED_COMMENT_VOLUME;
  							else
  								vol = PED_COMMENT_VOLUME_BEHIND_WALL;
-@@ -929,7 +975,7 @@ cAudioManager::AddReleasingSounds()
+@@ -929,7 +983,7 @@ cAudioManager::AddReleasingSounds()
  				sample.m_bStatic = FALSE;
  			}
  			memcpy(&m_sQueueSample, &sample, sizeof(tSound));
@@ -368,16 +389,55 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		}
  	}
  }
-@@ -1100,6 +1146,9 @@ cAudioManager::ProcessActiveQueues()
+@@ -1100,6 +1154,17 @@ cAudioManager::ProcessActiveQueues()
  #else
  						if (SampleManager.InitialiseChannel(j, m_asActiveSamples[j].m_nSampleIndex, m_asActiveSamples[j].m_nBankIndex)) {
  #endif
 +#ifdef AUDIO_ANDROID
 +							QuestAudio::SetChannel2D(j, m_asActiveSamples[j].m_bIs2D);
++							if (!m_asActiveSamples[j].m_bIs2D && m_asActiveSamples[j].m_fDistance > 1.5f) {
++								const bool clear = CWorld::GetIsLineOfSightClear(
++									QUEST_AUDIO_POSITION, m_asActiveSamples[j].m_vecPos,
++									true, false, false, false, false, false);
++								QuestAudio::SetChannelOcclusion(j, clear ? 0.0f : 0.72f);
++							} else {
++								QuestAudio::SetChannelOcclusion(j, 0.0f);
++							}
 +#endif
  #ifdef USE_TIME_SCALE_FOR_AUDIO
  							SampleManager.SetChannelFrequency(j, m_asActiveSamples[j].m_nFrequency * timeScale);
  #else
+@@ -1153,6 +1218,31 @@ cAudioManager::ProcessActiveQueues()
+ 	}
+ #endif
+ 
++#ifdef AUDIO_ANDROID
++	{
++		// Budgeted round-robin acoustic occlusion refresh (up to 5 active 3D voices/frame).
++		static uint8 sOcclusionCursor = 0;
++		int checks = 0;
++		for (uint8 step = 0; step < m_nActiveSamples && checks < 5; ++step) {
++			const uint8 idx = (sOcclusionCursor + step) % m_nActiveSamples;
++			const tSound &active = m_asActiveSamples[idx];
++			if (active.m_nSampleIndex == NO_SAMPLE || !active.m_bIsBeingPlayed || active.m_bIs2D)
++				continue;
++			if (active.m_fDistance <= 1.5f) {
++				QuestAudio::SetChannelOcclusion(idx, 0.0f);
++			} else {
++				const bool clear = CWorld::GetIsLineOfSightClear(
++					QUEST_AUDIO_POSITION, active.m_vecPos,
++					true, false, false, false, false, false);
++				QuestAudio::SetChannelOcclusion(idx, clear ? 0.0f : 0.72f);
++			}
++			++checks;
++		}
++		if (m_nActiveSamples > 0)
++			sOcclusionCursor = (sOcclusionCursor + 5) % m_nActiveSamples;
++	}
++#endif
++
+ 	#undef WORKING_VOLUME_FIELD
+ }
 diff --git a/src/audio/AudioManager.h b/src/audio/AudioManager.h
 index 1752c4cdcdeb4f11e513ee31b667a355c55ce984..92dea4bc677603cd261e5944d6e6e2f6a6b9076d 100644
 --- a/src/audio/AudioManager.h
