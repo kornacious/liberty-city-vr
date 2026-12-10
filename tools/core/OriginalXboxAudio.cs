@@ -79,6 +79,8 @@ public sealed class OriginalXboxAudio(ManagerSettings settings, ICommandRunner r
 
     public async Task Prepare(string disc, string stage, string scratch, CancellationToken token)
     {
+        if (string.IsNullOrWhiteSpace(settings.Ffmpeg) || string.IsNullOrWhiteSpace(settings.Ffprobe))
+            throw new IOException("FFmpeg and ffprobe executables are required for Xbox audio conversion.");
         await runner.Run(settings.Ffmpeg, ["-version"], showOutput: false, token: token);
         await runner.Run(settings.Ffprobe, ["-version"], showOutput: false, token: token);
         var audio = Path.Combine(stage, "audio"); Directory.CreateDirectory(audio);
@@ -116,6 +118,8 @@ public sealed class OriginalXboxAudio(ManagerSettings settings, ICommandRunner r
 
     internal async Task ConvertTrack(string sourceRelative, string input, string output, CancellationToken token)
     {
+        if (string.IsNullOrWhiteSpace(settings.Ffmpeg) || string.IsNullOrWhiteSpace(settings.Ffprobe))
+            throw new IOException("FFmpeg and ffprobe executables are required for Xbox audio conversion.");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         var temporary = output + ".partial-" + Guid.NewGuid().ToString("N");
         log.Write("Preparing Xbox audio: " + Path.GetFileName(sourceRelative));

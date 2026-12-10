@@ -61,6 +61,8 @@ public sealed class CommandRunner(PrivateLog log) : ICommandRunner
     public async Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
         bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
     {
+        if (string.IsNullOrWhiteSpace(executable))
+            throw new InvalidOperationException("Cannot start external tool: executable path was empty (args: " + string.Join(" ", args.Take(4)) + ").");
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,

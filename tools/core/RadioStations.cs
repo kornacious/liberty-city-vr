@@ -16,6 +16,8 @@ public sealed class RadioStations(ManagerSettings settings, ICommandRunner runne
 
     public async Task ConvertStationLocal(string sourceWav, string destinationM4a, CancellationToken token)
     {
+        if (string.IsNullOrWhiteSpace(settings.Ffmpeg) || string.IsNullOrWhiteSpace(settings.Ffprobe))
+            throw new IOException("FFmpeg and ffprobe are required to convert PC radio stations.");
         var directory = Path.GetDirectoryName(destinationM4a)!;
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, ".radio-" + Guid.NewGuid().ToString("N") + ".m4a");

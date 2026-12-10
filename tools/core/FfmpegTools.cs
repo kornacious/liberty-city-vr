@@ -33,7 +33,14 @@ internal sealed class FfmpegTools(ManagerSettings settings, ICommandRunner runne
     {
         token.ThrowIfCancellationRequested();
         var preferred = string.IsNullOrWhiteSpace(configured) ? null : Paths.FindExecutable(configured);
-        foreach (var candidate in new[] { preferred, Paths.FindExecutable(name), CachedTool(name) }.Distinct())
+        var candidates = new List<string?> { preferred, Paths.FindExecutable(name), CachedTool(name) };
+        var toolsDir = Path.Combine(settings.Workplace, ".tools");
+        if (Directory.Exists(toolsDir))
+        {
+            foreach (var dir in Directory.EnumerateDirectories(toolsDir, "ffmpeg-*").OrderDescending(StringComparer.OrdinalIgnoreCase))
+                candidates.Add(Path.Combine(dir, "bin", Executable(name)));
+        }
+        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
             if (candidate is not null && File.Exists(candidate) && await Works(candidate, token)) return candidate;
         return null;
     }

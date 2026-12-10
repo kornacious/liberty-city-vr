@@ -73,6 +73,48 @@ internal static class RadioChecks
                 await new RadioStations(settings, runner, log).ConvertAndInstall(new(runner, log, "adb", "synthetic-target"), fixture, default);
                 Check(runner.Commands.Any(c => c.Contains("&& rm -f")));
             });
+        await test("CommandRunner rejects empty executable path with descriptive message", async () =>
+        {
+            using var log = new PrivateLog();
+            var runner = new CommandRunner(log);
+            try
+            {
+                await runner.Run("", ["-v", "error", "HEAD.WAV"], showOutput: false);
+                throw new Exception("Expected InvalidOperationException for empty executable.");
+            }
+            catch (InvalidOperationException error)
+            {
+                Check(error.Message.Contains("executable path was empty", StringComparison.OrdinalIgnoreCase));
+                Check(error.Message.Contains("-v", StringComparison.Ordinal));
+            }
+        });
+        await test("FfmpegTools discovers cached .tools/ffmpeg-* installations without downloading", async () =>
+        {
+            using var log = new PrivateLog();
+            var cachedWork = Path.Combine(root, "ffmpeg-cache-work");
+            var binDir = Path.Combine(cachedWork, ".tools", "ffmpeg-n9.0.2-cached-test", "bin");
+            Directory.CreateDirectory(binDir);
+            var ext = OperatingSystem.IsWindows() ? ".exe" : "";
+            var cachedFfmpeg = Path.Combine(binDir, "ffmpeg" + ext);
+            var cachedFfprobe = Path.Combine(binDir, "ffprobe" + ext);
+            File.WriteAllText(cachedFfmpeg, "stub");
+            File.WriteAllText(cachedFfprobe, "stub");
+            var probeRunner = new ScopedVersionRunner(binDir);
+            var emptySettings = new ManagerSettings { Workplace = cachedWork, Ffmpeg = "", Ffprobe = "", AllowToolDownloads = false };
+            var resolved = await new FfmpegTools(emptySettings, probeRunner, log).Resolve(default);
+            Check(string.Equals(resolved.Ffmpeg, cachedFfmpeg, StringComparison.OrdinalIgnoreCase));
+            Check(string.Equals(resolved.Ffprobe, cachedFfprobe, StringComparison.OrdinalIgnoreCase));
+        });
+    }
+
+    private sealed class ScopedVersionRunner(string allowedDirectory) : ICommandRunner
+    {
+        public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
+            bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
+        {
+            var match = executable.StartsWith(allowedDirectory, StringComparison.OrdinalIgnoreCase) && args.Contains("-version");
+            return Task.FromResult(new CommandResult(match ? 0 : 1, match ? "ffmpeg version test" : ""));
+        }
     }
 
     private sealed class RadioRunner : ICommandRunner
