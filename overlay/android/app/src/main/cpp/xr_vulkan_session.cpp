@@ -202,6 +202,7 @@ renderLayer(const XrView trackedViews[2])
 		g.spaceWarpFrameSubmitted = false;
 		g.spaceWarpRecordedByRenderer = false;
 		g.spaceWarpHistoryValidByRenderer = false;
+		g.spaceWarpAppDeltaPose = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
 		g.currentDepthLayerView = VK_NULL_HANDLE;
 		g.depthLayerFrameSubmitted = false;
 		g.depthLayerRecordedByRenderer = false;
@@ -1479,10 +1480,17 @@ getCurrentSpaceWarpTargets(VkImageView *motionViewOut, VkImageView *depthViewOut
 }
 
 void
-notifySpaceWarpRecorded(bool recorded, bool historyValid)
+notifySpaceWarpRecorded(bool recorded, bool historyValid,
+                        const float appDeltaPos[3], const float appDeltaQuat[4])
 {
 	g.spaceWarpRecordedByRenderer = recorded;
 	g.spaceWarpHistoryValidByRenderer = historyValid;
+	if(historyValid && appDeltaPos && appDeltaQuat){
+		g.spaceWarpAppDeltaPose.position = { appDeltaPos[0], appDeltaPos[1], appDeltaPos[2] };
+		g.spaceWarpAppDeltaPose.orientation = { appDeltaQuat[0], appDeltaQuat[1], appDeltaQuat[2], appDeltaQuat[3] };
+	}else{
+		g.spaceWarpAppDeltaPose = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
+	}
 }
 
 void
@@ -1965,7 +1973,9 @@ renderFrame(void)
 							(int32_t)g.spaceWarpWidth, (int32_t)g.spaceWarpHeight };
 						spaceWarpInfo[eye].motionVectorSubImage.imageArrayIndex =
 							(uint32_t)eye;
-						spaceWarpInfo[eye].appSpaceDeltaPose.orientation.w = 1.0f;
+						spaceWarpInfo[eye].appSpaceDeltaPose = historyOk ?
+							g.spaceWarpAppDeltaPose :
+							XrPosef{ { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
 						spaceWarpInfo[eye].depthSubImage.swapchain =
 							g.spaceWarpDepthSwapchain;
 						spaceWarpInfo[eye].depthSubImage.imageRect.extent = {

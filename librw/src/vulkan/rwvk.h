@@ -303,6 +303,7 @@ void setSpaceWarpTargets(VkImageView motionView, VkImageView depthView,
                          float32 playSpaceRadius = 0.95f);
 bool32 wasSpaceWarpRecorded(void);
 bool32 wasSpaceWarpHistoryValid(void);
+void getSpaceWarpAppDeltaPose(float32 posOut[3], float32 quatOut[4]);
 void setDepthLayerTarget(VkImageView depthView, uint32 width, uint32 height,
                          VkFormat depthFormat);
 bool32 wasDepthLayerRecorded(void);

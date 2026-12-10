@@ -112,8 +112,9 @@ ProfileEntity::ProfileEntity(CEntity *entity){
 	sActiveProfileEntity = entity;
 #ifdef RW_VULKAN
 	previousPedestrianRim=rw::vulkan::setPedestrianRimPass(entity && entity->IsPed())!=0;
-	const bool isRoadEntity=entity && entity->IsBuilding() && ((CBuilding*)entity)->GetIsATreadable();
-	previousWetRoad=rw::vulkan::setWetRoadDraw(isRoadEntity?1:0)!=0;
+	const bool isRoadBuilding=entity && entity->IsBuilding() &&
+		!entity->bIsBIGBuilding && !entity->bDistanceFade;
+	previousWetRoad=rw::vulkan::setWetRoadDraw(isRoadBuilding?1:0)!=0;
 	const bool foliageCutout=rw::vulkan::getClassicFoliageCutoutEnabled();
 	if(entity){
 		CBaseModelInfo *info=CModelInfo::GetModelInfo(entity->GetModelIndex());

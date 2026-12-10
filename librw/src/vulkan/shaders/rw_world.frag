@@ -513,21 +513,22 @@ void main()
 				// Face the facet toward the viewer so upward road decks keep +Y
 				// while overhead bridge/overpass undersides face -Y and are rejected.
 				if(dot(upN, -fromEye) < 0.0) upN = -upN;
-				if(upN.y > 0.92){
-					// Exclude green grass verges attached to road treadable meshes.
+				if(upN.y > 0.94){
+					// Exclude green grass verges attached to road/ground meshes.
 					float greenExcess = texColour.g - max(texColour.r, texColour.b);
 					float roadMask = 1.0 - smoothstep(0.03, 0.10, greenExcess);
 					float eyeDist = sqrt(eyeDistSq);
 					float distFade = smoothstep(0.4, 1.6, eyeDist) *
 						(1.0 - smoothstep(45.0, 75.0, eyeDist));
 					vec3 worldPos = (scene.playToWorld * vec4(fragWorldPos, 1.0)).xyz;
-					// Dual-scale organic puddles from the seamless height channel (.a).
-					float hA = textureLod(waterNormals, worldPos.xy * 0.028, 1.0).a;
-					float hB = textureLod(waterNormals, worldPos.xy * 0.071 + vec2(0.37, 0.61), 1.0).a;
-					float puddle = smoothstep(0.42, 0.68, hA * 0.65 + hB * 0.35) *
+					// Dual-scale organic puddles (~5-12m pools) plus subtle damp road sheen.
+					float hA = textureLod(waterNormals, worldPos.xy * 0.055, 1.0).a;
+					float hB = textureLod(waterNormals, worldPos.xy * 0.135 + vec2(0.37, 0.61), 1.0).a;
+					float pool = smoothstep(0.48, 0.66, hA * 0.62 + hB * 0.38);
+					float puddle = (0.14 + 0.86 * pool) *
 						scene.waterParams2.w * roadMask * distFade;
 					if(puddle > 0.01){
-						vec2 ripple = (textureLod(waterNormals, worldPos.xy * 0.24 +
+						vec2 ripple = (textureLod(waterNormals, worldPos.xy * 0.28 +
 							vec2(scene.reflectionParams.w * 0.11, -scene.reflectionParams.w * 0.08), 0.0).rg - 0.5) * 0.05;
 						vec3 viewDir = fromEye / eyeDist;
 						vec3 reflN = normalize(vec3(ripple.x, 1.0, ripple.y));

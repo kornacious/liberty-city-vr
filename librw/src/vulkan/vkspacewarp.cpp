@@ -63,6 +63,9 @@ static bool32 gSpaceWarpHistoryUsedThisFrame = 0;
 static float32 gSpaceWarpPrevWorldClip[2][16] = {};
 static float32 gSpaceWarpPrevPlayClip[2][16] = {};
 static float32 gSpaceWarpPrevWorldToPlay[16] = {};
+static float32 gSpaceWarpPrevHeadWorld[3] = {};
+static float32 gSpaceWarpAppDeltaPos[3] = { 0.0f, 0.0f, 0.0f };
+static float32 gSpaceWarpAppDeltaQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
 static VkRenderPass gSpaceWarpRenderPass = VK_NULL_HANDLE;
 static VkFormat gSpaceWarpRenderPassDepthFormat = VK_FORMAT_UNDEFINED;
@@ -126,6 +129,65 @@ bool32
 wasSpaceWarpHistoryValid(void)
 {
 	return gSpaceWarpHistoryUsedThisFrame;
+}
+
+void
+getSpaceWarpAppDeltaPose(float32 posOut[3], float32 quatOut[4])
+{
+	if(posOut){
+		posOut[0] = gSpaceWarpAppDeltaPos[0];
+		posOut[1] = gSpaceWarpAppDeltaPos[1];
+		posOut[2] = gSpaceWarpAppDeltaPos[2];
+	}
+	if(quatOut){
+		quatOut[0] = gSpaceWarpAppDeltaQuat[0];
+		quatOut[1] = gSpaceWarpAppDeltaQuat[1];
+		quatOut[2] = gSpaceWarpAppDeltaQuat[2];
+		quatOut[3] = gSpaceWarpAppDeltaQuat[3];
+	}
+}
+
+static void
+rotationMatrixToQuaternion(const float32 m[16], float32 q[4])
+{
+	// Column-major 3x3 rotation block: r(row, col) = m[col*4 + row].
+	const float32 r00 = m[0], r01 = m[4], r02 = m[8];
+	const float32 r10 = m[1], r11 = m[5], r12 = m[9];
+	const float32 r20 = m[2], r21 = m[6], r22 = m[10];
+	const float32 trace = r00 + r11 + r22;
+	float32 x, y, z, w;
+	if(trace > 0.0f){
+		const float32 s = sqrtf(trace + 1.0f) * 2.0f;
+		w = 0.25f * s;
+		x = (r21 - r12) / s;
+		y = (r02 - r20) / s;
+		z = (r10 - r01) / s;
+	}else if(r00 > r11 && r00 > r22){
+		const float32 s = sqrtf(1.0f + r00 - r11 - r22) * 2.0f;
+		w = (r21 - r12) / s;
+		x = 0.25f * s;
+		y = (r01 + r10) / s;
+		z = (r02 + r20) / s;
+	}else if(r11 > r22){
+		const float32 s = sqrtf(1.0f + r11 - r00 - r22) * 2.0f;
+		w = (r02 - r20) / s;
+		x = (r01 + r10) / s;
+		y = 0.25f * s;
+		z = (r12 + r21) / s;
+	}else{
+		const float32 s = sqrtf(1.0f + r22 - r00 - r11) * 2.0f;
+		w = (r10 - r01) / s;
+		x = (r02 + r20) / s;
+		y = (r12 + r21) / s;
+		z = 0.25f * s;
+	}
+	const float32 len = sqrtf(x*x + y*y + z*z + w*w);
+	if(len > 1e-6f && isfinite(len)){
+		const float32 inv = (w < 0.0f ? -1.0f : 1.0f) / len;
+		q[0] = x * inv; q[1] = y * inv; q[2] = z * inv; q[3] = w * inv;
+	}else{
+		q[0] = 0.0f; q[1] = 0.0f; q[2] = 0.0f; q[3] = 1.0f;
+	}
 }
 
 bool32
@@ -580,11 +642,14 @@ recordSpaceWarpPass(FrameContext &frame)
 	}
 
 	SpaceWarpUniformData swData = {};
+	gSpaceWarpAppDeltaPos[0] = gSpaceWarpAppDeltaPos[1] = gSpaceWarpAppDeltaPos[2] = 0.0f;
+	gSpaceWarpAppDeltaQuat[0] = gSpaceWarpAppDeltaQuat[1] = gSpaceWarpAppDeltaQuat[2] = 0.0f;
+	gSpaceWarpAppDeltaQuat[3] = 1.0f;
 	bool32 histValid = gSpaceWarpHistoryValid && gvk.firstPersonActive;
 	if(histValid){
-		// Detect snap-turns (> 15 deg) or teleports (> 1.5 m) in worldToPlay
-		// so the runtime skips synthesis on discontinuous frames instead of
-		// warping across a camera cut.
+		// Detect snap-turns (> 15 deg) or teleports (> 3.0 m/frame) using true
+		// player world position (fpHeadWorld), NOT worldToPlay[12..14] which is
+		// -R * fpHeadWorld and shifts by ~1.7m on a 0.1 deg rotation at 1km from origin.
 		const float32 dotX =
 			gvk.worldToPlay[0]*gSpaceWarpPrevWorldToPlay[0] +
 			gvk.worldToPlay[1]*gSpaceWarpPrevWorldToPlay[1] +
@@ -593,13 +658,29 @@ recordSpaceWarpPass(FrameContext &frame)
 			gvk.worldToPlay[8]*gSpaceWarpPrevWorldToPlay[8] +
 			gvk.worldToPlay[9]*gSpaceWarpPrevWorldToPlay[9] +
 			gvk.worldToPlay[10]*gSpaceWarpPrevWorldToPlay[10];
-		const float32 dx = gvk.worldToPlay[12] - gSpaceWarpPrevWorldToPlay[12];
-		const float32 dy = gvk.worldToPlay[13] - gSpaceWarpPrevWorldToPlay[13];
-		const float32 dz = gvk.worldToPlay[14] - gSpaceWarpPrevWorldToPlay[14];
-		if(dotX < 0.965f || dotZ < 0.965f || (dx*dx + dy*dy + dz*dz) > 2.25f)
+		const float32 dx = gvk.fpHeadWorld[0] - gSpaceWarpPrevHeadWorld[0];
+		const float32 dy = gvk.fpHeadWorld[1] - gSpaceWarpPrevHeadWorld[1];
+		const float32 dz = gvk.fpHeadWorld[2] - gSpaceWarpPrevHeadWorld[2];
+		if(dotX < 0.965f || dotZ < 0.965f || (dx*dx + dy*dy + dz*dz) > 9.0f){
 			histValid = 0;
+		}else{
+			// Exact rigid-body app-space locomotion delta for XR_FB_space_warp:
+			// appSpaceDelta = inv(appSpace_prev) * appSpace_curr = W_prev * inv(W_curr).
+			float32 invCurrWorldToPlay[16];
+			float32 appDelta[16];
+			if(invertMatrix4(invCurrWorldToPlay, gvk.worldToPlay)){
+				multiplyMatrix(appDelta, gSpaceWarpPrevWorldToPlay, invCurrWorldToPlay);
+				if(isfinite(appDelta[12]) && isfinite(appDelta[13]) && isfinite(appDelta[14])){
+					gSpaceWarpAppDeltaPos[0] = appDelta[12];
+					gSpaceWarpAppDeltaPos[1] = appDelta[13];
+					gSpaceWarpAppDeltaPos[2] = appDelta[14];
+					rotationMatrixToQuaternion(appDelta, gSpaceWarpAppDeltaQuat);
+				}
+			}
+		}
 	}
 	memcpy(gSpaceWarpPrevWorldToPlay, gvk.worldToPlay, sizeof(gSpaceWarpPrevWorldToPlay));
+	memcpy(gSpaceWarpPrevHeadWorld, gvk.fpHeadWorld, sizeof(gSpaceWarpPrevHeadWorld));
 	for(int32 eye = 0; eye < 2; eye++){
 		float32 currWorldClip[16];
 		float32 invCurr[16];

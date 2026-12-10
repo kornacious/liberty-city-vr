@@ -1865,6 +1865,54 @@ static void DrawDebugEdges(VkCommandBuffer commandBuffer, InstanceDataHeader *he
     vkCmdBindIndexBuffer(commandBuffer,header->ibo,0,VK_INDEX_TYPE_UINT16);
 }
 
+static bool
+containsSubstringCI(const char *haystack, const char *needle)
+{
+	if(!haystack || !needle || !*needle)
+		return false;
+	for(const char *h = haystack; *h; ++h){
+		const char *a = h;
+		const char *b = needle;
+		while(*a && *b){
+			unsigned char ca = (unsigned char)*a;
+			unsigned char cb = (unsigned char)*b;
+			if(ca >= 'A' && ca <= 'Z') ca += 32;
+			if(cb >= 'A' && cb <= 'Z') cb += 32;
+			if(ca != cb) break;
+			++a; ++b;
+		}
+		if(!*b) return true;
+	}
+	return false;
+}
+
+// Excludes non-road building surfaces (grass, dirt, rocks, roofs, wood,
+// elevated metro tracks/girders, awnings, signs, windows, walls) so wet-road
+// puddle reflections apply seamlessly across BOTH CTreadable and CBuilding
+// road/pavement chunks without affecting natural terrain or structures.
+static bool
+isWetRoadEligibleTexture(const Texture *tex)
+{
+	if(tex == nil || tex->name[0] == '\0')
+		return false;
+	static const char *const kExcluded[] = {
+		"grass", "lawn", "turf", "dirt", "mud", "sand", "soil",
+		"bush", "leaf", "leaves", "tree", "hedge", "veg", "foliage", "moss", "weed",
+		"rock", "cliff", "boulder", "gravel", "rubble",
+		"roof", "shingle", "wood", "plank", "board", "crate",
+		"cloth", "awning", "canopy", "carpet", "rug",
+		"metal", "steel", "girder", "rail", "track", "train", "subway",
+		"sign", "neon", "glass", "window", "door", "brick", "wall", "fence",
+		"water", "billboard", "poster", "shop", "store",
+		"lamp", "post", "pole", "pillar", "column"
+	};
+	for(size_t i = 0; i < sizeof(kExcluded)/sizeof(kExcluded[0]); ++i){
+		if(containsSubstringCI(tex->name, kExcluded[i]))
+			return false;
+	}
+	return true;
+}
+
 void
 drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
                  const uint32 *boneOffset, int32 precomputedNeedsAux)
@@ -1982,9 +2030,18 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	// water bit has to travel this path too, not only vkim's.
 	const uint32 waterBit =
 		gvk.modernWater && gvk.im3dWaterDraw ? 0x1000000u : 0u;
-	const uint32 wetRoadBaseBit =
-		gvk.wetRoadDraw && gvk.wetRoadStrength > 0.001f && !gstate.vertexAlphaEnabled &&
-		waterBit == 0u ? 0x4000000u : 0u;
+	uint32 wetRoadBaseBit = 0u;
+	if(gvk.wetRoadDraw && gvk.wetRoadStrength > 0.001f &&
+	   !gstate.vertexAlphaEnabled && waterBit == 0u){
+		for(uint32 m = 0; m < header->numMeshes; ++m){
+			Material *mat = header->inst[m].material;
+			if(mat != nil && mat->color.alpha == 255 &&
+			   isWetRoadEligibleTexture(mat->texture)){
+				wetRoadBaseBit = 0x4000000u;
+				break;
+			}
+		}
+	}
 	const bool32 testOwnVehicle = gvk.playerVehicleActive &&
 		carReflectionsActive() && gvk.carReflectionSsr > 0.0f;
 	if(gvk.pointLightCount > 0 || testOwnVehicle){
@@ -2471,7 +2528,9 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 #endif
 		{
 			const uint32 wetRoadBit =
-				(wetRoadBaseBit != 0u && (!material || material->color.alpha == 255)) ?
+				(wetRoadBaseBit != 0u && !wantsBlend && material != nil &&
+				 material->color.alpha == 255 &&
+				 isWetRoadEligibleTexture(material->texture)) ?
 				wetRoadBaseBit : 0u;
 			const uint32 surfaceBits = lightMask |
 				((geometry->flags & Geometry::NORMALS) ? 0x10000u : 0u) |

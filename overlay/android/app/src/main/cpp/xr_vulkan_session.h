@@ -145,7 +145,9 @@ bool isSpaceWarpSupported(void);
 bool getCurrentSpaceWarpTargets(VkImageView *motionView, VkImageView *depthView,
                                 unsigned int *width, unsigned int *height,
                                 VkFormat *depthFormat);
-void notifySpaceWarpRecorded(bool recorded, bool historyValid);
+void notifySpaceWarpRecorded(bool recorded, bool historyValid,
+                             const float appDeltaPos[3] = nullptr,
+                             const float appDeltaQuat[4] = nullptr);
 
 // True once the session reached a state in which frames must be submitted.
 bool shouldRender(void);

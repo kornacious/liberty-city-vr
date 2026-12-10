@@ -50,13 +50,13 @@ void main()
 	}
 
 	vec3 currNdc = vec3(uv * 2.0 - 1.0, depth);
-	// Sky/horizon pixels (depth >= 0.99999) lie at infinity; reproject the pure
-	// direction vector through play-space rotation (w=0 after inv(P_inf)) so
-	// fast head turns never tear buildings against zero-motion sky.
+	// Sky/horizon pixels (depth >= 0.99999) lie at infinity; reproject through
+	// clipToPrevClip (w=0 after inv(P_inf) cancels translation while preserving
+	// both head rotation and smooth stick/car turning) so fast turns never tear.
 	const bool isSky = depth >= 0.99999;
 	float zView = isSky ? 1e6 : (sw.params.y / max(1.0 - depth, 1e-6));
 	vec4 sampleNdc = isSky ? vec4(currNdc.xy, 1.0, 1.0) : vec4(currNdc, 1.0);
-	mat4 reproject = (isSky || zView < sw.params.x) ?
+	mat4 reproject = (!isSky && zView < sw.params.x) ?
 		sw.clipToPrevPlayClip[gl_ViewIndex] :
 		sw.clipToPrevClip[gl_ViewIndex];
 	vec4 prevClip = reproject * sampleNdc;

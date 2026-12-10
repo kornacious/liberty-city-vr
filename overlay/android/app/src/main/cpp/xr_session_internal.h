@@ -215,6 +215,7 @@ struct State
 	bool spaceWarpHistoryValid = false;
 	bool spaceWarpRecordedByRenderer = false;
 	bool spaceWarpHistoryValidByRenderer = false;
+	XrPosef spaceWarpAppDeltaPose = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
 	uint32_t spaceWarpWidth = 0;
 	uint32_t spaceWarpHeight = 0;
 	VkFormat spaceWarpDepthFormat = VK_FORMAT_UNDEFINED;
