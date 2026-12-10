@@ -335,10 +335,13 @@ public static class AssetVerification
 
         if (missingRetail.Count > 0 || missingAudio.Count > 0 || needsRadioConversion)
         {
+            var repairCount = missingRetail.Count + missingAudio.Count;
+            var reason = repairCount == 0
+                ? "Radio stations need AAC conversion."
+                : $"{repairCount} file(s) need repair{(needsRadioConversion ? " and radio conversion" : "")}.";
             return new(id, VariantInstallState.Repairable,
                 outdatedPort, missingRetail, missingAudio, unexpected, needsAstcRebuild, false, needsRadioConversion,
-                $"{missingRetail.Count + missingAudio.Count} file(s) need repair{(needsRadioConversion ? " and radio conversion" : "")}.",
-                hashes, meta);
+                reason, hashes, meta);
         }
 
         if (needsAstcRebuild)
@@ -407,12 +410,15 @@ public static class AssetVerification
             {
                 var radio = new RadioStations(settings, runner, log);
                 var toConvert = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var repairedStations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var audioFile in inspection.MissingOrCorruptAudioFiles)
                 {
                     token.ThrowIfCancellationRequested();
                     if (audioFile.EndsWith(".m4a", StringComparison.Ordinal))
                     {
-                        toConvert.Add(Path.GetFileNameWithoutExtension(audioFile));
+                        var station = Path.GetFileNameWithoutExtension(audioFile);
+                        toConvert.Add(station);
+                        repairedStations.Add(station);
                     }
                     else
                     {
@@ -420,7 +426,9 @@ public static class AssetVerification
                             ?? throw new IOException($"Missing audio file in selected GTA III PC folder for repair: {audioFile}");
                         if (options.ConvertRadioStations && RadioStations.IsStation(audioFile, ".wav"))
                         {
-                            toConvert.Add(Path.GetFileNameWithoutExtension(audioFile));
+                            var station = Path.GetFileNameWithoutExtension(audioFile);
+                            toConvert.Add(station);
+                            repairedStations.Add(station);
                         }
                         else
                         {
@@ -457,7 +465,9 @@ public static class AssetVerification
                     await radio.ConvertStationLocal(sourceWav, destinationM4a, token);
                     var strayWav = Paths.Child(variantDir, $"audio/{station.ToLowerInvariant()}.wav");
                     if (File.Exists(strayWav)) File.Delete(strayWav);
-                    log.Write($"Repaired {id} radio station: {station}");
+                    log.Write(repairedStations.Contains(station)
+                        ? $"Repaired {id} radio station: {station}"
+                        : $"Converted {id} radio station to AAC: {station}");
                 }
             }
         }
