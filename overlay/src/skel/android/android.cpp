@@ -2568,7 +2568,9 @@ static bool UpdateQuestRoomscale()
 	if((position-original).MagnitudeSqr()<1.0e-8f) return false;
 	CWorld::Remove(player);
 	player->SetPosition(position);
-	player->GetMatrix().UpdateRW();player->UpdateRwFrame();player->UpdateRpHAnim();
+	player->GetMatrix().UpdateRW();player->UpdateRwFrame();
+	if(player->m_rwObject && IsClumpSkinned(player->GetClump()))
+		player->UpdateRpHAnim();
 	player->m_collPoly.valid=false;
 	CWorld::Add(player);
 	// Consume only horizontal displacement. Terrain steps should still raise
