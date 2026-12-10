@@ -2032,7 +2032,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		gvk.modernWater && gvk.im3dWaterDraw ? 0x1000000u : 0u;
 	uint32 wetRoadBaseBit = 0u;
 	if(gvk.wetRoadDraw && gvk.wetRoadStrength > 0.001f &&
-	   !gstate.vertexAlphaEnabled && waterBit == 0u){
+	   gstate.zWriteEnabled && waterBit == 0u){
 		for(uint32 m = 0; m < header->numMeshes; ++m){
 			Material *mat = header->inst[m].material;
 			if(mat != nil && mat->color.alpha == 255 &&

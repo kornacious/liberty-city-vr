@@ -526,7 +526,7 @@ createWaterNormalTexture(void)
 		uint8 *dst = &pixels[offset];
 		for(int y = 0; y < size; y++)
 			for(int x = 0; x < size; x++){
-				float32 nx = 0.0f, ny = 0.0f, nz = 0.0f;
+				float32 nx = 0.0f, ny = 0.0f, nz = 0.0f, alphaSum = 0.0f;
 				for(int sy = 0; sy < 2; sy++)
 					for(int sx = 0; sx < 2; sx++){
 						const uint8 *s = &src[((y*2+sy)*parent +
@@ -534,6 +534,7 @@ createWaterNormalTexture(void)
 						nx += (float32)s[0]/127.5f - 1.0f;
 						ny += (float32)s[1]/127.5f - 1.0f;
 						nz += (float32)s[2]/127.5f - 1.0f;
+						alphaSum += (float32)s[3];
 					}
 				const float32 inverseLength =
 					1.0f/sqrtf(nx*nx + ny*ny + nz*nz);
@@ -541,7 +542,7 @@ createWaterNormalTexture(void)
 				p[0] = (uint8)((nx*inverseLength*0.5f + 0.5f)*255.0f);
 				p[1] = (uint8)((ny*inverseLength*0.5f + 0.5f)*255.0f);
 				p[2] = (uint8)((nz*inverseLength*0.5f + 0.5f)*255.0f);
-				p[3] = 0xFF;
+				p[3] = (uint8)(alphaSum * 0.25f + 0.5f);
 			}
 		offset += size*size*4;
 	}

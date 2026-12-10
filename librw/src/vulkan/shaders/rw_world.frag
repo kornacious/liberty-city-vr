@@ -499,7 +499,7 @@ void main()
 	}
 
 	// Optional wet-road puddle reflections (driven by scene.waterParams2.w).
-	// Strictly gated by bit 26 (opaque CTreadable road meshes only -- never
+	// Strictly gated by bit 26 (opaque road/pavement meshes only -- never
 	// Im3D light/shadow quads, grass/rocks, buildings, or metro undersides).
 	if((lightBits & 0x4000000u) != 0u && scene.waterParams2.w > 0.001 &&
 	   envBits == 0u && (lightBits & 0x1000000u) == 0u){
@@ -508,39 +508,47 @@ void main()
 		if(fLenSq > 1e-8){
 			vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
 			float eyeDistSq = dot(fromEye, fromEye);
-			if(eyeDistSq > 0.16 && eyeDistSq < 5625.0){
+			if(eyeDistSq > 0.0225 && eyeDistSq < 5625.0){
 				vec3 upN = fNorm * inversesqrt(fLenSq);
-				// Face the facet toward the viewer so upward road decks keep +Y
-				// while overhead bridge/overpass undersides face -Y and are rejected.
+				// Face the facet toward the viewer so upward road decks keep +Z
+				// in world space while overhead bridge/overpass undersides face -Z.
 				if(dot(upN, -fromEye) < 0.0) upN = -upN;
-				if(upN.y > 0.94){
+				// Smooth slope mask in gravity-aligned world space (+Z up) so sloped
+				// hills stay seamlessly wet with no hard triangle cutoffs, while
+				// vertical walls and overhead undersides stay strictly dry.
+				float worldUp = (mat3(scene.playToWorld) * upN).z;
+				float slopeMask = smoothstep(0.62, 0.84, worldUp);
+				if(slopeMask > 0.001){
 					// Exclude green grass verges attached to road/ground meshes.
 					float greenExcess = texColour.g - max(texColour.r, texColour.b);
 					float roadMask = 1.0 - smoothstep(0.03, 0.10, greenExcess);
 					float eyeDist = sqrt(eyeDistSq);
-					float distFade = smoothstep(0.4, 1.6, eyeDist) *
+					float distFade = smoothstep(0.15, 0.85, eyeDist) *
 						(1.0 - smoothstep(45.0, 75.0, eyeDist));
 					vec3 worldPos = (scene.playToWorld * vec4(fragWorldPos, 1.0)).xyz;
-					// Dual-scale organic puddles (~5-12m pools) plus subtle damp road sheen.
+					// Dual-scale organic puddles (~5-12m pools) plus continuous damp road sheen.
 					float hA = textureLod(waterNormals, worldPos.xy * 0.055, 1.0).a;
 					float hB = textureLod(waterNormals, worldPos.xy * 0.135 + vec2(0.37, 0.61), 1.0).a;
-					float pool = smoothstep(0.48, 0.66, hA * 0.62 + hB * 0.38);
-					float puddle = (0.14 + 0.86 * pool) *
-						scene.waterParams2.w * roadMask * distFade;
+					float pool = smoothstep(0.44, 0.58, hA * 0.62 + hB * 0.38);
+					float puddle = (0.24 + 0.76 * pool) *
+						scene.waterParams2.w * roadMask * slopeMask * distFade;
 					if(puddle > 0.01){
 						vec2 ripple = (textureLod(waterNormals, worldPos.xy * 0.28 +
-							vec2(scene.reflectionParams.w * 0.11, -scene.reflectionParams.w * 0.08), 0.0).rg - 0.5) * 0.05;
+							vec2(scene.reflectionParams.w * 0.11, -scene.reflectionParams.w * 0.08), 0.0).rg - 0.5) * 0.045;
 						vec3 viewDir = fromEye / eyeDist;
-						vec3 reflN = normalize(vec3(ripple.x, 1.0, ripple.y));
-						vec3 mirror = vec3(viewDir.x, max(-viewDir.y, 0.03), viewDir.z);
+						vec3 reflN = normalize(upN + vec3(ripple.x, 0.0, ripple.y));
+						vec3 mirror = reflect(viewDir, reflN);
+						mirror = normalize(vec3(mirror.x, max(mirror.y, 0.03), mirror.z));
 						float ndotv = clamp(dot(-viewDir, reflN), 0.0, 1.0);
-						float fresnel = 0.06 + 0.84 * pow(1.0 - ndotv, 4.0);
+						float fresnel = 0.14 + 0.78 * pow(1.0 - ndotv, 2.2);
 						mediump vec3 puddleRefl = mix(scene.fogColour.rgb, scene.skyColour.rgb,
 							clamp(mirror.y * 1.4 + 0.15, 0.0, 1.0));
 						if(scene.reflectionParams.y > 0.0){
-							// Rise ~8m off the road deck like Modern Water so near roads
-							// still project into the previous frame without hard cutoffs.
-							float march = clamp(8.0 / max(mirror.y, 0.06), 8.0, 120.0);
+							// Scale probe rise smoothly with distance so near puddles (1-6m)
+							// reflect nearby storefronts/lights inside the view frustum while
+							// distant roads rise ~8m off the deck without feedback bands.
+							float targetRise = mix(2.4, 8.0, smoothstep(1.5, 14.0, eyeDist));
+							float march = clamp(targetRise / max(mirror.y, 0.06), 3.0, 120.0);
 							vec4 prevClip = scene.reflectionReproject[0] *
 								vec4(fragWorldPos + mirror * march, 1.0);
 							float ssrFade = ReflectionFade(prevClip);
@@ -554,7 +562,7 @@ void main()
 										textureLod(envScene, vec3(prevUv + vec2(px.x, -px.y), 0.0), 0.0).rgb +
 										textureLod(envScene, vec3(prevUv - vec2(px.x, -px.y), 0.0), 0.0).rgb) * 0.25;
 									puddleRefl = mix(puddleRefl, ssr,
-										clamp(ssrFade * 0.72 * scene.reflectionParams.y, 0.0, 0.85));
+										clamp(ssrFade * 0.76 * scene.reflectionParams.y, 0.0, 0.85));
 								}
 							}
 						}
