@@ -51,6 +51,7 @@ foreach(SHADER rw_world:vert:vertex rw_world:frag:fragment
                rw_im3d:vert:vertex  rw_skin:vert:vertex
                rw_sky:vert:vertex   rw_sky:frag:fragment
                rw_shadow:vert:vertex
+               rw_vismask:vert:vertex rw_vismask:frag:fragment
                rw_postfx:vert:vertex rw_postfx:frag:fragment
                rw_sgsr2_convert:frag:fragment)
 	string(REPLACE ":" ";" PARTS "${SHADER}")
@@ -133,6 +134,12 @@ compile_shader("${LIBRW_SHADER_DIR}/rw_spacewarp.frag" fragment
                "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=0)
 compile_shader("${LIBRW_SHADER_DIR}/rw_spacewarp.frag" fragment
                "rw_spacewarp_msaa_frag" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=1)
+compile_shader("${LIBRW_SHADER_DIR}/rw_depthcopy.frag" fragment
+               "rw_depthcopy_frag" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=0)
+compile_shader("${LIBRW_SHADER_DIR}/rw_depthcopy.frag" fragment
+               "rw_depthcopy_msaa_frag" "${LIBRW_SPIRV_DIR}"
                "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=1)
 list(APPEND LIBRW_SPIRV_HEADERS ${SHADER_OUTPUTS})
 add_custom_target(librw_shaders DEPENDS ${LIBRW_SPIRV_HEADERS})

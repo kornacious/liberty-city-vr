@@ -27,6 +27,10 @@ struct EngineOpenParams
 	VkDevice device;
 	bool32 fragmentStoresAndAtomicsEnabled;
 	bool32 fragmentDensityMapEnabled;
+	bool32 fragmentShadingRateEnabled;
+	bool32 vrsLayered;
+	uint32 vrsTexelWidth;
+	uint32 vrsTexelHeight;
 	bool32 bindlessTexturesEnabled;
 	bool32 hasEnabledFeatures;
 	VkPhysicalDeviceFeatures enabledFeatures;
@@ -297,6 +301,8 @@ struct Im2DVertex
 void setSpaceWarpTargets(VkImageView motionView, VkImageView depthView,
                          uint32 width, uint32 height, VkFormat depthFormat,
                          float32 playSpaceRadius = 0.95f);
+void setDepthLayerTarget(VkImageView depthView, uint32 width, uint32 height,
+                         VkFormat depthFormat);
 bool32 beginFrame(VkImage colourImage, VkImageView colourView,
                   VkImageView foveationView = VK_NULL_HANDLE);
 #endif
@@ -680,6 +686,15 @@ void setDepthSamplingRequested(bool32 requested);
 // sampled-image indexing; returns slot 0 (fallback white) when inactive.
 bool32 isBindlessTexturesEnabled(void);
 uint32 getBindlessTextureSlot(Raster *raster, uint32 filter, uint32 u, uint32 v);
+// PCVR Variable Rate Shading (VK_KHR_fragment_shading_rate) radial foveation.
+// level: 0 = OFF, 1 = LOW, 2 = MEDIUM, 3 = HIGH, 4 = DYNAMIC.
+void setVrsFoveationLevel(int32 level);
+void setVrsGazeCenter(const float32 centerNorm[2][2]);
+bool32 isVrsEnabled(void);
+// OpenXR Hidden-Area Visibility Mask (XR_KHR_visibility_mask) early-Z pre-pass.
+void setVisibilityMask(uint32 eye, const float32 *xyPairs, uint32 vertexCount,
+                       const uint32 *indices, uint32 indexCount);
+void setVisibilityMaskFovTangents(const float32 tanLrtb[2][4], bool32 active);
 // Culling visualizer. While active every world draw is replaced by a flat
 // debug colour whose index (1 = visible, 2 = frustum-culled, 3 = occluder-
 // culled, 4 = distance/LOD) the caller sets per entity with setDebugTint.

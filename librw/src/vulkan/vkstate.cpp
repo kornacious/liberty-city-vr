@@ -1932,8 +1932,15 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	dynamicState.dynamicStateCount = 2;
 	dynamicState.pDynamicStates = dynamicStates;
 
+	VkPipelineFragmentShadingRateStateCreateInfoKHR vrsState = {};
+	vrsState.sType = VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR;
+	vrsState.fragmentSize = { 1, 1 };
+	vrsState.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+	vrsState.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
+
 	VkGraphicsPipelineCreateInfo info = {};
 	info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	info.pNext = (!monoPass && gvk.fragmentShadingRateEnabled) ? &vrsState : nil;
 	info.stageCount = 2;
 	info.pStages = stages;
 	info.pVertexInputState = &vertexInput;

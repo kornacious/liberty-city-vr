@@ -2,6 +2,7 @@
 
 #include "xr_vulkan_session.h"
 #include "XrMath.h"
+#include "XrReferenceSpacePolicy.h"
 #include "VrControllerProfiles.h"
 #include "TheaterAnchor.h"
 #include "VulkanPolicy.h"
@@ -108,6 +109,9 @@ struct State
 	XrSystemId systemId = XR_NULL_SYSTEM_ID;
 	XrSession session = XR_NULL_HANDLE;
 	XrSpace space = XR_NULL_HANDLE;
+	XrReferenceSpaceType primarySpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+	bool hasLocalFloorExt = false;
+	bool localFloorAllowed = false;
 	XrSessionState sessionState = XR_SESSION_STATE_UNKNOWN;
 	bool running = false;
 	bool exitRequested = false;
@@ -157,12 +161,20 @@ struct State
 	bool fragmentStoresAndAtomicsEnabled = false;
 	bool hasFoveationExt = false;
 	bool hasEyeTrackedFoveationExt = false;
+	bool eyeTrackedFoveationSupported = false;
+	bool eyeTrackedFoveationEnabled = true;
 	bool fragmentDensityMapEnabled = false;
+	bool fragmentDensityMapDynamicEnabled = false;
+	bool fragmentShadingRateEnabled = false;
+	bool vrsLayered = false;
+	uint32_t vrsTexelWidth = 16;
+	uint32_t vrsTexelHeight = 16;
 	bool bindlessTexturesEnabled = false;
 	bool foveationSwapchainReady = false;
 	PFN_xrCreateFoveationProfileFB createFoveationProfile = nullptr;
 	PFN_xrDestroyFoveationProfileFB destroyFoveationProfile = nullptr;
 	PFN_xrUpdateSwapchainFB updateSwapchain = nullptr;
+	PFN_xrGetFoveationEyeTrackedStateMETA getFoveationEyeTrackedState = nullptr;
 	int requestedFoveationLevel =
 #ifdef __ANDROID__
 		FOVEATION_LEVEL_MEDIUM;
@@ -170,6 +182,31 @@ struct State
 		FOVEATION_LEVEL_OFF;
 #endif
 	VkImageView currentFoveationView = VK_NULL_HANDLE;
+	bool hasCompositionLayerSettingsExt = false;
+	int compositorSharpeningMode = COMPOSITOR_SHARPENING_NORMAL;
+	bool hasCylinderLayerExt = false;
+	bool curvedTheaterEnabled = true;
+	bool hasVisibilityMaskExt = false;
+	bool visibilityMaskEnabled = true;
+	PFN_xrGetVisibilityMaskKHR getVisibilityMaskFn = nullptr;
+	std::vector<float> visibilityMaskVertices[2];
+	std::vector<uint32_t> visibilityMaskIndices[2];
+	uint32_t visibilityMaskGeneration = 0;
+	float currentEyeFovTanLrtb[2][4] = {};
+	bool hasDepthLayerExt = false;
+	bool depthLayerReady = false;
+	bool depthLayerEnabled = false;
+	bool depthLayerFrameSubmitted = false;
+	uint32_t depthLayerWidth = 0;
+	uint32_t depthLayerHeight = 0;
+	VkFormat depthLayerFormat = VK_FORMAT_UNDEFINED;
+	XrSwapchain depthLayerSwapchain = XR_NULL_HANDLE;
+	std::vector<VkImageView> depthLayerViews;
+	VkImageView currentDepthLayerView = VK_NULL_HANDLE;
+	bool hasPalmPoseExt = false;
+	bool palmPoseSupported = false;
+	bool hasHapticPcmExt = false;
+	PFN_xrGetDeviceSampleRateFB getDeviceSampleRate = nullptr;
 	bool hasSpaceWarpExt = false;
 	bool spaceWarpReady = false;
 	bool spaceWarpEnabled = false;
@@ -292,10 +329,14 @@ struct State
 	XrPath handPath[2] = { XR_NULL_PATH, XR_NULL_PATH };
 	XrAction gripPoseAction = XR_NULL_HANDLE;
 	XrAction aimPoseAction = XR_NULL_HANDLE;
+	XrAction palmPoseAction = XR_NULL_HANDLE;
 	XrSpace gripSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
 	XrSpace aimSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
+	XrSpace palmSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
 	XrAction thumbstickAction = XR_NULL_HANDLE;
 	XrAction hapticAction = XR_NULL_HANDLE;
+	XrAction hapticTriggerAction = XR_NULL_HANDLE;
+	XrAction hapticThumbAction = XR_NULL_HANDLE;
 	XrAction triggerAction = XR_NULL_HANDLE;
 	XrAction squeezeAction = XR_NULL_HANDLE;
 	XrAction squeezeForceAction = XR_NULL_HANDLE;
@@ -339,6 +380,7 @@ bool createRenderPass(void);
 bool createPipeline(void);
 bool createSwapchainImageViews(void);
 bool createPerImageBringupResources(void);
+void refreshVisibilityMask(uint32_t eye);
 
 // ---------------------------------------------------------------------------
 // OpenXR action & pose input (xr_vulkan_input.cpp)

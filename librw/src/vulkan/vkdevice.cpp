@@ -17,6 +17,7 @@
 #include "rwvkimpl.h"
 #include "vkmem.h"
 #include "vkshadow.h"
+#include "vkxr_features.h"
 #include "vkdevice_internal.h"
 #include "DebugVisualization.h"
 #include "NeoRim.h"
@@ -1148,6 +1149,17 @@ createRenderPass(void)
 	const uint32 baseAttachmentCount =
 		(multisampled || gvk.sgsrMode != SGSR_OFF) ? 3u : 2u;
 	const bool32 useFdm = gvk.fragmentDensityMapEnabled != 0;
+	PFN_vkCreateRenderPass2KHR createRenderPass2Fn = nil;
+	bool32 useVrs = (!useFdm && gvk.fragmentShadingRateEnabled != 0 && gvk.vrsView != VK_NULL_HANDLE) ? 1 : 0;
+	if(useVrs){
+		createRenderPass2Fn = (PFN_vkCreateRenderPass2KHR)vkGetDeviceProcAddr(
+			gvk.device, "vkCreateRenderPass2KHR");
+		if(createRenderPass2Fn == nil){
+			VKLOG("vkCreateRenderPass2KHR unavailable; disabling PCVR VRS");
+			useVrs = 0;
+			gvk.fragmentShadingRateEnabled = 0;
+		}
+	}
 	// World/HUD target. It is stored because the following post pass samples
 	// neighbouring texels for FXAA.
 	attachments[0].format = gvk.sceneColourFormat;
@@ -1256,7 +1268,85 @@ createRenderPass(void)
 	info.pAttachments = attachments;
 	info.subpassCount = 1;
 	info.pSubpasses = &subpass;
-	if(vkCreateRenderPass(gvk.device, &info, nil, &gvk.renderPass) != VK_SUCCESS)
+
+	auto createMainPass = [&](VkRenderPass *outPass) -> bool32 {
+		if(!useVrs)
+			return vkCreateRenderPass(gvk.device, &info, nil, outPass) == VK_SUCCESS ? 1 : 0;
+		VkAttachmentDescription2 atts2[4] = {};
+		for(uint32 i = 0; i < baseAttachmentCount; ++i){
+			atts2[i].sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
+			atts2[i].flags = attachments[i].flags;
+			atts2[i].format = attachments[i].format;
+			atts2[i].samples = attachments[i].samples;
+			atts2[i].loadOp = attachments[i].loadOp;
+			atts2[i].storeOp = attachments[i].storeOp;
+			atts2[i].stencilLoadOp = attachments[i].stencilLoadOp;
+			atts2[i].stencilStoreOp = attachments[i].stencilStoreOp;
+			atts2[i].initialLayout = attachments[i].initialLayout;
+			atts2[i].finalLayout = attachments[i].finalLayout;
+		}
+		atts2[baseAttachmentCount].sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
+		atts2[baseAttachmentCount].format = VK_FORMAT_R8_UINT;
+		atts2[baseAttachmentCount].samples = VK_SAMPLE_COUNT_1_BIT;
+		atts2[baseAttachmentCount].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		atts2[baseAttachmentCount].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		atts2[baseAttachmentCount].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		atts2[baseAttachmentCount].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		atts2[baseAttachmentCount].initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+		atts2[baseAttachmentCount].finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+
+		VkAttachmentReference2 colRefs2[2] = {};
+		for(uint32 i = 0; i < subpass.colorAttachmentCount; ++i){
+			colRefs2[i].sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2;
+			colRefs2[i].attachment = colourRefs[i].attachment;
+			colRefs2[i].layout = colourRefs[i].layout;
+			colRefs2[i].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		}
+		VkAttachmentReference2 depthRef2 = {};
+		depthRef2.sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2;
+		depthRef2.attachment = depthRef.attachment;
+		depthRef2.layout = depthRef.layout;
+		depthRef2.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		VkAttachmentReference2 resolveRef2 = {};
+		resolveRef2.sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2;
+		resolveRef2.attachment = resolveRef.attachment;
+		resolveRef2.layout = resolveRef.layout;
+		resolveRef2.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		VkAttachmentReference2 vrsRef2 = {};
+		vrsRef2.sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2;
+		vrsRef2.attachment = baseAttachmentCount;
+		vrsRef2.layout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+
+		VkFragmentShadingRateAttachmentInfoKHR vrsInfo = {};
+		vrsInfo.sType = VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR;
+		vrsInfo.pFragmentShadingRateAttachment = &vrsRef2;
+		vrsInfo.shadingRateAttachmentTexelSize = {
+			gvk.vrsTexelWidth ? gvk.vrsTexelWidth : 16u,
+			gvk.vrsTexelHeight ? gvk.vrsTexelHeight : 16u
+		};
+
+		VkSubpassDescription2 subpass2 = {};
+		subpass2.sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2;
+		subpass2.pNext = &vrsInfo;
+		subpass2.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		subpass2.viewMask = gvk.viewCount > 1 ? viewMask : 0u;
+		subpass2.colorAttachmentCount = subpass.colorAttachmentCount;
+		subpass2.pColorAttachments = colRefs2;
+		subpass2.pResolveAttachments = multisampled ? &resolveRef2 : nil;
+		subpass2.pDepthStencilAttachment = &depthRef2;
+
+		VkRenderPassCreateInfo2 rpInfo2 = {};
+		rpInfo2.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2;
+		rpInfo2.attachmentCount = baseAttachmentCount + 1u;
+		rpInfo2.pAttachments = atts2;
+		rpInfo2.subpassCount = 1;
+		rpInfo2.pSubpasses = &subpass2;
+		rpInfo2.correlatedViewMaskCount = gvk.viewCount > 1 ? 1u : 0u;
+		rpInfo2.pCorrelatedViewMasks = gvk.viewCount > 1 ? &correlationMask : nil;
+		return createRenderPass2Fn(gvk.device, &rpInfo2, nil, outPass) == VK_SUCCESS ? 1 : 0;
+	};
+
+	if(!createMainPass(&gvk.renderPass))
 		return 0;
 
 	// Dedicated single-view (viewMask=0x1, 1x sample) render pass for auxiliary
@@ -1316,7 +1406,7 @@ createRenderPass(void)
 		const VkImageLayout prevDepthFinal = attachments[1].finalLayout;
 		attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-		if(vkCreateRenderPass(gvk.device, &info, nil, &gvk.hizDepthStorePass) != VK_SUCCESS)
+		if(!createMainPass(&gvk.hizDepthStorePass))
 			gvk.hizDepthStorePass = VK_NULL_HANDLE;
 		attachments[1].storeOp = prevDepthStore;
 		attachments[1].finalLayout = prevDepthFinal;
@@ -1324,13 +1414,13 @@ createRenderPass(void)
 	// Compatible passes keep the existing scene pipelines. Only scope frames
 	// store tile depth/MSAA colour, then load them to draw the completed lens.
 	attachments[0].storeOp = attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	if(vkCreateRenderPass(gvk.device, &info, nil, &gScopeStorePass) != VK_SUCCESS)
+	if(!createMainPass(&gScopeStorePass))
 		return 0;
 	for(uint32 i = 0; i < baseAttachmentCount; i++){
 		attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 		attachments[i].initialLayout = attachments[i].finalLayout;
 	}
-	if(vkCreateRenderPass(gvk.device, &info, nil, &gScopeLoadPass) != VK_SUCCESS)
+	if(!createMainPass(&gScopeLoadPass))
 		return 0;
 
 	// V3 writes the same resolve pass to the OpenXR target and to a private
@@ -1775,6 +1865,9 @@ createSceneFramebufferWithFdm(FrameContext &frame, VkImageView foveationView,
 		if(foveationView == VK_NULL_HANDLE)
 			return 0;
 		attachments[baseCount] = foveationView;
+		attachmentCount = baseCount + 1u;
+	}else if(gvk.fragmentShadingRateEnabled && gvk.vrsView != VK_NULL_HANDLE){
+		attachments[baseCount] = gvk.vrsView;
 		attachmentCount = baseCount + 1u;
 	}
 	VkFramebufferCreateInfo info = {};
@@ -2414,8 +2507,11 @@ createSkyPipeline(void)
 	multisample.rasterizationSamples = gvk.sceneSamples;
 	VkPipelineDepthStencilStateCreateInfo depthStencil = {};
 	depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-	depthStencil.depthTestEnable = VK_FALSE;
+	// Depth test LESS_OR_EQUAL against depth=1.0 lets the hidden-area visibility
+	// mask (z=0.0) early-Z reject sky shading in invisible lens corners.
+	depthStencil.depthTestEnable = VK_TRUE;
 	depthStencil.depthWriteEnable = VK_FALSE;
+	depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 	VkPipelineColorBlendAttachmentState blends[2] = {};
 	blends[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 	                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -2432,8 +2528,15 @@ createSkyPipeline(void)
 	dynamic.dynamicStateCount = 2;
 	dynamic.pDynamicStates = dynamicStates;
 
+	VkPipelineFragmentShadingRateStateCreateInfoKHR vrsState = {};
+	vrsState.sType = VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR;
+	vrsState.fragmentSize = { 1, 1 };
+	vrsState.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+	vrsState.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
+
 	VkGraphicsPipelineCreateInfo pipeInfo = {};
 	pipeInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	pipeInfo.pNext = gvk.fragmentShadingRateEnabled ? &vrsState : nil;
 	pipeInfo.stageCount = 2;
 	pipeInfo.pStages = stages;
 	pipeInfo.pVertexInputState = &vertexInput;
@@ -2788,13 +2891,16 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 		if(frame.directFramebuffer == VK_NULL_HANDLE &&
 		   frame.numDirectFramebuffers < MAX_FRAMEBUFFERS_PER_CONTEXT &&
 		   (!gvk.fragmentDensityMapEnabled || foveationView != VK_NULL_HANDLE)){
+			const bool32 hasVrsAtt = !gvk.fragmentDensityMapEnabled &&
+				gvk.fragmentShadingRateEnabled && gvk.vrsView != VK_NULL_HANDLE;
 			VkImageView directAttachments[3] = {
-				colourView, frame.depthView, foveationView
+				colourView, frame.depthView,
+				gvk.fragmentDensityMapEnabled ? foveationView : gvk.vrsView
 			};
 			VkFramebufferCreateInfo directFbInfo = {};
 			directFbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
 			directFbInfo.renderPass = gvk.renderPass;
-			directFbInfo.attachmentCount = gvk.fragmentDensityMapEnabled ? 3u : 2u;
+			directFbInfo.attachmentCount = (gvk.fragmentDensityMapEnabled || hasVrsAtt) ? 3u : 2u;
 			directFbInfo.pAttachments = directAttachments;
 			directFbInfo.width = gvk.width;
 			directFbInfo.height = gvk.height;
@@ -3008,7 +3114,11 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	clears[2].color.float32[0] = 0.0f;
 	clears[2].color.float32[1] = 0.0f;
 
+	updateVrsImageIfDirty(gvk.frameCommands);
+	prepareVisibilityMaskForFrame();
+
 	const bool32 spaceWarpActive = prepareSpaceWarpForFrame();
+	const bool32 depthLayerActive = prepareDepthLayerForFrame();
 	const bool32 hizPassAvailable =
 		gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE;
 	const bool32 wantHiz =
@@ -3022,7 +3132,7 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 		frame.directFramebuffer : frame.sceneFramebuffer;
 	if(isScopeCaptureActive()) passInfo.renderPass = gScopeStorePass;
 	else if(gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass != VK_NULL_HANDLE &&
-	        (wantHiz || spaceWarpActive)){
+	        (wantHiz || spaceWarpActive || depthLayerActive)){
 		passInfo.renderPass = gvk.hizDepthStorePass;
 		frame.hizRecorded = wantHiz ? 1 : 0;
 	}else if(gvk.sgsrMode != SGSR_OFF && wantHiz){
@@ -3077,6 +3187,10 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	flushStaticInstances();
 	vkCmdSetViewport(gvk.frameCommands, 0, 1, &viewport);
 	vkCmdSetScissor(gvk.frameCommands, 0, 1, &scissor);
+
+	// Stamp OpenXR hidden-area visibility mask at depth=0.0 before sky/world
+	// draws so hardware early-Z rejects invisible peripheral lens fragments.
+	drawVisibilityMask(gvk.frameCommands);
 
 	// Paint the 360-degree VR horizon sky dome gradient behind all world
 	// geometry (depth write off) so clouds, particles and transparents blend
@@ -3202,6 +3316,7 @@ endFrame(void)
 	renderAuxiliaryPasses();
 	endGpuProfilePass(GpuPassProfile::Scope);
 	recordSpaceWarpPass(frame);
+	recordDepthLayerPass(frame);
 	prepareMotionUniform(frame);
 	if(gvk.sgsrMode != SGSR_OFF){
 		VkImageMemoryBarrier depthBarrier = {};
@@ -4771,6 +4886,12 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			 gvk.sceneWidth == gvk.width &&
 			 gvk.sceneHeight == gvk.height &&
 			 gvk.sgsrMode == SGSR_OFF) ? 1 : 0;
+		gvk.fragmentShadingRateEnabled =
+			(!gvk.fragmentDensityMapEnabled &&
+			 params->fragmentShadingRateEnabled != 0) ? 1 : 0;
+		gvk.vrsLayered = params->vrsLayered != 0 ? 1 : 0;
+		gvk.vrsTexelWidth = params->vrsTexelWidth ? params->vrsTexelWidth : 16u;
+		gvk.vrsTexelHeight = params->vrsTexelHeight ? params->vrsTexelHeight : 16u;
 		gvk.bindlessTexturesEnabled = params->bindlessTexturesEnabled != 0 ? 1 : 0;
 
 		vkGetPhysicalDeviceProperties(gvk.physicalDevice, &gvk.deviceProperties);
@@ -4946,6 +5067,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 				return 0;
 			}
 		}
+		initVrsResources();
 		if(!createRenderPass() || !createFullDensityFdm())
 			return 0;
 		createHizCompute();
@@ -4976,6 +5098,7 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		if(!stateInit())
 			return 0;
 		(void)createSkyPipeline();
+		(void)initVisibilityMaskPipeline();
 		gvk.activeFrame = 0;
 		gvk.nextFrame = 0;
 		gvk.lastSubmittedFrame = 0;
@@ -5080,6 +5203,8 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			destroyFullDensityFdm();
 			destroyHizCompute();
 			destroySpaceWarpResources();
+			shutdownVisibilityMaskResources();
+			shutdownVrsResources();
 			for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 				FrameContext &frame = gvk.frames[i];
 				if(frame.sceneColourView)

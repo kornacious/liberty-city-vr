@@ -35,5 +35,29 @@ struct TheaterAnchor {
     XrPosef layerPose() const {
         return valid ? pose : XrPosef{{0,0,0,1}, {0,0,-2}};
     }
+
+    // XrCompositionLayerCylinderKHR centres the curved screen at (0, 0, -radius)
+    // in the cylinder's local space. Shift the cylinder axis backward along the
+    // screen's +Z normal by `radius` so the arc apex lands on layerPose().
+    XrPosef cylinderPose(float radius) const {
+        XrPosef p = layerPose();
+        const XrQuaternionf &q = p.orientation;
+        // Local +Z axis rotated by quaternion q.
+        const float zx = 2.0f * (q.x * q.z + q.y * q.w);
+        const float zy = 2.0f * (q.y * q.z - q.x * q.w);
+        const float zz = 1.0f - 2.0f * (q.x * q.x + q.y * q.y);
+        p.position.x += zx * radius;
+        p.position.y += zy * radius;
+        p.position.z += zz * radius;
+        return p;
+    }
+
+    static float cylinderCentralAngle(float radius, float arcWidth) {
+        return (radius > 0.0f) ? (arcWidth / radius) : 0.0f;
+    }
+
+    static float cylinderAspectRatio(float arcWidth, float height) {
+        return (height > 0.0f) ? (arcWidth / height) : (16.0f / 9.0f);
+    }
 };
 }

@@ -221,6 +221,11 @@ static int gFoveationLevel =
 	xrvk::FOVEATION_LEVEL_OFF;
 #endif
 static int gSpaceWarp = 0;
+static int gEyeTrackedFoveation = 1;
+static int gCompositorSharpening = xrvk::COMPOSITOR_SHARPENING_NORMAL;
+static int gCurvedTheater = 1;
+static int gVisibilityMask = 1;
+static int gDepthLayerSubmit = 0;
 // The game's point lights -- headlights, explosions, street lamps --
 // evaluated per pixel against the world instead of being folded into the
 // per-entity directionals the fixed function used. 0 off, 1 on, 2 adds the
@@ -760,7 +765,12 @@ enum eVrWristRadarMenuItem {
 
 enum eVrOptimizationMenuItem {
 	VR_OPT_FOVEATION=0,
+	VR_OPT_EYE_TRACKED_FOVEATION,
 	VR_OPT_SPACE_WARP,
+	VR_OPT_COMPOSITOR_SHARPENING,
+	VR_OPT_CURVED_THEATER,
+	VR_OPT_VISIBILITY_MASK,
+	VR_OPT_DEPTH_LAYER,
 	VR_OPT_WORLD_LOD,
 	VR_OPT_LOD_FADE,
 	VR_OPT_FXAA_INTEGER,
@@ -1073,6 +1083,17 @@ LoadVrSettings(void)
 	xrvk::setFoveationLevel(gFoveationLevel);
 	gSpaceWarp = GetPrivateProfileIntA("VR", "SpaceWarp", 0, ".\\vr_settings.ini") != 0 ? 1 : 0;
 	xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
+	gEyeTrackedFoveation = GetPrivateProfileIntA("VR", "EyeTrackedFoveation", 1, ".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setEyeTrackedFoveationEnabled(gEyeTrackedFoveation != 0);
+	gCompositorSharpening = clamp((int)(int32)GetPrivateProfileIntA("VR", "CompositorSharpening",
+		xrvk::COMPOSITOR_SHARPENING_NORMAL, ".\\vr_settings.ini"), 0, xrvk::COMPOSITOR_SHARPENING_COUNT - 1);
+	xrvk::setCompositorSharpeningMode(gCompositorSharpening);
+	gCurvedTheater = GetPrivateProfileIntA("VR", "CurvedTheater", 1, ".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setCurvedTheaterEnabled(gCurvedTheater != 0);
+	gVisibilityMask = GetPrivateProfileIntA("VR", "VisibilityMask", 1, ".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setVisibilityMaskEnabled(gVisibilityMask != 0);
+	gDepthLayerSubmit = GetPrivateProfileIntA("VR", "DepthLayerSubmit", 0, ".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setDepthLayerEnabled(gDepthLayerSubmit != 0);
 	gOpaqueWorldAlphaFastPath = GetPrivateProfileIntA("VR",
 		"OpaqueWorldAlphaFastPath", 1, ".\\vr_settings.ini") != 0 ? 1 : 0;
 	gDynamicLights = clamp((int)(int32)GetPrivateProfileIntA("VR",
@@ -3138,12 +3159,40 @@ VrDebugUpdate(const PadInput &in)
 					SaveVrInteger("FoveationLevel", gFoveationLevel);
 					xrvk::setFoveationLevel(gFoveationLevel);
 				}
+			}else if(gVrOptimizationSelection == VR_OPT_EYE_TRACKED_FOVEATION){
+				if(xrvk::isEyeTrackedFoveationSupported()){
+					gEyeTrackedFoveation = !gEyeTrackedFoveation;
+					SaveVrInteger("EyeTrackedFoveation", gEyeTrackedFoveation);
+					xrvk::setEyeTrackedFoveationEnabled(gEyeTrackedFoveation != 0);
+				}
 			}else if(gVrOptimizationSelection == VR_OPT_SPACE_WARP){
 				if(xrvk::isSpaceWarpSupported()){
 					gSpaceWarp = !gSpaceWarp;
 					SaveVrInteger("SpaceWarp", gSpaceWarp);
 					xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
 				}
+			}else if(gVrOptimizationSelection == VR_OPT_COMPOSITOR_SHARPENING){
+				if(xrvk::isCompositorSharpeningSupported()){
+					gCompositorSharpening = (gCompositorSharpening+(positivePulse?1:xrvk::COMPOSITOR_SHARPENING_COUNT-1))%xrvk::COMPOSITOR_SHARPENING_COUNT;
+					SaveVrInteger("CompositorSharpening", gCompositorSharpening);
+					xrvk::setCompositorSharpeningMode(gCompositorSharpening);
+				}
+			}else if(gVrOptimizationSelection == VR_OPT_CURVED_THEATER){
+				if(xrvk::isCurvedTheaterSupported()){
+					gCurvedTheater = !gCurvedTheater;
+					SaveVrInteger("CurvedTheater", gCurvedTheater);
+					xrvk::setCurvedTheaterEnabled(gCurvedTheater != 0);
+				}
+			}else if(gVrOptimizationSelection == VR_OPT_VISIBILITY_MASK){
+				if(xrvk::isVisibilityMaskSupported()){
+					gVisibilityMask = !gVisibilityMask;
+					SaveVrInteger("VisibilityMask", gVisibilityMask);
+					xrvk::setVisibilityMaskEnabled(gVisibilityMask != 0);
+				}
+			}else if(gVrOptimizationSelection == VR_OPT_DEPTH_LAYER){
+				gDepthLayerSubmit = !gDepthLayerSubmit;
+				SaveVrInteger("DepthLayerSubmit", gDepthLayerSubmit);
+				xrvk::setDepthLayerEnabled(gDepthLayerSubmit != 0);
 			}else if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
 				gWorldLodMode = (gWorldLodMode+(positivePulse?1:WorldLodPolicy::Count-1))%WorldLodPolicy::Count;
 				SaveVrInteger("WorldLodMode",gWorldLodMode);
@@ -4438,8 +4487,20 @@ DrawQuestOptimizationsPage(void)
 	const int fovIdx = clamp(gFoveationLevel, 0, xrvk::FOVEATION_LEVEL_COUNT - 1);
 	snprintf(rows[VR_OPT_FOVEATION],sizeof(rows[0]),"FOVEATED RENDERING  < %s >",
 		xrvk::isFoveationSupported() ? fovNames[fovIdx] : "UNAVAILABLE");
+	snprintf(rows[VR_OPT_EYE_TRACKED_FOVEATION],sizeof(rows[0]),"EYE-TRACKED FOVEATION  < %s >",
+		xrvk::isEyeTrackedFoveationSupported() ? (gEyeTrackedFoveation ? "ON" : "OFF") : "UNAVAILABLE");
 	snprintf(rows[VR_OPT_SPACE_WARP],sizeof(rows[0]),"OPENXR SPACEWARP  < %s >",
 		xrvk::isSpaceWarpSupported() ? (gSpaceWarp ? "ON" : "OFF") : "UNAVAILABLE");
+	const char *sharpNames[xrvk::COMPOSITOR_SHARPENING_COUNT] = { "OFF", "NORMAL", "QUALITY" };
+	const int sharpIdx = clamp(gCompositorSharpening, 0, xrvk::COMPOSITOR_SHARPENING_COUNT - 1);
+	snprintf(rows[VR_OPT_COMPOSITOR_SHARPENING],sizeof(rows[0]),"COMPOSITOR SHARPENING  < %s >",
+		xrvk::isCompositorSharpeningSupported() ? sharpNames[sharpIdx] : "UNAVAILABLE");
+	snprintf(rows[VR_OPT_CURVED_THEATER],sizeof(rows[0]),"THEATER SCREEN SHAPE  < %s >",
+		xrvk::isCurvedTheaterSupported() ? (gCurvedTheater ? "CURVED" : "FLAT") : "FLAT");
+	snprintf(rows[VR_OPT_VISIBILITY_MASK],sizeof(rows[0]),"HIDDEN-AREA LENS MASK  < %s >",
+		xrvk::isVisibilityMaskSupported() ? (gVisibilityMask ? "ON" : "OFF") : "UNAVAILABLE");
+	snprintf(rows[VR_OPT_DEPTH_LAYER],sizeof(rows[0]),"POSITIONAL DEPTH LAYER  < %s - RESTART >",
+		gDepthLayerSubmit ? "ON" : "OFF");
 	const char *mode=gWorldLodMode==WorldLodPolicy::Off?"OFF - HIGH DETAIL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"AGGRESSIVE - EARLY / HIDE":gWorldLodMode==WorldLodPolicy::Performance?"PERFORMANCE - 1X SWITCH":"ON - CURRENT 2.2X MIN";
 	snprintf(rows[VR_OPT_WORLD_LOD],sizeof(rows[0]),"WORLD MODEL LOD  < %s >",mode);
@@ -4462,11 +4523,16 @@ DrawQuestOptimizationsPage(void)
 	int visibleRow = 0;
 	for(int item=0;item<VR_OPT_ITEM_COUNT;++item){
 		if(item == VR_OPT_SIMULATION && !IsSimulationReplayAvailable()) continue;
-		DrawFullVrMenuRow(rows[item],174+visibleRow++*23,2,item==gVrOptimizationSelection,true,false,
+		DrawFullVrMenuRow(rows[item],144+visibleRow++*20,2,item==gVrOptimizationSelection,true,false,
 			item!=VR_OPT_BACK && item!=VR_OPT_SIMULATION, item==VR_OPT_SIMULATION);
 	}
-	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FOVEATION?"HARDWARE FRAGMENT DENSITY FOVEATION - LIVE ON OPENXR":
+	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FOVEATION?"HARDWARE FOVEATION (FDM ON QUEST / VRS ON PCVR) - LIVE":
+        gVrOptimizationSelection==VR_OPT_EYE_TRACKED_FOVEATION?"GAZE-STEERED FOVEATION ON EYE-TRACKED HEADSETS":
         gVrOptimizationSelection==VR_OPT_SPACE_WARP?"OPENXR MOTION-VECTOR FRAME SYNTHESIS - EXPERIMENTAL":
+        gVrOptimizationSelection==VR_OPT_COMPOSITOR_SHARPENING?"OPENXR COMPOSITOR SUPERSAMPLING AND SHARPENING":
+        gVrOptimizationSelection==VR_OPT_CURVED_THEATER?"CYLINDER CINEMA CURVE FOR MENUS AND CUTSCENES":
+        gVrOptimizationSelection==VR_OPT_VISIBILITY_MASK?"EARLY-Z REJECTION FOR INVISIBLE LENS CORNERS":
+        gVrOptimizationSelection==VR_OPT_DEPTH_LAYER?"SUBMIT STEREO DEPTH FOR POSITIONAL TIMEWARP (NO APPSW)":
         gVrOptimizationSelection==VR_OPT_FXAA_INTEGER?"NATIVE 1:1 ONLY; OFF FILTERED / ON INTEGER STENCIL":
         gVrOptimizationSelection==VR_OPT_LOD_FADE?"LOD DISTANCE FADES; ASSET-LOADING FADES ARE SEPARATE":
         gVrOptimizationSelection==VR_OPT_CLASSIC_FOLIAGE_CUTOUT?"SELECTED CLASSIC FOLIAGE; SHARPER ALPHA EDGES":
@@ -7406,6 +7472,11 @@ static const Control controls[]={
 {"ClassicFoliageCutout",0,1,false,[](){LoadVrSettings();return gClassicFoliageCutout;},[](int value){gClassicFoliageCutout=value;}},
 {"FoveationLevel",0,xrvk::FOVEATION_LEVEL_COUNT-1,false,[](){LoadVrSettings();return gFoveationLevel;},[](int value){gFoveationLevel=value;xrvk::setFoveationLevel(value);}},
 {"SpaceWarp",0,1,false,[](){LoadVrSettings();return gSpaceWarp;},[](int value){gSpaceWarp=value!=0;xrvk::setSpaceWarpEnabled(gSpaceWarp!=0);}},
+{"EyeTrackedFoveation",0,1,false,[](){LoadVrSettings();return gEyeTrackedFoveation;},[](int value){gEyeTrackedFoveation=value!=0;xrvk::setEyeTrackedFoveationEnabled(gEyeTrackedFoveation!=0);}},
+{"CompositorSharpening",0,xrvk::COMPOSITOR_SHARPENING_COUNT-1,false,[](){LoadVrSettings();return gCompositorSharpening;},[](int value){gCompositorSharpening=clamp(value,0,xrvk::COMPOSITOR_SHARPENING_COUNT-1);xrvk::setCompositorSharpeningMode(gCompositorSharpening);}},
+{"CurvedTheater",0,1,false,[](){LoadVrSettings();return gCurvedTheater;},[](int value){gCurvedTheater=value!=0;xrvk::setCurvedTheaterEnabled(gCurvedTheater!=0);}},
+{"VisibilityMask",0,1,false,[](){LoadVrSettings();return gVisibilityMask;},[](int value){gVisibilityMask=value!=0;xrvk::setVisibilityMaskEnabled(gVisibilityMask!=0);}},
+{"DepthLayerSubmit",0,1,true,[](){LoadVrSettings();return gDepthLayerSubmit;},[](int value){gDepthLayerSubmit=value!=0;xrvk::setDepthLayerEnabled(gDepthLayerSubmit!=0);}},
 {"OpaqueWorldAlphaFastPath",0,1,false,[](){LoadVrSettings();return int(gOpaqueWorldAlphaFastPath);},[](int value){gOpaqueWorldAlphaFastPath=static_cast<decltype(gOpaqueWorldAlphaFastPath)>(value);}},
 {"DynamicLights",0,2,false,[](){LoadVrSettings();return int(gDynamicLights);},[](int value){gDynamicLights=static_cast<decltype(gDynamicLights)>(value);}},
 {"DynamicLightIntensity",25,200,false,[](){LoadVrSettings();return int(gDynamicLightIntensity);},[](int value){gDynamicLightIntensity=static_cast<decltype(gDynamicLightIntensity)>(value);}},

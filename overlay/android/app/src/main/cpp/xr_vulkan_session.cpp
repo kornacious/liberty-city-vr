@@ -132,8 +132,12 @@ renderLayer(const XrView trackedViews[2])
 			renderFov[eye].angleDown =
 				atanf(tanf(renderFov[eye].angleDown)/scopeZoom);
 		}
+		g.currentEyeFovTanLrtb[eye][0] = tanf(renderFov[eye].angleLeft);
+		g.currentEyeFovTanLrtb[eye][1] = tanf(renderFov[eye].angleRight);
+		g.currentEyeFovTanLrtb[eye][2] = tanf(renderFov[eye].angleUp);
+		g.currentEyeFovTanLrtb[eye][3] = tanf(renderFov[eye].angleDown);
 		const Mat4 projection = projectionFromFov(
-			renderFov[eye], 0.05f, 0.0f);
+			renderFov[eye], XrMath::kProjectionNearZ, XrMath::kProjectionFarZ);
 		const Mat4 viewMatrix = viewFromPose(views[eye].pose);
 		viewProj[eye] = multiply(projection, viewMatrix);
 	}
@@ -196,8 +200,12 @@ renderLayer(const XrView trackedViews[2])
 		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
 		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
 		g.spaceWarpFrameSubmitted = false;
+		g.currentDepthLayerView = VK_NULL_HANDLE;
+		g.depthLayerFrameSubmitted = false;
 		bool swMotionAcquired = false;
 		bool swDepthAcquired = false;
+		bool dlDepthAcquired = false;
+		XrSwapchain activeDepthLayerSwapchain = XR_NULL_HANDLE;
 		if(g.spaceWarpEnabled && g.spaceWarpReady && !g.theaterMode){
 			uint32_t mvIndex = 0, dpIndex = 0;
 			if(XR_SUCCEEDED(xrAcquireSwapchainImage(g.spaceWarpMotionSwapchain, &acquireInfo, &mvIndex))){
@@ -213,14 +221,29 @@ renderLayer(const XrView trackedViews[2])
 					}
 				}
 			}
+		}else if(g.depthLayerEnabled && g.depthLayerReady && !g.theaterMode){
+			const bool useSharedSwDepth = (g.depthLayerSwapchain == XR_NULL_HANDLE && g.spaceWarpReady);
+			activeDepthLayerSwapchain = useSharedSwDepth ? g.spaceWarpDepthSwapchain : g.depthLayerSwapchain;
+			const std::vector<VkImageView> &viewsVec = useSharedSwDepth ? g.spaceWarpDepthViews : g.depthLayerViews;
+			uint32_t dpIndex = 0;
+			if(activeDepthLayerSwapchain != XR_NULL_HANDLE &&
+			   XR_SUCCEEDED(xrAcquireSwapchainImage(activeDepthLayerSwapchain, &acquireInfo, &dpIndex))){
+				dlDepthAcquired = true;
+				if(XR_SUCCEEDED(xrWaitSwapchainImage(activeDepthLayerSwapchain, &waitInfo)) &&
+				   dpIndex < viewsVec.size()){
+					g.currentDepthLayerView = viewsVec[dpIndex];
+				}
+			}
 		}
 		g.frameRenderer(image.image, image.view, matrices, im2dWorld.m,
 		                im2dDistance, headPos, headYaw, headQuat, eyeFovDeg,
 		                eyePos, eyeQuat);
 		const bool swUsed = g.currentSpaceWarpMotionView != VK_NULL_HANDLE &&
 		                    g.currentSpaceWarpDepthView != VK_NULL_HANDLE;
+		const bool dlUsed = g.currentDepthLayerView != VK_NULL_HANDLE;
 		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
 		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
+		g.currentDepthLayerView = VK_NULL_HANDLE;
 		g.currentFoveationView = VK_NULL_HANDLE;
 		if(swMotionAcquired || swDepthAcquired){
 			XrSwapchainImageReleaseInfo swRelease = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
@@ -229,6 +252,11 @@ renderLayer(const XrView trackedViews[2])
 			if(swDepthAcquired)
 				xrReleaseSwapchainImage(g.spaceWarpDepthSwapchain, &swRelease);
 			g.spaceWarpFrameSubmitted = swUsed;
+		}
+		if(dlDepthAcquired && activeDepthLayerSwapchain != XR_NULL_HANDLE){
+			XrSwapchainImageReleaseInfo dlRelease = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+			xrReleaseSwapchainImage(activeDepthLayerSwapchain, &dlRelease);
+			g.depthLayerFrameSubmitted = dlUsed;
 		}
 		if(!g.spaceWarpFrameSubmitted)
 			g.spaceWarpHistoryValid = false;
@@ -666,6 +694,10 @@ getContext(GraphicsContext *out)
 	out->device = g.device;
 	out->fragmentStoresAndAtomicsEnabled = g.fragmentStoresAndAtomicsEnabled;
 	out->fragmentDensityMapEnabled = g.foveationSwapchainReady;
+	out->fragmentShadingRateEnabled = g.fragmentShadingRateEnabled;
+	out->vrsLayered = g.vrsLayered;
+	out->vrsTexelWidth = g.vrsTexelWidth;
+	out->vrsTexelHeight = g.vrsTexelHeight;
 	out->bindlessTexturesEnabled = g.bindlessTexturesEnabled;
 	out->enabledFeatures = g.enabledFeatures;
 	out->maxSamplerAnisotropy = g.maxSamplerAnisotropy;
@@ -1181,9 +1213,26 @@ setFoveationLevel(int level)
 	}
 	XrFoveationProfileCreateInfoFB profileInfo = {
 		XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB };
+	XrFoveationEyeTrackedProfileCreateInfoMETA eyeTrackedInfo = {
+		XR_TYPE_FOVEATION_EYE_TRACKED_PROFILE_CREATE_INFO_META };
+	const bool tryEyeTracked =
+		g.eyeTrackedFoveationSupported &&
+		g.fragmentDensityMapDynamicEnabled &&
+		g.eyeTrackedFoveationEnabled &&
+		level != FOVEATION_LEVEL_OFF;
+	if(tryEyeTracked)
+		levelInfo.next = &eyeTrackedInfo;
 	profileInfo.next = &levelInfo;
 	XrFoveationProfileFB profile = XR_NULL_HANDLE;
-	const XrResult createRes = g.createFoveationProfile(g.session, &profileInfo, &profile);
+	bool usedEyeTracked = tryEyeTracked;
+	XrResult createRes = g.createFoveationProfile(g.session, &profileInfo, &profile);
+	if((XR_FAILED(createRes) || profile == XR_NULL_HANDLE) && tryEyeTracked){
+		LOGW("eye-tracked foveation profile rejected (%d); falling back to fixed/dynamic", (int)createRes);
+		levelInfo.next = nullptr;
+		usedEyeTracked = false;
+		profile = XR_NULL_HANDLE;
+		createRes = g.createFoveationProfile(g.session, &profileInfo, &profile);
+	}
 	if(XR_FAILED(createRes) || profile == XR_NULL_HANDLE){
 		LOGW("xrCreateFoveationProfileFB(level=%d) failed: %d", level, (int)createRes);
 		return;
@@ -1197,8 +1246,8 @@ setFoveationLevel(int level)
 	if(XR_FAILED(updateRes))
 		LOGW("xrUpdateSwapchainFB(foveation level=%d) failed: %d", level, (int)updateRes);
 	else
-		LOGI("OpenXR foveation updated: level=%d (dynamic=%d)",
-		     level, level == FOVEATION_LEVEL_DYNAMIC ? 1 : 0);
+		LOGI("OpenXR foveation updated: level=%d (dynamic=%d, eyeTracked=%d)",
+		     level, level == FOVEATION_LEVEL_DYNAMIC ? 1 : 0, usedEyeTracked ? 1 : 0);
 }
 
 int
@@ -1210,13 +1259,166 @@ getFoveationLevel(void)
 bool
 isFoveationSupported(void)
 {
-	return g.foveationSwapchainReady;
+	return g.foveationSwapchainReady || g.fragmentShadingRateEnabled;
 }
 
 VkImageView
 getCurrentFoveationView(void)
 {
 	return g.currentFoveationView;
+}
+
+bool
+isEyeTrackedFoveationSupported(void)
+{
+	return g.foveationSwapchainReady && g.eyeTrackedFoveationSupported &&
+	       g.fragmentDensityMapDynamicEnabled;
+}
+
+void
+setEyeTrackedFoveationEnabled(bool enabled)
+{
+	if(g.eyeTrackedFoveationEnabled != enabled){
+		g.eyeTrackedFoveationEnabled = enabled;
+		setFoveationLevel(g.requestedFoveationLevel);
+	}
+}
+
+bool
+getEyeTrackedFoveationEnabled(void)
+{
+	return g.eyeTrackedFoveationEnabled;
+}
+
+bool
+getEyeTrackedFoveationCenter(float outCenterNorm[2][2])
+{
+	if(!outCenterNorm || !isEyeTrackedFoveationSupported() ||
+	   !g.eyeTrackedFoveationEnabled || !g.getFoveationEyeTrackedState ||
+	   g.session == XR_NULL_HANDLE)
+		return false;
+	XrFoveationEyeTrackedStateMETA state = { XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META };
+	if(XR_FAILED(g.getFoveationEyeTrackedState(g.session, &state)) ||
+	   (state.flags & XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META) == 0)
+		return false;
+	for(int eye = 0; eye < 2; ++eye){
+		// OpenXR eye-tracked foveation centers are in [-1, 1] NDC; convert to [0, 1] UV.
+		outCenterNorm[eye][0] = 0.5f + 0.5f * state.foveationCenter[eye].x;
+		outCenterNorm[eye][1] = 0.5f - 0.5f * state.foveationCenter[eye].y;
+	}
+	return true;
+}
+
+void
+setCompositorSharpeningMode(int mode)
+{
+	if(mode < COMPOSITOR_SHARPENING_OFF) mode = COMPOSITOR_SHARPENING_OFF;
+	if(mode >= COMPOSITOR_SHARPENING_COUNT) mode = COMPOSITOR_SHARPENING_COUNT - 1;
+	g.compositorSharpeningMode = mode;
+}
+
+int
+getCompositorSharpeningMode(void)
+{
+	return g.compositorSharpeningMode;
+}
+
+bool
+isCompositorSharpeningSupported(void)
+{
+	return g.hasCompositionLayerSettingsExt;
+}
+
+void
+setCurvedTheaterEnabled(bool enabled)
+{
+	g.curvedTheaterEnabled = enabled;
+}
+
+bool
+getCurvedTheaterEnabled(void)
+{
+	return g.curvedTheaterEnabled;
+}
+
+bool
+isCurvedTheaterSupported(void)
+{
+	return g.hasCylinderLayerExt;
+}
+
+void
+setVisibilityMaskEnabled(bool enabled)
+{
+	g.visibilityMaskEnabled = enabled;
+}
+
+bool
+getVisibilityMaskEnabled(void)
+{
+	return g.visibilityMaskEnabled;
+}
+
+bool
+isVisibilityMaskSupported(void)
+{
+	return g.hasVisibilityMaskExt &&
+	       (!g.visibilityMaskIndices[0].empty() || !g.visibilityMaskIndices[1].empty());
+}
+
+bool
+getVisibilityMask(int eye, const float **xyOut, unsigned int *vertexCountOut,
+                  const unsigned int **indicesOut, unsigned int *indexCountOut,
+                  unsigned int *generationOut)
+{
+	if(eye < 0 || eye >= 2 || !g.hasVisibilityMaskExt || !g.visibilityMaskEnabled ||
+	   g.visibilityMaskVertices[eye].empty() || g.visibilityMaskIndices[eye].empty())
+		return false;
+	if(xyOut) *xyOut = g.visibilityMaskVertices[eye].data();
+	if(vertexCountOut) *vertexCountOut = (unsigned int)(g.visibilityMaskVertices[eye].size() / 2u);
+	if(indicesOut) *indicesOut = g.visibilityMaskIndices[eye].data();
+	if(indexCountOut) *indexCountOut = (unsigned int)g.visibilityMaskIndices[eye].size();
+	if(generationOut) *generationOut = g.visibilityMaskGeneration;
+	return true;
+}
+
+void
+getCurrentEyeFovTangents(float outTanLrtb[2][4])
+{
+	if(!outTanLrtb)
+		return;
+	memcpy(outTanLrtb, g.currentEyeFovTanLrtb, sizeof(g.currentEyeFovTanLrtb));
+}
+
+void
+setDepthLayerEnabled(bool enabled)
+{
+	g.depthLayerEnabled = enabled;
+}
+
+bool
+getDepthLayerEnabled(void)
+{
+	return g.depthLayerEnabled;
+}
+
+bool
+isDepthLayerSupported(void)
+{
+	return g.hasDepthLayerExt && g.depthLayerReady;
+}
+
+bool
+getCurrentDepthLayerTarget(VkImageView *depthViewOut, unsigned int *widthOut,
+                           unsigned int *heightOut, VkFormat *depthFormatOut)
+{
+	if(g.currentDepthLayerView == VK_NULL_HANDLE)
+		return false;
+	if(depthViewOut) *depthViewOut = g.currentDepthLayerView;
+	if(widthOut) *widthOut = g.depthLayerWidth;
+	if(heightOut) *heightOut = g.depthLayerHeight;
+	if(depthFormatOut) *depthFormatOut = g.depthLayerFormat;
+	return true;
 }
 
 void
@@ -1260,19 +1462,88 @@ getCurrentSpaceWarpTargets(VkImageView *motionViewOut, VkImageView *depthViewOut
 void
 triggerHaptic(int hand, float amplitude, float frequencyHz, float durationMs)
 {
+	triggerLocalizedHaptic(hand, HAPTIC_LOCATION_MAIN, amplitude, frequencyHz, durationMs);
+}
+
+void
+triggerLocalizedHaptic(int hand, int location, float amplitude,
+                       float frequencyHz, float durationMs)
+{
 	if(hand < 0 || hand > 1 || g.session == XR_NULL_HANDLE ||
-	   g.hapticAction == XR_NULL_HANDLE ||
 	   g.sessionState != XR_SESSION_STATE_FOCUSED)
+		return;
+	XrAction targetAction = g.hapticAction;
+	if(location == HAPTIC_LOCATION_TRIGGER && g.hapticTriggerAction != XR_NULL_HANDLE)
+		targetAction = g.hapticTriggerAction;
+	else if(location == HAPTIC_LOCATION_THUMB && g.hapticThumbAction != XR_NULL_HANDLE)
+		targetAction = g.hapticThumbAction;
+	if(targetAction == XR_NULL_HANDLE)
 		return;
 	XrHapticVibration vibration = { XR_TYPE_HAPTIC_VIBRATION };
 	vibration.amplitude = amplitude < 0.f ? 0.f : amplitude > 1.f ? 1.f : amplitude;
 	vibration.frequency = frequencyHz;
 	vibration.duration = (XrDuration)(durationMs * 1000000.0f);
 	XrHapticActionInfo info = { XR_TYPE_HAPTIC_ACTION_INFO };
-	info.action = g.hapticAction;
+	info.action = targetAction;
 	info.subactionPath = g.handPath[hand];
-	xrApplyHapticFeedback(g.session, &info,
-	                      (const XrHapticBaseHeader *)&vibration);
+	XrResult res = xrApplyHapticFeedback(g.session, &info,
+	                                     (const XrHapticBaseHeader *)&vibration);
+	// Fall back to main grip motor if a localized Touch Pro actuator isn't bound.
+	if(XR_FAILED(res) && targetAction != g.hapticAction && g.hapticAction != XR_NULL_HANDLE){
+		info.action = g.hapticAction;
+		xrApplyHapticFeedback(g.session, &info,
+		                      (const XrHapticBaseHeader *)&vibration);
+	}
+}
+
+bool
+isHapticPcmSupported(void)
+{
+	return g.hasHapticPcmExt;
+}
+
+void
+triggerHapticPcm(int hand, const float *samples, unsigned int sampleCount,
+                 float sampleRate, bool append)
+{
+	if(hand < 0 || hand > 1 || !samples || sampleCount == 0 ||
+	   g.session == XR_NULL_HANDLE || g.hapticAction == XR_NULL_HANDLE ||
+	   g.sessionState != XR_SESSION_STATE_FOCUSED)
+		return;
+	if(g.hasHapticPcmExt){
+		XrHapticActionInfo info = { XR_TYPE_HAPTIC_ACTION_INFO };
+		info.action = g.hapticAction;
+		info.subactionPath = g.handPath[hand];
+		float effectiveRate = sampleRate;
+		if(effectiveRate <= 0.0f && g.getDeviceSampleRate != nullptr){
+			XrDevicePcmSampleRateGetInfoFB rateInfo = { XR_TYPE_DEVICE_PCM_SAMPLE_RATE_GET_INFO_FB };
+			if(XR_SUCCEEDED(g.getDeviceSampleRate(g.session, &info, &rateInfo)) &&
+			   rateInfo.sampleRate > 0.0f)
+				effectiveRate = rateInfo.sampleRate;
+		}
+		if(effectiveRate <= 0.0f)
+			effectiveRate = 4000.0f;
+		uint32_t consumed = 0;
+		XrHapticPcmVibrationFB pcm = { XR_TYPE_HAPTIC_PCM_VIBRATION_FB };
+		pcm.bufferSize = sampleCount > XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB ?
+			XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB : sampleCount;
+		pcm.buffer = samples;
+		pcm.sampleRate = effectiveRate;
+		pcm.append = append ? XR_TRUE : XR_FALSE;
+		pcm.samplesConsumed = &consumed;
+		if(XR_SUCCEEDED(xrApplyHapticFeedback(g.session, &info,
+		                                      (const XrHapticBaseHeader *)&pcm)))
+			return;
+	}
+	// Graceful fallback: peak amplitude & approximate duration on standard vibration.
+	float peak = 0.0f;
+	for(unsigned int i = 0; i < sampleCount; ++i){
+		const float a = fabsf(samples[i]);
+		if(a > peak) peak = a;
+	}
+	const float rate = sampleRate > 0.0f ? sampleRate : 4000.0f;
+	const float durationMs = (float)sampleCount / rate * 1000.0f;
+	triggerHaptic(hand, peak, 160.0f, durationMs < 10.0f ? 10.0f : durationMs);
 }
 
 bool
@@ -1360,6 +1631,13 @@ pollEvents(void)
 		case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
 			refreshActiveInteractionProfile();
 			break;
+		case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR: {
+			const XrEventDataVisibilityMaskChangedKHR &changed =
+				*(const XrEventDataVisibilityMaskChangedKHR *)&event;
+			if(changed.viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+				refreshVisibilityMask(changed.viewIndex);
+			break;
+		}
 		case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
 			const XrEventDataDisplayRefreshRateChangedFB &changed =
 				*(const XrEventDataDisplayRefreshRateChangedFB *)&event;
@@ -1468,10 +1746,28 @@ renderFrame(void)
 
 	XrCompositionLayerProjectionView projectionViews[2] = {};
 	XrCompositionLayerSpaceWarpInfoFB spaceWarpInfo[2] = {};
+	XrCompositionLayerDepthInfoKHR depthLayerInfo[2] = {};
 	XrCompositionLayerProjection layer = { XR_TYPE_COMPOSITION_LAYER_PROJECTION };
 	XrCompositionLayerQuad theaterLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+	XrCompositionLayerCylinderKHR theaterCylinderLayer = { XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR };
 	XrCompositionLayerQuad debugLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
 	XrCompositionLayerQuad recordingLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+	XrCompositionLayerSettingsFB sceneSettings = { XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB };
+	XrCompositionLayerSettingsFB uiSettings = { XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB };
+	const bool applyLayerSettings =
+		g.hasCompositionLayerSettingsExt &&
+		g.compositorSharpeningMode != COMPOSITOR_SHARPENING_OFF;
+	if(applyLayerSettings){
+		sceneSettings.layerFlags =
+			(g.compositorSharpeningMode == COMPOSITOR_SHARPENING_QUALITY)
+				? (XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB |
+				   XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB)
+				: (XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
+				   XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB);
+		uiSettings.layerFlags =
+			XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
+			XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
+	}
 	const XrCompositionLayerBaseHeader *layers[3] = { nullptr, nullptr, nullptr };
 	uint32_t layerCount = 0;
 
@@ -1558,26 +1854,58 @@ renderFrame(void)
 				if(!wasValid && g.theaterAnchor.valid){
 					const XrPosef p = g.theaterAnchor.layerPose();
 					LOGI("Theater anchor latched in %s space at pos=(%.2f, %.2f, %.2f)",
-					     theaterBaseSpace == g.localSpace ? "LOCAL" : "STAGE",
+					     theaterBaseSpace == g.localSpace ? "LOCAL" :
+					     XrPolicy::referenceSpaceName(g.primarySpaceType),
 					     p.position.x, p.position.y, p.position.z);
 				}
-				theaterLayer.space = g.theaterAnchor.layerSpace(g.viewSpace);
-				theaterLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-				theaterLayer.subImage.swapchain = g.swapchain;
-				theaterLayer.subImage.imageRect.extent = {
-					(int32_t)g.renderWidth, (int32_t)g.renderHeight };
-				theaterLayer.subImage.imageArrayIndex = 0;
-				theaterLayer.pose = g.theaterAnchor.layerPose();
-				// Keep the complete 16:9 frame comfortably inside the Quest
-				// binocular field of view. The old 3.2 m quad filled roughly
-				// 77 degrees horizontally at this two-metre distance.
-				theaterLayer.size.width = 2.56f;
-				theaterLayer.size.height = 1.44f;
-				layers[0] =
-					(const XrCompositionLayerBaseHeader *)&theaterLayer;
-				layerCount = theaterLayer.space != XR_NULL_HANDLE ? 1 : 0;
+				const XrSpace theaterSpace = g.theaterAnchor.layerSpace(g.viewSpace);
+				if(g.hasCylinderLayerExt && g.curvedTheaterEnabled){
+					constexpr float kTheaterArcWidth = 2.56f;
+					constexpr float kTheaterHeight = 1.44f;
+					constexpr float kTheaterRadius = 3.0f;
+					theaterCylinderLayer.space = theaterSpace;
+					theaterCylinderLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+					theaterCylinderLayer.subImage.swapchain = g.swapchain;
+					theaterCylinderLayer.subImage.imageRect.extent = {
+						(int32_t)g.renderWidth, (int32_t)g.renderHeight };
+					theaterCylinderLayer.subImage.imageArrayIndex = 0;
+					theaterCylinderLayer.pose = g.theaterAnchor.cylinderPose(kTheaterRadius);
+					theaterCylinderLayer.radius = kTheaterRadius;
+					theaterCylinderLayer.centralAngle =
+						XrMath::TheaterAnchor::cylinderCentralAngle(kTheaterRadius, kTheaterArcWidth);
+					theaterCylinderLayer.aspectRatio =
+						XrMath::TheaterAnchor::cylinderAspectRatio(kTheaterArcWidth, kTheaterHeight);
+					if(applyLayerSettings)
+						theaterCylinderLayer.next = &sceneSettings;
+					layers[0] = (const XrCompositionLayerBaseHeader *)&theaterCylinderLayer;
+					layerCount = theaterCylinderLayer.space != XR_NULL_HANDLE ? 1 : 0;
+				}else{
+					theaterLayer.space = theaterSpace;
+					theaterLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+					theaterLayer.subImage.swapchain = g.swapchain;
+					theaterLayer.subImage.imageRect.extent = {
+						(int32_t)g.renderWidth, (int32_t)g.renderHeight };
+					theaterLayer.subImage.imageArrayIndex = 0;
+					theaterLayer.pose = g.theaterAnchor.layerPose();
+					// Keep the complete 16:9 frame comfortably inside the Quest
+					// binocular field of view. The old 3.2 m quad filled roughly
+					// 77 degrees horizontally at this two-metre distance.
+					theaterLayer.size.width = 2.56f;
+					theaterLayer.size.height = 1.44f;
+					if(applyLayerSettings)
+						theaterLayer.next = &sceneSettings;
+					layers[0] =
+						(const XrCompositionLayerBaseHeader *)&theaterLayer;
+					layerCount = theaterLayer.space != XR_NULL_HANDLE ? 1 : 0;
+				}
 			}else{
 				const bool submitSpaceWarp = g.spaceWarpFrameSubmitted && g.spaceWarpReady;
+				const bool submitDepthLayer =
+					!submitSpaceWarp && g.depthLayerFrameSubmitted &&
+					g.hasDepthLayerExt && g.depthLayerReady;
+				const XrSwapchain depthLayerSw =
+					(g.depthLayerSwapchain != XR_NULL_HANDLE) ?
+						g.depthLayerSwapchain : g.spaceWarpDepthSwapchain;
 				for(int eye = 0; eye < 2; eye++){
 					projectionViews[eye] = {
 						XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW };
@@ -1611,9 +1939,21 @@ renderFrame(void)
 							(uint32_t)eye;
 						spaceWarpInfo[eye].minDepth = 0.0f;
 						spaceWarpInfo[eye].maxDepth = 1.0f;
-						spaceWarpInfo[eye].nearZ = 0.05f;
-						spaceWarpInfo[eye].farZ = 10000.0f;
+						spaceWarpInfo[eye].nearZ = XrMath::kProjectionNearZ;
+						spaceWarpInfo[eye].farZ = XrMath::kProjectionFarZ;
 						projectionViews[eye].next = &spaceWarpInfo[eye];
+					}else if(submitDepthLayer && depthLayerSw != XR_NULL_HANDLE){
+						depthLayerInfo[eye] = {
+							XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR };
+						depthLayerInfo[eye].subImage.swapchain = depthLayerSw;
+						depthLayerInfo[eye].subImage.imageRect.extent = {
+							(int32_t)g.depthLayerWidth, (int32_t)g.depthLayerHeight };
+						depthLayerInfo[eye].subImage.imageArrayIndex = (uint32_t)eye;
+						depthLayerInfo[eye].minDepth = 0.0f;
+						depthLayerInfo[eye].maxDepth = 1.0f;
+						depthLayerInfo[eye].nearZ = XrMath::kProjectionNearZ;
+						depthLayerInfo[eye].farZ = XrMath::kProjectionFarZ;
+						projectionViews[eye].next = &depthLayerInfo[eye];
 					}
 				}
 				g.spaceWarpHistoryValid = submitSpaceWarp;
@@ -1621,6 +1961,8 @@ renderFrame(void)
 				layer.space = submitSpace;
 				layer.viewCount = 2;
 				layer.views = projectionViews;
+				if(applyLayerSettings)
+					layer.next = &sceneSettings;
 				layers[0] =
 					(const XrCompositionLayerBaseHeader *)&layer;
 				layerCount = 1;
@@ -1659,9 +2001,12 @@ renderFrame(void)
 						(headState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) &&
 						FitMinimalProfiler(headViews, debugLayer);
 				}
-				if(overlayFits)
+				if(overlayFits){
+					if(applyLayerSettings)
+						debugLayer.next = &uiSettings;
 					layers[layerCount++] =
 						(const XrCompositionLayerBaseHeader *)&debugLayer;
+				}
 			}
 			if(g.recordingVisible && g.debugSwapchain != XR_NULL_HANDLE && g.viewSpace != XR_NULL_HANDLE){
 				XrView headViews[2] = {{XR_TYPE_VIEW},{XR_TYPE_VIEW}};
@@ -1676,8 +2021,11 @@ renderFrame(void)
 				recordingLayer.subImage.imageRect.extent = {kRecordingHudWidth,kRecordingHudHeight};
 				const unsigned row = g.debugVisible && g.debugContentWidth == 512 && g.debugContentHeight == 64 ? 1 : 0;
 				if(XR_SUCCEEDED(xrLocateViews(g.session,&locateInfo,&headState,2,&count,headViews)) && count == 2 &&
-				   (headState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) && FitMinimalProfiler(headViews,recordingLayer,row))
+				   (headState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) && FitMinimalProfiler(headViews,recordingLayer,row)){
+					if(applyLayerSettings)
+						recordingLayer.next = &uiSettings;
 					layers[layerCount++] = (const XrCompositionLayerBaseHeader *)&recordingLayer;
+				}
 			}
 		}
 	}
@@ -1826,10 +2174,15 @@ destroy(void)
 	g.spaceWarpDepthViews.clear();
 	if(g.spaceWarpMotionSwapchain) xrDestroySwapchain(g.spaceWarpMotionSwapchain);
 	if(g.spaceWarpDepthSwapchain) xrDestroySwapchain(g.spaceWarpDepthSwapchain);
+	for(VkImageView v : g.depthLayerViews)
+		if(v) vkDestroyImageView(g.device, v, nullptr);
+	g.depthLayerViews.clear();
+	if(g.depthLayerSwapchain) xrDestroySwapchain(g.depthLayerSwapchain);
 	if(g.swapchain) xrDestroySwapchain(g.swapchain);
 	for(int hand = 0; hand < 2; hand++){
 		if(g.gripSpace[hand]) xrDestroySpace(g.gripSpace[hand]);
 		if(g.aimSpace[hand]) xrDestroySpace(g.aimSpace[hand]);
+		if(g.palmSpace[hand]) xrDestroySpace(g.palmSpace[hand]);
 	}
 	if(g.viewSpace) xrDestroySpace(g.viewSpace);
 	if(g.localSpace) xrDestroySpace(g.localSpace);

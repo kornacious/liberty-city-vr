@@ -290,6 +290,16 @@ struct Globals
 	uint32 sgsrMode;
 	VkSampleCountFlagBits sceneSamples;
 	bool32 fragmentDensityMapEnabled;
+	bool32 fragmentShadingRateEnabled;
+	bool32 vrsLayered;
+	uint32 vrsLayerCount;
+	uint32 vrsTexelWidth;
+	uint32 vrsTexelHeight;
+	uint32 vrsWidth;
+	uint32 vrsHeight;
+	VkImage vrsImage;
+	VkDeviceMemory vrsMemory;
+	VkImageView vrsView;
 	bool32 bindlessTexturesEnabled;
 	uint32 viewCount;
 	// Original Xbox Neo effects cache (invalidated when setNeoEffects updates).

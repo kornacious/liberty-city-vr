@@ -7,6 +7,7 @@
 #include "VulkanPolicy.h"
 #include "LegacyColour.h"
 #include "DesktopMirror.h"
+#include "vulkan/vkvrs_pattern.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -81,6 +82,9 @@ struct Application {
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkPhysicalDeviceFeatures enabled{};
     bool bindlessTextures = false;
+    bool fragmentShadingRate = false;
+    bool vrsLayered = false;
+    uint32_t vrsTexelWidth = 16, vrsTexelHeight = 16;
     std::vector<XrSwapchainImageVulkanKHR> images;
     std::vector<VkImageView> imageViews;
     bool engineInitialized = false, engineOpened = false, engineStarted = false;
@@ -325,6 +329,10 @@ struct Application {
         rw::EngineOpenParams params{};
         params.instance = vkInstance; params.physicalDevice = physical; params.device = device;
         params.fragmentStoresAndAtomicsEnabled = enabled.fragmentStoresAndAtomics;
+        params.fragmentShadingRateEnabled = fragmentShadingRate ? 1 : 0;
+        params.vrsLayered = vrsLayered ? 1 : 0;
+        params.vrsTexelWidth = vrsTexelWidth;
+        params.vrsTexelHeight = vrsTexelHeight;
         params.bindlessTexturesEnabled = bindlessTextures ? 1 : 0;
         params.queueFamilyIndex = queueFamily; params.queue = queue;
         params.width = width; params.height = height; params.viewCount = 2;
@@ -612,6 +620,7 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
         app.enabled = XrVulkanPolicy::optionalFeatures(available);
         VkPhysicalDeviceMultiviewFeatures multiview{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES}; multiview.multiview = VK_TRUE;
         VkPhysicalDeviceDescriptorIndexingFeaturesEXT indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+        VkPhysicalDeviceFragmentShadingRateFeaturesKHR vrsFeat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
         std::vector<const char *> deviceExtensions;
         if(mirror) deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         {
@@ -619,9 +628,13 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
             vkEnumerateDeviceExtensionProperties(app.physical, nullptr, &extCount, nullptr);
             std::vector<VkExtensionProperties> exts(extCount);
             if(extCount > 0) vkEnumerateDeviceExtensionProperties(app.physical, nullptr, &extCount, exts.data());
-            bool hasIndexing = false;
-            for(const auto &e : exts)
-                if(std::strcmp(e.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) { hasIndexing = true; break; }
+            bool hasIndexing = false, hasRp2 = false, hasVrs = false;
+            for(const auto &e : exts) {
+                if(std::strcmp(e.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) hasIndexing = true;
+                if(std::strcmp(e.extensionName, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME) == 0) hasRp2 = true;
+                if(std::strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0) hasVrs = true;
+            }
+            void **nextPtr = &multiview.pNext;
             if(hasIndexing) {
                 VkPhysicalDeviceDescriptorIndexingFeaturesEXT supIdx{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
                 VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; f2.pNext = &supIdx;
@@ -638,9 +651,33 @@ int vulkanProbe(bool render = false, bool colour = false, bool textures = false,
                     indexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
                     indexing.descriptorBindingPartiallyBound = VK_TRUE;
                     indexing.runtimeDescriptorArray = VK_TRUE;
-                    multiview.pNext = &indexing;
+                    *nextPtr = &indexing;
+                    nextPtr = &indexing.pNext;
                     deviceExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
                     app.bindlessTextures = true;
+                }
+            }
+            if(hasRp2 && hasVrs) {
+                VkPhysicalDeviceFragmentShadingRateFeaturesKHR supVrs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+                VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; f2.pNext = &supVrs;
+                vkGetPhysicalDeviceFeatures2(app.physical, &f2);
+                VkPhysicalDeviceFragmentShadingRatePropertiesKHR vrsProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
+                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; p2.pNext = &vrsProps;
+                vkGetPhysicalDeviceProperties2(app.physical, &p2);
+                if(supVrs.attachmentFragmentShadingRate) {
+                    rw::vulkan::vrs::chooseTexelSize(
+                        vrsProps.minFragmentShadingRateAttachmentTexelSize.width,
+                        vrsProps.minFragmentShadingRateAttachmentTexelSize.height,
+                        vrsProps.maxFragmentShadingRateAttachmentTexelSize.width,
+                        vrsProps.maxFragmentShadingRateAttachmentTexelSize.height,
+                        &app.vrsTexelWidth, &app.vrsTexelHeight);
+                    vrsFeat.attachmentFragmentShadingRate = VK_TRUE;
+                    *nextPtr = &vrsFeat;
+                    nextPtr = &vrsFeat.pNext;
+                    deviceExtensions.push_back(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+                    deviceExtensions.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+                    app.fragmentShadingRate = true;
+                    app.vrsLayered = vrsProps.layeredShadingRateAttachments != VK_FALSE;
                 }
             }
         }

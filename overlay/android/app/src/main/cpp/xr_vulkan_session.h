@@ -28,6 +28,23 @@ bool pollEvents(void);
 // any time; quietly does nothing before the session is focused.
 void triggerHaptic(int hand, float amplitude, float frequencyHz, float durationMs);
 
+// Localized haptic output target for Meta Touch Pro (XR_FB_touch_controller_pro).
+// Falls back to the main grip motor on controllers without localized actuators.
+enum HapticLocation
+{
+	HAPTIC_LOCATION_MAIN = 0,
+	HAPTIC_LOCATION_TRIGGER = 1,
+	HAPTIC_LOCATION_THUMB = 2,
+};
+void triggerLocalizedHaptic(int hand, int location, float amplitude,
+                            float frequencyHz, float durationMs);
+
+// Streams PCM haptic samples via XR_FB_haptic_pcm when supported; falls back
+// to a proportional standard vibration pulse otherwise.
+bool isHapticPcmSupported(void);
+void triggerHapticPcm(int hand, const float *samples, unsigned int sampleCount,
+                      float sampleRate, bool append = false);
+
 // Sets the preferred display refresh rate (Hz). The session requests the
 // closest rate the runtime offers and keeps retrying until confirmed. Safe
 // to call any time.
@@ -78,6 +95,46 @@ int getFoveationLevel(void);
 bool isFoveationSupported(void);
 VkImageView getCurrentFoveationView(void);
 
+// Eye-tracked foveation via XR_META_foveation_eye_tracked (Quest Pro / eye-tracked HMDs).
+bool isEyeTrackedFoveationSupported(void);
+void setEyeTrackedFoveationEnabled(bool enabled);
+bool getEyeTrackedFoveationEnabled(void);
+bool getEyeTrackedFoveationCenter(float outCenterNorm[2][2]);
+
+// Compositor layer supersampling & sharpening via XR_FB_composition_layer_settings.
+enum CompositorSharpeningMode
+{
+	COMPOSITOR_SHARPENING_OFF = 0,
+	COMPOSITOR_SHARPENING_NORMAL = 1,
+	COMPOSITOR_SHARPENING_QUALITY = 2,
+	COMPOSITOR_SHARPENING_COUNT = 3,
+};
+void setCompositorSharpeningMode(int mode);
+int getCompositorSharpeningMode(void);
+bool isCompositorSharpeningSupported(void);
+
+// Curved cinema screen in Theater Mode via XR_KHR_composition_layer_cylinder.
+void setCurvedTheaterEnabled(bool enabled);
+bool getCurvedTheaterEnabled(void);
+bool isCurvedTheaterSupported(void);
+
+// Hidden-area lens mesh early-Z culling via XR_KHR_visibility_mask.
+void setVisibilityMaskEnabled(bool enabled);
+bool getVisibilityMaskEnabled(void);
+bool isVisibilityMaskSupported(void);
+bool getVisibilityMask(int eye, const float **xyOut, unsigned int *vertexCountOut,
+                       const unsigned int **indicesOut, unsigned int *indexCountOut,
+                       unsigned int *generationOut);
+void getCurrentEyeFovTangents(float outTanLrtb[2][4]);
+
+// Positional timewarp depth submission via XR_KHR_composition_layer_depth
+// (active when SpaceWarp is off and DepthLayerSubmit is enabled).
+void setDepthLayerEnabled(bool enabled);
+bool getDepthLayerEnabled(void);
+bool isDepthLayerSupported(void);
+bool getCurrentDepthLayerTarget(VkImageView *depthView, unsigned int *width,
+                                unsigned int *height, VkFormat *depthFormat);
+
 // Experimental Application SpaceWarp (XR_FB_space_warp).
 // Off by default; when enabled on supported runtimes, submits quarter-res
 // motion-vector and depth swapchains for 2x frame synthesis.
@@ -107,6 +164,10 @@ struct GraphicsContext
 	VkDevice device;
 	bool fragmentStoresAndAtomicsEnabled;
 	bool fragmentDensityMapEnabled;
+	bool fragmentShadingRateEnabled;
+	bool vrsLayered;
+	unsigned int vrsTexelWidth;
+	unsigned int vrsTexelHeight;
 	bool bindlessTexturesEnabled;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float maxSamplerAnisotropy;
@@ -190,6 +251,7 @@ struct ControllerInput
 	bool detectedControllerKnown;
 	TrackedPose gripPose[2];
 	TrackedPose aimPose[2];
+	TrackedPose palmPose[2];
 };
 
 void getInput(ControllerInput *out);

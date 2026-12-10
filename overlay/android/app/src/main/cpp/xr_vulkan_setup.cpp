@@ -1,4 +1,5 @@
 #include "xr_session_internal.h"
+#include "vulkan/vkvrs_pattern.h"
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 #include "DesktopMirror.h"
 #endif
@@ -237,6 +238,27 @@ createInstance(android_app *app)
 	g.hasLocalDimmingExt = has(XR_META_LOCAL_DIMMING_EXTENSION_NAME);
 	if(g.hasLocalDimmingExt)
 		enabled.push_back(XR_META_LOCAL_DIMMING_EXTENSION_NAME);
+	g.hasCompositionLayerSettingsExt = has(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+	if(g.hasCompositionLayerSettingsExt)
+		enabled.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+	g.hasDepthLayerExt = has(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
+	if(g.hasDepthLayerExt)
+		enabled.push_back(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
+	g.hasCylinderLayerExt = has(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+	if(g.hasCylinderLayerExt)
+		enabled.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+	g.hasVisibilityMaskExt = has(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+	if(g.hasVisibilityMaskExt)
+		enabled.push_back(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+	g.hasLocalFloorExt = has(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
+	if(g.hasLocalFloorExt)
+		enabled.push_back(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
+	g.hasPalmPoseExt = has(XR_EXT_PALM_POSE_EXTENSION_NAME);
+	if(g.hasPalmPoseExt)
+		enabled.push_back(XR_EXT_PALM_POSE_EXTENSION_NAME);
+	g.hasHapticPcmExt = has(XR_FB_HAPTIC_PCM_EXTENSION_NAME);
+	if(g.hasHapticPcmExt)
+		enabled.push_back(XR_FB_HAPTIC_PCM_EXTENSION_NAME);
 #ifdef __ANDROID__
 	g.hasAndroidThreadSettingsExt =
 		has(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME);
@@ -272,8 +294,16 @@ createInstance(android_app *app)
 	}
 	XR_CHECK(createResult, "xrCreateInstance");
 	g.instance = instance;
-	LOGI("OpenXR API selected: %u.%u", (unsigned)XR_VERSION_MAJOR(info.applicationInfo.apiVersion),
-	     (unsigned)XR_VERSION_MINOR(info.applicationInfo.apiVersion));
+	const bool isOpenXr11 = XR_VERSION_MINOR(info.applicationInfo.apiVersion) >= 1;
+	g.localFloorAllowed = isOpenXr11 || g.hasLocalFloorExt;
+	g.palmPoseSupported = isOpenXr11 || g.hasPalmPoseExt;
+	LOGI("OpenXR API selected: %u.%u (localFloor=%d palmPose=%d layerSettings=%d depthLayer=%d cylinder=%d visMask=%d hapticPcm=%d)",
+	     (unsigned)XR_VERSION_MAJOR(info.applicationInfo.apiVersion),
+	     (unsigned)XR_VERSION_MINOR(info.applicationInfo.apiVersion),
+	     g.localFloorAllowed ? 1 : 0, g.palmPoseSupported ? 1 : 0,
+	     g.hasCompositionLayerSettingsExt ? 1 : 0, g.hasDepthLayerExt ? 1 : 0,
+	     g.hasCylinderLayerExt ? 1 : 0, g.hasVisibilityMaskExt ? 1 : 0,
+	     g.hasHapticPcmExt ? 1 : 0);
 	if(g.hasFoveationExt){
 		const XrResult createRes = xrGetInstanceProcAddr(
 			g.instance, "xrCreateFoveationProfileFB",
@@ -288,12 +318,35 @@ createInstance(android_app *app)
 		   !g.createFoveationProfile || !g.destroyFoveationProfile || !g.updateSwapchain){
 			LOGW("XR_FB_foveation entry points unavailable; foveation disabled");
 			g.hasFoveationExt = false;
+			g.hasEyeTrackedFoveationExt = false;
 			g.createFoveationProfile = nullptr;
 			g.destroyFoveationProfile = nullptr;
 			g.updateSwapchain = nullptr;
 		}else{
 			LOGI("XR_FB_foveation + XR_FB_foveation_vulkan enabled");
+			if(g.hasEyeTrackedFoveationExt){
+				if(XR_FAILED(xrGetInstanceProcAddr(
+					g.instance, "xrGetFoveationEyeTrackedStateMETA",
+					(PFN_xrVoidFunction *)&g.getFoveationEyeTrackedState)))
+					g.getFoveationEyeTrackedState = nullptr;
+			}
 		}
+	}
+	if(g.hasVisibilityMaskExt){
+		if(XR_FAILED(xrGetInstanceProcAddr(
+			g.instance, "xrGetVisibilityMaskKHR",
+			(PFN_xrVoidFunction *)&g.getVisibilityMaskFn)) ||
+		   g.getVisibilityMaskFn == nullptr){
+			LOGW("XR_KHR_visibility_mask entry point unavailable; disabling");
+			g.hasVisibilityMaskExt = false;
+			g.getVisibilityMaskFn = nullptr;
+		}
+	}
+	if(g.hasHapticPcmExt){
+		if(XR_FAILED(xrGetInstanceProcAddr(
+			g.instance, "xrGetDeviceSampleRateFB",
+			(PFN_xrVoidFunction *)&g.getDeviceSampleRate)))
+			g.getDeviceSampleRate = nullptr;
 	}
 	if(g.hasColorSpaceExt){
 		const XrResult enumRes = xrGetInstanceProcAddr(
@@ -433,21 +486,40 @@ createVulkan(void)
 	systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
 	XR_CHECK(xrGetSystem(g.instance, &systemInfo, &g.systemId), "xrGetSystem");
 
-	if(g.hasSpaceWarpExt){
+	if(g.hasSpaceWarpExt || g.hasEyeTrackedFoveationExt){
 		XrSystemSpaceWarpPropertiesFB swProps = {
 			XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB };
+		XrSystemFoveationEyeTrackedPropertiesMETA eyeFovProps = {
+			XR_TYPE_SYSTEM_FOVEATION_EYE_TRACKED_PROPERTIES_META };
 		XrSystemProperties sysProps = { XR_TYPE_SYSTEM_PROPERTIES };
-		sysProps.next = &swProps;
-		if(XR_SUCCEEDED(xrGetSystemProperties(g.instance, g.systemId, &sysProps)) &&
-		   swProps.recommendedMotionVectorImageRectWidth > 0 &&
-		   swProps.recommendedMotionVectorImageRectHeight > 0){
-			g.spaceWarpWidth = swProps.recommendedMotionVectorImageRectWidth;
-			g.spaceWarpHeight = swProps.recommendedMotionVectorImageRectHeight;
-			LOGI("XR_FB_space_warp recommended motion vector size: %ux%u",
-			     g.spaceWarpWidth, g.spaceWarpHeight);
-		}else{
-			g.spaceWarpWidth = 384;
-			g.spaceWarpHeight = 384;
+		void **sysNext = &sysProps.next;
+		if(g.hasSpaceWarpExt){
+			*sysNext = &swProps;
+			sysNext = &swProps.next;
+		}
+		if(g.hasEyeTrackedFoveationExt){
+			*sysNext = &eyeFovProps;
+			sysNext = &eyeFovProps.next;
+		}
+		const XrResult propsRes = xrGetSystemProperties(g.instance, g.systemId, &sysProps);
+		if(g.hasSpaceWarpExt){
+			if(XR_SUCCEEDED(propsRes) &&
+			   swProps.recommendedMotionVectorImageRectWidth > 0 &&
+			   swProps.recommendedMotionVectorImageRectHeight > 0){
+				g.spaceWarpWidth = swProps.recommendedMotionVectorImageRectWidth;
+				g.spaceWarpHeight = swProps.recommendedMotionVectorImageRectHeight;
+				LOGI("XR_FB_space_warp recommended motion vector size: %ux%u",
+				     g.spaceWarpWidth, g.spaceWarpHeight);
+			}else{
+				g.spaceWarpWidth = 384;
+				g.spaceWarpHeight = 384;
+			}
+		}
+		if(g.hasEyeTrackedFoveationExt){
+			g.eyeTrackedFoveationSupported =
+				XR_SUCCEEDED(propsRes) && eyeFovProps.supportsFoveationEyeTracked == XR_TRUE;
+			LOGI("XR_META_foveation_eye_tracked system support: %s",
+			     g.eyeTrackedFoveationSupported ? "YES" : "NO");
 		}
 	}
 
@@ -576,9 +648,13 @@ createVulkan(void)
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES };
 	VkPhysicalDeviceFragmentDensityMapFeaturesEXT fdmFeatures = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT };
+	VkPhysicalDeviceFragmentShadingRateFeaturesKHR vrsFeatures = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
 	VkPhysicalDeviceDescriptorIndexingFeaturesEXT indexingFeatures = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT };
 	bool hasFdmDeviceExt = false;
+	bool hasRenderPass2Ext = false;
+	bool hasVrsDeviceExt = false;
 	bool hasIndexingDeviceExt = false;
 	{
 		uint32_t devExtCount = 0;
@@ -590,6 +666,10 @@ createVulkan(void)
 			if(g.hasFoveationExt &&
 			   strcmp(ext.extensionName, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME) == 0)
 				hasFdmDeviceExt = true;
+			if(strcmp(ext.extensionName, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME) == 0)
+				hasRenderPass2Ext = true;
+			if(strcmp(ext.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0)
+				hasVrsDeviceExt = true;
 			if(strcmp(ext.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0)
 				hasIndexingDeviceExt = true;
 		}
@@ -600,6 +680,10 @@ createVulkan(void)
 	if(hasFdmDeviceExt){
 		*nextFeaturePtr = &fdmFeatures;
 		nextFeaturePtr = &fdmFeatures.pNext;
+	}
+	if(hasRenderPass2Ext && hasVrsDeviceExt){
+		*nextFeaturePtr = &vrsFeatures;
+		nextFeaturePtr = &vrsFeatures.pNext;
 	}
 	if(hasIndexingDeviceExt){
 		*nextFeaturePtr = &indexingFeatures;
@@ -615,14 +699,46 @@ createVulkan(void)
 	g.fragmentDensityMapEnabled = hasFdmDeviceExt &&
 		fdmFeatures.fragmentDensityMap == VK_TRUE &&
 		fdmFeatures.fragmentDensityMapNonSubsampledImages == VK_TRUE;
+	g.fragmentDensityMapDynamicEnabled = false;
 	if(g.fragmentDensityMapEnabled){
+		const bool wantDynamicFdm =
+			g.eyeTrackedFoveationSupported &&
+			fdmFeatures.fragmentDensityMapDynamic == VK_TRUE;
 		fdmFeatures.pNext = nullptr;
 		fdmFeatures.fragmentDensityMap = VK_TRUE;
-		fdmFeatures.fragmentDensityMapDynamic = VK_FALSE;
+		fdmFeatures.fragmentDensityMapDynamic = wantDynamicFdm ? VK_TRUE : VK_FALSE;
 		fdmFeatures.fragmentDensityMapNonSubsampledImages = VK_TRUE;
+		g.fragmentDensityMapDynamicEnabled = wantDynamicFdm;
 		*enableNextPtr = &fdmFeatures;
 		enableNextPtr = &fdmFeatures.pNext;
-		LOGI("VK_EXT_fragment_density_map (non-subsampled) enabled for OpenXR foveation");
+		LOGI("VK_EXT_fragment_density_map (non-subsampled, dynamic=%d) enabled for OpenXR foveation",
+		     wantDynamicFdm ? 1 : 0);
+	}
+	g.fragmentShadingRateEnabled = false;
+	g.vrsLayered = false;
+	if(!g.fragmentDensityMapEnabled && hasRenderPass2Ext && hasVrsDeviceExt &&
+	   vrsFeatures.attachmentFragmentShadingRate == VK_TRUE){
+		VkPhysicalDeviceFragmentShadingRatePropertiesKHR vrsProps = {
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR };
+		VkPhysicalDeviceProperties2 props2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+		props2.pNext = &vrsProps;
+		vkGetPhysicalDeviceProperties2(g.physicalDevice, &props2);
+		rw::vulkan::vrs::chooseTexelSize(
+			vrsProps.minFragmentShadingRateAttachmentTexelSize.width,
+			vrsProps.minFragmentShadingRateAttachmentTexelSize.height,
+			vrsProps.maxFragmentShadingRateAttachmentTexelSize.width,
+			vrsProps.maxFragmentShadingRateAttachmentTexelSize.height,
+			&g.vrsTexelWidth, &g.vrsTexelHeight);
+		VkPhysicalDeviceFragmentShadingRateFeaturesKHR enabledVrs = {
+			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
+		enabledVrs.attachmentFragmentShadingRate = VK_TRUE;
+		vrsFeatures = enabledVrs;
+		*enableNextPtr = &vrsFeatures;
+		enableNextPtr = &vrsFeatures.pNext;
+		g.fragmentShadingRateEnabled = true;
+		g.vrsLayered = vrsProps.layeredShadingRateAttachments == VK_TRUE;
+		LOGI("VK_KHR_fragment_shading_rate enabled for PCVR VRS foveation (texel=%ux%u, layered=%d)",
+		     g.vrsTexelWidth, g.vrsTexelHeight, g.vrsLayered ? 1 : 0);
 	}
 	g.bindlessTexturesEnabled = false;
 	if(hasIndexingDeviceExt &&
@@ -691,6 +807,10 @@ createVulkan(void)
 #endif
 	if(g.fragmentDensityMapEnabled)
 		deviceExtensions.push_back(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME);
+	if(g.fragmentShadingRateEnabled){
+		deviceExtensions.push_back(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+		deviceExtensions.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+	}
 	if(g.bindlessTexturesEnabled)
 		deviceExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
 	deviceInfo.enabledExtensionCount = (uint32_t)deviceExtensions.size();
@@ -772,18 +892,16 @@ createSession(void)
 	g.boostExpiryMonotonicNs = 0;
 	g.performanceAutoLogged = false;
 
-	// STAGE gives a floor-relative origin, which is what a standing game wants.
-	// Not every runtime configuration offers it, so LOCAL remains the fallback.
+	// Prefer LOCAL_FLOOR (OpenXR 1.1 core or XR_EXT_local_floor) so both
+	// standing and stationary/seated boundaries preserve true floor height;
+	// fall back to STAGE and finally LOCAL.
 	uint32_t spaceCount = 0;
 	xrEnumerateReferenceSpaces(g.session, 0, &spaceCount, nullptr);
 	std::vector<XrReferenceSpaceType> spaces(spaceCount);
 	xrEnumerateReferenceSpaces(g.session, spaceCount, &spaceCount, spaces.data());
-	XrReferenceSpaceType chosen = XR_REFERENCE_SPACE_TYPE_LOCAL;
-	for(XrReferenceSpaceType type : spaces)
-		if(type == XR_REFERENCE_SPACE_TYPE_STAGE){
-			chosen = XR_REFERENCE_SPACE_TYPE_STAGE;
-			break;
-		}
+	const XrReferenceSpaceType chosen = XrPolicy::selectPrimaryReferenceSpace(
+		spaces.data(), spaces.size(), g.localFloorAllowed);
+	g.primarySpaceType = chosen;
 
 	XrReferenceSpaceCreateInfo spaceInfo = { XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
 	spaceInfo.referenceSpaceType = chosen;
@@ -791,9 +909,9 @@ createSession(void)
 	XR_CHECK(xrCreateReferenceSpace(g.session, &spaceInfo, &g.space),
 	         "xrCreateReferenceSpace");
 
-	// Always create LOCAL as well. If STAGE turns out not to be tracking --
-	// which happens without a configured play area -- locating views in it
-	// yields no valid position, and rendering would be skipped entirely.
+	// Always create LOCAL as well. If STAGE/LOCAL_FLOOR turns out not to be
+	// tracking, locating views in it yields no valid position, and rendering
+	// would be skipped without LOCAL fallback.
 	XrReferenceSpaceCreateInfo localInfo = { XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
 	localInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
 	localInfo.poseInReferenceSpace.orientation.w = 1.0f;
@@ -809,9 +927,54 @@ createSession(void)
 		g.viewSpace = XR_NULL_HANDLE;
 
 	LOGI("reference space: %s (local fallback %s)",
-	     chosen == XR_REFERENCE_SPACE_TYPE_STAGE ? "STAGE" : "LOCAL",
+	     XrPolicy::referenceSpaceName(chosen),
 	     g.localSpace != XR_NULL_HANDLE ? "available" : "unavailable");
+	if(g.hasVisibilityMaskExt && g.getVisibilityMaskFn != nullptr){
+		refreshVisibilityMask(0);
+		refreshVisibilityMask(1);
+	}
 	return true;
+}
+
+void
+refreshVisibilityMask(uint32_t eye)
+{
+	if(eye >= 2 || !g.hasVisibilityMaskExt || !g.getVisibilityMaskFn ||
+	   g.session == XR_NULL_HANDLE)
+		return;
+	XrVisibilityMaskKHR mask = { XR_TYPE_VISIBILITY_MASK_KHR };
+	if(XR_FAILED(g.getVisibilityMaskFn(
+		g.session, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, eye,
+		XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR, &mask)) ||
+	   mask.vertexCountOutput == 0 || mask.indexCountOutput == 0){
+		g.visibilityMaskVertices[eye].clear();
+		g.visibilityMaskIndices[eye].clear();
+		g.visibilityMaskGeneration++;
+		return;
+	}
+	std::vector<XrVector2f> verts(mask.vertexCountOutput);
+	std::vector<uint32_t> indices(mask.indexCountOutput);
+	mask.vertexCapacityInput = mask.vertexCountOutput;
+	mask.vertices = verts.data();
+	mask.indexCapacityInput = mask.indexCountOutput;
+	mask.indices = indices.data();
+	if(XR_FAILED(g.getVisibilityMaskFn(
+		g.session, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, eye,
+		XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR, &mask))){
+		g.visibilityMaskVertices[eye].clear();
+		g.visibilityMaskIndices[eye].clear();
+		g.visibilityMaskGeneration++;
+		return;
+	}
+	g.visibilityMaskVertices[eye].resize((size_t)mask.vertexCountOutput * 2u);
+	for(uint32_t i = 0; i < mask.vertexCountOutput; ++i){
+		g.visibilityMaskVertices[eye][i * 2u + 0u] = verts[i].x;
+		g.visibilityMaskVertices[eye][i * 2u + 1u] = verts[i].y;
+	}
+	g.visibilityMaskIndices[eye].assign(indices.begin(), indices.begin() + mask.indexCountOutput);
+	g.visibilityMaskGeneration++;
+	LOGI("XR_KHR_visibility_mask eye %u: %u vertices, %u indices",
+	     eye, mask.vertexCountOutput, mask.indexCountOutput);
 }
 
 
@@ -1264,13 +1427,32 @@ createSwapchain(void)
 			}
 			img.foveationImage = VK_NULL_HANDLE;
 		}
+		if(g.fragmentShadingRateEnabled){
+			const int savedFov = GetPrivateProfileIntA("VR", "FoveationLevel",
+				g.requestedFoveationLevel, settingsPath);
+			xrvk::setFoveationLevel(savedFov);
+		}
 	}else{
 		LOGI("foveation FDM swapchain ready: %u images (%ux%u density map)",
 		     imageCount, xrFoveation[0].width, xrFoveation[0].height);
+		g.eyeTrackedFoveationEnabled = GetPrivateProfileIntA(
+			"VR", "EyeTrackedFoveation", 1, settingsPath) != 0;
 		const int savedFov = GetPrivateProfileIntA("VR", "FoveationLevel",
 			g.requestedFoveationLevel, settingsPath);
 		xrvk::setFoveationLevel(savedFov);
 	}
+	g.compositorSharpeningMode = GetPrivateProfileIntA(
+		"VR", "CompositorSharpening", COMPOSITOR_SHARPENING_NORMAL, settingsPath);
+	if(g.compositorSharpeningMode < COMPOSITOR_SHARPENING_OFF)
+		g.compositorSharpeningMode = COMPOSITOR_SHARPENING_OFF;
+	if(g.compositorSharpeningMode >= COMPOSITOR_SHARPENING_COUNT)
+		g.compositorSharpeningMode = COMPOSITOR_SHARPENING_COUNT - 1;
+	g.curvedTheaterEnabled = GetPrivateProfileIntA(
+		"VR", "CurvedTheater", 1, settingsPath) != 0;
+	g.visibilityMaskEnabled = GetPrivateProfileIntA(
+		"VR", "VisibilityMask", 1, settingsPath) != 0;
+	g.depthLayerEnabled = GetPrivateProfileIntA(
+		"VR", "DepthLayerSubmit", 0, settingsPath) != 0;
 	LOGI("swapchain: %u images, format %lld", imageCount, (long long)g.swapchainFormat);
 	LOGI("colour output: swapchain format %lld, attachment format %d",
 	     (long long)g.swapchainFormat, (int)g.attachmentFormat);
@@ -1382,6 +1564,90 @@ createSwapchain(void)
 					g.spaceWarpDepthSwapchain = XR_NULL_HANDLE;
 				}
 				LOGW("XR_FB_space_warp swapchain setup failed; disabled");
+			}
+		}
+	}
+
+	// Optional XR_KHR_composition_layer_depth swapchain for positional timewarp
+	// when AppSW is unavailable or disabled. If SpaceWarp already created a
+	// stereo depth swapchain, reuse it instead of allocating a second one.
+	if(g.hasDepthLayerExt){
+		if(g.spaceWarpReady){
+			g.depthLayerReady = true;
+			g.depthLayerWidth = g.spaceWarpWidth;
+			g.depthLayerHeight = g.spaceWarpHeight;
+			g.depthLayerFormat = g.spaceWarpDepthFormat;
+			LOGI("XR_KHR_composition_layer_depth sharing SpaceWarp depth swapchain (%ux%u)",
+			     g.depthLayerWidth, g.depthLayerHeight);
+		}else if(g.depthLayerEnabled){
+			auto hasSwapFormat = [&](int64_t want){
+				for(int64_t have : formats)
+					if(have == want) return true;
+				return false;
+			};
+			const VkFormat depthCandidates[] = {
+				VK_FORMAT_D24_UNORM_S8_UINT,
+				VK_FORMAT_D32_SFLOAT,
+				VK_FORMAT_D32_SFLOAT_S8_UINT,
+				VK_FORMAT_D16_UNORM,
+			};
+			VkFormat dlFormat = VK_FORMAT_UNDEFINED;
+			for(VkFormat cand : depthCandidates){
+				if(hasSwapFormat((int64_t)cand)){
+					dlFormat = cand;
+					break;
+				}
+			}
+			if(dlFormat != VK_FORMAT_UNDEFINED){
+				const uint32_t dlW = g.renderWidth > 1 ? g.renderWidth / 2 : 1;
+				const uint32_t dlH = g.renderHeight > 1 ? g.renderHeight / 2 : 1;
+				XrSwapchainCreateInfo dlInfo = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+				dlInfo.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+				                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+				dlInfo.format = (int64_t)dlFormat;
+				dlInfo.sampleCount = 1;
+				dlInfo.width = dlW;
+				dlInfo.height = dlH;
+				dlInfo.faceCount = 1;
+				dlInfo.arraySize = 2;
+				dlInfo.mipCount = 1;
+				if(XR_SUCCEEDED(xrCreateSwapchain(g.session, &dlInfo, &g.depthLayerSwapchain))){
+					uint32_t dlCount = 0;
+					xrEnumerateSwapchainImages(g.depthLayerSwapchain, 0, &dlCount, nullptr);
+					std::vector<XrSwapchainImageVulkan2KHR> dlImgs(
+						dlCount, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+					bool dlOk = dlCount > 0 && XR_SUCCEEDED(xrEnumerateSwapchainImages(
+						g.depthLayerSwapchain, dlCount, &dlCount,
+						(XrSwapchainImageBaseHeader *)dlImgs.data()));
+					if(dlOk){
+						g.depthLayerViews.resize(dlCount, VK_NULL_HANDLE);
+						for(uint32_t i = 0; i < dlCount && dlOk; i++){
+							VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+							vi.image = dlImgs[i].image;
+							vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+							vi.format = dlFormat;
+							vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+							vi.subresourceRange.levelCount = 1;
+							vi.subresourceRange.layerCount = 2;
+							if(vkCreateImageView(g.device, &vi, nullptr, &g.depthLayerViews[i]) != VK_SUCCESS)
+								dlOk = false;
+						}
+					}
+					if(dlOk){
+						g.depthLayerWidth = dlW;
+						g.depthLayerHeight = dlH;
+						g.depthLayerFormat = dlFormat;
+						g.depthLayerReady = true;
+						LOGI("XR_KHR_composition_layer_depth ready: %ux%u format=%d (%u images)",
+						     dlW, dlH, (int)dlFormat, dlCount);
+					}else{
+						for(VkImageView v : g.depthLayerViews)
+							if(v) vkDestroyImageView(g.device, v, nullptr);
+						g.depthLayerViews.clear();
+						xrDestroySwapchain(g.depthLayerSwapchain);
+						g.depthLayerSwapchain = XR_NULL_HANDLE;
+					}
+				}
 			}
 		}
 	}

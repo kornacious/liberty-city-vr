@@ -1,9 +1,12 @@
 #pragma once
 #include <cmath>
+#include <limits>
 #include <openxr/openxr.h>
 
 // Column-major transforms shared by the Quest and Windows Vulkan paths.
 namespace XrMath {
+inline constexpr float kProjectionNearZ = 0.05f;
+inline constexpr float kProjectionFarZ = std::numeric_limits<float>::infinity();
 struct Mat4 { float m[16]; };
 
 inline Mat4

@@ -354,15 +354,20 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 				controllers.gripPose[hand].position[axis];
 			pad.aimPose[hand].position[axis] =
 				controllers.aimPose[hand].position[axis];
+			pad.palmPose[hand].position[axis] =
+				controllers.palmPose[hand].position[axis];
 		}
 		for(int axis = 0; axis < 4; axis++){
 			pad.gripPose[hand].orientation[axis] =
 				controllers.gripPose[hand].orientation[axis];
 			pad.aimPose[hand].orientation[axis] =
 				controllers.aimPose[hand].orientation[axis];
+			pad.palmPose[hand].orientation[axis] =
+				controllers.palmPose[hand].orientation[axis];
 		}
 		pad.gripPose[hand].valid = controllers.gripPose[hand].valid;
 		pad.aimPose[hand].valid = controllers.aimPose[hand].valid;
+		pad.palmPose[hand].valid = controllers.palmPose[hand].valid;
 	}
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
     Desktop::MergeVrInput(&pad);
@@ -426,6 +431,31 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	androidgame::QuestProfilerBeginVkBegin();
 	const int64_t beginStartNs = monotonicNowNs();
 	{
+		// Sync PCVR VRS foveation level + eye-tracked gaze centre when active.
+		rw::vulkan::setVrsFoveationLevel(xrvk::getFoveationLevel());
+		float gazeCenter[2][2];
+		if(xrvk::getEyeTrackedFoveationCenter(gazeCenter))
+			rw::vulkan::setVrsGazeCenter(gazeCenter);
+
+		// Sync OpenXR hidden-area visibility mask geometry on generation changes.
+		static unsigned int uploadedVisMaskGen = 0u;
+		unsigned int maskGen = 0u;
+		const float *xy0 = nullptr, *xy1 = nullptr;
+		unsigned int vc0 = 0, vc1 = 0, ic0 = 0, ic1 = 0;
+		const unsigned int *idx0 = nullptr, *idx1 = nullptr;
+		const bool hasMask0 = xrvk::getVisibilityMask(0, &xy0, &vc0, &idx0, &ic0, &maskGen);
+		const bool hasMask1 = xrvk::getVisibilityMask(1, &xy1, &vc1, &idx1, &ic1, &maskGen);
+		if((hasMask0 || hasMask1) && maskGen != uploadedVisMaskGen){
+			rw::vulkan::setVisibilityMask(0, hasMask0 ? xy0 : nullptr, vc0, hasMask0 ? idx0 : nullptr, ic0);
+			rw::vulkan::setVisibilityMask(1, hasMask1 ? xy1 : nullptr, vc1, hasMask1 ? idx1 : nullptr, ic1);
+			uploadedVisMaskGen = maskGen;
+		}
+		float tanLrtb[2][4];
+		xrvk::getCurrentEyeFovTangents(tanLrtb);
+		const bool visMaskOn = !theaterBefore && (hasMask0 || hasMask1) &&
+			androidgame::VrScopeZoomFactor() <= 1.0f;
+		rw::vulkan::setVisibilityMaskFovTangents(tanLrtb, visMaskOn ? 1 : 0);
+
 		VkImageView swMotion = VK_NULL_HANDLE, swDepth = VK_NULL_HANDLE;
 		unsigned int swWidth = 0, swHeight = 0;
 		VkFormat swDepthFormat = VK_FORMAT_UNDEFINED;
@@ -434,8 +464,17 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 			const bool inVehicle = androidgame::VrGetWristVehicleAnchorPose(vPos, vRight, vUp, vFwd);
 			rw::vulkan::setSpaceWarpTargets(swMotion, swDepth, swWidth, swHeight, swDepthFormat,
 			                                inVehicle ? 2.3f : 0.95f);
-		}else
+			rw::vulkan::setDepthLayerTarget(VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED);
+		}else{
 			rw::vulkan::setSpaceWarpTargets(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED, 0.95f);
+			VkImageView dlDepth = VK_NULL_HANDLE;
+			unsigned int dlWidth = 0, dlHeight = 0;
+			VkFormat dlFormat = VK_FORMAT_UNDEFINED;
+			if(xrvk::getCurrentDepthLayerTarget(&dlDepth, &dlWidth, &dlHeight, &dlFormat))
+				rw::vulkan::setDepthLayerTarget(dlDepth, dlWidth, dlHeight, dlFormat);
+			else
+				rw::vulkan::setDepthLayerTarget(VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED);
+		}
 	}
 	if(!rw::vulkan::beginFrame(image, view, xrvk::getCurrentFoveationView())){
 		androidgame::QuestProfilerCancelAppFrame();
@@ -586,6 +625,11 @@ gameThreadMain(android_app *app, AppState *state)
 				graphics.fragmentStoresAndAtomicsEnabled;
 			context.fragmentDensityMapEnabled =
 				graphics.fragmentDensityMapEnabled;
+			context.fragmentShadingRateEnabled =
+				graphics.fragmentShadingRateEnabled;
+			context.vrsLayered = graphics.vrsLayered;
+			context.vrsTexelWidth = graphics.vrsTexelWidth;
+			context.vrsTexelHeight = graphics.vrsTexelHeight;
 			context.bindlessTexturesEnabled =
 				graphics.bindlessTexturesEnabled;
 			context.enabledFeatures=graphics.enabledFeatures;
@@ -1067,6 +1111,10 @@ int RunWindowsGame(unsigned frameLimit)
     context.instance=graphics.instance; context.physicalDevice=graphics.physicalDevice;
     context.device=graphics.device; context.fragmentStoresAndAtomicsEnabled=graphics.fragmentStoresAndAtomicsEnabled;
     context.fragmentDensityMapEnabled=graphics.fragmentDensityMapEnabled;
+    context.fragmentShadingRateEnabled=graphics.fragmentShadingRateEnabled;
+    context.vrsLayered=graphics.vrsLayered;
+    context.vrsTexelWidth=graphics.vrsTexelWidth;
+    context.vrsTexelHeight=graphics.vrsTexelHeight;
     context.bindlessTexturesEnabled=graphics.bindlessTexturesEnabled;
     context.enabledFeatures=graphics.enabledFeatures; context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
     context.queue=graphics.queue; context.queueFamilyIndex=graphics.queueFamilyIndex;

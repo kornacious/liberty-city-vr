@@ -24,6 +24,10 @@ struct VulkanContext
 	VkDevice device;
 	bool fragmentStoresAndAtomicsEnabled;
 	bool fragmentDensityMapEnabled;
+	bool fragmentShadingRateEnabled;
+	bool vrsLayered;
+	unsigned int vrsTexelWidth;
+	unsigned int vrsTexelHeight;
 	bool bindlessTexturesEnabled;
 	VkPhysicalDeviceFeatures enabledFeatures;
 	float maxSamplerAnisotropy;
@@ -78,6 +82,7 @@ struct PadInput
 	bool detectedControllerKnown = false;
 	Pose gripPose[2] = {};
 	Pose aimPose[2] = {};
+	Pose palmPose[2] = {};
 };
 
 // Controller remapping. Every remappable physical input the game reads as a

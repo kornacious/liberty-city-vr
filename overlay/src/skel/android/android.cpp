@@ -2860,6 +2860,11 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 		context.fragmentStoresAndAtomicsEnabled;
 	backendParams.fragmentDensityMapEnabled =
 		context.fragmentDensityMapEnabled ? 1 : 0;
+	backendParams.fragmentShadingRateEnabled =
+		context.fragmentShadingRateEnabled ? 1 : 0;
+	backendParams.vrsLayered = context.vrsLayered ? 1 : 0;
+	backendParams.vrsTexelWidth = context.vrsTexelWidth;
+	backendParams.vrsTexelHeight = context.vrsTexelHeight;
 	backendParams.bindlessTexturesEnabled =
 		context.bindlessTexturesEnabled ? 1 : 0;
 	backendParams.hasEnabledFeatures = 1;
@@ -2925,8 +2930,10 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 		".\\vr_settings.ini") != 0;
 	const bool startupWorldOcclusion = GetPrivateProfileIntA("VR",
 		"WorldOcclusion", 0, ".\\vr_settings.ini") != 0;
+	const bool startupDepthLayer = GetPrivateProfileIntA("VR",
+		"DepthLayerSubmit", 0, ".\\vr_settings.ini") != 0;
 	rw::vulkan::setDepthSamplingRequested(
-		(startupSpaceWarp || startupWorldOcclusion) ? 1 : 0);
+		(startupSpaceWarp || startupWorldOcclusion || startupDepthLayer) ? 1 : 0);
 	ALOG("stable native scene=%ux%u output=%ux%u temporal=off "
 	     "msaa=%dx",
 	     backendParams.sceneWidth, backendParams.sceneHeight,

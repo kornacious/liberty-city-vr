@@ -45,6 +45,9 @@ createActions(void)
 	                              XR_ACTION_TYPE_POSE_INPUT, true);
 	g.aimPoseAction = makeAction("aimpose", "Aim Pose",
 	                             XR_ACTION_TYPE_POSE_INPUT, true);
+	if(g.palmPoseSupported)
+		g.palmPoseAction = makeAction("palmpose", "Palm Pose",
+		                              XR_ACTION_TYPE_POSE_INPUT, true);
 	g.triggerAction = makeAction("trigger", "Trigger",
 	                             XR_ACTION_TYPE_FLOAT_INPUT, true);
 	g.squeezeAction = makeAction("squeeze", "Grip",
@@ -66,6 +69,12 @@ createActions(void)
 	g.menuAction = makeAction("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
 	g.hapticAction = makeAction("haptic", "Haptic",
 	                            XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+	if(g.hasFbTouchProExt){
+		g.hapticTriggerAction = makeAction("haptictrigger", "Trigger Haptic",
+		                                   XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+		g.hapticThumbAction = makeAction("hapticthumb", "Thumb Haptic",
+		                                 XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+	}
 
 	struct Binding { XrAction action; const char *path; };
 	auto suggestProfile = [&](const char *profileStr,
@@ -75,7 +84,7 @@ createActions(void)
 		if(XR_FAILED(xrStringToPath(g.instance, profileStr, &profile)))
 			return false;
 		std::vector<XrActionSuggestedBinding> suggested;
-		suggested.reserve(count);
+		suggested.reserve(count + 2);
 		for(size_t i = 0; i < count; ++i){
 			if(profileBindings[i].action == XR_NULL_HANDLE)
 				continue;
@@ -84,6 +93,17 @@ createActions(void)
 				continue;
 			suggested.push_back({ profileBindings[i].action, path });
 		}
+		if(g.palmPoseSupported && g.palmPoseAction != XR_NULL_HANDLE){
+			const char *palmPaths[2] = {
+				"/user/hand/left/input/palm/pose",
+				"/user/hand/right/input/palm/pose",
+			};
+			for(int h = 0; h < 2; ++h){
+				XrPath p = XR_NULL_PATH;
+				if(XR_SUCCEEDED(xrStringToPath(g.instance, palmPaths[h], &p)))
+					suggested.push_back({ g.palmPoseAction, p });
+			}
+		}
 		if(suggested.empty())
 			return false;
 		XrInteractionProfileSuggestedBinding suggestion = {
@@ -91,7 +111,15 @@ createActions(void)
 		suggestion.interactionProfile = profile;
 		suggestion.countSuggestedBindings = (uint32_t)suggested.size();
 		suggestion.suggestedBindings = suggested.data();
-		const XrResult res = xrSuggestInteractionProfileBindings(g.instance, &suggestion);
+		XrResult res = xrSuggestInteractionProfileBindings(g.instance, &suggestion);
+		if(XR_FAILED(res) && g.palmPoseSupported && g.palmPoseAction != XR_NULL_HANDLE &&
+		   suggested.size() > count){
+			// Some profiles or runtimes reject /input/palm/pose on legacy paths; retry without it.
+			suggested.resize(count);
+			suggestion.countSuggestedBindings = (uint32_t)suggested.size();
+			suggestion.suggestedBindings = suggested.data();
+			res = xrSuggestInteractionProfileBindings(g.instance, &suggestion);
+		}
 		if(XR_FAILED(res)){
 			LOGW("input: profile %s rejected (%d)", profileStr, (int)res);
 			return false;
@@ -232,8 +260,33 @@ createActions(void)
 			acceptedProfiles++;
 	}
 	if(g.hasFbTouchProExt){
+		const Binding touchProBindings[] = {
+			{ g.gripPoseAction,      "/user/hand/left/input/grip/pose" },
+			{ g.gripPoseAction,      "/user/hand/right/input/grip/pose" },
+			{ g.aimPoseAction,       "/user/hand/left/input/aim/pose" },
+			{ g.aimPoseAction,       "/user/hand/right/input/aim/pose" },
+			{ g.hapticAction,        "/user/hand/left/output/haptic" },
+			{ g.hapticAction,        "/user/hand/right/output/haptic" },
+			{ g.hapticTriggerAction, "/user/hand/left/output/haptic_trigger_fb" },
+			{ g.hapticTriggerAction, "/user/hand/right/output/haptic_trigger_fb" },
+			{ g.hapticThumbAction,   "/user/hand/left/output/haptic_thumb_fb" },
+			{ g.hapticThumbAction,   "/user/hand/right/output/haptic_thumb_fb" },
+			{ g.thumbstickAction,    "/user/hand/left/input/thumbstick" },
+			{ g.thumbstickAction,    "/user/hand/right/input/thumbstick" },
+			{ g.triggerAction,       "/user/hand/left/input/trigger/value" },
+			{ g.triggerAction,       "/user/hand/right/input/trigger/value" },
+			{ g.squeezeAction,       "/user/hand/left/input/squeeze/value" },
+			{ g.squeezeAction,       "/user/hand/right/input/squeeze/value" },
+			{ g.thumbClickAction,    "/user/hand/left/input/thumbstick/click" },
+			{ g.thumbClickAction,    "/user/hand/right/input/thumbstick/click" },
+			{ g.aAction,             "/user/hand/right/input/a/click" },
+			{ g.bAction,             "/user/hand/right/input/b/click" },
+			{ g.xAction,             "/user/hand/left/input/x/click" },
+			{ g.yAction,             "/user/hand/left/input/y/click" },
+			{ g.menuAction,          "/user/hand/left/input/menu/click" },
+		};
 		if(suggestProfile("/interaction_profiles/facebook/touch_controller_pro",
-		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+		                  touchProBindings, sizeof(touchProBindings)/sizeof(touchProBindings[0])))
 			acceptedProfiles++;
 	}
 	if(g.hasHpMixedRealityExt){
@@ -277,6 +330,12 @@ createActions(void)
 		XR_CHECK(xrCreateActionSpace(g.session, &spaceInfo,
 		                            &g.aimSpace[hand]),
 		         "xrCreateActionSpace(aim)");
+		if(g.palmPoseSupported && g.palmPoseAction != XR_NULL_HANDLE){
+			spaceInfo.action = g.palmPoseAction;
+			if(XR_FAILED(xrCreateActionSpace(g.session, &spaceInfo,
+			                                 &g.palmSpace[hand])))
+				g.palmSpace[hand] = XR_NULL_HANDLE;
+		}
 	}
 
 	LOGI("input: %d interaction profile(s) attached", acceptedProfiles);
@@ -475,6 +534,13 @@ locateControllerPoses(XrSpace baseSpace, XrTime time)
 			                 &g.input.aimPose[hand]);
 		else
 			g.input.aimPose[hand].valid = false;
+
+		if(g.palmSpace[hand] != XR_NULL_HANDLE &&
+		   isPoseActionActive(g.palmPoseAction, hand))
+			locateTrackedPose(g.palmSpace[hand], baseSpace, time,
+			                 &g.input.palmPose[hand]);
+		else
+			g.input.palmPose[hand].valid = false;
 	}
 }
 

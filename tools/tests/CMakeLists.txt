@@ -112,6 +112,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-world-backface
 	test-world-billboards
 	test-world-occlusion
+	test-xr-compositor
 	vehicle-contact-tests
 )
 
