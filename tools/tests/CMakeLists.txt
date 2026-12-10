@@ -100,6 +100,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-standalone-device-profile
 	test-static-instances
 	test-static-reuse-audit
+	test-stick-response
 	test-traffic-visibility
 	test-upstate-package
 	test-vehicle-capture-off

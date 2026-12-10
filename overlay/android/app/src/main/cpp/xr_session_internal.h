@@ -324,8 +324,11 @@ struct State
 	bool appCpuFrameTimeValid = false;
 	bool appGpuFrameTimeValid = false;
 
-	// Input
-	XrActionSet actionSet = XR_NULL_HANDLE;
+	// Input: split into menu/shared (always synced), on_foot, and vehicle action sets.
+	XrActionSet actionSet = XR_NULL_HANDLE;         // menu & shared (poses, haptics, menu, touch)
+	XrActionSet onFootActionSet = XR_NULL_HANDLE;   // on_foot gameplay controls
+	XrActionSet vehicleActionSet = XR_NULL_HANDLE;  // vehicle gameplay controls
+	int inputContext = INPUT_CONTEXT_ON_FOOT;
 	XrPath handPath[2] = { XR_NULL_PATH, XR_NULL_PATH };
 	XrAction gripPoseAction = XR_NULL_HANDLE;
 	XrAction aimPoseAction = XR_NULL_HANDLE;
@@ -333,22 +336,29 @@ struct State
 	XrSpace gripSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
 	XrSpace aimSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
 	XrSpace palmSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
-	XrAction thumbstickAction = XR_NULL_HANDLE;
 	XrAction hapticAction = XR_NULL_HANDLE;
 	XrAction hapticTriggerAction = XR_NULL_HANDLE;
 	XrAction hapticThumbAction = XR_NULL_HANDLE;
-	XrAction triggerAction = XR_NULL_HANDLE;
-	XrAction squeezeAction = XR_NULL_HANDLE;
-	XrAction squeezeForceAction = XR_NULL_HANDLE;
-	XrAction trackpadAction = XR_NULL_HANDLE;
-	XrAction trackpadForceAction = XR_NULL_HANDLE;
-	XrAction trackpadTouchAction = XR_NULL_HANDLE;
-	XrAction thumbClickAction = XR_NULL_HANDLE;
-	XrAction aAction = XR_NULL_HANDLE;
-	XrAction bAction = XR_NULL_HANDLE;
-	XrAction xAction = XR_NULL_HANDLE;
-	XrAction yAction = XR_NULL_HANDLE;
 	XrAction menuAction = XR_NULL_HANDLE;
+	XrAction triggerTouchAction = XR_NULL_HANDLE;
+	XrAction thumbstickTouchAction = XR_NULL_HANDLE;
+	XrAction thumbrestTouchAction = XR_NULL_HANDLE;
+	struct GameplayActions {
+		XrAction thumbstick = XR_NULL_HANDLE;
+		XrAction trigger = XR_NULL_HANDLE;
+		XrAction squeeze = XR_NULL_HANDLE;
+		XrAction squeezeForce = XR_NULL_HANDLE;
+		XrAction trackpad = XR_NULL_HANDLE;
+		XrAction trackpadForce = XR_NULL_HANDLE;
+		XrAction trackpadTouch = XR_NULL_HANDLE;
+		XrAction thumbClick = XR_NULL_HANDLE;
+		XrAction a = XR_NULL_HANDLE;
+		XrAction b = XR_NULL_HANDLE;
+		XrAction x = XR_NULL_HANDLE;
+		XrAction y = XR_NULL_HANDLE;
+	};
+	GameplayActions onFootActions;
+	GameplayActions vehicleActions;
 	char activeInteractionProfilePath[256] = {};
 	int detectedController = VrControllerProfiles::CONTROLLER_QUEST_TOUCH;
 	bool detectedControllerKnown = false;

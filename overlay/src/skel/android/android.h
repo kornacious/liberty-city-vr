@@ -73,6 +73,9 @@ struct PadInput
 	float rightTrackpadX = 0.0f, rightTrackpadY = 0.0f;
 	float leftTrackpadForce = 0.0f, rightTrackpadForce = 0.0f;
 	bool leftTrackpadTouch = false, rightTrackpadTouch = false;
+	bool leftTriggerTouch = false, rightTriggerTouch = false;
+	bool leftThumbTouch = false, rightThumbTouch = false;
+	bool hasCapacitiveTouch = false;
 	bool leftTrackpadClick = false, rightTrackpadClick = false;
 	bool a = false, b = false, x = false, y = false;
 	bool menu = false;
@@ -157,6 +160,16 @@ const PadInput &GetPadInput(void);
 void TriggerWeaponHaptic(int hand, float strength);
 // Differentiated haptic pulse (amplitude [0..1], frequency Hz, duration ms).
 void TriggerHapticPulse(int hand, float amplitude, float frequencyHz, float durationMs);
+// Localized haptic pulse (0=main, 1=trigger, 2=thumb on Meta Touch Pro; falls back to main).
+void TriggerLocalizedHapticPulse(int hand, int location, float amplitude, float frequencyHz, float durationMs);
+// Section 3 input, southpaw, grip-toggle, and haptic strength controls.
+float VrStickDeadzone(void);
+float VrStickResponseCurve(void);
+bool VrSouthpawEnabled(void);
+float VrHapticStrengthScale(void);
+bool VrDrivingGripToggleEnabled(void);
+bool VrForegripToggleEnabled(void);
+bool VrVehicleRemappingEnabled(void);
 // Apply a curated VR comfort preset (0=Seated, 1=Standard, 2=Full Physical) and persist to vr_settings.ini.
 void ApplyVrComfortPreset(int presetId);
 // Preferred display refresh rate in Hz; forwarded to the OpenXR session.

@@ -10,8 +10,8 @@ namespace detail {
 // ---------------------------------------------------------------------------
 
 XrAction
-makeAction(const char *name, const char *localised, XrActionType type,
-           bool perHand)
+makeActionInSet(XrActionSet set, const char *name, const char *localised,
+                XrActionType type, bool perHand)
 {
 	XrActionCreateInfo info = { XR_TYPE_ACTION_CREATE_INFO };
 	info.actionType = type;
@@ -22,286 +22,358 @@ makeAction(const char *name, const char *localised, XrActionType type,
 		info.subactionPaths = g.handPath;
 	}
 	XrAction action = XR_NULL_HANDLE;
-	if(XR_FAILED(xrCreateAction(g.actionSet, &info, &action)))
+	if(XR_FAILED(xrCreateAction(set, &info, &action)))
 		LOGE("xrCreateAction failed for %s", name);
 	return action;
+}
+
+static void
+createGameplayActions(XrActionSet set, State::GameplayActions &a,
+                      const char *prefix, const char *labelPrefix)
+{
+	auto make = [&](const char *suffix, const char *label, XrActionType type, bool perHand) {
+		char name[64], loc[64];
+		snprintf(name, sizeof(name), "%s%s", prefix, suffix);
+		snprintf(loc, sizeof(loc), "%s%s", labelPrefix, label);
+		return makeActionInSet(set, name, loc, type, perHand);
+	};
+	a.thumbstick    = make("thumbstick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
+	a.trigger       = make("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, true);
+	a.squeeze       = make("squeeze", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, true);
+	a.squeezeForce  = make("squeezeforce", "Grip Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
+	a.trackpad      = make("trackpad", "Trackpad", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
+	a.trackpadForce = make("trackpadforce", "Trackpad Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
+	a.trackpadTouch = make("trackpadtouch", "Trackpad Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+	a.thumbClick    = make("thumbclick", "Thumbstick Click", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+	a.a             = make("abutton", "A", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	a.b             = make("bbutton", "B", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	a.x             = make("xbutton", "X", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	a.y             = make("ybutton", "Y", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
 }
 
 bool
 createActions(void)
 {
-	XrActionSetCreateInfo setInfo = { XR_TYPE_ACTION_SET_CREATE_INFO };
-	strcpy(setInfo.actionSetName, "gameplay");
-	strcpy(setInfo.localizedActionSetName, "Gameplay");
-	XR_CHECK(xrCreateActionSet(g.instance, &setInfo, &g.actionSet),
-	         "xrCreateActionSet");
+	auto createSet = [&](const char *name, const char *localised, XrActionSet *out) -> bool {
+		XrActionSetCreateInfo setInfo = { XR_TYPE_ACTION_SET_CREATE_INFO };
+		strcpy(setInfo.actionSetName, name);
+		strcpy(setInfo.localizedActionSetName, localised);
+		XR_CHECK(xrCreateActionSet(g.instance, &setInfo, out), "xrCreateActionSet");
+		return true;
+	};
+	if(!createSet("menu", "Menu & Shared", &g.actionSet)) return false;
+	if(!createSet("on_foot", "On Foot", &g.onFootActionSet)) return false;
+	if(!createSet("vehicle", "Vehicle", &g.vehicleActionSet)) return false;
 
 	xrStringToPath(g.instance, "/user/hand/left", &g.handPath[0]);
 	xrStringToPath(g.instance, "/user/hand/right", &g.handPath[1]);
 
-	g.thumbstickAction = makeAction("thumbstick", "Thumbstick",
-	                                XR_ACTION_TYPE_VECTOR2F_INPUT, true);
-	g.gripPoseAction = makeAction("grippose", "Grip Pose",
-	                              XR_ACTION_TYPE_POSE_INPUT, true);
-	g.aimPoseAction = makeAction("aimpose", "Aim Pose",
-	                             XR_ACTION_TYPE_POSE_INPUT, true);
+	// Persistent menu & shared actions (always synced across every gameplay mode).
+	g.gripPoseAction = makeActionInSet(g.actionSet, "grippose", "Grip Pose",
+	                                   XR_ACTION_TYPE_POSE_INPUT, true);
+	g.aimPoseAction = makeActionInSet(g.actionSet, "aimpose", "Aim Pose",
+	                                  XR_ACTION_TYPE_POSE_INPUT, true);
 	if(g.palmPoseSupported)
-		g.palmPoseAction = makeAction("palmpose", "Palm Pose",
-		                              XR_ACTION_TYPE_POSE_INPUT, true);
-	g.triggerAction = makeAction("trigger", "Trigger",
-	                             XR_ACTION_TYPE_FLOAT_INPUT, true);
-	g.squeezeAction = makeAction("squeeze", "Grip",
-	                             XR_ACTION_TYPE_FLOAT_INPUT, true);
-	g.squeezeForceAction = makeAction("squeezeforce", "Grip Force",
-	                                  XR_ACTION_TYPE_FLOAT_INPUT, true);
-	g.trackpadAction = makeAction("trackpad", "Trackpad",
-	                              XR_ACTION_TYPE_VECTOR2F_INPUT, true);
-	g.trackpadForceAction = makeAction("trackpadforce", "Trackpad Force",
-	                                   XR_ACTION_TYPE_FLOAT_INPUT, true);
-	g.trackpadTouchAction = makeAction("trackpadtouch", "Trackpad Touch",
-	                                   XR_ACTION_TYPE_BOOLEAN_INPUT, true);
-	g.thumbClickAction = makeAction("thumbclick", "Thumbstick Click",
-	                                XR_ACTION_TYPE_BOOLEAN_INPUT, true);
-	g.aAction = makeAction("abutton", "A", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	g.bAction = makeAction("bbutton", "B", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	g.xAction = makeAction("xbutton", "X", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	g.yAction = makeAction("ybutton", "Y", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	g.menuAction = makeAction("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	g.hapticAction = makeAction("haptic", "Haptic",
-	                            XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+		g.palmPoseAction = makeActionInSet(g.actionSet, "palmpose", "Palm Pose",
+		                                   XR_ACTION_TYPE_POSE_INPUT, true);
+	g.menuAction = makeActionInSet(g.actionSet, "menu", "Menu",
+	                               XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	g.hapticAction = makeActionInSet(g.actionSet, "haptic", "Haptic",
+	                                 XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
 	if(g.hasFbTouchProExt){
-		g.hapticTriggerAction = makeAction("haptictrigger", "Trigger Haptic",
-		                                   XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
-		g.hapticThumbAction = makeAction("hapticthumb", "Thumb Haptic",
-		                                 XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+		g.hapticTriggerAction = makeActionInSet(g.actionSet, "haptictrigger", "Trigger Haptic",
+		                                        XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+		g.hapticThumbAction = makeActionInSet(g.actionSet, "hapticthumb", "Thumb Haptic",
+		                                      XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
 	}
+	g.triggerTouchAction = makeActionInSet(g.actionSet, "triggertouch", "Trigger Touch",
+	                                       XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+	g.thumbstickTouchAction = makeActionInSet(g.actionSet, "thumbsticktouch", "Thumbstick Touch",
+	                                          XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+	g.thumbrestTouchAction = makeActionInSet(g.actionSet, "thumbresttouch", "Thumbrest Touch",
+	                                         XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+
+	// Independent gameplay action sets so OpenXR runtimes / SteamVR Input can
+	// bind On Foot and Vehicle controls separately without conflict.
+	createGameplayActions(g.onFootActionSet, g.onFootActions, "", "");
+	createGameplayActions(g.vehicleActionSet, g.vehicleActions, "veh_", "Vehicle ");
 
 	struct Binding { XrAction action; const char *path; };
+	enum {
+		CAP_NONE      = 0,
+		CAP_TRIG      = 1 << 0,
+		CAP_THUMB     = 1 << 1,
+		CAP_THUMBREST = 1 << 2,
+		CAP_TOUCH_ALL = CAP_TRIG | CAP_THUMB | CAP_THUMBREST,
+		CAP_INDEX_CAP = CAP_TRIG | CAP_THUMB,
+	};
+
+	auto mirrorGameplayBinding = [&](XrAction onFootAction) -> XrAction {
+		if(onFootAction == g.onFootActions.thumbstick)    return g.vehicleActions.thumbstick;
+		if(onFootAction == g.onFootActions.trigger)       return g.vehicleActions.trigger;
+		if(onFootAction == g.onFootActions.squeeze)       return g.vehicleActions.squeeze;
+		if(onFootAction == g.onFootActions.squeezeForce)  return g.vehicleActions.squeezeForce;
+		if(onFootAction == g.onFootActions.trackpad)      return g.vehicleActions.trackpad;
+		if(onFootAction == g.onFootActions.trackpadForce) return g.vehicleActions.trackpadForce;
+		if(onFootAction == g.onFootActions.trackpadTouch) return g.vehicleActions.trackpadTouch;
+		if(onFootAction == g.onFootActions.thumbClick)    return g.vehicleActions.thumbClick;
+		if(onFootAction == g.onFootActions.a)             return g.vehicleActions.a;
+		if(onFootAction == g.onFootActions.b)             return g.vehicleActions.b;
+		if(onFootAction == g.onFootActions.x)             return g.vehicleActions.x;
+		if(onFootAction == g.onFootActions.y)             return g.vehicleActions.y;
+		return XR_NULL_HANDLE;
+	};
+
 	auto suggestProfile = [&](const char *profileStr,
 	                          const Binding *profileBindings,
-	                          size_t count) -> bool {
+	                          size_t count,
+	                          int capFlags) -> bool {
 		XrPath profile = XR_NULL_PATH;
 		if(XR_FAILED(xrStringToPath(g.instance, profileStr, &profile)))
 			return false;
-		std::vector<XrActionSuggestedBinding> suggested;
-		suggested.reserve(count + 2);
-		for(size_t i = 0; i < count; ++i){
-			if(profileBindings[i].action == XR_NULL_HANDLE)
-				continue;
+		auto appendBinding = [&](std::vector<XrActionSuggestedBinding> &out,
+		                         XrAction action, const char *pathStr) {
+			if(action == XR_NULL_HANDLE || !pathStr)
+				return;
 			XrPath path = XR_NULL_PATH;
-			if(XR_FAILED(xrStringToPath(g.instance, profileBindings[i].path, &path)))
-				continue;
-			suggested.push_back({ profileBindings[i].action, path });
+			if(XR_SUCCEEDED(xrStringToPath(g.instance, pathStr, &path)))
+				out.push_back({ action, path });
+		};
+		std::vector<XrActionSuggestedBinding> base;
+		base.reserve(count * 2 + 8);
+		for(size_t i = 0; i < count; ++i){
+			appendBinding(base, profileBindings[i].action, profileBindings[i].path);
+			XrAction vehMirror = mirrorGameplayBinding(profileBindings[i].action);
+			if(vehMirror != XR_NULL_HANDLE)
+				appendBinding(base, vehMirror, profileBindings[i].path);
 		}
-		if(g.palmPoseSupported && g.palmPoseAction != XR_NULL_HANDLE){
-			const char *palmPaths[2] = {
-				"/user/hand/left/input/palm/pose",
-				"/user/hand/right/input/palm/pose",
-			};
-			for(int h = 0; h < 2; ++h){
-				XrPath p = XR_NULL_PATH;
-				if(XR_SUCCEEDED(xrStringToPath(g.instance, palmPaths[h], &p)))
-					suggested.push_back({ g.palmPoseAction, p });
-			}
-		}
-		if(suggested.empty())
+		if(base.empty())
 			return false;
-		XrInteractionProfileSuggestedBinding suggestion = {
-			XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
-		suggestion.interactionProfile = profile;
-		suggestion.countSuggestedBindings = (uint32_t)suggested.size();
-		suggestion.suggestedBindings = suggested.data();
-		XrResult res = xrSuggestInteractionProfileBindings(g.instance, &suggestion);
-		if(XR_FAILED(res) && g.palmPoseSupported && g.palmPoseAction != XR_NULL_HANDLE &&
-		   suggested.size() > count){
-			// Some profiles or runtimes reject /input/palm/pose on legacy paths; retry without it.
-			suggested.resize(count);
-			suggestion.countSuggestedBindings = (uint32_t)suggested.size();
-			suggestion.suggestedBindings = suggested.data();
-			res = xrSuggestInteractionProfileBindings(g.instance, &suggestion);
+
+		auto trySuggest = [&](const std::vector<XrActionSuggestedBinding> &list) -> XrResult {
+			XrInteractionProfileSuggestedBinding suggestion = {
+				XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
+			suggestion.interactionProfile = profile;
+			suggestion.countSuggestedBindings = (uint32_t)list.size();
+			suggestion.suggestedBindings = list.data();
+			return xrSuggestInteractionProfileBindings(g.instance, &suggestion);
+		};
+
+		auto buildWithOptional = [&](bool includePalm, bool includeCap, bool includeThumbrest) {
+			std::vector<XrActionSuggestedBinding> list = base;
+			if(includePalm && g.palmPoseSupported && g.palmPoseAction != XR_NULL_HANDLE){
+				appendBinding(list, g.palmPoseAction, "/user/hand/left/input/palm/pose");
+				appendBinding(list, g.palmPoseAction, "/user/hand/right/input/palm/pose");
+			}
+			if(includeCap){
+				if((capFlags & CAP_TRIG) != 0){
+					appendBinding(list, g.triggerTouchAction, "/user/hand/left/input/trigger/touch");
+					appendBinding(list, g.triggerTouchAction, "/user/hand/right/input/trigger/touch");
+				}
+				if((capFlags & CAP_THUMB) != 0){
+					appendBinding(list, g.thumbstickTouchAction, "/user/hand/left/input/thumbstick/touch");
+					appendBinding(list, g.thumbstickTouchAction, "/user/hand/right/input/thumbstick/touch");
+				}
+				if(includeThumbrest && (capFlags & CAP_THUMBREST) != 0){
+					appendBinding(list, g.thumbrestTouchAction, "/user/hand/left/input/thumbrest/touch");
+					appendBinding(list, g.thumbrestTouchAction, "/user/hand/right/input/thumbrest/touch");
+				}
+			}
+			return list;
+		};
+
+		// Try full optional set (palm + capacitive + thumbrest), degrading cleanly
+		// if a specific profile/runtime rejects optional paths.
+		std::vector<XrActionSuggestedBinding> list = buildWithOptional(true, capFlags != CAP_NONE, true);
+		XrResult res = trySuggest(list);
+		if(XR_FAILED(res) && (capFlags & CAP_THUMBREST) != 0){
+			list = buildWithOptional(true, capFlags != CAP_NONE, false);
+			res = trySuggest(list);
+		}
+		if(XR_FAILED(res) && g.palmPoseSupported){
+			list = buildWithOptional(false, capFlags != CAP_NONE, false);
+			res = trySuggest(list);
+		}
+		if(XR_FAILED(res) && capFlags != CAP_NONE){
+			list = buildWithOptional(false, false, false);
+			res = trySuggest(list);
 		}
 		if(XR_FAILED(res)){
 			LOGW("input: profile %s rejected (%d)", profileStr, (int)res);
 			return false;
 		}
-		LOGI("input: profile %s attached (%zu bindings)", profileStr, suggested.size());
+		LOGI("input: profile %s attached (%zu bindings)", profileStr, list.size());
 		return true;
 	};
 
 	const Binding touchBindings[] = {
-		{ g.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-		{ g.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-		{ g.aimPoseAction,    "/user/hand/left/input/aim/pose" },
-		{ g.aimPoseAction,    "/user/hand/right/input/aim/pose" },
-		{ g.hapticAction,     "/user/hand/left/output/haptic" },
-		{ g.hapticAction,     "/user/hand/right/output/haptic" },
-		{ g.thumbstickAction, "/user/hand/left/input/thumbstick" },
-		{ g.thumbstickAction, "/user/hand/right/input/thumbstick" },
-		{ g.triggerAction,    "/user/hand/left/input/trigger/value" },
-		{ g.triggerAction,    "/user/hand/right/input/trigger/value" },
-		{ g.squeezeAction,    "/user/hand/left/input/squeeze/value" },
-		{ g.squeezeAction,    "/user/hand/right/input/squeeze/value" },
-		{ g.thumbClickAction, "/user/hand/left/input/thumbstick/click" },
-		{ g.thumbClickAction, "/user/hand/right/input/thumbstick/click" },
-		{ g.aAction,          "/user/hand/right/input/a/click" },
-		{ g.bAction,          "/user/hand/right/input/b/click" },
-		{ g.xAction,          "/user/hand/left/input/x/click" },
-		{ g.yAction,          "/user/hand/left/input/y/click" },
-		// Only the left controller exposes a menu button; the right one's
-		// system button belongs to the runtime.
-		{ g.menuAction,       "/user/hand/left/input/menu/click" },
+		{ g.gripPoseAction,           "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,           "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,            "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,            "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,             "/user/hand/left/output/haptic" },
+		{ g.hapticAction,             "/user/hand/right/output/haptic" },
+		{ g.onFootActions.thumbstick, "/user/hand/left/input/thumbstick" },
+		{ g.onFootActions.thumbstick, "/user/hand/right/input/thumbstick" },
+		{ g.onFootActions.trigger,    "/user/hand/left/input/trigger/value" },
+		{ g.onFootActions.trigger,    "/user/hand/right/input/trigger/value" },
+		{ g.onFootActions.squeeze,    "/user/hand/left/input/squeeze/value" },
+		{ g.onFootActions.squeeze,    "/user/hand/right/input/squeeze/value" },
+		{ g.onFootActions.thumbClick, "/user/hand/left/input/thumbstick/click" },
+		{ g.onFootActions.thumbClick, "/user/hand/right/input/thumbstick/click" },
+		{ g.onFootActions.a,          "/user/hand/right/input/a/click" },
+		{ g.onFootActions.b,          "/user/hand/right/input/b/click" },
+		{ g.onFootActions.x,          "/user/hand/left/input/x/click" },
+		{ g.onFootActions.y,          "/user/hand/left/input/y/click" },
+		{ g.menuAction,               "/user/hand/left/input/menu/click" },
 	};
 
-	// Valve Index exposes /input/a/click and /input/b/click on BOTH hands,
-	// force-sensitive squeeze/force, and capacitive trackpads (no menu/click).
 	const Binding indexBindings[] = {
-		{ g.gripPoseAction,      "/user/hand/left/input/grip/pose" },
-		{ g.gripPoseAction,      "/user/hand/right/input/grip/pose" },
-		{ g.aimPoseAction,       "/user/hand/left/input/aim/pose" },
-		{ g.aimPoseAction,       "/user/hand/right/input/aim/pose" },
-		{ g.hapticAction,        "/user/hand/left/output/haptic" },
-		{ g.hapticAction,        "/user/hand/right/output/haptic" },
-		{ g.thumbstickAction,    "/user/hand/left/input/thumbstick" },
-		{ g.thumbstickAction,    "/user/hand/right/input/thumbstick" },
-		{ g.triggerAction,       "/user/hand/left/input/trigger/value" },
-		{ g.triggerAction,       "/user/hand/right/input/trigger/value" },
-		{ g.squeezeAction,       "/user/hand/left/input/squeeze/value" },
-		{ g.squeezeAction,       "/user/hand/right/input/squeeze/value" },
-		{ g.squeezeForceAction,  "/user/hand/left/input/squeeze/force" },
-		{ g.squeezeForceAction,  "/user/hand/right/input/squeeze/force" },
-		{ g.thumbClickAction,    "/user/hand/left/input/thumbstick/click" },
-		{ g.thumbClickAction,    "/user/hand/right/input/thumbstick/click" },
-		{ g.trackpadAction,      "/user/hand/left/input/trackpad" },
-		{ g.trackpadAction,      "/user/hand/right/input/trackpad" },
-		{ g.trackpadForceAction, "/user/hand/left/input/trackpad/force" },
-		{ g.trackpadForceAction, "/user/hand/right/input/trackpad/force" },
-		{ g.trackpadTouchAction, "/user/hand/left/input/trackpad/touch" },
-		{ g.trackpadTouchAction, "/user/hand/right/input/trackpad/touch" },
-		{ g.aAction,             "/user/hand/right/input/a/click" },
-		{ g.bAction,             "/user/hand/right/input/b/click" },
-		{ g.xAction,             "/user/hand/left/input/a/click" },
-		{ g.yAction,             "/user/hand/left/input/b/click" },
+		{ g.gripPoseAction,              "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,              "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,               "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,               "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,                "/user/hand/left/output/haptic" },
+		{ g.hapticAction,                "/user/hand/right/output/haptic" },
+		{ g.onFootActions.thumbstick,    "/user/hand/left/input/thumbstick" },
+		{ g.onFootActions.thumbstick,    "/user/hand/right/input/thumbstick" },
+		{ g.onFootActions.trigger,       "/user/hand/left/input/trigger/value" },
+		{ g.onFootActions.trigger,       "/user/hand/right/input/trigger/value" },
+		{ g.onFootActions.squeeze,       "/user/hand/left/input/squeeze/value" },
+		{ g.onFootActions.squeeze,       "/user/hand/right/input/squeeze/value" },
+		{ g.onFootActions.squeezeForce,  "/user/hand/left/input/squeeze/force" },
+		{ g.onFootActions.squeezeForce,  "/user/hand/right/input/squeeze/force" },
+		{ g.onFootActions.thumbClick,    "/user/hand/left/input/thumbstick/click" },
+		{ g.onFootActions.thumbClick,    "/user/hand/right/input/thumbstick/click" },
+		{ g.onFootActions.trackpad,      "/user/hand/left/input/trackpad" },
+		{ g.onFootActions.trackpad,      "/user/hand/right/input/trackpad" },
+		{ g.onFootActions.trackpadForce, "/user/hand/left/input/trackpad/force" },
+		{ g.onFootActions.trackpadForce, "/user/hand/right/input/trackpad/force" },
+		{ g.onFootActions.trackpadTouch, "/user/hand/left/input/trackpad/touch" },
+		{ g.onFootActions.trackpadTouch, "/user/hand/right/input/trackpad/touch" },
+		{ g.onFootActions.a,             "/user/hand/right/input/a/click" },
+		{ g.onFootActions.b,             "/user/hand/right/input/b/click" },
+		{ g.onFootActions.x,             "/user/hand/left/input/a/click" },
+		{ g.onFootActions.y,             "/user/hand/left/input/b/click" },
 	};
 
-	// HTC Vive Wand: maps trackpad to thumbstick locomotion/turning and squeeze/click to grip.
 	const Binding viveBindings[] = {
-		{ g.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-		{ g.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-		{ g.aimPoseAction,    "/user/hand/left/input/aim/pose" },
-		{ g.aimPoseAction,    "/user/hand/right/input/aim/pose" },
-		{ g.hapticAction,     "/user/hand/left/output/haptic" },
-		{ g.hapticAction,     "/user/hand/right/output/haptic" },
-		{ g.thumbstickAction, "/user/hand/left/input/trackpad" },
-		{ g.thumbstickAction, "/user/hand/right/input/trackpad" },
-		{ g.thumbClickAction, "/user/hand/left/input/trackpad/click" },
-		{ g.thumbClickAction, "/user/hand/right/input/trackpad/click" },
-		{ g.triggerAction,    "/user/hand/left/input/trigger/value" },
-		{ g.triggerAction,    "/user/hand/right/input/trigger/value" },
-		{ g.squeezeAction,    "/user/hand/left/input/squeeze/click" },
-		{ g.squeezeAction,    "/user/hand/right/input/squeeze/click" },
-		{ g.menuAction,       "/user/hand/left/input/menu/click" },
-		{ g.bAction,          "/user/hand/right/input/menu/click" },
+		{ g.gripPoseAction,           "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,           "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,            "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,            "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,             "/user/hand/left/output/haptic" },
+		{ g.hapticAction,             "/user/hand/right/output/haptic" },
+		{ g.onFootActions.thumbstick, "/user/hand/left/input/trackpad" },
+		{ g.onFootActions.thumbstick, "/user/hand/right/input/trackpad" },
+		{ g.onFootActions.thumbClick, "/user/hand/left/input/trackpad/click" },
+		{ g.onFootActions.thumbClick, "/user/hand/right/input/trackpad/click" },
+		{ g.onFootActions.trigger,    "/user/hand/left/input/trigger/value" },
+		{ g.onFootActions.trigger,    "/user/hand/right/input/trigger/value" },
+		{ g.onFootActions.squeeze,    "/user/hand/left/input/squeeze/click" },
+		{ g.onFootActions.squeeze,    "/user/hand/right/input/squeeze/click" },
+		{ g.menuAction,               "/user/hand/left/input/menu/click" },
+		{ g.onFootActions.b,          "/user/hand/right/input/menu/click" },
 	};
 
-	// Windows Mixed Reality motion controllers: thumbsticks + trackpad click as primary face buttons.
 	const Binding wmrBindings[] = {
-		{ g.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-		{ g.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-		{ g.aimPoseAction,    "/user/hand/left/input/aim/pose" },
-		{ g.aimPoseAction,    "/user/hand/right/input/aim/pose" },
-		{ g.hapticAction,     "/user/hand/left/output/haptic" },
-		{ g.hapticAction,     "/user/hand/right/output/haptic" },
-		{ g.thumbstickAction, "/user/hand/left/input/thumbstick" },
-		{ g.thumbstickAction, "/user/hand/right/input/thumbstick" },
-		{ g.thumbClickAction, "/user/hand/left/input/thumbstick/click" },
-		{ g.thumbClickAction, "/user/hand/right/input/thumbstick/click" },
-		{ g.trackpadAction,   "/user/hand/left/input/trackpad" },
-		{ g.trackpadAction,   "/user/hand/right/input/trackpad" },
-		{ g.triggerAction,    "/user/hand/left/input/trigger/value" },
-		{ g.triggerAction,    "/user/hand/right/input/trigger/value" },
-		{ g.squeezeAction,    "/user/hand/left/input/squeeze/click" },
-		{ g.squeezeAction,    "/user/hand/right/input/squeeze/click" },
-		{ g.aAction,          "/user/hand/right/input/trackpad/click" },
-		{ g.xAction,          "/user/hand/left/input/trackpad/click" },
-		{ g.menuAction,       "/user/hand/left/input/menu/click" },
-		{ g.bAction,          "/user/hand/right/input/menu/click" },
+		{ g.gripPoseAction,           "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,           "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,            "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,            "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,             "/user/hand/left/output/haptic" },
+		{ g.hapticAction,             "/user/hand/right/output/haptic" },
+		{ g.onFootActions.thumbstick, "/user/hand/left/input/thumbstick" },
+		{ g.onFootActions.thumbstick, "/user/hand/right/input/thumbstick" },
+		{ g.onFootActions.thumbClick, "/user/hand/left/input/thumbstick/click" },
+		{ g.onFootActions.thumbClick, "/user/hand/right/input/thumbstick/click" },
+		{ g.onFootActions.trackpad,   "/user/hand/left/input/trackpad" },
+		{ g.onFootActions.trackpad,   "/user/hand/right/input/trackpad" },
+		{ g.onFootActions.trigger,    "/user/hand/left/input/trigger/value" },
+		{ g.onFootActions.trigger,    "/user/hand/right/input/trigger/value" },
+		{ g.onFootActions.squeeze,    "/user/hand/left/input/squeeze/click" },
+		{ g.onFootActions.squeeze,    "/user/hand/right/input/squeeze/click" },
+		{ g.onFootActions.a,          "/user/hand/right/input/trackpad/click" },
+		{ g.onFootActions.x,          "/user/hand/left/input/trackpad/click" },
+		{ g.menuAction,               "/user/hand/left/input/menu/click" },
+		{ g.onFootActions.b,          "/user/hand/right/input/menu/click" },
 	};
 
 	const Binding simpleBindings[] = {
-		{ g.gripPoseAction, "/user/hand/left/input/grip/pose" },
-		{ g.gripPoseAction, "/user/hand/right/input/grip/pose" },
-		{ g.aimPoseAction,  "/user/hand/left/input/aim/pose" },
-		{ g.aimPoseAction,  "/user/hand/right/input/aim/pose" },
-		{ g.hapticAction,   "/user/hand/left/output/haptic" },
-		{ g.hapticAction,   "/user/hand/right/output/haptic" },
-		{ g.triggerAction,  "/user/hand/left/input/select/click" },
-		{ g.triggerAction,  "/user/hand/right/input/select/click" },
-		{ g.menuAction,     "/user/hand/left/input/menu/click" },
+		{ g.gripPoseAction,        "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,        "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,         "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,         "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,          "/user/hand/left/output/haptic" },
+		{ g.hapticAction,          "/user/hand/right/output/haptic" },
+		{ g.onFootActions.trigger, "/user/hand/left/input/select/click" },
+		{ g.onFootActions.trigger, "/user/hand/right/input/select/click" },
+		{ g.menuAction,            "/user/hand/left/input/menu/click" },
 	};
 
 	int acceptedProfiles = 0;
 	if(suggestProfile("/interaction_profiles/oculus/touch_controller",
-	                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+	                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_TOUCH_ALL))
 		acceptedProfiles++;
 	if(suggestProfile("/interaction_profiles/valve/index_controller",
-	                  indexBindings, sizeof(indexBindings)/sizeof(indexBindings[0])))
+	                  indexBindings, sizeof(indexBindings)/sizeof(indexBindings[0]), CAP_INDEX_CAP))
 		acceptedProfiles++;
 	if(g.hasBdControllerExt){
 		if(suggestProfile("/interaction_profiles/bytedance/pico4_controller",
-		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_TOUCH_ALL))
 			acceptedProfiles++;
 		if(suggestProfile("/interaction_profiles/bytedance/pico_neo3_controller",
-		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_TOUCH_ALL))
 			acceptedProfiles++;
 	}
 	if(g.hasMetaTouchPlusExt){
 		if(suggestProfile("/interaction_profiles/meta/touch_controller_plus",
-		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_TOUCH_ALL))
 			acceptedProfiles++;
 	}
 	if(g.hasFbTouchProExt){
 		const Binding touchProBindings[] = {
-			{ g.gripPoseAction,      "/user/hand/left/input/grip/pose" },
-			{ g.gripPoseAction,      "/user/hand/right/input/grip/pose" },
-			{ g.aimPoseAction,       "/user/hand/left/input/aim/pose" },
-			{ g.aimPoseAction,       "/user/hand/right/input/aim/pose" },
-			{ g.hapticAction,        "/user/hand/left/output/haptic" },
-			{ g.hapticAction,        "/user/hand/right/output/haptic" },
-			{ g.hapticTriggerAction, "/user/hand/left/output/haptic_trigger_fb" },
-			{ g.hapticTriggerAction, "/user/hand/right/output/haptic_trigger_fb" },
-			{ g.hapticThumbAction,   "/user/hand/left/output/haptic_thumb_fb" },
-			{ g.hapticThumbAction,   "/user/hand/right/output/haptic_thumb_fb" },
-			{ g.thumbstickAction,    "/user/hand/left/input/thumbstick" },
-			{ g.thumbstickAction,    "/user/hand/right/input/thumbstick" },
-			{ g.triggerAction,       "/user/hand/left/input/trigger/value" },
-			{ g.triggerAction,       "/user/hand/right/input/trigger/value" },
-			{ g.squeezeAction,       "/user/hand/left/input/squeeze/value" },
-			{ g.squeezeAction,       "/user/hand/right/input/squeeze/value" },
-			{ g.thumbClickAction,    "/user/hand/left/input/thumbstick/click" },
-			{ g.thumbClickAction,    "/user/hand/right/input/thumbstick/click" },
-			{ g.aAction,             "/user/hand/right/input/a/click" },
-			{ g.bAction,             "/user/hand/right/input/b/click" },
-			{ g.xAction,             "/user/hand/left/input/x/click" },
-			{ g.yAction,             "/user/hand/left/input/y/click" },
-			{ g.menuAction,          "/user/hand/left/input/menu/click" },
+			{ g.gripPoseAction,           "/user/hand/left/input/grip/pose" },
+			{ g.gripPoseAction,           "/user/hand/right/input/grip/pose" },
+			{ g.aimPoseAction,            "/user/hand/left/input/aim/pose" },
+			{ g.aimPoseAction,            "/user/hand/right/input/aim/pose" },
+			{ g.hapticAction,             "/user/hand/left/output/haptic" },
+			{ g.hapticAction,             "/user/hand/right/output/haptic" },
+			{ g.hapticTriggerAction,      "/user/hand/left/output/haptic_trigger_fb" },
+			{ g.hapticTriggerAction,      "/user/hand/right/output/haptic_trigger_fb" },
+			{ g.hapticThumbAction,        "/user/hand/left/output/haptic_thumb_fb" },
+			{ g.hapticThumbAction,        "/user/hand/right/output/haptic_thumb_fb" },
+			{ g.onFootActions.thumbstick, "/user/hand/left/input/thumbstick" },
+			{ g.onFootActions.thumbstick, "/user/hand/right/input/thumbstick" },
+			{ g.onFootActions.trigger,    "/user/hand/left/input/trigger/value" },
+			{ g.onFootActions.trigger,    "/user/hand/right/input/trigger/value" },
+			{ g.onFootActions.squeeze,    "/user/hand/left/input/squeeze/value" },
+			{ g.onFootActions.squeeze,    "/user/hand/right/input/squeeze/value" },
+			{ g.onFootActions.thumbClick, "/user/hand/left/input/thumbstick/click" },
+			{ g.onFootActions.thumbClick, "/user/hand/right/input/thumbstick/click" },
+			{ g.onFootActions.a,          "/user/hand/right/input/a/click" },
+			{ g.onFootActions.b,          "/user/hand/right/input/b/click" },
+			{ g.onFootActions.x,          "/user/hand/left/input/x/click" },
+			{ g.onFootActions.y,          "/user/hand/left/input/y/click" },
+			{ g.menuAction,               "/user/hand/left/input/menu/click" },
 		};
 		if(suggestProfile("/interaction_profiles/facebook/touch_controller_pro",
-		                  touchProBindings, sizeof(touchProBindings)/sizeof(touchProBindings[0])))
+		                  touchProBindings, sizeof(touchProBindings)/sizeof(touchProBindings[0]), CAP_TOUCH_ALL))
 			acceptedProfiles++;
 	}
 	if(g.hasHpMixedRealityExt){
 		if(suggestProfile("/interaction_profiles/hp/mixed_reality_controller",
-		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0])))
+		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_NONE))
 			acceptedProfiles++;
 	}
 	if(suggestProfile("/interaction_profiles/htc/vive_controller",
-	                  viveBindings, sizeof(viveBindings)/sizeof(viveBindings[0])))
+	                  viveBindings, sizeof(viveBindings)/sizeof(viveBindings[0]), CAP_NONE))
 		acceptedProfiles++;
 	if(suggestProfile("/interaction_profiles/microsoft/motion_controller",
-	                  wmrBindings, sizeof(wmrBindings)/sizeof(wmrBindings[0])))
+	                  wmrBindings, sizeof(wmrBindings)/sizeof(wmrBindings[0]), CAP_NONE))
 		acceptedProfiles++;
 	if(suggestProfile("/interaction_profiles/khr/simple_controller",
-	                  simpleBindings, sizeof(simpleBindings)/sizeof(simpleBindings[0])))
+	                  simpleBindings, sizeof(simpleBindings)/sizeof(simpleBindings[0]), CAP_NONE))
 		acceptedProfiles++;
 
 	if(acceptedProfiles == 0){
@@ -309,10 +381,11 @@ createActions(void)
 		return false;
 	}
 
+	const XrActionSet allSets[3] = { g.actionSet, g.onFootActionSet, g.vehicleActionSet };
 	XrSessionActionSetsAttachInfo attachInfo = {
 		XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
-	attachInfo.countActionSets = 1;
-	attachInfo.actionSets = &g.actionSet;
+	attachInfo.countActionSets = 3;
+	attachInfo.actionSets = allSets;
 	XR_CHECK(xrAttachSessionActionSets(g.session, &attachInfo),
 	         "xrAttachSessionActionSets");
 
@@ -338,7 +411,8 @@ createActions(void)
 		}
 	}
 
-	LOGI("input: %d interaction profile(s) attached", acceptedProfiles);
+	LOGI("input: %d interaction profile(s) attached (3 action sets: menu, on_foot, vehicle)",
+	     acceptedProfiles);
 	return true;
 }
 
@@ -384,6 +458,8 @@ refreshActiveInteractionProfile(void)
 float
 readFloat(XrAction action, int hand)
 {
+	if(action == XR_NULL_HANDLE)
+		return 0.0f;
 	XrActionStateGetInfo info = { XR_TYPE_ACTION_STATE_GET_INFO };
 	info.action = action;
 	info.subactionPath = g.handPath[hand];
@@ -394,14 +470,18 @@ readFloat(XrAction action, int hand)
 }
 
 bool
-readBool(XrAction action, int hand)
+readBool(XrAction action, int hand, bool *isActiveOut = nullptr)
 {
+	if(isActiveOut) *isActiveOut = false;
+	if(action == XR_NULL_HANDLE)
+		return false;
 	XrActionStateGetInfo info = { XR_TYPE_ACTION_STATE_GET_INFO };
 	info.action = action;
 	info.subactionPath = hand >= 0 ? g.handPath[hand] : XR_NULL_PATH;
 	XrActionStateBoolean state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 	if(XR_FAILED(xrGetActionStateBoolean(g.session, &info, &state)) || !state.isActive)
 		return false;
+	if(isActiveOut) *isActiveOut = true;
 	return state.currentState == XR_TRUE;
 }
 
@@ -439,36 +519,60 @@ syncInput(void)
 	if(g.actionSet == XR_NULL_HANDLE || g.sessionState != XR_SESSION_STATE_FOCUSED)
 		return;
 
-	XrActiveActionSet active = { g.actionSet, XR_NULL_PATH };
+	const bool useVehicleSet =
+		g.inputContext == INPUT_CONTEXT_VEHICLE && g.vehicleActionSet != XR_NULL_HANDLE;
+	const XrActionSet activeGameplaySet =
+		useVehicleSet ? g.vehicleActionSet : g.onFootActionSet;
+	const State::GameplayActions &ga =
+		useVehicleSet ? g.vehicleActions : g.onFootActions;
+
+	XrActiveActionSet active[2] = {
+		{ g.actionSet, XR_NULL_PATH },
+		{ activeGameplaySet, XR_NULL_PATH },
+	};
 	XrActionsSyncInfo syncInfo = { XR_TYPE_ACTIONS_SYNC_INFO };
-	syncInfo.countActiveActionSets = 1;
-	syncInfo.activeActionSets = &active;
+	syncInfo.countActiveActionSets = activeGameplaySet != XR_NULL_HANDLE ? 2u : 1u;
+	syncInfo.activeActionSets = active;
 	// XR_SESSION_NOT_FOCUSED is a positive result, not XR_FAILED. It can arrive
 	// before the corresponding state-change event and must also neutralize input.
 	if(xrSyncActions(g.session, &syncInfo) != XR_SUCCESS)
 		return;
 
-	readVec2(g.thumbstickAction, 0, &g.input.leftStickX, &g.input.leftStickY);
-	readVec2(g.thumbstickAction, 1, &g.input.rightStickX, &g.input.rightStickY);
-	g.input.leftTrigger = readFloat(g.triggerAction, 0);
-	g.input.rightTrigger = readFloat(g.triggerAction, 1);
-	g.input.leftGrip = readFloat(g.squeezeAction, 0);
-	g.input.rightGrip = readFloat(g.squeezeAction, 1);
-	g.input.leftGripForce = readFloat(g.squeezeForceAction, 0);
-	g.input.rightGripForce = readFloat(g.squeezeForceAction, 1);
-	readVec2(g.trackpadAction, 0, &g.input.leftTrackpadX, &g.input.leftTrackpadY);
-	readVec2(g.trackpadAction, 1, &g.input.rightTrackpadX, &g.input.rightTrackpadY);
-	g.input.leftTrackpadForce = readFloat(g.trackpadForceAction, 0);
-	g.input.rightTrackpadForce = readFloat(g.trackpadForceAction, 1);
-	g.input.leftTrackpadTouch = readBool(g.trackpadTouchAction, 0);
-	g.input.rightTrackpadTouch = readBool(g.trackpadTouchAction, 1);
-	g.input.leftStickClick = readBool(g.thumbClickAction, 0);
-	g.input.rightStickClick = readBool(g.thumbClickAction, 1);
-	g.input.a = readBool(g.aAction, -1);
-	g.input.b = readBool(g.bAction, -1);
-	g.input.x = readBool(g.xAction, -1);
-	g.input.y = readBool(g.yAction, -1);
+	readVec2(ga.thumbstick, 0, &g.input.leftStickX, &g.input.leftStickY);
+	readVec2(ga.thumbstick, 1, &g.input.rightStickX, &g.input.rightStickY);
+	g.input.leftTrigger = readFloat(ga.trigger, 0);
+	g.input.rightTrigger = readFloat(ga.trigger, 1);
+	g.input.leftGrip = readFloat(ga.squeeze, 0);
+	g.input.rightGrip = readFloat(ga.squeeze, 1);
+	g.input.leftGripForce = readFloat(ga.squeezeForce, 0);
+	g.input.rightGripForce = readFloat(ga.squeezeForce, 1);
+	readVec2(ga.trackpad, 0, &g.input.leftTrackpadX, &g.input.leftTrackpadY);
+	readVec2(ga.trackpad, 1, &g.input.rightTrackpadX, &g.input.rightTrackpadY);
+	g.input.leftTrackpadForce = readFloat(ga.trackpadForce, 0);
+	g.input.rightTrackpadForce = readFloat(ga.trackpadForce, 1);
+	g.input.leftTrackpadTouch = readBool(ga.trackpadTouch, 0);
+	g.input.rightTrackpadTouch = readBool(ga.trackpadTouch, 1);
+	g.input.leftStickClick = readBool(ga.thumbClick, 0);
+	g.input.rightStickClick = readBool(ga.thumbClick, 1);
+	g.input.a = readBool(ga.a, -1);
+	g.input.b = readBool(ga.b, -1);
+	g.input.x = readBool(ga.x, -1);
+	g.input.y = readBool(ga.y, -1);
 	g.input.menu = readBool(g.menuAction, -1);
+
+	bool trigActiveL = false, trigActiveR = false;
+	bool thumbActiveL = false, thumbActiveR = false;
+	bool restActiveL = false, restActiveR = false;
+	g.input.leftTriggerTouch = readBool(g.triggerTouchAction, 0, &trigActiveL);
+	g.input.rightTriggerTouch = readBool(g.triggerTouchAction, 1, &trigActiveR);
+	const bool stickTouchL = readBool(g.thumbstickTouchAction, 0, &thumbActiveL);
+	const bool stickTouchR = readBool(g.thumbstickTouchAction, 1, &thumbActiveR);
+	const bool restTouchL = readBool(g.thumbrestTouchAction, 0, &restActiveL);
+	const bool restTouchR = readBool(g.thumbrestTouchAction, 1, &restActiveR);
+	g.input.leftThumbTouch = stickTouchL || restTouchL || g.input.leftTrackpadTouch || g.input.x || g.input.y;
+	g.input.rightThumbTouch = stickTouchR || restTouchR || g.input.rightTrackpadTouch || g.input.a || g.input.b;
+	g.input.hasCapacitiveTouch = trigActiveL || trigActiveR || thumbActiveL || thumbActiveR || restActiveL || restActiveR;
+
 	g.input.detectedController = g.detectedController;
 	g.input.detectedControllerKnown = g.detectedControllerKnown;
 	g.inputSynced = true;

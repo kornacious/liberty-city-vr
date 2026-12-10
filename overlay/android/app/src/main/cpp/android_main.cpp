@@ -339,6 +339,11 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	pad.rightTrackpadForce = controllers.rightTrackpadForce;
 	pad.leftTrackpadTouch = controllers.leftTrackpadTouch;
 	pad.rightTrackpadTouch = controllers.rightTrackpadTouch;
+	pad.leftTriggerTouch = controllers.leftTriggerTouch;
+	pad.rightTriggerTouch = controllers.rightTriggerTouch;
+	pad.leftThumbTouch = controllers.leftThumbTouch;
+	pad.rightThumbTouch = controllers.rightThumbTouch;
+	pad.hasCapacitiveTouch = controllers.hasCapacitiveTouch;
 	pad.a = controllers.a;
 	pad.b = controllers.b;
 	pad.x = controllers.x;
@@ -396,6 +401,14 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 		androidgame::VrHasPendingPdaGameTransition();
 	const bool theaterBefore = !loadingFrame && androidgame::VrShouldUseTheaterMode();
 	xrvk::setTheaterMode(theaterBefore);
+	// Switch active OpenXR gameplay action set (menu vs vehicle vs on_foot) for the next frame.
+	if(theaterBefore || androidgame::VrMenuConsumesInput()){
+		xrvk::setInputContext(xrvk::INPUT_CONTEXT_MENU);
+	}else{
+		float vp[3], vr[3], vu[3], vf[3];
+		const bool inVeh = androidgame::VrGetWristVehicleAnchorPose(vp, vr, vu, vf);
+		xrvk::setInputContext(inVeh ? xrvk::INPUT_CONTEXT_VEHICLE : xrvk::INPUT_CONTEXT_ON_FOOT);
+	}
 	if(theaterBefore){
 		float theaterViewProj[16], theaterIm2D[16], theaterDistance;
 		makeTheaterMatrices(theaterViewProj, theaterIm2D, &theaterDistance);

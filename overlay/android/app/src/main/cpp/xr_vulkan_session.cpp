@@ -1061,6 +1061,20 @@ getActiveInteractionProfilePath(void)
 }
 
 void
+setInputContext(int context)
+{
+	if(context < INPUT_CONTEXT_ON_FOOT || context > INPUT_CONTEXT_MENU)
+		context = INPUT_CONTEXT_ON_FOOT;
+	g.inputContext = context;
+}
+
+int
+getInputContext(void)
+{
+	return g.inputContext;
+}
+
+void
 setPreferredDisplayRefreshRate(float hz)
 {
 	if(hz < 60.0f || hz > 144.0f ||
@@ -2188,6 +2202,8 @@ destroy(void)
 	if(g.localSpace) xrDestroySpace(g.localSpace);
 	if(g.space) xrDestroySpace(g.space);
 	if(g.actionSet) xrDestroyActionSet(g.actionSet);
+	if(g.onFootActionSet) xrDestroyActionSet(g.onFootActionSet);
+	if(g.vehicleActionSet) xrDestroyActionSet(g.vehicleActionSet);
 	if(g.session) xrDestroySession(g.session);
 	if(g.device) vkDestroyDevice(g.device, nullptr);
 	if(g.vkInstance) vkDestroyInstance(g.vkInstance, nullptr);

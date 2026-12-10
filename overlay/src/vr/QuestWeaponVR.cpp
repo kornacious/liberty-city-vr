@@ -1142,6 +1142,12 @@ UpdateManualReloadInput(bool blocked)
 		if(reload.movedAwayFromSpot && now-reload.grabbedAt >= 150U &&
 		   (heldMatrix.GetPosition()-socketPosition).Magnitude() <= 0.115f){
 			reload.requested = true;
+			{
+				const VrHapticProfiles::HapticPulse p =
+					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_WEAPON_RELOAD);
+				androidgame::TriggerHapticPulse(weaponHand, p.amplitude, p.frequencyHz, p.durationMs);
+				androidgame::TriggerHapticPulse(magazineHand, p.amplitude * 0.85f, p.frequencyHz, p.durationMs);
+			}
 			QUEST_WEAPON_LOG("[weapons] reload inserted hand=%d slot=%d",
 				weaponHand, reload.slot);
 		}
@@ -1183,6 +1189,11 @@ UpdateManualReloadInput(bool blocked)
 				reload.movedAwayFromSpot = false;
 				reload.grabbedAt = now;
 				gGripLatched[hand] = true;
+				{
+					const VrHapticProfiles::HapticPulse p =
+						VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 0.75f);
+					androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+				}
 				QUEST_WEAPON_LOG(
 					"[weapons] reload magazine grabbed hand=%d slot=%d",
 					hand, reload.slot);
@@ -1397,9 +1408,25 @@ UpdateHolsterInput(uint32 blockedHands)
 			gSupportHand[primary] = -1;
 			continue;
 		}
-		if(gGrip[support] <= 0.30f && !gWeaponCalibrationPreview){
-			gSupportHand[primary] = -1;
-			continue;
+		if(!gWeaponCalibrationPreview){
+			if(androidgame::VrForegripToggleEnabled()){
+				// Toggle-grip mode: release on a fresh grip press or if the
+				// support hand pulls well away from the foregrip.
+				CVector pivot, expected;
+				const int wt = GetVrWeaponTypeForSlot(gHeldSlot[primary]);
+				const bool pulledAway =
+					BuildSupportVector(primary, wt, &pivot, &expected) &&
+					(gGripMatrix[support].GetPosition() - (pivot + expected)).Magnitude() > 0.36f;
+				if(pulledAway || (gGrip[support] >= 0.65f && !gGripLatched[support])){
+					gSupportHand[primary] = -1;
+					if(gGrip[support] >= 0.65f)
+						gGripLatched[support] = true;
+					continue;
+				}
+			}else if(gGrip[support] <= 0.30f){
+				gSupportHand[primary] = -1;
+				continue;
+			}
 		}
 		if(gGrip[primary] <= 0.30f && !gGripLock){
 			const int slot = gHeldSlot[primary];
@@ -1429,6 +1456,11 @@ UpdateHolsterInput(uint32 blockedHands)
 		    (pivot+expected)).Magnitude() <= 0.18f){
 			gSupportHand[primary] = support;
 			gGripLatched[support] = true;
+			{
+				const VrHapticProfiles::HapticPulse p =
+					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 0.75f);
+				androidgame::TriggerHapticPulse(support, p.amplitude, p.frequencyHz, p.durationMs);
+			}
 		}
 	}
 
@@ -1507,7 +1539,11 @@ UpdateHolsterInput(uint32 blockedHands)
 			ClearSupportForHand(hand);
 			gHeldSlot[hand] = -1;
 			gHolsterSelection[hand] = -1;
-			if(!returnToHolster)
+			if(returnToHolster){
+				const VrHapticProfiles::HapticPulse p =
+					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 0.85f);
+				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+			}else
 				StartDroppedWeapon(hand, slot);
 		}
 		if(gHeldSlot[hand] < 0 && gPoseValid[hand] &&
@@ -1534,6 +1570,11 @@ UpdateHolsterInput(uint32 blockedHands)
 			if(closestSlot >= 0){
 				GiveWeaponToHand(hand, closestSlot, closestCopy);
 				gGripLatched[hand] = true;
+				{
+					const VrHapticProfiles::HapticPulse p =
+						VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_HOLSTER_SNAP);
+					androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+				}
 			}
 		}
 		if(gGrip[hand] <= 0.30f)
@@ -2063,7 +2104,8 @@ UpdatePhysicalScopeZoom(CControllerState *state, const androidgame::PadInput &in
 	if(blocked || gScopeHand < 0 || gScopeAimMode != SCOPE_AIM_3D_PHYSICAL ||
 	   gScopeWeaponType != WEAPONTYPE_SNIPERRIFLE)
 		return;
-	gPhysicalScopeZoom = QuestScopeZoom::Step(gPhysicalScopeZoom, input.rightStickY,
+	const float zoomStickY = androidgame::VrSouthpawEnabled() ? input.leftStickY : input.rightStickY;
+	gPhysicalScopeZoom = QuestScopeZoom::Step(gPhysicalScopeZoom, zoomStickY,
 		CTimer::GetTimeStepNonClippedInSeconds());
 	// The vertical axis belongs to the optic while aiming, even at a zoom
 	// limit. It must not also move the legacy camera or native sniper zoom.
@@ -2192,19 +2234,21 @@ ApplyTouchInput(CControllerState *state)
 		gHeldSlot[0] < 0 && gHeldSlot[1] < 0 &&
 		!IsTrackedDetonatorHandReserved(0) &&
 		!IsTrackedDetonatorHandReserved(1);
+	const float cycleStickX = androidgame::VrSouthpawEnabled() ? input.leftStickX : input.rightStickX;
+	const float cycleStickY = androidgame::VrSouthpawEnabled() ? input.leftStickY : input.rightStickY;
 	const bool weaponStickHorizontal =
-		fabsf(input.rightStickX) >= 0.65f &&
-		fabsf(input.rightStickX) > fabsf(input.rightStickY);
+		fabsf(cycleStickX) >= 0.65f &&
+		fabsf(cycleStickX) > fabsf(cycleStickY);
 	// Desktop fallback for players who disable physical VR hands: both grips
-	// turn the right stick into one-shot previous/next weapon input instead of
+	// turn the turn stick into one-shot previous/next weapon input instead of
 	// camera rotation. CPad owns edge detection through its normal old/new
 	// Shoulder2 states, so holding the stick cannot race through every slot.
 	const bool weaponCycleLeft = gameplay && !menu && !gHandsEnabled &&
 		!FindPlayerVehicle() && shortcutModifier &&
-		weaponStickHorizontal && input.rightStickX < 0.0f;
+		weaponStickHorizontal && cycleStickX < 0.0f;
 	const bool weaponCycleRight = gameplay && !menu && !gHandsEnabled &&
 		!FindPlayerVehicle() && shortcutModifier &&
-		weaponStickHorizontal && input.rightStickX > 0.0f;
+		weaponStickHorizontal && cycleStickX > 0.0f;
 	const uint32 vehicleCapturedHands =
 		UpdateQuestDrivingInput(state, menu || !gameplay);
 	const bool inVehicle = FindPlayerVehicle() != nil;
@@ -2888,11 +2932,18 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 {
 	gActiveFire = true;
 	gActiveFireHand = hand;
-	// Differentiated weapon-class recoil envelope (light pistol/SMG vs rifle vs shotgun/sniper/launcher).
+	// Differentiated weapon-class recoil envelope (light pistol/SMG vs rifle vs shotgun/sniper/launcher),
+	// plus Touch Pro localized trigger kick and support-hand recoil during two-handed fire.
 	{
 		const VrHapticProfiles::HapticPulse pulse =
 			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::ClassifyWeaponHaptic(weaponType));
 		androidgame::TriggerHapticPulse(hand, pulse.amplitude, pulse.frequencyHz, pulse.durationMs);
+		androidgame::TriggerLocalizedHapticPulse(hand, 1 /* HAPTIC_LOCATION_TRIGGER */,
+			pulse.amplitude * 0.7f, pulse.frequencyHz * 1.15f, pulse.durationMs * 0.65f);
+		if(hand >= 0 && hand < VR_HAND_COUNT && gSupportHand[hand] >= 0){
+			androidgame::TriggerHapticPulse(gSupportHand[hand],
+				pulse.amplitude * 0.65f, pulse.frequencyHz * 0.9f, pulse.durationMs * 0.85f);
+		}
 	}
 	gActiveFireWeaponType = weaponType;
 	gActiveFireSource = source;
@@ -3475,6 +3526,11 @@ ResolvePhysicalMeleeStrike(int hand, bool contact)
 	gMeleeMotion[hand].lastStrikeTime =
 		CTimer::GetTimeInMillisecondsNonClipped();
 	gMeleeMotion[hand].calmSince = 0;
+	{
+		const VrHapticProfiles::HapticPulse p =
+			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_WEAPON_MEDIUM, 0.95f);
+		androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+	}
 }
 
 int

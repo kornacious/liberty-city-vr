@@ -79,8 +79,13 @@ RenderHand(int hand, const PadInput &input)
 	const float grip = hand == 0 ? input.leftGrip : input.rightGrip;
 	const float trigger = hand == 0 ?
 		input.leftTrigger : input.rightTrigger;
+	const bool triggerTouch = hand == 0 ?
+		input.leftTriggerTouch : input.rightTriggerTouch;
+	const bool thumbTouch = hand == 0 ?
+		input.leftThumbTouch : input.rightThumbTouch;
 	const bool rendered =
-		VRHandModel::Render(hand, position, right, up, forward, grip, trigger);
+		VRHandModel::Render(hand, position, right, up, forward, grip, trigger,
+		                    triggerTouch, thumbTouch, input.hasCapacitiveTouch);
 	static int renderState[2] = { -1, -1 };
 	if(renderState[hand] != (int)rendered){
 		renderState[hand] = rendered;

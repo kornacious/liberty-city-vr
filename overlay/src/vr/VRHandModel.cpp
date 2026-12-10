@@ -6,6 +6,7 @@
 #include "rtpng.h"
 #include "VRHandModel.h"
 #include "QuestPda.h"
+#include "VrStickResponse.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "VrBodyIK.h"
 #endif
@@ -346,7 +347,8 @@ IndexTip(int hand, const CVector &position, const CVector &rightIn,
 
 bool
 Render(int hand, const CVector &position, const CVector &rightIn,
-	const CVector &upIn, const CVector &forwardIn, float grip, float trigger)
+	const CVector &upIn, const CVector &forwardIn, float grip, float trigger,
+	bool triggerTouch, bool thumbTouch, bool hasCapacitiveTouch)
 {
 	if(hand < 0 || hand >= HAND_COUNT || !LoadHand(hand) || !LoadAlbedo())
 		return false;
@@ -354,7 +356,8 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 	ApplyPdaHandRotation(hand, right, up, forward);
 	HandMesh &mesh = gHands[hand];
 	grip = Clamp01(grip);
-	trigger = Clamp01(trigger);
+	trigger = VrStickResponse::ComputeTriggerPoseWeight(trigger, triggerTouch, hasCapacitiveTouch);
+	const float thumbsUp = VrStickResponse::ComputeThumbsUpWeight(grip, thumbTouch, hasCapacitiveTouch);
 
 	CVector lightDirection(-0.35f, -0.25f, 0.90f);
 	const int32 sunIdx = CTimeCycle::m_CurrentStoredValue & 15;
@@ -411,7 +414,18 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 
 	for(size_t i = 0; i < mesh.vertices.size(); i++){
 		const HandVertex &source = mesh.vertices[i];
-		const CVector localPosition = InterpolatePose(source.position, mesh.gridSize, grip, trigger);
+		CVector localPosition = InterpolatePose(source.position, mesh.gridSize, grip, trigger);
+		// Subtle anatomical thumbs-up extension when gripping with thumb lifted
+		// off capacitive sensors (thumb resides on the medial +Z/-Z side of palm).
+		if(thumbsUp > 0.01f){
+			const float thumbSign = (hand == 0) ? 1.0f : -1.0f;
+			const float medial = localPosition.z * thumbSign;
+			if(medial > 0.018f && localPosition.x > 0.015f && localPosition.x < 0.095f){
+				const float w = Clamp01((medial - 0.018f) / 0.025f) * thumbsUp;
+				localPosition.y -= 0.018f * w;
+				localPosition.z += thumbSign * 0.006f * w;
+			}
+		}
 		CVector localNormal = InterpolatePose(source.normal, mesh.gridSize, grip, trigger);
 		if(localNormal.MagnitudeSqr() > 0.000001f)
 			localNormal.Normalise();

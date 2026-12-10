@@ -3104,8 +3104,15 @@ void Update(bool blocked) {
 					gPointingHands |= (1u << hand);
 					gInteractingHands |= (1u << hand);
 					gLaserActive = true;
+					const HitTarget prevHover = gHover;
 					const HitTarget rayHit = HitTest(px, py, hitCtx);
 					gHover = rayHit;
+					if(rayHit.kind != HitTarget::None &&
+					   (rayHit.kind != prevHover.kind || rayHit.index != prevHover.index)){
+						const VrHapticProfiles::HapticPulse hp =
+							VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_HOVER);
+						androidgame::TriggerHapticPulse(hand, hp.amplitude, hp.frequencyHz, hp.durationMs);
+					}
 					gHasPointer = true;
 					gPointerX = px;
 					gPointerY = py;
@@ -3122,6 +3129,11 @@ void Update(bool blocked) {
 						gLaserLastPx = px;
 						gLaserLastPy = py;
 						ActivateHit(rayHit, px, py, sourceIndices);
+						if(rayHit.kind != HitTarget::None){
+							const VrHapticProfiles::HapticPulse cp =
+								VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
+							androidgame::TriggerHapticPulse(hand, cp.amplitude, cp.frequencyHz, cp.durationMs);
+						}
 						activated = true;
 					} else if(trigger && gLaserDragHand == hand && gLaserDragKind != HitTarget::None) {
 						ApplyDragAction(gLaserDragKind, px, py, px - gLaserLastPx, py - gLaserLastPy);

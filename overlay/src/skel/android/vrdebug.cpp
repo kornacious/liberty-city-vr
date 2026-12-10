@@ -25,6 +25,7 @@
 #include "QuestAudio.h"
 #include "QuestHrtf.h"
 #include "VrComfortPresets.h"
+#include "VrStickResponse.h"
 #include "VrControllerProfiles.h"
 #include "StandaloneDeviceProfile.h"
 #include "VrControllerDiagram.h"
@@ -510,6 +511,13 @@ static int gQuestTurnSensitivityPercent = 100;
 static int gQuestHeadSteeringSensitivityPercent = 50;
 static int gQuestSnapTurnAngleDegrees = 30;
 static int gVrComfortPreset = VrComfortPresets::COMFORT_PRESET_STANDARD;
+static int gStickDeadzonePercent = VrStickResponse::kDefaultDeadzonePercent;
+static int gStickResponseCurvePercent = VrStickResponse::kDefaultCurvePercent;
+static int gSouthpawMode = 0;
+static int gHapticStrengthPercent = 100;
+static int gDrivingGripToggle = 0;
+static int gForegripToggle = 0;
+static int gVehicleRemapping = 0;
 // Controls page rows are built dynamically for the active controller family.
 enum eVrControlsRowKind {
 	VR_CTRL_ROW_CONTROLLER = 0,
@@ -522,6 +530,13 @@ enum eVrControlsRowKind {
 	VR_CTRL_ROW_CROUCH,
 	VR_CTRL_ROW_GRIP_FORCE_GATE,
 	VR_CTRL_ROW_GRIP_THRESHOLD,
+	VR_CTRL_ROW_SOUTHPAW,
+	VR_CTRL_ROW_STICK_DEADZONE,
+	VR_CTRL_ROW_STICK_CURVE,
+	VR_CTRL_ROW_HAPTIC_STRENGTH,
+	VR_CTRL_ROW_DRIVING_GRIP_TOGGLE,
+	VR_CTRL_ROW_FOREGRIP_TOGGLE,
+	VR_CTRL_ROW_VEHICLE_REMAPPING,
 	VR_CTRL_ROW_BACK
 };
 
@@ -551,6 +566,13 @@ BuildVrControlsRows(std::vector<VrControlsRow> &rows)
 		rows.push_back({ VR_CTRL_ROW_GRIP_FORCE_GATE, -1 });
 		rows.push_back({ VR_CTRL_ROW_GRIP_THRESHOLD, -1 });
 	}
+	rows.push_back({ VR_CTRL_ROW_SOUTHPAW, -1 });
+	rows.push_back({ VR_CTRL_ROW_STICK_DEADZONE, -1 });
+	rows.push_back({ VR_CTRL_ROW_STICK_CURVE, -1 });
+	rows.push_back({ VR_CTRL_ROW_HAPTIC_STRENGTH, -1 });
+	rows.push_back({ VR_CTRL_ROW_DRIVING_GRIP_TOGGLE, -1 });
+	rows.push_back({ VR_CTRL_ROW_FOREGRIP_TOGGLE, -1 });
+	rows.push_back({ VR_CTRL_ROW_VEHICLE_REMAPPING, -1 });
 	rows.push_back({ VR_CTRL_ROW_BACK, -1 });
 }
 static int gVrMenuPage;
@@ -1415,6 +1437,26 @@ LoadVrSettings(void)
 	gVrComfortPreset = int(VrComfortPresets::ClampPreset(GetPrivateProfileIntA("VR",
 		"ComfortPreset", int(VrComfortPresets::COMFORT_PRESET_STANDARD),
 		".\\vr_settings.ini")));
+	gStickDeadzonePercent = clamp((int)(int32)GetPrivateProfileIntA("VR",
+		"StickDeadzonePercent", VrStickResponse::kDefaultDeadzonePercent,
+		".\\vr_settings.ini"),
+		VrStickResponse::kMinDeadzonePercent,
+		VrStickResponse::kMaxDeadzonePercent);
+	gStickResponseCurvePercent = clamp((int)(int32)GetPrivateProfileIntA("VR",
+		"StickResponseCurvePercent", VrStickResponse::kDefaultCurvePercent,
+		".\\vr_settings.ini"),
+		VrStickResponse::kMinCurvePercent,
+		VrStickResponse::kMaxCurvePercent);
+	gSouthpawMode = GetPrivateProfileIntA("VR", "SouthpawMode", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gHapticStrengthPercent = clamp((int)(int32)GetPrivateProfileIntA("VR",
+		"HapticStrengthPercent", 100, ".\\vr_settings.ini"), 0, 200);
+	gDrivingGripToggle = GetPrivateProfileIntA("VR", "DrivingGripToggle", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gForegripToggle = GetPrivateProfileIntA("VR", "ForegripToggle", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gVehicleRemapping = GetPrivateProfileIntA("VR", "VehicleRemapping", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
 	{
 		const int hrtfProf = GetPrivateProfileIntA("VR", "HrtfHeadProfile",
 			int(QuestHrtfProfiles::HRTF_PROFILE_KEMAR), ".\\vr_settings.ini");
@@ -2518,6 +2560,19 @@ CurrentMenuValueRepeats(void)
 	if(gVrMenuPage == VR_MENU_PAGE_LOCOMOTION)
 		return gVrLocomotionSelection ==
 			VR_LOCOMOTION_TURN_SENSITIVITY;
+	if(gVrMenuPage == VR_MENU_PAGE_CONTROLS){
+		std::vector<VrControlsRow> rows;
+		BuildVrControlsRows(rows);
+		if(gVrControlsSelection >= 0 &&
+		   gVrControlsSelection < static_cast<int>(rows.size())){
+			const int kind = rows[gVrControlsSelection].kind;
+			return kind == VR_CTRL_ROW_GRIP_THRESHOLD ||
+				kind == VR_CTRL_ROW_STICK_DEADZONE ||
+				kind == VR_CTRL_ROW_STICK_CURVE ||
+				kind == VR_CTRL_ROW_HAPTIC_STRENGTH;
+		}
+		return false;
+	}
 	if(gVrMenuPage == VR_MENU_PAGE_HEAD_CALIBRATION)
 		return gVrHeadCalibrationSelection < QuestHeadCalibration::LOCK;
 	return false;
@@ -4292,6 +4347,44 @@ VrDebugUpdate(const PadInput &in)
 							gVrProfileStore.Save(VrProfilesIniPath());
 					}
 					break;
+				case VR_CTRL_ROW_SOUTHPAW:
+					gSouthpawMode = gSouthpawMode ? 0 : 1;
+					SaveVrInteger("SouthpawMode", gSouthpawMode);
+					break;
+				case VR_CTRL_ROW_STICK_DEADZONE:
+					gStickDeadzonePercent = clamp(
+						gStickDeadzonePercent + direction,
+						VrStickResponse::kMinDeadzonePercent,
+						VrStickResponse::kMaxDeadzonePercent);
+					SaveVrInteger("StickDeadzonePercent", gStickDeadzonePercent);
+					break;
+				case VR_CTRL_ROW_STICK_CURVE:
+					gStickResponseCurvePercent = clamp(
+						gStickResponseCurvePercent + direction * 10,
+						VrStickResponse::kMinCurvePercent,
+						VrStickResponse::kMaxCurvePercent);
+					SaveVrInteger("StickResponseCurvePercent",
+						gStickResponseCurvePercent);
+					break;
+				case VR_CTRL_ROW_HAPTIC_STRENGTH:
+					gHapticStrengthPercent = clamp(
+						gHapticStrengthPercent + direction * 10, 0, 200);
+					SaveVrInteger("HapticStrengthPercent", gHapticStrengthPercent);
+					androidgame::TriggerHapticPulse(0, 0.45f, 45, 0.5f);
+					androidgame::TriggerHapticPulse(1, 0.45f, 45, 0.5f);
+					break;
+				case VR_CTRL_ROW_DRIVING_GRIP_TOGGLE:
+					gDrivingGripToggle = gDrivingGripToggle ? 0 : 1;
+					SaveVrInteger("DrivingGripToggle", gDrivingGripToggle);
+					break;
+				case VR_CTRL_ROW_FOREGRIP_TOGGLE:
+					gForegripToggle = gForegripToggle ? 0 : 1;
+					SaveVrInteger("ForegripToggle", gForegripToggle);
+					break;
+				case VR_CTRL_ROW_VEHICLE_REMAPPING:
+					gVehicleRemapping = gVehicleRemapping ? 0 : 1;
+					SaveVrInteger("VehicleRemapping", gVehicleRemapping);
+					break;
 				case VR_CTRL_ROW_BACK:
 					gVrMenuPage = VR_MENU_PAGE_SETTINGS;
 					break;
@@ -5705,8 +5798,8 @@ DrawQuestControlsPage(void)
 
 	BeginFullVrMenuPage("CONTROLS",
 		profile.isDefault ?
-			"DEFAULT PROFILE IS LOCKED - CREATE NEW PROFILE TO REMAP" :
-			"ON FOOT BUTTONS - DRIVING AND WEAPON GESTURES ARE FIXED");
+			"DEFAULT PROFILE IS LOCKED - STICKS, GRIP AND HAPTICS STAY EDITABLE" :
+			"REMAP BUTTONS, STICKS, GRIP MODES AND HAPTICS");
 
 	std::vector<VrControlsRow> rows;
 	BuildVrControlsRows(rows);
@@ -5775,6 +5868,35 @@ DrawQuestControlsPage(void)
 			available = editable && profile.gripForceGate;
 			snprintf(line, sizeof(line), "GRIP FORCE THRESHOLD  < %d%% >",
 			         profile.gripThresholdPercent);
+			break;
+		case VR_CTRL_ROW_SOUTHPAW:
+			snprintf(line, sizeof(line), "SOUTHPAW (SWAP STICKS)  < %s >",
+			         gSouthpawMode ? "ON" : "OFF");
+			break;
+		case VR_CTRL_ROW_STICK_DEADZONE:
+			snprintf(line, sizeof(line), "STICK DEADZONE  < %d%% >",
+			         gStickDeadzonePercent);
+			break;
+		case VR_CTRL_ROW_STICK_CURVE:
+			snprintf(line, sizeof(line), "STICK RESPONSE CURVE  < %.2f%s >",
+			         gStickResponseCurvePercent * 0.01f,
+			         gStickResponseCurvePercent == 100 ? " LINEAR" : " EXPO");
+			break;
+		case VR_CTRL_ROW_HAPTIC_STRENGTH:
+			snprintf(line, sizeof(line), "HAPTIC STRENGTH  < %d%% >",
+			         gHapticStrengthPercent);
+			break;
+		case VR_CTRL_ROW_DRIVING_GRIP_TOGGLE:
+			snprintf(line, sizeof(line), "STEERING WHEEL GRIP  < %s >",
+			         gDrivingGripToggle ? "TOGGLE" : "HOLD");
+			break;
+		case VR_CTRL_ROW_FOREGRIP_TOGGLE:
+			snprintf(line, sizeof(line), "TWO-HAND FOREGRIP  < %s >",
+			         gForegripToggle ? "TOGGLE" : "HOLD");
+			break;
+		case VR_CTRL_ROW_VEHICLE_REMAPPING:
+			snprintf(line, sizeof(line), "VEHICLE BUTTON REMAP  < %s >",
+			         gVehicleRemapping ? "ON" : "OFF");
 			break;
 		case VR_CTRL_ROW_BACK:
 		default:
@@ -7387,6 +7509,55 @@ VrSnapTurnAngleDegrees(void)
 	return gQuestSnapTurnAngleDegrees;
 }
 
+float
+VrStickDeadzone(void)
+{
+	LoadVrSettings();
+	return VrStickResponse::ClampDeadzone(gStickDeadzonePercent * 0.01f);
+}
+
+float
+VrStickResponseCurve(void)
+{
+	LoadVrSettings();
+	return VrStickResponse::ClampCurveExponent(gStickResponseCurvePercent * 0.01f);
+}
+
+bool
+VrSouthpawEnabled(void)
+{
+	LoadVrSettings();
+	return gSouthpawMode != 0;
+}
+
+float
+VrHapticStrengthScale(void)
+{
+	LoadVrSettings();
+	return clamp(gHapticStrengthPercent, 0, 200) * 0.01f;
+}
+
+bool
+VrDrivingGripToggleEnabled(void)
+{
+	LoadVrSettings();
+	return gDrivingGripToggle != 0;
+}
+
+bool
+VrForegripToggleEnabled(void)
+{
+	LoadVrSettings();
+	return gForegripToggle != 0;
+}
+
+bool
+VrVehicleRemappingEnabled(void)
+{
+	LoadVrSettings();
+	return gVehicleRemapping != 0;
+}
+
 void
 ApplyVrComfortPreset(int presetId)
 {
@@ -7506,6 +7677,13 @@ static const Control controls[]={
 {"OcclusionCullingModeV2",0,3,false,[](){LoadVrSettings();return int(gOcclusionCullingMode);},[](int value){gOcclusionCullingMode=static_cast<decltype(gOcclusionCullingMode)>(value);}},
 {"DistanceFog",0,1,false,[](){LoadVrSettings();return int(gDistanceFog);},[](int value){gDistanceFog=value!=0;}},
 {"ShadowsEnabled",0,1,false,[](){LoadVrSettings();return CShadows::IsRenderEnabled()?1:0;},[](int value){CShadows::SetRenderEnabled(value!=0);}},
+{"StickDeadzonePercent",VrStickResponse::kMinDeadzonePercent,VrStickResponse::kMaxDeadzonePercent,false,[](){LoadVrSettings();return gStickDeadzonePercent;},[](int value){gStickDeadzonePercent=clamp(value,VrStickResponse::kMinDeadzonePercent,VrStickResponse::kMaxDeadzonePercent);}},
+{"StickResponseCurvePercent",VrStickResponse::kMinCurvePercent,VrStickResponse::kMaxCurvePercent,false,[](){LoadVrSettings();return gStickResponseCurvePercent;},[](int value){gStickResponseCurvePercent=clamp(value,VrStickResponse::kMinCurvePercent,VrStickResponse::kMaxCurvePercent);}},
+{"SouthpawMode",0,1,false,[](){LoadVrSettings();return gSouthpawMode;},[](int value){gSouthpawMode=value!=0?1:0;}},
+{"HapticStrengthPercent",0,200,false,[](){LoadVrSettings();return gHapticStrengthPercent;},[](int value){gHapticStrengthPercent=clamp(value,0,200);}},
+{"DrivingGripToggle",0,1,false,[](){LoadVrSettings();return gDrivingGripToggle;},[](int value){gDrivingGripToggle=value!=0?1:0;}},
+{"ForegripToggle",0,1,false,[](){LoadVrSettings();return gForegripToggle;},[](int value){gForegripToggle=value!=0?1:0;}},
+{"VehicleRemapping",0,1,false,[](){LoadVrSettings();return gVehicleRemapping;},[](int value){gVehicleRemapping=value!=0?1:0;}},
 };count=sizeof(controls)/sizeof(*controls);return controls;
 }
 void ApplySideEffects(){

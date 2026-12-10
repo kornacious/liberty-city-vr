@@ -25,6 +25,7 @@
 #include "QuestMovementDirection.h"
 #include "QuestUpstate.h"
 #include "QuestPda.h"
+#include "VrStickResponse.h"
 #include "xr_vulkan_session.h"
 
 #include "main.h"
@@ -651,10 +652,13 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 		(int16)(input.rawMenu ? 255 : 0)
 	};
 
-	// Remapping is an on-foot feature; see the enum in android.h for why a
-	// vehicle keeps the shipped assignment.
+	// Remapping defaults to on-foot only, or also covers vehicles when
+	// VehicleRemapping is enabled. In Southpaw mode with default bindings,
+	// mirror A/B <-> X/Y so primary face buttons follow the dominant hand.
 	const bool onFoot = FindPlayerVehicle() == nil &&
 		!CWorld::Players[CWorld::PlayerInFocus].IsPlayerInRemoteMode();
+	const bool useCustomBindings = onFoot || VrVehicleRemappingEnabled();
+	const bool mirrorSouthpawDefaults = !useCustomBindings && VrSouthpawEnabled();
 
 	for(int target = VR_PAD_TARGET_NONE+1; target < VR_PAD_TARGET_COUNT;
 	    target++){
@@ -667,8 +671,15 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 	// Two sources may share a button; the stronger press wins rather than the
 	// later one in the table.
 	for(int source = 0; source < VR_PAD_SOURCE_COUNT; source++){
-		const int target = onFoot ?
-			VrPadBinding(source) : VrPadBindingDefault(source);
+		int effectiveSource = source;
+		if(mirrorSouthpawDefaults){
+			if(source == VR_PAD_SOURCE_A) effectiveSource = VR_PAD_SOURCE_X;
+			else if(source == VR_PAD_SOURCE_B) effectiveSource = VR_PAD_SOURCE_Y;
+			else if(source == VR_PAD_SOURCE_X) effectiveSource = VR_PAD_SOURCE_A;
+			else if(source == VR_PAD_SOURCE_Y) effectiveSource = VR_PAD_SOURCE_B;
+		}
+		const int target = useCustomBindings ?
+			VrPadBinding(source) : VrPadBindingDefault(effectiveSource);
 		if(target == VR_PAD_TARGET_PAUSE_MENU)
 			continue;
 		int16 *field = PadTargetField(state, target);
@@ -681,13 +692,28 @@ void
 TriggerWeaponHaptic(int hand, float strength)
 {
 	// 120Hz for a short, punchy report; strength maps to OpenXR amplitude.
-	xrvk::triggerHaptic(hand, strength, 120.0f, 60.0f);
+	TriggerHapticPulse(hand, strength, 120.0f, 60.0f);
 }
 
 void
 TriggerHapticPulse(int hand, float amplitude, float frequencyHz, float durationMs)
 {
-	xrvk::triggerHaptic(hand, amplitude, frequencyHz, durationMs);
+	const float scale = VrHapticStrengthScale();
+	if(scale <= 0.001f)
+		return;
+	const float scaledAmp = clamp(amplitude * scale, 0.0f, 1.0f);
+	xrvk::triggerHaptic(hand, scaledAmp, frequencyHz, durationMs);
+}
+
+void
+TriggerLocalizedHapticPulse(int hand, int location, float amplitude,
+                            float frequencyHz, float durationMs)
+{
+	const float scale = VrHapticStrengthScale();
+	if(scale <= 0.001f)
+		return;
+	const float scaledAmp = clamp(amplitude * scale, 0.0f, 1.0f);
+	xrvk::triggerLocalizedHaptic(hand, location, scaledAmp, frequencyHz, durationMs);
 }
 
 void
@@ -2530,11 +2556,20 @@ CapturePad(RwInt32 padID)
 	// past vertical -- the world appeared to tumble and the player to walk up
 	// walls. The 0.3 deadzone and the leave-alone-when-inside behaviour match
 	// the desktop skeletons in glfw.cpp and win.cpp.
-	const float stickDeadzone = 0.3f;
-	float rightStickX = clamp(in.rightStickX, -1.0f, 1.0f);
+	// Configurable radial deadzone with smooth [0,1] rescaling and optional
+	// expo curve removes the legacy 0 -> 38/128 slow-walk jump at the deadzone
+	// edge. Southpaw mode swaps movement and turning/look sticks.
+	const float stickDeadzone = androidgame::VrStickDeadzone();
+	const float stickCurve = androidgame::VrStickResponseCurve();
+	const bool southpaw = androidgame::VrSouthpawEnabled();
+	const float rawMoveX = southpaw ? in.rightStickX : in.leftStickX;
+	const float rawMoveY = southpaw ? in.rightStickY : in.leftStickY;
+	const float rawTurnX = southpaw ? in.leftStickX  : in.rightStickX;
+	const float rawTurnY = southpaw ? in.leftStickY  : in.rightStickY;
+	float rightStickX = VrStickResponse::ApplyAxisResponse(rawTurnX, stickDeadzone, stickCurve);
 	const bool remoteMode =
 		CWorld::Players[CWorld::PlayerInFocus].IsPlayerInRemoteMode();
-	ApplyQuestSnapTurn(rightStickX);
+	ApplyQuestSnapTurn(clamp(rawTurnX, -1.0f, 1.0f));
 	const bool onFootGameplay =
 		gGameState == GS_PLAYING_GAME &&
 		!FrontEndMenuManager.m_bGameNotLoaded &&
@@ -2559,8 +2594,8 @@ CapturePad(RwInt32 padID)
 		if(localHeadYawValid &&
 		   androidgame::VrUsesExperimentalHeadTurning()){
 			const float moveMagnitudeSqr =
-				in.leftStickX*in.leftStickX+
-				in.leftStickY*in.leftStickY;
+				rawMoveX*rawMoveX+
+				rawMoveY*rawMoveY;
 			if(moveMagnitudeSqr >= 0.20f*0.20f){
 				const float deadZone = DEGTORAD(10.0f);
 				const float fullSpeedAngle = DEGTORAD(55.0f);
@@ -2580,8 +2615,9 @@ CapturePad(RwInt32 padID)
 			}
 		}
 	}
-	float moveStickX = clamp(in.leftStickX, -1.0f, 1.0f);
-	float moveStickY = clamp(in.leftStickY, -1.0f, 1.0f);
+	float moveStickX = 0.0f, moveStickY = 0.0f;
+	VrStickResponse::ApplyRadialResponse(rawMoveX, rawMoveY, stickDeadzone, stickCurve,
+	                                     &moveStickX, &moveStickY);
 	if(localHeadYawValid && androidgame::VrUsesHeadRelativeMovement()){
 		// Rotate only by local HMD yaw. Pitch/roll never alter locomotion and
 		// the latched facing makes recentering a true new forward direction.
@@ -2603,24 +2639,19 @@ CapturePad(RwInt32 padID)
 	gQuestOnFootAnimationAvailable = onFootGameplay;
 	if(onFootGameplay)
 		gQuestOnFootAnimationAngle = QuestMovementDirection::UpdateAngle(
-			gQuestOnFootAnimationAngle, in.leftStickX, in.leftStickY, stickDeadzone);
+			gQuestOnFootAnimationAngle, rawMoveX, rawMoveY, stickDeadzone);
 	else
 		gQuestOnFootAnimationAngle = 0.0f;
-	if(!frontendConsumesStick && moveMagnitude > stickDeadzone){
+	if(!frontendConsumesStick && moveMagnitude > 0.0f){
 		state.LeftStickX = (int16)(moveStickX*128.0f);
 		state.LeftStickY = (int16)(-moveStickY*128.0f);
 	}
 
-	const float sticks[2] = {
-		rightStickX,
-		clamp(-in.rightStickY, -1.0f, 1.0f)
-	};
-	int16 *const axes[2] = {
-		&state.RightStickX, &state.RightStickY
-	};
-	for(int i = 0; i < 2; i++)
-		if(Abs(sticks[i]) > stickDeadzone)
-			*axes[i] = (int16)(sticks[i] * 128.0f);
+	const float rightStickY = VrStickResponse::ApplyAxisResponse(-rawTurnY, stickDeadzone, stickCurve);
+	if(rightStickX != 0.0f)
+		state.RightStickX = (int16)(rightStickX * 128.0f);
+	if(rightStickY != 0.0f)
+		state.RightStickY = (int16)(rightStickY * 128.0f);
 
 	// Left movement and vertical camera input remain the classic pad mapping.
 	// Horizontal turn is the same configurable smooth/snap path as desktop.
@@ -2681,9 +2712,9 @@ CapturePad(RwInt32 padID)
 	// keeps the historical direct mirror because scripts use D-pad edges too.
 	if(frontendConsumesStick){
 		const int horizontal = UpdateQuestFrontendAxisDirection(
-			in.leftStickX, gQuestFrontendHorizontalDirection);
+			rawMoveX, gQuestFrontendHorizontalDirection);
 		const int vertical = UpdateQuestFrontendAxisDirection(
-			in.leftStickY, gQuestFrontendVerticalDirection);
+			rawMoveY, gQuestFrontendVerticalDirection);
 		state.DPadLeft  = horizontal < 0 ? 255 : 0;
 		state.DPadRight = horizontal > 0 ? 255 : 0;
 		state.DPadUp    = vertical > 0 ? 255 : 0;

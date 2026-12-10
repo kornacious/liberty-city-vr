@@ -244,6 +244,9 @@ struct ControllerInput
 	float rightTrackpadX, rightTrackpadY;
 	float leftTrackpadForce, rightTrackpadForce;
 	bool leftTrackpadTouch, rightTrackpadTouch;
+	bool leftTriggerTouch, rightTriggerTouch;
+	bool leftThumbTouch, rightThumbTouch;
+	bool hasCapacitiveTouch;
 	bool a, b, x, y;
 	bool menu;
 	bool leftStickClick, rightStickClick;
@@ -256,6 +259,17 @@ struct ControllerInput
 
 void getInput(ControllerInput *out);
 const char *getActiveInteractionProfilePath(void);
+
+// Selects which OpenXR gameplay action set is synced alongside the persistent
+// menu/shared action set (on_foot vs vehicle vs menu).
+enum InputContext
+{
+	INPUT_CONTEXT_ON_FOOT = 0,
+	INPUT_CONTEXT_VEHICLE = 1,
+	INPUT_CONTEXT_MENU = 2,
+};
+void setInputContext(int context);
+int getInputContext(void);
 
 // Draws the contents of one frame, called between swapchain image acquire and
 // release with the image already waited on. viewProj holds the per-eye
