@@ -549,6 +549,10 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	platform::setCheckpoint("vk/endFrame");
 	androidgame::QuestProfilerBeginVkEnd();
 	rw::vulkan::endFrame();
+	xrvk::notifySpaceWarpRecorded(
+		rw::vulkan::wasSpaceWarpRecorded() != 0,
+		rw::vulkan::wasSpaceWarpHistoryValid() != 0);
+	xrvk::notifyDepthLayerRecorded(rw::vulkan::wasDepthLayerRecorded() != 0);
 	const int64_t endFrameEndNs = monotonicNowNs();
 	androidgame::QuestProfilerEndVkEnd();
 	androidgame::QuestProfilerEndAppFrame();

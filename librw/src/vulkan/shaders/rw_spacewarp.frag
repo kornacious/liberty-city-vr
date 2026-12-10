@@ -44,29 +44,36 @@ void main()
 #endif
 	gl_FragDepth = depth;
 
-	if(sw.flags.x == 0 || depth >= 0.99999){
+	if(sw.flags.x == 0){
 		outMotion = vec4(0.0);
 		return;
 	}
 
 	vec3 currNdc = vec3(uv * 2.0 - 1.0, depth);
-	float zView = sw.params.y / max(1.0 - depth, 1e-6);
-	mat4 reproject = (zView < sw.params.x) ?
+	// Sky/horizon pixels (depth >= 0.99999) lie at infinity; reproject the pure
+	// direction vector through play-space rotation (w=0 after inv(P_inf)) so
+	// fast head turns never tear buildings against zero-motion sky.
+	const bool isSky = depth >= 0.99999;
+	float zView = isSky ? 1e6 : (sw.params.y / max(1.0 - depth, 1e-6));
+	vec4 sampleNdc = isSky ? vec4(currNdc.xy, 1.0, 1.0) : vec4(currNdc, 1.0);
+	mat4 reproject = (isSky || zView < sw.params.x) ?
 		sw.clipToPrevPlayClip[gl_ViewIndex] :
 		sw.clipToPrevClip[gl_ViewIndex];
-	vec4 prevClip = reproject * vec4(currNdc, 1.0);
+	vec4 prevClip = reproject * sampleNdc;
 	if(abs(prevClip.w) < 1e-5){
 		outMotion = vec4(0.0);
 		return;
 	}
 	vec3 prevNdc = prevClip.xyz / prevClip.w;
 	vec3 motion = currNdc - prevNdc;
+	if(isSky)
+		motion.z = 0.0;
 	// Meta OpenXR XR_FB_space_warp expects Y-up NDC motion vectors even on
 	// Vulkan (whose clip-space Y grows downward).
 	motion.y = -motion.y;
 	// Override XY with per-object dynamic motion vectors (vehicles/peds) when
 	// the scene pass rendered them into the compact 8x-scaled motion attachment.
-	if(sw.flags.y != 0 && zView >= sw.params.x){
+	if(!isSky && sw.flags.y != 0 && zView >= sw.params.x){
 		vec2 dynNdc = texture(sceneMotion, vec3(uv, float(gl_ViewIndex))).rg * 0.125;
 		if(dot(dynNdc, dynNdc) > 1e-8)
 			motion.xy = vec2(dynNdc.x, -dynNdc.y);

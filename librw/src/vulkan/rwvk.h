@@ -301,8 +301,11 @@ struct Im2DVertex
 void setSpaceWarpTargets(VkImageView motionView, VkImageView depthView,
                          uint32 width, uint32 height, VkFormat depthFormat,
                          float32 playSpaceRadius = 0.95f);
+bool32 wasSpaceWarpRecorded(void);
+bool32 wasSpaceWarpHistoryValid(void);
 void setDepthLayerTarget(VkImageView depthView, uint32 width, uint32 height,
                          VkFormat depthFormat);
+bool32 wasDepthLayerRecorded(void);
 bool32 beginFrame(VkImage colourImage, VkImageView colourView,
                   VkImageView foveationView = VK_NULL_HANDLE);
 #endif
@@ -671,6 +674,8 @@ void setWaterParams(float32 waves, float32 speed, float32 distortion,
 // Optional wet-road puddle reflections (0.0 = off, 1.0 = full rain puddles).
 void setWetRoadStrength(float32 strength);
 float32 getWetRoadStrength(void);
+// Scoped semantic context for GTA III CTreadable road meshes. Returns the old state.
+bool32 setWetRoadDraw(bool32 active);
 // Optional PCVR HDR scene colour target (R16G16B16A16_SFLOAT) with soft ACES
 // filmic tonemapping and thresholded headlight/neon bloom in the post pass.
 // Off by default to preserve Quest bandwidth and legacy SDR colour probes.

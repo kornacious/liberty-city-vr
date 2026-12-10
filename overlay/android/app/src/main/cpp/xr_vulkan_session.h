@@ -134,6 +134,7 @@ bool getDepthLayerEnabled(void);
 bool isDepthLayerSupported(void);
 bool getCurrentDepthLayerTarget(VkImageView *depthView, unsigned int *width,
                                 unsigned int *height, VkFormat *depthFormat);
+void notifyDepthLayerRecorded(bool recorded);
 
 // Experimental Application SpaceWarp (XR_FB_space_warp).
 // Off by default; when enabled on supported runtimes, submits quarter-res
@@ -144,6 +145,7 @@ bool isSpaceWarpSupported(void);
 bool getCurrentSpaceWarpTargets(VkImageView *motionView, VkImageView *depthView,
                                 unsigned int *width, unsigned int *height,
                                 VkFormat *depthFormat);
+void notifySpaceWarpRecorded(bool recorded, bool historyValid);
 
 // True once the session reached a state in which frames must be submitted.
 bool shouldRender(void);

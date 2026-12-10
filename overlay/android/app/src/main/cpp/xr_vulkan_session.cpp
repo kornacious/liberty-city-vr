@@ -200,8 +200,11 @@ renderLayer(const XrView trackedViews[2])
 		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
 		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
 		g.spaceWarpFrameSubmitted = false;
+		g.spaceWarpRecordedByRenderer = false;
+		g.spaceWarpHistoryValidByRenderer = false;
 		g.currentDepthLayerView = VK_NULL_HANDLE;
 		g.depthLayerFrameSubmitted = false;
+		g.depthLayerRecordedByRenderer = false;
 		bool swMotionAcquired = false;
 		bool swDepthAcquired = false;
 		bool dlDepthAcquired = false;
@@ -239,8 +242,10 @@ renderLayer(const XrView trackedViews[2])
 		                im2dDistance, headPos, headYaw, headQuat, eyeFovDeg,
 		                eyePos, eyeQuat);
 		const bool swUsed = g.currentSpaceWarpMotionView != VK_NULL_HANDLE &&
-		                    g.currentSpaceWarpDepthView != VK_NULL_HANDLE;
-		const bool dlUsed = g.currentDepthLayerView != VK_NULL_HANDLE;
+		                    g.currentSpaceWarpDepthView != VK_NULL_HANDLE &&
+		                    g.spaceWarpRecordedByRenderer;
+		const bool dlUsed = g.currentDepthLayerView != VK_NULL_HANDLE &&
+		                    g.depthLayerRecordedByRenderer;
 		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
 		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
 		g.currentDepthLayerView = VK_NULL_HANDLE;
@@ -1474,6 +1479,19 @@ getCurrentSpaceWarpTargets(VkImageView *motionViewOut, VkImageView *depthViewOut
 }
 
 void
+notifySpaceWarpRecorded(bool recorded, bool historyValid)
+{
+	g.spaceWarpRecordedByRenderer = recorded;
+	g.spaceWarpHistoryValidByRenderer = historyValid;
+}
+
+void
+notifyDepthLayerRecorded(bool recorded)
+{
+	g.depthLayerRecordedByRenderer = recorded;
+}
+
+void
 triggerHaptic(int hand, float amplitude, float frequencyHz, float durationMs)
 {
 	triggerLocalizedHaptic(hand, HAPTIC_LOCATION_MAIN, amplitude, frequencyHz, durationMs);
@@ -1934,9 +1952,12 @@ renderFrame(void)
 					projectionViews[eye].subImage.imageArrayIndex =
 						(uint32_t)eye;
 					if(submitSpaceWarp){
+						constexpr float kCompositorDepthFarZ = 10000.0f;
+						const bool historyOk =
+							g.spaceWarpHistoryValid && g.spaceWarpHistoryValidByRenderer;
 						spaceWarpInfo[eye] = {
 							XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB };
-						spaceWarpInfo[eye].layerFlags = g.spaceWarpHistoryValid ? 0 :
+						spaceWarpInfo[eye].layerFlags = historyOk ? 0 :
 							XR_COMPOSITION_LAYER_SPACE_WARP_INFO_FRAME_SKIP_BIT_FB;
 						spaceWarpInfo[eye].motionVectorSubImage.swapchain =
 							g.spaceWarpMotionSwapchain;
@@ -1954,9 +1975,10 @@ renderFrame(void)
 						spaceWarpInfo[eye].minDepth = 0.0f;
 						spaceWarpInfo[eye].maxDepth = 1.0f;
 						spaceWarpInfo[eye].nearZ = XrMath::kProjectionNearZ;
-						spaceWarpInfo[eye].farZ = XrMath::kProjectionFarZ;
+						spaceWarpInfo[eye].farZ = kCompositorDepthFarZ;
 						projectionViews[eye].next = &spaceWarpInfo[eye];
 					}else if(submitDepthLayer && depthLayerSw != XR_NULL_HANDLE){
+						constexpr float kCompositorDepthFarZ = 10000.0f;
 						depthLayerInfo[eye] = {
 							XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR };
 						depthLayerInfo[eye].subImage.swapchain = depthLayerSw;
@@ -1966,7 +1988,7 @@ renderFrame(void)
 						depthLayerInfo[eye].minDepth = 0.0f;
 						depthLayerInfo[eye].maxDepth = 1.0f;
 						depthLayerInfo[eye].nearZ = XrMath::kProjectionNearZ;
-						depthLayerInfo[eye].farZ = XrMath::kProjectionFarZ;
+						depthLayerInfo[eye].farZ = kCompositorDepthFarZ;
 						projectionViews[eye].next = &depthLayerInfo[eye];
 					}
 				}

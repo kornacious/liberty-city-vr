@@ -58,11 +58,15 @@ static VkFormat gSpaceWarpPendingDepthFormat = VK_FORMAT_UNDEFINED;
 static float32 gSpaceWarpPendingPlayRadius = 0.95f;
 static bool32 gSpaceWarpFrameActive = 0;
 static bool32 gSpaceWarpHistoryValid = 0;
+static bool32 gSpaceWarpRecordedThisFrame = 0;
+static bool32 gSpaceWarpHistoryUsedThisFrame = 0;
 static float32 gSpaceWarpPrevWorldClip[2][16] = {};
 static float32 gSpaceWarpPrevPlayClip[2][16] = {};
+static float32 gSpaceWarpPrevWorldToPlay[16] = {};
 
 static VkRenderPass gSpaceWarpRenderPass = VK_NULL_HANDLE;
 static VkFormat gSpaceWarpRenderPassDepthFormat = VK_FORMAT_UNDEFINED;
+static VkSampleCountFlagBits gSpaceWarpPipelineSamples = VK_SAMPLE_COUNT_1_BIT;
 static VkDescriptorSetLayout gSpaceWarpDescriptorLayout = VK_NULL_HANDLE;
 static VkDescriptorPool gSpaceWarpDescriptorPool = VK_NULL_HANDLE;
 static VkPipelineLayout gSpaceWarpPipelineLayout = VK_NULL_HANDLE;
@@ -80,8 +84,10 @@ static uint32 gDepthLayerPendingWidth = 0;
 static uint32 gDepthLayerPendingHeight = 0;
 static VkFormat gDepthLayerPendingFormat = VK_FORMAT_UNDEFINED;
 static bool32 gDepthLayerFrameActive = 0;
+static bool32 gDepthLayerRecordedThisFrame = 0;
 static VkRenderPass gDepthLayerRenderPass = VK_NULL_HANDLE;
 static VkFormat gDepthLayerRenderPassFormat = VK_FORMAT_UNDEFINED;
+static VkSampleCountFlagBits gDepthLayerPipelineSamples = VK_SAMPLE_COUNT_1_BIT;
 static VkDescriptorSetLayout gDepthLayerDescLayout = VK_NULL_HANDLE;
 static VkDescriptorPool gDepthLayerDescPool = VK_NULL_HANDLE;
 static VkPipelineLayout gDepthLayerPipeLayout = VK_NULL_HANDLE;
@@ -93,6 +99,40 @@ struct DepthLayerFramebufferEntry {
 };
 static DepthLayerFramebufferEntry gDepthLayerFramebuffers[kMaxSpaceWarpFramebuffers] = {};
 static uint32 gDepthLayerFramebufferCount = 0;
+
+static VkImageAspectFlags
+depthBarrierAspectMask(VkFormat format)
+{
+	if(format == VK_FORMAT_D24_UNORM_S8_UINT ||
+	   format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+	   format == VK_FORMAT_D16_UNORM_S8_UINT)
+		return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+	return VK_IMAGE_ASPECT_DEPTH_BIT;
+}
+
+void
+invalidateSpaceWarpHistory(void)
+{
+	gSpaceWarpHistoryValid = 0;
+}
+
+bool32
+wasSpaceWarpRecorded(void)
+{
+	return gSpaceWarpRecordedThisFrame;
+}
+
+bool32
+wasSpaceWarpHistoryValid(void)
+{
+	return gSpaceWarpHistoryUsedThisFrame;
+}
+
+bool32
+wasDepthLayerRecorded(void)
+{
+	return gDepthLayerRecordedThisFrame;
+}
 
 void
 setDepthLayerTarget(VkImageView depthView, uint32 width, uint32 height,
@@ -155,8 +195,10 @@ destroySpaceWarpResources(void)
 	gDepthLayerPendingHeight = 0;
 	gDepthLayerPendingFormat = VK_FORMAT_UNDEFINED;
 	gDepthLayerFrameActive = 0;
+	gDepthLayerRecordedThisFrame = 0;
 	gDepthLayerRenderPass = VK_NULL_HANDLE;
 	gDepthLayerRenderPassFormat = VK_FORMAT_UNDEFINED;
+	gDepthLayerPipelineSamples = VK_SAMPLE_COUNT_1_BIT;
 	gDepthLayerDescLayout = VK_NULL_HANDLE;
 	gDepthLayerDescPool = VK_NULL_HANDLE;
 	gDepthLayerPipeLayout = VK_NULL_HANDLE;
@@ -170,6 +212,7 @@ destroySpaceWarpResources(void)
 	gSpaceWarpDescriptorLayout = VK_NULL_HANDLE;
 	gSpaceWarpRenderPass = VK_NULL_HANDLE;
 	gSpaceWarpRenderPassDepthFormat = VK_FORMAT_UNDEFINED;
+	gSpaceWarpPipelineSamples = VK_SAMPLE_COUNT_1_BIT;
 	memset(gSpaceWarpUniformBuffers, 0, sizeof(gSpaceWarpUniformBuffers));
 	memset(gSpaceWarpUniformMemories, 0, sizeof(gSpaceWarpUniformMemories));
 	memset(gSpaceWarpUniformMapped, 0, sizeof(gSpaceWarpUniformMapped));
@@ -181,13 +224,16 @@ destroySpaceWarpResources(void)
 	gSpaceWarpPendingDepthFormat = VK_FORMAT_UNDEFINED;
 	gSpaceWarpFrameActive = 0;
 	gSpaceWarpHistoryValid = 0;
+	gSpaceWarpRecordedThisFrame = 0;
+	gSpaceWarpHistoryUsedThisFrame = 0;
 }
 
 static bool32
 ensureSpaceWarpResources(VkFormat depthFormat)
 {
 	if(gSpaceWarpPipeline != VK_NULL_HANDLE &&
-	   gSpaceWarpRenderPassDepthFormat == depthFormat)
+	   gSpaceWarpRenderPassDepthFormat == depthFormat &&
+	   gSpaceWarpPipelineSamples == gvk.sceneSamples)
 		return 1;
 	if(gSpaceWarpRenderPass != VK_NULL_HANDLE){
 		vkDeviceWaitIdle(gvk.device);
@@ -236,6 +282,29 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 	mvInfo.correlationMaskCount = 1;
 	mvInfo.pCorrelationMasks = &viewMask;
 
+	VkSubpassDependency deps[2] = {};
+	deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+	deps[0].dstSubpass = 0;
+	deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+	                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+	                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	deps[0].srcAccessMask = 0;
+	deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+	                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	deps[1].srcSubpass = 0;
+	deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+	deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+	                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+	                       VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+	deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+	                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
+
 	VkRenderPassCreateInfo rpInfo = {};
 	rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
 	rpInfo.pNext = gvk.viewCount > 1 ? &mvInfo : nil;
@@ -243,11 +312,14 @@ ensureSpaceWarpResources(VkFormat depthFormat)
 	rpInfo.pAttachments = attachments;
 	rpInfo.subpassCount = 1;
 	rpInfo.pSubpasses = &subpass;
+	rpInfo.dependencyCount = 2;
+	rpInfo.pDependencies = deps;
 	if(vkCreateRenderPass(gvk.device, &rpInfo, nil, &gSpaceWarpRenderPass) != VK_SUCCESS){
 		destroySpaceWarpResources();
 		return 0;
 	}
 	gSpaceWarpRenderPassDepthFormat = depthFormat;
+	gSpaceWarpPipelineSamples = gvk.sceneSamples;
 
 	VkDescriptorSetLayoutBinding bindings[3] = {};
 	bindings[0].binding = 0;
@@ -492,6 +564,8 @@ getSpaceWarpFramebuffer(VkImageView motionView, VkImageView depthView,
 void
 recordSpaceWarpPass(FrameContext &frame)
 {
+	gSpaceWarpRecordedThisFrame = 0;
+	gSpaceWarpHistoryUsedThisFrame = 0;
 	if(!gSpaceWarpFrameActive || gSpaceWarpPipeline == VK_NULL_HANDLE ||
 	   gSpaceWarpUniformMapped[gvk.activeFrame] == nil){
 		gSpaceWarpHistoryValid = 0;
@@ -507,6 +581,25 @@ recordSpaceWarpPass(FrameContext &frame)
 
 	SpaceWarpUniformData swData = {};
 	bool32 histValid = gSpaceWarpHistoryValid && gvk.firstPersonActive;
+	if(histValid){
+		// Detect snap-turns (> 15 deg) or teleports (> 1.5 m) in worldToPlay
+		// so the runtime skips synthesis on discontinuous frames instead of
+		// warping across a camera cut.
+		const float32 dotX =
+			gvk.worldToPlay[0]*gSpaceWarpPrevWorldToPlay[0] +
+			gvk.worldToPlay[1]*gSpaceWarpPrevWorldToPlay[1] +
+			gvk.worldToPlay[2]*gSpaceWarpPrevWorldToPlay[2];
+		const float32 dotZ =
+			gvk.worldToPlay[8]*gSpaceWarpPrevWorldToPlay[8] +
+			gvk.worldToPlay[9]*gSpaceWarpPrevWorldToPlay[9] +
+			gvk.worldToPlay[10]*gSpaceWarpPrevWorldToPlay[10];
+		const float32 dx = gvk.worldToPlay[12] - gSpaceWarpPrevWorldToPlay[12];
+		const float32 dy = gvk.worldToPlay[13] - gSpaceWarpPrevWorldToPlay[13];
+		const float32 dz = gvk.worldToPlay[14] - gSpaceWarpPrevWorldToPlay[14];
+		if(dotX < 0.965f || dotZ < 0.965f || (dx*dx + dy*dy + dz*dz) > 2.25f)
+			histValid = 0;
+	}
+	memcpy(gSpaceWarpPrevWorldToPlay, gvk.worldToPlay, sizeof(gSpaceWarpPrevWorldToPlay));
 	for(int32 eye = 0; eye < 2; eye++){
 		float32 currWorldClip[16];
 		float32 invCurr[16];
@@ -557,7 +650,7 @@ recordSpaceWarpPass(FrameContext &frame)
 	depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	depthBarrier.image = frame.depthImage;
-	depthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+	depthBarrier.subresourceRange.aspectMask = depthBarrierAspectMask(gvk.depthFormat);
 	depthBarrier.subresourceRange.levelCount = 1;
 	depthBarrier.subresourceRange.layerCount = gvk.viewCount;
 	vkCmdPipelineBarrier(gvk.frameCommands,
@@ -604,6 +697,8 @@ recordSpaceWarpPass(FrameContext &frame)
 	                        &gSpaceWarpDescriptors[gvk.activeFrame], 0, nil);
 	vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
 	vkCmdEndRenderPass(gvk.frameCommands);
+	gSpaceWarpRecordedThisFrame = 1;
+	gSpaceWarpHistoryUsedThisFrame = histValid;
 	gSpaceWarpPendingMotionView = VK_NULL_HANDLE;
 	gSpaceWarpPendingDepthView = VK_NULL_HANDLE;
 	gSpaceWarpFrameActive = 0;
@@ -612,6 +707,8 @@ recordSpaceWarpPass(FrameContext &frame)
 bool32
 prepareSpaceWarpForFrame(void)
 {
+	gSpaceWarpRecordedThisFrame = 0;
+	gSpaceWarpHistoryUsedThisFrame = 0;
 	gSpaceWarpFrameActive =
 		gvk.depthSampledActive != 0 &&
 		gSpaceWarpPendingMotionView != VK_NULL_HANDLE &&
@@ -632,7 +729,9 @@ isSpaceWarpFrameActive(void)
 static bool32
 ensureDepthLayerResources(VkFormat depthFormat)
 {
-	if(gDepthLayerPipeline != VK_NULL_HANDLE && gDepthLayerRenderPassFormat == depthFormat)
+	if(gDepthLayerPipeline != VK_NULL_HANDLE &&
+	   gDepthLayerRenderPassFormat == depthFormat &&
+	   gDepthLayerPipelineSamples == gvk.sceneSamples)
 		return 1;
 	if(gvk.device == VK_NULL_HANDLE || gvk.motionDepthSampler == VK_NULL_HANDLE)
 		return 0;
@@ -678,6 +777,23 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	mv.correlationMaskCount = 1;
 	mv.pCorrelationMasks = &viewMask;
 
+	VkSubpassDependency deps[2] = {};
+	deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+	deps[0].dstSubpass = 0;
+	deps[0].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	deps[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	deps[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	deps[1].srcSubpass = 0;
+	deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+	deps[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+	                       VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+	deps[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
+
 	VkRenderPassCreateInfo rpInfo = {};
 	rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
 	rpInfo.pNext = gvk.viewCount > 1 ? &mv : nil;
@@ -685,9 +801,12 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	rpInfo.pAttachments = &depthAtt;
 	rpInfo.subpassCount = 1;
 	rpInfo.pSubpasses = &subpass;
+	rpInfo.dependencyCount = 2;
+	rpInfo.pDependencies = deps;
 	if(vkCreateRenderPass(gvk.device, &rpInfo, nil, &gDepthLayerRenderPass) != VK_SUCCESS)
 		return 0;
 	gDepthLayerRenderPassFormat = depthFormat;
+	gDepthLayerPipelineSamples = gvk.sceneSamples;
 
 	VkDescriptorSetLayoutBinding binding = {};
 	binding.binding = 0;
@@ -814,6 +933,7 @@ ensureDepthLayerResources(VkFormat depthFormat)
 bool32
 prepareDepthLayerForFrame(void)
 {
+	gDepthLayerRecordedThisFrame = 0;
 	gDepthLayerFrameActive =
 		!gSpaceWarpFrameActive &&
 		gvk.depthSampledActive != 0 &&
@@ -828,6 +948,7 @@ prepareDepthLayerForFrame(void)
 void
 recordDepthLayerPass(FrameContext &frame)
 {
+	gDepthLayerRecordedThisFrame = 0;
 	if(!gDepthLayerFrameActive || gDepthLayerPipeline == VK_NULL_HANDLE)
 		return;
 	VkFramebuffer fb = VK_NULL_HANDLE;
@@ -868,7 +989,7 @@ recordDepthLayerPass(FrameContext &frame)
 	depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	depthBarrier.image = frame.depthImage;
-	depthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+	depthBarrier.subresourceRange.aspectMask = depthBarrierAspectMask(gvk.depthFormat);
 	depthBarrier.subresourceRange.levelCount = 1;
 	depthBarrier.subresourceRange.layerCount = gvk.viewCount;
 	vkCmdPipelineBarrier(gvk.frameCommands,
@@ -898,6 +1019,7 @@ recordDepthLayerPass(FrameContext &frame)
 	                   VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(dims), dims);
 	vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
 	vkCmdEndRenderPass(gvk.frameCommands);
+	gDepthLayerRecordedThisFrame = 1;
 	gDepthLayerPendingView = VK_NULL_HANDLE;
 	gDepthLayerFrameActive = 0;
 }

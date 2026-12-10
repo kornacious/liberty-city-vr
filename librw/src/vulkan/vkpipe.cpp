@@ -1982,6 +1982,9 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	// water bit has to travel this path too, not only vkim's.
 	const uint32 waterBit =
 		gvk.modernWater && gvk.im3dWaterDraw ? 0x1000000u : 0u;
+	const uint32 wetRoadBaseBit =
+		gvk.wetRoadDraw && gvk.wetRoadStrength > 0.001f && !gstate.vertexAlphaEnabled &&
+		waterBit == 0u ? 0x4000000u : 0u;
 	const bool32 testOwnVehicle = gvk.playerVehicleActive &&
 		carReflectionsActive() && gvk.carReflectionSsr > 0.0f;
 	if(gvk.pointLightCount > 0 || testOwnVehicle){
@@ -2060,7 +2063,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	// when Car Reflections, Modern Water, or Dynamic Lights are enabled globally.
 	const bool atomicNeedsWorldEffects =
 		(lightMask != 0u) || (gvk.im3dWaterDraw != 0) ||
-		(gvk.wetRoadStrength > 0.001f) || (gvk.sunShadowsEnabled != 0) ||
+		(wetRoadBaseBit != 0u) || (gvk.sunShadowsEnabled != 0) ||
 		(carReflectionsActive() && (geometry->flags & Geometry::NORMALS) != 0);
 	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects;
@@ -2467,9 +2470,12 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		}else
 #endif
 		{
+			const uint32 wetRoadBit =
+				(wetRoadBaseBit != 0u && (!material || material->color.alpha == 255)) ?
+				wetRoadBaseBit : 0u;
 			const uint32 surfaceBits = lightMask |
 				((geometry->flags & Geometry::NORMALS) ? 0x10000u : 0u) |
-				(envBits << 17) | ownVehicleBit | waterBit;
+				(envBits << 17) | ownVehicleBit | waterBit | wetRoadBit;
 			memcpy(&push.surfaceProps[2], &surfaceBits, sizeof(surfaceBits));
 		}
 		push.surfaceProps[3] = gsSplit ?

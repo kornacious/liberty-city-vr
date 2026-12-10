@@ -1464,8 +1464,8 @@ createSwapchain(void)
 			return false;
 		};
 		const VkFormat swDepthCandidates[] = {
-			VK_FORMAT_D24_UNORM_S8_UINT,
 			VK_FORMAT_D32_SFLOAT,
+			VK_FORMAT_D24_UNORM_S8_UINT,
 			VK_FORMAT_D32_SFLOAT_S8_UINT,
 			VK_FORMAT_D16_UNORM,
 		};
@@ -1525,13 +1525,18 @@ createSwapchain(void)
 						if(vkCreateImageView(g.device, &vi, nullptr, &g.spaceWarpMotionViews[i]) != VK_SUCCESS)
 							swOk = false;
 					}
+					const VkImageAspectFlags swDepthAspect =
+						(swDepthFormat == VK_FORMAT_D24_UNORM_S8_UINT ||
+						 swDepthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT) ?
+						(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) :
+						VK_IMAGE_ASPECT_DEPTH_BIT;
 					g.spaceWarpDepthViews.resize(dpCount, VK_NULL_HANDLE);
 					for(uint32_t i = 0; i < dpCount && swOk; i++){
 						VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 						vi.image = dpImgs[i].image;
 						vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 						vi.format = swDepthFormat;
-						vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+						vi.subresourceRange.aspectMask = swDepthAspect;
 						vi.subresourceRange.levelCount = 1;
 						vi.subresourceRange.layerCount = 2;
 						if(vkCreateImageView(g.device, &vi, nullptr, &g.spaceWarpDepthViews[i]) != VK_SUCCESS)
@@ -1586,8 +1591,8 @@ createSwapchain(void)
 				return false;
 			};
 			const VkFormat depthCandidates[] = {
-				VK_FORMAT_D24_UNORM_S8_UINT,
 				VK_FORMAT_D32_SFLOAT,
+				VK_FORMAT_D24_UNORM_S8_UINT,
 				VK_FORMAT_D32_SFLOAT_S8_UINT,
 				VK_FORMAT_D16_UNORM,
 			};
@@ -1620,13 +1625,18 @@ createSwapchain(void)
 						g.depthLayerSwapchain, dlCount, &dlCount,
 						(XrSwapchainImageBaseHeader *)dlImgs.data()));
 					if(dlOk){
+						const VkImageAspectFlags dlAspect =
+							(dlFormat == VK_FORMAT_D24_UNORM_S8_UINT ||
+							 dlFormat == VK_FORMAT_D32_SFLOAT_S8_UINT) ?
+							(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) :
+							VK_IMAGE_ASPECT_DEPTH_BIT;
 						g.depthLayerViews.resize(dlCount, VK_NULL_HANDLE);
 						for(uint32_t i = 0; i < dlCount && dlOk; i++){
 							VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 							vi.image = dlImgs[i].image;
 							vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 							vi.format = dlFormat;
-							vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+							vi.subresourceRange.aspectMask = dlAspect;
 							vi.subresourceRange.levelCount = 1;
 							vi.subresourceRange.layerCount = 2;
 							if(vkCreateImageView(g.device, &vi, nullptr, &g.depthLayerViews[i]) != VK_SUCCESS)

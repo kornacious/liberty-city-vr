@@ -2732,6 +2732,66 @@ prepareMotionUniform(FrameContext &frame)
 	if(gvk.sgsrMode != SGSR_OFF) gvk.temporalHistoryValid = gvk.firstPersonActive;
 }
 
+static void
+upgradeLazyDepthToSampled(void)
+{
+	if(!gvk.initialised || gvk.depthSampledActive || !gvk.depthSampledSupported ||
+	   !gvk.depthSamplingRequested || gvk.sgsrMode != SGSR_OFF)
+		return;
+	vkDeviceWaitIdle(gvk.device);
+	destroySpaceWarpResources();
+	destroyHizCompute();
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		FrameContext &f = gvk.frames[i];
+		if(!gvk.fragmentDensityMapEnabled && f.sceneFramebuffer){
+			vkDestroyFramebuffer(gvk.device, f.sceneFramebuffer, nil);
+			f.sceneFramebuffer = VK_NULL_HANDLE;
+		}
+		for(uint32 j = 0; j < f.numSceneFramebuffers; j++){
+			if(f.sceneFramebuffers[j])
+				vkDestroyFramebuffer(gvk.device, f.sceneFramebuffers[j], nil);
+			f.sceneFramebuffers[j] = VK_NULL_HANDLE;
+			f.sceneFdmViews[j] = VK_NULL_HANDLE;
+		}
+		f.numSceneFramebuffers = 0;
+		f.sceneFramebuffer = VK_NULL_HANDLE;
+		for(uint32 j = 0; j < f.numDirectFramebuffers; j++){
+			if(f.directFramebuffers[j])
+				vkDestroyFramebuffer(gvk.device, f.directFramebuffers[j], nil);
+			f.directFramebuffers[j] = VK_NULL_HANDLE;
+			f.directColourViews[j] = VK_NULL_HANDLE;
+			f.directFdmViews[j] = VK_NULL_HANDLE;
+		}
+		f.numDirectFramebuffers = 0;
+		f.directFramebuffer = VK_NULL_HANDLE;
+		if(f.depthView){
+			vkDestroyImageView(gvk.device, f.depthView, nil);
+			f.depthView = VK_NULL_HANDLE;
+		}
+		if(f.depthImage){
+			vkDestroyImage(gvk.device, f.depthImage, nil);
+			f.depthImage = VK_NULL_HANDLE;
+		}
+		if(f.depthMemory){
+			vkFreeMemory(gvk.device, f.depthMemory, nil);
+			f.depthMemory = VK_NULL_HANDLE;
+		}
+	}
+	bool32 ok = 1;
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS && ok; i++){
+		if(!createDepthBuffer(gvk.frames[i]) ||
+		   !createSceneFramebuffer(gvk.frames[i]))
+			ok = 0;
+	}
+	if(ok){
+		createHizCompute();
+		VKLOG("upgraded lazy depth buffers to RAM-backed SAMPLED depth for SpaceWarp/Hi-Z");
+	}else{
+		gvk.depthSampledActive = 0;
+		VKERR("failed to upgrade lazy depth buffers to sampled depth");
+	}
+}
+
 bool32
 beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationView)
 {
@@ -2740,6 +2800,9 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	resetAtomicSubmissionStats();
 	if(!gvk.initialised || gvk.inFrame)
 		return 0;
+	if(gvk.depthSamplingRequested && !gvk.depthSampledActive &&
+	   gvk.depthSampledSupported && gvk.sgsrMode == SGSR_OFF)
+		upgradeLazyDepthToSampled();
 	gGpuRecordingActive=0;
 	const bool measure = gvk.frameTimestampEnabled != 0;
 	const double beginStarted = measure ? frameBeginNowMs() : 0.0;
@@ -3900,6 +3963,14 @@ getWetRoadStrength(void)
 	return gvk.wetRoadStrength;
 }
 
+bool32
+setWetRoadDraw(bool32 active)
+{
+	const bool32 prev = gvk.wetRoadDraw;
+	gvk.wetRoadDraw = active ? 1 : 0;
+	return prev;
+}
+
 void
 setHdrBloomEnabled(bool32 enabled)
 {
@@ -4439,6 +4510,7 @@ setFirstPersonAnchor(const float32 headWorld[3], float32 headingYaw,
 	if(gvk.firstPersonActive != active)
 	{
 		gvk.temporalHistoryValid = 0;
+		invalidateSpaceWarpHistory();
 		resetAtomicMotionHistory();
 	}
 	if(active && (!gvk.firstPersonActive ||
@@ -4476,6 +4548,7 @@ setFirstPersonAnchorBasis(const float32 headWorld[3],
 	if(gvk.firstPersonActive != active)
 	{
 		gvk.temporalHistoryValid = 0;
+		invalidateSpaceWarpHistory();
 		resetAtomicMotionHistory();
 	}
 	if(active && (!gvk.firstPersonActive ||

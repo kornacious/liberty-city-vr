@@ -3075,7 +3075,7 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 	const bool startupSpaceWarp = GetPrivateProfileIntA("VR", "SpaceWarp", 0,
 		".\\vr_settings.ini") != 0;
 	const bool startupWorldOcclusion = GetPrivateProfileIntA("VR",
-		"WorldOcclusion", 0, ".\\vr_settings.ini") != 0;
+		"WorldOcclusion", 1, ".\\vr_settings.ini") != 0;
 	const bool startupDepthLayer = GetPrivateProfileIntA("VR",
 		"DepthLayerSubmit", 0, ".\\vr_settings.ini") != 0;
 	rw::vulkan::setDepthSamplingRequested(

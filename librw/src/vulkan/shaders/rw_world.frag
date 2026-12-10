@@ -499,46 +499,67 @@ void main()
 	}
 
 	// Optional wet-road puddle reflections (driven by scene.waterParams2.w).
-	// Applies only to flat upward-facing world geometry (roads/pavements).
-	if(scene.waterParams2.w > 0.001 && envBits == 0u &&
-	   (lightBits & 0x1000000u) == 0u){
+	// Strictly gated by bit 26 (opaque CTreadable road meshes only -- never
+	// Im3D light/shadow quads, grass/rocks, buildings, or metro undersides).
+	if((lightBits & 0x4000000u) != 0u && scene.waterParams2.w > 0.001 &&
+	   envBits == 0u && (lightBits & 0x1000000u) == 0u){
 		vec3 fNorm = cross(dFdx(fragWorldPos), dFdy(fragWorldPos));
 		float fLenSq = dot(fNorm, fNorm);
 		if(fLenSq > 1e-8){
-			vec3 upN = fNorm * inversesqrt(fLenSq);
-			if(upN.y < 0.0) upN = -upN;
-			if(upN.y > 0.90){
-				vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
-				float eyeDistSq = dot(fromEye, fromEye);
-				if(eyeDistSq > 1.0 && eyeDistSq < 3600.0){
+			vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
+			float eyeDistSq = dot(fromEye, fromEye);
+			if(eyeDistSq > 0.16 && eyeDistSq < 5625.0){
+				vec3 upN = fNorm * inversesqrt(fLenSq);
+				// Face the facet toward the viewer so upward road decks keep +Y
+				// while overhead bridge/overpass undersides face -Y and are rejected.
+				if(dot(upN, -fromEye) < 0.0) upN = -upN;
+				if(upN.y > 0.92){
+					// Exclude green grass verges attached to road treadable meshes.
+					float greenExcess = texColour.g - max(texColour.r, texColour.b);
+					float roadMask = 1.0 - smoothstep(0.03, 0.10, greenExcess);
+					float eyeDist = sqrt(eyeDistSq);
+					float distFade = smoothstep(0.4, 1.6, eyeDist) *
+						(1.0 - smoothstep(45.0, 75.0, eyeDist));
 					vec3 worldPos = (scene.playToWorld * vec4(fragWorldPos, 1.0)).xyz;
-					// Organic puddle mask + animated rain ripples from the bound water normal map.
-					float patchSample = textureLod(waterNormals, worldPos.xy * 0.035, 1.0).b;
-					float puddle = smoothstep(0.48, 0.72, patchSample) * scene.waterParams2.w;
+					// Dual-scale organic puddles from the seamless height channel (.a).
+					float hA = textureLod(waterNormals, worldPos.xy * 0.028, 1.0).a;
+					float hB = textureLod(waterNormals, worldPos.xy * 0.071 + vec2(0.37, 0.61), 1.0).a;
+					float puddle = smoothstep(0.42, 0.68, hA * 0.65 + hB * 0.35) *
+						scene.waterParams2.w * roadMask * distFade;
 					if(puddle > 0.01){
-						vec2 ripple = (textureLod(waterNormals, worldPos.xy * 0.28 +
-							vec2(scene.reflectionParams.w * 0.12, -scene.reflectionParams.w * 0.09), 0.0).rg - 0.5) * 0.06;
-						vec3 viewDir = fromEye * inversesqrt(eyeDistSq);
+						vec2 ripple = (textureLod(waterNormals, worldPos.xy * 0.24 +
+							vec2(scene.reflectionParams.w * 0.11, -scene.reflectionParams.w * 0.08), 0.0).rg - 0.5) * 0.05;
+						vec3 viewDir = fromEye / eyeDist;
 						vec3 reflN = normalize(vec3(ripple.x, 1.0, ripple.y));
-						vec3 reflected = reflect(viewDir, reflN);
+						vec3 mirror = vec3(viewDir.x, max(-viewDir.y, 0.03), viewDir.z);
 						float ndotv = clamp(dot(-viewDir, reflN), 0.0, 1.0);
-						float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 4.0);
+						float fresnel = 0.06 + 0.84 * pow(1.0 - ndotv, 4.0);
 						mediump vec3 puddleRefl = mix(scene.fogColour.rgb, scene.skyColour.rgb,
-							clamp(reflected.y * 0.8 + 0.2, 0.0, 1.0));
+							clamp(mirror.y * 1.4 + 0.15, 0.0, 1.0));
 						if(scene.reflectionParams.y > 0.0){
-							vec4 probe = vec4(fragWorldPos + reflected * 14.0, 1.0);
-							vec4 prevClip = scene.reflectionReproject[0] * probe;
-							if(prevClip.w > 0.0){
-								vec2 prevUv = prevClip.xy / prevClip.w * 0.5 + 0.5;
-								if(all(greaterThan(prevUv, vec2(0.02))) && all(lessThan(prevUv, vec2(0.98)))){
-									mediump vec3 ssr = textureLod(envScene, vec3(prevUv, 0.0), 0.0).rgb;
-									puddleRefl = mix(puddleRefl, ssr, 0.65 * scene.reflectionParams.y);
+							// Rise ~8m off the road deck like Modern Water so near roads
+							// still project into the previous frame without hard cutoffs.
+							float march = clamp(8.0 / max(mirror.y, 0.06), 8.0, 120.0);
+							vec4 prevClip = scene.reflectionReproject[0] *
+								vec4(fragWorldPos + mirror * march, 1.0);
+							float ssrFade = ReflectionFade(prevClip);
+							if(ssrFade > 0.0){
+								vec2 prevUv = prevClip.xy / prevClip.w * 0.5 + 0.5 + ripple * 0.45;
+								if(!CoveredByInterface(prevUv, 0)){
+									vec2 px = 0.6 / vec2(textureSize(envScene, 0).xy);
+									mediump vec3 ssr = (
+										textureLod(envScene, vec3(prevUv + px, 0.0), 0.0).rgb +
+										textureLod(envScene, vec3(prevUv - px, 0.0), 0.0).rgb +
+										textureLod(envScene, vec3(prevUv + vec2(px.x, -px.y), 0.0), 0.0).rgb +
+										textureLod(envScene, vec3(prevUv - vec2(px.x, -px.y), 0.0), 0.0).rgb) * 0.25;
+									puddleRefl = mix(puddleRefl, ssr,
+										clamp(ssrFade * 0.72 * scene.reflectionParams.y, 0.0, 0.85));
 								}
 							}
 						}
-						// Darken wet asphalt slightly and add Fresnel puddle reflection.
-						colour.rgb = mix(colour.rgb * (1.0 - 0.22 * puddle), puddleRefl,
-							clamp(fresnel * puddle * 0.75, 0.0, 0.75));
+						// Subtle wet-asphalt darkening plus Fresnel puddle reflection.
+						colour.rgb = mix(colour.rgb * (1.0 - 0.18 * puddle), puddleRefl,
+							clamp(fresnel * puddle * 0.65, 0.0, 0.65));
 					}
 				}
 			}

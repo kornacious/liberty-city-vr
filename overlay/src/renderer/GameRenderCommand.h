@@ -13,6 +13,7 @@ class ProfileEntity {
     bool active=false;
     bool instanceActive=false;
     bool previousPedestrianRim=false;
+    bool previousWetRoad=false;
     bool skipped=false;
     CEntity *previousEntity=nullptr;
 public:

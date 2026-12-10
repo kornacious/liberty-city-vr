@@ -1,6 +1,7 @@
 #include "common.h"
 
 #include "Entity.h"
+#include "Building.h"
 #include "World.h"
 #include "QuestVisualization.h"
 #include "GameRenderCommand.h"
@@ -111,6 +112,8 @@ ProfileEntity::ProfileEntity(CEntity *entity){
 	sActiveProfileEntity = entity;
 #ifdef RW_VULKAN
 	previousPedestrianRim=rw::vulkan::setPedestrianRimPass(entity && entity->IsPed())!=0;
+	const bool isRoadEntity=entity && entity->IsBuilding() && ((CBuilding*)entity)->GetIsATreadable();
+	previousWetRoad=rw::vulkan::setWetRoadDraw(isRoadEntity?1:0)!=0;
 	const bool foliageCutout=rw::vulkan::getClassicFoliageCutoutEnabled();
 	if(entity){
 		CBaseModelInfo *info=CModelInfo::GetModelInfo(entity->GetModelIndex());
@@ -136,6 +139,7 @@ ProfileEntity::~ProfileEntity(){
 	sActiveProfileEntity = previousEntity;
 #ifdef RW_VULKAN
 	rw::vulkan::setPedestrianRimPass(previousPedestrianRim);
+	rw::vulkan::setWetRoadDraw(previousWetRoad?1:0);
 	if(active)rw::vulkan::endGpuProfileEntity();
 	if(instanceActive)rw::vulkan::endStaticInstanceEntity();
 #endif

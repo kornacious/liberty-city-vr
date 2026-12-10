@@ -478,6 +478,7 @@ createWaterNormalTexture(void)
 			(float32)(seed >> 8)/(float32)0x00FFFFFF*6.2831853f;
 	}
 	const float32 cycle = 6.2831853f/(float32)SIZE;
+	float32 minH = 1e9f, maxH = -1e9f;
 	for(int y = 0; y < SIZE; y++)
 		for(int x = 0; x < SIZE; x++){
 			float32 h = 0.0f;
@@ -487,10 +488,14 @@ createWaterNormalTexture(void)
 					      waves[i].ky*(float32)y)*cycle +
 					     waves[i].phase);
 			height[y*SIZE + x] = h;
+			if(h < minH) minH = h;
+			if(h > maxH) maxH = h;
 		}
+	const float32 invHeightRange = (maxH - minH) > 1e-5f ? 1.0f/(maxH - minH) : 1.0f;
 
 	// Base level from wrapped central differences, then a box filter down
-	// the chain so distant water settles instead of sparkling.
+	// the chain so distant water settles instead of sparkling. Store the
+	// normalized seamless wave height in alpha for organic wet-road puddles.
 	uint32 levelOffsets[MIPS];
 	uint32 offset = 0;
 	const float32 slopeScale = 2.4f;
@@ -505,11 +510,12 @@ createWaterNormalTexture(void)
 			float32 nx = -hx*slopeScale, ny = -hy*slopeScale, nz = 1.0f;
 			const float32 inverseLength =
 				1.0f/sqrtf(nx*nx + ny*ny + nz*nz);
+			const float32 normH = (height[y*SIZE + x] - minH)*invHeightRange;
 			uint8 *p = &pixels[(y*SIZE + x)*4];
 			p[0] = (uint8)((nx*inverseLength*0.5f + 0.5f)*255.0f);
 			p[1] = (uint8)((ny*inverseLength*0.5f + 0.5f)*255.0f);
 			p[2] = (uint8)((nz*inverseLength*0.5f + 0.5f)*255.0f);
-			p[3] = 0xFF;
+			p[3] = (uint8)(normH < 0.0f ? 0.0f : (normH > 1.0f ? 255.0f : normH*255.0f));
 		}
 	offset = SIZE*SIZE*4;
 	for(int level = 1; level < MIPS; level++){

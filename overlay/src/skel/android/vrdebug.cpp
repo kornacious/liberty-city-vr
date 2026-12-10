@@ -3258,6 +3258,7 @@ VrDebugUpdate(const PadInput &in)
 				if(xrvk::isSpaceWarpSupported()){
 					gSpaceWarp = !gSpaceWarp;
 					SaveVrInteger("SpaceWarp", gSpaceWarp);
+					if(gSpaceWarp) rw::vulkan::setDepthSamplingRequested(1);
 					xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
 				}
 			}else if(gVrOptimizationSelection == VR_OPT_COMPOSITOR_SHARPENING){
@@ -3281,6 +3282,7 @@ VrDebugUpdate(const PadInput &in)
 			}else if(gVrOptimizationSelection == VR_OPT_DEPTH_LAYER){
 				gDepthLayerSubmit = !gDepthLayerSubmit;
 				SaveVrInteger("DepthLayerSubmit", gDepthLayerSubmit);
+				if(gDepthLayerSubmit) rw::vulkan::setDepthSamplingRequested(1);
 				xrvk::setDepthLayerEnabled(gDepthLayerSubmit != 0);
 			}else if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
 				gWorldLodMode = (gWorldLodMode+(positivePulse?1:WorldLodPolicy::Count-1))%WorldLodPolicy::Count;
@@ -3297,6 +3299,7 @@ VrDebugUpdate(const PadInput &in)
 			}else if(gVrOptimizationSelection == VR_OPT_WORLD_OCCLUSION){
                 gWorldOcclusion=!gWorldOcclusion;
                 SaveVrInteger("WorldOcclusion",gWorldOcclusion);
+                if(gWorldOcclusion) rw::vulkan::setDepthSamplingRequested(1);
                 rw::vulkan::setWorldOcclusionEnabled(gWorldOcclusion);
 			}else if(gVrOptimizationSelection == VR_OPT_WORLD_BACKFACE){
                 gWorldBackface=!gWorldBackface;
@@ -7797,7 +7800,7 @@ static const Control controls[]={
 {"MaskedAlphaPassSkip",0,1,false,[](){LoadVrSettings();return int(gMaskedAlphaPassSkip);},[](int value){gMaskedAlphaPassSkip=static_cast<decltype(gMaskedAlphaPassSkip)>(value);}},
 {"ClassicFoliageCutout",0,1,false,[](){LoadVrSettings();return gClassicFoliageCutout;},[](int value){gClassicFoliageCutout=value;}},
 {"FoveationLevel",0,xrvk::FOVEATION_LEVEL_COUNT-1,false,[](){LoadVrSettings();return gFoveationLevel;},[](int value){gFoveationLevel=value;xrvk::setFoveationLevel(value);}},
-{"SpaceWarp",0,1,false,[](){LoadVrSettings();return gSpaceWarp;},[](int value){gSpaceWarp=value!=0;xrvk::setSpaceWarpEnabled(gSpaceWarp!=0);}},
+{"SpaceWarp",0,1,false,[](){LoadVrSettings();return gSpaceWarp;},[](int value){gSpaceWarp=value!=0;if(gSpaceWarp)rw::vulkan::setDepthSamplingRequested(1);xrvk::setSpaceWarpEnabled(gSpaceWarp!=0);}},
 {"EyeTrackedFoveation",0,1,false,[](){LoadVrSettings();return gEyeTrackedFoveation;},[](int value){gEyeTrackedFoveation=value!=0;xrvk::setEyeTrackedFoveationEnabled(gEyeTrackedFoveation!=0);}},
 {"CompositorSharpening",0,xrvk::COMPOSITOR_SHARPENING_COUNT-1,false,[](){LoadVrSettings();return gCompositorSharpening;},[](int value){gCompositorSharpening=clamp(value,0,xrvk::COMPOSITOR_SHARPENING_COUNT-1);xrvk::setCompositorSharpeningMode(gCompositorSharpening);}},
 {"CurvedTheater",0,1,false,[](){LoadVrSettings();return gCurvedTheater;},[](int value){gCurvedTheater=value!=0;xrvk::setCurvedTheaterEnabled(gCurvedTheater!=0);}},

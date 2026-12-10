@@ -309,6 +309,7 @@ struct Globals
 	float32 sharpeningStrength;
 	float32 maxAnisotropy;
 	float32 wetRoadStrength;
+	bool32 wetRoadDraw;
 	bool32 hdrBloomEnabled;
 	bool32 hdrBloomActive;
 	bool32 sunShadowsEnabled;
@@ -470,7 +471,8 @@ inline bool32 carReflectionsActive(void)
 inline bool32 sceneReflectionsActive(void)
 {
 	return (carReflectionsActive() && gvk.carReflectionSsr > 0.0f) ||
-		(gvk.modernWater && gvk.waterParams[3] > 0.0f);
+		(gvk.modernWater && gvk.waterParams[3] > 0.0f) ||
+		gvk.wetRoadStrength > 0.001f;
 }
 
 inline bool32 worldEffectsActive(void)

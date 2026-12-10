@@ -25,6 +25,7 @@ void multiplyMatrix(float32 out[16], const float32 a[16], const float32 b[16]);
 bool32 prepareSpaceWarpForFrame(void);
 bool32 isSpaceWarpFrameActive(void);
 void recordSpaceWarpPass(FrameContext &frame);
+void invalidateSpaceWarpHistory(void);
 bool32 prepareDepthLayerForFrame(void);
 void recordDepthLayerPass(FrameContext &frame);
 void destroySpaceWarpResources(void);

@@ -197,6 +197,7 @@ struct State
 	bool depthLayerReady = false;
 	bool depthLayerEnabled = false;
 	bool depthLayerFrameSubmitted = false;
+	bool depthLayerRecordedByRenderer = false;
 	uint32_t depthLayerWidth = 0;
 	uint32_t depthLayerHeight = 0;
 	VkFormat depthLayerFormat = VK_FORMAT_UNDEFINED;
@@ -212,6 +213,8 @@ struct State
 	bool spaceWarpEnabled = false;
 	bool spaceWarpFrameSubmitted = false;
 	bool spaceWarpHistoryValid = false;
+	bool spaceWarpRecordedByRenderer = false;
+	bool spaceWarpHistoryValidByRenderer = false;
 	uint32_t spaceWarpWidth = 0;
 	uint32_t spaceWarpHeight = 0;
 	VkFormat spaceWarpDepthFormat = VK_FORMAT_UNDEFINED;
