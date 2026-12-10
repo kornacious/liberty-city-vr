@@ -7686,7 +7686,7 @@ index 2913b8d..83e114d 100644
  		DisplaySaveResult(3, CStats::LastMissionPassedName);
  		return false;
  	}
-@@ -1169,6 +1373,304 @@ bool SaveGameForPause(int type)
+@@ -1169,6 +1373,305 @@ bool SaveGameForPause(int type)
  	PcSaveHelper.PopulateSlotInfo();
  	IsQuickSave = 0;
  	DisplaySaveResult(res, CStats::LastMissionPassedName);
