@@ -345,7 +345,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		m_avecReflectionsPos[3] = camPos;
  		m_avecReflectionsPos[3].x += 50.0f;
  		if (CWorld::ProcessLineOfSight(camPos, m_avecReflectionsPos[3], colpoint, ent, true, false, false, true, false, true, true))
-@@ -797,11 +848,14 @@ cAudioManager::UpdateReflections()
+@@ -797,12 +848,15 @@ cAudioManager::UpdateReflections()
  		else
  			m_afReflectionsDistances[3] = 50.0f;
  	} else if ((m_FrameCounter + 4) % 8 == 0) {
@@ -407,7 +407,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  #ifdef USE_TIME_SCALE_FOR_AUDIO
  							SampleManager.SetChannelFrequency(j, m_asActiveSamples[j].m_nFrequency * timeScale);
  #else
-@@ -1153,6 +1218,31 @@ cAudioManager::ProcessActiveQueues()
+@@ -1153,5 +1218,30 @@ cAudioManager::ProcessActiveQueues()
  	}
  #endif
  
