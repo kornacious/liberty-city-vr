@@ -122,6 +122,7 @@ struct MotionUniformData
 	float32 sgsrParams[4];
 	float32 dropClipToHead[2][16];
 	float32 dropParams[4];
+	float32 comfortParams[4];
 };
 
 // Everything the GPU may still be reading after a frame is submitted lives
@@ -427,6 +428,7 @@ struct Globals
 	float32 neoValues[22];
 	bool32 neoEnabled;
 	float32 neoDropletRain;
+	float32 comfortVignette;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	// Culling visualizer: the master switch, and the flat colour index the
 	// next world draw is tinted with (1..4, 0 = untinted).

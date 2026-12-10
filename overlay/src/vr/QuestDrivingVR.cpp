@@ -9,6 +9,7 @@
 
 #include "android.h"
 #include "VrHapticProfiles.h"
+#include "VrDrivingPhysics.h"
 #include "platform_android.h"
 #include "Automobile.h"
 #include "Bike.h"
@@ -200,6 +201,10 @@ static float gCarWheelTwoHandContinuousAngle;
 static bool gCarWheelTwoHandAngleValid;
 static float gImmersiveCarSteering;
 static float gImmersiveCarPhysicalAngle;
+static float gImmersivePlanePitch;
+static bool gDodoYokeNeutralValid;
+static float gDodoYokeNeutralForward;
+static uint32 gCarWheelLastStepMs;
 static bool gImmersiveCarHornPressed;
 static bool gCarHornContact[VR_HAND_COUNT];
 static bool gCarHornArmed[VR_HAND_COUNT];
@@ -398,9 +403,9 @@ GetActivePlayerCar()
 		return nil;
 	if(vehicle->IsBoat())
 		return vehicle;
-	return vehicle->IsCar() &&
-		!vehicle->IsRealHeli() && !vehicle->IsRealPlane() ?
-			vehicle : nil;
+	// Include the Dodo (IsRealPlane) so it gets a physical pitch/roll flight yoke
+	// while excluding non-flyable helicopters.
+	return vehicle->IsCar() && !vehicle->IsRealHeli() ? vehicle : nil;
 }
 
 static int
@@ -412,8 +417,7 @@ GetDrivingTypeForVehicle(CVehicle *vehicle)
 		return gBikeDrivingType;
 	if(vehicle->IsBoat())
 		return gBoatDrivingType;
-	if(vehicle->IsCar() && !vehicle->IsRealHeli() &&
-	   !vehicle->IsRealPlane())
+	if(vehicle->IsCar() && !vehicle->IsRealHeli())
 		return gCarDrivingType;
 	return VR_DRIVING_DEFAULT;
 }
@@ -1032,6 +1036,10 @@ ResetCarInteraction()
 	}
 	gImmersiveCarSteering = 0.0f;
 	gImmersiveCarPhysicalAngle = 0.0f;
+	gImmersivePlanePitch = 0.0f;
+	gDodoYokeNeutralValid = false;
+	gDodoYokeNeutralForward = 0.0f;
+	gCarWheelLastStepMs = 0;
 	gCarWheelTwoHandReferenceAngle = 0.0f;
 	gCarWheelTwoHandContinuousAngle = 0.0f;
 	gCarWheelTwoHandAngleValid = false;
@@ -1196,6 +1204,11 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		gCarWheelSpokeUsable[hand] = true;
 	}
 
+	const uint32 stepNowMs = CTimer::GetTimeInMillisecondsNonClipped();
+	const float wheelDt = (gCarWheelLastStepMs != 0 && stepNowMs > gCarWheelLastStepMs) ?
+		(float)(stepNowMs - gCarWheelLastStepMs) * 0.001f : 0.0138f;
+	gCarWheelLastStepMs = stepNowMs;
+
 	float steeringAngle = 0.0f;
 	if(left && right){
 		const float chordAngle = PlanarAngle(
@@ -1266,6 +1279,39 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 			steeringAngle = angle;
 			break;
 		}
+		if(!left && !right){
+			// Smooth speed-proportional caster self-centering on wheel release
+			// instead of snapping back to 0 degrees in a single frame.
+			steeringAngle = VrDrivingPhysics::StepSteeringSelfCenter(
+				gImmersiveCarPhysicalAngle, kCarWheelMaxAngle,
+				car->GetMoveSpeed().Magnitude(), wheelDt);
+		}
+	}
+
+	// Dodo flight yoke pitch: fore/aft push-pull relative to neutral grab plane.
+	if(car->IsRealPlane()){
+		if(left || right){
+			CVector carForward = car->GetForward();
+			carForward.Normalise();
+			const CVector yokePos = (left && right) ?
+				(positions[0] + positions[1]) * 0.5f :
+				(left ? positions[0] : positions[1]);
+			const float forwardOffset = DotProduct(yokePos - center, carForward);
+			if(!gDodoYokeNeutralValid || justGrabbed[0] || justGrabbed[1]){
+				gDodoYokeNeutralForward = forwardOffset;
+				gDodoYokeNeutralValid = true;
+			}
+			gImmersivePlanePitch = VrDrivingPhysics::ComputeDodoYokePitch(
+				forwardOffset - gDodoYokeNeutralForward);
+		}else{
+			gDodoYokeNeutralValid = false;
+			gImmersivePlanePitch *= expf(-6.0f * clamp(wheelDt, 0.0f, 0.12f));
+			if(fabsf(gImmersivePlanePitch) < 0.01f)
+				gImmersivePlanePitch = 0.0f;
+		}
+	}else{
+		gDodoYokeNeutralValid = false;
+		gImmersivePlanePitch = 0.0f;
 	}
 
 	const float maxSteering = kCarWheelMaxAngle;
@@ -1903,6 +1949,10 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 		// hands are approaching it. Never leak them into classic radio actions.
 		state->LeftShoulder1 = 0;
 		state->RightShoulder1 = 0;
+		if(vehicle && vehicle->IsRealPlane() && !blocked &&
+		   ((captured & 3u) != 0 || fabsf(gImmersivePlanePitch) > 0.01f)){
+			state->LeftStickY = (int16)clamp((int)(gImmersivePlanePitch * 128.0f), -128, 127);
+		}
 	}else{
 		// A hand on the bars is steering and a hand holding a sidearm is
 		// holding a sidearm; neither is the player reaching for R1. Only
@@ -2171,6 +2221,30 @@ GetImmersiveCarSteering(CVehicle *car, float *steering)
 		return true;
 	}
 	return false;
+}
+
+bool
+GetImmersivePlanePitch(CVehicle *vehicle, float *pitch)
+{
+	if(!pitch || !vehicle || !vehicle->IsRealPlane())
+		return false;
+	if(IsImmersiveCarActive(vehicle)){
+		*pitch = gImmersivePlanePitch;
+		return true;
+	}
+	return false;
+}
+
+void
+SetQuestPhysicalDrivingEnabled(bool enabled)
+{
+	LoadDrivingSettings();
+	const int target = enabled ? VR_DRIVING_IMMERSIVE : VR_DRIVING_DEFAULT;
+	if(gCarDrivingType != target){
+		gCarDrivingType = target;
+		SaveSetting("CarDrivingType", gCarDrivingType);
+		ResetQuestDrivingInteraction();
+	}
 }
 
 bool
@@ -2491,7 +2565,7 @@ GetDefaultVehicleViewTypeForCurrentVehicle()
 		return VR_DEFAULT_VIEW_BIKE;
 	if(vehicle->IsBoat())
 		return VR_DEFAULT_VIEW_BOAT;
-	if(vehicle->IsCar() && !vehicle->IsRealHeli() && !vehicle->IsRealPlane())
+	if(vehicle->IsCar() && !vehicle->IsRealHeli())
 		return VR_DEFAULT_VIEW_CAR;
 	return -1;
 }

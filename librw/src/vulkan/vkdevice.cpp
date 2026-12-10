@@ -2711,6 +2711,10 @@ prepareMotionUniform(FrameContext &frame)
 	data.dropParams[0]=gvk.effectsTime;data.dropParams[1]=drops?gvk.neoDropletRain:0.0f;
 	data.dropParams[2]=gvk.sharpeningStrength;
 	data.dropParams[3]=gvk.hdrBloomActive ? 1.0f : 0.0f;
+	data.comfortParams[0]=gvk.firstPersonActive ? gvk.comfortVignette : 0.0f;
+	data.comfortParams[1]=0.0f;
+	data.comfortParams[2]=0.0f;
+	data.comfortParams[3]=0.0f;
 	VkImageView mask=getFallbackTextureView();
 	if(gvk.neoDropMask){
 		auto native=PLUGINOFFSET(VulkanRaster,gvk.neoDropMask,nativeRasterOffset);
@@ -4547,6 +4551,12 @@ setScreenFade(uint8 red, uint8 green, uint8 blue, uint8 alpha)
 	gvk.postFxConstants.screenFade[1] = green / 255.0f;
 	gvk.postFxConstants.screenFade[2] = blue / 255.0f;
 	gvk.postFxConstants.screenFade[3] = alpha / 255.0f;
+}
+
+void
+setComfortVignette(float32 strength)
+{
+	gvk.comfortVignette = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength);
 }
 
 void

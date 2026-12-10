@@ -28,6 +28,7 @@ layout(std140, set = 0, binding = 3) uniform MotionData {
 	vec4 sgsrParams;
 	mat4 dropClipToHead[2];
 	vec4 dropParams;
+	vec4 comfortParams;
 } temporal;
 layout(set = 0, binding = 4) uniform sampler2DArray sceneHistory;
 layout(set=0,binding=5) uniform sampler2D dropletMask;
@@ -74,6 +75,16 @@ vec3 VisorDroplets(vec3 colour)
 vec4 DisplayColour(vec4 colour)
 {
 	colour.rgb=VisorDroplets(colour.rgb);
+	if(temporal.comfortParams.x > 0.001){
+		vec2 uv = gl_FragCoord.xy / max(vec2(postFx.upscale.xy), vec2(1.0));
+		vec2 d = (uv - vec2(0.5)) * 2.0;
+		float r = length(d);
+		float s = clamp(temporal.comfortParams.x, 0.0, 1.0);
+		float inner = mix(1.02, 0.36, s);
+		float outer = mix(1.40, 0.72, s);
+		float vig = 1.0 - smoothstep(inner, outer, r) * mix(0.0, 0.96, s);
+		colour.rgb *= vig;
+	}
 	return vec4(mix(colour.rgb, postFx.screenFade.rgb,
 	                postFx.screenFade.a), colour.a);
 }

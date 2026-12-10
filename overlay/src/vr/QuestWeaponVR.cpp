@@ -12,6 +12,7 @@
 #include "Wanted.h"
 #include "VrBodyIK.h"
 #include "VrHapticProfiles.h"
+#include "VrAimSmoothing.h"
 
 #include "android.h"
 #include "Camera.h"
@@ -229,6 +230,10 @@ static bool gTrackedDetonatorWaitForRelease[VR_HAND_COUNT];
 static bool gTrackedDetonatorJustPressed[VR_HAND_COUNT];
 
 static const char *kSettingsPath = ".\\vr_settings.ini";
+static VrAimSmoothing::OneEuroDirectionFilter gAimFilter[VR_HAND_COUNT];
+static VrAimSmoothing::RecoilKickSpring gRecoilSpring[VR_HAND_COUNT];
+static uint32 gLastAimFilterMs[VR_HAND_COUNT];
+static uint32 gLastRecoilStepMs;
 
 static bool IsTrackedDetonatorHandReserved(int hand);
 
@@ -1185,6 +1190,8 @@ UpdateManualReloadInput(bool blocked)
 			if(closestWeaponHand >= 0){
 				ManualReloadState &reload =
 					gManualReloadState[closestWeaponHand];
+				if(gSupportHand[closestWeaponHand] >= 0)
+					gSupportHand[closestWeaponHand] = -1;
 				reload.magazineHand = hand;
 				reload.movedAwayFromSpot = false;
 				reload.grabbedAt = now;
@@ -1333,6 +1340,12 @@ UpdatePoses(const androidgame::PadInput &input)
 		gPreviousHandPosition[hand] = gripMatrix.GetPosition();
 		gPreviousPoseTime[hand] = now;
 	}
+	if(gLastRecoilStepMs != 0 && now > gLastRecoilStepMs){
+		const float recoilDt = (float)(now - gLastRecoilStepMs) * 0.001f;
+		for(int hand = 0; hand < VR_HAND_COUNT; hand++)
+			gRecoilSpring[hand].Step(recoilDt);
+	}
+	gLastRecoilStepMs = now;
 	gGrip[0] = input.leftGrip;
 	gGrip[1] = input.rightGrip;
 	gTrigger[0] = input.leftTrigger;
@@ -2551,8 +2564,6 @@ SetManualReloadWeaponState(int weaponHand, int slot, int weaponType,
 		ResetManualReloadState(reload);
 		return;
 	}
-	if(gSupportHand[weaponHand] >= 0)
-		gSupportHand[weaponHand] = -1;
 	if(!reload.active || reload.slot != slot ||
 	   reload.weaponType != weaponType){
 		ResetManualReloadState(reload);
@@ -2773,8 +2784,10 @@ GetTrackedWeaponOffsetForType(int hand, int weaponType,
 	float *x, float *y, float *z)
 {
 	WeaponCalibration *calibration = GetCalibration(hand, weaponType);
+	const float recoilBack = (hand >= 0 && hand < VR_HAND_COUNT && gHeldSlot[hand] >= 0) ?
+		gRecoilSpring[hand].backMeters : 0.0f;
 	if(x) *x = calibration ? (float)calibration->offsetX/200.0f : 0.0f;
-	if(y) *y = calibration ? (float)calibration->offsetY/200.0f : 0.0f;
+	if(y) *y = (calibration ? (float)calibration->offsetY/200.0f : 0.0f) - recoilBack;
 	if(z) *z = calibration ? (float)calibration->offsetZ/200.0f : 0.0f;
 }
 
@@ -2783,7 +2796,9 @@ GetTrackedWeaponRotationForType(int hand, int weaponType,
 	float *x, float *y, float *z)
 {
 	WeaponCalibration *calibration = GetCalibration(hand, weaponType);
-	if(x) *x = calibration ? (float)calibration->rotationX/WEAPON_VALUE_SCALE : 0.0f;
+	const float recoilPitchDeg = (hand >= 0 && hand < VR_HAND_COUNT && gHeldSlot[hand] >= 0) ?
+		RADTODEG(gRecoilSpring[hand].pitchRad) : 0.0f;
+	if(x) *x = (calibration ? (float)calibration->rotationX/WEAPON_VALUE_SCALE : 0.0f) + recoilPitchDeg;
 	if(y) *y = calibration ? (float)calibration->rotationY/WEAPON_VALUE_SCALE : 0.0f;
 	if(z) *z = calibration ? (float)calibration->rotationZ/WEAPON_VALUE_SCALE : 0.0f;
 }
@@ -2876,6 +2891,44 @@ GetTrackedWeaponAim(int hand, int weaponType, CVector *source,
 			direction->Normalise();
 		}
 	}
+	const bool twoHandEngaged = IsTwoHanded(weaponType) && gSupportHand[hand] >= 0;
+	if(twoHandEngaged && androidgame::VrVirtualStockEnabled()){
+		CVector bodyOrigin, bodyRight, bodyUp, bodyForward;
+		const int support = gSupportHand[hand];
+		if(support >= 0 && support < VR_HAND_COUNT && gPoseValid[support] &&
+		   GetBodyFrame(&bodyOrigin, &bodyRight, &bodyUp, &bodyForward)){
+			const float sideSign = (hand == 1) ? 1.0f : -1.0f;
+			const CVector shoulder = bodyOrigin +
+				bodyRight * (0.14f * sideSign) -
+				bodyUp * 0.16f -
+				bodyForward * 0.04f;
+			const CVector trigPos = gGripMatrix[hand].GetPosition();
+			const CVector suppPos = gGripMatrix[support].GetPosition();
+			const VrAimSmoothing::Vec3 stabilized = VrAimSmoothing::ApplyVirtualStock(
+				{ direction->x, direction->y, direction->z },
+				{ trigPos.x, trigPos.y, trigPos.z },
+				{ suppPos.x, suppPos.y, suppPos.z },
+				{ shoulder.x, shoulder.y, shoulder.z });
+			*direction = CVector(stabilized.x, stabilized.y, stabilized.z);
+			direction->Normalise();
+		}
+	}
+	const bool scopedSniper = (gScopeHand == hand && gScopeWeaponType == WEAPONTYPE_SNIPERRIFLE);
+	if(androidgame::VrAimSmoothingEnabled() && (twoHandEngaged || scopedSniper)){
+		const uint32 now = CTimer::GetTimeInMillisecondsNonClipped();
+		const float dt = (gLastAimFilterMs[hand] != 0 && now > gLastAimFilterMs[hand]) ?
+			(float)(now - gLastAimFilterMs[hand]) * 0.001f : 0.0138f;
+		gLastAimFilterMs[hand] = now;
+		const float minCutoff = scopedSniper ? 1.15f : 1.9f;
+		const float beta = scopedSniper ? 14.0f : 22.0f;
+		const VrAimSmoothing::Vec3 smoothed = gAimFilter[hand].Filter(
+			{ direction->x, direction->y, direction->z }, dt, minCutoff, beta);
+		*direction = CVector(smoothed.x, smoothed.y, smoothed.z);
+		direction->Normalise();
+	}else if(hand >= 0 && hand < VR_HAND_COUNT){
+		gAimFilter[hand].Reset();
+		gLastAimFilterMs[hand] = 0;
+	}
 	if(gScopeHand != hand || gScopeWeaponType != weaponType)
 		return true;
 
@@ -2915,7 +2968,12 @@ GetTrackedThrowableLaunch(int hand, int weaponType, CVector *source,
 		}
 	}
 	direction.Normalise();
-	*velocity = direction*0.46f;
+	const CVector handVel = (hand >= 0 && hand < VR_HAND_COUNT) ?
+		gHandVelocity[hand] : CVector(0.0f, 0.0f, 0.0f);
+	const VrAimSmoothing::Vec3 launched = VrAimSmoothing::ComputeThrowLaunchVelocity(
+		{ direction.x, direction.y, direction.z },
+		{ handVel.x, handVel.y, handVel.z }, 0.46f);
+	*velocity = CVector(launched.x, launched.y, launched.z);
 	return true;
 }
 
@@ -2933,16 +2991,31 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 	gActiveFire = true;
 	gActiveFireHand = hand;
 	// Differentiated weapon-class recoil envelope (light pistol/SMG vs rifle vs shotgun/sniper/launcher),
-	// plus Touch Pro localized trigger kick and support-hand recoil during two-handed fire.
+	// plus Touch Pro localized trigger kick, support-hand recoil, and visual recoil kickback spring.
 	{
+		const VrHapticProfiles::HapticEvent profileId =
+			VrHapticProfiles::ClassifyWeaponHaptic(weaponType);
 		const VrHapticProfiles::HapticPulse pulse =
-			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::ClassifyWeaponHaptic(weaponType));
+			VrHapticProfiles::GetHapticPulse(profileId);
 		androidgame::TriggerHapticPulse(hand, pulse.amplitude, pulse.frequencyHz, pulse.durationMs);
 		androidgame::TriggerLocalizedHapticPulse(hand, 1 /* HAPTIC_LOCATION_TRIGGER */,
 			pulse.amplitude * 0.7f, pulse.frequencyHz * 1.15f, pulse.durationMs * 0.65f);
-		if(hand >= 0 && hand < VR_HAND_COUNT && gSupportHand[hand] >= 0){
+		const bool twoHanded = (hand >= 0 && hand < VR_HAND_COUNT && gSupportHand[hand] >= 0);
+		if(twoHanded){
 			androidgame::TriggerHapticPulse(gSupportHand[hand],
 				pulse.amplitude * 0.65f, pulse.frequencyHz * 0.9f, pulse.durationMs * 0.85f);
+		}
+		if(hand >= 0 && hand < VR_HAND_COUNT && IsPhysicalGun(weaponType)){
+			float kickMeters = 0.014f;
+			float kickPitch = 0.045f;
+			if(profileId == VrHapticProfiles::HAPTIC_WEAPON_HEAVY){
+				kickMeters = 0.032f;
+				kickPitch = 0.115f;
+			}else if(profileId == VrHapticProfiles::HAPTIC_WEAPON_MEDIUM){
+				kickMeters = 0.020f;
+				kickPitch = 0.068f;
+			}
+			gRecoilSpring[hand].Trigger(kickMeters, kickPitch, twoHanded);
 		}
 	}
 	gActiveFireWeaponType = weaponType;
@@ -2962,6 +3035,17 @@ EndTrackedWeaponFire()
 	gActiveFireHand = -1;
 	gActiveFireWeaponType = -1;
 	gActiveThrowable = false;
+}
+
+void
+NotifyTrackedWeaponDryFire(int hand, int weaponType)
+{
+	(void)weaponType;
+	if(hand < 0 || hand >= VR_HAND_COUNT)
+		return;
+	androidgame::TriggerHapticPulse(hand, 0.26f, 185.0f, 18.0f);
+	androidgame::TriggerLocalizedHapticPulse(hand, 1 /* HAPTIC_LOCATION_TRIGGER */,
+		0.55f, 220.0f, 16.0f);
 }
 
 bool

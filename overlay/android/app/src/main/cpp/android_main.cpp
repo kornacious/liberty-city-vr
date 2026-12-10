@@ -215,6 +215,7 @@ traceMenuTransition(bool theaterBefore, bool theaterAfter,
 		current.colourMode != previous.colourMode;
 	const bool earlyFrame = current.frame < 288; // Four seconds at 72 Hz.
 
+#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(earlyFrame || changed){
 		static FILE *traceFile = nullptr;
 		if(traceFile == nullptr){
@@ -276,6 +277,16 @@ traceMenuTransition(bool theaterBefore, bool theaterAfter,
 			fflush(traceFile);
 		}
 	}
+#else
+	(void)earlyFrame;
+	(void)changed;
+	(void)theaterSubmitted;
+	(void)frameStartNs;
+	(void)beginStartNs;
+	(void)beginEndNs;
+	(void)stepEndNs;
+	(void)endFrameEndNs;
+#endif
 
 	current.frame++;
 	gMenuTransitionTrace = current;

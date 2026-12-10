@@ -26,6 +26,8 @@
 #include "QuestUpstate.h"
 #include "QuestPda.h"
 #include "VrStickResponse.h"
+#include "VrComfortVignette.h"
+#include "VrDrivingPhysics.h"
 #include "xr_vulkan_session.h"
 
 #include "main.h"
@@ -106,6 +108,23 @@ static bool gRwInitialised = false;
 static bool gForegroundApp = true;
 static VrKnockdownView gKnockdownView;
 static VrCrouchView gCrouchView;
+static VrDrivingPhysics::PhysicalCrouchDetector gPhysicalCrouch;
+static float gComfortVignetteCurrent = 0.0f;
+static uint32 gComfortVignetteLastMs = 0;
+static float gComfortVignetteLastYaw = 0.0f;
+static bool gComfortVignetteLastYawValid = false;
+
+void
+ResetQuestPhysicalCrouchBaseline(void)
+{
+	gPhysicalCrouch.Reset();
+}
+
+bool
+androidgame::VrPhysicalCrouchActive(void)
+{
+	return gPhysicalCrouch.crouching;
+}
 static int gKnockdownTilt = -1;
 static int gImmersiveFallView = -1;
 extern bool gVrFirstPersonActive;
@@ -1845,6 +1864,11 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 				}else{
 					head = baseRoot + up * 0.68f;
 				}
+				const float seatedHeightOffset =
+					(androidgame::VrSeatedModeEnabled() ? 0.35f : 0.0f) +
+					androidgame::VrSeatedHeightOffsetMeters();
+				if(seatedHeightOffset != 0.0f)
+					head += up * seatedHeightOffset;
 			}
 		}else{
 			player->m_pedIK.GetComponentPosition(head, PED_HEAD);
@@ -2042,7 +2066,8 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		}
 		const CVector crouchOffset = crouchPosed ?
 			crouchHead+CVector(0,0,0.08f)+forward*0.04f-head : CVector(0,0,0);
-		head += gCrouchView.Update(followCrouch, player->bIsDucking,
+		head += gCrouchView.Update(followCrouch,
+			player->bIsDucking && !androidgame::VrPhysicalCrouchActive(),
 			crouchPosed, postPhysics, CTimer::GetFrameCounter(),
 			CTimer::GetIsPaused() ? 0.0f : CTimer::GetTimeStep()/50.0f,
 			crouchOffset);
@@ -2478,7 +2503,7 @@ ApplyQuestSnapTurn(float stickX)
 static bool UpdateQuestRoomscale()
 {
 	CPlayerPed *player=FindPlayerPed();
-	if(!gVrFirstPersonActive || !ModelSets::IsModernActive() || !player ||
+	if(!gVrFirstPersonActive || !player ||
 	   player->InVehicle() || !player->IsPedInControl() || PlayerKnockedDown(player) ||
 	   player->bIsInTheAir || !player->bIsStanding || !player->bUsesCollision ||
 	   CTimer::GetIsPaused() || androidgame::VrMenuConsumesInput() ||
@@ -2665,12 +2690,72 @@ CapturePad(RwInt32 padID)
 		bound.a = false;
 	CVehicle *vehicle = FindPlayerVehicle();
 	if(vehicle && vehicle->IsCar() && vehicle->pDriver == FindPlayerPed() &&
-	   !vehicle->IsRealHeli() && !vehicle->IsRealPlane() &&
+	   !vehicle->IsRealHeli() &&
 	   gVrFirstPersonActive){
 		// Driving interactions use the raw grips. Keep them out of the legacy
 		// shoulder inputs before merging any independent desktop gamepad.
 		bound.leftGrip = 0.0f;
 		bound.rightGrip = 0.0f;
+	}
+	// Update IRL physical crouch from live HMD eye height relative to on-foot anchor.
+	{
+		float eyePos[3], bodyAnchor[3];
+		if(onFootGameplay &&
+		   androidgame::VrGetViewBasis(eyePos, nil, nil, nil) &&
+		   androidgame::VrGetOnFootBodyAnchor(bodyAnchor)){
+			gPhysicalCrouch.Update(
+				eyePos[2] - bodyAnchor[2],
+				androidgame::VrPhysicalCrouchEnabled(),
+				androidgame::VrSeatedModeEnabled(),
+				vehicle != nil);
+		}else{
+			gPhysicalCrouch.Update(0.0f, false, androidgame::VrSeatedModeEnabled(), vehicle != nil);
+		}
+	}
+	// Update radial comfort tunneling vignette driven by locomotion, smooth turning,
+	// and vehicle cornering / lateral acceleration.
+	{
+		const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
+		const float dt = (gComfortVignetteLastMs != 0 && nowMs > gComfortVignetteLastMs) ?
+			(float)(nowMs - gComfortVignetteLastMs) * 0.001f : 0.0138f;
+		gComfortVignetteLastMs = nowMs;
+		const bool gameplayActive = gVrFirstPersonActive && !frontendConsumesStick &&
+			!CTimer::GetIsPaused() && !androidgame::VrMenuConsumesInput();
+		float walkNorm = 0.0f;
+		float turnNorm = 0.0f;
+		float latNorm = 0.0f;
+		if(gameplayActive){
+			if(vehicle){
+				const CVector fwd = vehicle->GetForward();
+				const float curYaw = atan2f(fwd.y, fwd.x);
+				float yawRate = 0.0f;
+				if(gComfortVignetteLastYawValid && dt > 0.001f){
+					float dYaw = curYaw - gComfortVignetteLastYaw;
+					while(dYaw > PI) dYaw -= TWOPI;
+					while(dYaw < -PI) dYaw += TWOPI;
+					yawRate = fabsf(dYaw) / dt;
+				}
+				gComfortVignetteLastYaw = curYaw;
+				gComfortVignetteLastYawValid = true;
+				const float speed = vehicle->GetMoveSpeed().Magnitude();
+				// Lateral acceleration ~ speed * yawRate (normalized for city cornering).
+				latNorm = clamp((speed * yawRate) / 0.65f, 0.0f, 1.0f);
+				turnNorm = clamp(yawRate / 2.2f, 0.0f, 1.0f);
+			}else{
+				gComfortVignetteLastYawValid = false;
+				walkNorm = clamp(moveMagnitude, 0.0f, 1.0f);
+				turnNorm = androidgame::VrUsesSnapTurn() ? 0.0f : clamp(fabsf(rightStickX), 0.0f, 1.0f);
+			}
+		}else{
+			gComfortVignetteLastYawValid = false;
+		}
+		const float targetVig = gameplayActive ?
+			VrComfortVignette::ComputeTarget(
+				androidgame::VrComfortVignetteEnabled(),
+				androidgame::VrComfortVignetteStrengthPercent(),
+				walkNorm, turnNorm, latNorm, vehicle != nil) : 0.0f;
+		gComfortVignetteCurrent = VrComfortVignette::SmoothStep(gComfortVignetteCurrent, targetVig, dt);
+		rw::vulkan::setComfortVignette(gComfortVignetteCurrent);
 	}
 	// Every mapped button goes through the binding table, so the CONTROLS page
 	// can move it on foot. Trigger and grip routing is the desktop VR layer's

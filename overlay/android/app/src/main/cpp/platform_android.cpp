@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <signal.h>
 
 #include <algorithm>
 #include <atomic>
@@ -124,6 +125,55 @@ stdioPump(void *)
 
 static std::atomic<const char *> gCheckpoint{"start"};
 static std::atomic<unsigned long> gCheckpointSeq{0};
+static char gAndroidCrashLogPath[600] = "";
+
+static void
+androidCrashHandler(int sig)
+{
+	const char *cp = gCheckpoint.load(std::memory_order_relaxed);
+	if(!cp) cp = "unknown";
+	char buf[256];
+	size_t used = 0;
+	const auto appendStr = [&](const char *s){
+		while(*s && used + 1 < sizeof(buf))
+			buf[used++] = *s++;
+	};
+	appendStr("LibertyVR Android crash; signal=");
+	int val = sig < 0 ? -sig : sig;
+	char rev[16];
+	int r = 0;
+	do { rev[r++] = char('0' + (val % 10)); val /= 10; } while(val > 0 && r < 12);
+	while(r > 0 && used + 1 < sizeof(buf)) buf[used++] = rev[--r];
+	appendStr(" checkpoint=");
+	appendStr(cp);
+	if(used + 1 < sizeof(buf)) buf[used++] = '\n';
+	buf[used] = '\0';
+
+	if(gAndroidCrashLogPath[0] != '\0'){
+		const int fd = open(gAndroidCrashLogPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if(fd >= 0){
+			(void)write(fd, buf, used);
+			close(fd);
+		}
+	}
+	__android_log_write(ANDROID_LOG_FATAL, "LibertyVR", buf);
+	raise(sig);
+}
+
+static void
+installAndroidCrashHandler(void)
+{
+	static std::atomic<bool> installed{false};
+	if(installed.exchange(true))
+		return;
+	struct sigaction action = {};
+	action.sa_handler = androidCrashHandler;
+	action.sa_flags = SA_RESETHAND;
+	sigemptyset(&action.sa_mask);
+	const int sigs[] = { SIGSEGV, SIGABRT, SIGILL, SIGFPE, SIGBUS };
+	for(int sig : sigs)
+		sigaction(sig, &action, nullptr);
+}
 
 void
 setCheckpoint(const char *label)
@@ -193,6 +243,8 @@ setStorageRoot(const char *path)
 	if(path == nullptr || path[0] == '\0')
 		return;
 	snprintf(gStorageRoot, sizeof(gStorageRoot), "%s", path);
+	snprintf(gAndroidCrashLogPath, sizeof(gAndroidCrashLogPath), "%s/crash.log", path);
+	installAndroidCrashHandler();
 	snprintf(gGameDataRoot, sizeof(gGameDataRoot), "%s/gamedata", path);
 	mkdir(gGameDataRoot, 0770);
     // Bundled defaults are refreshed with the APK; personal placements are a

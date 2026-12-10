@@ -3,13 +3,13 @@
 #include <cstdio>
 
 // Save-system operations are injected so failures can be tested without game
-// assets or a headset. Only the dedicated autosave and its staging/backup files
-// belong to this transaction; numbered manual saves never enter it.
+// assets or a headset. Both autosaves and numbered manual saves route through
+// this atomic .tmp -> sync -> validate -> .bak -> replace transaction.
 namespace AutosaveTransaction {
 template<class Operations>
 bool Save(Operations &ops, const char *destination)
 {
-    char temporary[260], backup[260], backupTemporary[260];
+    char temporary[1024], backup[1024], backupTemporary[1024];
     const int a = std::snprintf(temporary, sizeof(temporary), "%s.tmp", destination);
     const int b = std::snprintf(backup, sizeof(backup), "%s.bak", destination);
     const int c = std::snprintf(backupTemporary, sizeof(backupTemporary), "%s.bak.tmp", destination);

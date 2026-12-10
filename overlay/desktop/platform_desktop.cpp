@@ -33,7 +33,7 @@ bool configureDesktop(const std::string &data,const std::string &user){
 #endif
   for(const char *dir:{"simulation-replays","renderdoc-captures","perf-captures"})std::filesystem::create_directories(std::filesystem::u8path(userRoot)/dir);
   quit=0;std::signal(SIGINT,interrupted);std::signal(SIGTERM,interrupted);
-  installNativeDiagnostics(&checkpoint);
+  installNativeDiagnostics(&checkpoint, userRoot.c_str());
   return DesktopAudio::Initialize(userRoot);
 }
 void shutdownDesktop(){DesktopAudio::Shutdown();}

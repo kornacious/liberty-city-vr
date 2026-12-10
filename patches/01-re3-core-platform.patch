@@ -7686,7 +7686,7 @@ index 2913b8d..83e114d 100644
  		DisplaySaveResult(3, CStats::LastMissionPassedName);
  		return false;
  	}
-@@ -1169,6 +1373,294 @@ bool SaveGameForPause(int type)
+@@ -1169,6 +1373,304 @@ bool SaveGameForPause(int type)
  	PcSaveHelper.PopulateSlotInfo();
  	IsQuickSave = 0;
  	DisplaySaveResult(res, CStats::LastMissionPassedName);
@@ -7696,6 +7696,7 @@ index 2913b8d..83e114d 100644
 +#if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 +namespace {
 +struct AutosaveOperations {
++	int32 slot = AUTOSAVE_SLOT;
 +	bool Write(const char *path) {
 +		const int file = CFileMgr::OpenFile(path, "wb");
 +		if(file == 0) return false;
@@ -7714,7 +7715,7 @@ index 2913b8d..83e114d 100644
 +		const int checksum = CheckSum;
 +		const eLevelName level = m_LevelToLoad;
 +		const auto error = PcSaveHelper.nErrorCode;
-+		const bool valid = CheckSaveFile(path, name, AUTOSAVE_SLOT);
++		const bool valid = CheckSaveFile(path, name, slot);
 +		CheckSum = checksum;
 +		m_LevelToLoad = level;
 +		PcSaveHelper.nErrorCode = error;
@@ -7755,7 +7756,7 @@ index 2913b8d..83e114d 100644
 +        // expose POSIX directory fsync through the CRT.
 +        return true;
 +#else
-+		char directory[260];
++		char directory[1024];
 +		const int length = snprintf(directory, sizeof(directory), "%s", path);
 +		if(length < 0 || size_t(length) >= sizeof(directory)) return false;
 +		char *slash = strrchr(directory, '/');
@@ -7777,6 +7778,16 @@ index 2913b8d..83e114d 100644
 +	}
 +	void Remove(const char *path) { unlink(path); }
 +};
++}
++
++bool
++SaveFileTransactionally(int32 slot, const char *destination)
++{
++	if (!destination || destination[0] == '\0')
++		return false;
++	AutosaveOperations operations;
++	operations.slot = slot;
++	return AutosaveTransaction::Save(operations, destination);
 +}
 +#endif
 +
@@ -7985,7 +7996,7 @@ diff --git a/src/save/GenericGameStorage.h b/src/save/GenericGameStorage.h
 index 9ebf414..0befb50 100644
 --- a/src/save/GenericGameStorage.h
 +++ b/src/save/GenericGameStorage.h
-@@ -6,6 +6,15 @@
+@@ -6,6 +6,16 @@
  
  #define SLOT_COUNT (8)
  
@@ -7993,6 +8004,7 @@ index 9ebf414..0befb50 100644
 +enum { AUTOSAVE_SLOT = -1 };
 +class CPlayerPed;
 +bool GetSaveFileName(int32 slot, char *destination, size_t capacity);
++bool SaveFileTransactionally(int32 slot, const char *destination);
 +bool CanQuickSaveGame(void);
 +bool QuickSaveToSlot(int32 slot);
 +void WriteQuickSavePlayerPose(CPlayerPed *ped, uint8 *dst, uint32 capacity);
@@ -8001,7 +8013,7 @@ index 9ebf414..0befb50 100644
  bool GenericSave(int file);
  bool GenericLoad();
  bool ReadInSizeofSaveFileBuffer(int32 &file, uint32 &size);
-@@ -53,6 +62,7 @@ const char TopLineEmptyFile[] = "THIS FILE IS NOT VALID YET";
+@@ -53,6 +63,7 @@ const char TopLineEmptyFile[] = "THIS FILE IS NOT VALID YET";
  extern int8 IsQuickSave; // originally int
  
  bool SaveGameForPause(int);
@@ -8024,7 +8036,27 @@ index 0c228a6d55806ef44938eb6a5b22dda697759961..d6fc70007f4b89a0141bfe685d81aeb6
  
  const char* _psGetUserFilesFolder();
  
-@@ -111,7 +115,26 @@ C_PcSave::PopulateSlotInfo()
+@@ -44,6 +48,19 @@ C_PcSave::SaveSlot(int32 slot)
+ 	MakeValidSaveName(slot);
+ 	PcSaveHelper.nErrorCode = SAVESTATUS_SUCCESSFUL;
+ 	_psGetUserFilesFolder();
++#if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
++	if (ValidSaveName[0] != '\0') {
++#ifdef MISSION_REPLAY
++		if (!IsQuickSave)
++#endif
++			DoGameSpecificStuffBeforeSave();
++		if (SaveFileTransactionally(slot, ValidSaveName))
++			return true;
++		if (PcSaveHelper.nErrorCode == SAVESTATUS_SUCCESSFUL)
++			PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
++		return false;
++	}
++#endif
+ 	int file = CFileMgr::OpenFile(ValidSaveName, "wb");
+ 	if (file != 0) {
+ #ifdef MISSION_REPLAY
+@@ -111,7 +128,26 @@ C_PcSave::PopulateSlotInfo()
  		sprintf(savename, "%s%i%s", DefaultPCSaveFileName, i + 1, ".b");
  		int file = CFileMgr::OpenFile(savename, "rb");
  		if (file != 0) {

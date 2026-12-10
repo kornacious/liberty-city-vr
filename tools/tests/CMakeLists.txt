@@ -107,6 +107,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-visualization-debug
 	test-vr-comfort-presets
 	test-vr-crouch-view
+	test-vr-gameplay-polish
 	test-vr-haptic-profiles
 	test-vulkan-suballocator
 	test-vulkan-surface-pack

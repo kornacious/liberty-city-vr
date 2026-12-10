@@ -25,6 +25,7 @@
 #include "QuestAudio.h"
 #include "QuestHrtf.h"
 #include "VrComfortPresets.h"
+#include "VrComfortVignette.h"
 #include "VrStickResponse.h"
 #include "VrControllerProfiles.h"
 #include "StandaloneDeviceProfile.h"
@@ -155,11 +156,14 @@ androidgame::VrStickCrouchEnabled(void)
 
 // Rebuild the reference space around the pose being held now. Physical wheel
 // grabs belong to the basis being dropped, so they are released with it.
+extern void ResetQuestPhysicalCrouchBaseline(void);
+
 void
 androidgame::VrRecenterView(void)
 {
 	rw::vulkan::setFirstPersonAnchor(nil, 0.0f, 0, 0);
 	OculusVR::ResetQuestDrivingInteraction();
+	ResetQuestPhysicalCrouchBaseline();
 }
 static bool gVrMenuVisible;
 static bool gSettingsFromFrontend;
@@ -511,6 +515,13 @@ static int gQuestTurnSensitivityPercent = 100;
 static int gQuestHeadSteeringSensitivityPercent = 50;
 static int gQuestSnapTurnAngleDegrees = 30;
 static int gVrComfortPreset = VrComfortPresets::COMFORT_PRESET_STANDARD;
+static int gComfortVignette = 0;
+static int gComfortVignetteStrength = VrComfortVignette::kDefaultStrengthPercent;
+static int gSeatedMode = 0;
+static int gSeatedHeightOffsetCm = 0;
+static int gPhysicalCrouch = 1;
+static int gVirtualStock = 0;
+static int gAimSmoothing = 0;
 static int gStickDeadzonePercent = VrStickResponse::kDefaultDeadzonePercent;
 static int gStickResponseCurvePercent = VrStickResponse::kDefaultCurvePercent;
 static int gSouthpawMode = 0;
@@ -858,6 +869,8 @@ enum eVrWeaponsMenuItem {
 	VR_WEAPONS_SCOPE_AIM,
 	VR_WEAPONS_GRIP_LOCK,
 	VR_WEAPONS_DUAL_WIELD,
+	VR_WEAPONS_VIRTUAL_STOCK,
+	VR_WEAPONS_AIM_SMOOTHING,
 	VR_WEAPONS_CALIBRATION,
 	VR_WEAPONS_BACK,
 	VR_WEAPONS_ITEM_COUNT
@@ -922,6 +935,11 @@ enum eVrVehicleMenuItem {
 
 enum eVrLocomotionMenuItem {
 	VR_LOCOMOTION_COMFORT_PRESET = 0,
+	VR_LOCOMOTION_COMFORT_VIGNETTE,
+	VR_LOCOMOTION_VIGNETTE_STRENGTH,
+	VR_LOCOMOTION_SEATED_MODE,
+	VR_LOCOMOTION_SEATED_HEIGHT,
+	VR_LOCOMOTION_PHYSICAL_CROUCH,
 	VR_LOCOMOTION_MOVEMENT_ORIENTATION,
 	VR_LOCOMOTION_TURN_MODE,
 	VR_LOCOMOTION_TURN_SENSITIVITY,
@@ -1437,6 +1455,21 @@ LoadVrSettings(void)
 	gVrComfortPreset = int(VrComfortPresets::ClampPreset(GetPrivateProfileIntA("VR",
 		"ComfortPreset", int(VrComfortPresets::COMFORT_PRESET_STANDARD),
 		".\\vr_settings.ini")));
+	gComfortVignette = GetPrivateProfileIntA("VR", "ComfortVignette", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gComfortVignetteStrength = VrComfortVignette::ClampStrengthPercent(
+		(int)(int32)GetPrivateProfileIntA("VR", "ComfortVignetteStrength",
+			VrComfortVignette::kDefaultStrengthPercent, ".\\vr_settings.ini"));
+	gSeatedMode = GetPrivateProfileIntA("VR", "SeatedMode", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gSeatedHeightOffsetCm = clamp((int)(int32)GetPrivateProfileIntA("VR",
+		"SeatedHeightOffsetCm", 0, ".\\vr_settings.ini"), -40, 60);
+	gPhysicalCrouch = GetPrivateProfileIntA("VR", "PhysicalCrouch", 1,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gVirtualStock = GetPrivateProfileIntA("VR", "VirtualStock", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gAimSmoothing = GetPrivateProfileIntA("VR", "AimSmoothing", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gStickDeadzonePercent = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"StickDeadzonePercent", VrStickResponse::kDefaultDeadzonePercent,
 		".\\vr_settings.ini"),
@@ -2558,8 +2591,9 @@ CurrentMenuValueRepeats(void)
 			item != OculusVR::QUEST_VEHICLE_CAL_HAND;
 	}
 	if(gVrMenuPage == VR_MENU_PAGE_LOCOMOTION)
-		return gVrLocomotionSelection ==
-			VR_LOCOMOTION_TURN_SENSITIVITY;
+		return gVrLocomotionSelection == VR_LOCOMOTION_TURN_SENSITIVITY ||
+			gVrLocomotionSelection == VR_LOCOMOTION_VIGNETTE_STRENGTH ||
+			gVrLocomotionSelection == VR_LOCOMOTION_SEATED_HEIGHT;
 	if(gVrMenuPage == VR_MENU_PAGE_CONTROLS){
 		std::vector<VrControlsRow> rows;
 		BuildVrControlsRows(rows);
@@ -3445,7 +3479,13 @@ VrDebugUpdate(const PadInput &in)
 				if(weaponSetting >= 0 && weaponSetting <
 				   OculusVR::GetQuestWeaponSettingCount())
 					OculusVR::ToggleQuestWeaponSetting(weaponSetting);
-				else if(gVrWeaponsSelection == VR_WEAPONS_CALIBRATION){
+				else if(gVrWeaponsSelection == VR_WEAPONS_VIRTUAL_STOCK){
+					gVirtualStock = gVirtualStock ? 0 : 1;
+					SaveVrInteger("VirtualStock", gVirtualStock);
+				}else if(gVrWeaponsSelection == VR_WEAPONS_AIM_SMOOTHING){
+					gAimSmoothing = gAimSmoothing ? 0 : 1;
+					SaveVrInteger("AimSmoothing", gAimSmoothing);
+				}else if(gVrWeaponsSelection == VR_WEAPONS_CALIBRATION){
 					gVrMenuPage = VR_MENU_PAGE_CALIBRATION;
 					gVrCalibrationSelection = 0;
 					gVrCalibrationGroup = -1;
@@ -4118,6 +4158,28 @@ VrDebugUpdate(const PadInput &in)
 				ApplyVrComfortPreset(next);
 				break;
 			}
+			case VR_LOCOMOTION_COMFORT_VIGNETTE:
+				gComfortVignette = gComfortVignette ? 0 : 1;
+				SaveVrInteger("ComfortVignette", gComfortVignette);
+				break;
+			case VR_LOCOMOTION_VIGNETTE_STRENGTH:
+				gComfortVignetteStrength = VrComfortVignette::ClampStrengthPercent(
+					gComfortVignetteStrength + direction * 5);
+				SaveVrInteger("ComfortVignetteStrength", gComfortVignetteStrength);
+				break;
+			case VR_LOCOMOTION_SEATED_MODE:
+				gSeatedMode = gSeatedMode ? 0 : 1;
+				SaveVrInteger("SeatedMode", gSeatedMode);
+				break;
+			case VR_LOCOMOTION_SEATED_HEIGHT:
+				gSeatedHeightOffsetCm = clamp(
+					gSeatedHeightOffsetCm + direction * 2, -40, 60);
+				SaveVrInteger("SeatedHeightOffsetCm", gSeatedHeightOffsetCm);
+				break;
+			case VR_LOCOMOTION_PHYSICAL_CROUCH:
+				gPhysicalCrouch = gPhysicalCrouch ? 0 : 1;
+				SaveVrInteger("PhysicalCrouch", gPhysicalCrouch);
+				break;
 			case VR_LOCOMOTION_MOVEMENT_ORIENTATION:
 				// BODY ignores physical rotation: a standing player who turns
 				// around and pushes forward walks the way they used to face.
@@ -4853,6 +4915,10 @@ DrawQuestWeaponsPage(void)
 		OculusVR::IsQuestDualWieldEligible(dualType) ? GetVrWeaponName(dualType) : "",
 		OculusVR::IsQuestDualWieldEligible(dualType) ?
 			(OculusVR::IsQuestDualWieldEnabled(dualType) ? "ON" : "OFF") : "UNAVAILABLE");
+	snprintf(rows[VR_WEAPONS_VIRTUAL_STOCK], sizeof(rows[0]),
+		"VIRTUAL SHOULDER STOCK  < %s >", gVirtualStock ? "ON" : "OFF");
+	snprintf(rows[VR_WEAPONS_AIM_SMOOTHING], sizeof(rows[0]),
+		"TWO-HAND AIM SMOOTHING  < %s >", gAimSmoothing ? "ON" : "OFF");
 	strcpy(rows[VR_WEAPONS_CALIBRATION], "WEAPON CALIBRATION  < OPEN >");
 	strcpy(rows[VR_WEAPONS_BACK], "BACK TO SETTINGS");
 	int visibleRow = 0;
@@ -4861,7 +4927,7 @@ DrawQuestWeaponsPage(void)
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(!IsMenuItemVisible(VR_MENU_PAGE_WEAPONS, item)) continue;
 #endif
-		DrawFullVrMenuRow(rows[item], 170+visibleRow++*49, 3,
+		DrawFullVrMenuRow(rows[item], 160+visibleRow++*41, 3,
 			item == gVrWeaponsSelection);
 	}
 }
@@ -5704,6 +5770,16 @@ DrawQuestLocomotionPage(void)
 	snprintf(rows[VR_LOCOMOTION_COMFORT_PRESET], sizeof(rows[0]),
 		"COMFORT PRESET  < %s >",
 		VrComfortPresets::ComfortPresetName(VrComfortPresets::ClampPreset(gVrComfortPreset)));
+	snprintf(rows[VR_LOCOMOTION_COMFORT_VIGNETTE], sizeof(rows[0]),
+		"COMFORT VIGNETTE  < %s >", gComfortVignette ? "ON" : "OFF");
+	snprintf(rows[VR_LOCOMOTION_VIGNETTE_STRENGTH], sizeof(rows[0]),
+		"VIGNETTE STRENGTH  < %d%% >", gComfortVignetteStrength);
+	snprintf(rows[VR_LOCOMOTION_SEATED_MODE], sizeof(rows[0]),
+		"SEATED MODE (+35 CM)  < %s >", gSeatedMode ? "ON" : "OFF");
+	snprintf(rows[VR_LOCOMOTION_SEATED_HEIGHT], sizeof(rows[0]),
+		"HEIGHT OFFSET  < %+d CM >", gSeatedHeightOffsetCm);
+	snprintf(rows[VR_LOCOMOTION_PHYSICAL_CROUCH], sizeof(rows[0]),
+		"PHYSICAL IRL CROUCH  < %s >", gPhysicalCrouch ? "ON" : "OFF");
 	snprintf(rows[VR_LOCOMOTION_MOVEMENT_ORIENTATION], sizeof(rows[0]),
 		"MOVEMENT DIRECTION  < %s >",
 		gQuestMovementOrientation ==
@@ -5746,11 +5822,24 @@ DrawQuestLocomotionPage(void)
 	strcpy(rows[VR_LOCOMOTION_RECENTER], "RECENTER VIEW");
 	snprintf(rows[VR_LOCOMOTION_BORDERS], sizeof(rows[0]), "CINEMA SCREEN BORDERS  < %s >", CMenuManager::m_PrefsCutsceneBorders ? "ON" : "OFF");
 	strcpy(rows[VR_LOCOMOTION_BACK], "BACK TO SETTINGS");
+	std::vector<int> visibleItems;
+	visibleItems.reserve(VR_LOCOMOTION_ITEM_COUNT);
+	int selectedVisibleIndex = 0;
 	for(int item = 0; item < VR_LOCOMOTION_ITEM_COUNT; item++){
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(!IsMenuItemVisible(VR_MENU_PAGE_LOCOMOTION, item)) continue;
 #endif
-		DrawFullVrMenuRow(rows[item], 146+item*35, 3,
+		if(item == gVrLocomotionSelection)
+			selectedVisibleIndex = static_cast<int>(visibleItems.size());
+		visibleItems.push_back(item);
+	}
+	const int total = static_cast<int>(visibleItems.size());
+	const int visibleWindow = 12;
+	const int first = gNativeSettingsPage ? 0 : (selectedVisibleIndex / visibleWindow) * visibleWindow;
+	const int last = gNativeSettingsPage ? total : Min(total, first + visibleWindow);
+	for(int idx = first; idx < last; ++idx){
+		const int item = visibleItems[idx];
+		DrawFullVrMenuRow(rows[item], 154 + (idx - first) * 41, 2,
 			item == gVrLocomotionSelection);
 	}
 	// The one setting a standing player can be hurt by without knowing why.
@@ -5758,6 +5847,13 @@ DrawQuestLocomotionPage(void)
 		DrawVrMenuText(
 			"BODY IGNORES PHYSICAL TURNS - PRESS A TO REACH IT",
 			VR_MENU_WIDTH/2, 668, 2, 255, 205, 90);
+	else if(!gNativeSettingsPage && total > visibleWindow){
+		char pageBuf[32];
+		snprintf(pageBuf, sizeof(pageBuf), "PAGE %d / %d",
+			(first / visibleWindow) + 1,
+			(total + visibleWindow - 1) / visibleWindow);
+		DrawVrMenuText(pageBuf, VR_MENU_WIDTH/2, 668, 2, 255, 205, 90);
+	}
 	DrawVrMenuText(
 		"LEFT STICK SELECT   L2 PREVIOUS   R2 OR A NEXT   B BACK",
 		VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
@@ -7565,19 +7661,78 @@ ApplyVrComfortPreset(int presetId)
 	const VrComfortPresets::ComfortPresetId clamped = VrComfortPresets::ClampPreset(presetId);
 	const VrComfortPresets::ComfortPresetValues p = VrComfortPresets::GetComfortPreset(clamped);
 	gVrComfortPreset = int(clamped);
+	gSeatedMode = p.seatedMode ? 1 : 0;
 	gQuestTurnMode = p.snapTurn ? QUEST_TURN_SNAP : QUEST_TURN_SMOOTH;
 	if(p.snapTurnDegrees >= 15 && p.snapTurnDegrees <= 90)
 		gQuestSnapTurnAngleDegrees = p.snapTurnDegrees;
+	if(p.smoothTurnSpeed > 0)
+		gQuestTurnSensitivityPercent = clamp(p.smoothTurnSpeed * 2, 25, 300);
+	gComfortVignette = p.vignetteEnabled ? 1 : 0;
+	gComfortVignetteStrength = VrComfortVignette::ClampStrengthPercent(p.vignetteStrengthPercent);
+	OculusVR::SetQuestPhysicalDrivingEnabled(p.physicalDriving);
 	gQuestMovementOrientation = p.bodyRelativeMovement ?
 		QUEST_MOVEMENT_ORIENTATION_BODY : QUEST_MOVEMENT_ORIENTATION_HEAD;
 	LoadPersistentCutsceneModeSettings();
 	gCutsceneMode = p.immersiveCutscenes ? 1 : 0;
 	SavePersistentCutsceneModeSettings();
 	SaveVrInteger("ComfortPreset", gVrComfortPreset);
+	SaveVrInteger("SeatedMode", gSeatedMode);
 	SaveVrInteger("TurnMode", gQuestTurnMode);
 	SaveVrInteger("SnapTurnAngleDegrees", gQuestSnapTurnAngleDegrees);
+	SaveVrInteger("TurnSensitivityPercent", gQuestTurnSensitivityPercent);
+	SaveVrInteger("ComfortVignette", gComfortVignette);
+	SaveVrInteger("ComfortVignetteStrength", gComfortVignetteStrength);
 	SaveVrInteger("MovementOrientation", gQuestMovementOrientation);
 	SaveVrInteger("CutsceneMode", gCutsceneMode);
+}
+
+bool
+VrComfortVignetteEnabled(void)
+{
+	LoadVrSettings();
+	return gComfortVignette != 0;
+}
+
+int
+VrComfortVignetteStrengthPercent(void)
+{
+	LoadVrSettings();
+	return VrComfortVignette::ClampStrengthPercent(gComfortVignetteStrength);
+}
+
+bool
+VrSeatedModeEnabled(void)
+{
+	LoadVrSettings();
+	return gSeatedMode != 0;
+}
+
+float
+VrSeatedHeightOffsetMeters(void)
+{
+	LoadVrSettings();
+	return clamp(gSeatedHeightOffsetCm, -40, 60) * 0.01f;
+}
+
+bool
+VrPhysicalCrouchEnabled(void)
+{
+	LoadVrSettings();
+	return gPhysicalCrouch != 0;
+}
+
+bool
+VrVirtualStockEnabled(void)
+{
+	LoadVrSettings();
+	return gVirtualStock != 0;
+}
+
+bool
+VrAimSmoothingEnabled(void)
+{
+	LoadVrSettings();
+	return gAimSmoothing != 0;
 }
 
 int
@@ -7684,6 +7839,13 @@ static const Control controls[]={
 {"DrivingGripToggle",0,1,false,[](){LoadVrSettings();return gDrivingGripToggle;},[](int value){gDrivingGripToggle=value!=0?1:0;}},
 {"ForegripToggle",0,1,false,[](){LoadVrSettings();return gForegripToggle;},[](int value){gForegripToggle=value!=0?1:0;}},
 {"VehicleRemapping",0,1,false,[](){LoadVrSettings();return gVehicleRemapping;},[](int value){gVehicleRemapping=value!=0?1:0;}},
+{"ComfortVignette",0,1,false,[](){LoadVrSettings();return gComfortVignette;},[](int value){gComfortVignette=value!=0?1:0;}},
+{"ComfortVignetteStrength",0,100,false,[](){LoadVrSettings();return gComfortVignetteStrength;},[](int value){gComfortVignetteStrength=VrComfortVignette::ClampStrengthPercent(value);}},
+{"SeatedMode",0,1,false,[](){LoadVrSettings();return gSeatedMode;},[](int value){gSeatedMode=value!=0?1:0;}},
+{"SeatedHeightOffsetCm",-40,60,false,[](){LoadVrSettings();return gSeatedHeightOffsetCm;},[](int value){gSeatedHeightOffsetCm=clamp(value,-40,60);}},
+{"PhysicalCrouch",0,1,false,[](){LoadVrSettings();return gPhysicalCrouch;},[](int value){gPhysicalCrouch=value!=0?1:0;}},
+{"VirtualStock",0,1,false,[](){LoadVrSettings();return gVirtualStock;},[](int value){gVirtualStock=value!=0?1:0;}},
+{"AimSmoothing",0,1,false,[](){LoadVrSettings();return gAimSmoothing;},[](int value){gAimSmoothing=value!=0?1:0;}},
 };count=sizeof(controls)/sizeof(*controls);return controls;
 }
 void ApplySideEffects(){

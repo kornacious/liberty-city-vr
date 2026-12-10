@@ -377,6 +377,14 @@ void VrRecenterView(void);
 bool VrStickLookBehindEnabled(void);
 bool VrStickCrouchEnabled(void);
 bool VrCrouchJustDown(void);
+bool VrComfortVignetteEnabled(void);
+int VrComfortVignetteStrengthPercent(void);
+bool VrSeatedModeEnabled(void);
+float VrSeatedHeightOffsetMeters(void);
+bool VrPhysicalCrouchEnabled(void);
+bool VrPhysicalCrouchActive(void);
+bool VrVirtualStockEnabled(void);
+bool VrAimSmoothingEnabled(void);
 float VrTheaterAspectRatio(void);
 
 // One iteration of the game's gGameState machine, including rsIDLE. Must be

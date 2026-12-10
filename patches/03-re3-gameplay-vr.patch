@@ -2445,7 +2445,7 @@ index ef87796..766b84a 100644
  					groupToSet = ASSOCGRP_PLAYER;
  				} else {
  					groupToSet = ASSOCGRP_PLAYER2ARMED;
-@@ -1007,15 +1302,530 @@ CPlayerPed::ProcessAnimGroups(void)
+@@ -1007,15 +1302,542 @@ CPlayerPed::ProcessAnimGroups(void)
  	}
  }
  
@@ -2859,15 +2859,21 @@ index ef87796..766b84a 100644
 +		QuestWeaponTiming::Cadence &vrCadence =
 +			QuestDualWield::Clock(vrWeaponType, OculusVR::IsQuestDualWieldEnabled(vrWeaponType),
 +				OculusVR::GetHeldWeaponCopy(hand));
-+		bool vrNeedsManualReload =
++		const bool vrManualReloadWeapon =
 +			OculusVR::ShouldUseManualReload() &&
-+			OculusVR::IsManualReloadWeaponType(vrWeaponType) &&
++			OculusVR::IsManualReloadWeaponType(vrWeaponType);
++		bool vrNeedsManualReload =
++			vrManualReloadWeapon &&
 +			vrHeldWeapon.m_nAmmoInClip <= 0 &&
 +			vrHeldWeapon.m_nAmmoTotal > 0;
++		const bool vrCanManualReload =
++			vrManualReloadWeapon &&
++			vrHeldWeapon.m_nAmmoInClip < vrWeaponInfo->m_nAmountofAmmunition &&
++			vrHeldWeapon.m_nAmmoTotal > vrHeldWeapon.m_nAmmoInClip;
 +		OculusVR::SetManualReloadWeaponState(hand, heldSlot,
-+			vrWeaponType, vrNeedsManualReload);
-+		if(vrNeedsManualReload && OculusVR::ConsumeManualReloadRequest(
-+		   hand, heldSlot, vrWeaponType)){
++			vrWeaponType, vrNeedsManualReload || vrCanManualReload);
++		if((vrNeedsManualReload || vrCanManualReload) &&
++		   OculusVR::ConsumeManualReloadRequest(hand, heldSlot, vrWeaponType)){
 +			// m_nAmmoTotal already includes the remaining reserve. Reload only
 +			// transfers min(total, capacity) into the clip; do not subtract ammo a
 +			// second time for the physical magazine.
@@ -2885,9 +2891,15 @@ index ef87796..766b84a 100644
 +		}
 +		// Never call CWeapon::Fire with an empty physical magazine: the legacy
 +		// function immediately calls Reload(), bypassing the VR interaction.
-+		if(vrNeedsManualReload){
-+			vrCadence.Update(vrNow, false);
-+			continue;
++		if(vrNeedsManualReload || vrHeldWeapon.m_nAmmoInClip <= 0){
++			if(OculusVR::IsTrackedWeaponFireTriggerJustPressed(hand, vrWeaponType)){
++				OculusVR::NotifyTrackedWeaponDryFire(hand, vrWeaponType);
++				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
++			}
++			if(vrNeedsManualReload){
++				vrCadence.Update(vrNow, false);
++				continue;
++			}
 +		}
 +		bool vrAutomaticWeapon = vrWeaponType == WEAPONTYPE_COLT45 &&
 +			OculusVR::IsQuestPistolHoldToRepeatEnabled();

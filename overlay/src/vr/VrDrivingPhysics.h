@@ -1,0 +1,98 @@
+#pragma once
+#ifndef LIBERTYVR_VR_DRIVING_PHYSICS_H
+#define LIBERTYVR_VR_DRIVING_PHYSICS_H
+
+#include <algorithm>
+#include <cmath>
+
+namespace VrDrivingPhysics {
+
+// Smooth speed-proportional caster return torque for a released steering wheel.
+// Replaces instantaneous 0-degree snap with natural unwinding proportional to
+// vehicle speed (faster return while driving, gentle relaxation when stopped).
+inline float
+StepSteeringSelfCenter(float currentAngleRad, float maxAngleRad,
+                       float vehicleSpeedUnits, float dtSeconds)
+{
+	if(!std::isfinite(currentAngleRad) || !std::isfinite(maxAngleRad) || maxAngleRad <= 0.01f)
+		return 0.0f;
+	const float clamped = std::max(-maxAngleRad, std::min(maxAngleRad, currentAngleRad));
+	if(!std::isfinite(dtSeconds) || dtSeconds <= 0.0f)
+		return clamped;
+	const float dt = std::min(dtSeconds, 0.12f);
+	const float speed = std::isfinite(vehicleSpeedUnits) ? std::fabs(vehicleSpeedUnits) : 0.0f;
+	// GTA III car move speed is roughly 0..0.9 units/tick (~0..45 m/s).
+	// Base return rate 2.2 rad/s at rest, rising smoothly up to 8.5 rad/s at speed.
+	const float speedFactor = std::min(1.0f, speed / 0.55f);
+	const float rate = 2.2f + speedFactor * 6.3f;
+	const float next = clamped * std::exp(-rate * dt);
+	return std::fabs(next) < 0.008f ? 0.0f : next;
+}
+
+// Maps physical fore/aft yoke displacement (meters along vehicle forward axis
+// relative to the neutral grab position) onto normalized Dodo elevator pitch
+// in [-1, +1] (push forward -> positive/nose-down, pull back -> negative/nose-up).
+inline float
+ComputeDodoYokePitch(float forwardDeltaMeters,
+                     float deadzoneMeters = 0.025f,
+                     float maxTravelMeters = 0.16f)
+{
+	if(!std::isfinite(forwardDeltaMeters) || maxTravelMeters <= deadzoneMeters)
+		return 0.0f;
+	const float mag = std::fabs(forwardDeltaMeters);
+	if(mag <= deadzoneMeters)
+		return 0.0f;
+	const float norm = std::min(1.0f, (mag - deadzoneMeters) / (maxTravelMeters - deadzoneMeters));
+	return forwardDeltaMeters > 0.0f ? norm : -norm;
+}
+
+// Physical IRL crouch detector using HMD local eye height with hysteresis.
+// Tracks standing baseline height (automatically rising if the player stands
+// taller) and triggers crouch when dropping >= enterDropMeters below standing,
+// releasing cleanly once rising above -exitDropMeters.
+struct PhysicalCrouchDetector {
+	bool baselineValid = false;
+	bool crouching = false;
+	float standingHeightMeters = 1.60f;
+
+	static constexpr float kEnterDropMeters = 0.32f;
+	static constexpr float kExitDropMeters = 0.22f;
+
+	void Reset()
+	{
+		baselineValid = false;
+		crouching = false;
+	}
+
+	bool Update(float hmdLocalHeightMeters, bool enabled, bool seatedMode, bool inVehicle)
+	{
+		if(!enabled || seatedMode || inVehicle || !std::isfinite(hmdLocalHeightMeters)){
+			crouching = false;
+			return false;
+		}
+		if(!baselineValid){
+			standingHeightMeters = hmdLocalHeightMeters;
+			baselineValid = true;
+			crouching = false;
+			return false;
+		}
+		// Gently track upward standing height changes so slouching -> standing
+		// calibrates naturally without requiring manual recenter.
+		if(hmdLocalHeightMeters > standingHeightMeters)
+			standingHeightMeters = hmdLocalHeightMeters;
+
+		const float drop = standingHeightMeters - hmdLocalHeightMeters;
+		if(!crouching){
+			if(drop >= kEnterDropMeters)
+				crouching = true;
+		}else{
+			if(drop <= kExitDropMeters)
+				crouching = false;
+		}
+		return crouching;
+	}
+};
+
+} // namespace VrDrivingPhysics
+
+#endif

@@ -2,7 +2,7 @@
 #include <string>
 #include <atomic>
 namespace platform {
-void installNativeDiagnostics(std::atomic<const char*> *checkpoint);
+void installNativeDiagnostics(std::atomic<const char*> *checkpoint, const char *crashDirectory = nullptr);
 bool configureDesktop(const std::string &data,const std::string &user);
 void shutdownDesktop();
 bool exitRequested();

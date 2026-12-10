@@ -13,7 +13,8 @@ public sealed record PatchSummary(
 
 public sealed record PatchDirectoryReport(
     IReadOnlyList<PatchSummary> Patches,
-    IReadOnlyList<string> BaseSeriesOverlaps);
+    IReadOnlyList<string> BaseSeriesOverlaps,
+    IReadOnlyList<string> LayeredOverlayFiles);
 
 public sealed record DoctorCheckResult(string Name, bool Ok, string Detail);
 
@@ -27,6 +28,7 @@ public static partial class PatchSeriesTool
     public const string RenderingRwPatch = "02-re3-rendering-rw.patch";
     public const string GameplayVrPatch = "03-re3-gameplay-vr.patch";
     public const string AudioPatch = "04-re3-audio.patch";
+    public const string RenderDebugWorldPatch = "05-render-debug-world.patch";
 
     public static readonly string[] CanonicalBasePatches =
     [
@@ -34,6 +36,13 @@ public static partial class PatchSeriesTool
         RenderingRwPatch,
         GameplayVrPatch,
         AudioPatch,
+    ];
+
+    // Intentional layered patches applied on top of 01..04 (may touch files
+    // already patched in 01..04; tracked separately from base-series overlaps).
+    public static readonly string[] LayeredOverlayPatches =
+    [
+        RenderDebugWorldPatch,
     ];
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
@@ -168,7 +177,9 @@ public static partial class PatchSeriesTool
         var summaries = new List<PatchSummary>();
         var baseSeen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var overlaps = new List<string>();
+        var layeredOverlays = new List<string>();
         var canonicalSet = CanonicalBasePatches.ToHashSet(StringComparer.Ordinal);
+        var layeredSet = LayeredOverlayPatches.ToHashSet(StringComparer.Ordinal);
 
         foreach (var patchPath in Directory.GetFiles(patchesDirectory, "*.patch").Order(StringComparer.Ordinal))
         {
@@ -188,9 +199,17 @@ public static partial class PatchSeriesTool
                         baseSeen[file] = name;
                 }
             }
+            else if (layeredSet.Contains(name))
+            {
+                foreach (var file in files)
+                {
+                    if (baseSeen.TryGetValue(file, out var basePatch))
+                        layeredOverlays.Add($"{file} ({name} layered over {basePatch})");
+                }
+            }
         }
 
-        return new PatchDirectoryReport(summaries, overlaps);
+        return new PatchDirectoryReport(summaries, overlaps, layeredOverlays);
     }
 
     public static async Task CheckPatchSeriesAsync(
@@ -248,7 +267,8 @@ public static partial class PatchSeriesTool
             var report = AnalyzePatchDirectory(Path.Combine(repository, "patches"));
             var ok = report.Patches.Count > 0 && report.BaseSeriesOverlaps.Count == 0;
             var detail = $"{report.Patches.Count} patches, {report.Patches.Sum(p => p.FileCount)} file diffs" +
-                         (report.BaseSeriesOverlaps.Count > 0 ? $", {report.BaseSeriesOverlaps.Count} overlaps" : ", 0 base overlaps");
+                         (report.BaseSeriesOverlaps.Count > 0 ? $", {report.BaseSeriesOverlaps.Count} overlaps" : ", 0 base overlaps") +
+                         (report.LayeredOverlayFiles.Count > 0 ? $", {report.LayeredOverlayFiles.Count} tracked layered overlay diffs" : "");
             results.Add(new DoctorCheckResult("Patch series", ok, detail));
         }
 

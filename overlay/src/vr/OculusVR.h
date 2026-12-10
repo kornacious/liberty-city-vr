@@ -155,6 +155,7 @@ bool IsTrackedThrowablePreviewActive(int hand);
 void BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 	const CVector &direction);
 void EndTrackedWeaponFire();
+void NotifyTrackedWeaponDryFire(int hand, int weaponType);
 bool GetActiveTrackedWeaponAim(CVector *source, CVector *direction);
 // Where the held weapon points this frame, for anything that has to
 // know it is being aimed at.
@@ -213,6 +214,8 @@ void ApplyQuestVehicleButtonInput(CControllerState *state, bool blocked);
 bool IsVrRadioControlActive();
 bool ConsumeVrRadioChange();
 bool GetImmersiveCarSteering(CVehicle *car, float *steering);
+bool GetImmersivePlanePitch(CVehicle *vehicle, float *pitch);
+void SetQuestPhysicalDrivingEnabled(bool enabled);
 bool GetImmersiveBikeSteering(CVehicle *bike, float *steering);
 bool GetImmersiveBikeThrottle(CVehicle *bike, float *throttle);
 bool GetQuestBikeVisualSteerAngle(CVehicle *bike, float *angle);
