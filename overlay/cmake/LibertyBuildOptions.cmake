@@ -87,6 +87,15 @@ function(libertyvr_apply_build_options TARGET_NAME)
 		set(_is_linkable FALSE)
 	endif()
 
+	# Legacy re3 / RenderWare casts derived entity pointer addresses (CPlayerPed**,
+	# CVehicle**, CPed**, etc.) to CEntity** in CReference::RegisterReference /
+	# ResolveReferences and type-puns RwObject/RwV3d structs. Disable GCC/Clang
+	# strict-aliasing assumptions (matching MSVC) so optimizers cannot eliminate
+	# pointer restorations such as Players[PlayerInFocus].m_pPed = pPlayerPed.
+	if(NOT MSVC)
+		target_compile_options(${TARGET_NAME} PRIVATE -fno-strict-aliasing)
+	endif()
+
 	# Sanitizers
 	if(LIBERTYVR_ASAN)
 		if(MSVC)

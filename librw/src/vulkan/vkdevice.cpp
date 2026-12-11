@@ -4159,12 +4159,28 @@ setIm2DTransform(const float32 transform[16], float32 planeDistance,
 
 static bool32 gFirstPersonPositionLocked;
 static bool32 gFirstPersonHeightLocked;
+static float32 gSavedFirstPersonHeightLatch;
+static bool32 gSavedFirstPersonHeightLatchValid;
 
 void
 setFirstPersonHeightLocked(bool32 locked)
 {
-	if(locked || gFirstPersonHeightLocked) gvk.fpLatchedHeadPos[1]=gvk.headPosition[1];
-	gFirstPersonHeightLocked=locked;
+	if(locked){
+		if(!gFirstPersonHeightLocked){
+			gSavedFirstPersonHeightLatch = gvk.fpLatchedHeadPos[1];
+			gSavedFirstPersonHeightLatchValid = 1;
+		}
+		gvk.fpLatchedHeadPos[1] = gvk.headPosition[1];
+	}else if(gFirstPersonHeightLocked){
+		if(gSavedFirstPersonHeightLatchValid &&
+		   fabsf(gvk.headPosition[1] - gSavedFirstPersonHeightLatch) <= 1.5f){
+			gvk.fpLatchedHeadPos[1] = gSavedFirstPersonHeightLatch;
+		}else{
+			gvk.fpLatchedHeadPos[1] = gvk.headPosition[1];
+		}
+		gSavedFirstPersonHeightLatchValid = 0;
+	}
+	gFirstPersonHeightLocked = locked;
 }
 
 void
@@ -4172,8 +4188,10 @@ setFirstPersonPositionLocked(bool32 locked)
 {
 	// Capture the final downed/train sample when releasing the lock too, so
 	// movement during the lock cannot reappear as a roomscale jump on recovery.
-	if(locked || gFirstPersonPositionLocked)
+	if(locked || gFirstPersonPositionLocked){
 		memcpy(gvk.fpLatchedHeadPos, gvk.headPosition, sizeof(gvk.fpLatchedHeadPos));
+		gSavedFirstPersonHeightLatchValid = 0;
+	}
 	gFirstPersonPositionLocked = locked;
 }
 

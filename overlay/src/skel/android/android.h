@@ -384,6 +384,8 @@ float VrSeatedHeightOffsetMeters(void);
 bool VrPhysicalCrouchEnabled(void);
 bool VrPhysicalCrouchActive(void);
 float VrPhysicalCrouchDrop(void);
+bool VrButtonCrouchActive(void);
+void VrSetButtonCrouchActive(bool active);
 bool VrVirtualStockEnabled(void);
 bool VrAimSmoothingEnabled(void);
 float VrTheaterAspectRatio(void);

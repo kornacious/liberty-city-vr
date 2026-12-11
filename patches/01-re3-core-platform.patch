@@ -3057,6 +3057,48 @@ index b29c19ebe058c38f6d766a68d42dc371b140a708..7be22bfeca1296a5a22aaf9133755ddf
  		out.y = (CMenuManager::fMapCenterY - CMenuManager::fMapSize) + (2.0f - in.y) * CMenuManager::fMapSize * 2.0f / 4.0f;
  	} else
  #endif
+diff --git a/src/core/References.cpp b/src/core/References.cpp
+--- a/src/core/References.cpp
++++ b/src/core/References.cpp
+@@ -47,10 +47,15 @@ void
+ CEntity::ResolveReferences(void)
+ {
+ 	CReference *ref;
+ 	// clear pointers to this entity
+-	for(ref = m_pFirstReference; ref; ref = ref->next)
+-		if(*ref->pentity == this)
+-			*ref->pentity = nil;
++	for(ref = m_pFirstReference; ref; ref = ref->next){
++		CEntity *current = nil;
++		memcpy(&current, ref->pentity, sizeof(current));
++		if(current == this){
++			CEntity *cleared = nil;
++			memcpy(ref->pentity, &cleared, sizeof(cleared));
++		}
++	}
+ 	// free list
+ 	if(m_pFirstReference){
+ 		for(ref = m_pFirstReference; ref->next; ref = ref->next)
+@@ -68,7 +73,9 @@ CEntity::PruneReferences(void)
+ 	lastnextp = &m_pFirstReference;
+ 	for(ref = m_pFirstReference; ref; ref = next){
+ 		next = ref->next;
+-		if(*ref->pentity == this)
++		CEntity *current = nil;
++		memcpy(&current, ref->pentity, sizeof(current));
++		if(current == this)
+ 			lastnextp = &ref->next;
+ 		else{
+ 			*lastnextp = ref->next;
+@@ -87,7 +94,7 @@ CReferences::RemoveReferencesToPlayer(void)
+ #ifdef FIX_BUGS
+ 	if (FindPlayerPed()) {
+ 		CPlayerPed* pPlayerPed = FindPlayerPed();
+-		FindPlayerPed()->ResolveReferences();
++		pPlayerPed->ResolveReferences();
+ 		CWorld::Players[CWorld::PlayerInFocus].m_pPed = pPlayerPed;
+ 		pPlayerPed->RegisterReference((CEntity**)&CWorld::Players[CWorld::PlayerInFocus].m_pPed);
+ 	}
 diff --git a/src/core/Streaming.cpp b/src/core/Streaming.cpp
 index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb6b3ca3b2 100644
 --- a/src/core/Streaming.cpp

@@ -4,6 +4,7 @@
 namespace androidgame {
 bool VrUsesFixedButtonCrouch();
 bool VrPhysicalCrouchActive();
+void VrSetButtonCrouchActive(bool active);
 }
 // GTA III's ClearDuck is an NPC shooting transition, not a stand-up action.
 // Keep the animation, timer and camera's bIsDucking source in sync here.
@@ -20,15 +21,19 @@ static void ProcessQuestCrouch(CPlayerPed *player, CPad *pad)
 	const bool jumping = pad->JumpJustDown() || player->bIsInTheAir ||
 		player->m_nPedState == PED_JUMP;
 	if(player->bIsDucking){
-		if(physical){
-			// Physical IRL crouch holds duck continuously until the player stands up.
-			player->m_duckTimer = CTimer::GetTimeInMilliseconds() + 60000;
-			return;
-		}
 		if(sPhysicalCrouchOwned){
+			androidgame::VrSetButtonCrouchActive(false);
+			if(physical){
+				// Physical IRL crouch holds duck continuously until the player stands up.
+				player->m_duckTimer = CTimer::GetTimeInMilliseconds() + 60000;
+				return;
+			}
 			// Player stood back up physically: clear duck cleanly.
 			sPhysicalCrouchOwned = false;
 		}else{
+			// Dedicated button crouch owns the crouch state: ignore physical crouch
+			// so bending down IRL cannot stack additional crouching or hijack stand-up.
+			androidgame::VrSetButtonCrouchActive(true);
 			if(fixed && !pressed){player->m_duckTimer=CTimer::GetTimeInMilliseconds()+60000;return;}
 			if(!pressed && !moving && !jumping)
 				return;
@@ -45,21 +50,28 @@ static void ProcessQuestCrouch(CPlayerPed *player, CPad *pad)
 		player->bIsDucking = false;
 		player->bCrouchWhenShooting = false;
 		player->m_duckTimer = 0;
-	}else if(physical && !jumping &&
-	         player->m_nMoveState != PEDMOVE_SPRINT && !player->InVehicle()){
-		// Mark gameplay duck state without launching the binary ANIM_STD_DUCK_DOWN
-		// combat-kneel clip: continuous body/leg IK drives posture smoothly across
-		// the full crouch range on both Classic and Original Xbox skeletons.
-		sPhysicalCrouchOwned = true;
-		player->bCrouchWhenShooting = false;
-		player->bIsDucking = true;
-		player->m_duckTimer = CTimer::GetTimeInMilliseconds() + 60000;
-	}else if(pressed && (fixed || !moving) && !jumping &&
-	         player->m_nMoveState != PEDMOVE_SPRINT && !player->InVehicle()){
+		androidgame::VrSetButtonCrouchActive(false);
+	}else{
 		sPhysicalCrouchOwned = false;
-		player->bCrouchWhenShooting = false;
-		player->m_duckTimer = 0;
-		player->SetDuck(60000);
+		androidgame::VrSetButtonCrouchActive(false);
+		if(pressed && (fixed || !moving) && !jumping &&
+		   player->m_nMoveState != PEDMOVE_SPRINT && !player->InVehicle()){
+			sPhysicalCrouchOwned = false;
+			androidgame::VrSetButtonCrouchActive(true);
+			player->bCrouchWhenShooting = false;
+			player->m_duckTimer = 0;
+			player->SetDuck(60000);
+		}else if(physical && !jumping &&
+		         player->m_nMoveState != PEDMOVE_SPRINT && !player->InVehicle()){
+			// Mark gameplay duck state without launching the binary ANIM_STD_DUCK_DOWN
+			// combat-kneel clip: continuous body/leg IK drives posture smoothly across
+			// the full crouch range on both Classic and Original Xbox skeletons.
+			sPhysicalCrouchOwned = true;
+			androidgame::VrSetButtonCrouchActive(false);
+			player->bCrouchWhenShooting = false;
+			player->bIsDucking = true;
+			player->m_duckTimer = CTimer::GetTimeInMilliseconds() + 60000;
+		}
 	}
 }
 #endif

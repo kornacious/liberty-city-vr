@@ -111,6 +111,7 @@ static bool gForegroundApp = true;
 static VrKnockdownView gKnockdownView;
 static VrCrouchView gCrouchView;
 static VrDrivingPhysics::PhysicalCrouchDetector gPhysicalCrouch;
+static bool gButtonCrouchActive = false;
 static float gComfortVignetteCurrent = 0.0f;
 static uint32 gComfortVignetteLastMs = 0;
 static float gComfortVignetteLastYaw = 0.0f;
@@ -120,18 +121,31 @@ void
 ResetQuestPhysicalCrouchBaseline(void)
 {
 	gPhysicalCrouch.Reset();
+	gButtonCrouchActive = false;
+}
+
+bool
+androidgame::VrButtonCrouchActive(void)
+{
+	return gButtonCrouchActive;
+}
+
+void
+androidgame::VrSetButtonCrouchActive(bool active)
+{
+	gButtonCrouchActive = active;
 }
 
 bool
 androidgame::VrPhysicalCrouchActive(void)
 {
-	return gPhysicalCrouch.crouching;
+	return !gButtonCrouchActive && gPhysicalCrouch.crouching;
 }
 
 float
 androidgame::VrPhysicalCrouchDrop(void)
 {
-	return gPhysicalCrouch.crouchDropMeters;
+	return gButtonCrouchActive ? 0.0f : gPhysicalCrouch.crouchDropMeters;
 }
 static int gKnockdownTilt = -1;
 static int gImmersiveFallView = -1;
@@ -1697,12 +1711,14 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		((trainPassenger && (player->InVehicle() ||
 		  (ModelSets::IsModernActive() && playerVehicleState==PED_EXIT_TRAIN))) ||
 		 xboxCarEntry || (xboxKnockdown && androidgame::VrXboxKnockdownLockEnabled()))));
-	// Height locking is strictly for Xbox fixed button crouch. Never lock HMD
+	// Height locking is strictly for dedicated button crouch (on both Classic
+	// and Original Xbox rigs) so physically crouching while button-crouched
+	// cannot stack additional downward camera/body movement. Never lock HMD
 	// height during physical IRL crouch or standing back up drags the world
 	// along with the player and traps the crouch state.
 	rw::vulkan::setFirstPersonHeightLocked(wantFirstPerson && !thirdPersonVehicle &&
-		ModelSets::IsModernActive() && !player->InVehicle() &&
-		player->bIsDucking && !androidgame::VrPhysicalCrouchActive() && !xboxKnockdown);
+		!player->InVehicle() &&
+		player->bIsDucking && androidgame::VrButtonCrouchActive() && !xboxKnockdown);
 
 	// A cinematic cutscene is rendered in stereo from the director camera.
 	// It has to go through the same first-person machinery as gameplay:
@@ -2739,13 +2755,18 @@ CapturePad(RwInt32 padID)
 	}
 	// Update IRL physical crouch from raw physical HMD play-space eye height
 	// (immune to anchor crouch offsets, height locks, stairs, and slopes).
+	// Suppress physical crouch while dedicated button crouch is active so
+	// button crouch cannot stack with additional physical crouching.
 	{
+		CPlayerPed *crouchPlayer = FindPlayerPed();
+		if(!onFootGameplay || !crouchPlayer || !crouchPlayer->bIsDucking)
+			gButtonCrouchActive = false;
 		float rawHeadPos[3];
 		if(onFootGameplay &&
 		   rw::vulkan::getHeadPosePosition(rawHeadPos)){
 			gPhysicalCrouch.Update(
 				rawHeadPos[1],
-				androidgame::VrPhysicalCrouchEnabled(),
+				androidgame::VrPhysicalCrouchEnabled() && !gButtonCrouchActive,
 				androidgame::VrSeatedModeEnabled(),
 				vehicle != nil);
 		}else{
