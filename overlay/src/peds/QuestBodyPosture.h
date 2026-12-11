@@ -242,9 +242,9 @@ public:
 		if(swing<0){
 			CVector error[2]={native[0]-position[0],native[1]-position[1]};
 			error[0].z=error[1].z=0;
-			if(error[0].MagnitudeSqr()<.0144f && error[1].MagnitudeSqr()<.0144f) return;
+			if(error[0].MagnitudeSqr()<.0225f && error[1].MagnitudeSqr()<.0225f) return;
 			swing=nextFoot;elapsed=0;stepStart=position[swing];
-			stepEnd=native[swing]+Unit(error[swing],CVector(0,0,0))*.04f;
+			stepEnd=native[swing];
 			orientationValid[swing]=false;
 		}
 		elapsed+=Bounded(seconds,0,.05f);

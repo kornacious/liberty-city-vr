@@ -54,6 +54,7 @@ static bool VrGetViewBasis(float *p,float *r,float*,float *f){if(!tracking)retur
 static bool VrGetOnFootBodyAnchor(float *p){p[0]=anchor.x;p[1]=anchor.y;p[2]=anchor.z;return true;}
 static bool VrGetOnFootSkeletonHead(float *p){p[0]=skeletonHead.x;p[1]=skeletonHead.y;p[2]=skeletonHead.z;return headTargetAvailable;}
 static void VrGetXboxHeadOffset(float *f,float *u,float *r){const CVector fit=fixedEyeFit?CVector(.02f,.06f,.08f):anchor-skeletonHead;*f=fit.y;*u=fit.z;*r=fit.x;}
+static bool VrPhysicalCrouchActive(){return false;}
 }
 #include "body-posture-runtime.inc"
 int main(){

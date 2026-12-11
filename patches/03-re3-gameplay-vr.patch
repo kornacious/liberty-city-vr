@@ -197,7 +197,16 @@ diff --git a/src/control/GameLogic.cpp b/src/control/GameLogic.cpp
 index 19e0f83da1b90e415dcbff88bc1c10b0a931b48f..7de6b970b572a15b3587ffde8a8e24f0141db75f 100644
 --- a/src/control/GameLogic.cpp
 +++ b/src/control/GameLogic.cpp
-@@ -89,7 +89,11 @@ CGameLogic::Update()
+@@ -72,6 +72,8 @@ CGameLogic::Update()
+ 	if (CCutsceneMgr::IsCutsceneProcessing()) return;
+ 
+ 	CPlayerInfo &pPlayerInfo = CWorld::Players[CWorld::PlayerInFocus];
++	if (!pPlayerInfo.m_pPed)
++		return;
+ 	switch (pPlayerInfo.m_WBState) {
+ 	case WBSTATE_PLAYING:
+ 		if (pPlayerInfo.m_pPed->m_nPedState == PED_DEAD) {
+@@ -89,7 +91,11 @@ CGameLogic::Update()
  #else
  		if ((CTimer::GetTimeInMilliseconds() - pPlayerInfo.m_nWBTime > 0x800) && (CTimer::GetPreviousTimeInMilliseconds() - pPlayerInfo.m_nWBTime <= 0x800)) {
  #endif
@@ -692,6 +701,15 @@ index 14f52abb109ce525d842191f91fcd5b3aec80e81..5ae0813f7434265111e17a74b9c9c82f
  #ifdef MISSION_REPLAY
  		if (m_bMissionFlag) {
  			CPlayerInfo* pPlayerInfo = &CWorld::Players[CWorld::PlayerInFocus];
+@@ -1874,7 +1894,7 @@ int8 CRunningScript::ProcessCommands100To199(int32 command)
+ 	{
+ 		CollectParameters(&m_nIp, 1);
+ 		CPed* ped = CPools::GetPedPool()->GetAt(ScriptParams[0]);
+-		if (ped) {
++		if (ped && !ped->IsPlayer()) {
+ 			if (ped->InVehicle()) {
+ 				if (ped->m_pMyVehicle->pDriver == ped) {
+ 					ped->m_pMyVehicle->RemoveDriver();
 diff --git a/src/control/Script.h b/src/control/Script.h
 index 11f3864aa4dd19b68d7a9add36b0143cbda5266a..0acb9c72e7dfd5d9e51f46f2f7e3a1211ad2b321 100644
 --- a/src/control/Script.h
@@ -766,7 +784,20 @@ diff --git a/src/control/Script3.cpp b/src/control/Script3.cpp
 index f2a71d483c23702c0fb4e7a3fc31a8fe7eabfdee..385e67970f84f32c8e21cd94a50844047e1e9377 100644
 --- a/src/control/Script3.cpp
 +++ b/src/control/Script3.cpp
-@@ -2303,6 +2303,7 @@ int8 CRunningScript::ProcessCommands700To799(int32 command)
+@@ -1864,9 +1864,9 @@ int8 CRunningScript::ProcessCommands700To799(int32 command)
+ 	case COMMAND_IS_PLAYER_IN_TAXI:
+ 	{
+ 		CollectParameters(&m_nIp, 1);
+-		CPed* pPed = CWorld::Players[ScriptParams[0]].m_pPed;
+-		script_assert(pPed);
+-		UpdateCompareFlag(pPed->bInVehicle && pPed->m_pMyVehicle->IsTaxi());
++		const int32 playerIdx = ScriptParams[0];
++		CPed* pPed = (playerIdx >= 0 && playerIdx < NUMPLAYERS) ? CWorld::Players[playerIdx].m_pPed : nil;
++		UpdateCompareFlag(pPed != nil && pPed->bInVehicle && pPed->m_pMyVehicle != nil && pPed->m_pMyVehicle->IsTaxi());
+ 		return 0;
+ 	}
+ 	case COMMAND_IS_PLAYER_SHOOTING:
+@@ -2303,6 +2304,7 @@ int8 CRunningScript::ProcessCommands700To799(int32 command)
  		strncpy(CStats::LastMissionPassedName, name, KEY_LENGTH_IN_SCRIPT);
  		++CStats::MissionsPassed;
  		CStats::CheckPointReachedSuccessfully();
@@ -787,6 +818,15 @@ index 4e798be3bbc15691f8687494dee755266b0f9e06..6ee35417971780f94665174141a4d716
  #include "Messages.h"
  #include "ParticleObject.h"
  #include "PedRoutes.h"
+@@ -570,7 +572,7 @@ int8 CRunningScript::ProcessCommands800To899(int32 command)
+ 	{
+ 		CollectParameters(&m_nIp, 1);
+ 		CPed* pPed = CPools::GetPedPool()->GetAt(ScriptParams[0]);
+-		if (pPed && pPed->CharCreatedBy == MISSION_CHAR){
++		if (pPed && !pPed->IsPlayer() && pPed->CharCreatedBy == MISSION_CHAR){
+ 			CWorld::RemoveReferencesToDeletedObject(pPed);
+ 			if (pPed->bInVehicle){
+ 				if (pPed->m_pMyVehicle){
 @@ -1942,6 +1944,13 @@ int8 CRunningScript::ProcessCommands900To999(int32 command)
  		return 0;
  	}
@@ -813,6 +853,41 @@ index ce5fa4ba2f23f896a0adb3aefa2c82142a8dc519..875a3169bafc1b43be6d129b256363c8
  	script_assert(m_nStackPointer > 0);
  	while (m_nStackPointer > 1)
  		--m_nStackPointer;
+@@ -2201,14 +2202,24 @@ void CTheScripts::ClearSpaceForMissionEntity(CVector pos, CEntity* pEntity)
+ 			if (pVehicle->bIsLocked || !pVehicle->CanBeDeleted())
+ 				break;
+ 			if (pVehicle->pDriver) {
+-				CPopulation::RemovePed(pVehicle->pDriver);
++				if (pVehicle->pDriver->IsPlayer()) {
++					pVehicle->pDriver->bInVehicle = false;
++					pVehicle->pDriver->m_pMyVehicle = nil;
++				} else {
++					CPopulation::RemovePed(pVehicle->pDriver);
++				}
+ 				pVehicle->pDriver = nil;
+ 			}
+ 			for (int i = 0; i < pVehicle->m_nNumMaxPassengers; i++) {
+ 				if (pVehicle->pPassengers[i]) {
+-					CPopulation::RemovePed(pVehicle->pPassengers[i]);
++					if (pVehicle->pPassengers[i]->IsPlayer()) {
++						pVehicle->pPassengers[i]->bInVehicle = false;
++						pVehicle->pPassengers[i]->m_pMyVehicle = nil;
++					} else {
++						CPopulation::RemovePed(pVehicle->pPassengers[i]);
++					}
+ 					pVehicle->pPassengers[i] = 0;
+ 					pVehicle->m_nNumPassengers--;
+ 				}
+ 			}
+ 			CCarCtrl::RemoveFromInterestingVehicleList(pVehicle);
+@@ -2481,6 +2492,6 @@ void CTheScripts::CleanUpThisPed(CPed* pPed)
+ void CTheScripts::CleanUpThisPed(CPed* pPed)
+ {
+-	if (!pPed)
++	if (!pPed || pPed->IsPlayer())
+ 		return;
+ 	if (pPed->CharCreatedBy != MISSION_CHAR)
+ 		return;
 diff --git a/src/control/ScriptDebug.cpp b/src/control/ScriptDebug.cpp
 index 9eb3dffb9004fe488cc8f808e958334d20826e9d..adbadeb149f7c2c17c255a755fec6bae5e62a46b 100644
 --- a/src/control/ScriptDebug.cpp
@@ -1139,7 +1214,15 @@ index 4f4a344312e1af85a7634eb155fd4b903ca9acc2..e8d180733fd7ca6af95343bc99984ffc
  
  #ifdef VC_PED_PORTS
  	// Situation of entering car as a driver while there is already a driver exiting atm.
-@@ -4842,9 +4951,15 @@ CPed::PreRender(void)
+@@ -4679,5 +4788,7 @@ bool
+ CPed::CanBeDeleted(void)
+ {
++	if (IsPlayer())
++		return false;
+ 	if (bInVehicle)
+ 		return false;
+ 
+@@ -4842,9 +4953,15 @@ CPed::PreRender(void)
  		CTimeCycle::m_fShadowFrontX[CTimeCycle::m_CurrentStoredValue], CTimeCycle::m_fShadowFrontY[CTimeCycle::m_CurrentStoredValue],
  		CTimeCycle::m_fShadowSideX[CTimeCycle::m_CurrentStoredValue], CTimeCycle::m_fShadowSideY[CTimeCycle::m_CurrentStoredValue]);
  
@@ -3351,7 +3434,15 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..52ae0fab57cd84342ad15f57faec86a7
  
  	LoadPedGroups();
  	DealWithZoneChange(LEVEL_COMMERCIAL, LEVEL_INDUSTRIAL, true);
-@@ -427,16 +565,26 @@ CPopulation::Update()
+@@ -120,5 +258,7 @@ void
+ CPopulation::RemovePed(CPed *ent)
+ {
++	if (!ent || ent->IsPlayer())
++		return;
+ 	CWorld::Remove((CEntity*)ent);
+ 	delete ent;
+ }
+@@ -427,16 +567,26 @@ CPopulation::Update()
  			if (--m_CountDownToPedsAtStart == 0)
  				GeneratePedsAtStartOfGame();
  		} else {
@@ -3554,7 +3645,15 @@ index 5c80702fd0c1849866d44d70494caa32f5040a94..52ae0fab57cd84342ad15f57faec86a7
  	if (frame == 1) {
  		int movedVehicleCount = 0;
  		int poolSize = CPools::GetVehiclePool()->GetSize();
-@@ -939,6 +1148,8 @@ CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
+@@ -921,6 +1132,6 @@ CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
+ 				// Level 0 is transition zones, and we don't wanna touch peds on transition zones.
+ 				if (level != LEVEL_GENERIC && level != CCollision::ms_collisionInMemory && pedPos.z > -4.0f) {
+-					if (ped->CanBeDeleted()) {
++					if (!ped->IsPlayer() && ped->CanBeDeleted()) {
+ 						CWorld::Remove(ped);
+ 						delete ped;
+ 					} else if (ped->m_nPedType != PEDTYPE_PLAYER1 && ped->m_nPedType != PEDTYPE_PLAYER2) {
+@@ -939,6 +1150,8 @@ CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
  			}
  		}
  	}
@@ -5189,7 +5288,27 @@ index 451f3a39f05c8e76035e998e91e0000ad2de6c2e..71822acbdf839877c47747017281edd8
  	if (!bCanBeDamaged)
  		return;
  	if (bOnlyDamagedByPlayer && (damagedBy != FindPlayerPed() && damagedBy != FindPlayerVehicle()))
-@@ -995,9 +1009,21 @@ CVehicle::CanBeDeleted(void)
+@@ -963,15 +977,19 @@ CVehicle::CanBeDeleted(void)
+ 	if(pDriver){
++		if(pDriver->IsPlayer())
++			return false;
+ 		// This looks like it was inlined
+ 		if(pDriver->CharCreatedBy == MISSION_CHAR)
+ 			return false;
+ 		if(pDriver->GetPedState() != PED_DRIVING &&
+ 		   pDriver->GetPedState() != PED_DEAD)
+ 			return false;
+ 	}
+ 
+ 	for(i = 0; i < ARRAY_SIZE(pPassengers); i++){
+ 		// Same check as above
+ 		if(pPassengers[i]){
++			if(pPassengers[i]->IsPlayer())
++				return false;
+ 			if(pPassengers[i]->CharCreatedBy == MISSION_CHAR)
+ 				return false;
+ 			if(pPassengers[i]->GetPedState() != PED_DRIVING &&
+@@ -995,9 +1013,21 @@ CVehicle::CanBeDeleted(void)
  	return true;
  }
  

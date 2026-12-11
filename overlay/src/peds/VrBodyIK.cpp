@@ -258,7 +258,8 @@ struct UpperBodyBones
 	int mid;
 	int torso;
 	int head;
-	int leftFoot=-1,rightFoot=-1;
+	int leftHip=-1,leftKnee=-1,leftFoot=-1;
+	int rightHip=-1,rightKnee=-1,rightFoot=-1;
 };
 
 struct UpperBodyAnchor
@@ -273,6 +274,15 @@ struct UpperBodyAnchor
 
 	CVector headFromTorsoLocal;
 	CVector headRightLocal, headUpLocal, headAtLocal;
+
+	bool lowerValid;
+	bool lowerStandingCaptured;
+	CVector waistPosLocal;
+	CVector waistRightLocal, waistUpLocal, waistAtLocal;
+	CVector hipPosLocal[2], kneePosLocal[2], footPosLocal[2];
+	CVector hipRightLocal[2], hipUpLocal[2], hipAtLocal[2];
+	CVector kneeRightLocal[2], kneeUpLocal[2], kneeAtLocal[2];
+	CVector footRightLocal[2], footUpLocal[2], footAtLocal[2];
 };
 
 struct ArmSolveAnchor
@@ -322,6 +332,7 @@ static int gBikeBodyLateralStableFrames;
 
 enum { MAX_BODY_IK_NODES = 96 };
 static QuestBodyPosture::Stance gTrackedStance;
+static float gIdleLowerBlend = 0.0f;
 
 struct HandDescendantPose
 {
@@ -676,8 +687,12 @@ static bool ResolveUpperBody(RpHAnimHierarchy *hier, UpperBodyBones &out)
 	out.mid = RpHAnimIDGetIndex(hier, BONE_mid);
 	out.torso = RpHAnimIDGetIndex(hier, BONE_torso);
 	out.head = RpHAnimIDGetIndex(hier, BONE_head);
-	out.leftFoot=RpHAnimIDGetIndex(hier,BONE_footl);
-	out.rightFoot=RpHAnimIDGetIndex(hier,BONE_footr);
+	out.leftHip = RpHAnimIDGetIndex(hier, BONE_upperlegl);
+	out.leftKnee = RpHAnimIDGetIndex(hier, BONE_lowerlegl);
+	out.leftFoot = RpHAnimIDGetIndex(hier, BONE_footl);
+	out.rightHip = RpHAnimIDGetIndex(hier, BONE_upperlegr);
+	out.rightKnee = RpHAnimIDGetIndex(hier, BONE_lowerlegr);
+	out.rightFoot = RpHAnimIDGetIndex(hier, BONE_footr);
 	if(out.waist < 0)
 		out.waist = 0;
 	if(out.mid < 0 && out.torso >= 0)
@@ -695,6 +710,90 @@ static bool ResolveUpperBody(RpHAnimHierarchy *hier, UpperBodyBones &out)
 		out.mid >= 0 && out.mid < hier->numNodes;
 }
 
+static void CaptureLowerBodyReference(RwMatrix *mats, const UpperBodyBones &b,
+	const CMatrix &visualBody, const CVector &visualRoot, bool cleanStanding)
+{
+	if(b.waist < 0 || b.leftHip < 0 || b.leftKnee < 0 || b.leftFoot < 0 ||
+	   b.rightHip < 0 || b.rightKnee < 0 || b.rightFoot < 0)
+		return;
+
+	CVector waistLocal = ToBasisLocal(CVector(mats[b.waist].pos) - visualRoot, visualBody);
+	waistLocal.x = 0.0f;
+	gUpperBody.waistPosLocal = waistLocal;
+	gUpperBody.waistRightLocal = ToBasisLocal(mats[b.waist].right, visualBody);
+	gUpperBody.waistUpLocal = ToBasisLocal(mats[b.waist].up, visualBody);
+	gUpperBody.waistAtLocal = ToBasisLocal(mats[b.waist].at, visualBody);
+
+	auto symPair = [](const CVector &l, const CVector &r, CVector &outL, CVector &outR){
+		const float signL = (l.x <= r.x) ? -1.0f : 1.0f;
+		const float halfX = 0.5f * (fabsf(l.x) + fabsf(r.x));
+		const float avgY = 0.5f * (l.y + r.y);
+		const float avgZ = 0.5f * (l.z + r.z);
+		outL = CVector(signL * halfX, avgY, avgZ);
+		outR = CVector(-signL * halfX, avgY, avgZ);
+	};
+
+	const CVector hipL = ToBasisLocal(CVector(mats[b.leftHip].pos) - visualRoot, visualBody);
+	const CVector hipR = ToBasisLocal(CVector(mats[b.rightHip].pos) - visualRoot, visualBody);
+	const CVector kneeL = ToBasisLocal(CVector(mats[b.leftKnee].pos) - visualRoot, visualBody);
+	const CVector kneeR = ToBasisLocal(CVector(mats[b.rightKnee].pos) - visualRoot, visualBody);
+	const CVector footL = ToBasisLocal(CVector(mats[b.leftFoot].pos) - visualRoot, visualBody);
+	const CVector footR = ToBasisLocal(CVector(mats[b.rightFoot].pos) - visualRoot, visualBody);
+
+	symPair(hipL, hipR, gUpperBody.hipPosLocal[0], gUpperBody.hipPosLocal[1]);
+	symPair(kneeL, kneeR, gUpperBody.kneePosLocal[0], gUpperBody.kneePosLocal[1]);
+	symPair(footL, footR, gUpperBody.footPosLocal[0], gUpperBody.footPosLocal[1]);
+
+	const int hipIdx[2] = { b.leftHip, b.rightHip };
+	const int kneeIdx[2] = { b.leftKnee, b.rightKnee };
+	const int footIdx[2] = { b.leftFoot, b.rightFoot };
+	for(int side = 0; side < 2; ++side){
+		gUpperBody.hipRightLocal[side] = ToBasisLocal(mats[hipIdx[side]].right, visualBody);
+		gUpperBody.hipUpLocal[side] = ToBasisLocal(mats[hipIdx[side]].up, visualBody);
+		gUpperBody.hipAtLocal[side] = ToBasisLocal(mats[hipIdx[side]].at, visualBody);
+
+		gUpperBody.kneeRightLocal[side] = ToBasisLocal(mats[kneeIdx[side]].right, visualBody);
+		gUpperBody.kneeUpLocal[side] = ToBasisLocal(mats[kneeIdx[side]].up, visualBody);
+		gUpperBody.kneeAtLocal[side] = ToBasisLocal(mats[kneeIdx[side]].at, visualBody);
+
+		gUpperBody.footRightLocal[side] = ToBasisLocal(mats[footIdx[side]].right, visualBody);
+		gUpperBody.footUpLocal[side] = ToBasisLocal(mats[footIdx[side]].up, visualBody);
+		gUpperBody.footAtLocal[side] = ToBasisLocal(mats[footIdx[side]].at, visualBody);
+	}
+
+	gUpperBody.balance.feetFromWaist =
+		(gUpperBody.footPosLocal[0] + gUpperBody.footPosLocal[1]) * 0.5f - waistLocal;
+	gUpperBody.balance.feetFromWaist.x = 0.0f;
+	gUpperBody.balance.valid = gUpperBody.balance.feetFromWaist.y < -0.15f;
+
+	gUpperBody.lowerValid = true;
+	if(cleanStanding)
+		gUpperBody.lowerStandingCaptured = true;
+}
+
+static void BlendBoneTowardLocal(RwMatrix &bone, const CVector &visualRoot,
+	const CMatrix &visualBody, const CVector &posLocal,
+	const CVector &rLocal, const CVector &uLocal, const CVector &aLocal, float alpha)
+{
+	const CVector targetPos = visualRoot + FromBasisLocal(posLocal, visualBody);
+	const CVector targetR = FromBasisLocal(rLocal, visualBody);
+	const CVector targetU = FromBasisLocal(uLocal, visualBody);
+	const CVector targetA = FromBasisLocal(aLocal, visualBody);
+	if(alpha >= 0.999f){
+		bone.pos = targetPos;
+		bone.right = targetR;
+		bone.up = targetU;
+		bone.at = targetA;
+	}else{
+		const float inv = 1.0f - alpha;
+		bone.pos = CVector(bone.pos) * inv + targetPos * alpha;
+		bone.right = CVector(bone.right) * inv + targetR * alpha;
+		bone.up = CVector(bone.up) * inv + targetU * alpha;
+		bone.at = CVector(bone.at) * inv + targetA * alpha;
+	}
+	Orthonormalise(bone);
+}
+
 static bool StabilizeUpperBody(CPed *ped, RwMatrix *mats,
 	const UpperBodyBones &b, const CMatrix &visualBody,
 	float *authoredVerticalOffset)
@@ -709,23 +808,38 @@ static bool StabilizeUpperBody(CPed *ped, RwMatrix *mats,
 	// Cache anatomy in entity space, independently of the HMD facing at
 	// first enable/recenter; reconstruct it in visualBody only when applying.
 	const CMatrix &referenceBody=UsesNativeCameraHead(ped) ? nativeBody : visualBody;
+	const bool cleanStanding = !ped->bIsDucking && ped->bIsStanding &&
+		!ped->bIsInTheAir && ped->m_nMoveState <= PEDMOVE_STILL &&
+		ped->m_nPedState != PED_JUMP;
 
 	if(!gUpperBody.valid){
 		if(UsesNativeCameraHead(ped) && b.leftFoot>=0 && b.rightFoot>=0){
-			const CVector waistLocal=ToBasisLocal(CVector(mats[b.waist].pos)-visualRoot,visualBody);
+			CVector waistLocal=ToBasisLocal(CVector(mats[b.waist].pos)-visualRoot,visualBody);
+			waistLocal.x = 0.0f;
 			gUpperBody.balance.headFromWaist=ToBasisLocal(CVector(head.pos)-visualRoot,nativeBody)-waistLocal;
+			gUpperBody.balance.headFromWaist.x = 0.0f;
 			gUpperBody.balance.spineFromWaist[0]=CVector(0,0,0);
 			gUpperBody.balance.spineFromWaist[1]=ToBasisLocal(CVector(mid.pos)-visualRoot,nativeBody)-waistLocal;
+			gUpperBody.balance.spineFromWaist[1].x = 0.0f;
 			gUpperBody.balance.spineFromWaist[2]=ToBasisLocal(CVector(torso.pos)-visualRoot,nativeBody)-waistLocal;
+			gUpperBody.balance.spineFromWaist[2].x = 0.0f;
 			gUpperBody.balance.spineFromWaist[3]=gUpperBody.balance.headFromWaist;
 			gUpperBody.balance.feetFromWaist=ToBasisLocal(
 				(CVector(mats[b.leftFoot].pos)+CVector(mats[b.rightFoot].pos))*.5f-visualRoot,visualBody)-waistLocal;
+			gUpperBody.balance.feetFromWaist.x = 0.0f;
 			gUpperBody.balance.valid=gUpperBody.balance.feetFromWaist.y<-.15f;
+			CaptureLowerBodyReference(mats, b, visualBody, visualRoot, cleanStanding);
+			if(cleanStanding)
+				gIdleLowerBlend = 1.0f;
 		}
 		gUpperBody.midPosLocal =
 			ToBasisLocal(CVector(mid.pos)-visualRoot, referenceBody);
 		gUpperBody.torsoPosLocal =
 			ToBasisLocal(CVector(torso.pos)-visualRoot, referenceBody);
+		if(UsesNativeCameraHead(ped)){
+			gUpperBody.midPosLocal.x = 0.0f;
+			gUpperBody.torsoPosLocal.x = 0.0f;
+		}
 		gUpperBody.nativeTorsoPosLocal =
 			ToBasisLocal(CVector(torso.pos)-nativeRoot, nativeBody);
 
@@ -744,6 +858,9 @@ static bool StabilizeUpperBody(CPed *ped, RwMatrix *mats,
 		gUpperBody.headAtLocal = ToBasisLocal(head.at, nativeBody);
 
 		gUpperBody.valid = true;
+	}else if(UsesNativeCameraHead(ped) && !gUpperBody.lowerStandingCaptured && cleanStanding){
+		CaptureLowerBodyReference(mats, b, visualBody, visualRoot, true);
+		gIdleLowerBlend = 1.0f;
 	}
 
 	const CVector currentNativeTorsoLocal =
@@ -755,6 +872,48 @@ static bool StabilizeUpperBody(CPed *ped, RwMatrix *mats,
 			ClampF(nativeVerticalDelta+0.020f, -0.55f, 0.0f) : 0.0f;
 	if(authoredVerticalOffset)
 		*authoredVerticalOffset = crouchOffset;
+
+	if(UsesNativeCameraHead(ped) && gUpperBody.lowerValid){
+		// Suppress GTA III's animated idle hip/leg sway when standing still or
+		// physically crouching in place, while keeping full native gait during
+		// walking/running. Without stabilizing waist and legs, MovePostureJoint
+		// on waist swings the entire torso, shoulders, and legs opposite to the
+		// swaying idle pelvis.
+		const bool stationary = ped->bIsStanding && !ped->bIsInTheAir &&
+			ped->m_nMoveState <= PEDMOVE_STILL && ped->m_nPedState != PED_JUMP;
+		const float dt = ClampF(CTimer::GetTimeStep() / 50.0f, 0.0f, 0.05f);
+		if(stationary)
+			gIdleLowerBlend = ClampF(gIdleLowerBlend + dt * 10.0f, 0.0f, 1.0f);
+		else
+			gIdleLowerBlend = ClampF(gIdleLowerBlend - dt * 14.0f, 0.0f, 1.0f);
+
+		if(gIdleLowerBlend > 0.001f){
+			CVector waistLocal = gUpperBody.waistPosLocal;
+			waistLocal.y += crouchOffset;
+			BlendBoneTowardLocal(mats[b.waist], visualRoot, visualBody, waistLocal,
+				gUpperBody.waistRightLocal, gUpperBody.waistUpLocal, gUpperBody.waistAtLocal,
+				gIdleLowerBlend);
+
+			const int hipIdx[2] = { b.leftHip, b.rightHip };
+			const int kneeIdx[2] = { b.leftKnee, b.rightKnee };
+			const int footIdx[2] = { b.leftFoot, b.rightFoot };
+			for(int side = 0; side < 2; ++side){
+				CVector hipLocal = gUpperBody.hipPosLocal[side];
+				CVector kneeLocal = gUpperBody.kneePosLocal[side];
+				hipLocal.y += crouchOffset;
+				kneeLocal.y += crouchOffset * 0.5f;
+				BlendBoneTowardLocal(mats[hipIdx[side]], visualRoot, visualBody, hipLocal,
+					gUpperBody.hipRightLocal[side], gUpperBody.hipUpLocal[side], gUpperBody.hipAtLocal[side],
+					gIdleLowerBlend);
+				BlendBoneTowardLocal(mats[kneeIdx[side]], visualRoot, visualBody, kneeLocal,
+					gUpperBody.kneeRightLocal[side], gUpperBody.kneeUpLocal[side], gUpperBody.kneeAtLocal[side],
+					gIdleLowerBlend);
+				BlendBoneTowardLocal(mats[footIdx[side]], visualRoot, visualBody, gUpperBody.footPosLocal[side],
+					gUpperBody.footRightLocal[side], gUpperBody.footUpLocal[side], gUpperBody.footAtLocal[side],
+					gIdleLowerBlend);
+			}
+		}
+	}
 
 	CVector midLocal = gUpperBody.midPosLocal;
 	CVector torsoLocal = gUpperBody.torsoPosLocal;
@@ -1192,7 +1351,11 @@ static bool SolveArmMatrices(
 		Max(0.02f,Abs(cal.upperLen-solvedLowerLen)+0.005f);
 	const float d = ClampF(targetDistance,minReach,maxReach);
 	const CVector wrist = shoulder+aim*d;
-	CVector hint = FromBasisLocal(cal.elbowOffsetLocal, body);
+	// Use a consistent down-out-back anatomical elbow pole in body space so
+	// idle-phase capture cannot flip an elbow forward into view when crouching
+	// or looking down.
+	const CVector elbowPoleLocal(handIndex == 0 ? -0.45f : 0.45f, -0.78f, -0.42f);
+	CVector hint = FromBasisLocal(elbowPoleLocal, body);
 	hint -= aim*DotProduct(hint,aim);
 	if(hint.MagnitudeSqr() < 1.0e-7f){
 		const CVector side = handIndex == 0 ? CVector(-1.0f,0.0f,0.0f) : CVector(1.0f,0.0f,0.0f);
@@ -1260,6 +1423,7 @@ static bool SolveArm(RpHAnimHierarchy *hier, RwMatrix *mats,
 void Reset(void)
 {
 	gTrackedStance.Reset();
+	gIdleLowerBlend = 0.0f;
 	gWrist[0] = WristCalibration();
 	gWrist[1] = WristCalibration();
 	gShoulder[0] = ShoulderAnchor();
@@ -1289,6 +1453,7 @@ void Reset(void)
 
 void ResetVehicleTransition(void)
 {
+	gIdleLowerBlend = 0.0f;
 	for(int i = 0; i < 2; i++){
 		gWrist[i].frozen = false;
 		gWrist[i].clickDown = false;

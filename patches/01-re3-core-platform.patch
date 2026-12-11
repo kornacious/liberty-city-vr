@@ -2815,6 +2815,33 @@ index 2507d8bbc80ee4b0e1711f349ddd1cee94172222..1a8116f79c91c476a096011845998f34
  	if(ped->InVehicle())
  		return ped->m_pMyVehicle->GetPosition();
  	else
+diff --git a/src/core/Pools.cpp b/src/core/Pools.cpp
+--- a/src/core/Pools.cpp
++++ b/src/core/Pools.cpp
+@@ -537,7 +537,11 @@ CPools::LoadPedPool(uint8 *buf, uint32 size)
+ 
+ 		if (pedtype == PEDTYPE_PLAYER1) {
+ 			pPed->m_wepAccuracy = 100;
++			pPed->CharCreatedBy = MISSION_CHAR;
+ 			CWorld::Players[0].m_pPed = (CPlayerPed*)pPed;
++#ifdef FIX_BUGS
++			pPed->RegisterReference((CEntity**)&CWorld::Players[0].m_pPed);
++#endif
+ 		}
+ 		CWorld::Add(pPed);
+ #else
+@@ -573,7 +577,11 @@ CPools::LoadPedPool(uint8 *buf, uint32 size)
+ 
+ 		if (pedtype == PEDTYPE_PLAYER1) {
+ 			pPed->m_wepAccuracy = 100;
++			pPed->CharCreatedBy = MISSION_CHAR;
+ 			CWorld::Players[0].m_pPed = (CPlayerPed*)pPed;
++#ifdef FIX_BUGS
++			pPed->RegisterReference((CEntity**)&CWorld::Players[0].m_pPed);
++#endif
+ 		}
+ 		CWorld::Add(pPed);
+ 		delete[] pbuf;
 diff --git a/src/core/Radar.cpp b/src/core/Radar.cpp
 index b29c19ebe058c38f6d766a68d42dc371b140a708..7be22bfeca1296a5a22aaf9133755ddf9361c8ba 100644
 --- a/src/core/Radar.cpp
@@ -3690,7 +3717,34 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff
  
  
  #define OBJECT_REPOSITION_OFFSET_Z 2.0f
-@@ -160,6 +168,12 @@ CWorld::CameraToIgnoreThisObject(CEntity *ent)
+@@ -129,14 +137,24 @@ CWorld::ClearExcitingStuffFromArea(const CVector &pos, float radius, bool bRemov
+ 		if(pVehicle && CVector2D(pVehicle->GetPosition() - pos).MagnitudeSqr() < SQR(radius) &&
+ 		   !pVehicle->bIsLocked && pVehicle->CanBeDeleted()) {
+ 			if(pVehicle->pDriver) {
+-				CPopulation::RemovePed(pVehicle->pDriver);
++				if(pVehicle->pDriver->IsPlayer()) {
++					pVehicle->pDriver->bInVehicle = false;
++					pVehicle->pDriver->m_pMyVehicle = nil;
++				} else {
++					CPopulation::RemovePed(pVehicle->pDriver);
++				}
+ 				pVehicle->pDriver = nil;
+ 			}
+ 			for(int32 j = 0; j < pVehicle->m_nNumMaxPassengers; ++j) {
+ 				if(pVehicle->pPassengers[j]) {
+-					CPopulation::RemovePed(pVehicle->pPassengers[j]);
++					if(pVehicle->pPassengers[j]->IsPlayer()) {
++						pVehicle->pPassengers[j]->bInVehicle = false;
++						pVehicle->pPassengers[j]->m_pMyVehicle = nil;
++					} else {
++						CPopulation::RemovePed(pVehicle->pPassengers[j]);
++					}
+ 					pVehicle->pPassengers[j] = nil;
+ 					--pVehicle->m_nNumPassengers;
+ 				}
+ 			}
+ 			CCarCtrl::RemoveFromInterestingVehicleList(pVehicle);
+@@ -160,6 +178,12 @@ CWorld::CameraToIgnoreThisObject(CEntity *ent)
  	return ((CObject *)ent)->m_bCameraToAvoidThisObject != 1;
  }
  
@@ -3852,7 +3906,34 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff
  					int collidedSpheres =
  					    CCollision::ProcessColModels(sphereMat, OurColModel, e->GetMatrix(), *eCol,
  					                                 gaTempSphereColPoints, nil, nil);
-@@ -1840,7 +1860,9 @@ CWorld::RemoveStaticObjects()
+@@ -1369,14 +1399,24 @@ CWorld::ClearCarsFromArea(float x1, float y1, float z1, float x2, float y2, floa
+ 			if(position.x >= x1 && position.x <= x2 && position.y >= y1 && position.y <= y2 &&
+ 			   position.z >= z1 && position.z <= z2 && !pVehicle->bIsLocked && pVehicle->CanBeDeleted()) {
+ 				if(pVehicle->pDriver) {
+-					CPopulation::RemovePed(pVehicle->pDriver);
++					if(pVehicle->pDriver->IsPlayer()) {
++						pVehicle->pDriver->bInVehicle = false;
++						pVehicle->pDriver->m_pMyVehicle = nil;
++					} else {
++						CPopulation::RemovePed(pVehicle->pDriver);
++					}
+ 					pVehicle->pDriver = nil;
+ 				}
+ 				for(int32 j = 0; j < pVehicle->m_nNumMaxPassengers; ++j) {
+ 					if(pVehicle->pPassengers[j]) {
+-						CPopulation::RemovePed(pVehicle->pPassengers[j]);
++						if(pVehicle->pPassengers[j]->IsPlayer()) {
++							pVehicle->pPassengers[j]->bInVehicle = false;
++							pVehicle->pPassengers[j]->m_pMyVehicle = nil;
++						} else {
++							CPopulation::RemovePed(pVehicle->pPassengers[j]);
++						}
+ 						pVehicle->pPassengers[j] = nil;
+ 						--pVehicle->m_nNumPassengers;
+ 					}
+ 				}
+ 				CCarCtrl::RemoveFromInterestingVehicleList(pVehicle);
+@@ -1840,7 +1880,9 @@ CWorld::RemoveStaticObjects()
  void
  CWorld::Process(void)
  {
