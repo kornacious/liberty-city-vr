@@ -503,9 +503,19 @@ void main()
 	// Im3D light/shadow quads, grass/rocks, buildings, or metro undersides).
 	if((lightBits & 0x4000000u) != 0u && scene.waterParams2.w > 0.001 &&
 	   envBits == 0u && (lightBits & 0x1000000u) == 0u){
-		vec3 fNorm = cross(dFdx(fragWorldPos), dFdy(fragWorldPos));
-		float fLenSq = dot(fNorm, fNorm);
-		if(fLenSq > 1e-8){
+		// Normalize screen-space tangents before crossing so the facet normal
+		// stays scale-invariant at close range and high PCVR render resolutions
+		// (raw cross(dFdx, dFdy) squared shrinks as d^6 / res^4 and drops below
+		// fixed epsilons near the player, creating a view-dependent cutoff).
+		vec3 dPosX = dFdx(fragWorldPos);
+		vec3 dPosY = dFdy(fragWorldPos);
+		float dPosXLenSq = dot(dPosX, dPosX);
+		float dPosYLenSq = dot(dPosY, dPosY);
+		if(dPosXLenSq > 1e-12 && dPosYLenSq > 1e-12){
+			vec3 fNorm = cross(dPosX * inversesqrt(dPosXLenSq),
+				dPosY * inversesqrt(dPosYLenSq));
+			float fLenSq = dot(fNorm, fNorm);
+			if(fLenSq > 1e-6){
 			vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
 			float eyeDistSq = dot(fromEye, fromEye);
 			if(eyeDistSq > 0.0225 && eyeDistSq < 5625.0){
@@ -571,6 +581,7 @@ void main()
 							clamp(fresnel * puddle * 0.65, 0.0, 0.65));
 					}
 				}
+			}
 			}
 		}
 	}
