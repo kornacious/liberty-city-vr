@@ -4181,6 +4181,7 @@ void
 setHeadPose(const float32 position[3], float32 yaw, const float32 quat[4])
 {
 	memcpy(gvk.headPosition, position, sizeof(gvk.headPosition));
+	gvk.headPoseValid = 1;
 	gvk.headYaw = yaw;
 	memcpy(gvk.headQuat, quat, sizeof(gvk.headQuat));
 	if(gFirstPersonHeightLocked) gvk.fpLatchedHeadPos[1]=gvk.headPosition[1];
@@ -4204,6 +4205,15 @@ setHeadPose(const float32 position[3], float32 yaw, const float32 quat[4])
 	if(dx*dx + dy*dy + dz*dz > 9.0f)
 		memcpy(gvk.fpLatchedHeadPos, gvk.headPosition,
 		       sizeof(gvk.fpLatchedHeadPos));
+}
+
+bool32
+getHeadPosePosition(float32 position[3])
+{
+	if(!gvk.headPoseValid || position == nil)
+		return 0;
+	memcpy(position, gvk.headPosition, sizeof(gvk.headPosition));
+	return 1;
 }
 
 bool32

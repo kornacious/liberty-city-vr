@@ -1691,8 +1691,12 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		((trainPassenger && (player->InVehicle() ||
 		  (ModelSets::IsModernActive() && playerVehicleState==PED_EXIT_TRAIN))) ||
 		 xboxCarEntry || (xboxKnockdown && androidgame::VrXboxKnockdownLockEnabled()))));
+	// Height locking is strictly for Xbox fixed button crouch. Never lock HMD
+	// height during physical IRL crouch or standing back up drags the world
+	// along with the player and traps the crouch state.
 	rw::vulkan::setFirstPersonHeightLocked(wantFirstPerson && !thirdPersonVehicle &&
-		ModelSets::IsModernActive() && !player->InVehicle() && player->bIsDucking && !xboxKnockdown);
+		ModelSets::IsModernActive() && !player->InVehicle() &&
+		player->bIsDucking && !androidgame::VrPhysicalCrouchActive() && !xboxKnockdown);
 
 	// A cinematic cutscene is rendered in stereo from the director camera.
 	// It has to go through the same first-person machinery as gameplay:
@@ -2086,7 +2090,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 			crouchPosed = true;
 		}
 		const CVector crouchOffset = crouchPosed ?
-			crouchHead+CVector(0,0,0.08f)+forward*0.04f-head : CVector(0,0,0);
+			CVector(0.0f, 0.0f, crouchHead.z + 0.08f - head.z) : CVector(0,0,0);
 		head += gCrouchView.Update(followCrouch,
 			player->bIsDucking && !androidgame::VrPhysicalCrouchActive(),
 			crouchPosed, postPhysics, CTimer::GetFrameCounter(),
@@ -2211,15 +2215,22 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 				&boneUp, &boneForward, postPhysics);
 		if(exactBoneCamera){
 			static QuestHeadAttachment::ComfortAnchor comfortableHead;
+			const bool xboxPhysicalCrouchCam = player->bIsDucking &&
+				androidgame::VrPhysicalCrouchActive() &&
+				!gVrInVehicle && !vehicleTransition && !PlayerKnockedDown(player);
+			const bool xboxButtonCrouchCam = player->bIsDucking &&
+				!androidgame::VrPhysicalCrouchActive() &&
+				!gVrInVehicle && !vehicleTransition && !PlayerKnockedDown(player);
 			const bool routineHeadMotion = !vehicleTransition &&
-				!PlayerKnockedDown(player) && !player->bIsDucking &&
+				!PlayerKnockedDown(player) && !xboxButtonCrouchCam && !xboxPhysicalCrouchCam &&
 				playerVehicleState != PED_JUMP && (!gVrInVehicle || trainPassenger);
 			head = trainPassenger && gVrInVehicle ? boneHead : comfortableHead.Position(player, player->GetClump(),
 				player->InVehicle() ? player->m_pMyVehicle : nil,
 				player->GetMatrix(), boneHead, androidgame::VrHeadBobbingEnabled(),
 				routineHeadMotion, postPhysics,
-				player->bIsDucking && !gVrInVehicle && !vehicleTransition && !PlayerKnockedDown(player),
-				playerVehicleState == PED_JUMP && !gVrInVehicle && !vehicleTransition && !PlayerKnockedDown(player));
+				xboxButtonCrouchCam,
+				playerVehicleState == PED_JUMP && !gVrInVehicle && !vehicleTransition && !PlayerKnockedDown(player),
+				xboxPhysicalCrouchCam);
 			// Animation head roll/nods/look-arounds never steer the HMD.
 			// Use the locomotion/carrier frame; the headset owns head rotation.
 			// Preserve the train's carriage-relative boarding-side window turn.
@@ -2720,14 +2731,14 @@ CapturePad(RwInt32 padID)
 		bound.leftGrip = 0.0f;
 		bound.rightGrip = 0.0f;
 	}
-	// Update IRL physical crouch from live HMD eye height relative to on-foot anchor.
+	// Update IRL physical crouch from raw physical HMD play-space eye height
+	// (immune to anchor crouch offsets, height locks, stairs, and slopes).
 	{
-		float eyePos[3], bodyAnchor[3];
+		float rawHeadPos[3];
 		if(onFootGameplay &&
-		   androidgame::VrGetViewBasis(eyePos, nil, nil, nil) &&
-		   androidgame::VrGetOnFootBodyAnchor(bodyAnchor)){
+		   rw::vulkan::getHeadPosePosition(rawHeadPos)){
 			gPhysicalCrouch.Update(
-				eyePos[2] - bodyAnchor[2],
+				rawHeadPos[1],
 				androidgame::VrPhysicalCrouchEnabled(),
 				androidgame::VrSeatedModeEnabled(),
 				vehicle != nil);

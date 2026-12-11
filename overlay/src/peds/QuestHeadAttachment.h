@@ -22,16 +22,23 @@ class ComfortAnchor
 public:
 	CVector Position(const void *ped, const void *model, const void *vehicle,
 		const CMatrix &root, const CVector &nativeHead, bool bobbing,
-		bool routineMotion, bool postPhysics, bool buttonCrouch=false, bool jumping=false)
+		bool routineMotion, bool postPhysics, bool buttonCrouch=false,
+		bool jumping=false, bool physicalCrouch=false)
 	{
 		if(owner != ped || clump != model || carrier != vehicle){
 			owner = ped; clump = model; carrier = vehicle; valid = false;
 		}
-		if(bobbing!=previousBobbing && !buttonCrouch) valid=false;
+		if(bobbing!=previousBobbing && !buttonCrouch && !physicalCrouch) valid=false;
 		previousBobbing=bobbing;
 		if(buttonCrouch){
 			if(!valid){local=Invert(root)*nativeHead;local.z+=0.45f;valid=true;}
 			return root*local-CVector(0,0,0.45f);
+		}
+		if(physicalCrouch && valid){
+			// Physical IRL crouch already lowers the live HMD; retain the
+			// standing anchor (even with head bobbing enabled) instead of
+			// double-lowering onto the duck animation's head bone.
+			return root * local;
 		}
 		if(jumping && valid){
 			// The visible upper body is stabilized during a jump. Retain its

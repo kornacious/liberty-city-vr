@@ -484,6 +484,9 @@ bool32 getImmediate2DStrictDepth(void);
 // of around the Guardian origin.
 void setHeadPose(const float32 position[3], float32 yaw,
                  const float32 quat[4]);
+// Raw physical mid-eye position in play space, independent of anchor latches or
+// height locks. Returns 0 before the first head pose arrives.
+bool32 getHeadPosePosition(float32 position[3]);
 // Cockpit neutral tracking pose, independent of current physical head motion.
 bool32 getFirstPersonNeutralPose(float32 position[3], float32 *yaw);
 // Keep the mono eye at its anchor while retaining headset rotation and stereo IPD.

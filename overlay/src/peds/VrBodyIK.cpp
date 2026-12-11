@@ -1899,12 +1899,16 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 		float forwardRaw[3];
 		float rightRaw[3];
 		float upRaw[3];
-		if(androidgame::VrGetViewBasis(eyePosRaw, rightRaw, upRaw, forwardRaw)){
+		const bool hasEyePose =
+			androidgame::VrGetViewBasis(eyePosRaw, rightRaw, upRaw, forwardRaw);
+		if(hasEyePose){
 			CVector up = visualBody.GetUp();
 			up = Unit(up, CVector(0.0f, 0.0f, 1.0f));
 
-			CVector forward(forwardRaw[0], forwardRaw[1], forwardRaw[2]);
-			forward -= up * DotProduct(forward, up);
+			CVector forward = QuestBodyPosture::Heading(
+				CVector(forwardRaw[0], forwardRaw[1], forwardRaw[2]),
+				CVector(rightRaw[0], rightRaw[1], rightRaw[2]),
+				up, visualBody.GetForward());
 			if(forward.MagnitudeSqr() > 1.0e-8f){
 				forward.Normalise();
 
@@ -1970,6 +1974,40 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 			}
 			RwFrameGetMatrix(clumpFrame)->pos = nativeRoot + follow;
 			RwFrameUpdateObjects(clumpFrame);
+
+			// Classic non-skinned duck animations pitch the torso/neck ~35-45cm
+			// forward from the root clump. Pull the crouched clump back under the
+			// live VR eye so both physical and button crouch keep the body and
+			// shoulders aligned with the player's camera and tracked hands.
+			if(ped->bIsDucking && hasEyePose){
+				RwFrame *headFrame = ped->m_pFrames[PED_HEAD] ?
+					ped->m_pFrames[PED_HEAD]->frame : nil;
+				if(headFrame){
+					const CVector up = Unit(visualBody.GetUp(), CVector(0.0f, 0.0f, 1.0f));
+					const CVector eye(eyePosRaw[0], eyePosRaw[1], eyePosRaw[2]);
+					const CVector facing = QuestBodyPosture::Heading(
+						CVector(forwardRaw[0], forwardRaw[1], forwardRaw[2]),
+						CVector(rightRaw[0], rightRaw[1], rightRaw[2]),
+						up, visualBody.GetForward());
+					const CVector animatedHead(RwFrameGetLTM(headFrame)->pos);
+					const CVector desiredNeck = eye - facing * 0.10f;
+					CVector shift = desiredNeck - animatedHead;
+					shift -= up * DotProduct(shift, up);
+					const float horizSq = shift.MagnitudeSqr();
+					if(horizSq > 0.75f * 0.75f)
+						shift *= 0.75f / sqrtf(horizSq);
+					if(androidgame::VrPhysicalCrouchActive()){
+						const float maxNeckZ = eye.z - 0.08f;
+						if(animatedHead.z > maxNeckZ){
+							const float zDrop = ClampF(maxNeckZ - animatedHead.z, -0.35f, 0.0f);
+							shift += up * zDrop;
+						}
+					}
+					RwFrameGetMatrix(clumpFrame)->pos = nativeRoot + follow + shift;
+					RwFrameUpdateObjects(clumpFrame);
+					visualBody.GetPosition() = baseRoot + follow + shift;
+				}
+			}
 		}
 
 		// Stabilize upper body (Smid and Storso) upright to visualBody so running/walking

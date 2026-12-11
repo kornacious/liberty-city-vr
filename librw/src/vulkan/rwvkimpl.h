@@ -364,6 +364,7 @@ struct Globals
 	bool32 reflectionPrevValid;
 	// Mid-eye pose in play space, updated once per frame by the app layer.
 	float32 headPosition[3];
+	bool32 headPoseValid;
 	float32 headYaw;
 	float32 headQuat[4];
 	// Active Im2D plane. It lives here rather than in the once-per-frame
