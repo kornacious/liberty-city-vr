@@ -487,6 +487,82 @@ index 7632cfa32ebca39f10391727afe6e7dbeb9ce4f8..1ef4e0f4c88691c81715ce88bc2730ca
  #else
  #define PHONEINFO_SAVE_SIZE sizeof(CPhoneInfo)
  #endif
+@@ -60,6 +60,8 @@ CPhoneInfo::Update(void)
+ #endif
+ 	CPlayerPed *player = FindPlayerPed();
+ 	CPlayerInfo *playerInfo = &CWorld::Players[CWorld::PlayerInFocus];
++	if (player == nil)
++		return;
+ 	if (bDisplayingPhoneMessage && CTimer::GetTimeInMilliseconds() > PhoneEnableControlsTimer) {
+ 		playerInfo->MakePlayerSafe(false);
+ 		TheCamera.SetWideScreenOff();
+@@ -87,7 +89,11 @@ CPhoneInfo::Update(void)
+ 	}
+ 	bool phoneRings = false;
+ 	bool scratchTheCabinet;
+-	for(int phoneId = 0; phoneId < m_nScriptPhonesMax; phoneId++) {
++	const int32 scriptPhonesCount = Min(Max(m_nScriptPhonesMax, (int32)0), (int32)NUMPHONES);
++	for(int phoneId = 0; phoneId < scriptPhonesCount; phoneId++) {
++		if (m_aPhones[phoneId].m_pEntity == nil) {
++			continue;
++		}
+ 		if (m_aPhones[phoneId].m_visibleToCam) {
+ 			switch (m_aPhones[phoneId].m_nState) {
+ 				case PHONE_STATE_ONETIME_MESSAGE_SET:
+@@ -199,6 +205,8 @@ CPhoneInfo::HasMessageBeenDisplayed(int phoneId)
+ {
+ 	if (bDisplayingPhoneMessage)
+ 		return false;
++	if (phoneId < 0 || phoneId >= NUMPHONES)
++		return false;
+ 
+ 	int state = m_aPhones[phoneId].m_nState;
+ 
+@@ -212,6 +220,8 @@ CPhoneInfo::HasMessageBeenDisplayed(int phoneId)
+ bool
+ CPhoneInfo::IsMessageBeingDisplayed(int phoneId)
+ {
++	if (phoneId < 0 || phoneId >= NUMPHONES)
++		return false;
+ 	return pPhoneDisplayingMessages == &m_aPhones[phoneId];
+ }
+ 
+@@ -296,6 +306,8 @@ CPhoneInfo::Load(uint8 *buf, uint32 size)
+ void
+ CPhoneInfo::SetPhoneMessage_JustOnce(int phoneId, wchar *msg1, wchar *msg2, wchar *msg3, wchar *msg4, wchar *msg5, wchar *msg6)
+ {
++	if (phoneId < 0 || phoneId >= NUMPHONES)
++		return;
+ 	// If there is at least one message, it should be msg1.
+ 	if (msg1) {
+ 		m_aPhones[phoneId].m_apMessages[0] = msg1;
+@@ -313,6 +325,8 @@ CPhoneInfo::SetPhoneMessage_JustOnce(int phoneId, wchar *msg1, wchar *msg2, wcha
+ void
+ CPhoneInfo::SetPhoneMessage_Repeatedly(int phoneId, wchar *msg1, wchar *msg2, wchar *msg3, wchar *msg4, wchar *msg5, wchar *msg6)
+ {
++	if (phoneId < 0 || phoneId >= NUMPHONES)
++		return;
+ 	// If there is at least one message, it should be msg1.
+ 	if (msg1) {
+ 		m_aPhones[phoneId].m_apMessages[0] = msg1;
+@@ -343,6 +357,8 @@ CPhoneInfo::SwapPhone(float xPos, float yPos, int into)
+ 			nearestPhoneId = phoneId;
+ 		}
+ 	}
++	if (nearestPhoneId < 0 || into < 0 || into >= NUMPHONES || m_nScriptPhonesMax >= NUMPHONES)
++		return;
+ 	m_aPhones[nearestPhoneId].m_nState = PHONE_STATE_MESSAGE_REMOVED;
+ 
+ 	CPhone oldPhone = m_aPhones[into];
+@@ -370,6 +386,8 @@ CPhoneInfo::GrabPhone(float xPos, float yPos)
+ 			nearestPhoneId = phoneId;
+ 		}
+ 	}
++	if (nearestPhoneId < 0 || m_nScriptPhonesMax < 0 || m_nScriptPhonesMax >= NUMPHONES)
++		return -1;
+ 	m_aPhones[nearestPhoneId].m_nState = PHONE_STATE_MESSAGE_REMOVED;
+ 
+ 	CPhone oldFirstPhone = m_aPhones[m_nScriptPhonesMax];
 diff --git a/src/control/Pickups.cpp b/src/control/Pickups.cpp
 index 4f2ec1d182242a9c8e6e629db3d7b78eacb46e92..dcd037b7bf440d959f32ea74708927e839ed1a9e 100644
 --- a/src/control/Pickups.cpp

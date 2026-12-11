@@ -116,7 +116,40 @@ inline bool Solve(const Input &in, Output &out)
 		root=target-in.balance.headFromWaist-lean*.82f;
 		const CVector feet=in.hasFootTargets ? (in.footTarget[0]+in.footTarget[1])*.5f : (in.foot[0]+in.foot[1])*.5f;
 		const float minHeight=DotProduct(feet-in.balance.feetFromWaist,up)-Bounded(legLength*.65f,0,.65f);
-		if(DotProduct(root,up)<minHeight) root+=up*(minHeight-DotProduct(root,up));
+		if(DotProduct(root,up)<minHeight){
+			// Once knees reach full bend, hinge the hips smoothly backward as the
+			// player crouches lower instead of crushing the 3-segment spine
+			// vertically into an unstable forward/backward zig-zag.
+			root+=up*(minHeight-DotProduct(root,up));
+			const float targetLen=total*0.985f;
+			const CVector span=target-root;
+			const float spanVert=DotProduct(span,up);
+			const CVector spanHoriz=span-up*spanVert;
+			const float currentFwd=DotProduct(spanHoriz,forward);
+			const CVector sideHoriz=spanHoriz-forward*currentFwd;
+			const float maxBackShift=Bounded(legLength*0.42f,0.0f,0.36f);
+			if(spanVert < targetLen){
+				const float neededSq=Bounded(targetLen*targetLen-spanVert*spanVert,0.0f,targetLen*targetLen);
+				const float remSq=neededSq-sideHoriz.MagnitudeSqr();
+				if(remSq > 0.0f){
+					const float backShift=Bounded(sqrtf(remSq)-currentFwd,0.0f,maxBackShift);
+					root-=forward*backShift;
+				}
+			}
+			// If crouching even deeper than the hip-hinge limit (e.g. near the floor),
+			// yield root downward gently so the spine stays monotonic (>= 96% length)
+			// and never flips or folds back on itself.
+			const CVector hingedSpan=target-root;
+			const float hingedLen=hingedSpan.Magnitude();
+			const float minSpineSpan=total*0.96f;
+			if(hingedLen < minSpineSpan){
+				const CVector hHoriz=hingedSpan-up*DotProduct(hingedSpan,up);
+				const float reqVert=sqrtf(Bounded(minSpineSpan*minSpineSpan-hHoriz.MagnitudeSqr(),0.0f,minSpineSpan*minSpineSpan));
+				const float curVert=DotProduct(hingedSpan,up);
+				if(curVert < reqVert)
+					root-=up*(reqVert-curVert);
+			}
+		}
 		pelvis=root-in.spine[0];
 	}
 	// The headset is authoritative. Move the pelvis to make room for the
