@@ -543,7 +543,8 @@ static void AlignCrouchAxes(RwMatrix &frame,
 static void AlignGroundedSkeleton(CPed *ped, RpHAnimHierarchy *hier,
 	RwMatrix *mats, const CMatrix &visualBody)
 {
-	if(!ped->bIsDucking){
+	const bool authoredButtonCrouch = ped->bIsDucking && !androidgame::VrPhysicalCrouchActive();
+	if(!authoredButtonCrouch){
 		// Upper-body stabilization already follows visualBody. Carry the
 		// animated pelvis and legs from the native heading into that same
 		// frame, retaining gait, foot pitch and pelvis sway.
@@ -1506,10 +1507,11 @@ static void ApplyTrackedPosture(CPed *ped, RpHAnimHierarchy *hier,
 	}
 	CVector contactFeet[2]={input.foot[0],input.foot[1]};
 	const bool planting=ped->bIsStanding && !ped->bIsInTheAir && ped->m_nMoveState<=PEDMOVE_STILL;
+	const bool authoredButtonCrouch = ped->bIsDucking && !androidgame::VrPhysicalCrouchActive();
 	// Standing contacts need the same anatomical origin as the corrected
 	// pelvis. Otherwise a half-turn leaves feet at the old entity-frame
 	// offset. Native locomotion keeps its animated contact candidates.
-	if((ped->bIsDucking || planting) && input.hasHeadTarget && input.balance.valid){
+	if((authoredButtonCrouch || planting) && input.hasHeadTarget && input.balance.valid){
 		const CVector waist=input.headTarget-input.balance.headFromWaist-
 			QuestBodyPosture::Lean(input.delta,input.up)*.82f;
 		CVector shift=waist+input.balance.feetFromWaist-(contactFeet[0]+contactFeet[1])*.5f;
@@ -1539,7 +1541,7 @@ static void ApplyTrackedPosture(CPed *ped, RpHAnimHierarchy *hier,
 		}
 		input.hasFootTargets=true;
 	}
-	else if(ped->bIsDucking && input.balance.valid){
+	else if(authoredButtonCrouch && input.balance.valid){
 		input.footTarget[0]=contactFeet[0];input.footTarget[1]=contactFeet[1];input.hasFootTargets=true;
 	}
 	QuestBodyPosture::Output solved;
@@ -1601,7 +1603,8 @@ static void ApplySkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 
 	CMatrix visualBody = ped->GetMatrix();
 	if(!vehicleIK){
-		float authoredDrop=ped->bIsDucking ? -1.0f : 0.0f;
+		const bool authoredButtonCrouch = ped->bIsDucking && !androidgame::VrPhysicalCrouchActive();
+		float authoredDrop=authoredButtonCrouch ? -1.0f : 0.0f;
 		if(gUpperBody.valid){
 			const CVector nativeTorso=ToBasisLocal(
 				CVector(mats[upperBody.torso].pos)-ped->GetPosition(),ped->GetMatrix());
@@ -1610,7 +1613,7 @@ static void ApplySkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 		if(!BuildGroundedVisualBody(ped, hier, mats, visualBody))
 			return;
 
-		if(!ped->bIsDucking){
+		if(!authoredButtonCrouch){
 			float authoredVerticalOffset = 0.0f;
 			if(!StabilizeUpperBody(
 			   ped, mats, upperBody, visualBody, &authoredVerticalOffset))
@@ -1953,13 +1956,28 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 
 		visualBody.GetPosition() = baseRoot + follow;
 
+		const bool authoredButtonCrouch =
+			ped->bIsDucking && !androidgame::VrPhysicalCrouchActive();
+		const float physicalDrop = (!authoredButtonCrouch &&
+			!gVehicleTransitionActive && !ped->bIsInTheAir &&
+			ped->m_nPedState != PED_JUMP) ?
+			androidgame::VrPhysicalCrouchDrop() : 0.0f;
+
 		// Offset root clump frame in roomscale
 		RwFrame *clumpFrame = RpClumpGetFrame(ped->GetClump());
+		struct ClassicLegCapture {
+			RwFrame *upper = nil, *lower = nil, *foot = nil;
+			RwMatrix origUpper, origLower, origFoot;
+			CVector hipPos, kneePos, footPos;
+			float upperLen = 0.0f, lowerLen = 0.0f;
+			bool valid = false;
+		} classicLegs[2];
+		bool solveClassicPhysicalCrouch = false;
 		if(clumpFrame){
-			if(!ped->bIsDucking)
+			if(!authoredButtonCrouch)
 				AlignCrouchAxes(*RwFrameGetMatrix(clumpFrame),
 					ped->GetMatrix(), visualBody);
-			if(ped->bIsDucking){
+			if(authoredButtonCrouch){
 				RwFrame *leftHip = ped->m_pFrames[PED_UPPERLEGL] ?
 					ped->m_pFrames[PED_UPPERLEGL]->frame : nil;
 				RwFrame *rightHip = ped->m_pFrames[PED_UPPERLEGR] ?
@@ -1975,11 +1993,63 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 			RwFrameGetMatrix(clumpFrame)->pos = nativeRoot + follow;
 			RwFrameUpdateObjects(clumpFrame);
 
-			// Classic non-skinned duck animations pitch the torso/neck ~35-45cm
-			// forward from the root clump. Pull the crouched clump back under the
-			// live VR eye so both physical and button crouch keep the body and
-			// shoulders aligned with the player's camera and tracked hands.
-			if(ped->bIsDucking && hasEyePose){
+			// Continuous gradual physical IRL crouch for Classic non-skinned ped:
+			// capture grounded leg frame lengths/contacts before lowering the pelvis,
+			// lower clump/torso smoothly in proportion to real HMD drop, then bend
+			// both knees via 2-bone analytical IK to keep feet on the ground.
+			if(physicalDrop > 0.005f){
+				float minLegLen = 10.0f;
+				bool legsOk = true;
+				for(int side = 0; side < 2; ++side){
+					ClassicLegCapture &leg = classicLegs[side];
+					leg.upper = (side == 0) ?
+						(ped->m_pFrames[PED_UPPERLEGL] ? ped->m_pFrames[PED_UPPERLEGL]->frame : nil) :
+						(ped->m_pFrames[PED_UPPERLEGR] ? ped->m_pFrames[PED_UPPERLEGR]->frame : nil);
+					leg.foot = (side == 0) ?
+						(ped->m_pFrames[PED_FOOTL] ? ped->m_pFrames[PED_FOOTL]->frame : nil) :
+						(ped->m_pFrames[PED_FOOTR] ? ped->m_pFrames[PED_FOOTR]->frame : nil);
+					leg.lower = leg.foot ? RwFrameGetParent(leg.foot) : nil;
+					if(!leg.upper || !leg.lower || !leg.foot ||
+					   leg.lower == leg.upper || RwFrameGetParent(leg.lower) != leg.upper){
+						legsOk = false;
+						break;
+					}
+					leg.origUpper = *RwFrameGetLTM(leg.upper);
+					leg.origLower = *RwFrameGetLTM(leg.lower);
+					leg.origFoot = *RwFrameGetLTM(leg.foot);
+					leg.hipPos = CVector(leg.origUpper.pos);
+					leg.kneePos = CVector(leg.origLower.pos);
+					leg.footPos = CVector(leg.origFoot.pos);
+					leg.upperLen = (leg.kneePos - leg.hipPos).Magnitude();
+					leg.lowerLen = (leg.footPos - leg.kneePos).Magnitude();
+					if(leg.upperLen < 0.05f || leg.lowerLen < 0.05f){
+						legsOk = false;
+						break;
+					}
+					const float totalLen = leg.upperLen + leg.lowerLen;
+					if(totalLen < minLegLen)
+						minLegLen = totalLen;
+					leg.valid = true;
+				}
+				if(legsOk){
+					const CVector up = Unit(visualBody.GetUp(), CVector(0.0f, 0.0f, 1.0f));
+					const CVector fwd = Unit(visualBody.GetForward() -
+						up * DotProduct(visualBody.GetForward(), up), CVector(0.0f, 1.0f, 0.0f));
+					const float maxDrop = ClampF(minLegLen * 0.62f, 0.0f, 0.55f);
+					const float appliedDrop = ClampF(physicalDrop, 0.0f, maxDrop);
+					const CVector pelvisOffset =
+						-up * appliedDrop - fwd * (appliedDrop * 0.12f);
+					RwFrameGetMatrix(clumpFrame)->pos = nativeRoot + follow + pelvisOffset;
+					RwFrameUpdateObjects(clumpFrame);
+					visualBody.GetPosition() = baseRoot + follow + pelvisOffset;
+					solveClassicPhysicalCrouch = true;
+				}
+			}
+
+			// Classic non-skinned button crouch animations pitch the torso/neck
+			// ~35-45cm forward from the root clump. Pull the crouched clump back
+			// under the live VR eye so shoulders and hands stay aligned.
+			if(authoredButtonCrouch && hasEyePose){
 				RwFrame *headFrame = ped->m_pFrames[PED_HEAD] ?
 					ped->m_pFrames[PED_HEAD]->frame : nil;
 				if(headFrame){
@@ -1996,13 +2066,6 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 					const float horizSq = shift.MagnitudeSqr();
 					if(horizSq > 0.75f * 0.75f)
 						shift *= 0.75f / sqrtf(horizSq);
-					if(androidgame::VrPhysicalCrouchActive()){
-						const float maxNeckZ = eye.z - 0.08f;
-						if(animatedHead.z > maxNeckZ){
-							const float zDrop = ClampF(maxNeckZ - animatedHead.z, -0.35f, 0.0f);
-							shift += up * zDrop;
-						}
-					}
 					RwFrameGetMatrix(clumpFrame)->pos = nativeRoot + follow + shift;
 					RwFrameUpdateObjects(clumpFrame);
 					visualBody.GetPosition() = baseRoot + follow + shift;
@@ -2010,9 +2073,76 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 			}
 		}
 
+		// Apply 2-bone analytical leg IK for Classic gradual physical crouch so
+		// feet stay planted while knees bend forward smoothly with HMD depth.
+		if(solveClassicPhysicalCrouch){
+			const CVector up = Unit(visualBody.GetUp(), CVector(0.0f, 0.0f, 1.0f));
+			const CVector fwd = Unit(visualBody.GetForward() -
+				up * DotProduct(visualBody.GetForward(), up), CVector(0.0f, 1.0f, 0.0f));
+			for(int side = 0; side < 2; ++side){
+				const ClassicLegCapture &leg = classicLegs[side];
+				if(!leg.valid) continue;
+				const CVector newHip(RwFrameGetLTM(leg.upper)->pos);
+				const CVector toFoot = leg.footPos - newHip;
+				const float minDist = fabsf(leg.upperLen - leg.lowerLen) + 0.02f;
+				const float maxDist = leg.upperLen + leg.lowerLen - 0.005f;
+				const float dist = ClampF(toFoot.Magnitude(), minDist, maxDist);
+				const CVector dir = Unit(toFoot, -up);
+				const CVector solvedFoot = newHip + dir * dist;
+				CVector pole = fwd - dir * DotProduct(fwd, dir);
+				if(pole.MagnitudeSqr() < 1.0e-8f)
+					pole = up - dir * DotProduct(up, dir);
+				pole = Unit(pole, fwd);
+				const float along = (leg.upperLen * leg.upperLen - leg.lowerLen * leg.lowerLen +
+					dist * dist) / (2.0f * dist);
+				const float height = sqrtf(ClampF(leg.upperLen * leg.upperLen - along * along,
+					0.0f, leg.upperLen * leg.upperLen));
+				const CVector solvedKnee = newHip + dir * along + pole * height;
+
+				RwFrame *upperParent = RwFrameGetParent(leg.upper);
+				if(upperParent){
+					const CVector fromUpper = leg.kneePos - leg.hipPos;
+					const CVector toUpper = solvedKnee - newHip;
+					RwMatrix upperWorld = leg.origUpper;
+					upperWorld.pos = newHip;
+					upperWorld.right = QuestBodyPosture::Swing(leg.origUpper.right, fromUpper, toUpper);
+					upperWorld.up = QuestBodyPosture::Swing(leg.origUpper.up, fromUpper, toUpper);
+					upperWorld.at = QuestBodyPosture::Swing(leg.origUpper.at, fromUpper, toUpper);
+					Orthonormalise(upperWorld);
+					RwMatrix invParent, localUpper;
+					rw::Matrix::invert(&invParent, RwFrameGetLTM(upperParent));
+					rw::Matrix::mult(&localUpper, &upperWorld, &invParent);
+					*RwFrameGetMatrix(leg.upper) = localUpper;
+					RwFrameUpdateObjects(leg.upper);
+				}
+
+				const CVector fromLower = leg.footPos - leg.kneePos;
+				const CVector toLower = solvedFoot - solvedKnee;
+				RwMatrix lowerWorld = leg.origLower;
+				lowerWorld.pos = solvedKnee;
+				lowerWorld.right = QuestBodyPosture::Swing(leg.origLower.right, fromLower, toLower);
+				lowerWorld.up = QuestBodyPosture::Swing(leg.origLower.up, fromLower, toLower);
+				lowerWorld.at = QuestBodyPosture::Swing(leg.origLower.at, fromLower, toLower);
+				Orthonormalise(lowerWorld);
+				RwMatrix invUpper, localLower;
+				rw::Matrix::invert(&invUpper, RwFrameGetLTM(leg.upper));
+				rw::Matrix::mult(&localLower, &lowerWorld, &invUpper);
+				*RwFrameGetMatrix(leg.lower) = localLower;
+				RwFrameUpdateObjects(leg.lower);
+
+				RwMatrix footWorld = leg.origFoot;
+				footWorld.pos = solvedFoot;
+				RwMatrix invLower, localFoot;
+				rw::Matrix::invert(&invLower, RwFrameGetLTM(leg.lower));
+				rw::Matrix::mult(&localFoot, &footWorld, &invLower);
+				*RwFrameGetMatrix(leg.foot) = localFoot;
+				RwFrameUpdateObjects(leg.foot);
+			}
+		}
+
 		// Stabilize upper body (Smid and Storso) upright to visualBody so running/walking
 		// animations do not lean the torso or neck forward into the player's view
-		if(!ped->bIsDucking){
+		if(!authoredButtonCrouch){
 			const CVector visualRoot = visualBody.GetPosition();
 			RwFrame *midFrame = ped->m_pFrames[PED_MID] ? ped->m_pFrames[PED_MID]->frame : nil;
 			RwFrame *headFrame = ped->m_pFrames[PED_HEAD] ? ped->m_pFrames[PED_HEAD]->frame : nil;

@@ -54,26 +54,31 @@ struct PhysicalCrouchDetector {
 	bool baselineValid = false;
 	bool crouching = false;
 	float standingHeightMeters = 1.60f;
+	float crouchDropMeters = 0.0f;
 
 	static constexpr float kEnterDropMeters = 0.32f;
 	static constexpr float kExitDropMeters = 0.22f;
+	static constexpr float kMaxDropMeters = 0.85f;
 
 	void Reset()
 	{
 		baselineValid = false;
 		crouching = false;
+		crouchDropMeters = 0.0f;
 	}
 
 	bool Update(float hmdLocalHeightMeters, bool enabled, bool seatedMode, bool inVehicle)
 	{
 		if(!enabled || seatedMode || inVehicle || !std::isfinite(hmdLocalHeightMeters)){
 			crouching = false;
+			crouchDropMeters = 0.0f;
 			return false;
 		}
 		if(!baselineValid){
 			standingHeightMeters = hmdLocalHeightMeters;
 			baselineValid = true;
 			crouching = false;
+			crouchDropMeters = 0.0f;
 			return false;
 		}
 		// Gently track upward standing height changes so slouching -> standing
@@ -82,6 +87,7 @@ struct PhysicalCrouchDetector {
 			standingHeightMeters = hmdLocalHeightMeters;
 
 		const float drop = standingHeightMeters - hmdLocalHeightMeters;
+		crouchDropMeters = drop > 0.0f ? (drop > kMaxDropMeters ? kMaxDropMeters : drop) : 0.0f;
 		if(!crouching){
 			if(drop >= kEnterDropMeters)
 				crouching = true;

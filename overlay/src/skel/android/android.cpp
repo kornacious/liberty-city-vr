@@ -127,6 +127,12 @@ androidgame::VrPhysicalCrouchActive(void)
 {
 	return gPhysicalCrouch.crouching;
 }
+
+float
+androidgame::VrPhysicalCrouchDrop(void)
+{
+	return gPhysicalCrouch.crouchDropMeters;
+}
 static int gKnockdownTilt = -1;
 static int gImmersiveFallView = -1;
 extern bool gVrFirstPersonActive;

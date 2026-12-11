@@ -47,10 +47,13 @@ static void ProcessQuestCrouch(CPlayerPed *player, CPad *pad)
 		player->m_duckTimer = 0;
 	}else if(physical && !jumping &&
 	         player->m_nMoveState != PEDMOVE_SPRINT && !player->InVehicle()){
+		// Mark gameplay duck state without launching the binary ANIM_STD_DUCK_DOWN
+		// combat-kneel clip: continuous body/leg IK drives posture smoothly across
+		// the full crouch range on both Classic and Original Xbox skeletons.
 		sPhysicalCrouchOwned = true;
 		player->bCrouchWhenShooting = false;
-		player->m_duckTimer = 0;
-		player->SetDuck(60000);
+		player->bIsDucking = true;
+		player->m_duckTimer = CTimer::GetTimeInMilliseconds() + 60000;
 	}else if(pressed && (fixed || !moving) && !jumping &&
 	         player->m_nMoveState != PEDMOVE_SPRINT && !player->InVehicle()){
 		sPhysicalCrouchOwned = false;
