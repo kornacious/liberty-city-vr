@@ -54,6 +54,8 @@
 		"${RE3_ROOT}/src/vr/QuestRadio.cpp"
 		"${RE3_ROOT}/src/audio/QuestPortableAudio.cpp"
 		"${RE3_ROOT}/src/vr/QuestPda.cpp"
+		"${RE3_ROOT}/src/vr/QuestPdaApps.cpp"
+		"${RE3_ROOT}/src/vr/QuestPdaRender.cpp"
 		"${RE3_ROOT}/src/vr/QuestSpeedometer.cpp"
 		"${RE3_ROOT}/src/vr/QuestWeaponVR.cpp"
 		"${RE3_ROOT}/src/vr/QuestWeaponCalibration.cpp")

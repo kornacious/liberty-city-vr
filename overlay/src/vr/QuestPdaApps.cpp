@@ -1,0 +1,554 @@
+// LovePad 2001 PDA apps: Game saves, Logs, Map, and Camera.
+#include "common.h"
+#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
+#include "QuestPdaInternal.h"
+
+namespace QuestPda {
+namespace detail {
+
+// --- Helpers for GTA III strings, Save Slots, Map, Logs, Camera ---
+
+std::string WideToCleanAscii(const wchar *w, bool stripColorMarkers) {
+	if(!w) return {};
+	std::string out;
+	while(*w) {
+		const uint16 ch = (uint16)(*w++);
+		if(stripColorMarkers && ch == '~') {
+			if(*w) ++w;
+			if(*w == '~') ++w;
+			continue;
+		}
+		if(ch == '\n' || ch == '\r' || ch == '\t') {
+			out.push_back(' ');
+		} else if(ch >= 32 && ch < 127) {
+			out.push_back((char)ch);
+		} else if(ch >= 0xC0 && ch <= 0xFF) {
+			// Basic Latin-1 accented ASCII fold so 5x7 glyphs display cleanly
+			out.push_back('?');
+		}
+	}
+	while(!out.empty() && out.back() == ' ') out.pop_back();
+	return out;
+}
+
+void RefreshGameEntries() {
+	PcSaveHelper.PopulateSlotInfo();
+	gGameEntries.clear();
+
+	if(gGameTab == 0) {
+		// NEW / LOAD tab: New Game, blank spacer, Autosave, then Slots 1..8
+		gGameEntries.push_back({ GameEntry::ActionNewGame, 0, "NEW GAME", "START", true });
+		gGameEntries.push_back({ GameEntry::ActionSpacer, 0, "", "", false });
+
+		// Probe autosave header without mutating streaming
+		std::string autoMission = "EMPTY";
+		std::string autoDate;
+		bool autoValid = false;
+		char autoPath[300] = {};
+		if(GetSaveFileName(AUTOSAVE_SLOT, autoPath, sizeof(autoPath))) {
+			int f = CFileMgr::OpenFile(autoPath, "rb");
+			if(f != 0) {
+				struct SaveDateTimeHdr {
+					uint16_t wYear;
+					uint16_t wMonth;
+					uint16_t wDayOfWeek;
+					uint16_t wDay;
+					uint16_t wHour;
+					uint16_t wMinute;
+					uint16_t wSecond;
+					uint16_t wMilliseconds;
+				};
+				static_assert(sizeof(SaveDateTimeHdr) == 16, "SaveDateTimeHdr must match SYSTEMTIME layout");
+				struct {
+					int32_t size;
+					wchar FileName[24];
+					SaveDateTimeHdr SaveDateTime;
+				} hdr{};
+				if(CFileMgr::Read(f, (char*)&hdr, sizeof(hdr)) == sizeof(hdr)) {
+					hdr.FileName[23] = 0;
+					std::string name = WideToCleanAscii(hdr.FileName);
+					if(!name.empty()) {
+						autoMission = name;
+						autoValid = true;
+						static const char *const kMonthKeys[12] = {
+							"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+							"JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+						};
+						std::string monthStr;
+						if(hdr.SaveDateTime.wMonth >= 1 && hdr.SaveDateTime.wMonth <= 12) {
+							monthStr = WideToCleanAscii(TheText.Get(kMonthKeys[hdr.SaveDateTime.wMonth - 1]));
+						}
+						char dbuf[40];
+						if(!monthStr.empty()) {
+							std::snprintf(dbuf, sizeof(dbuf), "%02d %s %04d %02d:%02d:%02d",
+							              (int)hdr.SaveDateTime.wDay, monthStr.c_str(),
+							              (int)hdr.SaveDateTime.wYear, (int)hdr.SaveDateTime.wHour,
+							              (int)hdr.SaveDateTime.wMinute, (int)hdr.SaveDateTime.wSecond);
+						} else {
+							std::snprintf(dbuf, sizeof(dbuf), "%02d/%02d/%04d %02d:%02d:%02d",
+							              (int)hdr.SaveDateTime.wDay, (int)hdr.SaveDateTime.wMonth,
+							              (int)hdr.SaveDateTime.wYear, (int)hdr.SaveDateTime.wHour,
+							              (int)hdr.SaveDateTime.wMinute, (int)hdr.SaveDateTime.wSecond);
+						}
+						autoDate = dbuf;
+					}
+				}
+				CFileMgr::CloseFile(f);
+			}
+		}
+		gGameEntries.push_back({
+			GameEntry::ActionLoadAutosave, AUTOSAVE_SLOT,
+			autoValid ? ("AUTOSAVE: " + autoMission) : "AUTOSAVE (EMPTY)",
+			autoDate, autoValid
+		});
+
+		for(int s = 0; s < SLOT_COUNT; ++s) {
+			const int status = Slots[s + 1];
+			std::string title;
+			std::string date;
+			bool ok = (status == SLOT_OK);
+			if(status == SLOT_EMPTY) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (EMPTY)", s + 1);
+				title = buf;
+			} else if(status == SLOT_INCOMPATIBLE) {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) title = "INCOMPATIBLE SAVE";
+			} else if(status == SLOT_CORRUPTED) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (CORRUPT)", s + 1);
+				title = buf;
+			} else {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) {
+					char buf[32];
+					std::snprintf(buf, sizeof(buf), "SAVE SLOT %d", s + 1);
+					title = buf;
+				}
+				date = WideToCleanAscii(GetSavedGameDateAndTime(s));
+			}
+			gGameEntries.push_back({ GameEntry::ActionLoadSlot, s, title, date, ok });
+		}
+	} else if(gGameTab == 1) {
+		// SAVE tab: quick-save anywhere (except on a mission / unavailable states)
+		const bool canSave = CanQuickSaveGame();
+		gGameLastCanQuickSave = canSave;
+		if(!canSave) {
+			const char *reason = CTheScripts::IsPlayerOnAMission()
+				? "SAVE UNAVAILABLE DURING MISSION"
+				: (CPad::bMissionCheatUsed ? "SAVE DISABLED (MISSION CHEAT)" : "SAVE CURRENTLY UNAVAILABLE");
+			gGameEntries.push_back({ GameEntry::ActionNone, 0, reason, "", false });
+			gGameEntries.push_back({ GameEntry::ActionSpacer, 0, "", "", false });
+		}
+		for(int s = 0; s < SLOT_COUNT; ++s) {
+			const int status = Slots[s + 1];
+			std::string title;
+			std::string date;
+			if(status == SLOT_EMPTY) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (EMPTY)", s + 1);
+				title = buf;
+				if(canSave) date = "SAVE";
+			} else if(status == SLOT_INCOMPATIBLE) {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) title = "INCOMPATIBLE SAVE";
+				if(canSave) date = "OVERWRITE";
+			} else if(status == SLOT_CORRUPTED) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (CORRUPT)", s + 1);
+				title = buf;
+				if(canSave) date = "OVERWRITE";
+			} else {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) {
+					char buf[32];
+					std::snprintf(buf, sizeof(buf), "SAVE SLOT %d", s + 1);
+					title = buf;
+				}
+				date = WideToCleanAscii(GetSavedGameDateAndTime(s));
+				if(date.empty() && canSave) date = "OVERWRITE";
+			}
+			gGameEntries.push_back({ GameEntry::ActionSaveSlot, s, title, date, canSave });
+		}
+	} else {
+		// DELETE tab: manual save slots 1..8 only (no New Game, no Autosave)
+		for(int s = 0; s < SLOT_COUNT; ++s) {
+			const int status = Slots[s + 1];
+			bool present = (status != SLOT_EMPTY);
+			std::string title;
+			std::string date;
+			if(!present) {
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), "SLOT %d (EMPTY)", s + 1);
+				title = buf;
+			} else {
+				title = WideToCleanAscii(GetNameOfSavedGame(s));
+				if(title.empty()) {
+					char buf[32];
+					std::snprintf(buf, sizeof(buf), "SAVE SLOT %d", s + 1);
+					title = buf;
+				}
+				date = WideToCleanAscii(GetSavedGameDateAndTime(s));
+			}
+			gGameEntries.push_back({ GameEntry::ActionDeleteSlot, s, title, date, present });
+		}
+	}
+	gGameSelection = std::clamp(gGameSelection, 0, std::max(0, (int)gGameEntries.size() - 1));
+	gGameScroll = std::clamp(gGameScroll, 0, std::max(0, (int)gGameEntries.size() - AppRowsVisible));
+}
+
+void RefreshLogsRows() {
+	gLogsRows.clear();
+	gLogsHeader.clear();
+	if(gLogsTab == 0) {
+		std::string rating = WideToCleanAscii(CStats::FindCriminalRatingString());
+		char hdr[96];
+		std::snprintf(hdr, sizeof(hdr), "CRIMINAL RATING: %s (%d)",
+		              rating.empty() ? "NONE" : rating.c_str(),
+		              (int)CStats::FindCriminalRatingNumber());
+		gLogsHeader = hdr;
+
+		const int totalStats = FrontEndMenuManager.ConstructStatLine(99999);
+		for(int r = 0; r < totalStats; ++r) {
+			FrontEndMenuManager.ConstructStatLine(r);
+			std::string left = WideToCleanAscii(gUString);
+			std::string right = WideToCleanAscii(gUString2);
+			if(left.empty() && right.empty()) continue;
+			QuestPdaUi::RowView rv;
+			rv.label = left;
+			rv.value = right;
+			rv.available = true;
+			gLogsRows.push_back(std::move(rv));
+		}
+	} else {
+		for(int i = NUMPREVIOUSBRIEFS - 1; i >= 0; --i) {
+			const tPreviousBrief &brief = CMessages::PreviousBriefs[i];
+			if(!brief.m_pText) continue;
+			CMessages::InsertNumberInString(brief.m_pText,
+				brief.m_nNumber[0], brief.m_nNumber[1], brief.m_nNumber[2],
+				brief.m_nNumber[3], brief.m_nNumber[4], brief.m_nNumber[5], gUString);
+			CMessages::InsertStringInString(gUString, brief.m_pString);
+			CMessages::InsertPlayerControlKeysInString(gUString);
+			std::string text = WideToCleanAscii(gUString, true);
+			if(text.empty()) continue;
+			// Word-wrap to ~54 chars per line so scale 2 fits cleanly
+			size_t pos = 0;
+			bool firstLine = true;
+			while(pos < text.size()) {
+				size_t take = std::min<size_t>(54, text.size() - pos);
+				if(pos + take < text.size()) {
+					size_t sp = text.rfind(' ', pos + take);
+					if(sp != std::string::npos && sp > pos) {
+						take = sp - pos;
+					}
+				}
+				std::string line = text.substr(pos, take);
+				while(!line.empty() && line.front() == ' ') line.erase(line.begin());
+				if(!line.empty()) {
+					QuestPdaUi::RowView rv;
+					rv.label = firstLine ? ("* " + line) : ("  " + line);
+					rv.available = true;
+					gLogsRows.push_back(std::move(rv));
+					firstLine = false;
+				}
+				pos += take;
+				while(pos < text.size() && text[pos] == ' ') ++pos;
+			}
+			gLogsRows.push_back({ "", "", false, false, false, -1.0f });
+		}
+		if(gLogsRows.empty()) {
+			gLogsRows.push_back({ "NO RECENT BRIEF MESSAGES", "", false, false, false, -1.0f });
+		}
+	}
+	const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
+	gLogsSelection = std::clamp(gLogsSelection, 0, std::max(0, (int)gLogsRows.size() - 1));
+	gLogsScroll = std::clamp(gLogsScroll, 0, std::max(0, (int)gLogsRows.size() - visCap));
+}
+
+void EnsureMapTextures() {
+	if(gMapTxdAttempted) return;
+	gMapTxdAttempted = true;
+	const char *kTiles[9][2] = {
+		{"mapTop01", "mapTop01A"}, {"mapTop02", "mapTop02A"}, {"mapTop03", "mapTop03A"},
+		{"mapMid01", "mapMid01A"}, {"mapMid02", "mapMid02A"}, {"mapMid03", "mapMid03A"},
+		{"mapBot01", "mapBot01A"}, {"mapBot02", "mapBot02A"}, {"mapBot03", "mapBot03A"},
+	};
+	gMapTxdSlot = CTxdStore::FindTxdSlot("pda_map");
+	if(gMapTxdSlot == -1) gMapTxdSlot = CTxdStore::AddTxdSlot("pda_map");
+	if(gMapTxdSlot == -1) return;
+
+	bool loaded = false;
+	const char *hdMapPath =
+#ifdef __ANDROID__
+		QuestUpstate::Active() ? "models/menu_map_upstate_quest.txd" : "models/menu_map_quest.txd";
+#else
+		QuestUpstate::Active() ? "models/menu_map_upstate_pcvr.txd" : "models/menu_map_pcvr.txd";
+#endif
+	char resolvedHdMapPath[1024];
+	const char *openHdMapPath = ModelSets::ResolveAssetPath(hdMapPath, resolvedHdMapPath, sizeof(resolvedHdMapPath));
+	RwStream *hdMapStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, openHdMapPath);
+	if(hdMapStream == nil && openHdMapPath != hdMapPath)
+		hdMapStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, hdMapPath);
+	if(hdMapStream != nil) {
+		loaded = CTxdStore::LoadTxd(gMapTxdSlot, hdMapStream);
+		RwStreamClose(hdMapStream, nil);
+	}
+	if(!loaded && !CTxdStore::LoadTxd(gMapTxdSlot, "MODELS/MENU.TXD")) {
+		return;
+	}
+	CTxdStore::AddRef(gMapTxdSlot);
+	CTxdStore::PushCurrentTxd();
+	CTxdStore::SetCurrentTxd(gMapTxdSlot);
+	for(int i = 0; i < 9; ++i) {
+		gMapTiles[i] = RwTextureRead(kTiles[i][0], kTiles[i][1]);
+		if(gMapTiles[i]) RwTextureSetAddressing(gMapTiles[i], rwTEXTUREADDRESSCLAMP);
+	}
+	CTxdStore::PopCurrentTxd();
+}
+
+void ReleaseMapTextures() {
+	for(int i = 0; i < 9; ++i) {
+		if(gMapTiles[i]) {
+			RwTextureDestroy(gMapTiles[i]);
+			gMapTiles[i] = nil;
+		}
+	}
+	if(gMapTxdSlot != -1) {
+		CTxdStore::RemoveRef(gMapTxdSlot);
+		gMapTxdSlot = -1;
+	}
+	gMapTxdAttempted = false;
+}
+
+void RecenterMapOnPlayer() {
+	const CVector pos = FindPlayerCoors();
+	gMapCenterX = std::clamp(pos.x, -2000.0f, 2000.0f);
+	gMapCenterY = std::clamp(pos.y, -2000.0f, 2000.0f);
+}
+
+bool HasMapWaypoint() {
+#ifdef MENU_MAP
+	return CRadar::TargetMarkerId != -1;
+#else
+	return false;
+#endif
+}
+
+void ClearMapWaypoint() {
+#ifdef MENU_MAP
+	if(CRadar::TargetMarkerId != -1) {
+		CRadar::ToggleTargetMarker(0.0f, 0.0f);
+	}
+#endif
+}
+
+void PlaceMapWaypoint(float wx, float wy) {
+#ifdef MENU_MAP
+	wx = std::clamp(wx, -2000.0f, 2000.0f);
+	wy = std::clamp(wy, -2000.0f, 2000.0f);
+	if(CRadar::TargetMarkerId != -1) {
+		CRadar::ToggleTargetMarker(0.0f, 0.0f);
+	}
+	CRadar::ToggleTargetMarker(wx, wy);
+#else
+	(void)wx;
+	(void)wy;
+#endif
+}
+
+void MapPixelToWorld(float px, float py, float &wxOut, float &wyOut) {
+	const Rect &vp = MapViewportRect;
+	const float vpCx = (vp.left + vp.right) * 0.5f;
+	const float vpCy = (vp.top + vp.bottom) * 0.5f;
+	const float worldPerPx = kMapWorldSize / (kMapSpanPxAt1x * gMapZoom);
+	wxOut = std::clamp(gMapCenterX + (px - vpCx) * worldPerPx, -2000.0f, 2000.0f);
+	wyOut = std::clamp(gMapCenterY - (py - vpCy) * worldPerPx, -2000.0f, 2000.0f);
+}
+
+void StepMapZoom(int direction) {
+	const float nextNorm = MapZoomToNormalized(gMapZoom) + (float)direction * (1.0f / 12.0f);
+	gMapZoom = MapZoomFromNormalized(nextNorm);
+}
+
+void ToggleMapTrackAction() {
+	gMapTracking = !gMapTracking;
+	if(gMapTracking) {
+		gMapMarkMode = false;
+		RecenterMapOnPlayer();
+		std::snprintf(gNotice, sizeof(gNotice), "MAP TRACKING ON");
+	} else {
+		std::snprintf(gNotice, sizeof(gNotice), "MAP TRACKING OFF");
+	}
+}
+
+void ToggleMapMarkAction() {
+	if(gMapMarkMode) {
+		gMapMarkMode = false;
+		std::snprintf(gNotice, sizeof(gNotice), "WAYPOINT PLACEMENT CANCELLED");
+	} else if(HasMapWaypoint()) {
+		ClearMapWaypoint();
+		std::snprintf(gNotice, sizeof(gNotice), "WAYPOINT CLEARED | PRESS X AGAIN TO MARK");
+	} else {
+		gMapMarkMode = true;
+		gMapTracking = false;
+		std::snprintf(gNotice, sizeof(gNotice), "MARK MODE | TAP MAP TO PLACE WAYPOINT");
+	}
+}
+
+void SwitchApp(int newApp) {
+	newApp = ClampApp(newApp);
+	gModal = ModalNone;
+	gMapMarkMode = false;
+	gMapSuppressDragUntilLift = false;
+	gActiveApp = newApp;
+	gScrollOffset = 0;
+	if(newApp == AppGame) {
+		RefreshGameEntries();
+	} else if(newApp == AppMap) {
+		EnsureMapTextures();
+		if(gMapTracking || gMapNeedsCenter) {
+			RecenterMapOnPlayer();
+			gMapNeedsCenter = false;
+			gMapHasCenteredOnce = true;
+		}
+	} else if(newApp == AppMusic) {
+		QuestPortableAudio::RefreshTracks();
+	} else if(newApp == AppLogs) {
+		RefreshLogsRows();
+	}
+	gTextureDirty = true;
+}
+
+void TriggerCameraCapture() {
+	int32 sceneW = 1920, sceneH = 1080;
+	rw::vulkan::getSceneResolution(&sceneW, &sceneH);
+	const int32 capH = std::clamp(std::max(sceneH, (int32)1080), (int32)1080, (int32)2160);
+	int32 capW = ((int32)std::round((float)capH * CameraAspectRatio(gCamAspect)) + 1) & ~1;
+	capW = std::clamp(capW, (int32)64, (int32)2560);
+	if(rw::vulkan::requestPdaCameraCapture(capW, capH)) {
+		gCamFlash = 1.0f;
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		gCamToast = "CAPTURING PHOTO...";
+		gCamToastUntil = Now() + 2.0;
+		gTextureDirty = true;
+	}
+}
+
+void PollCameraCapture() {
+	if(gCamSaveResultPending && gCamSaveDone.load()) {
+		if(gCamSaveThread.joinable()) gCamSaveThread.join();
+		gCamSaveResultPending = false;
+		if(gCamSavedSuccess) {
+			gCamToast = "SAVED: " + gCamSavedFilename;
+		} else {
+			gCamToast = "CAPTURE SAVE FAILED";
+		}
+		gCamToastUntil = Now() + 3.0;
+		gTextureDirty = true;
+	}
+
+	uint8 *rgba = nil;
+	int32 w = 0, h = 0;
+	if(rw::vulkan::pollPdaCameraCapture(&rgba, &w, &h)) {
+		if(gCamSaveThread.joinable()) gCamSaveThread.join();
+
+		const char *root = platform::storageRoot();
+		if(!root || !root[0]) root = platform::gameDataRoot();
+#ifdef _WIN32
+		std::filesystem::path dir = std::filesystem::u8path(root ? root : ".") / "captures";
+#else
+		std::filesystem::path dir = std::filesystem::path(root ? root : ".") / "captures";
+#endif
+		std::error_code ec;
+		std::filesystem::create_directories(dir, ec);
+
+		std::time_t t = std::time(nullptr);
+		std::tm tmBuf{};
+#ifdef _WIN32
+		localtime_s(&tmBuf, &t);
+#else
+		localtime_r(&t, &tmBuf);
+#endif
+		char stamp[32];
+		std::snprintf(stamp, sizeof(stamp), "capture-%04d%02d%02d-%02d%02d%02d",
+		              tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
+		              tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
+		std::string filename = std::string(stamp) + ".png";
+		std::filesystem::path fullPath = dir / filename;
+		for(int n = 1; std::filesystem::exists(fullPath, ec) && n < 100; ++n) {
+			filename = std::string(stamp) + "-" + std::to_string(n) + ".png";
+			fullPath = dir / filename;
+		}
+
+		gCamSavedFilename = filename;
+		gCamSaveDone.store(false);
+		gCamSaveResultPending = true;
+#ifdef _WIN32
+		const std::string pathStr = fullPath.u8string();
+#else
+		const std::string pathStr = fullPath.string();
+#endif
+		gCamSaveThread = std::thread([rgba, w, h, pathStr]() {
+			const bool ok = rw::vulkan::writeRgbaPng(pathStr.c_str(), rgba, w, h) != 0;
+			rw::vulkan::releasePdaCameraCapture(rgba);
+			gCamSavedSuccess = ok;
+			gCamSaveDone.store(true);
+		});
+	}
+}
+
+void ExecuteModalOk() {
+	const ModalKind kind = gModal;
+	const int slot = gModalSlot;
+	gModal = ModalNone;
+	gTextureDirty = true;
+
+	if(kind == ModalNewGame) {
+		QuestPortableAudio::Stop();
+		androidgame::VrClosePdaMenu();
+		OnMenuClosed();
+		gPendingTransitionKind = 1;
+		gPendingTransitionSlot = 0;
+	} else if(kind == ModalLoadSlot) {
+		char probeName[sizeof(LoadFileName)] = {};
+		if(CheckDataNotCorrupt(slot, probeName)) {
+			QuestPortableAudio::Stop();
+			androidgame::VrClosePdaMenu();
+			OnMenuClosed();
+			gPendingTransitionKind = 2;
+			gPendingTransitionSlot = slot;
+		} else {
+			std::snprintf(gNotice, sizeof(gNotice), "SAVE SLOT CORRUPT OR INVALID");
+		}
+	} else if(kind == ModalSaveSlot) {
+		if(!CanQuickSaveGame()) {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "SAVE UNAVAILABLE RIGHT NOW");
+		} else if(QuickSaveToSlot(slot)) {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "SAVED TO SLOT %d", slot + 1);
+		} else {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "SAVE GAME FAILED");
+		}
+	} else if(kind == ModalDeleteSlot) {
+		if(PcSaveHelper.DeleteSlot(slot)) {
+			RefreshGameEntries();
+			std::snprintf(gNotice, sizeof(gNotice), "DELETED SAVE SLOT %d", slot + 1);
+		} else {
+			std::snprintf(gNotice, sizeof(gNotice), "DELETE SAVE FAILED");
+		}
+	} else if(kind == ModalDeleteInputProfile) {
+		if(androidgame::VrControlsDeleteActiveProfileConfirmed()) {
+			std::snprintf(gNotice, sizeof(gNotice), "INPUT PROFILE DELETED");
+		}
+	}
+}
+
+
+} // namespace detail
+} // namespace QuestPda
+#endif
