@@ -181,65 +181,16 @@ public sealed partial class LauncherWindow
 
     private async Task StartBuildFromCurrentOptionsAsync(bool fromLauncherHome, GameTarget? forceTarget = null)
     {
-        var effectiveTarget = forceTarget ?? (fromLauncherHome ? launcherTarget : buildOptions.Target);
-        var opts = buildOptions with
+        var preflight = vm.PrepareBuildStart(fromLauncherHome, forceTarget);
+        if (preflight.Kind != ViewModels.BuildPreflightKind.Ready)
         {
-            Target = effectiveTarget,
-            PcvrGpuTests = false,
-            PcvrAudioTests = false,
-            XboxIsoPath = !string.IsNullOrWhiteSpace(settings.XboxIsoPath) ? settings.XboxIsoPath : buildOptions.XboxIsoPath
-        };
-        if (effectiveTarget == GameTarget.Quest && fromLauncherHome)
-            opts.Release = standaloneReleaseSigning;
-
-        // Pre-flight APK downgrade check directly in the Launcher before even starting Gradle/build work!
-        if (effectiveTarget == GameTarget.Quest && !opts.BuildOnly && standaloneInstalledApk is not null)
-        {
-            var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
-            if (sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode)
-            {
-                ActivityDrawer.IsVisible = true;
-                ActivityTitle.Text = "APK Downgrade Prevented";
-                ActivityStatus.Text = $"Headset already has {standaloneInstalledApk.VersionName} (code {standaloneInstalledApk.VersionCode}), newer than source {sourceName} (code {sourceCode}). Update repository first.";
-                ActivityProgress.IsIndeterminate = false;
-                ActivityProgress.Maximum = 1;
-                ActivityProgress.Value = 0;
-                ActivityActionButton.Content = "Dismiss";
-                ActivityActionButton.Classes.Clear();
-                Render();
-                return;
-            }
-        }
-
-        // Validate Game Assets BEFORE building — redirect straight to Settings with red highlights if missing/invalid!
-        var validation = GameAssetValidator.ValidateForBuild(settings, opts);
-        if (!validation.IsValid)
-        {
-            pcAssetError = validation.PcError;
-            xboxAssetError = validation.XboxError;
-            redirectedFromBuild = true;
-            viewMode = LauncherViewMode.Configuration;
-            configSection = ConfigSection.Settings;
             Render();
             return;
         }
 
-        pcAssetError = null;
-        xboxAssetError = null;
-        redirectedFromBuild = false;
-        buildOptions = opts with { };
-        SaveBuildOptionsToSettings();
-
-        var label = effectiveTarget switch
+        await RunBackgroundWorkAsync(preflight.ActivityLabel, async (log, runner, token) =>
         {
-            GameTarget.WindowsPcvr => "Building & Installing Windows PCVR",
-            GameTarget.LinuxPcvr => "Building & Installing Linux PCVR",
-            _ => "Building & Deploying Standalone VR APK"
-        };
-
-        await RunBackgroundWorkAsync(label, async (log, runner, token) =>
-        {
-            await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync).Perform(ManagerAction.BuildAndInstall, opts, token);
+            await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync).Perform(ManagerAction.BuildAndInstall, preflight.EffectiveOptions, token);
         });
     }
 

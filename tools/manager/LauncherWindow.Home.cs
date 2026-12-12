@@ -874,45 +874,11 @@ public sealed partial class LauncherWindow
         });
     }
 
-    private void ApplyHeadsetAssetState(HeadsetAssetState state, PrivateLog log)
-    {
-        standaloneHeadsetState = state;
-        standaloneHeadsetModel = state.Model;
-        standaloneInstalledApk = state.InstalledApk;
-        cachedQuestUpstateStatus = state.Upstate;
+    private void ApplyHeadsetAssetState(HeadsetAssetState state, PrivateLog log) =>
+        vm.ApplyHeadsetAssetState(state, log);
 
-        if (state.InstalledApk is not null)
-        {
-            var verDisplay = state.InstalledApk.VersionName.TrimStart('v', 'V');
-            standaloneHeadsetSummary = $"personal {state.Model} device · APK {verDisplay}";
-            log.Write($"Connected to personal {state.Model} device (installed APK: {verDisplay}, versionCode {state.InstalledApk.VersionCode}).");
-            var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
-            if (sourceCode > 0 && sourceCode < state.InstalledApk.VersionCode)
-                log.Write($"Warning: installed APK {verDisplay} is newer than source kit {sourceName}. Android blocks downgrades without uninstalling.");
-        }
-        else
-        {
-            standaloneHeadsetSummary = $"personal {state.Model} device · APK not installed";
-            log.Write($"Connected to personal {state.Model} device (Liberty City VR APK is not installed yet).");
-        }
-
-        log.Write($"Base assets: {state.Variants.ActiveDisplayName} ({state.Variants.InstalledSummary}).");
-        log.Write($"Upstate Liberty: {state.Upstate}.");
-        if (state.AstcAvailableForActive)
-            log.Write($"Texture format: {(state.AstcRequested ? "ASTC 6x6 cache" : "Original textures")}.");
-    }
-
-    private void ShowQuickNotice(string title, string message, bool isError)
-    {
-        ActivityDrawer.IsVisible = true;
-        ActivityTitle.Text = title;
-        ActivityStatus.Text = message;
-        ActivityProgress.IsIndeterminate = false;
-        ActivityProgress.Maximum = 1;
-        ActivityProgress.Value = isError ? 0 : 1;
-        ActivityActionButton.Content = "Dismiss";
-        ActivityActionButton.Classes.Clear();
-    }
+    private void ShowQuickNotice(string title, string message, bool isError) =>
+        vm.Activity.ShowNotice(title, message, isError);
 
     private async Task LaunchSelectedPcvrAsync()
     {
@@ -1028,22 +994,11 @@ public sealed partial class LauncherWindow
                 WorkingDirectory = workingDir ?? System.IO.Path.GetDirectoryName(executablePath) ?? "",
                 UseShellExecute = false
             })?.Dispose();
-            ActivityDrawer.IsVisible = true;
-            ActivityTitle.Text = friendlyName;
-            ActivityStatus.Text = $"Launched {System.IO.Path.GetFileName(executablePath)}.";
-            ActivityProgress.IsIndeterminate = false;
-            ActivityProgress.Maximum = 1;
-            ActivityProgress.Value = 1;
-            ActivityActionButton.Content = "Dismiss";
-            ActivityActionButton.Classes.Clear();
+            vm.Activity.ShowNotice(friendlyName, $"Launched {System.IO.Path.GetFileName(executablePath)}.", isError: false);
         }
         catch (Exception ex)
         {
-            ActivityDrawer.IsVisible = true;
-            ActivityTitle.Text = friendlyName;
-            ActivityStatus.Text = "Could not launch: " + ex.Message;
-            ActivityActionButton.Content = "Dismiss";
-            ActivityActionButton.Classes.Clear();
+            vm.Activity.ShowNotice(friendlyName, "Could not launch: " + ex.Message, isError: true);
         }
     }
 }

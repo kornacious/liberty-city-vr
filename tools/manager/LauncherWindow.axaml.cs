@@ -1,11 +1,11 @@
 using System.Diagnostics;
-using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using LibertyManager.ViewModels;
 
 namespace LibertyManager;
 
@@ -16,220 +16,105 @@ public enum SettingsToolTab { Android, Pcvr, Common }
 
 public sealed partial class LauncherWindow : Window, IDisposable
 {
-    private readonly ResolvedLauncherProfile profile;
-    private readonly SettingsStore store;
-    private readonly string logsDirectory;
-    private ManagerSettings settings;
-    private ManagerSettings draft;
+    private readonly LauncherViewModel vm;
 
-    private bool IsFullMode => profile.IsFull;
-    private bool IsPcvrPortable => profile.IsPcvrPortable;
-    private bool IsStandaloneOnly => profile.IsStandaloneHeadset;
-    private bool HasSourceKit =>
-        !string.IsNullOrWhiteSpace(settings.Repository) &&
-        File.Exists(Path.Combine(settings.Repository, "overlay", "android", "app", "build.gradle.kts")) &&
-        Directory.Exists(Path.Combine(settings.Repository, "patches"));
-    private bool HasGitRepository =>
-        !string.IsNullOrWhiteSpace(settings.Repository) &&
-        (Directory.Exists(Path.Combine(settings.Repository, ".git")) || File.Exists(Path.Combine(settings.Repository, ".git")));
+    private ResolvedLauncherProfile profile => vm.Profile;
+    private SettingsStore store => vm.Store;
+    private string logsDirectory => vm.LogsDirectory;
+    private ManagerSettings settings { get => vm.Settings; set => vm.Settings = value; }
+    private ManagerSettings draft { get => vm.Draft; set => vm.Draft = value; }
 
-    private string CurrentVersionTag
-    {
-        get
-        {
-            var raw = !string.IsNullOrWhiteSpace(profile.InstalledTag)
-                ? profile.InstalledTag!
-                : ReleaseInstallers.DefaultReleaseTag(settings.Repository);
-            return raw.StartsWith('v') || raw.StartsWith('V') ? raw : "v" + raw;
-        }
-    }
+    private bool IsFullMode => vm.IsFullMode;
+    private bool IsPcvrPortable => vm.IsPcvrPortable;
+    private bool IsStandaloneOnly => vm.IsStandaloneOnly;
+    private bool HasSourceKit => vm.HasSourceKit;
+    private bool HasGitRepository => vm.HasGitRepository;
+    private string CurrentVersionTag => vm.CurrentVersionTag;
 
-    // Portable PCVR release update cache
-    private IReadOnlyList<PortableReleaseOption> portableReleases = [];
-    private string? portableUpdateError;
+    private IReadOnlyList<PortableReleaseOption> portableReleases { get => vm.PortableReleases; set => vm.PortableReleases = value; }
+    private string? portableUpdateError { get => vm.PortableUpdateError; set => vm.PortableUpdateError = value; }
 
-    // Navigation state
-    private LauncherViewMode viewMode = LauncherViewMode.Home;
-    private ConfigSection configSection = ConfigSection.BuildAndInstall;
-    private SettingsToolTab settingsTab = SettingsToolTab.Android;
-    private bool advancedPcvrOverridesOpen;
+    private LauncherViewMode viewMode { get => vm.ViewMode; set => vm.ViewMode = value; }
+    private ConfigSection configSection { get => vm.ConfigSection; set => vm.ConfigSection = value; }
+    private SettingsToolTab settingsTab { get => vm.SettingsTab; set => vm.SettingsTab = value; }
+    private bool advancedPcvrOverridesOpen { get => vm.AdvancedPcvrOverridesOpen; set => vm.AdvancedPcvrOverridesOpen = value; }
 
-    // Launcher Home & Build state
-    private GameTarget launcherTarget;
-    private IReadOnlyList<PcvrBuild> discoveredBuilds = [];
-    private string selectedBuildDir = "";
-    private PcvrAssetState? cachedPcvrAssets;
-    private HeadsetAssetState? standaloneHeadsetState;
-    private string? standaloneHeadsetSummary;
-    private string? standaloneHeadsetModel;
-    private InstalledApkVersion? standaloneInstalledApk;
-    private bool standaloneReleaseSigning;
-    private ActionOptions buildOptions;
+    private GameTarget launcherTarget { get => vm.LauncherTarget; set => vm.LauncherTarget = value; }
+    private IReadOnlyList<PcvrBuild> discoveredBuilds { get => vm.DiscoveredBuilds; set => vm.DiscoveredBuilds = value; }
+    private string selectedBuildDir { get => vm.SelectedBuildDir; set => vm.SelectedBuildDir = value; }
+    private PcvrAssetState? cachedPcvrAssets { get => vm.CachedPcvrAssets; set => vm.CachedPcvrAssets = value; }
+    private HeadsetAssetState? standaloneHeadsetState { get => vm.StandaloneHeadsetState; set => vm.StandaloneHeadsetState = value; }
+    private string? standaloneHeadsetSummary { get => vm.StandaloneHeadsetSummary; set => vm.StandaloneHeadsetSummary = value; }
+    private string? standaloneHeadsetModel { get => vm.StandaloneHeadsetModel; set => vm.StandaloneHeadsetModel = value; }
+    private InstalledApkVersion? standaloneInstalledApk { get => vm.StandaloneInstalledApk; set => vm.StandaloneInstalledApk = value; }
+    private bool standaloneReleaseSigning { get => vm.StandaloneReleaseSigning; set => vm.StandaloneReleaseSigning = value; }
+    private ActionOptions buildOptions { get => vm.BuildOptions; set => vm.BuildOptions = value; }
 
-    // Appearance / Pre-launch Assets state
-    private GameTarget appearanceTarget;
-    private AppearanceTab appearanceTab = AppearanceTab.BaseAndMode;
-    private string? appearanceStatusBanner;
+    private GameTarget appearanceTarget { get => vm.AppearanceTarget; set => vm.AppearanceTarget = value; }
+    private AppearanceTab appearanceTab { get => vm.AppearanceTab; set => vm.AppearanceTab = value; }
+    private string? appearanceStatusBanner { get => vm.AppearanceStatusBanner; set => vm.AppearanceStatusBanner = value; }
 
-    // Game Asset validation redirect state
-    private string? pcAssetError;
-    private string? xboxAssetError;
-    private bool redirectedFromBuild;
+    private string? pcAssetError { get => vm.PcAssetError; set => vm.PcAssetError = value; }
+    private string? xboxAssetError { get => vm.XboxAssetError; set => vm.XboxAssetError = value; }
+    private bool redirectedFromBuild { get => vm.RedirectedFromBuild; set => vm.RedirectedFromBuild = value; }
 
-    // Update state
-    private RepositoryUpdateOverview? updateOverview;
-    private bool updateCheckRunning;
-    private bool selectBleedingEdge;
-    private string? selectedUpdateTag;
-    private bool rebuildGameAfterRestart;
+    private RepositoryUpdateOverview? updateOverview { get => vm.UpdateOverview; set => vm.UpdateOverview = value; }
+    private bool updateCheckRunning { get => vm.UpdateCheckRunning; set => vm.UpdateCheckRunning = value; }
+    private bool selectBleedingEdge { get => vm.SelectBleedingEdge; set => vm.SelectBleedingEdge = value; }
+    private string? selectedUpdateTag { get => vm.SelectedUpdateTag; set => vm.SelectedUpdateTag = value; }
+    private bool rebuildGameAfterRestart { get => vm.RebuildGameAfterRestart; set => vm.RebuildGameAfterRestart = value; }
 
-    // Mods state
-    private GameTarget modTarget;
-    private string upstateLocalArchive = "";
-    private string triPackLocalArchive = "";
-    private string? modStatusBanner;
-    private ModStatus? cachedQuestUpstateStatus;
+    private GameTarget modTarget { get => vm.ModTarget; set => vm.ModTarget = value; }
+    private string upstateLocalArchive { get => vm.UpstateLocalArchive; set => vm.UpstateLocalArchive = value; }
+    private string triPackLocalArchive { get => vm.TriPackLocalArchive; set => vm.TriPackLocalArchive = value; }
+    private string? modStatusBanner { get => vm.ModStatusBanner; set => vm.ModStatusBanner = value; }
+    private ModStatus? cachedQuestUpstateStatus { get => vm.CachedQuestUpstateStatus; set => vm.CachedQuestUpstateStatus = value; }
 
-    // Manage Music state
-    private readonly OrderedMusic playlist = new();
-    private string? selectedTrackName;
-    private string[] pendingMusicImports = [];
-    private bool musicValidateOnly;
-    private string musicBoardExport = "";
-    private string? musicStatusBanner;
+    private OrderedMusic playlist => vm.Playlist;
+    private string? selectedTrackName { get => vm.SelectedTrackName; set => vm.SelectedTrackName = value; }
+    private string[] pendingMusicImports { get => vm.PendingMusicImports; set => vm.PendingMusicImports = value; }
+    private bool musicValidateOnly { get => vm.MusicValidateOnly; set => vm.MusicValidateOnly = value; }
+    private string musicBoardExport { get => vm.MusicBoardExport; set => vm.MusicBoardExport = value; }
+    private string? musicStatusBanner { get => vm.MusicStatusBanner; set => vm.MusicStatusBanner = value; }
 
-    // Transfer & Saves state
-    private SaveProfile saveProfile = SaveProfile.Classic;
-    private string? customSaveFolder;
-    private SaveTransferDirection saveDirection = SaveTransferDirection.QuestToPc;
-    private readonly HashSet<int> selectedSaveSlots = [1];
-    private string? saveStatusBanner;
-    private bool headsetSavesConnected;
-    private bool headsetSavesChecking;
-    private string? headsetSavesStatus;
-    private SaveSlotInfo[]? headsetSaveSlots;
+    private SaveProfile saveProfile { get => vm.SaveProfile; set => vm.SaveProfile = value; }
+    private string? customSaveFolder { get => vm.CustomSaveFolder; set => vm.CustomSaveFolder = value; }
+    private SaveTransferDirection saveDirection { get => vm.SaveDirection; set => vm.SaveDirection = value; }
+    private HashSet<int> selectedSaveSlots => vm.SelectedSaveSlots;
+    private string? saveStatusBanner { get => vm.SaveStatusBanner; set => vm.SaveStatusBanner = value; }
+    private bool headsetSavesConnected { get => vm.HeadsetSavesConnected; set => vm.HeadsetSavesConnected = value; }
+    private bool headsetSavesChecking { get => vm.HeadsetSavesChecking; set => vm.HeadsetSavesChecking = value; }
+    private string? headsetSavesStatus { get => vm.HeadsetSavesStatus; set => vm.HeadsetSavesStatus = value; }
+    private SaveSlotInfo[]? headsetSaveSlots { get => vm.HeadsetSaveSlots; set => vm.HeadsetSaveSlots = value; }
 
-    // Diagnostics state
-    private string? diagnosticsSummary;
+    private string? diagnosticsSummary { get => vm.DiagnosticsSummary; set => vm.DiagnosticsSummary = value; }
 
-    // Background execution & Activity Drawer
+    // Background execution
     private CancellationTokenSource? workCts;
     private bool closeAfterCancel;
-    private bool activityLogExpanded;
-    private readonly Queue<string> logLines = new();
-    private string? lastLogPath;
+    private string? lastLogPath { get => vm.Activity.LastLogPath; set => vm.Activity.LastLogPath = value; }
 
     public LauncherWindow() : this(new LauncherStartupOptions(null, null, false)) { }
 
-    public LauncherWindow(LauncherStartupOptions startup)
+    public LauncherWindow(LauncherStartupOptions startup) : this(new LauncherViewModel(startup), startup) { }
+
+    public LauncherWindow(LauncherViewModel viewModel, LauncherStartupOptions? startup = null)
     {
+        vm = viewModel;
+        var startupOptions = startup ?? new LauncherStartupOptions(null, null, false);
         InitializeComponent();
-        profile = LauncherProfiles.Load(
-            baseDirectory: AppContext.BaseDirectory,
-            explicitProfilePath: startup.ProfilePath,
-            modeOverride: startup.ModeOverride,
-            installRootOverride: startup.InstallRootOverride);
+        DataContext = vm;
 
-        var effectiveSettingsDir = !string.IsNullOrWhiteSpace(startup.SettingsDirectory)
-            ? startup.SettingsDirectory
-            : profile.IsolatedSettingsDirectory;
-        store = string.IsNullOrWhiteSpace(effectiveSettingsDir)
-            ? new SettingsStore()
-            : new SettingsStore(effectiveSettingsDir);
-        logsDirectory = profile.IsolatedLogsDirectory ?? Path.Combine(store.DirectoryPath, "logs");
-
-        try
-        {
-            settings = store.Load();
-        }
-        catch (Exception)
-        {
-            settings = new ManagerSettings();
-        }
-
-        // Apply profile-pinned paths and bundled helpers cleanly.
-        ApplyProfileOverridesToSettings(settings);
-
-        // If running from a bundled Setup/ folder inside a kit in Full mode, point Repository to the kit root.
-        if (IsFullMode)
-        {
-            for (var candidate = new DirectoryInfo(AppContext.BaseDirectory); candidate is not null; candidate = candidate.Parent)
-            {
-                if (File.Exists(Path.Combine(candidate.FullName, "overlay", "android", "app", "build.gradle.kts")) &&
-                    Directory.Exists(Path.Combine(candidate.FullName, "patches")))
-                {
-                    if (!Directory.Exists(settings.Repository) ||
-                        !File.Exists(Path.Combine(settings.Repository, "overlay", "android", "app", "build.gradle.kts")))
-                    {
-                        settings.Repository = candidate.FullName;
-                    }
-                    break;
-                }
-            }
-        }
-
-        draft = settings with { Actions = new(settings.Actions) };
-        if (IsPcvrPortable)
-        {
-            launcherTarget = profile.DesktopTarget;
-            modTarget = profile.DesktopTarget;
-            appearanceTarget = profile.DesktopTarget;
-            configSection = ConfigSection.Appearance;
-            settingsTab = SettingsToolTab.Common;
-        }
-        else if (IsStandaloneOnly)
-        {
-            launcherTarget = GameTarget.Quest;
-            modTarget = GameTarget.Quest;
-            appearanceTarget = GameTarget.Quest;
-            configSection = ConfigSection.Appearance;
-            settingsTab = SettingsToolTab.Android;
-        }
-        else
-        {
-            launcherTarget = settings.LauncherTarget is GameTarget.Quest or GameTarget.WindowsPcvr or GameTarget.LinuxPcvr
-                ? settings.LauncherTarget
-                : PcvrWorkflow.HostTarget;
-            if (launcherTarget == GameTarget.LinuxPcvr && OperatingSystem.IsWindows()) launcherTarget = GameTarget.WindowsPcvr;
-            if (launcherTarget == GameTarget.WindowsPcvr && OperatingSystem.IsLinux()) launcherTarget = GameTarget.LinuxPcvr;
-            modTarget = PcvrWorkflow.HostTarget;
-            appearanceTarget = launcherTarget;
-        }
-
-        buildOptions = settings.Actions.TryGetValue(ManagerAction.BuildAndInstall, out var savedBuild)
-            ? savedBuild with { }
-            : new ActionOptions { Target = IsStandaloneOnly ? GameTarget.Quest : PcvrWorkflow.HostTarget, InstallPcVariant = true };
-        if (IsStandaloneOnly)
-            buildOptions.Target = GameTarget.Quest;
-        else if (buildOptions.Target == GameTarget.Quest && !settings.Actions.ContainsKey(ManagerAction.BuildAndInstall))
-            buildOptions.Target = PcvrWorkflow.HostTarget;
-        if (!string.IsNullOrWhiteSpace(settings.XboxIsoPath) && string.IsNullOrWhiteSpace(buildOptions.XboxIsoPath))
-            buildOptions.XboxIsoPath = settings.XboxIsoPath;
-
-        selectBleedingEdge = !IsPcvrPortable && settings.UpdateChannel == UpdateChannel.BleedingEdge;
-        saveProfile = IsStandaloneOnly ? SaveProfile.Classic : SaveTransfer.ActivePcvrSaveProfile(settings, profile.DesktopTarget);
-        RefreshDiscoveredBuilds();
-
-        if (!string.IsNullOrWhiteSpace(startup.InitialPage))
-            ApplyInitialPage(startup.InitialPage);
-
-        ActivityToggleLogButton.Click += (_, _) =>
-        {
-            activityLogExpanded = !activityLogExpanded;
-            ActivityLogBox.IsVisible = activityLogExpanded;
-            ActivityToggleLogButton.Content = activityLogExpanded ? "Hide Log" : "Show Log";
-        };
         ActivityActionButton.Click += (_, _) =>
         {
             if (workCts is not null)
             {
                 workCts.Cancel();
-                ActivityStatus.Text = "Cancelling; waiting for cleanup…";
-                ActivityActionButton.IsEnabled = false;
+                vm.Activity.MarkCancelling();
             }
             else
             {
-                ActivityDrawer.IsVisible = false;
+                vm.Activity.Dismiss();
             }
         };
 
@@ -239,11 +124,10 @@ public sealed partial class LauncherWindow : Window, IDisposable
             closeAfterCancel = true;
             e.Cancel = true;
             workCts.Cancel();
-            ActivityStatus.Text = "Cancelling before exit…";
+            vm.Activity.MarkCancelling("Cancelling before exit…");
         };
         Closed += (_, _) => Dispose();
 
-        UpdateWindowTitle();
         Render();
 
         Opened += (_, _) =>
@@ -251,7 +135,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
             if (settings.AutoCheckUpdates)
                 _ = CheckUpdatesAsync(silent: true);
 
-            if (startup.PostUpdateBuild || settings.PendingPostUpdateBuild)
+            if (startupOptions.PostUpdateBuild || settings.PendingPostUpdateBuild)
             {
                 settings.PendingPostUpdateBuild = false;
                 draft.PendingPostUpdateBuild = false;
@@ -261,142 +145,8 @@ public sealed partial class LauncherWindow : Window, IDisposable
         };
     }
 
-    private void ApplyInitialPage(string page)
-    {
-        if (page.Equals("Home", StringComparison.OrdinalIgnoreCase) || page.Equals("Launcher", StringComparison.OrdinalIgnoreCase))
-        {
-            viewMode = LauncherViewMode.Home;
-            return;
-        }
-        viewMode = LauncherViewMode.Configuration;
-        configSection = page.ToLowerInvariant() switch
-        {
-            "buildandinstall" or "build" => ConfigSection.BuildAndInstall,
-            "appearance" or "assets" or "tripack" or "tri-pack" => ConfigSection.Appearance,
-            "managemods" or "mods" => ConfigSection.Mods,
-            "managemusic" or "music" => ConfigSection.ManageMusic,
-            "transfersave" or "saves" or "questtopc" or "pctoquest" => ConfigSection.TransferSaves,
-            "update" => ConfigSection.Update,
-            "diagnosepcvr" or "diagnostics" => ConfigSection.Diagnostics,
-            "settings" => ConfigSection.Settings,
-            _ => ConfigSection.BuildAndInstall
-        };
-    }
-
-    private void ApplyProfileOverridesToSettings(ManagerSettings target)
-    {
-        if (IsPcvrPortable && profile.PortablePcvrPaths is { } pp)
-        {
-            if (pp.Target == GameTarget.LinuxPcvr)
-            {
-                target.LinuxPcvrInstallDirectory = pp.Install;
-                target.LinuxPcvrDataDirectory = pp.Data;
-                target.LinuxPcvrUserDirectory = pp.User;
-            }
-            else
-            {
-                target.PcvrInstallDirectory = pp.Install;
-                target.PcvrDataDirectory = pp.Data;
-                target.PcvrUserDirectory = pp.User;
-            }
-            if (!string.IsNullOrWhiteSpace(profile.Workplace))
-                target.Workplace = profile.Workplace;
-            if (!string.IsNullOrWhiteSpace(profile.PortFilesDirectory) && Directory.Exists(profile.PortFilesDirectory))
-                target.Repository = profile.PortFilesDirectory;
-            if (string.IsNullOrWhiteSpace(target.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
-                target.SevenZip = bundled7z;
-            target.LauncherTarget = pp.Target;
-        }
-        else if (IsStandaloneOnly)
-        {
-            if (!string.IsNullOrWhiteSpace(profile.Workplace))
-                target.Workplace = profile.Workplace;
-            if (!string.IsNullOrWhiteSpace(profile.Repository) && Directory.Exists(profile.Repository))
-                target.Repository = profile.Repository;
-            if (string.IsNullOrWhiteSpace(target.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
-                target.SevenZip = bundled7z;
-            target.LauncherTarget = GameTarget.Quest;
-        }
-    }
-
-    private void UpdateWindowTitle()
-    {
-        var ver = CurrentVersionTag;
-        var baseName = IsPcvrPortable ? "Liberty City VR"
-            : IsStandaloneOnly ? "Liberty City VR Headset Launcher"
-            : "Liberty City VR Launcher";
-        Title = viewMode == LauncherViewMode.Home
-            ? $"{baseName} — {ver}"
-            : $"{baseName} — Configuration ({ver})";
-    }
-
-    private void RefreshDiscoveredBuilds()
-    {
-        if (IsStandaloneOnly)
-        {
-            discoveredBuilds = [];
-            selectedBuildDir = "";
-            cachedPcvrAssets = null;
-            return;
-        }
-
-        if (IsPcvrPortable && profile.PortablePcvrPaths is { } portablePaths)
-        {
-            var exe = Path.Combine(portablePaths.Install, portablePaths.Target == GameTarget.LinuxPcvr ? "libertyvr-game" : "libertyvr-game.exe");
-            if (File.Exists(exe))
-            {
-                discoveredBuilds = [new PcvrBuild($"Portable — {CurrentVersionTag}", portablePaths.Install, portablePaths.Data, portablePaths.User)];
-                selectedBuildDir = portablePaths.Install;
-            }
-            else
-            {
-                discoveredBuilds = [];
-                selectedBuildDir = "";
-            }
-            RefreshPcvrAssetState();
-            return;
-        }
-
-        try
-        {
-            var paths = PcvrPaths.From(settings, PcvrWorkflow.HostTarget);
-            discoveredBuilds = PcvrBuilds.Discover(paths);
-            if (!string.IsNullOrWhiteSpace(settings.SelectedPcvrVersion) &&
-                discoveredBuilds.Any(b => b.Error is null && string.Equals(b.Directory, settings.SelectedPcvrVersion, Paths.Comparison)))
-            {
-                selectedBuildDir = settings.SelectedPcvrVersion;
-            }
-            else if (string.IsNullOrWhiteSpace(selectedBuildDir) ||
-                     !discoveredBuilds.Any(b => b.Error is null && string.Equals(b.Directory, selectedBuildDir, Paths.Comparison)))
-            {
-                selectedBuildDir = discoveredBuilds.FirstOrDefault(b => b.Error is null)?.Directory ?? "";
-            }
-        }
-        catch (Exception)
-        {
-            discoveredBuilds = [];
-            selectedBuildDir = "";
-        }
-        RefreshPcvrAssetState();
-    }
-
-    private void RefreshPcvrAssetState()
-    {
-        if (IsStandaloneOnly)
-        {
-            cachedPcvrAssets = null;
-            return;
-        }
-        try
-        {
-            cachedPcvrAssets = PreLaunchAssets.InspectPcvr(settings, profile.DesktopTarget, selectedBuildDir);
-        }
-        catch (Exception)
-        {
-            cachedPcvrAssets = null;
-        }
-    }
-
+    private void RefreshDiscoveredBuilds() => vm.RefreshDiscoveredBuilds();
+    private void RefreshPcvrAssetState() => vm.RefreshPcvrAssetState();
     private bool IsBusy => workCts is not null;
 
     public void Dispose()
@@ -409,7 +159,6 @@ public sealed partial class LauncherWindow : Window, IDisposable
 
     private void Render()
     {
-        UpdateWindowTitle();
         RootHost.Content = viewMode == LauncherViewMode.Home
             ? BuildLauncherHomeView()
             : BuildConfigurationShell();
@@ -417,19 +166,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
 
     private void NavigateTo(LauncherViewMode mode, ConfigSection? section = null)
     {
-        if (section is { } s)
-        {
-            configSection = s;
-            if (s == ConfigSection.Appearance)
-            {
-                appearanceTarget = launcherTarget;
-                appearanceTab = AppearanceTab.BaseAndMode;
-                appearanceStatusBanner = null;
-            }
-        }
-        viewMode = mode;
-        if (mode == LauncherViewMode.Home || configSection == ConfigSection.Appearance)
-            RefreshDiscoveredBuilds();
+        vm.NavigateTo(mode, section);
         if (mode == LauncherViewMode.Configuration && configSection == ConfigSection.TransferSaves &&
             !IsPcvrPortable && !headsetSavesConnected && !headsetSavesChecking && headsetSavesStatus is null)
         {
@@ -440,12 +177,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
 
     private void NavigateToAppearance(AppearanceTab tab, GameTarget? target = null)
     {
-        appearanceTarget = target ?? launcherTarget;
-        appearanceTab = appearanceTarget == GameTarget.Quest ? AppearanceTab.BaseAndMode : tab;
-        appearanceStatusBanner = null;
-        configSection = ConfigSection.Appearance;
-        viewMode = LauncherViewMode.Configuration;
-        RefreshDiscoveredBuilds();
+        vm.NavigateToAppearance(tab, target);
         Render();
     }
 
@@ -453,7 +185,6 @@ public sealed partial class LauncherWindow : Window, IDisposable
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("224,*") };
 
-        // Left Sidebar (consistent width across all configuration pages)
         var sidebar = new Border
         {
             Background = BrushRes("SideBrush"),
@@ -490,56 +221,17 @@ public sealed partial class LauncherWindow : Window, IDisposable
         navPanel.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1 });
 
         var navItems = new StackPanel { Spacing = 4 };
-        var hasAssetErr = !string.IsNullOrEmpty(pcAssetError) || !string.IsNullOrEmpty(xboxAssetError);
-        var hasUpdate = HasAvailableUpdate();
-
-        if (IsFullMode)
-        {
-            AddNavItem(navItems, ConfigSection.BuildAndInstall, "Build & Install");
-            AddNavItem(navItems, ConfigSection.Appearance, "Appearance");
-            AddNavItem(navItems, ConfigSection.Mods, "Mods");
-            AddNavItem(navItems, ConfigSection.ManageMusic, "Manage Music");
-            AddNavItem(navItems, ConfigSection.TransferSaves, "Transfer & Saves");
-            AddNavItem(navItems, ConfigSection.Update, "Update", hasUpdate ? "1" : null, "pill-amber");
-            AddNavItem(navItems, ConfigSection.Diagnostics, "Diagnostics");
-            AddNavItem(navItems, ConfigSection.Settings, "Settings", hasAssetErr ? "!" : null, "pill-red");
-        }
-        else if (IsPcvrPortable)
-        {
-            AddNavItem(navItems, ConfigSection.Appearance, "Appearance");
-            AddNavItem(navItems, ConfigSection.Mods, "Mods");
-            AddNavItem(navItems, ConfigSection.TransferSaves, "Transfer & Saves");
-            AddNavItem(navItems, ConfigSection.Update, "Update", hasUpdate ? "1" : null, "pill-amber");
-            AddNavItem(navItems, ConfigSection.Diagnostics, "Diagnostics");
-            AddNavItem(navItems, ConfigSection.Settings, "Settings", hasAssetErr ? "!" : null, "pill-red");
-        }
-        else // StandaloneHeadset
-        {
-            if (HasSourceKit)
-                AddNavItem(navItems, ConfigSection.BuildAndInstall, "Build & Deploy");
-            AddNavItem(navItems, ConfigSection.Appearance, "Appearance");
-            AddNavItem(navItems, ConfigSection.Mods, "Mods");
-            AddNavItem(navItems, ConfigSection.ManageMusic, "Manage Music");
-            AddNavItem(navItems, ConfigSection.TransferSaves, "Transfer & Saves");
-            AddNavItem(navItems, ConfigSection.Update, "Update", hasUpdate ? "1" : null, "pill-amber");
-            AddNavItem(navItems, ConfigSection.Settings, "Settings", hasAssetErr ? "!" : null, "pill-red");
-        }
+        foreach (var item in vm.GetVisibleNavItems())
+            AddNavItem(navItems, item.Section, item.Label, item.Badge, item.BadgeStyle);
         navPanel.Children.Add(navItems);
 
         var repoFooter = new Border
         {
             BorderBrush = BrushRes("LineBrush"),
             BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(16, 12)
+            Padding = new Thickness(16, 12),
+            Child = Copy(vm.SidebarFooterText, "dim")
         };
-        var repoLabel = IsPcvrPortable
-            ? $"Portable PCVR · {CurrentVersionTag}"
-            : IsStandaloneOnly
-                ? $"Headset Companion · {CurrentVersionTag}"
-                : updateOverview is not null
-                    ? $"Repo: {updateOverview.CurrentRefLabel} · {(updateOverview.IsClean ? "Clean" : "Modified")}"
-                    : $"Version: {CurrentVersionTag}";
-        repoFooter.Child = Copy(repoLabel, "dim");
 
         var sideDock = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(repoFooter, Dock.Bottom);
@@ -547,7 +239,6 @@ public sealed partial class LauncherWindow : Window, IDisposable
         sideDock.Children.Add(new ScrollViewer { Content = navPanel, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
         sidebar.Child = sideDock;
 
-        // Right page container (ScrollViewer inside fixed window size so pages never resize the window)
         var pageBody = configSection switch
         {
             ConfigSection.BuildAndInstall => BuildInstallPage(),
@@ -617,41 +308,25 @@ public sealed partial class LauncherWindow : Window, IDisposable
         workCts = new CancellationTokenSource();
         var token = workCts.Token;
 
-        logLines.Clear();
-        ActivityDrawer.IsVisible = true;
-        ActivityTitle.Text = title;
-        ActivityStatus.Text = "Starting…";
-        ActivityProgress.IsIndeterminate = true;
-        ActivityActionButton.Content = "Cancel";
-        ActivityActionButton.Classes.Clear();
-        ActivityActionButton.Classes.Add("danger");
-        ActivityActionButton.IsEnabled = true;
-        ActivityLogBox.Text = "";
+        Directory.CreateDirectory(logsDirectory);
+        var currentLogPath = Path.Combine(logsDirectory, $"launcher-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log");
+        vm.Activity.BeginWork(title, currentLogPath);
         Render();
 
-        Directory.CreateDirectory(logsDirectory);
-        lastLogPath = Path.Combine(logsDirectory, $"launcher-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log");
-
         var succeeded = false;
+        var expandOnFailure = false;
         string finalStatus;
         try
         {
             await Task.Run(async () =>
             {
-                using var log = new PrivateLog(lastLogPath);
+                using var log = new PrivateLog(currentLogPath);
                 log.Line += line =>
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        foreach (var part in line.Split('\n'))
-                        {
-                            var trimmed = part.TrimEnd('\r');
-                            if (trimmed.Length == 0) continue;
-                            logLines.Enqueue(trimmed);
-                            while (logLines.Count > 300) logLines.Dequeue();
-                            ActivityStatus.Text = trimmed.Length > 120 ? trimmed[..117] + "…" : trimmed;
-                        }
-                        UpdateActivityLogText();
+                        vm.Activity.AppendLogLine(line);
+                        ScrollActivityLogToEndIfUnfocused();
                     });
                 };
                 var runner = new CommandRunner(log);
@@ -667,11 +342,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
         catch (Exception ex)
         {
             finalStatus = "Failed: " + ex.Message;
-            activityLogExpanded = true;
-            ActivityLogBox.IsVisible = true;
-            ActivityToggleLogButton.Content = "Hide Log";
-            logLines.Enqueue(finalStatus);
-            UpdateActivityLogText();
+            expandOnFailure = true;
         }
         finally
         {
@@ -679,13 +350,8 @@ public sealed partial class LauncherWindow : Window, IDisposable
             workCts = null;
         }
 
-        ActivityProgress.IsIndeterminate = false;
-        ActivityProgress.Maximum = 1;
-        ActivityProgress.Value = succeeded ? 1 : 0;
-        ActivityStatus.Text = finalStatus;
-        ActivityActionButton.Content = "Dismiss";
-        ActivityActionButton.Classes.Clear();
-        ActivityActionButton.IsEnabled = true;
+        vm.Activity.CompleteWork(succeeded, finalStatus, expandLogOnFailure: expandOnFailure);
+        ScrollActivityLogToEndIfUnfocused();
 
         if (succeeded)
         {
@@ -697,13 +363,11 @@ public sealed partial class LauncherWindow : Window, IDisposable
         if (closeAfterCancel) Close();
     }
 
-    private void UpdateActivityLogText()
+    private void ScrollActivityLogToEndIfUnfocused()
     {
         var hasSelection = ActivityLogBox.SelectionStart != ActivityLogBox.SelectionEnd;
-        var text = string.Join('\n', logLines);
-        ActivityLogBox.Text = text;
         if (!hasSelection && !ActivityLogBox.IsFocused)
-            ActivityLogBox.CaretIndex = text.Length;
+            ActivityLogBox.CaretIndex = vm.Activity.LogText.Length;
     }
 
     private Task<int?> ChooseHeadsetDialogAsync(IReadOnlyList<string> models)
@@ -833,48 +497,10 @@ public sealed partial class LauncherWindow : Window, IDisposable
         using (picked) return picked?.TryGetLocalPath();
     }
 
-    private bool HasAvailableUpdate() =>
-        IsPcvrPortable
-            ? portableReleases.Any(r => r.IsNewer)
-            : updateOverview is { HasUpdateForSelectedChannel: true };
-
-    private string? AvailableUpdateBannerText()
-    {
-        if (IsPcvrPortable)
-        {
-            var latest = portableReleases.FirstOrDefault(r => r.IsNewer);
-            return latest is null ? null : $"Update available: {latest.Tag}";
-        }
-        return updateOverview is { HasUpdateForSelectedChannel: true, UpdateBannerText.Length: > 0 } ? updateOverview.UpdateBannerText : null;
-    }
-
-    private bool TryPersistSettings(ManagerSettings target)
-    {
-        try
-        {
-            ApplyProfileOverridesToSettings(target);
-            store.Save(target);
-            settings = target with { Actions = new(target.Actions) };
-            draft = settings with { Actions = new(settings.Actions) };
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
-    private void SaveBuildOptionsToSettings()
-    {
-        settings.Actions[ManagerAction.BuildAndInstall] = buildOptions with
-        {
-            AcceptSdkLicenses = false,
-            AllowUnverifiedXboxIso = false,
-            XboxIsoPath = settings.XboxIsoPath
-        };
-        draft.Actions[ManagerAction.BuildAndInstall] = settings.Actions[ManagerAction.BuildAndInstall];
-        TryPersistSettings(settings);
-    }
+    private bool HasAvailableUpdate() => vm.HasAvailableUpdate();
+    private string? AvailableUpdateBannerText() => vm.AvailableUpdateBannerText();
+    private bool TryPersistSettings(ManagerSettings target) => vm.TryPersistSettings(target);
+    private void SaveBuildOptionsToSettings() => vm.SaveBuildOptionsToSettings();
 
     private IBrush BrushRes(string key) =>
         Application.Current?.TryFindResource(key, out var value) == true && value is IBrush b ? b : Brushes.Transparent;

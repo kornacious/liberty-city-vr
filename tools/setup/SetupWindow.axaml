@@ -1,6 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:LibertySetup.ViewModels"
         x:Class="LibertySetup.SetupWindow"
+        x:DataType="vm:SetupViewModel"
         Title="Liberty City VR Setup" Icon="avares://LibertySetup/Assets/StreetMarker.png" Width="960" Height="682"
         MinWidth="650" MinHeight="460" WindowStartupLocation="CenterScreen">
   <Grid ColumnDefinitions="202,*">
@@ -38,10 +40,12 @@
               Padding="22,13">
         <Grid ColumnDefinitions="*,Auto,Auto">
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-            <Button x:Name="HelpButton" Content="Setup help" />
+            <Button x:Name="HelpButton" Content="{Binding HelpButtonText}" IsEnabled="{Binding HelpButtonEnabled}" />
           </StackPanel>
-          <Button x:Name="BackButton" Grid.Column="1" Content="Back" Margin="0,0,8,0" />
-          <Button x:Name="NextButton" Grid.Column="2" Classes="accent" MinWidth="110" Content="Continue" />
+          <Button x:Name="BackButton" Grid.Column="1" Content="{Binding BackButtonText}"
+                  IsVisible="{Binding BackButtonVisible}" IsEnabled="{Binding BackButtonEnabled}" Margin="0,0,8,0" />
+          <Button x:Name="NextButton" Grid.Column="2" Classes="accent" MinWidth="110"
+                  Content="{Binding NextButtonText}" IsVisible="{Binding NextButtonVisible}" IsEnabled="{Binding NextButtonEnabled}" />
         </Grid>
       </Border>
     </Grid>

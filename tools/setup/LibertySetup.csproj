@@ -12,5 +12,6 @@
     <ProjectReference Include="../core/LibertyCore.csproj" />
     <AvaloniaResource Include="Assets/StreetMarker.png" />
     <None Update="Assets/StreetMarker.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="LibertyManager.Tests" />
   </ItemGroup>
 </Project>

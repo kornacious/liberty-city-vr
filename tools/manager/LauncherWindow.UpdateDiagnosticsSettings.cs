@@ -457,14 +457,7 @@ public sealed partial class LauncherWindow
         {
             if (SaveSettingsFromDraft())
             {
-                ActivityDrawer.IsVisible = true;
-                ActivityTitle.Text = "Settings";
-                ActivityStatus.Text = "Saved to " + store.FilePath;
-                ActivityProgress.IsIndeterminate = false;
-                ActivityProgress.Maximum = 1;
-                ActivityProgress.Value = 1;
-                ActivityActionButton.Content = "Dismiss";
-                ActivityActionButton.Classes.Clear();
+                vm.Activity.ShowNotice("Settings", "Saved to " + store.FilePath, isError: false);
                 Render();
             }
         }, "accent");
@@ -794,26 +787,5 @@ public sealed partial class LauncherWindow
         return row;
     }
 
-    private bool SaveSettingsFromDraft()
-    {
-        try
-        {
-            draft.Validate();
-            store.Save(draft);
-            settings = draft with { Actions = new(draft.Actions) };
-            draft = settings with { Actions = new(settings.Actions) };
-            RefreshDiscoveredBuilds();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            ActivityDrawer.IsVisible = true;
-            ActivityTitle.Text = "Settings Validation Error";
-            ActivityStatus.Text = ex.Message;
-            ActivityProgress.IsIndeterminate = false;
-            ActivityActionButton.Content = "Dismiss";
-            ActivityActionButton.Classes.Clear();
-            return false;
-        }
-    }
+    private bool SaveSettingsFromDraft() => vm.SaveSettingsFromDraft();
 }

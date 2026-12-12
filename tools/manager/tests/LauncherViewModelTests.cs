@@ -1,0 +1,334 @@
+using LibertyManager;
+using LibertyManager.Mvvm;
+using LibertyManager.ViewModels;
+using Xunit;
+using XAssert = Xunit.Assert;
+
+namespace LibertyManager.Tests;
+
+public sealed class LauncherViewModelTests
+{
+    private sealed class TestObservable : ObservableObject
+    {
+        private string text = "";
+        public string Text { get => text; set => SetProperty(ref text, value); }
+    }
+
+    private static string CreateTempRoot(string tag)
+    {
+        var root = Path.Combine(
+            ManagerSettings.FindRepository(),
+            ".cache",
+            $"launcher-vm-test-{tag}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private static string CreateFakeRepo(string root, int versionCode = 912, string versionName = "0.9.12")
+    {
+        var repo = Path.Combine(root, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, "overlay", "android", "app"));
+        Directory.CreateDirectory(Path.Combine(repo, "patches"));
+        File.WriteAllText(
+            Path.Combine(repo, "overlay", "android", "app", "build.gradle.kts"),
+            $"versionCode = {versionCode}\nversionName = \"{versionName}\"\n");
+        return repo;
+    }
+
+    private static ResolvedLauncherProfile MakeFullProfile(string baseDir, GameTarget desktopTarget) =>
+        new(LauncherMode.Full, null, baseDir, null, desktopTarget, null, null, null, null, null);
+
+    private static ResolvedLauncherProfile MakePortableProfile(string installRoot, GameTarget desktopTarget, string tag) =>
+        new(LauncherMode.PcvrPortable, null, installRoot, installRoot, desktopTarget, null, null, tag, null, null);
+
+    [Fact]
+    public async Task MvvmPrimitivesNotifyAndGuardAsyncReentrancy()
+    {
+        var obs = new TestObservable();
+        var notifications = new List<string?>();
+        obs.PropertyChanged += (_, args) => notifications.Add(args.PropertyName);
+
+        obs.Text = "hello";
+        obs.Text = "hello";
+        obs.Text = "world";
+        XAssert.Equal(["Text", "Text"], notifications);
+
+        var count = 0;
+        var canRun = false;
+        var cmd = new RelayCommand(() => count++, () => canRun);
+        cmd.Execute(null);
+        XAssert.Equal(0, count);
+        canRun = true;
+        cmd.Execute(null);
+        XAssert.Equal(1, count);
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asyncRuns = 0;
+        var asyncCmd = new AsyncRelayCommand(async () =>
+        {
+            Interlocked.Increment(ref asyncRuns);
+            await gate.Task;
+        });
+
+        var first = asyncCmd.ExecuteAsync();
+        XAssert.True(asyncCmd.IsRunning);
+        XAssert.False(asyncCmd.CanExecute(null));
+        var second = asyncCmd.ExecuteAsync();
+        gate.SetResult();
+        await Task.WhenAll(first, second);
+        XAssert.Equal(1, asyncRuns);
+        XAssert.False(asyncCmd.IsRunning);
+        XAssert.True(asyncCmd.CanExecute(null));
+    }
+
+    [Fact]
+    public void ActivityDrawerBuffersLogsTruncatesStatusAndExpandsOnFailure()
+    {
+        var drawer = new ActivityDrawerViewModel();
+        XAssert.False(drawer.IsVisible);
+        XAssert.Equal("Show Log", drawer.ToggleLogLabel);
+
+        drawer.BeginWork("Building PCVR", "C:/logs/test.log");
+        XAssert.True(drawer.IsVisible);
+        XAssert.True(drawer.IsBusy);
+        XAssert.True(drawer.IsIndeterminate);
+        XAssert.Equal("Cancel", drawer.ActionLabel);
+        XAssert.True(drawer.IsActionDanger);
+
+        var longLine = new string('A', 150);
+        drawer.AppendLogLine(longLine);
+        XAssert.Equal(ActivityDrawerViewModel.MaxStatusLength - 2, drawer.Status.Length);
+        XAssert.EndsWith("…", drawer.Status, StringComparison.Ordinal);
+
+        for (var i = 0; i < 350; i++)
+            drawer.AppendLogLine($"line-{i}\r\n");
+        XAssert.Equal(ActivityDrawerViewModel.MaxBufferedLines, drawer.BufferedLineCount);
+        XAssert.Contains("line-349", drawer.LogText, StringComparison.Ordinal);
+        XAssert.DoesNotContain("line-0\n", drawer.LogText, StringComparison.Ordinal);
+
+        drawer.ToggleLogCommand.Execute(null);
+        XAssert.True(drawer.IsLogExpanded);
+        XAssert.Equal("Hide Log", drawer.ToggleLogLabel);
+
+        drawer.ToggleLogCommand.Execute(null);
+        XAssert.False(drawer.IsLogExpanded);
+
+        drawer.Dismiss();
+        XAssert.True(drawer.IsVisible);
+
+        drawer.CompleteWork(succeeded: false, "Failed: boom", expandLogOnFailure: true);
+        XAssert.False(drawer.IsBusy);
+        XAssert.True(drawer.IsLogExpanded);
+        XAssert.Equal("Dismiss", drawer.ActionLabel);
+        XAssert.False(drawer.IsActionDanger);
+        XAssert.Equal(0, drawer.ProgressValue);
+        XAssert.Contains("Failed: boom", drawer.LogText, StringComparison.Ordinal);
+
+        drawer.Dismiss();
+        XAssert.False(drawer.IsVisible);
+    }
+
+    [Fact]
+    public void ProfilesConfigureNavigationTitlesAndInitialPages()
+    {
+        var root = CreateTempRoot("profiles");
+        try
+        {
+            var repo = CreateFakeRepo(root, 912, "0.9.12");
+            var settingsDir = Path.Combine(root, "settings");
+            var store = new SettingsStore(settingsDir);
+            store.Save(new ManagerSettings { Repository = repo, Workplace = Path.Combine(root, "work") });
+
+            var desktopTarget = OperatingSystem.IsWindows() ? GameTarget.WindowsPcvr : GameTarget.LinuxPcvr;
+            var fullVm = new LauncherViewModel(
+                startup: new LauncherStartupOptions(SettingsDirectory: null, InitialPage: "mods", PostUpdateBuild: false),
+                resolvedProfile: MakeFullProfile(root, desktopTarget),
+                settingsStore: store,
+                baseDirectory: root);
+
+            XAssert.Equal(LauncherViewMode.Configuration, fullVm.ViewMode);
+            XAssert.Equal(ConfigSection.Mods, fullVm.ConfigSection);
+            XAssert.Contains("Configuration", fullVm.WindowTitle, StringComparison.Ordinal);
+            XAssert.Contains("v0.9.12", fullVm.WindowTitle, StringComparison.Ordinal);
+            XAssert.Equal(8, fullVm.GetVisibleNavItems().Count);
+
+            fullVm.ApplyInitialPage("Home");
+            XAssert.Equal(LauncherViewMode.Home, fullVm.ViewMode);
+            XAssert.DoesNotContain("Configuration", fullVm.WindowTitle, StringComparison.Ordinal);
+
+            fullVm.ApplyInitialPage("tri-pack");
+            XAssert.Equal(ConfigSection.Appearance, fullVm.ConfigSection);
+
+            fullVm.ApplyInitialPage("saves");
+            XAssert.Equal(ConfigSection.TransferSaves, fullVm.ConfigSection);
+
+            var installRoot = Path.Combine(root, "portable");
+            Directory.CreateDirectory(Path.Combine(installRoot, "app"));
+            Directory.CreateDirectory(Path.Combine(installRoot, "data"));
+            Directory.CreateDirectory(Path.Combine(installRoot, "user"));
+            var portableVm = new LauncherViewModel(
+                startup: new LauncherStartupOptions(null, null, false),
+                resolvedProfile: MakePortableProfile(installRoot, GameTarget.WindowsPcvr, "v0.9.12"),
+                settingsStore: new SettingsStore(Path.Combine(root, "portable-settings")),
+                baseDirectory: installRoot);
+
+            XAssert.True(portableVm.IsPcvrPortable);
+            var portableNav = portableVm.GetVisibleNavItems();
+            XAssert.DoesNotContain(portableNav, n => n.Section == ConfigSection.BuildAndInstall);
+            XAssert.DoesNotContain(portableNav, n => n.Section == ConfigSection.ManageMusic);
+            XAssert.Contains("Portable PCVR", portableVm.SidebarFooterText, StringComparison.Ordinal);
+
+            portableVm.PortableReleases =
+            [
+                new PortableReleaseOption(
+                    "v0.9.13",
+                    "Liberty City VR 0.9.13",
+                    "https://example.invalid",
+                    "update.zip",
+                    "https://example.invalid/update.zip",
+                    null,
+                    IsLightweightUpdateArchive: true,
+                    IsNewer: true)
+            ];
+            XAssert.True(portableVm.HasAvailableUpdate());
+            XAssert.Equal("Update available: v0.9.13", portableVm.AvailableUpdateBannerText());
+            XAssert.Equal("1", portableVm.GetVisibleNavItems().Single(n => n.Section == ConfigSection.Update).Badge);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void PrepareBuildStartBlocksQuestDowngradeAndRedirectsOnMissingAssets()
+    {
+        var root = CreateTempRoot("preflight");
+        try
+        {
+            var repo = CreateFakeRepo(root, versionCode: 910, versionName: "0.9.10");
+            var store = new SettingsStore(Path.Combine(root, "settings"));
+            store.Save(new ManagerSettings
+            {
+                Repository = repo,
+                Workplace = Path.Combine(root, "work"),
+                GameDirectory = Path.Combine(root, "missing-gta3")
+            });
+
+            var vm = new LauncherViewModel(
+                resolvedProfile: MakeFullProfile(root, GameTarget.WindowsPcvr),
+                settingsStore: store,
+                baseDirectory: root);
+
+            vm.LauncherTarget = GameTarget.Quest;
+            vm.StandaloneInstalledApk = new InstalledApkVersion(912, "0.9.12");
+
+            var blocked = vm.PrepareBuildStart(fromLauncherHome: true);
+            XAssert.Equal(BuildPreflightKind.DowngradeBlocked, blocked.Kind);
+            XAssert.True(vm.Activity.IsVisible);
+            XAssert.Equal("APK Downgrade Prevented", vm.Activity.Title);
+
+            // BuildOnly bypasses downgrade block (no deployment), while full install with missing assets redirects to Settings
+            vm.BuildOptions = vm.BuildOptions with { Target = GameTarget.Quest, BuildOnly = true, InstallPcVariant = true };
+            var buildOnlyReady = vm.PrepareBuildStart(fromLauncherHome: false);
+            XAssert.Equal(BuildPreflightKind.Ready, buildOnlyReady.Kind);
+
+            vm.StandaloneInstalledApk = null;
+            vm.BuildOptions = vm.BuildOptions with { Target = GameTarget.Quest, BuildOnly = false, InstallPcVariant = true };
+            var invalid = vm.PrepareBuildStart(fromLauncherHome: false);
+            XAssert.Equal(BuildPreflightKind.AssetsInvalid, invalid.Kind);
+            XAssert.True(vm.RedirectedFromBuild);
+            XAssert.Equal(LauncherViewMode.Configuration, vm.ViewMode);
+            XAssert.Equal(ConfigSection.Settings, vm.ConfigSection);
+            XAssert.True(vm.HasAssetErrors);
+            XAssert.Equal("!", vm.GetVisibleNavItems().Single(n => n.Section == ConfigSection.Settings).Badge);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void ApplyHeadsetAssetStateUsesPrivacySafeDeviceLabelsAndWarnsOnDowngrade()
+    {
+        var root = CreateTempRoot("headset-state");
+        try
+        {
+            var repo = CreateFakeRepo(root, versionCode: 910, versionName: "0.9.10");
+            var store = new SettingsStore(Path.Combine(root, "settings"));
+            store.Save(new ManagerSettings { Repository = repo, Workplace = Path.Combine(root, "work") });
+
+            var vm = new LauncherViewModel(
+                resolvedProfile: MakeFullProfile(root, GameTarget.WindowsPcvr),
+                settingsStore: store,
+                baseDirectory: root);
+
+            var logged = new List<string>();
+            using var log = new PrivateLog();
+            log.Line += line => logged.Add(line);
+
+            var variants = new AssetVariantStatus(
+                PcInstalled: true,
+                PcLegacy: false,
+                XboxInstalled: true,
+                ActiveVariant: "pc",
+                RequestedModelSet: 0,
+                SettingsPath: Path.Combine(root, "vr_settings.ini"));
+            var state = new HeadsetAssetState(
+                Model: "Quest 3",
+                InstalledApk: new InstalledApkVersion(912, "v0.9.12"),
+                Variants: variants,
+                Upstate: new ModStatus(Installed: true, Enabled: true, Supported: true),
+                PcAstcAvailable: true,
+                XboxAstcAvailable: false,
+                AstcRequested: true);
+
+            vm.ApplyHeadsetAssetState(state, log);
+
+            XAssert.Equal("personal Quest 3 device · APK 0.9.12", vm.StandaloneHeadsetSummary);
+            XAssert.Equal("Quest 3", vm.StandaloneHeadsetModel);
+            XAssert.True(vm.CachedQuestUpstateStatus?.Installed);
+            XAssert.Contains(logged, line => line.Contains("personal Quest 3 device", StringComparison.Ordinal));
+            XAssert.Contains(logged, line => line.Contains("newer than source kit", StringComparison.Ordinal));
+            XAssert.Contains(logged, line => line.Contains("ASTC 6x6 cache", StringComparison.Ordinal));
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void SaveSettingsFromDraftValidatesAndSurfacesErrorsIntoActivityDrawer()
+    {
+        var root = CreateTempRoot("draft-save");
+        try
+        {
+            var repo = CreateFakeRepo(root, versionCode: 912, versionName: "0.9.12");
+            var store = new SettingsStore(Path.Combine(root, "settings"));
+            var initial = new ManagerSettings { Repository = repo, Workplace = Path.Combine(root, "work") };
+            store.Save(initial);
+
+            var vm = new LauncherViewModel(
+                resolvedProfile: MakeFullProfile(root, GameTarget.WindowsPcvr),
+                settingsStore: store,
+                baseDirectory: root);
+
+            vm.Draft.Workplace = "";
+            XAssert.False(vm.SaveSettingsFromDraft());
+            XAssert.True(vm.Activity.IsVisible);
+            XAssert.Equal("Settings Validation Error", vm.Activity.Title);
+
+            var newWork = Path.Combine(root, "work-updated");
+            vm.Draft.Workplace = newWork;
+            XAssert.True(vm.SaveSettingsFromDraft());
+            XAssert.Equal(newWork, vm.Settings.Workplace);
+            XAssert.Equal(newWork, store.Load().Workplace);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+}
