@@ -334,4 +334,84 @@ public sealed class LauncherViewModelTests
             TestCleanup.DeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void PcvrPortableSavesSettingsAndRunsNonSourceActionsWithoutSourceRepository()
+    {
+        var root = CreateTempRoot("pcvr-portable-no-repo");
+        try
+        {
+            var installRoot = Path.Combine(root, "portable");
+            var portFiles = Path.Combine(installRoot, "launcher", "port-files");
+            var workplace = Path.Combine(installRoot, "tools");
+            Directory.CreateDirectory(Path.Combine(installRoot, "app"));
+            Directory.CreateDirectory(Path.Combine(installRoot, "data"));
+            Directory.CreateDirectory(Path.Combine(installRoot, "user"));
+            Directory.CreateDirectory(portFiles);
+
+            var desktopTarget = OperatingSystem.IsWindows() ? GameTarget.WindowsPcvr : GameTarget.LinuxPcvr;
+            var profile = new ResolvedLauncherProfile(
+                Mode: LauncherMode.PcvrPortable,
+                ProfilePath: null,
+                BaseDirectory: Path.Combine(installRoot, "launcher"),
+                InstallRoot: installRoot,
+                DesktopTarget: desktopTarget,
+                Workplace: workplace,
+                Repository: null,
+                InstalledTag: "v0.9.13",
+                ToolsDirectory: null,
+                PortFilesDirectory: portFiles);
+
+            var store = new SettingsStore(Path.Combine(installRoot, "user", "configs", "launcher"));
+            var vm = new LauncherViewModel(
+                resolvedProfile: profile,
+                settingsStore: store,
+                baseDirectory: Path.Combine(installRoot, "launcher"));
+
+            // Portable launcher points Repository at port-files (not a full source repo) and must still save & validate PCVR paths.
+            XAssert.Equal(portFiles, vm.Settings.Repository);
+            XAssert.True(vm.SaveSettingsFromDraft());
+            PcvrPaths.From(vm.Settings, desktopTarget).Validate(vm.Settings);
+            vm.Settings.Validate(requireRepository: false);
+
+            // Runtime/player actions must not require a full source repository, while source-build actions still do.
+            XAssert.False(Workflows.RequiresSourceRepository(ManagerAction.LaunchPcvr));
+            XAssert.False(Workflows.RequiresSourceRepository(ManagerAction.DiagnosePcvr));
+            XAssert.False(Workflows.RequiresSourceRepository(ManagerAction.LaunchRenderDebug));
+            XAssert.False(Workflows.RequiresSourceRepository(ManagerAction.ManageMods));
+            XAssert.False(Workflows.RequiresSourceRepository(ManagerAction.TransferSave));
+            XAssert.False(Workflows.RequiresSourceRepository(ManagerAction.ManageMusic));
+            XAssert.True(Workflows.RequiresSourceRepository(ManagerAction.BuildAndInstall));
+            XAssert.True(Workflows.RequiresSourceRepository(ManagerAction.CreateInstallers));
+            XAssert.True(Workflows.RequiresSourceRepository(ManagerAction.BuildVehicleEditor));
+            XAssert.True(Workflows.RequiresSourceRepository(ManagerAction.Update));
+
+            // Without port-files, a non-repo Repository equal to InstallRoot must be cleared so PcvrPaths.Validate passes.
+            var noPortFilesProfile = profile with { PortFilesDirectory = null };
+            var vmNoPortFiles = new LauncherViewModel(
+                resolvedProfile: noPortFilesProfile,
+                settingsStore: new SettingsStore(Path.Combine(root, "settings-noport")),
+                baseDirectory: installRoot);
+            vmNoPortFiles.Draft.Repository = installRoot;
+            XAssert.True(vmNoPortFiles.SaveSettingsFromDraft());
+            XAssert.Equal("", vmNoPortFiles.Settings.Repository);
+            PcvrPaths.From(vmNoPortFiles.Settings, desktopTarget).Validate(vmNoPortFiles.Settings);
+
+            // Setup must persist PC + Xbox asset paths into the portable launcher's isolated settings.json.
+            var pcDir = Path.Combine(root, "gta3-pc");
+            var xboxIso = Path.Combine(root, "gta3-xbox.iso");
+            PortablePcvrSetup.PersistPortableLauncherSettings(
+                installRoot,
+                desktopTarget,
+                new SetupSelection(desktopTarget, pcDir, xboxIso, InstallRoot: installRoot));
+            var persisted = new SettingsStore(Path.Combine(installRoot, "user", "configs", "launcher")).Load();
+            XAssert.Equal(Path.GetFullPath(pcDir), persisted.GameDirectory);
+            XAssert.Equal(Path.GetFullPath(xboxIso), persisted.XboxIsoPath);
+            XAssert.Equal(portFiles, persisted.Repository);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
 }

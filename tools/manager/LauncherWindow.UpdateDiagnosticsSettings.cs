@@ -18,7 +18,7 @@ public sealed partial class LauncherWindow
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         header.Children.Add(VStack(4,
             Copy("Update Repository & Launcher", "heading"),
-            Copy("Switch to any Launcher-compatible GitHub release tag (v0.9.11+) or track Bleeding Edge (main HEAD). Once updated, the Launcher rebuilds and restarts automatically.", "caption")));
+            Copy($"Switch to any Launcher-compatible GitHub release tag ({ReleaseUpdateChecker.MinimumLauncherTag}+) or track Bleeding Edge (main HEAD). Once updated, the Launcher rebuilds and restarts automatically.", "caption")));
         var checkBtn = MakeAsyncButton(updateCheckRunning ? "Checking…" : "↻ Check Now", () => CheckUpdatesAsync(silent: false));
         checkBtn.VerticalAlignment = VerticalAlignment.Center;
         checkBtn.IsEnabled = !updateCheckRunning && !IsBusy;
@@ -26,7 +26,7 @@ public sealed partial class LauncherWindow
         header.Children.Add(checkBtn);
 
         // Channel & Auto-check card
-        var tagsRadio = new RadioButton { GroupName = "UpdateChannel", Content = "Tagged Releases (v0.9.11+)", IsChecked = settings.UpdateChannel == UpdateChannel.TaggedReleases };
+        var tagsRadio = new RadioButton { GroupName = "UpdateChannel", Content = $"Tagged Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+)", IsChecked = settings.UpdateChannel == UpdateChannel.TaggedReleases };
         var edgeRadio = new RadioButton { GroupName = "UpdateChannel", Content = "Bleeding Edge (main HEAD)", IsChecked = settings.UpdateChannel == UpdateChannel.BleedingEdge };
         tagsRadio.IsCheckedChanged += (_, _) =>
         {
@@ -94,10 +94,10 @@ public sealed partial class LauncherWindow
         };
         edgeBtn.Click += (_, _) => { selectBleedingEdge = true; Render(); };
 
-        // Tagged Releases List (STRICTLY >= v0.9.11!)
+        // Tagged Releases List (STRICTLY >= MinimumLauncherTag!)
         var tagsHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        tagsHeader.Children.Add(Copy("GITHUB RELEASE TAGS (v0.9.11 AND NEWER)", "section"));
-        var floorNote = Copy("Pre-v0.9.11 tags are hidden to prevent rolling back the Launcher", "dim");
+        tagsHeader.Children.Add(Copy($"GITHUB RELEASE TAGS ({ReleaseUpdateChecker.MinimumLauncherTag} AND NEWER)", "section"));
+        var floorNote = Copy($"Pre-{ReleaseUpdateChecker.MinimumLauncherTag} tags are hidden to prevent rolling back the Launcher", "dim");
         Grid.SetColumn(floorNote, 1);
         tagsHeader.Children.Add(floorNote);
 
@@ -110,8 +110,8 @@ public sealed partial class LauncherWindow
         else if (eligibleTags.Count == 0)
         {
             tagsList.Children.Add(Copy(updateOverview is null
-                ? "Click Check Now to fetch eligible GitHub release tags (v0.9.11 and newer)."
-                : "No GitHub release tags ≥ v0.9.11 were found yet. You can still update using Bleeding Edge (main HEAD).", "caption"));
+                ? $"Click Check Now to fetch eligible GitHub release tags ({ReleaseUpdateChecker.MinimumLauncherTag} and newer)."
+                : $"No GitHub release tags ≥ {ReleaseUpdateChecker.MinimumLauncherTag} were found yet. You can still update using Bleeding Edge (main HEAD).", "caption"));
         }
         else
         {
@@ -183,7 +183,7 @@ public sealed partial class LauncherWindow
         header.Children.Add(VStack(4,
             Copy(IsPcvrPortable ? "Update Portable PCVR" : "Check for New Releases", "heading"),
             Copy(IsPcvrPortable
-                ? "Check GitHub Releases (v0.9.11+) and apply lightweight app + launcher updates while preserving your GTA III game data, mods, configs, and saves."
+                ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+) and apply lightweight app + launcher updates while preserving your GTA III game data, mods, configs, and saves."
                 : "Check GitHub Releases for newer Liberty City VR Setup kits.", "caption")));
         var checkBtn = MakeAsyncButton(updateCheckRunning ? "Checking…" : "↻ Check Now", () => CheckUpdatesAsync(silent: false));
         checkBtn.VerticalAlignment = VerticalAlignment.Center;
@@ -224,7 +224,7 @@ public sealed partial class LauncherWindow
         {
             list.Children.Add(Copy(updateCheckRunning
                 ? "Fetching GitHub Releases…"
-                : "Click Check Now to inspect available GitHub Releases (v0.9.11 and newer).", "caption"));
+                : $"Click Check Now to inspect available GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag} and newer).", "caption"));
         }
         else
         {
@@ -270,7 +270,7 @@ public sealed partial class LauncherWindow
         return VStack(14,
             header,
             currentCard,
-            Card(VStack(10, Copy("GITHUB RELEASES (v0.9.11 AND NEWER)", "section"), list)),
+            Card(VStack(10, Copy($"GITHUB RELEASES ({ReleaseUpdateChecker.MinimumLauncherTag} AND NEWER)", "section"), list)),
             openAll);
     }
 

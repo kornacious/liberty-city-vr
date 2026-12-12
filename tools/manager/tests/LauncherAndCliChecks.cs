@@ -175,25 +175,26 @@ internal static class LauncherAndCliChecks
             return Task.CompletedTask;
         });
 
-        await test("ReleaseUpdateChecker and RepoUpdater enforce v0.9.11 minimum tag floor and safe git switching", async () =>
+        await test("ReleaseUpdateChecker and RepoUpdater enforce v0.9.13 minimum tag floor and safe git switching", async () =>
         {
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.12"));
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.11"));
             Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.10"));
-            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.9"));
             Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("0.9.0"));
-            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.11"));
-            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.12"));
+            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.13"));
+            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.14"));
             Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v1.0.0"));
 
             const string lsRemote = """
-                1111111111111111111111111111111111111111	refs/tags/v0.9.9
-                2222222222222222222222222222222222222222	refs/tags/v0.9.10
-                3333333333333333333333333333333333333333	refs/tags/v0.9.11
-                4444444444444444444444444444444444444444	refs/tags/v0.9.12
+                1111111111111111111111111111111111111111	refs/tags/v0.9.11
+                2222222222222222222222222222222222222222	refs/tags/v0.9.12
+                3333333333333333333333333333333333333333	refs/tags/v0.9.13
+                4444444444444444444444444444444444444444	refs/tags/v0.9.14
                 """;
             var parsed = RepoUpdater.ParseEligibleLsRemoteTags(lsRemote);
             Require(parsed.Count == 2);
-            Require(parsed[0].Tag == "v0.9.12");
-            Require(parsed[1].Tag == "v0.9.11");
+            Require(parsed[0].Tag == "v0.9.14");
+            Require(parsed[1].Tag == "v0.9.13");
 
             // End-to-end local bare Git repository test for tag checkout + bleeding edge HEAD + floor guard.
             using var log = new PrivateLog();
@@ -209,30 +210,29 @@ internal static class LauncherAndCliChecks
             async Task SeedGit(params string[] a) => await runner.Run("git", new[] { "-C", seed }.Concat(a), showOutput: false);
             async Task CommitSeed(string msg) => await SeedGit("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", msg);
 
-            // Commit 1: v0.9.10 (pre-Launcher: no tools/cli)
+            // Commit 1: v0.9.12 (below v0.9.13 minimum floor)
             Directory.CreateDirectory(Path.Combine(seed, "overlay/android/app"));
             Directory.CreateDirectory(Path.Combine(seed, "patches"));
             Directory.CreateDirectory(Path.Combine(seed, "tools/manager"));
-            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=910\nVERSION_NAME=0.9.10\n");
-            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 910\n");
-            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyManager.csproj"), "<Project />");
-            await SeedGit("add", ".");
-            await CommitSeed("v0.9.10");
-            await SeedGit("tag", "v0.9.10");
-
-            // Commit 2: v0.9.11 (with Launcher + LibertyCli)
             Directory.CreateDirectory(Path.Combine(seed, "tools/cli"));
-            File.WriteAllText(Path.Combine(seed, "tools/cli/LibertyCli.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyVRLauncher.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=911\nVERSION_NAME=0.9.11\n");
-            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 911\n");
-            await SeedGit("add", ".");
-            await CommitSeed("v0.9.11");
-            await SeedGit("tag", "v0.9.11");
-
-            // Commit 3: main HEAD (bleeding edge)
             File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=912\nVERSION_NAME=0.9.12\n");
             File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 912\n");
+            File.WriteAllText(Path.Combine(seed, "tools/cli/LibertyCli.csproj"), "<Project />");
+            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyVRLauncher.csproj"), "<Project />");
+            await SeedGit("add", ".");
+            await CommitSeed("v0.9.12");
+            await SeedGit("tag", "v0.9.12");
+
+            // Commit 2: v0.9.13 (minimum eligible release)
+            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=913\nVERSION_NAME=0.9.13\n");
+            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 913\n");
+            await SeedGit("add", ".");
+            await CommitSeed("v0.9.13");
+            await SeedGit("tag", "v0.9.13");
+
+            // Commit 3: main HEAD (bleeding edge)
+            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=914\nVERSION_NAME=0.9.14\n");
+            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 914\n");
             await SeedGit("add", ".");
             await CommitSeed("bleeding edge");
             await SeedGit("push", "-q", bare, "main", "--tags");
@@ -242,24 +242,24 @@ internal static class LauncherAndCliChecks
             var updater = new RepoUpdater(settings, runner, log);
 
             var overview = await updater.FetchOverviewAsync(default, queryRemote: true, remoteUrl: bare);
-            Require(overview.EligibleTags.Count == 1 && overview.EligibleTags[0].Tag == "v0.9.11");
+            Require(overview.EligibleTags.Count == 1 && overview.EligibleTags[0].Tag == "v0.9.13");
             Require(overview.BleedingEdge is not null);
 
-            // Reject pre-v0.9.11 rollback
+            // Reject pre-v0.9.13 rollback
             var rejectedOld = false;
-            try { await updater.UpdateRepositoryAsync(new(false, "v0.9.10"), default, remoteUrl: bare); }
+            try { await updater.UpdateRepositoryAsync(new(false, "v0.9.12"), default, remoteUrl: bare); }
             catch (InvalidDataException) { rejectedOld = true; }
             Require(rejectedOld);
 
-            // Switch to v0.9.11 tag (detached)
-            await updater.UpdateRepositoryAsync(new(false, "v0.9.11"), default, remoteUrl: bare);
+            // Switch to v0.9.13 tag (detached)
+            await updater.UpdateRepositoryAsync(new(false, "v0.9.13"), default, remoteUrl: bare);
             var tagVer = File.ReadAllText(Path.Combine(client, "overlay/VERSION"));
-            Require(tagVer.Contains("911"));
+            Require(tagVer.Contains("913"));
 
             // Switch back to Bleeding Edge (main HEAD)
             await updater.UpdateRepositoryAsync(new(true, null), default, remoteUrl: bare);
             var headVer = File.ReadAllText(Path.Combine(client, "overlay/VERSION"));
-            Require(headVer.Contains("912"));
+            Require(headVer.Contains("914"));
         });
 
         await test("SaveArchive exports/imports partial and full ZIP sets and detects occupied slot conflicts", () =>

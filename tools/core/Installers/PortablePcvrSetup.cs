@@ -348,6 +348,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             run.Report(InstallStage.Finalizing, detail: "Publishing installation and cleaning up temporary files…");
             Publish(inPlaceUpdate ? ["app", "launcher"] : Folders);
             LauncherProfiles.WriteParentLauncherScript(Root, "launcher", Target, "LAUNCHER");
+            PersistPortableLauncherSettings(Root, Target, selection);
         }
         catch
         {
@@ -376,6 +377,42 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         foreach (var folder in folders.Reverse())
             Directory.Move(Paths.Child(Scratch, "incoming/" + folder), Paths.Child(Root, folder));
         File.WriteAllText(Paths.Child(Scratch, "committed"), "");
+    }
+
+    internal static void PersistPortableLauncherSettings(string installRoot, GameTarget target, SetupSelection selection)
+    {
+        var settingsDir = Paths.Child(installRoot, "user/configs/launcher");
+        var store = new SettingsStore(settingsDir);
+        ManagerSettings isolated;
+        try { isolated = store.Load(); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            isolated = new ManagerSettings();
+        }
+
+        if (!string.IsNullOrWhiteSpace(selection.PcFolder))
+            isolated.GameDirectory = Path.GetFullPath(selection.PcFolder.Trim());
+        if (!string.IsNullOrWhiteSpace(selection.XboxImage))
+            isolated.XboxIsoPath = Path.GetFullPath(selection.XboxImage.Trim());
+
+        isolated.Workplace = Paths.Child(installRoot, "tools");
+        var portFiles = Paths.Child(installRoot, "launcher/port-files");
+        isolated.Repository = Directory.Exists(portFiles) ? portFiles : "";
+        isolated.LauncherTarget = target;
+        if (target == GameTarget.LinuxPcvr)
+        {
+            isolated.LinuxPcvrInstallDirectory = Paths.Child(installRoot, "app");
+            isolated.LinuxPcvrDataDirectory = Paths.Child(installRoot, "data");
+            isolated.LinuxPcvrUserDirectory = Paths.Child(installRoot, "user");
+        }
+        else
+        {
+            isolated.PcvrInstallDirectory = Paths.Child(installRoot, "app");
+            isolated.PcvrDataDirectory = Paths.Child(installRoot, "data");
+            isolated.PcvrUserDirectory = Paths.Child(installRoot, "user");
+        }
+
+        store.Save(isolated, requireRepository: false);
     }
 
     /// <summary>

@@ -382,6 +382,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
                 };
                 LauncherProfiles.Deploy(local.Repository, DesktopTarget, headsetLauncherDir, headsetProfile, token);
                 LauncherProfiles.WriteParentLauncherScript(local.Workplace, "HeadsetLauncher", DesktopTarget, "HEADSET-LAUNCHER");
+                PersistHeadsetLauncherSettings(headsetLauncherDir, local, selection);
                 log.Write("Installed Standalone Headset Launcher: " + headsetLauncherDir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -455,6 +456,27 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             }
         }
         return (parts.Count == 0 ? "Found existing installation." : string.Join("  ", parts), needsAttention);
+    }
+
+    internal static void PersistHeadsetLauncherSettings(string headsetLauncherDir, ManagerSettings local, SetupSelection selection)
+    {
+        var store = new SettingsStore(Paths.Child(headsetLauncherDir, "config"));
+        ManagerSettings isolated;
+        try { isolated = store.Load(); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            isolated = new ManagerSettings();
+        }
+
+        if (!string.IsNullOrWhiteSpace(selection.PcFolder))
+            isolated.GameDirectory = Path.GetFullPath(selection.PcFolder.Trim());
+        if (!string.IsNullOrWhiteSpace(selection.XboxImage))
+            isolated.XboxIsoPath = Path.GetFullPath(selection.XboxImage.Trim());
+
+        isolated.Workplace = local.Workplace;
+        isolated.Repository = local.Repository;
+        isolated.LauncherTarget = GameTarget.Quest;
+        store.Save(isolated, requireRepository: Paths.IsRepository(isolated.Repository));
     }
 
     private sealed class SeveralHeadsetsException : Exception;

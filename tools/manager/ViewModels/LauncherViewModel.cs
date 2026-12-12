@@ -594,6 +594,8 @@ public sealed class LauncherViewModel : ObservableObject
                 target.Workplace = profile.Workplace;
             if (!string.IsNullOrWhiteSpace(profile.PortFilesDirectory) && Directory.Exists(profile.PortFilesDirectory))
                 target.Repository = profile.PortFilesDirectory;
+            else if (!Paths.IsRepository(target.Repository))
+                target.Repository = "";
             if (string.IsNullOrWhiteSpace(target.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
                 target.SevenZip = bundled7z;
             target.LauncherTarget = pp.Target;
@@ -845,7 +847,7 @@ public sealed class LauncherViewModel : ObservableObject
         try
         {
             ApplyProfileOverridesToSettings(target);
-            store.Save(target);
+            store.Save(target, requireRepository: !IsPcvrPortable);
             Settings = target with { Actions = new(target.Actions) };
             Draft = settings with { Actions = new(settings.Actions) };
             return true;
@@ -872,9 +874,9 @@ public sealed class LauncherViewModel : ObservableObject
     {
         try
         {
-            draft.Validate();
             ApplyProfileOverridesToSettings(draft);
-            store.Save(draft);
+            draft.Validate(requireRepository: !IsPcvrPortable);
+            store.Save(draft, requireRepository: !IsPcvrPortable);
             Settings = draft with { Actions = new(draft.Actions) };
             Draft = settings with { Actions = new(settings.Actions) };
             RefreshDiscoveredBuilds();

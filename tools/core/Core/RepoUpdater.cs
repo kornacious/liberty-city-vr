@@ -23,14 +23,14 @@ public sealed record RepositoryUpdateOverview(
 public sealed record UpdateSwitchSelection(bool IsBleedingEdge, string? Tag, bool RebuildGameAfterRestart = false);
 
 /// <summary>
-/// Queries GitHub tags (>= v0.9.11) and origin/main HEAD, checks out the chosen
+/// Queries GitHub tags (>= v0.9.13) and origin/main HEAD, checks out the chosen
 /// version cleanly without discarding user changes, rebuilds LibertyManager,
 /// and performs a safe cross-platform restart handoff.
 /// </summary>
 public sealed class RepoUpdater(ManagerSettings settings, ICommandRunner runner, PrivateLog log)
 {
     public const string OfficialRepoUrl = "https://github.com/kornacious/liberty-city-vr.git";
-    public const int MinimumLauncherVersionCode = 911;
+    public const int MinimumLauncherVersionCode = 913;
 
     public static bool IsGitRepository(string? path) =>
         !string.IsNullOrWhiteSpace(path) &&

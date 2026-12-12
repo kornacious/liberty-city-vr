@@ -8,9 +8,20 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
     private readonly Toolchain tools = new(settings, runner, log);
     public string? LastApk { get; private set; }
     private QuestDevice? connected;
+    internal static bool RequiresSourceRepository(ManagerAction action) => action switch
+    {
+        ManagerAction.LaunchPcvr or
+        ManagerAction.DiagnosePcvr or
+        ManagerAction.LaunchRenderDebug or
+        ManagerAction.ManageMods or
+        ManagerAction.TransferSave or
+        ManagerAction.ManageMusic => false,
+        _ => true
+    };
+
     public async Task Perform(ManagerAction action, ActionOptions options, CancellationToken token)
     {
-        settings.Validate();
+        settings.Validate(requireRepository: RequiresSourceRepository(action));
         Paths.NoLinks(settings.Workplace);
         Directory.CreateDirectory(settings.Workplace);
         switch (action)

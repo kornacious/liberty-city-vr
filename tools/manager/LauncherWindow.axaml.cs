@@ -277,6 +277,9 @@ public sealed partial class LauncherWindow : Window, IDisposable
         if (!string.IsNullOrEmpty(badge))
         {
             var pill = Pill(badge, badgeStyle ?? "pill-cyan");
+            pill.HorizontalAlignment = HorizontalAlignment.Right;
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            pill.Margin = new Thickness(8, 0, 2, 0);
             Grid.SetColumn(pill, 1);
             row.Children.Add(pill);
         }

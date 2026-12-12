@@ -78,7 +78,8 @@ public sealed partial class LauncherWindow
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Padding = new Thickness(0),
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, 1)
             };
             updateBtn.Click += (_, _) => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Update);
             brandRow.Children.Add(updateBtn);
@@ -224,8 +225,8 @@ public sealed partial class LauncherWindow
 
         // Right Quick Access Card (identical size across all modes)
         var channelText = IsPcvrPortable
-            ? "GitHub Releases (≥ v0.9.11)"
-            : settings.UpdateChannel == UpdateChannel.BleedingEdge ? "Bleeding Edge (main)" : "Tagged (≥ v0.9.11)";
+            ? $"GitHub Releases (≥ {ReleaseUpdateChecker.MinimumLauncherTag})"
+            : settings.UpdateChannel == UpdateChannel.BleedingEdge ? "Bleeding Edge (main)" : $"Tagged (≥ {ReleaseUpdateChecker.MinimumLauncherTag})";
         var qaHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         qaHeader.Children.Add(Copy("QUICK ACCESS", "section"));
         var chanLabel = Copy(IsPcvrPortable ? "Updates: " + channelText : "Channel: " + channelText, "dim");

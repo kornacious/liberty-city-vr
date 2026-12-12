@@ -202,7 +202,7 @@ public static class PcvrPortableUpdater
     }
 
     /// <summary>
-    /// Queries GitHub Releases for Launcher-compatible releases (>= v0.9.11) and resolves
+    /// Queries GitHub Releases for Launcher-compatible releases (>= v0.9.13) and resolves
     /// either the lightweight -update archive or the full Setup kit archive for the target.
     /// </summary>
     public static async Task<IReadOnlyList<PortableReleaseOption>> FetchReleasesAsync(

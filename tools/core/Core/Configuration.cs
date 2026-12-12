@@ -52,13 +52,15 @@ public sealed record ManagerSettings
         return Environment.CurrentDirectory;
     }
 
-    public void Validate()
+    public void Validate(bool requireRepository = true)
     {
         if (Version != 1) throw new InvalidDataException("This settings version is not supported.");
-        Paths.RequireRepository(Repository);
+        if (requireRepository)
+            Paths.RequireRepository(Repository);
         if (string.IsNullOrWhiteSpace(Workplace) || !Path.IsPathFullyQualified(Workplace))
             throw new InvalidDataException("Choose an absolute workplace path.");
-        if (Paths.Within(Repository, Workplace) || Paths.Within(Workplace, Repository))
+        if ((requireRepository || Paths.IsRepository(Repository)) &&
+            (Paths.Within(Repository, Workplace) || Paths.Within(Workplace, Repository)))
             throw new InvalidDataException("Keep the workplace separate from the source repository.");
     }
 }
@@ -82,9 +84,9 @@ public sealed class SettingsStore(string? directory = null)
         return loaded;
     }
 
-    public void Save(ManagerSettings settings)
+    public void Save(ManagerSettings settings, bool requireRepository = true)
     {
-        settings.Validate();
+        settings.Validate(requireRepository);
         Directory.CreateDirectory(DirectoryPath);
         var temp = Path.Combine(DirectoryPath, $".settings-{Guid.NewGuid():N}");
         try
@@ -211,9 +213,14 @@ public static class Paths
             catch (DirectoryNotFoundException) { }
         }
     }
+    public static bool IsRepository(string? root) =>
+        !string.IsNullOrWhiteSpace(root) &&
+        File.Exists(Path.Combine(root, "overlay/android/app/build.gradle.kts")) &&
+        Directory.Exists(Path.Combine(root, "patches"));
+
     public static void RequireRepository(string root)
     {
-        if (!File.Exists(Path.Combine(root, "overlay/android/app/build.gradle.kts")) || !Directory.Exists(Path.Combine(root, "patches")))
+        if (!IsRepository(root))
             throw new InvalidDataException("Choose the complete Liberty City VR source repository.");
     }
     public static string? FindExecutable(string name)
