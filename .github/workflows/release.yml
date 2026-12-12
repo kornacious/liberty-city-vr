@@ -147,7 +147,7 @@ jobs:
           path: |
             ${{ matrix.workplace }}/.downloads
             ${{ matrix.workplace }}/.tools
-          key: release-tools-${{ matrix.rid }}-${{ hashFiles('tools/core/Toolchain/LlvmMingwTools.cs', 'tools/core/Toolchain/VulkanSdkTools.cs', 'tools/core/Toolchain/WindowsDependencyTools.cs', 'tools/core/Installers/ReleaseInstallers.cs') }}
+          key: release-tools-${{ matrix.rid }}-${{ hashFiles('tools/core/Toolchain/LlvmMingwTools.cs', 'tools/core/Toolchain/VulkanSdkTools.cs', 'tools/core/Toolchain/WindowsDependencyTools.cs', 'tools/core/Installers/ReleaseInstallers.cs', 'tools/core/Installers/SevenZipReleaseTools.cs') }}
 
       - name: Build & package full Setup kit via LibertyCli
         shell: bash

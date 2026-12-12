@@ -375,7 +375,7 @@ jobs:
           path: |
             C:/lcvr-work/.downloads
             C:/lcvr-work/.tools
-          key: release-tools-win-x64-${{ hashFiles('tools/core/Toolchain/LlvmMingwTools.cs', 'tools/core/Toolchain/VulkanSdkTools.cs', 'tools/core/Toolchain/WindowsDependencyTools.cs', 'tools/core/Installers/ReleaseInstallers.cs') }}
+          key: release-tools-win-x64-${{ hashFiles('tools/core/Toolchain/LlvmMingwTools.cs', 'tools/core/Toolchain/VulkanSdkTools.cs', 'tools/core/Toolchain/WindowsDependencyTools.cs', 'tools/core/Installers/ReleaseInstallers.cs', 'tools/core/Installers/SevenZipReleaseTools.cs') }}
 
       - name: Build Windows PCVR (llvm-mingw) and run desktop CTests
         shell: pwsh
