@@ -1,0 +1,24 @@
+# Default exclusions for rg (ripgrep) and fd to keep code search fast and low-noise.
+# Pass `-u` / `--no-ignore` to rg or fd whenever you intentionally need to search these paths.
+
+# Build outputs and caches
+out/
+.cache/
+**/bin/
+**/obj/
+
+# Vendored / third-party libraries and generated headers
+overlay/vendor/
+overlay/src/audio/QuestHrtfData.inc
+librw/skeleton/imgui/
+librw/src/lodepng/
+librw/src/d3d/
+librw/src/d3d12/
+librw/src/ps2/
+librw/tools/
+tools/modelsets/vendor/
+
+# Embedded resource blobs and bulky historical logs/reports
+tools/core/EmbeddedTools.resx
+CHANGELOG.md
+testreports/

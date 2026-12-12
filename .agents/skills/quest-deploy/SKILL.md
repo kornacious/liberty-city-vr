@@ -22,7 +22,7 @@ description: >-
 1. **Build & deploy via `LibertyCli` (preferred — handles privacy sanitization & model checks automatically):**
    Create a temporary JSON request outside Git (e.g., in the scratch directory) with `Options.Target = 0` (`BuildOnly: false` to install, `BuildOnly: true` for compile-only):
    ```text
-   CLI.bat run BuildAndInstall <request.json>
+   CLI.bat run BuildAndInstall <request.json> --quiet
    ```
    Produced APK path: `<build-dir>/android/app/build/outputs/apk/debug/app-debug.apk` (or `release/app-release.apk`).
 2. **Direct ADB install (only when installing an already-built APK explicitly):**

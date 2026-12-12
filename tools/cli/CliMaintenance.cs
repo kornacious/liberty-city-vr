@@ -32,6 +32,12 @@ public sealed record WorkplaceCleanupPlan(
     public long BytesToFree => Remove.Sum(c => c.Bytes);
 }
 
+public sealed record PatchMatch(
+    string PatchFile,
+    string FilePath,
+    string RawText,
+    int LineCount);
+
 public static class CliMaintenance
 {
     private static readonly Regex TimestampedPcvrBuildRe = new(@"^\d{8}-\d{6}-[0-9a-fA-F]+$", RegexOptions.Compiled);
@@ -39,6 +45,7 @@ public static class CliMaintenance
     private static readonly Regex Hex32Re = new(@"^[0-9a-fA-F]{32}$", RegexOptions.Compiled);
     private static readonly Regex EditorRuntimeRe = new(@"^editor-manager-runtime-[0-9a-fA-F]{32}$", RegexOptions.Compiled);
     private static readonly Regex CTestSummaryRe = new(@"(\d+)% tests passed,\s*(\d+) tests failed out of\s*(\d+)", RegexOptions.Compiled);
+    private static readonly Regex CTestListEntryRe = new(@"^\s*Test\s+#\d+:\s+(\S+)\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
     private static readonly Regex DotnetSummaryRe = new(@"(Passed|Failed)!\s*-\s*Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)", RegexOptions.Compiled);
 
     public static readonly string[] ValidTestSuites =
@@ -466,6 +473,15 @@ public static class CliMaintenance
         if (!options.NoBuild)
         {
             var buildArgs = new List<string> { "--build", buildDir, "--parallel", options.Jobs.ToString() };
+            if (!string.IsNullOrWhiteSpace(options.Filter))
+            {
+                var targets = await ResolveFilteredTargetsAsync(runner, ctest, ninja, buildDir, options.Filter, token);
+                if (targets.Count > 0)
+                {
+                    buildArgs.Add("--target");
+                    buildArgs.AddRange(targets);
+                }
+            }
             var buildRes = await runner.Run(cmake, buildArgs, workingDirectory: repo, showOutput: true, check: false, token: token);
             if (buildRes.ExitCode != 0)
             {
@@ -610,6 +626,247 @@ public static class CliMaintenance
         return null;
     }
 
+    public static List<string> ParseCTestNames(string output)
+    {
+        var names = new List<string>();
+        foreach (Match match in CTestListEntryRe.Matches(output.Replace("\r\n", "\n")))
+            names.Add(match.Groups[1].Value);
+        return names;
+    }
+
+    public static HashSet<string> ParseNinjaTargets(string output)
+    {
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rawLine in output.Replace("\r\n", "\n").Split('\n'))
+        {
+            var colon = rawLine.IndexOf(':');
+            if (colon <= 0) continue;
+            var name = rawLine[..colon].Trim();
+            if (name.Length > 0) targets.Add(name);
+        }
+        return targets;
+    }
+
+    private static async Task<List<string>> ResolveFilteredTargetsAsync(
+        CommandRunner runner, string ctest, string ninja, string buildDir, string filter, CancellationToken token)
+    {
+        try
+        {
+            var listRes = await runner.Run(ctest, ["--test-dir", buildDir, "-N", "-R", filter], showOutput: false, check: false, token: token);
+            if (listRes.ExitCode != 0) return [];
+            var matchedTests = ParseCTestNames(listRes.Output);
+            if (matchedTests.Count == 0) return [];
+
+            var targetsRes = await runner.Run(ninja, ["-C", buildDir, "-t", "targets", "all"], showOutput: false, check: false, token: token);
+            if (targetsRes.ExitCode != 0) return [];
+            var validTargets = ParseNinjaTargets(targetsRes.Output);
+
+            return matchedTests.All(validTargets.Contains) ? matchedTests : [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public static List<PatchMatch> FindPatchMatches(string patchesDirectory, string pattern)
+    {
+        if (!Directory.Exists(patchesDirectory))
+            throw new DirectoryNotFoundException("Patches directory not found: " + patchesDirectory);
+
+        var normPattern = pattern.Replace('\\', '/').Trim();
+        if (normPattern.StartsWith("a/", StringComparison.Ordinal) || normPattern.StartsWith("b/", StringComparison.Ordinal))
+            normPattern = normPattern[2..];
+        normPattern = normPattern.TrimStart('/');
+        if (normPattern.Length == 0)
+            throw new ArgumentException("Patch file pattern cannot be empty.");
+
+        var exactMatches = new List<PatchMatch>();
+        var substringMatches = new List<PatchMatch>();
+
+        foreach (var patchPath in Directory.GetFiles(patchesDirectory, "*.patch").Order(StringComparer.Ordinal))
+        {
+            var patchName = Path.GetFileName(patchPath);
+            var content = File.ReadAllText(patchPath, new UTF8Encoding(false));
+            foreach (var section in PatchSeriesTool.ParsePatchSections(content))
+            {
+                var fp = section.FilePath.Replace('\\', '/');
+                var isExactOrSuffix = fp.Equals(normPattern, StringComparison.OrdinalIgnoreCase)
+                    || fp.EndsWith("/" + normPattern, StringComparison.OrdinalIgnoreCase);
+                var isSubstring = !isExactOrSuffix && fp.Contains(normPattern, StringComparison.OrdinalIgnoreCase);
+                if (!isExactOrSuffix && !isSubstring) continue;
+
+                var lineCount = section.RawText.Count(c => c == '\n') + (section.RawText.EndsWith('\n') ? 0 : 1);
+                var match = new PatchMatch(patchName, fp, section.RawText, lineCount);
+                if (isExactOrSuffix) exactMatches.Add(match);
+                else substringMatches.Add(match);
+            }
+        }
+
+        return exactMatches.Count > 0 ? exactMatches : substringMatches;
+    }
+
+    public static int RunPatchShow(string[] args, string repo)
+    {
+        if (args.Length == 0 || args is ["--help"] or ["-h"])
+        {
+            PrintPatchShowHelp();
+            return 0;
+        }
+
+        string? pattern = null;
+        var listOnly = false;
+        var showAll = false;
+        int? maxLines = null;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            switch (arg)
+            {
+                case "-l" or "--list":
+                    listOnly = true;
+                    break;
+                case "--all":
+                    showAll = true;
+                    break;
+                case "--max-lines":
+                    if (i + 1 >= args.Length || !int.TryParse(args[++i], out var parsed) || parsed < 1)
+                    {
+                        Console.Error.WriteLine("Invalid --max-lines value (expected >= 1).");
+                        return 2;
+                    }
+                    maxLines = parsed;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        Console.Error.WriteLine("Unknown patch-show option: " + arg);
+                        return 2;
+                    }
+                    pattern = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            Console.Error.WriteLine("Usage: dev patch-show <file-pattern> [--list] [--all] [--max-lines N]");
+            return 2;
+        }
+
+        var matches = FindPatchMatches(Path.Combine(repo, "patches"), pattern);
+        if (matches.Count == 0)
+        {
+            Console.Error.WriteLine($"No patch section matched '{pattern}'.");
+            return 1;
+        }
+
+        if (listOnly || (!showAll && maxLines is null && matches.Count > 5))
+        {
+            foreach (var m in matches)
+                Console.WriteLine($"  {m.PatchFile,-34} {m.FilePath} ({m.LineCount} lines)");
+            if (!listOnly)
+                Console.WriteLine($"Matched {matches.Count} sections; narrow the pattern or pass --all / --max-lines N to print diffs.");
+            return 0;
+        }
+
+        var printed = 0;
+        foreach (var m in matches)
+        {
+            Console.WriteLine($"=== {m.PatchFile} :: {m.FilePath} ({m.LineCount} lines) ===");
+            var lines = m.RawText.Replace("\r\n", "\n").Split('\n');
+            foreach (var line in lines)
+            {
+                if (maxLines is { } limit && printed >= limit)
+                {
+                    Console.WriteLine($"... truncated at {limit} lines (use --max-lines N or narrow pattern) ...");
+                    return 0;
+                }
+                Console.WriteLine(line);
+                printed++;
+            }
+        }
+        return 0;
+    }
+
+    public static (bool Quiet, string[] RemainingArgs) ExtractQuietFlag(string[] args)
+    {
+        var quiet = false;
+        var remaining = new List<string>(args.Length);
+        foreach (var arg in args)
+        {
+            if (arg is "--quiet" or "-q") quiet = true;
+            else remaining.Add(arg);
+        }
+        return (quiet, remaining.ToArray());
+    }
+
+    public static async Task<int> RunWithOptionalQuietLogAsync(
+        string repo, string label, bool quiet, Func<PrivateLog, Task> action)
+    {
+        if (!quiet)
+        {
+            using var liveLog = new PrivateLog();
+            liveLog.Line += Console.WriteLine;
+            try
+            {
+                await action(liveLog);
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(liveLog.Sanitize(error.Message)); return 1; }
+        }
+
+        var sw = Stopwatch.StartNew();
+        var logDir = Path.Combine(repo, "out", "build-logs");
+        Directory.CreateDirectory(logDir);
+        var logPath = Path.Combine(logDir, $"{label}-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        var relLog = Path.GetRelativePath(repo, logPath).Replace('\\', '/');
+        var recentLines = new Queue<string>(45);
+        var errorLines = new List<string>(25);
+
+        using var log = new PrivateLog(logPath);
+        log.Line += line =>
+        {
+            lock (recentLines)
+            {
+                if (recentLines.Count >= 40) recentLines.Dequeue();
+                recentLines.Enqueue(line);
+                if (errorLines.Count < 25 &&
+                    (line.Contains("error:", StringComparison.OrdinalIgnoreCase) ||
+                     line.Contains("FAILED", StringComparison.OrdinalIgnoreCase) ||
+                     line.Contains("fatal:", StringComparison.OrdinalIgnoreCase)))
+                {
+                    errorLines.Add(line);
+                }
+            }
+        };
+
+        try
+        {
+            await action(log);
+            Console.WriteLine($"[PASS] {label} ({sw.Elapsed.TotalSeconds:F1}s) — log: {relLog}");
+            return 0;
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine($"[CANCELLED] {label} ({sw.Elapsed.TotalSeconds:F1}s) — log: {relLog}");
+            return 130;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"[FAIL] {label} ({sw.Elapsed.TotalSeconds:F1}s) — {log.Sanitize(error.Message)}");
+            Console.Error.WriteLine($"       log: {relLog}");
+            List<string> excerpt;
+            lock (recentLines)
+                excerpt = errorLines.Count >= 2 ? errorLines : recentLines.TakeLast(25).ToList();
+            foreach (var line in excerpt)
+                Console.Error.WriteLine("  " + line);
+            return 1;
+        }
+    }
+
     private static string ExtractCTestSummary(string output)
     {
         var match = CTestSummaryRe.Match(output);
@@ -730,6 +987,21 @@ public static class CliMaintenance
               --re3 DIR        Upstream re3 checkout for patch-check
               --workplace DIR  Override workplace directory for cached toolchains
               -j, --jobs N     Parallel build/CTest jobs (default: CPU count clamped 2..16)
+            """);
+    }
+
+    public static void PrintPatchShowHelp()
+    {
+        Console.WriteLine("""
+            LibertyCli dev patch-show — Extract diff hunk(s) for a single re3 file from patches/*.patch
+
+            Usage:
+              LibertyCli dev patch-show <file-pattern> [--list] [--all] [--max-lines N]
+
+            Examples:
+              LibertyCli dev patch-show PlayerPed.cpp
+              LibertyCli dev patch-show src/renderer/Hud.cpp --list
+              LibertyCli dev patch-show Pad --list
             """);
     }
 

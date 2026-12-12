@@ -38,6 +38,6 @@
 - Audit leaks locally and report only counts and sanitized locations. Never reproduce identifiers in findings, committed cleanup scripts or uploaded replacement lists. These rules apply to every contributor and agent and override examples that would expose an identifier.
 
 ## Agent tooling & token efficiency
-- Prefer project skills in `.agents/skills/` (`build-and-test`, `re3-patch-workflow`, `quest-deploy`) over reading large documentation files when running builds, tests, patch checks or deployments.
+- Prefer project skills in `.agents/skills/` (`build-and-test`, `codebase-map`, `re3-patch-workflow`, `quest-deploy`) over reading large documentation files when locating subsystems or running builds, tests, patch checks or deployments.
 - Prefer the prebuilt CLI wrapper (`CLI.bat` on Windows, `./CLI.sh` on Linux) over `dotnet run --project tools/cli`, and use quiet filtered test commands (`CLI.bat test host|manager|fast`) so verbose build/test logs stay in `out/test-logs/` instead of flooding context.
 - Use `rg` and `fd` for repository searches when available; never recursively scan external workplace build/snapshot archives (`LCVRBuild`).

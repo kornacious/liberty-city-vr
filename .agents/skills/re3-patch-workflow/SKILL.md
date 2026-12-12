@@ -23,6 +23,7 @@ description: >-
 
 ```text
 CLI.bat dev patch-status                    # file counts, sizes, and overlap check
+CLI.bat dev patch-show <file> [--list]      # extract diff hunks for one re3 file (avoids reading 250+ KB patches)
 CLI.bat dev patch-check <re3-checkout>      # clean git apply check in temp copy
 CLI.bat assemble <re3-checkout> <out-dir>   # assemble patched re3 + overlay + librw
 CLI.bat dev patch-split <monolithic.patch>  # split a unified diff into 01..04

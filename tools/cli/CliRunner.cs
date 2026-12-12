@@ -206,21 +206,18 @@ public static class CliRunner
         {
             if (rest is ["--help"] or ["-h"])
             {
-                Console.WriteLine("Usage: LibertyCli build-pcvr [--windows|--linux] [--build-only] [--workplace DIR] [--repo DIR] [--render-debug] [--gpu-tests] [--audio-tests] [--install-pc] [--install-xbox] [--xbox-iso PATH] [--game-dir PATH] [--shortcut] [--force-reinstall]");
+                Console.WriteLine("Usage: LibertyCli build-pcvr [--windows|--linux] [--build-only] [--quiet] [--workplace DIR] [--repo DIR] [--render-debug] [--gpu-tests] [--audio-tests] [--install-pc] [--install-xbox] [--xbox-iso PATH] [--game-dir PATH] [--shortcut] [--force-reinstall]");
                 return 0;
             }
-            using var log = new PrivateLog();
-            log.Line += Console.WriteLine;
-            try
+            var (quiet, buildRest) = CliMaintenance.ExtractQuietFlag(rest);
+            var repo = ManagerSettings.FindRepository();
+            return await CliMaintenance.RunWithOptionalQuietLogAsync(repo, "build-pcvr", quiet, async log =>
             {
-                var (options, settings) = ParseBuildPcvrArgs(rest, LoadSettings());
+                var (options, settings) = ParseBuildPcvrArgs(buildRest, LoadSettings());
                 settings.Validate();
                 var runner = new CommandRunner(log);
                 await new Workflows(settings, runner, log).Perform(ManagerAction.BuildAndInstall, options, cancellationToken);
-                return 0;
-            }
-            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
-            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+            });
         }
 
         // 3. Legacy Quest game files repair
@@ -471,6 +468,10 @@ public static class CliRunner
                             "). If your input diff already included their hunks, remove or re-extract them before running --dev patch-check.");
                     return 0;
                 }
+                if (subcommand == "patch-show")
+                {
+                    return CliMaintenance.RunPatchShow(rest.Skip(1).ToArray(), repo);
+                }
                 if (subcommand == "doctor")
                 {
                     var checks = PatchSeriesTool.RunDoctor(repo);
@@ -482,7 +483,7 @@ public static class CliRunner
                 {
                     return CliMaintenance.RunCleanWorkplace(rest.Skip(1).ToArray(), LoadSettings());
                 }
-                Console.Error.WriteLine("Usage: dev patch-status | patch-check RE3_DIR | patch-split PATCH_FILE | doctor | clean-workplace");
+                Console.Error.WriteLine("Usage: dev patch-status | patch-check RE3_DIR | patch-show FILE | patch-split PATCH_FILE | doctor | clean-workplace");
                 return 2;
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
@@ -578,19 +579,19 @@ public static class CliRunner
         }
 
         // 15. Unattended JSON --run / --update-build
-        if (cmd is "run" or "--run" && rest.Length == 2 && Enum.TryParse<ManagerAction>(rest[0], true, out var action))
+        if (cmd is "run" or "--run")
         {
-            using var log = new PrivateLog();
-            log.Line += Console.WriteLine;
-            try
+            var (quiet, runRest) = CliMaintenance.ExtractQuietFlag(rest);
+            if (runRest.Length == 2 && Enum.TryParse<ManagerAction>(runRest[0], true, out var action))
             {
-                var request = JsonSerializer.Deserialize<RunRequest>(File.ReadAllText(rest[1]))
-                    ?? throw new InvalidDataException("Invalid action request.");
-                await new Workflows(request.Settings, new CommandRunner(log), log).Perform(action, request.Options, cancellationToken);
-                return 0;
+                var repo = ManagerSettings.FindRepository();
+                return await CliMaintenance.RunWithOptionalQuietLogAsync(repo, $"run-{action.ToString().ToLowerInvariant()}", quiet, async log =>
+                {
+                    var request = JsonSerializer.Deserialize<RunRequest>(File.ReadAllText(runRest[1]))
+                        ?? throw new InvalidDataException("Invalid action request.");
+                    await new Workflows(request.Settings, new CommandRunner(log), log).Perform(action, request.Options, cancellationToken);
+                });
             }
-            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
-            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
         if (cmd == "--update-build" && rest.Length == 1)
         {
@@ -721,12 +722,12 @@ public static class CliRunner
               create-installers [OPTIONS]   Build GitHub release Setup kits out-of-the-box (.zip / .tar.gz + .sha256)
               tool --list                   List embedded auxiliary tools and test adapters
               tool NAME [-- ARGS...]        Run an integrated auxiliary tool or regression adapter
-              build-pcvr [OPTIONS]          Build PCVR headlessly (supports --gpu-tests, --audio-tests, --render-debug)
+              build-pcvr [OPTIONS]          Build PCVR headlessly (supports --quiet, --gpu-tests, --audio-tests, --render-debug)
               repair-quest [--gamefiles D]  Repair legacy Quest replacement text/frontend assets
               privacy MODE [FILE]           Run privacy guard: staged, message, history, pre-push, install-hooks
-              dev CMD [ARGS...]             Maintainer tools: patch-status, patch-check RE3, patch-split PATCH, doctor, clean-workplace
+              dev CMD [ARGS...]             Maintainer tools: patch-status, patch-check RE3, patch-show FILE, patch-split PATCH, doctor, clean-workplace
               benchmark SUBCMD [ARGS...]    compare, collect, inventory, align-quest
-              run ACTION REQUEST.json       Run any ManagerAction headlessly from a JSON request
+              run ACTION REQUEST.json       Run any ManagerAction headlessly from a JSON request (supports --quiet)
               assemble RE3 OUTPUT           Assemble patched sources locally without building
               prepare-windows-data GTA OUT  Prepare an isolated local PCVR data copy
               export-diagnostics [ZIP]      Export a privacy-filtered diagnostics ZIP

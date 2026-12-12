@@ -690,6 +690,23 @@ internal static class LauncherAndCliChecks
             Require(!plan.Remove.Any(c => c.Path.EndsWith(".tools", StringComparison.Ordinal)));
             Require(!plan.Remove.Any(c => c.Path.EndsWith("windows-pcvr", StringComparison.Ordinal)));
             Require(!plan.Remove.Any(c => c.Path.EndsWith("keep-custom-folder", StringComparison.Ordinal)));
+
+            // CLI patch-show, quiet flag extraction, and targeted CTest/Ninja parsing
+            var (isQuiet, quietRest) = CliMaintenance.ExtractQuietFlag(["--build-only", "--quiet", "--gpu-tests"]);
+            Require(isQuiet && quietRest.SequenceEqual(["--build-only", "--gpu-tests"]));
+            var (notQuiet, normalRest) = CliMaintenance.ExtractQuietFlag(["--build-only"]);
+            Require(!notQuiet && normalRest.SequenceEqual(["--build-only"]));
+
+            var ctestNames = CliMaintenance.ParseCTestNames("  Test #1: test-siren-input\n  Test #2: test-ambient-camera\nTotal Tests: 2\n");
+            Require(ctestNames.SequenceEqual(["test-siren-input", "test-ambient-camera"]));
+            var ninjaTargets = CliMaintenance.ParseNinjaTargets("test-siren-input: phony\ntest-ambient-camera: phony\nall: phony\n");
+            Require(ninjaTargets.Contains("test-siren-input") && ninjaTargets.Contains("test-ambient-camera"));
+
+            var repoPatches = Path.Combine(ManagerSettings.FindRepository(), "patches");
+            var hudMatches = CliMaintenance.FindPatchMatches(repoPatches, "Hud.cpp");
+            Require(hudMatches.Count >= 1 && hudMatches.All(m => m.FilePath.EndsWith("/Hud.cpp", StringComparison.OrdinalIgnoreCase)));
+            var exactOnlyMatches = CliMaintenance.FindPatchMatches(repoPatches, "src/renderer/Hud.cpp");
+            Require(exactOnlyMatches.Count >= 1 && exactOnlyMatches.All(m => m.FilePath.Equals("src/renderer/Hud.cpp", StringComparison.OrdinalIgnoreCase)));
         });
     }
 

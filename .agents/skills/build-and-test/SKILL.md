@@ -17,7 +17,7 @@ All `test` subcommands default to **quiet mode**: full output goes to `out/test-
 ```text
 CLI.bat test fast                       # patch-status + manager + host + fuzz
 CLI.bat test host                       # standalone C++17 tests (out/host-tests)
-CLI.bat test host -f weapon             # filtered CTest regex
+CLI.bat test host -f weapon             # filtered CTest regex (builds matching targets only)
 CLI.bat test manager                    # .NET xUnit suite (tools/manager/tests)
 CLI.bat test manager -f Pcvr            # filtered xUnit suite (--no-build supported)
 CLI.bat test fuzz                       # C++ parser fuzz smoke harnesses
@@ -41,10 +41,10 @@ Compiler caching (`sccache` or `ccache`) is auto-enabled by `overlay/cmake/Liber
 
 ## 3. Target Builds (Default: Host-Native PCVR)
 
-- **Headless PCVR build only**:
-  `CLI.bat build-pcvr --build-only`
+- **Headless PCVR build only** (add `--quiet` to log to `out/build-logs/` and print only summary/errors):
+  `CLI.bat build-pcvr --build-only --quiet`
 - **PCVR build with Vulkan GPU / audio tests**:
-  `CLI.bat build-pcvr --build-only --gpu-tests --audio-tests`
+  `CLI.bat build-pcvr --build-only --quiet --gpu-tests --audio-tests`
 - **Refresh prebuilt local CLI binary** after changing `tools/cli` or `tools/core`:
   `dotnet publish tools/cli/LibertyCli.csproj -c Release -r win-x64 --self-contained false --no-restore -o out/cli-windows`
   (Drop `--no-restore` if package references changed.)
