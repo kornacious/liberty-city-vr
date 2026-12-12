@@ -10,6 +10,9 @@
 #include <atomic>
 #include "QuestAudioDsp.h"
 #include "QuestHrtf.h"
+#ifdef __ANDROID__
+#include "NativeStreamMixer.h"
+#endif
 #include "QuestRadioStream.h"
 #include "QuestFlacDuration.h"
 #include "ModelSets.h"
@@ -328,6 +331,14 @@ mixBlock(int32_t *mix, int32_t numFrames)
 		}
 	}
 
+#ifdef __ANDROID__
+	// Mix native C++ decoded streams (radio, mission dialogue, cutscenes, LovePad)
+	// directly into the AAudio 32-bit stereo bus so they share smooth dialogue
+	// ducking, real-time 16-band spectrum capture, soft-knee limiting, and
+	// sub-bass audio-haptics with SFX.
+	NativeStreamMixer::Global().MixIntoBus(mix, numFrames, monoMode);
+#endif
+
 	// Commit only playback progress.  A revision change means the game thread
 	// reinitialised, restarted, stopped, or changed loop semantics while this
 	// snapshot was being mixed, so its newer state must win.
@@ -464,10 +475,12 @@ applyStreamVolume(uint8 stream)
 		left = std::min(1.0f, std::max(0.0f, left * gDashboardRadioLeft.load(std::memory_order_relaxed)));
 		right = std::min(1.0f, std::max(0.0f, right * gDashboardRadioRight.load(std::memory_order_relaxed)));
 	}
-	// On Android MediaPlayer, apply ~7 dB ducking to car radio (stream 0) while
-	// mission dialogue (stream 1) is actively playing.
+	// On Android MediaPlayer fallback, apply ~7 dB ducking to car radio (stream 0)
+	// while mission dialogue (stream 1) is actively playing. Native C++ streams
+	// already apply smooth per-block ducking inside NativeStreamMixer::MixIntoBus.
 #ifdef __ANDROID__
-	if(stream == 0 && gDialogueActive.load(std::memory_order_relaxed)){
+	if(stream == 0 && gDialogueActive.load(std::memory_order_relaxed) &&
+	   !NativeStreamMixer::Global().IsActive(0)){
 		left *= 0.45f;
 		right *= 0.45f;
 	}

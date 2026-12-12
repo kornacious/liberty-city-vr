@@ -179,6 +179,7 @@ target_link_libraries(${QUEST_ENGINE}
 	vulkan
 	android
 	aaudio
+	mediandk
 	dl
 	log)
 

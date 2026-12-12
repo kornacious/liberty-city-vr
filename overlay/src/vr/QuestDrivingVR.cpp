@@ -10,7 +10,9 @@
 #include "android.h"
 #include "VrHapticProfiles.h"
 #include "VrDrivingPhysics.h"
+#include "VrSandboxImmersion.h"
 #include "platform_android.h"
+#include "Pools.h"
 #include "Automobile.h"
 #include "Bike.h"
 #include "Camera.h"
@@ -212,6 +214,14 @@ static bool gCarHornArmed[VR_HAND_COUNT];
 static float gCarHornPreviousDistance[VR_HAND_COUNT] = {
 	1000.0f, 1000.0f
 };
+static bool gPhysicalCabinControlsEnabled = true;
+static VrSandboxImmersion::HandbrakeLever gPhysicalHandbrake;
+static VrSandboxImmersion::OverheadSirenSwitch gOverheadSirenSwitch;
+static VrSandboxImmersion::DoorGrabGesture gPhysicalDoorGrab;
+static bool gPhysicalHandbrakeEngaged;
+static int gPhysicalSirenPulseFrames;
+static int gPhysicalDoorPulseFrames;
+static CVehicle *gLastCabinVehicle;
 
 static bool gVrRadioChangeJustPressed;
 
@@ -315,6 +325,8 @@ LoadDrivingSettings()
 		"BikeViewFollowsTilt", 0, kSettingsPath) != 0 ? 1 : 0;
 	gBikeRiderCanBeThrown = GetPrivateProfileIntA("VR",
 		"BikeRiderCanBeThrown", 1, kSettingsPath) != 0 ? 1 : 0;
+	gPhysicalCabinControlsEnabled = GetPrivateProfileIntA("VR",
+		"PhysicalCabinControls", 1, kSettingsPath) != 0;
 	gMotionSteeringHand = clamp((int)(int32)GetPrivateProfileIntA(
 		"VR", "MotionSteeringHand", 1, kSettingsPath), 0,
 		VR_HAND_COUNT-1);
@@ -1045,6 +1057,12 @@ ResetCarInteraction()
 	gCarWheelTwoHandContinuousAngle = 0.0f;
 	gCarWheelTwoHandAngleValid = false;
 	gImmersiveCarHornPressed = false;
+	gPhysicalHandbrake.Reset();
+	gOverheadSirenSwitch.Reset();
+	gPhysicalHandbrakeEngaged = false;
+	gPhysicalSirenPulseFrames = 0;
+	gPhysicalDoorPulseFrames = 0;
+	gLastCabinVehicle = nil;
 }
 
 static void
@@ -1369,7 +1387,85 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		lastCarSpeed = curSpeed;
 	}
 	UpdateCarHorn(car, center, blockedHands | captured);
-	return captured;
+
+	// Interactive VR cabin sandbox controls (center-console handbrake lever with
+	// ratchet haptics, emergency vehicle overhead siren switch, interior door pull).
+	uint32 cabinCaptured = 0;
+	if(gPhysicalCabinControlsEnabled && !car->IsRealPlane() && !car->IsRealHeli()){
+		const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
+		if(gLastCabinVehicle != car){
+			gLastCabinVehicle = car;
+			gPhysicalHandbrake.Reset();
+			gOverheadSirenSwitch.Reset();
+			// Brief cooldown on vehicle entry so initial hand position cannot exit immediately.
+			gPhysicalDoorGrab.Reset(nowMs);
+		}
+		const androidgame::PadInput &padIn = androidgame::GetPadInput();
+		const float triggers[VR_HAND_COUNT] = { padIn.leftTrigger, padIn.rightTrigger };
+		VrSandboxImmersion::HandState hs[2]{};
+		for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+			CVector pos;
+			if(GetRawHandPosition(hand, &pos)){
+				hs[hand].pos = { pos.x, pos.y, pos.z };
+				hs[hand].grip = grips[hand];
+				hs[hand].trigger = triggers[hand];
+				hs[hand].valid = true;
+				hs[hand].free = ((blockedHands | captured) & (1u << hand)) == 0 &&
+					!IsQuestDrivingHandUnavailable(hand) &&
+					!IsTrackedWeaponHeld(hand);
+			}
+		}
+		const CVector cRight = car->GetRight();
+		const CVector cFwd = car->GetForward();
+		const CVector cUp = car->GetUp();
+		const VrSandboxImmersion::Vec3 vCenter{ center.x, center.y, center.z };
+		const VrSandboxImmersion::Vec3 vRight{ cRight.x, cRight.y, cRight.z };
+		const VrSandboxImmersion::Vec3 vFwd{ cFwd.x, cFwd.y, cFwd.z };
+		const VrSandboxImmersion::Vec3 vUp{ cUp.x, cUp.y, cUp.z };
+
+		// 1. Center-console handbrake lever pull with mechanical ratchet clicks.
+		const auto hbAnchor = VrSandboxImmersion::HandbrakeLever::ComputeAnchor(vCenter, vRight, vFwd, vUp);
+		const auto hb = gPhysicalHandbrake.Update(hbAnchor, vUp, hs, true);
+		gPhysicalHandbrakeEngaged = hb.engaged;
+		if(hb.grabbed && hb.grabbedHand >= 0){
+			cabinCaptured |= (1u << hb.grabbedHand);
+			hs[hb.grabbedHand].free = false;
+		}
+		if(hb.ratchetClick && hb.ratchetHand >= 0){
+			const VrHapticProfiles::HapticPulse p =
+				VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK, 0.85f);
+			androidgame::TriggerHapticPulse(hb.ratchetHand, p.amplitude, p.frequencyHz, p.durationMs);
+		}
+
+		// 2. Emergency vehicle overhead siren/lightbar console switch.
+		const int model = car->GetModelIndex();
+		const bool hasSiren = model == MI_POLICE || model == MI_ENFORCER ||
+			model == MI_FBICAR || model == MI_AMBULAN || model == MI_FIRETRUCK;
+		if(hasSiren){
+			const auto sirenAnchor = VrSandboxImmersion::OverheadSirenSwitch::ComputeAnchor(vCenter, vRight, vFwd, vUp);
+			const auto sw = gOverheadSirenSwitch.Update(sirenAnchor, hs, nowMs, true);
+			if(sw.toggled && sw.triggerHand >= 0){
+				gPhysicalSirenPulseFrames = 2;
+				const VrHapticProfiles::HapticPulse p =
+					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
+				androidgame::TriggerHapticPulse(sw.triggerHand, p.amplitude, p.frequencyHz, p.durationMs);
+			}
+		}
+
+		// 3. Interior driver-side door handle grab-and-push/pull to exit car.
+		const auto doorAnchor = VrSandboxImmersion::DoorGrabGesture::ComputeInteriorAnchor(vCenter, vRight, vFwd, vUp);
+		const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorAnchor, vRight, hs, nowMs, true);
+		if(door.triggered && door.hand >= 0){
+			gPhysicalDoorPulseFrames = 2;
+			const VrHapticProfiles::HapticPulse p =
+				VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
+			androidgame::TriggerHapticPulse(door.hand, p.amplitude, p.frequencyHz, p.durationMs);
+		}
+	}else{
+		gPhysicalHandbrake.Reset();
+		gPhysicalHandbrakeEngaged = false;
+	}
+	return captured | cabinCaptured;
 }
 
 static bool
@@ -1804,7 +1900,12 @@ UpdateImmersiveBikeInput(const float *grips,
 static void
 MapHornToPad(CControllerState *state)
 {
-	if(!state || !gImmersiveCarHornPressed)
+	if(!state)
+		return;
+	const bool sirenPulse = gPhysicalSirenPulseFrames > 0;
+	if(sirenPulse)
+		--gPhysicalSirenPulseFrames;
+	if(!gImmersiveCarHornPressed && !sirenPulse)
 		return;
 	switch(CPad::GetPad(0)->GetMode()){
 	case 1:
@@ -1819,6 +1920,84 @@ MapHornToPad(CControllerState *state)
 		state->LeftShock =
 			Max(state->LeftShock, (int16)255);
 		break;
+	}
+}
+
+static void
+MapEnterExitToPad(CControllerState *state)
+{
+	if(!state || gPhysicalDoorPulseFrames <= 0)
+		return;
+	--gPhysicalDoorPulseFrames;
+	if(CPad::GetPad(0)->GetMode() == 2)
+		state->LeftShoulder1 = Max(state->LeftShoulder1, (int16)255);
+	else
+		state->Triangle = Max(state->Triangle, (int16)255);
+}
+
+static void
+UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
+{
+	if(!gPhysicalCabinControlsEnabled || FindPlayerVehicle() || blockedHands == 3u)
+		return;
+	CPlayerPed *player = FindPlayerPed();
+	if(!player || player->DyingOrDead() || !IsQuestFirstPersonOnFoot())
+		return;
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+	   CGame::playingIntro || TheCamera.m_WideScreenOn ||
+	   FrontEndMenuManager.m_bGameNotLoaded)
+		return;
+
+	const CVector playerPos = player->GetPosition();
+	CVehicle *nearest = nil;
+	float nearestDistSq = 3.2f * 3.2f;
+	CVehiclePool *pool = CPools::GetVehiclePool();
+	if(pool){
+		for(int i = 0; i < pool->GetSize(); ++i){
+			CVehicle *v = pool->GetSlot(i);
+			if(!v || !v->IsCar() || v->GetStatus() == STATUS_WRECKED)
+				continue;
+			const float dSq = (v->GetPosition() - playerPos).MagnitudeSqr();
+			if(dSq < nearestDistSq){
+				nearestDistSq = dSq;
+				nearest = v;
+			}
+		}
+	}
+	if(!nearest)
+		return;
+
+	VrSandboxImmersion::HandState hs[2]{};
+	for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+		CVector pos;
+		if(GetRawHandPosition(hand, &pos)){
+			hs[hand].pos = { pos.x, pos.y, pos.z };
+			hs[hand].grip = grips[hand];
+			hs[hand].valid = true;
+			hs[hand].free = (blockedHands & (1u << hand)) == 0 &&
+				!IsTrackedWeaponHeld(hand) &&
+				!IsHandNearHeldWeaponSupportOrBody(hand);
+		}
+	}
+	float halfWidth = 0.95f;
+	if(CColModel *col = nearest->GetColModel())
+		halfWidth = clamp(col->boundingBox.max.x, 0.70f, 1.40f);
+	const CVector pos = nearest->GetPosition();
+	const CVector r = nearest->GetRight();
+	const CVector f = nearest->GetForward();
+	const CVector u = nearest->GetUp();
+	const CVector leftDoor = pos - r * (halfWidth + 0.08f) + f * 0.08f + u * 0.15f;
+	const CVector rightDoor = pos + r * (halfWidth + 0.08f) + f * 0.08f + u * 0.15f;
+	const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
+	const auto door = gPhysicalDoorGrab.UpdateExteriorEnter(
+		{ leftDoor.x, leftDoor.y, leftDoor.z },
+		{ rightDoor.x, rightDoor.y, rightDoor.z },
+		{ r.x, r.y, r.z }, hs, nowMs, true);
+	if(door.triggered && door.hand >= 0){
+		gPhysicalDoorPulseFrames = 2;
+		const VrHapticProfiles::HapticPulse p =
+			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
+		androidgame::TriggerHapticPulse(door.hand, p.amplitude, p.frequencyHz, p.durationMs);
 	}
 }
 
@@ -1943,6 +2122,12 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 	uint32 captured = UpdateImmersiveBikeInput(
 		grips, input, blockedHands);
 	captured |= UpdateImmersiveCarInput(grips, blockedHands);
+	if(!vehicle){
+		gLastCabinVehicle = nil;
+		gPhysicalHandbrake.Reset();
+		gPhysicalHandbrakeEngaged = false;
+		UpdateOnFootDoorGrab(grips, blockedHands | captured);
+	}
 	UpdateMotionInput(input, blocked || radioInteracting || pdaInteracting);
 
 	if(IsVrCarActive()){
@@ -1972,6 +2157,7 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 		}
 	}
 	MapHornToPad(state);
+	MapEnterExitToPad(state);
 	return captured | radioHands | pdaHands;
 }
 
@@ -1980,8 +2166,8 @@ ApplyQuestVehicleButtonInput(CControllerState *state, bool blocked)
 {
 	const androidgame::PadInput &input = androidgame::GetPadInput();
 	MapButtonDriveBy(state, input, blocked || QuestRadio::Interacting() || QuestPda::Interacting());
-	// The explicit handbrake remains available while firing.
-	MapHandbrakeToPad(state, FindPlayerVehicle() && !blocked && input.a);
+	// The explicit handbrake and physical console handbrake lever remain available while firing.
+	MapHandbrakeToPad(state, FindPlayerVehicle() && !blocked && (input.a || gPhysicalHandbrakeEngaged));
 	QuestRadio::SuppressDriving(state);
 	if(FindPlayerVehicle() && QuestPda::Interacting() && !QuestPda::IsHeldInHand() && state) {
 		// Suppress vehicle pedals/steering only while actively tapping/aiming a floating PDA in a car;
@@ -2778,6 +2964,24 @@ ToggleQuestMotionSteeringHand()
 
 // The page reads the kind it is showing; the world reads the kind being
 // driven.
+bool IsQuestPhysicalCabinControlsEnabled()
+{
+	LoadDrivingSettings();
+	return gPhysicalCabinControlsEnabled;
+}
+
+void ToggleQuestPhysicalCabinControls()
+{
+	LoadDrivingSettings();
+	gPhysicalCabinControlsEnabled = !gPhysicalCabinControlsEnabled;
+	SaveSetting("PhysicalCabinControls", gPhysicalCabinControlsEnabled ? 1 : 0);
+	if(!gPhysicalCabinControlsEnabled){
+		gPhysicalHandbrake.Reset();
+		gOverheadSirenSwitch.Reset();
+		gPhysicalHandbrakeEngaged = false;
+	}
+}
+
 bool AreQuestCarWindowsVisible()
 {
 	LoadDrivingSettings();

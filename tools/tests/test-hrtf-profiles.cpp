@@ -92,6 +92,58 @@ int main()
 
 	QuestHrtf::ClearCustomTable();
 	QuestHrtf::SetHeadProfile(HRTF_PROFILE_KEMAR);
+
+	// 4. Minimum-phase + fractional ITD decomposition eliminates inter-grid
+	// comb filtering and glides smoothly across azimuths.
+	{
+		// Build a mid-grid filter at azimuth 42.5 deg (halfway between KEMAR
+		// 40 deg and 45 deg grid samples) and verify its continuous fractional
+		// ITD lies strictly between the two bracketing grid delays and preserves
+		// broadband energy without comb-filter cancellation.
+		const double a40 = 40.0 * 0.0174532925199433;
+		const double a425 = 42.5 * 0.0174532925199433;
+		const double a45 = 45.0 * 0.0174532925199433;
+		QuestHrtf::Filter f40{}, f425{}, f45{};
+		QuestHrtf::Build(f40, float(-std::sin(a40)), float(std::cos(a40)), 0.0f, true);
+		QuestHrtf::Build(f425, float(-std::sin(a425)), float(std::cos(a425)), 0.0f, true);
+		QuestHrtf::Build(f45, float(-std::sin(a45)), float(std::cos(a45)), 0.0f, true);
+		const float itd40 = f40.delay[0] - f40.delay[1];
+		const float itd425 = f425.delay[0] - f425.delay[1];
+		const float itd45 = f45.delay[0] - f45.delay[1];
+		check(itd40 > 10.0f && itd45 > itd40, "ITD increases monotonically with azimuth");
+		check(itd425 >= itd40 - 0.05f && itd425 <= itd45 + 0.05f,
+		      "mid-grid fractional ITD interpolates smoothly between adjacent grid points");
+
+		// Verify minimum-phase + fractional delay impulse response matches
+		// reconstructed causal filter.ear across all taps.
+		QuestHrtf::History hist;
+		hist.Reset(1, f425);
+		float maxErr = 0.0f;
+		for(int i = 0; i < QuestHrtf::Taps; ++i){
+			float l = 0.0f, r = 0.0f;
+			hist.Process(i == 0 ? 1.0f : 0.0f, f425, l, r);
+			const float el = std::fabs(l - f425.ear[0][QuestHrtf::Taps - 1 - i]);
+			const float er = std::fabs(r - f425.ear[1][QuestHrtf::Taps - 1 - i]);
+			maxErr = std::max(maxErr, std::max(el, er));
+		}
+		check(maxErr < 1e-4f, "min-phase + fractional delay line matches reconstructed FIR");
+
+		// Moving-source continuous ITD sweep settles smoothly with finite output.
+		QuestHrtf::Filter fLeft{}, fRight{};
+		QuestHrtf::Build(fLeft, 2.0f, 0.0f, 0.0f, true);
+		QuestHrtf::Build(fRight, -2.0f, 0.0f, 0.0f, true);
+		hist.Reset(2, fLeft);
+		fRight.version = fLeft.version + 1;
+		for(int i = 0; i < 600; ++i){
+			float l = 0.0f, r = 0.0f;
+			hist.Process(std::sin(float(i) * 0.25f), fRight, l, r);
+			check(std::isfinite(l) && std::isfinite(r), "ITD glide outputs finite samples");
+		}
+		// Mid-glide delay must be strictly between left and right endpoints.
+		check(hist.current.delay[0] > fLeft.delay[0] && hist.current.delay[0] < fRight.delay[0],
+		      "ear delay glides continuously during head rotation");
+	}
+
 	std::printf("PASS test-hrtf-profiles\n");
 	return 0;
 }

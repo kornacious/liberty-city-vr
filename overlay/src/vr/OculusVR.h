@@ -322,6 +322,8 @@ int GetQuestMotionSteeringHand();
 void ToggleQuestMotionSteeringHand();
 bool AreQuestCarWindowsVisible();
 void ToggleQuestCarWindowsVisible();
+bool IsQuestPhysicalCabinControlsEnabled();
+void ToggleQuestPhysicalCabinControls();
 bool ShouldHideQuestCarWindows(CVehicle *vehicle);
 int GetQuestDamagedHoodMode();
 const char *GetQuestDamagedHoodModeName();

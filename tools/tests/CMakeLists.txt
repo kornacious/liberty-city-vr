@@ -65,6 +65,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-minimal-profiler
 	test-mip-queue-policy
 	test-music-order
+	test-native-stream-mixer
 	test-neo-rim
 	test-opaque-order
 	test-particle-frame
@@ -113,6 +114,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-vr-crouch-view
 	test-vr-gameplay-polish
 	test-vr-haptic-profiles
+	test-vr-sandbox-immersion
 	test-vulkan-suballocator
 	test-vulkan-surface-pack
 	test-world-backface

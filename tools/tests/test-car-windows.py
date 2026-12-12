@@ -9,6 +9,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 driving = (root / 'overlay/src/vr/QuestDrivingVR.cpp').read_text()
+menu_header = (root / 'overlay/src/skel/android/VrDebugInternal.h').read_text()
 menu = (root / 'overlay/src/skel/android/vrdebug.cpp').read_text()
 pipe = (root / 'librw/src/vulkan/vkpipe.cpp').read_text()
 
@@ -64,7 +65,7 @@ production = ''.join(function(driving, signature) for signature in [
     'bool AreQuestCarWindowsVisible()',
     'void ToggleQuestCarWindowsVisible()',
     'bool ShouldHideQuestCarWindows(CVehicle *vehicle)'])
-production += block(menu, 'enum eVrVehicleMenuItem') + ';\n'
+production += block(menu_header, 'enum eVrVehicleMenuItem') + ';\n'
 vehicle_visibility = block(menu, 'if(page == VR_MENU_PAGE_VEHICLE)')
 production += 'bool visible(int item){int page=0; const int VR_MENU_PAGE_VEHICLE=0;'+vehicle_visibility+'return false;}\n'
 production += function(pipe, 'bool32 setHideVehicleWindows(bool32 enabled)')

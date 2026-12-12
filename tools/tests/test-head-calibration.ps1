@@ -4,7 +4,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $source=[IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/skel/android/vrdebug.cpp'))
-$persistence=[regex]::Match($source,'(?ms)^static void\r?\nLoadXboxHeadFit\(\).*?(?=^static int\r?\nVrControlsRowSource)').Value
+$persistence=[regex]::Match($source,'(?ms)^static void\r?\nLoadXboxHeadFit\(\).*?(?=^const char \*\r?\nVrPadSourceName)').Value
 $api=[regex]::Match($source,'(?ms)^void VrGetXboxHeadOffset\(.*?^bool VrXboxKnockdownBoneViewEnabled\(\).*?$').Value
 $action=[regex]::Match($source,'(?ms)else if\(gVrMenuPage == VR_MENU_PAGE_HEAD_CALIBRATION &&\s*\(positivePulse \|\| decreasePulse\)\)\{(.*?)(?=^\t\t\}else if\(gVrMenuPage == VR_MENU_PAGE_CONTROLS)').Groups[1].Value
 if(-not $persistence -or -not $api -or -not $action){throw 'Missing production fit persistence, getters or menu actions.'}

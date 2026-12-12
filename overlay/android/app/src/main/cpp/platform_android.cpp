@@ -1,9 +1,14 @@
 #define LCVR_PROFILE_API_IMPLEMENTATION
 #include "platform_android.h"
 #include "core/AssetVariants.h"
+#include "audio/NativeStreamMixer.h"
 
 #include <android/native_activity.h>
 #include <android/asset_manager.h>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaDataSource.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaFormat.h>
 #include <dirent.h>
 #include <jni.h>
 #include <pthread.h>
@@ -58,6 +63,7 @@ struct MediaStreamState {
 	jobject player = nullptr;
 	bool requestedPlaying = false;
 	bool preparing = false;
+	bool nativeActive = false;
 	bool loop = false;
 	float left = 1.0f;
 	float right = 1.0f;
@@ -67,6 +73,290 @@ struct MediaStreamState {
 };
 static constexpr int kMediaStreamCount = 4;
 static MediaStreamState gMediaStreams[kMediaStreamCount];
+
+// Native C++ Android stream decoder worker:
+// - Decodes PCM and IMA-ADPCM WAV streams directly in C++ (zero temp files).
+// - Decodes .adf (transparent XOR-0x22 in RAM), .mp3, .m4a/AAC, .ogg, .opus,
+//   .flac via NDK AMediaExtractor + AMediaCodec into NativeStreamMixer's
+//   lock-free SPSC ring buffers mixed directly inside the AAudio callback.
+// Returns false only if opening/configuring native decode failed so the caller
+// can fall back seamlessly to Java MediaPlayer.
+static bool
+runNativeAndroidStream(int stream, uint32_t generation, const std::string &source)
+{
+	MediaStreamState &workerState = gMediaStreams[stream];
+	NativeStreamMixer::StreamSlot &slot = NativeStreamMixer::Global().Slot(stream);
+
+	auto isCancelled = [&workerState, generation]() -> bool {
+		return workerState.generation.load(std::memory_order_acquire) != generation;
+	};
+
+	auto pushWithGenCheck = [&](const std::vector<float> &stereo48k) -> bool {
+		if(stereo48k.empty()) return true;
+		const int frames = int(stereo48k.size() / 2u);
+		const float *data = stereo48k.data();
+		for(int i = 0; i < frames; ){
+			if(isCancelled()) return false;
+			const uint64_t w = slot.write.load(std::memory_order_relaxed);
+			const uint64_t r = slot.read.load(std::memory_order_acquire);
+			const uint64_t freeSpace = NativeStreamMixer::kRingCapacity - (w - r);
+			if(freeSpace == 0){
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+				continue;
+			}
+			const uint32_t take = uint32_t(std::min<uint64_t>(uint64_t(frames - i), freeSpace));
+			for(uint32_t n = 0; n < take; ++n){
+				const uint64_t idx = ((w + n) % NativeStreamMixer::kRingCapacity) * 2u;
+				slot.samples[idx] = data[size_t(i + int(n)) * 2u];
+				slot.samples[idx + 1u] = data[size_t(i + int(n)) * 2u + 1u];
+			}
+			slot.write.store(w + take, std::memory_order_release);
+			i += int(take);
+		}
+		return true;
+	};
+
+	// Path A: Pure C++ PCM / IMA-ADPCM WAV streaming.
+	if(NativeStreamMixer::HasExtensionNoCase(source.c_str(), ".wav")){
+		NativeStreamMixer::WavDecoder wav;
+		if(wav.OpenFile(source.c_str())){
+			int startMs = 0;
+			bool shouldLoop = false;
+			bool startPaused = false;
+			{
+				std::lock_guard<std::mutex> lock(workerState.mutex);
+				if(isCancelled()) return true;
+				startMs = workerState.positionMs;
+				shouldLoop = workerState.loop;
+				startPaused = !workerState.requestedPlaying;
+				workerState.durationMs = wav.DurationMs();
+				workerState.nativeActive = true;
+				workerState.preparing = false;
+				slot.left.store(workerState.left, std::memory_order_relaxed);
+				slot.right.store(workerState.right, std::memory_order_relaxed);
+				slot.Prepare(startMs, wav.DurationMs(), shouldLoop, startPaused);
+			}
+			if(startMs > 0) wav.SeekMs(startMs);
+			std::vector<float> pcm;
+			while(!isCancelled()){
+				if(!wav.ReadNextChunk(pcm, 2048)){
+					if(slot.loop.load(std::memory_order_relaxed) && wav.SeekMs(0))
+						continue;
+					break;
+				}
+				if(!pushWithGenCheck(pcm))
+					break;
+			}
+			if(!isCancelled())
+				slot.eof.store(true, std::memory_order_release);
+			return true;
+		}
+	}
+
+	// Path B: Android NDK AMediaExtractor + AMediaCodec + in-memory AMediaDataSource.
+	NativeStreamMixer::AdfFileSource fileSource;
+	if(!fileSource.Open(source.c_str()))
+		return false;
+
+	AMediaDataSource *dataSource = AMediaDataSource_new();
+	if(!dataSource) return false;
+	AMediaDataSource_setUserdata(dataSource, &fileSource);
+	AMediaDataSource_setReadAt(dataSource, [](void *ud, off64_t offset, void *buf, size_t size) -> ssize_t {
+		return ssize_t(static_cast<NativeStreamMixer::AdfFileSource *>(ud)->ReadAt(int64_t(offset), buf, size));
+	});
+	AMediaDataSource_setGetSize(dataSource, [](void *ud) -> ssize_t {
+		return ssize_t(static_cast<NativeStreamMixer::AdfFileSource *>(ud)->Size());
+	});
+	AMediaDataSource_setClose(dataSource, [](void *) {});
+
+	AMediaExtractor *extractor = AMediaExtractor_new();
+	if(!extractor || AMediaExtractor_setDataSourceCustom(extractor, dataSource) != AMEDIA_OK){
+		if(extractor) AMediaExtractor_delete(extractor);
+		AMediaDataSource_delete(dataSource);
+		return false;
+	}
+
+	int audioTrack = -1;
+	AMediaFormat *trackFmt = nullptr;
+	std::string mimeStr;
+	int32_t srcRate = int32_t(NativeStreamMixer::kOutputRate);
+	int32_t srcChannels = 2;
+	int64_t durationUs = 0;
+
+	const size_t trackCount = AMediaExtractor_getTrackCount(extractor);
+	for(size_t i = 0; i < trackCount; ++i){
+		AMediaFormat *fmt = AMediaExtractor_getTrackFormat(extractor, i);
+		if(!fmt) continue;
+		const char *mime = nullptr;
+		if(AMediaFormat_getString(fmt, AMEDIAFORMAT_KEY_MIME, &mime) && mime &&
+		   std::strncmp(mime, "audio/", 6) == 0){
+			audioTrack = int(i);
+			trackFmt = fmt;
+			mimeStr = mime;
+			AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, &srcRate);
+			AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &srcChannels);
+			AMediaFormat_getInt64(fmt, AMEDIAFORMAT_KEY_DURATION, &durationUs);
+			break;
+		}
+		AMediaFormat_delete(fmt);
+	}
+
+	if(audioTrack < 0 || !trackFmt){
+		AMediaExtractor_delete(extractor);
+		AMediaDataSource_delete(dataSource);
+		return false;
+	}
+
+	AMediaExtractor_selectTrack(extractor, size_t(audioTrack));
+	AMediaCodec *codec = AMediaCodec_createDecoderByType(mimeStr.c_str());
+	if(!codec || AMediaCodec_configure(codec, trackFmt, nullptr, nullptr, 0) != AMEDIA_OK ||
+	   AMediaCodec_start(codec) != AMEDIA_OK){
+		if(codec) AMediaCodec_delete(codec);
+		AMediaFormat_delete(trackFmt);
+		AMediaExtractor_delete(extractor);
+		AMediaDataSource_delete(dataSource);
+		return false;
+	}
+
+	const int durationMs = durationUs > 0
+		? int(std::min<int64_t>(INT32_MAX, durationUs / 1000LL))
+		: 0;
+	int startMs = 0;
+	bool shouldLoop = false;
+	bool startPaused = false;
+	{
+		std::lock_guard<std::mutex> lock(workerState.mutex);
+		if(isCancelled()){
+			AMediaCodec_stop(codec);
+			AMediaCodec_delete(codec);
+			AMediaFormat_delete(trackFmt);
+			AMediaExtractor_delete(extractor);
+			AMediaDataSource_delete(dataSource);
+			return true;
+		}
+		startMs = workerState.positionMs;
+		if(durationMs > 0) startMs = std::min(startMs, durationMs);
+		shouldLoop = workerState.loop;
+		startPaused = !workerState.requestedPlaying;
+		workerState.durationMs = durationMs;
+		workerState.nativeActive = true;
+		workerState.preparing = false;
+		slot.left.store(workerState.left, std::memory_order_relaxed);
+		slot.right.store(workerState.right, std::memory_order_relaxed);
+		slot.Prepare(startMs, durationMs, shouldLoop, startPaused);
+	}
+
+	NativeStreamMixer::StereoResampler resampler;
+	resampler.Configure(uint32_t(std::max(8000, srcRate)), uint32_t(srcChannels == 1 ? 1 : 2));
+	std::vector<float> pcmOut;
+
+	if(startMs > 0)
+		AMediaExtractor_seekTo(extractor, int64_t(startMs) * 1000LL, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+
+	int64_t skipTargetUs = int64_t(startMs) * 1000LL;
+	while(!isCancelled()){
+		bool inputEof = false;
+		bool outputEof = false;
+		bool producedAny = false;
+
+		while(!isCancelled() && !outputEof){
+			if(!inputEof){
+				const ssize_t inIdx = AMediaCodec_dequeueInputBuffer(codec, 4000);
+				if(inIdx >= 0){
+					size_t bufCap = 0;
+					uint8_t *inBuf = AMediaCodec_getInputBuffer(codec, size_t(inIdx), &bufCap);
+					const ssize_t sampleSize = inBuf ? AMediaExtractor_readSampleData(extractor, inBuf, bufCap) : -1;
+					if(sampleSize < 0){
+						AMediaCodec_queueInputBuffer(codec, size_t(inIdx), 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+						inputEof = true;
+					}else{
+						const int64_t ptsUs = AMediaExtractor_getSampleTime(extractor);
+						AMediaCodec_queueInputBuffer(codec, size_t(inIdx), 0, size_t(sampleSize),
+							ptsUs > 0 ? uint64_t(ptsUs) : 0u, 0);
+						AMediaExtractor_advance(extractor);
+					}
+				}
+			}
+
+			AMediaCodecBufferInfo info{};
+			const ssize_t outIdx = AMediaCodec_dequeueOutputBuffer(codec, &info, 4000);
+			if(outIdx >= 0){
+				size_t outCap = 0;
+				uint8_t *outBuf = AMediaCodec_getOutputBuffer(codec, size_t(outIdx), &outCap);
+				if(outBuf && info.size > 0 && size_t(info.offset + info.size) <= outCap){
+					const int16_t *pcm16 = reinterpret_cast<const int16_t *>(outBuf + info.offset);
+					const size_t totalSamples = size_t(info.size) / sizeof(int16_t);
+					const size_t ch = size_t(srcChannels == 1 ? 1 : 2);
+					const size_t srcFrames = totalSamples / ch;
+					if(srcFrames > 0){
+						pcmOut.clear();
+						resampler.Process(pcm16, srcFrames, pcmOut);
+						size_t skipFloatValues = 0;
+						if(skipTargetUs > 0 && info.presentationTimeUs >= 0){
+							if(info.presentationTimeUs < skipTargetUs){
+								const int64_t diffUs = skipTargetUs - info.presentationTimeUs;
+								const size_t skipFrames = size_t((diffUs * int64_t(NativeStreamMixer::kOutputRate)) / 1000000LL);
+								const size_t availFrames = pcmOut.size() / 2u;
+								if(skipFrames >= availFrames){
+									pcmOut.clear();
+								}else{
+									skipFloatValues = skipFrames * 2u;
+									skipTargetUs = 0;
+								}
+							}else{
+								skipTargetUs = 0;
+							}
+						}
+						if(pcmOut.size() > skipFloatValues){
+							producedAny = true;
+							if(skipFloatValues > 0)
+								pcmOut.erase(pcmOut.begin(), pcmOut.begin() + ptrdiff_t(skipFloatValues));
+							if(!pushWithGenCheck(pcmOut)){
+								AMediaCodec_releaseOutputBuffer(codec, size_t(outIdx), false);
+								break;
+							}
+						}
+					}
+				}
+				AMediaCodec_releaseOutputBuffer(codec, size_t(outIdx), false);
+				if((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0)
+					outputEof = true;
+			}else if(outIdx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED){
+				AMediaFormat *newFmt = AMediaCodec_getOutputFormat(codec);
+				if(newFmt){
+					int32_t nr = srcRate, nc = srcChannels;
+					AMediaFormat_getInt32(newFmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, &nr);
+					AMediaFormat_getInt32(newFmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &nc);
+					AMediaFormat_delete(newFmt);
+					if(nr >= 8000 && (nc == 1 || nc == 2) && (nr != srcRate || nc != srcChannels)){
+						srcRate = nr;
+						srcChannels = nc;
+						resampler.Configure(uint32_t(srcRate), uint32_t(srcChannels));
+					}
+				}
+			}
+		}
+
+		if(!isCancelled() && producedAny && slot.loop.load(std::memory_order_relaxed)){
+			AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+			AMediaCodec_flush(codec);
+			resampler.Reset();
+			skipTargetUs = 0;
+			continue;
+		}
+		break;
+	}
+
+	if(!isCancelled())
+		slot.eof.store(true, std::memory_order_release);
+
+	AMediaCodec_stop(codec);
+	AMediaCodec_delete(codec);
+	AMediaFormat_delete(trackFmt);
+	AMediaExtractor_delete(extractor);
+	AMediaDataSource_delete(dataSource);
+	return true;
+}
 
 static JNIEnv *
 getEnv(bool *attached)
@@ -746,8 +1036,7 @@ bool
 audioLoadStream(int stream, const char *absolutePath, int positionMs,
 	bool loop, bool autoStart)
 {
-	if(stream < 0 || stream >= kMediaStreamCount || absolutePath == nullptr ||
-	   gMediaPlayerClass == nullptr)
+	if(stream < 0 || stream >= kMediaStreamCount || absolutePath == nullptr)
 		return false;
 	struct stat st{};
 	if(stat(absolutePath, &st) != 0 || !S_ISREG(st.st_mode))
@@ -755,6 +1044,7 @@ audioLoadStream(int stream, const char *absolutePath, int positionMs,
 
 	MediaStreamState &state = gMediaStreams[stream];
 	const uint32_t generation = state.generation.fetch_add(1) + 1;
+	NativeStreamMixer::Global().Slot(stream).Deactivate();
 	jobject retiredPlayer = nullptr;
 	std::string retiredCachePath;
 	{
@@ -764,6 +1054,7 @@ audioLoadStream(int stream, const char *absolutePath, int positionMs,
 		retiredCachePath.swap(state.cachePath);
 		state.requestedPlaying = autoStart;
 		state.preparing = true;
+		state.nativeActive = false;
 		state.loop = loop;
 		state.positionMs = positionMs < 0 ? 0 : positionMs;
 		state.durationMs = 0;
@@ -772,6 +1063,16 @@ audioLoadStream(int stream, const char *absolutePath, int positionMs,
 
 	const std::string source = absolutePath;
 	std::thread([stream, generation, source]() {
+		if(runNativeAndroidStream(stream, generation, source))
+			return;
+
+		if(gMediaPlayerClass == nullptr){
+			MediaStreamState &workerState = gMediaStreams[stream];
+			std::lock_guard<std::mutex> lock(workerState.mutex);
+			if(generation == workerState.generation.load())
+				workerState.preparing = false;
+			return;
+		}
 		MediaStreamState &workerState = gMediaStreams[stream];
 		const auto markPreparationFailed = [&workerState, generation]() {
 			std::lock_guard<std::mutex> lock(workerState.mutex);
@@ -873,12 +1174,17 @@ audioLoadStream(int stream, const char *absolutePath, int positionMs,
 void audioPlayStream(int stream)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return;
+	if(NativeStreamMixer::Global().IsActive(stream)){
+		NativeStreamMixer::Global().SetPaused(stream, false);
+		return;
+	}
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
 		std::lock_guard<std::mutex> lock(state.mutex);
 		state.requestedPlaying = true;
-		if(state.player) env->CallVoidMethod(state.player, gMediaMethods.start);
+		if(state.nativeActive) NativeStreamMixer::Global().SetPaused(stream, false);
+		else if(state.player) env->CallVoidMethod(state.player, gMediaMethods.start);
 		checkJavaException(env, "audioPlay");
 	}
 	releaseEnv(attached);
@@ -887,12 +1193,17 @@ void audioPlayStream(int stream)
 void audioPauseStream(int stream, bool pause)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return;
+	if(NativeStreamMixer::Global().IsActive(stream)){
+		NativeStreamMixer::Global().SetPaused(stream, pause);
+		return;
+	}
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
 		std::lock_guard<std::mutex> lock(state.mutex);
 		state.requestedPlaying = !pause;
-		if(state.player) env->CallVoidMethod(state.player,
+		if(state.nativeActive) NativeStreamMixer::Global().SetPaused(stream, pause);
+		else if(state.player) env->CallVoidMethod(state.player,
 			pause ? gMediaMethods.pause : gMediaMethods.start);
 		checkJavaException(env, "audioPause");
 	}
@@ -904,12 +1215,14 @@ void audioStopStream(int stream)
 	if(stream < 0 || stream >= kMediaStreamCount) return;
 	MediaStreamState &state = gMediaStreams[stream];
 	state.generation.fetch_add(1);
+	NativeStreamMixer::Global().Slot(stream).Deactivate();
 	jobject retiredPlayer = nullptr;
 	std::string retiredCachePath;
 	{
 		std::lock_guard<std::mutex> lock(state.mutex);
 		state.requestedPlaying = false;
 		state.preparing = false;
+		state.nativeActive = false;
 		retiredPlayer = state.player;
 		state.player = nullptr;
 		retiredCachePath.swap(state.cachePath);
@@ -920,12 +1233,26 @@ void audioStopStream(int stream)
 void audioSetStreamVolume(int stream, float left, float right)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return;
+	const float cl = std::max(0.0f, std::min(1.0f, left));
+	const float cr = std::max(0.0f, std::min(1.0f, right));
+	if(NativeStreamMixer::Global().IsActive(stream)){
+		NativeStreamMixer::Global().SetVolume(stream, cl, cr);
+		return;
+	}
 	MediaStreamState &state = gMediaStreams[stream];
+	{
+		std::lock_guard<std::mutex> lock(state.mutex);
+		state.left = cl;
+		state.right = cr;
+		if(state.nativeActive){
+			NativeStreamMixer::Global().SetVolume(stream, cl, cr);
+			return;
+		}
+		if(!state.player) return;
+	}
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
 		std::lock_guard<std::mutex> lock(state.mutex);
-		state.left = std::max(0.0f, std::min(1.0f, left));
-		state.right = std::max(0.0f, std::min(1.0f, right));
 		if(state.player) env->CallVoidMethod(state.player, gMediaMethods.setVolume,
 			(jfloat)state.left, (jfloat)state.right);
 		checkJavaException(env, "audioSetVolume");
@@ -936,12 +1263,17 @@ void audioSetStreamVolume(int stream, float left, float right)
 void audioSetStreamLoop(int stream, bool loop)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return;
+	if(NativeStreamMixer::Global().IsActive(stream)){
+		NativeStreamMixer::Global().SetLoop(stream, loop);
+		return;
+	}
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached);
 	if(env){
 		std::lock_guard<std::mutex> lock(state.mutex);
 		state.loop = loop;
-		if(state.player) env->CallVoidMethod(state.player,
+		if(state.nativeActive) NativeStreamMixer::Global().SetLoop(stream, loop);
+		else if(state.player) env->CallVoidMethod(state.player,
 			gMediaMethods.setLooping, (jboolean)loop);
 		checkJavaException(env, "audioSetLoop");
 	}
@@ -951,11 +1283,15 @@ void audioSetStreamLoop(int stream, bool loop)
 int audioGetStreamPosition(int stream)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return 0;
+	if(NativeStreamMixer::Global().IsActive(stream))
+		return NativeStreamMixer::Global().PositionMs(stream);
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached); jint value = 0;
 	if(env){
 		std::lock_guard<std::mutex> lock(state.mutex);
-		if(state.player)
+		if(state.nativeActive)
+			value = NativeStreamMixer::Global().PositionMs(stream);
+		else if(state.player)
 			value = env->CallIntMethod(state.player, gMediaMethods.getCurrentPosition);
 		else
 			value = state.positionMs;
@@ -967,6 +1303,8 @@ int audioGetStreamPosition(int stream)
 int audioGetStreamDuration(int stream)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return 0;
+	if(NativeStreamMixer::Global().IsActive(stream))
+		return NativeStreamMixer::Global().DurationMs(stream);
 	std::lock_guard<std::mutex> lock(gMediaStreams[stream].mutex);
 	return gMediaStreams[stream].durationMs;
 }
@@ -974,12 +1312,16 @@ int audioGetStreamDuration(int stream)
 bool audioIsStreamPlaying(int stream)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return false;
+	if(NativeStreamMixer::Global().IsActive(stream))
+		return NativeStreamMixer::Global().IsPlaying(stream);
 	MediaStreamState &state = gMediaStreams[stream];
 	bool attached = false; JNIEnv *env = getEnv(&attached); jboolean value = JNI_FALSE;
 	if(env){
 		std::lock_guard<std::mutex> lock(state.mutex);
 		if(state.preparing)
 			value = state.requestedPlaying;
+		else if(state.nativeActive)
+			value = NativeStreamMixer::Global().IsPlaying(stream) ? JNI_TRUE : JNI_FALSE;
 		else if(state.player)
 			value = env->CallBooleanMethod(state.player, gMediaMethods.isPlaying);
 		checkJavaException(env, "audioIsPlaying");
@@ -987,12 +1329,9 @@ bool audioIsStreamPlaying(int stream)
 	releaseEnv(attached); return value == JNI_TRUE;
 }
 
-bool audioGetStreamSpectrum(int, float outBands[16])
+bool audioGetStreamSpectrum(int stream, float outBands[16])
 {
-	if(outBands) {
-		for(int i = 0; i < 16; ++i) outBands[i] = 0.0f;
-	}
-	return false;
+	return NativeStreamMixer::Global().GetSpectrum(stream, outBands);
 }
 
 const char *storageRoot(void) { return gStorageRoot; }
