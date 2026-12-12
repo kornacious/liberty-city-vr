@@ -289,7 +289,7 @@ LoadDrivingSettings()
 	if(gSettingsLoaded)
 		return;
 	gVehicleForwardFireEnabled = GetPrivateProfileIntA("VR",
-		"DefaultVehicleForwardFire", 0, kSettingsPath) != 0;
+		"DefaultVehicleForwardFire", 1, kSettingsPath) != 0;
 	char drivingType[16] = {};
 	GetPrivateProfileStringA("VR", "DrivingType", "", drivingType,
 		sizeof(drivingType), kSettingsPath);

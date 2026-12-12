@@ -12,36 +12,34 @@ RenderQuestPhysicalScope(int hand, const CMatrix &weapon, RpAtomic *atomic)
 		WEAPONTYPE_SNIPERRIFLE, &muzzle, &bore);
 	CVector local(-0.0250f, -0.1360f, -0.0221f);
 	CVector localUp(0.0f,0.0f,1.0f);
-	CVector localForward(0.0f,1.0f,0.0f);
+	CVector localForward(1.0f,0.0f,0.0f);
 	float halfWidth = 0.0068f, halfHeight = 0.0060f;
-	if(haveAim){
+	CVector localMuzzle, localBore;
+	if(OculusVR::GetTrackedWeaponLocalBore(WEAPONTYPE_SNIPERRIFLE,
+	   &localMuzzle, &localBore)){
 		struct LensCache {
 			RpGeometry *geometry;
 			RwV3d *vertices;
 			QuestScopeLens::Lens lens;
 			bool found;
 		};
-		static LensCache cache[2] = {};
+		static LensCache cache = {};
 		RpGeometry *geometry = RpAtomicGetGeometry(atomic);
 		RwV3d *vertices = geometry ?
 			RpMorphTargetGetVertices(RpGeometryGetMorphTarget(geometry,0)) : nil;
-		LensCache &entry = cache[hand];
-		if(entry.geometry != geometry || entry.vertices != vertices){
-			entry.geometry = geometry;
-			entry.vertices = vertices;
-			const CVector offset = muzzle-weapon.GetPosition();
-			entry.found = geometry && QuestScopeLens::fit(vertices,
+		if(cache.geometry != geometry || cache.vertices != vertices){
+			cache.geometry = geometry;
+			cache.vertices = vertices;
+			cache.found = geometry && QuestScopeLens::fit(vertices,
 				RpGeometryGetNumVertices(geometry), RpGeometryGetTriangles(geometry),
 				RpGeometryGetNumTriangles(geometry),
-				QuestScopeLens::Vec{DotProduct(bore,weapon.GetRight()),
-					DotProduct(bore,weapon.GetForward()),DotProduct(bore,weapon.GetUp())},
-				QuestScopeLens::Vec{0.0f,0.0f,1.0f},
-				QuestScopeLens::Vec{DotProduct(offset,weapon.GetRight()),
-					DotProduct(offset,weapon.GetForward()),DotProduct(offset,weapon.GetUp())},
-				entry.lens);
+				QuestScopeLens::Vec{localBore.x, localBore.y, localBore.z},
+				QuestScopeLens::Vec{0.0f, 0.0f, 1.0f},
+				QuestScopeLens::Vec{localMuzzle.x, localMuzzle.y, localMuzzle.z},
+				cache.lens);
 		}
-		if(entry.found){
-			const QuestScopeLens::Lens &lens = entry.lens;
+		if(cache.found){
+			const QuestScopeLens::Lens &lens = cache.lens;
 			local = CVector(lens.centre.x,lens.centre.y,lens.centre.z);
 			localUp = CVector(lens.up.x,lens.up.y,lens.up.z);
 			localForward = CVector(lens.forward.x,lens.forward.y,lens.forward.z);
@@ -51,10 +49,16 @@ RenderQuestPhysicalScope(int hand, const CMatrix &weapon, RpAtomic *atomic)
 	}
 	const CVector centre = weapon.GetPosition() + weapon.GetRight()*local.x +
 		weapon.GetForward()*local.y + weapon.GetUp()*local.z;
-	const CVector up = weapon.GetRight()*localUp.x+
+	CVector up = weapon.GetRight()*localUp.x+
 		weapon.GetForward()*localUp.y+weapon.GetUp()*localUp.z;
-	const CVector back = (weapon.GetRight()*localForward.x+
+	CVector back = (weapon.GetRight()*localForward.x+
 		weapon.GetForward()*localForward.y+weapon.GetUp()*localForward.z)*-1.0f;
+	if(back.MagnitudeSqr() > 0.0001f)
+		back.Normalise();
+	up -= back*DotProduct(up, back);
+	if(up.MagnitudeSqr() < 0.0001f)
+		up = CVector(0.0f, 0.0f, 1.0f);
+	up.Normalise();
 	// Reconstruct screen-right in world space: the tracked weapon can have
 	// a mirrored basis, which must not mirror the magnified picture.
 	CVector right = CrossProduct(back*-1.0f, up);
@@ -62,17 +66,18 @@ RenderQuestPhysicalScope(int hand, const CMatrix &weapon, RpAtomic *atomic)
 	RwRaster *image = nil;
 	if(OculusVR::IsTrackedScopeActiveForHand(hand) && haveAim){
 		// Use the closest aligned eye rather than the HMD midpoint. This lets
-		// either eye aim without forcing the rifle between the player's eyes.
+		// either eye aim without forcing the rifle between the player's eyes,
+		// and works whether the rifle is held in one hand or two.
 		float bestScore = 1000.0f, eyeDistance = 0.0f;
 		for(uint32 eye = 0; eye < 2; eye++){
 			float er[3], eu[3], ef[3], ep[3];
 			if(!rw::vulkan::getFirstPersonEyeViewFrame(eye, er, eu, ef, ep)) continue;
 			CVector delta = CVector(ep[0], ep[1], ep[2])-centre;
 			const float distance = DotProduct(delta, back);
-			if(distance < 0.04f || distance > 0.65f) continue;
+			if(distance < 0.03f || distance > 0.95f) continue;
 			const float x = DotProduct(delta, right), y = DotProduct(delta, up);
 			const float score = (x*x+y*y)/(distance*distance);
-			if(score < 0.04f && score < bestScore){
+			if(score < 0.36f && score < bestScore){
 				bestScore = score;
 				eyeDistance = distance;
 			}
@@ -87,7 +92,9 @@ RenderQuestPhysicalScope(int hand, const CMatrix &weapon, RpAtomic *atomic)
 				// muzzle's offset from the optical housing. A small texture
 				// still gives real magnification; no crop of the eye image.
 				const float zoom = OculusVR::GetTrackedPhysicalScopeZoom();
-				const float fov = 2.0f*atanf(halfHeight/(eyeDistance*zoom));
+				const float fovEyeDistance =
+					eyeDistance < 0.08f ? 0.08f : (eyeDistance > 0.50f ? 0.50f : eyeDistance);
+				const float fov = 2.0f*atanf(halfHeight/(fovEyeDistance*zoom));
 				rw::vulkan::setPhysicalScopeFrame(&muzzle.x, &cameraRight.x,
 					&cameraUp.x, &bore.x, fov, halfWidth/halfHeight);
 				image = rw::vulkan::getPhysicalScopeRaster();

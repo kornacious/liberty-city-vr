@@ -33,7 +33,7 @@ static MirrorView gMirrorViews[3];
 static bool32 physicalScopeCaptureActive() { return gScopeCapture || gMirrorCollect || gPdaCameraCapture; }
 static int gScopeDrawRole;
 static struct { VkCommandBuffer frameCommands; bool32 wristPanelOffscreen; float worldToPlay[16]; uint64_t monoRenderPass; } gvk;
-static VkPipeline getMonoPipelineFor(VkPipeline p) { return p; }
+static VkPipeline getMonoPipelineFor(VkPipeline p) { return p + 1000; }
 struct ScopeDraw;
 static std::vector<ScopeDraw> gPdaWeaponDraws, gMirrorHandDraws;
 struct Sphere { struct { float x,y,z; } center; float radius; };
@@ -186,8 +186,18 @@ static void testCaptureReplay()
 	gvk.wristPanelOffscreen=0; gScopeDrawRole=2;
 	assert(capturePhysicalScopeDraw(10,11,push,12,0,0,0,3,0,nullptr));
 	assert(gScopeWorldDraws.size()==1 && gScopeLensDraws.size()==1);
+	// Stereo lens replay (gScopeLoadPass, wristPanelOffscreen==0) must bind the
+	// stereo pipeline even when monoRenderPass exists, whereas offscreen world
+	// replay (wristPanelOffscreen==1) must bind the mono pipeline.
+	gvk.monoRenderPass=777;
+	gvk.wristPanelOffscreen=0;
 	calls.clear(); replayScopeDraws(gScopeLensDraws);
+	assert(calls.front().kind==1 && calls.front().a==10);
 	assert(calls.back().kind==7 && calls.back().a==3);
+	gvk.wristPanelOffscreen=1;
+	calls.clear(); replayScopeDraws(gScopeWorldDraws);
+	assert(calls.front().kind==1 && calls.front().a==1010);
+	gvk.wristPanelOffscreen=0; gvk.monoRenderPass=0;
 	gScopeCapture=0;
 	assert(!capturePhysicalScopeDraw(10,11,push,12,0,0,0,3,0,nullptr));
 	assert(gScopeLensDraws.size()==1);

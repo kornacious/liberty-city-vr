@@ -79,7 +79,7 @@ inline ComfortPresetValues GetComfortPreset(ComfortPresetId id)
 			/* vignetteEnabled         */ false,
 			/* vignetteStrengthPercent */ 0,
 			/* physicalDriving         */ true,
-			/* bodyRelativeMovement    */ true,
+			/* bodyRelativeMovement    */ false,
 			/* immersiveCutscenes      */ true
 		};
 	case COMFORT_PRESET_STANDARD:

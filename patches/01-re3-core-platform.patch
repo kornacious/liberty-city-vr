@@ -1798,7 +1798,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  void BlowUpCarsCheat()
  {
  	CHud::SetHelpMessage(TheText.Get("CHEAT1"), true);
-@@ -348,6 +378,859 @@ void AltDodoCheat(void)
+@@ -348,6 +378,998 @@ void AltDodoCheat(void)
  }
  #endif
  
@@ -1819,7 +1819,8 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
 +	"MIDNIGHT (00:00)",
 +	"FAST FORWARD ONE HOUR",
 +	"REWIND ONE HOUR",
-+	"STOP MISSION TIMER", "FLIGHT", "NOCLIP", "LOCK CAR DOORS"
++	"STOP MISSION TIMER", "FLIGHT", "NOCLIP", "LOCK CAR DOORS",
++	"INFINITE AMMO", "REPAIR CAR", "ENEMIES IGNORE PLAYER"
 +};
 +
 +enum eVrSpecialCheatIndex {
@@ -2011,6 +2012,119 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
 +{
 +	gVrCarInvincibilityEnabled = enabled;
 +	ApplyVrCarInvincibility();
++}
++
++static bool gVrInfiniteAmmoEnabled = false;
++static bool gVrEnemiesIgnorePlayerEnabled = false;
++
++bool
++IsVrEnemiesIgnorePlayerEnabled(void)
++{
++	return gVrEnemiesIgnorePlayerEnabled;
++}
++
++static void
++CalmUnprovokedEnemies(void)
++{
++	CPlayerPed *player = FindPlayerPed();
++	CPedPool *pool = CPools::GetPedPool();
++	if(!player || !pool)
++		return;
++	for(int i = 0; i < pool->GetSize(); ++i){
++		CPed *ped = pool->GetSlot(i);
++		if(!ped || ped->IsPlayer() || ped->m_nPedType == PEDTYPE_COP ||
++		   ped->CharCreatedBy == MISSION_CHAR || ped->DyingOrDead())
++			continue;
++		if((ped->m_objective == OBJECTIVE_KILL_CHAR_ON_FOOT ||
++		    ped->m_objective == OBJECTIVE_KILL_CHAR_ANY_MEANS) &&
++		   ped->m_pedInObjective == player){
++			ped->ClearObjective();
++			ped->ClearAttackByRemovingAnim();
++			if(ped->m_threatEntity == player)
++				ped->m_threatEntity = nil;
++			if(!ped->InVehicle())
++				ped->SetIdle();
++		}
++	}
++}
++
++bool
++IsVrInfiniteAmmoEnabled(void)
++{
++	return gVrInfiniteAmmoEnabled;
++}
++
++static void
++ApplyVrInfiniteAmmo(void)
++{
++	if(!gVrInfiniteAmmoEnabled)
++		return;
++	CPlayerPed *player = FindPlayerPed();
++	if(!player)
++		return;
++	for(int slot = 0; slot < TOTAL_WEAPON_SLOTS; ++slot){
++		CWeapon &w = player->m_weapons[slot];
++		if(w.m_eWeaponType <= WEAPONTYPE_BASEBALLBAT ||
++		   w.m_eWeaponType == WEAPONTYPE_DETONATOR ||
++		   w.m_eWeaponType >= WEAPONTYPE_TOTALWEAPONS)
++			continue;
++		CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(w.m_eWeaponType);
++		if(!info)
++			continue;
++		const int clip = Max(1, (int)info->m_nAmountofAmmunition);
++		if((int)w.m_nAmmoInClip < clip)
++			w.m_nAmmoInClip = clip;
++		if((int)w.m_nAmmoTotal < clip*2)
++			w.m_nAmmoTotal = clip*2;
++		if(w.m_eWeaponState == WEAPONSTATE_RELOADING ||
++		   w.m_eWeaponState == WEAPONSTATE_OUT_OF_AMMO)
++			w.m_eWeaponState = WEAPONSTATE_READY;
++	}
++}
++
++static bool
++RepairVrVehicle(void)
++{
++	CPlayerPed *player = FindPlayerPed();
++	if(!player)
++		return false;
++	CVehicle *veh = FindPlayerVehicle();
++	if(!veh){
++		const CVector playerPos = FindPlayerCoors();
++		float bestDistSq = 8.0f*8.0f;
++		const int32 poolSize = CPools::GetVehiclePool()->GetSize();
++		for(int32 i = 0; i < poolSize; ++i){
++			CVehicle *candidate = CPools::GetVehiclePool()->GetSlot(i);
++			if(!candidate || candidate->GetStatus() == STATUS_WRECKED)
++				continue;
++			const float distSq = (candidate->GetPosition()-playerPos).MagnitudeSqr();
++			if(distSq < bestDistSq){
++				bestDistSq = distSq;
++				veh = candidate;
++			}
++		}
++	}
++	if(!veh || veh->GetStatus() == STATUS_WRECKED)
++		return false;
++	if(veh->m_vehType == VEHICLE_TYPE_CAR){
++		CAutomobile *car = (CAutomobile*)veh;
++		car->Fix();
++		car->Damage.SetEngineStatus(0);
++		car->m_fFireBlowUpTimer = 0.0f;
++	}
++	veh->m_fHealth = 1000.0f;
++	veh->ExtinguishCarFire();
++	if(veh->GetUp().z < 0.35f){
++		CVector pos = veh->GetPosition();
++		const float heading = Atan2(-veh->GetForward().x, veh->GetForward().y);
++		pos.z += 0.5f;
++		veh->SetPosition(pos);
++		veh->SetOrientation(0.0f, 0.0f, heading);
++		veh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
++		veh->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
++		veh->UpdateRwFrame();
++	}
++	return true;
 +}
 +
 +static bool
@@ -2215,6 +2329,14 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
 +		*enabled = CVehicle::bVrDoorLockEnabled;
 +		return true;
 +	}
++	if(index == VR_SPECIAL_CHEAT_COUNT+33){
++		*enabled = gVrInfiniteAmmoEnabled;
++		return true;
++	}
++	if(index == VR_SPECIAL_CHEAT_COUNT+35){
++		*enabled = gVrEnemiesIgnorePlayerEnabled;
++		return true;
++	}
 +	return false;
 +}
 +
@@ -2412,6 +2534,23 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
 +	if(legacyIndex == 31) return VrPlayerTraversal::ToggleNoclip();
 +	if(legacyIndex == 32){
 +		CVehicle::bVrDoorLockEnabled = !CVehicle::bVrDoorLockEnabled;
++		return true;
++	}
++	if(legacyIndex == 33){
++		if(!FindPlayerPed())
++			return false;
++		gVrInfiniteAmmoEnabled = !gVrInfiniteAmmoEnabled;
++		ApplyVrInfiniteAmmo();
++		return true;
++	}
++	if(legacyIndex == 34)
++		return RepairVrVehicle();
++	if(legacyIndex == 35){
++		if(!FindPlayerPed())
++			return false;
++		gVrEnemiesIgnorePlayerEnabled = !gVrEnemiesIgnorePlayerEnabled;
++		if(gVrEnemiesIgnorePlayerEnabled)
++			CalmUnprovokedEnemies();
 +		return true;
 +	}
 +	if(ActivateVrTimeCheat(legacyIndex)) return true;
@@ -2658,7 +2797,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  bool
  CControllerState::CheckForInput(void)
  {
-@@ -533,7 +1416,7 @@ CMouseControllerState CMousePointerStateHelper::GetMouseSetUp()
+@@ -533,7 +1555,7 @@ CMouseControllerState CMousePointerStateHelper::GetMouseSetUp()
  			state.WHEELUP = true;
  		}
  	}
@@ -2667,7 +2806,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  	// It seems there is no way to get number of buttons on mouse, so assign all buttons if we have mouse.
  	double xpos = 1.0f, ypos;
  	glfwGetCursorPos(PSGLOBAL(window), &xpos, &ypos);
-@@ -545,6 +1428,8 @@ CMouseControllerState CMousePointerStateHelper::GetMouseSetUp()
+@@ -545,6 +1567,8 @@ CMouseControllerState CMousePointerStateHelper::GetMouseSetUp()
  		state.WHEELDN = true;
  		state.WHEELUP = true;
  	}
@@ -2676,7 +2815,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  #endif
  
  	return state;
-@@ -592,7 +1477,7 @@ void CPad::UpdateMouse()
+@@ -592,7 +1616,7 @@ void CPad::UpdateMouse()
  			NewMouseControllerState = PCTempMouseControllerState;
  		}
  	}
@@ -2685,7 +2824,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  	if ( IsForegroundApp() && PSGLOBAL(cursorIsInWindow) )
  	{
  		double xpos = 1.0f, ypos;
-@@ -633,6 +1518,8 @@ void CPad::UpdateMouse()
+@@ -633,6 +1657,8 @@ void CPad::UpdateMouse()
  		OldMouseControllerState = NewMouseControllerState;
  		NewMouseControllerState = PCTempMouseControllerState;
  	}
@@ -2694,7 +2833,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  #endif
  }
  
-@@ -1125,6 +2012,9 @@ void CPad::UpdatePads(void)
+@@ -1125,6 +2151,9 @@ void CPad::UpdatePads(void)
  #else
  	CapturePad(0);
  #endif
@@ -2704,17 +2843,18 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  
  	// Improve keyboard input latency part 1
  #ifdef FIX_BUGS
-@@ -1166,6 +2056,9 @@ void CPad::UpdatePads(void)
+@@ -1166,6 +2195,10 @@ void CPad::UpdatePads(void)
  	NewKeyState = TempKeyState;
  #endif
  #endif
 +	ApplyVrGodMode();
 +	ApplyVrRunWithoutLimits();
 +	ApplyVrCarInvincibility();
++	ApplyVrInfiniteAmmo();
  }
  
  void CPad::ProcessPCSpecificStuff(void)
-@@ -1828,6 +2721,12 @@ bool CPad::GetLookBehindForPed(void)
+@@ -1828,6 +2861,12 @@ bool CPad::GetLookBehindForPed(void)
  	if ( ArePlayerControlsDisabled() )
  		return false;
  
@@ -2727,7 +2867,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  	return !!NewState.RightShock;
  }
  
-@@ -2246,6 +3145,11 @@ bool CPad::ChangeStationJustDown(void)
+@@ -2246,6 +3285,11 @@ bool CPad::ChangeStationJustDown(void)
  	if ( ArePlayerControlsDisabled() )
  		return false;
  
@@ -2739,7 +2879,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  	switch (CURMODE)
  	{
  		case 0:
-@@ -2359,6 +3263,21 @@ bool CPad::JumpJustDown(void)
+@@ -2359,6 +3403,21 @@ bool CPad::JumpJustDown(void)
  	return !!(NewState.Square && !OldState.Square);
  }
  
@@ -2761,7 +2901,7 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  bool CPad::GetSprint(void)
  {
  	if ( ArePlayerControlsDisabled() )
-@@ -2635,6 +3554,11 @@ bool CPad::ForceCameraBehindPlayer(void)
+@@ -2635,6 +3694,11 @@ bool CPad::ForceCameraBehindPlayer(void)
  	if ( ArePlayerControlsDisabled() )
  		return false;
  
@@ -2773,12 +2913,14 @@ index 2acb7991b0ecf1d40518b6ac0b59859889aa8502..a5373e0660c2cb6437390862dcc3722f
  	switch (CURMODE)
  	{
  		case 0:
-@@ -2863,6 +3787,8 @@ void LittleTest(void)
+@@ -2863,6 +3927,10 @@ void LittleTest(void)
  
  void CPad::ResetCheats(void)
  {
 +	bMissionCheatUsed = false;
 +	CTheScripts::bMissionPassedForAutosave = false;
++	gVrInfiniteAmmoEnabled = false;
++	gVrEnemiesIgnorePlayerEnabled = false;
  	CWeather::ReleaseWeather();
  
  	CPopulation::ms_bGivePedsWeapons = false;

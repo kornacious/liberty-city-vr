@@ -148,6 +148,7 @@ bool ApplyTrackedWeaponTwoHandTransform(int primaryHand, int weaponType,
 bool GetTrackedWeaponSupportAnchor(int primaryHand, int weaponType,
 	CVector *position, bool *engaged = nil);
 bool GetTrackedWeaponAim(int hand, int weaponType, CVector *source, CVector *direction);
+bool GetTrackedWeaponLocalBore(int weaponType, CVector *localMuzzle, CVector *localDirection);
 bool GetTrackedThrowableLaunch(int hand, int weaponType, CVector *source,
 	CVector *velocity);
 void SetTrackedThrowablePreviewActive(int hand, bool active);

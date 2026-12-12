@@ -563,7 +563,8 @@ replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection 
 		if(projection && draw.bounds[3] >= 0.0f &&
 		   !(mirror ? VehicleMirrorProjection::sphereVisiblePlanes(cullPlanes, draw.bounds) :
 		     PhysicalScopeMath::sphereVisiblePlanes(cullPlanes, draw.bounds))) continue;
-		const VkPipeline drawPipe = gvk.monoRenderPass != VK_NULL_HANDLE ?
+		const VkPipeline drawPipe =
+			(gvk.wristPanelOffscreen && gvk.monoRenderPass != VK_NULL_HANDLE) ?
 			getMonoPipelineFor(draw.pipeline) : draw.pipeline;
 		if(drawPipe == VK_NULL_HANDLE)
 			continue;

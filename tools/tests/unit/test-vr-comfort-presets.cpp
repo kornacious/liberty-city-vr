@@ -22,7 +22,7 @@ int main()
 
 	check(seated.seatedMode && seated.snapTurn && seated.vignetteEnabled && !seated.physicalDriving, "seated preset maximizes comfort");
 	check(!standard.seatedMode && standard.snapTurn && standard.vignetteEnabled && standard.physicalDriving, "standard preset balances comfort and immersion");
-	check(!physical.seatedMode && !physical.snapTurn && !physical.vignetteEnabled && physical.physicalDriving && physical.bodyRelativeMovement, "full physical preset disables artificial comfort guards");
+	check(!physical.seatedMode && !physical.snapTurn && !physical.vignetteEnabled && physical.physicalDriving && !physical.bodyRelativeMovement, "full physical preset disables artificial comfort guards and uses head-relative movement");
 
 	check(MatchComfortPreset(seated) == COMFORT_PRESET_SEATED, "matches seated preset");
 	check(MatchComfortPreset(standard) == COMFORT_PRESET_STANDARD, "matches standard preset");

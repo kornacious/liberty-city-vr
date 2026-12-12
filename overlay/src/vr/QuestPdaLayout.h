@@ -402,6 +402,7 @@ inline float MapZoomToNormalized(float zoom) {
 }
 
 constexpr Rect MapViewportRect   = { 10.0f, 40.0f, 790.0f, 390.0f };
+constexpr Rect MapAutoRotateRect = { 646.0f, 46.0f, 688.0f, 84.0f };
 constexpr Rect MapCenterOnceRect = { 694.0f, 46.0f, 736.0f, 84.0f };
 constexpr Rect MapMarkRect       = { 742.0f, 46.0f, 784.0f, 84.0f };
 constexpr Rect MapZoomOutRect    = { 14.0f, 396.0f, 74.0f, 428.0f };
@@ -540,6 +541,7 @@ struct HitTarget {
 		MapZoomSlider,
 		MapZoomIn,
 		MapTrack,
+		MapAutoRotate,
 		MapCenterOnce,
 		MapMark,
 		MusicRadioStation,
@@ -683,6 +685,7 @@ inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 			hit.scrollRatio = RatioX(x, MapZoomSliderRect);
 			return hit;
 		}
+		if(MapAutoRotateRect.Contains(x, y)) { hit.kind = HitTarget::MapAutoRotate; return hit; }
 		if(MapCenterOnceRect.Contains(x, y)) { hit.kind = HitTarget::MapCenterOnce; return hit; }
 		if(MapMarkRect.Contains(x, y))       { hit.kind = HitTarget::MapMark; return hit; }
 		if(MapViewportRect.Contains(x, y))   { hit.kind = HitTarget::MapViewport; return hit; }

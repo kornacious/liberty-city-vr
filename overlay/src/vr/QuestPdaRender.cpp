@@ -44,6 +44,7 @@ uint64_t HashState(const QuestPdaUi::RenderState &s) {
 	mixStr(s.mapInfo);
 	mix((uint64_t)(int)(s.mapZoom * 100.0f));
 	mix((uint64_t)s.mapTracking);
+	mix((uint64_t)s.mapAutoRotate);
 	mix((uint64_t)s.mapMarkMode);
 	mix((uint64_t)s.mapHasWaypoint);
 	mix((uint64_t)s.musicPlaying);
@@ -160,6 +161,93 @@ void DrawClippedPlaneQuad(const Plane &p, float x0, float y0, float x1, float y1
 	}
 }
 
+static void DrawClippedRotatedPlaneQuad(const Plane &p,
+                                        const float xs[4], const float ys[4],
+                                        const float us[4], const float vs[4],
+                                        const Rect &clip, float depth, RwRaster *raster,
+                                        uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+	struct PolyVert { float x, y, u, v; };
+	PolyVert bufA[12], bufB[12];
+	int count = 4;
+	for(int i = 0; i < 4; ++i) {
+		bufA[i] = { xs[i], ys[i], us[i], vs[i] };
+	}
+	PolyVert *src = bufA;
+	PolyVert *dst = bufB;
+
+	auto clipEdge = [&](auto insideFn, auto intersectFn) {
+		int outCount = 0;
+		for(int i = 0; i < count; ++i) {
+			const PolyVert &curr = src[i];
+			const PolyVert &prev = src[(i + count - 1) % count];
+			const bool currIn = insideFn(curr);
+			const bool prevIn = insideFn(prev);
+			if(currIn != prevIn && outCount < 12) {
+				dst[outCount++] = intersectFn(prev, curr);
+			}
+			if(currIn && outCount < 12) {
+				dst[outCount++] = curr;
+			}
+		}
+		count = outCount;
+		std::swap(src, dst);
+	};
+
+	auto lerpVert = [](const PolyVert &p0, const PolyVert &p1, float t) -> PolyVert {
+		return {
+			p0.x + (p1.x - p0.x) * t,
+			p0.y + (p1.y - p0.y) * t,
+			p0.u + (p1.u - p0.u) * t,
+			p0.v + (p1.v - p0.v) * t
+		};
+	};
+
+	if(count >= 3) clipEdge([&](const PolyVert &v) { return v.x >= clip.left; },
+	                        [&](const PolyVert &a0, const PolyVert &b0) {
+		                        const float d = b0.x - a0.x;
+		                        return lerpVert(a0, b0, std::fabs(d) > 1e-6f ? (clip.left - a0.x) / d : 0.0f);
+	                        });
+	if(count >= 3) clipEdge([&](const PolyVert &v) { return v.x <= clip.right; },
+	                        [&](const PolyVert &a0, const PolyVert &b0) {
+		                        const float d = b0.x - a0.x;
+		                        return lerpVert(a0, b0, std::fabs(d) > 1e-6f ? (clip.right - a0.x) / d : 0.0f);
+	                        });
+	if(count >= 3) clipEdge([&](const PolyVert &v) { return v.y >= clip.top; },
+	                        [&](const PolyVert &a0, const PolyVert &b0) {
+		                        const float d = b0.y - a0.y;
+		                        return lerpVert(a0, b0, std::fabs(d) > 1e-6f ? (clip.top - a0.y) / d : 0.0f);
+	                        });
+	if(count >= 3) clipEdge([&](const PolyVert &v) { return v.y <= clip.bottom; },
+	                        [&](const PolyVert &a0, const PolyVert &b0) {
+		                        const float d = b0.y - a0.y;
+		                        return lerpVert(a0, b0, std::fabs(d) > 1e-6f ? (clip.bottom - a0.y) / d : 0.0f);
+	                        });
+	if(count < 3) return;
+
+	RwIm3DVertex verts[12]{};
+	for(int i = 0; i < count; ++i) {
+		const CVector pt = PlanePoint(p, src[i].x, src[i].y, depth);
+		RwIm3DVertexSetPos(&verts[i], pt.x, pt.y, pt.z);
+		RwIm3DVertexSetRGBA(&verts[i], r, g, b, a);
+		RwIm3DVertexSetU(&verts[i], src[i].u);
+		RwIm3DVertexSetV(&verts[i], src[i].v);
+	}
+	RwImVertexIndex idx[30];
+	int idxCount = 0;
+	for(int i = 1; i + 1 < count; ++i) {
+		idx[idxCount++] = 0;
+		idx[idxCount++] = (RwImVertexIndex)i;
+		idx[idxCount++] = (RwImVertexIndex)(i + 1);
+	}
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, raster);
+	const uint32 flags = raster ? (rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA | rwIM3D_VERTEXUV)
+	                            : (rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA);
+	if(GameRender::BeginImmediate3D(verts, count, nil, flags, GameRender::IMMEDIATE3D_DRAW_VR_HAND)) {
+		GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST, idx, idxCount);
+		GameRender::EndImmediate3D();
+	}
+}
+
 void RenderMapViewport(const Plane &p) {
 	EnsureMapTextures();
 	if(gMapTracking) {
@@ -171,10 +259,17 @@ void RenderMapViewport(const Plane &p) {
 	const float vpCy = (vp.top + vp.bottom) * 0.5f;
 	const float mapSpanPx = kMapSpanPxAt1x * gMapZoom;
 	const float pxPerWorld = mapSpanPx / kMapWorldSize;
+	const float mapRot = GetMapRotationRadians();
+	const float rotCos = std::cos(mapRot);
+	const float rotSin = std::sin(mapRot);
 
 	auto worldToPx = [&](float wx, float wy, float &pxOut, float &pyOut) {
-		pxOut = vpCx + (wx - gMapCenterX) * pxPerWorld;
-		pyOut = vpCy - (wy - gMapCenterY) * pxPerWorld;
+		const float dxW = wx - gMapCenterX;
+		const float dyW = wy - gMapCenterY;
+		const float mx = dxW * rotCos + dyW * rotSin;
+		const float my = -dxW * rotSin + dyW * rotCos;
+		pxOut = vpCx + mx * pxPerWorld;
+		pyOut = vpCy - my * pxPerWorld;
 	};
 
 	// Ocean background inside viewport
@@ -185,21 +280,32 @@ void RenderMapViewport(const Plane &p) {
 
 	// 3x3 map tiles spanning world [-2000, +2000]
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-	float mapLeft, mapTop, mapRight, mapBottom;
-	worldToPx(-2000.0f, 2000.0f, mapLeft, mapTop);
-	worldToPx(2000.0f, -2000.0f, mapRight, mapBottom);
-	const float tileW = (mapRight - mapLeft) / 3.0f;
-	const float tileH = (mapBottom - mapTop) / 3.0f;
+	const float tileWorld = kMapWorldSize / 3.0f;
+	static const float kTileU[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+	static const float kTileV[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
 
 	for(int row = 0; row < 3; ++row) {
 		for(int col = 0; col < 3; ++col) {
 			RwTexture *tex = gMapTiles[row * 3 + col];
 			RwRaster *ras = tex ? RwTextureGetRaster(tex) : nil;
-			const float tx0 = mapLeft + col * tileW;
-			const float ty0 = mapTop + row * tileH;
-			if(ras) {
-				DrawClippedPlaneQuad(p, tx0, ty0, tx0 + tileW, ty0 + tileH, vp,
+			if(!ras) continue;
+			const float wx0 = -2000.0f + col * tileWorld;
+			const float wx1 = wx0 + tileWorld;
+			const float wy0 = 2000.0f - row * tileWorld;
+			const float wy1 = wy0 - tileWorld;
+			if(std::fabs(mapRot) < 1.0e-5f) {
+				float tx0, ty0, tx1, ty1;
+				worldToPx(wx0, wy0, tx0, ty0);
+				worldToPx(wx1, wy1, tx1, ty1);
+				DrawClippedPlaneQuad(p, tx0, ty0, tx1, ty1, vp,
 				                     0.0f, 0.0f, 1.0f, 1.0f, depth, ras, 255, 255, 255, 255);
+			} else {
+				float xs[4], ys[4];
+				worldToPx(wx0, wy0, xs[0], ys[0]);
+				worldToPx(wx1, wy0, xs[1], ys[1]);
+				worldToPx(wx1, wy1, xs[2], ys[2]);
+				worldToPx(wx0, wy1, xs[3], ys[3]);
+				DrawClippedRotatedPlaneQuad(p, xs, ys, kTileU, kTileV, vp, depth, ras, 255, 255, 255, 255);
 			}
 		}
 	}
@@ -267,7 +373,7 @@ void RenderMapViewport(const Plane &p) {
 	float px, py;
 	worldToPx(playerPos.x, playerPos.y, px, py);
 	if(px >= vp.left + 8.0f && px <= vp.right - 8.0f && py >= vp.top + 8.0f && py <= vp.bottom - 8.0f) {
-		float heading = FindPlayerHeading();
+		float heading = FindPlayerHeading() - mapRot;
 		const float s = std::sin(heading);
 		const float co = std::cos(heading);
 		auto rotPt = [&](float lx, float ly) {
@@ -549,6 +655,7 @@ void Render() {
 		} else if(gActiveApp == AppMap) {
 			ui.mapZoom = MapZoomToNormalized(gMapZoom);
 			ui.mapTracking = gMapTracking;
+			ui.mapAutoRotate = gMapAutoRotate;
 			ui.mapMarkMode = gMapMarkMode;
 			ui.mapHasWaypoint = HasMapWaypoint();
 			ui.hasPrevNextPage = true;

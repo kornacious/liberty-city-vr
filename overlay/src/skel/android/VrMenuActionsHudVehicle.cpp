@@ -250,7 +250,7 @@ HandleVrMenuActionsHudVehicle(const VrMenuActionContext &ctx)
 			gWristSize[panel][slot] = gWristSize[panel][otherSlot];
 			SaveWristPanels();
 			break;
-		case VR_WRIST_RESET:
+		case VR_WRIST_RESET: {
 			// A vehicle context resets by going back to inheriting the
 			// on-foot placement, which is more useful than zeroes.
 			if(context != WRIST_CONTEXT_DEFAULT){
@@ -258,15 +258,17 @@ HandleVrMenuActionsHudVehicle(const VrMenuActionContext &ctx)
 				SaveWristPanels();
 				break;
 			}
-			gWristAlong[panel][slot] = 0;
-			gWristAcross[panel][slot] = 0;
-			gWristLift[panel][slot] = 0;
-			gWristPitch[panel][slot] = 0;
-			gWristYaw[panel][slot] = 0;
-			gWristRoll[panel][slot] = 0;
-			gWristSize[panel][slot] = 100;
+			const WristPlacement &shipped = kWristDefault[panel][side];
+			gWristAlong[panel][slot] = shipped.along;
+			gWristAcross[panel][slot] = shipped.across;
+			gWristLift[panel][slot] = shipped.lift;
+			gWristPitch[panel][slot] = shipped.pitch;
+			gWristYaw[panel][slot] = shipped.yaw;
+			gWristRoll[panel][slot] = shipped.roll;
+			gWristSize[panel][slot] = shipped.size;
 			SaveWristPanels();
 			break;
+		}
 		case VR_WRIST_BACK:
 			gVrMenuPage = VR_MENU_PAGE_HUD;
 			break;

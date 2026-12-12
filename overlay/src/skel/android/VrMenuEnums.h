@@ -58,20 +58,20 @@ struct WristPlacement {
 // the gun without any special anchoring.
 inline constexpr WristPlacement kWristDefault[WRIST_PANEL_COUNT][WRIST_SIDE_COUNT] = {
 	{	// minimap, outer then inner
-		{ -61, -28, -25,  95, -955,  1200,  55 },
-		{ -55, -33, -52,  95, -955,  -539,  55 }
+		{  20, -52, -30,  50, -900,  1200,  60 },
+		{  25, -55, -35,  50, -900,  -540,  60 }
 	},
 	{	// status readout
-		{ -62, -26, -16,  30, -867, -1521, 100 },
-		{ -62, -32, -16,  30, -803,  -132, 100 }
+		{  25, -55, -30,  30, -900, -1520,  85 },
+		{  30, -58, -30,  30, -900,  -130,  85 }
 	},
 	{	// watch, worn on the outside of the wrist
-		{ -63, -28, -62, -100, -968, -1632, 100 },
-		{ -55, -33, -52,  95, -955,  -539, 100 }
+		{  20, -52, -35, -50, -900, -1630,  90 },
+		{  25, -55, -35,  50, -900,  -540,  90 }
 	},
 	{	// ammo, sitting behind the weapon along the barrel
-		{ -30, -20, -30,   0, -900,     0,  70 },
-		{ -30, -20, -30,   0, -900,     0,  70 }
+		{   0, -45, -25,   0, -900,     0,  70 },
+		{   0, -45, -25,   0, -900,     0,  70 }
 	}
 };
 // Driving places the panels on the vehicle instead of the arms, so the two
@@ -96,6 +96,9 @@ inline constexpr WristPlacement kVehicleHudDefault[2][WRIST_PANEL_COUNT] = {
 // against the old wrist-follows-hand anchor is replaced instead of leaving
 // the panels behind or below the driver.
 enum { VEHICLE_HUD_ANCHOR_VERSION = 1 };
+// Raised when the shipped on-foot wrist panel defaults are updated to clear
+// hand/sleeve clipping, migrating existing configs automatically once.
+enum { WRIST_HUD_LAYOUT_VERSION = 1 };
 // Distance fog, as the desktop game draws it. Off shows the bare far clip,
 // which is what the port looked like before the backend was given the
 // planes; it is here to compare the two.

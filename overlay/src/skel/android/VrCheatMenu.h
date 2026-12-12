@@ -48,7 +48,10 @@ static const unsigned char kSourceCategories[] = {
 	WEATHER,          // STOP MISSION TIMER
 	GENERAL,          // FLIGHT
 	GENERAL,          // NOCLIP
-	VEHICLE_EFFECTS   // LOCK CAR DOORS
+	VEHICLE_EFFECTS,  // LOCK CAR DOORS
+	WEAPONS,          // INFINITE AMMO
+	VEHICLE_EFFECTS,  // REPAIR CAR
+	GENERAL           // ENEMIES IGNORE PLAYER
 };
 
 inline const char *CategoryName(int category)

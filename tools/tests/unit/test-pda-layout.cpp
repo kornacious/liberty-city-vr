@@ -258,6 +258,8 @@ int main() {
 		               (MapZoomInRect.top + MapZoomInRect.bottom) * 0.5f, ctx).kind == HitTarget::MapZoomIn);
 		assert(HitTest((MapTrackRect.left + MapTrackRect.right) * 0.5f,
 		               (MapTrackRect.top + MapTrackRect.bottom) * 0.5f, ctx).kind == HitTarget::MapTrack);
+		assert(HitTest((MapAutoRotateRect.left + MapAutoRotateRect.right) * 0.5f,
+		               (MapAutoRotateRect.top + MapAutoRotateRect.bottom) * 0.5f, ctx).kind == HitTarget::MapAutoRotate);
 		assert(HitTest((MapCenterOnceRect.left + MapCenterOnceRect.right) * 0.5f,
 		               (MapCenterOnceRect.top + MapCenterOnceRect.bottom) * 0.5f, ctx).kind == HitTarget::MapCenterOnce);
 		assert(HitTest((MapMarkRect.left + MapMarkRect.right) * 0.5f,
@@ -406,7 +408,10 @@ int main() {
 					const int my = (int)((MapViewportRect.top + MapViewportRect.bottom) * 0.5f);
 					const size_t off = ((size_t)my * Width + (size_t)mx) * 4u;
 					assert(rgba[off + 3] == 0);
-					// Upper-right overlay buttons [circle+dot] and [X] must remain opaque over the viewport
+					// Upper-right overlay buttons [rotate], [circle+dot], and [X] must remain opaque over the viewport
+					const int rtx = (int)((MapAutoRotateRect.left + MapAutoRotateRect.right) * 0.5f);
+					const int rty = (int)((MapAutoRotateRect.top + MapAutoRotateRect.bottom) * 0.5f);
+					assert(rgba[((size_t)rty * Width + (size_t)rtx) * 4u + 3] >= 235);
 					const int ocx = (int)((MapCenterOnceRect.left + MapCenterOnceRect.right) * 0.5f);
 					const int ocy = (int)((MapCenterOnceRect.top + MapCenterOnceRect.bottom) * 0.5f);
 					assert(rgba[((size_t)ocy * Width + (size_t)ocx) * 4u + 3] >= 235);
@@ -416,9 +421,10 @@ int main() {
 					// Title bar above must stay opaque
 					assert(rgba[(10u * Width + 100u) * 4u + 3] == 255);
 
-					// Verify TRACK active, MARK mode banner, and lock-mode crosshair render cleanly
+					// Verify TRACK active, AUTOROTATE active, MARK mode banner, and lock-mode crosshair render cleanly
 					QuestPdaUi::RenderState mapActive = appUi;
 					mapActive.mapTracking = true;
+					mapActive.mapAutoRotate = true;
 					mapActive.mapMarkMode = true;
 					mapActive.mapHasWaypoint = true;
 					mapActive.locked = true;

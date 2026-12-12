@@ -52,7 +52,7 @@ bool fit(const Vertex *vertices, int vertexCount, const Triangle *triangles,
 		if(!valid) continue;
 		Vec normal = cross(points[1]-points[0],points[2]-points[0]);
 		const float twiceArea = sqrtf(dot(normal,normal));
-		if(!normalise(normal) || fabsf(dot(normal,forward)) < 0.98f) continue;
+		if(!normalise(normal) || fabsf(dot(normal,forward)) < 0.94f) continue;
 		if(dot(normal,forward) < 0.0f) normal = normal*-1.0f;
 		const float depth = dot(points[0],normal);
 		Plane *plane = nullptr;

@@ -422,6 +422,26 @@ LoadVrSettings(void)
 		SaveVrInteger("VehicleHudAnchorVersion",
 			VEHICLE_HUD_ANCHOR_VERSION);
 	}
+	if(GetPrivateProfileIntA("VR", "WristHudLayoutVersion", 0,
+	     ".\\vr_settings.ini") < WRIST_HUD_LAYOUT_VERSION){
+		// Upgrade on-foot wrist defaults to the updated forearm-cleared
+		// layout so existing configs do not keep panels clipping into hands.
+		for(int panel = 0; panel < WRIST_PANEL_COUNT; panel++)
+			for(int side = 0; side < WRIST_SIDE_COUNT; side++){
+				const WristPlacement &shipped = kWristDefault[panel][side];
+				const int slot = WRIST_SLOT(WRIST_CONTEXT_DEFAULT, side);
+				gWristAlong[panel][slot] = shipped.along;
+				gWristAcross[panel][slot] = shipped.across;
+				gWristLift[panel][slot] = shipped.lift;
+				gWristPitch[panel][slot] = shipped.pitch;
+				gWristYaw[panel][slot] = shipped.yaw;
+				gWristRoll[panel][slot] = shipped.roll;
+				gWristSize[panel][slot] = shipped.size;
+			}
+		SaveWristPanels();
+		SaveVrInteger("WristHudLayoutVersion",
+			WRIST_HUD_LAYOUT_VERSION);
+	}
 	// The arms carry the interface out of the box. Both corner panels belong
 	// to the CLASSIC preset, which is one row away on the HUD page.
 	gDistanceFog = GetPrivateProfileIntA("VR", "DistanceFog", 1,

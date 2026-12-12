@@ -9,7 +9,7 @@ namespace detail {
 bool gLoaded = false;
 int gTheme = ThemeClassicGreenLcd;
 bool gScreenAntiAliasing = true;
-int gHolsterSlot = HolsterLeftChest;
+int gHolsterSlot = HolsterCenterChest;
 bool gHolsterVisible = true;
 int gHolsterGrabDist = GrabClose;
 int gCamAspect = Aspect16x9;
@@ -63,6 +63,7 @@ float gMapZoom = 1.6f;
 bool gMapNeedsCenter = true;
 bool gMapHasCenteredOnce = false;
 bool gMapTracking = false;
+bool gMapAutoRotate = false;
 bool gMapMarkMode = false;
 bool gMapSuppressDragUntilLift = false;
 int gMapTxdSlot = -1;
@@ -182,10 +183,11 @@ void LoadSettings() {
 	const std::string path = SettingsPath();
 	gTheme = ClampTheme((int)GetPrivateProfileIntA("LovePad", "Theme", ThemeClassicGreenLcd, path.c_str()));
 	gScreenAntiAliasing = GetPrivateProfileIntA("LovePad", "ScreenAA", 1, path.c_str()) != 0;
-	gHolsterSlot = ClampHolsterSlot((int)GetPrivateProfileIntA("LovePad", "HolsterSlot", HolsterLeftChest, path.c_str()));
+	gHolsterSlot = ClampHolsterSlot((int)GetPrivateProfileIntA("LovePad", "HolsterSlot", HolsterCenterChest, path.c_str()));
 	gHolsterVisible = GetPrivateProfileIntA("LovePad", "HolsterVisible", 1, path.c_str()) != 0;
 	gHolsterGrabDist = ClampGrabDistance((int)GetPrivateProfileIntA("LovePad", "HolsterGrabDist", GrabClose, path.c_str()));
 	gCamAspect = ClampCameraAspect((int)GetPrivateProfileIntA("LovePad", "CameraAspect", Aspect16x9, path.c_str()));
+	gMapAutoRotate = GetPrivateProfileIntA("LovePad", "MapAutoRotate", 0, path.c_str()) != 0;
 	gAnchor.right = (float)(int)GetPrivateProfileIntA("LovePad", "RightMm", 0, path.c_str()) * 0.001f;
 	gAnchor.forward = (float)(int)GetPrivateProfileIntA("LovePad", "ForwardMm", 560, path.c_str()) * 0.001f;
 	gAnchor.up = (float)(int)GetPrivateProfileIntA("LovePad", "UpMm", -80, path.c_str()) * 0.001f;
@@ -221,6 +223,7 @@ void SaveSettings() {
 	writeInt("HolsterVisible", gHolsterVisible ? 1 : 0);
 	writeInt("HolsterGrabDist", gHolsterGrabDist);
 	writeInt("CameraAspect", gCamAspect);
+	writeInt("MapAutoRotate", gMapAutoRotate ? 1 : 0);
 	writeInt("RightMm", (int)std::round(gAnchor.right * 1000.0f));
 	writeInt("ForwardMm", (int)std::round(gAnchor.forward * 1000.0f));
 	writeInt("UpMm", (int)std::round(gAnchor.up * 1000.0f));
@@ -628,8 +631,13 @@ void ApplyDragAction(HitTarget::Kind kind, float px, float py, float dx, float d
 			if(!gMapSuppressDragUntilLift && !gMapMarkMode &&
 			   (std::fabs(dx) > 0.15f || std::fabs(dy) > 0.15f)) {
 				const float worldPerPx = kMapWorldSize / (kMapSpanPxAt1x * gMapZoom);
-				gMapCenterX = std::clamp(gMapCenterX - dx * worldPerPx, -2000.0f, 2000.0f);
-				gMapCenterY = std::clamp(gMapCenterY + dy * worldPerPx, -2000.0f, 2000.0f);
+				const float rot = GetMapRotationRadians();
+				const float c = std::cos(rot);
+				const float s = std::sin(rot);
+				const float mx = -dx * worldPerPx;
+				const float my = dy * worldPerPx;
+				gMapCenterX = std::clamp(gMapCenterX + (mx * c - my * s), -2000.0f, 2000.0f);
+				gMapCenterY = std::clamp(gMapCenterY + (mx * s + my * c), -2000.0f, 2000.0f);
 				gMapTracking = false;
 				gTextureDirty = true;
 			}
@@ -779,6 +787,10 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 	case HitTarget::MapTrack:
 		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 		ToggleMapTrackAction();
+		break;
+	case HitTarget::MapAutoRotate:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		ToggleMapAutoRotateAction();
 		break;
 	case HitTarget::MapCenterOnce:
 		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
@@ -1354,13 +1366,16 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 
 	if(gActiveApp == AppMap) {
 		const float panSpeed = 1250.0f / std::max(1.0f, gMapZoom);
-		if(std::fabs(in.leftStickX) >= 0.15f) {
-			gMapCenterX = std::clamp(gMapCenterX + in.leftStickX * panSpeed * dt, -2000.0f, 2000.0f);
-			gMapTracking = false;
-			gTextureDirty = true;
-		}
-		if(std::fabs(in.leftStickY) >= 0.15f) {
-			gMapCenterY = std::clamp(gMapCenterY + in.leftStickY * panSpeed * dt, -2000.0f, 2000.0f);
+		const float stickX = std::fabs(in.leftStickX) >= 0.15f ? in.leftStickX : 0.0f;
+		const float stickY = std::fabs(in.leftStickY) >= 0.15f ? in.leftStickY : 0.0f;
+		if(stickX != 0.0f || stickY != 0.0f) {
+			const float rot = GetMapRotationRadians();
+			const float c = std::cos(rot);
+			const float s = std::sin(rot);
+			const float mx = stickX * panSpeed * dt;
+			const float my = stickY * panSpeed * dt;
+			gMapCenterX = std::clamp(gMapCenterX + (mx * c - my * s), -2000.0f, 2000.0f);
+			gMapCenterY = std::clamp(gMapCenterY + (mx * s + my * c), -2000.0f, 2000.0f);
 			gMapTracking = false;
 			gTextureDirty = true;
 		}

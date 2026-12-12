@@ -39,9 +39,9 @@ static bool IsQuestDualWieldEnabled(int){return false;}
 static int GetQuestCalibrationValue(int,int,int){return 360;}
 static int GetQuestWeaponLaserOverride(int){return -1;}
 }
-static const int nativeCount = 39;
+static const int nativeCount = 42;
 static int activatedSource = -1, activationCount, cycledSource = -1, cycleDirection;
-static bool godMode, unlimitedRun, neverWanted, carInvincibility;
+static bool godMode, unlimitedRun, neverWanted, carInvincibility, infiniteAmmo, enemiesIgnorePlayer;
 namespace VrPlayerTraversal {
 static bool flight,noclip;
 static bool Flight(){return flight;}
@@ -57,6 +57,9 @@ static int GetVrMissionCount(int) { return 0; }
 static const char *GetVrCheatName(int source);
 static bool GetVrCheatToggleState(int source, bool *enabled)
 {
+	if(source == 39){ if(enabled) *enabled = infiniteAmmo; return enabled != nullptr; }
+	if(source == 40) return false;
+	if(source == 41){ if(enabled) *enabled = enemiesIgnorePlayer; return enabled != nullptr; }
 	if(source == 22 || source >= 35) return TimeCheatFixture::GetVrCheatToggleState(source, enabled);
 	if(source != 2 && source != 3 && source != 4 && source != 5) return false;
 	*enabled = source == 2 ? godMode : source == 3 ? unlimitedRun : source == 4 ? neverWanted : carInvincibility;
@@ -75,6 +78,9 @@ static bool ActivateVrCheat(int source)
 	if(source == 36) return VrPlayerTraversal::ToggleFlight();
 	if(source == 37) return VrPlayerTraversal::ToggleNoclip();
 	if(source == 38) return TimeCheatFixture::ToggleCarDoors();
+	if(source == 39){ infiniteAmmo = !infiniteAmmo; return true; }
+	if(source == 40) return true;
+	if(source == 41){ enemiesIgnorePlayer = !enemiesIgnorePlayer; return true; }
 	if(source >= 29) return TimeCheatFixture::ActivateVrTimeCheat(source-6);
 	return source != 0 && source != 1; // Vehicle spawning can be unavailable without a player.
 }
@@ -149,7 +155,7 @@ struct COnscreenTimer {
 bool COnscreenTimer::bVrMissionTimerStopped;
 static bool gbFastTime;
 void ToggleFastWeather() { gbFastTime = !gbFastTime; }
-static bool gVrGodModeEnabled, gVrCarInvincibilityEnabled;
+static bool gVrGodModeEnabled, gVrCarInvincibilityEnabled, gVrInfiniteAmmoEnabled, gVrEnemiesIgnorePlayerEnabled;
 static bool IsVrRunWithoutLimitsEnabled() { return false; }
 struct CWanted { static bool bNoWantedCheat; };
 bool CWanted::bNoWantedCheat;
@@ -289,9 +295,9 @@ int main()
   Check(VehicleCatalogFixture::GetVrSpawnVehicleModel(i) == sortedModels[i], "production catalog sorts case-insensitively and breaks ties by model ID");
  Check(VehicleCatalogFixture::GetVrSpawnVehicleModel(-1) == -1 && VehicleCatalogFixture::GetVrSpawnVehicleModel(4) == -1, "invalid catalog rows have no model");
 
-	const int expectedCounts[] = {8, 3, 1, 14, 3, 6, 3};
+	const int expectedCounts[] = {9, 3, 2, 14, 3, 7, 3};
 	int seen[nativeCount] = {};
-	Check(ActualBackendCheatCount() == nativeCount, "actual backend count includes all 39 cheats");
+	Check(ActualBackendCheatCount() == nativeCount, "actual backend count includes all 42 cheats");
 	Check(VR_SPECIAL_SPAWN_NEXT_CAR == 0 && VR_SPECIAL_SPAWN_NEXT_BOAT == 1 &&
 		VR_SPECIAL_GOD_MODE == 2 && VR_SPECIAL_RUN_WITHOUT_LIMITS == 3 &&
 		VR_SPECIAL_NEVER_WANTED == 4 && VR_SPECIAL_CAR_INVINCIBILITY == 5 &&
@@ -319,18 +325,25 @@ int main()
         if(category == WEAPONS){
             Check(rows[category].text == "WEAPONS  < OPEN >", "Weapons row opens submenu");
             Check(gVrCheatCategory == WEAPONS && activationCount == before, "opening Weapons grants nothing");
-            Check(CurrentMenuItemCount() == 12, "all handheld weapons and all-weapons action fit");
+            Check(CurrentMenuItemCount() == 13, "all handheld weapons, all-weapons, and infinite ammo fit");
             DrawQuestCheatPage();
-            Check(rows.size() == 12 && rows[0].text == "GIVE ALL WEAPONS", "original cheat comes first");
+            Check(rows.size() == 13 && rows[0].text == "GIVE ALL WEAPONS", "original cheat comes first");
+            Check(rows[1].text == "INFINITE AMMO - OFF" && rows[1].off && !rows[1].on, "infinite ammo toggle starts OFF");
             ActivateQuestCheatMenuSelection();
             Check(activationCount == before+1 && activatedSource == 6, "Give all weapons calls original cheat once");
             ++seen[6];
+            gVrCheatSelection = 1;
+            ActivateQuestCheatMenuSelection();
+            Check(activationCount == before+2 && activatedSource == 39, "Infinite ammo activates native toggle source");
+            ++seen[39];
+            DrawQuestCheatPage();
+            Check(rows[1].text == "INFINITE AMMO - ON" && rows[1].on && !rows[1].off, "infinite ammo toggle updates to ON");
             bool types[14] = {};
-            for(int item=1; item<CurrentMenuItemCount(); ++item){
+            for(int item=2; item<CurrentMenuItemCount(); ++item){
                 gVrCheatSelection=item;
                 DrawQuestCheatPage();
                 CheckDrawSelection(item);
-                const auto &entry=VrCheatWeapons::kWeapons[item-1];
+                const auto &entry=VrCheatWeapons::kWeapons[item-2];
                 Check(!types[entry.type], "each weapon appears exactly once");
                 types[entry.type]=true;
                 Check(rows[item].text == entry.name, "weapon row matches granted weapon");
@@ -338,7 +351,7 @@ int main()
                 Check(weaponPlayer.owned[entry.type] && weaponPlayer.ammo[entry.type]==entry.ammo, "first grant obtains weapon with ammo");
                 ActivateQuestCheatMenuSelection();
                 Check(weaponPlayer.grants[entry.type]==2 && weaponPlayer.ammo[entry.type]==entry.ammo*2, "repeat grants same weapon ammo");
-                Check(activationCount==before+1, "individual grant never invokes all-weapons cheat");
+                Check(activationCount==before+2, "individual grant never invokes backend weapon cheats");
                 Check(!CycleQuestCheatMenuSelection(1), "weapon grant cannot repeat through cycling");
             }
             for(int type=1; type<=11; ++type) Check(types[type], "every handheld weapon is present");
@@ -368,7 +381,7 @@ int main()
 			Check(rows[item].text != "PASS CURRENT MISSION", "removed mission-pass entry cannot be rendered or activated");
 			for(const auto &row : rows)
 				Check(row.text != "BACK TO CHEAT CATEGORIES", "no redundant category Back row");
-			const bool isToggle = source == 2 || source == 3 || source == 4 || source == 5 || source == 22 || source >= 35;
+			const bool isToggle = source == 2 || source == 3 || source == 4 || source == 5 || source == 22 || (source >= 35 && source <= 39) || source == 41;
 			if(isToggle) Check(rows[item].text == std::string(nativeNames[source])+" - OFF", "toggle text shows OFF");
 			Check(rows[item].off == isToggle && !rows[item].on, "toggle state uses mapped source before activation");
 			activatedSource = -1;
@@ -456,8 +469,8 @@ int main()
 		Check(SourceIndex(category, 0, nativeCount) == -1, "invalid category cannot dispatch");
 	}
 	Check(SourceIndex(GENERAL, -1, nativeCount) == -1, "negative row cannot dispatch");
-	Check(SourceIndex(GENERAL, 8, nativeCount) == -1, "Back row has no native index");
-	Check(SourceIndex(GENERAL, 8, nativeCount+1) == nativeCount, "future backend cheat remains reachable in General");
+	Check(SourceIndex(GENERAL, 9, nativeCount) == -1, "Back row has no native index");
+	Check(SourceIndex(GENERAL, 9, nativeCount+1) == nativeCount, "future backend cheat remains reachable in General");
 	Check(Count(GENERAL, 0) == 0, "empty backend has no cheat rows");
 
 	ResetMenuNavigationRepeat();

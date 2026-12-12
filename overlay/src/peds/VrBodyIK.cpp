@@ -333,6 +333,9 @@ static int gBikeBodyLateralStableFrames;
 enum { MAX_BODY_IK_NODES = 96 };
 static QuestBodyPosture::Stance gTrackedStance;
 static float gIdleLowerBlend = 0.0f;
+static bool gClassicHeadLocalValid = false;
+static bool gClassicHeadStandingCaptured = false;
+static RwMatrix gClassicHeadLocal;
 
 struct HandDescendantPose
 {
@@ -724,7 +727,11 @@ static void BlendBoneTowardLocal(RwMatrix &bone, const CVector &visualRoot,
 	Orthonormalise(bone);
 }
 
-static bool StabilizeUpperBody(CPed *ped, RwMatrix *mats,
+static void BuildParentTable(RpHAnimHierarchy *hier, int *parentOf);
+static bool IsDescendantOf(int node, int ancestor, const int *parentOf);
+static CMatrix MatrixFromRw(const RwMatrix &m);
+
+static bool StabilizeUpperBody(CPed *ped, RpHAnimHierarchy *hier, RwMatrix *mats,
 	const UpperBodyBones &b, const CMatrix &visualBody,
 	float *authoredVerticalOffset)
 {
@@ -870,12 +877,30 @@ static bool StabilizeUpperBody(CPed *ped, RwMatrix *mats,
 	torso.at = FromBasisLocal(gUpperBody.torsoAtLocal, visualBody);
 	Orthonormalise(torso);
 
+	const CMatrix prevHead = MatrixFromRw(head);
 	head.pos = CVector(torso.pos) +
 		FromBasisLocal(gUpperBody.headFromTorsoLocal, visualBody);
 	head.right = FromBasisLocal(gUpperBody.headRightLocal, visualBody);
 	head.up = FromBasisLocal(gUpperBody.headUpLocal, visualBody);
 	head.at = FromBasisLocal(gUpperBody.headAtLocal, visualBody);
 	Orthonormalise(head);
+
+	if(hier && hier->numNodes > 0 && hier->numNodes <= MAX_BODY_IK_NODES){
+		int parents[MAX_BODY_IK_NODES];
+		BuildParentTable(hier, parents);
+		const CMatrix nextHead = MatrixFromRw(head);
+		for(int i = 0; i < hier->numNodes; ++i){
+			if(i == b.head || !IsDescendantOf(i, b.head, parents))
+				continue;
+			RwMatrix &child = mats[i];
+			child.pos = nextHead.GetPosition() +
+				FromBasisLocal(ToBasisLocal(CVector(child.pos) - prevHead.GetPosition(), prevHead), nextHead);
+			child.right = FromBasisLocal(ToBasisLocal(child.right, prevHead), nextHead);
+			child.up = FromBasisLocal(ToBasisLocal(child.up, prevHead), nextHead);
+			child.at = FromBasisLocal(ToBasisLocal(child.at, prevHead), nextHead);
+			Orthonormalise(child);
+		}
+	}
 
 	return true;
 }
@@ -1354,6 +1379,8 @@ void Reset(void)
 {
 	gTrackedStance.Reset();
 	gIdleLowerBlend = 0.0f;
+	gClassicHeadLocalValid = false;
+	gClassicHeadStandingCaptured = false;
 	gWrist[0] = WristCalibration();
 	gWrist[1] = WristCalibration();
 	gShoulder[0] = ShoulderAnchor();
@@ -1556,7 +1583,7 @@ static void ApplySkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 		if(!authoredButtonCrouch){
 			float authoredVerticalOffset = 0.0f;
 			if(!StabilizeUpperBody(
-			   ped, mats, upperBody, visualBody, &authoredVerticalOffset))
+			   ped, hier, mats, upperBody, visualBody, &authoredVerticalOffset))
 				return;
 
 			StabilizeShoulderRoot(
@@ -1564,7 +1591,9 @@ static void ApplySkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 			StabilizeShoulderRoot(
 				ped, mats, arms[1], 1, visualBody, authoredVerticalOffset);
 		}
-		ApplyTrackedPosture(ped,hier,mats,upperBody,visualBody,authoredDrop);
+		const bool stabilizeWalkingHead = !androidgame::VrHeadBobbingEnabled() &&
+			!authoredButtonCrouch && !ped->bIsInTheAir && ped->m_nPedState != PED_JUMP;
+		ApplyTrackedPosture(ped,hier,mats,upperBody,visualBody,authoredDrop,stabilizeWalkingHead);
 	}else if(ped->m_pMyVehicle != nil &&
 	         ped->m_pMyVehicle->IsBike()){
 		const CMatrix nativeBody = ped->GetMatrix();
@@ -2123,6 +2152,25 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 					rw::Matrix::mult(&localTorso, &torsoWorld, &invParent);
 					*RwFrameGetMatrix(torsoFrame) = localTorso;
 					RwFrameUpdateObjects(torsoFrame);
+				}
+			}
+
+			// When walking head bob is disabled, also lock the Classic head
+			// frame to its standing torso-relative pose so walking/running
+			// animation does not bobble or sway the head in PDA camera views.
+			if(headFrame && !androidgame::VrHeadBobbingEnabled() &&
+			   !ped->bIsInTheAir && ped->m_nPedState != PED_JUMP){
+				const bool cleanStanding = !ped->bIsDucking && ped->bIsStanding &&
+					ped->m_nMoveState <= PEDMOVE_STILL;
+				if(!gClassicHeadLocalValid || (!gClassicHeadStandingCaptured && cleanStanding)){
+					gClassicHeadLocal = *RwFrameGetMatrix(headFrame);
+					gClassicHeadLocalValid = true;
+					if(cleanStanding)
+						gClassicHeadStandingCaptured = true;
+				}
+				if(gClassicHeadLocalValid){
+					*RwFrameGetMatrix(headFrame) = gClassicHeadLocal;
+					RwFrameUpdateObjects(headFrame);
 				}
 			}
 		}

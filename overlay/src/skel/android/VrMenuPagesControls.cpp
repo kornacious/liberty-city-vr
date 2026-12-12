@@ -448,7 +448,7 @@ DrawQuestCheatPage(void)
 	const int cheatCount = VrCheatMenu::Count(gVrCheatCategory,
 		GetVrCheatCount());
 	const int count = gVrCheatCategory == VrCheatMenu::WEAPONS ?
-		1+VrCheatWeapons::Count() : cheatCount;
+		cheatCount+VrCheatWeapons::Count() : cheatCount;
 	const int first = count > 0 ?
 		(gVrCheatSelection/VR_CHEAT_ITEMS_PER_PAGE)*
 			VR_CHEAT_ITEMS_PER_PAGE : 0;
@@ -456,10 +456,12 @@ DrawQuestCheatPage(void)
 	    row < VR_CHEAT_ITEMS_PER_PAGE && first+row < count;
 	    row++){
 		const int item = first+row;
-		const int source = VrCheatMenu::SourceIndex(gVrCheatCategory,
-			item, GetVrCheatCount());
+		const int source = item < cheatCount ?
+			VrCheatMenu::SourceIndex(gVrCheatCategory, item, GetVrCheatCount()) : -1;
 		const char *name = gVrCheatCategory == VrCheatMenu::WEAPONS ?
-			(item == 0 ? "GIVE ALL WEAPONS" : VrCheatWeapons::kWeapons[item-1].name) :
+			(item < cheatCount ?
+				(item == 0 ? "GIVE ALL WEAPONS" : GetVrCheatName(source)) :
+				VrCheatWeapons::kWeapons[item-cheatCount].name) :
 			GetVrCheatName(source);
 		bool toggleEnabled = false;
 		const bool isToggle = source >= 0 &&

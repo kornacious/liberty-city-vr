@@ -233,6 +233,9 @@ static const char *kSettingsPath = ".\\vr_settings.ini";
 static VrAimSmoothing::OneEuroDirectionFilter gAimFilter[VR_HAND_COUNT];
 static VrAimSmoothing::RecoilKickSpring gRecoilSpring[VR_HAND_COUNT];
 static uint32 gLastAimFilterMs[VR_HAND_COUNT];
+static uint32 gTwoHandFilterFrame[VR_HAND_COUNT];
+static int gTwoHandFilterWeapon[VR_HAND_COUNT] = { -1, -1 };
+static CVector gTwoHandFilteredDir[VR_HAND_COUNT];
 static uint32 gLastRecoilStepMs;
 
 static bool IsTrackedDetonatorHandReserved(int hand);
@@ -448,9 +451,18 @@ ClearSupportForHand(int hand)
 	if(hand < 0 || hand >= VR_HAND_COUNT)
 		return;
 	gSupportHand[hand] = -1;
+	gAimFilter[hand].Reset();
+	gLastAimFilterMs[hand] = 0;
+	gTwoHandFilterFrame[hand] = 0;
+	gTwoHandFilterWeapon[hand] = -1;
 	for(int primary = 0; primary < VR_HAND_COUNT; primary++)
-		if(gSupportHand[primary] == hand)
+		if(gSupportHand[primary] == hand){
 			gSupportHand[primary] = -1;
+			gAimFilter[primary].Reset();
+			gLastAimFilterMs[primary] = 0;
+			gTwoHandFilterFrame[primary] = 0;
+			gTwoHandFilterWeapon[primary] = -1;
+		}
 }
 
 static bool
@@ -932,6 +944,52 @@ BuildTwoHandRotation(int primary, int weaponType, CVector *pivot,
 		return false;
 	expected.Normalise();
 	actual.Normalise();
+	if(androidgame::VrVirtualStockEnabled()){
+		CVector bodyOrigin, bodyRight, bodyUp, bodyForward;
+		if(GetBodyFrame(&bodyOrigin, &bodyRight, &bodyUp, &bodyForward)){
+			const float sideSign = (primary == 1) ? 1.0f : -1.0f;
+			const CVector shoulder = bodyOrigin +
+				bodyRight * (0.14f * sideSign) -
+				bodyUp * 0.16f -
+				bodyForward * 0.04f;
+			const CVector suppPos = gGripMatrix[support].GetPosition();
+			const VrAimSmoothing::Vec3 stabilized = VrAimSmoothing::ApplyVirtualStock(
+				{ actual.x, actual.y, actual.z },
+				{ pivot->x, pivot->y, pivot->z },
+				{ suppPos.x, suppPos.y, suppPos.z },
+				{ shoulder.x, shoulder.y, shoulder.z });
+			actual = CVector(stabilized.x, stabilized.y, stabilized.z);
+			actual.Normalise();
+		}
+	}
+	if(androidgame::VrAimSmoothingEnabled()){
+		const uint32 frame = CTimer::GetFrameCounter();
+		if(gTwoHandFilterFrame[primary] == frame &&
+		   gTwoHandFilterWeapon[primary] == weaponType){
+			actual = gTwoHandFilteredDir[primary];
+		}else{
+			const uint32 now = CTimer::GetTimeInMillisecondsNonClipped();
+			const float dt = (gLastAimFilterMs[primary] != 0 && now > gLastAimFilterMs[primary]) ?
+				(float)(now - gLastAimFilterMs[primary]) * 0.001f : 0.0138f;
+			gLastAimFilterMs[primary] = now;
+			const bool scopedSniper =
+				(gScopeHand == primary && gScopeWeaponType == WEAPONTYPE_SNIPERRIFLE);
+			const float minCutoff = scopedSniper ? 1.15f : 1.9f;
+			const float beta = scopedSniper ? 14.0f : 22.0f;
+			const VrAimSmoothing::Vec3 smoothed = gAimFilter[primary].Filter(
+				{ actual.x, actual.y, actual.z }, dt, minCutoff, beta);
+			actual = CVector(smoothed.x, smoothed.y, smoothed.z);
+			actual.Normalise();
+			gTwoHandFilterFrame[primary] = frame;
+			gTwoHandFilterWeapon[primary] = weaponType;
+			gTwoHandFilteredDir[primary] = actual;
+		}
+	}else{
+		gAimFilter[primary].Reset();
+		gLastAimFilterMs[primary] = 0;
+		gTwoHandFilterFrame[primary] = 0;
+		gTwoHandFilterWeapon[primary] = -1;
+	}
 	const float dot = clamp(DotProduct(expected, actual), -1.0f, 1.0f);
 	*axis = CrossProduct(expected, actual);
 	if(axis->MagnitudeSqr() < 0.000001f){
@@ -1872,6 +1930,9 @@ GetWeaponLocalBarrelDirection(int weaponType)
 	case WEAPONTYPE_FLAMETHROWER:
 		if (ModelSets::IsTriPackWeaponsActive())
 			return CVector(0.995f, -0.100f, 0.0f);
+		if(ModelSets::GetCalibrationSetForCategory(ModelSets::MODEL_CATEGORY_WEAPONS) !=
+		   ModelSets::MODEL_SET_MODERN)
+			return CVector(0.9943f, -0.1063f, 0.0f);
 		return CVector(1.0f, 0.0f, 0.0f);
 	default:
 		return CVector(1.0f, 0.0f, 0.0f);
@@ -1974,9 +2035,20 @@ BuildAim(int hand, int weaponType, CVector *source, CVector *direction)
 	if(!haveMatrix)
 		return false;
 
+	CMatrix aimFrame = gAimMatrix[hand];
+	if(IsTwoHanded(weaponType) && gSupportHand[hand] >= 0){
+		CVector pivot, axis;
+		float angle;
+		if(BuildTwoHandRotation(hand, weaponType, &pivot, &axis, &angle)){
+			aimFrame.GetRight() = RotateAroundAxis(aimFrame.GetRight(), axis, angle);
+			aimFrame.GetUp() = RotateAroundAxis(aimFrame.GetUp(), axis, angle);
+			aimFrame.GetForward() = RotateAroundAxis(aimFrame.GetForward(), axis, angle);
+			aimFrame.GetPosition() = pivot + RotateAroundAxis(aimFrame.GetPosition() - pivot, axis, angle);
+		}
+	}
 	WeaponCalibration defaults;
 	GetDefaultCalibration(weaponType, hand, &defaults);
-	return BuildCalibratedWeaponAim(weaponMatrix, gAimMatrix[hand], weaponType,
+	return BuildCalibratedWeaponAim(weaponMatrix, aimFrame, weaponType,
 		*calibration, defaults, source, direction);
 }
 
@@ -2046,8 +2118,6 @@ UpdateScope()
 			slot >= 0 ? GetVrWeaponTypeForSlot(slot) : -1;
 		if(!IsScopeWeapon(weaponType) || !gPoseValid[hand] || gScopeAimMode == SCOPE_AIM_OFF)
 			continue;
-		if(IsTwoHanded(weaponType) && gSupportHand[hand] < 0)
-			continue;
 		const CVector relative =
 			gAimMatrix[hand].GetPosition()-head;
 		const float distance = relative.Magnitude();
@@ -2059,11 +2129,20 @@ UpdateScope()
 			continue;
 		aim.Normalise();
 		const float alignment = DotProduct(headForward, aim);
-		if(distance < 0.04f || distance > 0.65f ||
-		   forward < -0.03f || forward > 0.58f ||
-		   height < -0.30f || height > 0.14f ||
-		   Abs(lateral) > 0.30f || alignment < 0.70f)
-			continue;
+		const bool physicalScope = (gScopeAimMode == SCOPE_AIM_3D_PHYSICAL);
+		if(physicalScope){
+			if(distance < 0.03f || distance > 1.15f ||
+			   forward < -0.15f || forward > 1.05f ||
+			   height < -0.50f || height > 0.35f ||
+			   Abs(lateral) > 0.60f || alignment < 0.35f)
+				continue;
+		}else{
+			if(distance < 0.04f || distance > 0.65f ||
+			   forward < -0.03f || forward > 0.58f ||
+			   height < -0.30f || height > 0.14f ||
+			   Abs(lateral) > 0.30f || alignment < 0.70f)
+				continue;
+		}
 		const float score = distance+Abs(lateral)*1.5f+
 			(1.0f-alignment)*0.8f;
 		if(score < candidateScore){
@@ -2089,7 +2168,9 @@ UpdateScope()
 		}
 		if(gScopeCandidateSince == 0)
 			gScopeCandidateSince = now;
-		if(now-gScopeCandidateSince >= 120U){
+		const uint32 activateDelayMs =
+			(gScopeAimMode == SCOPE_AIM_3D_PHYSICAL) ? 0U : 120U;
+		if(now-gScopeCandidateSince >= activateDelayMs){
 			gScopeHand = candidateHand;
 			gScopeWeaponType = candidateType;
 			gScopeReleaseSince = 0;
@@ -2228,6 +2309,16 @@ ApplyTouchInput(CControllerState *state)
 	if(gameplay && !menu && !IsQuestTrainPassenger() &&
 	   (!FindPlayerVehicle() || IsImmersiveDrivingActive()))
 		UpdateHolsterInput(vehicleCapturedHands);
+	else if(gameplay && !menu && inVehicle && !IsImmersiveDrivingActive() &&
+	        !IsQuestTrainPassenger()){
+		if(gHeldSlot[0] >= 0 || gHeldSlot[1] >= 0 ||
+		   gSupportHand[0] >= 0 || gSupportHand[1] >= 0 ||
+		   gScopeHand >= 0){
+			ResetInteraction();
+			for(int hand = 0; hand < VR_HAND_COUNT; hand++)
+				gGripLatched[hand] = gGrip[hand] >= 0.45f;
+		}
+	}
 	else if(gWeaponCalibrationPreview && gameplay)
 		UpdateWeaponCalibrationSupportPreview();
 	else if(!gameplay && !knockedDown)
@@ -2407,7 +2498,8 @@ ShouldUseTrackedWeapon(int hand)
 {
 	return !IsQuestTrainPassenger() && hand >= 0 && hand < VR_HAND_COUNT &&
 		gHeldSlot[hand] >= 0 && gPoseValid[hand] &&
-		IsGameplayAvailable();
+		IsGameplayAvailable() &&
+		(!FindPlayerVehicle() || IsImmersiveDrivingActive());
 }
 
 bool IsTrackedWeaponTriggerPressed(int hand)
@@ -2751,8 +2843,8 @@ GetTrackedWeaponRotationForType(int hand, int weaponType,
 	WeaponCalibration *calibration = GetCalibration(hand, weaponType);
 	const float recoilPitchDeg = (hand >= 0 && hand < VR_HAND_COUNT && gHeldSlot[hand] >= 0) ?
 		RADTODEG(gRecoilSpring[hand].pitchRad) : 0.0f;
-	if(x) *x = (calibration ? (float)calibration->rotationX/WEAPON_VALUE_SCALE : 0.0f) + recoilPitchDeg;
-	if(y) *y = calibration ? (float)calibration->rotationY/WEAPON_VALUE_SCALE : 0.0f;
+	if(x) *x = calibration ? (float)calibration->rotationX/WEAPON_VALUE_SCALE : 0.0f;
+	if(y) *y = (calibration ? (float)calibration->rotationY/WEAPON_VALUE_SCALE : 0.0f) - recoilPitchDeg;
 	if(z) *z = calibration ? (float)calibration->rotationZ/WEAPON_VALUE_SCALE : 0.0f;
 }
 
@@ -2845,47 +2937,42 @@ GetTrackedWeaponAim(int hand, int weaponType, CVector *source,
 		}
 	}
 	const bool twoHandEngaged = IsTwoHanded(weaponType) && gSupportHand[hand] >= 0;
-	if(twoHandEngaged && androidgame::VrVirtualStockEnabled()){
-		CVector bodyOrigin, bodyRight, bodyUp, bodyForward;
-		const int support = gSupportHand[hand];
-		if(support >= 0 && support < VR_HAND_COUNT && gPoseValid[support] &&
-		   GetBodyFrame(&bodyOrigin, &bodyRight, &bodyUp, &bodyForward)){
-			const float sideSign = (hand == 1) ? 1.0f : -1.0f;
-			const CVector shoulder = bodyOrigin +
-				bodyRight * (0.14f * sideSign) -
-				bodyUp * 0.16f -
-				bodyForward * 0.04f;
-			const CVector trigPos = gGripMatrix[hand].GetPosition();
-			const CVector suppPos = gGripMatrix[support].GetPosition();
-			const VrAimSmoothing::Vec3 stabilized = VrAimSmoothing::ApplyVirtualStock(
-				{ direction->x, direction->y, direction->z },
-				{ trigPos.x, trigPos.y, trigPos.z },
-				{ suppPos.x, suppPos.y, suppPos.z },
-				{ shoulder.x, shoulder.y, shoulder.z });
-			*direction = CVector(stabilized.x, stabilized.y, stabilized.z);
-			direction->Normalise();
-		}
-	}
-	const bool scopedSniper = (gScopeHand == hand && gScopeWeaponType == WEAPONTYPE_SNIPERRIFLE);
-	if(androidgame::VrAimSmoothingEnabled() && (twoHandEngaged || scopedSniper)){
+	const bool scoped2DOverlay =
+		(gScopeHand == hand && gScopeWeaponType == WEAPONTYPE_SNIPERRIFLE &&
+		 gScopeAimMode == SCOPE_AIM_2D_OVERLAY);
+	if(androidgame::VrAimSmoothingEnabled() && !twoHandEngaged && scoped2DOverlay){
 		const uint32 now = CTimer::GetTimeInMillisecondsNonClipped();
 		const float dt = (gLastAimFilterMs[hand] != 0 && now > gLastAimFilterMs[hand]) ?
 			(float)(now - gLastAimFilterMs[hand]) * 0.001f : 0.0138f;
 		gLastAimFilterMs[hand] = now;
-		const float minCutoff = scopedSniper ? 1.15f : 1.9f;
-		const float beta = scopedSniper ? 14.0f : 22.0f;
 		const VrAimSmoothing::Vec3 smoothed = gAimFilter[hand].Filter(
-			{ direction->x, direction->y, direction->z }, dt, minCutoff, beta);
+			{ direction->x, direction->y, direction->z }, dt, 1.15f, 14.0f);
 		*direction = CVector(smoothed.x, smoothed.y, smoothed.z);
 		direction->Normalise();
-	}else if(hand >= 0 && hand < VR_HAND_COUNT){
+	}else if(!twoHandEngaged && hand >= 0 && hand < VR_HAND_COUNT){
 		gAimFilter[hand].Reset();
 		gLastAimFilterMs[hand] = 0;
+		gTwoHandFilterFrame[hand] = 0;
+		gTwoHandFilterWeapon[hand] = -1;
 	}
 	if(gScopeHand != hand || gScopeWeaponType != weaponType)
 		return true;
 
 	// Both scope modes fire along the calibrated weapon aim.
+	return true;
+}
+
+bool
+GetTrackedWeaponLocalBore(int weaponType, CVector *localMuzzle,
+	CVector *localDirection)
+{
+	if(!localMuzzle || !localDirection)
+		return false;
+	*localMuzzle = GetWeaponLocalMuzzle(weaponType);
+	*localDirection = GetWeaponLocalBarrelDirection(weaponType);
+	if(localDirection->MagnitudeSqr() <= 0.0001f)
+		return false;
+	localDirection->Normalise();
 	return true;
 }
 

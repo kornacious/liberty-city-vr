@@ -60,6 +60,7 @@ struct RenderState {
 	// Map app
 	float mapZoom = 0.0f; // 0..1 normalized
 	bool mapTracking = false;
+	bool mapAutoRotate = false;
 	bool mapMarkMode = false;
 	bool mapHasWaypoint = false;
 	std::string mapInfo;
@@ -595,7 +596,26 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			}
 		}
 
-		// Upper-right map action buttons: [circle+dot] (center once) and [X] (mark / clear waypoint)
+		// Upper-right map action buttons: [rotate] (autorotate), [circle+dot] (center once), and [X] (mark / clear waypoint)
+		{
+			const bool rotActive = state.mapAutoRotate;
+			const bool rotHover = state.hover.kind == HitTarget::MapAutoRotate;
+			const auto rotBg = rotActive ? pal.accent : (rotHover ? pal.invertBg : pal.panel);
+			const auto rotFg = rotActive ? pal.accentInk : (rotHover ? pal.invertInk : pal.ink);
+			c.Fill((int)MapAutoRotateRect.left, (int)MapAutoRotateRect.top,
+			       (int)MapAutoRotateRect.right, (int)MapAutoRotateRect.bottom, rotBg, 235);
+			c.Frame((int)MapAutoRotateRect.left, (int)MapAutoRotateRect.top,
+			        (int)MapAutoRotateRect.right, (int)MapAutoRotateRect.bottom, pal.border, rotActive ? 2 : 1, 245);
+			static const uint16_t kAutoRotateIcon[16] = {
+				0x0000, 0x07C0, 0x1FF4, 0x383C,
+				0x301C, 0x603C, 0x6000, 0x6000,
+				0x6006, 0x6006, 0x300C, 0x381C,
+				0x1FF8, 0x07E0, 0x0000, 0x0000
+			};
+			const int irx = (int)((MapAutoRotateRect.left + MapAutoRotateRect.right) * 0.5f) - 16;
+			const int iry = (int)((MapAutoRotateRect.top + MapAutoRotateRect.bottom) * 0.5f) - 16;
+			c.DrawIcon16x16(kAutoRotateIcon, irx, iry, 2, rotFg);
+		}
 		{
 			const bool ctrHover = state.hover.kind == HitTarget::MapCenterOnce;
 			const auto ctrBg = ctrHover ? pal.invertBg : pal.panel;

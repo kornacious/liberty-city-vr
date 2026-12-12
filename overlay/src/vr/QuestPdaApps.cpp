@@ -356,13 +356,37 @@ void PlaceMapWaypoint(float wx, float wy) {
 #endif
 }
 
+float GetMapRotationRadians() {
+	if(!gMapAutoRotate) return 0.0f;
+	if(gVrFirstPersonActive) {
+		float vr[3], vu[3], vf[3], vp[3];
+		if(rw::vulkan::getFirstPersonViewFrame(vr, vu, vf, vp)) {
+			if(vf[0] * vf[0] + vf[1] * vf[1] > 1.0e-4f) {
+				return std::atan2(-vf[0], vf[1]);
+			}
+		}
+	}
+	const CVector &camFwd = TheCamera.GetForward();
+	if(camFwd.x * camFwd.x + camFwd.y * camFwd.y > 1.0e-4f) {
+		return std::atan2(-camFwd.x, camFwd.y);
+	}
+	return FindPlayerHeading();
+}
+
 void MapPixelToWorld(float px, float py, float &wxOut, float &wyOut) {
 	const Rect &vp = MapViewportRect;
 	const float vpCx = (vp.left + vp.right) * 0.5f;
 	const float vpCy = (vp.top + vp.bottom) * 0.5f;
 	const float worldPerPx = kMapWorldSize / (kMapSpanPxAt1x * gMapZoom);
-	wxOut = std::clamp(gMapCenterX + (px - vpCx) * worldPerPx, -2000.0f, 2000.0f);
-	wyOut = std::clamp(gMapCenterY - (py - vpCy) * worldPerPx, -2000.0f, 2000.0f);
+	const float mx = (px - vpCx) * worldPerPx;
+	const float my = -(py - vpCy) * worldPerPx;
+	const float rot = GetMapRotationRadians();
+	const float c = std::cos(rot);
+	const float s = std::sin(rot);
+	const float dxW = mx * c - my * s;
+	const float dyW = mx * s + my * c;
+	wxOut = std::clamp(gMapCenterX + dxW, -2000.0f, 2000.0f);
+	wyOut = std::clamp(gMapCenterY + dyW, -2000.0f, 2000.0f);
 }
 
 void StepMapZoom(int direction) {
@@ -379,6 +403,13 @@ void ToggleMapTrackAction() {
 	} else {
 		std::snprintf(gNotice, sizeof(gNotice), "MAP TRACKING OFF");
 	}
+}
+
+void ToggleMapAutoRotateAction() {
+	gMapAutoRotate = !gMapAutoRotate;
+	SaveSettings();
+	std::snprintf(gNotice, sizeof(gNotice), "%s",
+	              gMapAutoRotate ? "MAP AUTOROTATE ON" : "MAP AUTOROTATE OFF");
 }
 
 void ToggleMapMarkAction() {

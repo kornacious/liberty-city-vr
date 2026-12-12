@@ -23,7 +23,7 @@ static void MovePostureJoint(RpHAnimHierarchy *hier, RwMatrix *mats,
 
 static void ApplyTrackedPosture(CPed *ped, RpHAnimHierarchy *hier,
 	RwMatrix *mats, const UpperBodyBones &body, const CMatrix &visualBody,
-	float authoredDrop)
+	float authoredDrop, bool stabilizeHead = false)
 {
 	// Vehicles (including standing train passengers), transitions, ragdoll
 	// and scripted poses retain their existing owners. Classic never enters.
@@ -133,6 +133,14 @@ static void ApplyTrackedPosture(CPed *ped, RpHAnimHierarchy *hier,
 		if(planting && !gTrackedStance.IsSwinging(side) &&
 		   (solved.foot[side]-input.footTarget[side]).MagnitudeSqr()>0.0025f)
 			gTrackedStance.Release(side); // Reach limit requires a new contact, not a stretched leg.
+	// When walking head bob is disabled, remove stride-induced pelvis sway
+	// from the initial waist->mid reference vector so MovePostureJoint only
+	// bends the spine for physical lean/crouch rather than swinging torso/head
+	// opposite to the animated walking pelvis. Animated leg positions were
+	// already captured above in input.hip/knee/foot and feet[].
+	if(stabilizeHead && !authoredButtonCrouch && input.balance.valid){
+		mats[body.waist].pos = CVector(mats[body.mid].pos) - input.balance.spineFromWaist[1];
+	}
 	for(int i=0;i<3;++i){
 		const CVector from=CVector(mats[joints[i+1]].pos)-CVector(mats[joints[i]].pos);
 		MovePostureJoint(hier,mats,parents,joints[i],solved.spine[i],from,

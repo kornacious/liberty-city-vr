@@ -857,11 +857,13 @@ ActivateQuestCheatMenuSelection(void)
 		}
 		return;
 	}
-	const int source = VrCheatMenu::SourceIndex(gVrCheatCategory,
-		gVrCheatSelection, GetVrCheatCount());
+	const int weaponCheatCount = gVrCheatCategory == VrCheatMenu::WEAPONS ?
+		VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount()) : 0;
+	const int source = gVrCheatCategory == VrCheatMenu::WEAPONS && gVrCheatSelection >= weaponCheatCount ?
+		-1 : VrCheatMenu::SourceIndex(gVrCheatCategory, gVrCheatSelection, GetVrCheatCount());
 	if(source < 0 && gVrCheatCategory != VrCheatMenu::WEAPONS) return;
-	const bool activated = gVrCheatCategory == VrCheatMenu::WEAPONS && gVrCheatSelection > 0 ?
-		VrCheatWeapons::Give(FindPlayerPed(), gVrCheatSelection-1) : ActivateVrCheat(source);
+	const bool activated = gVrCheatCategory == VrCheatMenu::WEAPONS && gVrCheatSelection >= weaponCheatCount ?
+		VrCheatWeapons::Give(FindPlayerPed(), gVrCheatSelection-weaponCheatCount) : ActivateVrCheat(source);
 	snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "%s",
 		activated ? "CHEAT ACTIVATED" : "UNAVAILABLE RIGHT NOW");
 	gVrCheatStatusFrames = 120;
@@ -960,7 +962,8 @@ CurrentMenuItemCount(void)
 	case VR_MENU_PAGE_CHEATS:
 		return gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR ? SpawnVehiclePageSize()+1 :
 			gVrCheatCategory < 0 ? VrCheatMenu::CATEGORY_COUNT+2 :
-			gVrCheatCategory == VrCheatMenu::WEAPONS ? 1+VrCheatWeapons::Count() :
+			gVrCheatCategory == VrCheatMenu::WEAPONS ?
+				VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount())+VrCheatWeapons::Count() :
 			VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount());
 	case VR_MENU_PAGE_MISSIONS:
 		return Max(1, gVrMissionCategory < 0 ?

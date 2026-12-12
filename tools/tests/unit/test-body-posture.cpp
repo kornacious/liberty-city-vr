@@ -336,5 +336,17 @@ int main(){
         Require(centerError.Magnitude()<.04f,"retained turn contacts remain close to the anatomical stance origin");
         Near(carried[3].pos,target,"stance recentering preserves tracked head attachment");
     }
+    // Walking with head bob disabled: animated lateral/vertical pelvis sway
+    // must not swing the head bone orientation when stabilizeHead is enabled.
+    ped={};ped.bIsStanding=true;ped.m_nMoveState=PEDMOVE_WALK;gTrackedStance.Reset();
+    visual=CMatrix();viewRight={1,0,0};viewForward={0,1,0};fixedEyeFit=false;
+    anchor={0,0,1.65f};eye=anchor;skeletonHead=native[3].pos;headTargetAvailable=true;
+    for(int i=0;i<14;++i)carried[i]=native[i];
+    carried[0].pos.x+=0.08f;carried[0].pos.z-=0.04f; // simulated walking pelvis sway/bob
+    ++CTimer::frame;
+    ApplyTrackedPosture(&ped,&hierarchy,carried,body,visual,0,true);
+    Near(carried[3].right,native[3].right,"stabilized walking head right axis ignores pelvis sway",.001f);
+    Near(carried[3].up,native[3].up,"stabilized walking head up axis ignores pelvis sway",.001f);
+    Near(carried[3].at,native[3].at,"stabilized walking head forward axis ignores pelvis sway",.001f);
     std::printf("PASS %u body posture checks\n",checks);
 }

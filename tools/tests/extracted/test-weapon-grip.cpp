@@ -153,7 +153,13 @@ int main() {
             }
         }
     }
+    ModelSets::active=ModelSets::MODEL_SET_CLASSIC;
+    Check(GetWeaponLocalBarrelDirection(WEAPONTYPE_FLAMETHROWER).y < -0.10f,
+        "Classic/Xbox flamethrower follows measured slanted tube axis");
     ModelSets::active=ModelSets::MODEL_SET_MODERN;
+    Check(GetWeaponLocalBarrelDirection(WEAPONTYPE_FLAMETHROWER).x==1.f &&
+        GetWeaponLocalBarrelDirection(WEAPONTYPE_FLAMETHROWER).y==0.f,
+        "Modern flamethrower aim unchanged");
     Check(GetWeaponLocalBarrelDirection(WEAPONTYPE_ROCKETLAUNCHER).x==1.f &&
         GetWeaponLocalMuzzle(WEAPONTYPE_ROCKETLAUNCHER).x==.553f,"Modern launcher aim unchanged");
     WeaponCalibration modern;
