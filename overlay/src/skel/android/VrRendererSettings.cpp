@@ -1,6 +1,17 @@
 // Shared renderer settings control table and per-frame Vulkan sync.
 #include "common.h"
 #include "VrDebugInternal.h"
+#include "VrComfortVignette.h"
+#include "VrStickResponse.h"
+#include "xr_vulkan_session.h"
+#include "vulkan/rwvk.h"
+#include "Game.h"
+#include "Renderer.h"
+#include "RwHelper.h"
+#include "Shadows.h"
+#include "VrWorldLod.h"
+#include "CutsceneMgr.h"
+#include "Camera.h"
 
 #include "RendererSettings.h"
 namespace RendererSettings {
@@ -85,6 +96,7 @@ void ApplySideEffects(){
 }
 
 namespace RendererSettings {
+using namespace androidgame;
 Frame ApplyFrame(bool theaterFrame){
 	const bool cutsceneFrame =
 		CGame::playingIntro ||

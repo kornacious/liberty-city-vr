@@ -9,7 +9,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 driving = (root / 'overlay/src/vr/QuestDrivingVR.cpp').read_text()
-menu_header = (root / 'overlay/src/skel/android/VrDebugInternal.h').read_text()
+menu_header = (root / 'overlay/src/skel/android/VrMenuEnums.h').read_text()
 menu = (root / 'overlay/src/skel/android/vrdebug.cpp').read_text()
 pipe = (root / 'librw/src/vulkan/vkpipe.cpp').read_text()
 

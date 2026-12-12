@@ -20,7 +20,7 @@ Use this map to jump directly to the right directory or command instead of runni
 | **Android / Quest Java & Gradle layer** | `overlay/android/app/src/main/java/com/libertyvr/quest/` | Scoped storage, `VariantFiles`, `PerfCaptureFiles`, save/music providers |
 | **Audio & HRTF** | `overlay/src/audio/` | Spatial audio, AAudio/SDL3 mixer, `QuestHrtfData.inc` (generated) |
 | **Rendering, HUD, particles, camera helpers** | `overlay/src/renderer/`, `overlay/src/control/`, `overlay/src/core/`, `overlay/src/peds/`, `overlay/src/vehicles/`, `overlay/src/save/` | Port-owned helpers compiled into assembled `re3` |
-| **Android/VR skeleton & debug UI** | `overlay/src/skel/android/` | Note: `vrdebug.cpp` is ~316 KB — locate symbols with `rg -n` first |
+| **Android/VR skeleton & debug UI** | `overlay/src/skel/android/` | Modularized VR settings/menu TUs (`vrdebug.cpp`, `VrMenuEnums.h`, `VrDebugInternal.h`, `VrMenuActions*.cpp`, `VrMenuPages*.cpp`, `VrSettingsPersistence.cpp`, `VrPublicApi.cpp`, `VrRendererSettings.cpp`) |
 | **Vulkan RenderWare backend & GLSL shaders** | `librw/src/vulkan/` & `librw/src/vulkan/shaders/` | Pipelines, descriptors, suballocator, `vkim.cpp`, multiview shaders |
 | **Shared CMake build options & toolchains** | `overlay/cmake/` | `LibertyBuildOptions.cmake` (`sccache`/ThinLTO/PCH), `llvm-mingw-x64.cmake` |
 | **Upstream `re3` diffs** | `patches/01..05-*.patch` | Inspect one file with `CLI.bat dev patch-show <file>` instead of reading full patches |
@@ -41,5 +41,5 @@ Use this map to jump directly to the right directory or command instead of runni
 
 Always search these with `rg -n` and read targeted line ranges (`StartLine`/`EndLine`):
 - `patches/01..03-*.patch` (200–300 KB each) → prefer `CLI.bat dev patch-show <filename>`
-- `overlay/src/skel/android/vrdebug.cpp` (~316 KB)
+- `overlay/src/skel/android/android.cpp` (~130 KB) & `overlay/src/vr/QuestWeaponVR.cpp` (~125 KB)
 - `tools/tests/README.md` (~47 KB) → prefer `.agents/skills/build-and-test/SKILL.md`

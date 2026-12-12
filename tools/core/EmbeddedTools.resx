@@ -3336,7 +3336,7 @@ if (-not [string]::IsNullOrWhiteSpace($HeaderSourcePath)) { $headerPath = $Heade
 $vrDebugRaw = [IO.File]::ReadAllText($sourcePath)
 $vrDir = Split-Path -Parent $sourcePath
 $source = $vrDebugRaw
-foreach ($extra in @('VrDebugInternal.h', 'VrDebugCanvas.h', 'VrMenuPages.cpp', 'QuestSettingsMenu.h')) {
+foreach ($extra in @('VrMenuEnums.h', 'VrDebugInternal.h', 'VrDebugCanvas.h', 'VrMenuPagesGraphics.cpp', 'VrMenuPagesHudVehicle.cpp', 'VrMenuPagesControls.cpp', 'QuestSettingsMenu.h')) {
     $extraPath = Join-Path $vrDir $extra
     if (Test-Path -LiteralPath $extraPath) { $source += "`n" + [IO.File]::ReadAllText($extraPath) }
 }
@@ -3866,7 +3866,7 @@ if([string]::IsNullOrWhiteSpace($MenuSourcePath)){
  if(-not(Test-Path -LiteralPath $MenuSourcePath)){$MenuSourcePath=Join-Path $StageRoot 'overlay/src/skel/android/vrdebug.cpp'}
 }
 $vrDir=Split-Path -Parent $MenuSourcePath
-$source=(@('vrdebug.cpp','VrDebugInternal.h','VrDebugCanvas.h','VrDebugCanvas.cpp','VrMenuPages.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
+$source=(@('vrdebug.cpp','VrMenuEnums.h','VrDebugInternal.h','VrDebugCanvas.h','VrDebugCanvas.cpp','VrMenuPagesGraphics.cpp','VrMenuPagesHudVehicle.cpp','VrMenuPagesControls.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
 function Definition([string]$text,[string]$name){
  $match=[regex]::Match($text,'(?ms)^(?:static |inline )?[^\r\n;]+\r?\n'+$name+'\([^;]*?\{.*?^\}')
  if(-not $match.Success){throw "Missing production function: $name"}
@@ -5859,7 +5859,7 @@ if (-not [string]::IsNullOrWhiteSpace($MenuSourcePath)) { $sourcePath = $MenuSou
 $vrDebugRaw = [IO.File]::ReadAllText($sourcePath)
 $vrDir = Split-Path -Parent $sourcePath
 $source = $vrDebugRaw
-foreach ($extra in @('VrDebugInternal.h', 'VrDebugCanvas.h', 'VrDebugCanvas.cpp', 'VrMenuPages.cpp', 'VrSettingsPersistence.cpp', 'QuestSettingsMenu.h')) {
+foreach ($extra in @('VrMenuEnums.h', 'VrDebugInternal.h', 'VrDebugCanvas.h', 'VrDebugCanvas.cpp', 'VrMenuPagesGraphics.cpp', 'VrMenuPagesHudVehicle.cpp', 'VrMenuPagesControls.cpp', 'VrSettingsPersistence.cpp', 'QuestSettingsMenu.h')) {
     $extraPath = Join-Path $vrDir $extra
     if (Test-Path -LiteralPath $extraPath) { $source += "`n" + [IO.File]::ReadAllText($extraPath) }
 }
@@ -6291,7 +6291,7 @@ $runtime=[regex]::Replace($runtime,'(?m)^#include "[^\r\n]+"\r?\n','')
 $runtime=[regex]::Replace($runtime,'(?m)^#include &lt;dirent.h&gt;\r?\n','')
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'simulation-replay-runtime.inc'),$runtime,[Text.UTF8Encoding]::new($false))
 $vrDir=Join-Path $StageRoot 'src/skel/android'
-$menu=(@('vrdebug.cpp','VrDebugCanvas.cpp','VrMenuPages.cpp','VrPublicApi.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
+$menu=(@('vrdebug.cpp','VrDebugCanvas.cpp','VrMenuPagesGraphics.cpp','VrMenuPagesControls.cpp','VrMenuActionsGraphics.cpp','VrPublicApi.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
 $pieces=@(
     'void BeginFullVrMenuPage(const char *heading, const char *subtitle = nil);',
     'void DrawFullVrMenuRow(const char *text, int y, int scale, bool selected, bool available = true, bool warning = false, bool positive = false, bool highlight = false);'
@@ -6318,7 +6318,7 @@ foreach($pair in @(
     @('src/vehicles/Vehicle.cpp','SimulationReplayIgnoreDamage\(this, damagedBy\)'),
     @('src/weapons/Weapon.cpp','SimulationReplayProtected\(shooter\)'),
     @('android/app/src/main/cpp/android_main.cpp','QuestProfilerEndAppFrame\(\);\s+androidgame::SimulationReplayAfterAppFrame\(\);'),
-    @('src/skel/android/vrdebug.cpp','SimulationReplayMenuAction\(row'))){
+    @('src/skel/android/VrMenuActionsGraphics.cpp','SimulationReplayMenuAction\(row'))){
     if([IO.File]::ReadAllText((Join-Path $StageRoot $pair[0]))-notmatch$pair[1]){throw "Missing replay integration: $($pair[0])"}
 }
 $physical=[IO.File]::ReadAllText((Join-Path $StageRoot 'src/entities/Physical.cpp'))
@@ -6672,7 +6672,7 @@ if ([string]::IsNullOrWhiteSpace($MenuSourcePath)) {
  if (-not (Test-Path -LiteralPath $MenuSourcePath)) { $MenuSourcePath=Join-Path $StageRoot 'overlay\src\skel\android\vrdebug.cpp' }
 }
 $vrDir=Split-Path -Parent $MenuSourcePath
-$source=(@('vrdebug.cpp','VrDebugInternal.h','VrDebugCanvas.h','VrDebugCanvas.cpp','VrMenuPages.cpp','VrSettingsPersistence.cpp','VrPublicApi.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
+$source=(@('vrdebug.cpp','VrMenuEnums.h','VrDebugInternal.h','VrDebugCanvas.h','VrDebugCanvas.cpp','VrMenuPagesGraphics.cpp','VrMenuPagesHudVehicle.cpp','VrMenuPagesControls.cpp','VrMenuActionsGraphics.cpp','VrSettingsPersistence.cpp','VrPublicApi.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
 function Definition([string]$text,[string]$pattern) {
  $match=[regex]::Match($text,$pattern)
  if (-not $match.Success) { throw "Missing source definition: $pattern" }
@@ -7224,9 +7224,9 @@ Copy-Item (Join-Path $StageRoot 'src/weapons/WeaponType.h') (Join-Path $PSScript
 Copy-Item (Join-Path $StageRoot 'src/vr/QuestWeaponTiming.h') (Join-Path $PSScriptRoot 'weapon-cadence-clock.inc')
 Extract 'src/vr/QuestWeaponVR.cpp' '(?ms)^int\r?\nGetQuestWeaponSettingCount\(\).*?(?=^int\r?\nGetQuestCalibrationWeaponType)' 'pistol-fire-settings.inc'
 Extract 'src/vr/QuestWeaponVR.cpp' '(?ms)^\tgPistolHoldToRepeat = GetPrivateProfileIntA\(.*?;' 'pistol-fire-load.inc'
-Extract 'src/skel/android/VrDebugInternal.h' '(?ms)^enum eVrWeaponsMenuItem \{.*?^};' 'pistol-fire-menu-enum.inc'
+Extract 'src/skel/android/VrMenuEnums.h' '(?ms)^enum eVrWeaponsMenuItem \{.*?^};' 'pistol-fire-menu-enum.inc'
 Extract 'src/skel/android/vrdebug.cpp' '(?ms)^(?:static )?int\r?\nQuestWeaponSettingForWeaponItem\(.*?^}' 'pistol-fire-menu-map.inc'
-Extract 'src/skel/android/VrMenuPages.cpp' '(?ms)^(?:static )?void\r?\nDrawQuestWeaponsPage\(.*?^}' 'pistol-fire-menu-draw.inc'
+Extract 'src/skel/android/VrMenuPagesGraphics.cpp' '(?ms)^(?:static )?void\r?\nDrawQuestWeaponsPage\(.*?^}' 'pistol-fire-menu-draw.inc'
 &amp; (Join-Path $PSScriptRoot 'test-ragdoll.ps1') -KitRoot $StageRoot -OutDir $OutDir -Sources @('test-weapon-cadence.cpp','test-pistol-fire-settings.cpp')
 </value>
   </data>
@@ -7913,8 +7913,7 @@ if($LASTEXITCODE -ne 0){throw &apos;Culling visualizer API regression failed&apo
 $ErrorActionPreference='Stop'
 $vrDir=Join-Path $KitRoot 'overlay/src/skel/android'
 $source=[IO.File]::ReadAllText((Join-Path $vrDir 'vrdebug.cpp'))
-$internalPath=Join-Path $vrDir 'VrDebugInternal.h'
-if(Test-Path -LiteralPath $internalPath){$source+="`n"+[IO.File]::ReadAllText($internalPath)}
+foreach($extra in @('VrMenuEnums.h','VrDebugInternal.h')){$ep=Join-Path $vrDir $extra;if(Test-Path -LiteralPath $ep){$source+="`n"+[IO.File]::ReadAllText($ep)}}
 $pieces=[Collections.Generic.List[string]]::new()
 foreach($match in [regex]::Matches($source,'(?ms)^enum eVr\w*MenuItem \{.*?^\};')){$pieces.Add($match.Value)}
 $policy=[regex]::Match($source,'(?ms)^(?:static )?bool\r?\nIsFrontendMenuItemVisible\(.*?^\}')
