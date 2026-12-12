@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+using std::clamp;
 using uint8=unsigned char;
 #define nil nullptr
 enum {VR_MENU_WIDTH=1024,VR_MENU_HEIGHT=768,QUEST_CPU_PERFORMANCE_COUNT=3,VR_OCCLUSION_CULLING_AUTHORED=2};
@@ -16,14 +17,22 @@ static int gVrVisualizationSelection;
 static int gVrGraphicsSelection,gQuestRenderScalePercent=175,gQuestMsaaSamples=4,gSpatialAaMode=1,gPs2AlphaTest=1,gGenerateMipmaps=1;
 static int gFoliageSoftness=3,gRenderDiagnostics=1,gViceCityColorEnabled=1,gQuestCpuPerformanceMode=2,gQuestGpuPerformanceMode=2;
 static int gDynamicLights=2,gOcclusionCullingMode=2,gDistanceFog=1,gQuestQuickTestStart=1;
+static int gFoveationLevel=0,gEyeTrackedFoveation=0,gSpaceWarp=0,gCompositorSharpening=0,gCurvedTheater=0,gVisibilityMask=0,gDepthLayerSubmit=0;
+static int gClassicFoliageCutout=0,gStaticSubmissionCache=0,gStaticMeshCull=0,gStaticArrayBatch=0,gCrossArrayBatch=0;
 namespace xrvk {
-enum {RENDER_SCALE_FALLBACK_NONE=0};
+enum {RENDER_SCALE_FALLBACK_NONE=0, FOVEATION_LEVEL_COUNT=5, COMPOSITOR_SHARPENING_COUNT=3};
 struct RenderScaleStatus {float effectivePercent=100;unsigned actualWidth=2064,actualHeight=2272,recommendedWidth=2064,recommendedHeight=2272;int fallbackReason=0,previousFallbackReason=0,previousFallbackRequestedPercent=175,previousFallbackPercent=100;};
 static bool valid=true;static RenderScaleStatus status;
 static bool getRenderScaleStatus(RenderScaleStatus*out){*out=status;return valid;}
 static int getActivePerformanceMode(){return 2;}
 static int getActiveGpuPerformanceMode(){return 2;}
 static const char*getRenderScaleFallbackReasonName(int){return "GAME RENDERER ALLOCATION";}
+static bool isFoveationSupported(){return false;}
+static bool isEyeTrackedFoveationSupported(){return false;}
+static bool isSpaceWarpSupported(){return false;}
+static bool isCompositorSharpeningSupported(){return false;}
+static bool isCurvedTheaterSupported(){return false;}
+static bool isVisibilityMaskSupported(){return false;}
 }
 namespace VrCullViz {static bool active;static int calls;inline bool IsActive(){++calls;return active;}inline const char*StatusLine(){++calls;return "CULL SNAPSHOT: DRAWN 123 OUTSIDE 456 OCCLUDED 789";}}
 namespace CMenuManager {static float m_PrefsLOD=1.2f;}
@@ -93,7 +102,7 @@ static void VerifyOptimizations(){
  for(size_t i=0;i<drawnRows.size();++i){
   const int logicalRow=int(i)+(!IsSimulationReplayAvailable()&&int(i)>=VR_OPT_SIMULATION?1:0);
   Check(drawnRows[i].selected==(logicalRow==gVrOptimizationSelection),"selection follows logical item after hiding replay and compacting rows");
-  Check(drawnRows[i].y>=160 && drawnRows[i].y+18<580,"submenu rows fit before explanation");
+  Check(drawnRows[i].y>=164 && drawnRows[i].y+18<668,"submenu rows fit before explanation");
  }
  for(size_t i=0;i<texts.size();++i){
   const Rect r=texts[i].bounds;

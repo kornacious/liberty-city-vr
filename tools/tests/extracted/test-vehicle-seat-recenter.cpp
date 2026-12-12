@@ -20,11 +20,13 @@ static bool Near(float a,float b) { return std::fabs(a-b)<0.00002f; }
 
 namespace rw { namespace vulkan {
 struct State {
- bool32 firstPersonActive=0, temporalHistoryValid=0, fpFollowHeading=0, fpUseFullBasis=0;
+ bool32 firstPersonActive=0, temporalHistoryValid=0, fpFollowHeading=0, fpUseFullBasis=0, headPoseValid=0;
  float headPosition[3]={}, headQuat[4]={0,0,0,1}, headYaw=0, fpLatchedHeadYaw=0, fpAnchorYaw=0;
  float fpLatchedHeadPos[3]={}, fpHeadWorld[3]={}, fpPlayX[3]={},fpPlayY[3]={},fpPlayZ[3]={};
 } gvk;
 static void resetAtomicMotionHistory() {}
+static void invalidateStaticReuseCache() {}
+static void invalidateSpaceWarpHistory() {}
 void setFirstPersonAnchor(const float32[3], float32, bool32, bool32, bool32 = false);
 void setFirstPersonAnchorBasis(const float32[3], const float32[3], const float32[3], const float32[3], float32, bool32, bool32 = false);
 } }
@@ -69,15 +71,23 @@ static float Cos(float x){return std::cos(x);} static float Sin(float x){return 
 template<typename T> static T clamp(T x,T a,T b){return x<a?a:(x>b?b:x);}
 struct CEntity {};
 struct CPlayerPed;
+enum { MI_BANSHEE = 119, MI_BFINJECT = 114, MI_STALLION = 129, MI_DODO = 126, HANDLING_NO_DOORS = 1, DOOR_FRONT_LEFT = 0, DOOR_FRONT_RIGHT = 1, DOOR_STATUS_MISSING = 2 };
+struct tHandlingData { unsigned Flags = 0; };
 struct CVehicle {
  CPlayerPed *pDriver=nullptr,*pPassengers[8]={}; int model=175;
- bool train=false; CMatrix matrix;
+ bool train=false; CMatrix matrix; tHandlingData *pHandling=nullptr;
  bool IsTrain(){return train;} CMatrix &GetMatrix(){return matrix;}
- bool IsBike(){return false;}
+ bool IsBike(){return false;} bool IsBoat(){return false;} bool IsCar(){return false;}
  CVector GetUp(){return matrix.up;}
  CVector GetRight(){return matrix.right;} CVector GetPosition(){return matrix.position;}
  int GetModelIndex(){return model;} CVector GetForward(){return matrix.forward;}
 };
+struct CAutomobile : CVehicle { struct { int GetDoorStatus(int) const { return 0; } } Damage; };
+namespace QuestAudio { static void SetCabinOcclusion(bool) {} }
+static void ResetQuestCutsceneCamera() {}
+static void ResetQuestPhysicalCrouchBaseline() {}
+static bool VrRemoteVehicleViewActive() { return false; }
+static bool VrRemoteChaseActive(bool) { return false; }
 struct CPlayerPed:CEntity {
  bool inVehicle=false,dead=false,bIsDucking=false; int state=0,m_objective=0;
  CVehicle *m_pMyVehicle=nullptr; void *m_rwObject=this,*m_pFrames[64]={};
@@ -122,6 +132,7 @@ static bool vehiclePanels=false;
 bool VrWristPanelsInVehicle(){return vehiclePanels;}
 static bool menu=false; static int cutsceneMode=0;
 bool VrMenuConsumesInput(){return menu;} int VrCutsceneMode(){return cutsceneMode;}
+bool VrButtonCrouchActive(){return false;}
 void VrRecenterView();
 }
 namespace OculusVR {
@@ -151,7 +162,10 @@ static int VehicleKindFor(CVehicle*){return 0;}
 static int GetDefaultVehicleViewTypeForCurrentVehicle(){return defaultView;}
 static VehicleViewCalibration *GetViewCalibration(int){return &modelCalibration;}
 static VehicleCategoryCalibration *GetCategoryCalibration(CVehicle*){return &categoryCalibration;}
+static int PlacementSet(int){return 0;}
 }
+#include "../../../overlay/src/vr/VehiclePlacement.h"
+#include "../../../overlay/src/vr/VehicleViewPlacement.h"
 namespace xrvk {
 using XrViewStateFlags=unsigned;
 static constexpr unsigned XR_VIEW_STATE_POSITION_VALID_BIT=2,XR_VIEW_STATE_ORIENTATION_VALID_BIT=1;

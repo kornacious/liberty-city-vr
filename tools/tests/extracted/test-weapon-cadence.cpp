@@ -32,8 +32,8 @@ static CPlayerPed *FindPlayerPed();
 struct CWorld {struct Player {bool m_bFastReload=false;};static Player Players[1];static int PlayerInFocus;};
 CWorld::Player CWorld::Players[1];int CWorld::PlayerInFocus=0;
 struct CStats {static int RoundsFiredByPlayer;};int CStats::RoundsFiredByPlayer=0;
-enum {SOUND_WEAPON_RELOAD,SOUND_WEAPON_FLAMETHROWER_FIRE};
-struct Audio {void PlayOneShot(int,int,float){}};static Audio DMAudio;
+enum {SOUND_WEAPON_RELOAD,SOUND_WEAPON_FLAMETHROWER_FIRE,SOUND_FRONTEND_MENU_BACK};
+struct Audio {void PlayOneShot(int,int,float){} void PlayFrontEndSound(int,int){}};static Audio DMAudio;
 static uint32 gReloadSampleTime[WEAPONTYPE_TOTALWEAPONS]={};
 static bool fireFailure=false;
 static std::vector<uint32> shots[WEAPONTYPE_TOTALWEAPONS];
@@ -83,6 +83,7 @@ static void SetManualReloadWeaponState(int,int,int,bool active){manualAvailable=
 static bool ConsumeManualReloadRequest(int,int,int){bool r=reloadRequest;reloadRequest=false;return r;}
 static void BeginTrackedWeaponFire(int,int,CVector,CVector){}
 static void EndTrackedWeaponFire(){}
+static void NotifyTrackedWeaponDryFire(int,int){}
 }
 #include "../../../overlay/src/vr/QuestDualWield.h"
 void CPlayerPed::OnFoot(){

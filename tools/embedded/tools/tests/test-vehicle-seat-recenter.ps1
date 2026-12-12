@@ -25,7 +25,7 @@ function Method([string]$text, [string]$name) {
  if (-not $result) { throw ('Production method not found: ' + $name) }
  return $result
 }
-$backendCode = 'namespace rw { namespace vulkan { static bool32 gFirstPersonPositionLocked; static bool32 gFirstPersonHeightLocked;' + "`n"
+$backendCode = 'namespace rw { namespace vulkan { static bool32 gFirstPersonPositionLocked; static bool32 gFirstPersonHeightLocked; static float32 gSavedFirstPersonHeightLatch; static bool32 gSavedFirstPersonHeightLatchValid;' + "`n"
 foreach ($name in @('getFirstPersonPlayBasis','setFirstPersonPositionLocked','setFirstPersonHeightLocked','setHeadPose','getFirstPersonViewFrame','setFirstPersonAnchor','setFirstPersonAnchorBasis','playPoseToFirstPersonWorld','firstPersonWorldVectorToPlay','consumeFirstPersonRoomscale')) {
  # RenderWare declarations can wrap arguments across several lines.
  $method = [regex]::Match($backend, '(?ms)^(?:static )?(?:void|bool32)\r?\n' + $name + '\(.*?^\}').Value
@@ -56,9 +56,11 @@ if (Test-Path -LiteralPath $hudPath) {
  $code += (Method $debug 'ActiveWristContext') + "`n"
 }
 $weapons = [IO.File]::ReadAllText((Join-Path $src 'vr/QuestWeaponVR.cpp'))
+$handEnabled = [regex]::Match($weapons, '(?m)^bool AreTrackedHandsEnabled\(\).*').Value
+if (-not $handEnabled) { throw 'Missing tracked hands predicate.' }
 $handPolicy = [regex]::Match($weapons, '(?ms)^bool ShouldUseTrackedHands\(\).*?^\}').Value
 if (-not $handPolicy) { throw 'Missing tracked hand policy.' }
-$code += 'namespace OculusVR {' + "`n" + $handPolicy + "`n"
+$code += 'namespace OculusVR {' + "`n" + $handEnabled + "`n" + $handPolicy + "`n"
 $code += ((Method $driving 'IsQuestVehicleThirdPerson').Replace('IsQuestVehicleThirdPerson()', 'ProductionVehicleThirdPerson()')) + "`n}`n"
 $code += 'void EvaluateSeat(bool postPhysics) {' + "`n" + $prologue + "`n}`n"
 $trainState = [regex]::Match($android, '(?ms)^\tstatic CPlayerPed \*trainAnchorPlayer;.*?(?=^\t// Verbatim)').Value

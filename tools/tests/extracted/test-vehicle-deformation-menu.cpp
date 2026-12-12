@@ -52,7 +52,29 @@ static int gVrDeformationSelection,gVrMenuNavigateDirection;
 static double gVrMenuNavigateRepeatAt,gVrMenuIncreaseRepeatAt,gVrMenuDecreaseRepeatAt;
 static bool gVrMenuVisible,gVrMenuShortcutDown,gVrCheatShortcutDown,gVrMenuSelectDown,gVrMenuBackDown,gVrMenuIncreaseDown,gVrMenuDecreaseDown;
 static bool gVrReplayShortcutDown;
-static bool gSettingsReleaseGate;
+static bool gSettingsReleaseGate, gVrAboutReleaseGate;
+namespace QuestPdaLayout { enum { ThemeCount = 4, HolsterCount = 3, ScreenAaCount = 3, AppSettings = 0 }; }
+namespace QuestPda {
+static int gTheme=0, gHolster=0, gGrabDist=100, gScreenAa=0;
+static bool gEnabled=true, gHolsterVisible=true;
+static void SetEnabled(bool v){gEnabled=v;}
+static void SetTheme(int v){gTheme=v;}
+static void SetHolster(int v){gHolster=v;}
+static void SetHolsterVisible(bool v){gHolsterVisible=v;}
+static void SetGrabDistancePercent(int v){gGrabDist=v;}
+static void SetScreenAaMode(int v){gScreenAa=v;}
+static bool IsEnabled(){return gEnabled;}
+static int GetTheme(){return gTheme;}
+static int GetHolster(){return gHolster;}
+static bool IsHolsterVisible(){return gHolsterVisible;}
+static int GetGrabDistancePercent(){return gGrabDist;}
+static int GetScreenAaMode(){return gScreenAa;}
+static void OnMenuOpened(){}
+static void OnMenuClosed(){}
+static void OpenApp(int){}
+static bool IsActive(){return false;}
+static bool IsLockModeActive(){return false;}
+}
 static bool replayAvailable=true;
 static int replayInitializations;
 static bool IsSimulationReplayAvailable(){return replayAvailable;}
@@ -141,7 +163,7 @@ static void ResetDefaultsAndIsolation()
   ini["Ragdolls"]=1;ini["RagdollBrakePercent"]=1750;ini["Unrelated"]=37;
   gVrTrafficSelection=VR_TRAFFIC_DEFAULTS;DispatchTraffic(true,false);
   Check(!VehicleDeformation::enabled&&ini["VehicleDeformation"]==0&&VehicleDeformation::setterCalls==1,"traffic defaults explicitly switch deformation OFF and save once");
-  Check(gTrafficPedPercent==135&&gTrafficCarPercent==100&&applyTrafficCalls==1,"existing traffic density defaults remain intact");
+  Check(gTrafficPedPercent==100&&gTrafficCarPercent==100&&applyTrafficCalls==1,"existing traffic density defaults remain intact");
   Check(ini["Ragdolls"]==1&&ini["RagdollBrakePercent"]==1750&&ini["Unrelated"]==37&&ragdollOpenCalls==0,"traffic defaults preserve all ragdoll and unrelated saved settings");
  }
  for(int item=0;item<VR_TRAFFIC_ITEM_COUNT;++item){

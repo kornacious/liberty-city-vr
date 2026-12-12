@@ -18,7 +18,7 @@ static void WritePrivateProfileStringA(const char*,const char *key,const char *v
     saved[key]=std::atoi(value);++writes;
 }
 namespace OculusVR {
-static bool loaded=false,gHandsEnabled=true,gWeaponLaser=false,gHolsterHighlights=false,gManualReload=false,gGripLock=false,gPistolHoldToRepeat=false;
+static bool loaded=false,gHandsEnabled=true,gWeaponLaser=false,gHolsterHighlights=false,gManualReload=false,gGripLock=false,gPistolHoldToRepeat=false,gVirtualStock=false,gAimSmoothing=false;
 enum {SCOPE_AIM_OFF=0,VR_HAND_COUNT=2};
 static int gScopeAimMode=0,gManualReloadState[2];
 static const char *kSettingsPath="test.ini";
@@ -39,6 +39,7 @@ static const char *GetQuestScopeAimModeName(){return "OFF";}
 #include "pistol-fire-menu-map.inc"
 enum {VR_MENU_WIDTH=1024,VR_MENU_HEIGHT=768};
 static int gVrWeaponsSelection;
+static bool gVirtualStock=false, gAimSmoothing=false;
 struct Row {std::string text;int y,scale;bool selected;};
 static std::vector<Row> capturedRows;
 static void BeginFullVrMenuPage(const char*,const char*){capturedRows.clear();}

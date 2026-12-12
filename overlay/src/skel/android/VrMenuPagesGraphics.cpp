@@ -133,7 +133,7 @@ DrawQuestOptimizationsPage(void)
 	int visibleRow = 0;
 	for(int item=0;item<VR_OPT_ITEM_COUNT;++item){
 		if(item == VR_OPT_SIMULATION && !IsSimulationReplayAvailable()) continue;
-		DrawFullVrMenuRow(rows[item],144+visibleRow++*20,2,item==gVrOptimizationSelection,true,false,
+		DrawFullVrMenuRow(rows[item],168+visibleRow++*20,2,item==gVrOptimizationSelection,true,false,
 			item!=VR_OPT_BACK && item!=VR_OPT_SIMULATION, item==VR_OPT_SIMULATION);
 	}
 	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FOVEATION?"HARDWARE FOVEATION (FDM ON QUEST / VRS ON PCVR) - LIVE":
@@ -155,7 +155,7 @@ DrawQuestOptimizationsPage(void)
         gWorldLodMode==WorldLodPolicy::Off?"OFF HIDES SCENERY THAT HAS NO HIGH-DETAIL MODEL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"EARLIER SWITCHING; UNPAIRED DETAIL HIDDEN":
 		gWorldLodMode==WorldLodPolicy::Performance?"EARLIER WORLD LOD SWITCHING; DISTANT COVERAGE KEPT":
-		"ON PRESERVES THE CURRENT WORLD LOD DISTANCES",VR_MENU_WIDTH/2,618,2,240,178,48);
+		"ON PRESERVES THE CURRENT WORLD LOD DISTANCES",VR_MENU_WIDTH/2,668,2,240,178,48);
 }
 
 void

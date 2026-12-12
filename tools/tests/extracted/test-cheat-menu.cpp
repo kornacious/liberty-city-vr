@@ -8,7 +8,14 @@
 #include "../../../overlay/src/skel/android/VrWeaponCalibrationMenu.h"
 #include "../../../overlay/src/vr/QuestRadio.h"
 #include "../../../overlay/src/vr/QuestSpeedometer.h"
+#include "../../../overlay/src/core/QuestHudNotifications.h"
 namespace QuestRadio { void CloseEditor() {} }
+static constexpr int kHudNotificationCount = static_cast<int>(androidgame::HudNotification::Count);
+namespace QuestPda { enum { MenuRows = 8 }; }
+namespace QuestVehicleMirrors { enum { MenuRows = 6, FirstPlacementRow = 4, BackRow = 5 }; }
+enum { VR_CTRL_ROW_GRIP_THRESHOLD, VR_CTRL_ROW_STICK_DEADZONE, VR_CTRL_ROW_STICK_CURVE, VR_CTRL_ROW_HAPTIC_STRENGTH };
+struct VrControlsRow { int kind; };
+static void BuildVrControlsRows(std::vector<VrControlsRow> &) {}
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 
 template<class T> static T Min(T a, T b) { return a < b ? a : b; }

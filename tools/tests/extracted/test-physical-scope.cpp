@@ -5,10 +5,12 @@
 #include <limits>
 #include <cstring>
 #include "../../../librw/src/vulkan/PhysicalScopeMath.h"
+#include "../../../librw/src/vulkan/VehicleMirrorProjection.h"
 #include "../../../overlay/src/vr/QuestScopeLens.h"
 #include "../../../overlay/src/vr/QuestScopeZoom.h"
 
 using uint32 = uint32_t;
+using int32 = int32_t;
 using bool32 = int;
 using float32 = float;
 using VkPipeline = uint64_t;
@@ -22,10 +24,18 @@ static const uint32 VK_PIPELINE_BIND_POINT_GRAPHICS = 1;
 static const uint32 VK_SHADER_STAGE_VERTEX_BIT = 2;
 static const uint32 VK_SHADER_STAGE_FRAGMENT_BIT = 4;
 static const uint32 VK_INDEX_TYPE_UINT16 = 5;
-static const int nil = 0;
-static bool32 gScopeCapture, gScopeFrameValid;
+static const uint64_t VK_NULL_HANDLE = 0;
+#define nil nullptr
+enum { AUXILIARY_DRAW_MIRROR_HAND = 3, AUXILIARY_DRAW_VR_WEAPON = 4, AUXILIARY_DRAW_PDA_ONLY = 5, AUXILIARY_DRAW_EXCLUDE_PDA = 6 };
+static bool32 gScopeCapture, gScopeFrameValid, gMirrorHands, gPdaCameraCapture, gMirrorCollect;
+struct MirrorView { bool32 valid, refresh; float32 cullPlanes[6][4]; };
+static MirrorView gMirrorViews[3];
+static bool32 physicalScopeCaptureActive() { return gScopeCapture || gMirrorCollect || gPdaCameraCapture; }
 static int gScopeDrawRole;
-static struct { VkCommandBuffer frameCommands; bool32 wristPanelOffscreen; float worldToPlay[16]; } gvk;
+static struct { VkCommandBuffer frameCommands; bool32 wristPanelOffscreen; float worldToPlay[16]; uint64_t monoRenderPass; } gvk;
+static VkPipeline getMonoPipelineFor(VkPipeline p) { return p; }
+struct ScopeDraw;
+static std::vector<ScopeDraw> gPdaWeaponDraws, gMirrorHandDraws;
 struct Sphere { struct { float x,y,z; } center; float radius; };
 struct Atomic { Sphere sphere; const Sphere *getWorldBoundingSphere() const { return &sphere; } };
 bool32 capturePhysicalScopeDraw(VkPipeline, VkDescriptorSet, const PushConstants &,
@@ -71,7 +81,7 @@ static void setPhysicalScopeWanted(bool32 value) { wanted = value != 0; }
 #include "physical-scope-zoom.inc"
 
 struct CControllerState { int RightStickX, RightStickY; };
-namespace androidgame { struct PadInput { float rightStickY; }; }
+namespace androidgame { struct PadInput { float rightStickY=0, leftStickY=0; }; static bool VrSouthpawEnabled() { return false; } }
 static const int SCOPE_AIM_3D_PHYSICAL = 2;
 static int gScopeHand, gScopeAimMode, gScopeWeaponType;
 static float gPhysicalScopeZoom = QuestScopeZoom::Default;

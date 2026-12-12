@@ -7,9 +7,18 @@
 #include <vector>
 #include "VrRagdollSettings.h"
 #include "../../../overlay/src/skel/android/VrWeaponCalibrationMenu.h"
+#include "../../../overlay/src/core/QuestHudNotifications.h"
 #include "../../../overlay/src/vr/QuestRadio.h"
 #include "../../../overlay/src/vr/QuestSpeedometer.h"
+#include "../../../librw/src/vulkan/DebugVisualization.h"
 namespace QuestRadio { void CloseEditor() {} }
+static constexpr int kHudNotificationCount = static_cast<int>(androidgame::HudNotification::Count);
+namespace QuestPda { enum { MenuRows = 8 }; }
+namespace QuestVehicleMirrors { enum { MenuRows = 6, FirstPlacementRow = 4, BackRow = 5 }; }
+namespace VrCheatWeapons { inline int Count() { return 12; } }
+enum { VR_CTRL_ROW_GRIP_THRESHOLD, VR_CTRL_ROW_STICK_DEADZONE, VR_CTRL_ROW_STICK_CURVE, VR_CTRL_ROW_HAPTIC_STRENGTH };
+struct VrControlsRow { int kind; };
+static void BuildVrControlsRows(std::vector<VrControlsRow> &) {}
 static constexpr int SimulationReplayMenuRows=1;
 static int SpawnVehiclePageSize() { return 1; }
 

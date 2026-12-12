@@ -11,16 +11,18 @@ foreach($name in @('test-ragdoll.ps1','test-vehicle-seat-recenter.ps1','test-hea
  if(-not (Test-Path $runnerPath)){throw "Missing embedded native test runner: $name"}
  $runner=[IO.File]::ReadAllText($runnerPath)
  if($name -eq 'test-vehicle-seat-recenter.ps1'){
-  # Exercise the actual hand visibility predicate rather than a stub, alongside
+  # Ensure the runner extracts the real hand visibility predicate alongside
   # the production train policy, native exit handoff and renderer tracking code.
-  $marker='$handPolicy = [regex]::Match'
-  if(-not $runner.Contains($marker)){throw 'Seat runner hand-policy seam changed.'}
-  $extra=@'
+  if(-not $runner.Contains('AreTrackedHandsEnabled')){
+   $marker='$handPolicy = [regex]::Match'
+   if(-not $runner.Contains($marker)){throw 'Seat runner hand-policy seam changed.'}
+   $extra=@'
 $handEnabled = [regex]::Match($weapons, '(?m)^bool AreTrackedHandsEnabled\(\).*').Value
 if(-not $handEnabled){throw 'Missing production tracked-hands predicate.'}
 $code += 'namespace OculusVR {' + "`n" + $handEnabled + "`n}`n"
 '@
-  $runner=$runner.Replace($marker,$extra+"`n"+$marker)
+   $runner=$runner.Replace($marker,$extra+"`n"+$marker)
+  }
  }
  [IO.File]::WriteAllText((Join-Path $fixture $name),$runner)
 }

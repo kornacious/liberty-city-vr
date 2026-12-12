@@ -251,7 +251,7 @@ void CheckCoverage(float width,float height){
  }
 }
 '''
-checks = r'''&#32;
+checks = r'''
 int main(){
  CheckStereo();
  for(const char* name : {"loadsc0","mainsc1","mainsc2","splash2","splash3","loadsc24"})

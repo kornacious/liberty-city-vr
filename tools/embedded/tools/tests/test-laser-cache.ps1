@@ -42,10 +42,14 @@ $parts = [ordered]@{
     '@@PRODUCTION_INVALIDATION@@' = '(?s)void\s+InvalidateQuestWeaponLaserOverrides\(\)\s*\{.*?\n\}'
     '@@PRODUCTION_PUBLIC_API@@' = '(?s)bool\s+IsTrackedWeaponLaserEnabledForType\(.*?(?=bool IsTrackedScopeActive\(|static int \*\s+QuestCalibrationValue\()'
 }
+$masterFn = [regex]::Match($text, '(?m)^bool\s+IsTrackedWeaponLaserEnabled\(\)\s*\{[^\r\n]+\}').Value
+if (-not $masterFn) { throw 'Could not extract IsTrackedWeaponLaserEnabled() from QuestWeaponVR.cpp' }
 foreach ($part in $parts.GetEnumerator()) {
     $matches = [regex]::Matches($extractText, $part.Value)
     if ($matches.Count -ne 1) { throw "Expected exactly one production region: $($part.Key)" }
-    $template = $template.Replace($part.Key, $matches[0].Value)
+    $val = $matches[0].Value
+    if ($part.Key -eq '@@PRODUCTION_PUBLIC_API@@') { $val = $masterFn + "`n" + $val }
+    $template = $template.Replace($part.Key, $val)
 }
 if ($template.Contains('@@PRODUCTION_')) { throw 'Unexpanded production fixture marker.' }
 foreach ($hook in @('LoadSettings', 'PrepareForGameShutdown')) {

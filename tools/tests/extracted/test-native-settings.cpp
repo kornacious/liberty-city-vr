@@ -12,6 +12,26 @@
 #include "../../../overlay/src/skel/android/QuestSettingsMenu.h"
 #include "../../../overlay/src/vr/QuestRadio.h"
 #include "../../../overlay/src/vr/QuestSpeedometer.h"
+#include "../../../overlay/src/core/QuestVrLocalization.h"
+#include "../../../overlay/src/xr/VrControllerDiagram.h"
+namespace QuestVehicleMirrors { enum { FirstPlacementRow = 4, BackRow = 5 }; }
+#define nil nullptr
+struct RwRaster { int w, h; unsigned char pixels[64]; };
+struct RwTexture { RwRaster *raster; };
+enum { rwRASTERTYPETEXTURE = 4, rwRASTERFORMAT8888 = 0x0500, rwRASTERLOCKWRITE = 1, rwRASTERLOCKNOFETCH = 4, rwTEXTUREADDRESSCLAMP = 2 };
+static RwRaster gDiagRaster;
+static RwTexture gDiagTex{&gDiagRaster};
+static RwRaster *RwRasterCreate(int w, int h, int, int){ gDiagRaster.w=w; gDiagRaster.h=h; return &gDiagRaster; }
+static void RwRasterDestroy(RwRaster *){}
+static unsigned char *RwRasterLock(RwRaster *r, int, int){ return r->pixels; }
+static void RwRasterUnlock(RwRaster *){}
+static RwTexture *RwTextureCreate(RwRaster *r){ gDiagTex.raster=r; return &gDiagTex; }
+static void RwTextureSetFilterMode(RwTexture *, int){}
+static void RwTextureSetAddressing(RwTexture *, int){}
+namespace QuestVrLoc {
+const char *LookupExact(int, const std::string &){ return nullptr; }
+std::string Translate(int, const std::string &text){ return text; }
+}
 using wchar=char16_t;
 enum {FALSE=0,TRUE=1,FONT_HEADING=0,FONT_BANK=1,rwRENDERSTATEZTESTENABLE,
  rwRENDERSTATEZWRITEENABLE,rwRENDERSTATETEXTUREFILTER,rwRENDERSTATESRCBLEND,
@@ -31,10 +51,16 @@ struct Sprite {int id=0;void Draw(const CRect&r,const CRGBA&c){spriteDraws.push_
 static std::vector<int> menuSounds;
 static struct {void PlayFrontEndSound(int sound,int){menuSounds.push_back(sound);}} DMAudio;
 static std::vector<float> sliders;
-static struct {Sprite m_aMenuSprites[32],m_aFrontEndSprites[32];int m_nMenuFadeAlpha=0;int DisplaySlider(float,float,float,float,float,float progress){sliders.push_back(progress);return 0;}} FrontEndMenuManager;
+static struct {Sprite m_aMenuSprites[32],m_aFrontEndSprites[32];int m_nMenuFadeAlpha=0,m_PrefsLanguage=0;int DisplaySlider(float,float,float,float,float,float progress){sliders.push_back(progress);return 0;}} FrontEndMenuManager;
 struct Text {std::u16string value;float x,y,width;int font;float sx,sy;};
 static std::vector<Text> texts;
-namespace CSprite2d {void InitPerFrame(){} void DrawRect(const CRect&r,const CRGBA&){highlights.push_back(r);}}
+struct CSprite2d {
+ RwTexture *m_pTexture=nullptr;
+ static void InitPerFrame(){}
+ static void DrawRect(const CRect&r,const CRGBA&){highlights.push_back(r);}
+ void Draw(const CRect&r,const CRGBA&c){spriteDraws.push_back({0,r,c});}
+ void SetTexture(RwTexture*t){m_pTexture=t;}
+};
 namespace CFont {
 static float xscale,yscale;static bool right;static int font;
 void InitPerFrame(){} void SetAlphaFade(float){} void SetDropShadowPosition(int){}
