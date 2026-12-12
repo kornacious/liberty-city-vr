@@ -75,6 +75,8 @@ val questAsan = providers.gradleProperty("libertyvrAsan").orNull == "true"
 val questUbsan = providers.gradleProperty("libertyvrUbsan").orNull == "true"
 val questThinLto = providers.gradleProperty("libertyvrThinLto").orNull != "false"
 val questCompilerCache = providers.gradleProperty("libertyvrCompilerCache").orNull?.takeIf { it.isNotBlank() } ?: "AUTO"
+val questPgoMode = providers.gradleProperty("libertyvrPgoMode").orNull?.takeIf { it.isNotBlank() } ?: "OFF"
+val questPgoProfile = providers.gradleProperty("libertyvrPgoProfile").orNull?.trim() ?: ""
 val questUpdateCheck = providers.gradleProperty("libertyvrUpdateCheck").orNull == "true"
 
 // Developer tools require an explicit invocation: -PlibertyvrDevTools=true.
@@ -160,11 +162,15 @@ android {
 					"-DLIBERTYVR_UBSAN=${if (questUbsan) "ON" else "OFF"}",
 					"-DLIBERTYVR_THIN_LTO=${if (questThinLto) "ON" else "OFF"}",
 					"-DLIBERTYVR_COMPILER_CACHE=$questCompilerCache",
+					"-DLIBERTYVR_PGO_MODE=$questPgoMode",
 					"-DLIBERTYVR_ENABLE_UPDATE_CHECK=${if (questUpdateCheck) "ON" else "OFF"}",
 					"-DANDROID_STL=c++_shared",
 					// Legacy engine code requires both C++ runtime features.
 					"-DANDROID_CPP_FEATURES=exceptions rtti"
 				)
+				if (questPgoProfile.isNotEmpty()) {
+					arguments += "-DLIBERTYVR_PGO_PROFILE=$questPgoProfile"
+				}
 				cppFlags += listOf("-std=c++17")
 			}
 		}

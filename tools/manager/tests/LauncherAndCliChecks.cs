@@ -360,8 +360,11 @@ internal static class LauncherAndCliChecks
             Require(allOpts.ReleaseTag == "v0.9.11");
             Require(!allSettings.AllowToolDownloads);
 
-            var (pcvrOpts, _) = CliRunner.ParseBuildPcvrArgs(["--gpu-tests", "--audio-tests", "--render-debug", "--build-only"], baseSettings);
-            Require(pcvrOpts.PcvrGpuTests && pcvrOpts.PcvrAudioTests && pcvrOpts.PcvrBuildRenderDebug && pcvrOpts.PcvrBuildOnly);
+            var (pcvrOpts, pcvrSettings) = CliRunner.ParseBuildPcvrArgs(
+                ["--windows", "--gpu-tests", "--audio-tests", "--render-debug", "--build-only", "--workplace", Path.Combine(root, "pcvr-work"), "--repo", baseSettings.Repository],
+                baseSettings);
+            Require(pcvrOpts.Target == GameTarget.WindowsPcvr && pcvrOpts.PcvrGpuTests && pcvrOpts.PcvrAudioTests && pcvrOpts.PcvrBuildRenderDebug && pcvrOpts.PcvrBuildOnly);
+            Require(pcvrSettings.Workplace == Path.Combine(root, "pcvr-work") && pcvrSettings.Repository == baseSettings.Repository);
 
             var helpCode = await CliRunner.ExecuteAsync(["--help"], default);
             Require(helpCode == 0);

@@ -53,6 +53,11 @@ internal static class ReleaseInstallerChecks
             Require(ReleaseInstallers.Rid(GameTarget.WindowsPcvr) == "win-x64");
             Require(ReleaseInstallers.Rid(GameTarget.LinuxPcvr) == "linux-x64");
 
+            var nativePublishArgs = ReleaseInstallers.BuildDotnetPublishArgs("LibertySetup.csproj", "win-x64", "out", crossPublish: false);
+            Require(nativePublishArgs.Contains("-p:RestoreLockedMode=true") && nativePublishArgs.Contains("-p:PublishReadyToRun=true"));
+            var crossPublishArgs = ReleaseInstallers.BuildDotnetPublishArgs("LibertySetup.csproj", "win-x64", "out", crossPublish: true);
+            Require(crossPublishArgs.Contains("-p:RestoreLockedMode=true") && crossPublishArgs.Contains("-p:PublishReadyToRun=false"));
+
             var sample = Path.Combine(fixture, "Liberty-City-VR-v0.9.6-Windows-PCVR-x64.zip");
             File.WriteAllText(sample, "synthetic archive bytes");
             var hash = Digests.Sha256(sample).ToLowerInvariant();

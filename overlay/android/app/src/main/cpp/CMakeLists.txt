@@ -57,7 +57,7 @@ find_package(OpenXR REQUIRED CONFIG)
 include("${RE3_ROOT}/cmake/LibertyVulkan.cmake")
 libertyvr_apply_build_options(librw)
 libertyvr_resolve_thin_lto(_lcvr_android_thin_lto)
-message(STATUS "libertyvr: Android build options (version=${LIBERTYVR_VERSION_NAME}/${LIBERTYVR_VERSION_CODE}, ThinLTO=${_lcvr_android_thin_lto}, ThinLTOCache=${LIBERTYVR_THIN_LTO_CACHE}, PCH=${LIBERTYVR_PCH}, AndroidReleaseOpt=${LIBERTYVR_ANDROID_RELEASE_OPT}, ASan=${LIBERTYVR_ASAN}, UBSan=${LIBERTYVR_UBSAN})")
+message(STATUS "libertyvr: Android build options (version=${LIBERTYVR_VERSION_NAME}/${LIBERTYVR_VERSION_CODE}, ThinLTO=${_lcvr_android_thin_lto}, ThinLTOCache=${LIBERTYVR_THIN_LTO_CACHE}, PCH=${LIBERTYVR_PCH}, AndroidReleaseOpt=${LIBERTYVR_ANDROID_RELEASE_OPT}, PGO=${LIBERTYVR_PGO_MODE}, ASan=${LIBERTYVR_ASAN}, UBSan=${LIBERTYVR_UBSAN})")
 
 # ---------------------------------------------------------------------------
 # native_app_glue

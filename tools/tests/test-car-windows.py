@@ -161,7 +161,10 @@ with tempfile.TemporaryDirectory(prefix='lcvr-car-windows-') as temp:
         if not compiler:
             raise RuntimeError('Portable llvm-mingw x64 compiler not found; set LLVM_MINGW_ROOT or CXX.')
         exe=temp/'test.exe'
-        command=[compiler,'-std=c++17','-static-libgcc','-static-libstdc++',str(cpp),'-o',str(exe)]
+        if Path(compiler).name.lower() in ('cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'):
+            command=[compiler,'/nologo','/std:c++17','/EHsc','/utf-8',str(cpp),f'/Fe:{exe}']
+        else:
+            command=[compiler,'-std=c++17','-static-libgcc','-static-libstdc++',str(cpp),'-o',str(exe)]
     else:
         exe=temp/'test';command=[os.environ.get('CXX','c++'),'-std=c++17',str(cpp),'-o',str(exe)]
     subprocess.run(command,cwd=temp,env=env,check=True)

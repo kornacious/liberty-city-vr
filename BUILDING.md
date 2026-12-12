@@ -200,5 +200,20 @@ dotnet run --project tools/cli -c Release -- --privacy history
 The optional ASan Android shell wrapper is generated only in the private build
 from the manager resource. Player builds exclude it. Inspect APK packaging using
 the embedded `tools/tests/test-asan-apk.ps1` module (`-Apk`, optional `-ExpectAsan`).
+
+### Opt-in Profile-Guided Optimization (PGO)
+
+Android NDK and desktop Clang builds support opt-in Clang PGO (`LIBERTYVR_PGO_MODE=OFF` by default) layered on top of ThinLTO:
+
+1. **Generate an instrumented build**:
+   - Android (Gradle): `-PlibertyvrPgoMode=GEN -PlibertyvrPgoProfile=/sdcard/Android/data/com.libertyvr.quest/files/pgo`
+   - Desktop (CMake): `-DLIBERTYVR_PGO_MODE=GEN -DLIBERTYVR_PGO_PROFILE=/path/to/pgo-raw`
+2. **Exercise representative gameplay** (for example a matched simulation replay route) and merge the collected `.profraw` files with `llvm-profdata merge -output=libertyvr.profdata *.profraw`.
+3. **Rebuild with the merged profile**:
+   - Android (Gradle): `-PlibertyvrPgoMode=USE -PlibertyvrPgoProfile=/absolute/path/to/libertyvr.profdata`
+   - Desktop (CMake): `-DLIBERTYVR_PGO_MODE=USE -DLIBERTYVR_PGO_PROFILE=/absolute/path/to/libertyvr.profdata`
+
+Keep collected `.profraw` and `.profdata` files in your local workplace outside version control. Validate any PGO frame-time gains on actual target hardware using [BENCHMARKS.md](BENCHMARKS.md).
+
 No manager binary, APK, assembled tree, downloaded dependency or game file belongs
 in the source repository. See [RELEASING.md](RELEASING.md).

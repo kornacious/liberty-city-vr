@@ -270,6 +270,12 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         _ => throw new InvalidDataException("Select Windows PCVR or Linux PCVR for release installers.")
     };
 
+    internal static string[] BuildDotnetPublishArgs(string project, string rid, string destination, bool crossPublish) =>
+        ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
+            "-p:RestoreLockedMode=true",
+            $"-p:PublishReadyToRun={(crossPublish ? "false" : "true")}",
+            "-o", destination];
+
     public static string ArchiveName(string releaseTag, GameTarget target) => target switch
     {
         GameTarget.WindowsPcvr => $"Liberty-City-VR-{releaseTag}-Windows-PCVR-x64.zip",
@@ -584,10 +590,11 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         var launcherOutput = Paths.Child(staging, "launcher");
         var setupProject = Paths.Child(publishSource, "tools/setup/LibertySetup.csproj");
         var launcherProject = Paths.Child(publishSource, "tools/manager/LibertyVRLauncher.csproj");
-        log.Write($"Publishing self-contained LibertySetup and LibertyVRLauncher ({rid})...");
+        log.Write(crossWindows
+            ? $"Publishing self-contained LibertySetup and LibertyVRLauncher ({rid}, cross-OS publish without ReadyToRun)..."
+            : $"Publishing self-contained LibertySetup and LibertyVRLauncher ({rid}, ReadyToRun)...");
         foreach (var (project, destination) in new[] { (setupProject, setupOutput), (launcherProject, launcherOutput) })
-            await runner.Run(dotnet, ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
-                "-p:RestoreLockedMode=true", "-o", destination], token: token);
+            await runner.Run(dotnet, BuildDotnetPublishArgs(project, rid, destination, crossWindows), token: token);
         foreach (var file in Directory.EnumerateFiles(launcherOutput, "*", SearchOption.TopDirectoryOnly))
         {
             var name = Path.GetFileName(file);

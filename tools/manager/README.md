@@ -371,8 +371,8 @@ For example, build only with an already installed SDK:
 dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true
 dotnet test tools/manager/tests -c Release --no-build
 dotnet run --project tools/manager/tests -c Release -- --desktop
-dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -o out/launcher-windows
-dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o out/launcher-linux
+dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -p:PublishReadyToRun=true -o out/launcher-windows
+dotnet publish tools/manager/LibertyVRLauncher.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -p:PublishReadyToRun=true -o out/launcher-linux
 ```
 
 Published platform binaries do not need an installed .NET runtime. Building the

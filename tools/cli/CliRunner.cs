@@ -111,6 +111,8 @@ public static class CliRunner
             {
                 case "--windows": options.Target = GameTarget.WindowsPcvr; break;
                 case "--linux": options.Target = GameTarget.LinuxPcvr; break;
+                case "--workplace": settings.Workplace = Next(arg); break;
+                case "--repo": settings.Repository = Next(arg); break;
                 case "--build-only": options.PcvrBuildOnly = true; break;
                 case "--render-debug": options.PcvrBuildRenderDebug = true; break;
                 case "--gpu-tests": options.PcvrGpuTests = true; break;
@@ -198,7 +200,7 @@ public static class CliRunner
         {
             if (rest is ["--help"] or ["-h"])
             {
-                Console.WriteLine("Usage: LibertyCli build-pcvr [--windows|--linux] [--build-only] [--render-debug] [--gpu-tests] [--audio-tests] [--install-pc] [--install-xbox] [--xbox-iso PATH] [--game-dir PATH] [--shortcut] [--force-reinstall]");
+                Console.WriteLine("Usage: LibertyCli build-pcvr [--windows|--linux] [--build-only] [--workplace DIR] [--repo DIR] [--render-debug] [--gpu-tests] [--audio-tests] [--install-pc] [--install-xbox] [--xbox-iso PATH] [--game-dir PATH] [--shortcut] [--force-reinstall]");
                 return 0;
             }
             using var log = new PrivateLog();
