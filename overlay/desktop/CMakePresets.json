@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 1
+  },
+  "configurePresets": [
+    {
+      "name": "windows-pcvr-dev",
+      "displayName": "Windows PCVR Dev (Persistent Cache + llvm-mingw)",
+      "description": "Persistent development build reusing .thinlto-cache and sccache/ccache. Supply LIBERTYVR_RE3_ROOT and LLVM_MINGW_ROOT via environment or CMakeUserPresets.json.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../out/windows-pcvr-dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../cmake/llvm-mingw-x64.cmake",
+        "LIBERTYVR_DESKTOP_PREFIX": "${sourceDir}/../../.cache/desktop-deps/windows",
+        "LIBERTYVR_THIN_LTO": "OFF",
+        "LIBERTYVR_THIN_LTO_CACHE": "ON",
+        "LIBERTYVR_PCH": "ON",
+        "LIBERTYVR_BUILD_RENDER_DEBUG": "OFF",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "linux-pcvr-dev",
+      "displayName": "Linux PCVR Dev (Persistent Cache + Clang)",
+      "description": "Persistent Linux PCVR development build reusing .thinlto-cache and ccache/sccache.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../out/linux-pcvr-dev",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "LIBERTYVR_DESKTOP_PREFIX": "${sourceDir}/../../.cache/desktop-deps/linux",
+        "LIBERTYVR_THIN_LTO": "OFF",
+        "LIBERTYVR_THIN_LTO_CACHE": "ON",
+        "LIBERTYVR_PCH": "ON",
+        "LIBERTYVR_BUILD_RENDER_DEBUG": "OFF",
+        "BUILD_TESTING": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-pcvr-dev", "configurePreset": "windows-pcvr-dev" },
+    { "name": "linux-pcvr-dev", "configurePreset": "linux-pcvr-dev" }
+  ],
+  "testPresets": [
+    { "name": "windows-pcvr-dev", "configurePreset": "windows-pcvr-dev", "output": { "outputOnFailure": true }, "execution": { "jobs": 4 } },
+    { "name": "linux-pcvr-dev", "configurePreset": "linux-pcvr-dev", "output": { "outputOnFailure": true }, "execution": { "jobs": 4 } }
+  ]
+}

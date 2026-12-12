@@ -1,0 +1,54 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 1
+  },
+  "configurePresets": [
+    {
+      "name": "fuzz-tests",
+      "displayName": "Parser Fuzz Smoke Harnesses (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../out/fuzz-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "LIBERTYVR_THIN_LTO": "OFF"
+      }
+    },
+    {
+      "name": "fuzz-tests-mingw",
+      "displayName": "Parser Fuzz Smoke Harnesses (llvm-mingw UCRT x64)",
+      "inherits": "fuzz-tests",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../overlay/cmake/llvm-mingw-x64.cmake"
+      }
+    },
+    {
+      "name": "fuzz-tests-linux-asan",
+      "displayName": "Parser Fuzz Smoke Harnesses (Linux Clang ASan+UBSan)",
+      "inherits": "fuzz-tests",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "LIBERTYVR_ASAN": "ON",
+        "LIBERTYVR_UBSAN": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "fuzz-tests", "configurePreset": "fuzz-tests" },
+    { "name": "fuzz-tests-mingw", "configurePreset": "fuzz-tests-mingw" },
+    { "name": "fuzz-tests-linux-asan", "configurePreset": "fuzz-tests-linux-asan" }
+  ],
+  "testPresets": [
+    { "name": "fuzz-tests", "configurePreset": "fuzz-tests", "output": { "outputOnFailure": true }, "execution": { "jobs": 4 } },
+    { "name": "fuzz-tests-mingw", "configurePreset": "fuzz-tests-mingw", "output": { "outputOnFailure": true }, "execution": { "jobs": 4 } },
+    { "name": "fuzz-tests-linux-asan", "configurePreset": "fuzz-tests-linux-asan", "output": { "outputOnFailure": true }, "execution": { "jobs": 4 } }
+  ]
+}

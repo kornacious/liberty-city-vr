@@ -1,0 +1,36 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 1
+  },
+  "configurePresets": [
+    {
+      "name": "modelsets-tests",
+      "displayName": "Xbox Asset Converter Tests (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../out/modelsets-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "LIBERTYVR_THIN_LTO": "OFF"
+      }
+    },
+    {
+      "name": "modelsets-tests-mingw",
+      "displayName": "Xbox Asset Converter Tests (llvm-mingw UCRT x64)",
+      "inherits": "modelsets-tests",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../overlay/cmake/llvm-mingw-x64.cmake"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "modelsets-tests", "configurePreset": "modelsets-tests" },
+    { "name": "modelsets-tests-mingw", "configurePreset": "modelsets-tests-mingw" }
+  ],
+  "testPresets": [
+    { "name": "modelsets-tests", "configurePreset": "modelsets-tests", "output": { "outputOnFailure": true } },
+    { "name": "modelsets-tests-mingw", "configurePreset": "modelsets-tests-mingw", "output": { "outputOnFailure": true } }
+  ]
+}

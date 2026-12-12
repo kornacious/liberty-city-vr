@@ -27,9 +27,9 @@ CLI.bat test java                       # standalone Java provider/variant check
 CLI.bat test patches --re3 <re3-dir>    # patch-status + clean git apply check
 ```
 
-## 2. Direct CMake Presets (`tools/tests`)
+## 2. Direct CMake Presets
 
-`tools/tests/CMakePresets.json` provides portable presets (`host-tests`, `host-tests-mingw`, `host-tests-linux-asan`). Machine-local overrides belong in gitignored `tools/tests/CMakeUserPresets.json`.
+Portable `CMakePresets.json` files are provided for `tools/tests` (`host-tests*`), `tools/fuzz` (`fuzz-tests*`), `tools/modelsets` (`modelsets-tests*`), `tools/vehicle-editor` (`vehicle-editor-headless*`), and `overlay/desktop` (`windows-pcvr-dev`, `linux-pcvr-dev` for persistent cached PCVR builds). Machine-local overrides belong in gitignored `CMakeUserPresets.json`.
 
 ```text
 cmake -S tools/tests --preset host-tests

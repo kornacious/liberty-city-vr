@@ -1,0 +1,37 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 1
+  },
+  "configurePresets": [
+    {
+      "name": "vehicle-editor-headless",
+      "displayName": "Vehicle Editor Headless Tests (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../out/vehicle-editor-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "VEHICLE_EDITOR_HEADLESS": "ON",
+        "LIBERTYVR_THIN_LTO": "OFF"
+      }
+    },
+    {
+      "name": "vehicle-editor-headless-mingw",
+      "displayName": "Vehicle Editor Headless Tests (llvm-mingw UCRT x64)",
+      "inherits": "vehicle-editor-headless",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../overlay/cmake/llvm-mingw-x64.cmake"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "vehicle-editor-headless", "configurePreset": "vehicle-editor-headless" },
+    { "name": "vehicle-editor-headless-mingw", "configurePreset": "vehicle-editor-headless-mingw" }
+  ],
+  "testPresets": [
+    { "name": "vehicle-editor-headless", "configurePreset": "vehicle-editor-headless", "output": { "outputOnFailure": true } },
+    { "name": "vehicle-editor-headless-mingw", "configurePreset": "vehicle-editor-headless-mingw", "output": { "outputOnFailure": true } }
+  ]
+}
