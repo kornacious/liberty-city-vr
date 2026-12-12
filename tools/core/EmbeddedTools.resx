@@ -3333,8 +3333,13 @@ $sourcePath = Join-Path $sourceRoot 'skel\android\vrdebug.cpp'
 if (-not [string]::IsNullOrWhiteSpace($MenuSourcePath)) { $sourcePath = $MenuSourcePath }
 $headerPath = Join-Path $sourceRoot 'skel\android\VrCheatMenu.h'
 if (-not [string]::IsNullOrWhiteSpace($HeaderSourcePath)) { $headerPath = $HeaderSourcePath }
-$source = [IO.File]::ReadAllText($sourcePath)
-$source += "`n"+[IO.File]::ReadAllText((Join-Path (Split-Path -Parent $sourcePath) 'QuestSettingsMenu.h'))
+$vrDebugRaw = [IO.File]::ReadAllText($sourcePath)
+$vrDir = Split-Path -Parent $sourcePath
+$source = $vrDebugRaw
+foreach ($extra in @('VrDebugInternal.h', 'VrDebugCanvas.h', 'VrMenuPages.cpp', 'QuestSettingsMenu.h')) {
+    $extraPath = Join-Path $vrDir $extra
+    if (Test-Path -LiteralPath $extraPath) { $source += "`n" + [IO.File]::ReadAllText($extraPath) }
+}
 if ([string]::IsNullOrWhiteSpace($PadSourcePath)) { $PadSourcePath = Join-Path $sourceRoot 'core\Pad.cpp' }
 if (-not (Test-Path -LiteralPath $PadSourcePath)) {
     throw 'Pass -PadSourcePath with the assembled src/core/Pad.cpp when testing an overlay-only kit.'
@@ -3399,14 +3404,14 @@ foreach ($name in @(
     'CurrentMenuItemCount', 'CurrentMenuValueRepeats', 'ReturnFromRagdollMenu', 'ReturnFromDeformationMenu',
     'ReturnFromCurrentMenuPage', 'DrawQuestCheatPage', 'DrawQuestWeaponCalibrationPage'
 )) {
-    $match = [regex]::Match($source, '(?ms)^static [^\r\n]+\r?\n' + $name + '\(.*?^\}')
+    $match = [regex]::Match($source, '(?ms)^(?:static |inline )?[^\r\n;]+\r?\n' + $name + '\([^;]*?\{.*?^\}')
     if (-not $match.Success) { throw "Cannot extract production function: $name" }
     $functions.Add($match.Value)
 }
 $functionText = $functions -join "`r`n`r`n"
 $variables = @([regex]::Matches($functionText, '\bgVr\w*') | ForEach-Object { $_.Value } | Sort-Object -Unique)
 foreach ($variable in $variables) {
-    $match = [regex]::Match($source, '(?m)^static (?:int|bool|double|char) ' + $variable + '(?:\[\d+\])?(?:\s*=[^;]+)?;')
+    $match = [regex]::Match($vrDebugRaw, '(?m)^(?:static )?(?:int|bool|double|char) ' + $variable + '(?:\[\d+\])?(?:\s*=[^;]+)?;')
     if (-not $match.Success) { throw "Cannot extract variable: $variable" }
     $pieces.Add($match.Value)
 }
@@ -3860,9 +3865,10 @@ if([string]::IsNullOrWhiteSpace($MenuSourcePath)){
  $MenuSourcePath=Join-Path $StageRoot 'src/skel/android/vrdebug.cpp'
  if(-not(Test-Path -LiteralPath $MenuSourcePath)){$MenuSourcePath=Join-Path $StageRoot 'overlay/src/skel/android/vrdebug.cpp'}
 }
-$source=[IO.File]::ReadAllText($MenuSourcePath)
+$vrDir=Split-Path -Parent $MenuSourcePath
+$source=(@('vrdebug.cpp','VrDebugInternal.h','VrDebugCanvas.h','VrDebugCanvas.cpp','VrMenuPages.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
 function Definition([string]$text,[string]$name){
- $match=[regex]::Match($text,'(?ms)^static [^\r\n]+\r?\n'+$name+'\(.*?^\}')
+ $match=[regex]::Match($text,'(?ms)^(?:static |inline )?[^\r\n;]+\r?\n'+$name+'\([^;]*?\{.*?^\}')
  if(-not $match.Success){throw "Missing production function: $name"}
  return $match.Value
 }
@@ -3878,6 +3884,7 @@ $optimizationEnum=[regex]::Match($source,'(?ms)^enum eVrOptimizationMenuItem \{.
 if(-not $optimizationEnum.Success){throw 'Optimization item enum missing'}
 $pieces.Add($optimizationEnum.Value)
 $pieces.Add((Definition $source 'QuestCpuPerformanceModeName'))
+$pieces.Add('void BeginFullVrMenuPage(const char *heading, const char *subtitle = nullptr);')
 $pieces.Add((Definition $source 'BeginFullVrMenuPage'))
 $pieces.Add((Definition $source 'DrawFullVrMenuRow').Replace('DrawFullVrMenuRow(','DrawFullVrMenuRowNative('))
 $page=Definition $source 'DrawQuestGraphicsPage'
@@ -4045,15 +4052,17 @@ $fixtureTemplate = Join-Path $PSScriptRoot 'laser-cache-fixture.cpp.in'
 Assert-PlainPath $source
 Assert-PlainPath $fixtureTemplate
 $text = [IO.File]::ReadAllText($source)
+$calSource = Join-Path $KitRoot 'overlay\src\vr\QuestWeaponCalibration.cpp'
+$extractText = if (Test-Path -LiteralPath $calSource) { Assert-PlainPath $calSource; [IO.File]::ReadAllText($calSource) } else { $text }
 $template = [IO.File]::ReadAllText($fixtureTemplate)
 $parts = [ordered]@{
     '@@PRODUCTION_CACHE@@' = '(?s)struct WeaponLaserOverride\s*\{.*?static WeaponLaserOverride gWeaponLaserOverrides\[2\]\[WEAPONTYPE_TOTALWEAPONS\];'
     '@@PRODUCTION_READ_WRITE@@' = '(?s)static void\s+WeaponLaserSection\(.*?(?=static bool\s+CalibrationConfigured\()'
     '@@PRODUCTION_INVALIDATION@@' = '(?s)void\s+InvalidateQuestWeaponLaserOverrides\(\)\s*\{.*?\n\}'
-    '@@PRODUCTION_PUBLIC_API@@' = '(?s)bool\s+IsTrackedWeaponLaserEnabledForType\(.*?(?=bool IsTrackedScopeActive\()'
+    '@@PRODUCTION_PUBLIC_API@@' = '(?s)bool\s+IsTrackedWeaponLaserEnabledForType\(.*?(?=bool IsTrackedScopeActive\(|static int \*\s+QuestCalibrationValue\()'
 }
 foreach ($part in $parts.GetEnumerator()) {
-    $matches = [regex]::Matches($text, $part.Value)
+    $matches = [regex]::Matches($extractText, $part.Value)
     if ($matches.Count -ne 1) { throw "Expected exactly one production region: $($part.Key)" }
     $template = $template.Replace($part.Key, $matches[0].Value)
 }
@@ -4066,51 +4075,63 @@ foreach ($hook in @('LoadSettings', 'PrepareForGameShutdown')) {
 $menuPath = Join-Path $KitRoot 'overlay\src\skel\android\vrdebug.cpp'
 Assert-PlainPath $menuPath
 $menu = [IO.File]::ReadAllText($menuPath)
+$publicApiPath = Join-Path (Split-Path -Parent $menuPath) 'VrPublicApi.cpp'
+if (Test-Path -LiteralPath $publicApiPath) { $menu += "`n" + [IO.File]::ReadAllText($publicApiPath) }
 if ($menu -notmatch 'OculusVR::InvalidateQuestWeaponLaserOverrides\(\);') {
     throw 'The VR menu must invalidate cached overrides when it opens.'
 }
 
-$programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
-$vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-    throw 'Visual Studio 2022 or Build Tools with the Desktop development with C++ workload is required.'
+function Resolve-HostCxx([string[]]$SearchRoots) {
+    if (-not [string]::IsNullOrWhiteSpace($env:CXX) -and (Test-Path -LiteralPath $env:CXX -PathType Leaf)) {
+        return $env:CXX
+    }
+    $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'x86_64-w64-mingw32-clang++.exe' } else { 'x86_64-w64-mingw32-clang++' }
+    if (-not [string]::IsNullOrWhiteSpace($env:LLVM_MINGW_ROOT)) {
+        $cand = Join-Path (Join-Path $env:LLVM_MINGW_ROOT 'bin') $exe
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    foreach ($cmd in @('x86_64-w64-mingw32-clang++', 'clang++', 'g++', 'c++')) {
+        $found = Get-Command $cmd -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $toolDirs = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:SCCACHE_DIR)) {
+        $sccParent = Split-Path -Parent $env:SCCACHE_DIR
+        if ($sccParent) { $toolDirs.Add((Join-Path $sccParent '.tools')) }
+    }
+    foreach ($r in $SearchRoots) {
+        if ([string]::IsNullOrWhiteSpace($r)) { continue }
+        $p1 = Split-Path -Parent $r
+        $p2 = if ($p1) { Split-Path -Parent $p1 } else { $null }
+        if ($p1) { $toolDirs.Add((Join-Path $p1 'LCVRBuild\.tools')) }
+        if ($p2) { $toolDirs.Add((Join-Path $p2 'LCVRBuild\.tools')) }
+    }
+    $toolDirs.Add('C:\LCVRBuild\.tools')
+    foreach ($dir in ($toolDirs | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $match = Get-ChildItem -LiteralPath $dir -Directory -Filter 'llvm-mingw-*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path (Join-Path $_.FullName 'bin') $exe } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+        if ($match) { return $match }
+    }
+    throw 'Portable llvm-mingw x64 C++ compiler not found; set LLVM_MINGW_ROOT, CXX, or add clang++/g++ to PATH.'
 }
-$install = @(&amp; $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or [string]::IsNullOrWhiteSpace($install[0])) {
-    throw 'Cannot locate a Visual Studio installation with the x64 C++ tools.'
-}
-$toolchainRoot = Join-Path $install[0] 'VC\Tools\MSVC'
-$versions = @(Get-ChildItem -LiteralPath $toolchainRoot -Directory | Where-Object {
-    Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cl.exe') -PathType Leaf
-} | Sort-Object { [version]$_.Name } -Descending)
-if ($versions.Count -eq 0) { throw 'No x64-hosted MSVC compiler was found.' }
-$vc = $versions[0].FullName
-$compiler = Join-Path $vc 'bin\Hostx64\x64\cl.exe'
-$sdk = Join-Path $programFilesX86 'Windows Kits\10'
-$sdkRegistry = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue
-if ($sdkRegistry -and $sdkRegistry.PSObject.Properties.Name -contains 'KitsRoot10') {
-    $sdk = $sdkRegistry.KitsRoot10.TrimEnd('\')
-}
-$sdkVersions = @(Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory | Where-Object {
-    (Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt\stdlib.h') -PathType Leaf) -and
-    (Test-Path -LiteralPath (Join-Path $sdk ('Lib\' + $_.Name + '\um\x64\kernel32.lib')) -PathType Leaf)
-} | Sort-Object { [version]$_.Name } -Descending)
-if ($sdkVersions.Count -eq 0) { throw 'Windows 10/11 SDK headers and x64 libraries are required.' }
-$sdkVersion = $sdkVersions[0].Name
+$compiler = Resolve-HostCxx @($KitRoot, $PSScriptRoot)
+$isWin = $IsWindows -or $env:OS -eq 'Windows_NT'
 
 [void][IO.Directory]::CreateDirectory($OutDir)
 Assert-PlainPath $OutDir
 $fixture = Join-Path $OutDir 'laser_cache_test.cpp'
 [IO.File]::WriteAllText($fixture, $template, (New-Object Text.UTF8Encoding($false)))
-$exe = Join-Path $OutDir 'laser_cache_test.exe'
-$obj = Join-Path $OutDir 'laser_cache_test.obj'
-$compileOutput = &amp; $compiler /nologo /EHsc /W4 /WX /std:c++17 /MT /O2 `
-    ('/I' + (Join-Path $vc 'include')) `
-    ('/I' + (Join-Path $sdk ('Include\' + $sdkVersion + '\ucrt'))) `
-    $fixture ('/Fo' + $obj) ('/Fe' + $exe) /link `
-    ('/LIBPATH:' + (Join-Path $vc 'lib\x64')) `
-    ('/LIBPATH:' + (Join-Path $sdk ('Lib\' + $sdkVersion + '\ucrt\x64'))) `
-    ('/LIBPATH:' + (Join-Path $sdk ('Lib\' + $sdkVersion + '\um\x64'))) 2&gt;&amp;1
+$exe = Join-Path $OutDir ('laser_cache_test' + $(if ($isWin) { '.exe' } else { '' }))
+$compileArgs = [Collections.Generic.List[string]]::new()
+foreach ($a in @('-std=c++17', '-O2', '-DNOMINMAX', $fixture, '-o', $exe)) { $compileArgs.Add($a) }
+if ($isWin) {
+    foreach ($a in @('-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic')) { $compileArgs.Add($a) }
+}
+$compileOutput = &amp; $compiler @compileArgs 2&gt;&amp;1
 $compileCode = $LASTEXITCODE
 $compileOutput | ForEach-Object { Write-Host $_ }
 if ($compileCode -ne 0) { throw "Host fixture compilation failed: $compileCode" }
@@ -4127,12 +4148,13 @@ Write-Host 'Only the host fixture was compiled and run; no game, headset or shar
 import argparse
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('stage_root', type=pathlib.Path)
-parser.add_argument('--cxx', default='g++')
+parser.add_argument('--cxx', default=None)
 args = parser.parse_args()
 source = (args.stage_root / 'src/core/main.cpp').read_text()
 helper = source[source.index('static void\nDrawQuestLoadingArtwork('):source.index('\nvoid\nDoFade(void)')]
@@ -4374,7 +4396,7 @@ void CheckCoverage(float width,float height){
  }
 }
 '''
-checks = r'''&#32;
+checks = r'''&amp;#32;
 int main(){
  CheckStereo();
  for(const char* name : {"loadsc0","mainsc1","mainsc2","splash2","splash3","loadsc24"})
@@ -4412,23 +4434,44 @@ int main(){
  puts("PASS: 10240 production fade cases, 48 screen corners and cyan texture selection/cache: native aspect, no cropping, artwork/background group opacity, blend-state restoration and scope reset");
 }
 '''
+def resolve_cxx(requested):
+    if requested and requested != 'msvc':
+        return requested
+    if os.name == 'nt':
+        cxx = os.environ.get('CXX')
+        if cxx and pathlib.Path(cxx).is_file():
+            return cxx
+        mingw = os.environ.get('LLVM_MINGW_ROOT')
+        if mingw:
+            cand = pathlib.Path(mingw) / 'bin/x86_64-w64-mingw32-clang++.exe'
+            if cand.is_file():
+                return str(cand)
+        found = shutil.which('x86_64-w64-mingw32-clang++') or shutil.which('clang++') or shutil.which('g++')
+        if found:
+            return found
+        bases = [pathlib.Path('C:/LCVRBuild/.tools')]
+        scc = os.environ.get('SCCACHE_DIR')
+        if scc:
+            bases.insert(0, pathlib.Path(scc).parent / '.tools')
+        for parent in [args.stage_root.resolve().parent, pathlib.Path(__file__).resolve().parents[2].parent]:
+            bases.append(parent / 'LCVRBuild/.tools')
+        for base in bases:
+            if base.is_dir():
+                matches = sorted(base.glob('llvm-mingw-*/bin/x86_64-w64-mingw32-clang++.exe'), reverse=True)
+                if matches:
+                    return str(matches[0])
+        raise RuntimeError('Portable llvm-mingw x64 compiler not found; set LLVM_MINGW_ROOT, CXX, or pass --cxx.')
+    return os.environ.get('CXX') or shutil.which('c++') or shutil.which('clang++') or shutil.which('g++') or 'g++'
+
 with tempfile.TemporaryDirectory(prefix='liberty-loading-') as tmp:
     cpp = pathlib.Path(tmp) / 'loading.cpp'
-    exe = pathlib.Path(tmp) / 'loading-test'
+    exe = pathlib.Path(tmp) / ('loading-test.exe' if os.name == 'nt' else 'loading-test')
     cpp.write_text(plane_header + adapter + loader + helper + fade + matrix + checks)
-    if args.cxx == 'msvc':
-        vswhere = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
-        install = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], text=True).strip()
-        vc = max((pathlib.Path(install) / 'VC/Tools/MSVC').iterdir(), key=lambda p: tuple(map(int, p.name.split('.'))))
-        sdk = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Windows Kits/10'
-        version = max((sdk / 'Include').iterdir(), key=lambda p: tuple(map(int, p.name.split('.')))).name
-        env = os.environ.copy()
-        env['INCLUDE'] = ';'.join(map(str, [vc/'include', sdk/'Include'/version/'ucrt', sdk/'Include'/version/'um', sdk/'Include'/version/'shared']))
-        env['LIB'] = ';'.join(map(str, [vc/'lib/x64', sdk/'Lib'/version/'ucrt/x64', sdk/'Lib'/version/'um/x64']))
-        exe = exe.with_suffix('.exe')
-        subprocess.run([str(vc/'bin/Hostx64/x64/cl.exe'), '/nologo', '/EHsc', '/std:c++17', '/MT', '/O2', str(cpp), '/Fo'+str(cpp.with_suffix('.obj')), '/Fe'+str(exe)], env=env, check=True)
-    else:
-        subprocess.run([args.cxx, '-std=c++17', '-O2', str(cpp), '-o', str(exe)], check=True)
+    cxx = resolve_cxx(args.cxx)
+    cmd = [cxx, '-std=c++17', '-O2', str(cpp), '-o', str(exe)]
+    if os.name == 'nt':
+        cmd.extend(['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic'])
+    subprocess.run(cmd, check=True)
     subprocess.run([str(exe)], check=True)
 </value>
   </data>
@@ -4582,24 +4625,52 @@ if(Test-Path -LiteralPath $OutDir){throw 'Choose a new output directory.'}
 [void][IO.Directory]::CreateDirectory($OutDir)
 Copy-Item -LiteralPath (Join-Path $StageRoot 'src/core/Crime.h') -Destination (Join-Path $OutDir 'Crime.h')
 Copy-Item -LiteralPath (Join-Path $StageRoot 'src/core/Wanted.h') -Destination (Join-Path $OutDir 'Wanted.h')
-$pf=[Environment]::GetFolderPath('ProgramFilesX86')
-$vswhere=Join-Path $pf 'Microsoft Visual Studio/Installer/vswhere.exe'
-$install=@(&amp; $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-if($LASTEXITCODE -ne 0 -or $install.Count -ne 1){throw 'MSVC tools not found.'}
-$vc=@(Get-ChildItem -LiteralPath (Join-Path $install[0] 'VC/Tools/MSVC') -Directory|Sort-Object {[version]$_.Name} -Descending)[0].FullName
-$sdk=Join-Path $pf 'Windows Kits/10'
-$registry=Get-ItemProperty -LiteralPath 'HKLM:/SOFTWARE/Microsoft/Windows Kits/Installed Roots' -ErrorAction SilentlyContinue
-if($registry -and $registry.PSObject.Properties.Name -contains 'KitsRoot10'){$sdk=$registry.KitsRoot10.TrimEnd('\')}
-$sdkVersion=@(Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory|Where-Object {Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt/stdlib.h')}|Sort-Object {[version]$_.Name} -Descending)[0].Name
-$compiler=Join-Path $vc 'bin/Hostx64/x64/cl.exe'
-$exe=Join-Path $OutDir 'test-never-wanted.exe'
-&amp; $compiler /nologo /EHsc /W4 /WX /std:c++17 /MT /O2 `
-    ('/I'+$PSScriptRoot) ('/I'+$OutDir) ('/I'+(Join-Path $vc 'include')) `
-    ('/I'+(Join-Path $sdk ('Include/'+$sdkVersion+'/ucrt'))) `
-    (Join-Path $PSScriptRoot 'test-never-wanted.cpp') ('/Fo'+(Join-Path $OutDir 'test-never-wanted.obj')) ('/Fe'+$exe) /link `
-    ('/LIBPATH:'+(Join-Path $vc 'lib/x64')) `
-    ('/LIBPATH:'+(Join-Path $sdk ('Lib/'+$sdkVersion+'/ucrt/x64'))) `
-    ('/LIBPATH:'+(Join-Path $sdk ('Lib/'+$sdkVersion+'/um/x64')))
+function Resolve-HostCxx([string[]]$SearchRoots) {
+    if (-not [string]::IsNullOrWhiteSpace($env:CXX) -and (Test-Path -LiteralPath $env:CXX -PathType Leaf)) {
+        return $env:CXX
+    }
+    $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'x86_64-w64-mingw32-clang++.exe' } else { 'x86_64-w64-mingw32-clang++' }
+    if (-not [string]::IsNullOrWhiteSpace($env:LLVM_MINGW_ROOT)) {
+        $cand = Join-Path (Join-Path $env:LLVM_MINGW_ROOT 'bin') $exe
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    foreach ($cmd in @('x86_64-w64-mingw32-clang++', 'clang++', 'g++', 'c++')) {
+        $found = Get-Command $cmd -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $toolDirs = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:SCCACHE_DIR)) {
+        $sccParent = Split-Path -Parent $env:SCCACHE_DIR
+        if ($sccParent) { $toolDirs.Add((Join-Path $sccParent '.tools')) }
+    }
+    foreach ($r in $SearchRoots) {
+        if ([string]::IsNullOrWhiteSpace($r)) { continue }
+        $p1 = Split-Path -Parent $r
+        $p2 = if ($p1) { Split-Path -Parent $p1 } else { $null }
+        if ($p1) { $toolDirs.Add((Join-Path $p1 'LCVRBuild\.tools')) }
+        if ($p2) { $toolDirs.Add((Join-Path $p2 'LCVRBuild\.tools')) }
+    }
+    $toolDirs.Add('C:\LCVRBuild\.tools')
+    foreach ($dir in ($toolDirs | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $match = Get-ChildItem -LiteralPath $dir -Directory -Filter 'llvm-mingw-*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path (Join-Path $_.FullName 'bin') $exe } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+        if ($match) { return $match }
+    }
+    throw 'Portable llvm-mingw x64 C++ compiler not found; set LLVM_MINGW_ROOT, CXX, or add clang++/g++ to PATH.'
+}
+$compiler = Resolve-HostCxx @($StageRoot, $PSScriptRoot)
+$isWin = $IsWindows -or $env:OS -eq 'Windows_NT'
+$exe = Join-Path $OutDir ('test-never-wanted' + $(if ($isWin) { '.exe' } else { '' }))
+$compileArgs = [Collections.Generic.List[string]]::new()
+foreach ($a in @('-std=c++17', '-O2', '-DNOMINMAX', '-I', $PSScriptRoot, '-I', $OutDir, (Join-Path $PSScriptRoot 'test-never-wanted.cpp'), '-o', $exe)) { $compileArgs.Add($a) }
+if ($isWin) {
+    foreach ($a in @('-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic')) { $compileArgs.Add($a) }
+}
+&amp; $compiler @compileArgs
 if($LASTEXITCODE -ne 0){throw 'Never-wanted fixture compilation failed.'}
 &amp; $exe
 if($LASTEXITCODE -ne 0){throw 'Never-wanted fixture failed.'}
@@ -5151,7 +5222,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Performance capture host regression failed.' }
 )
 $ErrorActionPreference = 'Stop'
 $device = [IO.File]::ReadAllText((Join-Path $KitRoot 'librw/src/vulkan/vkdevice.cpp'))
+$auxPath = Join-Path $KitRoot 'librw/src/vulkan/vkauxiliary.cpp'
+if (Test-Path -LiteralPath $auxPath) { $device += "`n" + [IO.File]::ReadAllText($auxPath) }
 $debug = [IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/skel/android/vrdebug.cpp'))
+$publicApi = Join-Path $KitRoot 'overlay/src/skel/android/VrPublicApi.cpp'
+if (Test-Path -LiteralPath $publicApi) { $debug += "`n" + [IO.File]::ReadAllText($publicApi) }
 $weapons = [IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/vr/QuestWeaponVR.cpp'))
 function Extract([string]$source, [string]$pattern) {
     $match = [regex]::Match($source, $pattern)
@@ -5781,8 +5856,13 @@ if (-not (Test-Path -LiteralPath $sourcePath)) {
 }
 $headerPath = Join-Path (Split-Path -Parent $sourcePath) 'VrCheatMenu.h'
 if (-not [string]::IsNullOrWhiteSpace($MenuSourcePath)) { $sourcePath = $MenuSourcePath }
-$source = [IO.File]::ReadAllText($sourcePath)
-$source += "`n"+[IO.File]::ReadAllText((Join-Path (Split-Path -Parent $sourcePath) 'QuestSettingsMenu.h'))
+$vrDebugRaw = [IO.File]::ReadAllText($sourcePath)
+$vrDir = Split-Path -Parent $sourcePath
+$source = $vrDebugRaw
+foreach ($extra in @('VrDebugInternal.h', 'VrDebugCanvas.h', 'VrDebugCanvas.cpp', 'VrMenuPages.cpp', 'VrSettingsPersistence.cpp', 'QuestSettingsMenu.h')) {
+    $extraPath = Join-Path $vrDir $extra
+    if (Test-Path -LiteralPath $extraPath) { $source += "`n" + [IO.File]::ReadAllText($extraPath) }
+}
 $pieces = [Collections.Generic.List[string]]::new()
 $pieces.Add('#include "../../overlay/src/core/QuestGameSettings.h"')
 $headPath=Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $sourcePath))) 'peds/QuestHeadCalibration.h'
@@ -5811,14 +5891,14 @@ foreach ($name in @(
     'CurrentMenuSelection', 'CurrentMenuItemCount', 'CurrentMenuValueRepeats',
     'ReturnFromCurrentMenuPage', 'DrawQuestRagdollPage'
 )) {
-    $match = [regex]::Match($source, '(?ms)^static [^\r\n]+\r?\n' + $name + '\(.*?^\}')
+    $match = [regex]::Match($source, '(?ms)^(?:static |inline )?[^\r\n;]+\r?\n' + $name + '\([^;]*?\{.*?^\}')
     if (-not $match.Success) { throw "Cannot extract production menu function: $name" }
     $functions.Add($match.Value)
 }
 $functionText = $functions -join "`r`n`r`n"
 $variables = @([regex]::Matches($functionText, '\bg(?:Vr|Ragdolls)\w*') | ForEach-Object { $_.Value } | Sort-Object -Unique)
 foreach ($variable in $variables) {
-    $match = [regex]::Match($source, '(?m)^static (?:int|bool|double|char) ' + $variable + '(?:\[\d+\])?(?:\s*=[^;]+)?;')
+    $match = [regex]::Match($vrDebugRaw, '(?m)^(?:static )?(?:int|bool|double|char) ' + $variable + '(?:\[\d+\])?(?:\s*=[^;]+)?;')
     if (-not $match.Success) { throw "Cannot extract production menu variable: $variable" }
     $pieces.Add($match.Value)
 }
@@ -6059,49 +6139,61 @@ if (-not (Test-Path -LiteralPath (Join-Path $physicsDir 'VrRagdollPhysics.h'))) 
 if (-not (Test-Path -LiteralPath (Join-Path $physicsDir 'VrRagdollPhysics.h'))) {
     throw 'Cannot locate the production VrRagdollPhysics.h header.'
 }
-$programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
-$vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-    throw 'Visual Studio 2022 or Build Tools with the Desktop development with C++ workload is required.'
+function Resolve-HostCxx([string[]]$SearchRoots) {
+    if (-not [string]::IsNullOrWhiteSpace($env:CXX) -and (Test-Path -LiteralPath $env:CXX -PathType Leaf)) {
+        return $env:CXX
+    }
+    $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'x86_64-w64-mingw32-clang++.exe' } else { 'x86_64-w64-mingw32-clang++' }
+    if (-not [string]::IsNullOrWhiteSpace($env:LLVM_MINGW_ROOT)) {
+        $cand = Join-Path (Join-Path $env:LLVM_MINGW_ROOT 'bin') $exe
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    foreach ($cmd in @('x86_64-w64-mingw32-clang++', 'clang++', 'g++', 'c++')) {
+        $found = Get-Command $cmd -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $toolDirs = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:SCCACHE_DIR)) {
+        $sccParent = Split-Path -Parent $env:SCCACHE_DIR
+        if ($sccParent) { $toolDirs.Add((Join-Path $sccParent '.tools')) }
+    }
+    foreach ($r in $SearchRoots) {
+        if ([string]::IsNullOrWhiteSpace($r)) { continue }
+        $p1 = Split-Path -Parent $r
+        $p2 = if ($p1) { Split-Path -Parent $p1 } else { $null }
+        if ($p1) { $toolDirs.Add((Join-Path $p1 'LCVRBuild\.tools')) }
+        if ($p2) { $toolDirs.Add((Join-Path $p2 'LCVRBuild\.tools')) }
+    }
+    $toolDirs.Add('C:\LCVRBuild\.tools')
+    foreach ($dir in ($toolDirs | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $match = Get-ChildItem -LiteralPath $dir -Directory -Filter 'llvm-mingw-*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path (Join-Path $_.FullName 'bin') $exe } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+        if ($match) { return $match }
+    }
+    throw 'Portable llvm-mingw x64 C++ compiler not found; set LLVM_MINGW_ROOT, CXX, or add clang++/g++ to PATH.'
 }
-$install = @(&amp; $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or [string]::IsNullOrWhiteSpace($install[0])) {
-    throw 'Cannot locate a Visual Studio installation with the x64 C++ tools.'
-}
-$toolchainRoot = Join-Path $install[0] 'VC\Tools\MSVC'
-$versions = @(Get-ChildItem -LiteralPath $toolchainRoot -Directory | Where-Object {
-    Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cl.exe') -PathType Leaf
-} | Sort-Object { [version]$_.Name } -Descending)
-if ($versions.Count -eq 0) { throw 'No x64-hosted MSVC compiler was found.' }
-$vc = $versions[0].FullName
-$compiler = Join-Path $vc 'bin\Hostx64\x64\cl.exe'
-$sdk = Join-Path $programFilesX86 'Windows Kits\10'
-$sdkRegistry = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -ErrorAction SilentlyContinue
-if ($sdkRegistry -and $sdkRegistry.PSObject.Properties.Name -contains 'KitsRoot10') {
-    $sdk = $sdkRegistry.KitsRoot10.TrimEnd('\')
-}
-$sdkVersions = @(Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory | Where-Object {
-    (Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt\stdlib.h') -PathType Leaf) -and
-    (Test-Path -LiteralPath (Join-Path $sdk ('Lib\' + $_.Name + '\um\x64\kernel32.lib')) -PathType Leaf)
-} | Sort-Object { [version]$_.Name } -Descending)
-if ($sdkVersions.Count -eq 0) { throw 'Windows 10/11 SDK headers and x64 libraries are required.' }
-$sdkVersion = $sdkVersions[0].Name
+$compiler = Resolve-HostCxx @($KitRoot, $PSScriptRoot)
+$isWin = $IsWindows -or $env:OS -eq 'Windows_NT'
+$extraIncludes = @($physicsDir, $PSScriptRoot, (Join-Path $KitRoot 'librw/src'), (Join-Path $KitRoot 'overlay/src/core'), (Join-Path $KitRoot 'overlay/src/xr'), (Join-Path $KitRoot 'src/core'), (Join-Path $KitRoot 'src/xr')) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -Unique
 
 [void][IO.Directory]::CreateDirectory($OutDir)
 foreach ($sourceName in $Sources) {
     $source = Join-Path $PSScriptRoot $sourceName
     $stem = [IO.Path]::GetFileNameWithoutExtension($sourceName)
-    $exe = Join-Path $OutDir ($stem + '.exe')
-    $obj = Join-Path $OutDir ($stem + '.obj')
-    &amp; $compiler /nologo /EHsc /W4 /WX /std:c++17 /MT /O2 `
-        ('/I' + $physicsDir) ('/I' + $PSScriptRoot) `
-        ('/I' + (Join-Path $KitRoot 'librw/src')) `
-        ('/I' + (Join-Path $vc 'include')) `
-        ('/I' + (Join-Path $sdk ('Include\' + $sdkVersion + '\ucrt'))) `
-        $source ('/Fo' + $obj) ('/Fe' + $exe) /link `
-        ('/LIBPATH:' + (Join-Path $vc 'lib\x64')) `
-        ('/LIBPATH:' + (Join-Path $sdk ('Lib\' + $sdkVersion + '\ucrt\x64'))) `
-        ('/LIBPATH:' + (Join-Path $sdk ('Lib\' + $sdkVersion + '\um\x64')))
+    $exe = Join-Path $OutDir ($stem + $(if ($isWin) { '.exe' } else { '' }))
+    $compileArgs = [Collections.Generic.List[string]]::new()
+    foreach ($a in @('-std=c++17', '-O2', '-DNOMINMAX')) { $compileArgs.Add($a) }
+    foreach ($inc in $extraIncludes) { $compileArgs.Add('-I'); $compileArgs.Add($inc) }
+    $compileArgs.Add($source)
+    $compileArgs.Add('-o'); $compileArgs.Add($exe)
+    if ($isWin) {
+        foreach ($a in @('-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic')) { $compileArgs.Add($a) }
+    }
+    &amp; $compiler @compileArgs
     if ($LASTEXITCODE -ne 0) { throw "Host compilation failed: $sourceName ($LASTEXITCODE)" }
     &amp; $exe
     if ($LASTEXITCODE -ne 0) { throw "Host fixture failed: $sourceName ($LASTEXITCODE)" }
@@ -6198,10 +6290,14 @@ $runtime=[IO.File]::ReadAllText((Join-Path $StageRoot 'src/vehicles/SimulationRe
 $runtime=[regex]::Replace($runtime,'(?m)^#include "[^\r\n]+"\r?\n','')
 $runtime=[regex]::Replace($runtime,'(?m)^#include &lt;dirent.h&gt;\r?\n','')
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'simulation-replay-runtime.inc'),$runtime,[Text.UTF8Encoding]::new($false))
-$menu=[IO.File]::ReadAllText((Join-Path $StageRoot 'src/skel/android/vrdebug.cpp'))
-$pieces=@()
+$vrDir=Join-Path $StageRoot 'src/skel/android'
+$menu=(@('vrdebug.cpp','VrDebugCanvas.cpp','VrMenuPages.cpp','VrPublicApi.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
+$pieces=@(
+    'void BeginFullVrMenuPage(const char *heading, const char *subtitle = nil);',
+    'void DrawFullVrMenuRow(const char *text, int y, int scale, bool selected, bool available = true, bool warning = false, bool positive = false, bool highlight = false);'
+)
 foreach($name in @('BeginFullVrMenuPage','DrawFullVrMenuRow','DrawQuestSimulationPage')){
-    $definition=[regex]::Match($menu,'(?ms)^static [^\r\n]+\r?\n'+$name+'\(.*?^\}')
+    $definition=[regex]::Match($menu,'(?ms)^(?:static |inline )?[^\r\n;]+\r?\n'+$name+'\([^;]*?\{.*?^\}')
     if(-not$definition.Success){throw "Missing replay menu function: $name"}
     $pieces+=$definition.Value
 }
@@ -6575,7 +6671,8 @@ if ([string]::IsNullOrWhiteSpace($MenuSourcePath)) {
  $MenuSourcePath=Join-Path $StageRoot 'src\skel\android\vrdebug.cpp'
  if (-not (Test-Path -LiteralPath $MenuSourcePath)) { $MenuSourcePath=Join-Path $StageRoot 'overlay\src\skel\android\vrdebug.cpp' }
 }
-$source=[IO.File]::ReadAllText($MenuSourcePath)
+$vrDir=Split-Path -Parent $MenuSourcePath
+$source=(@('vrdebug.cpp','VrDebugInternal.h','VrDebugCanvas.h','VrDebugCanvas.cpp','VrMenuPages.cpp','VrSettingsPersistence.cpp','VrPublicApi.cpp')|ForEach-Object{$p=Join-Path $vrDir $_;if(Test-Path -LiteralPath $p){[IO.File]::ReadAllText($p)}})-join "`n"
 function Definition([string]$text,[string]$pattern) {
  $match=[regex]::Match($text,$pattern)
  if (-not $match.Success) { throw "Missing source definition: $pattern" }
@@ -6594,9 +6691,9 @@ foreach ($pattern in @('(?ms)^enum eVrTrafficMenuItem \{.*?^\};','(?ms)^enum eVr
  $pieces.Add($match.Value)
 }
 foreach ($name in @('SaveVrInteger','LoadVehicleDeformationSettings','MenuRepeatPulse','ResetMenuNavigationRepeat','OpenDeformationMenu','ReturnFromDeformationMenu','SaveDeformationTuning','AdjustDeformationMenuValue','DrawQuestDeformationPage')) {
- $pieces.Add((Definition $source ('(?m)^static (?:void|bool)\s+'+$name+'\([^)]*\)\s*\{')))
+ $pieces.Add((Definition $source ('(?m)^(?:static )?(?:void|bool)\s+'+$name+'\([^)]*\)\s*\{')))
 }
-$loader=Definition $source '(?m)^static void\s+LoadVrSettings\(void\)\s*\{'
+$loader=Definition $source '(?m)^(?:static )?void\s+LoadVrSettings\(void\)\s*\{'
 if (-not [regex]::IsMatch($loader,'(?s)if\(gVrSettingsLoaded\)\{.*?return;\s*\}.*LoadVehicleDeformationSettings\(\);.*gVrSettingsLoaded = true;')) {
  throw 'Deformation setting must load through the existing once-only settings path.'
 }
@@ -6624,7 +6721,7 @@ $pieces.Add((Definition $source '(?m)^bool\s+VrMenuConsumesInput\(void\)\s*\{'))
 $repeat=[regex]::Match($source,'(?s)if\(gVrMenuPage == VR_MENU_PAGE_TRAFFIC\)\s*(return[^;]+;)')
 if (-not $repeat.Success) {throw 'Missing traffic repeat predicate.'}
 $pieces.Add('static bool TrafficValueRepeats() {'+$repeat.Groups[1].Value+'}')
-$draw=Definition $source '(?m)^static void\s+DrawQuestTrafficPage\(void\)\s*\{'
+$draw=Definition $source '(?m)^(?:static )?void\s+DrawQuestTrafficPage\(void\)\s*\{'
 $rowsEnd=$draw.IndexOf("`tchar status[112];")
 if ($rowsEnd -lt 0) {throw 'Missing traffic status boundary.'}
 $pieces.Add($draw.Substring(0,$rowsEnd)+'}')
@@ -6649,24 +6746,52 @@ $header=[IO.Path]::GetFullPath($header)
 $OutDir=[IO.Path]::GetFullPath($OutDir)
 if(Test-Path -LiteralPath $OutDir){throw 'Choose a new output directory.'}
 [void][IO.Directory]::CreateDirectory($OutDir)
-$pf=[Environment]::GetFolderPath('ProgramFilesX86')
-$vswhere=Join-Path $pf 'Microsoft Visual Studio/Installer/vswhere.exe'
-$install=@(&amp; $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-if($LASTEXITCODE -ne 0 -or $install.Count -ne 1){throw 'MSVC tools not found.'}
-$vc=@(Get-ChildItem -LiteralPath (Join-Path $install[0] 'VC/Tools/MSVC') -Directory|Sort-Object {[version]$_.Name} -Descending)[0].FullName
-$sdk=Join-Path $pf 'Windows Kits/10'
-$registry=Get-ItemProperty -LiteralPath 'HKLM:/SOFTWARE/Microsoft/Windows Kits/Installed Roots' -ErrorAction SilentlyContinue
-if($registry -and $registry.PSObject.Properties.Name -contains 'KitsRoot10'){$sdk=$registry.KitsRoot10.TrimEnd('\')}
-$sdkVersion=@(Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory|Where-Object {Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt/stdlib.h')}|Sort-Object {[version]$_.Name} -Descending)[0].Name
-$compiler=Join-Path $vc 'bin/Hostx64/x64/cl.exe'
-$exe=Join-Path $OutDir 'test-vehicle-deformation-mesh.exe'
-&amp; $compiler /nologo /EHsc /W4 /WX /std:c++17 /MT /O2 `
-    ('/I'+$PSScriptRoot) ('/I'+$OutDir) ('/I'+(Join-Path $vc 'include')) `
-    ('/I'+(Join-Path $sdk ('Include/'+$sdkVersion+'/ucrt'))) `
-    (Join-Path $PSScriptRoot 'test-vehicle-deformation-mesh.cpp') ('/Fo'+(Join-Path $OutDir 'test-vehicle-deformation-mesh.obj')) ('/Fe'+$exe) /link `
-    ('/LIBPATH:'+(Join-Path $vc 'lib/x64')) `
-    ('/LIBPATH:'+(Join-Path $sdk ('Lib/'+$sdkVersion+'/ucrt/x64'))) `
-    ('/LIBPATH:'+(Join-Path $sdk ('Lib/'+$sdkVersion+'/um/x64')))
+function Resolve-HostCxx([string[]]$SearchRoots) {
+    if (-not [string]::IsNullOrWhiteSpace($env:CXX) -and (Test-Path -LiteralPath $env:CXX -PathType Leaf)) {
+        return $env:CXX
+    }
+    $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'x86_64-w64-mingw32-clang++.exe' } else { 'x86_64-w64-mingw32-clang++' }
+    if (-not [string]::IsNullOrWhiteSpace($env:LLVM_MINGW_ROOT)) {
+        $cand = Join-Path (Join-Path $env:LLVM_MINGW_ROOT 'bin') $exe
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    foreach ($cmd in @('x86_64-w64-mingw32-clang++', 'clang++', 'g++', 'c++')) {
+        $found = Get-Command $cmd -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $toolDirs = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:SCCACHE_DIR)) {
+        $sccParent = Split-Path -Parent $env:SCCACHE_DIR
+        if ($sccParent) { $toolDirs.Add((Join-Path $sccParent '.tools')) }
+    }
+    foreach ($r in $SearchRoots) {
+        if ([string]::IsNullOrWhiteSpace($r)) { continue }
+        $p1 = Split-Path -Parent $r
+        $p2 = if ($p1) { Split-Path -Parent $p1 } else { $null }
+        if ($p1) { $toolDirs.Add((Join-Path $p1 'LCVRBuild\.tools')) }
+        if ($p2) { $toolDirs.Add((Join-Path $p2 'LCVRBuild\.tools')) }
+    }
+    $toolDirs.Add('C:\LCVRBuild\.tools')
+    foreach ($dir in ($toolDirs | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $match = Get-ChildItem -LiteralPath $dir -Directory -Filter 'llvm-mingw-*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path (Join-Path $_.FullName 'bin') $exe } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+        if ($match) { return $match }
+    }
+    throw 'Portable llvm-mingw x64 C++ compiler not found; set LLVM_MINGW_ROOT, CXX, or add clang++/g++ to PATH.'
+}
+$compiler = Resolve-HostCxx @($StageRoot, $PSScriptRoot)
+$isWin = $IsWindows -or $env:OS -eq 'Windows_NT'
+$exe = Join-Path $OutDir ('test-vehicle-deformation-mesh' + $(if ($isWin) { '.exe' } else { '' }))
+$compileArgs = [Collections.Generic.List[string]]::new()
+foreach ($a in @('-std=c++17', '-O2', '-DNOMINMAX', '-I', $PSScriptRoot, '-I', $OutDir, (Join-Path $PSScriptRoot 'test-vehicle-deformation-mesh.cpp'), '-o', $exe)) { $compileArgs.Add($a) }
+if ($isWin) {
+    foreach ($a in @('-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic')) { $compileArgs.Add($a) }
+}
+&amp; $compiler @compileArgs
 if($LASTEXITCODE -ne 0){throw 'Vehicle deformation mesh fixture compilation failed.'}
 &amp; $exe
 if($LASTEXITCODE -ne 0){throw 'Vehicle deformation mesh fixture failed.'}
@@ -6821,6 +6946,8 @@ if (-not $BackendRoot) {
 $backendPath = Join-Path $BackendRoot 'src/vulkan/vkdevice.cpp'
 $android = [IO.File]::ReadAllText((Join-Path $src 'skel/android/android.cpp'))
 $debug = [IO.File]::ReadAllText((Join-Path $src 'skel/android/vrdebug.cpp'))
+$persist = Join-Path $src 'skel/android/VrSettingsPersistence.cpp'
+if (Test-Path -LiteralPath $persist) { $debug += "`n" + [IO.File]::ReadAllText($persist) }
 $driving = [IO.File]::ReadAllText((Join-Path $src 'vr/QuestDrivingVR.cpp'))
 $backend = [IO.File]::ReadAllText($backendPath)
 $session = [IO.File]::ReadAllText($xr)
@@ -7097,9 +7224,9 @@ Copy-Item (Join-Path $StageRoot 'src/weapons/WeaponType.h') (Join-Path $PSScript
 Copy-Item (Join-Path $StageRoot 'src/vr/QuestWeaponTiming.h') (Join-Path $PSScriptRoot 'weapon-cadence-clock.inc')
 Extract 'src/vr/QuestWeaponVR.cpp' '(?ms)^int\r?\nGetQuestWeaponSettingCount\(\).*?(?=^int\r?\nGetQuestCalibrationWeaponType)' 'pistol-fire-settings.inc'
 Extract 'src/vr/QuestWeaponVR.cpp' '(?ms)^\tgPistolHoldToRepeat = GetPrivateProfileIntA\(.*?;' 'pistol-fire-load.inc'
-Extract 'src/skel/android/vrdebug.cpp' '(?ms)^enum eVrWeaponsMenuItem \{.*?^};' 'pistol-fire-menu-enum.inc'
-Extract 'src/skel/android/vrdebug.cpp' '(?ms)^static int\r?\nQuestWeaponSettingForWeaponItem\(.*?^}' 'pistol-fire-menu-map.inc'
-Extract 'src/skel/android/vrdebug.cpp' '(?ms)^static void\r?\nDrawQuestWeaponsPage\(.*?^}' 'pistol-fire-menu-draw.inc'
+Extract 'src/skel/android/VrDebugInternal.h' '(?ms)^enum eVrWeaponsMenuItem \{.*?^};' 'pistol-fire-menu-enum.inc'
+Extract 'src/skel/android/vrdebug.cpp' '(?ms)^(?:static )?int\r?\nQuestWeaponSettingForWeaponItem\(.*?^}' 'pistol-fire-menu-map.inc'
+Extract 'src/skel/android/VrMenuPages.cpp' '(?ms)^(?:static )?void\r?\nDrawQuestWeaponsPage\(.*?^}' 'pistol-fire-menu-draw.inc'
 &amp; (Join-Path $PSScriptRoot 'test-ragdoll.ps1') -KitRoot $StageRoot -OutDir $OutDir -Sources @('test-weapon-cadence.cpp','test-pistol-fire-settings.cpp')
 </value>
   </data>
@@ -7743,12 +7870,14 @@ if($LASTEXITCODE -ne 0){throw 'Native head attachment regression failed.'}
  [string]$OutDir=(Join-Path ([IO.Path]::GetTempPath()) ('lcvr-shared-settings-'+[Guid]::NewGuid().ToString('N')))
 )
 $ErrorActionPreference='Stop'
-$patch=[IO.File]::ReadAllText((Join-Path $KitRoot 'patches/01-re3-liberty-vr.patch'))
+$patchPath=Join-Path $KitRoot 'patches/01-re3-core-platform.patch'
+if(-not(Test-Path -LiteralPath $patchPath)){$patchPath=Join-Path $KitRoot 'patches/01-re3-liberty-vr.patch'}
+$patch=[IO.File]::ReadAllText($patchPath)
 if($patch -notmatch 'QuestGameSettings::ServiceFrontendAudioFrame\(\)'){throw 'Shared frontend must service audio before returning'}
 $source=[IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/core/QuestGameSettings.cpp'))
 $source=[regex]::Replace($source,'(?m)^#include [^\r\n]+\r?\n','')
 $menu=[IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/skel/android/vrdebug.cpp'))
-$bridge=[regex]::Match($menu,'(?ms)^static bool\r?\nServiceFrontendSettings\(.*?^\}')
+$bridge=[regex]::Match($menu,'(?ms)^(?:static )?bool\r?\nServiceFrontendSettings\(.*?^\}')
 if(-not $bridge.Success){throw 'Missing shared frontend bridge'}
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'shared-settings-production.inc'),$source+"`n"+$bridge.Value,[Text.UTF8Encoding]::new($false))
 &amp; (Join-Path $PSScriptRoot 'test-ragdoll.ps1') -KitRoot $KitRoot -OutDir $OutDir -Sources @('test-shared-settings.cpp')
@@ -7782,16 +7911,19 @@ if($LASTEXITCODE -ne 0){throw &apos;Culling visualizer API regression failed&apo
  [string]$OutDir=(Join-Path ([IO.Path]::GetTempPath()) ('lcvr-native-settings-'+[guid]::NewGuid().ToString('N')))
 )
 $ErrorActionPreference='Stop'
-$source=[IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/skel/android/vrdebug.cpp'))
+$vrDir=Join-Path $KitRoot 'overlay/src/skel/android'
+$source=[IO.File]::ReadAllText((Join-Path $vrDir 'vrdebug.cpp'))
+$internalPath=Join-Path $vrDir 'VrDebugInternal.h'
+if(Test-Path -LiteralPath $internalPath){$source+="`n"+[IO.File]::ReadAllText($internalPath)}
 $pieces=[Collections.Generic.List[string]]::new()
 foreach($match in [regex]::Matches($source,'(?ms)^enum eVr\w*MenuItem \{.*?^\};')){$pieces.Add($match.Value)}
-$policy=[regex]::Match($source,'(?ms)^static bool\r?\nIsFrontendMenuItemVisible\(.*?^\}')
+$policy=[regex]::Match($source,'(?ms)^(?:static )?bool\r?\nIsFrontendMenuItemVisible\(.*?^\}')
 if(-not $policy.Success){throw 'Missing frontend visibility policy'}
 $pieces.Add($policy.Value)
-$normalize=[regex]::Match($source,'(?ms)^static void\r?\nNormalizeMenuSelection\(.*?^\}')
+$normalize=[regex]::Match($source,'(?ms)^(?:static )?void\r?\nNormalizeMenuSelection\(.*?^\}')
 if(-not $normalize.Success){throw 'Missing production selection guard'}
 $pieces.Add($normalize.Value)
-$feedback=[regex]::Match($source,'(?ms)^static void\r?\nPlaySharedSettingsFeedback\(.*?^\}')
+$feedback=[regex]::Match($source,'(?ms)^(?:static )?void\r?\nPlaySharedSettingsFeedback\(.*?^\}')
 if(-not $feedback.Success){throw 'Missing production Settings sound feedback'}
 $pieces.Add($feedback.Value)
 $renderer=[IO.File]::ReadAllText((Join-Path $KitRoot 'overlay/src/core/QuestNativeSettings.cpp'))
