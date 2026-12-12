@@ -127,6 +127,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 foreach(_test IN LISTS LIBERTY_STANDALONE_HOST_TESTS)
 	libertyvr_add_host_test(${_test} "${_test}.cpp")
 endforeach()
+target_sources(test-pda-layout PRIVATE "${LIBERTYVR_OVERLAY_DIR}/src/core/QuestVrLocalization.cpp")
 
 # Ambient camera also has Android-specific policy branches; exercise both desktop and Android defines.
 libertyvr_add_host_test(test-ambient-camera-android "test-ambient-camera.cpp" __ANDROID__=1)

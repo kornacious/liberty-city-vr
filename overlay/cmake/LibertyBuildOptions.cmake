@@ -242,6 +242,7 @@ function(libertyvr_apply_re3_pch TARGET_NAME RE3_ROOT_DIR)
 		Frontend.cpp
 		Frontend_PS2.cpp
 		FrontEndControls.cpp
+		QuestVrLocalization.cpp
 		TexRead.cpp)
 
 	get_target_property(_target_sources ${TARGET_NAME} SOURCES)

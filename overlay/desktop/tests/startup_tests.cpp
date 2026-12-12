@@ -1,4 +1,4 @@
-#include "../src/core/PcvrStartup.h"
+#include "PcvrStartup.h"
 #include <chrono>
 #include <iostream>
 

@@ -1,7 +1,7 @@
 #include "RenderDebugCore.h"
 #include "RenderDebugProfile.h"
 #include "ViewerInputPolicy.h"
-#include "../src/renderer/WorldLodPolicy.h"
+#include "WorldLodPolicy.h"
 #include <iostream>
 #include <functional>
 #include <chrono>
