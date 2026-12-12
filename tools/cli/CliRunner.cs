@@ -173,6 +173,12 @@ public static class CliRunner
             catch (Exception) { return new ManagerSettings(); }
         }
 
+        // 0. Quiet, token-efficient test runner
+        if (cmd is "test" or "--test")
+        {
+            return await CliMaintenance.RunTestCommandAsync(rest, LoadSettings(), cancellationToken);
+        }
+
         // 1. Out-of-the-box Release Installer creation
         if (cmd is "create-installers" or "--create-installers")
         {
@@ -472,7 +478,11 @@ public static class CliRunner
                         Console.WriteLine($"  [{(c.Ok ? "OK" : "MISSING")}] {c.Name,-20} {c.Detail}");
                     return checks.Take(3).All(c => c.Ok) ? 0 : 1;
                 }
-                Console.Error.WriteLine("Usage: dev patch-status | patch-check RE3_DIR | patch-split PATCH_FILE | doctor");
+                if (subcommand == "clean-workplace")
+                {
+                    return CliMaintenance.RunCleanWorkplace(rest.Skip(1).ToArray(), LoadSettings());
+                }
+                Console.Error.WriteLine("Usage: dev patch-status | patch-check RE3_DIR | patch-split PATCH_FILE | doctor | clean-workplace");
                 return 2;
             }
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
@@ -707,13 +717,14 @@ public static class CliRunner
             Liberty City VR CLI (.NET 10) — Headless Tools, Tests & Release Packaging
 
             Primary commands:
+              test SUITE [OPTIONS]          Run quiet filtered test suites: fast, host, manager, fuzz, modelsets, vehicle-editor, java, patches
               create-installers [OPTIONS]   Build GitHub release Setup kits out-of-the-box (.zip / .tar.gz + .sha256)
               tool --list                   List embedded auxiliary tools and test adapters
               tool NAME [-- ARGS...]        Run an integrated auxiliary tool or regression adapter
               build-pcvr [OPTIONS]          Build PCVR headlessly (supports --gpu-tests, --audio-tests, --render-debug)
               repair-quest [--gamefiles D]  Repair legacy Quest replacement text/frontend assets
               privacy MODE [FILE]           Run privacy guard: staged, message, history, pre-push, install-hooks
-              dev CMD [ARGS...]             Maintainer tools: patch-status, patch-check RE3, patch-split PATCH, doctor
+              dev CMD [ARGS...]             Maintainer tools: patch-status, patch-check RE3, patch-split PATCH, doctor, clean-workplace
               benchmark SUBCMD [ARGS...]    compare, collect, inventory, align-quest
               run ACTION REQUEST.json       Run any ManagerAction headlessly from a JSON request
               assemble RE3 OUTPUT           Assemble patched sources locally without building

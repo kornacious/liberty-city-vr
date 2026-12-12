@@ -658,6 +658,38 @@ internal static class LauncherAndCliChecks
             Require(updOnly.ReleaseUpdateOnly && updOnly.ReleaseIncludeUpdateArchive);
             var (noUpd, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--no-update-archive"], baseSettings);
             Require(!noUpd.ReleaseUpdateOnly && !noUpd.ReleaseIncludeUpdateArchive);
+
+            // CLI quiet test & workplace cleanup parsing / planning
+            var testOpts = CliMaintenance.ParseTestArgs(["host", "-f", "weapon", "--no-build", "-j", "6"]);
+            Require(testOpts.Suite == "host" && testOpts.Filter == "weapon" && testOpts.NoBuild && testOpts.Jobs == 6 && !testOpts.Verbose);
+            var cleanOpts = CliMaintenance.ParseCleanWorkplaceArgs(["--workplace", Path.Combine(root, "wp-clean"), "--keep", "2", "--dry-run"], baseSettings);
+            Require(cleanOpts.Keep == 2 && cleanOpts.DryRun);
+
+            var wp = Directory.CreateDirectory(Path.Combine(root, "wp-clean")).FullName;
+            var pcvrBuilds = Directory.CreateDirectory(Path.Combine(wp, "windows-pcvr-builds")).FullName;
+            Directory.CreateDirectory(Path.Combine(pcvrBuilds, "20261210-100000-aaaaaa"));
+            Directory.CreateDirectory(Path.Combine(pcvrBuilds, "20261211-100000-bbbbbb"));
+            Directory.CreateDirectory(Path.Combine(pcvrBuilds, "20261212-100000-cccccc"));
+            Directory.CreateDirectory(Path.Combine(wp, "liberty-city-vr-build")); // non-timestamped: MUST stay untouched
+            Directory.CreateDirectory(Path.Combine(wp, "liberty-city-vr-build-20261210-100000-aaaaaa"));
+            Directory.CreateDirectory(Path.Combine(wp, "liberty-city-vr-build-20261212-100000-cccccc"));
+            Directory.CreateDirectory(Path.Combine(wp, "re3-public-b050e1c"));
+            Directory.CreateDirectory(Path.Combine(wp, ".tools"));
+            Directory.CreateDirectory(Path.Combine(wp, "windows-pcvr"));
+            var aux = Directory.CreateDirectory(Path.Combine(wp, "auxiliary")).FullName;
+            Directory.CreateDirectory(Path.Combine(aux, "0123456789abcdef0123456789abcdef"));
+            Directory.CreateDirectory(Path.Combine(aux, "fedcba9876543210fedcba9876543210"));
+            Directory.CreateDirectory(Path.Combine(aux, "keep-custom-folder"));
+
+            var plan = CliMaintenance.PlanWorkplaceCleanup(wp, keep: 1, measureSizes: false);
+            Require(plan.Remove.Any(c => c.Path.EndsWith("20261210-100000-aaaaaa", StringComparison.Ordinal)));
+            Require(plan.Remove.Any(c => c.Path.EndsWith("20261211-100000-bbbbbb", StringComparison.Ordinal)));
+            Require(plan.Keep.Any(c => c.Path.EndsWith("20261212-100000-cccccc", StringComparison.Ordinal)));
+            Require(!plan.Remove.Any(c => c.Path.EndsWith("liberty-city-vr-build", StringComparison.Ordinal)));
+            Require(!plan.Remove.Any(c => c.Path.EndsWith("re3-public-b050e1c", StringComparison.Ordinal)));
+            Require(!plan.Remove.Any(c => c.Path.EndsWith(".tools", StringComparison.Ordinal)));
+            Require(!plan.Remove.Any(c => c.Path.EndsWith("windows-pcvr", StringComparison.Ordinal)));
+            Require(!plan.Remove.Any(c => c.Path.EndsWith("keep-custom-folder", StringComparison.Ordinal)));
         });
     }
 

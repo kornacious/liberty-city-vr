@@ -30,9 +30,14 @@
 - Always skip ADB discovery, APK installation and device file transfers in cloud execution, even if a remote device is reachable. Report deployment as skipped because execution is in cloud.
 
 ## Device privacy — mandatory
-- Before any commit or push in a new clone, use the .NET 10 SDK to run `dotnet run --project tools/cli -c Release -- --privacy install-hooks`. Keep hooks enabled. Before publishing, run `dotnet run --project tools/cli -c Release -- --privacy history` and resolve findings locally. See `tools/PRIVACY.md`.
+- Before any commit or push in a new clone, run `CLI.bat privacy install-hooks` (`./CLI.sh privacy install-hooks` on Linux, or `dotnet run --project tools/cli -c Release -- --privacy install-hooks` if the CLI is not yet published). Keep hooks enabled. Before publishing, run `CLI.bat privacy history` and resolve findings locally. See `tools/PRIVACY.md`.
 - Personal device serials and other unique personal device identifiers are private, including in private repositories. Never disclose them to collaborators, other agents, external services or shared artifacts.
 - Refer to the headset as **“personal Quest 3 device”**, **“personal Quest 2 device”**, **“personal Pico 4 device”**, or **“personal Pico 4 Pro device”** in reports, chat, documentation, commits, pull requests, issues, screenshots and shared logs. Never include actual or partially masked identifiers.
 - Use identifiers only locally when needed to select a verified target. Keep them in local variables; sanitize command echo, output, errors and captured logs before they enter chat, agent context or shareable artifacts. Never paste identifiers into visible tool arguments or command text, or expose raw ADB discovery output.
 - Before staging, committing or pushing, inspect proposed content and commit messages for identifiers and raw ADB output. Keep identifier lists and unredacted diagnostics outside version control and external services.
 - Audit leaks locally and report only counts and sanitized locations. Never reproduce identifiers in findings, committed cleanup scripts or uploaded replacement lists. These rules apply to every contributor and agent and override examples that would expose an identifier.
+
+## Agent tooling & token efficiency
+- Prefer project skills in `.agents/skills/` (`build-and-test`, `re3-patch-workflow`, `quest-deploy`) over reading large documentation files when running builds, tests, patch checks or deployments.
+- Prefer the prebuilt CLI wrapper (`CLI.bat` on Windows, `./CLI.sh` on Linux) over `dotnet run --project tools/cli`, and use quiet filtered test commands (`CLI.bat test host|manager|fast`) so verbose build/test logs stay in `out/test-logs/` instead of flooding context.
+- Use `rg` and `fd` for repository searches when available; never recursively scan external workplace build/snapshot archives (`LCVRBuild`).

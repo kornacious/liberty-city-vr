@@ -1,0 +1,93 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 1
+  },
+  "configurePresets": [
+    {
+      "name": "host-tests",
+      "displayName": "Host C++17 Tests (Ninja)",
+      "description": "Standalone header-only/self-contained C++17 host tests with compiler cache auto-detection and ThinLTO disabled.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../out/host-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "LIBERTYVR_THIN_LTO": "OFF"
+      }
+    },
+    {
+      "name": "host-tests-mingw",
+      "displayName": "Host C++17 Tests (llvm-mingw UCRT x64)",
+      "description": "Uses overlay/cmake/llvm-mingw-x64.cmake; provide LLVM_MINGW_ROOT via environment or CMakeUserPresets.json.",
+      "inherits": "host-tests",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../overlay/cmake/llvm-mingw-x64.cmake"
+      }
+    },
+    {
+      "name": "host-tests-linux-asan",
+      "displayName": "Host C++17 Tests (Linux Clang ASan+UBSan)",
+      "inherits": "host-tests",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "LIBERTYVR_ASAN": "ON",
+        "LIBERTYVR_UBSAN": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "host-tests",
+      "configurePreset": "host-tests"
+    },
+    {
+      "name": "host-tests-mingw",
+      "configurePreset": "host-tests-mingw"
+    },
+    {
+      "name": "host-tests-linux-asan",
+      "configurePreset": "host-tests-linux-asan"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host-tests",
+      "configurePreset": "host-tests",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 4
+      }
+    },
+    {
+      "name": "host-tests-mingw",
+      "configurePreset": "host-tests-mingw",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 4
+      }
+    },
+    {
+      "name": "host-tests-linux-asan",
+      "configurePreset": "host-tests-linux-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 4
+      }
+    }
+  ]
+}
