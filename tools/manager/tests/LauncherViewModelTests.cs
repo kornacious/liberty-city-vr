@@ -409,20 +409,37 @@ public sealed class LauncherViewModelTests
             XAssert.Equal(Path.GetFullPath(xboxIso), persisted.XboxIsoPath);
             XAssert.Equal(portFiles, persisted.Repository);
 
-            // ResolveInstallation must validate portable DLL-based app folders without requiring libertyvr-pcvr(.exe).
-            var portableApp = Path.Combine(installRoot, "app");
-            var isLinux = desktopTarget == GameTarget.LinuxPcvr;
-            var requiredPortable = isLinux
-                ? new[] { "libertyvr-game", "libertyvr-engine-classic.so", "libertyvr-engine-upstate.so", "libopenxr_loader.so.1", "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt" }
-                : new[] { "libertyvr-game.exe", "libertyvr-engine-classic.dll", "libertyvr-engine-upstate.dll", "openxr_loader.dll", "openxr-notices/LICENSE", "openxr-notices/JsonCpp-LICENSE", "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt" };
-            foreach (var rel in requiredPortable)
+            // ResolveInstallation must validate portable DLL-based app folders without requiring libertyvr-pcvr(.exe) on both Windows and Linux.
+            var portableWinApp = Path.Combine(root, "portable-win-app");
+            foreach (var rel in new[]
             {
-                var full = Path.Combine(portableApp, rel);
+                "libertyvr-game.exe", "libertyvr-engine-classic.dll", "libertyvr-engine-upstate.dll",
+                "openxr_loader.dll", "openxr-notices/LICENSE", "openxr-notices/JsonCpp-LICENSE",
+                "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt"
+            })
+            {
+                var full = Path.Combine(portableWinApp, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(full)!);
                 File.WriteAllText(full, "fixture");
             }
-            XAssert.True(PcvrWorkflow.IsPortableInstall(portableApp, desktopTarget));
-            XAssert.Equal(Path.GetFullPath(portableApp), PcvrWorkflow.ResolveInstallation(portableApp, desktopTarget));
+            XAssert.True(PcvrWorkflow.IsPortableInstall(portableWinApp, GameTarget.WindowsPcvr));
+            XAssert.Equal(Path.GetFullPath(portableWinApp), PcvrWorkflow.ResolveInstallation(portableWinApp, GameTarget.WindowsPcvr));
+
+            var portableLinuxApp = Path.Combine(root, "portable-linux-app");
+            foreach (var rel in new[]
+            {
+                "libertyvr-game", "libertyvr-engine-classic.so", "libertyvr-engine-upstate.so",
+                "libopenxr_loader.so.1", "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt", "desktop-backend.txt",
+                "libSDL3.so.0", "libavformat.so.63", "libavcodec.so.63", "libavutil.so.61", "libswresample.so.7",
+                "dependency-notices/SDL_LICENSE.txt", "dependency-notices/FFMPEG_LICENSE.txt", "dependency-notices/config.mak"
+            })
+            {
+                var full = Path.Combine(portableLinuxApp, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, "fixture");
+            }
+            XAssert.True(PcvrWorkflow.IsPortableInstall(portableLinuxApp, GameTarget.LinuxPcvr));
+            XAssert.Equal(Path.GetFullPath(portableLinuxApp), PcvrWorkflow.ResolveInstallation(portableLinuxApp, GameTarget.LinuxPcvr));
         }
         finally
         {
