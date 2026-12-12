@@ -57,14 +57,7 @@ struct {
     bool IsMP3RadioChannelAvailable(){return available;}
 } DMAudio;
 // Upstream tuning stores integer arithmetic back into byte-sized station IDs.
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4244)
-#endif
 #include "radio-station-production.inc"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 
 void Reset(int station) {
     MusicManager=cMusicManager(); vehicle=CVehicle(); SampleManager=Samples();

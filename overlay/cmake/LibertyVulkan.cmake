@@ -177,9 +177,6 @@ endif()
 if(WIN32)
     target_compile_definitions(librw PRIVATE NOMINMAX)
 endif()
-if(MSVC)
-    target_compile_definitions(librw PRIVATE _CRT_SECURE_NO_WARNINGS)
-else()
 target_compile_options(librw PRIVATE
 	-Wno-unused-parameter
 	-Wno-unused-variable
@@ -187,5 +184,3 @@ target_compile_options(librw PRIVATE
 	# librw casts between plugin storage and concrete types throughout; the
 	# warning fires thousands of times and hides real diagnostics.
 	-Wno-invalid-offsetof)
-
-endif()

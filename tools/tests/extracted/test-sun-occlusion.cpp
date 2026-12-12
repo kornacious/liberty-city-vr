@@ -105,14 +105,7 @@ FlareDef SunFlareDef[]={{1,1,1,255,255,255,255},{0,0,0,0,0,0,0}};
 FlareDef HeadLightsFlareDef[]={{0,0,0,0,0,0,0}};
 void *gpCoronaTexture[9]={};
 // Upstream narrows fade/colour values and asserts on unknown flare types.
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4244 4701 4703)
-#endif
 #include "sun-occlusion-production.inc"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 int main(){
     // A distant wall drives the normal fade instead of skipping the render.
     auto &core=CCoronas::aCoronas[0], &halo=CCoronas::aCoronas[1];

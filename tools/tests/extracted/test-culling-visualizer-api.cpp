@@ -53,14 +53,7 @@ struct CRenderer {
 #include "culling-visualizer-accessors.inc"
 };
 // The production Vulkan branch returns before the desktop fallback.
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable:4702)
-#endif
 #include "culling-visualizer-predicate.inc"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 int main() {
     int checks=0;
     CEntity a, b;

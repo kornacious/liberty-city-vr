@@ -197,12 +197,7 @@ class Writer {
 
     static FILE *OpenExclusive(const std::string &path)
     {
-#ifdef _MSC_VER
-        FILE *file = nullptr;
-        return fopen_s(&file, path.c_str(), "wx") == 0 ? file : nullptr;
-#else
         return std::fopen(path.c_str(), "wx");
-#endif
     }
 
     void Write(const Frame &f)
