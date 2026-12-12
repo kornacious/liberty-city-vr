@@ -3,6 +3,126 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.13 — Release Candidate
+
+Changes since the 0.9.12 release (`a045efd` through `1b856e6`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** is
+experimental with initial hardware validation (PICO OS 5.13.8); standalone
+**Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain experimental.
+
+### Vulkan Renderer, Shaders & SpaceWarp
+
+- **Sub-Allocator, 1× Mono Auxiliary Pass, Sky Dome & PCVR Visual Tier**:
+  - Added a 16 MiB slab Vulkan device-memory sub-allocator (`vkmem_pool.h`,
+    `vkmem.cpp`) for device-local buffers and images, packed skinning bone
+    uploads (`vkskin.cpp`) to actual bone counts with 4 KB dynamic-UBO tail
+    safety, and added a dedicated 1× mono multiview render pass
+    (`gvk.monoRenderPass`) for vehicle mirrors, wrist panels, sniper scope, and
+    LovePad camera.
+  - Added lazy mobile depth allocation, mipmapped/BC texture array batching, a
+    bindless descriptor table, sun shadows, a 360-degree horizon sky dome
+    gradient (`rw_sky.vert`/`frag`), expanded dynamic lights (8 → 16), direct-to-swapchain
+    passthrough PostFX bypass, optional PCVR HDR/ACES bloom and wet-road puddle
+    reflections, optional 5-tap RCAS sharpening in `rw_postfx.frag`, and 16×
+    default PCVR anisotropy (4× Android) while keeping static instancing/array
+    batching active under effects for unaffected static geometry.
+- **Sync, Caching, Staging & Validation Fixes**:
+  - Added outgoing `VkSubpassDependency` on `sgsrConvertRenderPass`, opt-in
+    `LIBERTYVR_VK_VALIDATION=1` validation layers, fixed 32-bit `surfaceProps.z`
+    float bit-pack truncation, cached Neo gloss/mask textures and droplet
+    descriptor views, kept `meshFrusta` culling and Hi-Z active with
+    SGSR2/effects, shared persisted `VkPipelineCache` across compute, PostFX,
+    SpaceWarp, and DesktopGpu paths, routed mip/block uploads through
+    `allocateFrameStaging`, and pruned dead SGSR1/motion/BSS/PDA buffers.
+- **SpaceWarp & Wet-Road Reflection Fixes**:
+  - Added SpaceWarp dynamic object motion vectors and fixed Quest SpaceWarp
+    flicker/desync, turn discontinuity, and `appSpaceDeltaPose`.
+  - Enhanced Neo wet-road Fresnel sheen and fixed wet-road reflection
+    gating/range, seamless chunks, chunk drops, hill slope cutoffs, puddle mips,
+    near reflections, and normalized `dFdx`/`dFdy` tangents to eliminate
+    near/angle cutoffs.
+
+### OpenXR Runtime & Controller Input
+
+- **OpenXR Features**: Added eye-tracked foveation, PCVR Variable Rate Shading
+  (VRS), `LOCAL_FLOOR` reference space, layer settings, depth/cylinder/visibility
+  mask support, palm pose, and Touch Pro haptics.
+- **Input & Hand Posing**: Added radial stick curves, southpaw layout, full
+  haptics, toggle grips, split action sets, and capacitive hand posing.
+
+### VR Gameplay, Weapons, Scopes, Cheats, Comfort & Body IK
+
+- **Interactive Cabin Sandbox Immersion (`VrSandboxImmersion.h`) & Driving**:
+  - Added physical cabin gestures: a center-console drift handbrake lever with
+    mechanical ratchet clicks, an overhead roof-console siren/lightbar switch,
+    and interior/exterior car door handle grab-and-pull gestures to enter/exit
+    vehicles.
+  - Added steering caster, Dodo flight yoke controls, auto-holstering held
+    weapons when entering a car in first-person Default driving mode, and
+    defaulted forward vehicle fire to ON.
+- **Two-Handed Weapons & 3D Physical Sniper Scope**:
+  - Added weapon aim/throwing/recoil polish and moved Virtual Stock and
+    per-frame cached aim smoothing into `BuildTwoHandRotation()` so the rendered
+    mesh, laser, and bullets never diverge; fixed recoil pitch axis (`rotationY`)
+    and Classic/Xbox flamethrower barrel axis.
+  - Bound the stereo multiview pipeline during `gScopeLoadPass` lens replay so
+    both eyes render in the 3D physical sniper scope, enabled one-handed scope
+    activation, switched lens cap fitting to deterministic model-local bore, and
+    expanded the eye alignment envelope.
+- **Continuous Physical IRL Crouching, Body IK & Arrest Respawn Fixes**:
+  - Added continuous gradual physical IRL crouching for both Classic PC and
+    Original Xbox skeletons, guarded `UpdateRpHAnim` for non-skinned Classic
+    player clumps, fixed Classic crouch forward detachment, Xbox physical crouch
+    height lock, deep Xbox crouch spine flip, Xbox idle/crouch sway, and
+    physical double-crouch during button crouch, and stabilized Classic/Xbox
+    head/torso against walking bob when head bobbing is OFF.
+  - Fixed arrest respawn crashes (`CPhoneInfo`, player ped deletion, and
+    strict-aliasing UB).
+- **Cheats, Comfort, HUD/PDA & Persistence**:
+  - Added **INFINITE AMMO** (Weapons), **REPAIR CAR** (Vehicle Effects), and
+    **ENEMIES IGNORE PLAYER** (General/Player; passive sight-scan only, still
+    retaliates when provoked) cheats with 5-language localization.
+  - Added comfort vignette, defaulted Full Physical movement direction to Head,
+    re-tuned default Immersive wrist HUD layout (with one-time migration),
+    defaulted LovePad 2001 PDA holster slot to Center Chest, added an
+    upper-right PDA Map autorotate toggle with clipped rotated map tiles, fixed
+    Optimizations menu subtitle overlap, and added atomic manual saves and
+    persistent crash logs.
+
+### Spatial Audio & Native Android Mixer
+
+- **RT Mixer, Reverb, Occlusion & Haptics**: Fixed RT mixer locking and AAudio
+  recovery; added FDN room reverb, Hermite resampling, dirty-skip HRTF
+  optimization, audio occlusion, 90–120 Hz Doppler, audio ducking, and sub-bass
+  haptics.
+- **Minimum-Phase HRTF & Native Android Stream Mixer**: Upgraded HRTF filtering
+  to minimum-phase (`QuestHrtf.h`) and added a native Android stream mixer
+  (`NativeStreamMixer.h`).
+
+### Launcher, Setup, Build System, CI & Modularization
+
+- **Launcher & Setup**: Refactored Launcher and Setup to MVVM ViewModels with
+  new `LibertySetup` xUnit tests, split large C# workflow classes into partial
+  files, reorganized `tools/core` into domain subfolders and `tools/tests` by
+  tier, resolved FFmpeg before local variant audio repair/prep, and
+  distinguished radio AAC conversion from repair in asset logs.
+- **Build System & Toolchain**: Added ThinLTO cache, re3 PCH, Android `-O3`
+  tuning, single-source `overlay/VERSION` CMake integration
+  (`LibertyVersion.cmake`), centralized .NET 10 configuration
+  (`Directory.Build.props`, `Directory.Packages.props`, `LibertyTools.slnx`),
+  portable `CMakePresets.json`, ReadyToRun publishing, opt-in Clang PGO, and
+  retired legacy optional MSVC compatibility shims in favor of portable
+  `llvm-mingw`.
+- **Modularization, Testing & CI**: Modularized native VR/UI/profiler/PDA
+  sources and `vehicle-editor`, extracted `QuestVrLocalization` tables,
+  unpacked `EmbeddedTools.resx` into `tools/embedded`, consolidated deep root
+  guides into `docs/`, wired 31 core C# tests into xUnit, promoted 11 host
+  CTest suites, added C# parser fuzzing, C++ libFuzzer harnesses,
+  Roslyn/clang-tidy checks, Java/CI tests, a Windows PCVR CI job, reusable re3
+  assembly action, pinned Actions SHAs, Dependabot, Sigstore provenance, quiet
+  CLI test/build/cleanup commands, `LibertyCli dev patch-show`, and fixed hunk
+  line counts in `01-re3-core-platform.patch` and `04-re3-audio.patch`.
+
 ## 0.9.12 — Release Candidate
 
 Changes since the 0.9.11 release (`ef65bd8` through `def16fa`). Quest 3 and

@@ -1,6 +1,6 @@
 # Liberty City VR — source build kit
 
-> **0.9.12 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
+> **0.9.13 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
 > Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
 > `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
@@ -36,7 +36,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.12 Release Candidate |
+| Target | Status in 0.9.13 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
@@ -75,7 +75,23 @@ population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
 
-The **0.9.12** release builds on the Avalonia **Liberty City VR Launcher** with
+The **0.9.13** release brings major Vulkan renderer and OpenXR upgrades (16 MiB
+slab sub-allocator, 1× mono auxiliary pass, lazy mobile depth, mipmapped/BC
+array batching, bindless table, 360° horizon sky dome, 16 dynamic lights, sun
+shadows, optional PCVR HDR/ACES bloom, RCAS sharpening, wet-road puddle
+reflections & SpaceWarp fixes, eye-tracked foveation, PCVR VRS, `LOCAL_FLOOR`,
+palm pose, and Touch Pro haptics), upgraded spatial audio (minimum-phase HRTF,
+native Android stream mixer, FDN room reverb, Hermite resampling, audio
+occlusion, 90–120 Hz Doppler, ducking, and sub-bass haptics), interactive cabin
+sandbox immersion (physical handbrake lever, overhead siren switch, and door
+grab-and-pull), continuous physical IRL crouching for Classic and Xbox
+skeletons, unified two-handed weapon aim/Virtual Stock and stereo 3D sniper
+scope fixes, new cheats (**INFINITE AMMO**, **REPAIR CAR**, **ENEMIES IGNORE
+PLAYER**), LovePad Map autorotate, comfort vignette, atomic manual saves,
+persistent crash logs, MVVM Launcher/Setup refactoring, and portable
+`llvm-mingw` / `CMakePresets.json` build infrastructure.
+
+The **0.9.12** release built on the Avalonia **Liberty City VR Launcher** with
 specialized Setup-deployed profiles (**PCVR Lite** at `<InstallRoot>/launcher/`
 with `<InstallRoot>/LAUNCHER.bat`/`.sh`, in-launcher PC Classic / Original Xbox
 variant installation, and one-click lightweight `app/` + `launcher/` self-updates
@@ -102,7 +118,7 @@ regression harness.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#0912--release-candidate) for changes since 0.9.11.
+[the changelog](CHANGELOG.md#0913--release-candidate) for changes since 0.9.12.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes

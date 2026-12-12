@@ -30,6 +30,9 @@ public sealed class LauncherViewModelTests
         Directory.CreateDirectory(Path.Combine(repo, "overlay", "android", "app"));
         Directory.CreateDirectory(Path.Combine(repo, "patches"));
         File.WriteAllText(
+            Path.Combine(repo, "overlay", "VERSION"),
+            $"VERSION_NAME={versionName}\nVERSION_CODE={versionCode}\nRELEASE_STAGE=RELEASE CANDIDATE\n");
+        File.WriteAllText(
             Path.Combine(repo, "overlay", "android", "app", "build.gradle.kts"),
             $"versionCode = {versionCode}\nversionName = \"{versionName}\"\n");
         return repo;
