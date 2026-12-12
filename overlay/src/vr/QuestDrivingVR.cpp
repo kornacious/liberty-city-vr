@@ -22,6 +22,7 @@
 #include "ModelIndices.h"
 #include "ModelSets.h"
 #include "VehiclePlacement.h"
+#include "VehicleViewPlacement.h"
 #include "VrDamagedHood.h"
 #include "Pad.h"
 #include "PlayerInfo.h"
@@ -3064,31 +3065,21 @@ ApplyQuestVehicleViewOffset(CMatrix *eyeCamera)
 	CVehicle *vehicle = FindPlayerVehicle();
 	if(!vehicle)
 		return;
-	const int categoryIndex = GetVehicleCategory(vehicle);
+	const int modelId = vehicle->GetModelIndex();
 	const int defaultViewType = GetDefaultVehicleViewTypeForCurrentVehicle();
-	if(defaultViewType >= 0){
-		const int type = defaultViewType;
-		const DefaultVehicleViewOffset &offset =
-			gDefaultVehicleViewOffset[type];
-		VehicleViewCalibration *model =
-			GetViewCalibration(vehicle->GetModelIndex());
-		eyeCamera->GetPosition().z += PlacementValue(vehicle->GetModelIndex(),"DefaultSeatHeight",
-			(float)(offset.seatHeightCm+(model?model->defaultSeatHeightCm:0)))/100.f;
-		eyeCamera->GetPosition() += vehicle->GetForward()*
-			(PlacementValue(vehicle->GetModelIndex(),"DefaultSeatDistance",
-			(float)(offset.seatDistanceCm+(model?model->defaultSeatDistanceCm:0)))/100.f);
-		return;
-	}
-	VehicleCategoryCalibration *category = GetCategoryCalibration(vehicle);
-	VehicleViewCalibration *calibration =
-		GetViewCalibration(vehicle->GetModelIndex());
-	if(category && calibration){
-		eyeCamera->GetPosition().z += PlacementValue(vehicle->GetModelIndex(),"SeatHeight",
-			(float)(category->seatHeightCm+calibration->seatHeightCm))/100.f;
-		eyeCamera->GetPosition() += vehicle->GetForward()*
-			(PlacementValue(vehicle->GetModelIndex(),"SeatDistance",
-			(float)(category->seatDistanceCm+calibration->seatDistanceCm))/100.f);
-	}
+	const bool useDefaultView = (defaultViewType >= 0);
+	const DefaultVehicleViewOffset *defaultOffset =
+		useDefaultView ? &gDefaultVehicleViewOffset[defaultViewType] : nil;
+	VehicleViewPlacement::ApplySeatOffset(
+		eyeCamera,
+		vehicle->GetForward(),
+		PlacementSet(modelId),
+		modelId,
+		useDefaultView,
+		defaultOffset,
+		useDefaultView ? nil : GetCategoryCalibration(vehicle),
+		GetViewCalibration(modelId),
+		VehiclePlacement::runtime());
 }
 
 void

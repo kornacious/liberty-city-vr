@@ -15,8 +15,5 @@ $methods=@('getFirstPersonPlayBasis','firstPersonWorldVectorToPlay','consumeFirs
 $code=($methods | ForEach-Object {Method $backend $_}) -join "`n"
 [IO.File]::WriteAllText((Join-Path $fixture 'roomscale-backend.inc'),$code)
 [IO.File]::WriteAllText((Join-Path $fixture 'roomscale-player.inc'),((Method $android 'PlayerKnockedDown')+"`n"+(Method $android 'UpdateQuestRoomscale')+"`n"+(Method $android 'androidgame::VrShouldUseTheaterMode')))
-[xml]$resources=Get-Content (Join-Path $KitRoot 'tools/manager/EmbeddedTools.resx') -Raw
-$helper=@($resources.root.data | Where-Object name -eq 'tools/tests/test-ragdoll.ps1')
-[IO.File]::WriteAllText((Join-Path $fixture 'test-ragdoll.ps1'),$helper[0].value)
-& (Join-Path $fixture 'test-ragdoll.ps1') -KitRoot $KitRoot -OutDir $OutDir -Sources @('test-roomscale.cpp')
+& (Join-Path $PSScriptRoot 'Invoke-NativeTest.ps1') -KitRoot $KitRoot -FixtureDir $fixture -OutDir $OutDir -Sources @('test-roomscale.cpp')
 if($LASTEXITCODE -ne 0){throw 'Roomscale regression failed.'}

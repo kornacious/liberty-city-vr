@@ -56,7 +56,7 @@ static bool VrGetOnFootSkeletonHead(float *p){p[0]=skeletonHead.x;p[1]=skeletonH
 static void VrGetXboxHeadOffset(float *f,float *u,float *r){const CVector fit=fixedEyeFit?CVector(.02f,.06f,.08f):anchor-skeletonHead;*f=fit.y;*u=fit.z;*r=fit.x;}
 static bool VrPhysicalCrouchActive(){return false;}
 }
-#include "body-posture-runtime.inc"
+#include "VrBodyPostureRuntime.h"
 int main(){
     using namespace QuestBodyPosture;
     const Input standing=Standing();Output neutral;

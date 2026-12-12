@@ -11,7 +11,4 @@ $holsters=[regex]::Match($weapons,'(?ms)^bool\r?\nGetWeaponHolsterMatrix\(int sl
 if(-not $holsters){throw 'Missing production holster rendering policy.'}
 [IO.File]::WriteAllText((Join-Path $fixture 'vehicle-holsters-production.inc'),$holsters)
 Copy-Item (Join-Path $PSScriptRoot 'test-jumpsuit-hands.cpp') $fixture
-[xml]$resources=Get-Content (Join-Path $KitRoot 'tools/manager/EmbeddedTools.resx') -Raw
-$runner=($resources.root.data | Where-Object name -eq 'tools/tests/test-ragdoll.ps1').value
-[IO.File]::WriteAllText((Join-Path $fixture 'test-ragdoll.ps1'),$runner)
-& (Join-Path $fixture 'test-ragdoll.ps1') -KitRoot $KitRoot -OutDir (Join-Path $fixture 'out') -Sources @('test-jumpsuit-hands.cpp')
+& (Join-Path $PSScriptRoot 'Invoke-NativeTest.ps1') -KitRoot $KitRoot -FixtureDir $fixture -OutDir (Join-Path $fixture 'out') -Sources @('test-jumpsuit-hands.cpp')

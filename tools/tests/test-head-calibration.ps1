@@ -14,9 +14,5 @@ Copy-Item (Join-Path $PSScriptRoot 'test-head-calibration.cpp'),(Join-Path $PSSc
 [IO.File]::WriteAllText((Join-Path $fixture 'head-calibration-persistence.inc'),$persistence)
 [IO.File]::WriteAllText((Join-Path $fixture 'head-calibration-api.inc'),$api)
 [IO.File]::WriteAllText((Join-Path $fixture 'head-calibration-action.inc'),$action)
-[xml]$resources=Get-Content (Join-Path $KitRoot 'tools/manager/EmbeddedTools.resx') -Raw
-$helper=@($resources.root.data | Where-Object name -eq 'tools/tests/test-ragdoll.ps1')
-if($helper.Count -ne 1){throw 'Missing embedded native compiler helper.'}
-[IO.File]::WriteAllText((Join-Path $fixture 'test-ragdoll.ps1'),$helper[0].value)
-& (Join-Path $fixture 'test-ragdoll.ps1') -KitRoot $KitRoot -OutDir $OutDir -Sources @('test-head-calibration.cpp')
+& (Join-Path $PSScriptRoot 'Invoke-NativeTest.ps1') -KitRoot $KitRoot -FixtureDir $fixture -OutDir $OutDir -Sources @('test-head-calibration.cpp')
 if($LASTEXITCODE -ne 0){throw 'Head calibration regression failed.'}

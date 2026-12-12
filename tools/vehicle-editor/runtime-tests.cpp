@@ -1,4 +1,5 @@
 #include "VehiclePlacement.h"
+#include "VehicleViewPlacement.h"
 #include <iostream>
 #include <stdexcept>
 #define nil nullptr
@@ -71,12 +72,27 @@ static VehicleCategoryCalibration *GetCategoryCalibration(CVehicle *) {
 static int PlacementSet(int = 0) {
     return 0;
 }
-static float PlacementValue(int id, const char *key, float fallback) {
-    return VehiclePlacement::runtime().value(0, id, key, fallback);
+static void RefreshViewPlacement(int modelId, VehicleViewCalibration &calibration) {
+    CVehicle *veh = FindPlayerVehicle();
+    const int type = (veh && veh->IsBoat()) ? VR_DEFAULT_VIEW_BOAT : VR_DEFAULT_VIEW_CAR;
+    VehicleViewPlacement::RefreshCalibration(
+        PlacementSet(modelId), modelId, calibration, GetCategoryCalibration(veh),
+        gDefaultVehicleViewOffset[type], VehiclePlacement::runtime());
 }
-// Extracted at CMake configuration from the production Quest source.
-#include "runtime-calibration.inc"
-#include "runtime-seat.inc"
+static void ApplyQuestVehicleViewOffset(CMatrix *eyeCamera) {
+    if (!eyeCamera) return;
+    LoadDrivingSettings();
+    CVehicle *veh = FindPlayerVehicle();
+    if (!veh) return;
+    const int modelId = veh->GetModelIndex();
+    const int defaultViewType = GetDefaultVehicleViewTypeForCurrentVehicle();
+    const bool useDefaultView = (defaultViewType >= 0);
+    VehicleViewPlacement::ApplySeatOffset(
+        eyeCamera, veh->GetForward(), PlacementSet(modelId), modelId, useDefaultView,
+        useDefaultView ? &gDefaultVehicleViewOffset[defaultViewType] : nullptr,
+        useDefaultView ? nullptr : GetCategoryCalibration(veh),
+        GetViewCalibration(modelId), VehiclePlacement::runtime());
+}
 } // namespace OculusVR
 static void check(float a, float b) {
     if (std::abs(a - b) > 1e-5f)

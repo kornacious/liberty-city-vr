@@ -54,7 +54,9 @@ endfunction()
 set(LIBERTY_STANDALONE_HOST_TESTS
 	test-ambient-camera
 	test-audio-dsp
+	test-autosave
 	test-bindless-table
+	test-body-posture
 	test-cd-stream-sync
 	test-damaged-hood
 	test-drawcall-budget
@@ -74,6 +76,8 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-portable-audio
 	test-postfx-native
 	test-postfx-texels
+	test-quest-crouch
+	test-quest-surrender
 	test-radio-music
 	test-radio-ui
 	test-ragdoll-anatomy
@@ -124,3 +128,24 @@ endforeach()
 
 # Ambient camera also has Android-specific policy branches; exercise both desktop and Android defines.
 libertyvr_add_host_test(test-ambient-camera-android "test-ambient-camera.cpp" __ANDROID__=1)
+
+# Vehicle placement editor core, speedometer, and production seat-placement C++ unit tests.
+libertyvr_add_host_test(test-vehicle-placement "../vehicle-editor/tests.cpp")
+libertyvr_add_host_test(test-vehicle-speedometer "../vehicle-editor/speedometer-tests.cpp")
+libertyvr_add_host_test(test-vehicle-view-placement "../vehicle-editor/runtime-tests.cpp")
+
+# Pure Python host tests (no game data required).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+	add_test(NAME test-tripack-particles-py
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test-tripack-particles.py")
+	add_test(NAME test-pcvr-bridge-py
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../vehicle-editor/test_pcvr_bridge.py")
+	add_test(NAME test-car-windows-py
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test-car-windows.py")
+	add_test(NAME test-cutscene-cameras-py
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test-cutscene-cameras.py")
+	set_tests_properties(test-car-windows-py test-cutscene-cameras-py PROPERTIES
+		ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}"
+		TIMEOUT 60)
+endif()

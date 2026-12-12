@@ -55,8 +55,7 @@ void ResetInteraction() { ++resets; }
 namespace rw { namespace vulkan {
 bool getFirstPersonViewFrame(float *, float *, float *, float *p) { p[0]=0; p[1]=0; p[2]=1.7f; return view; }
 } }
-// Extract UpdateSurrender from QuestWeaponVR.cpp, without altering its body.
-#include "quest-surrender-production.inc"
+#include "QuestSurrenderRuntime.h"
 int checks = 0;
 void Check(bool value, const char *label) { ++checks; if(!value) { std::fprintf(stderr,"FAIL: %s\n",label); std::exit(1); } }
 void Tick(int count = 1, bool blocked = false) { for(int i=0;i<count;++i) { now+=100; UpdateSurrender(blocked); } }

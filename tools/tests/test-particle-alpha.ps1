@@ -15,9 +15,5 @@ Copy-Item (Join-Path $PSScriptRoot 'test-particle-alpha.cpp') $fixture
 [IO.File]::WriteAllText((Join-Path $fixture 'particle-alpha-begin.inc'),$begin)
 [IO.File]::WriteAllText((Join-Path $fixture 'particle-alpha-blend.inc'),$blend)
 [IO.File]::WriteAllText((Join-Path $fixture 'particle-alpha-end.inc'),$end)
-[xml]$resources=Get-Content (Join-Path $KitRoot 'tools/manager/EmbeddedTools.resx') -Raw
-$helper=$resources.root.data | Where-Object name -eq 'tools/tests/test-ragdoll.ps1'
-$runner=([string]$helper.value).Replace('/nologo /EHsc','/nologo /DRW_VULKAN /EHsc')
-[IO.File]::WriteAllText((Join-Path $fixture 'test-ragdoll.ps1'),$runner)
-& (Join-Path $fixture 'test-ragdoll.ps1') -KitRoot $KitRoot -OutDir $OutDir -Sources @('test-particle-alpha.cpp')
+& (Join-Path $PSScriptRoot 'Invoke-NativeTest.ps1') -KitRoot $KitRoot -FixtureDir $fixture -OutDir $OutDir -Sources @('test-particle-alpha.cpp') -Defines @('RW_VULKAN')
 if($LASTEXITCODE -ne 0){throw 'Particle alpha regression failed.'}

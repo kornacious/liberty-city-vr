@@ -10,6 +10,7 @@
 #include "ModelSets.h"
 #include "VehicleModelInfo.h"
 #include "VehiclePlacement.h"
+#include "VehicleViewPlacement.h"
 #include "World.h"
 #include "platform_android.h"
 
@@ -422,33 +423,15 @@ ReadViewValue(int model, const char *name, int fallback)
 static void
 RefreshViewPlacement(int model,VehicleViewCalibration &calibration)
 {
-	VehicleCategoryCalibration *category=GetCategoryCalibration(FindPlayerVehicle());
-	VehiclePlacement::Store &store=VehiclePlacement::runtime();
-	const int set=PlacementSet(model);
-	const std::string section=VehiclePlacement::section(set,model);
-	if(set != VehiclePlacement::TriPackSet && !store.personal.entries.count(section) &&
-	   !store.templates.entries.count(section) && !store.bundled.entries.count(section))return;
-	if(category){
-		int *fields[]={&calibration.wheelCenterXCm,&calibration.wheelCenterYCm,&calibration.wheelCenterZCm,
-			&calibration.carWheelPitchHalfDeg,&calibration.carWheelYawHalfDeg,&calibration.carWheelRollHalfDeg,
-			&calibration.seatHeightCm,&calibration.seatDistanceCm};
-		const int base[]={category->wheelCenterXCm,category->wheelCenterYCm,category->wheelCenterZCm,
-			category->carWheelPitchHalfDeg,category->carWheelYawHalfDeg,category->carWheelRollHalfDeg,
-			category->seatHeightCm,category->seatDistanceCm};
-		const char *keys[]={"WheelX","WheelY","WheelZ","WheelPitch","WheelYaw","WheelRoll","SeatHeight","SeatDistance"};
-		for(int i=0;i<8;i++){float scale=i>=3&&i<=5?.5f:1.f;
-			int source=0;float value=store.value(set,model,keys[i],0,&source);
-			if(source)*fields[i]=(int)roundf(value/scale)-base[i];}
-		int source=0;float value=store.value(set,model,"WheelRadius",0,&source);
-		if(source)calibration.carWheelRadiusCm=(int)roundf(value);
-		value=store.value(set,model,"WheelVisible",0,&source);
-		if(source)calibration.carWheelVisibilityOverride=value==0?0:-1;
-		CVehicle *active=FindPlayerVehicle();const int type=active&&active->IsBoat()?VR_DEFAULT_VIEW_BOAT:VR_DEFAULT_VIEW_CAR;
-		calibration.defaultSeatHeightCm=(int)roundf(PlacementValue(model,"DefaultSeatHeight",
-			(float)(gDefaultVehicleViewOffset[type].seatHeightCm+calibration.defaultSeatHeightCm)))-gDefaultVehicleViewOffset[type].seatHeightCm;
-		calibration.defaultSeatDistanceCm=(int)roundf(PlacementValue(model,"DefaultSeatDistance",
-			(float)(gDefaultVehicleViewOffset[type].seatDistanceCm+calibration.defaultSeatDistanceCm)))-gDefaultVehicleViewOffset[type].seatDistanceCm;
-	}
+	CVehicle *active = FindPlayerVehicle();
+	const int type = (active && active->IsBoat()) ? VR_DEFAULT_VIEW_BOAT : VR_DEFAULT_VIEW_CAR;
+	VehicleViewPlacement::RefreshCalibration(
+		PlacementSet(model),
+		model,
+		calibration,
+		GetCategoryCalibration(active),
+		gDefaultVehicleViewOffset[type],
+		VehiclePlacement::runtime());
 }
 
 VehicleViewCalibration *

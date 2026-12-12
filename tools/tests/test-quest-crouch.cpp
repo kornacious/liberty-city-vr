@@ -5,7 +5,12 @@
 #define RW_VULKAN 1
 #define __ANDROID__ 1
 #define nil nullptr
-namespace androidgame {static bool fixed=false;static bool VrUsesFixedButtonCrouch(){return fixed;}}
+namespace androidgame {
+static bool fixed=false, physical=false, buttonOwned=false;
+static bool VrUsesFixedButtonCrouch(){return fixed;}
+static bool VrPhysicalCrouchActive(){return !buttonOwned && physical;}
+static void VrSetButtonCrouchActive(bool active){buttonOwned=active;}
+}
 struct CTimer {static unsigned GetTimeInMilliseconds(){return 1000;}};
 enum { PED_IDLE, PED_JUMP, PEDMOVE_STILL, PEDMOVE_SPRINT,
        ANIM_STD_DUCK_DOWN, ANIM_STD_DUCK_LOW, ASSOC_DELETEFADEDOUT=16 };
@@ -45,8 +50,12 @@ struct RwMatrix { CVector pos,right,up,at; };
 enum { BONE_upperlegl, BONE_upperlegr, BONE_waist, BONE_lowerlegl, BONE_footl, BONE_lowerlegr, BONE_footr };
 struct RpHAnimHierarchy { int numNodes; };
 int RpHAnimIDGetIndex(RpHAnimHierarchy *,int tag){return tag;}
+static CVector ToBasisLocal(const CVector &v, const CMatrix &m)
+{ return CVector(DotProduct(v, m.GetRight()), DotProduct(v, m.GetUp()), DotProduct(v, m.GetForward())); }
+static CVector FromBasisLocal(const CVector &local, const CMatrix &m)
+{ return m.GetRight()*local.x + m.GetUp()*local.y + m.GetForward()*local.z; }
 #include "../../overlay/src/peds/QuestCrouch.h"
-#include "quest-crouch-production.inc"
+#include "../../overlay/src/peds/VrCrouchAlignment.h"
 static int checks;
 static void Check(bool value,const char *message){
     ++checks;if(!value){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}
@@ -70,10 +79,15 @@ int main(){
     pad={};pad.press=true;pad.x=1;ProcessQuestCrouch(&player,&pad);Check(!player.bIsDucking,"movement wins simultaneous crouch press");
     pad={};pad.press=true;player.vehicle=true;ProcessQuestCrouch(&player,&pad);Check(!player.bIsDucking,"no vehicle crouch");player.vehicle=false;
     androidgame::fixed=true;pad={};pad.press=true;pad.x=1;
-    ProcessQuestCrouch(&player,&pad);Check(player.bIsDucking,"Xbox button crouch can enter while moving");
+    ProcessQuestCrouch(&player,&pad);Check(player.bIsDucking && androidgame::buttonOwned,"Xbox button crouch can enter while moving");
+    // Physically crouching while dedicated button crouch is active must NOT stack or hijack button crouch.
+    androidgame::physical=true;
+    Check(!androidgame::VrPhysicalCrouchActive(),"physical crouch is suppressed while button crouch is active");
     pad.jump=true;ProcessQuestCrouch(&player,&pad);
     Check(player.bIsDucking&&player.m_duckTimer==61000,"Xbox crouch remains toggled and refreshes native timer despite other input");
-    pad.press=true;ProcessQuestCrouch(&player,&pad);standing();androidgame::fixed=false;
+    pad.press=true;ProcessQuestCrouch(&player,&pad);standing();
+    Check(!androidgame::buttonOwned,"button stand-up clears dedicated button crouch ownership");
+    androidgame::physical=false;androidgame::fixed=false;
     CMatrix visual;visual.r={0,1,0};visual.f={-1,0,0};visual.p={3,4,5};
     RwMatrix bones[2]={{visual.p+CVector(-0.1f,0,-0.6f),{1,0,0},{0,1,0},{0,0,1}},
                        {visual.p+CVector(0.1f,0,-0.6f),{1,0,0},{0,0,1},{0,-1,0}}};

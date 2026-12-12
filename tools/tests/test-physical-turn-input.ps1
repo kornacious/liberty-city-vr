@@ -10,8 +10,5 @@ foreach($part in @(@('gate','const bool onFootGameplay =','if(onFootGameplay){')
  if($start -lt 0 -or $end -lt 0){throw 'Missing production input block.'}
  [IO.File]::WriteAllText((Join-Path $fixture ('physical-turn-'+$part[0]+'.inc')),$source.Substring($start,$end-$start))
 }
-[xml]$resources=Get-Content (Join-Path $KitRoot 'tools/manager/EmbeddedTools.resx') -Raw
-$helper=$resources.root.data | Where-Object name -eq 'tools/tests/test-ragdoll.ps1'
-[IO.File]::WriteAllText((Join-Path $fixture 'test-ragdoll.ps1'),[string]$helper.value)
-& (Join-Path $fixture 'test-ragdoll.ps1') -KitRoot $KitRoot -OutDir $OutDir -Sources @('test-physical-turn-input.cpp')
+& (Join-Path $PSScriptRoot 'Invoke-NativeTest.ps1') -KitRoot $KitRoot -FixtureDir $fixture -OutDir $OutDir -Sources @('test-physical-turn-input.cpp')
 if($LASTEXITCODE -ne 0){throw 'Physical turn input regression failed.'}

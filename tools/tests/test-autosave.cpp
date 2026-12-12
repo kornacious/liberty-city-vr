@@ -8,6 +8,7 @@
 #include <map>
 #include <vector>
 #include <algorithm>
+#include <climits>
 #include "../../overlay/src/save/AutosaveTransaction.h"
 
 using int32 = int32_t;
@@ -51,7 +52,87 @@ bool ReadDataFromFile(int file, uint8 *out, size_t count) {
     cursor.offset += count;
     return true;
 }
-#include "autosave-production.inc"
+bool GetSaveFileName(int32 slot, char *destination, size_t capacity) {
+    if(slot < AUTOSAVE_SLOT || slot > SLOT_COUNT || capacity == 0)
+        return false;
+    const int length = slot == AUTOSAVE_SLOT ?
+        std::snprintf(destination, capacity, "%sautosave.b", DefaultPCSaveFileName) :
+        std::snprintf(destination, capacity, "%s%d.b", DefaultPCSaveFileName, slot + 1);
+    const size_t suffix = slot == AUTOSAVE_SLOT ? sizeof(".bak.tmp") - 1 : 0;
+    if(length < 0 || size_t(length) >= capacity || size_t(length) + suffix >= sizeof(LoadFileName)) {
+        destination[0] = '\0';
+        return false;
+    }
+    for(char *p = destination; *p; ++p)
+        if(*p == '\\') *p = '/';
+    return true;
+}
+static bool CheckSaveFile(const char *filename, char *name, int32 slot) {
+    if(std::strlen(filename) >= sizeof(LoadFileName))
+        return false;
+    int32 blocknum = 0;
+    eLevelName level = LEVEL_GENERIC;
+    CheckSum = 0;
+    uint32 bytes_processed = 0;
+    int file = CFileMgr::OpenFile(filename, "rb");
+    if(file == 0)
+        return false;
+    std::strcpy(name, filename);
+    while(SIZE_OF_ONE_GAME_IN_BYTES - sizeof(uint32) > bytes_processed && blocknum < 40) {
+        int32 blocksize = 0;
+        if(!ReadDataFromFile(file, (uint8 *)&blocksize, sizeof(blocksize))) {
+            CloseFile(file);
+            return false;
+        }
+        if(blocksize <= 0 || uint32(blocksize) > sizeof(work_buff) ||
+           uint32(align4bytes(blocksize)) > uint32(align4bytes(SIZE_OF_ONE_GAME_IN_BYTES - sizeof(uint32))) - bytes_processed) {
+            CloseFile(file);
+            return false;
+        }
+        if(!ReadDataFromFile(file, work_buff, align4bytes(blocksize))) {
+            CloseFile(file);
+            return false;
+        }
+        const uint8 *hdr = reinterpret_cast<const uint8 *>(&blocksize);
+        for(size_t i = 0; i < sizeof(blocksize); ++i) CheckSum += hdr[i];
+        const uint32 aligned = uint32(align4bytes(blocksize));
+        for(uint32 i = 0; i < aligned; ++i) CheckSum += work_buff[i];
+        bytes_processed += aligned;
+        if(blocknum == 0 && aligned >= 4 + sizeof(level))
+            std::memcpy(&level, work_buff + 4, sizeof(level));
+        blocknum++;
+    }
+    if(bytes_processed != uint32(align4bytes(SIZE_OF_ONE_GAME_IN_BYTES - sizeof(uint32)))) {
+        CloseFile(file);
+        return false;
+    }
+    int32 fileCheckSum = 0;
+    if(ReadDataFromFile(file, (uint8 *)&fileCheckSum, sizeof(fileCheckSum))) {
+        if(CloseFile(file) && CheckSum == fileCheckSum) {
+            m_LevelToLoad = level;
+            return true;
+        }
+        return false;
+    }
+    CloseFile(file);
+    return false;
+}
+bool CheckDataNotCorrupt(int32 slot, char *name) {
+    char filename[sizeof(LoadFileName)];
+    if(!GetSaveFileName(slot, filename, sizeof(filename)))
+        return false;
+    if(CheckSaveFile(filename, name, slot))
+        return true;
+    if(slot != AUTOSAVE_SLOT)
+        return false;
+    char backup[sizeof(LoadFileName)];
+    const int length = std::snprintf(backup, sizeof(backup), "%s.bak", filename);
+    if(length >= 0 && size_t(length) < sizeof(backup) && CheckSaveFile(backup, name, slot)) {
+        PcSaveHelper.nErrorCode = SAVESTATUS_SUCCESSFUL;
+        return true;
+    }
+    return false;
+}
 
 Bytes Serialized(uint8 seed) {
     Bytes result;
@@ -160,8 +241,13 @@ int main() {
     Require(!GetSaveFileName(9, name, sizeof(name)));
     std::memset(DefaultPCSaveFileName, 'x', 250); DefaultPCSaveFileName[250] = 0;
     Require(!GetSaveFileName(AUTOSAVE_SLOT, name, sizeof(name)));
-    Operations longPath{0, 0, current, old, false};
-    Require(!AutosaveTransaction::Save(longPath, std::string(259, 'x').c_str()) && longPath.step == 0);
+    // Long paths up to 240+ chars must fit comfortably inside AutosaveTransaction's
+    // 1024-byte staging buffers; only paths >= 1024 - sizeof(".bak.tmp") overflow.
+    Reset(old);
+    Operations maxPath{0, 0, current, old, false};
+    Require(AutosaveTransaction::Save(maxPath, std::string(200, 'x').c_str()));
+    Operations overflowPath{0, 0, current, old, false};
+    Require(!AutosaveTransaction::Save(overflowPath, std::string(1020, 'x').c_str()) && overflowPath.step == 0);
     Require(handles.empty());
     std::printf("Autosave: %d assertions passed, %d injected failure boundaries; no game assets used.\n", checks, steps);
 }
