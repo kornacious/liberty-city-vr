@@ -57,4 +57,4 @@ Compiler caching (`sccache` or `ccache`) is auto-enabled by `overlay/cmake/Liber
   `CLI.bat dev clean-workplace --keep 3 --dry-run`
   `CLI.bat dev clean-workplace --keep 3`
 - Use `rg` and `fd` for codebase searches. Never recursively scan the external workplace (`LCVRBuild`) — inspect `patches/`, `overlay/`, `librw/`, and `tools/` in the repository instead.
-- Embedded regression scripts (e.g., `test-current-sources.ps1`) live in `tools/core/EmbeddedTools.resx`, not as standalone files on disk; list them via `CLI.bat tool --list`.
+- Embedded regression scripts (e.g., `test-current-sources.ps1`) live as real files under `tools/embedded/` and are embedded into `LibertyCore`; list runnable entries via `CLI.bat tool --list`.

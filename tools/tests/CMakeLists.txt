@@ -125,12 +125,12 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 )
 
 foreach(_test IN LISTS LIBERTY_STANDALONE_HOST_TESTS)
-	libertyvr_add_host_test(${_test} "${_test}.cpp")
+	libertyvr_add_host_test(${_test} "unit/${_test}.cpp")
 endforeach()
 target_sources(test-pda-layout PRIVATE "${LIBERTYVR_OVERLAY_DIR}/src/core/QuestVrLocalization.cpp")
 
 # Ambient camera also has Android-specific policy branches; exercise both desktop and Android defines.
-libertyvr_add_host_test(test-ambient-camera-android "test-ambient-camera.cpp" __ANDROID__=1)
+libertyvr_add_host_test(test-ambient-camera-android "unit/test-ambient-camera.cpp" __ANDROID__=1)
 
 # Vehicle placement editor core, speedometer, and production seat-placement C++ unit tests.
 libertyvr_add_host_test(test-vehicle-placement "../vehicle-editor/tests.cpp")
@@ -141,13 +141,13 @@ libertyvr_add_host_test(test-vehicle-view-placement "../vehicle-editor/runtime-t
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
 	add_test(NAME test-tripack-particles-py
-		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test-tripack-particles.py")
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extracted/test-tripack-particles.py")
 	add_test(NAME test-pcvr-bridge-py
 		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../vehicle-editor/test_pcvr_bridge.py")
 	add_test(NAME test-car-windows-py
-		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test-car-windows.py")
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extracted/test-car-windows.py")
 	add_test(NAME test-cutscene-cameras-py
-		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test-cutscene-cameras.py")
+		COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extracted/test-cutscene-cameras.py")
 	set_tests_properties(test-car-windows-py test-cutscene-cameras-py PROPERTIES
 		ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}"
 		TIMEOUT 60)

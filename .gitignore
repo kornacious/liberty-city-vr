@@ -64,7 +64,7 @@ Thumbs.db
 *.rej
 
 # Generated host-test extraction and local diagnostics (source fixtures stay)
-tools/tests/*.inc
+tools/tests/**/*.inc
 tools/tests/checks-*/
 tools/tests/audit-*/
 tools/tests/audit-*

@@ -8,7 +8,7 @@ description: >-
 
 # Liberty City VR — Subsystem Map
 
-Use this map to jump directly to the right directory or command instead of running broad scans. Note that `.rgignore` skips vendored/generated files (`overlay/vendor/`, `QuestHrtfData.inc`, `EmbeddedTools.resx`, `CHANGELOG.md`, `testreports/`) by default; pass `rg -u` if you explicitly need to search them.
+Use this map to jump directly to the right directory or command instead of running broad scans. Note that `.rgignore` skips vendored/generated files (`overlay/vendor/`, `QuestHrtfData.inc`, `CHANGELOG.md`, `testreports/`) by default; pass `rg -u` if you explicitly need to search them.
 
 ## Core Engine & VR Port (`overlay/`, `librw/`, `patches/`)
 
@@ -16,7 +16,7 @@ Use this map to jump directly to the right directory or command instead of runni
 | :--- | :--- | :--- |
 | **VR gameplay, weapons, IK, ragdoll, menus** | `overlay/src/vr/` | `QuestWeaponVR.*`, ragdoll, holsters, crouch, comfort, vehicle placement |
 | **OpenXR session, input, compositor** | `overlay/src/xr/` & `overlay/android/app/src/main/cpp/` | Shared XR session/input helpers + Android OpenXR entry |
-| **Shared desktop PCVR (SDL3 + FFmpeg + preview)** | `overlay/desktop/` | Shared by Windows and Linux PCVR (`overlay/windows/` forwards here) |
+| **Shared desktop PCVR (SDL3 + FFmpeg + preview)** | `overlay/desktop/` | Shared by Windows and Linux PCVR (`overlay/windows/` forwards here; desktop CTests in `overlay/desktop/tests/`) |
 | **Android / Quest Java & Gradle layer** | `overlay/android/app/src/main/java/com/libertyvr/quest/` | Scoped storage, `VariantFiles`, `PerfCaptureFiles`, save/music providers |
 | **Audio & HRTF** | `overlay/src/audio/` | Spatial audio, AAudio/SDL3 mixer, `QuestHrtfData.inc` (generated) |
 | **Rendering, HUD, particles, camera helpers** | `overlay/src/renderer/`, `overlay/src/control/`, `overlay/src/core/`, `overlay/src/peds/`, `overlay/src/vehicles/`, `overlay/src/save/` | Port-owned helpers compiled into assembled `re3` |
@@ -29,12 +29,13 @@ Use this map to jump directly to the right directory or command instead of runni
 
 | Subsystem | Location | Notes |
 | :--- | :--- | :--- |
-| **Shared C# core library (`LibertyCore`)** | `tools/core/` | `Workflows.cs`, `PcvrWorkflow.cs`, `Toolchain.cs`, `PatchSeriesTool.cs`, `PrivacyGuard.cs`, `ReleaseInstallers.cs` |
+| **Shared C# core library (`LibertyCore`)** | `tools/core/` | Subfolders: `Core/`, `Toolchain/`, `Assets/`, `Music/`, `Saves/`, `Pcvr/`, `Quest/`, `Installers/`, `Benchmarks/`, `Dev/` |
+| **Embedded auxiliary scripts** | `tools/embedded/` | Real `.ps1`/`.py`/`.sh` files embedded into `LibertyCore` (`CLI.bat tool --list`) |
 | **Headless CLI (`LibertyCli`)** | `tools/cli/` | `CliRunner.cs` (command dispatch), `CliMaintenance.cs` (`test`, `dev patch-show`, `dev clean-workplace`, quiet logs) |
 | **Desktop GUI Launcher (`LibertyVRLauncher`)** | `tools/manager/` | Avalonia 12 UI + `ViewModels/` |
 | **Guided Setup (`LibertySetup`)** | `tools/setup/` | Avalonia setup wizard |
 | **.NET xUnit test suite** | `tools/manager/tests/` | Run quietly with `CLI.bat test manager [-f FILTER]` |
-| **Standalone C++17 host tests** | `tools/tests/` | `CMakeLists.txt` + `CMakePresets.json`; run with `CLI.bat test host [-f REGEX]` |
+| **Standalone C++17 host tests** | `tools/tests/` | `unit/` (CTest), `extracted/` (stage-extracted fixtures/scripts), `java/`, `bench/`; run with `CLI.bat test host [-f REGEX]` |
 | **Fuzz / Xbox converter / Vehicle editor** | `tools/fuzz/`, `tools/modelsets/`, `tools/vehicle-editor/` | Run with `CLI.bat test fuzz\|modelsets\|vehicle-editor` |
 
 ## Large Files — Avoid Whole-File Reads
