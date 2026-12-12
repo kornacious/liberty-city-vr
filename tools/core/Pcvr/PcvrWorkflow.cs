@@ -96,13 +96,22 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
             (!Directory.Exists(Path.Combine(path,"variants")) && (!Directory.Exists(Path.Combine(path,"data")) || !Directory.Exists(Path.Combine(path,"models")))))
             throw new IOException("No prepared PCVR data directory. Use Build and install to prepare a PC or Original Xbox variant, or choose an existing prepared directory.");
     }
+    public static bool IsPortableInstall(string directory, GameTarget target = GameTarget.WindowsPcvr) =>
+        File.Exists(Paths.Child(directory, ".portable-pcvr")) ||
+        File.Exists(Paths.Child(directory, PcvrMods.PortableEngine(target, "classic"))) ||
+        File.Exists(Paths.Child(directory, PcvrMods.PortableEngine(target, "upstate")));
+
     // Versioned installs avoid replacing a running EXE. Publish the pointer only
     // after CMake installation and all required files have been verified.
     public static string ResolveInstallation(string root, GameTarget target = GameTarget.WindowsPcvr, bool viewer = false)
     {
         Paths.NoLinks(root);
         var executable = (viewer ? "libertyvr-render-debug" : "libertyvr-game") + (target == GameTarget.LinuxPcvr ? "" : ".exe");
-        if (File.Exists(Paths.Child(root, executable))) { ValidateBinaries(root,target,viewer); return Path.GetFullPath(root); }
+        if (File.Exists(Paths.Child(root, executable)))
+        {
+            ValidateBinaries(root, target, viewer, portable: !viewer && IsPortableInstall(root, target));
+            return Path.GetFullPath(root);
+        }
         var physical = Paths.Child(root,"current");
         if (Directory.Exists(physical)) { ValidateBinaries(physical,target,viewer); return physical; }
         var manifest=Paths.Child(root,"current.json");

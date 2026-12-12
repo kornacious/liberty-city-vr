@@ -69,7 +69,13 @@ public sealed partial class PcvrWorkflow
         RequireHost(); var paths=Layout();
         var install=ResolveInstallation(paths.Install,target);
         Runtime();
-        await Probe(runner,Path.Combine(install,Executable("libertyvr-pcvr")),log,token);
+        var probeExe = Path.Combine(install, Executable("libertyvr-pcvr"));
+        if (!File.Exists(probeExe) && IsPortableInstall(install, target))
+        {
+            log.Write("Portable PCVR installation verified and OpenXR runtime detected. The standalone libertyvr-pcvr bring-up probe is only included in full source builds.");
+            return;
+        }
+        await Probe(runner, probeExe, log, token);
     }
     public static string[] LaunchArguments(PcvrPaths paths,int frames,string questProfile="")
     {
@@ -106,11 +112,18 @@ public sealed partial class PcvrWorkflow
         var arguments=LaunchArguments(paths,options.PcvrFrameLimit,options.PcvrQuestProfile);
         ValidatePreparedData(paths.Data); var install=ResolveInstallation(paths.Install,target); Runtime();
         var engine=PcvrMods.SelectEngine(paths);
-        await Probe(runner,Path.Combine(install,Executable("libertyvr-pcvr")),log,token);
+        var probeExe = Path.Combine(install, Executable("libertyvr-pcvr"));
+        if (File.Exists(probeExe))
+            await Probe(runner, probeExe, log, token);
+        else if (IsPortableInstall(install, target))
+            log.Write("Portable PCVR install detected; skipping standalone bring-up probe and launching " + engine + " directly.");
+        else
+            await Probe(runner, probeExe, log, token);
         Directory.CreateDirectory(paths.User);
         log.Write("Starting desktop PCVR. Quit in-game to return to the manager. Cancel stops the game process.");
         var previous=runner.CommandTimeout; runner.CommandTimeout=Timeout.InfiniteTimeSpan;
-        log.Write(engine==PcvrMods.EngineFor(target) ? "Selected Upstate Liberty engine with separate Upstate saves." : "Selected Classic / Xbox engine.");
+        var upstateActive = engine == PcvrMods.EngineFor(target) || PcvrMods.Status(paths, CuratedMods.Upstate).Enabled;
+        log.Write(upstateActive ? "Selected Upstate Liberty engine with separate Upstate saves." : "Selected Classic / Xbox engine.");
         try { await runner.Run(Path.Combine(install,Linux ? Path.GetFileNameWithoutExtension(engine) : engine),arguments,paths.Data,token:token); }
         finally { runner.CommandTimeout=previous; }
         log.Write(Name+" exited successfully.");

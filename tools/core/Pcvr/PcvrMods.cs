@@ -40,7 +40,7 @@ public static class PcvrMods
             (Directory.Exists(Paths.Child(paths.Install,"current")) || File.Exists(Paths.Child(paths.Install,"current.json")) ||
              File.Exists(Paths.Child(paths.Install,paths.Target==GameTarget.LinuxPcvr?"libertyvr-game":"libertyvr-game.exe"))))
         {
-            var install = File.Exists(Paths.Child(paths.Install, ".portable-pcvr"))
+            var install = PcvrWorkflow.IsPortableInstall(paths.Install, paths.Target)
                 ? paths.Install : PcvrWorkflow.ResolveInstallation(paths.Install,paths.Target);
             supported = Supports(install, paths.Target, mod);
         }
@@ -60,7 +60,7 @@ public static class PcvrMods
         if (!status.Enabled || !status.Installed || !status.Supported)
             throw new IOException("Upstate activation or PCVR engine is unavailable. Disable the mod or rebuild/install PCVR from the manager.");
         CuratedMods.ValidatePackage(Payload(paths.Data, mod), mod);
-        return File.Exists(Paths.Child(paths.Install, ".portable-pcvr"))
+        return PcvrWorkflow.IsPortableInstall(paths.Install, paths.Target)
             ? paths.Target == GameTarget.LinuxPcvr ? "libertyvr-game" : "libertyvr-game.exe"
             : EngineFor(paths.Target);
     }
