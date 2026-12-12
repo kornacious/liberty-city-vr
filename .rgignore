@@ -18,7 +18,6 @@ librw/src/ps2/
 librw/tools/
 tools/modelsets/vendor/
 
-# Embedded resource blobs and bulky historical logs/reports
-tools/core/EmbeddedTools.resx
+# Bulky historical logs/reports
 CHANGELOG.md
 testreports/

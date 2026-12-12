@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Resources;
 using System.Text.RegularExpressions;
 
 namespace LibertyManager;
@@ -16,14 +14,23 @@ public sealed record AuxiliaryTool(string Path, string Category, string Descript
 /// </summary>
 public sealed class AuxiliaryTools(ManagerSettings settings, ICommandRunner runner, PrivateLog log, Func<IReadOnlyList<string>, Task<int?>>? chooseDevice = null)
 {
+    private const string EmbeddedPrefix = "LibertyManager.EmbeddedTools/";
     public static IReadOnlyDictionary<string, string> Sources { get; } = LoadSources();
     private static IReadOnlyDictionary<string, string> LoadSources()
     {
-        var resources = new ResourceManager("LibertyManager.EmbeddedTools", typeof(AuxiliaryTools).Assembly);
-        var set = resources.GetResourceSet(System.Globalization.CultureInfo.InvariantCulture, true, true)!;
-        var sources=set.Cast<DictionaryEntry>().ToDictionary(e => (string)e.Key, e => (string)e.Value!, StringComparer.Ordinal);
-        using var bridge=typeof(AuxiliaryTools).Assembly.GetManifestResourceStream("LibertyManager.VehicleBridge.py")!;
-        using var reader=new StreamReader(bridge);sources.Add("tools/vehicle-editor/device_bridge.py",reader.ReadToEnd());
+        var assembly = typeof(AuxiliaryTools).Assembly;
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var resourceName in assembly.GetManifestResourceNames())
+        {
+            if (!resourceName.StartsWith(EmbeddedPrefix, StringComparison.Ordinal)) continue;
+            var relative = resourceName[EmbeddedPrefix.Length..].Replace('\\', '/');
+            using var stream = assembly.GetManifestResourceStream(resourceName)!;
+            using var resourceReader = new StreamReader(stream);
+            sources[relative] = resourceReader.ReadToEnd();
+        }
+        using var bridge = assembly.GetManifestResourceStream("LibertyManager.VehicleBridge.py")!;
+        using var reader = new StreamReader(bridge);
+        sources["tools/vehicle-editor/device_bridge.py"] = reader.ReadToEnd();
         return sources;
     }
     private static readonly HashSet<string> Primary = new(StringComparer.Ordinal)
@@ -121,7 +128,7 @@ public sealed class AuxiliaryTools(ManagerSettings settings, ICommandRunner runn
             {
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(relative)) continue;
-                if (Sources.ContainsKey(relative)) continue;
+                if (Sources.ContainsKey(relative) || relative.StartsWith("tools/embedded/", StringComparison.Ordinal)) continue;
                 var source = Paths.Child(settings.Repository, relative);
                 if (!File.Exists(source)) continue;
                 var target = Paths.Child(workspace, relative);

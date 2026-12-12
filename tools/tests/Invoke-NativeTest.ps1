@@ -13,7 +13,16 @@ function Resolve-CxxCompiler {
         $candidate = Join-Path $env:LLVM_MINGW_ROOT 'bin/x86_64-w64-mingw32-clang++.exe'
         if (Test-Path $candidate) { return $candidate }
     }
-    foreach ($root in @('D:\Projects\LCVRBuild\.tools', 'C:\LCVRBuild\.tools')) {
+    $searchRoots = New-Object System.Collections.Generic.List[string]
+    if ($env:LIBERTYVR_WORKPLACE) { [void]$searchRoots.Add((Join-Path $env:LIBERTYVR_WORKPLACE '.tools')) }
+    $repoParent = Split-Path -Parent $KitRoot
+    if ($repoParent) {
+        [void]$searchRoots.Add((Join-Path $repoParent 'LCVRBuild/.tools'))
+        $grandParent = Split-Path -Parent $repoParent
+        if ($grandParent) { [void]$searchRoots.Add((Join-Path $grandParent 'LCVRBuild/.tools')) }
+    }
+    [void]$searchRoots.Add('C:\LCVRBuild\.tools')
+    foreach ($root in ($searchRoots | Select-Object -Unique)) {
         if (Test-Path $root) {
             $found = Get-ChildItem -Path $root -Directory -Filter 'llvm-mingw-*' -ErrorAction SilentlyContinue |
                 Sort-Object Name -Descending |
@@ -31,11 +40,15 @@ function Resolve-CxxCompiler {
 }
 
 $cxx = Resolve-CxxCompiler
+$cxxBin = Split-Path -Parent $cxx
+$isMinGw = $cxx -match 'mingw'
 [void][IO.Directory]::CreateDirectory($OutDir)
 
 $includes = @(
     $FixtureDir,
     (Join-Path $KitRoot 'tools/tests'),
+    (Join-Path $KitRoot 'tools/tests/unit'),
+    (Join-Path $KitRoot 'tools/tests/extracted'),
     (Join-Path $KitRoot 'overlay/src'),
     (Join-Path $KitRoot 'overlay/src/audio'),
     (Join-Path $KitRoot 'overlay/src/control'),
@@ -55,15 +68,31 @@ $includes = @(
 )
 
 foreach ($src in $Sources) {
-    $srcPath = if ([IO.Path]::IsPathRooted($src)) { $src } else { Join-Path $FixtureDir $src }
+    $srcPath = $null
+    if ([IO.Path]::IsPathRooted($src)) {
+        $srcPath = $src
+    } else {
+        foreach ($base in @($FixtureDir, (Join-Path $KitRoot 'tools/tests/unit'), (Join-Path $KitRoot 'tools/tests/extracted'), (Join-Path $KitRoot 'tools/tests/bench'), (Join-Path $KitRoot 'tools/tests'))) {
+            $cand = Join-Path $base $src
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { $srcPath = $cand; break }
+        }
+        if (-not $srcPath) { $srcPath = Join-Path $FixtureDir $src }
+    }
     $exeName = [IO.Path]::GetFileNameWithoutExtension($srcPath) + $(if ($IsWindows -or $env:OS -eq 'Windows_NT') { '.exe' } else { '' })
     $exePath = Join-Path $OutDir $exeName
     $args = @('-std=c++17', '-O2', '-UNDEBUG', '-DNOMINMAX')
+    if ($isMinGw) { $args += @('-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic') }
     foreach ($inc in $includes) { $args += @('-I', $inc) }
     foreach ($def in $Defines) { $args += "-D$def" }
     $args += @($srcPath, '-o', $exePath)
     & $cxx @args
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $exePath
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $prevPath = $env:PATH
+    try {
+        if ($cxxBin -and (Test-Path $cxxBin)) { $env:PATH = $cxxBin + [IO.Path]::PathSeparator + $prevPath }
+        & $exePath
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        $env:PATH = $prevPath
+    }
 }

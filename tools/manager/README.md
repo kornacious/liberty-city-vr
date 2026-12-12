@@ -308,13 +308,13 @@ music, and Linux model conversion needs a C++ compiler. The editor needs desktop
 C++/OpenGL development tools (portable `llvm-mingw` UCRT x64 on Windows; C++, Ninja and X11/
 GLFW dependencies on Linux). No game data is downloaded by the manager.
 
-Auxiliary implementations and historical regression adapters are compiled into
-`EmbeddedTools.resx`, including their original relative module names. They are
-**embedded modules, not C# rewrites**: the selected module still needs Python 3,
-PowerShell 7 or Bash, plus any tool-specific packages such as NumPy. Configure
-these executable paths in Settings. Some original diagnostic/test adapters are
-platform-specific; exposing them does not make their MSVC/System.Drawing or
-PS2/Conan dependencies portable.
+Auxiliary implementations and historical regression adapters live as real files
+under `tools/embedded/` and are embedded into `LibertyCore` with their original
+relative module names. They are **embedded modules, not C# rewrites**: the
+selected module still needs Python 3, PowerShell 7 or Bash, plus any
+tool-specific packages such as NumPy. Configure these executable paths in
+Settings. Some original diagnostic/test adapters are platform-specific; exposing
+them does not make their System.Drawing or PS2/Conan dependencies portable.
 
 The host copies only Git-tracked public source into a fresh local workplace
 snapshot and materializes the embedded modules there. It never copies untracked
