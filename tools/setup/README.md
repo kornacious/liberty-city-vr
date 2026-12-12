@@ -100,7 +100,7 @@ source tag and put that target’s complete publish output in a top-level
 `Setup/` folder. Keep the launchers at the archive root. Make
 `Setup/LibertySetup` and `Setup/LibertyVRLauncher` executable before creating the Linux tarball. The Windows
 kit is a ZIP. Include the runtime license and third-party notices described in
-the [release checklist](../../RELEASING.md). Each archive contains the installer
+the [release checklist](../../docs/RELEASING.md). Each archive contains the installer
 and source kit. A prebuilt PCVR kit also contains the matching desktop CMake
 install under `PCVR/win-x64/app` or `PCVR/linux-x64/app`.
 

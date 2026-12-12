@@ -63,7 +63,7 @@ all locked NuGet dependencies, including transitive native components.
 
 | Component | Use and attribution/license source |
 | --- | --- |
-| re3 | User-supplied GTA III engine at the pinned revision in BUILDING.md. Preserve that checkout's own notices; this kit includes patches, not the full engine. reVC is the Vice City ancestor, not the engine built here. |
+| re3 | User-supplied GTA III engine at the pinned revision in docs/BUILDING.md. Preserve that checkout's own notices; this kit includes patches, not the full engine. reVC is the Vice City ancestor, not the engine built here. |
 | Git / Git for Windows MinGit | Source checkout, patching, update and release checks; [GPL-2.0](https://github.com/git/git/blob/master/COPYING). Portable distributions include additional component notices. |
 | .NET SDK/runtime, MSBuild and NuGet | Manager compilation, restore and self-contained publishing; MIT-licensed projects with their own bundled third-party notices. See [dotnet](https://github.com/dotnet/runtime/blob/main/LICENSE.TXT), [MSBuild](https://github.com/dotnet/msbuild/blob/main/LICENSE) and [NuGet](https://github.com/NuGet/NuGet.Client/blob/dev/LICENSE.txt). |
 | Eclipse Temurin / OpenJDK 21 | Java compiler/runtime and keytool; [GPL v2 with Classpath Exception](https://adoptium.net/docs/faq). Keep the downloaded JDK's legal directory. |

@@ -197,7 +197,7 @@ override described above. These observations establish an exercised comparison
 workflow, not equivalent GPU performance or deterministic simulation. The measured
 Windows build precedes the additional pacing loggers; the preserved reports are
 not relabeled as measurements of subsequent diagnostic builds. See
-[validation details](tools/manager/VALIDATION.md).
+[validation details](../tools/manager/VALIDATION.md).
 
 ### Original Xbox validation
 

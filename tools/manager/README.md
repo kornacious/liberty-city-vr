@@ -188,7 +188,7 @@ The optional **Quest profile** field selects a captured Quest rendering workload
 blank uses native PCVR. Restart to change profiles. `--benchmark-collect OUTPUT`
 copies recent allowlisted diagnostics locally; `--benchmark-compare LEFT.run.csv
 RIGHT.run.csv` reports matched workload checks and per-device measured timings.
-See [benchmark workflow](../../BENCHMARKS.md); desktop timings are not Quest estimates.
+See [benchmark workflow](../../docs/BENCHMARKS.md); desktop timings are not Quest estimates.
 `--benchmark-inventory OUTPUT` compares local Quest/PCVR asset hashes;
 `--benchmark-align-quest OUTPUT` creates a new verified Quest-aligned PCVR data/user
 copy. Original data and saves are preserved; global launch paths remain unchanged.

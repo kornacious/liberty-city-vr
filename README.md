@@ -43,11 +43,11 @@ and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one sour
 | Pico 4 / Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed launch with game data, eye-level flatscreen menus, Pico sRGB rendering, and XR2 Gen 1 baseline defaults; full mission progression and sustained benchmarks await further testing. |
 | Pico 4 Pro / Android ARM64 (PICO OS 5.9+) | Experimental installation using Quest 3 baseline defaults. Launch, gameplay and performance await hardware validation. |
 | Windows PCVR / x64 / OpenXR + Vulkan | Release candidate. In 0.9.5 the maintainer completed the main story, all payphone missions and the off-road missions with Original Xbox assets and Upstate Liberty enabled. |
-| Linux PCVR / x64 / OpenXR + Vulkan | Experimental. Earlier native CachyOS/WiVRn testing covered build, launch, PC/Xbox audio, first mission and saving. A later Linux playtest confirmed the crowded-scene audio fix. The mission fixes await a native retest. See [validation scope](PLATFORMS.md). |
+| Linux PCVR / x64 / OpenXR + Vulkan | Experimental. Earlier native CachyOS/WiVRn testing covered build, launch, PC/Xbox audio, first mission and saving. A later Linux playtest confirmed the crowded-scene audio fix. The mission fixes await a native retest. See [validation scope](docs/PLATFORMS.md). |
 
 Manager/editor host support and PCVR game support are validated separately.
-See [platform scope and roadmap](PLATFORMS.md)
-for the shared architecture and target boundaries, and [BENCHMARKS](BENCHMARKS.md)
+See [platform scope and roadmap](docs/PLATFORMS.md)
+for the shared architecture and target boundaries, and [BENCHMARKS](docs/BENCHMARKS.md)
 for the captured Quest workload profile.
 Developers can build the [shared desktop game and renderer diagnostic](overlay/desktop/README.md).
 The game uses separate local data/save directories; the diagnostic requires no game data.
@@ -56,7 +56,7 @@ In the manager, select **Windows PCVR** or **Linux PCVR** on the matching host u
 The game also opens a [desktop eye preview](overlay/windows/README.md#desktop-preview-and-input)
 with ImGui/F1–F12 display controls and keyboard/mouse/PC gamepad input.
 Captured Quest workload profiles and local matched replay comparisons are available;
-see [benchmark setup and measurement limits](BENCHMARKS.md).
+see [benchmark setup and measurement limits](docs/BENCHMARKS.md).
 Standalone and PCVR installations can use a complete PC files base (obtained from Steam or the original CD version) or an Original Xbox base. Install either or both, then
 select **Appearance > Asset Source** and restart to switch. The Xbox base supplies its
 own scripts, collision, animations, models, textures and audio. The [vehicle editor](tools/vehicle-editor/README.md#quest-and-pcvr-targets)
@@ -139,7 +139,7 @@ See the [gameplay guide](overlay/docs/QUEST_GAMEPLAY.md),
 [capture guide](overlay/docs/PERFORMANCE_CAPTURE.md) for details.
 Existing graphics and calibration preferences are preserved. See
 [the changelog](CHANGELOG.md) for the release history and
-[performance notes](PERFORMANCE.md) for the inherited rendering optimizations.
+[performance notes](docs/PERFORMANCE.md) for the inherited rendering optimizations.
 
 It intentionally contains **no APK, complete re3 source tree, GTA III PC
 files, saves, logs or Original Xbox assets**. Build the application for your target and supply one complete local asset base.
@@ -207,7 +207,7 @@ target; see [patch maintenance](patches/README.md).
 No private repository is required or referenced.
 
 Complete prerequisites and copy-paste commands are in
-[BUILDING.md](BUILDING.md).
+[docs/BUILDING.md](docs/BUILDING.md).
 
 Use the manager's **Build and install** page for the guided build workflow on Windows and Linux.
 
@@ -215,7 +215,7 @@ If Options shows missing labels, reinstall the affected PC or Xbox variant throu
 **Build and install**. For a legacy Quest installation with PC files directly under
 `gamedata`, **Repair game files** refreshes the replacement text and frontend assets.
 
-The source-only maintainer checks are in [RELEASING.md](RELEASING.md).
+The source-only maintainer checks are in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## VR gameplay and rendering on Quest and PCVR
 - Room-scale movement, physical weapons, two-hand support, holsters, scoped
@@ -284,7 +284,7 @@ On Quest, the manager installs the selected base under
 `/sdcard/Android/data/com.libertyvr.quest/files/gamedata/variants/`. On PCVR,
 the configured data directory contains `variants/pc` or `variants/xbox`, and the
 user directory holds saves across application and asset updates. See the
-[build guide](BUILDING.md#build-and-install) for installation and the
+[build guide](docs/BUILDING.md#build-and-install) for installation and the
 [asset guide](overlay/docs/QUEST_MODELSETS.md) for startup selection and repair.
 
 ## Tools and third-party dependencies
@@ -328,7 +328,7 @@ reviewed by the project maintainer. Planned work includes:
   handling and visual correctness.
 - Expanding runtime/controller coverage and performance validation of the
   Windows and Linux OpenXR/Vulkan games, manager integration and captured Quest
-  workload profile; see [platform scope](PLATFORMS.md).
+  workload profile; see [platform scope](docs/PLATFORMS.md).
 - Maintaining regression coverage, source assembly, build/update tooling and
   contributor documentation as features evolve.
 

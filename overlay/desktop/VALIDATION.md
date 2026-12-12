@@ -1,7 +1,7 @@
 # Shared desktop validation — 2026-11-14
 
 For subsequent native Linux playtests and Windows RC progression results, see
-[platform status](../../PLATFORMS.md).
+[platform status](../../docs/PLATFORMS.md).
 
 ## Renderer debug viewer follow-up — local Windows
 

@@ -11,7 +11,7 @@ if (Test-Path -LiteralPath $OutDir) { throw 'Choose a new output directory.' }
 # Liberty City's actual inventory and APIs, never invented compatibility enums.
 $weaponTypes = Get-Content -Raw (Join-Path $Re3Root 'src/weapons/WeaponType.h')
 if ($weaponTypes -notmatch 'WEAPONTYPE_HELICANNON' -or $weaponTypes -match 'WEAPONTYPE_KATANA') {
-    throw 'Re3Root must be the GTA III/re3 upstream documented in BUILDING.md.'
+    throw 'Re3Root must be the GTA III/re3 upstream documented in docs/BUILDING.md.'
 }
 [void][IO.Directory]::CreateDirectory($OutDir)
 $stage = Join-Path $OutDir 'source'

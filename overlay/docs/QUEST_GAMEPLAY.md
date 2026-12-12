@@ -6,7 +6,7 @@ Quest 3 and Windows PCVR are release candidates. Standalone Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
 includes the shared gameplay changes and remains experimental; Quest 2 and
 Pico 4 Pro installations are experimental pending hardware validation. See
-[platform validation](../../PLATFORMS.md).
+[platform validation](../../docs/PLATFORMS.md).
 Report mission progression, comfort and compatibility issues with the target, mission name,
 PC or Original Xbox asset source and steps to reproduce. Keep saves and game data
 local and omit personal device identifiers from reports.

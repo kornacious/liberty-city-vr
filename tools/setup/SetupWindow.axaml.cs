@@ -410,7 +410,7 @@ public sealed partial class SetupWindow : Window
             Page.Children.Add(menuStatus);
         }
         Page.Children.Add(Link(vm.IsQuest ? "Open the Quest setup guide" : "Open the PCVR prerequisites guide",
-            Documentation + (vm.IsQuest ? "BUILDING.md#quest-build-and-deployment" : "overlay/desktop/README.md#dependencies")));
+            Documentation + (vm.IsQuest ? "docs/BUILDING.md#quest-build-and-deployment" : "overlay/desktop/README.md#dependencies")));
         var diagnosticsStatus = Copy("", "caption");
         diagnosticsStatus.IsVisible = false;
         Page.Children.Add(ButtonFor("Export diagnostics bundle", () =>

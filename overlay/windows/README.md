@@ -31,14 +31,14 @@ then opens the DAT archive through the production Windows streamer and checks
 that it registered the mod overlay. This checks archive resolution, not rendering.
 The [manager](../../tools/manager/README.md#windows-pcvr) now provides Windows target
 selection, build/checks, versioned local installation, launch and runtime diagnostics.
-Public binary packaging remains in the [roadmap](../../PLATFORMS.md). Captured
+Public binary packaging remains in the [roadmap](../../docs/PLATFORMS.md). Captured
 Quest workload profiles and matched replay reporting are available below.
 
 ## Desktop preview and input
 
 Launch with `--quest-profile FILE` (or the manager's Quest profile field) to use
 a captured Quest rendering workload. The ImGui panel identifies the active profile;
-restart to switch back to native PCVR. See [matched benchmarks](../../BENCHMARKS.md)
+restart to switch back to native PCVR. See [matched benchmarks](../../docs/BENCHMARKS.md)
 for export, exact workload constraints and measurement limits.
 
 The game opens a desktop eye preview alongside its console. It requires the active

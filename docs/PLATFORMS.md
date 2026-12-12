@@ -16,13 +16,13 @@ OpenXR and the bundled librw Vulkan renderer. Its official repository is
 Windows and Linux currently host the manager and authoring tools. The desktop
 vehicle placement editor is a non-VR tool. Neither establishes PCVR support.
 The shared desktop build also includes a headset-independent
-[renderer debug viewer](overlay/desktop/RENDER_DEBUG.md), with flycam, ImGui
+[renderer debug viewer](../overlay/desktop/RENDER_DEBUG.md), with flycam, ImGui
 controls and batch camera-path rendering. Its measurements describe the desktop
 device; native runtime validation must be reported separately for each host.
 The `QUEST_*.md` filenames predate PCVR. The gameplay and asset guides also cover
 the desktop games. Android storage, APK installation and ADB apply to standalone Android headsets (Quest and Pico).
 
-The shared [desktop implementation](overlay/desktop/README.md) uses SDL3 for
+The shared [desktop implementation](../overlay/desktop/README.md) uses SDL3 for
 windows, input, Vulkan surfaces and audio output, plus FFmpeg audio decoding.
 Windows and Linux reuse the same game, renderer, XR integration and spatial
 mixer. Windows builds use the portable `llvm-mingw` (UCRT x64) toolchain on
@@ -42,7 +42,7 @@ A subsequent native Linux PCVR playtest confirmed clean audio in dense pedestria
 and vehicle traffic after the mixer fix. The shared mission progression fixes still await a native Linux retest.
 
 The source kit includes a standalone
-[desktop diagnostic executable](overlay/desktop/README.md) for Windows and Linux. It compiles the same
+[desktop diagnostic executable](../overlay/desktop/README.md) for Windows and Linux. It compiles the same
 librw Vulkan sources and shaders as Quest, uses shared stereo transforms, and
 implements runtime/device negotiation, stereo diagnostic rendering and basic
 controller grip/select actions. The separate game target reuses the re3
@@ -76,7 +76,7 @@ launch and runtime diagnostics are implemented. Windows builds never invoke APK
 installation or ADB. A desktop eye preview provides ImGui/F1–F12 display options
 and focused keyboard/mouse/XInput input alongside VR controls; the user confirmed
 the preview options and desktop controls work through VirtualDesktopXR. The
-[Setup packaging workflow](tools/setup/README.md#build-and-package-setup)
+[Setup packaging workflow](../tools/setup/README.md#build-and-package-setup)
 produces portable desktop kits. Captured Quest workload profiles and matched
 replay reporting are implemented and validated with three completed runs on each
 target, matching source/content/settings and no dropped recorder rows. PCVR
@@ -88,7 +88,7 @@ OpenXR alone does not establish support for every headset/runtime combination.
 Standalone headsets (Quest / Pico) and both PCVR targets can install a complete Original Xbox base from the same
 verified local conversion. The vehicle editor uses shared per-vehicle/modelset
 templates with separate Quest/PCVR personal overrides, conflict-aware transfer
-and live reload acknowledgements. See the [editor workflow](tools/vehicle-editor/README.md#quest-and-pcvr-targets).
+and live reload acknowledgements. See the [editor workflow](../tools/vehicle-editor/README.md#quest-and-pcvr-targets).
 
 ## Configuration, validation and compatibility
 
@@ -107,6 +107,6 @@ synthetic frame pressure and estimated timings must be labeled accordingly.
 Measure Quest improvements on Quest and PCVR improvements on the tested PC/runtime.
 
 Run target-appropriate compilation and automated checks when implementation
-changes. Continue Quest deployment rules in [AGENTS.md](AGENTS.md); each
+changes. Continue Quest deployment rules in [AGENTS.md](../AGENTS.md); each
 target's validation must be reported separately. All original game data stays
 local, and personal device identifiers remain private on all targets.

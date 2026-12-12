@@ -4,7 +4,7 @@ The **0.9.12 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
 remains experimental pending a native retest, and Quest 2 and Pico 4 Pro
 installations await hardware validation. See
-[the changelog](CHANGELOG.md#0912--release-candidate) for changes since 0.9.11 and
+[the changelog](../CHANGELOG.md#0912--release-candidate) for changes since 0.9.11 and
 [platform scope](PLATFORMS.md) for gameplay validation.
 
 Keep `overlay/VERSION` (which drives Android `versionName`, CMake project
@@ -48,7 +48,7 @@ Before a tag or GitHub release:
 6. Inspect the generated APK locally. It should contain only application
    metadata/resources and the arm64 `liblibertyvr.so`, `liblibertyvr_classic.so`,
    `liblibertyvr_upstate.so`, `libc++_shared.so`, and Khronos OpenXR loader. Do not add the APK to this source repository.
-7. Review [NOTICE.md](NOTICE.md), [tools/README.md](tools/README.md) and the
+7. Review [NOTICE.md](../NOTICE.md), [tools/README.md](../tools/README.md) and the
    manager and Setup lock files whenever dependencies change. Retain the actual
    .NET runtime, NuGet and native component license and notice files in each
    self-contained distribution. For Setup, include Avalonia and the target’s
@@ -56,14 +56,14 @@ Before a tag or GitHub release:
    Use the pinned package metadata and the corresponding upstream license files
    when a restored package provides only a license identifier.
 8. Publish the commit/tag only after reviewing the complete GitHub file list.
-   Prepare the Windows x64 and Linux x64 [Setup kits](tools/setup/README.md#build-and-package-setup)
+   Prepare the Windows x64 and Linux x64 [Setup kits](../tools/setup/README.md#build-and-package-setup)
    alongside the automatic source archive. Verify a clean extraction launches
    on each available desktop. Quest users build the APK locally. Keep APKs,
    assembled re3, retail data, and prepared asset variants out of release attachments.
 
 Use `LibertyCli` (`CLI.bat create-installers` / `./CLI.sh create-installers`, or
 `dotnet run --project tools/cli -c Release -- --run CreateInstallers REQUEST.json`) — or run the
-[PCVR release starter](tools/setup/New-PcvrSetupRelease.ps1) — from the
+[PCVR release starter](../tools/setup/New-PcvrSetupRelease.ps1) — from the
 same clean source revision. On Windows x64, the manager builds the Windows ZIP
 natively and can build the experimental Linux `.tar.gz` inside an x86_64 WSL
 distribution; on Linux x64 it builds the Linux tarball natively and can
@@ -78,7 +78,7 @@ testing. For source-build kits, stage the dependency manifest and attach its
 matching desktop library archive.
 
 For the Windows PCVR RC, build the desktop game and run its CTest checks on
-Windows with the [desktop build workflow](overlay/desktop/README.md). Record the
+Windows with the [desktop build workflow](../overlay/desktop/README.md). Record the
 OpenXR runtime and gameplay coverage separately for each tested target.
 
 The CLI assembles into a fresh output directory. Release signing fails unless

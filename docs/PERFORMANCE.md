@@ -3,12 +3,12 @@
 This is the historical Vice City VR 0.5.5.1 maintenance record. Its optimizations
 were inherited through Vice City VR 0.5.6 into the Liberty City VR 0.6.0 port
 baseline and are retained in 0.9.12; current player defaults are documented in
-[QUEST_PORT.md](overlay/docs/QUEST_PORT.md).
+[QUEST_PORT.md](../overlay/docs/QUEST_PORT.md).
 
 For 0.8.0 graphics changes and experimental benchmark controls, see the
-[changelog](CHANGELOG.md#080--release-candidate). Recording/replay, sampled GPU
+[changelog](../CHANGELOG.md#080--release-candidate). Recording/replay, sampled GPU
 timings and local RenderDoc export are documented in the
-[capture guide](overlay/docs/PERFORMANCE_CAPTURE.md). Results depend on scene
+[capture guide](../overlay/docs/PERFORMANCE_CAPTURE.md). Results depend on scene
 and settings; this historical record does not validate those experiments.
 
 This release addresses costs introduced after 0.5.2 that could remain even with
@@ -16,7 +16,7 @@ new visual effects disabled. It does not include the separate ragdoll or culling
 visualizer work, lower the player's saved quality settings, or promise a fixed
 frame rate on every headset.
 
-For subsequent changes and available Windows/Linux PCVR builds, see [0.9.12 Release Candidate](CHANGELOG.md#0912--release-candidate)
+For subsequent changes and available Windows/Linux PCVR builds, see [0.9.12 Release Candidate](../CHANGELOG.md#0912--release-candidate)
 and [platform guidance](PLATFORMS.md).
 
 ## Fixed unnecessary work

@@ -151,7 +151,7 @@ main story, all payphone missions and the off-road missions with Original Xbox
 assets and Upstate Liberty enabled. Linux PCVR remains experimental pending a
 native mission-progression retest. A later Linux playtest confirmed the crowded-scene
 audio fix. Earlier CachyOS/WiVRn testing covered build and launch, PC and
-Original Xbox audio, first-mission completion and saving. See [platform status](../../PLATFORMS.md).
+Original Xbox audio, first-mission completion and saving. See [platform status](../../docs/PLATFORMS.md).
 
 Broader native acceptance must cover Windows/VirtualDesktopXR and Linux/WiVRn,
 both X11 and native Wayland, controller bindings, audio routing, session/focus

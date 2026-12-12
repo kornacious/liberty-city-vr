@@ -1,10 +1,10 @@
 # Liberty City VR — Agent Guidelines
 
 ## Scope and architecture
-- Official repository: `https://github.com/kornacious/liberty-city-vr.git`. See `PLATFORMS.md` for current target status and roadmap; describe unvalidated or planned features accordingly.
+- Official repository: `https://github.com/kornacious/liberty-city-vr.git`. See `docs/PLATFORMS.md` for current target status and roadmap; describe unvalidated or planned features accordingly.
 - Keep shared re3 patches, VR gameplay, OpenXR integration, librw Vulkan rendering and shaders in this repository. Share common functionality and isolate platform services rather than duplicating the game or renderer.
 - Distinguish host OS, game target and graphics/test profile. Keep target outputs, configuration, installation and save locations separate. Preserve application IDs, signing identities, game data and saves.
-- Desktop Quest workload profiles do not emulate Quest GPU architecture, and desktop timings are not measured Quest performance. Validate performance claims on the actual target; see `BENCHMARKS.md`.
+- Desktop Quest workload profiles do not emulate Quest GPU architecture, and desktop timings are not measured Quest performance. Validate performance claims on the actual target; see `docs/BENCHMARKS.md`.
 
 ## Default target and validation
 - At task start, identify the execution OS, whether execution is local or cloud, and whether actual game data is required. Recheck if dependencies change.

@@ -2,18 +2,18 @@
 
 This guide builds **0.9.12 Release Candidate**. Android uses version code **912**.
 The in-game main menu and VR About page display the full release label. See the
-[changelog](CHANGELOG.md#0912--release-candidate) for the release changes.
+[changelog](../CHANGELOG.md#0912--release-candidate) for the release changes.
 
 The manager builds the **standalone Quest/Pico Android application**, **Windows PCVR** and
 **Linux PCVR**. Select the desktop target matching your native host to build,
 check, install locally, launch and diagnose it. Both desktop targets use the
-[shared SDL3/FFmpeg CMake workflow](overlay/desktop/README.md), with isolated
+[shared SDL3/FFmpeg CMake workflow](../overlay/desktop/README.md), with isolated
 data/save locations and pinned dependencies. See the
-[PCVR workflow](tools/manager/README.md#windows-pcvr), including Linux prerequisites
+[PCVR workflow](../tools/manager/README.md#windows-pcvr), including Linux prerequisites
 and automatic default-prefix dependency builds. Standalone APK installation and its
 ADB steps below apply only to standalone Android headsets (Quest 3, experimental Quest 2, and experimental Pico 4 / 4 Pro).
 
-For a guided installation on Windows or Linux, open [Liberty City VR Setup](tools/setup/README.md).
+For a guided installation on Windows or Linux, open [Liberty City VR Setup](../tools/setup/README.md).
 The rest of this guide covers the .NET 10 **Liberty City VR Launcher** (`LibertyVRLauncher`),
 headless **`LibertyCli`**, and advanced workflows.
 
@@ -27,7 +27,7 @@ falling back to the .NET 10 SDK). For headless CLI operations, release installer
 creation, tests, and privacy checks, use `CLI.bat` / `./CLI.sh`
 (`tools/cli/LibertyCli.csproj`). Keep the complete source kit together. The old
 per-action root BAT shortcuts have been removed; select actions in the Launcher or CLI.
-See [the Launcher guide](tools/manager/README.md) for publishing standalone Windows
+See [the Launcher guide](../tools/manager/README.md) for publishing standalone Windows
 and Linux binaries, dependencies, auxiliary runtimes and command-line use.
 
 ## Configure once
@@ -63,7 +63,7 @@ products remain local, and saves/shared settings are preserved.
 
 The PC folder must contain `data`, `TEXT`, `anim`, `models`, `movies` and `Audio`,
 including `sfx.RAW` and `sfx.SDT`. Xbox needs no PC installation. See the
-[asset guide](overlay/docs/QUEST_MODELSETS.md) for completeness, frontend resources
+[asset guide](../overlay/docs/QUEST_MODELSETS.md) for completeness, frontend resources
 and migration from legacy installations.
 
 On Quest, **Convert and compress radio stations** is optional and off by default. It uses
@@ -177,7 +177,7 @@ compatible save format/checksum, backs up existing destinations under the
 workplace's `save-transfer/backups`, and verifies Quest read-back. Both directions
 are native C# and use ADB on Windows/Linux; no Python, PowerShell or Bash is
 needed. Close both games before performing a transfer. Legacy save-transfer
-modules are hidden from Tools and tests. See [save transfer](overlay/tools/saves/README.md).
+modules are hidden from Tools and tests. See [save transfer](../overlay/tools/saves/README.md).
 
 **Tools and tests** exposes the auxiliary authoring, model, capture and
 regression modules. They are embedded into the application and materialized in

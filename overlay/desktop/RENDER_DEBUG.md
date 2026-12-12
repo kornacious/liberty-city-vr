@@ -127,7 +127,7 @@ as modifications. Profiles cannot enable player gameplay. Hardware capability
 failures are reported rather than silently reducing the requested render extent.
 The active view always measures the desktop GPU: it is not Quest emulation or a
 headset-performance prediction. These viewer reports are separate from the
-gameplay matched-replay comparer described in [BENCHMARKS.md](../../BENCHMARKS.md).
+gameplay matched-replay comparer described in [BENCHMARKS.md](../../docs/BENCHMARKS.md).
 
 Runs warm caches. Camera/environment settings are repeatable; ambient AI,
 particles, streaming, driver scheduling and thermal conditions can vary. Use

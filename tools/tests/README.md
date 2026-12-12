@@ -291,7 +291,7 @@ Run the supported Liberty City suites together from a normal PowerShell session:
 dotnet run --project tools/cli -c Release -- --tool tools/tests/test-current-sources.ps1 -- -Re3Root C:\LCVRBuild\re3-public-b050e1c
 ```
 
-Use the clean GTA III/re3 upstream described in BUILDING.md. The runner rejects
+Use the clean GTA III/re3 upstream described in docs/BUILDING.md. The runner rejects
 reVC input, assembles the current kit and all patches in a new directory, and
 runs 67 suites against that tree or the kit's production helpers. Each suite
 runs in a separate process. Child stderr cannot abort failure accounting on

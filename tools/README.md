@@ -7,11 +7,11 @@ The interactive build/install page offers Quest, Windows PCVR and experimental L
 Windows uses portable `llvm-mingw` (UCRT x64), Ninja, CMake and Vulkan tools, with versioned local installation,
 isolated game data/saves, launch and OpenXR diagnostics. Direct [Windows CMake
 builds](../overlay/windows/README.md) and CLI source/data preparation remain available.
-Public desktop binary packaging remains in [the platform roadmap](../PLATFORMS.md).
+Public desktop binary packaging remains in [the platform roadmap](../docs/PLATFORMS.md).
 PCVR launch can select a captured Quest workload profile. Local diagnostic
 collection and matched replay comparison commands are described in
-[BENCHMARKS](../BENCHMARKS.md); desktop timings remain PC measurements.
-See [BUILDING](../BUILDING.md), [RELEASING](../RELEASING.md) and the
+[BENCHMARKS](../docs/BENCHMARKS.md); desktop timings remain PC measurements.
+See [BUILDING](../docs/BUILDING.md), [RELEASING](../docs/RELEASING.md) and the
 [third-party inventory](../NOTICE.md).
 
 | Workflow | Tools and libraries actually used |

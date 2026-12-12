@@ -14,15 +14,16 @@ Use this map to jump directly to the right directory or command instead of runni
 
 | Subsystem | Location | Notes |
 | :--- | :--- | :--- |
-| **VR gameplay, weapons, IK, ragdoll, menus** | `overlay/src/vr/` | `QuestWeaponVR.*`, ragdoll, holsters, crouch, comfort, vehicle placement |
+| **VR gameplay, weapons, IK, ragdoll, PDA** | `overlay/src/vr/` | `QuestWeaponVR.*`, `QuestPda{,Apps,Render}.cpp`, ragdoll, holsters, crouch, comfort, vehicle placement |
 | **OpenXR session, input, compositor** | `overlay/src/xr/` & `overlay/android/app/src/main/cpp/` | Shared XR session/input helpers + Android OpenXR entry |
 | **Shared desktop PCVR (SDL3 + FFmpeg + preview)** | `overlay/desktop/` | Shared by Windows and Linux PCVR (`overlay/windows/` forwards here; desktop CTests in `overlay/desktop/tests/`) |
 | **Android / Quest Java & Gradle layer** | `overlay/android/app/src/main/java/com/libertyvr/quest/` | Scoped storage, `VariantFiles`, `PerfCaptureFiles`, save/music providers |
 | **Audio & HRTF** | `overlay/src/audio/` | Spatial audio, AAudio/SDL3 mixer, `QuestHrtfData.inc` (generated) |
 | **Rendering, HUD, particles, camera helpers** | `overlay/src/renderer/`, `overlay/src/control/`, `overlay/src/core/`, `overlay/src/peds/`, `overlay/src/vehicles/`, `overlay/src/save/` | Port-owned helpers compiled into assembled `re3` |
-| **Android/VR skeleton & debug UI** | `overlay/src/skel/android/` | Modularized VR settings/menu TUs (`vrdebug.cpp`, `VrMenuEnums.h`, `VrDebugInternal.h`, `VrMenuActions*.cpp`, `VrMenuPages*.cpp`, `VrSettingsPersistence.cpp`, `VrPublicApi.cpp`, `VrRendererSettings.cpp`) |
+| **Android/VR skeleton & debug UI** | `overlay/src/skel/android/` | Modularized VR menu/API/profiler TUs (`vrdebug.cpp`, `VrMenuEnums.h`, `VrDebugInternal.h`, `VrMenuActions*.cpp`, `VrMenuPages*.cpp`, `VrSettingsPersistence.cpp`, `VrPublicApi.cpp`, `VrPdaBridge.cpp`, `VrDebugOverlayRender.cpp`, `VrRendererSettings.cpp`, `QuestProfiler{,Diagnostics}.cpp`) |
 | **Vulkan RenderWare backend & GLSL shaders** | `librw/src/vulkan/` & `librw/src/vulkan/shaders/` | Pipelines, descriptors, suballocator, `vkim.cpp`, multiview shaders |
 | **Shared CMake build options & toolchains** | `overlay/cmake/` | `LibertyBuildOptions.cmake` (`sccache`/ThinLTO/PCH), `llvm-mingw-x64.cmake` |
+| **Project documentation** | `docs/` | `BUILDING.md`, `BENCHMARKS.md`, `PERFORMANCE.md`, `PLATFORMS.md`, `RELEASING.md` |
 | **Upstream `re3` diffs** | `patches/01..05-*.patch` | Inspect one file with `CLI.bat dev patch-show <file>` instead of reading full patches |
 
 ## .NET Tools, Launcher, Setup & Tests (`tools/`)
