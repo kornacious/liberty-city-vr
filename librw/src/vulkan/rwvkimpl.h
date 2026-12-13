@@ -603,11 +603,15 @@ struct WorldVertex
 
 struct WorldArrayVertex
 {
-	WorldVertex vertex;
-	float32 materialColour[4];
-	float32 surface[2];
+	float32 position[3];
+	int8 normal[4];
+	uint8 colour[4];
+	float32 texCoord[2];
+	uint8 materialColour[4];
+	uint16 surface[2];
 	uint32 layer;
 };
+static_assert(sizeof(WorldArrayVertex) == 40, "WorldArrayVertex compact 40-byte layout");
 
 // Skinned geometry: the world vertex plus the four bone weights and indices
 // RenderWare stores per vertex. Peds and anything else driven by an HAnim

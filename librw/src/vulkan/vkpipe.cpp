@@ -108,6 +108,10 @@ static bool32 gStaticSubmissionCacheEnabled;
 static bool32 gStaticMeshCullEnabled;
 static bool32 gStaticArrayBatchEnabled;
 static bool32 gCrossArrayBatchEnabled;
+// Opt-in only: real Quest 3 (Adreno 740) benchmarks showed nonuniformEXT
+// fragment bindless indexing triggers +3.15 ms wavefront waterfalling compared
+// to wave-uniform sampler2DArray (StaticArrayBatch / CrossArrayBatch).
+static bool32 gBindlessWorldEnabled = 0;
 static bool flushPendingCrossArray();
 static StaticInstances::Stats gStaticInstanceStats;
 static DrawProfile::Context gInstanceOwner,gInstanceParents[DrawProfile::ContextDepth];
@@ -890,11 +894,25 @@ static StaticArrayBatch::Result buildStaticArrayGeometry(InstanceDataHeader *hea
 		const auto &mesh=header->inst[first+i];
 		const auto append=[&](uint16 original){
 			const uint32 vertexIndex=(uint32)vertices.size();
-			WorldArrayVertex vertex={};
-			vertex.vertex=src[original];
-			memcpy(vertex.materialColour,materials[i].colour,sizeof(vertex.materialColour));
-			memcpy(vertex.surface,materials[i].surface,sizeof(vertex.surface));
-			vertex.layer=materials[i].layer;
+			const WorldVertex &sv = src[original];
+			WorldPos packedPos = {};
+			WorldAttrib packedAttrib = {};
+			packWorldVertexToStreams(sv.position, sv.normal, sv.colour,
+			                         sv.texCoord, sv.texCoord1,
+			                         packedPos, packedAttrib);
+			WorldArrayVertex vertex = {};
+			memcpy(vertex.position, packedPos.position, sizeof(vertex.position));
+			memcpy(vertex.normal, packedAttrib.normal, sizeof(vertex.normal));
+			memcpy(vertex.colour, packedAttrib.colour, sizeof(vertex.colour));
+			memcpy(vertex.texCoord, packedAttrib.texCoord, sizeof(vertex.texCoord));
+			for(int c = 0; c < 4; ++c){
+				const float v = materials[i].colour[c] < 0.0f ? 0.0f :
+					(materials[i].colour[c] > 1.0f ? 1.0f : materials[i].colour[c]);
+				vertex.materialColour[c] = (uint8)(v * 255.0f + 0.5f);
+			}
+			vertex.surface[0] = packHalf(materials[i].surface[0]);
+			vertex.surface[1] = packHalf(materials[i].surface[1]);
+			vertex.layer = materials[i].layer;
 			vertices.push_back(vertex);
 			return vertexIndex;
 		};
@@ -2704,7 +2722,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		// Bindless Multi-Draw Indirect fast path for static opaque world meshes
 		// (supports both Classic PC and Original Xbox MatFX::DUAL lightmapped buildings
 		// with arbitrary texture sizes and zero per-draw descriptor binds).
-		const bool bindlessCandidate = isBindlessWorldReady() && !mirrorOnly &&
+		const bool bindlessCandidate = gBindlessWorldEnabled && isBindlessWorldReady() && !mirrorOnly &&
 			staticAtomic && gInstanceOwner.entityClass == 0 && gInstanceOwner.model >= 0 &&
 			gInstanceOwner.flags == 0 && gvk.firstPersonActive && !gvk.wristPanelOffscreen &&
 			!needsAuxCapture && !atomicNeedsWorldEffects && !DebugVisualization::MeshDebug() &&

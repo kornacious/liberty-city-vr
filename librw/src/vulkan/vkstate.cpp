@@ -2059,22 +2059,22 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 			attributeCount = 9;
 		}
 	}else if(shader == SHADER_WORLD_ARRAY || shader == SHADER_WORLD_ARRAY_CROSS){
-		static_assert(offsetof(WorldArrayVertex,vertex)==0, "world attributes must share the prefix");
 		vertexBindings[0].stride = sizeof(WorldArrayVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
-		                  (uint32)offsetof(WorldVertex, position) };
-		attributes[1] = { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,
-		                  (uint32)offsetof(WorldVertex, normal) };
+		                  (uint32)offsetof(WorldArrayVertex, position) };
+		attributes[1] = { 1, 0, VK_FORMAT_R8G8B8A8_SNORM,
+		                  (uint32)offsetof(WorldArrayVertex, normal) };
 		attributes[2] = { 2, 0, VK_FORMAT_R8G8B8A8_UNORM,
-		                  (uint32)offsetof(WorldVertex, colour) };
+		                  (uint32)offsetof(WorldArrayVertex, colour) };
 		attributes[3] = { 3, 0, VK_FORMAT_R32G32_SFLOAT,
-		                  (uint32)offsetof(WorldVertex, texCoord) };
-		attributes[4] = { 8, 0, VK_FORMAT_R32G32_SFLOAT,
-		                  (uint32)offsetof(WorldVertex, texCoord1) };
-		attributes[5] = { 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32)offsetof(WorldArrayVertex, materialColour) };
-		attributes[6] = { 5, 0, VK_FORMAT_R32G32_SFLOAT, (uint32)offsetof(WorldArrayVertex, surface) };
-		attributes[7] = { 6, 0, VK_FORMAT_R32_UINT, (uint32)offsetof(WorldArrayVertex, layer) };
-		attributeCount = 8;
+		                  (uint32)offsetof(WorldArrayVertex, texCoord) };
+		attributes[4] = { 4, 0, VK_FORMAT_R8G8B8A8_UNORM,
+		                  (uint32)offsetof(WorldArrayVertex, materialColour) };
+		attributes[5] = { 5, 0, VK_FORMAT_R16G16_SFLOAT,
+		                  (uint32)offsetof(WorldArrayVertex, surface) };
+		attributes[6] = { 6, 0, VK_FORMAT_R32_UINT,
+		                  (uint32)offsetof(WorldArrayVertex, layer) };
+		attributeCount = 7;
 	}else if(shader == SHADER_SKIN){
 		vertexBindings[0].stride = sizeof(SkinVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,

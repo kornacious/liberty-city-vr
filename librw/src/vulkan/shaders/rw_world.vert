@@ -7,7 +7,9 @@ layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec4 inColour;
 layout(location = 3) in vec2 inTexCoord;
+#ifndef RW_STATIC_ARRAY
 layout(location = 8) in vec2 inTexCoord1;
+#endif
 #ifdef RW_STATIC_INSTANCING
 layout(location = 4) in vec4 instance0;
 layout(location = 5) in vec4 instance1;
@@ -103,7 +105,11 @@ void main()
     if(RW_VISUALIZATION != 0 && scene.debugVisualization.x==4.0) fragColour.rgb=inColour.rgb;
     if(RW_VISUALIZATION != 0 && scene.debugVisualization.x==6.0) fragColour.rgb=clamp(colour,0.0,1.0);
 	fragTexCoord = inTexCoord;
+#ifdef RW_STATIC_ARRAY
+	fragTexCoord1 = vec2(0.0);
+#else
 	fragTexCoord1 = inTexCoord1;
+#endif
 	// For per-pixel dynamic lights, road gloss (bit 2), and vehicle specular (bit 3).
 	// Prelit world sectors carry a dummy normal; surfaceProps.z tells the fragment stage whether this one is real.
 	if(RW_WORLD_EFFECTS != 0 || (scene.neoControl.x > 0.5 && (int(ambientLight.w) & 12) != 0) || RW_VISUALIZATION != 0){
