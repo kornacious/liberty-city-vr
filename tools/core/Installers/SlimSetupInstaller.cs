@@ -219,12 +219,26 @@ public static class SlimSetupInstaller
         CancellationToken token)
     {
         var exeName = desktopTarget == GameTarget.LinuxPcvr ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
-        var payloadLauncherDir = Path.Combine(sourceBase, "payload", "launcher");
+        var payloadZip = Path.Combine(sourceBase, "payload", "launcher.zip");
 
+        if (File.Exists(payloadZip))
+        {
+            Paths.NoLinks(payloadZip);
+            Toolchain.ExtractZip(payloadZip, destinationLauncherDir, token);
+            var exePath = Paths.Child(destinationLauncherDir, exeName);
+            if (desktopTarget == GameTarget.LinuxPcvr && !OperatingSystem.IsWindows() && File.Exists(exePath))
+            {
+                File.SetUnixFileMode(exePath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
+            return File.Exists(exePath);
+        }
+
+        var payloadLauncherDir = Path.Combine(sourceBase, "payload", "launcher");
         if (Directory.Exists(payloadLauncherDir))
         {
-            // Single-file Setup shares the .NET 10 + Avalonia runtime directly in sourceBase
-            // and overlays the LibertyVRLauncher delta files from payload/launcher/.
             CopyRuntimeFilesFiltered(sourceBase, destinationLauncherDir, desktopTarget, token);
             CopyRuntimeFilesFiltered(payloadLauncherDir, destinationLauncherDir, desktopTarget, token);
             return File.Exists(Paths.Child(destinationLauncherDir, exeName));

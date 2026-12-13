@@ -98,18 +98,21 @@ public sealed class SetupViewModelTests
         var root = CreateTempRoot("slim-install");
         try
         {
-            // Simulate single-file extracted temp payload (shared runtime + payload/launcher + payload/tools)
+            // Simulate single-file extracted temp payload (payload/launcher.zip + payload/tools)
             var payloadBase = Path.Combine(root, "extract-base");
-            var payloadLauncher = Path.Combine(payloadBase, "payload", "launcher");
-            var payloadTools = Path.Combine(payloadBase, "payload", "tools");
-            Directory.CreateDirectory(payloadLauncher);
+            var payloadDir = Path.Combine(payloadBase, "payload");
+            var launcherStage = Path.Combine(root, "launcher-stage");
+            var payloadTools = Path.Combine(payloadDir, "tools");
+            Directory.CreateDirectory(launcherStage);
             Directory.CreateDirectory(payloadTools);
 
-            File.WriteAllText(Path.Combine(payloadBase, "Avalonia.Base.dll"), "shared-runtime");
-            File.WriteAllText(Path.Combine(payloadBase, "LibertySetup.exe"), "setup-should-not-be-copied");
-            File.WriteAllText(Path.Combine(payloadLauncher, "LibertyVRLauncher.exe"), "launcher-exe");
-            File.WriteAllText(Path.Combine(payloadLauncher, "LibertyVRLauncher.dll"), "launcher-dll");
-            File.WriteAllText(Path.Combine(payloadLauncher, "NOTICE.md"), "notices");
+            File.WriteAllText(Path.Combine(launcherStage, "hostfxr.dll"), "hostfxr");
+            File.WriteAllText(Path.Combine(launcherStage, "coreclr.dll"), "coreclr");
+            File.WriteAllText(Path.Combine(launcherStage, "Avalonia.Base.dll"), "avalonia-runtime");
+            File.WriteAllText(Path.Combine(launcherStage, "LibertyVRLauncher.exe"), "launcher-exe");
+            File.WriteAllText(Path.Combine(launcherStage, "LibertyVRLauncher.dll"), "launcher-dll");
+            File.WriteAllText(Path.Combine(launcherStage, "NOTICE.md"), "notices");
+            ZipFile.CreateFromDirectory(launcherStage, Path.Combine(payloadDir, "launcher.zip"), CompressionLevel.Optimal, includeBaseDirectory: false);
             File.WriteAllText(Path.Combine(payloadTools, "xbox-convert.exe"), "xbox-conv");
             File.WriteAllText(Path.Combine(payloadTools, "7za.exe"), "7zip");
             File.WriteAllText(Path.Combine(payloadTools, "7-Zip-LICENSE.txt"), "license");
@@ -127,6 +130,8 @@ public sealed class SetupViewModelTests
             XAssert.Equal(installDir, result.InstallRoot);
             XAssert.True(File.Exists(Path.Combine(installDir, "LAUNCHER.bat")));
             XAssert.True(File.Exists(Path.Combine(installDir, "launcher", "LibertyVRLauncher.exe")));
+            XAssert.True(File.Exists(Path.Combine(installDir, "launcher", "hostfxr.dll")));
+            XAssert.True(File.Exists(Path.Combine(installDir, "launcher", "coreclr.dll")));
             XAssert.True(File.Exists(Path.Combine(installDir, "launcher", "Avalonia.Base.dll")));
             XAssert.False(File.Exists(Path.Combine(installDir, "launcher", "LibertySetup.exe")));
             XAssert.True(File.Exists(Path.Combine(installDir, "tools", "bundled", "xbox-convert.exe")));

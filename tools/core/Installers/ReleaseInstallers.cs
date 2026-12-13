@@ -105,7 +105,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             "-p:PublishSingleFile=true",
             "-p:IncludeAllContentForSelfExtract=true",
             "-p:EnableCompressionInSingleFile=true",
-            $"-p:PublishReadyToRun={(crossPublish ? "false" : "true")}",
+            "-p:PublishReadyToRun=false",
             $"-p:SetupPayloadDir={payloadDir}",
             "-o", destination];
 
@@ -464,35 +464,39 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             log: log,
             token: token);
 
-        // 2. Build slim offline single-file LibertySetup executable embedding LibertyVRLauncher delta + bundled tools.
+        // 2. Build slim offline single-file LibertySetup executable embedding full self-contained launcher.zip + bundled tools.
         string? setupExePath = null;
         string? setupShaPath = null;
         string? setupHash = null;
         if (!request.UpdateOnly)
         {
             var payloadDir = Paths.Child(staging, "setup-payload");
-            var payloadLauncher = Paths.Child(payloadDir, "launcher");
+            var payloadLauncherStage = Paths.Child(staging, "setup-payload-launcher-stage");
             var payloadTools = Paths.Child(payloadDir, "tools");
-            Directory.CreateDirectory(payloadLauncher);
+            Directory.CreateDirectory(payloadLauncherStage);
             Directory.CreateDirectory(payloadTools);
 
-            // Stage only LibertyVRLauncher delta files + notices (single-file LibertySetup already contains the shared .NET 10 + Avalonia runtime).
+            // Package the COMPLETE self-contained LibertyVRLauncher runtime (including hostfxr, coreclr,
+            // framework DLLs, Avalonia, and notices) into payload/launcher.zip so the installed Launcher
+            // never requires a system .NET runtime.
             foreach (var file in Directory.EnumerateFiles(launcherOutput, "*", SearchOption.TopDirectoryOnly))
             {
                 var name = Path.GetFileName(file);
-                if (name.StartsWith("LibertyVRLauncher", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("NOTICE.md", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("LICENSE", StringComparison.OrdinalIgnoreCase))
-                {
-                    File.Copy(file, Paths.Child(payloadLauncher, name), overwrite: true);
-                }
+                if (name.StartsWith("LibertySetup", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals(LauncherProfile.FileName, StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                File.Copy(file, Paths.Child(payloadLauncherStage, name), overwrite: true);
             }
             foreach (var notice in new[] { "LICENSE", "NOTICE.md" })
             {
                 var src = Paths.Child(effectiveSettings.Repository, notice);
-                if (File.Exists(src) && !File.Exists(Paths.Child(payloadLauncher, notice)))
-                    File.Copy(src, Paths.Child(payloadLauncher, notice), overwrite: true);
+                if (File.Exists(src) && !File.Exists(Paths.Child(payloadLauncherStage, notice)))
+                    File.Copy(src, Paths.Child(payloadLauncherStage, notice), overwrite: true);
             }
+            var payloadLauncherZip = Paths.Child(payloadDir, "launcher.zip");
+            ZipFile.CreateFromDirectory(payloadLauncherStage, payloadLauncherZip, CompressionLevel.Optimal, includeBaseDirectory: false);
+
             foreach (var file in Directory.EnumerateFiles(stagedToolsDir, "*", SearchOption.TopDirectoryOnly))
             {
                 var name = Path.GetFileName(file);
