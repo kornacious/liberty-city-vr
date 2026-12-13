@@ -201,6 +201,7 @@ public sealed class OriginalXboxModels(ManagerSettings settings, ICommandRunner 
         var tools = new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log);
         var cmake = await tools.EnsureCMake(token);
         var build = Path.Combine(buildRoot ?? settings.Workplace, crossWindows ? "original-xbox/converter-win-x64" : "original-xbox/converter");
+        ResetStaleConverterCache(build, mingw);
         var args = new List<string> { "-S", Path.Combine(settings.Repository, "tools/modelsets"), "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release" };
         if (mingw is not null) args.AddRange(LlvmMingwTools.CMakeArguments(settings.Repository, mingw));
         var ninja = await tools.EnsureNinja(cmake, token);
@@ -219,6 +220,28 @@ public sealed class OriginalXboxModels(ManagerSettings settings, ICommandRunner 
             await runner.Run(ctest, ["--test-dir", build, "--output-on-failure", "-C", "Release"], token: token);
         }
         return output;
+    }
+    private static void ResetStaleConverterCache(string build, LlvmMingwLayout? mingw)
+    {
+        if (!Directory.Exists(build)) return;
+        var cachePath = Path.Combine(build, "CMakeCache.txt");
+        if (!File.Exists(cachePath))
+        {
+            if (Directory.Exists(Path.Combine(build, "CMakeFiles")))
+                Directory.Delete(build, recursive: true);
+            return;
+        }
+        var cacheText = File.ReadAllText(cachePath);
+        if (mingw is not null)
+        {
+            var expectedRoot = mingw.Root.Replace('\\', '/');
+            var hasToolchain = cacheText.Contains("CMAKE_TOOLCHAIN_FILE:", StringComparison.Ordinal) &&
+                               cacheText.Contains("llvm-mingw-x64.cmake", StringComparison.OrdinalIgnoreCase);
+            var hasRoot = cacheText.Contains(expectedRoot, StringComparison.OrdinalIgnoreCase);
+            var hasMsvcFlags = cacheText.Contains("/DWIN32", StringComparison.Ordinal);
+            if (!hasToolchain || !hasRoot || hasMsvcFlags)
+                Directory.Delete(build, recursive: true);
+        }
     }
     private static void CopyBytes(Stream source, Stream output, long count, CancellationToken token)
     {
