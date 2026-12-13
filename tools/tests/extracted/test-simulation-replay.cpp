@@ -319,7 +319,8 @@ static void RuntimeTests(){
     Check(mode==Idle&&SimulationReplayConsumeStartFailure()&&std::strstr(SimulationReplayStatus(),"CAR MODEL"),"failed spawn produces useful visible failure");
     spawnAvailable=true;SimulationReplayMenuAction(2,1);Frame();
     Check(mode==Preparing&&car.model==100&&selectedCar==&car,"wrong model is replaced with recorded car and occupied by player");Stop();
-    ModelSets::asset=1;SimulationReplayMenuAction(2,1);Frame();Check(mode==Idle,"changed assets rejected");ModelSets::asset=0;
+    ModelSets::asset=1;matchedWorkload=true;SimulationReplayMenuAction(2,1);Frame();Check(mode==Idle,"changed assets rejected under matched workload");
+    matchedWorkload=false;SimulationReplayMenuAction(2,1);Frame();Check(mode==Preparing,"cross-variant playback allowed when matched workload is off");Stop();ModelSets::asset=0;
     car.handling.fTractionLoss=.7f;SimulationReplayMenuAction(2,1);Frame();Check(mode==Idle,"changed handling rejected");car.handling.fTractionLoss=.8f;
     car.pos.x=2000;SimulationReplayMenuAction(2,1);Frame();Check(mode==Preparing&&car.pos.x==0&&CStreaming::loads>0&&CCollision::loads>0&&CGame::currLevel==2,"distant playback loads target island and scene before teleporting");Stop();
     SimulationReplayMenuAction(2,1);Frame();++poolHandle;Frame();Check(mode==Idle,"pool generation change releases stale replay binding");

@@ -337,7 +337,14 @@ bool Start(int operation,bool continuing=false){
             tape.reset();Status("RECORDED CAR HANDLING DOES NOT MATCH");return false;
         }
         bool match=true;for(int i=0;i<5;++i) match=match && s.assets[i]==current.assets[i];
-        if(!match){tape.reset();Status("RECORDED MODEL SETS DO NOT MATCH");return false;}
+        const bool wantsMatched=matchedWorkload || MatchedProfile::active;
+        // Strict matched-workload runs and legacy tape upgrades require identical model sets.
+        // When MATCHED WORKLOAD is OFF on a portable tape, allow cross-variant playback (e.g.
+        // replaying the exact same PC-recorded route under the Original Xbox variant).
+        if(!match && (wantsMatched || !s.portableHandling)){tape.reset();Status("RECORDED MODEL SETS DO NOT MATCH");return false;}
+        if(!match){
+            std::fprintf(stderr,"Simulation replay: cross-variant playback enabled (MATCHED WORKLOAD = OFF)\n");
+        }
         if(!s.portableHandling){
             // Only the original exact-matching setup may upgrade a legacy tape.
             // Keep the original file intact; publish a fully written new tape.
@@ -358,7 +365,7 @@ bool Start(int operation,bool continuing=false){
             if(mkdir(RenderDocRoot(),0700)!=0 && errno!=EEXIST){tape.reset();Status("CANNOT CREATE LOCAL RENDERDOC CAPTURE DIRECTORY");return false;}
         }
         initial=s;
-        runMatched=matchedWorkload || MatchedProfile::active;
+        runMatched=wantsMatched;
         routeIdentity.clear(); assetIdentity.clear();
         if(runMatched){
             if(!ghost || !routeAssistance || !forwardView || renderdocCapture){
