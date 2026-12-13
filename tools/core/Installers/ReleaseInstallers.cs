@@ -101,7 +101,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
 
     internal static string[] BuildSlimSetupPublishArgs(string project, string rid, string destination, string payloadDir, bool crossPublish) =>
         ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
-            "-p:RestoreLockedMode=true",
+            "--no-restore",
             "-p:PublishSingleFile=true",
             "-p:IncludeAllContentForSelfExtract=true",
             "-p:EnableCompressionInSingleFile=true",
@@ -502,6 +502,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
 
             var setupSingleOut = Paths.Child(staging, "setup-singlefile");
             log.Write($"Publishing slim offline single-file LibertySetup ({rid})...");
+            await runner.Run(dotnet, ["restore", setupProject, "-p:RestoreLockedMode=true"], token: token);
             await runner.Run(dotnet, BuildSlimSetupPublishArgs(setupProject, rid, setupSingleOut, payloadDir, crossWindows), token: token);
 
             var builtSetupExe = Paths.Child(setupSingleOut, linux ? "LibertySetup" : "LibertySetup.exe");
