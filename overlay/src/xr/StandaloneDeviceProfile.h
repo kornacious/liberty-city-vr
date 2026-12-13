@@ -65,14 +65,14 @@ inline bool IsPico4OrQuest2(const char *manufacturer, const char *model, const c
 		return true;
 	if (!IsPicoManufacturer(manufacturer))
 		return false;
-	// Pico 4 Pro (A8150 / PICO 4 Pro) and Pico 4 Ultra (A9210 / PICO 4 Ultra)
-	// keep Quest 3 graphics defaults.
-	if (ContainsIgnoreCase(model, "A8150") || ContainsIgnoreCase(model, "Pro") ||
-	    ContainsIgnoreCase(device, "A8150") ||
-	    IsPico4Ultra(manufacturer, model, device))
+	// Pico 4 Ultra (A9210 / Snapdragon XR2 Gen 2) keeps Quest 3 graphics defaults.
+	// Pico 4 (A8110) and Pico 4 Pro (A8150) both run Snapdragon XR2 Gen 1 (Adreno 650).
+	if (IsPico4Ultra(manufacturer, model, device))
 		return false;
 	return EqualsIgnoreCase(model, "A8110") ||
 	       EqualsIgnoreCase(device, "PICOA8110") ||
+	       EqualsIgnoreCase(model, "A8150") ||
+	       EqualsIgnoreCase(device, "PICOA8150") ||
 	       ContainsIgnoreCase(model, "PICO 4");
 }
 

@@ -68,6 +68,8 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-pda-layout
 	test-ped-ground-probe
 	test-perf-capture
+	test-phase1-optimizations
+	test-phase2-optimizations
 	test-pipeline-cache-io
 	test-player-rig
 	test-portable-audio

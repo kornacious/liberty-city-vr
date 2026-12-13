@@ -19,14 +19,29 @@ inline uint64_t File(uint64_t hash,const std::filesystem::path &path) {
 inline std::string Hex(uint64_t value) { std::ostringstream out; out<<std::hex<<value; return out.str(); }
 inline std::string Assets(const std::string &root) {
     namespace fs=std::filesystem;
+    const fs::path rootPath=fs::u8path(root);
+    if(!fs::exists(rootPath) || !fs::is_directory(rootPath)) throw std::runtime_error("No benchmark assets found.");
+    static constexpr const char *kAssetRoots[]={"data","models","anim","txd","modelsets"};
+    std::array<fs::path,5> matchedRoots{};
+    std::array<bool,5> seenRoots{};
+    for(const auto &top:fs::directory_iterator(rootPath)) {
+        std::string name=top.path().filename().generic_u8string();
+        for(char &c:name) if(c>='A' && c<='Z') c=char(c-'A'+'a');
+        for(size_t idx=0;idx<5;++idx) {
+            if(name!=kAssetRoots[idx]) continue;
+            if(fs::is_symlink(top.symlink_status())) throw std::runtime_error("Linked benchmark asset directory.");
+            if(seenRoots[idx]) throw std::runtime_error("Ambiguous benchmark asset case.");
+            if(top.is_directory()) { seenRoots[idx]=true; matchedRoots[idx]=top.path(); }
+            break;
+        }
+    }
     std::vector<std::pair<std::string,fs::path>> files;
-    for(const char *directory : {"data","models","anim","txd","modelsets"}) {
-        const auto base=fs::u8path(root)/directory; if(!fs::exists(base)) continue;
-        if(fs::is_symlink(fs::symlink_status(base))) throw std::runtime_error("Linked benchmark asset directory.");
-        for(const auto &entry:fs::recursive_directory_iterator(base)) {
+    for(size_t idx=0;idx<5;++idx) {
+        if(!seenRoots[idx]) continue;
+        for(const auto &entry:fs::recursive_directory_iterator(matchedRoots[idx])) {
             if(fs::is_symlink(entry.symlink_status())) throw std::runtime_error("Linked benchmark asset file.");
             if(!entry.is_regular_file()) continue;
-            auto relative=entry.path().lexically_relative(fs::u8path(root)).generic_u8string();
+            auto relative=entry.path().lexically_relative(rootPath).generic_u8string();
             for(char &c:relative) if(c>='A' && c<='Z') c=char(c-'A'+'a');
             files.emplace_back(relative,entry.path());
         }

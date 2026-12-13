@@ -3889,7 +3889,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff
  #include "Camera.h"
  #include "CarCtrl.h"
  #include "CopPed.h"
-@@ -22,6 +25,11 @@
+@@ -22,6 +25,15 @@
  #include "TempColModels.h"
  #include "WaterLevel.h"
  #include "World.h"
@@ -3897,6 +3897,10 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff
 +#include "VrPlayerTraversal.h"
 +#ifdef GTA_VR_WEAPONS
 +#include "VrRagdoll.h"
++#endif
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++#include "PhysicsDirector.h"
++#include "QuestProfiler.h"
 +#endif
  
  
@@ -4128,7 +4132,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff
  
  	if(bProcessCutsceneOnly) {
  		for(int i = 0; i < NUMCUTSCENEOBJECTS; i++) {
-@@ -1862,6 +1884,12 @@ CWorld::Process(void)
+@@ -1862,6 +1888,13 @@ CWorld::Process(void)
  		CRecordDataForChase::ProcessControlCars();
  		CRecordDataForChase::SaveOrRetrieveCarPositions();
  	} else {
@@ -4136,6 +4140,7 @@ index 2c6ee554df7f87ede55ac322a9cc31aa4d9a70ed..16b0c90545530a8a6ef49ca85607b3ff
 +		// Ragdolls may relink sectors and apply vehicle reactions. Run once
 +		// before native animation/control and any moving-entity traversal.
 +		VrRagdoll::Update();
++		androidgame::QuestPhysicsDirectorBeginFrame(androidgame::QuestProfilerIsEnabled());
 +#endif
 +
  		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
@@ -6728,12 +6733,13 @@ index 32a3df3..d446562 100644
  
  #include "World.h"
  #include "Timer.h"
-@@ -6,6 +8,10 @@
+@@ -6,6 +8,11 @@
  #include "Treadable.h"
  #include "Vehicle.h"
  #include "Ped.h"
 +#include "VrRagdoll.h"
 +#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++#include "PhysicsDirector.h"
 +#include "VehicleDeformation.h"
 +#endif
  #include "Object.h"
@@ -7126,7 +7132,7 @@ index 32a3df3..d446562 100644
  				else if(B->IsObject() && B->bUsesCollision && A->IsVehicle()){
  					// BUG? not impulseA?
  					if(Bobj->m_nCollisionDamageEffect && maxImpulseB > 20.0f)
-@@ -1789,6 +1961,9 @@ CPhysical::CheckCollision(void)
+@@ -1789,33 +1962,53 @@ CPhysical::CheckCollision(void)
  {
  	CEntryInfoNode *node;
  
@@ -7134,9 +7140,33 @@ index 32a3df3..d446562 100644
 +		((CAutomobile*)this)->m_bSleepSupported = false;
 +
  	bCollisionProcessed = false;
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++	androidgame::QuestPhysicsDirectorRecordCheckCollision(this, false);
++#endif
  	CWorld::AdvanceCurrentScanCode();
  	for(node = m_entryInfoList.first; node; node = node->next)
-@@ -1814,6 +1989,9 @@ void
+ 		if(ProcessCollisionSectorList(node->sector->m_lists))
+ 			return true;
+ 	return false;
+ }
+ 
+ bool
+ CPhysical::CheckCollision_SimpleCar(void)
+ {
+ 	CEntryInfoNode *node;
+ 
+ 	bCollisionProcessed = false;
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++	androidgame::QuestPhysicsDirectorRecordCheckCollision(this, true);
++#endif
+ 	CWorld::AdvanceCurrentScanCode();
+ 	for(node = m_entryInfoList.first; node; node = node->next)
+ 		if(ProcessCollisionSectorList_SimpleCar(node->sector->m_lists))
+ 			return true;
+ 	return false;
+ }
+ 
+ void
  CPhysical::ProcessShift(void)
  {
  	m_fDistanceTravelled = 0.0f;
@@ -7146,6 +7176,16 @@ index 32a3df3..d446562 100644
  	if(GetStatus() == STATUS_SIMPLE){
  		bIsStuck = false;
  		bIsInSafePosition = true;
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++		if(androidgame::QuestPhysicsDirectorShouldRunRemoveAndAdd(this)){
++			const uint64 removeAndAddStarted = androidgame::QuestPhysicsDirectorBeginRemoveAndAdd(this);
++			RemoveAndAdd();
++			androidgame::QuestPhysicsDirectorEndRemoveAndAdd(this, removeAndAddStarted);
++		}
++#else
+ 		RemoveAndAdd();
++#endif
+ 	}else{
 @@ -1845,6 +2023,9 @@ CPhysical::ProcessShift(void)
  		bIsStuck = false;
  		bIsInSafePosition = true;
@@ -7156,7 +7196,7 @@ index 32a3df3..d446562 100644
  		RemoveAndAdd();
  	}
  }
-@@ -1859,6 +2040,9 @@ CPhysical::ProcessCollision(void)
+@@ -1859,25 +2052,48 @@ CPhysical::ProcessCollision(void)
  	CPed *ped = (CPed*)this;
  
  	m_fDistanceTravelled = 0.0f;
@@ -7166,11 +7206,55 @@ index 32a3df3..d446562 100644
  	m_bIsVehicleBeingShifted = false;
  	bSkipLineCol = false;
  
-@@ -1935,7 +2119,9 @@ CPhysical::ProcessCollision(void)
+ 	if(!bUsesCollision){
+ 		bIsStuck = false;
+ 		bIsInSafePosition = true;
+ 		RemoveAndAdd();
+ 		return;
+ 	}
+ 
+ 	if(GetStatus() == STATUS_SIMPLE){
+-		if(CheckCollision_SimpleCar() && GetStatus() == STATUS_SIMPLE){
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++		bool simpleHit = false;
++		if(!IsVehicle() || androidgame::QuestPhysicsDirectorShouldRunSimpleCollision((CVehicle*)this)){
++			const uint64 simpleColStarted = IsVehicle() ?
++				androidgame::QuestPhysicsDirectorBeginSimpleCollision((CVehicle*)this) : 0;
++			simpleHit = CheckCollision_SimpleCar();
++			if(IsVehicle())
++				androidgame::QuestPhysicsDirectorEndSimpleCollision((CVehicle*)this, simpleColStarted);
++		}
++		if(simpleHit && GetStatus() == STATUS_SIMPLE){
++#else
++		if(CheckCollision_SimpleCar() && GetStatus() == STATUS_SIMPLE){
++#endif
+ 			SetStatus(STATUS_PHYSICS);
+ 			if(IsVehicle())
+ 				CCarCtrl::SwitchVehicleToRealPhysics((CVehicle*)this);
+ 		}
+ 		bIsStuck = false;
+ 		bIsInSafePosition = true;
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++		if(androidgame::QuestPhysicsDirectorShouldRunRemoveAndAdd(this)){
++			const uint64 removeAndAddStarted = androidgame::QuestPhysicsDirectorBeginRemoveAndAdd(this);
++			RemoveAndAdd();
++			androidgame::QuestPhysicsDirectorEndRemoveAndAdd(this, removeAndAddStarted);
++		}
++#else
+ 		RemoveAndAdd();
++#endif
+ 		return;
+ 	}
+ 
+@@ -1935,7 +2159,13 @@ CPhysical::ProcessCollision(void)
  		}
  	}
  
 +	androidgame::VehicleCaptureSubsteps(this, n);
++#if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(GTA_VR_WEAPONS)
++	if(IsVehicle())
++		androidgame::QuestPhysicsDirectorRecordSubsteps((CVehicle*)this, n);
++#endif
  	for(i = 1; i < n; i++){
 +		androidgame::VehicleCaptureRetry(this);
  		CTimer::SetTimeStep(i * step);

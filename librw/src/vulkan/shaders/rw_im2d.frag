@@ -23,16 +23,16 @@ layout(std430, set = 0, binding = 1) buffer CoverageBuffer {
 } coverage;
 #endif
 
-layout(location = 0) in vec4 fragColour;
+layout(location = 0) in mediump vec4 fragColour;
 layout(location = 1) in vec2 fragTexCoord;
-layout(location = 2) flat in float fragWorldSprite;
+layout(location = 2) flat in mediump float fragWorldSprite;
 
-layout(location = 0) out vec4 outColour;
-layout(location = 1) out vec2 outDynamicMotion;
+layout(location = 0) out mediump vec4 outColour;
+layout(location = 1) out mediump vec2 outDynamicMotion;
 
 void main()
 {
-	vec4 colour = fragColour * texture(diffuseTexture, fragTexCoord);
+	mediump vec4 colour = fragColour * texture(diffuseTexture, fragTexCoord);
 	if(RW_ALPHA_TEST == 1){
 		if(colour.a < push.surfaceProps.w)
 			discard;
@@ -52,7 +52,7 @@ void main()
 	// help box still read clearly as a grey slab on a car body, so the
 	// cut-off only spares pixels too faint to tint anything.
 #if RW_IM2D_COVERAGE
-	const float ghost = colour.a*max(colour.r, max(colour.g, colour.b));
+	const mediump float ghost = colour.a*max(colour.r, max(colour.g, colour.b));
 	if(push.surfaceProps.x < 1.5 && fragWorldSprite < 0.5 &&
 	   ghost > 0.04 &&
 	   ((uint(gl_FragCoord.x) | uint(gl_FragCoord.y)) & 3u) == 0u){

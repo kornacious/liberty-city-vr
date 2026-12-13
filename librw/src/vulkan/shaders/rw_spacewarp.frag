@@ -30,7 +30,7 @@ layout(set = 0, binding = 1) uniform SpaceWarpUniform {
 
 layout(set = 0, binding = 2) uniform sampler2DArray sceneMotion;
 
-layout(location = 0) out vec4 outMotion;
+layout(location = 0) out mediump vec4 outMotion;
 
 void main()
 {
@@ -74,7 +74,7 @@ void main()
 	// Override XY with per-object dynamic motion vectors (vehicles/peds) when
 	// the scene pass rendered them into the compact 8x-scaled motion attachment.
 	if(!isSky && sw.flags.y != 0 && zView >= sw.params.x){
-		vec2 dynNdc = texture(sceneMotion, vec3(uv, float(gl_ViewIndex))).rg * 0.125;
+		mediump vec2 dynNdc = texture(sceneMotion, vec3(uv, float(gl_ViewIndex))).rg * 0.125;
 		if(dot(dynNdc, dynNdc) > 1e-8)
 			motion.xy = vec2(dynNdc.x, -dynNdc.y);
 	}

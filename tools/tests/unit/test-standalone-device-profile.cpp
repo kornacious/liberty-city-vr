@@ -32,10 +32,10 @@ int main() {
 	       "Pico 4 A8110");
 	Expect(IsPico4OrQuest2("Bytedance", "PICO 4", "phoenix"), true,
 	       "Pico 4 Bytedance PICO 4");
-	Expect(IsPico4OrQuest2("Pico", "A8150", "PICOA8150"), false,
-	       "Pico 4 Pro A8150 keeps Quest 3 defaults");
-	Expect(IsPico4OrQuest2("Pico", "PICO 4 Pro", "phoenix_pro"), false,
-	       "Pico 4 Pro label keeps Quest 3 defaults");
+	Expect(IsPico4OrQuest2("Pico", "A8150", "PICOA8150"), true,
+	       "Pico 4 Pro A8150 uses XR2 Gen 1 baseline defaults");
+	Expect(IsPico4OrQuest2("Pico", "PICO 4 Pro", "phoenix_pro"), true,
+	       "Pico 4 Pro label uses XR2 Gen 1 baseline defaults");
 	Expect(IsPico4OrQuest2("Pico", "A9210", "PICOA9210"), false,
 	       "Pico 4 Ultra A9210 keeps Quest 3 graphics defaults");
 	Expect(IsPico4OrQuest2("Bytedance", "PICO 4 Ultra", "phoenix_ultra"), false,

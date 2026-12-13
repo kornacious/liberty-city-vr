@@ -282,6 +282,7 @@ static struct WristPanelTarget {
 	Raster *raster;
 	bool32 rasterFilled;
 	bool32 sourceLayoutValid;
+	bool32 directRender;
 	bool32 failed;
 } gWristPanels[PanelTargetCount];
 
@@ -358,6 +359,15 @@ destroyWristPanelTarget(WristPanelTarget &panel)
 {
 	if(gvk.device == VK_NULL_HANDLE)
 		return;
+	if(panel.directRender && panel.raster){
+		VulkanRaster *native = PLUGINOFFSET(VulkanRaster, panel.raster,
+		                                    nativeRasterOffset);
+		retireRasterTextureDescriptors(native);
+		native->image = VK_NULL_HANDLE;
+		native->view = VK_NULL_HANDLE;
+		native->memory = VK_NULL_HANDLE;
+		native->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	}
 	if(panel.framebuffer)
 		vkDestroyFramebuffer(gvk.device, panel.framebuffer, nil);
 	if(panel.colourView)
@@ -402,8 +412,13 @@ ensureOffscreenTarget(WristPanelTarget &panel, int32 width, int32 height,
 	const bool32 multisampled = !useMono && gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	const bool32 hasThird = !useMono && (multisampled || gvk.sgsrMode != SGSR_OFF);
 	const VkSampleCountFlagBits samples = useMono ? VK_SAMPLE_COUNT_1_BIT : gvk.sceneSamples;
+	const bool32 directRender = useMono && createRaster &&
+		(gvk.colourFormat == VK_FORMAT_R8G8B8A8_UNORM ||
+		 gvk.colourFormat == VK_FORMAT_B8G8R8A8_UNORM);
 	VkImageUsageFlags colourUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-	if(!multisampled)
+	if(directRender)
+		colourUsage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+	else if(!multisampled)
 		colourUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	bool32 ok = createWristPanelImage(panel, width, height, gvk.colourFormat,
 		samples, colourUsage, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -448,10 +463,30 @@ ensureOffscreenTarget(WristPanelTarget &panel, int32 width, int32 height,
 		ok = vkCreateFramebuffer(gvk.device, &info, nil,
 			&panel.framebuffer) == VK_SUCCESS;
 	}
-	if(ok && createRaster && panel.raster == nil){
-		panel.raster = Raster::create(width, height, 32,
-			Raster::C8888 | Raster::TEXTURE);
-		ok = panel.raster != nil;
+	if(ok && createRaster){
+		if(panel.raster == nil){
+			panel.raster = Raster::create(width, height, 32,
+				Raster::C8888 | Raster::TEXTURE |
+				(directRender ? Raster::DONTALLOCATE : 0));
+			ok = panel.raster != nil;
+		}
+		if(ok && directRender){
+			VulkanRaster *native = PLUGINOFFSET(VulkanRaster, panel.raster,
+			                                    nativeRasterOffset);
+			if(native->image != VK_NULL_HANDLE && native->image != panel.colour){
+				// Existing raster from a previous non-direct target: keep using blit path.
+				panel.directRender = 0;
+			}else{
+				native->image = panel.colour;
+				native->view = panel.colourView;
+				native->memory = VK_NULL_HANDLE;
+				native->format = gvk.colourFormat;
+				native->numLevels = 1;
+				native->hasAlpha = 1;
+				native->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+				panel.directRender = 1;
+			}
+		}
 	}
 	if(!ok){
 		VKERR("offscreen target %d could not be created", labelIndex);
@@ -483,6 +518,28 @@ copyWristPanelToRaster(WristPanelTarget &panel, VkImage source,
 	                                    nativeRasterOffset);
 	if(native->image == VK_NULL_HANDLE)
 		return;
+
+	if(panel.directRender){
+		VkImageMemoryBarrier barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = panel.colour;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			0, 0, nil, 0, nil, 1, &barrier);
+		native->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		panel.rasterFilled = 1;
+		return;
+	}
 
 	VkImageMemoryBarrier barriers[2] = {};
 	barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -735,7 +792,27 @@ renderOffscreenPass(WristPanelTarget &panel, int32 width, int32 height,
 	const bool32 multisampled = !useMono && gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	const uint32 layers = useMono ? 1u : gvk.viewCount;
 	VkImage source = multisampled ? panel.extra : panel.colour;
-	if(!panel.sourceLayoutValid){
+	if(panel.directRender){
+		VkImageMemoryBarrier barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.srcAccessMask = panel.rasterFilled ? VK_ACCESS_SHADER_READ_BIT : 0;
+		barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		barrier.oldLayout = panel.rasterFilled ?
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+		barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = panel.colour;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(gvk.frameCommands,
+			panel.rasterFilled ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT :
+			VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			0, 0, nil, 0, nil, 1, &barrier);
+		panel.sourceLayoutValid = 1;
+	}else if(!panel.sourceLayoutValid){
 		VkImageMemoryBarrier barrier = {};
 		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 		barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;

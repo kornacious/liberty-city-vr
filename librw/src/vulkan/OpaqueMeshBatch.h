@@ -10,6 +10,10 @@ inline uint32_t LayerBytes(uint32_t width, uint32_t height, bool astc6x6) {
     if(astc6x6) return ((width + 5u) / 6u) * ((height + 5u) / 6u) * 16u;
     return width * height * 4u;
 }
+inline uint32_t BlockLayerBytes(uint32_t width, uint32_t height,
+                                uint32_t blockW, uint32_t blockH, uint32_t blockBytes) {
+    return ((width + blockW - 1u) / blockW) * ((height + blockH - 1u) / blockH) * blockBytes;
+}
 constexpr unsigned OccupancySampleInterval=8;
 constexpr uint32_t SharedPageSamplerKey=512;
 constexpr unsigned CrossObjectLimit=8;

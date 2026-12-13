@@ -211,6 +211,7 @@ static void emitStaticInstanceDraw(const StaticInstanceDraw &d,VkPipeline pipeli
 	gStaticInstanceStats.emittedIndices+=uint64(d.count)*instances;
 }
 void flushStaticInstances(void){
+	flushImmediateBatch();
 	flushPendingCrossArray();
 	if(!gInstanceCount)return;
 	assert(gvk.inFrame);
@@ -1565,6 +1566,23 @@ sameOpaqueBatchMaterial(const Material *a,const Material *b)
 		a->surfaceProps.specular==b->surfaceProps.specular;
 }
 
+static bool
+sameOpaqueBatchMaterialOrDual(const Material *a,const Material *b)
+{
+	if(sameOpaqueBatchMaterial(a,b)) return true;
+	if(!a || !b || !gvk.neoEnabled) return false;
+	MatFX *fxA=MatFX::get(a),*fxB=MatFX::get(b);
+	if(!fxA || !fxB) return false;
+	if(fxA->getEffects(a)!=MatFX::DUAL || fxB->getEffects(b)!=MatFX::DUAL) return false;
+	if(fxA->getDualTexture()!=fxB->getDualTexture()) return false;
+	return a->texture==b->texture &&
+		a->color.red==b->color.red && a->color.green==b->color.green &&
+		a->color.blue==b->color.blue && a->color.alpha==255 && b->color.alpha==255 &&
+		a->surfaceProps.ambient==b->surfaceProps.ambient &&
+		a->surfaceProps.diffuse==b->surfaceProps.diffuse &&
+		a->surfaceProps.specular==b->surfaceProps.specular;
+}
+
 static StaticInstances::Bounds staticInstanceBounds(const InstanceDataHeader *header,const PushConstants &push){
 	StaticInstances::Bounds out;
 	if(!header->orderBoundsValid)return out;
@@ -1612,7 +1630,10 @@ static bool
 isBackfaceOpaqueMesh(const InstanceData &mesh)
 {
     Material *m=mesh.material;
-    if(!m||mesh.vertexAlpha||m->color.alpha!=255||MatFX::getEffects(m)!=MatFX::NOTHING)
+    if(!m||mesh.vertexAlpha||m->color.alpha!=255)
+        return false;
+    const int32 fxEffects=MatFX::getEffects(m);
+    if(fxEffects!=MatFX::NOTHING && fxEffects!=MatFX::DUAL)
         return false;
     Raster *r=m->texture?m->texture->raster:nil;
     if(r&&(r->platform!=PLATFORM_VULKAN||(r->type&0xF)!=Raster::TEXTURE||
@@ -1637,7 +1658,7 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
        gInstanceOwner.entityClass!=0||gInstanceOwner.model<0||
        (gInstanceOwner.flags&DrawProfile::Distance)||
        !gvk.firstPersonActive||!gvk.stereoCullPlanesValid||gvk.wristPanelOffscreen||
-       gvk.im3dWaterDraw||gvk.sgsrMode!=SGSR_OFF||
+       gvk.im3dWaterDraw||
        !OpaqueOrder::IsDefaultCallback(atomic->renderCB,Atomic::defaultRenderCB,gOpaqueOrderDefaultWrapper)||
        geometry->numMorphTargets!=1||geometry->lockedSinceInst||
        (geometry->flags&Geometry::NATIVE)||header->primType!=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST){
@@ -1917,6 +1938,7 @@ void
 drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
                  const uint32 *boneOffset, int32 precomputedNeedsAux)
 {
+	flushImmediateBatch();
 	VkCommandBuffer commandBuffer = gvk.frameCommands;
 
 	PushConstants push;
@@ -2122,7 +2144,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		(lightMask != 0u) || (gvk.im3dWaterDraw != 0) ||
 		(wetRoadBaseBit != 0u) || (gvk.sunShadowsEnabled != 0) ||
 		(carReflectionsActive() && (geometry->flags & Geometry::NORMALS) != 0);
-	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled && gvk.sgsrMode==SGSR_OFF &&
+	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(gvk.debugVizActive)instanceSubmission=false;
@@ -2142,8 +2164,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		header->primType==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 	bool foliageCutout=!mirrorOnly && foliageOwner && staticAtomic && gvk.firstPersonActive && gvk.viewCount==2 &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects &&
-		!DebugVisualization::MeshDebug() && !gvk.neoEnabled &&
-		gvk.sgsrMode==SGSR_OFF;
+		!DebugVisualization::MeshDebug() && !neoActiveForAtomic;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	foliageCutout=foliageCutout && !gvk.debugVizActive;
 #endif
@@ -2152,8 +2173,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 && gInstanceOwner.flags==0 &&
 		gvk.firstPersonActive && gvk.viewCount==2 && !gvk.wristPanelOffscreen &&
 		!needsAuxCapture && !atomicNeedsWorldEffects &&
-		!DebugVisualization::MeshDebug() && !neoActiveForAtomic &&
-		gvk.sgsrMode==SGSR_OFF
+		!DebugVisualization::MeshDebug() && !neoActiveForAtomic
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 		&& !gvk.debugVizActive
 #endif
@@ -2257,7 +2277,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			uint32 textureFilter = material->texture->getFilter();
 			if(textureFilter == Texture::LINEAR && raster != nil &&
 			   rasterNumLevels(raster) > 1 &&
-			   rasterHasGeneratedMips(raster))
+			   (!textureAlpha || rasterHasGeneratedMips(raster)))
 				textureFilter = Texture::LINEARMIPLINEAR;
 			SetRenderState(TEXTUREFILTER, textureFilter);
 			SetRenderState(TEXTUREADDRESSU, material->texture->getAddressU());
@@ -2360,10 +2380,11 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
         bool backfaceMesh=false;
         if(gWorldBackfaceEnabled){
             ++gWorldBackfaceStats.candidates;
+            const int32 matFxEffects=material?MatFX::getEffects(material):MatFX::NOTHING;
             backfaceMesh=backfaceAtomic && savedCull==CULLNONE && !wantsBlend && !gsSplit &&
                 !inst->vertexAlpha && !textureAlpha && material && material->color.alpha==255 &&
                 gstate.zTestEnabled && profileDepthWrite && !gstate.vertexAlphaEnabled &&
-                MatFX::getEffects(material)==MatFX::NOTHING;
+                (matFxEffects==MatFX::NOTHING || matFxEffects==MatFX::DUAL);
             if(backfaceMesh)gstate.cullMode=CULLBACK;
             else ++gWorldBackfaceStats.rejectState;
         }
@@ -2401,13 +2422,42 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			bindings.Invalidate();
 			legacyGeometryBound=false;
 		}
+		VkDescriptorSet neoSets[2]={};
+		uint32 neoFlags=0;
+		Raster *neoLightmap=nil,*neoGloss=nil;
+		if(gvk.neoEnabled){
+			MatFX *fx=material?MatFX::get(material):nil;
+			if(fx && geometry->numTexCoordSets>1 && fx->getEffects(material)==MatFX::DUAL){
+				auto tex=fx->getDualTexture();if(tex && tex->raster){neoLightmap=tex->raster;neoFlags|=2;}
+			}
+			if(material && material->texture){
+				Raster *cachedGloss=findNeoGlossRaster(material->texture);
+				if(cachedGloss){neoGloss=cachedGloss;neoFlags|=4;}
+			}
+			if(fx && fx->getEffectIndex(MatFX::ENVMAP)>=0 && (geometry->flags&Geometry::NORMALS) &&
+			   !gvk.im3dWaterDraw){
+				neoFlags|=8;
+				const float32 spec=fminf(fmaxf(material->surfaceProps.specular,0.0f),1.0f);
+				neoFlags|=uint32(spec*63.0f+0.5f)<<5;
+				if(gvk.neoCarReflectionMask)neoGloss=gvk.neoCarReflectionMask;
+			}
+			if(gPedestrianRim.Eligible(shader==SHADER_SKIN,
+			    (geometry->flags&Geometry::LIGHT)!=0,
+			    (geometry->flags&Geometry::NORMALS)!=0)) neoFlags|=16;
+		}
+		// Only select the Neo fragment pipeline (and bind sets 4-5) when this draw
+		// actually consumes lightmap (2), road gloss (4), or vehicle specular (8).
+		// Rim lighting (16) is vertex-only and uses the normal stripped fragment shader.
+		const bool drawNeedsNeoFragment = gvk.neoEnabled && (neoFlags & 14u) != 0u;
+		const bool32 savedNeoEnabled = gvk.neoEnabled;
+		gvk.neoEnabled = drawNeedsNeoFragment ? 1 : 0;
 		VkPipeline pipeline = getPipeline(shader,
 		                                  (VkPrimitiveTopology)header->primType);
 		const bool opaqueDraw = !wantsBlend && !gsSplit && gstate.zTestEnabled &&
 			!gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest;
 		const bool cutoutDraw = foliageCutout && masked && gsSplit && gsPass == 0 &&
 			alphaPasses == UniformAlphaPolicy::Solid && textureAlpha &&
-			header->numMeshes == 1 && header->totalNumIndex <= 96 &&
+			header->numMeshes == 1 && header->totalNumIndex <= 512 &&
 			material && material->color.alpha == 255 && !inst->vertexAlpha &&
 			!MatFX::get(material) && gstate.zTestEnabled && profileDepthWrite &&
 			profileAlphaTest && gstate.vertexAlphaEnabled &&
@@ -2417,6 +2467,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			instancePipeline=getPipeline(SHADER_WORLD_INSTANCED,(VkPrimitiveTopology)header->primType);
 			if(!instancePipeline)++gStaticInstanceStats.pipelineMiss;
 		}
+		gvk.neoEnabled = savedNeoEnabled;
         gstate.cullMode=savedCull;
 		gstate.zWriteEnabled = savedZWrite;
 		gstate.alphaTestFunction = savedAlphaFunction;
@@ -2437,29 +2488,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		if(!mirrorOnly && !instanceSubmission && bindings.TextureBind(layout,textureSet))
 			bindCachedTextureSet(commandBuffer, layout, textureSet);
 
-		VkDescriptorSet neoSets[2]={};
-		uint32 neoFlags=0;
-		if(gvk.neoEnabled){
-			Raster *lightmap=nil,*gloss=nil;
-			MatFX *fx=material?MatFX::get(material):nil;
-			if(fx && geometry->numTexCoordSets>1 && fx->getEffects(material)==MatFX::DUAL){
-				auto tex=fx->getDualTexture();if(tex && tex->raster){lightmap=tex->raster;neoFlags|=2;}
-			}
-			if(material && material->texture){
-				Raster *cachedGloss=findNeoGlossRaster(material->texture);
-				if(cachedGloss){gloss=cachedGloss;neoFlags|=4;}
-			}
-			if(fx && fx->getEffectIndex(MatFX::ENVMAP)>=0 && (geometry->flags&Geometry::NORMALS) &&
-			   !gvk.im3dWaterDraw){
-				neoFlags|=8;
-				const float32 spec=fminf(fmaxf(material->surfaceProps.specular,0.0f),1.0f);
-				neoFlags|=uint32(spec*63.0f+0.5f)<<5;
-				if(gvk.neoCarReflectionMask)gloss=gvk.neoCarReflectionMask;
-			}
-			if(gPedestrianRim.Eligible(shader==SHADER_SKIN,
-			    (geometry->flags&Geometry::LIGHT)!=0,
-			    (geometry->flags&Geometry::NORMALS)!=0)) neoFlags|=16;
-			neoSets[0]=getTextureDescriptor(lightmap);neoSets[1]=getTextureDescriptor(gloss);
+		if(drawNeedsNeoFragment){
+			neoSets[0]=getTextureDescriptor(neoLightmap);neoSets[1]=getTextureDescriptor(neoGloss);
 			if(!mirrorOnly && (neoSets[0]!=boundNeo[0] || neoSets[1]!=boundNeo[1])){
 				vkCmdBindDescriptorSets(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,4,2,neoSets,0,nil);
 				boundNeo[0]=neoSets[0];boundNeo[1]=neoSets[1];
@@ -2549,7 +2579,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		const bool batchState = batchAtomic && !wantsBlend && !gsSplit &&
 			!inst->vertexAlpha && !textureAlpha && profileDepthWrite &&
 			gstate.zTestEnabled && !profileAlphaTest && !gvk.im3dWaterDraw &&
-			sameOpaqueBatchMaterial(material,material);
+			sameOpaqueBatchMaterialOrDual(material,material);
 		if(measureBatch){
 			if(batchState) ++gOpaqueMeshBatchStats.eligible;
 			else ++gOpaqueMeshBatchStats.rejectedState;
@@ -2560,7 +2590,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 				if(meshFrusta && !meshFrusta->Visible(next.visibilityBounds))
 					break;
 				if(measureBatch) ++gOpaqueMeshBatchStats.checks;
-				if(next.vertexAlpha || !sameOpaqueBatchMaterial(material,next.material)){
+				if(next.vertexAlpha || !sameOpaqueBatchMaterialOrDual(material,next.material)){
 					if(measureBatch) ++gOpaqueMeshBatchStats.rejectedMaterial;
 					break;
 				}

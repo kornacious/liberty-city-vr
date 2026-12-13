@@ -273,8 +273,9 @@ struct Globals
 	VkFormat motionFormat;
 	VkDescriptorSetLayout motionDescriptorLayout;
 	VkDescriptorPool motionDescriptorPool;
-	VkPipelineLayout motionPipelineLayout;
-	VkPipeline motionPipeline;
+	VkPipelineLayout localPostFxPipelineLayout;
+	VkPipeline localPostFxMulPipeline;
+	VkPipeline localPostFxAddPipeline;
 	VkRenderPass sgsrConvertRenderPass;
 	VkDescriptorSetLayout sgsrConvertDescriptorLayout;
 	VkDescriptorPool sgsrConvertDescriptorPool;
@@ -703,6 +704,7 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
 bool32 physicalScopeCaptureActive(void);
 bool32 fullSceneAuxiliaryCaptureActive(void);
 bool32 auxiliaryCaptureNeedsAtomic(Atomic *atomic);
+void flushImmediateBatch(void);
 bool32 isWorldOccludedNoAuxCheck(Atomic *atomic);
 VkDescriptorSet uploadPhysicalScopeScene(const SceneData &scene, int32 slot = 0);
 

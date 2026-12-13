@@ -1081,11 +1081,26 @@ BeginVrWristPanel(int panel, float centreX, float centreY, float width,
 	// offscreen render is what a hidden map would otherwise still cost.
 	if(gWristPanelOpacity[panel] <= 0.0f)
 		return nil;
-	rw::vulkan::setWristPanelWanted(panel, true);
-
 	// Null on the first frame a panel is switched on: its texture only exists
 	// once a render has been through it.
 	rw::Raster *texture = rw::vulkan::getWristPanelRaster(panel);
+	// Cadence-throttle wrist panel offscreen re-renders once the initial
+	// raster exists (Clock 4 Hz, Status/Ammo 20 Hz, Map 30 Hz). The cached
+	// raster still renders on the wrist at full headset refresh rate.
+	static double sLastWristRenderMs[rw::vulkan::WRIST_PANEL_COUNT] = {};
+	static constexpr double kWristIntervalMs[rw::vulkan::WRIST_PANEL_COUNT] = {
+		33.0,   // WRIST_PANEL_MAP (30 Hz)
+		50.0,   // WRIST_PANEL_STATUS (20 Hz)
+		250.0,  // WRIST_PANEL_CLOCK (4 Hz)
+		50.0    // WRIST_PANEL_AMMO (20 Hz)
+	};
+	const double nowMs =
+		std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
+	if(texture == nil || (nowMs - sLastWristRenderMs[panel]) >= kWristIntervalMs[panel]){
+		rw::vulkan::setWristPanelWanted(panel, true);
+		sLastWristRenderMs[panel] = nowMs;
+	}
 	if(texture == nil || !placed)
 		return nil;
 	rw::vulkan::setIm2DTransform(plane, gHudIm2DDistance, gHudIm2DEye);

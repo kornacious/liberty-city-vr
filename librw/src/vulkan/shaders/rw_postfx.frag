@@ -41,13 +41,13 @@ layout(push_constant) uniform PostFxConstants
 	vec4 screenFade;
 } postFx;
 
-layout(location = 0) out vec4 outColour;
+layout(location = 0) out mediump vec4 outColour;
 // Present only in V3's two-attachment resolve pass. Older one-attachment
 // pipelines discard this output and therefore retain their exact behaviour.
-layout(location = 1) out vec4 outResolvedHistory;
+layout(location = 1) out mediump vec4 outResolvedHistory;
 
 float DropHash(vec2 cell) { return fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); }
-vec3 VisorDroplets(vec3 colour)
+mediump vec3 VisorDroplets(mediump vec3 colour)
 {
 	if(temporal.dropParams.y<=0.0) return colour;
 	vec2 uv=gl_FragCoord.xy/vec2(postFx.upscale.xy);
@@ -64,32 +64,33 @@ vec3 VisorDroplets(vec3 colour)
 	vec2 centre=vec2(0.25+0.5*DropHash(cell+2.0),0.2+0.6*phase);
 	vec2 q=(local-centre)/vec2(0.15,0.23);
 	if(dot(q,q)>1.0) return colour;
-	float fade=smoothstep(0.0,0.1,phase)*(1.0-smoothstep(0.7,1.0,phase));
-	float mask=texture(dropletMask,q*0.5+0.5).r*fade;
+	mediump float fade=smoothstep(0.0,0.1,phase)*(1.0-smoothstep(0.7,1.0,phase));
+	mediump float mask=texture(dropletMask,q*0.5+0.5).r*fade;
 	vec2 offset=q*mask*0.003;
-	vec3 original=texture(sceneColour,vec3(uv,float(gl_ViewIndex))).rgb;
-	vec3 warped=texture(sceneColour,vec3(clamp(uv+offset,vec2(0.001),vec2(0.999)),float(gl_ViewIndex))).rgb;
+	mediump vec3 original=texture(sceneColour,vec3(uv,float(gl_ViewIndex))).rgb;
+	mediump vec3 warped=texture(sceneColour,vec3(clamp(uv+offset,vec2(0.001),vec2(0.999)),float(gl_ViewIndex))).rgb;
 	return max(colour+(warped-original)*mask,vec3(0.0));
 }
 
-vec4 DisplayColour(vec4 colour)
+mediump vec4 DisplayColour(mediump vec4 colour)
 {
 	colour.rgb=VisorDroplets(colour.rgb);
 	if(temporal.comfortParams.x > 0.001){
 		vec2 uv = gl_FragCoord.xy / max(vec2(postFx.upscale.xy), vec2(1.0));
-		vec2 d = (uv - vec2(0.5)) * 2.0;
-		float r = length(d);
-		float s = clamp(temporal.comfortParams.x, 0.0, 1.0);
-		float inner = mix(1.02, 0.36, s);
-		float outer = mix(1.40, 0.72, s);
-		float vig = 1.0 - smoothstep(inner, outer, r) * mix(0.0, 0.96, s);
+		mediump vec2 d = (uv - vec2(0.5)) * 2.0;
+		mediump float r = length(d);
+		mediump float s = clamp(temporal.comfortParams.x, 0.0, 1.0);
+		mediump float inner = mix(1.02, 0.36, s);
+		mediump float outer = mix(1.40, 0.72, s);
+		mediump float vig = 1.0 - smoothstep(inner, outer, r) * mix(0.0, 0.96, s);
 		colour.rgb *= vig;
 	}
-	return vec4(mix(colour.rgb, postFx.screenFade.rgb,
-	                postFx.screenFade.a), colour.a);
+	mediump vec3 fadeRgb = postFx.screenFade.rgb;
+	mediump float fadeA = postFx.screenFade.a;
+	return vec4(mix(colour.rgb, fadeRgb, fadeA), colour.a);
 }
 
-void StoreBoth(vec4 colour)
+void StoreBoth(mediump vec4 colour)
 {
 	outColour = DisplayColour(colour);
 	outResolvedHistory = colour;
@@ -105,7 +106,7 @@ vec2 OutputSize()
 	return max(vec2(postFx.upscale.xy), vec2(1.0));
 }
 
-vec3 SampleColour(vec2 uv)
+mediump vec3 SampleColour(vec2 uv)
 {
 	vec2 halfTexel = 0.5 / ImageSize();
 	return texture(sceneColour,
@@ -119,7 +120,7 @@ vec3 SampleColour(vec2 uv)
 // integer fetches avoid normalized UV/clamp/filter setup for their reads.
 // Preserve edge replication explicitly and retain linear filtering for the
 // fractional directional FXAA samples below.
-vec3 FetchNativeScene(ivec2 pixel)
+mediump vec3 FetchNativeScene(ivec2 pixel)
 {
 	ivec2 size = ivec2(postFx.mode.zw);
 	return texelFetch(sceneColour,
@@ -154,7 +155,7 @@ vec2 SampleCombinedMotion(vec2 uv)
 	return any(isnan(motion)) || any(isinf(motion)) ? vec2(0.0) : motion;
 }
 
-vec3 ApplyTemporalStabilizer(vec2 uv, vec3 current)
+mediump vec3 ApplyTemporalStabilizer(vec2 uv, mediump vec3 current)
 {
 	if(temporal.temporalParams.z < 0.5)
 		return current;
@@ -174,28 +175,28 @@ vec3 ApplyTemporalStabilizer(vec2 uv, vec3 current)
 	// main disocclusion guard: a colour that no longer exists around the current
 	// pixel cannot leave a long trail behind a car, hand or pedestrian.
 	vec2 texel = 1.0/ImageSize();
-	vec3 localMin = current;
-	vec3 localMax = current;
+	mediump vec3 localMin = current;
+	mediump vec3 localMax = current;
 	for(int y = -1; y <= 1; y++)
 		for(int x = -1; x <= 1; x++){
-			vec3 sampleColour = SampleColour(uv+vec2(x, y)*texel);
+			mediump vec3 sampleColour = SampleColour(uv+vec2(x, y)*texel);
 			localMin = min(localMin, sampleColour);
 			localMax = max(localMax, sampleColour);
 		}
-	vec3 history = texture(sceneHistory,
+	mediump vec3 history = texture(sceneHistory,
 		vec3(previousUv, gl_ViewIndex)).rgb;
 	history = clamp(history, localMin-vec3(1.0/255.0),
 		localMax+vec3(1.0/255.0));
 
-	float motionPixels = length(motion*0.5*OutputSize());
-	float lumaDifference = abs(dot(history-current,
+	mediump float motionPixels = length(motion*0.5*OutputSize());
+	mediump float lumaDifference = abs(dot(history-current,
 		vec3(0.299, 0.587, 0.114)));
 	// Native 100% benefits from strong temporal stability. At 125% and above
 	// the current frame already contains substantially more real detail; the
 	// old 90% history blend averaged that detail back down to roughly the 100%
 	// appearance. Preserve the high-resolution current sample instead of
 	// pretending that non-jittered history is a DLSS-style reconstruction.
-	float historyWeight;
+	mediump float historyWeight;
 	if(postFx.upscale.z == 4u){
 		// Stable V3 samples the preceding already-resolved history without
 		// perturbing the headset projection. This is a temporal stability test,
@@ -212,10 +213,10 @@ vec3 ApplyTemporalStabilizer(vec2 uv, vec3 current)
 			clamp(motionPixels/6.0, 0.0, 1.0));
 		historyWeight *= 1.0-clamp(lumaDifference*12.0, 0.0, 0.90);
 	}else{
-		float renderScale = max(float(postFx.upscale.w), 100.0)/100.0;
-		float highResolution = clamp((renderScale-1.0)/0.25, 0.0, 1.0);
-		float stillWeight = mix(0.90, 0.48, highResolution);
-		float movingWeight = mix(0.55, 0.20, highResolution);
+		mediump float renderScale = max(float(postFx.upscale.w), 100.0)/100.0;
+		mediump float highResolution = clamp((renderScale-1.0)/0.25, 0.0, 1.0);
+		mediump float stillWeight = mix(0.90, 0.48, highResolution);
+		mediump float movingWeight = mix(0.55, 0.20, highResolution);
 		historyWeight = mix(stillWeight, movingWeight,
 			clamp(motionPixels/10.0, 0.0, 1.0));
 		historyWeight *= 1.0-clamp(lumaDifference*8.0, 0.0, 0.80);
@@ -223,39 +224,39 @@ vec3 ApplyTemporalStabilizer(vec2 uv, vec3 current)
 	return mix(current, history, historyWeight);
 }
 
-float Luma(vec3 colour)
+mediump float Luma(mediump vec3 colour)
 {
 	return dot(colour, vec3(0.299, 0.587, 0.114));
 }
 
-vec3 ApplyFxaa(vec2 uv, vec3 middle);
+mediump vec3 ApplyFxaa(vec2 uv, mediump vec3 middle);
 
 // Lightweight 5-tap AMD FidelityFX RCAS contrast-adaptive sharpening.
 // Runs only when temporal.dropParams.z > 0.001 (0 cost when disabled).
-vec3 ApplyRcas(vec2 uv, vec3 centre)
+mediump vec3 ApplyRcas(vec2 uv, mediump vec3 centre)
 {
-	float strength = clamp(temporal.dropParams.z, 0.0, 1.0);
+	mediump float strength = clamp(temporal.dropParams.z, 0.0, 1.0);
 	if(strength <= 0.001)
 		return centre;
 	vec2 texel = 1.0 / ImageSize();
 #if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
 	ivec2 px = ivec2(gl_FragCoord.xy);
-	vec3 n = FetchNativeScene(px + ivec2( 0, -1));
-	vec3 s = FetchNativeScene(px + ivec2( 0,  1));
-	vec3 w = FetchNativeScene(px + ivec2(-1,  0));
-	vec3 e = FetchNativeScene(px + ivec2( 1,  0));
+	mediump vec3 n = FetchNativeScene(px + ivec2( 0, -1));
+	mediump vec3 s = FetchNativeScene(px + ivec2( 0,  1));
+	mediump vec3 w = FetchNativeScene(px + ivec2(-1,  0));
+	mediump vec3 e = FetchNativeScene(px + ivec2( 1,  0));
 #else
-	vec3 n = SampleColour(uv + vec2( 0.0, -texel.y));
-	vec3 s = SampleColour(uv + vec2( 0.0,  texel.y));
-	vec3 w = SampleColour(uv + vec2(-texel.x,  0.0));
-	vec3 e = SampleColour(uv + vec2( texel.x,  0.0));
+	mediump vec3 n = SampleColour(uv + vec2( 0.0, -texel.y));
+	mediump vec3 s = SampleColour(uv + vec2( 0.0,  texel.y));
+	mediump vec3 w = SampleColour(uv + vec2(-texel.x,  0.0));
+	mediump vec3 e = SampleColour(uv + vec2( texel.x,  0.0));
 #endif
-	float mn = min(Luma(centre), min(min(Luma(n), Luma(s)), min(Luma(w), Luma(e))));
-	float mx = max(Luma(centre), max(max(Luma(n), Luma(s)), max(Luma(w), Luma(e))));
-	float hitMin = mn / max(4.0 * mx, 1e-4);
-	float hitMax = (1.0 - mx) / max(4.0 * (1.0 - mn), 1e-4);
-	float lobe = clamp(-min(hitMin, hitMax), -0.1875, 0.0) * strength;
-	vec3 sharp = (centre + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
+	mediump float mn = min(Luma(centre), min(min(Luma(n), Luma(s)), min(Luma(w), Luma(e))));
+	mediump float mx = max(Luma(centre), max(max(Luma(n), Luma(s)), max(Luma(w), Luma(e))));
+	mediump float hitMin = mn / max(4.0 * mx, 1e-4);
+	mediump float hitMax = (1.0 - mx) / max(4.0 * (1.0 - mn), 1e-4);
+	mediump float lobe = clamp(-min(hitMin, hitMax), -0.1875, 0.0) * strength;
+	mediump vec3 sharp = (centre + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
 	if(temporal.dropParams.w > 0.5)
 		return max(sharp, vec3(0.0));
 	return clamp(sharp, vec3(0.0), vec3(1.0));
@@ -263,44 +264,44 @@ vec3 ApplyRcas(vec2 uv, vec3 centre)
 
 // Optional PCVR HDR bloom halo + soft ACES filmic tonemapping.
 // Driven by temporal.dropParams.w > 0.5 (0.0 on default SDR targets -> zero cost).
-vec3 ApplyHdrBloomAndTonemap(vec2 uv, vec3 colour)
+mediump vec3 ApplyHdrBloomAndTonemap(vec2 uv, mediump vec3 colour)
 {
 	if(temporal.dropParams.w <= 0.5)
 		return colour;
 	vec2 stepPx = 2.0 / ImageSize();
-	vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
-	vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
-	vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
-	vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
-	vec3 bc = max(colour - vec3(1.0), vec3(0.0));
-	vec3 bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.35;
-	vec3 x = max(colour + bloom, vec3(0.0));
+	mediump vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
+	mediump vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
+	mediump vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
+	mediump vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
+	mediump vec3 bc = max(colour - vec3(1.0), vec3(0.0));
+	mediump vec3 bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.35;
+	mediump vec3 x = max(colour + bloom, vec3(0.0));
 	// Soft ACES filmic curve preserving SDR mid-tones while rolling off HDR highlights.
 	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
-vec3 ApplyFxaa(vec2 uv, vec3 middle)
+mediump vec3 ApplyFxaa(vec2 uv, mediump vec3 middle)
 {
 	vec2 texel = 1.0 / ImageSize();
 #if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
 	ivec2 pixel = ivec2(gl_FragCoord.xy);
-	vec3 nw = FetchNativeScene(pixel + ivec2(-1, -1));
-	vec3 ne = FetchNativeScene(pixel + ivec2( 1, -1));
-	vec3 sw = FetchNativeScene(pixel + ivec2(-1,  1));
-	vec3 se = FetchNativeScene(pixel + ivec2( 1,  1));
+	mediump vec3 nw = FetchNativeScene(pixel + ivec2(-1, -1));
+	mediump vec3 ne = FetchNativeScene(pixel + ivec2( 1, -1));
+	mediump vec3 sw = FetchNativeScene(pixel + ivec2(-1,  1));
+	mediump vec3 se = FetchNativeScene(pixel + ivec2( 1,  1));
 #else
-	vec3 nw = SampleColour(uv + vec2(-1.0, -1.0) * texel);
-	vec3 ne = SampleColour(uv + vec2( 1.0, -1.0) * texel);
-	vec3 sw = SampleColour(uv + vec2(-1.0,  1.0) * texel);
-	vec3 se = SampleColour(uv + vec2( 1.0,  1.0) * texel);
+	mediump vec3 nw = SampleColour(uv + vec2(-1.0, -1.0) * texel);
+	mediump vec3 ne = SampleColour(uv + vec2( 1.0, -1.0) * texel);
+	mediump vec3 sw = SampleColour(uv + vec2(-1.0,  1.0) * texel);
+	mediump vec3 se = SampleColour(uv + vec2( 1.0,  1.0) * texel);
 #endif
-	float lm = Luma(middle);
-	float lnw = Luma(nw);
-	float lne = Luma(ne);
-	float lsw = Luma(sw);
-	float lse = Luma(se);
-	float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
-	float lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+	mediump float lm = Luma(middle);
+	mediump float lnw = Luma(nw);
+	mediump float lne = Luma(ne);
+	mediump float lsw = Luma(sw);
+	mediump float lse = Luma(se);
+	mediump float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
+	mediump float lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
 
 	// Most of a Vice City frame is low contrast. Avoid the four directional
 	// samples there, saving bandwidth on the Quest tiler.
@@ -314,17 +315,17 @@ vec3 ApplyFxaa(vec2 uv, vec3 middle)
 	direction = clamp(direction /
 	                  (min(abs(direction.x), abs(direction.y)) + reduce),
 	                  vec2(-8.0), vec2(8.0)) * texel;
-	vec3 a = 0.5 * (
+	mediump vec3 a = 0.5 * (
 		SampleColour(uv + direction * (1.0 / 3.0 - 0.5)) +
 		SampleColour(uv + direction * (2.0 / 3.0 - 0.5)));
-	vec3 b = a * 0.5 + 0.25 * (
+	mediump vec3 b = a * 0.5 + 0.25 * (
 		SampleColour(uv + direction * -0.5) +
 		SampleColour(uv + direction *  0.5));
-	float lb = Luma(b);
+	mediump float lb = Luma(b);
 	return (lb < lmin || lb > lmax) ? a : b;
 }
 
-vec3 FetchScene(ivec2 pixel)
+mediump vec3 FetchScene(ivec2 pixel)
 {
 	ivec2 size = ivec2(ImageSize());
 	return texelFetch(sceneColour,
@@ -332,17 +333,17 @@ vec3 FetchScene(ivec2 pixel)
 		      int(gl_ViewIndex)), 0).rgb;
 }
 
-float Sgsr2FastLanczos(float base)
+mediump float Sgsr2FastLanczos(mediump float base)
 {
-	float y = base-1.0;
-	float y2 = y*y;
+	mediump float y = base-1.0;
+	mediump float y2 = y*y;
 	return (0.75*y+y2)*y2;
 }
 
 // Official Qualcomm SGSR2 two-pass fragment Upscale stage, adapted to the
 // two-layer OpenXR target. Binding 1 contains the Convert pass result for this
 // mode; binding 4 is the previous resolved output.
-vec3 ApplyOfficialSgsr2(vec2 uv)
+mediump vec3 ApplyOfficialSgsr2(vec2 uv)
 {
 	vec2 renderSize = ImageSize();
 	vec2 outputSize = OutputSize();
@@ -458,9 +459,9 @@ vec3 ApplyOfficialSgsr2(vec2 uv)
 // coefficients. Evaluate the uniform recurrence independently of source RGB;
 // the driver can move this gain into its preamble instead of repeating five
 // clamped colour steps at every pixel. Keep the general path unchanged.
-float ColourFilterGain(float colour, float alpha)
+mediump float ColourFilterGain(mediump float colour, mediump float alpha)
 {
-	float gain = 1.0f;
+	mediump float gain = 1.0f;
 	for(int i = 0; i < 5; i++)
 		gain = (1.0f-alpha) + gain*(colour*alpha);
 	return gain;
@@ -477,7 +478,7 @@ void main()
 #if !RW_POSTFX_NATIVE
 	if(postFx.upscale.z == 1u){
 		vec2 motion = SampleCombinedMotion(uv);
-		vec3 source = SampleColour(uv);
+		mediump vec3 source = SampleColour(uv);
 		if(postFx.mode.y != 0u)
 			source = ApplyFxaa(uv, source);
 		// A normal 72 Hz head turn moves only a few hundredths of NDC per
@@ -490,29 +491,29 @@ void main()
 		// Suppress floating-point/reprojection noise, then apply a strictly
 		// linear diagnostic gain. The previous square-root curve amplified tiny
 		// stationary errors into full rainbow flicker.
-		float magnitude = rawMagnitude > 2.0e-5 ?
+		mediump float magnitude = rawMagnitude > 2.0e-5 ?
 			clamp((rawMagnitude-2.0e-5)*64.0, 0.0, 1.0) : 0.0;
-		vec2 direction = rawMagnitude > 1.0e-7 ?
+		mediump vec2 direction = rawMagnitude > 1.0e-7 ?
 			motion/rawMagnitude : vec2(0.0);
-		vec3 directionColour = clamp(vec3(
+		mediump vec3 directionColour = clamp(vec3(
 			0.5+0.5*direction.x,
 			0.5+0.5*direction.y,
 			0.5-0.25*(direction.x+direction.y)), vec3(0.0), vec3(1.0));
-		vec3 motionColour = mix(vec3(0.5), directionColour, magnitude);
+		mediump vec3 motionColour = mix(vec3(0.5), directionColour, magnitude);
 		StoreBoth(vec4(mix(source, motionColour, 0.58), 1.0));
 		return;
 	}
 	if(postFx.upscale.z == 5u){
-		vec4 source = vec4(ApplyHdrBloomAndTonemap(uv, ApplyRcas(uv, ApplyOfficialSgsr2(uv))), 1.0);
+		mediump vec4 source = vec4(ApplyHdrBloomAndTonemap(uv, ApplyRcas(uv, ApplyOfficialSgsr2(uv))), 1.0);
 		if(postFx.mode.x != 1u){
 			StoreBoth(source);
 			return;
 		}
-		float alpha = postFx.blurColour.a;
-		vec4 previous = source;
-		vec4 destination = source;
+		mediump float alpha = postFx.blurColour.a;
+		mediump vec4 previous = source;
+		mediump vec4 destination = source;
 		for(int i = 0; i < 5; i++){
-			vec4 filtered = destination * (1.0 - alpha) +
+			mediump vec4 filtered = destination * (1.0 - alpha) +
 			                previous * postFx.blurColour * alpha;
 			previous = clamp(filtered, 0.0, 1.0);
 		}
@@ -525,9 +526,9 @@ void main()
 		postFx.upscale.z == 4u;
 #endif
 #if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
-	vec4 source = vec4(FetchNativeScene(ivec2(gl_FragCoord.xy)), 1.0);
+	mediump vec4 source = vec4(FetchNativeScene(ivec2(gl_FragCoord.xy)), 1.0);
 #else
-	vec4 source = vec4(SampleColour(uv), 1.0);
+	mediump vec4 source = vec4(SampleColour(uv), 1.0);
 #endif
 	if(postFx.mode.y != 0u)
 		source.rgb = ApplyFxaa(uv, source.rgb);
@@ -543,17 +544,17 @@ void main()
 	}
 
 	// Exact POSTFX_NORMAL colour filter used by re3 (GTA III colourfilterIII).
-	float alpha = postFx.blurColour.a;
+	mediump float alpha = postFx.blurColour.a;
 #if RW_POSTFX_NATIVE
-	vec3 gain = vec3(ColourFilterGain(postFx.blurColour.r, alpha),
+	mediump vec3 gain = vec3(ColourFilterGain(postFx.blurColour.r, alpha),
 	                 ColourFilterGain(postFx.blurColour.g, alpha),
 	                 ColourFilterGain(postFx.blurColour.b, alpha));
-	vec4 previous = vec4(source.rgb*gain, 1.0);
+	mediump vec4 previous = vec4(source.rgb*gain, 1.0);
 #else
-	vec4 destination = source;
-	vec4 previous = destination;
+	mediump vec4 destination = source;
+	mediump vec4 previous = destination;
 	for(int i = 0; i < 5; i++){
-		vec4 filtered = destination * (1.0 - alpha) +
+		mediump vec4 filtered = destination * (1.0 - alpha) +
 		                previous * postFx.blurColour * alpha;
 		previous = clamp(filtered, 0.0, 1.0);
 	}

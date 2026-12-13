@@ -144,6 +144,54 @@ int main()
 		      "ear delay glides continuously during head rotation");
 	}
 
+	// 5. Runtime Build(..., false) skips causal ear reconstruction while keeping
+	// bit-exact minEar/delay and identical History::Process output; FilterCacheKey
+	// deduplicates stationary/straight-approaching emitters and invalidates on
+	// bearing, near-field distance, or head-profile changes.
+	{
+		QuestHrtf::SetHeadProfile(HRTF_PROFILE_KEMAR);
+		QuestHrtf::Filter fFull{}, fRuntime{};
+		QuestHrtf::Build(fFull, 1.8f, 3.2f, 0.4f, true, true);
+		QuestHrtf::Build(fRuntime, 1.8f, 3.2f, 0.4f, true, false);
+		check(fRuntime.active == fFull.active, "runtime build matches active flag");
+		check(fRuntime.delay[0] == fFull.delay[0] && fRuntime.delay[1] == fFull.delay[1],
+		      "runtime build matches fractional ITD delays exactly");
+		for(int ear = 0; ear < 2; ++ear){
+			for(int tap = 0; tap < QuestHrtf::Taps; ++tap){
+				check(fRuntime.minEar[ear][tap] == fFull.minEar[ear][tap],
+				      "runtime build matches minimum-phase taps bit-for-bit");
+			}
+		}
+		QuestHrtf::History hFull, hRuntime;
+		hFull.Reset(10, fFull);
+		hRuntime.Reset(10, fRuntime);
+		for(int i = 0; i < 64; ++i){
+			const float s = (i == 0) ? 1.0f : std::sin(float(i) * 0.3f) * 0.25f;
+			float lf = 0.0f, rf = 0.0f, lr = 0.0f, rr = 0.0f;
+			hFull.Process(s, fFull, lf, rf);
+			hRuntime.Process(s, fRuntime, lr, rr);
+			check(lf == lr && rf == rr, "runtime build produces identical stereo audio output");
+		}
+
+		const auto k1 = QuestHrtf::MakeFilterCacheKey(0.0f, 10.0f, 0.0f, true);
+		const auto kApproach = QuestHrtf::MakeFilterCacheKey(0.0f, 5.0f, 0.0f, true);
+		const auto kJitter = QuestHrtf::MakeFilterCacheKey(0.01f, 10.0f, 0.0f, true);
+		const auto kTurned = QuestHrtf::MakeFilterCacheKey(2.0f, 10.0f, 0.0f, true);
+		const auto kNear1 = QuestHrtf::MakeFilterCacheKey(0.8f, 0.2f, 0.0f, true);
+		const auto kNear2 = QuestHrtf::MakeFilterCacheKey(0.4f, 0.1f, 0.0f, true);
+		const auto k2D = QuestHrtf::MakeFilterCacheKey(0.0f, 10.0f, 0.0f, false);
+		check(k1 == kApproach, "far straight-ahead approach reuses cached HRIR key");
+		check(k1 == kJitter, "sub-0.25-deg jitter reuses cached HRIR key");
+		check(k1 != kTurned, "significant azimuth change invalidates cached HRIR key");
+		check(kNear1 != kNear2, "near-field distance change (<1.45m) invalidates cached HRIR key");
+		check(k1 != k2D && k2D.active == 0, "2D spatial flag toggles key active state");
+
+		QuestHrtf::SetHeadProfile(HRTF_PROFILE_WIDE);
+		const auto kWide = QuestHrtf::MakeFilterCacheKey(0.0f, 10.0f, 0.0f, true);
+		check(k1 != kWide, "head profile change bumps generation and invalidates cached key");
+		QuestHrtf::SetHeadProfile(HRTF_PROFILE_KEMAR);
+	}
+
 	std::printf("PASS test-hrtf-profiles\n");
 	return 0;
 }

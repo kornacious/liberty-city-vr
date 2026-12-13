@@ -47,6 +47,11 @@ static bool32 gImmediate2DFullscreen;
 static float32 gFullscreenWidth, gFullscreenHeight;
 static bool32 gImmediate2DLoadingArtwork;
 static float32 gLoadingScreenPlane[16];
+static float32 gIm2DSafeAreaScaleX = 1.0f;
+static float32 gIm2DSafeAreaScaleY = 1.0f;
+static float32 gIm2DSafeAreaOffsetX;
+static float32 gIm2DSafeAreaOffsetY;
+static bool32 gIm2DSafeAreaSuspended;
 
 // Triangle fans never reach the device.
 //
@@ -106,10 +111,10 @@ identity(float32 *m)
 // case: issuing vkCmdDraw with nothing bound faults inside the driver rather
 // than being caught as a validation error.
 bool32
-setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
-                 VkPrimitiveTopology topology, const float32 *model)
+prepareCommonState(uint32 shader, VkPrimitiveTopology topology,
+                   const float32 *model, VkPipeline *pipelineOut,
+                   VkDescriptorSet *textureOut, PushConstants *pushOut)
 {
-	flushStaticInstances();
 	// Sprite2d::DrawRect restores depth testing after each black mask quad.
 	// Scope textures must still composite over the world, even though their
 	// XY projection converges at the rifle target rather than the HUD plane.
@@ -125,7 +130,6 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 	gstate.zWriteEnabled = savedZWrite;
 	if(pipeline == VK_NULL_HANDLE)
 		return 0;
-	bindCachedPipeline(commandBuffer, pipeline);
 
 	Raster *raster = (Raster*)GetRenderStatePtr(TEXTURERASTER);
 	// The masked-geometry mip bias belongs to the world pipe and is
@@ -134,7 +138,6 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 	// foliage before it asked for.
 	gstate.mipLodBias = 0;
 	VkDescriptorSet textureSet = getTextureDescriptor(raster);
-	bindCachedTextureSet(commandBuffer, getPipelineLayout(), textureSet);
 
 	// Zero-initialised: immediate geometry never uses the lighting fields, and
 	// garbage in them would still reach the shader.
@@ -188,6 +191,24 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 		memcpy(&push.surfaceProps[2], &waterBits, sizeof(waterBits));
 	}
 	push.surfaceProps[3] = gstate.alphaTestRef / 255.0f;
+	*pipelineOut = pipeline;
+	*textureOut = textureSet;
+	*pushOut = push;
+	return 1;
+}
+
+bool32
+setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
+                 VkPrimitiveTopology topology, const float32 *model)
+{
+	flushStaticInstances();
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	VkDescriptorSet textureSet = VK_NULL_HANDLE;
+	PushConstants push = {};
+	if(!prepareCommonState(shader, topology, model, &pipeline, &textureSet, &push))
+		return 0;
+	bindCachedPipeline(commandBuffer, pipeline);
+	bindCachedTextureSet(commandBuffer, getPipelineLayout(), textureSet);
 	vkCmdPushConstants(commandBuffer, getPipelineLayout(),
 	                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 	                   0, sizeof(push), &push);
@@ -197,6 +218,97 @@ setupCommonState(VkCommandBuffer commandBuffer, uint32 shader,
 		gScopeImmediatePush = push;
 	}
 	return 1;
+}
+
+constexpr uint32 kImBatchMaxVerts = 2048;
+constexpr uint32 kImBatchMaxIndices = 6144;
+
+struct ImBatchState {
+	uint32 shader = 0;
+	VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	VkDescriptorSet textureSet = VK_NULL_HANDLE;
+	PushConstants push = {};
+	uint32 vertCount = 0;
+	uint32 indexCount = 0;
+	Im2DVertex im2dVerts[kImBatchMaxVerts];
+	Im3DVertex im3dVerts[kImBatchMaxVerts];
+	uint16 indices[kImBatchMaxIndices];
+} gImBatch;
+
+void
+copyIm2DVerticesTransformed(Im2DVertex *destination, const Im2DVertex *source, int32 count)
+{
+	// The wrist minimap is exempt in both directions: its own target has no
+	// safe area, and the quad on the arm carries a transform of its own that
+	// a remap around the panel centre would drag off the wrist.
+	if(gvk.wristPanelOffscreen || gIm2DSafeAreaSuspended || gImmediate2DScope || gImmediate2DFullscreen || gImmediate2DLoadingArtwork ||
+	   (fabsf(gIm2DSafeAreaScaleX-1.0f) < 0.0001f &&
+	    fabsf(gIm2DSafeAreaScaleY-1.0f) < 0.0001f &&
+	    fabsf(gIm2DSafeAreaOffsetX) < 0.0001f &&
+	    fabsf(gIm2DSafeAreaOffsetY) < 0.0001f)){
+		memcpy(destination, source, (size_t)count * sizeof(Im2DVertex));
+		return;
+	}
+
+	const float32 centreX = (float32)gvk.width*0.5f;
+	const float32 centreY = (float32)gvk.height*0.5f;
+	for(int32 i = 0; i < count; i++){
+		destination[i] = source[i];
+		destination[i].x =
+			centreX+(source[i].x-centreX)*gIm2DSafeAreaScaleX+
+			gIm2DSafeAreaOffsetX;
+		destination[i].y =
+			centreY+(source[i].y-centreY)*gIm2DSafeAreaScaleY+
+			gIm2DSafeAreaOffsetY;
+	}
+}
+
+bool32
+isBatchablePrimitive(PrimitiveType primType)
+{
+	return primType == PRIMTYPETRILIST ||
+		primType == PRIMTYPETRIFAN ||
+		primType == PRIMTYPELINELIST;
+}
+
+int32
+batchIndexCountFor(PrimitiveType primType, const uint16 *indices,
+                   int32 numIndices, int32 numVertices)
+{
+	if(primType == PRIMTYPETRIFAN){
+		const int32 source = indices != nil && numIndices > 0 ?
+			numIndices : numVertices;
+		return source >= 3 ? (source - 2) * 3 : 0;
+	}
+	if(indices != nil && numIndices > 0)
+		return numIndices;
+	return numVertices;
+}
+
+void
+appendBatchIndices(PrimitiveType primType, const uint16 *indices,
+                   int32 numIndices, int32 numVertices,
+                   uint16 baseVertex, uint16 *out)
+{
+	if(primType == PRIMTYPETRIFAN){
+		const int32 source = indices != nil && numIndices > 0 ?
+			numIndices : numVertices;
+		int32 written = 0;
+		for(int32 i = 1; i < source - 1; i++){
+			out[written++] = (uint16)(baseVertex + (indices ? indices[0] : 0));
+			out[written++] = (uint16)(baseVertex + (indices ? indices[i] : (uint16)i));
+			out[written++] = (uint16)(baseVertex + (indices ? indices[i+1] : (uint16)(i+1)));
+		}
+		return;
+	}
+	if(indices != nil && numIndices > 0){
+		for(int32 i = 0; i < numIndices; i++)
+			out[i] = (uint16)(baseVertex + indices[i]);
+		return;
+	}
+	for(int32 i = 0; i < numVertices; i++)
+		out[i] = (uint16)(baseVertex + (uint16)i);
 }
 
 // Builds the screen-space-to-clip remap the Im2D vertex shader expects.
@@ -274,11 +386,6 @@ resolveIndices(PrimitiveType primType, const uint16 *indices, int32 numIndices,
 // Draw accounting. Distinguishes "the game never asked" from "it asked and we
 // dropped it", which look identical from outside: both leave the GPU idle.
 static uint32 gIm2DCalls, gIm2DDropped, gIm2DDrawn;
-static float32 gIm2DSafeAreaScaleX = 1.0f;
-static float32 gIm2DSafeAreaScaleY = 1.0f;
-static float32 gIm2DSafeAreaOffsetX;
-static float32 gIm2DSafeAreaOffsetY;
-static bool32 gIm2DSafeAreaSuspended;
 
 bool32
 uploadIm2DVertices(const Im2DVertex *source, int32 count,
@@ -288,31 +395,7 @@ uploadIm2DVertices(const Im2DVertex *source, int32 count,
 	void *mapped = nil;
 	if(!allocateDynamic(size, 16, bufferOut, offsetOut, &mapped))
 		return 0;
-
-	// The wrist minimap is exempt in both directions: its own target has no
-	// safe area, and the quad on the arm carries a transform of its own that
-	// a remap around the panel centre would drag off the wrist.
-	if(gvk.wristPanelOffscreen || gIm2DSafeAreaSuspended || gImmediate2DScope || gImmediate2DFullscreen || gImmediate2DLoadingArtwork ||
-	   (fabsf(gIm2DSafeAreaScaleX-1.0f) < 0.0001f &&
-	    fabsf(gIm2DSafeAreaScaleY-1.0f) < 0.0001f &&
-	    fabsf(gIm2DSafeAreaOffsetX) < 0.0001f &&
-	    fabsf(gIm2DSafeAreaOffsetY) < 0.0001f)){
-		memcpy(mapped, source, (size_t)size);
-		return 1;
-	}
-
-	Im2DVertex *destination = (Im2DVertex*)mapped;
-	const float32 centreX = (float32)gvk.width*0.5f;
-	const float32 centreY = (float32)gvk.height*0.5f;
-	for(int32 i = 0; i < count; i++){
-		destination[i] = source[i];
-		destination[i].x =
-			centreX+(source[i].x-centreX)*gIm2DSafeAreaScaleX+
-			gIm2DSafeAreaOffsetX;
-		destination[i].y =
-			centreY+(source[i].y-centreY)*gIm2DSafeAreaScaleY+
-			gIm2DSafeAreaOffsetY;
-	}
+	copyIm2DVerticesTransformed((Im2DVertex*)mapped, source, count);
 	return 1;
 }
 
@@ -342,6 +425,58 @@ drawIm2D(PrimitiveType primType, void *vertices, int32 numVertices,
 		return;
 	}
 
+	const VkPrimitiveTopology topology = topologyFromPrimitiveType(primType);
+	float32 model[16];
+	makeIm2DTransform(model);
+
+	if(isBatchablePrimitive(primType)){
+		const int32 addIndices = batchIndexCountFor(
+			primType, (const uint16*)indices, numIndices, numVertices);
+		if(addIndices <= 0)
+			return;
+		if((uint32)numVertices <= kImBatchMaxVerts &&
+		   (uint32)addIndices <= kImBatchMaxIndices){
+			VkPipeline pipeline = VK_NULL_HANDLE;
+			VkDescriptorSet textureSet = VK_NULL_HANDLE;
+			PushConstants push = {};
+			if(!prepareCommonState(SHADER_IM2D, topology, model,
+			                       &pipeline, &textureSet, &push)){
+				gIm2DDropped++;
+				return;
+			}
+			const bool canAppend = gImBatch.indexCount > 0 &&
+				gImBatch.shader == SHADER_IM2D &&
+				gImBatch.topology == topology &&
+				gImBatch.pipeline == pipeline &&
+				gImBatch.textureSet == textureSet &&
+				memcmp(&gImBatch.push, &push, sizeof(push)) == 0 &&
+				gImBatch.vertCount + (uint32)numVertices <= kImBatchMaxVerts &&
+				gImBatch.indexCount + (uint32)addIndices <= kImBatchMaxIndices;
+			if(!canAppend){
+				if(gImBatch.indexCount > 0)
+					flushImmediateBatch();
+				flushStaticInstances();
+				gImBatch.shader = SHADER_IM2D;
+				gImBatch.topology = topology;
+				gImBatch.pipeline = pipeline;
+				gImBatch.textureSet = textureSet;
+				gImBatch.push = push;
+				gImBatch.vertCount = 0;
+				gImBatch.indexCount = 0;
+			}
+			const uint16 baseVert = (uint16)gImBatch.vertCount;
+			copyIm2DVerticesTransformed(gImBatch.im2dVerts + baseVert,
+			                            (const Im2DVertex*)vertices, numVertices);
+			appendBatchIndices(primType, (const uint16*)indices, numIndices,
+			                   numVertices, baseVert,
+			                   gImBatch.indices + gImBatch.indexCount);
+			gImBatch.vertCount += (uint32)numVertices;
+			gImBatch.indexCount += (uint32)addIndices;
+			gIm2DDrawn++;
+			return;
+		}
+	}
+
 	VkBuffer vertexBuffer = VK_NULL_HANDLE;
 	VkDeviceSize vertexOffset = 0;
 	if(!uploadIm2DVertices((const Im2DVertex*)vertices, numVertices,
@@ -356,10 +491,7 @@ drawIm2D(PrimitiveType primType, void *vertices, int32 numVertices,
 		return;
 
 	VkCommandBuffer commandBuffer = gvk.frameCommands;
-	float32 model[16];
-	makeIm2DTransform(model);
-	if(!setupCommonState(commandBuffer, SHADER_IM2D,
-	                     topologyFromPrimitiveType(primType), model)){
+	if(!setupCommonState(commandBuffer, SHADER_IM2D, topology, model)){
 		gIm2DDropped++;
 		return;
 	}
@@ -368,7 +500,7 @@ drawIm2D(PrimitiveType primType, void *vertices, int32 numVertices,
 	vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertexBuffer, &vertexOffset);
 	invalidateCommandBufferBinds();
 
-	countGpuProfileDraw(indexCount>0?uint32(indexCount):uint32(numVertices), uint32(topologyFromPrimitiveType(primType)));
+	countGpuProfileDraw(indexCount>0?uint32(indexCount):uint32(numVertices), uint32(topology));
 	if(indexCount > 0){
 		vkCmdBindIndexBuffer(commandBuffer, indexBuffer, indexOffset,
 		                     VK_INDEX_TYPE_UINT16);
@@ -383,6 +515,52 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 {
 	if(!gvk.inFrame || gim3d.vertices == nil || gim3d.numVertices <= 0)
 		return;
+
+	const VkPrimitiveTopology topology = topologyFromPrimitiveType(primType);
+	if(isBatchablePrimitive(primType) && !auxiliaryCaptureNeedsAtomic(nil)){
+		const int32 addIndices = batchIndexCountFor(
+			primType, (const uint16*)indices, numIndices, gim3d.numVertices);
+		if(addIndices <= 0)
+			return;
+		if((uint32)gim3d.numVertices <= kImBatchMaxVerts &&
+		   (uint32)addIndices <= kImBatchMaxIndices){
+			VkPipeline pipeline = VK_NULL_HANDLE;
+			VkDescriptorSet textureSet = VK_NULL_HANDLE;
+			PushConstants push = {};
+			if(!prepareCommonState(SHADER_IM3D, topology, gim3d.model,
+			                       &pipeline, &textureSet, &push))
+				return;
+			const bool canAppend = gImBatch.indexCount > 0 &&
+				gImBatch.shader == SHADER_IM3D &&
+				gImBatch.topology == topology &&
+				gImBatch.pipeline == pipeline &&
+				gImBatch.textureSet == textureSet &&
+				memcmp(&gImBatch.push, &push, sizeof(push)) == 0 &&
+				gImBatch.vertCount + (uint32)gim3d.numVertices <= kImBatchMaxVerts &&
+				gImBatch.indexCount + (uint32)addIndices <= kImBatchMaxIndices;
+			if(!canAppend){
+				if(gImBatch.indexCount > 0)
+					flushImmediateBatch();
+				flushStaticInstances();
+				gImBatch.shader = SHADER_IM3D;
+				gImBatch.topology = topology;
+				gImBatch.pipeline = pipeline;
+				gImBatch.textureSet = textureSet;
+				gImBatch.push = push;
+				gImBatch.vertCount = 0;
+				gImBatch.indexCount = 0;
+			}
+			const uint16 baseVert = (uint16)gImBatch.vertCount;
+			memcpy(gImBatch.im3dVerts + baseVert, gim3d.vertices,
+			       (size_t)gim3d.numVertices * sizeof(Im3DVertex));
+			appendBatchIndices(primType, (const uint16*)indices, numIndices,
+			                   gim3d.numVertices, baseVert,
+			                   gImBatch.indices + gImBatch.indexCount);
+			gImBatch.vertCount += (uint32)gim3d.numVertices;
+			gImBatch.indexCount += (uint32)addIndices;
+			return;
+		}
+	}
 
 	VkBuffer vertexBuffer = VK_NULL_HANDLE;
 	VkDeviceSize vertexOffset = 0;
@@ -399,8 +577,7 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 		return;
 
 	VkCommandBuffer commandBuffer = gvk.frameCommands;
-	if(!setupCommonState(commandBuffer, SHADER_IM3D,
-	                     topologyFromPrimitiveType(primType), gim3d.model))
+	if(!setupCommonState(commandBuffer, SHADER_IM3D, topology, gim3d.model))
 		return;
 	if(capturePhysicalScopeDraw(gScopeImmediatePipeline, gScopeImmediateTexture,
 	       gScopeImmediatePush, vertexBuffer, vertexOffset, indexBuffer,
@@ -411,7 +588,7 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 	vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertexBuffer, &vertexOffset);
 	invalidateCommandBufferBinds();
 
-	countGpuProfileDraw(indexCount>0?uint32(indexCount):uint32(gim3d.numVertices), uint32(topologyFromPrimitiveType(primType)));
+	countGpuProfileDraw(indexCount>0?uint32(indexCount):uint32(gim3d.numVertices), uint32(topology));
 	if(indexCount > 0){
 		vkCmdBindIndexBuffer(commandBuffer, indexBuffer, indexOffset,
 		                     VK_INDEX_TYPE_UINT16);
@@ -422,6 +599,53 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 }
 
 } // namespace
+
+void
+flushImmediateBatch(void)
+{
+	if(gImBatch.indexCount == 0)
+		return;
+	const uint32 vertCount = gImBatch.vertCount;
+	const uint32 indexCount = gImBatch.indexCount;
+	const uint32 shader = gImBatch.shader;
+	const VkPrimitiveTopology topology = gImBatch.topology;
+	const VkPipeline pipeline = gImBatch.pipeline;
+	const VkDescriptorSet textureSet = gImBatch.textureSet;
+	const PushConstants push = gImBatch.push;
+	gImBatch.vertCount = 0;
+	gImBatch.indexCount = 0;
+
+	if(!gvk.inFrame || vertCount == 0 || pipeline == VK_NULL_HANDLE)
+		return;
+
+	const void *vertData = (shader == SHADER_IM2D) ?
+		(const void*)gImBatch.im2dVerts : (const void*)gImBatch.im3dVerts;
+	const VkDeviceSize vertBytes = (shader == SHADER_IM2D) ?
+		(VkDeviceSize)vertCount * sizeof(Im2DVertex) :
+		(VkDeviceSize)vertCount * sizeof(Im3DVertex);
+	VkBuffer vertexBuffer = VK_NULL_HANDLE;
+	VkDeviceSize vertexOffset = 0;
+	if(!uploadVertices(vertData, vertBytes, &vertexBuffer, &vertexOffset))
+		return;
+
+	VkBuffer indexBuffer = VK_NULL_HANDLE;
+	VkDeviceSize indexOffset = 0;
+	if(!uploadIndices(gImBatch.indices, (VkDeviceSize)indexCount * sizeof(uint16),
+	                  &indexBuffer, &indexOffset))
+		return;
+
+	VkCommandBuffer commandBuffer = gvk.frameCommands;
+	bindCachedPipeline(commandBuffer, pipeline);
+	bindCachedTextureSet(commandBuffer, getPipelineLayout(), textureSet);
+	vkCmdPushConstants(commandBuffer, getPipelineLayout(),
+	                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+	                   0, sizeof(push), &push);
+	vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertexBuffer, &vertexOffset);
+	invalidateCommandBufferBinds();
+	countGpuProfileDraw(indexCount, uint32(topology));
+	vkCmdBindIndexBuffer(commandBuffer, indexBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
+	vkCmdDrawIndexed(commandBuffer, indexCount, 1, 0, 0, 0);
+}
 
 void
 setIm2DSafeAreaScale(float32 scale)

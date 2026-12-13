@@ -72,7 +72,8 @@ IsClassicFoliageModel(int32 modelIndex, CBaseModelInfo *info)
 		cachedModelSet = activeSet;
 		cachedUpstate = upstate;
 	}
-	if(activeSet != ModelSets::MODEL_SET_CLASSIC)
+	if(activeSet != ModelSets::MODEL_SET_CLASSIC &&
+	   activeSet != ModelSets::MODEL_SET_MODERN)
 		return false;
 	if(cachedFoliageInfo[modelIndex] == info)
 		return cachedFoliage[modelIndex] != 0;

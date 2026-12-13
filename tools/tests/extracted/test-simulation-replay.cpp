@@ -86,7 +86,7 @@ static bool IsStreetLight(int id){return id==2001;}
 static bool IsTreeModel(int id){return id==2002;}
 static bool IsFence(int id){return id==2003;}
 struct CCarCtrl {static bool ThisRoadObjectCouldMove(int id){return id==2004 || id==2005;}};
-namespace ModelSets {enum eModelCategory {World,Vegetation,Vehicles,Peds,Weapons};static int asset=0;static int GetActiveForCategory(eModelCategory){return asset;}}
+namespace ModelSets {enum eModelCategory {World,Vegetation,Vehicles,Peds,Weapons};static int asset=0;static std::string contentRootOverride;static int GetActiveForCategory(eModelCategory){return asset;}static const char *ContentRoot(){return contentRootOverride.empty()?captureRoot.c_str():contentRootOverride.c_str();}}
 namespace androidgame {
 static int profilerMode=0;static unsigned profileStarts=0,profileStops=0;static std::string profileContext;
 static bool captureAvailable=true, activeProfiling=false, captureRecording=false;
@@ -515,6 +515,14 @@ static void MatchedRuntimeTests(){
     Stop();
     Check(mode==Idle && !MatchedProfile::benchmark && CClock::ms_nGameClockHours==8 && CWeather::ForcedWeatherType==-1,"stop restores environment and mirror");
     Check(!assetIdentity.empty() && !routeIdentity.empty(),"matched run fingerprints route and assets before profiling");
+    const auto variantRoot=captureRoot+"/variants/pc";
+    std::filesystem::create_directories(variantRoot+"/DATA");
+    {std::ofstream file(variantRoot+"/DATA/WORKLOAD.FIXTURE");file<<"variant-pc";}
+    ModelSets::contentRootOverride=variantRoot;
+    SimulationReplayMenuAction(2,1);Frame();
+    Check(mode==Preparing && assetIdentity==BenchmarkIdentity::Assets(variantRoot),"matched run fingerprints active ModelSets::ContentRoot variant");
+    Stop();
+    ModelSets::contentRootOverride.clear();
     matchedWorkload=false;
 }
 static void LegacyUpgradeTests(){

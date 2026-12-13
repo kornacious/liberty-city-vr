@@ -63,9 +63,8 @@ void main()
     if(RW_VISUALIZATION != 0 && scene.debugVisualization.x==6.0) fragColour.rgb=clamp(colour,0.0,1.0);
 	fragTexCoord = inTexCoord;
 	fragTexCoord1 = vec2(0.0);
-	// For the per-pixel dynamic lights; skinned meshes always carry real
-	// normals, so the fragment stage uses this one as it is.
-	if(RW_WORLD_EFFECTS != 0 || scene.neoControl.x > 0.5 || RW_VISUALIZATION != 0){
+	// For per-pixel dynamic lights and Neo fragment specular/gloss (bits 2-3).
+	if(RW_WORLD_EFFECTS != 0 || (scene.neoControl.x > 0.5 && (int(push.ambientLight.w) & 12) != 0) || RW_VISUALIZATION != 0){
 		fragWorldPos = world.xyz;
 		fragNormal = normal;
 	}

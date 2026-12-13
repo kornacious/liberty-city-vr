@@ -1453,14 +1453,18 @@ rasterFromDXT(int32 width, int32 height, int32 dxt, bool32 hasAlpha,
 		return nil;
 	VulkanRaster *native = GETVULKANRASTER(raster);
 	native->format = format;
-	// A chain out of the dictionary is only taken when this backend
-	// is not building one. The model packs were filtered without
-	// weighting the colour by alpha, so their levels carry a dark rim
-	// around every shape in a mask -- a lattice across foliage and
-	// neon once anything samples them. Ours are weighted, so with
-	// generation on, ours wins.
+	const bool32 blockAlpha =
+		dxt == 1 && dxt1BlocksHaveTransparency(blocks,
+			levelSizes != nil ? levelSizes[0] : size);
+	const bool32 effectiveAlpha = hasAlpha || blockAlpha;
+	// A chain out of the dictionary is only replaced on alpha-carrying
+	// textures when mip generation is ON: older packs filtered masked alpha
+	// without alpha weighting (causing dark rims on foliage/neon). Opaque
+	// textures (alpha == 255 everywhere) have no rim hazard, so preserving
+	// authored multi-level DXT chains avoids redundant CPU decode/re-encode.
 	const bool32 generate = wantsGeneratedMips(raster, format);
-	const bool32 txdChain = levelSizes != nil && txdLevels > 1 && !generate;
+	const bool32 txdChain = levelSizes != nil && txdLevels > 1 &&
+		(!generate || !effectiveAlpha);
 	native->numLevels = 1;
 	native->generateMips = 0;
 	if(txdChain){
@@ -1475,10 +1479,7 @@ rasterFromDXT(int32 width, int32 height, int32 dxt, bool32 hasAlpha,
 			}
 		}
 	}
-	const bool32 blockAlpha =
-		dxt == 1 && dxt1BlocksHaveTransparency(blocks,
-			levelSizes != nil ? levelSizes[0] : size);
-	native->hasAlpha = hasAlpha || blockAlpha;
+	native->hasAlpha = effectiveAlpha;
 
 	// A cut-out BC1 texture is re-packed as BC3 on the way up, so the
 	// generated levels have somewhere to keep the alpha the filter
@@ -1505,7 +1506,43 @@ rasterFromDXT(int32 width, int32 height, int32 dxt, bool32 hasAlpha,
 		}
 	}
 
-	raster = uploadBlockTexture(raster, blocks, size, levelSizes, txdChain ? txdLevels : 1, promote);
+	uint8 bcMinAlpha = 255, bcMaxAlpha = 0;
+	bool bcAlphaScanned = false;
+	const int32 uploadLevels = txdChain ? txdLevels : 1;
+	if(uploadLevels > 0 && native->numLevels > 0 && native->numLevels <= 31){
+		const uint8 *scanPtr = blocks;
+		uint32 remaining = sourceSize;
+		bcAlphaScanned = true;
+		for(int32 lvl = 0; lvl < uploadLevels; ++lvl){
+			const uint32 lvlBytes = (levelSizes != nil) ? levelSizes[lvl] : remaining;
+			if(lvlBytes == 0 || lvlBytes > remaining ||
+			   !UniformAlphaPolicy::ScanBcAlphaRange(scanPtr, lvlBytes, dxt, bcMinAlpha, bcMaxAlpha)){
+				bcAlphaScanned = false;
+				break;
+			}
+			scanPtr += lvlBytes;
+			remaining -= lvlBytes;
+		}
+	}
+
+	raster = uploadBlockTexture(raster, blocks, size, levelSizes, uploadLevels, promote);
+	if(raster && bcAlphaScanned){
+		VulkanRaster *outNative = GETVULKANRASTER(raster);
+		const bool constantAcrossMips =
+			(bcMinAlpha == 255 && bcMaxAlpha == 255) ||
+			(bcMinAlpha == 0 && bcMaxAlpha == 0);
+		if(!outNative->generateMips || outNative->numLevels <= 1 || constantAcrossMips){
+			outNative->uploadedAlpha.levels = ((uint32_t(1) << unsigned(outNative->numLevels)) - 1u);
+			outNative->uploadedAlpha.minimum = bcMinAlpha;
+			outNative->uploadedAlpha.maximum = bcMaxAlpha;
+			outNative->nativeAssetAlpha = true;
+		}else{
+			outNative->uploadedAlpha.levels = 1u;
+			outNative->uploadedAlpha.minimum = bcMinAlpha;
+			outNative->uploadedAlpha.maximum = bcMaxAlpha;
+			outNative->nativeAssetAlpha = false;
+		}
+	}
 	if(raster && native->generateMips && native->numLevels > 1)
 		queueGeneratedMips(native, sourceFormat, format,
 			(uint32)width, (uint32)height, native->numLevels,

@@ -60,6 +60,8 @@ struct AndroidChannel {
 	float distanceGain = 1.0f;
 	float occlusion = 0.0f;
 	QuestHrtf::Filter filter;
+	QuestHrtf::FilterCacheKey hrtfKey;
+	bool hrtfKeyValid = false;
 	bool spatial = true;
 	bool reverb = false;
 	bool isCutsceneDucked = false;
@@ -496,6 +498,8 @@ QuestAudio::SetChannel2D(unsigned int channel, bool is2D)
 	if(channel >= MAXCHANNELS) return;
 	float x = 0.0f, y = 0.0f, z = 0.0f;
 	uint32_t prevVersion = 0;
+	QuestHrtf::FilterCacheKey nextKey;
+	bool needsBuild = true;
 	{
 		std::lock_guard<std::mutex> lock(gMixerMutex);
 		AndroidChannel &out = gChannels[channel];
@@ -507,15 +511,23 @@ QuestAudio::SetChannel2D(unsigned int channel, bool is2D)
 		z = out.z;
 		prevVersion = out.filter.version;
 		updatePanAndDistanceLocked(out);
+		nextKey = QuestHrtf::MakeFilterCacheKey(x, y, z, !is2D);
+		if(out.hrtfKeyValid && out.hrtfKey == nextKey)
+			needsBuild = false;
 	}
+	if(!needsBuild)
+		return;
 	// Build HRIR filter outside gMixerMutex to avoid stalling the RT audio thread.
 	QuestHrtf::Filter built;
 	built.version = prevVersion;
-	QuestHrtf::Build(built, x, y, z, !is2D);
+	QuestHrtf::Build(built, x, y, z, !is2D, false);
 	{
 		std::lock_guard<std::mutex> lock(gMixerMutex);
-		if(gChannels[channel].spatial == !is2D)
+		if(gChannels[channel].spatial == !is2D){
 			gChannels[channel].filter = built;
+			gChannels[channel].hrtfKey = nextKey;
+			gChannels[channel].hrtfKeyValid = true;
+		}
 	}
 }
 
@@ -815,6 +827,8 @@ cSampleManager::SetChannel3DPosition(uint32 channel, float x, float y, float z)
 	if(channel >= MAXCHANNELS) return;
 	bool spatial = true;
 	uint32_t prevVersion = 0;
+	QuestHrtf::FilterCacheKey nextKey;
+	bool needsBuild = true;
 	{
 		std::lock_guard<std::mutex> lock(gMixerMutex);
 		AndroidChannel &out = gChannels[channel];
@@ -824,15 +838,24 @@ cSampleManager::SetChannel3DPosition(uint32 channel, float x, float y, float z)
 		spatial = out.spatial;
 		prevVersion = out.filter.version;
 		updatePanAndDistanceLocked(out);
+		nextKey = QuestHrtf::MakeFilterCacheKey(x, y, z, spatial);
+		if(out.hrtfKeyValid && out.hrtfKey == nextKey)
+			needsBuild = false;
 	}
-	// Run 288-tap HRIR interpolation completely outside gMixerMutex so the
+	if(!needsBuild)
+		return;
+	// Run minimum-phase HRIR interpolation completely outside gMixerMutex so the
 	// real-time AAudio/SDL mixer never waits on game-thread filter builds.
 	QuestHrtf::Filter built;
 	built.version = prevVersion;
-	QuestHrtf::Build(built, x, y, z, spatial);
+	QuestHrtf::Build(built, x, y, z, spatial, false);
 	{
 		std::lock_guard<std::mutex> lock(gMixerMutex);
-		gChannels[channel].filter = built;
+		if(gChannels[channel].spatial == spatial){
+			gChannels[channel].filter = built;
+			gChannels[channel].hrtfKey = nextKey;
+			gChannels[channel].hrtfKeyValid = true;
+		}
 	}
 }
 void cSampleManager::SetChannel3DDistances(uint32 channel, float maxDist, float minDist)

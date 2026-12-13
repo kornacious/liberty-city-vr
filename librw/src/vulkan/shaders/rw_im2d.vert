@@ -23,9 +23,9 @@ layout(location = 0) in vec4 inPosition;
 layout(location = 1) in vec4 inColour;
 layout(location = 2) in vec2 inTexCoord;
 
-layout(location = 0) out vec4 fragColour;
+layout(location = 0) out mediump vec4 fragColour;
 layout(location = 1) out vec2 fragTexCoord;
-layout(location = 2) flat out float fragWorldSprite;
+layout(location = 2) flat out mediump float fragWorldSprite;
 
 void main()
 {

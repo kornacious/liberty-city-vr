@@ -43,7 +43,6 @@ void main()
 #ifdef RW_STATIC_ARRAY_CROSS
 	CrossArrayObject object = crossArray.objects[uint(gl_InstanceIndex) + (inTextureLayer >> 6)];
 	mat4 model = object.model;
-	vec4 rootMotion = vec4(model[0].w, model[1].w, model[2].w, model[3].w);
 	model[0].w = 0.0;
 	model[1].w = 0.0;
 	model[2].w = 0.0;
@@ -53,16 +52,25 @@ void main()
 #else
 #ifdef RW_STATIC_INSTANCING
 	mat4 model = mat4(instance0,instance1,instance2,instance3);
+	model[0].w = 0.0;
+	model[1].w = 0.0;
+	model[2].w = 0.0;
+	model[3].w = 1.0;
 #else
 	mat4 model = RwModelMatrix();
 #endif
-	vec4 rootMotion = RwRootScreenMotion();
 	vec4 ambientLight = push.ambientLight;
 	vec4 lightDirColour = push.lightDirColour;
 #endif
 	vec4 world = model * vec4(inPosition, 1.0);
 	gl_Position = scene.viewProj[gl_ViewIndex] * world;
+#if defined(RW_STATIC_ARRAY_CROSS) || defined(RW_STATIC_INSTANCING) || defined(RW_STATIC_ARRAY)
+	// Batched/instanced world geometry is strictly static (zero dynamic motion under SGSR2).
+	fragDynamicMotion = vec2(0.0);
+#else
+	vec4 rootMotion = RwRootScreenMotion();
 	fragDynamicMotion = gl_ViewIndex == 0 ? rootMotion.xy : rootMotion.zw;
+#endif
 
 	// RenderWare's fixed-function sum: prelight, plus ambient scaled by the
 	// material's ambient coefficient, plus the directional term -- additive,
@@ -96,9 +104,9 @@ void main()
     if(RW_VISUALIZATION != 0 && scene.debugVisualization.x==6.0) fragColour.rgb=clamp(colour,0.0,1.0);
 	fragTexCoord = inTexCoord;
 	fragTexCoord1 = inTexCoord1;
-	// For the per-pixel dynamic lights. Prelit world sectors carry a dummy
-	// normal; surfaceProps.z tells the fragment stage whether this one is real.
-	if(RW_WORLD_EFFECTS != 0 || scene.neoControl.x > 0.5 || RW_VISUALIZATION != 0){
+	// For per-pixel dynamic lights, road gloss (bit 2), and vehicle specular (bit 3).
+	// Prelit world sectors carry a dummy normal; surfaceProps.z tells the fragment stage whether this one is real.
+	if(RW_WORLD_EFFECTS != 0 || (scene.neoControl.x > 0.5 && (int(ambientLight.w) & 12) != 0) || RW_VISUALIZATION != 0){
 		fragWorldPos = world.xyz;
 		fragNormal = normal;
 	}

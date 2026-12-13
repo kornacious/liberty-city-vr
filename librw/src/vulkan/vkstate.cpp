@@ -50,6 +50,12 @@ static const uint32_t kNeo0Spv[] =
 static const uint32_t kNeo1Spv[] =
 #include "rw_world_neo1_frag.h"
 ;
+static const uint32_t kNeo0EarlyDepthSpv[] =
+#include "rw_world_neo0_early_depth_frag.h"
+;
+static const uint32_t kNeo1EarlyDepthSpv[] =
+#include "rw_world_neo1_early_depth_frag.h"
+;
 static const uint32_t kWorldFragSpv[] =
 #include "rw_world_frag.h"
 ;
@@ -202,6 +208,7 @@ struct State
 	VkShaderModule worldEarlyDepthModule;
 	VkShaderModule worldEffectsEarlyDepthModule;
 	VkShaderModule neoModules[2];
+	VkShaderModule neoEarlyDepthModules[2];
 
 	std::vector<PipelineEntry> pipelines;
 	std::vector<PendingPipeline> pending;
@@ -1001,7 +1008,9 @@ stateInit(void)
 
 	gs.neoModules[0]=createModule(kNeo0Spv,sizeof(kNeo0Spv));
 	gs.neoModules[1]=createModule(kNeo1Spv,sizeof(kNeo1Spv));
-	if(!gs.neoModules[0] || !gs.neoModules[1]) return 0;
+	gs.neoEarlyDepthModules[0]=createModule(kNeo0EarlyDepthSpv,sizeof(kNeo0EarlyDepthSpv));
+	gs.neoEarlyDepthModules[1]=createModule(kNeo1EarlyDepthSpv,sizeof(kNeo1EarlyDepthSpv));
+	if(!gs.neoModules[0] || !gs.neoModules[1] || !gs.neoEarlyDepthModules[0] || !gs.neoEarlyDepthModules[1]) return 0;
 	gs.modules[SHADER_WORLD][0] = createModule(kWorldVertSpv, sizeof(kWorldVertSpv));
 	gs.modules[SHADER_WORLD][1] = createModule(kWorldFragSpv, sizeof(kWorldFragSpv));
 	gs.modules[SHADER_WORLD_INSTANCED][0] = createModule(kWorldInstancedVertSpv,sizeof(kWorldInstancedVertSpv));
@@ -1407,6 +1416,7 @@ stateShutdown(void)
 		vkDestroyShaderModule(gvk.device,gs.worldEffectsEarlyDepthModule,nil);
 	gs.worldEffectsEarlyDepthModule=VK_NULL_HANDLE;
 	for(auto &module:gs.neoModules){if(module) vkDestroyShaderModule(gvk.device,module,nil);module=VK_NULL_HANDLE;}
+	for(auto &module:gs.neoEarlyDepthModules){if(module) vkDestroyShaderModule(gvk.device,module,nil);module=VK_NULL_HANDLE;}
 
 	// SHADER_IM3D's fragment module aliases SHADER_WORLD's, so it must not be
 	// destroyed twice.
@@ -1739,6 +1749,12 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 			earlyWorldDepth = true;
 		}else if(gs.worldEffectsEarlyDepthModule && stages[1].module == gs.modules[SHADER_WORLD][1]){
 			stages[1].module = gs.worldEffectsEarlyDepthModule;
+			earlyWorldDepth = true;
+		}else if(gs.neoEarlyDepthModules[0] && stages[1].module == gs.neoModules[0]){
+			stages[1].module = gs.neoEarlyDepthModules[0];
+			earlyWorldDepth = true;
+		}else if(gs.neoEarlyDepthModules[1] && stages[1].module == gs.neoModules[1]){
+			stages[1].module = gs.neoEarlyDepthModules[1];
 			earlyWorldDepth = true;
 		}
 	}
@@ -2168,6 +2184,21 @@ static void destroyStaticArrayPage(StaticTexturePage &page)
 	if(page.memory) vkFreeMemory(gvk.device,page.memory,nil);
 }
 
+static uint32 staticArrayFormatLayerBytes(uint32 width, uint32 height, VkFormat format)
+{
+	switch(format){
+	case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
+		return StaticArrayBatch::BlockLayerBytes(width, height, 6u, 6u, 16u);
+	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+		return StaticArrayBatch::BlockLayerBytes(width, height, 4u, 4u, 8u);
+	case VK_FORMAT_BC2_UNORM_BLOCK:
+	case VK_FORMAT_BC3_UNORM_BLOCK:
+		return StaticArrayBatch::BlockLayerBytes(width, height, 4u, 4u, 16u);
+	default:
+		return StaticArrayBatch::LayerBytes(width, height, false);
+	}
+}
+
 static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &texture)
 {
 	using Result=StaticArrayBatch::Result;
@@ -2183,13 +2214,8 @@ static StaticArrayBatch::Result createStaticArrayPage(const StaticArrayTexture &
 	if(page.layers>StaticArrayLayerLimit) page.layers=StaticArrayLayerLimit;
 	if(page.layers<2) return Result::LayerDeviceLimit;
 	const auto remaining=staticArrayBudget.Remaining(small);
-	const bool compressedFormat =
-		page.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
-		page.format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
-		page.format==VK_FORMAT_BC2_UNORM_BLOCK ||
-		page.format==VK_FORMAT_BC3_UNORM_BLOCK;
-	uint32 layerBytes=StaticArrayBatch::LayerBytes(
-		page.width,page.height,compressedFormat);
+	uint32 layerBytes=staticArrayFormatLayerBytes(
+		page.width,page.height,page.format);
 	if(page.mipLevels>1)
 		layerBytes = (layerBytes * 4u) / 3u + 64u;
 	const uint32 memoryLayers=(uint32)(remaining/layerBytes);
@@ -2432,8 +2458,8 @@ StaticArrayLayer getStaticArrayLayer(const StaticArrayTexture &texture,uint32 pr
 		return layer;
 	};
 	if(residentOnly) return finishMiss({VK_NULL_HANDLE,0,Result::PreferredPageFull});
-	const size_t bytes=StaticArrayBatch::LayerBytes(
-		texture.width,texture.height,texture.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
+	const size_t bytes=staticArrayFormatLayerBytes(
+		texture.width,texture.height,texture.format);
 	if(staticArrayUploads>=16 || staticArrayUploadBytes>=StaticArrayUploadLimit ||
 	   bytes>StaticArrayUploadLimit-staticArrayUploadBytes)
 		return finishMiss({VK_NULL_HANDLE,0,Result::TextureUploadBudget});
@@ -2576,8 +2602,8 @@ void syncStaticArrayRasterUpload(VulkanRaster *native,VkCommandBuffer command)
 		copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,location.layer,1};
 		copy.imageExtent={page.width,page.height,1};
 		vkCmdCopyBufferToImage(command,native->stagingBuffer,page.image,destination,1,&copy);
-		staticArrayUploadBytes+=StaticArrayBatch::LayerBytes(
-			page.width,page.height,page.format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
+		staticArrayUploadBytes+=staticArrayFormatLayerBytes(
+			page.width,page.height,page.format);
 		const auto readable=arrayBarrier(page.image,location.layer,1,destination,sampled,
 		                                 VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
 		vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,

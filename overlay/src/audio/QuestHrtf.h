@@ -285,6 +285,12 @@ inline std::atomic<int> &ActiveProfileStorage()
     return profile;
 }
 
+inline std::atomic<uint32_t> &TableGenerationStorage()
+{
+    static std::atomic<uint32_t> generation{1};
+    return generation;
+}
+
 inline QuestHrtfProfiles::CustomHrirTable &CustomTableStorage()
 {
     static QuestHrtfProfiles::CustomHrirTable table;
@@ -293,7 +299,9 @@ inline QuestHrtfProfiles::CustomHrirTable &CustomTableStorage()
 
 inline void SetHeadProfile(QuestHrtfProfiles::HrtfHeadProfile profile)
 {
-    ActiveProfileStorage().store(int(QuestHrtfProfiles::ClampProfile(profile)), std::memory_order_relaxed);
+    const int clamped = int(QuestHrtfProfiles::ClampProfile(profile));
+    if(ActiveProfileStorage().exchange(clamped, std::memory_order_relaxed) != clamped)
+        TableGenerationStorage().fetch_add(1u, std::memory_order_relaxed);
 }
 
 inline QuestHrtfProfiles::HrtfHeadProfile GetHeadProfile()
@@ -310,6 +318,7 @@ inline bool LoadCustomTable(const char *path, std::string *errorOut = nullptr)
     decomposed.BuildFromCustom(loaded);
     CustomTableStorage() = std::move(loaded);
     Detail::CustomMinPhaseTableStorage() = std::move(decomposed);
+    TableGenerationStorage().fetch_add(1u, std::memory_order_relaxed);
     return true;
 }
 
@@ -325,6 +334,52 @@ inline void ClearCustomTable()
     Detail::CustomMinPhaseTableStorage().built = false;
     Detail::CustomMinPhaseTableStorage().minTaps.clear();
     Detail::CustomMinPhaseTableStorage().delays.clear();
+    TableGenerationStorage().fetch_add(1u, std::memory_order_relaxed);
+}
+
+struct FilterCacheKey {
+    uint32_t generation = 0;
+    int16_t azimuthHalfDeg = 0;
+    int16_t elevationHalfDeg = 0;
+    uint16_t nearFieldCm = 0;
+    uint8_t active = 0;
+
+    bool operator==(const FilterCacheKey &other) const
+    {
+        return generation == other.generation &&
+            azimuthHalfDeg == other.azimuthHalfDeg &&
+            elevationHalfDeg == other.elevationHalfDeg &&
+            nearFieldCm == other.nearFieldCm &&
+            active == other.active;
+    }
+    bool operator!=(const FilterCacheKey &other) const { return !(*this == other); }
+};
+
+inline FilterCacheKey MakeFilterCacheKey(float left, float forward, float up, bool spatial)
+{
+    FilterCacheKey key;
+    key.generation = TableGenerationStorage().load(std::memory_order_relaxed);
+    const double horizontal = std::hypot(double(left), double(forward));
+    const double distance = std::hypot(horizontal, double(up));
+    const bool active = spatial && std::isfinite(horizontal) && std::isfinite(up) &&
+        distance > 0.01;
+    key.active = active ? 1u : 0u;
+    if(!active)
+        return key;
+    constexpr double Degrees = 57.29577951308232;
+    double azimuth = std::atan2(-double(left), double(forward)) * Degrees;
+    if(azimuth < 0.0) azimuth += 360.0;
+    const double elevDeg = std::max(-40.0, std::min(90.0,
+        std::atan2(double(up), horizontal) * Degrees));
+    // Quantize to 0.5-degree angular bins (10x finer than the 5-degree KEMAR grid)
+    // and 1 cm near-field bins below 1.45 m so stationary/straight-approaching
+    // emitters skip redundant 288-tap HRIR rebuilds and audio-thread smoothing churn.
+    key.azimuthHalfDeg = int16_t(std::lround(azimuth * 2.0) % 720);
+    key.elevationHalfDeg = int16_t(std::lround(elevDeg * 2.0));
+    key.nearFieldCm = (distance < 1.45)
+        ? uint16_t(std::max(0L, std::min(254L, std::lround(distance * 100.0))))
+        : uint16_t(255u);
+    return key;
 }
 
 inline float Coefficient(const Ring &ring, int azimuth, int ear, int tap, bool useCustom)
@@ -345,7 +400,8 @@ inline float Coefficient(const Ring &ring, int azimuth, int ear, int tap)
     return Coefficient(ring, azimuth, ear, tap, false);
 }
 
-inline void Build(Filter &filter, float left, float forward, float up, bool spatial)
+inline void Build(Filter &filter, float left, float forward, float up, bool spatial,
+                  bool reconstructCausalEar = true)
 {
     const double horizontal = std::hypot(double(left), double(forward));
     const double distance = std::hypot(horizontal, double(up));
@@ -423,9 +479,11 @@ inline void Build(Filter &filter, float left, float forward, float up, bool spat
         for(int tap = 0; tap < Taps; ++tap){
             // Reverse minimum-phase FIR for contiguous SIMD convolution.
             filter.minEar[ear][Taps - 1 - tap] = interpMin[ear][tap] * gain;
-            // Reconstruct causal fractional-delayed FIR for inspection/tests.
-            filter.ear[ear][Taps - 1 - tap] =
-                Detail::SampleCausalDelayed(interpMin[ear], Taps, tap, scaledDelay) * gain;
+            if(reconstructCausalEar){
+                // Reconstruct causal fractional-delayed FIR for inspection/tests.
+                filter.ear[ear][Taps - 1 - tap] =
+                    Detail::SampleCausalDelayed(interpMin[ear], Taps, tap, scaledDelay) * gain;
+            }
         }
     }
 }

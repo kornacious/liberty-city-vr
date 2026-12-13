@@ -365,8 +365,15 @@ bool Start(int operation,bool continuing=false){
                 tape.reset();Status("MATCHED RUN NEEDS GHOST, ROUTE, FORWARD VIEW; NO RENDERDOC");return false;
             }
             try {
+                const char *contentRoot = ModelSets::ContentRoot();
+                const std::string assetRoot = (contentRoot && contentRoot[0]) ? contentRoot : platform::gameDataRoot();
                 routeIdentity=BenchmarkIdentity::Hex(BenchmarkIdentity::File(14695981039346656037ULL,Path(label+".sim.csv")));
-                assetIdentity=BenchmarkIdentity::Assets(platform::gameDataRoot());
+                assetIdentity=BenchmarkIdentity::Assets(assetRoot);
+            } catch(const std::exception &error) {
+                const char *contentRoot = ModelSets::ContentRoot();
+                std::fprintf(stderr,"Simulation replay benchmark asset fingerprint failed (root=%s): %s\n",
+                    (contentRoot && contentRoot[0]) ? contentRoot : platform::gameDataRoot(), error.what());
+                tape.reset();Status("BENCHMARK ASSET FINGERPRINT FAILED");return false;
             } catch(...) { tape.reset();Status("BENCHMARK ASSET FINGERPRINT FAILED");return false; }
             oldHours=CClock::ms_nGameClockHours;oldMinutes=CClock::ms_nGameClockMinutes;oldSeconds=CClock::ms_nGameClockSeconds;
             oldWeather=CWeather::OldWeatherType;newWeather=CWeather::NewWeatherType;forcedWeather=CWeather::ForcedWeatherType;

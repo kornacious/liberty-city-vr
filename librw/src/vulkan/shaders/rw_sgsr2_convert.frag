@@ -13,7 +13,7 @@ layout(std140, set = 0, binding = 2) uniform MotionData {
 	vec4 sgsrParams;
 } temporal;
 
-layout(location = 0) out vec4 outMotionDepthClipAlpha;
+layout(location = 0) out mediump vec4 outMotionDepthClipAlpha;
 
 void main()
 {
@@ -47,11 +47,11 @@ void main()
 	float nearestDepth = min(topLeft.x,
 		min(nearestFour, min(bottomLeftMin, bottomRight.x)));
 
-	float depthClip = 0.0;
+	mediump float depthClip = 0.0;
 	if(nearestFour < 1.0-1.0e-5){
 		float separation = 1.37e-5*temporal.sgsrParams.z*
 			length(renderSize)*(1.0-nearestFour);
-		float weight = 0.0;
+		mediump float weight = 0.0;
 		weight += clamp(separation/(abs(nearestFour-bottomLeftMin)+1.19e-7), 0.0, 1.0);
 		weight += clamp(separation/(abs(nearestFour-bottomRightMin)+1.19e-7), 0.0, 1.0);
 		weight += clamp(separation/(abs(nearestFour-topLeftMin)+1.19e-7), 0.0, 1.0);
@@ -61,7 +61,7 @@ void main()
 
 	ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0),
 		ivec2(renderSize)-ivec2(1));
-	vec2 encodedDynamicMotion = texelFetch(sceneMotion,
+	mediump vec2 encodedDynamicMotion = texelFetch(sceneMotion,
 		ivec3(pixel, int(gl_ViewIndex)), 0).rg;
 	const bool hasDynamicMotion =
 		length(encodedDynamicMotion) > 1.0e-7;
