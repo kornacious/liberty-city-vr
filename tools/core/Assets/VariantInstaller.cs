@@ -66,14 +66,27 @@ public static class VariantInstaller
         foreach(var (p,h) in hashes)if(!Digests.Sha256(Paths.Child(root,p)).Equals(h,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Variant checksum mismatch: "+p);
         return hashes;
     }
-    public static async Task<Dictionary<string,string>> Prepare(ManagerSettings s,ActionOptions o,string portFiles,ICommandRunner runner,PrivateLog log,CancellationToken token,string? astcEncoder = null, string? xboxConverter = null, bool portable = false)
+    public static async Task<Dictionary<string,string>> Prepare(ManagerSettings s,ActionOptions o,string portFiles,ICommandRunner runner,PrivateLog log,CancellationToken token,string? astcEncoder = null, string? xboxConverter = null, bool portable = false, string? customStagingParent = null)
     {
         ValidateSource(s,o); var prepared=new Dictionary<string,string>();
         foreach(var id in new[]{"pc","xbox"}.Where(id=>id=="pc"?WantsPc(o):o.InstallXboxVariant)) {
-            var parent=Path.Combine(s.Workplace,"prepared-variants");
-            if (!portable) parent=Path.Combine(parent,Guid.NewGuid().ToString("N"));
+            string parent;
+            if (!string.IsNullOrWhiteSpace(customStagingParent))
+            {
+                parent = Path.GetFullPath(customStagingParent);
+            }
+            else
+            {
+                parent = Path.Combine(s.Workplace, "prepared-variants");
+                if (!portable) parent = Path.Combine(parent, Guid.NewGuid().ToString("N"));
+            }
             Directory.CreateDirectory(parent);
             var stage=Path.Combine(parent,id);
+            if (!string.IsNullOrWhiteSpace(customStagingParent) && Directory.Exists(stage))
+            {
+                Paths.NoLinks(stage);
+                Directory.Delete(stage, recursive: true);
+            }
             if(id=="pc") {
                 Directory.CreateDirectory(stage);
                 foreach(var dir in Workflows.ValidateGameDirectory(s.GameDirectory).Where(p=>Path.GetFileName(p).ToLowerInvariant() is not ("mp3" or "skins"))) CopyLower(dir,Path.Combine(stage,Path.GetFileName(dir).ToLowerInvariant()),token);

@@ -5,6 +5,7 @@ namespace LibertyManager;
 
 public static class PcvrShortcuts
 {
+    public const string InstalledDisplayName = "Liberty City VR";
     public const string PcvrDisplayName = "Liberty City VR (PCVR)";
     public const string StandaloneDisplayName = "Liberty City VR (Standalone headset)";
 
@@ -50,6 +51,17 @@ public static class PcvrShortcuts
             return CreateShortcutForExecutable(launcherExe, PcvrDisplayName, target == GameTarget.LinuxPcvr, token, desktop, File.Exists(icon) ? icon : null);
         }
         return CreateForApp(Paths.Child(root, "app"), target, token, desktop);
+    }
+
+    public static Task CreateInstalledLauncherShortcut(string installRoot, GameTarget desktopTarget, CancellationToken token, string? desktop = null)
+    {
+        var linux = desktopTarget == GameTarget.LinuxPcvr;
+        var launcherDir = Paths.Child(installRoot, "launcher");
+        var launcherExe = Path.Combine(launcherDir, linux ? "LibertyVRLauncher" : "LibertyVRLauncher.exe");
+        if (!File.Exists(launcherExe))
+            throw new IOException("Liberty City VR Launcher executable was not found at " + launcherExe);
+        var pcvrIcon = Path.Combine(Paths.Child(installRoot, "pcvr/app"), "libertyvr-game.png");
+        return CreateShortcutForExecutable(launcherExe, InstalledDisplayName, linux, token, desktop, File.Exists(pcvrIcon) ? pcvrIcon : null);
     }
 
     public static Task CreateHeadsetLauncherShortcut(string headsetLauncherDir, CancellationToken token, string? desktop = null)

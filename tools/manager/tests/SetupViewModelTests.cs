@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text;
 using LibertyManager;
 using LibertySetup;
 using LibertySetup.ViewModels;
@@ -19,47 +21,70 @@ public sealed class SetupViewModelTests
     }
 
     [Fact]
-    public void InitializesFromSavedSettingsAndBundledSourceKit()
+    public void InitializesSlimOfflineDefaultsAndTracksVariantChanges()
     {
-        var root = CreateTempRoot("init");
+        var vm = new SetupViewModel(baseDirectory: "", isWindowsHost: true, versionTag: "0.9.13");
+        XAssert.Equal("v0.9.13", vm.VersionTag);
+        XAssert.Equal("Liberty City VR Setup — v0.9.13", vm.WindowTitle);
+        XAssert.Equal(SlimSetupVariant.Pcvr, vm.Variant);
+        XAssert.True(vm.IsPcvr);
+        XAssert.False(vm.IsStandalone);
+        XAssert.False(vm.IsBoth);
+        XAssert.True(vm.CreateDesktopShortcut);
+        XAssert.True(vm.LaunchAfterInstall);
+        XAssert.Equal(SetupPageState.Configure, vm.PageState);
+        XAssert.Equal("Install", vm.PrimaryButtonText);
+        XAssert.Equal("Cancel", vm.SecondaryButtonText);
+        XAssert.True(vm.SecondaryButtonVisible);
+
+        vm.Variant = SlimSetupVariant.StandaloneHeadset;
+        XAssert.True(vm.IsStandalone);
+        XAssert.Equal(SlimSetupVariant.StandaloneHeadset, vm.Selection.Variant);
+
+        vm.Variant = SlimSetupVariant.Both;
+        XAssert.True(vm.IsBoth);
+        XAssert.Equal(SlimSetupVariant.Both, vm.Selection.Variant);
+    }
+
+    [Fact]
+    public void DestinationValidationRejectsRelativeRootAndLegacyPortable()
+    {
+        var root = CreateTempRoot("dest-validation");
         try
         {
-            var kit = Path.Combine(root, "kit");
-            var nested = Path.Combine(kit, "Setup");
-            var gameDir = Path.Combine(root, "gta3");
-            var iso = Path.Combine(root, "gta3-xbox.iso");
-            Directory.CreateDirectory(Path.Combine(kit, "overlay", "android", "app"));
-            Directory.CreateDirectory(nested);
-            Directory.CreateDirectory(gameDir);
-            File.WriteAllText(Path.Combine(kit, "SETUP.bat"), "@echo off\n");
-            File.WriteAllText(Path.Combine(kit, "overlay", "android", "app", "build.gradle.kts"), "versionCode = 912\n");
-            File.WriteAllText(iso, "iso");
+            XAssert.NotNull(SlimSetupInstaller.ValidateDestination(""));
+            XAssert.NotNull(SlimSetupInstaller.ValidateDestination("relative/path"));
+            XAssert.NotNull(SlimSetupInstaller.ValidateDestination(Path.GetPathRoot(root)));
 
-            var settings = new ManagerSettings { GameDirectory = gameDir };
-            settings.Actions[ManagerAction.BuildAndInstall] = new ActionOptions
+            var fresh = Path.Combine(root, "fresh-install");
+            XAssert.Null(SlimSetupInstaller.ValidateDestination(fresh));
+
+            var nonEmpty = Path.Combine(root, "unrelated");
+            Directory.CreateDirectory(nonEmpty);
+            File.WriteAllText(Path.Combine(nonEmpty, "notes.txt"), "hello");
+            XAssert.NotNull(SlimSetupInstaller.ValidateDestination(nonEmpty));
+
+            var legacyPortable = Path.Combine(root, "legacy-pcvr");
+            var legacyLauncher = Path.Combine(legacyPortable, "launcher");
+            Directory.CreateDirectory(legacyLauncher);
+            LauncherProfiles.Write(Path.Combine(legacyLauncher, LauncherProfile.FileName), new LauncherProfile
             {
-                Target = GameTarget.WindowsPcvr,
-                Release = false,
-                EnableStandaloneUpdateCheck = true,
-                XboxIsoPath = iso
-            };
+                Mode = nameof(LauncherMode.PcvrPortable),
+                InstallRoot = ".."
+            });
+            var legacyErr = SlimSetupInstaller.ValidateDestination(legacyPortable);
+            XAssert.NotNull(legacyErr);
+            XAssert.Contains("Import / Migrate", legacyErr, StringComparison.Ordinal);
 
-            var vm = new SetupViewModel(
-                loadedSettings: settings,
-                logsDirectory: Path.Combine(root, "logs"),
-                baseDirectory: nested,
-                isWindowsHost: true);
-
-            XAssert.Equal(kit, vm.Settings.Repository);
-            XAssert.Equal(GameTarget.WindowsPcvr, vm.Target);
-            XAssert.False(vm.IsQuest);
-            XAssert.Equal(gameDir, vm.PcFolder);
-            XAssert.Equal(iso, vm.XboxImage);
-            XAssert.True(vm.EnableStandaloneUpdateCheck);
-            XAssert.Equal(0, vm.Step);
-            XAssert.Equal("Where will you play?", vm.HeadingText);
-            XAssert.Equal("Continue", vm.NextButtonText);
-            XAssert.False(vm.BackButtonVisible);
+            var installedDir = Path.Combine(root, "existing-installed");
+            var installedLauncher = Path.Combine(installedDir, "launcher");
+            Directory.CreateDirectory(installedLauncher);
+            LauncherProfiles.Write(Path.Combine(installedLauncher, LauncherProfile.FileName), new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.Installed),
+                InstallRoot = ".."
+            });
+            XAssert.Null(SlimSetupInstaller.ValidateDestination(installedDir));
         }
         finally
         {
@@ -68,178 +93,111 @@ public sealed class SetupViewModelTests
     }
 
     [Fact]
-    public void TargetSwitchingResetsReadinessAndUpdatesSelection()
+    public void SlimSetupInstallsOfflineLayoutWithoutTouchingAppData()
     {
-        var vm = new SetupViewModel(loadedSettings: new ManagerSettings(), logsDirectory: Path.GetTempPath(), baseDirectory: "", isWindowsHost: true);
-        vm.Target = GameTarget.Quest;
-        vm.Readiness = new SetupReadiness([], NeedsAndroidConsent: true);
-        vm.AcceptedAndroidConsent = true;
-        vm.InstallUpstate = true;
-        vm.InstallTriPack = true;
-        vm.TriPackUrl = "https://example.invalid/tripack.rar";
-        vm.EnableStandaloneUpdateCheck = true;
-        vm.UpdateExistingQuestInstall = true;
-
-        var questSelection = vm.Selection;
-        XAssert.Equal(GameTarget.Quest, questSelection.Target);
-        XAssert.False(questSelection.InstallTriPack);
-        XAssert.True(questSelection.EnableStandaloneUpdateCheck);
-        XAssert.True(questSelection.UpdateExistingQuestInstall);
-        XAssert.Null(questSelection.InstallRoot);
-
-        vm.Target = GameTarget.WindowsPcvr;
-        XAssert.Null(vm.Readiness);
-        XAssert.False(vm.AcceptedAndroidConsent);
-
-        var pcvrSelection = vm.Selection;
-        XAssert.Equal(GameTarget.WindowsPcvr, pcvrSelection.Target);
-        XAssert.True(pcvrSelection.InstallTriPack);
-        XAssert.Equal("https://example.invalid/tripack.rar", pcvrSelection.TriPackArchive);
-        XAssert.False(pcvrSelection.EnableStandaloneUpdateCheck);
-        XAssert.False(pcvrSelection.UpdateExistingQuestInstall);
-        XAssert.False(string.IsNullOrWhiteSpace(pcvrSelection.InstallRoot));
-    }
-
-    [Fact]
-    public void ReadinessAndAndroidConsentGateInstallButton()
-    {
-        var vm = new SetupViewModel(loadedSettings: new ManagerSettings(), logsDirectory: Path.GetTempPath(), baseDirectory: "", isWindowsHost: true);
-        vm.Step = 2;
-
-        XAssert.Equal("Check again", vm.NextButtonText);
-        XAssert.True(vm.NextButtonEnabled);
-        XAssert.False(vm.CanProceedToInstall);
-
-        vm.Readiness = new SetupReadiness([], NeedsAndroidConsent: true);
-        XAssert.Equal("Install", vm.NextButtonText);
-        XAssert.False(vm.NextButtonEnabled);
-        XAssert.False(vm.CanProceedToInstall);
-
-        vm.AcceptedAndroidConsent = true;
-        XAssert.True(vm.NextButtonEnabled);
-        XAssert.True(vm.CanProceedToInstall);
-
-        vm.BeginWork();
-        XAssert.False(vm.HelpButtonEnabled);
-        XAssert.Equal("Cancel", vm.BackButtonText);
-        XAssert.True(vm.BackButtonVisible);
-        XAssert.False(vm.NextButtonEnabled);
-
-        vm.MarkCancellationRequested();
-        XAssert.False(vm.BackButtonEnabled);
-
-        vm.EndWork();
-        XAssert.True(vm.HelpButtonEnabled);
-        XAssert.Equal("Back", vm.BackButtonText);
-        XAssert.True(vm.BackButtonEnabled);
-    }
-
-    [Fact]
-    public void HelpToggleAndBackNavigationBehaveCorrectly()
-    {
-        var vm = new SetupViewModel(loadedSettings: new ManagerSettings(), logsDirectory: Path.GetTempPath(), baseDirectory: "", isWindowsHost: true);
-        vm.Step = 1;
-        vm.Error = "Previous error";
-
-        vm.ToggleHelp();
-        XAssert.True(vm.HelpOpen);
-        XAssert.Null(vm.Error);
-        XAssert.Equal("Setup help", vm.HeadingText);
-        XAssert.Equal("Close help", vm.HelpButtonText);
-        XAssert.False(vm.BackButtonVisible);
-        XAssert.False(vm.NextButtonVisible);
-
-        vm.ToggleHelp();
-        XAssert.False(vm.HelpOpen);
-        XAssert.Equal("Find your GTA III files", vm.HeadingText);
-        XAssert.True(vm.BackButtonVisible);
-        XAssert.True(vm.NextButtonVisible);
-
-        XAssert.True(vm.TryStepBack());
-        XAssert.Equal(0, vm.Step);
-
-        var sidebar = vm.BuildStepSidebarItems();
-        XAssert.Equal(4, sidebar.Count);
-        XAssert.Equal("●", sidebar[0].Marker);
-        XAssert.Equal("current", sidebar[0].StyleClass);
-        XAssert.Equal("○", sidebar[1].Marker);
-    }
-
-    [Fact]
-    public void InstallPlanProgressAndStepVisualStatesTrackCorrectly()
-    {
-        var vm = new SetupViewModel(loadedSettings: new ManagerSettings(), logsDirectory: Path.GetTempPath(), baseDirectory: "", isWindowsHost: true);
-        vm.Target = GameTarget.WindowsPcvr;
-        vm.PcFolder = "C:/dummy-pc";
-        vm.BeginInstallPlan(hasPrebuiltBundle: true);
-
-        XAssert.Equal(3, vm.Step);
-        XAssert.NotEmpty(vm.InstallSteps);
-        XAssert.Equal(0, vm.ActiveInstallStepIndex);
-
-        var prepDisplay = vm.ApplyProgress(new InstallProgress(InstallStage.PreparingGameFiles, Completed: 4, Total: 10, CountingFiles: true, Detail: "Copying"));
-        XAssert.False(prepDisplay.IsIndeterminate);
-        XAssert.Equal(10, prepDisplay.Maximum);
-        XAssert.Equal(4, prepDisplay.Value);
-        XAssert.Contains("4 of 10 files verified for this copy", prepDisplay.CounterText, StringComparison.Ordinal);
-
-        var failedIndex = vm.ActiveInstallStepIndex;
-        var failedRows = vm.ComputeStepRowStates(failedStepIndex: failedIndex);
-        XAssert.Equal(InstallStepVisualState.Failed, failedRows[failedIndex].VisualState);
-        XAssert.Equal("✕", failedRows[failedIndex].Icon);
-
-        vm.Result = new InstallResult(InstallStatus.Installed, InstallStage.Finalizing, true, "Ready");
-        XAssert.Equal("Liberty City VR is ready", vm.HeadingText);
-        XAssert.Equal("Done", vm.NextButtonText);
-
-        vm.ActiveInstallStepIndex = vm.InstallSteps.Count;
-        var doneRows = vm.ComputeStepRowStates(failedStepIndex: null);
-        XAssert.All(doneRows, row => XAssert.Equal(InstallStepVisualState.Done, row.VisualState));
-
-        vm.Result = new InstallResult(InstallStatus.Failed, InstallStage.BuildingGame, false, "Build error");
-        XAssert.Equal("Setup couldn’t finish", vm.HeadingText);
-        XAssert.Equal("Try again", vm.NextButtonText);
-    }
-
-    [Fact]
-    public void ResolveLauncherExecutableFollowsPriorityOrder()
-    {
-        var root = Path.Combine(Path.GetTempPath(), $"setup-vm-resolve-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(root);
+        var root = CreateTempRoot("slim-install");
         try
         {
-            var preferred = Path.Combine(root, "preferred");
-            var baseDir = Path.Combine(root, "base");
-            var repo = Path.Combine(root, "repo");
-            Directory.CreateDirectory(preferred);
-            Directory.CreateDirectory(baseDir);
-            Directory.CreateDirectory(Path.Combine(repo, "Setup"));
+            // Simulate single-file extracted temp payload (shared runtime + payload/launcher + payload/tools)
+            var payloadBase = Path.Combine(root, "extract-base");
+            var payloadLauncher = Path.Combine(payloadBase, "payload", "launcher");
+            var payloadTools = Path.Combine(payloadBase, "payload", "tools");
+            Directory.CreateDirectory(payloadLauncher);
+            Directory.CreateDirectory(payloadTools);
 
-            var settings = new ManagerSettings { Repository = repo };
-            var vm = new SetupViewModel(loadedSettings: settings, logsDirectory: root, baseDirectory: baseDir, isWindowsHost: true);
+            File.WriteAllText(Path.Combine(payloadBase, "Avalonia.Base.dll"), "shared-runtime");
+            File.WriteAllText(Path.Combine(payloadBase, "LibertySetup.exe"), "setup-should-not-be-copied");
+            File.WriteAllText(Path.Combine(payloadLauncher, "LibertyVRLauncher.exe"), "launcher-exe");
+            File.WriteAllText(Path.Combine(payloadLauncher, "LibertyVRLauncher.dll"), "launcher-dll");
+            File.WriteAllText(Path.Combine(payloadLauncher, "NOTICE.md"), "notices");
+            File.WriteAllText(Path.Combine(payloadTools, "xbox-convert.exe"), "xbox-conv");
+            File.WriteAllText(Path.Combine(payloadTools, "7za.exe"), "7zip");
+            File.WriteAllText(Path.Combine(payloadTools, "7-Zip-LICENSE.txt"), "license");
 
-            XAssert.Null(vm.ResolveLauncherExecutable(preferred));
+            var installDir = Path.Combine(root, "LibertyCityVR");
+            var desktopDir = Path.Combine(root, "Desktop");
+            var result = SlimSetupInstaller.Install(
+                new SlimSetupSelection(SlimSetupVariant.StandaloneHeadset, installDir, CreateDesktopShortcut: false, LaunchAfterInstall: true),
+                payloadSourceDir: payloadBase,
+                desktopTargetOverride: GameTarget.WindowsPcvr,
+                versionTagOverride: "v0.9.13",
+                desktopDirectoryOverride: desktopDir);
 
-            var bat = Path.Combine(repo, "LAUNCHER.bat");
-            File.WriteAllText(bat, "@echo off\n");
-            XAssert.Equal(bat, vm.ResolveLauncherExecutable(preferred));
+            XAssert.True(result.Succeeded, result.Message);
+            XAssert.Equal(installDir, result.InstallRoot);
+            XAssert.True(File.Exists(Path.Combine(installDir, "LAUNCHER.bat")));
+            XAssert.True(File.Exists(Path.Combine(installDir, "launcher", "LibertyVRLauncher.exe")));
+            XAssert.True(File.Exists(Path.Combine(installDir, "launcher", "Avalonia.Base.dll")));
+            XAssert.False(File.Exists(Path.Combine(installDir, "launcher", "LibertySetup.exe")));
+            XAssert.True(File.Exists(Path.Combine(installDir, "tools", "bundled", "xbox-convert.exe")));
+            XAssert.True(File.Exists(Path.Combine(installDir, "tools", "bundled", "7za.exe")));
 
-            var repoSetupExe = Path.Combine(repo, "Setup", "LibertyVRLauncher.exe");
-            File.WriteAllText(repoSetupExe, "");
-            XAssert.Equal(repoSetupExe, vm.ResolveLauncherExecutable(preferred));
+            var loadedProfile = LauncherProfiles.Load(Path.Combine(installDir, "launcher"));
+            XAssert.True(loadedProfile.IsInstalled);
+            XAssert.Equal(installDir, loadedProfile.InstallRoot);
+            XAssert.Equal("v0.9.13", loadedProfile.InstalledTag);
+            XAssert.Equal(GameTarget.Quest, loadedProfile.PreferredInitialTarget);
+            XAssert.Equal(Path.Combine(installDir, "tools", "bundled", "xbox-convert.exe"), loadedProfile.FindBundledXboxConverter());
+            XAssert.Equal(Path.Combine(installDir, "tools", "bundled", "7za.exe"), loadedProfile.FindBundledSevenZip());
 
-            var baseExe = Path.Combine(baseDir, "LibertyVRLauncher.exe");
-            File.WriteAllText(baseExe, "");
-            XAssert.Equal(baseExe, vm.ResolveLauncherExecutable(preferred));
-
-            var prefExe = Path.Combine(preferred, "LibertyVRLauncher.exe");
-            File.WriteAllText(prefExe, "");
-            XAssert.Equal(prefExe, vm.ResolveLauncherExecutable(preferred));
+            var isolatedStore = new SettingsStore(loadedProfile.IsolatedSettingsDirectory);
+            XAssert.True(File.Exists(isolatedStore.FilePath));
+            var isolatedSettings = isolatedStore.Load();
+            XAssert.Equal(Path.Combine(installDir, "tools"), isolatedSettings.Workplace);
+            XAssert.Equal(GameTarget.Quest, isolatedSettings.LauncherTarget);
+            XAssert.Equal(Path.Combine(installDir, "pcvr", "app"), isolatedSettings.PcvrInstallDirectory);
+            XAssert.Equal(Path.Combine(installDir, "pcvr", "data"), isolatedSettings.PcvrDataDirectory);
+            XAssert.Equal(Path.Combine(installDir, "pcvr", "user"), isolatedSettings.PcvrUserDirectory);
         }
         finally
         {
             TestCleanup.DeleteDirectory(root);
         }
+    }
+
+    [Fact]
+    public void TempCleanupGuardOnlyAllowsTempExtractionFolders()
+    {
+        var fakeTemp = Path.Combine(Path.GetTempPath(), "lcvr-guard-root-" + Guid.NewGuid().ToString("N"));
+        XAssert.True(SlimSetupInstaller.IsTempExtractionDirectory(
+            Path.Combine(fakeTemp, ".net", "LibertySetup", "abc123"), fakeTemp));
+        XAssert.True(SlimSetupInstaller.IsTempExtractionDirectory(
+            Path.Combine(fakeTemp, "lcvr-setup-xyz"), fakeTemp));
+
+        // Never delete temp root itself, unrelated temp folders, or workspace folders.
+        XAssert.False(SlimSetupInstaller.IsTempExtractionDirectory(fakeTemp, fakeTemp));
+        XAssert.False(SlimSetupInstaller.IsTempExtractionDirectory(Path.Combine(fakeTemp, "other-app"), fakeTemp));
+        XAssert.False(SlimSetupInstaller.IsTempExtractionDirectory(Path.Combine(fakeTemp, ".net", "OtherApp", "abc"), fakeTemp));
+        XAssert.False(SlimSetupInstaller.IsTempExtractionDirectory(ManagerSettings.FindRepository(), fakeTemp));
+    }
+
+    [Fact]
+    public void SetupViewModelStateMachineTransitionsCleanly()
+    {
+        var vm = new SetupViewModel(baseDirectory: "", isWindowsHost: true, versionTag: "v0.9.13");
+        vm.BeginInstall();
+        XAssert.Equal(SetupPageState.Installing, vm.PageState);
+        XAssert.True(vm.IsBusy);
+        XAssert.False(vm.PrimaryButtonEnabled);
+        XAssert.False(vm.SecondaryButtonVisible);
+
+        vm.ApplyProgress(new SlimSetupProgress(60, "Installing bundled tools…"));
+        XAssert.Equal(60, vm.ProgressPercent);
+        XAssert.Equal("Installing bundled tools…", vm.ProgressDetail);
+
+        vm.CompleteInstall(new SlimSetupResult(false, "Disk full"));
+        XAssert.Equal(SetupPageState.Complete, vm.PageState);
+        XAssert.Equal("Disk full", vm.Error);
+        XAssert.Equal("Try Again", vm.PrimaryButtonText);
+        XAssert.Equal("Back", vm.SecondaryButtonText);
+
+        vm.ResetToConfigure();
+        XAssert.Equal(SetupPageState.Configure, vm.PageState);
+        XAssert.Null(vm.Error);
+
+        vm.CompleteInstall(new SlimSetupResult(true, "Installed", InstallRoot: "C:\\LibertyCityVR", LauncherExecutable: "C:\\LibertyCityVR\\launcher\\LibertyVRLauncher.exe"));
+        XAssert.Equal("Open Launcher", vm.PrimaryButtonText);
+        XAssert.Equal("Close", vm.SecondaryButtonText);
     }
 
     [Fact]
@@ -274,6 +232,69 @@ public sealed class SetupViewModelTests
             var diskText = File.ReadAllText(written);
             XAssert.Contains("Name=Liberty City VR Setup", diskText, StringComparison.Ordinal);
             XAssert.Contains("Categories=Game;", diskText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void ReleaseSourceManagerExtractsValidatesAndCleansStandaloneWorkspace()
+    {
+        var root = CreateTempRoot("release-source");
+        try
+        {
+            var standalone = StandaloneWorkspacePaths.FromRoot(Path.Combine(root, "standalone"));
+            var fakeGitHubDir = Path.Combine(root, "src-stage", "liberty-city-vr-0.9.13");
+            Directory.CreateDirectory(Path.Combine(fakeGitHubDir, "overlay", "android", "app"));
+            Directory.CreateDirectory(Path.Combine(fakeGitHubDir, "patches"));
+            Directory.CreateDirectory(Path.Combine(fakeGitHubDir, "librw"));
+            File.WriteAllText(Path.Combine(fakeGitHubDir, "overlay", "VERSION"), "VERSION_NAME=0.9.13\nVERSION_CODE=913\n");
+            File.WriteAllText(Path.Combine(fakeGitHubDir, "overlay", "android", "app", "build.gradle.kts"), "versionCode = 913\n");
+            File.WriteAllText(Path.Combine(fakeGitHubDir, "patches", "01-test.patch"), "diff\n");
+
+            var zipPath = Path.Combine(root, "v0.9.13.zip");
+            ZipFile.CreateFromDirectory(Path.Combine(root, "src-stage"), zipPath);
+
+            using var log = new PrivateLog();
+            var imported = ReleaseSourceManager.ImportLocalSourceArchive(zipPath, standalone, log, CancellationToken.None);
+            XAssert.Equal("v0.9.13", imported.Tag);
+            XAssert.Equal(913, imported.VersionCode);
+            XAssert.Equal("v0.9.13", ReleaseSourceManager.ReadInstalledSourceTag(standalone));
+            XAssert.True(Paths.IsRepository(standalone.SourceDirectory));
+
+            // Trusted GitHub source URL check
+            XAssert.True(ReleaseSourceManager.IsTrustedSourceArchiveUrl(ReleaseSourceManager.GithubSourceTarballUrl("v0.9.13")));
+            XAssert.True(ReleaseSourceManager.IsTrustedSourceArchiveUrl(ReleaseSourceManager.GithubSourceZipballUrl("v0.9.13")));
+            XAssert.False(ReleaseSourceManager.IsTrustedSourceArchiveUrl("http://github.com/kornacious/liberty-city-vr/archive/refs/tags/v0.9.13.tar.gz"));
+            XAssert.False(ReleaseSourceManager.IsTrustedSourceArchiveUrl("https://evil.example/archive.tar.gz"));
+
+            // Cache inspection & cleaning preserves source/re3/apks while reclaiming build & staging
+            Directory.CreateDirectory(standalone.BuildDirectory);
+            Directory.CreateDirectory(standalone.StagingDirectory);
+            Directory.CreateDirectory(standalone.ApksDirectory);
+            File.WriteAllBytes(Path.Combine(standalone.BuildDirectory, "obj.bin"), new byte[4096]);
+            File.WriteAllBytes(Path.Combine(standalone.StagingDirectory, "astc.bin"), new byte[2048]);
+            File.WriteAllBytes(Path.Combine(standalone.ApksDirectory, "LibertyCityVR-v0.9.13-debug.apk"), new byte[1024]);
+
+            var before = ReleaseSourceManager.InspectCache(standalone);
+            XAssert.Equal(4096, before.BuildBytes);
+            XAssert.Equal(2048, before.StagingBytes);
+            XAssert.NotNull(before.LatestApkPath);
+
+            var reclaimedBuild = ReleaseSourceManager.CleanStandaloneBuildCache(standalone, includeStaging: false);
+            XAssert.Equal(4096, reclaimedBuild);
+            XAssert.False(Directory.Exists(standalone.BuildDirectory));
+            XAssert.True(Directory.Exists(standalone.StagingDirectory));
+            XAssert.True(Directory.Exists(standalone.SourceDirectory));
+            XAssert.True(Directory.Exists(standalone.ApksDirectory));
+
+            var reclaimedStaging = ReleaseSourceManager.CleanStandaloneBuildCache(standalone, includeStaging: true);
+            XAssert.Equal(2048, reclaimedStaging);
+            XAssert.False(Directory.Exists(standalone.StagingDirectory));
+            XAssert.True(Directory.Exists(standalone.SourceDirectory));
+            XAssert.True(Directory.Exists(standalone.ApksDirectory));
         }
         finally
         {

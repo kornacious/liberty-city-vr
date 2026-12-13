@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
@@ -7,7 +8,8 @@ public enum LauncherMode
 {
     Full = 0,
     PcvrPortable = 1,
-    StandaloneHeadset = 2
+    StandaloneHeadset = 2,
+    Installed = 3
 }
 
 public sealed record LauncherProfile
@@ -17,11 +19,33 @@ public sealed record LauncherProfile
     public string Mode { get; init; } = nameof(LauncherMode.Full);
     public string? InstallRoot { get; init; }
     public string? Target { get; init; }
+    public string? InitialTarget { get; init; }
     public string? Workplace { get; init; }
     public string? Repository { get; init; }
     public string? InstalledTag { get; init; }
     public string? ToolsDirectory { get; init; }
     public string? PortFilesDirectory { get; init; }
+}
+
+public sealed record StandaloneWorkspacePaths(
+    string Root,
+    string Re3Directory,
+    string SourceDirectory,
+    string BuildDirectory,
+    string ApksDirectory,
+    string StagingDirectory)
+{
+    public static StandaloneWorkspacePaths FromRoot(string standaloneRoot)
+    {
+        var root = Path.GetFullPath(standaloneRoot);
+        return new(
+            Root: root,
+            Re3Directory: Paths.Child(root, "re3"),
+            SourceDirectory: Paths.Child(root, "source"),
+            BuildDirectory: Paths.Child(root, "build"),
+            ApksDirectory: Paths.Child(root, "apks"),
+            StagingDirectory: Paths.Child(root, "staging"));
+    }
 }
 
 public sealed record ResolvedLauncherProfile(
@@ -34,22 +58,41 @@ public sealed record ResolvedLauncherProfile(
     string? Repository,
     string? InstalledTag,
     string? ToolsDirectory,
-    string? PortFilesDirectory)
+    string? PortFilesDirectory,
+    string? InitialTarget = null)
 {
     public bool IsFull => Mode == LauncherMode.Full;
     public bool IsPcvrPortable => Mode == LauncherMode.PcvrPortable;
     public bool IsStandaloneHeadset => Mode == LauncherMode.StandaloneHeadset;
+    public bool IsInstalled => Mode == LauncherMode.Installed;
+    public bool IsReleaseManaged => Mode is LauncherMode.Installed or LauncherMode.PcvrPortable or LauncherMode.StandaloneHeadset;
 
-    public PcvrPaths? PortablePcvrPaths => IsPcvrPortable && !string.IsNullOrWhiteSpace(InstallRoot)
-        ? new PcvrPaths(
-            Paths.Child(InstallRoot, "app"),
-            Paths.Child(InstallRoot, "data"),
-            Paths.Child(InstallRoot, "user"),
-            DesktopTarget)
-        : null;
+    public PcvrPaths? PortablePcvrPaths => Mode switch
+    {
+        LauncherMode.PcvrPortable when !string.IsNullOrWhiteSpace(InstallRoot)
+            => new PcvrPaths(
+                Paths.Child(InstallRoot, "app"),
+                Paths.Child(InstallRoot, "data"),
+                Paths.Child(InstallRoot, "user"),
+                DesktopTarget),
+        LauncherMode.Installed when !string.IsNullOrWhiteSpace(InstallRoot)
+            => new PcvrPaths(
+                Paths.Child(InstallRoot, "pcvr/app"),
+                Paths.Child(InstallRoot, "pcvr/data"),
+                Paths.Child(InstallRoot, "pcvr/user"),
+                DesktopTarget),
+        _ => null
+    };
+
+    public StandaloneWorkspacePaths? StandalonePaths =>
+        IsInstalled && !string.IsNullOrWhiteSpace(InstallRoot)
+            ? StandaloneWorkspacePaths.FromRoot(Paths.Child(InstallRoot, "standalone"))
+            : null;
 
     public string? IsolatedSettingsDirectory => Mode switch
     {
+        LauncherMode.Installed when !string.IsNullOrWhiteSpace(BaseDirectory)
+            => Paths.Child(BaseDirectory, "config"),
         LauncherMode.PcvrPortable when !string.IsNullOrWhiteSpace(InstallRoot)
             => Paths.Child(InstallRoot, "user/configs/launcher"),
         LauncherMode.StandaloneHeadset when !string.IsNullOrWhiteSpace(BaseDirectory)
@@ -59,12 +102,22 @@ public sealed record ResolvedLauncherProfile(
 
     public string? IsolatedLogsDirectory => Mode switch
     {
+        LauncherMode.Installed when !string.IsNullOrWhiteSpace(BaseDirectory)
+            => Paths.Child(BaseDirectory, "logs"),
         LauncherMode.PcvrPortable when !string.IsNullOrWhiteSpace(InstallRoot)
             => Paths.Child(InstallRoot, "user/logs/launcher"),
         LauncherMode.StandaloneHeadset when !string.IsNullOrWhiteSpace(BaseDirectory)
             => Paths.Child(BaseDirectory, "logs"),
         _ => null
     };
+
+    public GameTarget PreferredInitialTarget =>
+        InitialTarget?.Trim().ToLowerInvariant() switch
+        {
+            "quest" or "standalone" or "standaloneheadset" => GameTarget.Quest,
+            "windowspcvr" or "windows" or "linuxpcvr" or "linux" or "pcvr" => DesktopTarget,
+            _ => DesktopTarget
+        };
 
     public string? FindBundledTool(string fileName)
     {
@@ -89,11 +142,22 @@ public static class LauncherProfiles
         PropertyNameCaseInsensitive = true
     };
 
+    public static string GetEmbeddedBuildVersion()
+    {
+        var raw = typeof(LauncherProfiles).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => string.Equals(a.Key, "LibertyVersion", StringComparison.OrdinalIgnoreCase))
+            ?.Value;
+        var clean = string.IsNullOrWhiteSpace(raw) ? "0.9.13" : raw.Trim();
+        return clean.StartsWith('v') || clean.StartsWith('V') ? clean : "v" + clean;
+    }
+
     public static LauncherMode ParseMode(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return LauncherMode.Full;
         return text.Trim().ToLowerInvariant() switch
         {
+            "installed" or "universal" or "release" => LauncherMode.Installed,
             "pcvrportable" or "pcvr-portable" or "pcvr-lite" or "pcvr" => LauncherMode.PcvrPortable,
             "standaloneheadset" or "standalone-headset" or "standalone" or "headset" => LauncherMode.StandaloneHeadset,
             "full" or "repo" or "dev" => LauncherMode.Full,
@@ -156,15 +220,23 @@ public static class LauncherProfiles
             if (parent is not null && Directory.Exists(Path.Combine(parent, "app")))
                 installRoot = parent;
         }
+        if (mode == LauncherMode.Installed && string.IsNullOrWhiteSpace(installRoot))
+        {
+            installRoot = Directory.GetParent(profileDir)?.FullName ?? profileDir;
+        }
 
         var workplace = ResolveOptional(raw?.Workplace);
-        if (mode == LauncherMode.PcvrPortable && string.IsNullOrWhiteSpace(workplace) && !string.IsNullOrWhiteSpace(installRoot))
+        if (mode is LauncherMode.PcvrPortable or LauncherMode.Installed &&
+            string.IsNullOrWhiteSpace(workplace) && !string.IsNullOrWhiteSpace(installRoot))
             workplace = Paths.Child(installRoot, "tools");
         if (mode == LauncherMode.StandaloneHeadset && string.IsNullOrWhiteSpace(workplace))
             workplace = Directory.GetParent(profileDir)?.FullName ?? profileDir;
 
         var repository = ResolveOptional(raw?.Repository);
-        var toolsDir = ResolveOptional(raw?.ToolsDirectory) ?? Path.Combine(profileDir, "tools");
+        var defaultToolsDir = mode == LauncherMode.Installed && !string.IsNullOrWhiteSpace(installRoot)
+            ? Paths.Child(installRoot, "tools/bundled")
+            : Path.Combine(profileDir, "tools");
+        var toolsDir = ResolveOptional(raw?.ToolsDirectory) ?? defaultToolsDir;
         var portFilesDir = ResolveOptional(raw?.PortFilesDirectory) ?? Path.Combine(profileDir, "port-files");
 
         return new ResolvedLauncherProfile(
@@ -177,7 +249,8 @@ public static class LauncherProfiles
             Repository: repository,
             InstalledTag: string.IsNullOrWhiteSpace(raw?.InstalledTag) ? null : raw.InstalledTag.Trim(),
             ToolsDirectory: Directory.Exists(toolsDir) ? toolsDir : null,
-            PortFilesDirectory: Directory.Exists(portFilesDir) ? portFilesDir : null);
+            PortFilesDirectory: Directory.Exists(portFilesDir) ? portFilesDir : null,
+            InitialTarget: string.IsNullOrWhiteSpace(raw?.InitialTarget) ? null : raw.InitialTarget.Trim());
     }
 
     public static void Write(string profilePath, LauncherProfile profile)

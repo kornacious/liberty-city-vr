@@ -25,13 +25,23 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private ManagerSettings draft { get => vm.Draft; set => vm.Draft = value; }
 
     private bool IsFullMode => vm.IsFullMode;
+    private bool IsInstalled => vm.IsInstalled;
     private bool IsPcvrPortable => vm.IsPcvrPortable;
     private bool IsStandaloneOnly => vm.IsStandaloneOnly;
+    private bool IsReleaseManaged => vm.IsReleaseManaged;
+    private bool UsesPortablePcvrLayout => vm.UsesPortablePcvrLayout;
+    private bool HasPcvrInstallation => vm.HasPcvrInstallation;
     private bool HasSourceKit => vm.HasSourceKit;
     private bool HasGitRepository => vm.HasGitRepository;
     private string CurrentVersionTag => vm.CurrentVersionTag;
 
     private IReadOnlyList<PortableReleaseOption> portableReleases { get => vm.PortableReleases; set => vm.PortableReleases = value; }
+    private IReadOnlyList<ReleaseCatalogEntry> releaseCatalog = [];
+    private string? selectedCatalogTag;
+    private string localPcvrArchivePath = "";
+    private string localSourceArchivePath = "";
+    private bool installPcvrUpstate;
+    private bool installPcvrTriPack;
     private string? portableUpdateError { get => vm.PortableUpdateError; set => vm.PortableUpdateError = value; }
 
     private LauncherViewMode viewMode { get => vm.ViewMode; set => vm.ViewMode = value; }

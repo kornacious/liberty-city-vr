@@ -393,13 +393,13 @@ internal static class SetupChecks
             ]));
 
             var questFull = SetupInstaller.PlanSteps(
-                new(GameTarget.Quest, "C:/pc", "C:/xbox.iso", InstallUpstate: true, EnableStandaloneUpdateCheck: true));
+                new(GameTarget.Quest, "C:/pc", "C:/xbox.iso", InstallUpstate: true));
             Require(questFull.Select(s => s.Stage).SequenceEqual([
                 InstallStage.CheckingSetup, InstallStage.PreparingPcFiles, InstallStage.PreparingXboxFiles,
                 InstallStage.BuildingGame, InstallStage.ConnectingHeadset, InstallStage.InstallingApplication,
                 InstallStage.InstallingGameFiles, InstallStage.InstallingUpstate, InstallStage.Finalizing
             ]));
-            Require(questFull.Any(s => s.Stage == InstallStage.BuildingGame && s.Title.Contains("update check", StringComparison.OrdinalIgnoreCase)));
+            Require(questFull.Any(s => s.Stage == InstallStage.BuildingGame && s.Title == "Building standalone APK"));
 
             var questUpdateOnly = SetupInstaller.PlanSteps(
                 new(GameTarget.Quest, null, null, UpdateExistingQuestInstall: true));

@@ -32,7 +32,7 @@ public sealed partial class LauncherWindow
         refreshBtn.IsEnabled = !IsBusy;
 
         StackPanel headerRight;
-        if (IsFullMode)
+        if (IsFullMode || IsInstalled)
         {
             var pcvrBtn = MakeButton("Current PCVR Install", () =>
             {
@@ -141,10 +141,12 @@ public sealed partial class LauncherWindow
                 activeVariant is not null ? "pill-cyan" : "pill-muted"));
         titleRow.Children.Add(badges);
 
-        if (IsFullMode || (IsStandaloneOnly && HasSourceKit))
+        var canInlineInstall = isPcvr && (IsPcvrPortable || (IsInstalled && HasPcvrInstallation));
+
+        if (IsFullMode || IsInstalled || (IsStandaloneOnly && HasSourceKit))
         {
             var buildLink = MakeButton(
-                IsStandaloneOnly ? "Install Variants in Build & Deploy →" : "Install Variants in Build & Install →",
+                IsStandaloneOnly ? "Install Variants in Build & Deploy →" : IsInstalled ? "Manage in Install & Build →" : "Install Variants in Build & Install →",
                 () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall));
             buildLink.IsEnabled = !IsBusy;
             Grid.SetColumn(buildLink, 1);
@@ -157,34 +159,34 @@ public sealed partial class LauncherWindow
         var pcTile = BuildVariantOptionTile(
             title: "PC Classic",
             description: variants is null
-                ? (isPcvr ? "Prepare PCVR data in Build & Install." : "Press Refresh Headset to check.")
+                ? (isPcvr ? "Prepare PCVR data in Install & Build." : "Press Refresh Headset to check.")
                 : pcInstalled
                     ? (variants.PcLegacy ? "Legacy PC installation detected." : "Complete PC Classic variant validated.")
-                    : (IsPcvrPortable
+                    : (canInlineInstall
                         ? "Not installed yet. Install directly from your local GTA III PC folder."
                         : "Not installed. Install from your PC GTA III folder in Build & Install."),
             installed: pcInstalled,
             active: activeVariant == "pc",
-            canSelect: !IsBusy && (pcInstalled ? activeVariant != "pc" : IsPcvrPortable),
-            actionTextOverride: !pcInstalled && IsPcvrPortable ? "Install PC Classic…" : null,
-            onSelect: () => !pcInstalled && IsPcvrPortable
+            canSelect: !IsBusy && (pcInstalled ? activeVariant != "pc" : canInlineInstall),
+            actionTextOverride: !pcInstalled && canInlineInstall ? "Install PC Classic…" : null,
+            onSelect: () => !pcInstalled && canInlineInstall
                 ? InstallPortableVariantAsync("pc")
                 : (isPcvr ? SwitchPcvrVariantAsync("pc") : SwitchHeadsetVariantAsync("pc")));
 
         var xboxTile = BuildVariantOptionTile(
             title: "Original Xbox",
             description: variants is null
-                ? (isPcvr ? "Prepare PCVR data in Build & Install." : "Press Refresh Headset to check.")
+                ? (isPcvr ? "Prepare PCVR data in Install & Build." : "Press Refresh Headset to check.")
                 : xboxInstalled
                     ? "Complete Original Xbox variant validated (models, textures, and audio)."
-                    : (IsPcvrPortable
+                    : (canInlineInstall
                         ? "Not installed yet. Install directly from your local Original Xbox GTA III US ISO."
                         : "Not installed. Install from your Original Xbox GTA III US ISO in Build & Install."),
             installed: xboxInstalled,
             active: activeVariant == "xbox",
-            canSelect: !IsBusy && (xboxInstalled ? activeVariant != "xbox" : IsPcvrPortable),
-            actionTextOverride: !xboxInstalled && IsPcvrPortable ? "Install Original Xbox…" : null,
-            onSelect: () => !xboxInstalled && IsPcvrPortable
+            canSelect: !IsBusy && (xboxInstalled ? activeVariant != "xbox" : canInlineInstall),
+            actionTextOverride: !xboxInstalled && canInlineInstall ? "Install Original Xbox…" : null,
+            onSelect: () => !xboxInstalled && canInlineInstall
                 ? InstallPortableVariantAsync("xbox")
                 : (isPcvr ? SwitchPcvrVariantAsync("xbox") : SwitchHeadsetVariantAsync("xbox")));
 

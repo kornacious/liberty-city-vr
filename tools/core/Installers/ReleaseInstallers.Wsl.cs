@@ -110,25 +110,22 @@ public sealed partial class ReleaseInstallers
             await Wsl("dotnet", ["run", "--project", wslProject, "-c", "Release", "--",
                 "--build-release-installer", wslRequestPath], showOutput: true);
 
-            string archivePath = "", shaPath = "", hash = "";
+            var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, GameTarget.LinuxPcvr));
+            var shaPath = archivePath + ".sha256";
+            VerifySha256File(archivePath, shaPath);
+            var hash = Digests.Sha256(archivePath).ToLowerInvariant();
+
+            string? setupExe = null, setupSha = null, setupHash = null;
             if (!options.ReleaseUpdateOnly)
             {
-                archivePath = Path.Combine(outputDirectory, ArchiveName(tag, GameTarget.LinuxPcvr));
-                shaPath = archivePath + ".sha256";
-                VerifySha256File(archivePath, shaPath);
-                hash = Digests.Sha256(archivePath).ToLowerInvariant();
+                setupExe = Path.Combine(outputDirectory, SetupExecutableName(tag, GameTarget.LinuxPcvr));
+                setupSha = setupExe + ".sha256";
+                VerifySha256File(setupExe, setupSha);
+                setupHash = Digests.Sha256(setupExe).ToLowerInvariant();
             }
 
-            string? updateArchive = null, updateSha = null, updateHash = null;
-            if (options.ReleaseIncludeUpdateArchive || options.ReleaseUpdateOnly)
-            {
-                updateArchive = Path.Combine(outputDirectory, PcvrPortableUpdater.UpdateArchiveName(tag, GameTarget.LinuxPcvr));
-                updateSha = updateArchive + ".sha256";
-                VerifySha256File(updateArchive, updateSha);
-                updateHash = Digests.Sha256(updateArchive).ToLowerInvariant();
-            }
-
-            return new(GameTarget.LinuxPcvr, archivePath, shaPath, hash, updateArchive, updateSha, updateHash);
+            return new(GameTarget.LinuxPcvr, archivePath, shaPath, hash,
+                SetupExecutablePath: setupExe, SetupSha256Path: setupSha, SetupSha256: setupHash);
         }
         finally
         {

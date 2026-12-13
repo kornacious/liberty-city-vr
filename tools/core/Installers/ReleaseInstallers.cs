@@ -14,7 +14,10 @@ public sealed record ReleaseInstallerResult(
     string Sha256,
     string? UpdateArchivePath = null,
     string? UpdateSha256Path = null,
-    string? UpdateSha256 = null);
+    string? UpdateSha256 = null,
+    string? SetupExecutablePath = null,
+    string? SetupSha256Path = null,
+    string? SetupSha256 = null);
 
 internal sealed record ReleaseInstallerRequest(
     string ReleaseTag,
@@ -95,6 +98,23 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             "-p:RestoreLockedMode=true",
             $"-p:PublishReadyToRun={(crossPublish ? "false" : "true")}",
             "-o", destination];
+
+    internal static string[] BuildSlimSetupPublishArgs(string project, string rid, string destination, string payloadDir, bool crossPublish) =>
+        ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
+            "-p:RestoreLockedMode=true",
+            "-p:PublishSingleFile=true",
+            "-p:IncludeAllContentForSelfExtract=true",
+            "-p:EnableCompressionInSingleFile=true",
+            $"-p:PublishReadyToRun={(crossPublish ? "false" : "true")}",
+            $"-p:SetupPayloadDir={payloadDir}",
+            "-o", destination];
+
+    public static string SetupExecutableName(string releaseTag, GameTarget target) => target switch
+    {
+        GameTarget.WindowsPcvr => $"Liberty-City-VR-Setup-{releaseTag}-win-x64.exe",
+        GameTarget.LinuxPcvr => $"Liberty-City-VR-Setup-{releaseTag}-linux-x64",
+        _ => throw new InvalidDataException("Select Windows PCVR or Linux PCVR for release installers.")
+    };
 
     public static string ArchiveName(string releaseTag, GameTarget target) => target switch
     {
@@ -203,16 +223,13 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         {
             if (!options.ReleaseUpdateOnly)
             {
-                var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, target));
-                if (File.Exists(archivePath) || File.Exists(archivePath + ".sha256"))
-                    throw new IOException("Release output already exists; choose a fresh output folder or remove the previous archive: " + archivePath);
+                var setupPath = Path.Combine(outputDirectory, SetupExecutableName(tag, target));
+                if (File.Exists(setupPath) || File.Exists(setupPath + ".sha256"))
+                    throw new IOException("Release setup executable already exists; choose a fresh output folder or remove the previous file: " + setupPath);
             }
-            if (options.ReleaseIncludeUpdateArchive || options.ReleaseUpdateOnly)
-            {
-                var updatePath = Path.Combine(outputDirectory, PcvrPortableUpdater.UpdateArchiveName(tag, target));
-                if (File.Exists(updatePath) || File.Exists(updatePath + ".sha256"))
-                    throw new IOException("Release update output already exists; choose a fresh output folder or remove the previous archive: " + updatePath);
-            }
+            var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, target));
+            if (File.Exists(archivePath) || File.Exists(archivePath + ".sha256"))
+                throw new IOException("Release PCVR archive already exists; choose a fresh output folder or remove the previous archive: " + archivePath);
         }
 
         var git = await new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log).Git(token);
@@ -278,8 +295,10 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
 
         foreach (var result in results)
         {
+            if (!string.IsNullOrWhiteSpace(result.SetupExecutablePath))
+                log.Write($"Ready ({Rid(result.Target)} setup): {result.SetupExecutablePath}  SHA256={result.SetupSha256}");
             if (!string.IsNullOrWhiteSpace(result.ArchivePath))
-                log.Write($"Ready ({Rid(result.Target)}): {result.ArchivePath}  SHA256={result.Sha256}");
+                log.Write($"Ready ({Rid(result.Target)} PCVR): {result.ArchivePath}  SHA256={result.Sha256}");
             if (!string.IsNullOrWhiteSpace(result.UpdateArchivePath))
                 log.Write($"Ready ({Rid(result.Target)} update): {result.UpdateArchivePath}  SHA256={result.UpdateSha256}");
         }
@@ -329,12 +348,11 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         ValidateOutputDirectory(outputDir, request.Repository);
         var finalArchive = Path.Combine(outputDir, ArchiveName(tag, target));
         var finalSha256 = finalArchive + ".sha256";
-        if (!request.UpdateOnly && (File.Exists(finalArchive) || File.Exists(finalSha256)))
-            throw new IOException("Release output already exists: " + finalArchive);
-        var wantUpdate = request.IncludeUpdateArchive || request.UpdateOnly;
-        var finalUpdateArchive = Path.Combine(outputDir, PcvrPortableUpdater.UpdateArchiveName(tag, target));
-        if (wantUpdate && (File.Exists(finalUpdateArchive) || File.Exists(finalUpdateArchive + ".sha256")))
-            throw new IOException("Release update output already exists: " + finalUpdateArchive);
+        if (File.Exists(finalArchive) || File.Exists(finalSha256))
+            throw new IOException("Release PCVR archive already exists: " + finalArchive);
+        var finalSetupExe = Path.Combine(outputDir, SetupExecutableName(tag, target));
+        if (!request.UpdateOnly && (File.Exists(finalSetupExe) || File.Exists(finalSetupExe + ".sha256")))
+            throw new IOException("Release setup executable already exists: " + finalSetupExe);
 
         var dotnet = await RequireDotnetSdk10(token);
         var effectiveSettings = settings with
@@ -406,40 +424,16 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             : $"Building and testing {rid} Original Xbox converter...");
         var converter = await new OriginalXboxModels(effectiveSettings, cmdRunner, log).Converter(token, buildRoot: buildWork, target: target);
 
-        var setupOutput = Paths.Child(kit, "Setup");
         var launcherOutput = Paths.Child(staging, "launcher");
         var setupProject = Paths.Child(publishSource, "tools/setup/LibertySetup.csproj");
         var launcherProject = Paths.Child(publishSource, "tools/manager/LibertyVRLauncher.csproj");
         log.Write(crossWindows
-            ? $"Publishing self-contained LibertySetup and LibertyVRLauncher ({rid}, cross-OS publish without ReadyToRun)..."
-            : $"Publishing self-contained LibertySetup and LibertyVRLauncher ({rid}, ReadyToRun)...");
-        foreach (var (project, destination) in new[] { (setupProject, setupOutput), (launcherProject, launcherOutput) })
-            await runner.Run(dotnet, BuildDotnetPublishArgs(project, rid, destination, crossWindows), token: token);
-        foreach (var file in Directory.EnumerateFiles(launcherOutput, "*", SearchOption.TopDirectoryOnly))
-        {
-            var name = Path.GetFileName(file);
-            var dest = Paths.Child(setupOutput, name);
-            if (name.StartsWith("LibertyVRLauncher", StringComparison.OrdinalIgnoreCase) || !File.Exists(dest))
-                File.Copy(file, dest, overwrite: true);
-        }
+            ? $"Publishing self-contained LibertyVRLauncher ({rid}, cross-OS publish without ReadyToRun)..."
+            : $"Publishing self-contained LibertyVRLauncher ({rid}, ReadyToRun)...");
+        await runner.Run(dotnet, BuildDotnetPublishArgs(launcherProject, rid, launcherOutput, crossWindows), token: token);
 
         await StageTools(kit, target, converter, sevenZip, effectiveSettings.Repository, token);
-
-        if (linux)
-        {
-            var chmod = Paths.FindExecutable("chmod") ?? "chmod";
-            var chmodTargets = new List<string>
-            {
-                "+x",
-                Paths.Child(kit, "SETUP.sh"),
-                Paths.Child(kit, "LAUNCHER.sh"),
-                Paths.Child(setupOutput, "LibertySetup"),
-                Paths.Child(setupOutput, "LibertyVRLauncher")
-            };
-            var cliSh = Paths.Child(kit, "CLI.sh");
-            if (File.Exists(cliSh)) chmodTargets.Add(cliSh);
-            await runner.Run(chmod, chmodTargets, showOutput: false, token: token);
-        }
+        var stagedToolsDir = Paths.Child(kit, $"Setup/tools/{rid}");
 
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
         if (crossWindows)
@@ -454,47 +448,100 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             await runner.Run(Paths.Child(app, engineName), ["--help"], showOutput: false, token: token);
         }
 
-        File.WriteAllText(Paths.Child(kit, "SOURCE-REVISION.txt"), request.Revision + "\n", Encoding.ASCII);
-        File.WriteAllText(Paths.Child(kit, "PACKAGE-BUILD.txt"), $"Release {tag}, {rid}, source {request.Revision}\n", Encoding.ASCII);
+        // 1. Package unified PCVR Release archive (app + launcher + tools + port-files) — used for BOTH first-time PCVR install and updates.
+        var pcvrRelease = await PcvrPortableUpdater.PackagePcvrReleaseArchive(
+            stagedAppDir: app,
+            stagedLauncherRuntimeDir: launcherOutput,
+            stagedToolsDir: stagedToolsDir,
+            repository: effectiveSettings.Repository,
+            portAssetsManifestPath: Paths.Child(bundle, PortablePortAssets.Manifest),
+            tag: tag,
+            revision: request.Revision,
+            target: target,
+            outputDir: outputDir,
+            stagingDir: staging,
+            runner: runner,
+            log: log,
+            token: token);
 
-        ReleaseInstallerResult? updateResult = null;
-        if (wantUpdate)
+        // 2. Build slim offline single-file LibertySetup executable embedding LibertyVRLauncher delta + bundled tools.
+        string? setupExePath = null;
+        string? setupShaPath = null;
+        string? setupHash = null;
+        if (!request.UpdateOnly)
         {
-            updateResult = await PcvrPortableUpdater.PackageUpdateArchive(
-                stagedAppDir: app,
-                stagedLauncherRuntimeDir: setupOutput,
-                stagedToolsDir: Paths.Child(kit, $"Setup/tools/{rid}"),
-                repository: effectiveSettings.Repository,
-                portAssetsManifestPath: Paths.Child(bundle, PortablePortAssets.Manifest),
-                tag: tag,
-                revision: request.Revision,
-                target: target,
-                outputDir: outputDir,
-                stagingDir: staging,
-                runner: runner,
-                log: log,
-                token: token);
+            var payloadDir = Paths.Child(staging, "setup-payload");
+            var payloadLauncher = Paths.Child(payloadDir, "launcher");
+            var payloadTools = Paths.Child(payloadDir, "tools");
+            Directory.CreateDirectory(payloadLauncher);
+            Directory.CreateDirectory(payloadTools);
+
+            // Stage only LibertyVRLauncher delta files + notices (single-file LibertySetup already contains the shared .NET 10 + Avalonia runtime).
+            foreach (var file in Directory.EnumerateFiles(launcherOutput, "*", SearchOption.TopDirectoryOnly))
+            {
+                var name = Path.GetFileName(file);
+                if (name.StartsWith("LibertyVRLauncher", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("NOTICE.md", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("LICENSE", StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(file, Paths.Child(payloadLauncher, name), overwrite: true);
+                }
+            }
+            foreach (var notice in new[] { "LICENSE", "NOTICE.md" })
+            {
+                var src = Paths.Child(effectiveSettings.Repository, notice);
+                if (File.Exists(src) && !File.Exists(Paths.Child(payloadLauncher, notice)))
+                    File.Copy(src, Paths.Child(payloadLauncher, notice), overwrite: true);
+            }
+            foreach (var file in Directory.EnumerateFiles(stagedToolsDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                var name = Path.GetFileName(file);
+                if (name.EndsWith("-src.tar.xz", StringComparison.OrdinalIgnoreCase)) continue;
+                File.Copy(file, Paths.Child(payloadTools, name), overwrite: true);
+            }
+
+            var setupSingleOut = Paths.Child(staging, "setup-singlefile");
+            log.Write($"Publishing slim offline single-file LibertySetup ({rid})...");
+            await runner.Run(dotnet, BuildSlimSetupPublishArgs(setupProject, rid, setupSingleOut, payloadDir, crossWindows), token: token);
+
+            var builtSetupExe = Paths.Child(setupSingleOut, linux ? "LibertySetup" : "LibertySetup.exe");
+            if (!File.Exists(builtSetupExe))
+                throw new IOException("Single-file LibertySetup executable was not produced: " + builtSetupExe);
+            if (linux && !OperatingSystem.IsWindows())
+                await runner.Run(Paths.FindExecutable("chmod") ?? "chmod", ["+x", builtSetupExe], showOutput: false, token: token);
+
+            var setupName = SetupExecutableName(tag, target);
+            var stageSetupHash = Digests.Sha256(builtSetupExe).ToLowerInvariant();
+            var tempSetup = Path.Combine(outputDir, $".{setupName}.{Guid.NewGuid():N}.tmp");
+            var tempSetupSha = Path.Combine(outputDir, $".{setupName}.sha256.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.Copy(builtSetupExe, tempSetup, overwrite: true);
+                if (linux && !OperatingSystem.IsWindows())
+                    await runner.Run(Paths.FindExecutable("chmod") ?? "chmod", ["+x", tempSetup], showOutput: false, token: token);
+                File.WriteAllText(tempSetupSha, FormatSha256Line(stageSetupHash, setupName), Encoding.ASCII);
+                File.Move(tempSetup, finalSetupExe, overwrite: false);
+                File.Move(tempSetupSha, finalSetupExe + ".sha256", overwrite: false);
+            }
+            finally
+            {
+                if (File.Exists(tempSetup)) File.Delete(tempSetup);
+                if (File.Exists(tempSetupSha)) File.Delete(tempSetupSha);
+            }
+            VerifySha256File(finalSetupExe, finalSetupExe + ".sha256");
+            setupExePath = finalSetupExe;
+            setupShaPath = finalSetupExe + ".sha256";
+            setupHash = stageSetupHash;
         }
 
-        if (request.UpdateOnly && updateResult is not null)
-        {
-            return new ReleaseInstallerResult(
-                target,
-                ArchivePath: "",
-                Sha256Path: "",
-                Sha256: "",
-                UpdateArchivePath: updateResult.ArchivePath,
-                UpdateSha256Path: updateResult.Sha256Path,
-                UpdateSha256: updateResult.Sha256);
-        }
-
-        var kitResult = await PackageAndVerifyKit(kitParent, kit, target, outputDir, finalArchive, staging, token);
-        return kitResult with
-        {
-            UpdateArchivePath = updateResult?.ArchivePath,
-            UpdateSha256Path = updateResult?.Sha256Path,
-            UpdateSha256 = updateResult?.Sha256
-        };
+        return new ReleaseInstallerResult(
+            Target: target,
+            ArchivePath: pcvrRelease.ArchivePath,
+            Sha256Path: pcvrRelease.Sha256Path,
+            Sha256: pcvrRelease.Sha256,
+            SetupExecutablePath: setupExePath,
+            SetupSha256Path: setupShaPath,
+            SetupSha256: setupHash);
     }
 
     internal async Task StageTools(string kit, GameTarget target, string xboxConverter, SevenZipBundle sevenZip,

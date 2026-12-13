@@ -45,7 +45,7 @@ public sealed record SetupSelection(GameTarget Target, string? PcFolder, string?
     bool AcceptAndroidLicenses = false, bool? UseReleaseSigning = null, bool AllowUnverifiedXboxIso = false,
     bool InstallUpstate = false, string? UpstateArchive = null, string? InstallRoot = null, string? LegacyInstall = null,
     bool InstallTriPack = false, string? TriPackArchive = null,
-    bool ForceReinstallAssets = false, bool EnableStandaloneUpdateCheck = false,
+    bool ForceReinstallAssets = false,
     bool UpdateExistingQuestInstall = false);
 
 public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
@@ -62,9 +62,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             steps.Add(new(InstallStage.CheckingSetup, "Checking setup and tools"));
             if (hasPc) steps.Add(new(InstallStage.PreparingPcFiles, "Preparing PC game files"));
             if (hasXbox) steps.Add(new(InstallStage.PreparingXboxFiles, "Preparing Original Xbox game files"));
-            steps.Add(new(InstallStage.BuildingGame, selection.EnableStandaloneUpdateCheck
-                ? "Building standalone APK (with update check)"
-                : "Building standalone APK"));
+            steps.Add(new(InstallStage.BuildingGame, "Building standalone APK"));
             steps.Add(new(InstallStage.ConnectingHeadset, "Connecting to headset"));
             steps.Add(new(InstallStage.InstallingApplication, "Installing standalone APK"));
             steps.Add(new(InstallStage.InstallingGameFiles, hasPc || hasXbox
@@ -108,8 +106,7 @@ public sealed class SetupInstaller(ManagerSettings settings, PrivateLog log)
             ConvertRadioStations = quest && pc,
             AcceptSdkLicenses = quest && selection.AcceptAndroidLicenses,
             Release = quest && release,
-            ForceReinstallAssets = selection.ForceReinstallAssets,
-            EnableStandaloneUpdateCheck = quest && selection.EnableStandaloneUpdateCheck
+            ForceReinstallAssets = selection.ForceReinstallAssets
         });
     }
 

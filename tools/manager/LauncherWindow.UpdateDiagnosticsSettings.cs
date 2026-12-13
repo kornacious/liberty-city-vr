@@ -12,7 +12,7 @@ public sealed partial class LauncherWindow
 
     private Control BuildUpdatePage()
     {
-        if (IsPcvrPortable || (IsStandaloneOnly && !HasGitRepository))
+        if (IsInstalled || IsPcvrPortable || (IsStandaloneOnly && !HasGitRepository))
             return BuildPortableReleaseUpdatePage();
 
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -181,10 +181,12 @@ public sealed partial class LauncherWindow
     {
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         header.Children.Add(VStack(4,
-            Copy(IsPcvrPortable ? "Update Portable PCVR" : "Check for New Releases", "heading"),
-            Copy(IsPcvrPortable
-                ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+) and apply lightweight app + launcher updates while preserving your GTA III game data, mods, configs, and saves."
-                : "Check GitHub Releases for newer Liberty City VR Setup kits.", "caption")));
+            Copy(IsInstalled ? "Releases & Updates" : IsPcvrPortable ? "Update Portable PCVR" : "Check for New Releases", "heading"),
+            Copy(IsInstalled
+                ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+) to update Liberty City VR Launcher & PCVR binaries or switch the Standalone release source — your GTA III data, mods, configs, and saves stay untouched."
+                : IsPcvrPortable
+                    ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+) and apply lightweight app + launcher updates while preserving your GTA III game data, mods, configs, and saves."
+                    : "Check GitHub Releases for newer Liberty City VR Setup kits.", "caption")));
         var checkBtn = MakeAsyncButton(updateCheckRunning ? "Checking…" : "↻ Check Now", () => CheckUpdatesAsync(silent: false));
         checkBtn.VerticalAlignment = VerticalAlignment.Center;
         checkBtn.IsEnabled = !updateCheckRunning && !IsBusy;
@@ -209,7 +211,7 @@ public sealed partial class LauncherWindow
             {
                 VStack(3,
                     LabelWithPills($"Installed Version: {CurrentVersionTag}",
-                        Pill(IsPcvrPortable ? "Portable PCVR" : "Headset Companion", "pill-cyan")),
+                        Pill(IsInstalled ? "Universal Launcher" : IsPcvrPortable ? "Portable PCVR" : "Headset Companion", "pill-cyan")),
                     Copy("Original game files (data/) and saves/configs (user/) are never modified by binary updates.", "caption")),
                 new Border { Child = autoCheck, VerticalAlignment = VerticalAlignment.Center, [Grid.ColumnProperty] = 1 }
             }
@@ -245,15 +247,29 @@ public sealed partial class LauncherWindow
 
                 var actions = HStack(8);
                 actions.VerticalAlignment = VerticalAlignment.Center;
-                if (IsPcvrPortable && rel.ArchiveUrl is not null && rel.Sha256Url is not null && !isCurrent)
+                if ((IsPcvrPortable || IsInstalled) && rel.ArchiveUrl is not null && rel.Sha256Url is not null && !isCurrent)
                 {
                     var captured = rel;
                     var applyBtn = MakeAsyncButton(
-                        rel.IsNewer ? $"Download & Install {rel.Tag}" : $"Switch to {rel.Tag}",
+                        rel.IsNewer ? $"Update to {rel.Tag}" : $"Switch to {rel.Tag}",
                         () => ApplyPortableReleaseUpdateAsync(captured),
                         rel.IsNewer ? "accent" : null);
                     applyBtn.IsEnabled = !IsBusy;
                     actions.Children.Add(applyBtn);
+                }
+                if (IsInstalled && profile.StandalonePaths is not null)
+                {
+                    var catalogMatch = releaseCatalog.FirstOrDefault(c => string.Equals(c.Tag, rel.Tag, StringComparison.OrdinalIgnoreCase));
+                    if (catalogMatch is not null)
+                    {
+                        var fetchSrcBtn = MakeAsyncButton("Fetch Standalone Source", () =>
+                        {
+                            selectedCatalogTag = catalogMatch.Tag;
+                            return DownloadSelectedStandaloneSourceAsync();
+                        });
+                        fetchSrcBtn.IsEnabled = !IsBusy;
+                        actions.Children.Add(fetchSrcBtn);
+                    }
                 }
                 var openBtn = MakeButton("Release Page ↗", () => OpenExternalUrl(rel.ReleaseUrl));
                 actions.Children.Add(openBtn);
@@ -307,6 +323,30 @@ public sealed partial class LauncherWindow
         if (!silent) Render();
         try
         {
+            if (IsInstalled)
+            {
+                var catalog = await Task.Run(() => ReleaseSourceManager.FetchReleaseCatalogAsync(CurrentVersionTag, profile.DesktopTarget, CancellationToken.None));
+                var mapped = catalog.Select(c => new PortableReleaseOption(
+                    Tag: c.Tag,
+                    Title: c.Title,
+                    ReleaseUrl: c.ReleaseUrl,
+                    ArchiveName: c.PcvrArchiveName ?? ReleaseInstallers.ArchiveName(c.Tag, profile.DesktopTarget),
+                    ArchiveUrl: c.PcvrArchiveUrl,
+                    Sha256Url: c.PcvrSha256Url,
+                    IsLightweightUpdateArchive: c.IsLightweightPcvrArchive,
+                    IsNewer: c.IsNewer)).ToList();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    releaseCatalog = catalog;
+                    portableReleases = mapped;
+                    if (string.IsNullOrWhiteSpace(selectedCatalogTag) && catalog.Count > 0)
+                        selectedCatalogTag = catalog[0].Tag;
+                    updateCheckRunning = false;
+                    Render();
+                });
+                return;
+            }
+
             if (IsPcvrPortable || (IsStandaloneOnly && !HasGitRepository))
             {
                 var target = IsPcvrPortable ? profile.DesktopTarget : PcvrWorkflow.HostTarget;
@@ -565,12 +605,12 @@ public sealed partial class LauncherWindow
         }
 
         // 2. TABBED BUILDER & COMMON TOOLS DIRECTLY BELOW GAME ASSETS
-        if (IsStandaloneOnly && settingsTab == SettingsToolTab.Pcvr)
+        if ((IsStandaloneOnly || IsInstalled) && settingsTab == SettingsToolTab.Pcvr)
             settingsTab = SettingsToolTab.Android;
 
-        var tabBar = IsStandaloneOnly
+        var tabBar = (IsStandaloneOnly || IsInstalled)
             ? HStack(8,
-                MakeButton("Android / Standalone Builder Tools", () => { settingsTab = SettingsToolTab.Android; Render(); }, settingsTab == SettingsToolTab.Android ? "tab-active" : "tab-idle"),
+                MakeButton("Android / Standalone Tools", () => { settingsTab = SettingsToolTab.Android; Render(); }, settingsTab == SettingsToolTab.Android ? "tab-active" : "tab-idle"),
                 MakeButton("Common Tools & General", () => { settingsTab = SettingsToolTab.Common; Render(); }, settingsTab == SettingsToolTab.Common ? "tab-active" : "tab-idle"))
             : HStack(8,
                 MakeButton("Android / Standalone Builder Tools", () => { settingsTab = SettingsToolTab.Android; Render(); }, settingsTab == SettingsToolTab.Android ? "tab-active" : "tab-idle"),
@@ -628,22 +668,41 @@ public sealed partial class LauncherWindow
         else
         {
             tabContent.Children.Add(Copy("COMMON TOOLS & GENERAL", "section"));
-            tabContent.Children.Add(MakeToolPathRow("Source Repository", draft.Repository,
-                new ResolvedToolPath(draft.Repository, ToolPathSource.Custom, Directory.Exists(draft.Repository), "Repository"),
-                false, v => draft.Repository = v, clearable: false));
-            tabContent.Children.Add(MakeToolPathRow("Workplace Folder", draft.Workplace,
-                new ResolvedToolPath(draft.Workplace, ToolPathSource.Custom, Directory.Exists(draft.Workplace), "Workplace"),
-                false, v => draft.Workplace = v, clearable: false));
+            if (!IsInstalled)
+            {
+                tabContent.Children.Add(MakeToolPathRow("Source Repository", draft.Repository,
+                    new ResolvedToolPath(draft.Repository, ToolPathSource.Custom, Directory.Exists(draft.Repository), "Repository"),
+                    false, v => draft.Repository = v, clearable: false));
+                tabContent.Children.Add(MakeToolPathRow("Workplace Folder", draft.Workplace,
+                    new ResolvedToolPath(draft.Workplace, ToolPathSource.Custom, Directory.Exists(draft.Workplace), "Workplace"),
+                    false, v => draft.Workplace = v, clearable: false));
+            }
             tabContent.Children.Add(MakeToolPathRow("CMake Executable", draft.CMake, ToolPathResolver.CMake(draft), true, v => draft.CMake = v));
             tabContent.Children.Add(MakeToolPathRow("FFmpeg Executable", draft.Ffmpeg == "ffmpeg" ? "" : draft.Ffmpeg, ToolPathResolver.Ffmpeg(draft), true, v => draft.Ffmpeg = string.IsNullOrEmpty(v) ? "ffmpeg" : v));
             tabContent.Children.Add(MakeToolPathRow("ffprobe Executable", draft.Ffprobe == "ffprobe" ? "" : draft.Ffprobe, ToolPathResolver.Ffprobe(draft), true, v => draft.Ffprobe = string.IsNullOrEmpty(v) ? "ffprobe" : v));
             tabContent.Children.Add(MakeToolPathRow("7-Zip Executable", draft.SevenZip, ToolPathResolver.SevenZip(draft), true, v => draft.SevenZip = v));
 
-            var allowDownloads = new CheckBox { Content = "Allow pinned build-tool downloads", IsChecked = draft.AllowToolDownloads };
+            var allowDownloads = new CheckBox { Content = "Allow verified tool and release downloads", IsChecked = draft.AllowToolDownloads };
             allowDownloads.IsCheckedChanged += (_, _) => draft.AllowToolDownloads = allowDownloads.IsChecked == true;
             var autoUpdate = new CheckBox { Content = "Check for GitHub updates on Launcher startup", IsChecked = draft.AutoCheckUpdates };
             autoUpdate.IsCheckedChanged += (_, _) => draft.AutoCheckUpdates = autoUpdate.IsChecked == true;
             tabContent.Children.Add(HStack(20, allowDownloads, autoUpdate));
+
+            if (IsInstalled && !string.IsNullOrWhiteSpace(profile.InstallRoot))
+            {
+                var quickFolders = HStack(8,
+                    MakeButton("Open Install Folder", () => OpenLocalFolder(profile.InstallRoot)),
+                    MakeButton("Open Logs Folder", () => OpenLocalFolder(logsDirectory)));
+                if (profile.PortablePcvrPaths is { } ip)
+                {
+                    quickFolders.Children.Add(MakeButton("Open PCVR Saves", () => OpenLocalFolder(Paths.Child(ip.User, "userfiles"))));
+                    quickFolders.Children.Add(MakeButton("Open PCVR Configs", () => OpenLocalFolder(Paths.Child(ip.User, "configs"))));
+                }
+                if (profile.StandalonePaths is { } sp)
+                    quickFolders.Children.Add(MakeButton("Open Standalone Folder", () => OpenLocalFolder(sp.Root)));
+                tabContent.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+                tabContent.Children.Add(quickFolders);
+            }
             tabContent.Children.Add(Copy("Settings file: " + store.FilePath, "dim"));
         }
 

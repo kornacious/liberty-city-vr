@@ -85,16 +85,16 @@ public sealed partial class LauncherWindow
             brandRow.Children.Add(updateBtn);
         }
 
-        // Right controls: Target Switcher (Full mode only) + Configuration + Settings
+        // Right controls: Target Switcher (Full & Installed modes) + Configuration + Settings
         var desktopName = OperatingSystem.IsLinux() ? "Linux PCVR" : "Windows PCVR";
-        var defaultConfigSection = IsFullMode ? ConfigSection.BuildAndInstall : ConfigSection.Appearance;
+        var defaultConfigSection = (IsFullMode || IsInstalled) ? ConfigSection.BuildAndInstall : ConfigSection.Appearance;
         var configBtn = MakeButton("Configuration", () => NavigateTo(LauncherViewMode.Configuration, defaultConfigSection));
         var settingsBtn = MakeButton("Settings", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Settings));
         configBtn.IsEnabled = !IsBusy;
         settingsBtn.IsEnabled = !IsBusy;
 
         StackPanel topRight;
-        if (IsFullMode)
+        if (IsFullMode || IsInstalled)
         {
             var pcvrTab = MakeButton(desktopName, () =>
             {
@@ -176,7 +176,15 @@ public sealed partial class LauncherWindow
         if (isPcvr)
         {
             var validCount = discoveredBuilds.Count(b => b.Error is null);
-            if (IsPcvrPortable)
+            if (IsInstalled)
+            {
+                var pcvrLabel = validCount > 0
+                    ? (ViewModels.LauncherViewModel.ReadInstalledPcvrTag(profile.PortablePcvrPaths!.Install) ?? CurrentVersionTag)
+                    : "Not installed — open Install & Build";
+                statusStrip.Children.Add(MakeClickableStatusChip("PCVR Install:", pcvrLabel, validCount > 0 ? "GreenBrush" : "AmberBrush",
+                    () => { buildOptions.Target = profile.DesktopTarget; NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall); }));
+            }
+            else if (IsPcvrPortable)
             {
                 statusStrip.Children.Add(MakeStatusChip("Portable Install:", validCount > 0 ? CurrentVersionTag : "App missing", validCount > 0 ? "GreenBrush" : "AmberBrush"));
             }
@@ -197,7 +205,10 @@ public sealed partial class LauncherWindow
         }
         else
         {
-            var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
+            var effectiveSourceDir = vm.EffectiveStandaloneSourceDirectory;
+            var (sourceCode, sourceName) = effectiveSourceDir is not null
+                ? Workflows.TryReadSourceKitVersion(effectiveSourceDir)
+                : (0, "");
             var refreshBtn = MakeAsyncButton("↻ Refresh Headset", RefreshStandaloneHeadsetAsync, "accent");
             refreshBtn.MinHeight = 32;
             refreshBtn.Padding = new Thickness(12, 5);
@@ -211,7 +222,11 @@ public sealed partial class LauncherWindow
             var isDowngrade = isConnected && standaloneInstalledApk is not null && sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode;
             var headsetDot = isDowngrade ? "FailedBrush" : isConnected ? "GreenBrush" : "AmberBrush";
             statusStrip.Children.Add(MakeStatusChip("Headset:", headsetText, headsetDot));
-            statusStrip.Children.Add(MakeStatusChip("Source Kit:", string.IsNullOrWhiteSpace(sourceName) ? ReleaseInstallers.DefaultReleaseTag(settings.Repository) : sourceName, "CyanBrush"));
+            var sourceLabel = effectiveSourceDir is null
+                ? "Not downloaded yet"
+                : string.IsNullOrWhiteSpace(sourceName) ? ReleaseInstallers.DefaultReleaseTag(effectiveSourceDir) : sourceName;
+            statusStrip.Children.Add(MakeClickableStatusChip("Source Kit:", sourceLabel, effectiveSourceDir is null ? "AmberBrush" : "CyanBrush",
+                () => { buildOptions.Target = GameTarget.Quest; NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall); }));
             if (isDowngrade && standaloneInstalledApk is not null)
             {
                 statusStrip.Children.Add(MakeStatusChip("Downgrade Blocked:", $"Headset has {standaloneInstalledApk.VersionName} (newer than {sourceName})", "FailedBrush"));
@@ -224,12 +239,12 @@ public sealed partial class LauncherWindow
         leftCol.VerticalAlignment = VerticalAlignment.Center;
 
         // Right Quick Access Card (identical size across all modes)
-        var channelText = IsPcvrPortable
+        var channelText = IsReleaseManaged
             ? $"GitHub Releases (≥ {ReleaseUpdateChecker.MinimumLauncherTag})"
             : settings.UpdateChannel == UpdateChannel.BleedingEdge ? "Bleeding Edge (main)" : $"Tagged (≥ {ReleaseUpdateChecker.MinimumLauncherTag})";
         var qaHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         qaHeader.Children.Add(Copy("QUICK ACCESS", "section"));
-        var chanLabel = Copy(IsPcvrPortable ? "Updates: " + channelText : "Channel: " + channelText, "dim");
+        var chanLabel = Copy(IsReleaseManaged ? "Releases: " + channelText : "Channel: " + channelText, "dim");
         Grid.SetColumn(chanLabel, 1);
         qaHeader.Children.Add(chanLabel);
 
@@ -240,7 +255,7 @@ public sealed partial class LauncherWindow
             ColumnSpacing = 10,
             RowSpacing = 10
         };
-        var updateTileSub = AvailableUpdateBannerText() ?? (IsPcvrPortable ? "Check GitHub Releases" : "Check GitHub tags / main");
+        var updateTileSub = AvailableUpdateBannerText() ?? (IsReleaseManaged ? "Check GitHub Releases" : "Check GitHub tags / main");
         if (IsPcvrPortable)
         {
             AddQuickTile(qaGrid, 0, 0, "Appearance & Assets",
@@ -307,7 +322,7 @@ public sealed partial class LauncherWindow
             renderDebugBtn.IsEnabled = !IsBusy;
             leftCorner = HStack(10, editorBtn, renderDebugBtn);
         }
-        else if (IsPcvrPortable && !string.IsNullOrWhiteSpace(profile.InstallRoot))
+        else if ((IsPcvrPortable || IsInstalled) && !string.IsNullOrWhiteSpace(profile.InstallRoot))
         {
             var openInstallBtn = MakeButton("Open Install Folder", () => OpenLocalFolder(profile.InstallRoot));
             openInstallBtn.MinHeight = 38;
@@ -374,17 +389,47 @@ public sealed partial class LauncherWindow
                 rightControls.Children.Add(versionCombo);
             }
 
-            var playBtn = MakeAsyncButton("▶  Play", LaunchSelectedPcvrAsync, "accent");
-            playBtn.MinWidth = IsPcvrPortable ? 188 : 148;
-            playBtn.MinHeight = 42;
-            playBtn.FontSize = 15;
-            playBtn.IsEnabled = !IsBusy && validBuilds.Count > 0;
-            rightControls.Children.Add(playBtn);
+            if (IsInstalled && validBuilds.Count == 0)
+            {
+                var installPcvrBtn = MakeButton("Install PCVR…", () =>
+                {
+                    buildOptions.Target = profile.DesktopTarget;
+                    NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall);
+                }, "accent");
+                installPcvrBtn.MinWidth = 176;
+                installPcvrBtn.MinHeight = 42;
+                installPcvrBtn.FontSize = 15;
+                installPcvrBtn.IsEnabled = !IsBusy;
+                rightControls.Children.Add(installPcvrBtn);
+            }
+            else
+            {
+                var playBtn = MakeAsyncButton("▶  Play", LaunchSelectedPcvrAsync, "accent");
+                playBtn.MinWidth = (IsPcvrPortable || IsInstalled) ? 188 : 148;
+                playBtn.MinHeight = 42;
+                playBtn.FontSize = 15;
+                playBtn.IsEnabled = !IsBusy && validBuilds.Count > 0;
+                rightControls.Children.Add(playBtn);
+            }
         }
         else
         {
-            if (HasSourceKit || IsFullMode)
+            if (IsInstalled && !HasSourceKit)
             {
+                var setupStandaloneBtn = MakeButton("Setup Standalone Release…", () =>
+                {
+                    buildOptions.Target = GameTarget.Quest;
+                    NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall);
+                }, "amber");
+                setupStandaloneBtn.MinWidth = 210;
+                setupStandaloneBtn.MinHeight = 42;
+                setupStandaloneBtn.FontSize = 14;
+                setupStandaloneBtn.IsEnabled = !IsBusy;
+                rightControls.Children.Add(setupStandaloneBtn);
+            }
+            else if (HasSourceKit || IsFullMode)
+            {
+                var effectiveRepo = vm.EffectiveStandaloneSourceDirectory ?? settings.Repository;
                 var buildBtn = MakeAsyncButton("Build", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: true));
                 buildBtn.MinWidth = 92;
                 buildBtn.MinHeight = 42;
@@ -398,7 +443,9 @@ public sealed partial class LauncherWindow
                     VerticalContentAlignment = VerticalAlignment.Center,
                     IsEnabled = !IsBusy
                 };
-                var tag = CurrentVersionTag;
+                var tag = profile.StandalonePaths is { } sp
+                    ? (ReleaseSourceManager.ReadInstalledSourceTag(sp) ?? CurrentVersionTag)
+                    : CurrentVersionTag;
                 apkCombo.Items.Add($"Standalone APK — {tag} (Debug)");
                 apkCombo.Items.Add($"Standalone APK — {tag} (Release signed)");
                 apkCombo.SelectedIndex = standaloneReleaseSigning ? 1 : 0;
@@ -408,7 +455,7 @@ public sealed partial class LauncherWindow
                     buildOptions.Release = standaloneReleaseSigning;
                 };
 
-                var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(settings.Repository);
+                var (sourceCode, sourceName) = Workflows.TryReadSourceKitVersion(effectiveRepo);
                 var isDowngradeBlocked = standaloneInstalledApk is not null && sourceCode > 0 && sourceCode < standaloneInstalledApk.VersionCode;
                 var deployBtn = MakeAsyncButton(
                     isDowngradeBlocked ? "Downgrade Blocked" : "Deploy to Headset",

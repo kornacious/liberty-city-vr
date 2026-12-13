@@ -3,13 +3,13 @@
         xmlns:vm="clr-namespace:LibertySetup.ViewModels"
         x:Class="LibertySetup.SetupWindow"
         x:DataType="vm:SetupViewModel"
-        Title="Liberty City VR Setup" Icon="avares://LibertySetup/Assets/StreetMarker.png" Width="960" Height="682"
-        MinWidth="650" MinHeight="460" WindowStartupLocation="CenterScreen">
+        Title="{Binding WindowTitle}" Icon="avares://LibertySetup/Assets/StreetMarker.png" Width="820" Height="620"
+        MinWidth="640" MinHeight="500" WindowStartupLocation="CenterScreen">
   <Grid ColumnDefinitions="202,*">
     <Border Background="{StaticResource SideBrush}" BorderBrush="{StaticResource LineBrush}"
             BorderThickness="0,0,1,0" ClipToBounds="True">
       <DockPanel LastChildFill="False">
-        <StackPanel DockPanel.Dock="Top" Margin="25,28,18,0" Spacing="19">
+        <StackPanel DockPanel.Dock="Top" Margin="25,28,18,0" Spacing="16">
           <StackPanel Spacing="5">
             <Border Background="{StaticResource AmberBrush}" Height="4" Width="36"
                     CornerRadius="2" HorizontalAlignment="Left" Margin="0,0,0,9" />
@@ -18,7 +18,11 @@
                        LetterSpacing="3" />
           </StackPanel>
           <Border Background="{StaticResource LineBrush}" Height="1" />
-          <StackPanel x:Name="StepList" Spacing="13" />
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="VersionBadge" FontWeight="SemiBold" Foreground="{StaticResource AmberBrush}" FontSize="14" />
+            <TextBlock Text="Offline installer" Classes="caption" />
+          </StackPanel>
+          <StackPanel x:Name="StepList" Spacing="11" />
         </StackPanel>
         <!-- Original street-grid illustration, drawn from geometric primitives. -->
         <Viewbox DockPanel.Dock="Bottom" Stretch="Uniform" Opacity="0.8" IsHitTestVisible="False">
@@ -34,18 +38,17 @@
     </Border>
     <Grid Grid.Column="1" RowDefinitions="*,Auto">
       <ScrollViewer x:Name="PageScroll" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel x:Name="Page" Margin="34,28,34,21" Spacing="14" />
+        <StackPanel x:Name="Page" Margin="32,26,32,20" Spacing="14" />
       </ScrollViewer>
       <Border Grid.Row="1" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0"
               Padding="22,13">
         <Grid ColumnDefinitions="*,Auto,Auto">
-          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-            <Button x:Name="HelpButton" Content="{Binding HelpButtonText}" IsEnabled="{Binding HelpButtonEnabled}" />
-          </StackPanel>
-          <Button x:Name="BackButton" Grid.Column="1" Content="{Binding BackButtonText}"
-                  IsVisible="{Binding BackButtonVisible}" IsEnabled="{Binding BackButtonEnabled}" Margin="0,0,8,0" />
-          <Button x:Name="NextButton" Grid.Column="2" Classes="accent" MinWidth="110"
-                  Content="{Binding NextButtonText}" IsVisible="{Binding NextButtonVisible}" IsEnabled="{Binding NextButtonEnabled}" />
+          <TextBlock Text="Launcher handles downloads, assets &amp; updates after install."
+                     Classes="caption" VerticalAlignment="Center" />
+          <Button x:Name="SecondaryButton" Grid.Column="1" Content="{Binding SecondaryButtonText}"
+                  IsVisible="{Binding SecondaryButtonVisible}" Margin="12,0,8,0" />
+          <Button x:Name="PrimaryButton" Grid.Column="2" Classes="accent" MinWidth="120"
+                  Content="{Binding PrimaryButtonText}" IsEnabled="{Binding PrimaryButtonEnabled}" />
         </Grid>
       </Border>
     </Grid>

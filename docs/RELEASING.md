@@ -56,21 +56,14 @@ Before a tag or GitHub release:
    Use the pinned package metadata and the corresponding upstream license files
    when a restored package provides only a license identifier.
 8. Publish the commit/tag only after reviewing the complete GitHub file list.
-   Prepare the Windows x64 and Linux x64 [Setup kits](../tools/setup/README.md#build-and-package-setup)
-   alongside the automatic source archive. Verify a clean extraction launches
-   on each available desktop. Quest users build the APK locally. Keep APKs,
-   assembled re3, retail data, and prepared asset variants out of release attachments.
+   Prepare the Windows x64 and Linux x64 [slim offline Setup executables and unified PCVR release archives](../tools/setup/README.md#build-and-package-releases)
+   alongside GitHub's automatic source archive. Verify the single-file Setup installs the Universal Launcher cleanly and cleans up its temporary extraction folder on exit. Quest/Pico users build the standalone APK locally (strictly offline, without Android Internet permission) from the release source archive via the Launcher. Keep APKs, assembled re3, retail data, and prepared asset variants out of release attachments.
 
 Use `LibertyCli` (`CLI.bat create-installers` / `./CLI.sh create-installers`, or
-`dotnet run --project tools/cli -c Release -- --run CreateInstallers REQUEST.json`) — or run the
-[PCVR release starter](../tools/setup/New-PcvrSetupRelease.ps1) — from the
-same clean source revision. On Windows x64, the manager builds the Windows ZIP
-natively and can build the experimental Linux `.tar.gz` inside an x86_64 WSL
-distribution; on Linux x64 it builds the Linux tarball natively and can
-cross-build the Windows x64 ZIP with portable `llvm-mingw` (UCRT) (skipping
-native Windows CTest/`--help` execution and validating PE64 imports instead). It compiles and tests
-the portable game and Xbox converter, stages one game executable, libraries,
-Setup tools and notices, and writes the archive and its SHA-256 checksum.
+`dotnet run --project tools/cli -c Release -- --run CreateInstallers REQUEST.json`) from the
+same clean source revision. On Windows x64, the CLI builds the Windows single-file Setup `.exe`
+and unified PCVR `.zip` (+ `.sha256`) natively and can build the experimental Linux artifacts inside an x86_64 WSL
+distribution; on Linux x64 it builds Linux natively and can cross-build Windows x64 with portable `llvm-mingw` (UCRT).
 Verify the extracted executables and library resolution. Test the Windows
 converter on a clean system without compiler tools or a system-wide VC++
 redistributable. Document the Linux build baseline and any limits on runtime

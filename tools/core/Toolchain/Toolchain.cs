@@ -139,10 +139,13 @@ public sealed class Toolchain(ManagerSettings settings, CommandRunner runner, Pr
         return home;
     }
 
-    public async Task<string> Re3(CancellationToken token)
+    public async Task<string> Re3(CancellationToken token, string? customRe3Directory = null)
     {
         var git = await Git(token);
-        var source = Path.Combine(settings.Workplace, "re3-public-b050e1c");
+        var source = string.IsNullOrWhiteSpace(customRe3Directory)
+            ? Path.Combine(settings.Workplace, "re3-public-b050e1c")
+            : Path.GetFullPath(customRe3Directory);
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
         if (!Directory.Exists(source))
         {
             await runner.Run(git, ["clone", "--no-checkout", "-b", "master", Re3Url, source], token: token);

@@ -69,7 +69,7 @@ public static class CliRunner
                 case "--no-downloads":
                     settings.AllowToolDownloads = false;
                     break;
-                case "--update-only":
+                case "--update-only" or "--pcvr-only":
                     options.ReleaseUpdateOnly = true;
                     options.ReleaseIncludeUpdateArchive = true;
                     break;
@@ -687,16 +687,16 @@ public static class CliRunner
     private static void PrintCreateInstallersHelp()
     {
         Console.WriteLine("""
-            LibertyCli create-installers — Out-of-the-box GitHub Release Setup kit builder
+            LibertyCli create-installers — Out-of-the-box GitHub Release Setup & PCVR builder
 
-            Run with no options to build the host platform installer using pinned 7-Zip
-            and the version tag from overlay/VERSION, writing archives + .sha256 into
-            <workplace>/releases/<tag>.
+            Run with no options to build the slim offline single-file Setup executable
+            and unified PCVR release archive (+ .sha256) using pinned 7-Zip and the
+            version tag from overlay/VERSION, writing outputs into <workplace>/releases/<tag>.
 
             Options:
-              -w, --windows            Build Windows x64 installer (.zip)
-              -l, --linux              Build Linux x64 installer (.tar.gz; uses WSL on Windows)
-              -a, --all                Build both Windows x64 and Linux x64 installers
+              -w, --windows            Build Windows x64 Setup (.exe) + PCVR archive (.zip)
+              -l, --linux              Build Linux x64 Setup + PCVR archive (.tar.gz; uses WSL on Windows)
+              -a, --all                Build both Windows x64 and Linux x64 release artifacts
               --tag TAG                Override release tag (default: overlay/VERSION)
               -o, --output DIR         Override output folder (default: workplace/releases/<tag>)
               --workplace DIR          Override build workplace folder
@@ -707,8 +707,8 @@ public static class CliRunner
               --7zip-license PATH      Optional custom 7-Zip License.txt override
               --7zip-source PATH       Optional custom 7zNNNN-src.tar.xz override
               --no-downloads           Disable automatic pinned tool downloads
-              --update-only            Build only the lightweight PCVR app + launcher update archive
-              --no-update-archive      Skip creating the lightweight PCVR update archive
+              --pcvr-only              Build only the PCVR release archive (skip single-file Setup)
+              --update-only            Alias for --pcvr-only
             """);
     }
 

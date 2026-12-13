@@ -11,7 +11,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
     private const string Capability = "portable-engine/1";
     private static readonly string[] Folders = ["app", "data", "user", "launcher"];
     private static readonly string[] OwnedRootFiles = ["LAUNCHER.bat", "LAUNCHER.sh"];
-    private static readonly string[] PersonalConfigs = ["re3.ini", "vr_settings.ini", "vr_body_ik.cfg",
+    internal static readonly string[] PersonalConfigs = ["re3.ini", "vr_settings.ini", "vr_body_ik.cfg",
         "vr_cutscene_camera_anchors.cfg", "vr_cutscene_mode.cfg", "desktop-preview.cfg",
         "radio_board.ini", "vr_input_profiles.ini",
         "vehicle_placements.template.ini", "vehicle_placements.personal.ini", "vehicle_placements.personal.ini.bak"];
@@ -429,8 +429,10 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         PrivateLog log,
         CancellationToken token)
     {
-        if (!profile.IsPcvrPortable || string.IsNullOrWhiteSpace(profile.InstallRoot))
-            throw new InvalidOperationException("Portable variant installation requires a Portable PCVR installation.");
+        if ((!profile.IsPcvrPortable && !profile.IsInstalled) ||
+            string.IsNullOrWhiteSpace(profile.InstallRoot) ||
+            profile.PortablePcvrPaths is not { } pcvrPaths)
+            throw new InvalidOperationException("Portable variant installation requires an Installed or Portable PCVR layout.");
         var id = variantId.Trim().ToLowerInvariant();
         if (id is not ("pc" or "xbox"))
             throw new InvalidDataException("Unknown variant: " + variantId);
@@ -439,7 +441,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
 
         PcvrMods.RequireStopped();
         var root = profile.InstallRoot;
-        var data = Paths.Child(root, "data");
+        var data = pcvrPaths.Data;
         var variants = Paths.Child(data, "variants");
         Directory.CreateDirectory(variants);
 
@@ -455,7 +457,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             var local = settings with
             {
                 Repository = effectiveRepo,
-                Workplace = scratch,
+                Workplace = profile.Workplace ?? Paths.Child(root, "tools"),
                 GameDirectory = id == "pc" ? sourcePath : settings.GameDirectory,
                 XboxIsoPath = id == "xbox" ? sourcePath : settings.XboxIsoPath
             };
@@ -492,7 +494,8 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                 log,
                 token,
                 xboxConverter: converter,
-                portable: true);
+                portable: true,
+                customStagingParent: scratch);
 
             var preparedVariant = prepared[id];
             VariantInstaller.Validate(preparedVariant, id);
@@ -528,7 +531,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         }
     }
 
-    private static void CopyLegacyData(string source, string data, CancellationToken token)
+    internal static void CopyLegacyData(string source, string data, CancellationToken token)
     {
         foreach (var id in new[] { "pc", "xbox" })
         {

@@ -9,6 +9,9 @@ public sealed partial class LauncherWindow
 {
     private Control BuildInstallPage()
     {
+        if (IsInstalled)
+            return BuildInstalledReleaseManagePage();
+
         if (IsStandaloneOnly)
             buildOptions.Target = GameTarget.Quest;
         var isPcvr = buildOptions.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr;
@@ -77,21 +80,18 @@ public sealed partial class LauncherWindow
         {
             var buildOnly = new CheckBox { Content = "Build only (skip ADB headset installation)", IsChecked = buildOptions.BuildOnly };
             var release = new CheckBox { Content = "Release APK (requires your local signing configuration)", IsChecked = buildOptions.Release };
-            var inGameUpdate = new CheckBox { Content = "Check for new GitHub releases in-game (adds Android Internet permission)", IsChecked = buildOptions.EnableStandaloneUpdateCheck };
             var convertRadio = new CheckBox { Content = "Convert and compress PC radio stations to AAC-LC / M4A (requires FFmpeg)", IsChecked = buildOptions.ConvertRadioStations };
             var astc = new CheckBox { Content = "Cache ASTC textures for standalone headset (Arm astcenc)", IsChecked = buildOptions.CacheAstcTextures };
             var licenses = new CheckBox { Content = "I accept Google’s Android SDK license terms (developer.android.com/studio/terms)", IsChecked = buildOptions.AcceptSdkLicenses };
 
             buildOnly.IsCheckedChanged += (_, _) => buildOptions.BuildOnly = buildOnly.IsChecked == true;
             release.IsCheckedChanged += (_, _) => buildOptions.Release = release.IsChecked == true;
-            inGameUpdate.IsCheckedChanged += (_, _) => buildOptions.EnableStandaloneUpdateCheck = inGameUpdate.IsChecked == true;
             convertRadio.IsCheckedChanged += (_, _) => buildOptions.ConvertRadioStations = convertRadio.IsChecked == true;
             astc.IsCheckedChanged += (_, _) => buildOptions.CacheAstcTextures = astc.IsChecked == true;
             licenses.IsCheckedChanged += (_, _) => buildOptions.AcceptSdkLicenses = licenses.IsChecked == true;
 
             optionsPanel.Children.Add(buildOnly);
             optionsPanel.Children.Add(release);
-            optionsPanel.Children.Add(inGameUpdate);
             optionsPanel.Children.Add(convertRadio);
             optionsPanel.Children.Add(astc);
             optionsPanel.Children.Add(licenses);
@@ -179,8 +179,450 @@ public sealed partial class LauncherWindow
         grid.Children.Add(btn);
     }
 
+    private Control BuildInstalledReleaseManagePage()
+    {
+        var desktopTarget = profile.DesktopTarget;
+        var desktopLabel = desktopTarget == GameTarget.LinuxPcvr ? "Linux PCVR" : "Windows PCVR";
+        var isPcvr = buildOptions.Target != GameTarget.Quest;
+        if (isPcvr) buildOptions.Target = desktopTarget;
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        header.Children.Add(VStack(4,
+            Copy(isPcvr ? $"Install & Manage {desktopLabel}" : "Standalone Headset Build & Deploy", "heading"),
+            Copy(isPcvr
+                ? "Install or repair PCVR from an official GitHub Release archive (or local .zip/.tar.gz), prepare GTA III PC / Original Xbox variants, or migrate an older PCVR install."
+                : "Download a GitHub Release source archive (.tar.gz/.zip) or import one locally, compile the standalone APK in a clean single-build workspace, and deploy over USB ADB.",
+                "caption")));
+
+        var primaryBtn = isPcvr
+            ? MakeAsyncButton(HasPcvrInstallation ? "Install / Repair PCVR" : "Install PCVR", StartInstalledPcvrInstallAsync, "accent")
+            : MakeAsyncButton("Build & Deploy", () => StartBuildFromCurrentOptionsAsync(fromLauncherHome: false, forceTarget: GameTarget.Quest), "accent");
+        primaryBtn.VerticalAlignment = VerticalAlignment.Center;
+        primaryBtn.IsEnabled = !IsBusy;
+        Grid.SetColumn(primaryBtn, 1);
+        header.Children.Add(primaryBtn);
+
+        // Target switcher (PCVR vs Standalone Headset)
+        var targetGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 10 };
+        AddBuildTargetCard(targetGrid, 0, desktopTarget, desktopLabel, "Prebuilt GitHub Release (.zip / .tar.gz)");
+        AddBuildTargetCard(targetGrid, 1, GameTarget.Quest, "Standalone VR Headset", "Quest 3 / Quest 2 / Pico 4 (from Release Source)");
+        var targetCard = Card(VStack(10, Copy("TARGET PLATFORM", "section"), targetGrid));
+
+        // Game Data Variants card (shared by both PCVR and Standalone)
+        var variantsCard = BuildVariantsSelectionCard();
+
+        if (isPcvr)
+        {
+            // PCVR Release Archive & Local Import card
+            var relHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+            relHeader.Children.Add(Copy("PCVR RELEASE ARCHIVE", "section"));
+            var fetchBtn = MakeAsyncButton(updateCheckRunning ? "Checking…" : "↻ Fetch Releases", () => CheckUpdatesAsync(silent: false));
+            fetchBtn.IsEnabled = !updateCheckRunning && !IsBusy;
+            Grid.SetColumn(fetchBtn, 1);
+            relHeader.Children.Add(fetchBtn);
+
+            var relCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = !IsBusy };
+            var pcvrOptions = releaseCatalog.Where(r => r.PcvrArchiveUrl is not null && r.PcvrSha256Url is not null).ToList();
+            if (pcvrOptions.Count == 0)
+            {
+                relCombo.Items.Add(updateCheckRunning
+                    ? "Fetching GitHub Releases…"
+                    : "Click Fetch Releases (or pick a local PCVR archive below)");
+                relCombo.SelectedIndex = 0;
+                relCombo.IsEnabled = false;
+            }
+            else
+            {
+                var idx = 0;
+                for (var i = 0; i < pcvrOptions.Count; i++)
+                {
+                    relCombo.Items.Add($"{pcvrOptions[i].Tag} — {pcvrOptions[i].PcvrArchiveName}");
+                    if (string.Equals(pcvrOptions[i].Tag, selectedCatalogTag, StringComparison.OrdinalIgnoreCase))
+                        idx = i;
+                }
+                selectedCatalogTag ??= pcvrOptions[0].Tag;
+                relCombo.SelectedIndex = idx;
+                relCombo.SelectionChanged += (_, _) =>
+                {
+                    if (relCombo.SelectedIndex >= 0 && relCombo.SelectedIndex < pcvrOptions.Count)
+                        selectedCatalogTag = pcvrOptions[relCombo.SelectedIndex].Tag;
+                };
+            }
+
+            var localDisplay = string.IsNullOrWhiteSpace(localPcvrArchivePath)
+                ? "Optional: choose a local PCVR release .zip or .tar.gz instead of downloading"
+                : localPcvrArchivePath;
+            var localBox = new Border
+            {
+                Classes = { string.IsNullOrWhiteSpace(localPcvrArchivePath) ? "path-box-auto" : "path-box" },
+                Child = Copy(localDisplay, string.IsNullOrWhiteSpace(localPcvrArchivePath) ? "auto-path" : "caption")
+            };
+            var pickLocalBtn = MakeAsyncButton("Choose Local Archive…", async () =>
+            {
+                var picked = await PickOpenFileAsync("Select PCVR Release Archive (.zip or .tar.gz)", localPcvrArchivePath,
+                    [new FilePickerFileType("PCVR release archive") { Patterns = ["*.zip", "*.tar.gz", "*.tgz"] }]);
+                if (picked is not null) { localPcvrArchivePath = picked; Render(); }
+            });
+            var clearLocalBtn = MakeButton("Clear", () => { localPcvrArchivePath = ""; Render(); });
+            clearLocalBtn.IsVisible = !string.IsNullOrWhiteSpace(localPcvrArchivePath);
+            var localRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+            Grid.SetColumn(localBox, 0);
+            Grid.SetColumn(pickLocalBtn, 1);
+            Grid.SetColumn(clearLocalBtn, 2);
+            localRow.Children.Add(localBox);
+            localRow.Children.Add(pickLocalBtn);
+            localRow.Children.Add(clearLocalBtn);
+
+            var upstateCb = new CheckBox { Content = "Install Upstate Liberty v1.1.2 (map expansion)", IsChecked = installPcvrUpstate };
+            upstateCb.IsCheckedChanged += (_, _) => installPcvrUpstate = upstateCb.IsChecked == true;
+            var triPackCb = new CheckBox { Content = "Install Tri-Pack III v1.0 (HD textures & vehicles)", IsChecked = installPcvrTriPack };
+            triPackCb.IsCheckedChanged += (_, _) => installPcvrTriPack = triPackCb.IsChecked == true;
+
+            var releaseCard = Card(VStack(10,
+                relHeader,
+                relCombo,
+                localRow,
+                HStack(18, upstateCb, triPackCb)));
+
+            // Optional Legacy PCVR Migration card
+            var migrateBtn = MakeAsyncButton("Import / Migrate Existing PCVR Install…", MigrateLegacyPcvrAsync);
+            migrateBtn.IsEnabled = !IsBusy;
+            var migrateCard = Card(VStack(8,
+                Copy("MIGRATE AN OLDER PCVR INSTALLATION (OPTIONAL)", "section"),
+                Copy("Non-destructively copies saves, personal configs, validated PC / Xbox variants, and installed mods from an earlier Liberty City VR PCVR folder into pcvr/data and pcvr/user. Your original folder stays untouched.", "caption"),
+                migrateBtn), "card-subtle");
+
+            return VStack(14, header, targetCard, releaseCard, variantsCard, migrateCard);
+        }
+
+        // STANDALONE HEADSET (Installed Release Mode)
+        var sp = profile.StandalonePaths!;
+        var cache = ReleaseSourceManager.InspectCache(sp);
+        var sourceTagText = cache.InstalledSourceTag is { Length: > 0 } installedSrc
+            ? $"Active standalone source: {installedSrc} ({sp.SourceDirectory})"
+            : "No standalone release source downloaded yet. Select a GitHub release below or import a local source archive.";
+
+        var srcHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        srcHeader.Children.Add(LabelWithPills("STANDALONE RELEASE SOURCE",
+            Pill(cache.InstalledSourceTag ?? "Not Downloaded", cache.InstalledSourceTag is not null ? "pill-green" : "pill-amber")));
+        var fetchSrcBtn = MakeAsyncButton(updateCheckRunning ? "Checking…" : "↻ Fetch Releases", () => CheckUpdatesAsync(silent: false));
+        fetchSrcBtn.IsEnabled = !updateCheckRunning && !IsBusy;
+        Grid.SetColumn(fetchSrcBtn, 1);
+        srcHeader.Children.Add(fetchSrcBtn);
+
+        var srcCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = !IsBusy };
+        if (releaseCatalog.Count == 0)
+        {
+            srcCombo.Items.Add(updateCheckRunning
+                ? "Fetching GitHub Releases…"
+                : "Click Fetch Releases to list GitHub source archives");
+            srcCombo.SelectedIndex = 0;
+            srcCombo.IsEnabled = false;
+        }
+        else
+        {
+            var idx = 0;
+            for (var i = 0; i < releaseCatalog.Count; i++)
+            {
+                srcCombo.Items.Add($"{releaseCatalog[i].Tag} — GitHub Source (.tar.gz / .zip)");
+                if (string.Equals(releaseCatalog[i].Tag, selectedCatalogTag, StringComparison.OrdinalIgnoreCase))
+                    idx = i;
+            }
+            selectedCatalogTag ??= releaseCatalog[0].Tag;
+            srcCombo.SelectedIndex = idx;
+            srcCombo.SelectionChanged += (_, _) =>
+            {
+                if (srcCombo.SelectedIndex >= 0 && srcCombo.SelectedIndex < releaseCatalog.Count)
+                    selectedCatalogTag = releaseCatalog[srcCombo.SelectedIndex].Tag;
+            };
+        }
+
+        var downloadSrcBtn = MakeAsyncButton("Download Release Source", DownloadSelectedStandaloneSourceAsync, "accent");
+        downloadSrcBtn.IsEnabled = !IsBusy && releaseCatalog.Count > 0;
+        var importSrcBtn = MakeAsyncButton("Import Local Source (.zip / .tar.gz)…", ImportLocalStandaloneSourceAsync);
+        importSrcBtn.IsEnabled = !IsBusy;
+
+        var srcRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+        Grid.SetColumn(srcCombo, 0);
+        Grid.SetColumn(downloadSrcBtn, 1);
+        Grid.SetColumn(importSrcBtn, 2);
+        srcRow.Children.Add(srcCombo);
+        srcRow.Children.Add(downloadSrcBtn);
+        srcRow.Children.Add(importSrcBtn);
+
+        var sourceCard = Card(VStack(10, srcHeader, Copy(sourceTagText, "caption"), srcRow));
+
+        // Standalone Build Options
+        var buildOnly = new CheckBox { Content = "Build only (skip ADB headset installation)", IsChecked = buildOptions.BuildOnly };
+        var release = new CheckBox { Content = "Release APK (requires your local signing configuration)", IsChecked = buildOptions.Release };
+        var convertRadio = new CheckBox { Content = "Convert and compress PC radio stations to AAC-LC / M4A (requires FFmpeg)", IsChecked = buildOptions.ConvertRadioStations };
+        var astc = new CheckBox { Content = "Cache ASTC textures for standalone headset (Arm astcenc)", IsChecked = buildOptions.CacheAstcTextures };
+        var licenses = new CheckBox { Content = "I accept Google’s Android SDK license terms (developer.android.com/studio/terms)", IsChecked = buildOptions.AcceptSdkLicenses };
+        buildOnly.IsCheckedChanged += (_, _) => buildOptions.BuildOnly = buildOnly.IsChecked == true;
+        release.IsCheckedChanged += (_, _) => buildOptions.Release = release.IsChecked == true;
+        convertRadio.IsCheckedChanged += (_, _) => buildOptions.ConvertRadioStations = convertRadio.IsChecked == true;
+        astc.IsCheckedChanged += (_, _) => buildOptions.CacheAstcTextures = astc.IsChecked == true;
+        licenses.IsCheckedChanged += (_, _) => buildOptions.AcceptSdkLicenses = licenses.IsChecked == true;
+        var standaloneOptionsCard = Card(VStack(10, Copy("STANDALONE BUILD OPTIONS", "section"), buildOnly, release, convertRadio, astc, licenses));
+
+        // Clean Build Cache card
+        var buildMb = cache.BuildBytes / (1024.0 * 1024.0);
+        var stagingMb = cache.StagingBytes / (1024.0 * 1024.0);
+        var apkInfo = cache.LatestApkPath is not null
+            ? $"Latest APK: {Path.GetFileName(cache.LatestApkPath)}"
+            : "No standalone APK built yet.";
+        var cleanBuildBtn = MakeButton($"Clean Build Cache ({buildMb:F0} MiB)", () => CleanStandaloneCache(includeStaging: false));
+        cleanBuildBtn.IsEnabled = !IsBusy && cache.BuildBytes > 0;
+        var cleanAllBtn = MakeButton($"Clean Build + Staging ({(buildMb + stagingMb):F0} MiB)", () => CleanStandaloneCache(includeStaging: true));
+        cleanAllBtn.IsEnabled = !IsBusy && cache.TotalCacheBytes > 0;
+        var openStandaloneBtn = MakeButton("Open Standalone Folder", () => OpenLocalFolder(sp.Root));
+
+        var cacheCard = Card(VStack(8,
+            Copy("STANDALONE WORKSPACE & CACHE", "section"),
+            Copy($"Single reusable build folder ({buildMb:F0} MiB) · Cached headset staging/ASTC ({stagingMb:F0} MiB) · {apkInfo}", "caption"),
+            HStack(8, cleanBuildBtn, cleanAllBtn, openStandaloneBtn)), "card-subtle");
+
+        return VStack(14, header, targetCard, sourceCard, standaloneOptionsCard, variantsCard, cacheCard);
+    }
+
+    private Control BuildVariantsSelectionCard()
+    {
+        var variantGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 12 };
+
+        var pcCb = new CheckBox { Content = "Install PC Variant", IsChecked = VariantInstaller.WantsPc(buildOptions), FontWeight = Avalonia.Media.FontWeight.SemiBold };
+        pcCb.IsCheckedChanged += (_, _) => { buildOptions.InstallPcVariant = pcCb.IsChecked == true; buildOptions.CopyGameData = false; buildOptions.PcvrPrepareData = false; };
+        var pcStatusText = string.IsNullOrWhiteSpace(settings.GameDirectory)
+            ? "Not configured — set in Settings → Game Assets"
+            : settings.GameDirectory;
+        var pcCard = Card(VStack(6, pcCb, Copy(pcStatusText, string.IsNullOrWhiteSpace(settings.GameDirectory) ? "dim" : "caption")), "card-subtle");
+
+        var xboxCb = new CheckBox { Content = "Install Original Xbox Variant", IsChecked = buildOptions.InstallXboxVariant, FontWeight = Avalonia.Media.FontWeight.SemiBold };
+        xboxCb.IsCheckedChanged += (_, _) => { buildOptions.InstallXboxVariant = xboxCb.IsChecked == true; Render(); };
+        var xboxIso = !string.IsNullOrWhiteSpace(settings.XboxIsoPath) ? settings.XboxIsoPath : buildOptions.XboxIsoPath;
+        var xboxStatusText = string.IsNullOrWhiteSpace(xboxIso)
+            ? "Not configured — set in Settings → Game Assets"
+            : xboxIso;
+        var xboxContent = VStack(6, xboxCb, Copy(xboxStatusText, string.IsNullOrWhiteSpace(xboxIso) ? "dim" : "caption"));
+        if (buildOptions.InstallXboxVariant)
+        {
+            var unverified = new CheckBox
+            {
+                Content = "Allow unverified US Xbox ISO for this import",
+                IsChecked = buildOptions.AllowUnverifiedXboxIso
+            };
+            unverified.IsCheckedChanged += (_, _) => buildOptions.AllowUnverifiedXboxIso = unverified.IsChecked == true;
+            xboxContent.Children.Add(unverified);
+        }
+        var xboxCard = Card(xboxContent, "card-subtle");
+
+        Grid.SetColumn(pcCard, 0);
+        Grid.SetColumn(xboxCard, 1);
+        variantGrid.Children.Add(pcCard);
+        variantGrid.Children.Add(xboxCard);
+
+        var forceCb = new CheckBox
+        {
+            Content = "Force reinstall selected variants (skip existing file verification)",
+            IsChecked = buildOptions.ForceReinstallAssets
+        };
+        forceCb.IsCheckedChanged += (_, _) => buildOptions.ForceReinstallAssets = forceCb.IsChecked == true;
+
+        var variantHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        variantHeader.Children.Add(Copy("GAME DATA VARIANTS", "section"));
+        var editAssetsBtn = MakeButton("Edit Game Assets in Settings →", () => NavigateTo(LauncherViewMode.Configuration, ConfigSection.Settings));
+        editAssetsBtn.MinHeight = 30;
+        editAssetsBtn.Padding = new Thickness(10, 4);
+        Grid.SetColumn(editAssetsBtn, 1);
+        variantHeader.Children.Add(editAssetsBtn);
+
+        return Card(VStack(10, variantHeader, variantGrid, forceCb,
+            Copy("If a selected variant’s source path is missing or invalid when you install or build, the Launcher will jump to Settings and highlight the required Game Asset(s).", "dim")));
+    }
+
+    private async Task StartInstalledPcvrInstallAsync()
+    {
+        var opts = new InstalledPcvrInstallOptions(
+            PcFolder: VariantInstaller.WantsPc(buildOptions) ? settings.GameDirectory : null,
+            XboxIsoPath: buildOptions.InstallXboxVariant ? (!string.IsNullOrWhiteSpace(settings.XboxIsoPath) ? settings.XboxIsoPath : buildOptions.XboxIsoPath) : null,
+            AllowUnverifiedXboxIso: buildOptions.AllowUnverifiedXboxIso,
+            InstallUpstate: installPcvrUpstate,
+            UpstateArchive: string.IsNullOrWhiteSpace(upstateLocalArchive) ? null : upstateLocalArchive,
+            InstallTriPack: installPcvrTriPack,
+            TriPackArchive: string.IsNullOrWhiteSpace(triPackLocalArchive) ? null : triPackLocalArchive,
+            ForceReinstallAssets: buildOptions.ForceReinstallAssets);
+
+        // Validate selected game asset paths if any are requested.
+        if (VariantInstaller.WantsPc(buildOptions) || buildOptions.InstallXboxVariant)
+        {
+            var validation = GameAssetValidator.ValidateForBuild(settings, buildOptions with
+            {
+                Target = profile.DesktopTarget,
+                XboxIsoPath = opts.XboxIsoPath ?? ""
+            });
+            if (!validation.IsValid)
+            {
+                pcAssetError = validation.PcError;
+                xboxAssetError = validation.XboxError;
+                redirectedFromBuild = true;
+                NavigateTo(LauncherViewMode.Configuration, ConfigSection.Settings);
+                return;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(localPcvrArchivePath))
+        {
+            var localPath = localPcvrArchivePath;
+            await RunBackgroundWorkAsync("Installing PCVR from Local Archive", async (log, runner, token) =>
+            {
+                await PcvrPortableUpdater.InstallPcvrFromArchiveAsync(
+                    profile, settings, localPath, sha256Path: null, tagOverride: null, opts, runner, log, token);
+            }, onSuccess: () =>
+            {
+                RefreshDiscoveredBuilds();
+                vm.Activity.ShowNotice("PCVR Ready", "Liberty City VR PCVR is installed. Return to Home to play.", isError: false);
+            });
+            return;
+        }
+
+        var selected = releaseCatalog.FirstOrDefault(r =>
+            r.PcvrArchiveUrl is not null && r.PcvrSha256Url is not null &&
+            string.Equals(r.Tag, selectedCatalogTag, StringComparison.OrdinalIgnoreCase))
+            ?? releaseCatalog.FirstOrDefault(r => r.PcvrArchiveUrl is not null && r.PcvrSha256Url is not null);
+
+        if (selected is null)
+        {
+            vm.Activity.ShowNotice("Select PCVR Release", "Click Fetch Releases to load GitHub Releases, or choose a local PCVR .zip/.tar.gz archive.", isError: true);
+            Render();
+            return;
+        }
+
+        var releaseOpt = new PortableReleaseOption(
+            selected.Tag, selected.Title, selected.ReleaseUrl,
+            selected.PcvrArchiveName ?? ReleaseInstallers.ArchiveName(selected.Tag, profile.DesktopTarget),
+            selected.PcvrArchiveUrl, selected.PcvrSha256Url, selected.IsLightweightPcvrArchive, selected.IsNewer);
+
+        await RunBackgroundWorkAsync($"Installing PCVR {selected.Tag}", async (log, runner, token) =>
+        {
+            await PcvrPortableUpdater.DownloadAndInstallPcvrAsync(profile, settings, releaseOpt, opts, runner, log, token);
+        }, onSuccess: () =>
+        {
+            RefreshDiscoveredBuilds();
+            vm.Activity.ShowNotice("PCVR Ready", $"Liberty City VR PCVR {selected.Tag} is installed.", isError: false);
+        });
+    }
+
+    private async Task MigrateLegacyPcvrAsync()
+    {
+        var folder = await PickFolderAsync("Select Existing Liberty City VR PCVR Install Folder", "");
+        if (string.IsNullOrWhiteSpace(folder)) return;
+
+        LegacyPcvrMigrationResult? migrated = null;
+        await RunBackgroundWorkAsync("Migrating Existing PCVR Install", (log, _, token) =>
+        {
+            migrated = PcvrPortableUpdater.MigrateLegacyPcvrIntoInstalled(profile, folder, log, token);
+            return Task.CompletedTask;
+        }, onSuccess: () =>
+        {
+            RefreshDiscoveredBuilds();
+            if (migrated is not null)
+                vm.Activity.ShowNotice("Migration Complete", $"Copied {migrated.CopiedVariants} variant(s), saves={(migrated.CopiedSaves ? "yes" : "none")}. Now click Install PCVR to finish installing the app binaries.", isError: false);
+        });
+    }
+
+    private async Task DownloadSelectedStandaloneSourceAsync()
+    {
+        if (profile.StandalonePaths is not { } sp) return;
+        var selected = releaseCatalog.FirstOrDefault(r => string.Equals(r.Tag, selectedCatalogTag, StringComparison.OrdinalIgnoreCase))
+            ?? releaseCatalog.FirstOrDefault();
+        if (selected is null)
+        {
+            vm.Activity.ShowNotice("No Release Selected", "Click Fetch Releases first.", isError: true);
+            return;
+        }
+
+        StandaloneSourceImportResult? imported = null;
+        await RunBackgroundWorkAsync($"Downloading Source {selected.Tag}", async (log, _, token) =>
+        {
+            var downloads = Paths.Child(settings.Workplace, ".downloads");
+            imported = await ReleaseSourceManager.DownloadAndExtractSourceAsync(selected, sp, downloads, log, token);
+        }, onSuccess: () =>
+        {
+            if (imported is not null)
+            {
+                settings.Repository = imported.SourceDirectory;
+                draft.Repository = imported.SourceDirectory;
+                TryPersistSettings(settings);
+                vm.Activity.ShowNotice("Standalone Source Ready", $"Prepared {imported.Tag} source kit for standalone APK builds.", isError: false);
+            }
+        });
+    }
+
+    private async Task ImportLocalStandaloneSourceAsync()
+    {
+        if (profile.StandalonePaths is not { } sp) return;
+        var picked = await PickOpenFileAsync("Select Liberty City VR Source Archive (.zip or .tar.gz)", localSourceArchivePath,
+            [new FilePickerFileType("Source archive") { Patterns = ["*.zip", "*.tar.gz", "*.tgz"] }]);
+        if (string.IsNullOrWhiteSpace(picked)) return;
+        localSourceArchivePath = picked;
+
+        StandaloneSourceImportResult? imported = null;
+        await RunBackgroundWorkAsync("Importing Standalone Source Archive", (log, _, token) =>
+        {
+            imported = ReleaseSourceManager.ImportLocalSourceArchive(picked, sp, log, token);
+            return Task.CompletedTask;
+        }, onSuccess: () =>
+        {
+            if (imported is not null)
+            {
+                settings.Repository = imported.SourceDirectory;
+                draft.Repository = imported.SourceDirectory;
+                TryPersistSettings(settings);
+                vm.Activity.ShowNotice("Standalone Source Ready", $"Imported {imported.Tag} source kit for standalone APK builds.", isError: false);
+            }
+        });
+    }
+
+    private void CleanStandaloneCache(bool includeStaging)
+    {
+        if (profile.StandalonePaths is not { } sp) return;
+        try
+        {
+            var reclaimed = ReleaseSourceManager.CleanStandaloneBuildCache(sp, includeStaging);
+            var mb = reclaimed / (1024.0 * 1024.0);
+            vm.Activity.ShowNotice("Cache Cleaned", $"Reclaimed {mb:F1} MiB from standalone workspace.", isError: false);
+        }
+        catch (Exception ex)
+        {
+            vm.Activity.ShowNotice("Cache Cleanup Failed", ex.Message, isError: true);
+        }
+        Render();
+    }
+
     private async Task StartBuildFromCurrentOptionsAsync(bool fromLauncherHome, GameTarget? forceTarget = null)
     {
+        var effectiveTarget = forceTarget ?? (fromLauncherHome ? launcherTarget : buildOptions.Target);
+        if (IsInstalled && effectiveTarget != GameTarget.Quest)
+        {
+            await StartInstalledPcvrInstallAsync();
+            return;
+        }
+
+        if (IsInstalled && effectiveTarget == GameTarget.Quest)
+        {
+            if (profile.StandalonePaths is { } sp && Paths.IsRepository(sp.SourceDirectory))
+            {
+                settings.Repository = sp.SourceDirectory;
+                draft.Repository = sp.SourceDirectory;
+            }
+            else
+            {
+                vm.Activity.ShowNotice("Standalone Source Required", "Download a GitHub Release source archive or import a local source .zip/.tar.gz first.", isError: true);
+                buildOptions.Target = GameTarget.Quest;
+                NavigateTo(LauncherViewMode.Configuration, ConfigSection.BuildAndInstall);
+                return;
+            }
+        }
+
         var preflight = vm.PrepareBuildStart(fromLauncherHome, forceTarget);
         if (preflight.Kind != ViewModels.BuildPreflightKind.Ready)
         {
@@ -190,7 +632,17 @@ public sealed partial class LauncherWindow
 
         await RunBackgroundWorkAsync(preflight.ActivityLabel, async (log, runner, token) =>
         {
-            await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync).Perform(ManagerAction.BuildAndInstall, preflight.EffectiveOptions, token);
+            if (IsInstalled && preflight.EffectiveTarget == GameTarget.Quest && profile.StandalonePaths is { } sp)
+            {
+                var converter = profile.FindBundledXboxConverter();
+                await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync)
+                    .Build(preflight.EffectiveOptions, updateOnly: false, token, standalonePaths: sp, xboxConverter: converter);
+            }
+            else
+            {
+                await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync)
+                    .Perform(ManagerAction.BuildAndInstall, preflight.EffectiveOptions, token);
+            }
         });
     }
 
@@ -208,7 +660,7 @@ public sealed partial class LauncherWindow
                 ? "Manage curated mods for your current PCVR installation. Paths and variants are resolved automatically."
                 : "Manage curated mods on your connected standalone VR headset.", "caption")));
 
-        if (IsFullMode)
+        if (IsFullMode || IsInstalled)
         {
             var pcvrBtn = MakeButton("Current PCVR Install", () => { modTarget = hostPcvr; modStatusBanner = null; Render(); }, isPcvr ? "tab-active" : "tab-idle");
             var questBtn = MakeButton("Standalone Headset", () => { modTarget = GameTarget.Quest; modStatusBanner = null; Render(); }, !isPcvr ? "tab-active" : "tab-idle");

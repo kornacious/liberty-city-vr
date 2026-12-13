@@ -77,7 +77,6 @@ val questThinLto = providers.gradleProperty("libertyvrThinLto").orNull != "false
 val questCompilerCache = providers.gradleProperty("libertyvrCompilerCache").orNull?.takeIf { it.isNotBlank() } ?: "AUTO"
 val questPgoMode = providers.gradleProperty("libertyvrPgoMode").orNull?.takeIf { it.isNotBlank() } ?: "OFF"
 val questPgoProfile = providers.gradleProperty("libertyvrPgoProfile").orNull?.trim() ?: ""
-val questUpdateCheck = providers.gradleProperty("libertyvrUpdateCheck").orNull == "true"
 
 // Developer tools require an explicit invocation: -PlibertyvrDevTools=true.
 // Debug APK packaging and native debug symbols are independent of this flag.
@@ -163,7 +162,6 @@ android {
 					"-DLIBERTYVR_THIN_LTO=${if (questThinLto) "ON" else "OFF"}",
 					"-DLIBERTYVR_COMPILER_CACHE=$questCompilerCache",
 					"-DLIBERTYVR_PGO_MODE=$questPgoMode",
-					"-DLIBERTYVR_ENABLE_UPDATE_CHECK=${if (questUpdateCheck) "ON" else "OFF"}",
 					"-DANDROID_STL=c++_shared",
 					// Legacy engine code requires both C++ runtime features.
 					"-DANDROID_CPP_FEATURES=exceptions rtti"
@@ -279,9 +277,6 @@ androidComponents {
 			stageSharedStl,
 			StageNdkSharedStl::outputDirectory
 		)
-		if (questUpdateCheck) {
-			variant.sources.manifests.addStaticManifestFile("src/updatecheck/AndroidManifest.xml")
-		}
 		if (questAsan && variant.buildType == "debug") {
 			val stageAsan = tasks.register<StageQuestAsan>("stage${taskSuffix}Asan") {
 				runtime.set(sdkComponents.sdkDirectory.map { sdkDirectory ->

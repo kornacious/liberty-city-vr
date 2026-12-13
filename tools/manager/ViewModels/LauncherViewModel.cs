@@ -126,12 +126,19 @@ public sealed class LauncherViewModel : ObservableObject
 
         if (IsFullMode && !string.IsNullOrWhiteSpace(effectiveBaseDir) && Directory.Exists(effectiveBaseDir))
         {
+            var isEnclosingSetupKit = string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(effectiveBaseDir)), "Setup", StringComparison.OrdinalIgnoreCase);
             for (var candidate = new DirectoryInfo(effectiveBaseDir); candidate is not null; candidate = candidate.Parent)
             {
+                if (string.Equals(candidate.Name, ".cache", StringComparison.OrdinalIgnoreCase))
+                    break;
                 if (File.Exists(Path.Combine(candidate.FullName, "overlay", "android", "app", "build.gradle.kts")) &&
                     Directory.Exists(Path.Combine(candidate.FullName, "patches")))
                 {
-                    if (!Directory.Exists(settings.Repository) ||
+                    var isPackagedKit = isEnclosingSetupKit ||
+                        File.Exists(Path.Combine(candidate.FullName, "PACKAGE-BUILD.txt")) ||
+                        File.Exists(Path.Combine(candidate.FullName, "SOURCE-REVISION.txt"));
+                    if (isPackagedKit ||
+                        !Directory.Exists(settings.Repository) ||
                         !File.Exists(Path.Combine(settings.Repository, "overlay", "android", "app", "build.gradle.kts")))
                     {
                         settings.Repository = candidate.FullName;
@@ -159,6 +166,18 @@ public sealed class LauncherViewModel : ObservableObject
             configSection = ConfigSection.Appearance;
             settingsTab = SettingsToolTab.Android;
         }
+        else if (IsInstalled)
+        {
+            launcherTarget = settings.LauncherTarget is GameTarget.Quest or GameTarget.WindowsPcvr or GameTarget.LinuxPcvr
+                ? settings.LauncherTarget
+                : profile.PreferredInitialTarget;
+            if (launcherTarget == GameTarget.LinuxPcvr && OperatingSystem.IsWindows()) launcherTarget = GameTarget.WindowsPcvr;
+            if (launcherTarget == GameTarget.WindowsPcvr && OperatingSystem.IsLinux()) launcherTarget = GameTarget.LinuxPcvr;
+            modTarget = launcherTarget;
+            appearanceTarget = launcherTarget;
+            configSection = ConfigSection.BuildAndInstall;
+            settingsTab = launcherTarget == GameTarget.Quest ? SettingsToolTab.Android : SettingsToolTab.Common;
+        }
         else
         {
             launcherTarget = settings.LauncherTarget is GameTarget.Quest or GameTarget.WindowsPcvr or GameTarget.LinuxPcvr
@@ -172,15 +191,17 @@ public sealed class LauncherViewModel : ObservableObject
 
         buildOptions = settings.Actions.TryGetValue(ManagerAction.BuildAndInstall, out var savedBuild)
             ? savedBuild with { }
-            : new ActionOptions { Target = IsStandaloneOnly ? GameTarget.Quest : PcvrWorkflow.HostTarget, InstallPcVariant = true };
+            : new ActionOptions { Target = IsStandaloneOnly ? GameTarget.Quest : launcherTarget, InstallPcVariant = true };
         if (IsStandaloneOnly)
             buildOptions.Target = GameTarget.Quest;
+        else if (IsInstalled)
+            buildOptions.Target = launcherTarget;
         else if (buildOptions.Target == GameTarget.Quest && !settings.Actions.ContainsKey(ManagerAction.BuildAndInstall))
             buildOptions.Target = PcvrWorkflow.HostTarget;
         if (!string.IsNullOrWhiteSpace(settings.XboxIsoPath) && string.IsNullOrWhiteSpace(buildOptions.XboxIsoPath))
             buildOptions.XboxIsoPath = settings.XboxIsoPath;
 
-        selectBleedingEdge = !IsPcvrPortable && settings.UpdateChannel == UpdateChannel.BleedingEdge;
+        selectBleedingEdge = IsFullMode && settings.UpdateChannel == UpdateChannel.BleedingEdge;
         saveProfile = IsStandaloneOnly ? SaveProfile.Classic : SaveTransfer.ActivePcvrSaveProfile(settings, profile.DesktopTarget);
         RefreshDiscoveredBuilds();
 
@@ -216,15 +237,27 @@ public sealed class LauncherViewModel : ObservableObject
     }
 
     public bool IsFullMode => profile.IsFull;
+    public bool IsInstalled => profile.IsInstalled;
     public bool IsPcvrPortable => profile.IsPcvrPortable;
     public bool IsStandaloneOnly => profile.IsStandaloneHeadset;
+    public bool IsReleaseManaged => profile.IsReleaseManaged;
+    public bool UsesPortablePcvrLayout => IsPcvrPortable || IsInstalled;
 
-    public bool HasSourceKit =>
-        !string.IsNullOrWhiteSpace(settings.Repository) &&
-        File.Exists(Path.Combine(settings.Repository, "overlay", "android", "app", "build.gradle.kts")) &&
-        Directory.Exists(Path.Combine(settings.Repository, "patches"));
+    public bool HasPcvrInstallation =>
+        UsesPortablePcvrLayout && profile.PortablePcvrPaths is { } pp &&
+        PortablePcvrSetup.OwnsApp(pp.Install, pp.Target);
+
+    public string? EffectiveStandaloneSourceDirectory =>
+        IsInstalled && profile.StandalonePaths is { } sp && Paths.IsRepository(sp.SourceDirectory)
+            ? sp.SourceDirectory
+            : Paths.IsRepository(settings.Repository)
+                ? settings.Repository
+                : null;
+
+    public bool HasSourceKit => EffectiveStandaloneSourceDirectory is not null;
 
     public bool HasGitRepository =>
+        IsFullMode &&
         !string.IsNullOrWhiteSpace(settings.Repository) &&
         (Directory.Exists(Path.Combine(settings.Repository, ".git")) || File.Exists(Path.Combine(settings.Repository, ".git")));
 
@@ -232,9 +265,15 @@ public sealed class LauncherViewModel : ObservableObject
     {
         get
         {
-            var raw = !string.IsNullOrWhiteSpace(profile.InstalledTag)
-                ? profile.InstalledTag!
-                : ReleaseInstallers.DefaultReleaseTag(settings.Repository);
+            string raw;
+            if (!string.IsNullOrWhiteSpace(profile.InstalledTag))
+                raw = profile.InstalledTag!;
+            else if (IsInstalled)
+                raw = LauncherProfiles.GetEmbeddedBuildVersion();
+            else if (Paths.IsRepository(settings.Repository))
+                raw = ReleaseInstallers.DefaultReleaseTag(settings.Repository);
+            else
+                raw = LauncherProfiles.GetEmbeddedBuildVersion();
             return raw.StartsWith('v') || raw.StartsWith('V') ? raw : "v" + raw;
         }
     }
@@ -254,13 +293,15 @@ public sealed class LauncherViewModel : ObservableObject
     }
 
     public string SidebarFooterText =>
-        IsPcvrPortable
-            ? $"Portable PCVR · {CurrentVersionTag}"
-            : IsStandaloneOnly
-                ? $"Headset Companion · {CurrentVersionTag}"
-                : updateOverview is not null
-                    ? $"Repo: {updateOverview.CurrentRefLabel} · {(updateOverview.IsClean ? "Clean" : "Modified")}"
-                    : $"Version: {CurrentVersionTag}";
+        IsInstalled
+            ? $"Liberty City VR · {CurrentVersionTag}"
+            : IsPcvrPortable
+                ? $"Portable PCVR · {CurrentVersionTag}"
+                : IsStandaloneOnly
+                    ? $"Headset Companion · {CurrentVersionTag}"
+                    : updateOverview is not null
+                        ? $"Repo: {updateOverview.CurrentRefLabel} · {(updateOverview.IsClean ? "Clean" : "Modified")}"
+                        : $"Version: {CurrentVersionTag}";
 
     public IReadOnlyList<PortableReleaseOption> PortableReleases
     {
@@ -576,7 +617,32 @@ public sealed class LauncherViewModel : ObservableObject
 
     public void ApplyProfileOverridesToSettings(ManagerSettings target)
     {
-        if (IsPcvrPortable && profile.PortablePcvrPaths is { } pp)
+        if (IsInstalled && profile.PortablePcvrPaths is { } ip)
+        {
+            if (ip.Target == GameTarget.LinuxPcvr)
+            {
+                target.LinuxPcvrInstallDirectory = ip.Install;
+                target.LinuxPcvrDataDirectory = ip.Data;
+                target.LinuxPcvrUserDirectory = ip.User;
+            }
+            else
+            {
+                target.PcvrInstallDirectory = ip.Install;
+                target.PcvrDataDirectory = ip.Data;
+                target.PcvrUserDirectory = ip.User;
+            }
+            if (!string.IsNullOrWhiteSpace(profile.Workplace))
+                target.Workplace = profile.Workplace;
+            if (profile.StandalonePaths is { } sp && Paths.IsRepository(sp.SourceDirectory))
+                target.Repository = sp.SourceDirectory;
+            else if (!string.IsNullOrWhiteSpace(profile.PortFilesDirectory) && Directory.Exists(profile.PortFilesDirectory))
+                target.Repository = profile.PortFilesDirectory;
+            else
+                target.Repository = "";
+            if (string.IsNullOrWhiteSpace(target.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
+                target.SevenZip = bundled7z;
+        }
+        else if (IsPcvrPortable && profile.PortablePcvrPaths is { } pp)
         {
             if (pp.Target == GameTarget.LinuxPcvr)
             {
@@ -621,9 +687,9 @@ public sealed class LauncherViewModel : ObservableObject
         void Add(ConfigSection section, string label, string? badge = null, string? badgeStyle = null) =>
             items.Add(new LauncherNavItem(section, label, configSection == section, badge, badgeStyle));
 
-        if (IsFullMode)
+        if (IsFullMode || IsInstalled)
         {
-            Add(ConfigSection.BuildAndInstall, "Build & Install");
+            Add(ConfigSection.BuildAndInstall, IsInstalled ? "Install & Build" : "Build & Install");
             Add(ConfigSection.Appearance, "Appearance");
             Add(ConfigSection.Mods, "Mods");
             Add(ConfigSection.ManageMusic, "Manage Music");
@@ -692,12 +758,14 @@ public sealed class LauncherViewModel : ObservableObject
             return;
         }
 
-        if (IsPcvrPortable && profile.PortablePcvrPaths is { } portablePaths)
+        if (UsesPortablePcvrLayout && profile.PortablePcvrPaths is { } portablePaths)
         {
             var exe = Path.Combine(portablePaths.Install, portablePaths.Target == GameTarget.LinuxPcvr ? "libertyvr-game" : "libertyvr-game.exe");
             if (File.Exists(exe))
             {
-                DiscoveredBuilds = [new PcvrBuild($"Portable — {CurrentVersionTag}", portablePaths.Install, portablePaths.Data, portablePaths.User)];
+                var pcvrTag = ReadInstalledPcvrTag(portablePaths.Install) ?? CurrentVersionTag;
+                var prefix = IsInstalled ? "PCVR" : "Portable";
+                DiscoveredBuilds = [new PcvrBuild($"{prefix} — {pcvrTag}", portablePaths.Install, portablePaths.Data, portablePaths.User)];
                 SelectedBuildDir = portablePaths.Install;
             }
             else
@@ -749,14 +817,30 @@ public sealed class LauncherViewModel : ObservableObject
         }
     }
 
+    public static string? ReadInstalledPcvrTag(string appDir)
+    {
+        try
+        {
+            var tagFile = Path.Combine(appDir, ".release-tag");
+            if (!File.Exists(tagFile)) return null;
+            var raw = File.ReadAllText(tagFile).Trim();
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return raw.StartsWith('v') || raw.StartsWith('V') ? raw : "v" + raw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     public bool HasAvailableUpdate() =>
-        IsPcvrPortable
+        IsReleaseManaged
             ? portableReleases.Any(r => r.IsNewer)
             : updateOverview is { HasUpdateForSelectedChannel: true };
 
     public string? AvailableUpdateBannerText()
     {
-        if (IsPcvrPortable)
+        if (IsReleaseManaged)
         {
             var latest = portableReleases.FirstOrDefault(r => r.IsNewer);
             return latest is null ? null : $"Update available: {latest.Tag}";
@@ -847,7 +931,7 @@ public sealed class LauncherViewModel : ObservableObject
         try
         {
             ApplyProfileOverridesToSettings(target);
-            store.Save(target, requireRepository: !IsPcvrPortable);
+            store.Save(target, requireRepository: !IsReleaseManaged);
             Settings = target with { Actions = new(target.Actions) };
             Draft = settings with { Actions = new(settings.Actions) };
             return true;
@@ -875,8 +959,8 @@ public sealed class LauncherViewModel : ObservableObject
         try
         {
             ApplyProfileOverridesToSettings(draft);
-            draft.Validate(requireRepository: !IsPcvrPortable);
-            store.Save(draft, requireRepository: !IsPcvrPortable);
+            draft.Validate(requireRepository: !IsReleaseManaged);
+            store.Save(draft, requireRepository: !IsReleaseManaged);
             Settings = draft with { Actions = new(draft.Actions) };
             Draft = settings with { Actions = new(settings.Actions) };
             RefreshDiscoveredBuilds();

@@ -21,12 +21,6 @@
 extern char **environ;
 #endif
 
-#ifdef __ANDROID__
-namespace platform {
-std::string fetchLatestReleaseLocation(void);
-}
-#endif
-
 namespace ReleaseUpdateCheck {
 
 namespace {
@@ -89,9 +83,7 @@ std::string FetchLatestLocation()
 	WinHttpCloseHandle(connect);
 	WinHttpCloseHandle(session);
 	return location;
-#elif defined(__ANDROID__)
-	return platform::fetchLatestReleaseLocation();
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
 	int fds[2]{-1, -1};
 	if(pipe(fds) != 0)
 		return {};

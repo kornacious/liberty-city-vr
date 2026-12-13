@@ -446,4 +446,96 @@ public sealed class LauncherViewModelTests
             TestCleanup.DeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void FullModeEnclosingKitOverridesStaleGlobalRepositoryVersion()
+    {
+        var root = CreateTempRoot("kit-override");
+        try
+        {
+            var repoV913 = CreateFakeRepo(Path.Combine(root, "v0913"), versionCode: 913, versionName: "0.9.13");
+            var repoV911 = CreateFakeRepo(Path.Combine(root, "v0911"), versionCode: 911, versionName: "0.9.11");
+            var kitSetupDir = Path.Combine(repoV911, "Setup");
+            Directory.CreateDirectory(kitSetupDir);
+
+            // Simulate global %APPDATA% settings pointing to v0.9.13 while launching from the v0.9.11 kit.
+            var globalSettingsDir = Path.Combine(root, "global-appdata");
+            var globalStore = new SettingsStore(globalSettingsDir);
+            globalStore.Save(new ManagerSettings { Repository = repoV913, Workplace = Path.Combine(root, "work") });
+
+            var vm = new LauncherViewModel(
+                resolvedProfile: MakeFullProfile(kitSetupDir, GameTarget.WindowsPcvr),
+                settingsStore: globalStore,
+                baseDirectory: kitSetupDir);
+
+            XAssert.Equal(repoV911, vm.Settings.Repository);
+            XAssert.Equal("v0.9.11", vm.CurrentVersionTag);
+            XAssert.Contains("v0.9.11", vm.WindowTitle, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void InstalledModeIsolatesSettingsSupportsBothTargetsAndLegacyPcvrMigration()
+    {
+        var root = CreateTempRoot("installed-mode");
+        try
+        {
+            var installRoot = Path.Combine(root, "LibertyCityVR");
+            var launcherDir = Path.Combine(installRoot, "launcher");
+            var toolsBundled = Path.Combine(installRoot, "tools", "bundled");
+            Directory.CreateDirectory(launcherDir);
+            Directory.CreateDirectory(toolsBundled);
+
+            var desktopTarget = PcvrWorkflow.HostTarget;
+            LauncherProfiles.Write(Path.Combine(launcherDir, LauncherProfile.FileName), new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.Installed),
+                InstallRoot = "..",
+                Target = desktopTarget.ToString(),
+                InitialTarget = nameof(GameTarget.Quest),
+                Workplace = "../tools",
+                InstalledTag = "v0.9.13",
+                ToolsDirectory = "../tools/bundled",
+                PortFilesDirectory = "port-files"
+            });
+
+            var resolved = LauncherProfiles.Load(launcherDir);
+            XAssert.True(resolved.IsInstalled);
+            XAssert.True(resolved.IsReleaseManaged);
+            XAssert.Equal(Path.Combine(installRoot, "pcvr", "app"), resolved.PortablePcvrPaths!.Install);
+            XAssert.Equal(Path.Combine(installRoot, "pcvr", "data"), resolved.PortablePcvrPaths!.Data);
+            XAssert.Equal(Path.Combine(installRoot, "pcvr", "user"), resolved.PortablePcvrPaths!.User);
+            XAssert.Equal(Path.Combine(installRoot, "standalone", "build"), resolved.StandalonePaths!.BuildDirectory);
+            XAssert.Equal(Path.Combine(launcherDir, "config"), resolved.IsolatedSettingsDirectory);
+
+            var vm = new LauncherViewModel(resolvedProfile: resolved, baseDirectory: launcherDir);
+            XAssert.True(vm.IsInstalled);
+            XAssert.Equal("v0.9.13", vm.CurrentVersionTag);
+            XAssert.False(vm.HasPcvrInstallation);
+            XAssert.False(vm.HasSourceKit);
+            XAssert.True(vm.SaveSettingsFromDraft());
+            XAssert.True(File.Exists(Path.Combine(launcherDir, "config", "settings.json")));
+
+            // Verify Install & Build nav item is visible in Installed mode.
+            var nav = vm.GetVisibleNavItems();
+            XAssert.Contains(nav, item => item.Section == ConfigSection.BuildAndInstall && item.Label == "Install & Build");
+
+            // Verify slim Setup executable naming and publish args
+            XAssert.Equal("Liberty-City-VR-Setup-v0.9.13-win-x64.exe", ReleaseInstallers.SetupExecutableName("v0.9.13", GameTarget.WindowsPcvr));
+            XAssert.Equal("Liberty-City-VR-Setup-v0.9.13-linux-x64", ReleaseInstallers.SetupExecutableName("v0.9.13", GameTarget.LinuxPcvr));
+            var publishArgs = ReleaseInstallers.BuildSlimSetupPublishArgs("setup.csproj", "win-x64", "out", "payload", crossPublish: false);
+            XAssert.Contains("-p:PublishSingleFile=true", publishArgs);
+            XAssert.Contains("-p:IncludeAllContentForSelfExtract=true", publishArgs);
+            XAssert.Contains("-p:EnableCompressionInSingleFile=true", publishArgs);
+            XAssert.Contains("-p:SetupPayloadDir=payload", publishArgs);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
 }

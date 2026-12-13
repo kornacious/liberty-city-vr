@@ -29,9 +29,9 @@ internal static class ReleaseUpdateChecks
             Check(ReleaseUpdateChecker.ParseTagFromLocation(new Uri("https://github.com/kornacious/liberty-city-vr/releases/latest")) is null, "reject non-tag redirect");
 
             var defaults = new ActionOptions();
-            Check(!defaults.EnableStandaloneUpdateCheck && !defaults.ForceReinstallAssets, "ActionOptions defaults opt out of internet permission and force reinstall");
+            Check(!defaults.ForceReinstallAssets, "ActionOptions defaults opt out of force reinstall");
             var selection = new SetupSelection(GameTarget.Quest, null, null);
-            Check(!selection.EnableStandaloneUpdateCheck && !selection.ForceReinstallAssets && !selection.UpdateExistingQuestInstall, "SetupSelection defaults");
+            Check(!selection.ForceReinstallAssets && !selection.UpdateExistingQuestInstall, "SetupSelection defaults");
             return Task.CompletedTask;
         });
     }

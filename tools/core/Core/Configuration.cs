@@ -176,7 +176,6 @@ public sealed record ActionOptions
     public bool ReleaseIncludeUpdateArchive { get; set; } = true;
     public bool ReleaseUpdateOnly { get; set; }
     public bool ForceReinstallAssets { get; set; }
-    public bool EnableStandaloneUpdateCheck { get; set; }
 }
 
 public static class Paths

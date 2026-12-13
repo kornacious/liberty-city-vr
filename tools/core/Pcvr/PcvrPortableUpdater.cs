@@ -28,14 +28,33 @@ public sealed record PortableUpdateApplyResult(
     bool LauncherHandoffScheduled,
     string? HandoffStagedLauncherDir);
 
+public sealed record InstalledPcvrInstallOptions(
+    string? PcFolder = null,
+    string? XboxIsoPath = null,
+    bool AllowUnverifiedXboxIso = false,
+    bool InstallUpstate = false,
+    string? UpstateArchive = null,
+    bool InstallTriPack = false,
+    string? TriPackArchive = null,
+    bool ForceReinstallAssets = false);
+
+public sealed record LegacyPcvrMigrationResult(
+    int CopiedVariants,
+    bool CopiedSaves,
+    bool CopiedUpstate,
+    bool CopiedTriPack);
+
 /// <summary>
-/// Packages and applies lightweight PCVR updates containing strictly app/, launcher/,
-/// and port overlay files — NEVER original game data (data/) or user saves/configs (user/).
+/// Packages, installs, migrates, and updates portable PCVR installations containing strictly
+/// app/, launcher/, tools/, and port overlay files — NEVER original game data (data/) or user saves/configs (user/).
+/// Supports both unified LauncherMode.Installed (&lt;Root&gt;/pcvr/{app,data,user}) and legacy LauncherMode.PcvrPortable.
 /// </summary>
 public static class PcvrPortableUpdater
 {
     public const string ManifestFileName = "UPDATE-MANIFEST.json";
     public const string UpdateFolderName = "Liberty-City-VR-Update";
+    public const string PcvrReleaseFolderName = "Liberty-City-VR-PCVR";
+    public const string PcvrReleaseManifestFileName = "RELEASE-MANIFEST.json";
     private const string ReleasesApiUrl = "https://api.github.com/repos/kornacious/liberty-city-vr/releases?per_page=15";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -51,11 +70,7 @@ public static class PcvrPortableUpdater
         _ => throw new InvalidDataException("PCVR update archives apply only to Windows PCVR or Linux PCVR.")
     };
 
-    /// <summary>
-    /// Stages and packages a lightweight PCVR update archive (app + launcher + tools + port overlays)
-    /// from an already-built ReleaseInstallers staging tree. Never includes data/ or user/.
-    /// </summary>
-    public static async Task<ReleaseInstallerResult> PackageUpdateArchive(
+    public static Task<ReleaseInstallerResult> PackagePcvrReleaseArchive(
         string stagedAppDir,
         string stagedLauncherRuntimeDir,
         string? stagedToolsDir,
@@ -68,13 +83,87 @@ public static class PcvrPortableUpdater
         string stagingDir,
         ICommandRunner runner,
         PrivateLog log,
-        CancellationToken token)
+        CancellationToken token) =>
+        PackageArchiveCore(
+            stagedAppDir,
+            stagedLauncherRuntimeDir,
+            stagedToolsDir,
+            repository,
+            portAssetsManifestPath,
+            tag,
+            revision,
+            target,
+            outputDir,
+            stagingDir,
+            runner,
+            log,
+            token,
+            folderName: PcvrReleaseFolderName,
+            manifestFileName: PcvrReleaseManifestFileName,
+            archiveFileName: ReleaseInstallers.ArchiveName(tag, target),
+            stagingSubdir: "pcvr-release-pkg");
+
+    /// <summary>
+    /// Stages and packages a lightweight PCVR update archive (app + launcher + tools + port overlays)
+    /// from an already-built ReleaseInstallers staging tree. Never includes data/ or user/.
+    /// </summary>
+    public static Task<ReleaseInstallerResult> PackageUpdateArchive(
+        string stagedAppDir,
+        string stagedLauncherRuntimeDir,
+        string? stagedToolsDir,
+        string repository,
+        string? portAssetsManifestPath,
+        string tag,
+        string revision,
+        GameTarget target,
+        string outputDir,
+        string stagingDir,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token) =>
+        PackageArchiveCore(
+            stagedAppDir,
+            stagedLauncherRuntimeDir,
+            stagedToolsDir,
+            repository,
+            portAssetsManifestPath,
+            tag,
+            revision,
+            target,
+            outputDir,
+            stagingDir,
+            runner,
+            log,
+            token,
+            folderName: UpdateFolderName,
+            manifestFileName: ManifestFileName,
+            archiveFileName: UpdateArchiveName(tag, target),
+            stagingSubdir: "update-pkg");
+
+    private static async Task<ReleaseInstallerResult> PackageArchiveCore(
+        string stagedAppDir,
+        string stagedLauncherRuntimeDir,
+        string? stagedToolsDir,
+        string repository,
+        string? portAssetsManifestPath,
+        string tag,
+        string revision,
+        GameTarget target,
+        string outputDir,
+        string stagingDir,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token,
+        string folderName,
+        string manifestFileName,
+        string archiveFileName,
+        string stagingSubdir)
     {
         var linux = target == GameTarget.LinuxPcvr;
         PortablePcvrSetup.ValidateApp(stagedAppDir, target);
 
-        var updateParent = Paths.Child(stagingDir, "update-pkg");
-        var updateRoot = Paths.Child(updateParent, UpdateFolderName);
+        var updateParent = Paths.Child(stagingDir, stagingSubdir);
+        var updateRoot = Paths.Child(updateParent, folderName);
         if (Directory.Exists(updateParent)) Directory.Delete(updateParent, recursive: true);
         Directory.CreateDirectory(updateRoot);
 
@@ -114,19 +203,19 @@ public static class PcvrPortableUpdater
             File.Copy(portAssetsManifestPath, Paths.Child(outPortFiles, PortablePortAssets.Manifest), overwrite: true);
         }
 
-        // 3. Write platform launcher script (LAUNCHER.bat / LAUNCHER.sh) one folder above launcher/ and UPDATE-MANIFEST.json
+        // 3. Write platform launcher script (LAUNCHER.bat / LAUNCHER.sh) one folder above launcher/ and manifest
         var parentScriptPath = LauncherProfiles.WriteParentLauncherScript(updateRoot, "launcher", target, "LAUNCHER");
         var parentScriptName = Path.GetFileName(parentScriptPath);
 
         var manifest = new PortableUpdateManifest(1, tag, target.ToString(), revision);
         File.WriteAllText(
-            Paths.Child(updateRoot, ManifestFileName),
+            Paths.Child(updateRoot, manifestFileName),
             JsonSerializer.Serialize(manifest, JsonOptions) + "\n",
             new UTF8Encoding(false));
 
-        // Safety invariant: update archives must NEVER contain data/ or user/
+        // Safety invariant: release/update archives must NEVER contain data/ or user/
         if (Directory.Exists(Path.Combine(updateRoot, "data")) || Directory.Exists(Path.Combine(updateRoot, "user")))
-            throw new InvalidDataException("Update archive must never include data/ or user/ directories.");
+            throw new InvalidDataException("PCVR archive must never include data/ or user/ directories.");
 
         if (linux && !OperatingSystem.IsWindows())
         {
@@ -138,36 +227,35 @@ public static class PcvrPortableUpdater
                 await runner.Run(chmod, ["+x", parentScriptPath], showOutput: false, token: token);
         }
 
-        var archiveFileName = UpdateArchiveName(tag, target);
         var finalArchive = Path.Combine(outputDir, archiveFileName);
         var finalSha256 = finalArchive + ".sha256";
         if (File.Exists(finalArchive) || File.Exists(finalSha256))
-            throw new IOException("Release update archive already exists: " + finalArchive);
+            throw new IOException("Release archive already exists: " + finalArchive);
 
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
         var launcherName = linux ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
         string[] requiredEntries =
         [
-            $"{UpdateFolderName}/app/{engineName}",
-            $"{UpdateFolderName}/launcher/{launcherName}",
-            $"{UpdateFolderName}/{parentScriptName}",
-            $"{UpdateFolderName}/{ManifestFileName}"
+            $"{folderName}/app/{engineName}",
+            $"{folderName}/launcher/{launcherName}",
+            $"{folderName}/{parentScriptName}",
+            $"{folderName}/{manifestFileName}"
         ];
 
         Directory.CreateDirectory(outputDir);
         var stageArchive = Paths.Child(stagingDir, archiveFileName);
-        log.Write($"Creating PCVR update archive {archiveFileName}...");
+        log.Write($"Creating PCVR archive {archiveFileName}...");
         if (linux)
         {
-            var tar = Paths.FindExecutable("tar") ?? throw new IOException("Install tar to create the Linux PCVR update archive.");
-            await runner.Run(tar, ["-czf", stageArchive, "-C", updateParent, UpdateFolderName], token: token);
+            var tar = Paths.FindExecutable("tar") ?? throw new IOException("Install tar to create the Linux PCVR archive.");
+            await runner.Run(tar, ["-czf", stageArchive, "-C", updateParent, folderName], token: token);
             var listing = await runner.Run(tar, ["-tf", stageArchive], showOutput: false, token: token);
             var entries = listing.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => line.Trim().TrimEnd('\r').TrimStart('.', '/'))
                 .ToHashSet(StringComparer.Ordinal);
             foreach (var required in requiredEntries)
                 if (!entries.Contains(required))
-                    throw new InvalidDataException("The PCVR update archive is missing an expected entry: " + required);
+                    throw new InvalidDataException("The PCVR archive is missing an expected entry: " + required);
         }
         else
         {
@@ -176,7 +264,7 @@ public static class PcvrPortableUpdater
             var entries = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
             foreach (var required in requiredEntries)
                 if (!entries.Contains(required))
-                    throw new InvalidDataException("The PCVR update archive is missing an expected entry: " + required);
+                    throw new InvalidDataException("The PCVR archive is missing an expected entry: " + required);
         }
 
         var sha256 = Digests.Sha256(stageArchive).ToLowerInvariant();
@@ -186,7 +274,7 @@ public static class PcvrPortableUpdater
         {
             File.Copy(stageArchive, tempArchive, overwrite: true);
             if (!Digests.Sha256(tempArchive).ToLowerInvariant().Equals(sha256, StringComparison.Ordinal))
-                throw new IOException("PCVR update archive checksum changed while copying.");
+                throw new IOException("PCVR archive checksum changed while copying.");
             File.WriteAllText(tempSha, ReleaseInstallers.FormatSha256Line(sha256, archiveFileName), Encoding.ASCII);
             File.Move(tempArchive, finalArchive, overwrite: false);
             File.Move(tempSha, finalSha256, overwrite: false);
@@ -323,7 +411,374 @@ public static class PcvrPortableUpdater
     }
 
     /// <summary>
-    /// Downloads a verified release archive + .sha256 from GitHub and applies it to a portable PCVR install.
+    /// Downloads a verified PCVR release archive + .sha256 from GitHub and installs PCVR into
+    /// a unified Installed directory (&lt;InstallRoot&gt;/pcvr/{app,data,user}).
+    /// </summary>
+    public static async Task<string> DownloadAndInstallPcvrAsync(
+        ResolvedLauncherProfile profile,
+        ManagerSettings settings,
+        PortableReleaseOption release,
+        InstalledPcvrInstallOptions options,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token)
+    {
+        if (!profile.IsInstalled || string.IsNullOrWhiteSpace(profile.InstallRoot))
+            throw new InvalidOperationException("PCVR release installation requires an Installed Launcher profile.");
+        if (string.IsNullOrWhiteSpace(release.ArchiveUrl) || string.IsNullOrWhiteSpace(release.Sha256Url))
+            throw new IOException($"Release {release.Tag} does not publish a downloadable PCVR archive with a .sha256 checksum. Download it manually from GitHub Releases and use Local Import.");
+
+        var downloads = Paths.Child(profile.InstallRoot, "tools/.downloads");
+        Directory.CreateDirectory(downloads);
+        var archivePath = Paths.Child(downloads, release.ArchiveName);
+        var shaPath = archivePath + ".sha256";
+        log.Write($"Downloading checksum {Path.GetFileName(shaPath)}…");
+        await Toolchain.DownloadFile(release.Sha256Url, shaPath, log, token);
+        if (!File.Exists(archivePath) || !VerifySha256Quiet(archivePath, shaPath))
+        {
+            log.Write($"Downloading {release.ArchiveName}…");
+            await Toolchain.DownloadFile(release.ArchiveUrl, archivePath, log, token);
+        }
+        log.Write("Verifying PCVR archive SHA-256 checksum…");
+        ReleaseInstallers.VerifySha256File(archivePath, shaPath);
+
+        return await InstallPcvrFromArchiveAsync(
+            profile,
+            settings,
+            archivePath,
+            shaPath,
+            release.Tag,
+            options,
+            runner,
+            log,
+            token);
+    }
+
+    /// <summary>
+    /// Installs (or repairs) PCVR into &lt;InstallRoot&gt;/pcvr/{app,data,user} from a local or downloaded
+    /// PCVR release archive (.zip or .tar.gz), preparing selected GTA III PC/Xbox variants and optional mods.
+    /// </summary>
+    public static async Task<string> InstallPcvrFromArchiveAsync(
+        ResolvedLauncherProfile profile,
+        ManagerSettings settings,
+        string archivePath,
+        string? sha256Path,
+        string? tagOverride,
+        InstalledPcvrInstallOptions options,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token)
+    {
+        if (!profile.IsInstalled || string.IsNullOrWhiteSpace(profile.InstallRoot) || profile.PortablePcvrPaths is not { } pcvr)
+            throw new InvalidOperationException("PCVR archive installation requires an Installed Launcher profile.");
+        if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+            throw new IOException("Choose an existing PCVR release archive (.zip or .tar.gz).");
+        Paths.NoLinks(archivePath);
+
+        if (!string.IsNullOrWhiteSpace(sha256Path))
+            ReleaseInstallers.VerifySha256File(archivePath, sha256Path);
+        else if (File.Exists(archivePath + ".sha256"))
+            ReleaseInstallers.VerifySha256File(archivePath, archivePath + ".sha256");
+
+        PcvrMods.RequireStopped();
+        var installRoot = profile.InstallRoot;
+        var target = profile.DesktopTarget;
+        var work = Paths.Child(installRoot, "tools/.pcvr-install-" + Guid.NewGuid().ToString("N"));
+        var extractDir = Paths.Child(work, "extracted");
+        var incomingApp = Paths.Child(work, "incoming-app");
+        var previousApp = Paths.Child(work, "previous-app");
+        Directory.CreateDirectory(extractDir);
+
+        try
+        {
+            log.Write($"Extracting PCVR archive {Path.GetFileName(archivePath)}…");
+            await ExtractArchiveAsync(archivePath, extractDir, runner, token);
+
+            var layout = ResolveExtractedLayout(extractDir, target);
+            var tag = !string.IsNullOrWhiteSpace(tagOverride)
+                ? tagOverride.Trim()
+                : layout.ManifestTag ?? profile.InstalledTag ?? LauncherProfiles.GetEmbeddedBuildVersion();
+            if (!tag.StartsWith('v') && !tag.StartsWith('V'))
+                tag = "v" + tag;
+
+            Directory.CreateDirectory(Paths.Child(installRoot, "pcvr"));
+            Directory.CreateDirectory(pcvr.Data);
+            Directory.CreateDirectory(Paths.Child(pcvr.Data, "variants"));
+            Directory.CreateDirectory(pcvr.User);
+            Directory.CreateDirectory(Paths.Child(pcvr.User, "configs"));
+            Directory.CreateDirectory(Paths.Child(pcvr.User, "userfiles"));
+            Directory.CreateDirectory(Paths.Child(pcvr.User, "logs"));
+
+            // Refresh launcher/port-files/ so subsequent variant installs work offline/portably.
+            var launcherPortFiles = Paths.Child(installRoot, "launcher/port-files");
+            if (layout.PortFilesRoot is not null && Directory.Exists(layout.PortFilesRoot))
+            {
+                if (Directory.Exists(launcherPortFiles)) Directory.Delete(launcherPortFiles, recursive: true);
+                Paths.CopyTree(layout.PortFilesRoot, launcherPortFiles, token);
+            }
+            else if (layout.PortOverlayDir is not null && Directory.Exists(layout.PortOverlayDir))
+            {
+                Paths.CopyTree(layout.PortOverlayDir, Paths.Child(launcherPortFiles, "overlay/gamefiles"), token);
+            }
+            if (layout.PortAssetsManifestPath is not null && File.Exists(layout.PortAssetsManifestPath))
+            {
+                Directory.CreateDirectory(launcherPortFiles);
+                File.Copy(layout.PortAssetsManifestPath, Paths.Child(launcherPortFiles, PortablePortAssets.Manifest), overwrite: true);
+            }
+
+            // Stage & validate incoming pcvr/app/
+            PcvrBuilds.CopyPackage(layout.AppDir, incomingApp, token);
+            PcvrBuilds.WritePaths(incomingApp, pcvr.Install, pcvr.Data, pcvr.User);
+            File.WriteAllText(Paths.Child(incomingApp, ".portable-pcvr"), target.ToString());
+            File.WriteAllText(Paths.Child(incomingApp, ".release-tag"), tag + "\n", Encoding.ASCII);
+            File.WriteAllText(Paths.Child(incomingApp, PcvrBuilds.Identity), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+            PortablePcvrSetup.ValidateApp(incomingApp, target);
+
+            // Prepare PC and/or Original Xbox variants if provided.
+            var hasPc = !string.IsNullOrWhiteSpace(options.PcFolder);
+            var hasXbox = !string.IsNullOrWhiteSpace(options.XboxIsoPath);
+            var effectiveRepo = Directory.Exists(Paths.Child(launcherPortFiles, "overlay/gamefiles"))
+                ? launcherPortFiles
+                : settings.Repository;
+            var local = settings with
+            {
+                Repository = effectiveRepo,
+                Workplace = Paths.Child(installRoot, "tools"),
+                GameDirectory = hasPc ? Path.GetFullPath(options.PcFolder!.Trim()) : settings.GameDirectory,
+                XboxIsoPath = hasXbox ? Path.GetFullPath(options.XboxIsoPath!.Trim()) : settings.XboxIsoPath
+            };
+            if (string.IsNullOrWhiteSpace(local.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
+                local.SevenZip = bundled7z;
+
+            if (hasPc || hasXbox)
+            {
+                string? portAssetsDir = null;
+                if (File.Exists(Paths.Child(launcherPortFiles, PortablePortAssets.Manifest)))
+                    portAssetsDir = await PortablePortAssets.Prepare(launcherPortFiles, local, log, token);
+
+                var variantStage = Paths.Child(work, "variants-stage");
+                foreach (var id in new[] { "pc", "xbox" }.Where(id => (id == "pc" && hasPc) || (id == "xbox" && hasXbox)))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var destination = Paths.Child(pcvr.Data, "variants/" + id);
+                    var inspection = AssetVerification.InspectLocalVariant(
+                        destination, id, effectiveRepo, portAssetsDir,
+                        convertRadio: false, wantAstc: false, forceReinstall: options.ForceReinstallAssets);
+                    if (inspection.State == VariantInstallState.UpToDate)
+                    {
+                        log.Write($"PCVR variant {id} is already verified (keeping existing files).");
+                        continue;
+                    }
+
+                    string? converter = null;
+                    if (id == "xbox")
+                    {
+                        converter = profile.FindBundledXboxConverter() ?? SetupKitTools.XboxConverter(settings.Repository);
+                        local = await new FfmpegTools(local, runner, log).Resolve(token);
+                    }
+
+                    var actionOpts = new ActionOptions
+                    {
+                        Target = target,
+                        InstallPcVariant = id == "pc",
+                        InstallXboxVariant = id == "xbox",
+                        XboxIsoPath = id == "xbox" ? local.XboxIsoPath : "",
+                        AllowUnverifiedXboxIso = options.AllowUnverifiedXboxIso,
+                        ConvertRadioStations = false
+                    };
+                    var prepared = await VariantInstaller.Prepare(
+                        local, actionOpts, portAssetsDir ?? Paths.Child(effectiveRepo, "overlay/gamefiles"),
+                        runner, log, token, xboxConverter: converter, portable: true, customStagingParent: variantStage);
+                    var preparedDir = prepared[id];
+                    VariantInstaller.Validate(preparedDir, id);
+
+                    var backup = Paths.Child(pcvr.Data, "variants/.backup-" + id + "-" + Guid.NewGuid().ToString("N"));
+                    var existed = Directory.Exists(destination);
+                    if (existed) Directory.Move(destination, backup);
+                    try
+                    {
+                        Directory.Move(preparedDir, destination);
+                        if (existed) Directory.Delete(backup, recursive: true);
+                    }
+                    catch
+                    {
+                        if (existed && !Directory.Exists(destination) && Directory.Exists(backup))
+                            Directory.Move(backup, destination);
+                        throw;
+                    }
+                }
+            }
+
+            File.WriteAllText(Paths.Child(pcvr.Data, "variants/MANAGED.txt"), "Liberty City VR complete variants v1\n");
+            File.WriteAllText(Paths.Child(pcvr.Data, ".libertyvr-pcvr-data"), "Liberty City VR local Windows data v1\n");
+            if (Directory.Exists(Paths.Child(effectiveRepo, "overlay/gamefiles")))
+                Workflows.RefreshWindowsPortFiles(effectiveRepo, pcvr.Data, token);
+
+            var installedVariants = new[] { "pc", "xbox" }.Where(id => Directory.Exists(Paths.Child(pcvr.Data, "variants/" + id))).ToArray();
+            if (installedVariants.Length == 0)
+                throw new IOException("Choose your GTA III PC folder, Original Xbox ISO, or migrate an existing PCVR installation before installing PCVR.");
+
+            // Atomic swap of pcvr/app/
+            var hadApp = Directory.Exists(pcvr.Install);
+            if (hadApp) Directory.Move(pcvr.Install, previousApp);
+            try
+            {
+                Directory.Move(incomingApp, pcvr.Install);
+                if (hadApp && Directory.Exists(previousApp)) Directory.Delete(previousApp, recursive: true);
+            }
+            catch
+            {
+                if (hadApp && !Directory.Exists(pcvr.Install) && Directory.Exists(previousApp))
+                    Directory.Move(previousApp, pcvr.Install);
+                throw;
+            }
+
+            if (options.InstallTriPack)
+            {
+                await new PcvrTriPack(local, runner, log).Install(pcvr, options.TriPackArchive, validateOnly: false, token, options.ForceReinstallAssets);
+            }
+            if (options.InstallUpstate)
+            {
+                var mods = new CuratedMods(local, runner, log);
+                var status = await PcvrMods.InstallOrRepair(pcvr, CuratedMods.Upstate,
+                    () => mods.Prepare(CuratedMods.Upstate, options.UpstateArchive ?? "", token),
+                    options.ForceReinstallAssets, log, token);
+                if (!status.Enabled) throw new IOException("Could not enable Upstate Liberty.");
+            }
+
+            log.Write($"Installed Liberty City VR PCVR {tag} into {pcvr.Install}.");
+            return tag;
+        }
+        finally
+        {
+            if (Directory.Exists(work))
+            {
+                try { Directory.Delete(work, recursive: true); } catch (IOException) { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Non-destructively copies saves, personal configs, validated PC/Xbox variants, and curated mods
+    /// from an older PCVR installation folder into &lt;InstallRoot&gt;/pcvr/{data,user}.
+    /// The original installation folder is never modified.
+    /// </summary>
+    public static LegacyPcvrMigrationResult MigrateLegacyPcvrIntoInstalled(
+        ResolvedLauncherProfile profile,
+        string legacySourcePath,
+        PrivateLog log,
+        CancellationToken token)
+    {
+        if (!profile.IsInstalled || string.IsNullOrWhiteSpace(profile.InstallRoot) || profile.PortablePcvrPaths is not { } dest)
+            throw new InvalidOperationException("PCVR migration requires an Installed Launcher profile.");
+        if (string.IsNullOrWhiteSpace(legacySourcePath) || !Directory.Exists(legacySourcePath))
+            throw new IOException("Choose an existing PCVR installation folder to migrate from.");
+
+        var source = Path.GetFullPath(legacySourcePath.Trim());
+        Paths.NoLinks(source);
+        if (Paths.Within(profile.InstallRoot, source) || Paths.Within(source, profile.InstallRoot))
+            throw new IOException("Choose a legacy PCVR installation outside the current install folder.");
+
+        PcvrMods.RequireStopped();
+
+        // Support legacy portable root (<Old>/app, <Old>/data, <Old>/user), pcvr/ root, or app/ directly.
+        string sourceData;
+        string sourceUser;
+        if (Directory.Exists(Path.Combine(source, "data")) && Directory.Exists(Path.Combine(source, "user")))
+        {
+            sourceData = Paths.Child(source, "data");
+            sourceUser = Paths.Child(source, "user");
+        }
+        else if (Directory.Exists(Path.Combine(source, "pcvr", "data")) && Directory.Exists(Path.Combine(source, "pcvr", "user")))
+        {
+            sourceData = Paths.Child(source, "pcvr/data");
+            sourceUser = Paths.Child(source, "pcvr/user");
+        }
+        else
+        {
+            var appDir = Directory.Exists(Path.Combine(source, "app")) ? Paths.Child(source, "app") : source;
+            var paths = PcvrBuilds.ReadPaths(appDir);
+            sourceData = paths.Data;
+            sourceUser = paths.User;
+        }
+
+        Paths.NoLinks(sourceData);
+        Paths.NoLinks(sourceUser);
+        if (!new[] { "pc", "xbox" }.Any(id => Directory.Exists(Paths.Child(sourceData, "variants/" + id))))
+            throw new IOException("The selected folder does not contain managed PC or Original Xbox asset variants.");
+
+        Directory.CreateDirectory(dest.Data);
+        Directory.CreateDirectory(Paths.Child(dest.Data, "variants"));
+        Directory.CreateDirectory(dest.User);
+        Directory.CreateDirectory(Paths.Child(dest.User, "configs"));
+        Directory.CreateDirectory(Paths.Child(dest.User, "userfiles"));
+        Directory.CreateDirectory(Paths.Child(dest.User, "logs"));
+
+        var copiedVariants = 0;
+        foreach (var id in new[] { "pc", "xbox" })
+        {
+            var srcVariant = Paths.Child(sourceData, "variants/" + id);
+            if (!Directory.Exists(srcVariant)) continue;
+            VariantInstaller.Validate(srcVariant, id);
+            var dstVariant = Paths.Child(dest.Data, "variants/" + id);
+            if (Directory.Exists(dstVariant)) Directory.Delete(dstVariant, recursive: true);
+            Paths.CopyTree(srcVariant, dstVariant, token);
+            copiedVariants++;
+        }
+
+        File.WriteAllText(Paths.Child(dest.Data, "variants/MANAGED.txt"), "Liberty City VR complete variants v1\n");
+        File.WriteAllText(Paths.Child(dest.Data, ".libertyvr-pcvr-data"), "Liberty City VR local Windows data v1\n");
+
+        var copiedTriPack = false;
+        var triPackRel = "mods/" + PcvrTriPack.Id;
+        if (PcvrTriPack.IsInstalled(sourceData))
+        {
+            var dstTri = Paths.Child(dest.Data, triPackRel);
+            if (Directory.Exists(dstTri)) Directory.Delete(dstTri, recursive: true);
+            Paths.CopyTree(Paths.Child(sourceData, triPackRel), dstTri, token);
+            copiedTriPack = true;
+        }
+
+        var copiedUpstate = false;
+        var upstateRel = "mods/" + CuratedMods.Upstate.Id;
+        var srcUpstate = Paths.Child(sourceData, upstateRel);
+        if (Directory.Exists(srcUpstate))
+        {
+            CuratedMods.ValidatePackage(srcUpstate, CuratedMods.Upstate);
+            var dstUpstate = Paths.Child(dest.Data, upstateRel);
+            if (Directory.Exists(dstUpstate)) Directory.Delete(dstUpstate, recursive: true);
+            Paths.CopyTree(srcUpstate, dstUpstate, token);
+            var marker = Paths.Child(sourceData, upstateRel + ".enabled");
+            if (File.Exists(marker))
+                File.Copy(marker, Paths.Child(dest.Data, upstateRel + ".enabled"), overwrite: true);
+            copiedUpstate = true;
+        }
+
+        var copiedSaves = false;
+        var srcSaves = Paths.Child(sourceUser, "userfiles");
+        if (Directory.Exists(srcSaves) && Directory.EnumerateFileSystemEntries(srcSaves).Any())
+        {
+            Paths.CopyTree(srcSaves, Paths.Child(dest.User, "userfiles"), token);
+            copiedSaves = true;
+        }
+
+        var destConfigs = Paths.Child(dest.User, "configs");
+        foreach (var name in PortablePcvrSetup.PersonalConfigs)
+        {
+            var configured = Paths.Child(sourceUser, "configs/" + name);
+            var legacyRoot = Paths.Child(sourceUser, name);
+            var dataFallback = Paths.Child(sourceData, name);
+            var srcFile = File.Exists(configured) ? configured : File.Exists(legacyRoot) ? legacyRoot : File.Exists(dataFallback) ? dataFallback : null;
+            if (srcFile is not null)
+                IniMerge.MigratePersonalFile(srcFile, Paths.Child(destConfigs, name), mergeIfBothExist: name == "vr_settings.ini");
+        }
+
+        log.Write($"Migrated {copiedVariants} variant(s), saves={(copiedSaves ? "yes" : "none")}, Upstate={(copiedUpstate ? "yes" : "no")}, Tri-Pack={(copiedTriPack ? "yes" : "no")} from legacy PCVR install.");
+        return new LegacyPcvrMigrationResult(copiedVariants, copiedSaves, copiedUpstate, copiedTriPack);
+    }
+
+    /// <summary>
+    /// Downloads a verified release archive + .sha256 from GitHub and applies it to an Installed or Portable PCVR install.
     /// </summary>
     public static async Task<PortableUpdateApplyResult> DownloadAndApplyUpdateAsync(
         ResolvedLauncherProfile profile,
@@ -333,8 +788,8 @@ public static class PcvrPortableUpdater
         CancellationToken token,
         bool applyLauncherImmediately = false)
     {
-        if (!profile.IsPcvrPortable || string.IsNullOrWhiteSpace(profile.InstallRoot))
-            throw new InvalidOperationException("Portable self-update is only available in Portable PCVR mode.");
+        if ((!profile.IsPcvrPortable && !profile.IsInstalled) || string.IsNullOrWhiteSpace(profile.InstallRoot))
+            throw new InvalidOperationException("Self-update is only available in Installed or Portable PCVR mode.");
         if (string.IsNullOrWhiteSpace(release.ArchiveUrl) || string.IsNullOrWhiteSpace(release.Sha256Url))
             throw new IOException($"Release {release.Tag} does not publish a downloadable PCVR archive with a .sha256 checksum. Open the GitHub Releases page to download manually.");
 
@@ -361,7 +816,9 @@ public static class PcvrPortableUpdater
                 runner,
                 log,
                 token,
-                applyLauncherImmediately);
+                applyLauncherImmediately,
+                isInstalledLayout: profile.IsInstalled,
+                initialTarget: profile.InitialTarget);
         }
         finally
         {
@@ -373,9 +830,10 @@ public static class PcvrPortableUpdater
     }
 
     /// <summary>
-    /// Applies a verified local PCVR update archive (lightweight -update OR full Setup kit) to installRoot.
-    /// Atomically replaces app/, refreshes port overlay files inside existing data/variants/*, preserves all
-    /// user game data, mods, saves, and configs, and stages (or immediately applies) the updated launcher/.
+    /// Applies a verified local PCVR release/update archive to installRoot.
+    /// Atomically replaces app/ (if installed), refreshes port overlay files inside existing variants,
+    /// preserves all user game data, mods, saves, standalone workspace, and launcher configs,
+    /// and stages (or immediately applies) the updated launcher/ (and tools/bundled/ in Installed mode).
     /// </summary>
     public static async Task<PortableUpdateApplyResult> ApplyUpdateFromArchiveAsync(
         string installRoot,
@@ -386,17 +844,25 @@ public static class PcvrPortableUpdater
         ICommandRunner runner,
         PrivateLog log,
         CancellationToken token,
-        bool applyLauncherImmediately = false)
+        bool applyLauncherImmediately = false,
+        bool? isInstalledLayout = null,
+        string? initialTarget = null)
     {
         Paths.NoLinks(installRoot);
         ReleaseInstallers.VerifySha256File(archivePath, sha256Path);
         PcvrMods.RequireStopped();
 
-        var liveApp = Paths.Child(installRoot, "app");
-        var liveData = Paths.Child(installRoot, "data");
-        var liveUser = Paths.Child(installRoot, "user");
         var liveLauncher = Paths.Child(installRoot, "launcher");
-        if (!PortablePcvrSetup.OwnsApp(liveApp, target))
+        var installedMode = isInstalledLayout ??
+            (File.Exists(Path.Combine(liveLauncher, LauncherProfile.FileName)) &&
+             LauncherProfiles.Load(liveLauncher).IsInstalled);
+
+        var liveApp = installedMode ? Paths.Child(installRoot, "pcvr/app") : Paths.Child(installRoot, "app");
+        var liveData = installedMode ? Paths.Child(installRoot, "pcvr/data") : Paths.Child(installRoot, "data");
+        var liveUser = installedMode ? Paths.Child(installRoot, "pcvr/user") : Paths.Child(installRoot, "user");
+        var hasExistingPcvrApp = PortablePcvrSetup.OwnsApp(liveApp, target);
+
+        if (!installedMode && !hasExistingPcvrApp)
             throw new IOException("Target folder is not a recognized portable PCVR installation for this platform.");
 
         var work = Paths.Child(installRoot, "tools/.update-apply-" + Guid.NewGuid().ToString("N"));
@@ -408,117 +874,115 @@ public static class PcvrPortableUpdater
         try
         {
             log.Write("Extracting verified update archive…");
-            if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            {
-                Toolchain.ExtractZip(archivePath, extractDir, token);
-            }
-            else if (archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase))
-            {
-                var tar = Paths.FindExecutable("tar") ?? throw new IOException("Install tar to unpack Linux PCVR updates.");
-                await runner.Run(tar, ["-xzf", archivePath, "-C", extractDir], token: token);
-            }
-            else
-            {
-                throw new InvalidDataException("Unsupported update archive format: " + Path.GetFileName(archivePath));
-            }
+            await ExtractArchiveAsync(archivePath, extractDir, runner, token);
 
-            // Locate update root (supports both lightweight Liberty-City-VR-Update and full Setup kit fallback)
-            var lightRoot = Paths.Child(extractDir, UpdateFolderName);
-            var fullRoot = Paths.Child(extractDir, ReleaseInstallers.KitFolderName);
-            string extractedApp;
-            string? extractedLauncher;
-            string? extractedPortOverlay = null;
-            var rid = ReleaseInstallers.Rid(target);
+            var layout = ResolveExtractedLayout(extractDir, target);
+            var appUpdated = false;
 
-            if (Directory.Exists(lightRoot))
+            if (hasExistingPcvrApp)
             {
-                if (Directory.Exists(Path.Combine(lightRoot, "data")) || Directory.Exists(Path.Combine(lightRoot, "user")))
-                    throw new InvalidDataException("Update archive must not contain data/ or user/ folders.");
-                extractedApp = Paths.Child(lightRoot, "app");
-                extractedLauncher = Paths.Child(lightRoot, "launcher");
-                var candidatePort = Paths.Child(lightRoot, "launcher/port-files/overlay/gamefiles");
-                if (Directory.Exists(candidatePort)) extractedPortOverlay = candidatePort;
-            }
-            else if (Directory.Exists(fullRoot))
-            {
-                extractedApp = Paths.Child(fullRoot, $"PCVR/{rid}/app");
-                extractedLauncher = Paths.Child(fullRoot, "Setup");
-                var candidatePort = Paths.Child(fullRoot, "overlay/gamefiles");
-                if (Directory.Exists(candidatePort)) extractedPortOverlay = candidatePort;
-            }
-            else
-            {
-                throw new InvalidDataException("Unrecognized PCVR update archive layout.");
-            }
+                // Stage & validate incoming app/
+                PcvrBuilds.CopyPackage(layout.AppDir, incomingApp, token);
+                PcvrBuilds.WritePaths(incomingApp, liveApp, liveData, liveUser);
+                File.WriteAllText(Paths.Child(incomingApp, ".portable-pcvr"), target.ToString());
+                File.WriteAllText(Paths.Child(incomingApp, ".release-tag"), tag + "\n", Encoding.ASCII);
+                File.WriteAllText(Paths.Child(incomingApp, PcvrBuilds.Identity), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+                PortablePcvrSetup.ValidateApp(incomingApp, target);
 
-            // Stage & validate incoming app/
-            PcvrBuilds.CopyPackage(extractedApp, incomingApp, token);
-            PcvrBuilds.WritePaths(incomingApp, liveApp, liveData, liveUser);
-            File.WriteAllText(Paths.Child(incomingApp, ".portable-pcvr"), target.ToString());
-            File.WriteAllText(Paths.Child(incomingApp, PcvrBuilds.Identity), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
-            PortablePcvrSetup.ValidateApp(incomingApp, target);
-
-            // Atomic swap of app/ with rollback on failure (never touches data/ or user/!)
-            log.Write("Updating portable PCVR application binaries…");
-            PcvrMods.RequireStopped();
-            Directory.Move(liveApp, previousApp);
-            try
-            {
-                Directory.Move(incomingApp, liveApp);
-            }
-            catch
-            {
-                if (!Directory.Exists(liveApp) && Directory.Exists(previousApp))
-                    Directory.Move(previousApp, liveApp);
-                throw;
-            }
-
-            // Non-destructively refresh port overlay files inside existing variants (if present)
-            if (extractedPortOverlay is not null && Directory.Exists(liveData))
-            {
-                var fakeRepo = Directory.GetParent(Directory.GetParent(extractedPortOverlay)!.FullName)!.FullName;
+                // Atomic swap of app/ with rollback on failure (never touches data/ or user/!)
+                log.Write("Updating PCVR application binaries…");
+                PcvrMods.RequireStopped();
+                Directory.Move(liveApp, previousApp);
                 try
                 {
-                    Workflows.RefreshWindowsPortFiles(fakeRepo, liveData, token);
-                    log.Write("Refreshed port overlay assets while preserving original game files, mods, and saves.");
+                    Directory.Move(incomingApp, liveApp);
                 }
-                catch (Exception ex) when (ex is IOException or InvalidDataException)
+                catch
                 {
-                    log.Write("Note: skipped optional port overlay refresh (" + ex.Message + ").");
+                    if (!Directory.Exists(liveApp) && Directory.Exists(previousApp))
+                        Directory.Move(previousApp, liveApp);
+                    throw;
+                }
+                appUpdated = true;
+
+                // Non-destructively refresh port overlay files inside existing variants (if present)
+                if (layout.PortOverlayDir is not null && Directory.Exists(liveData))
+                {
+                    var fakeRepo = Directory.GetParent(Directory.GetParent(layout.PortOverlayDir)!.FullName)!.FullName;
+                    try
+                    {
+                        Workflows.RefreshWindowsPortFiles(fakeRepo, liveData, token);
+                        log.Write("Refreshed port overlay assets while preserving original game files, mods, and saves.");
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException)
+                    {
+                        log.Write("Note: skipped optional port overlay refresh (" + ex.Message + ").");
+                    }
+                }
+            }
+
+            // Update tools/bundled/ in Installed mode if updated tools are present in the archive.
+            if (installedMode && layout.ToolsDir is not null && Directory.Exists(layout.ToolsDir))
+            {
+                var bundledDest = Paths.Child(installRoot, "tools/bundled");
+                Directory.CreateDirectory(bundledDest);
+                foreach (var file in Directory.EnumerateFiles(layout.ToolsDir, "*", SearchOption.TopDirectoryOnly))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(file);
+                    if (name.EndsWith("-src.tar.xz", StringComparison.OrdinalIgnoreCase)) continue;
+                    File.Copy(file, Paths.Child(bundledDest, name), overwrite: true);
                 }
             }
 
             // Stage updated launcher/ preserving launcher-profile.json (with bumped InstalledTag)
             string? stagedLauncherDir = null;
-            if (!string.IsNullOrWhiteSpace(extractedLauncher) && Directory.Exists(extractedLauncher))
+            if (!string.IsNullOrWhiteSpace(layout.LauncherDir) && Directory.Exists(layout.LauncherDir))
             {
                 var pendingDir = Paths.Child(installRoot, "tools/.pending-launcher-update-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(pendingDir);
-                LauncherProfiles.CopyLauncherRuntime(extractedLauncher, pendingDir, target, token);
+                LauncherProfiles.CopyLauncherRuntime(layout.LauncherDir, pendingDir, target, token);
 
-                // Copy updated tools/ and port-files/ if included inside lightweight update
-                var incomingTools = Directory.Exists(Paths.Child(extractedLauncher, "tools"))
-                    ? Paths.Child(extractedLauncher, "tools")
-                    : Directory.Exists(Paths.Child(fullRoot, $"Setup/tools/{rid}"))
-                        ? Paths.Child(fullRoot, $"Setup/tools/{rid}")
-                        : null;
-                if (incomingTools is not null)
-                    Paths.CopyTree(incomingTools, Paths.Child(pendingDir, "tools"), token);
+                if (!installedMode && layout.ToolsDir is not null && Directory.Exists(layout.ToolsDir))
+                    Paths.CopyTree(layout.ToolsDir, Paths.Child(pendingDir, "tools"), token);
 
-                var incomingPortFiles = Paths.Child(extractedLauncher, "port-files");
-                if (Directory.Exists(incomingPortFiles))
-                    Paths.CopyTree(incomingPortFiles, Paths.Child(pendingDir, "port-files"), token);
+                if (layout.PortFilesRoot is not null && Directory.Exists(layout.PortFilesRoot))
+                    Paths.CopyTree(layout.PortFilesRoot, Paths.Child(pendingDir, "port-files"), token);
+                else if (layout.PortOverlayDir is not null && Directory.Exists(layout.PortOverlayDir))
+                    Paths.CopyTree(layout.PortOverlayDir, Paths.Child(pendingDir, "port-files/overlay/gamefiles"), token);
 
-                // Write updated launcher-profile.json keeping InstallRoot=".."
-                var updatedProfile = new LauncherProfile
+                // Preserve existing launcher/config and launcher/logs during immediate swaps too.
+                if (installedMode)
                 {
-                    Mode = nameof(LauncherMode.PcvrPortable),
-                    InstallRoot = "..",
-                    Target = target.ToString(),
-                    InstalledTag = tag,
-                    ToolsDirectory = "tools",
-                    PortFilesDirectory = "port-files"
-                };
+                    var liveConfig = Path.Combine(liveLauncher, "config");
+                    if (Directory.Exists(liveConfig))
+                        Paths.CopyTree(liveConfig, Paths.Child(pendingDir, "config"), token);
+                    var liveLogs = Path.Combine(liveLauncher, "logs");
+                    if (Directory.Exists(liveLogs))
+                        Paths.CopyTree(liveLogs, Paths.Child(pendingDir, "logs"), token);
+                }
+
+                var updatedProfile = installedMode
+                    ? new LauncherProfile
+                    {
+                        Mode = nameof(LauncherMode.Installed),
+                        InstallRoot = "..",
+                        Target = target.ToString(),
+                        InitialTarget = initialTarget,
+                        Workplace = "../tools",
+                        InstalledTag = tag,
+                        ToolsDirectory = "../tools/bundled",
+                        PortFilesDirectory = "port-files"
+                    }
+                    : new LauncherProfile
+                    {
+                        Mode = nameof(LauncherMode.PcvrPortable),
+                        InstallRoot = "..",
+                        Target = target.ToString(),
+                        InstalledTag = tag,
+                        ToolsDirectory = "tools",
+                        PortFilesDirectory = "port-files"
+                    };
                 LauncherProfiles.Write(Paths.Child(pendingDir, LauncherProfile.FileName), updatedProfile);
 
                 if (applyLauncherImmediately)
@@ -536,16 +1000,16 @@ public static class PcvrPortableUpdater
                         throw;
                     }
                     LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", target, "LAUNCHER");
-                    log.Write($"Updated Liberty City VR PCVR app and launcher to {tag}.");
-                    return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: true, LauncherHandoffScheduled: false, HandoffStagedLauncherDir: null);
+                    log.Write($"Updated Liberty City VR to {tag}.");
+                    return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: appUpdated, LauncherHandoffScheduled: false, HandoffStagedLauncherDir: null);
                 }
 
                 LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", target, "LAUNCHER");
                 stagedLauncherDir = pendingDir;
-                log.Write($"PCVR app updated to {tag}; staged launcher update for restart handoff.");
+                log.Write($"Prepared update to {tag}; staged launcher update for restart handoff.");
             }
 
-            return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: true, LauncherHandoffScheduled: stagedLauncherDir is not null, HandoffStagedLauncherDir: stagedLauncherDir);
+            return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: appUpdated, LauncherHandoffScheduled: stagedLauncherDir is not null, HandoffStagedLauncherDir: stagedLauncherDir);
         }
         finally
         {
@@ -553,6 +1017,111 @@ public static class PcvrPortableUpdater
             {
                 try { Directory.Delete(work, recursive: true); } catch (IOException) { }
             }
+        }
+    }
+
+    private sealed record ExtractedArchiveLayout(
+        string AppDir,
+        string? LauncherDir,
+        string? ToolsDir,
+        string? PortFilesRoot,
+        string? PortOverlayDir,
+        string? PortAssetsManifestPath,
+        string? ManifestTag);
+
+    private static async Task ExtractArchiveAsync(string archivePath, string extractDir, ICommandRunner runner, CancellationToken token)
+    {
+        if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            Toolchain.ExtractZip(archivePath, extractDir, token);
+        }
+        else if (archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+                 archivePath.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
+        {
+            var tar = Paths.FindExecutable("tar") ?? throw new IOException("Install tar to unpack Linux PCVR archives.");
+            await runner.Run(tar, ["-xzf", archivePath, "-C", extractDir], token: token);
+        }
+        else
+        {
+            throw new InvalidDataException("Unsupported PCVR archive format: " + Path.GetFileName(archivePath));
+        }
+    }
+
+    private static ExtractedArchiveLayout ResolveExtractedLayout(string extractDir, GameTarget target)
+    {
+        var pcvrRoot = Paths.Child(extractDir, PcvrReleaseFolderName);
+        var lightRoot = Paths.Child(extractDir, UpdateFolderName);
+        var fullRoot = Paths.Child(extractDir, ReleaseInstallers.KitFolderName);
+        var rid = ReleaseInstallers.Rid(target);
+
+        var structuredRoot = Directory.Exists(pcvrRoot) ? pcvrRoot
+            : Directory.Exists(lightRoot) ? lightRoot
+            : null;
+        if (structuredRoot is not null)
+        {
+            if (Directory.Exists(Path.Combine(structuredRoot, "data")) || Directory.Exists(Path.Combine(structuredRoot, "user")))
+                throw new InvalidDataException("PCVR release archive must not contain data/ or user/ folders.");
+
+            var extractedApp = Paths.Child(structuredRoot, "app");
+            var extractedLauncher = Paths.Child(structuredRoot, "launcher");
+            var portRoot = Paths.Child(extractedLauncher, "port-files");
+            var overlayDir = Paths.Child(portRoot, "overlay/gamefiles");
+            var manifestAsset = Paths.Child(portRoot, PortablePortAssets.Manifest);
+            var toolsDir = Paths.Child(extractedLauncher, "tools");
+
+            string? manifestTag = null;
+            foreach (var manifestFile in new[] { PcvrReleaseManifestFileName, ManifestFileName })
+            {
+                var candidate = Path.Combine(structuredRoot, manifestFile);
+                if (!File.Exists(candidate)) continue;
+                try
+                {
+                    manifestTag = JsonSerializer.Deserialize<PortableUpdateManifest>(File.ReadAllText(candidate), JsonOptions)?.Tag;
+                    if (!string.IsNullOrWhiteSpace(manifestTag)) break;
+                }
+                catch (JsonException) { }
+            }
+
+            return new ExtractedArchiveLayout(
+                AppDir: extractedApp,
+                LauncherDir: Directory.Exists(extractedLauncher) ? extractedLauncher : null,
+                ToolsDir: Directory.Exists(toolsDir) ? toolsDir : null,
+                PortFilesRoot: Directory.Exists(portRoot) ? portRoot : null,
+                PortOverlayDir: Directory.Exists(overlayDir) ? overlayDir : null,
+                PortAssetsManifestPath: File.Exists(manifestAsset) ? manifestAsset : null,
+                ManifestTag: manifestTag);
+        }
+
+        if (Directory.Exists(fullRoot))
+        {
+            var extractedApp = Paths.Child(fullRoot, $"PCVR/{rid}/app");
+            var extractedLauncher = Paths.Child(fullRoot, "Setup");
+            var overlayDir = Paths.Child(fullRoot, "overlay/gamefiles");
+            var manifestAsset = Paths.Child(fullRoot, $"PCVR/{rid}/{PortablePortAssets.Manifest}");
+            var toolsDir = Paths.Child(fullRoot, $"Setup/tools/{rid}");
+            return new ExtractedArchiveLayout(
+                AppDir: extractedApp,
+                LauncherDir: Directory.Exists(extractedLauncher) ? extractedLauncher : null,
+                ToolsDir: Directory.Exists(toolsDir) ? toolsDir : null,
+                PortFilesRoot: null,
+                PortOverlayDir: Directory.Exists(overlayDir) ? overlayDir : null,
+                PortAssetsManifestPath: File.Exists(manifestAsset) ? manifestAsset : null,
+                ManifestTag: null);
+        }
+
+        throw new InvalidDataException("Unrecognized PCVR release archive layout.");
+    }
+
+    private static bool VerifySha256Quiet(string archivePath, string sha256Path)
+    {
+        try
+        {
+            ReleaseInstallers.VerifySha256File(archivePath, sha256Path);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -586,6 +1155,14 @@ public static class PcvrPortableUpdater
                     if exist "{backupLauncher}" move /Y "{backupLauncher}" "{liveLauncher}" >NUL
                     exit /b 1
                 )
+                if exist "{backupLauncher}\config" (
+                    if exist "{liveLauncher}\config" rmdir /S /Q "{liveLauncher}\config" >NUL
+                    move /Y "{backupLauncher}\config" "{liveLauncher}\config" >NUL
+                )
+                if exist "{backupLauncher}\logs" (
+                    if exist "{liveLauncher}\logs" rmdir /S /Q "{liveLauncher}\logs" >NUL
+                    move /Y "{backupLauncher}\logs" "{liveLauncher}\logs" >NUL
+                )
                 if exist "{backupLauncher}" rmdir /S /Q "{backupLauncher}" >NUL
                 start "" "{exePath}"
                 del "%~f0"
@@ -607,6 +1184,8 @@ public static class PcvrPortableUpdater
                 "sleep 0.5\n" +
                 $"if [ -d {QuestDevice.Quote(liveLauncher)} ]; then mv {QuestDevice.Quote(liveLauncher)} {QuestDevice.Quote(backupLauncher)}; fi\n" +
                 $"if mv {QuestDevice.Quote(stagedLauncherDir)} {QuestDevice.Quote(liveLauncher)}; then\n" +
+                $"  if [ -d {QuestDevice.Quote(Path.Combine(backupLauncher, "config"))} ]; then rm -rf {QuestDevice.Quote(Path.Combine(liveLauncher, "config"))} && mv {QuestDevice.Quote(Path.Combine(backupLauncher, "config"))} {QuestDevice.Quote(Path.Combine(liveLauncher, "config"))}; fi\n" +
+                $"  if [ -d {QuestDevice.Quote(Path.Combine(backupLauncher, "logs"))} ]; then rm -rf {QuestDevice.Quote(Path.Combine(liveLauncher, "logs"))} && mv {QuestDevice.Quote(Path.Combine(backupLauncher, "logs"))} {QuestDevice.Quote(Path.Combine(liveLauncher, "logs"))}; fi\n" +
                 $"  rm -rf {QuestDevice.Quote(backupLauncher)}\n" +
                 $"  chmod +x {QuestDevice.Quote(exePath)}\n" +
                 $"  nohup {QuestDevice.Quote(exePath)} >/dev/null 2>&1 &\n" +

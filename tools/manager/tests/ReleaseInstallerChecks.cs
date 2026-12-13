@@ -342,9 +342,9 @@ internal static class ReleaseInstallerChecks
             Require(okResult.ArchivePath.EndsWith("Liberty-City-VR-v0.9.6-Linux-PCVR-x64-experimental.tar.gz"));
             Require(File.Exists(okResult.ArchivePath) && File.Exists(okResult.Sha256Path));
             ReleaseInstallers.VerifySha256File(okResult.ArchivePath, okResult.Sha256Path);
-            Require(okResult.UpdateArchivePath is not null && okResult.UpdateArchivePath.EndsWith("Liberty-City-VR-v0.9.6-Linux-PCVR-x64-update.tar.gz"));
-            Require(File.Exists(okResult.UpdateArchivePath) && File.Exists(okResult.UpdateSha256Path!));
-            ReleaseInstallers.VerifySha256File(okResult.UpdateArchivePath!, okResult.UpdateSha256Path!);
+            Require(okResult.SetupExecutablePath is not null && okResult.SetupExecutablePath.EndsWith("Liberty-City-VR-Setup-v0.9.6-linux-x64"));
+            Require(File.Exists(okResult.SetupExecutablePath) && File.Exists(okResult.SetupSha256Path!));
+            ReleaseInstallers.VerifySha256File(okResult.SetupExecutablePath!, okResult.SetupSha256Path!);
             Require(okRunner.CapturedRequestJson is not null);
             var parsed = JsonSerializer.Deserialize<ReleaseInstallerRequest>(okRunner.CapturedRequestJson!)!;
             Require(parsed.ReleaseTag == "v0.9.6" && parsed.Revision == "0123456789abcdef" && parsed.Workplace == "/home/tester/MyLCVR" && parsed.UsePersistentDesktopDeps && parsed.IncludeUpdateArchive && !parsed.UpdateOnly);
@@ -496,19 +496,16 @@ internal static class ReleaseInstallerChecks
             {
                 Directory.CreateDirectory(outputDirectory);
                 var req = CapturedRequestJson is not null ? JsonSerializer.Deserialize<ReleaseInstallerRequest>(CapturedRequestJson) : null;
+                var archive = Path.Combine(outputDirectory, ReleaseInstallers.ArchiveName(tag, GameTarget.LinuxPcvr));
+                File.WriteAllText(archive, "synthetic linux tar.gz");
+                var hash = Digests.Sha256(archive).ToLowerInvariant();
+                File.WriteAllText(archive + ".sha256", ReleaseInstallers.FormatSha256Line(hash, Path.GetFileName(archive)), Encoding.ASCII);
                 if (req is null || !req.UpdateOnly)
                 {
-                    var archive = Path.Combine(outputDirectory, ReleaseInstallers.ArchiveName(tag, GameTarget.LinuxPcvr));
-                    File.WriteAllText(archive, "synthetic linux tar.gz");
-                    var hash = Digests.Sha256(archive).ToLowerInvariant();
-                    File.WriteAllText(archive + ".sha256", ReleaseInstallers.FormatSha256Line(hash, Path.GetFileName(archive)), Encoding.ASCII);
-                }
-                if (req is null || req.IncludeUpdateArchive || req.UpdateOnly)
-                {
-                    var updateArchive = Path.Combine(outputDirectory, PcvrPortableUpdater.UpdateArchiveName(tag, GameTarget.LinuxPcvr));
-                    File.WriteAllText(updateArchive, "synthetic linux update tar.gz");
-                    var updateHash = Digests.Sha256(updateArchive).ToLowerInvariant();
-                    File.WriteAllText(updateArchive + ".sha256", ReleaseInstallers.FormatSha256Line(updateHash, Path.GetFileName(updateArchive)), Encoding.ASCII);
+                    var setupExe = Path.Combine(outputDirectory, ReleaseInstallers.SetupExecutableName(tag, GameTarget.LinuxPcvr));
+                    File.WriteAllText(setupExe, "synthetic linux single-file setup");
+                    var setupHash = Digests.Sha256(setupExe).ToLowerInvariant();
+                    File.WriteAllText(setupExe + ".sha256", ReleaseInstallers.FormatSha256Line(setupHash, Path.GetFileName(setupExe)), Encoding.ASCII);
                 }
                 return Task.FromResult(new CommandResult(0, "Created release installer\n"));
             }

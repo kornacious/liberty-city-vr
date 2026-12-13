@@ -121,10 +121,14 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
     public async Task<MusicLibrarySnapshot> MusicLibrary(CancellationToken token) => await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset and press Refresh."), settings, log).Read(token);
 
     public Task Build(ActionOptions options, bool updateOnly, CancellationToken token) =>
-        Build(options, updateOnly, token, null);
+        Build(options, updateOnly, token, install: null);
+
+    public Task Build(ActionOptions options, bool updateOnly, CancellationToken token, StandaloneWorkspacePaths? standalonePaths, string? xboxConverter = null) =>
+        Build(options, updateOnly, token, install: null, xboxConverter: xboxConverter, standalonePaths: standalonePaths);
 
     internal async Task Build(ActionOptions options, bool updateOnly, CancellationToken token, InstallRun? install,
-        string? xboxConverter = null, string? preparedUpstate = null, bool installUpstate = false, string? upstateArchive = null)
+        string? xboxConverter = null, string? preparedUpstate = null, bool installUpstate = false, string? upstateArchive = null,
+        StandaloneWorkspacePaths? standalonePaths = null)
     {
         if (options.Target != GameTarget.Quest) throw new InvalidDataException("The updater builds Quest only. Select Windows PCVR under Build and install for desktop updates.");
         if (updateOnly && File.Exists(Path.Combine(settings.Repository, "tools/update-required-assets.txt")))
@@ -150,11 +154,28 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
         await tools.EnsureJava(token);
         await tools.EnsureSdk(options.AcceptSdkLicenses, token);
         var git = await tools.Git(token);
-        var source = await tools.Re3(token);
-        var assembled = Path.Combine(settings.Workplace, "liberty-city-vr-build");
-        if (Directory.Exists(assembled) || File.Exists(assembled)) assembled += "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6];
-        install?.Report(InstallStage.CheckingSetup, detail: "Assembling private Quest source…");
-        log.Write("Assembling private Quest source. Previous build directories are preserved.");
+        var source = await tools.Re3(token, standalonePaths?.Re3Directory);
+        string assembled;
+        if (standalonePaths is not null)
+        {
+            Directory.CreateDirectory(standalonePaths.Root);
+            assembled = standalonePaths.BuildDirectory;
+            if (Directory.Exists(assembled))
+            {
+                Paths.NoLinks(assembled);
+                log.Write("Cleaning previous standalone build directory…");
+                Directory.Delete(assembled, recursive: true);
+            }
+            install?.Report(InstallStage.CheckingSetup, detail: "Assembling standalone source tree…");
+            log.Write("Assembling standalone source in " + assembled + ".");
+        }
+        else
+        {
+            assembled = Path.Combine(settings.Workplace, "liberty-city-vr-build");
+            if (Directory.Exists(assembled) || File.Exists(assembled)) assembled += "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6];
+            install?.Report(InstallStage.CheckingSetup, detail: "Assembling private Quest source…");
+            log.Write("Assembling private Quest source. Previous build directories are preserved.");
+        }
         await Assemble(settings.Repository, source, assembled, git, runner, log, token);
         var portFiles = Path.Combine(assembled, "gamefiles");
 
@@ -203,28 +224,47 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
                     PcvrPrepareData = false,
                     InstallXboxVariant = id == "xbox"
                 };
-                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, astcEncoder, xboxConverter);
+                var customStaging = standalonePaths is not null
+                    ? Paths.Child(standalonePaths.StagingDirectory, "variants")
+                    : null;
+                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, astcEncoder, xboxConverter, customStagingParent: customStaging);
                 variants[id] = prepared[id];
             }
         }
 
         var gradle = await tools.Gradle(token);
         var variant = options.Release ? "release" : "debug";
-        install?.Report(InstallStage.BuildingGame, detail: options.EnableStandaloneUpdateCheck
-            ? "Compiling and packaging standalone APK (with update check)…"
-            : "Compiling and packaging standalone APK…");
+        install?.Report(InstallStage.BuildingGame, detail: "Compiling and packaging standalone APK…");
         await runner.Run(tools.Java, ["-Xmx64m", "-Xms64m", "-Dorg.gradle.appname=gradle", "-classpath",
             Path.Combine(gradle, "lib/gradle-gradle-cli-main-8.13.jar"), "org.gradle.launcher.GradleMain",
             ":app:assemble" + (options.Release ? "Release" : "Debug"),
-            "-PlibertyvrUpdateCheck=" + (options.EnableStandaloneUpdateCheck ? "true" : "false"),
             "--no-daemon"], Path.Combine(assembled, "android"), token: token);
         var apk = Path.Combine(assembled, $"android/app/build/outputs/apk/{variant}/app-{variant}.apk");
         if (!File.Exists(apk)) throw new IOException("Build did not produce the expected signed APK. Configure release signing for release builds.");
         if (preparedUpstate is not null || installUpstate) RequireUpstateApk(apk);
+        var apkSha256 = Digests.Sha256(apk);
+        if (standalonePaths is not null)
+        {
+            Directory.CreateDirectory(standalonePaths.ApksDirectory);
+            var tagPart = string.IsNullOrWhiteSpace(sourceVersionName) ? "build" : "v" + sourceVersionName.TrimStart('v', 'V');
+            var publishedApkName = $"LibertyCityVR-{tagPart}-{variant}.apk";
+            var publishedApk = Paths.Child(standalonePaths.ApksDirectory, publishedApkName);
+            foreach (var old in Directory.EnumerateFiles(standalonePaths.ApksDirectory, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (!string.Equals(Path.GetFullPath(old), Path.GetFullPath(publishedApk), Paths.Comparison) &&
+                    !string.Equals(Path.GetFullPath(old), Path.GetFullPath(publishedApk + ".sha256"), Paths.Comparison))
+                {
+                    try { File.Delete(old); } catch (IOException) { }
+                }
+            }
+            File.Copy(apk, publishedApk, overwrite: true);
+            File.WriteAllText(publishedApk + ".sha256", ReleaseInstallers.FormatSha256Line(apkSha256, publishedApkName), System.Text.Encoding.ASCII);
+            apk = publishedApk;
+        }
         LastApk = apk;
         if (install is not null) install.Built = true;
         log.Write("APK: " + apk);
-        log.Write("APK SHA256: " + Digests.Sha256(apk));
+        log.Write("APK SHA256: " + apkSha256);
         if (options.BuildOnly) { log.Write("Build complete. Installation disabled by Build only."); return; }
         install?.Report(InstallStage.ConnectingHeadset, detail: "Waiting for an authorized Quest or Pico headset…");
         var device = earlyDevice ?? await DiscoverQuestDevice(token, allowQuest2: true, allowPico4: true);
