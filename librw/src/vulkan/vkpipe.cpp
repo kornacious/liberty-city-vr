@@ -511,6 +511,7 @@ struct ArrayGeometry {
 	size_t bytes=0;
 	uint64 generation=0;
 	uint32 first=0;
+	bool dual=false;
 	std::vector<ArrayMaterial> materials;
 	std::vector<uint8> payload;
 };
@@ -872,8 +873,31 @@ static bool arrayMeshTexture(const InstanceData &mesh,StaticArrayTexture &out)
 	   MatFX::get(material) || !isfinite(material->surfaceProps.ambient) ||
 	   !isfinite(material->surfaceProps.diffuse)) return false;
 	auto *texture=material->texture;
+	if(gvk.neoEnabled && findNeoGlossRaster(texture) != nil) return false;
 	return getStaticArrayTexture(texture->raster,texture->getFilter(),
 	                             texture->getAddressU(),texture->getAddressV(),out);
+}
+
+static bool arrayMeshTextureDual(const Geometry *geometry,const InstanceData &mesh,
+                                 StaticArrayTexture &out,Raster *&outLightmap)
+{
+	if(!gvk.neoEnabled || geometry->numTexCoordSets<=1) return false;
+	const Material *material=mesh.material;
+	if(!mesh.numIndex || mesh.numIndex%3 || mesh.vertexAlpha ||
+	   !material || material->color.alpha!=255 || !material->texture ||
+	   !isfinite(material->surfaceProps.ambient) ||
+	   !isfinite(material->surfaceProps.diffuse)) return false;
+	MatFX *fx=MatFX::get(material);
+	if(!fx || fx->getEffects(material)!=MatFX::DUAL) return false;
+	Texture *dualTex=fx->getDualTexture();
+	if(!dualTex || !dualTex->raster) return false;
+	auto *texture=material->texture;
+	if(findNeoGlossRaster(texture) != nil) return false;
+	if(!getStaticArrayTexture(texture->raster,texture->getFilter(),
+	                          texture->getAddressU(),texture->getAddressV(),out))
+		return false;
+	outLightmap=dualTex->raster;
+	return true;
 }
 
 static bool equalArrayMaterial(const ArrayMaterial &a,const ArrayMaterial &b)
@@ -933,6 +957,7 @@ static StaticArrayBatch::Result buildStaticArrayGeometry(InstanceDataHeader *hea
 	}
 	ArrayGeometry replacement;
 	replacement.first=first;
+	replacement.dual=false;
 	replacement.indexOffset=vertices.size()*sizeof(WorldArrayVertex);
 	replacement.bytes=size_t(replacement.indexOffset)+indices.size()*sizeof(uint32);
 	replacement.materials.assign(materials,materials+count);
@@ -1340,7 +1365,7 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 		header->arrayBatches=batchesPtr;
 	}
 	auto &batches=*batchesPtr;
-	const auto found=std::find_if(batches.begin(),batches.end(),[first](const ArrayGeometry &item){return item.first==first;});
+	const auto found=std::find_if(batches.begin(),batches.end(),[first](const ArrayGeometry &item){return !item.dual && item.first==first;});
 	ArrayGeometry created;
 	ArrayGeometry *batch=found==batches.end()?&created:&*found;
 	if(batch==&created) batches.reserve(batches.size()+1);
@@ -1364,6 +1389,181 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	                 available==1 && duplicates!=0,baseLayer.pageIndex,textures[0].samplerKey,
 	                 available==1 && baseLayer.adjacentAdmitted});
 	if(available>1) gStaticArrayStats.duplicateMergedLayers+=duplicates;
+	++gStaticArrayStats.batches;
+	if(available<count) ++gStaticArrayStats.shortenedBatches;
+	gStaticArrayStats.savedDraws+=available-1;
+	gStaticArrayStats.indices+=elements;
+	return available;
+}
+
+static StaticArrayBatch::Result buildStaticArrayDualGeometry(InstanceDataHeader *header,uint32 first,
+                                     const ArrayMaterial *materials,unsigned count,
+                                     uint32 elements,ArrayGeometry &batch)
+{
+	using Result=StaticArrayBatch::Result;
+	const size_t maxBytes=size_t(elements)*(sizeof(WorldArrayDualVertex)+sizeof(uint32));
+	if(maxBytes>ArrayGeometryUploadLimit-arrayGeometryUploadBytes || arrayGeometryBuildAttempts>=8)
+		return Result::GeometryBuildBudget;
+	if(header->totalNumVertex>65536) return Result::GeometryInput;
+	if(maxBytes>ArrayGeometryLimit-arrayGeometryBytes+batch.bytes) return Result::GeometryMemoryLimit;
+	++arrayGeometryBuildAttempts;
+
+	const auto *src=reinterpret_cast<const WorldVertex *>(header->vertexBuffer);
+	std::vector<WorldArrayDualVertex> vertices;
+	std::vector<uint32> indices(elements);
+	std::vector<uint32> remap(header->totalNumVertex,UINT32_MAX);
+	vertices.reserve(elements);
+	uint32 indexOffset=0;
+	for(unsigned i=0;i<count;++i){
+		const auto &mesh=header->inst[first+i];
+		const auto append=[&](uint16 original){
+			const uint32 vertexIndex=(uint32)vertices.size();
+			const WorldVertex &sv = src[original];
+			WorldPos packedPos = {};
+			WorldAttrib packedAttrib = {};
+			packWorldVertexToStreams(sv.position, sv.normal, sv.colour,
+			                         sv.texCoord, sv.texCoord1,
+			                         packedPos, packedAttrib);
+			WorldArrayDualVertex vertex = {};
+			memcpy(vertex.position, packedPos.position, sizeof(vertex.position));
+			memcpy(vertex.normal, packedAttrib.normal, sizeof(vertex.normal));
+			memcpy(vertex.colour, packedAttrib.colour, sizeof(vertex.colour));
+			memcpy(vertex.texCoord, packedAttrib.texCoord, sizeof(vertex.texCoord));
+			// MatFX::DUAL lightmap path forces material RGB to 1.0 (matching drawAtomicMeshes).
+			vertex.materialColour[0] = vertex.materialColour[1] =
+				vertex.materialColour[2] = vertex.materialColour[3] = 255;
+			vertex.surface[0] = packHalf(materials[i].surface[0]);
+			vertex.surface[1] = packHalf(materials[i].surface[1]);
+			vertex.layer = materials[i].layer;
+			vertex.texCoord1[0] = packedAttrib.texCoord1[0];
+			vertex.texCoord1[1] = packedAttrib.texCoord1[1];
+			vertices.push_back(vertex);
+			return vertexIndex;
+		};
+		if(!StaticArrayBatch::RemapRange(header->indexBuffer+mesh.offset/2,mesh.numIndex,
+		                               remap.data(),header->totalNumVertex,(uint32)vertices.size(),
+		                               indices.data()+indexOffset,append)) return Result::GeometryInput;
+		indexOffset+=mesh.numIndex;
+	}
+	ArrayGeometry replacement;
+	replacement.first=first;
+	replacement.dual=true;
+	replacement.indexOffset=vertices.size()*sizeof(WorldArrayDualVertex);
+	replacement.bytes=size_t(replacement.indexOffset)+indices.size()*sizeof(uint32);
+	replacement.materials.assign(materials,materials+count);
+	std::vector<uint8> upload(replacement.bytes);
+	memcpy(upload.data(),vertices.data(),size_t(replacement.indexOffset));
+	memcpy(upload.data()+replacement.indexOffset,indices.data(),indices.size()*sizeof(uint32));
+	if(!uploadStaticBuffer(upload.data(),upload.size(),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+	                       &replacement.buffer,&replacement.memory)) return Result::GeometryUpload;
+	replacement.generation=++nextArrayGeometryGeneration;
+	retireArrayGeometry(batch);
+	arrayGeometryBytes+=replacement.bytes;
+	arrayGeometryBytes-=batch.bytes;
+	arrayGeometryUploadBytes+=replacement.bytes;
+	++gStaticArrayStats.cacheBuilds;
+	batch=std::move(replacement);
+	return Result::Ready;
+}
+
+static unsigned drawStaticArrayDualBatch(const Geometry *geometry,InstanceDataHeader *header,
+                                         uint32 first,const PushConstants &push,
+                                         const StaticMeshVisibility::Frusta *frusta)
+{
+	using Result=StaticArrayBatch::Result;
+	if(!gvk.neoEnabled || first+1>=header->numMeshes || !header->vertexBuffer || !header->indexBuffer) return 0;
+	StaticArrayTexture textures[MaxArrayMeshes];
+	Raster *sharedLightmap=nil;
+	unsigned count=0;
+	uint32 elements=0;
+	for(;count<MaxArrayMeshes && first+count<header->numMeshes;++count){
+		const auto &range=header->inst[first+count];
+		Raster *lm=nil;
+		if(range.numIndex>MaxArrayIndices-elements || range.offset%2 ||
+		   range.offset/2>header->totalNumIndex ||
+		   range.numIndex>header->totalNumIndex-range.offset/2 ||
+		   (frusta && !frusta->Visible(range.visibilityBounds)) ||
+		   !arrayMeshTextureDual(geometry,range,textures[count],lm)) break;
+		if(count==0){
+			sharedLightmap=lm;
+		}else if(lm!=sharedLightmap ||
+		         textures[count].width!=textures[0].width ||
+		         textures[count].height!=textures[0].height ||
+		         textures[count].samplerKey!=textures[0].samplerKey){
+			break;
+		}
+		elements+=range.numIndex;
+	}
+	if(count<2 || !sharedLightmap) return 0;
+
+	const auto alphaFunction=gstate.alphaTestFunction;
+	gstate.alphaTestFunction=ALPHAALWAYS;
+	const VkPipeline pipeline=getPipeline(SHADER_WORLD_ARRAY_DUAL,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+	gstate.alphaTestFunction=alphaFunction;
+	if(!pipeline) return gStaticArrayStats.Fallback(Result::PipelineUnavailable);
+
+	const auto baseLayer=getStaticArrayLayer(textures[0],StaticArrayBatch::MaxPages,false,&textures[1]);
+	if(!baseLayer.page) return gStaticArrayStats.Fallback(baseLayer.result);
+
+	ArrayMaterial materials[MaxArrayMeshes];
+	elements=0;
+	unsigned available=0;
+	unsigned duplicates=0;
+	auto layerResult=Result::Ready;
+	for(;available<count;++available){
+		const auto layer=available==0?baseLayer:getStaticArrayLayer(textures[available],baseLayer.pageIndex);
+		if(!layer.page){layerResult=layer.result;break;}
+		auto &range=header->inst[first+available];
+		fillArrayMaterial(geometry,*range.material,materials[available]);
+		materials[available].colour[0]=materials[available].colour[1]=materials[available].colour[2]=1.0f;
+		materials[available].layer=layer.layer;
+		duplicates+=layer.duplicate;
+		elements+=range.numIndex;
+	}
+	if(available<2) return gStaticArrayStats.Fallback(layerResult);
+
+	auto *batchesPtr=static_cast<std::vector<ArrayGeometry> *>(header->arrayBatches);
+	if(!batchesPtr){
+		batchesPtr=&arrayGeometry[header];
+		header->arrayBatches=batchesPtr;
+	}
+	auto &batches=*batchesPtr;
+	const auto found=std::find_if(batches.begin(),batches.end(),[first](const ArrayGeometry &item){return item.dual && item.first==first;});
+	ArrayGeometry created;
+	ArrayGeometry *batch=found==batches.end()?&created:&*found;
+	if(batch==&created) batches.reserve(batches.size()+1);
+	const bool cached=batch->buffer && batch->materials.size()==available &&
+	                  std::equal(batch->materials.begin(),batch->materials.end(),materials,equalArrayMaterial);
+	const auto geometryResult=cached?Result::Ready:
+		buildStaticArrayDualGeometry(header,first,materials,available,elements,*batch);
+	if(geometryResult!=Result::Ready){
+		if(batches.empty()){
+			header->arrayBatches=nil;
+			arrayGeometry.erase(header);
+		}
+		return gStaticArrayStats.Fallback(geometryResult);
+	}
+	if(batch==&created){
+		batches.push_back(std::move(created));
+		batch=&batches.back();
+	}
+
+	flushStaticInstances();
+	const VkCommandBuffer command=gvk.frameCommands;
+	const VkPipelineLayout layout=getPipelineLayout();
+	const VkDeviceSize zero=0;
+	VkDescriptorSet lightmapSet=getTextureDescriptor(sharedLightmap);
+	bindCachedPipeline(command,pipeline);
+	bindCachedVertexBuffer0(command,batch->buffer,zero);
+	vkCmdBindIndexBuffer(command,batch->buffer,batch->indexOffset,VK_INDEX_TYPE_UINT32);
+	gvk.bindCacheIbo=VK_NULL_HANDLE;
+	bindCachedTextureSet(command,layout,baseLayer.page);
+	vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,4,1,&lightmapSet,0,nil);
+	vkCmdPushConstants(command,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);
+	profileArrayDraw(elements,gInstanceOwner);
+	vkCmdDrawIndexed(command,elements,1,0,0,0);
+
+	gStaticArrayStats.duplicateMergedLayers+=duplicates;
 	++gStaticArrayStats.batches;
 	if(available<count) ++gStaticArrayStats.shortenedBatches;
 	gStaticArrayStats.savedDraws+=available-1;
@@ -2151,23 +2351,6 @@ worldBackfaceAtomic(Atomic *atomic,Geometry *geometry,InstanceDataHeader *header
     ++gWorldBackfaceStats.rejectGeometry;return false;
 }
 
-static bool
-atomicUsesNeoEffects(const Geometry *geometry, const InstanceDataHeader *header)
-{
-	if(!gvk.neoEnabled) return false;
-	for(uint32 i = 0; i < header->numMeshes; i++){
-		Material *m = header->inst[i].material;
-		if(!m) continue;
-		MatFX *fx = MatFX::get(m);
-		if(fx && ((geometry->numTexCoordSets > 1 && fx->getEffects(m) == MatFX::DUAL) ||
-		          fx->getEffectIndex(MatFX::ENVMAP) >= 0))
-			return true;
-		if(m->texture && findNeoGlossRaster(m->texture) != nil)
-			return true;
-	}
-	return false;
-}
-
 struct DebugWireDraw {
     VkPipeline pipeline;
     VkBuffer vertices,indices;
@@ -2506,16 +2689,17 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
         atomic,geometry,header,shader,boneOffset,push.model,objectToWorld,needsAuxCapture);
 	const bool cacheBindings = shader == SHADER_WORLD && boneOffset == nil &&
 		!dynamicObjectPass && !vehicleAlphaPass;
-	const bool neoActiveForAtomic = atomicUsesNeoEffects(geometry, header);
 	// Static buildings/props untouched by dynamic lights, reflections, water, or
 	// wet-road puddles produce identical output without world-effects shading,
 	// so keep instancing, foliage cutout, and static array batching active even
 	// when Car Reflections, Modern Water, or Dynamic Lights are enabled globally.
+	// Original Xbox Neo effects are gated per-mesh below so mixed buildings and
+	// MatFX::DUAL lightmapped meshes retain StaticArrayBatch/StaticInstances.
 	const bool atomicNeedsWorldEffects =
 		(lightMask != 0u) || (gvk.im3dWaterDraw != 0) ||
 		(wetRoadBaseBit != 0u) || (gvk.sunShadowsEnabled != 0) ||
 		(carReflectionsActive() && (geometry->flags & Geometry::NORMALS) != 0);
-	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && !neoActiveForAtomic && gStaticInstancesEnabled &&
+	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && gStaticInstancesEnabled &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(gvk.debugVizActive)instanceSubmission=false;
@@ -2535,16 +2719,16 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		header->primType==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 	bool foliageCutout=!mirrorOnly && foliageOwner && staticAtomic && gvk.firstPersonActive && gvk.viewCount==2 &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects &&
-		!DebugVisualization::MeshDebug() && !neoActiveForAtomic;
+		!DebugVisualization::MeshDebug();
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	foliageCutout=foliageCutout && !gvk.debugVizActive;
 #endif
 	const bool batchAtomic = !DebugVisualization::MeshDebug() && gOpaqueMeshBatchEnabled && staticAtomic;
 	const bool arrayAtomic=!mirrorOnly && gStaticArrayBatchEnabled && staticAtomic &&
-		gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 && gInstanceOwner.flags==0 &&
+		gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 &&
 		gvk.firstPersonActive && gvk.viewCount==2 && !gvk.wristPanelOffscreen &&
 		!needsAuxCapture && !atomicNeedsWorldEffects &&
-		!DebugVisualization::MeshDebug() && !neoActiveForAtomic
+		!DebugVisualization::MeshDebug()
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 		&& !gvk.debugVizActive
 #endif
@@ -2893,6 +3077,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			try {
 				merged=drawStaticArrayBatch(atomic,geometry,header,i,arrayPush,meshFrusta?&*meshFrusta:nullptr,
 				                           allowCrossArray);
+				if(!merged && gvk.neoEnabled)
+					merged=drawStaticArrayDualBatch(geometry,header,i,arrayPush,meshFrusta?&*meshFrusta:nullptr);
 			} catch(const std::bad_alloc &) {
 				gStaticArrayStats.Fallback(StaticArrayBatch::Result::HostAllocation);
 			}
@@ -2907,6 +3093,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 				gstate.alphaTestFunction=savedAlphaFunction;
 				// The next ordinary draw must see its own geometry and texture.
 				bindings.Invalidate();
+				boundNeo[0]=boundNeo[1]=VK_NULL_HANDLE;
 				legacyGeometryBound=false;
 				i+=merged-1;
 				inst+=merged-1;
@@ -2950,7 +3137,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		                                  (VkPrimitiveTopology)header->primType);
 		const bool opaqueDraw = !wantsBlend && !gsSplit && gstate.zTestEnabled &&
 			!gstate.vertexAlphaEnabled && profileDepthWrite && !profileAlphaTest;
-		const bool cutoutDraw = foliageCutout && masked && gsSplit && gsPass == 0 &&
+		const bool cutoutDraw = foliageCutout && !drawNeedsNeoFragment && masked && gsSplit && gsPass == 0 &&
 			alphaPasses == UniformAlphaPolicy::Solid && textureAlpha &&
 			header->numMeshes == 1 && header->totalNumIndex <= 512 &&
 			material && material->color.alpha == 255 && !inst->vertexAlpha &&
@@ -2958,7 +3145,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			profileAlphaTest && gstate.vertexAlphaEnabled &&
 			gstate.srcBlend == BLENDSRCALPHA && gstate.dstBlend == BLENDINVSRCALPHA;
 		VkPipeline instancePipeline=VK_NULL_HANDLE;
-		if(bufferStatic && repeatedGeometry && (opaqueDraw || cutoutDraw)){
+		if(bufferStatic && !drawNeedsNeoFragment && repeatedGeometry && (opaqueDraw || cutoutDraw)){
 			instancePipeline=getPipeline(SHADER_WORLD_INSTANCED,(VkPrimitiveTopology)header->primType);
 			if(!instancePipeline)++gStaticInstanceStats.pipelineMiss;
 		}
@@ -3171,7 +3358,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			                      drawFirstIndex, push.model);
 		}
 		const bool instanceEligible = opaqueDraw || cutoutDraw;
-		const bool bufferDraw=bufferStatic && material && !MatFX::get(material) &&
+		const bool bufferDraw=bufferStatic && !drawNeedsNeoFragment && material && !MatFX::get(material) &&
 			drawIndices && drawIndices%3==0 && isfinite(material->surfaceProps.ambient) &&
 			isfinite(material->surfaceProps.diffuse);
 		if(mirrorOnly){

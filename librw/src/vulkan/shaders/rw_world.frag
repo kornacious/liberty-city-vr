@@ -13,6 +13,9 @@ layout(early_fragment_tests) in;
 layout(set=4,binding=0) uniform sampler2D neoLightmap;
 layout(set=5,binding=0) uniform sampler2D neoGlossTexture;
 layout(location=6) in vec2 fragTexCoord1;
+#elif defined(RW_STATIC_ARRAY_DUAL)
+layout(set=4,binding=0) uniform sampler2D neoLightmap;
+layout(location=6) in vec2 fragTexCoord1;
 #endif
 
 // Alpha test is a specialisation constant rather than a uniform branch. On a
@@ -99,6 +102,9 @@ void main()
 		mediump vec3 lightmap=texture(neoLightmap,fragTexCoord1).rgb;
 		colour.rgb*=1.0+scene.neoParams.x*(2.0*lightmap-1.0);
 	}
+#elif defined(RW_STATIC_ARRAY_DUAL)
+	mediump vec3 lightmap=texture(neoLightmap,fragTexCoord1).rgb;
+	colour.rgb*=1.0+scene.neoParams.x*(2.0*lightmap-1.0);
 #endif
 
 #ifndef RW_STATIC_ARRAY_CROSS

@@ -38,6 +38,12 @@ static const uint32_t kWorldArrayCrossVertSpv[] =
 static const uint32_t kWorldArrayCrossFragSpv[] =
 #include "rw_world_array_cross_frag.h"
 ;
+static const uint32_t kWorldArrayDualVertSpv[] =
+#include "rw_world_array_dual_vert.h"
+;
+static const uint32_t kWorldArrayDualFragSpv[] =
+#include "rw_world_array_dual_frag.h"
+;
 static const uint32_t kWorldArrayFragSpv[] =
 #include "rw_world_array_frag.h"
 ;
@@ -795,7 +801,8 @@ warmStandardPipelines(void)
 		gstate.cullMode = cull ? CULLBACK : CULLNONE;
 		gstate.alphaTestFunction = alphaTest ? ALPHAGREATEREQUAL : ALPHAALWAYS;
 		for(uint32 shader = 0; shader < SHADER_COUNT; shader++){
-			if((shader==SHADER_WORLD_ARRAY || shader==SHADER_WORLD_ARRAY_CROSS) &&
+			if((shader==SHADER_WORLD_ARRAY || shader==SHADER_WORLD_ARRAY_CROSS ||
+			    shader==SHADER_WORLD_ARRAY_DUAL) &&
 			   (blend||!depthTest||!depthWrite||alphaTest)) continue;
 			if(shader==SHADER_WORLD_INSTANCED &&
 			   (!depthTest||!depthWrite||(!blend&&alphaTest)||(blend&&!alphaTest))) continue;
@@ -1040,6 +1047,8 @@ stateInit(void)
 	gs.modules[SHADER_WORLD_ARRAY][1] = createModule(kWorldArrayFragSpv, sizeof(kWorldArrayFragSpv));
 	gs.modules[SHADER_WORLD_ARRAY_CROSS][0] = createModule(kWorldArrayCrossVertSpv, sizeof(kWorldArrayCrossVertSpv));
 	gs.modules[SHADER_WORLD_ARRAY_CROSS][1] = createModule(kWorldArrayCrossFragSpv, sizeof(kWorldArrayCrossFragSpv));
+	gs.modules[SHADER_WORLD_ARRAY_DUAL][0] = createModule(kWorldArrayDualVertSpv, sizeof(kWorldArrayDualVertSpv));
+	gs.modules[SHADER_WORLD_ARRAY_DUAL][1] = createModule(kWorldArrayDualFragSpv, sizeof(kWorldArrayDualFragSpv));
 	gs.worldNoEffectsModule = createModule(kWorldNoEffectsFragSpv,
 		sizeof(kWorldNoEffectsFragSpv));
 	if(gs.worldNoEffectsModule == VK_NULL_HANDLE)
@@ -1915,7 +1924,8 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 {
 	if(!gs.initialised || shader >= SHADER_COUNT)
 		return VK_NULL_HANDLE;
-	if((shader==SHADER_WORLD_INSTANCED || shader==SHADER_WORLD_ARRAY || shader==SHADER_WORLD_ARRAY_CROSS) &&
+	if((shader==SHADER_WORLD_INSTANCED || shader==SHADER_WORLD_ARRAY ||
+	    shader==SHADER_WORLD_ARRAY_CROSS || shader==SHADER_WORLD_ARRAY_DUAL) &&
 	   (!gs.modules[shader][0] || !gs.modules[shader][1]))return VK_NULL_HANDLE;
 
 	if(gs.lastPipelineValid && gs.lastPipelineKey == key)
@@ -1995,7 +2005,8 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	// Use the captured pipeline key, including cold-effects fallback keys,
 	// rather than the current frame's settings. World, skin and Im3D share
 	// this fragment interface; Im2D keeps its own coverage variants.
-	if(shader != SHADER_IM2D && shader != SHADER_WORLD_ARRAY && shader != SHADER_WORLD_ARRAY_CROSS &&
+	if(shader != SHADER_IM2D && shader != SHADER_WORLD_ARRAY &&
+	   shader != SHADER_WORLD_ARRAY_CROSS && shader != SHADER_WORLD_ARRAY_DUAL &&
 	   (key & (uint64(1) << 22)) == 0)
 		stages[1].module = gs.worldNoEffectsModule;
 	if((key & (uint64(1) << 23)) != 0)
@@ -2058,8 +2069,10 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 				attributes[5 + column] = { 4 + column, 2, VK_FORMAT_R32G32B32A32_SFLOAT, column * 16 };
 			attributeCount = 9;
 		}
-	}else if(shader == SHADER_WORLD_ARRAY || shader == SHADER_WORLD_ARRAY_CROSS){
-		vertexBindings[0].stride = sizeof(WorldArrayVertex);
+	}else if(shader == SHADER_WORLD_ARRAY || shader == SHADER_WORLD_ARRAY_CROSS ||
+	         shader == SHADER_WORLD_ARRAY_DUAL){
+		const bool dualArray = (shader == SHADER_WORLD_ARRAY_DUAL);
+		vertexBindings[0].stride = dualArray ? sizeof(WorldArrayDualVertex) : sizeof(WorldArrayVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
 		                  (uint32)offsetof(WorldArrayVertex, position) };
 		attributes[1] = { 1, 0, VK_FORMAT_R8G8B8A8_SNORM,
@@ -2075,6 +2088,11 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 		attributes[6] = { 6, 0, VK_FORMAT_R32_UINT,
 		                  (uint32)offsetof(WorldArrayVertex, layer) };
 		attributeCount = 7;
+		if(dualArray){
+			attributes[7] = { 8, 0, VK_FORMAT_R16G16_SFLOAT,
+			                  (uint32)offsetof(WorldArrayDualVertex, texCoord1) };
+			attributeCount = 8;
+		}
 	}else if(shader == SHADER_SKIN){
 		vertexBindings[0].stride = sizeof(SkinVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
@@ -2663,18 +2681,22 @@ bool getStaticArrayTexture(Raster *raster,uint32 filter,uint32 u,uint32 v,Static
 {
 	if(!raster || raster->platform!=PLATFORM_VULKAN || (raster->type&0xF)!=Raster::TEXTURE ||
 	   (raster->parent && raster->parent!=raster) ||
-	   raster->width<=0 || raster->height<=0 || raster->width>256 || raster->height>256 ||
+	   raster->width<=0 || raster->height<=0 ||
 	   filter<Texture::NEAREST || filter>Texture::LINEARMIPLINEAR ||
 	   u<Texture::WRAP || u>Texture::CLAMP || v<Texture::WRAP || v>Texture::CLAMP) return false;
 	auto *native=PLUGINOFFSET(VulkanRaster,raster,nativeRasterOffset);
-	const bool formatOk =
-		native->format==VK_FORMAT_R8G8B8A8_UNORM ||
+	const bool blockCompressed =
 		native->format==VK_FORMAT_ASTC_4x4_UNORM_BLOCK ||
 		native->format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
 		native->format==VK_FORMAT_ASTC_8x8_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC2_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC3_UNORM_BLOCK;
+	const bool formatOk = native->format==VK_FORMAT_R8G8B8A8_UNORM || blockCompressed;
+	// Allow up to 512x512 for block-compressed textures (ASTC 6x6 512x512 is ~118 KB,
+	// smaller than uncompressed 256x256 RGBA8) so Original Xbox world textures batch cleanly.
+	const int32 maxDim = blockCompressed ? 512 : 256;
+	if(raster->width > maxDim || raster->height > maxDim) return false;
 	if(!native->staticArrayCopySource || native->numLevels<1 || native->numLevels>12 ||
 	   native->mipsPending || native->hasAlpha || !formatOk ||
 	   !native->image || !native->view || native->lockedLevel>=0 ||

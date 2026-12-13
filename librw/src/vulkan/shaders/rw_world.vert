@@ -7,7 +7,7 @@ layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec4 inColour;
 layout(location = 3) in vec2 inTexCoord;
-#ifndef RW_STATIC_ARRAY
+#if !defined(RW_STATIC_ARRAY) || defined(RW_STATIC_ARRAY_DUAL)
 layout(location = 8) in vec2 inTexCoord1;
 #endif
 #ifdef RW_STATIC_INSTANCING
@@ -105,7 +105,7 @@ void main()
     if(RW_VISUALIZATION != 0 && scene.debugVisualization.x==4.0) fragColour.rgb=inColour.rgb;
     if(RW_VISUALIZATION != 0 && scene.debugVisualization.x==6.0) fragColour.rgb=clamp(colour,0.0,1.0);
 	fragTexCoord = inTexCoord;
-#ifdef RW_STATIC_ARRAY
+#if defined(RW_STATIC_ARRAY) && !defined(RW_STATIC_ARRAY_DUAL)
 	fragTexCoord1 = vec2(0.0);
 #else
 	fragTexCoord1 = inTexCoord1;

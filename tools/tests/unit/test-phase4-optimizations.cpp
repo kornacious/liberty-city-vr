@@ -1,6 +1,8 @@
 #include "QuestAstcCache.h"
 #include "MeshOptimize.h"
 #include "FoliageImpostor.h"
+#include "OpaqueMeshBatch.h"
+#include "VertexPack.h"
 
 #include <algorithm>
 #include <array>
@@ -407,6 +409,22 @@ int main()
 	TestForsythVertexCacheOptimizer();
 	TestQemSimplifierAndAutoLod();
 	TestFoliageImpostorMathCacheAndDecimation();
+
+	// Xbox 512x512 block-compressed StaticArrayBatch layer byte budgets & dual UV1 half packing
+	{
+		const uint32_t astc6x6_512 = StaticArrayBatch::BlockLayerBytes(512, 512, 6, 6, 16);
+		const uint32_t rgba_256 = StaticArrayBatch::LayerBytes(256, 256, false);
+		Expect(astc6x6_512 == 86u * 86u * 16u && astc6x6_512 < rgba_256,
+			"512x512 ASTC 6x6 layer (118 KB) is smaller than 256x256 RGBA8 (262 KB)");
+		const uint32_t astc8x8_512 = StaticArrayBatch::BlockLayerBytes(512, 512, 8, 8, 16);
+		Expect(astc8x8_512 == 64u * 64u * 16u, "512x512 ASTC 8x8 = 65536 B");
+		const uint16_t u1h = rw::vulkan::packHalf(0.75f);
+		const uint16_t v1h = rw::vulkan::packHalf(0.25f);
+		Expect(std::fabs(rw::vulkan::unpackHalf(u1h) - 0.75f) < 1e-3f &&
+			std::fabs(rw::vulkan::unpackHalf(v1h) - 0.25f) < 1e-3f,
+			"Dual lightmap UV1 FP16 round-trip accurate");
+	}
+
 	std::cout << "PASS: test-phase4-optimizations\n";
 	return 0;
 }
