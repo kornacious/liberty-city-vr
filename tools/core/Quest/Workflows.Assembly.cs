@@ -83,7 +83,8 @@ public sealed partial class Workflows
         CopyPortFilesIntoVariant(gamefiles, variantDir, token);
         token.ThrowIfCancellationRequested();
         var baseline = Paths.Child(repository, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
-        CopyFileIfChanged(baseline, Paths.Child(variantDir, "vehicle_placements.bundled.ini"));
+        if (File.Exists(baseline))
+            CopyFileIfChanged(baseline, Paths.Child(variantDir, "vehicle_placements.bundled.ini"));
     }
 
     public static void RefreshWindowsPortFiles(string repository,string destination,CancellationToken token)
@@ -93,7 +94,8 @@ public sealed partial class Workflows
         var baseline=Paths.Child(repository,"overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
         var target=Paths.Child(destination,"vehicle_placements.bundled.ini");
         token.ThrowIfCancellationRequested();
-        CopyFileIfChanged(baseline,target);
+        if (File.Exists(baseline))
+            CopyFileIfChanged(baseline,target);
 
         // Also refresh and re-seal any already-installed managed variants only when
         // bundled port assets (such as models/vrhands) actually changed.
@@ -110,7 +112,8 @@ public sealed partial class Workflows
                 continue;
             var changed = CopyPortFilesIntoVariant(gamefiles,variantDir,token);
             token.ThrowIfCancellationRequested();
-            changed |= CopyFileIfChanged(baseline,Paths.Child(variantDir,"vehicle_placements.bundled.ini"));
+            if (File.Exists(baseline))
+                changed |= CopyFileIfChanged(baseline,Paths.Child(variantDir,"vehicle_placements.bundled.ini"));
             if (changed) VariantInstaller.Seal(variantDir,id);
         }
     }

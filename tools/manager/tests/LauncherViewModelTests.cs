@@ -532,6 +532,14 @@ public sealed class LauncherViewModelTests
             XAssert.Contains("-p:IncludeAllContentForSelfExtract=true", publishArgs);
             XAssert.Contains("-p:EnableCompressionInSingleFile=true", publishArgs);
             XAssert.Contains("-p:SetupPayloadDir=payload", publishArgs);
+
+            // RefreshWindowsPortFiles must succeed even when vehicle_placements.bundled.ini is absent in a lightweight port-files tree.
+            var portOnlyRepo = Path.Combine(root, "port-only-repo");
+            Directory.CreateDirectory(Path.Combine(portOnlyRepo, "overlay", "gamefiles", "models", "vrhands"));
+            File.WriteAllText(Path.Combine(portOnlyRepo, "overlay", "gamefiles", "models", "vrhands", "BigHandsAlbedo.png"), "png");
+            var pcvrDataOut = Path.Combine(root, "pcvr-data-out");
+            Workflows.RefreshWindowsPortFiles(portOnlyRepo, pcvrDataOut, CancellationToken.None);
+            XAssert.True(File.Exists(Path.Combine(pcvrDataOut, "models", "vrhands", "BigHandsAlbedo.png")));
         }
         finally
         {

@@ -197,6 +197,13 @@ public static class PcvrPortableUpdater
         var overlayGamefiles = Paths.Child(repository, "overlay/gamefiles");
         if (Directory.Exists(overlayGamefiles))
             Paths.CopyTree(overlayGamefiles, Paths.Child(outPortFiles, "overlay/gamefiles"), token);
+        var vehicleBaseline = Paths.Child(repository, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+        if (File.Exists(vehicleBaseline))
+        {
+            var outBaseline = Paths.Child(outPortFiles, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(outBaseline)!);
+            File.Copy(vehicleBaseline, outBaseline, overwrite: true);
+        }
         if (!string.IsNullOrWhiteSpace(portAssetsManifestPath) && File.Exists(portAssetsManifestPath))
         {
             Directory.CreateDirectory(outPortFiles);
@@ -519,6 +526,12 @@ public static class PcvrPortableUpdater
             else if (layout.PortOverlayDir is not null && Directory.Exists(layout.PortOverlayDir))
             {
                 Paths.CopyTree(layout.PortOverlayDir, Paths.Child(launcherPortFiles, "overlay/gamefiles"), token);
+            }
+            if (layout.VehiclePlacementsBaselinePath is not null && File.Exists(layout.VehiclePlacementsBaselinePath))
+            {
+                var destBaseline = Paths.Child(launcherPortFiles, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+                Directory.CreateDirectory(Path.GetDirectoryName(destBaseline)!);
+                File.Copy(layout.VehiclePlacementsBaselinePath, destBaseline, overwrite: true);
             }
             if (layout.PortAssetsManifestPath is not null && File.Exists(layout.PortAssetsManifestPath))
             {
@@ -1027,6 +1040,7 @@ public static class PcvrPortableUpdater
         string? PortFilesRoot,
         string? PortOverlayDir,
         string? PortAssetsManifestPath,
+        string? VehiclePlacementsBaselinePath,
         string? ManifestTag);
 
     private static async Task ExtractArchiveAsync(string archivePath, string extractDir, ICommandRunner runner, CancellationToken token)
@@ -1067,6 +1081,7 @@ public static class PcvrPortableUpdater
             var portRoot = Paths.Child(extractedLauncher, "port-files");
             var overlayDir = Paths.Child(portRoot, "overlay/gamefiles");
             var manifestAsset = Paths.Child(portRoot, PortablePortAssets.Manifest);
+            var baselineAsset = Paths.Child(portRoot, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
             var toolsDir = Paths.Child(extractedLauncher, "tools");
 
             string? manifestTag = null;
@@ -1089,6 +1104,7 @@ public static class PcvrPortableUpdater
                 PortFilesRoot: Directory.Exists(portRoot) ? portRoot : null,
                 PortOverlayDir: Directory.Exists(overlayDir) ? overlayDir : null,
                 PortAssetsManifestPath: File.Exists(manifestAsset) ? manifestAsset : null,
+                VehiclePlacementsBaselinePath: File.Exists(baselineAsset) ? baselineAsset : null,
                 ManifestTag: manifestTag);
         }
 
@@ -1098,6 +1114,7 @@ public static class PcvrPortableUpdater
             var extractedLauncher = Paths.Child(fullRoot, "Setup");
             var overlayDir = Paths.Child(fullRoot, "overlay/gamefiles");
             var manifestAsset = Paths.Child(fullRoot, $"PCVR/{rid}/{PortablePortAssets.Manifest}");
+            var baselineAsset = Paths.Child(fullRoot, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
             var toolsDir = Paths.Child(fullRoot, $"Setup/tools/{rid}");
             return new ExtractedArchiveLayout(
                 AppDir: extractedApp,
@@ -1106,6 +1123,7 @@ public static class PcvrPortableUpdater
                 PortFilesRoot: null,
                 PortOverlayDir: Directory.Exists(overlayDir) ? overlayDir : null,
                 PortAssetsManifestPath: File.Exists(manifestAsset) ? manifestAsset : null,
+                VehiclePlacementsBaselinePath: File.Exists(baselineAsset) ? baselineAsset : null,
                 ManifestTag: null);
         }
 

@@ -354,6 +354,13 @@ public static class LauncherProfiles
             {
                 Paths.CopyTree(overlayGamefiles, Paths.Child(destPort, "overlay/gamefiles"), token);
             }
+            var vehicleBaseline = Paths.Child(repository, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+            if (File.Exists(vehicleBaseline))
+            {
+                var destBaseline = Paths.Child(destPort, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+                Directory.CreateDirectory(Path.GetDirectoryName(destBaseline)!);
+                File.Copy(vehicleBaseline, destBaseline, overwrite: true);
+            }
             var manifest = Paths.Child(repository, $"PCVR/{rid}/{PortablePortAssets.Manifest}");
             if (File.Exists(manifest))
             {
