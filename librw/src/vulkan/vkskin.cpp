@@ -220,13 +220,13 @@ buildBoneMatrices(Atomic *a, int32 *padBonesOut)
 bool32
 uploadBoneMatrices(int32 count, int32 padCount, uint32 *dynamicOffsetOut)
 {
-	// Pack each ped's bone upload to the bones the model actually references
-	// (~20 bones = ~1.25 KB instead of 4 KB), while keeping a full 4 KB tail
-	// reservation so the dynamic UBO binding range stays strictly within the
-	// dynamic buffer bounds for Vulkan validation.
+	// Pack each ped's bone upload as 3x4 row-major affine matrices (48 B/bone
+	// instead of 64 B/bone, 25% smaller dynamic UBO) for the bones the model
+	// actually references, keeping a full 3 KB tail reservation so the dynamic
+	// UBO binding range stays strictly within buffer bounds for Vulkan validation.
 	const int32 usedBones = padCount > count ? padCount : (count > 0 ? count : 1);
-	const VkDeviceSize uboRange = RW_MAX_BONES * 16 * sizeof(float32);
-	const VkDeviceSize usedBytes = (VkDeviceSize)usedBones * 16 * sizeof(float32);
+	const VkDeviceSize uboRange = RW_MAX_BONES * 12 * sizeof(float32);
+	const VkDeviceSize usedBytes = (VkDeviceSize)usedBones * 12 * sizeof(float32);
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VkDeviceSize offset = 0;
 	void *mapped = nil;
@@ -241,21 +241,16 @@ uploadBoneMatrices(int32 count, int32 padCount, uint32 *dynamicOffsetOut)
 	// here; it resolves itself when the first-person camera is ported.
 	float32 *dst = (float32*)mapped;
 	const Matrix *src = (const Matrix*)gBoneMatrices;
-	for(int32 i = 0; i < count; i++, src++, dst += 16){
-		dst[0]  = src->right.x; dst[1]  = src->right.y;
-		dst[2]  = src->right.z; dst[3]  = 0.0f;
-		dst[4]  = src->up.x;    dst[5]  = src->up.y;
-		dst[6]  = src->up.z;    dst[7]  = 0.0f;
-		dst[8]  = src->at.x;    dst[9]  = src->at.y;
-		dst[10] = src->at.z;    dst[11] = 0.0f;
-		dst[12] = src->pos.x;   dst[13] = src->pos.y;
-		dst[14] = src->pos.z;   dst[15] = 1.0f;
+	for(int32 i = 0; i < count; i++, src++, dst += 12){
+		dst[0] = src->right.x; dst[1]  = src->up.x; dst[2]  = src->at.x; dst[3]  = src->pos.x;
+		dst[4] = src->right.y; dst[5]  = src->up.y; dst[6]  = src->at.y; dst[7]  = src->pos.y;
+		dst[8] = src->right.z; dst[9]  = src->up.z; dst[10] = src->at.z; dst[11] = src->pos.z;
 	}
-	// Only pad up to skin->numBones (when skin > hierarchy); never waste ~2.7 KB
+	// Only pad up to skin->numBones (when skin > hierarchy); never waste ~2 KB
 	// zero-filling unreferenced bone slots.
-	for(int32 i = count; i < usedBones; i++, dst += 16){
-		memset(dst, 0, 16*sizeof(float32));
-		dst[0] = dst[5] = dst[10] = dst[15] = 1.0f;
+	for(int32 i = count; i < usedBones; i++, dst += 12){
+		memset(dst, 0, 12*sizeof(float32));
+		dst[0] = dst[5] = dst[10] = 1.0f;
 	}
 
 	*dynamicOffsetOut = (uint32)offset;

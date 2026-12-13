@@ -281,8 +281,8 @@ ensureFullShadowResources(void)
 	stage.module = vertModule;
 	stage.pName = "main";
 
-	VkVertexInputBindingDescription binding = { 0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX };
-	VkVertexInputAttributeDescription posAttr = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(WorldVertex, position) };
+	VkVertexInputBindingDescription binding = { 0, sizeof(WorldPos), VK_VERTEX_INPUT_RATE_VERTEX };
+	VkVertexInputAttributeDescription posAttr = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(WorldPos, position) };
 	VkPipelineVertexInputStateCreateInfo vi = {};
 	vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	vi.vertexBindingDescriptionCount = 1;

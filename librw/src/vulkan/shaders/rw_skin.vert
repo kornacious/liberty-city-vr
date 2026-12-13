@@ -26,20 +26,26 @@ layout(location = 5) out mediump vec3 fragNormal;
 layout(location = 6) out vec2 fragTexCoord1;
 
 layout(set = 2, binding = 0) uniform BoneData {
-	mat4 bone[RW_MAX_BONES];
+	vec4 row[RW_MAX_BONES * 3];
 } bones;
 
 void main()
 {
 	// RenderWare normalises the four weights, and unused slots carry weight 0,
 	// so accumulating all four unconditionally is correct and branch free.
-	mat4 pose =
-		bones.bone[inBoneIndices.x] * inWeights.x +
-		bones.bone[inBoneIndices.y] * inWeights.y +
-		bones.bone[inBoneIndices.z] * inWeights.z +
-		bones.bone[inBoneIndices.w] * inWeights.w;
+	uint b0 = inBoneIndices.x * 3u;
+	uint b1 = inBoneIndices.y * 3u;
+	uint b2 = inBoneIndices.z * 3u;
+	uint b3 = inBoneIndices.w * 3u;
+	vec4 r0 = bones.row[b0]      * inWeights.x + bones.row[b1]      * inWeights.y +
+	          bones.row[b2]      * inWeights.z + bones.row[b3]      * inWeights.w;
+	vec4 r1 = bones.row[b0 + 1u] * inWeights.x + bones.row[b1 + 1u] * inWeights.y +
+	          bones.row[b2 + 1u] * inWeights.z + bones.row[b3 + 1u] * inWeights.w;
+	vec4 r2 = bones.row[b0 + 2u] * inWeights.x + bones.row[b1 + 2u] * inWeights.y +
+	          bones.row[b2 + 2u] * inWeights.z + bones.row[b3 + 2u] * inWeights.w;
 
-	vec4 skinned = pose * vec4(inPosition, 1.0);
+	vec4 pos4 = vec4(inPosition, 1.0);
+	vec4 skinned = vec4(dot(r0, pos4), dot(r1, pos4), dot(r2, pos4), 1.0);
 	mat4 model = RwModelMatrix();
 	vec4 world = model * skinned;
 	gl_Position = scene.viewProj[gl_ViewIndex] * world;
@@ -47,7 +53,8 @@ void main()
 	fragDynamicMotion = gl_ViewIndex == 0 ? rootMotion.xy : rootMotion.zw;
 
 	// Same additive fixed-function sum as rw_world.vert; see the comment there.
-	mediump vec3 normal = normalize(mat3(model) * mat3(pose) * inNormal);
+	vec3 posedNormal = vec3(dot(r0.xyz, inNormal), dot(r1.xyz, inNormal), dot(r2.xyz, inNormal));
+	mediump vec3 normal = normalize(mat3(model) * posedNormal);
 	mediump vec3 colour = inColour.rgb + push.ambientLight.rgb * push.surfaceProps.x;
 	mediump vec4 dirColour = unpackUnorm4x8(floatBitsToUint(push.lightDirColour.w));
 	if(scene.neoControl.x>0.5 && (int(push.ambientLight.w)&8)!=0) dirColour.rgb=scene.neoDiffuse.rgb*scene.neoSpec.a;

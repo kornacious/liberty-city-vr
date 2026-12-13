@@ -3555,7 +3555,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
  	return VIS_INVISIBLE;
  }
-@@ -1069,6 +1553,43 @@ CRenderer::ScanWorld(void)
+@@ -1069,6 +1553,66 @@ CRenderer::ScanWorld(void)
  	CVisibilityPlugins::InitAlphaEntityList();
  	CWorld::AdvanceCurrentScanCode();
  
@@ -3574,9 +3574,32 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +	if(x2 >= NUMSECTORS_X) x2 = NUMSECTORS_X - 1;
 +	if(y1 < 0) y1 = 0;
 +	if(y2 >= NUMSECTORS_Y) y2 = NUMSECTORS_Y - 1;
-+	for(int x = x1; x <= x2; x++)
-+		for(int y = y1; y <= y2; y++)
++	const float maxSectorDistSq = sq(radius + 60.0f);
++	const float nearBubbleSq = sq(75.0f);
++#ifdef RW_VULKAN
++	const bool useStereoSectorCull = ms_nVrOcclusionCullingMode != VR_OCCLUSION_CULLING_OFF;
++#endif
++	for(int x = x1; x <= x2; x++){
++		const float sectorX = CWorld::GetWorldX(x) + SECTOR_SIZE_X * 0.5f;
++		const float dx = sectorX - ms_vecCameraPosition.x;
++		const float dxSq = dx * dx;
++		for(int y = y1; y <= y2; y++){
++			const float sectorY = CWorld::GetWorldY(y) + SECTOR_SIZE_Y * 0.5f;
++			const float dy = sectorY - ms_vecCameraPosition.y;
++			const float distSq = dxSq + dy * dy;
++			if(distSq > maxSectorDistSq)
++				continue;
++#ifdef RW_VULKAN
++			if(useStereoSectorCull && distSq > nearBubbleSq){
++				const float centre[3] = { sectorX, sectorY, ms_vecCameraPosition.z };
++				if(!rw::vulkan::isFirstPersonWorldSphereVisibleInStereo(centre, 75.0f, 0.35f) &&
++				   !rw::vulkan::isVehicleMirrorWorldSphereVisible(centre, 75.0f))
++					continue;
++			}
++#endif
 +			ScanSectorList(CWorld::GetSector(x, y)->m_lists);
++		}
++	}
 +
 +#ifdef NO_ISLAND_LOADING
 +	if(CMenuManager::m_PrefsIslandLoading == CMenuManager::ISLAND_LOADING_HIGH){
@@ -3599,7 +3622,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  	if(cammatrix->at.z > 0.0f){
  		// looking up, bottom corners are further away
  		vectors[CORNER_LOD_LEFT] = vectors[CORNER_FAR_BOTLEFT] * LOD_DISTANCE/f;
-@@ -1474,9 +1995,10 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
+@@ -1474,9 +2018,10 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
  
  #ifdef NEW_RENDERER
  	// TODO: there are more flags being checked here
@@ -3613,7 +3636,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		EntityInfo info;
  		info.ent = ent;
  		info.sort = -(ent->GetPosition() - ms_vecCameraPosition).MagnitudeSqr();
-@@ -1484,7 +2006,8 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
+@@ -1484,7 +2029,8 @@ CRenderer::InsertEntityIntoList(CEntity *ent)
  //		ms_aVisibleBuildingPtrs[ms_nNoOfVisibleBuildings++] = ent;
  	}else
  #endif
@@ -3623,7 +3646,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  }
  
  void
-@@ -1754,11 +2277,14 @@ bool
+@@ -1754,11 +2300,14 @@ bool
  CRenderer::ShouldModelBeStreamed(CEntity *ent)
  {
  	CSimpleModelInfo *mi = (CSimpleModelInfo *)CModelInfo::GetModelInfo(ent->GetModelIndex());
@@ -5268,8 +5291,8 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
 +	// original 60 m ped callback cutoff makes valid entries disappear long before
 +	// the surrounding world does, which is especially obvious with head turning.
 +	// Keep every ped already admitted to that bounded list renderable.
-+	ms_pedLod1Dist = sq(LOD_DISTANCE);
-+	ms_pedFadeDist = sq(LOD_DISTANCE);
++	ms_pedLod1Dist = sq(Min(LOD_DISTANCE, 110.0f * TheCamera.LODDistMultiplier));
++	ms_pedFadeDist = sq(Min(LOD_DISTANCE, 125.0f * TheCamera.LODDistMultiplier));
 +#else
          ms_pedLod1Dist = sq(60.0f * TheCamera.LODDistMultiplier);
          ms_pedFadeDist = sq(70.0f * TheCamera.LODDistMultiplier);

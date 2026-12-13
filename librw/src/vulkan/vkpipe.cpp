@@ -24,6 +24,8 @@
 #include "../rwplugins.h"
 #include "rwvk.h"
 #include "rwvkimpl.h"
+#include "MegaArenaAllocator.h"
+#include "vkbindless_slots.h"
 #include "vkmem.h"
 #include "vkshadow.h"
 
@@ -80,10 +82,15 @@ OpaqueOrder::Stats getOpaqueOrderStats(void){return gOpaqueOrderStats;}
 void recordOpaqueOrderSwaps(uint32 swaps){gOpaqueOrderStats.swaps+=swaps;}
 static void resetStaticInstanceStats(void);
 static uint32 gStaticInstanceFrameSerial = 1;
+static uint64 gBindlessFrameSerial = 1;
+static void reclaimBindlessMegaArena(uint64 completedSerial);
+static bool flushBindlessWorldDraws(void);
 static StaticArrayBatch::Stats gStaticArrayStats;
 void resetAtomicSubmissionStats(void){
 	++gStaticInstanceFrameSerial;
 	if(gStaticInstanceFrameSerial == 0) gStaticInstanceFrameSerial = 1;
+	++gBindlessFrameSerial;
+	reclaimBindlessMegaArena(gBindlessFrameSerial);
 	resetStaticInstanceStats();gStaticArrayStats={};gAtomicSubmissionStats={};gOpaqueOrderStats={};gAlphaBoundStats={};gOpaqueMeshBatchStats={};gWorldBackfaceStats={};resetWorldOcclusion();resetStaticReuseSample(0,0);
 }
 AtomicSubmissionStats getAtomicSubmissionStats(void){return gAtomicSubmissionStats;}
@@ -109,6 +116,7 @@ struct StaticInstanceDraw {
 	VkPipeline pipeline=VK_NULL_HANDLE,instanced=VK_NULL_HANDLE;
 	VkDescriptorSet texture=VK_NULL_HANDLE;
 	VkBuffer vertices=VK_NULL_HANDLE,indices=VK_NULL_HANDLE;
+	VkDeviceSize attribOffset=0;
 	uint32 first=0,count=0,flags=0;
 	PushConstants push{};
 	DrawProfile::Context owner;
@@ -176,9 +184,9 @@ static void emitStaticInstanceDraw(const StaticInstanceDraw &d,VkPipeline pipeli
 	if(bindings.enabled){
 		if(bindings.state.PipelineBind(pipeline)){}
 		bindCachedPipeline(cb,pipeline);
-		bindCachedVertexBuffer0(cb,d.vertices,zero);
+		bindCachedWorldVertexBuffers(cb,d.vertices,d.attribOffset);
 		if(instances>1&&(bindings.transforms!=transforms||bindings.transformOffset!=transformOffset)){
-			vkCmdBindVertexBuffers(cb,1,1,&transforms,&transformOffset);
+			vkCmdBindVertexBuffers(cb,2,1,&transforms,&transformOffset);
 			bindings.transforms=transforms;
 			bindings.transformOffset=transformOffset;
 		}
@@ -188,10 +196,12 @@ static void emitStaticInstanceDraw(const StaticInstanceDraw &d,VkPipeline pipeli
 	}else{
 		if(bindings.state.PipelineBind(pipeline))
 			vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
-		vkCmdBindVertexBuffers(cb,0,1,&d.vertices,&zero);
+		const VkBuffer vbos[2]={d.vertices,d.vertices};
+		const VkDeviceSize offs[2]={zero,d.attribOffset};
+		vkCmdBindVertexBuffers(cb,0,2,vbos,offs);
 		bindings.vertices=d.vertices;
 		if(instances>1){
-			vkCmdBindVertexBuffers(cb,1,1,&transforms,&transformOffset);
+			vkCmdBindVertexBuffers(cb,2,1,&transforms,&transformOffset);
 			bindings.transforms=transforms;
 			bindings.transformOffset=transformOffset;
 		}
@@ -212,6 +222,7 @@ static void emitStaticInstanceDraw(const StaticInstanceDraw &d,VkPipeline pipeli
 }
 void flushStaticInstances(void){
 	flushImmediateBatch();
+	flushBindlessWorldDraws();
 	flushPendingCrossArray();
 	if(!gInstanceCount)return;
 	assert(gvk.inFrame);
@@ -402,12 +413,13 @@ static bool32 copyStaticBufferRange(VkBuffer staging,VkBuffer destination,VkDevi
 	vkCmdCopyBuffer(command,staging,destination,1,&copy);
 	VkBufferMemoryBarrier ready={VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
 	ready.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-	ready.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT;
+	ready.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
 	ready.srcQueueFamilyIndex=ready.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
 	ready.buffer=destination;
 	ready.offset=destinationOffset;
 	ready.size=size;
-	vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+	vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,
+	                     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
 	                     0,0,nil,1,&ready,0,nil);
 	return endOneShot(command);
 }
@@ -556,8 +568,266 @@ static void retireArrayGeometry(ArrayGeometry &batch)
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Bindless Multi-Draw Indirect static world mega-arena
+// ---------------------------------------------------------------------------
+constexpr uint32 kBindlessMegaMaxVerts = 360000;
+constexpr uint32 kBindlessMegaMaxIndices = 1500000;
+
+struct BindlessMegaGeom {
+	uint32 firstVertex = 0;
+	uint32 vertexCount = 0;
+	uint32 firstIndex = 0;
+	uint32 indexCount = 0;
+};
+
+struct QueuedBindlessDraw {
+	BindlessDrawData data;
+	VkDrawIndexedIndirectCommand cmd;
+	uint32 profileFlags;
+	DrawProfile::Context owner;
+};
+
+static VkBuffer gMegaPosBuffer = VK_NULL_HANDLE;
+static VkDeviceMemory gMegaPosMemory = VK_NULL_HANDLE;
+static VkBuffer gMegaAttribBuffer = VK_NULL_HANDLE;
+static VkDeviceMemory gMegaAttribMemory = VK_NULL_HANDLE;
+static VkBuffer gMegaIndexBuffer = VK_NULL_HANDLE;
+static VkDeviceMemory gMegaIndexMemory = VK_NULL_HANDLE;
+static bool gMegaArenaAttempted = false;
+static bool gMegaArenaReady = false;
+static MegaArenaAllocator gMegaVertAlloc;
+static MegaArenaAllocator gMegaIndexAlloc;
+static std::unordered_map<InstanceDataHeader *, BindlessMegaGeom> gMegaGeomMap;
+static std::vector<QueuedBindlessDraw> gBindlessQueue[2]; // [0]=CULLNONE, [1]=CULLBACK
+static bool gBindlessDraining = false;
+
+static void reclaimBindlessMegaArenaImpl(uint64 completedSerial)
+{
+	gMegaVertAlloc.reclaim(completedSerial);
+	gMegaIndexAlloc.reclaim(completedSerial);
+}
+
+static bool ensureBindlessMegaArena(void)
+{
+	if(gMegaArenaReady) return true;
+	if(gMegaArenaAttempted || !isBindlessWorldReady()) return false;
+	gMegaArenaAttempted = true;
+	const VkDeviceSize posBytes = VkDeviceSize(kBindlessMegaMaxVerts) * sizeof(WorldPos);
+	const VkDeviceSize attribBytes = VkDeviceSize(kBindlessMegaMaxVerts) * sizeof(WorldAttrib);
+	const VkDeviceSize indexBytes = VkDeviceSize(kBindlessMegaMaxIndices) * sizeof(uint16);
+	if(!createBuffer(posBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &gMegaPosBuffer, &gMegaPosMemory) ||
+	   !createBuffer(attribBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &gMegaAttribBuffer, &gMegaAttribMemory) ||
+	   !createBuffer(indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &gMegaIndexBuffer, &gMegaIndexMemory)){
+		if(gMegaPosBuffer) vkDestroyBuffer(gvk.device, gMegaPosBuffer, nil);
+		if(gMegaPosMemory) vkFreeMemory(gvk.device, gMegaPosMemory, nil);
+		if(gMegaAttribBuffer) vkDestroyBuffer(gvk.device, gMegaAttribBuffer, nil);
+		if(gMegaAttribMemory) vkFreeMemory(gvk.device, gMegaAttribMemory, nil);
+		if(gMegaIndexBuffer) vkDestroyBuffer(gvk.device, gMegaIndexBuffer, nil);
+		if(gMegaIndexMemory) vkFreeMemory(gvk.device, gMegaIndexMemory, nil);
+		gMegaPosBuffer = gMegaAttribBuffer = gMegaIndexBuffer = VK_NULL_HANDLE;
+		gMegaPosMemory = gMegaAttribMemory = gMegaIndexMemory = VK_NULL_HANDLE;
+		return false;
+	}
+	gMegaVertAlloc.reset(kBindlessMegaMaxVerts);
+	gMegaIndexAlloc.reset(kBindlessMegaMaxIndices);
+	gMegaArenaReady = true;
+	return true;
+}
+
+static const BindlessMegaGeom *ensureBindlessMegaGeometry(InstanceDataHeader *header)
+{
+	if(!header || !header->totalNumVertex || !header->totalNumIndex ||
+	   header->vbo == VK_NULL_HANDLE || header->ibo == VK_NULL_HANDLE ||
+	   header->vboAttribOffset == 0)
+		return nil;
+	auto found = gMegaGeomMap.find(header);
+	if(found != gMegaGeomMap.end())
+		return &found->second;
+	if(!ensureBindlessMegaArena())
+		return nil;
+	uint32 firstVertex = 0, firstIndex = 0;
+	if(!gMegaVertAlloc.allocate(header->totalNumVertex, firstVertex))
+		return nil;
+	if(!gMegaIndexAlloc.allocate(header->totalNumIndex, firstIndex)){
+		gMegaVertAlloc.releaseImmediate(firstVertex, header->totalNumVertex);
+		return nil;
+	}
+	const VkCommandBuffer cmd = beginOneShot();
+	if(!cmd){
+		gMegaVertAlloc.releaseImmediate(firstVertex, header->totalNumVertex);
+		gMegaIndexAlloc.releaseImmediate(firstIndex, header->totalNumIndex);
+		return nil;
+	}
+	const VkDeviceSize posSize = VkDeviceSize(header->totalNumVertex) * sizeof(WorldPos);
+	const VkDeviceSize attribSize = VkDeviceSize(header->totalNumVertex) * sizeof(WorldAttrib);
+	const VkDeviceSize idxSize = VkDeviceSize(header->totalNumIndex) * sizeof(uint16);
+	const VkBufferCopy posCopy = { 0, VkDeviceSize(firstVertex) * sizeof(WorldPos), posSize };
+	const VkBufferCopy attribCopy = { header->vboAttribOffset, VkDeviceSize(firstVertex) * sizeof(WorldAttrib), attribSize };
+	const VkBufferCopy idxCopy = { 0, VkDeviceSize(firstIndex) * sizeof(uint16), idxSize };
+	vkCmdCopyBuffer(cmd, header->vbo, gMegaPosBuffer, 1, &posCopy);
+	vkCmdCopyBuffer(cmd, header->vbo, gMegaAttribBuffer, 1, &attribCopy);
+	vkCmdCopyBuffer(cmd, header->ibo, gMegaIndexBuffer, 1, &idxCopy);
+
+	VkBufferMemoryBarrier barriers[3] = {};
+	for(int b = 0; b < 3; ++b){
+		barriers[b].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+		barriers[b].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		barriers[b].dstAccessMask = b < 2 ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : VK_ACCESS_INDEX_READ_BIT;
+		barriers[b].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barriers[b].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	}
+	barriers[0].buffer = gMegaPosBuffer;    barriers[0].offset = posCopy.dstOffset;    barriers[0].size = posSize;
+	barriers[1].buffer = gMegaAttribBuffer; barriers[1].offset = attribCopy.dstOffset; barriers[1].size = attribSize;
+	barriers[2].buffer = gMegaIndexBuffer;  barriers[2].offset = idxCopy.dstOffset;    barriers[2].size = idxSize;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+	                     0, 0, nil, 3, barriers, 0, nil);
+	if(!endOneShot(cmd)){
+		gMegaVertAlloc.releaseImmediate(firstVertex, header->totalNumVertex);
+		gMegaIndexAlloc.releaseImmediate(firstIndex, header->totalNumIndex);
+		return nil;
+	}
+	BindlessMegaGeom geom = { firstVertex, header->totalNumVertex, firstIndex, header->totalNumIndex };
+	auto inserted = gMegaGeomMap.emplace(header, geom);
+	return &inserted.first->second;
+}
+
+static void forgetBindlessMegaGeometry(InstanceDataHeader *header)
+{
+	auto found = gMegaGeomMap.find(header);
+	if(found == gMegaGeomMap.end()) return;
+	// Defer span recycling until every in-flight frame slot has retired.
+	const uint64 readyFrame = gBindlessFrameSerial + NUM_FRAME_CONTEXTS + 1;
+	gMegaVertAlloc.retire(found->second.firstVertex, found->second.vertexCount, readyFrame);
+	gMegaIndexAlloc.retire(found->second.firstIndex, found->second.indexCount, readyFrame);
+	gMegaGeomMap.erase(found);
+}
+
+static void clearBindlessMegaArena(void)
+{
+	gBindlessQueue[0].clear();
+	gBindlessQueue[1].clear();
+	gMegaGeomMap.clear();
+	if(gMegaPosBuffer){
+		vkDestroyBuffer(gvk.device, gMegaPosBuffer, nil);
+		releaseBufferMemory(gMegaPosBuffer);
+	}
+	if(gMegaPosMemory) vkFreeMemory(gvk.device, gMegaPosMemory, nil);
+	if(gMegaAttribBuffer){
+		vkDestroyBuffer(gvk.device, gMegaAttribBuffer, nil);
+		releaseBufferMemory(gMegaAttribBuffer);
+	}
+	if(gMegaAttribMemory) vkFreeMemory(gvk.device, gMegaAttribMemory, nil);
+	if(gMegaIndexBuffer){
+		vkDestroyBuffer(gvk.device, gMegaIndexBuffer, nil);
+		releaseBufferMemory(gMegaIndexBuffer);
+	}
+	if(gMegaIndexMemory) vkFreeMemory(gvk.device, gMegaIndexMemory, nil);
+	gMegaPosBuffer = gMegaAttribBuffer = gMegaIndexBuffer = VK_NULL_HANDLE;
+	gMegaPosMemory = gMegaAttribMemory = gMegaIndexMemory = VK_NULL_HANDLE;
+	gMegaArenaReady = false;
+	gMegaArenaAttempted = false;
+	gMegaVertAlloc.reset(0);
+	gMegaIndexAlloc.reset(0);
+}
+
+static bool flushBindlessWorldDrawsImpl(void)
+{
+	const size_t total = gBindlessQueue[0].size() + gBindlessQueue[1].size();
+	if(total == 0 || gBindlessDraining)
+		return false;
+	gBindlessDraining = true;
+	const VkCommandBuffer cmd = gvk.frameCommands;
+	const VkPipelineLayout blLayout = getBindlessPipelineLayout();
+	const VkDescriptorSet sets[3] = {
+		getSceneDescriptor(),
+		getBindlessTextureSet(),
+		getBindlessDrawDescriptor()
+	};
+	const VkBuffer vbos[2] = { gMegaPosBuffer, gMegaAttribBuffer };
+	const VkDeviceSize vboOffsets[2] = { 0, 0 };
+	const bool canMdi = gvk.deviceFeatures.multiDrawIndirect &&
+	                    gvk.deviceFeatures.drawIndirectFirstInstance;
+	bool boundShared = false;
+
+	// Emit CULLBACK (bucket 1) first for tighter front-to-back LRZ, then CULLNONE (bucket 0).
+	for(int pass = 0; pass < 2; ++pass){
+		const int bucket = pass == 0 ? 1 : 0;
+		auto &queue = gBindlessQueue[bucket];
+		if(queue.empty()) continue;
+		const VkPipeline pipe = getBindlessWorldPipeline(bucket == 1);
+		if(pipe == VK_NULL_HANDLE){
+			queue.clear();
+			continue;
+		}
+		BindlessDrawData *drawsDst = nil;
+		VkDrawIndexedIndirectCommand *cmdsDst = nil;
+		VkBuffer indBuf = VK_NULL_HANDLE;
+		VkDeviceSize indOff = 0;
+		uint32 firstInstance = 0;
+		const uint32 count = (uint32)queue.size();
+		if(!allocateBindlessDrawBatch(count, &drawsDst, &cmdsDst, &indBuf, &indOff, &firstInstance)){
+			queue.clear();
+			continue;
+		}
+		if(!boundShared){
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blLayout, 0, 3, sets, 0, nil);
+			vkCmdBindVertexBuffers(cmd, 0, 2, vbos, vboOffsets);
+			vkCmdBindIndexBuffer(cmd, gMegaIndexBuffer, 0, VK_INDEX_TYPE_UINT16);
+			boundShared = true;
+		}
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+		const bool sampled = gpuProfileSampling();
+		DrawProfile::Context prevOwner;
+		if(sampled) prevOwner = gvk.frames[gvk.activeFrame].gpuProfile.geometry.entity;
+		for(uint32 j = 0; j < count; ++j){
+			drawsDst[j] = queue[j].data;
+			cmdsDst[j] = queue[j].cmd;
+			cmdsDst[j].firstInstance = firstInstance + j;
+			if(sampled) gvk.frames[gvk.activeFrame].gpuProfile.geometry.entity = queue[j].owner;
+			countGpuProfileDraw(queue[j].cmd.indexCount, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, queue[j].profileFlags);
+		}
+		if(sampled) gvk.frames[gvk.activeFrame].gpuProfile.geometry.entity = prevOwner;
+		if(canMdi){
+			const uint32 maxDrawCount = gvk.deviceProperties.limits.maxDrawIndirectCount ?
+				gvk.deviceProperties.limits.maxDrawIndirectCount : 1u;
+			uint32 issued = 0;
+			while(issued < count){
+				const uint32 batch = (count - issued) < maxDrawCount ? (count - issued) : maxDrawCount;
+				vkCmdDrawIndexedIndirect(cmd, indBuf,
+					indOff + VkDeviceSize(issued) * sizeof(VkDrawIndexedIndirectCommand),
+					batch, sizeof(VkDrawIndexedIndirectCommand));
+				issued += batch;
+			}
+		}else{
+			for(uint32 j = 0; j < count; ++j){
+				const auto &c = cmdsDst[j];
+				vkCmdDrawIndexed(cmd, c.indexCount, 1, c.firstIndex, c.vertexOffset, c.firstInstance);
+			}
+		}
+		queue.clear();
+	}
+
+	if(boundShared){
+		// Restore Set 0 (and Set 3 when world effects are active) on the
+		// regular pipeline layout and invalidate bind cache so subsequent
+		// non-bindless draws cleanly rebind their own state.
+		const VkDescriptorSet sceneSet = getSceneDescriptor();
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, getPipelineLayout(),
+		                        0, 1, &sceneSet, 0, nil);
+		rebindEnvironmentDescriptor(cmd);
+		invalidateCommandBindCache();
+	}
+	gBindlessDraining = false;
+	return boundShared;
+}
+
 static void forgetStaticArrayGeometry(InstanceDataHeader *header)
 {
+	forgetBindlessMegaGeometry(header);
 	if(!header->arrayBatches) return;
 	header->arrayBatches=nil;
 	auto found=arrayGeometry.find(header);
@@ -1069,6 +1339,16 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 
 }
 
+static void reclaimBindlessMegaArena(uint64 completedSerial)
+{
+	reclaimBindlessMegaArenaImpl(completedSerial);
+}
+
+static bool flushBindlessWorldDraws(void)
+{
+	return flushBindlessWorldDrawsImpl();
+}
+
 static bool flushPendingCrossArray()
 {
 	const bool flushed = crossArrayDrawCount != 0;
@@ -1080,6 +1360,7 @@ static bool flushPendingCrossArray()
 
 void clearStaticArrayGeometry(void)
 {
+	clearBindlessMegaArena();
 	// Called after the queue has drained on shutdown or failed submission.
 	for(auto &entry:arrayGeometry){
 		if(entry.first) entry.first->arrayBatches=nil;
@@ -1239,6 +1520,7 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 
 	header->vertexBuffer = nil;
 	header->vbo = VK_NULL_HANDLE;
+	header->vboAttribOffset = 0;
 	header->lastInstanceFrame = 0;
 	header->lastFrameDraws = 0;
 	header->currentFrameDraws = 0;
@@ -1250,7 +1532,7 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 
 	if(header->totalNumIndex > 0)
 		uploadStaticBuffer(header->indexBuffer, header->totalNumIndex*2,
-		             VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		             VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 		             &header->ibo, &header->iboMemory);
 
 	return header;
@@ -1455,10 +1737,29 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 		}
 	}
 
-	if(size > 0)
-		uploadStaticBuffer(header->vertexBuffer, size,
-		             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+	if(header->totalNumVertex > 0){
+		// Pack GPU VBO as two split streams in one buffer:
+		//   Stream 0 (binding 0): WorldPos[N] (12 B/vert) for binning/shadow passes
+		//   Stream 1 (binding 1): WorldAttrib[N] (20 B/vert) for shading
+		const size_t posBytes = alignUp16(size_t(header->totalNumVertex) * sizeof(WorldPos));
+		const size_t attribBytes = size_t(header->totalNumVertex) * sizeof(WorldAttrib);
+		const size_t gpuBytes = posBytes + attribBytes;
+		std::vector<uint8> packed(gpuBytes);
+		auto *dstPos = reinterpret_cast<WorldPos *>(packed.data());
+		auto *dstAttrib = reinterpret_cast<WorldAttrib *>(packed.data() + posBytes);
+		for(uint32 i = 0; i < header->totalNumVertex; i++){
+			const WorldVertex &v = vertices[i];
+			packWorldVertexToStreams(v.position, v.normal, v.colour,
+			                         v.texCoord, v.texCoord1,
+			                         dstPos[i], dstAttrib[i]);
+		}
+		header->vboAttribOffset = (VkDeviceSize)posBytes;
+		uploadStaticBuffer(packed.data(), (VkDeviceSize)gpuBytes,
+		             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 		             &header->vbo, &header->vboMemory);
+	}else{
+		header->vboAttribOffset = 0;
+	}
 }
 
 void
@@ -1808,6 +2109,7 @@ atomicUsesNeoEffects(const Geometry *geometry, const InstanceDataHeader *header)
 struct DebugWireDraw {
     VkPipeline pipeline;
     VkBuffer vertices,indices;
+    VkDeviceSize attribOffset;
     VkDescriptorSet texture,neo[2];
     PushConstants push;
     uint32 first,count,bone,flags;
@@ -1826,7 +2128,13 @@ void flushDebugWires(void)
     for(const auto &draw:debugWireDraws){
         const VkDeviceSize offset=0;
         vkCmdBindPipeline(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,draw.pipeline);
-        vkCmdBindVertexBuffers(commandBuffer,0,1,&draw.vertices,&offset);
+        if(!draw.skinned && draw.attribOffset != 0){
+            const VkBuffer vbos[2]={draw.vertices,draw.vertices};
+            const VkDeviceSize offs[2]={0,draw.attribOffset};
+            vkCmdBindVertexBuffers(commandBuffer,0,2,vbos,offs);
+        }else{
+            vkCmdBindVertexBuffers(commandBuffer,0,1,&draw.vertices,&offset);
+        }
         vkCmdBindIndexBuffer(commandBuffer,draw.indices,0,VK_INDEX_TYPE_UINT16);
         vkCmdBindDescriptorSets(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,1,1,&draw.texture,0,nil);
         if(draw.skinned){
@@ -1873,7 +2181,8 @@ static void DrawDebugEdges(VkCommandBuffer commandBuffer, InstanceDataHeader *he
     if(DebugVisualization::IsHiddenWire()){
         // Save values, not entity/geometry pointers: streaming can retire an object
         // before the frame ends. GPU buffers already have fence-based retirement.
-        debugWireDraws.push_back({pipeline,header->vbo,header->wireIbo,texture,{neo[0],neo[1]},
+        debugWireDraws.push_back({pipeline,header->vbo,header->wireIbo,
+            shader==SHADER_WORLD?header->vboAttribOffset:0,texture,{neo[0],neo[1]},
             wire,inst->wireOffset,inst->wireCount,boneOffset?*boneOffset:0,flags,boneOffset!=nil});
         return;
     }
@@ -2222,10 +2531,14 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	const VkPipelineLayout layout = getPipelineLayout();
 	VkDescriptorSet boundNeo[2]={};
 	const VkDeviceSize vertexOffset = 0;
+	const VkDeviceSize worldAttribOffset = shader == SHADER_WORLD ? header->vboAttribOffset : 0;
 	bool legacyGeometryBound=false;
 	// The collector or its immediate fallback binds these before the first draw.
 	if(!mirrorOnly && !arrayAtomic && (!instanceSubmission||!gStaticSubmissionCacheEnabled)){
-		bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
+		if(shader == SHADER_WORLD)
+			bindCachedWorldVertexBuffers(commandBuffer, header->vbo, worldAttribOffset);
+		else
+			bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
 		bindCachedIndexBuffer16(commandBuffer, header->ibo);
 		legacyGeometryBound=true;
 	}
@@ -2388,6 +2701,95 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             if(backfaceMesh)gstate.cullMode=CULLBACK;
             else ++gWorldBackfaceStats.rejectState;
         }
+		// Bindless Multi-Draw Indirect fast path for static opaque world meshes
+		// (supports both Classic PC and Original Xbox MatFX::DUAL lightmapped buildings
+		// with arbitrary texture sizes and zero per-draw descriptor binds).
+		const bool bindlessCandidate = isBindlessWorldReady() && !mirrorOnly &&
+			staticAtomic && gInstanceOwner.entityClass == 0 && gInstanceOwner.model >= 0 &&
+			gInstanceOwner.flags == 0 && gvk.firstPersonActive && !gvk.wristPanelOffscreen &&
+			!needsAuxCapture && !atomicNeedsWorldEffects && !DebugVisualization::MeshDebug() &&
+			!wantsBlend && !gsSplit && profileDepthWrite && gstate.zTestEnabled &&
+			!profileAlphaTest && !gstate.vertexAlphaEnabled &&
+			material != nil && inst->numIndex > 0 && (inst->numIndex % 3) == 0 &&
+			(inst->offset % 2) == 0 &&
+			isfinite(material->surfaceProps.ambient) && isfinite(material->surfaceProps.diffuse)
+#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
+			&& !gvk.debugVizActive
+#endif
+			;
+		if(bindlessCandidate){
+			MatFX *blFx = MatFX::get(material);
+			const int32 blFxType = blFx ? blFx->getEffects(material) : MatFX::NOTHING;
+			const bool hasGloss = gvk.neoEnabled && material->texture &&
+				findNeoGlossRaster(material->texture) != nil;
+			const bool hasDual = gvk.neoEnabled && blFx && geometry->numTexCoordSets > 1 &&
+				blFxType == MatFX::DUAL;
+			if(!hasGloss && (blFx == nil || hasDual)){
+				uint32 dualSlot = 0;
+				bool dualOk = true;
+				if(hasDual){
+					Texture *dualTex = blFx->getDualTexture();
+					if(dualTex && dualTex->raster){
+						dualSlot = getBindlessTextureSlot(dualTex->raster, dualTex->getFilter(),
+						                                  dualTex->getAddressU(), dualTex->getAddressV());
+						if(dualSlot == BindlessSlotAllocator::kFallbackSlot)
+							dualOk = false;
+					}
+				}
+				const uint32 baseSlot = raster ?
+					getBindlessTextureSlot(raster, gstate.textureFilter,
+					                       gstate.textureAddressU, gstate.textureAddressV) :
+					BindlessSlotAllocator::kFallbackSlot;
+				const bool baseOk = (raster == nil) || (baseSlot != BindlessSlotAllocator::kFallbackSlot);
+				if(baseOk && dualOk){
+					if(const BindlessMegaGeom *mega = ensureBindlessMegaGeometry(header)){
+						if(gBindlessQueue[0].size() + gBindlessQueue[1].size() >= kBindlessMaxDrawsPerFrame){
+							flushBindlessWorldDraws();
+							bindings.Invalidate();
+							legacyGeometryBound = false;
+						}
+						if(gInstanceCount > 0 || crossArrayDrawCount > 0){
+							flushStaticInstances();
+							bindings.Invalidate();
+							legacyGeometryBound = false;
+						}
+						QueuedBindlessDraw q = {};
+						memcpy(q.data.model, push.model, sizeof(q.data.model));
+						const bool modulate = (geometry->flags & Geometry::MODULATE) != 0;
+						q.data.materialColour[0] = modulate ? material->color.red / 255.0f : 1.0f;
+						q.data.materialColour[1] = modulate ? material->color.green / 255.0f : 1.0f;
+						q.data.materialColour[2] = modulate ? material->color.blue / 255.0f : 1.0f;
+						q.data.materialColour[3] = 1.0f;
+						memcpy(q.data.ambientLight, push.ambientLight, sizeof(q.data.ambientLight));
+						memcpy(q.data.lightDirColour, push.lightDirColour, sizeof(q.data.lightDirColour));
+						q.data.surfaceProps[0] = material->surfaceProps.ambient;
+						q.data.surfaceProps[1] = material->surfaceProps.diffuse;
+						q.data.baseTexSlot = baseSlot;
+						q.data.dualTexSlot = dualSlot;
+						q.cmd.indexCount = inst->numIndex;
+						q.cmd.instanceCount = 1;
+						q.cmd.firstIndex = mega->firstIndex + (inst->offset / 2);
+						q.cmd.vertexOffset = (int32)mega->firstVertex;
+						q.cmd.firstInstance = 0;
+						q.profileFlags = DrawProfile::WritesDepth;
+						q.owner = gInstanceOwner;
+						gBindlessQueue[backfaceMesh ? 1 : 0].push_back(q);
+						if(backfaceMesh){
+							++gWorldBackfaceStats.draws;
+							gWorldBackfaceStats.indices += inst->numIndex;
+						}
+						gstate.cullMode = savedCull;
+						gstate.zWriteEnabled = savedZWrite;
+						gstate.alphaTestFunction = savedAlphaFunction;
+						continue;
+					}
+				}
+			}
+		}
+		if(!mirrorOnly && flushBindlessWorldDraws()){
+			bindings.Invalidate();
+			legacyGeometryBound = false;
+		}
 		if(arrayAtomic && !wantsBlend && !gsSplit && profileDepthWrite &&
 		   gstate.zTestEnabled && !profileAlphaTest){
 			PushConstants arrayPush={};
@@ -2474,7 +2876,10 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		if(pipeline == VK_NULL_HANDLE)
 			continue;
 		if(!mirrorOnly && !instanceSubmission && !legacyGeometryBound){
-			bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
+			if(shader == SHADER_WORLD)
+				bindCachedWorldVertexBuffers(commandBuffer, header->vbo, worldAttribOffset);
+			else
+				bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
 			bindCachedIndexBuffer16(commandBuffer, header->ibo);
 			legacyGeometryBound=true;
 		}
@@ -2663,7 +3068,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			isfinite(material->surfaceProps.diffuse);
 		if(mirrorOnly){
 			capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
-				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets);
+				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets,
+				worldAttribOffset);
 			i += batchMeshes - 1;
 			inst += batchMeshes - 1;
 			continue;
@@ -2690,7 +3096,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 					if(instanceEligible || gInstanceCount > 0){
 						StaticInstanceDraw &d=gInstanceDraws[gInstanceCount++];
 						d.pipeline=pipeline;d.instanced=instancePipeline;d.texture=textureSet;
-						d.vertices=header->vbo;d.indices=header->ibo;d.first=inst->offset/2;d.count=drawIndices;
+						d.vertices=header->vbo;d.attribOffset=worldAttribOffset;d.indices=header->ibo;d.first=inst->offset/2;d.count=drawIndices;
 						d.flags=profileFlags;d.push=push;d.owner=gInstanceOwner;d.object=(uint64)(uintptr_t)atomic;
 						d.position[0]=ltm->pos.x;d.position[1]=ltm->pos.y;d.position[2]=ltm->pos.z;d.bounds=instanceBounds;
 						d.opaque=opaqueDraw;d.cutout=cutoutDraw;
@@ -2719,7 +3125,10 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			// A flush may have changed every graphics binding. Restore this
 			// draw cleanly; bone set 2 is untouched by the instanced emitter.
 			if(!legacyGeometryBound){
-				bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
+				if(shader == SHADER_WORLD)
+					bindCachedWorldVertexBuffers(commandBuffer, header->vbo, worldAttribOffset);
+				else
+					bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
 				bindCachedIndexBuffer16(commandBuffer, header->ibo);
 				legacyGeometryBound = true;
 			}
@@ -2734,7 +3143,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 
 		if(needsAuxCapture){
 			const bool32 auxiliaryOnly = capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
-				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets);
+				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets,
+				worldAttribOffset);
 			if(auxiliaryOnly){
 				i += batchMeshes - 1;
 				inst += batchMeshes - 1;

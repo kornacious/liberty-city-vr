@@ -180,6 +180,7 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 #ifdef RW_VULKAN
 	VkBuffer vbo;
 	VkDeviceMemory vboMemory;
+	VkDeviceSize vboAttribOffset;
 	VkBuffer ibo;
 	VkDeviceMemory iboMemory;
 	VkBuffer wireIbo;

@@ -143,7 +143,7 @@ struct ScopeDraw {
 	VkDescriptorSet texture;
 	PushConstants push;
 	VkBuffer vertices, indices;
-	VkDeviceSize vertexOffset, indexOffset;
+	VkDeviceSize vertexOffset, attribOffset, indexOffset;
 	uint32 count, first, boneOffset;
 	bool32 skinned;
 	float32 bounds[4]; // play-space sphere; negative radius = immediate geometry
@@ -176,7 +176,8 @@ void setPhysicalScopeFrame(const float32 position[3], const float32 right[3],
 bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
     const PushConstants &push, VkBuffer vertices, VkDeviceSize vertexOffset,
     VkBuffer indices, VkDeviceSize indexOffset, uint32 count, uint32 first,
-    const uint32 *boneOffset, Atomic *atomic, const VkDescriptorSet *neoTextures)
+    const uint32 *boneOffset, Atomic *atomic, const VkDescriptorSet *neoTextures,
+    VkDeviceSize attribOffset)
 {
 	const bool32 hand = gScopeDrawRole == AUXILIARY_DRAW_MIRROR_HAND;
 	const bool32 weapon = gScopeDrawRole == AUXILIARY_DRAW_VR_WEAPON;
@@ -190,7 +191,7 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
 		return 0;
 	const bool32 lens = gScopeDrawRole == 2 && gScopeFrameValid;
 	ScopeDraw draw = { pipeline, texture, push, vertices, indices,
-		vertexOffset, indexOffset, count, first, boneOffset ? *boneOffset : 0,
+		vertexOffset, attribOffset, indexOffset, count, first, boneOffset ? *boneOffset : 0,
 		boneOffset != nil, {0.0f,0.0f,0.0f,-1.0f}, {VK_NULL_HANDLE, VK_NULL_HANDLE}, excludePda };
 	if(neoTextures) memcpy(draw.neoTextures,neoTextures,sizeof(draw.neoTextures));
 	if(atomic){
@@ -606,6 +607,7 @@ replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection 
 	VkDescriptorSet lastNeo[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
 	VkBuffer lastVbo = VK_NULL_HANDLE;
 	VkDeviceSize lastVboOffset = 0;
+	VkDeviceSize lastAttribOffset = ~VkDeviceSize(0);
 	VkBuffer lastIbo = VK_NULL_HANDLE;
 	VkDeviceSize lastIboOffset = 0;
 	bool32 lastBoneBound = 0;
@@ -649,10 +651,17 @@ replayScopeDraws(const std::vector<ScopeDraw> &draws, const float32 *projection 
 		vkCmdPushConstants(cmd, layout,
 			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 			0, sizeof(draw.push), &draw.push);
-		if(draw.vertices != lastVbo || draw.vertexOffset != lastVboOffset){
-			vkCmdBindVertexBuffers(cmd, 0, 1, &draw.vertices, &draw.vertexOffset);
+		if(draw.vertices != lastVbo || draw.vertexOffset != lastVboOffset || draw.attribOffset != lastAttribOffset){
+			if(draw.attribOffset != 0){
+				const VkBuffer buffers[2] = { draw.vertices, draw.vertices };
+				const VkDeviceSize offsets[2] = { draw.vertexOffset, draw.attribOffset };
+				vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+			}else{
+				vkCmdBindVertexBuffers(cmd, 0, 1, &draw.vertices, &draw.vertexOffset);
+			}
 			lastVbo = draw.vertices;
 			lastVboOffset = draw.vertexOffset;
+			lastAttribOffset = draw.attribOffset;
 		}
 		countGpuProfileDraw();
 		if(draw.indices){

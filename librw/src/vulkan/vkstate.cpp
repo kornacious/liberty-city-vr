@@ -68,6 +68,12 @@ static const uint32_t kWorldEarlyDepthFragSpv[] =
 static const uint32_t kWorldEffectsEarlyDepthFragSpv[] =
 #include "rw_world_effects_early_depth_frag.h"
 ;
+static const uint32_t kWorldBindlessVertSpv[] =
+#include "rw_world_bindless_vert.h"
+;
+static const uint32_t kWorldBindlessFragSpv[] =
+#include "rw_world_bindless_frag.h"
+;
 static const uint32_t kIm2DVertSpv[] =
 #include "rw_im2d_vert.h"
 ;
@@ -178,6 +184,14 @@ struct StateFrame
 	uint8 *crossArrayMapped;
 	VkDescriptorSet crossArrayDescriptor;
 	StaticArrayBatch::CrossObjectCursor crossArrayCursor;
+	VkBuffer bindlessDrawBuffer;
+	VkDeviceMemory bindlessDrawMemory;
+	BindlessDrawData *bindlessDrawMapped;
+	VkDescriptorSet bindlessDrawDescriptor;
+	VkBuffer bindlessIndirectBuffer;
+	VkDeviceMemory bindlessIndirectMemory;
+	VkDrawIndexedIndirectCommand *bindlessIndirectMapped;
+	uint32 bindlessDrawCursor;
 };
 constexpr uint32 CrossArrayCapacity=144*1024;
 constexpr uint32 CrossArrayUniformBytes=StaticArrayBatch::CrossObjectPageSize*sizeof(CrossArrayObject);
@@ -189,12 +203,18 @@ struct State
 	VkDescriptorSetLayout textureLayout;
 	VkDescriptorSetLayout boneLayout;
 	VkDescriptorSetLayout bindlessLayout;
+	VkDescriptorSetLayout bindlessDrawLayout;
 	VkPipelineLayout pipelineLayout;
+	VkPipelineLayout bindlessPipelineLayout;
 	VkPipelineCache pipelineCache;
 	VkDescriptorPool descriptorPool;
 	VkDescriptorPool bindlessPool;
 	VkDescriptorSet bindlessSet;
+	VkShaderModule bindlessVertModule;
+	VkShaderModule bindlessFragModule;
+	VkPipeline bindlessWorldPipelines[2]; // [0]=CULLNONE, [1]=CULLBACK
 	bool32 bindlessReady;
+	bool32 bindlessWorldReady;
 
 	VkDeviceSize boneAlignment;
 
@@ -914,8 +934,9 @@ stateInit(void)
 	VkDescriptorPoolSize poolSizes[4] = {};
 	poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 	poolSizes[0].descriptorCount = (4 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
+	// +NUM_FRAME_CONTEXTS for optional bindless draw SSBO sets.
 	poolSizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-	poolSizes[3].descriptorCount = (4 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
+	poolSizes[3].descriptorCount = (4 + VEHICLE_MIRROR_COUNT + 1)*NUM_FRAME_CONTEXTS;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	// +1 white, +4 per frame context for env/reflection/water/sun-shadow set.
 	poolSizes[1].descriptorCount =
@@ -930,7 +951,7 @@ stateInit(void)
 	// requires this flag on the pool.
 	poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	poolInfo.maxSets =
-		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 16 + (3 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
+		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 16 + (4 + VEHICLE_MIRROR_COUNT)*NUM_FRAME_CONTEXTS;
 	poolInfo.poolSizeCount = 4;
 	poolInfo.pPoolSizes = poolSizes;
 	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gs.descriptorPool) != VK_SUCCESS)
@@ -1081,7 +1102,7 @@ stateInit(void)
 
 		VkDescriptorBufferInfo boneBufferInfo = {
 			sf.dynamicBuffer, 0,
-			RW_MAX_BONES*16*sizeof(float32)
+			RW_MAX_BONES*12*sizeof(float32)
 		};
 		VkWriteDescriptorSet boneWrite = {};
 		boneWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1189,6 +1210,176 @@ stateInit(void)
 			gs.bindlessPool = VK_NULL_HANDLE;
 			gs.bindlessLayout = VK_NULL_HANDLE;
 			gs.bindlessSet = VK_NULL_HANDLE;
+		}
+	}
+
+	// Bindless Multi-Draw Indirect static world path (3 descriptor sets:
+	// Set 0 scene, Set 1 bindless samplers[4096], Set 2 BindlessDrawData SSBO).
+	gs.bindlessWorldReady = 0;
+	if(gs.bindlessReady && gvk.renderPass != VK_NULL_HANDLE){
+		VkDescriptorSetLayoutBinding drawBinding = {};
+		drawBinding.binding = 0;
+		drawBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		drawBinding.descriptorCount = 1;
+		drawBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+		VkDescriptorSetLayoutCreateInfo drawLayoutInfo = {};
+		drawLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+		drawLayoutInfo.bindingCount = 1;
+		drawLayoutInfo.pBindings = &drawBinding;
+
+		bool ok = vkCreateDescriptorSetLayout(gvk.device, &drawLayoutInfo, nil,
+		                                      &gs.bindlessDrawLayout) == VK_SUCCESS;
+		if(ok){
+			const VkDescriptorSetLayout blLayouts[3] = {
+				gs.sceneLayout, gs.bindlessLayout, gs.bindlessDrawLayout
+			};
+			VkPipelineLayoutCreateInfo blPipeLayoutInfo = {};
+			blPipeLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+			blPipeLayoutInfo.setLayoutCount = 3;
+			blPipeLayoutInfo.pSetLayouts = blLayouts;
+			ok = vkCreatePipelineLayout(gvk.device, &blPipeLayoutInfo, nil,
+			                            &gs.bindlessPipelineLayout) == VK_SUCCESS;
+		}
+		if(ok){
+			gs.bindlessVertModule = createModule(kWorldBindlessVertSpv, sizeof(kWorldBindlessVertSpv));
+			gs.bindlessFragModule = createModule(kWorldBindlessFragSpv, sizeof(kWorldBindlessFragSpv));
+			ok = gs.bindlessVertModule != VK_NULL_HANDLE && gs.bindlessFragModule != VK_NULL_HANDLE;
+		}
+		const VkDeviceSize drawBufBytes = VkDeviceSize(kBindlessMaxDrawsPerFrame) * sizeof(BindlessDrawData);
+		const VkDeviceSize indBufBytes = VkDeviceSize(kBindlessMaxDrawsPerFrame) * sizeof(VkDrawIndexedIndirectCommand);
+		for(uint32 frame = 0; ok && frame < NUM_FRAME_CONTEXTS; frame++){
+			StateFrame &sf = gs.frames[frame];
+			void *drawMapped = nil;
+			void *indMapped = nil;
+			if(!createBuffer(drawBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			                 &sf.bindlessDrawBuffer, &sf.bindlessDrawMemory) ||
+			   vkMapMemory(gvk.device, sf.bindlessDrawMemory, 0, drawBufBytes, 0, &drawMapped) != VK_SUCCESS ||
+			   !createBuffer(indBufBytes, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+			                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			                 &sf.bindlessIndirectBuffer, &sf.bindlessIndirectMemory) ||
+			   vkMapMemory(gvk.device, sf.bindlessIndirectMemory, 0, indBufBytes, 0, &indMapped) != VK_SUCCESS){
+				ok = false;
+				break;
+			}
+			sf.bindlessDrawMapped = static_cast<BindlessDrawData *>(drawMapped);
+			sf.bindlessIndirectMapped = static_cast<VkDrawIndexedIndirectCommand *>(indMapped);
+			sf.bindlessDrawCursor = 0;
+
+			VkDescriptorSetAllocateInfo drawSetInfo = {};
+			drawSetInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+			drawSetInfo.descriptorPool = gs.descriptorPool;
+			drawSetInfo.descriptorSetCount = 1;
+			drawSetInfo.pSetLayouts = &gs.bindlessDrawLayout;
+			if(vkAllocateDescriptorSets(gvk.device, &drawSetInfo, &sf.bindlessDrawDescriptor) != VK_SUCCESS){
+				ok = false;
+				break;
+			}
+			VkDescriptorBufferInfo bufInfo = { sf.bindlessDrawBuffer, 0, drawBufBytes };
+			VkWriteDescriptorSet write = {};
+			write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			write.dstSet = sf.bindlessDrawDescriptor;
+			write.dstBinding = 0;
+			write.descriptorCount = 1;
+			write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			write.pBufferInfo = &bufInfo;
+			vkUpdateDescriptorSets(gvk.device, 1, &write, 0, nil);
+		}
+		if(ok){
+			VkPipelineShaderStageCreateInfo stages[2] = {};
+			stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+			stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+			stages[0].module = gs.bindlessVertModule;
+			stages[0].pName = "main";
+			stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+			stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+			stages[1].module = gs.bindlessFragModule;
+			stages[1].pName = "main";
+
+			const VkVertexInputBindingDescription bindings[2] = {
+				{ 0, sizeof(WorldPos), VK_VERTEX_INPUT_RATE_VERTEX },
+				{ 1, sizeof(WorldAttrib), VK_VERTEX_INPUT_RATE_VERTEX }
+			};
+			const VkVertexInputAttributeDescription attrs[5] = {
+				{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(WorldPos, position) },
+				{ 1, 1, VK_FORMAT_R8G8B8A8_SNORM,   (uint32)offsetof(WorldAttrib, normal) },
+				{ 2, 1, VK_FORMAT_R8G8B8A8_UNORM,   (uint32)offsetof(WorldAttrib, colour) },
+				{ 3, 1, VK_FORMAT_R32G32_SFLOAT,    (uint32)offsetof(WorldAttrib, texCoord) },
+				{ 8, 1, VK_FORMAT_R16G16_SFLOAT,    (uint32)offsetof(WorldAttrib, texCoord1) }
+			};
+			VkPipelineVertexInputStateCreateInfo vi = {};
+			vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+			vi.vertexBindingDescriptionCount = 2;
+			vi.pVertexBindingDescriptions = bindings;
+			vi.vertexAttributeDescriptionCount = 5;
+			vi.pVertexAttributeDescriptions = attrs;
+
+			VkPipelineInputAssemblyStateCreateInfo ia = {};
+			ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+			ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+			VkPipelineViewportStateCreateInfo vp = {};
+			vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+			vp.viewportCount = 1;
+			vp.scissorCount = 1;
+
+			VkPipelineMultisampleStateCreateInfo ms = {};
+			ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+			ms.rasterizationSamples = gvk.sceneSamples;
+
+			VkPipelineDepthStencilStateCreateInfo ds = {};
+			ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+			ds.depthTestEnable = VK_TRUE;
+			ds.depthWriteEnable = VK_TRUE;
+			ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+			VkPipelineColorBlendAttachmentState blendAtts[2] = {};
+			blendAtts[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+			                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+			blendAtts[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+			VkPipelineColorBlendStateCreateInfo cb = {};
+			cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+			cb.attachmentCount = gvk.sgsrMode != SGSR_OFF ? 2u : 1u;
+			cb.pAttachments = blendAtts;
+
+			const VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+			VkPipelineDynamicStateCreateInfo dyn = {};
+			dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+			dyn.dynamicStateCount = 2;
+			dyn.pDynamicStates = dynStates;
+
+			for(int cull = 0; cull < 2 && ok; ++cull){
+				VkPipelineRasterizationStateCreateInfo rs = {};
+				rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+				rs.polygonMode = VK_POLYGON_MODE_FILL;
+				rs.cullMode = cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+				rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+				rs.lineWidth = 1.0f;
+
+				VkGraphicsPipelineCreateInfo pci = {};
+				pci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+				pci.stageCount = 2;
+				pci.pStages = stages;
+				pci.pVertexInputState = &vi;
+				pci.pInputAssemblyState = &ia;
+				pci.pViewportState = &vp;
+				pci.pRasterizationState = &rs;
+				pci.pMultisampleState = &ms;
+				pci.pDepthStencilState = &ds;
+				pci.pColorBlendState = &cb;
+				pci.pDynamicState = &dyn;
+				pci.layout = gs.bindlessPipelineLayout;
+				pci.renderPass = gvk.renderPass;
+				pci.subpass = 0;
+				ok = vkCreateGraphicsPipelines(gvk.device, getPipelineCache(), 1, &pci, nil,
+				                               &gs.bindlessWorldPipelines[cull]) == VK_SUCCESS;
+			}
+		}
+		if(ok){
+			gs.bindlessWorldReady = 1;
+			VKLOG("Bindless MDI static world path ready (multiDrawIndirect=%d, firstInstance=%d)",
+			      gvk.deviceFeatures.multiDrawIndirect ? 1 : 0,
+			      gvk.deviceFeatures.drawIndirectFirstInstance ? 1 : 0);
 		}
 	}
 
@@ -1452,6 +1643,20 @@ stateShutdown(void)
 	if(gs.waterImage) vkDestroyImage(gvk.device, gs.waterImage, nil);
 	if(gs.waterMemory) vkFreeMemory(gvk.device, gs.waterMemory, nil);
 	destroySunShadowResources();
+	for(int i = 0; i < 2; ++i){
+		if(gs.bindlessWorldPipelines[i])
+			vkDestroyPipeline(gvk.device, gs.bindlessWorldPipelines[i], nil);
+		gs.bindlessWorldPipelines[i] = VK_NULL_HANDLE;
+	}
+	if(gs.bindlessVertModule) vkDestroyShaderModule(gvk.device, gs.bindlessVertModule, nil);
+	if(gs.bindlessFragModule) vkDestroyShaderModule(gvk.device, gs.bindlessFragModule, nil);
+	if(gs.bindlessPipelineLayout) vkDestroyPipelineLayout(gvk.device, gs.bindlessPipelineLayout, nil);
+	if(gs.bindlessDrawLayout) vkDestroyDescriptorSetLayout(gvk.device, gs.bindlessDrawLayout, nil);
+	gs.bindlessVertModule = VK_NULL_HANDLE;
+	gs.bindlessFragModule = VK_NULL_HANDLE;
+	gs.bindlessPipelineLayout = VK_NULL_HANDLE;
+	gs.bindlessDrawLayout = VK_NULL_HANDLE;
+	gs.bindlessWorldReady = 0;
 	if(gs.bindlessPool) vkDestroyDescriptorPool(gvk.device, gs.bindlessPool, nil);
 	if(gs.bindlessLayout) vkDestroyDescriptorSetLayout(gvk.device, gs.bindlessLayout, nil);
 	gs.bindlessPool = VK_NULL_HANDLE;
@@ -1467,6 +1672,12 @@ stateShutdown(void)
 
 	for(uint32 frame = 0; frame < NUM_FRAME_CONTEXTS; frame++){
 		StateFrame &sf = gs.frames[frame];
+		if(sf.bindlessDrawMapped) vkUnmapMemory(gvk.device, sf.bindlessDrawMemory);
+		if(sf.bindlessDrawBuffer) vkDestroyBuffer(gvk.device, sf.bindlessDrawBuffer, nil);
+		if(sf.bindlessDrawMemory) vkFreeMemory(gvk.device, sf.bindlessDrawMemory, nil);
+		if(sf.bindlessIndirectMapped) vkUnmapMemory(gvk.device, sf.bindlessIndirectMemory);
+		if(sf.bindlessIndirectBuffer) vkDestroyBuffer(gvk.device, sf.bindlessIndirectBuffer, nil);
+		if(sf.bindlessIndirectMemory) vkFreeMemory(gvk.device, sf.bindlessIndirectMemory, nil);
 		if(sf.crossArrayMapped) vkUnmapMemory(gvk.device,sf.crossArrayMemory);
 		if(sf.crossArrayBuffer) vkDestroyBuffer(gvk.device,sf.crossArrayBuffer,nil);
 		if(sf.crossArrayMemory) vkFreeMemory(gvk.device,sf.crossArrayMemory,nil);
@@ -1530,6 +1741,60 @@ bool32
 isBindlessTexturesEnabled(void)
 {
 	return gs.bindlessReady ? 1 : 0;
+}
+
+bool32
+isBindlessWorldReady(void)
+{
+	return gs.bindlessWorldReady ? 1 : 0;
+}
+
+VkPipeline
+getBindlessWorldPipeline(bool backfaceCull)
+{
+	return gs.bindlessWorldPipelines[backfaceCull ? 1 : 0];
+}
+
+VkPipelineLayout
+getBindlessPipelineLayout(void)
+{
+	return gs.bindlessPipelineLayout;
+}
+
+VkDescriptorSet
+getBindlessTextureSet(void)
+{
+	return gs.bindlessSet;
+}
+
+VkDescriptorSet
+getBindlessDrawDescriptor(void)
+{
+	return gs.frames[gs.activeFrame].bindlessDrawDescriptor;
+}
+
+bool32
+allocateBindlessDrawBatch(uint32 count, BindlessDrawData **drawsOut,
+                          VkDrawIndexedIndirectCommand **cmdsOut,
+                          VkBuffer *indirectBufOut,
+                          VkDeviceSize *indirectOffsetOut,
+                          uint32 *firstInstanceOut)
+{
+	if(!gs.bindlessWorldReady || count == 0)
+		return 0;
+	StateFrame &sf = gs.frames[gs.activeFrame];
+	if(!sf.bindlessDrawMapped || !sf.bindlessIndirectMapped ||
+	   count > kBindlessMaxDrawsPerFrame ||
+	   sf.bindlessDrawCursor > kBindlessMaxDrawsPerFrame - count)
+		return 0;
+	const uint32 start = sf.bindlessDrawCursor;
+	sf.bindlessDrawCursor += count;
+	*drawsOut = sf.bindlessDrawMapped + start;
+	*cmdsOut = sf.bindlessIndirectMapped + start;
+	*indirectBufOut = sf.bindlessIndirectBuffer;
+	*indirectOffsetOut = VkDeviceSize(start) * sizeof(VkDrawIndexedIndirectCommand);
+	*firstInstanceOut = start;
+	return 1;
 }
 
 uint32
@@ -1762,16 +2027,40 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 	stages[1].pSpecializationInfo = &specInfo;
 
 	// Vertex layouts, one per shader variant.
-	VkVertexInputBindingDescription binding = {};
-	binding.binding = 0;
-	binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+	VkVertexInputBindingDescription vertexBindings[3] = {};
+	uint32 bindingCount = 1;
+	vertexBindings[0].binding = 0;
+	vertexBindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
 	VkVertexInputAttributeDescription attributes[9] = {};
 	uint32 attributeCount = 0;
 
-	if(shader == SHADER_WORLD || shader == SHADER_WORLD_INSTANCED ||
-	   shader == SHADER_WORLD_ARRAY || shader == SHADER_WORLD_ARRAY_CROSS){
-		binding.stride = sizeof(WorldVertex);
+	if(shader == SHADER_WORLD || shader == SHADER_WORLD_INSTANCED){
+		// Position-only Stream 0 (12 B) + packed shading attributes Stream 1 (20 B).
+		vertexBindings[0].stride = sizeof(WorldPos);
+		vertexBindings[1] = { 1, sizeof(WorldAttrib), VK_VERTEX_INPUT_RATE_VERTEX };
+		bindingCount = 2;
+		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
+		                  (uint32)offsetof(WorldPos, position) };
+		attributes[1] = { 1, 1, VK_FORMAT_R8G8B8A8_SNORM,
+		                  (uint32)offsetof(WorldAttrib, normal) };
+		attributes[2] = { 2, 1, VK_FORMAT_R8G8B8A8_UNORM,
+		                  (uint32)offsetof(WorldAttrib, colour) };
+		attributes[3] = { 3, 1, VK_FORMAT_R32G32_SFLOAT,
+		                  (uint32)offsetof(WorldAttrib, texCoord) };
+		attributes[4] = { 8, 1, VK_FORMAT_R16G16_SFLOAT,
+		                  (uint32)offsetof(WorldAttrib, texCoord1) };
+		attributeCount = 5;
+		if(shader == SHADER_WORLD_INSTANCED){
+			vertexBindings[2] = { 2, 64, VK_VERTEX_INPUT_RATE_INSTANCE };
+			bindingCount = 3;
+			for(uint32 column = 0; column < 4; ++column)
+				attributes[5 + column] = { 4 + column, 2, VK_FORMAT_R32G32B32A32_SFLOAT, column * 16 };
+			attributeCount = 9;
+		}
+	}else if(shader == SHADER_WORLD_ARRAY || shader == SHADER_WORLD_ARRAY_CROSS){
+		static_assert(offsetof(WorldArrayVertex,vertex)==0, "world attributes must share the prefix");
+		vertexBindings[0].stride = sizeof(WorldArrayVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
 		                  (uint32)offsetof(WorldVertex, position) };
 		attributes[1] = { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,
@@ -1780,22 +2069,14 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 		                  (uint32)offsetof(WorldVertex, colour) };
 		attributes[3] = { 3, 0, VK_FORMAT_R32G32_SFLOAT,
 		                  (uint32)offsetof(WorldVertex, texCoord) };
-		attributes[4]={8,0,VK_FORMAT_R32G32_SFLOAT,(uint32)offsetof(WorldVertex,texCoord1)};
-		attributeCount = 5;
-		if(shader==SHADER_WORLD_INSTANCED){
-			for(uint32 column=0;column<4;++column)
-				attributes[5+column]={4+column,1,VK_FORMAT_R32G32B32A32_SFLOAT,column*16};
-			attributeCount=9;
-		}else if(shader==SHADER_WORLD_ARRAY || shader==SHADER_WORLD_ARRAY_CROSS){
-			static_assert(offsetof(WorldArrayVertex,vertex)==0, "world attributes must share the prefix");
-			binding.stride=sizeof(WorldArrayVertex);
-			attributes[5]={4,0,VK_FORMAT_R32G32B32A32_SFLOAT,(uint32)offsetof(WorldArrayVertex,materialColour)};
-			attributes[6]={5,0,VK_FORMAT_R32G32_SFLOAT,(uint32)offsetof(WorldArrayVertex,surface)};
-			attributes[7]={6,0,VK_FORMAT_R32_UINT,(uint32)offsetof(WorldArrayVertex,layer)};
-			attributeCount=8;
-		}
+		attributes[4] = { 8, 0, VK_FORMAT_R32G32_SFLOAT,
+		                  (uint32)offsetof(WorldVertex, texCoord1) };
+		attributes[5] = { 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32)offsetof(WorldArrayVertex, materialColour) };
+		attributes[6] = { 5, 0, VK_FORMAT_R32G32_SFLOAT, (uint32)offsetof(WorldArrayVertex, surface) };
+		attributes[7] = { 6, 0, VK_FORMAT_R32_UINT, (uint32)offsetof(WorldArrayVertex, layer) };
+		attributeCount = 8;
 	}else if(shader == SHADER_SKIN){
-		binding.stride = sizeof(SkinVertex);
+		vertexBindings[0].stride = sizeof(SkinVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
 		                  (uint32)offsetof(SkinVertex, position) };
 		attributes[1] = { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,
@@ -1811,7 +2092,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 		                  (uint32)offsetof(SkinVertex, boneIndices) };
 		attributeCount = 6;
 	}else if(shader == SHADER_IM2D){
-		binding.stride = sizeof(Im2DVertex);
+		vertexBindings[0].stride = sizeof(Im2DVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
 		                  (uint32)offsetof(Im2DVertex, x) };
 		attributes[1] = { 1, 0, VK_FORMAT_R8G8B8A8_UNORM,
@@ -1820,7 +2101,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 		                  (uint32)offsetof(Im2DVertex, u) };
 		attributeCount = 3;
 	}else{
-		binding.stride = sizeof(Im3DVertex);
+		vertexBindings[0].stride = sizeof(Im3DVertex);
 		attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
 		                  (uint32)offsetof(Im3DVertex, position) };
 		attributes[1] = { 1, 0, VK_FORMAT_R8G8B8A8_UNORM,
@@ -1832,8 +2113,7 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 
 	VkPipelineVertexInputStateCreateInfo vertexInput = {};
 	vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-	const VkVertexInputBindingDescription vertexBindings[2]={binding,{1,64,VK_VERTEX_INPUT_RATE_INSTANCE}};
-	vertexInput.vertexBindingDescriptionCount = shader==SHADER_WORLD_INSTANCED?2:1;
+	vertexInput.vertexBindingDescriptionCount = bindingCount;
 	vertexInput.pVertexBindingDescriptions = vertexBindings;
 	vertexInput.vertexAttributeDescriptionCount = attributeCount;
 	vertexInput.pVertexAttributeDescriptions = attributes;
@@ -2897,6 +3177,7 @@ resetDynamic(void)
 	sf.dynamicOffset = 0;
 	sf.instanceOffset = 0;
 	sf.crossArrayCursor = {};
+	sf.bindlessDrawCursor = 0;
 	sf.dynamicOverflowReported = 0;
 }
 

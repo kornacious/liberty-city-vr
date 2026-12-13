@@ -19,6 +19,8 @@ inline VkPhysicalDeviceFeatures optionalFeatures(const VkPhysicalDeviceFeatures 
     VkPhysicalDeviceFeatures result{};
     result.samplerAnisotropy = available.samplerAnisotropy;
     result.fragmentStoresAndAtomics = available.fragmentStoresAndAtomics;
+    result.multiDrawIndirect = available.multiDrawIndirect;
+    result.drawIndirectFirstInstance = available.drawIndirectFirstInstance;
     // Desktop GPUs need not support ASTC/ETC2. librw queries formats and handles
     // unsupported compressed uploads; never require Quest-only compression.
     result.textureCompressionBC = available.textureCompressionBC;

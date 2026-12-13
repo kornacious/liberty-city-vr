@@ -4,6 +4,7 @@
 
 #include <vulkan/vulkan.h>
 #include "GpuPassProfile.h"
+#include "VertexPack.h"
 #include "OpaqueMeshBatch.h"
 #include "UniformAlphaPolicy.h"
 
@@ -324,6 +325,7 @@ struct Globals
 	VkPipelineLayout bindCacheTexLayout;
 	VkBuffer bindCacheVbo;
 	VkDeviceSize bindCacheVboOffset;
+	VkDeviceSize bindCacheVboAttribOffset;
 	VkBuffer bindCacheIbo;
 
 	bool32 initialised;
@@ -497,6 +499,7 @@ inline void invalidateCommandBindCache(void)
 	gvk.bindCacheTexLayout = VK_NULL_HANDLE;
 	gvk.bindCacheVbo = VK_NULL_HANDLE;
 	gvk.bindCacheVboOffset = 0;
+	gvk.bindCacheVboAttribOffset = ~VkDeviceSize(0);
 	gvk.bindCacheIbo = VK_NULL_HANDLE;
 }
 
@@ -504,6 +507,7 @@ inline void invalidateCommandBufferBinds(void)
 {
 	gvk.bindCacheVbo = VK_NULL_HANDLE;
 	gvk.bindCacheVboOffset = 0;
+	gvk.bindCacheVboAttribOffset = ~VkDeviceSize(0);
 	gvk.bindCacheIbo = VK_NULL_HANDLE;
 }
 
@@ -539,10 +543,29 @@ inline void bindCachedVertexBuffer0(VkCommandBuffer cmd, VkBuffer vbo, VkDeviceS
 		invalidateCommandBindCache();
 		gvk.bindCacheCmd = cmd;
 	}
-	if(gvk.bindCacheVbo != vbo || gvk.bindCacheVboOffset != offset){
+	if(gvk.bindCacheVbo != vbo || gvk.bindCacheVboOffset != offset ||
+	   gvk.bindCacheVboAttribOffset != ~VkDeviceSize(0)){
 		vkCmdBindVertexBuffers(cmd, 0, 1, &vbo, &offset);
 		gvk.bindCacheVbo = vbo;
 		gvk.bindCacheVboOffset = offset;
+		gvk.bindCacheVboAttribOffset = ~VkDeviceSize(0);
+	}
+}
+
+inline void bindCachedWorldVertexBuffers(VkCommandBuffer cmd, VkBuffer vbo, VkDeviceSize attribOffset)
+{
+	if(gvk.bindCacheCmd != cmd){
+		invalidateCommandBindCache();
+		gvk.bindCacheCmd = cmd;
+	}
+	if(gvk.bindCacheVbo != vbo || gvk.bindCacheVboOffset != 0 ||
+	   gvk.bindCacheVboAttribOffset != attribOffset){
+		const VkBuffer buffers[2] = { vbo, vbo };
+		const VkDeviceSize offsets[2] = { 0, attribOffset };
+		vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+		gvk.bindCacheVbo = vbo;
+		gvk.bindCacheVboOffset = 0;
+		gvk.bindCacheVboAttribOffset = attribOffset;
 	}
 }
 
@@ -599,7 +622,19 @@ struct SkinVertex
 	uint8 boneIndices[4];
 };
 
-// RenderWare's own ceiling, and what the bone uniform block is sized for.
+struct BindlessDrawData
+{
+	float32 model[16];
+	float32 materialColour[4];
+	float32 ambientLight[4];
+	float32 lightDirColour[4];
+	float32 surfaceProps[2];
+	uint32 baseTexSlot;
+	uint32 dualTexSlot;
+};
+static_assert(sizeof(BindlessDrawData) == 128, "BindlessDrawData std430 layout");
+
+constexpr uint32 kBindlessMaxDrawsPerFrame = 4096;
 #define RW_MAX_BONES 64
 
 enum ShaderVariant
@@ -700,7 +735,8 @@ struct PushConstants
 bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
     const PushConstants &push, VkBuffer vertices, VkDeviceSize vertexOffset,
     VkBuffer indices, VkDeviceSize indexOffset, uint32 count, uint32 first,
-    const uint32 *boneOffset = nil, Atomic *atomic = nil, const VkDescriptorSet *neoTextures = nil);
+    const uint32 *boneOffset = nil, Atomic *atomic = nil, const VkDescriptorSet *neoTextures = nil,
+    VkDeviceSize attribOffset = 0);
 bool32 physicalScopeCaptureActive(void);
 bool32 fullSceneAuxiliaryCaptureActive(void);
 bool32 auxiliaryCaptureNeedsAtomic(Atomic *atomic);
@@ -858,6 +894,16 @@ void retireImage(VkImageView view, VkImage image, VkDeviceMemory memory);
 // later textures draw white.
 void retireTextureDescriptorSets(VkDescriptorSet *sets, uint32 count);
 void retireRasterTextureDescriptors(VulkanRaster *native);
+bool32 isBindlessWorldReady(void);
+VkPipeline getBindlessWorldPipeline(bool backfaceCull);
+VkPipelineLayout getBindlessPipelineLayout(void);
+VkDescriptorSet getBindlessTextureSet(void);
+VkDescriptorSet getBindlessDrawDescriptor(void);
+bool32 allocateBindlessDrawBatch(uint32 count, BindlessDrawData **drawsOut,
+                                 VkDrawIndexedIndirectCommand **cmdsOut,
+                                 VkBuffer *indirectBufOut,
+                                 VkDeviceSize *indirectOffsetOut,
+                                 uint32 *firstInstanceOut);
 void retireBindlessSlots(const uint32 *slots, uint32 count);
 void recycleBindlessSlots(const uint32 *slots, uint32 count);
 // Implemented in vkstate.cpp, which owns the descriptor pool.
