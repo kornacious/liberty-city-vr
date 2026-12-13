@@ -147,12 +147,21 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
         if (python is null || (await runner.Run(python, ["-I", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"],
                 check: false, showOutput: false, token: token)).ExitCode != 0)
             throw new IOException("Install Python 3.11 or newer or select its executable in Settings or Setup help.");
-        var sevenZip = string.IsNullOrWhiteSpace(settings.SevenZip)
-            ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip/7z.exe"), "7z", "7zz" }
+        var isBundled7za = !string.IsNullOrWhiteSpace(settings.SevenZip) &&
+            Path.GetFileName(settings.SevenZip).Equals("7za.exe", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(settings.Workplace) &&
+            Paths.Within(settings.Workplace, Path.GetFullPath(settings.SevenZip));
+        var sevenZip = (string.IsNullOrWhiteSpace(settings.SevenZip) || isBundled7za)
+            ? new[]
+                {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip/7z.exe"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "7-Zip/7z.exe"),
+                    "7z", "7zz"
+                }
                 .Select(Paths.FindExecutable).FirstOrDefault(path => path is not null)
             : Paths.FindExecutable(settings.SevenZip);
         if (sevenZip is null)
-            throw new IOException("Install full 7-Zip with RAR support or select its executable in Settings or Setup help.");
+            throw new IOException("Install full 7-Zip with RAR support (7z.exe) or select its executable in Settings.");
         var formats = await runner.Run(sevenZip, ["i"], showOutput: false, token: token);
         if (!Regex.IsMatch(formats.StandardOutput, @"(?m)^\s*\d+ +\S+ +Rar +rar\b"))
             throw new IOException("The selected 7-Zip cannot open RAR archives. Select the full 7z.exe in Settings or Setup help.");

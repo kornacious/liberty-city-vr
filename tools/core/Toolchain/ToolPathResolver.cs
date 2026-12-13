@@ -230,17 +230,20 @@ public static class ToolPathResolver
             var resolved = Paths.FindExecutable(settings.SevenZip) ?? settings.SevenZip;
             return new(resolved, ToolPathSource.Custom, File.Exists(resolved), "Custom");
         }
-        foreach (var name in OperatingSystem.IsWindows() ? new[] { "7za", "7z", "7zz" } : new[] { "7zz", "7z" })
-        {
-            if (Paths.FindExecutable(name) is { } found)
-                return new($"Auto-detected: {found}", ToolPathSource.Detected, true, "Detected");
-        }
         if (OperatingSystem.IsWindows())
         {
             var programFiles = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe");
             if (File.Exists(programFiles))
                 return new($"Auto-detected: {programFiles}", ToolPathSource.Detected, true, "Detected");
         }
+        foreach (var name in OperatingSystem.IsWindows() ? new[] { "7z", "7zz", "7za" } : new[] { "7zz", "7z" })
+        {
+            if (Paths.FindExecutable(name) is { } found)
+                return new($"Auto-detected: {found}", ToolPathSource.Detected, true, "Detected");
+        }
+        var bundled7z = Path.Combine(SafeWorkplace(settings), "bundled", OperatingSystem.IsWindows() ? "7za.exe" : "7zz");
+        if (File.Exists(bundled7z))
+            return new($"Bundled: {bundled7z}", ToolPathSource.AutoManaged, true, "Bundled");
         var rid = OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
         var managed = Path.Combine(SafeWorkplace(settings), ".tools", $"7zip-{SevenZipReleaseTools.Version}-{rid}");
         return new($"Auto-managed: {managed}", ToolPathSource.AutoManaged, Directory.Exists(managed), "Auto-managed");

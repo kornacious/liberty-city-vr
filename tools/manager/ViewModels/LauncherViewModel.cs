@@ -639,8 +639,14 @@ public sealed class LauncherViewModel : ObservableObject
                 target.Repository = profile.PortFilesDirectory;
             else
                 target.Repository = "";
-            if (string.IsNullOrWhiteSpace(target.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
-                target.SevenZip = bundled7z;
+            if (!string.IsNullOrWhiteSpace(target.SevenZip) &&
+                profile.FindBundledSevenZip() is { } bundled7z &&
+                Path.GetFileName(bundled7z).Equals("7za.exe", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Path.GetFullPath(target.SevenZip), Path.GetFullPath(bundled7z), Paths.Comparison))
+            {
+                // Migrate away from hardcoded 7za.exe so full 7z.exe (RAR support for Tri-Pack III) can be auto-detected.
+                target.SevenZip = "";
+            }
         }
         else if (IsPcvrPortable && profile.PortablePcvrPaths is { } pp)
         {

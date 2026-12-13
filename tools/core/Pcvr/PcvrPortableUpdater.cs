@@ -560,8 +560,6 @@ public static class PcvrPortableUpdater
                 GameDirectory = hasPc ? Path.GetFullPath(options.PcFolder!.Trim()) : settings.GameDirectory,
                 XboxIsoPath = hasXbox ? Path.GetFullPath(options.XboxIsoPath!.Trim()) : settings.XboxIsoPath
             };
-            if (string.IsNullOrWhiteSpace(local.SevenZip) && profile.FindBundledSevenZip() is { } bundled7z)
-                local.SevenZip = bundled7z;
 
             if (hasPc || hasXbox)
             {

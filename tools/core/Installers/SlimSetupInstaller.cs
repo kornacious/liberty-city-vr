@@ -379,10 +379,14 @@ public static class SlimSetupInstaller
             isolated.PcvrUserDirectory = pcvrUser;
         }
 
-        var sevenZipName = desktopTarget == GameTarget.LinuxPcvr ? "7zz" : "7za.exe";
-        var bundled7z = Path.Combine(bundledToolsDir, sevenZipName);
-        if (File.Exists(bundled7z))
-            isolated.SevenZip = bundled7z;
+        var bundledWin7za = Path.Combine(bundledToolsDir, "7za.exe");
+        if (!string.IsNullOrWhiteSpace(isolated.SevenZip) &&
+            string.Equals(Path.GetFullPath(isolated.SevenZip), Path.GetFullPath(bundledWin7za), Paths.Comparison))
+        {
+            // Leave SevenZip auto-managed so RAR-capable full 7z.exe is detected for Tri-Pack III
+            // while CuratedMods still falls back to tools/bundled/7za.exe for .7z archives.
+            isolated.SevenZip = "";
+        }
 
         store.Save(isolated, requireRepository: false);
     }

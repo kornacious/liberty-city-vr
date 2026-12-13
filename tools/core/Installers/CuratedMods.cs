@@ -65,7 +65,13 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
     {
         if (!string.IsNullOrWhiteSpace(settings.SevenZip)) return Paths.FindExecutable(settings.SevenZip)
             ?? throw new IOException("Configured 7-Zip executable was not found.");
-        if (SetupKitTools.Find(settings.Repository, OperatingSystem.IsWindows() ? "7za.exe" : "7zz") is { } bundled)
+        var bundledName = OperatingSystem.IsWindows() ? "7za.exe" : "7zz";
+        if (!string.IsNullOrWhiteSpace(settings.Workplace))
+        {
+            var installedBundled = Path.Combine(settings.Workplace, "bundled", bundledName);
+            if (File.Exists(installedBundled)) return installedBundled;
+        }
+        if (Paths.IsRepository(settings.Repository) && SetupKitTools.Find(settings.Repository, bundledName) is { } bundled)
             return bundled;
         foreach (var name in new[] { "7zz", "7z", "7za", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip/7z.exe") })
             if (Paths.FindExecutable(name) is { } executable) return executable;
