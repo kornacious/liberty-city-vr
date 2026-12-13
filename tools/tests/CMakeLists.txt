@@ -71,6 +71,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-phase1-optimizations
 	test-phase2-optimizations
 	test-phase3-optimizations
+	test-phase4-optimizations
 	test-pipeline-cache-io
 	test-player-rig
 	test-portable-audio

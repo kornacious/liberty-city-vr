@@ -8,6 +8,8 @@
 #include <cstring>
 #include <cmath>
 #include <unordered_set>
+#include <unordered_map>
+#include "vulkan/MeshOptimize.h"
 #include "vendor/lzokay/lzokay.hpp"
 namespace fs = std::filesystem;
 using Bytes = std::vector<rw::uint8>;
@@ -151,6 +153,54 @@ static void verify(const fs::path &path) {
     }
     stream.close();
 }
+static void optimizeGeometryTriangleCache(rw::Geometry *geo) {
+    if(!geo || (geo->flags & rw::Geometry::NATIVE) || geo->numTriangles < 2 || geo->numVertices <= 0 || geo->numVertices > 65535)
+        return;
+    std::unordered_map<rw::uint16, std::vector<rw::int32>> byMaterial;
+    std::vector<rw::uint16> matOrder;
+    for(rw::int32 t = 0; t < geo->numTriangles; ++t) {
+        const rw::uint16 mat = geo->triangles[t].matId;
+        auto it = byMaterial.find(mat);
+        if(it == byMaterial.end()) {
+            matOrder.push_back(mat);
+            it = byMaterial.emplace(mat, std::vector<rw::int32>{}).first;
+        }
+        it->second.push_back(t);
+    }
+    std::vector<rw::Triangle> reordered;
+    reordered.reserve(size_t(geo->numTriangles));
+    for(rw::uint16 mat : matOrder) {
+        const auto &triIdx = byMaterial[mat];
+        if(triIdx.size() < 2) {
+            for(rw::int32 t : triIdx) reordered.push_back(geo->triangles[t]);
+            continue;
+        }
+        std::vector<uint16_t> idx(triIdx.size() * 3);
+        for(size_t i = 0; i < triIdx.size(); ++i) {
+            const rw::Triangle &tr = geo->triangles[triIdx[i]];
+            idx[i * 3 + 0] = tr.v[0];
+            idx[i * 3 + 1] = tr.v[1];
+            idx[i * 3 + 2] = tr.v[2];
+        }
+        if(MeshOptimize::OptimizeVertexCacheForsyth(idx.data(), uint32_t(idx.size()), uint32_t(geo->numVertices))) {
+            for(size_t i = 0; i < triIdx.size(); ++i) {
+                rw::Triangle tr{};
+                tr.v[0] = idx[i * 3 + 0];
+                tr.v[1] = idx[i * 3 + 1];
+                tr.v[2] = idx[i * 3 + 2];
+                tr.matId = mat;
+                reordered.push_back(tr);
+            }
+        } else {
+            for(rw::int32 t : triIdx) reordered.push_back(geo->triangles[t]);
+        }
+    }
+    if(reordered.size() == size_t(geo->numTriangles)) {
+        std::memcpy(geo->triangles, reordered.data(), reordered.size() * sizeof(rw::Triangle));
+        geo->buildMeshes();
+    }
+}
+
 static void convert(const fs::path &input,const fs::path &output) {
     std::ifstream file(input,std::ios::binary);
     Bytes bytes((std::istreambuf_iterator<char>(file)),{});
@@ -186,6 +236,7 @@ static void convert(const fs::path &input,const fs::path &output) {
             auto clump=rw::Clump::streamRead(&stream);
             if(!clump) throw std::runtime_error("Cannot read Xbox model");
             std::unordered_set<rw::Geometry*> corrected;
+            std::unordered_set<rw::Geometry*> optimized;
             FORLIST(lnk,clump->atomics) {
                 auto atomic=rw::Atomic::fromClump(lnk);
                 if(atomic->geometry->flags&rw::Geometry::NATIVE) atomic->uninstance();
@@ -193,6 +244,8 @@ static void convert(const fs::path &input,const fs::path &output) {
                 if(!corrected.count(atomic->geometry) &&
                    correctGameplayHeadUVs(input,atomic->geometry,(char*)atomic->getFrame()+nodeOffset))
                     corrected.insert(atomic->geometry);
+                if(optimized.insert(atomic->geometry).second)
+                    optimizeGeometryTriangleCache(atomic->geometry);
             }
             rw::platform=rw::PLATFORM_D3D8;
             if(!clump->streamWrite(&target)) throw std::runtime_error("Cannot write converted model");

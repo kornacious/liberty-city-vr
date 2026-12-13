@@ -45,6 +45,7 @@ struct VulkanRaster
 	// off the full-size image. Set when the chain was allocated for a
 	// texture that arrived without one and has to be filled in here.
 	bool32 generateMips;
+	bool32 offlineAlphaWeightedMips;
 	bool32 mipsPending;
 	bool32 hasAlpha;
 	UniformAlphaPolicy::UploadedRange uploadedAlpha;

@@ -162,6 +162,8 @@ struct InstanceData
 	Material *material;
 	bool32 vertexAlpha;
 	uint32 offset;		// byte offset into the index buffer
+	uint32 lod1Offset, lod1NumIndex;
+	uint32 lod2Offset, lod2NumIndex;
 	uint32 wireOffset, wireCount;
 	StaticMeshVisibility::Bounds visibilityBounds;
 };
@@ -183,10 +185,12 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	VkDeviceSize vboAttribOffset;
 	VkBuffer ibo;
 	VkDeviceMemory iboMemory;
+	VkBuffer lodIbo;
+	VkDeviceMemory lodIboMemory;
 	VkBuffer wireIbo;
 	VkDeviceMemory wireMemory;
 #else
-	void *vbo, *vboMemory, *ibo, *iboMemory;
+	void *vbo, *vboMemory, *ibo, *iboMemory, *lodIbo, *lodIboMemory;
 #endif
 
 	InstanceData *inst;
@@ -197,6 +201,7 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint32 lastInstanceFrame;
 	uint16 lastFrameDraws;
 	uint16 currentFrameDraws;
+	int8 autoLodState; // 0 = pending, 1 = ready, -1 = ineligible
 	WorldOcclusion::SourceCache occlusionSource;
 	void *arrayBatches;
 };
@@ -407,6 +412,8 @@ void setMaskedAlphaPassSkipEnabled(bool32 enabled);
 bool32 getMaskedAlphaPassSkipEnabled(void);
 void setClassicFoliageCutoutEnabled(bool32 enabled);
 bool32 getClassicFoliageCutoutEnabled(void);
+void setAutoLodEnabled(bool32 enabled);
+bool32 getAutoLodEnabled(void);
 
 // True only when the most recent DEVICEOPEN failed while creating one of the
 // full-resolution colour/depth targets or its framebuffer. This lets the
@@ -801,6 +808,12 @@ Raster *rasterFromDXT(int32 width, int32 height, int32 dxt, bool32 hasAlpha,
                       const uint8 *blocks, uint32 size,
                       const uint32 *levelSizes, int32 txdLevels);
 bool32 deviceSupportsAstc6x6(void);
+bool32 deviceSupportsAstcBlock(uint32 blockDim);
+Raster *rasterFromAstc(int32 width, int32 height, uint32 blockDim, bool32 hasAlpha,
+                       const uint8 *blocks, uint32 size,
+                       const uint32 *levelSizes, int32 levels,
+                       bool32 alphaRangeValid = 0, uint8 minAlpha = 0,
+                       uint8 maxAlpha = 255, bool32 alphaWeightedMips = 0);
 Raster *rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha,
                          const uint8 *blocks, uint32 size,
                          const uint32 *levelSizes, int32 levels,

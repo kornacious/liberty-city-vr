@@ -20,7 +20,7 @@ public static class VariantInstaller
     public const int PcPipelineVersion = 1;
     public const int XboxPipelineVersion = 1;
     public const int RadioPipelineVersion = 1;
-    public const int AstcPipelineVersion = 1;
+    public const int AstcPipelineVersion = 2;
     public static bool WantsPc(ActionOptions o) => o.InstallPcVariant || o.CopyGameData || o.PcvrPrepareData;
     public static bool WantsAny(ActionOptions o) => WantsPc(o) || o.InstallXboxVariant;
     public static string Identity(string id) => id == "pc" ? "LCVR_VARIANT_PC_1" : id == "xbox" ? "LCVR_VARIANT_XBOX_1" : throw new InvalidDataException("Unknown variant.");

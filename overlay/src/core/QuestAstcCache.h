@@ -16,9 +16,13 @@ namespace QuestAstcCache
 {
 constexpr const char *FileName = "texture-cache-astc.bin";
 constexpr size_t HeaderSize = 20;
-constexpr size_t EntrySize = 78;
+constexpr size_t EntrySizeV1 = 78;
+constexpr size_t EntrySizeV2 = 82;
+constexpr size_t EntrySize = EntrySizeV1; // backward-compatible alias
 constexpr size_t MaxLevels = 13;
 constexpr int MaxDimension = 4096;
+constexpr uint8_t FlagAlphaWeightedMips = 1u << 0;
+constexpr uint8_t FlagAlphaRangeValid = 1u << 1;
 
 inline uint64_t ReadLE(const uint8_t *data, size_t bytes)
 {
@@ -33,17 +37,28 @@ struct Entry
 	uint64_t offset;
 	uint16_t width, height;
 	uint8_t levels, alpha;
+	uint8_t flags = 0;
+	uint8_t minAlpha = 0;
+	uint8_t maxAlpha = 255;
+	uint8_t blockDim = 6;
 	std::array<uint32_t, MaxLevels> levelSizes = {};
 	uint32_t size = 0;
+
+	bool HasAlphaWeightedMips() const { return (flags & FlagAlphaWeightedMips) != 0; }
+	bool HasAlphaRange() const { return (flags & FlagAlphaRangeValid) != 0; }
 
 	bool CalculateSizes()
 	{
 		if(width == 0 || height == 0 || width > MaxDimension || height > MaxDimension ||
-		   levels == 0 || levels > MaxLevels || alpha > 1)
+		   levels == 0 || levels > MaxLevels || alpha > 1 ||
+		   (blockDim != 4 && blockDim != 6 && blockDim != 8) ||
+		   (HasAlphaRange() && minAlpha > maxAlpha))
 			return false;
+		size = 0;
 		uint32_t w = width, h = height;
+		const uint32_t bd = blockDim;
 		for(size_t level = 0; level < levels; level++){
-			levelSizes[level] = ((w + 5) / 6) * ((h + 5) / 6) * 16;
+			levelSizes[level] = ((w + bd - 1u) / bd) * ((h + bd - 1u) / bd) * 16u;
 			size += levelSizes[level];
 			if(w == 1 && h == 1 && level + 1 < levels)
 				return false;
@@ -60,8 +75,11 @@ class Index
 	File payload{nullptr, fclose};
 	mutable std::mutex fileMutex;
 	std::unordered_map<std::string, Entry> entries;
+	uint8_t formatVersion = 0;
 
 public:
+	uint8_t FormatVersion() const { return formatVersion; }
+
 	bool Open(const std::string &source)
 	{
 		File file(fopen(source.c_str(), "rb"), fclose);
@@ -71,13 +89,23 @@ public:
 		if(fileSize < long(HeaderSize) || fseek(file.get(), 0, SEEK_SET) != 0)
 			return false;
 		uint8_t header[HeaderSize];
-		if(fread(header, 1, sizeof(header), file.get()) != sizeof(header) ||
-		   memcmp(header, "LCVASTC1", 8) != 0)
+		if(fread(header, 1, sizeof(header), file.get()) != sizeof(header))
 			return false;
+		uint8_t version = 0;
+		size_t recordSize = 0;
+		if(memcmp(header, "LCVASTC1", 8) == 0){
+			version = 1;
+			recordSize = EntrySizeV1;
+		}else if(memcmp(header, "LCVASTC2", 8) == 0){
+			version = 2;
+			recordSize = EntrySizeV2;
+		}else{
+			return false;
+		}
 		const uint64_t indexOffset = ReadLE(header + 8, 8);
 		const uint64_t count = ReadLE(header + 16, 4);
 		if(count == 0 || count > 65536 || indexOffset < HeaderSize ||
-		   indexOffset > uint64_t(fileSize) || count * EntrySize != uint64_t(fileSize) - indexOffset ||
+		   indexOffset > uint64_t(fileSize) || count * recordSize != uint64_t(fileSize) - indexOffset ||
 		   fseek(file.get(), long(indexOffset), SEEK_SET) != 0)
 			return false;
 
@@ -85,12 +113,27 @@ public:
 		loaded.reserve(size_t(count));
 		uint64_t expectedOffset = HeaderSize;
 		for(uint64_t i = 0; i < count; i++){
-			uint8_t record[EntrySize];
-			if(fread(record, 1, sizeof(record), file.get()) != sizeof(record))
+			uint8_t record[EntrySizeV2];
+			if(fread(record, 1, recordSize, file.get()) != recordSize)
 				return false;
 			const std::string key(reinterpret_cast<const char *>(record), 64);
-			Entry entry = {ReadLE(record + 64, 8), uint16_t(ReadLE(record + 72, 2)),
-				uint16_t(ReadLE(record + 74, 2)), record[76], record[77]};
+			Entry entry = {};
+			entry.offset = ReadLE(record + 64, 8);
+			entry.width = uint16_t(ReadLE(record + 72, 2));
+			entry.height = uint16_t(ReadLE(record + 74, 2));
+			entry.levels = record[76];
+			entry.alpha = record[77];
+			if(version >= 2){
+				entry.flags = record[78];
+				entry.minAlpha = record[79];
+				entry.maxAlpha = record[80];
+				entry.blockDim = record[81];
+			}else{
+				entry.flags = 0;
+				entry.minAlpha = 0;
+				entry.maxAlpha = 255;
+				entry.blockDim = 6;
+			}
 			if(key.find_first_not_of("0123456789ABCDEF") != std::string::npos ||
 			   entry.offset != expectedOffset || !entry.CalculateSizes() ||
 			   entry.size > indexOffset - expectedOffset || !loaded.emplace(key, entry).second)
@@ -101,6 +144,7 @@ public:
 			return false;
 		payload = std::move(file);
 		entries = std::move(loaded);
+		formatVersion = version;
 		return true;
 	}
 

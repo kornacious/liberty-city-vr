@@ -1550,31 +1550,55 @@ rasterFromDXT(int32 width, int32 height, int32 dxt, bool32 hasAlpha,
 	return raster;
 }
 
-bool32
-deviceSupportsAstc6x6(void)
+static VkFormat
+astcFormatForBlockDim(uint32 blockDim)
 {
-	if(!gvk.physicalDevice || !gvk.deviceFeatures.textureCompressionASTC_LDR)
+	switch(blockDim){
+	case 4: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+	case 6: return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+	case 8: return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+	default: return VK_FORMAT_UNDEFINED;
+	}
+}
+
+bool32
+deviceSupportsAstcBlock(uint32 blockDim)
+{
+	const VkFormat format = astcFormatForBlockDim(blockDim);
+	if(format == VK_FORMAT_UNDEFINED || !gvk.physicalDevice ||
+	   !gvk.deviceFeatures.textureCompressionASTC_LDR)
 		return 0;
 	VkFormatProperties properties;
-	vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, VK_FORMAT_ASTC_6x6_UNORM_BLOCK, &properties);
+	vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, format, &properties);
 	const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
 		VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
 	return (properties.optimalTilingFeatures & required) == required;
 }
 
-Raster *
-rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha, const uint8 *blocks,
-                  uint32 size, const uint32 *levelSizes, int32 levels,
-                  bool32 alphaRangeValid, uint8 minAlpha, uint8 maxAlpha)
+bool32
+deviceSupportsAstc6x6(void)
 {
+	return deviceSupportsAstcBlock(6);
+}
+
+Raster *
+rasterFromAstc(int32 width, int32 height, uint32 blockDim, bool32 hasAlpha,
+               const uint8 *blocks, uint32 size, const uint32 *levelSizes,
+               int32 levels, bool32 alphaRangeValid, uint8 minAlpha,
+               uint8 maxAlpha, bool32 alphaWeightedMips)
+{
+	const VkFormat format = astcFormatForBlockDim(blockDim);
+	if(format == VK_FORMAT_UNDEFINED)
+		return nil;
 	Raster *raster = Raster::create(width, height, 32,
 		Raster::TEXTURE | Raster::C8888 | Raster::DONTALLOCATE);
 	if(!raster)
 		return nil;
 	VulkanRaster *native = GETVULKANRASTER(raster);
-	native->format = VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+	native->format = format;
 	native->numLevels = levels;
 	native->generateMips = 0;
+	native->offlineAlphaWeightedMips = (alphaWeightedMips && levels > 1) ? 1 : 0;
 	native->hasAlpha = hasAlpha;
 	Raster *out = uploadBlockTexture(raster, blocks, size, levelSizes, levels, 0);
 	if(out && alphaRangeValid && levels > 0 && levels <= 31){
@@ -1585,6 +1609,15 @@ rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha, const uint8 *block
 		outNative->nativeAssetAlpha = true;
 	}
 	return out;
+}
+
+Raster *
+rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha, const uint8 *blocks,
+                  uint32 size, const uint32 *levelSizes, int32 levels,
+                  bool32 alphaRangeValid, uint8 minAlpha, uint8 maxAlpha)
+{
+	return rasterFromAstc(width, height, 6, hasAlpha, blocks, size, levelSizes,
+		levels, alphaRangeValid, minAlpha, maxAlpha, 0);
 }
 
 static Raster *
@@ -1608,7 +1641,9 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 	                  VK_IMAGE_USAGE_SAMPLED_BIT;
-	if((format == VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+	if((format == VK_FORMAT_ASTC_4x4_UNORM_BLOCK ||
+	    format == VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+	    format == VK_FORMAT_ASTC_8x8_UNORM_BLOCK ||
 	    format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
 	    format == VK_FORMAT_BC2_UNORM_BLOCK ||
 	    format == VK_FORMAT_BC3_UNORM_BLOCK) &&
@@ -2049,7 +2084,8 @@ setRasterForceAutoMipmaps(Raster *raster, bool32 enabled)
 bool32
 rasterHasGeneratedMips(Raster *raster)
 {
-	return gvk.generateMipmaps && GETVULKANRASTER(raster)->generateMips;
+	const VulkanRaster *native = GETVULKANRASTER(raster);
+	return gvk.generateMipmaps && (native->generateMips || native->offlineAlphaWeightedMips);
 }
 
 bool32
@@ -2197,7 +2233,9 @@ rasterHasNormalizedAlpha(const Raster *raster)
 		return 0;
 	switch(native->format){
 	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_ASTC_4x4_UNORM_BLOCK:
 	case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
+	case VK_FORMAT_ASTC_8x8_UNORM_BLOCK:
 	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
 	case VK_FORMAT_BC2_UNORM_BLOCK:
 	case VK_FORMAT_BC3_UNORM_BLOCK:

@@ -290,6 +290,38 @@ internal static class VariantChecks
             check(!permissionDeniedMsg.Contains("secret-serial-123", StringComparison.Ordinal));
             check(Workflows.FormatAdbInstallError("unknown error text") == "The headset did not accept the application.");
         });
+        await test("ASTC v2 alpha-weighted mip downsampling, block-size tiering, and pipeline version bump", () =>
+        {
+            // 2x2 BGRA image: one opaque bright green leaf texel + three transparent black texels.
+            // Plain averaging would darken green to 64 (black halo); alpha-weighted filtering keeps 255.
+            byte[] leaf = [
+                0, 255, 0, 255,   0, 0, 0, 0,
+                0, 0, 0, 0,       0, 0, 0, 0
+            ];
+            var mip = AstcTextureCache.DownsampleAlphaWeightedBgra(leaf, 2, 2, 1, 1);
+            check(mip.Length == 4 && mip[0] == 0 && mip[1] == 255 && mip[2] == 0 && mip[3] == 64);
+
+            // Fully transparent 2x2 falls back to plain RGB average with zero alpha.
+            byte[] empty = [
+                20, 40, 60, 0,    20, 40, 60, 0,
+                20, 40, 60, 0,    20, 40, 60, 0
+            ];
+            var emptyMip = AstcTextureCache.DownsampleAlphaWeightedBgra(empty, 2, 2, 1, 1);
+            check(emptyMip[0] == 20 && emptyMip[1] == 40 && emptyMip[2] == 60 && emptyMip[3] == 0);
+
+            // Block-size tiering: UI -> 4x4, LOD skyline -> 8x8, world/neo -> 6x6.
+            check(AstcTextureCache.SelectBlockDim("models/frontend.txd", 256, 256) == 4);
+            check(AstcTextureCache.SelectBlockDim("models/fonts.txd", 256, 256) == 4);
+            check(AstcTextureCache.SelectBlockDim("models/hud.txd", 128, 128) == 4);
+            check(AstcTextureCache.SelectBlockDim("lodind.txd", 64, 64) == 8);
+            check(AstcTextureCache.SelectBlockDim("com_lod.txd", 128, 128) == 8);
+            check(AstcTextureCache.SelectBlockDim("lodind.txd", 4, 4) == 6);
+            check(AstcTextureCache.SelectBlockDim("neo/neo.txd", 256, 256) == 6);
+            check(AstcTextureCache.SelectBlockDim("models/generic.txd", 256, 256) == 6);
+
+            check(VariantInstaller.AstcPipelineVersion == 2);
+            return Task.CompletedTask;
+        });
     }
 
     private sealed class VerifyRunner : ICommandRunner

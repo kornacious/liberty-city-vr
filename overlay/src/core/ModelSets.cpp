@@ -107,11 +107,24 @@ rw::Raster *LoadAstcTexture(rw::Stream *stream, rw::uint32 start, rw::uint32 siz
 	}
 	const auto *entry = gAstcCache.Find(hash.finish());
 	std::vector<uint8_t> blocks;
-	if(entry && entry->width == width && entry->height == height && gAstcCache.Read(*entry, blocks)){
+	if(entry && entry->width == width && entry->height == height &&
+	   rw::vulkan::deviceSupportsAstcBlock(entry->blockDim) &&
+	   gAstcCache.Read(*entry, blocks)){
 		rw::bool32 effectiveAlpha = entry->alpha ? 1 : 0;
 		rw::bool32 alphaRangeValid = 0;
 		rw::uint8 minAlpha = 0, maxAlpha = 255;
-		if(entry->alpha && size <= 4u * 1024u * 1024u){
+		if(entry->HasAlphaRange()){
+			// LCVASTC2 precomputes exact alpha bounds across all mip levels offline,
+			// avoiding a runtime D3D8 re-read and CPU decompression on the streaming thread.
+			if(entry->minAlpha == 255){
+				effectiveAlpha = 0;
+			}else{
+				effectiveAlpha = 1;
+				alphaRangeValid = 1;
+				minAlpha = entry->minAlpha > 4 ? uint8_t(entry->minAlpha - 4) : 0;
+				maxAlpha = entry->maxAlpha < 251 ? uint8_t(entry->maxAlpha + 4) : 255;
+			}
+		}else if(entry->alpha && size <= 4u * 1024u * 1024u){
 			std::vector<uint8_t> sourceBytes(size);
 			stream->seek(rw::int32(start), SEEK_SET);
 			if(stream->read8(sourceBytes.data(), size) == size){
@@ -127,12 +140,12 @@ rw::Raster *LoadAstcTexture(rw::Stream *stream, rw::uint32 start, rw::uint32 siz
 				}
 			}
 		}
-		if(auto *raster = rw::vulkan::rasterFromAstc6x6(width, height, effectiveAlpha, blocks.data(),
+		if(auto *raster = rw::vulkan::rasterFromAstc(width, height, entry->blockDim, effectiveAlpha, blocks.data(),
 			entry->size, entry->levelSizes.data(), entry->levels,
-			alphaRangeValid, minAlpha, maxAlpha)){
+			alphaRangeValid, minAlpha, maxAlpha, entry->HasAlphaWeightedMips() ? 1 : 0)){
 			static std::atomic_flag reported = ATOMIC_FLAG_INIT;
 			if(!reported.test_and_set(std::memory_order_relaxed))
-				ALOG("Quest ASTC 6x6 texture cache upload active.");
+				ALOG("Quest ASTC texture cache v%u upload active.", unsigned(gAstcCache.FormatVersion()));
 			return raster;
 		}
 	}

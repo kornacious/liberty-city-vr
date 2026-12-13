@@ -24,6 +24,8 @@
 #include "../rwplugins.h"
 #include "rwvk.h"
 #include "rwvkimpl.h"
+#include "MeshOptimize.h"
+#include "FoliageImpostor.h"
 #include "MegaArenaAllocator.h"
 #include "vkbindless_slots.h"
 #include "vkmem.h"
@@ -83,6 +85,7 @@ void recordOpaqueOrderSwaps(uint32 swaps){gOpaqueOrderStats.swaps+=swaps;}
 static void resetStaticInstanceStats(void);
 static uint32 gStaticInstanceFrameSerial = 1;
 static uint64 gBindlessFrameSerial = 1;
+static uint32 gAutoLodBuildsThisFrame = 0;
 static void reclaimBindlessMegaArena(uint64 completedSerial);
 static bool flushBindlessWorldDraws(void);
 static StaticArrayBatch::Stats gStaticArrayStats;
@@ -91,7 +94,7 @@ void resetAtomicSubmissionStats(void){
 	if(gStaticInstanceFrameSerial == 0) gStaticInstanceFrameSerial = 1;
 	++gBindlessFrameSerial;
 	reclaimBindlessMegaArena(gBindlessFrameSerial);
-	resetStaticInstanceStats();gStaticArrayStats={};gAtomicSubmissionStats={};gOpaqueOrderStats={};gAlphaBoundStats={};gOpaqueMeshBatchStats={};gWorldBackfaceStats={};resetWorldOcclusion();resetStaticReuseSample(0,0);
+	resetStaticInstanceStats();gStaticArrayStats={};gAtomicSubmissionStats={};gOpaqueOrderStats={};gAlphaBoundStats={};gOpaqueMeshBatchStats={};gWorldBackfaceStats={};resetWorldOcclusion();resetStaticReuseSample(0,0);gAutoLodBuildsThisFrame=0;
 }
 AtomicSubmissionStats getAtomicSubmissionStats(void){return gAtomicSubmissionStats;}
 UniformAlphaPolicy::BoundStats getAlphaBoundStats(void){return gAlphaBoundStats;}
@@ -112,6 +115,11 @@ static bool32 gCrossArrayBatchEnabled;
 // fragment bindless indexing triggers +3.15 ms wavefront waterfalling compared
 // to wave-uniform sampler2DArray (StaticArrayBatch / CrossArrayBatch).
 static bool32 gBindlessWorldEnabled = 0;
+static bool32 gAutoLodEnabled = 1;
+constexpr uint32 kAutoLodMaxBuildsPerFrame = 2;
+static void ensureAutoLodIndices(InstanceDataHeader *header);
+static void ensureFoliageDistanceIndices(InstanceDataHeader *header);
+static bool isNamedLodModel(const char *name);
 static bool flushPendingCrossArray();
 static StaticInstances::Stats gStaticInstanceStats;
 static DrawProfile::Context gInstanceOwner,gInstanceParents[DrawProfile::ContextDepth];
@@ -139,6 +147,8 @@ bool32 getStaticSubmissionCacheEnabled(void){return gStaticSubmissionCacheEnable
 bool32 getStaticMeshCullEnabled(void){return gStaticMeshCullEnabled;}
 bool32 getStaticArrayBatchEnabled(void){return gStaticArrayBatchEnabled;}
 bool32 getCrossArrayBatchEnabled(void){return gCrossArrayBatchEnabled;}
+void setAutoLodEnabled(bool32 enabled){gAutoLodEnabled=enabled!=0;}
+bool32 getAutoLodEnabled(void){return gAutoLodEnabled;}
 void setCrossArrayBatchEnabled(bool32 enabled){
 	if(gCrossArrayBatchEnabled==(enabled!=0)) return;
 	flushStaticInstances();
@@ -1257,7 +1267,9 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 {
 	using Result=StaticArrayBatch::Result;
 	if((!allowCross && first+1>=header->numMeshes) || !header->vertexBuffer || !header->indexBuffer) return 0;
-	if(first+1>=header->numMeshes && !crossArrayDrawCount) return 0;
+	const bool skylineSeed = allowCross && first == 0 && header->numMeshes == 1 &&
+		isNamedLodModel(gInstanceOwner.name);
+	if(first+1>=header->numMeshes && !crossArrayDrawCount && !skylineSeed) return 0;
 	StaticArrayTexture textures[MaxArrayMeshes];
 	unsigned count=0;
 	uint32 elements=0;
@@ -1275,12 +1287,15 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	}
 	if(!count || (count<2&&!allowCross)) return 0;
 	if(count==1){
-		if(!crossArrayDrawCount ||
-		   !StaticArrayBatch::FitsCrossBatch(crossArrayDrawCount,crossArrayElements,elements))
+		if(crossArrayDrawCount){
+			if(!StaticArrayBatch::FitsCrossBatch(crossArrayDrawCount,crossArrayElements,elements))
+				return 0;
+			const auto &firstQueued=crossArrayDraws[0];
+			if(firstQueued.atomic==atomic || firstQueued.samplerKey!=textures[0].samplerKey)
+				return 0;
+		}else if(!skylineSeed || !StaticArrayBatch::FitsCrossBatch(0,0,elements)){
 			return 0;
-		const auto &firstQueued=crossArrayDraws[0];
-		if(firstQueued.atomic==atomic || firstQueued.samplerKey!=textures[0].samplerKey)
-			return 0;
+		}
 	}
 	const auto alphaFunction=gstate.alphaTestFunction;
 	gstate.alphaTestFunction=ALPHAALWAYS;
@@ -1288,7 +1303,7 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	const VkPipeline crossPipeline=allowCross?getPipeline(SHADER_WORLD_ARRAY_CROSS,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST):VK_NULL_HANDLE;
 	gstate.alphaTestFunction=alphaFunction;
 	if(!pipeline) return gStaticArrayStats.Fallback(Result::PipelineUnavailable);
-	if(count==1 && (!crossPipeline || crossArrayDraws[0].crossPipeline!=crossPipeline)) return 0;
+	if(count==1 && (!crossPipeline || (crossArrayDrawCount && crossArrayDraws[0].crossPipeline!=crossPipeline))) return 0;
 
 	uint32 adjacentPage=StaticArrayBatch::MaxPages;
 	if(count==1 && crossArrayDrawCount &&
@@ -1298,9 +1313,10 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 		   previous.samplerKey==textures[0].samplerKey)
 			adjacentPage=previous.pageIndex;
 	}
-	const auto baseLayer=getStaticArrayLayer(textures[0],StaticArrayBatch::MaxPages,count==1,
+	const bool residentOnlyProbe = (count == 1) && !skylineSeed;
+	const auto baseLayer=getStaticArrayLayer(textures[0],StaticArrayBatch::MaxPages,residentOnlyProbe,
 	                                        count>1?&textures[1]:nil,adjacentPage);
-	if(count==1 && (!baseLayer.page || baseLayer.page!=crossArrayDraws[0].texture)) return 0;
+	if(count==1 && (!baseLayer.page || (crossArrayDrawCount && baseLayer.page!=crossArrayDraws[0].texture))) return 0;
 	if(!baseLayer.page) return gStaticArrayStats.Fallback(baseLayer.result);
 	ArrayMaterial materials[MaxArrayMeshes];
 	elements=0;
@@ -1457,6 +1473,7 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 	header->orderBoundsValid = 0;
 	header->backfaceCertificate = -1;
 	header->backfaceOpenMaxZ = 0.0f;
+	header->autoLodState = 0;
 	header->occlusionSource.Reset();
 	header->arrayBatches = nil;
 
@@ -1505,6 +1522,8 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 			inst->vertexAlpha = 0;
 			inst->visibilityBounds.valid = false;
 			inst->offset = startIdx * 2;
+			inst->lod1Offset = inst->lod1NumIndex = 0;
+			inst->lod2Offset = inst->lod2NumIndex = 0;
 			mesh++;
 			inst++;
 		}
@@ -1528,11 +1547,27 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 			inst->vertexAlpha = 0;
 			inst->visibilityBounds.valid=false;
 			inst->offset = offset;
+			inst->lod1Offset = inst->lod1NumIndex = 0;
+			inst->lod2Offset = inst->lod2NumIndex = 0;
 			memcpy((uint8*)header->indexBuffer + inst->offset,
 			       mesh->indices, inst->numIndex*2);
 			offset += inst->numIndex*2;
 			mesh++;
 			inst++;
+		}
+	}
+
+	// Optimize per-mesh post-transform vertex cache locality (32-entry LRU Forsyth)
+	// for both expanded triangle strips and authored triangle lists.
+	if(header->indexBuffer && header->totalNumVertex > 0){
+		for(uint32 i = 0; i < header->numMeshes; ++i){
+			const InstanceData &m = header->inst[i];
+			if(m.numIndex >= 6 && (m.numIndex % 3) == 0 && (m.offset % 2) == 0 &&
+			   m.offset / 2 + m.numIndex <= header->totalNumIndex){
+				MeshOptimize::OptimizeVertexCacheForsyth(
+					header->indexBuffer + m.offset / 2,
+					m.numIndex, header->totalNumVertex);
+			}
 		}
 	}
 
@@ -1545,6 +1580,8 @@ instanceMesh(rw::ObjPipeline *, Geometry *geo)
 	header->vboMemory = VK_NULL_HANDLE;
 	header->ibo = VK_NULL_HANDLE;
 	header->iboMemory = VK_NULL_HANDLE;
+	header->lodIbo = VK_NULL_HANDLE;
+	header->lodIboMemory = VK_NULL_HANDLE;
 	header->wireIbo = VK_NULL_HANDLE;
 	header->wireMemory = VK_NULL_HANDLE;
 
@@ -1612,6 +1649,7 @@ freeInstanceData(Geometry *geometry)
 	if(gvk.device != VK_NULL_HANDLE){
 		destroyStaticBuffer(header->vbo, header->vboMemory);
 		destroyStaticBuffer(header->ibo, header->iboMemory);
+		destroyStaticBuffer(header->lodIbo, header->lodIboMemory);
 		destroyStaticBuffer(header->wireIbo, header->wireMemory);
 	}
 	rwFree(header->indexBuffer);
@@ -1632,6 +1670,12 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	if(reinstance){
 		forgetStaticArrayGeometry(header);
+		destroyStaticBuffer(header->lodIbo, header->lodIboMemory);
+		header->autoLodState = 0;
+		for(uint32 m = 0; m < header->numMeshes; ++m){
+			header->inst[m].lod1Offset = header->inst[m].lod1NumIndex = 0;
+			header->inst[m].lod2Offset = header->inst[m].lod2NumIndex = 0;
+		}
 		header->lastInstanceFrame = 0;
 		header->lastFrameDraws = 0;
 		header->currentFrameDraws = 0;
@@ -2520,6 +2564,37 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		meshFrusta.emplace(gvk.stereoCullPlanes,push.model);
 	}
 	const bool measureBatch = !mirrorOnly && gOpaqueMeshBatchEnabled && gvk.frameTimestampEnabled;
+	uint32 autoLodLevel = 0;
+	if(gAutoLodEnabled && staticAtomic && !mirrorOnly &&
+	   header->orderBoundsValid &&
+	   (gInstanceOwner.entityClass == 0 || gInstanceOwner.entityClass == 3) &&
+	   gInstanceOwner.model >= 0 &&
+	   !DebugVisualization::MeshDebug()){
+		const Sphere *worldBounds = atomic->getWorldBoundingSphere();
+		if(worldBounds){
+			const float dx = worldBounds->center.x - gvk.cameraWorldPos[0];
+			const float dy = worldBounds->center.y - gvk.cameraWorldPos[1];
+			const float dz = worldBounds->center.z - gvk.cameraWorldPos[2];
+			const float distSq = dx * dx + dy * dy + dz * dz;
+			if(gInstanceOwner.classicFoliage){
+				if(header->totalNumIndex >= FoliageImpostor::kMinFoliageDecimateIndices &&
+				   FoliageImpostor::ShouldUseFoliageDistanceLod(distSq, worldBounds->radius)){
+					if(header->autoLodState == 0)
+						ensureFoliageDistanceIndices(header);
+					if(header->autoLodState == 1 && header->lodIbo != VK_NULL_HANDLE)
+						autoLodLevel = 1;
+				}
+			}else if(header->totalNumIndex >= MeshOptimize::kAutoLodMinGeometryIndices &&
+			         !isNamedLodModel(gInstanceOwner.name)){
+				autoLodLevel = MeshOptimize::SelectAutoLodLevel(
+					distSq, worldBounds->radius, false);
+				if(autoLodLevel > 0 && header->autoLodState == 0)
+					ensureAutoLodIndices(header);
+				if(header->autoLodState != 1 || header->lodIbo == VK_NULL_HANDLE)
+					autoLodLevel = 0;
+			}
+		}
+	}
 	const bool allowCrossArray = gCrossArrayBatchEnabled && instanceSubmission;
 	bool bufferStatic=instanceSubmission && staticAtomic &&
 		(gInstanceOwner.entityClass==0 || gInstanceOwner.entityClass==3) &&
@@ -2999,7 +3074,22 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		// adjacent index ranges share every per-atomic value and the exact
 		// texture/sampler and material state used to build this push block.
 		uint32 batchMeshes=1,drawIndices=inst->numIndex;
-		const bool batchState = batchAtomic && !wantsBlend && !gsSplit &&
+		VkBuffer drawIbo = header->ibo;
+		uint32 drawFirstIndex = inst->offset / 2;
+		bool usingAutoLod = false;
+		if(autoLodLevel > 0 && header->lodIbo != VK_NULL_HANDLE){
+			const uint32 lodNum = (autoLodLevel == 2 && inst->lod2NumIndex > 0) ?
+				inst->lod2NumIndex : inst->lod1NumIndex;
+			const uint32 lodOff = (autoLodLevel == 2 && inst->lod2NumIndex > 0) ?
+				inst->lod2Offset : inst->lod1Offset;
+			if(lodNum > 0 && lodNum < inst->numIndex){
+				drawIbo = header->lodIbo;
+				drawFirstIndex = lodOff / 2;
+				drawIndices = lodNum;
+				usingAutoLod = true;
+			}
+		}
+		const bool batchState = !usingAutoLod && batchAtomic && !wantsBlend && !gsSplit &&
 			!inst->vertexAlpha && !textureAlpha && profileDepthWrite &&
 			gstate.zTestEnabled && !profileAlphaTest && !gvk.im3dWaterDraw &&
 			sameOpaqueBatchMaterialOrDual(material,material);
@@ -3077,8 +3167,8 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             (boneOffset?DrawProfile::Skin:0);
 		if(gvk.sunShadowsEnabled && shader == SHADER_WORLD && boneOffset == nil &&
 		   opaqueDraw && !mirrorOnly){
-			recordSunShadowCaster(header->vbo, header->ibo, drawIndices,
-			                      inst->offset / 2, push.model);
+			recordSunShadowCaster(header->vbo, drawIbo, drawIndices,
+			                      drawFirstIndex, push.model);
 		}
 		const bool instanceEligible = opaqueDraw || cutoutDraw;
 		const bool bufferDraw=bufferStatic && material && !MatFX::get(material) &&
@@ -3086,7 +3176,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			isfinite(material->surfaceProps.diffuse);
 		if(mirrorOnly){
 			capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
-				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets,
+				drawIbo, 0, drawIndices, drawFirstIndex, boneOffset, atomic, neoSets,
 				worldAttribOffset);
 			i += batchMeshes - 1;
 			inst += batchMeshes - 1;
@@ -3114,7 +3204,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 					if(instanceEligible || gInstanceCount > 0){
 						StaticInstanceDraw &d=gInstanceDraws[gInstanceCount++];
 						d.pipeline=pipeline;d.instanced=instancePipeline;d.texture=textureSet;
-						d.vertices=header->vbo;d.attribOffset=worldAttribOffset;d.indices=header->ibo;d.first=inst->offset/2;d.count=drawIndices;
+						d.vertices=header->vbo;d.attribOffset=worldAttribOffset;d.indices=drawIbo;d.first=drawFirstIndex;d.count=drawIndices;
 						d.flags=profileFlags;d.push=push;d.owner=gInstanceOwner;d.object=(uint64)(uintptr_t)atomic;
 						d.position[0]=ltm->pos.x;d.position[1]=ltm->pos.y;d.position[2]=ltm->pos.z;d.bounds=instanceBounds;
 						d.opaque=opaqueDraw;d.cutout=cutoutDraw;
@@ -3147,7 +3237,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 					bindCachedWorldVertexBuffers(commandBuffer, header->vbo, worldAttribOffset);
 				else
 					bindCachedVertexBuffer0(commandBuffer, header->vbo, vertexOffset);
-				bindCachedIndexBuffer16(commandBuffer, header->ibo);
+				bindCachedIndexBuffer16(commandBuffer, drawIbo);
 				legacyGeometryBound = true;
 			}
 			if(bindings.PipelineBind(pipeline))
@@ -3155,13 +3245,15 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			if(bindings.TextureBind(layout, textureSet))
 				bindCachedTextureSet(commandBuffer, layout, textureSet);
 		}
+		if(usingAutoLod || gvk.bindCacheIbo != drawIbo)
+			bindCachedIndexBuffer16(commandBuffer, drawIbo);
 		vkCmdPushConstants(commandBuffer, getPipelineLayout(),
 		                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 		                   0, sizeof(push), &push);
 
 		if(needsAuxCapture){
 			const bool32 auxiliaryOnly = capturePhysicalScopeDraw(pipeline, textureSet, push, header->vbo, 0,
-				header->ibo, 0, drawIndices, inst->offset / 2, boneOffset, atomic, neoSets,
+				drawIbo, 0, drawIndices, drawFirstIndex, boneOffset, atomic, neoSets,
 				worldAttribOffset);
 			if(auxiliaryOnly){
 				i += batchMeshes - 1;
@@ -3171,7 +3263,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		}
         if(DebugVisualization::Get().mesh != DebugVisualization::Wire || DebugVisualization::IsOverdraw()){
             countGpuProfileDraw(drawIndices, header->primType,profileFlags);
-            vkCmdDrawIndexed(commandBuffer, drawIndices, 1, inst->offset / 2, 0, 0);
+            vkCmdDrawIndexed(commandBuffer, drawIndices, 1, drawFirstIndex, 0, 0);
         }
         if(!emittedEdges && DebugVisualization::Get().mesh != DebugVisualization::Solid && !DebugVisualization::IsOverdraw()){
             DrawDebugEdges(commandBuffer,header,inst,shader,push,textureSet,boneOffset,neoSets,profileFlags);
@@ -3184,6 +3276,147 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	}
 	}
 	if(measureBindings) gAtomicSubmissionStats.Add(bindings.stats);
+}
+
+static void
+ensureAutoLodIndices(InstanceDataHeader *header)
+{
+	if(!header || header->autoLodState != 0)
+		return;
+	if(gAutoLodBuildsThisFrame >= kAutoLodMaxBuildsPerFrame)
+		return;
+	if(!header->vertexBuffer || !header->indexBuffer || !header->orderBoundsValid ||
+	   header->primType != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
+	   header->totalNumVertex == 0 ||
+	   header->totalNumIndex < MeshOptimize::kAutoLodMinGeometryIndices){
+		header->autoLodState = -1;
+		return;
+	}
+	++gAutoLodBuildsThisFrame;
+	static_assert(sizeof(WorldVertex) % sizeof(float) == 0, "WorldVertex float stride");
+	const auto *verts = reinterpret_cast<const WorldVertex *>(header->vertexBuffer);
+	MeshOptimize::SimplifyInput input;
+	input.positions = &verts[0].position[0];
+	input.posStrideFloats = uint32_t(sizeof(WorldVertex) / sizeof(float));
+	input.uvs = &verts[0].texCoord[0];
+	input.uvStrideFloats = uint32_t(sizeof(WorldVertex) / sizeof(float));
+	input.vertexCount = header->totalNumVertex;
+
+	const float dx = header->orderMax[0] - header->orderMin[0];
+	const float dy = header->orderMax[1] - header->orderMin[1];
+	const float dz = header->orderMax[2] - header->orderMin[2];
+	const float diagSq = dx * dx + dy * dy + dz * dz;
+	if(!isfinite(diagSq) || diagSq <= 1e-4f){
+		header->autoLodState = -1;
+		return;
+	}
+
+	std::vector<uint16> lodIndices;
+	std::vector<uint16> simplified;
+	for(uint32 m = 0; m < header->numMeshes; ++m){
+		InstanceData &inst = header->inst[m];
+		inst.lod1Offset = inst.lod1NumIndex = 0;
+		inst.lod2Offset = inst.lod2NumIndex = 0;
+		if(inst.numIndex < MeshOptimize::kAutoLodMinMeshIndices ||
+		   (inst.numIndex % 3) != 0 || (inst.offset % 2) != 0 ||
+		   inst.offset / 2 + inst.numIndex > header->totalNumIndex)
+			continue;
+		const uint16 *srcIdx = header->indexBuffer + inst.offset / 2;
+		const uint32 lod1Target = ((inst.numIndex * 45u / 100u) / 3u) * 3u;
+		if(lod1Target >= 12 &&
+		   MeshOptimize::SimplifyIndexedMeshQem(input, srcIdx, inst.numIndex,
+		                                        lod1Target, 0.0004f * diagSq, simplified) &&
+		   simplified.size() <= size_t(inst.numIndex) * 85u / 100u){
+			inst.lod1Offset = uint32(lodIndices.size() * sizeof(uint16));
+			inst.lod1NumIndex = uint32(simplified.size());
+			lodIndices.insert(lodIndices.end(), simplified.begin(), simplified.end());
+		}
+		const uint32 lod2Target = ((inst.numIndex * 22u / 100u) / 3u) * 3u;
+		const uint32 lod2Cap = inst.lod1NumIndex ?
+			(inst.lod1NumIndex * 85u / 100u) : (inst.numIndex * 70u / 100u);
+		if(lod2Target >= 9 &&
+		   MeshOptimize::SimplifyIndexedMeshQem(input, srcIdx, inst.numIndex,
+		                                        lod2Target, 0.0025f * diagSq, simplified) &&
+		   simplified.size() <= lod2Cap){
+			inst.lod2Offset = uint32(lodIndices.size() * sizeof(uint16));
+			inst.lod2NumIndex = uint32(simplified.size());
+			lodIndices.insert(lodIndices.end(), simplified.begin(), simplified.end());
+		}
+	}
+
+	if(!lodIndices.empty() &&
+	   uploadStaticBuffer(lodIndices.data(), VkDeviceSize(lodIndices.size() * sizeof(uint16)),
+	                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+	                      &header->lodIbo, &header->lodIboMemory)){
+		header->autoLodState = 1;
+	}else{
+		for(uint32 m = 0; m < header->numMeshes; ++m){
+			header->inst[m].lod1Offset = header->inst[m].lod1NumIndex = 0;
+			header->inst[m].lod2Offset = header->inst[m].lod2NumIndex = 0;
+		}
+		header->autoLodState = -1;
+	}
+}
+
+static void
+ensureFoliageDistanceIndices(InstanceDataHeader *header)
+{
+	if(!header || header->autoLodState != 0)
+		return;
+	if(gAutoLodBuildsThisFrame >= kAutoLodMaxBuildsPerFrame)
+		return;
+	if(!header->vertexBuffer || !header->indexBuffer || !header->orderBoundsValid ||
+	   header->primType != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
+	   header->totalNumVertex == 0 ||
+	   header->totalNumIndex < FoliageImpostor::kMinFoliageDecimateIndices){
+		header->autoLodState = -1;
+		return;
+	}
+	++gAutoLodBuildsThisFrame;
+	static_assert(sizeof(WorldVertex) % sizeof(float) == 0, "WorldVertex float stride");
+	const auto *verts = reinterpret_cast<const WorldVertex *>(header->vertexBuffer);
+	const uint32 posStride = uint32(sizeof(WorldVertex) / sizeof(float));
+
+	std::vector<uint16> lodIndices;
+	std::vector<uint16> reduced;
+	for(uint32 m = 0; m < header->numMeshes; ++m){
+		InstanceData &inst = header->inst[m];
+		inst.lod1Offset = inst.lod1NumIndex = 0;
+		inst.lod2Offset = inst.lod2NumIndex = 0;
+		if(inst.numIndex < FoliageImpostor::kMinFoliageDecimateIndices ||
+		   (inst.numIndex % 3) != 0 || (inst.offset % 2) != 0 ||
+		   inst.offset / 2 + inst.numIndex > header->totalNumIndex)
+			continue;
+		if(FoliageImpostor::BuildDistantFoliageIndices(
+			&verts[0].position[0], posStride,
+			header->indexBuffer + inst.offset / 2, inst.numIndex,
+			header->totalNumVertex, reduced)){
+			MeshOptimize::OptimizeVertexCacheForsyth(
+				reduced.data(), uint32(reduced.size()), header->totalNumVertex);
+			inst.lod1Offset = uint32(lodIndices.size() * sizeof(uint16));
+			inst.lod1NumIndex = uint32(reduced.size());
+			lodIndices.insert(lodIndices.end(), reduced.begin(), reduced.end());
+		}
+	}
+
+	if(!lodIndices.empty() &&
+	   uploadStaticBuffer(lodIndices.data(), VkDeviceSize(lodIndices.size() * sizeof(uint16)),
+	                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+	                      &header->lodIbo, &header->lodIboMemory)){
+		header->autoLodState = 1;
+	}else{
+		for(uint32 m = 0; m < header->numMeshes; ++m)
+			header->inst[m].lod1Offset = header->inst[m].lod1NumIndex = 0;
+		header->autoLodState = -1;
+	}
+}
+
+static bool isNamedLodModel(const char *name)
+{
+	return name &&
+		(name[0] == 'L' || name[0] == 'l') &&
+		(name[1] == 'O' || name[1] == 'o') &&
+		(name[2] == 'D' || name[2] == 'd');
 }
 
 void

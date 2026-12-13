@@ -55,6 +55,7 @@ foreach(SHADER rw_world:vert:vertex rw_world:frag:fragment
                rw_postfx:vert:vertex rw_postfx:frag:fragment
                rw_local_postfx:frag:fragment
                rw_world_bindless:vert:vertex rw_world_bindless:frag:fragment
+               rw_impostor:vert:vertex rw_impostor:frag:fragment
                rw_sgsr2_convert:frag:fragment)
 	string(REPLACE ":" ";" PARTS "${SHADER}")
 	list(GET PARTS 0 SHADER_NAME)

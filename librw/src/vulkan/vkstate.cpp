@@ -2467,8 +2467,12 @@ static void destroyStaticArrayPage(StaticTexturePage &page)
 static uint32 staticArrayFormatLayerBytes(uint32 width, uint32 height, VkFormat format)
 {
 	switch(format){
+	case VK_FORMAT_ASTC_4x4_UNORM_BLOCK:
+		return StaticArrayBatch::BlockLayerBytes(width, height, 4u, 4u, 16u);
 	case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
 		return StaticArrayBatch::BlockLayerBytes(width, height, 6u, 6u, 16u);
+	case VK_FORMAT_ASTC_8x8_UNORM_BLOCK:
+		return StaticArrayBatch::BlockLayerBytes(width, height, 8u, 8u, 16u);
 	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
 		return StaticArrayBatch::BlockLayerBytes(width, height, 4u, 4u, 8u);
 	case VK_FORMAT_BC2_UNORM_BLOCK:
@@ -2665,7 +2669,9 @@ bool getStaticArrayTexture(Raster *raster,uint32 filter,uint32 u,uint32 v,Static
 	auto *native=PLUGINOFFSET(VulkanRaster,raster,nativeRasterOffset);
 	const bool formatOk =
 		native->format==VK_FORMAT_R8G8B8A8_UNORM ||
+		native->format==VK_FORMAT_ASTC_4x4_UNORM_BLOCK ||
 		native->format==VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+		native->format==VK_FORMAT_ASTC_8x8_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC2_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC3_UNORM_BLOCK;
