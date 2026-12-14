@@ -37,11 +37,25 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
             case ManagerAction.CreateInstallers: await new ReleaseInstallers(settings, runner, log).Create(options, token); break;
             case ManagerAction.BuildVehicleEditor: await Editor(options, token); break;
             case ManagerAction.ManageMusic:
-                if (!options.ValidateMusicOnly && options.MusicRevision.Length > 0)
-                    await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset."), settings, log).Apply(options.MusicRevision, options.MusicOrder, options.MusicDeleted, token);
-                if (options.MusicSources.Length > 0 || !string.IsNullOrWhiteSpace(options.MusicSource) || !string.IsNullOrWhiteSpace(options.BoardExport))
-                    await new MusicImporter(settings, runner, log, Connect).Import(options, token);
-                else if (options.MusicRevision.Length == 0) log.Write("No imports or playlist changes selected. Use Refresh to load the headset library.");
+                if (options.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
+                {
+                    var localMusic = new LocalMusicLibrary(settings, runner, log, options.Target);
+                    if (!options.ValidateMusicOnly && options.MusicRevision.Length > 0)
+                        await localMusic.ApplyAsync(options.MusicRevision, options.MusicOrder, options.MusicDeleted, token);
+                    if (options.MusicSources.Length > 0 || !string.IsNullOrWhiteSpace(options.MusicSource) || !string.IsNullOrWhiteSpace(options.BoardExport))
+                        await localMusic.ImportAsync(options, token);
+                    else if (options.MusicRevision.Length == 0)
+                        log.Write("No imports or playlist changes selected. Use Refresh to load the PCVR music library.");
+                }
+                else
+                {
+                    if (!options.ValidateMusicOnly && options.MusicRevision.Length > 0)
+                        await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset."), settings, log).Apply(options.MusicRevision, options.MusicOrder, options.MusicDeleted, token);
+                    if (options.MusicSources.Length > 0 || !string.IsNullOrWhiteSpace(options.MusicSource) || !string.IsNullOrWhiteSpace(options.BoardExport))
+                        await new MusicImporter(settings, runner, log, Connect).Import(options, token);
+                    else if (options.MusicRevision.Length == 0)
+                        log.Write("No imports or playlist changes selected. Use Refresh to load the headset library.");
+                }
                 break;
             case ManagerAction.InstallModernModels:
                 throw new InvalidDataException("Original Xbox installation is now part of BuildAndInstall. Set InstallXboxVariant and XboxIsoPath in the request.");
@@ -118,7 +132,23 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
         if (adb is null) { log.Write("ADB is unavailable. Device deployment skipped."); return null; }
         return await QuestDevice.Connect(runner, log, adb, chooseDevice, token, allowQuest2, allowPico4);
     }
-    public async Task<MusicLibrarySnapshot> MusicLibrary(CancellationToken token) => await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset and press Refresh."), settings, log).Read(token);
+    public async Task<MusicLibrarySnapshot> MusicLibrary(CancellationToken token) =>
+        await new MusicLibraryClient(await Connect(token) ?? throw new IOException("Connect an authorized standalone headset and press Refresh."), settings, log).Read(token);
+
+    public async Task<MusicLibrarySnapshot> PcvrMusicLibraryAsync(GameTarget pcvrTarget, CancellationToken token) =>
+        await new LocalMusicLibrary(settings, runner, log, pcvrTarget).ReadAsync(token);
+
+    public async Task<MusicSyncResult> SyncPcvrToHeadsetMusicAsync(GameTarget pcvrTarget, CancellationToken token)
+    {
+        var device = await Connect(token) ?? throw new IOException("Connect an authorized standalone headset before syncing music.");
+        return await MusicSync.SyncPcvrToHeadsetAsync(settings, pcvrTarget, device, runner, log, token);
+    }
+
+    public async Task<MusicSyncResult> SyncHeadsetToPcvrMusicAsync(GameTarget pcvrTarget, CancellationToken token)
+    {
+        var device = await Connect(token) ?? throw new IOException("Connect an authorized standalone headset before syncing music.");
+        return await MusicSync.SyncHeadsetToPcvrAsync(settings, pcvrTarget, device, runner, log, token);
+    }
 
     public Task Build(ActionOptions options, bool updateOnly, CancellationToken token) =>
         Build(options, updateOnly, token, install: null);

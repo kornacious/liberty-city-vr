@@ -3,8 +3,8 @@
         xmlns:vm="clr-namespace:LibertySetup.ViewModels"
         x:Class="LibertySetup.SetupWindow"
         x:DataType="vm:SetupViewModel"
-        Title="{Binding WindowTitle}" Icon="avares://LibertySetup/Assets/StreetMarker.png" Width="820" Height="620"
-        MinWidth="640" MinHeight="500" WindowStartupLocation="CenterScreen">
+        Title="{Binding WindowTitle}" Icon="avares://LibertySetup/Assets/StreetMarker.png" Width="926" Height="884"
+        MinWidth="760" MinHeight="640" WindowStartupLocation="CenterScreen">
   <Grid ColumnDefinitions="202,*">
     <Border Background="{StaticResource SideBrush}" BorderBrush="{StaticResource LineBrush}"
             BorderThickness="0,0,1,0" ClipToBounds="True">

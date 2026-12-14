@@ -81,7 +81,11 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private string? modStatusBanner { get => vm.ModStatusBanner; set => vm.ModStatusBanner = value; }
     private ModStatus? cachedQuestUpstateStatus { get => vm.CachedQuestUpstateStatus; set => vm.CachedQuestUpstateStatus = value; }
 
+    private GameTarget musicTarget { get => vm.MusicTarget; set => vm.MusicTarget = value; }
     private OrderedMusic playlist => vm.Playlist;
+    private OrderedMusic headsetPlaylist => vm.HeadsetPlaylist;
+    private OrderedMusic pcvrPlaylist => vm.PcvrPlaylist;
+    private bool pcvrMusicLoaded { get => vm.PcvrMusicLoaded; set => vm.PcvrMusicLoaded = value; }
     private string? selectedTrackName { get => vm.SelectedTrackName; set => vm.SelectedTrackName = value; }
     private string[] pendingMusicImports { get => vm.PendingMusicImports; set => vm.PendingMusicImports = value; }
     private bool musicValidateOnly { get => vm.MusicValidateOnly; set => vm.MusicValidateOnly = value; }
@@ -183,6 +187,11 @@ public sealed partial class LauncherWindow : Window, IDisposable
         {
             _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true);
         }
+        if (mode == LauncherViewMode.Configuration && configSection == ConfigSection.ManageMusic &&
+            musicTarget != GameTarget.Quest && !pcvrMusicLoaded && !IsBusy)
+        {
+            _ = RefreshPcvrMusicSilentAsync();
+        }
         Render();
     }
 
@@ -263,20 +272,26 @@ public sealed partial class LauncherWindow : Window, IDisposable
             _ => BuildInstallPage()
         };
 
-        var scroll = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = new Border
+        Control contentHost = configSection == ConfigSection.ManageMusic
+            ? new Border
             {
-                Padding = new Thickness(28, 22, 28, 24),
+                Padding = new Thickness(28, 22, 28, 18),
                 Child = pageBody
             }
-        };
+            : new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                Content = new Border
+                {
+                    Padding = new Thickness(28, 22, 28, 24),
+                    Child = pageBody
+                }
+            };
 
         Grid.SetColumn(sidebar, 0);
-        Grid.SetColumn(scroll, 1);
+        Grid.SetColumn(contentHost, 1);
         grid.Children.Add(sidebar);
-        grid.Children.Add(scroll);
+        grid.Children.Add(contentHost);
         return grid;
     }
 

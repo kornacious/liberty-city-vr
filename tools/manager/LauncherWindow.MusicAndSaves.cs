@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 
 namespace LibertyManager;
@@ -11,24 +13,69 @@ public sealed partial class LauncherWindow
 
     private Control BuildMusicPage()
     {
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var isPcvr = musicTarget != GameTarget.Quest;
+        var hostPcvr = PcvrWorkflow.HostTarget;
+        var platformLabel = isPcvr ? "PCVR" : "headset";
+        var pcvrMusicDir = LocalMusicLibrary.ResolvePcvrMusicDirectory(settings, hostPcvr);
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         header.Children.Add(VStack(4,
             Copy("Manage Music", "heading"),
-            Copy("Browse, reorder, import, and remove custom radio tracks on your standalone headset.", "caption")));
+            Copy(isPcvr
+                ? "Browse, drag to reorder, import, and remove custom radio tracks for PCVR."
+                : "Browse, drag to reorder, import, and remove custom radio tracks on your standalone headset.",
+                "caption")));
 
         var refreshBtn = MakeAsyncButton("↻ Refresh", RefreshMusicLibraryAsync);
         var importBtn = MakeAsyncButton("+ Import Tracks", PickMusicImportFilesAsync);
         var applyBtn = MakeAsyncButton("Apply Changes", ApplyMusicChangesAsync, "accent");
         refreshBtn.IsEnabled = importBtn.IsEnabled = applyBtn.IsEnabled = !IsBusy;
 
-        var topActions = HStack(8, refreshBtn, importBtn, applyBtn);
+        StackPanel topActions;
+        if (IsFullMode || IsInstalled)
+        {
+            var pcvrTab = MakeButton("PCVR", () =>
+            {
+                if (musicTarget == hostPcvr) return;
+                musicTarget = hostPcvr;
+                musicStatusBanner = null;
+                Render();
+                if (!pcvrMusicLoaded && !IsBusy)
+                    _ = RefreshPcvrMusicSilentAsync();
+            }, isPcvr ? "tab-active" : "tab-idle");
+            var questTab = MakeButton("Standalone Headset", () =>
+            {
+                if (musicTarget == GameTarget.Quest) return;
+                musicTarget = GameTarget.Quest;
+                musicStatusBanner = null;
+                Render();
+            }, !isPcvr ? "tab-active" : "tab-idle");
+            pcvrTab.IsEnabled = questTab.IsEnabled = !IsBusy;
+            topActions = HStack(8, MakeSegmentedBox(pcvrTab, questTab), refreshBtn, importBtn, applyBtn);
+        }
+        else
+        {
+            topActions = HStack(8, refreshBtn, importBtn, applyBtn);
+        }
         topActions.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(topActions, 1);
         header.Children.Add(topActions);
 
-        var page = VStack(16, header);
+        var page = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"),
+            RowSpacing = 12,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        Grid.SetRow(header, 0);
+        page.Children.Add(header);
+
         if (!string.IsNullOrWhiteSpace(musicStatusBanner))
-            page.Children.Add(Card(Copy(musicStatusBanner, "caption"), "card-subtle"));
+        {
+            var statusCard = Card(Copy(musicStatusBanner, "caption"), "card-subtle");
+            Grid.SetRow(statusCard, 1);
+            page.Children.Add(statusCard);
+        }
 
         if (pendingMusicImports.Length > 0)
         {
@@ -36,21 +83,33 @@ public sealed partial class LauncherWindow
             clearImports.MinHeight = 28;
             clearImports.Padding = new Thickness(10, 3);
             var importRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
-            importRow.Children.Add(Copy($"Queued for import ({pendingMusicImports.Length} item(s)): {string.Join(", ", pendingMusicImports.Select(Path.GetFileName))}", "caption"));
+            importRow.Children.Add(Copy($"Queued for import to {platformLabel} ({pendingMusicImports.Length} item(s)): {string.Join(", ", pendingMusicImports.Select(Path.GetFileName))}", "caption"));
             Grid.SetColumn(clearImports, 1);
             importRow.Children.Add(clearImports);
-            page.Children.Add(Card(importRow, "card-subtle"));
+            var importCard = Card(importRow, "card-subtle");
+            Grid.SetRow(importCard, 2);
+            page.Children.Add(importCard);
         }
 
-        // Two-pane layout: Left Playlist | Right Track Info & Options
-        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("1.25*,0.85*"), ColumnSpacing = 16 };
+        // Two-pane layout stretching to fill remaining height: Left Playlist | Right Track Info, Options & Sync
+        var split = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("1.25*,0.85*"),
+            ColumnSpacing = 16,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
 
         // Left pane
-        var listToolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var listToolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         var pendingSummary = playlist.Dirty
-            ? $"PLAYLIST ({playlist.Tracks.Count} tracks · {playlist.Deleted.Count} queued delete)"
+            ? $"PLAYLIST ({playlist.Tracks.Count} tracks · {playlist.Deleted.Count} queued delete · unsaved)"
             : $"PLAYLIST ({playlist.Tracks.Count} tracks)";
-        listToolbar.Children.Add(Copy(pendingSummary, "section"));
+        var toolbarTitle = VStack(2,
+            Copy(pendingSummary, "section"),
+            Copy(playlist.Tracks.Count > 1
+                ? "Drag tracks with the mouse or use ↑/↓ to arrange order. Drop audio files here to queue imports."
+                : "Drop audio files here or click + Import Tracks to queue custom radio music.", "dim"));
+        listToolbar.Children.Add(toolbarTitle);
 
         var upBtn = MakeButton("↑ Up", () => { if (playlist.MoveSelection(playlist.SelectionStart - 1)) Render(); });
         var downBtn = MakeButton("↓ Down", () => { if (playlist.MoveSelection(playlist.SelectionStart + 1)) Render(); });
@@ -64,61 +123,237 @@ public sealed partial class LauncherWindow
         }, "danger");
         upBtn.MinHeight = downBtn.MinHeight = delBtn.MinHeight = 30;
         upBtn.Padding = downBtn.Padding = delBtn.Padding = new Thickness(10, 4);
+        upBtn.IsEnabled = downBtn.IsEnabled = delBtn.IsEnabled = !IsBusy && playlist.Tracks.Count > 0;
         var moveBar = HStack(6, upBtn, downBtn, delBtn);
+        moveBar.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(moveBar, 1);
         listToolbar.Children.Add(moveBar);
 
         var trackRows = new StackPanel { Spacing = 4 };
+        var trackScroll = new ScrollViewer
+        {
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            Content = trackRows
+        };
+
         if (playlist.Tracks.Count == 0)
         {
-            trackRows.Children.Add(Copy("No tracks loaded yet. Connect your standalone headset and click Refresh, or click + Import Tracks to queue new audio files.", "caption"));
+            trackRows.Children.Add(Copy(isPcvr
+                ? "No custom PCVR tracks found yet. Click + Import Tracks (or drag & drop audio files here) and press Apply Changes, or drop files directly into the PCVR mp3 folder and click Refresh."
+                : "No tracks loaded yet. Connect your standalone headset and click Refresh, or click + Import Tracks (or drag & drop audio files here) to queue new audio files.",
+                "caption"));
         }
         else
         {
+            var rowBorders = new List<Border>(playlist.Tracks.Count);
+            var dragFromIndex = -1;
+            var dragTargetIndex = -1;
+            var isDraggingTrack = false;
+            Point dragStartPoint = default;
+
+            void ApplyRowVisuals()
+            {
+                for (var r = 0; r < rowBorders.Count; r++)
+                {
+                    var b = rowBorders[r];
+                    var isSel = playlist.Selection.Contains(playlist.Tracks[r].Name);
+                    var isSource = isDraggingTrack && r == dragFromIndex;
+                    var isDropTarget = isDraggingTrack && r == dragTargetIndex && dragTargetIndex != dragFromIndex;
+
+                    b.Opacity = isSource ? 0.45 : 1.0;
+                    b.Background = isSel ? BrushRes("ActiveBgBrush") : BrushRes("SubtlePanelBrush");
+                    if (isDropTarget)
+                    {
+                        b.BorderBrush = BrushRes("CyanBrush");
+                        b.BorderThickness = dragTargetIndex < dragFromIndex
+                            ? new Thickness(1, 3, 1, 1)
+                            : new Thickness(1, 1, 1, 3);
+                    }
+                    else
+                    {
+                        b.BorderBrush = isSel ? BrushRes("CyanBrush") : BrushRes("LineBrush");
+                        b.BorderThickness = new Thickness(1);
+                    }
+                }
+            }
+
             for (var i = 0; i < playlist.Tracks.Count; i++)
             {
                 var idx = i;
                 var track = playlist.Tracks[i];
                 var selected = playlist.Selection.Contains(track.Name);
-                var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10 };
-                rowGrid.Children.Add(Copy($"{idx + 1,2}.", "dim"));
-                var titleTb = new TextBlock { Text = track.Display, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-                Grid.SetColumn(titleTb, 1);
+
+                var rowGrid = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
+                    ColumnSpacing = 10
+                };
+                var gripTb = Copy("⋮⋮", "dim");
+                gripTb.VerticalAlignment = VerticalAlignment.Center;
+                gripTb.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
+
+                var numTb = Copy($"{idx + 1,2}.", "dim");
+                numTb.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(numTb, 1);
+
+                var titleTb = new TextBlock
+                {
+                    Text = track.Display,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = selected ? BrushRes("CyanBrush") : BrushRes("CreamBrush"),
+                    FontWeight = selected ? FontWeight.SemiBold : FontWeight.Normal
+                };
+                Grid.SetColumn(titleTb, 2);
+
                 var dur = TimeSpan.FromMilliseconds(Math.Max(0, track.Duration));
-                var durTb = Copy(dur.TotalMinutes >= 1 ? $"{(int)dur.TotalMinutes}:{dur.Seconds:D2}" : $"0:{dur.Seconds:D2}", "mono");
+                var durTb = Copy(track.Duration > 0
+                    ? (dur.TotalMinutes >= 1 ? $"{(int)dur.TotalMinutes}:{dur.Seconds:D2}" : $"0:{dur.Seconds:D2}")
+                    : "—", "mono");
                 durTb.Foreground = BrushRes("MutedBrush");
-                Grid.SetColumn(durTb, 2);
+                durTb.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(durTb, 3);
+
+                rowGrid.Children.Add(gripTb);
+                rowGrid.Children.Add(numTb);
                 rowGrid.Children.Add(titleTb);
                 rowGrid.Children.Add(durTb);
 
-                var rowBtn = new Button
+                var rowBorder = new Border
                 {
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Background = selected ? BrushRes("ActiveBgBrush") : BrushRes("SubtlePanelBrush"),
+                    BorderBrush = selected ? BrushRes("CyanBrush") : BrushRes("LineBrush"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(7),
                     Padding = new Thickness(10, 7),
-                    MinHeight = 34,
-                    Classes = { selected ? "tab-active" : "tab-idle" },
-                    Content = rowGrid
+                    MinHeight = 36,
+                    Cursor = new Cursor(StandardCursorType.Hand),
+                    Child = rowGrid
                 };
-                rowBtn.Click += (_, _) =>
+
+                rowBorder.PointerEntered += (_, _) =>
                 {
-                    playlist.Select(idx, extend: false);
-                    selectedTrackName = track.Name;
-                    Render();
+                    if (!isDraggingTrack && !playlist.Selection.Contains(track.Name))
+                        rowBorder.Background = BrushRes("ButtonBgBrush");
                 };
-                trackRows.Children.Add(rowBtn);
+                rowBorder.PointerExited += (_, _) =>
+                {
+                    if (!isDraggingTrack && !playlist.Selection.Contains(track.Name))
+                        rowBorder.Background = BrushRes("SubtlePanelBrush");
+                };
+                rowBorder.PointerPressed += (_, e) =>
+                {
+                    if (IsBusy || !e.GetCurrentPoint(rowBorder).Properties.IsLeftButtonPressed) return;
+                    dragFromIndex = idx;
+                    dragTargetIndex = idx;
+                    isDraggingTrack = false;
+                    dragStartPoint = e.GetPosition(trackRows);
+                    e.Pointer.Capture(rowBorder);
+                    e.Handled = true;
+                };
+                rowBorder.PointerMoved += (_, e) =>
+                {
+                    if (dragFromIndex != idx) return;
+                    var pos = e.GetPosition(trackRows);
+                    if (!isDraggingTrack && Math.Abs(pos.Y - dragStartPoint.Y) >= 5)
+                        isDraggingTrack = true;
+                    if (!isDraggingTrack) return;
+
+                    var scrollPos = e.GetPosition(trackScroll);
+                    if (scrollPos.Y < 28 && trackScroll.Offset.Y > 0)
+                        trackScroll.Offset = new Vector(trackScroll.Offset.X, Math.Max(0, trackScroll.Offset.Y - 12));
+                    else if (scrollPos.Y > trackScroll.Bounds.Height - 28 && trackScroll.Offset.Y < trackScroll.Extent.Height - trackScroll.Viewport.Height)
+                        trackScroll.Offset = new Vector(trackScroll.Offset.X, trackScroll.Offset.Y + 12);
+
+                    var nextTarget = dragFromIndex;
+                    for (var r = 0; r < rowBorders.Count; r++)
+                    {
+                        var bounds = rowBorders[r].Bounds;
+                        if (pos.Y < bounds.Y + bounds.Height * 0.5)
+                        {
+                            nextTarget = r;
+                            break;
+                        }
+                        nextTarget = r;
+                    }
+                    if (nextTarget != dragTargetIndex)
+                    {
+                        dragTargetIndex = nextTarget;
+                        ApplyRowVisuals();
+                    }
+                    else
+                    {
+                        ApplyRowVisuals();
+                    }
+                    e.Handled = true;
+                };
+                rowBorder.PointerReleased += (_, e) =>
+                {
+                    if (dragFromIndex != idx) return;
+                    e.Pointer.Capture(null);
+                    var wasDragging = isDraggingTrack;
+                    var from = dragFromIndex;
+                    var to = dragTargetIndex;
+                    dragFromIndex = -1;
+                    dragTargetIndex = -1;
+                    isDraggingTrack = false;
+
+                    if (wasDragging)
+                    {
+                        if (to >= 0 && to < playlist.Tracks.Count && to != from)
+                        {
+                            var movedName = playlist.Tracks[from].Name;
+                            if (playlist.Move(from, to))
+                            {
+                                playlist.Select(to, extend: false);
+                                selectedTrackName = movedName;
+                            }
+                        }
+                        Render();
+                    }
+                    else
+                    {
+                        var extend = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+                        playlist.Select(idx, extend);
+                        selectedTrackName = track.Name;
+                        Render();
+                    }
+                    e.Handled = true;
+                };
+                rowBorder.PointerCaptureLost += (_, _) =>
+                {
+                    if (dragFromIndex != idx) return;
+                    dragFromIndex = -1;
+                    dragTargetIndex = -1;
+                    isDraggingTrack = false;
+                    ApplyRowVisuals();
+                };
+
+                rowBorders.Add(rowBorder);
+                trackRows.Children.Add(rowBorder);
             }
         }
 
-        var trackScroll = new ScrollViewer
+        var leftGrid = new Grid
         {
-            MaxHeight = 360,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = trackRows
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            RowSpacing = 10,
+            VerticalAlignment = VerticalAlignment.Stretch
         };
-        var leftCard = Card(VStack(10, listToolbar, trackScroll));
+        Grid.SetRow(listToolbar, 0);
+        Grid.SetRow(trackScroll, 1);
+        leftGrid.Children.Add(listToolbar);
+        leftGrid.Children.Add(trackScroll);
 
-        // Right pane: Track Details + Import Options
+        var leftCard = Card(leftGrid);
+        leftCard.VerticalAlignment = VerticalAlignment.Stretch;
+        DragDrop.SetAllowDrop(leftCard, true);
+        leftCard.AddHandler(DragDrop.DragOverEvent, OnMusicFilesDragOver);
+        leftCard.AddHandler(DragDrop.DropEvent, OnMusicFilesDrop);
+
+        // Right pane: Track Details + Import & Options + Cross-Platform Sync
         var activeTrack = playlist.Tracks.FirstOrDefault(t => t.Name == selectedTrackName)
             ?? playlist.Tracks.FirstOrDefault(t => playlist.Selection.Contains(t.Name));
 
@@ -135,7 +370,9 @@ public sealed partial class LauncherWindow
 
         var validateOnlyCb = new CheckBox
         {
-            Content = "Validate files only (ffprobe check, no device upload)",
+            Content = isPcvr
+                ? "Validate files only (ffprobe check, no files copied)"
+                : "Validate files only (ffprobe check, no device upload)",
             IsChecked = musicValidateOnly
         };
         validateOnlyCb.IsCheckedChanged += (_, _) => musicValidateOnly = validateOnlyCb.IsChecked == true;
@@ -150,31 +387,167 @@ public sealed partial class LauncherWindow
             });
         boardBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
 
-        var optionsCard = Card(VStack(10,
-            Copy("IMPORT OPTIONS", "section"),
+        var optionsChildren = new List<Control>
+        {
+            Copy("IMPORT & OPTIONS", "section"),
             validateOnlyCb,
-            boardBtn));
+            boardBtn
+        };
+        if (isPcvr)
+        {
+            var openMusicDirBtn = MakeButton("Open PCVR Music Folder", () => OpenLocalFolder(pcvrMusicDir));
+            openMusicDirBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            optionsChildren.Add(openMusicDirBtn);
+            optionsChildren.Add(Copy(pcvrMusicDir, "dim"));
+        }
+        var optionsCard = Card(VStack(10, [.. optionsChildren]));
 
-        var rightCol = VStack(12, Card(detailsPanel), optionsCard);
+        var rightCards = new List<Control> { Card(detailsPanel), optionsCard };
+
+        if (IsFullMode || IsInstalled)
+        {
+            var syncToHeadsetBtn = MakeAsyncButton("PCVR → Headset", () => SyncMusicAsync(pcvrToHeadset: true));
+            var syncToPcvrBtn = MakeAsyncButton("Headset → PCVR", () => SyncMusicAsync(pcvrToHeadset: false));
+            syncToHeadsetBtn.IsEnabled = syncToPcvrBtn.IsEnabled = !IsBusy;
+            syncToHeadsetBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            syncToPcvrBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+            var syncBtns = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 8 };
+            Grid.SetColumn(syncToHeadsetBtn, 0);
+            Grid.SetColumn(syncToPcvrBtn, 1);
+            syncBtns.Children.Add(syncToHeadsetBtn);
+            syncBtns.Children.Add(syncToPcvrBtn);
+
+            var syncCard = Card(VStack(8,
+                Copy("SYNC BETWEEN PLATFORMS", "section"),
+                Copy("Copy missing tracks and align playlist order between PCVR and a connected standalone headset without deleting existing tracks.", "caption"),
+                syncBtns));
+            rightCards.Add(syncCard);
+        }
+
+        var rightScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            Content = VStack(12, [.. rightCards])
+        };
+
         Grid.SetColumn(leftCard, 0);
-        Grid.SetColumn(rightCol, 1);
+        Grid.SetColumn(rightScroll, 1);
         split.Children.Add(leftCard);
-        split.Children.Add(rightCol);
+        split.Children.Add(rightScroll);
 
+        Grid.SetRow(split, 3);
         page.Children.Add(split);
         return page;
     }
 
+    private void OnMusicFilesDragOver(object? sender, DragEventArgs e)
+    {
+        if (IsBusy)
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+        var files = e.DataTransfer.TryGetFiles();
+        var hasSupported = files is not null && files.Any(item =>
+        {
+            var local = item.TryGetLocalPath();
+            return !string.IsNullOrWhiteSpace(local) && (Directory.Exists(local) || LocalMusicLibrary.IsSupportedAudioFile(local));
+        });
+        e.DragEffects = hasSupported ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnMusicFilesDrop(object? sender, DragEventArgs e)
+    {
+        if (IsBusy) return;
+        var files = e.DataTransfer.TryGetFiles();
+        if (files is null) return;
+        var dropped = new List<string>();
+        foreach (var item in files)
+        {
+            var local = item.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(local)) continue;
+            if (Directory.Exists(local) || LocalMusicLibrary.IsSupportedAudioFile(local))
+                dropped.Add(local);
+        }
+        if (dropped.Count == 0) return;
+
+        var merged = pendingMusicImports
+            .Concat(dropped)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToArray();
+        pendingMusicImports = merged;
+        musicStatusBanner = $"Queued {dropped.Count} dropped item(s). Click Apply Changes to import.";
+        e.Handled = true;
+        Render();
+    }
+
+    private async Task RefreshPcvrMusicSilentAsync()
+    {
+        var target = PcvrWorkflow.HostTarget;
+        try
+        {
+            var snapshot = await Task.Run(async () =>
+            {
+                using var log = new PrivateLog();
+                var runner = new CommandRunner(log);
+                return await new LocalMusicLibrary(settings, runner, log, target).ReadAsync(CancellationToken.None);
+            });
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var prevSelected = pcvrPlaylist.Tracks.FirstOrDefault(t => pcvrPlaylist.Selection.Contains(t.Name))?.Name;
+                pcvrPlaylist.Load(snapshot);
+                pcvrMusicLoaded = true;
+                RestorePlaylistSelection(pcvrPlaylist, prevSelected, isHeadset: false);
+                if (musicTarget != GameTarget.Quest && string.IsNullOrWhiteSpace(musicStatusBanner))
+                    musicStatusBanner = $"Loaded {snapshot.Tracks.Count} track(s) from PCVR.";
+                Render();
+            });
+        }
+        catch (Exception)
+        {
+            pcvrMusicLoaded = true;
+        }
+    }
+
+    private void RestorePlaylistSelection(OrderedMusic targetPlaylist, string? preferredName, bool isHeadset)
+    {
+        if (targetPlaylist.Tracks.Count == 0)
+        {
+            if ((musicTarget == GameTarget.Quest) == isHeadset) selectedTrackName = null;
+            return;
+        }
+        var idx = !string.IsNullOrWhiteSpace(preferredName)
+            ? targetPlaylist.Tracks.FindIndex(t => string.Equals(t.Name, preferredName, StringComparison.Ordinal))
+            : -1;
+        if (idx < 0) idx = 0;
+        targetPlaylist.Select(idx, extend: false);
+        if ((musicTarget == GameTarget.Quest) == isHeadset)
+            selectedTrackName = targetPlaylist.Tracks[idx].Name;
+    }
+
     private async Task RefreshMusicLibraryAsync()
     {
-        await RunBackgroundWorkAsync("Refreshing Headset Music Library", async (log, runner, token) =>
+        var target = musicTarget;
+        var isPcvr = target != GameTarget.Quest;
+        var label = isPcvr ? "PCVR" : "Headset";
+        await RunBackgroundWorkAsync($"Refreshing {label} Music Library", async (log, runner, token) =>
         {
-            var snapshot = await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync).MusicLibrary(token);
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            var wf = new Workflows(settings, runner, log, ChooseHeadsetDialogAsync);
+            var snapshot = isPcvr
+                ? await wf.PcvrMusicLibraryAsync(target, token)
+                : await wf.MusicLibrary(token);
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             {
-                playlist.Load(snapshot);
-                selectedTrackName = playlist.Tracks.FirstOrDefault()?.Name;
-                musicStatusBanner = $"Loaded {snapshot.Tracks.Count} track(s) from headset.";
+                var targetPlaylist = isPcvr ? pcvrPlaylist : headsetPlaylist;
+                var prev = selectedTrackName;
+                targetPlaylist.Load(snapshot);
+                if (isPcvr) pcvrMusicLoaded = true;
+                RestorePlaylistSelection(targetPlaylist, prev, isHeadset: !isPcvr);
+                musicStatusBanner = $"Loaded {snapshot.Tracks.Count} track(s) from {(isPcvr ? "PCVR" : "headset")}.";
+                Render();
             });
         });
     }
@@ -190,45 +563,90 @@ public sealed partial class LauncherWindow
         var paths = picked.Select(p => p.TryGetLocalPath()).Where(p => !string.IsNullOrWhiteSpace(p)).Cast<string>().ToArray();
         foreach (var item in picked) item.Dispose();
         if (paths.Length == 0) return;
-        pendingMusicImports = paths;
+        pendingMusicImports = pendingMusicImports
+            .Concat(paths)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToArray();
         Render();
     }
 
     private async Task ApplyMusicChangesAsync()
     {
+        var target = musicTarget;
+        var isPcvr = target != GameTarget.Quest;
+        var activePlaylist = isPcvr ? pcvrPlaylist : headsetPlaylist;
+        var prevSelected = selectedTrackName;
         var opts = new ActionOptions
         {
+            Target = target,
             MusicSources = pendingMusicImports,
             MusicSource = pendingMusicImports.Length == 1 ? pendingMusicImports[0] : "",
             ValidateMusicOnly = musicValidateOnly,
             BoardExport = musicBoardExport,
-            MusicRevision = playlist.Dirty ? playlist.Revision : "",
-            MusicOrder = playlist.Dirty ? playlist.Tracks.Select(t => t.Name).ToArray() : [],
-            MusicDeleted = playlist.Dirty ? playlist.Deleted.ToArray() : []
+            MusicRevision = activePlaylist.Dirty ? activePlaylist.Revision : "",
+            MusicOrder = activePlaylist.Dirty ? activePlaylist.Tracks.Select(t => t.Name).ToArray() : [],
+            MusicDeleted = activePlaylist.Dirty ? activePlaylist.Deleted.ToArray() : []
         };
 
-        await RunBackgroundWorkAsync("Applying Music Changes", async (log, runner, token) =>
+        await RunBackgroundWorkAsync($"Applying {(isPcvr ? "PCVR" : "Headset")} Music Changes", async (log, runner, token) =>
         {
             var wf = new Workflows(settings, runner, log, ChooseHeadsetDialogAsync);
             await wf.Perform(ManagerAction.ManageMusic, opts, token);
             if (!musicValidateOnly)
             {
-                try
+                var updated = isPcvr
+                    ? await wf.PcvrMusicLibraryAsync(target, token)
+                    : await wf.MusicLibrary(token);
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    var updated = await wf.MusicLibrary(token);
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-                    {
-                        playlist.Load(updated);
-                        pendingMusicImports = [];
-                        musicStatusBanner = $"Music changes applied ({updated.Tracks.Count} tracks on headset).";
-                    });
-                }
-                catch (Exception) { }
+                    activePlaylist.Load(updated);
+                    if (isPcvr) pcvrMusicLoaded = true;
+                    RestorePlaylistSelection(activePlaylist, prevSelected, isHeadset: !isPcvr);
+                    pendingMusicImports = [];
+                    musicBoardExport = "";
+                    musicStatusBanner = $"Music changes applied ({updated.Tracks.Count} track(s) in {(isPcvr ? "PCVR" : "headset")}).";
+                    Render();
+                });
             }
             else
             {
-                musicStatusBanner = "Music validation completed.";
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    musicStatusBanner = "Music validation completed.";
+                    Render();
+                });
             }
+        });
+    }
+
+    private async Task SyncMusicAsync(bool pcvrToHeadset)
+    {
+        var hostPcvr = PcvrWorkflow.HostTarget;
+        var title = pcvrToHeadset ? "Syncing Music: PCVR → Headset" : "Syncing Music: Headset → PCVR";
+        await RunBackgroundWorkAsync(title, async (log, runner, token) =>
+        {
+            var wf = new Workflows(settings, runner, log, ChooseHeadsetDialogAsync);
+            var result = pcvrToHeadset
+                ? await wf.SyncPcvrToHeadsetMusicAsync(hostPcvr, token)
+                : await wf.SyncHeadsetToPcvrMusicAsync(hostPcvr, token);
+
+            var pcvrUpdated = await wf.PcvrMusicLibraryAsync(hostPcvr, token);
+            MusicLibrarySnapshot? headsetUpdated = null;
+            try { headsetUpdated = await wf.MusicLibrary(token); } catch (Exception) { }
+
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                pcvrPlaylist.Load(pcvrUpdated);
+                pcvrMusicLoaded = true;
+                RestorePlaylistSelection(pcvrPlaylist, null, isHeadset: false);
+                if (headsetUpdated is not null)
+                {
+                    headsetPlaylist.Load(headsetUpdated);
+                    RestorePlaylistSelection(headsetPlaylist, null, isHeadset: true);
+                }
+                musicStatusBanner = result.Summary;
+                Render();
+            });
         });
     }
 

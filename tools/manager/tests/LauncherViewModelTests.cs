@@ -556,6 +556,20 @@ public sealed class LauncherViewModelTests
             var pcvrDataOut = Path.Combine(root, "pcvr-data-out");
             Workflows.RefreshWindowsPortFiles(portOnlyRepo, pcvrDataOut, CancellationToken.None);
             XAssert.True(File.Exists(Path.Combine(pcvrDataOut, "models", "vrhands", "BigHandsAlbedo.png")));
+
+            // Manage Music maintains independent PCVR and Standalone Headset playlists when switching MusicTarget
+            vm.MusicTarget = GameTarget.WindowsPcvr;
+            vm.Playlist.Load(new MusicLibrarySnapshot(new string('1', 64), [new MusicEntry { Name = "pcvr-a.mp3" }, new MusicEntry { Name = "pcvr-b.mp3" }]));
+            vm.MusicTarget = GameTarget.Quest;
+            vm.Playlist.Load(new MusicLibrarySnapshot(new string('2', 64), [new MusicEntry { Name = "quest-x.mp3" }]));
+            XAssert.Single(vm.Playlist.Tracks);
+            XAssert.Equal("quest-x.mp3", vm.Playlist.Tracks[0].Name);
+            vm.MusicTarget = GameTarget.WindowsPcvr;
+            XAssert.Equal(2, vm.Playlist.Tracks.Count);
+            XAssert.True(vm.Playlist.Move(0, 1));
+            XAssert.Equal("pcvr-b.mp3", vm.Playlist.Tracks[0].Name);
+            XAssert.True(vm.Playlist.Dirty);
+            XAssert.False(vm.HeadsetPlaylist.Dirty);
         }
         finally
         {

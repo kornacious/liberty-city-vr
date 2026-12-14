@@ -21,9 +21,12 @@ public sealed class MusicImporter(ManagerSettings settings, ICommandRunner runne
     {
         var ascii = new string(Path.GetFileNameWithoutExtension(path).Normalize(NormalizationForm.FormKD).Where(c => c < 128).ToArray());
         var stem = Regex.Replace(ascii, "[^A-Za-z0-9_.-]+", "-").Trim('.', '_', '-');
+        var suffix = "-" + sha[..16].ToLowerInvariant();
+        if (stem.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && stem.Length > suffix.Length)
+            stem = stem[..^suffix.Length];
         if (stem.Length > 70) stem = stem[..70];
         if (stem.Length == 0) stem = "track";
-        return stem + "-" + sha[..16].ToLowerInvariant() + Path.GetExtension(path).ToLowerInvariant();
+        return stem + suffix + Path.GetExtension(path).ToLowerInvariant();
     }
 
     public static long ValidateProbe(string extension, long size, string json)

@@ -72,8 +72,12 @@ public sealed class LauncherViewModel : ObservableObject
     private string? modStatusBanner;
     private ModStatus? cachedQuestUpstateStatus;
 
-    private readonly OrderedMusic playlist = new();
-    private string? selectedTrackName;
+    private GameTarget musicTarget;
+    private readonly OrderedMusic headsetPlaylist = new();
+    private readonly OrderedMusic pcvrPlaylist = new();
+    private string? headsetSelectedTrackName;
+    private string? pcvrSelectedTrackName;
+    private bool pcvrMusicLoaded;
     private string[] pendingMusicImports = [];
     private bool musicValidateOnly;
     private string musicBoardExport = "";
@@ -156,6 +160,7 @@ public sealed class LauncherViewModel : ObservableObject
             launcherTarget = profile.DesktopTarget;
             modTarget = profile.DesktopTarget;
             appearanceTarget = profile.DesktopTarget;
+            musicTarget = profile.DesktopTarget;
             configSection = ConfigSection.Appearance;
             settingsTab = SettingsToolTab.Common;
         }
@@ -164,6 +169,7 @@ public sealed class LauncherViewModel : ObservableObject
             launcherTarget = GameTarget.Quest;
             modTarget = GameTarget.Quest;
             appearanceTarget = GameTarget.Quest;
+            musicTarget = GameTarget.Quest;
             configSection = ConfigSection.Appearance;
             settingsTab = SettingsToolTab.Android;
         }
@@ -176,6 +182,7 @@ public sealed class LauncherViewModel : ObservableObject
             if (launcherTarget == GameTarget.WindowsPcvr && OperatingSystem.IsLinux()) launcherTarget = GameTarget.LinuxPcvr;
             modTarget = launcherTarget;
             appearanceTarget = launcherTarget;
+            musicTarget = launcherTarget;
             configSection = ConfigSection.BuildAndInstall;
             settingsTab = launcherTarget == GameTarget.Quest ? SettingsToolTab.Android : SettingsToolTab.Common;
         }
@@ -188,6 +195,7 @@ public sealed class LauncherViewModel : ObservableObject
             if (launcherTarget == GameTarget.WindowsPcvr && OperatingSystem.IsLinux()) launcherTarget = GameTarget.LinuxPcvr;
             modTarget = PcvrWorkflow.HostTarget;
             appearanceTarget = launcherTarget;
+            musicTarget = launcherTarget;
         }
 
         buildOptions = settings.Actions.TryGetValue(ManagerAction.BuildAndInstall, out var savedBuild)
@@ -534,12 +542,39 @@ public sealed class LauncherViewModel : ObservableObject
         set => SetProperty(ref cachedQuestUpstateStatus, value);
     }
 
-    public OrderedMusic Playlist => playlist;
+    public GameTarget MusicTarget
+    {
+        get => musicTarget;
+        set
+        {
+            if (SetProperty(ref musicTarget, value))
+            {
+                OnPropertyChanged(nameof(Playlist));
+                OnPropertyChanged(nameof(SelectedTrackName));
+            }
+        }
+    }
+
+    public OrderedMusic HeadsetPlaylist => headsetPlaylist;
+    public OrderedMusic PcvrPlaylist => pcvrPlaylist;
+    public OrderedMusic Playlist => musicTarget == GameTarget.Quest ? headsetPlaylist : pcvrPlaylist;
+
+    public bool PcvrMusicLoaded
+    {
+        get => pcvrMusicLoaded;
+        set => SetProperty(ref pcvrMusicLoaded, value);
+    }
 
     public string? SelectedTrackName
     {
-        get => selectedTrackName;
-        set => SetProperty(ref selectedTrackName, value);
+        get => musicTarget == GameTarget.Quest ? headsetSelectedTrackName : pcvrSelectedTrackName;
+        set
+        {
+            if (musicTarget == GameTarget.Quest)
+                SetProperty(ref headsetSelectedTrackName, value);
+            else
+                SetProperty(ref pcvrSelectedTrackName, value);
+        }
     }
 
     public string[] PendingMusicImports
@@ -768,6 +803,11 @@ public sealed class LauncherViewModel : ObservableObject
                 AppearanceTarget = launcherTarget;
                 AppearanceTab = AppearanceTab.BaseAndMode;
                 AppearanceStatusBanner = null;
+            }
+            else if (s == ConfigSection.ManageMusic)
+            {
+                MusicTarget = IsStandaloneOnly ? GameTarget.Quest : launcherTarget;
+                MusicStatusBanner = null;
             }
         }
         ViewMode = mode;
