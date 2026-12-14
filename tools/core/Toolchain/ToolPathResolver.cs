@@ -206,8 +206,10 @@ public static class ToolPathResolver
         }
         if (Paths.FindExecutable("ffmpeg") is { } found)
             return new($"Auto-detected: {found}", ToolPathSource.Detected, true, "Detected");
-        var managed = Path.Combine(SafeWorkplace(settings), ".tools", "ffmpeg", "ffmpeg" + Exe);
-        return new($"Auto-managed: PATH or {managed}", ToolPathSource.AutoManaged, File.Exists(managed), "Auto-managed");
+        if (FfmpegTools.FindCachedTool(SafeWorkplace(settings), "ffmpeg") is { } cached)
+            return new($"Auto-managed: {cached}", ToolPathSource.AutoManaged, true, "Auto-managed");
+        var managed = Path.Combine(SafeWorkplace(settings), ".tools", "ffmpeg-n9.1", "bin", "ffmpeg" + Exe);
+        return new($"Auto-managed: PATH or {managed}", ToolPathSource.AutoManaged, false, "Auto-download");
     }
 
     public static ResolvedToolPath Ffprobe(ManagerSettings settings)
@@ -219,8 +221,10 @@ public static class ToolPathResolver
         }
         if (Paths.FindExecutable("ffprobe") is { } found)
             return new($"Auto-detected: {found}", ToolPathSource.Detected, true, "Detected");
-        var managed = Path.Combine(SafeWorkplace(settings), ".tools", "ffmpeg", "ffprobe" + Exe);
-        return new($"Auto-managed: PATH or {managed}", ToolPathSource.AutoManaged, File.Exists(managed), "Auto-managed");
+        if (FfmpegTools.FindCachedTool(SafeWorkplace(settings), "ffprobe") is { } cached)
+            return new($"Auto-managed: {cached}", ToolPathSource.AutoManaged, true, "Auto-managed");
+        var managed = Path.Combine(SafeWorkplace(settings), ".tools", "ffmpeg-n9.1", "bin", "ffprobe" + Exe);
+        return new($"Auto-managed: PATH or {managed}", ToolPathSource.AutoManaged, false, "Auto-download");
     }
 
     public static ResolvedToolPath SevenZip(ManagerSettings settings)

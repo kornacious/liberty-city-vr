@@ -91,13 +91,11 @@ public static class VariantInstaller
                 Directory.CreateDirectory(stage);
                 foreach(var dir in Workflows.ValidateGameDirectory(s.GameDirectory).Where(p=>Path.GetFileName(p).ToLowerInvariant() is not ("mp3" or "skins"))) CopyLower(dir,Path.Combine(stage,Path.GetFileName(dir).ToLowerInvariant()),token);
                 if(o.ConvertRadioStations) {
-                    if (string.IsNullOrWhiteSpace(s.Ffmpeg) || string.IsNullOrWhiteSpace(s.Ffprobe))
-                        s = await new FfmpegTools(s, runner, log).Resolve(token);
+                    s = await FfmpegTools.ResolveIfNeededAsync(s, runner, log, token);
                     await new RadioStations(s,runner,log).ConvertLocal(Path.Combine(stage,"audio"),token);
                 }
             } else {
-                if (string.IsNullOrWhiteSpace(s.Ffmpeg) || string.IsNullOrWhiteSpace(s.Ffprobe))
-                    s = await new FfmpegTools(s, runner, log).Resolve(token);
+                s = await FfmpegTools.ResolveIfNeededAsync(s, runner, log, token);
                 await new OriginalXboxModels(s,runner,log).Prepare(o with { CompleteVariant=true,ModelArchive=o.XboxIsoPath,ModelOutput=stage,ModelSource="",DownloadModels=false },token,xboxConverter);
             }
             foreach(var p in Workflows.PortAssets(true)) {

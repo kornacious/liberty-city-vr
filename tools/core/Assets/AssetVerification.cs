@@ -450,9 +450,9 @@ public static class AssetVerification
                     }
                 }
 
-                if (toConvert.Count > 0 && (string.IsNullOrWhiteSpace(settings.Ffmpeg) || string.IsNullOrWhiteSpace(settings.Ffprobe)))
+                if (toConvert.Count > 0)
                 {
-                    settings = await new FfmpegTools(settings, runner, log).Resolve(token);
+                    settings = await FfmpegTools.ResolveIfNeededAsync(settings, runner, log, token);
                     radio = new RadioStations(settings, runner, log);
                 }
 
@@ -484,8 +484,7 @@ public static class AssetVerification
             Directory.CreateDirectory(scratch);
             try
             {
-                if (string.IsNullOrWhiteSpace(settings.Ffmpeg) || string.IsNullOrWhiteSpace(settings.Ffprobe))
-                    settings = await new FfmpegTools(settings, runner, log).Resolve(token);
+                settings = await FfmpegTools.ResolveIfNeededAsync(settings, runner, log, token);
                 var xboxAudio = new OriginalXboxAudio(settings, runner, log);
                 foreach (var flacRelative in inspection.MissingOrCorruptAudioFiles)
                 {

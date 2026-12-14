@@ -17,6 +17,46 @@ internal sealed class FfmpegTools(ManagerSettings settings, ICommandRunner runne
     private static string Executable(string name) => name + (Windows ? ".exe" : "");
     private string CachedTool(string name) => Paths.Child(Cache, "bin/" + Executable(name));
 
+    internal static string? FindCachedTool(string workplace, string name)
+    {
+        if (string.IsNullOrWhiteSpace(workplace)) return null;
+        var toolsDir = Path.Combine(workplace, ".tools");
+        if (!Directory.Exists(toolsDir)) return null;
+        var exe = Executable(name);
+        var exact = Path.Combine(toolsDir, Package, "bin", exe);
+        if (File.Exists(exact)) return exact;
+        foreach (var dir in Directory.EnumerateDirectories(toolsDir, "ffmpeg-*").OrderDescending(StringComparer.OrdinalIgnoreCase))
+        {
+            var candidate = Path.Combine(dir, "bin", exe);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    internal static async Task<ManagerSettings> ResolveIfNeededAsync(
+        ManagerSettings settings,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token)
+    {
+        if (runner is not CommandRunner &&
+            !string.IsNullOrWhiteSpace(settings.Ffmpeg) &&
+            !string.IsNullOrWhiteSpace(settings.Ffprobe))
+        {
+            return settings;
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.Ffmpeg) &&
+            !string.IsNullOrWhiteSpace(settings.Ffprobe) &&
+            Paths.FindExecutable(settings.Ffmpeg) is { } resolvedFfmpeg &&
+            Paths.FindExecutable(settings.Ffprobe) is { } resolvedFfprobe)
+        {
+            return settings with { Ffmpeg = resolvedFfmpeg, Ffprobe = resolvedFfprobe };
+        }
+
+        return await new FfmpegTools(settings, runner, log).Resolve(token);
+    }
+
     private async Task<bool> Works(string executable, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
