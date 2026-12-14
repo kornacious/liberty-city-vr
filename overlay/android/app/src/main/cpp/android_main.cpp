@@ -676,6 +676,7 @@ gameThreadMain(android_app *app, AppState *state)
 			context.colourFormat = graphics.colourFormat;
 
 			bool renderTargetStartupFailure = false;
+			platform::setCheckpoint("game/init");
 			if(!androidgame::Initialise(
 			     context, &renderTargetStartupFailure)){
 				if(renderTargetStartupFailure)
@@ -687,6 +688,7 @@ gameThreadMain(android_app *app, AppState *state)
 			// OpenXR frame can be begun.  Running this from Step held the first
 			// submitted frame open for hundreds of milliseconds and produced a
 			// repeatable compositor/reprojection flash in the main menu.
+			platform::setCheckpoint("game/frontend");
 			if(!androidgame::PrepareFrontendBeforeFrames()){
 				LOGE("pre-frame frontend preparation failed");
 				androidgame::Shutdown();

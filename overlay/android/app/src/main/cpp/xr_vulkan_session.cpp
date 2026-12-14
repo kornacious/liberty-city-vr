@@ -653,20 +653,27 @@ create(android_app *app)
 #endif
 	LOGI("OpenXR application-main candidate tid=%u (game/render thread)",
 	     g.applicationMainThreadId);
+	platform::setCheckpoint("xr/loader");
 	if(!initialiseLoader(app)) return false;
+	platform::setCheckpoint("xr/instance");
 	if(!createInstance(app)) return false;
+	platform::setCheckpoint("xr/vulkan");
 	if(!createVulkan()) return false;
+	platform::setCheckpoint("xr/session");
 	if(!createSession()) return false;
 	// Action sets must be attached before the first xrSyncActions and can
 	// never be attached twice, so this belongs here rather than in the frame
 	// loop.
+	platform::setCheckpoint("xr/actions");
 	if(!createActions()) return false;
+	platform::setCheckpoint("xr/swapchain");
 	if(!createSwapchain()) return false;
 	// The full game renderer only needs the OpenXR colour views and this
 	// command pool (the latter also uploads the debug/menu quad). Keep the
 	// large two-eye depth image and the rest of the standalone bring-up
 	// renderer out of release builds so they do not compete with librw's own
 	// full-resolution scene/depth allocations during startup.
+	platform::setCheckpoint("xr/views");
 	if(!createSwapchainImageViews()) return false;
 #ifdef MIAMIVR_BRINGUP
 	if(!createDepthBuffer()) return false;

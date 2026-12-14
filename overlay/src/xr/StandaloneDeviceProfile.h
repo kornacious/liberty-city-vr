@@ -51,6 +51,14 @@ inline bool IsPicoRuntime(const char *runtimeName, const char *manufacturer) {
 	       IsPicoManufacturer(manufacturer);
 }
 
+// PICO OS 5.x (Pico(XRT)) advertises XR_META_foveation_eye_tracked in its
+// instance extension list even on non-eye-tracked devices like Pico 4 (A8110),
+// and its xrGetSystemProperties implementation dereferences a null eye-tracker
+// pointer when XrSystemFoveationEyeTrackedPropertiesMETA is chained.
+inline bool AllowsMetaEyeTrackedFoveation(const char *runtimeName, const char *manufacturer) {
+	return !IsPicoRuntime(runtimeName, manufacturer);
+}
+
 inline bool IsPico4Ultra(const char *manufacturer, const char *model, const char *device) {
 	if (!IsPicoManufacturer(manufacturer))
 		return false;
@@ -108,6 +116,10 @@ inline bool IsCurrentAndroidPico() {
 	return IsPicoManufacturer(manufacturer);
 }
 
+inline bool CurrentAndroidAllowsMetaEyeTrackedFoveation() {
+	return !IsCurrentAndroidPico();
+}
+
 inline bool IsCurrentAndroidPico4OrQuest2() {
 	char manufacturer[128] = {};
 	char model[128] = {};
@@ -130,6 +142,10 @@ inline int CurrentAndroidDefaultRefreshRateHz() {
 #else
 inline bool IsCurrentAndroidPico() {
 	return false;
+}
+
+inline bool CurrentAndroidAllowsMetaEyeTrackedFoveation() {
+	return true;
 }
 
 inline bool IsCurrentAndroidPico4OrQuest2() {

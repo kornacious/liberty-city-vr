@@ -209,10 +209,16 @@ createInstance(android_app *app)
 		enabled.push_back(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME);
 		enabled.push_back(XR_FB_FOVEATION_VULKAN_EXTENSION_NAME);
 		enabled.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
-		g.hasEyeTrackedFoveationExt = has(XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
-		if(g.hasEyeTrackedFoveationExt){
+		const bool exposesEyeTrackedFoveation = has(XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
+		if(exposesEyeTrackedFoveation &&
+		   StandaloneDeviceProfile::CurrentAndroidAllowsMetaEyeTrackedFoveation()){
+			g.hasEyeTrackedFoveationExt = true;
 			enabled.push_back(XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
 			LOGI("OpenXR runtime exposes %s", XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
+		}else if(exposesEyeTrackedFoveation){
+			g.hasEyeTrackedFoveationExt = false;
+			LOGI("Skipping %s on Pico runtime (prevents XRRuntime crash in xrGetSystemProperties)",
+			     XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME);
 		}
 	}
 	g.hasSpaceWarpExt = has(XR_FB_SPACE_WARP_EXTENSION_NAME);
@@ -486,7 +492,8 @@ createVulkan(void)
 	systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
 	XR_CHECK(xrGetSystem(g.instance, &systemInfo, &g.systemId), "xrGetSystem");
 
-	if(g.hasSpaceWarpExt || g.hasEyeTrackedFoveationExt){
+	const bool queryEyeTrackedFoveation = g.hasEyeTrackedFoveationExt && !g.isPicoRuntime;
+	if(g.hasSpaceWarpExt || queryEyeTrackedFoveation){
 		XrSystemSpaceWarpPropertiesFB swProps = {
 			XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB };
 		XrSystemFoveationEyeTrackedPropertiesMETA eyeFovProps = {
@@ -497,7 +504,7 @@ createVulkan(void)
 			*sysNext = &swProps;
 			sysNext = &swProps.next;
 		}
-		if(g.hasEyeTrackedFoveationExt){
+		if(queryEyeTrackedFoveation){
 			*sysNext = &eyeFovProps;
 			sysNext = &eyeFovProps.next;
 		}
@@ -515,7 +522,7 @@ createVulkan(void)
 				g.spaceWarpHeight = 384;
 			}
 		}
-		if(g.hasEyeTrackedFoveationExt){
+		if(queryEyeTrackedFoveation){
 			g.eyeTrackedFoveationSupported =
 				XR_SUCCEEDED(propsRes) && eyeFovProps.supportsFoveationEyeTracked == XR_TRUE;
 			LOGI("XR_META_foveation_eye_tracked system support: %s",

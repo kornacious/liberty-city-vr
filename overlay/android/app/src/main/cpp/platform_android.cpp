@@ -414,10 +414,45 @@ stdioPump(void *)
 static std::atomic<const char *> gCheckpoint{"start"};
 static std::atomic<unsigned long> gCheckpointSeq{0};
 static char gAndroidCrashLogPath[600] = "";
+static constexpr int kCrashSignals[] = { SIGSEGV, SIGABRT, SIGILL, SIGFPE, SIGBUS };
+static struct sigaction gPrevCrashActions[5] = {};
+static std::atomic<bool> gHandlingCrash{false};
+
+static int
+crashSignalIndex(int sig)
+{
+	for(int i = 0; i < 5; ++i)
+		if(kCrashSignals[i] == sig)
+			return i;
+	return -1;
+}
 
 static void
-androidCrashHandler(int sig)
+androidCrashHandler(int sig, siginfo_t *info, void *ucontext)
 {
+	// Restore the previous handler (typically Android's debuggerd) immediately
+	// before doing anything else so Android libsigchain / PICO xr_default_handler
+	// cannot re-enter androidCrashHandler in an infinite loop.
+	const int idx = crashSignalIndex(sig);
+	struct sigaction prev = {};
+	if(idx >= 0){
+		prev = gPrevCrashActions[idx];
+		sigaction(sig, &prev, nullptr);
+	}else{
+		struct sigaction dfl = {};
+		dfl.sa_handler = SIG_DFL;
+		sigemptyset(&dfl.sa_mask);
+		sigaction(sig, &dfl, nullptr);
+	}
+
+	if(gHandlingCrash.exchange(true, std::memory_order_acq_rel)){
+		struct sigaction dfl = {};
+		dfl.sa_handler = SIG_DFL;
+		sigemptyset(&dfl.sa_mask);
+		sigaction(sig, &dfl, nullptr);
+		_exit(128 + (sig & 0x7f));
+	}
+
 	const char *cp = gCheckpoint.load(std::memory_order_relaxed);
 	if(!cp) cp = "unknown";
 	char buf[256];
@@ -445,7 +480,25 @@ androidCrashHandler(int sig)
 		}
 	}
 	__android_log_write(ANDROID_LOG_FATAL, "LibertyVR", buf);
-	raise(sig);
+
+	// Chain to Android's original debuggerd handler with the untouched fault
+	// siginfo/ucontext so tombstoned captures the real backtrace.
+	if((prev.sa_flags & SA_SIGINFO) != 0 && prev.sa_sigaction != nullptr &&
+	   prev.sa_sigaction != androidCrashHandler){
+		prev.sa_sigaction(sig, info, ucontext);
+	}else if(prev.sa_handler != nullptr &&
+	         prev.sa_handler != SIG_DFL &&
+	         prev.sa_handler != SIG_IGN){
+		prev.sa_handler(sig);
+	}
+
+	// Never call raise(sig) back into libsigchain (which can spin infinitely on
+	// Android 10 / PICO OS). Force default disposition and terminate cleanly.
+	struct sigaction dfl = {};
+	dfl.sa_handler = SIG_DFL;
+	sigemptyset(&dfl.sa_mask);
+	sigaction(sig, &dfl, nullptr);
+	_exit(128 + (sig & 0x7f));
 }
 
 static void
@@ -455,12 +508,11 @@ installAndroidCrashHandler(void)
 	if(installed.exchange(true))
 		return;
 	struct sigaction action = {};
-	action.sa_handler = androidCrashHandler;
-	action.sa_flags = SA_RESETHAND;
+	action.sa_sigaction = androidCrashHandler;
+	action.sa_flags = SA_SIGINFO | SA_RESETHAND;
 	sigemptyset(&action.sa_mask);
-	const int sigs[] = { SIGSEGV, SIGABRT, SIGILL, SIGFPE, SIGBUS };
-	for(int sig : sigs)
-		sigaction(sig, &action, nullptr);
+	for(int i = 0; i < 5; ++i)
+		sigaction(kCrashSignals[i], &action, &gPrevCrashActions[i]);
 }
 
 void

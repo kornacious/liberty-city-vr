@@ -71,10 +71,17 @@ int main() {
 	Expect(IsPicoRuntime("Oculus Mobile OpenXR", "Meta"), false,
 	       "Meta Quest runtime stays non-Pico");
 
+	Expect(AllowsMetaEyeTrackedFoveation("Pico(XRT) by Pico et al '99d719953'", "Pico"), false,
+	       "Pico runtime disables XR_META_foveation_eye_tracked");
+	Expect(AllowsMetaEyeTrackedFoveation("Bytedance OpenXR", "Bytedance"), false,
+	       "Bytedance runtime disables XR_META_foveation_eye_tracked");
+	Expect(AllowsMetaEyeTrackedFoveation("Oculus Mobile OpenXR", "Meta"), true,
+	       "Meta Quest runtime allows XR_META_foveation_eye_tracked");
+
 	if (gFailures != 0) {
 		std::fprintf(stderr, "Total failures: %d\n", gFailures);
 		return 1;
 	}
-	std::printf("test-standalone-device-profile: all 24 assertions passed.\n");
+	std::printf("test-standalone-device-profile: all 27 assertions passed.\n");
 	return 0;
 }
