@@ -200,7 +200,7 @@ public sealed partial class LauncherWindow
             Copy("Choose which installed base asset set the engine loads on startup. Switching updates [VR] ModelSet in vr_settings.ini while preserving all other settings.", "caption"),
             tilesGrid);
 
-        // Standalone headset ASTC 6x6 Texture Format row (mirrors in-game Appearance -> Texture Format)
+        // Standalone headset ASTC Texture Format row (mirrors in-game Appearance -> Texture Format)
         if (!isPcvr && standaloneHeadsetState is { } hs)
         {
             var astcAvail = hs.AstcAvailableForActive;
@@ -208,16 +208,16 @@ public sealed partial class LauncherWindow
             var texRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
             texRow.Children.Add(VStack(2,
                 LabelWithPills("Texture Format (Standalone)",
-                    Pill(astcOn ? "ASTC 6x6 Cache" : "Original", astcOn ? "pill-green" : "pill-muted")),
+                    Pill(astcOn ? "ASTC Cache" : "Original", astcOn ? "pill-green" : "pill-muted")),
                 Copy(astcAvail
-                    ? "ASTC 6x6 cache is available for the active variant and reduces headset GPU memory usage."
-                    : "No ASTC 6x6 cache detected for the active variant. Rebuild/deploy with ASTC encoding to enable.", "caption")));
+                    ? "Tiered ASTC texture cache (4×4 UI / 6×6 world / 8×8 LOD) is active by default when present and reduces headset GPU memory and bandwidth."
+                    : "No ASTC texture cache detected for the active variant. Rebuild/deploy with ASTC encoding to enable.", "caption")));
 
             var origBtn = MakeAsyncButton("Original", () => !astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(false), !astcOn ? "tab-active" : "tab-idle");
             origBtn.MinWidth = 96;
             origBtn.IsEnabled = !IsBusy;
-            var astcBtn = MakeAsyncButton("ASTC 6x6", () => astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(true), astcOn ? "tab-active" : "tab-idle");
-            astcBtn.MinWidth = 104;
+            var astcBtn = MakeAsyncButton("ASTC Cache", () => astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(true), astcOn ? "tab-active" : "tab-idle");
+            astcBtn.MinWidth = 112;
             astcBtn.IsEnabled = !IsBusy && astcAvail;
             var seg = MakeSegmentedBox(origBtn, astcBtn);
             seg.VerticalAlignment = VerticalAlignment.Center;

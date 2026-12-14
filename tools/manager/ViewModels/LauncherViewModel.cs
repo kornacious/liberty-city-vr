@@ -192,7 +192,7 @@ public sealed class LauncherViewModel : ObservableObject
 
         buildOptions = settings.Actions.TryGetValue(ManagerAction.BuildAndInstall, out var savedBuild)
             ? savedBuild with { }
-            : new ActionOptions { Target = IsStandaloneOnly ? GameTarget.Quest : launcherTarget, InstallPcVariant = true };
+            : new ActionOptions { Target = IsStandaloneOnly ? GameTarget.Quest : launcherTarget, InstallPcVariant = true, CacheAstcTextures = true };
         if (IsStandaloneOnly)
             buildOptions.Target = GameTarget.Quest;
         else if (IsInstalled)
@@ -974,7 +974,7 @@ public sealed class LauncherViewModel : ObservableObject
         log.Write($"Base assets: {state.Variants.ActiveDisplayName} ({state.Variants.InstalledSummary}).");
         log.Write($"Upstate Liberty: {state.Upstate}.");
         if (state.AstcAvailableForActive)
-            log.Write($"Texture format: {(state.AstcRequested ? "ASTC 6x6 cache" : "Original textures")}.");
+            log.Write($"Texture format: {(state.AstcRequested ? "ASTC cache" : "Original textures")}.");
     }
 
     public bool TryPersistSettings(ManagerSettings target)

@@ -520,6 +520,18 @@ internal static class LauncherAndCliChecks
             await PreLaunchAssets.SetHeadsetVariantAsync(device, "pc", default);
             Require(forceStopped);
             Require(pushedIni.Contains("ModelSet=0") && pushedIni.Contains("AstcTextures=1") && pushedIni.Contains("DynamicLights=2"));
+
+            // When AstcTextures is omitted in vr_settings.ini, default to enabled (matching runtime default)
+            var defaultRunner = new FakeHeadsetRunner(_ => { }, () => { }, iniContent: "[VR]\nModelSet=1\n");
+            var defaultDevice = new QuestDevice(defaultRunner, log, "adb", "TEST_SYNTHETIC_HEADSET");
+            var defaultState = await PreLaunchAssets.InspectHeadsetAsync(defaultDevice, settings, defaultRunner, log, default);
+            Require(defaultState.AstcRequested && defaultState.AstcAvailableForActive);
+
+            // Explicit AstcTextures=0 disables ASTC
+            var disabledRunner = new FakeHeadsetRunner(_ => { }, () => { }, iniContent: "[VR]\nModelSet=1\nAstcTextures=0\n");
+            var disabledDevice = new QuestDevice(disabledRunner, log, "adb", "TEST_SYNTHETIC_HEADSET");
+            var disabledState = await PreLaunchAssets.InspectHeadsetAsync(disabledDevice, settings, disabledRunner, log, default);
+            Require(!disabledState.AstcRequested && disabledState.AstcAvailableForActive);
         });
 
         await test("LauncherProfiles resolves Full, PcvrPortable (movable), and StandaloneHeadset modes cleanly", () =>
@@ -717,7 +729,10 @@ internal static class LauncherAndCliChecks
         });
     }
 
-    private sealed class FakeHeadsetRunner(Action<string> onPushedIni, Action onForceStop) : ICommandRunner
+    private sealed class FakeHeadsetRunner(
+        Action<string> onPushedIni,
+        Action onForceStop,
+        string iniContent = "[VR]\nModelSet=1\nAstcTextures=1\nDynamicLights=2\n") : ICommandRunner
     {
         private string? lastPushedHash;
 
@@ -752,7 +767,7 @@ internal static class LauncherAndCliChecks
             if (cmd.Contains("echo EXISTS", StringComparison.Ordinal))
                 return Task.FromResult(new CommandResult(0, "EXISTS\n"));
             if (cmd.StartsWith("cat ", StringComparison.Ordinal))
-                return Task.FromResult(new CommandResult(0, "[VR]\nModelSet=1\nAstcTextures=1\nDynamicLights=2\n"));
+                return Task.FromResult(new CommandResult(0, iniContent));
             if (cmd.Contains(".runtime-capabilities", StringComparison.Ordinal))
                 return Task.FromResult(new CommandResult(0, "installed\nenabled\nsupported\n"));
             return Task.FromResult(new CommandResult(0, ""));

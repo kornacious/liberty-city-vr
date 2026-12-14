@@ -254,7 +254,7 @@ public static class PreLaunchAssets
         var vrValues = ReadVrSection(iniText);
         var requestedModelSet = ParseModelSet(vrValues);
         var activeVariant = ResolveActiveVariant(pcInstalled, xboxInstalled, requestedModelSet);
-        var astcRequested = ReadBool(vrValues, "AstcTextures", defaultValue: false);
+        var astcRequested = ReadBool(vrValues, "AstcTextures", defaultValue: true);
 
         var upstate = await new CuratedMods(settings, runner, log).Status(device, CuratedMods.Upstate, token);
         var variants = new AssetVariantStatus(pcInstalled, pcLegacy, xboxInstalled, activeVariant, requestedModelSet, RemoteVrSettings);

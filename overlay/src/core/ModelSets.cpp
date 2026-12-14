@@ -396,7 +396,7 @@ void InitializeStartup(const char *gameRoot)
     }
 #endif
 #ifdef __ANDROID__
-    gAstcRequested = GetPrivateProfileIntA("VR", "AstcTextures", 0, gSettingsPath) != 0;
+    gAstcRequested = GetPrivateProfileIntA("VR", "AstcTextures", 1, gSettingsPath) != 0;
     for(int variant = 0; variant < 2; variant++){
         const auto root = assetvariants::ContentRoot(gGameRoot, variant);
         gAstcCacheAvailable[variant] = !root.empty() &&

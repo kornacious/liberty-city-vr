@@ -692,7 +692,7 @@ DrawQuestModelAssetsPage(void)
 #ifdef __ANDROID__
 	constexpr int textureRowSpace = 42;
 	snprintf(row, sizeof(row), "TEXTURE FORMAT  < %s >%s",
-		ModelSets::IsAstcTextureRequested() ? "ASTC 6X6" : "ORIGINAL",
+		ModelSets::IsAstcTextureRequested() ? "ASTC CACHE" : "ORIGINAL",
 		ModelSets::IsTextureRestartRequired() ? "  RESTART" : "");
 	DrawFullVrMenuRow(row, 252, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_TEXTURES, ModelSets::IsAstcTextureAvailable());
 #else
@@ -716,7 +716,7 @@ DrawQuestModelAssetsPage(void)
 #endif
 	DrawFullVrMenuRow("BACK TO SETTINGS", 420 + textureRowSpace + triPackRowSpace, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_BACK, true);
 #ifdef __ANDROID__
-	DrawVrMenuText(ModelSets::IsAstcTextureActive() ? "ACTIVE TEXTURES: ASTC 6X6 CACHE" :
+	DrawVrMenuText(ModelSets::IsAstcTextureActive() ? "ACTIVE TEXTURES: ASTC CACHE" :
 		"ACTIVE TEXTURES: ORIGINAL", VR_MENU_WIDTH/2, 466, 2, 245, 205, 90);
 	if(!ModelSets::IsAstcTextureAvailable())
 		DrawVrMenuText("ASTC UNAVAILABLE FOR SELECTED ASSET SOURCE", VR_MENU_WIDTH/2, 497, 2, 210, 190, 145);

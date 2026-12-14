@@ -684,10 +684,10 @@ public sealed partial class LauncherWindow
             var astcAvail = hs?.AstcAvailableForActive == true;
             var astcOn = hs is not null && astcAvail && hs.AstcRequested;
             var texSummary = hs is null
-                ? "Press Refresh Headset to check ASTC 6x6 texture cache"
+                ? "Press Refresh Headset to check ASTC texture cache"
                 : !astcAvail
                     ? "Original textures (no ASTC cache for active variant)"
-                    : astcOn ? "ASTC 6x6 texture cache enabled" : "Original textures (ASTC 6x6 cache available)";
+                    : astcOn ? "ASTC texture cache enabled (default)" : "Original textures (ASTC cache available)";
 
             var origActive = hs is not null && !astcOn;
             var origTexBtn = MakeAsyncButton("Original",
@@ -695,7 +695,7 @@ public sealed partial class LauncherWindow
                 origActive ? "tab-active" : "tab-idle");
             origTexBtn.IsEnabled = !IsBusy && hs is not null;
 
-            var astcTexBtn = MakeAsyncButton("ASTC 6x6",
+            var astcTexBtn = MakeAsyncButton("ASTC Cache",
                 () => astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(true),
                 astcOn ? "tab-active" : "tab-idle");
             astcTexBtn.IsEnabled = !IsBusy && hs is not null && astcAvail;
@@ -906,7 +906,7 @@ public sealed partial class LauncherWindow
 
     private async Task SwitchHeadsetAstcAsync(bool enableAstc)
     {
-        var label = enableAstc ? "ASTC 6x6" : "Original";
+        var label = enableAstc ? "ASTC Cache" : "Original";
         await RunBackgroundWorkAsync($"Setting Headset Texture Format to {label}", async (log, runner, token) =>
         {
             var adb = new Toolchain(settings, runner, log).FindAdb()
@@ -918,7 +918,7 @@ public sealed partial class LauncherWindow
             log.Write($"Updated headset texture format preference to {label}.");
             var state = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
             ApplyHeadsetAssetState(state, log);
-            appearanceStatusBanner = $"Headset texture format set to {(state.AstcRequested ? "ASTC 6x6" : "Original")}.";
+            appearanceStatusBanner = $"Headset texture format set to {(state.AstcRequested ? "ASTC Cache" : "Original")}.";
         });
     }
 

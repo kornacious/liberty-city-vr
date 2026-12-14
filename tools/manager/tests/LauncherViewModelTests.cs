@@ -289,12 +289,13 @@ public sealed class LauncherViewModelTests
 
             vm.ApplyHeadsetAssetState(state, log);
 
+            XAssert.True(vm.BuildOptions.CacheAstcTextures);
             XAssert.Equal("personal Quest 3 device · APK 0.9.12", vm.StandaloneHeadsetSummary);
             XAssert.Equal("Quest 3", vm.StandaloneHeadsetModel);
             XAssert.True(vm.CachedQuestUpstateStatus?.Installed);
             XAssert.Contains(logged, line => line.Contains("personal Quest 3 device", StringComparison.Ordinal));
             XAssert.Contains(logged, line => line.Contains("newer than source kit", StringComparison.Ordinal));
-            XAssert.Contains(logged, line => line.Contains("ASTC 6x6 cache", StringComparison.Ordinal));
+            XAssert.Contains(logged, line => line.Contains("ASTC cache", StringComparison.Ordinal));
         }
         finally
         {
