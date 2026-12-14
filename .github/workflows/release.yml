@@ -275,7 +275,7 @@ jobs:
           lines.extend([
               "",
               f"Full changelog: [CHANGELOG.md](https://github.com/{repo}/blob/main/CHANGELOG.md#{anchor})",
-              f"Platform scope & validation boundaries: [PLATFORMS.md](https://github.com/{repo}/blob/main/PLATFORMS.md)",
+              f"Platform scope & validation boundaries: [docs/PLATFORMS.md](https://github.com/{repo}/blob/main/docs/PLATFORMS.md)",
               "",
           ])
           pathlib.Path("release-notes.md").write_text("\n".join(lines), encoding="utf-8")

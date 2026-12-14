@@ -23,7 +23,7 @@ public sealed record RepositoryUpdateOverview(
 public sealed record UpdateSwitchSelection(bool IsBleedingEdge, string? Tag, bool RebuildGameAfterRestart = false);
 
 /// <summary>
-/// Queries GitHub tags (>= v0.9.13) and origin/main HEAD, checks out the chosen
+/// Queries GitHub tags (>= v0.9.14) and origin/main HEAD, checks out the chosen
 /// version cleanly without discarding user changes, rebuilds LibertyManager,
 /// and performs a safe cross-platform restart handoff.
 /// </summary>

@@ -185,6 +185,18 @@ jobs:
                   raise SystemExit(f"Invalid SHA-256 in {sha_path}: {token!r}")
               return token.lower()
 
+          changelog_section = ""
+          changelog_path = pathlib.Path("tools/LAUNCHER_CHANGELOG.md")
+          if changelog_path.is_file():
+              changelog_text = changelog_path.read_text(encoding="utf-8")
+              m = re.search(rf"(?m)^##\s+{re.escape(ver)}\b.*$", changelog_text)
+              if m:
+                  start = m.end()
+                  next_h = re.search(r"(?m)^##\s+", changelog_text[start:])
+                  changelog_section = (
+                      changelog_text[start:start + next_h.start()] if next_h else changelog_text[start:]
+                  ).strip()
+
           lines = [
               f"## Liberty City VR Setup & Launcher {file_ver}",
               "",
@@ -192,6 +204,13 @@ jobs:
               ">",
               "> Existing Installed Launchers can self-update directly in **Configuration → Version & Update** without re-running Setup.",
               "",
+          ]
+          if changelog_section:
+              lines.append(changelog_section)
+              lines.append("")
+              lines.append("---")
+              lines.append("")
+          lines.extend([
               "### Slim Offline Setup Executables",
               "",
               f"- **Windows x64 Setup**: `{win_setup}`",
@@ -206,9 +225,10 @@ jobs:
               f"- **Linux x64 Launcher**: `{linux_launcher}`",
               f"  - SHA-256: `{read_sha(linux_launcher)}`",
               "",
+              f"Launcher changelog: [tools/LAUNCHER_CHANGELOG.md](https://github.com/{repo}/blob/main/tools/LAUNCHER_CHANGELOG.md)",
               f"Latest game release: [GitHub Releases (Latest)](https://github.com/{repo}/releases/latest)",
               "",
-          ]
+          ])
           pathlib.Path("launcher-release-notes.md").write_text("\n".join(lines), encoding="utf-8")
           PY
           cat launcher-release-notes.md

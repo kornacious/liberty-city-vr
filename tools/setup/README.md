@@ -27,7 +27,7 @@ On Linux, Setup and Launcher need the X11, ICE, SM, and fontconfig libraries (vi
 
 ## Build and package releases
 
-Setup & Launcher releases (`launcher-v*.*.*`, tracked in `tools/LAUNCHER_VERSION`) are decoupled from Game releases (`v*.*.*`, tracked in `overlay/VERSION`). Build either track via `LibertyCli`:
+Setup & Launcher releases (`launcher-v*.*.*`, tracked in `tools/LAUNCHER_VERSION` and [tools/LAUNCHER_CHANGELOG.md](../LAUNCHER_CHANGELOG.md)) are decoupled from Game releases (`v*.*.*`, tracked in `overlay/VERSION`). Build either track via `LibertyCli`:
 
 ```text
 # 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.0.0)
