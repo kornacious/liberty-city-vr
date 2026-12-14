@@ -446,6 +446,10 @@ public static class PcvrPortableUpdater
             log.Write($"Downloading {release.ArchiveName}…");
             await Toolchain.DownloadFile(release.ArchiveUrl, archivePath, log, token);
         }
+        else
+        {
+            log.Write($"Using cached verified {release.ArchiveName}.");
+        }
         log.Write("Verifying PCVR archive SHA-256 checksum…");
         ReleaseInstallers.VerifySha256File(archivePath, shaPath);
 

@@ -434,7 +434,7 @@ public sealed class Toolchain(ManagerSettings settings, CommandRunner runner, Pr
                     { log.Write($"Downloaded {total / 1048576} MiB"); last = DateTime.UtcNow; }
                 }
             }
-            File.Move(partial, path);
+            File.Move(partial, path, overwrite: true);
         }
         finally { if (File.Exists(partial)) File.Delete(partial); }
     }
