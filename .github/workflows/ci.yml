@@ -62,7 +62,7 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('tools/Directory.Packages.props', 'tools/**/packages.lock.json') }}
@@ -108,7 +108,7 @@ jobs:
       - name: Cache portable llvm-mingw (Windows)
         if: runner.os == 'Windows'
         id: cache-llvm-mingw
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/lcvr-llvm-mingw/llvm-mingw-20261202
           key: llvm-mingw-win-x64-20261202-v1
@@ -214,7 +214,7 @@ jobs:
 
       - name: Cache Android SDK packages (API 35, NDK 27.2, CMake 3.22.1)
         id: cache-android-sdk
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.ANDROID_SDK_ROOT }}/platforms/android-35
@@ -234,7 +234,7 @@ jobs:
             "cmake;3.22.1"
 
       - name: Cache ccache (Android NDK)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           key: ccache-android-${{ github.sha }}
@@ -274,7 +274,7 @@ jobs:
             libasound2-dev libpulse-dev libdbus-1-dev libudev-dev
 
       - name: Cache ccache (Linux PCVR)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           key: ccache-linux-pcvr-${{ github.sha }}
@@ -283,7 +283,7 @@ jobs:
 
       - name: Cache pinned SDL3 3.4.16 prefix
         id: cache-sdl3
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/lcvr-linux-prefix
           key: sdl3-3.4.16-ubuntu-latest-v2
@@ -356,7 +356,7 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('tools/Directory.Packages.props', 'tools/**/packages.lock.json') }}
@@ -364,13 +364,13 @@ jobs:
             nuget-${{ runner.os }}-
 
       - name: Cache Windows desktop SDL3/FFmpeg dependency prefix
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/desktop-deps
           key: release-desktop-deps-win-x64-${{ hashFiles('tools/desktop/dependencies.json', 'tools/desktop/build-deps.sh', 'tools/desktop/build-deps.ps1') }}
 
       - name: Cache workplace downloaded tools
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             C:/lcvr-work/.downloads
