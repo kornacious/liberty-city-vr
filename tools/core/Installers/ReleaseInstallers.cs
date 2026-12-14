@@ -17,7 +17,10 @@ public sealed record ReleaseInstallerResult(
     string? UpdateSha256 = null,
     string? SetupExecutablePath = null,
     string? SetupSha256Path = null,
-    string? SetupSha256 = null);
+    string? SetupSha256 = null,
+    string? LauncherArchivePath = null,
+    string? LauncherSha256Path = null,
+    string? LauncherSha256 = null);
 
 internal sealed record ReleaseInstallerRequest(
     string ReleaseTag,
@@ -40,7 +43,8 @@ internal sealed record ReleaseInstallerRequest(
     string? PcvrDependencyPrefix = null,
     string? PcvrOpenXrSource = null,
     bool IncludeUpdateArchive = true,
-    bool UpdateOnly = false);
+    bool UpdateOnly = false,
+    bool LauncherOnly = false);
 
 public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommandRunner runner, PrivateLog log)
 {
@@ -56,6 +60,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
 
     [GeneratedRegex(@"(?m)^\s*VERSION_NAME\s*=\s*([A-Za-z0-9.-]+)\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex VersionFilePattern();
+
+    [GeneratedRegex(@"(?m)^\s*LAUNCHER_VERSION_NAME\s*=\s*([A-Za-z0-9.-]+)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex LauncherVersionFilePattern();
 
     public static string DefaultReleaseTag(string repository)
     {
@@ -75,14 +82,31 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
-        return "v0.9.13";
+        return "v0.9.14";
     }
 
-    public static string ValidateTag(string? raw, string repository)
+    public static string DefaultLauncherReleaseTag(string repository)
     {
-        var tag = string.IsNullOrWhiteSpace(raw) ? DefaultReleaseTag(repository) : raw.Trim();
+        try
+        {
+            var versionFile = Path.Combine(repository, "tools", "LAUNCHER_VERSION");
+            if (File.Exists(versionFile))
+            {
+                var match = LauncherVersionFilePattern().Match(File.ReadAllText(versionFile));
+                if (match.Success) return ReleaseUpdateChecker.FormatLauncherTag(match.Groups[1].Value);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return ReleaseUpdateChecker.MinimumLauncherReleaseTag;
+    }
+
+    public static string ValidateTag(string? raw, string repository, bool isLauncherRelease = false)
+    {
+        var tag = string.IsNullOrWhiteSpace(raw)
+            ? (isLauncherRelease ? DefaultLauncherReleaseTag(repository) : DefaultReleaseTag(repository))
+            : raw.Trim();
         if (!ReleaseTagPattern().IsMatch(tag) || tag is "." or ".." || tag.StartsWith('.') || tag.StartsWith('-'))
-            throw new InvalidDataException("Release tag must use only letters, digits, dots and hyphens (for example v0.9.13).");
+            throw new InvalidDataException("Release tag must use only letters, digits, dots and hyphens (for example v0.9.14 or launcher-v1.0.0).");
         return tag;
     }
 
@@ -93,28 +117,71 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         _ => throw new InvalidDataException("Select Windows PCVR or Linux PCVR for release installers.")
     };
 
-    internal static string[] BuildDotnetPublishArgs(string project, string rid, string destination, bool crossPublish) =>
-        ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
+    internal static string[] BuildDotnetPublishArgs(string project, string rid, string destination, bool crossPublish, string? launcherVersionOverride = null)
+    {
+        var args = new List<string>
+        {
+            "publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
             "-p:RestoreLockedMode=true",
-            $"-p:PublishReadyToRun={(crossPublish ? "false" : "true")}",
-            "-o", destination];
+            $"-p:PublishReadyToRun={(crossPublish ? "false" : "true")}"
+        };
+        if (!string.IsNullOrWhiteSpace(launcherVersionOverride))
+            args.Add($"-p:LauncherVersionName={launcherVersionOverride.Trim().TrimStart('v', 'V')}");
+        args.Add("-o");
+        args.Add(destination);
+        return [.. args];
+    }
 
-    internal static string[] BuildSlimSetupPublishArgs(string project, string rid, string destination, string payloadDir, bool crossPublish) =>
-        ["publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
+    internal static string[] BuildSlimSetupPublishArgs(string project, string rid, string destination, string payloadDir, bool crossPublish, string? launcherVersionOverride = null)
+    {
+        var args = new List<string>
+        {
+            "publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
             "--no-restore",
             "-p:PublishSingleFile=true",
             "-p:IncludeAllContentForSelfExtract=true",
             "-p:EnableCompressionInSingleFile=true",
             "-p:PublishReadyToRun=false",
-            $"-p:SetupPayloadDir={payloadDir}",
-            "-o", destination];
+            $"-p:SetupPayloadDir={payloadDir}"
+        };
+        if (!string.IsNullOrWhiteSpace(launcherVersionOverride))
+            args.Add($"-p:LauncherVersionName={launcherVersionOverride.Trim().TrimStart('v', 'V')}");
+        args.Add("-o");
+        args.Add(destination);
+        return [.. args];
+    }
 
-    public static string SetupExecutableName(string releaseTag, GameTarget target) => target switch
+    private static string NormalizeLauncherFileVersion(string releaseTag)
     {
-        GameTarget.WindowsPcvr => $"Liberty-City-VR-Setup-{releaseTag}-win-x64.exe",
-        GameTarget.LinuxPcvr => $"Liberty-City-VR-Setup-{releaseTag}-linux-x64",
-        _ => throw new InvalidDataException("Select Windows PCVR or Linux PCVR for release installers.")
-    };
+        var trimmed = releaseTag.Trim();
+        if (trimmed.StartsWith(ReleaseUpdateChecker.LauncherTagPrefix, StringComparison.OrdinalIgnoreCase))
+            return "v" + trimmed[ReleaseUpdateChecker.LauncherTagPrefix.Length..];
+        if (trimmed.StartsWith("launcher-", StringComparison.OrdinalIgnoreCase))
+            return trimmed["launcher-".Length..];
+        return trimmed;
+    }
+
+    public static string SetupExecutableName(string releaseTag, GameTarget target)
+    {
+        var fileVer = NormalizeLauncherFileVersion(releaseTag);
+        return target switch
+        {
+            GameTarget.WindowsPcvr => $"Liberty-City-VR-Setup-{fileVer}-win-x64.exe",
+            GameTarget.LinuxPcvr => $"Liberty-City-VR-Setup-{fileVer}-linux-x64",
+            _ => throw new InvalidDataException("Select Windows PCVR or Linux PCVR for release installers.")
+        };
+    }
+
+    public static string LauncherArchiveName(string releaseTag, GameTarget target)
+    {
+        var fileVer = NormalizeLauncherFileVersion(releaseTag);
+        return target switch
+        {
+            GameTarget.WindowsPcvr => $"Liberty-City-VR-Launcher-{fileVer}-win-x64.zip",
+            GameTarget.LinuxPcvr => $"Liberty-City-VR-Launcher-{fileVer}-linux-x64.tar.gz",
+            _ => throw new InvalidDataException("Select Windows PCVR or Linux PCVR for release installers.")
+        };
+    }
 
     public static string ArchiveName(string releaseTag, GameTarget target) => target switch
     {
@@ -210,7 +277,14 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         if (!options.ReleaseBuildWindows && !options.ReleaseBuildLinux)
             throw new InvalidDataException("Select Windows x64, Linux x64, or both installers to create.");
 
-        var tag = ValidateTag(options.ReleaseTag, settings.Repository);
+        var launcherOnly = options.ReleaseLauncherOnly ||
+            (!options.ReleaseUpdateOnly &&
+             !string.IsNullOrWhiteSpace(options.ReleaseTag) &&
+             options.ReleaseTag.Trim().StartsWith("launcher-", StringComparison.OrdinalIgnoreCase));
+        if (launcherOnly && options.ReleaseUpdateOnly)
+            throw new InvalidDataException("Choose either --launcher or --pcvr/--update-only, not both.");
+
+        var tag = ValidateTag(options.ReleaseTag, settings.Repository, isLauncherRelease: launcherOnly);
         var outputDirectory = string.IsNullOrWhiteSpace(options.ReleaseOutputDirectory)
             ? DefaultOutputDirectory(settings, tag)
             : Path.GetFullPath(options.ReleaseOutputDirectory.Trim());
@@ -221,20 +295,33 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         if (options.ReleaseBuildLinux) targets.Add(GameTarget.LinuxPcvr);
         foreach (var target in targets)
         {
-            if (!options.ReleaseUpdateOnly)
+            if (launcherOnly || !options.ReleaseUpdateOnly)
             {
                 var setupPath = Path.Combine(outputDirectory, SetupExecutableName(tag, target));
                 if (File.Exists(setupPath) || File.Exists(setupPath + ".sha256"))
                     throw new IOException("Release setup executable already exists; choose a fresh output folder or remove the previous file: " + setupPath);
             }
-            var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, target));
-            if (File.Exists(archivePath) || File.Exists(archivePath + ".sha256"))
-                throw new IOException("Release PCVR archive already exists; choose a fresh output folder or remove the previous archive: " + archivePath);
+            if (launcherOnly)
+            {
+                var launcherArchive = Path.Combine(outputDirectory, LauncherArchiveName(tag, target));
+                if (File.Exists(launcherArchive) || File.Exists(launcherArchive + ".sha256"))
+                    throw new IOException("Release Launcher archive already exists; choose a fresh output folder or remove the previous archive: " + launcherArchive);
+            }
+            else
+            {
+                var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, target));
+                if (File.Exists(archivePath) || File.Exists(archivePath + ".sha256"))
+                    throw new IOException("Release PCVR archive already exists; choose a fresh output folder or remove the previous archive: " + archivePath);
+            }
         }
 
         var git = await new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log).Git(token);
         var revision = await RequireCleanRepository(git, settings.Repository, token);
-        log.Write($"Creating release installer(s) for {tag} from clean revision {revision[..Math.Min(12, revision.Length)]}.");
+        log.Write(launcherOnly
+            ? $"Creating decoupled Setup & Launcher release artifacts for {tag} from clean revision {revision[..Math.Min(12, revision.Length)]}."
+            : options.ReleaseUpdateOnly
+                ? $"Creating lean PCVR game release archive(s) for {tag} from clean revision {revision[..Math.Min(12, revision.Length)]}."
+                : $"Creating release installer(s) for {tag} from clean revision {revision[..Math.Min(12, revision.Length)]}.");
 
         Directory.CreateDirectory(outputDirectory);
         var results = new List<ReleaseInstallerResult>();
@@ -257,7 +344,8 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                 PcvrDependencyPrefix: settings.PcvrDependencyPrefix,
                 PcvrOpenXrSource: settings.PcvrOpenXrSource,
                 IncludeUpdateArchive: options.ReleaseIncludeUpdateArchive,
-                UpdateOnly: options.ReleaseUpdateOnly);
+                UpdateOnly: options.ReleaseUpdateOnly,
+                LauncherOnly: launcherOnly);
             results.Add(await BuildNative(GameTarget.WindowsPcvr, request, token));
         }
         if (options.ReleaseBuildLinux)
@@ -280,12 +368,14 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                     PcvrShaderCompiler: settings.PcvrShaderCompiler,
                     CMake: settings.CMake,
                     IncludeUpdateArchive: options.ReleaseIncludeUpdateArchive,
-                    UpdateOnly: options.ReleaseUpdateOnly);
+                    UpdateOnly: options.ReleaseUpdateOnly,
+                    LauncherOnly: launcherOnly);
                 results.Add(await BuildNative(GameTarget.LinuxPcvr, request, token));
             }
             else
             {
-                results.Add(await BuildLinuxViaWsl(git, tag, revision, outputDirectory, options, token));
+                var wslOpts = options with { ReleaseLauncherOnly = launcherOnly };
+                results.Add(await BuildLinuxViaWsl(git, tag, revision, outputDirectory, wslOpts, token));
             }
         }
 
@@ -297,7 +387,9 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         {
             if (!string.IsNullOrWhiteSpace(result.SetupExecutablePath))
                 log.Write($"Ready ({Rid(result.Target)} setup): {result.SetupExecutablePath}  SHA256={result.SetupSha256}");
-            if (!string.IsNullOrWhiteSpace(result.ArchivePath))
+            if (!string.IsNullOrWhiteSpace(result.LauncherArchivePath))
+                log.Write($"Ready ({Rid(result.Target)} launcher): {result.LauncherArchivePath}  SHA256={result.LauncherSha256}");
+            if (!string.IsNullOrWhiteSpace(result.ArchivePath) && !string.Equals(result.ArchivePath, result.LauncherArchivePath, StringComparison.OrdinalIgnoreCase))
                 log.Write($"Ready ({Rid(result.Target)} PCVR): {result.ArchivePath}  SHA256={result.Sha256}");
             if (!string.IsNullOrWhiteSpace(result.UpdateArchivePath))
                 log.Write($"Ready ({Rid(result.Target)} update): {result.UpdateArchivePath}  SHA256={result.UpdateSha256}");
@@ -339,7 +431,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             (linux ? !OperatingSystem.IsLinux() : (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())))
             throw new PlatformNotSupportedException("Build release installers on a Windows x64 or Linux x64 host.");
 
-        var tag = ValidateTag(request.ReleaseTag, request.Repository);
+        var tag = ValidateTag(request.ReleaseTag, request.Repository, isLauncherRelease: request.LauncherOnly);
         if (string.IsNullOrWhiteSpace(request.Revision) || request.Revision.Length < 7 || !request.Revision.All(char.IsAsciiHexDigit))
             throw new InvalidDataException("Release build requires a valid Git commit SHA.");
 
@@ -348,13 +440,25 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         ValidateOutputDirectory(outputDir, request.Repository);
         var finalArchive = Path.Combine(outputDir, ArchiveName(tag, target));
         var finalSha256 = finalArchive + ".sha256";
-        if (File.Exists(finalArchive) || File.Exists(finalSha256))
-            throw new IOException("Release PCVR archive already exists: " + finalArchive);
+        var finalLauncherArchive = Path.Combine(outputDir, LauncherArchiveName(tag, target));
         var finalSetupExe = Path.Combine(outputDir, SetupExecutableName(tag, target));
-        if (!request.UpdateOnly && (File.Exists(finalSetupExe) || File.Exists(finalSetupExe + ".sha256")))
-            throw new IOException("Release setup executable already exists: " + finalSetupExe);
+        if (request.LauncherOnly)
+        {
+            if (File.Exists(finalLauncherArchive) || File.Exists(finalLauncherArchive + ".sha256"))
+                throw new IOException("Release Launcher archive already exists: " + finalLauncherArchive);
+            if (File.Exists(finalSetupExe) || File.Exists(finalSetupExe + ".sha256"))
+                throw new IOException("Release setup executable already exists: " + finalSetupExe);
+        }
+        else
+        {
+            if (File.Exists(finalArchive) || File.Exists(finalSha256))
+                throw new IOException("Release PCVR archive already exists: " + finalArchive);
+            if (!request.UpdateOnly && (File.Exists(finalSetupExe) || File.Exists(finalSetupExe + ".sha256")))
+                throw new IOException("Release setup executable already exists: " + finalSetupExe);
+        }
 
-        var dotnet = await RequireDotnetSdk10(token);
+        var needDotnet = request.LauncherOnly || !request.UpdateOnly;
+        var dotnet = needDotnet ? await RequireDotnetSdk10(token) : "";
         var effectiveSettings = settings with
         {
             Repository = request.Repository,
@@ -372,9 +476,11 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         Paths.NoLinks(effectiveSettings.Workplace);
         Directory.CreateDirectory(effectiveSettings.Workplace);
 
-        // Pre-resolve and validate 7-Zip inputs before expensive native compilation.
-        var sevenZip = await new SevenZipReleaseTools(effectiveSettings, runner, log, target)
-            .Resolve(request.SevenZip, request.SevenZipLicense, request.SevenZipSource, token);
+        // Pre-resolve and validate 7-Zip inputs only when packaging Setup/Launcher tools.
+        SevenZipBundle? sevenZip = needDotnet
+            ? await new SevenZipReleaseTools(effectiveSettings, runner, log, target)
+                .Resolve(request.SevenZip, request.SevenZipLicense, request.SevenZipSource, token)
+            : null;
 
         var runId = $"{tag}-{rid}-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
         var staging = Paths.Child(effectiveSettings.Workplace, "release-installers/" + runId);
@@ -401,84 +507,82 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
         await ExtractTar(trackedTar, kit, token);
         await ExtractTar(trackedTar, publishSource, token);
 
-        if (linux && request.UsePersistentDesktopDeps && string.IsNullOrWhiteSpace(effectiveSettings.LinuxPcvrDependencyPrefix))
-        {
-            var persistentPrefix = await EnsurePersistentLinuxDependencies(effectiveSettings, token);
-            effectiveSettings = effectiveSettings with { LinuxPcvrDependencyPrefix = persistentPrefix };
-        }
-
-        var bundle = Paths.Child(kit, $"PCVR/{rid}");
-        var app = Paths.Child(bundle, "app");
-        Directory.CreateDirectory(bundle);
-        log.Write(crossWindows
-            ? $"Cross-building portable {rid} PCVR package on Linux with llvm-mingw (native Windows CTest skipped)..."
-            : $"Building portable {rid} PCVR package and running CTest...");
         var cmdRunner = runner as CommandRunner ?? new CommandRunner(log);
-        var portAssets = await new PcvrWorkflow(effectiveSettings, cmdRunner, log, target)
-            .BuildPortablePackage(app, token, runChecks: true, buildRoot: buildWork);
-        PortablePcvrSetup.ValidateApp(app, target);
-        PortablePortAssets.Write(effectiveSettings.Repository, portAssets, Paths.Child(bundle, PortablePortAssets.Manifest));
+        var launcherVersionOverride = request.LauncherOnly
+            ? NormalizeLauncherFileVersion(tag).TrimStart('v', 'V')
+            : null;
 
-        log.Write(crossWindows
-            ? $"Cross-compiling {rid} Original Xbox converter with llvm-mingw..."
-            : $"Building and testing {rid} Original Xbox converter...");
-        var converter = await new OriginalXboxModels(effectiveSettings, cmdRunner, log).Converter(token, buildRoot: buildWork, target: target);
-
-        var launcherOutput = Paths.Child(staging, "launcher");
-        var setupProject = Paths.Child(publishSource, "tools/setup/LibertySetup.csproj");
-        var launcherProject = Paths.Child(publishSource, "tools/manager/LibertyVRLauncher.csproj");
-        log.Write(crossWindows
-            ? $"Publishing self-contained LibertyVRLauncher ({rid}, cross-OS publish without ReadyToRun)..."
-            : $"Publishing self-contained LibertyVRLauncher ({rid}, ReadyToRun)...");
-        await runner.Run(dotnet, BuildDotnetPublishArgs(launcherProject, rid, launcherOutput, crossWindows), token: token);
-
-        await StageTools(kit, target, converter, sevenZip, effectiveSettings.Repository, token);
-        var stagedToolsDir = Paths.Child(kit, $"Setup/tools/{rid}");
-
-        var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
-        if (crossWindows)
+        // 1. Optional PCVR game build (skipped for decoupled --launcher releases)
+        ReleaseInstallerResult? pcvrRelease = null;
+        string? stagedAppDir = null;
+        string? portAssetsManifestPath = null;
+        if (!request.LauncherOnly)
         {
-            log.Write($"Verifying cross-compiled {rid} PE binaries and DLL imports...");
-            WindowsPeValidator.ValidatePortableAppDirectory(app);
-            log.Write("Cross-compiled Windows x64 PE validation passed (native Windows --help check skipped on Linux).");
-        }
-        else
-        {
-            log.Write($"Verifying packaged {engineName} --help...");
-            await runner.Run(Paths.Child(app, engineName), ["--help"], showOutput: false, token: token);
+            if (linux && request.UsePersistentDesktopDeps && string.IsNullOrWhiteSpace(effectiveSettings.LinuxPcvrDependencyPrefix))
+            {
+                var persistentPrefix = await EnsurePersistentLinuxDependencies(effectiveSettings, token);
+                effectiveSettings = effectiveSettings with { LinuxPcvrDependencyPrefix = persistentPrefix };
+            }
+
+            var bundle = Paths.Child(kit, $"PCVR/{rid}");
+            var app = Paths.Child(bundle, "app");
+            Directory.CreateDirectory(bundle);
+            log.Write(crossWindows
+                ? $"Cross-building portable {rid} PCVR package on Linux with llvm-mingw (native Windows CTest skipped)..."
+                : $"Building portable {rid} PCVR package and running CTest...");
+            var portAssets = await new PcvrWorkflow(effectiveSettings, cmdRunner, log, target)
+                .BuildPortablePackage(app, token, runChecks: true, buildRoot: buildWork);
+            PortablePcvrSetup.ValidateApp(app, target);
+            portAssetsManifestPath = Paths.Child(bundle, PortablePortAssets.Manifest);
+            PortablePortAssets.Write(effectiveSettings.Repository, portAssets, portAssetsManifestPath);
+
+            var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
+            if (crossWindows)
+            {
+                log.Write($"Verifying cross-compiled {rid} PE binaries and DLL imports...");
+                WindowsPeValidator.ValidatePortableAppDirectory(app);
+                log.Write("Cross-compiled Windows x64 PE validation passed (native Windows --help check skipped on Linux).");
+            }
+            else
+            {
+                log.Write($"Verifying packaged {engineName} --help...");
+                await runner.Run(Paths.Child(app, engineName), ["--help"], showOutput: false, token: token);
+            }
+            stagedAppDir = app;
         }
 
-        // 1. Package unified PCVR Release archive (app + launcher + tools + port-files) — used for BOTH first-time PCVR install and updates.
-        var pcvrRelease = await PcvrPortableUpdater.PackagePcvrReleaseArchive(
-            stagedAppDir: app,
-            stagedLauncherRuntimeDir: launcherOutput,
-            stagedToolsDir: stagedToolsDir,
-            repository: effectiveSettings.Repository,
-            portAssetsManifestPath: Paths.Child(bundle, PortablePortAssets.Manifest),
-            tag: tag,
-            revision: request.Revision,
-            target: target,
-            outputDir: outputDir,
-            stagingDir: staging,
-            runner: runner,
-            log: log,
-            token: token);
-
-        // 2. Build slim offline single-file LibertySetup executable embedding full self-contained launcher.zip + bundled tools.
+        // 2. Optional Setup & Launcher build (skipped for lean --pcvr/--update-only game releases)
+        string? launcherOutput = null;
+        string? stagedToolsDir = null;
         string? setupExePath = null;
         string? setupShaPath = null;
         string? setupHash = null;
-        if (!request.UpdateOnly)
+        ReleaseInstallerResult? launcherArchiveResult = null;
+        if (needDotnet)
         {
+            log.Write(crossWindows
+                ? $"Cross-compiling {rid} Original Xbox converter with llvm-mingw..."
+                : $"Building and testing {rid} Original Xbox converter...");
+            var converter = await new OriginalXboxModels(effectiveSettings, cmdRunner, log).Converter(token, buildRoot: buildWork, target: target);
+
+            launcherOutput = Paths.Child(staging, "launcher");
+            var setupProject = Paths.Child(publishSource, "tools/setup/LibertySetup.csproj");
+            var launcherProject = Paths.Child(publishSource, "tools/manager/LibertyVRLauncher.csproj");
+            log.Write(crossWindows
+                ? $"Publishing self-contained LibertyVRLauncher ({rid}, cross-OS publish without ReadyToRun)..."
+                : $"Publishing self-contained LibertyVRLauncher ({rid}, ReadyToRun)...");
+            await runner.Run(dotnet, BuildDotnetPublishArgs(launcherProject, rid, launcherOutput, crossWindows, launcherVersionOverride), token: token);
+
+            await StageTools(kit, target, converter, sevenZip!, effectiveSettings.Repository, token);
+            stagedToolsDir = Paths.Child(kit, $"Setup/tools/{rid}");
+
+            // Build slim offline single-file LibertySetup executable embedding full self-contained launcher.zip + bundled tools.
             var payloadDir = Paths.Child(staging, "setup-payload");
             var payloadLauncherStage = Paths.Child(staging, "setup-payload-launcher-stage");
             var payloadTools = Paths.Child(payloadDir, "tools");
             Directory.CreateDirectory(payloadLauncherStage);
             Directory.CreateDirectory(payloadTools);
 
-            // Package the COMPLETE self-contained LibertyVRLauncher runtime (including hostfxr, coreclr,
-            // framework DLLs, Avalonia, and notices) into payload/launcher.zip so the installed Launcher
-            // never requires a system .NET runtime.
             foreach (var file in Directory.EnumerateFiles(launcherOutput, "*", SearchOption.TopDirectoryOnly))
             {
                 var name = Path.GetFileName(file);
@@ -504,10 +608,26 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
                 File.Copy(file, Paths.Child(payloadTools, name), overwrite: true);
             }
 
+            if (request.LauncherOnly)
+            {
+                launcherArchiveResult = await PcvrPortableUpdater.PackageLauncherReleaseArchive(
+                    stagedLauncherRuntimeDir: launcherOutput,
+                    stagedToolsDir: stagedToolsDir,
+                    repository: effectiveSettings.Repository,
+                    tag: tag,
+                    revision: request.Revision,
+                    target: target,
+                    outputDir: outputDir,
+                    stagingDir: staging,
+                    runner: runner,
+                    log: log,
+                    token: token);
+            }
+
             var setupSingleOut = Paths.Child(staging, "setup-singlefile");
             log.Write($"Publishing slim offline single-file LibertySetup ({rid})...");
             await runner.Run(dotnet, ["restore", setupProject, "-p:RestoreLockedMode=true"], token: token);
-            await runner.Run(dotnet, BuildSlimSetupPublishArgs(setupProject, rid, setupSingleOut, payloadDir, crossWindows), token: token);
+            await runner.Run(dotnet, BuildSlimSetupPublishArgs(setupProject, rid, setupSingleOut, payloadDir, crossWindows, launcherVersionOverride), token: token);
 
             var builtSetupExe = Paths.Child(setupSingleOut, linux ? "LibertySetup" : "LibertySetup.exe");
             if (!File.Exists(builtSetupExe))
@@ -539,9 +659,43 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             setupHash = stageSetupHash;
         }
 
+        // 3. Package PCVR Release archive (lean game-only when --pcvr/--update-only; includes launcher when combined)
+        if (!request.LauncherOnly)
+        {
+            pcvrRelease = await PcvrPortableUpdater.PackagePcvrReleaseArchive(
+                stagedAppDir: stagedAppDir!,
+                stagedLauncherRuntimeDir: request.UpdateOnly ? null : launcherOutput,
+                stagedToolsDir: request.UpdateOnly ? null : stagedToolsDir,
+                repository: effectiveSettings.Repository,
+                portAssetsManifestPath: portAssetsManifestPath,
+                tag: tag,
+                revision: request.Revision,
+                target: target,
+                outputDir: outputDir,
+                stagingDir: staging,
+                runner: runner,
+                log: log,
+                token: token);
+        }
+
+        if (request.LauncherOnly && launcherArchiveResult is not null)
+        {
+            return new ReleaseInstallerResult(
+                Target: target,
+                ArchivePath: launcherArchiveResult.ArchivePath,
+                Sha256Path: launcherArchiveResult.Sha256Path,
+                Sha256: launcherArchiveResult.Sha256,
+                SetupExecutablePath: setupExePath,
+                SetupSha256Path: setupShaPath,
+                SetupSha256: setupHash,
+                LauncherArchivePath: launcherArchiveResult.ArchivePath,
+                LauncherSha256Path: launcherArchiveResult.Sha256Path,
+                LauncherSha256: launcherArchiveResult.Sha256);
+        }
+
         return new ReleaseInstallerResult(
             Target: target,
-            ArchivePath: pcvrRelease.ArchivePath,
+            ArchivePath: pcvrRelease!.ArchivePath,
             Sha256Path: pcvrRelease.Sha256Path,
             Sha256: pcvrRelease.Sha256,
             SetupExecutablePath: setupExePath,

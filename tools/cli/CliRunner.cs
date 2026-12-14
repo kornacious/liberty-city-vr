@@ -69,8 +69,13 @@ public static class CliRunner
                 case "--no-downloads":
                     settings.AllowToolDownloads = false;
                     break;
-                case "--update-only" or "--pcvr-only":
+                case "--launcher" or "--launcher-only":
+                    options.ReleaseLauncherOnly = true;
+                    options.ReleaseUpdateOnly = false;
+                    break;
+                case "--pcvr" or "--game" or "--update-only" or "--pcvr-only":
                     options.ReleaseUpdateOnly = true;
+                    options.ReleaseLauncherOnly = false;
                     options.ReleaseIncludeUpdateArchive = true;
                     break;
                 case "--no-update-archive":
@@ -687,17 +692,21 @@ public static class CliRunner
     private static void PrintCreateInstallersHelp()
     {
         Console.WriteLine("""
-            LibertyCli create-installers — Out-of-the-box GitHub Release Setup & PCVR builder
+            LibertyCli create-installers — Out-of-the-box GitHub Release Setup, Launcher & PCVR builder
 
-            Run with no options to build the slim offline single-file Setup executable
-            and unified PCVR release archive (+ .sha256) using pinned 7-Zip and the
-            version tag from overlay/VERSION, writing outputs into <workplace>/releases/<tag>.
+            Builds decoupled Setup + Launcher releases (--launcher, tag launcher-v<LAUNCHER_VERSION_NAME>)
+            or lean PCVR game releases (--pcvr, tag v<VERSION_NAME>), or both when run with no mode flag,
+            writing outputs and .sha256 checksums into <workplace>/releases/<tag>.
 
             Options:
-              -w, --windows            Build Windows x64 Setup (.exe) + PCVR archive (.zip)
-              -l, --linux              Build Linux x64 Setup + PCVR archive (.tar.gz; uses WSL on Windows)
+              -w, --windows            Build Windows x64 release artifacts
+              -l, --linux              Build Linux x64 release artifacts (uses WSL on Windows)
               -a, --all                Build both Windows x64 and Linux x64 release artifacts
-              --tag TAG                Override release tag (default: overlay/VERSION)
+              --launcher               Build decoupled Setup executable + Launcher self-update archive (no PCVR game build)
+              --pcvr, --game           Build lean PCVR game archive only (app + port-files; no Setup or Launcher)
+              --pcvr-only              Alias for --pcvr
+              --update-only            Alias for --pcvr
+              --tag TAG                Override release tag (default: tools/LAUNCHER_VERSION for --launcher, overlay/VERSION otherwise)
               -o, --output DIR         Override output folder (default: workplace/releases/<tag>)
               --workplace DIR          Override build workplace folder
               --wsl-distro NAME        WSL distribution name when building Linux on Windows
@@ -707,8 +716,6 @@ public static class CliRunner
               --7zip-license PATH      Optional custom 7-Zip License.txt override
               --7zip-source PATH       Optional custom 7zNNNN-src.tar.xz override
               --no-downloads           Disable automatic pinned tool downloads
-              --pcvr-only              Build only the PCVR release archive (skip single-file Setup)
-              --update-only            Alias for --pcvr-only
             """);
     }
 

@@ -1,0 +1,243 @@
+name: Release Launcher & Setup
+
+on:
+  push:
+    tags:
+      - "launcher-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Launcher release tag to build (defaults to launcher-v<LAUNCHER_VERSION_NAME>)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-launcher-version:
+    name: Verify LAUNCHER_VERSION, Privacy & .NET Test Gate
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      release_stage: ${{ steps.meta.outputs.release_stage }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Verify tools/LAUNCHER_VERSION matches tag
+        id: meta
+        run: |
+          VER_NAME=$(grep -E '^LAUNCHER_VERSION_NAME=' tools/LAUNCHER_VERSION | cut -d= -f2 | tr -d '\r\n')
+          REL_STAGE=$(grep -E '^LAUNCHER_RELEASE_STAGE=' tools/LAUNCHER_VERSION | cut -d= -f2 | tr -d '\r\n')
+          EXPECTED_TAG="launcher-v${VER_NAME}"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            ACTUAL_TAG="${GITHUB_REF_NAME}"
+            if [ "${ACTUAL_TAG}" != "${EXPECTED_TAG}" ]; then
+              echo "Tag ${ACTUAL_TAG} does not match tools/LAUNCHER_VERSION (${EXPECTED_TAG})."
+              exit 1
+            fi
+          else
+            ACTUAL_TAG="${{ inputs.tag || '' }}"
+            ACTUAL_TAG="${ACTUAL_TAG:-$EXPECTED_TAG}"
+          fi
+          echo "release_tag=${ACTUAL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_stage=${REL_STAGE:-RELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('tools/Directory.Packages.props', 'tools/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Run privacy history audit and Manager/Setup xUnit test gate
+        run: |
+          dotnet build tools/LibertyTools.slnx -c Release -p:RestoreLockedMode=true
+          dotnet run --project tools/cli/LibertyCli.csproj -c Release --no-build -- --privacy history
+          dotnet test tools/manager/tests -c Release --no-build
+
+  build-launcher:
+    name: Build Setup & Launcher (${{ matrix.rid }})
+    needs: verify-launcher-version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            cli_flag: --windows
+            workplace: C:/lcvr-work
+            out_dir: C:/lcvr-out
+          - rid: linux-x64
+            os: ubuntu-latest
+            cli_flag: --linux
+            workplace: /tmp/lcvr-work
+            out_dir: /tmp/lcvr-out
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('tools/Directory.Packages.props', 'tools/**/packages.lock.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Install Linux native helper build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git curl xz-utils tar gzip
+
+      - name: Cache workplace downloaded tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ matrix.workplace }}/.downloads
+            ${{ matrix.workplace }}/.tools
+          key: launcher-tools-${{ matrix.rid }}-${{ hashFiles('tools/core/Toolchain/LlvmMingwTools.cs', 'tools/core/Installers/ReleaseInstallers.cs', 'tools/core/Installers/SevenZipReleaseTools.cs') }}
+
+      - name: Build slim offline Setup & Launcher self-update archive via LibertyCli
+        shell: bash
+        run: |
+          TAG="${{ needs.verify-launcher-version.outputs.release_tag }}"
+          rm -rf "${{ matrix.out_dir }}"
+          dotnet run --project tools/cli/LibertyCli.csproj -c Release -- \
+            create-installers --launcher ${{ matrix.cli_flag }} \
+            --tag "${TAG}" \
+            --workplace "${{ matrix.workplace }}" \
+            --output "${{ matrix.out_dir }}"
+
+      - name: Upload Setup & Launcher artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: launcher-${{ matrix.rid }}
+          path: ${{ matrix.out_dir }}/*
+          if-no-files-found: error
+
+  draft-launcher-release:
+    name: Draft Launcher GitHub Release
+    needs: [verify-launcher-version, build-launcher]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Setup & Launcher artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Compose Launcher release notes with SHA-256 checksums
+        env:
+          TAG: ${{ needs.verify-launcher-version.outputs.release_tag }}
+          VER: ${{ needs.verify-launcher-version.outputs.version_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          repo = os.environ["REPO"]
+          assets = pathlib.Path("release-assets")
+
+          file_ver = f"v{ver}"
+          win_setup = f"Liberty-City-VR-Setup-{file_ver}-win-x64.exe"
+          linux_setup = f"Liberty-City-VR-Setup-{file_ver}-linux-x64"
+          win_launcher = f"Liberty-City-VR-Launcher-{file_ver}-win-x64.zip"
+          linux_launcher = f"Liberty-City-VR-Launcher-{file_ver}-linux-x64.tar.gz"
+
+          def read_sha(file_name: str) -> str:
+              sha_path = assets / (file_name + ".sha256")
+              if not sha_path.is_file():
+                  raise SystemExit(f"Missing checksum file: {sha_path}")
+              token = sha_path.read_text(encoding="ascii").strip().split()[0]
+              if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+                  raise SystemExit(f"Invalid SHA-256 in {sha_path}: {token!r}")
+              return token.lower()
+
+          lines = [
+              f"## Liberty City VR Setup & Launcher {file_ver}",
+              "",
+              f"> **Decoupled Installer & Universal Launcher release (`{tag}`).** Run **Setup** once to install the Universal Launcher (offline, self-contained, cleans up its temp folder on exit). Inside the Launcher you can install and update Liberty City VR PCVR and Standalone Headset releases (`v0.9.14+`) directly from GitHub Releases.",
+              ">",
+              "> Existing Installed Launchers can self-update directly in **Configuration → Version & Update** without re-running Setup.",
+              "",
+              "### Slim Offline Setup Executables",
+              "",
+              f"- **Windows x64 Setup**: `{win_setup}`",
+              f"  - SHA-256: `{read_sha(win_setup)}`",
+              f"- **Linux x64 Setup**: `{linux_setup}`",
+              f"  - SHA-256: `{read_sha(linux_setup)}`",
+              "",
+              "### Launcher Self-Update Archives (used automatically by the Launcher)",
+              "",
+              f"- **Windows x64 Launcher**: `{win_launcher}`",
+              f"  - SHA-256: `{read_sha(win_launcher)}`",
+              f"- **Linux x64 Launcher**: `{linux_launcher}`",
+              f"  - SHA-256: `{read_sha(linux_launcher)}`",
+              "",
+              f"Latest game release: [GitHub Releases (Latest)](https://github.com/{repo}/releases/latest)",
+              "",
+          ]
+          pathlib.Path("launcher-release-notes.md").write_text("\n".join(lines), encoding="utf-8")
+          PY
+          cat launcher-release-notes.md
+
+      - name: Generate Sigstore build provenance attestations
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: release-assets/*
+
+      - name: Create or update draft Launcher GitHub Release (never overrides Latest game release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.verify-launcher-version.outputs.release_tag }}"
+          VER="${{ needs.verify-launcher-version.outputs.version_name }}"
+          REPO="${{ github.repository }}"
+          TITLE="Liberty City VR Setup & Launcher v${VER}"
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "${REPO}" \
+              --title "${TITLE}" \
+              --latest=false \
+              --notes-file launcher-release-notes.md
+            gh release upload "${TAG}" release-assets/* --repo "${REPO}" --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --repo "${REPO}" \
+              --draft \
+              --latest=false \
+              --title "${TITLE}" \
+              --notes-file launcher-release-notes.md
+          fi

@@ -498,7 +498,7 @@ public sealed class LauncherViewModelTests
                 Target = desktopTarget.ToString(),
                 InitialTarget = nameof(GameTarget.Quest),
                 Workplace = "../tools",
-                InstalledTag = "v0.9.13",
+                InstalledTag = "launcher-v1.0.0",
                 ToolsDirectory = "../tools/bundled",
                 PortFilesDirectory = "port-files"
             });
@@ -514,7 +514,10 @@ public sealed class LauncherViewModelTests
 
             var vm = new LauncherViewModel(resolvedProfile: resolved, baseDirectory: launcherDir);
             XAssert.True(vm.IsInstalled);
-            XAssert.Equal("v0.9.13", vm.CurrentVersionTag);
+            XAssert.Equal("launcher-v1.0.0", vm.CurrentLauncherTag);
+            XAssert.Equal("v1.0.0", vm.CurrentLauncherDisplayVersion);
+            XAssert.Equal("v1.0.0", vm.CurrentVersionTag);
+            XAssert.Contains("v1.0.0", vm.WindowTitle, StringComparison.Ordinal);
             XAssert.False(vm.HasPcvrInstallation);
             XAssert.False(vm.HasSourceKit);
             XAssert.True(vm.SaveSettingsFromDraft());
@@ -524,14 +527,26 @@ public sealed class LauncherViewModelTests
             var nav = vm.GetVisibleNavItems();
             XAssert.Contains(nav, item => item.Section == ConfigSection.BuildAndInstall && item.Label == "Install & Build");
 
-            // Verify slim Setup executable naming and publish args
-            XAssert.Equal("Liberty-City-VR-Setup-v0.9.13-win-x64.exe", ReleaseInstallers.SetupExecutableName("v0.9.13", GameTarget.WindowsPcvr));
-            XAssert.Equal("Liberty-City-VR-Setup-v0.9.13-linux-x64", ReleaseInstallers.SetupExecutableName("v0.9.13", GameTarget.LinuxPcvr));
-            var publishArgs = ReleaseInstallers.BuildSlimSetupPublishArgs("setup.csproj", "win-x64", "out", "payload", crossPublish: false);
+            // Verify slim Setup executable + Launcher self-update archive naming and publish args
+            XAssert.Equal("Liberty-City-VR-Setup-v1.0.0-win-x64.exe", ReleaseInstallers.SetupExecutableName("launcher-v1.0.0", GameTarget.WindowsPcvr));
+            XAssert.Equal("Liberty-City-VR-Setup-v1.0.0-linux-x64", ReleaseInstallers.SetupExecutableName("launcher-v1.0.0", GameTarget.LinuxPcvr));
+            XAssert.Equal("Liberty-City-VR-Launcher-v1.0.0-win-x64.zip", ReleaseInstallers.LauncherArchiveName("launcher-v1.0.0", GameTarget.WindowsPcvr));
+            XAssert.Equal("Liberty-City-VR-Launcher-v1.0.0-linux-x64.tar.gz", ReleaseInstallers.LauncherArchiveName("launcher-v1.0.0", GameTarget.LinuxPcvr));
+            var publishArgs = ReleaseInstallers.BuildSlimSetupPublishArgs("setup.csproj", "win-x64", "out", "payload", crossPublish: false, launcherVersionOverride: "1.0.0");
             XAssert.Contains("-p:PublishSingleFile=true", publishArgs);
             XAssert.Contains("-p:IncludeAllContentForSelfExtract=true", publishArgs);
             XAssert.Contains("-p:EnableCompressionInSingleFile=true", publishArgs);
             XAssert.Contains("-p:SetupPayloadDir=payload", publishArgs);
+            XAssert.Contains("-p:LauncherVersionName=1.0.0", publishArgs);
+
+            // Verify dual update banners (Launcher vs Game)
+            vm.LauncherReleases =
+            [
+                new LauncherReleaseOption("launcher-v1.1.0", "v1.1.0", "Launcher v1.1.0", "https://github.com/kornacious/liberty-city-vr/releases/tag/launcher-v1.1.0",
+                    "Liberty-City-VR-Launcher-v1.1.0-win-x64.zip", "https://example.invalid/l.zip", "https://example.invalid/l.zip.sha256", null, IsNewer: true)
+            ];
+            XAssert.True(vm.HasAvailableUpdate());
+            XAssert.Contains("Launcher update available: v1.1.0", vm.AvailableUpdateBannerText() ?? "", StringComparison.Ordinal);
 
             // RefreshWindowsPortFiles must succeed even when vehicle_placements.bundled.ini is absent in a lightweight port-files tree.
             var portOnlyRepo = Path.Combine(root, "port-only-repo");

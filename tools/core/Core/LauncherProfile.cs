@@ -148,8 +148,26 @@ public static class LauncherProfiles
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => string.Equals(a.Key, "LibertyVersion", StringComparison.OrdinalIgnoreCase))
             ?.Value;
-        var clean = string.IsNullOrWhiteSpace(raw) ? "0.9.13" : raw.Trim();
+        var clean = string.IsNullOrWhiteSpace(raw) ? "0.9.14" : raw.Trim();
         return clean.StartsWith('v') || clean.StartsWith('V') ? clean : "v" + clean;
+    }
+
+    public static string GetEmbeddedLauncherVersion()
+    {
+        var raw = typeof(LauncherProfiles).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => string.Equals(a.Key, "LauncherVersion", StringComparison.OrdinalIgnoreCase))
+            ?.Value;
+        return ReleaseUpdateChecker.FormatLauncherDisplayVersion(string.IsNullOrWhiteSpace(raw) ? "1.0.0" : raw);
+    }
+
+    public static string GetEmbeddedLauncherTag()
+    {
+        var raw = typeof(LauncherProfiles).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => string.Equals(a.Key, "LauncherVersion", StringComparison.OrdinalIgnoreCase))
+            ?.Value;
+        return ReleaseUpdateChecker.FormatLauncherTag(string.IsNullOrWhiteSpace(raw) ? "1.0.0" : raw);
     }
 
     public static LauncherMode ParseMode(string? text)

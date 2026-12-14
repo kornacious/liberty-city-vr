@@ -84,7 +84,7 @@ jobs:
           ctest --test-dir /tmp/release-fuzz-tests --output-on-failure --parallel 4
 
   build-installers:
-    name: Build Setup Kit Installer (${{ matrix.rid }})
+    name: Build PCVR Game Archive (${{ matrix.rid }})
     needs: verify-version-and-privacy
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -149,21 +149,21 @@ jobs:
             ${{ matrix.workplace }}/.tools
           key: release-tools-${{ matrix.rid }}-${{ hashFiles('tools/core/Toolchain/LlvmMingwTools.cs', 'tools/core/Toolchain/VulkanSdkTools.cs', 'tools/core/Toolchain/WindowsDependencyTools.cs', 'tools/core/Installers/ReleaseInstallers.cs', 'tools/core/Installers/SevenZipReleaseTools.cs') }}
 
-      - name: Build & package full Setup kit via LibertyCli
+      - name: Build & package lean PCVR game archive via LibertyCli
         shell: bash
         run: |
           TAG="${{ needs.verify-version-and-privacy.outputs.release_tag }}"
           rm -rf "${{ matrix.out_dir }}"
           dotnet run --project tools/cli/LibertyCli.csproj -c Release -- \
-            create-installers ${{ matrix.cli_flag }} \
+            create-installers --pcvr ${{ matrix.cli_flag }} \
             --tag "${TAG}" \
             --workplace "${{ matrix.workplace }}" \
             --output "${{ matrix.out_dir }}"
 
-      - name: Upload Setup kit installer & SHA-256
+      - name: Upload PCVR game archive & SHA-256
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: installer-${{ matrix.rid }}
+          name: pcvr-${{ matrix.rid }}
           path: ${{ matrix.out_dir }}/*
           if-no-files-found: error
 
@@ -238,7 +238,9 @@ jobs:
           lines = [
               f"## Liberty City VR {ver}{stage_suffix}",
               "",
-              "> **Important:** These kits contain **no GTA III game assets, saves, or standalone APKs**. Supply your own legally owned GTA III PC files (Steam or original CD version) or a supported Original Xbox US 1.0 disc image during Setup. Standalone headset users (Quest / Pico) build the APK locally through Setup or the Launcher.",
+              f"> **First time installing?** Download the slim offline **Setup** executable from the latest **`launcher-v*`** release on [GitHub Releases](https://github.com/{repo}/releases), install the Universal Launcher, and then download or update Liberty City VR `{tag}` directly inside the Launcher.",
+              ">",
+              "> **Important:** These archives contain **no GTA III game assets, saves, or standalone APKs**. Supply your own legally owned GTA III PC files (Steam or original CD version) or a supported Original Xbox US 1.0 disc image in the Launcher. Standalone headset users (Quest / Pico) build the APK locally from GitHub's `Source code` archive through the Launcher.",
               "",
           ]
           if section:
@@ -247,11 +249,11 @@ jobs:
           lines.extend([
               "---",
               "",
-              "### Setup Kits & SHA-256 Checksums",
+              "### PCVR Game Archives & SHA-256 Checksums",
               "",
-              f"- **Windows PCVR + Standalone Setup Kit (`win-x64`)**: `{win_name}`",
+              f"- **Windows PCVR (`win-x64`)**: `{win_name}`",
               f"  - SHA-256: `{win_sha}`",
-              f"- **Linux PCVR (Experimental) + Standalone Setup Kit (`linux-x64`)**: `{linux_name}`",
+              f"- **Linux PCVR (Experimental, `linux-x64`)**: `{linux_name}`",
               f"  - SHA-256: `{linux_sha}`",
           ])
           if win_update_sha or linux_update_sha:

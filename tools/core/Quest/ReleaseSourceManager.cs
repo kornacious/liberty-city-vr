@@ -39,7 +39,7 @@ public sealed record StandaloneCacheSummary(
 public static class ReleaseSourceManager
 {
     public const string SourceTagFile = "SOURCE-TAG.txt";
-    private const string ReleasesApiUrl = "https://api.github.com/repos/kornacious/liberty-city-vr/releases?per_page=15";
+    private const string ReleasesApiUrl = "https://api.github.com/repos/kornacious/liberty-city-vr/releases?per_page=30";
     private const string GithubRepoBase = "https://github.com/kornacious/liberty-city-vr";
 
     public static string GithubSourceTarballUrl(string tag) =>
@@ -297,8 +297,17 @@ public static class ReleaseSourceManager
                 throw new InvalidDataException("The source archive is missing a valid overlay/VERSION file.");
 
             var detectedTag = versionName.StartsWith('v') || versionName.StartsWith('V') ? versionName : "v" + versionName;
-            if (!ReleaseUpdateChecker.IsLauncherEligibleTag(detectedTag))
-                throw new InvalidDataException($"Source archive version {detectedTag} is below the minimum supported tag ({ReleaseUpdateChecker.MinimumLauncherTag}).");
+            if (!ReleaseUpdateChecker.IsGameReleaseTag(detectedTag))
+                throw new InvalidDataException($"Source archive version {detectedTag} is below the minimum supported game release ({ReleaseUpdateChecker.MinimumGameTag}).");
+
+            var overlayVersionFile = Path.Combine(sourceRoot, "overlay", "VERSION");
+            if (File.Exists(overlayVersionFile))
+            {
+                var minLauncher = ReleaseUpdateChecker.ParseMinLauncherVersion(File.ReadAllText(overlayVersionFile));
+                var currentLauncher = LauncherProfiles.GetEmbeddedLauncherTag();
+                if (!ReleaseUpdateChecker.MeetsMinLauncherVersion(currentLauncher, minLauncher))
+                    throw new InvalidDataException($"Liberty City VR {detectedTag} requires Launcher {ReleaseUpdateChecker.FormatLauncherDisplayVersion(minLauncher)} or newer (installed: {ReleaseUpdateChecker.FormatLauncherDisplayVersion(currentLauncher)}). Update the Launcher first in Version & Update.");
+            }
 
             if (!string.IsNullOrWhiteSpace(expectedTag))
             {

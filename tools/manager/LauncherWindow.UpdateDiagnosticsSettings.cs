@@ -183,9 +183,9 @@ public sealed partial class LauncherWindow
         header.Children.Add(VStack(4,
             Copy(IsInstalled ? "Releases & Updates" : IsPcvrPortable ? "Update Portable PCVR" : "Check for New Releases", "heading"),
             Copy(IsInstalled
-                ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+) to update Liberty City VR Launcher & PCVR binaries or switch the Standalone release source — your GTA III data, mods, configs, and saves stay untouched."
+                ? $"Update the Launcher independently ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}+) or install/switch Liberty City VR game releases ({ReleaseUpdateChecker.MinimumGameTag}+) — your GTA III data, mods, configs, and saves stay untouched."
                 : IsPcvrPortable
-                    ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag}+) and apply lightweight app + launcher updates while preserving your GTA III game data, mods, configs, and saves."
+                    ? $"Check GitHub Releases ({ReleaseUpdateChecker.MinimumGameTag}+) and apply lightweight app updates while preserving your GTA III game data, mods, configs, and saves."
                     : "Check GitHub Releases for newer Liberty City VR Setup kits.", "caption")));
         var checkBtn = MakeAsyncButton(updateCheckRunning ? "Checking…" : "↻ Check Now", () => CheckUpdatesAsync(silent: false));
         checkBtn.VerticalAlignment = VerticalAlignment.Center;
@@ -204,19 +204,86 @@ public sealed partial class LauncherWindow
             TryPersistSettings(settings);
         };
 
+        var installedPcvrTag = vm.InstalledPcvrGameTag;
+        var installedSourceTag = vm.InstalledStandaloneSourceTag;
+        var statusPills = new List<Control>
+        {
+            Pill(IsInstalled ? "Universal Launcher" : IsPcvrPortable ? "Portable PCVR" : "Headset Companion", "pill-cyan")
+        };
+        if (IsInstalled)
+        {
+            statusPills.Add(Pill(installedPcvrTag is not null ? $"PCVR: {installedPcvrTag}" : "PCVR: Not installed",
+                installedPcvrTag is not null ? "pill-green" : "pill-dim"));
+            statusPills.Add(Pill(installedSourceTag is not null ? $"Standalone Source: {installedSourceTag}" : "Standalone: Not fetched",
+                installedSourceTag is not null ? "pill-green" : "pill-dim"));
+        }
+
         var currentCard = Card(new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             Children =
             {
                 VStack(3,
-                    LabelWithPills($"Installed Version: {CurrentVersionTag}",
-                        Pill(IsInstalled ? "Universal Launcher" : IsPcvrPortable ? "Portable PCVR" : "Headset Companion", "pill-cyan")),
-                    Copy("Original game files (data/) and saves/configs (user/) are never modified by binary updates.", "caption")),
+                    LabelWithPills(IsInstalled
+                        ? $"Launcher Version: {vm.CurrentLauncherDisplayVersion}"
+                        : $"Installed Version: {CurrentVersionTag}", [.. statusPills]),
+                    Copy("Original game files (data/), mods, configs, and saves are never modified by Launcher or game binary updates.", "caption")),
                 new Border { Child = autoCheck, VerticalAlignment = VerticalAlignment.Center, [Grid.ColumnProperty] = 1 }
             }
         });
 
+        var sections = new List<Control> { header, currentCard };
+
+        // Section 1 (Installed mode): Decoupled Launcher Updates (launcher-v1.0.0+)
+        if (IsInstalled)
+        {
+            var launcherList = new StackPanel { Spacing = 8 };
+            if (launcherReleases.Count == 0)
+            {
+                launcherList.Children.Add(Copy(updateCheckRunning
+                    ? "Checking decoupled Launcher releases…"
+                    : $"Click Check Now to inspect available Launcher releases ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}+). Works for both PCVR and Standalone-only installations.", "caption"));
+            }
+            else
+            {
+                foreach (var lrel in launcherReleases)
+                {
+                    var isCurrentLauncher = string.Equals(lrel.Tag, vm.CurrentLauncherTag, StringComparison.OrdinalIgnoreCase);
+                    var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+                    var pills = new List<Control>();
+                    if (lrel.IsNewer) pills.Add(Pill("Update Available", "pill-amber"));
+                    if (isCurrentLauncher) pills.Add(Pill("Installed", "pill-green"));
+
+                    rowGrid.Children.Add(VStack(3,
+                        LabelWithPills(lrel.Title, [.. pills]),
+                        Copy(lrel.ArchiveUrl is not null
+                            ? $"Launcher package: {lrel.ArchiveName}"
+                            : "Open GitHub Release page to download Setup.", "dim")));
+
+                    var actions = HStack(8);
+                    actions.VerticalAlignment = VerticalAlignment.Center;
+                    if (lrel.ArchiveUrl is not null && lrel.Sha256Url is not null && !isCurrentLauncher)
+                    {
+                        var captured = lrel;
+                        var applyBtn = MakeAsyncButton(
+                            lrel.IsNewer ? $"Update Launcher to {lrel.DisplayVersion}" : $"Switch Launcher to {lrel.DisplayVersion}",
+                            () => ApplyLauncherReleaseUpdateAsync(captured),
+                            lrel.IsNewer ? "accent" : null);
+                        applyBtn.IsEnabled = !IsBusy;
+                        actions.Children.Add(applyBtn);
+                    }
+                    actions.Children.Add(MakeButton("Release Page ↗", () => OpenExternalUrl(lrel.ReleaseUrl)));
+                    Grid.SetColumn(actions, 1);
+                    rowGrid.Children.Add(actions);
+                    launcherList.Children.Add(Card(rowGrid, "card-subtle"));
+                }
+            }
+            sections.Add(Card(VStack(10,
+                Copy($"LAUNCHER RELEASES ({ReleaseUpdateChecker.MinimumLauncherReleaseTag} AND NEWER)", "section"),
+                launcherList)));
+        }
+
+        // Section 2: Game Releases (v0.9.14+)
         var list = new StackPanel { Spacing = 8 };
         if (!string.IsNullOrWhiteSpace(portableUpdateError))
         {
@@ -226,32 +293,41 @@ public sealed partial class LauncherWindow
         {
             list.Children.Add(Copy(updateCheckRunning
                 ? "Fetching GitHub Releases…"
-                : $"Click Check Now to inspect available GitHub Releases ({ReleaseUpdateChecker.MinimumLauncherTag} and newer).", "caption"));
+                : $"Click Check Now to inspect available Game Releases ({ReleaseUpdateChecker.MinimumGameTag} and newer).", "caption"));
         }
         else
         {
             foreach (var rel in portableReleases)
             {
-                var isCurrent = string.Equals(rel.Tag, CurrentVersionTag, StringComparison.OrdinalIgnoreCase);
+                var isCurrentPcvr = IsInstalled
+                    ? !string.IsNullOrWhiteSpace(installedPcvrTag) && string.Equals(rel.Tag, installedPcvrTag, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(rel.Tag, CurrentVersionTag, StringComparison.OrdinalIgnoreCase);
+                var isCurrentSource = IsInstalled &&
+                    !string.IsNullOrWhiteSpace(installedSourceTag) &&
+                    string.Equals(rel.Tag, installedSourceTag, StringComparison.OrdinalIgnoreCase);
                 var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
                 var pills = new List<Control>();
                 if (rel.IsNewer) pills.Add(Pill("Update Available", "pill-amber"));
-                if (isCurrent) pills.Add(Pill("Installed", "pill-green"));
-                if (rel.IsLightweightUpdateArchive) pills.Add(Pill("Lightweight Update", "pill-cyan"));
+                if (isCurrentPcvr) pills.Add(Pill(IsInstalled ? "PCVR Installed" : "Installed", "pill-green"));
+                if (isCurrentSource) pills.Add(Pill("Standalone Source", "pill-cyan"));
 
                 rowGrid.Children.Add(VStack(3,
                     LabelWithPills(rel.Title, [.. pills]),
                     Copy(rel.ArchiveUrl is not null
-                        ? $"Package: {rel.ArchiveName}"
+                        ? $"PCVR package: {rel.ArchiveName}"
                         : "Open GitHub Release page to download.", "dim")));
 
                 var actions = HStack(8);
                 actions.VerticalAlignment = VerticalAlignment.Center;
-                if ((IsPcvrPortable || IsInstalled) && rel.ArchiveUrl is not null && rel.Sha256Url is not null && !isCurrent)
+                var canUpdatePcvr = rel.ArchiveUrl is not null && rel.Sha256Url is not null && !isCurrentPcvr &&
+                    (IsPcvrPortable || (IsInstalled && HasPcvrInstallation));
+                if (canUpdatePcvr)
                 {
                     var captured = rel;
                     var applyBtn = MakeAsyncButton(
-                        rel.IsNewer ? $"Update to {rel.Tag}" : $"Switch to {rel.Tag}",
+                        IsInstalled
+                            ? (rel.IsNewer ? $"Update PCVR to {rel.Tag}" : $"Switch PCVR to {rel.Tag}")
+                            : (rel.IsNewer ? $"Update to {rel.Tag}" : $"Switch to {rel.Tag}"),
                         () => ApplyPortableReleaseUpdateAsync(captured),
                         rel.IsNewer ? "accent" : null);
                     applyBtn.IsEnabled = !IsBusy;
@@ -260,7 +336,7 @@ public sealed partial class LauncherWindow
                 if (IsInstalled && profile.StandalonePaths is not null)
                 {
                     var catalogMatch = releaseCatalog.FirstOrDefault(c => string.Equals(c.Tag, rel.Tag, StringComparison.OrdinalIgnoreCase));
-                    if (catalogMatch is not null)
+                    if (catalogMatch is not null && !isCurrentSource)
                     {
                         var fetchSrcBtn = MakeAsyncButton("Fetch Standalone Source", () =>
                         {
@@ -280,28 +356,55 @@ public sealed partial class LauncherWindow
             }
         }
 
-        var openAll = MakeButton("Open GitHub Releases Page ↗", () => OpenExternalUrl(ReleaseUpdateChecker.LatestReleaseUrl));
-        openAll.HorizontalAlignment = HorizontalAlignment.Left;
+        sections.Add(Card(VStack(10, Copy($"GAME RELEASES ({ReleaseUpdateChecker.MinimumGameTag} AND NEWER)", "section"), list)));
 
-        return VStack(14,
-            header,
-            currentCard,
-            Card(VStack(10, Copy($"GITHUB RELEASES ({ReleaseUpdateChecker.MinimumLauncherTag} AND NEWER)", "section"), list)),
-            openAll);
+        var openAll = MakeButton("Open GitHub Releases Page ↗", () => OpenExternalUrl(ReleaseUpdateChecker.AllReleasesUrl));
+        openAll.HorizontalAlignment = HorizontalAlignment.Left;
+        sections.Add(openAll);
+
+        return VStack(14, [.. sections]);
+    }
+
+    private async Task ApplyLauncherReleaseUpdateAsync(LauncherReleaseOption release)
+    {
+        var confirm = await ShowYesNoDialogAsync(
+            "Update Liberty City VR Launcher",
+            $"Update Launcher to {release.DisplayVersion}?",
+            $"Downloads {release.ArchiveName}, verifies its SHA-256 checksum, updates launcher/ and bundled helper tools, and restarts Liberty City VR Launcher. Your PCVR game, Standalone source, mods, configs, and saves remain untouched.",
+            "Update & Restart",
+            "Cancel");
+        if (!confirm) return;
+
+        PortableUpdateApplyResult? applyResult = null;
+        await RunBackgroundWorkAsync($"Updating Launcher to {release.DisplayVersion}", async (log, runner, token) =>
+        {
+            applyResult = await PcvrPortableUpdater.DownloadAndApplyLauncherUpdateAsync(profile, release, runner, log, token);
+        }, onSuccess: () =>
+        {
+            if (applyResult is { LauncherHandoffScheduled: true, HandoffStagedLauncherDir: { } staged } &&
+                !string.IsNullOrWhiteSpace(profile.InstallRoot))
+            {
+                PcvrPortableUpdater.SpawnLauncherUpdateHandoff(profile.InstallRoot, staged, profile.DesktopTarget);
+                Close();
+            }
+        });
     }
 
     private async Task ApplyPortableReleaseUpdateAsync(PortableReleaseOption release)
     {
+        var body = IsInstalled
+            ? $"Downloads {release.ArchiveName}, verifies its SHA-256 checksum, and updates pcvr/app and port overlay files in place. Your Launcher, GTA III data, mods, configs, and saves remain untouched."
+            : $"Downloads {release.ArchiveName}, verifies its SHA-256 checksum, atomically replaces app/ and launcher/, and restarts Liberty City VR Launcher. Your GTA III data, mods, configs, and saves remain untouched.";
         var confirm = await ShowYesNoDialogAsync(
-            "Install Portable PCVR Update",
-            $"Update Liberty City VR to {release.Tag}?",
-            $"Downloads {release.ArchiveName}, verifies its SHA-256 checksum, atomically replaces app/ and launcher/, and restarts Liberty City VR Launcher. Your GTA III data, mods, configs, and saves remain untouched.",
+            IsInstalled ? "Update PCVR Game Binaries" : "Install Portable PCVR Update",
+            $"Update Liberty City VR PCVR to {release.Tag}?",
+            body,
             "Download & Install",
             "Cancel");
         if (!confirm) return;
 
         PortableUpdateApplyResult? applyResult = null;
-        await RunBackgroundWorkAsync($"Updating Portable PCVR to {release.Tag}", async (log, runner, token) =>
+        await RunBackgroundWorkAsync($"Updating PCVR to {release.Tag}", async (log, runner, token) =>
         {
             applyResult = await PcvrPortableUpdater.DownloadAndApplyUpdateAsync(profile, release, runner, log, token);
         }, onSuccess: () =>
@@ -311,6 +414,11 @@ public sealed partial class LauncherWindow
             {
                 PcvrPortableUpdater.SpawnLauncherUpdateHandoff(profile.InstallRoot, staged, profile.DesktopTarget);
                 Close();
+            }
+            else
+            {
+                RefreshDiscoveredBuilds();
+                _ = CheckUpdatesAsync(silent: true);
             }
         });
     }
@@ -325,7 +433,13 @@ public sealed partial class LauncherWindow
         {
             if (IsInstalled)
             {
-                var catalog = await Task.Run(() => ReleaseSourceManager.FetchReleaseCatalogAsync(CurrentVersionTag, profile.DesktopTarget, CancellationToken.None));
+                var installedGameTag = vm.InstalledPcvrGameTag ?? vm.InstalledStandaloneSourceTag ?? "";
+                var catalogTask = Task.Run(() => ReleaseSourceManager.FetchReleaseCatalogAsync(installedGameTag, profile.DesktopTarget, CancellationToken.None));
+                var launcherTask = Task.Run(() => PcvrPortableUpdater.FetchLauncherReleasesAsync(vm.CurrentLauncherTag, profile.DesktopTarget, CancellationToken.None));
+                await Task.WhenAll(catalogTask, launcherTask);
+
+                var catalog = catalogTask.Result;
+                var lReleases = launcherTask.Result;
                 var mapped = catalog.Select(c => new PortableReleaseOption(
                     Tag: c.Tag,
                     Title: c.Title,
@@ -339,6 +453,7 @@ public sealed partial class LauncherWindow
                 {
                     releaseCatalog = catalog;
                     portableReleases = mapped;
+                    launcherReleases = lReleases;
                     if (string.IsNullOrWhiteSpace(selectedCatalogTag) && catalog.Count > 0)
                         selectedCatalogTag = catalog[0].Tag;
                     updateCheckRunning = false;

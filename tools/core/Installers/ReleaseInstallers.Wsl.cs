@@ -101,7 +101,8 @@ public sealed partial class ReleaseInstallers
                     ? settings.LinuxPcvrOpenXrSource.Trim() : "",
                 UsePersistentDesktopDeps: true,
                 IncludeUpdateArchive: options.ReleaseIncludeUpdateArchive,
-                UpdateOnly: options.ReleaseUpdateOnly);
+                UpdateOnly: options.ReleaseUpdateOnly,
+                LauncherOnly: options.ReleaseLauncherOnly);
             var requestJson = JsonSerializer.Serialize(wslRequest, new JsonSerializerOptions { WriteIndented = true });
             await Wsl("bash", ["-c", "cat > \"$1\"", "_", wslRequestPath], showOutput: false, input: requestJson);
 
@@ -109,6 +110,23 @@ public sealed partial class ReleaseInstallers
             var wslProject = $"{wslSourceDir}/tools/cli/LibertyCli.csproj";
             await Wsl("dotnet", ["run", "--project", wslProject, "-c", "Release", "--",
                 "--build-release-installer", wslRequestPath], showOutput: true);
+
+            if (options.ReleaseLauncherOnly)
+            {
+                var launcherPath = Path.Combine(outputDirectory, LauncherArchiveName(tag, GameTarget.LinuxPcvr));
+                var launcherSha = launcherPath + ".sha256";
+                VerifySha256File(launcherPath, launcherSha);
+                var launcherHash = Digests.Sha256(launcherPath).ToLowerInvariant();
+
+                var lSetupExe = Path.Combine(outputDirectory, SetupExecutableName(tag, GameTarget.LinuxPcvr));
+                var lSetupSha = lSetupExe + ".sha256";
+                VerifySha256File(lSetupExe, lSetupSha);
+                var lSetupHash = Digests.Sha256(lSetupExe).ToLowerInvariant();
+
+                return new(GameTarget.LinuxPcvr, launcherPath, launcherSha, launcherHash,
+                    SetupExecutablePath: lSetupExe, SetupSha256Path: lSetupSha, SetupSha256: lSetupHash,
+                    LauncherArchivePath: launcherPath, LauncherSha256Path: launcherSha, LauncherSha256: launcherHash);
+            }
 
             var archivePath = Path.Combine(outputDirectory, ArchiveName(tag, GameTarget.LinuxPcvr));
             var shaPath = archivePath + ".sha256";

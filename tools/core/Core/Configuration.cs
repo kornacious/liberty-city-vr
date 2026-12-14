@@ -175,6 +175,7 @@ public sealed record ActionOptions
     public string ReleaseSevenZipSource { get; set; } = "";
     public bool ReleaseIncludeUpdateArchive { get; set; } = true;
     public bool ReleaseUpdateOnly { get; set; }
+    public bool ReleaseLauncherOnly { get; set; }
     public bool ForceReinstallAssets { get; set; }
 }
 

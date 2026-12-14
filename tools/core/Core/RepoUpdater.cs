@@ -30,7 +30,7 @@ public sealed record UpdateSwitchSelection(bool IsBleedingEdge, string? Tag, boo
 public sealed class RepoUpdater(ManagerSettings settings, ICommandRunner runner, PrivateLog log)
 {
     public const string OfficialRepoUrl = "https://github.com/kornacious/liberty-city-vr.git";
-    public const int MinimumLauncherVersionCode = 913;
+    public const int MinimumLauncherVersionCode = 914;
 
     public static bool IsGitRepository(string? path) =>
         !string.IsNullOrWhiteSpace(path) &&

@@ -115,10 +115,8 @@ public static class SlimSetupInstaller
         var sharedToolsDir = Paths.Child(installRoot, "tools");
         var launcherExeName = desktopTarget == GameTarget.LinuxPcvr ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
         var installedTag = string.IsNullOrWhiteSpace(versionTagOverride)
-            ? LauncherProfiles.GetEmbeddedBuildVersion()
-            : versionTagOverride.Trim();
-        if (!installedTag.StartsWith('v') && !installedTag.StartsWith('V'))
-            installedTag = "v" + installedTag;
+            ? LauncherProfiles.GetEmbeddedLauncherTag()
+            : ReleaseUpdateChecker.FormatLauncherTag(versionTagOverride);
 
         try
         {

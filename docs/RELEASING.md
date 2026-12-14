@@ -8,8 +8,11 @@ installations await hardware validation. See
 [platform scope](PLATFORMS.md) for gameplay validation.
 
 Keep `overlay/VERSION` (which drives Android `versionName`, CMake project
-versions, `VK_MAKE_VERSION` metadata, and native/menu macros) aligned for the target release,
-and keep fallback defines in `overlay/src/vr/OculusVR.h` updated when bumping versions.
+versions, `VK_MAKE_VERSION` metadata, native/menu macros, and optional `MIN_LAUNCHER_VERSION`)
+aligned for game releases (`v*.*.*`, minimum supported floor `v0.9.14`), and keep
+`tools/LAUNCHER_VERSION` aligned for decoupled Setup & Launcher releases (`launcher-v*.*.*`,
+minimum floor `launcher-v1.0.0`). Keep fallback defines in `overlay/src/vr/OculusVR.h` updated
+when bumping game versions.
 
 The local `liberty-city-vr-build` directory is a private development/build tree containing a
 complete re3 checkout. **Never publish or archive that directory.** The public
@@ -59,11 +62,20 @@ Before a tag or GitHub release:
    Prepare the Windows x64 and Linux x64 [slim offline Setup executables and unified PCVR release archives](../tools/setup/README.md#build-and-package-releases)
    alongside GitHub's automatic source archive. Verify the single-file Setup installs the Universal Launcher cleanly and cleans up its temporary extraction folder on exit. Quest/Pico users build the standalone APK locally (strictly offline, without Android Internet permission) from the release source archive via the Launcher. Keep APKs, assembled re3, retail data, and prepared asset variants out of release attachments.
 
-Use `LibertyCli` (`CLI.bat create-installers` / `./CLI.sh create-installers`, or
-`dotnet run --project tools/cli -c Release -- --run CreateInstallers REQUEST.json`) from the
-same clean source revision. On Windows x64, the CLI builds the Windows single-file Setup `.exe`
-and unified PCVR `.zip` (+ `.sha256`) natively and can build the experimental Linux artifacts inside an x86_64 WSL
-distribution; on Linux x64 it builds Linux natively and can cross-build Windows x64 with portable `llvm-mingw` (UCRT).
+Use `LibertyCli` (`CLI.bat create-installers` / `./CLI.sh create-installers`) from a clean
+source revision:
+- **Decoupled Setup & Launcher release (`launcher-v1.0.0+`):** run
+  `CLI.bat create-installers --launcher --windows` (or `--all`) to produce the slim offline
+  single-file Setup executable (`Liberty-City-VR-Setup-v<ver>-<rid>`) and Launcher self-update
+  archive (`Liberty-City-VR-Launcher-v<ver>-<rid>.zip/.tar.gz`) + `.sha256`. Tagging
+  `launcher-v*.*.*` triggers `.github/workflows/release-launcher.yml` with `--latest=false`
+  so GitHub's `/releases/latest` always remains on the latest game release.
+- **Game release (`v0.9.14+`):** run `CLI.bat create-installers --pcvr --windows` (or `--all`)
+  to produce the lean PCVR game archives (`Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` and
+  `Linux-PCVR-x64-experimental.tar.gz`) + `.sha256` without duplicating the Launcher runtime.
+  Tagging `v*.*.*` triggers `.github/workflows/release.yml`.
+On Windows x64, Linux artifacts can be built inside an x86_64 WSL distribution; on Linux x64,
+Windows x64 artifacts can be cross-built with portable `llvm-mingw` (UCRT).
 Verify the extracted executables and library resolution. Test the Windows
 converter on a clean system without compiler tools or a system-wide VC++
 redistributable. Document the Linux build baseline and any limits on runtime

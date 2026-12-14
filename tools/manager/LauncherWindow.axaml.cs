@@ -36,6 +36,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private string CurrentVersionTag => vm.CurrentVersionTag;
 
     private IReadOnlyList<PortableReleaseOption> portableReleases { get => vm.PortableReleases; set => vm.PortableReleases = value; }
+    private IReadOnlyList<LauncherReleaseOption> launcherReleases { get => vm.LauncherReleases; set => vm.LauncherReleases = value; }
     private IReadOnlyList<ReleaseCatalogEntry> releaseCatalog = [];
     private string? selectedCatalogTag;
     private string localPcvrArchivePath = "";

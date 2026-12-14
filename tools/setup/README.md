@@ -27,19 +27,25 @@ On Linux, Setup and Launcher need the X11, ICE, SM, and fontconfig libraries (vi
 
 ## Build and package releases
 
-Build GitHub Release artifacts out of the box via `LibertyCli`:
+Setup & Launcher releases (`launcher-v*.*.*`, tracked in `tools/LAUNCHER_VERSION`) are decoupled from Game releases (`v*.*.*`, tracked in `overlay/VERSION`). Build either track via `LibertyCli`:
 
 ```text
-CLI.bat create-installers
-# or on Linux:
-./CLI.sh create-installers
-# or build both Windows & Linux artifacts:
-CLI.bat create-installers --all
+# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.0.0)
+CLI.bat create-installers --launcher --windows
+# or both Windows & Linux:
+CLI.bat create-installers --launcher --all
+
+# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.14)
+CLI.bat create-installers --pcvr --windows
+# or both Windows & Linux:
+CLI.bat create-installers --pcvr --all
 ```
 
-From a clean release checkout, `create-installers` builds and tests the portable PCVR game and `xbox-convert`, stages pinned 7-Zip `26.06` with licenses, and writes two verified artifacts (+ `.sha256` checksums) per platform into `<workplace>/releases/<tag>`:
+Outputs (+ `.sha256` checksums) are written into `<workplace>/releases/<tag>`:
 
-1. **Slim offline single-file Setup executable:** `Liberty-City-VR-Setup-<tag>-win-x64.exe` / `Liberty-City-VR-Setup-<tag>-linux-x64` (embedding `LibertyVRLauncher` + bundled `xbox-convert` and `7-Zip` with zero duplicated `.NET` runtime).
-2. **Unified PCVR Release archive:** `Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` / `Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz` (`app/`, `launcher/`, `port-files/`, and `RELEASE-MANIFEST.json`) — consumed by the Launcher for both first-time PCVR installation and in-place PCVR + Launcher updates.
-
-Standalone headset builds in the Universal Installed Launcher use GitHub's automatically generated `Source code (.tar.gz/.zip)` archive from the same GitHub Release entry (or a local `.tar.gz`/`.zip` import).
+1. **Launcher Release (`launcher-v1.0.0+`):**
+   - **Slim offline single-file Setup executable:** `Liberty-City-VR-Setup-v<ver>-win-x64.exe` / `Liberty-City-VR-Setup-v<ver>-linux-x64` (embedding self-contained `launcher.zip` + bundled `xbox-convert` and `7-Zip`).
+   - **Launcher self-update archive:** `Liberty-City-VR-Launcher-v<ver>-win-x64.zip` / `Liberty-City-VR-Launcher-v<ver>-linux-x64.tar.gz` — used by Installed Launchers (both PCVR and Standalone-only) to self-update in place without touching game data or saves.
+2. **Game Release (`v0.9.14+`):**
+   - **Lean PCVR Game archive:** `Liberty-City-VR-<tag>-Windows-PCVR-x64.zip` / `Liberty-City-VR-<tag>-Linux-PCVR-x64-experimental.tar.gz` (`app/`, `port-files/`, and `RELEASE-MANIFEST.json`, without duplicating the Launcher runtime).
+   - **Standalone headset builds** use GitHub's automatically generated `Source code (.tar.gz/.zip)` archive from the same `v*` GitHub Release entry (or a local `.tar.gz`/`.zip` import).

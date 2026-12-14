@@ -38,8 +38,8 @@ public sealed class SetupViewModel : ObservableObject
         this.isWindowsHost = isWindowsHost ?? OperatingSystem.IsWindows();
         this.baseDirectory = baseDirectory ?? AppContext.BaseDirectory;
         this.versionTag = string.IsNullOrWhiteSpace(versionTag)
-            ? LauncherProfiles.GetEmbeddedBuildVersion()
-            : versionTag.Trim();
+            ? LauncherProfiles.GetEmbeddedLauncherVersion()
+            : ReleaseUpdateChecker.FormatLauncherDisplayVersion(versionTag);
         installRoot = SlimSetupInstaller.DefaultInstallRoot(this.isWindowsHost);
     }
 
@@ -47,7 +47,7 @@ public sealed class SetupViewModel : ObservableObject
     public string BaseDirectory => baseDirectory;
     public GameTarget DesktopTarget => isWindowsHost ? GameTarget.WindowsPcvr : GameTarget.LinuxPcvr;
     public string DesktopTargetLabel => isWindowsHost ? "Windows PCVR" : "Linux PCVR (experimental)";
-    public string VersionTag => versionTag.StartsWith('v') || versionTag.StartsWith('V') ? versionTag : "v" + versionTag;
+    public string VersionTag => versionTag;
     public string WindowTitle => $"Liberty City VR Setup — {VersionTag}";
 
     public SlimSetupVariant Variant

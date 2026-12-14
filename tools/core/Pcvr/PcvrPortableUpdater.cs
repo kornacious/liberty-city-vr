@@ -9,7 +9,8 @@ public sealed record PortableUpdateManifest(
     int SchemaVersion,
     string Tag,
     string Target,
-    string Revision);
+    string Revision,
+    string? MinLauncherVersion = null);
 
 public sealed record PortableReleaseOption(
     string Tag,
@@ -19,6 +20,17 @@ public sealed record PortableReleaseOption(
     string? ArchiveUrl,
     string? Sha256Url,
     bool IsLightweightUpdateArchive,
+    bool IsNewer);
+
+public sealed record LauncherReleaseOption(
+    string Tag,
+    string DisplayVersion,
+    string Title,
+    string ReleaseUrl,
+    string ArchiveName,
+    string? ArchiveUrl,
+    string? Sha256Url,
+    string? SetupUrl,
     bool IsNewer);
 
 public sealed record PortableUpdateApplyResult(
@@ -55,7 +67,9 @@ public static class PcvrPortableUpdater
     public const string UpdateFolderName = "Liberty-City-VR-Update";
     public const string PcvrReleaseFolderName = "Liberty-City-VR-PCVR";
     public const string PcvrReleaseManifestFileName = "RELEASE-MANIFEST.json";
-    private const string ReleasesApiUrl = "https://api.github.com/repos/kornacious/liberty-city-vr/releases?per_page=15";
+    public const string LauncherReleaseFolderName = "Liberty-City-VR-Launcher";
+    public const string LauncherReleaseManifestFileName = "LAUNCHER-MANIFEST.json";
+    private const string ReleasesApiUrl = "https://api.github.com/repos/kornacious/liberty-city-vr/releases?per_page=30";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -72,7 +86,7 @@ public static class PcvrPortableUpdater
 
     public static Task<ReleaseInstallerResult> PackagePcvrReleaseArchive(
         string stagedAppDir,
-        string stagedLauncherRuntimeDir,
+        string? stagedLauncherRuntimeDir,
         string? stagedToolsDir,
         string repository,
         string? portAssetsManifestPath,
@@ -104,12 +118,12 @@ public static class PcvrPortableUpdater
             stagingSubdir: "pcvr-release-pkg");
 
     /// <summary>
-    /// Stages and packages a lightweight PCVR update archive (app + launcher + tools + port overlays)
+    /// Stages and packages a lightweight PCVR update archive (app + port overlays + optional launcher/tools)
     /// from an already-built ReleaseInstallers staging tree. Never includes data/ or user/.
     /// </summary>
     public static Task<ReleaseInstallerResult> PackageUpdateArchive(
         string stagedAppDir,
-        string stagedLauncherRuntimeDir,
+        string? stagedLauncherRuntimeDir,
         string? stagedToolsDir,
         string repository,
         string? portAssetsManifestPath,
@@ -142,7 +156,7 @@ public static class PcvrPortableUpdater
 
     private static async Task<ReleaseInstallerResult> PackageArchiveCore(
         string stagedAppDir,
-        string stagedLauncherRuntimeDir,
+        string? stagedLauncherRuntimeDir,
         string? stagedToolsDir,
         string repository,
         string? portAssetsManifestPath,
@@ -176,24 +190,45 @@ public static class PcvrPortableUpdater
             if (File.Exists(src)) File.Copy(src, Paths.Child(outApp, notice), overwrite: true);
         }
 
-        // 2. Copy self-contained launcher/ runtime (without LibertySetup*) + tools/ + port-files/
-        var outLauncher = Paths.Child(updateRoot, "launcher");
-        LauncherProfiles.CopyLauncherRuntime(stagedLauncherRuntimeDir, outLauncher, target, token);
-
-        if (!string.IsNullOrWhiteSpace(stagedToolsDir) && Directory.Exists(stagedToolsDir))
+        // 2. Optionally copy self-contained launcher/ runtime (omitted for decoupled game-only PCVR archives)
+        var includeLauncher = !string.IsNullOrWhiteSpace(stagedLauncherRuntimeDir) && Directory.Exists(stagedLauncherRuntimeDir);
+        string? parentScriptName = null;
+        if (includeLauncher)
         {
-            var outTools = Paths.Child(outLauncher, "tools");
-            Directory.CreateDirectory(outTools);
-            foreach (var file in Directory.EnumerateFiles(stagedToolsDir, "*", SearchOption.TopDirectoryOnly))
+            var outLauncher = Paths.Child(updateRoot, "launcher");
+            LauncherProfiles.CopyLauncherRuntime(stagedLauncherRuntimeDir!, outLauncher, target, token);
+
+            if (!string.IsNullOrWhiteSpace(stagedToolsDir) && Directory.Exists(stagedToolsDir))
             {
-                token.ThrowIfCancellationRequested();
-                var name = Path.GetFileName(file);
-                if (name.EndsWith("-src.tar.xz", StringComparison.OrdinalIgnoreCase)) continue;
-                File.Copy(file, Paths.Child(outTools, name), overwrite: true);
+                var outTools = Paths.Child(outLauncher, "tools");
+                Directory.CreateDirectory(outTools);
+                foreach (var file in Directory.EnumerateFiles(stagedToolsDir, "*", SearchOption.TopDirectoryOnly))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(file);
+                    if (name.EndsWith("-src.tar.xz", StringComparison.OrdinalIgnoreCase)) continue;
+                    File.Copy(file, Paths.Child(outTools, name), overwrite: true);
+                }
+            }
+
+            var parentScriptPath = LauncherProfiles.WriteParentLauncherScript(updateRoot, "launcher", target, "LAUNCHER");
+            parentScriptName = Path.GetFileName(parentScriptPath);
+
+            if (linux && !OperatingSystem.IsWindows())
+            {
+                var chmod = Paths.FindExecutable("chmod") ?? "chmod";
+                var launcherExe = Paths.Child(outLauncher, "LibertyVRLauncher");
+                if (File.Exists(launcherExe))
+                    await runner.Run(chmod, ["+x", launcherExe], showOutput: false, token: token);
+                if (File.Exists(parentScriptPath))
+                    await runner.Run(chmod, ["+x", parentScriptPath], showOutput: false, token: token);
             }
         }
 
-        var outPortFiles = Paths.Child(outLauncher, "port-files");
+        // 3. Stage port-files/ (inside launcher/port-files when launcher is bundled, or root port-files/ for lean game-only archives)
+        var outPortFiles = includeLauncher
+            ? Paths.Child(updateRoot, "launcher/port-files")
+            : Paths.Child(updateRoot, "port-files");
         var overlayGamefiles = Paths.Child(repository, "overlay/gamefiles");
         if (Directory.Exists(overlayGamefiles))
             Paths.CopyTree(overlayGamefiles, Paths.Child(outPortFiles, "overlay/gamefiles"), token);
@@ -210,11 +245,12 @@ public static class PcvrPortableUpdater
             File.Copy(portAssetsManifestPath, Paths.Child(outPortFiles, PortablePortAssets.Manifest), overwrite: true);
         }
 
-        // 3. Write platform launcher script (LAUNCHER.bat / LAUNCHER.sh) one folder above launcher/ and manifest
-        var parentScriptPath = LauncherProfiles.WriteParentLauncherScript(updateRoot, "launcher", target, "LAUNCHER");
-        var parentScriptName = Path.GetFileName(parentScriptPath);
+        string? minLauncherVersion = null;
+        var versionFile = Path.Combine(repository, "overlay", "VERSION");
+        if (File.Exists(versionFile))
+            minLauncherVersion = ReleaseUpdateChecker.ParseMinLauncherVersion(File.ReadAllText(versionFile));
 
-        var manifest = new PortableUpdateManifest(1, tag, target.ToString(), revision);
+        var manifest = new PortableUpdateManifest(1, tag, target.ToString(), revision, minLauncherVersion);
         File.WriteAllText(
             Paths.Child(updateRoot, manifestFileName),
             JsonSerializer.Serialize(manifest, JsonOptions) + "\n",
@@ -224,16 +260,6 @@ public static class PcvrPortableUpdater
         if (Directory.Exists(Path.Combine(updateRoot, "data")) || Directory.Exists(Path.Combine(updateRoot, "user")))
             throw new InvalidDataException("PCVR archive must never include data/ or user/ directories.");
 
-        if (linux && !OperatingSystem.IsWindows())
-        {
-            var chmod = Paths.FindExecutable("chmod") ?? "chmod";
-            var launcherExe = Paths.Child(outLauncher, "LibertyVRLauncher");
-            if (File.Exists(launcherExe))
-                await runner.Run(chmod, ["+x", launcherExe], showOutput: false, token: token);
-            if (File.Exists(parentScriptPath))
-                await runner.Run(chmod, ["+x", parentScriptPath], showOutput: false, token: token);
-        }
-
         var finalArchive = Path.Combine(outputDir, archiveFileName);
         var finalSha256 = finalArchive + ".sha256";
         if (File.Exists(finalArchive) || File.Exists(finalSha256))
@@ -241,13 +267,17 @@ public static class PcvrPortableUpdater
 
         var engineName = linux ? "libertyvr-game" : "libertyvr-game.exe";
         var launcherName = linux ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
-        string[] requiredEntries =
-        [
+        var requiredEntries = new List<string>
+        {
             $"{folderName}/app/{engineName}",
-            $"{folderName}/launcher/{launcherName}",
-            $"{folderName}/{parentScriptName}",
             $"{folderName}/{manifestFileName}"
-        ];
+        };
+        if (includeLauncher)
+        {
+            requiredEntries.Add($"{folderName}/launcher/{launcherName}");
+            if (!string.IsNullOrWhiteSpace(parentScriptName))
+                requiredEntries.Add($"{folderName}/{parentScriptName}");
+        }
 
         Directory.CreateDirectory(outputDir);
         var stageArchive = Paths.Child(stagingDir, archiveFileName);
@@ -294,6 +324,364 @@ public static class PcvrPortableUpdater
 
         ReleaseInstallers.VerifySha256File(finalArchive, finalSha256);
         return new(target, finalArchive, finalSha256, sha256);
+    }
+
+    /// <summary>
+    /// Packages a decoupled Launcher self-update archive (launcher/ runtime + tools/ + LAUNCHER-MANIFEST.json)
+    /// used to self-update Installed Launchers for both PCVR and Standalone-only users.
+    /// </summary>
+    public static async Task<ReleaseInstallerResult> PackageLauncherReleaseArchive(
+        string stagedLauncherRuntimeDir,
+        string? stagedToolsDir,
+        string repository,
+        string tag,
+        string revision,
+        GameTarget target,
+        string outputDir,
+        string stagingDir,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token)
+    {
+        var linux = target == GameTarget.LinuxPcvr;
+        var archiveFileName = ReleaseInstallers.LauncherArchiveName(tag, target);
+        var pkgParent = Paths.Child(stagingDir, "launcher-release-pkg");
+        var pkgRoot = Paths.Child(pkgParent, LauncherReleaseFolderName);
+        if (Directory.Exists(pkgParent)) Directory.Delete(pkgParent, recursive: true);
+        Directory.CreateDirectory(pkgRoot);
+
+        var outLauncher = Paths.Child(pkgRoot, "launcher");
+        LauncherProfiles.CopyLauncherRuntime(stagedLauncherRuntimeDir, outLauncher, target, token);
+        foreach (var notice in new[] { "LICENSE", "NOTICE.md" })
+        {
+            var src = Paths.Child(repository, notice);
+            if (File.Exists(src) && !File.Exists(Paths.Child(outLauncher, notice)))
+                File.Copy(src, Paths.Child(outLauncher, notice), overwrite: true);
+        }
+
+        if (!string.IsNullOrWhiteSpace(stagedToolsDir) && Directory.Exists(stagedToolsDir))
+        {
+            var outTools = Paths.Child(pkgRoot, "tools");
+            Directory.CreateDirectory(outTools);
+            foreach (var file in Directory.EnumerateFiles(stagedToolsDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                token.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(file);
+                if (name.EndsWith("-src.tar.xz", StringComparison.OrdinalIgnoreCase)) continue;
+                File.Copy(file, Paths.Child(outTools, name), overwrite: true);
+            }
+        }
+
+        var manifest = new PortableUpdateManifest(1, tag, target.ToString(), revision);
+        File.WriteAllText(
+            Paths.Child(pkgRoot, LauncherReleaseManifestFileName),
+            JsonSerializer.Serialize(manifest, JsonOptions) + "\n",
+            new UTF8Encoding(false));
+
+        if (linux && !OperatingSystem.IsWindows())
+        {
+            var chmod = Paths.FindExecutable("chmod") ?? "chmod";
+            var launcherExe = Paths.Child(outLauncher, "LibertyVRLauncher");
+            if (File.Exists(launcherExe))
+                await runner.Run(chmod, ["+x", launcherExe], showOutput: false, token: token);
+        }
+
+        var finalArchive = Path.Combine(outputDir, archiveFileName);
+        var finalSha256 = finalArchive + ".sha256";
+        if (File.Exists(finalArchive) || File.Exists(finalSha256))
+            throw new IOException("Release Launcher archive already exists: " + finalArchive);
+
+        var launcherName = linux ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
+        string[] requiredEntries =
+        [
+            $"{LauncherReleaseFolderName}/launcher/{launcherName}",
+            $"{LauncherReleaseFolderName}/{LauncherReleaseManifestFileName}"
+        ];
+
+        Directory.CreateDirectory(outputDir);
+        var stageArchive = Paths.Child(stagingDir, archiveFileName);
+        log.Write($"Creating Launcher update archive {archiveFileName}...");
+        if (linux)
+        {
+            var tar = Paths.FindExecutable("tar") ?? throw new IOException("Install tar to create the Linux Launcher archive.");
+            await runner.Run(tar, ["-czf", stageArchive, "-C", pkgParent, LauncherReleaseFolderName], token: token);
+            var listing = await runner.Run(tar, ["-tf", stageArchive], showOutput: false, token: token);
+            var entries = listing.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Trim().TrimEnd('\r').TrimStart('.', '/'))
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var required in requiredEntries)
+                if (!entries.Contains(required))
+                    throw new InvalidDataException("The Launcher archive is missing an expected entry: " + required);
+        }
+        else
+        {
+            ZipFile.CreateFromDirectory(pkgRoot, stageArchive, CompressionLevel.Optimal, includeBaseDirectory: true);
+            using var zip = ZipFile.OpenRead(stageArchive);
+            var entries = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
+            foreach (var required in requiredEntries)
+                if (!entries.Contains(required))
+                    throw new InvalidDataException("The Launcher archive is missing an expected entry: " + required);
+        }
+
+        var sha256 = Digests.Sha256(stageArchive).ToLowerInvariant();
+        var tempArchive = Path.Combine(outputDir, $".{archiveFileName}.{Guid.NewGuid():N}.tmp");
+        var tempSha = Path.Combine(outputDir, $".{archiveFileName}.sha256.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.Copy(stageArchive, tempArchive, overwrite: true);
+            if (!Digests.Sha256(tempArchive).ToLowerInvariant().Equals(sha256, StringComparison.Ordinal))
+                throw new IOException("Launcher archive checksum changed while copying.");
+            File.WriteAllText(tempSha, ReleaseInstallers.FormatSha256Line(sha256, archiveFileName), Encoding.ASCII);
+            File.Move(tempArchive, finalArchive, overwrite: false);
+            File.Move(tempSha, finalSha256, overwrite: false);
+        }
+        finally
+        {
+            if (File.Exists(tempArchive)) File.Delete(tempArchive);
+            if (File.Exists(tempSha)) File.Delete(tempSha);
+        }
+
+        ReleaseInstallers.VerifySha256File(finalArchive, finalSha256);
+        return new(target, finalArchive, finalSha256, sha256,
+            LauncherArchivePath: finalArchive, LauncherSha256Path: finalSha256, LauncherSha256: sha256);
+    }
+
+    /// <summary>
+    /// Queries GitHub Releases for decoupled Setup &amp; Launcher releases (launcher-v1.0.0+).
+    /// </summary>
+    public static async Task<IReadOnlyList<LauncherReleaseOption>> FetchLauncherReleasesAsync(
+        string currentLauncherTag,
+        GameTarget target,
+        CancellationToken token = default)
+    {
+        var results = new List<LauncherReleaseOption>();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            using var client = new HttpClient();
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("LibertyCityVR-Launcher/1.0");
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            using var response = await client.GetAsync(ReleasesApiUrl, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+                return results;
+
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return results;
+
+            foreach (var rel in doc.RootElement.EnumerateArray())
+            {
+                if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean()) continue;
+                var tag = rel.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() : null;
+                if (string.IsNullOrWhiteSpace(tag) || !ReleaseUpdateChecker.IsLauncherReleaseTag(tag)) continue;
+
+                var displayVer = ReleaseUpdateChecker.FormatLauncherDisplayVersion(tag);
+                var title = rel.TryGetProperty("name", out var nameProp) && !string.IsNullOrWhiteSpace(nameProp.GetString())
+                    ? nameProp.GetString()!
+                    : $"Liberty City VR Launcher {displayVer}";
+                var htmlUrl = rel.TryGetProperty("html_url", out var urlProp) && !string.IsNullOrWhiteSpace(urlProp.GetString())
+                    ? urlProp.GetString()!
+                    : ReleaseUpdateChecker.AllReleasesUrl;
+
+                var expectedArchive = ReleaseInstallers.LauncherArchiveName(tag, target);
+                var expectedSetup = ReleaseInstallers.SetupExecutableName(tag, target);
+                var assetsByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (rel.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assetsProp.EnumerateArray())
+                    {
+                        var name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
+                        var url = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(url) &&
+                            Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme == Uri.UriSchemeHttps)
+                        {
+                            assetsByName[name] = url;
+                        }
+                    }
+                }
+
+                assetsByName.TryGetValue(expectedArchive, out var archiveUrl);
+                assetsByName.TryGetValue(expectedArchive + ".sha256", out var shaUrl);
+                assetsByName.TryGetValue(expectedSetup, out var setupUrl);
+
+                results.Add(new LauncherReleaseOption(
+                    Tag: tag,
+                    DisplayVersion: displayVer,
+                    Title: title,
+                    ReleaseUrl: htmlUrl,
+                    ArchiveName: expectedArchive,
+                    ArchiveUrl: archiveUrl,
+                    Sha256Url: shaUrl,
+                    SetupUrl: setupUrl,
+                    IsNewer: ReleaseUpdateChecker.IsLauncherNewer(tag, currentLauncherTag)));
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or JsonException)
+        {
+            return results;
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Downloads and applies a decoupled Launcher self-update archive (launcher-v1.0.0+) to an Installed
+    /// Launcher without modifying pcvr/, standalone/, launcher/config/, launcher/logs/, or launcher/port-files/.
+    /// </summary>
+    public static async Task<PortableUpdateApplyResult> DownloadAndApplyLauncherUpdateAsync(
+        ResolvedLauncherProfile profile,
+        LauncherReleaseOption release,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token,
+        bool applyLauncherImmediately = false)
+    {
+        if (!profile.IsInstalled || string.IsNullOrWhiteSpace(profile.InstallRoot))
+            throw new InvalidOperationException("Decoupled Launcher self-update is only available in Installed Launcher mode.");
+        if (!ReleaseUpdateChecker.IsLauncherReleaseTag(release.Tag))
+            throw new InvalidDataException($"Launcher release {release.Tag} is below the minimum supported Launcher tag ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}).");
+        if (string.IsNullOrWhiteSpace(release.ArchiveUrl) || string.IsNullOrWhiteSpace(release.Sha256Url))
+            throw new IOException($"Launcher release {release.DisplayVersion} does not publish a downloadable Launcher update archive with a .sha256 checksum. Download the Setup executable from GitHub Releases instead.");
+
+        var installRoot = profile.InstallRoot;
+        var scratch = Paths.Child(installRoot, "tools/.launcher-update-download-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            var archivePath = Paths.Child(scratch, release.ArchiveName);
+            var shaPath = archivePath + ".sha256";
+            log.Write($"Downloading checksum {Path.GetFileName(shaPath)}…");
+            await Toolchain.DownloadFile(release.Sha256Url, shaPath, log, token);
+            log.Write($"Downloading {release.ArchiveName}…");
+            await Toolchain.DownloadFile(release.ArchiveUrl, archivePath, log, token);
+            log.Write("Verifying Launcher archive SHA-256 checksum…");
+            ReleaseInstallers.VerifySha256File(archivePath, shaPath);
+
+            return await ApplyLauncherUpdateFromArchiveAsync(
+                installRoot,
+                profile.DesktopTarget,
+                archivePath,
+                shaPath,
+                release.Tag,
+                runner,
+                log,
+                token,
+                applyLauncherImmediately,
+                initialTarget: profile.InitialTarget);
+        }
+        finally
+        {
+            if (Directory.Exists(scratch))
+            {
+                try { Directory.Delete(scratch, recursive: true); } catch (IOException) { }
+            }
+        }
+    }
+
+    public static async Task<PortableUpdateApplyResult> ApplyLauncherUpdateFromArchiveAsync(
+        string installRoot,
+        GameTarget target,
+        string archivePath,
+        string sha256Path,
+        string tag,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token,
+        bool applyLauncherImmediately = false,
+        string? initialTarget = null)
+    {
+        Paths.NoLinks(installRoot);
+        if (!ReleaseUpdateChecker.IsLauncherReleaseTag(tag))
+            throw new InvalidDataException($"Launcher release {tag} is below the minimum supported Launcher tag ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}).");
+        ReleaseInstallers.VerifySha256File(archivePath, sha256Path);
+
+        var liveLauncher = Paths.Child(installRoot, "launcher");
+        var work = Paths.Child(installRoot, "tools/.launcher-apply-" + Guid.NewGuid().ToString("N"));
+        var extractDir = Paths.Child(work, "extracted");
+        Directory.CreateDirectory(extractDir);
+
+        try
+        {
+            log.Write("Extracting verified Launcher update archive…");
+            await ExtractArchiveAsync(archivePath, extractDir, runner, token);
+
+            var root = Paths.Child(extractDir, LauncherReleaseFolderName);
+            var extractedLauncher = Paths.Child(root, "launcher");
+            var extractedTools = Paths.Child(root, "tools");
+            var exeName = target == GameTarget.LinuxPcvr ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
+            if (!Directory.Exists(extractedLauncher) || !File.Exists(Path.Combine(extractedLauncher, exeName)))
+                throw new InvalidDataException("Launcher update archive is missing the LibertyVRLauncher runtime.");
+
+            if (Directory.Exists(extractedTools))
+            {
+                var bundledDest = Paths.Child(installRoot, "tools/bundled");
+                Directory.CreateDirectory(bundledDest);
+                foreach (var file in Directory.EnumerateFiles(extractedTools, "*", SearchOption.TopDirectoryOnly))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(file);
+                    if (name.EndsWith("-src.tar.xz", StringComparison.OrdinalIgnoreCase)) continue;
+                    File.Copy(file, Paths.Child(bundledDest, name), overwrite: true);
+                }
+            }
+
+            var pendingDir = Paths.Child(installRoot, "tools/.pending-launcher-update-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(pendingDir);
+            LauncherProfiles.CopyLauncherRuntime(extractedLauncher, pendingDir, target, token);
+
+            // Preserve existing launcher/config, launcher/logs, and launcher/port-files across Launcher updates.
+            foreach (var preserved in new[] { "config", "logs", "port-files" })
+            {
+                var existing = Path.Combine(liveLauncher, preserved);
+                if (Directory.Exists(existing))
+                    Paths.CopyTree(existing, Paths.Child(pendingDir, preserved), token);
+            }
+
+            var updatedProfile = new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.Installed),
+                InstallRoot = "..",
+                Target = target.ToString(),
+                InitialTarget = initialTarget,
+                Workplace = "../tools",
+                InstalledTag = ReleaseUpdateChecker.FormatLauncherTag(tag),
+                ToolsDirectory = "../tools/bundled",
+                PortFilesDirectory = "port-files"
+            };
+            LauncherProfiles.Write(Paths.Child(pendingDir, LauncherProfile.FileName), updatedProfile);
+
+            if (applyLauncherImmediately)
+            {
+                var prevLauncher = Paths.Child(work, "previous-launcher");
+                if (Directory.Exists(liveLauncher)) Directory.Move(liveLauncher, prevLauncher);
+                try
+                {
+                    Directory.Move(pendingDir, liveLauncher);
+                }
+                catch
+                {
+                    if (!Directory.Exists(liveLauncher) && Directory.Exists(prevLauncher))
+                        Directory.Move(prevLauncher, liveLauncher);
+                    throw;
+                }
+                LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", target, "LAUNCHER");
+                log.Write($"Updated Liberty City VR Launcher to {ReleaseUpdateChecker.FormatLauncherDisplayVersion(tag)}.");
+                return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: false, LauncherHandoffScheduled: false, HandoffStagedLauncherDir: null);
+            }
+
+            LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", target, "LAUNCHER");
+            log.Write($"Prepared Launcher update to {ReleaseUpdateChecker.FormatLauncherDisplayVersion(tag)}; restarting to apply.");
+            return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: false, LauncherHandoffScheduled: true, HandoffStagedLauncherDir: pendingDir);
+        }
+        finally
+        {
+            if (Directory.Exists(work))
+            {
+                try { Directory.Delete(work, recursive: true); } catch (IOException) { }
+            }
+        }
     }
 
     /// <summary>
@@ -508,9 +896,13 @@ public static class PcvrPortableUpdater
             var layout = ResolveExtractedLayout(extractDir, target);
             var tag = !string.IsNullOrWhiteSpace(tagOverride)
                 ? tagOverride.Trim()
-                : layout.ManifestTag ?? profile.InstalledTag ?? LauncherProfiles.GetEmbeddedBuildVersion();
+                : layout.ManifestTag ?? LauncherProfiles.GetEmbeddedBuildVersion();
             if (!tag.StartsWith('v') && !tag.StartsWith('V'))
                 tag = "v" + tag;
+
+            var currentLauncherVer = profile.InstalledTag ?? LauncherProfiles.GetEmbeddedLauncherTag();
+            if (!ReleaseUpdateChecker.MeetsMinLauncherVersion(currentLauncherVer, layout.MinLauncherVersion))
+                throw new InvalidDataException($"Liberty City VR {tag} requires Launcher {ReleaseUpdateChecker.FormatLauncherDisplayVersion(layout.MinLauncherVersion)} or newer (installed: {ReleaseUpdateChecker.FormatLauncherDisplayVersion(currentLauncherVer)}). Update the Launcher first in Version & Update.");
 
             Directory.CreateDirectory(Paths.Child(installRoot, "pcvr"));
             Directory.CreateDirectory(pcvr.Data);
@@ -894,6 +1286,15 @@ public static class PcvrPortableUpdater
             var layout = ResolveExtractedLayout(extractDir, target);
             var appUpdated = false;
 
+            if (installedMode)
+            {
+                var currentLauncherVer = File.Exists(Path.Combine(liveLauncher, LauncherProfile.FileName))
+                    ? (LauncherProfiles.Load(liveLauncher).InstalledTag ?? LauncherProfiles.GetEmbeddedLauncherTag())
+                    : LauncherProfiles.GetEmbeddedLauncherTag();
+                if (!ReleaseUpdateChecker.MeetsMinLauncherVersion(currentLauncherVer, layout.MinLauncherVersion))
+                    throw new InvalidDataException($"Liberty City VR {tag} requires Launcher {ReleaseUpdateChecker.FormatLauncherDisplayVersion(layout.MinLauncherVersion)} or newer (installed: {ReleaseUpdateChecker.FormatLauncherDisplayVersion(currentLauncherVer)}). Update the Launcher first in Version & Update.");
+            }
+
             if (hasExistingPcvrApp)
             {
                 // Stage & validate incoming app/
@@ -920,6 +1321,32 @@ public static class PcvrPortableUpdater
                 }
                 appUpdated = true;
 
+                // Refresh launcher/port-files/ in Installed mode so future PCVR variant installs use the updated game's port assets.
+                if (installedMode)
+                {
+                    var launcherPortFiles = Paths.Child(installRoot, "launcher/port-files");
+                    if (layout.PortFilesRoot is not null && Directory.Exists(layout.PortFilesRoot))
+                    {
+                        if (Directory.Exists(launcherPortFiles)) Directory.Delete(launcherPortFiles, recursive: true);
+                        Paths.CopyTree(layout.PortFilesRoot, launcherPortFiles, token);
+                    }
+                    else if (layout.PortOverlayDir is not null && Directory.Exists(layout.PortOverlayDir))
+                    {
+                        Paths.CopyTree(layout.PortOverlayDir, Paths.Child(launcherPortFiles, "overlay/gamefiles"), token);
+                    }
+                    if (layout.VehiclePlacementsBaselinePath is not null && File.Exists(layout.VehiclePlacementsBaselinePath))
+                    {
+                        var destBaseline = Paths.Child(launcherPortFiles, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
+                        Directory.CreateDirectory(Path.GetDirectoryName(destBaseline)!);
+                        File.Copy(layout.VehiclePlacementsBaselinePath, destBaseline, overwrite: true);
+                    }
+                    if (layout.PortAssetsManifestPath is not null && File.Exists(layout.PortAssetsManifestPath))
+                    {
+                        Directory.CreateDirectory(launcherPortFiles);
+                        File.Copy(layout.PortAssetsManifestPath, Paths.Child(launcherPortFiles, PortablePortAssets.Manifest), overwrite: true);
+                    }
+                }
+
                 // Non-destructively refresh port overlay files inside existing variants (if present)
                 if (layout.PortOverlayDir is not null && Directory.Exists(liveData))
                 {
@@ -934,6 +1361,17 @@ public static class PcvrPortableUpdater
                         log.Write("Note: skipped optional port overlay refresh (" + ex.Message + ").");
                     }
                 }
+            }
+
+            // In decoupled Installed mode, game releases update PCVR binaries & port-files only;
+            // Launcher updates come exclusively from decoupled launcher-v* releases so switching
+            // game versions never overwrites or downgrades the Launcher.
+            if (installedMode)
+            {
+                if (!appUpdated)
+                    throw new IOException("PCVR is not installed yet. Install PCVR from the Windows/Linux PCVR home screen first.");
+                log.Write($"Updated Liberty City VR PCVR to {tag} (Launcher untouched).");
+                return new PortableUpdateApplyResult(tag, installRoot, AppUpdated: true, LauncherHandoffScheduled: false, HandoffStagedLauncherDir: null);
             }
 
             // Update tools/bundled/ in Installed mode if updated tools are present in the archive.
@@ -1043,7 +1481,8 @@ public static class PcvrPortableUpdater
         string? PortOverlayDir,
         string? PortAssetsManifestPath,
         string? VehiclePlacementsBaselinePath,
-        string? ManifestTag);
+        string? ManifestTag,
+        string? MinLauncherVersion);
 
     private static async Task ExtractArchiveAsync(string archivePath, string extractDir, ICommandRunner runner, CancellationToken token)
     {
@@ -1080,20 +1519,26 @@ public static class PcvrPortableUpdater
 
             var extractedApp = Paths.Child(structuredRoot, "app");
             var extractedLauncher = Paths.Child(structuredRoot, "launcher");
-            var portRoot = Paths.Child(extractedLauncher, "port-files");
+            // Support both lean decoupled game archives (<root>/port-files/) and combined archives (<root>/launcher/port-files/).
+            var rootPortFiles = Paths.Child(structuredRoot, "port-files");
+            var launcherPortFiles = Paths.Child(extractedLauncher, "port-files");
+            var portRoot = Directory.Exists(rootPortFiles) ? rootPortFiles : launcherPortFiles;
             var overlayDir = Paths.Child(portRoot, "overlay/gamefiles");
             var manifestAsset = Paths.Child(portRoot, PortablePortAssets.Manifest);
             var baselineAsset = Paths.Child(portRoot, "overlay/android/app/src/main/assets/vehicle_placements.bundled.ini");
             var toolsDir = Paths.Child(extractedLauncher, "tools");
 
             string? manifestTag = null;
+            string? minLauncherVersion = null;
             foreach (var manifestFile in new[] { PcvrReleaseManifestFileName, ManifestFileName })
             {
                 var candidate = Path.Combine(structuredRoot, manifestFile);
                 if (!File.Exists(candidate)) continue;
                 try
                 {
-                    manifestTag = JsonSerializer.Deserialize<PortableUpdateManifest>(File.ReadAllText(candidate), JsonOptions)?.Tag;
+                    var parsedManifest = JsonSerializer.Deserialize<PortableUpdateManifest>(File.ReadAllText(candidate), JsonOptions);
+                    manifestTag = parsedManifest?.Tag;
+                    minLauncherVersion = parsedManifest?.MinLauncherVersion;
                     if (!string.IsNullOrWhiteSpace(manifestTag)) break;
                 }
                 catch (JsonException) { }
@@ -1107,7 +1552,8 @@ public static class PcvrPortableUpdater
                 PortOverlayDir: Directory.Exists(overlayDir) ? overlayDir : null,
                 PortAssetsManifestPath: File.Exists(manifestAsset) ? manifestAsset : null,
                 VehiclePlacementsBaselinePath: File.Exists(baselineAsset) ? baselineAsset : null,
-                ManifestTag: manifestTag);
+                ManifestTag: manifestTag,
+                MinLauncherVersion: minLauncherVersion);
         }
 
         if (Directory.Exists(fullRoot))
@@ -1126,7 +1572,8 @@ public static class PcvrPortableUpdater
                 PortOverlayDir: Directory.Exists(overlayDir) ? overlayDir : null,
                 PortAssetsManifestPath: File.Exists(manifestAsset) ? manifestAsset : null,
                 VehiclePlacementsBaselinePath: File.Exists(baselineAsset) ? baselineAsset : null,
-                ManifestTag: null);
+                ManifestTag: null,
+                MinLauncherVersion: null);
         }
 
         throw new InvalidDataException("Unrecognized PCVR release archive layout.");

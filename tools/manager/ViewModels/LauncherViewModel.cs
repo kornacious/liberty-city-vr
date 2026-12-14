@@ -33,6 +33,7 @@ public sealed class LauncherViewModel : ObservableObject
     private ManagerSettings draft;
 
     private IReadOnlyList<PortableReleaseOption> portableReleases = [];
+    private IReadOnlyList<LauncherReleaseOption> launcherReleases = [];
     private string? portableUpdateError;
 
     private LauncherViewMode viewMode = LauncherViewMode.Home;
@@ -261,15 +262,39 @@ public sealed class LauncherViewModel : ObservableObject
         !string.IsNullOrWhiteSpace(settings.Repository) &&
         (Directory.Exists(Path.Combine(settings.Repository, ".git")) || File.Exists(Path.Combine(settings.Repository, ".git")));
 
+    public string CurrentLauncherTag
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(profile.InstalledTag) &&
+                ReleaseUpdateChecker.IsLauncherReleaseTag(profile.InstalledTag))
+                return ReleaseUpdateChecker.FormatLauncherTag(profile.InstalledTag);
+            return LauncherProfiles.GetEmbeddedLauncherTag();
+        }
+    }
+
+    public string CurrentLauncherDisplayVersion =>
+        ReleaseUpdateChecker.FormatLauncherDisplayVersion(CurrentLauncherTag);
+
+    public string? InstalledPcvrGameTag =>
+        profile.PortablePcvrPaths is { } p && Directory.Exists(p.Install)
+            ? ReadInstalledPcvrTag(p.Install)
+            : null;
+
+    public string? InstalledStandaloneSourceTag =>
+        profile.StandalonePaths is { } sp
+            ? ReleaseSourceManager.ReadInstalledSourceTag(sp)
+            : null;
+
     public string CurrentVersionTag
     {
         get
         {
+            if (IsInstalled)
+                return CurrentLauncherDisplayVersion;
             string raw;
             if (!string.IsNullOrWhiteSpace(profile.InstalledTag))
                 raw = profile.InstalledTag!;
-            else if (IsInstalled)
-                raw = LauncherProfiles.GetEmbeddedBuildVersion();
             else if (Paths.IsRepository(settings.Repository))
                 raw = ReleaseInstallers.DefaultReleaseTag(settings.Repository);
             else
@@ -294,7 +319,7 @@ public sealed class LauncherViewModel : ObservableObject
 
     public string SidebarFooterText =>
         IsInstalled
-            ? $"Liberty City VR · {CurrentVersionTag}"
+            ? $"Launcher · {CurrentLauncherDisplayVersion}"
             : IsPcvrPortable
                 ? $"Portable PCVR · {CurrentVersionTag}"
                 : IsStandaloneOnly
@@ -307,6 +332,12 @@ public sealed class LauncherViewModel : ObservableObject
     {
         get => portableReleases;
         set => SetProperty(ref portableReleases, value);
+    }
+
+    public IReadOnlyList<LauncherReleaseOption> LauncherReleases
+    {
+        get => launcherReleases;
+        set => SetProperty(ref launcherReleases, value);
     }
 
     public string? PortableUpdateError
@@ -840,12 +871,26 @@ public sealed class LauncherViewModel : ObservableObject
     }
 
     public bool HasAvailableUpdate() =>
-        IsReleaseManaged
-            ? portableReleases.Any(r => r.IsNewer)
-            : updateOverview is { HasUpdateForSelectedChannel: true };
+        IsInstalled
+            ? launcherReleases.Any(r => r.IsNewer) || portableReleases.Any(r => r.IsNewer)
+            : IsReleaseManaged
+                ? portableReleases.Any(r => r.IsNewer)
+                : updateOverview is { HasUpdateForSelectedChannel: true };
 
     public string? AvailableUpdateBannerText()
     {
+        if (IsInstalled)
+        {
+            var newerLauncher = launcherReleases.FirstOrDefault(r => r.IsNewer);
+            var newerGame = portableReleases.FirstOrDefault(r => r.IsNewer);
+            if (newerLauncher is not null && newerGame is not null)
+                return $"Updates: Launcher {newerLauncher.DisplayVersion} & Game {newerGame.Tag}";
+            if (newerLauncher is not null)
+                return $"Launcher update available: {newerLauncher.DisplayVersion}";
+            if (newerGame is not null)
+                return $"Game update available: {newerGame.Tag}";
+            return null;
+        }
         if (IsReleaseManaged)
         {
             var latest = portableReleases.FirstOrDefault(r => r.IsNewer);

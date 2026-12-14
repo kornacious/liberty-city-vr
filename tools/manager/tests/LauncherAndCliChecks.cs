@@ -175,26 +175,29 @@ internal static class LauncherAndCliChecks
             return Task.CompletedTask;
         });
 
-        await test("ReleaseUpdateChecker and RepoUpdater enforce v0.9.13 minimum tag floor and safe git switching", async () =>
+        await test("ReleaseUpdateChecker and RepoUpdater enforce v0.9.14 minimum tag floor and safe git switching", async () =>
         {
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.13"));
             Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.12"));
             Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.11"));
             Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.10"));
             Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("0.9.0"));
-            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.13"));
+            Require(!ReleaseUpdateChecker.IsLauncherEligibleTag("launcher-v1.0.0"));
             Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.14"));
+            Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v0.9.15"));
             Require(ReleaseUpdateChecker.IsLauncherEligibleTag("v1.0.0"));
 
             const string lsRemote = """
                 1111111111111111111111111111111111111111	refs/tags/v0.9.11
-                2222222222222222222222222222222222222222	refs/tags/v0.9.12
-                3333333333333333333333333333333333333333	refs/tags/v0.9.13
-                4444444444444444444444444444444444444444	refs/tags/v0.9.14
+                2222222222222222222222222222222222222222	refs/tags/v0.9.13
+                3333333333333333333333333333333333333333	refs/tags/v0.9.14
+                4444444444444444444444444444444444444444	refs/tags/v0.9.15
+                5555555555555555555555555555555555555555	refs/tags/launcher-v1.0.0
                 """;
             var parsed = RepoUpdater.ParseEligibleLsRemoteTags(lsRemote);
             Require(parsed.Count == 2);
-            Require(parsed[0].Tag == "v0.9.14");
-            Require(parsed[1].Tag == "v0.9.13");
+            Require(parsed[0].Tag == "v0.9.15");
+            Require(parsed[1].Tag == "v0.9.14");
 
             // End-to-end local bare Git repository test for tag checkout + bleeding edge HEAD + floor guard.
             using var log = new PrivateLog();
@@ -210,29 +213,29 @@ internal static class LauncherAndCliChecks
             async Task SeedGit(params string[] a) => await runner.Run("git", new[] { "-C", seed }.Concat(a), showOutput: false);
             async Task CommitSeed(string msg) => await SeedGit("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", msg);
 
-            // Commit 1: v0.9.12 (below v0.9.13 minimum floor)
+            // Commit 1: v0.9.13 (below v0.9.14 minimum floor)
             Directory.CreateDirectory(Path.Combine(seed, "overlay/android/app"));
             Directory.CreateDirectory(Path.Combine(seed, "patches"));
             Directory.CreateDirectory(Path.Combine(seed, "tools/manager"));
             Directory.CreateDirectory(Path.Combine(seed, "tools/cli"));
-            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=912\nVERSION_NAME=0.9.12\n");
-            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 912\n");
-            File.WriteAllText(Path.Combine(seed, "tools/cli/LibertyCli.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyVRLauncher.csproj"), "<Project />");
-            await SeedGit("add", ".");
-            await CommitSeed("v0.9.12");
-            await SeedGit("tag", "v0.9.12");
-
-            // Commit 2: v0.9.13 (minimum eligible release)
             File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=913\nVERSION_NAME=0.9.13\n");
             File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 913\n");
+            File.WriteAllText(Path.Combine(seed, "tools/cli/LibertyCli.csproj"), "<Project />");
+            File.WriteAllText(Path.Combine(seed, "tools/manager/LibertyVRLauncher.csproj"), "<Project />");
             await SeedGit("add", ".");
             await CommitSeed("v0.9.13");
             await SeedGit("tag", "v0.9.13");
 
-            // Commit 3: main HEAD (bleeding edge)
+            // Commit 2: v0.9.14 (minimum eligible release)
             File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=914\nVERSION_NAME=0.9.14\n");
             File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 914\n");
+            await SeedGit("add", ".");
+            await CommitSeed("v0.9.14");
+            await SeedGit("tag", "v0.9.14");
+
+            // Commit 3: main HEAD (bleeding edge)
+            File.WriteAllText(Path.Combine(seed, "overlay/VERSION"), "VERSION_CODE=915\nVERSION_NAME=0.9.15\n");
+            File.WriteAllText(Path.Combine(seed, "overlay/android/app/build.gradle.kts"), "versionCode = 915\n");
             await SeedGit("add", ".");
             await CommitSeed("bleeding edge");
             await SeedGit("push", "-q", bare, "main", "--tags");
@@ -242,24 +245,24 @@ internal static class LauncherAndCliChecks
             var updater = new RepoUpdater(settings, runner, log);
 
             var overview = await updater.FetchOverviewAsync(default, queryRemote: true, remoteUrl: bare);
-            Require(overview.EligibleTags.Count == 1 && overview.EligibleTags[0].Tag == "v0.9.13");
+            Require(overview.EligibleTags.Count == 1 && overview.EligibleTags[0].Tag == "v0.9.14");
             Require(overview.BleedingEdge is not null);
 
-            // Reject pre-v0.9.13 rollback
+            // Reject pre-v0.9.14 rollback
             var rejectedOld = false;
-            try { await updater.UpdateRepositoryAsync(new(false, "v0.9.12"), default, remoteUrl: bare); }
+            try { await updater.UpdateRepositoryAsync(new(false, "v0.9.13"), default, remoteUrl: bare); }
             catch (InvalidDataException) { rejectedOld = true; }
             Require(rejectedOld);
 
-            // Switch to v0.9.13 tag (detached)
-            await updater.UpdateRepositoryAsync(new(false, "v0.9.13"), default, remoteUrl: bare);
+            // Switch to v0.9.14 tag (detached)
+            await updater.UpdateRepositoryAsync(new(false, "v0.9.14"), default, remoteUrl: bare);
             var tagVer = File.ReadAllText(Path.Combine(client, "overlay/VERSION"));
-            Require(tagVer.Contains("913"));
+            Require(tagVer.Contains("914"));
 
             // Switch back to Bleeding Edge (main HEAD)
             await updater.UpdateRepositoryAsync(new(true, null), default, remoteUrl: bare);
             var headVer = File.ReadAllText(Path.Combine(client, "overlay/VERSION"));
-            Require(headVer.Contains("914"));
+            Require(headVer.Contains("915"));
         });
 
         await test("SaveArchive exports/imports partial and full ZIP sets and detects occupied slot conflicts", () =>
@@ -655,7 +658,11 @@ internal static class LauncherAndCliChecks
             // CLI create-installers update-archive flags
             var baseSettings = new ManagerSettings { Repository = ManagerSettings.FindRepository(), Workplace = Path.Combine(root, "cli-upd-work") };
             var (updOnly, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--update-only"], baseSettings);
-            Require(updOnly.ReleaseUpdateOnly && updOnly.ReleaseIncludeUpdateArchive);
+            Require(updOnly.ReleaseUpdateOnly && updOnly.ReleaseIncludeUpdateArchive && !updOnly.ReleaseLauncherOnly);
+            var (pcvrOnly, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--pcvr", "--tag", "v0.9.14"], baseSettings);
+            Require(pcvrOnly.ReleaseUpdateOnly && !pcvrOnly.ReleaseLauncherOnly && pcvrOnly.ReleaseTag == "v0.9.14");
+            var (launcherOnly, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--launcher", "--tag", "launcher-v1.0.0"], baseSettings);
+            Require(launcherOnly.ReleaseLauncherOnly && !launcherOnly.ReleaseUpdateOnly && launcherOnly.ReleaseTag == "launcher-v1.0.0");
             var (noUpd, _) = CliRunner.ParseCreateInstallersArgs(["--windows", "--no-update-archive"], baseSettings);
             Require(!noUpd.ReleaseUpdateOnly && !noUpd.ReleaseIncludeUpdateArchive);
 
