@@ -414,6 +414,8 @@ void setClassicFoliageCutoutEnabled(bool32 enabled);
 bool32 getClassicFoliageCutoutEnabled(void);
 void setAutoLodEnabled(bool32 enabled);
 bool32 getAutoLodEnabled(void);
+void setBindlessWorldEnabled(bool32 enabled);
+bool32 getBindlessWorldEnabled(void);
 
 // True only when the most recent DEVICEOPEN failed while creating one of the
 // full-resolution colour/depth targets or its framebuffer. This lets the

@@ -162,6 +162,11 @@ void TriggerWeaponHaptic(int hand, float strength);
 void TriggerHapticPulse(int hand, float amplitude, float frequencyHz, float durationMs);
 // Localized haptic pulse (0=main, 1=trigger, 2=thumb on Meta Touch Pro; falls back to main).
 void TriggerLocalizedHapticPulse(int hand, int location, float amplitude, float frequencyHz, float durationMs);
+// Procedural PCM haptics via XR_FB_haptic_pcm (when supported) + profile event dispatch.
+bool IsHapticPcmSupported(void);
+void TriggerHapticPcm(int hand, const float *samples, unsigned int sampleCount,
+                      float sampleRate, bool append = false);
+void TriggerHapticEvent(int hand, int eventId, float intensityScale = 1.0f);
 // Section 3 input, southpaw, grip-toggle, and haptic strength controls.
 float VrStickDeadzone(void);
 float VrStickResponseCurve(void);

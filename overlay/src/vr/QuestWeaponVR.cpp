@@ -1205,12 +1205,8 @@ UpdateManualReloadInput(bool blocked)
 		if(reload.movedAwayFromSpot && now-reload.grabbedAt >= 150U &&
 		   (heldMatrix.GetPosition()-socketPosition).Magnitude() <= 0.115f){
 			reload.requested = true;
-			{
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_WEAPON_RELOAD);
-				androidgame::TriggerHapticPulse(weaponHand, p.amplitude, p.frequencyHz, p.durationMs);
-				androidgame::TriggerHapticPulse(magazineHand, p.amplitude * 0.85f, p.frequencyHz, p.durationMs);
-			}
+			androidgame::TriggerHapticEvent(weaponHand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 1.0f);
+			androidgame::TriggerHapticEvent(magazineHand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 0.85f);
 			QUEST_WEAPON_LOG("[weapons] reload inserted hand=%d slot=%d",
 				weaponHand, reload.slot);
 		}
@@ -1254,11 +1250,7 @@ UpdateManualReloadInput(bool blocked)
 				reload.movedAwayFromSpot = false;
 				reload.grabbedAt = now;
 				gGripLatched[hand] = true;
-				{
-					const VrHapticProfiles::HapticPulse p =
-						VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 0.75f);
-					androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
-				}
+				androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 0.75f);
 				QUEST_WEAPON_LOG(
 					"[weapons] reload magazine grabbed hand=%d slot=%d",
 					hand, reload.slot);
@@ -1527,11 +1519,7 @@ UpdateHolsterInput(uint32 blockedHands)
 		    (pivot+expected)).Magnitude() <= 0.18f){
 			gSupportHand[primary] = support;
 			gGripLatched[support] = true;
-			{
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 0.75f);
-				androidgame::TriggerHapticPulse(support, p.amplitude, p.frequencyHz, p.durationMs);
-			}
+			androidgame::TriggerHapticEvent(support, VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 0.75f);
 		}
 	}
 
@@ -1611,9 +1599,7 @@ UpdateHolsterInput(uint32 blockedHands)
 			gHeldSlot[hand] = -1;
 			gHolsterSelection[hand] = -1;
 			if(returnToHolster){
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 0.85f);
-				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+				androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 0.85f);
 			}else
 				StartDroppedWeapon(hand, slot);
 		}
@@ -1641,11 +1627,7 @@ UpdateHolsterInput(uint32 blockedHands)
 			if(closestSlot >= 0){
 				GiveWeaponToHand(hand, closestSlot, closestCopy);
 				gGripLatched[hand] = true;
-				{
-					const VrHapticProfiles::HapticPulse p =
-						VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_HOLSTER_SNAP);
-					androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
-				}
+				androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 1.0f);
 			}
 		}
 		if(gGrip[hand] <= 0.30f)
@@ -3037,13 +3019,12 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 			VrHapticProfiles::ClassifyWeaponHaptic(weaponType);
 		const VrHapticProfiles::HapticPulse pulse =
 			VrHapticProfiles::GetHapticPulse(profileId);
-		androidgame::TriggerHapticPulse(hand, pulse.amplitude, pulse.frequencyHz, pulse.durationMs);
+		androidgame::TriggerHapticEvent(hand, profileId, 1.0f);
 		androidgame::TriggerLocalizedHapticPulse(hand, 1 /* HAPTIC_LOCATION_TRIGGER */,
 			pulse.amplitude * 0.7f, pulse.frequencyHz * 1.15f, pulse.durationMs * 0.65f);
 		const bool twoHanded = (hand >= 0 && hand < VR_HAND_COUNT && gSupportHand[hand] >= 0);
 		if(twoHanded){
-			androidgame::TriggerHapticPulse(gSupportHand[hand],
-				pulse.amplitude * 0.65f, pulse.frequencyHz * 0.9f, pulse.durationMs * 0.85f);
+			androidgame::TriggerHapticEvent(gSupportHand[hand], profileId, 0.65f);
 		}
 		if(hand >= 0 && hand < VR_HAND_COUNT && IsPhysicalGun(weaponType)){
 			float kickMeters = 0.014f;
@@ -3650,11 +3631,7 @@ ResolvePhysicalMeleeStrike(int hand, bool contact)
 	gMeleeMotion[hand].lastStrikeTime =
 		CTimer::GetTimeInMillisecondsNonClipped();
 	gMeleeMotion[hand].calmSince = 0;
-	{
-		const VrHapticProfiles::HapticPulse p =
-			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_WEAPON_MEDIUM, 0.95f);
-		androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
-	}
+	androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_WEAPON_MEDIUM, 0.95f);
 }
 
 int

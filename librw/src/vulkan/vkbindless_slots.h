@@ -112,5 +112,27 @@ private:
 	std::unordered_map<uint64_t, std::vector<OwnerSlot>> byOwner_;
 };
 
+// Default policy for enabling the bindless MDI static world path:
+// - Disabled on Android / Qualcomm Adreno GPUs (vendorID 0x5143), where
+//   fragment nonuniformEXT texture indexing triggers wavefront waterfalling
+//   (+3.15 ms measured on Quest 3 Adreno 740 vs. wave-uniform sampler2DArray).
+// - Disabled on CPU software rasterizers (VK_PHYSICAL_DEVICE_TYPE_CPU == 4)
+//   so CI Lavapipe probes stay fast and deterministic.
+// - Enabled by default on desktop discrete/integrated GPUs (NVIDIA/AMD/Intel).
+inline bool shouldDefaultEnableBindlessWorld(uint32_t vendorId,
+                                             uint32_t deviceType,
+                                             bool isAndroid)
+{
+	constexpr uint32_t kQualcommVendorId = 0x5143u;
+	constexpr uint32_t kVkPhysicalDeviceTypeCpu = 4u;
+	if(isAndroid)
+		return false;
+	if(vendorId == kQualcommVendorId)
+		return false;
+	if(deviceType == kVkPhysicalDeviceTypeCpu)
+		return false;
+	return true;
+}
+
 } // namespace vulkan
 } // namespace rw

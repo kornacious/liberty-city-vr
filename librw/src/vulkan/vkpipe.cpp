@@ -111,10 +111,11 @@ static bool32 gStaticSubmissionCacheEnabled;
 static bool32 gStaticMeshCullEnabled;
 static bool32 gStaticArrayBatchEnabled;
 static bool32 gCrossArrayBatchEnabled;
-// Opt-in only: real Quest 3 (Adreno 740) benchmarks showed nonuniformEXT
-// fragment bindless indexing triggers +3.15 ms wavefront waterfalling compared
-// to wave-uniform sampler2DArray (StaticArrayBatch / CrossArrayBatch).
-static bool32 gBindlessWorldEnabled = 0;
+// Default-enabled on desktop non-Adreno GPUs; default-disabled on Android and
+// Qualcomm Adreno GPUs where fragment nonuniformEXT indexing triggers +3.15 ms
+// wavefront waterfalling compared to wave-uniform sampler2DArray.
+// -1 = auto by GPU policy, 0 = forced off, 1 = forced on.
+static int gBindlessWorldOverride = -1;
 static bool32 gAutoLodEnabled = 1;
 constexpr uint32 kAutoLodMaxBuildsPerFrame = 2;
 static void ensureAutoLodIndices(InstanceDataHeader *header);
@@ -149,6 +150,25 @@ bool32 getStaticArrayBatchEnabled(void){return gStaticArrayBatchEnabled;}
 bool32 getCrossArrayBatchEnabled(void){return gCrossArrayBatchEnabled;}
 void setAutoLodEnabled(bool32 enabled){gAutoLodEnabled=enabled!=0;}
 bool32 getAutoLodEnabled(void){return gAutoLodEnabled;}
+void setBindlessWorldEnabled(bool32 enabled){
+	const int next = enabled ? 1 : 0;
+	if(gBindlessWorldOverride == next) return;
+	flushStaticInstances();
+	gBindlessWorldOverride = next;
+}
+bool32 getBindlessWorldEnabled(void){
+	if(gBindlessWorldOverride >= 0)
+		return gBindlessWorldOverride != 0 ? 1 : 0;
+#ifdef __ANDROID__
+	constexpr bool kIsAndroid = true;
+#else
+	constexpr bool kIsAndroid = false;
+#endif
+	return shouldDefaultEnableBindlessWorld(
+		gvk.deviceProperties.vendorID,
+		static_cast<uint32_t>(gvk.deviceProperties.deviceType),
+		kIsAndroid) ? 1 : 0;
+}
 void setCrossArrayBatchEnabled(bool32 enabled){
 	if(gCrossArrayBatchEnabled==(enabled!=0)) return;
 	flushStaticInstances();
@@ -2981,7 +3001,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		// Bindless Multi-Draw Indirect fast path for static opaque world meshes
 		// (supports both Classic PC and Original Xbox MatFX::DUAL lightmapped buildings
 		// with arbitrary texture sizes and zero per-draw descriptor binds).
-		const bool bindlessCandidate = gBindlessWorldEnabled && isBindlessWorldReady() && !mirrorOnly &&
+		const bool bindlessCandidate = getBindlessWorldEnabled() && isBindlessWorldReady() && !mirrorOnly &&
 			staticAtomic && gInstanceOwner.entityClass == 0 && gInstanceOwner.model >= 0 &&
 			gInstanceOwner.flags == 0 && gvk.firstPersonActive && !gvk.wristPanelOffscreen &&
 			!needsAuxCapture && !atomicNeedsWorldEffects && !DebugVisualization::MeshDebug() &&

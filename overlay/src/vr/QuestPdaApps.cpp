@@ -22,9 +22,14 @@ std::string WideToCleanAscii(const wchar *w, bool stripColorMarkers) {
 			out.push_back(' ');
 		} else if(ch >= 32 && ch < 127) {
 			out.push_back((char)ch);
-		} else if(ch >= 0xC0 && ch <= 0xFF) {
-			// Basic Latin-1 accented ASCII fold so 5x7 glyphs display cleanly
+		} else if(const char *folded = QuestPdaLayout::FoldLatin1ToAscii(ch)) {
+			out.append(folded);
+		} else if(ch == 0xA1u) {
+			out.push_back('!');
+		} else if(ch == 0xBFu) {
 			out.push_back('?');
+		} else if(ch == 0xB0u) {
+			out.push_back('o');
 		}
 	}
 	while(!out.empty() && out.back() == ' ') out.pop_back();

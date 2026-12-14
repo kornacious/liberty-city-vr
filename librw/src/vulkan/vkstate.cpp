@@ -1386,7 +1386,8 @@ stateInit(void)
 		}
 		if(ok){
 			gs.bindlessWorldReady = 1;
-			VKLOG("Bindless MDI static world path ready (multiDrawIndirect=%d, firstInstance=%d)",
+			VKLOG("Bindless MDI static world path ready (active=%d, multiDrawIndirect=%d, firstInstance=%d)",
+			      getBindlessWorldEnabled() ? 1 : 0,
 			      gvk.deviceFeatures.multiDrawIndirect ? 1 : 0,
 			      gvk.deviceFeatures.drawIndirectFirstInstance ? 1 : 0);
 		}

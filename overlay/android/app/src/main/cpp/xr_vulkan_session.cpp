@@ -1512,6 +1512,16 @@ triggerHaptic(int hand, float amplitude, float frequencyHz, float durationMs)
 	triggerLocalizedHaptic(hand, HAPTIC_LOCATION_MAIN, amplitude, frequencyHz, durationMs);
 }
 
+bool
+isLocalizedHapticSupported(void)
+{
+	if(!g.hasFbTouchProExt)
+		return false;
+	if(g.hapticTriggerAction == XR_NULL_HANDLE && g.hapticThumbAction == XR_NULL_HANDLE)
+		return false;
+	return strstr(g.activeInteractionProfilePath, "touch_controller_pro") != nullptr;
+}
+
 void
 triggerLocalizedHaptic(int hand, int location, float amplitude,
                        float frequencyHz, float durationMs)
@@ -1520,10 +1530,19 @@ triggerLocalizedHaptic(int hand, int location, float amplitude,
 	   g.sessionState != XR_SESSION_STATE_FOCUSED)
 		return;
 	XrAction targetAction = g.hapticAction;
-	if(location == HAPTIC_LOCATION_TRIGGER && g.hapticTriggerAction != XR_NULL_HANDLE)
-		targetAction = g.hapticTriggerAction;
-	else if(location == HAPTIC_LOCATION_THUMB && g.hapticThumbAction != XR_NULL_HANDLE)
-		targetAction = g.hapticThumbAction;
+	if(location != HAPTIC_LOCATION_MAIN){
+		// Only route to localized trigger/thumb actuators when Touch Pro is the
+		// active interaction profile; otherwise avoid stomping the main grip motor
+		// (which callers already drive via triggerHaptic / triggerHapticPcm).
+		if(!isLocalizedHapticSupported())
+			return;
+		if(location == HAPTIC_LOCATION_TRIGGER && g.hapticTriggerAction != XR_NULL_HANDLE)
+			targetAction = g.hapticTriggerAction;
+		else if(location == HAPTIC_LOCATION_THUMB && g.hapticThumbAction != XR_NULL_HANDLE)
+			targetAction = g.hapticThumbAction;
+		else
+			return;
+	}
 	if(targetAction == XR_NULL_HANDLE)
 		return;
 	XrHapticVibration vibration = { XR_TYPE_HAPTIC_VIBRATION };
@@ -1535,7 +1554,7 @@ triggerLocalizedHaptic(int hand, int location, float amplitude,
 	info.subactionPath = g.handPath[hand];
 	XrResult res = xrApplyHapticFeedback(g.session, &info,
 	                                     (const XrHapticBaseHeader *)&vibration);
-	// Fall back to main grip motor if a localized Touch Pro actuator isn't bound.
+	// Fall back to main grip motor if a localized Touch Pro actuator fails.
 	if(XR_FAILED(res) && targetAction != g.hapticAction && g.hapticAction != XR_NULL_HANDLE){
 		info.action = g.hapticAction;
 		xrApplyHapticFeedback(g.session, &info,

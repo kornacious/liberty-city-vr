@@ -56,6 +56,18 @@ int main()
 		assert(table.acquire(4, 0, isNew) == 2 && isNew);
 	}
 
+	// 3. Default bindless MDI policy: enabled on desktop discrete/integrated GPUs,
+	//    disabled on Android, Qualcomm Adreno (0x5143), and CPU software rasterizers.
+	{
+		using rw::vulkan::shouldDefaultEnableBindlessWorld;
+		assert(shouldDefaultEnableBindlessWorld(0x10DEu, 2u, false));  // Desktop NVIDIA discrete
+		assert(shouldDefaultEnableBindlessWorld(0x1002u, 2u, false));  // Desktop AMD discrete
+		assert(shouldDefaultEnableBindlessWorld(0x8086u, 1u, false));  // Desktop Intel integrated
+		assert(!shouldDefaultEnableBindlessWorld(0x5143u, 1u, false)); // Qualcomm Adreno
+		assert(!shouldDefaultEnableBindlessWorld(0x10DEu, 2u, true));  // Android always off
+		assert(!shouldDefaultEnableBindlessWorld(0x10005u, 4u, false)); // Lavapipe CPU
+	}
+
 	std::puts("test-bindless-table: ok");
 	return 0;
 }

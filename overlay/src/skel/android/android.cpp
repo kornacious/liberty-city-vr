@@ -28,6 +28,7 @@
 #include "VrStickResponse.h"
 #include "VrComfortVignette.h"
 #include "VrDrivingPhysics.h"
+#include "VrHapticProfiles.h"
 #include "xr_vulkan_session.h"
 
 #include "main.h"
@@ -755,6 +756,58 @@ TriggerLocalizedHapticPulse(int hand, int location, float amplitude,
 		return;
 	const float scaledAmp = clamp(amplitude * scale, 0.0f, 1.0f);
 	xrvk::triggerLocalizedHaptic(hand, location, scaledAmp, frequencyHz, durationMs);
+}
+
+bool
+IsHapticPcmSupported(void)
+{
+	return xrvk::isHapticPcmSupported();
+}
+
+void
+TriggerHapticPcm(int hand, const float *samples, unsigned int sampleCount,
+                 float sampleRate, bool append)
+{
+	if(!samples || sampleCount == 0u)
+		return;
+	const float scale = VrHapticStrengthScale();
+	if(scale <= 0.001f)
+		return;
+	float scaled[VrHapticProfiles::kMaxPcmSamples];
+	const unsigned int count = sampleCount > VrHapticProfiles::kMaxPcmSamples ?
+		VrHapticProfiles::kMaxPcmSamples : sampleCount;
+	for(unsigned int i = 0; i < count; ++i)
+		scaled[i] = clamp(samples[i] * scale, -1.0f, 1.0f);
+	xrvk::triggerHapticPcm(hand, scaled, count, sampleRate, append);
+}
+
+void
+TriggerHapticEvent(int hand, int eventId, float intensityScale)
+{
+	const float scale = VrHapticStrengthScale();
+	if(scale <= 0.001f)
+		return;
+	const VrHapticProfiles::HapticEvent ev =
+		(eventId >= 0 && eventId < VrHapticProfiles::HAPTIC_EVENT_COUNT) ?
+			static_cast<VrHapticProfiles::HapticEvent>(eventId) :
+			VrHapticProfiles::HAPTIC_WEAPON_LIGHT;
+	const VrHapticProfiles::HapticPulse pulse =
+		VrHapticProfiles::GetHapticPulse(ev, intensityScale);
+	if(xrvk::isHapticPcmSupported()){
+		float pcm[VrHapticProfiles::kMaxPcmSamples];
+		const unsigned int n = VrHapticProfiles::SynthesizeEventPcm(
+			ev, intensityScale, VrHapticProfiles::kDefaultPcmSampleRateHz,
+			pcm, VrHapticProfiles::kMaxPcmSamples);
+		if(n > 0u)
+			TriggerHapticPcm(hand, pcm, n, VrHapticProfiles::kDefaultPcmSampleRateHz, false);
+	}else{
+		TriggerHapticPulse(hand, pulse.amplitude, pulse.frequencyHz, pulse.durationMs);
+	}
+	if(VrHapticProfiles::EventPrefersThumbActuator(ev) &&
+	   xrvk::isLocalizedHapticSupported()){
+		TriggerLocalizedHapticPulse(hand, xrvk::HAPTIC_LOCATION_THUMB,
+			pulse.amplitude * 0.85f, pulse.frequencyHz * 1.1f, pulse.durationMs * 0.8f);
+	}
 }
 
 void

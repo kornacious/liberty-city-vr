@@ -1122,9 +1122,7 @@ UpdateCarHorn(CVehicle *car, const CVector &center,
 			   previous < 999.0f && distance < previous){
 				gCarHornContact[hand] = true;
 				gCarHornArmed[hand] = false;
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
-				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+				androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
 			}
 		}
 		gCarHornPreviousDistance[hand] = distance;
@@ -1184,11 +1182,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		   gCarWheelDistance[hand] <= 0.23f){
 			gCarWheelGrabbed[hand] = true;
 			justGrabbed[hand] = true;
-			{
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB);
-				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
-			}
+			androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 1.0f);
 		}
 		if(grips[hand] <= 0.30f)
 			gCarWheelGripDown[hand] = false;
@@ -1353,14 +1347,13 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		const bool atFullLock = (left || right) &&
 			fabsf(gImmersiveCarPhysicalAngle) >= maxSteering * 0.985f;
 		if(atFullLock && !wasAtFullLock){
-			const VrHapticProfiles::HapticPulse p =
-				VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.65f);
-			if(left) androidgame::TriggerHapticPulse(0, p.amplitude, p.frequencyHz, p.durationMs);
-			if(right) androidgame::TriggerHapticPulse(1, p.amplitude, p.frequencyHz, p.durationMs);
+			if(left) androidgame::TriggerHapticEvent(0, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.65f);
+			if(right) androidgame::TriggerHapticEvent(1, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.65f);
 		}
 		wasAtFullLock = atFullLock;
 	}
 	// Vehicle collision impact haptic (HAPTIC_VEHICLE_IMPACT) driven by sudden velocity jolt.
+	bool impactFiredThisFrame = false;
 	{
 		static CVehicle *lastImpactCar = nil;
 		static CVector lastCarSpeed(0.0f, 0.0f, 0.0f);
@@ -1371,20 +1364,44 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 			const float deltaSpeed = (curSpeed - lastCarSpeed).Magnitude();
 			if(deltaSpeed > 0.14f && nowMs - lastImpactMs >= 250u){
 				lastImpactMs = nowMs;
+				impactFiredThisFrame = true;
 				const float scale = clamp((deltaSpeed - 0.14f) / 0.24f, 0.35f, 1.0f);
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale);
 				if(left || right){
-					if(left) androidgame::TriggerHapticPulse(0, p.amplitude, p.frequencyHz, p.durationMs);
-					if(right) androidgame::TriggerHapticPulse(1, p.amplitude, p.frequencyHz, p.durationMs);
+					if(left) androidgame::TriggerHapticEvent(0, VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale);
+					if(right) androidgame::TriggerHapticEvent(1, VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale);
 				}else{
-					androidgame::TriggerHapticPulse(0, p.amplitude * 0.6f, p.frequencyHz, p.durationMs);
-					androidgame::TriggerHapticPulse(1, p.amplitude * 0.6f, p.frequencyHz, p.durationMs);
+					androidgame::TriggerHapticEvent(0, VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale * 0.6f);
+					androidgame::TriggerHapticEvent(1, VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale * 0.6f);
 				}
 			}
 		}
 		lastImpactCar = car;
 		lastCarSpeed = curSpeed;
+	}
+	// Subtle phase-continuous steering-wheel engine/road texture via XR_FB_haptic_pcm.
+	if((left || right) && !impactFiredThisFrame &&
+	   androidgame::IsHapticPcmSupported() && !car->IsRealPlane() && !car->IsRealHeli()){
+		static uint32 lastRoadPcmMs = 0;
+		static float engineRoadPhase = 0.0f;
+		const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
+		if(nowMs - lastRoadPcmMs >= 40u){
+			lastRoadPcmMs = nowMs;
+			const float speedNorm = clamp(car->GetMoveSpeed().Magnitude() / 0.75f, 0.0f, 1.0f);
+			const float throttle = clamp(fabsf(car->m_fGasPedal), 0.0f, 1.0f);
+			const bool heavyRig = !car->bIsInWater && car->GetUp().z > 0.5f &&
+				car->m_fGasPedal > 0.1f && speedNorm > 0.05f &&
+				car->m_fTurnMass > 2500.0f;
+			float pcm[160]; // 40 ms @ 4000 Hz
+			const unsigned int n = VrHapticProfiles::SynthesizeEngineRoadPcm(
+				speedNorm, throttle, heavyRig,
+				VrHapticProfiles::kDefaultPcmSampleRateHz, pcm, 160u, engineRoadPhase);
+			if(n > 0u){
+				if(left)
+					androidgame::TriggerHapticPcm(0, pcm, n, VrHapticProfiles::kDefaultPcmSampleRateHz, true);
+				if(right)
+					androidgame::TriggerHapticPcm(1, pcm, n, VrHapticProfiles::kDefaultPcmSampleRateHz, true);
+			}
+		}
 	}
 	UpdateCarHorn(car, center, blockedHands | captured);
 
@@ -1432,9 +1449,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 			hs[hb.grabbedHand].free = false;
 		}
 		if(hb.ratchetClick && hb.ratchetHand >= 0){
-			const VrHapticProfiles::HapticPulse p =
-				VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK, 0.85f);
-			androidgame::TriggerHapticPulse(hb.ratchetHand, p.amplitude, p.frequencyHz, p.durationMs);
+			androidgame::TriggerHapticEvent(hb.ratchetHand, VrHapticProfiles::HAPTIC_UI_CLICK, 0.85f);
 		}
 
 		// 2. Emergency vehicle overhead siren/lightbar console switch.
@@ -1446,9 +1461,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 			const auto sw = gOverheadSirenSwitch.Update(sirenAnchor, hs, nowMs, true);
 			if(sw.toggled && sw.triggerHand >= 0){
 				gPhysicalSirenPulseFrames = 2;
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
-				androidgame::TriggerHapticPulse(sw.triggerHand, p.amplitude, p.frequencyHz, p.durationMs);
+				androidgame::TriggerHapticEvent(sw.triggerHand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
 			}
 		}
 
@@ -1457,9 +1470,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorAnchor, vRight, hs, nowMs, true);
 		if(door.triggered && door.hand >= 0){
 			gPhysicalDoorPulseFrames = 2;
-			const VrHapticProfiles::HapticPulse p =
-				VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
-			androidgame::TriggerHapticPulse(door.hand, p.amplitude, p.frequencyHz, p.durationMs);
+			androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
 		}
 	}else{
 		gPhysicalHandbrake.Reset();
@@ -1742,17 +1753,27 @@ UpdateImmersiveBikeInput(const float *grips,
 			(blockedHands & (1u << hand)) != 0 ||
 			!anchorValid[hand] || !poseValid[hand] ||
 			IsQuestDrivingHandUnavailable(hand);
-		if(gBikeHandleGrabbed[hand] &&
-		   (unavailable || grips[hand] <= 0.30f)){
-			gBikeHandleGrabbed[hand] = false;
-			gBikeLeanReferenceValid[hand] = false;
+		const bool toggleGrip = androidgame::VrDrivingGripToggleEnabled();
+		bool releasedThisFrame = false;
+		if(gBikeHandleGrabbed[hand]){
+			const bool releaseNow = unavailable ||
+				(toggleGrip
+					? (gBikeHandleDistance[hand] > 0.34f ||
+					   (grips[hand] >= 0.65f && !gBikeHandleGripDown[hand]))
+					: (grips[hand] <= 0.30f));
+			if(releaseNow){
+				gBikeHandleGrabbed[hand] = false;
+				gBikeLeanReferenceValid[hand] = false;
+				releasedThisFrame = true;
+			}
 		}
-		if(!gBikeHandleGrabbed[hand] && !unavailable &&
+		if(!gBikeHandleGrabbed[hand] && !releasedThisFrame && !unavailable &&
 		   grips[hand] >= 0.65f && !gBikeHandleGripDown[hand] &&
 		   gBikeHandleDistance[hand] <= 0.17f){
 			gBikeHandleGrabbed[hand] = true;
 			justGrabbed[hand] = true;
 			gBikeLeanReferenceValid[hand] = false;
+			androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 1.0f);
 		}
 		if(grips[hand] <= 0.30f)
 			gBikeHandleGripDown[hand] = false;
@@ -1995,9 +2016,7 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 		{ r.x, r.y, r.z }, hs, nowMs, true);
 	if(door.triggered && door.hand >= 0){
 		gPhysicalDoorPulseFrames = 2;
-		const VrHapticProfiles::HapticPulse p =
-			VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
-		androidgame::TriggerHapticPulse(door.hand, p.amplitude, p.frequencyHz, p.durationMs);
+		androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
 	}
 }
 

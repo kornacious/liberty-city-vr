@@ -448,6 +448,20 @@ int main() {
 		}
 	}
 
+	// 12. Latin-1 accented ASCII folding for localized save names & briefs
+	{
+		assert(FoldLatin1ToAscii('A') == nullptr);
+		assert(FoldLatin1ToAscii(0x0100u) == nullptr);
+		assert(std::strcmp(FoldLatin1ToAscii(0x00C0u), "A") == 0);  // À
+		assert(std::strcmp(FoldLatin1ToAscii(0x00C6u), "AE") == 0); // Æ
+		assert(std::strcmp(FoldLatin1ToAscii(0x00C7u), "C") == 0);  // Ç
+		assert(std::strcmp(FoldLatin1ToAscii(0x00DFu), "ss") == 0); // ß
+		assert(std::strcmp(FoldLatin1ToAscii(0x00E9u), "e") == 0);  // é
+		assert(std::strcmp(FoldLatin1ToAscii(0x00F1u), "n") == 0);  // ñ
+		assert(std::strcmp(FoldLatin1ToAscii(0x00FCu), "u") == 0);  // ü
+		assert(std::strcmp(FoldLatin1ToAscii(0x00FFu), "y") == 0);  // ÿ
+	}
+
 	std::printf("test-pda-layout: ALL PASSED\n");
 	return 0;
 }

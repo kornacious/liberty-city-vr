@@ -6,7 +6,7 @@
 namespace RenderDebug {xrvk::GraphicsContext sessionGraphics{};long long sessionTime=0;}
 namespace xrvk {
 bool create(android_app*){return false;}void destroy(){}bool pollEvents(){return true;}
-void triggerHaptic(int,float,float,float){}void setPreferredDisplayRefreshRate(float){}int getSupportedDisplayRefreshRates(float*,int){return 0;}
+void triggerHaptic(int,float,float,float){}bool isLocalizedHapticSupported(){return false;}void triggerLocalizedHaptic(int,int,float,float,float){}bool isHapticPcmSupported(){return false;}void triggerHapticPcm(int,const float*,unsigned int,float,bool){}void setPreferredDisplayRefreshRate(float){}int getSupportedDisplayRefreshRates(float*,int){return 0;}
 void setPerformanceMode(int){}int getPerformanceMode(){return PERFORMANCE_MODE_AUTO;}void setGpuPerformanceMode(int){}int getGpuPerformanceMode(){return PERFORMANCE_MODE_AUTO;}int getActiveGpuPerformanceMode(){return -1;}bool isPerformanceModeSupported(){return false;}bool isPerformanceBoostBlocked(){return false;}int getActivePerformanceMode(){return -1;}
 void setFoveationLevel(int){}int getFoveationLevel(){return FOVEATION_LEVEL_OFF;}bool isFoveationSupported(){return false;}VkImageView getCurrentFoveationView(){return VK_NULL_HANDLE;}
 void setSpaceWarpEnabled(bool){}bool getSpaceWarpEnabled(){return false;}bool isSpaceWarpSupported(){return false;}bool getCurrentSpaceWarpTargets(VkImageView*,VkImageView*,unsigned int*,unsigned int*,VkFormat*){return false;}

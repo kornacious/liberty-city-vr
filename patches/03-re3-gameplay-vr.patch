@@ -4724,7 +4724,7 @@ index 65cdd8c6aeb87843cb840632a90b1bb9406b317c..b156acce7e7a44dba61d7feb9f48976c
  	m_fSteeringLeftRight = Clamp(m_fSteeringLeftRight, -1.0f, 1.0f);
  
  	float steeringSq = m_fSteeringLeftRight < 0.0f ? -SQR(m_fSteeringLeftRight) : SQR(m_fSteeringLeftRight);
-@@ -714,13 +748,24 @@ CBoat::Render()
+@@ -714,13 +748,28 @@ CBoat::Render()
  
  		matrix.UpdateRW();
  		if (CVehicle::bWheelsOnlyCheat) {
@@ -4733,7 +4733,12 @@ index 65cdd8c6aeb87843cb840632a90b1bb9406b317c..b156acce7e7a44dba61d7feb9f48976c
 +				GameRender::OBJECT_DRAW_ATTACHMENT);
  		}
  	}
- 	m_fMovingRotation += 0.05f;
+-	m_fMovingRotation += 0.05f;
++#if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
++	m_fMovingRotation += 0.05f * CTimer::GetTimeStepInSeconds() * 30.0f;
++#else
++	m_fMovingRotation += 0.05f;
++#endif
  	((CVehicleModelInfo*)CModelInfo::GetModelInfo(GetModelIndex()))->SetVehicleColour(m_currentColour1, m_currentColour2);
 -	if (!CVehicle::bWheelsOnlyCheat)
 +	if (!CVehicle::bWheelsOnlyCheat) {
@@ -4751,7 +4756,7 @@ index 65cdd8c6aeb87843cb840632a90b1bb9406b317c..b156acce7e7a44dba61d7feb9f48976c
  #ifdef NEW_RENDERER
  	if(!gbNewRenderer)
  #endif
-@@ -779,9 +824,10 @@ CBoat::RenderWaterOutPolys(void)
+@@ -779,9 +828,10 @@ CBoat::RenderWaterOutPolys(void)
  	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDZERO);
  	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDONE);
  }

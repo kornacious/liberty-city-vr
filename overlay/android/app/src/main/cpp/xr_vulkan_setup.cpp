@@ -236,11 +236,9 @@ createInstance(android_app *app)
 	g.hasHpMixedRealityExt = has(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
 	if(g.hasHpMixedRealityExt)
 		enabled.push_back(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
-	if(StandaloneDeviceProfile::IsCurrentAndroidPico()){
-		g.hasColorSpaceExt = has(XR_FB_COLOR_SPACE_EXTENSION_NAME);
-		if(g.hasColorSpaceExt)
-			enabled.push_back(XR_FB_COLOR_SPACE_EXTENSION_NAME);
-	}
+	g.hasColorSpaceExt = has(XR_FB_COLOR_SPACE_EXTENSION_NAME);
+	if(g.hasColorSpaceExt)
+		enabled.push_back(XR_FB_COLOR_SPACE_EXTENSION_NAME);
 	g.hasLocalDimmingExt = has(XR_META_LOCAL_DIMMING_EXTENSION_NAME);
 	if(g.hasLocalDimmingExt)
 		enabled.push_back(XR_META_LOCAL_DIMMING_EXTENSION_NAME);
@@ -856,7 +854,7 @@ createSession(void)
 	// initialised, then reassert at READY/FOCUSED for runtimes which reset
 	// scheduling attributes across lifecycle transitions.
 	applyAndroidThreadSettings("session created");
-	if(g.isPicoRuntime && g.hasColorSpaceExt &&
+	if(g.hasColorSpaceExt &&
 	   g.enumerateColorSpaces && g.setColorSpace){
 		uint32_t csCount = 0;
 		if(XR_SUCCEEDED(g.enumerateColorSpaces(g.session, 0, &csCount, nullptr)) &&

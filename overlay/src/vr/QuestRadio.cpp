@@ -368,8 +368,7 @@ bool Update(bool blocked) {
             int press=touch[hand].Update(dx,dy,dz,plane.width,nearbyControl);
             if(nearbyControl>=0) { hover=nearbyControl; interactingHands|=1u<<hand; pointingHands|=1u<<hand; }
             if(press>=0 && !activated) {
-                const VrHapticProfiles::HapticPulse p = VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
-                androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+                androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
                 Activate(press); activated=true;
             }
         } else touch[hand].Reset();
@@ -387,8 +386,7 @@ bool Update(bool blocked) {
                    DotProduct(dir,plane.right),DotProduct(dir,plane.up),DotProduct(dir,plane.normal),plane.width,px,py)) {
                     int hit=RadioBoard::Hit(px,py); if(hit>=0) {
                         hover=hit; if(trigger && !triggerDown[hand] && !activated) {
-                            const VrHapticProfiles::HapticPulse p = VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
-                            androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+                            androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
                             Activate(hit); activated=true;
                         }
                     }

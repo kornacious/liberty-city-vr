@@ -1044,4 +1044,22 @@ inline const char *GrabDistanceName(int d) {
 	return kNames[ClampGrabDistance(d)];
 }
 
+// Transliterates ISO-8859-1 (Latin-1) accented characters (U+00C0..U+00FF)
+// to clean ASCII for the PDA's 5x7 bitmap font.
+inline const char *FoldLatin1ToAscii(uint16_t ch) {
+	if(ch < 0xC0u || ch > 0xFFu)
+		return nullptr;
+	static const char *const kTable[64] = {
+		"A",  "A",  "A",  "A",  "A",  "A",  "AE", "C",  // C0..C7: ÀÁÂÃÄÅÆÇ
+		"E",  "E",  "E",  "E",  "I",  "I",  "I",  "I",  // C8..CF: ÈÉÊËÌÍÎÏ
+		"D",  "N",  "O",  "O",  "O",  "O",  "O",  "x",  // D0..D7: ÐÑÒÓÔÕÖ×
+		"O",  "U",  "U",  "U",  "U",  "Y",  "TH", "ss", // D8..DF: ØÙÚÛÜÝÞß
+		"a",  "a",  "a",  "a",  "a",  "a",  "ae", "c",  // E0..E7: àáâãäåæç
+		"e",  "e",  "e",  "e",  "i",  "i",  "i",  "i",  // E8..EF: èéêëìíîï
+		"d",  "n",  "o",  "o",  "o",  "o",  "o",  "/",  // F0..F7: ðñòóôõö÷
+		"o",  "u",  "u",  "u",  "u",  "y",  "th", "y",  // F8..FF: øùúûüýþÿ
+	};
+	return kTable[ch - 0xC0u];
+}
+
 } // namespace QuestPdaLayout

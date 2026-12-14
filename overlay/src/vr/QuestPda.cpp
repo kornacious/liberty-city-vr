@@ -1937,9 +1937,7 @@ void Update(bool blocked) {
 				gPointerY = py;
 
 				if(gTouch[hand].touching && !gWasTouching[hand]) {
-					const VrHapticProfiles::HapticPulse p =
-						VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_HOVER);
-					androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+					androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_HOVER, 1.0f);
 				}
 				gWasTouching[hand] = gTouch[hand].touching;
 
@@ -1976,9 +1974,7 @@ void Update(bool blocked) {
 				gWasTouching[hand] = false;
 			}
 			if(press.kind != HitTarget::None && !activated) {
-				const VrHapticProfiles::HapticPulse p =
-					VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
-				androidgame::TriggerHapticPulse(hand, p.amplitude, p.frequencyHz, p.durationMs);
+				androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
 				ActivateHit(press, px, py, sourceIndices);
 				activated = true;
 			}
@@ -2015,9 +2011,7 @@ void Update(bool blocked) {
 					gHover = rayHit;
 					if(rayHit.kind != HitTarget::None &&
 					   (rayHit.kind != prevHover.kind || rayHit.index != prevHover.index)){
-						const VrHapticProfiles::HapticPulse hp =
-							VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_HOVER);
-						androidgame::TriggerHapticPulse(hand, hp.amplitude, hp.frequencyHz, hp.durationMs);
+						androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_HOVER, 1.0f);
 					}
 					gHasPointer = true;
 					gPointerX = px;
@@ -2036,9 +2030,7 @@ void Update(bool blocked) {
 						gLaserLastPy = py;
 						ActivateHit(rayHit, px, py, sourceIndices);
 						if(rayHit.kind != HitTarget::None){
-							const VrHapticProfiles::HapticPulse cp =
-								VrHapticProfiles::GetHapticPulse(VrHapticProfiles::HAPTIC_UI_CLICK);
-							androidgame::TriggerHapticPulse(hand, cp.amplitude, cp.frequencyHz, cp.durationMs);
+							androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
 						}
 						activated = true;
 					} else if(trigger && gLaserDragHand == hand && gLaserDragKind != HitTarget::None) {

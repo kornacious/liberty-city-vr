@@ -309,8 +309,8 @@ HandleVrMenuActionsControls(const VrMenuActionContext &ctx)
 				gHapticStrengthPercent = clamp(
 					gHapticStrengthPercent + direction * 10, 0, 200);
 				SaveVrInteger("HapticStrengthPercent", gHapticStrengthPercent);
-				androidgame::TriggerHapticPulse(0, 0.45f, 45, 0.5f);
-				androidgame::TriggerHapticPulse(1, 0.45f, 45, 0.5f);
+				androidgame::TriggerHapticPulse(0, 0.45f, 150.0f, 45.0f);
+				androidgame::TriggerHapticPulse(1, 0.45f, 150.0f, 45.0f);
 				break;
 			case VR_CTRL_ROW_DRIVING_GRIP_TOGGLE:
 				gDrivingGripToggle = gDrivingGripToggle ? 0 : 1;

@@ -36,6 +36,7 @@ enum HapticLocation
 	HAPTIC_LOCATION_TRIGGER = 1,
 	HAPTIC_LOCATION_THUMB = 2,
 };
+bool isLocalizedHapticSupported(void);
 void triggerLocalizedHaptic(int hand, int location, float amplitude,
                             float frequencyHz, float durationMs);
 
