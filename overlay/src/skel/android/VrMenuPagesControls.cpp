@@ -40,11 +40,17 @@ DrawQuestLocomotionPage(void)
 		"PHYSICAL IRL CROUCH  < %s >", gPhysicalCrouch ? "ON" : "OFF");
 	snprintf(rows[VR_LOCOMOTION_MOVEMENT_ORIENTATION], sizeof(rows[0]),
 		"MOVEMENT DIRECTION  < %s >",
+		gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_LEFT_HAND ?
+			"LEFT HAND" :
+		gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_RIGHT_HAND ?
+			"RIGHT HAND" :
 		gQuestMovementOrientation ==
 			QUEST_MOVEMENT_ORIENTATION_HEAD_TURN_EXPERIMENTAL ?
 				"HEAD TURN EXP" :
 		gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_HEAD ?
 			"HEAD" : "BODY");
+	snprintf(rows[VR_LOCOMOTION_TELEPORT], sizeof(rows[0]),
+		"TELEPORT LOCOMOTION  < %s >", gTeleportLocomotion ? "ON" : "OFF");
 	snprintf(rows[VR_LOCOMOTION_TURN_MODE], sizeof(rows[0]),
 		"TURNING  < %s >",
 		gQuestTurnMode == QUEST_TURN_SNAP ? "SNAP" : "SMOOTH");
@@ -573,7 +579,7 @@ DrawQuestAboutPage(void)
 		"THE FULL CAMPAIGN IS PLAYABLE, BUT THE MOD IS STILL IN DEVELOPMENT",
 		"DISCUSSION: FLAT2VR DISCORD",
 		"discord.com/channels/747967102895390741/1574137259706548284",
-		"PRESS ANY BUTTON TO CLOSE"
+		"PRESS X FOR INTERACTIVE VR TUTORIAL  /  ANY OTHER BUTTON TO CLOSE"
 	};
 	const bool hasUpdate = !updateBanner.empty();
 	const int rowPitch = hasUpdate ? 29 : 32;

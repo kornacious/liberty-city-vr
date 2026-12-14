@@ -93,16 +93,18 @@ bool IsTrackedWeaponFireTriggerPressed(int hand, int weaponType);
 bool IsTrackedWeaponFireTriggerJustPressed(int hand, int weaponType);
 bool IsTrackedDetonatorActive(int hand);
 bool IsTrackedDetonatorTriggerJustPressed(int hand);
-bool IsTrackedRemoteGrenadeFireActive();
-bool ShouldKeepTrackedRemoteCharges(CEntity *source);
-void NotifyTrackedRemoteGrenadeThrown(int hand);
 void NotifyTrackedDetonatorActivated(int hand);
 bool IsManualReloadWeaponType(int weaponType);
-void SetManualReloadWeaponState(int weaponHand, int slot, int weaponType, bool available);
+void SetManualReloadWeaponState(int weaponHand, int slot, int weaponType, bool available,
+	bool fromEmpty = false);
 bool ShouldUseManualReload();
 bool ConsumeManualReloadRequest(int weaponHand, int slot, int weaponType);
 bool GetManualReloadMagazineMatrix(int weaponHand, CMatrix *matrix,
 	int *weaponType = nil, bool *held = nil);
+bool GetManualReloadActionHandlePosition(int weaponHand, CVector *position,
+	bool *grabbed = nil);
+bool IsManualReloadHandActive(int hand);
+void RenderManualReloadVisuals();
 void SetWeaponHolsterMask(uint32 mask);
 bool ConsumeWeaponHolsterSelection(int hand, int *slot);
 bool GetWeaponHolsterMatrix(int slot, CMatrix *matrix, int copy = -1);
@@ -237,11 +239,40 @@ void UpdateImmersiveCarModelSteeringWheel(CVehicle *vehicle);
 #endif
 bool IsImmersiveBikeSidearm(int weaponType);
 bool IsImmersiveVehicleSidearm(int weaponType);
+struct QuestCabinVisuals
+{
+	bool active;
+	CVector right;
+	CVector forward;
+	CVector up;
+	bool handbrakeVisible;
+	bool handbrakeNear;
+	bool handbrakeGrabbed;
+	CVector handbrakePos;
+	float handbrakePull;
+	bool sirenVisible;
+	bool sirenNear;
+	bool sirenOn;
+	CVector sirenPos;
+	bool interiorDoorVisible;
+	bool interiorDoorNear;
+	CVector interiorDoorPos;
+	bool exteriorDoorVisible;
+	bool exteriorDoorNear;
+	CVector exteriorDoorPos;
+	CVector extRight;
+	CVector extForward;
+	CVector extUp;
+};
+bool GetQuestCabinVisuals(QuestCabinVisuals *out);
+bool IsGrabbingVehicleCabinControl(int hand);
 bool ConsumePhysicalMeleeStrike(int hand, int *slot, int *weaponType,
 	CVector *sweepStart, CVector *sweepEnd, float *speed = nil,
 	CVector *rootStart = nil, CVector *rootEnd = nil,
 	float *impactScale = nil);
 void ResolvePhysicalMeleeStrike(int hand, bool contact);
+void ResolvePhysicalMeleeWorldStrike(int hand, float speed,
+	const CVector &impactPoint, const CVector &impactNormal);
 
 #ifdef GTA_VR_WEAPONS
 // Small runtime configuration bridge used by the native Quest in-headset
@@ -405,7 +436,6 @@ void PerfCountVisibleEntity(ePerfVisibleType type);
 void PerfCountEntityRender();
 
 bool ApplyTouchInput(CControllerState *state);
-void ToggleCheatMenu();
 void Shutdown();
 }
 

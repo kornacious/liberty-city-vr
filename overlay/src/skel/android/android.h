@@ -325,8 +325,13 @@ bool VrUsesHeadRelativeMovement(void);
 // Last active stick direction before HMD yaw is applied; retained on release
 // so directional animation groups can blend to idle without facing forward.
 bool VrGetOnFootAnimationAngle(float *angle);
-// HEAD DIRECTED only: Tommy is reoriented onto the movement direction.
+// HEAD DIRECTED (or hand-oriented): Tommy is reoriented onto the movement direction.
 bool VrUsesHeadDirectedMovement(void);
+// Returns 0 (left hand), 1 (right hand), or -1 (head/body) for movement orientation.
+int VrMovementOrientationHand(void);
+bool VrTeleportLocomotionEnabled(void);
+bool VrConsumeOnboardingStartRequest(void);
+void VrMarkOnboardingCompleted(void);
 bool VrHeadBobbingEnabled(void);
 // Full-body IK is opt-in; OFF preserves the shipped floating hands.
 bool VrBodyIKEnabled(void);

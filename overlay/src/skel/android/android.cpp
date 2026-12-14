@@ -29,6 +29,7 @@
 #include "VrComfortVignette.h"
 #include "VrDrivingPhysics.h"
 #include "VrHapticProfiles.h"
+#include "VrTeleportLocomotion.h"
 #include "xr_vulkan_session.h"
 
 #include "main.h"
@@ -2752,11 +2753,36 @@ CapturePad(RwInt32 padID)
 	float moveStickX = 0.0f, moveStickY = 0.0f;
 	VrStickResponse::ApplyRadialResponse(rawMoveX, rawMoveY, stickDeadzone, stickCurve,
 	                                     &moveStickX, &moveStickY);
+#if defined(GTA_VR_WEAPONS)
+	if(VrTeleportLocomotion::Update(androidgame::VrTeleportLocomotionEnabled(),
+	                                onFootGameplay, rawMoveX, rawMoveY)){
+		moveStickX = 0.0f;
+		moveStickY = 0.0f;
+	}
+#endif
 	if(localHeadYawValid && androidgame::VrUsesHeadRelativeMovement()){
-		// Rotate only by local HMD yaw. Pitch/roll never alter locomotion and
-		// the latched facing makes recentering a true new forward direction.
-		const float cosine = cosf(localHeadYaw);
-		const float sine = sinf(localHeadYaw);
+		// Rotate by local HMD yaw (or selected controller hand yaw when hand-oriented
+		// movement is enabled). Pitch/roll never alter locomotion.
+		float moveYaw = localHeadYaw;
+		const int moveHand = androidgame::VrMovementOrientationHand();
+		if(moveHand >= 0 && moveHand < 2 && in.aimPose[moveHand].valid){
+			float hr[3], hu[3], hf[3], hp[3];
+			float cr[3], cu[3], cf[3], cp[3];
+			if(rw::vulkan::playPoseToFirstPersonWorld(
+			      in.aimPose[moveHand].position, in.aimPose[moveHand].orientation,
+			      hr, hu, hf, hp) &&
+			   rw::vulkan::getFirstPersonViewFrame(cr, cu, cf, cp)){
+				const float hLen = sqrtf(hf[0]*hf[0] + hf[1]*hf[1]);
+				const float cLen = sqrtf(cf[0]*cf[0] + cf[1]*cf[1]);
+				if(hLen > 0.15f && cLen > 0.15f){
+					const float cross = (cf[0]*hf[1] - cf[1]*hf[0]) / (cLen * hLen);
+					const float dot = (cf[0]*hf[0] + cf[1]*hf[1]) / (cLen * hLen);
+					moveYaw = localHeadYaw + atan2f(cross, dot);
+				}
+			}
+		}
+		const float cosine = cosf(moveYaw);
+		const float sine = sinf(moveYaw);
 		const float headX = moveStickX*cosine-moveStickY*sine;
 		const float headY = moveStickY*cosine+moveStickX*sine;
 		moveStickX = headX;

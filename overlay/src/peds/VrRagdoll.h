@@ -67,5 +67,10 @@ void Update(void);
 // Overwrites the ped's bone matrices with the ragdoll pose; called right
 // after UpdateRpHAnim so the existing PreRender overrides compose on top.
 void Apply(CPed *ped);
+// Physical VR hand shove against a standing ambient ped or active ragdoll.
+bool ApplyHandShove(CPed *ped, const CVector &handPos, const CVector &handVel);
+// Physical VR hand grab/drag/throw of an active ragdoll limb or torso.
+// Returns true while the hand is holding a ragdoll bone.
+bool UpdateHandGrab(int hand, bool gripping, const CVector &handPos, const CVector &handVel);
 void Release(CPed *ped);
 }

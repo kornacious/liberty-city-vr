@@ -506,8 +506,44 @@ bool
 VrUsesHeadDirectedMovement(void)
 {
 	LoadVrSettings();
-	return gQuestMovementOrientation ==
-		QUEST_MOVEMENT_ORIENTATION_HEAD;
+	return gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_HEAD ||
+		gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_LEFT_HAND ||
+		gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_RIGHT_HAND;
+}
+
+int
+VrMovementOrientationHand(void)
+{
+	LoadVrSettings();
+	if(gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_LEFT_HAND)
+		return 0;
+	if(gQuestMovementOrientation == QUEST_MOVEMENT_ORIENTATION_RIGHT_HAND)
+		return 1;
+	return -1;
+}
+
+bool
+VrTeleportLocomotionEnabled(void)
+{
+	LoadVrSettings();
+	return gTeleportLocomotion != 0;
+}
+
+bool
+VrConsumeOnboardingStartRequest(void)
+{
+	LoadVrSettings();
+	if(!gVrOnboardingStartRequested)
+		return false;
+	gVrOnboardingStartRequested = false;
+	return true;
+}
+
+void
+VrMarkOnboardingCompleted(void)
+{
+	gVrOnboardingDone = 1;
+	WritePrivateProfileStringA("VR", "OnboardingDone", "1", ".\\vr_settings.ini");
 }
 
 bool

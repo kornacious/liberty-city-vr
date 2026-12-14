@@ -198,6 +198,9 @@ int gComfortVignetteStrength = VrComfortVignette::kDefaultStrengthPercent;
 int gSeatedMode = 0;
 int gSeatedHeightOffsetCm = 0;
 int gPhysicalCrouch = 1;
+int gTeleportLocomotion = 0;
+int gVrOnboardingDone = 0;
+bool gVrOnboardingStartRequested = false;
 int gVirtualStock = 0;
 int gAimSmoothing = 0;
 int gStickDeadzonePercent = VrStickResponse::kDefaultDeadzonePercent;
@@ -1449,9 +1452,16 @@ VrDebugUpdate(const PadInput &in)
 			gVrMenuPage = VR_MENU_PAGE_SETTINGS;
 			gVrAboutDismissArmed = false;
 			gVrAboutReleaseGate = true;
+			if(in.x){
+				gVrOnboardingDone = 0;
+				gVrOnboardingStartRequested = true;
+				gVrMenuVisible = false;
+			}
 			if(gVrWelcomeFirstRun){
 				WritePrivateProfileStringA("VR", "WelcomeShown", "1",
 					".\\vr_settings.ini");
+				if(!gVrOnboardingDone)
+					gVrOnboardingStartRequested = true;
 				gVrWelcomeFirstRun = false;
 			}
 		}

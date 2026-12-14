@@ -110,6 +110,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-upstate-package
 	test-vehicle-capture-off
 	test-visualization-debug
+	test-vr-batch-b
 	test-vr-comfort-presets
 	test-vr-crouch-view
 	test-vr-gameplay-polish

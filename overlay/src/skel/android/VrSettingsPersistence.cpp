@@ -526,6 +526,10 @@ LoadVrSettings(void)
 		"SeatedHeightOffsetCm", 0, ".\\vr_settings.ini"), -40, 60);
 	gPhysicalCrouch = GetPrivateProfileIntA("VR", "PhysicalCrouch", 1,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gTeleportLocomotion = GetPrivateProfileIntA("VR", "TeleportLocomotion", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gVrOnboardingDone = GetPrivateProfileIntA("VR", "OnboardingDone", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gVirtualStock = GetPrivateProfileIntA("VR", "VirtualStock", 0,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gAimSmoothing = GetPrivateProfileIntA("VR", "AimSmoothing", 0,

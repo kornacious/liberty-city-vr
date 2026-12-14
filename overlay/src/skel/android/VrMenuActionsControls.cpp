@@ -80,6 +80,10 @@ HandleVrMenuActionsControls(const VrMenuActionContext &ctx)
 			SaveVrInteger("MovementOrientation",
 				gQuestMovementOrientation);
 			break;
+		case VR_LOCOMOTION_TELEPORT:
+			gTeleportLocomotion = gTeleportLocomotion ? 0 : 1;
+			SaveVrInteger("TeleportLocomotion", gTeleportLocomotion);
+			break;
 		case VR_LOCOMOTION_TURN_MODE:
 			gQuestTurnMode =
 				(gQuestTurnMode+QUEST_TURN_MODE_COUNT+

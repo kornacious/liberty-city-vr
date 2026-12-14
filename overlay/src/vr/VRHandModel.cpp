@@ -9,6 +9,8 @@
 #include "VrStickResponse.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "VrBodyIK.h"
+#include "OculusVR.h"
+#include "android.h"
 #endif
 
 #include <math.h>
@@ -356,7 +358,38 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 	ApplyPdaHandRotation(hand, right, up, forward);
 	HandMesh &mesh = gHands[hand];
 	grip = Clamp01(grip);
+#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
+	if(!hasCapacitiveTouch){
+		const androidgame::PadInput &pad = androidgame::GetPadInput();
+		if(pad.hasCapacitiveTouch){
+			hasCapacitiveTouch = true;
+			triggerTouch = (hand == 0) ? pad.leftTriggerTouch : pad.rightTriggerTouch;
+			thumbTouch = (hand == 0) ? pad.leftThumbTouch : pad.rightThumbTouch;
+		}
+	}
+	const bool pointingUi = QuestPda::IsPointingHand(hand);
+	const bool holdingMag = OculusVR::IsManualReloadHandActive(hand);
+	const bool grippingWheel = OculusVR::IsImmersiveSteeringHandleGrabbed(hand);
+	const bool grabbingCabin = OculusVR::IsGrabbingVehicleCabinControl(hand);
+	const bool holdingWeapon = OculusVR::IsTrackedWeaponHeld(hand);
+	if(pointingUi && !holdingWeapon){
+		// Outstretched index finger for PDA/radio touch & laser interaction.
+		grip = grip > 0.78f ? grip : 0.78f;
+		trigger = 0.0f;
+	}else if(holdingMag){
+		// Magazine / shell pinch grip.
+		grip = grip > 0.72f ? grip : 0.72f;
+		trigger = trigger > 0.62f ? trigger : 0.62f;
+	}else if(grippingWheel || grabbingCabin){
+		// Closed steering-wheel / cabin-lever wrap.
+		grip = grip > 0.86f ? grip : 0.86f;
+		trigger = trigger > 0.70f ? trigger : 0.70f;
+	}else{
+		trigger = VrStickResponse::ComputeTriggerPoseWeight(trigger, triggerTouch, hasCapacitiveTouch);
+	}
+#else
 	trigger = VrStickResponse::ComputeTriggerPoseWeight(trigger, triggerTouch, hasCapacitiveTouch);
+#endif
 	const float thumbsUp = VrStickResponse::ComputeThumbsUpWeight(grip, thumbTouch, hasCapacitiveTouch);
 
 	CVector lightDirection(-0.35f, -0.25f, 0.90f);

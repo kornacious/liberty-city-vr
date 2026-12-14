@@ -2619,7 +2619,7 @@ index ef87796..766b84a 100644
  					groupToSet = ASSOCGRP_PLAYER;
  				} else {
  					groupToSet = ASSOCGRP_PLAYER2ARMED;
-@@ -1007,15 +1302,542 @@ CPlayerPed::ProcessAnimGroups(void)
+@@ -1007,15 +1302,550 @@ CPlayerPed::ProcessAnimGroups(void)
  	}
  }
  
@@ -2736,6 +2736,7 @@ index ef87796..766b84a 100644
 +				}
 +				if(result == VR_MELEE_MISS){
 +					*impact = sweptPoint.point;
++					*physicalContact = sweptPoint;
 +					*contactEntity = sweptEntity;
 +					result = VR_MELEE_BLOCKED;
 +				}
@@ -2757,6 +2758,7 @@ index ef87796..766b84a 100644
 +					result = VR_MELEE_DAMAGEABLE;
 +				}else if(result == VR_MELEE_MISS){
 +					*impact = shaftPoint.point;
++					*physicalContact = shaftPoint;
 +					*contactEntity = shaftEntity;
 +					result = VR_MELEE_BLOCKED;
 +				}
@@ -2890,6 +2892,12 @@ index ef87796..766b84a 100644
 +		eVrPhysicalMeleeContact vrContact = FindVrPhysicalMeleeContact(this, vrBluntWeapon,
 +			vrRootStart, vrRootEnd, vrSweepStart, vrSweepEnd,
 +			&vrImpactPoint, &vrContactEntity, &vrPhysicalContact);
++		if(vrContact == VR_MELEE_BLOCKED && vrImpactScale >= 0.15f){
++			OculusVR::ResolvePhysicalMeleeWorldStrike(hand, vrStrikeSpeed,
++				vrImpactPoint, vrPhysicalContact.normal);
++			DMAudio.PlayOneShot(m_audioEntityId, SOUND_WEAPON_BAT_ATTACK, 0.0f);
++			continue;
++		}
 +		if(vrContact != VR_MELEE_DAMAGEABLE)
 +			continue;
 +
@@ -3044,8 +3052,8 @@ index ef87796..766b84a 100644
 +			vrManualReloadWeapon &&
 +			vrHeldWeapon.m_nAmmoInClip < vrWeaponInfo->m_nAmountofAmmunition &&
 +			vrHeldWeapon.m_nAmmoTotal > vrHeldWeapon.m_nAmmoInClip;
-+		OculusVR::SetManualReloadWeaponState(hand, heldSlot,
-+			vrWeaponType, vrNeedsManualReload || vrCanManualReload);
++		OculusVR::SetManualReloadWeaponState(hand, heldSlot, vrWeaponType,
++			vrNeedsManualReload || vrCanManualReload, vrNeedsManualReload);
 +		if((vrNeedsManualReload || vrCanManualReload) &&
 +		   OculusVR::ConsumeManualReloadRequest(hand, heldSlot, vrWeaponType)){
 +			// m_nAmmoTotal already includes the remaining reserve. Reload only
@@ -3162,7 +3170,7 @@ index ef87796..766b84a 100644
  	if (!m_pFire) {
  		if (GetWeapon()->m_eWeaponType == WEAPONTYPE_ROCKETLAUNCHER ||
  			GetWeapon()->m_eWeaponType == WEAPONTYPE_SNIPERRIFLE || GetWeapon()->m_eWeaponType == WEAPONTYPE_M16) {
-@@ -1216,6 +2026,9 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
+@@ -1216,6 +2046,9 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
  void
  CPlayerPed::PlayerControlZelda(CPad *padUsed)
  {
@@ -3172,7 +3180,7 @@ index ef87796..766b84a 100644
  	bool doSmoothSpray = DoWeaponSmoothSpray();
  	float camOrientation = TheCamera.Orientation;
  	float leftRight = padUsed->GetPedWalkLeftRight();
-@@ -1252,6 +2065,16 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
+@@ -1252,6 +2085,16 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
  
  		float maxAcc = 0.07f * CTimer::GetTimeStep();
  		m_fMoveSpeed = Min(padMoveInGameUnit, m_fMoveSpeed + maxAcc);
@@ -3189,7 +3197,7 @@ index ef87796..766b84a 100644
  
  	} else {
  		m_fMoveSpeed = 0.0f;
-@@ -1271,13 +2094,15 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
+@@ -1271,13 +2114,15 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
  		}
  	}
  
@@ -3208,7 +3216,7 @@ index ef87796..766b84a 100644
  		&& padUsed->JumpJustDown() && m_nPedState != PED_JUMP) {
  		ClearAttack();
  		ClearWeaponTarget();
-@@ -1294,6 +2119,7 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
+@@ -1294,6 +2139,7 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
  void
  CPlayerPed::ProcessControl(void)
  {
@@ -3216,7 +3224,7 @@ index ef87796..766b84a 100644
  	if (m_nEvadeAmount != 0)
  		--m_nEvadeAmount;
  
-@@ -1487,7 +2313,35 @@ CPlayerPed::ProcessControl(void)
+@@ -1487,7 +2333,35 @@ CPlayerPed::ProcessControl(void)
  	}
  	if (padUsed && IsPedShootable()) {
  		ProcessWeaponSwitch(padUsed);
@@ -3253,7 +3261,7 @@ index ef87796..766b84a 100644
  	}
  	ProcessAnimGroups();
  	if (padUsed) {
-@@ -1560,7 +2414,8 @@ CPlayerPed::Save(uint8*& buf)
+@@ -1560,7 +2434,8 @@ CPlayerPed::Save(uint8*& buf)
  	CopyToBuf(buf, m_nTargettableObjects[1]);
  	CopyToBuf(buf, m_nTargettableObjects[2]);
  	CopyToBuf(buf, m_nTargettableObjects[3]);
@@ -3263,7 +3271,7 @@ index ef87796..766b84a 100644
  }
  
  void
-@@ -1574,7 +2429,10 @@ CPlayerPed::Load(uint8*& buf)
+@@ -1574,7 +2449,10 @@ CPlayerPed::Load(uint8*& buf)
  	CopyFromBuf(buf, m_nTargettableObjects[1]);
  	CopyFromBuf(buf, m_nTargettableObjects[2]);
  	CopyFromBuf(buf, m_nTargettableObjects[3]);
@@ -6634,3 +6642,43 @@ index 4f88e290fd3555f08be71b9f06c09c922905cc5e..4ff9f585b94ffdecf0626064cb8b4d9d
  enum eWeaponFire {
  	WEAPON_FIRE_MELEE,
  	WEAPON_FIRE_INSTANT_HIT,
+diff --git a/src/text/Pager.cpp b/src/text/Pager.cpp
+--- a/src/text/Pager.cpp
++++ b/src/text/Pager.cpp
+@@ -5,6 +5,12 @@
+ #include "Messages.h"
+ #include "Hud.h"
+ #include "Camera.h"
++#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++#include "Clock.h"
++#include "QuestPagerInbox.h"
++#include "VrHapticProfiles.h"
++#include "android.h"
++#endif
+ 
+ void
+ CPager::Init()
+@@ -119,6 +125,11 @@ CPager::AddMessage(wchar *str, uint16 speed, uint16 priority, uint16 a5)
+ 				m_messages[0].m_nNumber[4],
+ 				m_messages[0].m_nNumber[5],
+ 				nil);
++#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++		QuestPagerInbox::RecordWide(str, CClock::ms_nGameClockHours, CClock::ms_nGameClockMinutes);
++		androidgame::TriggerHapticEvent(0, VrHapticProfiles::HAPTIC_UI_CLICK, 0.75f);
++		androidgame::TriggerHapticEvent(1, VrHapticProfiles::HAPTIC_UI_CLICK, 0.75f);
++#endif
+ 			return;
+ 	}
+ }
+@@ -163,6 +174,11 @@ CPager::AddMessageWithNumber(wchar *str, int32 n1, int32 n2, int32 n3, int32 n4,
+ 				m_messages[0].m_nNumber[4],
+ 				m_messages[0].m_nNumber[5],
+ 				nil);
++#if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++		QuestPagerInbox::RecordWide(nstr, CClock::ms_nGameClockHours, CClock::ms_nGameClockMinutes);
++		androidgame::TriggerHapticEvent(0, VrHapticProfiles::HAPTIC_UI_CLICK, 0.75f);
++		androidgame::TriggerHapticEvent(1, VrHapticProfiles::HAPTIC_UI_CLICK, 0.75f);
++#endif
+ 		return;
+ 	}
+ }

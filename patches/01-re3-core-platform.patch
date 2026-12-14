@@ -4914,7 +4914,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  void
  RenderScene(void)
  {
-@@ -1406,23 +1602,1036 @@ RenderScene(void)
+@@ -1406,23 +1602,1000 @@ RenderScene(void)
  	}
  #endif
  	PUSH_RENDERGROUP("RenderScene");
@@ -5578,43 +5578,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
 +static void
 +RenderVrReloadMagazine(void)
 +{
-+	for(int weaponHand = 0; weaponHand < 2; weaponHand++){
-+		CMatrix matrix;
-+		int weaponType = WEAPONTYPE_UNARMED;
-+		bool held = false;
-+		if(!OculusVR::GetManualReloadMagazineMatrix(weaponHand, &matrix,
-+		   &weaponType, &held))
-+			continue;
-+		RwIm3DVertex vertices[16];
-+		RwImVertexIndex indices[72];
-+		int vertexCount = 0, indexCount = 0;
-+		const bool smgMagazine = weaponType == WEAPONTYPE_UZI;
-+		const float halfRight = smgMagazine ? 0.017f : 0.014f;
-+		const float halfUp = smgMagazine ? 0.058f : 0.043f;
-+		const float halfForward = smgMagazine ? 0.011f : 0.009f;
-+		const uint8 body = held ? 58 : 44;
-+		AppendVrHandBox(vertices, vertexCount, indices, indexCount,
-+			matrix.GetPosition(), matrix.GetRight(), matrix.GetUp(),
-+			matrix.GetForward(), halfRight, halfUp, halfForward,
-+			body, (uint8)(body+4), (uint8)(body+9));
-+		AppendVrHandBox(vertices, vertexCount, indices, indexCount,
-+			matrix.GetPosition()+matrix.GetUp()*(halfUp+0.004f),
-+			matrix.GetRight(), matrix.GetUp(), matrix.GetForward(),
-+			halfRight*0.92f, 0.004f, halfForward*0.92f,
-+			held ? 198 : 176, held ? 158 : 137, 62);
-+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
-+		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
-+		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
-+		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
-+		RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
-+		RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
-+		if(GameRender::BeginImmediate3D(vertices, vertexCount, nil,
-+			rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA, GameRender::IMMEDIATE3D_DRAW_VR_HAND)){
-+			GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST,
-+				indices, indexCount);
-+			GameRender::EndImmediate3D();
-+		}
-+	}
++	OculusVR::RenderManualReloadVisuals();
 +}
 +
 +static void
@@ -5955,7 +5919,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  void
  RenderDebugShit(void)
  {
-@@ -1441,6 +2650,9 @@ RenderDebugShit(void)
+@@ -1441,6 +2614,9 @@ RenderDebugShit(void)
  void
  RenderEffects(void)
  {
@@ -5965,7 +5929,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef NEW_RENDERER
  	if(gbNewRenderer){
  		RenderEffects_new();
-@@ -1448,21 +2660,42 @@ RenderEffects(void)
+@@ -1448,21 +2624,42 @@ RenderEffects(void)
  	}
  #endif
  	PUSH_RENDERGROUP("RenderEffects");
@@ -6019,7 +5983,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	POP_RENDERGROUP();
  }
  
-@@ -1469,7 +2702,39 @@
+@@ -1469,7 +2666,39 @@
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 +static void
 +SetGameplayHudSafeArea(void)
@@ -6059,7 +6023,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
  	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
-@@ -1483,6 +2748,9 @@ Render2dStuff(void)
+@@ -1483,6 +2712,9 @@ Render2dStuff(void)
  	if(TheCamera.m_WideScreenOn
  #ifdef CUTSCENE_BORDERS_SWITCH
  		&& CMenuManager::m_PrefsCutsceneBorders
@@ -6069,7 +6033,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #endif
  		)
  		TheCamera.DrawBordersForWideScreen();
-@@ -1534,6 +2802,9 @@ Render2dStuff(void)
+@@ -1534,6 +2766,9 @@ Render2dStuff(void)
  
  #ifdef DEBUGMENU
  	DebugMenuRender();
@@ -6079,7 +6043,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #endif
  	POP_RENDERGROUP();
  }
-@@ -1556,11 +2827,17 @@ Render2dStuffAfterFade(void)
+@@ -1556,11 +2791,17 @@ Render2dStuffAfterFade(void)
  {
  	PUSH_RENDERGROUP("Render2dStuffAfterFade");
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
@@ -6097,7 +6061,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  	POP_RENDERGROUP();
  }
  
-@@ -1572,6 +2849,9 @@ Idle(void *arg)
+@@ -1572,6 +2813,9 @@ Idle(void *arg)
  #endif
  
  	CTimer::Update();
@@ -6107,7 +6071,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	tbInit();
  
-@@ -1591,12 +2871,40 @@ Idle(void *arg)
+@@ -1591,12 +2835,40 @@ Idle(void *arg)
  		PUSH_MEMID(MEMID_GAME_PROCESS);
  		CPointLights::InitPerFrame();
  		tbStartTimer(0, "CGame::Process");
@@ -6148,7 +6112,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  		tbEndTimer("DMAudio.Service");
  	}
  
-@@ -1608,30 +2916,68 @@ Idle(void *arg)
+@@ -1608,30 +2880,68 @@ Idle(void *arg)
  	CPointLights::InitPerFrame();
  
  	tbStartTimer(0, "CGame::Process");
@@ -6218,7 +6182,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  	PUSH_MEMID(MEMID_RENDER);
  
-@@ -1650,6 +2996,13 @@ Idle(void *arg)
+@@ -1650,6 +2960,13 @@ Idle(void *arg)
  
  		PUSH_MEMID(MEMID_RENDERLIST);
  		tbStartTimer(0, "CnstrRenderList");
@@ -6232,7 +6196,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef NEW_RENDERER
  		if(gbNewRenderer){
  			CWorld::AdvanceCurrentScanCode();	// don't think this is even necessary
-@@ -1657,13 +3010,51 @@ Idle(void *arg)
+@@ -1657,13 +2974,51 @@ Idle(void *arg)
  		}
  #endif
  		CRenderer::ConstructRenderList();
@@ -6284,7 +6248,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef FIX_BUGS
  		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE); // TODO: temp? this fixes OpenGL render but there should be a better place for this
  		// This has to be done BEFORE RwCameraBeginUpdate
-@@ -1682,6 +3073,13 @@ Idle(void *arg)
+@@ -1682,6 +3037,13 @@ Idle(void *arg)
  		}
  
  		DefinedState();
@@ -6298,7 +6262,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  
  #ifndef FIX_BUGS
  		RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
-@@ -1689,34 +3087,89 @@ Idle(void *arg)
+@@ -1689,34 +3051,89 @@ Idle(void *arg)
  #endif
  
  		tbStartTimer(0, "RenderScene");
@@ -6396,7 +6360,7 @@ index d6c02b9d916e024dbcdde425700fd4fdb564417f..e5bcc480df3664642287da7747c4b878
  #ifdef ASPECT_RATIO_SCALE
  		CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
  #else
-@@ -1755,15 +3208,39 @@ Idle(void *arg)
+@@ -1755,15 +3172,39 @@ Idle(void *arg)
  	if (gbShowTimebars)
  		tbDisplay();
  

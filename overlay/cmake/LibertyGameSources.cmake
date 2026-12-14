@@ -58,7 +58,10 @@
 		"${RE3_ROOT}/src/vr/QuestPdaRender.cpp"
 		"${RE3_ROOT}/src/vr/QuestSpeedometer.cpp"
 		"${RE3_ROOT}/src/vr/QuestWeaponVR.cpp"
-		"${RE3_ROOT}/src/vr/QuestWeaponCalibration.cpp")
+		"${RE3_ROOT}/src/vr/QuestWeaponCalibration.cpp"
+		"${RE3_ROOT}/src/vr/VrWeaponVisuals.cpp"
+		"${RE3_ROOT}/src/vr/VrDrivingVisuals.cpp"
+		"${RE3_ROOT}/src/vr/VrWorldInteractionRuntime.cpp")
 
 	list(APPEND LIBERTYVR_SOURCES ${GAME_SOURCES})
 

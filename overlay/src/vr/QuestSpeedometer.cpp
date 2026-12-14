@@ -2,6 +2,7 @@
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestSpeedometer.h"
 #include "QuestPda.h"
+#include "VrDrivingVisuals.h"
 #include "Speedometer.h"
 #include "VehiclePlacement.h"
 #include "ModelSets.h"
@@ -35,7 +36,7 @@ void Load() {
 }
 CVehicle *Vehicle() {
     CVehicle *v=FindPlayerVehicle();
-    return v && v->pDriver==FindPlayerPed() && v->IsCar() && !v->IsRealHeli() && !v->IsRealPlane()?v:nil;
+    return v && v->pDriver==FindPlayerPed() && v->IsCar() && !v->IsRealHeli()?v:nil;
 }
 VehiclePlacement::Values Values(CVehicle *v) {
     auto &store=VehiclePlacement::runtime();
@@ -84,6 +85,7 @@ void MenuAction(int row,int direction) {
 }
 void Render() {
     QuestPda::Render();
+    VrDrivingVisuals::Render();
     Load(); CVehicle *v=Vehicle(); CMatrix anchor;
     if(!visible || !v || !gVrFirstPersonActive || !OculusVR::IsImmersiveCarDrivingActive() ||
        OculusVR::IsQuestVehicleThirdPerson() || FindPlayerPed()->DyingOrDead() ||
@@ -102,10 +104,18 @@ void Render() {
     // Ground speed, matching the existing speed profiler; vertical jumps do
     // not inflate it, and reverse still reports a positive magnitude.
     CVector velocity=v->GetMoveSpeed();
-    float speed=Speedometer::kmh(std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y));
-    float handling=v->pHandling?Speedometer::kmh(v->pHandling->Transmission.fMaxCruiseVelocity):180.f;
     static Speedometer::Mesh mesh;
-    Speedometer::build(mesh,analog,metric,speed,Speedometer::dialMaximum(handling,metric));
+    if(v->IsRealPlane()) {
+        const float airspeedKnots=Speedometer::kmh(velocity.Magnitude())*0.539957f;
+        const float altitudeM=std::max(0.f,v->GetPosition().z-4.f);
+        const float pitch=std::asin(std::max(-0.98f,std::min(0.98f,v->GetForward().z)));
+        const float roll=std::asin(std::max(-0.98f,std::min(0.98f,v->GetRight().z)));
+        Speedometer::buildFlightCluster(mesh,airspeedKnots,altitudeM,pitch,roll);
+    } else {
+        float speed=Speedometer::kmh(std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y));
+        float handling=v->pHandling?Speedometer::kmh(v->pHandling->Transmission.fMaxCruiseVelocity):180.f;
+        Speedometer::build(mesh,analog,metric,speed,Speedometer::dialMaximum(handling,metric));
+    }
     static std::vector<RwIm3DVertex> vertices; vertices.clear();
     static std::vector<RwImVertexIndex> indices; indices.clear();
     for(const auto &a:mesh.vertices) {

@@ -81,13 +81,18 @@ struct RenderState {
 	// Camera app
 	int camAspect = QuestPdaLayout::Aspect16x9;
 	bool camFront = false;
+	bool camGalleryMode = false;
+	int camGalleryIndex = 0;
+	int camGalleryCount = 0;
+	std::string camGalleryFilename;
 	float camZoomNormalized = 0.0f; // 0..1 -> 1.0x..4.0x
 	float camZoomFactor = 1.0f;
 	float camShutterFlash = 0.0f;
 	std::string camToast;
 
-	// Logs header (e.g., Criminal Rating)
+	// Logs header (e.g., Criminal Rating) & Pager unread badge
 	std::string logsHeader;
+	int pagerUnreadCount = 0;
 
 	// Controller diagram sub-view (AppSettings -> CTRL -> VIEW)
 	bool controllerDiagram = false;
@@ -504,9 +509,9 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			c.DrawTextCentered(lbl.c_str(), cx, (int)r.bottom - 34, 2, tileFg, 16);
 		}
 	} else if(app == AppGame || app == AppLogs) {
-		const int tabCount = (app == AppGame) ? GameTabCount : 2;
+		const int tabCount = (app == AppGame) ? GameTabCount : LogsTabCount;
 		static const char *kGameTabs[GameTabCount] = { "NEW / LOAD", "SAVE", "DELETE" };
-		static const char *kLogsTabs[2] = { "STATS", "BRIEF" };
+		static const char *kLogsTabs[LogsTabCount] = { "STATS", "BRIEF", "PAGER" };
 		for(int i = 0; i < tabCount; ++i) {
 			const Rect r = AppTabRect(i, tabCount);
 			const bool active = (state.appSubTab == i);
@@ -515,7 +520,12 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			const Color fg = active ? pal.accentInk : pal.ink;
 			c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, bg);
 			c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, active ? 2 : 1);
-			const std::string lbl = QuestVrLoc::Translate(lang, app == AppGame ? kGameTabs[i] : kLogsTabs[i]);
+			std::string lbl = QuestVrLoc::Translate(lang, app == AppGame ? kGameTabs[i] : kLogsTabs[i]);
+			if(app == AppLogs && i == 2 && state.pagerUnreadCount > 0) {
+				char badge[24];
+				std::snprintf(badge, sizeof(badge), " (%d)", state.pagerUnreadCount);
+				lbl += badge;
+			}
 			c.DrawTextCentered(lbl.c_str(), (int)((r.left + r.right) * 0.5f), (int)r.top + 8, 2, fg, 18);
 		}
 
@@ -781,48 +791,85 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		// Fill full camera viewport with dark bezel letterbox, then punch transparent hole for aspect sub-rect
 		c.Fill((int)CamViewportRect.left, (int)CamViewportRect.top,
 		       (int)CamViewportRect.right, (int)CamViewportRect.bottom, { 12, 16, 14 }, 255);
-		const Rect sub = CameraSubRect(state.camAspect);
-		c.ClearTransparent((int)sub.left, (int)sub.top, (int)sub.right, (int)sub.bottom);
+		const Rect sub = CameraSubRect(state.camGalleryMode ? Aspect16x9 : state.camAspect);
+		if(!state.camGalleryMode || state.camGalleryCount > 0) {
+			c.ClearTransparent((int)sub.left, (int)sub.top, (int)sub.right, (int)sub.bottom);
+		}
 		c.Frame((int)sub.left, (int)sub.top, (int)sub.right, (int)sub.bottom, pal.border, 2, 240);
 
-		// Subtle corner viewfinder brackets + center focus cross
 		const int cx = (int)((sub.left + sub.right) * 0.5f);
 		const int cy = (int)((sub.top + sub.bottom) * 0.5f);
-		c.Fill(cx - 12, cy - 1, cx - 4, cy + 1, { 240, 245, 240 }, 180);
-		c.Fill(cx + 4, cy - 1, cx + 12, cy + 1, { 240, 245, 240 }, 180);
-		c.Fill(cx - 1, cy - 12, cx + 1, cy - 4, { 240, 245, 240 }, 180);
-		c.Fill(cx - 1, cy + 4, cx + 1, cy + 12, { 240, 245, 240 }, 180);
 
-		// Translucent zoom badge top-right of viewfinder
-		char zoomBuf[24];
-		std::snprintf(zoomBuf, sizeof(zoomBuf), "%.1fX", state.camZoomFactor);
-		c.BlendRect((int)sub.right - 88, (int)sub.top + 8, (int)sub.right - 8, (int)sub.top + 32, pal.titleBg, 190);
-		c.DrawTextCentered(zoomBuf, (int)sub.right - 48, (int)sub.top + 13, 2, pal.titleInk, 8);
+		if(state.camGalleryMode) {
+			detail::DrawButton(c, pal, CamGalleryToggleRect, "< CAMERA", false,
+			                   state.hover.kind == HitTarget::CamGalleryToggle, 225);
+			char cntBuf[32];
+			if(state.camGalleryCount > 0) {
+				std::snprintf(cntBuf, sizeof(cntBuf), "%d / %d",
+				              state.camGalleryIndex + 1, state.camGalleryCount);
+			} else {
+				std::snprintf(cntBuf, sizeof(cntBuf), "0 / 0");
+				c.DrawTextCentered("NO CAPTURED PHOTOS YET", cx, cy - 8, 2, pal.inkMuted, 36);
+			}
+			c.BlendRect((int)sub.right - 108, (int)sub.top + 8, (int)sub.right - 8, (int)sub.top + 32, pal.titleBg, 200);
+			c.DrawTextCentered(cntBuf, (int)sub.right - 58, (int)sub.top + 13, 2, pal.titleInk, 12);
 
-		// Capture toast banner
-		if(!state.camToast.empty()) {
-			c.BlendRect(cx - 210, (int)sub.top + 10, cx + 210, (int)sub.top + 36, pal.titleBg, 215);
-			c.Frame(cx - 210, (int)sub.top + 10, cx + 210, (int)sub.top + 36, pal.border, 1, 230);
-			c.DrawTextCentered(state.camToast.c_str(), cx, (int)sub.top + 16, 2, pal.titleInk, 34);
+			detail::DrawButton(c, pal, CamGalleryPrevRect, "< PREV", false,
+			                   state.hover.kind == HitTarget::CamGalleryPrev, 215);
+			detail::DrawButton(c, pal, CamGalleryNextRect, "NEXT >", false,
+			                   state.hover.kind == HitTarget::CamGalleryNext, 215);
+			if(!state.camGalleryFilename.empty()) {
+				c.BlendRect(258, 404, 652, 434, pal.titleBg, 195);
+				c.DrawTextCentered(state.camGalleryFilename.c_str(), 455, 412, 2, pal.titleInk, 30);
+			}
+			detail::DrawButton(c, pal, CamGalleryDeleteRect, "DELETE", false,
+			                   state.hover.kind == HitTarget::CamGalleryDelete, 220);
+		} else {
+			// Subtle corner viewfinder brackets + center focus cross
+			c.Fill(cx - 12, cy - 1, cx - 4, cy + 1, { 240, 245, 240 }, 180);
+			c.Fill(cx + 4, cy - 1, cx + 12, cy + 1, { 240, 245, 240 }, 180);
+			c.Fill(cx - 1, cy - 12, cx + 1, cy - 4, { 240, 245, 240 }, 180);
+			c.Fill(cx - 1, cy + 4, cx + 1, cy + 12, { 240, 245, 240 }, 180);
+
+			char galLabel[32];
+			if(state.camGalleryCount > 0)
+				std::snprintf(galLabel, sizeof(galLabel), "GALLERY (%d)", state.camGalleryCount);
+			else
+				std::snprintf(galLabel, sizeof(galLabel), "GALLERY");
+			detail::DrawButton(c, pal, CamGalleryToggleRect, galLabel, false,
+			                   state.hover.kind == HitTarget::CamGalleryToggle, 210);
+
+			// Translucent zoom badge top-right of viewfinder
+			char zoomBuf[24];
+			std::snprintf(zoomBuf, sizeof(zoomBuf), "%.1fX", state.camZoomFactor);
+			c.BlendRect((int)sub.right - 88, (int)sub.top + 8, (int)sub.right - 8, (int)sub.top + 32, pal.titleBg, 190);
+			c.DrawTextCentered(zoomBuf, (int)sub.right - 48, (int)sub.top + 13, 2, pal.titleInk, 8);
+
+			// Capture toast banner
+			if(!state.camToast.empty()) {
+				c.BlendRect(cx - 210, (int)sub.top + 10, cx + 210, (int)sub.top + 36, pal.titleBg, 215);
+				c.Frame(cx - 210, (int)sub.top + 10, cx + 210, (int)sub.top + 36, pal.border, 1, 230);
+				c.DrawTextCentered(state.camToast.c_str(), cx, (int)sub.top + 16, 2, pal.titleInk, 34);
+			}
+
+			// Shutter flash overlay
+			if(state.camShutterFlash > 0.02f) {
+				const uint8_t flashA = (uint8_t)std::clamp((int)(state.camShutterFlash * 220.0f), 0, 220);
+				c.BlendRect((int)sub.left, (int)sub.top, (int)sub.right, (int)sub.bottom, { 255, 255, 255 }, flashA);
+			}
+
+			// Unobtrusive translucent bottom control bar
+			detail::DrawButton(c, pal, CamAspectRect, CameraAspectLabel(state.camAspect),
+			                   false, state.hover.kind == HitTarget::CamAspect, 215);
+			detail::DrawButton(c, pal, CamFlipRect, QuestVrLoc::Translate(lang, state.camFront ? "FRONT" : "BACK").c_str(),
+			                   state.camFront, state.hover.kind == HitTarget::CamFlip, 215);
+			detail::DrawButton(c, pal, CamZoomOutRect, "-", false, state.hover.kind == HitTarget::CamZoomOut, 215);
+			detail::DrawSliderBar(c, pal, CamZoomSliderRect, state.camZoomNormalized,
+			                      state.hover.kind == HitTarget::CamZoomSlider, 215);
+			detail::DrawButton(c, pal, CamZoomInRect, "+", false, state.hover.kind == HitTarget::CamZoomIn, 215);
+			detail::DrawButton(c, pal, CamCaptureRect, QuestVrLoc::Translate(lang, "SHOT").c_str(),
+			                   true, state.hover.kind == HitTarget::CamCapture, 230);
 		}
-
-		// Shutter flash overlay
-		if(state.camShutterFlash > 0.02f) {
-			const uint8_t flashA = (uint8_t)std::clamp((int)(state.camShutterFlash * 220.0f), 0, 220);
-			c.BlendRect((int)sub.left, (int)sub.top, (int)sub.right, (int)sub.bottom, { 255, 255, 255 }, flashA);
-		}
-
-		// Unobtrusive translucent bottom control bar
-		detail::DrawButton(c, pal, CamAspectRect, CameraAspectLabel(state.camAspect),
-		                   false, state.hover.kind == HitTarget::CamAspect, 215);
-		detail::DrawButton(c, pal, CamFlipRect, QuestVrLoc::Translate(lang, state.camFront ? "FRONT" : "BACK").c_str(),
-		                   state.camFront, state.hover.kind == HitTarget::CamFlip, 215);
-		detail::DrawButton(c, pal, CamZoomOutRect, "-", false, state.hover.kind == HitTarget::CamZoomOut, 215);
-		detail::DrawSliderBar(c, pal, CamZoomSliderRect, state.camZoomNormalized,
-		                      state.hover.kind == HitTarget::CamZoomSlider, 215);
-		detail::DrawButton(c, pal, CamZoomInRect, "+", false, state.hover.kind == HitTarget::CamZoomIn, 215);
-		detail::DrawButton(c, pal, CamCaptureRect, QuestVrLoc::Translate(lang, "SHOT").c_str(),
-		                   true, state.hover.kind == HitTarget::CamCapture, 230);
 	} else {
 		// AppSettings (existing 8-tab + sub-tab + 9-row layout)
 		const auto &tabs = GetTopTabs();

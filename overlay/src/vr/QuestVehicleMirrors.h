@@ -3,6 +3,7 @@
 #include <cstring>
 #include <utility>
 #include "VehicleMirrors.h"
+#include "VrHapticProfiles.h"
 #include "android.h"
 #include "platform_android.h"
 #ifdef RW_VULKAN
@@ -278,6 +279,113 @@ inline void Render()
     }
     rw::vulkan::setPhysicalScopeDrawRole(oldRole);
     for (unsigned i = 0; i < sizeof(states)/sizeof(states[0]); i++) RwRenderStateSet(states[i], saved[i]);
+}
+
+// Direct in-cabin hand-grab tilting for live vehicle mirrors:
+// gripping near an active mirror adjusts AimYaw/AimPitch smoothly in-memory
+// and saves once to personal vehicle placements on release.
+inline int grabbedMirror = -1;
+inline int grabbedHand = -1;
+inline bool grabGripDown[2] = {};
+inline Vec grabStartPos{};
+inline float grabStartAimYaw = 0.0f;
+inline float grabStartAimPitch = 0.0f;
+inline bool grabDirty = false;
+
+inline void ResetHandGrab()
+{
+    grabbedMirror = -1;
+    grabbedHand = -1;
+    grabDirty = false;
+}
+
+inline uint32 UpdateHandGrab(const float grips[2], const CVector handPos[2],
+                             const bool handValid[2], uint32 blockedHands)
+{
+    CVehicle *car = visible ? Vehicle() : nil;
+    if (!car || !reuseImage) {
+        ResetHandGrab();
+        for (int h = 0; h < 2; ++h) grabGripDown[h] = grips && grips[h] >= 0.45f;
+        return 0;
+    }
+    const int model = car->GetModelIndex();
+    const int set = ModelSets::GetVehiclePlacementSet(model);
+    const std::string sec = VehiclePlacement::section(set, model);
+
+    // Maintain or release an active mirror grab.
+    if (grabbedMirror >= 0 && grabbedHand >= 0) {
+        const int h = grabbedHand;
+        const int m = grabbedMirror;
+        const bool lost = !handValid[h] || (blockedHands & (1u << h)) != 0 ||
+            !surfaces[m].active || grips[h] <= 0.30f;
+        if (lost) {
+            if (grabDirty) {
+                std::string error;
+                auto &store = VehiclePlacement::runtime();
+                store.personal.save(VehiclePlacement::personalPath(), error);
+                std::snprintf(status, sizeof(status), "MIRROR AIM SAVED");
+            }
+            androidgame::TriggerHapticEvent(h, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.7f);
+            ResetHandGrab();
+        } else {
+            const Surface &surf = surfaces[m];
+            const Vec cur{ handPos[h].x, handPos[h].y, handPos[h].z };
+            const Vec delta{ cur.x - grabStartPos.x, cur.y - grabStartPos.y, cur.z - grabStartPos.z };
+            const float dRight = delta.x * surf.pose.right.x + delta.y * surf.pose.right.y + delta.z * surf.pose.right.z;
+            const float dUp = delta.x * surf.pose.up.x + delta.y * surf.pose.up.y + delta.z * surf.pose.up.z;
+            float loYaw = -45.f, hiYaw = 45.f, loPitch = -45.f, hiPitch = 45.f;
+            const std::string yawKey = key(m, AimYaw);
+            const std::string pitchKey = key(m, AimPitch);
+            VehiclePlacement::limits(yawKey, loYaw, hiYaw);
+            VehiclePlacement::limits(pitchKey, loPitch, hiPitch);
+            const float nextYaw = std::max(loYaw, std::min(hiYaw, grabStartAimYaw + dRight * 180.0f));
+            const float nextPitch = std::max(loPitch, std::min(hiPitch, grabStartAimPitch + dUp * 180.0f));
+            auto &entry = VehiclePlacement::runtime().personal.entries[sec];
+            entry[yawKey] = nextYaw;
+            entry[pitchKey] = nextPitch;
+            grabDirty = true;
+        }
+    }
+
+    // Attempt new grab on a free hand near any active mirror surface.
+    if (grabbedMirror < 0) {
+        for (int h = 0; h < 2; ++h) {
+            if (!handValid[h] || (blockedHands & (1u << h)) != 0 ||
+                grips[h] < 0.65f || grabGripDown[h])
+                continue;
+            int bestM = -1;
+            float bestDist = 1e9f;
+            for (int m = 0; m < Count; ++m) {
+                if (!surfaces[m].active) continue;
+                const float dx = handPos[h].x - surfaces[m].pose.position.x;
+                const float dy = handPos[h].y - surfaces[m].pose.position.y;
+                const float dz = handPos[h].z - surfaces[m].pose.position.z;
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                const float radius = std::max(surfaces[m].halfWidth, surfaces[m].halfHeight) + 0.095f;
+                if (dist <= radius && dist < bestDist) {
+                    bestDist = dist;
+                    bestM = m;
+                }
+            }
+            if (bestM >= 0) {
+                const auto values = GetValues(car);
+                grabbedMirror = bestM;
+                grabbedHand = h;
+                grabStartPos = { handPos[h].x, handPos[h].y, handPos[h].z };
+                grabStartAimYaw = values.at(key(bestM, AimYaw));
+                grabStartAimPitch = values.at(key(bestM, AimPitch));
+                grabDirty = false;
+                androidgame::TriggerHapticEvent(h, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
+                break;
+            }
+        }
+    }
+
+    for (int h = 0; h < 2; ++h) {
+        if (grips[h] <= 0.30f) grabGripDown[h] = false;
+        else if (grips[h] >= 0.65f) grabGripDown[h] = true;
+    }
+    return grabbedHand >= 0 ? (1u << grabbedHand) : 0u;
 }
 #endif
 }

@@ -89,6 +89,11 @@ std::atomic<bool> gCamSaveDone{true};
 std::string gCamSavedFilename;
 bool gCamSavedSuccess = false;
 bool gCamSaveResultPending = false;
+bool gCamGalleryMode = false;
+int gCamGalleryIndex = 0;
+std::vector<std::string> gCamGalleryFiles;
+RwRaster *gCamGalleryRaster = nil;
+std::string gCamGalleryLoadedPath;
 
 // Logs app state
 int gLogsTab = 0; // 0 = STATS, 1 = BRIEF
@@ -765,7 +770,7 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 			gMusicTab = hit.index ? 1 : 0;
 			if(gMusicTab == 1) QuestPortableAudio::RefreshTracks();
 		} else if(gActiveApp == AppLogs) {
-			gLogsTab = hit.index ? 1 : 0;
+			gLogsTab = std::clamp(hit.index, 0, LogsTabCount - 1);
 			gLogsScroll = 0;
 			gLogsSelection = 0;
 			RefreshLogsRows();
@@ -904,6 +909,31 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 	case HitTarget::CamCapture:
 		TriggerCameraCapture();
 		break;
+	case HitTarget::CamGalleryToggle:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		gCamGalleryMode = !gCamGalleryMode;
+		if(gCamGalleryMode) {
+			RefreshCameraGallery();
+		} else {
+			ReleaseCameraGalleryRaster();
+		}
+		break;
+	case HitTarget::CamGalleryPrev:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		StepCameraGallery(-1);
+		break;
+	case HitTarget::CamGalleryNext:
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+		StepCameraGallery(1);
+		break;
+	case HitTarget::CamGalleryDelete:
+		if(!gCamGalleryFiles.empty()) {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+			gModal = ModalDeletePhoto;
+			gModalSlot = gCamGalleryIndex;
+			gModalFocus = 1;
+		}
+		break;
 
 	// Settings tabs & shared scroll / row actions
 	case HitTarget::TopTab:
@@ -1031,6 +1061,7 @@ HitContext BuildCurrentHitContext(int visibleRows, const bool *stepperFlags,
 	ctx.visibleRowCount = visibleRows;
 	ctx.rowHasStepper = stepperFlags;
 	ctx.modalOpen = (gModal != ModalNone);
+	ctx.camGalleryMode = (gActiveApp == AppCamera && gCamGalleryMode);
 	ctx.controllerDiagram = controllerDiagram;
 	if(gActiveApp == AppGame) ctx.subTab = gGameTab;
 	else if(gActiveApp == AppMusic) ctx.subTab = gMusicTab;
@@ -1475,7 +1506,7 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 
 	if(gActiveApp == AppLogs) {
 		if(xEdge || yEdge) {
-			gLogsTab = 1 - gLogsTab;
+			gLogsTab = (gLogsTab + 1) % LogsTabCount;
 			gLogsScroll = 0;
 			gLogsSelection = 0;
 			RefreshLogsRows();
@@ -1662,8 +1693,8 @@ void Update(bool blocked) {
 
 	Plane plane;
 	const bool available = BuildPlane(plane);
-	rw::vulkan::setPdaCameraWanted((available && gActiveApp == AppCamera) ? 1 : 0);
-	if(available && gActiveApp == AppCamera) {
+	rw::vulkan::setPdaCameraWanted((available && gActiveApp == AppCamera && !gCamGalleryMode) ? 1 : 0);
+	if(available && gActiveApp == AppCamera && !gCamGalleryMode) {
 		PublishCameraFrame(plane);
 	}
 
@@ -2057,8 +2088,8 @@ void Update(bool blocked) {
 
 	Plane latestPlane;
 	const bool latestAvailable = BuildPlane(latestPlane);
-	rw::vulkan::setPdaCameraWanted((latestAvailable && gActiveApp == AppCamera) ? 1 : 0);
-	if(latestAvailable && gActiveApp == AppCamera) {
+	rw::vulkan::setPdaCameraWanted((latestAvailable && gActiveApp == AppCamera && !gCamGalleryMode) ? 1 : 0);
+	if(latestAvailable && gActiveApp == AppCamera && !gCamGalleryMode) {
 		PublishCameraFrame(latestPlane);
 	}
 }
@@ -2066,6 +2097,9 @@ void Update(bool blocked) {
 void Shutdown() {
 	if(gCamSaveThread.joinable()) gCamSaveThread.join();
 	gCamSaveResultPending = false;
+	gCamGalleryMode = false;
+	ReleaseCameraGalleryRaster();
+	gCamGalleryFiles.clear();
 	rw::vulkan::setPdaCameraWanted(0);
 	ReleaseMapTextures();
 	if(gTexture != nil) {

@@ -99,6 +99,54 @@ struct PhysicalCrouchDetector {
 	}
 };
 
+// Wraps an angle in radians to [-pi, +pi].
+inline float WrapAnglePi(float angle)
+{
+	if(!std::isfinite(angle))
+		return 0.0f;
+	constexpr float kPi = 3.14159265358979323846f;
+	constexpr float kTwoPi = 6.28318530717958647692f;
+	float wrapped = std::fmod(angle + kPi, kTwoPi);
+	if(wrapped < 0.0f)
+		wrapped += kTwoPi;
+	return wrapped - kPi;
+}
+
+// Converts a vehicle-local unit aim direction (+X right, +Y forward, +Z up)
+// into turret yaw (+right clockwise from forward, matching FireTruck/Tank
+// conventions via sign) and elevation pitch (+up) in radians.
+inline bool ComputeTurretAimAngles(float localRight, float localForward, float localUp,
+                                   float &outYawRightRad, float &outPitchRad)
+{
+	if(!std::isfinite(localRight) || !std::isfinite(localForward) || !std::isfinite(localUp))
+		return false;
+	const float len = std::sqrt(localRight * localRight +
+	                            localForward * localForward +
+	                            localUp * localUp);
+	if(len < 1e-4f)
+		return false;
+	const float invLen = 1.0f / len;
+	const float x = localRight * invLen;
+	const float y = localForward * invLen;
+	const float z = std::max(-1.0f, std::min(1.0f, localUp * invLen));
+	outYawRightRad = std::atan2(x, y);
+	outPitchRad = std::asin(z);
+	return true;
+}
+
+// Smoothly slews an angle (radians) along the shortest arc toward targetRad
+// by at most maxStepRad per step.
+inline float SlewAngleShortest(float currentRad, float targetRad, float maxStepRad)
+{
+	if(!std::isfinite(currentRad) || !std::isfinite(targetRad))
+		return 0.0f;
+	const float step = (std::isfinite(maxStepRad) && maxStepRad > 0.0f) ? maxStepRad : 0.0f;
+	const float delta = WrapAnglePi(targetRad - currentRad);
+	if(std::fabs(delta) <= step)
+		return targetRad;
+	return currentRad + (delta > 0.0f ? step : -step);
+}
+
 } // namespace VrDrivingPhysics
 
 #endif

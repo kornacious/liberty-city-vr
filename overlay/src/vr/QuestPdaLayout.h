@@ -355,8 +355,9 @@ inline Rect HomeTileRect(int index) {
 	return { x0, y0, x0 + 240.0f, y0 + 176.0f };
 }
 
-// App tab strip (Game: 3 tabs, Music/Logs: 2 tabs)
+// App tab strip (Game: 3 tabs, Music: 2 tabs, Logs: 3 tabs [STATS, BRIEF, PAGER])
 constexpr int GameTabCount = 3;
+constexpr int LogsTabCount = 3;
 constexpr float AppTabTop = 40.0f;
 constexpr float AppTabBottom = 70.0f;
 constexpr float AppTabLeft = 10.0f;
@@ -436,8 +437,12 @@ constexpr Rect Mp3VolSliderRect   = { 490.0f, 386.0f, 724.0f, 424.0f };
 constexpr Rect Mp3VolIncRect      = { 732.0f, 386.0f, 784.0f, 424.0f };
 
 // Camera screen
-constexpr Rect CamViewportRect   = { 4.0f, 38.0f, 796.0f, 444.0f };
-constexpr Rect CamAspectRect     = { 14.0f, 402.0f, 86.0f, 438.0f };
+constexpr Rect CamViewportRect      = {  4.0f,  38.0f, 796.0f, 444.0f };
+constexpr Rect CamGalleryToggleRect = { 18.0f,  46.0f, 168.0f,  72.0f };
+constexpr Rect CamGalleryPrevRect   = { 18.0f, 404.0f, 130.0f, 434.0f };
+constexpr Rect CamGalleryNextRect   = { 138.0f, 404.0f, 250.0f, 434.0f };
+constexpr Rect CamGalleryDeleteRect = { 660.0f, 404.0f, 782.0f, 434.0f };
+constexpr Rect CamAspectRect        = { 14.0f, 402.0f,  86.0f, 438.0f };
 constexpr Rect CamFlipRect       = { 92.0f, 402.0f, 198.0f, 438.0f };
 constexpr Rect CamZoomOutRect    = { 204.0f, 402.0f, 248.0f, 438.0f };
 constexpr Rect CamZoomSliderRect = { 254.0f, 402.0f, 540.0f, 438.0f };
@@ -560,6 +565,10 @@ struct HitTarget {
 		CamZoomIn,
 		CamAspect,
 		CamFlip,
+		CamGalleryToggle,
+		CamGalleryPrev,
+		CamGalleryNext,
+		CamGalleryDelete,
 		TopTab,
 		SubTab,
 		RowBody,
@@ -591,6 +600,7 @@ struct HitContext {
 	int visibleRowCount = 0;
 	const bool *rowHasStepper = nullptr;
 	int subTab = 0; // For Game/Music/Logs active sub-tab
+	bool camGalleryMode = false;
 	bool modalOpen = false;
 	bool controllerDiagram = false;
 };
@@ -650,7 +660,7 @@ inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 
 	case AppGame:
 	case AppLogs: {
-		const int tabCount = (ctx.activeApp == AppGame) ? GameTabCount : 2;
+		const int tabCount = (ctx.activeApp == AppGame) ? GameTabCount : LogsTabCount;
 		for(int i = 0; i < tabCount; ++i) {
 			if(AppTabRect(i, tabCount).Contains(x, y)) {
 				hit.kind = HitTarget::AppTab;
@@ -750,6 +760,13 @@ inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 		return hit;
 
 	case AppCamera:
+		if(CamGalleryToggleRect.Contains(x, y)) { hit.kind = HitTarget::CamGalleryToggle; return hit; }
+		if(ctx.camGalleryMode) {
+			if(CamGalleryPrevRect.Contains(x, y))   { hit.kind = HitTarget::CamGalleryPrev; return hit; }
+			if(CamGalleryNextRect.Contains(x, y))   { hit.kind = HitTarget::CamGalleryNext; return hit; }
+			if(CamGalleryDeleteRect.Contains(x, y)) { hit.kind = HitTarget::CamGalleryDelete; return hit; }
+			return hit;
+		}
 		if(CamAspectRect.Contains(x, y))  { hit.kind = HitTarget::CamAspect; return hit; }
 		if(CamFlipRect.Contains(x, y))    { hit.kind = HitTarget::CamFlip; return hit; }
 		if(CamZoomOutRect.Contains(x, y)) { hit.kind = HitTarget::CamZoomOut; return hit; }

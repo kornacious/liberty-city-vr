@@ -56,10 +56,15 @@ uint64_t HashState(const QuestPdaUi::RenderState &s) {
 	mixStr(s.musicNowPlaying);
 	mix((uint64_t)s.camAspect);
 	mix((uint64_t)s.camFront);
+	mix((uint64_t)s.camGalleryMode);
+	mix((uint64_t)s.camGalleryIndex);
+	mix((uint64_t)s.camGalleryCount);
+	mixStr(s.camGalleryFilename);
 	mix((uint64_t)(int)(s.camZoomFactor * 10.0f));
 	mix((uint64_t)(int)(s.camShutterFlash * 20.0f));
 	mixStr(s.camToast);
 	mixStr(s.logsHeader);
+	mix((uint64_t)s.pagerUnreadCount);
 	mix((uint64_t)s.controllerDiagram);
 	if(s.controllerDiagram) {
 		VrControllerDiagram::RenderRequest dreq;
@@ -416,6 +421,22 @@ void PublishCameraFrame(const Plane &p) {
 }
 
 void RenderCameraViewport(const Plane &p) {
+	if(gCamGalleryMode) {
+		RwRaster *photoRas = GetCameraGalleryRaster();
+		const Rect sub = CameraSubRect(Aspect16x9);
+		const float depth = p.width * 0.0052f;
+		RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
+		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
+		if(photoRas) {
+			DrawClippedPlaneQuad(p, sub.left, sub.top, sub.right, sub.bottom, sub,
+			                     0.0f, 0.0f, 1.0f, 1.0f, depth, photoRas, 255, 255, 255, 255);
+		} else {
+			DrawClippedPlaneQuad(p, sub.left, sub.top, sub.right, sub.bottom, sub,
+			                     0, 0, 1, 1, depth, nil, 16, 20, 18, 255);
+		}
+		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERNEAREST);
+		return;
+	}
 	PublishCameraFrame(p);
 
 	RwRaster *camRas = rw::vulkan::getPdaCameraRaster();
@@ -641,6 +662,9 @@ void Render() {
 			} else if(gModal == ModalDeleteInputProfile) {
 				ui.modalTitle = "DELETE INPUT PROFILE";
 				ui.modalBody = std::string("DELETE ") + androidgame::VrControlsActiveProfileName() + "?";
+			} else if(gModal == ModalDeletePhoto) {
+				ui.modalTitle = "DELETE PHOTO";
+				ui.modalBody = "DELETE THIS CAPTURED PHOTO?";
 			}
 		}
 
@@ -700,6 +724,12 @@ void Render() {
 		} else if(gActiveApp == AppCamera) {
 			ui.camAspect = gCamAspect;
 			ui.camFront = gCamFront;
+			ui.camGalleryMode = gCamGalleryMode;
+			ui.camGalleryIndex = gCamGalleryIndex;
+			ui.camGalleryCount = (int)gCamGalleryFiles.size();
+			if(gCamGalleryMode && gCamGalleryIndex >= 0 && gCamGalleryIndex < (int)gCamGalleryFiles.size()) {
+				ui.camGalleryFilename = std::filesystem::path(gCamGalleryFiles[gCamGalleryIndex]).filename().string();
+			}
 			ui.camZoomFactor = gCamZoom;
 			ui.camZoomNormalized = (gCamZoom - 1.0f) / 3.0f;
 			ui.camShutterFlash = gCamFlash;
@@ -709,6 +739,7 @@ void Render() {
 			ui.appSubTab = gLogsTab;
 			ui.scrollOffset = gLogsScroll;
 			ui.logsHeader = gLogsHeader;
+			ui.pagerUnreadCount = QuestPagerInbox::Instance().UnreadCount();
 			ui.rows = gLogsRows;
 			const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 			ui.hasPrevNextPage = ((int)gLogsRows.size() > visCap);

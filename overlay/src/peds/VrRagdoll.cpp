@@ -118,6 +118,24 @@ static bool enabled;
 static int active;
 static bool bulletTrace;
 static int sleepingCount;
+
+struct HandGrab {
+	CPed *ped = nil;
+	int bone = -1;
+	CVector targetPos = CVector(0.0f, 0.0f, 0.0f);
+	CVector handVel = CVector(0.0f, 0.0f, 0.0f);
+	bool active = false;
+};
+static HandGrab gHandGrab[2];
+
+static void ClearHandGrabsForPed(CPed *ped)
+{
+	for(int h = 0; h < 2; ++h){
+		if(!ped || gHandGrab[h].ped == ped){
+			gHandGrab[h] = HandGrab();
+		}
+	}
+}
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 static int lastUpdated, lastDeferred;
 static int shotHits, shotMisses, shotThaws, shotBusy;
@@ -775,12 +793,33 @@ Update(void)
 	for(int s = 0; s < MAX_POSES; s++){
 		Slot *slot = &slots[s];
 		if(slot->ped == nil) continue;
+		// Apply any active VR hand grab as a damped velocity pull before stepping,
+		// so stick constraints, self-collision, and ProjectGround stay invariant.
+		for(int h = 0; h < 2; ++h){
+			if(!gHandGrab[h].active || gHandGrab[h].ped != slot->ped)
+				continue;
+			const int b = gHandGrab[h].bone;
+			if(b >= 0 && b < SIM_BONES){
+				slot->support = VrRagdollSupport::State();
+				Thaw(slot);
+				Wake(slot);
+				slot->poseCached = false;
+				slot->world.valid = false;
+				CVector pull = (gHandGrab[h].targetPos - slot->pos[b]) * 14.0f + gHandGrab[h].handVel * 0.35f;
+				const float maxPull = 9.0f;
+				const float pLen = pull.Magnitude();
+				if(pLen > maxPull)
+					pull *= maxPull / pLen;
+				slot->prev[b] = slot->pos[b] - pull * STEP;
+			}
+		}
 		slot->support.age += dt;
 		slot->bulletCredit = VrRagdollImpact::Refill(slot->bulletCredit,dt);
 		if(slot->live){
 			if(slot->ped->DyingOrDead()) slot->live = false;
 			else if(slot->ped->m_nPedState != PED_FALL){
 				CPed *ped = slot->ped;
+				ClearHandGrabsForPed(ped);
 				slot->ped = nil;
 				active--;
 				if(ped->m_entryInfoList.first) ped->RemoveAndAdd();
@@ -1166,11 +1205,116 @@ BulletHit(const CVector &source, const CVector &end, int weaponType,
 	return hitPed;
 }
 
+bool
+ApplyHandShove(CPed *ped, const CVector &handPos, const CVector &handVel)
+{
+	if(!enabled || ped == nil || ped->IsPlayer() ||
+	   ped->CharCreatedBy != RANDOM_CHAR || ped->bInVehicle || ped->bIsInWater)
+		return false;
+	const float speed = handVel.Magnitude();
+	if(speed < 1.2f)
+		return false;
+	Slot *slot = FindSlot(ped);
+	if(slot == nil){
+		if(!ped->IsPedInControl())
+			return false;
+		ped->SetFall(1800, ANIM_STD_KO_FRONT, false);
+		BeginFall(ped);
+		slot = FindSlot(ped);
+		if(slot == nil)
+			return false;
+	}
+	const VrRagdollSupport::Transform pres = Presentation(slot);
+	slot->support = VrRagdollSupport::State();
+	slot = Thaw(slot);
+	if(slot == nil)
+		return false;
+	Wake(slot);
+	slot->poseCached = false;
+	slot->world.valid = false;
+	CVector dir = handVel;
+	dir.z = Max(0.20f, dir.z);
+	dir.Normalise();
+	static const unsigned char kTorsoNodes[6] = { RD_PELVIS, RD_SPINE, RD_SPINE1, RD_NECK, RD_LCLAV, RD_RCLAV };
+	const float impulse = Min(240.0f, 95.0f + speed * 28.0f);
+	VrRagdollImpulse::ApplyPartImpulse(slot->pos, slot->prev, invMass,
+		kTorsoNodes, 6, pres.InversePoint(handPos), pres.InverseDirection(dir),
+		impulse, STEP, VrRagdollImpulse::MAX_POINT_DELTA_SPEED,
+		VrRagdollSettings::WeightScale());
+	return true;
+}
+
+bool
+UpdateHandGrab(int hand, bool gripping, const CVector &handPos, const CVector &handVel)
+{
+	if(hand < 0 || hand >= 2)
+		return false;
+	HandGrab &grab = gHandGrab[hand];
+	if(!enabled || active <= 0 || !gripping){
+		if(grab.active && grab.ped != nil){
+			Slot *slot = FindSlot(grab.ped);
+			if(slot && grab.bone >= 0 && grab.bone < SIM_BONES){
+				CVector throwVel = handVel;
+				const float spd = throwVel.Magnitude();
+				if(spd > 7.5f)
+					throwVel *= 7.5f / spd;
+				slot->support = VrRagdollSupport::State();
+				Thaw(slot);
+				Wake(slot);
+				slot->poseCached = false;
+				slot->world.valid = false;
+				slot->prev[grab.bone] = slot->pos[grab.bone] - throwVel * STEP;
+			}
+		}
+		grab = HandGrab();
+		return false;
+	}
+	if(grab.active){
+		Slot *slot = FindSlot(grab.ped);
+		if(!slot || grab.bone < 0 || grab.bone >= SIM_BONES ||
+		   (slot->pos[grab.bone] - handPos).MagnitudeSqr() > 1.25f){
+			grab = HandGrab();
+			return false;
+		}
+		grab.targetPos = handPos;
+		grab.handVel = handVel;
+		return true;
+	}
+	// Acquire closest bone on any active ragdoll within 0.25 m.
+	CPed *bestPed = nil;
+	int bestBone = -1;
+	float bestDistSq = 0.25f * 0.25f;
+	for(int s = 0; s < MAX_POSES; ++s){
+		Slot *slot = &slots[s];
+		if(slot->ped == nil) continue;
+		const VrRagdollSupport::Transform pres = Presentation(slot);
+		const CVector localHand = pres.InversePoint(handPos);
+		for(int b = 0; b < SIM_BONES; ++b){
+			const float dSq = (slot->pos[b] - localHand).MagnitudeSqr();
+			if(dSq < bestDistSq){
+				bestDistSq = dSq;
+				bestPed = slot->ped;
+				bestBone = b;
+			}
+		}
+	}
+	if(bestPed != nil){
+		grab.ped = bestPed;
+		grab.bone = bestBone;
+		grab.targetPos = handPos;
+		grab.handVel = handVel;
+		grab.active = true;
+		return true;
+	}
+	return false;
+}
+
 void
 Release(CPed *ped)
 {
 	// SetEnabled(false) clears the animation cache once. An empty disabled
 	// system therefore has no owner pointer to forget in either fixed array.
+	ClearHandGrabsForPed(ped);
 	if(ped == nil || (!enabled && active == 0)) return;
 	ForgetAnimatedPose(ped);
 	Slot *slot = FindSlot(ped);

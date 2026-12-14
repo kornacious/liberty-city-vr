@@ -2,6 +2,7 @@
 #include "common.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestPdaInternal.h"
+#include "rtpng.h"
 
 namespace QuestPda {
 namespace detail {
@@ -225,7 +226,7 @@ void RefreshLogsRows() {
 			rv.available = true;
 			gLogsRows.push_back(std::move(rv));
 		}
-	} else {
+	} else if(gLogsTab == 1) {
 		for(int i = NUMPREVIOUSBRIEFS - 1; i >= 0; --i) {
 			const tPreviousBrief &brief = CMessages::PreviousBriefs[i];
 			if(!brief.m_pText) continue;
@@ -263,6 +264,41 @@ void RefreshLogsRows() {
 		}
 		if(gLogsRows.empty()) {
 			gLogsRows.push_back({ "NO RECENT BRIEF MESSAGES", "", false, false, false, -1.0f });
+		}
+	} else if(gLogsTab == 2) {
+		auto &inbox = QuestPagerInbox::Instance();
+		inbox.MarkAllRead();
+		const size_t n = inbox.Count();
+		for(size_t i = 0; i < n; ++i) {
+			const auto *entry = inbox.GetNewestFirst(i);
+			if(!entry || entry->text.empty()) continue;
+			const std::string stamp = QuestPagerInbox::FormatTimestamp(entry->hour, entry->minute);
+			const std::string &text = entry->text;
+			size_t pos = 0;
+			bool firstLine = true;
+			while(pos < text.size()) {
+				size_t take = std::min<size_t>(48, text.size() - pos);
+				if(pos + take < text.size()) {
+					size_t sp = text.rfind(' ', pos + take);
+					if(sp != std::string::npos && sp > pos)
+						take = sp - pos;
+				}
+				std::string line = text.substr(pos, take);
+				while(!line.empty() && line.front() == ' ') line.erase(line.begin());
+				if(!line.empty()) {
+					QuestPdaUi::RowView rv;
+					rv.label = firstLine ? ("[" + stamp + "] " + line) : ("        " + line);
+					rv.available = true;
+					gLogsRows.push_back(std::move(rv));
+					firstLine = false;
+				}
+				pos += take;
+				while(pos < text.size() && text[pos] == ' ') ++pos;
+			}
+			gLogsRows.push_back({ "", "", false, false, false, -1.0f });
+		}
+		if(gLogsRows.empty()) {
+			gLogsRows.push_back({ "NO PAGER MESSAGES YET", "", false, false, false, -1.0f });
 		}
 	}
 	const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
@@ -449,6 +485,8 @@ void SwitchApp(int newApp) {
 		}
 	} else if(newApp == AppMusic) {
 		QuestPortableAudio::RefreshTracks();
+	} else if(newApp == AppCamera) {
+		RefreshCameraGallery();
 	} else if(newApp == AppLogs) {
 		RefreshLogsRows();
 	}
@@ -476,6 +514,7 @@ void PollCameraCapture() {
 		gCamSaveResultPending = false;
 		if(gCamSavedSuccess) {
 			gCamToast = "SAVED: " + gCamSavedFilename;
+			RefreshCameraGallery();
 		} else {
 			gCamToast = "CAPTURE SAVE FAILED";
 		}
@@ -581,7 +620,91 @@ void ExecuteModalOk() {
 		if(androidgame::VrControlsDeleteActiveProfileConfirmed()) {
 			std::snprintf(gNotice, sizeof(gNotice), "INPUT PROFILE DELETED");
 		}
+	} else if(kind == ModalDeletePhoto) {
+		if(gCamGalleryIndex >= 0 && gCamGalleryIndex < (int)gCamGalleryFiles.size()) {
+			std::error_code ec;
+			const std::string doomed = gCamGalleryFiles[gCamGalleryIndex];
+			ReleaseCameraGalleryRaster();
+			if(std::filesystem::remove(std::filesystem::path(doomed), ec) && !ec) {
+				std::snprintf(gNotice, sizeof(gNotice), "PHOTO DELETED");
+			} else {
+				std::snprintf(gNotice, sizeof(gNotice), "DELETE PHOTO FAILED");
+			}
+			RefreshCameraGallery();
+		}
 	}
+}
+
+void ReleaseCameraGalleryRaster() {
+	if(gCamGalleryRaster != nil) {
+		RwRasterDestroy(gCamGalleryRaster);
+		gCamGalleryRaster = nil;
+	}
+	gCamGalleryLoadedPath.clear();
+}
+
+void RefreshCameraGallery() {
+	gCamGalleryFiles.clear();
+	const char *root = platform::storageRoot();
+	if(!root || !root[0]) root = platform::gameDataRoot();
+	if(root && root[0]) {
+		std::error_code ec;
+		const std::filesystem::path dir = std::filesystem::path(root) / "captures";
+		if(std::filesystem::exists(dir, ec) && std::filesystem::is_directory(dir, ec)) {
+			for(const auto &ent : std::filesystem::directory_iterator(dir, ec)) {
+				if(!ent.is_regular_file(ec)) continue;
+				std::string ext = ent.path().extension().string();
+				for(char &c : ext) c = (char)std::tolower((unsigned char)c);
+				if(ext == ".png") {
+#ifdef _WIN32
+					gCamGalleryFiles.push_back(ent.path().u8string());
+#else
+					gCamGalleryFiles.push_back(ent.path().string());
+#endif
+				}
+			}
+		}
+	}
+	// Newest-first lexicographic sort (matches capture-YYYYMMDD-HHMMSS.png naming).
+	std::sort(gCamGalleryFiles.begin(), gCamGalleryFiles.end(), std::greater<std::string>());
+	if(gCamGalleryFiles.empty()) {
+		gCamGalleryIndex = 0;
+		ReleaseCameraGalleryRaster();
+	} else {
+		gCamGalleryIndex = std::clamp(gCamGalleryIndex, 0, (int)gCamGalleryFiles.size() - 1);
+	}
+}
+
+void StepCameraGallery(int delta) {
+	if(gCamGalleryFiles.empty()) return;
+	const int n = (int)gCamGalleryFiles.size();
+	gCamGalleryIndex = (gCamGalleryIndex + n + (delta % n)) % n;
+	gTextureDirty = true;
+}
+
+RwRaster *GetCameraGalleryRaster() {
+	if(gCamGalleryFiles.empty()) {
+		ReleaseCameraGalleryRaster();
+		return nil;
+	}
+	gCamGalleryIndex = std::clamp(gCamGalleryIndex, 0, (int)gCamGalleryFiles.size() - 1);
+	const std::string &path = gCamGalleryFiles[gCamGalleryIndex];
+	if(gCamGalleryRaster != nil && gCamGalleryLoadedPath == path)
+		return gCamGalleryRaster;
+	ReleaseCameraGalleryRaster();
+	RwImage *img = RtPNGImageRead(path.c_str());
+	if(!img)
+		return nil;
+	RwInt32 w = 0, h = 0, d = 0, flags = 0;
+	RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &w, &h, &d, &flags);
+	RwRaster *ras = RwRasterCreate(w, h, d, flags);
+	if(ras) {
+		RwRasterSetFromImage(ras, img);
+		gCamGalleryRaster = ras;
+		gCamGalleryLoadedPath = path;
+	}
+	RwImageDestroy(img);
+	return gCamGalleryRaster;
 }
 
 

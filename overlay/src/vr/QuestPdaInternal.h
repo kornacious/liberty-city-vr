@@ -5,6 +5,7 @@
 #include "QuestPdaLayout.h"
 #include "QuestPdaUi.h"
 #include "QuestPdaMesh.h"
+#include "QuestPagerInbox.h"
 #include "QuestRadio.h"
 #include "QuestPortableAudio.h"
 #include "QuestNativeSettings.h"
@@ -90,6 +91,7 @@ enum ModalKind {
 	ModalDeleteSlot = 3,
 	ModalDeleteInputProfile = 4,
 	ModalSaveSlot = 5,
+	ModalDeletePhoto = 6,
 };
 
 struct GameEntry {
@@ -217,6 +219,11 @@ extern std::atomic<bool> gCamSaveDone;
 extern std::string gCamSavedFilename;
 extern bool gCamSavedSuccess;
 extern bool gCamSaveResultPending;
+extern bool gCamGalleryMode;
+extern int gCamGalleryIndex;
+extern std::vector<std::string> gCamGalleryFiles;
+extern RwRaster *gCamGalleryRaster;
+extern std::string gCamGalleryLoadedPath;
 
 // Logs app state
 extern int gLogsTab;
@@ -328,6 +335,10 @@ void ToggleMapMarkAction();
 void SwitchApp(int newApp);
 void TriggerCameraCapture();
 void PollCameraCapture();
+void RefreshCameraGallery();
+void StepCameraGallery(int delta);
+void ReleaseCameraGalleryRaster();
+RwRaster *GetCameraGalleryRaster();
 void ExecuteModalOk();
 
 // Rendering helpers (QuestPdaRender.cpp)

@@ -234,11 +234,25 @@ int main() {
 			assert(h.kind == HitTarget::AppTab && h.index == t);
 		}
 		ctx.activeApp = AppLogs;
-		for(int t = 0; t < 2; ++t) {
-			const Rect r = AppTabRect(t, 2);
+		static_assert(LogsTabCount == 3, "Logs screen must have STATS, BRIEF, and PAGER tabs");
+		for(int t = 0; t < LogsTabCount; ++t) {
+			const Rect r = AppTabRect(t, LogsTabCount);
 			auto h = HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
 			assert(h.kind == HitTarget::AppTab && h.index == t);
 		}
+		// Camera Gallery toggle & gallery navigation buttons
+		ctx.activeApp = AppCamera;
+		ctx.camGalleryMode = false;
+		assert(HitTest((CamGalleryToggleRect.left + CamGalleryToggleRect.right) * 0.5f,
+		               (CamGalleryToggleRect.top + CamGalleryToggleRect.bottom) * 0.5f, ctx).kind == HitTarget::CamGalleryToggle);
+		ctx.camGalleryMode = true;
+		assert(HitTest((CamGalleryPrevRect.left + CamGalleryPrevRect.right) * 0.5f,
+		               (CamGalleryPrevRect.top + CamGalleryPrevRect.bottom) * 0.5f, ctx).kind == HitTarget::CamGalleryPrev);
+		assert(HitTest((CamGalleryNextRect.left + CamGalleryNextRect.right) * 0.5f,
+		               (CamGalleryNextRect.top + CamGalleryNextRect.bottom) * 0.5f, ctx).kind == HitTarget::CamGalleryNext);
+		assert(HitTest((CamGalleryDeleteRect.left + CamGalleryDeleteRect.right) * 0.5f,
+		               (CamGalleryDeleteRect.top + CamGalleryDeleteRect.bottom) * 0.5f, ctx).kind == HitTarget::CamGalleryDelete);
+		ctx.camGalleryMode = false;
 		ctx.activeApp = AppGame;
 		// Modal dialog must capture Ok/Cancel and block background hits.
 		ctx.modalOpen = true;

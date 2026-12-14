@@ -13,6 +13,13 @@
 #include "VrBodyIK.h"
 #include "VrHapticProfiles.h"
 #include "VrAimSmoothing.h"
+#include "VrWeaponReload.h"
+#include "VrWorldInteraction.h"
+#include "VrWorldInteractionRuntime.h"
+#include "VrOnboarding.h"
+#include "VrRagdoll.h"
+#include "Hud.h"
+#include "Text.h"
 
 #include "android.h"
 #include "Camera.h"
@@ -35,6 +42,7 @@
 #include "QuestTriPackWeaponFits.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "World.h"
+#include "Particle.h"
 #include "ModelSets.h"
 #include "Sprite.h"
 #include "vulkan/rwvk.h"
@@ -75,10 +83,14 @@ struct DroppedWeapon
 	CVector angularAxis;
 	float angularSpeed;
 	uint32 startTime;
+	uint32 lastStepTime;
+	bool resting;
+	bool throwStunConsumed;
 
 	DroppedWeapon() : slot(-1), velocity(0.0f, 0.0f, 0.0f),
 		angularAxis(0.0f, 0.0f, 1.0f), angularSpeed(0.0f),
-		startTime(0)
+		startTime(0), lastStepTime(0), resting(false),
+		throwStunConsumed(false)
 	{}
 };
 
@@ -119,15 +131,20 @@ struct ManualReloadState
 	bool active;
 	bool requested;
 	bool movedAwayFromSpot;
+	bool startedFromEmpty;
+	bool awaitingActionCycle;
 	int weaponHand;
 	int magazineHand;
+	int actionHand;
 	int slot;
 	int weaponType;
 	uint32 grabbedAt;
+	VrWeaponReload::ActionCycleTracker actionTracker;
 
 	ManualReloadState() : active(false), requested(false),
-		movedAwayFromSpot(false), weaponHand(-1), magazineHand(-1),
-		slot(-1), weaponType(-1), grabbedAt(0)
+		movedAwayFromSpot(false), startedFromEmpty(false),
+		awaitingActionCycle(false), weaponHand(-1), magazineHand(-1),
+		actionHand(-1), slot(-1), weaponType(-1), grabbedAt(0)
 	{}
 };
 
@@ -153,11 +170,6 @@ static int gHolsterPointSlot[HOLSTER_POINT_COUNT] = {
 static int gHeldSlot[VR_HAND_COUNT] = { -1, -1 };
 static int gHeldCopy[VR_HAND_COUNT] = { 0, 1 };
 static int gHolsterSelection[VR_HAND_COUNT] = { -1, -1 };
-// Scripted mounted-gun sequences attach Tommy to another entity instead of
-// putting him in a normal vehicle seat. Mirror the script-owned gun into the
-// tracked right hand only for the lifetime of that attachment.
-static bool gAttachedMissionWeaponForced;
-static int gAttachedMissionWeaponSlot = -1;
 static int gSupportHand[VR_HAND_COUNT] = { -1, -1 };
 // Set while the weapon calibration page is open. The free hand takes the
 // foregrip on its own there and keeps it, so the sockets being edited can
@@ -404,6 +416,7 @@ static bool
 IsTwoHanded(int weaponType)
 {
 	switch(weaponType){
+	case WEAPONTYPE_BASEBALLBAT:
 	case WEAPONTYPE_SHOTGUN:
 	case WEAPONTYPE_AK47:
 	case WEAPONTYPE_M16:
@@ -863,6 +876,10 @@ GetSupportModelAxes(int weaponType, const WeaponCalibration &calibration,
 		// III's launcher tube rises diagonally along native Z, unlike its rifles.
 		*barrel = model.GetRight()*-0.300706f+model.GetUp()*0.953717f;
 		*top = model.GetRight()*-0.953717f-model.GetUp()*0.300706f;
+	}else if(weaponType == WEAPONTYPE_BASEBALLBAT){
+		// Baseball bat shaft runs along model +Z (MeleeModelTip z = 0.680).
+		*barrel = model.GetUp();
+		*top = model.GetForward();
 	}
 }
 
@@ -1024,23 +1041,10 @@ BuildDroppedMatrix(int hand, CMatrix *matrix)
 	   gDropped[hand].slot < 0)
 		return false;
 	const uint32 now = CTimer::GetTimeInMillisecondsNonClipped();
-	const float elapsed =
-		(float)(now-gDropped[hand].startTime)*0.001f;
-	if(elapsed > 1.8f)
+	const uint32 maxLifeMs = gDropped[hand].resting ? 8000U : 3500U;
+	if(now - gDropped[hand].startTime > maxLifeMs)
 		return false;
 	*matrix = gDropped[hand].matrix;
-	if(gDropped[hand].angularSpeed > 0.001f){
-		const float angle = gDropped[hand].angularSpeed*elapsed;
-		matrix->GetRight() = RotateAroundAxis(matrix->GetRight(),
-			gDropped[hand].angularAxis, angle);
-		matrix->GetUp() = RotateAroundAxis(matrix->GetUp(),
-			gDropped[hand].angularAxis, angle);
-		matrix->GetForward() = RotateAroundAxis(matrix->GetForward(),
-			gDropped[hand].angularAxis, angle);
-	}
-	matrix->GetPosition() = gDropped[hand].matrix.GetPosition() +
-		gDropped[hand].velocity*elapsed -
-		CVector(0.0f, 0.0f, 1.0f)*(2.1f*elapsed*elapsed);
 	return true;
 }
 
@@ -1053,14 +1057,15 @@ StartDroppedWeapon(int hand, int slot)
 	dropped.slot = slot;
 	dropped.copy = gHeldCopy[hand];
 	dropped.startTime = CTimer::GetTimeInMillisecondsNonClipped();
+	dropped.lastStepTime = dropped.startTime;
 	if(gWeaponRenderSlot[hand] == slot)
 		dropped.matrix = gWeaponRenderMatrix[hand];
 	else
 		dropped.matrix = gGripMatrix[hand];
 	dropped.velocity = gHandVelocity[hand];
 	const float speed = dropped.velocity.Magnitude();
-	if(speed > 6.0f)
-		dropped.velocity *= 6.0f/speed;
+	if(speed > 7.5f)
+		dropped.velocity *= 7.5f/speed;
 	dropped.angularAxis =
 		CrossProduct(gGripMatrix[hand].GetForward(),
 			gAimMatrix[hand].GetForward());
@@ -1077,18 +1082,76 @@ static void
 ExpireDroppedWeapons()
 {
 	const uint32 now = CTimer::GetTimeInMillisecondsNonClipped();
-	for(int hand = 0; hand < VR_HAND_COUNT; hand++)
-		if(gDropped[hand].slot >= 0 &&
-		   now-gDropped[hand].startTime > 1800U)
-			gDropped[hand] = DroppedWeapon();
+	CPlayerPed *player = FindPlayerPed();
+	for(int hand = 0; hand < VR_HAND_COUNT; hand++){
+		DroppedWeapon &d = gDropped[hand];
+		if(d.slot < 0)
+			continue;
+		const uint32 maxLifeMs = d.resting ? 8000U : 3500U;
+		if(now - d.startTime > maxLifeMs){
+			d = DroppedWeapon();
+			continue;
+		}
+		if(d.resting)
+			continue;
+		const float dt = clamp((float)(now - d.lastStepTime) * 0.001f, 0.0f, 0.05f);
+		d.lastStepTime = now;
+		if(dt <= 1e-4f)
+			continue;
+		const CVector prevPos = d.matrix.GetPosition();
+		d.velocity.z -= 9.81f * dt;
+		const CVector nextPos = prevPos + d.velocity * dt;
+		if(d.angularSpeed > 0.001f){
+			const float angle = d.angularSpeed * dt;
+			d.matrix.GetRight() = RotateAroundAxis(d.matrix.GetRight(), d.angularAxis, angle);
+			d.matrix.GetUp() = RotateAroundAxis(d.matrix.GetUp(), d.angularAxis, angle);
+			d.matrix.GetForward() = RotateAroundAxis(d.matrix.GetForward(), d.angularAxis, angle);
+		}
+		CColPoint hitPoint;
+		CEntity *hitEntity = nil;
+		CEntity *savedIgnore = CWorld::pIgnoreEntity;
+		CWorld::pIgnoreEntity = player;
+		const bool hit = CWorld::ProcessLineOfSight(
+			prevPos, nextPos, hitPoint, hitEntity,
+			true, true, true, true, false, false, false);
+		CWorld::pIgnoreEntity = savedIgnore;
+		if(hit){
+			const float impactSpeed = d.velocity.Magnitude();
+			if(!d.throwStunConsumed && hitEntity && hitEntity->IsPed() &&
+			   VrWorldInteraction::ShouldThrowStunPed(impactSpeed)){
+				CPed *ped = static_cast<CPed *>(hitEntity);
+				if(ped != player && !ped->IsPlayer() && ped->CharCreatedBy == RANDOM_CHAR){
+					d.throwStunConsumed = true;
+					if(!VrRagdoll::ApplyHandShove(ped, hitPoint.point, d.velocity) &&
+					   ped->IsPedInControl()){
+						ped->SetFall(1800, ANIM_STD_KO_FRONT, false);
+					}
+				}
+			}
+			const auto res = VrWorldInteraction::ResolveDroppedWeaponImpact(
+				{ hitPoint.point.x, hitPoint.point.y, hitPoint.point.z },
+				{ hitPoint.normal.x, hitPoint.normal.y, hitPoint.normal.z },
+				{ d.velocity.x, d.velocity.y, d.velocity.z },
+				d.angularSpeed);
+			d.matrix.GetPosition() = CVector(res.position.x, res.position.y, res.position.z);
+			d.velocity = CVector(res.velocity.x, res.velocity.y, res.velocity.z);
+			d.angularSpeed = res.angularSpeed;
+			d.resting = res.resting;
+		}else{
+			d.matrix.GetPosition() = nextPos;
+		}
+	}
 }
 
 static bool
 ManualReloadAvailable()
 {
 	LoadSettings();
-	return gManualReload && gHandsEnabled && IsGameplayAvailable() &&
-		FindPlayerVehicle() == nil;
+	if(!gManualReload || !gHandsEnabled || !IsGameplayAvailable())
+		return false;
+	if(FindPlayerVehicle() != nil && !IsImmersiveDrivingActive())
+		return false;
+	return true;
 }
 
 static bool
@@ -1096,7 +1159,8 @@ IsMagazineHandInUse(int hand)
 {
 	for(int weaponHand = 0; weaponHand < VR_HAND_COUNT; weaponHand++)
 		if(gManualReloadState[weaponHand].active &&
-		   gManualReloadState[weaponHand].magazineHand == hand)
+		   (gManualReloadState[weaponHand].magazineHand == hand ||
+		    gManualReloadState[weaponHand].actionHand == hand))
 			return true;
 	return false;
 }
@@ -1106,9 +1170,6 @@ BuildManualReloadSpotMatrix(int slot, CMatrix *matrix, int weaponHand)
 {
 	if(!matrix)
 		return false;
-	CMatrix holster;
-	const int copy = gHeldCopy[weaponHand];
-	const bool assigned = BuildHolsterMatrix(slot, &holster, copy);
 	CVector origin, right, up, forward;
 	if(!GetBodyFrame(&origin, &right, &up, &forward))
 		return false;
@@ -1116,6 +1177,16 @@ BuildManualReloadSpotMatrix(int slot, CMatrix *matrix, int weaponHand)
 	matrix->GetRight() = right;
 	matrix->GetUp() = up;
 	matrix->GetForward() = forward;
+	if(FindPlayerVehicle() != nil){
+		// Seated drive-by pouch positioned on the opposite side of the chest/lap
+		// so the free hand can reload Colt45/Uzi comfortably inside a vehicle.
+		const float sideSign = weaponHand == 0 ? 1.0f : -1.0f;
+		matrix->GetPosition() = origin - up * 0.27f + forward * 0.18f + right * (0.12f * sideSign);
+		return true;
+	}
+	CMatrix holster;
+	const int copy = gHeldCopy[weaponHand];
+	const bool assigned = BuildHolsterMatrix(slot, &holster, copy);
 	matrix->GetPosition() = assigned ? holster.GetPosition() :
 		origin-up*0.34f+forward*0.14f;
 	return true;
@@ -1138,17 +1209,43 @@ BuildManualReloadHeldMatrix(int hand, CMatrix *matrix)
 }
 
 static bool
-BuildManualReloadSocketPosition(int weaponHand, CVector *position)
+BuildManualReloadSocketPosition(int weaponHand, int weaponType, CVector *position)
 {
 	if(!position || weaponHand < 0 || weaponHand >= VR_HAND_COUNT ||
 	   !gPoseValid[weaponHand])
 		return false;
 	const CMatrix &pose = gAimMatrix[weaponHand];
+	CVector right = pose.GetRight();
 	CVector up = pose.GetUp();
 	CVector forward = pose.GetForward();
+	right.Normalise();
 	up.Normalise();
 	forward.Normalise();
-	*position = pose.GetPosition()-up*0.060f+forward*0.020f;
+	float offR = 0.0f, offU = -0.060f, offF = 0.020f;
+	VrWeaponReload::GetMagSocketOffset(weaponType, offR, offU, offF);
+	*position = pose.GetPosition() + right * offR + up * offU + forward * offF;
+	return true;
+}
+
+static bool
+BuildManualReloadActionHandlePosition(int weaponHand, int weaponType,
+                                      CVector *position, CVector *barrelFwdOut = nil)
+{
+	if(!position || weaponHand < 0 || weaponHand >= VR_HAND_COUNT ||
+	   !gPoseValid[weaponHand])
+		return false;
+	const CMatrix &pose = gAimMatrix[weaponHand];
+	CVector right = pose.GetRight();
+	CVector up = pose.GetUp();
+	CVector forward = pose.GetForward();
+	right.Normalise();
+	up.Normalise();
+	forward.Normalise();
+	float offR = 0.0f, offU = 0.0f, offF = 0.12f;
+	VrWeaponReload::GetActionHandleOffset(weaponType, offR, offU, offF);
+	*position = pose.GetPosition() + right * offR + up * offU + forward * offF;
+	if(barrelFwdOut)
+		*barrelFwdOut = forward;
 	return true;
 }
 
@@ -1178,14 +1275,69 @@ UpdateManualReloadInput(bool blocked)
 			ResetManualReloadState(reload);
 	}
 
-	// A held magazine must first leave its body socket, then enter the
-	// magwell. This prevents an instant reload when the gun is close to the
-	// same chest/waist holster.
+	// Stage 2: Chambering action cycle (shotgun pump, AK/M16 charging handle,
+	// sniper bolt) after inserting a fresh magazine/shell into an empty weapon.
+	for(int weaponHand = 0; weaponHand < VR_HAND_COUNT; weaponHand++){
+		ManualReloadState &reload = gManualReloadState[weaponHand];
+		if(!reload.active || reload.requested || !reload.awaitingActionCycle)
+			continue;
+		if(blocked){
+			reload.actionHand = -1;
+			reload.actionTracker.Reset();
+			continue;
+		}
+		CVector handlePos, barrelFwd;
+		if(!BuildManualReloadActionHandlePosition(weaponHand, reload.weaponType,
+		                                          &handlePos, &barrelFwd))
+			continue;
+		const int otherHand = 1 - weaponHand;
+		if(reload.actionHand < 0){
+			if(gPoseValid[otherHand] && gHeldSlot[otherHand] < 0 &&
+			   !IsMagazineHandInUse(otherHand) &&
+			   gGrip[otherHand] >= 0.65f && !gManualReloadGripDown[otherHand] &&
+			   (gGripMatrix[otherHand].GetPosition() - handlePos).Magnitude() <= 0.175f){
+				if(gSupportHand[weaponHand] == otherHand)
+					gSupportHand[weaponHand] = -1;
+				reload.actionHand = otherHand;
+				gGripLatched[otherHand] = true;
+				reload.actionTracker.Reset();
+				const float proj = DotProduct(
+					gGripMatrix[otherHand].GetPosition() - gAimMatrix[weaponHand].GetPosition(),
+					barrelFwd);
+				reload.actionTracker.Update(true, proj,
+					VrWeaponReload::GetActionPullStroke(reload.weaponType));
+				androidgame::TriggerHapticEvent(otherHand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.7f);
+			}
+		}else{
+			const int ah = reload.actionHand;
+			if(!gPoseValid[ah] || gGrip[ah] <= 0.30f){
+				reload.actionHand = -1;
+				reload.actionTracker.Reset();
+			}else{
+				const float proj = DotProduct(
+					gGripMatrix[ah].GetPosition() - gAimMatrix[weaponHand].GetPosition(),
+					barrelFwd);
+				if(reload.actionTracker.Update(true, proj,
+				   VrWeaponReload::GetActionPullStroke(reload.weaponType))){
+					reload.requested = true;
+					reload.awaitingActionCycle = false;
+					reload.actionHand = -1;
+					androidgame::TriggerHapticEvent(weaponHand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 1.15f);
+					androidgame::TriggerHapticEvent(ah, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 1.0f);
+					QUEST_WEAPON_LOG("[weapons] reload action cycled hand=%d slot=%d type=%d",
+						weaponHand, reload.slot, reload.weaponType);
+				}
+			}
+		}
+	}
+
+	// Stage 1: A held magazine/shell/warhead must first leave its pouch, then
+	// enter the weapon's socket. This prevents instant reloads near holsters.
 	for(int weaponHand = 0; weaponHand < VR_HAND_COUNT; weaponHand++){
 		ManualReloadState &reload = gManualReloadState[weaponHand];
 		const int magazineHand = reload.magazineHand;
-		if(!reload.active || reload.requested || magazineHand < 0 ||
-		   blocked)
+		if(!reload.active || reload.requested || reload.awaitingActionCycle ||
+		   magazineHand < 0 || blocked)
 			continue;
 		if(gGrip[magazineHand] <= 0.30f){
 			reload.magazineHand = -1;
@@ -1197,22 +1349,33 @@ UpdateManualReloadInput(bool blocked)
 		CVector socketPosition;
 		if(!BuildManualReloadHeldMatrix(magazineHand, &heldMatrix) ||
 		   !BuildManualReloadSpotMatrix(reload.slot, &spotMatrix, weaponHand) ||
-		   !BuildManualReloadSocketPosition(weaponHand, &socketPosition))
+		   !BuildManualReloadSocketPosition(weaponHand, reload.weaponType, &socketPosition))
 			continue;
 		if((heldMatrix.GetPosition()-spotMatrix.GetPosition()).Magnitude() >=
-		   0.08f)
+		   0.075f)
 			reload.movedAwayFromSpot = true;
+		const float snapRadius = VrWeaponReload::GetSocketSnapRadius(reload.weaponType);
 		if(reload.movedAwayFromSpot && now-reload.grabbedAt >= 150U &&
-		   (heldMatrix.GetPosition()-socketPosition).Magnitude() <= 0.115f){
-			reload.requested = true;
+		   (heldMatrix.GetPosition()-socketPosition).Magnitude() <= snapRadius){
 			androidgame::TriggerHapticEvent(weaponHand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 1.0f);
 			androidgame::TriggerHapticEvent(magazineHand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 0.85f);
-			QUEST_WEAPON_LOG("[weapons] reload inserted hand=%d slot=%d",
-				weaponHand, reload.slot);
+			if(reload.startedFromEmpty &&
+			   VrWeaponReload::RequiresActionCycle(reload.weaponType)){
+				reload.magazineHand = -1;
+				reload.awaitingActionCycle = true;
+				reload.actionHand = -1;
+				reload.actionTracker.Reset();
+				QUEST_WEAPON_LOG("[weapons] reload mag inserted (awaiting action cycle) hand=%d slot=%d type=%d",
+					weaponHand, reload.slot, reload.weaponType);
+			}else{
+				reload.requested = true;
+				QUEST_WEAPON_LOG("[weapons] reload inserted hand=%d slot=%d type=%d",
+					weaponHand, reload.slot, reload.weaponType);
+			}
 		}
 	}
 
-	// A free hand grips the nearest available magazine.
+	// A free hand grips the nearest available magazine/shell/warhead pouch.
 	if(!blocked){
 		for(int hand = 0; hand < VR_HAND_COUNT; hand++){
 			if(IsMagazineHandInUse(hand) || IsSupportHand(hand) ||
@@ -1220,13 +1383,14 @@ UpdateManualReloadInput(bool blocked)
 			   gHeldSlot[hand] >= 0 || !gPoseValid[hand] ||
 			   gGrip[hand] < 0.65f || gManualReloadGripDown[hand])
 				continue;
-			float closestDistance = 0.20f;
+			float closestDistance = 0.22f;
 			int closestWeaponHand = -1;
 			for(int weaponHand = 0;
 			    weaponHand < VR_HAND_COUNT; weaponHand++){
 				ManualReloadState &reload =
 					gManualReloadState[weaponHand];
 				if(!reload.active || reload.requested ||
+				   reload.awaitingActionCycle ||
 				   reload.magazineHand >= 0 || hand == weaponHand)
 					continue;
 				CMatrix spotMatrix;
@@ -1252,8 +1416,8 @@ UpdateManualReloadInput(bool blocked)
 				gGripLatched[hand] = true;
 				androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_WEAPON_RELOAD, 0.75f);
 				QUEST_WEAPON_LOG(
-					"[weapons] reload magazine grabbed hand=%d slot=%d",
-					hand, reload.slot);
+					"[weapons] reload magazine grabbed hand=%d slot=%d type=%d",
+					hand, reload.slot, reload.weaponType);
 			}
 		}
 	}
@@ -1266,99 +1430,28 @@ UpdateManualReloadInput(bool blocked)
 	}
 }
 
-static int
-GetTrackedRemoteGrenadeHand()
-{
-	return -1;
-}
-
-static bool
-HasTrackedRemoteCharges()
-{
-	return false;
-}
-
 static bool
 IsTrackedDetonatorHandReserved(int hand)
 {
-	if(hand < 0 || hand >= VR_HAND_COUNT || !gHandsEnabled ||
-	   !IsGameplayAvailable() || FindPlayerVehicle() ||
-	   !HasTrackedRemoteCharges() && GetTrackedRemoteGrenadeHand() < 0)
-		return false;
-	const int grenadeHand = GetTrackedRemoteGrenadeHand();
-	const int desiredHand = grenadeHand >= 0 ? 1-grenadeHand :
-		gTrackedDetonatorHand;
-	return desiredHand == hand && gHeldSlot[hand] < 0 &&
-		!IsSupportHand(hand) && !IsMagazineHandInUse(hand);
+	(void)hand;
+	return false;
 }
 
 static void
 UpdateTrackedDetonatorInput(bool blocked)
 {
+	(void)blocked;
 	for(int hand = 0; hand < VR_HAND_COUNT; hand++){
-		const bool active = IsTrackedDetonatorHandReserved(hand) &&
-			gPoseValid[hand];
 		gTrackedDetonatorJustPressed[hand] = false;
-		if(!active){
-			gTrackedDetonatorWasActive[hand] = false;
-			gTrackedDetonatorWaitForRelease[hand] = false;
-			continue;
-		}
-		if(!gTrackedDetonatorWasActive[hand])
-			gTrackedDetonatorWaitForRelease[hand] =
-				gTrigger[hand] > 0.30f;
-		gTrackedDetonatorWasActive[hand] = true;
-		if(blocked){
-			if(gTrigger[hand] > 0.30f)
-				gTrackedDetonatorWaitForRelease[hand] = true;
-			continue;
-		}
-		if(gTrackedDetonatorWaitForRelease[hand]){
-			if(gTrigger[hand] <= 0.30f)
-				gTrackedDetonatorWaitForRelease[hand] = false;
-			continue;
-		}
-		gTrackedDetonatorJustPressed[hand] =
-			gTriggerJustPressed[hand];
+		gTrackedDetonatorWasActive[hand] = false;
+		gTrackedDetonatorWaitForRelease[hand] = false;
 	}
-}
-
-static void
-ClearAttachedMissionWeaponState()
-{
-	if(!gAttachedMissionWeaponForced)
-		return;
-	for(int hand = 0; hand < VR_HAND_COUNT; hand++){
-		if(gHeldSlot[hand] == gAttachedMissionWeaponSlot)
-			gHeldSlot[hand] = -1;
-		ClearSupportForHand(hand);
-		gHolsterSelection[hand] = -1;
-		gWeaponRenderSlot[hand] = -1;
-		gWeaponContactSlot[hand] = -1;
-		gDropped[hand] = DroppedWeapon();
-		ResetManualReloadState(gManualReloadState[hand]);
-		gManualReloadGripDown[hand] = gGrip[hand] >= 0.45f;
-		gGripLatched[hand] = gGrip[hand] >= 0.45f;
-		gMeleeMotion[hand] = MeleeMotion();
-		gMeleeStrike[hand] = MeleeStrike();
-		gThrowablePreview[hand] = false;
-	}
-	gAttachedMissionWeaponForced = false;
-	gAttachedMissionWeaponSlot = -1;
-}
-
-static bool
-UpdateAttachedMissionWeaponInput()
-{
-	ClearAttachedMissionWeaponState();
-	return false;
 }
 
 static bool
 IsAuxiliaryHandReserved(int hand)
 {
-	return IsMagazineHandInUse(hand) ||
-		IsTrackedDetonatorHandReserved(hand);
+	return IsMagazineHandInUse(hand);
 }
 
 static void
@@ -1455,8 +1548,6 @@ static void
 UpdateHolsterInput(uint32 blockedHands)
 {
 	ExpireDroppedWeapons();
-	if(UpdateAttachedMissionWeaponInput())
-		return;
 
 	// Keep/release established support grips first. Releasing the primary while
 	// the support hand remains closed naturally hands the weapon over.
@@ -1761,6 +1852,8 @@ UpdateMelee()
 				gMeleeMotion[hand] = MeleeMotion();
 				continue;
 			}
+			if(gSupportHand[hand] >= 0)
+				ApplyTrackedWeaponTwoHandTransform(hand, weaponType, &model);
 			root = model*MeleeModelRoot(weaponType);
 			tip = model*MeleeModelTip(weaponType);
 		}else{
@@ -2191,7 +2284,6 @@ UpdatePhysicalScopeZoom(CControllerState *state, const androidgame::PadInput &in
 static void
 ResetInteraction()
 {
-	ClearAttachedMissionWeaponState();
 	for(int hand = 0; hand < VR_HAND_COUNT; hand++){
 		ClearSupportForHand(hand);
 		gHeldSlot[hand] = -1;
@@ -2284,10 +2376,8 @@ ApplyTouchInput(CControllerState *state)
 	if(!inVehicle)
 		UpdateWeaponTriggerEdges(menu || !gameplay, vehicleCapturedHands, input);
 	UpdateTrackedDetonatorInput(menu || !gameplay || IsQuestTrainPassenger() || QuestRadio::Interacting() || QuestPda::Interacting());
-	// Quest has no in-vehicle magazine insertion path. Entering any vehicle
-	// makes ManualReloadAvailable false, which also clears an in-progress
-	// reload instead of leaving a magazine hand reserved behind the wheel.
-	UpdateManualReloadInput(menu || !gameplay || FindPlayerVehicle());
+	// Allow sidearm manual reload inside vehicles when immersive driving is active.
+	UpdateManualReloadInput(menu || !gameplay || QuestRadio::Interacting() || QuestPda::Interacting());
 	if(gameplay && !menu && !IsQuestTrainPassenger() &&
 	   (!FindPlayerVehicle() || IsImmersiveDrivingActive()))
 		UpdateHolsterInput(vehicleCapturedHands);
@@ -2313,6 +2403,54 @@ ApplyTouchInput(CControllerState *state)
 		gameplay && !menu && inVehicle && IsImmersiveDrivingActive() &&
 		(gHeldSlot[0] >= 0 || gHeldSlot[1] >= 0);
 	UpdateMelee();
+	if(gameplay && !menu && !inVehicle && !IsQuestTrainPassenger()){
+		const CVector handPos[2] = { gGripMatrix[0].GetPosition(), gGripMatrix[1].GetPosition() };
+		unsigned int busy = vehicleCapturedHands;
+		for(int h = 0; h < VR_HAND_COUNT; ++h){
+			if(gHeldSlot[h] >= 0 || IsSupportHand(h) || IsAuxiliaryHandReserved(h) ||
+			   QuestPda::IsHeldInHand(h) || QuestPda::Interacting() || QuestRadio::Interacting())
+				busy |= (1u << h);
+		}
+		VrWorldInteractionRuntime::Update(handPos, gHandVelocity, gGrip, gPoseValid, busy);
+	}else{
+		VrWorldInteractionRuntime::Reset();
+	}
+	// Interactive 4-step in-world VR onboarding checklist (holster -> aim/fire -> PDA -> wheel).
+	{
+		static VrOnboarding::Progress gOnboarding;
+		static int gLastShownStep = -1;
+		if(androidgame::VrConsumeOnboardingStartRequest()){
+			gOnboarding.Start();
+			gLastShownStep = -1;
+		}
+		if(gOnboarding.active && gameplay && !menu){
+			const bool weaponHeld = gHeldSlot[0] >= 0 || gHeldSlot[1] >= 0;
+			const bool twoHandOrFired = gSupportHand[0] >= 0 || gSupportHand[1] >= 0 || gActiveFire;
+			const bool pdaOpen = QuestPda::IsActive();
+			const bool wheelGrabbed = IsImmersiveSteeringHandleGrabbed(0) || IsImmersiveSteeringHandleGrabbed(1);
+			auto showHelpAscii = [](const char *msg) {
+				wchar wbuf[128];
+				size_t i = 0;
+				for(; msg && msg[i] && i + 1 < ARRAY_SIZE(wbuf); ++i)
+					wbuf[i] = (wchar)(unsigned char)msg[i];
+				wbuf[i] = 0;
+				CHud::SetHelpMessage(wbuf, true);
+			};
+			if(gOnboarding.Update(weaponHeld, twoHandOrFired, pdaOpen, wheelGrabbed)){
+				androidgame::TriggerHapticEvent(0, VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 1.0f);
+				androidgame::TriggerHapticEvent(1, VrHapticProfiles::HAPTIC_HOLSTER_SNAP, 1.0f);
+				gLastShownStep = -1;
+				if(gOnboarding.completed){
+					androidgame::VrMarkOnboardingCompleted();
+					showHelpAscii("VR TUTORIAL COMPLETE - ENJOY LIBERTY CITY!");
+				}
+			}
+			if(gOnboarding.active && gLastShownStep != gOnboarding.currentStep){
+				gLastShownStep = gOnboarding.currentStep;
+				showHelpAscii(gOnboarding.CurrentPrompt());
+			}
+		}
+	}
 	UpdateScope();
 	UpdatePhysicalScopeZoom(state, input, !gameplay || menu || knockedDown);
 
@@ -2351,12 +2489,6 @@ ApplyTouchInput(CControllerState *state)
 		if(gHeldSlot[1] >= 0 || IsSupportHand(1) ||
 		   IsAuxiliaryHandReserved(1) || padMode == 3)
 			state->RightShoulder1 = 0;
-		if(gAttachedMissionWeaponForced){
-			// Both grips belong to the mounted gun and its optional support
-			// grip. Never leak either into GTA III's L1/radio bindings.
-			state->LeftShoulder1 = 0;
-			state->RightShoulder1 = 0;
-		}
 	}
 	if(weaponCycleLeft || weaponCycleRight){
 		state->RightStickX = 0;
@@ -2541,25 +2673,8 @@ bool IsTrackedDetonatorActive(int hand) { return !IsQuestTrainPassenger() && IsT
 bool IsTrackedDetonatorTriggerJustPressed(int hand)
 {
 	return hand >= 0 && hand < VR_HAND_COUNT &&
-		HasTrackedRemoteCharges() && IsTrackedDetonatorActive(hand) &&
+		IsTrackedDetonatorActive(hand) &&
 		gTrackedDetonatorJustPressed[hand];
-}
-bool IsTrackedRemoteGrenadeFireActive()
-{
-	return false;
-}
-bool ShouldKeepTrackedRemoteCharges(CEntity *source)
-{
-	return false;
-}
-void NotifyTrackedRemoteGrenadeThrown(int hand)
-{
-	if(hand < 0 || hand >= VR_HAND_COUNT)
-		return;
-	gTrackedDetonatorHand = 1-hand;
-	gTrackedDetonatorWasActive[gTrackedDetonatorHand] = false;
-	gTrackedDetonatorWaitForRelease[gTrackedDetonatorHand] =
-		gTrigger[gTrackedDetonatorHand] > 0.30f;
 }
 void NotifyTrackedDetonatorActivated(int hand)
 {
@@ -2572,13 +2687,12 @@ void NotifyTrackedDetonatorActivated(int hand)
 bool
 IsManualReloadWeaponType(int weaponType)
 {
-	return weaponType == WEAPONTYPE_COLT45 ||
-		weaponType == WEAPONTYPE_UZI;
+	return VrWeaponReload::IsManualReloadWeapon(weaponType, FindPlayerVehicle() != nil);
 }
 
 void
 SetManualReloadWeaponState(int weaponHand, int slot, int weaponType,
-	bool available)
+	bool available, bool fromEmpty)
 {
 	if(weaponHand < 0 || weaponHand >= VR_HAND_COUNT)
 		return;
@@ -2595,9 +2709,12 @@ SetManualReloadWeaponState(int weaponHand, int slot, int weaponType,
 	   reload.weaponType != weaponType){
 		ResetManualReloadState(reload);
 		reload.active = true;
+		reload.startedFromEmpty = fromEmpty;
 		reload.weaponHand = weaponHand;
 		reload.slot = slot;
 		reload.weaponType = weaponType;
+	}else if(fromEmpty && !reload.awaitingActionCycle){
+		reload.startedFromEmpty = true;
 	}
 }
 bool ShouldUseManualReload() { return ManualReloadAvailable(); }
@@ -2622,7 +2739,8 @@ GetManualReloadMagazineMatrix(int weaponHand, CMatrix *matrix,
 	if(!matrix || weaponHand < 0 || weaponHand >= VR_HAND_COUNT)
 		return false;
 	ManualReloadState &reload = gManualReloadState[weaponHand];
-	if(!reload.active || reload.requested || !ManualReloadAvailable())
+	if(!reload.active || reload.requested || reload.awaitingActionCycle ||
+	   !ManualReloadAvailable())
 		return false;
 	const bool magazineHeld = reload.magazineHand >= 0;
 	const bool ready = magazineHeld ?
@@ -2635,6 +2753,26 @@ GetManualReloadMagazineMatrix(int weaponHand, CMatrix *matrix,
 	if(held)
 		*held = magazineHeld;
 	return true;
+}
+bool
+GetManualReloadActionHandlePosition(int weaponHand, CVector *position, bool *grabbed)
+{
+	if(!position || weaponHand < 0 || weaponHand >= VR_HAND_COUNT)
+		return false;
+	const ManualReloadState &reload = gManualReloadState[weaponHand];
+	if(!reload.active || reload.requested || !reload.awaitingActionCycle ||
+	   !ManualReloadAvailable())
+		return false;
+	if(!BuildManualReloadActionHandlePosition(weaponHand, reload.weaponType, position))
+		return false;
+	if(grabbed)
+		*grabbed = reload.actionHand >= 0;
+	return true;
+}
+bool
+IsManualReloadHandActive(int hand)
+{
+	return hand >= 0 && hand < VR_HAND_COUNT && IsMagazineHandInUse(hand);
 }
 
 void
@@ -3634,6 +3772,26 @@ ResolvePhysicalMeleeStrike(int hand, bool contact)
 	androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_WEAPON_MEDIUM, 0.95f);
 }
 
+void
+ResolvePhysicalMeleeWorldStrike(int hand, float speed,
+	const CVector &impactPoint, const CVector &impactNormal)
+{
+	if(hand < 0 || hand >= VR_HAND_COUNT)
+		return;
+	gMeleeMotion[hand].armed = false;
+	gMeleeMotion[hand].strikeInProgress = false;
+	gMeleeMotion[hand].swingTravel = 0.0f;
+	gMeleeMotion[hand].strikeContinueUntil = 0;
+	gMeleeMotion[hand].lastStrikeTime = CTimer::GetTimeInMillisecondsNonClipped();
+	gMeleeMotion[hand].calmSince = 0;
+	const float scale = VrWorldInteraction::ComputeMeleeSurfaceHapticScale(speed);
+	androidgame::TriggerHapticEvent(hand, VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale);
+	if(gSupportHand[hand] >= 0)
+		androidgame::TriggerHapticEvent(gSupportHand[hand], VrHapticProfiles::HAPTIC_VEHICLE_IMPACT, scale * 0.7f);
+	CParticle::AddParticle(PARTICLE_SPARK_SMALL, impactPoint, impactNormal * 0.08f + CVector(0.0f, 0.0f, 0.14f));
+	CParticle::AddParticle(PARTICLE_SPARK, impactPoint, impactNormal * 0.12f);
+}
+
 int
 GetQuestWeaponSettingCount()
 {
@@ -3864,7 +4022,6 @@ CycleQuestHolsterPointSlot(int point, int direction)
 }
 
 bool CanSkipDesktopGameplayRender() { return IsPhysicalWeaponInteractionActive(); }
-void ToggleCheatMenu() {}
 
 void
 PrepareForGameShutdown()
@@ -3899,8 +4056,6 @@ PrepareForGameShutdown()
 		gTrackedDetonatorJustPressed[hand] = false;
 	}
 	gWeaponHolsterMask = 0;
-	gAttachedMissionWeaponForced = false;
-	gAttachedMissionWeaponSlot = -1;
 	gTrackedDetonatorHand = -1;
 	gActiveFire = false;
 	gActiveFireHand = -1;

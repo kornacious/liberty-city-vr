@@ -6,6 +6,7 @@
 #include "QuestDrivingCalibration.h"
 #include "QuestRadio.h"
 #include "QuestPda.h"
+#include "QuestVehicleMirrors.h"
 
 #include "android.h"
 #include "VrHapticProfiles.h"
@@ -222,6 +223,8 @@ static bool gPhysicalHandbrakeEngaged;
 static int gPhysicalSirenPulseFrames;
 static int gPhysicalDoorPulseFrames;
 static CVehicle *gLastCabinVehicle;
+static QuestCabinVisuals gCabinVisuals{};
+static uint32 gCabinCapturedMask = 0;
 
 static bool gVrRadioChangeJustPressed;
 
@@ -1406,8 +1409,17 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 	UpdateCarHorn(car, center, blockedHands | captured);
 
 	// Interactive VR cabin sandbox controls (center-console handbrake lever with
-	// ratchet haptics, emergency vehicle overhead siren switch, interior door pull).
+	// ratchet haptics, emergency vehicle overhead siren switch, interior door pull,
+	// and live hand-grab mirror aiming).
+	gCabinVisuals = QuestCabinVisuals{};
+	gCabinCapturedMask = 0;
 	uint32 cabinCaptured = 0;
+#ifdef RW_VULKAN
+	if(!car->IsRealPlane() && !car->IsRealHeli()){
+		cabinCaptured |= QuestVehicleMirrors::UpdateHandGrab(
+			grips, positions, poseValid, blockedHands | captured);
+	}
+#endif
 	if(gPhysicalCabinControlsEnabled && !car->IsRealPlane() && !car->IsRealHeli()){
 		const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
 		if(gLastCabinVehicle != car){
@@ -1427,7 +1439,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 				hs[hand].grip = grips[hand];
 				hs[hand].trigger = triggers[hand];
 				hs[hand].valid = true;
-				hs[hand].free = ((blockedHands | captured) & (1u << hand)) == 0 &&
+				hs[hand].free = ((blockedHands | captured | cabinCaptured) & (1u << hand)) == 0 &&
 					!IsQuestDrivingHandUnavailable(hand) &&
 					!IsTrackedWeaponHeld(hand);
 			}
@@ -1440,10 +1452,51 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		const VrSandboxImmersion::Vec3 vFwd{ cFwd.x, cFwd.y, cFwd.z };
 		const VrSandboxImmersion::Vec3 vUp{ cUp.x, cUp.y, cUp.z };
 
+		// Optional per-vehicle cabin offsets (cm) from VehiclePlacement personal store.
+		auto applyCabinOffset = [&](VrSandboxImmersion::Vec3 base, const char *kx, const char *ky, const char *kz) {
+			const int modelId = car->GetModelIndex();
+			const int setId = ModelSets::GetVehiclePlacementSet(modelId);
+			const auto &entries = VehiclePlacement::runtime().personal.entries;
+			auto it = entries.find(VehiclePlacement::section(setId, modelId));
+			if(it == entries.end())
+				return base;
+			auto getVal = [&](const char *k) -> float {
+				auto f = it->second.find(k);
+				return f != it->second.end() ? f->second * 0.01f : 0.0f;
+			};
+			const float dx = getVal(kx), dy = getVal(ky), dz = getVal(kz);
+			base.x += cRight.x * dx + cFwd.x * dy + cUp.x * dz;
+			base.y += cRight.y * dx + cFwd.y * dy + cUp.y * dz;
+			base.z += cRight.z * dx + cFwd.z * dy + cUp.z * dz;
+			return base;
+		};
+		auto handNearAnchor = [&](const VrSandboxImmersion::Vec3 &anchor, float radius) -> bool {
+			for(int h = 0; h < VR_HAND_COUNT; ++h){
+				if(!hs[h].valid || !hs[h].free) continue;
+				const float dx = hs[h].pos.x - anchor.x;
+				const float dy = hs[h].pos.y - anchor.y;
+				const float dz = hs[h].pos.z - anchor.z;
+				if(dx*dx + dy*dy + dz*dz <= radius * radius) return true;
+			}
+			return false;
+		};
+
+		gCabinVisuals.active = true;
+		gCabinVisuals.right = cRight;
+		gCabinVisuals.forward = cFwd;
+		gCabinVisuals.up = cUp;
+
 		// 1. Center-console handbrake lever pull with mechanical ratchet clicks.
-		const auto hbAnchor = VrSandboxImmersion::HandbrakeLever::ComputeAnchor(vCenter, vRight, vFwd, vUp);
+		const auto hbAnchor = applyCabinOffset(
+			VrSandboxImmersion::HandbrakeLever::ComputeAnchor(vCenter, vRight, vFwd, vUp),
+			"HandbrakeX", "HandbrakeY", "HandbrakeZ");
 		const auto hb = gPhysicalHandbrake.Update(hbAnchor, vUp, hs, true);
 		gPhysicalHandbrakeEngaged = hb.engaged;
+		gCabinVisuals.handbrakeVisible = true;
+		gCabinVisuals.handbrakePos = CVector(hbAnchor.x, hbAnchor.y, hbAnchor.z);
+		gCabinVisuals.handbrakePull = hb.pullFraction;
+		gCabinVisuals.handbrakeGrabbed = hb.grabbed;
+		gCabinVisuals.handbrakeNear = handNearAnchor(hbAnchor, 0.24f);
 		if(hb.grabbed && hb.grabbedHand >= 0){
 			cabinCaptured |= (1u << hb.grabbedHand);
 			hs[hb.grabbedHand].free = false;
@@ -1457,8 +1510,14 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		const bool hasSiren = model == MI_POLICE || model == MI_ENFORCER ||
 			model == MI_FBICAR || model == MI_AMBULAN || model == MI_FIRETRUCK;
 		if(hasSiren){
-			const auto sirenAnchor = VrSandboxImmersion::OverheadSirenSwitch::ComputeAnchor(vCenter, vRight, vFwd, vUp);
+			const auto sirenAnchor = applyCabinOffset(
+				VrSandboxImmersion::OverheadSirenSwitch::ComputeAnchor(vCenter, vRight, vFwd, vUp),
+				"SirenX", "SirenY", "SirenZ");
 			const auto sw = gOverheadSirenSwitch.Update(sirenAnchor, hs, nowMs, true);
+			gCabinVisuals.sirenVisible = true;
+			gCabinVisuals.sirenPos = CVector(sirenAnchor.x, sirenAnchor.y, sirenAnchor.z);
+			gCabinVisuals.sirenNear = handNearAnchor(sirenAnchor, 0.22f);
+			gCabinVisuals.sirenOn = car->m_bSirenOrAlarm != 0;
 			if(sw.toggled && sw.triggerHand >= 0){
 				gPhysicalSirenPulseFrames = 2;
 				androidgame::TriggerHapticEvent(sw.triggerHand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
@@ -1466,8 +1525,13 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		}
 
 		// 3. Interior driver-side door handle grab-and-push/pull to exit car.
-		const auto doorAnchor = VrSandboxImmersion::DoorGrabGesture::ComputeInteriorAnchor(vCenter, vRight, vFwd, vUp);
+		const auto doorAnchor = applyCabinOffset(
+			VrSandboxImmersion::DoorGrabGesture::ComputeInteriorAnchor(vCenter, vRight, vFwd, vUp),
+			"DoorX", "DoorY", "DoorZ");
 		const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorAnchor, vRight, hs, nowMs, true);
+		gCabinVisuals.interiorDoorVisible = true;
+		gCabinVisuals.interiorDoorPos = CVector(doorAnchor.x, doorAnchor.y, doorAnchor.z);
+		gCabinVisuals.interiorDoorNear = handNearAnchor(doorAnchor, 0.24f);
 		if(door.triggered && door.hand >= 0){
 			gPhysicalDoorPulseFrames = 2;
 			androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
@@ -1476,6 +1540,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		gPhysicalHandbrake.Reset();
 		gPhysicalHandbrakeEngaged = false;
 	}
+	gCabinCapturedMask = cabinCaptured;
 	return captured | cabinCaptured;
 }
 
@@ -2014,6 +2079,25 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 		{ leftDoor.x, leftDoor.y, leftDoor.z },
 		{ rightDoor.x, rightDoor.y, rightDoor.z },
 		{ r.x, r.y, r.z }, hs, nowMs, true);
+	gCabinVisuals = QuestCabinVisuals{};
+	gCabinCapturedMask = 0;
+	for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+		if(!hs[hand].valid || !hs[hand].free) continue;
+		const CVector hp(hs[hand].pos.x, hs[hand].pos.y, hs[hand].pos.z);
+		const float dL = (hp - leftDoor).Magnitude();
+		const float dR = (hp - rightDoor).Magnitude();
+		const float bestD = dL < dR ? dL : dR;
+		if(bestD <= 0.30f){
+			gCabinVisuals.active = true;
+			gCabinVisuals.exteriorDoorVisible = true;
+			gCabinVisuals.exteriorDoorNear = true;
+			gCabinVisuals.exteriorDoorPos = dL < dR ? leftDoor : rightDoor;
+			gCabinVisuals.extRight = r;
+			gCabinVisuals.extForward = f;
+			gCabinVisuals.extUp = u;
+			break;
+		}
+	}
 	if(door.triggered && door.hand >= 0){
 		gPhysicalDoorPulseFrames = 2;
 		androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
@@ -2062,21 +2146,66 @@ MapButtonDriveBy(CControllerState *state,
 		if(rightGrip)
 			state->RightShoulder2 = 255;
 	}
-	if(!input.b || (IsVrDrivingActive() &&
-	    (IsTrackedWeaponHeld(0) || IsTrackedWeaponHeld(1))))
-		return;
-	// Native vehicle weapons use the same pad fire button as drive-bys.
-	// Keep them independent of camera mode, steering grips and the optional
-	// forward Uzi setting. Do not select a sidearm shot or consume steering.
+	// Native vehicle weapons (Rhino tank cannon, Firetruck water cannon,
+	// Predator boat guns): support VR aiming via free dominant hand or HMD look
+	// and allow firing via button B or free dominant-hand trigger.
 	if(vehicle->GetModelIndex() == MI_PREDATOR ||
 	   vehicle->GetModelIndex() == MI_RHINO ||
 	   vehicle->GetModelIndex() == MI_FIRETRUCK){
-		if(CPad::GetPad(0)->GetMode() == 3)
-			state->RightShoulder1 = 255;
-		else
-			state->Circle = 255;
+		const int domHand = androidgame::VrSouthpawEnabled() ? 0 : 1;
+		const float domTrigger = domHand == 0 ? input.leftTrigger : input.rightTrigger;
+		const bool domFree = IsVrDrivingActive() && !gCarWheelGrabbed[domHand] &&
+			!IsTrackedWeaponHeld(domHand) && !QuestPda::Interacting() && !QuestRadio::Interacting();
+		const bool wantFire = input.b || (domFree && domTrigger >= 0.60f);
+		if(IsVrDrivingActive() && !IsQuestVehicleThirdPerson()){
+			CVector aimDir = TheCamera.GetForward();
+			if(domFree && input.aimPose[domHand].valid){
+				float r[3], u[3], f[3], o[3];
+				if(rw::vulkan::playPoseToFirstPersonWorld(
+				   input.aimPose[domHand].position, input.aimPose[domHand].orientation,
+				   r, u, f, o)){
+					aimDir = CVector(f[0], f[1], f[2]);
+				}
+			}
+			const float localR = DotProduct(aimDir, vehicle->GetRight());
+			const float localF = DotProduct(aimDir, vehicle->GetForward());
+			const float localU = DotProduct(aimDir, vehicle->GetUp());
+			float targetYawRight = 0.0f, targetPitch = 0.0f;
+			if(VrDrivingPhysics::ComputeTurretAimAngles(localR, localF, localU,
+			                                            targetYawRight, targetPitch)){
+				if(vehicle->GetModelIndex() == MI_RHINO && vehicle->IsCar()){
+					CAutomobile *tank = static_cast<CAutomobile *>(vehicle);
+					// Tank turret angle m_fCarGunLR is CCW (+left) in [0, TWOPI].
+					const float targetLR = -targetYawRight;
+					const float err = VrDrivingPhysics::WrapAnglePi(targetLR - tank->m_fCarGunLR);
+					if(fabsf(err) > 0.03f){
+						// TankControl integrates: m_fCarGunLR -= GetCarGunLeftRight() * 0.00015f * dt
+						const float stick = clamp(-err * 240.0f, -128.0f, 127.0f);
+						state->RightStickX = (int16)stick;
+					}
+				}else if(vehicle->GetModelIndex() == MI_FIRETRUCK && vehicle->IsCar()){
+					CAutomobile *truck = static_cast<CAutomobile *>(vehicle);
+					const float errLR = VrDrivingPhysics::WrapAnglePi(targetYawRight - truck->m_fCarGunLR);
+					if(fabsf(errLR) > 0.03f)
+						state->RightStickX = (int16)clamp(errLR * 220.0f, -128.0f, 127.0f);
+					const float clampedPitch = clamp(targetPitch, 0.05f, 0.30f);
+					const float errUD = clampedPitch - truck->m_fCarGunUD;
+					if(fabsf(errUD) > 0.015f)
+						state->RightStickY = (int16)clamp(errUD * 520.0f, -128.0f, 127.0f);
+				}
+			}
+		}
+		if(wantFire){
+			if(CPad::GetPad(0)->GetMode() == 3)
+				state->RightShoulder1 = 255;
+			else
+				state->Circle = 255;
+		}
 		return;
 	}
+	if(!input.b || (IsVrDrivingActive() &&
+	    (IsTrackedWeaponHeld(0) || IsTrackedWeaponHeld(1))))
+		return;
 	const bool effectiveDefault =
 		GetDrivingTypeForVehicle(vehicle) == VR_DRIVING_DEFAULT ||
 		IsQuestVehicleThirdPerson();
@@ -3332,6 +3461,23 @@ ApplyQuestBikeHorizonLock(CMatrix *baseCamera)
 	baseCamera->GetRight() = left;
 	baseCamera->GetUp() = up;
 	baseCamera->GetForward() = forward;
+}
+
+bool
+GetQuestCabinVisuals(QuestCabinVisuals *out)
+{
+	if(!out || !gCabinVisuals.active)
+		return false;
+	*out = gCabinVisuals;
+	return true;
+}
+
+bool
+IsGrabbingVehicleCabinControl(int hand)
+{
+	if(hand < 0 || hand >= VR_HAND_COUNT)
+		return false;
+	return (gCabinCapturedMask & (1u << hand)) != 0;
 }
 
 } // namespace OculusVR
