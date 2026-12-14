@@ -1,17 +1,17 @@
 # Liberty City VR platform scope
 
-Liberty City VR 0.9.13 Release Candidate is a GTA III VR project built on re3,
+Liberty City VR 0.9.14 Release Candidate is a GTA III VR project built on re3,
 OpenXR and the bundled librw Vulkan renderer. Its official repository is
 [kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
 | Game target | Status | Current workflow |
 | --- | --- | --- |
-| Standalone Quest 3, Android ARM64 | Release candidate | Setup and the manager assemble sources, build the APK and install it locally. |
-| Standalone Quest 2, Android ARM64 | Experimental installation, pending hardware validation | Setup and Manager build the shared Quest APK and accept Quest 2 for deployment. Launch, gameplay and performance await headset testing. |
-| Standalone Pico 4, Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation | Setup and the manager build the shared standalone APK (`minSdk 29`, Khronos OpenXR loader, `pvr.app.type=vr`) and accept Pico 4 for deployment. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed launch with game data, eye-level flatscreen menus, Pico sRGB swapchain color/brightness rendering, and in-game rendering with Pico 4 / Quest 2 baseline defaults; full mission progression and sustained performance benchmarks await further testing. |
-| Standalone Pico 4 Pro, Android ARM64 (PICO OS 5.9+) | Experimental installation, pending hardware validation | Setup and the manager accept Pico 4 Pro for deployment using the shared standalone APK and XR2 Gen 1 (Pico 4 / Quest 2) graphics defaults (90 Hz). Launch, gameplay and performance await headset testing. |
-| Windows PCVR, x64, OpenXR + Vulkan | Release candidate | Setup installs one portable game version per folder. The manager supports source builds, isolated data preparation, versioned installs, launch and runtime diagnostics. |
-| Linux PCVR, x64, OpenXR + Vulkan | Experimental, pending native retest | Setup uses the same portable layout. The manager supports native builds, separate data/save settings, and XDG runtime discovery. |
+| Standalone Quest 3, Android ARM64 | Release candidate | Slim offline Setup installs the Universal Launcher; the Launcher downloads the release `Source code` archive (or uses a local checkout), assembles sources, builds the offline APK, and installs it locally over ADB. |
+| Standalone Quest 2, Android ARM64 | Experimental installation, pending hardware validation | The Launcher builds the shared standalone APK and accepts Quest 2 for deployment. Launch, gameplay and performance await headset testing. |
+| Standalone Pico 4, Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation | The Launcher builds the shared standalone APK (`minSdk 29`, Khronos OpenXR loader, `pvr.app.type=vr`) and accepts Pico 4 for deployment. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed clean launch with game data, eye-level flatscreen menus, Pico sRGB swapchain rendering, XR2 Gen 1 baseline defaults, completion of the first mission, and save reloading across restarts; full story progression and sustained performance benchmarks await further testing. |
+| Standalone Pico 4 Pro, Android ARM64 (PICO OS 5.9+) | Experimental installation, pending hardware validation | The Launcher accepts Pico 4 Pro for deployment using the shared standalone APK and XR2 Gen 1 (Pico 4 / Quest 2) graphics defaults (90 Hz). Launch, gameplay and performance await headset testing. |
+| Windows PCVR, x64, OpenXR + Vulkan | Release candidate | Slim offline Setup deploys the Universal Launcher (`launcher-v1.0.0+`), which downloads lean PCVR release archives (`v0.9.14+`) or builds from source, prepares isolated data/saves, launches, and runs runtime diagnostics. |
+| Linux PCVR, x64, OpenXR + Vulkan | Experimental, pending native retest | Uses the same Universal Launcher and lean PCVR release layout, with native builds, separate data/save settings, and XDG runtime discovery. |
 
 Windows and Linux currently host the manager and authoring tools. The desktop
 vehicle placement editor is a non-VR tool. Neither establishes PCVR support.

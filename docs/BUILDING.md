@@ -1,8 +1,8 @@
 # Build and manage Liberty City VR
 
-This guide builds **0.9.13 Release Candidate**. Android uses version code **913**.
+This guide builds **0.9.14 Release Candidate**. Android uses version code **914**.
 The in-game main menu and VR About page display the full release label. See the
-[changelog](../CHANGELOG.md#0913--release-candidate) for the release changes.
+[changelog](../CHANGELOG.md#0914--release-candidate) for the release changes.
 
 The manager builds the **standalone Quest/Pico Android application**, **Windows PCVR** and
 **Linux PCVR**. Select the desktop target matching your native host to build,

@@ -1,13 +1,17 @@
 # Liberty City VR — source build kit
 
-> **0.9.13 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
+> **0.9.14 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
-> Start with **Liberty City VR Setup**. Open `Setup/LibertySetup.exe` on Windows or
-> `Setup/LibertySetup` from a packaged Linux kit. Choose where you’ll play,
-> select your GTA III PC files (from Steam or the original CD version) or Original Xbox disc image, and follow the checklist. A source checkout
-> can also start Setup with `sh SETUP.sh` on Linux and the .NET 10 SDK.
-> PCVR Setup kits with bundled desktop binaries install without a compiler.
-> Standalone headset Setup builds the APK on your computer.
+> Start with **Liberty City VR Setup** from the latest decoupled **`launcher-v*`**
+> release (`Liberty-City-VR-Setup-v1.0.0-win-x64.exe` on Windows or
+> `Liberty-City-VR-Setup-v1.0.0-linux-x64` on Linux). The slim offline installer
+> deploys the **Universal Liberty City VR Launcher** (`launcher/`, `tools/`,
+> `pcvr/`, `standalone/`) and cleans up its temporary folder on exit. Inside the
+> Launcher, download or import PCVR release archives (`v0.9.14+`) or GitHub's
+> `Source code` archive for standalone headset APK builds, and supply your legally
+> owned GTA III PC files (Steam or original CD version) or Original Xbox US 1.0
+> disc image. A source checkout can also start the Launcher directly with
+> `LAUNCHER.bat` / `./LAUNCHER.sh` and the .NET 10 SDK.
 >
 > Downloads of portable build tools retain pinned SHA256 checks. SDK package
 > installation requires explicit license consent. Game data comes only from
@@ -36,12 +40,12 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.13 Release Candidate |
+| Target | Status in 0.9.14 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
-| Pico 4 / Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed launch with game data, eye-level flatscreen menus, Pico sRGB rendering, and XR2 Gen 1 baseline defaults; full mission progression and sustained benchmarks await further testing. |
-| Pico 4 Pro / Android ARM64 (PICO OS 5.9+) | Experimental installation using Quest 3 baseline defaults. Launch, gameplay and performance await hardware validation. |
+| Pico 4 / Android ARM64 (PICO OS 5.9+) | Experimental, initial hardware validation. Maintainer testing on a personal Pico 4 device (PICO OS 5.13.8) confirmed clean boot with game data, eye-level flatscreen menus, Pico sRGB rendering, XR2 Gen 1 baseline defaults, completion of the first mission, and save reloading across restarts; full story progression and sustained benchmarks await further testing. |
+| Pico 4 Pro / Android ARM64 (PICO OS 5.9+) | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
 | Windows PCVR / x64 / OpenXR + Vulkan | Release candidate. In 0.9.5 the maintainer completed the main story, all payphone missions and the off-road missions with Original Xbox assets and Upstate Liberty enabled. |
 | Linux PCVR / x64 / OpenXR + Vulkan | Experimental. Earlier native CachyOS/WiVRn testing covered build, launch, PC/Xbox audio, first mission and saving. A later Linux playtest confirmed the crowded-scene audio fix. The mission fixes await a native retest. See [validation scope](docs/PLATFORMS.md). |
 
@@ -74,6 +78,21 @@ game time with their original 30 FPS reference behavior. Pickup partitions,
 population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
+
+The **0.9.14** release delivers four phases of Vulkan GPU/CPU optimizations
+(per-draw Xbox Neo gating, `OpaqueMeshBatch` `MatFX::DUAL` and
+`SHADER_WORLD_ARRAY_DUAL` array batching, 2×/4× MSAA direct-to-swapchain
+resolve, in-GMEM local PostFX, FP16 shaders, batched Im2D/Im3D and throttled
+aliased mono wrist panels, split world vertex streams, `mat3x4` skinning,
+packed 40 B `WorldArrayVertex`, stereo super-frustum `ScanWorld` culling,
+offline `LCVASTC2` alpha-weighted mipmaps with 4×4/6×6/8×8 tiering, Forsyth
+vertex-cache optimization, lazy QEM auto-LODs, and distant foliage impostors),
+fixes the **Pico 4** (PICO OS 5.13.8) startup crash and Android 10 `libsigchain`
+signal loop (validated through the first mission and save reload), wires
+`PhysicsDirector` and cached HRTF filter keys, fixes Xbox converter `TRISTRIP`
+handling, removes the Android APK internet update-check option, and pairs with
+the decoupled slim offline **Setup & Universal Launcher (`launcher-v1.0.0+`)**
+and lean PCVR game archives.
 
 The **0.9.13** release brings major Vulkan renderer and OpenXR upgrades (16 MiB
 slab sub-allocator, 1× mono auxiliary pass, lazy mobile depth, mipmapped/BC
@@ -118,7 +137,7 @@ regression harness.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#0913--release-candidate) for changes since 0.9.12.
+[the changelog](CHANGELOG.md#0914--release-candidate) for changes since 0.9.13.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes

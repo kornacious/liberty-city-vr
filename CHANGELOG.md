@@ -3,6 +3,132 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.14 — Release Candidate
+
+Changes since the 0.9.13 release (`4446b32` through `86f84b9`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** is
+experimental with expanded hardware validation on a personal Pico 4 device
+(PICO OS 5.13.8: startup crash fixed, first mission completed, and saves
+reloaded across restarts); standalone **Pico 4 Pro**, **Quest 2**, and
+**Linux PCVR** remain experimental.
+
+Requires **Liberty City VR Setup & Launcher `v1.0.0` or newer**
+(`MIN_LAUNCHER_VERSION=1.0.0`, published under decoupled `launcher-v*.*.*`
+releases).
+
+### Vulkan Renderer, Shaders & GPU/CPU Optimizations (Phases 1–4)
+
+- **Phase 1 — Xbox Neo Gating, Opaque Batching & Texture Mips**:
+  - Added early-depth SPIR-V variants for Xbox Neo world shaders and gated Neo
+    fragment pipelines and Set 4/5 descriptor binds strictly per draw; re-enabled
+    `OpaqueMeshBatch` (`MatFX::DUAL`), `WorldBackface` culling, and foliage
+    cutout instancing (cap raised 96 → 512) for Original Xbox assets.
+  - Preserved authored opaque DXT mip chains, scanned uploaded BC1/2/3 alpha
+    envelopes to skip masked alpha passes, upgraded multi-level opaque textures
+    to trilinear filtering, and used exact block-compressed `LayerBytes` in
+    `StaticArrayBatch`.
+- **Phase 2 — Tile Bandwidth, FP16 Shaders, Wrist/Im2D/Im3D & SGSR2 Batching**:
+  - Added 2×/4× MSAA direct-to-swapchain resolve and in-GMEM local PostFX
+    (`rw_local_postfx.frag`) for factorable colour filter, comfort vignette, and
+    screen fade.
+  - Migrated PostFX, SGSR2 convert, SpaceWarp, Sky, and Im2D colour/blending
+    arithmetic to `mediump` FP16, removed dead `rw_motion.frag`, deduplicated
+    SGSR layout barriers, direct-rendered wrist panels onto aliased mono rasters
+    with per-panel cadence throttling, batched consecutive compatible Im2D/Im3D
+    draws in `vkim.cpp`, and unlocked `WorldBackface`, `StaticInstances`,
+    `FoliageCutout`, `StaticArrayBatch`, and `CrossArrayBatch` under SGSR2 with
+    explicit zero dynamic motion in `rw_world.vert`.
+- **Phase 3 — Split Vertex Streams, `mat3x4` Skinning, Bindless MDI & Super-Frustum `ScanWorld`**:
+  - Split world GPU VBOs into position-only Stream 0 (12 B) + packed shading
+    attributes Stream 1 (20 B: SNORM8 normal, UNORM8 color, FP32 UV0, FP16 UV1)
+    via `VertexPack.h`, cutting Adreno binning and shadow vertex fetch from 44 B
+    to 12 B per vertex.
+  - Packed skinning bone palettes as `mat3x4` row-major affine matrices
+    (48 B/bone) and capped VR ped LOD/fade distances to 110–125 m.
+  - Wired a 4096-slot `VK_EXT_descriptor_indexing` bindless texture table with a
+    device-local mega-VBO/IBO arena (`MegaArenaAllocator.h`) and
+    `rw_world_bindless.{vert,frag}` Early-Z Multi-Draw Indirect path (gated OFF
+    by default on Adreno after Quest 3 Adreno 740 matched-replay benchmarks
+    showed `nonuniformEXT` wavefront waterfalling vs. wave-uniform
+    `sampler2DArray`).
+  - Packed `WorldArrayVertex` from 72 B to 40 B (-44.4% vertex memory/bandwidth)
+    and added circular LOD-radius + conservative stereo super-frustum sector
+    culling outside a 75 m 360-degree near-field safety bubble in
+    `CRenderer::ScanWorld` (`02-re3-rendering-rw.patch`).
+- **Phase 4 — ASTC v2 Alpha-Weighted Mips, Vertex-Cache Opt, Auto-LODs, Foliage Impostors & Xbox Dual Array Batching**:
+  - Upgraded the offline Quest ASTC texture cache from `LCVASTC1` to `LCVASTC2`
+    (`AstcPipelineVersion 2`) with full offline alpha-weighted mip synthesis for
+    single-level Classic PC textures and `neo/neo.txd`, block-size tiering
+    (4×4 UI/HUD, 6×6 world/vehicles/peds/Neo, 8×8 `LOD*` skyline), exact
+    `minAlpha`/`maxAlpha` metadata, and full `LCVASTC1` backward compatibility.
+  - Added Tom Forsyth 32-entry LRU post-transform vertex-cache optimization and
+    lazy per-frame-budgeted QEM LOD1/LOD2 index slices (`MeshOptimize.h`,
+    `lodIbo`) with boundary/UV-seam locking for unpaired high-poly static world
+    meshes.
+  - Enabled single-mesh `LOD*` skyline `CrossArrayBatch` seeding, added distant
+    foliage canopy reduction and octahedral impostor shaders (`FoliageImpostor.h`,
+    `rw_impostor.{vert,frag}`), added `SHADER_WORLD_ARRAY_DUAL`
+    (`rw_world_array_dual.{vert,frag}`, compact 44 B `WorldArrayDualVertex`) for
+    Original Xbox `MatFX::DUAL` lightmapped buildings, switched `vkpipe.cpp` to
+    per-mesh Neo gating, allowed opaque `bDistanceFade` buildings into
+    `StaticArrayBatch`, and raised block-compressed ASTC/BC array page sizing to
+    512×512.
+
+### Standalone Headsets (Pico 4, Pico 4 Pro & Offline APKs)
+
+- **Pico 4 Startup Crash & Crash-Handler Fix (PICO OS 5.13.8)**:
+  - Disabled `XR_META_foveation_eye_tracked` extension enablement and
+    `xrGetSystemProperties` queries on Pico runtimes
+    (`StandaloneDeviceProfile::AllowsMetaEyeTrackedFoveation`), fixing a
+    startup `SIGSEGV` inside PICO OS `XRRuntime.apk` on non-eye-tracked Pico 4
+    (`A8110`).
+  - Rewrote `androidCrashHandler` (`platform_android.cpp`) to use `SA_SIGINFO`,
+    restore prior handlers immediately, guard re-entry, hand off directly to
+    Android `debuggerd`, and terminate via `_exit`, preventing Android 10
+    `libsigchain` signal-recursion infinite loading hangs; added granular
+    startup checkpoints (`xr/loader`..`xr/views`, `game/init`, `game/frontend`).
+  - Verified on a personal Pico 4 device (PICO OS 5.13.8): clean boot with game
+    data, completion of the first mission, and save reloading across same-session
+    and restarted launches.
+- **Pico 4 Pro Baseline & Strictly Offline Standalone APKs**:
+  - Moved Pico 4 Pro (`A8150`) onto the XR2 Gen 1 graphics baseline.
+  - Removed the Android APK in-game GitHub update-check option
+    (`-PlibertyvrUpdateCheck` / `android.permission.INTERNET`) so locally built
+    standalone APKs remain strictly offline; Desktop PCVR retains its in-game
+    update check.
+
+### Physics, Spatial Audio & Simulation Replay
+
+- Wired `PhysicsDirector` hooks into `World.cpp` and `Physical.cpp`
+  (`01-re3-core-platform.patch`).
+- Cached quantized HRTF filter keys and skipped unused causal-ear Lagrange
+  reconstruction at runtime (`QuestHrtf.h`, `sampman_android.cpp`).
+- Fingerprinted active `ModelSets::ContentRoot()` in `SimulationReplay.cpp` with
+  case-insensitive asset root matching (`BenchmarkIdentity.h`) and allowed 1:1
+  cross-variant playback on portable routes when `MATCHED WORKLOAD` is OFF.
+
+### Decoupled Setup & Launcher (`launcher-v1.0.0+`), Packaging & Xbox Converter
+
+- **Decoupled Releases & Lean Game Archives**:
+  - Decoupled Setup and the Universal Launcher into their own version track
+    (`tools/LAUNCHER_VERSION` = `1.0.0`, `launcher-v1.0.0+`,
+    [tools/LAUNCHER_CHANGELOG.md](tools/LAUNCHER_CHANGELOG.md),
+    `.github/workflows/release-launcher.yml` with `--latest=false`) so GitHub's
+    `/releases/latest` always points to the latest game release (`v0.9.14+`).
+  - Made PCVR game release archives (`CLI.bat create-installers --pcvr`) lean
+    (`app/`, `port-files/`, and `RELEASE-MANIFEST.json`, without duplicating the
+    Launcher runtime); standalone headset builds download GitHub's automatic
+    `Source code (.tar.gz/.zip)` archive from the game release.
+  - Raised the Launcher minimum supported game floor to `v0.9.14` and added
+    `MIN_LAUNCHER_VERSION=1.0.0` compatibility enforcement.
+- **Original Xbox Converter**:
+  - Restricted Forsyth vertex-cache optimization in `tools/modelsets/xbox-convert.cpp`
+    to existing `TRILIST` mesh headers to fix retail Xbox `TRISTRIP` meshes
+    (e.g., `bfinject.dff`), and added stale CMake cache cleanup in
+    `OriginalXboxModels.cs`.
+- **Tests**: Added Phase 1–4 Vulkan optimization suites, expanded HRTF,
+  StandaloneDeviceProfile, simulation replay, and 43 Launcher/Setup xUnit checks.
+
 ## 0.9.13 — Release Candidate
 
 Changes since the 0.9.12 release (`a045efd` through `1b856e6`). Quest 3 and
