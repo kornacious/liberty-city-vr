@@ -733,7 +733,7 @@ readAsImageAnyFormat(Stream *stream, int32 width, int32 height, int32 depth,
 	return ras;
 }
 
-#ifdef __ANDROID__
+#ifdef RW_VULKAN
 static NativeTextureCacheLookup nativeTextureCacheLookup;
 
 void
@@ -752,7 +752,7 @@ readNativeTexture(Stream *stream)
 		RWERROR((ERR_CHUNK, "STRUCT"));
 		return nil;
 	}
-#ifdef __ANDROID__
+#ifdef RW_VULKAN
 	const uint32 structStart = stream->tell();
 #endif
 	platform = stream->readU32();
@@ -779,7 +779,7 @@ readNativeTexture(Stream *stream)
 	int32 type = stream->readU8();
 	int32 compression = stream->readU8();
 
-#ifdef __ANDROID__
+#ifdef RW_VULKAN
 	if(rw::platform == PLATFORM_VULKAN && nativeTextureCacheLookup){
 		tex->raster = nativeTextureCacheLookup(stream, structStart, structSize, width, height);
 		if(tex->raster)

@@ -631,9 +631,10 @@ diff --git a/src/control/Script.cpp b/src/control/Script.cpp
 index 14f52abb109ce525d842191f91fcd5b3aec80e81..5ae0813f7434265111e17a74b9c9c82f8197634f 100644
 --- a/src/control/Script.cpp
 +++ b/src/control/Script.cpp
-@@ -1,7 +1,10 @@
+@@ -1,7 +1,11 @@
  #include "common.h"
 +#include "QuestUpstate.h"
++#include "VrScriptingRuntime.h"
  
  #include "Script.h"
  #include "ScriptCommands.h"
@@ -642,42 +643,51 @@ index 14f52abb109ce525d842191f91fcd5b3aec80e81..5ae0813f7434265111e17a74b9c9c82f
  
  #include "AnimBlendAssociation.h"
  #include "AudioManager.h"
-@@ -63,6 +66,7 @@ int32 CTheScripts::LastRandomPedId;
+@@ -63,6 +67,9 @@ int32 CTheScripts::LastRandomPedId;
  uint16 CTheScripts::NumberOfUsedObjects;
  bool CTheScripts::bAlreadyRunningAMissionScript;
  bool CTheScripts::bUsingAMultiScriptFile;
 +bool CTheScripts::bMissionPassedForAutosave;
++const uint8 *CTheScripts::ActiveScriptBase = nil;
++uint32 CTheScripts::ActiveScriptSize = 0;
  uint16 CTheScripts::NumberOfMissionScripts;
  uint32 CTheScripts::LargestMissionScriptSize;
  uint32 CTheScripts::MainScriptSize;
-@@ -524,6 +528,7 @@ void CTheScripts::Init()
+@@ -524,6 +531,8 @@ void CTheScripts::Init()
  	MissionCleanUp.Init();
  	UpsideDownCars.Init();
  	StuckCars.Init();
 +	bMissionPassedForAutosave = false;
++	VrScripting::OnGameInit();
  #ifdef USE_DEBUG_SCRIPT_LOADER
  	// glfwGetKey doesn't work because of CGame::Initialise is blocking
  	CPad::UpdatePads();
-@@ -712,7 +717,7 @@ void CTheScripts::Process()
+@@ -712,7 +721,8 @@ void CTheScripts::Process()
  		script->Process();
  		script = next;
  	}
 -	DbgFlag = false;
++	VrScripting::OnGameTick();
 +	if(!QuestUpstate::Active()) DbgFlag = false;
  
  #ifdef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT
  	LogAfterScriptProcessing();
-@@ -758,11 +763,18 @@ void CRunningScript::Process()
+@@ -758,11 +768,23 @@ void CRunningScript::Process()
  
  int8 CRunningScript::ProcessOneCommand()
  {
-+	if (QuestSkipAmbientCameraScript(m_abScriptName, m_bIsMissionScript, m_bMissionFlag))
++	if (!CTheScripts::ActiveScriptBase && QuestSkipAmbientCameraScript(m_abScriptName, m_bIsMissionScript, m_bMissionFlag))
 +		return 1;
  	int8 retval = -1;
  	++CTheScripts::CommandsExecuted;
  	int32 command = (uint16)CTheScripts::Read2BytesFromScript(&m_nIp);
  	m_bNotFlag = (command & 0x8000);
  	command &= 0x7FFF;
++	if (CTheScripts::ActiveScriptBase != nil) {
++		const int8 cleoResult = VrScripting::HandleCleoOpcode(this, command);
++		if (cleoResult >= 0)
++			return cleoResult;
++	}
 +	const int shopTransitionParams = QuestShopTransitionParameterCount(m_abScriptName, m_bMissionFlag, command);
 +	if (shopTransitionParams >= 0) {
 +		CollectParameters(&m_nIp, shopTransitionParams);
@@ -714,15 +724,59 @@ diff --git a/src/control/Script.h b/src/control/Script.h
 index 11f3864aa4dd19b68d7a9add36b0143cbda5266a..0acb9c72e7dfd5d9e51f46f2f7e3a1211ad2b321 100644
 --- a/src/control/Script.h
 +++ b/src/control/Script.h
-@@ -467,6 +467,7 @@ public:
+@@ -467,6 +467,9 @@ public:
  	static uint16 NumberOfUsedObjects;
  	static bool bAlreadyRunningAMissionScript;
  	static bool bUsingAMultiScriptFile;
 +	static bool bMissionPassedForAutosave;
++	static const uint8 *ActiveScriptBase;
++	static uint32 ActiveScriptSize;
  	static uint16 NumberOfMissionScripts;
  	static uint32 LargestMissionScriptSize;
  	static uint32 MainScriptSize;
-@@ -588,6 +589,7 @@ public:
+@@ -507,26 +510,36 @@ public:
+ 	static int32 Read4BytesFromScript(uint32* pIp) {
+-		int32 retval = ScriptSpace[*pIp + 3] << 24 | ScriptSpace[*pIp + 2] << 16 | ScriptSpace[*pIp + 1] << 8 | ScriptSpace[*pIp];
++		const uint8 *base = ActiveScriptBase ? ActiveScriptBase : ScriptSpace;
++		if (ActiveScriptBase && (*pIp + 4u > ActiveScriptSize)) { *pIp = ActiveScriptSize; return 0; }
++		int32 retval = base[*pIp + 3] << 24 | base[*pIp + 2] << 16 | base[*pIp + 1] << 8 | base[*pIp];
+ 		*pIp += 4;
+ 		return retval;
+ 	}
+ 	static int16 Read2BytesFromScript(uint32* pIp) {
+-		int16 retval = ScriptSpace[*pIp + 1] << 8 | ScriptSpace[*pIp];
++		const uint8 *base = ActiveScriptBase ? ActiveScriptBase : ScriptSpace;
++		if (ActiveScriptBase && (*pIp + 2u > ActiveScriptSize)) { *pIp = ActiveScriptSize; return 0; }
++		int16 retval = base[*pIp + 1] << 8 | base[*pIp];
+ 		*pIp += 2;
+ 		return retval;
+ 	}
+ 	static int8 Read1ByteFromScript(uint32* pIp) {
+-		int8 retval = ScriptSpace[*pIp];
++		const uint8 *base = ActiveScriptBase ? ActiveScriptBase : ScriptSpace;
++		if (ActiveScriptBase && (*pIp + 1u > ActiveScriptSize)) { *pIp = ActiveScriptSize; return 0; }
++		int8 retval = base[*pIp];
+ 		*pIp += 1;
+ 		return retval;
+ 	}
+ 	static float ReadFloatFromScript(uint32* pIp) {
+ 		return Read2BytesFromScript(pIp) / 16.0f;
+ 	}
+ 	static void ReadTextLabelFromScript(uint32* pIp, char* buf) {
+-		strncpy(buf, (const char*)&CTheScripts::ScriptSpace[*pIp], KEY_LENGTH_IN_SCRIPT);
++		const uint8 *base = ActiveScriptBase ? ActiveScriptBase : ScriptSpace;
++		if (ActiveScriptBase && (*pIp + KEY_LENGTH_IN_SCRIPT > ActiveScriptSize)) { memset(buf, 0, KEY_LENGTH_IN_SCRIPT); return; }
++		strncpy(buf, (const char*)&base[*pIp], KEY_LENGTH_IN_SCRIPT);
+ 	}
+ 	static wchar* GetTextByKeyFromScript(uint32* pIp) {
+-		wchar* text = TheText.Get((const char*)&CTheScripts::ScriptSpace[*pIp]);
++		const uint8 *base = ActiveScriptBase ? ActiveScriptBase : ScriptSpace;
++		if (ActiveScriptBase && (*pIp + KEY_LENGTH_IN_SCRIPT > ActiveScriptSize)) { *pIp = ActiveScriptSize; return TheText.Get(""); }
++		wchar* text = TheText.Get((const char*)&base[*pIp]);
+ 		*pIp += KEY_LENGTH_IN_SCRIPT;
+ 		return text;
+ 	}
+@@ -588,6 +604,7 @@ public:
  #ifdef MISSION_SWITCHER
  public:
  	static void SwitchToMission(int32 mission);
@@ -973,7 +1027,7 @@ index 44e3baf099e0d96bff13b103aff83755aafda5ca..225eed3b08c2976e3c132aec9f95e5d3
 +		(CharCreatedBy != MISSION_CHAR) &&
 +		!aimPlayer->m_pWanted->m_bIgnoredByEveryone && !aimPlayer->m_pWanted->IsIgnoredByCops() &&
 +		aimPlayer->m_pWanted->GetWantedLevel() < 2 && !CCullZones::NoPolice() &&
-+		((CTimer::GetFrameCounter() + (uint8)m_randomSeed) & 3) == 0 &&
++		((CTimer::GetGameFrameCounter() + (uint8)m_randomSeed) & 3) == 0 &&
 +		(GetPosition() - aimPlayer->GetPosition()).MagnitudeSqr2D() <= sq(15.0f)) {
 +		// CheckForAimedGun rejects holstered/non-guns, off-target barrels,
 +		// targets outside the cop's view cone and obstructed line of sight.
@@ -1727,7 +1781,7 @@ index 4f4a344312e1af85a7634eb155fd4b903ca9acc2..e8d180733fd7ca6af95343bc99984ffc
 +	// Cops retain the wanted-level and disabled-cop guards in ScanForCrimes.
 +	if (IsPlayer() || m_nPedType == PEDTYPE_COP || !IsPedInControl() ||
 +		CharCreatedBy == MISSION_CHAR ||
-+		((CTimer::GetFrameCounter() + (uint8)m_randomSeed) & 3) != 0)
++		((CTimer::GetGameFrameCounter() + (uint8)m_randomSeed) & 3) != 0)
 +		return;
 +	CPed *aiming = CheckForAimedGun();
 +	if (aiming)

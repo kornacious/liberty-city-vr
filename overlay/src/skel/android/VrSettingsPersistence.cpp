@@ -2,6 +2,7 @@
 #include "common.h"
 #include "VrDebugInternal.h"
 #include "VrPersistentModes.h"
+#include "VrSettingsStore.h"
 #include "World.h"
 #include "Vehicle.h"
 #include "QuestProfiler.h"
@@ -121,6 +122,18 @@ LoadVrSettings(void)
 		// if the game-data root was not ready during the first settings query.
 		LoadPersistentCutsceneModeSettings();
 		return;
+	}
+	if(const char *cfgRoot = platform::configurationRoot()){
+		if(cfgRoot[0] && !VrSettingsStore::Global().IsInitialized()){
+			VrSettingsStore::Store::MigrationReport mig{};
+			VrSettingsStore::Global().Initialize(cfgRoot, &mig);
+			if(mig.migrated){
+				__android_log_print(ANDROID_LOG_INFO, "LibertyVR",
+					"[VrSettingsStore] migrated legacy settings (vr=%d radio=%d anchors=%d modes=%d)",
+					mig.importedVrSettingsKeys, mig.importedRadioBoardKeys,
+					mig.importedCutsceneAnchors, mig.importedPersistentModes);
+			}
+		}
 	}
 	gViceCityColorEnabled =
 		GetPrivateProfileIntA("VR", "ColorFilter",
@@ -617,8 +630,15 @@ LoadVrSettings(void)
 	ApplyTrafficSettings();
 	const int pendingDrawDistance = GetPrivateProfileIntA(
 		"VR", "PendingDrawDistanceBaseline", 0, ".\\vr_settings.ini");
-	if(pendingDrawDistance >= 80 && pendingDrawDistance <= 180){
-		const float lod = clamp((float)pendingDrawDistance / 100.0f, 0.8f, 1.8f);
+#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
+	const int maxDrawDistancePct = 350;
+	const float maxDrawDistanceScale = 3.5f;
+#else
+	const int maxDrawDistancePct = 200;
+	const float maxDrawDistanceScale = 2.0f;
+#endif
+	if(pendingDrawDistance >= 80 && pendingDrawDistance <= maxDrawDistancePct){
+		const float lod = clamp((float)pendingDrawDistance / 100.0f, 0.8f, maxDrawDistanceScale);
 		FrontEndMenuManager.m_PrefsLOD = lod;
 		CRenderer::ms_lodDistScale = lod;
 		FrontEndMenuManager.SaveSettings();
@@ -676,50 +696,38 @@ SaveCutsceneCameraForScene(const char *scene)
 void
 SaveWristPanels(void)
 {
-	WritePrivateProfileStringA("VR", "WristRadar",
-		gWristPanelOn[WRIST_PANEL_MAP] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristRadarUnderside",
-		gWristPanelUnderside[WRIST_PANEL_MAP] ? "1" : "0",
-		".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristRadarHand",
-		gWristPanelHand[WRIST_PANEL_MAP] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristStatus",
-		gWristPanelOn[WRIST_PANEL_STATUS] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristStatusUnderside",
-		gWristPanelUnderside[WRIST_PANEL_STATUS] ? "1" : "0",
-		".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristStatusHand",
-		gWristPanelHand[WRIST_PANEL_STATUS] ? "1" : "0",
-		".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristClock",
-		gWristPanelOn[WRIST_PANEL_CLOCK] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristClockUnderside",
-		gWristPanelUnderside[WRIST_PANEL_CLOCK] ? "1" : "0",
-		".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristClockHand",
-		gWristPanelHand[WRIST_PANEL_CLOCK] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristAmmo",
-		gWristPanelOn[WRIST_PANEL_AMMO] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristAmmoUnderside",
-		gWristPanelUnderside[WRIST_PANEL_AMMO] ? "1" : "0",
-		".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristAmmoHand",
-		gWristPanelHand[WRIST_PANEL_AMMO] ? "1" : "0", ".\\vr_settings.ini");
-	WritePrivateProfileStringA("VR", "WristPanelGazeReveal",
-		gWristPanelGaze ? "1" : "0", ".\\vr_settings.ini");
-	SaveVrInteger("WristPanelGazeRangeCm", gWristPanelGazeRangeCm);
-	WritePrivateProfileStringA("VR", "WristPanelsInVehicle",
-		gWristPanelsInVehicle ? "1" : "0", ".\\vr_settings.ini");
+	VrSettingsStore::BatchGuard storeBatch(VrSettingsStore::Global());
+	auto &store = VrSettingsStore::Global();
+	auto writeKey = [&store](const char *key, int v) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%d", v);
+		WritePrivateProfileStringA("VR", key, buf, ".\\vr_settings.ini");
+		if(store.IsInitialized())
+			store.SetInt("VR", key, v);
+	};
+	writeKey("WristRadar", gWristPanelOn[WRIST_PANEL_MAP] ? 1 : 0);
+	writeKey("WristRadarUnderside", gWristPanelUnderside[WRIST_PANEL_MAP] ? 1 : 0);
+	writeKey("WristRadarHand", gWristPanelHand[WRIST_PANEL_MAP] ? 1 : 0);
+	writeKey("WristStatus", gWristPanelOn[WRIST_PANEL_STATUS] ? 1 : 0);
+	writeKey("WristStatusUnderside", gWristPanelUnderside[WRIST_PANEL_STATUS] ? 1 : 0);
+	writeKey("WristStatusHand", gWristPanelHand[WRIST_PANEL_STATUS] ? 1 : 0);
+	writeKey("WristClock", gWristPanelOn[WRIST_PANEL_CLOCK] ? 1 : 0);
+	writeKey("WristClockUnderside", gWristPanelUnderside[WRIST_PANEL_CLOCK] ? 1 : 0);
+	writeKey("WristClockHand", gWristPanelHand[WRIST_PANEL_CLOCK] ? 1 : 0);
+	writeKey("WristAmmo", gWristPanelOn[WRIST_PANEL_AMMO] ? 1 : 0);
+	writeKey("WristAmmoUnderside", gWristPanelUnderside[WRIST_PANEL_AMMO] ? 1 : 0);
+	writeKey("WristAmmoHand", gWristPanelHand[WRIST_PANEL_AMMO] ? 1 : 0);
+	writeKey("WristPanelGazeReveal", gWristPanelGaze ? 1 : 0);
+	writeKey("WristPanelGazeRangeCm", gWristPanelGazeRangeCm);
+	writeKey("WristPanelsInVehicle", gWristPanelsInVehicle ? 1 : 0);
 	static const char *const names[7] = {
 		"Along", "Across", "Lift", "Pitch", "Yaw", "Roll", "Size"
 	};
 	for(int panel = 0; panel < WRIST_PANEL_COUNT; panel++)
 		for(int context = 0; context < WRIST_CONTEXT_COUNT; context++){
 			if(context != WRIST_CONTEXT_DEFAULT)
-				WritePrivateProfileStringA("VR",
-					WristContextKey(panel, context),
-					gWristContextOwned[panel][context] ? "1" : "0",
-					".\\vr_settings.ini");
+				writeKey(WristContextKey(panel, context),
+					gWristContextOwned[panel][context] ? 1 : 0);
 			for(int side = 0; side < WRIST_SIDE_COUNT; side++){
 				const int slot = WRIST_SLOT(context, side);
 				const int values[7] = {
@@ -729,15 +737,13 @@ SaveWristPanels(void)
 					gWristSize[panel][slot]
 				};
 				for(int item = 0; item < 7; item++){
-					char key[64], value[32];
+					char key[64];
 					snprintf(key, sizeof(key), "Wrist%s%s%s%s",
 						kWristPanelKey[panel],
 						kWristContextKey[context],
 						side == WRIST_SIDE_INNER ? "Inner" : "Outer",
 						names[item]);
-					snprintf(value, sizeof(value), "%d", values[item]);
-					WritePrivateProfileStringA("VR", key, value,
-						".\\vr_settings.ini");
+					writeKey(key, values[item]);
 				}
 			}
 		}
@@ -782,6 +788,8 @@ SaveVrInteger(const char *key, int value)
 	char text[16];
 	snprintf(text, sizeof(text), "%d", value);
 	WritePrivateProfileStringA("VR", key, text, ".\\vr_settings.ini");
+	if(VrSettingsStore::Global().IsInitialized())
+		VrSettingsStore::Global().SetInt("VR", key, value);
 }
 
 

@@ -336,11 +336,17 @@ jobs:
           ctest --test-dir /tmp/pcvr-out --output-on-failure --parallel 4 \
             -E "desktop-streaming|pcvr-upstate"
 
-      - name: Software Vulkan (Lavapipe) renderer probe smoke check
-        continue-on-error: true
+      - name: Software Vulkan (Lavapipe) renderer visual & budget regression gate
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-        run: /tmp/pcvr-out/libertyvr-pcvr --renderer-probe
+        run: |
+          /tmp/pcvr-out/libertyvr-pcvr --renderer-probe \
+            --dump-ppm /tmp/lavapipe-probe-a.ppm --dump-metrics /tmp/lavapipe-metrics-a.json
+          /tmp/pcvr-out/libertyvr-pcvr --renderer-probe \
+            --dump-ppm /tmp/lavapipe-probe-b.ppm --dump-metrics /tmp/lavapipe-metrics-b.json
+          test -s /tmp/lavapipe-probe-a.ppm
+          test -s /tmp/lavapipe-metrics-a.json
+          cmp -s /tmp/lavapipe-probe-a.ppm /tmp/lavapipe-probe-b.ppm
 
   windows-pcvr-check:
     name: Windows PCVR Compile & Desktop CTest

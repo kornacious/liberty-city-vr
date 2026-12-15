@@ -67,7 +67,7 @@ ObjPipeline *makeMatFXPipeline(void);
 // Native Texture and Raster
 
 Texture *readNativeTexture(Stream *stream);
-#ifdef __ANDROID__
+#ifdef RW_VULKAN
 using NativeTextureCacheLookup = Raster *(*)(Stream *, uint32, uint32, int32, int32);
 void setNativeTextureCacheLookup(NativeTextureCacheLookup lookup);
 #endif

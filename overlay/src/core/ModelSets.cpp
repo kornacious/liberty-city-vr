@@ -3,6 +3,7 @@
 
 #include "ModelSets.h"
 #include "QuestUpstate.h"
+#include "VrModLoader.h"
 #include "AssetVariants.h"
 #include "crossplatform.h"
 #include "VehiclePlacement.h"
@@ -13,6 +14,11 @@
 
 #ifdef __ANDROID__
 #include "QuestAstcCache.h"
+#include "QuestPackageHash.h"
+#include "vulkan/rwvk.h"
+#include <atomic>
+#elif defined(RW_VULKAN)
+#include "QuestBc7Cache.h"
 #include "QuestPackageHash.h"
 #include "vulkan/rwvk.h"
 #include <atomic>
@@ -146,6 +152,61 @@ rw::Raster *LoadAstcTexture(rw::Stream *stream, rw::uint32 start, rw::uint32 siz
 			static std::atomic_flag reported = ATOMIC_FLAG_INIT;
 			if(!reported.test_and_set(std::memory_order_relaxed))
 				ALOG("Quest ASTC texture cache v%u upload active.", unsigned(gAstcCache.FormatVersion()));
+			return raster;
+		}
+	}
+	stream->seek(rw::int32(rasterStart), SEEK_SET);
+	return nullptr;
+}
+#elif defined(RW_VULKAN)
+bool gBc7Configured;
+QuestBc7Cache::Index gBc7Cache;
+
+rw::Raster *LoadBc7Texture(rw::Stream *stream, rw::uint32 start, rw::uint32 size,
+	rw::int32 width, rw::int32 height)
+{
+	static const bool supported = rw::vulkan::deviceSupportsBc7();
+	const rw::uint32 rasterStart = stream->tell();
+	if(!supported || size < 88 || size > 64 * 1024 * 1024 ||
+	   start > INT32_MAX || size > rw::uint32(INT32_MAX) - start ||
+	   rasterStart != start + 88)
+		return nullptr;
+
+	questpackage::Sha256 hash;
+	uint8_t buffer[4096];
+	stream->seek(rw::int32(start), SEEK_SET);
+	for(rw::uint32 remaining = size; remaining;){
+		const auto bytes = std::min(remaining, rw::uint32(sizeof(buffer)));
+		if(stream->read8(buffer, bytes) != bytes){
+			stream->seek(rw::int32(rasterStart), SEEK_SET);
+			return nullptr;
+		}
+		hash.update(buffer, bytes);
+		remaining -= bytes;
+	}
+	const auto *entry = gBc7Cache.Find(hash.finish());
+	std::vector<uint8_t> blocks;
+	if(entry && entry->width == width && entry->height == height &&
+	   gBc7Cache.Read(*entry, blocks)){
+		rw::bool32 effectiveAlpha = entry->alpha ? 1 : 0;
+		rw::bool32 alphaRangeValid = 0;
+		rw::uint8 minAlpha = 0, maxAlpha = 255;
+		if(entry->HasAlphaRange()){
+			if(entry->minAlpha == 255){
+				effectiveAlpha = 0;
+			}else{
+				effectiveAlpha = 1;
+				alphaRangeValid = 1;
+				minAlpha = entry->minAlpha > 4 ? uint8_t(entry->minAlpha - 4) : 0;
+				maxAlpha = entry->maxAlpha < 251 ? uint8_t(entry->maxAlpha + 4) : 255;
+			}
+		}
+		if(auto *raster = rw::vulkan::rasterFromBc7(width, height, effectiveAlpha, blocks.data(),
+			entry->size, entry->levelSizes.data(), entry->levels,
+			alphaRangeValid, minAlpha, maxAlpha, entry->HasAlphaWeightedMips() ? 1 : 0)){
+			static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+			if(!reported.test_and_set(std::memory_order_relaxed))
+				ALOG("PCVR BC7 texture cache upload active (%zu entries).", gBc7Cache.Count());
 			return raster;
 		}
 	}
@@ -410,7 +471,24 @@ void InitializeStartup(const char *gameRoot)
         else
             ALOG("Invalid ASTC texture cache; using original textures.");
     }
+#elif defined(RW_VULKAN)
+    if(selected >= 0 && !gContentRoot.empty()){
+        const std::string bc7Path = gContentRoot + "/" + QuestBc7Cache::FileName;
+        if(FileExists(bc7Path.c_str())){
+            gBc7Configured = gBc7Cache.Open(bc7Path);
+            if(gBc7Configured)
+                rw::d3d8::setNativeTextureCacheLookup(LoadBc7Texture);
+            else
+                ALOG("Invalid PCVR BC7 texture cache; using original textures.");
+        }
+    }
 #endif
+    VrModLoader::Global().Initialize(gGameRoot);
+    if(!VrModLoader::Global().Mods().empty()){
+        ALOG("VrModLoader: %zu mod(s) active (saveTag='%s')",
+            VrModLoader::Global().Mods().size(),
+            VrModLoader::Global().ActiveSaveTag().c_str());
+    }
     gOriginalXboxProfiles[MODEL_SET_MODERN] = gModernArchivePairAvailable;
     gXboxAvailable = false;
     if(gModernArchivePairAvailable) {
@@ -1051,6 +1129,7 @@ int GetArchivePriority(const char *path)
 #ifdef LCVR_UPSTATE_ENGINE
 	if(QuestUpstate::IsAssetPath(path)) return 2;
 #endif
+	if(VrModLoader::Global().IsModAssetPath(path)) return 2;
 #ifdef LCVR_PC_TRI_PACK
     if ((gTriPackActive || gTriPackHudActive || gTriPackClaudeActive) && path) {
         std::string normalized = path;
@@ -1093,6 +1172,8 @@ const char *ResolveAssetPath(const char *originalPath, char *resolvedPath, size_
     if(relative.compare(0,root.size(),root)==0) relative.erase(0,root.size());
     while(relative.compare(0,2,"./")==0) relative.erase(0,2);
     if(!assetvariants::Safe(relative)) return originalPath;
+    if(VrModLoader::Global().ResolveLooseOverride(relative.c_str(), resolvedPath, size))
+        return resolvedPath;
     std::string lower=relative; for(char &c:lower) if(c>='A'&&c<='Z') c+=32;
 #ifdef LCVR_PC_TRI_PACK
     if (gTriPackHudActive && lower == PcTriPack::Hud) {

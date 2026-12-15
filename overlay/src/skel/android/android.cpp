@@ -45,6 +45,7 @@
 #include "DMAudio.h"
 #include "QuestAudio.h"
 #include "QuestAudioDsp.h"
+#include "VrCutsceneCamera.h"
 #include "QuestAudioListener.h"
 #include "MemoryMgr.h"
 #include "Lists.h"	// CPtrList, needed by PlayerInfo.h
@@ -1042,547 +1043,7 @@ androidgame::VrShouldUseTheaterMode(void)
 // shot is about changes from line to line -- so the choice is theirs and it
 // is remembered per scene.
 // The actor the eye is inside this frame, so its head can be kept out of
-// the way. Nothing else may touch it.
-static CEntity *gCutsceneCameraActor;
-
-// The actor whose head the eye is sitting in, or null. CCutsceneObject
-// asks so it can collapse that one head out of the shot.
-void *
-androidgame::VrCutsceneCameraActor(void)
-{
-	return gCutsceneCameraActor;
-}
-
-// Skinned actors expose their posed head through the hanim matrix array.
-// Original non-skinned actors use the named-frame path below.
-static RpHAnimHierarchy*
-GetPosedHeadHierarchy(CEntity *entity)
-{
-	if(entity == nil || entity->m_rwObject == nil ||
-	   RwObjectGetType(entity->m_rwObject) != rpCLUMP)
-		return nil;
-	RpClump *clump = (RpClump*)entity->m_rwObject;
-	if(!IsClumpSkinned(clump))
-		return nil;
-	RpHAnimHierarchy *hierarchy = GetAnimHierarchyFromSkinClump(clump);
-	if(hierarchy == nil || RpHAnimIDGetIndex(hierarchy, BONE_head) < 0 ||
-	   RpHAnimHierarchyGetMatrixArray(hierarchy) == nil)
-		return nil;
-	return hierarchy;
-}
-
-// Original actors animate named frames instead of skin bones.
-static RwFrame *
-GetAnimatedHeadFrame(CEntity *entity)
-{
-	if(entity == nil || entity->m_rwObject == nil ||
-	   RwObjectGetType(entity->m_rwObject) != rpCLUMP)
-		return nil;
-	RpClump *clump = (RpClump*)entity->m_rwObject;
-	if(IsClumpSkinned(clump) || !RpAnimBlendClumpIsInitialized(clump))
-		return nil;
-	AnimBlendFrameData *head = RpAnimBlendClumpFindFrame(clump, "Shead");
-	return head != nil ? head->frame : nil;
-}
-
-static bool
-HasAnimatedHead(CEntity *entity)
-{
-	return GetPosedHeadHierarchy(entity) != nil ||
-		GetAnimatedHeadFrame(entity) != nil;
-}
-
-// The heads the player can step through, in a fixed order so a remembered
-// choice means the same thing the next time the scene plays.
-static int
-StageCutsceneCameras(CEntity **actors, int maxActors)
-{
-	int staged = 0;
-	const int count = Min(CCutsceneMgr::GetNumCutsceneObjects(),
-		(int)NUMCUTSCENEOBJECTS);
-	for(int i = 0; i < count && staged < maxActors; i++){
-		CEntity *actor = CCutsceneMgr::GetCutsceneObject(i);
-		if(HasAnimatedHead(actor))
-			actors[staged++] = actor;
-	}
-	// A real cutscene has no one else in it. The player ped is parked
-	// under the world while one runs, so falling back to it there would
-	// drop the camera through the floor for the frames before the actors
-	// finish streaming in.
-	if(staged > 0 || CCutsceneMgr::IsRunning() ||
-	   CCutsceneMgr::IsCutsceneProcessing())
-		return staged;
-	// Not every scene is a cutscene. The drive to the hotel plays out in
-	// the real world with the real car and the real peds, and only the
-	// letterbox marks it as a scene, so CCutsceneMgr has nothing staged.
-	// The people in that shot are the player and whoever shares the car.
-	CPlayerPed *player = FindPlayerPed();
-	if(player == nil)
-		return staged;
-	if(HasAnimatedHead(player) && staged < maxActors)
-		actors[staged++] = player;
-	CVehicle *vehicle = player->bInVehicle ? player->m_pMyVehicle : nil;
-	if(vehicle == nil)
-		return staged;
-	if(vehicle->pDriver != nil && vehicle->pDriver != player &&
-	   HasAnimatedHead(vehicle->pDriver) && staged < maxActors)
-		actors[staged++] = vehicle->pDriver;
-	for(int i = 0; i < (int)ARRAY_SIZE(vehicle->pPassengers) &&
-	    staged < maxActors; i++){
-		CPed *passenger = vehicle->pPassengers[i];
-		if(passenger != nil && passenger != player &&
-		   HasAnimatedHead(passenger))
-			actors[staged++] = passenger;
-	}
-	return staged;
-}
-
-// One for the director's own camera, then one per staged head.
-int
-androidgame::VrCutsceneCameraCount(void)
-{
-	CEntity *actors[NUMCUTSCENEOBJECTS];
-	return StageCutsceneCameras(actors, ARRAY_SIZE(actors))+1;
-}
-
-static bool
-GetAnimatedPedHeadPose(CEntity *actor, CVector *head, CVector *forward)
-{
-	if(actor == nil || head == nil || forward == nil)
-		return false;
-	RwMatrix *bonePose = nil;
-	RpHAnimHierarchy *hierarchy = GetPosedHeadHierarchy(actor);
-	if(hierarchy != nil){
-		const int headIndex = RpHAnimIDGetIndex(hierarchy, BONE_head);
-		bonePose = &RpHAnimHierarchyGetMatrixArray(hierarchy)[headIndex];
-	}else{
-		RwFrame *frame = GetAnimatedHeadFrame(actor);
-		if(frame == nil)
-			return false;
-		bonePose = RwFrameGetLTM(frame);
-	}
-
-	*head = CVector(RwMatrixGetPos(bonePose)->x,
-		RwMatrixGetPos(bonePose)->y,
-		RwMatrixGetPos(bonePose)->z);
-	*forward = CVector(RwMatrixGetUp(bonePose)->x,
-		RwMatrixGetUp(bonePose)->y,
-		RwMatrixGetUp(bonePose)->z);
-	forward->z = 0.0f;
-	if(forward->MagnitudeSqr() < 0.0001f){
-		*forward = actor->GetForward();
-		forward->z = 0.0f;
-	}
-	if(forward->MagnitudeSqr() < 0.0001f)
-		*forward = CVector(0.0f, 1.0f, 0.0f);
-	forward->Normalise();
-	return true;
-}
-
-static bool
-GetAnimatedActorHead(CEntity *actor, CVector *head, CVector *forward)
-{
-	// Cutscene cameras and gameplay vehicle transitions share the same animated
-	// head-pose source. Only actual cutscene selection owns/hides that actor.
-	if(!GetAnimatedPedHeadPose(actor, head, forward))
-		return false;
-	gCutsceneCameraActor = actor;
-	return true;
-}
-
-static bool
-GetCutsceneActorHead(int camera, CVector *head, CVector *forward)
-{
-	gCutsceneCameraActor = nil;
-	if(camera <= 0)
-		return false;
-	CEntity *actors[NUMCUTSCENEOBJECTS];
-	const int staged = StageCutsceneCameras(actors, ARRAY_SIZE(actors));
-	if(camera > staged)
-		return false;
-	CEntity *actor = actors[camera-1];
-	return GetAnimatedActorHead(actor, head, forward);
-}
-
-// A small per-model calibration table. Offsets are stored in centimetres in
-// the actor's local horizontal frame; height is relative to the existing 4 cm
-// lift above the authored head bone. The app-specific game-data directory
-// keeps the values on the Quest without requiring vr_settings.ini edits.
-struct CutsceneCameraAnchorProfile {
-	bool used;
-	int modelIndex;
-	char modelName[48];
-	float sideCm;
-	float forwardCm;
-	float heightCm;
-};
-
-static const int CUTSCENE_CAMERA_ANCHOR_PROFILE_LIMIT = 128;
-static CutsceneCameraAnchorProfile gCutsceneCameraAnchorProfiles[
-	CUTSCENE_CAMERA_ANCHOR_PROFILE_LIMIT];
-static int gCutsceneCameraAnchorProfileCount;
-static bool gCutsceneCameraAnchorProfilesLoaded;
-static bool gCutsceneCameraAnchorDefaultsSeeded;
-static bool gCutsceneCameraAnchorCalibrationActive;
-static int gCutsceneCameraAnchorCalibrationProfile = -1;
-static int gCutsceneCameraAnchorCalibrationModel = -1;
-static char gCutsceneCameraAnchorCalibrationName[48];
-static float gCutsceneCameraAnchorOriginalSideCm;
-static float gCutsceneCameraAnchorOriginalForwardCm;
-static float gCutsceneCameraAnchorOriginalHeightCm;
-
-static bool
-GetCutsceneCameraAnchorPath(char *out, size_t outSize)
-{
-	if(out == nil || outSize == 0)
-		return false;
-	const char *root = platform::configurationRoot();
-	if(root == nil || root[0] == '\0')
-		return false;
-	const int written = snprintf(out, outSize,
-		"%s/vr_cutscene_camera_anchors.cfg", root);
-	return written > 0 && (size_t)written < outSize;
-}
-
-static void
-GetCutsceneCameraModelKey(int modelIndex, char *out, size_t outSize)
-{
-	if(out == nil || outSize == 0)
-		return;
-	const char *name = nil;
-	if(modelIndex >= 0){
-		CBaseModelInfo *model = CModelInfo::GetModelInfo(modelIndex);
-		name = model != nil ? model->GetModelName() : nil;
-	}
-	if(name == nil || name[0] == '\0'){
-		snprintf(out, outSize, "MODEL_%d", modelIndex);
-		return;
-	}
-	size_t written = 0;
-	for(; *name != '\0' && written+1 < outSize; name++){
-		char c = *name;
-		if(c >= 'a' && c <= 'z')
-			c = (char)(c-'a'+'A');
-		if(!((c >= 'A' && c <= 'Z') ||
-		     (c >= '0' && c <= '9') || c == '_' || c == '-'))
-			c = '_';
-		out[written++] = c;
-	}
-	out[written] = '\0';
-	if(written == 0)
-		snprintf(out, outSize, "MODEL_%d", modelIndex);
-}
-
-static int
-FindCutsceneCameraAnchorProfile(const char *modelName, int modelIndex,
-	bool create)
-{
-	for(int i = 0; i < gCutsceneCameraAnchorProfileCount; i++){
-		CutsceneCameraAnchorProfile &profile =
-			gCutsceneCameraAnchorProfiles[i];
-		if(profile.used && strcmp(profile.modelName, modelName) == 0){
-			profile.modelIndex = modelIndex;
-			return i;
-		}
-	}
-	if(!create || gCutsceneCameraAnchorProfileCount >=
-	   CUTSCENE_CAMERA_ANCHOR_PROFILE_LIMIT)
-		return -1;
-	const int index = gCutsceneCameraAnchorProfileCount++;
-	CutsceneCameraAnchorProfile &profile =
-		gCutsceneCameraAnchorProfiles[index];
-	memset(&profile, 0, sizeof(profile));
-	profile.used = true;
-	profile.modelIndex = modelIndex;
-	snprintf(profile.modelName, sizeof(profile.modelName), "%s", modelName);
-	return index;
-}
-
-// Quest calibration exported by the user on 2026-10-10. These values are
-// compiled into the game so a fresh install gets the calibrated anchors even
-// when no vr_cutscene_camera_anchors.cfg exists yet. A saved on-device profile
-// is still read afterward and takes precedence, allowing further in-headset
-// adjustments to remain persistent.
-static void
-SeedCutsceneCameraAnchorDefaults(void)
-{
-	if(gCutsceneCameraAnchorDefaultsSeeded)
-		return;
-	gCutsceneCameraAnchorDefaultsSeeded = true;
-	struct BuiltInAnchor {
-		const char *modelName;
-		int modelIndex;
-		float sideCm;
-		float forwardCm;
-		float heightCm;
-	};
-	static const BuiltInAnchor defaults[] = {
-		{ "CSPLAY",  109, -1.278f,  9.788f,  2.942f },
-		{ "PLAYER",    0, -3.232f,  6.593f, 16.020f },
-		{ "PLAYER2",   0, -1.210f, 11.107f, 18.265f },
-		{ "CSPLAY2", 109,  1.684f,  9.417f,  4.843f }
-	};
-	for(size_t i = 0; i < ARRAY_SIZE(defaults); i++){
-		const BuiltInAnchor &value = defaults[i];
-		const int index = FindCutsceneCameraAnchorProfile(
-			value.modelName, value.modelIndex, true);
-		if(index < 0){
-			ALOGE("cutscene camera anchor default table is full for %s",
-				value.modelName);
-			continue;
-		}
-		CutsceneCameraAnchorProfile &profile =
-			gCutsceneCameraAnchorProfiles[index];
-		profile.sideCm = value.sideCm;
-		profile.forwardCm = value.forwardCm;
-		profile.heightCm = value.heightCm;
-		ALOG("cutscene camera built-in anchor: model=%s index=%d side=%.3fcm forward=%.3fcm height=%.3fcm",
-			profile.modelName, profile.modelIndex, profile.sideCm,
-			profile.forwardCm, profile.heightCm);
-	}
-}
-
-static void
-LoadCutsceneCameraAnchorProfiles(void)
-{
-	if(gCutsceneCameraAnchorProfilesLoaded)
-		return;
-	SeedCutsceneCameraAnchorDefaults();
-	char path[512];
-	if(!GetCutsceneCameraAnchorPath(path, sizeof(path)))
-		return; // storage root is not ready yet; retry on the next frame
-	FILE *file = fopen(path, "rb");
-	if(file != nil){
-		char line[192];
-		while(fgets(line, sizeof(line), file) != nil){
-			char modelName[48];
-			int modelIndex = -1;
-			float sideCm = 0.0f, forwardCm = 0.0f, heightCm = 0.0f;
-			if(sscanf(line, "%47s %d %f %f %f", modelName, &modelIndex,
-			   &sideCm, &forwardCm, &heightCm) != 5)
-				continue;
-			const int index = FindCutsceneCameraAnchorProfile(
-				modelName, modelIndex, true);
-			if(index < 0)
-				break;
-			CutsceneCameraAnchorProfile &profile =
-				gCutsceneCameraAnchorProfiles[index];
-			profile.sideCm = clamp(sideCm, -50.0f, 50.0f);
-			profile.forwardCm = clamp(forwardCm, -50.0f, 50.0f);
-			profile.heightCm = clamp(heightCm, -50.0f, 50.0f);
-		}
-		fclose(file);
-	}
-	gCutsceneCameraAnchorProfilesLoaded = true;
-	ALOG("cutscene camera anchors loaded: %d profile(s) from %s",
-		gCutsceneCameraAnchorProfileCount, path);
-}
-
-static bool
-SaveCutsceneCameraAnchorProfiles(void)
-{
-	char path[512];
-	if(!GetCutsceneCameraAnchorPath(path, sizeof(path))){
-		ALOGE("cutscene camera anchor save skipped: game-data path unavailable");
-		return false;
-	}
-	FILE *file = fopen(path, "wb");
-	if(file == nil){
-		ALOGE("cannot write cutscene camera anchor profiles: %s", path);
-		return false;
-	}
-	fprintf(file, "# model modelIndex sideCm forwardCm heightCm\n");
-	for(int i = 0; i < gCutsceneCameraAnchorProfileCount; i++){
-		const CutsceneCameraAnchorProfile &profile =
-			gCutsceneCameraAnchorProfiles[i];
-		if(!profile.used)
-			continue;
-		fprintf(file, "%s %d %.3f %.3f %.3f\n", profile.modelName,
-			profile.modelIndex, profile.sideCm, profile.forwardCm,
-			profile.heightCm);
-	}
-	const bool saved = fflush(file) == 0;
-	const int closeResult = fclose(file);
-	if(!saved || closeResult != 0){
-		ALOGE("failed while writing cutscene camera anchor profiles: %s", path);
-		return false;
-	}
-	ALOG("cutscene camera anchor profiles saved: %d profile(s) to %s",
-		gCutsceneCameraAnchorProfileCount, path);
-	return true;
-}
-
-static void
-GetCutsceneCameraAnchorOffset(CEntity *actor, float *sideCm,
-	float *forwardCm, float *heightCm)
-{
-	if(sideCm != nil) *sideCm = 0.0f;
-	if(forwardCm != nil) *forwardCm = 0.0f;
-	if(heightCm != nil) *heightCm = 0.0f;
-	if(actor == nil)
-		return;
-	const int modelIndex = actor->GetModelIndex();
-	if(modelIndex < 0)
-		return;
-	LoadCutsceneCameraAnchorProfiles();
-	// Built-in profiles remain usable even if Quest app storage is not ready;
-	// LoadCutsceneCameraAnchorProfiles will retry reading the saved file later.
-	char modelName[48];
-	GetCutsceneCameraModelKey(modelIndex, modelName, sizeof(modelName));
-	int index = FindCutsceneCameraAnchorProfile(modelName,
-		modelIndex, false);
-	if(index < 0){
-		// Unknown/replacement model names should inherit the calibration that
-		// already fits their role instead of falling back to only the raw 4 cm
-		// lift. Live-world player scenes use PLAYER; staged cutscene actors use
-		// CSPLAY. Exact per-model profiles above still take priority.
-		const bool isLivePlayer = actor == FindPlayerPed();
-		const char *fallbackName = isLivePlayer ? "PLAYER" : "CSPLAY";
-		// Look up the template without FindCutsceneCameraAnchorProfile(): that
-		// routine updates modelIndex on a name match, which would corrupt the
-		// canonical PLAYER/CSPLAY entry when it is reused by another model.
-		for(int i = 0; i < gCutsceneCameraAnchorProfileCount; i++){
-			const CutsceneCameraAnchorProfile &profile =
-				gCutsceneCameraAnchorProfiles[i];
-			if(profile.used && strcmp(profile.modelName, fallbackName) == 0){
-				index = i;
-				break;
-			}
-		}
-	}
-	if(index < 0)
-		return;
-	const CutsceneCameraAnchorProfile &profile =
-		gCutsceneCameraAnchorProfiles[index];
-	if(sideCm != nil) *sideCm = profile.sideCm;
-	if(forwardCm != nil) *forwardCm = profile.forwardCm;
-	if(heightCm != nil) *heightCm = profile.heightCm;
-}
-
-bool
-androidgame::VrCutsceneCameraAnchorCalibrationActive(void)
-{
-	return gCutsceneCameraAnchorCalibrationActive;
-}
-
-bool
-androidgame::VrStartCutsceneCameraAnchorCalibration(void)
-{
-	if(gCutsceneCameraAnchorCalibrationActive)
-		return true;
-	CEntity *actor = gCutsceneCameraActor;
-	if(actor == nil){
-		ALOG("cutscene camera calibration unavailable: camera is not using an animated actor head");
-		return false;
-	}
-	LoadCutsceneCameraAnchorProfiles();
-	if(!gCutsceneCameraAnchorProfilesLoaded){
-		ALOG("cutscene camera calibration unavailable: Quest storage is not ready");
-		return false;
-	}
-	const int modelIndex = actor->GetModelIndex();
-	char modelName[48];
-	GetCutsceneCameraModelKey(modelIndex, modelName, sizeof(modelName));
-	const int index = FindCutsceneCameraAnchorProfile(modelName,
-		modelIndex, true);
-	if(index < 0){
-		ALOGE("cutscene camera calibration profile table is full");
-		return false;
-	}
-	CutsceneCameraAnchorProfile &profile =
-		gCutsceneCameraAnchorProfiles[index];
-	gCutsceneCameraAnchorCalibrationProfile = index;
-	gCutsceneCameraAnchorCalibrationModel = modelIndex;
-	snprintf(gCutsceneCameraAnchorCalibrationName,
-		sizeof(gCutsceneCameraAnchorCalibrationName), "%s", modelName);
-	gCutsceneCameraAnchorOriginalSideCm = profile.sideCm;
-	gCutsceneCameraAnchorOriginalForwardCm = profile.forwardCm;
-	gCutsceneCameraAnchorOriginalHeightCm = profile.heightCm;
-	gCutsceneCameraAnchorCalibrationActive = true;
-	ALOG("cutscene camera calibration started: model=%s index=%d offsets side=%.2fcm forward=%.2fcm height=%.2fcm",
-		modelName, modelIndex, profile.sideCm, profile.forwardCm,
-		profile.heightCm);
-	return true;
-}
-
-void
-androidgame::VrAdjustCutsceneCameraAnchor(float sideCm,
-	float forwardCm, float heightCm)
-{
-	if(!gCutsceneCameraAnchorCalibrationActive ||
-	   gCutsceneCameraAnchorCalibrationProfile < 0 ||
-	   gCutsceneCameraAnchorCalibrationProfile >=
-		gCutsceneCameraAnchorProfileCount)
-		return;
-	CutsceneCameraAnchorProfile &profile =
-		gCutsceneCameraAnchorProfiles[gCutsceneCameraAnchorCalibrationProfile];
-	profile.sideCm = clamp(profile.sideCm+sideCm, -50.0f, 50.0f);
-	profile.forwardCm = clamp(profile.forwardCm+forwardCm, -50.0f, 50.0f);
-	profile.heightCm = clamp(profile.heightCm+heightCm, -50.0f, 50.0f);
-}
-
-bool
-androidgame::VrSaveCutsceneCameraAnchorCalibration(void)
-{
-	if(!gCutsceneCameraAnchorCalibrationActive)
-		return false;
-	if(!SaveCutsceneCameraAnchorProfiles())
-		return false; // keep calibration open so the player can retry
-	gCutsceneCameraAnchorCalibrationActive = false;
-	ALOG("cutscene camera calibration saved: model=%s index=%d side=%.2fcm forward=%.2fcm height=%.2fcm",
-		gCutsceneCameraAnchorCalibrationName,
-		gCutsceneCameraAnchorCalibrationModel,
-		gCutsceneCameraAnchorProfiles[gCutsceneCameraAnchorCalibrationProfile].sideCm,
-		gCutsceneCameraAnchorProfiles[gCutsceneCameraAnchorCalibrationProfile].forwardCm,
-		gCutsceneCameraAnchorProfiles[gCutsceneCameraAnchorCalibrationProfile].heightCm);
-	return true;
-}
-
-void
-androidgame::VrCancelCutsceneCameraAnchorCalibration(void)
-{
-	if(!gCutsceneCameraAnchorCalibrationActive)
-		return;
-	if(gCutsceneCameraAnchorCalibrationProfile >= 0 &&
-	   gCutsceneCameraAnchorCalibrationProfile <
-		gCutsceneCameraAnchorProfileCount){
-		CutsceneCameraAnchorProfile &profile =
-			gCutsceneCameraAnchorProfiles[gCutsceneCameraAnchorCalibrationProfile];
-		profile.sideCm = gCutsceneCameraAnchorOriginalSideCm;
-		profile.forwardCm = gCutsceneCameraAnchorOriginalForwardCm;
-		profile.heightCm = gCutsceneCameraAnchorOriginalHeightCm;
-	}
-	ALOG("cutscene camera calibration cancelled: model=%s", gCutsceneCameraAnchorCalibrationName);
-	gCutsceneCameraAnchorCalibrationActive = false;
-}
-
-void
-androidgame::VrGetCutsceneCameraAnchorCalibrationStatus(char *modelName,
-	int modelNameSize, float *sideCm, float *forwardCm, float *heightCm,
-	int *modelIndex)
-{
-	if(modelName != nil && modelNameSize > 0)
-		snprintf(modelName, modelNameSize, "%s",
-			gCutsceneCameraAnchorCalibrationActive ?
-			gCutsceneCameraAnchorCalibrationName : "NONE");
-	if(sideCm != nil) *sideCm = 0.0f;
-	if(forwardCm != nil) *forwardCm = 0.0f;
-	if(heightCm != nil) *heightCm = 0.0f;
-	if(modelIndex != nil) *modelIndex = -1;
-	if(!gCutsceneCameraAnchorCalibrationActive ||
-	   gCutsceneCameraAnchorCalibrationProfile < 0 ||
-	   gCutsceneCameraAnchorCalibrationProfile >=
-		gCutsceneCameraAnchorProfileCount)
-		return;
-	const CutsceneCameraAnchorProfile &profile =
-		gCutsceneCameraAnchorProfiles[gCutsceneCameraAnchorCalibrationProfile];
-	if(sideCm != nil) *sideCm = profile.sideCm;
-	if(forwardCm != nil) *forwardCm = profile.forwardCm;
-	if(heightCm != nil) *heightCm = profile.heightCm;
-	if(modelIndex != nil) *modelIndex = gCutsceneCameraAnchorCalibrationModel;
-}
-
-
+// Cutscene camera actor tracking & anchor calibration live in VrCutsceneCamera.cpp.
 // The view the eyes actually use, written into the RenderWare camera so
 // everything that projects against it lands where the player is looking:
 // coronas, headlights, the sky and every sprite. Gameplay and cinematic
@@ -1673,7 +1134,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 	// Cleared here rather than where it is set: every ped tests this
 	// pointer in PreRender, and a scene that ends without clearing it
 	// leaves whoever lands on that address walking around headless.
-	gCutsceneCameraActor = nil;
+	VrCutsceneCamera::ResetActiveActor();
 	CPlayerPed *player = FindPlayerPed();
 	const bool remoteMode =
 		CWorld::Players[CWorld::PlayerInFocus].IsPlayerInRemoteMode();
@@ -1920,7 +1381,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		CVector animatedTransitionHead;
 		CVector animatedTransitionForward;
 		const bool animatedTransitionPose = !gVrInVehicle &&
-			vehicleTransition && GetAnimatedPedHeadPose(
+			vehicleTransition && VrCutsceneCamera::GetAnimatedPedHeadPose(
 				player, &animatedTransitionHead,
 				&animatedTransitionForward);
 		CVector forward = animatedTransitionPose ?
@@ -2144,7 +1605,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 			// Follow the posed neck, including the train animation's root offset.
 			// A carriage marker is only a fallback while the skeleton streams in.
 			CVector neck, neckForward;
-			if(GetAnimatedPedHeadPose(player, &neck, &neckForward))
+			if(VrCutsceneCamera::GetAnimatedPedHeadPose(player, &neck, &neckForward))
 				trainEyeLocal = Invert(train->GetMatrix()) * neck;
 			// Settle toward the boarding-side windows once over 300 ms.
 			// Headset rotation remains additive; sticks never steer this anchor.
@@ -2180,7 +1641,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 			!PlayerKnockedDown(player) && !gKnockdownView.active;
 		CVector crouchHead, crouchForward;
 		bool crouchPosed = followCrouch && player->bIsDucking &&
-			GetAnimatedPedHeadPose(player, &crouchHead, &crouchForward);
+			VrCutsceneCamera::GetAnimatedPedHeadPose(player, &crouchHead, &crouchForward);
 		if(followCrouch && player->bIsDucking && !crouchPosed){
 			player->m_pedIK.GetComponentPosition(crouchHead, PED_HEAD);
 			crouchPosed = true;
@@ -2198,7 +1659,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 			CVector animatedHead, animatedForward;
 			const bool down = PlayerKnockedDown(player);
 			const bool gettingUp = player->GetPedState() == PED_GETUP;
-			bool posed = down && GetAnimatedPedHeadPose(player,
+			bool posed = down && VrCutsceneCamera::GetAnimatedPedHeadPose(player,
 				&animatedHead, &animatedForward);
 			if(down && !posed && player->m_pFrames[PED_HEAD]){
 				player->m_pedIK.GetComponentPosition(animatedHead, PED_HEAD);
@@ -2227,7 +1688,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 				// PreRender collapses the head basis to hide its skin. Read the
 				// uncollapsed torso for facing; a face-up/down torso can have a
 				// vertical forward axis, in which case retain our current yaw.
-				RpHAnimHierarchy *hier = GetPosedHeadHierarchy(player);
+				RpHAnimHierarchy *hier = VrCutsceneCamera::GetEntityPosedHeadHierarchy(player);
 				const int torso = hier ? RpHAnimIDGetIndex(hier, BONE_torso) : -1;
 				if(torso >= 0){
 					const RwV3d &axis = RpHAnimHierarchyGetMatrixArray(hier)[torso].up;
@@ -2484,14 +1945,14 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		CVector head = TheCamera.GetPosition();
 		CVector actorHead(0.0f, 0.0f, 0.0f), actorForward;
 		// Honor the camera R3 selects and L3 remembers, including the director.
-		const bool usingSelectedActorHead = !trainCinematic && GetCutsceneActorHead(
+		const bool usingSelectedActorHead = !trainCinematic && VrCutsceneCamera::GetCutsceneActorHead(
 			androidgame::VrCutsceneCamera(), &actorHead, &actorForward);
 		if(usingSelectedActorHead){
 			// Exact model profiles win. Unknown model names inherit the existing
 			// PLAYER or CSPLAY configuration according to actor role, so future
 			// replacements keep the calibrated framing instead of using only 4 cm.
 			float sideCm = 0.0f, forwardCm = 0.0f, heightCm = 0.0f;
-			GetCutsceneCameraAnchorOffset(gCutsceneCameraActor,
+			VrCutsceneCamera::GetCutsceneCameraAnchorOffset(VrCutsceneCamera::ActiveActor(),
 				&sideCm, &forwardCm, &heightCm);
 			const CVector right(actorForward.y, -actorForward.x, 0.0f);
 			head = actorHead + CVector(0.0f, 0.0f,
@@ -2510,53 +1971,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 	}
 }
 
-static QuestAudio::Listener gAudioListener;
-static CVector gAudioListenerPosition;
-
-void
-QuestAudio::UpdateListener()
-{
-	// Audio is serviced after simulation but before render camera setup.
-	// Refresh the anchor only: do not replace TheCamera's simulation matrix,
-	// rebase render hands, or run the post-physics rendering side effects here.
-	VrUpdateFirstPersonAnchor(false);
-	float left[3], up[3], forward[3], position[3];
-	if(!rw::vulkan::getFirstPersonViewFrame(left, up, forward, position)){
-		// Theater/third-person fallback follows the game view. Derive LEFT
-		// from the view axes rather than relying on the historical GetRight
-		// naming or on a matrix previously overwritten by render setup.
-		const CVector &f = TheCamera.GetForward();
-		const CVector &u = TheCamera.GetUp();
-		CVector l = CrossProduct(u, f);
-		l.Normalise();
-		const CVector &p = TheCamera.GetPosition();
-		left[0] = l.x; left[1] = l.y; left[2] = l.z;
-		forward[0] = f.x; forward[1] = f.y; forward[2] = f.z;
-		up[0] = u.x; up[1] = u.y; up[2] = u.z;
-		position[0] = p.x; position[1] = p.y; position[2] = p.z;
-	}
-	memcpy(gAudioListener.left, left, sizeof(left));
-	memcpy(gAudioListener.forward, forward, sizeof(forward));
-	memcpy(gAudioListener.up, up, sizeof(up));
-	memcpy(gAudioListener.position, position, sizeof(position));
-	gAudioListenerPosition = CVector(position[0], position[1], position[2]);
-	QuestAudio::MarkListenerBaseOrientation();
-}
-
-const CVector &
-QuestAudio::ListenerPosition()
-{
-	return gAudioListenerPosition;
-}
-
-void
-QuestAudio::TranslateEntity(const CVector &world, CVector &local)
-{
-	const float position[3] = {world.x, world.y, world.z};
-	float translated[3];
-	gAudioListener.Translate(position, translated);
-	local = CVector(translated[0], translated[1], translated[2]);
-}
+// QuestAudio listener bridge lives in VrAudioBridge.cpp.
 
 // XINPUT is off on this platform, so CPad routes through CapturePad. This is
 // the same seam the desktop build uses to inject tracked-controller state.

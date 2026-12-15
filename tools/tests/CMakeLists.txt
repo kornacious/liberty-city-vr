@@ -113,6 +113,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-vr-batch-b
 	test-vr-batch-c
 	test-vr-batch-d
+	test-vr-batch-e
 	test-vr-comfort-presets
 	test-vr-crouch-view
 	test-vr-gameplay-polish
@@ -139,6 +140,7 @@ libertyvr_add_host_test(test-ambient-camera-android "unit/test-ambient-camera.cp
 libertyvr_add_host_test(test-vehicle-placement "../vehicle-editor/tests.cpp")
 libertyvr_add_host_test(test-vehicle-speedometer "../vehicle-editor/speedometer-tests.cpp")
 libertyvr_add_host_test(test-vehicle-view-placement "../vehicle-editor/runtime-tests.cpp")
+libertyvr_add_host_test(bench-audio-dsp "bench/bench-audio-dsp.cpp")
 
 # Pure Python host tests (no game data required).
 find_package(Python3 COMPONENTS Interpreter QUIET)

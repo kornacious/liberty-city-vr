@@ -1,6 +1,7 @@
 #include "common.h"
 #include "CdStream.h"
 #include "ModelSets.h"
+#include "VrModLoader.h"
 #include "QuestCdStream.h"
 #include "platform_android.h"
 #include <SDL3/SDL.h>
@@ -65,5 +66,9 @@ extern "C" bool CdStreamAddModelSetImages(const char *basePath) {
     char overlay[1024];
     if(ModelSets::IsModernActive() && ModelSets::GetModernAssetPath("models/gta3.img",overlay,sizeof(overlay)) && !CdStreamAddImage(overlay)) return false;
     if(ModelSets::IsXboxActive() && ModelSets::GetXboxAssetPath("models/gta3.img",overlay,sizeof(overlay)) && !CdStreamAddImage(overlay)) return false;
+    std::vector<std::string> modImages;
+    VrModLoader::Global().CollectImages(modImages);
+    for(const std::string &img : modImages)
+        CdStreamAddImage(img.c_str());
     return true;
 }

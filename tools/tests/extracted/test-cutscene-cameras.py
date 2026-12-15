@@ -3,10 +3,25 @@ from pathlib import Path
 import os, shutil, subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+cutscene_source = (ROOT / 'overlay/src/skel/android/VrCutsceneCamera.cpp').read_text()
+helpers_start = cutscene_source.index('RpHAnimHierarchy*\nGetPosedHeadHierarchy(')
+helpers_end = cutscene_source.index('struct CutsceneCameraAnchorProfile {', helpers_start)
+api_start = cutscene_source.index('namespace VrCutsceneCamera {', helpers_end)
+api_end = cutscene_source.index('void\nGetCutsceneCameraAnchorOffset(', api_start)
+count_start = cutscene_source.index('int\nandroidgame::VrCutsceneCameraCount(void)', api_end)
+count_end = cutscene_source.index('bool\nandroidgame::VrCutsceneCameraAnchorCalibrationActive(', count_start)
+production = (
+    'namespace VrCutsceneCamera {\n'
+    'bool GetAnimatedPedHeadPose(CEntity *actor, CVector *head, CVector *forward);\n'
+    'bool GetCutsceneActorHead(int camera, CVector *head, CVector *forward);\n'
+    '}\n'
+    + cutscene_source[helpers_start:helpers_end]
+    + cutscene_source[api_start:api_end] + '}\n'
+    + cutscene_source[count_start:count_end]
+    + 'using VrCutsceneCamera::GetAnimatedPedHeadPose;\n'
+    + 'using VrCutsceneCamera::GetCutsceneActorHead;\n'
+)
 source = (ROOT / 'overlay/src/skel/android/android.cpp').read_text()
-start = source.index('static RpHAnimHierarchy*\nGetPosedHeadHierarchy(')
-end = source.index('// A small per-model calibration table.', start)
-production = source[start:end]
 render_start = source.index('\t\tCVector forward = TheCamera.Cams[TheCamera.ActiveCam].Front;', source.index('}else if(cinematicCutscene){'))
 render_end = source.index('\t\tif(usingSelectedActorHead){', render_start)
 render = source[render_start:render_end]

@@ -2514,6 +2514,7 @@ static uint32 staticArrayFormatLayerBytes(uint32 width, uint32 height, VkFormat 
 		return StaticArrayBatch::BlockLayerBytes(width, height, 4u, 4u, 8u);
 	case VK_FORMAT_BC2_UNORM_BLOCK:
 	case VK_FORMAT_BC3_UNORM_BLOCK:
+	case VK_FORMAT_BC7_UNORM_BLOCK:
 		return StaticArrayBatch::BlockLayerBytes(width, height, 4u, 4u, 16u);
 	default:
 		return StaticArrayBatch::LayerBytes(width, height, false);
@@ -2710,7 +2711,8 @@ bool getStaticArrayTexture(Raster *raster,uint32 filter,uint32 u,uint32 v,Static
 		native->format==VK_FORMAT_ASTC_8x8_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
 		native->format==VK_FORMAT_BC2_UNORM_BLOCK ||
-		native->format==VK_FORMAT_BC3_UNORM_BLOCK;
+		native->format==VK_FORMAT_BC3_UNORM_BLOCK ||
+		native->format==VK_FORMAT_BC7_UNORM_BLOCK;
 	const bool formatOk = native->format==VK_FORMAT_R8G8B8A8_UNORM || blockCompressed;
 	// Allow up to 512x512 for block-compressed textures (ASTC 6x6 512x512 is ~118 KB,
 	// smaller than uncompressed 256x256 RGBA8) so Original Xbox world textures batch cleanly.

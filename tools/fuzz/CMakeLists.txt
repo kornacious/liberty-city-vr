@@ -34,6 +34,8 @@ function(libertyvr_add_fuzz_target TARGET_NAME SOURCE_FILE)
 	endif()
 	target_include_directories(${TARGET_NAME} PRIVATE
 		"${LIBERTYVR_OVERLAY_DIR}/src/audio"
+		"${LIBERTYVR_OVERLAY_DIR}/src/core"
+		"${LIBERTYVR_OVERLAY_DIR}/src/save"
 		"${LIBRW_DIR}/src/vulkan"
 		"${LIBERTYVR_REPO_ROOT}/tools/modelsets/vendor/lzokay")
 	target_compile_definitions(${TARGET_NAME} PRIVATE NOMINMAX)
@@ -43,3 +45,7 @@ libertyvr_add_fuzz_target(fuzz-hrir-loader fuzz_hrir_loader.cpp)
 libertyvr_add_fuzz_target(fuzz-pipeline-cache fuzz_pipeline_cache.cpp)
 libertyvr_add_fuzz_target(fuzz-lzo-decompress fuzz_lzo_decompress.cpp
 	"${LIBERTYVR_REPO_ROOT}/tools/modelsets/vendor/lzokay/lzokay.cpp")
+libertyvr_add_fuzz_target(fuzz-wav-decoder fuzz_wav_decoder.cpp)
+libertyvr_add_fuzz_target(fuzz-save-inspect fuzz_save_inspect.cpp)
+libertyvr_add_fuzz_target(fuzz-astc-bc7-cache fuzz_astc_bc7_cache.cpp)
+libertyvr_add_fuzz_target(fuzz-mod-manifest-lua fuzz_mod_manifest_lua.cpp)

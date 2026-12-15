@@ -1620,6 +1620,47 @@ rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha, const uint8 *block
 		levels, alphaRangeValid, minAlpha, maxAlpha, 0);
 }
 
+bool32
+deviceSupportsBc7(void)
+{
+	if(!gvk.physicalDevice || !gvk.supportsBC)
+		return 0;
+	VkFormatProperties properties;
+	vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, VK_FORMAT_BC7_UNORM_BLOCK, &properties);
+	const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+		VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+	return (properties.optimalTilingFeatures & required) == required;
+}
+
+Raster *
+rasterFromBc7(int32 width, int32 height, bool32 hasAlpha,
+              const uint8 *blocks, uint32 size, const uint32 *levelSizes,
+              int32 levels, bool32 alphaRangeValid, uint8 minAlpha,
+              uint8 maxAlpha, bool32 alphaWeightedMips)
+{
+	if(!deviceSupportsBc7())
+		return nil;
+	Raster *raster = Raster::create(width, height, 32,
+		Raster::TEXTURE | Raster::C8888 | Raster::DONTALLOCATE);
+	if(!raster)
+		return nil;
+	VulkanRaster *native = GETVULKANRASTER(raster);
+	native->format = VK_FORMAT_BC7_UNORM_BLOCK;
+	native->numLevels = levels;
+	native->generateMips = 0;
+	native->offlineAlphaWeightedMips = (alphaWeightedMips && levels > 1) ? 1 : 0;
+	native->hasAlpha = hasAlpha;
+	Raster *out = uploadBlockTexture(raster, blocks, size, levelSizes, levels, 0);
+	if(out && alphaRangeValid && levels > 0 && levels <= 31){
+		VulkanRaster *outNative = GETVULKANRASTER(out);
+		outNative->uploadedAlpha.levels = ((uint32_t(1) << unsigned(levels)) - 1u);
+		outNative->uploadedAlpha.minimum = minAlpha;
+		outNative->uploadedAlpha.maximum = maxAlpha;
+		outNative->nativeAssetAlpha = true;
+	}
+	return out;
+}
+
 static Raster *
 uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
                    const uint32 *levelSizes, int32 uploadLevels, bool32 promote)
@@ -1646,7 +1687,8 @@ uploadBlockTexture(Raster *raster, const uint8 *blocks, uint32 size,
 	    format == VK_FORMAT_ASTC_8x8_UNORM_BLOCK ||
 	    format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ||
 	    format == VK_FORMAT_BC2_UNORM_BLOCK ||
-	    format == VK_FORMAT_BC3_UNORM_BLOCK) &&
+	    format == VK_FORMAT_BC3_UNORM_BLOCK ||
+	    format == VK_FORMAT_BC7_UNORM_BLOCK) &&
 	   !native->hasAlpha){
 		VkFormatProperties properties = {};
 		vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, format, &properties);
@@ -2239,6 +2281,7 @@ rasterHasNormalizedAlpha(const Raster *raster)
 	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
 	case VK_FORMAT_BC2_UNORM_BLOCK:
 	case VK_FORMAT_BC3_UNORM_BLOCK:
+	case VK_FORMAT_BC7_UNORM_BLOCK:
 		return 1;
 	default:
 		return 0;

@@ -7,6 +7,7 @@
 #include "RadioBoardLayout.h"
 #include "QuestAudio.h"
 #include "QuestAudioDsp.h"
+#include "VrSettingsStore.h"
 #include "RadioBoardUi.h"
 #include "VrHapticProfiles.h"
 #include "RadioTitleMarquee.h"
@@ -133,7 +134,8 @@ void SavePlacement(bool own=true) {
             return;
         }
     }
-    // Preserve other personal sections, then rename the completed replacement.
+    // Preserve other personal sections, then atomically replace target
+    // (fixes Win32 rename() EEXIST failure when overwriting an existing radio_board.ini).
     std::string temp=personal+".tmp";
     FILE *in=fopen(personal.c_str(),"rb"),*out=fopen(temp.c_str(),"wb");
     if(!out) { if(in) fclose(in); snprintf(notice,sizeof(notice),"SAVE FAILED"); return; }
@@ -141,10 +143,19 @@ void SavePlacement(bool own=true) {
     if(in) { char buf[4096]; size_t n; while((n=fread(buf,1,sizeof(buf),in))) if(fwrite(buf,1,n,out)!=n) copied=false; if(ferror(in)) copied=false; fclose(in); }
     if(fclose(out)!=0) copied=false;
     int id=modelTarget?modelId:-1;
-    if(copied && Write(temp,id,draft) && rename(temp.c_str(),personal.c_str())==0) {
+    std::string finalContent;
+    const bool written = copied && Write(temp,id,draft) && VrSettingsStore::ReadWholeTextFile(temp, finalContent);
+    remove(temp.c_str());
+    if(written && VrSettingsStore::AtomicWriteTextFile(personal, finalContent)) {
         if(modelTarget) model=draft; else global=draft;
+        if(VrSettingsStore::Global().IsInitialized()){
+            VrSettingsStore::BatchGuard batch(VrSettingsStore::Global());
+            const std::string sec = "RadioBoard." + Section(id);
+            for(int i = 0; i < 7; ++i)
+                VrSettingsStore::Global().SetInt(sec, keys[i], draft.v[i]);
+        }
         edit=false; snprintf(notice,sizeof(notice),"PLACEMENT SAVED");
-    } else { remove(temp.c_str()); snprintf(notice,sizeof(notice),"SAVE FAILED"); }
+    } else { snprintf(notice,sizeof(notice),"SAVE FAILED"); }
 }
 struct Plane { CVector origin,right,up,normal; float width; };
 bool BuildPlane(Plane &p) {

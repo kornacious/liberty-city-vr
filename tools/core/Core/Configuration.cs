@@ -26,6 +26,7 @@ public sealed record ManagerSettings
     public string PcvrInstallDirectory { get; set; } = "";
     public string PcvrDataDirectory { get; set; } = "";
     public string PcvrUserDirectory { get; set; } = "";
+    public string SaveSyncDirectory { get; set; } = "";
     public string PcvrDependencyPrefix { get; set; } = "";
     public string LinuxPcvrDependencyPrefix { get; set; } = "";
     public string LinuxPcvrOpenXrSource { get; set; } = "";

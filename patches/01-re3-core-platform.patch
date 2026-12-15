@@ -185,11 +185,12 @@ index d4fcf6765f07d85f9f6d19e8cd2af38068389b7c..bf818f8c814e167704fa79ea1441dd1c
  
  #ifdef __linux__
  #include <sys/syscall.h>
-@@ -22,6 +24,32 @@
+@@ -22,6 +24,33 @@
  
  #include "CdStream.h"
  #include "MemoryMgr.h"
 +#include "ModelSets.h"
++#include "VrModLoader.h"
 +#ifdef __ANDROID__
 +#include "QuestCdStream.h"
 +
@@ -442,7 +443,7 @@ index d4fcf6765f07d85f9f6d19e8cd2af38068389b7c..bf818f8c814e167704fa79ea1441dd1c
  		return false;
  	}
  
-@@ -566,6 +675,29 @@ CdStreamAddImage(char const *path)
+@@ -566,6 +676,33 @@ CdStreamAddImage(char const *path)
  	return true;
  }
  
@@ -466,13 +467,17 @@ index d4fcf6765f07d85f9f6d19e8cd2af38068389b7c..bf818f8c814e167704fa79ea1441dd1c
 +	   ModelSets::GetXboxAssetPath("models/gta3.img", overlayPath, sizeof(overlayPath)) &&
 +	   !CdStreamAddImagePath(overlayPath, false))
 +		return false;
++	std::vector<std::string> modImages;
++	VrModLoader::Global().CollectImages(modImages);
++	for(const std::string &img : modImages)
++		CdStreamAddImagePath(img.c_str(), false);
 +	return true;
 +}
 +
  char *
  CdStreamGetImageName(int32 cd)
  {
-@@ -603,3 +735,5 @@ CdStreamGetNumImages(void)
+@@ -603,3 +741,5 @@ CdStreamGetNumImages(void)
  }
  #endif
  #endif
@@ -1390,11 +1395,13 @@ index 9e017903ab1af86f57b8f5afead2171fc61b6489..8f1d44d25c647f1fd6e4a8fd1fbef57d
  #include "main.h"
  #include "RwHelper.h"
  #include "Accident.h"
-@@ -34,6 +40,7 @@
+@@ -34,6 +40,9 @@
  #include "GenericGameStorage.h"
  #include "Glass.h"
  #include "HandlingMgr.h"
 +#include "ModelSets.h"
++#include "VrModLoader.h"
++#include "VrScriptingRuntime.h"
  #include "Heli.h"
  #include "Hud.h"
  #include "IniFile.h"
@@ -1470,7 +1477,7 @@ index 9e017903ab1af86f57b8f5afead2171fc61b6489..8f1d44d25c647f1fd6e4a8fd1fbef57d
  	CTxdStore::AddRef(particleTxdSlot);
  	CTxdStore::SetCurrentTxd(gameTxdSlot);
  	LoadingScreen("Loading the Game", "Setup game variables", nil);
-@@ -503,7 +519,7 @@
+@@ -503,8 +521,17 @@
  	CPickups::Init();
  	CTheCarGenerators::Init();
  
@@ -1479,10 +1486,21 @@ index 9e017903ab1af86f57b8f5afead2171fc61b6489..8f1d44d25c647f1fd6e4a8fd1fbef57d
  
  	CFileLoader::LoadLevel("DATA\\DEFAULT.DAT");
  	CFileLoader::LoadLevel(datFile);
-@@ -667,6 +683,12 @@
++	{
++		std::vector<std::string> modIdes, modIpls;
++		VrModLoader::Global().CollectIdeFiles(modIdes);
++		for (const std::string &ide : modIdes)
++			CFileLoader::LoadObjectTypes(ide.c_str());
++		VrModLoader::Global().CollectIplFiles(modIpls);
++		for (const std::string &ipl : modIpls)
++			CFileLoader::LoadScene(ipl.c_str());
++	}
+ #else
+@@ -667,6 +694,13 @@
  
  bool CGame::ShutDown(void)
  {
++	VrScripting::OnGameShutdown();
 +#ifdef RW_VULKAN
 +	QuestTextureFallback::Remove();
 +#endif
@@ -1492,17 +1510,18 @@ index 9e017903ab1af86f57b8f5afead2171fc61b6489..8f1d44d25c647f1fd6e4a8fd1fbef57d
  	CReplay::FinishPlayback();
  	CPlane::Shutdown();
  	CTrain::Shutdown();
-@@ -835,6 +857,9 @@
+@@ -835,6 +870,10 @@
  
  void CGame::ShutDownForRestart(void)
  {
++	VrScripting::OnGameShutdown();
 +#ifdef GTA_VR_WEAPONS
 +	OculusVR::PrepareForGameShutdown();
 +#endif
  	CReplay::FinishPlayback();
  	CReplay::EmptyReplayBuffer();
  	DMAudio.DestroyAllGameCreatedEntities();
-@@ -1028,7 +1053,13 @@
+@@ -1028,7 +1067,13 @@
  		FrontEndMenuManager.Process();
  	POP_MEMID();
  
@@ -2960,7 +2979,65 @@ index 2507d8bbc80ee4b0e1711f349ddd1cee94172222..1a8116f79c91c476a096011845998f34
 diff --git a/src/core/Pools.cpp b/src/core/Pools.cpp
 --- a/src/core/Pools.cpp
 +++ b/src/core/Pools.cpp
-@@ -537,7 +537,11 @@ CPools::LoadPedPool(uint8 *buf, uint32 size)
+@@ -14,6 +14,7 @@
+ #include "Wanted.h"
+ #include "World.h"
+ #include "MemoryHeap.h"
++#include "VrRuntimePools.h"
+ 
+ CCPtrNodePool *CPools::ms_pPtrNodePool;
+ CEntryInfoNodePool *CPools::ms_pEntryInfoNodePool;
+@@ -37,23 +38,40 @@ CPools::Initialise(void)
+ {
+ 	PUSH_MEMID(MEMID_POOLS);
+ 	CHECKMEM("before pools");
+-	ms_pPtrNodePool = new CCPtrNodePool(NUMPTRNODES);
++	VrRuntimePools::PoolLimits defaults{};
++	defaults.ptrNodes = NUMPTRNODES;
++	defaults.entryInfos = NUMENTRYINFOS;
++	defaults.peds = NUMPEDS;
++	defaults.vehicles = NUMVEHICLES;
++	defaults.buildings = NUMBUILDINGS;
++	defaults.treadables = NUMTREADABLES;
++	defaults.objects = NUMOBJECTS;
++	defaults.dummies = NUMDUMMIES;
++	defaults.audioScriptObjects = NUMAUDIOSCRIPTOBJECTS;
++	defaults.cutsceneObjects = NUMCUTSCENEOBJECTS;
++#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
++	VrRuntimePools::Configure(defaults, true);
++#else
++	VrRuntimePools::Configure(defaults, false);
++#endif
++	const auto &limits = VrRuntimePools::Active();
++	ms_pPtrNodePool = new CCPtrNodePool(limits.ptrNodes);
+ 	CHECKMEM("after CPtrNodePool");
+-	ms_pEntryInfoNodePool = new CEntryInfoNodePool(NUMENTRYINFOS);
++	ms_pEntryInfoNodePool = new CEntryInfoNodePool(limits.entryInfos);
+ 	CHECKMEM("after CEntryInfoNodePool");
+-	ms_pPedPool = new CPedPool(NUMPEDS);
++	ms_pPedPool = new CPedPool(limits.peds);
+ 	CHECKMEM("after CPedPool");
+-	ms_pVehiclePool = new CVehiclePool(NUMVEHICLES);
++	ms_pVehiclePool = new CVehiclePool(limits.vehicles);
+ 	CHECKMEM("after CVehiclePool");
+-	ms_pBuildingPool = new CBuildingPool(NUMBUILDINGS);
++	ms_pBuildingPool = new CBuildingPool(limits.buildings);
+ 	CHECKMEM("after CBuildingPool");
+-	ms_pTreadablePool = new CTreadablePool(NUMTREADABLES);
++	ms_pTreadablePool = new CTreadablePool(limits.treadables);
+ 	CHECKMEM("after CTreadablePool");
+-	ms_pObjectPool = new CObjectPool(NUMOBJECTS);
++	ms_pObjectPool = new CObjectPool(limits.objects);
+ 	CHECKMEM("after CObjectPool");
+-	ms_pDummyPool = new CDummyPool(NUMDUMMIES);
++	ms_pDummyPool = new CDummyPool(limits.dummies);
+ 	CHECKMEM("after CDummyPool");
+-	ms_pAudioScriptObjectPool = new CAudioScriptObjectPool(NUMAUDIOSCRIPTOBJECTS);
++	ms_pAudioScriptObjectPool = new CAudioScriptObjectPool(limits.audioScriptObjects);
+ 	CHECKMEM("after pools");
+ 	POP_MEMID();
+ }
+@@ -537,7 +555,11 @@ CPools::LoadPedPool(uint8 *buf, uint32 size)
  
  		if (pedtype == PEDTYPE_PLAYER1) {
  			pPed->m_wepAccuracy = 100;
@@ -3655,17 +3732,16 @@ index fde6d9bfec66b878468bcce12fae05dc2f70c22a..a4e69a9e38f50549cac8c5197bfcc2bb
  				pos = CVector2D(e->GetPosition());
  				if(xmin < pos.x && pos.x < xmax &&
  				   ymin < pos.y && pos.y < ymax &&
-@@ -2295,6 +2367,14 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list)
+@@ -2295,6 +2367,13 @@ CStreaming::ProcessEntitiesInSectorList(CPtrList &list)
  void
  CStreaming::DeleteFarAwayRwObjects(const CVector &pos)
  {
 +#if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
-+	// The "wake" wedge behind the player's movement starts a mere two
-+	// sectors out and is fully visible in VR: the head turns freely, the
-+	// car reverses and zigzags, and this legacy trim keeps deleting the
-+	// visuals of props the player is actually looking at. With the headset's
-+	// streaming budget this memory trim buys nothing.
-+	return;
++	// Preserve 360-degree VR free-look visuals while streaming memory stays
++	// comfortably below 82% pressure; engage far-object eviction only under
++	// genuine memory pressure (e.g., 3.5x PCVR draw distance or heavy HD mods).
++	if (ms_memoryAvailable == 0 || ms_memoryUsed < (ms_memoryAvailable * 82u) / 100u)
++		return;
 +#endif
  	int posx, posy;
  	int x, y;
@@ -7616,7 +7692,7 @@ index 2913b8d..83e114d 100644
  #include "Pad.h"
  #include "Particle.h"
  #include "ParticleObject.h"
-@@ -34,14 +37,33 @@
+@@ -34,14 +37,34 @@
  #include "Streaming.h"
  #include "Timer.h"
  #include "TimeStep.h"
@@ -7633,6 +7709,7 @@ index 2913b8d..83e114d 100644
 +#include <sys/stat.h>
 +#include <errno.h>
 +#include "AutosaveTransaction.h"
++#include "VrScriptingRuntime.h"
 +#define SAVELOG(...) __android_log_print(ANDROID_LOG_INFO, "LibertyVRSave", __VA_ARGS__)
 +#else
 +#define SAVELOG(...) ((void)0)
@@ -7846,12 +7923,15 @@ index 2913b8d..83e114d 100644
  #ifdef MISSION_REPLAY // a hack to keep compatibility but get new data from save
  	qs = saveSize >> 24;
  #endif
-@@ -375,8 +521,10 @@ GenericLoad()
+@@ -375,8 +522,13 @@ GenericLoad()
  		return false;
  	}
  
 +	ApplyQuickSavePlayerPoseAfterLoad();
  	DoGameSpecificStuffAfterSucessLoad();
++#if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
++	VrScripting::OnSaveLoaded();
++#endif
  	debug("Game successfully loaded \n");
 +	SAVELOG("GenericLoad success file=%s", LoadFileName);
  	return true;
@@ -8579,17 +8659,19 @@ diff --git a/src/text/Text.cpp b/src/text/Text.cpp
 index b8f1c42d8aeda1235c99da3c7fd122af81543900..d45e707ab66d8d8806ed57d9bbae4f4682abb655 100644
 --- a/src/text/Text.cpp
 +++ b/src/text/Text.cpp
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
  #include "common.h"
 +#include "QuestUpstate.h"
 +#include "ModelSets.h"
++#include "VrModLoader.h"
  
  #include "FileMgr.h"
  #ifdef MORE_LANGUAGES
-@@ -105,6 +107,8 @@ CText::Unload(void)
+@@ -105,6 +108,9 @@ CText::Unload(void)
  wchar*
  CText::Get(const char *key)
  {
++ if(auto modText = VrModLoader::Global().LookupText(key)) return reinterpret_cast<wchar*>(const_cast<uint16_t*>(modText));
 + if(auto extra = QuestUpstate::Text(key)) return reinterpret_cast<wchar*>(extra);
 + if (auto bonus = ModelSets::TriPackBonusVehicleName(key)) return bonus;
  #if defined (FIX_BUGS) || defined(FIX_BUGS_64)

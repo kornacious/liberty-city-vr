@@ -840,6 +840,12 @@ Raster *rasterFromAstc6x6(int32 width, int32 height, bool32 hasAlpha,
                          const uint32 *levelSizes, int32 levels,
                          bool32 alphaRangeValid = 0, uint8 minAlpha = 0,
                          uint8 maxAlpha = 255);
+bool32 deviceSupportsBc7(void);
+Raster *rasterFromBc7(int32 width, int32 height, bool32 hasAlpha,
+                      const uint8 *blocks, uint32 size,
+                      const uint32 *levelSizes, int32 levels,
+                      bool32 alphaRangeValid = 0, uint8 minAlpha = 0,
+                      uint8 maxAlpha = 255, bool32 alphaWeightedMips = 0);
 
 // Immediate mode, implemented in vkim.cpp and wired into the device table.
 void im2DRenderLine(void *vertices, int32 numVertices, int32 vert1, int32 vert2);

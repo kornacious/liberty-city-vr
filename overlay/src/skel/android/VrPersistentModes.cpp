@@ -1,5 +1,6 @@
 #include "common.h"
 #include "VrPersistentModes.h"
+#include "VrSettingsStore.h"
 #include "platform_android.h"
 #include "WorldSession.h"
 #include "RuntimeLog.h"
@@ -72,21 +73,16 @@ ReadLegacyCutsceneMode(int fallback)
 static bool
 WritePersistentCutsceneModeSettings(const char *path, int mode)
 {
-	FILE *f = fopen(path, "wb");
-	if(f == nil){
+	char buf[64];
+	const int clamped = clamp(mode, 0, 1);
+	snprintf(buf, sizeof(buf), "CutsceneMode=%d\n", clamped);
+	if(!VrSettingsStore::AtomicWriteTextFile(path, buf)){
 		__android_log_print(ANDROID_LOG_ERROR, "LibertyVR",
-			"[CutsceneModeSettings] cannot write %s", path);
+			"[CutsceneModeSettings] cannot atomically write %s", path);
 		return false;
 	}
-
-	const bool wrote = fprintf(f, "CutsceneMode=%d\n", clamp(mode, 0, 1)) > 0;
-	const bool flushed = fflush(f) == 0;
-	const bool closed = fclose(f) == 0;
-	if(!wrote || !flushed || !closed){
-		__android_log_print(ANDROID_LOG_ERROR, "LibertyVR",
-			"[CutsceneModeSettings] incomplete write to %s", path);
-		return false;
-	}
+	if(VrSettingsStore::Global().IsInitialized())
+		VrSettingsStore::Global().SetInt("CutsceneMode", "CutsceneMode", clamped);
 	return true;
 }
 
@@ -244,18 +240,20 @@ SavePersistentBodyIKSettings(void)
 		return;
 	}
 
-	FILE *f = fopen(path, "wb");
-	if(f == nil){
-		__android_log_print(ANDROID_LOG_ERROR, "LibertyVR",
-			"[BodyIKSettings] cannot write %s", path);
-		return;
-	}
-
-	fprintf(f, "BodyIK=%d\nVehicleBodyIK=%d\n",
+	char buf[96];
+	snprintf(buf, sizeof(buf), "BodyIK=%d\nVehicleBodyIK=%d\n",
 		gBodyIKEnabled ? 1 : 0,
 		gVehicleBodyIKEnabled ? 1 : 0);
-	fflush(f);
-	fclose(f);
+	if(!VrSettingsStore::AtomicWriteTextFile(path, buf)){
+		__android_log_print(ANDROID_LOG_ERROR, "LibertyVR",
+			"[BodyIKSettings] cannot atomically write %s", path);
+		return;
+	}
+	if(VrSettingsStore::Global().IsInitialized()){
+		VrSettingsStore::BatchGuard batch(VrSettingsStore::Global());
+		VrSettingsStore::Global().SetInt("BodyIK", "BodyIK", gBodyIKEnabled ? 1 : 0);
+		VrSettingsStore::Global().SetInt("BodyIK", "VehicleBodyIK", gVehicleBodyIKEnabled ? 1 : 0);
+	}
 
 	gBodyIKSettingsLoaded = true;
 	__android_log_print(ANDROID_LOG_INFO, "LibertyVR",

@@ -120,7 +120,12 @@ void CycleRadioStation(int direction)
 void AdjustDrawDistance(int direction)
 {
     const float value = FrontEndMenuManager.m_PrefsLOD + (direction < 0 ? -0.05f : 0.05f);
-    FrontEndMenuManager.m_PrefsLOD = std::max(0.8f, std::min(1.8f, value));
+#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
+    constexpr float kMaxLodDist = 3.5f;
+#else
+    constexpr float kMaxLodDist = 2.0f;
+#endif
+    FrontEndMenuManager.m_PrefsLOD = std::max(0.8f, std::min(kMaxLodDist, value));
     CRenderer::ms_lodDistScale = FrontEndMenuManager.m_PrefsLOD;
     FrontEndMenuManager.SaveSettings();
 }

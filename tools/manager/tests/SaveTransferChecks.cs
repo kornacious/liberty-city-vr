@@ -70,6 +70,43 @@ internal static class SaveTransferChecks
             Check(SaveTransfer.FileName(9) == "GTA3sfautosave.b");
             return Task.CompletedTask;
         });
+        await test("Folder save sync transfers newest slots, skips identical, backs up overwrites, and isolates profiles", () =>
+        {
+            var temp = Path.Combine(Path.GetTempPath(), "lcvr-save-sync-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var localDir = Path.Combine(temp, "local");
+                var syncRoot = Path.Combine(temp, "sync");
+                var backupRoot = Path.Combine(temp, "backups");
+                Directory.CreateDirectory(localDir);
+                var classicSync = SaveSync.ProfileSubdirectory(syncRoot, SaveProfile.Classic);
+                Directory.CreateDirectory(classicSync);
+
+                var slot1Local = Save(11);
+                var slot2Old = Save(21);
+                var slot2New = Save(22);
+                var slot3Same = Save(33);
+                File.WriteAllBytes(Path.Combine(localDir, SaveTransfer.FileName(1)), slot1Local);
+                File.WriteAllBytes(Path.Combine(localDir, SaveTransfer.FileName(2)), slot2Old);
+                File.WriteAllBytes(Path.Combine(classicSync, SaveTransfer.FileName(2)), slot2New);
+                File.SetLastWriteTimeUtc(Path.Combine(localDir, SaveTransfer.FileName(2)), DateTime.UtcNow.AddMinutes(-10));
+                File.SetLastWriteTimeUtc(Path.Combine(classicSync, SaveTransfer.FileName(2)), DateTime.UtcNow.AddMinutes(-1));
+                File.WriteAllBytes(Path.Combine(localDir, SaveTransfer.FileName(3)), slot3Same);
+                File.WriteAllBytes(Path.Combine(classicSync, SaveTransfer.FileName(3)), slot3Same);
+
+                var res = SaveSync.Synchronize(localDir, syncRoot, SaveProfile.Classic, SaveSyncPolicy.NewestWins, backupRoot);
+                Check(res.PushedCount == 1 && res.PulledCount == 1 && res.UnchangedCount == 1 && res.SkippedCount == 0);
+                Check(File.ReadAllBytes(Path.Combine(classicSync, SaveTransfer.FileName(1))).SequenceEqual(slot1Local));
+                Check(File.ReadAllBytes(Path.Combine(localDir, SaveTransfer.FileName(2))).SequenceEqual(slot2New));
+                Check(File.Exists(Path.Combine(res.BackupDirectory, SaveTransfer.FileName(2) + ".local.sync.bak")));
+
+                // Profile isolation: Classic save must be skipped when syncing under Upstate profile.
+                var upRes = SaveSync.Synchronize(localDir, syncRoot, SaveProfile.Upstate, SaveSyncPolicy.NewestWins, backupRoot);
+                Check(upRes.PushedCount == 0 && upRes.PulledCount == 0 && upRes.SkippedCount == 3);
+                return Task.CompletedTask;
+            }
+            finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+        });
 
         async Task Exercise(SaveTransferDirection direction, Func<string, ManagerSettings, ActionOptions, Slots, Task> check)
         {

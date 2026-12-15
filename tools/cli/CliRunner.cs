@@ -356,6 +356,32 @@ public static class CliRunner
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
 
+        // 8b. Optional local-network / cloud-folder save sync
+        if (cmd is "save-sync" or "--save-sync" && rest.Length >= 2)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var localDir = Path.GetFullPath(rest[0]);
+                var syncDir = Path.GetFullPath(rest[1]);
+                var profile = rest.Length >= 3 && rest[2].Equals("upstate", StringComparison.OrdinalIgnoreCase)
+                    ? SaveProfile.Upstate : SaveProfile.Classic;
+                var policy = rest.Length >= 4 && rest[3].Equals("push", StringComparison.OrdinalIgnoreCase)
+                    ? SaveSyncPolicy.PushLocalToSync
+                    : rest.Length >= 4 && rest[3].Equals("pull", StringComparison.OrdinalIgnoreCase)
+                        ? SaveSyncPolicy.PullSyncToLocal
+                        : SaveSyncPolicy.NewestWins;
+                var store = new SettingsStore();
+                var settings = store.Load();
+                var backupRoot = Path.Combine(settings.Workplace, "save-transfer");
+                var res = SaveSync.Synchronize(localDir, syncDir, profile, policy, backupRoot, dryRun: false, log: log);
+                Console.WriteLine($"SaveSync ({res.Profile}): pushed={res.PushedCount}, pulled={res.PulledCount}, unchanged={res.UnchangedCount}, skipped={res.SkippedCount}");
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
         // 8. Visual regression checks
         if (cmd is "regression-check" or "--regression-check" && rest.Length >= 3)
         {
