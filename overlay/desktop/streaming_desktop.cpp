@@ -7,13 +7,17 @@
 #include <array>
 #include <cstring>
 #include <algorithm>
+#include <mutex>
 namespace {
 queststream::Queue queue;
 std::array<SDL_IOStream*,MAX_CDIMAGES> images{};
+std::array<std::mutex,MAX_CDIMAGES> imageMutexes{};
 char names[MAX_CDIMAGES][1024]{};
 int imageCount=0,channelCount=0,lastPosition=0;
 bool ReadImage(int index,void *buffer,size_t bytes,uint64_t offset,void*) {
-  if(index<0 || index>=MAX_CDIMAGES || !images[index] || SDL_SeekIO(images[index],int64_t(offset),SDL_IO_SEEK_SET)<0)return false;
+  if(index<0 || index>=MAX_CDIMAGES)return false;
+  std::lock_guard<std::mutex> lock(imageMutexes[index]);
+  if(!images[index] || SDL_SeekIO(images[index],int64_t(offset),SDL_IO_SEEK_SET)<0)return false;
   return SDL_ReadIO(images[index],buffer,bytes)==bytes;
 }
 }

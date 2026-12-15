@@ -205,6 +205,22 @@ LoadVrSettings(void)
 			gMaxAnisotropy >= 2 ? 4 : 1;
 	gHdrBloom = GetPrivateProfileIntA("VR", "HdrBloom", 0,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gLateLatch = GetPrivateProfileIntA("VR", "LateLatch", 1,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setLateLatchEnabled(gLateLatch != 0);
+	gDynamicResolution = GetPrivateProfileIntA("VR", "DynamicResolution", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setDynamicResolutionEnabled(gDynamicResolution != 0);
+	gPdaCompositorLayer = GetPrivateProfileIntA("VR", "PdaCompositorLayer", 1,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setPdaCompositorLayerEnabled(gPdaCompositorLayer != 0);
+#ifdef __ANDROID__
+	gGtao = 0;
+#else
+	gGtao = GetPrivateProfileIntA("VR", "Gtao", 1,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+#endif
+	rw::vulkan::setGtaoEnabled(gGtao != 0);
 	gRcasSharpening = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"RcasSharpening", 0, ".\\vr_settings.ini"), 0, 100);
 	gNeoEffects=GetPrivateProfileIntA("VR","XboxNeoEffects",1,".\\vr_settings.ini")!=0;

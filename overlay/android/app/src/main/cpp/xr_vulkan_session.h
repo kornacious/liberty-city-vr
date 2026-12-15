@@ -96,11 +96,39 @@ int getFoveationLevel(void);
 bool isFoveationSupported(void);
 VkImageView getCurrentFoveationView(void);
 
-// Eye-tracked foveation via XR_META_foveation_eye_tracked (Quest Pro / eye-tracked HMDs).
+// Eye-tracked foveation via XR_META_foveation_eye_tracked (Quest Pro) or
+// cross-vendor XR_EXT_eye_gaze_interaction (PCVR eye-tracked HMDs).
 bool isEyeTrackedFoveationSupported(void);
 void setEyeTrackedFoveationEnabled(bool enabled);
 bool getEyeTrackedFoveationEnabled(void);
 bool getEyeTrackedFoveationCenter(float outCenterNorm[2][2]);
+
+// User presence (XR_EXT_user_presence) & session focus queries for auto-pause.
+bool isUserPresent(void);
+bool isSessionFocused(void);
+
+// Pose late-latching: re-queries xrLocateViews immediately before vkQueueSubmit
+// to patch viewProj and head-locked Im2D matrices and sync projectionViews pose.
+void setLateLatchEnabled(bool enabled);
+bool getLateLatchEnabled(void);
+bool queryLateLatchPose(float outViewProj[2][16], float outIm2dWorld[16],
+                        float outHeadPos[3]);
+
+// Frame-to-frame Dynamic Resolution Scaling via OpenXR imageRect sub-rect.
+void setDynamicResolutionEnabled(bool enabled);
+bool getDynamicResolutionEnabled(void);
+float getDynamicResolutionScale(void);
+void getActiveRenderExtent(unsigned int *outWidth, unsigned int *outHeight);
+void feedGpuFrameTimeForDrs(float gpuMs);
+
+// Dedicated OpenXR compositor quad layer for crisp LovePad 2001 text UI.
+void setPdaCompositorLayerEnabled(bool enabled);
+bool getPdaCompositorLayerEnabled(void);
+bool isPdaCompositorLayerSupported(void);
+void setPdaCompositorQuad(const unsigned char *rgba, int width, int height,
+                          const float playPos[3], const float playQuat[4],
+                          float widthMeters, float heightMeters);
+void clearPdaCompositorQuad(void);
 
 // Compositor layer supersampling & sharpening via XR_FB_composition_layer_settings.
 enum CompositorSharpeningMode
@@ -178,6 +206,9 @@ struct GraphicsContext
 	float maxSamplerAnisotropy;
 	VkQueue queue;
 	unsigned int queueFamilyIndex;
+	VkQueue transferQueue;
+	unsigned int transferQueueFamilyIndex;
+	bool hasDedicatedTransferQueue;
 	unsigned int width;
 	unsigned int height;
 	float renderScaleEffectivePercent;

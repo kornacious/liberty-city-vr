@@ -150,6 +150,20 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 			SaveVrInteger("DepthLayerSubmit", gDepthLayerSubmit);
 			if(gDepthLayerSubmit) rw::vulkan::setDepthSamplingRequested(1);
 			xrvk::setDepthLayerEnabled(gDepthLayerSubmit != 0);
+		}else if(gVrOptimizationSelection == VR_OPT_LATE_LATCH){
+			gLateLatch = !gLateLatch;
+			SaveVrInteger("LateLatch", gLateLatch);
+			xrvk::setLateLatchEnabled(gLateLatch != 0);
+		}else if(gVrOptimizationSelection == VR_OPT_DYNAMIC_RESOLUTION){
+			gDynamicResolution = !gDynamicResolution;
+			SaveVrInteger("DynamicResolution", gDynamicResolution);
+			xrvk::setDynamicResolutionEnabled(gDynamicResolution != 0);
+		}else if(gVrOptimizationSelection == VR_OPT_PDA_COMPOSITOR_LAYER){
+			if(xrvk::isPdaCompositorLayerSupported()){
+				gPdaCompositorLayer = !gPdaCompositorLayer;
+				SaveVrInteger("PdaCompositorLayer", gPdaCompositorLayer);
+				xrvk::setPdaCompositorLayerEnabled(gPdaCompositorLayer != 0);
+			}
 		}else if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
 			gWorldLodMode = (gWorldLodMode+(positivePulse?1:WorldLodPolicy::Count-1))%WorldLodPolicy::Count;
 			SaveVrInteger("WorldLodMode",gWorldLodMode);
@@ -478,6 +492,12 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 		}else if(gVrLightingSelection == VR_LIGHTING_HDR_BLOOM){
 			gHdrBloom = !gHdrBloom;
 			SaveVrInteger("HdrBloom", gHdrBloom);
+		}else if(gVrLightingSelection == VR_LIGHTING_GTAO){
+#ifndef __ANDROID__
+			gGtao = !gGtao;
+			SaveVrInteger("Gtao", gGtao);
+			rw::vulkan::setGtaoEnabled(gGtao != 0);
+#endif
 		}else if(gVrLightingSelection == VR_LIGHTING_RCAS_SHARPENING){
 			gRcasSharpening = clamp(gRcasSharpening+step*10, 0, 100);
 			SaveVrInteger("RcasSharpening", gRcasSharpening);

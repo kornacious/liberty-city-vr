@@ -84,9 +84,14 @@ layout(set = 0, binding = 0) uniform SceneData {
 	vec4 neoRimView;
 	// x = shading view, y = depth range (metres)
 	vec4 debugVisualization;
-	// Optional directional sun shadow map (x = strength, y = invSize, z = fadeDist, w = bias)
-	mat4 sunShadowViewProj;
+	// Optional directional sun shadow map (1 cascade Android, 3 cascades PCVR).
+	// sunShadowParams: x = strength, y = invSize, z = cascadeCount, w = baseBias
+	// sunShadowSplits: x/y/z = cascade half extents, w = maxFadeDist
+	// ssrDepthParams:  x = depthRaymarchActive (>0.5 PCVR), yzw = reserved
+	mat4 sunShadowViewProj[3];
 	vec4 sunShadowParams;
+	vec4 sunShadowSplits;
+	vec4 ssrDepthParams;
 	// x != 0 = culling visualizer active; the draw's flat colour index then
 	// arrives in surfaceProps.z instead of the packed light mask.
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS

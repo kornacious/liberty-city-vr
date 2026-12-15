@@ -102,6 +102,14 @@ int gCompositorSharpening = xrvk::COMPOSITOR_SHARPENING_NORMAL;
 int gCurvedTheater = 1;
 int gVisibilityMask = 1;
 int gDepthLayerSubmit = 0;
+int gLateLatch = 1;
+int gDynamicResolution = 0;
+int gPdaCompositorLayer = 1;
+#ifdef __ANDROID__
+int gGtao = 0;
+#else
+int gGtao = 1;
+#endif
 int gDynamicLights = 0;
 int gDynamicLightIntensity = 100;
 int gDynamicLightGlowIntensity = 100;

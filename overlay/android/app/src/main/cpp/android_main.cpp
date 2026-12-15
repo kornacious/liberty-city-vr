@@ -455,6 +455,17 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 	androidgame::QuestProfilerBeginVkBegin();
 	const int64_t beginStartNs = monotonicNowNs();
 	{
+		// Feed completed GPU frame time into OpenXR Dynamic Resolution Scaling and
+		// apply the active sub-rect extent to the Vulkan backend before beginFrame.
+		float gpuMs = 0.0f;
+		if(rw::vulkan::getGpuFrameTimeMs(&gpuMs))
+			xrvk::feedGpuFrameTimeForDrs(gpuMs);
+		else
+			xrvk::feedGpuFrameTimeForDrs(0.0f);
+		unsigned int drsW = 0, drsH = 0;
+		xrvk::getActiveRenderExtent(&drsW, &drsH);
+		rw::vulkan::setDynamicRenderExtent(drsW, drsH);
+
 		// Sync PCVR VRS foveation level + eye-tracked gaze centre when active.
 		rw::vulkan::setVrsFoveationLevel(xrvk::getFoveationLevel());
 		float gazeCenter[2][2];
@@ -668,6 +679,9 @@ gameThreadMain(android_app *app, AppState *state)
 			context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
 			context.queue = graphics.queue;
 			context.queueFamilyIndex = graphics.queueFamilyIndex;
+			context.transferQueue = graphics.transferQueue;
+			context.transferQueueFamilyIndex = graphics.transferQueueFamilyIndex;
+			context.hasDedicatedTransferQueue = graphics.hasDedicatedTransferQueue;
 			context.width = graphics.width;
 			context.height = graphics.height;
 			context.renderScaleEffectivePercent =
@@ -695,6 +709,10 @@ gameThreadMain(android_app *app, AppState *state)
 				break;
 			}
 			xrvk::confirmRenderScaleRendererReady();
+			rw::vulkan::setLateLatchCallback(
+				[](rw::float32 vp[2][16], rw::float32 im2d[16], rw::float32 head[3]) -> rw::bool32 {
+					return xrvk::queryLateLatchPose(vp, im2d, head) ? 1 : 0;
+				});
 			xrvk::setFrameRenderer(renderGameFrame);
 			gameStarted = true;
 		}
@@ -1167,12 +1185,19 @@ int RunWindowsGame(unsigned frameLimit)
     context.bindlessTexturesEnabled=graphics.bindlessTexturesEnabled;
     context.enabledFeatures=graphics.enabledFeatures; context.maxSamplerAnisotropy=graphics.maxSamplerAnisotropy;
     context.queue=graphics.queue; context.queueFamilyIndex=graphics.queueFamilyIndex;
+    context.transferQueue=graphics.transferQueue; context.transferQueueFamilyIndex=graphics.transferQueueFamilyIndex;
+    context.hasDedicatedTransferQueue=graphics.hasDedicatedTransferQueue;
     context.width=graphics.width; context.height=graphics.height;
     context.renderScaleEffectivePercent=graphics.renderScaleEffectivePercent;
     context.viewCount=graphics.viewCount; context.colourFormat=graphics.colourFormat;
     if(!androidgame::Initialise(context)) { xrvk::destroy(); return 1; }
     if(!androidgame::PrepareFrontendBeforeFrames()) { androidgame::Shutdown(); xrvk::destroy(); return 1; }
-    xrvk::confirmRenderScaleRendererReady(); xrvk::setFrameRenderer(renderGameFrame);
+    xrvk::confirmRenderScaleRendererReady();
+    rw::vulkan::setLateLatchCallback(
+        [](rw::float32 vp[2][16], rw::float32 im2d[16], rw::float32 head[3]) -> rw::bool32 {
+            return xrvk::queryLateLatchPose(vp, im2d, head) ? 1 : 0;
+        });
+    xrvk::setFrameRenderer(renderGameFrame);
     unsigned frames=0;
     Desktop::SetRenderingDetailsProvider([](bool visible) -> const char * {
         androidgame::QuestProfilerSetDesktopObserver(visible);

@@ -438,6 +438,13 @@ setVisibilityMaskFovTangents(const float32 tanLrtb[2][4], bool32 active)
 }
 
 void
+getVisibilityMaskFovTangents(float32 outTanLrtb[2][4])
+{
+	if(outTanLrtb)
+		memcpy(outTanLrtb, gVisMaskTanLrtb, sizeof(gVisMaskTanLrtb));
+}
+
+void
 prepareVisibilityMaskForFrame(void)
 {
 	if(!gVisMaskDirty || gvk.device == VK_NULL_HANDLE)

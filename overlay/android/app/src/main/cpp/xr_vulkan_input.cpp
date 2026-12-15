@@ -29,26 +29,40 @@ makeActionInSet(XrActionSet set, const char *name, const char *localised,
 
 static void
 createGameplayActions(XrActionSet set, State::GameplayActions &a,
-                      const char *prefix, const char *labelPrefix)
+                      bool isVehicle)
 {
-	auto make = [&](const char *suffix, const char *label, XrActionType type, bool perHand) {
-		char name[64], loc[64];
-		snprintf(name, sizeof(name), "%s%s", prefix, suffix);
-		snprintf(loc, sizeof(loc), "%s%s", labelPrefix, label);
-		return makeActionInSet(set, name, loc, type, perHand);
+	auto make = [&](const char *name, const char *label, XrActionType type, bool perHand) {
+		return makeActionInSet(set, name, label, type, perHand);
 	};
-	a.thumbstick    = make("thumbstick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
-	a.trigger       = make("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, true);
-	a.squeeze       = make("squeeze", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, true);
-	a.squeezeForce  = make("squeezeforce", "Grip Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
-	a.trackpad      = make("trackpad", "Trackpad", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
-	a.trackpadForce = make("trackpadforce", "Trackpad Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
-	a.trackpadTouch = make("trackpadtouch", "Trackpad Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
-	a.thumbClick    = make("thumbclick", "Thumbstick Click", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
-	a.a             = make("abutton", "A", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	a.b             = make("bbutton", "B", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	a.x             = make("xbutton", "X", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
-	a.y             = make("ybutton", "Y", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	if(!isVehicle){
+		// Semantic On-Foot actions for clean OpenXR / SteamVR Input rebinding.
+		a.thumbstick    = make("move_turn", "Move / Turn", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
+		a.trigger       = make("fire_attack", "Fire / Attack", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.squeeze       = make("holster_foregrip", "Holster / Foregrip Grab", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.squeezeForce  = make("holster_grab_force", "Grab Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.trackpad      = make("trackpad", "Trackpad", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
+		a.trackpadForce = make("trackpad_force", "Trackpad Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.trackpadTouch = make("trackpad_touch", "Trackpad Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+		a.thumbClick    = make("crouch_look_behind", "Crouch / Look Behind", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+		a.a             = make("sprint_confirm", "Sprint / Confirm", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+		a.b             = make("reload_melee", "Reload / Melee", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+		a.x             = make("jump_pda", "Jump / PDA", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+		a.y             = make("enter_vehicle", "Enter / Exit Vehicle", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	}else{
+		// Semantic Vehicle actions decoupled from on-foot bindings.
+		a.thumbstick    = make("veh_steer_camera", "Steer / Turret Aim", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
+		a.trigger       = make("veh_accel_brake", "Accelerate / Brake", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.squeeze       = make("veh_wheel_cabin_grab", "Wheel / Cabin Grab", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.squeezeForce  = make("veh_grab_force", "Wheel Grab Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.trackpad      = make("veh_trackpad", "Vehicle Trackpad", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
+		a.trackpadForce = make("veh_trackpad_force", "Vehicle Trackpad Force", XR_ACTION_TYPE_FLOAT_INPUT, true);
+		a.trackpadTouch = make("veh_trackpad_touch", "Vehicle Trackpad Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+		a.thumbClick    = make("veh_horn_look_back", "Horn / Look Behind", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+		a.a             = make("veh_handbrake", "Handbrake / Confirm", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+		a.b             = make("veh_turret_fire", "Turret / Drive-By Fire", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+		a.x             = make("veh_radio_siren", "Radio / Siren", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+		a.y             = make("veh_exit_vehicle", "Exit Vehicle", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+	}
 }
 
 bool
@@ -92,11 +106,15 @@ createActions(void)
 	                                          XR_ACTION_TYPE_BOOLEAN_INPUT, true);
 	g.thumbrestTouchAction = makeActionInSet(g.actionSet, "thumbresttouch", "Thumbrest Touch",
 	                                         XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+	if(g.eyeGazeSupported){
+		g.eyeGazeAction = makeActionInSet(g.actionSet, "eyegaze", "Eye Gaze Pose",
+		                                  XR_ACTION_TYPE_POSE_INPUT, false);
+	}
 
-	// Independent gameplay action sets so OpenXR runtimes / SteamVR Input can
-	// bind On Foot and Vehicle controls separately without conflict.
-	createGameplayActions(g.onFootActionSet, g.onFootActions, "", "");
-	createGameplayActions(g.vehicleActionSet, g.vehicleActions, "veh_", "Vehicle ");
+	// Independent semantic gameplay action sets so OpenXR runtimes / SteamVR Input
+	// can bind On Foot and Vehicle controls separately without conflict.
+	createGameplayActions(g.onFootActionSet, g.onFootActions, false);
+	createGameplayActions(g.vehicleActionSet, g.vehicleActions, true);
 
 	struct Binding { XrAction action; const char *path; };
 	enum {
@@ -366,6 +384,11 @@ createActions(void)
 		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_NONE))
 			acceptedProfiles++;
 	}
+	if(g.hasViveFocus3Ext){
+		if(suggestProfile("/interaction_profiles/htc/vive_focus3_controller",
+		                  touchBindings, sizeof(touchBindings)/sizeof(touchBindings[0]), CAP_NONE))
+			acceptedProfiles++;
+	}
 	if(suggestProfile("/interaction_profiles/htc/vive_controller",
 	                  viveBindings, sizeof(viveBindings)/sizeof(viveBindings[0]), CAP_NONE))
 		acceptedProfiles++;
@@ -375,6 +398,13 @@ createActions(void)
 	if(suggestProfile("/interaction_profiles/khr/simple_controller",
 	                  simpleBindings, sizeof(simpleBindings)/sizeof(simpleBindings[0]), CAP_NONE))
 		acceptedProfiles++;
+	if(g.eyeGazeSupported && g.eyeGazeAction != XR_NULL_HANDLE){
+		const Binding eyeGazeBindings[] = {
+			{ g.eyeGazeAction, "/user/eyes_ext/input/gaze_ext/pose" },
+		};
+		suggestProfile("/interaction_profiles/ext/eye_gaze_interaction",
+		               eyeGazeBindings, 1, CAP_NONE);
+	}
 
 	if(acceptedProfiles == 0){
 		LOGE("xrSuggestInteractionProfileBindings failed for all supported profiles");
@@ -409,6 +439,15 @@ createActions(void)
 			                                 &g.palmSpace[hand])))
 				g.palmSpace[hand] = XR_NULL_HANDLE;
 		}
+	}
+	if(g.eyeGazeSupported && g.eyeGazeAction != XR_NULL_HANDLE){
+		XrActionSpaceCreateInfo gazeSpaceInfo = { XR_TYPE_ACTION_SPACE_CREATE_INFO };
+		gazeSpaceInfo.action = g.eyeGazeAction;
+		gazeSpaceInfo.poseInActionSpace.orientation.w = 1.0f;
+		if(XR_FAILED(xrCreateActionSpace(g.session, &gazeSpaceInfo, &g.eyeGazeSpace)))
+			g.eyeGazeSpace = XR_NULL_HANDLE;
+		else
+			LOGI("input: XR_EXT_eye_gaze_interaction space created");
 	}
 
 	LOGI("input: %d interaction profile(s) attached (3 action sets: menu, on_foot, vehicle)",

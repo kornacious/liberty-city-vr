@@ -207,6 +207,7 @@ VrPushDynamicLights(void)
 		gWaterSheen/100.0f, gWaterGlint/100.0f, gWaterSparks/100.0f);
 	rw::vulkan::setWetRoadStrength(gWetRoadPuddles ? CWeather::WetRoads : 0.0f);
 	rw::vulkan::setSunShadowsEnabled(gSunShadows != 0);
+	rw::vulkan::setGtaoEnabled(gGtao != 0);
 	rw::vulkan::setSharpeningStrength(gRcasSharpening/100.0f);
 	rw::vulkan::setMaxAnisotropy((float)gMaxAnisotropy);
 	// Game time, so the ripples freeze with the pause menu. Wrapped as
@@ -720,6 +721,17 @@ VrPadBinding(int source)
 		return VR_PAD_TARGET_NONE;
 	const auto ctrl = gVrProfileStore.EffectiveController();
 	return gVrProfileStore.ActiveProfile(ctrl).bindings[source];
+}
+
+int
+VrPadBindingForContext(int source, bool inVehicle)
+{
+	LoadVrSettings();
+	if(source < 0 || source >= VR_PAD_SOURCE_COUNT)
+		return VR_PAD_TARGET_NONE;
+	const auto ctrl = gVrProfileStore.EffectiveController();
+	return VrControllerProfiles::GetEffectiveBinding(
+		gVrProfileStore.ActiveProfile(ctrl), source, inVehicle);
 }
 
 int

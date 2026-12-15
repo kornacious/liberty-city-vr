@@ -2,6 +2,7 @@
 #include "common.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestPdaInternal.h"
+#include "xr_vulkan_session.h"
 
 namespace QuestPda {
 namespace detail {
@@ -618,6 +619,7 @@ void Render() {
 	}
 
 	// 2. Active LovePad 2001 (Handheld or Floating)
+	bool submittedCompositorQuad = false;
 	Plane p;
 	if(BuildPlane(p)) {
 		SyncTabsWithMenuPage();
@@ -793,7 +795,73 @@ void Render() {
 		}
 
 		const bool needsAlphaCutout = (gActiveApp == AppMap || gActiveApp == AppCamera || ui.modalOpen);
-		RenderScreenQuad(p, needsAlphaCutout);
+		// Promote crisp opaque text-app screens to a dedicated OpenXR compositor quad
+		// layer when supported so LovePad text bypasses SGSR2/foveation resampling.
+		// Live GPU viewports (Map / Camera viewfinder) continue compositing in-world.
+		if(!needsAlphaCutout && xrvk::getPdaCompositorLayerEnabled() &&
+		   xrvk::isPdaCompositorLayerSupported()){
+			const CVector screenOrigin = p.origin + p.normal * (p.width * 0.004f);
+			const float worldPos[3] = { screenOrigin.x, screenOrigin.y, screenOrigin.z };
+			const float worldR[3] = { p.right.x, p.right.y, p.right.z };
+			const float worldU[3] = { p.up.x, p.up.y, p.up.z };
+			const float worldN[3] = { p.normal.x, p.normal.y, p.normal.z };
+			float playPos[3], pr[3], pu[3], pn[3];
+			if(rw::vulkan::firstPersonWorldPositionToPlay(worldPos, playPos) &&
+			   rw::vulkan::firstPersonWorldVectorToPlay(worldR, pr) &&
+			   rw::vulkan::firstPersonWorldVectorToPlay(worldU, pu) &&
+			   rw::vulkan::firstPersonWorldVectorToPlay(worldN, pn)){
+				auto norm3 = [](float v[3]) {
+					const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+					if(l > 1e-6f){ v[0] /= l; v[1] /= l; v[2] /= l; }
+				};
+				norm3(pr);
+				norm3(pu);
+				// Re-orthogonalize pn = pr x pu so the basis is strictly right-handed.
+				pn[0] = pr[1]*pu[2] - pr[2]*pu[1];
+				pn[1] = pr[2]*pu[0] - pr[0]*pu[2];
+				pn[2] = pr[0]*pu[1] - pr[1]*pu[0];
+				norm3(pn);
+				// Extract unit quaternion from rotation matrix M = [pr, pu, pn].
+				const float m00 = pr[0], m01 = pu[0], m02 = pn[0];
+				const float m10 = pr[1], m11 = pu[1], m12 = pn[1];
+				const float m20 = pr[2], m21 = pu[2], m22 = pn[2];
+				float q[4];
+				const float tr = m00 + m11 + m22;
+				if(tr > 0.0f){
+					const float s = std::sqrt(tr + 1.0f) * 2.0f;
+					q[3] = 0.25f * s;
+					q[0] = (m21 - m12) / s;
+					q[1] = (m02 - m20) / s;
+					q[2] = (m10 - m01) / s;
+				}else if(m00 > m11 && m00 > m22){
+					const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+					q[3] = (m21 - m12) / s;
+					q[0] = 0.25f * s;
+					q[1] = (m01 + m10) / s;
+					q[2] = (m02 + m20) / s;
+				}else if(m11 > m22){
+					const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+					q[3] = (m02 - m20) / s;
+					q[0] = (m01 + m10) / s;
+					q[1] = 0.25f * s;
+					q[2] = (m12 + m21) / s;
+				}else{
+					const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+					q[3] = (m10 - m01) / s;
+					q[0] = (m02 + m20) / s;
+					q[1] = (m12 + m21) / s;
+					q[2] = 0.25f * s;
+				}
+				const float widthM = p.width;
+				const float heightM = p.width * (static_cast<float>(Height) / static_cast<float>(Width));
+				xrvk::setPdaCompositorQuad(gPixels, Width, Height, playPos, q, widthM, heightM);
+				submittedCompositorQuad = true;
+			}
+		}
+		if(!submittedCompositorQuad)
+			RenderScreenQuad(p, needsAlphaCutout);
+		else
+			RenderPoweredOffScreen(p, pal); // Dark bezel backing behind the crisp quad
 		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
 
 		// Laser pointer rays
@@ -836,6 +904,9 @@ void Render() {
 			}
 		}
 	}
+
+	if(!submittedCompositorQuad)
+		xrvk::clearPdaCompositorQuad();
 
 	for(int i = 0; i < 7; ++i) RwRenderStateSet(states[i], old[i]);
 	rw::vulkan::setPhysicalScopeDrawRole(oldScopeRole);

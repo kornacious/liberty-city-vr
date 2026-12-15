@@ -111,6 +111,12 @@ DrawQuestOptimizationsPage(void)
 		xrvk::isVisibilityMaskSupported() ? (gVisibilityMask ? "ON" : "OFF") : "UNAVAILABLE");
 	snprintf(rows[VR_OPT_DEPTH_LAYER],sizeof(rows[0]),"POSITIONAL DEPTH LAYER  < %s - RESTART >",
 		gDepthLayerSubmit ? "ON" : "OFF");
+	snprintf(rows[VR_OPT_LATE_LATCH],sizeof(rows[0]),"POSE LATE LATCHING  < %s >",
+		gLateLatch ? "ON" : "OFF");
+	snprintf(rows[VR_OPT_DYNAMIC_RESOLUTION],sizeof(rows[0]),"DYNAMIC RESOLUTION (DRS)  < %s (%d%%) >",
+		gDynamicResolution ? "ON" : "OFF", (int)(xrvk::getDynamicResolutionScale() * 100.0f + 0.5f));
+	snprintf(rows[VR_OPT_PDA_COMPOSITOR_LAYER],sizeof(rows[0]),"CRISP PDA COMPOSITOR LAYER  < %s >",
+		xrvk::isPdaCompositorLayerSupported() ? (gPdaCompositorLayer ? "ON" : "OFF") : "UNAVAILABLE");
 	const char *mode=gWorldLodMode==WorldLodPolicy::Off?"OFF - HIGH DETAIL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"AGGRESSIVE - EARLY / HIDE":gWorldLodMode==WorldLodPolicy::Performance?"PERFORMANCE - 1X SWITCH":"ON - CURRENT 2.2X MIN";
 	snprintf(rows[VR_OPT_WORLD_LOD],sizeof(rows[0]),"WORLD MODEL LOD  < %s >",mode);
@@ -133,7 +139,7 @@ DrawQuestOptimizationsPage(void)
 	int visibleRow = 0;
 	for(int item=0;item<VR_OPT_ITEM_COUNT;++item){
 		if(item == VR_OPT_SIMULATION && !IsSimulationReplayAvailable()) continue;
-		DrawFullVrMenuRow(rows[item],168+visibleRow++*20,2,item==gVrOptimizationSelection,true,false,
+		DrawFullVrMenuRow(rows[item],154+visibleRow++*18,2,item==gVrOptimizationSelection,true,false,
 			item!=VR_OPT_BACK && item!=VR_OPT_SIMULATION, item==VR_OPT_SIMULATION);
 	}
 	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FOVEATION?"HARDWARE FOVEATION (FDM ON QUEST / VRS ON PCVR) - LIVE":
@@ -143,6 +149,9 @@ DrawQuestOptimizationsPage(void)
         gVrOptimizationSelection==VR_OPT_CURVED_THEATER?"CYLINDER CINEMA CURVE FOR MENUS AND CUTSCENES":
         gVrOptimizationSelection==VR_OPT_VISIBILITY_MASK?"EARLY-Z REJECTION FOR INVISIBLE LENS CORNERS":
         gVrOptimizationSelection==VR_OPT_DEPTH_LAYER?"SUBMIT STEREO DEPTH FOR POSITIONAL TIMEWARP (NO APPSW)":
+        gVrOptimizationSelection==VR_OPT_LATE_LATCH?"RE-LOCATE HEAD POSE BEFORE GPU SUBMIT FOR LOWER LATENCY":
+        gVrOptimizationSelection==VR_OPT_DYNAMIC_RESOLUTION?"SMOOTH FRAME-TO-FRAME IMAGERECT SCALING UNDER GPU LOAD":
+        gVrOptimizationSelection==VR_OPT_PDA_COMPOSITOR_LAYER?"RENDER LOVEPAD TEXT ON DEDICATED OPENXR QUAD LAYER":
         gVrOptimizationSelection==VR_OPT_FXAA_INTEGER?"NATIVE 1:1 ONLY; OFF FILTERED / ON INTEGER STENCIL":
         gVrOptimizationSelection==VR_OPT_LOD_FADE?"LOD DISTANCE FADES; ASSET-LOADING FADES ARE SEPARATE":
         gVrOptimizationSelection==VR_OPT_CLASSIC_FOLIAGE_CUTOUT?"SELECTED CLASSIC FOLIAGE; SHARPER ALPHA EDGES":
@@ -429,6 +438,13 @@ DrawQuestLightingPage(void)
 		"WET ROAD PUDDLES  < %s >", gWetRoadPuddles ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_HDR_BLOOM], sizeof(rows[0]),
 		"HDR BLOOM  < %s - RESTART >", gHdrBloom ? "ON" : "OFF");
+#ifdef __ANDROID__
+	snprintf(rows[VR_LIGHTING_GTAO], sizeof(rows[0]),
+		"CONTACT AO (GTAO)  < PCVR ONLY >");
+#else
+	snprintf(rows[VR_LIGHTING_GTAO], sizeof(rows[0]),
+		"CONTACT AO (GTAO)  < %s >", gGtao ? "ON" : "OFF");
+#endif
 	if(gRcasSharpening == 0)
 		snprintf(rows[VR_LIGHTING_RCAS_SHARPENING], sizeof(rows[0]),
 			"RCAS SHARPENING  < OFF >");
@@ -439,7 +455,7 @@ DrawQuestLightingPage(void)
 		"ANISOTROPIC FILTER  < %dX >", gMaxAnisotropy);
 	strcpy(rows[VR_LIGHTING_BACK], "BACK TO GRAPHICS");
 	for(int item = 0; item < VR_LIGHTING_ITEM_COUNT; item++)
-		DrawFullVrMenuRow(rows[item], 148+item*28, 2,
+		DrawFullVrMenuRow(rows[item], 144+item*26, 2,
 			item == gVrLightingSelection, true, false);
 	DrawVrMenuText("INTENSITY TAMES NEON-DENSE STREETS LIKE OCEAN DRIVE",
 		VR_MENU_WIDTH/2, 620, 2, 210, 190, 145);

@@ -4,6 +4,9 @@
 #include "XrMath.h"
 #include "XrReferenceSpacePolicy.h"
 #include "VrControllerProfiles.h"
+#include "VrDynamicResolution.h"
+#include "VrEyeGaze.h"
+#include "VrLateLatch.h"
 #include "TheaterAnchor.h"
 #include "VulkanPolicy.h"
 #include "LegacyColour.h"
@@ -163,6 +166,51 @@ struct State
 	bool hasEyeTrackedFoveationExt = false;
 	bool eyeTrackedFoveationSupported = false;
 	bool eyeTrackedFoveationEnabled = true;
+	bool hasEyeGazeExt = false;
+	bool eyeGazeSupported = false;
+	XrAction eyeGazeAction = XR_NULL_HANDLE;
+	XrSpace eyeGazeSpace = XR_NULL_HANDLE;
+	float smoothedEyeGazeUv[2][2] = { { 0.5f, 0.5f }, { 0.5f, 0.5f } };
+	bool hasSmoothedEyeGaze = false;
+	bool hasUserPresenceExt = false;
+	bool userPresenceSupported = false;
+	bool userPresent = true;
+	bool hasViveFocus3Ext = false;
+	uint32_t maxLayerCount = 8;
+
+	// Pose late-latching state (updated per immersive frame).
+	bool lateLatchEnabled = true;
+	bool inImmersiveFrame = false;
+	bool framePoseLatched = false;
+	XrSpace frameSubmitSpace = XR_NULL_HANDLE;
+	XrView frameInitialViews[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+	XrView frameLatchedViews[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+	float frameIm2dDistance = 2.0f;
+	float frameViewWindowX = 0.6f;
+	float frameViewWindowY = 0.6f;
+
+	// Dynamic Resolution Scaling (imageRect sub-rect).
+	bool drsEnabled = false;
+	VrDynamicResolution::State drsState;
+	uint32_t activeRenderWidth = 0;
+	uint32_t activeRenderHeight = 0;
+
+	// Dedicated OpenXR compositor quad for crisp LovePad 2001 text screens.
+	bool pdaCompositorLayerEnabled = true;
+	XrSwapchain pdaSwapchain = XR_NULL_HANDLE;
+	std::vector<VkImage> pdaImages;
+	int pdaSwapWidth = 0, pdaSwapHeight = 0;
+	VkBuffer pdaStaging = VK_NULL_HANDLE;
+	VkDeviceMemory pdaStagingMemory = VK_NULL_HANDLE;
+	void *pdaStagingMapped = nullptr;
+	VkCommandBuffer pdaCommand = VK_NULL_HANDLE;
+	VkFence pdaFence = VK_NULL_HANDLE;
+	bool pdaSubmissionPending = false;
+	bool pdaVisible = false;
+	XrPosef pdaPose = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
+	float pdaWidthMeters = 0.16f;
+	float pdaHeightMeters = 0.10f;
+	bool pdaSwapchainFailed = false;
 	bool fragmentDensityMapEnabled = false;
 	bool fragmentDensityMapDynamicEnabled = false;
 	bool fragmentShadingRateEnabled = false;
@@ -227,6 +275,9 @@ struct State
 	VkImageView currentSpaceWarpDepthView = VK_NULL_HANDLE;
 	uint32_t queueFamily = 0;
 	VkQueue queue = VK_NULL_HANDLE;
+	uint32_t transferQueueFamily = 0;
+	VkQueue transferQueue = VK_NULL_HANDLE;
+	bool hasDedicatedTransferQueue = false;
 
 	VkCommandPool commandPool = VK_NULL_HANDLE;
 	VkRenderPass renderPass = VK_NULL_HANDLE;

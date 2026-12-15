@@ -31,7 +31,9 @@ layout(std140, set = 0, binding = 3) uniform MotionData {
 	vec4 comfortParams;
 } temporal;
 layout(set = 0, binding = 4) uniform sampler2DArray sceneHistory;
-layout(set=0,binding=5) uniform sampler2D dropletMask;
+layout(set = 0, binding = 5) uniform sampler2D dropletMask;
+layout(set = 0, binding = 6) uniform sampler2DArray bloomTexture;
+layout(set = 0, binding = 7) uniform sampler2DArray gtaoTexture;
 
 layout(push_constant) uniform PostFxConstants
 {
@@ -108,10 +110,12 @@ vec2 OutputSize()
 
 mediump vec3 SampleColour(vec2 uv)
 {
-	vec2 halfTexel = 0.5 / ImageSize();
-	return texture(sceneColour,
-	               vec3(clamp(uv, halfTexel, vec2(1.0) - halfTexel),
-	                    float(gl_ViewIndex))).rgb;
+	vec2 activeSize = ImageSize();
+	vec2 texSize = max(vec2(textureSize(sceneColour, 0).xy), vec2(1.0));
+	vec2 uvScale = activeSize / texSize;
+	vec2 halfTexel = 0.5 / texSize;
+	vec2 scaledUv = clamp(uv * uvScale, halfTexel, uvScale - halfTexel);
+	return texture(sceneColour, vec3(scaledUv, float(gl_ViewIndex))).rgb;
 }
 
 #if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
@@ -262,19 +266,28 @@ mediump vec3 ApplyRcas(vec2 uv, mediump vec3 centre)
 	return clamp(sharp, vec3(0.0), vec3(1.0));
 }
 
-// Optional PCVR HDR bloom halo + soft ACES filmic tonemapping.
-// Driven by temporal.dropParams.w > 0.5 (0.0 on default SDR targets -> zero cost).
+// Optional PCVR HDR bloom (5-mip dual-filter Kawase pyramid when comfortParams.z > 0.5,
+// else compact 5-tap fallback) + soft ACES filmic tonemapping + optional half-res GTAO.
 mediump vec3 ApplyHdrBloomAndTonemap(vec2 uv, mediump vec3 colour)
 {
+	if(temporal.comfortParams.w > 0.001){
+		mediump float ao = textureLod(gtaoTexture, vec3(uv, float(gl_ViewIndex)), 0.0).r;
+		colour *= mix(1.0, ao, clamp(temporal.comfortParams.w, 0.0, 0.85));
+	}
 	if(temporal.dropParams.w <= 0.5)
 		return colour;
-	vec2 stepPx = 2.0 / ImageSize();
-	mediump vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
-	mediump vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
-	mediump vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
-	mediump vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
-	mediump vec3 bc = max(colour - vec3(1.0), vec3(0.0));
-	mediump vec3 bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.35;
+	mediump vec3 bloom;
+	if(temporal.comfortParams.z > 0.5){
+		bloom = textureLod(bloomTexture, vec3(uv, float(gl_ViewIndex)), 0.0).rgb * 0.45;
+	}else{
+		vec2 stepPx = 2.0 / ImageSize();
+		mediump vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
+		mediump vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
+		mediump vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
+		mediump vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
+		mediump vec3 bc = max(colour - vec3(1.0), vec3(0.0));
+		bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.35;
+	}
 	mediump vec3 x = max(colour + bloom, vec3(0.0));
 	// Soft ACES filmic curve preserving SDR mid-tones while rolling off HDR highlights.
 	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);

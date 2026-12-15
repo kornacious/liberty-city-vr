@@ -9,9 +9,14 @@
 #include <math.h>
 #include <chrono>
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "../rwbase.h"
 #include "../rwerror.h"
@@ -1408,6 +1413,9 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	                 batch->payload.data(),batch->generation,elements,push,gInstanceOwner,atomic,
 	                 available==1 && duplicates!=0,baseLayer.pageIndex,textures[0].samplerKey,
 	                 available==1 && baseLayer.adjacentAdmitted});
+	if(gvk.sunShadowsEnabled)
+		recordSunShadowCasterArray(batch->buffer, batch->buffer, batch->indexOffset,
+		                           elements, 0, push.model, 0);
 	if(available>1) gStaticArrayStats.duplicateMergedLayers+=duplicates;
 	++gStaticArrayStats.batches;
 	if(available<count) ++gStaticArrayStats.shortenedBatches;
@@ -1582,6 +1590,9 @@ static unsigned drawStaticArrayDualBatch(const Geometry *geometry,InstanceDataHe
 	vkCmdPushConstants(command,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);
 	profileArrayDraw(elements,gInstanceOwner);
 	vkCmdDrawIndexed(command,elements,1,0,0,0);
+	if(gvk.sunShadowsEnabled)
+		recordSunShadowCasterArray(batch->buffer, batch->buffer, batch->indexOffset,
+		                           elements, 0, push.model, 1);
 
 	gStaticArrayStats.duplicateMergedLayers+=duplicates;
 	++gStaticArrayStats.batches;
@@ -1856,6 +1867,8 @@ render(rw::ObjPipeline *rwpipe, Atomic *atomic)
 
 } // namespace
 
+static void cancelPendingAutoLod(const InstanceDataHeader *header);
+
 void
 freeInstanceData(Geometry *geometry)
 {
@@ -1864,6 +1877,7 @@ freeInstanceData(Geometry *geometry)
 		return;
 	InstanceDataHeader *header = (InstanceDataHeader*)geometry->instData;
 	geometry->instData = nil;
+	cancelPendingAutoLod(header);
 	forgetStaticArrayGeometry(header);
 
 	if(gvk.device != VK_NULL_HANDLE){
@@ -1889,6 +1903,7 @@ void
 defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	if(reinstance){
+		cancelPendingAutoLod(header);
 		forgetStaticArrayGeometry(header);
 		destroyStaticBuffer(header->lodIbo, header->lodIboMemory);
 		header->autoLodState = 0;
@@ -3372,10 +3387,22 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             (gsSplit&&!vehicleSplit?DrawProfile::Ps2:0) |
             (vehicleSplit?DrawProfile::Vehicle:0) |
             (boneOffset?DrawProfile::Skin:0);
-		if(gvk.sunShadowsEnabled && shader == SHADER_WORLD && boneOffset == nil &&
-		   opaqueDraw && !mirrorOnly){
-			recordSunShadowCaster(header->vbo, drawIbo, drawIndices,
-			                      drawFirstIndex, push.model);
+		if(gvk.sunShadowsEnabled && !mirrorOnly){
+			if(shader == SHADER_WORLD && boneOffset == nil){
+				if(opaqueDraw){
+					recordSunShadowCaster(header->vbo, drawIbo, drawIndices,
+					                      drawFirstIndex, push.model);
+				}else if(cutoutDraw && textureSet != VK_NULL_HANDLE){
+					const float32 aRef = fabsf(push.surfaceProps[3]) > 0.01f
+						? fabsf(push.surfaceProps[3]) : 0.35f;
+					recordSunShadowCasterCutout(header->vbo, worldAttribOffset,
+					                            drawIbo, drawIndices, drawFirstIndex,
+					                            push.model, textureSet, aRef);
+				}
+			}else if(shader == SHADER_SKIN && boneOffset != nil && (opaqueDraw || cutoutDraw)){
+				recordSunShadowCasterSkinned(header->vbo, drawIbo, drawIndices,
+				                             drawFirstIndex, push.model, *boneOffset);
+			}
 		}
 		const bool instanceEligible = opaqueDraw || cutoutDraw;
 		const bool bufferDraw=bufferStatic && !drawNeedsNeoFragment && material && !MatFX::get(material) &&
@@ -3485,6 +3512,250 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	if(measureBindings) gAtomicSubmissionStats.Add(bindings.stats);
 }
 
+namespace {
+
+struct AutoLodMeshRange {
+	uint32 offset;
+	uint32 numIndex;
+};
+
+struct AutoLodJob {
+	InstanceDataHeader *header = nullptr;
+	bool foliageMode = false;
+	float diagSq = 0.0f;
+	uint32 vertexCount = 0;
+	std::vector<float> positions; // tightly packed xyz (3 floats/vert)
+	std::vector<float> uvs;       // tightly packed uv (2 floats/vert)
+	std::vector<uint16> indices;
+	std::vector<AutoLodMeshRange> meshes;
+};
+
+struct AutoLodMeshResult {
+	uint32 lod1Offset = 0;
+	uint32 lod1NumIndex = 0;
+	uint32 lod2Offset = 0;
+	uint32 lod2NumIndex = 0;
+};
+
+struct AutoLodResult {
+	InstanceDataHeader *header = nullptr;
+	std::vector<uint16> lodIndices;
+	std::vector<AutoLodMeshResult> meshResults;
+};
+
+struct AutoLodPool {
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::deque<AutoLodJob> jobs;
+	std::deque<AutoLodResult> results;
+	std::unordered_set<const InstanceDataHeader *> liveHeaders;
+	std::vector<std::thread> workers;
+	bool running = false;
+	bool stopping = false;
+
+	void ensureStartedLocked()
+	{
+		if(running) return;
+		stopping = false;
+		running = true;
+		const int count = 2;
+		workers.reserve(count);
+		for(int i = 0; i < count; ++i)
+			workers.emplace_back(&AutoLodPool::workerMain, this);
+	}
+
+	void workerMain()
+	{
+		for(;;){
+			AutoLodJob job;
+			{
+				std::unique_lock<std::mutex> lock(mutex);
+				cv.wait(lock, [&]{ return stopping || !jobs.empty(); });
+				if(stopping && jobs.empty())
+					return;
+				job = std::move(jobs.front());
+				jobs.pop_front();
+				if(liveHeaders.find(job.header) == liveHeaders.end())
+					continue;
+			}
+
+			AutoLodResult res;
+			res.header = job.header;
+			res.meshResults.resize(job.meshes.size());
+
+			if(!job.foliageMode){
+				MeshOptimize::SimplifyInput input;
+				input.positions = job.positions.data();
+				input.posStrideFloats = 3u;
+				input.uvs = job.uvs.data();
+				input.uvStrideFloats = 2u;
+				input.vertexCount = job.vertexCount;
+				std::vector<uint16> simplified;
+				for(size_t m = 0; m < job.meshes.size(); ++m){
+					const auto &mr = job.meshes[m];
+					if(mr.numIndex < MeshOptimize::kAutoLodMinMeshIndices ||
+					   (mr.numIndex % 3) != 0 || (mr.offset % 2) != 0 ||
+					   mr.offset / 2 + mr.numIndex > job.indices.size())
+						continue;
+					const uint16 *srcIdx = job.indices.data() + mr.offset / 2;
+					const uint32 lod1Target = ((mr.numIndex * 45u / 100u) / 3u) * 3u;
+					if(lod1Target >= 12 &&
+					   MeshOptimize::SimplifyIndexedMeshQem(input, srcIdx, mr.numIndex,
+					                                        lod1Target, 0.0004f * job.diagSq, simplified) &&
+					   simplified.size() <= size_t(mr.numIndex) * 85u / 100u){
+						res.meshResults[m].lod1Offset = uint32(res.lodIndices.size() * sizeof(uint16));
+						res.meshResults[m].lod1NumIndex = uint32(simplified.size());
+						res.lodIndices.insert(res.lodIndices.end(), simplified.begin(), simplified.end());
+					}
+					const uint32 lod2Target = ((mr.numIndex * 22u / 100u) / 3u) * 3u;
+					const uint32 lod2Cap = res.meshResults[m].lod1NumIndex ?
+						(res.meshResults[m].lod1NumIndex * 85u / 100u) : (mr.numIndex * 70u / 100u);
+					if(lod2Target >= 9 &&
+					   MeshOptimize::SimplifyIndexedMeshQem(input, srcIdx, mr.numIndex,
+					                                        lod2Target, 0.0025f * job.diagSq, simplified) &&
+					   simplified.size() <= lod2Cap){
+						res.meshResults[m].lod2Offset = uint32(res.lodIndices.size() * sizeof(uint16));
+						res.meshResults[m].lod2NumIndex = uint32(simplified.size());
+						res.lodIndices.insert(res.lodIndices.end(), simplified.begin(), simplified.end());
+					}
+				}
+			}else{
+				std::vector<uint16> reduced;
+				for(size_t m = 0; m < job.meshes.size(); ++m){
+					const auto &mr = job.meshes[m];
+					if(mr.numIndex < FoliageImpostor::kMinFoliageDecimateIndices ||
+					   (mr.numIndex % 3) != 0 || (mr.offset % 2) != 0 ||
+					   mr.offset / 2 + mr.numIndex > job.indices.size())
+						continue;
+					if(FoliageImpostor::BuildDistantFoliageIndices(
+						job.positions.data(), 3u,
+						job.indices.data() + mr.offset / 2, mr.numIndex,
+						job.vertexCount, reduced)){
+						MeshOptimize::OptimizeVertexCacheForsyth(
+							reduced.data(), uint32(reduced.size()), job.vertexCount);
+						res.meshResults[m].lod1Offset = uint32(res.lodIndices.size() * sizeof(uint16));
+						res.meshResults[m].lod1NumIndex = uint32(reduced.size());
+						res.lodIndices.insert(res.lodIndices.end(), reduced.begin(), reduced.end());
+					}
+				}
+			}
+
+			std::lock_guard<std::mutex> lock(mutex);
+			if(liveHeaders.find(res.header) != liveHeaders.end())
+				results.push_back(std::move(res));
+		}
+	}
+};
+
+AutoLodPool gAutoLodPool;
+
+void enqueueAutoLodSnapshot(InstanceDataHeader *header, bool foliageMode, float diagSq)
+{
+	AutoLodJob job;
+	job.header = header;
+	job.foliageMode = foliageMode;
+	job.diagSq = diagSq;
+	job.vertexCount = header->totalNumVertex;
+	job.positions.resize(size_t(header->totalNumVertex) * 3u);
+	if(!foliageMode)
+		job.uvs.resize(size_t(header->totalNumVertex) * 2u);
+	const auto *verts = reinterpret_cast<const WorldVertex *>(header->vertexBuffer);
+	for(uint32 v = 0; v < header->totalNumVertex; ++v){
+		job.positions[v * 3 + 0] = verts[v].position[0];
+		job.positions[v * 3 + 1] = verts[v].position[1];
+		job.positions[v * 3 + 2] = verts[v].position[2];
+		if(!foliageMode){
+			job.uvs[v * 2 + 0] = verts[v].texCoord[0];
+			job.uvs[v * 2 + 1] = verts[v].texCoord[1];
+		}
+	}
+	job.indices.assign(header->indexBuffer, header->indexBuffer + header->totalNumIndex);
+	job.meshes.resize(header->numMeshes);
+	for(uint32 m = 0; m < header->numMeshes; ++m)
+		job.meshes[m] = { header->inst[m].offset, header->inst[m].numIndex };
+
+	header->autoLodState = 2; // async in-flight
+	std::lock_guard<std::mutex> lock(gAutoLodPool.mutex);
+	gAutoLodPool.ensureStartedLocked();
+	gAutoLodPool.liveHeaders.insert(header);
+	gAutoLodPool.jobs.push_back(std::move(job));
+	gAutoLodPool.cv.notify_one();
+}
+
+} // namespace
+
+static void
+cancelPendingAutoLod(const InstanceDataHeader *header)
+{
+	if(!header) return;
+	std::lock_guard<std::mutex> lock(gAutoLodPool.mutex);
+	gAutoLodPool.liveHeaders.erase(header);
+}
+
+void
+drainFinishedAutoLods(void)
+{
+	constexpr int kMaxUploadsPerFrame = 4;
+	for(int uploaded = 0; uploaded < kMaxUploadsPerFrame; ++uploaded){
+		AutoLodResult res;
+		bool valid = false;
+		{
+			std::lock_guard<std::mutex> lock(gAutoLodPool.mutex);
+			while(!gAutoLodPool.results.empty()){
+				res = std::move(gAutoLodPool.results.front());
+				gAutoLodPool.results.pop_front();
+				if(gAutoLodPool.liveHeaders.erase(res.header) > 0){
+					valid = true;
+					break;
+				}
+			}
+		}
+		if(!valid) break;
+		InstanceDataHeader *header = res.header;
+		if(!header || header->autoLodState != 2) continue;
+		if(!res.lodIndices.empty() &&
+		   res.meshResults.size() == header->numMeshes &&
+		   uploadStaticBuffer(res.lodIndices.data(),
+		                      VkDeviceSize(res.lodIndices.size() * sizeof(uint16)),
+		                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		                      &header->lodIbo, &header->lodIboMemory)){
+			for(uint32 m = 0; m < header->numMeshes; ++m){
+				header->inst[m].lod1Offset   = res.meshResults[m].lod1Offset;
+				header->inst[m].lod1NumIndex = res.meshResults[m].lod1NumIndex;
+				header->inst[m].lod2Offset   = res.meshResults[m].lod2Offset;
+				header->inst[m].lod2NumIndex = res.meshResults[m].lod2NumIndex;
+			}
+			header->autoLodState = 1;
+		}else{
+			for(uint32 m = 0; m < header->numMeshes; ++m){
+				header->inst[m].lod1Offset = header->inst[m].lod1NumIndex = 0;
+				header->inst[m].lod2Offset = header->inst[m].lod2NumIndex = 0;
+			}
+			header->autoLodState = -1;
+		}
+	}
+}
+
+void
+shutdownAutoLodWorkers(void)
+{
+	std::vector<std::thread> toJoin;
+	{
+		std::lock_guard<std::mutex> lock(gAutoLodPool.mutex);
+		if(!gAutoLodPool.running) return;
+		gAutoLodPool.stopping = true;
+		gAutoLodPool.jobs.clear();
+		gAutoLodPool.results.clear();
+		gAutoLodPool.liveHeaders.clear();
+		toJoin.swap(gAutoLodPool.workers);
+		gAutoLodPool.running = false;
+	}
+	gAutoLodPool.cv.notify_all();
+	for(auto &t : toJoin){
+		if(t.joinable()) t.join();
+	}
+}
+
 static void
 ensureAutoLodIndices(InstanceDataHeader *header)
 {
@@ -3499,16 +3770,6 @@ ensureAutoLodIndices(InstanceDataHeader *header)
 		header->autoLodState = -1;
 		return;
 	}
-	++gAutoLodBuildsThisFrame;
-	static_assert(sizeof(WorldVertex) % sizeof(float) == 0, "WorldVertex float stride");
-	const auto *verts = reinterpret_cast<const WorldVertex *>(header->vertexBuffer);
-	MeshOptimize::SimplifyInput input;
-	input.positions = &verts[0].position[0];
-	input.posStrideFloats = uint32_t(sizeof(WorldVertex) / sizeof(float));
-	input.uvs = &verts[0].texCoord[0];
-	input.uvStrideFloats = uint32_t(sizeof(WorldVertex) / sizeof(float));
-	input.vertexCount = header->totalNumVertex;
-
 	const float dx = header->orderMax[0] - header->orderMin[0];
 	const float dy = header->orderMax[1] - header->orderMin[1];
 	const float dz = header->orderMax[2] - header->orderMin[2];
@@ -3517,52 +3778,8 @@ ensureAutoLodIndices(InstanceDataHeader *header)
 		header->autoLodState = -1;
 		return;
 	}
-
-	std::vector<uint16> lodIndices;
-	std::vector<uint16> simplified;
-	for(uint32 m = 0; m < header->numMeshes; ++m){
-		InstanceData &inst = header->inst[m];
-		inst.lod1Offset = inst.lod1NumIndex = 0;
-		inst.lod2Offset = inst.lod2NumIndex = 0;
-		if(inst.numIndex < MeshOptimize::kAutoLodMinMeshIndices ||
-		   (inst.numIndex % 3) != 0 || (inst.offset % 2) != 0 ||
-		   inst.offset / 2 + inst.numIndex > header->totalNumIndex)
-			continue;
-		const uint16 *srcIdx = header->indexBuffer + inst.offset / 2;
-		const uint32 lod1Target = ((inst.numIndex * 45u / 100u) / 3u) * 3u;
-		if(lod1Target >= 12 &&
-		   MeshOptimize::SimplifyIndexedMeshQem(input, srcIdx, inst.numIndex,
-		                                        lod1Target, 0.0004f * diagSq, simplified) &&
-		   simplified.size() <= size_t(inst.numIndex) * 85u / 100u){
-			inst.lod1Offset = uint32(lodIndices.size() * sizeof(uint16));
-			inst.lod1NumIndex = uint32(simplified.size());
-			lodIndices.insert(lodIndices.end(), simplified.begin(), simplified.end());
-		}
-		const uint32 lod2Target = ((inst.numIndex * 22u / 100u) / 3u) * 3u;
-		const uint32 lod2Cap = inst.lod1NumIndex ?
-			(inst.lod1NumIndex * 85u / 100u) : (inst.numIndex * 70u / 100u);
-		if(lod2Target >= 9 &&
-		   MeshOptimize::SimplifyIndexedMeshQem(input, srcIdx, inst.numIndex,
-		                                        lod2Target, 0.0025f * diagSq, simplified) &&
-		   simplified.size() <= lod2Cap){
-			inst.lod2Offset = uint32(lodIndices.size() * sizeof(uint16));
-			inst.lod2NumIndex = uint32(simplified.size());
-			lodIndices.insert(lodIndices.end(), simplified.begin(), simplified.end());
-		}
-	}
-
-	if(!lodIndices.empty() &&
-	   uploadStaticBuffer(lodIndices.data(), VkDeviceSize(lodIndices.size() * sizeof(uint16)),
-	                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-	                      &header->lodIbo, &header->lodIboMemory)){
-		header->autoLodState = 1;
-	}else{
-		for(uint32 m = 0; m < header->numMeshes; ++m){
-			header->inst[m].lod1Offset = header->inst[m].lod1NumIndex = 0;
-			header->inst[m].lod2Offset = header->inst[m].lod2NumIndex = 0;
-		}
-		header->autoLodState = -1;
-	}
+	++gAutoLodBuildsThisFrame;
+	enqueueAutoLodSnapshot(header, false, diagSq);
 }
 
 static void
@@ -3580,42 +3797,7 @@ ensureFoliageDistanceIndices(InstanceDataHeader *header)
 		return;
 	}
 	++gAutoLodBuildsThisFrame;
-	static_assert(sizeof(WorldVertex) % sizeof(float) == 0, "WorldVertex float stride");
-	const auto *verts = reinterpret_cast<const WorldVertex *>(header->vertexBuffer);
-	const uint32 posStride = uint32(sizeof(WorldVertex) / sizeof(float));
-
-	std::vector<uint16> lodIndices;
-	std::vector<uint16> reduced;
-	for(uint32 m = 0; m < header->numMeshes; ++m){
-		InstanceData &inst = header->inst[m];
-		inst.lod1Offset = inst.lod1NumIndex = 0;
-		inst.lod2Offset = inst.lod2NumIndex = 0;
-		if(inst.numIndex < FoliageImpostor::kMinFoliageDecimateIndices ||
-		   (inst.numIndex % 3) != 0 || (inst.offset % 2) != 0 ||
-		   inst.offset / 2 + inst.numIndex > header->totalNumIndex)
-			continue;
-		if(FoliageImpostor::BuildDistantFoliageIndices(
-			&verts[0].position[0], posStride,
-			header->indexBuffer + inst.offset / 2, inst.numIndex,
-			header->totalNumVertex, reduced)){
-			MeshOptimize::OptimizeVertexCacheForsyth(
-				reduced.data(), uint32(reduced.size()), header->totalNumVertex);
-			inst.lod1Offset = uint32(lodIndices.size() * sizeof(uint16));
-			inst.lod1NumIndex = uint32(reduced.size());
-			lodIndices.insert(lodIndices.end(), reduced.begin(), reduced.end());
-		}
-	}
-
-	if(!lodIndices.empty() &&
-	   uploadStaticBuffer(lodIndices.data(), VkDeviceSize(lodIndices.size() * sizeof(uint16)),
-	                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-	                      &header->lodIbo, &header->lodIboMemory)){
-		header->autoLodState = 1;
-	}else{
-		for(uint32 m = 0; m < header->numMeshes; ++m)
-			header->inst[m].lod1Offset = header->inst[m].lod1NumIndex = 0;
-		header->autoLodState = -1;
-	}
+	enqueueAutoLodSnapshot(header, true, 0.0f);
 }
 
 static bool isNamedLodModel(const char *name)

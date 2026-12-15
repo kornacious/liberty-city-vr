@@ -2,18 +2,13 @@
 #extension GL_EXT_multiview : require
 
 // 360-degree VR horizon sky dome gradient replacing flat solid clearColour.
-// Reconstructs the play-space view ray per eye via invViewProj[gl_ViewIndex]
-// at two finite depths (0.0 and 0.5, safe under infinite-far projections) and
-// blends zenith -> horizon -> nadir with a subtle directional sun halo.
-
+// Interpolates projective near/far world points from rw_sky.vert (automatically
+// tracking late-latched SceneData::viewProj with zero per-fragment matrix inverse).
 #define RW_STATIC_ARRAY_CROSS 1
 #include "rw_common.glsl"
 
-layout(push_constant) uniform SkyPushConstants {
-	mat4 invViewProj[2];
-} skyPush;
-
-layout(location = 0) in vec2 fragNdc;
+layout(location = 0) in vec4 fragNear;
+layout(location = 1) in vec4 fragFar;
 
 layout(location = 0) out mediump vec4 outColour;
 layout(location = 1) out mediump vec2 outDynamicMotion;
@@ -30,11 +25,8 @@ mediump vec3 UnpackSunColour(float packed)
 
 void main()
 {
-	mat4 invVp = skyPush.invViewProj[gl_ViewIndex];
-	vec4 pNear = invVp * vec4(fragNdc, 0.0, 1.0);
-	vec4 pFar  = invVp * vec4(fragNdc, 0.5, 1.0);
-	vec3 nearPos = pNear.xyz / (abs(pNear.w) > 1e-5 ? pNear.w : 1.0);
-	vec3 farPos  = pFar.xyz  / (abs(pFar.w)  > 1e-5 ? pFar.w  : 1.0);
+	vec3 nearPos = fragNear.xyz / (abs(fragNear.w) > 1e-5 ? fragNear.w : 1.0);
+	vec3 farPos  = fragFar.xyz  / (abs(fragFar.w)  > 1e-5 ? fragFar.w  : 1.0);
 	mediump vec3 dir = normalize(farPos - nearPos);
 
 	mediump vec3 zenith  = scene.skyColour.rgb;

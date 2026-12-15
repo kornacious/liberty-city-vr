@@ -722,7 +722,7 @@ VrApplyPadBindings(CControllerState *state, const PadInput &input,
 			else if(source == VR_PAD_SOURCE_Y) effectiveSource = VR_PAD_SOURCE_B;
 		}
 		const int target = useCustomBindings ?
-			VrPadBinding(source) : VrPadBindingDefault(effectiveSource);
+			VrPadBindingForContext(source, !onFoot) : VrPadBindingDefault(effectiveSource);
 		if(target == VR_PAD_TARGET_PAUSE_MENU)
 			continue;
 		int16 *field = PadTargetField(state, target);
@@ -3135,6 +3135,9 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 	backendParams.maxSamplerAnisotropy = context.maxSamplerAnisotropy;
 	backendParams.queue = context.queue;
 	backendParams.queueFamilyIndex = context.queueFamilyIndex;
+	backendParams.transferQueue = context.transferQueue;
+	backendParams.transferQueueFamilyIndex = context.transferQueueFamilyIndex;
+	backendParams.hasDedicatedTransferQueue = context.hasDedicatedTransferQueue ? 1 : 0;
 	backendParams.width = context.width;
 	backendParams.height = context.height;
 	backendParams.renderScaleEffectivePercent =
@@ -3333,6 +3336,26 @@ Step(void)
 {
 	if(!gForegroundApp || !gRwInitialised)
 		return;
+
+	// Auto-pause active gameplay when the headset is removed (XR_EXT_user_presence)
+	// or loses OpenXR input focus (system overlay / dashboard).
+	{
+		static bool gAutoPausedByPresence = false;
+		const bool gameplayActive = (gGameState == GS_PLAYING_GAME) &&
+			!FrontEndMenuManager.m_bMenuActive && !TheCamera.m_WideScreenOn;
+		const bool shouldPauseForAbsence =
+			gameplayActive && (!xrvk::isUserPresent() || !xrvk::isSessionFocused());
+		if(shouldPauseForAbsence){
+			if(!CTimer::GetIsCodePaused()){
+				CTimer::SetCodePause(true);
+				gAutoPausedByPresence = true;
+			}
+		}else if(gAutoPausedByPresence){
+			CTimer::SetCodePause(false);
+			gAutoPausedByPresence = false;
+		}
+	}
+
 	EnforceQuestTextureBudget();
 	// Whatever the mip worker finished since the last frame.
 	rw::vulkan::uploadFinishedMips();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -8,9 +9,10 @@
 #include <thread>
 #include <vector>
 
-// One worker, as in the POSIX backend. Every queue/channel transition and
-// completion predicate uses the same mutex. Completion before Sync starts is
-// remembered by pending=false; completion during Sync cannot miss its waiter.
+// Multi-worker async I/O queue (2-4 workers by default). Every queue/channel
+// transition and completion predicate uses the same mutex. Completion before
+// Sync starts is remembered by pending=false; completion during Sync cannot
+// miss its waiter. Each channel executes at most one in-flight read at a time.
 namespace queststream {
 class Queue {
 public:
@@ -21,14 +23,35 @@ public:
 	Queue &operator=(const Queue &) = delete;
 	~Queue() { Stop(); }
 
-	void Start(int count, Reader reader, void *context = nullptr)
+	static int DefaultWorkerCount()
+	{
+#ifdef __ANDROID__
+		return 2;
+#else
+		const unsigned hw = std::thread::hardware_concurrency();
+		if(hw <= 2u) return 2;
+		return static_cast<int>((std::min)(4u, (std::max)(2u, hw / 2u)));
+#endif
+	}
+
+	void Start(int count, Reader reader, void *context = nullptr, int workerCount = 0)
 	{
 		Stop();
 		channels.resize(count);
 		read = reader;
 		readContext = context;
 		stopping = false;
-		worker = std::thread(&Queue::Run, this);
+		const int numWorkers = workerCount > 0
+			? std::clamp(workerCount, 1, 8)
+			: DefaultWorkerCount();
+		workers.reserve(static_cast<size_t>(numWorkers));
+		for(int i = 0; i < numWorkers; ++i)
+			workers.emplace_back(&Queue::Run, this);
+	}
+
+	int WorkerCount() const
+	{
+		return static_cast<int>(workers.size());
 	}
 
 	void Stop()
@@ -37,10 +60,13 @@ public:
 			std::lock_guard<std::mutex> lock(mutex);
 			stopping = true;
 		}
-		work.notify_one();
-		if(worker.joinable()) worker.join();
-		// The worker drains all requests before exiting, so buffers and image
-		// descriptors can safely be released after Stop returns.
+		work.notify_all();
+		for(auto &w : workers){
+			if(w.joinable()) w.join();
+		}
+		workers.clear();
+		// All workers drain pending requests before exiting, so buffers and
+		// image descriptors can safely be released after Stop returns.
 		channels.clear();
 		requests.clear();
 	}
@@ -121,7 +147,7 @@ private:
 	std::condition_variable work, done;
 	std::vector<Channel> channels;
 	std::deque<int> requests;
-	std::thread worker;
+	std::vector<std::thread> workers;
 	Reader read = nullptr;
 	void *readContext = nullptr;
 	bool stopping = true;

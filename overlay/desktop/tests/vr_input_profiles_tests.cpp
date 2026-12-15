@@ -56,7 +56,11 @@ int main()
 		bool known = false;
 		CHECK(DetectControllerFromPath("/interaction_profiles/oculus/touch_controller", &known) == CONTROLLER_QUEST_TOUCH && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/meta/touch_controller_plus", &known) == CONTROLLER_QUEST_TOUCH && known);
-		CHECK(DetectControllerFromPath("/interaction_profiles/facebook/touch_controller_pro", &known) == CONTROLLER_QUEST_TOUCH && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/facebook/touch_controller_pro", &known) == CONTROLLER_QUEST_TOUCH_PRO && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/htc/vive_focus3_controller", &known) == CONTROLLER_VIVE_FOCUS3 && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/hp/mixed_reality_controller", &known) == CONTROLLER_WMR && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/microsoft/motion_controller", &known) == CONTROLLER_WMR && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/htc/vive_controller", &known) == CONTROLLER_VIVE_WAND && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/valve/index_controller", &known) == CONTROLLER_VALVE_INDEX && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/bytedance/pico4_controller", &known) == CONTROLLER_PICO_4 && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/bytedance/pico_neo3_controller", &known) == CONTROLLER_PICO_4 && known);
@@ -134,8 +138,12 @@ int main()
 		CHECK(store.SetGripForceGate(CONTROLLER_VALVE_INDEX, false));
 		CHECK(store.SetGripThresholdPercent(CONTROLLER_VALVE_INDEX, 65));
 		CHECK(store.SetStickCrouch(CONTROLLER_VALVE_INDEX, true));
-		// Trigger remapping must remain forbidden
-		CHECK(!store.SetBinding(CONTROLLER_VALVE_INDEX, INPUT_LEFT_TRIGGER, ACTION_CIRCLE));
+		// Trigger remapping is now unlocked across supported controllers
+		CHECK(store.SetBinding(CONTROLLER_VALVE_INDEX, INPUT_LEFT_TRIGGER, ACTION_CIRCLE));
+		// Independent vehicle binding overrides without clobbering on-foot binding
+		CHECK(store.SetVehicleBinding(CONTROLLER_VALVE_INDEX, INPUT_LEFT_TRIGGER, ACTION_R1));
+		CHECK(GetEffectiveBinding(store.ActiveProfile(CONTROLLER_VALVE_INDEX), INPUT_LEFT_TRIGGER, false) == ACTION_CIRCLE);
+		CHECK(GetEffectiveBinding(store.ActiveProfile(CONTROLLER_VALVE_INDEX), INPUT_LEFT_TRIGGER, true) == ACTION_R1);
 
 		const int idx2 = store.CreateProfileFromDefault(CONTROLLER_VALVE_INDEX);
 		CHECK(idx2 == 2);
@@ -151,6 +159,9 @@ int main()
 		CHECK(p1.name == "CUSTOM 1");
 		CHECK(!p1.isDefault);
 		CHECK(p1.bindings[INPUT_RIGHT_TRACKPAD_CLICK] == ACTION_SQUARE);
+		CHECK(p1.bindings[INPUT_LEFT_TRIGGER] == ACTION_CIRCLE);
+		CHECK(p1.hasCustomVehicleBindings);
+		CHECK(p1.vehicleBindings[INPUT_LEFT_TRIGGER] == ACTION_R1);
 		CHECK(!p1.gripForceGate);
 		CHECK(p1.gripThresholdPercent == 65);
 		CHECK(p1.stickCrouch);

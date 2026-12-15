@@ -886,12 +886,38 @@ inline void Render(uint8_t *rgba, int bufW, int bufH,
 		detail::DrawValveIndexPair(c, pal, leftCx, rightCx, sketchCy, unit, leftA, rightA);
 		break;
 	case VrControllerProfiles::CONTROLLER_PICO_4:
+	case VrControllerProfiles::CONTROLLER_VIVE_FOCUS3:
 		detail::DrawPico4Pair(c, pal, leftCx, rightCx, sketchCy, unit, leftA, rightA);
 		break;
+	case VrControllerProfiles::CONTROLLER_QUEST_TOUCH_PRO:
+	case VrControllerProfiles::CONTROLLER_WMR:
+	case VrControllerProfiles::CONTROLLER_VIVE_WAND:
 	case VrControllerProfiles::CONTROLLER_QUEST_TOUCH:
 	default:
 		detail::DrawQuestTouchPair(c, pal, leftCx, rightCx, sketchCy, unit, leftA, rightA);
 		break;
+	}
+
+	// Subtle hardware silhouettes distinguishing newer controller families.
+	if(ctrl == VrControllerProfiles::CONTROLLER_QUEST_TOUCH_PRO){
+		// Touch Pro has no tracking ring — render compact camera-dot accent badges.
+		c.FillCircle(leftCx, sketchCy - 0.56f * unit, 2.5f, pal.accent);
+		c.FillCircle(rightCx, sketchCy - 0.56f * unit, 2.5f, pal.accent);
+	}else if(ctrl == VrControllerProfiles::CONTROLLER_VIVE_FOCUS3){
+		c.FrameRect(static_cast<int>(leftCx - 0.20f * unit), static_cast<int>(sketchCy - 0.72f * unit),
+		            static_cast<int>(leftCx + 0.20f * unit), static_cast<int>(sketchCy - 0.62f * unit),
+		            pal.accent, 1);
+		c.FrameRect(static_cast<int>(rightCx - 0.20f * unit), static_cast<int>(sketchCy - 0.72f * unit),
+		            static_cast<int>(rightCx + 0.20f * unit), static_cast<int>(sketchCy - 0.62f * unit),
+		            pal.accent, 1);
+	}else if(ctrl == VrControllerProfiles::CONTROLLER_WMR){
+		// WMR / HP G2 distinctive forward halo ring accent.
+		c.DrawLine(leftCx - 0.24f * unit, sketchCy - 0.68f * unit, leftCx + 0.24f * unit, sketchCy - 0.68f * unit, 2.0f, pal.accent);
+		c.DrawLine(rightCx - 0.24f * unit, sketchCy - 0.68f * unit, rightCx + 0.24f * unit, sketchCy - 0.68f * unit, 2.0f, pal.accent);
+	}else if(ctrl == VrControllerProfiles::CONTROLLER_VIVE_WAND){
+		// Vive Wand large circular central trackpad accent.
+		c.FillCircle(leftA.stickX, leftA.stickY, 0.16f * unit, pal.panelBg);
+		c.FillCircle(rightA.stickX, rightA.stickY, 0.16f * unit, pal.panelBg);
 	}
 
 	using namespace VrControllerProfiles;

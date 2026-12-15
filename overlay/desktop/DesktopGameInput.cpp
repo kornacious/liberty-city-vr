@@ -5,6 +5,7 @@
 #include "Pad.h"
 
 #include "android.h"
+#include "VrControllerProfiles.h"
 #include "crossplatform.h"
 #include "main.h"
 #include "skeleton.h"
@@ -149,25 +150,40 @@ void MergeGamepad(void *value) {
   axis(pad.LeftStickY, -in.ly);
   axis(pad.RightStickX, in.rx);
   axis(pad.RightStickY, -in.ry);
-  auto button = [&](int16 &target, unsigned mask) {
-    if (in.padButtons & mask)
-      target = 255;
+  auto applySemantic = [&](VrControllerProfiles::SemanticAction act, int16 val) {
+    if (val <= 0)
+      return;
+    const auto tgt = VrControllerProfiles::SemanticActionToPadTarget(act, false);
+    switch (tgt) {
+    case VrControllerProfiles::ACTION_CROSS:    pad.Cross = std::max(pad.Cross, val); break;
+    case VrControllerProfiles::ACTION_CIRCLE:   pad.Circle = std::max(pad.Circle, val); break;
+    case VrControllerProfiles::ACTION_SQUARE:   pad.Square = std::max(pad.Square, val); break;
+    case VrControllerProfiles::ACTION_TRIANGLE: pad.Triangle = std::max(pad.Triangle, val); break;
+    case VrControllerProfiles::ACTION_L1:       pad.LeftShoulder1 = std::max(pad.LeftShoulder1, val); break;
+    case VrControllerProfiles::ACTION_R1:       pad.RightShoulder1 = std::max(pad.RightShoulder1, val); break;
+    case VrControllerProfiles::ACTION_L2:       pad.LeftShoulder2 = std::max(pad.LeftShoulder2, val); break;
+    case VrControllerProfiles::ACTION_R2:       pad.RightShoulder2 = std::max(pad.RightShoulder2, val); break;
+    case VrControllerProfiles::ACTION_L3:       pad.LeftShock = std::max(pad.LeftShock, val); break;
+    case VrControllerProfiles::ACTION_R3:       pad.RightShock = std::max(pad.RightShock, val); break;
+    case VrControllerProfiles::ACTION_PAUSE_MENU: pad.Start = std::max(pad.Start, val); break;
+    default: break;
+    }
   };
-  button(pad.Cross, PadA);
-  button(pad.Circle, PadB);
-  button(pad.Square, PadX);
-  button(pad.Triangle, PadY);
-  button(pad.DPadUp, PadUp);
-  button(pad.DPadDown, PadDown);
-  button(pad.DPadLeft, PadLeft);
-  button(pad.DPadRight, PadRight);
-  button(pad.Start, PadStart);
-  button(pad.Select, PadBack);
-  button(pad.LeftShock, PadLeftThumb);
-  button(pad.RightShock, PadRightThumb);
-  button(pad.LeftShoulder1, PadLeftShoulder);
-  button(pad.RightShoulder1, PadRightShoulder);
-  pad.LeftShoulder2 = std::max(pad.LeftShoulder2, int16(in.lt * 255));
-  pad.RightShoulder2 = std::max(pad.RightShoulder2, int16(in.rt * 255));
+  if (in.padButtons & PadA) applySemantic(VrControllerProfiles::SEMANTIC_SPRINT, 255);
+  if (in.padButtons & PadB) applySemantic(VrControllerProfiles::SEMANTIC_FIRE, 255);
+  if (in.padButtons & PadX) applySemantic(VrControllerProfiles::SEMANTIC_JUMP, 255);
+  if (in.padButtons & PadY) applySemantic(VrControllerProfiles::SEMANTIC_ENTER_EXIT_VEHICLE, 255);
+  if (in.padButtons & PadUp) pad.DPadUp = 255;
+  if (in.padButtons & PadDown) pad.DPadDown = 255;
+  if (in.padButtons & PadLeft) pad.DPadLeft = 255;
+  if (in.padButtons & PadRight) pad.DPadRight = 255;
+  if (in.padButtons & PadStart) applySemantic(VrControllerProfiles::SEMANTIC_PAUSE_MENU, 255);
+  if (in.padButtons & PadBack) pad.Select = 255;
+  if (in.padButtons & PadLeftThumb) applySemantic(VrControllerProfiles::SEMANTIC_HORN, 255);
+  if (in.padButtons & PadRightThumb) applySemantic(VrControllerProfiles::SEMANTIC_LOOK_BEHIND, 255);
+  if (in.padButtons & PadLeftShoulder) applySemantic(VrControllerProfiles::SEMANTIC_HOLSTER_GRAB, 255);
+  if (in.padButtons & PadRightShoulder) applySemantic(VrControllerProfiles::SEMANTIC_TARGET, 255);
+  applySemantic(VrControllerProfiles::SEMANTIC_PREV_WEAPON, int16(in.lt * 255));
+  applySemantic(VrControllerProfiles::SEMANTIC_NEXT_WEAPON, int16(in.rt * 255));
 }
 } // namespace Desktop

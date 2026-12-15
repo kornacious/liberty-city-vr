@@ -14,6 +14,7 @@
 #include "rwvkimpl.h"
 #include "vkbindless_slots.h"
 #include "vkshadow.h"
+#include "vkpostfx_tier.h"
 #include "DebugVisualization.h"
 
 #define PLUGIN_ID ID_DRIVER
@@ -831,6 +832,9 @@ warmStandardPipelines(void)
 		}
 		gvk.wristPanelOffscreen = prevOffscreen;
 	}
+	// Pre-warm sun shadow pipelines if sun shadows are enabled at startup so
+	// the first outdoor frame does not hitch compiling shadow shader variants.
+	prewarmSunShadowPipelines();
 	gstate = saved;
 }
 
@@ -897,22 +901,21 @@ stateInit(void)
 		return 0;
 
 	// Set 3: vehicle env streak art, previous frame scene colour, generated
-	// water normal map, and directional sun shadow map (binding 3).
-	VkDescriptorSetLayoutBinding envBindings[4] = {};
+	// water normal map, directional sun shadow map (binding 3), and previous
+	// half-res depth for PCVR depth-raymarched SSR (binding 4).
+	VkDescriptorSetLayoutBinding envBindings[5] = {};
 	envBindings[0].binding = 0;
 	envBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	envBindings[0].descriptorCount = 1;
 	envBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-	envBindings[1] = envBindings[0];
-	envBindings[1].binding = 1;
-	envBindings[2] = envBindings[0];
-	envBindings[2].binding = 2;
-	envBindings[3] = envBindings[0];
-	envBindings[3].binding = 3;
+	for(uint32 i = 1; i < 5; ++i){
+		envBindings[i] = envBindings[0];
+		envBindings[i].binding = i;
+	}
 
 	VkDescriptorSetLayoutCreateInfo envLayoutInfo = {};
 	envLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-	envLayoutInfo.bindingCount = 4;
+	envLayoutInfo.bindingCount = 5;
 	envLayoutInfo.pBindings = envBindings;
 	if(vkCreateDescriptorSetLayout(gvk.device, &envLayoutInfo, nil,
 	                               &gs.envLayout) != VK_SUCCESS)
@@ -945,10 +948,10 @@ stateInit(void)
 	poolSizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 	poolSizes[3].descriptorCount = (4 + VEHICLE_MIRROR_COUNT + 1)*NUM_FRAME_CONTEXTS;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	// +1 white, +4 per frame context for env/reflection/water/sun-shadow set.
+	// +1 white, +5 per frame context for env/reflection/water/sun-shadow/envDepth set.
 	poolSizes[1].descriptorCount =
 		MAX_TEXTURE_DESCRIPTORS*NUM_FRAME_CONTEXTS + 1 +
-		4*NUM_FRAME_CONTEXTS;
+		5*NUM_FRAME_CONTEXTS;
 	poolSizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 	poolSizes[2].descriptorCount = 2*NUM_FRAME_CONTEXTS;
 
@@ -1863,6 +1866,18 @@ getBoneDescriptor(void)
 	return gs.frames[gs.activeFrame].boneDescriptor;
 }
 
+VkDescriptorSetLayout
+getBoneDescriptorLayout(void)
+{
+	return gs.boneLayout;
+}
+
+VkDescriptorSetLayout
+getTextureDescriptorLayout(void)
+{
+	return gs.textureLayout;
+}
+
 VkDeviceSize
 getBoneBlockAlignment(void)
 {
@@ -2376,6 +2391,9 @@ compilePendingPipelines(FrameBeginStats *stats)
 		}
 		gvk.wristPanelOffscreen = prevOffscreen;
 	}
+	// Pre-warm sun shadow pipelines if sun shadows are enabled at startup so
+	// the first outdoor frame does not hitch compiling shadow shader variants.
+	prewarmSunShadowPipelines();
 	gstate = saved;
 }
 
@@ -3076,7 +3094,8 @@ getTextureDescriptor(Raster *raster)
 // slot's fence was waited in beginFrame before this runs.
 void
 bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
-                          VkImageView previousScene)
+                          VkImageView previousScene,
+                          VkImageView previousHalfDepth)
 {
 	flushStaticInstances();
 	if(!worldEffectsActive())
@@ -3093,7 +3112,7 @@ bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
 			streakView = native->view;
 	}
 
-	VkDescriptorImageInfo images[4] = {};
+	VkDescriptorImageInfo images[5] = {};
 	images[0].sampler = getSampler(makeSamplerKey(Texture::LINEAR,
 	                                              Texture::WRAP,
 	                                              Texture::WRAP, 0),
@@ -3118,13 +3137,23 @@ bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
 	images[2].imageView = gs.waterView != VK_NULL_HANDLE ?
 		gs.waterView : gs.whiteView;
 	images[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	// Directional sun shadow map (1x1 D16 fallback when sun shadows are off).
+	// Directional sun shadow map (1x1 D16 array fallback when sun shadows are off).
 	images[3].sampler = getSunShadowSampler();
 	images[3].imageView = getSunShadowView();
 	images[3].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	// Previous half-res resolved depth for PCVR depth-raymarched SSR.
+	images[4].sampler = getSampler(makeSamplerKey(Texture::NEAREST,
+	                                              Texture::CLAMP,
+	                                              Texture::CLAMP, 0),
+	                               Texture::NEAREST,
+	                               Texture::CLAMP, Texture::CLAMP);
+	VkImageView depthFallback = getEnvDepthFallbackView();
+	images[4].imageView = previousHalfDepth != VK_NULL_HANDLE ?
+		previousHalfDepth : (depthFallback != VK_NULL_HANDLE ? depthFallback : gs.whiteViewArray);
+	images[4].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-	VkWriteDescriptorSet writes[4] = {};
-	for(uint32 i = 0; i < 4; i++){
+	VkWriteDescriptorSet writes[5] = {};
+	for(uint32 i = 0; i < 5; i++){
 		writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		writes[i].dstSet = set;
 		writes[i].dstBinding = i;
@@ -3133,7 +3162,7 @@ bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
 			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		writes[i].pImageInfo = &images[i];
 	}
-	vkUpdateDescriptorSets(gvk.device, 4, writes, 0, nil);
+	vkUpdateDescriptorSets(gvk.device, 5, writes, 0, nil);
 	vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 	                        gs.pipelineLayout, 3, 1, &set, 0, nil);
 }

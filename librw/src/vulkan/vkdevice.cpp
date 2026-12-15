@@ -17,6 +17,7 @@
 #include "rwvkimpl.h"
 #include "vkmem.h"
 #include "vkshadow.h"
+#include "vkpostfx_tier.h"
 #include "vkxr_features.h"
 #include "vkdevice_internal.h"
 #include "DebugVisualization.h"
@@ -1930,7 +1931,7 @@ createPostFxResources(void)
 		return 0;
 	}
 
-	VkDescriptorSetLayoutBinding inputBindings[6] = {};
+	VkDescriptorSetLayoutBinding inputBindings[8] = {};
 	for(uint32 binding = 0; binding < 3; binding++){
 		inputBindings[binding].binding = binding;
 		inputBindings[binding].descriptorType =
@@ -1948,11 +1949,13 @@ createPostFxResources(void)
 	inputBindings[4].descriptorCount = 1;
 	inputBindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
-	inputBindings[5]=inputBindings[4];inputBindings[5].binding=5;
+	inputBindings[5] = inputBindings[4]; inputBindings[5].binding = 5;
+	inputBindings[6] = inputBindings[4]; inputBindings[6].binding = 6;
+	inputBindings[7] = inputBindings[4]; inputBindings[7].binding = 7;
 	VkDescriptorSetLayoutCreateInfo descriptorLayoutInfo = {};
 	descriptorLayoutInfo.sType =
 		VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-	descriptorLayoutInfo.bindingCount = 6;
+	descriptorLayoutInfo.bindingCount = 8;
 	descriptorLayoutInfo.pBindings = inputBindings;
 	if(vkCreateDescriptorSetLayout(gvk.device, &descriptorLayoutInfo, nil,
 	                               &gvk.postFxDescriptorLayout) != VK_SUCCESS){
@@ -1962,7 +1965,7 @@ createPostFxResources(void)
 
 	VkDescriptorPoolSize poolSizes[2] = {};
 	poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	poolSizes[0].descriptorCount = NUM_FRAME_CONTEXTS*5;
+	poolSizes[0].descriptorCount = NUM_FRAME_CONTEXTS * 7;
 	poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 	poolSizes[1].descriptorCount = NUM_FRAME_CONTEXTS;
 	VkDescriptorPoolCreateInfo poolInfo = {};
@@ -1991,11 +1994,13 @@ createPostFxResources(void)
 		return 0;
 	}
 
-	VkDescriptorImageInfo imageDescriptors[NUM_FRAME_CONTEXTS][5] = {};
+	VkDescriptorImageInfo imageDescriptors[NUM_FRAME_CONTEXTS][7] = {};
 	VkDescriptorBufferInfo bufferDescriptors[NUM_FRAME_CONTEXTS] = {};
-	VkWriteDescriptorSet writes[NUM_FRAME_CONTEXTS * 6] = {};
+	VkWriteDescriptorSet writes[NUM_FRAME_CONTEXTS * 8] = {};
 	uint32 writeCount = 0;
 	const VkImageView fallbackMaskView = getFallbackTextureView();
+	const VkImageView fallbackBloomView = getBloomFallbackView();
+	const VkImageView fallbackGtaoView = getGtaoFallbackView();
 	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 		gvk.frames[i].postFxDescriptor = descriptorSets[i];
 		imageDescriptors[i][0].sampler = gvk.postFxSampler;
@@ -2076,6 +2081,30 @@ createPostFxResources(void)
 			w.descriptorCount = 1;
 			w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 			w.pImageInfo = &imageDescriptors[i][4];
+		}
+		gvk.frames[i].boundBloomView = fallbackBloomView;
+		if(fallbackBloomView != VK_NULL_HANDLE){
+			imageDescriptors[i][5] = imageDescriptors[i][3];
+			imageDescriptors[i][5].imageView = fallbackBloomView;
+			VkWriteDescriptorSet &w = writes[writeCount++];
+			w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			w.dstSet = descriptorSets[i];
+			w.dstBinding = 6;
+			w.descriptorCount = 1;
+			w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			w.pImageInfo = &imageDescriptors[i][5];
+		}
+		gvk.frames[i].boundGtaoView = fallbackGtaoView;
+		if(fallbackGtaoView != VK_NULL_HANDLE){
+			imageDescriptors[i][6] = imageDescriptors[i][3];
+			imageDescriptors[i][6].imageView = fallbackGtaoView;
+			VkWriteDescriptorSet &w = writes[writeCount++];
+			w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			w.dstSet = descriptorSets[i];
+			w.dstBinding = 7;
+			w.descriptorCount = 1;
+			w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			w.pImageInfo = &imageDescriptors[i][6];
 		}
 	}
 	vkUpdateDescriptorSets(gvk.device, writeCount, writes, 0, nil);
@@ -2457,17 +2486,12 @@ createSkyPipeline(void)
 		return 0;
 
 	const VkDescriptorSetLayout setLayout = getSceneLayout();
-	VkPushConstantRange pushRange = {};
-	pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-	pushRange.offset = 0;
-	pushRange.size = sizeof(float32) * 32; // mat4 invViewProj[2]
-
 	VkPipelineLayoutCreateInfo layoutInfo = {};
 	layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 	layoutInfo.setLayoutCount = 1;
 	layoutInfo.pSetLayouts = &setLayout;
-	layoutInfo.pushConstantRangeCount = 1;
-	layoutInfo.pPushConstantRanges = &pushRange;
+	layoutInfo.pushConstantRangeCount = 0;
+	layoutInfo.pPushConstantRanges = nil;
 	if(vkCreatePipelineLayout(gvk.device, &layoutInfo, nil,
 	                          &gvk.skyPipelineLayout) != VK_SUCCESS)
 		return 0;
@@ -2789,6 +2813,76 @@ setIdentityMatrix(float32 matrix[16])
 	matrix[0] = matrix[5] = matrix[10] = matrix[15] = 1.0f;
 }
 
+static LateLatchCallback gLateLatchCallback = nil;
+
+void
+setLateLatchCallback(LateLatchCallback cb)
+{
+	gLateLatchCallback = cb;
+}
+
+void
+setDynamicRenderExtent(uint32 width, uint32 height)
+{
+	if(width == 0 || height == 0 || width >= gvk.width || height >= gvk.height){
+		gvk.dynamicWidth = 0;
+		gvk.dynamicHeight = 0;
+	}else{
+		gvk.dynamicWidth = width;
+		gvk.dynamicHeight = height;
+	}
+}
+
+void
+getDynamicRenderExtent(uint32 *outWidth, uint32 *outHeight)
+{
+	const bool32 drsActive =
+		gvk.dynamicWidth > 0 && gvk.dynamicHeight > 0 &&
+		gvk.sgsrMode == SGSR_OFF && !gvk.fragmentDensityMapEnabled;
+	if(outWidth) *outWidth = drsActive ? gvk.dynamicWidth : gvk.width;
+	if(outHeight) *outHeight = drsActive ? gvk.dynamicHeight : gvk.height;
+}
+
+void
+setGtaoEnabled(bool32 enabled)
+{
+#if defined(__ANDROID__)
+	(void)enabled;
+	gvk.gtaoEnabled = 0;
+#else
+	gvk.gtaoEnabled = enabled ? 1 : 0;
+	if(gvk.gtaoEnabled && !gvk.depthSampledActive)
+		gvk.depthSamplingRequested = 1;
+#endif
+}
+
+bool32
+getGtaoEnabled(void)
+{
+	return gvk.gtaoEnabled;
+}
+
+bool32
+isGtaoActive(void)
+{
+#if defined(__ANDROID__)
+	return 0;
+#else
+	return (gvk.gtaoEnabled && gvk.depthSampledActive && gvk.firstPersonActive) ? 1 : 0;
+#endif
+}
+
+static bool32
+wantPcvrHalfDepthPass(void)
+{
+#if defined(__ANDROID__)
+	return 0;
+#else
+	return (gvk.depthSampledActive && gvk.firstPersonActive &&
+	        (gvk.gtaoEnabled || sceneReflectionsActive())) ? 1 : 0;
+#endif
+}
+
 static void
 prepareMotionUniform(FrameContext &frame)
 {
@@ -2983,6 +3077,8 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 			                        frame.hizViewProj, frame.hizWorldToPlay,
 			                        frame.hizHeadPos, frame.hizHeadQuat);
 	}
+	drainFinishedAutoLods();
+	resetPostFxTierFrameState();
 	frame.hizValid = 0;
 	frame.hizRecorded = 0;
 	if(!shouldRecordGpuWorldOcclusion() || !gvk.firstPersonActive)
@@ -3078,6 +3174,7 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	const bool32 directCandidate =
 		colourImage != VK_NULL_HANDLE &&
 		!gvk.hdrBloomActive &&
+		!isGtaoActive() &&
 		gvk.sceneColourFormat == gvk.colourFormat &&
 		(!directMultisampled || frame.sceneMsaaView != VK_NULL_HANDLE) &&
 		gvk.sgsrMode == SGSR_OFF &&
@@ -3225,8 +3322,16 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	// Where the interface drew two frames ago -- the same frame whose image
 	// the reflections sample -- so a help box never lands on a car body.
 	readAndResetCoverage(scene->im2dCoverage);
-	scene->lightCount[2] = (float32)gvk.sceneWidth;
-	scene->lightCount[3] = (float32)gvk.sceneHeight;
+	uint32 activeOutW = gvk.width, activeOutH = gvk.height;
+	getDynamicRenderExtent(&activeOutW, &activeOutH);
+	const uint32 activeSceneW = (gvk.sceneWidth == gvk.width) ? activeOutW : gvk.sceneWidth;
+	const uint32 activeSceneH = (gvk.sceneHeight == gvk.height) ? activeOutH : gvk.sceneHeight;
+	scene->lightCount[2] = (float32)activeSceneW;
+	scene->lightCount[3] = (float32)activeSceneH;
+	gvk.postFxConstants.mode[2] = activeSceneW;
+	gvk.postFxConstants.mode[3] = activeSceneH;
+	gvk.postFxConstants.upscale[0] = activeOutW;
+	gvk.postFxConstants.upscale[1] = activeOutH;
 	scene->reflectionParams[0] = gvk.carReflectionIntensity;
 	const FrameContext &reflectionPrevious = gvk.frames[
 		(frameIndex + NUM_FRAME_CONTEXTS - 1)%NUM_FRAME_CONTEXTS];
@@ -3262,9 +3367,21 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	scene->debugVisualization[2] = scene->debugVisualization[3] = 0.0f;
 	// Under the previous frame's camera fold for now; the first beginUpdate of
 	// this frame re-derives them under the real one.
+	// Prepare frame N's sun shadow cascade matrices before SceneData upload.
+	// Casters captured during frame N are rendered into frame.shadowCommandBuffer
+	// right before vkQueueSubmit and executed ahead of frameCommands (0-frame lag).
 	refreshScenePointLights();
 	refreshSceneReprojection();
-	renderSunShadowPass(gvk.frameCommands, scene->waterSun, gvk.headPosition, scene);
+	prepareSunShadowSceneData(scene->waterSun, gvk.headPosition, scene);
+	{
+		bool32 prevDepthValid = 0;
+		const uint32 prevIdx = (frameIndex + NUM_FRAME_CONTEXTS - 1) % NUM_FRAME_CONTEXTS;
+		(void)getPreviousHalfDepthView(prevIdx, &prevDepthValid);
+		scene->ssrDepthParams[0] = (reflectionHistoryValid && prevDepthValid) ? 1.0f : 0.0f;
+		scene->ssrDepthParams[1] = 0.1f;
+		scene->ssrDepthParams[2] = 10000.0f;
+		scene->ssrDepthParams[3] = 0.0f;
+	}
 	uploadSceneData();
 
 	// The wrist panels render into their own targets here, while the frame is
@@ -3346,6 +3463,7 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 		gvk.hizPipeline != VK_NULL_HANDLE && hizPassAvailable &&
 		shouldRecordGpuWorldOcclusion() && gvk.firstPersonActive;
 
+	const bool32 wantHalfDepth = wantPcvrHalfDepthPass();
 	VkRenderPassBeginInfo passInfo = {};
 	passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	passInfo.renderPass = gvk.renderPass;
@@ -3353,14 +3471,14 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 		frame.directFramebuffer : frame.sceneFramebuffer;
 	if(isScopeCaptureActive()) passInfo.renderPass = gScopeStorePass;
 	else if(gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass != VK_NULL_HANDLE &&
-	        (wantHiz || spaceWarpActive || depthLayerActive)){
+	        (wantHiz || spaceWarpActive || depthLayerActive || wantHalfDepth)){
 		passInfo.renderPass = gvk.hizDepthStorePass;
 		frame.hizRecorded = wantHiz ? 1 : 0;
 	}else if(gvk.sgsrMode != SGSR_OFF && wantHiz){
 		frame.hizRecorded = 1;
 	}
-	passInfo.renderArea.extent.width = gvk.sceneWidth;
-	passInfo.renderArea.extent.height = gvk.sceneHeight;
+	passInfo.renderArea.extent.width = activeSceneW;
+	passInfo.renderArea.extent.height = activeSceneH;
 	passInfo.clearValueCount =
 		(gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ||
 		 gvk.sgsrMode != SGSR_OFF) ? 3 : 2;
@@ -3395,16 +3513,19 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 			reflectionSource = previous.sceneReflectionView;
 		else if(reflectionHistoryValid && previous.sceneColourInitialised)
 			reflectionSource = previous.sceneColourView;
-		bindEnvironmentDescriptor(gvk.frameCommands, reflectionSource);
+		bool32 prevDepthValid = 0;
+		VkImageView prevHalfDepth = getPreviousHalfDepthView(previousIndex, &prevDepthValid);
+		bindEnvironmentDescriptor(gvk.frameCommands, reflectionSource,
+		                          (reflectionHistoryValid && prevDepthValid) ? prevHalfDepth : VK_NULL_HANDLE);
 	}
 
 	VkViewport viewport = {};
-	viewport.width = (float32)gvk.sceneWidth;
-	viewport.height = (float32)gvk.sceneHeight;
+	viewport.width = (float32)activeSceneW;
+	viewport.height = (float32)activeSceneH;
 	viewport.maxDepth = 1.0f;
 	VkRect2D scissor = {};
-	scissor.extent.width = gvk.sceneWidth;
-	scissor.extent.height = gvk.sceneHeight;
+	scissor.extent.width = activeSceneW;
+	scissor.extent.height = activeSceneH;
 	flushStaticInstances();
 	vkCmdSetViewport(gvk.frameCommands, 0, 1, &viewport);
 	vkCmdSetScissor(gvk.frameCommands, 0, 1, &scissor);
@@ -3419,22 +3540,16 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	if(gvk.skyPipeline != VK_NULL_HANDLE && gvk.firstPersonActive &&
 	   DebugVisualization::Show(DebugVisualization::Sky) &&
 	   !DebugVisualization::IsOverdraw()){
-		float32 invVp[2][16];
-		if(invertMatrix4(invVp[0], gvk.stereoViewProjection[0]) &&
-		   invertMatrix4(invVp[1], gvk.stereoViewProjection[1])){
-			vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			                  gvk.skyPipeline);
-			vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			                        gvk.skyPipelineLayout, 0, 1, &sceneSet, 0, nil);
-			vkCmdPushConstants(gvk.frameCommands, gvk.skyPipelineLayout,
-			                   VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(invVp), invVp);
-			vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
-			// Restore main pipeline layout's Set 0 + Set 3 bindings.
-			vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			                        getPipelineLayout(), 0, 1, &sceneSet, 0, nil);
-			rebindEnvironmentDescriptor(gvk.frameCommands);
-			invalidateCommandBindCache();
-		}
+		vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		                  gvk.skyPipeline);
+		vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		                        gvk.skyPipelineLayout, 0, 1, &sceneSet, 0, nil);
+		vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
+		// Restore main pipeline layout's Set 0 + Set 3 bindings.
+		vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		                        getPipelineLayout(), 0, 1, &sceneSet, 0, nil);
+		rebindEnvironmentDescriptor(gvk.frameCommands);
+		invalidateCommandBindCache();
 	}
 
 	gvk.inFrame = 1;
@@ -3586,8 +3701,61 @@ endFrame(void)
 	beginGpuProfilePass(GpuPassProfile::Scope);
 	renderAuxiliaryPasses();
 	endGpuProfilePass(GpuPassProfile::Scope);
+	// Pose Late-Latching: re-query OpenXR HMD pose right before post-pass/submit
+	// and patch the persistently mapped SceneData UBO so GPU draws (world, skin,
+	// skybox, Im2D) render against the freshest predicted pose (0 CPU-frame lag).
+	if(gLateLatchCallback != nil && gvk.firstPersonActive &&
+	   gvk.sgsrMode == SGSR_OFF && !gvk.wristPanelOffscreen){
+		float32 latchedVp[2][16], latchedIm2d[16], latchedHead[3];
+		if(gLateLatchCallback(latchedVp, latchedIm2d, latchedHead)){
+			SceneData *scene = getSceneData();
+			memcpy(scene->viewProj, latchedVp, sizeof(latchedVp));
+			memcpy(gvk.stereoViewProjection, latchedVp, sizeof(latchedVp));
+			memcpy(gvk.stereoViewProjectionUnjittered, latchedVp, sizeof(latchedVp));
+			memcpy(scene->im2dTransform, latchedIm2d, sizeof(latchedIm2d));
+			scene->im2dParams[1] = latchedHead[0];
+			scene->im2dParams[2] = latchedHead[1];
+			scene->im2dParams[3] = latchedHead[2];
+			uploadSceneData();
+		}
+	}
+
 	recordSpaceWarpPass(frame);
 	recordDepthLayerPass(frame);
+
+	// PCVR Visual Tier: resolve half-res R32_SFLOAT depth (powers GTAO + next-frame SSR).
+	bool32 gtaoReady = 0;
+	if(wantPcvrHalfDepthPass() && frame.depthView != VK_NULL_HANDLE){
+		uint32 activeOutW = gvk.width, activeOutH = gvk.height;
+		getDynamicRenderExtent(&activeOutW, &activeOutH);
+		const uint32 activeSceneW = (gvk.sceneWidth == gvk.width) ? activeOutW : gvk.sceneWidth;
+		const uint32 activeSceneH = (gvk.sceneHeight == gvk.height) ? activeOutH : gvk.sceneHeight;
+		if(!wasSpaceWarpRecorded() && !wasDepthLayerRecorded() && !frame.hizRecorded){
+			VkImageMemoryBarrier db = {};
+			db.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			db.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+			db.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			db.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			db.image = frame.depthImage;
+			db.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, gvk.viewCount };
+			vkCmdPipelineBarrier(gvk.frameCommands,
+			                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+			                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+			                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			                     0, 0, nil, 0, nil, 1, &db);
+		}
+		if(recordHalfDepthResolve(gvk.frameCommands, gvk.activeFrame, frame.depthView,
+		                          gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ? 1 : 0,
+		                          activeSceneW, activeSceneH) &&
+		   isGtaoActive()){
+			float32 tanLrtb[2][4];
+			getVisibilityMaskFovTangents(tanLrtb);
+			gtaoReady = recordGtaoPasses(gvk.frameCommands, gvk.activeFrame, tanLrtb);
+		}
+	}
+
 	prepareMotionUniform(frame);
 	if(gvk.sgsrMode != SGSR_OFF){
 		// SpaceWarp and DepthLayer passes already transition depth (and motion
@@ -3698,12 +3866,64 @@ endFrame(void)
 	                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 	                     0, 0, nil, 0, nil, 1, &sceneBarrier);
 
+	uint32 activeOutW = gvk.width, activeOutH = gvk.height;
+	getDynamicRenderExtent(&activeOutW, &activeOutH);
+	const uint32 activeSceneW = (gvk.sceneWidth == gvk.width) ? activeOutW : gvk.sceneWidth;
+	const uint32 activeSceneH = (gvk.sceneHeight == gvk.height) ? activeOutH : gvk.sceneHeight;
+
+	// PCVR 5-mip Dual-Filter Kawase HDR Bloom Pyramid.
+	bool32 bloomPyramidReady = 0;
+#if !defined(__ANDROID__)
+	if(gvk.hdrBloomActive){
+		bloomPyramidReady = recordBloomPyramid(
+			gvk.frameCommands, gvk.activeFrame, frame.sceneColourView,
+			activeSceneW, activeSceneH);
+	}
+#endif
+	// Patch comfortParams[2..3] (Kawase bloom active / GTAO weight) and update bindings 6..7.
+	if(frame.motionMapped != nil){
+		MotionUniformData *md = static_cast<MotionUniformData *>(frame.motionMapped);
+		md->comfortParams[2] = bloomPyramidReady ? 1.0f : 0.0f;
+		md->comfortParams[3] = gtaoReady ? 0.52f : 0.0f;
+	}
+	{
+		VkImageView wantBloom = bloomPyramidReady ? getActiveBloomView() : getBloomFallbackView();
+		VkImageView wantGtao  = gtaoReady ? getActiveGtaoView() : getGtaoFallbackView();
+		VkDescriptorImageInfo imgs[2] = {};
+		VkWriteDescriptorSet writes[2] = {};
+		uint32 wc = 0;
+		if(wantBloom != VK_NULL_HANDLE && frame.boundBloomView != wantBloom){
+			imgs[wc] = { gvk.postFxSampler, wantBloom, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+			writes[wc].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[wc].dstSet = frame.postFxDescriptor;
+			writes[wc].dstBinding = 6;
+			writes[wc].descriptorCount = 1;
+			writes[wc].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[wc].pImageInfo = &imgs[wc];
+			frame.boundBloomView = wantBloom;
+			++wc;
+		}
+		if(wantGtao != VK_NULL_HANDLE && frame.boundGtaoView != wantGtao){
+			imgs[wc] = { gvk.postFxSampler, wantGtao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+			writes[wc].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[wc].dstSet = frame.postFxDescriptor;
+			writes[wc].dstBinding = 7;
+			writes[wc].descriptorCount = 1;
+			writes[wc].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[wc].pImageInfo = &imgs[wc];
+			frame.boundGtaoView = wantGtao;
+			++wc;
+		}
+		if(wc > 0)
+			vkUpdateDescriptorSets(gvk.device, wc, writes, 0, nil);
+	}
+
 	VkRenderPassBeginInfo postPass = {};
 	postPass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	postPass.renderPass = gvk.postFxRenderPass;
 	postPass.framebuffer = frame.framebuffer;
-	postPass.renderArea.extent.width = gvk.width;
-	postPass.renderArea.extent.height = gvk.height;
+	postPass.renderArea.extent.width = activeOutW;
+	postPass.renderArea.extent.height = activeOutH;
 	vkCmdBeginRenderPass(gvk.frameCommands, &postPass,
 	                     VK_SUBPASS_CONTENTS_INLINE);
 
@@ -3712,12 +3932,12 @@ endFrame(void)
 	// Vice City colour filter. FXAA is selected with a push-constant flag, so
 	// toggling it never rebuilds a graphics pipeline.
 	VkViewport viewport = {};
-	viewport.width = (float32)gvk.width;
-	viewport.height = (float32)gvk.height;
+	viewport.width = (float32)activeOutW;
+	viewport.height = (float32)activeOutH;
 	viewport.maxDepth = 1.0f;
 	VkRect2D scissor = {};
-	scissor.extent.width = gvk.width;
-	scissor.extent.height = gvk.height;
+	scissor.extent.width = activeOutW;
+	scissor.extent.height = activeOutH;
 	flushStaticInstances();
 	vkCmdSetViewport(gvk.frameCommands, 0, 1, &viewport);
 	vkCmdSetScissor(gvk.frameCommands, 0, 1, &scissor);
@@ -3769,6 +3989,10 @@ endFrame(void)
 	closeActiveUploadCommand(gvk.activeFrame);
 	std::vector<VkCommandBuffer> &uploads =
 		frameUploadCommands[gvk.activeFrame];
+	const bool32 hasShadowCmd =
+		recordSunShadowCommandBuffer(frame.shadowCommandBuffer);
+	if(hasShadowCmd)
+		uploads.push_back(frame.shadowCommandBuffer);
 	uploads.push_back(gvk.frameCommands);
 	VkResult submitted = vkResetFences(gvk.device, 1, &frame.fence);
 	static const size_t maxSubmitCommands = 64;
@@ -3783,8 +4007,10 @@ endFrame(void)
 		first += count;
 	}
 	// Keep only the upload buffers in the retirement list. The persistent main
-	// frame command buffer belongs to FrameContext and is reset on slot reuse.
+	// and shadow command buffers belong to FrameContext and reset on slot reuse.
 	uploads.pop_back();
+	if(hasShadowCmd)
+		uploads.pop_back();
 	if(submitted == VK_SUCCESS){
 		++gFrameSubmitSerial;
 		frame.submissionPending = 1;
@@ -5186,6 +5412,15 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			params->fragmentStoresAndAtomicsEnabled;
 		gvk.queue = params->queue;
 		gvk.queueFamilyIndex = params->queueFamilyIndex;
+		gvk.transferQueue = params->transferQueue ? params->transferQueue : params->queue;
+		gvk.transferQueueFamilyIndex = params->hasDedicatedTransferQueue
+			? params->transferQueueFamilyIndex : params->queueFamilyIndex;
+		gvk.hasDedicatedTransferQueue = params->hasDedicatedTransferQueue ? 1 : 0;
+#if !defined(__ANDROID__)
+		gvk.gtaoEnabled = 1;
+#else
+		gvk.gtaoEnabled = 0;
+#endif
 		gvk.width = params->width;
 		gvk.height = params->height;
 		gvk.renderScaleEffectivePercent =
@@ -5301,8 +5536,14 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 		if(vkAllocateCommandBuffers(gvk.device, &commandInfo,
 		                            commandBuffers) != VK_SUCCESS)
 			return 0;
-		for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++)
+		VkCommandBuffer shadowBuffers[NUM_FRAME_CONTEXTS] = {};
+		if(vkAllocateCommandBuffers(gvk.device, &commandInfo,
+		                            shadowBuffers) != VK_SUCCESS)
+			return 0;
+		for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 			gvk.frames[i].commandBuffer = commandBuffers[i];
+			gvk.frames[i].shadowCommandBuffer = shadowBuffers[i];
+		}
 
 		VkFenceCreateInfo fenceInfo = {};
 		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -5417,6 +5658,8 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			gLastDeviceOpenRenderTargetFailure = 1;
 			return 0;
 		}
+		if(!initPostFxTier())
+			return 0;
 		if(!createPostFxResources())
 			return 0;
 
@@ -5533,6 +5776,8 @@ deviceSystem(DeviceReq req, void *arg, int32 n)
 			if(gScopeStorePass) vkDestroyRenderPass(gvk.device, gScopeStorePass, nil);
 			if(gScopeLoadPass) vkDestroyRenderPass(gvk.device, gScopeLoadPass, nil);
 			gScopeStorePass = gScopeLoadPass = VK_NULL_HANDLE;
+			shutdownAutoLodWorkers();
+			destroyPostFxTier();
 			destroyFullDensityFdm();
 			destroyHizCompute();
 			destroySpaceWarpResources();

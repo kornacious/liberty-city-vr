@@ -20,20 +20,28 @@ namespace VrControllerProfiles {
 // Order matches ControllerSelectionMode (selectionMode - 1 == ControllerType).
 enum ControllerType
 {
-	CONTROLLER_QUEST_TOUCH = 0,
-	CONTROLLER_VALVE_INDEX = 1,
-	CONTROLLER_PICO_4      = 2,
-	CONTROLLER_COUNT       = 3
+	CONTROLLER_QUEST_TOUCH     = 0,
+	CONTROLLER_VALVE_INDEX     = 1,
+	CONTROLLER_PICO_4          = 2,
+	CONTROLLER_QUEST_TOUCH_PRO = 3,
+	CONTROLLER_VIVE_FOCUS3     = 4,
+	CONTROLLER_WMR             = 5,
+	CONTROLLER_VIVE_WAND       = 6,
+	CONTROLLER_COUNT           = 7
 };
 
 // User preference for active controller selection.
 enum ControllerSelectionMode
 {
-	CONTROLLER_SELECT_AUTO        = 0,
-	CONTROLLER_SELECT_QUEST_TOUCH = 1,
-	CONTROLLER_SELECT_VALVE_INDEX = 2,
-	CONTROLLER_SELECT_PICO_4      = 3,
-	CONTROLLER_SELECT_COUNT       = 4
+	CONTROLLER_SELECT_AUTO            = 0,
+	CONTROLLER_SELECT_QUEST_TOUCH     = 1,
+	CONTROLLER_SELECT_VALVE_INDEX     = 2,
+	CONTROLLER_SELECT_PICO_4          = 3,
+	CONTROLLER_SELECT_QUEST_TOUCH_PRO = 4,
+	CONTROLLER_SELECT_VIVE_FOCUS3     = 5,
+	CONTROLLER_SELECT_WMR             = 6,
+	CONTROLLER_SELECT_VIVE_WAND       = 7,
+	CONTROLLER_SELECT_COUNT           = 8
 };
 
 // Physical hardware inputs across supported controllers.
@@ -75,6 +83,75 @@ enum ActionTarget
 	ACTION_TARGET_COUNT = 12
 };
 
+// Semantic gameplay actions decoupled from legacy PS2 button labels.
+// Shared across OpenXR action sets, desktop input routing, and profile UI.
+enum SemanticAction
+{
+	SEMANTIC_NONE               = 0,
+	SEMANTIC_FIRE               = 1,
+	SEMANTIC_RELOAD             = 2,
+	SEMANTIC_HOLSTER_GRAB       = 3,
+	SEMANTIC_FOREGRIP           = 4,
+	SEMANTIC_PDA_TOGGLE         = 5,
+	SEMANTIC_ENTER_EXIT_VEHICLE = 6,
+	SEMANTIC_ACCELERATE         = 7,
+	SEMANTIC_BRAKE              = 8,
+	SEMANTIC_HANDBRAKE          = 9,
+	SEMANTIC_HORN               = 10,
+	SEMANTIC_TURRET_FIRE        = 11,
+	SEMANTIC_JUMP               = 12,
+	SEMANTIC_SPRINT             = 13,
+	SEMANTIC_TARGET             = 14,
+	SEMANTIC_PREV_WEAPON        = 15,
+	SEMANTIC_NEXT_WEAPON        = 16,
+	SEMANTIC_LOOK_BEHIND        = 17,
+	SEMANTIC_PAUSE_MENU         = 18,
+	SEMANTIC_ACTION_COUNT       = 19
+};
+
+inline ActionTarget SemanticActionToPadTarget(SemanticAction semantic, bool inVehicle)
+{
+	switch(semantic){
+	case SEMANTIC_FIRE:               return ACTION_CIRCLE;
+	case SEMANTIC_RELOAD:             return ACTION_L2;
+	case SEMANTIC_HOLSTER_GRAB:       return ACTION_L1;
+	case SEMANTIC_FOREGRIP:           return ACTION_R1;
+	case SEMANTIC_PDA_TOGGLE:         return ACTION_L1;
+	case SEMANTIC_ENTER_EXIT_VEHICLE: return ACTION_TRIANGLE;
+	case SEMANTIC_ACCELERATE:         return ACTION_CROSS;
+	case SEMANTIC_BRAKE:              return ACTION_SQUARE;
+	case SEMANTIC_HANDBRAKE:          return ACTION_R1;
+	case SEMANTIC_HORN:               return ACTION_L3;
+	case SEMANTIC_TURRET_FIRE:        return ACTION_CIRCLE;
+	case SEMANTIC_JUMP:               return inVehicle ? ACTION_SQUARE : ACTION_SQUARE;
+	case SEMANTIC_SPRINT:             return ACTION_CROSS;
+	case SEMANTIC_TARGET:             return ACTION_R1;
+	case SEMANTIC_PREV_WEAPON:        return ACTION_L2;
+	case SEMANTIC_NEXT_WEAPON:        return ACTION_R2;
+	case SEMANTIC_LOOK_BEHIND:        return ACTION_R3;
+	case SEMANTIC_PAUSE_MENU:         return ACTION_PAUSE_MENU;
+	default:                          return ACTION_NONE;
+	}
+}
+
+inline SemanticAction PadTargetToSemanticAction(int target, bool inVehicle)
+{
+	switch(target){
+	case ACTION_SQUARE:     return inVehicle ? SEMANTIC_BRAKE : SEMANTIC_JUMP;
+	case ACTION_CROSS:      return inVehicle ? SEMANTIC_ACCELERATE : SEMANTIC_SPRINT;
+	case ACTION_CIRCLE:     return inVehicle ? SEMANTIC_TURRET_FIRE : SEMANTIC_FIRE;
+	case ACTION_TRIANGLE:   return SEMANTIC_ENTER_EXIT_VEHICLE;
+	case ACTION_L1:         return inVehicle ? SEMANTIC_PDA_TOGGLE : SEMANTIC_HOLSTER_GRAB;
+	case ACTION_R1:         return inVehicle ? SEMANTIC_HANDBRAKE : SEMANTIC_TARGET;
+	case ACTION_L2:         return SEMANTIC_PREV_WEAPON;
+	case ACTION_R2:         return SEMANTIC_NEXT_WEAPON;
+	case ACTION_L3:         return SEMANTIC_HORN;
+	case ACTION_R3:         return SEMANTIC_LOOK_BEHIND;
+	case ACTION_PAUSE_MENU: return SEMANTIC_PAUSE_MENU;
+	default:                return SEMANTIC_NONE;
+	}
+}
+
 inline constexpr int kMaxUserProfilesPerController = 8;
 
 inline constexpr uint32_t InputBit(int source)
@@ -102,12 +179,23 @@ struct InputProfile
 	std::string name;
 	bool isDefault = false;
 	int bindings[INPUT_SOURCE_COUNT] = {};
+	int vehicleBindings[INPUT_SOURCE_COUNT] = {};
+	bool hasCustomVehicleBindings = false;
 	bool stickLookBehind = false;
 	bool stickCrouch = false;
 	bool gripForceGate = false;
 	int gripThresholdPercent = 55;
 	int trackpadForceThresholdPercent = 50;
 };
+
+inline int GetEffectiveBinding(const InputProfile &profile, int source, bool inVehicle)
+{
+	if(source < 0 || source >= INPUT_SOURCE_COUNT)
+		return ACTION_NONE;
+	if(inVehicle && profile.hasCustomVehicleBindings)
+		return profile.vehicleBindings[source];
+	return profile.bindings[source];
+}
 
 inline ControllerType ClampControllerType(int raw)
 {
@@ -137,17 +225,31 @@ inline const ControllerDescriptor &GetControllerDescriptor(ControllerType type)
 		InputBit(INPUT_LEFT_STICK_CLICK) |
 		InputBit(INPUT_RIGHT_STICK_CLICK);
 
-	static constexpr uint32_t kTriggersMask =
-		InputBit(INPUT_LEFT_TRIGGER) | InputBit(INPUT_RIGHT_TRIGGER);
-
+	// Triggers are now remappable alongside all other supported inputs.
 	static constexpr uint32_t kQuestSupported = kCommonHandsMask | InputBit(INPUT_LEFT_MENU);
-	static constexpr uint32_t kQuestRemappable = kQuestSupported & ~kTriggersMask;
+	static constexpr uint32_t kQuestRemappable = kQuestSupported;
 
 	static constexpr uint32_t kIndexSupported =
 		kCommonHandsMask |
 		InputBit(INPUT_LEFT_TRACKPAD_CLICK) |
 		InputBit(INPUT_RIGHT_TRACKPAD_CLICK);
-	static constexpr uint32_t kIndexRemappable = kIndexSupported & ~kTriggersMask;
+	static constexpr uint32_t kIndexRemappable = kIndexSupported;
+
+	static constexpr uint32_t kWmrSupported =
+		kCommonHandsMask | InputBit(INPUT_LEFT_MENU) |
+		InputBit(INPUT_LEFT_TRACKPAD_CLICK) | InputBit(INPUT_RIGHT_TRACKPAD_CLICK);
+	static constexpr uint32_t kWmrRemappable = kWmrSupported;
+
+	static constexpr uint32_t kViveWandSupported =
+		InputBit(INPUT_RIGHT_FACE_SECONDARY) |
+		InputBit(INPUT_LEFT_TRIGGER) |
+		InputBit(INPUT_RIGHT_TRIGGER) |
+		InputBit(INPUT_LEFT_GRIP) |
+		InputBit(INPUT_RIGHT_GRIP) |
+		InputBit(INPUT_LEFT_STICK_CLICK) |
+		InputBit(INPUT_RIGHT_STICK_CLICK) |
+		InputBit(INPUT_LEFT_MENU);
+	static constexpr uint32_t kViveWandRemappable = kViveWandSupported;
 
 	static const ControllerDescriptor kDescriptors[CONTROLLER_COUNT] = {
 		// CONTROLLER_QUEST_TOUCH
@@ -228,6 +330,114 @@ inline const ControllerDescriptor &GetControllerDescriptor(ControllerType type)
 				"MENU BUTTON",
 			},
 			{ "A", "B", "X", "Y", "LT", "RT", "LG", "RG", "L3", "R3", "L-PAD", "R-PAD", "MENU" },
+			false,
+			0.0f
+		},
+		// CONTROLLER_QUEST_TOUCH_PRO
+		{
+			CONTROLLER_QUEST_TOUCH_PRO,
+			"quest_touch_pro",
+			"QUEST TOUCH PRO",
+			"TOUCH PRO",
+			kQuestSupported,
+			kQuestRemappable,
+			{
+				"A BUTTON",
+				"B BUTTON",
+				"X BUTTON",
+				"Y BUTTON",
+				"LEFT TRIGGER",
+				"RIGHT TRIGGER",
+				"LEFT GRIP",
+				"RIGHT GRIP",
+				"LEFT STICK CLICK",
+				"RIGHT STICK CLICK",
+				"LEFT TRACKPAD",
+				"RIGHT TRACKPAD",
+				"MENU BUTTON",
+			},
+			{ "A", "B", "X", "Y", "LT", "RT", "LG", "RG", "L3", "R3", "L-PAD", "R-PAD", "MENU" },
+			false,
+			0.0f
+		},
+		// CONTROLLER_VIVE_FOCUS3
+		{
+			CONTROLLER_VIVE_FOCUS3,
+			"vive_focus3",
+			"VIVE FOCUS 3 / XR",
+			"FOCUS 3",
+			kQuestSupported,
+			kQuestRemappable,
+			{
+				"A BUTTON",
+				"B BUTTON",
+				"X BUTTON",
+				"Y BUTTON",
+				"LEFT TRIGGER",
+				"RIGHT TRIGGER",
+				"LEFT GRIP",
+				"RIGHT GRIP",
+				"LEFT STICK CLICK",
+				"RIGHT STICK CLICK",
+				"LEFT TRACKPAD",
+				"RIGHT TRACKPAD",
+				"MENU BUTTON",
+			},
+			{ "A", "B", "X", "Y", "LT", "RT", "LG", "RG", "L3", "R3", "L-PAD", "R-PAD", "MENU" },
+			false,
+			0.0f
+		},
+		// CONTROLLER_WMR
+		{
+			CONTROLLER_WMR,
+			"wmr_g2",
+			"WMR / HP REVERB G2",
+			"WMR / G2",
+			kWmrSupported,
+			kWmrRemappable,
+			{
+				"A / R-PAD CLICK",
+				"B / R-MENU",
+				"X / L-PAD CLICK",
+				"Y BUTTON",
+				"LEFT TRIGGER",
+				"RIGHT TRIGGER",
+				"LEFT GRIP",
+				"RIGHT GRIP",
+				"LEFT STICK CLICK",
+				"RIGHT STICK CLICK",
+				"LEFT TRACKPAD",
+				"RIGHT TRACKPAD",
+				"LEFT MENU",
+			},
+			{ "A/RP", "B/RM", "X/LP", "Y", "LT", "RT", "LG", "RG", "L3", "R3", "L-PAD", "R-PAD", "MENU" },
+			false,
+			0.0f
+		},
+		// CONTROLLER_VIVE_WAND
+		{
+			CONTROLLER_VIVE_WAND,
+			"vive_wand",
+			"HTC VIVE WAND",
+			"VIVE WAND",
+			kViveWandSupported,
+			kViveWandRemappable,
+			{
+				"RIGHT PAD CLICK",
+				"RIGHT MENU",
+				"LEFT PAD CLICK",
+				"LEFT AUX",
+				"LEFT TRIGGER",
+				"RIGHT TRIGGER",
+				"LEFT GRIP",
+				"RIGHT GRIP",
+				"LEFT TRACKPAD CLICK",
+				"RIGHT TRACKPAD CLICK",
+				"LEFT TRACKPAD",
+				"RIGHT TRACKPAD",
+				"LEFT MENU",
+			},
+			{ "R-PAD", "R-MNU", "L-PAD", "L-AUX", "LT", "RT", "LG", "RG", "L-CLK", "R-CLK", "L-PAD", "R-PAD", "MENU" },
 			false,
 			0.0f
 		}
@@ -363,6 +573,26 @@ inline const char *BindingIniKey(int source)
 	}
 }
 
+inline const char *VehicleBindingIniKey(int source)
+{
+	switch(source){
+	case INPUT_RIGHT_FACE_PRIMARY:   return "VehBindRightFacePrimary";
+	case INPUT_RIGHT_FACE_SECONDARY: return "VehBindRightFaceSecondary";
+	case INPUT_LEFT_FACE_PRIMARY:    return "VehBindLeftFacePrimary";
+	case INPUT_LEFT_FACE_SECONDARY:  return "VehBindLeftFaceSecondary";
+	case INPUT_LEFT_TRIGGER:         return "VehBindLeftTrigger";
+	case INPUT_RIGHT_TRIGGER:        return "VehBindRightTrigger";
+	case INPUT_LEFT_GRIP:            return "VehBindLeftGrip";
+	case INPUT_RIGHT_GRIP:           return "VehBindRightGrip";
+	case INPUT_LEFT_STICK_CLICK:     return "VehBindLeftStickClick";
+	case INPUT_RIGHT_STICK_CLICK:    return "VehBindRightStickClick";
+	case INPUT_LEFT_TRACKPAD_CLICK:  return "VehBindLeftTrackpadClick";
+	case INPUT_RIGHT_TRACKPAD_CLICK: return "VehBindRightTrackpadClick";
+	case INPUT_LEFT_MENU:            return "VehBindLeftMenu";
+	default:                         return nullptr;
+	}
+}
+
 inline int FindControllerById(const std::string &idLower)
 {
 	for(int i = 0; i < CONTROLLER_COUNT; ++i){
@@ -386,6 +616,23 @@ inline ControllerType DetectControllerFromPath(const char *path, bool *knownOut 
 	if(lower.find("bytedance/pico") != std::string::npos){
 		if(knownOut) *knownOut = true;
 		return CONTROLLER_PICO_4;
+	}
+	if(lower.find("facebook/touch_controller_pro") != std::string::npos){
+		if(knownOut) *knownOut = true;
+		return CONTROLLER_QUEST_TOUCH_PRO;
+	}
+	if(lower.find("htc/vive_focus3") != std::string::npos){
+		if(knownOut) *knownOut = true;
+		return CONTROLLER_VIVE_FOCUS3;
+	}
+	if(lower.find("hp/mixed_reality") != std::string::npos ||
+	   lower.find("microsoft/motion_controller") != std::string::npos){
+		if(knownOut) *knownOut = true;
+		return CONTROLLER_WMR;
+	}
+	if(lower.find("htc/vive_controller") != std::string::npos){
+		if(knownOut) *knownOut = true;
+		return CONTROLLER_VIVE_WAND;
 	}
 	if(lower.find("oculus/touch") != std::string::npos ||
 	   lower.find("meta/touch") != std::string::npos ||
@@ -437,6 +684,9 @@ inline InputProfile MakeDefaultProfile(ControllerType type)
 		p.gripForceGate = false;
 		p.gripThresholdPercent = 55;
 	}
+	for(int s = 0; s < INPUT_SOURCE_COUNT; ++s)
+		p.vehicleBindings[s] = p.bindings[s];
+	p.hasCustomVehicleBindings = false;
 	return p;
 }
 
@@ -643,6 +893,28 @@ public:
 		if(p.bindings[source] == target)
 			return true;
 		p.bindings[source] = target;
+		if(!p.hasCustomVehicleBindings)
+			p.vehicleBindings[source] = target;
+		++revision_;
+		return true;
+	}
+
+	bool SetVehicleBinding(ControllerType c, int source, int target)
+	{
+		const ControllerType ct = ClampControllerType(c);
+		if(!CanEditActiveProfile(ct) || !IsInputRemappable(ct, source))
+			return false;
+		if(target < ACTION_NONE || target >= ACTION_TARGET_COUNT)
+			return false;
+		InputProfile &p = profiles_[ct][activeIndex_[ct]];
+		if(!p.hasCustomVehicleBindings){
+			for(int s = 0; s < INPUT_SOURCE_COUNT; ++s)
+				p.vehicleBindings[s] = p.bindings[s];
+			p.hasCustomVehicleBindings = true;
+		}
+		if(p.vehicleBindings[source] == target)
+			return true;
+		p.vehicleBindings[source] = target;
 		++revision_;
 		return true;
 	}
@@ -735,6 +1007,13 @@ public:
 					if(!IsInputSupported(ct, s)) continue;
 					const char *key = detail::BindingIniKey(s);
 					if(key) out << key << " = " << p.bindings[s] << "\n";
+				}
+				if(p.hasCustomVehicleBindings){
+					for(int s = 0; s < INPUT_SOURCE_COUNT; ++s){
+						if(!IsInputSupported(ct, s)) continue;
+						const char *vkey = detail::VehicleBindingIniKey(s);
+						if(vkey) out << vkey << " = " << p.vehicleBindings[s] << "\n";
+					}
 				}
 				out << "StickLookBehind = " << (p.stickLookBehind ? 1 : 0) << "\n";
 				out << "StickCrouch = " << (p.stickCrouch ? 1 : 0) << "\n";
@@ -861,15 +1140,39 @@ public:
 				}else if(keyLower == "trackpadforcethresholdpercent"){
 					p.trackpadForceThresholdPercent = detail::ClampInt(detail::ParseIntSafe(val, p.trackpadForceThresholdPercent), 20, 90);
 				}else{
+					bool matched = false;
 					for(int s = 0; s < INPUT_SOURCE_COUNT; ++s){
 						const char *iniKey = detail::BindingIniKey(s);
 						if(iniKey && keyLower == detail::ToLowerAscii(iniKey)){
 							if(IsInputRemappable(ct, s)){
 								const int parsed = detail::ParseIntSafe(val, p.bindings[s]);
-								if(parsed >= ACTION_NONE && parsed < ACTION_TARGET_COUNT)
+								if(parsed >= ACTION_NONE && parsed < ACTION_TARGET_COUNT){
 									p.bindings[s] = parsed;
+									if(!p.hasCustomVehicleBindings)
+										p.vehicleBindings[s] = parsed;
+								}
 							}
+							matched = true;
 							break;
+						}
+					}
+					if(!matched){
+						for(int s = 0; s < INPUT_SOURCE_COUNT; ++s){
+							const char *vkey = detail::VehicleBindingIniKey(s);
+							if(vkey && keyLower == detail::ToLowerAscii(vkey)){
+								if(IsInputRemappable(ct, s)){
+									const int parsed = detail::ParseIntSafe(val, p.vehicleBindings[s]);
+									if(parsed >= ACTION_NONE && parsed < ACTION_TARGET_COUNT){
+										if(!p.hasCustomVehicleBindings){
+											for(int k = 0; k < INPUT_SOURCE_COUNT; ++k)
+												p.vehicleBindings[k] = p.bindings[k];
+											p.hasCustomVehicleBindings = true;
+										}
+										p.vehicleBindings[s] = parsed;
+									}
+								}
+								break;
+							}
 						}
 					}
 				}
@@ -964,7 +1267,7 @@ private:
 	ControllerType detectedController_ = CONTROLLER_QUEST_TOUCH;
 	bool detectedKnown_ = false;
 	std::vector<InputProfile> profiles_[CONTROLLER_COUNT];
-	int activeIndex_[CONTROLLER_COUNT] = { 0, 0, 0 };
+	int activeIndex_[CONTROLLER_COUNT] = {};
 	uint64_t revision_ = 1;
 };
 

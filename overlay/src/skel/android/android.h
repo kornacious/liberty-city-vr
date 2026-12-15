@@ -33,6 +33,9 @@ struct VulkanContext
 	float maxSamplerAnisotropy;
 	VkQueue queue;
 	unsigned int queueFamilyIndex;
+	VkQueue transferQueue;
+	unsigned int transferQueueFamilyIndex;
+	bool hasDedicatedTransferQueue;
 	unsigned int width;
 	unsigned int height;
 	float renderScaleEffectivePercent;
@@ -132,6 +135,7 @@ enum eVrPadTarget
 };
 
 int VrPadBinding(int source);
+int VrPadBindingForContext(int source, bool inVehicle);
 int VrPadBindingDefault(int source);
 const char *VrPadSourceName(int source);
 const char *VrControlPrompt(int action);

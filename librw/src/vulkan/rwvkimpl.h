@@ -133,6 +133,7 @@ struct MotionUniformData
 struct FrameContext
 {
 	VkCommandBuffer commandBuffer;
+	VkCommandBuffer shadowCommandBuffer;
 	VkFence fence;
 	bool32 submissionPending;
 
@@ -155,6 +156,8 @@ struct FrameContext
 	VkFramebuffer sceneFramebuffer;
 	VkDescriptorSet postFxDescriptor;
 	VkImageView boundDropletMaskView;
+	VkImageView boundBloomView;
+	VkImageView boundGtaoView;
 	bool32 sceneColourInitialised;
 	// Reduced copy of the finished frame, for the reflection block to
 	// sample instead of the full image. Built on the theory that the
@@ -227,6 +230,9 @@ struct Globals
 	VkDevice device;
 	VkQueue queue;
 	uint32 queueFamilyIndex;
+	VkQueue transferQueue;
+	uint32 transferQueueFamilyIndex;
+	bool32 hasDedicatedTransferQueue;
 
 	VkPhysicalDeviceProperties deviceProperties;
 	VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -316,6 +322,9 @@ struct Globals
 	bool32 hdrBloomEnabled;
 	bool32 hdrBloomActive;
 	bool32 sunShadowsEnabled;
+	bool32 gtaoEnabled;
+	uint32 dynamicWidth;
+	uint32 dynamicHeight;
 	VkFormat sceneColourFormat;
 	VkFormat colourFormat;
 
@@ -719,10 +728,11 @@ struct SceneData
 	float32 neoVehicle[4], neoDiffuse[4], neoSpec[4], neoControl[4];
 	float32 neoRimView[4];
 	float32 debugVisualization[4];
-	// Optional directional sun shadow map projection and PCF parameters
-	// (x = activeStrength, y = invMapSize, z = fadeDistance, w = depthBias).
-	float32 sunShadowViewProj[16];
+	// Optional directional sun shadow map (1 cascade Android, 3 cascades PCVR CSM).
+	float32 sunShadowViewProj[3][16];
 	float32 sunShadowParams[4];
+	float32 sunShadowSplits[4];
+	float32 ssrDepthParams[4];
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	// Culling visualizer: x != 0 puts every world draw into flat debug
 	// colour, its index carried per draw in surfaceProps.z. Zero in play.
@@ -865,6 +875,8 @@ VkDescriptorSetLayout getSceneLayout(void);
 // picks its own matrices with a dynamic offset. Only the skin pipeline binds
 // it, but the layout is part of every pipeline so the two share a layout.
 VkDescriptorSet getBoneDescriptor(void);
+VkDescriptorSetLayout getBoneDescriptorLayout(void);
+VkDescriptorSetLayout getTextureDescriptorLayout(void);
 // Alignment a bone block must start at to be usable as a dynamic offset.
 VkDeviceSize getBoneBlockAlignment(void);
 
@@ -875,7 +887,11 @@ void uploadSceneData(void);
 // colour -- for the reflection block; previousScene may be null before the
 // first frame exists.
 void bindEnvironmentDescriptor(VkCommandBuffer commandBuffer,
-                               VkImageView previousScene);
+                               VkImageView previousScene,
+                               VkImageView previousHalfDepth = VK_NULL_HANDLE);
+void getVisibilityMaskFovTangents(float32 outTanLrtb[2][4]);
+void drainFinishedAutoLods(void);
+void shutdownAutoLodWorkers(void);
 void rebindEnvironmentDescriptor(VkCommandBuffer commandBuffer);
 // Rebuilds the play-space dynamic lights in the scene block from the
 // world-space list the game pushed; call before uploadSceneData whenever

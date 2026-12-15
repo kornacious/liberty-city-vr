@@ -46,8 +46,10 @@ layout(set = 3, binding = 0) uniform sampler2D envTexture;
 layout(set = 3, binding = 1) uniform sampler2DArray envScene;
 // The generated water wave normal map; see createWaterNormalTexture.
 layout(set = 3, binding = 2) uniform sampler2D waterNormals;
-// Optional directional sun shadow map (hardware PCF comparison sampler).
-layout(set = 3, binding = 3) uniform sampler2DShadow sunShadowMap;
+// Optional directional sun shadow map (2D array: 1 layer mobile, 3 layers PCVR CSM).
+layout(set = 3, binding = 3) uniform sampler2DArrayShadow sunShadowMap;
+// Previous frame's half-res resolved depth for PCVR depth-raymarched SSR.
+layout(set = 3, binding = 4) uniform sampler2DArray envDepth;
 #endif
 
 layout(location = 0) in mediump vec4 fragColour;
@@ -339,33 +341,59 @@ void main()
 		// cockpit magnifies every artefact of the technique. Bit 23 comes
 		// from the CPU, which knows which car is occupied.
 		if((lightBits & 0x800000u) == 0u && scene.reflectionParams.y > 0.0){
-		float march = 10.0 + reflected.y*(reflected.y > 0.0 ? 18.0 : 7.0);
-		vec4 probe = vec4(fragWorldPos + reflected*march, 1.0);
-		// The lookup is MONO: both eyes project through the left eye's
-		// matrix and fetch the left layer, so the reflected content is
-		// identical by construction and binocular rivalry is impossible --
-		// per-eye lookups fetched genuinely different pictures whenever
-		// the march guess missed the true depth. The reflection reads as
-		// laid on the body, exactly like the panorama layer, and one
-		// fetch instead of two halves the scattered samples. Worth
-		// having, but not where the cost is: quartering the sampled
-		// image changed nothing measurable, and a strength of zero --
-		// which skips the fetch outright -- costs about what full
-		// strength does. What this block spends goes on the arithmetic
-		// around it, per pixel of bodywork on screen.
-		vec4 clip = scene.reflectionReproject[0]*probe;
-		float fade = ReflectionFade(clip);
-		// The player-set SSR range: past it the car eases onto the
-		// panorama over four metres instead of cutting.
-		fade *= clamp((scene.reflectionParams.z - eyeDist)*0.25,
-		              0.0, 1.0);
+		bool depthHit = false;
+		vec2 hitUv = vec2(0.5);
+		float fade = 0.0;
+		if(scene.ssrDepthParams.x > 0.5 && eyeDist < scene.reflectionParams.z){
+			// Bounded 8-step depth raymarch + 2-step binary refinement in previous frame's left-eye depth.
+			float stepLen = 0.75;
+			float rayT = 0.6;
+			float prevT = 0.0;
+			for(int i = 0; i < 8; ++i){
+				vec4 c = scene.reflectionReproject[0] * vec4(fragWorldPos + reflected * rayT, 1.0);
+				float f = ReflectionFade(c);
+				if(f <= 0.0) break;
+				vec2 u = c.xy / c.w * 0.5 + 0.5;
+				float rayZ = c.z / c.w;
+				float sceneZ = textureLod(envDepth, vec3(u, 0.0), 0.0).r;
+				if(sceneZ < 0.999 && rayZ >= sceneZ && (rayZ - sceneZ) < 0.045){
+					// 2-step binary refinement for crisp specular contact edges.
+					float lo = prevT, hi = rayT;
+					for(int r = 0; r < 2; ++r){
+						float mid = 0.5 * (lo + hi);
+						vec4 cm = scene.reflectionReproject[0] * vec4(fragWorldPos + reflected * mid, 1.0);
+						if(cm.w > 1e-4){
+							vec2 um = cm.xy / cm.w * 0.5 + 0.5;
+							float zm = cm.z / cm.w;
+							float sm = textureLod(envDepth, vec3(um, 0.0), 0.0).r;
+							if(zm >= sm) hi = mid; else lo = mid;
+						}
+					}
+					vec4 cf = scene.reflectionReproject[0] * vec4(fragWorldPos + reflected * hi, 1.0);
+					fade = ReflectionFade(cf) * clamp((scene.reflectionParams.z - eyeDist) * 0.25, 0.0, 1.0);
+					hitUv = cf.xy / cf.w * 0.5 + 0.5;
+					depthHit = (fade > 0.0);
+					break;
+				}
+				prevT = rayT;
+				rayT += stepLen;
+				stepLen *= 1.45;
+			}
+		}
+		if(!depthHit){
+			float march = 10.0 + reflected.y*(reflected.y > 0.0 ? 18.0 : 7.0);
+			vec4 probe = vec4(fragWorldPos + reflected*march, 1.0);
+			vec4 clip = scene.reflectionReproject[0]*probe;
+			fade = ReflectionFade(clip) * clamp((scene.reflectionParams.z - eyeDist)*0.25, 0.0, 1.0);
+			if(fade > 0.0)
+				hitUv = clip.xy/clip.w*0.5 + 0.5;
+		}
 		if(fade > 0.0){
-			vec2 uv = clip.xy/clip.w*0.5 + 0.5;
-			if(CoveredByInterface(uv, 0))
+			if(CoveredByInterface(hitUv, 0))
 				fade = 0.0;
 			else{
 				vec3 seen =
-					textureLod(envScene, vec3(uv, 0.0), 0.0).rgb;
+					textureLod(envScene, vec3(hitUv, 0.0), 0.0).rgb;
 				env = mix(env, seen*1.2,
 					clamp(fade*scene.reflectionParams.y, 0.0, 1.0));
 			}
@@ -592,26 +620,59 @@ void main()
 		}
 	}
 
-	// Optional directional sun shadow map (PCVR visual tier, 4-tap hardware PCF).
+	// Optional directional sun shadow map (1-cascade 4-tap PCF mobile, 3-cascade 9-tap rotated Poisson PCF PCVR).
 	if(scene.sunShadowParams.x > 0.001 && (lightBits & 0x1000000u) == 0u){
-		vec4 lightClip = scene.sunShadowViewProj * vec4(fragWorldPos, 1.0);
-		vec3 shadowCoord = vec3(lightClip.xy * 0.5 + 0.5, lightClip.z);
-		if(shadowCoord.x > 0.01 && shadowCoord.x < 0.99 &&
-		   shadowCoord.y > 0.01 && shadowCoord.y < 0.99 &&
-		   shadowCoord.z > 0.0 && shadowCoord.z < 1.0){
+		int cascadeCount = int(scene.sunShadowParams.z + 0.5);
+		int cascadeIdx = -1;
+		vec3 shadowCoord = vec3(0.0);
+		for(int c = 0; c < 3; ++c){
+			if(c >= cascadeCount) break;
+			vec4 lightClip = scene.sunShadowViewProj[c] * vec4(fragWorldPos, 1.0);
+			vec3 sc = vec3(lightClip.xy * 0.5 + 0.5, lightClip.z);
+			if(sc.x > 0.02 && sc.x < 0.98 && sc.y > 0.02 && sc.y < 0.98 && sc.z > 0.0 && sc.z < 1.0){
+				cascadeIdx = c;
+				shadowCoord = sc;
+				break;
+			}
+		}
+		if(cascadeIdx >= 0){
 			float t = scene.sunShadowParams.y;
-			float zRef = shadowCoord.z - scene.sunShadowParams.w;
-			float pcf = 0.25 * (
-				texture(sunShadowMap, vec3(shadowCoord.xy + vec2(-t, -t), zRef)) +
-				texture(sunShadowMap, vec3(shadowCoord.xy + vec2( t, -t), zRef)) +
-				texture(sunShadowMap, vec3(shadowCoord.xy + vec2(-t,  t), zRef)) +
-				texture(sunShadowMap, vec3(shadowCoord.xy + vec2( t,  t), zRef)));
+			float zRef = shadowCoord.z - scene.sunShadowParams.w * (1.0 + float(cascadeIdx) * 0.75);
+			float layer = float(cascadeIdx);
+			float pcf = 1.0;
+			if(cascadeCount > 1){
+				// 9-tap rotated Poisson disk PCF for smooth, shimmer-free PCVR penumbras.
+				const vec2 kPoisson[9] = vec2[9](
+					vec2( 0.0000,  0.0000),
+					vec2(-0.6134,  0.6175), vec2( 0.1700, -0.0402),
+					vec2(-0.2994,  0.7919), vec2( 0.6457,  0.5285),
+					vec2(-0.8189, -0.1307), vec2(-0.0492, -0.8226),
+					vec2( 0.7796, -0.4910), vec2(-0.4712, -0.5782)
+				);
+				float angle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+				float ca = cos(angle), sa = sin(angle);
+				float radius = t * (1.75 + float(cascadeIdx) * 0.35);
+				float sum = 0.0;
+				for(int i = 0; i < 9; ++i){
+					vec2 r = vec2(kPoisson[i].x * ca - kPoisson[i].y * sa,
+					              kPoisson[i].x * sa + kPoisson[i].y * ca) * radius;
+					sum += texture(sunShadowMap, vec4(shadowCoord.xy + r, layer, zRef));
+				}
+				pcf = sum * (1.0 / 9.0);
+			}else{
+				pcf = 0.25 * (
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2(-t, -t), layer, zRef)) +
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2( t, -t), layer, zRef)) +
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2(-t,  t), layer, zRef)) +
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2( t,  t), layer, zRef)));
+			}
 			vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
 			float dist = length(fromEye);
+			float maxFade = max(scene.sunShadowSplits.w, 40.0);
 			float edge = min(min(shadowCoord.x, 1.0 - shadowCoord.x),
 			                 min(shadowCoord.y, 1.0 - shadowCoord.y));
-			float fade = smoothstep(0.01, 0.12, edge) *
-			             (1.0 - smoothstep(scene.sunShadowParams.z * 0.75, scene.sunShadowParams.z, dist));
+			float fade = smoothstep(0.02, 0.10, edge) *
+			             (1.0 - smoothstep(maxFade * 0.78, maxFade, dist));
 			colour.rgb *= mix(1.0, 0.58, (1.0 - pcf) * scene.sunShadowParams.x * fade);
 		}
 	}

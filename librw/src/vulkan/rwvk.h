@@ -37,6 +37,9 @@ struct EngineOpenParams
 	float32 maxSamplerAnisotropy;
 	uint32 queueFamilyIndex;
 	VkQueue queue;
+	uint32 transferQueueFamilyIndex;
+	VkQueue transferQueue;
+	bool32 hasDedicatedTransferQueue;
 
 	// Colour target description owned by the OpenXR layer. viewCount is 2 for
 	// the multiview stereo path and 1 for any mono pass.
@@ -318,6 +321,22 @@ bool32 beginFrame(VkImage colourImage, VkImageView colourView,
 #endif
 void endFrame(void);
 void setPlayerInVehicle(bool32 inVehicle);
+
+// Pose late-latching hook invoked right before GPU queue submission so
+// SceneData::viewProj and head-locked Im2D matrices reflect the latest HMD pose.
+typedef bool32 (*LateLatchCallback)(float32 outViewProj[2][16],
+                                    float32 outIm2dWorld[16],
+                                    float32 outHeadPos[3]);
+void setLateLatchCallback(LateLatchCallback cb);
+
+// Dynamic Resolution Scaling (sub-rect viewport/scissor inside swapchain).
+void setDynamicRenderExtent(uint32 width, uint32 height);
+void getDynamicRenderExtent(uint32 *outWidth, uint32 *outHeight);
+
+// Lightweight half-res horizon-based ambient occlusion (PCVR).
+void setGtaoEnabled(bool32 enabled);
+bool32 getGtaoEnabled(void);
+bool32 isGtaoActive(void);
 
 // Native profiler support. GPU time brackets the render command buffer,
 // including wrist/scope targets and resolve/post-processing. The value

@@ -75,7 +75,7 @@ drawScene(VkCommandBuffer commandBuffer)
 // never acquired makes the compositor drop the frame, and Horizon OS replaces
 // the app with its "still running" panel.
 bool
-renderLayer(const XrView trackedViews[2])
+renderLayer(const XrView trackedViews[2], XrSpace submitSpace)
 {
 	static ReplayBenchmark::ForwardView<XrView> snapshotView;
 	XrView canonical[2]; const float origin[3]={0,0,0};
@@ -165,10 +165,26 @@ renderLayer(const XrView trackedViews[2])
 		float viewWindowX = 0.6f, viewWindowY = 0.6f;
 		androidgame::GetIm2DViewWindow(&viewWindowX, &viewWindowY);
 		const float im2dDistance = 2.0f;
-		const Mat4 im2dWorld = im2dPlane(head, (float)g.renderWidth,
-		                                 (float)g.renderHeight, im2dDistance,
+		const uint32_t frameW = (g.drsEnabled && !g.fragmentDensityMapEnabled && !g.theaterMode &&
+		                         g.activeRenderWidth > 0 && g.activeRenderWidth <= g.renderWidth)
+			? g.activeRenderWidth : g.renderWidth;
+		const uint32_t frameH = (g.drsEnabled && !g.fragmentDensityMapEnabled && !g.theaterMode &&
+		                         g.activeRenderHeight > 0 && g.activeRenderHeight <= g.renderHeight)
+			? g.activeRenderHeight : g.renderHeight;
+		const Mat4 im2dWorld = im2dPlane(head, (float)frameW,
+		                                 (float)frameH, im2dDistance,
 		                                 2.0f*im2dDistance*viewWindowX,
 		                                 2.0f*im2dDistance*viewWindowY);
+		g.frameSubmitSpace = submitSpace;
+		g.frameInitialViews[0] = views[0];
+		g.frameInitialViews[1] = views[1];
+		g.frameLatchedViews[0] = views[0];
+		g.frameLatchedViews[1] = views[1];
+		g.framePoseLatched = false;
+		g.frameIm2dDistance = im2dDistance;
+		g.frameViewWindowX = viewWindowX;
+		g.frameViewWindowY = viewWindowY;
+		g.inImmersiveFrame = !g.theaterMode && !g.replayForwardViewActive && scopeZoom <= 1.0f;
 		const float headPos[3] = {
 			head.position.x, head.position.y, head.position.z
 		};
@@ -668,6 +684,9 @@ create(android_app *app)
 	if(!createActions()) return false;
 	platform::setCheckpoint("xr/swapchain");
 	if(!createSwapchain()) return false;
+	g.activeRenderWidth = g.renderWidth;
+	g.activeRenderHeight = g.renderHeight;
+	VrDynamicResolution::Reset(g.drsState, g.renderWidth, g.renderHeight);
 	// The full game renderer only needs the OpenXR colour views and this
 	// command pool (the latter also uploads the debug/menu quad). Keep the
 	// large two-eye depth image and the rest of the standalone bring-up
@@ -716,6 +735,9 @@ getContext(GraphicsContext *out)
 	out->maxSamplerAnisotropy = g.maxSamplerAnisotropy;
 	out->queue = g.queue;
 	out->queueFamilyIndex = g.queueFamily;
+	out->transferQueue = g.transferQueue;
+	out->transferQueueFamilyIndex = g.transferQueueFamily;
+	out->hasDedicatedTransferQueue = g.hasDedicatedTransferQueue;
 	out->width = g.renderWidth;
 	out->height = g.renderHeight;
 	out->renderScaleEffectivePercent = g.renderScaleEffectivePercent;
@@ -1298,8 +1320,11 @@ getCurrentFoveationView(void)
 bool
 isEyeTrackedFoveationSupported(void)
 {
-	return g.foveationSwapchainReady && g.eyeTrackedFoveationSupported &&
-	       g.fragmentDensityMapDynamicEnabled;
+	const bool metaFdm = g.foveationSwapchainReady && g.eyeTrackedFoveationSupported &&
+	                     g.fragmentDensityMapDynamicEnabled;
+	const bool extGaze = g.eyeGazeSupported && g.eyeGazeSpace != XR_NULL_HANDLE &&
+	                     g.viewSpace != XR_NULL_HANDLE;
+	return metaFdm || extGaze;
 }
 
 void
@@ -1320,20 +1345,386 @@ getEyeTrackedFoveationEnabled(void)
 bool
 getEyeTrackedFoveationCenter(float outCenterNorm[2][2])
 {
-	if(!outCenterNorm || !isEyeTrackedFoveationSupported() ||
-	   !g.eyeTrackedFoveationEnabled || !g.getFoveationEyeTrackedState ||
-	   g.session == XR_NULL_HANDLE)
+	if(!outCenterNorm || !g.eyeTrackedFoveationEnabled || g.session == XR_NULL_HANDLE)
 		return false;
-	XrFoveationEyeTrackedStateMETA state = { XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META };
-	if(XR_FAILED(g.getFoveationEyeTrackedState(g.session, &state)) ||
-	   (state.flags & XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META) == 0)
+
+	// Prefer Meta eye-tracked FDM state when active on Quest Pro / Horizon OS.
+	if(g.foveationSwapchainReady && g.eyeTrackedFoveationSupported &&
+	   g.fragmentDensityMapDynamicEnabled && g.getFoveationEyeTrackedState){
+		XrFoveationEyeTrackedStateMETA state = { XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META };
+		if(XR_SUCCEEDED(g.getFoveationEyeTrackedState(g.session, &state)) &&
+		   (state.flags & XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META) != 0){
+			for(int eye = 0; eye < 2; ++eye){
+				outCenterNorm[eye][0] = 0.5f + 0.5f * state.foveationCenter[eye].x;
+				outCenterNorm[eye][1] = 0.5f - 0.5f * state.foveationCenter[eye].y;
+			}
+			return true;
+		}
+	}
+
+	// Cross-vendor XR_EXT_eye_gaze_interaction fallback (PCVR eye-tracked HMDs & VRS).
+	if(g.eyeGazeSupported && g.eyeGazeSpace != XR_NULL_HANDLE &&
+	   g.viewSpace != XR_NULL_HANDLE && g.predictedDisplayTime != 0){
+		XrSpaceLocation loc = { XR_TYPE_SPACE_LOCATION };
+		if(XR_SUCCEEDED(xrLocateSpace(g.eyeGazeSpace, g.viewSpace,
+		                              g.predictedDisplayTime, &loc)) &&
+		   (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0){
+			const float q[4] = {
+				loc.pose.orientation.x, loc.pose.orientation.y,
+				loc.pose.orientation.z, loc.pose.orientation.w
+			};
+			float rawUv[2][2];
+			if(VrEyeGaze::ProjectGazeQuatToStereoUv(q, g.currentEyeFovTanLrtb, rawUv)){
+				if(!g.hasSmoothedEyeGaze){
+					memcpy(g.smoothedEyeGazeUv, rawUv, sizeof(rawUv));
+					g.hasSmoothedEyeGaze = true;
+				}else{
+					VrEyeGaze::SmoothUv(g.smoothedEyeGazeUv[0], rawUv[0]);
+					VrEyeGaze::SmoothUv(g.smoothedEyeGazeUv[1], rawUv[1]);
+				}
+				memcpy(outCenterNorm, g.smoothedEyeGazeUv, sizeof(rawUv));
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool
+isUserPresent(void)
+{
+	return !g.userPresenceSupported || g.userPresent;
+}
+
+bool
+isSessionFocused(void)
+{
+	return g.sessionState == XR_SESSION_STATE_FOCUSED;
+}
+
+void
+setLateLatchEnabled(bool enabled)
+{
+	g.lateLatchEnabled = enabled;
+}
+
+bool
+getLateLatchEnabled(void)
+{
+	return g.lateLatchEnabled;
+}
+
+bool
+queryLateLatchPose(float outViewProj[2][16], float outIm2dWorld[16],
+                   float outHeadPos[3])
+{
+	if(!g.lateLatchEnabled || !g.inImmersiveFrame ||
+	   g.session == XR_NULL_HANDLE || g.frameSubmitSpace == XR_NULL_HANDLE ||
+	   g.predictedDisplayTime == 0 || !outViewProj)
 		return false;
+
+	XrViewState state = { XR_TYPE_VIEW_STATE };
+	XrViewLocateInfo info = { XR_TYPE_VIEW_LOCATE_INFO };
+	info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+	info.displayTime = g.predictedDisplayTime;
+	info.space = g.frameSubmitSpace;
+	XrView fresh[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+	uint32_t count = 0;
+	if(XR_FAILED(xrLocateViews(g.session, &info, &state, 2, &count, fresh)) ||
+	   count != 2 ||
+	   (state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0)
+		return false;
+
+	float origPos[2][3], origQuat[2][4], newPos[2][3], newQuat[2][4];
 	for(int eye = 0; eye < 2; ++eye){
-		// OpenXR eye-tracked foveation centers are in [-1, 1] NDC; convert to [0, 1] UV.
-		outCenterNorm[eye][0] = 0.5f + 0.5f * state.foveationCenter[eye].x;
-		outCenterNorm[eye][1] = 0.5f - 0.5f * state.foveationCenter[eye].y;
+		origPos[eye][0]  = g.frameInitialViews[eye].pose.position.x;
+		origPos[eye][1]  = g.frameInitialViews[eye].pose.position.y;
+		origPos[eye][2]  = g.frameInitialViews[eye].pose.position.z;
+		origQuat[eye][0] = g.frameInitialViews[eye].pose.orientation.x;
+		origQuat[eye][1] = g.frameInitialViews[eye].pose.orientation.y;
+		origQuat[eye][2] = g.frameInitialViews[eye].pose.orientation.z;
+		origQuat[eye][3] = g.frameInitialViews[eye].pose.orientation.w;
+		newPos[eye][0]   = fresh[eye].pose.position.x;
+		newPos[eye][1]   = fresh[eye].pose.position.y;
+		newPos[eye][2]   = fresh[eye].pose.position.z;
+		newQuat[eye][0]  = fresh[eye].pose.orientation.x;
+		newQuat[eye][1]  = fresh[eye].pose.orientation.y;
+		newQuat[eye][2]  = fresh[eye].pose.orientation.z;
+		newQuat[eye][3]  = fresh[eye].pose.orientation.w;
+	}
+	if(!VrLateLatch::ValidateStereoDelta(origPos, origQuat, newPos, newQuat))
+		return false;
+
+	g.frameLatchedViews[0] = fresh[0];
+	g.frameLatchedViews[1] = fresh[1];
+	g.framePoseLatched = true;
+
+	for(int eye = 0; eye < 2; ++eye){
+		const Mat4 proj = projectionFromFov(
+			fresh[eye].fov, XrMath::kProjectionNearZ, XrMath::kProjectionFarZ);
+		const Mat4 view = viewFromPose(fresh[eye].pose);
+		const Mat4 vp = multiply(proj, view);
+		memcpy(outViewProj[eye], vp.m, sizeof(float) * 16);
+	}
+
+	XrPosef head = fresh[0].pose;
+	head.position.x = (fresh[0].pose.position.x + fresh[1].pose.position.x) * 0.5f;
+	head.position.y = (fresh[0].pose.position.y + fresh[1].pose.position.y) * 0.5f;
+	head.position.z = (fresh[0].pose.position.z + fresh[1].pose.position.z) * 0.5f;
+	if(outHeadPos){
+		outHeadPos[0] = head.position.x;
+		outHeadPos[1] = head.position.y;
+		outHeadPos[2] = head.position.z;
+	}
+	if(outIm2dWorld){
+		const uint32_t frameW = (g.drsEnabled && !g.fragmentDensityMapEnabled &&
+		                         g.activeRenderWidth > 0 && g.activeRenderWidth <= g.renderWidth)
+			? g.activeRenderWidth : g.renderWidth;
+		const uint32_t frameH = (g.drsEnabled && !g.fragmentDensityMapEnabled &&
+		                         g.activeRenderHeight > 0 && g.activeRenderHeight <= g.renderHeight)
+			? g.activeRenderHeight : g.renderHeight;
+		const Mat4 im2d = im2dPlane(head, (float)frameW, (float)frameH,
+		                            g.frameIm2dDistance,
+		                            2.0f * g.frameIm2dDistance * g.frameViewWindowX,
+		                            2.0f * g.frameIm2dDistance * g.frameViewWindowY);
+		memcpy(outIm2dWorld, im2d.m, sizeof(float) * 16);
 	}
 	return true;
+}
+
+void
+setDynamicResolutionEnabled(bool enabled)
+{
+	if(g.drsEnabled == enabled)
+		return;
+	g.drsEnabled = enabled;
+	if(!enabled){
+		VrDynamicResolution::Reset(g.drsState, g.renderWidth, g.renderHeight);
+		g.activeRenderWidth = g.renderWidth;
+		g.activeRenderHeight = g.renderHeight;
+	}
+}
+
+bool
+getDynamicResolutionEnabled(void)
+{
+	return g.drsEnabled;
+}
+
+float
+getDynamicResolutionScale(void)
+{
+	return g.drsEnabled ? g.drsState.currentScale : 1.0f;
+}
+
+void
+getActiveRenderExtent(unsigned int *outWidth, unsigned int *outHeight)
+{
+	const bool scaled = g.drsEnabled && !g.fragmentDensityMapEnabled && !g.theaterMode &&
+	                    g.activeRenderWidth > 0 && g.activeRenderHeight > 0;
+	if(outWidth)
+		*outWidth = scaled ? g.activeRenderWidth : g.renderWidth;
+	if(outHeight)
+		*outHeight = scaled ? g.activeRenderHeight : g.renderHeight;
+}
+
+void
+feedGpuFrameTimeForDrs(float gpuMs)
+{
+	if(!g.drsEnabled || g.fragmentDensityMapEnabled || g.renderWidth == 0 || g.renderHeight == 0){
+		g.activeRenderWidth = g.renderWidth;
+		g.activeRenderHeight = g.renderHeight;
+		return;
+	}
+	const float sampleMs = g.appGpuFrameTimeValid ? g.appGpuFrameTimeMs : gpuMs;
+	VrDynamicResolution::Update(g.drsState, true, sampleMs, g.currentRefreshRateHz,
+	                            g.renderWidth, g.renderHeight);
+	g.activeRenderWidth = g.drsState.activeWidth;
+	g.activeRenderHeight = g.drsState.activeHeight;
+}
+
+void
+setPdaCompositorLayerEnabled(bool enabled)
+{
+	g.pdaCompositorLayerEnabled = enabled;
+	if(!enabled)
+		g.pdaVisible = false;
+}
+
+bool
+getPdaCompositorLayerEnabled(void)
+{
+	return g.pdaCompositorLayerEnabled;
+}
+
+bool
+isPdaCompositorLayerSupported(void)
+{
+	return g.maxLayerCount >= 4 && g.session != XR_NULL_HANDLE &&
+	       g.commandPool != VK_NULL_HANDLE && !g.pdaSwapchainFailed;
+}
+
+void
+clearPdaCompositorQuad(void)
+{
+	g.pdaVisible = false;
+}
+
+void
+setPdaCompositorQuad(const unsigned char *rgba, int width, int height,
+                     const float playPos[3], const float playQuat[4],
+                     float widthMeters, float heightMeters)
+{
+	if(!g.pdaCompositorLayerEnabled || !isPdaCompositorLayerSupported() ||
+	   !rgba || width <= 0 || height <= 0 || !playPos || !playQuat ||
+	   widthMeters <= 0.01f || heightMeters <= 0.01f){
+		g.pdaVisible = false;
+		return;
+	}
+
+	// Lazily create a dedicated 800x480 RGBA swapchain + staging buffer on first use.
+	if(g.pdaSwapchain == XR_NULL_HANDLE){
+		XrSwapchainCreateInfo info = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+		info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
+		                  XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
+		                  XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+		info.format = (int64_t)VK_FORMAT_R8G8B8A8_SRGB;
+		info.sampleCount = 1;
+		info.width = (uint32_t)width;
+		info.height = (uint32_t)height;
+		info.faceCount = 1;
+		info.arraySize = 1;
+		info.mipCount = 1;
+		XrResult res = xrCreateSwapchain(g.session, &info, &g.pdaSwapchain);
+		if(XR_FAILED(res)){
+			info.format = (int64_t)VK_FORMAT_R8G8B8A8_UNORM;
+			res = xrCreateSwapchain(g.session, &info, &g.pdaSwapchain);
+		}
+		if(XR_FAILED(res)){
+			g.pdaSwapchainFailed = true;
+			g.pdaVisible = false;
+			LOGW("PDA compositor swapchain creation failed (%d); using in-world quad", (int)res);
+			return;
+		}
+		uint32_t count = 0;
+		if(XR_FAILED(xrEnumerateSwapchainImages(g.pdaSwapchain, 0, &count, nullptr)) || count == 0){
+			xrDestroySwapchain(g.pdaSwapchain);
+			g.pdaSwapchain = XR_NULL_HANDLE;
+			g.pdaSwapchainFailed = true;
+			return;
+		}
+		std::vector<XrSwapchainImageVulkan2KHR> imgs(count, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+		if(XR_FAILED(xrEnumerateSwapchainImages(g.pdaSwapchain, count, &count,
+		                                        (XrSwapchainImageBaseHeader *)imgs.data()))){
+			xrDestroySwapchain(g.pdaSwapchain);
+			g.pdaSwapchain = XR_NULL_HANDLE;
+			g.pdaSwapchainFailed = true;
+			return;
+		}
+		g.pdaImages.resize(count);
+		for(uint32_t i = 0; i < count; ++i)
+			g.pdaImages[i] = imgs[i].image;
+		g.pdaSwapWidth = width;
+		g.pdaSwapHeight = height;
+
+		const VkDeviceSize cap = (VkDeviceSize)width * height * 4;
+		if(!createBuffer(cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+		                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+		                 &g.pdaStaging, &g.pdaStagingMemory) ||
+		   vkMapMemory(g.device, g.pdaStagingMemory, 0, cap, 0, &g.pdaStagingMapped) != VK_SUCCESS){
+			g.pdaSwapchainFailed = true;
+			return;
+		}
+		VkCommandBufferAllocateInfo cmdInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+		cmdInfo.commandPool = g.commandPool;
+		cmdInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		cmdInfo.commandBufferCount = 1;
+		vkAllocateCommandBuffers(g.device, &cmdInfo, &g.pdaCommand);
+		VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+		vkCreateFence(g.device, &fenceInfo, nullptr, &g.pdaFence);
+		LOGI("PDA compositor quad swapchain created (%dx%d, %u images)", width, height, count);
+	}
+
+	if(width != g.pdaSwapWidth || height != g.pdaSwapHeight ||
+	   !g.pdaStagingMapped || g.pdaCommand == VK_NULL_HANDLE){
+		g.pdaVisible = false;
+		return;
+	}
+
+	g.pdaPose.position.x = playPos[0];
+	g.pdaPose.position.y = playPos[1];
+	g.pdaPose.position.z = playPos[2];
+	g.pdaPose.orientation.x = playQuat[0];
+	g.pdaPose.orientation.y = playQuat[1];
+	g.pdaPose.orientation.z = playQuat[2];
+	g.pdaPose.orientation.w = playQuat[3];
+	g.pdaWidthMeters = widthMeters;
+	g.pdaHeightMeters = heightMeters;
+	g.pdaVisible = true;
+
+	if(g.pdaSubmissionPending){
+		const VkResult st = vkGetFenceStatus(g.device, g.pdaFence);
+		if(st == VK_NOT_READY)
+			return; // Keep previous crisp image on-screen without stalling
+		g.pdaSubmissionPending = false;
+	}
+
+	memcpy(g.pdaStagingMapped, rgba, (size_t)width * height * 4);
+	uint32_t imageIndex = 0;
+	XrSwapchainImageAcquireInfo acqInfo = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+	if(XR_FAILED(xrAcquireSwapchainImage(g.pdaSwapchain, &acqInfo, &imageIndex)))
+		return;
+	XrSwapchainImageWaitInfo waitInfo = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+	waitInfo.timeout = 0;
+	if(XR_FAILED(xrWaitSwapchainImage(g.pdaSwapchain, &waitInfo))){
+		XrSwapchainImageReleaseInfo relInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+		xrReleaseSwapchainImage(g.pdaSwapchain, &relInfo);
+		return;
+	}
+
+	vkResetFences(g.device, 1, &g.pdaFence);
+	vkResetCommandBuffer(g.pdaCommand, 0);
+	VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(g.pdaCommand, &beginInfo);
+
+	VkImage targetImg = g.pdaImages[imageIndex];
+	VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+	toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toDst.image = targetImg;
+	toDst.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+	toDst.srcAccessMask = 0;
+	toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	vkCmdPipelineBarrier(g.pdaCommand, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+	                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+	VkBufferImageCopy region = {};
+	region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+	region.imageExtent = { (uint32_t)width, (uint32_t)height, 1 };
+	vkCmdCopyBufferToImage(g.pdaCommand, g.pdaStaging, targetImg,
+	                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+	VkImageMemoryBarrier toRead = toDst;
+	toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	toRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier(g.pdaCommand, VK_PIPELINE_STAGE_TRANSFER_BIT,
+	                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toRead);
+
+	vkEndCommandBuffer(g.pdaCommand);
+	VkSubmitInfo sub = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	sub.commandBufferCount = 1;
+	sub.pCommandBuffers = &g.pdaCommand;
+	if(vkQueueSubmit(g.queue, 1, &sub, g.pdaFence) == VK_SUCCESS)
+		g.pdaSubmissionPending = true;
+
+	XrSwapchainImageReleaseInfo relInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+	xrReleaseSwapchainImage(g.pdaSwapchain, &relInfo);
 }
 
 void
@@ -1691,6 +2082,15 @@ pollEvents(void)
 			}
 			break;
 		}
+		case XR_TYPE_EVENT_DATA_USER_PRESENCE_CHANGED_EXT: {
+			const XrEventDataUserPresenceChangedEXT &presence =
+				*(const XrEventDataUserPresenceChangedEXT *)&event;
+			g.userPresent = (presence.isUserPresent == XR_TRUE);
+			LOGI("OpenXR user presence changed: %s", g.userPresent ? "PRESENT" : "AWAY");
+			if(!g.userPresent)
+				clearInput();
+			break;
+		}
 		case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
 			g.exitRequested = true;
 			break;
@@ -1748,6 +2148,7 @@ renderFrame(void)
 	// Also invalidate samples if waiting/beginning this frame fails.
 	clearInput();
 	g.headPoseTrackedForFrame = false;
+	g.inImmersiveFrame = false;
 	g.replayForwardViewActive = false;
 	if(!g.running)
 		return;
@@ -1818,6 +2219,7 @@ renderFrame(void)
 	XrCompositionLayerCylinderKHR theaterCylinderLayer = { XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR };
 	XrCompositionLayerQuad debugLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
 	XrCompositionLayerQuad recordingLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+	XrCompositionLayerQuad pdaLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
 	XrCompositionLayerSettingsFB sceneSettings = { XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB };
 	XrCompositionLayerSettingsFB uiSettings = { XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB };
 	const bool applyLayerSettings =
@@ -1834,7 +2236,11 @@ renderFrame(void)
 			XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
 			XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
 	}
-	const XrCompositionLayerBaseHeader *layers[3] = { nullptr, nullptr, nullptr };
+	constexpr uint32_t kMaxLocalLayers = 8;
+	const uint32_t allowedLayers = g.maxLayerCount > 0
+		? (g.maxLayerCount < kMaxLocalLayers ? g.maxLayerCount : kMaxLocalLayers)
+		: 3u;
+	const XrCompositionLayerBaseHeader *layers[kMaxLocalLayers] = {};
 	uint32_t layerCount = 0;
 
 	if(frameState.shouldRender){
@@ -1885,7 +2291,7 @@ renderFrame(void)
 		   (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0 &&
 		   (locateControllerPoses(submitSpace,
 		                          frameState.predictedDisplayTime), true) &&
-		   renderLayer(views)){
+		   renderLayer(views, submitSpace)){
 
 			if(g.theaterMode){
 				// Anchor the theater quad in LOCAL space (eye-level origin) when
@@ -1972,15 +2378,22 @@ renderFrame(void)
 				const XrSwapchain depthLayerSw =
 					(g.depthLayerSwapchain != XR_NULL_HANDLE) ?
 						g.depthLayerSwapchain : g.spaceWarpDepthSwapchain;
+				const XrView *submitViews = g.framePoseLatched ? g.frameLatchedViews : views;
+				const uint32_t subW = (g.drsEnabled && !g.fragmentDensityMapEnabled &&
+				                       g.activeRenderWidth > 0 && g.activeRenderWidth <= g.renderWidth)
+					? g.activeRenderWidth : g.renderWidth;
+				const uint32_t subH = (g.drsEnabled && !g.fragmentDensityMapEnabled &&
+				                       g.activeRenderHeight > 0 && g.activeRenderHeight <= g.renderHeight)
+					? g.activeRenderHeight : g.renderHeight;
 				for(int eye = 0; eye < 2; eye++){
 					projectionViews[eye] = {
 						XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW };
-					projectionViews[eye].pose = views[eye].pose;
-					projectionViews[eye].fov = views[eye].fov;
+					projectionViews[eye].pose = submitViews[eye].pose;
+					projectionViews[eye].fov = submitViews[eye].fov;
 					projectionViews[eye].subImage.swapchain = g.swapchain;
 					projectionViews[eye].subImage.imageRect.extent = {
-						(int32_t)g.renderWidth,
-						(int32_t)g.renderHeight };
+						(int32_t)subW,
+						(int32_t)subH };
 					// Both eyes share one swapchain; the array index is what
 					// separates them, matching the multiview layer.
 					projectionViews[eye].subImage.imageArrayIndex =
@@ -2038,6 +2451,24 @@ renderFrame(void)
 				layers[0] =
 					(const XrCompositionLayerBaseHeader *)&layer;
 				layerCount = 1;
+
+				// Crisp world-locked LovePad 2001 compositor quad (bypasses SGSR2/foveation blur).
+				if(g.pdaCompositorLayerEnabled && g.pdaVisible &&
+				   g.pdaSwapchain != XR_NULL_HANDLE && layerCount < allowedLayers){
+					pdaLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+					pdaLayer.space = submitSpace;
+					pdaLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+					pdaLayer.subImage.swapchain = g.pdaSwapchain;
+					pdaLayer.subImage.imageRect.extent = {
+						(int32_t)g.pdaSwapWidth, (int32_t)g.pdaSwapHeight };
+					pdaLayer.pose = g.pdaPose;
+					pdaLayer.size.width = g.pdaWidthMeters;
+					pdaLayer.size.height = g.pdaHeightMeters;
+					if(applyLayerSettings)
+						pdaLayer.next = &uiSettings;
+					layers[layerCount++] =
+						(const XrCompositionLayerBaseHeader *)&pdaLayer;
+				}
 			}
 
 			// Head-locked debug overlay: pose and size are the desktop's.
@@ -2073,14 +2504,15 @@ renderFrame(void)
 						(headState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) &&
 						FitMinimalProfiler(headViews, debugLayer);
 				}
-				if(overlayFits){
+				if(overlayFits && layerCount < allowedLayers){
 					if(applyLayerSettings)
 						debugLayer.next = &uiSettings;
 					layers[layerCount++] =
 						(const XrCompositionLayerBaseHeader *)&debugLayer;
 				}
 			}
-			if(g.recordingVisible && g.debugSwapchain != XR_NULL_HANDLE && g.viewSpace != XR_NULL_HANDLE){
+			if(g.recordingVisible && g.debugSwapchain != XR_NULL_HANDLE && g.viewSpace != XR_NULL_HANDLE &&
+			   layerCount < allowedLayers){
 				XrView headViews[2] = {{XR_TYPE_VIEW},{XR_TYPE_VIEW}};
 				XrViewState headState = {XR_TYPE_VIEW_STATE};
 				uint32_t count = 0;
@@ -2103,6 +2535,7 @@ renderFrame(void)
 	}
 
 	g.headPoseTrackedForFrame = false;
+	g.inImmersiveFrame = false;
 	// An empty frame is what makes Horizon OS drop the app back to its "still
 	// running" panel, so say the first few times it happens and why, instead of
 	// letting it pass silently.
@@ -2237,6 +2670,13 @@ destroy(void)
 	if(g.debugStaging) vkDestroyBuffer(g.device, g.debugStaging, nullptr);
 	if(g.debugStagingMemory) vkFreeMemory(g.device, g.debugStagingMemory, nullptr);
 
+	if(g.pdaFence) vkDestroyFence(g.device, g.pdaFence, nullptr);
+	if(g.pdaStagingMapped) vkUnmapMemory(g.device, g.pdaStagingMemory);
+	if(g.pdaStaging) vkDestroyBuffer(g.device, g.pdaStaging, nullptr);
+	if(g.pdaStagingMemory) vkFreeMemory(g.device, g.pdaStagingMemory, nullptr);
+	if(g.pdaSwapchain) xrDestroySwapchain(g.pdaSwapchain);
+	g.pdaImages.clear();
+
 	if(g.debugSwapchain) xrDestroySwapchain(g.debugSwapchain);
 	for(VkImageView v : g.spaceWarpMotionViews)
 		if(v) vkDestroyImageView(g.device, v, nullptr);
@@ -2256,6 +2696,7 @@ destroy(void)
 		if(g.aimSpace[hand]) xrDestroySpace(g.aimSpace[hand]);
 		if(g.palmSpace[hand]) xrDestroySpace(g.palmSpace[hand]);
 	}
+	if(g.eyeGazeSpace) xrDestroySpace(g.eyeGazeSpace);
 	if(g.viewSpace) xrDestroySpace(g.viewSpace);
 	if(g.localSpace) xrDestroySpace(g.localSpace);
 	if(g.space) xrDestroySpace(g.space);

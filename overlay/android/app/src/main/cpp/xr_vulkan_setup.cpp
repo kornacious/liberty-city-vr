@@ -263,6 +263,15 @@ createInstance(android_app *app)
 	g.hasHapticPcmExt = has(XR_FB_HAPTIC_PCM_EXTENSION_NAME);
 	if(g.hasHapticPcmExt)
 		enabled.push_back(XR_FB_HAPTIC_PCM_EXTENSION_NAME);
+	g.hasEyeGazeExt = has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
+	if(g.hasEyeGazeExt)
+		enabled.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
+	g.hasUserPresenceExt = has(XR_EXT_USER_PRESENCE_EXTENSION_NAME);
+	if(g.hasUserPresenceExt)
+		enabled.push_back(XR_EXT_USER_PRESENCE_EXTENSION_NAME);
+	g.hasViveFocus3Ext = has(XR_HTC_VIVE_FOCUS3_CONTROLLER_INTERACTION_EXTENSION_NAME);
+	if(g.hasViveFocus3Ext)
+		enabled.push_back(XR_HTC_VIVE_FOCUS3_CONTROLLER_INTERACTION_EXTENSION_NAME);
 #ifdef __ANDROID__
 	g.hasAndroidThreadSettingsExt =
 		has(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME);
@@ -301,13 +310,14 @@ createInstance(android_app *app)
 	const bool isOpenXr11 = XR_VERSION_MINOR(info.applicationInfo.apiVersion) >= 1;
 	g.localFloorAllowed = isOpenXr11 || g.hasLocalFloorExt;
 	g.palmPoseSupported = isOpenXr11 || g.hasPalmPoseExt;
-	LOGI("OpenXR API selected: %u.%u (localFloor=%d palmPose=%d layerSettings=%d depthLayer=%d cylinder=%d visMask=%d hapticPcm=%d)",
+	LOGI("OpenXR API selected: %u.%u (localFloor=%d palmPose=%d layerSettings=%d depthLayer=%d cylinder=%d visMask=%d hapticPcm=%d eyeGaze=%d presence=%d focus3=%d)",
 	     (unsigned)XR_VERSION_MAJOR(info.applicationInfo.apiVersion),
 	     (unsigned)XR_VERSION_MINOR(info.applicationInfo.apiVersion),
 	     g.localFloorAllowed ? 1 : 0, g.palmPoseSupported ? 1 : 0,
 	     g.hasCompositionLayerSettingsExt ? 1 : 0, g.hasDepthLayerExt ? 1 : 0,
 	     g.hasCylinderLayerExt ? 1 : 0, g.hasVisibilityMaskExt ? 1 : 0,
-	     g.hasHapticPcmExt ? 1 : 0);
+	     g.hasHapticPcmExt ? 1 : 0, g.hasEyeGazeExt ? 1 : 0,
+	     g.hasUserPresenceExt ? 1 : 0, g.hasViveFocus3Ext ? 1 : 0);
 	if(g.hasFoveationExt){
 		const XrResult createRes = xrGetInstanceProcAddr(
 			g.instance, "xrCreateFoveationProfileFB",
@@ -491,11 +501,15 @@ createVulkan(void)
 	XR_CHECK(xrGetSystem(g.instance, &systemInfo, &g.systemId), "xrGetSystem");
 
 	const bool queryEyeTrackedFoveation = g.hasEyeTrackedFoveationExt && !g.isPicoRuntime;
-	if(g.hasSpaceWarpExt || queryEyeTrackedFoveation){
+	{
 		XrSystemSpaceWarpPropertiesFB swProps = {
 			XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB };
 		XrSystemFoveationEyeTrackedPropertiesMETA eyeFovProps = {
 			XR_TYPE_SYSTEM_FOVEATION_EYE_TRACKED_PROPERTIES_META };
+		XrSystemEyeGazeInteractionPropertiesEXT eyeGazeProps = {
+			XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT };
+		XrSystemUserPresencePropertiesEXT presenceProps = {
+			XR_TYPE_SYSTEM_USER_PRESENCE_PROPERTIES_EXT };
 		XrSystemProperties sysProps = { XR_TYPE_SYSTEM_PROPERTIES };
 		void **sysNext = &sysProps.next;
 		if(g.hasSpaceWarpExt){
@@ -506,7 +520,20 @@ createVulkan(void)
 			*sysNext = &eyeFovProps;
 			sysNext = &eyeFovProps.next;
 		}
+		if(g.hasEyeGazeExt){
+			*sysNext = &eyeGazeProps;
+			sysNext = &eyeGazeProps.next;
+		}
+		if(g.hasUserPresenceExt){
+			*sysNext = &presenceProps;
+			sysNext = &presenceProps.next;
+		}
 		const XrResult propsRes = xrGetSystemProperties(g.instance, g.systemId, &sysProps);
+		if(XR_SUCCEEDED(propsRes)){
+			if(sysProps.graphicsProperties.maxLayerCount > 0)
+				g.maxLayerCount = sysProps.graphicsProperties.maxLayerCount;
+			LOGI("OpenXR system '%s': maxLayerCount=%u", sysProps.systemName, g.maxLayerCount);
+		}
 		if(g.hasSpaceWarpExt){
 			if(XR_SUCCEEDED(propsRes) &&
 			   swProps.recommendedMotionVectorImageRectWidth > 0 &&
@@ -525,6 +552,18 @@ createVulkan(void)
 				XR_SUCCEEDED(propsRes) && eyeFovProps.supportsFoveationEyeTracked == XR_TRUE;
 			LOGI("XR_META_foveation_eye_tracked system support: %s",
 			     g.eyeTrackedFoveationSupported ? "YES" : "NO");
+		}
+		if(g.hasEyeGazeExt){
+			g.eyeGazeSupported =
+				XR_SUCCEEDED(propsRes) && eyeGazeProps.supportsEyeGazeInteraction == XR_TRUE;
+			LOGI("XR_EXT_eye_gaze_interaction system support: %s",
+			     g.eyeGazeSupported ? "YES" : "NO");
+		}
+		if(g.hasUserPresenceExt){
+			g.userPresenceSupported =
+				XR_SUCCEEDED(propsRes) && presenceProps.supportsUserPresence == XR_TRUE;
+			LOGI("XR_EXT_user_presence system support: %s",
+			     g.userPresenceSupported ? "YES" : "NO");
 		}
 	}
 
@@ -630,6 +669,8 @@ createVulkan(void)
 	std::vector<VkQueueFamilyProperties> families(familyCount);
 	vkGetPhysicalDeviceQueueFamilyProperties(g.physicalDevice, &familyCount, families.data());
 	bool foundFamily = false;
+	g.hasDedicatedTransferQueue = false;
+	g.transferQueueFamily = 0;
 	for(uint32_t i = 0; i < familyCount; i++)
 		if(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT){
 			g.queueFamily = i;
@@ -640,12 +681,32 @@ createVulkan(void)
 		LOGE("no graphics queue family");
 		return false;
 	}
+	// Discover an optional dedicated transfer-only queue family for async staging.
+	for(uint32_t i = 0; i < familyCount; i++){
+		if((families[i].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
+		   (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0 &&
+		   (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0 &&
+		   families[i].queueCount > 0){
+			g.transferQueueFamily = i;
+			g.hasDedicatedTransferQueue = true;
+			break;
+		}
+	}
 
 	const float priority = 1.0f;
-	VkDeviceQueueCreateInfo queueInfo = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
-	queueInfo.queueFamilyIndex = g.queueFamily;
-	queueInfo.queueCount = 1;
-	queueInfo.pQueuePriorities = &priority;
+	VkDeviceQueueCreateInfo queueInfos[2] = {};
+	uint32_t queueInfoCount = 1;
+	queueInfos[0].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+	queueInfos[0].queueFamilyIndex = g.queueFamily;
+	queueInfos[0].queueCount = 1;
+	queueInfos[0].pQueuePriorities = &priority;
+	if(g.hasDedicatedTransferQueue){
+		queueInfos[1].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+		queueInfos[1].queueFamilyIndex = g.transferQueueFamily;
+		queueInfos[1].queueCount = 1;
+		queueInfos[1].pQueuePriorities = &priority;
+		queueInfoCount = 2;
+	}
 
 	// Multiview is the load-bearing feature of this backend, so it is requested
 	// explicitly rather than relying on it being enabled by default.
@@ -803,8 +864,8 @@ createVulkan(void)
 
 	VkDeviceCreateInfo deviceInfo = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
 	deviceInfo.pNext = &multiviewFeatures;
-	deviceInfo.queueCreateInfoCount = 1;
-	deviceInfo.pQueueCreateInfos = &queueInfo;
+	deviceInfo.queueCreateInfoCount = queueInfoCount;
+	deviceInfo.pQueueCreateInfos = queueInfos;
 	deviceInfo.pEnabledFeatures = &deviceFeatures;
 	std::vector<const char *> deviceExtensions;
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
@@ -832,6 +893,13 @@ createVulkan(void)
 	VK_CHECK(vkResult, "vkCreateDevice (via OpenXR)");
 
 	vkGetDeviceQueue(g.device, g.queueFamily, 0, &g.queue);
+	if(g.hasDedicatedTransferQueue){
+		vkGetDeviceQueue(g.device, g.transferQueueFamily, 0, &g.transferQueue);
+		LOGI("Vulkan dedicated transfer queue enabled (family %u)", g.transferQueueFamily);
+	}else{
+		g.transferQueueFamily = g.queueFamily;
+		g.transferQueue = g.queue;
+	}
 	return true;
 }
 
