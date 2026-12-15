@@ -91,6 +91,7 @@ struct Slot : State {
 	CVector deathUp[SIM_BONES];
 	CVector deathAt[SIM_BONES];
 	VrRagdollPose::LegFrames deathLegFrames[NUM_HIPS];
+	VrRagdollPose::LimbFrames deathArmFrames[2];
 	int16 simMatrix[SIM_BONES];
 	// Nodes the simulation does not carry, expressed in their driver's
 	// death basis so they follow it rigidly.
@@ -260,6 +261,7 @@ bool GetBounds(CPed *ped, CVector &centre, float &radius)
 	if(ped == nil || active == 0) return false;
 	const Slot *slot = FindSlot(ped);
 	if(slot == nil) return false;
+	if(!slot->ped->DyingOrDead() && (!slot->live || slot->ped->m_nPedState != PED_FALL)) return false;
 	centre = Presentation(slot).Point(slot->bounds.centre);
 	radius = slot->bounds.radius+VrRagdollSupport::BoundsPadding(slot->support,
 		slot->bounds.radius,Min(0.1f,CTimer::GetTimeStepInSeconds()));
@@ -272,6 +274,7 @@ bool GetClumpBounds(void *clump, CVector &centre, float &radius)
 	for(int i = 0; i < MAX_POSES; i++){
 		const Slot &slot = slots[i];
 		if(slot.ped == nil || slot.ped->GetClump() != clump) continue;
+		if(!slot.ped->DyingOrDead() && (!slot.live || slot.ped->m_nPedState != PED_FALL)) continue;
 		centre = Presentation(&slot).Point(slot.bounds.centre);
 		radius = slot.bounds.radius+VrRagdollSupport::BoundsPadding(slot.support,
 			slot.bounds.radius,Min(0.1f,CTimer::GetTimeStepInSeconds()));
@@ -285,12 +288,76 @@ static void RefreshBounds(Slot *slot)
 	slot->bounds = VrRagdollBounds::Calculate(slot->pos, radius, SIM_BONES);
 }
 
+// Keep the ped's entity root (shadow, collision capsule, and future getup or
+// medic-resuscitation spot) tracking the ragdoll pelvis so bodies never leave
+// a ghost shadow/collider behind or teleport back on recovery.
+static void SyncEntityPosition(Slot *slot)
+{
+	CPed *ped = slot->ped;
+	if(ped == nil || slot->age < 2.0f*STEP) return;
+	// While carried on a moving car, keep the native ped capsule out of the
+	// vehicle's collision box; once off the car it catches up immediately.
+	if(slot->support.handle >= 0 && slot->support.age <= 0.1f) return;
+
+	const CVector pelvis = slot->pos[RD_PELVIS];
+	const CVector current = ped->GetPosition();
+	const float dx = pelvis.x - current.x;
+	const float dy = pelvis.y - current.y;
+	if(dx*dx + dy*dy < 0.02f*0.02f && !slot->asleep) return;
+
+	bool foundGround = false;
+	const float ground = CWorld::FindGroundZFor3DCoord(pelvis.x, pelvis.y, pelvis.z + 0.5f, &foundGround);
+	const float baseGround = foundGround ? ground : slot->groundZ;
+	const float targetZ = Max(baseGround + 1.04f, pelvis.z);
+	CVector target(pelvis.x, pelvis.y, targetZ);
+
+	// Dead peds have bUsesCollision=false, so tracking pelvis XY directly is
+	// always safe for shadows and paramedic resuscitation. Live knockdowns with
+	// active collision verify a 0.35m capsule clearance against walls/cars,
+	// nudging slightly back from a wall/step if pinned directly against one.
+	bool accepted = !ped->bUsesCollision;
+	if(!accepted){
+		if(CWorld::TestSphereAgainstWorld(target, 0.35f, ped, true, true, false, true, false, false) == nil){
+			accepted = true;
+		}else{
+			CVector back(current.x - pelvis.x, current.y - pelvis.y, 0.0f);
+			const float backLen = back.Magnitude();
+			if(backLen > 0.05f){
+				back *= 1.0f/backLen;
+				static const float offsets[3] = { 0.25f, 0.45f, 0.70f };
+				for(int k = 0; k < 3; ++k){
+					if(offsets[k] >= backLen) break;
+					CVector cand(pelvis.x + back.x*offsets[k], pelvis.y + back.y*offsets[k], targetZ);
+					bool candFound = false;
+					const float candGround = CWorld::FindGroundZFor3DCoord(cand.x, cand.y, pelvis.z + 0.5f, &candFound);
+					if(candFound) cand.z = Max(candGround + 1.04f, pelvis.z);
+					if(CWorld::TestSphereAgainstWorld(cand, 0.35f, ped, true, true, false, true, false, false) == nil){
+						target = cand;
+						accepted = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if(!accepted) return;
+	if((target - current).MagnitudeSqr() < 0.01f*0.01f) return;
+
+	ped->SetPosition(target);
+	ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+	ped->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+	ped->GetMatrix().UpdateRW();
+	ped->UpdateRwFrame();
+	slot->boundsLinked = false;
+}
+
 // Only called at the beginning of CWorld::Process, outside sector traversal.
 // Capture/hit callbacks may run inside collision iteration and must defer this.
 static void LinkBounds(Slot *slot)
 {
 	CPed *ped = slot->ped;
 	if(ped->m_entryInfoList.first == nil){ slot->boundsLinked = false; return; }
+	SyncEntityPosition(slot);
 	CVector c;
 	// Sector membership is updated before vehicle physics. Cover both the
 	// solved pose and its short presentation transport to this frame's car.
@@ -346,6 +413,18 @@ StartRagdoll(CPed *ped, bool live)
 	}
 	Slot *slot = FindSlot(ped);
 	if(slot){
+		// If the ped was resuscitated or recovered since this slot was created
+		// (before Update() recycled it), drop the stale corpse pose so a fresh
+		// capture uses the ped's current live skeleton.
+		if((!ped->DyingOrDead() && (!slot->live || ped->m_nPedState != PED_FALL)) ||
+		   (live && !slot->live)){
+			ClearHandGrabsForPed(ped);
+			slot->ped = nil;
+			active--;
+			slot = nil;
+		}
+	}
+	if(slot){
 		// Keep the already articulated motion through repeated knockdown and
 		// death callbacks. Physical contacts supply new momentum at their hit
 		// points; native canned launch velocities must not reseed every joint.
@@ -392,6 +471,12 @@ StartRagdoll(CPed *ped, bool live)
 		slot->deathLegFrames[i] = VrRagdollPose::MakeLegFrames(
 			slot->pos[knee.b]-slot->pos[knee.a], slot->pos[knee.c]-slot->pos[knee.b],
 			World(slot->pelvisFrame,knee.localUpper), World(slot->pelvisFrame,knee.localBend));
+	}
+	for(int i = 0; i < 2; i++){
+		const Bend &elbow = slot->bends[2+i];
+		slot->deathArmFrames[i] = VrRagdollPose::MakeArmFrames(
+			slot->pos[elbow.b]-slot->pos[elbow.a], slot->pos[elbow.c]-slot->pos[elbow.b],
+			World(slot->torsoFrame,elbow.localUpper), World(slot->torsoFrame,elbow.localBend));
 	}
 
 	// Reconstruct each node's parent the way updateMatrices walks the
@@ -712,6 +797,7 @@ static void WakeSavedByVehicles(void)
 	float bounds[MAX_POSES] = {};
 	for(int s = 0; s < MAX_POSES; s++){
 		if(slots[s].ped == nil || !slots[s].asleep) continue;
+		if(!slots[s].ped->DyingOrDead() && (!slots[s].live || slots[s].ped->m_nPedState != PED_FALL)) continue;
 		float r2 = 0.0f;
 		for(int n = 0; n < SIM_BONES; n++)
 			r2 = Max(r2, (slots[s].pos[n]-slots[s].pos[RD_PELVIS]).MagnitudeSqr());
@@ -815,16 +901,18 @@ Update(void)
 		}
 		slot->support.age += dt;
 		slot->bulletCredit = VrRagdollImpact::Refill(slot->bulletCredit,dt);
-		if(slot->live){
-			if(slot->ped->DyingOrDead()) slot->live = false;
-			else if(slot->ped->m_nPedState != PED_FALL){
-				CPed *ped = slot->ped;
-				ClearHandGrabsForPed(ped);
-				slot->ped = nil;
-				active--;
-				if(ped->m_entryInfoList.first) ped->RemoveAndAdd();
-				continue;
-			}
+		if(slot->ped->DyingOrDead()){
+			slot->live = false;
+		}else if(!slot->live || slot->ped->m_nPedState != PED_FALL){
+			// Release both recovered live knockdowns AND dead peds resuscitated
+			// by paramedics (whose state left PED_DIE/PED_DEAD), re-linking the
+			// revived ped back into its real world sectors.
+			CPed *ped = slot->ped;
+			ClearHandGrabsForPed(ped);
+			slot->ped = nil;
+			active--;
+			if(ped->m_entryInfoList.first) ped->RemoveAndAdd();
+			continue;
 		}
 		if(slot->asleep){
 			slot->stepDebt = 0.0f;
@@ -895,8 +983,17 @@ Update(void)
 				pelvis.y, pelvis.z + 0.5f, &found);
 			VrRagdollMetrics::Count(VrRagdollMetrics::GROUND_QUERIES);
 		}
-		if(found)
-			slot->groundZ = ground;
+		if(found){
+			// VrRagdollWorld handles real 3D curbs, steps and sidewalks. Never
+			// let a pelvis-only probe jump groundZ upward across a curb lip and
+			// launch limbs resting on the lower street surface.
+			float lowestBoneFloor = ground;
+			if(slot->world.valid && slot->world.triangleCount > 0){
+				for(int i = 0; i < SIM_BONES; i++)
+					lowestBoneFloor = Min(lowestBoneFloor, slot->pos[i].z - radius[i]);
+			}
+			slot->groundZ = Min(ground, lowestBoneFloor + 0.02f);
+		}
 		{
 			VrRagdollMetrics::Scope worldTime(VrRagdollMetrics::WORLD);
 			const float span = Min(0.1f,slot->stepDebt);
@@ -982,9 +1079,10 @@ Apply(CPed *ped)
 {
 	if(!enabled && active == 0) return;
 	Slot *slot = FindSlot(ped);
-	// Native control can enter GETUP after this frame's solver update. Do not
-	// overwrite its first recovery pose while waiting for next-frame cleanup.
-	if(slot && slot->live && !ped->DyingOrDead() && ped->m_nPedState != PED_FALL) return;
+	// Native control can enter GETUP (after a knockdown or medic resuscitation)
+	// after this frame's solver update. Never overwrite its live pose while
+	// waiting for next-frame cleanup.
+	if(slot && !ped->DyingOrDead() && (!slot->live || ped->m_nPedState != PED_FALL)) return;
 	if(slot == nil) slot = TryLateAdmission(ped);
 	if(slot == nil){
 		ObserveAnimatedPose(ped);
@@ -1005,11 +1103,18 @@ Apply(CPed *ped)
 
 	CVector simRight[SIM_BONES], simUp[SIM_BONES], simAt[SIM_BONES];
 	VrRagdollPose::LegFrames legFrames[NUM_HIPS];
+	VrRagdollPose::LimbFrames armFrames[2];
 	for(int i = 0; i < NUM_HIPS; i++){
 		const Bend &knee = slot->bends[i];
 		legFrames[i] = VrRagdollPose::MakeLegFrames(
 			slot->pos[knee.b]-slot->pos[knee.a], slot->pos[knee.c]-slot->pos[knee.b],
 			World(slot->pelvisFrame,knee.localUpper), World(slot->pelvisFrame,knee.localBend));
+	}
+	for(int i = 0; i < 2; i++){
+		const Bend &elbow = slot->bends[2+i];
+		armFrames[i] = VrRagdollPose::MakeArmFrames(
+			slot->pos[elbow.b]-slot->pos[elbow.a], slot->pos[elbow.c]-slot->pos[elbow.b],
+			World(slot->torsoFrame,elbow.localUpper), World(slot->torsoFrame,elbow.localBend));
 	}
 	for(int i = 0; i < SIM_BONES; i++){
 		if(i >= RD_LTHIGH){
@@ -1020,6 +1125,16 @@ Apply(CPed *ped)
 			// Captured skin axes may differ between models. Carry them through
 			// the geometric leg frames instead of assuming a bone-local axis.
 			// Calf and foot share one frame, including passthrough toe nodes.
+			simRight[i] = Carry(from,to,slot->deathRight[i]);
+			simUp[i] = Carry(from,to,slot->deathUp[i]);
+			simAt[i] = Carry(from,to,slot->deathAt[i]);
+		}else if((i >= RD_LUARM && i <= RD_LHAND) || (i >= RD_RUARM && i <= RD_RHAND)){
+			const int arm = i >= RD_RUARM ? 1 : 0;
+			const bool upperArm = i == RD_LUARM || i == RD_RUARM;
+			const Frame &from = upperArm ? slot->deathArmFrames[arm].upper : slot->deathArmFrames[arm].lower;
+			const Frame &to = upperArm ? armFrames[arm].upper : armFrames[arm].lower;
+			// Keep upper arm, forearm and hand on one continuous elbow hinge
+			// plane so arms articulate crisply without rubber-hose twist.
 			simRight[i] = Carry(from,to,slot->deathRight[i]);
 			simUp[i] = Carry(from,to,slot->deathUp[i]);
 			simAt[i] = Carry(from,to,slot->deathAt[i]);
@@ -1119,6 +1234,8 @@ BulletHit(const CVector &source, const CVector &end, int weaponType,
 		Slot *slot = &slots[sl];
 		if(slot->ped == nil || slot->ped == shooter)
 			continue;
+		if(!slot->ped->DyingOrDead() && (!slot->live || slot->ped->m_nPedState != PED_FALL))
+			continue;
 		const float bound = slot->bounds.radius;
 		const VrRagdollSupport::Transform presentation=Presentation(slot);
 		const CVector querySource=presentation.InversePoint(source),queryEnd=presentation.InversePoint(end);
@@ -1212,9 +1329,11 @@ ApplyHandShove(CPed *ped, const CVector &handPos, const CVector &handVel)
 	   ped->CharCreatedBy != RANDOM_CHAR || ped->bInVehicle || ped->bIsInWater)
 		return false;
 	const float speed = handVel.Magnitude();
-	if(speed < 1.2f)
+	if(speed < 1.8f)
 		return false;
 	Slot *slot = FindSlot(ped);
+	if(slot && !ped->DyingOrDead() && (!slot->live || ped->m_nPedState != PED_FALL))
+		slot = nil;
 	if(slot == nil){
 		if(!ped->IsPedInControl())
 			return false;
@@ -1271,7 +1390,8 @@ UpdateHandGrab(int hand, bool gripping, const CVector &handPos, const CVector &h
 	}
 	if(grab.active){
 		Slot *slot = FindSlot(grab.ped);
-		if(!slot || grab.bone < 0 || grab.bone >= SIM_BONES ||
+		if(!slot || (!slot->ped->DyingOrDead() && (!slot->live || slot->ped->m_nPedState != PED_FALL)) ||
+		   grab.bone < 0 || grab.bone >= SIM_BONES ||
 		   (slot->pos[grab.bone] - handPos).MagnitudeSqr() > 1.25f){
 			grab = HandGrab();
 			return false;
@@ -1287,6 +1407,7 @@ UpdateHandGrab(int hand, bool gripping, const CVector &handPos, const CVector &h
 	for(int s = 0; s < MAX_POSES; ++s){
 		Slot *slot = &slots[s];
 		if(slot->ped == nil) continue;
+		if(!slot->ped->DyingOrDead() && (!slot->live || slot->ped->m_nPedState != PED_FALL)) continue;
 		const VrRagdollSupport::Transform pres = Presentation(slot);
 		const CVector localHand = pres.InversePoint(handPos);
 		for(int b = 0; b < SIM_BONES; ++b){

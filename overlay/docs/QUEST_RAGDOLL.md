@@ -14,9 +14,9 @@ the optional middle-spine bone receive a virtual spine particle as well.
 Player, mission, vehicle-occupant and underwater actors retain native handling.
 Deliberate NPC dives, evasive steps, cover and ongoing getups also retain their
 native animations and callbacks. A live ragdoll is admitted only for a finite
-native knockdown after its recovery timer is initialized. Its pose override
-stops as soon as the native state leaves the fall, including the first getup
-frame; deaths still convert an existing live ragdoll in place.
+native knockdown after its recovery timer is initialized. Its pose override stops as soon as the native state leaves the fall, including
+the first getup frame; deaths still convert an existing live ragdoll in place,
+and dead ragdolls release immediately if a paramedic resuscitates the ped.
 Ambient NPC getup checks use a bounded upright body volume against current
 nearby vehicle collision geometry. An old contact pointer or a fallen limb
 touching the car does not by itself prevent recovery. A vehicle actually
@@ -26,10 +26,14 @@ vehicle-occupant and ragdoll-disabled recovery paths retain their native gate.
 New settings start with ragdolls OFF, vehicle braking 200%, grip 150%, bullet
 reaction 100% and body weight 200%. Existing saved preferences take precedence.
 
-The solver uses 19 points, fixed bone lengths, anatomical knee/hip/spine limits
-and selected limb/trunk self-contact pairs. A shared knee plane keeps the thigh,
-calf and foot oriented consistently, including near a straight knee. Captured
-model axes and unsimulated child bones remain compatible with the skin.
+The solver uses 19 points, natural human gravity, decaying initial collapse
+muscle tone, momentum-conserving joint angular damping, rigid pelvis/ribcage
+cluster preservation, symmetric multi-pass bone lengths, anatomical
+knee/elbow/hip/shoulder/spine limits, and limb/trunk self-contact pairs. Shared
+knee and elbow hinge planes keep thighs, calves, feet, upper arms, forearms and
+hands oriented consistently without rubber-hose twist, including near straight
+limbs. Captured model axes and unsimulated child bones remain compatible with
+the skin.
 
 Explosions reactivate nearby eligible corpses within a bounded activation
 budget and apply impulses to existing ragdolls.
@@ -52,10 +56,14 @@ bounds, sectors and bullet queries. Invalid, expired, recycled or abruptly moved
 support rejects transport. The simulation remains free to slide or lose contact.
 Current-step gravity is not counted again as a new impact against the car.
 
-The entity root and shared collision model are not enlarged to fit a fallen
-pose. Body bounds follow the actual joints; ordinary population and corpse-age
-cleanup remain in force. This is an approximate particle solver, not a full
-rigid-body engine or inter-corpse contact simulation.
+The entity root tracks the ragdoll pelvis when clear of dynamic vehicles and
+solid walls so shadows, collision capsules, and getup or medic-resuscitation
+positions stay with the body instead of snapping back to the pre-ragdoll spot.
+Body bounds follow the actual joints; ordinary population and corpse-age
+cleanup remain in force. Passive static/ground steps enforce kinetic energy
+conservation so pinned limbs or curb steps cannot self-launch. This is an
+approximate particle solver, not a full rigid-body engine or inter-corpse
+contact simulation.
 
 Host tests cover illegal takeover poses, falls, settling, high-speed car/wall
 contacts, moving support, reaction impulses, scheduling, leg orientation and

@@ -88,5 +88,12 @@ static void LifetimeAndSlip(){
  U::Capture(s.support,s,contacts,0);Check(s.support.handle==5,"three or more resting core contacts establish support");
  for(int i=0;i<5;++i)s.prev[i]=s.pos[i]-CVector(4,0,0)*P::STEP;
  U::Capture(s.support,s,contacts,0);Check(s.support.handle<0,"hard braking/slip releases presentation transport instead of gluing corpse to car");
+ // A dead ragdoll resuscitated by a paramedic must immediately stop reporting
+ // stale floor bounds or intercepting bullets even before next-frame Update().
+ s.live=false;s.asleep=true;ped.dead=false;ped.m_nPedState=PED_GETUP;
+ CVector bc;float br=0;
+ Check(!R::GetBounds(&ped,bc,br)&&!R::GetClumpBounds(ped.GetClump(),bc,br),"resuscitated ped stops reporting stale dead ragdoll bounds immediately");
+ CColPoint hit;const CVector head=s.pos[P::RD_HEAD];
+ Check(R::BulletHit(head-CVector(2,0,0),head+CVector(2,0,0),0,hit,nullptr)==nullptr,"resuscitated ped stops intercepting bullets at stale dead floor pose");
 }
 int main(){VrRagdollSettings::SetWeight(100);GeometryAndRay();SleepingCache();LifetimeAndSlip();std::printf("Presentation integration: %u checks PASS; actual Apply matrix/cache blocks, bounds, BulletHit, impulse frame, generation/loss/teleport/slip\n",checks);return 0;}

@@ -27,7 +27,9 @@ foreach($mode in @('Replay','Write')){
  $parts.Add('static void ProductionCache'+$mode+'(Slot*slot,RwMatrix*mats,int count) {'+"`n"+'struct {int numNodes;} hierarchy={count}; const auto*hier=&hierarchy; const auto presentation=Presentation(slot);'+"`n"+($source.Substring($match.Index,$end-$match.Index).Replace('rig.pose.count','hier->numNodes').Replace('VrRagdollRig::Write(ped,rig,mats);',''))+"`n}")
 }
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'ragdoll-presentation-production.inc'),($parts-join"`n"),[Text.UTF8Encoding]::new($false))
-$fixture=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-ragdoll-schedule.cpp'))
+$schedPath = Join-Path $PSScriptRoot 'test-ragdoll-schedule.cpp'
+if (-not (Test-Path -LiteralPath $schedPath)) { $schedPath = Join-Path (Join-Path $PSScriptRoot 'extracted') 'test-ragdoll-schedule.cpp' }
+$fixture=[IO.File]::ReadAllText($schedPath)
 $fixture=$fixture.Substring(0,$fixture.IndexOf('static P::State Body('))
 $fixture=$fixture.Replace('struct CPed {','struct CPed : CEntity {').Replace('bool DyingOrDead()const{return dead;}','void *GetClump(){return this;} bool DyingOrDead()const{return dead;}')
 $fixture=$fixture.Replace('CPed*ped=nullptr;bool live=false,poseCached=false;','RwMatrix cachedPose[27]; CPed*ped=nullptr;bool live=false,poseCached=false;')

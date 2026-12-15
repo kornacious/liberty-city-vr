@@ -103,6 +103,12 @@ static int refreshes[MAX_POSES],linked;
 static void WakeSavedByVehicles(){}
 static void RefreshBounds(Slot*slot){++refreshes[slot-slots];slot->bounds=VrRagdollBounds::Calculate(slot->pos,radius,SIM_BONES);}
 static void LinkBounds(Slot*){++linked;}
+struct HandGrab { CPed *ped=nullptr; int bone=-1; CVector targetPos, handVel; bool active=false; };
+static HandGrab gHandGrab[2];
+static void ClearHandGrabsForPed(CPed*){}
+#ifndef VR_RAGDOLL_FIXTURE_EXTERNAL_STATE
+static Slot *Thaw(Slot*s){return s;}
+#endif
 #include "ragdoll-schedule-production.inc"
 }
 
@@ -134,7 +140,7 @@ static void VariableStepGravity()
   const CVector start=Centre(state);
   for(int tick=0;tick<hz*3/10;++tick)P::Step(&state,nullptr,nullptr,1.0f/hz);
   const CVector speed=Centre(state,true),distance=Centre(state)-start;
-  Check(std::fabs(speed.z+6.0f)<.08f,"20/30/60Hz gravity retains physical elapsed time");
+  Check(std::fabs(speed.z+0.3f*P::FALL_GRAVITY)<.08f,"20/30/60Hz gravity retains physical elapsed time");
   Check(std::fabs(speed.x-4.0f)<.12f&&std::fabs(speed.y+2.0f)<.06f,"canonical prev encoding retains horizontal momentum across coarse steps");
   Check(std::fabs(distance.x-1.2f)<.08f,"coarse integration cannot triple locomotion speed");
   positions[result]=distance.z;speeds[result++]=speed.z;
@@ -230,5 +236,7 @@ static void SchedulerPressure()
  Check(lastUpdated==1&&refreshes[219]==1&&slots[219].ped==&peds[219],"last retained body wakes without a free active slot");
  slots[219].live=true;peds[219].dead=false;peds[219].m_nPedState=PED_GETUP;peds[219].m_entryInfoList.first=&peds[219];Update();
  Check(slots[219].ped==nullptr&&active==219&&peds[219].links==1,"live getup alone returns ownership and relinks ordinary body");
+ slots[218].live=false;slots[218].asleep=true;peds[218].dead=false;peds[218].m_nPedState=PED_GETUP;peds[218].m_entryInfoList.first=&peds[218];Update();
+ Check(slots[218].ped==nullptr&&active==218&&peds[218].links==1,"resuscitated dead ragdoll immediately releases ownership and relinks ped");
 }
 int main(){VariableStepGravity();VariableStepFalls();SchedulerPressure();std::printf("PASS: %u scheduler/time-slice checks; production Update,20/30/60Hz physics,220 owners,12 updates/18 steps/72 passes.\n",checks);}

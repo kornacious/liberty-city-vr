@@ -436,8 +436,88 @@ static void TestTorsoTwistAndLimits()
 	}
 }
 
+static void TestCollapseTimingAndWobbleDamping()
+{
+	// A standing ped knocked gently off balance should collapse at realistic
+	// human speed (not slam into the ground in ~0.3s under 2G gravity) and
+	// settle cleanly with crisp bone lengths.
+	State standing = Body(0.0f, 0.0f);
+	SeedMotion(&standing, CVector(0.0f, 0.6f, 0.0f), CVector(0.4f, 0.0f, 0.0f));
+	int headDownFrame = -1;
+	for(int frame = 0; frame < 600; ++frame){
+		Step(&standing);
+		if(headDownFrame < 0 && standing.pos[RD_HEAD].z < 0.45f)
+			headDownFrame = frame;
+	}
+	std::printf("standing-collapse head-down=%.3fs asleep=%d final-error=%.5f\n",
+		float(headDownFrame)/60.0f, int(standing.asleep), standing.lastMaxLengthError);
+	Check(headDownFrame >= 28, "standing collapse does not slam head to ground unrealistically fast");
+	Check(standing.asleep && standing.lastMaxLengthError < 0.02f, "standing collapse settles crisply without bone stretch");
+
+	// Internal joint damping must rapidly damp relative limb/head wobble while
+	// conserving COM momentum and leaving pure rigid-body tumble untouched.
+	State rigid = Body(0.4f, 4.0f);
+	rigid.groundZ = -1000.0f;
+	rigid.age = 1.0f;
+	const CVector spin(1.2f, -0.8f, 0.5f);
+	SeedMotion(&rigid, CVector(1.0f, -0.5f, 0.0f), spin);
+	CVector vBefore[SIM_BONES];
+	for(int i = 0; i < SIM_BONES; ++i) vBefore[i] = (rigid.pos[i] - rigid.prev[i])*(1.0f/STEP);
+	DampJointMotion(&rigid, vBefore, STEP);
+	const CVector centre = CentreOfMass(&rigid);
+	for(int i = 0; i < SIM_BONES; ++i){
+		const CVector expected = CVector(1.0f, -0.5f, 0.0f) + CrossProduct(spin, rigid.pos[i] - centre);
+		Check((vBefore[i] - expected).Magnitude() < 0.002f, "joint damping preserves pure rigid-body tumble");
+	}
+
+	State wobble = Body(0.0f, 4.0f);
+	wobble.groundZ = -1000.0f;
+	wobble.age = 1.0f;
+	CVector vWobble[SIM_BONES];
+	for(int i = 0; i < SIM_BONES; ++i) vWobble[i] = CVector(0.0f, 0.0f, 0.0f);
+	vWobble[RD_HEAD] = CVector(4.0f, 0.0f, 0.0f);
+	vWobble[RD_LHAND] = CVector(0.0f, 5.0f, 0.0f);
+	CVector pBefore(0.0f, 0.0f, 0.0f);
+	for(int i = 0; i < SIM_BONES; ++i) pBefore += vWobble[i]*(1.0f/invMass[i]);
+	const float initialRelHead = (vWobble[RD_HEAD] - vWobble[RD_NECK]).Magnitude();
+	const float initialRelHand = (vWobble[RD_LHAND] - vWobble[RD_LFARM]).Magnitude();
+	for(int step = 0; step < 15; ++step) DampJointMotion(&wobble, vWobble, STEP);
+	CVector pAfter(0.0f, 0.0f, 0.0f);
+	for(int i = 0; i < SIM_BONES; ++i) pAfter += vWobble[i]*(1.0f/invMass[i]);
+	const float finalRelHead = (vWobble[RD_HEAD] - vWobble[RD_NECK]).Magnitude();
+	const float finalRelHand = (vWobble[RD_LHAND] - vWobble[RD_LFARM]).Magnitude();
+	std::printf("wobble-damp head=%.3f->%.3f hand=%.3f->%.3f\n", initialRelHead, finalRelHead, initialRelHand, finalRelHand);
+	Check((pAfter - pBefore).Magnitude() < 0.001f, "joint wobble damping conserves total linear momentum");
+	Check(finalRelHead < initialRelHead*0.35f, "neck/head wobble damps cleanly");
+	Check(finalRelHand < initialRelHand*0.25f, "distal limb wobble damps cleanly");
+
+	// Anti-fidget / passive energy test: pin an arm underneath a twisted torso
+	// on flat ground and verify constraints cannot turn into a perpetual
+	// fidgeting or self-launching motor.
+	State twisted = Body(1.5707963f, 0.25f);
+	twisted.age = 1.0f;
+	twisted.pos[RD_LFARM] = twisted.pos[RD_SPINE] + CVector(0.02f, 0.02f, -0.02f);
+	twisted.pos[RD_LHAND] = twisted.pos[RD_PELVIS] + CVector(-0.02f, 0.03f, -0.02f);
+	twisted.pos[RD_RCALF] = twisted.pos[RD_LCALF] + CVector(0.01f, 0.01f, 0.01f);
+	for(int i = 0; i < SIM_BONES; ++i) twisted.prev[i] = twisted.pos[i];
+	Wake(&twisted);
+	float peakLateSpeed = 0.0f, maxLatePelvisZ = 0.0f;
+	for(int frame = 0; frame < 360; ++frame){
+		Step(&twisted);
+		if(frame >= 30){
+			peakLateSpeed = MaxF(peakLateSpeed, std::sqrt(twisted.lastMaxSpeedSq));
+			maxLatePelvisZ = MaxF(maxLatePelvisZ, twisted.pos[RD_PELVIS].z);
+		}
+	}
+	std::printf("anti-fidget twisted-pinned asleep=%d late-peak-speed=%.3f max-pelvis-z=%.3f final-err=%.4f\n",
+		int(twisted.asleep), peakLateSpeed, maxLatePelvisZ, twisted.lastMaxLengthError);
+	Check(peakLateSpeed < 2.5f, "pinned/twisted grounded body cannot self-launch into violent fidgeting");
+	Check(maxLatePelvisZ < 0.65f, "pinned/twisted grounded body cannot levitate off the floor");
+	Check(twisted.asleep && twisted.lastMaxLengthError < 0.04f, "pinned/twisted grounded body settles cleanly to sleep");
+}
+
 int main()
 {
-	TestMassAndSeed(); TestFreeFall(); TestTakeoverAndDegeneracy(); TestSignedHinges(); TestFalls(); TestVariedFalls(); TestExternalSupport(); TestContactVelocity(); TestHipAndKneeArticulation(); TestStrongLaunches(); TestTorsoMobility(); TestTorsoTwistAndLimits();
-	std::puts("PASS: production ragdoll mass, gravity, contacts, sleep, takeover and frame invariants");
+	TestMassAndSeed(); TestFreeFall(); TestTakeoverAndDegeneracy(); TestSignedHinges(); TestFalls(); TestVariedFalls(); TestExternalSupport(); TestContactVelocity(); TestHipAndKneeArticulation(); TestStrongLaunches(); TestTorsoMobility(); TestTorsoTwistAndLimits(); TestCollapseTimingAndWobbleDamping();
+	std::puts("PASS: production ragdoll mass, gravity, contacts, sleep, takeover, collapse timing, wobble damping and frame invariants");
 }

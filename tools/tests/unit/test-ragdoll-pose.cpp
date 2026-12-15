@@ -99,6 +99,10 @@ int main()
 	}
 	const LegFrames degenerate=MakeLegFrames(CVector(),CVector(),down,forward);
 	FrameCheck(degenerate.upper); FrameCheck(degenerate.lower);
+	const LimbFrames armRest=MakeArmFrames(CVector(-.5f,0,-.8660254f),CVector(-.2f,.6f,-.7745967f),
+		CVector(-.5f,0,-.8660254f),CVector(0,-1,0));
+	FrameCheck(armRest.upper); FrameCheck(armRest.lower);
+	Check(DotProduct(armRest.upper.right,armRest.lower.right)>.99999f,"upper arm and forearm share elbow hinge axis");
 	std::printf("ragdoll pose: %u checks; old independent-frame max disagreement %.4f\n",checks,oldDisagreement);
 	return 0;
 }

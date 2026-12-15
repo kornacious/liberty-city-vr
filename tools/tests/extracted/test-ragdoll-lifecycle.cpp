@@ -29,6 +29,7 @@ static int active;
 static bool enabled;
 static bool bulletTrace;
 static void ForgetAnimatedPose(CPed*) {}
+static void ClearHandGrabsForPed(CPed*) {}
 #include "ragdoll-lifecycle-production.inc"
 static unsigned checks;
 static void Require(bool value, const char *label)

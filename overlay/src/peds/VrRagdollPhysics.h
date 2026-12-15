@@ -20,14 +20,16 @@ enum {
 };
 
 static const float STEP = 1.0f/60.0f;
-// CPhysical subtracts 0.008 per 50 Hz game step: 0.008*50*50 = 20 m/s2.
-static const float FALL_GRAVITY = 20.0f;
+// Natural human ragdoll gravity (~Earth gravity) so standing collapses and
+// falls have realistic weight rather than GTA III's 20 m/s2 arcade gravity.
+static const float FALL_GRAVITY = 11.0f;
 static const float JOINT_RADIUS = 0.17f; // largest point, for broadphase bounds
-static const float DAMPING = 0.999f;
-static const float GROUND_FRICTION = 0.7f;
+static const float DAMPING = 0.9995f;
+static const float GROUND_FRICTION = 0.82f;
 static const float GROUND_SLIDING_FRICTION = 0.35f;
-static const float SLEEP_SPEED = 0.15f;
-static const float SLEEP_AFTER = 0.6f;
+static const float SLEEP_SPEED = 0.16f;
+static const float SLEEP_AFTER = 0.42f;
+static const float MUSCLE_TONE_DURATION = 0.50f;
 
 // Total 70 kg. Light hands and feet yield to the trunk in constraints;
 // gravity itself remains independent of mass.
@@ -115,6 +117,13 @@ struct State {
 	BodyCone bodyCones[NUM_BODY_CONES];
 	float restTwistCosine, restTwistSine;
 	Frame restPelvis, restTorso, pelvisFrame, torsoFrame;
+	// Rigid rest-frame offsets for the 4-point pelvis and ribcage clusters
+	// relative to each cluster's mass centre, preventing flat-quad trunk wobble.
+	CVector pelvisLocal[4], torsoLocal[4];
+	// Standing leg lengths captured on takeover for decaying upright collapse
+	// resistance during the opening ~0.45s (zero restoring force afterwards).
+	float restLegLen[NUM_HIPS];
+	bool startedUpright;
 	Contact contact[SIM_BONES];
 	int lastSupportCount;
 	float lastMaxSpeedSq, lastMaxTravelSq, lastMaxLengthError, lastMaxSelfOverlap;
@@ -331,8 +340,8 @@ Initialize(State *s, const CVector &rightHint, const CVector &upHint)
 		{ RD_SPINE, RD_SPINE1, RD_NECK },
 		{ RD_SPINE1, RD_NECK, RD_HEAD }
 	};
-	// Bend allowance: lumbar 40, upper back 35, neck 65 degrees.
-	static const float bendCosine[NUM_TORSO_BENDS] = { 0.766044f, 0.819152f, 0.422618f };
+	// Bend allowance: lumbar 35, upper back 30, neck 48 degrees.
+	static const float bendCosine[NUM_TORSO_BENDS] = { 0.819152f, 0.866025f, 0.669131f };
 	for(int i = 0; i < NUM_TORSO_BENDS; i++){
 		TorsoBend &b = s->torsoBends[i];
 		b.a = torsoIds[i][0]; b.c = torsoIds[i][2];
@@ -350,21 +359,46 @@ Initialize(State *s, const CVector &rightHint, const CVector &upHint)
 		BodyCone &c = s->bodyCones[i];
 		c.a = coneIds[i][0]; c.b = coneIds[i][1]; c.pelvis = false;
 		const Frame &f = c.pelvis ? s->pelvisFrame : s->torsoFrame;
-		c.localAxis = CVector(i == 0 ? -0.6f : 0.6f, 0.0f, -0.8f);
+		c.localAxis = Unit(CVector(i == 0 ? -0.55f : 0.55f, 0.20f, -0.81f),
+			CVector(i == 0 ? -0.6f : 0.6f, 0.0f, -0.8f));
 		const CVector local = Local(f, Unit(s->pos[c.b] - s->pos[c.a], World(f, c.localAxis)));
-		// Shoulders have a broad 145-degree swing and remain free inside it.
-		// Existing extreme poses widen their limit rather than snapping.
-		c.cosine = MinF(-0.819152f,
+		// Shoulders allow a natural 125-degree swing cone (forward, overhead,
+		// outward) without folding violently behind the spine. Extreme captured
+		// poses widen their own limit smoothly rather than snapping on takeover.
+		c.cosine = MinF(-0.573576f,
 			Clamp(DotProduct(local, c.localAxis), -1.0f, 1.0f));
 		c.sine = sqrtf(MaxF(0.0f, 1.0f - c.cosine*c.cosine));
 		c.localTangent = Unit(local - c.localAxis*DotProduct(local, c.localAxis),
 			Perpendicular(c.localAxis));
 		c.shareA = invMass[c.a]/(invMass[c.a] + invMass[c.b]);
 	}
+	static const unsigned char pelvisCluster[4] = { RD_PELVIS, RD_SPINE, RD_LTHIGH, RD_RTHIGH };
+	static const unsigned char torsoCluster[4] = { RD_SPINE1, RD_NECK, RD_LCLAV, RD_RCLAV };
+	CVector pelvisCom(0.0f, 0.0f, 0.0f), torsoCom(0.0f, 0.0f, 0.0f);
+	float pelvisMass = 0.0f, torsoMass = 0.0f;
+	for(int k = 0; k < 4; ++k){
+		const float mp = 1.0f/invMass[pelvisCluster[k]];
+		pelvisCom += s->pos[pelvisCluster[k]]*mp;
+		pelvisMass += mp;
+		const float mt = 1.0f/invMass[torsoCluster[k]];
+		torsoCom += s->pos[torsoCluster[k]]*mt;
+		torsoMass += mt;
+	}
+	pelvisCom *= 1.0f/pelvisMass;
+	torsoCom *= 1.0f/torsoMass;
+	for(int k = 0; k < 4; ++k){
+		s->pelvisLocal[k] = Local(s->pelvisFrame, s->pos[pelvisCluster[k]] - pelvisCom);
+		s->torsoLocal[k] = Local(s->torsoFrame, s->pos[torsoCluster[k]] - torsoCom);
+	}
 	const CVector carriedRight = Swing(s->pelvisFrame.up, s->torsoFrame.up,
 		s->pelvisFrame.right, s->pelvisFrame.forward);
 	s->restTwistCosine = Clamp(DotProduct(carriedRight, s->torsoFrame.right), -1.0f, 1.0f);
 	s->restTwistSine = DotProduct(CrossProduct(carriedRight, s->torsoFrame.right), s->torsoFrame.up);
+	s->restLegLen[0] = (s->pos[RD_LFOOT] - s->pos[RD_LTHIGH]).Magnitude();
+	s->restLegLen[1] = (s->pos[RD_RFOOT] - s->pos[RD_RTHIGH]).Magnitude();
+	const float lowestFootZ = MinF(s->pos[RD_LFOOT].z, s->pos[RD_RFOOT].z);
+	s->startedUpright = s->pelvisFrame.up.z > 0.70f &&
+		(s->pos[RD_PELVIS].z - lowestFootZ) > 0.55f;
 }
 
 static inline void
@@ -447,7 +481,7 @@ SolveReach(State *s, int a, int b, float minimum, float strength,
 static inline void
 SolveBends(State *s)
 {
-	const float strength = MinF(1.0f, s->age/0.15f)*0.65f;
+	const float strength = MinF(1.0f, s->age/0.10f)*0.75f;
 	for(int i = 0; i < NUM_BENDS; i++){
 		const Bend &bend = s->bends[i];
 		const Frame &f = bend.pelvis ? s->pelvisFrame : s->torsoFrame;
@@ -477,7 +511,7 @@ SolveBends(State *s)
 static inline void
 SolveHips(State *s)
 {
-	const float strength = MinF(1.0f, s->age/0.15f)*0.65f;
+	const float strength = MinF(1.0f, s->age/0.10f)*0.75f;
 	for(int i = 0; i < NUM_HIPS; i++){
 		const HipLimit &h = s->hips[i];
 		const CVector delta = s->pos[h.b] - s->pos[h.a];
@@ -551,7 +585,7 @@ RotatePair(State *s, int a, int b, const CVector &axis, float sine)
 static inline void
 SolveTorso(State *s)
 {
-	const float strength = MinF(1.0f, s->age/0.15f)*0.65f;
+	const float strength = MinF(1.0f, s->age/0.10f)*0.75f;
 	// These are minimum reaches, not rigid diagonals or rest-pose springs:
 	// lumbar, upper-back and neck joints can move freely within their limits.
 	for(int i = 0; i < NUM_TORSO_BENDS; i++){
@@ -681,15 +715,81 @@ SeparateCapsules(State *s, int a, int b, int c, int d, float separation,
 }
 
 static inline void
+SolveRigidCluster(State *s, const unsigned char nodes[4], const CVector local[4],
+	const Frame &frame, float strength)
+{
+	if(strength <= 0.0f) return;
+	CVector com(0.0f, 0.0f, 0.0f);
+	float totalMass = 0.0f;
+	for(int k = 0; k < 4; ++k){
+		const int node = nodes[k];
+		if(s->pos[node].z <= s->groundZ + radius[node] + 0.002f)
+			return;
+		if(s->contact[node].active && (s->contact[node].staticWorld || s->contact[node].normal.z <= 0.5f))
+			return;
+		const float m = 1.0f/invMass[node];
+		com += s->pos[node]*m;
+		totalMass += m;
+	}
+	com *= 1.0f/totalMass;
+	for(int k = 0; k < 4; ++k){
+		const int node = nodes[k];
+		const CVector target = com + World(frame, local[k]);
+		CVector delta = LimitVector((target - s->pos[node])*strength, 0.02f);
+		const Contact &c = s->contact[node];
+		if(c.active){
+			const float into = DotProduct(delta, c.normal);
+			if(into < 0.0f) delta -= c.normal*into;
+		}
+		if(s->pos[node].z <= s->groundZ + radius[node] + 0.001f && delta.z < 0.0f)
+			delta.z = 0.0f;
+		s->pos[node] += delta;
+	}
+}
+
+static inline void
+SolveUprightTone(State *s)
+{
+	// During the opening ~0.40s of a standing collapse, residual leg tension
+	// resists immediate vertical knee-folding so shot peds stagger and topple
+	// organically before crumpling. A moving vehicle contact immediately breaks
+	// upright stance; strictly internal (zero COM lift) and fades to 0 by 0.40s.
+	if(!s->startedUpright || s->age >= 0.38f) return;
+	for(int i = 0; i < SIM_BONES; ++i){
+		if(s->contact[i].active && !s->contact[i].staticWorld){
+			s->startedUpright = false;
+			return;
+		}
+	}
+	const float t = 1.0f - s->age*(1.0f/0.38f);
+	const float posture = t*t;
+	const float strength = posture*0.24f;
+	static const unsigned char hips[NUM_HIPS] = { RD_LTHIGH, RD_RTHIGH };
+	static const unsigned char feet[NUM_HIPS] = { RD_LFOOT, RD_RFOOT };
+	for(int i = 0; i < NUM_HIPS; ++i){
+		const float minLeg = s->restLegLen[i]*(0.78f + 0.20f*posture);
+		SolveReach(s, hips[i], feet[i], minLeg, strength, -s->pelvisFrame.up);
+	}
+}
+
+static inline void
+SolveRigidTrunk(State *s)
+{
+	static const unsigned char pelvisCluster[4] = { RD_PELVIS, RD_SPINE, RD_LTHIGH, RD_RTHIGH };
+	static const unsigned char torsoCluster[4] = { RD_SPINE1, RD_NECK, RD_LCLAV, RD_RCLAV };
+	SolveRigidCluster(s, pelvisCluster, s->pelvisLocal, s->pelvisFrame, 0.35f);
+	SolveRigidCluster(s, torsoCluster, s->torsoLocal, s->torsoFrame, 0.45f);
+}
+
+static inline void
 SolveSelfCollision(State *s, CVector *velocity = 0, const CVector *incoming = 0)
 {
-	// Ten selected pairs rather than all 171 joint pairs. Body volume is
-	// represented by two trunk capsules; every lower leg sees both, and
-	// upper legs cannot pass through the chest/head or through each other.
-	// These constraints act only during overlap, never pull a limb toward
-	// a rest pose and share free-space corrections by inverse mass.
+	// Selected limb-vs-trunk and leg-vs-leg pairs. Body volume is represented
+	// by two trunk capsules; lower legs, thighs, and arms cannot pass through
+	// the torso/head or each other. These constraints act only during overlap,
+	// never pull a limb toward a rest pose and share corrections by inverse mass.
 	s->lastMaxSelfOverlap = 0.0f;
-	const float strength = MinF(1.0f, s->age/0.15f)*0.8f;
+	const float strength = MinF(1.0f, s->age/0.08f)*0.85f;
 	for(int side = 0; side < 2; ++side){
 		const int hip = side == 0 ? RD_LTHIGH : RD_RTHIGH;
 		const int knee = side == 0 ? RD_LCALF : RD_RCALF;
@@ -700,6 +800,15 @@ SolveSelfCollision(State *s, CVector *velocity = 0, const CVector *incoming = 0)
 			0.0f, 0.0f, s->pelvisFrame.forward, strength, velocity, incoming);
 		SeparateCapsules(s, knee, foot, RD_SPINE1, RD_HEAD, 0.21f,
 			0.0f, 0.0f, s->pelvisFrame.forward, strength, velocity, incoming);
+		// Prevent forearms from passing through the central trunk/head core
+		// while letting relaxed arms rest comfortably against the sides.
+		const int farm = side == 0 ? RD_LFARM : RD_RFARM;
+		const int hand = side == 0 ? RD_LHAND : RD_RHAND;
+		const CVector outDir = side == 0 ? -s->torsoFrame.right : s->torsoFrame.right;
+		SeparateCapsules(s, farm, hand, RD_PELVIS, RD_SPINE1, 0.13f,
+			0.0f, 0.0f, outDir, strength, velocity, incoming);
+		SeparateCapsules(s, farm, hand, RD_SPINE1, RD_HEAD, 0.13f,
+			0.0f, 0.0f, outDir, strength, velocity, incoming);
 	}
 	SeparateCapsules(s, RD_LTHIGH, RD_LCALF, RD_RTHIGH, RD_RCALF, 0.15f,
 		0.25f, 0.25f, -s->pelvisFrame.right, strength, velocity, incoming);
@@ -763,6 +872,116 @@ Respond(const CVector &velocity, const CVector &incoming,
 
 typedef void (*ContactProjector)(State *state, void *context);
 
+static inline float
+ScaleDamp(float perStep, float stepRatio)
+{
+	return stepRatio <= 1.01f ? perStep : 1.0f - powf(MaxF(0.0f, 1.0f - perStep), stepRatio);
+}
+
+static inline void
+DampJointMotion(State *s, CVector *velocity, float timeStep)
+{
+	// Extract the body's coherent rigid-body angular velocity so internal
+	// joint friction damps limb wobble, spine whip and bobblehead bounce
+	// without dragging free-fall translation or whole-body rigid tumble.
+	CVector com(0.0f, 0.0f, 0.0f), vCom(0.0f, 0.0f, 0.0f);
+	float totalMass = 0.0f;
+	for(int i = 0; i < SIM_BONES; i++){
+		const float m = 1.0f/invMass[i];
+		com += s->pos[i]*m;
+		vCom += velocity[i]*m;
+		totalMass += m;
+	}
+	com *= 1.0f/totalMass;
+	vCom *= 1.0f/totalMass;
+
+	CVector L(0.0f, 0.0f, 0.0f);
+	double xx = 0.0, yy = 0.0, zz = 0.0, xy = 0.0, xz = 0.0, yz = 0.0;
+	for(int i = 0; i < SIM_BONES; i++){
+		const CVector r = s->pos[i] - com;
+		const CVector rv = velocity[i] - vCom;
+		const double m = 1.0/invMass[i];
+		L += CrossProduct(r, rv)*static_cast<float>(m);
+		const double rx = r.x, ry = r.y, rz = r.z;
+		xx += m*(ry*ry + rz*rz); yy += m*(rx*rx + rz*rz); zz += m*(rx*rx + ry*ry);
+		xy -= m*rx*ry; xz -= m*rx*rz; yz -= m*ry*rz;
+	}
+	const double reg = (xx + yy + zz)*0.001 + totalMass*0.001;
+	xx += reg; yy += reg; zz += reg;
+	const double c00 = yy*zz - yz*yz, c01 = xz*yz - xy*zz, c02 = xy*yz - xz*yy;
+	const double c11 = xx*zz - xz*xz, c12 = xy*xz - xx*yz, c22 = xx*yy - xy*xy;
+	const double det = xx*c00 + xy*c01 + xz*c02;
+	CVector omega(0.0f, 0.0f, 0.0f);
+	if(det > 1e-12){
+		omega = CVector(
+			static_cast<float>((c00*L.x + c01*L.y + c02*L.z)/det),
+			static_cast<float>((c01*L.x + c11*L.y + c12*L.z)/det),
+			static_cast<float>((c02*L.x + c12*L.y + c22*L.z)/det));
+	}
+
+	// Decaying residual muscle tone resists instant vertical knee/spine
+	// liquefaction during the opening ~0.45s of a collapse, then fades cleanly
+	// to relaxed anatomical joint friction.
+	const float toneLinear = Clamp(1.0f - s->age*(1.0f/MUSCLE_TONE_DURATION), 0.0f, 1.0f);
+	const float tone = toneLinear*toneLinear;
+	const float stepRatio = timeStep*(1.0f/STEP);
+
+	// 1. Per-bone non-rigid velocity damping (conserves total linear momentum
+	//    and leaves pure rigid-body tumble untouched). Calibrated to ~0.12-0.20s
+	//    viscous time constant when relaxed, with decaying muscle tone on
+	//    collapse and firmer settling friction when resting on a surface.
+	const float restBoost = s->lastSupportCount >= 3 ? 0.12f : 0.0f;
+	static const float stickSwingBase[SKELETON_STICKS] = {
+		0.15f, 0.15f, 0.18f, 0.20f, // PELVIS-SPINE, SPINE-SPINE1, SPINE1-NECK, NECK-HEAD
+		0.18f, 0.11f, 0.10f, 0.13f, // LCLAV, LUARM, LFARM, LHAND
+		0.18f, 0.11f, 0.10f, 0.13f, // RCLAV, RUARM, RFARM, RHAND
+		0.11f, 0.10f, 0.13f,        // LTHIGH, LCALF, LFOOT
+		0.11f, 0.10f, 0.13f         // RTHIGH, RCALF, RFOOT
+	};
+	const float axialDamp = ScaleDamp(0.32f, stepRatio);
+	for(int i = 0; i < SKELETON_STICKS; i++){
+		const int a = sticks[i].a, b = sticks[i].b;
+		const CVector delta = s->pos[b] - s->pos[a];
+		const float lengthSq = delta.MagnitudeSqr();
+		if(lengthSq < 1e-10f)
+			continue;
+		const CVector relVel = (velocity[b] - velocity[a]) - CrossProduct(omega, delta);
+		const CVector axial = delta*(DotProduct(relVel, delta)*(1.0f/lengthSq));
+		const CVector transverse = relVel - axial;
+		const float swingDamp = ScaleDamp(MinF(0.60f, stickSwingBase[i] + restBoost + tone*0.28f), stepRatio);
+		const CVector damp = axial*axialDamp + transverse*swingDamp;
+		velocity[a] += damp*s->stickShareA[i];
+		velocity[b] -= damp*(1.0f - s->stickShareA[i]);
+	}
+
+	// 2. Central chord-rate hinge damping on knees, elbows, spine and neck.
+	//    Acts strictly along (pos[c] - pos[a]), conserving both linear and
+	//    angular momentum while preventing rapid folding-chair collapse.
+	const float limbHingeDamp = ScaleDamp(MinF(0.62f, 0.09f + restBoost + tone*0.36f), stepRatio);
+	for(int i = 0; i < NUM_BENDS; i++){
+		const int a = s->bends[i].a, c = s->bends[i].c;
+		const CVector chord = s->pos[c] - s->pos[a];
+		const float chordSq = chord.MagnitudeSqr();
+		if(chordSq < 1e-10f) continue;
+		const float rate = DotProduct(velocity[c] - velocity[a], chord)/chordSq;
+		const CVector corr = chord*(rate*limbHingeDamp);
+		const float shareA = invMass[a]/(invMass[a] + invMass[c]);
+		velocity[a] += corr*shareA;
+		velocity[c] -= corr*(1.0f - shareA);
+	}
+	const float torsoHingeDamp = ScaleDamp(MinF(0.62f, 0.12f + restBoost + tone*0.34f), stepRatio);
+	for(int i = 0; i < NUM_TORSO_BENDS; i++){
+		const int a = s->torsoBends[i].a, c = s->torsoBends[i].c;
+		const CVector chord = s->pos[c] - s->pos[a];
+		const float chordSq = chord.MagnitudeSqr();
+		if(chordSq < 1e-10f) continue;
+		const float rate = DotProduct(velocity[c] - velocity[a], chord)/chordSq;
+		const CVector corr = chord*(rate*torsoHingeDamp);
+		velocity[a] += corr*s->torsoBends[i].shareA;
+		velocity[c] -= corr*(1.0f - s->torsoBends[i].shareA);
+	}
+}
+
 static inline void
 Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float timeStep = STEP)
 {
@@ -782,21 +1001,39 @@ Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float ti
 	}
 	s->age = MinF(1.0f, s->age + timeStep);
 	// Build CCD planes from free flight before joints alter the trajectory.
-	// This also lets all four joint passes propagate a fast bumper contact.
+	// This also lets all outer contact passes propagate a fast bumper contact.
 	if(projectContacts)
 		projectContacts(s, context);
-	for(int iteration = 0; iteration < (timeStep > STEP*1.01f ? 6 : 4); iteration++){
+	const int outerIterations = timeStep > STEP*1.01f ? 6 : 4;
+	for(int iteration = 0; iteration < outerIterations; iteration++){
 		UpdateFrames(s);
 		SolveBends(s);
 		SolveHips(s);
 		SolveTorso(s);
-		for(int i = 0; i < NUM_STICKS; i++){
-			float length = s->stickLen[i];
-			if(sticks[i].minPercent)
-				length *= sticks[i].minPercent*0.01f;
-			SolveBone(s, i, length, sticks[i].minPercent != 0);
-		}
+		SolveUprightTone(s);
 		SolveSelfCollision(s);
+		// Multiple lightweight inner bone-length + free-space rigid-trunk
+		// sub-passes (alternating forward/reverse Gauss-Seidel order) eliminate
+		// rubber-band stretching without increasing contact queries.
+		for(int sub = 0; sub < 3; sub++){
+			UpdateFrames(s);
+			SolveRigidTrunk(s);
+			if(((iteration + sub) & 1) == 0){
+				for(int i = 0; i < NUM_STICKS; i++){
+					float length = s->stickLen[i];
+					if(sticks[i].minPercent)
+						length *= sticks[i].minPercent*0.01f;
+					SolveBone(s, i, length, sticks[i].minPercent != 0);
+				}
+			}else{
+				for(int i = NUM_STICKS - 1; i >= 0; i--){
+					float length = s->stickLen[i];
+					if(sticks[i].minPercent)
+						length *= sticks[i].minPercent*0.01f;
+					SolveBone(s, i, length, sticks[i].minPercent != 0);
+				}
+			}
+		}
 		ProjectGround(s);
 		if(projectContacts)
 			projectContacts(s, context);
@@ -810,25 +1047,23 @@ Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float ti
 		maxTravelSq = MaxF(maxTravelSq, travel.MagnitudeSqr());
 		velocity[i] = travel*(1.0f/timeStep);
 	}
-	// Damp only length-changing relative speed: shared translation and
-	// rigid tumble retain their momentum instead of being dragged away.
-	for(int i = 0; i < SKELETON_STICKS; i++){
-		const int a = sticks[i].a, b = sticks[i].b;
-		const CVector delta = s->pos[b] - s->pos[a];
-		const float lengthSq = delta.MagnitudeSqr();
-		if(lengthSq < 1e-10f)
-			continue;
-		const CVector difference = delta*(DotProduct(velocity[b] - velocity[a], delta)*
-			(0.04f/lengthSq));
-		velocity[a] += difference*s->stickShareA[i];
-		velocity[b] -= difference*(1.0f - s->stickShareA[i]);
-	}
-	// Re-use the ten pair checks for a passive normal response and measure
-	// overlap at the final projected pose, not halfway through a solve pass.
+	// Phase 1: strip position-depenetration velocity artifacts before joint
+	// damping so overlap repair is never transferred into neighbouring limbs.
 	SolveSelfCollision(s, velocity, incoming);
+	for(int i = 0; i < SIM_BONES; i++){
+		const bool ground = s->pos[i].z <= s->groundZ + radius[i] + 0.001f;
+		const Contact &c = s->contact[i];
+		if(c.active)
+			velocity[i] = Respond(velocity[i], incoming[i], c.normal, c.surfaceVelocity, 0.0f, true, timeStep);
+		if(ground)
+			velocity[i] = Respond(velocity[i], incoming[i],
+				CVector(0.0f, 0.0f, 1.0f), CVector(0.0f, 0.0f, 0.0f), 0.0f, false, timeStep);
+	}
+	// Phase 2: internal momentum-conserving joint damping and decaying muscle tone.
+	DampJointMotion(s, velocity, timeStep);
+	// Phase 3: final surface friction and contact normal response.
 	int support = 0;
 	bool movingSurface = false, externalSupport = false;
-	float maxSpeedSq = 0.0f;
 	for(int i = 0; i < SIM_BONES; i++){
 		const bool ground = s->pos[i].z <= s->groundZ + radius[i] + 0.001f;
 		const Contact &c = s->contact[i];
@@ -840,16 +1075,59 @@ Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float ti
 			externalSupport = externalSupport || (!c.staticWorld && !ground && c.normal.z > 0.35f);
 		}
 		if(ground){
-			// Keep firm resting contact, but use kinetic friction once a point
-			// is moving. The old resting coefficient erased head-shot motion
-			// in a single tick even after a real impulse had started sliding.
+			// Keep firm resting contact, and plant standing feet briefly during
+			// the opening collapse so shot peds stagger instead of slipping like
+			// they are on ice. Once sliding, use kinetic friction.
 			const float slideSq = velocity[i].x*velocity[i].x + velocity[i].y*velocity[i].y;
-			const float friction = slideSq > 0.1f*0.1f ? GROUND_SLIDING_FRICTION : GROUND_FRICTION;
+			const bool plantedFoot = s->startedUpright && s->age < 0.35f &&
+				(i == RD_LFOOT || i == RD_RFOOT);
+			const float friction = plantedFoot ? 1.15f :
+				(slideSq > 0.1f*0.1f ? GROUND_SLIDING_FRICTION : GROUND_FRICTION);
 			velocity[i] = Respond(velocity[i], incoming[i],
 				CVector(0.0f, 0.0f, 1.0f), CVector(0.0f, 0.0f, 0.0f), friction, false, timeStep);
 		}
 		if(ground || (c.active && c.normal.z > 0.35f))
 			support++;
+	}
+	// Passive energy conservation: when no moving vehicle is pushing the body,
+	// internal constraints, self-collisions, and stationary floor/curb/parked-car
+	// projections may never manufacture new kinetic energy. This prevents
+	// grounded or parked-car limbs from turning into a perpetual fidgeting motor.
+	if(!movingSurface){
+		float energyIn = 0.0f, energyOut = 0.0f, peakSq = 0.0f;
+		const float gravStep = FALL_GRAVITY*timeStep;
+		for(int i = 0; i < SIM_BONES; i++){
+			CVector vin = incoming[i];
+			const bool ground = s->pos[i].z <= s->groundZ + radius[i] + 0.001f;
+			const Contact &c = s->contact[i];
+			const bool passiveFloor = c.active && c.normal.z > 0.35f;
+			// Strip only current-step gravity load on floor-supported nodes so
+			// resting weight cannot power fidgeting while real bullet/fall
+			// impact energy is preserved intact.
+			if((ground || passiveFloor) && vin.z < 0.0f)
+				vin.z = MinF(0.0f, vin.z + gravStep);
+			const float m = 1.0f/invMass[i];
+			energyIn += m*vin.MagnitudeSqr();
+			const float vSq = velocity[i].MagnitudeSqr();
+			energyOut += m*vSq;
+			peakSq = MaxF(peakSq, vSq);
+		}
+		if(energyOut > energyIn + 1e-6f){
+			const float scale = sqrtf(energyIn/energyOut);
+			for(int i = 0; i < SIM_BONES; i++)
+				velocity[i] *= scale;
+			peakSq *= (energyIn/energyOut);
+		}
+		// Gently bleed out low-speed resting micro-fidgeting when every bone
+		// is already nearly still (never attenuating a freshly shot limb).
+		if(support >= 3 && peakSq < 0.25f*0.25f){
+			const float settle = timeStep == STEP ? 0.88f : powf(0.88f, timeStep/STEP);
+			for(int i = 0; i < SIM_BONES; i++)
+				velocity[i] *= settle;
+		}
+	}
+	float maxSpeedSq = 0.0f;
+	for(int i = 0; i < SIM_BONES; i++){
 		maxSpeedSq = MaxF(maxSpeedSq, velocity[i].MagnitudeSqr());
 		s->prev[i] = s->pos[i] - velocity[i]*STEP;
 	}
@@ -868,7 +1146,7 @@ Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float ti
 	// Keep externally supported bodies awake so they respond when the
 	// supporting object moves away, including static world objects.
 	if(support >= 3 && !movingSurface && !externalSupport && s->lastMaxLengthError < 0.06f &&
-		s->lastMaxSelfOverlap < 0.015f &&
+		s->lastMaxSelfOverlap < 0.025f &&
 		maxSpeedSq < SLEEP_SPEED*SLEEP_SPEED &&
 		maxTravelSq < SLEEP_SPEED*timeStep*SLEEP_SPEED*timeStep){
 		s->sleepTime += timeStep;

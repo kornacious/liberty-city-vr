@@ -13,6 +13,7 @@ using VrRagdollPhysics::Frame;
 struct LegFrames {
 	Frame upper, lower;
 };
+using LimbFrames = LegFrames;
 
 static inline LegFrames
 MakeLegFrames(const CVector &upperSegment, const CVector &lowerSegment,
@@ -25,11 +26,11 @@ MakeLegFrames(const CVector &upperSegment, const CVector &lowerSegment,
 	const CVector reference = Unit(CrossProduct(preferred, upper), Perpendicular(upper));
 	CVector plane = CrossProduct(upper, lower);
 	const float sine = plane.Magnitude();
-	// Around a straight knee its cross product is tiny and reverses with
+	// Around a straight knee/elbow its cross product is tiny and reverses with
 	// millimetres of solver slack. The anatomical plane remains well defined;
-	// blend to it before that singularity can flip the calf or shoe 180 deg.
+	// blend to it before that singularity can flip the calf/forearm 180 deg.
 	plane = Unit(plane, reference);
-	// An impact may temporarily force the knee sideways or backwards before
+	// An impact may temporarily force the joint sideways or backwards before
 	// its positional limit converges. Do not choose +/- the plane normal:
 	// that choice itself flips at 90 degrees. Continuously fade an invalid
 	// plane to the anatomical reference instead, with no hemisphere branch.
@@ -46,6 +47,13 @@ MakeLegFrames(const CVector &upperSegment, const CVector &lowerSegment,
 	result.upper = MakeFrame(normal, upper, fallback);
 	result.lower = MakeFrame(normal, lower, result.upper);
 	return result;
+}
+
+static inline LimbFrames
+MakeArmFrames(const CVector &upperSegment, const CVector &lowerSegment,
+              const CVector &restUpper, const CVector &restBend)
+{
+	return MakeLegFrames(upperSegment, lowerSegment, restUpper, restBend);
 }
 
 }

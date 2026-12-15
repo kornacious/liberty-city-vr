@@ -200,7 +200,8 @@ static void TangentialProjectionIsNotVelocity()
 	response=P::Respond(CVector(20,30,0),incoming,up,moving,0,true);
 	Check(std::fabs(response.x-2)<1e-6f && std::fabs(response.y-30)<1e-6f,"real incoming relative limb motion survives vehicle projection cap");
 	response=P::Respond(CVector(20,30,0),incoming,up,moving,.75f,true);
-	Check(std::fabs(response.x-1.75f)<1e-6f,"Coulomb budget is applied after retaining genuine tangent speed");
+	const float expectedTangent=2.0f-.75f*P::FALL_GRAVITY*P::STEP;
+	Check(std::fabs(response.x-expectedTangent)<1e-6f,"Coulomb budget is applied after retaining genuine tangent speed");
 }
 int main()
 {
