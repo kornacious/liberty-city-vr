@@ -42,6 +42,7 @@ try
         await PcvrBuildChecks.Run(root, Test);
         await PcvrModChecks.Run(root, Test);
         await ModPackageChecks.Run(root, Test);
+        await Bc7TextureCacheChecks.Run(root, Test);
         await ReleaseInstallerChecks.Run(root, Test);
         await BenchmarkChecks.Run(root, Test);
         await BenchmarkAssetChecks.Run(root, Test);
@@ -62,6 +63,7 @@ try
     await ModChecks.Run(root, Test);
     await PcvrModChecks.Run(root, Test);
     await ModPackageChecks.Run(root, Test);
+    await Bc7TextureCacheChecks.Run(root, Test);
     await PcvrChecks.Run(root, Test);
     await PcvrBuildChecks.Run(root, Test);
     await BenchmarkChecks.Run(root, Test);

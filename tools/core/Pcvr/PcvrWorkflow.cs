@@ -222,6 +222,7 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
                 }
                 var singleOptions = options with
                 {
+                    Target = target,
                     InstallPcVariant = variantId == "pc",
                     CopyGameData = false,
                     PcvrPrepareData = false,

@@ -200,6 +200,37 @@ public sealed partial class LauncherWindow
             Copy("Choose which installed base asset set the engine loads on startup. Switching updates [VR] ModelSet in vr_settings.ini while preserving all other settings.", "caption"),
             tilesGrid);
 
+        // PCVR BC7 Texture Format row (mirrors Standalone ASTC Texture Format row below)
+        if (isPcvr && pcvrAssets is { DataPrepared: true } pa && activeVariant is not null)
+        {
+            var bc7Avail = pa.Bc7AvailableForActive;
+            var bc7On = bc7Avail && pa.Bc7Requested;
+            var texRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            texRow.Children.Add(VStack(2,
+                LabelWithPills("Texture Format (PCVR)",
+                    Pill(bc7On ? "BC7 Cache" : "Original", bc7On ? "pill-green" : "pill-muted")),
+                Copy(bc7Avail
+                    ? $"BC7 texture cache (Mode 6 RGBA + alpha-weighted mips) is available for {variants!.ActiveDisplayName} and reduces VRAM & streaming hitches."
+                    : $"No BC7 texture cache built for {variants!.ActiveDisplayName} yet. Click Build BC7 Cache to encode locally in seconds (no external tool required).", "caption")));
+
+            var origBtn = MakeButton("Original", () => { if (bc7On) SwitchPcvrBc7(false); }, !bc7On ? "tab-active" : "tab-idle");
+            origBtn.MinWidth = 88;
+            origBtn.IsEnabled = !IsBusy;
+            var bc7Btn = MakeButton("BC7 Cache", () => { if (!bc7On) SwitchPcvrBc7(true); }, bc7On ? "tab-active" : "tab-idle");
+            bc7Btn.MinWidth = 104;
+            bc7Btn.IsEnabled = !IsBusy && bc7Avail;
+            var buildBc7Btn = MakeAsyncButton(bc7Avail ? "Rebuild BC7" : "Build BC7 Cache", () => BuildPcvrBc7CacheAsync(activeVariant), bc7Avail ? null : "accent");
+            buildBc7Btn.IsEnabled = !IsBusy;
+
+            var controls = HStack(8, MakeSegmentedBox(origBtn, bc7Btn), buildBc7Btn);
+            controls.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(controls, 1);
+            texRow.Children.Add(controls);
+
+            content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+            content.Children.Add(texRow);
+        }
+
         // Standalone headset ASTC Texture Format row (mirrors in-game Appearance -> Texture Format)
         if (!isPcvr && standaloneHeadsetState is { } hs)
         {
@@ -597,6 +628,39 @@ public sealed partial class LauncherWindow
                 log,
                 token);
             appearanceStatusBanner = $"{label} variant installed and validated. You can now switch to it anytime.";
+        });
+    }
+
+    private void SwitchPcvrBc7(bool enable)
+    {
+        try
+        {
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+            PreLaunchAssets.SetPcvrBc7(paths, enable);
+            RefreshPcvrAssetState();
+            appearanceStatusBanner = enable
+                ? "PCVR Texture Format set to BC7 Cache (takes effect on next launch)."
+                : "PCVR Texture Format set to Original (BC7 cache preserved on disk).";
+            Render();
+        }
+        catch (Exception ex)
+        {
+            appearanceStatusBanner = "Could not update PCVR texture format: " + ex.Message;
+            ShowQuickNotice("Texture Format (PCVR)", appearanceStatusBanner, isError: true);
+            Render();
+        }
+    }
+
+    private async Task BuildPcvrBc7CacheAsync(string variantId)
+    {
+        var label = variantId == "xbox" ? "Original Xbox" : "PC Classic";
+        await RunBackgroundWorkAsync($"Building PCVR BC7 Texture Cache ({label})", async (log, _, token) =>
+        {
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+            var count = await VariantInstaller.BuildBc7ForInstalledVariantAsync(paths.Data, variantId, log, token);
+            PreLaunchAssets.SetPcvrBc7(paths, true);
+            RefreshPcvrAssetState();
+            appearanceStatusBanner = $"Built PCVR BC7 cache for {label} ({count:N0} unique textures) and enabled BC7 Cache.";
         });
     }
 

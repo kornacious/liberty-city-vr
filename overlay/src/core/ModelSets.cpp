@@ -472,7 +472,8 @@ void InitializeStartup(const char *gameRoot)
             ALOG("Invalid ASTC texture cache; using original textures.");
     }
 #elif defined(RW_VULKAN)
-    if(selected >= 0 && !gContentRoot.empty()){
+    const bool bc7Requested = GetPrivateProfileIntA("VR", "Bc7Textures", 1, gSettingsPath) != 0;
+    if(selected >= 0 && bc7Requested && !gContentRoot.empty()){
         const std::string bc7Path = gContentRoot + "/" + QuestBc7Cache::FileName;
         if(FileExists(bc7Path.c_str())){
             gBc7Configured = gBc7Cache.Open(bc7Path);

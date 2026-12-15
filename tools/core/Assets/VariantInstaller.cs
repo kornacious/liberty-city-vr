@@ -10,7 +10,8 @@ public sealed record VariantMetadata(
     string? XboxBuilderVersion,
     string RadioMode,
     string AstcVersion,
-    string[] PortFiles);
+    string[] PortFiles,
+    string? Bc7Version = null);
 
 public static class VariantInstaller
 {
@@ -21,6 +22,7 @@ public static class VariantInstaller
     public const int XboxPipelineVersion = 1;
     public const int RadioPipelineVersion = 1;
     public const int AstcPipelineVersion = 2;
+    public const int Bc7PipelineVersion = 1;
     public static bool WantsPc(ActionOptions o) => o.InstallPcVariant || o.CopyGameData || o.PcvrPrepareData;
     public static bool WantsAny(ActionOptions o) => WantsPc(o) || o.InstallXboxVariant;
     public static string Identity(string id) => id == "pc" ? "LCVR_VARIANT_PC_1" : id == "xbox" ? "LCVR_VARIANT_XBOX_1" : throw new InvalidDataException("Unknown variant.");
@@ -113,14 +115,19 @@ public static class VariantInstaller
             Workflows.RefreshVariantPortFiles(s.Repository,stage,token);
             if (astcEncoder is not null)
                 await AstcTextureCache.Build(stage, astcEncoder, runner, log, token);
+            bool bc7Built = false;
+            if (astcEncoder is null && o.CacheBc7Textures && o.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
+            {
+                bc7Built = await Bc7TextureCache.BuildAsync(stage, log, token, throwIfEmpty: false) > 0;
+            }
             // Normalize overlay file casing too, so runtime inventories are portable.
-            var metadata = BuildMetadata(id, s.Repository, portFiles, o.ConvertRadioStations, astcEncoder is not null);
+            var metadata = BuildMetadata(id, s.Repository, portFiles, o.ConvertRadioStations, astcEncoder is not null, bc7Built);
             Seal(stage,id,metadata); Validate(stage,id);prepared[id]=stage;
             log.Write("Complete "+id+" variant prepared and checksummed locally.");
         }
         return prepared;
     }
-    public static VariantMetadata BuildMetadata(string id, string repository, string? portFiles, bool convertRadio, bool astcEnabled)
+    public static VariantMetadata BuildMetadata(string id, string repository, string? portFiles, bool convertRadio, bool astcEnabled, bool bc7Enabled = false)
     {
         var portPaths = AssetVerification.ExpectedPortFiles(repository, portFiles, id).Keys.Order(StringComparer.Ordinal).ToArray();
         return new VariantMetadata(
@@ -130,7 +137,52 @@ public static class VariantInstaller
             XboxBuilderVersion: id == "xbox" ? OriginalXboxModels.Disc.BuilderVersion : null,
             RadioMode: id == "pc" && convertRadio ? $"aac-v{RadioPipelineVersion}" : "none",
             AstcVersion: astcEnabled ? $"astc-6x6-v{AstcPipelineVersion}" : "none",
-            PortFiles: portPaths);
+            PortFiles: portPaths,
+            Bc7Version: bc7Enabled ? $"bc7-mode6-v{Bc7PipelineVersion}" : null);
+    }
+
+    /// <summary>
+    /// Builds or rebuilds texture-cache-bc7.bin inside an already-installed PCVR variant (PC Classic or Original Xbox),
+    /// re-sealing VARIANT_INFO.txt and .variant-hashes.json cleanly if the variant is managed.
+    /// </summary>
+    public static async Task<int> BuildBc7ForInstalledVariantAsync(string dataRoot, string variantId, PrivateLog log, CancellationToken token)
+    {
+        PcvrMods.RequireStopped();
+        var normalized = variantId.Equals("xbox", StringComparison.OrdinalIgnoreCase) ? "xbox" : "pc";
+        var managedDir = Paths.Child(dataRoot, "variants/" + normalized);
+        string targetDir;
+        bool isManaged;
+        if (Directory.Exists(managedDir) && File.Exists(Paths.Child(managedDir, Marker)))
+        {
+            targetDir = managedDir;
+            isManaged = true;
+        }
+        else if (normalized == "pc" && Directory.Exists(dataRoot))
+        {
+            targetDir = dataRoot;
+            isManaged = false;
+        }
+        else
+        {
+            throw new IOException($"Installed {normalized} variant was not found under {dataRoot}.");
+        }
+
+        var count = await Bc7TextureCache.BuildAsync(targetDir, log, token, throwIfEmpty: true);
+        if (isManaged)
+        {
+            VariantMetadata? meta = null;
+            var metaPath = Paths.Child(targetDir, MetaFile);
+            if (File.Exists(metaPath))
+            {
+                try { meta = JsonSerializer.Deserialize<VariantMetadata>(File.ReadAllText(metaPath)); }
+                catch (Exception) { }
+            }
+            if (meta is not null)
+                meta = meta with { Bc7Version = $"bc7-mode6-v{Bc7PipelineVersion}" };
+            Seal(targetDir, normalized, meta);
+            Validate(targetDir, normalized, allowAdditionalFiles: false);
+        }
+        return count;
     }
     private static void CopyLower(string source,string destination,CancellationToken token)
     {

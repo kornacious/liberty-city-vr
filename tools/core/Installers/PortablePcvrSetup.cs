@@ -266,6 +266,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                         portFiles = await PortablePortAssets.Prepare(bundle, local, log, token);
                     var singleOptions = options with
                     {
+                        Target = options.Target == GameTarget.Quest ? PcvrWorkflow.HostTarget : options.Target,
                         InstallPcVariant = id == "pc",
                         CopyGameData = false,
                         PcvrPrepareData = false,

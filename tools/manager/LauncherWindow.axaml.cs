@@ -104,6 +104,8 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private SaveProfile saveProfile { get => vm.SaveProfile; set => vm.SaveProfile = value; }
     private string? customSaveFolder { get => vm.CustomSaveFolder; set => vm.CustomSaveFolder = value; }
     private SaveTransferDirection saveDirection { get => vm.SaveDirection; set => vm.SaveDirection = value; }
+    private SaveSyncPolicy saveSyncPolicy { get => vm.SaveSyncPolicy; set => vm.SaveSyncPolicy = value; }
+    private SaveSyncResult? lastSaveSyncPreview { get => vm.LastSaveSyncPreview; set => vm.LastSaveSyncPreview = value; }
     private HashSet<int> selectedSaveSlots => vm.SelectedSaveSlots;
     private string? saveStatusBanner { get => vm.SaveStatusBanner; set => vm.SaveStatusBanner = value; }
     private bool headsetSavesConnected { get => vm.HeadsetSavesConnected; set => vm.HeadsetSavesConnected = value; }

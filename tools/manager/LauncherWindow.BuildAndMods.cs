@@ -63,16 +63,25 @@ public sealed partial class LauncherWindow
                 Content = "Also build Renderer Debug Viewer (slower build)",
                 IsChecked = buildOptions.PcvrBuildRenderDebug
             };
+            var bc7 = new CheckBox
+            {
+                Content = "Cache BC7 textures for PCVR (Classic PC & Original Xbox, built-in encoder)",
+                IsChecked = buildOptions.CacheBc7Textures,
+                IsEnabled = !buildOptions.PcvrBuildOnly
+            };
             buildOnly.IsCheckedChanged += (_, _) =>
             {
                 buildOptions.PcvrBuildOnly = buildOnly.IsChecked == true;
                 shortcut.IsEnabled = !buildOptions.PcvrBuildOnly;
+                bc7.IsEnabled = !buildOptions.PcvrBuildOnly;
             };
             shortcut.IsCheckedChanged += (_, _) => buildOptions.PcvrDesktopShortcut = shortcut.IsChecked == true;
             renderDebug.IsCheckedChanged += (_, _) => buildOptions.PcvrBuildRenderDebug = renderDebug.IsChecked == true;
+            bc7.IsCheckedChanged += (_, _) => buildOptions.CacheBc7Textures = bc7.IsChecked == true;
 
             optionsPanel.Children.Add(buildOnly);
             optionsPanel.Children.Add(shortcut);
+            optionsPanel.Children.Add(bc7);
             optionsPanel.Children.Add(renderDebug);
             optionsPanel.Children.Add(Copy("App, data, saves, and desktop SDL3/FFmpeg prefix are handled automatically. Vulkan GPU & audio test suites are available via LibertyCli.", "dim"));
         }

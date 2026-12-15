@@ -98,7 +98,15 @@ public sealed record PcvrAssetState(
     bool DataPrepared,
     AssetVariantStatus Variants,
     ModStatus? Upstate,
-    TriPackConfig TriPack);
+    TriPackConfig TriPack,
+    bool PcBc7Available = false,
+    bool XboxBc7Available = false,
+    bool Bc7Requested = true)
+{
+    public bool Bc7AvailableForActive =>
+        Variants.ActiveVariant == "xbox" ? XboxBc7Available :
+        Variants.ActiveVariant == "pc" && PcBc7Available;
+}
 
 public sealed record HeadsetAssetState(
     string Model,
@@ -123,6 +131,7 @@ public static class PreLaunchAssets
     public const string VrSettingsFile = "vr_settings.ini";
     public const string RemoteVrSettings = QuestDevice.GameData + "/" + VrSettingsFile;
     public const string AstcCacheFileName = "texture-cache-astc.bin";
+    public const string Bc7CacheFileName = Bc7TextureCache.FileName;
     private const string TriPackCapability = "tri-pack-iii/1";
 
     public static PcvrPaths ResolvePcvrPaths(ManagerSettings settings, GameTarget target, string? selectedBuildDirectory = null)
@@ -179,7 +188,23 @@ public static class PreLaunchAssets
         }
 
         var triPack = InspectLocalTriPack(paths, vrValues);
-        return new PcvrAssetState(paths, dataPrepared, variants, upstate, triPack);
+        var pcBc7 = Directory.Exists(paths.Data) && (
+            File.Exists(Paths.Child(paths.Data, "variants/pc/" + Bc7CacheFileName)) ||
+            (pcLegacy && File.Exists(Paths.Child(paths.Data, Bc7CacheFileName))));
+        var xboxBc7 = Directory.Exists(paths.Data) &&
+            File.Exists(Paths.Child(paths.Data, "variants/xbox/" + Bc7CacheFileName));
+        var bc7Requested = !vrValues.TryGetValue("Bc7Textures", out var bc7Val) || bc7Val != "0";
+        return new PcvrAssetState(paths, dataPrepared, variants, upstate, triPack, pcBc7, xboxBc7, bc7Requested);
+    }
+
+    public static void SetPcvrBc7(PcvrPaths paths, bool enable)
+    {
+        PcvrMods.RequireStopped();
+        var settingsPath = ResolvePcvrSettingsPath(paths);
+        UpdateLocalVrKeys(settingsPath, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Bc7Textures"] = enable ? "1" : "0"
+        });
     }
 
     public static void SetPcvrVariant(PcvrPaths paths, string variant)

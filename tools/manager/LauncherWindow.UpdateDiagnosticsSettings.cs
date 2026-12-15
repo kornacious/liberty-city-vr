@@ -792,6 +792,9 @@ public sealed partial class LauncherWindow
                     new ResolvedToolPath(draft.Workplace, ToolPathSource.Custom, Directory.Exists(draft.Workplace), "Workplace"),
                     false, v => draft.Workplace = v, clearable: false));
             }
+            tabContent.Children.Add(MakeToolPathRow("Save Sync Folder (LAN / Cloud)", draft.SaveSyncDirectory,
+                new ResolvedToolPath(draft.SaveSyncDirectory, string.IsNullOrWhiteSpace(draft.SaveSyncDirectory) ? ToolPathSource.Unavailable : ToolPathSource.Custom, !string.IsNullOrWhiteSpace(draft.SaveSyncDirectory) && Directory.Exists(draft.SaveSyncDirectory), "Optional folder or UNC share"),
+                false, v => draft.SaveSyncDirectory = v));
             tabContent.Children.Add(MakeToolPathRow("CMake Executable", draft.CMake, ToolPathResolver.CMake(draft), true, v => draft.CMake = v));
             tabContent.Children.Add(MakeToolPathRow("FFmpeg Executable", draft.Ffmpeg == "ffmpeg" ? "" : draft.Ffmpeg, ToolPathResolver.Ffmpeg(draft), true, v => draft.Ffmpeg = string.IsNullOrEmpty(v) ? "ffmpeg" : v));
             tabContent.Children.Add(MakeToolPathRow("ffprobe Executable", draft.Ffprobe == "ffprobe" ? "" : draft.Ffprobe, ToolPathResolver.Ffprobe(draft), true, v => draft.Ffprobe = string.IsNullOrEmpty(v) ? "ffprobe" : v));

@@ -94,6 +94,8 @@ public sealed class LauncherViewModel : ObservableObject
     private SaveProfile saveProfile = SaveProfile.Classic;
     private string? customSaveFolder;
     private SaveTransferDirection saveDirection = SaveTransferDirection.QuestToPc;
+    private SaveSyncPolicy saveSyncPolicy = SaveSyncPolicy.NewestWins;
+    private SaveSyncResult? lastSaveSyncPreview;
     private readonly HashSet<int> selectedSaveSlots = [1];
     private string? saveStatusBanner;
     private bool headsetSavesConnected;
@@ -664,6 +666,18 @@ public sealed class LauncherViewModel : ObservableObject
     {
         get => saveDirection;
         set => SetProperty(ref saveDirection, value);
+    }
+
+    public SaveSyncPolicy SaveSyncPolicy
+    {
+        get => saveSyncPolicy;
+        set => SetProperty(ref saveSyncPolicy, value);
+    }
+
+    public SaveSyncResult? LastSaveSyncPreview
+    {
+        get => lastSaveSyncPreview;
+        set => SetProperty(ref lastSaveSyncPreview, value);
     }
 
     public HashSet<int> SelectedSaveSlots => selectedSaveSlots;

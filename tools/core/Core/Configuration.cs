@@ -116,6 +116,7 @@ public sealed record ActionOptions
     public bool InstallPcVariant { get; set; }
     public bool InstallXboxVariant { get; set; }
     public bool CacheAstcTextures { get; set; }
+    public bool CacheBc7Textures { get; set; } = true;
     public string XboxIsoPath { get; set; } = "";
     public bool AllowUnverifiedXboxIso { get; set; }
     // Internal preparation mode; legacy overlay commands remain readable.

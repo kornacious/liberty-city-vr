@@ -79,6 +79,9 @@ public sealed class ManagerXunitSuite
     public Task ModPackages() => RunSuite("mod-packages", ModPackageChecks.Run);
 
     [Fact]
+    public Task Bc7TextureCache() => RunSuite("bc7-texture-cache", Bc7TextureCacheChecks.Run);
+
+    [Fact]
     public Task Pcvr() => RunSuite("pcvr", PcvrChecks.Run);
 
     [Fact]

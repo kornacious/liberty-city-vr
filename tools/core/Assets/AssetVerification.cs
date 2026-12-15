@@ -290,6 +290,8 @@ public static class AssetVerification
                 missingAstc = true;
                 continue;
             }
+            if (file == Bc7TextureCache.FileName)
+                continue;
             if (id == "xbox")
             {
                 if (file.StartsWith("audio/", StringComparison.Ordinal) && file.EndsWith(".flac", StringComparison.Ordinal))

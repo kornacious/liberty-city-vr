@@ -667,8 +667,8 @@ public sealed partial class LauncherWindow
             Copy("Transfer & Saves", "heading"),
             Copy("Export or import partial/full .zip save sets, or inspect and transfer saves between PCVR and a connected standalone headset.", "caption")));
 
-        var classicBtn = MakeButton("Classic / Xbox", () => { saveProfile = SaveProfile.Classic; customSaveFolder = null; saveStatusBanner = null; Render(); }, saveProfile == SaveProfile.Classic ? "tab-active" : "tab-idle");
-        var upstateBtn = MakeButton("Upstate Liberty", () => { saveProfile = SaveProfile.Upstate; customSaveFolder = null; saveStatusBanner = null; Render(); }, saveProfile == SaveProfile.Upstate ? "tab-active" : "tab-idle");
+        var classicBtn = MakeButton("Classic / Xbox", () => { saveProfile = SaveProfile.Classic; customSaveFolder = null; saveStatusBanner = null; lastSaveSyncPreview = null; Render(); }, saveProfile == SaveProfile.Classic ? "tab-active" : "tab-idle");
+        var upstateBtn = MakeButton("Upstate Liberty", () => { saveProfile = SaveProfile.Upstate; customSaveFolder = null; saveStatusBanner = null; lastSaveSyncPreview = null; Render(); }, saveProfile == SaveProfile.Upstate ? "tab-active" : "tab-idle");
         var reconnectBtn = MakeAsyncButton(headsetSavesChecking ? "Checking Headset…" : "↻ Refresh / Reconnect Headset", () => RefreshHeadsetSavesAsync(silentIfUnavailable: false));
         reconnectBtn.IsEnabled = !IsBusy && !headsetSavesChecking;
 
@@ -818,7 +818,133 @@ public sealed partial class LauncherWindow
         page.Children.Add(Card(folderGrid));
         page.Children.Add(slotsSection);
         page.Children.Add(actionsSection);
+        page.Children.Add(BuildFolderSaveSyncCard(saveDir));
         return page;
+    }
+
+    private Border BuildFolderSaveSyncCard(string localSaveDir)
+    {
+        var syncRoot = settings.SaveSyncDirectory;
+        var hasSyncFolder = !string.IsNullOrWhiteSpace(syncRoot);
+        var profileLeaf = saveProfile == SaveProfile.Upstate ? "upstate" : "classic";
+        var profileLabel = saveProfile == SaveProfile.Upstate ? "Upstate Liberty" : "Classic / Xbox";
+
+        var titleRow = LabelWithPills("FOLDER / LAN SAVE SYNC (MANUAL)",
+            Pill($"{profileLabel} → {profileLeaf}/", "pill-cyan"),
+            Pill(hasSyncFolder ? "Folder Configured" : "Not Configured", hasSyncFolder ? "pill-green" : "pill-muted"));
+
+        var syncPathBox = new Border
+        {
+            Classes = { hasSyncFolder ? "path-box" : "path-box-auto" },
+            Child = Copy(hasSyncFolder
+                ? syncRoot
+                : "Choose a synced folder (OneDrive, Dropbox, Syncthing, NAS, or \\\\server\\share\\lcvr-saves)",
+                hasSyncFolder ? "mono" : "auto-path")
+        };
+        var pickSyncBtn = MakeAsyncButton("Choose Sync Folder…", async () =>
+        {
+            var picked = await PickFolderAsync("Select Folder or LAN Share for Save Sync", hasSyncFolder ? syncRoot : null);
+            if (string.IsNullOrWhiteSpace(picked)) return;
+            settings.SaveSyncDirectory = picked;
+            draft.SaveSyncDirectory = picked;
+            lastSaveSyncPreview = null;
+            TryPersistSettings(settings);
+            saveStatusBanner = $"Save Sync folder set to {picked}.";
+            Render();
+        });
+        var openSyncBtn = MakeButton("Open", () => OpenLocalFolder(syncRoot));
+        openSyncBtn.IsVisible = hasSyncFolder;
+        var clearSyncBtn = MakeButton("Clear", () =>
+        {
+            settings.SaveSyncDirectory = "";
+            draft.SaveSyncDirectory = "";
+            lastSaveSyncPreview = null;
+            TryPersistSettings(settings);
+            Render();
+        });
+        clearSyncBtn.IsVisible = hasSyncFolder;
+
+        var pathRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 8 };
+        Grid.SetColumn(syncPathBox, 0);
+        Grid.SetColumn(pickSyncBtn, 1);
+        Grid.SetColumn(openSyncBtn, 2);
+        Grid.SetColumn(clearSyncBtn, 3);
+        pathRow.Children.Add(syncPathBox);
+        pathRow.Children.Add(pickSyncBtn);
+        pathRow.Children.Add(openSyncBtn);
+        pathRow.Children.Add(clearSyncBtn);
+
+        var newestRb = new RadioButton { GroupName = "SaveSyncPolicy", Content = "Newest Wins (Bidirectional)", IsChecked = saveSyncPolicy == SaveSyncPolicy.NewestWins, IsEnabled = hasSyncFolder && !IsBusy };
+        var pushRb = new RadioButton { GroupName = "SaveSyncPolicy", Content = "Push Local → Sync Folder", IsChecked = saveSyncPolicy == SaveSyncPolicy.PushLocalToSync, IsEnabled = hasSyncFolder && !IsBusy };
+        var pullRb = new RadioButton { GroupName = "SaveSyncPolicy", Content = "Pull Sync Folder → Local", IsChecked = saveSyncPolicy == SaveSyncPolicy.PullSyncToLocal, IsEnabled = hasSyncFolder && !IsBusy };
+        newestRb.IsCheckedChanged += (_, _) => { if (newestRb.IsChecked == true) { saveSyncPolicy = SaveSyncPolicy.NewestWins; lastSaveSyncPreview = null; Render(); } };
+        pushRb.IsCheckedChanged += (_, _) => { if (pushRb.IsChecked == true) { saveSyncPolicy = SaveSyncPolicy.PushLocalToSync; lastSaveSyncPreview = null; Render(); } };
+        pullRb.IsCheckedChanged += (_, _) => { if (pullRb.IsChecked == true) { saveSyncPolicy = SaveSyncPolicy.PullSyncToLocal; lastSaveSyncPreview = null; Render(); } };
+
+        var previewBtn = MakeAsyncButton("Preview Changes", () => RunFolderSaveSyncAsync(localSaveDir, dryRun: true));
+        var syncBtn = MakeAsyncButton("Sync Now", () => RunFolderSaveSyncAsync(localSaveDir, dryRun: false), hasSyncFolder ? "accent" : null);
+        previewBtn.IsEnabled = syncBtn.IsEnabled = hasSyncFolder && !IsBusy;
+
+        var policyWrap = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var rb in new Control[] { newestRb, pushRb, pullRb })
+        {
+            rb.Margin = new Thickness(0, 0, 18, 4);
+            policyWrap.Children.Add(rb);
+        }
+
+        var content = VStack(10,
+            titleRow,
+            Copy("Manually synchronize validated GTA III saves with a local cloud-synced directory or LAN share. Classic/Xbox and Upstate Liberty profiles stay isolated in separate subdirectories, and overwritten slots are backed up automatically.", "caption"),
+            pathRow,
+            policyWrap,
+            HStack(10, previewBtn, syncBtn));
+
+        if (lastSaveSyncPreview is { } preview)
+        {
+            var changes = preview.Plans
+                .Where(s => s.Action != SaveSyncSlotAction.Unchanged)
+                .Select(s => $"Slot {s.Slot} ({s.FileName}): {s.Action} — {s.Reason}")
+                .ToArray();
+            var summaryLine = changes.Length == 0
+                ? $"Preview ({preview.Profile}): All slots are already in sync ({preview.UnchangedCount} unchanged)."
+                : $"Preview ({preview.Profile}): push={preview.PushedCount}, pull={preview.PulledCount}, unchanged={preview.UnchangedCount}, skipped={preview.SkippedCount}";
+            var previewStack = VStack(4, Copy(summaryLine, "label"));
+            foreach (var line in changes)
+                previewStack.Children.Add(Copy(line, "mono"));
+            content.Children.Add(Card(previewStack, "card-subtle"));
+        }
+
+        return Card(content);
+    }
+
+    private async Task RunFolderSaveSyncAsync(string localSaveDir, bool dryRun)
+    {
+        var syncRoot = settings.SaveSyncDirectory;
+        if (string.IsNullOrWhiteSpace(syncRoot))
+        {
+            saveStatusBanner = "Choose a Sync Folder first.";
+            Render();
+            return;
+        }
+
+        var backupRoot = Path.Combine(settings.Workplace, "save-transfer");
+        await RunBackgroundWorkAsync(dryRun ? "Previewing Folder / LAN Save Sync" : "Synchronizing Saves with Folder / LAN Share", (log, _, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (!dryRun) PcvrMods.RequireStopped();
+            var res = SaveSync.Synchronize(localSaveDir, syncRoot, saveProfile, saveSyncPolicy, backupRoot, dryRun: dryRun, log: log);
+            if (dryRun)
+            {
+                lastSaveSyncPreview = res;
+                saveStatusBanner = $"Save Sync Preview ({res.Profile}): {res.PushedCount} to push, {res.PulledCount} to pull, {res.UnchangedCount} unchanged, {res.SkippedCount} skipped.";
+            }
+            else
+            {
+                lastSaveSyncPreview = null;
+                saveStatusBanner = $"Save Sync complete ({res.Profile}): pushed {res.PushedCount}, pulled {res.PulledCount}, unchanged {res.UnchangedCount}, skipped {res.SkippedCount}.";
+            }
+            return Task.CompletedTask;
+        });
     }
 
     private Grid BuildSaveSlotGrid(SaveSlotInfo[] slotInfos, bool interactive, SaveProfile? expectedProfile, bool isHeadset)
