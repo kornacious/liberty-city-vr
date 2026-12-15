@@ -652,35 +652,140 @@ public sealed partial class LauncherWindow
     {
         var isPcvr = modTarget != GameTarget.Quest;
         var hostPcvr = PcvrWorkflow.HostTarget;
+        var isCustomTab = modsTab == ModsTab.Custom;
 
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        header.Children.Add(VStack(4,
-            Copy("Curated Mods", "heading"),
-            Copy(isPcvr
-                ? "Manage curated mods for your current PCVR installation. Paths and variants are resolved automatically."
-                : "Manage curated mods on your connected standalone VR headset.", "caption")));
+        if (!IsStandaloneOnly)
+            RefreshPcvrCustomModsFromDisk();
 
-        if (IsFullMode || IsInstalled)
+        var headerCaption = Copy(isCustomTab
+            ? "Install .zip, .7z, .rar archives or folders, drag rows to set load order (top wins), and transfer selected mods between PCVR and your standalone headset."
+            : isPcvr
+                ? "Manage built-in curated mods (Upstate Liberty & Tri-Pack III) for your current PCVR installation. Their engine layers remain locked."
+                : "Manage Upstate Liberty on your connected standalone VR headset. Its engine base layer remains locked.", "caption");
+        headerCaption.MinHeight = 36;
+
+        var headerLeft = VStack(4, Copy("Mods & Load Order", "heading"), headerCaption);
+        headerLeft.VerticalAlignment = VerticalAlignment.Top;
+
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 16,
+            MinHeight = 68
+        };
+        header.Children.Add(headerLeft);
+
+        static void StyleHeaderActionButton(Button btn)
+        {
+            btn.MinWidth = 158;
+            btn.MinHeight = 34;
+            btn.Padding = new Thickness(12, 6);
+            btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            btn.VerticalContentAlignment = VerticalAlignment.Center;
+        }
+
+        if (!isCustomTab && (IsFullMode || IsInstalled))
         {
             var pcvrBtn = MakeButton("Current PCVR Install", () => { modTarget = hostPcvr; modStatusBanner = null; Render(); }, isPcvr ? "tab-active" : "tab-idle");
             var questBtn = MakeButton("Standalone Headset", () => { modTarget = GameTarget.Quest; modStatusBanner = null; Render(); }, !isPcvr ? "tab-active" : "tab-idle");
-            var toggleBox = new Border
-            {
-                Background = BrushRes("InputAutoBrush"),
-                BorderBrush = BrushRes("LineBrush"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(3),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = HStack(4, pcvrBtn, questBtn)
-            };
+            StyleHeaderActionButton(pcvrBtn);
+            StyleHeaderActionButton(questBtn);
+            var toggleBox = MakeSegmentedBox(pcvrBtn, questBtn);
+            toggleBox.VerticalAlignment = VerticalAlignment.Top;
+            toggleBox.Margin = new Thickness(0, 2, 0, 0);
             Grid.SetColumn(toggleBox, 1);
             header.Children.Add(toggleBox);
         }
+        else if (isCustomTab)
+        {
+            var buttons = new List<Control>();
+            if (!IsStandaloneOnly)
+            {
+                var refPcvr = MakeButton("↻ Refresh PCVR", () =>
+                {
+                    RefreshPcvrCustomModsFromDisk();
+                    modStatusBanner = $"PCVR custom mods refreshed ({pcvrCustomMods.Count} installed).";
+                    Render();
+                });
+                StyleHeaderActionButton(refPcvr);
+                refPcvr.IsEnabled = !IsBusy;
+                buttons.Add(refPcvr);
+            }
+            if (!IsPcvrPortable)
+            {
+                var refHs = MakeAsyncButton(
+                    headsetModsChecking ? "Checking Headset…" : "↻ Refresh Headset",
+                    RefreshHeadsetCustomModsAsync,
+                    headsetModsConnected ? null : "accent");
+                StyleHeaderActionButton(refHs);
+                refHs.IsEnabled = !IsBusy && !headsetModsChecking;
+                buttons.Add(refHs);
+            }
+            var actionBox = new Border
+            {
+                Padding = new Thickness(3),
+                BorderThickness = new Thickness(1),
+                BorderBrush = Avalonia.Media.Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 2, 0, 0),
+                Child = HStack(4, buttons.ToArray())
+            };
+            Grid.SetColumn(actionBox, 1);
+            header.Children.Add(actionBox);
+        }
 
-        var page = VStack(16, header);
+        // Dedicated tab strip: Built-in Curated Mods vs Custom Mods (VrModLoader)
+        var totalCustomCount = pcvrCustomMods.Count + (headsetModsConnected ? headsetCustomMods.Count : 0);
+        var customTabLabel = totalCustomCount > 0 ? $"Custom Mods ({totalCustomCount})" : "Custom Mods";
+
+        var curatedTabBtn = MakeButton("Curated Mods", () =>
+        {
+            if (modsTab == ModsTab.Curated) return;
+            modsTab = ModsTab.Curated;
+            modStatusBanner = null;
+            Render();
+        }, !isCustomTab ? "tab-active" : "tab-idle");
+        StyleHeaderActionButton(curatedTabBtn);
+
+        var customTabBtn = MakeButton(customTabLabel, () =>
+        {
+            if (modsTab == ModsTab.Custom) return;
+            modsTab = ModsTab.Custom;
+            modStatusBanner = null;
+            Render();
+        }, isCustomTab ? "tab-active" : "tab-idle");
+        StyleHeaderActionButton(customTabBtn);
+
+        var tabStrip = MakeSegmentedBox(curatedTabBtn, customTabBtn);
+        tabStrip.HorizontalAlignment = HorizontalAlignment.Left;
+
+        var root = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"),
+            RowSpacing = 12,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        Grid.SetRow(header, 0);
+        root.Children.Add(header);
+        Grid.SetRow(tabStrip, 1);
+        root.Children.Add(tabStrip);
+
         if (!string.IsNullOrWhiteSpace(modStatusBanner))
-            page.Children.Add(Card(Copy(modStatusBanner, "caption"), "card-subtle"));
+        {
+            var bannerCard = Card(Copy(modStatusBanner, "caption"), "card-subtle");
+            Grid.SetRow(bannerCard, 2);
+            root.Children.Add(bannerCard);
+        }
+
+        if (isCustomTab)
+        {
+            var customBody = BuildCustomModsSection();
+            Grid.SetRow(customBody, 3);
+            root.Children.Add(customBody);
+            return root;
+        }
+
+        var page = VStack(16);
 
         // 1. Upstate Liberty Card
         ModStatus? upStatus = isPcvr ? TryReadPcvrUpstateStatus() : cachedQuestUpstateStatus;
@@ -693,7 +798,9 @@ public sealed partial class LauncherWindow
             _ => ("PCVR Data Not Prepared", "pill-muted")
         };
 
-        var upHeader = LabelWithPills("Upstate Liberty v1.1.2", Pill(upBadgeText, upBadgeClass));
+        var upHeader = LabelWithPills("Upstate Liberty v1.1.2",
+            Pill(upBadgeText, upBadgeClass),
+            Pill("🔒 Locked · Layer 1 (Engine Base)", "pill-muted"));
         var upArchiveDisplay = string.IsNullOrWhiteSpace(upstateLocalArchive)
             ? "Auto-download verified UL.7z (v1.1.2, SHA-256 checked)"
             : upstateLocalArchive;
@@ -786,7 +893,8 @@ public sealed partial class LauncherWindow
             catch (Exception) { }
 
             var triHeader = LabelWithPills("Tri-Pack III",
-                Pill(triInstalled ? "Installed" : "Not Installed", triInstalled ? "pill-green" : "pill-muted"));
+                Pill(triInstalled ? "Installed" : "Not Installed", triInstalled ? "pill-green" : "pill-muted"),
+                Pill("🔒 Locked · Layer 2 (Curated Visuals)", "pill-muted"));
 
             var triArchiveDisplay = string.IsNullOrWhiteSpace(triPackLocalArchive)
                 ? "Auto-attempt source host download (or pick local Tri-Pack III .rar)"
@@ -849,7 +957,14 @@ public sealed partial class LauncherWindow
                 triActions)));
         }
 
-        return page;
+        var curatedScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Content = page
+        };
+        Grid.SetRow(curatedScroll, 3);
+        root.Children.Add(curatedScroll);
+        return root;
     }
 
     private async Task RunModActionAsync(string modId, ModOperation op, bool force = false)

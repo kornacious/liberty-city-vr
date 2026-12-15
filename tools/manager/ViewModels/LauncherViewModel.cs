@@ -67,10 +67,18 @@ public sealed class LauncherViewModel : ObservableObject
     private bool rebuildGameAfterRestart;
 
     private GameTarget modTarget;
+    private ModsTab modsTab = ModsTab.Curated;
     private string upstateLocalArchive = "";
     private string triPackLocalArchive = "";
     private string? modStatusBanner;
     private ModStatus? cachedQuestUpstateStatus;
+    private IReadOnlyList<InstalledModInfo> pcvrCustomMods = [];
+    private IReadOnlyList<InstalledModInfo> headsetCustomMods = [];
+    private readonly HashSet<string> selectedPcvrModIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> selectedHeadsetModIds = new(StringComparer.OrdinalIgnoreCase);
+    private bool headsetModsConnected;
+    private bool headsetModsChecking;
+    private string? headsetModsStatus;
 
     private GameTarget musicTarget;
     private readonly OrderedMusic headsetPlaylist = new();
@@ -518,6 +526,12 @@ public sealed class LauncherViewModel : ObservableObject
         set => SetProperty(ref modTarget, value);
     }
 
+    public ModsTab ModsTab
+    {
+        get => modsTab;
+        set => SetProperty(ref modsTab, value);
+    }
+
     public string UpstateLocalArchive
     {
         get => upstateLocalArchive;
@@ -540,6 +554,39 @@ public sealed class LauncherViewModel : ObservableObject
     {
         get => cachedQuestUpstateStatus;
         set => SetProperty(ref cachedQuestUpstateStatus, value);
+    }
+
+    public IReadOnlyList<InstalledModInfo> PcvrCustomMods
+    {
+        get => pcvrCustomMods;
+        set => SetProperty(ref pcvrCustomMods, value);
+    }
+
+    public IReadOnlyList<InstalledModInfo> HeadsetCustomMods
+    {
+        get => headsetCustomMods;
+        set => SetProperty(ref headsetCustomMods, value);
+    }
+
+    public HashSet<string> SelectedPcvrModIds => selectedPcvrModIds;
+    public HashSet<string> SelectedHeadsetModIds => selectedHeadsetModIds;
+
+    public bool HeadsetModsConnected
+    {
+        get => headsetModsConnected;
+        set => SetProperty(ref headsetModsConnected, value);
+    }
+
+    public bool HeadsetModsChecking
+    {
+        get => headsetModsChecking;
+        set => SetProperty(ref headsetModsChecking, value);
+    }
+
+    public string? HeadsetModsStatus
+    {
+        get => headsetModsStatus;
+        set => SetProperty(ref headsetModsStatus, value);
     }
 
     public GameTarget MusicTarget

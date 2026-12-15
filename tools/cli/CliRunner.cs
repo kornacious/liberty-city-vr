@@ -382,6 +382,98 @@ public static class CliRunner
             catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
         }
 
+        // 8c. Custom ModLoader package management (PCVR & Standalone ADB)
+        if (cmd is "mod" or "--mod" && rest.Length >= 1)
+        {
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var sub = rest[0].ToLowerInvariant();
+                var settings = LoadSettings();
+                var runner = new CommandRunner(log);
+                async Task<QuestDevice> RequireHeadset()
+                {
+                    var adb = new Toolchain(settings, runner, log).FindAdb() ?? throw new IOException("ADB was not found.");
+                    return await QuestDevice.Connect(runner, log, adb, null, cancellationToken, allowQuest2: true, allowPico4: true)
+                        ?? throw new IOException("No authorized standalone headset found.");
+                }
+
+                if (sub == "list")
+                {
+                    var isQuest = rest.Length >= 2 && rest[1].Equals("quest", StringComparison.OrdinalIgnoreCase);
+                    var mods = isQuest
+                        ? (await ModTransfer.InspectHeadsetModsAsync(await RequireHeadset(), cancellationToken)).Mods
+                        : ModPackageManager.InspectInstalledMods(ModPackageManager.ResolvePcvrModsRoot(settings));
+                    foreach (var m in mods)
+                        Console.WriteLine($"#{m.OrderIndex + 1} [{(m.Enabled ? "ON " : "OFF")}] {m.Id} ({m.Name} v{m.Version}) platform={m.Platform}");
+                    return 0;
+                }
+                if (sub == "install" && rest.Length >= 2)
+                {
+                    var source = Path.GetFullPath(rest[1]);
+                    var isQuest = rest.Skip(2).Any(a => a.Equals("quest", StringComparison.OrdinalIgnoreCase));
+                    var overwrite = rest.Skip(2).Any(a => a.Equals("--overwrite", StringComparison.OrdinalIgnoreCase));
+                    if (isQuest)
+                    {
+                        var res = await ModTransfer.InstallArchiveToHeadsetAsync(source, await RequireHeadset(), settings, runner, log, cancellationToken, overwrite);
+                        Console.WriteLine(res.Summary);
+                    }
+                    else
+                    {
+                        var info = await ModPackageManager.InstallFromSourceAsync(source, ModPackageManager.ResolvePcvrModsRoot(settings), settings, runner, log, cancellationToken, overwrite);
+                        Console.WriteLine($"Installed PCVR mod '{info.Id}' ({info.Name} v{info.Version}).");
+                    }
+                    return 0;
+                }
+                if (sub == "order" && rest.Length >= 2)
+                {
+                    var ids = rest[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    var isQuest = rest.Length >= 3 && rest[2].Equals("quest", StringComparison.OrdinalIgnoreCase);
+                    if (isQuest) await ModTransfer.SaveHeadsetLoadOrderAsync(await RequireHeadset(), ids, cancellationToken);
+                    else ModPackageManager.SaveLoadOrder(ModPackageManager.ResolvePcvrModsRoot(settings), ids);
+                    Console.WriteLine($"Updated {(isQuest ? "headset" : "PCVR")} load order ({ids.Length} entries).");
+                    return 0;
+                }
+                if ((sub is "enable" or "disable" or "remove") && rest.Length >= 2)
+                {
+                    var modId = rest[1];
+                    var isQuest = rest.Length >= 3 && rest[2].Equals("quest", StringComparison.OrdinalIgnoreCase);
+                    if (isQuest)
+                    {
+                        var device = await RequireHeadset();
+                        if (sub == "remove") await ModTransfer.RemoveHeadsetModAsync(device, modId, cancellationToken);
+                        else await ModTransfer.SetHeadsetModEnabledAsync(device, modId, sub == "enable", cancellationToken);
+                    }
+                    else
+                    {
+                        var root = ModPackageManager.ResolvePcvrModsRoot(settings);
+                        if (sub == "remove") ModPackageManager.RemoveMod(root, modId);
+                        else ModPackageManager.SetModEnabled(root, modId, sub == "enable");
+                    }
+                    Console.WriteLine($"Custom mod '{modId}': {sub} complete.");
+                    return 0;
+                }
+                if (sub == "transfer" && rest.Length >= 3)
+                {
+                    var dir = rest[1].ToLowerInvariant();
+                    var ids = rest[2].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    var device = await RequireHeadset();
+                    var root = ModPackageManager.ResolvePcvrModsRoot(settings);
+                    var res = dir is "pcvr-to-quest" or "to-quest"
+                        ? await ModTransfer.TransferPcvrToHeadsetAsync(root, device, ids, log, cancellationToken)
+                        : dir is "quest-to-pcvr" or "to-pcvr"
+                            ? await ModTransfer.TransferHeadsetToPcvrAsync(device, root, ids, log, cancellationToken)
+                            : throw new ArgumentException("Direction must be pcvr-to-quest or quest-to-pcvr.");
+                    Console.WriteLine(res.Summary);
+                    return 0;
+                }
+                Console.Error.WriteLine("Usage: mod list [pcvr|quest] | install PATH [pcvr|quest] [--overwrite] | order ID1,ID2 [pcvr|quest] | enable|disable|remove ID [pcvr|quest] | transfer pcvr-to-quest|quest-to-pcvr ID1,ID2");
+                return 2;
+            }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
         // 8. Visual regression checks
         if (cmd is "regression-check" or "--regression-check" && rest.Length >= 3)
         {
@@ -766,6 +858,8 @@ public static class CliRunner
               export-diagnostics [ZIP]      Export a privacy-filtered diagnostics ZIP
               vehicle-bridge MODE ...       Validate/format vehicle_placements.*.ini or run device bridge
               hrtf MODE ...                 Validate .hrir tables or convert .sofa to custom_hrtf.hrir
+              save-sync LOCAL SYNC [PROF]   Synchronize Classic/Upstate saves with a folder or LAN share
+              mod SUBCMD [ARGS...]          Manage/sync custom ModLoader mods (list, install, order, enable, disable, remove, transfer)
               regression-check MODE ...     Compare draw-call/GPU JSON or PPM screenshot baselines
 
             Global options:

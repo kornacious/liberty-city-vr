@@ -12,6 +12,7 @@ namespace LibertyManager;
 public enum LauncherViewMode { Home, Configuration }
 public enum ConfigSection { BuildAndInstall, Appearance, Mods, ManageMusic, TransferSaves, Update, Diagnostics, Settings }
 public enum AppearanceTab { BaseAndMode, TriPack }
+public enum ModsTab { Curated, Custom }
 public enum SettingsToolTab { Android, Pcvr, Common }
 
 public sealed partial class LauncherWindow : Window, IDisposable
@@ -76,10 +77,18 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private bool rebuildGameAfterRestart { get => vm.RebuildGameAfterRestart; set => vm.RebuildGameAfterRestart = value; }
 
     private GameTarget modTarget { get => vm.ModTarget; set => vm.ModTarget = value; }
+    private ModsTab modsTab { get => vm.ModsTab; set => vm.ModsTab = value; }
     private string upstateLocalArchive { get => vm.UpstateLocalArchive; set => vm.UpstateLocalArchive = value; }
     private string triPackLocalArchive { get => vm.TriPackLocalArchive; set => vm.TriPackLocalArchive = value; }
     private string? modStatusBanner { get => vm.ModStatusBanner; set => vm.ModStatusBanner = value; }
     private ModStatus? cachedQuestUpstateStatus { get => vm.CachedQuestUpstateStatus; set => vm.CachedQuestUpstateStatus = value; }
+    private IReadOnlyList<InstalledModInfo> pcvrCustomMods { get => vm.PcvrCustomMods; set => vm.PcvrCustomMods = value; }
+    private IReadOnlyList<InstalledModInfo> headsetCustomMods { get => vm.HeadsetCustomMods; set => vm.HeadsetCustomMods = value; }
+    private HashSet<string> selectedPcvrModIds => vm.SelectedPcvrModIds;
+    private HashSet<string> selectedHeadsetModIds => vm.SelectedHeadsetModIds;
+    private bool headsetModsConnected { get => vm.HeadsetModsConnected; set => vm.HeadsetModsConnected = value; }
+    private bool headsetModsChecking { get => vm.HeadsetModsChecking; set => vm.HeadsetModsChecking = value; }
+    private string? headsetModsStatus { get => vm.HeadsetModsStatus; set => vm.HeadsetModsStatus = value; }
 
     private GameTarget musicTarget { get => vm.MusicTarget; set => vm.MusicTarget = value; }
     private OrderedMusic playlist => vm.Playlist;
@@ -272,7 +281,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
             _ => BuildInstallPage()
         };
 
-        Control contentHost = configSection == ConfigSection.ManageMusic
+        Control contentHost = configSection is ConfigSection.ManageMusic or ConfigSection.Mods
             ? new Border
             {
                 Padding = new Thickness(28, 22, 28, 18),

@@ -76,6 +76,9 @@ public sealed class ManagerXunitSuite
     public Task PcvrMods() => RunSuite("pcvr-mods", PcvrModChecks.Run);
 
     [Fact]
+    public Task ModPackages() => RunSuite("mod-packages", ModPackageChecks.Run);
+
+    [Fact]
     public Task Pcvr() => RunSuite("pcvr", PcvrChecks.Run);
 
     [Fact]
