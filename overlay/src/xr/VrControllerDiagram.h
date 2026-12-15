@@ -892,6 +892,7 @@ inline void Render(uint8_t *rgba, int bufW, int bufH,
 	case VrControllerProfiles::CONTROLLER_QUEST_TOUCH_PRO:
 	case VrControllerProfiles::CONTROLLER_WMR:
 	case VrControllerProfiles::CONTROLLER_VIVE_WAND:
+	case VrControllerProfiles::CONTROLLER_PSVR2_SENSE:
 	case VrControllerProfiles::CONTROLLER_QUEST_TOUCH:
 	default:
 		detail::DrawQuestTouchPair(c, pal, leftCx, rightCx, sketchCy, unit, leftA, rightA);
@@ -918,6 +919,12 @@ inline void Render(uint8_t *rgba, int bufW, int bufH,
 		// Vive Wand large circular central trackpad accent.
 		c.FillCircle(leftA.stickX, leftA.stickY, 0.16f * unit, pal.panelBg);
 		c.FillCircle(rightA.stickX, rightA.stickY, 0.16f * unit, pal.panelBg);
+	}else if(ctrl == VrControllerProfiles::CONTROLLER_PSVR2_SENSE){
+		// PSVR2 Sense distinctive wrap-around spherical orb halo arcs.
+		c.DrawArc(leftCx - 0.04f * unit, sketchCy + 0.04f * unit,
+		          0.46f * unit, 110.0f, 340.0f, 2.4f, pal.accent);
+		c.DrawArc(rightCx + 0.04f * unit, sketchCy + 0.04f * unit,
+		          0.46f * unit, 200.0f, 430.0f, 2.4f, pal.accent);
 	}
 
 	using namespace VrControllerProfiles;
@@ -929,7 +936,7 @@ inline void Render(uint8_t *rgba, int bufW, int bufH,
 	const bool isIndex = (ctrl == CONTROLLER_VALVE_INDEX);
 
 	if(mode == LEGEND_ON_FOOT){
-		leftItems[leftCount++] = { leftA.triggerX, leftA.triggerY, "L TRIGGER", "FIRE (LEFT)", false, false };
+		leftItems[leftCount++] = { leftA.triggerX, leftA.triggerY, desc.inputLabels[INPUT_LEFT_TRIGGER], "FIRE (LEFT)", false, false };
 		leftItems[leftCount++] = { leftA.stickX, leftA.stickY, "L STICK", "MOVE", false, false };
 		{
 			const int t = req.profile.bindings[INPUT_LEFT_FACE_SECONDARY];
@@ -967,7 +974,7 @@ inline void Render(uint8_t *rgba, int bufW, int bufH,
 		}
 
 		// Right side
-		rightItems[rightCount++] = { rightA.triggerX, rightA.triggerY, "R TRIGGER", "FIRE (RIGHT)", false, false };
+		rightItems[rightCount++] = { rightA.triggerX, rightA.triggerY, desc.inputLabels[INPUT_RIGHT_TRIGGER], "FIRE (RIGHT)", false, false };
 		rightItems[rightCount++] = { rightA.stickX, rightA.stickY, "R STICK", "SNAP / TURN", false, false };
 		{
 			const int t = req.profile.bindings[INPUT_RIGHT_FACE_SECONDARY];
@@ -1003,7 +1010,7 @@ inline void Render(uint8_t *rgba, int bufW, int bufH,
 		}
 	}else{
 		// Vehicle Legend
-		leftItems[leftCount++] = { leftA.triggerX, leftA.triggerY, "L TRIGGER", "BRAKE / REV", false, false };
+		leftItems[leftCount++] = { leftA.triggerX, leftA.triggerY, desc.inputLabels[INPUT_LEFT_TRIGGER], "BRAKE / REV", false, false };
 		leftItems[leftCount++] = { leftA.stickX, leftA.stickY, "L STICK", "STEER", false, false };
 		leftItems[leftCount++] = { leftA.faceSecondaryX, leftA.faceSecondaryY,
 			desc.inputLabels[INPUT_LEFT_FACE_SECONDARY], "EXIT VEHICLE", false, false };

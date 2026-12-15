@@ -71,8 +71,8 @@ static const BuiltInWeaponDefaults gBuiltInWeaponDefaults[] = {
 		{ { -12,0,-8, 0,8,0, 0,0,0, 0,8,12 }, { 0,60,-10 } },
 		{ { -12,0,-8, 0,8,0, 0,0,0, 0,8,12 }, { 0,60,-10 } } } },
 	{ WEAPONTYPE_BASEBALLBAT, {
-		{ { 0,-5,-10, 0,0,0, 0,0,0, 0,0,0 }, { 0,60,-10 } },
-		{ { 0,-5,-11, 2,0,0, 0,0,0, 0,0,0 }, { 0,60,-10 } } } },
+		{ { -16,-5,-10, 0,0,0, 0,0,0, 0,0,0 }, { 7,-2,-11 } },
+		{ { -16,-5,-11, 2,0,0, 0,0,0, 0,0,0 }, { 1,-2,-10 } } } },
 	{ WEAPONTYPE_GRENADE, {
 		{ { 0,0,-16, 0,0,0, 0,0,0, 0,0,0 }, { 0,60,-10 } },
 		{ { 0,0,-16, 0,0,0, 0,0,0, 0,0,0 }, { 0,60,-10 } } } },
@@ -160,6 +160,8 @@ static const BuiltInWeaponSetDefaults gBuiltInWeaponSetDefaults[] = {
 // derives the mirrored pose at runtime, so both hands and both model sets share
 // one authoritative calibration.
 static const BuiltInSupportGripDefaults gBuiltInSupportGripDefaults[] = {
+	{ WEAPONTYPE_BASEBALLBAT, ModelSets::MODEL_SET_CLASSIC,
+		{ 1,-2,-10 }, { 0,0,0 }, SUPPORT_GRIP_FROM_BELOW },
 	{ WEAPONTYPE_SHOTGUN, ModelSets::MODEL_SET_CLASSIC,
 		{ -13,80,-6 }, { -32,320,-360 }, SUPPORT_GRIP_FROM_BELOW },
 	{ WEAPONTYPE_M16, ModelSets::MODEL_SET_CLASSIC,
@@ -425,6 +427,7 @@ GetFallbackCalibrationForSet(int weaponType, int hand,
 		// Wrist sockets beside/below III's actual foregrips, in lateral,
 		// barrel, top coordinates. Mirror once for left-primary gameplay.
 		static const BuiltInSupportGripDefaults grips[] = {
+			{ WEAPONTYPE_BASEBALLBAT, ModelSets::MODEL_SET_CLASSIC, { 1,-2,-10 }, { 0,0,0 }, SUPPORT_GRIP_FROM_BELOW },
 			{ WEAPONTYPE_SHOTGUN, ModelSets::MODEL_SET_CLASSIC, { -10,90,8 }, { 0,360,-292 }, SUPPORT_GRIP_FROM_BELOW },
 			{ WEAPONTYPE_AK47, ModelSets::MODEL_SET_CLASSIC, { -10,68,6 }, { 0,360,-292 }, SUPPORT_GRIP_FROM_BELOW },
 			{ WEAPONTYPE_M16, ModelSets::MODEL_SET_CLASSIC, { -10,76,12 }, { 0,360,-292 }, SUPPORT_GRIP_FROM_BELOW },

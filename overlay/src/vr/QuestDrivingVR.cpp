@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unordered_map>
 
 extern CVehicle *FindPlayerVehicle(void);
 extern const char *GetVrVehicleModelName(int model);
@@ -220,10 +221,17 @@ static VrSandboxImmersion::HandbrakeLever gPhysicalHandbrake;
 static VrSandboxImmersion::OverheadSirenSwitch gOverheadSirenSwitch;
 static VrSandboxImmersion::DoorGrabGesture gPhysicalDoorGrab;
 static bool gPhysicalHandbrakeEngaged;
-static int gPhysicalSirenPulseFrames;
 static int gPhysicalDoorPulseFrames;
 static CVehicle *gLastCabinVehicle;
 static QuestCabinVisuals gCabinVisuals{};
+struct CabinVisualSyncCache {
+	CVehicle *inCarVehicle = nil;
+	CVector handbrakeLocal{ 0.0f, 0.0f, 0.0f };
+	CVector sirenLocal{ 0.0f, 0.0f, 0.0f };
+	CVector intDoorUserOffset{ 0.0f, 0.0f, 0.0f };
+	int extVehicleRef = -1;
+};
+static CabinVisualSyncCache gCabinSyncCache{};
 static uint32 gCabinCapturedMask = 0;
 
 static bool gVrRadioChangeJustPressed;
@@ -1063,9 +1071,185 @@ ResetCarInteraction()
 	gPhysicalHandbrake.Reset();
 	gOverheadSirenSwitch.Reset();
 	gPhysicalHandbrakeEngaged = false;
-	gPhysicalSirenPulseFrames = 0;
-	gPhysicalDoorPulseFrames = 0;
 	gLastCabinVehicle = nil;
+	gCabinSyncCache.inCarVehicle = nil;
+}
+
+struct CachedDoorHandleMetrics {
+	bool valid = false;
+	CVector extLocal{ 0.0f, 0.0f, 0.0f };
+	CVector intLocal{ 0.0f, 0.0f, 0.0f };
+};
+
+static std::unordered_map<const RpGeometry *, CachedDoorHandleMetrics> gDoorHandleCache;
+
+struct DoorAtomicFindCtx {
+	RwFrame *wantFrame = nil;
+	const char *wantName = nil;
+	RpAtomic *found = nil;
+};
+
+static RpAtomic *
+FindIntactDoorAtomicCb(RpAtomic *atomic, void *data)
+{
+	if(!atomic || !data)
+		return atomic;
+	auto *ctx = static_cast<DoorAtomicFindCtx *>(data);
+	if(ctx->found)
+		return atomic;
+	if(!(RpAtomicGetFlags(atomic) & rpATOMICRENDER) ||
+	   (CVisibilityPlugins::GetAtomicId(atomic) & ATOMIC_FLAG_DAM))
+		return atomic;
+	RwFrame *frame = RpAtomicGetFrame(atomic);
+	if(!frame)
+		return atomic;
+	if(ctx->wantFrame && frame == ctx->wantFrame){
+		ctx->found = atomic;
+		return atomic;
+	}
+	const char *name = GetFrameNodeName(frame);
+	if(name && ctx->wantName && strcmp(name, ctx->wantName) == 0)
+		ctx->found = atomic;
+	return atomic;
+}
+
+static bool
+ComputeCarDoorHandleWorld(CVehicle *veh, bool rightSide, bool interior,
+                          CVector *outPos, CVector *outRight,
+                          CVector *outFwd, CVector *outUp)
+{
+	if(!veh || !veh->IsCar() || !outPos)
+		return false;
+	CAutomobile *car = static_cast<CAutomobile *>(veh);
+	const bool noDoors = car->pHandling && (car->pHandling->Flags & HANDLING_NO_DOORS) != 0;
+	const eDoors doorId = rightSide ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT;
+	const bool doorMissing = car->Damage.GetDoorStatus(doorId) == DOOR_STATUS_MISSING;
+	if(interior && (noDoors || doorMissing))
+		return false;
+
+	const CVector vPos = veh->GetPosition();
+	const CVector vRight = veh->GetRight();
+	const CVector vFwd = veh->GetForward();
+	const CVector vUp = veh->GetUp();
+
+	if(!noDoors && !doorMissing && veh->GetClump()){
+		const int nodeIdx = rightSide ? CAR_DOOR_RF : CAR_DOOR_LF;
+		RwFrame *doorFrame = car->m_aCarNodes[nodeIdx];
+		DoorAtomicFindCtx ctx{};
+		ctx.wantFrame = doorFrame;
+		ctx.wantName = rightSide ? "door_rf_dummy" : "door_lf_dummy";
+		RpClumpForAllAtomics(veh->GetClump(), FindIntactDoorAtomicCb, &ctx);
+		if(ctx.found){
+			RwFrame *actualFrame = RpAtomicGetFrame(ctx.found);
+			RpGeometry *geo = RpAtomicGetGeometry(ctx.found);
+			if(actualFrame && geo && RpGeometryGetNumVertices(geo) >= 4){
+				if(gDoorHandleCache.size() > 256)
+					gDoorHandleCache.clear();
+				auto it = gDoorHandleCache.find(geo);
+				if(it == gDoorHandleCache.end()){
+					CachedDoorHandleMetrics m{};
+					const int nVerts = RpGeometryGetNumVertices(geo);
+					const RwV3d *verts = RpMorphTargetGetVertices(RpGeometryGetMorphTarget(geo, 0));
+					if(verts){
+						float minX = 1e6f, maxX = -1e6f;
+						float minY = 1e6f, maxY = -1e6f;
+						float minZ = 1e6f, maxZ = -1e6f;
+						for(int i = 0; i < nVerts; ++i){
+							const RwV3d &v = verts[i];
+							if(v.x < minX) minX = v.x;
+							if(v.x > maxX) maxX = v.x;
+							if(v.y < minY) minY = v.y;
+							if(v.y > maxY) maxY = v.y;
+							if(v.z < minZ) minZ = v.z;
+							if(v.z > maxZ) maxZ = v.z;
+						}
+						const float spanY = maxY - minY;
+						const float spanZ = maxZ - minZ;
+						if(spanY > 0.20f && spanZ > 0.15f){
+							// Scan the rear 45% of the door (away from the front side mirror
+							// near the hinge) to locate the outer metal skin and window sill beltline.
+							const float rearCutY = minY + 0.45f * spanY;
+							float rearMinX = 1e6f, rearMaxX = -1e6f;
+							bool anyRear = false;
+							for(int i = 0; i < nVerts; ++i){
+								const RwV3d &v = verts[i];
+								if(v.y > rearCutY) continue;
+								anyRear = true;
+								if(v.x < rearMinX) rearMinX = v.x;
+								if(v.x > rearMaxX) rearMaxX = v.x;
+							}
+							const float outerX = anyRear ? (rightSide ? rearMaxX : rearMinX)
+							                             : (rightSide ? maxX : minX);
+							const float innerX = anyRear ? (rightSide ? rearMinX : rearMaxX)
+							                             : (rightSide ? minX : maxX);
+							// Beltline = highest Z in the rear half that still lies on the outer skin
+							// (above the sill, glass and pillars taper inward away from outerX).
+							float beltZ = -1e6f;
+							const float beltCutY = minY + 0.55f * spanY;
+							for(int i = 0; i < nVerts; ++i){
+								const RwV3d &v = verts[i];
+								if(v.y > beltCutY) continue;
+								if(fabsf(v.x - outerX) <= 0.045f && v.z > beltZ)
+									beltZ = v.z;
+							}
+							if(beltZ < minZ + 0.25f * spanZ)
+								beltZ = minZ + 0.65f * spanZ;
+							const float extZ = clamp(beltZ - 0.085f, minZ + 0.45f * spanZ, maxZ - 0.04f);
+							const float intZ = clamp(beltZ - 0.130f, minZ + 0.40f * spanZ, maxZ - 0.06f);
+							m.extLocal = CVector(
+								outerX + (rightSide ? 0.010f : -0.010f),
+								minY + 0.17f * spanY,
+								extZ);
+							m.intLocal = CVector(
+								innerX + (rightSide ? -0.022f : 0.022f),
+								minY + 0.50f * spanY,
+								intZ);
+							m.valid = true;
+						}
+					}
+					it = gDoorHandleCache.emplace(geo, m).first;
+				}
+				if(it->second.valid){
+					const RwMatrix *ltm = RwFrameGetLTM(actualFrame);
+					if(ltm){
+						const CVector dPos(ltm->pos.x, ltm->pos.y, ltm->pos.z);
+						CVector dRight(ltm->right.x, ltm->right.y, ltm->right.z);
+						CVector dFwd(ltm->up.x, ltm->up.y, ltm->up.z);
+						CVector dUp(ltm->at.x, ltm->at.y, ltm->at.z);
+						const CVector &loc = interior ? it->second.intLocal : it->second.extLocal;
+						*outPos = dPos + dRight * loc.x + dFwd * loc.y + dUp * loc.z;
+						if(dRight.MagnitudeSqr() > 1e-6f) dRight.Normalise();
+						if(dFwd.MagnitudeSqr() > 1e-6f) dFwd.Normalise();
+						if(dUp.MagnitudeSqr() > 1e-6f) dUp.Normalise();
+						if(outRight) *outRight = dRight;
+						if(outFwd) *outFwd = dFwd;
+						if(outUp) *outUp = dUp;
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback for doorless/missing-door cars: anchor to front seat beltline, not chassis floor.
+	float halfWidth = 0.90f;
+	float boxMaxZ = 0.75f;
+	if(CColModel *col = veh->GetColModel()){
+		halfWidth = clamp(col->boundingBox.max.x, 0.72f, 1.35f);
+		boxMaxZ = col->boundingBox.max.z;
+	}
+	CVector seat(0.45f, 0.0f, 0.15f);
+	if(CVehicleModelInfo *mi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(veh->GetModelIndex())))
+		seat = mi->GetFrontSeatPosn();
+	const float sideSign = rightSide ? 1.0f : -1.0f;
+	const float xOff = interior ? (sideSign * (halfWidth - 0.10f)) : (sideSign * (halfWidth + 0.015f));
+	const float yOff = interior ? (seat.y + 0.16f) : (seat.y + 0.04f);
+	const float zOff = clamp(seat.z + 0.24f, 0.18f, boxMaxZ - 0.18f);
+	*outPos = vPos + vRight * xOff + vFwd * yOff + vUp * zOff;
+	if(outRight) *outRight = vRight;
+	if(outFwd) *outFwd = vFwd;
+	if(outUp) *outUp = vUp;
+	return true;
 }
 
 static void
@@ -1420,7 +1604,7 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 			grips, positions, poseValid, blockedHands | captured);
 	}
 #endif
-	if(gPhysicalCabinControlsEnabled && !car->IsRealPlane() && !car->IsRealHeli()){
+	if(gPhysicalCabinControlsEnabled && !car->IsRealPlane() && !car->IsRealHeli() && !car->IsBoat()){
 		const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
 		if(gLastCabinVehicle != car){
 			gLastCabinVehicle = car;
@@ -1444,38 +1628,63 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 					!IsTrackedWeaponHeld(hand);
 			}
 		}
+		const CVector cPos = car->GetPosition();
 		const CVector cRight = car->GetRight();
 		const CVector cFwd = car->GetForward();
 		const CVector cUp = car->GetUp();
-		const VrSandboxImmersion::Vec3 vCenter{ center.x, center.y, center.z };
-		const VrSandboxImmersion::Vec3 vRight{ cRight.x, cRight.y, cRight.z };
-		const VrSandboxImmersion::Vec3 vFwd{ cFwd.x, cFwd.y, cFwd.z };
-		const VrSandboxImmersion::Vec3 vUp{ cUp.x, cUp.y, cUp.z };
+
+		// Evaluate in-car cabin gestures in vehicle-local space so pulling the
+		// handbrake or door handle at high speed, in reverse, on hills, or while
+		// turning never drifts with the car's world velocity.
+		VrSandboxImmersion::HandState hsLocal[2]{};
+		for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+			hsLocal[hand] = hs[hand];
+			if(hs[hand].valid){
+				const CVector rel(hs[hand].pos.x - cPos.x, hs[hand].pos.y - cPos.y, hs[hand].pos.z - cPos.z);
+				hsLocal[hand].pos = {
+					DotProduct(rel, cRight),
+					DotProduct(rel, cFwd),
+					DotProduct(rel, cUp)
+				};
+			}
+		}
+
+		// Compute seat- and cabin-geometry-aware local coordinates so controls sit
+		// ergonomically in narrow sports cars, sedans, pickup trucks, vans, and emergency rigs.
+		CVector seat(0.45f, 0.0f, 0.15f);
+		if(CVehicleModelInfo *mi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(car->GetModelIndex())))
+			seat = mi->GetFrontSeatPosn();
+		float roofZ = seat.z + 0.78f;
+		if(CColModel *col = car->GetColModel())
+			roofZ = col->boundingBox.max.z;
+		const CVector wheelRel = center - cPos;
+		const float wheelLocalY = DotProduct(wheelRel, cFwd);
+		const float wheelLocalZ = DotProduct(wheelRel, cUp);
+
+		auto vehicleLocalToWorld = [&](const CVector &loc) -> CVector {
+			return cPos + cRight * loc.x + cFwd * loc.y + cUp * loc.z;
+		};
 
 		// Optional per-vehicle cabin offsets (cm) from VehiclePlacement personal store.
-		auto applyCabinOffset = [&](VrSandboxImmersion::Vec3 base, const char *kx, const char *ky, const char *kz) {
+		auto getCabinUserOffset = [&](const char *kx, const char *ky, const char *kz) -> CVector {
 			const int modelId = car->GetModelIndex();
 			const int setId = ModelSets::GetVehiclePlacementSet(modelId);
 			const auto &entries = VehiclePlacement::runtime().personal.entries;
 			auto it = entries.find(VehiclePlacement::section(setId, modelId));
 			if(it == entries.end())
-				return base;
+				return CVector(0.0f, 0.0f, 0.0f);
 			auto getVal = [&](const char *k) -> float {
 				auto f = it->second.find(k);
 				return f != it->second.end() ? f->second * 0.01f : 0.0f;
 			};
-			const float dx = getVal(kx), dy = getVal(ky), dz = getVal(kz);
-			base.x += cRight.x * dx + cFwd.x * dy + cUp.x * dz;
-			base.y += cRight.y * dx + cFwd.y * dy + cUp.y * dz;
-			base.z += cRight.z * dx + cFwd.z * dy + cUp.z * dz;
-			return base;
+			return CVector(getVal(kx), getVal(ky), getVal(kz));
 		};
-		auto handNearAnchor = [&](const VrSandboxImmersion::Vec3 &anchor, float radius) -> bool {
+		auto handNearLocalAnchor = [&](const VrSandboxImmersion::Vec3 &anchor, float radius) -> bool {
 			for(int h = 0; h < VR_HAND_COUNT; ++h){
-				if(!hs[h].valid || !hs[h].free) continue;
-				const float dx = hs[h].pos.x - anchor.x;
-				const float dy = hs[h].pos.y - anchor.y;
-				const float dz = hs[h].pos.z - anchor.z;
+				if(!hsLocal[h].valid || !hsLocal[h].free) continue;
+				const float dx = hsLocal[h].pos.x - anchor.x;
+				const float dy = hsLocal[h].pos.y - anchor.y;
+				const float dz = hsLocal[h].pos.z - anchor.z;
 				if(dx*dx + dy*dy + dz*dz <= radius * radius) return true;
 			}
 			return false;
@@ -1485,56 +1694,97 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 		gCabinVisuals.right = cRight;
 		gCabinVisuals.forward = cFwd;
 		gCabinVisuals.up = cUp;
+		gCabinSyncCache.inCarVehicle = car;
+		gCabinSyncCache.extVehicleRef = -1;
 
-		// 1. Center-console handbrake lever pull with mechanical ratchet clicks.
-		const auto hbAnchor = applyCabinOffset(
-			VrSandboxImmersion::HandbrakeLever::ComputeAnchor(vCenter, vRight, vFwd, vUp),
-			"HandbrakeX", "HandbrakeY", "HandbrakeZ");
-		const auto hb = gPhysicalHandbrake.Update(hbAnchor, vUp, hs, true);
+		// 1. Center-console handbrake lever beside driver's right hip/thigh along the console tunnel.
+		const CVector hbUserOff = getCabinUserOffset("HandbrakeX", "HandbrakeY", "HandbrakeZ");
+		const CVector hbLocalVec(
+			clamp(-seat.x * 0.10f, -0.05f, 0.0f) + hbUserOff.x,
+			clamp(seat.y + 0.14f, wheelLocalY - 0.34f, wheelLocalY - 0.12f) + hbUserOff.y,
+			clamp(seat.z + 0.05f, wheelLocalZ - 0.34f, wheelLocalZ - 0.18f) + hbUserOff.z);
+		const VrSandboxImmersion::Vec3 hbLocalAnchor{ hbLocalVec.x, hbLocalVec.y, hbLocalVec.z };
+		const auto hb = gPhysicalHandbrake.Update(hbLocalAnchor, { 0.0f, 0.0f, 1.0f }, hsLocal, true);
 		gPhysicalHandbrakeEngaged = hb.engaged;
+		gCabinSyncCache.handbrakeLocal = hbLocalVec;
 		gCabinVisuals.handbrakeVisible = true;
-		gCabinVisuals.handbrakePos = CVector(hbAnchor.x, hbAnchor.y, hbAnchor.z);
+		gCabinVisuals.handbrakePos = vehicleLocalToWorld(hbLocalVec);
 		gCabinVisuals.handbrakePull = hb.pullFraction;
 		gCabinVisuals.handbrakeGrabbed = hb.grabbed;
-		gCabinVisuals.handbrakeNear = handNearAnchor(hbAnchor, 0.24f);
+		gCabinVisuals.handbrakeNear = handNearLocalAnchor(hbLocalAnchor, 0.24f);
 		if(hb.grabbed && hb.grabbedHand >= 0){
 			cabinCaptured |= (1u << hb.grabbedHand);
 			hs[hb.grabbedHand].free = false;
+			hsLocal[hb.grabbedHand].free = false;
 		}
 		if(hb.ratchetClick && hb.ratchetHand >= 0){
 			androidgame::TriggerHapticEvent(hb.ratchetHand, VrHapticProfiles::HAPTIC_UI_CLICK, 0.85f);
 		}
 
-		// 2. Emergency vehicle overhead siren/lightbar console switch.
+		// 2. Emergency vehicle overhead siren/lightbar console switch centered at roof/windshield header.
+		//    Toggles car->m_bSirenOrAlarm directly on a single tap without triggering the standard horn.
 		const int model = car->GetModelIndex();
 		const bool hasSiren = model == MI_POLICE || model == MI_ENFORCER ||
 			model == MI_FBICAR || model == MI_AMBULAN || model == MI_FIRETRUCK;
 		if(hasSiren){
-			const auto sirenAnchor = applyCabinOffset(
-				VrSandboxImmersion::OverheadSirenSwitch::ComputeAnchor(vCenter, vRight, vFwd, vUp),
-				"SirenX", "SirenY", "SirenZ");
-			const auto sw = gOverheadSirenSwitch.Update(sirenAnchor, hs, nowMs, true);
-			gCabinVisuals.sirenVisible = true;
-			gCabinVisuals.sirenPos = CVector(sirenAnchor.x, sirenAnchor.y, sirenAnchor.z);
-			gCabinVisuals.sirenNear = handNearAnchor(sirenAnchor, 0.22f);
-			gCabinVisuals.sirenOn = car->m_bSirenOrAlarm != 0;
+			const CVector sirenUserOff = getCabinUserOffset("SirenX", "SirenY", "SirenZ");
+			const CVector sirenLocalVec(
+				0.0f + sirenUserOff.x,
+				wheelLocalY + 0.02f + sirenUserOff.y,
+				clamp(Min(roofZ - 0.12f, seat.z + 0.72f),
+				      wheelLocalZ + 0.26f, wheelLocalZ + 0.56f) + sirenUserOff.z);
+			const VrSandboxImmersion::Vec3 sirenLocalAnchor{ sirenLocalVec.x, sirenLocalVec.y, sirenLocalVec.z };
+			const auto sw = gOverheadSirenSwitch.Update(sirenLocalAnchor, hsLocal, nowMs, true);
 			if(sw.toggled && sw.triggerHand >= 0){
-				gPhysicalSirenPulseFrames = 2;
+				car->m_bSirenOrAlarm = !car->m_bSirenOrAlarm;
 				androidgame::TriggerHapticEvent(sw.triggerHand, VrHapticProfiles::HAPTIC_UI_CLICK, 1.0f);
 			}
+			gCabinSyncCache.sirenLocal = sirenLocalVec;
+			gCabinVisuals.sirenVisible = true;
+			gCabinVisuals.sirenPos = vehicleLocalToWorld(sirenLocalVec);
+			gCabinVisuals.sirenNear = handNearLocalAnchor(sirenLocalAnchor, 0.22f);
+			gCabinVisuals.sirenOn = car->m_bSirenOrAlarm != 0;
 		}
 
-		// 3. Interior driver-side door handle grab-and-push/pull to exit car.
-		const auto doorAnchor = applyCabinOffset(
-			VrSandboxImmersion::DoorGrabGesture::ComputeInteriorAnchor(vCenter, vRight, vFwd, vUp),
-			"DoorX", "DoorY", "DoorZ");
-		const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorAnchor, vRight, hs, nowMs, true);
-		gCabinVisuals.interiorDoorVisible = true;
-		gCabinVisuals.interiorDoorPos = CVector(doorAnchor.x, doorAnchor.y, doorAnchor.z);
-		gCabinVisuals.interiorDoorNear = handNearAnchor(doorAnchor, 0.24f);
-		if(door.triggered && door.hand >= 0){
-			gPhysicalDoorPulseFrames = 2;
-			androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
+		// 3. Interior driver-side door handle anchored directly to the inner CAR_DOOR_LF mesh.
+		CVector intDoorWorldPos, intDoorR, intDoorF, intDoorU;
+		if(ComputeCarDoorHandleWorld(car, /*rightSide=*/false, /*interior=*/true,
+		                             &intDoorWorldPos, &intDoorR, &intDoorF, &intDoorU)){
+			const CVector doorUserOff = getCabinUserOffset("DoorX", "DoorY", "DoorZ");
+			gCabinSyncCache.intDoorUserOffset = doorUserOff;
+			const CVector doorWorld = intDoorWorldPos +
+				cRight * doorUserOff.x + cFwd * doorUserOff.y + cUp * doorUserOff.z;
+			const CVector doorRel = doorWorld - cPos;
+			const VrSandboxImmersion::Vec3 doorLocalAnchor{
+				DotProduct(doorRel, cRight),
+				DotProduct(doorRel, cFwd),
+				DotProduct(doorRel, cUp)
+			};
+			const VrSandboxImmersion::Vec3 doorOutLocal{
+				DotProduct(intDoorR, cRight),
+				DotProduct(intDoorR, cFwd),
+				DotProduct(intDoorR, cUp)
+			};
+			const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorLocalAnchor, doorOutLocal, hsLocal, nowMs, true);
+			gCabinVisuals.interiorDoorVisible = true;
+			gCabinVisuals.interiorDoorPos = doorWorld;
+			gCabinVisuals.intDoorRight = intDoorR;
+			gCabinVisuals.intDoorForward = intDoorF;
+			gCabinVisuals.intDoorUp = intDoorU;
+			gCabinVisuals.interiorDoorNear = handNearLocalAnchor(doorLocalAnchor, 0.24f);
+			gCabinVisuals.interiorDoorArmed = door.armed;
+			gCabinVisuals.interiorDoorPull = door.pullFraction;
+			if(door.justArmed && door.armedHand >= 0)
+				androidgame::TriggerHapticEvent(door.armedHand, VrHapticProfiles::HAPTIC_UI_CLICK, 0.45f);
+			if(door.armed && door.armedHand >= 0){
+				cabinCaptured |= (1u << door.armedHand);
+				hs[door.armedHand].free = false;
+				hsLocal[door.armedHand].free = false;
+			}
+			if(door.triggered && door.hand >= 0){
+				gPhysicalDoorPulseFrames = 2;
+				androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
+			}
 		}
 	}else{
 		gPhysicalHandbrake.Reset();
@@ -1986,12 +2236,7 @@ UpdateImmersiveBikeInput(const float *grips,
 static void
 MapHornToPad(CControllerState *state)
 {
-	if(!state)
-		return;
-	const bool sirenPulse = gPhysicalSirenPulseFrames > 0;
-	if(sirenPulse)
-		--gPhysicalSirenPulseFrames;
-	if(!gImmersiveCarHornPressed && !sirenPulse)
+	if(!state || !gImmersiveCarHornPressed)
 		return;
 	switch(CPad::GetPad(0)->GetMode()){
 	case 1:
@@ -2021,39 +2266,23 @@ MapEnterExitToPad(CControllerState *state)
 		state->Triangle = Max(state->Triangle, (int16)255);
 }
 
-static void
+static uint32
 UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 {
+	gCabinVisuals = QuestCabinVisuals{};
+	gCabinCapturedMask = 0;
 	if(!gPhysicalCabinControlsEnabled || FindPlayerVehicle() || blockedHands == 3u)
-		return;
+		return 0;
 	CPlayerPed *player = FindPlayerPed();
 	if(!player || player->DyingOrDead() || !IsQuestFirstPersonOnFoot())
-		return;
+		return 0;
 	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
 	   CGame::playingIntro || TheCamera.m_WideScreenOn ||
 	   FrontEndMenuManager.m_bGameNotLoaded)
-		return;
-
-	const CVector playerPos = player->GetPosition();
-	CVehicle *nearest = nil;
-	float nearestDistSq = 3.2f * 3.2f;
-	CVehiclePool *pool = CPools::GetVehiclePool();
-	if(pool){
-		for(int i = 0; i < pool->GetSize(); ++i){
-			CVehicle *v = pool->GetSlot(i);
-			if(!v || !v->IsCar() || v->GetStatus() == STATUS_WRECKED)
-				continue;
-			const float dSq = (v->GetPosition() - playerPos).MagnitudeSqr();
-			if(dSq < nearestDistSq){
-				nearestDistSq = dSq;
-				nearest = v;
-			}
-		}
-	}
-	if(!nearest)
-		return;
+		return 0;
 
 	VrSandboxImmersion::HandState hs[2]{};
+	bool anyFreeHand = false;
 	for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
 		CVector pos;
 		if(GetRawHandPosition(hand, &pos)){
@@ -2063,45 +2292,99 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 			hs[hand].free = (blockedHands & (1u << hand)) == 0 &&
 				!IsTrackedWeaponHeld(hand) &&
 				!IsHandNearHeldWeaponSupportOrBody(hand);
+			if(hs[hand].free)
+				anyFreeHand = true;
 		}
 	}
-	float halfWidth = 0.95f;
-	if(CColModel *col = nearest->GetColModel())
-		halfWidth = clamp(col->boundingBox.max.x, 0.70f, 1.40f);
-	const CVector pos = nearest->GetPosition();
-	const CVector r = nearest->GetRight();
-	const CVector f = nearest->GetForward();
-	const CVector u = nearest->GetUp();
-	const CVector leftDoor = pos - r * (halfWidth + 0.08f) + f * 0.08f + u * 0.15f;
-	const CVector rightDoor = pos + r * (halfWidth + 0.08f) + f * 0.08f + u * 0.15f;
+	if(!anyFreeHand)
+		return 0;
+
+	// Search by actual door-handle distance with a generous 7.5m vehicle-center prefilter
+	// so long vehicles (Bus, Coach, Firetruck, Stretch, Linerunner, Flatbed) are included.
+	const CVector playerPos = player->GetPosition();
+	CVehicle *nearest = nil;
+	float bestHandleDistSq = 2.4f * 2.4f;
+	CVector bestLeftDoor, bestRightDoor;
+	CVector bestLeftR, bestLeftF, bestLeftU;
+	CVector bestRightR, bestRightF, bestRightU;
+	CVehiclePool *pool = CPools::GetVehiclePool();
+	if(pool){
+		for(int i = 0; i < pool->GetSize(); ++i){
+			CVehicle *v = pool->GetSlot(i);
+			if(!v || !v->IsCar() || v->GetStatus() == STATUS_WRECKED)
+				continue;
+			if((v->GetPosition() - playerPos).MagnitudeSqr() > 7.5f * 7.5f)
+				continue;
+			CVector lPos, lR, lF, lU, rPos, rR, rF, rU;
+			if(!ComputeCarDoorHandleWorld(v, false, false, &lPos, &lR, &lF, &lU) ||
+			   !ComputeCarDoorHandleWorld(v, true, false, &rPos, &rR, &rF, &rU))
+				continue;
+			for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+				if(!hs[hand].valid || !hs[hand].free) continue;
+				const CVector hp(hs[hand].pos.x, hs[hand].pos.y, hs[hand].pos.z);
+				const float dSq = Min((hp - lPos).MagnitudeSqr(), (hp - rPos).MagnitudeSqr());
+				if(dSq < bestHandleDistSq){
+					bestHandleDistSq = dSq;
+					nearest = v;
+					bestLeftDoor = lPos; bestLeftR = lR; bestLeftF = lF; bestLeftU = lU;
+					bestRightDoor = rPos; bestRightR = rR; bestRightF = rF; bestRightU = rU;
+				}
+			}
+		}
+	}
+	if(!nearest)
+		return 0;
+
+	const CVector carRight = nearest->GetRight();
 	const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
 	const auto door = gPhysicalDoorGrab.UpdateExteriorEnter(
-		{ leftDoor.x, leftDoor.y, leftDoor.z },
-		{ rightDoor.x, rightDoor.y, rightDoor.z },
-		{ r.x, r.y, r.z }, hs, nowMs, true);
-	gCabinVisuals = QuestCabinVisuals{};
-	gCabinCapturedMask = 0;
+		{ bestLeftDoor.x, bestLeftDoor.y, bestLeftDoor.z },
+		{ bestRightDoor.x, bestRightDoor.y, bestRightDoor.z },
+		{ carRight.x, carRight.y, carRight.z }, hs, nowMs, true);
+
+	uint32 captured = 0;
+	if(door.justArmed && door.armedHand >= 0)
+		androidgame::TriggerHapticEvent(door.armedHand, VrHapticProfiles::HAPTIC_UI_CLICK, 0.45f);
+	if(door.armed && door.armedHand >= 0)
+		captured |= (1u << door.armedHand);
+
+	float bestD = 1000.0f;
+	bool pickRight = false;
 	for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
 		if(!hs[hand].valid || !hs[hand].free) continue;
 		const CVector hp(hs[hand].pos.x, hs[hand].pos.y, hs[hand].pos.z);
-		const float dL = (hp - leftDoor).Magnitude();
-		const float dR = (hp - rightDoor).Magnitude();
-		const float bestD = dL < dR ? dL : dR;
-		if(bestD <= 0.30f){
-			gCabinVisuals.active = true;
-			gCabinVisuals.exteriorDoorVisible = true;
-			gCabinVisuals.exteriorDoorNear = true;
-			gCabinVisuals.exteriorDoorPos = dL < dR ? leftDoor : rightDoor;
-			gCabinVisuals.extRight = r;
-			gCabinVisuals.extForward = f;
-			gCabinVisuals.extUp = u;
-			break;
+		const float dL = (hp - bestLeftDoor).Magnitude();
+		const float dR = (hp - bestRightDoor).Magnitude();
+		const float d = dL < dR ? dL : dR;
+		if(d < bestD){
+			bestD = d;
+			pickRight = dR < dL;
 		}
+		// Prevent holsters or world-grab from stealing a grip pressed right on the door handle.
+		if(d <= VrSandboxImmersion::DoorGrabGesture::kExteriorGrabRadius && grips[hand] >= 0.45f)
+			captured |= (1u << hand);
+	}
+	if(bestD <= VrSandboxImmersion::DoorGrabGesture::kExteriorGrabRadius || door.armed){
+		gCabinSyncCache.inCarVehicle = nil;
+		gCabinSyncCache.extVehicleRef = CPools::GetVehicleRef(nearest);
+		gCabinVisuals.active = true;
+		gCabinVisuals.exteriorDoorVisible = true;
+		gCabinVisuals.exteriorDoorNear = true;
+		gCabinVisuals.exteriorDoorArmed = door.armed;
+		gCabinVisuals.exteriorDoorRightSide = pickRight;
+		gCabinVisuals.exteriorDoorPull = door.pullFraction;
+		gCabinVisuals.exteriorDoorPos = pickRight ? bestRightDoor : bestLeftDoor;
+		gCabinVisuals.extRight = pickRight ? bestRightR : bestLeftR;
+		gCabinVisuals.extForward = pickRight ? bestRightF : bestLeftF;
+		gCabinVisuals.extUp = pickRight ? bestRightU : bestLeftU;
 	}
 	if(door.triggered && door.hand >= 0){
 		gPhysicalDoorPulseFrames = 2;
+		captured |= (1u << door.hand);
 		androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
 	}
+	gCabinCapturedMask = captured;
+	return captured;
 }
 
 static void
@@ -2274,7 +2557,10 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 		gLastCabinVehicle = nil;
 		gPhysicalHandbrake.Reset();
 		gPhysicalHandbrakeEngaged = false;
-		UpdateOnFootDoorGrab(grips, blockedHands | captured);
+		if(blocked)
+			gPhysicalDoorPulseFrames = 0;
+		else
+			captured |= UpdateOnFootDoorGrab(grips, blockedHands | captured);
 	}
 	UpdateMotionInput(input, blocked || radioInteracting || pdaInteracting);
 
@@ -2305,8 +2591,15 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 		}
 	}
 	MapHornToPad(state);
-	MapEnterExitToPad(state);
+	if(vehicle)
+		MapEnterExitToPad(state);
 	return captured | radioHands | pdaHands;
+}
+
+void
+ApplyQuestPhysicalDoorPulseToPad(CControllerState *state)
+{
+	MapEnterExitToPad(state);
 }
 
 void
@@ -3399,6 +3692,52 @@ GetQuestCabinVisuals(QuestCabinVisuals *out)
 	if(!out || !gCabinVisuals.active)
 		return false;
 	*out = gCabinVisuals;
+	// Re-transform cabin controls using the live post-physics vehicle and door
+	// matrices at render time so controls stay 100% locked to the car at any speed.
+	if(out->handbrakeVisible || out->sirenVisible || out->interiorDoorVisible){
+		CVehicle *car = FindPlayerVehicle();
+		if(car && car == gCabinSyncCache.inCarVehicle){
+			const CVector cPos = car->GetPosition();
+			const CVector cRight = car->GetRight();
+			const CVector cFwd = car->GetForward();
+			const CVector cUp = car->GetUp();
+			out->right = cRight;
+			out->forward = cFwd;
+			out->up = cUp;
+			if(out->handbrakeVisible){
+				const CVector &loc = gCabinSyncCache.handbrakeLocal;
+				out->handbrakePos = cPos + cRight * loc.x + cFwd * loc.y + cUp * loc.z;
+			}
+			if(out->sirenVisible){
+				const CVector &loc = gCabinSyncCache.sirenLocal;
+				out->sirenPos = cPos + cRight * loc.x + cFwd * loc.y + cUp * loc.z;
+				out->sirenOn = car->m_bSirenOrAlarm != 0;
+			}
+			if(out->interiorDoorVisible){
+				CVector dPos, dR, dF, dU;
+				if(ComputeCarDoorHandleWorld(car, /*rightSide=*/false, /*interior=*/true,
+				                             &dPos, &dR, &dF, &dU)){
+					const CVector &uOff = gCabinSyncCache.intDoorUserOffset;
+					out->interiorDoorPos = dPos + cRight * uOff.x + cFwd * uOff.y + cUp * uOff.z;
+					out->intDoorRight = dR;
+					out->intDoorForward = dF;
+					out->intDoorUp = dU;
+				}
+			}
+		}
+	}
+	if(out->exteriorDoorVisible && gCabinSyncCache.extVehicleRef >= 0){
+		if(CVehicle *extVeh = CPools::GetVehiclePool()->GetAt(gCabinSyncCache.extVehicleRef)){
+			CVector dPos, dR, dF, dU;
+			if(ComputeCarDoorHandleWorld(extVeh, out->exteriorDoorRightSide, /*interior=*/false,
+			                             &dPos, &dR, &dF, &dU)){
+				out->exteriorDoorPos = dPos;
+				out->extRight = dR;
+				out->extForward = dF;
+				out->extUp = dU;
+			}
+		}
+	}
 	return true;
 }
 

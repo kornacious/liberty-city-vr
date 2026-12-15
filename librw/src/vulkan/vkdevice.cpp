@@ -589,6 +589,12 @@ static bool32
 createDepthBuffer(FrameContext &frame)
 {
 	static const VkFormat candidates[] = {
+#if !defined(__ANDROID__)
+		// librw never uses stencil; prefer pure 32-bit float depth on PCVR so
+		// format matches OpenXR depth swapchains (D32_SFLOAT) for fast blits
+		// and avoids depth+stencil barrier aspect mismatches on AMD/NVIDIA.
+		VK_FORMAT_D32_SFLOAT,
+#endif
 		VK_FORMAT_D24_UNORM_S8_UINT,
 		VK_FORMAT_D32_SFLOAT_S8_UINT,
 		VK_FORMAT_D32_SFLOAT,
@@ -642,9 +648,12 @@ createDepthBuffer(FrameContext &frame)
 	const bool32 sampledDepth =
 		gvk.sgsrMode != SGSR_OFF || (gvk.depthSampledSupported != 0 && needSampledDepth);
 	gvk.depthSampledActive = sampledDepth;
-	if(sampledDepth)
+	if(sampledDepth){
 		imageInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-	else
+#if !defined(__ANDROID__)
+		imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+#endif
+	}else
 		imageInfo.usage |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
 	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	if(vkCreateImage(gvk.device, &imageInfo, nil, &frame.depthImage) != VK_SUCCESS)
@@ -2940,9 +2949,9 @@ prepareMotionUniform(FrameContext &frame)
 	}
 	data.dropParams[0]=gvk.effectsTime;data.dropParams[1]=drops?gvk.neoDropletRain:0.0f;
 	data.dropParams[2]=gvk.sharpeningStrength;
-	data.dropParams[3]=gvk.hdrBloomActive ? 1.0f : 0.0f;
+	data.dropParams[3]=(gvk.hdrBloomActive && gvk.firstPersonActive) ? 1.0f : 0.0f;
 	data.comfortParams[0]=gvk.firstPersonActive ? gvk.comfortVignette : 0.0f;
-	data.comfortParams[1]=0.0f;
+	data.comfortParams[1]=(gvk.pdaUnderlayActive && gvk.firstPersonActive) ? 1.0f : 0.0f;
 	data.comfortParams[2]=0.0f;
 	data.comfortParams[3]=0.0f;
 	VkImageView mask=getFallbackTextureView();
@@ -3162,9 +3171,23 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	// Decide whether this frame can render directly into the OpenXR swapchain
 	// target (including 2x/4x in-GMEM MSAA pResolveAttachments) and skip the
 	// fullscreen PostFX pass. Pixel-local effects (factorable GTA III colour
-	// filter, comfort vignette, screen fade) execute as in-pass GMEM blend
-	// overlays before vkCmdEndRenderPass; neighbour-reading effects (FXAA,
-	// RCAS, HDR bloom, reflections, SGSR, rain droplets) still use postFxRenderPass.
+	const bool32 spaceWarpActive = prepareSpaceWarpForFrame();
+	const bool32 depthLayerActive = prepareDepthLayerForFrame();
+#if !defined(__ANDROID__)
+	preparePostFxTierForFrame(
+		frameIndex,
+		(gvk.depthSampledActive && (gvk.gtaoEnabled || sceneReflectionsActive())) ? 1 : 0,
+		(gvk.depthSampledActive && gvk.gtaoEnabled) ? 1 : 0,
+		gvk.hdrBloomActive,
+		frame.depthView,
+		frame.sceneColourView);
+#endif
+
+	// Fast path: when no neighbour-reading post pass (FXAA, RCAS, HDR bloom,
+	// GTAO, reflections, SGSR, rain droplets) or secondary depth-read pass
+	// (SpaceWarp, Positional Depth Layer) is active and the colour filter can be
+	// factored into local multiply+add GMEM draws, render directly to the OpenXR
+	// swapchain target.
 	const bool32 directMultisampled = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	const bool32 canLocalColour =
 		gvk.postFxConstants.mode[0] == 0 ||
@@ -3174,6 +3197,9 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	const bool32 directCandidate =
 		colourImage != VK_NULL_HANDLE &&
 		!gvk.hdrBloomActive &&
+		!gvk.pdaUnderlayActive &&
+		!spaceWarpActive &&
+		!depthLayerActive &&
 		!isGtaoActive() &&
 		gvk.sceneColourFormat == gvk.colourFormat &&
 		(!directMultisampled || frame.sceneMsaaView != VK_NULL_HANDLE) &&
@@ -3455,8 +3481,6 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	updateVrsImageIfDirty(gvk.frameCommands);
 	prepareVisibilityMaskForFrame();
 
-	const bool32 spaceWarpActive = prepareSpaceWarpForFrame();
-	const bool32 depthLayerActive = prepareDepthLayerForFrame();
 	const bool32 hizPassAvailable =
 		gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE;
 	const bool32 wantHiz =
@@ -3469,13 +3493,24 @@ beginFrame(VkImage colourImage, VkImageView colourView, VkImageView foveationVie
 	passInfo.renderPass = gvk.renderPass;
 	passInfo.framebuffer = frame.directToSwapchain ?
 		frame.directFramebuffer : frame.sceneFramebuffer;
-	if(isScopeCaptureActive()) passInfo.renderPass = gScopeStorePass;
-	else if(gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass != VK_NULL_HANDLE &&
+	frame.depthStoredForRead = 0;
+	frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	if(isScopeCaptureActive()){
+		passInfo.renderPass = gScopeStorePass;
+		frame.depthStoredForRead = gvk.depthSampledActive ? 1 : 0;
+		frame.depthPostPassLayout = gvk.sgsrMode != SGSR_OFF ?
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL :
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	}else if(gvk.sgsrMode == SGSR_OFF && gvk.hizDepthStorePass != VK_NULL_HANDLE &&
 	        (wantHiz || spaceWarpActive || depthLayerActive || wantHalfDepth)){
 		passInfo.renderPass = gvk.hizDepthStorePass;
 		frame.hizRecorded = wantHiz ? 1 : 0;
-	}else if(gvk.sgsrMode != SGSR_OFF && wantHiz){
-		frame.hizRecorded = 1;
+		frame.depthStoredForRead = gvk.depthSampledActive ? 1 : 0;
+		frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	}else if(gvk.sgsrMode != SGSR_OFF){
+		frame.hizRecorded = wantHiz ? 1 : 0;
+		frame.depthStoredForRead = gvk.depthSampledActive ? 1 : 0;
+		frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	}
 	passInfo.renderArea.extent.width = activeSceneW;
 	passInfo.renderArea.extent.height = activeSceneH;
@@ -3637,21 +3672,23 @@ endFrame(void)
 			}
 		}
 	}
+	VK_CHECKPOINT("vk/endFrame/sceneEnd");
 	invalidateCommandBindCache();
 	vkCmdEndRenderPass(gvk.frameCommands);
 	endGpuProfilePass(GpuPassProfile::Scene);
-	if(frame.hizRecorded && gvk.hizPipeline != VK_NULL_HANDLE &&
+	if(frame.hizRecorded && frame.depthStoredForRead && gvk.hizPipeline != VK_NULL_HANDLE &&
 	   frame.hizDescriptor != VK_NULL_HANDLE){
+		VK_CHECKPOINT("vk/endFrame/hiz");
 		VkImageMemoryBarrier hizDepthBarrier = {};
 		hizDepthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 		hizDepthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 		hizDepthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-		hizDepthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		hizDepthBarrier.oldLayout = frame.depthPostPassLayout;
 		hizDepthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 		hizDepthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		hizDepthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		hizDepthBarrier.image = frame.depthImage;
-		hizDepthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		hizDepthBarrier.subresourceRange.aspectMask = depthFormatAspectMask(gvk.depthFormat);
 		hizDepthBarrier.subresourceRange.levelCount = 1;
 		hizDepthBarrier.subresourceRange.layerCount = gvk.viewCount;
 		vkCmdPipelineBarrier(gvk.frameCommands,
@@ -3659,6 +3696,7 @@ endFrame(void)
 		                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 		                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 		                     0, 0, nil, 0, nil, 1, &hizDepthBarrier);
+		frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 		vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE,
 		                  gvk.hizPipeline);
 		vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -3697,6 +3735,7 @@ endFrame(void)
 		memcpy(frame.hizHeadQuat, gvk.headQuat, sizeof(frame.hizHeadQuat));
 		frame.hizValid = 1;
 	}
+	VK_CHECKPOINT("vk/endFrame/aux");
 	beginGpuProfilePass(GpuPassProfile::Postprocess);
 	beginGpuProfilePass(GpuPassProfile::Scope);
 	renderAuxiliaryPasses();
@@ -3720,12 +3759,17 @@ endFrame(void)
 		}
 	}
 
+	VK_CHECKPOINT("vk/endFrame/spacewarp");
 	recordSpaceWarpPass(frame);
+	VK_CHECKPOINT("vk/endFrame/depthLayer");
 	recordDepthLayerPass(frame);
 
 	// PCVR Visual Tier: resolve half-res R32_SFLOAT depth (powers GTAO + next-frame SSR).
+	// Only run when beginFrame() actually stored readable depth (guards the first-person
+	// loading transition frame where firstPersonActive flips mid-frame inside Step()).
 	bool32 gtaoReady = 0;
-	if(wantPcvrHalfDepthPass() && frame.depthView != VK_NULL_HANDLE){
+	if(frame.depthStoredForRead && wantPcvrHalfDepthPass() && frame.depthView != VK_NULL_HANDLE){
+		VK_CHECKPOINT("vk/endFrame/halfDepth");
 		uint32 activeOutW = gvk.width, activeOutH = gvk.height;
 		getDynamicRenderExtent(&activeOutW, &activeOutH);
 		const uint32 activeSceneW = (gvk.sceneWidth == gvk.width) ? activeOutW : gvk.sceneWidth;
@@ -3735,29 +3779,33 @@ endFrame(void)
 			db.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 			db.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 			db.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-			db.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			db.oldLayout = frame.depthPostPassLayout;
 			db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 			db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			db.image = frame.depthImage;
-			db.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, gvk.viewCount };
+			db.subresourceRange = { depthFormatAspectMask(gvk.depthFormat), 0, 1, 0, gvk.viewCount };
 			vkCmdPipelineBarrier(gvk.frameCommands,
 			                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
 			                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 			                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			                     0, 0, nil, 0, nil, 1, &db);
+			frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 		}
 		if(recordHalfDepthResolve(gvk.frameCommands, gvk.activeFrame, frame.depthView,
 		                          gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ? 1 : 0,
 		                          activeSceneW, activeSceneH) &&
 		   isGtaoActive()){
+			VK_CHECKPOINT("vk/endFrame/gtao");
 			float32 tanLrtb[2][4];
 			getVisibilityMaskFovTangents(tanLrtb);
 			gtaoReady = recordGtaoPasses(gvk.frameCommands, gvk.activeFrame, tanLrtb);
 		}
 	}
 
+	VK_CHECKPOINT("vk/endFrame/motion");
 	prepareMotionUniform(frame);
 	if(gvk.sgsrMode != SGSR_OFF){
+		VK_CHECKPOINT("vk/endFrame/sgsr");
 		// SpaceWarp and DepthLayer passes already transition depth (and motion
 		// for SpaceWarp) from attachment write to FRAGMENT_SHADER read.
 		const bool32 depthBarrierIssued =
@@ -3772,16 +3820,17 @@ endFrame(void)
 			depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 			depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 			depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-			depthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			depthBarrier.oldLayout = frame.depthPostPassLayout;
 			depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 			depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			depthBarrier.image = frame.depthImage;
-			depthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+			depthBarrier.subresourceRange.aspectMask = depthFormatAspectMask(gvk.depthFormat);
 			depthBarrier.subresourceRange.levelCount = 1;
 			depthBarrier.subresourceRange.layerCount = gvk.viewCount;
 			srcStages |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
 			             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+			frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 		}
 		if(!motionBarrierIssued){
 			VkImageMemoryBarrier &motionBarrier = barriers[barrierCount++];
@@ -3839,6 +3888,7 @@ endFrame(void)
 	}
 	gvk.lastFrameHadScreenFade = gvk.postFxConstants.screenFade[3] > 0.0f ? 1 : 0;
 	if(!frame.directToSwapchain){
+	VK_CHECKPOINT("vk/endFrame/reflection");
 	// Take the reduced copy for the reflection first: it reads the scene
 	// image as a transfer source, which is a different layout from the
 	// one the post pass wants it in.
@@ -3871,18 +3921,21 @@ endFrame(void)
 	const uint32 activeSceneW = (gvk.sceneWidth == gvk.width) ? activeOutW : gvk.sceneWidth;
 	const uint32 activeSceneH = (gvk.sceneHeight == gvk.height) ? activeOutH : gvk.sceneHeight;
 
-	// PCVR 5-mip Dual-Filter Kawase HDR Bloom Pyramid.
+	// PCVR 5-mip Dual-Filter Kawase HDR Bloom Pyramid (first-person world only; never menus/theater).
 	bool32 bloomPyramidReady = 0;
 #if !defined(__ANDROID__)
-	if(gvk.hdrBloomActive){
+	if(gvk.hdrBloomActive && gvk.firstPersonActive){
+		VK_CHECKPOINT("vk/endFrame/bloom");
 		bloomPyramidReady = recordBloomPyramid(
 			gvk.frameCommands, gvk.activeFrame, frame.sceneColourView,
 			activeSceneW, activeSceneH);
 	}
 #endif
-	// Patch comfortParams[2..3] (Kawase bloom active / GTAO weight) and update bindings 6..7.
+	VK_CHECKPOINT("vk/endFrame/postFx");
+	// Patch comfortParams[1..3] (PDA underlay alpha hole / Kawase bloom active / GTAO weight) and update bindings 6..7.
 	if(frame.motionMapped != nil){
 		MotionUniformData *md = static_cast<MotionUniformData *>(frame.motionMapped);
+		md->comfortParams[1] = (gvk.pdaUnderlayActive && gvk.firstPersonActive) ? 1.0f : 0.0f;
 		md->comfortParams[2] = bloomPyramidReady ? 1.0f : 0.0f;
 		md->comfortParams[3] = gtaoReady ? 0.52f : 0.0f;
 	}
@@ -3986,6 +4039,7 @@ endFrame(void)
 	// vkQueueSubmit exhausts host-side submission storage on desktop drivers.
 	// Bound each batch without adding GPU waits; the fence on the final batch
 	// still covers every preceding upload and owns their staging lifetimes.
+	VK_CHECKPOINT("vk/endFrame/shadow");
 	closeActiveUploadCommand(gvk.activeFrame);
 	std::vector<VkCommandBuffer> &uploads =
 		frameUploadCommands[gvk.activeFrame];
@@ -3994,6 +4048,7 @@ endFrame(void)
 	if(hasShadowCmd)
 		uploads.push_back(frame.shadowCommandBuffer);
 	uploads.push_back(gvk.frameCommands);
+	VK_CHECKPOINT("vk/endFrame/submit");
 	VkResult submitted = vkResetFences(gvk.device, 1, &frame.fence);
 	static const size_t maxSubmitCommands = 64;
 	for(size_t first = 0; submitted == VK_SUCCESS && first < uploads.size();){
@@ -4424,6 +4479,12 @@ bool32
 getHdrBloomEnabled(void)
 {
 	return gvk.hdrBloomEnabled;
+}
+
+void
+setPdaUnderlayActive(bool32 active)
+{
+	gvk.pdaUnderlayActive = active ? 1 : 0;
 }
 
 void

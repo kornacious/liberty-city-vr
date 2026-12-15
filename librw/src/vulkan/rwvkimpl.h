@@ -209,6 +209,8 @@ struct FrameContext
 	uint32 numDirectFramebuffers;
 	VkFramebuffer directFramebuffer;
 	bool32 directToSwapchain;
+	bool32 depthStoredForRead;
+	VkImageLayout depthPostPassLayout;
 
 	// GPU Hi-Z occlusion readback (64x64 per eye, float32 max-depth).
 	VkBuffer hizBuffer;
@@ -321,6 +323,7 @@ struct Globals
 	bool32 wetRoadDraw;
 	bool32 hdrBloomEnabled;
 	bool32 hdrBloomActive;
+	bool32 pdaUnderlayActive;
 	bool32 sunShadowsEnabled;
 	bool32 gtaoEnabled;
 	uint32 dynamicWidth;
@@ -778,6 +781,16 @@ VkDescriptorSet uploadPhysicalScopeScene(const SceneData &scene, int32 slot = 0)
 } // namespace vulkan
 } // namespace rw
 namespace platform { void setCheckpoint(const char *label); }
+
+static inline VkImageAspectFlags
+depthFormatAspectMask(VkFormat format)
+{
+	if(format == VK_FORMAT_D24_UNORM_S8_UINT ||
+	   format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+	   format == VK_FORMAT_D16_UNORM_S8_UINT)
+		return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+	return VK_IMAGE_ASPECT_DEPTH_BIT;
+}
 namespace rw {
 namespace vulkan {
 #define VK_CHECKPOINT(label) platform::setCheckpoint(label)

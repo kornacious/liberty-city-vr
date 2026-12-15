@@ -20,7 +20,8 @@ QuestAudio::UpdateListener()
 	// rebase render hands, or run the post-physics rendering side effects here.
 	VrUpdateFirstPersonAnchor(false);
 	float left[3], up[3], forward[3], position[3];
-	if(!rw::vulkan::getFirstPersonViewFrame(left, up, forward, position)){
+	const bool firstPerson = rw::vulkan::getFirstPersonViewFrame(left, up, forward, position) != 0;
+	if(!firstPerson){
 		// Theater/third-person fallback follows the game view. Derive LEFT
 		// from the view axes rather than relying on the historical GetRight
 		// naming or on a matrix previously overwritten by render setup.
@@ -39,7 +40,9 @@ QuestAudio::UpdateListener()
 	memcpy(gAudioListener.up, up, sizeof(up));
 	memcpy(gAudioListener.position, position, sizeof(position));
 	gAudioListenerPosition = CVector(position[0], position[1], position[2]);
-	QuestAudio::MarkListenerBaseOrientation();
+	// Latch base orientation now; CommitListenerBaseOrientation() publishes it
+	// to the RT thread after ProcessActiveQueues() updates all 3D voices.
+	QuestAudio::LatchListenerBaseOrientation(firstPerson);
 }
 
 const CVector &

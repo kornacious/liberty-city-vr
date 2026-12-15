@@ -314,7 +314,9 @@ bool32 wasSpaceWarpRecorded(void);
 bool32 wasSpaceWarpHistoryValid(void);
 void getSpaceWarpAppDeltaPose(float32 posOut[3], float32 quatOut[4]);
 void setDepthLayerTarget(VkImageView depthView, uint32 width, uint32 height,
-                         VkFormat depthFormat);
+                         VkFormat depthFormat,
+                         VkImage depthImage = VK_NULL_HANDLE,
+                         bool32 supportsTransferDst = 0);
 bool32 wasDepthLayerRecorded(void);
 bool32 beginFrame(VkImage colourImage, VkImageView colourView,
                   VkImageView foveationView = VK_NULL_HANDLE);
@@ -714,6 +716,7 @@ bool32 setWetRoadDraw(bool32 active);
 // Off by default to preserve Quest bandwidth and legacy SDR colour probes.
 void setHdrBloomEnabled(bool32 enabled);
 bool32 getHdrBloomEnabled(void);
+void setPdaUnderlayActive(bool32 active);
 // Optional PCVR directional sun shadow map (2048x2048 D16 hardware PCF).
 // Off by default to preserve Quest bandwidth and baseline SDR probes.
 void setSunShadowsEnabled(bool32 enabled);

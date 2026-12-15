@@ -27,7 +27,8 @@ enum ControllerType
 	CONTROLLER_VIVE_FOCUS3     = 4,
 	CONTROLLER_WMR             = 5,
 	CONTROLLER_VIVE_WAND       = 6,
-	CONTROLLER_COUNT           = 7
+	CONTROLLER_PSVR2_SENSE     = 7,
+	CONTROLLER_COUNT           = 8
 };
 
 // User preference for active controller selection.
@@ -41,7 +42,8 @@ enum ControllerSelectionMode
 	CONTROLLER_SELECT_VIVE_FOCUS3     = 5,
 	CONTROLLER_SELECT_WMR             = 6,
 	CONTROLLER_SELECT_VIVE_WAND       = 7,
-	CONTROLLER_SELECT_COUNT           = 8
+	CONTROLLER_SELECT_PSVR2_SENSE     = 8,
+	CONTROLLER_SELECT_COUNT           = 9
 };
 
 // Physical hardware inputs across supported controllers.
@@ -440,6 +442,33 @@ inline const ControllerDescriptor &GetControllerDescriptor(ControllerType type)
 			{ "R-PAD", "R-MNU", "L-PAD", "L-AUX", "LT", "RT", "LG", "RG", "L-CLK", "R-CLK", "L-PAD", "R-PAD", "MENU" },
 			false,
 			0.0f
+		},
+		// CONTROLLER_PSVR2_SENSE (PlayStation VR2 Sense controllers via PC adapter / OpenXR)
+		{
+			CONTROLLER_PSVR2_SENSE,
+			"psvr2_sense",
+			"PSVR2 SENSE",
+			"PSVR2",
+			kQuestSupported,
+			kQuestRemappable,
+			{
+				"CROSS BUTTON",
+				"CIRCLE BUTTON",
+				"SQUARE BUTTON",
+				"TRIANGLE BUTTON",
+				"L2 TRIGGER",
+				"R2 TRIGGER",
+				"L1 GRIP",
+				"R1 GRIP",
+				"L3 CLICK",
+				"R3 CLICK",
+				"LEFT TRACKPAD",
+				"RIGHT TRACKPAD",
+				"CREATE BUTTON",
+			},
+			{ "X", "O", "SQ", "TRI", "L2", "R2", "L1", "R1", "L3", "R3", "L-PAD", "R-PAD", "CREATE" },
+			false,
+			0.0f
 		}
 	};
 	return kDescriptors[ClampControllerType(type)];
@@ -634,11 +663,33 @@ inline ControllerType DetectControllerFromPath(const char *path, bool *knownOut 
 		if(knownOut) *knownOut = true;
 		return CONTROLLER_VIVE_WAND;
 	}
+	if(lower.find("psvr2") != std::string::npos ||
+	   lower.find("playstation") != std::string::npos ||
+	   lower.find("sony/sense") != std::string::npos){
+		if(knownOut) *knownOut = true;
+		return CONTROLLER_PSVR2_SENSE;
+	}
 	if(lower.find("oculus/touch") != std::string::npos ||
 	   lower.find("meta/touch") != std::string::npos ||
 	   lower.find("facebook/touch") != std::string::npos){
 		if(knownOut) *knownOut = true;
 		return CONTROLLER_QUEST_TOUCH;
+	}
+	if(knownOut) *knownOut = false;
+	return CONTROLLER_QUEST_TOUCH;
+}
+
+// Detects controller hardware from XrSystemProperties.systemName when an OpenXR
+// runtime (such as SteamVR's PlayStation VR2 PC driver) maps controllers onto a
+// compatible Touch or generic interaction profile.
+inline ControllerType DetectControllerFromSystemName(const char *systemName, bool *knownOut = nullptr)
+{
+	const std::string lower = detail::ToLowerAscii(systemName);
+	if(lower.find("psvr2") != std::string::npos ||
+	   lower.find("ps vr2") != std::string::npos ||
+	   lower.find("playstation") != std::string::npos){
+		if(knownOut) *knownOut = true;
+		return CONTROLLER_PSVR2_SENSE;
 	}
 	if(knownOut) *knownOut = false;
 	return CONTROLLER_QUEST_TOUCH;

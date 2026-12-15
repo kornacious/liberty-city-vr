@@ -18,12 +18,14 @@ float KarisWeight(vec3 c)
 
 vec3 SoftThreshold(vec3 c, float threshold)
 {
-	float knee = 0.45;
+	// Tight soft knee above SDR diffuse white so normal world geometry, menus,
+	// and the LovePad screen stay clean while HDR lights/coronas/emissives glow.
+	float knee = 0.15;
 	float br = max(c.r, max(c.g, c.b));
 	float rq = clamp(br - threshold + knee, 0.0, 2.0 * knee);
 	rq = (rq * rq) / (4.0 * knee + 1e-4);
 	float weight = max(rq, br - threshold) / max(br, 1e-4);
-	return max(c * weight, vec3(0.0));
+	return clamp(c * weight, vec3(0.0), vec3(6.0));
 }
 
 vec3 SampleSrc(vec2 uv)

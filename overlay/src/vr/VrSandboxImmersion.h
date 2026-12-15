@@ -220,7 +220,11 @@ struct OverheadSirenSwitch {
 // ---------------------------------------------------------------------------
 struct DoorGrabUpdate {
 	bool triggered = false;
+	bool armed = false;
+	bool justArmed = false;
 	int hand = -1;
+	int armedHand = -1;
+	float pullFraction = 0.0f;
 };
 
 struct DoorGrabGesture {
@@ -334,6 +338,7 @@ private:
 				armedHand = bestHand;
 				grabStartPos = hands[bestHand].pos;
 				pullDir = outwardDir;
+				out.justArmed = true;
 			}
 		}
 
@@ -343,10 +348,15 @@ private:
 		if(armedHand >= 0){
 			const Vec3 delta = Sub(hands[armedHand].pos, grabStartPos);
 			const float proj = Dot(delta, pullDir);
-			const float displacement = allowBidirectional ? std::fabs(proj) : proj;
+			const float displacement = allowBidirectional ? std::fabs(proj) : std::max(0.0f, proj);
+			out.armed = true;
+			out.armedHand = armedHand;
+			out.pullFraction = std::min(1.0f, displacement / kPullTriggerMeters);
 			if(displacement >= kPullTriggerMeters){
 				out.triggered = true;
 				out.hand = armedHand;
+				out.armed = false;
+				out.armedHand = -1;
 				armedHand = -1;
 				lastTriggerMs = nowMs;
 				hasTriggered = true;

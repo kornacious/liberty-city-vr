@@ -5,7 +5,7 @@
 layout(set = 0, binding = 0) uniform sampler2DArray srcTex;
 
 layout(push_constant) uniform BloomUpPush {
-	vec4 params; // xy = invDstSize, z = filterRadius, w = unused
+	vec4 params; // xy = invDstSize, z = filterRadius, w = mipWeight
 } push;
 
 layout(location = 0) out vec4 outColour;
@@ -25,5 +25,6 @@ void main()
 	      SampleSrc(uv + vec2(0.0, -d.y)) + SampleSrc(uv + vec2(0.0, d.y))) * 2.0;
 	c += SampleSrc(uv + vec2(-d.x, -d.y)) + SampleSrc(uv + vec2(d.x, -d.y)) +
 	     SampleSrc(uv + vec2(-d.x,  d.y)) + SampleSrc(uv + vec2(d.x,  d.y));
-	outColour = vec4(c * (1.0 / 16.0), 1.0);
+	float weight = push.params.w > 0.0 ? push.params.w : 0.55;
+	outColour = vec4(c * (weight / 16.0), 1.0);
 }

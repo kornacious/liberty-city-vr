@@ -326,6 +326,7 @@ struct Application {
         openRenderer();
     }
 
+    uint32_t sampleCount = 1;
     void openRenderer() {
         engineInitialized = rw::Engine::init() != 0;
         if(!engineInitialized) throw std::runtime_error("librw initialization failed.");
@@ -339,7 +340,7 @@ struct Application {
         params.bindlessTexturesEnabled = bindlessTextures ? 1 : 0;
         params.queueFamilyIndex = queueFamily; params.queue = queue;
         params.width = width; params.height = height; params.viewCount = 2;
-        params.colourFormat = format; params.renderScaleEffectivePercent = 100; params.sceneSampleCount = 1;
+        params.colourFormat = format; params.renderScaleEffectivePercent = 100; params.sceneSampleCount = sampleCount;
         engineOpened = rw::Engine::open(&params) != 0;
         // Engine::open historically does not propagate DEVICEOPEN's result.
         if(!engineOpened || !rw::vulkan::isInitialized()) throw std::runtime_error("librw Vulkan device open failed.");
@@ -349,7 +350,7 @@ struct Application {
         // Diagnostic vertices already use OpenXR play space. Initialize the
         // backend's supported no-camera identity path before submitting draws.
         rw::vulkan::renderdevice.beginUpdate(nullptr);
-        std::cout << "Shared librw stereo renderer: " << width << 'x' << height << " per eye, 1x MSAA.\n";
+        std::cout << "Shared librw stereo renderer: " << width << 'x' << height << " per eye, " << sampleCount << "x MSAA.\n";
     }
 
     void events() {
@@ -604,6 +605,283 @@ void probeMirrorTriangle(float x, float z, float size, bool textured) {
     rw::vulkan::im3DTransform(vertices, 3, nullptr, textured ? rw::im3d::VERTEXUV : 0);
     rw::vulkan::im3DRenderIndexedPrimitive(rw::PRIMTYPETRILIST, indices, 3);
     rw::vulkan::im3DEnd();
+}
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL depthTierDebugCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT,
+    const VkDebugUtilsMessengerCallbackDataEXT *data,
+    void *userData) {
+    if(severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        auto *count = static_cast<std::atomic<int>*>(userData);
+        if(count) count->fetch_add(1, std::memory_order_relaxed);
+        std::cerr << "[VK_VALIDATION_ERROR] " << (data && data->pMessage ? data->pMessage : "(null)") << std::endl;
+    }
+    return VK_FALSE;
+}
+
+int depthTierProbe() {
+    struct Scenario {
+        const char *name;
+        uint32_t msaa;
+        bool hdr;
+        bool gtao;
+        bool reflections;
+        bool worldOcc;
+        bool depthLayer;
+        VkFormat depthLayerFormat;
+        bool pdaUnderlay;
+        bool srgb;
+        bool drs;
+    };
+    const Scenario scenarios[] = {
+        { "1x-hdrOff-gtaoOn-reflOn-dlOn-D32",       1, false, true,  true,  true, true,  VK_FORMAT_D32_SFLOAT,         false, false, false },
+        { "1x-hdrOn-gtaoOn-reflOn-dlOn-D32S8-srgb", 1, true,  true,  true,  true, true,  VK_FORMAT_D32_SFLOAT_S8_UINT, true,  true,  true  },
+        { "1x-hdrOff-direct-dlOn-D16",              1, false, false, false, true, true,  VK_FORMAT_D16_UNORM,          false, false, false },
+        { "2x-hdrOff-gtaoOn-reflOn-dlOn-D32",       2, false, true,  true,  true, true,  VK_FORMAT_D32_SFLOAT,         false, true,  false },
+        { "1x-hdrOff-gtaoOn-reflOn-dlOff-drs",      1, false, true,  true,  true, false, VK_FORMAT_UNDEFINED,          false, true,  true  },
+        { "4x-hdrOff-gtaoOn-reflOn-dlOn-D32",       4, false, true,  true,  true, true,  VK_FORMAT_D32_SFLOAT,         false, false, false },
+        { "4x-hdrOn-gtaoOn-reflOn-dlOff-pdaOn",     4, true,  true,  true,  true, false, VK_FORMAT_UNDEFINED,          true,  true,  false },
+    };
+    int totalValidationErrors = 0;
+    for(const auto &sc : scenarios) {
+        std::cout << "[depth-tier-probe] scenario: " << sc.name << std::endl;
+        Application app;
+        app.sampleCount = sc.msaa;
+        VkApplicationInfo info{VK_STRUCTURE_TYPE_APPLICATION_INFO}; info.apiVersion = VK_API_VERSION_1_1;
+        VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; create.pApplicationInfo = &info;
+        const char *validationLayerName = nullptr;
+        maybeEnableVulkanValidation(create, validationLayerName);
+        const char *debugExt = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+        if(create.enabledLayerCount > 0) {
+            create.enabledExtensionCount = 1;
+            create.ppEnabledExtensionNames = &debugExt;
+        }
+        vkCheck(vkCreateInstance(&create, nullptr, &app.vkInstance), "depth-tier instance");
+        std::atomic<int> scenarioErrors{0};
+        VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+        auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(app.vkInstance, "vkCreateDebugUtilsMessengerEXT"));
+        auto destroyMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(app.vkInstance, "vkDestroyDebugUtilsMessengerEXT"));
+        if(create.enabledLayerCount > 0 && createMessenger) {
+            VkDebugUtilsMessengerCreateInfoEXT mci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+            mci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+            mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                              VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+            mci.pfnUserCallback = depthTierDebugCallback;
+            mci.pUserData = &scenarioErrors;
+            createMessenger(app.vkInstance, &mci, nullptr, &messenger);
+        }
+        uint32_t count = 0; vkCheck(vkEnumeratePhysicalDevices(app.vkInstance, &count, nullptr), "depth-tier gpu count");
+        std::vector<VkPhysicalDevice> devices(count);
+        vkCheck(vkEnumeratePhysicalDevices(app.vkInstance, &count, devices.data()), "depth-tier gpus");
+        for(auto device : devices) {
+            VkPhysicalDeviceProperties properties{}; vkGetPhysicalDeviceProperties(device, &properties);
+            if(properties.apiVersion < VK_API_VERSION_1_1) continue;
+            VkPhysicalDeviceMultiviewFeatures multiview{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+            VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; features.pNext = &multiview;
+            vkGetPhysicalDeviceFeatures2(device, &features);
+            if(multiview.multiview && !app.physical) app.physical = device;
+        }
+        if(!app.physical) throw std::runtime_error("No multiview GPU for depth-tier probe.");
+        uint32_t qcount = 0; vkGetPhysicalDeviceQueueFamilyProperties(app.physical, &qcount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(qcount);
+        vkGetPhysicalDeviceQueueFamilyProperties(app.physical, &qcount, families.data());
+        app.queueFamily = XrVulkanPolicy::graphicsQueue(families.data(), qcount);
+        const float priority = 1.0f;
+        VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        queueInfo.queueFamilyIndex = app.queueFamily; queueInfo.queueCount = 1; queueInfo.pQueuePriorities = &priority;
+        VkPhysicalDeviceFeatures available{}; vkGetPhysicalDeviceFeatures(app.physical, &available);
+        app.enabled = XrVulkanPolicy::optionalFeatures(available);
+        VkPhysicalDeviceMultiviewFeatures multiview{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES}; multiview.multiview = VK_TRUE;
+        VkPhysicalDeviceDescriptorIndexingFeaturesEXT indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+        VkPhysicalDeviceFragmentShadingRateFeaturesKHR vrsFeat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+        std::vector<const char *> deviceExtensions;
+        {
+            uint32_t extCount = 0;
+            vkEnumerateDeviceExtensionProperties(app.physical, nullptr, &extCount, nullptr);
+            std::vector<VkExtensionProperties> exts(extCount);
+            if(extCount > 0) vkEnumerateDeviceExtensionProperties(app.physical, nullptr, &extCount, exts.data());
+            bool hasIndexing = false, hasRp2 = false, hasVrs = false;
+            for(const auto &e : exts) {
+                if(std::strcmp(e.extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) == 0) hasIndexing = true;
+                if(std::strcmp(e.extensionName, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME) == 0) hasRp2 = true;
+                if(std::strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0) hasVrs = true;
+            }
+            void **nextPtr = &multiview.pNext;
+            if(hasIndexing) {
+                VkPhysicalDeviceDescriptorIndexingFeaturesEXT supIdx{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+                VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; f2.pNext = &supIdx;
+                vkGetPhysicalDeviceFeatures2(app.physical, &f2);
+                VkPhysicalDeviceDescriptorIndexingPropertiesEXT idxProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES_EXT};
+                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; p2.pNext = &idxProps;
+                vkGetPhysicalDeviceProperties2(app.physical, &p2);
+                if(supIdx.shaderSampledImageArrayNonUniformIndexing &&
+                   supIdx.descriptorBindingSampledImageUpdateAfterBind &&
+                   supIdx.descriptorBindingPartiallyBound &&
+                   supIdx.runtimeDescriptorArray &&
+                   idxProps.maxDescriptorSetUpdateAfterBindSampledImages >= 4096) {
+                    indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+                    indexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                    indexing.descriptorBindingPartiallyBound = VK_TRUE;
+                    indexing.runtimeDescriptorArray = VK_TRUE;
+                    *nextPtr = &indexing;
+                    nextPtr = &indexing.pNext;
+                    deviceExtensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+                    app.bindlessTextures = true;
+                }
+            }
+            if(hasRp2 && hasVrs) {
+                VkPhysicalDeviceFragmentShadingRateFeaturesKHR supVrs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+                VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; f2.pNext = &supVrs;
+                vkGetPhysicalDeviceFeatures2(app.physical, &f2);
+                VkPhysicalDeviceFragmentShadingRatePropertiesKHR vrsProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
+                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; p2.pNext = &vrsProps;
+                vkGetPhysicalDeviceProperties2(app.physical, &p2);
+                if(supVrs.attachmentFragmentShadingRate) {
+                    rw::vulkan::vrs::chooseTexelSize(
+                        vrsProps.minFragmentShadingRateAttachmentTexelSize.width,
+                        vrsProps.minFragmentShadingRateAttachmentTexelSize.height,
+                        vrsProps.maxFragmentShadingRateAttachmentTexelSize.width,
+                        vrsProps.maxFragmentShadingRateAttachmentTexelSize.height,
+                        &app.vrsTexelWidth, &app.vrsTexelHeight);
+                    vrsFeat.attachmentFragmentShadingRate = VK_TRUE;
+                    *nextPtr = &vrsFeat;
+                    nextPtr = &vrsFeat.pNext;
+                    deviceExtensions.push_back(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+                    deviceExtensions.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+                    app.fragmentShadingRate = true;
+                    app.vrsLayered = vrsProps.layeredShadingRateAttachments != VK_FALSE;
+                }
+            }
+        }
+        VkDeviceCreateInfo createDevice{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; createDevice.pNext = &multiview;
+        createDevice.pEnabledFeatures = &app.enabled; createDevice.queueCreateInfoCount = 1; createDevice.pQueueCreateInfos = &queueInfo;
+        createDevice.enabledExtensionCount = uint32_t(deviceExtensions.size());
+        createDevice.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
+        vkCheck(vkCreateDevice(app.physical, &createDevice, nullptr, &app.device), "depth-tier device");
+        vkGetDeviceQueue(app.device, app.queueFamily, 0, &app.queue);
+        app.width = 640; app.height = 480; app.format = VK_FORMAT_R8G8B8A8_UNORM;
+        VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        image.imageType = VK_IMAGE_TYPE_2D; image.format = sc.srgb ? VK_FORMAT_R8G8B8A8_SRGB : app.format;
+        if(sc.srgb) image.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        image.extent = {app.width, app.height, 1};
+        image.mipLevels = 1; image.arrayLayers = 2; image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        vkCheck(vkCreateImage(app.device, &image, nullptr, &app.probeImage), "depth-tier colour image");
+        VkMemoryRequirements req{}; vkGetImageMemoryRequirements(app.device, app.probeImage, &req);
+        VkPhysicalDeviceMemoryProperties mem{}; vkGetPhysicalDeviceMemoryProperties(app.physical, &mem);
+        uint32_t memType = UINT32_MAX;
+        for(uint32_t m = 0; m < mem.memoryTypeCount; ++m)
+            if((req.memoryTypeBits & (1u << m)) && (mem.memoryTypes[m].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { memType = m; break; }
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; alloc.allocationSize = req.size; alloc.memoryTypeIndex = memType;
+        vkCheck(vkAllocateMemory(app.device, &alloc, nullptr, &app.probeMemory), "depth-tier colour mem");
+        vkCheck(vkBindImageMemory(app.device, app.probeImage, app.probeMemory, 0), "depth-tier colour bind");
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = app.probeImage; view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY; view.format = app.format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2};
+        VkImageView output = VK_NULL_HANDLE;
+        vkCheck(vkCreateImageView(app.device, &view, nullptr, &output), "depth-tier colour view");
+        app.imageViews.push_back(output);
+
+        VkImage dlImage = VK_NULL_HANDLE;
+        VkDeviceMemory dlMem = VK_NULL_HANDLE;
+        VkImageView dlView = VK_NULL_HANDLE;
+        const uint32_t dlW = app.width / 2, dlH = app.height / 2;
+        if(sc.depthLayer) {
+            VkImageCreateInfo di{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            di.imageType = VK_IMAGE_TYPE_2D; di.format = sc.depthLayerFormat; di.extent = {dlW, dlH, 1};
+            di.mipLevels = 1; di.arrayLayers = 2; di.samples = VK_SAMPLE_COUNT_1_BIT;
+            di.tiling = VK_IMAGE_TILING_OPTIMAL;
+            di.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            vkCheck(vkCreateImage(app.device, &di, nullptr, &dlImage), "depth-tier dl image");
+            VkMemoryRequirements dreq{}; vkGetImageMemoryRequirements(app.device, dlImage, &dreq);
+            uint32_t dType = UINT32_MAX;
+            for(uint32_t m = 0; m < mem.memoryTypeCount; ++m)
+                if((dreq.memoryTypeBits & (1u << m)) && (mem.memoryTypes[m].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { dType = m; break; }
+            VkMemoryAllocateInfo dalloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; dalloc.allocationSize = dreq.size; dalloc.memoryTypeIndex = dType;
+            vkCheck(vkAllocateMemory(app.device, &dalloc, nullptr, &dlMem), "depth-tier dl mem");
+            vkCheck(vkBindImageMemory(app.device, dlImage, dlMem, 0), "depth-tier dl bind");
+            VkImageViewCreateInfo dvi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            dvi.image = dlImage; dvi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY; dvi.format = sc.depthLayerFormat;
+            const VkImageAspectFlags dAspect =
+                (sc.depthLayerFormat == VK_FORMAT_D24_UNORM_S8_UINT || sc.depthLayerFormat == VK_FORMAT_D32_SFLOAT_S8_UINT) ?
+                (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_DEPTH_BIT;
+            dvi.subresourceRange = {dAspect, 0, 1, 0, 2};
+            vkCheck(vkCreateImageView(app.device, &dvi, nullptr, &dlView), "depth-tier dl view");
+        }
+
+        rw::vulkan::setHdrBloomEnabled(sc.hdr ? 1 : 0);
+        rw::vulkan::setGtaoEnabled(sc.gtao ? 1 : 0);
+        rw::vulkan::setWorldOcclusionEnabled(sc.worldOcc ? 1 : 0);
+        rw::vulkan::setDepthSamplingRequested(sc.depthLayer ? 1 : 0);
+        rw::vulkan::setCarReflectionParams(sc.reflections ? 0.5f : 0.0f, sc.reflections ? 0.5f : 0.0f, 18.0f);
+        rw::vulkan::setSunShadowsEnabled(1);
+        app.openRenderer();
+        rw::vulkan::setVrsFoveationLevel(2);
+        const float vmVerts[6] = { -1.0f, -1.0f, -0.8f, -1.0f, -1.0f, -0.8f };
+        const uint32_t vmIdx[3] = { 0, 1, 2 };
+        rw::vulkan::setVisibilityMask(0, vmVerts, 3, vmIdx, 3);
+        rw::vulkan::setVisibilityMask(1, vmVerts, 3, vmIdx, 3);
+        const float tanLrtb[2][4] = { { -0.8f, 0.8f, 0.8f, -0.8f }, { -0.8f, 0.8f, 0.8f, -0.8f } };
+        rw::vulkan::setVisibilityMaskFovTangents(tanLrtb, 1);
+        rw::vulkan::setPostFx(1, 50, 50, 200, 80, 1.0f);
+
+        XrFovf fov{-0.7f, 0.7f, 0.7f, -0.7f};
+        XrPosef left{{0,0,0,1},{-0.032f,0,0}}, right{{0,0,0,1},{0.032f,0,0}};
+        auto projection = XrMath::projectionFromFov(fov, 0.05f, 100.0f);
+        auto leftVP = XrMath::multiply(projection, XrMath::viewFromPose(left));
+        auto rightVP = XrMath::multiply(projection, XrMath::viewFromPose(right));
+        const float headWorld[3] = { 0.0f, 0.0f, 1.7f };
+
+        for(int f = 0; f < 5; ++f) {
+            std::cout << "  frame " << f << " begin" << std::endl;
+            if(sc.drs)
+                rw::vulkan::setDynamicRenderExtent(f >= 2 ? 480 : app.width, f >= 2 ? 360 : app.height);
+            else
+                rw::vulkan::setDynamicRenderExtent(app.width, app.height);
+            rw::vulkan::setStereoViewProjection(leftVP.m, rightVP.m);
+            rw::vulkan::setClearColour(24, 32, 48);
+            rw::vulkan::setPdaUnderlayActive((sc.pdaUnderlay && f >= 2) ? 1 : 0);
+            if(sc.depthLayer && f >= 1)
+                rw::vulkan::setDepthLayerTarget(dlView, dlW, dlH, sc.depthLayerFormat, dlImage, 1);
+            else
+                rw::vulkan::setDepthLayerTarget(VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED);
+            if(f == 0)
+                rw::vulkan::setFirstPersonAnchor(nullptr, 0.0f, 0, 0);
+            if(!rw::vulkan::beginFrame(app.probeImage, output))
+                throw std::runtime_error("depth-tier beginFrame failed");
+            // Simulate exact save-load Frame 1 transition: beginFrame ran with
+            // firstPersonActive=0, then Step() activates first-person anchor mid-frame!
+            if(f == 1)
+                rw::vulkan::setFirstPersonAnchor(headWorld, 0.0f, 0, 1);
+            XrPosef tri{{0,0,0,1}, {0,0,-2}};
+            app.triangle(tri, 0.35f, false, false);
+            rw::vulkan::endFrame();
+            std::cout << "  frame " << f << " endFrame ok" << std::endl;
+        }
+        vkCheck(vkQueueWaitIdle(app.queue), "depth-tier wait idle");
+        if(dlView) vkDestroyImageView(app.device, dlView, nullptr);
+        if(dlImage) vkDestroyImage(app.device, dlImage, nullptr);
+        if(dlMem) vkFreeMemory(app.device, dlMem, nullptr);
+        rw::vulkan::setFirstPersonAnchor(nullptr, 0.0f, 0, 0);
+        rw::vulkan::setPdaUnderlayActive(0);
+        rw::vulkan::setHdrBloomEnabled(0);
+        rw::vulkan::setGtaoEnabled(0);
+        rw::vulkan::setSunShadowsEnabled(0);
+        rw::vulkan::setVrsFoveationLevel(0);
+        rw::vulkan::setPostFx(0, 0, 0, 0, 0, 1.0f);
+        rw::vulkan::setCarReflectionParams(0.0f, 0.0f, 18.0f);
+        rw::vulkan::setDynamicRenderExtent(0, 0);
+        if(messenger && destroyMessenger) destroyMessenger(app.vkInstance, messenger, nullptr);
+        totalValidationErrors += scenarioErrors.load(std::memory_order_relaxed);
+    }
+    if(totalValidationErrors > 0)
+        throw std::runtime_error("Depth-tier probe reported " + std::to_string(totalValidationErrors) + " Vulkan validation error(s).");
+    std::cout << "Depth-tier probe passed all scenarios with 0 validation errors.\n";
+    return 0;
 }
 
 int vulkanProbe(bool render = false, bool colour = false, bool textures = false, bool burst = false, bool mirror = false) {
@@ -886,6 +1164,7 @@ int main(int argc, char **argv) {
             else if(argument == "--texture-probe" && argc == 2) return vulkanProbe(true,false,true);
             else if(argument == "--upload-burst-probe" && argc == 2) return vulkanProbe(true,false,true,true);
             else if(argument == "--mirror-probe" && argc == 2) return vulkanProbe(true,false,false,false,true);
+            else if(argument == "--depth-tier-probe" && argc == 2) return depthTierProbe();
             else if(argument == "--probe") probe = true;
             else if(argument == "--frames" && i+1 < argc) {
                 std::string value = argv[++i]; size_t end = 0; auto number = std::stoul(value, &end);

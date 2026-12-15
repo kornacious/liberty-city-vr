@@ -272,6 +272,11 @@ createInstance(android_app *app)
 	g.hasViveFocus3Ext = has(XR_HTC_VIVE_FOCUS3_CONTROLLER_INTERACTION_EXTENSION_NAME);
 	if(g.hasViveFocus3Ext)
 		enabled.push_back(XR_HTC_VIVE_FOCUS3_CONTROLLER_INTERACTION_EXTENSION_NAME);
+#ifdef XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME
+	g.hasGenericControllerExt = has(XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME);
+	if(g.hasGenericControllerExt)
+		enabled.push_back(XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME);
+#endif
 #ifdef __ANDROID__
 	g.hasAndroidThreadSettingsExt =
 		has(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME);
@@ -532,7 +537,9 @@ createVulkan(void)
 		if(XR_SUCCEEDED(propsRes)){
 			if(sysProps.graphicsProperties.maxLayerCount > 0)
 				g.maxLayerCount = sysProps.graphicsProperties.maxLayerCount;
-			LOGI("OpenXR system '%s': maxLayerCount=%u", sysProps.systemName, g.maxLayerCount);
+			strncpy(g.systemName, sysProps.systemName, sizeof(g.systemName) - 1);
+			g.systemName[sizeof(g.systemName) - 1] = '\0';
+			LOGI("OpenXR system '%s': maxLayerCount=%u", g.systemName, g.maxLayerCount);
 		}
 		if(g.hasSpaceWarpExt){
 			if(XR_SUCCEEDED(propsRes) &&
@@ -1564,12 +1571,18 @@ createSwapchain(void)
 
 			XrSwapchainCreateInfo dpInfo = mvInfo;
 			dpInfo.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-			                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+			                    XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
 			dpInfo.format = (int64_t)swDepthFormat;
 
-			bool swOk =
-				XR_SUCCEEDED(xrCreateSwapchain(g.session, &mvInfo, &g.spaceWarpMotionSwapchain)) &&
-				XR_SUCCEEDED(xrCreateSwapchain(g.session, &dpInfo, &g.spaceWarpDepthSwapchain));
+			bool swDepthTransferDst = true;
+			bool swOk = XR_SUCCEEDED(xrCreateSwapchain(g.session, &mvInfo, &g.spaceWarpMotionSwapchain));
+			if(swOk){
+				if(XR_FAILED(xrCreateSwapchain(g.session, &dpInfo, &g.spaceWarpDepthSwapchain))){
+					swDepthTransferDst = false;
+					dpInfo.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+					swOk = XR_SUCCEEDED(xrCreateSwapchain(g.session, &dpInfo, &g.spaceWarpDepthSwapchain));
+				}
+			}
 			if(swOk){
 				uint32_t mvCount = 0, dpCount = 0;
 				xrEnumerateSwapchainImages(g.spaceWarpMotionSwapchain, 0, &mvCount, nullptr);
@@ -1603,8 +1616,10 @@ createSwapchain(void)
 						 swDepthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT) ?
 						(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) :
 						VK_IMAGE_ASPECT_DEPTH_BIT;
+					g.spaceWarpDepthImages.resize(dpCount, VK_NULL_HANDLE);
 					g.spaceWarpDepthViews.resize(dpCount, VK_NULL_HANDLE);
 					for(uint32_t i = 0; i < dpCount && swOk; i++){
+						g.spaceWarpDepthImages[i] = dpImgs[i].image;
 						VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 						vi.image = dpImgs[i].image;
 						vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -1619,6 +1634,7 @@ createSwapchain(void)
 			}
 			if(swOk){
 				g.spaceWarpDepthFormat = swDepthFormat;
+				g.spaceWarpDepthSupportsTransferDst = swDepthTransferDst;
 				g.spaceWarpReady = true;
 				g.spaceWarpEnabled = GetPrivateProfileIntA("VR", "SpaceWarp", 0, settingsPath) != 0;
 				LOGI("XR_FB_space_warp ready: %ux%u motion=%u depth=%u format=%d enabled=%d",
@@ -1632,7 +1648,9 @@ createSwapchain(void)
 				for(VkImageView v : g.spaceWarpDepthViews)
 					if(v) vkDestroyImageView(g.device, v, nullptr);
 				g.spaceWarpMotionViews.clear();
+				g.spaceWarpDepthImages.clear();
 				g.spaceWarpDepthViews.clear();
+				g.spaceWarpDepthSupportsTransferDst = false;
 				if(g.spaceWarpMotionSwapchain){
 					xrDestroySwapchain(g.spaceWarpMotionSwapchain);
 					g.spaceWarpMotionSwapchain = XR_NULL_HANDLE;
@@ -1665,13 +1683,17 @@ createSwapchain(void)
 			};
 			const VkFormat depthCandidates[] = {
 				VK_FORMAT_D32_SFLOAT,
+				VK_FORMAT_D16_UNORM,
 				VK_FORMAT_D24_UNORM_S8_UINT,
 				VK_FORMAT_D32_SFLOAT_S8_UINT,
-				VK_FORMAT_D16_UNORM,
 			};
 			VkFormat dlFormat = VK_FORMAT_UNDEFINED;
 			for(VkFormat cand : depthCandidates){
-				if(hasSwapFormat((int64_t)cand)){
+				if(!hasSwapFormat((int64_t)cand))
+					continue;
+				VkFormatProperties fp = {};
+				vkGetPhysicalDeviceFormatProperties(g.physicalDevice, cand, &fp);
+				if((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0){
 					dlFormat = cand;
 					break;
 				}
@@ -1680,8 +1702,12 @@ createSwapchain(void)
 				const uint32_t dlW = g.renderWidth > 1 ? g.renderWidth / 2 : 1;
 				const uint32_t dlH = g.renderHeight > 1 ? g.renderHeight / 2 : 1;
 				XrSwapchainCreateInfo dlInfo = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+				// Request TRANSFER_DST alongside DEPTH_STENCIL_ATTACHMENT so desktop
+				// drivers can populate the depth layer via vkCmdBlitImage / compute+copy
+				// (avoiding AMD amdvlk64.dll crashes on depth-only multiview vkCmdDraw).
+				// Never request SAMPLED_BIT (avoids VUID-VkImageViewCreateInfo-usage-02275).
 				dlInfo.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-				                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+				                    XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
 				dlInfo.format = (int64_t)dlFormat;
 				dlInfo.sampleCount = 1;
 				dlInfo.width = dlW;
@@ -1689,7 +1715,14 @@ createSwapchain(void)
 				dlInfo.faceCount = 1;
 				dlInfo.arraySize = 2;
 				dlInfo.mipCount = 1;
-				if(XR_SUCCEEDED(xrCreateSwapchain(g.session, &dlInfo, &g.depthLayerSwapchain))){
+				bool dlTransferDst = true;
+				XrResult dlCreateRes = xrCreateSwapchain(g.session, &dlInfo, &g.depthLayerSwapchain);
+				if(XR_FAILED(dlCreateRes)){
+					dlTransferDst = false;
+					dlInfo.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+					dlCreateRes = xrCreateSwapchain(g.session, &dlInfo, &g.depthLayerSwapchain);
+				}
+				if(XR_SUCCEEDED(dlCreateRes)){
 					uint32_t dlCount = 0;
 					xrEnumerateSwapchainImages(g.depthLayerSwapchain, 0, &dlCount, nullptr);
 					std::vector<XrSwapchainImageVulkan2KHR> dlImgs(
@@ -1703,8 +1736,14 @@ createSwapchain(void)
 							 dlFormat == VK_FORMAT_D32_SFLOAT_S8_UINT) ?
 							(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) :
 							VK_IMAGE_ASPECT_DEPTH_BIT;
+						g.depthLayerImages.resize(dlCount, VK_NULL_HANDLE);
 						g.depthLayerViews.resize(dlCount, VK_NULL_HANDLE);
 						for(uint32_t i = 0; i < dlCount && dlOk; i++){
+							if(dlImgs[i].image == VK_NULL_HANDLE){
+								dlOk = false;
+								break;
+							}
+							g.depthLayerImages[i] = dlImgs[i].image;
 							VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 							vi.image = dlImgs[i].image;
 							vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -1720,13 +1759,16 @@ createSwapchain(void)
 						g.depthLayerWidth = dlW;
 						g.depthLayerHeight = dlH;
 						g.depthLayerFormat = dlFormat;
+						g.depthLayerSupportsTransferDst = dlTransferDst;
 						g.depthLayerReady = true;
-						LOGI("XR_KHR_composition_layer_depth ready: %ux%u format=%d (%u images)",
-						     dlW, dlH, (int)dlFormat, dlCount);
+						LOGI("XR_KHR_composition_layer_depth ready: %ux%u format=%d transferDst=%d (%u images)",
+						     dlW, dlH, (int)dlFormat, dlTransferDst ? 1 : 0, dlCount);
 					}else{
 						for(VkImageView v : g.depthLayerViews)
 							if(v) vkDestroyImageView(g.device, v, nullptr);
+						g.depthLayerImages.clear();
 						g.depthLayerViews.clear();
+						g.depthLayerSupportsTransferDst = false;
 						xrDestroySwapchain(g.depthLayerSwapchain);
 						g.depthLayerSwapchain = XR_NULL_HANDLE;
 					}

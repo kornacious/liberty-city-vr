@@ -221,6 +221,8 @@ renderLayer(const XrView trackedViews[2], XrSpace submitSpace)
 		g.spaceWarpHistoryValidByRenderer = false;
 		g.spaceWarpAppDeltaPose = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
 		g.currentDepthLayerView = VK_NULL_HANDLE;
+		g.currentDepthLayerImage = VK_NULL_HANDLE;
+		g.currentDepthLayerTransferDst = false;
 		g.depthLayerFrameSubmitted = false;
 		g.depthLayerRecordedByRenderer = false;
 		bool swMotionAcquired = false;
@@ -246,6 +248,8 @@ renderLayer(const XrView trackedViews[2], XrSpace submitSpace)
 			const bool useSharedSwDepth = (g.depthLayerSwapchain == XR_NULL_HANDLE && g.spaceWarpReady);
 			activeDepthLayerSwapchain = useSharedSwDepth ? g.spaceWarpDepthSwapchain : g.depthLayerSwapchain;
 			const std::vector<VkImageView> &viewsVec = useSharedSwDepth ? g.spaceWarpDepthViews : g.depthLayerViews;
+			const std::vector<VkImage> &imgsVec = useSharedSwDepth ? g.spaceWarpDepthImages : g.depthLayerImages;
+			const bool canTransferDst = useSharedSwDepth ? g.spaceWarpDepthSupportsTransferDst : g.depthLayerSupportsTransferDst;
 			uint32_t dpIndex = 0;
 			if(activeDepthLayerSwapchain != XR_NULL_HANDLE &&
 			   XR_SUCCEEDED(xrAcquireSwapchainImage(activeDepthLayerSwapchain, &acquireInfo, &dpIndex))){
@@ -253,6 +257,8 @@ renderLayer(const XrView trackedViews[2], XrSpace submitSpace)
 				if(XR_SUCCEEDED(xrWaitSwapchainImage(activeDepthLayerSwapchain, &waitInfo)) &&
 				   dpIndex < viewsVec.size()){
 					g.currentDepthLayerView = viewsVec[dpIndex];
+					g.currentDepthLayerImage = dpIndex < imgsVec.size() ? imgsVec[dpIndex] : VK_NULL_HANDLE;
+					g.currentDepthLayerTransferDst = canTransferDst;
 				}
 			}
 		}
@@ -262,11 +268,14 @@ renderLayer(const XrView trackedViews[2], XrSpace submitSpace)
 		const bool swUsed = g.currentSpaceWarpMotionView != VK_NULL_HANDLE &&
 		                    g.currentSpaceWarpDepthView != VK_NULL_HANDLE &&
 		                    g.spaceWarpRecordedByRenderer;
-		const bool dlUsed = g.currentDepthLayerView != VK_NULL_HANDLE &&
+		const bool dlUsed = (g.currentDepthLayerView != VK_NULL_HANDLE ||
+		                     g.currentDepthLayerImage != VK_NULL_HANDLE) &&
 		                    g.depthLayerRecordedByRenderer;
 		g.currentSpaceWarpMotionView = VK_NULL_HANDLE;
 		g.currentSpaceWarpDepthView = VK_NULL_HANDLE;
 		g.currentDepthLayerView = VK_NULL_HANDLE;
+		g.currentDepthLayerImage = VK_NULL_HANDLE;
+		g.currentDepthLayerTransferDst = false;
 		g.currentFoveationView = VK_NULL_HANDLE;
 		if(swMotionAcquired || swDepthAcquired){
 			XrSwapchainImageReleaseInfo swRelease = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
@@ -1595,8 +1604,7 @@ setPdaCompositorQuad(const unsigned char *rgba, int width, int height,
 	// Lazily create a dedicated 800x480 RGBA swapchain + staging buffer on first use.
 	if(g.pdaSwapchain == XR_NULL_HANDLE){
 		XrSwapchainCreateInfo info = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
-		info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
-		                  XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
+		info.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
 		                  XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
 		info.format = (int64_t)VK_FORMAT_R8G8B8A8_SRGB;
 		info.sampleCount = 1;
@@ -1838,14 +1846,18 @@ isDepthLayerSupported(void)
 
 bool
 getCurrentDepthLayerTarget(VkImageView *depthViewOut, unsigned int *widthOut,
-                           unsigned int *heightOut, VkFormat *depthFormatOut)
+                           unsigned int *heightOut, VkFormat *depthFormatOut,
+                           VkImage *depthImageOut, bool *supportsTransferDstOut)
 {
-	if(g.currentDepthLayerView == VK_NULL_HANDLE)
+	if(g.currentDepthLayerView == VK_NULL_HANDLE &&
+	   g.currentDepthLayerImage == VK_NULL_HANDLE)
 		return false;
 	if(depthViewOut) *depthViewOut = g.currentDepthLayerView;
 	if(widthOut) *widthOut = g.depthLayerWidth;
 	if(heightOut) *heightOut = g.depthLayerHeight;
 	if(depthFormatOut) *depthFormatOut = g.depthLayerFormat;
+	if(depthImageOut) *depthImageOut = g.currentDepthLayerImage;
+	if(supportsTransferDstOut) *supportsTransferDstOut = g.currentDepthLayerTransferDst;
 	return true;
 }
 
@@ -2463,19 +2475,25 @@ renderFrame(void)
 				}
 				g.spaceWarpHistoryValid = submitSpaceWarp;
 
+				const bool pdaUnderlay =
+					g.pdaCompositorLayerEnabled && g.pdaVisible &&
+					g.pdaSwapchain != XR_NULL_HANDLE &&
+					(layerCount + 2) <= allowedLayers;
+
 				layer.space = submitSpace;
 				layer.viewCount = 2;
 				layer.views = projectionViews;
+				if(pdaUnderlay)
+					layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
 				if(applyLayerSettings)
 					layer.next = &sceneSettings;
-				layers[0] =
-					(const XrCompositionLayerBaseHeader *)&layer;
-				layerCount = 1;
 
-				// Crisp world-locked LovePad 2001 compositor quad (bypasses SGSR2/foveation blur).
-				if(g.pdaCompositorLayerEnabled && g.pdaVisible &&
-				   g.pdaSwapchain != XR_NULL_HANDLE && layerCount < allowedLayers){
-					pdaLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+				if(pdaUnderlay){
+					// Submit LovePad 2001 as an opaque crisp OpenXR underlay behind the
+					// 3D projection layer. The 3D scene punches an alpha=0 depth-tested
+					// window at the PDA glass plane so closer 3D hands, pointing fingers,
+					// laser rays, and world objects cleanly occlude the crisp screen.
+					pdaLayer.layerFlags = 0;
 					pdaLayer.space = submitSpace;
 					pdaLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
 					pdaLayer.subImage.swapchain = g.pdaSwapchain;
@@ -2489,6 +2507,8 @@ renderFrame(void)
 					layers[layerCount++] =
 						(const XrCompositionLayerBaseHeader *)&pdaLayer;
 				}
+				layers[layerCount++] =
+					(const XrCompositionLayerBaseHeader *)&layer;
 			}
 
 			// Head-locked debug overlay: pose and size are the desktop's.
@@ -2703,12 +2723,16 @@ destroy(void)
 	for(VkImageView v : g.spaceWarpDepthViews)
 		if(v) vkDestroyImageView(g.device, v, nullptr);
 	g.spaceWarpMotionViews.clear();
+	g.spaceWarpDepthImages.clear();
 	g.spaceWarpDepthViews.clear();
+	g.spaceWarpDepthSupportsTransferDst = false;
 	if(g.spaceWarpMotionSwapchain) xrDestroySwapchain(g.spaceWarpMotionSwapchain);
 	if(g.spaceWarpDepthSwapchain) xrDestroySwapchain(g.spaceWarpDepthSwapchain);
 	for(VkImageView v : g.depthLayerViews)
 		if(v) vkDestroyImageView(g.device, v, nullptr);
+	g.depthLayerImages.clear();
 	g.depthLayerViews.clear();
+	g.depthLayerSupportsTransferDst = false;
 	if(g.depthLayerSwapchain) xrDestroySwapchain(g.depthLayerSwapchain);
 	if(g.swapchain) xrDestroySwapchain(g.swapchain);
 	for(int hand = 0; hand < 2; hand++){

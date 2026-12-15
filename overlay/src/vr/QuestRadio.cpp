@@ -343,18 +343,23 @@ void SetBlockedHands(unsigned hands) { blockedHandsMask=hands; }
 bool Update(bool blocked) {
     Load(); const auto &input=androidgame::GetPadInput();
     double now=Now(); bool tap=false;
-    Plane plane; bool available=!blocked && BuildPlane(plane);
+    Plane plane;
+    const bool inCarRadio = BuildPlane(plane);
+    const bool available = !blocked && inCarRadio;
     if(QuestAudio::IsDashboardRadio3DEnabled()){
-        if(available){
+        if(inCarRadio){
             if(CVehicle *veh = FindPlayerVehicle())
                 lastRadioVehicleHandle = CPools::GetVehicleRef(veh);
-            CVector local;
+            CVector local, localR;
             QuestAudio::TranslateEntity(plane.origin, local);
+            QuestAudio::TranslateEntity(plane.origin + plane.right, localR);
+            const CVector dashRight = localR - local;
             const QuestAudioDsp::DashboardRadioGains gains =
                 QuestAudioDsp::ComputeDashboardRadioPan(local.x, local.y);
             QuestAudio::SetDashboardRadioBalance(gains.leftGain, gains.rightGain);
             const float pos[3] = { local.x, local.y, local.z };
-            QuestAudio::SetSpatialRadioPose(true, pos, 0.0f, 1.0f);
+            const float rightAxis[3] = { dashRight.x, dashRight.y, dashRight.z };
+            QuestAudio::SetSpatialRadioPose(true, pos, 0.0f, 1.0f, rightAxis);
         } else {
             bool exteriorSpatial = false;
             if(lastRadioVehicleHandle >= 0 && SampleManager.IsStreamPlaying(0)){

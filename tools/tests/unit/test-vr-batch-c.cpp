@@ -166,6 +166,8 @@ int main()
 		CHECK(DetectControllerFromPath("/interaction_profiles/facebook/touch_controller_pro", &known) == CONTROLLER_QUEST_TOUCH_PRO && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/hp/mixed_reality_controller", &known) == CONTROLLER_WMR && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/htc/vive_controller", &known) == CONTROLLER_VIVE_WAND && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/playstation/psvr2_sense_controller", &known) == CONTROLLER_PSVR2_SENSE && known);
+		CHECK(DetectControllerFromSystemName("PlayStation VR2", &known) == CONTROLLER_PSVR2_SENSE && known);
 	}
 
 	// 6. Multi-Worker QuestCdStream concurrent I/O pool

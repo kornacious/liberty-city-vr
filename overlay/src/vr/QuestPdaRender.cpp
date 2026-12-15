@@ -544,6 +544,44 @@ void RenderPoweredOffScreen(const Plane &p, const Palette &pal) {
 	}
 }
 
+void RenderCompositorUnderlayHole(const Plane &p) {
+	// Punch a depth-writing RGBA=(0,0,0,0) window into the 3D scene at the exact
+	// OpenXR compositor underlay quad plane. Closer 3D hands, fingers, laser rays,
+	// and world geometry pass the Z-test and write alpha=1 on top of this hole so
+	// they cleanly occlude the crisp OpenXR LovePad 2001 quad layer.
+	const float z = p.width * 0.0052f;
+	const CVector pts[4] = {
+		PlanePoint(p, 0.0f, 0.0f, z),
+		PlanePoint(p, (float)Width, 0.0f, z),
+		PlanePoint(p, (float)Width, (float)Height, z),
+		PlanePoint(p, 0.0f, (float)Height, z),
+	};
+	RwIm3DVertex verts[4]{};
+	for(int i = 0; i < 4; ++i) {
+		RwIm3DVertexSetPos(&verts[i], pts[i].x, pts[i].y, pts[i].z);
+		RwIm3DVertexSetRGBA(&verts[i], 0, 0, 0, 255);
+	}
+	RwImVertexIndex idx[6] = { 0, 1, 2, 0, 2, 3 };
+	void *oldSrc = nil, *oldDst = nil;
+	RwRenderStateGet(rwRENDERSTATESRCBLEND, &oldSrc);
+	RwRenderStateGet(rwRENDERSTATEDESTBLEND, &oldDst);
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDZERO);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDZERO);
+	if(GameRender::BeginImmediate3D(verts, 4, nil,
+	                                rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA,
+	                                GameRender::IMMEDIATE3D_DRAW_VR_HAND)) {
+		GameRender::SubmitImmediate3DIndexed(rwPRIMTYPETRILIST, idx, 6);
+		GameRender::EndImmediate3D();
+	}
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, oldSrc);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, oldDst);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
+}
+
 void RenderScreenQuad(const Plane &p, bool alphaBlend) {
 	if(gTexture == nil || gRaster == nil) return;
 	const float z = p.width * 0.0052f;
@@ -800,7 +838,7 @@ void Render() {
 		// Live GPU viewports (Map / Camera viewfinder) continue compositing in-world.
 		if(!needsAlphaCutout && xrvk::getPdaCompositorLayerEnabled() &&
 		   xrvk::isPdaCompositorLayerSupported()){
-			const CVector screenOrigin = p.origin + p.normal * (p.width * 0.004f);
+			const CVector screenOrigin = p.origin + p.normal * (p.width * 0.0052f);
 			const float worldPos[3] = { screenOrigin.x, screenOrigin.y, screenOrigin.z };
 			const float worldR[3] = { p.right.x, p.right.y, p.right.z };
 			const float worldU[3] = { p.up.x, p.up.y, p.up.z };
@@ -861,7 +899,7 @@ void Render() {
 		if(!submittedCompositorQuad)
 			RenderScreenQuad(p, needsAlphaCutout);
 		else
-			RenderPoweredOffScreen(p, pal); // Dark bezel backing behind the crisp quad
+			RenderCompositorUnderlayHole(p);
 		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
 
 		// Laser pointer rays
@@ -905,6 +943,7 @@ void Render() {
 		}
 	}
 
+	rw::vulkan::setPdaUnderlayActive(submittedCompositorQuad ? 1 : 0);
 	if(!submittedCompositorQuad)
 		xrvk::clearPdaCompositorQuad();
 

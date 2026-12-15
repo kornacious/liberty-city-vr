@@ -395,6 +395,32 @@ createActions(void)
 	if(suggestProfile("/interaction_profiles/microsoft/motion_controller",
 	                  wmrBindings, sizeof(wmrBindings)/sizeof(wmrBindings[0]), CAP_NONE))
 		acceptedProfiles++;
+	const Binding genericBindings[] = {
+		{ g.gripPoseAction,           "/user/hand/left/input/grip/pose" },
+		{ g.gripPoseAction,           "/user/hand/right/input/grip/pose" },
+		{ g.aimPoseAction,            "/user/hand/left/input/aim/pose" },
+		{ g.aimPoseAction,            "/user/hand/right/input/aim/pose" },
+		{ g.hapticAction,             "/user/hand/left/output/haptic" },
+		{ g.hapticAction,             "/user/hand/right/output/haptic" },
+		{ g.onFootActions.thumbstick, "/user/hand/left/input/thumbstick" },
+		{ g.onFootActions.thumbstick, "/user/hand/right/input/thumbstick" },
+		{ g.onFootActions.trigger,    "/user/hand/left/input/trigger/value" },
+		{ g.onFootActions.trigger,    "/user/hand/right/input/trigger/value" },
+		{ g.onFootActions.squeeze,    "/user/hand/left/input/squeeze/value" },
+		{ g.onFootActions.squeeze,    "/user/hand/right/input/squeeze/value" },
+		{ g.onFootActions.thumbClick, "/user/hand/left/input/thumbstick/click" },
+		{ g.onFootActions.thumbClick, "/user/hand/right/input/thumbstick/click" },
+		{ g.onFootActions.a,          "/user/hand/right/input/primary/click" },
+		{ g.onFootActions.b,          "/user/hand/right/input/secondary/click" },
+		{ g.onFootActions.x,          "/user/hand/left/input/primary/click" },
+		{ g.onFootActions.y,          "/user/hand/left/input/secondary/click" },
+	};
+
+	if(g.hasGenericControllerExt){
+		if(suggestProfile("/interaction_profiles/khr/generic_controller",
+		                  genericBindings, sizeof(genericBindings)/sizeof(genericBindings[0]), CAP_NONE))
+			acceptedProfiles++;
+	}
 	if(suggestProfile("/interaction_profiles/khr/simple_controller",
 	                  simpleBindings, sizeof(simpleBindings)/sizeof(simpleBindings[0]), CAP_NONE))
 		acceptedProfiles++;
@@ -483,12 +509,24 @@ refreshActiveInteractionProfile(void)
 		strncpy(g.activeInteractionProfilePath, buf, sizeof(g.activeInteractionProfilePath) - 1);
 		g.activeInteractionProfilePath[sizeof(g.activeInteractionProfilePath) - 1] = '\0';
 		bool known = false;
-		const auto ctrl = VrControllerProfiles::DetectControllerFromPath(
+		auto ctrl = VrControllerProfiles::DetectControllerFromPath(
 			g.activeInteractionProfilePath, &known);
+		// SteamVR's PlayStation VR2 PC driver exposes PSVR2 Sense via the Oculus Touch
+		// or KHR generic interaction profile; refine using XrSystemProperties.systemName.
+		if((!known || ctrl == VrControllerProfiles::CONTROLLER_QUEST_TOUCH) && g.systemName[0] != '\0'){
+			bool sysKnown = false;
+			const auto sysCtrl = VrControllerProfiles::DetectControllerFromSystemName(
+				g.systemName, &sysKnown);
+			if(sysKnown){
+				ctrl = sysCtrl;
+				known = true;
+			}
+		}
 		g.detectedController = static_cast<int>(ctrl);
 		g.detectedControllerKnown = known;
-		LOGI("input: active interaction profile '%s' -> %s (%s)",
+		LOGI("input: active interaction profile '%s' (system '%s') -> %s (%s)",
 		     g.activeInteractionProfilePath,
+		     g.systemName,
 		     VrControllerProfiles::GetControllerDescriptor(ctrl).displayName,
 		     known ? "known" : "fallback");
 	}

@@ -61,6 +61,11 @@ int main()
 		CHECK(DetectControllerFromPath("/interaction_profiles/hp/mixed_reality_controller", &known) == CONTROLLER_WMR && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/microsoft/motion_controller", &known) == CONTROLLER_WMR && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/htc/vive_controller", &known) == CONTROLLER_VIVE_WAND && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/playstation/psvr2_sense_controller", &known) == CONTROLLER_PSVR2_SENSE && known);
+		CHECK(DetectControllerFromPath("/interaction_profiles/sony/sense_controller", &known) == CONTROLLER_PSVR2_SENSE && known);
+		CHECK(DetectControllerFromSystemName("PlayStation VR2", &known) == CONTROLLER_PSVR2_SENSE && known);
+		CHECK(DetectControllerFromSystemName("PSVR2", &known) == CONTROLLER_PSVR2_SENSE && known);
+		CHECK(DetectControllerFromSystemName("Oculus Quest 3", &known) == CONTROLLER_QUEST_TOUCH && !known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/valve/index_controller", &known) == CONTROLLER_VALVE_INDEX && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/bytedance/pico4_controller", &known) == CONTROLLER_PICO_4 && known);
 		CHECK(DetectControllerFromPath("/interaction_profiles/bytedance/pico_neo3_controller", &known) == CONTROLLER_PICO_4 && known);
@@ -279,10 +284,11 @@ int main()
 			Render(buf.data(), bufW, bufH, rx, ry, rw, rh, req, palettes[0]);
 			CHECK(HashPixels(buf) != hashes[c]);
 		}
-		// All three controllers produce distinct visual diagrams
+		// Distinct visual diagrams across controller families including PSVR2 Sense
 		CHECK(hashes[0] != hashes[1]);
 		CHECK(hashes[1] != hashes[2]);
 		CHECK(hashes[0] != hashes[2]);
+		CHECK(hashes[0] != hashes[CONTROLLER_PSVR2_SENSE]);
 
 		// Remapping a binding updates rendered pixels
 		RenderRequest reqCustom;

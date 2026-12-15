@@ -76,6 +76,15 @@ mediump vec3 VisorDroplets(mediump vec3 colour)
 
 mediump vec4 DisplayColour(mediump vec4 colour)
 {
+	mediump float fadeA = postFx.screenFade.a;
+	mediump vec3 fadeRgb = postFx.screenFade.rgb;
+	const bool underlay = temporal.comfortParams.y > 0.5;
+	if(underlay && colour.a < 0.01){
+		// Transparent punch-hole for crisp OpenXR compositor underlay (LovePad 2001):
+		// stay strictly (0,0,0,0) so the underlay shows through unmodified, except
+		// during full-screen fades so transitions fade cleanly over the PDA too.
+		return vec4(fadeRgb * fadeA, fadeA);
+	}
 	colour.rgb=VisorDroplets(colour.rgb);
 	if(temporal.comfortParams.x > 0.001){
 		vec2 uv = gl_FragCoord.xy / max(vec2(postFx.upscale.xy), vec2(1.0));
@@ -87,9 +96,14 @@ mediump vec4 DisplayColour(mediump vec4 colour)
 		mediump float vig = 1.0 - smoothstep(inner, outer, r) * mix(0.0, 0.96, s);
 		colour.rgb *= vig;
 	}
-	mediump vec3 fadeRgb = postFx.screenFade.rgb;
-	mediump float fadeA = postFx.screenFade.a;
-	return vec4(mix(colour.rgb, fadeRgb, fadeA), colour.a);
+	mediump vec3 finalRgb = mix(colour.rgb, fadeRgb, fadeA);
+	if(underlay){
+		mediump float finalA = mix(clamp(colour.a, 0.0, 1.0), 1.0, fadeA);
+		// MSAA resolve of opaque (rgb,1) over punch-hole (0,0,0,0) is already
+		// premultiplied; do not multiply finalRgb by finalA a second time.
+		return vec4(finalRgb, finalA);
+	}
+	return vec4(finalRgb, 1.0);
 }
 
 void StoreBoth(mediump vec4 colour)
@@ -108,14 +122,19 @@ vec2 OutputSize()
 	return max(vec2(postFx.upscale.xy), vec2(1.0));
 }
 
-mediump vec3 SampleColour(vec2 uv)
+mediump vec4 SampleColourAlpha(vec2 uv)
 {
 	vec2 activeSize = ImageSize();
 	vec2 texSize = max(vec2(textureSize(sceneColour, 0).xy), vec2(1.0));
 	vec2 uvScale = activeSize / texSize;
 	vec2 halfTexel = 0.5 / texSize;
 	vec2 scaledUv = clamp(uv * uvScale, halfTexel, uvScale - halfTexel);
-	return texture(sceneColour, vec3(scaledUv, float(gl_ViewIndex))).rgb;
+	return texture(sceneColour, vec3(scaledUv, float(gl_ViewIndex)));
+}
+
+mediump vec3 SampleColour(vec2 uv)
+{
+	return SampleColourAlpha(uv).rgb;
 }
 
 #if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
@@ -124,11 +143,16 @@ mediump vec3 SampleColour(vec2 uv)
 // integer fetches avoid normalized UV/clamp/filter setup for their reads.
 // Preserve edge replication explicitly and retain linear filtering for the
 // fractional directional FXAA samples below.
-mediump vec3 FetchNativeScene(ivec2 pixel)
+mediump vec4 FetchNativeSceneAlpha(ivec2 pixel)
 {
 	ivec2 size = ivec2(postFx.mode.zw);
 	return texelFetch(sceneColour,
-		ivec3(clamp(pixel, ivec2(0), size-ivec2(1)), int(gl_ViewIndex)), 0).rgb;
+		ivec3(clamp(pixel, ivec2(0), size-ivec2(1)), int(gl_ViewIndex)), 0);
+}
+
+mediump vec3 FetchNativeScene(ivec2 pixel)
+{
+	return FetchNativeSceneAlpha(pixel).rgb;
 }
 #endif
 
@@ -278,19 +302,25 @@ mediump vec3 ApplyHdrBloomAndTonemap(vec2 uv, mediump vec3 colour)
 		return colour;
 	mediump vec3 bloom;
 	if(temporal.comfortParams.z > 0.5){
-		bloom = textureLod(bloomTexture, vec3(uv, float(gl_ViewIndex)), 0.0).rgb * 0.45;
+		bloom = textureLod(bloomTexture, vec3(uv, float(gl_ViewIndex)), 0.0).rgb * 0.22;
 	}else{
 		vec2 stepPx = 2.0 / ImageSize();
-		mediump vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
-		mediump vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.0), vec3(0.0));
-		mediump vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
-		mediump vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.0), vec3(0.0));
-		mediump vec3 bc = max(colour - vec3(1.0), vec3(0.0));
-		bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.35;
+		mediump vec3 b0 = max(SampleColour(uv + vec2( stepPx.x,  stepPx.y)) - vec3(1.05), vec3(0.0));
+		mediump vec3 b1 = max(SampleColour(uv + vec2(-stepPx.x,  stepPx.y)) - vec3(1.05), vec3(0.0));
+		mediump vec3 b2 = max(SampleColour(uv + vec2( stepPx.x, -stepPx.y)) - vec3(1.05), vec3(0.0));
+		mediump vec3 b3 = max(SampleColour(uv + vec2(-stepPx.x, -stepPx.y)) - vec3(1.05), vec3(0.0));
+		mediump vec3 bc = max(colour - vec3(1.05), vec3(0.0));
+		bloom = (bc * 0.4 + (b0 + b1 + b2 + b3) * 0.15) * 0.22;
 	}
 	mediump vec3 x = max(colour + bloom, vec3(0.0));
-	// Soft ACES filmic curve preserving SDR mid-tones while rolling off HDR highlights.
-	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+	// GTA III writes sRGB-encoded colours into the HDR buffer; preserve darks and
+	// midtones 1:1 up to the shoulder (0.90) and smoothly compress HDR highlights
+	// without lifting overall scene, menu, or PDA brightness.
+	const mediump float shoulder = 0.90;
+	const mediump float headroom = 1.0 - shoulder;
+	mediump vec3 excess = max(x - vec3(shoulder), vec3(0.0));
+	mediump vec3 rolled = vec3(shoulder) + headroom * (excess / (excess + vec3(headroom)));
+	return clamp(mix(x, rolled, step(vec3(shoulder), x)), 0.0, 1.0);
 }
 
 mediump vec3 ApplyFxaa(vec2 uv, mediump vec3 middle)
@@ -517,7 +547,10 @@ void main()
 		return;
 	}
 	if(postFx.upscale.z == 5u){
-		mediump vec4 source = vec4(ApplyHdrBloomAndTonemap(uv, ApplyRcas(uv, ApplyOfficialSgsr2(uv))), 1.0);
+		mediump float sceneAlpha = (temporal.comfortParams.y > 0.5) ? SampleColourAlpha(uv).a : 1.0;
+		mediump vec4 source = (temporal.comfortParams.y > 0.5 && sceneAlpha < 0.01)
+			? vec4(0.0, 0.0, 0.0, 0.0)
+			: vec4(ApplyHdrBloomAndTonemap(uv, ApplyRcas(uv, ApplyOfficialSgsr2(uv))), sceneAlpha);
 		if(postFx.mode.x != 1u){
 			StoreBoth(source);
 			return;
@@ -530,8 +563,8 @@ void main()
 			                previous * postFx.blurColour * alpha;
 			previous = clamp(filtered, 0.0, 1.0);
 		}
-		outResolvedHistory = source;
-		outColour = DisplayColour(vec4(previous.rgb, 1.0));
+		outResolvedHistory = vec4(source.rgb, 1.0);
+		outColour = DisplayColour(vec4(previous.rgb, source.a));
 		return;
 	}
 	const bool temporalEnabled =
@@ -539,10 +572,16 @@ void main()
 		postFx.upscale.z == 4u;
 #endif
 #if RW_POSTFX_NATIVE && RW_POSTFX_INTEGER_STENCIL
-	mediump vec4 source = vec4(FetchNativeScene(ivec2(gl_FragCoord.xy)), 1.0);
+	mediump vec4 rawScene = FetchNativeSceneAlpha(ivec2(gl_FragCoord.xy));
 #else
-	mediump vec4 source = vec4(SampleColour(uv), 1.0);
+	mediump vec4 rawScene = SampleColourAlpha(uv);
 #endif
+	mediump float outAlpha = (temporal.comfortParams.y > 0.5) ? clamp(rawScene.a, 0.0, 1.0) : 1.0;
+	if(temporal.comfortParams.y > 0.5 && outAlpha < 0.01){
+		StoreBoth(vec4(0.0, 0.0, 0.0, 0.0));
+		return;
+	}
+	mediump vec4 source = vec4(rawScene.rgb, outAlpha);
 	if(postFx.mode.y != 0u)
 		source.rgb = ApplyFxaa(uv, source.rgb);
 #if !RW_POSTFX_NATIVE
@@ -552,7 +591,7 @@ void main()
 	source.rgb = ApplyRcas(uv, source.rgb);
 	source.rgb = ApplyHdrBloomAndTonemap(uv, source.rgb);
 	if(postFx.mode.x != 1u){
-		StoreBoth(vec4(source.rgb, 1.0));
+		StoreBoth(vec4(source.rgb, outAlpha));
 		return;
 	}
 
@@ -562,7 +601,7 @@ void main()
 	mediump vec3 gain = vec3(ColourFilterGain(postFx.blurColour.r, alpha),
 	                 ColourFilterGain(postFx.blurColour.g, alpha),
 	                 ColourFilterGain(postFx.blurColour.b, alpha));
-	mediump vec4 previous = vec4(source.rgb*gain, 1.0);
+	mediump vec4 previous = vec4(source.rgb*gain, outAlpha);
 #else
 	mediump vec4 destination = source;
 	mediump vec4 previous = destination;
@@ -575,5 +614,5 @@ void main()
 	// History remains in linear game colour so the Liberty City colour filter is
 	// never applied twice when the result comes back on the next frame.
 	outResolvedHistory = vec4(source.rgb, 1.0);
-	outColour = DisplayColour(vec4(previous.rgb, 1.0));
+	outColour = DisplayColour(vec4(previous.rgb, outAlpha));
 }

@@ -2216,20 +2216,41 @@ getPipelineForKey(uint32 shader, VkPrimitiveTopology topology, uint64 key)
 
 	VkPipelineColorBlendAttachmentState blendAttachments[2] = {};
 	VkPipelineColorBlendAttachmentState &blendAttachment = blendAttachments[0];
+	const bool isPdaPunchHole = gstate.vertexAlphaEnabled &&
+		gstate.srcBlend == BLENDZERO && gstate.dstBlend == BLENDZERO;
 	blendAttachment.blendEnable = gstate.vertexAlphaEnabled ? VK_TRUE : VK_FALSE;
 	blendAttachment.srcColorBlendFactor = blendFactor(gstate.srcBlend);
 	blendAttachment.dstColorBlendFactor = blendFactor(gstate.dstBlend);
 	blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
-	// The alpha channel takes its own factors, as the D3D12 backend sets them:
-	// a colour factor applied to alpha is a different quantity. Shadows blend
-	// ZERO/INV_SRC_COLOR, whose alpha counterpart is ZERO/INV_SRC_ALPHA --
-	// feeding the colour factor there flattened palm shadows into hard black
-	// silhouettes.
-	blendAttachment.srcAlphaBlendFactor = alphaBlendFactor(gstate.srcBlend);
-	blendAttachment.dstAlphaBlendFactor = alphaBlendFactor(gstate.dstBlend);
+	// Preserve framebuffer alpha=1.0 across blended world effects (clouds,
+	// particles, smoke, shadows, foliage) so enabling the OpenXR PDA underlay
+	// projection alpha blend never darkens world effects outside the PDA screen.
+	// Only the explicit PDA punch-hole (ZERO/ZERO) clears dst.a to 0.0; normal
+	// Porter-Duff alpha (ONE / ONE_MINUS_SRC_ALPHA) keeps opaque dst.a=1.0 while
+	// still allowing draws over the alpha=0 punch-hole to accumulate alpha.
+	if(isPdaPunchHole){
+		blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+		blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	}else if(gstate.vertexAlphaEnabled && gstate.srcBlend == BLENDZERO){
+		blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+		blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	}else if(gstate.vertexAlphaEnabled){
+		blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	}else{
+		blendAttachment.srcAlphaBlendFactor = alphaBlendFactor(gstate.srcBlend);
+		blendAttachment.dstAlphaBlendFactor = alphaBlendFactor(gstate.dstBlend);
+	}
 	blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
+	// Opaque world/im2d meshes (trees, fences, signs, buildings, sky quads) can
+	// carry tex.a < 1.0 without blending enabled; skip writing alpha on them in
+	// the main stereo pass so dst.a stays 1.0, while SHADER_IM3D (VR hands/laser)
+	// and SHADER_SKIN (outfit hands) still write alpha=1.0 over the PDA punch-hole.
+	const bool preserveOpaqueAlpha = !gstate.vertexAlphaEnabled &&
+		!monoPass && shader != SHADER_IM3D && shader != SHADER_SKIN;
 	blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-	                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	                                 VK_COLOR_COMPONENT_B_BIT |
+	                                 (preserveOpaqueAlpha ? 0u : VK_COLOR_COMPONENT_A_BIT);
 	// Dynamic vectors replace the pixel belonging to the nearest submitted
 	// surface; colour blending must never mix velocities from two objects.
 	blendAttachments[1].blendEnable = VK_FALSE;

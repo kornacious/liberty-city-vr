@@ -13,6 +13,14 @@ namespace vulkan {
 bool32 initPostFxTier(void);
 void destroyPostFxTier(void);
 void resetPostFxTierFrameState(void);
+// Pre-allocates PCVR Visual Tier render passes, pipelines, images, and updates
+// per-frame descriptor sets outside command buffer recording (called from beginFrame).
+void preparePostFxTierForFrame(uint32 frameIndex,
+                               bool32 needHalfDepth,
+                               bool32 needGtao,
+                               bool32 needBloom,
+                               VkImageView sceneDepthView,
+                               VkImageView sceneColourView);
 
 VkImageView getBloomFallbackView(void);
 VkImageView getGtaoFallbackView(void);

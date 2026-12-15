@@ -141,7 +141,8 @@ inline bool limits(const std::string &key, float &lo, float &hi) {
         return key == "DashSize" || key == "MapSize" || key == "StatusSize" || key == "ClockSize" ||
                key == "AmmoSize" || key == "RadioSize" || key == "SpeedometerSize";
     }
-    static const char *prefix[] = {"Wheel", "Dash", "Map", "Status", "Clock", "Ammo", "Radio", "Speedometer"};
+    static const char *prefix[] = {"Wheel", "Dash", "Map", "Status", "Clock", "Ammo", "Radio", "Speedometer",
+                                   "Handbrake", "Siren", "Door"};
     for (auto p : prefix) {
         std::string k = p;
         if (key == k + "Pitch" || key == k + "Yaw" || key == k + "Roll") {

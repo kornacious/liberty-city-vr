@@ -213,6 +213,7 @@ int GetQuestVehicleButtonFireDirection(CVehicle *vehicle);
 bool IsQuestVehicleForwardFireEnabled();
 void SetQuestVehicleForwardFireEnabled(bool enabled);
 void ApplyQuestVehicleButtonInput(CControllerState *state, bool blocked);
+void ApplyQuestPhysicalDoorPulseToPad(CControllerState *state);
 #endif
 bool IsVrRadioControlActive();
 bool ConsumeVrRadioChange();
@@ -256,9 +257,17 @@ struct QuestCabinVisuals
 	CVector sirenPos;
 	bool interiorDoorVisible;
 	bool interiorDoorNear;
+	bool interiorDoorArmed;
+	float interiorDoorPull;
 	CVector interiorDoorPos;
+	CVector intDoorRight;
+	CVector intDoorForward;
+	CVector intDoorUp;
 	bool exteriorDoorVisible;
 	bool exteriorDoorNear;
+	bool exteriorDoorArmed;
+	bool exteriorDoorRightSide;
+	float exteriorDoorPull;
 	CVector exteriorDoorPos;
 	CVector extRight;
 	CVector extForward;

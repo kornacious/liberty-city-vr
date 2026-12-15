@@ -26,6 +26,11 @@ void SetChannelCone(unsigned int channel, const float localDir[3],
 void PublishRtHeadOrientation(const float playQuat[4], long long timeNs = 0);
 // Snapshots the current RT head orientation as the base frame for the game-thread
 // listener update so the audio thread can apply exact head-turn deltas between ticks.
+// LatchListenerBaseOrientation captures the base orientation at the start of audio
+// servicing (clearing it when not in first-person XR view) and CommitListenerBaseOrientation
+// publishes it to the RT thread only after all channel 3D positions & HRTF filters update.
+void LatchListenerBaseOrientation(bool firstPerson);
+void CommitListenerBaseOrientation();
 void MarkListenerBaseOrientation();
 // Dynamic 5-ray acoustic reflection distances (+Y, -Y, -X, +X, +Z in metres)
 // driving the native stereo 4-line FDN room reverb bus.
@@ -39,5 +44,6 @@ void ConsumeSubBassHapticStereo(float *outLeft, float *outRight, float *outFreqH
 void SetDashboardRadio3DEnabled(bool enabled);
 bool IsDashboardRadio3DEnabled();
 void SetDashboardRadioBalance(float leftGain, float rightGain);
-void SetSpatialRadioPose(bool active, const float localPos[3], float occlusion, float distanceGain);
+void SetSpatialRadioPose(bool active, const float localPos[3], float occlusion, float distanceGain,
+                         const float localDashRight[3] = nullptr);
 }

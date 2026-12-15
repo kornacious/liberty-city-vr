@@ -380,7 +380,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  								vol = PED_COMMENT_VOLUME;
  							else
  								vol = PED_COMMENT_VOLUME_BEHIND_WALL;
-@@ -929,11 +983,71 @@ cAudioManager::AddReleasingSounds()
+@@ -929,11 +983,86 @@ cAudioManager::AddReleasingSounds()
  				sample.m_bStatic = FALSE;
  			}
  			memcpy(&m_sQueueSample, &sample, sizeof(tSound));
@@ -391,6 +391,40 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  }
  
 +#ifdef AUDIO_ANDROID
++static void
++UpdateQuestChannelCone(uint8 channel, const tSound &snd, const tAudioEntity *entities)
++{
++	if (snd.m_bIs2D) {
++		QuestAudio::SetChannelCone(channel, nil, 360.0f, 0.0f, 1.0f);
++		return;
++	}
++	CEntity *srcEnt = nil;
++	if (snd.m_nEntityIndex >= 0 && snd.m_nEntityIndex < NUM_AUDIOENTITIES &&
++	    entities[snd.m_nEntityIndex].m_bIsUsed &&
++	    entities[snd.m_nEntityIndex].m_nType == AUDIOTYPE_PHYSICAL)
++		srcEnt = static_cast<CEntity *>(entities[snd.m_nEntityIndex].m_pEntity);
++
++	float innerDeg = 360.0f, outerDeg = 0.0f, outerGain = 1.0f;
++	const uint32 sfx = snd.m_nSampleIndex;
++	if (sfx == SFX_POLICE_SIREN_SLOW || sfx == SFX_SIREN_FAST || sfx == SFX_AMBULANCE_SIREN_SLOW) {
++		innerDeg = 100.0f; outerDeg = 210.0f; outerGain = 0.58f;
++	} else if (sfx >= SFX_CAR_HORN_JEEP && sfx <= SFX_CAR_HORN_TRUCK) {
++		innerDeg = 90.0f; outerDeg = 190.0f; outerGain = 0.50f;
++	} else if (sfx >= SAMPLEBANK_PED_START && sfx <= SAMPLEBANK_PED_END) {
++		innerDeg = 110.0f; outerDeg = 230.0f; outerGain = 0.62f;
++	}
++	if (srcEnt != nil && outerDeg > 0.0f) {
++		CVector p0, p1;
++		QuestAudio::TranslateEntity(snd.m_vecPos, p0);
++		QuestAudio::TranslateEntity(snd.m_vecPos + srcEnt->GetForward(), p1);
++		const CVector localDir = p1 - p0;
++		const float dir[3] = { localDir.x, localDir.y, localDir.z };
++		QuestAudio::SetChannelCone(channel, dir, innerDeg, outerDeg, outerGain);
++	} else {
++		QuestAudio::SetChannelCone(channel, nil, 360.0f, 0.0f, 1.0f);
++	}
++}
++
 +static void
 +UpdateQuestChannelAcoustics(uint8 channel, const tSound &snd, const tAudioEntity *entities)
 +{
@@ -427,33 +461,14 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
 +		}
 +	}
 +	QuestAudio::SetChannelOcclusion(channel, occ);
-+
-+	float innerDeg = 360.0f, outerDeg = 0.0f, outerGain = 1.0f;
-+	const uint32 sfx = snd.m_nSampleIndex;
-+	if (sfx == SFX_POLICE_SIREN_SLOW || sfx == SFX_SIREN_FAST || sfx == SFX_AMBULANCE_SIREN_SLOW) {
-+		innerDeg = 100.0f; outerDeg = 210.0f; outerGain = 0.58f;
-+	} else if (sfx >= SFX_CAR_HORN_JEEP && sfx <= SFX_CAR_HORN_TRUCK) {
-+		innerDeg = 90.0f; outerDeg = 190.0f; outerGain = 0.50f;
-+	} else if (sfx >= SAMPLEBANK_PED_START && sfx <= SAMPLEBANK_PED_END) {
-+		innerDeg = 110.0f; outerDeg = 230.0f; outerGain = 0.62f;
-+	}
-+	if (srcEnt != nil && outerDeg > 0.0f) {
-+		CVector p0, p1;
-+		QuestAudio::TranslateEntity(snd.m_vecPos, p0);
-+		QuestAudio::TranslateEntity(snd.m_vecPos + srcEnt->GetForward(), p1);
-+		const CVector localDir = p1 - p0;
-+		const float dir[3] = { localDir.x, localDir.y, localDir.z };
-+		QuestAudio::SetChannelCone(channel, dir, innerDeg, outerDeg, outerGain);
-+	} else {
-+		QuestAudio::SetChannelCone(channel, nil, 360.0f, 0.0f, 1.0f);
-+	}
++	UpdateQuestChannelCone(channel, snd, entities);
 +}
 +#endif
 +
  void
  cAudioManager::ProcessActiveQueues()
  {
-@@ -1100,6 +1214,10 @@ cAudioManager::ProcessActiveQueues()
+@@ -1100,6 +1229,10 @@ cAudioManager::ProcessActiveQueues()
  #else
  						if (SampleManager.InitialiseChannel(j, m_asActiveSamples[j].m_nSampleIndex, m_asActiveSamples[j].m_nBankIndex)) {
  #endif
@@ -464,13 +479,20 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  #ifdef USE_TIME_SCALE_FOR_AUDIO
  							SampleManager.SetChannelFrequency(j, m_asActiveSamples[j].m_nFrequency * timeScale);
  #else
-@@ -1153,5 +1271,26 @@ cAudioManager::ProcessActiveQueues()
+@@ -1153,5 +1286,34 @@ cAudioManager::ProcessActiveQueues()
  	}
  #endif
  
 +#ifdef AUDIO_ANDROID
 +	{
-+		// Budgeted round-robin acoustic occlusion & directional cone refresh
++		// Keep directional cones synchronized with this tick's listener frame (cheap, no raycasts).
++		for (uint8 i = 0; i < m_nActiveSamples; ++i) {
++			const tSound &active = m_asActiveSamples[i];
++			if (active.m_nSampleIndex == NO_SAMPLE || !active.m_bIsBeingPlayed || active.m_bIs2D)
++				continue;
++			UpdateQuestChannelCone(i, active, m_asAudioEntities);
++		}
++		// Budgeted round-robin acoustic occlusion raycast refresh
 +		// (up to 5 active 3D voices/frame, advancing cursor by actual slots visited).
 +		static uint8 sOcclusionCursor = 0;
 +		int checks = 0;
@@ -486,6 +508,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
 +		}
 +		if (m_nActiveSamples > 0)
 +			sOcclusionCursor = (sOcclusionCursor + visited) % m_nActiveSamples;
++		QuestAudio::CommitListenerBaseOrientation();
 +	}
 +#endif
 +

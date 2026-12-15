@@ -176,6 +176,8 @@ struct State
 	bool userPresenceSupported = false;
 	bool userPresent = true;
 	bool hasViveFocus3Ext = false;
+	bool hasGenericControllerExt = false;
+	char systemName[XR_MAX_SYSTEM_NAME_SIZE] = {};
 	uint32_t maxLayerCount = 8;
 
 	// Pose late-latching state (updated per immersive frame).
@@ -250,8 +252,12 @@ struct State
 	uint32_t depthLayerHeight = 0;
 	VkFormat depthLayerFormat = VK_FORMAT_UNDEFINED;
 	XrSwapchain depthLayerSwapchain = XR_NULL_HANDLE;
+	std::vector<VkImage> depthLayerImages;
 	std::vector<VkImageView> depthLayerViews;
+	bool depthLayerSupportsTransferDst = false;
 	VkImageView currentDepthLayerView = VK_NULL_HANDLE;
+	VkImage currentDepthLayerImage = VK_NULL_HANDLE;
+	bool currentDepthLayerTransferDst = false;
 	bool hasPalmPoseExt = false;
 	bool palmPoseSupported = false;
 	bool hasHapticPcmExt = false;
@@ -270,7 +276,9 @@ struct State
 	XrSwapchain spaceWarpMotionSwapchain = XR_NULL_HANDLE;
 	XrSwapchain spaceWarpDepthSwapchain = XR_NULL_HANDLE;
 	std::vector<VkImageView> spaceWarpMotionViews;
+	std::vector<VkImage> spaceWarpDepthImages;
 	std::vector<VkImageView> spaceWarpDepthViews;
+	bool spaceWarpDepthSupportsTransferDst = false;
 	VkImageView currentSpaceWarpMotionView = VK_NULL_HANDLE;
 	VkImageView currentSpaceWarpDepthView = VK_NULL_HANDLE;
 	uint32_t queueFamily = 0;

@@ -162,7 +162,9 @@ void setDepthLayerEnabled(bool enabled);
 bool getDepthLayerEnabled(void);
 bool isDepthLayerSupported(void);
 bool getCurrentDepthLayerTarget(VkImageView *depthView, unsigned int *width,
-                                unsigned int *height, VkFormat *depthFormat);
+                                unsigned int *height, VkFormat *depthFormat,
+                                VkImage *depthImageOut = nullptr,
+                                bool *supportsTransferDstOut = nullptr);
 void notifyDepthLayerRecorded(bool recorded);
 
 // Experimental Application SpaceWarp (XR_FB_space_warp).

@@ -552,9 +552,9 @@ FindHolsterPoint(int slot, int copy = -1)
 		   (copy < 0 || !DualWieldSlot(slot) || HolsterCopy(point) == copy))
 			return point;
 	if(slot == WEAPONSLOT_SNIPER){
-		if(!OculusVR::IsVrWeaponSlotOwned(WEAPONSLOT_RIFLE))
+		if(!OculusVR::IsVrWeaponSlotOwned(gHolsterPointSlot[HOLSTER_BACK_LEFT]))
 			return HOLSTER_BACK_LEFT;
-		if(!OculusVR::IsVrWeaponSlotOwned(WEAPONSLOT_HEAVY))
+		if(!OculusVR::IsVrWeaponSlotOwned(gHolsterPointSlot[HOLSTER_BACK_RIGHT]))
 			return HOLSTER_BACK_RIGHT;
 		return HOLSTER_BACK_LEFT;
 	}
@@ -842,7 +842,7 @@ BuildHolsterMatrix(int slot, CMatrix *matrix, int copy = -1)
 	if(point < 0)
 		return false;
 	static const float lateral[HOLSTER_POINT_COUNT] = {
-		-0.27f, 0.27f, -0.21f, 0.21f, 0.0f, 0.24f, -0.24f
+		-0.27f, 0.27f, -0.21f, 0.21f, 0.0f, -0.24f, 0.24f
 	};
 	static const float vertical[HOLSTER_POINT_COUNT] = {
 		-0.58f, -0.58f, -0.30f, -0.30f, -0.36f, -0.14f, -0.14f
@@ -878,8 +878,10 @@ GetSupportModelAxes(int weaponType, const WeaponCalibration &calibration,
 		*top = model.GetRight()*-0.953717f-model.GetUp()*0.300706f;
 	}else if(weaponType == WEAPONTYPE_BASEBALLBAT){
 		// Baseball bat shaft runs along model +Z (MeleeModelTip z = 0.680).
+		// Choose top = -model.GetRight() so lateral = +model.GetForward() (+W_right)
+		// and visualForward = -top = +model.GetRight() (+W_fwd, knuckles forward).
 		*barrel = model.GetUp();
-		*top = model.GetForward();
+		*top = model.GetRight() * -1.0f;
 	}
 }
 
@@ -961,7 +963,7 @@ BuildTwoHandRotation(int primary, int weaponType, CVector *pivot,
 		return false;
 	expected.Normalise();
 	actual.Normalise();
-	if(androidgame::VrVirtualStockEnabled()){
+	if(androidgame::VrVirtualStockEnabled() && weaponType != WEAPONTYPE_BASEBALLBAT){
 		CVector bodyOrigin, bodyRight, bodyUp, bodyForward;
 		if(GetBodyFrame(&bodyOrigin, &bodyRight, &bodyUp, &bodyForward)){
 			const float sideSign = (primary == 1) ? 1.0f : -1.0f;
@@ -2489,6 +2491,9 @@ ApplyTouchInput(CControllerState *state)
 		if(gHeldSlot[1] >= 0 || IsSupportHand(1) ||
 		   IsAuxiliaryHandReserved(1) || padMode == 3)
 			state->RightShoulder1 = 0;
+		// Re-apply physical exterior car door pull pulse AFTER VrApplyPadBindings
+		// so pulling a car door handle on foot is not wiped before CPad reads it.
+		ApplyQuestPhysicalDoorPulseToPad(state);
 	}
 	if(weaponCycleLeft || weaponCycleRight){
 		state->RightStickX = 0;
@@ -3322,7 +3327,7 @@ GetQuestRawTrackedHandAimMatrix(int hand, CMatrix *matrix)
 static bool
 ApplyTwoHandVisualHandLock(int hand, CMatrix *handMatrix,
 	CVector *aimOrigin, CVector *aimDirection, float *grip, float *trigger,
-	bool useCurrentWeaponSocket = false)
+	bool useCurrentWeaponSocket = false, bool isBodyIkBasis = false)
 {
 	if(hand < 0 || hand >= VR_HAND_COUNT)
 		return false;
@@ -3406,6 +3411,78 @@ ApplyTwoHandVisualHandLock(int hand, CMatrix *handMatrix,
 			weaponForward = top*-1.0f;
 		}
 	}
+	if(weaponType == WEAPONTYPE_BASEBALLBAT){
+		// Both hands grip a baseball bat cylindrically along the same shaft
+		// (thumbs toward the barrel, pinkies toward the knob, knuckles aligned
+		// forward). weaponRight is the bat shaft (+knob->barrel) and
+		// weaponForward is the primary hand's knuckle-forward direction.
+		CVector batShaft = weaponRight;
+		CVector batForward = weaponForward;
+		if(batShaft.MagnitudeSqr() < 0.0001f ||
+		   batForward.MagnitudeSqr() < 0.0001f)
+			return false;
+		batShaft.Normalise();
+		batForward -= batShaft*DotProduct(batForward, batShaft);
+		if(batForward.MagnitudeSqr() < 0.0001f)
+			return false;
+		batForward.Normalise();
+		CVector batRight = CrossProduct(batForward, batShaft);
+		if(batRight.MagnitudeSqr() < 0.0001f)
+			return false;
+		batRight.Normalise();
+		const float rotationX = DEGTORAD((float)(calibration ?
+			calibration->supportRotationX : 0)/WEAPON_VALUE_SCALE);
+		const float rotationY = DEGTORAD((float)(calibration ?
+			calibration->supportRotationY : 0)/WEAPON_VALUE_SCALE);
+		const float rotationZ = DEGTORAD((float)(calibration ?
+			calibration->supportRotationZ : 0)/WEAPON_VALUE_SCALE);
+		if(rotationX != 0.0f){
+			batRight = RotateAroundAxis(batRight, batShaft, rotationX);
+			batForward = RotateAroundAxis(batForward, batShaft, rotationX);
+		}
+		if(rotationY != 0.0f){
+			batShaft = RotateAroundAxis(batShaft, batRight, rotationY);
+			batForward = RotateAroundAxis(batForward, batRight, rotationY);
+		}
+		if(rotationZ != 0.0f){
+			batShaft = RotateAroundAxis(batShaft, batForward, rotationZ);
+			batRight = RotateAroundAxis(batRight, batForward, rotationZ);
+		}
+		batForward.Normalise();
+		batShaft -= batForward*DotProduct(batShaft, batForward);
+		if(batShaft.MagnitudeSqr() < 0.0001f)
+			return false;
+		batShaft.Normalise();
+		batRight = CrossProduct(batForward, batShaft);
+		batRight.Normalise();
+		if(handMatrix){
+			if(isBodyIkBasis){
+				// VrBodyIK presentation basis matches GetFloatingHandPresentationPose:
+				// Right = shaft/thumb-up, Up = world-right (RenderVrTrackedHand flips
+				// Up for left hand), Forward = wrist->knuckles.
+				handMatrix->GetRight() = batShaft;
+				handMatrix->GetUp() = batRight;
+				handMatrix->GetForward() = batForward;
+			}else{
+				// Floating-hand grip matrix convention unpacked by RenderVrTrackedHand:
+				// up = GetRight() * (hand==1 ? +1 : -1), forward = aimDirection = GetUp(),
+				// right = Cross(up, forward) aligned with GetForward().
+				handMatrix->GetRight() = batRight;
+				handMatrix->GetUp() = batForward;
+				handMatrix->GetForward() = batShaft;
+			}
+			handMatrix->GetPosition() = lockedSocket;
+		}
+		if(aimOrigin)
+			*aimOrigin = lockedSocket;
+		if(aimDirection)
+			*aimDirection = batForward;
+		if(grip)
+			*grip = 1.0f;
+		if(trigger)
+			*trigger = 1.0f;
+		return true;
+	}
 	if(!BuildCanonicalSupportFrame(weaponForward, weaponUp,
 	   &weaponRight, &weaponUp, &weaponForward))
 		return false;
@@ -3465,9 +3542,9 @@ ApplyTwoHandVisualHandLock(int hand, CMatrix *handMatrix,
 	if(aimDirection)
 		*aimDirection = handForward;
 	if(grip)
-		*grip = gripType == SUPPORT_GRIP_FROM_BELOW ? 0.55f : 1.0f;
+		*grip = (weaponType == WEAPONTYPE_BASEBALLBAT || gripType != SUPPORT_GRIP_FROM_BELOW) ? 1.0f : 0.55f;
 	if(trigger)
-		*trigger = gripType == SUPPORT_GRIP_FROM_BELOW ? 0.65f : 1.0f;
+		*trigger = (weaponType == WEAPONTYPE_BASEBALLBAT || gripType != SUPPORT_GRIP_FROM_BELOW) ? 1.0f : 0.65f;
 	return true;
 }
 
@@ -3503,7 +3580,7 @@ ApplyTrackedWeaponSupportHandLock(int hand, CMatrix *handMatrix,
 
 	return ApplyTwoHandVisualHandLock(
 		hand, handMatrix, nil, nil, nil, nil,
-		useCurrentWeaponSocket);
+		useCurrentWeaponSocket, true);
 }
 
 bool

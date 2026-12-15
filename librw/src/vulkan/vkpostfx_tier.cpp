@@ -82,6 +82,7 @@ struct TierState {
 	VkPipeline depthResolveMsaaPipe = VK_NULL_HANDLE;
 	ImageSlot halfDepth[NUM_FRAME_CONTEXTS];
 	VkDescriptorSet depthSrcSet[NUM_FRAME_CONTEXTS] = {};
+	VkImageView boundDepthSrcView[NUM_FRAME_CONTEXTS] = {};
 	bool32 halfDepthValid[NUM_FRAME_CONTEXTS] = {};
 
 	// Half-res GTAO + bilateral blur.
@@ -96,6 +97,9 @@ struct TierState {
 	ImageSlot gtaoBlur;
 	VkDescriptorSet gtaoInputSet[NUM_FRAME_CONTEXTS] = {};
 	VkDescriptorSet gtaoBlurSet[NUM_FRAME_CONTEXTS] = {};
+	VkImageView boundGtaoInputView[NUM_FRAME_CONTEXTS] = {};
+	VkImageView boundGtaoBlurRawView[NUM_FRAME_CONTEXTS] = {};
+	VkImageView boundGtaoBlurDepthView[NUM_FRAME_CONTEXTS] = {};
 	bool32 gtaoRecordedThisFrame = 0;
 
 	// 5-mip Dual-Filter Kawase HDR Bloom Pyramid.
@@ -110,6 +114,7 @@ struct TierState {
 	ImageSlot bloomMips[kBloomMipCount];
 	VkFramebuffer bloomUpFb[kBloomMipCount] = {};
 	VkDescriptorSet bloomSceneSet[NUM_FRAME_CONTEXTS] = {};
+	VkImageView boundBloomSceneView[NUM_FRAME_CONTEXTS] = {};
 	VkDescriptorSet bloomMipSet[kBloomMipCount] = {};
 	bool32 bloomRecordedThisFrame = 0;
 };
@@ -238,10 +243,12 @@ createMultiviewColorPass(VkFormat fmt, VkAttachmentLoadOp loadOp,
 	mv.sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
 	mv.subpassCount = 1;
 	mv.pViewMasks = &mask;
+	mv.correlationMaskCount = 1;
+	mv.pCorrelationMasks = &mask;
 
 	VkRenderPassCreateInfo rpi = {};
 	rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-	rpi.pNext = &mv;
+	rpi.pNext = gvk.viewCount > 1 ? &mv : nil;
 	rpi.attachmentCount = 1;
 	rpi.pAttachments = &att;
 	rpi.subpassCount = 1;
@@ -443,11 +450,16 @@ ensureDepthTierResources(uint32 srcW, uint32 srcH)
 		}
 	}
 
+	if(gTier.depthTierReady)
+		vkDeviceWaitIdle(gvk.device);
 	const uint32 hw = srcW > 1 ? (srcW / 2u) : 1u;
 	const uint32 hh = srcH > 1 ? (srcH / 2u) : 1u;
 	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; ++i){
 		destroyImageSlot(gTier.halfDepth[i]);
 		gTier.halfDepthValid[i] = 0;
+		gTier.boundDepthSrcView[i] = VK_NULL_HANDLE;
+		gTier.boundGtaoInputView[i] = VK_NULL_HANDLE;
+		gTier.boundGtaoBlurDepthView[i] = VK_NULL_HANDLE;
 		if(!createArrayImage(gTier.halfDepth[i], hw, hh, VK_FORMAT_R32_SFLOAT,
 		                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 		                     gTier.depthResolvePass)){
@@ -518,8 +530,12 @@ ensureGtaoResources(uint32 hw, uint32 hh)
 		}
 	}
 
+	if(gTier.gtaoReady)
+		vkDeviceWaitIdle(gvk.device);
 	destroyImageSlot(gTier.gtaoRaw);
 	destroyImageSlot(gTier.gtaoBlur);
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; ++i)
+		gTier.boundGtaoBlurRawView[i] = VK_NULL_HANDLE;
 	if(!createArrayImage(gTier.gtaoRaw, hw, hh, VK_FORMAT_R8_UNORM,
 	                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 	                     gTier.gtaoPass) ||
@@ -586,8 +602,12 @@ ensureBloomResources(uint32 srcW, uint32 srcH)
 		}
 	}
 
+	if(gTier.bloomReady)
+		vkDeviceWaitIdle(gvk.device);
 	uint32 mw = srcW > 1 ? (srcW / 2u) : 1u;
 	uint32 mh = srcH > 1 ? (srcH / 2u) : 1u;
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; ++i)
+		gTier.boundBloomSceneView[i] = VK_NULL_HANDLE;
 	for(uint32 m = 0; m < kBloomMipCount; ++m){
 		if(gTier.bloomUpFb[m]){
 			vkDestroyFramebuffer(gvk.device, gTier.bloomUpFb[m], nil);
@@ -737,6 +757,64 @@ resetPostFxTierFrameState(void)
 	gTier.bloomRecordedThisFrame = 0;
 }
 
+void
+preparePostFxTierForFrame(uint32 frameIndex,
+                          bool32 needHalfDepth,
+                          bool32 needGtao,
+                          bool32 needBloom,
+                          VkImageView sceneDepthView,
+                          VkImageView sceneColourView)
+{
+	if(!gTier.fallbacksReady || gvk.sceneWidth < 8 || gvk.sceneHeight < 8)
+		return;
+	const uint32 idx = frameIndex % NUM_FRAME_CONTEXTS;
+	if(needHalfDepth && sceneDepthView != VK_NULL_HANDLE){
+		if(ensureDepthTierResources(gvk.sceneWidth, gvk.sceneHeight)){
+			if(gTier.boundDepthSrcView[idx] != sceneDepthView){
+				updateOneTexSet(gTier.depthSrcSet[idx], gTier.nearestSampler, sceneDepthView,
+				                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+				gTier.boundDepthSrcView[idx] = sceneDepthView;
+			}
+			if(needGtao){
+				const ImageSlot &hd = gTier.halfDepth[idx];
+				if(ensureGtaoResources(hd.width, hd.height)){
+					if(gTier.boundGtaoInputView[idx] != hd.view){
+						updateOneTexSet(gTier.gtaoInputSet[idx], gTier.nearestSampler, hd.view);
+						gTier.boundGtaoInputView[idx] = hd.view;
+					}
+					if(gTier.boundGtaoBlurRawView[idx] != gTier.gtaoRaw.view ||
+					   gTier.boundGtaoBlurDepthView[idx] != hd.view){
+						VkDescriptorImageInfo imgs[2] = {
+							{ gTier.linearSampler, gTier.gtaoRaw.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+							{ gTier.nearestSampler, hd.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+						};
+						VkWriteDescriptorSet writes[2] = {};
+						for(uint32 i = 0; i < 2; ++i){
+							writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+							writes[i].dstSet = gTier.gtaoBlurSet[idx];
+							writes[i].dstBinding = i;
+							writes[i].descriptorCount = 1;
+							writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+							writes[i].pImageInfo = &imgs[i];
+						}
+						vkUpdateDescriptorSets(gvk.device, 2, writes, 0, nil);
+						gTier.boundGtaoBlurRawView[idx] = gTier.gtaoRaw.view;
+						gTier.boundGtaoBlurDepthView[idx] = hd.view;
+					}
+				}
+			}
+		}
+	}
+	if(needBloom && sceneColourView != VK_NULL_HANDLE){
+		if(ensureBloomResources(gvk.sceneWidth, gvk.sceneHeight)){
+			if(gTier.boundBloomSceneView[idx] != sceneColourView){
+				updateOneTexSet(gTier.bloomSceneSet[idx], gTier.linearSampler, sceneColourView);
+				gTier.boundBloomSceneView[idx] = sceneColourView;
+			}
+		}
+	}
+}
+
 VkImageView getBloomFallbackView(void)    { return gTier.blackFallback.view; }
 VkImageView getGtaoFallbackView(void)     { return gTier.whiteFallback.view; }
 VkImageView getEnvDepthFallbackView(void) { return gTier.whiteFallback.view; }
@@ -761,15 +839,17 @@ recordHalfDepthResolve(VkCommandBuffer cmd, uint32 frameIndex,
 {
 	const uint32 idx = frameIndex % NUM_FRAME_CONTEXTS;
 	gTier.halfDepthValid[idx] = 0;
-	if(!gTier.fallbacksReady || sceneDepthView == VK_NULL_HANDLE || srcWidth < 4 || srcHeight < 4)
+	if(!gTier.fallbacksReady || !gTier.depthTierReady ||
+	   sceneDepthView == VK_NULL_HANDLE ||
+	   gTier.boundDepthSrcView[idx] != sceneDepthView ||
+	   srcWidth < 4 || srcHeight < 4)
 		return 0;
-	if(!ensureDepthTierResources(srcWidth, srcHeight))
-		return 0;
-
-	updateOneTexSet(gTier.depthSrcSet[idx], gTier.nearestSampler, sceneDepthView,
-	                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 
 	const ImageSlot &dst = gTier.halfDepth[idx];
+	if(dst.fb == VK_NULL_HANDLE)
+		return 0;
+	const uint32 clampedW = srcWidth <= gvk.sceneWidth ? srcWidth : gvk.sceneWidth;
+	const uint32 clampedH = srcHeight <= gvk.sceneHeight ? srcHeight : gvk.sceneHeight;
 	VkRenderPassBeginInfo rp = {};
 	rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	rp.renderPass = gTier.depthResolvePass;
@@ -787,7 +867,7 @@ recordHalfDepthResolve(VkCommandBuffer cmd, uint32 frameIndex,
 	                        gTier.depthResolveLayout, 0, 1, &gTier.depthSrcSet[idx], 0, nil);
 	const float32 push[4] = {
 		1.0f / (float32)dst.width, 1.0f / (float32)dst.height,
-		(float32)srcWidth, (float32)srcHeight
+		(float32)clampedW, (float32)clampedH
 	};
 	vkCmdPushConstants(cmd, gTier.depthResolveLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
 	                   0, sizeof(push), push);
@@ -804,29 +884,14 @@ recordGtaoPasses(VkCommandBuffer cmd, uint32 frameIndex,
 {
 	gTier.gtaoRecordedThisFrame = 0;
 	const uint32 idx = frameIndex % NUM_FRAME_CONTEXTS;
-	if(!gTier.depthTierReady || !gTier.halfDepthValid[idx])
+	if(!gTier.depthTierReady || !gTier.halfDepthValid[idx] || !gTier.gtaoReady)
 		return 0;
 	const ImageSlot &hd = gTier.halfDepth[idx];
-	if(!ensureGtaoResources(hd.width, hd.height))
+	if(gTier.gtaoRaw.fb == VK_NULL_HANDLE || gTier.gtaoBlur.fb == VK_NULL_HANDLE ||
+	   gTier.boundGtaoInputView[idx] != hd.view ||
+	   gTier.boundGtaoBlurRawView[idx] != gTier.gtaoRaw.view ||
+	   gTier.boundGtaoBlurDepthView[idx] != hd.view)
 		return 0;
-
-	updateOneTexSet(gTier.gtaoInputSet[idx], gTier.nearestSampler, hd.view);
-	{
-		VkDescriptorImageInfo imgs[2] = {
-			{ gTier.linearSampler, gTier.gtaoRaw.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-			{ gTier.nearestSampler, hd.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-		};
-		VkWriteDescriptorSet writes[2] = {};
-		for(uint32 i = 0; i < 2; ++i){
-			writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[i].dstSet = gTier.gtaoBlurSet[idx];
-			writes[i].dstBinding = i;
-			writes[i].descriptorCount = 1;
-			writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			writes[i].pImageInfo = &imgs[i];
-		}
-		vkUpdateDescriptorSets(gvk.device, 2, writes, 0, nil);
-	}
 
 	GtaoPushData gtaoPush = {};
 	gtaoPush.params[0] = 1.0f / (float32)hd.width;
@@ -908,16 +973,15 @@ recordBloomPyramid(VkCommandBuffer cmd, uint32 frameIndex,
                    uint32 srcWidth, uint32 srcHeight)
 {
 	gTier.bloomRecordedThisFrame = 0;
-	if(!gTier.fallbacksReady || sceneColourView == VK_NULL_HANDLE || srcWidth < 8 || srcHeight < 8)
-		return 0;
-	if(!ensureBloomResources(srcWidth, srcHeight))
-		return 0;
-
 	const uint32 idx = frameIndex % NUM_FRAME_CONTEXTS;
-	updateOneTexSet(gTier.bloomSceneSet[idx], gTier.linearSampler, sceneColourView);
+	if(!gTier.fallbacksReady || !gTier.bloomReady ||
+	   sceneColourView == VK_NULL_HANDLE ||
+	   gTier.boundBloomSceneView[idx] != sceneColourView ||
+	   srcWidth < 8 || srcHeight < 8)
+		return 0;
 
 	// Downsample 5 mips (mip 0 applies Karis average + soft-knee threshold).
-	uint32 prevW = srcWidth, prevH = srcHeight;
+	uint32 prevW = gvk.sceneWidth, prevH = gvk.sceneHeight;
 	for(uint32 m = 0; m < kBloomMipCount; ++m){
 		const ImageSlot &dst = gTier.bloomMips[m];
 		VkRenderPassBeginInfo rp = {};
@@ -937,7 +1001,7 @@ recordBloomPyramid(VkCommandBuffer cmd, uint32 frameIndex,
 		                        gTier.bloomLayout, 0, 1, &srcSet, 0, nil);
 		const float32 push[4] = {
 			1.0f / (float32)prevW, 1.0f / (float32)prevH,
-			1.0f, // HDR threshold
+			1.05f, // HDR threshold above SDR diffuse white
 			(m == 0) ? 1.0f : 0.0f
 		};
 		vkCmdPushConstants(cmd, gTier.bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -968,7 +1032,7 @@ recordBloomPyramid(VkCommandBuffer cmd, uint32 frameIndex,
 		                        gTier.bloomLayout, 0, 1, &srcSet, 0, nil);
 		const float32 push[4] = {
 			1.0f / (float32)dst.width, 1.0f / (float32)dst.height,
-			1.25f, 0.0f
+			1.25f, 0.55f // per-mip decay prevents 5x milky buildup
 		};
 		vkCmdPushConstants(cmd, gTier.bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
 		                   0, sizeof(push), push);

@@ -183,7 +183,11 @@ struct RtChannel {
 
 struct SpatialRadioSnapshot {
 	bool active = false;
+	bool hasDashRight = false;
+	bool baseQuatValid = false;
 	float pos[3] = { 0.0f, 0.7f, -0.25f };
+	float dashRight[3] = { -1.0f, 0.0f, 0.0f }; // Listener-local dashboard right axis
+	float baseQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f }; // Head quat when pos was computed
 	float occlusion = 0.0f;
 	float distGain = 1.0f;
 };
@@ -203,7 +207,26 @@ static QuestAudioDsp::StereoFdnReverb gRoomReverb;
 static QuestAudioDsp::SubBassHapticDetector gSubBassHaptic;
 static float gRtBaseHeadQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 static bool gRtBaseHeadValid = false;
+static bool gRtHeadTurnActive = false;
+static QuestAudioRt::AtomicPoseRing::Snapshot gRtLastLivePose{};
+static bool gRtHasLivePose = false;
+static SpatialRadioSnapshot gRtLastRadioSnap{};
+static bool gRtHasRadioSnap = false;
+static bool gRtRadioExterior = false;
 static float gSfxDialogueDuckGain = 1.0f;
+
+// Game-thread latched base head orientation (committed after ProcessActiveQueues).
+static float gGamePendingBaseQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+static bool gGamePendingBaseValid = false;
+static float gGameListenerBaseQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+static bool gGameListenerBaseValid = false;
+// 3-sample rolling median history per reverb ray direction to reject single-frame
+// streetlamp/tree/sign spikes without lagging real tunnels or interiors.
+static float gReverbProbeHistory[5][3] = {
+	{ 50.0f, 50.0f, 50.0f }, { 50.0f, 50.0f, 50.0f }, { 50.0f, 50.0f, 50.0f },
+	{ 50.0f, 50.0f, 50.0f }, { 50.0f, 50.0f, 50.0f }
+};
+static int gReverbProbeHistIdx = 0;
 
 // Audio-thread-only 2-channel KEMAR HRTF spatial car radio state.
 static QuestHrtf::History gRadioHrtfL;
@@ -303,6 +326,8 @@ applyCmdToRt(const VoiceCmd &cmd)
 		gRtBaseHeadQuat[2] = cmd.f2;
 		gRtBaseHeadQuat[3] = cmd.f3;
 		gRtBaseHeadValid = (cmd.flag != 0);
+		if(!gRtBaseHeadValid)
+			gRtHeadTurnActive = false;
 		for(size_t i = 0; i < kTotalChannels; ++i)
 			gRtChannels[i].rtLiveValid = false;
 		return;
@@ -456,16 +481,33 @@ mixBlock(int32_t *mix, int32_t numFrames)
 	}
 
 	// 3. Read latest OpenXR head orientation from wait-free pose ring (~2-4 ms latency).
-	QuestAudioRt::AtomicPoseRing::Snapshot livePose;
+	//    Cache the last valid snapshot on seqlock contention so voices never snap back
+	//    to stale base filters for a single burst, and apply hysteresis (~2.3 deg engage /
+	//    ~1.0 deg disengage) to prevent threshold chatter.
+	QuestAudioRt::AtomicPoseRing::Snapshot livePose{};
+	if(gRtHeadPose.Read(livePose)){
+		gRtLastLivePose = livePose;
+		gRtHasLivePose = true;
+	}else if(gRtHasLivePose){
+		livePose = gRtLastLivePose;
+	}
 	bool headTurnDeltaActive = false;
-	if(gRtBaseHeadValid && gRtHeadPose.Read(livePose)){
+	if(gRtBaseHeadValid && gRtHasLivePose){
 		const float dot = std::fabs(
 			gRtBaseHeadQuat[0] * livePose.quat[0] +
 			gRtBaseHeadQuat[1] * livePose.quat[1] +
 			gRtBaseHeadQuat[2] * livePose.quat[2] +
 			gRtBaseHeadQuat[3] * livePose.quat[3]);
-		// Trigger RT HRIR re-rotation whenever head turned > ~2.0 deg since last game tick.
-		headTurnDeltaActive = (dot < 0.99985f);
+		if(gRtHeadTurnActive){
+			if(dot > 0.99996f)
+				gRtHeadTurnActive = false;
+		}else{
+			if(dot < 0.99980f)
+				gRtHeadTurnActive = true;
+		}
+		headTurnDeltaActive = gRtHeadTurnActive;
+	}else{
+		gRtHeadTurnActive = false;
 	}
 	int rtHrtfBuildsThisBurst = 0;
 
@@ -486,8 +528,8 @@ mixBlock(int32_t *mix, int32_t numFrames)
 	}
 	gSfxDialogueDuckGain = curDuck;
 
-	const float gainGlideAlpha = QuestAudioRt::PerSampleAlpha(0.012f, float(gOutputRate));
-	const float lpfGlideAlpha  = QuestAudioRt::PerSampleAlpha(0.015f, float(gOutputRate));
+	const float gainGlideAlpha = QuestAudioRt::PerSampleAlpha(0.016f, float(gOutputRate));
+	const float lpfGlideAlpha  = QuestAudioRt::PerSampleAlpha(0.045f, float(gOutputRate));
 
 	// Reverb stereo send buffer (audio-thread-only static to stay off the RT stack).
 	static float gReverbSendL[1024];
@@ -513,7 +555,7 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			const QuestHrtf::FilterCacheKey rtKey =
 				QuestHrtf::MakeFilterCacheKey(effPos[0], effPos[1], effPos[2], true);
 			if(!channel.rtLiveValid || channel.rtLiveKey != rtKey){
-				if(rtHrtfBuildsThisBurst < 4){
+				if(rtHrtfBuildsThisBurst < 16){
 					QuestHrtf::Build(channel.rtLiveFilter, effPos[0], effPos[1], effPos[2], true, false);
 					channel.rtLiveFilter.version |= 0x80000000u;
 					channel.rtLiveKey = rtKey;
@@ -672,9 +714,17 @@ mixBlock(int32_t *mix, int32_t numFrames)
 
 	// 6. Mix unified native streams (both Android and Desktop!) — routing Slot 0
 	//    (car radio) through 2-channel KEMAR HRTF when 3D Spatial Radio is active.
+	//    Reuse the last valid snapshot on seqlock contention so radio never drops to
+	//    raw un-spatialized 2D audio for a burst.
 	SpatialRadioSnapshot radioSnap{};
+	if(readSpatialRadioRt(radioSnap)){
+		gRtLastRadioSnap = radioSnap;
+		gRtHasRadioSnap = true;
+	}else if(gRtHasRadioSnap){
+		radioSnap = gRtLastRadioSnap;
+	}
 	const bool spatialRadioWanted = gDashboardRadio3D.load(std::memory_order_relaxed) &&
-		readSpatialRadioRt(radioSnap) && radioSnap.active;
+		gRtHasRadioSnap && radioSnap.active;
 	static float gRadioL[1024];
 	static float gRadioR[1024];
 	int32_t radioFrames = 0;
@@ -686,25 +736,42 @@ mixBlock(int32_t *mix, int32_t numFrames)
 
 	if(spatialRadioWanted && radioFrames > 0){
 		float rPos[3] = { radioSnap.pos[0], radioSnap.pos[1], radioSnap.pos[2] };
-		if(headTurnDeltaActive)
-			QuestAudioRt::RotateListenerVectorByHeadDelta(rPos, gRtBaseHeadQuat, livePose.quat, rPos);
+		const float *radioBaseQuat = radioSnap.baseQuatValid ? radioSnap.baseQuat : gRtBaseHeadQuat;
+		const bool radioRotate = gRtHasLivePose && (radioSnap.baseQuatValid || gRtBaseHeadValid);
+		if(radioRotate){
+			const float rDot = std::fabs(
+				radioBaseQuat[0] * livePose.quat[0] +
+				radioBaseQuat[1] * livePose.quat[1] +
+				radioBaseQuat[2] * livePose.quat[2] +
+				radioBaseQuat[3] * livePose.quat[3]);
+			if(rDot < 0.99990f)
+				QuestAudioRt::RotateListenerVectorByHeadDelta(rPos, radioBaseQuat, livePose.quat, rPos);
+		}
 		const float rDist = std::sqrt(rPos[0]*rPos[0] + rPos[1]*rPos[1] + rPos[2]*rPos[2]);
-		const bool exteriorMode = (radioSnap.occlusion >= 0.15f || rDist >= 2.2f);
+		if(gRtRadioExterior){
+			if(radioSnap.occlusion <= 0.10f && rDist <= 2.0f)
+				gRtRadioExterior = false;
+		}else{
+			if(radioSnap.occlusion >= 0.20f || rDist >= 2.6f)
+				gRtRadioExterior = true;
+		}
+		const bool exteriorMode = gRtRadioExterior;
 
-		// In-cabin: dual stereo dashboard speakers (+/-0.42 m in LEFT-positive X);
+		// In-cabin: dual stereo dashboard speakers locked to the vehicle dashboard axis;
 		// Exterior: single car emitter with cabin/door muffling + distance attenuation.
 		float posL[3] = { rPos[0], rPos[1], rPos[2] };
 		float posR[3] = { rPos[0], rPos[1], rPos[2] };
 		if(!exteriorMode){
-			// Offset perpendicular to forward (dashboard left/right speakers).
-			float offsetL[3] = { 0.42f, 0.0f, 0.0f };
-			float offsetR[3] = { -0.42f, 0.0f, 0.0f };
-			if(headTurnDeltaActive){
-				QuestAudioRt::RotateListenerVectorByHeadDelta(offsetL, gRtBaseHeadQuat, livePose.quat, offsetL);
-				QuestAudioRt::RotateListenerVectorByHeadDelta(offsetR, gRtBaseHeadQuat, livePose.quat, offsetR);
-			}
-			posL[0] += offsetL[0]; posL[1] += offsetL[1]; posL[2] += offsetL[2];
-			posR[0] += offsetR[0]; posR[1] += offsetR[1]; posR[2] += offsetR[2];
+			float dashRight[3] = {
+				radioSnap.hasDashRight ? radioSnap.dashRight[0] : -1.0f,
+				radioSnap.hasDashRight ? radioSnap.dashRight[1] : 0.0f,
+				radioSnap.hasDashRight ? radioSnap.dashRight[2] : 0.0f
+			};
+			if(radioRotate)
+				QuestAudioRt::RotateListenerVectorByHeadDelta(dashRight, radioBaseQuat, livePose.quat, dashRight);
+			// dashRight points toward passenger-right; left speaker is -dashRight * 0.42m.
+			posL[0] -= dashRight[0] * 0.42f; posL[1] -= dashRight[1] * 0.42f; posL[2] -= dashRight[2] * 0.42f;
+			posR[0] += dashRight[0] * 0.42f; posR[1] += dashRight[1] * 0.42f; posR[2] += dashRight[2] * 0.42f;
 		}
 
 		const QuestHrtf::FilterCacheKey kL = QuestHrtf::MakeFilterCacheKey(posL[0], posL[1], posL[2], true);
@@ -1053,28 +1120,82 @@ QuestAudio::PublishRtHeadOrientation(const float playQuat[4], long long timeNs)
 }
 
 void
-QuestAudio::MarkListenerBaseOrientation()
+QuestAudio::LatchListenerBaseOrientation(bool firstPerson)
 {
+	if(!firstPerson){
+		std::lock_guard<std::mutex> lock(gControlMutex);
+		gGamePendingBaseValid = false;
+		gGameListenerBaseValid = false;
+		VoiceCmd cmd{};
+		cmd.type = CmdType::SetBaseHeadQuat;
+		cmd.flag = 0u;
+		cmd.f3 = 1.0f;
+		pushVoiceCmd(cmd);
+		return;
+	}
 	QuestAudioRt::AtomicPoseRing::Snapshot snap;
 	if(!gRtHeadPose.Read(snap))
+		return;
+	std::lock_guard<std::mutex> lock(gControlMutex);
+	gGamePendingBaseQuat[0] = snap.quat[0];
+	gGamePendingBaseQuat[1] = snap.quat[1];
+	gGamePendingBaseQuat[2] = snap.quat[2];
+	gGamePendingBaseQuat[3] = snap.quat[3];
+	gGamePendingBaseValid = true;
+	gGameListenerBaseQuat[0] = snap.quat[0];
+	gGameListenerBaseQuat[1] = snap.quat[1];
+	gGameListenerBaseQuat[2] = snap.quat[2];
+	gGameListenerBaseQuat[3] = snap.quat[3];
+	gGameListenerBaseValid = true;
+}
+
+void
+QuestAudio::CommitListenerBaseOrientation()
+{
+	std::lock_guard<std::mutex> lock(gControlMutex);
+	if(!gGamePendingBaseValid)
 		return;
 	VoiceCmd cmd{};
 	cmd.type = CmdType::SetBaseHeadQuat;
 	cmd.flag = 1u;
-	cmd.f0 = snap.quat[0];
-	cmd.f1 = snap.quat[1];
-	cmd.f2 = snap.quat[2];
-	cmd.f3 = snap.quat[3];
-	std::lock_guard<std::mutex> lock(gControlMutex);
+	cmd.f0 = gGamePendingBaseQuat[0];
+	cmd.f1 = gGamePendingBaseQuat[1];
+	cmd.f2 = gGamePendingBaseQuat[2];
+	cmd.f3 = gGamePendingBaseQuat[3];
 	pushVoiceCmd(cmd);
+	gGamePendingBaseValid = false;
+}
+
+void
+QuestAudio::MarkListenerBaseOrientation()
+{
+	LatchListenerBaseOrientation(true);
+	CommitListenerBaseOrientation();
+}
+
+static inline float
+median3(float a, float b, float c)
+{
+	if(a > b) std::swap(a, b);
+	if(b > c) std::swap(b, c);
+	if(a > b) std::swap(a, b);
+	return b;
 }
 
 void
 QuestAudio::SetRoomReverbProbe(const float distances[5])
 {
 	if(!distances) return;
-	for(int i = 0; i < 5; ++i)
-		gReverbProbe[i].store(distances[i], std::memory_order_relaxed);
+	const int slot = gReverbProbeHistIdx % 3;
+	gReverbProbeHistIdx = (gReverbProbeHistIdx + 1) % 3;
+	for(int i = 0; i < 5; ++i){
+		gReverbProbeHistory[i][slot] = distances[i];
+		const float med = median3(
+			gReverbProbeHistory[i][0],
+			gReverbProbeHistory[i][1],
+			gReverbProbeHistory[i][2]);
+		gReverbProbe[i].store(med, std::memory_order_relaxed);
+	}
 	gReverbProbeVersion.fetch_add(1, std::memory_order_release);
 }
 
@@ -1131,7 +1252,8 @@ QuestAudio::SetDashboardRadioBalance(float leftGain, float rightGain)
 }
 
 void
-QuestAudio::SetSpatialRadioPose(bool active, const float localPos[3], float occlusion, float distanceGain)
+QuestAudio::SetSpatialRadioPose(bool active, const float localPos[3], float occlusion, float distanceGain,
+                                const float localDashRight[3])
 {
 	SpatialRadioSnapshot snap{};
 	snap.active = active && (localPos != nullptr) &&
@@ -1140,6 +1262,29 @@ QuestAudio::SetSpatialRadioPose(bool active, const float localPos[3], float occl
 		snap.pos[0] = localPos[0];
 		snap.pos[1] = localPos[1];
 		snap.pos[2] = localPos[2];
+		if(localDashRight != nullptr &&
+		   std::isfinite(localDashRight[0]) && std::isfinite(localDashRight[1]) && std::isfinite(localDashRight[2])){
+			const float len = std::sqrt(
+				localDashRight[0]*localDashRight[0] +
+				localDashRight[1]*localDashRight[1] +
+				localDashRight[2]*localDashRight[2]);
+			if(len > 1e-4f){
+				snap.dashRight[0] = localDashRight[0] / len;
+				snap.dashRight[1] = localDashRight[1] / len;
+				snap.dashRight[2] = localDashRight[2] / len;
+				snap.hasDashRight = true;
+			}
+		}
+		{
+			std::lock_guard<std::mutex> lock(gControlMutex);
+			if(gGameListenerBaseValid){
+				snap.baseQuat[0] = gGameListenerBaseQuat[0];
+				snap.baseQuat[1] = gGameListenerBaseQuat[1];
+				snap.baseQuat[2] = gGameListenerBaseQuat[2];
+				snap.baseQuat[3] = gGameListenerBaseQuat[3];
+				snap.baseQuatValid = true;
+			}
+		}
 		snap.occlusion = std::isfinite(occlusion) ? std::clamp(occlusion, 0.0f, 1.0f) : 0.0f;
 		snap.distGain = std::isfinite(distanceGain) ? std::clamp(distanceGain, 0.0f, 1.25f) : 1.0f;
 	}
@@ -1424,6 +1569,7 @@ cSampleManager::SetChannel3DPosition(uint32 channel, float x, float y, float z)
 	uint32_t prevVersion = 0;
 	QuestHrtf::FilterCacheKey nextKey;
 	bool needsBuild = true;
+	VoiceCmd posCmd{};
 	{
 		std::lock_guard<std::mutex> lock(gControlMutex);
 		GameChannelShadow &out = gShadow[channel];
@@ -1434,25 +1580,27 @@ cSampleManager::SetChannel3DPosition(uint32 channel, float x, float y, float z)
 		out.distanceGain = computeDistanceGain(x, y, z, out.minDistance, out.maxDistance);
 		out.pan = computePanFromPos(x, y, z);
 
-		VoiceCmd cmd{};
-		cmd.type = CmdType::SetPos;
-		cmd.channel = uint8_t(channel);
-		cmd.u0 = out.pan;
-		cmd.f0 = x;
-		cmd.f1 = y;
-		cmd.f2 = z;
-		cmd.f3 = out.distanceGain;
-		pushVoiceCmd(cmd);
+		posCmd.type = CmdType::SetPos;
+		posCmd.channel = uint8_t(channel);
+		posCmd.u0 = out.pan;
+		posCmd.f0 = x;
+		posCmd.f1 = y;
+		posCmd.f2 = z;
+		posCmd.f3 = out.distanceGain;
 
 		nextKey = QuestHrtf::MakeFilterCacheKey(x, y, z, spatial);
 		if(out.hrtfKeyValid && out.hrtfKey == nextKey){
 			needsBuild = false;
+			pushVoiceCmd(posCmd);
 		}else{
 			prevVersion = out.filterVersion;
 		}
 	}
 	if(!needsBuild)
 		return;
+	// Build and publish the new base HRTF filter BEFORE enqueuing SetPos so the
+	// RT audio thread never observes new channel coordinates paired with a stale
+	// previous-frame base filter.
 	QuestHrtf::Filter built;
 	built.version = prevVersion;
 	QuestHrtf::Build(built, x, y, z, spatial, false);
@@ -1464,6 +1612,7 @@ cSampleManager::SetChannel3DPosition(uint32 channel, float x, float y, float z)
 			gShadow[channel].hrtfKeyValid = true;
 			gHrtfTriple[channel].Publish(built);
 		}
+		pushVoiceCmd(posCmd);
 	}
 }
 

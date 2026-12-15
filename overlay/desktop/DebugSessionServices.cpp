@@ -17,7 +17,7 @@ void setPdaCompositorLayerEnabled(bool){}bool getPdaCompositorLayerEnabled(){ret
 void setCompositorSharpeningMode(int){}int getCompositorSharpeningMode(){return COMPOSITOR_SHARPENING_OFF;}bool isCompositorSharpeningSupported(){return false;}
 void setCurvedTheaterEnabled(bool){}bool getCurvedTheaterEnabled(){return false;}bool isCurvedTheaterSupported(){return false;}
 void setVisibilityMaskEnabled(bool){}bool getVisibilityMaskEnabled(){return false;}bool isVisibilityMaskSupported(){return false;}bool getVisibilityMask(int,const float**,unsigned int*,const unsigned int**,unsigned int*,unsigned int*){return false;}void getCurrentEyeFovTangents(float out[2][4]){if(out)for(int i=0;i<2;++i){out[i][0]=-1;out[i][1]=1;out[i][2]=1;out[i][3]=-1;}}
-void setDepthLayerEnabled(bool){}bool getDepthLayerEnabled(){return false;}bool isDepthLayerSupported(){return false;}bool getCurrentDepthLayerTarget(VkImageView*,unsigned int*,unsigned int*,VkFormat*){return false;}void notifyDepthLayerRecorded(bool){}
+void setDepthLayerEnabled(bool){}bool getDepthLayerEnabled(){return false;}bool isDepthLayerSupported(){return false;}bool getCurrentDepthLayerTarget(VkImageView*,unsigned int*,unsigned int*,VkFormat*,VkImage*,bool*){return false;}void notifyDepthLayerRecorded(bool){}
 void setSpaceWarpEnabled(bool){}bool getSpaceWarpEnabled(){return false;}bool isSpaceWarpSupported(){return false;}bool getCurrentSpaceWarpTargets(VkImageView*,VkImageView*,unsigned int*,unsigned int*,VkFormat*){return false;}void notifySpaceWarpRecorded(bool,bool,const float[3],const float[4]){}
 void setInputContext(int){}int getInputContext(){return INPUT_CONTEXT_ON_FOOT;}
 bool shouldRender(){return true;}bool hasTrackedGameplayHeadPose(){return false;}void renderFrame(){}

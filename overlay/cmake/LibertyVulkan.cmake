@@ -156,6 +156,12 @@ compile_shader("${LIBRW_SHADER_DIR}/rw_depthcopy.frag" fragment
 compile_shader("${LIBRW_SHADER_DIR}/rw_depthcopy.frag" fragment
                "rw_depthcopy_msaa_frag" "${LIBRW_SPIRV_DIR}"
                "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=1)
+compile_shader("${LIBRW_SHADER_DIR}/rw_depthcopy.comp" compute
+               "rw_depthcopy_comp" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=0)
+compile_shader("${LIBRW_SHADER_DIR}/rw_depthcopy.comp" compute
+               "rw_depthcopy_msaa_comp" "${LIBRW_SPIRV_DIR}"
+               "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=1)
 compile_shader("${LIBRW_SHADER_DIR}/rw_depth_resolve.frag" fragment
                "rw_depth_resolve_frag" "${LIBRW_SPIRV_DIR}"
                "${LIBRW_SHADER_DIR}" -DRW_SW_MSAA=0)

@@ -31,6 +31,12 @@ static const uint32_t kDepthCopyFragSpv[] =
 static const uint32_t kDepthCopyMsaaFragSpv[] =
 #include "rw_depthcopy_msaa_frag.h"
 ;
+static const uint32_t kDepthCopyCompSpv[] =
+#include "rw_depthcopy_comp.h"
+;
+static const uint32_t kDepthCopyMsaaCompSpv[] =
+#include "rw_depthcopy_msaa_comp.h"
+;
 
 namespace rw {
 namespace vulkan {
@@ -80,13 +86,24 @@ static void *gSpaceWarpUniformMapped[NUM_FRAME_CONTEXTS] = {};
 static VkDescriptorSet gSpaceWarpDescriptors[NUM_FRAME_CONTEXTS] = {};
 static SpaceWarpFramebufferEntry gSpaceWarpFramebuffers[kMaxSpaceWarpFramebuffers] = {};
 static uint32 gSpaceWarpFramebufferCount = 0;
+static VkFramebuffer gSpaceWarpActiveFramebuffer = VK_NULL_HANDLE;
 
 // Depth-only submission pass for XR_KHR_composition_layer_depth (when AppSW is off).
+enum DepthLayerCopyMode {
+	DEPTH_LAYER_MODE_NONE = 0,
+	DEPTH_LAYER_MODE_BLIT = 1,
+	DEPTH_LAYER_MODE_COMPUTE_COPY = 2,
+	DEPTH_LAYER_MODE_GRAPHICS = 3,
+};
 static VkImageView gDepthLayerPendingView = VK_NULL_HANDLE;
+static VkImage gDepthLayerPendingImage = VK_NULL_HANDLE;
+static bool32 gDepthLayerPendingTransferDst = 0;
 static uint32 gDepthLayerPendingWidth = 0;
 static uint32 gDepthLayerPendingHeight = 0;
 static VkFormat gDepthLayerPendingFormat = VK_FORMAT_UNDEFINED;
 static bool32 gDepthLayerFrameActive = 0;
+static DepthLayerCopyMode gDepthLayerMode = DEPTH_LAYER_MODE_NONE;
+static DepthLayerCopyMode gDepthLayerLoggedMode = DEPTH_LAYER_MODE_NONE;
 static bool32 gDepthLayerRecordedThisFrame = 0;
 static VkRenderPass gDepthLayerRenderPass = VK_NULL_HANDLE;
 static VkFormat gDepthLayerRenderPassFormat = VK_FORMAT_UNDEFINED;
@@ -96,12 +113,28 @@ static VkDescriptorPool gDepthLayerDescPool = VK_NULL_HANDLE;
 static VkPipelineLayout gDepthLayerPipeLayout = VK_NULL_HANDLE;
 static VkPipeline gDepthLayerPipeline = VK_NULL_HANDLE;
 static VkDescriptorSet gDepthLayerDescriptors[NUM_FRAME_CONTEXTS] = {};
+static VkImageView gDepthLayerDescViews[NUM_FRAME_CONTEXTS] = {};
 struct DepthLayerFramebufferEntry {
 	VkImageView depthView;
 	VkFramebuffer framebuffer;
 };
 static DepthLayerFramebufferEntry gDepthLayerFramebuffers[kMaxSpaceWarpFramebuffers] = {};
 static uint32 gDepthLayerFramebufferCount = 0;
+static VkFramebuffer gDepthLayerActiveFramebuffer = VK_NULL_HANDLE;
+
+// Compute-to-buffer + vkCmdCopyBufferToImage resources (avoids depth-only
+// multiview vkCmdDraw on desktop drivers/OpenXR swapchains when MSAA > 1x or
+// depth formats differ).
+static VkDescriptorSetLayout gDepthCompDescLayout = VK_NULL_HANDLE;
+static VkDescriptorPool gDepthCompDescPool = VK_NULL_HANDLE;
+static VkPipelineLayout gDepthCompPipeLayout = VK_NULL_HANDLE;
+static VkPipeline gDepthCompPipeline = VK_NULL_HANDLE;
+static VkSampleCountFlagBits gDepthCompSamples = VK_SAMPLE_COUNT_1_BIT;
+static VkDescriptorSet gDepthCompDescriptors[NUM_FRAME_CONTEXTS] = {};
+static VkImageView gDepthCompDescViews[NUM_FRAME_CONTEXTS] = {};
+static VkBuffer gDepthCompBuffers[NUM_FRAME_CONTEXTS] = {};
+static VkDeviceMemory gDepthCompMemories[NUM_FRAME_CONTEXTS] = {};
+static VkDeviceSize gDepthCompBufferSize = 0;
 
 static VkImageAspectFlags
 depthBarrierAspectMask(VkFormat format)
@@ -198,9 +231,12 @@ wasDepthLayerRecorded(void)
 
 void
 setDepthLayerTarget(VkImageView depthView, uint32 width, uint32 height,
-                    VkFormat depthFormat)
+                    VkFormat depthFormat, VkImage depthImage,
+                    bool32 supportsTransferDst)
 {
 	gDepthLayerPendingView = depthView;
+	gDepthLayerPendingImage = depthImage;
+	gDepthLayerPendingTransferDst = supportsTransferDst ? 1 : 0;
 	gDepthLayerPendingWidth = width;
 	gDepthLayerPendingHeight = height;
 	gDepthLayerPendingFormat = depthFormat;
@@ -236,6 +272,14 @@ destroySpaceWarpResources(void)
 		if(gDepthLayerDescPool) vkDestroyDescriptorPool(gvk.device, gDepthLayerDescPool, nil);
 		if(gDepthLayerDescLayout) vkDestroyDescriptorSetLayout(gvk.device, gDepthLayerDescLayout, nil);
 		if(gDepthLayerRenderPass) vkDestroyRenderPass(gvk.device, gDepthLayerRenderPass, nil);
+		if(gDepthCompPipeline) vkDestroyPipeline(gvk.device, gDepthCompPipeline, nil);
+		if(gDepthCompPipeLayout) vkDestroyPipelineLayout(gvk.device, gDepthCompPipeLayout, nil);
+		if(gDepthCompDescPool) vkDestroyDescriptorPool(gvk.device, gDepthCompDescPool, nil);
+		if(gDepthCompDescLayout) vkDestroyDescriptorSetLayout(gvk.device, gDepthCompDescLayout, nil);
+		for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+			if(gDepthCompBuffers[i]) vkDestroyBuffer(gvk.device, gDepthCompBuffers[i], nil);
+			if(gDepthCompMemories[i]) vkFreeMemory(gvk.device, gDepthCompMemories[i], nil);
+		}
 		if(gSpaceWarpPipeline) vkDestroyPipeline(gvk.device, gSpaceWarpPipeline, nil);
 		if(gSpaceWarpPipelineLayout) vkDestroyPipelineLayout(gvk.device, gSpaceWarpPipelineLayout, nil);
 		if(gSpaceWarpDescriptorPool) vkDestroyDescriptorPool(gvk.device, gSpaceWarpDescriptorPool, nil);
@@ -252,11 +296,16 @@ destroySpaceWarpResources(void)
 	}
 	memset(gSpaceWarpFramebuffers, 0, sizeof(gSpaceWarpFramebuffers));
 	gSpaceWarpFramebufferCount = 0;
+	gSpaceWarpActiveFramebuffer = VK_NULL_HANDLE;
 	gDepthLayerPendingView = VK_NULL_HANDLE;
+	gDepthLayerPendingImage = VK_NULL_HANDLE;
+	gDepthLayerPendingTransferDst = 0;
 	gDepthLayerPendingWidth = 0;
 	gDepthLayerPendingHeight = 0;
 	gDepthLayerPendingFormat = VK_FORMAT_UNDEFINED;
 	gDepthLayerFrameActive = 0;
+	gDepthLayerMode = DEPTH_LAYER_MODE_NONE;
+	gDepthLayerLoggedMode = DEPTH_LAYER_MODE_NONE;
 	gDepthLayerRecordedThisFrame = 0;
 	gDepthLayerRenderPass = VK_NULL_HANDLE;
 	gDepthLayerRenderPassFormat = VK_FORMAT_UNDEFINED;
@@ -266,8 +315,20 @@ destroySpaceWarpResources(void)
 	gDepthLayerPipeLayout = VK_NULL_HANDLE;
 	gDepthLayerPipeline = VK_NULL_HANDLE;
 	memset(gDepthLayerDescriptors, 0, sizeof(gDepthLayerDescriptors));
+	memset(gDepthLayerDescViews, 0, sizeof(gDepthLayerDescViews));
 	memset(gDepthLayerFramebuffers, 0, sizeof(gDepthLayerFramebuffers));
 	gDepthLayerFramebufferCount = 0;
+	gDepthLayerActiveFramebuffer = VK_NULL_HANDLE;
+	gDepthCompDescLayout = VK_NULL_HANDLE;
+	gDepthCompDescPool = VK_NULL_HANDLE;
+	gDepthCompPipeLayout = VK_NULL_HANDLE;
+	gDepthCompPipeline = VK_NULL_HANDLE;
+	gDepthCompSamples = VK_SAMPLE_COUNT_1_BIT;
+	memset(gDepthCompDescriptors, 0, sizeof(gDepthCompDescriptors));
+	memset(gDepthCompDescViews, 0, sizeof(gDepthCompDescViews));
+	memset(gDepthCompBuffers, 0, sizeof(gDepthCompBuffers));
+	memset(gDepthCompMemories, 0, sizeof(gDepthCompMemories));
+	gDepthCompBufferSize = 0;
 	gSpaceWarpPipeline = VK_NULL_HANDLE;
 	gSpaceWarpPipelineLayout = VK_NULL_HANDLE;
 	gSpaceWarpDescriptorPool = VK_NULL_HANDLE;
@@ -628,18 +689,18 @@ recordSpaceWarpPass(FrameContext &frame)
 {
 	gSpaceWarpRecordedThisFrame = 0;
 	gSpaceWarpHistoryUsedThisFrame = 0;
-	if(!gSpaceWarpFrameActive || gSpaceWarpPipeline == VK_NULL_HANDLE ||
+	if(!gSpaceWarpFrameActive || !frame.depthStoredForRead ||
+	   gSpaceWarpPipeline == VK_NULL_HANDLE ||
+	   gSpaceWarpActiveFramebuffer == VK_NULL_HANDLE ||
+	   frame.depthImage == VK_NULL_HANDLE ||
+	   gvk.activeFrame >= NUM_FRAME_CONTEXTS ||
 	   gSpaceWarpUniformMapped[gvk.activeFrame] == nil){
 		gSpaceWarpHistoryValid = 0;
+		gSpaceWarpActiveFramebuffer = VK_NULL_HANDLE;
+		gSpaceWarpFrameActive = 0;
 		return;
 	}
-	VkFramebuffer fb = getSpaceWarpFramebuffer(
-		gSpaceWarpPendingMotionView, gSpaceWarpPendingDepthView,
-		gSpaceWarpPendingWidth, gSpaceWarpPendingHeight);
-	if(fb == VK_NULL_HANDLE){
-		gSpaceWarpHistoryValid = 0;
-		return;
-	}
+	VkFramebuffer fb = gSpaceWarpActiveFramebuffer;
 
 	SpaceWarpUniformData swData = {};
 	gSpaceWarpAppDeltaPos[0] = gSpaceWarpAppDeltaPos[1] = gSpaceWarpAppDeltaPos[2] = 0.0f;
@@ -724,9 +785,7 @@ recordSpaceWarpPass(FrameContext &frame)
 	depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	depthBarrier.oldLayout = (isScopeCaptureActive() && gvk.sgsrMode == SGSR_OFF) ?
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	depthBarrier.oldLayout = frame.depthPostPassLayout;
 	depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -739,6 +798,7 @@ recordSpaceWarpPass(FrameContext &frame)
 	                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 	                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 	                     0, 0, nil, 0, nil, 1, &depthBarrier);
+	frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	if(hasDynamicMotion){
 		VkImageMemoryBarrier motionBarrier = {};
 		motionBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -780,6 +840,7 @@ recordSpaceWarpPass(FrameContext &frame)
 	vkCmdEndRenderPass(gvk.frameCommands);
 	gSpaceWarpRecordedThisFrame = 1;
 	gSpaceWarpHistoryUsedThisFrame = histValid;
+	gSpaceWarpActiveFramebuffer = VK_NULL_HANDLE;
 	gSpaceWarpPendingMotionView = VK_NULL_HANDLE;
 	gSpaceWarpPendingDepthView = VK_NULL_HANDLE;
 	gSpaceWarpFrameActive = 0;
@@ -790,6 +851,7 @@ prepareSpaceWarpForFrame(void)
 {
 	gSpaceWarpRecordedThisFrame = 0;
 	gSpaceWarpHistoryUsedThisFrame = 0;
+	gSpaceWarpActiveFramebuffer = VK_NULL_HANDLE;
 	gSpaceWarpFrameActive =
 		gvk.depthSampledActive != 0 &&
 		gSpaceWarpPendingMotionView != VK_NULL_HANDLE &&
@@ -798,6 +860,13 @@ prepareSpaceWarpForFrame(void)
 		gSpaceWarpPendingDepthFormat != VK_FORMAT_UNDEFINED &&
 		(isScopeCaptureActive() || gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE) &&
 		ensureSpaceWarpResources(gSpaceWarpPendingDepthFormat);
+	if(gSpaceWarpFrameActive){
+		gSpaceWarpActiveFramebuffer = getSpaceWarpFramebuffer(
+			gSpaceWarpPendingMotionView, gSpaceWarpPendingDepthView,
+			gSpaceWarpPendingWidth, gSpaceWarpPendingHeight);
+		if(gSpaceWarpActiveFramebuffer == VK_NULL_HANDLE)
+			gSpaceWarpFrameActive = 0;
+	}
 	return gSpaceWarpFrameActive;
 }
 
@@ -807,32 +876,67 @@ isSpaceWarpFrameActive(void)
 	return gSpaceWarpFrameActive;
 }
 
-static bool32
-ensureDepthLayerResources(VkFormat depthFormat)
+static void
+destroyDepthLayerResources(void)
 {
-	if(gDepthLayerPipeline != VK_NULL_HANDLE &&
-	   gDepthLayerRenderPassFormat == depthFormat &&
-	   gDepthLayerPipelineSamples == gvk.sceneSamples)
-		return 1;
-	if(gvk.device == VK_NULL_HANDLE || gvk.motionDepthSampler == VK_NULL_HANDLE)
-		return 0;
-	if(gDepthLayerPipeline != VK_NULL_HANDLE){
-		vkDeviceWaitIdle(gvk.device);
+	if(gvk.device != VK_NULL_HANDLE){
 		for(uint32 i = 0; i < gDepthLayerFramebufferCount; i++){
 			if(gDepthLayerFramebuffers[i].framebuffer)
 				vkDestroyFramebuffer(gvk.device, gDepthLayerFramebuffers[i].framebuffer, nil);
 		}
-		gDepthLayerFramebufferCount = 0;
-		vkDestroyPipeline(gvk.device, gDepthLayerPipeline, nil);
-		gDepthLayerPipeline = VK_NULL_HANDLE;
-		vkDestroyPipelineLayout(gvk.device, gDepthLayerPipeLayout, nil);
-		gDepthLayerPipeLayout = VK_NULL_HANDLE;
-		vkDestroyDescriptorPool(gvk.device, gDepthLayerDescPool, nil);
-		gDepthLayerDescPool = VK_NULL_HANDLE;
-		vkDestroyDescriptorSetLayout(gvk.device, gDepthLayerDescLayout, nil);
-		gDepthLayerDescLayout = VK_NULL_HANDLE;
-		vkDestroyRenderPass(gvk.device, gDepthLayerRenderPass, nil);
-		gDepthLayerRenderPass = VK_NULL_HANDLE;
+		if(gDepthLayerPipeline) vkDestroyPipeline(gvk.device, gDepthLayerPipeline, nil);
+		if(gDepthLayerPipeLayout) vkDestroyPipelineLayout(gvk.device, gDepthLayerPipeLayout, nil);
+		if(gDepthLayerDescPool) vkDestroyDescriptorPool(gvk.device, gDepthLayerDescPool, nil);
+		if(gDepthLayerDescLayout) vkDestroyDescriptorSetLayout(gvk.device, gDepthLayerDescLayout, nil);
+		if(gDepthLayerRenderPass) vkDestroyRenderPass(gvk.device, gDepthLayerRenderPass, nil);
+	}
+	memset(gDepthLayerFramebuffers, 0, sizeof(gDepthLayerFramebuffers));
+	gDepthLayerFramebufferCount = 0;
+	gDepthLayerActiveFramebuffer = VK_NULL_HANDLE;
+	gDepthLayerPipeline = VK_NULL_HANDLE;
+	gDepthLayerPipeLayout = VK_NULL_HANDLE;
+	gDepthLayerDescPool = VK_NULL_HANDLE;
+	gDepthLayerDescLayout = VK_NULL_HANDLE;
+	gDepthLayerRenderPass = VK_NULL_HANDLE;
+	gDepthLayerRenderPassFormat = VK_FORMAT_UNDEFINED;
+	gDepthLayerPipelineSamples = VK_SAMPLE_COUNT_1_BIT;
+	memset(gDepthLayerDescriptors, 0, sizeof(gDepthLayerDescriptors));
+	memset(gDepthLayerDescViews, 0, sizeof(gDepthLayerDescViews));
+}
+
+static bool32
+ensureDepthLayerResources(VkFormat depthFormat)
+{
+	if(gvk.device == VK_NULL_HANDLE || gvk.motionDepthSampler == VK_NULL_HANDLE)
+		return 0;
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		if(gvk.frames[i].depthView == VK_NULL_HANDLE)
+			return 0;
+	}
+	if(gDepthLayerPipeline != VK_NULL_HANDLE &&
+	   gDepthLayerRenderPassFormat == depthFormat &&
+	   gDepthLayerPipelineSamples == gvk.sceneSamples){
+		const uint32 slot = gvk.activeFrame < NUM_FRAME_CONTEXTS ? gvk.activeFrame : 0u;
+		if(gDepthLayerDescViews[slot] != gvk.frames[slot].depthView){
+			VkDescriptorImageInfo imgInfo = {};
+			imgInfo.sampler = gvk.motionDepthSampler;
+			imgInfo.imageView = gvk.frames[slot].depthView;
+			imgInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			VkWriteDescriptorSet write = {};
+			write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			write.dstSet = gDepthLayerDescriptors[slot];
+			write.dstBinding = 0;
+			write.descriptorCount = 1;
+			write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			write.pImageInfo = &imgInfo;
+			vkUpdateDescriptorSets(gvk.device, 1, &write, 0, nil);
+			gDepthLayerDescViews[slot] = gvk.frames[slot].depthView;
+		}
+		return 1;
+	}
+	if(gDepthLayerPipeline != VK_NULL_HANDLE || gDepthLayerRenderPass != VK_NULL_HANDLE){
+		vkDeviceWaitIdle(gvk.device);
+		destroyDepthLayerResources();
 	}
 
 	VkAttachmentDescription depthAtt = {};
@@ -870,10 +974,9 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
 	deps[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
 	                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-	deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-	                       VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+	deps[1].dstStageMask = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
 	deps[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
+	deps[1].dstAccessMask = 0;
 
 	VkRenderPassCreateInfo rpInfo = {};
 	rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -884,8 +987,10 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	rpInfo.pSubpasses = &subpass;
 	rpInfo.dependencyCount = 2;
 	rpInfo.pDependencies = deps;
-	if(vkCreateRenderPass(gvk.device, &rpInfo, nil, &gDepthLayerRenderPass) != VK_SUCCESS)
+	if(vkCreateRenderPass(gvk.device, &rpInfo, nil, &gDepthLayerRenderPass) != VK_SUCCESS){
+		destroyDepthLayerResources();
 		return 0;
+	}
 	gDepthLayerRenderPassFormat = depthFormat;
 	gDepthLayerPipelineSamples = gvk.sceneSamples;
 
@@ -898,8 +1003,10 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	dslInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
 	dslInfo.bindingCount = 1;
 	dslInfo.pBindings = &binding;
-	if(vkCreateDescriptorSetLayout(gvk.device, &dslInfo, nil, &gDepthLayerDescLayout) != VK_SUCCESS)
+	if(vkCreateDescriptorSetLayout(gvk.device, &dslInfo, nil, &gDepthLayerDescLayout) != VK_SUCCESS){
+		destroyDepthLayerResources();
 		return 0;
+	}
 
 	VkDescriptorPoolSize poolSize = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NUM_FRAME_CONTEXTS };
 	VkDescriptorPoolCreateInfo poolInfo = {};
@@ -907,8 +1014,10 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	poolInfo.maxSets = NUM_FRAME_CONTEXTS;
 	poolInfo.poolSizeCount = 1;
 	poolInfo.pPoolSizes = &poolSize;
-	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gDepthLayerDescPool) != VK_SUCCESS)
+	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gDepthLayerDescPool) != VK_SUCCESS){
+		destroyDepthLayerResources();
 		return 0;
+	}
 
 	VkDescriptorSetLayout layouts[NUM_FRAME_CONTEXTS];
 	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++)
@@ -918,8 +1027,10 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	allocInfo.descriptorPool = gDepthLayerDescPool;
 	allocInfo.descriptorSetCount = NUM_FRAME_CONTEXTS;
 	allocInfo.pSetLayouts = layouts;
-	if(vkAllocateDescriptorSets(gvk.device, &allocInfo, gDepthLayerDescriptors) != VK_SUCCESS)
+	if(vkAllocateDescriptorSets(gvk.device, &allocInfo, gDepthLayerDescriptors) != VK_SUCCESS){
+		destroyDepthLayerResources();
 		return 0;
+	}
 
 	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
 		VkDescriptorImageInfo imgInfo = {};
@@ -934,6 +1045,7 @@ ensureDepthLayerResources(VkFormat depthFormat)
 		write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		write.pImageInfo = &imgInfo;
 		vkUpdateDescriptorSets(gvk.device, 1, &write, 0, nil);
+		gDepthLayerDescViews[i] = gvk.frames[i].depthView;
 	}
 
 	VkPushConstantRange pushRange = {};
@@ -946,8 +1058,10 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	plInfo.pSetLayouts = &gDepthLayerDescLayout;
 	plInfo.pushConstantRangeCount = 1;
 	plInfo.pPushConstantRanges = &pushRange;
-	if(vkCreatePipelineLayout(gvk.device, &plInfo, nil, &gDepthLayerPipeLayout) != VK_SUCCESS)
+	if(vkCreatePipelineLayout(gvk.device, &plInfo, nil, &gDepthLayerPipeLayout) != VK_SUCCESS){
+		destroyDepthLayerResources();
 		return 0;
+	}
 
 	const bool32 msaa = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
 	VkShaderModule vert = createPostFxModule(kPostFxVertSpv, sizeof(kPostFxVertSpv));
@@ -957,6 +1071,7 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	if(vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE){
 		if(vert) vkDestroyShaderModule(gvk.device, vert, nil);
 		if(frag) vkDestroyShaderModule(gvk.device, frag, nil);
+		destroyDepthLayerResources();
 		return 0;
 	}
 	VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -985,7 +1100,6 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	ds.depthTestEnable = VK_TRUE;
 	ds.depthWriteEnable = VK_TRUE;
 	ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-	VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
 	const VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
 	VkPipelineDynamicStateCreateInfo dyn = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
 	dyn.dynamicStateCount = 2;
@@ -1000,29 +1114,295 @@ ensureDepthLayerResources(VkFormat depthFormat)
 	pi.pRasterizationState = &rs;
 	pi.pMultisampleState = &ms;
 	pi.pDepthStencilState = &ds;
-	pi.pColorBlendState = &cb;
+	pi.pColorBlendState = nil;
 	pi.pDynamicState = &dyn;
 	pi.layout = gDepthLayerPipeLayout;
 	pi.renderPass = gDepthLayerRenderPass;
 	const VkResult res = vkCreateGraphicsPipelines(
-		gvk.device, getPipelineCache(), 1, &pi, nil, &gDepthLayerPipeline);
+		gvk.device, VK_NULL_HANDLE, 1, &pi, nil, &gDepthLayerPipeline);
 	vkDestroyShaderModule(gvk.device, vert, nil);
 	vkDestroyShaderModule(gvk.device, frag, nil);
-	return res == VK_SUCCESS ? 1 : 0;
+	if(res != VK_SUCCESS){
+		destroyDepthLayerResources();
+		return 0;
+	}
+	return 1;
+}
+
+static void
+destroyDepthCompResources(void)
+{
+	if(gvk.device != VK_NULL_HANDLE){
+		if(gDepthCompPipeline) vkDestroyPipeline(gvk.device, gDepthCompPipeline, nil);
+		if(gDepthCompPipeLayout) vkDestroyPipelineLayout(gvk.device, gDepthCompPipeLayout, nil);
+		if(gDepthCompDescPool) vkDestroyDescriptorPool(gvk.device, gDepthCompDescPool, nil);
+		if(gDepthCompDescLayout) vkDestroyDescriptorSetLayout(gvk.device, gDepthCompDescLayout, nil);
+		for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+			if(gDepthCompBuffers[i]) vkDestroyBuffer(gvk.device, gDepthCompBuffers[i], nil);
+			if(gDepthCompMemories[i]) vkFreeMemory(gvk.device, gDepthCompMemories[i], nil);
+		}
+	}
+	gDepthCompPipeline = VK_NULL_HANDLE;
+	gDepthCompPipeLayout = VK_NULL_HANDLE;
+	gDepthCompDescPool = VK_NULL_HANDLE;
+	gDepthCompDescLayout = VK_NULL_HANDLE;
+	gDepthCompSamples = VK_SAMPLE_COUNT_1_BIT;
+	memset(gDepthCompDescriptors, 0, sizeof(gDepthCompDescriptors));
+	memset(gDepthCompDescViews, 0, sizeof(gDepthCompDescViews));
+	memset(gDepthCompBuffers, 0, sizeof(gDepthCompBuffers));
+	memset(gDepthCompMemories, 0, sizeof(gDepthCompMemories));
+	gDepthCompBufferSize = 0;
+}
+
+static bool32
+ensureDepthCompResources(uint32 width, uint32 height)
+{
+	if(gvk.device == VK_NULL_HANDLE || gvk.motionDepthSampler == VK_NULL_HANDLE ||
+	   width == 0 || height == 0 || gvk.viewCount == 0)
+		return 0;
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		if(gvk.frames[i].depthView == VK_NULL_HANDLE)
+			return 0;
+	}
+	const VkDeviceSize needBytes =
+		(VkDeviceSize)width * (VkDeviceSize)height * (VkDeviceSize)gvk.viewCount * sizeof(float32);
+	if(gDepthCompPipeline != VK_NULL_HANDLE &&
+	   gDepthCompSamples == gvk.sceneSamples &&
+	   gDepthCompBufferSize >= needBytes){
+		const uint32 slot = gvk.activeFrame < NUM_FRAME_CONTEXTS ? gvk.activeFrame : 0u;
+		if(gDepthCompDescViews[slot] != gvk.frames[slot].depthView){
+			VkDescriptorImageInfo imgInfo = {
+				gvk.motionDepthSampler, gvk.frames[slot].depthView,
+				VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+			};
+			VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+			write.dstSet = gDepthCompDescriptors[slot];
+			write.dstBinding = 0;
+			write.descriptorCount = 1;
+			write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			write.pImageInfo = &imgInfo;
+			vkUpdateDescriptorSets(gvk.device, 1, &write, 0, nil);
+			gDepthCompDescViews[slot] = gvk.frames[slot].depthView;
+		}
+		return 1;
+	}
+	if(gDepthCompPipeline != VK_NULL_HANDLE || gDepthCompBufferSize > 0){
+		vkDeviceWaitIdle(gvk.device);
+		destroyDepthCompResources();
+	}
+
+	VkDescriptorSetLayoutBinding bindings[2] = {};
+	bindings[0].binding = 0;
+	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[0].descriptorCount = 1;
+	bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	bindings[1].binding = 1;
+	bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+	bindings[1].descriptorCount = 1;
+	bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	VkDescriptorSetLayoutCreateInfo dslInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+	dslInfo.bindingCount = 2;
+	dslInfo.pBindings = bindings;
+	if(vkCreateDescriptorSetLayout(gvk.device, &dslInfo, nil, &gDepthCompDescLayout) != VK_SUCCESS){
+		destroyDepthCompResources();
+		return 0;
+	}
+
+	VkDescriptorPoolSize poolSizes[2] = {
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NUM_FRAME_CONTEXTS },
+		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NUM_FRAME_CONTEXTS }
+	};
+	VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+	poolInfo.maxSets = NUM_FRAME_CONTEXTS;
+	poolInfo.poolSizeCount = 2;
+	poolInfo.pPoolSizes = poolSizes;
+	if(vkCreateDescriptorPool(gvk.device, &poolInfo, nil, &gDepthCompDescPool) != VK_SUCCESS){
+		destroyDepthCompResources();
+		return 0;
+	}
+
+	VkPushConstantRange pushRange = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(int32) * 4 };
+	VkPipelineLayoutCreateInfo plInfo = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+	plInfo.setLayoutCount = 1;
+	plInfo.pSetLayouts = &gDepthCompDescLayout;
+	plInfo.pushConstantRangeCount = 1;
+	plInfo.pPushConstantRanges = &pushRange;
+	if(vkCreatePipelineLayout(gvk.device, &plInfo, nil, &gDepthCompPipeLayout) != VK_SUCCESS){
+		destroyDepthCompResources();
+		return 0;
+	}
+
+	const bool32 msaa = gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+	VkShaderModule comp = createPostFxModule(
+		msaa ? kDepthCopyMsaaCompSpv : kDepthCopyCompSpv,
+		msaa ? sizeof(kDepthCopyMsaaCompSpv) : sizeof(kDepthCopyCompSpv));
+	if(comp == VK_NULL_HANDLE){
+		destroyDepthCompResources();
+		return 0;
+	}
+	VkComputePipelineCreateInfo cpInfo = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+	cpInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	cpInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+	cpInfo.stage.module = comp;
+	cpInfo.stage.pName = "main";
+	cpInfo.layout = gDepthCompPipeLayout;
+	const VkResult cpRes = vkCreateComputePipelines(
+		gvk.device, VK_NULL_HANDLE, 1, &cpInfo, nil, &gDepthCompPipeline);
+	vkDestroyShaderModule(gvk.device, comp, nil);
+	if(cpRes != VK_SUCCESS){
+		destroyDepthCompResources();
+		return 0;
+	}
+
+	VkDescriptorSetLayout layouts[NUM_FRAME_CONTEXTS];
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++)
+		layouts[i] = gDepthCompDescLayout;
+	VkDescriptorSetAllocateInfo allocSet = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+	allocSet.descriptorPool = gDepthCompDescPool;
+	allocSet.descriptorSetCount = NUM_FRAME_CONTEXTS;
+	allocSet.pSetLayouts = layouts;
+	if(vkAllocateDescriptorSets(gvk.device, &allocSet, gDepthCompDescriptors) != VK_SUCCESS){
+		destroyDepthCompResources();
+		return 0;
+	}
+
+	for(uint32 i = 0; i < NUM_FRAME_CONTEXTS; i++){
+		VkBufferCreateInfo bufInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+		bufInfo.size = needBytes;
+		bufInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		if(vkCreateBuffer(gvk.device, &bufInfo, nil, &gDepthCompBuffers[i]) != VK_SUCCESS){
+			destroyDepthCompResources();
+			return 0;
+		}
+		VkMemoryRequirements req = {};
+		vkGetBufferMemoryRequirements(gvk.device, gDepthCompBuffers[i], &req);
+		uint32 memType = 0;
+		if(!findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &memType)){
+			destroyDepthCompResources();
+			return 0;
+		}
+		VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+		ma.allocationSize = req.size;
+		ma.memoryTypeIndex = memType;
+		if(vkAllocateMemory(gvk.device, &ma, nil, &gDepthCompMemories[i]) != VK_SUCCESS ||
+		   vkBindBufferMemory(gvk.device, gDepthCompBuffers[i], gDepthCompMemories[i], 0) != VK_SUCCESS){
+			destroyDepthCompResources();
+			return 0;
+		}
+		VkDescriptorImageInfo imgInfo = {
+			gvk.motionDepthSampler, gvk.frames[i].depthView,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+		};
+		VkDescriptorBufferInfo dbInfo = { gDepthCompBuffers[i], 0, needBytes };
+		VkWriteDescriptorSet writes[2] = {};
+		writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[0].dstSet = gDepthCompDescriptors[i];
+		writes[0].dstBinding = 0;
+		writes[0].descriptorCount = 1;
+		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[0].pImageInfo = &imgInfo;
+		writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[1].dstSet = gDepthCompDescriptors[i];
+		writes[1].dstBinding = 1;
+		writes[1].descriptorCount = 1;
+		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		writes[1].pBufferInfo = &dbInfo;
+		vkUpdateDescriptorSets(gvk.device, 2, writes, 0, nil);
+		gDepthCompDescViews[i] = gvk.frames[i].depthView;
+	}
+	gDepthCompSamples = gvk.sceneSamples;
+	gDepthCompBufferSize = needBytes;
+	return 1;
+}
+
+static bool32
+canBlitDepthLayer(void)
+{
+#if defined(__ANDROID__)
+	return 0;
+#else
+	if(gDepthLayerPendingImage == VK_NULL_HANDLE || !gDepthLayerPendingTransferDst ||
+	   gvk.sceneSamples != VK_SAMPLE_COUNT_1_BIT ||
+	   gDepthLayerPendingFormat != gvk.depthFormat ||
+	   gvk.physicalDevice == VK_NULL_HANDLE)
+		return 0;
+	VkFormatProperties fp = {};
+	vkGetPhysicalDeviceFormatProperties(gvk.physicalDevice, gvk.depthFormat, &fp);
+	const VkFormatFeatureFlags need =
+		VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+	return (fp.optimalTilingFeatures & need) == need ? 1 : 0;
+#endif
 }
 
 bool32
 prepareDepthLayerForFrame(void)
 {
 	gDepthLayerRecordedThisFrame = 0;
-	gDepthLayerFrameActive =
+	gDepthLayerActiveFramebuffer = VK_NULL_HANDLE;
+	gDepthLayerMode = DEPTH_LAYER_MODE_NONE;
+	gDepthLayerFrameActive = 0;
+	const bool32 basicReady =
 		!gSpaceWarpFrameActive &&
 		gvk.depthSampledActive != 0 &&
-		gDepthLayerPendingView != VK_NULL_HANDLE &&
+		(gDepthLayerPendingView != VK_NULL_HANDLE || gDepthLayerPendingImage != VK_NULL_HANDLE) &&
 		gDepthLayerPendingWidth > 0 && gDepthLayerPendingHeight > 0 &&
 		gDepthLayerPendingFormat != VK_FORMAT_UNDEFINED &&
-		(isScopeCaptureActive() || gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE) &&
-		ensureDepthLayerResources(gDepthLayerPendingFormat);
+		(isScopeCaptureActive() || gvk.sgsrMode != SGSR_OFF || gvk.hizDepthStorePass != VK_NULL_HANDLE);
+	if(!basicReady)
+		return 0;
+
+	// Prefer transfer/compute paths on desktop OpenXR depth swapchains to avoid
+	// AMD amdvlk64.dll crashes on depth-only multiview vkCmdDraw passes.
+	if(canBlitDepthLayer()){
+		gDepthLayerMode = DEPTH_LAYER_MODE_BLIT;
+		gDepthLayerFrameActive = 1;
+	}else if(gDepthLayerPendingImage != VK_NULL_HANDLE &&
+	         gDepthLayerPendingTransferDst &&
+	         gDepthLayerPendingFormat == VK_FORMAT_D32_SFLOAT &&
+	         ensureDepthCompResources(gDepthLayerPendingWidth, gDepthLayerPendingHeight)){
+		gDepthLayerMode = DEPTH_LAYER_MODE_COMPUTE_COPY;
+		gDepthLayerFrameActive = 1;
+	}else if(gDepthLayerPendingView != VK_NULL_HANDLE &&
+	         ensureDepthLayerResources(gDepthLayerPendingFormat)){
+		VkFramebuffer fb = VK_NULL_HANDLE;
+		for(uint32 i = 0; i < gDepthLayerFramebufferCount; i++){
+			if(gDepthLayerFramebuffers[i].depthView == gDepthLayerPendingView){
+				fb = gDepthLayerFramebuffers[i].framebuffer;
+				break;
+			}
+		}
+		if(fb == VK_NULL_HANDLE && gDepthLayerFramebufferCount < kMaxSpaceWarpFramebuffers){
+			VkFramebufferCreateInfo fbInfo = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+			fbInfo.renderPass = gDepthLayerRenderPass;
+			fbInfo.attachmentCount = 1;
+			fbInfo.pAttachments = &gDepthLayerPendingView;
+			fbInfo.width = gDepthLayerPendingWidth;
+			fbInfo.height = gDepthLayerPendingHeight;
+			fbInfo.layers = 1;
+			if(vkCreateFramebuffer(gvk.device, &fbInfo, nil, &fb) == VK_SUCCESS){
+				DepthLayerFramebufferEntry &e = gDepthLayerFramebuffers[gDepthLayerFramebufferCount++];
+				e.depthView = gDepthLayerPendingView;
+				e.framebuffer = fb;
+			}
+		}
+		gDepthLayerActiveFramebuffer = fb;
+		if(gDepthLayerActiveFramebuffer != VK_NULL_HANDLE){
+			gDepthLayerMode = DEPTH_LAYER_MODE_GRAPHICS;
+			gDepthLayerFrameActive = 1;
+		}
+	}
+	if(gDepthLayerFrameActive && gDepthLayerMode != gDepthLayerLoggedMode){
+		const char *modeName =
+			gDepthLayerMode == DEPTH_LAYER_MODE_BLIT ? "blit" :
+			(gDepthLayerMode == DEPTH_LAYER_MODE_COMPUTE_COPY ? "compute-copy" : "graphics");
+		VKLOG("DepthLayer path: %s (%ux%u dstFmt=%d srcFmt=%d msaa=%ux)",
+		      modeName, gDepthLayerPendingWidth, gDepthLayerPendingHeight,
+		      (int)gDepthLayerPendingFormat, (int)gvk.depthFormat,
+		      gvk.sceneSamples == VK_SAMPLE_COUNT_4_BIT ? 4u :
+		      (gvk.sceneSamples == VK_SAMPLE_COUNT_2_BIT ? 2u : 1u));
+		gDepthLayerLoggedMode = gDepthLayerMode;
+	}
 	return gDepthLayerFrameActive;
 }
 
@@ -1030,42 +1410,193 @@ void
 recordDepthLayerPass(FrameContext &frame)
 {
 	gDepthLayerRecordedThisFrame = 0;
-	if(!gDepthLayerFrameActive || gDepthLayerPipeline == VK_NULL_HANDLE)
-		return;
-	VkFramebuffer fb = VK_NULL_HANDLE;
-	for(uint32 i = 0; i < gDepthLayerFramebufferCount; i++){
-		if(gDepthLayerFramebuffers[i].depthView == gDepthLayerPendingView){
-			fb = gDepthLayerFramebuffers[i].framebuffer;
-			break;
-		}
-	}
-	if(fb == VK_NULL_HANDLE && gDepthLayerFramebufferCount < kMaxSpaceWarpFramebuffers){
-		VkFramebufferCreateInfo fbInfo = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-		fbInfo.renderPass = gDepthLayerRenderPass;
-		fbInfo.attachmentCount = 1;
-		fbInfo.pAttachments = &gDepthLayerPendingView;
-		fbInfo.width = gDepthLayerPendingWidth;
-		fbInfo.height = gDepthLayerPendingHeight;
-		fbInfo.layers = 1;
-		if(vkCreateFramebuffer(gvk.device, &fbInfo, nil, &fb) == VK_SUCCESS){
-			DepthLayerFramebufferEntry &e = gDepthLayerFramebuffers[gDepthLayerFramebufferCount++];
-			e.depthView = gDepthLayerPendingView;
-			e.framebuffer = fb;
-		}
-	}
-	if(fb == VK_NULL_HANDLE){
+	auto clearPending = [&]() {
+		gDepthLayerActiveFramebuffer = VK_NULL_HANDLE;
 		gDepthLayerPendingView = VK_NULL_HANDLE;
+		gDepthLayerPendingImage = VK_NULL_HANDLE;
+		gDepthLayerPendingTransferDst = 0;
+		gDepthLayerMode = DEPTH_LAYER_MODE_NONE;
 		gDepthLayerFrameActive = 0;
+	};
+	if(!gDepthLayerFrameActive || !frame.depthStoredForRead ||
+	   frame.depthImage == VK_NULL_HANDLE || frame.depthView == VK_NULL_HANDLE ||
+	   gvk.activeFrame >= NUM_FRAME_CONTEXTS){
+		clearPending();
 		return;
 	}
+
+	uint32 activeOutW = gvk.width, activeOutH = gvk.height;
+	getDynamicRenderExtent(&activeOutW, &activeOutH);
+	const uint32 activeSceneW = (gvk.sceneWidth == gvk.width) ? activeOutW : gvk.sceneWidth;
+	const uint32 activeSceneH = (gvk.sceneHeight == gvk.height) ? activeOutH : gvk.sceneHeight;
+
+	if(gDepthLayerMode == DEPTH_LAYER_MODE_BLIT && gDepthLayerPendingImage != VK_NULL_HANDLE){
+		const VkImageAspectFlags aspect = depthBarrierAspectMask(gvk.depthFormat);
+		VkImageMemoryBarrier pre[2] = {};
+		pre[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		pre[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		pre[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+		pre[0].oldLayout = frame.depthPostPassLayout;
+		pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		pre[0].srcQueueFamilyIndex = pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		pre[0].image = frame.depthImage;
+		pre[0].subresourceRange = { aspect, 0, 1, 0, gvk.viewCount };
+		pre[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		pre[1].srcAccessMask = 0;
+		pre[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		pre[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		pre[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		pre[1].srcQueueFamilyIndex = pre[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		pre[1].image = gDepthLayerPendingImage;
+		pre[1].subresourceRange = { depthBarrierAspectMask(gDepthLayerPendingFormat), 0, 1, 0, gvk.viewCount };
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+		                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+		                     0, 0, nil, 0, nil, 2, pre);
+
+		VkImageBlit region = {};
+		region.srcSubresource = { aspect, 0, 0, gvk.viewCount };
+		region.srcOffsets[0] = { 0, 0, 0 };
+		region.srcOffsets[1] = { (int32)activeSceneW, (int32)activeSceneH, 1 };
+		region.dstSubresource = { depthBarrierAspectMask(gDepthLayerPendingFormat), 0, 0, gvk.viewCount };
+		region.dstOffsets[0] = { 0, 0, 0 };
+		region.dstOffsets[1] = { (int32)gDepthLayerPendingWidth, (int32)gDepthLayerPendingHeight, 1 };
+		vkCmdBlitImage(gvk.frameCommands,
+		               frame.depthImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		               gDepthLayerPendingImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		               1, &region, VK_FILTER_NEAREST);
+
+		VkImageMemoryBarrier post[2] = {};
+		post[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		post[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+		post[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		post[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		post[0].newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		post[0].srcQueueFamilyIndex = post[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		post[0].image = frame.depthImage;
+		post[0].subresourceRange = { aspect, 0, 1, 0, gvk.viewCount };
+		post[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		post[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		post[1].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+		                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		post[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		post[1].newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		post[1].srcQueueFamilyIndex = post[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		post[1].image = gDepthLayerPendingImage;
+		post[1].subresourceRange = { depthBarrierAspectMask(gDepthLayerPendingFormat), 0, 1, 0, gvk.viewCount };
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+		                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+		                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+		                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		                     0, 0, nil, 0, nil, 2, post);
+		frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		gDepthLayerRecordedThisFrame = 1;
+		clearPending();
+		return;
+	}
+
+	if(gDepthLayerMode == DEPTH_LAYER_MODE_COMPUTE_COPY &&
+	   gDepthLayerPendingImage != VK_NULL_HANDLE &&
+	   gDepthCompPipeline != VK_NULL_HANDLE &&
+	   gDepthCompBuffers[gvk.activeFrame] != VK_NULL_HANDLE){
+		VkImageMemoryBarrier depthBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		depthBarrier.oldLayout = frame.depthPostPassLayout;
+		depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		depthBarrier.srcQueueFamilyIndex = depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		depthBarrier.image = frame.depthImage;
+		depthBarrier.subresourceRange = { depthBarrierAspectMask(gvk.depthFormat), 0, 1, 0, gvk.viewCount };
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+		                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+		                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		                     0, 0, nil, 0, nil, 1, &depthBarrier);
+		frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+		vkCmdBindPipeline(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE, gDepthCompPipeline);
+		vkCmdBindDescriptorSets(gvk.frameCommands, VK_PIPELINE_BIND_POINT_COMPUTE,
+		                        gDepthCompPipeLayout, 0, 1,
+		                        &gDepthCompDescriptors[gvk.activeFrame], 0, nil);
+		const int32 dims[4] = {
+			(int32)activeSceneW, (int32)activeSceneH,
+			(int32)gDepthLayerPendingWidth, (int32)gDepthLayerPendingHeight
+		};
+		vkCmdPushConstants(gvk.frameCommands, gDepthCompPipeLayout,
+		                   VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
+		const uint32 gx = (gDepthLayerPendingWidth + 7u) / 8u;
+		const uint32 gy = (gDepthLayerPendingHeight + 7u) / 8u;
+		vkCmdDispatch(gvk.frameCommands, gx, gy, gvk.viewCount);
+
+		VkBufferMemoryBarrier bufBar = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+		bufBar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+		bufBar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+		bufBar.srcQueueFamilyIndex = bufBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		bufBar.buffer = gDepthCompBuffers[gvk.activeFrame];
+		bufBar.offset = 0;
+		bufBar.size = VK_WHOLE_SIZE;
+
+		VkImageMemoryBarrier dstToTransfer = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		dstToTransfer.srcAccessMask = 0;
+		dstToTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		dstToTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		dstToTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		dstToTransfer.srcQueueFamilyIndex = dstToTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		dstToTransfer.image = gDepthLayerPendingImage;
+		dstToTransfer.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, gvk.viewCount };
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+		                     0, 0, nil, 1, &bufBar, 1, &dstToTransfer);
+
+		VkBufferImageCopy copy = {};
+		copy.bufferOffset = 0;
+		copy.bufferRowLength = 0;
+		copy.bufferImageHeight = 0;
+		copy.imageSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, gvk.viewCount };
+		copy.imageExtent = { gDepthLayerPendingWidth, gDepthLayerPendingHeight, 1 };
+		vkCmdCopyBufferToImage(gvk.frameCommands,
+		                       gDepthCompBuffers[gvk.activeFrame],
+		                       gDepthLayerPendingImage,
+		                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		                       1, &copy);
+
+		VkImageMemoryBarrier dstReady = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		dstReady.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		dstReady.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+		                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dstReady.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		dstReady.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		dstReady.srcQueueFamilyIndex = dstReady.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		dstReady.image = gDepthLayerPendingImage;
+		dstReady.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, gvk.viewCount };
+		vkCmdPipelineBarrier(gvk.frameCommands,
+		                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+		                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+		                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		                     0, 0, nil, 0, nil, 1, &dstReady);
+		gDepthLayerRecordedThisFrame = 1;
+		clearPending();
+		return;
+	}
+
+	if(gDepthLayerMode != DEPTH_LAYER_MODE_GRAPHICS ||
+	   gDepthLayerPipeline == VK_NULL_HANDLE ||
+	   gDepthLayerActiveFramebuffer == VK_NULL_HANDLE ||
+	   gDepthLayerPendingView == VK_NULL_HANDLE){
+		clearPending();
+		return;
+	}
+	VkFramebuffer fb = gDepthLayerActiveFramebuffer;
 
 	VkImageMemoryBarrier depthBarrier = {};
 	depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	depthBarrier.oldLayout = (isScopeCaptureActive() && gvk.sgsrMode == SGSR_OFF) ?
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	depthBarrier.oldLayout = frame.depthPostPassLayout;
 	depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1078,6 +1609,7 @@ recordDepthLayerPass(FrameContext &frame)
 	                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 	                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 	                     0, 0, nil, 0, nil, 1, &depthBarrier);
+	frame.depthPostPassLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
 	VkRenderPassBeginInfo rpBegin = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
 	rpBegin.renderPass = gDepthLayerRenderPass;
@@ -1093,7 +1625,7 @@ recordDepthLayerPass(FrameContext &frame)
 	                        gDepthLayerPipeLayout, 0, 1,
 	                        &gDepthLayerDescriptors[gvk.activeFrame], 0, nil);
 	const int32 dims[4] = {
-		(int32)gvk.sceneWidth, (int32)gvk.sceneHeight,
+		(int32)activeSceneW, (int32)activeSceneH,
 		(int32)gDepthLayerPendingWidth, (int32)gDepthLayerPendingHeight
 	};
 	vkCmdPushConstants(gvk.frameCommands, gDepthLayerPipeLayout,
@@ -1101,8 +1633,7 @@ recordDepthLayerPass(FrameContext &frame)
 	vkCmdDraw(gvk.frameCommands, 3, 1, 0, 0);
 	vkCmdEndRenderPass(gvk.frameCommands);
 	gDepthLayerRecordedThisFrame = 1;
-	gDepthLayerPendingView = VK_NULL_HANDLE;
-	gDepthLayerFrameActive = 0;
+	clearPending();
 }
 
 } // namespace vulkan

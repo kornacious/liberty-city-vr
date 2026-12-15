@@ -433,6 +433,8 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 			theaterIm2D, theaterDistance, origin);
 		rw::vulkan::setHeadPose(origin, 0.0f, identityQuat);
 		rw::vulkan::clearFirstPersonEyePoses();
+		rw::vulkan::setPdaUnderlayActive(0);
+		xrvk::clearPdaCompositorQuad();
 	}else{
 		rw::vulkan::setLoadingScreenPlane(im2dWorld,
 			(float)RsGlobal.width, (float)RsGlobal.height, false);
@@ -494,7 +496,8 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 		VkImageView swMotion = VK_NULL_HANDLE, swDepth = VK_NULL_HANDLE;
 		unsigned int swWidth = 0, swHeight = 0;
 		VkFormat swDepthFormat = VK_FORMAT_UNDEFINED;
-		if(xrvk::getCurrentSpaceWarpTargets(&swMotion, &swDepth, &swWidth, &swHeight, &swDepthFormat)){
+		if(!loadingFrame && gGameState == GS_PLAYING_GAME &&
+		   xrvk::getCurrentSpaceWarpTargets(&swMotion, &swDepth, &swWidth, &swHeight, &swDepthFormat)){
 			float vPos[3], vRight[3], vUp[3], vFwd[3];
 			const bool inVehicle = androidgame::VrGetWristVehicleAnchorPose(vPos, vRight, vUp, vFwd);
 			rw::vulkan::setSpaceWarpTargets(swMotion, swDepth, swWidth, swHeight, swDepthFormat,
@@ -503,10 +506,15 @@ renderGameFrame(VkImage image, VkImageView view, const float viewProj[2][16],
 		}else{
 			rw::vulkan::setSpaceWarpTargets(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED, 0.95f);
 			VkImageView dlDepth = VK_NULL_HANDLE;
+			VkImage dlImage = VK_NULL_HANDLE;
+			bool dlTransferDst = false;
 			unsigned int dlWidth = 0, dlHeight = 0;
 			VkFormat dlFormat = VK_FORMAT_UNDEFINED;
-			if(xrvk::getCurrentDepthLayerTarget(&dlDepth, &dlWidth, &dlHeight, &dlFormat))
-				rw::vulkan::setDepthLayerTarget(dlDepth, dlWidth, dlHeight, dlFormat);
+			if(!loadingFrame && gGameState == GS_PLAYING_GAME &&
+			   xrvk::getCurrentDepthLayerTarget(&dlDepth, &dlWidth, &dlHeight, &dlFormat,
+			                                    &dlImage, &dlTransferDst))
+				rw::vulkan::setDepthLayerTarget(dlDepth, dlWidth, dlHeight, dlFormat,
+				                                 dlImage, dlTransferDst ? 1 : 0);
 			else
 				rw::vulkan::setDepthLayerTarget(VK_NULL_HANDLE, 0, 0, VK_FORMAT_UNDEFINED);
 		}
