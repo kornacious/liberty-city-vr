@@ -9,6 +9,7 @@
 #include "replay_benchmark_view.h"
 #ifndef MIAMIVR_BRINGUP
 #include "SimulationReplay.h"
+#include "QuestAudio.h"
 #endif
 
 #include <math.h>
@@ -1458,6 +1459,15 @@ queryLateLatchPose(float outViewProj[2][16], float outIm2dWorld[16],
 	g.frameLatchedViews[0] = fresh[0];
 	g.frameLatchedViews[1] = fresh[1];
 	g.framePoseLatched = true;
+#ifndef MIAMIVR_BRINGUP
+	{
+		const float q[4] = {
+			fresh[0].pose.orientation.x, fresh[0].pose.orientation.y,
+			fresh[0].pose.orientation.z, fresh[0].pose.orientation.w
+		};
+		QuestAudio::PublishRtHeadOrientation(q, (long long)g.predictedDisplayTime);
+	}
+#endif
 
 	for(int eye = 0; eye < 2; ++eye){
 		const Mat4 proj = projectionFromFov(
@@ -2287,6 +2297,16 @@ renderFrame(void)
 		g.headPoseTrackedForFrame = XR_SUCCEEDED(located) && viewCount == 2 &&
 			g.sessionState == XR_SESSION_STATE_FOCUSED &&
 			(viewState.viewStateFlags & trackedHeadFlags) == trackedHeadFlags;
+		if(XR_SUCCEEDED(located) && viewCount == 2 &&
+		   (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0){
+#ifndef MIAMIVR_BRINGUP
+			const float rtHeadQ[4] = {
+				views[0].pose.orientation.x, views[0].pose.orientation.y,
+				views[0].pose.orientation.z, views[0].pose.orientation.w
+			};
+			QuestAudio::PublishRtHeadOrientation(rtHeadQ, (long long)frameState.predictedDisplayTime);
+#endif
+		}
 		if(XR_SUCCEEDED(located) && viewCount == 2 &&
 		   (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0 &&
 		   (locateControllerPoses(submitSpace,

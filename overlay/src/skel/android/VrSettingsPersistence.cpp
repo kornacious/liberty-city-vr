@@ -582,7 +582,7 @@ LoadVrSettings(void)
 			}
 		}
 		QuestHrtf::SetHeadProfile(clampedHrtf);
-		const bool dash3d = GetPrivateProfileIntA("VR", "DashboardRadio3D", 0, ".\\vr_settings.ini") != 0;
+		const bool dash3d = GetPrivateProfileIntA("VR", "DashboardRadio3D", 1, ".\\vr_settings.ini") != 0;
 		QuestAudio::SetDashboardRadio3DEnabled(dash3d);
 	}
 	const int defaultPedPercent = 100;

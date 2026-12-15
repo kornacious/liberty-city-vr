@@ -13,15 +13,31 @@ void TranslateEntity(const CVector &world, CVector &local);
 void SetChannel2D(unsigned int channel, bool is2D);
 // Per-channel acoustic occlusion [0.0 = clear, 1.0 = muffled/occluded].
 void SetChannelOcclusion(unsigned int channel, float occlusion);
-// Global closed-cabin state: applies subtle low-pass muffling to exterior 3D sounds (> 1.8m).
+// Global closed-cabin occlusion: continuous [0.0 = open/exterior .. 0.62 = sealed cabin]
+// or legacy bool overload (0.58 vs 0.0). Accounts for doors, ajar swing, and broken windscreen.
 void SetCabinOcclusion(bool closedCabin);
+void SetCabinOcclusionAmount(float occlusionAmount);
+// Directional emitter cone in listener-local space (LEFT-positive X, forward Y, up Z).
+// innerDeg/outerDeg in degrees; outerGain in [0.15, 1.0]. Pass outerDeg <= 0 to disable.
+void SetChannelCone(unsigned int channel, const float localDir[3],
+                    float innerDeg, float outerDeg, float outerGain);
+// Publishes latest OpenXR head orientation (play-space quaternion x,y,z,w) into
+// the wait-free RT audio pose ring for ~2-4 ms HRTF head-turn tracking.
+void PublishRtHeadOrientation(const float playQuat[4], long long timeNs = 0);
+// Snapshots the current RT head orientation as the base frame for the game-thread
+// listener update so the audio thread can apply exact head-turn deltas between ticks.
+void MarkListenerBaseOrientation();
 // Dynamic 5-ray acoustic reflection distances (+Y, -Y, -X, +X, +Z in metres)
 // driving the native stereo 4-line FDN room reverb bus.
 void SetRoomReverbProbe(const float distances[5]);
 // Consumes the peak <120 Hz sub-bass audio-haptic impulse [0.0, 1.0] since last query.
 float ConsumeSubBassHapticLevel();
-// Diegetic 3D dashboard car radio stereo balance (opt-in via DashboardRadio3D=1 in vr_settings.ini).
+// Stereo L/R localized sub-bass audio haptics with estimated dominant bass frequency (Hz).
+void ConsumeSubBassHapticStereo(float *outLeft, float *outRight, float *outFreqHz);
+// Diegetic 3D car radio (HRTF dashboard speakers inside vehicle, muffled exterior
+// spatial car radio when standing near an idling / open-door vehicle).
 void SetDashboardRadio3DEnabled(bool enabled);
 bool IsDashboardRadio3DEnabled();
 void SetDashboardRadioBalance(float leftGain, float rightGain);
+void SetSpatialRadioPose(bool active, const float localPos[3], float occlusion, float distanceGain);
 }

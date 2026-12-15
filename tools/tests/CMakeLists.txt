@@ -112,6 +112,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-visualization-debug
 	test-vr-batch-b
 	test-vr-batch-c
+	test-vr-batch-d
 	test-vr-comfort-presets
 	test-vr-crouch-view
 	test-vr-gameplay-polish

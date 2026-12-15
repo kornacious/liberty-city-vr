@@ -81,8 +81,8 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 			QuestGameSettings::AudioAction(row, direction);
 			QuestHrtf::SetHeadProfile(QuestHrtfProfiles::HRTF_PROFILE_KEMAR);
 			SaveVrInteger("HrtfHeadProfile", int(QuestHrtfProfiles::HRTF_PROFILE_KEMAR));
-			QuestAudio::SetDashboardRadio3DEnabled(false);
-			SaveVrInteger("DashboardRadio3D", 0);
+			QuestAudio::SetDashboardRadio3DEnabled(true);
+			SaveVrInteger("DashboardRadio3D", 1);
 		} else if(row == QuestGameSettings::AudioBack) ReturnFromCurrentMenuPage();
 		else QuestGameSettings::AudioAction(row, direction);
 	}else if(gVrMenuPage == VR_MENU_PAGE_LANGUAGE && (positivePulse || decreasePulse)) {

@@ -484,6 +484,7 @@ struct StreamSlot {
 	std::atomic<uint64_t> played{0};
 	std::atomic<uint32_t> visWrite{0};
 	std::atomic<bool> active{false};
+	std::atomic<bool> inConsumer{false};
 	std::atomic<bool> paused{true};
 	std::atomic<bool> loop{false};
 	std::atomic<bool> eof{false};
@@ -491,10 +492,16 @@ struct StreamSlot {
 	std::atomic<float> right{1.0f};
 	std::atomic<int> startMs{0};
 	std::atomic<int> durationMs{0};
+	float smoothLeft = 1.0f;
+	float smoothRight = 1.0f;
 
 	void Prepare(int startPositionMs, int totalDurationMs, bool shouldLoop, bool startPaused)
 	{
-		active.store(false, std::memory_order_release);
+		active.store(false, std::memory_order_seq_cst);
+		// Wait briefly for any in-flight RT callback reading this slot to exit before
+		// resetting ring indices and visSamples (producer thread only, never blocks RT).
+		for(int spin = 0; spin < 200 && inConsumer.load(std::memory_order_seq_cst); ++spin)
+			std::this_thread::yield();
 		read.store(0, std::memory_order_relaxed);
 		write.store(0, std::memory_order_relaxed);
 		played.store(0, std::memory_order_relaxed);
@@ -505,6 +512,8 @@ struct StreamSlot {
 		loop.store(shouldLoop, std::memory_order_relaxed);
 		eof.store(false, std::memory_order_relaxed);
 		paused.store(startPaused, std::memory_order_relaxed);
+		smoothLeft = left.load(std::memory_order_relaxed);
+		smoothRight = right.load(std::memory_order_relaxed);
 		active.store(true, std::memory_order_release);
 	}
 
@@ -584,8 +593,9 @@ public:
 	void SetVolume(int slot, float left, float right)
 	{
 		if(slot < 0 || slot >= kSlotCount) return;
-		m_slots[size_t(slot)].left.store(std::max(0.0f, std::min(1.0f, left)), std::memory_order_relaxed);
-		m_slots[size_t(slot)].right.store(std::max(0.0f, std::min(1.0f, right)), std::memory_order_relaxed);
+		// Allow up to 1.25f to preserve diegetic 3D ipsilateral head-shadow boost.
+		m_slots[size_t(slot)].left.store(std::max(0.0f, std::min(1.25f, left)), std::memory_order_relaxed);
+		m_slots[size_t(slot)].right.store(std::max(0.0f, std::min(1.25f, right)), std::memory_order_relaxed);
 	}
 
 	void SetPaused(int slot, bool paused)
@@ -621,54 +631,112 @@ public:
 	}
 
 	float CurrentDialogueDuckGain() const { return m_dialogueDuckGain; }
+	uint64_t MixEpoch() const { return m_mixEpoch.load(std::memory_order_relaxed); }
 
 	// Real-time audio-thread mixer: accumulates all active native streams into
 	// the 32-bit interleaved stereo bus (zero allocations, zero mutexes).
-	void MixIntoBus(int32_t *mixInterleaved, int32_t numFrames, bool monoMode = false)
+	// Uses sample-rate-invariant per-sample ramping for dialogue ducking and L/R
+	// gain changes so 96-frame AAudio and 1024-frame SDL sound identical.
+	// When `outRadioLeft` / `outRadioRight` are non-null, Slot 0 (car radio) is
+	// routed into those float buffers (scaled to int16 amplitude) for HRTF spatialization
+	// instead of being summed directly into `mixInterleaved`.
+	void MixIntoBus(int32_t *mixInterleaved, int32_t numFrames, bool monoMode = false,
+	                float *outRadioLeft = nullptr, float *outRadioRight = nullptr,
+	                int32_t *outRadioFrames = nullptr)
 	{
+		m_mixEpoch.fetch_add(1u, std::memory_order_relaxed);
+		if(outRadioFrames) *outRadioFrames = 0;
 		if(!mixInterleaved || numFrames <= 0)
 			return;
 
-		// Smooth dialogue ducking: attenuate radio (slot 0) and LovePad (slot 3)
-		// by ~7 dB while mission dialogue (slot 1) is actively playing.
+		// Sample-rate-invariant per-sample smoothing at 48 kHz:
+		// Attack tau = 35 ms (~0.000595/sample), Release tau = 105 ms (~0.000198/sample),
+		// Volume glide tau = 18 ms (~0.00116/sample).
 		const bool dialogueActive = m_slots[1].IsPlaying();
 		const float targetDuck = dialogueActive ? 0.45f : 1.0f;
-		const float duckAlpha = dialogueActive ? 0.08f : 0.025f;
-		m_dialogueDuckGain += (targetDuck - m_dialogueDuckGain) * duckAlpha;
+		const float duckStep = dialogueActive ? 0.000595f : 0.000198f;
+		constexpr float kVolStep = 0.00116f;
+
+		const float blockStartDuck = m_dialogueDuckGain;
+		float blockEndDuck = blockStartDuck;
 
 		for(int slotIdx = 0; slotIdx < kSlotCount; ++slotIdx){
 			StreamSlot &slot = m_slots[size_t(slotIdx)];
-			if(!slot.active.load(std::memory_order_acquire) || slot.paused.load(std::memory_order_relaxed))
+			slot.inConsumer.store(true, std::memory_order_seq_cst);
+			if(!slot.active.load(std::memory_order_acquire) || slot.paused.load(std::memory_order_relaxed)){
+				slot.inConsumer.store(false, std::memory_order_release);
 				continue;
+			}
 			const uint64_t r = slot.read.load(std::memory_order_relaxed);
 			const uint64_t w = slot.write.load(std::memory_order_acquire);
 			const int32_t available = int32_t(std::min<uint64_t>(uint64_t(numFrames), w - r));
-			if(available <= 0)
+			if(available <= 0){
+				slot.inConsumer.store(false, std::memory_order_release);
 				continue;
+			}
 
-			const float duck = (slotIdx == 0 || slotIdx == 3) ? m_dialogueDuckGain : 1.0f;
-			const float gainL = slot.left.load(std::memory_order_relaxed) * 32767.0f * duck;
-			const float gainR = slot.right.load(std::memory_order_relaxed) * 32767.0f * duck;
+			const bool applyDuck = (slotIdx == 0 || slotIdx == 3);
+			const bool routeRadioSpatial = (slotIdx == 0 && outRadioLeft != nullptr && outRadioRight != nullptr);
+			const float targetL = slot.left.load(std::memory_order_relaxed);
+			const float targetR = slot.right.load(std::memory_order_relaxed);
+			float curL = slot.smoothLeft;
+			float curR = slot.smoothRight;
+			float curDuck = blockStartDuck;
 			const uint32_t vw = slot.visWrite.load(std::memory_order_relaxed);
+
 			for(int32_t n = 0; n < available; ++n){
+				curDuck += (targetDuck - curDuck) * duckStep;
+				curL += (targetL - curL) * kVolStep;
+				curR += (targetR - curR) * kVolStep;
+				const float duck = applyDuck ? curDuck : 1.0f;
 				const uint64_t idx = ((r + uint64_t(n)) % kRingCapacity) * 2u;
 				const float sl = slot.samples[idx];
 				const float sr = slot.samples[idx + 1u];
 				slot.visSamples[(vw + uint32_t(n)) % kVisSize] = 0.5f * (sl + sr);
-				float outL = sl * gainL;
-				float outR = sr * gainR;
-				if(monoMode){
-					const float m = 0.5f * (outL + outR);
-					outL = m;
-					outR = m;
+				if(routeRadioSpatial){
+					const float scale = 32767.0f * duck;
+					outRadioLeft[n] = sl * curL * scale;
+					outRadioRight[n] = sr * curR * scale;
+				}else{
+					float outL = sl * curL * 32767.0f * duck;
+					float outR = sr * curR * 32767.0f * duck;
+					if(monoMode){
+						const float m = 0.5f * (outL + outR);
+						outL = m;
+						outR = m;
+					}
+					mixInterleaved[n * 2] += int32_t(outL);
+					mixInterleaved[n * 2 + 1] += int32_t(outR);
 				}
-				mixInterleaved[n * 2] += int32_t(outL);
-				mixInterleaved[n * 2 + 1] += int32_t(outR);
 			}
+			slot.smoothLeft = curL;
+			slot.smoothRight = curR;
+			if(routeRadioSpatial && outRadioFrames)
+				*outRadioFrames = available;
 			slot.visWrite.store(vw + uint32_t(available), std::memory_order_release);
 			slot.read.store(r + uint64_t(available), std::memory_order_release);
 			slot.played.fetch_add(uint64_t(available), std::memory_order_relaxed);
+			slot.inConsumer.store(false, std::memory_order_release);
 		}
+
+		// Advance shared dialogue ducking envelope cleanly for the full block length.
+		for(int32_t n = 0; n < numFrames; ++n)
+			blockEndDuck += (targetDuck - blockEndDuck) * duckStep;
+		m_dialogueDuckGain = blockEndDuck;
+	}
+
+	static const std::array<float, 16> &GoertzelCoeffs16()
+	{
+		static const std::array<float, 16> coeffs = []() {
+			std::array<float, 16> c{};
+			constexpr float kTwoPi = 6.28318530718f;
+			for(int b = 0; b < 16; ++b){
+				const float freq = 65.0f * std::pow(11000.0f / 65.0f, float(b) / 15.0f);
+				c[size_t(b)] = 2.0f * std::cos(kTwoPi * freq / float(kOutputRate));
+			}
+			return c;
+		}();
+		return coeffs;
 	}
 
 	// Real-time 16-band log-spaced Goertzel EQ spectrum (65 Hz .. 11 kHz) for
@@ -683,16 +751,14 @@ public:
 
 		std::array<float, kVisSize> win{};
 		const auto &hann = HannWindow512();
+		const auto &coeffs = GoertzelCoeffs16();
 		const uint32_t end = slot.visWrite.load(std::memory_order_acquire);
 		const uint32_t start = end - kVisSize;
 		for(uint32_t k = 0; k < kVisSize; ++k)
 			win[k] = slot.visSamples[(start + k) % kVisSize] * hann[k];
 
-		constexpr float kTwoPi = 6.28318530718f;
 		for(int b = 0; b < 16; ++b){
-			const float freq = 65.0f * std::pow(11000.0f / 65.0f, float(b) / 15.0f);
-			const float omega = kTwoPi * freq / float(kOutputRate);
-			const float coeff = 2.0f * std::cos(omega);
+			const float coeff = coeffs[size_t(b)];
 			float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
 			for(uint32_t k = 0; k < kVisSize; ++k){
 				s0 = win[k] + coeff * s1 - s2;
@@ -709,6 +775,7 @@ public:
 private:
 	std::array<StreamSlot, kSlotCount> m_slots{};
 	float m_dialogueDuckGain = 1.0f;
+	std::atomic<uint64_t> m_mixEpoch{0};
 };
 
 inline Engine &Global()

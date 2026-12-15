@@ -127,6 +127,9 @@ struct StereoFdnReverb
 	float wetGain = 0.0f;
 	float feedback = 0.45f;
 	float dampAlpha = 0.45f;
+	float targetWetGain = 0.0f;
+	float targetFeedback = 0.45f;
+	float targetDampAlpha = 0.45f;
 	float activeEnergy = 0.0f;
 
 	void Reset()
@@ -137,18 +140,20 @@ struct StereoFdnReverb
 		for(float &v : buf3) v = 0.0f;
 		for(float &v : damp) v = 0.0f;
 		idx0 = idx1 = idx2 = idx3 = 0;
-		wetGain = 0.0f;
-		feedback = 0.45f;
-		dampAlpha = 0.45f;
+		wetGain = targetWetGain = 0.0f;
+		feedback = targetFeedback = 0.45f;
+		dampAlpha = targetDampAlpha = 0.45f;
 		activeEnergy = 0.0f;
 	}
 
-	// Configures reverb parameters from the 5 reflection ray distances (metres):
+	// Computes target reverb parameters from the 5 reflection ray distances (metres):
 	// [0]=+Y, [1]=-Y, [2]=-X, [3]=+X, [4]=+Z (ceiling).
-	void ConfigureFromProbe(const float distances[5])
+	void ComputeProbeTargets(const float distances[5], float &outWet, float &outFb, float &outDamp) const
 	{
 		if(!distances){
-			wetGain = 0.0f;
+			outWet = 0.0f;
+			outFb = 0.38f;
+			outDamp = 0.55f;
 			return;
 		}
 		float wallSum = 0.0f;
@@ -163,33 +168,51 @@ struct StereoFdnReverb
 
 		const float wallEnclosure = 1.0f - std::min(1.0f, std::max(0.0f, (avgWall - 3.0f) / 30.0f));
 		const float ceilingEnclosure = ceiling < 22.0f ? (1.0f - std::max(0.0f, (ceiling - 2.5f) / 19.5f)) : 0.0f;
-		// Tunnels/interiors (low ceiling + nearby walls) get lush reverb;
-		// narrow alleys (2+ close walls, open sky) get moderate urban slapback;
-		// wide-open streets stay clean/dry.
 		const float closeWallBonus = closeWalls >= 2 ? float(closeWalls) * 0.10f : 0.0f;
 		const float enclosure = std::min(1.0f,
 			wallEnclosure * 0.45f + ceilingEnclosure * 0.65f + closeWallBonus);
 		if(enclosure < 0.12f){
-			wetGain = 0.0f;
-			feedback = 0.38f;
-			dampAlpha = 0.55f;
+			outWet = 0.0f;
+			outFb = 0.38f;
+			outDamp = 0.55f;
 			return;
 		}
 		const float scaled = (enclosure - 0.12f) / 0.88f;
-		wetGain = std::min(0.36f, scaled * 0.34f);
-		// Larger enclosed spaces (Porter Tunnel) have longer RT60 than tiny garages.
+		outWet = std::min(0.36f, scaled * 0.34f);
 		const float roomSize = std::min(1.0f, std::max(0.0f, (avgWall - 2.0f) / 20.0f));
-		feedback = std::min(0.82f, 0.42f + scaled * 0.26f + roomSize * ceilingEnclosure * 0.14f);
-		dampAlpha = 0.55f - scaled * 0.22f;
+		outFb = std::min(0.82f, 0.42f + scaled * 0.26f + roomSize * ceilingEnclosure * 0.14f);
+		outDamp = 0.55f - scaled * 0.22f;
+	}
+
+	// Immediate configuration (kept for deterministic tests and reset).
+	void ConfigureFromProbe(const float distances[5])
+	{
+		ComputeProbeTargets(distances, targetWetGain, targetFeedback, targetDampAlpha);
+		wetGain = targetWetGain;
+		feedback = targetFeedback;
+		dampAlpha = targetDampAlpha;
+	}
+
+	// Smooth RT configuration: updates targets so Process() ramps cleanly per sample
+	// with zero zipper noise when crossing doorways or tunnel portals.
+	void ConfigureFromProbeSmooth(const float distances[5])
+	{
+		ComputeProbeTargets(distances, targetWetGain, targetFeedback, targetDampAlpha);
 	}
 
 	bool IsActive() const
 	{
-		return wetGain > 0.001f || activeEnergy > 1.0f;
+		return wetGain > 0.001f || targetWetGain > 0.001f || activeEnergy > 1.0f;
 	}
 
 	void Process(float inL, float inR, float &outL, float &outR)
 	{
+		// ~80 ms time-constant per-sample parameter glide at 48 kHz (alpha ~= 0.00026).
+		constexpr float kParamGlide = 0.00026f;
+		wetGain   += (targetWetGain - wetGain) * kParamGlide;
+		feedback  += (targetFeedback - feedback) * kParamGlide;
+		dampAlpha += (targetDampAlpha - dampAlpha) * kParamGlide;
+
 		const float d0 = buf0[idx0];
 		const float d1 = buf1[idx1];
 		const float d2 = buf2[idx2];
@@ -226,17 +249,38 @@ struct StereoFdnReverb
 	}
 };
 
-// Lightweight <120 Hz sub-bass / explosion envelope follower for driving subtle
-// OpenXR controller rumble from heavy audio transients.
+// Lightweight <120 Hz stereo sub-bass / explosion envelope follower for driving
+// L/R-localized, frequency-modulated OpenXR controller haptics.
 struct SubBassHapticDetector
 {
+	struct StereoResult
+	{
+		float left;
+		float right;
+		float freqHz;
+	};
+
 	float lpState = 0.0f;
 	float envelope = 0.0f;
+	float lpStateL = 0.0f;
+	float lpStateR = 0.0f;
+	float lpDeepL = 0.0f;
+	float lpDeepR = 0.0f;
+	float lpDeep2L = 0.0f;
+	float lpDeep2R = 0.0f;
+	float envelopeL = 0.0f;
+	float envelopeR = 0.0f;
+	float deepEnv = 0.0f;
 
 	void Reset()
 	{
 		lpState = 0.0f;
 		envelope = 0.0f;
+		lpStateL = lpStateR = 0.0f;
+		lpDeepL = lpDeepR = 0.0f;
+		lpDeep2L = lpDeep2R = 0.0f;
+		envelopeL = envelopeR = 0.0f;
+		deepEnv = 0.0f;
 	}
 
 	// Feeds one mono sample normalized to [-1, +1] at 48 kHz and returns
@@ -252,7 +296,99 @@ struct SubBassHapticDetector
 			return 0.0f;
 		return std::min(1.0f, (envelope - 0.24f) / 0.42f);
 	}
+
+	// Feeds stereo L/R samples normalized to [-1, +1] at 48 kHz and returns
+	// independent L/R intensities [0, 1] plus dominant bass frequency [55..115 Hz].
+	StereoResult ProcessStereo(float leftNorm, float rightNorm)
+	{
+		// ~120 Hz band (full sub-bass) + cascaded 2-pole ~52 Hz deep sub band
+		// for crisp frequency discrimination between deep explosions and tighter punches.
+		lpStateL += 0.0155f * (leftNorm - lpStateL);
+		lpStateR += 0.0155f * (rightNorm - lpStateR);
+		lpDeepL  += 0.0068f * (leftNorm - lpDeepL);
+		lpDeepR  += 0.0068f * (rightNorm - lpDeepR);
+		lpDeep2L += 0.0068f * (lpDeepL - lpDeep2L);
+		lpDeep2R += 0.0068f * (lpDeepR - lpDeep2R);
+
+		const float magL = std::fabs(lpStateL);
+		const float magR = std::fabs(lpStateR);
+		const float magDeep = 0.5f * (std::fabs(lpDeep2L) + std::fabs(lpDeep2R));
+
+		envelopeL += (magL > envelopeL ? 0.025f : 0.0004f) * (magL - envelopeL);
+		envelopeR += (magR > envelopeR ? 0.025f : 0.0004f) * (magR - envelopeR);
+		deepEnv   += (magDeep > deepEnv ? 0.025f : 0.0004f) * (magDeep - deepEnv);
+
+		const float outL = envelopeL > 0.24f ? std::min(1.0f, (envelopeL - 0.24f) / 0.42f) : 0.0f;
+		const float outR = envelopeR > 0.24f ? std::min(1.0f, (envelopeR - 0.24f) / 0.42f) : 0.0f;
+		const float totalEnv = std::max(0.5f * (envelopeL + envelopeR), 1e-4f);
+		const float deepRatio = std::clamp(deepEnv / totalEnv, 0.0f, 1.0f);
+		// Deep explosions (~55 Hz) vs tighter kick/gunshot thumps (~110 Hz).
+		const float freqHz = 114.0f - 62.0f * deepRatio;
+		return { outL, outR, freqHz };
+	}
 };
+
+// Continuous vehicle cabin occlusion accounting for roof enclosure, missing/ajar
+// doors, and shattered/missing windscreen. Returns [0.0 = open .. 0.62 = sealed].
+inline float ComputeVehicleCabinOcclusion(bool enclosedRoof,
+                                          int missingDoors,
+                                          int ajarDoors,
+                                          bool windscreenBroken)
+{
+	if(!enclosedRoof)
+		return 0.0f;
+	float occ = 0.58f;
+	occ -= float(std::max(0, missingDoors)) * 0.20f;
+	occ -= float(std::max(0, ajarDoors)) * 0.12f;
+	if(windscreenBroken)
+		occ -= 0.16f;
+	return std::clamp(occ, 0.0f, 0.62f);
+}
+
+// Directional sound emitter cone attenuation (e.g. police sirens, vehicle horns,
+// facing ped speech). All vectors are in the same coordinate space (e.g. listener-local).
+// Returns linear gain in [outerGain, 1.0] and optional off-axis LPF occlusion bias [0, 0.35].
+inline float ComputeDirectionalConeGain(const float emitterPos[3],
+                                        const float emitterDir[3],
+                                        const float listenerPos[3],
+                                        float innerConeDeg,
+                                        float outerConeDeg,
+                                        float outerGain,
+                                        float *outLpfBias = nullptr)
+{
+	if(outLpfBias) *outLpfBias = 0.0f;
+	if(!emitterPos || !emitterDir || !listenerPos || outerConeDeg <= 0.0f)
+		return 1.0f;
+	const float dx = listenerPos[0] - emitterPos[0];
+	const float dy = listenerPos[1] - emitterPos[1];
+	const float dz = listenerPos[2] - emitterPos[2];
+	const float dLen = std::sqrt(dx*dx + dy*dy + dz*dz);
+	const float fLen = std::sqrt(emitterDir[0]*emitterDir[0] +
+	                             emitterDir[1]*emitterDir[1] +
+	                             emitterDir[2]*emitterDir[2]);
+	if(dLen < 0.05f || fLen < 1e-4f)
+		return 1.0f;
+
+	const float cosAng = std::clamp(
+		(dx * emitterDir[0] + dy * emitterDir[1] + dz * emitterDir[2]) / (dLen * fLen),
+		-1.0f, 1.0f);
+	const float halfInner = std::clamp(innerConeDeg, 0.0f, 360.0f) * 0.5f * 0.0174532925f;
+	const float halfOuter = std::clamp(std::max(innerConeDeg, outerConeDeg), 1.0f, 360.0f) * 0.5f * 0.0174532925f;
+	const float cosInner = std::cos(halfInner);
+	const float cosOuter = std::cos(halfOuter);
+	const float clampedOuter = std::clamp(outerGain, 0.10f, 1.0f);
+
+	if(cosAng >= cosInner)
+		return 1.0f;
+	if(cosAng <= cosOuter){
+		if(outLpfBias) *outLpfBias = (1.0f - clampedOuter) * 0.45f;
+		return clampedOuter;
+	}
+	const float t = (cosInner - cosAng) / std::max(1e-4f, cosInner - cosOuter);
+	const float smooth = t * t * (3.0f - 2.0f * t);
+	if(outLpfBias) *outLpfBias = smooth * (1.0f - clampedOuter) * 0.45f;
+	return 1.0f + (clampedOuter - 1.0f) * smooth;
+}
 
 // Diegetic 3D car radio stereo balance in the game's LEFT-positive listener frame
 // (X left, Y forward, Z up). Turning the head shifts the dashboard radio across the

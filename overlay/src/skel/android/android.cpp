@@ -44,6 +44,7 @@
 #include "Timecycle.h"
 #include "DMAudio.h"
 #include "QuestAudio.h"
+#include "QuestAudioDsp.h"
 #include "QuestAudioListener.h"
 #include "MemoryMgr.h"
 #include "Lists.h"	// CPtrList, needed by PlayerInfo.h
@@ -1815,7 +1816,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		player->m_pMyVehicle != nil &&
 		!thirdPersonVehicle;
 	{
-		bool closedCabin = false;
+		float cabinOcc = 0.0f;
 		if(gVrInVehicle && player->m_pMyVehicle != nil &&
 		   !player->m_pMyVehicle->IsBoat() && !player->m_pMyVehicle->IsBike()){
 			CVehicle *veh = player->m_pMyVehicle;
@@ -1824,16 +1825,35 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 				model == MI_BANSHEE || model == MI_BFINJECT ||
 				model == MI_STALLION || model == MI_DODO ||
 				(veh->pHandling != nil && (veh->pHandling->Flags & HANDLING_NO_DOORS) != 0);
-			bool missingDoor = false;
+			int missingDoors = 0;
+			int ajarDoors = 0;
+			bool windscreenBroken = false;
 			if(veh->IsCar()){
 				CAutomobile *car = static_cast<CAutomobile *>(veh);
-				missingDoor =
-					car->Damage.GetDoorStatus(DOOR_FRONT_LEFT) == DOOR_STATUS_MISSING ||
-					car->Damage.GetDoorStatus(DOOR_FRONT_RIGHT) == DOOR_STATUS_MISSING;
+				const eDoors checkDoors[4] = {
+					DOOR_FRONT_LEFT, DOOR_FRONT_RIGHT, DOOR_REAR_LEFT, DOOR_REAR_RIGHT
+				};
+				const eCarNodes doorNodes[4] = {
+					CAR_DOOR_LF, CAR_DOOR_RF, CAR_DOOR_LR, CAR_DOOR_RR
+				};
+				for(int d = 0; d < 4; ++d){
+					if(d >= 2 && car->m_aCarNodes[doorNodes[d]] == nil)
+						continue;
+					const int32 status = car->Damage.GetDoorStatus(checkDoors[d]);
+					if(status == DOOR_STATUS_MISSING){
+						++missingDoors;
+					}else if(status == DOOR_STATUS_SWINGING ||
+					         car->Doors[checkDoors[d]].GetAngleOpenRatio() > 0.12f){
+						++ajarDoors;
+					}
+				}
+				windscreenBroken =
+					car->Damage.GetPanelStatus(VEHPANEL_WINDSCREEN) != PANEL_STATUS_OK;
 			}
-			closedCabin = !openTop && !missingDoor;
+			cabinOcc = QuestAudioDsp::ComputeVehicleCabinOcclusion(
+				!openTop, missingDoors, ajarDoors, windscreenBroken);
 		}
-		QuestAudio::SetCabinOcclusion(closedCabin);
+		QuestAudio::SetCabinOcclusionAmount(cabinOcc);
 	}
 	UpdateQuestVehicleSeatRecenter(player,
 		gVrInVehicle && !trainPassenger && !vehicleTransition && playerVehicleState == PED_DRIVING &&
@@ -2520,6 +2540,7 @@ QuestAudio::UpdateListener()
 	memcpy(gAudioListener.up, up, sizeof(up));
 	memcpy(gAudioListener.position, position, sizeof(position));
 	gAudioListenerPosition = CVector(position[0], position[1], position[2]);
+	QuestAudio::MarkListenerBaseOrientation();
 }
 
 const CVector &
@@ -2896,12 +2917,19 @@ CapturePad(RwInt32 padID)
 				walkNorm, turnNorm, latNorm, vehicle != nil) : 0.0f;
 		gComfortVignetteCurrent = VrComfortVignette::SmoothStep(gComfortVignetteCurrent, targetVig, dt);
 		rw::vulkan::setComfortVignette(gComfortVignetteCurrent);
-		// Subtle <120 Hz sub-bass / explosion audio-haptic rumble on controllers.
-		const float bassImpulse = QuestAudio::ConsumeSubBassHapticLevel();
-		if(gameplayActive && bassImpulse > 0.08f){
-			const float amp = clamp(0.06f + bassImpulse * 0.22f, 0.06f, 0.28f);
-			androidgame::TriggerHapticPulse(0, amp, 65.0f, 36.0f);
-			androidgame::TriggerHapticPulse(1, amp, 65.0f, 36.0f);
+		// Stereo L/R localized, frequency-modulated <120 Hz sub-bass / explosion audio-haptics.
+		float bassL = 0.0f, bassR = 0.0f, bassFreq = 75.0f;
+		QuestAudio::ConsumeSubBassHapticStereo(&bassL, &bassR, &bassFreq);
+		if(gameplayActive){
+			const float freq = clamp(bassFreq, 55.0f, 115.0f);
+			if(bassL > 0.08f){
+				const float ampL = clamp(0.06f + bassL * 0.24f, 0.06f, 0.30f);
+				androidgame::TriggerHapticPulse(0, ampL, freq, 36.0f);
+			}
+			if(bassR > 0.08f){
+				const float ampR = clamp(0.06f + bassR * 0.24f, 0.06f, 0.30f);
+				androidgame::TriggerHapticPulse(1, ampR, freq, 36.0f);
+			}
 		}
 	}
 	// Every mapped button goes through the binding table, so the CONTROLS page

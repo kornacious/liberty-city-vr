@@ -1256,10 +1256,12 @@ void audioStopStream(int stream)
 void audioSetStreamVolume(int stream, float left, float right)
 {
 	if(stream < 0 || stream >= kMediaStreamCount) return;
-	const float cl = std::max(0.0f, std::min(1.0f, left));
-	const float cr = std::max(0.0f, std::min(1.0f, right));
+	const float nl = std::max(0.0f, std::min(1.25f, left));
+	const float nr = std::max(0.0f, std::min(1.25f, right));
+	const float cl = std::min(1.0f, nl);
+	const float cr = std::min(1.0f, nr);
 	if(NativeStreamMixer::Global().IsActive(stream)){
-		NativeStreamMixer::Global().SetVolume(stream, cl, cr);
+		NativeStreamMixer::Global().SetVolume(stream, nl, nr);
 		return;
 	}
 	MediaStreamState &state = gMediaStreams[stream];
@@ -1268,7 +1270,7 @@ void audioSetStreamVolume(int stream, float left, float right)
 		state.left = cl;
 		state.right = cr;
 		if(state.nativeActive){
-			NativeStreamMixer::Global().SetVolume(stream, cl, cr);
+			NativeStreamMixer::Global().SetVolume(stream, nl, nr);
 			return;
 		}
 		if(!state.player) return;

@@ -380,7 +380,7 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  								vol = PED_COMMENT_VOLUME;
  							else
  								vol = PED_COMMENT_VOLUME_BEHIND_WALL;
-@@ -929,7 +983,7 @@ cAudioManager::AddReleasingSounds()
+@@ -929,11 +983,71 @@ cAudioManager::AddReleasingSounds()
  				sample.m_bStatic = FALSE;
  			}
  			memcpy(&m_sQueueSample, &sample, sizeof(tSound));
@@ -389,50 +389,103 @@ index fa17b9740520040dd55ccfafb938a2a2f8d12cb6..6e789fd8e7b688bb92e067ca53abee6e
  		}
  	}
  }
-@@ -1100,6 +1154,17 @@ cAudioManager::ProcessActiveQueues()
+ 
++#ifdef AUDIO_ANDROID
++static void
++UpdateQuestChannelAcoustics(uint8 channel, const tSound &snd, const tAudioEntity *entities)
++{
++	if (snd.m_bIs2D) {
++		QuestAudio::SetChannelOcclusion(channel, 0.0f);
++		QuestAudio::SetChannelCone(channel, nil, 360.0f, 0.0f, 1.0f);
++		return;
++	}
++	CEntity *srcEnt = nil;
++	if (snd.m_nEntityIndex >= 0 && snd.m_nEntityIndex < NUM_AUDIOENTITIES &&
++	    entities[snd.m_nEntityIndex].m_bIsUsed &&
++	    entities[snd.m_nEntityIndex].m_nType == AUDIOTYPE_PHYSICAL)
++		srcEnt = static_cast<CEntity *>(entities[snd.m_nEntityIndex].m_pEntity);
++
++	float occ = 0.0f;
++	if (snd.m_fDistance > 1.5f) {
++		const CVector &origin = QUEST_AUDIO_POSITION;
++		if (!CWorld::GetIsLineOfSightClear(origin, snd.m_vecPos,
++		                                   true, false, false, false, false, false)) {
++			occ = 0.72f;
++		} else {
++			CColPoint col;
++			CEntity *hitEnt = nil;
++			if (CWorld::ProcessLineOfSight(origin, snd.m_vecPos, col, hitEnt,
++			                               false, true, false, true, false, true, true) &&
++			    hitEnt != nil && hitEnt != srcEnt) {
++				CPed *playerPed = reinterpret_cast<CPed *>(CWorld::Players[CWorld::PlayerInFocus].m_pPed);
++				CEntity *playerEnt = playerPed;
++				CEntity *playerVeh = (playerPed != nil && playerPed->InVehicle())
++					? reinterpret_cast<CEntity *>(playerPed->m_pMyVehicle) : nil;
++				if (hitEnt != playerEnt && hitEnt != playerVeh)
++					occ = 0.42f;
++			}
++		}
++	}
++	QuestAudio::SetChannelOcclusion(channel, occ);
++
++	float innerDeg = 360.0f, outerDeg = 0.0f, outerGain = 1.0f;
++	const uint32 sfx = snd.m_nSampleIndex;
++	if (sfx == SFX_POLICE_SIREN_SLOW || sfx == SFX_SIREN_FAST || sfx == SFX_AMBULANCE_SIREN_SLOW) {
++		innerDeg = 100.0f; outerDeg = 210.0f; outerGain = 0.58f;
++	} else if (sfx >= SFX_CAR_HORN_JEEP && sfx <= SFX_CAR_HORN_TRUCK) {
++		innerDeg = 90.0f; outerDeg = 190.0f; outerGain = 0.50f;
++	} else if (sfx >= SAMPLEBANK_PED_START && sfx <= SAMPLEBANK_PED_END) {
++		innerDeg = 110.0f; outerDeg = 230.0f; outerGain = 0.62f;
++	}
++	if (srcEnt != nil && outerDeg > 0.0f) {
++		CVector p0, p1;
++		QuestAudio::TranslateEntity(snd.m_vecPos, p0);
++		QuestAudio::TranslateEntity(snd.m_vecPos + srcEnt->GetForward(), p1);
++		const CVector localDir = p1 - p0;
++		const float dir[3] = { localDir.x, localDir.y, localDir.z };
++		QuestAudio::SetChannelCone(channel, dir, innerDeg, outerDeg, outerGain);
++	} else {
++		QuestAudio::SetChannelCone(channel, nil, 360.0f, 0.0f, 1.0f);
++	}
++}
++#endif
++
+ void
+ cAudioManager::ProcessActiveQueues()
+ {
+@@ -1100,6 +1214,10 @@ cAudioManager::ProcessActiveQueues()
  #else
  						if (SampleManager.InitialiseChannel(j, m_asActiveSamples[j].m_nSampleIndex, m_asActiveSamples[j].m_nBankIndex)) {
  #endif
 +#ifdef AUDIO_ANDROID
 +							QuestAudio::SetChannel2D(j, m_asActiveSamples[j].m_bIs2D);
-+							if (!m_asActiveSamples[j].m_bIs2D && m_asActiveSamples[j].m_fDistance > 1.5f) {
-+								const bool clear = CWorld::GetIsLineOfSightClear(
-+									QUEST_AUDIO_POSITION, m_asActiveSamples[j].m_vecPos,
-+									true, false, false, false, false, false);
-+								QuestAudio::SetChannelOcclusion(j, clear ? 0.0f : 0.72f);
-+							} else {
-+								QuestAudio::SetChannelOcclusion(j, 0.0f);
-+							}
++							UpdateQuestChannelAcoustics(j, m_asActiveSamples[j], m_asAudioEntities);
 +#endif
  #ifdef USE_TIME_SCALE_FOR_AUDIO
  							SampleManager.SetChannelFrequency(j, m_asActiveSamples[j].m_nFrequency * timeScale);
  #else
-@@ -1153,5 +1218,30 @@ cAudioManager::ProcessActiveQueues()
+@@ -1153,5 +1271,26 @@ cAudioManager::ProcessActiveQueues()
  	}
  #endif
  
 +#ifdef AUDIO_ANDROID
 +	{
-+		// Budgeted round-robin acoustic occlusion refresh (up to 5 active 3D voices/frame).
++		// Budgeted round-robin acoustic occlusion & directional cone refresh
++		// (up to 5 active 3D voices/frame, advancing cursor by actual slots visited).
 +		static uint8 sOcclusionCursor = 0;
 +		int checks = 0;
++		uint8 visited = 0;
 +		for (uint8 step = 0; step < m_nActiveSamples && checks < 5; ++step) {
 +			const uint8 idx = (sOcclusionCursor + step) % m_nActiveSamples;
++			visited = step + 1;
 +			const tSound &active = m_asActiveSamples[idx];
 +			if (active.m_nSampleIndex == NO_SAMPLE || !active.m_bIsBeingPlayed || active.m_bIs2D)
 +				continue;
-+			if (active.m_fDistance <= 1.5f) {
-+				QuestAudio::SetChannelOcclusion(idx, 0.0f);
-+			} else {
-+				const bool clear = CWorld::GetIsLineOfSightClear(
-+					QUEST_AUDIO_POSITION, active.m_vecPos,
-+					true, false, false, false, false, false);
-+				QuestAudio::SetChannelOcclusion(idx, clear ? 0.0f : 0.72f);
-+			}
++			UpdateQuestChannelAcoustics(idx, active, m_asAudioEntities);
 +			++checks;
 +		}
 +		if (m_nActiveSamples > 0)
-+			sOcclusionCursor = (sOcclusionCursor + 5) % m_nActiveSamples;
++			sOcclusionCursor = (sOcclusionCursor + visited) % m_nActiveSamples;
 +	}
 +#endif
 +

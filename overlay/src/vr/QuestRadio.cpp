@@ -15,6 +15,8 @@
 #include "platform_android.h"
 #include "OculusVR.h"
 #include "Vehicle.h"
+#include "Automobile.h"
+#include "Pools.h"
 #include "VehicleModelInfo.h"
 #include "ModelInfo.h"
 #include "ModelIndices.h"
@@ -54,6 +56,7 @@ bool laserActive=false;
 unsigned interactingHands=0, pointingHands=0, blockedHandsMask=0;
 RadioBoard::Touch touch[2];
 CVehicle *touchVehicle=nil;
+int32 lastRadioVehicleHandle=-1;
 int modelId=-1, hover=-1, placementSet=-1;
 double xSince=0;
 char notice[96]="TOUCH BUTTONS OR HOLD X + TRIGGER";
@@ -332,14 +335,60 @@ bool Update(bool blocked) {
     Plane plane; bool available=!blocked && BuildPlane(plane);
     if(QuestAudio::IsDashboardRadio3DEnabled()){
         if(available){
+            if(CVehicle *veh = FindPlayerVehicle())
+                lastRadioVehicleHandle = CPools::GetVehicleRef(veh);
             CVector local;
             QuestAudio::TranslateEntity(plane.origin, local);
             const QuestAudioDsp::DashboardRadioGains gains =
                 QuestAudioDsp::ComputeDashboardRadioPan(local.x, local.y);
             QuestAudio::SetDashboardRadioBalance(gains.leftGain, gains.rightGain);
+            const float pos[3] = { local.x, local.y, local.z };
+            QuestAudio::SetSpatialRadioPose(true, pos, 0.0f, 1.0f);
         } else {
-            QuestAudio::SetDashboardRadioBalance(1.0f, 1.0f);
+            bool exteriorSpatial = false;
+            if(lastRadioVehicleHandle >= 0 && SampleManager.IsStreamPlaying(0)){
+                CVehicle *lastVeh = CPools::GetVehiclePool()->GetAt(lastRadioVehicleHandle);
+                if(lastVeh != nil){
+                    const CVector worldPos = lastVeh->GetPosition();
+                    CVector local;
+                    QuestAudio::TranslateEntity(worldPos, local);
+                    const float dist = local.Magnitude();
+                    if(dist > 0.3f && dist < 12.0f){
+                        const float lin = std::max(0.0f, std::min(1.0f, (12.0f - dist) / 10.5f));
+                        const float distGain = lin * lin;
+                        float occ = 0.52f;
+                        if(lastVeh->IsBoat() || lastVeh->IsBike()){
+                            occ = 0.08f;
+                        }else if(lastVeh->IsCar()){
+                            CAutomobile *car = static_cast<CAutomobile *>(lastVeh);
+                            const int mid = lastVeh->GetModelIndex();
+                            const bool openTop = mid == MI_BANSHEE || mid == MI_BFINJECT ||
+                                mid == MI_STALLION || mid == MI_DODO;
+                            const bool doorOpen =
+                                car->Damage.GetDoorStatus(DOOR_FRONT_LEFT) == DOOR_STATUS_MISSING ||
+                                car->Damage.GetDoorStatus(DOOR_FRONT_RIGHT) == DOOR_STATUS_MISSING ||
+                                car->Doors[DOOR_FRONT_LEFT].GetAngleOpenRatio() > 0.12f ||
+                                car->Doors[DOOR_FRONT_RIGHT].GetAngleOpenRatio() > 0.12f;
+                            occ = openTop ? 0.15f : (doorOpen ? 0.24f : 0.56f);
+                        }
+                        const float pos[3] = { local.x, local.y, local.z };
+                        QuestAudio::SetSpatialRadioPose(true, pos, occ, distGain);
+                        const QuestAudioDsp::DashboardRadioGains gains =
+                            QuestAudioDsp::ComputeDashboardRadioPan(local.x, local.y, 0.85f);
+                        QuestAudio::SetDashboardRadioBalance(gains.leftGain * distGain, gains.rightGain * distGain);
+                        exteriorSpatial = true;
+                    }
+                }else{
+                    lastRadioVehicleHandle = -1;
+                }
+            }
+            if(!exteriorSpatial){
+                QuestAudio::SetSpatialRadioPose(false, nullptr, 0.0f, 1.0f);
+                QuestAudio::SetDashboardRadioBalance(1.0f, 1.0f);
+            }
         }
+    } else {
+        QuestAudio::SetSpatialRadioPose(false, nullptr, 0.0f, 1.0f);
     }
     bool x=available && input.x;
     if(x && !xDown) xSince=now;
