@@ -16,7 +16,7 @@ See [BUILDING](../docs/BUILDING.md), [RELEASING](../docs/RELEASING.md) and the
 
 | Workflow | Tools and libraries actually used |
 | --- | --- |
-| Launcher compilation and standalone publishing | .NET 10 SDK, MSBuild, NuGet, Avalonia 12.1.6 (`Avalonia.Desktop`, `Avalonia.Themes.Fluent`); self-contained publishes include the .NET runtime. See [launcher notices](manager/NOTICE.md). |
+| Launcher compilation and standalone publishing | .NET 10 SDK, MSBuild, NuGet, Avalonia 12.2.1 (`Avalonia.Desktop`, `Avalonia.Themes.Fluent`); self-contained publishes include the .NET runtime. See [launcher notices](manager/NOTICE.md). |
 | Headless CLI (`tools/cli`, `LibertyCli`) | .NET 10 console app sharing `LibertyCore` for out-of-the-box Release Installers (`CLI.bat create-installers`), Tools & Tests, GPU/audio test builds, legacy Quest repair, privacy hooks, and maintainer commands. |
 | Quest source assembly and APK | Git (portable MinGit on Windows if needed), re3, bundled librw, Temurin JDK 21, Gradle 8.13, Android Gradle Plugin 8.7.3, Android SDK/NDK, CMake, Ninja, Clang/LLVM, libc++, shaderc/glslc and SPIR-V tools; Khronos OpenXR loader and headers. |
 | PCVR source build and local install | Native x64 C++ toolchain, CMake, Ninja, Vulkan tools, OpenXR loader, SDL3 and FFmpeg. See the [shared desktop build guide](../overlay/desktop/README.md). |

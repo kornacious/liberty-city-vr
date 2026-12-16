@@ -5,6 +5,76 @@ are versioned and published independently from Liberty City VR game releases
 (`v*.*.*`, tracked in `overlay/VERSION`). Existing Installed Launchers can
 self-update in **Configuration → Version & Update** without re-running Setup.
 
+## 1.1.0
+
+Decoupled Setup & Universal Launcher release (`launcher-v1.1.0`), supporting
+Liberty City VR game releases **`v0.9.14` and newer** (recommended for
+**`v0.9.15`** features: Custom Mod Manager, PCVR BC7 Texture Cache, manual
+Folder/LAN Save Sync, and upgraded Manage Music).
+
+### Custom Mod Manager & PCVR ↔ Standalone Transfer (`Mods` tab & CLI)
+
+- Added full **Custom Mod Manager** support (`ModPackageManager.cs`,
+  `ArchiveExtractor.cs`, `LauncherWindow.CustomMods.cs`, and `LibertyCli` mod
+  commands):
+  - Import `.zip`, `.7z`, and `.rar` mod archives (or unpacked folders) with
+    automatic `mod.json` wrapping for classic GTA III packs, `__MACOSX` junk
+    stripping, and automatic asset classification (IMG, CLEO `.cs`, Lua `.lua`,
+    FXT text, and PCVR-only `.dds` detection).
+  - Drag-and-drop load-order priority management, enable/disable toggles,
+    automatic file-override conflict warnings, and clean uninstall.
+  - Locked curated layers (**Upstate Liberty**, **Tri-Pack III**) so managed
+    curated mods cannot be overwritten or deleted as custom mods, plus strict
+    rejection of unsafe Win32 `.asi` plugins and zip-slip path traversal.
+- Added **PCVR ↔ Standalone Headset Mod Transfer** (`ModTransfer.cs`) with
+  SHA-256 diffing and automatic platform compatibility filtering (preventing
+  PCVR-only `.dds` mods from being pushed to standalone headsets).
+
+### PCVR BC7 Texture Cache & Standalone ASTC Cache Defaults
+
+- Added an automated native C# **PCVR BC7 Mode 6 Texture Cache** pipeline
+  (`Bc7TextureCache.cs`, `RenderWareTextureDecoder.cs`) generating `LCVBC7_1`
+  (`texture-cache-bc7.bin`) with alpha-weighted mipmap synthesis and exact
+  alpha range metadata during PCVR asset preparation (`VariantInstaller.cs`).
+- Added **BC7 Cache** toggles in **Appearance** (`PreLaunchAssets.cs`,
+  `LauncherWindow.Appearance.cs`) alongside standalone **ASTC Cache**.
+- Defaulted standalone **ASTC Cache** texture preference to **ON** when cached
+  and renamed UI labels to **ASTC Cache** across Launcher Home and Appearance.
+
+### Manual Folder / LAN Save Sync
+
+- Added optional **Folder / LAN Save Sync** (`SaveSync.cs`,
+  `LauncherWindow.MusicAndSaves.cs`, and `LibertyCli` support) with **Newest
+  Wins**, **Push Local → Sync**, and **Pull Sync → Local** policies.
+- Keeps **Classic / Xbox** and **Upstate Liberty** save profiles strictly
+  isolated (`classic/` vs. `upstate/`), validates GTA III save checksums,
+  enforces symlink safety, supports dry-run planning, and backs up overwritten
+  slots before writing.
+
+### Upgraded Manage Music & Setup UI
+
+- Upgraded **Manage Music** (`LocalMusicLibrary.cs`,
+  `LauncherWindow.MusicAndSaves.cs`) into a full-height two-pane playlist
+  editor and importer supporting both **PCVR** (`<PcvrData>/mp3`) and
+  **Standalone Headsets**:
+  - Auto-refresh after applying changes, drag-and-drop track reordering, and
+    OS file drag-and-drop to queue imports.
+  - Idempotent safe track filenames across repeated syncs, SHA-256 duplicate
+    detection, stale-revision guards, and non-destructive **PCVR ↔ Headset**
+    cross-platform music synchronization.
+- Resized the `LibertySetup` window (`SetupWindow.axaml`) to `926×884` for
+  comfortable spacing without clipped controls.
+
+### Dependencies & Verification
+
+- Updated **Avalonia** (`Avalonia.Desktop`, `Avalonia.Themes.Fluent`) from
+  `12.1.6` to `12.2.1`, `Microsoft.NET.Test.Sdk` from `17.13.0` to `18.13.0`,
+  and `xunit.runner.visualstudio` from `3.0.2` to `4.0.2`.
+- Added xUnit verification suites covering Custom Mod Manager & headset mod
+  transfer (`ModPackageChecks`), BC7 Mode 6 codec & `LCVBC7_1` container
+  generation (`Bc7TextureCacheChecks`), Folder/LAN Save Sync
+  (`SaveTransferChecks`), and PCVR/Headset music library & sync (`MusicChecks`).
+
 ## 1.0.0
 
 First decoupled Setup & Universal Launcher release (`launcher-v1.0.0`), targeting

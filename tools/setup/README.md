@@ -21,7 +21,7 @@
 └── standalone/                   # Standalone re3/, source/, build/, apks/, staging/ (populated for Quest/Pico)
 ```
 
-Everything after installation — downloading or importing PCVR release archives (`.zip` / `.tar.gz`), downloading or importing GitHub release source archives (`.tar.gz` / `.zip`) for standalone APK builds, preparing PC Classic / Original Xbox game assets, ASTC texture caching, radio conversion, curated mods (Upstate Liberty / Tri-Pack III), saves/migration, updates, and ADB deployment — is handled by **Liberty City VR Launcher**.
+Everything after installation — downloading or importing PCVR release archives (`.zip` / `.tar.gz`), downloading or importing GitHub release source archives (`.tar.gz` / `.zip`) for standalone APK builds, preparing PC Classic / Original Xbox game assets, standalone ASTC / PCVR BC7 texture caching, radio conversion, curated & custom mods (Upstate Liberty / Tri-Pack III / `.zip`/`.7z`/`.rar` packages), saves/sync/migration, updates, and ADB deployment — is handled by **Liberty City VR Launcher**.
 
 On Linux, Setup and Launcher need the X11, ICE, SM, and fontconfig libraries (via XWayland in a Wayland session): `libx11-6`, `libice6`, `libsm6`, `libfontconfig1` on Debian/Ubuntu, or `libx11`, `libice`, `libsm`, `fontconfig` on Arch/CachyOS.
 
@@ -30,12 +30,12 @@ On Linux, Setup and Launcher need the X11, ICE, SM, and fontconfig libraries (vi
 Setup & Launcher releases (`launcher-v*.*.*`, tracked in `tools/LAUNCHER_VERSION` and [tools/LAUNCHER_CHANGELOG.md](../LAUNCHER_CHANGELOG.md)) are decoupled from Game releases (`v*.*.*`, tracked in `overlay/VERSION`). Build either track via `LibertyCli`:
 
 ```text
-# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.0.0)
+# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.1.0)
 CLI.bat create-installers --launcher --windows
 # or both Windows & Linux:
 CLI.bat create-installers --launcher --all
 
-# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.14)
+# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.15)
 CLI.bat create-installers --pcvr --windows
 # or both Windows & Linux:
 CLI.bat create-installers --pcvr --all
