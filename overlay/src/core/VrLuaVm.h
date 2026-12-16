@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -878,9 +879,22 @@ public:
 
 	Vm()
 	{
-		m_globals = std::make_shared<Table>();
+		m_globals = NewTable();
 		RegisterStdLib();
 	}
+
+	~Vm()
+	{
+		m_globals.reset();
+		CollectCycles();
+	}
+
+	Vm(const Vm &) = delete;
+	Vm &operator=(const Vm &) = delete;
+	Vm(Vm &&) noexcept = default;
+	Vm &operator=(Vm &&) noexcept = default;
+
+	void CollectGarbage() { CollectCycles(); }
 
 	void SetInstructionBudget(uint64_t budget) { m_stepBudget = budget; }
 	void SetPrintHandler(PrintFn fn) { m_printFn = std::move(fn); }
@@ -897,7 +911,7 @@ public:
 		Value existing = m_globals->GetField(globalName);
 		if(existing.type == Value::Type::Table && existing.tbl)
 			return existing.tbl;
-		auto t = std::make_shared<Table>();
+		auto t = NewTable();
 		m_globals->SetField(globalName, Value::MakeTable(t));
 		return t;
 	}
@@ -914,14 +928,15 @@ public:
 		std::vector<detail::StmtPtr> chunk;
 		if(!parser.ParseChunk(chunk))
 			return false;
-		auto rootEnv = std::make_shared<detail::Env>(nullptr);
-		Flow flow{};
-		ExecBlock(chunk, rootEnv, flow);
-		if(!m_error.empty())
-			return false;
-		if(returnsOut)
-			*returnsOut = std::move(flow.returns);
-		return true;
+		{
+			auto rootEnv = NewEnv(nullptr);
+			Flow flow{};
+			ExecBlock(chunk, rootEnv, flow);
+			if(returnsOut && m_error.empty())
+				*returnsOut = std::move(flow.returns);
+		}
+		CollectCycles();
+		return m_error.empty();
 	}
 
 	bool Call(const Value &callee, const std::vector<Value> &args, std::vector<Value> *returnsOut = nullptr)
@@ -929,12 +944,14 @@ public:
 		m_error.clear();
 		m_steps = 0;
 		m_callDepth = 0;
-		std::vector<Value> ret = Invoke(callee, args);
-		if(!m_error.empty())
-			return false;
-		if(returnsOut)
-			*returnsOut = std::move(ret);
-		return true;
+		{
+			std::vector<Value> ret = Invoke(callee, args);
+			if(returnsOut && m_error.empty())
+				*returnsOut = std::move(ret);
+		}
+		if(m_envs.size() + m_closures.size() + m_tables.size() >= 64)
+			CollectCycles();
+		return m_error.empty();
 	}
 
 	void RaiseError(const std::string &msg)
@@ -1113,7 +1130,7 @@ private:
 		if(callee.type == Value::Type::Native && callee.native){
 			res = callee.native(*this, args);
 		}else if(callee.type == Value::Type::Closure && callee.closure){
-			auto env = std::make_shared<detail::Env>(callee.closure->capturedEnv);
+			auto env = NewEnv(callee.closure->capturedEnv);
 			for(size_t i = 0; i < callee.closure->params.size(); ++i){
 				env->vars[callee.closure->params[i]] = (i < args.size()) ? args[i] : Value::Nil();
 			}
@@ -1207,7 +1224,7 @@ private:
 			return { Value::Nil() };
 		}
 		case K::TableCtor: {
-			auto tbl = std::make_shared<Table>();
+			auto tbl = NewTable();
 			int64_t arrIdx = 1;
 			for(const auto &item : e->tableItems){
 				if(!item.first){
@@ -1221,7 +1238,7 @@ private:
 			return { Value::MakeTable(tbl) };
 		}
 		case K::FuncLit: {
-			auto c = std::make_shared<Closure>();
+			auto c = NewClosure();
 			c->params = e->params;
 			c->body = e->body;
 			c->capturedEnv = env;
@@ -1277,7 +1294,7 @@ private:
 
 	void ExecBlock(const std::vector<detail::StmtPtr> &stmts, const std::shared_ptr<detail::Env> &env, Flow &flow)
 	{
-		auto blockEnv = std::make_shared<detail::Env>(env);
+		auto blockEnv = NewEnv(env);
 		for(const auto &s : stmts){
 			if(!Step() || flow.doReturn || flow.doBreak) break;
 			ExecStmt(s, blockEnv, flow);
@@ -1355,7 +1372,7 @@ private:
 			const double stepV = s->stepExpr ? EvalOne(s->stepExpr, env).AsNumber(1.0) : 1.0;
 			if(stepV == 0.0){ RaiseError("for loop step cannot be zero"); break; }
 			for(double cur = startV; (stepV > 0 ? cur <= endV : cur >= endV) && Step(); cur += stepV){
-				auto loopEnv = std::make_shared<detail::Env>(env);
+				auto loopEnv = NewEnv(env);
 				loopEnv->vars[s->names[0]] = Value::Number(cur);
 				ExecBlock(s->body, loopEnv, flow);
 				if(flow.doReturn) break;
@@ -1375,7 +1392,7 @@ private:
 				if(iterName == "ipairs"){
 					const int64_t len = tblVal.tbl->SequenceLength();
 					for(int64_t idx = 1; idx <= len && Step(); ++idx){
-						auto loopEnv = std::make_shared<detail::Env>(env);
+						auto loopEnv = NewEnv(env);
 						if(s->names.size() >= 1) loopEnv->vars[s->names[0]] = Value::Number(double(idx));
 						if(s->names.size() >= 2) loopEnv->vars[s->names[1]] = tblVal.tbl->Get(Value::Number(double(idx)));
 						ExecBlock(s->body, loopEnv, flow);
@@ -1385,7 +1402,7 @@ private:
 				}else if(iterName == "pairs"){
 					for(const auto &kv : tblVal.tbl->intEntries){
 						if(!Step()) break;
-						auto loopEnv = std::make_shared<detail::Env>(env);
+						auto loopEnv = NewEnv(env);
 						if(s->names.size() >= 1) loopEnv->vars[s->names[0]] = Value::Number(double(kv.first));
 						if(s->names.size() >= 2) loopEnv->vars[s->names[1]] = kv.second;
 						ExecBlock(s->body, loopEnv, flow);
@@ -1395,7 +1412,7 @@ private:
 					if(!flow.doReturn){
 						for(const auto &kv : tblVal.tbl->strEntries){
 							if(!Step()) break;
-							auto loopEnv = std::make_shared<detail::Env>(env);
+							auto loopEnv = NewEnv(env);
 							if(s->names.size() >= 1) loopEnv->vars[s->names[0]] = Value::String(kv.first);
 							if(s->names.size() >= 2) loopEnv->vars[s->names[1]] = kv.second;
 							ExecBlock(s->body, loopEnv, flow);
@@ -1426,7 +1443,172 @@ private:
 		}
 	}
 
+	std::shared_ptr<detail::Env> NewEnv(std::shared_ptr<detail::Env> parent)
+	{
+		auto e = std::make_shared<detail::Env>(std::move(parent));
+		m_envs.push_back(e);
+		return e;
+	}
+
+	std::shared_ptr<Closure> NewClosure()
+	{
+		auto c = std::make_shared<Closure>();
+		m_closures.push_back(c);
+		return c;
+	}
+
+	std::shared_ptr<Table> NewTable()
+	{
+		auto t = std::make_shared<Table>();
+		m_tables.push_back(t);
+		return t;
+	}
+
+	void CollectCycles()
+	{
+		std::vector<std::shared_ptr<detail::Env>> liveEnvs;
+		std::vector<std::shared_ptr<Closure>> liveClosures;
+		std::vector<std::shared_ptr<Table>> liveTables;
+
+		auto pruneAndLock = [](auto &weakVec, auto &liveVec) {
+			size_t writeIdx = 0;
+			liveVec.reserve(weakVec.size());
+			for(size_t i = 0; i < weakVec.size(); ++i){
+				if(auto sp = weakVec[i].lock()){
+					liveVec.push_back(std::move(sp));
+					if(writeIdx != i) weakVec[writeIdx] = std::move(weakVec[i]);
+					++writeIdx;
+				}
+			}
+			weakVec.resize(writeIdx);
+		};
+
+		pruneAndLock(m_envs, liveEnvs);
+		pruneAndLock(m_closures, liveClosures);
+		pruneAndLock(m_tables, liveTables);
+
+		const size_t nEnv = liveEnvs.size();
+		const size_t nCls = liveClosures.size();
+		const size_t nTbl = liveTables.size();
+		const size_t total = nEnv + nCls + nTbl;
+		if(total == 0)
+			return;
+
+		std::unordered_map<const void *, size_t> ptrToIdx;
+		ptrToIdx.reserve(total * 2);
+
+		std::vector<long> trialRef(total, 0);
+		for(size_t i = 0; i < nEnv; ++i){
+			ptrToIdx[liveEnvs[i].get()] = i;
+			trialRef[i] = liveEnvs[i].use_count() - 1;
+		}
+		for(size_t i = 0; i < nCls; ++i){
+			const size_t idx = nEnv + i;
+			ptrToIdx[liveClosures[i].get()] = idx;
+			trialRef[idx] = liveClosures[i].use_count() - 1;
+		}
+		for(size_t i = 0; i < nTbl; ++i){
+			const size_t idx = nEnv + nCls + i;
+			ptrToIdx[liveTables[i].get()] = idx;
+			trialRef[idx] = liveTables[i].use_count() - 1;
+		}
+
+		std::vector<std::vector<size_t>> edges(total);
+		auto addEdge = [&](size_t from, const void *targetPtr) {
+			if(!targetPtr) return;
+			auto it = ptrToIdx.find(targetPtr);
+			if(it != ptrToIdx.end()){
+				edges[from].push_back(it->second);
+				--trialRef[it->second];
+			}
+		};
+		auto addValueEdges = [&](size_t from, const Value &v) {
+			if(v.tbl) addEdge(from, v.tbl.get());
+			if(v.closure) addEdge(from, v.closure.get());
+		};
+
+		for(size_t i = 0; i < nEnv; ++i){
+			if(liveEnvs[i]->parent)
+				addEdge(i, liveEnvs[i]->parent.get());
+			for(const auto &kv : liveEnvs[i]->vars)
+				addValueEdges(i, kv.second);
+		}
+		for(size_t i = 0; i < nCls; ++i){
+			if(liveClosures[i]->capturedEnv)
+				addEdge(nEnv + i, liveClosures[i]->capturedEnv.get());
+		}
+		for(size_t i = 0; i < nTbl; ++i){
+			const size_t from = nEnv + nCls + i;
+			for(const auto &kv : liveTables[i]->intEntries)
+				addValueEdges(from, kv.second);
+			for(const auto &kv : liveTables[i]->strEntries)
+				addValueEdges(from, kv.second);
+		}
+
+		std::vector<uint8_t> reachable(total, 0);
+		std::vector<size_t> stack;
+		stack.reserve(total);
+		for(size_t i = 0; i < total; ++i){
+			if(trialRef[i] > 0){
+				reachable[i] = 1;
+				stack.push_back(i);
+			}
+		}
+		while(!stack.empty()){
+			const size_t u = stack.back();
+			stack.pop_back();
+			for(size_t v : edges[u]){
+				if(!reachable[v]){
+					reachable[v] = 1;
+					stack.push_back(v);
+				}
+			}
+		}
+
+		bool brokeAny = false;
+		for(size_t i = 0; i < nEnv; ++i){
+			if(!reachable[i]){
+				liveEnvs[i]->vars.clear();
+				liveEnvs[i]->parent.reset();
+				brokeAny = true;
+			}
+		}
+		for(size_t i = 0; i < nCls; ++i){
+			if(!reachable[nEnv + i]){
+				liveClosures[i]->capturedEnv.reset();
+				liveClosures[i]->body.clear();
+				brokeAny = true;
+			}
+		}
+		for(size_t i = 0; i < nTbl; ++i){
+			if(!reachable[nEnv + nCls + i]){
+				liveTables[i]->intEntries.clear();
+				liveTables[i]->strEntries.clear();
+				brokeAny = true;
+			}
+		}
+
+		liveEnvs.clear();
+		liveClosures.clear();
+		liveTables.clear();
+
+		if(brokeAny){
+			auto compact = [](auto &weakVec) {
+				weakVec.erase(
+					std::remove_if(weakVec.begin(), weakVec.end(),
+						[](const auto &wp) { return wp.expired(); }),
+					weakVec.end());
+			};
+			compact(m_envs);
+			compact(m_closures);
+			compact(m_tables);
+		}
+	}
+
 	std::shared_ptr<Table> m_globals;
+	std::vector<std::weak_ptr<detail::Env>> m_envs;
+	std::vector<std::weak_ptr<Closure>> m_closures;
+	std::vector<std::weak_ptr<Table>> m_tables;
 	PrintFn m_printFn;
 	std::string m_error;
 	uint64_t m_stepBudget = 50000;

@@ -270,6 +270,60 @@ void TestLuaVmExecutionAndWatchdog()
 	vm.SetInstructionBudget(1000);
 	CHECK(!vm.Exec("while true do end"));
 	CHECK(vm.LastError().find("budget") != std::string::npos);
+
+	// Cyclic local closures and self-referential tables must be reclaimed without leaks,
+	// while externally held callbacks (such as VrScriptingRuntime onTick closures) stay alive.
+	vm.SetInstructionBudget(50000);
+	{
+		std::vector<VrLuaVm::Value> out;
+		CHECK(vm.Exec(R"(
+			local n = 10
+			local function bump(d)
+				n = n + d
+				return n
+			end
+			local t = {}
+			t.self = t
+			return bump, t
+		)", &out));
+		CHECK(out.size() == 2 && out[0].closure && out[1].tbl);
+		std::weak_ptr<VrLuaVm::Closure> weakFn = out[0].closure;
+		std::weak_ptr<VrLuaVm::Table> weakTbl = out[1].tbl;
+
+		// External C++ references must keep captured closures/tables alive across GC.
+		vm.CollectGarbage();
+		CHECK(!weakFn.expired());
+		CHECK(!weakTbl.expired());
+		std::vector<VrLuaVm::Value> callRet;
+		CHECK(vm.Call(out[0], { VrLuaVm::Value::Number(5) }, &callRet));
+		CHECK(callRet.size() == 1 && callRet[0].AsNumber() == 15.0);
+
+		// Once external handles are released, cycles must be broken and reclaimed.
+		out.clear();
+		vm.CollectGarbage();
+		CHECK(weakFn.expired());
+		CHECK(weakTbl.expired());
+	}
+	{
+		std::weak_ptr<VrLuaVm::Closure> weakGlobalFn;
+		std::weak_ptr<VrLuaVm::Table> weakGlobalTbl;
+		{
+			VrLuaVm::Vm scopedVm;
+			CHECK(scopedVm.Exec(R"(
+				local x = 1
+				local function helper() return x end
+				function globalFn() return helper() end
+				globalTbl = {}
+				globalTbl.self = globalTbl
+			)"));
+			weakGlobalFn = scopedVm.GetGlobal("globalFn").closure;
+			weakGlobalTbl = scopedVm.GetGlobal("globalTbl").tbl;
+			CHECK(!weakGlobalFn.expired());
+			CHECK(!weakGlobalTbl.expired());
+		}
+		CHECK(weakGlobalFn.expired());
+		CHECK(weakGlobalTbl.expired());
+	}
 }
 
 } // namespace

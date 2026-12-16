@@ -337,9 +337,26 @@ jobs:
             -E "desktop-streaming|pcvr-upstate"
 
       - name: Software Vulkan (Lavapipe) renderer visual & budget regression gate
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: |
+          lvp_icd=""
+          for candidate in \
+            "/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json" \
+            /usr/share/vulkan/icd.d/lvp_icd.json \
+            /usr/share/vulkan/icd.d/lvp_icd*.json \
+            /etc/vulkan/icd.d/lvp_icd*.json; do
+            if [ -f "$candidate" ]; then
+              lvp_icd="$candidate"
+              break
+            fi
+          done
+          if [ -z "$lvp_icd" ]; then
+            echo "Lavapipe Vulkan ICD manifest not found in /usr/share/vulkan/icd.d or /etc/vulkan/icd.d" >&2
+            ls -la /usr/share/vulkan/icd.d /etc/vulkan/icd.d 2>&1 || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $lvp_icd"
+          export VK_DRIVER_FILES="$lvp_icd"
+          export VK_ICD_FILENAMES="$lvp_icd"
           /tmp/pcvr-out/libertyvr-pcvr --renderer-probe \
             --dump-ppm /tmp/lavapipe-probe-a.ppm --dump-metrics /tmp/lavapipe-metrics-a.json
           /tmp/pcvr-out/libertyvr-pcvr --renderer-probe \
