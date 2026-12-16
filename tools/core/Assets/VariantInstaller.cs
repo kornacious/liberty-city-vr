@@ -188,11 +188,19 @@ public static class VariantInstaller
 
     internal static IReadOnlyList<string> DiscoverModRootsForBc7(string dataRoot, string normalizedVariantId)
     {
+        var result = new List<string>();
+        var modelsRoot = Paths.Child(dataRoot, "models");
+        if (Directory.Exists(modelsRoot))
+        {
+            var modelsInfo = new DirectoryInfo(modelsRoot);
+            if (modelsInfo.LinkTarget is null && (modelsInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+                result.Add(modelsRoot);
+        }
+
         var modsRoot = Paths.Child(dataRoot, "mods");
         if (!Directory.Exists(modsRoot))
-            return [];
+            return result;
 
-        var result = new List<string>();
         foreach (var dir in Directory.EnumerateDirectories(modsRoot).OrderBy(p => p, StringComparer.Ordinal))
         {
             var name = Path.GetFileName(dir);
@@ -227,6 +235,8 @@ public static class VariantInstaller
 
         if (string.IsNullOrWhiteSpace(dataRoot))
             return result;
+
+        TryAdd(Paths.Child(dataRoot, "models"));
 
         var modsRoot = Paths.Child(dataRoot, "mods");
         if (!Directory.Exists(modsRoot))
@@ -273,7 +283,7 @@ public static class VariantInstaller
     }
     public static void InstallLocal(string root,string id,string source,CancellationToken token)
     {
-        if(OperatingSystem.IsWindows())foreach(var name in new[]{"libertyvr-game","libertyvr-upstate"}) {
+        foreach(var name in OperatingSystem.IsLinux()?new[]{"libertyvr-game","libertyvr-upstate","libertyvr-upstat"}:new[]{"libertyvr-game","libertyvr-upstate"}) {
             var processes=System.Diagnostics.Process.GetProcessesByName(name);
             try{if(processes.Length>0)throw new IOException("Quit PCVR before installing complete variants.");}
             finally{foreach(var process in processes)process.Dispose();}

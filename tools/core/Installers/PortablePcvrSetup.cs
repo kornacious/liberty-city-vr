@@ -541,6 +541,14 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             VariantInstaller.Validate(variant, id);
             Paths.CopyTree(variant, Paths.Child(data, "variants/" + id), token);
         }
+        foreach (var mapFile in new[] { "models/menu_map_pcvr.txd", "models/menu_map_upstate_pcvr.txd" })
+        {
+            var srcMap = Paths.Child(source, mapFile);
+            if (!File.Exists(srcMap)) continue;
+            var dstMap = Paths.Child(data, mapFile);
+            Directory.CreateDirectory(Path.GetDirectoryName(dstMap)!);
+            File.Copy(srcMap, dstMap, overwrite: true);
+        }
         var triPack = "mods/" + PcvrTriPack.Id;
         if (PcvrTriPack.IsInstalled(source))
             Paths.CopyTree(Paths.Child(source, triPack), Paths.Child(data, triPack), token);

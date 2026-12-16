@@ -20,6 +20,7 @@
 #include "platform.h"
 #include "skeleton.h"
 #include "android.h"
+#include "VrFrameClock.h"
 #include "VrVehicleSeatRecenter.h"
 #include "VrBodyIK.h"
 #include "QuestMovementDirection.h"
@@ -383,26 +384,8 @@ psTimer(void)
 	const double wallNow = ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
 
 	extern long long gVrFrameTimeNs;
-	static double maxReturned;
-	double result;
-	if(gVrFrameTimeNs != 0){
-		static long long lastSeenNs;
-		static double wallAtChange;
-		if(gVrFrameTimeNs != lastSeenNs){
-			lastSeenNs = gVrFrameTimeNs;
-			wallAtChange = wallNow;
-		}
-		const double frozenFor = wallNow - wallAtChange;
-		result = gVrFrameTimeNs / 1000000.0;
-		if(frozenFor > 50.0)
-			result += frozenFor - 50.0;
-	}else
-		result = wallNow;
-
-	if(result < maxReturned)
-		result = maxReturned;
-	maxReturned = result;
-	return result;
+	static androidgame::VrFrameClock frameClock;
+	return frameClock.Sample(wallNow, gVrFrameTimeNs);
 }
 
 void

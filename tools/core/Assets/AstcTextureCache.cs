@@ -10,12 +10,21 @@ internal static class AstcTextureCache
     private const int DefaultBlock = 6;
     private sealed record Encoded(int Width, int Height, bool Alpha, byte Flags, byte MinAlpha, byte MaxAlpha, int BlockDim, List<byte[]> Levels);
 
+    private static bool IsPcvrOnlyDictionary(string? sourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath)) return false;
+        var fileName = Path.GetFileName(sourcePath).ToLowerInvariant();
+        return fileName is "menu_map_pcvr.txd" or "menu_map_upstate_pcvr.txd";
+    }
+
     internal static int SelectBlockDim(string? sourcePath, int width, int height)
     {
         if (string.IsNullOrWhiteSpace(sourcePath))
             return DefaultBlock;
         var fileName = Path.GetFileName(sourcePath).ToLowerInvariant();
-        if (fileName is "frontend.txd" or "menu.txd" or "fonts.txd" or "hud.txd")
+        if (fileName is "frontend.txd" or "menu.txd" or "fonts.txd" or "hud.txd"
+            or "menu_map_quest.txd" or "menu_map_upstate_quest.txd"
+            or "menu_map_pcvr.txd" or "menu_map_upstate_pcvr.txd")
             return 4;
         if (width >= 8 && height >= 8 &&
             (fileName.StartsWith("lod", StringComparison.Ordinal) ||
@@ -103,6 +112,7 @@ internal static class AstcTextureCache
                     {
                         foreach (var (sourcePath, dictionary) in RenderWareTextureDecoder.EnumerateDictionaries(extraRoot, token))
                         {
+                            if (IsPcvrOnlyDictionary(sourcePath)) continue;
                             foreach (var texture in RenderWareTextureDecoder.ReadD3D8Textures(dictionary, sourcePath))
                             {
                                 token.ThrowIfCancellationRequested();

@@ -116,6 +116,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-vr-batch-e
 	test-vr-comfort-presets
 	test-vr-crouch-view
+	test-vr-frame-clock
 	test-vr-gameplay-polish
 	test-vr-haptic-profiles
 	test-vr-sandbox-immersion

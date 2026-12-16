@@ -229,6 +229,34 @@ public sealed partial class LauncherWindow
 
             content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
             content.Children.Add(texRow);
+
+            // Optional PCVR HD Pause Map row (menu_map_pcvr.txd / menu_map_upstate_pcvr.txd)
+            var hdMaps = pa.HdMenuMaps ?? HdMenuMapGenerator.InspectPcvr(pa.Paths.Data);
+            var hdPillText = hdMaps.AllApplicableInstalled ? "HD Maps Ready"
+                : hdMaps.StockInstalled ? "Stock Only"
+                : "Default Map";
+            var hdPillClass = hdMaps.AllApplicableInstalled ? "pill-green" : "pill-muted";
+            var hdCopy = hdMaps.AllApplicableInstalled
+                ? (hdMaps.UpstateInstalled
+                    ? "Optional 2048×2048/tile AI-upscaled pause & LovePad maps are installed for both Stock Liberty City and Upstate Liberty."
+                    : "Optional 2048×2048/tile AI-upscaled pause & LovePad map (menu_map_pcvr.txd) is installed.")
+                : hdMaps.StockInstalled && hdMaps.UpstateDataAvailable
+                    ? "Stock HD map is installed, but menu_map_upstate_pcvr.txd is missing for Upstate Liberty. Click Regenerate HD Maps to build both (requires Python with pillow/numpy and realesrgan-ncnn-vulkan)."
+                    : "Optional 2048×2048/tile AI-upscaled pause & LovePad maps are not generated yet (the game falls back to stock menu.txd). Requires Python (pillow + numpy) and realesrgan-ncnn-vulkan on PATH.";
+            var hdRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            hdRow.Children.Add(VStack(2,
+                LabelWithPills("HD Pause Map (PCVR)", Pill(hdPillText, hdPillClass)),
+                Copy(hdCopy, "caption")));
+            var hdBtn = MakeAsyncButton(
+                hdMaps.AnyInstalled ? "Regenerate HD Maps" : "Generate HD Maps",
+                GeneratePcvrHdMenuMapsAsync);
+            hdBtn.IsEnabled = !IsBusy;
+            hdBtn.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(hdBtn, 1);
+            hdRow.Children.Add(hdBtn);
+
+            content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+            content.Children.Add(hdRow);
         }
 
         // Standalone headset ASTC Texture Format row (mirrors in-game Appearance -> Texture Format)
@@ -655,6 +683,22 @@ public sealed partial class LauncherWindow
             PreLaunchAssets.SetPcvrBc7(paths, true);
             RefreshPcvrAssetState();
             appearanceStatusBanner = $"Built PCVR BC7 cache for {label} ({count:N0} unique textures) and enabled BC7 Cache.";
+        });
+    }
+
+    private async Task GeneratePcvrHdMenuMapsAsync()
+    {
+        await RunBackgroundWorkAsync("Generating PCVR HD Pause Maps", async (log, _, token) =>
+        {
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
+            var runner = new CommandRunner(log);
+            var result = await HdMenuMapGenerator.GenerateForPcvrAsync(
+                settings, PcvrWorkflow.HostTarget, runner, log, token, customDataRoot: paths.Data);
+            RefreshPcvrAssetState();
+            var bc7Note = result.RebuiltBc7Variants is { Count: > 0 }
+                ? $" and refreshed BC7 cache ({string.Join(", ", result.RebuiltBc7Variants)})"
+                : "";
+            appearanceStatusBanner = $"Generated {result.GeneratedFiles.Count} PCVR HD pause map file(s) in {Path.Combine(paths.Data, "models")}{bc7Note}.";
         });
     }
 

@@ -181,6 +181,7 @@ public static class CliMaintenance
         }
 
         CollectGroup("windows-pcvr-builds", Path.Combine(fullWorkplace, "windows-pcvr-builds"), n => TimestampedPcvrBuildRe.IsMatch(n), orderByNameDesc: true);
+        CollectGroup("linux-pcvr-builds", Path.Combine(fullWorkplace, "linux-pcvr-builds"), n => TimestampedPcvrBuildRe.IsMatch(n), orderByNameDesc: true);
         CollectGroup("quest-builds", fullWorkplace, n => TimestampedQuestBuildRe.IsMatch(n), orderByNameDesc: true);
         CollectGroup("auxiliary", Path.Combine(fullWorkplace, "auxiliary"), n => Hex32Re.IsMatch(n), orderByNameDesc: false);
         CollectGroup("editor-runtime", fullWorkplace, n => EditorRuntimeRe.IsMatch(n), orderByNameDesc: false);
@@ -1014,7 +1015,7 @@ public static class CliMaintenance
               LibertyCli dev clean-workplace [--workplace DIR] [--keep N] [--dry-run]
 
             Removes only old timestamped build trees (windows-pcvr-builds/*,
-            liberty-city-vr-build-<timestamp>), auxiliary/<32-hex> snapshots, and
+            linux-pcvr-builds/*, liberty-city-vr-build-<timestamp>), auxiliary/<32-hex> snapshots, and
             editor-manager-runtime-<32-hex> dirs, keeping the newest N per group (default: 3).
             Never touches re3-public-*, .tools, .android-sdk, .sccache, saves, or installed apps.
             """);

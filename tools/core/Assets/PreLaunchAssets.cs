@@ -101,7 +101,8 @@ public sealed record PcvrAssetState(
     TriPackConfig TriPack,
     bool PcBc7Available = false,
     bool XboxBc7Available = false,
-    bool Bc7Requested = true)
+    bool Bc7Requested = true,
+    HdMenuMapStatus? HdMenuMaps = null)
 {
     public bool Bc7AvailableForActive =>
         Variants.ActiveVariant == "xbox" ? XboxBc7Available :
@@ -194,7 +195,8 @@ public static class PreLaunchAssets
         var xboxBc7 = Directory.Exists(paths.Data) &&
             File.Exists(Paths.Child(paths.Data, "variants/xbox/" + Bc7CacheFileName));
         var bc7Requested = !vrValues.TryGetValue("Bc7Textures", out var bc7Val) || bc7Val != "0";
-        return new PcvrAssetState(paths, dataPrepared, variants, upstate, triPack, pcBc7, xboxBc7, bc7Requested);
+        var hdMenuMaps = dataPrepared ? HdMenuMapGenerator.InspectPcvr(paths.Data) : null;
+        return new PcvrAssetState(paths, dataPrepared, variants, upstate, triPack, pcBc7, xboxBc7, bc7Requested, hdMenuMaps);
     }
 
     public static void SetPcvrBc7(PcvrPaths paths, bool enable)

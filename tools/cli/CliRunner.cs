@@ -225,6 +225,106 @@ public static class CliRunner
             });
         }
 
+        // 2b. Optional HD pause-menu map TXD generator
+        if (cmd is "hd-menu-maps" or "--hd-menu-maps")
+        {
+            if (rest is ["--help"] or ["-h"])
+            {
+                Console.WriteLine("""
+                    Usage: LibertyCli hd-menu-maps [OPTIONS]
+
+                    Generates optional AI-upscaled pause-menu & LovePad map TXDs (2048x2048/tile for PCVR,
+                    1024x1024/tile for Quest) using Python (pillow + numpy) and realesrgan-ncnn-vulkan.
+
+                    Options:
+                      --windows               Target Windows PCVR data root
+                      --linux                 Target Linux PCVR data root
+                      --data DIR              Override PCVR data root (reads menu.txd and optional Upstate ul.img/ul.dir)
+                      --output DIR            Write all generated TXDs (PCVR + Quest) to DIR instead of installing into PCVR data/models
+                      --realesrgan PATH       Path to realesrgan-ncnn-vulkan executable (default: auto-detect on PATH)
+                      --model NAME            Real-ESRGAN model name (default: realesrgan-x4plus-anime)
+                      --no-bc7                Skip automatic PCVR BC7 texture cache refresh after generating maps
+                      --status                Show current HD menu map status for the PCVR data root without generating
+                    """);
+                return 0;
+            }
+            using var log = new PrivateLog();
+            log.Line += Console.WriteLine;
+            try
+            {
+                var target = PcvrWorkflow.HostTarget;
+                string? dataRoot = null, outputDir = null, realesrgan = null, model = null;
+                var statusOnly = false;
+                var rebuildBc7 = true;
+                for (var i = 0; i < rest.Length; i++)
+                {
+                    switch (rest[i])
+                    {
+                        case "--windows": target = GameTarget.WindowsPcvr; break;
+                        case "--linux": target = GameTarget.LinuxPcvr; break;
+                        case "--status": statusOnly = true; break;
+                        case "--no-bc7": rebuildBc7 = false; break;
+                        case "--data":
+                            if (i + 1 >= rest.Length) throw new ArgumentException("--data requires a directory.");
+                            dataRoot = rest[++i];
+                            break;
+                        case "--output" or "-o":
+                            if (i + 1 >= rest.Length) throw new ArgumentException("--output requires a directory.");
+                            outputDir = rest[++i];
+                            break;
+                        case "--realesrgan":
+                            if (i + 1 >= rest.Length) throw new ArgumentException("--realesrgan requires a path.");
+                            realesrgan = rest[++i];
+                            break;
+                        case "--model":
+                            if (i + 1 >= rest.Length) throw new ArgumentException("--model requires a model name.");
+                            model = rest[++i];
+                            break;
+                        default:
+                            throw new ArgumentException("Unknown hd-menu-maps option: " + rest[i]);
+                    }
+                }
+                var settings = LoadSettings();
+                var resolvedData = string.IsNullOrWhiteSpace(dataRoot)
+                    ? PcvrPaths.From(settings, target).Data
+                    : Path.GetFullPath(dataRoot);
+                if (statusOnly)
+                {
+                    var st = HdMenuMapGenerator.InspectPcvr(resolvedData);
+                    Console.WriteLine($"PCVR data root: {resolvedData}");
+                    Console.WriteLine($"Stock HD map (menu_map_pcvr.txd): {(st.StockInstalled ? "installed" : "missing")}");
+                    Console.WriteLine($"Upstate HD map (menu_map_upstate_pcvr.txd): {(st.UpstateInstalled ? "installed" : st.UpstateDataAvailable ? "missing (Upstate data found)" : "not applicable (Upstate not installed)")}");
+                    return 0;
+                }
+                var runner = new CommandRunner(log);
+                if (!string.IsNullOrWhiteSpace(outputDir))
+                {
+                    var menuTxd = HdMenuMapGenerator.FindMenuTxd(resolvedData)
+                        ?? throw new IOException($"Could not find models/menu.txd under {resolvedData}.");
+                    var upstate = HdMenuMapGenerator.FindUpstateArchive(resolvedData);
+                    var generated = await HdMenuMapGenerator.GenerateToDirectoryAsync(
+                        settings, menuTxd, outputDir, runner, log, cancellationToken,
+                        realesrganPath: realesrgan, modelName: model,
+                        ulDirPath: upstate?.DirPath, ulImgPath: upstate?.ImgPath);
+                    Console.WriteLine($"Generated {generated.Count} HD menu map file(s) in {Path.GetFullPath(outputDir)}.");
+                }
+                else
+                {
+                    var result = await HdMenuMapGenerator.GenerateForPcvrAsync(
+                        settings, target, runner, log, cancellationToken,
+                        realesrganPath: realesrgan, modelName: model, customDataRoot: dataRoot,
+                        rebuildBc7IfPresent: rebuildBc7);
+                    var bc7Note = result.RebuiltBc7Variants is { Count: > 0 }
+                        ? $" (BC7 cache refreshed for: {string.Join(", ", result.RebuiltBc7Variants)})"
+                        : "";
+                    Console.WriteLine($"Installed {result.GeneratedFiles.Count} HD menu map file(s) for {target}{bc7Note}.");
+                }
+                return 0;
+            }
+            catch (OperationCanceledException) { Console.Error.WriteLine("Action cancelled."); return 130; }
+            catch (Exception error) { Console.Error.WriteLine(log.Sanitize(error.Message)); return 1; }
+        }
+
         // 3. Legacy Quest game files repair
         if (cmd is "repair-quest")
         {
@@ -848,6 +948,7 @@ public static class CliRunner
               tool --list                   List embedded auxiliary tools and test adapters
               tool NAME [-- ARGS...]        Run an integrated auxiliary tool or regression adapter
               build-pcvr [OPTIONS]          Build PCVR headlessly (supports --quiet, --gpu-tests, --audio-tests, --render-debug)
+              hd-menu-maps [OPTIONS]        Generate optional AI-upscaled HD pause-menu map TXDs (PCVR / Quest)
               repair-quest [--gamefiles D]  Repair legacy Quest replacement text/frontend assets
               privacy MODE [FILE]           Run privacy guard: staged, message, history, pre-push, install-hooks
               dev CMD [ARGS...]             Maintainer tools: patch-status, patch-check RE3, patch-show FILE, patch-split PATCH, doctor, clean-workplace

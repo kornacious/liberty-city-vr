@@ -1136,6 +1136,15 @@ public static class PcvrPortableUpdater
         File.WriteAllText(Paths.Child(dest.Data, "variants/MANAGED.txt"), "Liberty City VR complete variants v1\n");
         File.WriteAllText(Paths.Child(dest.Data, ".libertyvr-pcvr-data"), "Liberty City VR local Windows data v1\n");
 
+        foreach (var mapFile in new[] { "models/menu_map_pcvr.txd", "models/menu_map_upstate_pcvr.txd" })
+        {
+            var srcMap = Paths.Child(sourceData, mapFile);
+            if (!File.Exists(srcMap)) continue;
+            var dstMap = Paths.Child(dest.Data, mapFile);
+            Directory.CreateDirectory(Path.GetDirectoryName(dstMap)!);
+            File.Copy(srcMap, dstMap, overwrite: true);
+        }
+
         var copiedTriPack = false;
         var triPackRel = "mods/" + PcvrTriPack.Id;
         if (PcvrTriPack.IsInstalled(sourceData))

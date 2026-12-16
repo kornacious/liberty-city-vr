@@ -797,7 +797,7 @@ def write_liveries(stage, assets):
 
 
 def prepare(archive, data, seven_zip, output=None):
-    require((data / ".libertyvr-pcvr-data").is_file(), "Use a prepared local Windows PCVR data root")
+    require((data / ".libertyvr-pcvr-data").is_file(), "Use a prepared local PCVR data root")
     base = data / "variants/pc"
     require((base / "VARIANT_INFO.txt").read_text().splitlines()[0] == "LCVR_VARIANT_PC_1", "PC Classic is required")
     require(digest(archive) == ARCHIVE_HASH, "Archive is not the audited Tri-Pack III v1.0 release")

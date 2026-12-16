@@ -96,6 +96,7 @@ public static class Bc7TextureCache
                             {
                                 foreach (var (sourcePath, dictionary) in RenderWareTextureDecoder.EnumerateDictionaries(extraRoot, token))
                                 {
+                                    if (IsQuestOnlyDictionary(sourcePath)) continue;
                                     foreach (var texture in RenderWareTextureDecoder.ReadD3D8Textures(dictionary, sourcePath))
                                     {
                                         token.ThrowIfCancellationRequested();
@@ -161,11 +162,20 @@ public static class Bc7TextureCache
         }
     }
 
+    private static bool IsQuestOnlyDictionary(string? sourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath)) return false;
+        var fileName = Path.GetFileName(sourcePath).ToLowerInvariant();
+        return fileName is "menu_map_quest.txd" or "menu_map_upstate_quest.txd";
+    }
+
     private static bool IsUiDictionary(string? sourcePath)
     {
         if (string.IsNullOrWhiteSpace(sourcePath)) return false;
         var fileName = Path.GetFileName(sourcePath).ToLowerInvariant();
-        return fileName is "frontend.txd" or "menu.txd" or "fonts.txd" or "hud.txd";
+        return fileName is "frontend.txd" or "menu.txd" or "fonts.txd" or "hud.txd"
+            or "menu_map_pcvr.txd" or "menu_map_upstate_pcvr.txd"
+            or "menu_map_quest.txd" or "menu_map_upstate_quest.txd";
     }
 
     private static Encoded? EncodeTexture(byte[] source, string sourcePath, CancellationToken token)

@@ -115,7 +115,7 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
         var physical = Paths.Child(root,"current");
         if (Directory.Exists(physical)) { ValidateBinaries(physical,target,viewer); return physical; }
         var manifest=Paths.Child(root,"current.json");
-        if (!File.Exists(manifest)) throw new IOException("No PCVR build installed. Select Windows PCVR under Build and install first.");
+        if (!File.Exists(manifest)) throw new IOException($"No PCVR build installed. Select {(target == GameTarget.LinuxPcvr ? "Linux PCVR" : "Windows PCVR")} under Build and install first.");
         var current=JsonSerializer.Deserialize<PcvrInstallation>(File.ReadAllText(manifest)) ?? throw new InvalidDataException("Invalid PCVR installation record.");
         if (current.Version is not (1 or 2) || (current.Version==1 && target!=GameTarget.WindowsPcvr) || (current.Version==2 && current.Target!=target) || !current.Directory.StartsWith("versions/",StringComparison.Ordinal)) throw new InvalidDataException("Unsupported PCVR installation record.");
         var directory=Paths.Child(root,current.Directory);

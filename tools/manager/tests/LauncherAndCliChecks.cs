@@ -784,6 +784,54 @@ internal static class LauncherAndCliChecks
             var exactOnlyMatches = CliMaintenance.FindPatchMatches(repoPatches, "src/renderer/Hud.cpp");
             Require(exactOnlyMatches.Count >= 1 && exactOnlyMatches.All(m => m.FilePath.Equals("src/renderer/Hud.cpp", StringComparison.OrdinalIgnoreCase)));
         });
+
+        await test("HdMenuMapGenerator inspects PCVR maps, resolves inputs, extracts embedded script, and exposes CLI status", async () =>
+        {
+            var data = Path.Combine(root, "hd-menu-map-data");
+            Directory.CreateDirectory(Path.Combine(data, "variants/pc/models"));
+            File.WriteAllText(Path.Combine(data, ".libertyvr-pcvr-data"), "pcvr\n");
+            var pcMenu = Path.Combine(data, "variants/pc/models/menu.txd");
+            File.WriteAllBytes(pcMenu, [1, 2, 3, 4]);
+
+            var initial = HdMenuMapGenerator.InspectPcvr(data);
+            Require(!initial.StockInstalled && !initial.UpstateInstalled && !initial.UpstateDataAvailable && !initial.AnyInstalled);
+            Require(string.Equals(HdMenuMapGenerator.FindMenuTxd(data), pcMenu, Paths.Comparison));
+            Require(HdMenuMapGenerator.FindUpstateArchive(data) is null);
+
+            // Add Upstate archive and stock HD map
+            var ulRoot = Path.Combine(data, "mods/upstate-liberty/data/maps/UL");
+            Directory.CreateDirectory(ulRoot);
+            File.WriteAllBytes(Path.Combine(ulRoot, "ul.dir"), [1]);
+            File.WriteAllBytes(Path.Combine(ulRoot, "ul.img"), [2]);
+            Directory.CreateDirectory(Path.Combine(data, "models"));
+            File.WriteAllBytes(Path.Combine(data, "models/menu_map_pcvr.txd"), [5, 6]);
+
+            var stockOnly = HdMenuMapGenerator.InspectPcvr(data);
+            Require(stockOnly.StockInstalled && !stockOnly.UpstateInstalled && stockOnly.UpstateDataAvailable && !stockOnly.AllApplicableInstalled);
+            Require(HdMenuMapGenerator.FindUpstateArchive(data) is not null);
+
+            File.WriteAllBytes(Path.Combine(data, "models/menu_map_upstate_pcvr.txd"), [7, 8]);
+            var both = HdMenuMapGenerator.InspectPcvr(data);
+            Require(both.StockInstalled && both.UpstateInstalled && both.AllApplicableInstalled);
+
+            // Verify embedded generator script extracts cleanly
+            var scriptOut = Path.Combine(root, "hd-menu-map-script");
+            Directory.CreateDirectory(scriptOut);
+            var extracted = HdMenuMapGenerator.ExtractScriptTo(scriptOut);
+            Require(File.Exists(extracted) && File.ReadAllText(extracted).Contains("menu_map_upstate_pcvr.txd", StringComparison.Ordinal));
+
+            // Verify BC7 and ASTC discovery include <data>/models and ASTC selects 4x4 UI blocks for HD menu maps
+            var bc7Roots = VariantInstaller.DiscoverModRootsForBc7(data, "pc");
+            Require(bc7Roots.Any(r => string.Equals(Path.GetFullPath(r), Path.GetFullPath(Path.Combine(data, "models")), Paths.Comparison)));
+            var astcRoots = VariantInstaller.DiscoverModRootsForAstc(data);
+            Require(astcRoots.Any(r => string.Equals(Path.GetFullPath(r), Path.GetFullPath(Path.Combine(data, "models")), Paths.Comparison)));
+            Require(AstcTextureCache.SelectBlockDim("models/menu_map_quest.txd", 1024, 1024) == 4);
+            Require(AstcTextureCache.SelectBlockDim("models/menu_map_upstate_quest.txd", 1024, 1024) == 4);
+
+            // Verify CLI help and --status exit cleanly
+            Require(await CliRunner.ExecuteAsync(["hd-menu-maps", "--help"], default) == 0);
+            Require(await CliRunner.ExecuteAsync(["hd-menu-maps", "--status", "--data", data], default) == 0);
+        });
     }
 
     private sealed class FakeHeadsetRunner(

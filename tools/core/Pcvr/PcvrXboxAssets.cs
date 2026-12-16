@@ -16,8 +16,8 @@ public static class PcvrXboxAssets
         ValidateOutput(settings,output);
         var paths=PcvrPaths.From(settings,PcvrWorkflow.HostTarget);PcvrWorkflow.ValidatePreparedData(paths.Data);
         var hashes=OriginalXboxModels.ValidateOverlay(output);
-        {
-            var processes=Process.GetProcessesByName("libertyvr-game");
+        foreach(var name in OperatingSystem.IsLinux()?new[]{"libertyvr-game","libertyvr-upstate","libertyvr-upstat"}:new[]{"libertyvr-game","libertyvr-upstate"}) {
+            var processes=Process.GetProcessesByName(name);
             try {if(processes.Length>0)throw new IOException("Quit PCVR before installing Xbox assets.");}
             finally {foreach(var process in processes)process.Dispose();}
         }
