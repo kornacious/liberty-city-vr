@@ -396,7 +396,7 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 		}else if(gVrModelAssetsSelection == VR_MODEL_ASSETS_UPSTATE && gVrUpstateAvailable){
 			gVrUpstateSaveFailed = !QuestUpstate::Request(platform::gameDataRoot(), !gVrUpstateRequested);
 			if(!gVrUpstateSaveFailed) gVrUpstateRequested = !gVrUpstateRequested;
-#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 		}else if(gVrModelAssetsSelection == VR_MODEL_ASSETS_TRI_PACK && positivePulse){
 			gVrMenuPage = VR_MENU_PAGE_TRI_PACK;
 			gVrTriPackSelection = 0;

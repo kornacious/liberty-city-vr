@@ -35,7 +35,8 @@ internal static class AstcTextureCache
         return names.Select(Paths.FindExecutable).FirstOrDefault(path => path is not null);
     }
 
-    public static async Task Build(string root, string encoder, ICommandRunner runner, PrivateLog log, CancellationToken token)
+    public static async Task Build(string root, string encoder, ICommandRunner runner, PrivateLog log, CancellationToken token,
+        IReadOnlyList<string>? extraRoots = null)
     {
         log.Write("Encoding Quest ASTC textures locally (alpha-weighted mipmaps, tiered blocks). This can take several minutes.");
         using var scratch = new TemporaryDirectory(Path.GetDirectoryName(root)!);
@@ -43,6 +44,7 @@ internal static class AstcTextureCache
         var pending = new List<RenderWareTextureDecoder.RawTexture>();
         var entries = new List<(string Key, long Offset, int Width, int Height, int Levels, bool Alpha, byte Flags, byte MinAlpha, byte MaxAlpha, byte BlockDim)>();
         int nextProgress = 500;
+        const int maxEntries = 65536;
         using (var writer = new BinaryWriter(File.Create(Path.Combine(scratch.Path, "cache.bin"))))
         {
             writer.Write("LCVASTC2"u8);
@@ -50,6 +52,7 @@ internal static class AstcTextureCache
             writer.Write(0);
             async Task Flush()
             {
+                if (pending.Count == 0) return;
                 var encoded = new Encoded?[pending.Count];
                 await Parallel.ForEachAsync(Enumerable.Range(0, pending.Count),
                     new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 8), CancellationToken = token },
@@ -82,8 +85,50 @@ internal static class AstcTextureCache
                 }
             }
             await Flush();
+
+            if (extraRoots is { Count: > 0 })
+            {
+                foreach (var extraRoot in extraRoots)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(extraRoot) || !Directory.Exists(extraRoot)) continue;
+                    if (entries.Count >= maxEntries)
+                    {
+                        log.Write($"Quest ASTC cache reached {maxEntries:N0} entries; skipping remaining mod roots.");
+                        break;
+                    }
+                    var beforeCount = entries.Count;
+                    var modLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(extraRoot));
+                    try
+                    {
+                        foreach (var (sourcePath, dictionary) in RenderWareTextureDecoder.EnumerateDictionaries(extraRoot, token))
+                        {
+                            foreach (var texture in RenderWareTextureDecoder.ReadD3D8Textures(dictionary, sourcePath))
+                            {
+                                token.ThrowIfCancellationRequested();
+                                if (entries.Count + pending.Count >= maxEntries) break;
+                                if (!seen.Add(texture.Key)) continue;
+                                pending.Add(texture);
+                                if (pending.Count == 16) await Flush();
+                            }
+                            if (entries.Count + pending.Count >= maxEntries) break;
+                        }
+                        await Flush();
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        pending.Clear();
+                        log.Write($"Skipping unreadable mod textures in {modLabel}: {ex.Message}");
+                        continue;
+                    }
+                    var added = entries.Count - beforeCount;
+                    if (added > 0)
+                        log.Write($"Encoded {added:N0} additional ASTC texture(s) from mod '{modLabel}'.");
+                }
+            }
+
             if (entries.Count == 0) throw new InvalidDataException("No compatible D3D8 textures were found for the ASTC cache.");
-            if (entries.Count > 65536) throw new InvalidDataException("Quest ASTC cache has too many textures.");
+            if (entries.Count > maxEntries) throw new InvalidDataException("Quest ASTC cache has too many textures.");
             var indexOffset = writer.BaseStream.Position;
             foreach (var entry in entries)
             {

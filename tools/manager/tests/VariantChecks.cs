@@ -322,6 +322,133 @@ internal static class VariantChecks
             check(VariantInstaller.AstcPipelineVersion == 2);
             return Task.CompletedTask;
         });
+
+        await test("AstcTextureCache encodes base variant plus Quest-compatible mod textures and skips PCVR-only/malformed mods", async () =>
+        {
+            var astcRoot = Path.Combine(fixture, "astc-mods");
+            var variantDir = Path.Combine(astcRoot, "variants", "pc");
+            var dataRoot = Path.Combine(astcRoot, "pcvr-data");
+            Directory.CreateDirectory(Path.Combine(variantDir, "models"));
+
+            static byte[] MakeD3d8(int width, int height, byte seed)
+            {
+                var pixels = width * height * 4;
+                var d = new byte[88 + 4 + pixels];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(0, 4), 8);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(72, 4), 0x0500);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(80, 2), (ushort)width);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(82, 2), (ushort)height);
+                d[84] = 32; d[85] = 1; d[86] = 4; d[87] = 0;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(88, 4), (uint)pixels);
+                for (int i = 0; i < pixels; i += 4) { d[92 + i] = seed; d[92 + i + 1] = 128; d[92 + i + 2] = 64; d[92 + i + 3] = 255; }
+                return d;
+            }
+            static byte[] WrapTxd(byte[] d3d8)
+            {
+                static byte[] Chunk(uint type, byte[] body)
+                {
+                    var b = new byte[12 + body.Length];
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(0, 4), type);
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(4, 4), (uint)body.Length);
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(8, 4), 0x0800FFFFu);
+                    Buffer.BlockCopy(body, 0, b, 12, body.Length);
+                    return b;
+                }
+                var texNative = Chunk(0x15, Chunk(0x01, d3d8));
+                var txdHeader = Chunk(0x01, [1, 0, 0, 0]);
+                var body = new byte[txdHeader.Length + texNative.Length];
+                Buffer.BlockCopy(txdHeader, 0, body, 0, txdHeader.Length);
+                Buffer.BlockCopy(texNative, 0, body, txdHeader.Length, texNative.Length);
+                return Chunk(0x16, body);
+            }
+
+            var baseTex = MakeD3d8(8, 8, 10);
+            var upstateTex = MakeD3d8(8, 8, 20);
+            var customTex = MakeD3d8(8, 8, 30);
+            var pcvrOnlyTex = MakeD3d8(8, 8, 40);
+            var triPackTex = MakeD3d8(8, 8, 50);
+
+            File.WriteAllBytes(Path.Combine(variantDir, "models", "base.txd"), WrapTxd(baseTex));
+
+            var stagedUpstate = Path.Combine(astcRoot, "staged-upstate");
+            Directory.CreateDirectory(Path.Combine(stagedUpstate, "models"));
+            File.WriteAllBytes(Path.Combine(stagedUpstate, "models", "upstate.txd"), WrapTxd(upstateTex));
+
+            var customMod = Path.Combine(dataRoot, "mods", "quest-roads");
+            Directory.CreateDirectory(Path.Combine(customMod, "models"));
+            File.WriteAllText(Path.Combine(customMod, "mod.json"), """{"id":"quest-roads","name":"Quest Roads","platform":"both"}""");
+            File.WriteAllBytes(Path.Combine(customMod, "models", "roads.txd"), WrapTxd(customTex));
+
+            var pcvrOnlyMod = Path.Combine(dataRoot, "mods", "pcvr-dds-pack");
+            Directory.CreateDirectory(Path.Combine(pcvrOnlyMod, "models"));
+            File.WriteAllText(Path.Combine(pcvrOnlyMod, "mod.json"), """{"id":"pcvr-dds-pack","name":"PCVR DDS","platform":"pcvr"}""");
+            File.WriteAllBytes(Path.Combine(pcvrOnlyMod, "models", "dds_dummy.txd"), WrapTxd(pcvrOnlyTex));
+
+            var triPackMod = Path.Combine(dataRoot, "mods", PcvrTriPack.Id);
+            Directory.CreateDirectory(Path.Combine(triPackMod, "models"));
+            File.WriteAllBytes(Path.Combine(triPackMod, "models", "tripack.txd"), WrapTxd(triPackTex));
+
+            var brokenMod = Path.Combine(dataRoot, "mods", "broken-mod");
+            Directory.CreateDirectory(Path.Combine(brokenMod, "models"));
+            File.WriteAllBytes(Path.Combine(brokenMod, "models", "bad.img"), new byte[16]);
+            File.WriteAllBytes(Path.Combine(brokenMod, "models", "bad.dir"), new byte[7]);
+
+            var hiddenStaging = Path.Combine(dataRoot, "mods", ".incoming-staging");
+            Directory.CreateDirectory(Path.Combine(hiddenStaging, "models"));
+            File.WriteAllBytes(Path.Combine(hiddenStaging, "models", "tmp.txd"), WrapTxd(MakeD3d8(8, 8, 60)));
+
+            var discovered = VariantInstaller.DiscoverModRootsForAstc(dataRoot, stagedUpstate);
+            check(discovered.Contains(Path.GetFullPath(stagedUpstate), StringComparer.FromComparison(Paths.Comparison)));
+            check(discovered.Contains(Path.GetFullPath(customMod), StringComparer.FromComparison(Paths.Comparison)));
+            check(!discovered.Contains(Path.GetFullPath(pcvrOnlyMod), StringComparer.FromComparison(Paths.Comparison)));
+            check(!discovered.Contains(Path.GetFullPath(triPackMod), StringComparer.FromComparison(Paths.Comparison)));
+            check(!discovered.Contains(Path.GetFullPath(hiddenStaging), StringComparer.FromComparison(Paths.Comparison)));
+
+            using var log = new PrivateLog();
+            await AstcTextureCache.Build(variantDir, "fake-astcenc", new FakeAstcRunner(), log, default, discovered);
+
+            var cachePath = Path.Combine(variantDir, PreLaunchAssets.AstcCacheFileName);
+            check(File.Exists(cachePath));
+            var bytes = File.ReadAllBytes(cachePath);
+            check(System.Text.Encoding.ASCII.GetString(bytes, 0, 8) == "LCVASTC2");
+            var indexOffset = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(8, 8));
+            var count = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16, 4));
+            check(count == 3);
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < count; i++)
+                keys.Add(System.Text.Encoding.ASCII.GetString(bytes, (int)indexOffset + i * 82, 64));
+            check(keys.Contains(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(baseTex))));
+            check(keys.Contains(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(upstateTex))));
+            check(keys.Contains(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(customTex))));
+            check(!keys.Contains(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pcvrOnlyTex))));
+            check(!keys.Contains(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(triPackTex))));
+        });
+    }
+
+    private sealed class FakeAstcRunner : ICommandRunner
+    {
+        public Task<CommandResult> Run(string executable, IEnumerable<string> args, string? workingDirectory = null,
+            bool showOutput = true, bool check = true, CancellationToken token = default, string? input = null)
+        {
+            var list = args.ToArray();
+            var tgaPath = list[1];
+            var astcPath = list[2];
+            var blockDim = int.Parse(list[3].Split('x')[0]);
+            var tga = File.ReadAllBytes(tgaPath);
+            int w = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(tga.AsSpan(12, 2));
+            int h = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(tga.AsSpan(14, 2));
+            int blockBytes = ((w + blockDim - 1) / blockDim) * ((h + blockDim - 1) / blockDim) * 16;
+            var outBytes = new byte[16 + blockBytes];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(outBytes.AsSpan(0, 4), 0x5CA1AB13u);
+            outBytes[4] = (byte)blockDim;
+            outBytes[5] = (byte)blockDim;
+            outBytes[6] = 1;
+            outBytes[7] = (byte)(w & 0xFF); outBytes[8] = (byte)((w >> 8) & 0xFF); outBytes[9] = (byte)((w >> 16) & 0xFF);
+            outBytes[10] = (byte)(h & 0xFF); outBytes[11] = (byte)((h >> 8) & 0xFF); outBytes[12] = (byte)((h >> 16) & 0xFF);
+            outBytes[13] = 1;
+            File.WriteAllBytes(astcPath, outBytes);
+            return Task.FromResult(new CommandResult(0, ""));
+        }
     }
 
     private sealed class VerifyRunner : ICommandRunner

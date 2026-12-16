@@ -20,8 +20,8 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
 
     internal static void RequireTarget(GameTarget target)
     {
-        if (target != GameTarget.WindowsPcvr || !OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Tri-Pack III requires Windows PCVR with PC Classic game data.");
+        if (target is not (GameTarget.WindowsPcvr or GameTarget.LinuxPcvr) || target != PcvrWorkflow.HostTarget)
+            throw new PlatformNotSupportedException("Tri-Pack III requires PCVR (Windows or Linux) with PC Classic game data.");
     }
 
     internal static void RequireClassic(string data)
@@ -41,7 +41,7 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
     {
         var marker = Paths.Child(app, PcvrMods.Capabilities);
         if (!File.Exists(marker) || !File.ReadLines(marker).Contains(Capability, StringComparer.Ordinal))
-            throw new IOException("Install a Windows PCVR build with Tri-Pack III support first.");
+            throw new IOException("Install a PCVR build with Tri-Pack III support first.");
     }
 
     private static string? Inventory(string directory)
@@ -139,11 +139,21 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
 
     internal async Task<(string Python, string SevenZip)> CheckTools(CancellationToken token)
     {
-        var localPython = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Python/bin/python.exe");
-        var python = string.IsNullOrWhiteSpace(settings.Python)
-            ? new[] { localPython, "python3", "python" }.Select(Paths.FindExecutable)
-                .FirstOrDefault(path => path is not null && !path.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
-            : Paths.FindExecutable(settings.Python);
+        var pythonCandidates = new List<string>();
+        if (string.IsNullOrWhiteSpace(settings.Python))
+        {
+            if (OperatingSystem.IsWindows())
+                pythonCandidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Python/bin/python.exe"));
+            pythonCandidates.Add("python3");
+            pythonCandidates.Add("python");
+        }
+        else
+        {
+            pythonCandidates.Add(settings.Python);
+        }
+        var python = pythonCandidates
+            .Select(Paths.FindExecutable)
+            .FirstOrDefault(path => path is not null && !path.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase));
         if (python is null || (await runner.Run(python, ["-I", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"],
                 check: false, showOutput: false, token: token)).ExitCode != 0)
             throw new IOException("Install Python 3.11 or newer or select its executable in Settings or Setup help.");
@@ -151,20 +161,56 @@ public sealed class PcvrTriPack(ManagerSettings settings, ICommandRunner runner,
             Path.GetFileName(settings.SevenZip).Equals("7za.exe", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(settings.Workplace) &&
             Paths.Within(settings.Workplace, Path.GetFullPath(settings.SevenZip));
-        var sevenZip = (string.IsNullOrWhiteSpace(settings.SevenZip) || isBundled7za)
-            ? new[]
+        var sevenZipCandidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(settings.SevenZip) && !isBundled7za)
+        {
+            sevenZipCandidates.Add(settings.SevenZip);
+        }
+        else
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                sevenZipCandidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip/7z.exe"));
+                sevenZipCandidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "7-Zip/7z.exe"));
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                var bundled = Path.Combine(AppContext.BaseDirectory, "7zz");
+                if (File.Exists(bundled)) sevenZipCandidates.Add(bundled);
+                if (!string.IsNullOrWhiteSpace(settings.Workplace))
                 {
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip/7z.exe"),
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "7-Zip/7z.exe"),
-                    "7z", "7zz"
+                    var cacheDir = Paths.Child(settings.Workplace, $".tools/7zip-{SevenZipReleaseTools.Version}-linux-x64");
+                    var cached = SevenZipReleaseTools.FindExtractedExecutable(cacheDir, linux: true);
+                    if (cached is not null) sevenZipCandidates.Add(cached);
                 }
-                .Select(Paths.FindExecutable).FirstOrDefault(path => path is not null)
-            : Paths.FindExecutable(settings.SevenZip);
+            }
+            sevenZipCandidates.Add("7z");
+            sevenZipCandidates.Add("7zz");
+        }
+        var resolvedSevenZips = sevenZipCandidates
+            .Select(Paths.FindExecutable)
+            .Where(path => path is not null)
+            .Cast<string>()
+            .Distinct(StringComparer.FromComparison(Paths.Comparison))
+            .ToArray();
+        if (resolvedSevenZips.Length == 0)
+            throw new IOException(OperatingSystem.IsWindows()
+                ? "Install full 7-Zip with RAR support (7z.exe) or select its executable in Settings."
+                : "Install full 7-Zip with RAR support (7z / 7zz) or select its executable in Settings.");
+        string? sevenZip = null;
+        foreach (var candidate in resolvedSevenZips)
+        {
+            var formats = await runner.Run(candidate, ["i"], check: false, showOutput: false, token: token);
+            if (formats.ExitCode == 0 && Regex.IsMatch(formats.StandardOutput, @"(?m)^\s*\d+ +\S+ +Rar +rar\b"))
+            {
+                sevenZip = candidate;
+                break;
+            }
+        }
         if (sevenZip is null)
-            throw new IOException("Install full 7-Zip with RAR support (7z.exe) or select its executable in Settings.");
-        var formats = await runner.Run(sevenZip, ["i"], showOutput: false, token: token);
-        if (!Regex.IsMatch(formats.StandardOutput, @"(?m)^\s*\d+ +\S+ +Rar +rar\b"))
-            throw new IOException("The selected 7-Zip cannot open RAR archives. Select the full 7z.exe in Settings or Setup help.");
+            throw new IOException(OperatingSystem.IsWindows()
+                ? "The selected 7-Zip cannot open RAR archives. Select the full 7z.exe in Settings or Setup help."
+                : "The selected 7-Zip cannot open RAR archives. Install 7-Zip with RAR support (7z / 7zz) or select its executable in Settings.");
         return (python, sevenZip);
     }
 

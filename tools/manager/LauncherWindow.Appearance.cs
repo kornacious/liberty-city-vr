@@ -210,8 +210,8 @@ public sealed partial class LauncherWindow
                 LabelWithPills("Texture Format (PCVR)",
                     Pill(bc7On ? "BC7 Cache" : "Original", bc7On ? "pill-green" : "pill-muted")),
                 Copy(bc7Avail
-                    ? $"BC7 texture cache (Mode 6 RGBA + alpha-weighted mips) is available for {variants!.ActiveDisplayName} and reduces VRAM & streaming hitches."
-                    : $"No BC7 texture cache built for {variants!.ActiveDisplayName} yet. Click Build BC7 Cache to encode locally in seconds (no external tool required).", "caption")));
+                    ? $"BC7 texture cache (Mode 6 RGBA + alpha-weighted mips) is available for {variants!.ActiveDisplayName} and installed mods (Upstate Liberty, Tri-Pack III, custom mods). Click Rebuild BC7 after adding or updating texture mods."
+                    : $"No BC7 texture cache built for {variants!.ActiveDisplayName} yet. Click Build BC7 Cache to encode base variant and installed mod textures locally in seconds (no external tool required).", "caption")));
 
             var origBtn = MakeButton("Original", () => { if (bc7On) SwitchPcvrBc7(false); }, !bc7On ? "tab-active" : "tab-idle");
             origBtn.MinWidth = 88;
@@ -359,13 +359,7 @@ public sealed partial class LauncherWindow
 
     private Border BuildTriPackAppearanceCard(PcvrAssetState? pcvrAssets)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return Card(VStack(8,
-                LabelWithPills("Tri-Pack III Appearance", Pill("Windows PCVR Only", "pill-muted")),
-                Copy("Tri-Pack III HD vehicle, weapon, HUD, font, particle, and Claude overrides are supported on Windows PCVR with PC Classic game data.", "caption")));
-        }
-
+        var hostPcvr = PcvrWorkflow.HostTarget;
         var tri = pcvrAssets?.TriPack;
         if (pcvrAssets is null || tri is null || !tri.Installed)
         {
@@ -373,7 +367,7 @@ public sealed partial class LauncherWindow
             header.Children.Add(LabelWithPills("Tri-Pack III Appearance", Pill("Not Installed", "pill-muted")));
             var installBtn = MakeButton("Install Tri-Pack III in Mods →", () =>
             {
-                modTarget = GameTarget.WindowsPcvr;
+                modTarget = hostPcvr;
                 NavigateTo(LauncherViewMode.Configuration, ConfigSection.Mods);
             }, "accent");
             installBtn.IsEnabled = !IsBusy;
@@ -444,7 +438,7 @@ public sealed partial class LauncherWindow
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12, 8),
-                Child = Copy("Your active Windows PCVR build does not advertise Tri-Pack III runtime support yet. Rebuild Windows PCVR under Build & Install to activate these packs in-game.", "caption")
+                Child = Copy("Your active PCVR build does not advertise Tri-Pack III runtime support yet. Rebuild or update PCVR under Build & Install to activate these packs in-game.", "caption")
             };
             content.Children.Add(engineNotice);
         }
@@ -668,7 +662,7 @@ public sealed partial class LauncherWindow
     {
         try
         {
-            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, GameTarget.WindowsPcvr, selectedBuildDir);
+            var paths = PreLaunchAssets.ResolvePcvrPaths(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
             PreLaunchAssets.SavePcvrTriPack(paths, updated);
             RefreshPcvrAssetState();
             appearanceStatusBanner = "Saved Tri-Pack III appearance settings to vr_settings.ini.";

@@ -724,7 +724,7 @@ DrawQuestModelAssetsPage(void)
 		gVrUpstateAvailable ? (gVrUpstateRequested ? "< ON >" : "< OFF >") : "N/A",
 		gVrUpstateAvailable && gVrUpstateRequested != QuestUpstate::Active() ? "  RESTART REQUIRED" : "");
 	DrawFullVrMenuRow(row, 378 + textureRowSpace, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_UPSTATE, gVrUpstateAvailable);
-#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 	DrawFullVrMenuRow("TRI-PACK III  < OPEN >", 420, 2, gVrModelAssetsSelection == VR_MODEL_ASSETS_TRI_PACK, true);
 	constexpr int triPackRowSpace = 42;
 #else

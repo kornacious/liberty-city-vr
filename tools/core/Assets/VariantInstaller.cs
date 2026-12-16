@@ -68,7 +68,7 @@ public static class VariantInstaller
         foreach(var (p,h) in hashes)if(!Digests.Sha256(Paths.Child(root,p)).Equals(h,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Variant checksum mismatch: "+p);
         return hashes;
     }
-    public static async Task<Dictionary<string,string>> Prepare(ManagerSettings s,ActionOptions o,string portFiles,ICommandRunner runner,PrivateLog log,CancellationToken token,string? astcEncoder = null, string? xboxConverter = null, bool portable = false, string? customStagingParent = null)
+    public static async Task<Dictionary<string,string>> Prepare(ManagerSettings s,ActionOptions o,string portFiles,ICommandRunner runner,PrivateLog log,CancellationToken token,string? astcEncoder = null, string? xboxConverter = null, bool portable = false, string? customStagingParent = null, IReadOnlyList<string>? extraAstcRoots = null)
     {
         ValidateSource(s,o); var prepared=new Dictionary<string,string>();
         foreach(var id in new[]{"pc","xbox"}.Where(id=>id=="pc"?WantsPc(o):o.InstallXboxVariant)) {
@@ -114,7 +114,7 @@ public static class VariantInstaller
             }
             Workflows.RefreshVariantPortFiles(s.Repository,stage,token);
             if (astcEncoder is not null)
-                await AstcTextureCache.Build(stage, astcEncoder, runner, log, token);
+                await AstcTextureCache.Build(stage, astcEncoder, runner, log, token, extraAstcRoots);
             bool bc7Built = false;
             if (astcEncoder is null && o.CacheBc7Textures && o.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
             {
@@ -167,7 +167,8 @@ public static class VariantInstaller
             throw new IOException($"Installed {normalized} variant was not found under {dataRoot}.");
         }
 
-        var count = await Bc7TextureCache.BuildAsync(targetDir, log, token, throwIfEmpty: true);
+        var extraModRoots = isManaged ? DiscoverModRootsForBc7(dataRoot, normalized) : [];
+        var count = await Bc7TextureCache.BuildAsync(targetDir, log, token, throwIfEmpty: true, extraRoots: extraModRoots);
         if (isManaged)
         {
             VariantMetadata? meta = null;
@@ -183,6 +184,84 @@ public static class VariantInstaller
             Validate(targetDir, normalized, allowAdditionalFiles: false);
         }
         return count;
+    }
+
+    internal static IReadOnlyList<string> DiscoverModRootsForBc7(string dataRoot, string normalizedVariantId)
+    {
+        var modsRoot = Paths.Child(dataRoot, "mods");
+        if (!Directory.Exists(modsRoot))
+            return [];
+
+        var result = new List<string>();
+        foreach (var dir in Directory.EnumerateDirectories(modsRoot).OrderBy(p => p, StringComparer.Ordinal))
+        {
+            var name = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(name) || name.StartsWith('.'))
+                continue;
+            if (normalizedVariantId == "xbox" && name.Equals(PcvrTriPack.Id, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var info = new DirectoryInfo(dir);
+            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+            result.Add(dir);
+        }
+        return result;
+    }
+
+    internal static IReadOnlyList<string> DiscoverModRootsForAstc(string? dataRoot, params string?[] explicitRoots)
+    {
+        var seen = new HashSet<string>(StringComparer.FromComparison(Paths.Comparison));
+        var result = new List<string>();
+
+        void TryAdd(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            var full = Path.GetFullPath(dir);
+            var info = new DirectoryInfo(full);
+            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            if (seen.Add(full)) result.Add(full);
+        }
+
+        foreach (var root in explicitRoots)
+            TryAdd(root);
+
+        if (string.IsNullOrWhiteSpace(dataRoot))
+            return result;
+
+        var modsRoot = Paths.Child(dataRoot, "mods");
+        if (!Directory.Exists(modsRoot))
+            return result;
+
+        foreach (var dir in Directory.EnumerateDirectories(modsRoot).OrderBy(p => p, StringComparer.Ordinal))
+        {
+            var name = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(name) || name.StartsWith('.'))
+                continue;
+            if (name.Equals(PcvrTriPack.Id, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (IsPcvrOnlyModDirectory(dir))
+                continue;
+            TryAdd(dir);
+        }
+        return result;
+    }
+
+    private static bool IsPcvrOnlyModDirectory(string modDir)
+    {
+        var manifestPath = Path.Combine(modDir, ModPackageManager.ManifestFileName);
+        if (!File.Exists(manifestPath)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (doc.RootElement.TryGetProperty("platform", out var prop) && prop.ValueKind == JsonValueKind.String)
+            {
+                var platform = prop.GetString()?.Trim();
+                if (string.Equals(platform, "pcvr", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        return false;
     }
     private static void CopyLower(string source,string destination,CancellationToken token)
     {

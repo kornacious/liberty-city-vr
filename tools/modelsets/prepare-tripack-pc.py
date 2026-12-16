@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Prepare the audited Tri-Pack III assets in a local Windows PCVR data copy."""
+"""Prepare the audited Tri-Pack III assets in a local PCVR data copy."""
 
 import argparse
 import hashlib
 import math
+import os
 import re
 import struct
 import subprocess
@@ -815,7 +816,8 @@ def prepare(archive, data, seven_zip, output=None):
     slots = [slot for slot in (*range(167, 185), *range(3440, 3460)) if slot not in used_ids]
 
     def extract(member, output=subprocess.PIPE):
-        return subprocess.run([seven_zip, "x", "-so", str(archive), PREFIX + member],
+        archive_member = (PREFIX + member).replace("\\", os.sep)
+        return subprocess.run([seven_zip, "x", "-so", str(archive), archive_member],
                               stdout=output, stderr=subprocess.PIPE, check=True).stdout
 
     with tempfile.TemporaryFile() as stream:

@@ -375,7 +375,8 @@ public static class AssetVerification
         ICommandRunner runner,
         PrivateLog log,
         CancellationToken token,
-        string? astcEncoder = null)
+        string? astcEncoder = null,
+        IReadOnlyList<string>? extraAstcRoots = null)
     {
         var id = inspection.VariantId;
         if (inspection.State == VariantInstallState.UpToDate)
@@ -522,7 +523,7 @@ public static class AssetVerification
         {
             if (string.IsNullOrWhiteSpace(astcEncoder))
                 throw new IOException("Arm astcenc is required to rebuild the Quest ASTC texture cache.");
-            await AstcTextureCache.Build(variantDir, astcEncoder, runner, log, token);
+            await AstcTextureCache.Build(variantDir, astcEncoder, runner, log, token, extraAstcRoots);
         }
 
         var metadata = VariantInstaller.BuildMetadata(id, repository, portFilesRoot,

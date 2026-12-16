@@ -657,13 +657,11 @@ public sealed partial class LauncherWindow
         {
             var tri = pcvrAssets?.TriPack;
             var triInstalled = tri?.Installed == true;
-            var triSummary = !OperatingSystem.IsWindows()
-                ? "Tri-Pack III visual pack is Windows PCVR only"
-                : !triInstalled
-                    ? "Not installed (install from Curated Mods)"
-                    : variants?.ActiveVariant == "xbox"
-                        ? $"Installed ({tri!.ActivePackCount}/{tri.AvailablePackCount} enabled) · applies to PC Classic"
-                        : $"Installed · {tri!.ActivePackCount} of {tri.AvailablePackCount} HD packs enabled";
+            var triSummary = !triInstalled
+                ? "Not installed (install from Curated Mods)"
+                : variants?.ActiveVariant == "xbox"
+                    ? $"Installed ({tri!.ActivePackCount}/{tri.AvailablePackCount} enabled) · applies to PC Classic"
+                    : $"Installed · {tri!.ActivePackCount} of {tri.AvailablePackCount} HD packs enabled";
 
             var triAction = triInstalled
                 ? MakeButton("Configure Tri-Pack →", () => NavigateToAppearance(AppearanceTab.TriPack, PcvrWorkflow.HostTarget))
@@ -674,7 +672,7 @@ public sealed partial class LauncherWindow
             triAction.Padding = new Thickness(10, 4);
             triAction.HorizontalContentAlignment = HorizontalAlignment.Center;
             triAction.VerticalContentAlignment = VerticalAlignment.Center;
-            triAction.IsEnabled = !IsBusy && (OperatingSystem.IsWindows() || !triInstalled);
+            triAction.IsEnabled = !IsBusy;
 
             row3 = BuildPreLaunchRow("Tri-Pack III", triSummary, triAction);
         }

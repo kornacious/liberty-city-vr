@@ -7,7 +7,7 @@
 #include "AssetVariants.h"
 #include "crossplatform.h"
 #include "VehiclePlacement.h"
-#if defined(_WIN32) && (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
+#if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 #include "PcTriPack.h"
 #define LCVR_PC_TRI_PACK
 #endif

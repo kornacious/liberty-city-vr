@@ -159,6 +159,91 @@ internal static class Bc7TextureCacheChecks
             var afterEnable = PreLaunchAssets.InspectPcvr(settings, PcvrWorkflow.HostTarget);
             Require(afterEnable.Bc7Requested, "Expected Bc7Requested=true after re-enabling.");
         });
+
+        await test("BuildBc7ForInstalledVariantAsync includes Upstate Liberty, Tri-Pack III (PC only), and custom mod textures", async () =>
+        {
+            var work = Path.Combine(root, "bc7-mods-" + Guid.NewGuid().ToString("N"));
+            var dataDir = Path.Combine(work, "data");
+
+            static void SeedManagedVariant(string dataRoot, string id, byte[] textureStruct)
+            {
+                var dir = Path.Combine(dataRoot, "variants", id);
+                Directory.CreateDirectory(dir);
+                foreach (var rel in VariantInstaller.Required)
+                {
+                    var full = Path.Combine(dir, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                    if (rel.EndsWith(".dir", StringComparison.OrdinalIgnoreCase))
+                        File.WriteAllBytes(full, []);
+                    else
+                        File.WriteAllText(full, id + ":" + rel);
+                }
+                File.WriteAllBytes(Path.Combine(dir, "models", "base_unique.txd"), WrapInTxd(textureStruct));
+                VariantInstaller.Seal(dir, id);
+            }
+
+            var pcBaseTex = BuildD3D8TextureStruct(8, 8, hasAlphaCutout: false);
+            var xboxBaseTex = BuildD3D8TextureStruct(12, 12, hasAlphaCutout: false);
+            var upstateTex = BuildD3D8TextureStruct(16, 16, hasAlphaCutout: false);
+            var triPackTex = BuildD3D8TextureStruct(16, 8, hasAlphaCutout: true);
+            var customModTex = BuildD3D8TextureStruct(8, 16, hasAlphaCutout: false);
+            var stagingTex = BuildD3D8TextureStruct(4, 4, hasAlphaCutout: false);
+
+            SeedManagedVariant(dataDir, "pc", pcBaseTex);
+            SeedManagedVariant(dataDir, "xbox", xboxBaseTex);
+
+            Directory.CreateDirectory(Path.Combine(dataDir, "mods", CuratedMods.Upstate.Id, "models"));
+            File.WriteAllBytes(Path.Combine(dataDir, "mods", CuratedMods.Upstate.Id, "models", "upstate.txd"), WrapInTxd(upstateTex));
+
+            Directory.CreateDirectory(Path.Combine(dataDir, "mods", PcvrTriPack.Id, "models"));
+            File.WriteAllBytes(Path.Combine(dataDir, "mods", PcvrTriPack.Id, "models", "tripack.txd"), WrapInTxd(triPackTex));
+
+            Directory.CreateDirectory(Path.Combine(dataDir, "mods", "hd-roads", "models"));
+            File.WriteAllBytes(Path.Combine(dataDir, "mods", "hd-roads", "models", "roads.txd"), WrapInTxd(customModTex));
+
+            // Hidden staging directory should be ignored
+            Directory.CreateDirectory(Path.Combine(dataDir, "mods", ".incoming-temp", "models"));
+            File.WriteAllBytes(Path.Combine(dataDir, "mods", ".incoming-temp", "models", "staging.txd"), WrapInTxd(stagingTex));
+
+            // Malformed custom mod IMG/DIR should be skipped with a warning instead of aborting
+            Directory.CreateDirectory(Path.Combine(dataDir, "mods", "broken-mod", "models"));
+            File.WriteAllBytes(Path.Combine(dataDir, "mods", "broken-mod", "models", "bad.img"), new byte[16]);
+            File.WriteAllBytes(Path.Combine(dataDir, "mods", "broken-mod", "models", "bad.dir"), new byte[7]);
+
+            using var log = new PrivateLog();
+
+            // PC Classic should include base + Upstate + Tri-Pack III + custom mod = 4 unique textures (not staging)
+            var pcCount = await VariantInstaller.BuildBc7ForInstalledVariantAsync(dataDir, "pc", log, default);
+            Require(pcCount == 4, $"Expected 4 unique BC7 textures for PC Classic + mods, got {pcCount}");
+
+            static HashSet<string> ReadCacheKeys(string cachePath)
+            {
+                var bytes = File.ReadAllBytes(cachePath);
+                var indexOffset = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(8, 8));
+                var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16, 4));
+                var keys = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < count; i++)
+                    keys.Add(Encoding.ASCII.GetString(bytes, (int)indexOffset + i * 81, 64));
+                return keys;
+            }
+
+            var pcKeys = ReadCacheKeys(Path.Combine(dataDir, "variants", "pc", Bc7TextureCache.FileName));
+            Require(pcKeys.Contains(Convert.ToHexString(SHA256.HashData(pcBaseTex))), "Missing PC base texture in BC7 cache.");
+            Require(pcKeys.Contains(Convert.ToHexString(SHA256.HashData(upstateTex))), "Missing Upstate Liberty texture in PC BC7 cache.");
+            Require(pcKeys.Contains(Convert.ToHexString(SHA256.HashData(triPackTex))), "Missing Tri-Pack III texture in PC BC7 cache.");
+            Require(pcKeys.Contains(Convert.ToHexString(SHA256.HashData(customModTex))), "Missing custom mod texture in PC BC7 cache.");
+            Require(!pcKeys.Contains(Convert.ToHexString(SHA256.HashData(stagingTex))), "Hidden staging directory should not be included in BC7 cache.");
+
+            // Original Xbox should include base + Upstate + custom mod = 3 unique textures (skipping Tri-Pack III)
+            var xboxCount = await VariantInstaller.BuildBc7ForInstalledVariantAsync(dataDir, "xbox", log, default);
+            Require(xboxCount == 3, $"Expected 3 unique BC7 textures for Xbox + mods (excluding Tri-Pack III), got {xboxCount}");
+
+            var xboxKeys = ReadCacheKeys(Path.Combine(dataDir, "variants", "xbox", Bc7TextureCache.FileName));
+            Require(xboxKeys.Contains(Convert.ToHexString(SHA256.HashData(xboxBaseTex))), "Missing Xbox base texture in BC7 cache.");
+            Require(xboxKeys.Contains(Convert.ToHexString(SHA256.HashData(upstateTex))), "Missing Upstate Liberty texture in Xbox BC7 cache.");
+            Require(xboxKeys.Contains(Convert.ToHexString(SHA256.HashData(customModTex))), "Missing custom mod texture in Xbox BC7 cache.");
+            Require(!xboxKeys.Contains(Convert.ToHexString(SHA256.HashData(triPackTex))), "Tri-Pack III should not be included in Xbox BC7 cache.");
+        });
     }
 
     private static byte[] BuildD3D8TextureStruct(int width, int height, bool hasAlphaCutout)

@@ -500,6 +500,63 @@ internal static class LauncherAndCliChecks
             return Task.CompletedTask;
         });
 
+        await test("PreLaunchAssets and PcvrTriPack support Linux PCVR Tri-Pack III inspection, settings, and target validation", () =>
+        {
+            var work = Path.Combine(root, "prelaunch-linux-tripack-work");
+            var settings = new ManagerSettings { Workplace = work };
+            var linuxPaths = PcvrPaths.From(settings, GameTarget.LinuxPcvr);
+            Directory.CreateDirectory(linuxPaths.Install);
+            Directory.CreateDirectory(linuxPaths.Data);
+            Directory.CreateDirectory(linuxPaths.User);
+            File.WriteAllText(Path.Combine(linuxPaths.Data, ".libertyvr-pcvr-data"), "pcvr\n");
+            File.WriteAllText(Path.Combine(linuxPaths.Install, ".portable-pcvr"), "LinuxPcvr\n");
+            File.WriteAllText(Path.Combine(linuxPaths.Install, PcvrMods.Capabilities), "upstate-liberty/1\ntri-pack-iii/1\nportable-engine/1\n");
+
+            PcvrTriPack.RequireEngineAt(linuxPaths.Install);
+            PcvrTriPack.RequireTarget(PcvrWorkflow.HostTarget);
+
+            var questRejected = false;
+            try { PcvrTriPack.RequireTarget(GameTarget.Quest); }
+            catch (PlatformNotSupportedException) { questRejected = true; }
+            Require(questRejected);
+
+            var triDir = Path.Combine(linuxPaths.Data, "mods", PcvrTriPack.Id);
+            Directory.CreateDirectory(triDir);
+            File.WriteAllText(Path.Combine(triDir, "inventory.txt"), "LCVR_TRI_PACK_PC_16\n");
+            File.WriteAllText(Path.Combine(triDir, ".install-defaults"), "1\n");
+
+            var initial = PreLaunchAssets.InspectPcvr(settings, GameTarget.LinuxPcvr);
+            Require(initial.TriPack.Installed && initial.TriPack.EngineSupported && initial.TriPack.Batch == 16);
+            Require(initial.TriPack.Vehicles && initial.TriPack.HudRadar && initial.TriPack.Weapons && initial.TriPack.Fonts && initial.TriPack.Particles && initial.TriPack.Claude);
+
+            var updated = initial.TriPack with
+            {
+                Vehicles = true,
+                PoliceBeta = true,
+                PatriotLivery = 3,
+                CubanLivery = 1,
+                VehicleData = 1,
+                HudRadar = false,
+                Weapons = true,
+                Fonts = false,
+                Particles = true,
+                Claude = false
+            };
+            PreLaunchAssets.SavePcvrTriPack(linuxPaths, updated);
+            var reloaded = PreLaunchAssets.InspectPcvr(settings, GameTarget.LinuxPcvr);
+            Require(reloaded.TriPack.EngineSupported);
+            Require(reloaded.TriPack.Vehicles && reloaded.TriPack.PoliceBeta);
+            Require(reloaded.TriPack.PatriotLivery == 3 && reloaded.TriPack.CubanLivery == 1 && reloaded.TriPack.VehicleData == 1);
+            Require(!reloaded.TriPack.HudRadar && reloaded.TriPack.Weapons && !reloaded.TriPack.Fonts && reloaded.TriPack.Particles && !reloaded.TriPack.Claude);
+            Require(reloaded.TriPack.ActivePackCount == 3);
+
+            var questSaveRejected = false;
+            try { PreLaunchAssets.SavePcvrTriPack(linuxPaths with { Target = GameTarget.Quest }, updated); }
+            catch (PlatformNotSupportedException) { questSaveRejected = true; }
+            Require(questSaveRejected);
+            return Task.CompletedTask;
+        });
+
         await test("PreLaunchAssets inspects and updates standalone headset variants, ASTC, and Upstate Liberty", async () =>
         {
             var pushedIni = "";

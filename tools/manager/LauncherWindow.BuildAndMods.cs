@@ -890,13 +890,13 @@ public sealed partial class LauncherWindow
             new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 },
             upActions)));
 
-        // 2. Tri-Pack III Card (Windows PCVR only)
-        if (isPcvr && OperatingSystem.IsWindows())
+        // 2. Tri-Pack III Card (PCVR)
+        if (isPcvr)
         {
             var triInstalled = false;
             try
             {
-                var paths = PcvrPaths.From(settings, GameTarget.WindowsPcvr);
+                var paths = PreLaunchAssets.ResolvePcvrPaths(settings, modTarget, selectedBuildDir);
                 triInstalled = PcvrTriPack.IsInstalled(paths.Data);
             }
             catch (Exception) { }
@@ -939,7 +939,7 @@ public sealed partial class LauncherWindow
             }
             else
             {
-                var configure = MakeButton("Configure Appearance →", () => NavigateToAppearance(AppearanceTab.TriPack, GameTarget.WindowsPcvr), "accent");
+                var configure = MakeButton("Configure Appearance →", () => NavigateToAppearance(AppearanceTab.TriPack, modTarget), "accent");
                 configure.Margin = new Thickness(0, 0, 8, 6);
                 configure.IsEnabled = !IsBusy;
                 triActions.Children.Add(configure);

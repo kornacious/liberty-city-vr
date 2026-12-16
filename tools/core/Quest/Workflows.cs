@@ -257,7 +257,15 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
                 var customStaging = standalonePaths is not null
                     ? Paths.Child(standalonePaths.StagingDirectory, "variants")
                     : null;
-                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, astcEncoder, xboxConverter, customStagingParent: customStaging);
+                IReadOnlyList<string>? extraAstcRoots = null;
+                if (astcEncoder is not null)
+                {
+                    string? localPcvrData = null;
+                    try { localPcvrData = PcvrPaths.From(settings, PcvrWorkflow.HostTarget).Data; }
+                    catch (Exception) { }
+                    extraAstcRoots = VariantInstaller.DiscoverModRootsForAstc(localPcvrData, preparedUpstate);
+                }
+                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, astcEncoder, xboxConverter, customStagingParent: customStaging, extraAstcRoots: extraAstcRoots);
                 variants[id] = prepared[id];
             }
         }

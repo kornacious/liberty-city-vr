@@ -17,7 +17,8 @@ public static class Bc7TextureCache
 
     private sealed record Encoded(int Width, int Height, bool Alpha, byte Flags, byte MinAlpha, byte MaxAlpha, List<byte[]> Levels);
 
-    public static async Task<int> BuildAsync(string root, PrivateLog log, CancellationToken token, bool throwIfEmpty = true)
+    public static async Task<int> BuildAsync(string root, PrivateLog log, CancellationToken token, bool throwIfEmpty = true,
+        IReadOnlyList<string>? extraRoots = null)
     {
         log.Write("Encoding PCVR BC7 textures locally (Mode 6 RGBA, alpha-weighted mipmaps)...");
         var tempFile = Path.Combine(root, ".bc7-cache-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -77,6 +78,47 @@ public static class Bc7TextureCache
                         }
                     }
                     Flush();
+
+                    if (extraRoots is { Count: > 0 })
+                    {
+                        foreach (var extraRoot in extraRoots)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (string.IsNullOrWhiteSpace(extraRoot) || !Directory.Exists(extraRoot)) continue;
+                            if (entries.Count >= MaxEntries)
+                            {
+                                log.Write($"PCVR BC7 cache reached {MaxEntries:N0} entries; skipping remaining mod roots.");
+                                break;
+                            }
+                            var beforeCount = entries.Count;
+                            var modLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(extraRoot));
+                            try
+                            {
+                                foreach (var (sourcePath, dictionary) in RenderWareTextureDecoder.EnumerateDictionaries(extraRoot, token))
+                                {
+                                    foreach (var texture in RenderWareTextureDecoder.ReadD3D8Textures(dictionary, sourcePath))
+                                    {
+                                        token.ThrowIfCancellationRequested();
+                                        if (entries.Count + pending.Count >= MaxEntries) break;
+                                        if (!seen.Add(texture.Key)) continue;
+                                        pending.Add(texture);
+                                        if (pending.Count == 64) Flush();
+                                    }
+                                    if (entries.Count + pending.Count >= MaxEntries) break;
+                                }
+                                Flush();
+                            }
+                            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                            {
+                                pending.Clear();
+                                log.Write($"Skipping unreadable mod textures in {modLabel}: {ex.Message}");
+                                continue;
+                            }
+                            var added = entries.Count - beforeCount;
+                            if (added > 0)
+                                log.Write($"Encoded {added:N0} additional BC7 texture(s) from mod '{modLabel}'.");
+                        }
+                    }
                 }, token);
 
                 if (entries.Count == 0)

@@ -227,8 +227,8 @@ public static class PreLaunchAssets
 
     public static void SavePcvrTriPack(PcvrPaths paths, TriPackConfig config)
     {
-        if (paths.Target != GameTarget.WindowsPcvr)
-            throw new PlatformNotSupportedException("Tri-Pack III settings apply to Windows PCVR.");
+        if (paths.Target is not (GameTarget.WindowsPcvr or GameTarget.LinuxPcvr))
+            throw new PlatformNotSupportedException("Tri-Pack III settings apply to PCVR.");
         PcvrMods.RequireStopped();
         if (!TryReadTriPackBatch(paths.Data, out _))
             throw new IOException("Tri-Pack III is not installed in the active PCVR data directory.");
@@ -473,7 +473,7 @@ public static class PreLaunchAssets
     private static TriPackConfig InspectLocalTriPack(PcvrPaths paths, IReadOnlyDictionary<string, string> vrValues)
     {
         var engineSupported = false;
-        if (paths.Target == GameTarget.WindowsPcvr)
+        if (paths.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
         {
             try
             {
