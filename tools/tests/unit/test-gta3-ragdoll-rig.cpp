@@ -64,13 +64,13 @@ static const CVector positions[]={
 	{0,0,1.2f},{0,0,1.45f},{0,0,1.72f},{.22f,0,1.45f},{.48f,0,1.45f},{.70f,0,1.45f},
 	{-.22f,0,1.45f},{-.48f,0,1.45f},{-.70f,0,1.45f}
 };
-static void Validate(const R::Pose &pose,bool missingMid=false) {
+static void Validate(const R::Pose &pose,bool missingMid=false,bool allowVirtualMid=false) {
 	int nodes[P::SIM_BONES];RwMatrix joints[P::SIM_BONES];
 	Check(R::Capture(pose,nodes,joints),"GTA III pose admitted");
 	for(int i=0;i<P::SIM_BONES;i++) for(int j=i+1;j<P::SIM_BONES;j++)
 		Check(nodes[i]<0 || nodes[j]<0 || nodes[i]!=nodes[j],"every real model matrix has exactly one owner");
 	Check(nodes[P::RD_NECK]<0&&nodes[P::RD_LCLAV]<0&&nodes[P::RD_RCLAV]<0,"virtual joints never overwrite skin/frame matrices");
-	Check((nodes[P::RD_SPINE]<0)==missingMid,"optional Xbox mid bone");
+	if(!allowVirtualMid) Check((nodes[P::RD_SPINE]<0)==missingMid,"optional Xbox mid bone");
 	P::State body{};for(int i=0;i<P::SIM_BONES;i++) body.pos[i]=joints[i].pos;
 	P::Initialize(&body,joints[0].right,joints[0].at);
 	for(int i=0;i<P::SKELETON_STICKS;i++) Check(body.stickLen[i]>.001f,"no collapsed limb/spine constraints");
@@ -78,7 +78,7 @@ static void Validate(const R::Pose &pose,bool missingMid=false) {
 static void LocalModels() {
 	const char *root=std::getenv("GTA3_TEST_GAME_DATA");
 	if(!root || !*root) { std::puts("SKIP: optional local GTA III NPC model diagnostics (no game-data path supplied).");return; }
-	for(const char *model:{"male01.dff","cop.dff","b_man1.dff"}) {
+	for(const char *model:{"male01.dff","cop.dff","b_man1.dff","male03.dff","gang03.dff","gang04.dff"}) {
 		std::ifstream directory(std::string(root)+"/models/gta3.dir",std::ios::binary);
 		Check(bool(directory),"local GTA III archive directory readable");
 		char entry[32];uint32_t sector=0,sectors=0;
@@ -123,8 +123,15 @@ static void LocalModels() {
 			frames[i].parent->children.push_back(&frames[i]);anim[i-1].frame=&frames[i];
 		}
 		CAnimBlendClumpData data{int(count)-1,anim};ped.clump.data=&data;RwFrameUpdateObjects(&ped.clump.root);
-		R::Binding binding;Check(R::Read(&ped,binding),"actual PC NPC frame tree supported");Validate(binding.pose);
-		std::printf("PASS: actual local GTA III NPC hierarchy %s.\n",model);
+		R::Binding binding;Check(R::Read(&ped,binding),"actual PC NPC frame tree supported");Validate(binding.pose,false,true);
+		int nodes[P::SIM_BONES];RwMatrix joints[P::SIM_BONES];
+		Check(R::Capture(binding.pose,nodes,joints),"local model pose captured");
+		P::State body{};for(int i=0;i<P::SIM_BONES;i++) body.pos[i]=joints[i].pos;
+		P::Initialize(&body,joints[0].right,joints[0].at);
+		Check(body.pelvisFrame.up.z>0.80f && body.pelvisFrame.forward.y>0.80f,
+			"local NPC pelvis frame stays upright and forward even with degenerate Smid");
+		std::printf("PASS: actual local GTA III NPC hierarchy %s (pelvisUpZ=%.3f fwdY=%.3f).\n",
+			model,body.pelvisFrame.up.z,body.pelvisFrame.forward.y);
 	}
 }
 int main() {
@@ -152,6 +159,23 @@ int main() {
 	int mapping[P::SIM_BONES];RwMatrix joints[P::SIM_BONES];Check(!R::Capture(unsupported.pose,mapping,joints),"missing required bone rejects safely");
 	R::Pose invalid=rigid.pose;invalid.world[BONE_head].pos=invalid.world[BONE_torso].pos;Check(!R::Capture(invalid,mapping,joints),"collapsed head cannot enter solver");
 	invalid=rigid.pose;invalid.world[BONE_head].pos.x=std::numeric_limits<float>::quiet_NaN();Check(!R::Capture(invalid,mapping,joints),"nonfinite pose cannot enter solver");
+	// Degenerate Smid pivots (as in male03/b_man3 trench coat and gang03/gang04
+	// Triad skins, where Smid sits 3-20mm sideways/below Swaist) must promote
+	// RD_SPINE to a virtual midpoint so pelvisFrame never flips upside-down.
+	for(CVector badOffset : { CVector(0.001f,-0.003f,-0.001f), CVector(0.018f,0.004f,-0.001f) }) {
+		R::Pose degen=rigid.pose;
+		degen.world[BONE_mid].pos=degen.world[BONE_waist].pos+badOffset;
+		Check(R::Capture(degen,mapping,joints),"degenerate Smid pose admitted with virtual spine");
+		Check(mapping[P::RD_SPINE]<0,"degenerate Smid becomes virtual spine particle");
+		P::State body{};for(int i=0;i<P::SIM_BONES;i++) body.pos[i]=joints[i].pos;
+		P::Initialize(&body,joints[0].right,joints[0].at);
+		body.groundZ=0.0f;
+		Check(body.pelvisFrame.up.z>0.95f && body.startedUpright,"degenerate Smid keeps upright pelvisFrame");
+		P::SeedMotion(&body,CVector(0.0f,2.5f,0.0f),CVector(0.8f,0.0f,0.0f));
+		float latePeak=0.0f;
+		for(int f=0;f<300;++f){P::Step(&body);if(f>=120)latePeak=std::max(latePeak,std::sqrt(body.lastMaxSpeedSq));}
+		Check(body.asleep && latePeak<1.0f,"degenerate Smid ped settles calmly without leg thrashing");
+	}
 	skin.numNodes=41;Check(!R::Read(&ped,unsupported),"oversized skin bounded");ped.clump.skin=nullptr;data.numFrames=41;Check(!R::Read(&ped,unsupported),"oversized rigid hierarchy bounded");
 	LocalModels();
 	std::printf("PASS: GTA III rigid/skinned ragdoll adapter, %u checks.\n",checks);

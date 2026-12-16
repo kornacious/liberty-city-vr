@@ -790,6 +790,15 @@ SolveSelfCollision(State *s, CVector *velocity = 0, const CVector *incoming = 0)
 	// never pull a limb toward a rest pose and share corrections by inverse mass.
 	s->lastMaxSelfOverlap = 0.0f;
 	const float strength = MinF(1.0f, s->age/0.08f)*0.85f;
+	// Scale self-collision clearances to the captured skeleton's hip/shoulder
+	// width so narrower ped models (e.g. trench coat or gang skins) never fight
+	// fixed bone-width sticks against oversized capsule radii.
+	const float hipWidth = s->stickLen[18];
+	const float clavWidth = s->stickLen[19];
+	const float thighSep = MinF(0.15f, MaxF(0.06f, hipWidth*0.78f));
+	const float calfSep = MinF(0.13f, MaxF(0.05f, hipWidth*0.70f));
+	const float calfThighSep = MinF(0.14f, MaxF(0.055f, hipWidth*0.74f));
+	const float armTrunkSep = MinF(0.13f, MaxF(0.06f, clavWidth*0.55f));
 	for(int side = 0; side < 2; ++side){
 		const int hip = side == 0 ? RD_LTHIGH : RD_RTHIGH;
 		const int knee = side == 0 ? RD_LCALF : RD_RCALF;
@@ -805,18 +814,18 @@ SolveSelfCollision(State *s, CVector *velocity = 0, const CVector *incoming = 0)
 		const int farm = side == 0 ? RD_LFARM : RD_RFARM;
 		const int hand = side == 0 ? RD_LHAND : RD_RHAND;
 		const CVector outDir = side == 0 ? -s->torsoFrame.right : s->torsoFrame.right;
-		SeparateCapsules(s, farm, hand, RD_PELVIS, RD_SPINE1, 0.13f,
+		SeparateCapsules(s, farm, hand, RD_PELVIS, RD_SPINE1, armTrunkSep,
 			0.0f, 0.0f, outDir, strength, velocity, incoming);
-		SeparateCapsules(s, farm, hand, RD_SPINE1, RD_HEAD, 0.13f,
+		SeparateCapsules(s, farm, hand, RD_SPINE1, RD_HEAD, armTrunkSep,
 			0.0f, 0.0f, outDir, strength, velocity, incoming);
 	}
-	SeparateCapsules(s, RD_LTHIGH, RD_LCALF, RD_RTHIGH, RD_RCALF, 0.15f,
+	SeparateCapsules(s, RD_LTHIGH, RD_LCALF, RD_RTHIGH, RD_RCALF, thighSep,
 		0.25f, 0.25f, -s->pelvisFrame.right, strength, velocity, incoming);
-	SeparateCapsules(s, RD_LCALF, RD_LFOOT, RD_RCALF, RD_RFOOT, 0.13f,
+	SeparateCapsules(s, RD_LCALF, RD_LFOOT, RD_RCALF, RD_RFOOT, calfSep,
 		0.0f, 0.0f, -s->pelvisFrame.right, strength, velocity, incoming);
-	SeparateCapsules(s, RD_LCALF, RD_LFOOT, RD_RTHIGH, RD_RCALF, 0.14f,
+	SeparateCapsules(s, RD_LCALF, RD_LFOOT, RD_RTHIGH, RD_RCALF, calfThighSep,
 		0.0f, 0.25f, -s->pelvisFrame.right, strength, velocity, incoming);
-	SeparateCapsules(s, RD_RCALF, RD_RFOOT, RD_LTHIGH, RD_LCALF, 0.14f,
+	SeparateCapsules(s, RD_RCALF, RD_RFOOT, RD_LTHIGH, RD_LCALF, calfThighSep,
 		0.0f, 0.25f, s->pelvisFrame.right, strength, velocity, incoming);
 }
 
@@ -1089,25 +1098,21 @@ Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float ti
 		if(ground || (c.active && c.normal.z > 0.35f))
 			support++;
 	}
-	// Passive energy conservation: when no moving vehicle is pushing the body,
-	// internal constraints, self-collisions, and stationary floor/curb/parked-car
-	// projections may never manufacture new kinetic energy. This prevents
-	// grounded or parked-car limbs from turning into a perpetual fidgeting motor.
+	// Passive mechanical-energy conservation: when no moving vehicle is pushing
+	// the body, internal constraints, self-collisions, and stationary floor/curb
+	// projections may never create more kinetic energy than the pre-step motion
+	// plus actual gravitational potential energy released by downward drop.
+	// This guarantees upper resting bones held up by the skeleton cannot donate
+	// phantom gravity energy to power perpetual limb fidgeting or levitation.
 	if(!movingSurface){
 		float energyIn = 0.0f, energyOut = 0.0f, peakSq = 0.0f;
 		const float gravStep = FALL_GRAVITY*timeStep;
 		for(int i = 0; i < SIM_BONES; i++){
-			CVector vin = incoming[i];
-			const bool ground = s->pos[i].z <= s->groundZ + radius[i] + 0.001f;
-			const Contact &c = s->contact[i];
-			const bool passiveFloor = c.active && c.normal.z > 0.35f;
-			// Strip only current-step gravity load on floor-supported nodes so
-			// resting weight cannot power fidgeting while real bullet/fall
-			// impact energy is preserved intact.
-			if((ground || passiveFloor) && vin.z < 0.0f)
-				vin.z = MinF(0.0f, vin.z + gravStep);
+			CVector vPrev = incoming[i];
+			vPrev.z += gravStep;
+			const float dropZ = MaxF(0.0f, s->prev[i].z - s->pos[i].z);
 			const float m = 1.0f/invMass[i];
-			energyIn += m*vin.MagnitudeSqr();
+			energyIn += m*(vPrev.MagnitudeSqr() + 2.0f*FALL_GRAVITY*dropZ);
 			const float vSq = velocity[i].MagnitudeSqr();
 			energyOut += m*vSq;
 			peakSq = MaxF(peakSq, vSq);
@@ -1120,8 +1125,8 @@ Step(State *s, ContactProjector projectContacts = 0, void *context = 0, float ti
 		}
 		// Gently bleed out low-speed resting micro-fidgeting when every bone
 		// is already nearly still (never attenuating a freshly shot limb).
-		if(support >= 3 && peakSq < 0.25f*0.25f){
-			const float settle = timeStep == STEP ? 0.88f : powf(0.88f, timeStep/STEP);
+		if(support >= 3 && peakSq < 0.35f*0.35f){
+			const float settle = timeStep == STEP ? 0.85f : powf(0.85f, timeStep/STEP);
 			for(int i = 0; i < SIM_BONES; i++)
 				velocity[i] *= settle;
 		}

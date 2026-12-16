@@ -73,6 +73,7 @@ using namespace P;
 enum {MAX_POSES=220,MAX_STEPS=3};
 struct Slot:State {
  CPed*ped=nullptr;bool live=false,poseCached=false;
+ float deadTime=0;bool deadHasLanded=false,deadLocked=false;
  float waitTime=0,bulletCredit=0;unsigned priorityUntil=0;
  VrRagdollBounds::Bounds bounds;
  VrRagdollWorld::Cache world;
@@ -238,5 +239,17 @@ static void SchedulerPressure()
  Check(slots[219].ped==nullptr&&active==219&&peds[219].links==1,"live getup alone returns ownership and relinks ordinary body");
  slots[218].live=false;slots[218].asleep=true;peds[218].dead=false;peds[218].m_nPedState=PED_GETUP;peds[218].m_entryInfoList.first=&peds[218];Update();
  Check(slots[218].ped==nullptr&&active==218&&peds[218].links==1,"resuscitated dead ragdoll immediately releases ownership and relinks ped");
+ // Grounded dead ragdoll stops collision physics after 2.5-3.0 seconds,
+ // disables native collision, and still releases cleanly if resuscitated.
+ ResetOwners(1,peds,true);
+ CWorld::floorZ=0;slots[0]=Slot();slots[0].ped=&peds[0];static_cast<P::State&>(slots[0])=Body(0);
+ slots[0].groundZ=0;slots[0].live=false;peds[0].dead=true;peds[0].bUsesCollision=true;peds[0].m_entryInfoList.first=&peds[0];
+ for(int frame=0;frame<160;++frame){CTimer::now+=17;Update();}
+ Check(slots[0].deadLocked&&slots[0].asleep&&!peds[0].bUsesCollision,"grounded dead ragdoll stops collision physics after ~2.5s");
+ const int stepsBefore=VrRagdollMetrics::stepCalls;
+ CTimer::now+=17;Update();
+ Check(VrRagdollMetrics::stepCalls==0&&stepsBefore==0,"locked dead ragdoll performs zero solver steps");
+ peds[0].dead=false;peds[0].m_nPedState=PED_GETUP;CTimer::now+=17;Update();
+ Check(slots[0].ped==nullptr&&active==0&&peds[0].links==1,"locked dead ragdoll still releases immediately on paramedic resuscitation");
 }
 int main(){VariableStepGravity();VariableStepFalls();SchedulerPressure();std::printf("PASS: %u scheduler/time-slice checks; production Update,20/30/60Hz physics,220 owners,12 updates/18 steps/72 passes.\n",checks);}

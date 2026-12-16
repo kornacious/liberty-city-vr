@@ -92,8 +92,14 @@ int main()
 		check(ShouldThrowStunPed(3.5f) && !ShouldThrowStunPed(1.2f), "throw stun speed threshold");
 		check(ComputeMeleeSurfaceHapticScale(4.5f) > ComputeMeleeSurfaceHapticScale(1.5f),
 		      "melee surface haptic scales with speed");
-		check(ShouldTriggerHandShove(2.5f, 0.35f) && !ShouldTriggerHandShove(1.0f, 0.35f),
-		      "hand shove threshold");
+		check(ShouldTriggerHandShove(3.8f, 0.30f, 0.14f) &&
+		      !ShouldTriggerHandShove(2.5f, 0.30f, 0.14f) &&
+		      !ShouldTriggerHandShove(3.8f, 0.30f, 0.04f),
+		      "single-hand shove rejects light taps and short flicks");
+		check(ShouldTriggerTwoHandShove(2.1f, 2.0f, 0.40f, 0.42f, 0.16f) &&
+		      !ShouldTriggerTwoHandShove(1.0f, 2.5f, 0.40f, 0.42f, 0.16f) &&
+		      !ShouldTriggerTwoHandShove(2.1f, 2.0f, 0.40f, 0.42f, 0.05f),
+		      "two-hand shove requires both hands pushing with follow-through");
 		check(ShouldPickupHandGrab(true, 0.30f) && !ShouldPickupHandGrab(false, 0.30f),
 		      "pickup hand grab threshold");
 	}

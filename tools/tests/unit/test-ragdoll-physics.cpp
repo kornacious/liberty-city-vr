@@ -514,6 +514,26 @@ static void TestCollapseTimingAndWobbleDamping()
 	Check(peakLateSpeed < 2.5f, "pinned/twisted grounded body cannot self-launch into violent fidgeting");
 	Check(maxLatePelvisZ < 0.65f, "pinned/twisted grounded body cannot levitate off the floor");
 	Check(twisted.asleep && twisted.lastMaxLengthError < 0.04f, "pinned/twisted grounded body settles cleanly to sleep");
+
+	// Narrow-hip / narrow-shoulder model (e.g. trench coat or Triad ped skins
+	// with hips ~0.14m apart) must settle cleanly without thigh/arm self-collision
+	// fighting fixed bone-width sticks.
+	State narrow = Body(0.0f, 0.0f);
+	for(int i = 0; i < SIM_BONES; ++i)
+		narrow.pos[i].x *= 0.55f;
+	Initialize(&narrow, CVector(1.0f, 0.0f, 0.0f), CVector(0.0f, 0.0f, 1.0f));
+	narrow.groundZ = 0.0f;
+	SeedMotion(&narrow, CVector(0.0f, 1.0f, 0.0f), CVector(0.5f, 0.2f, 0.0f));
+	float narrowLatePeak = 0.0f;
+	for(int frame = 0; frame < 360; ++frame){
+		Step(&narrow);
+		if(frame >= 90)
+			narrowLatePeak = MaxF(narrowLatePeak, std::sqrt(narrow.lastMaxSpeedSq));
+	}
+	std::printf("narrow-model asleep=%d late-peak-speed=%.3f final-err=%.4f self-overlap=%.4f\n",
+		int(narrow.asleep), narrowLatePeak, narrow.lastMaxLengthError, narrow.lastMaxSelfOverlap);
+	Check(narrow.asleep && narrowLatePeak < 1.2f && narrow.lastMaxLengthError < 0.03f,
+		"narrow-proportion ped model settles smoothly without hip/arm self-collision jitter");
 }
 
 int main()

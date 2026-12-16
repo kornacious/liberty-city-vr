@@ -39,7 +39,25 @@ inline bool Capture(const Pose &rig, int *nodes, RwMatrix *joints) {
 		if(nodes[i]<0 && tags[i]>=0 && i!=RD_SPINE) return false;
 		if(nodes[i]>=0) joints[i]=rig.world[nodes[i]];
 	}
-	// Some Xbox skins omit Smid. Its solver particle still has real length.
+	// GTA III places Smid on top of (or sideways/below) Swaist on ~75% of ped
+	// skins (e.g. trench coat and Triad models). Driving pelvisFrame from a
+	// 3-35 mm sideways/inverted lumbar segment flips pelvisFrame 90-180 deg and
+	// causes hip/knee/twist limits to violently thrash the body. Promote Smid
+	// to a virtual midpoint whenever it is missing or does not sit cleanly
+	// between Swaist and Storso; StartRagdoll parks the real Smid frame on
+	// RD_PELVIS as a rigid passthrough node.
+	if(nodes[RD_SPINE]>=0) {
+		const CVector spanVec=CVector(joints[RD_SPINE1].pos)-CVector(joints[RD_PELVIS].pos);
+		const float span=spanVec.Magnitude();
+		const CVector v1=CVector(joints[RD_SPINE].pos)-CVector(joints[RD_PELVIS].pos);
+		const CVector v2=CVector(joints[RD_SPINE1].pos)-CVector(joints[RD_SPINE].pos);
+		const float l1=v1.Magnitude(), l2=v2.Magnitude();
+		const bool validMid=span>1e-4f && l1>=0.06f && l2>=0.06f &&
+			l1>=0.25f*span && l2>=0.25f*span &&
+			DotProduct(v1,spanVec)>=0.85f*l1*span &&
+			DotProduct(v2,spanVec)>=0.85f*l2*span;
+		if(!validMid) nodes[RD_SPINE]=-1;
+	}
 	if(nodes[RD_SPINE]<0) {
 		joints[RD_SPINE]=joints[RD_PELVIS];
 		joints[RD_SPINE].pos=(CVector(joints[RD_PELVIS].pos)+CVector(joints[RD_SPINE1].pos))*0.5f;

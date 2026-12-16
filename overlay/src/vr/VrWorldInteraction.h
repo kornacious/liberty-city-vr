@@ -74,10 +74,26 @@ inline float ComputeMeleeSurfaceHapticScale(float swingSpeedMps)
 	return std::max(0.28f, std::min(1.0f, (swingSpeedMps - 1.0f) / 3.8f));
 }
 
-inline bool ShouldTriggerHandShove(float handSpeedMps, float distanceMeters)
+inline bool ShouldTriggerHandShove(float pushSpeedMps, float distanceMeters,
+                                   float pushTravelMeters = 0.14f)
 {
-	return std::isfinite(handSpeedMps) && std::isfinite(distanceMeters) &&
-	       handSpeedMps >= 2.2f && distanceMeters <= 0.42f;
+	return std::isfinite(pushSpeedMps) && std::isfinite(distanceMeters) &&
+	       std::isfinite(pushTravelMeters) &&
+	       pushSpeedMps >= 3.4f && pushTravelMeters >= 0.10f &&
+	       distanceMeters <= 0.38f;
+}
+
+inline bool ShouldTriggerTwoHandShove(float leftPushSpeedMps, float rightPushSpeedMps,
+                                      float leftDistanceMeters, float rightDistanceMeters,
+                                      float combinedPushTravelMeters)
+{
+	return std::isfinite(leftPushSpeedMps) && std::isfinite(rightPushSpeedMps) &&
+	       std::isfinite(leftDistanceMeters) && std::isfinite(rightDistanceMeters) &&
+	       std::isfinite(combinedPushTravelMeters) &&
+	       leftPushSpeedMps >= 1.6f && rightPushSpeedMps >= 1.6f &&
+	       (leftPushSpeedMps + rightPushSpeedMps) >= 3.8f &&
+	       combinedPushTravelMeters >= 0.12f &&
+	       leftDistanceMeters <= 0.52f && rightDistanceMeters <= 0.52f;
 }
 
 inline bool ShouldPickupHandGrab(bool gripEdge, float distanceMeters)

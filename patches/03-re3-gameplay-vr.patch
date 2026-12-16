@@ -2107,7 +2107,7 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
  			m_threatEntity = player;
  		} else {
  			CDarkel::RegisterKillNotByPlayer(this, method);
-@@ -3022,9 +3056,36 @@ CPed::CollideWithPed(CPed *collideWith)
+@@ -3022,9 +3056,46 @@ CPed::CollideWithPed(CPed *collideWith)
  	}
  }
  
@@ -2115,10 +2115,9 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
 +IsVrVehicleKnockdown(CPed *ped, CVehicle *car, float impulse,
 +	const CVector *preCollisionSpeed)
 +{
-+	// Low bumper contacts can stay below the canned fall threshold.
-+	// Require an actual approaching road-car contact, not walking into a parked
-+	// car or an unsupported actor. The solver then decides the resulting pose.
-+	if(!preCollisionSpeed || impulse <= 0.0f || !VrRagdoll::IsEnabled() ||
++	// Require an actual faster-moving road car approaching the ped, never a
++	// stopped or barely rolling car bumped by a walking or running ped.
++	if(!preCollisionSpeed || impulse < 1.5f || !VrRagdoll::IsEnabled() ||
 +	   !ped || !car || ped->IsPlayer() || ped->CharCreatedBy != RANDOM_CHAR ||
 +	   ped->bInVehicle || ped->bIsInWater || !ped->IsPedInControl() ||
 +	   !ped->GetClump() || !car->IsCar() || car->IsRealHeli() || car->IsRealPlane() ||
@@ -2128,9 +2127,15 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
 +	const CVector offset = ped->GetPosition()-car->GetPosition();
 +	const CVector relative = car->m_vecMoveSpeed-*preCollisionSpeed;
 +	const float distanceSq = offset.x*offset.x+offset.y*offset.y;
++	const float carSpeedSq = car->m_vecMoveSpeed.x*car->m_vecMoveSpeed.x+car->m_vecMoveSpeed.y*car->m_vecMoveSpeed.y;
++	const float carApproach = car->m_vecMoveSpeed.x*offset.x+car->m_vecMoveSpeed.y*offset.y;
 +	const float closing = relative.x*offset.x+relative.y*offset.y;
-+	return distanceSq > 0.0001f && closing > 0.0f &&
-+		closing*closing > (1.5f/50.0f)*(1.5f/50.0f)*distanceSq;
++	return distanceSq > 0.0001f &&
++		carSpeedSq >= (4.5f/50.0f)*(4.5f/50.0f) &&
++		carApproach > 0.0f &&
++		carApproach*carApproach >= (3.5f/50.0f)*(3.5f/50.0f)*distanceSq &&
++		closing > 0.0f &&
++		closing*closing >= (4.5f/50.0f)*(4.5f/50.0f)*distanceSq;
 +}
 +
  void
@@ -2140,12 +2145,17 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
 +	const CVector *preCollisionTurn)
  {
 +	if(androidgame::SimulationReplayIgnoreDamage(this, car)) return;
++	if(VrRagdoll::IsEnabled() && !IsPlayer() && CharCreatedBy == RANDOM_CHAR &&
++	   car && car->IsCar() && !car->IsRealHeli() && !car->IsRealPlane() &&
++	   car->GetModelIndex() != MI_TRAIN && m_vecDamageNormal.z >= -0.8f &&
++	   car->m_vecMoveSpeed.MagnitudeSqr2D() < SQR(3.5f/50.0f))
++		return;
 +	const CVector incomingRagdollSpeed = preCollisionSpeed ? *preCollisionSpeed : m_vecMoveSpeed;
 +	const bool lowSpeedRagdollHit = IsVrVehicleKnockdown(this, car, impulse, preCollisionSpeed);
  	CVehicleModelInfo *vehModel;
  	CColModel *vehColModel;
  	uint8 damageDir;
-@@ -3219,7 +3280,7 @@ CPed::KillPedWithCar(CVehicle *car, float impulse)
+@@ -3219,7 +3290,7 @@ CPed::KillPedWithCar(CVehicle *car, float impulse)
  		Say(SOUND_PED_DEFEND);
  
  	} else if (m_vecDamageNormal.z < -0.8f && impulse > 3.0f
@@ -2154,7 +2164,7 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
  
  		bIsStanding = false;
  		uint8 fallDirection = GetLocalDirection(-car->m_vecMoveSpeed);
-@@ -3243,6 +3304,8 @@ CPed::KillPedWithCar(CVehicle *car, float impulse)
+@@ -3243,6 +3314,8 @@ CPed::KillPedWithCar(CVehicle *car, float impulse)
  			m_vecMoveSpeed = car->m_vecMoveSpeed * 0.75f;
  		}
  		m_vecMoveSpeed.z = 0.0f;
@@ -2163,7 +2173,7 @@ index 14adb16fc1a0d09e8df71eeb493875e51fc906af..6240c5aeda6eddbf8bdd622c3c33e1fc
  		distVec.Normalise();
  #ifdef VC_PED_PORTS
  		distVec *= Min(car->m_fMass / 1400.0f, 1.0f);
-@@ -3251,6 +3314,17 @@ CPed::KillPedWithCar(CVehicle *car, float impulse)
+@@ -3251,6 +3324,17 @@ CPed::KillPedWithCar(CVehicle *car, float impulse)
  		Say(SOUND_PED_DEFEND);
  	}
  
@@ -5780,7 +5790,7 @@ index d6af8202fc6398451861bcedf2eea2a86ed4daaa..dde171a1846f71783bdc6245bbd696d5
  								hitLevel = HITLEVEL_GROUND;
  
 -							victimPed->StartFightDefend(localDir, hitLevel, 10);
-+							if(impactScale >= 0.15f)
++							if(impactScale >= (m_eWeaponType == WEAPONTYPE_UNARMED ? 0.40f : 0.15f))
 +								victimPed->StartFightDefend(localDir, hitLevel, 10);
  
  							if ( !victimPed->DyingOrDead() )
