@@ -1,13 +1,14 @@
 # Liberty City VR — source build kit
 
-> **0.9.14 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
+> **0.9.15 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
 > Start with **Liberty City VR Setup** from the latest decoupled **`launcher-v*`**
-> release (`Liberty-City-VR-Setup-v1.0.0-win-x64.exe` on Windows or
-> `Liberty-City-VR-Setup-v1.0.0-linux-x64` on Linux). The slim offline installer
+> release (`Liberty-City-VR-Setup-v1.1.0-win-x64.exe` on Windows or
+> `Liberty-City-VR-Setup-v1.1.0-linux-x64` on Linux; see
+> [Setup & Launcher changelog](tools/LAUNCHER_CHANGELOG.md#110)). The slim offline installer
 > deploys the **Universal Liberty City VR Launcher** (`launcher/`, `tools/`,
 > `pcvr/`, `standalone/`) and cleans up its temporary folder on exit. Inside the
-> Launcher, download or import PCVR release archives (`v0.9.14+`) or GitHub's
+> Launcher, download or import PCVR release archives (`v0.9.14+`, latest `v0.9.15`) or GitHub's
 > `Source code` archive for standalone headset APK builds, and supply your legally
 > owned GTA III PC files (Steam or original CD version) or Original Xbox US 1.0
 > disc image. A source checkout can also start the Launcher directly with
@@ -40,7 +41,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.14 Release Candidate |
+| Target | Status in 0.9.15 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
@@ -78,6 +79,31 @@ game time with their original 30 FPS reference behavior. Pickup partitions,
 population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
+
+The **0.9.15** release brings a major tactile gameplay, engine, audio, and
+modding leap: full-arsenal physical manual reload with Stage-2 action cycling
+(pump, charging handle, bolt), detailed 3D motion-synced cabin controls, live
+hand-grab vehicle mirror aiming, VR turret aiming, a 3D Dodo flight cluster,
+world interaction physics (dropped-weapon bounce, thrown stun, directional
+1/2-hand ped shoves, pickup grabbing), optional arc **Teleport** locomotion,
+interactive 4-step **VR Onboarding**, the LovePad **Pager Inbox** app, and a
+crisp OpenXR **PDA Compositor Layer**. It adds **PlayStation VR2 Sense**
+controller support, procedural **PCM** and Touch Pro thumb haptics, OpenXR
+**Pose Late-Latching**, **Dynamic Resolution Scaling (DRS)**,
+`XR_EXT_eye_gaze_interaction`, `XR_FB_COLOR_SPACE` on Quest, PCVR Vulkan
+3-cascade **Sun Shadow CSM**, 5-mip Kawase **HDR Bloom**, **Contact AO
+(GTAO)**, depth-raymarched SSR, PCVR bindless MDI, **Positional Depth Layer**
+transition fixes, upgraded stable **ragdoll physics** (degenerate `Smid` rig
+fixes, elbow-plane arms, post-death lock, resuscitation release), a **lock-free
+real-time HRTF audio mixer** with live head orientation, continuous cabin
+occlusion, and 2-speaker 3D car radio, plus unified **`VrSettingsStore`**,
+configurable **`VrRuntimePools`**, generic **`VrModLoader`** + embedded
+**CLEO/Lua** runtime (with cycle-collecting GC), and PCVR **BC7 Texture Cache**
+support. Pair with decoupled **Setup & Universal Launcher `launcher-v1.1.0`**
+([Launcher changelog](tools/LAUNCHER_CHANGELOG.md#110)) for the Custom Mod
+Manager (`.zip`/`.7z`/`.rar` import, drag-drop load order, PCVR ↔ Standalone
+transfer), automated PCVR BC7 cache generation, manual Folder/LAN Save Sync,
+and upgraded Manage Music.
 
 The **0.9.14** release delivers four phases of Vulkan GPU/CPU optimizations
 (per-draw Xbox Neo gating, `OpaqueMeshBatch` `MatFX::DUAL` and
@@ -137,7 +163,9 @@ regression harness.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#0914--release-candidate) for changes since 0.9.13.
+[the changelog](CHANGELOG.md#0915--release-candidate) for changes since 0.9.14
+and the [Setup & Launcher changelog](tools/LAUNCHER_CHANGELOG.md#110) for
+`launcher-v1.1.0` installer and launcher updates.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes
@@ -256,9 +284,11 @@ The source-only maintainer checks are in [docs/RELEASING.md](docs/RELEASING.md).
 - Room-scale movement, physical weapons, two-hand support, holsters, scoped
   aiming and physical steering for cars and boats.
 - Multi-controller input profiles for Quest Touch (including Touch Pro/Plus),
-  Valve Index, and Pico 4 / 4 Pro controllers with custom remapping and live
-  Left + Right controller preview diagrams (`CTRL -> VIEW`), plus a
-  swapped-hands layout and per-weapon and per-seat calibration.
+  Valve Index, PlayStation VR2 Sense, Pico 4 / 4 Pro, HTC Vive, Windows Mixed
+  Reality (WMR), and HP Reverb G2 controllers with semantic action / split
+  vehicle remapping and live Left + Right controller preview diagrams
+  (`CTRL -> VIEW`), plus a swapped-hands layout and per-weapon and per-seat
+  calibration.
 - Hands-up surrender: while wanted and on foot, hold both tracked hands at
   head height or higher, within 65 cm of each other, for three seconds. A law
   enforcement officer attacking Claude within 15 metres and with clear sight

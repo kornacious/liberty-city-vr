@@ -1,9 +1,10 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.13 Release Candidate
+## 0.9.15 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Standalone Pico 4 is
-experimental with initial hardware validation (PICO OS 5.13.8); Linux PCVR
+experimental with initial hardware validation (PICO OS 5.13.8: clean boot, first
+mission completion, and save reloading across restarts); Linux PCVR
 includes the shared gameplay changes and remains experimental; Quest 2 and
 Pico 4 Pro installations are experimental pending hardware validation. See
 [platform validation](../../docs/PLATFORMS.md).
@@ -22,33 +23,41 @@ Show Car Windows is available in first-person car view with Default, Motion and
 Immersive driving. Live first-person mirrors default to Off on standalone Android
 headsets (Quest 2, Quest 3, Pico 4 / 4 Pro). You can turn them on and adjust each mirror in the Vehicles settings.
 Vehicles settings include digital/analog speedometers with
-shared placement, steering caster, and physical cabin interactions (center-console
-handbrake lever, overhead siren switch, and door handle grab-and-pull). The Dodo
-uses full fixed-wing flight physics with yoke controls.
-Pistol/SMG dual wielding is enabled by default and uses separate magazines; the rocket launcher requires
-both hands. Two-handed weapons unify Virtual Stock and aim smoothing across mesh,
-laser, and projectiles, and the 3D physical sniper scope renders in stereo with
-one-handed activation. Holster grab distance is adjustable independently of front holster
-placement. Multi-controller input profiles support Quest Touch, Valve Index,
-Pico 4 / 4 Pro, HTC Vive, Windows Mixed Reality (WMR), and HP Reverb G2
-controllers with custom remapping, radial stick curves, southpaw layout, toggle
-grips, capacitive hand posing, full/Touch Pro haptics, VR comfort presets and
-vignette, continuous physical IRL crouching (Classic and Xbox skeletons), and
-live Left + Right controller preview diagrams
+shared placement, steering caster, detailed 3D motion-synced physical cabin
+interactions (center-console handbrake lever, emergency-only overhead siren
+switch, interior/exterior car door handles, and live hand-grab mirror aiming),
+and VR turret aiming. The Dodo uses full fixed-wing flight physics with yoke
+controls and a 3D cockpit flight cluster.
+Pistol/SMG dual wielding is enabled by default and uses separate magazines; full-arsenal
+manual VR reload supports Colt .45, Uzi, Shotgun, AK-47, M16, Sniper Rifle, and
+Rocket Launcher with Stage-2 physical action cycling (pump, charging handle,
+bolt), and the rocket launcher requires both hands. Two-handed weapons unify
+Virtual Stock and aim smoothing across mesh, laser, and projectiles, and the 3D
+physical sniper scope renders in stereo with one-handed activation. Holster grab
+distance is adjustable independently of front holster placement. Multi-controller
+input profiles support Quest Touch, Valve Index, PlayStation VR2 Sense, Pico 4 /
+4 Pro, HTC Vive, Windows Mixed Reality (WMR), and HP Reverb G2 controllers with
+semantic action / split vehicle remapping, radial stick curves, southpaw layout,
+toggle grips, capacitive hand posing, procedural PCM and Touch Pro thumb haptics,
+VR comfort presets and vignette, optional arc Teleport locomotion, interactive
+4-step VR Onboarding, continuous physical IRL crouching (Classic and Xbox
+skeletons), and live Left + Right controller preview diagrams
 (`CTRL -> VIEW`), alongside 2000s vehicle radio dashboards (**LoveSonic
-CDX-2001 VFD** and **Maibatsu OEM double-DIN**) with diegetic 3D dashboard
-panning, cabin audio occlusion, FDN room reverb, minimum-phase selectable HRTF
-head-size profiles (with custom `.hrir` loading), sub-bass haptics, and unified
-direct touch / Hold-X laser input. **Quick-Save Anywhere** saves on foot or in
-vehicles with pose/vehicle restoration from the LovePad 2001 PDA **SAVE** tab
-(now holstered on the Center Chest by default, with Map autorotate), and **VR
-Damaged Hood** offers **Cracked Latch**, **Breakaway**, and **Vanilla** modes
-while driving. See the [weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.
+CDX-2001 VFD** and **Maibatsu OEM double-DIN**) with 2-speaker KEMAR HRTF
+dashboard & exterior 3D car radio, continuous cabin audio occlusion, lock-free
+head-tracked minimum-phase HRTF head-size profiles (with custom `.hrir` loading),
+FDN room reverb, stereo sub-bass haptics, and unified direct touch / Hold-X
+laser input. **Quick-Save Anywhere** saves on foot or in vehicles with
+pose/vehicle restoration from the LovePad 2001 PDA **SAVE** tab (holstered on
+the Center Chest by default, with Map autorotate, GTA III **Pager Inbox**, and
+optional crisp OpenXR quad compositor layer), and **VR Damaged Hood** offers
+**Cracked Latch**, **Breakaway**, and **Vanilla** modes while driving. See the
+[weapon guide](QUEST_WEAPON_CALIBRATION.md) for calibration.
 
 Flight/Noclip, weather/time, mission countdown, paginated vehicle spawn,
 **INFINITE AMMO**, **REPAIR CAR**, and **ENEMIES IGNORE PLAYER** controls are in
 the cheat menus. See the
-[changelog](../../CHANGELOG.md#0913--release-candidate) for the release changes.
+[changelog](../../CHANGELOG.md#0915--release-candidate) for the release changes.
 
 ## Controls and behavior
 

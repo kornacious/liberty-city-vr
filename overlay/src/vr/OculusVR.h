@@ -12,10 +12,10 @@ class CVehicle;
 // Shared native version for the flat main menu, VR About page and profiler.
 // Driven from overlay/VERSION via CMake; fallbacks keep standalone host tests self-contained.
 #ifndef LIBERTYVR_VERSION_TEXT
-#define LIBERTYVR_VERSION_TEXT "0.9.14"
+#define LIBERTYVR_VERSION_TEXT "0.9.15"
 #endif
 #ifndef LIBERTYVR_VERSION_CODE
-#define LIBERTYVR_VERSION_CODE 914
+#define LIBERTYVR_VERSION_CODE 915
 #endif
 #ifndef LIBERTYVR_RELEASE_STAGE
 #define LIBERTYVR_RELEASE_STAGE "RELEASE CANDIDATE"

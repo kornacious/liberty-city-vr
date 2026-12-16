@@ -3,6 +3,167 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.15 — Release Candidate
+
+Changes since the 0.9.14 release (`496fdc1` through `eb78bfa`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** remains
+experimental with initial hardware validation on a personal Pico 4 device
+(PICO OS 5.13.8: clean boot, first mission completion, and save reload across
+restarts); standalone **Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain
+experimental.
+
+Compatible with **Liberty City VR Setup & Launcher `v1.0.0` or newer**
+(`MIN_LAUNCHER_VERSION=1.0.0`). Pair with decoupled **`launcher-v1.1.0`**
+([Launcher changelog](tools/LAUNCHER_CHANGELOG.md#110)) for the Custom Mod
+Manager, PCVR BC7 Texture Cache builder, manual Folder/LAN Save Sync UI, and
+upgraded Manage Music.
+
+### Tactile VR Gameplay, Weapons, Vehicles & LovePad 2001
+
+- **Full-Arsenal Manual VR Reload & Weapon Refinements**:
+  - Expanded physical manual reload across the full firearm arsenal
+    (`VrWeaponReload.h`, `VrWeaponVisuals.cpp`, `QuestWeaponVR.cpp`): Colt .45,
+    Uzi, Shotgun, AK-47, M16, Sniper Rifle, and Rocket Launcher with custom 3D
+    magazine, shell, and RPG warhead meshes plus Stage-2 physical action
+    cycling (shotgun pump, AK/rifle charging handle, sniper bolt). Pistol and
+    Uzi manual reload also work inside vehicles.
+  - Fixed baseball bat two-hand grip pose and handle centerline alignment for
+    both left- and right-primary hands under Body IK and floating hands.
+  - Fixed swapped back-left and back-right holster coordinates.
+- **3D Interactive Cabin Controls, Mirrors, Turrets & Dodo Flight Cluster**:
+  - Upgraded in-car interactive controls (`QuestDrivingVR.cpp`,
+    `VrDrivingVisuals.cpp`) with detailed 3D meshes synced to live vehicle
+    motion at all speeds and in reverse, per-vehicle cabin offsets from
+    `VehiclePlacement`, fixed exterior car door handle placement/interaction,
+    and updated the overhead siren switch to toggle emergency sirens directly
+    without triggering the horn.
+  - Added live hand-grab vehicle mirror aiming (`QuestVehicleMirrors.h`), VR
+    turret aiming with shortest-arc angle slew (`VrDrivingPhysics.h`), and a 3D
+    Dodo cockpit flight cluster (`Speedometer.h`, `QuestSpeedometer.cpp`).
+- **World Physics, Locomotion & VR Onboarding**:
+  - Added world interaction physics (`VrWorldInteraction.h`,
+    `VrWorldInteractionRuntime.cpp`): dropped-weapon wall/floor bounce and rest
+    settling, thrown weapon ped stun, speed-scaled melee surface haptics, and
+    direct pickup hand-grabbing.
+  - Tuned ped knockdown thresholds to require forceful directional 1-hand or
+    2-hand shoves (and firmer unarmed fist strikes) rather than light accidental
+    taps, and raised road vehicle knockdown gating in `IsVrVehicleKnockdown` /
+    `KillPedWithCar` to faster approaching vehicles (`>= 4.5 m/s`).
+  - Added optional arc **Teleport** locomotion (`VrTeleportLocomotion.*`),
+    hand-oriented movement yaw extraction (`QuestMovementDirection.h`), and an
+    interactive 4-step **VR Onboarding** walkthrough (`VrOnboarding.h`).
+- **LovePad 2001 PDA Upgrades**:
+  - Added the GTA III **Pager Inbox** app (`QuestPagerInbox.h`) with Latin-1
+    folding, color-code stripping, clock timestamps, consecutive deduplication,
+    and unread badges, alongside layout and interaction refinements.
+  - Added a dedicated **Crisp PDA Compositor Layer** (`XR_KHR` quad layer) with
+    PDA pointer/finger/laser drawn cleanly over the quad layer
+    (`QuestPdaRender.cpp`).
+
+### Ragdoll Physics & Stability
+
+- Upgraded `VrRagdollPhysics` (`VrRagdoll.cpp`, `VrRagdollPhysics.h`,
+  `VrRagdollRig.h`) with natural human gravity (`11 m/s²`), decaying muscle
+  tone, planted-foot upright resistance, momentum-conserving joint/hinge
+  damping, rigid pelvis/ribcage clusters, symmetric multi-pass bone lengths,
+  hip/shoulder-scaled forearm-vs-trunk self-collision, and gravitational-work
+  energy conservation to eliminate ground fidgeting and self-launching.
+- Added shared elbow-plane arm pose frames (`MakeArmFrames`) to prevent
+  rubber-hose arm twist, and promoted degenerate GTA III `Smid` pivots (e.g.,
+  trench coat and Triad models) to a virtual spine midpoint so pelvis frames
+  stay upright without leg thrashing or flipping.
+- Fixed resuscitated dead peds staying stuck in ragdoll state by releasing
+  non-live slots and cutting off stale bounds/bullet hits as soon as a ped
+  leaves `DyingOrDead()`, settled and locked dead ragdoll collision physics
+  2.5–3.0 s after death while preserving paramedic resuscitation, and synced
+  entity root position (shadow, collision capsule, getup/resuscitation spot) to
+  the pelvis with wall/step/vehicle clearance and curb-safe `groundZ`.
+
+### OpenXR, Controllers, Haptics & Vulkan Rendering
+
+- **PSVR2 Sense, Semantic Input & Procedural PCM Haptics**:
+  - Added **PlayStation VR2 Sense** OpenXR interaction profile, bindings, and
+    controller diagram (`VrControllerProfiles.h`, `VrControllerDiagram.h`), plus
+    Vive Focus 3 detection and semantic action / split vehicle remapping.
+  - Activated procedural PCM haptic waveforms (`XR_FB_haptic_pcm`,
+    `VrHapticProfiles.h`) across weapons, reloads, UI, holsters, and continuous
+    steering-wheel engine/road texture feedback, plus localized Meta Touch Pro
+    thumb actuator routing for UI, reload, and holster detents.
+- **OpenXR Latency, Scaling & Color Space**:
+  - Added OpenXR **Pose Late-Latching** (`VrLateLatch.h`), smooth **Dynamic
+    Resolution Scaling (DRS)** with 16 px alignment and hysteresis
+    (`VrDynamicResolution.h`), and **`XR_EXT_eye_gaze_interaction`** stereo UV
+    projection and saccade/pursuit smoothing (`VrEyeGaze.h`).
+  - Enabled `XR_FB_COLOR_SPACE` across Meta Quest as well as Pico runtimes.
+- **PCVR Vulkan Visual Tier, Bindless MDI & Depth Layer Fixes**:
+  - Added multi-cascade **Sun Shadow CSM** (`SunShadowCsm.h`, `vkshadow.cpp`:
+    3× 2048 px cascades on PCVR, 1× 1024 px on mobile) with alpha-cutout and
+    skinned shadow shaders.
+  - Added PCVR post-processing tier (`vkpostfx_tier.cpp`): 5-mip Dual-Filter
+    Kawase **HDR Bloom Pyramid** (calibrated threshold/intensity to avoid
+    washing out world/menus/PDA or darkening world particles), half-res
+    `R32_SFLOAT` depth resolve (1× and MSAA), half-res Horizon-Based **Contact
+    AO (GTAO)** with bilateral blur, and depth-raymarched SSR.
+  - Activated PCVR `VK_EXT_descriptor_indexing` bindless MDI world rendering
+    (`vkbindless_slots.h`, `vkpipe.cpp`, `vkstate.cpp`) and upgraded
+    `QuestCdStream` (`QuestCdStream.h`) to a multi-worker concurrent I/O pool.
+  - Fixed **Positional Depth Layer** crashes after loading transitions across
+    HDR/MSAA configurations (`vkspacewarp.cpp`, `rw_depthcopy.comp`, pre-pass
+    resource prep, latched depth layouts) and added the `pcvr-depth-tier` GPU
+    probe.
+  - Defaulted standalone **ASTC Cache** texture loading ON when cached and
+    renamed in-game menu labels to **ASTC Cache** (`ModelSets.cpp`,
+    `VrMenuPagesGraphics.cpp`).
+
+### Lock-Free Spatial Audio & Acoustic Realism
+
+- Eliminated real-time audio thread mutex locking and 58 KB snapshots in
+  `sampman_android.cpp` via a lock-free SPSC voice command ring and wait-free
+  3-slot compact HRIR triple buffers (`QuestAudioRt.h`).
+- Published live OpenXR HMD head orientation into `AtomicPoseRing`
+  (`xr_vulkan_session.cpp`) for ~2–4 ms real-time HRTF azimuth/ITD updates on
+  rapid head turns, and fixed spatial audio flickering/jumping between channels
+  and positions.
+- Unified `DesktopAudio.cpp` onto `NativeStreamMixer.h` (eliminating double
+  soft-clipping and restoring desktop stream sub-bass haptics and spatial
+  radio), tuned AAudio burst sizes, and added real-time stereo resampling for
+  non-48 kHz headsets and DACs (`NativeAudioOutput.cpp`).
+- Converted SFX/stream dialogue ducking, voice gain/LPF, and FDN room reverb
+  probes to sample-rate-invariant per-sample ramps; upgraded occlusion to
+  tiered building/vehicle/object line-of-sight with a fixed round-robin cursor
+  and directional emitter cones (`04-re3-audio.patch`).
+- Added continuous vehicle cabin occlusion (doors, ajar state, broken
+  windscreen), 2-speaker KEMAR HRTF dashboard and exterior 3D car radio
+  (default ON in VR), and stereo L/R frequency-modulated sub-bass haptics.
+
+### Engine Architecture, ModLoader, CLEO/Lua & PCVR BC7 Texture Cache
+
+- Added unified `VrSettingsStore` (`VrSettingsStore.h`) with automatic legacy
+  migration (`vr_settings.ini`, `radio_board.ini`, cutscene anchors, persistent
+  modes), change observers, and atomic batched writes; modularized
+  `VrCutsceneCamera.cpp`, `VrAudioBridge.cpp`, and `VrDrivingTrainCamera.cpp`.
+- Added configurable `VrRuntimePools` (`VrRuntimePools.h`), raising the default
+  PCVR vehicle pool from 110 to 160 with safe min/max clamping.
+- Added the generic **VR ModLoader** (`VrModLoader.h`) for priority-ordered
+  `mods/<id>/mod.json` packages (loose file overrides, IMG archives, IDE/IPL,
+  FXT text overrides, CLEO `.cs`, Lua `.lua`, per-mod save tags, path-traversal
+  rejection) and an embedded **CLEO/Lua scripting runtime**
+  (`VrScriptingRuntime.cpp`, `VrLuaVm.h`) with an instruction-budget watchdog
+  and cycle-collecting GC (`eb78bfa`) to reclaim reference cycles in closures
+  and tables without leaks.
+- Added PCVR offline **BC7 Texture Cache** support (`QuestBc7Cache.h`,
+  `LCVBC7_1` container with alpha-weighted mipmaps and exact alpha ranges, plus
+  DX10 BC7 DDS parsing).
+
+### Tests, Fuzzing & CI
+
+- Added host unit test suites (`test-vr-haptic-profiles`, `test-vr-batch-b`,
+  `test-vr-batch-c`, `test-vr-batch-d`, `test-vr-batch-e`), `bench-audio-dsp`,
+  and expanded ragdoll/shove/vehicle/Lua GC regression tests.
+- Added 4 C++ parser fuzz harnesses (`fuzz_astc_bc7_cache`,
+  `fuzz_mod_manifest_lua`, `fuzz_save_inspect`, `fuzz_wav_decoder`), fixed
+  Linux Lavapipe ICD discovery in CI, and updated GitHub Actions dependencies.
+
 ## 0.9.14 — Release Candidate
 
 Changes since the 0.9.13 release (`4446b32` through `86f84b9`). Quest 3 and
