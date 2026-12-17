@@ -433,7 +433,11 @@ DrawQuestLightingPage(void)
 	snprintf(rows[VR_LIGHTING_MODERN_WATER], sizeof(rows[0]),
 		"MODERN WATER  < OPEN - %s >", gModernWater ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_SUN_SHADOWS], sizeof(rows[0]),
-		"SUN SHADOW MAP  < %s >", gSunShadows ? "ON" : "OFF");
+		"REAL-TIME SHADOWS  < %s >", gSunShadows ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_BUILDING_SHADOWS], sizeof(rows[0]),
+		"BUILDING SHADOWS  < %s >",
+		!gSunShadows ? "OFF (SHADOWS OFF)" :
+		gBuildingShadows ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_WET_ROADS], sizeof(rows[0]),
 		"WET ROAD PUDDLES  < %s >", gWetRoadPuddles ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_HDR_BLOOM], sizeof(rows[0]),

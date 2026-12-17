@@ -127,28 +127,49 @@ int main()
 	// 4. Multi-Cascade Sun Shadow CSM math
 	{
 		using namespace rw::vulkan::SunShadowCsm;
-		const CascadeConfig desk = DesktopConfig();
+		const CascadeConfig desk = DesktopConfig(false);
+		const CascadeConfig deskBldg = DesktopConfig(true);
 		const CascadeConfig mob = MobileConfig();
-		CHECK(desk.cascadeCount == 3u && desk.mapSize == 2048u);
+		CHECK(desk.cascadeCount == 2u && desk.mapSize == 2048u);
+		CHECK(desk.halfExtents[0] == 10.0f && desk.halfExtents[1] == 26.0f);
+		CHECK(std::fabs(ActiveFadeDistance(desk) - 22.0f) < 1e-3f);
+		CHECK(deskBldg.cascadeCount == 3u && deskBldg.mapSize == 2048u);
+		CHECK(deskBldg.halfExtents[2] == 96.0f);
+		CHECK(std::fabs(ActiveFadeDistance(deskBldg) - 92.0f) < 1e-3f);
 		CHECK(mob.cascadeCount == 1u && mob.mapSize == 1024u);
 
 		const float sunDir[3] = { 0.35f, 0.78f, 0.52f };
 		const float focus[3] = { 12.3f, 2.0f, -45.7f };
 		float vp[kMaxCascades][16] = {};
-		CHECK(BuildCascades(vp, sunDir, focus, desk));
-		// Cascade 0 covers tighter area => larger reciprocal scale than cascade 2.
+		CHECK(BuildCascades(vp, sunDir, focus, deskBldg));
+		// Cascade 0 covers tighter area (10m) => larger reciprocal scale than cascade 2 (96m).
 		const float scale0 = std::hypot(vp[0][0], vp[0][4], vp[0][8]);
 		const float scale2 = std::hypot(vp[2][0], vp[2][4], vp[2][8]);
-		CHECK(scale0 > scale2 * 5.0f);
+		CHECK(scale0 > scale2 * 8.0f);
 
 		// Horizon/underground sun must be rejected.
 		const float lowSun[3] = { 1.0f, 0.02f, 0.0f };
 		CHECK(!BuildCascades(vp, lowSun, focus, desk));
 
 		CHECK(SelectCascadeByDistance(5.0f, desk) == 0u);
-		CHECK(SelectCascadeByDistance(40.0f, desk) == 1u);
-		CHECK(SelectCascadeByDistance(120.0f, desk) == 2u);
+		CHECK(SelectCascadeByDistance(18.0f, desk) == 1u);
+		CHECK(SelectCascadeByDistance(18.0f, deskBldg) == 1u);
+		CHECK(SelectCascadeByDistance(60.0f, deskBldg) == 2u);
 		CHECK(SelectCascadeByDistance(120.0f, mob) == 0u);
+
+		// Packed root screen motion in W row (push.model[3,7,11,15]) must be
+		// restored to [0, 0, 0, 1] before lightVp * model multiplication.
+		float packedModel[16] = {
+			1,0,0, 0.25f,
+			0,1,0, -0.5f,
+			0,0,1, 0.75f,
+			3,4,5, 0.0f
+		};
+		float cleanModel[16] = {};
+		SanitizeAffineModel(cleanModel, packedModel);
+		CHECK(cleanModel[3] == 0.0f && cleanModel[7] == 0.0f &&
+		      cleanModel[11] == 0.0f && cleanModel[15] == 1.0f);
+		CHECK(cleanModel[12] == 3.0f && cleanModel[13] == 4.0f && cleanModel[14] == 5.0f);
 	}
 
 	// 5. Semantic Action & Split Vehicle Remapping

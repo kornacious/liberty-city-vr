@@ -325,6 +325,8 @@ struct Globals
 	bool32 hdrBloomActive;
 	bool32 pdaUnderlayActive;
 	bool32 sunShadowsEnabled;
+	bool32 sunBuildingShadowsEnabled;
+	bool32 sunShadowOnlyPass;
 	bool32 gtaoEnabled;
 	uint32 dynamicWidth;
 	uint32 dynamicHeight;
@@ -772,6 +774,7 @@ bool32 capturePhysicalScopeDraw(VkPipeline pipeline, VkDescriptorSet texture,
 bool32 physicalScopeCaptureActive(void);
 bool32 fullSceneAuxiliaryCaptureActive(void);
 bool32 auxiliaryCaptureNeedsAtomic(Atomic *atomic);
+int32 getPhysicalScopeDrawRole(void);
 void flushImmediateBatch(void);
 bool32 isWorldOccludedNoAuxCheck(Atomic *atomic);
 VkDescriptorSet uploadPhysicalScopeScene(const SceneData &scene, int32 slot = 0);

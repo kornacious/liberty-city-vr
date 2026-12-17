@@ -198,14 +198,20 @@ LoadVrSettings(void)
 	gDynamicLightMax = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"DynamicLightMax", 4, ".\\vr_settings.ini"), 2,
 		(int)rw::vulkan::MAX_POINT_LIGHTS) & ~1;
+#ifdef __ANDROID__
 	gSunShadows = GetPrivateProfileIntA("VR", "SunShadows", 0,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
-#ifdef __ANDROID__
+	gBuildingShadows = GetPrivateProfileIntA("VR", "BuildingShadows", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gWetRoadPuddles = GetPrivateProfileIntA("VR", "WetRoadPuddles", 0,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gMaxAnisotropy = GetPrivateProfileIntA("VR", "MaxAnisotropy", 4,
 		".\\vr_settings.ini");
 #else
+	gSunShadows = GetPrivateProfileIntA("VR", "SunShadows", 1,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
+	gBuildingShadows = GetPrivateProfileIntA("VR", "BuildingShadows", 0,
+		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gWetRoadPuddles = GetPrivateProfileIntA("VR", "WetRoadPuddles", 1,
 		".\\vr_settings.ini") != 0 ? 1 : 0;
 	gMaxAnisotropy = GetPrivateProfileIntA("VR", "MaxAnisotropy", 16,

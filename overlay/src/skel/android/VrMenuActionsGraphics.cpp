@@ -486,6 +486,11 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 		}else if(gVrLightingSelection == VR_LIGHTING_SUN_SHADOWS){
 			gSunShadows = !gSunShadows;
 			SaveVrInteger("SunShadows", gSunShadows);
+		}else if(gVrLightingSelection == VR_LIGHTING_BUILDING_SHADOWS){
+			if(gSunShadows){
+				gBuildingShadows = !gBuildingShadows;
+				SaveVrInteger("BuildingShadows", gBuildingShadows);
+			}
 		}else if(gVrLightingSelection == VR_LIGHTING_WET_ROADS){
 			gWetRoadPuddles = !gWetRoadPuddles;
 			SaveVrInteger("WetRoadPuddles", gWetRoadPuddles);

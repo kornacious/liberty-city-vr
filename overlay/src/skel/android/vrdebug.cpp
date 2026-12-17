@@ -114,11 +114,14 @@ int gDynamicLights = 0;
 int gDynamicLightIntensity = 100;
 int gDynamicLightGlowIntensity = 100;
 int gDynamicLightMax = 4;
-int gSunShadows = 0;
 #ifdef __ANDROID__
+int gSunShadows = 0;
+int gBuildingShadows = 0;
 int gWetRoadPuddles = 0;
 int gMaxAnisotropy = 4;
 #else
+int gSunShadows = 1;
+int gBuildingShadows = 0;
 int gWetRoadPuddles = 1;
 int gMaxAnisotropy = 16;
 #endif

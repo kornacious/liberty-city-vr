@@ -12,6 +12,7 @@
 #include "../rwengine.h"
 #include "rwvk.h"
 #include "rwvkimpl.h"
+#include "vkshadow.h"
 #include "vkloading.h"
 #include "ScopeOverlayMath.h"
 
@@ -517,7 +518,10 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 		return;
 
 	const VkPrimitiveTopology topology = topologyFromPrimitiveType(primType);
-	if(isBatchablePrimitive(primType) && !auxiliaryCaptureNeedsAtomic(nil)){
+	const bool vrHandShadow = gvk.sunShadowsEnabled != 0 &&
+		getPhysicalScopeDrawRole() == AUXILIARY_DRAW_MIRROR_HAND &&
+		topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	if(isBatchablePrimitive(primType) && !auxiliaryCaptureNeedsAtomic(nil) && !vrHandShadow){
 		const int32 addIndices = batchIndexCountFor(
 			primType, (const uint16*)indices, numIndices, gim3d.numVertices);
 		if(addIndices <= 0)
@@ -579,6 +583,11 @@ drawIm3D(PrimitiveType primType, void *indices, int32 numIndices)
 	VkCommandBuffer commandBuffer = gvk.frameCommands;
 	if(!setupCommonState(commandBuffer, SHADER_IM3D, topology, gim3d.model))
 		return;
+	if(vrHandShadow && indexCount > 0){
+		recordSunShadowCasterIm3D(vertexBuffer, vertexOffset, indexBuffer,
+		                          indexOffset, (uint32)indexCount,
+		                          gScopeImmediatePush.model);
+	}
 	if(capturePhysicalScopeDraw(gScopeImmediatePipeline, gScopeImmediateTexture,
 	       gScopeImmediatePush, vertexBuffer, vertexOffset, indexBuffer,
 	       indexOffset, indexCount > 0 ? (uint32)indexCount :

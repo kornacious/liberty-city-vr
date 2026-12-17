@@ -1413,7 +1413,7 @@ static unsigned drawStaticArrayBatch(const Atomic *atomic,const Geometry *geomet
 	                 batch->payload.data(),batch->generation,elements,push,gInstanceOwner,atomic,
 	                 available==1 && duplicates!=0,baseLayer.pageIndex,textures[0].samplerKey,
 	                 available==1 && baseLayer.adjacentAdmitted});
-	if(gvk.sunShadowsEnabled)
+	if(gvk.sunShadowsEnabled && gvk.sunBuildingShadowsEnabled)
 		recordSunShadowCasterArray(batch->buffer, batch->buffer, batch->indexOffset,
 		                           elements, 0, push.model, 0);
 	if(available>1) gStaticArrayStats.duplicateMergedLayers+=duplicates;
@@ -1590,7 +1590,7 @@ static unsigned drawStaticArrayDualBatch(const Geometry *geometry,InstanceDataHe
 	vkCmdPushConstants(command,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);
 	profileArrayDraw(elements,gInstanceOwner);
 	vkCmdDrawIndexed(command,elements,1,0,0,0);
-	if(gvk.sunShadowsEnabled)
+	if(gvk.sunShadowsEnabled && gvk.sunBuildingShadowsEnabled)
 		recordSunShadowCasterArray(batch->buffer, batch->buffer, batch->indexOffset,
 		                           elements, 0, push.model, 1);
 
@@ -2704,8 +2704,9 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	// its meshes. Dynamic/skinned/vehicle paths retain their original binds.
 	const bool needsAuxCapture = precomputedNeedsAux >= 0 ? (precomputedNeedsAux != 0) :
 		(auxiliaryCaptureNeedsAtomic(atomic) != 0);
+	const bool shadowOnly = (gvk.sunShadowOnlyPass != 0);
 	bool mirrorOnly = false;
-	if(needsAuxCapture && !fullSceneAuxiliaryCaptureActive() &&
+	if(!shadowOnly && needsAuxCapture && !fullSceneAuxiliaryCaptureActive() &&
 	   gvk.firstPersonActive && gvk.stereoCullPlanesValid && gvk.viewCount == 2 &&
 	   boneOffset == nil && header->orderBoundsValid && !gvk.wristPanelOffscreen){
 		float32 worldCorners[8][3];
@@ -2720,9 +2721,10 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		if(!isFirstPersonWorldBoxVisibleInStereo(worldCorners, 0.15f))
 			mirrorOnly = true;
 	}
-    const bool backfaceAtomic=!mirrorOnly && gWorldBackfaceEnabled && worldBackfaceAtomic(
+	const bool skipMainPass = mirrorOnly || shadowOnly;
+    const bool backfaceAtomic=!skipMainPass && gWorldBackfaceEnabled && worldBackfaceAtomic(
         atomic,geometry,header,shader,boneOffset,push.model,objectToWorld,needsAuxCapture);
-	const bool cacheBindings = shader == SHADER_WORLD && boneOffset == nil &&
+	const bool cacheBindings = !shadowOnly && shader == SHADER_WORLD && boneOffset == nil &&
 		!dynamicObjectPass && !vehicleAlphaPass;
 	// Static buildings/props untouched by dynamic lights, reflections, water, or
 	// wet-road puddles produce identical output without world-effects shading,
@@ -2734,14 +2736,14 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		(lightMask != 0u) || (gvk.im3dWaterDraw != 0) ||
 		(wetRoadBaseBit != 0u) || (gvk.sunShadowsEnabled != 0) ||
 		(carReflectionsActive() && (geometry->flags & Geometry::NORMALS) != 0);
-	bool instanceSubmission=!mirrorOnly && !DebugVisualization::MeshDebug() && gStaticInstancesEnabled &&
+	bool instanceSubmission=!skipMainPass && !DebugVisualization::MeshDebug() && gStaticInstancesEnabled &&
 		!gvk.wristPanelOffscreen && !needsAuxCapture && !atomicNeedsWorldEffects;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 	if(gvk.debugVizActive)instanceSubmission=false;
 #endif
-	if(!instanceSubmission && !mirrorOnly)flushStaticInstances();
-	const bool measureBindings = !mirrorOnly && cacheBindings && gvk.frameTimestampEnabled && !instanceSubmission;
-	const bool auditSampling = !mirrorOnly && gStaticReuse.stats.sampled!=0;
+	if(!instanceSubmission && !skipMainPass)flushStaticInstances();
+	const bool measureBindings = !skipMainPass && cacheBindings && gvk.frameTimestampEnabled && !instanceSubmission;
+	const bool auditSampling = !skipMainPass && gStaticReuse.stats.sampled!=0;
 	const bool foliageOwner=gClassicFoliageCutoutEnabled && gInstanceOwner.classicFoliage;
 	const bool staticAtomic = (gOpaqueMeshBatchEnabled || auditSampling || instanceSubmission ||
 	                           gStaticMeshCullEnabled || gStaticArrayBatchEnabled || foliageOwner) && cacheBindings &&
@@ -2770,9 +2772,9 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		;
 	// Drain before any unsupported writer can bind its own per-draw state
 	// (especially the bone descriptor, which the merged pipeline also uses).
-	if(!arrayAtomic && !mirrorOnly) flushPendingCrossArray();
+	if(!arrayAtomic && !skipMainPass) flushPendingCrossArray();
 	std::optional<StaticMeshVisibility::Frusta> meshFrusta;
-	if(!mirrorOnly && gStaticMeshCullEnabled && staticAtomic && header->numMeshes>1 &&
+	if(!skipMainPass && gStaticMeshCullEnabled && staticAtomic && header->numMeshes>1 &&
 	   gInstanceOwner.entityClass==0 && gInstanceOwner.model>=0 &&
 	   gvk.firstPersonActive && gvk.stereoCullPlanesValid && gvk.viewCount==2 &&
 	   !gvk.wristPanelOffscreen && !needsAuxCapture && !DebugVisualization::MeshDebug()
@@ -2846,7 +2848,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 	const VkDeviceSize worldAttribOffset = shader == SHADER_WORLD ? header->vboAttribOffset : 0;
 	bool legacyGeometryBound=false;
 	// The collector or its immediate fallback binds these before the first draw.
-	if(!mirrorOnly && !arrayAtomic && (!instanceSubmission||!gStaticSubmissionCacheEnabled)){
+	if(!skipMainPass && !arrayAtomic && (!instanceSubmission||!gStaticSubmissionCacheEnabled)){
 		if(shader == SHADER_WORLD)
 			bindCachedWorldVertexBuffers(commandBuffer, header->vbo, worldAttribOffset);
 		else
@@ -2950,8 +2952,17 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		// Later meshes can inherit sampler state. Update it even when this
 		// range can be rejected before pipeline and descriptor resolution.
 		if(meshFrusta && (!material || !MatFX::get(material)) &&
-		   !meshFrusta->Visible(inst->visibilityBounds))
+		   !meshFrusta->Visible(inst->visibilityBounds)){
+			if(gvk.sunShadowsEnabled && !mirrorOnly && shader == SHADER_WORLD &&
+			   boneOffset == nil && !wantsBlend && !masked &&
+			   (gInstanceOwner.entityClass != 0 || gInstanceOwner.classicFoliage ||
+			    gvk.sunBuildingShadowsEnabled != 0)){
+				const bool32 isBuilding = (gInstanceOwner.entityClass == 0 && !gInstanceOwner.classicFoliage) ? 1 : 0;
+				recordSunShadowCaster(header->vbo, header->ibo, inst->numIndex,
+				                      inst->offset / 2, push.model, isBuilding);
+			}
 			continue;
+		}
 		uint32 uploadedPasses=UniformAlphaPolicy::Both;
 		uint32 alphaPasses=selectAtomicAlphaPasses(inst,material,raster,geometry,
 			shader,boneOffset,gsSplit,vehicleSplit,textureAlpha,splitReference,&uploadedPasses);
@@ -3190,7 +3201,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 		gstate.alphaTestFunction = savedAlphaFunction;
 		if(pipeline == VK_NULL_HANDLE)
 			continue;
-		if(!mirrorOnly && !instanceSubmission && !legacyGeometryBound){
+		if(!skipMainPass && !instanceSubmission && !legacyGeometryBound){
 			if(shader == SHADER_WORLD)
 				bindCachedWorldVertexBuffers(commandBuffer, header->vbo, worldAttribOffset);
 			else
@@ -3198,19 +3209,19 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			bindCachedIndexBuffer16(commandBuffer, header->ibo);
 			legacyGeometryBound=true;
 		}
-		if(!mirrorOnly && !instanceSubmission && bindings.PipelineBind(pipeline))
+		if(!skipMainPass && !instanceSubmission && bindings.PipelineBind(pipeline))
 			bindCachedPipeline(commandBuffer, pipeline);
 		if(!cacheBindings || !textureResolved){
 			textureSet = getTextureDescriptor(raster);
 			textureResolved = true;
 			bindings.TextureLookup();
 		}
-		if(!mirrorOnly && !instanceSubmission && bindings.TextureBind(layout,textureSet))
+		if(!skipMainPass && !instanceSubmission && bindings.TextureBind(layout,textureSet))
 			bindCachedTextureSet(commandBuffer, layout, textureSet);
 
 		if(drawNeedsNeoFragment){
 			neoSets[0]=getTextureDescriptor(neoLightmap);neoSets[1]=getTextureDescriptor(neoGloss);
-			if(!mirrorOnly && (neoSets[0]!=boundNeo[0] || neoSets[1]!=boundNeo[1])){
+			if(!skipMainPass && (neoSets[0]!=boundNeo[0] || neoSets[1]!=boundNeo[1])){
 				vkCmdBindDescriptorSets(commandBuffer,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,4,2,neoSets,0,nil);
 				boundNeo[0]=neoSets[0];boundNeo[1]=neoSets[1];
 			}
@@ -3387,22 +3398,37 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
             (gsSplit&&!vehicleSplit?DrawProfile::Ps2:0) |
             (vehicleSplit?DrawProfile::Vehicle:0) |
             (boneOffset?DrawProfile::Skin:0);
-		if(gvk.sunShadowsEnabled && !mirrorOnly){
+		const bool allowShadowCast = shadowOnly ||
+			gInstanceOwner.entityClass != 0 ||
+			gInstanceOwner.classicFoliage ||
+			gvk.sunBuildingShadowsEnabled != 0;
+		if(gvk.sunShadowsEnabled && !mirrorOnly && allowShadowCast){
+			const bool shadowOpaque = opaqueDraw ||
+				(vehicleSplit && gsPass == 0) ||
+				(!wantsBlend && !gsSplit && gstate.zTestEnabled && profileDepthWrite && !masked);
+			const bool shadowCutout = cutoutDraw ||
+				(masked && gsSplit && gsPass == 0 && textureSet != VK_NULL_HANDLE);
 			if(shader == SHADER_WORLD && boneOffset == nil){
-				if(opaqueDraw){
+				if(shadowOpaque){
+					const bool32 isBuilding = (gInstanceOwner.entityClass == 0 && !gInstanceOwner.classicFoliage) ? 1 : 0;
 					recordSunShadowCaster(header->vbo, drawIbo, drawIndices,
-					                      drawFirstIndex, push.model);
-				}else if(cutoutDraw && textureSet != VK_NULL_HANDLE){
+					                      drawFirstIndex, push.model, isBuilding);
+				}else if(shadowCutout && textureSet != VK_NULL_HANDLE){
 					const float32 aRef = fabsf(push.surfaceProps[3]) > 0.01f
 						? fabsf(push.surfaceProps[3]) : 0.35f;
 					recordSunShadowCasterCutout(header->vbo, worldAttribOffset,
 					                            drawIbo, drawIndices, drawFirstIndex,
 					                            push.model, textureSet, aRef);
 				}
-			}else if(shader == SHADER_SKIN && boneOffset != nil && (opaqueDraw || cutoutDraw)){
+			}else if(shader == SHADER_SKIN && boneOffset != nil && (shadowOpaque || shadowCutout)){
 				recordSunShadowCasterSkinned(header->vbo, drawIbo, drawIndices,
 				                             drawFirstIndex, push.model, *boneOffset);
 			}
+		}
+		if(shadowOnly){
+			i += batchMeshes - 1;
+			inst += batchMeshes - 1;
+			continue;
 		}
 		const bool instanceEligible = opaqueDraw || cutoutDraw;
 		const bool bufferDraw=bufferStatic && !drawNeedsNeoFragment && material && !MatFX::get(material) &&
@@ -3817,7 +3843,7 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	const bool32 needsAux = auxiliaryCaptureNeedsAtomic(atomic);
     // Reject before pipeline/descriptor binds, mesh iteration or draw emission.
     // Entity attribution is maintained even when per-draw GPU sampling is off.
-    if(!needsAux && getWorldOcclusionEnabled() && !vehicleAlphaPass &&
+    if(!needsAux && !gvk.sunShadowOnlyPass && getWorldOcclusionEnabled() && !vehicleAlphaPass &&
        (gInstanceOwner.entityClass == 0 || gInstanceOwner.entityClass == 3) &&
        gInstanceOwner.model >= 0 && isWorldOccludedNoAuxCheck(atomic)) return;
 	drawAtomicMeshes(atomic, header, SHADER_WORLD, nil, needsAux);

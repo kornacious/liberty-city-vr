@@ -56,7 +56,7 @@ static int32 gScopeDrawRole;
 
 bool32 auxiliaryCaptureNeedsAtomic(Atomic *atomic)
 {
-	if(gvk.wristPanelOffscreen || gScopeDrawRole == 1)
+	if(gvk.wristPanelOffscreen || gvk.sunShadowOnlyPass || gScopeDrawRole == 1)
 		return 0;
 	if(gScopeDrawRole == AUXILIARY_DRAW_MIRROR_HAND)
 		return (gMirrorHands || gPdaCameraCapture) ? 1 : 0;
@@ -158,6 +158,11 @@ int32 setPhysicalScopeDrawRole(int32 role)
 	const int32 previous = gScopeDrawRole;
 	gScopeDrawRole = role;
 	return previous;
+}
+
+int32 getPhysicalScopeDrawRole(void)
+{
+	return gScopeDrawRole;
 }
 void setPhysicalScopeFrame(const float32 position[3], const float32 right[3],
     const float32 up[3], const float32 forward[3], float32 verticalFov, float32 aspect)

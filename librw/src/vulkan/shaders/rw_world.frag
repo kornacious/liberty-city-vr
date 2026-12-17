@@ -640,8 +640,8 @@ void main()
 			float zRef = shadowCoord.z - scene.sunShadowParams.w * (1.0 + float(cascadeIdx) * 0.75);
 			float layer = float(cascadeIdx);
 			float pcf = 1.0;
-			if(cascadeCount > 1){
-				// 9-tap rotated Poisson disk PCF for smooth, shimmer-free PCVR penumbras.
+			if(cascadeCount > 1 && cascadeIdx == 0){
+				// 9-tap rotated Poisson disk PCF for crisp close-proximity PCVR penumbras (<= 10m).
 				const vec2 kPoisson[9] = vec2[9](
 					vec2( 0.0000,  0.0000),
 					vec2(-0.6134,  0.6175), vec2( 0.1700, -0.0402),
@@ -651,7 +651,7 @@ void main()
 				);
 				float angle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
 				float ca = cos(angle), sa = sin(angle);
-				float radius = t * (1.75 + float(cascadeIdx) * 0.35);
+				float radius = t * 1.25;
 				float sum = 0.0;
 				for(int i = 0; i < 9; ++i){
 					vec2 r = vec2(kPoisson[i].x * ca - kPoisson[i].y * sa,
@@ -660,18 +660,21 @@ void main()
 				}
 				pcf = sum * (1.0 / 9.0);
 			}else{
+				float r = t * (cascadeIdx > 0 ? 2.1 : 1.0);
 				pcf = 0.25 * (
-					texture(sunShadowMap, vec4(shadowCoord.xy + vec2(-t, -t), layer, zRef)) +
-					texture(sunShadowMap, vec4(shadowCoord.xy + vec2( t, -t), layer, zRef)) +
-					texture(sunShadowMap, vec4(shadowCoord.xy + vec2(-t,  t), layer, zRef)) +
-					texture(sunShadowMap, vec4(shadowCoord.xy + vec2( t,  t), layer, zRef)));
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2(-r, -r), layer, zRef)) +
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2( r, -r), layer, zRef)) +
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2(-r,  r), layer, zRef)) +
+					texture(sunShadowMap, vec4(shadowCoord.xy + vec2( r,  r), layer, zRef)));
 			}
 			vec3 fromEye = fragWorldPos - scene.im2dParams.yzw;
 			float dist = length(fromEye);
-			float maxFade = max(scene.sunShadowSplits.w, 40.0);
+			float maxFade = max(scene.sunShadowSplits.w, 16.0);
 			float edge = min(min(shadowCoord.x, 1.0 - shadowCoord.x),
 			                 min(shadowCoord.y, 1.0 - shadowCoord.y));
-			float fade = smoothstep(0.02, 0.10, edge) *
+			float edgeFade = (cascadeIdx == cascadeCount - 1)
+				? smoothstep(0.02, 0.10, edge) : 1.0;
+			float fade = edgeFade *
 			             (1.0 - smoothstep(maxFade * 0.78, maxFade, dist));
 			colour.rgb *= mix(1.0, 0.58, (1.0 - pcf) * scene.sunShadowParams.x * fade);
 		}

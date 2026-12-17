@@ -167,7 +167,8 @@ public:
 		if(command.entity == nil || command.entity->m_rwObject == nil || !QuestVisualization::Visible(command.entity))
 			return;
 #ifdef RW_VULKAN
-		if(rw::vulkan::isGpuWorldOcclusionActive() &&
+		if(!rw::vulkan::isSunShadowOnlyPass() &&
+		   rw::vulkan::isGpuWorldOcclusionActive() &&
 		   command.role == ENTITY_DRAW_WORLD &&
 		   !command.entity->IsBuilding()){
 			CEntity *e = command.entity;
@@ -250,6 +251,52 @@ public:
 #endif
 		if(!handled)
 			command.entity->Render();
+#if defined(RW_VULKAN) && (defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS))
+		if(rw::vulkan::getSunShadowActiveRange() > 0.0f) {
+			CPlayerPed *player = FindPlayerPed();
+			if(player != nil && command.entity == (CEntity *)player &&
+			   ::gVrCameraInsidePlayerHead &&
+			   !player->DyingOrDead() &&
+			   !(player->bInVehicle && player->m_nPedState != PED_EXIT_CAR &&
+			     player->m_nPedState != PED_DRAG_FROM_CAR && !player->bRenderPedInCar) &&
+			   player->GetClump() != nil) {
+				const bool32 prevShadowOnly = rw::vulkan::setSunShadowOnlyPass(1);
+				if(::gVrHidePlayerBody) {
+					RpClumpRender(player->GetClump());
+				} else if(!(player->bBodyPartJustCameOff && player->m_bodyPartBleeding == PED_HEAD)) {
+#ifdef PED_SKIN
+					if(IsClumpSkinned(player->GetClump())) {
+						if(VrBodyIK::HasSelfieSkinnedPose(player)) {
+							CPedModelInfo *mi = (CPedModelInfo *)CModelInfo::GetModelInfo(player->GetModelIndex());
+							RpAtomic *detachedHead = mi ? mi->getHead() : nil;
+							if(detachedHead == nil) {
+								if(VrBodyIK::BeginSelfieSkinnedPose(player)) {
+									RpClumpRender(player->GetClump());
+									VrBodyIK::EndSelfieSkinnedPose(player);
+								}
+							} else if(VrBodyIK::BeginSelfieSkinnedPose(player)) {
+								RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(player->GetClump());
+								RwMatrix *mats = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+								int idx = (hier && player->m_pFrames[PED_HEAD]) ? RpHAnimIDGetIndex(hier, player->m_pFrames[PED_HEAD]->nodeID) : -1;
+								if(mats && idx >= 0) {
+									RwFrame *hFrame = RpAtomicGetFrame(detachedHead);
+									*RwFrameGetMatrix(hFrame) = mats[idx];
+									RwFrameUpdateObjects(hFrame);
+									RpAtomicRender(detachedHead);
+								}
+								VrBodyIK::EndSelfieSkinnedPose(player);
+							}
+						}
+					} else
+#endif
+					if(player->m_pFrames[PED_HEAD] && player->m_pFrames[PED_HEAD]->frame) {
+						RwFrameForAllObjects(player->m_pFrames[PED_HEAD]->frame, RenderSelfieAtomicCB, nil);
+					}
+				}
+				rw::vulkan::setSunShadowOnlyPass(prevShadowOnly);
+			}
+		}
+#endif
 		QuestVisualization::Overlay(command.entity);
 	}
 

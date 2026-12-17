@@ -3146,6 +3146,43 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  
  		if(IsRoad(e))
  			continue;
+@@ -359,6 +668,36 @@ CRenderer::RenderEverythingBarRoads(void)
+ 		}else
+ 			RenderOneNonRoad(e);
+ 	}
++#ifdef RW_VULKAN
++	{
++		const float sunRange = rw::vulkan::getSunShadowActiveRange();
++		if(sunRange > 0.0f){
++			const bool bldgShadows = rw::vulkan::getSunBuildingShadowsEnabled() != 0;
++			const float bldgMaxSq = sq(sunRange + 50.0f);
++			const float dynMaxSq = sq(sunRange + 10.0f);
++			const bool32 prevShadowOnly = rw::vulkan::setSunShadowOnlyPass(1);
++			for(i = 0; i < ms_nNoOfVisibleEntities; i++){
++				e = ms_aVisibleEntityPtrs[i];
++				if(e == nil || e->m_rwObject == nil || !e->bIsVisible)
++					continue;
++				if(ShouldRenderInCurrentView(e))
++					continue;
++				const float dSq = (e->GetPosition() - ms_vecCameraPosition).MagnitudeSqr2D();
++				if(e->IsBuilding()){
++					if(!bldgShadows || e->bIsBIGBuilding || dSq > bldgMaxSq)
++						continue;
++				}else if(e->IsVehicle() || e->IsPed() || e->IsObject()){
++					if(dSq > dynMaxSq)
++						continue;
++				}else{
++					continue;
++				}
++				GameRender::SubmitEntity(e, GameRender::ENTITY_DRAW_WORLD);
++			}
++			rw::vulkan::setSunShadowOnlyPass(prevShadowOnly);
++		}
++	}
++#endif
+ 	POP_RENDERGROUP();
+ }
+ 
 @@ -392,6 +684,8 @@ CRenderer::RenderBoats(void)
  	    node = node->prev){
  		// only boats in this list
@@ -3555,7 +3592,7 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
  		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
  	return VIS_INVISIBLE;
  }
-@@ -1069,6 +1553,66 @@ CRenderer::ScanWorld(void)
+@@ -1069,6 +1553,71 @@ CRenderer::ScanWorld(void)
  	CVisibilityPlugins::InitAlphaEntityList();
  	CWorld::AdvanceCurrentScanCode();
  
@@ -3575,7 +3612,12 @@ index 2a757863e297dae4c590e1c90de5d5de3b5e4745..4afabd6d60f4e71de71e4f1c9cea840f
 +	if(y1 < 0) y1 = 0;
 +	if(y2 >= NUMSECTORS_Y) y2 = NUMSECTORS_Y - 1;
 +	const float maxSectorDistSq = sq(radius + 60.0f);
++#ifdef RW_VULKAN
++	const float nearBubbleSq = (rw::vulkan::getSunShadowsEnabled() &&
++	                            rw::vulkan::getSunBuildingShadowsEnabled()) ? sq(110.0f) : sq(75.0f);
++#else
 +	const float nearBubbleSq = sq(75.0f);
++#endif
 +#ifdef RW_VULKAN
 +	const bool useStereoSectorCull = ms_nVrOcclusionCullingMode != VR_OCCLUSION_CULLING_OFF;
 +#endif
@@ -3804,7 +3846,17 @@ diff --git a/src/renderer/Shadows.cpp b/src/renderer/Shadows.cpp
 index 3884d3bba58b2b0d53d28e8f9aba6fac1339d7cd..90200fd41f9f793139ec5f7fb5ebb56f46bf2e37 100644
 --- a/src/renderer/Shadows.cpp
 +++ b/src/renderer/Shadows.cpp
-@@ -44,6 +44,8 @@ RwTexture *gpPostShadowTex;
+@@ -19,6 +19,9 @@
+ #include "PointLights.h"
+ #include "SpecialFX.h"
+ #include "Shadows.h"
++#ifdef RW_VULKAN
++#include "vulkan/rwvk.h"
++#endif
+ 
+ #ifdef DEBUGMENU
+ //SETTWEAKPATH("Shadows");
+@@ -44,6 +47,8 @@ RwTexture *gpPostShadowTex;
  RwTexture *gpGoalTex;
  
  int16            CShadows::ShadowsStoredToBeRendered;
@@ -3813,7 +3865,7 @@ index 3884d3bba58b2b0d53d28e8f9aba6fac1339d7cd..90200fd41f9f793139ec5f7fb5ebb56f
  CStoredShadow    CShadows::asShadowsStored  [MAX_STOREDSHADOWS];
  CPolyBunch       CShadows::aPolyBunches     [MAX_POLYBUNCHES];
  CStaticShadow    CShadows::aStaticShadows   [MAX_STATICSHADOWS];
-@@ -54,6 +56,7 @@ CPermanentShadow CShadows::aPermanentShadows[MAX_PERMAMENTSHADOWS];
+@@ -54,6 +59,7 @@ CPermanentShadow CShadows::aPermanentShadows[MAX_PERMAMENTSHADOWS];
  void
  CShadows::Init(void)
  {
@@ -3821,7 +3873,67 @@ index 3884d3bba58b2b0d53d28e8f9aba6fac1339d7cd..90200fd41f9f793139ec5f7fb5ebb56f
  	CTxdStore::PushCurrentTxd();
  
  	int32 slut = CTxdStore::FindTxdSlot("particle");
-@@ -687,6 +690,11 @@ CShadows::SetRenderModeForShadowType(uint8 ShadowType)
+@@ -463,6 +469,14 @@ CShadows::StoreShadowForCar(CAutomobile *pCar)
+ 		if ( CCutsceneMgr::IsRunning() )
+ 			fDistToCamSqr /= SQR(TheCamera.LODDistMultiplier) * 4.0f;
+ 
++#ifdef RW_VULKAN
++		{
++			const float sunRange = rw::vulkan::getSunShadowActiveRange();
++			if ( sunRange > 0.0f && fDistToCamSqr < SQR(sunRange) )
++				return;
++		}
++#endif
++
+ 		float fDrawDistance = 18.0f;
+ 
+ 		if ( fDistToCamSqr < SQR(fDrawDistance) )
+@@ -589,6 +603,14 @@ CShadows::StoreShadowForPedObject(CEntity *pPedObject, float fDisplacementX, flo
+ 
+ 	float fDistToCamSqr = (PedPos - TheCamera.GetPosition()).MagnitudeSqr2D();
+ 
++#ifdef RW_VULKAN
++	{
++		const float sunRange = rw::vulkan::getSunShadowActiveRange();
++		if ( sunRange > 0.0f && fDistToCamSqr < SQR(sunRange) )
++			return;
++	}
++#endif
++
+ 	float fDrawDistance = 26.0f;
+ 
+ 	if ( fDistToCamSqr < SQR(fDrawDistance*0.5f)/*?*/ )
+@@ -645,12 +667,28 @@ CShadows::StoreShadowForPole(CEntity *pPole, float fOffsetX, float fOffsetY, flo
+ 		PolePos.x += -CTimeCycle::GetSunDirection().x * (fPoleHeight / 2);
+ 		PolePos.y += -CTimeCycle::GetSunDirection().y * (fPoleHeight / 2);
+ 
++		int32 poleIntensity = 2 * (int32)((pPole->GetUp().z - 0.5f) * CTimeCycle::GetShadowStrength() * 2.0f) / 3;
++#ifdef RW_VULKAN
++		{
++			const float sunRange = rw::vulkan::getSunShadowActiveRange();
++			if ( sunRange > 0.0f )
++			{
++				const float poleDist = (pPole->GetPosition() - TheCamera.GetPosition()).Magnitude2D();
++				const float fadeStart = sunRange > 4.0f ? (sunRange - 4.0f) : 0.0f;
++				if ( poleDist <= fadeStart )
++					return;
++				if ( poleDist < sunRange )
++					poleIntensity = (int32)(poleIntensity * ((poleDist - fadeStart) / (sunRange - fadeStart)));
++			}
++		}
++#endif
++
+ 		StoreStaticShadow((uintptr)pPole + nID + _TODOCONST(51), SHADOWTYPE_DARK, gpPostShadowTex, &PolePos,
+ 				-CTimeCycle::GetSunDirection().x * (fPoleHeight / 2),
+ 				-CTimeCycle::GetSunDirection().y * (fPoleHeight / 2),
+ 				CTimeCycle::GetShadowSideX()    * fPoleWidth,
+ 				CTimeCycle::GetShadowSideY()    * fPoleWidth,
+-				2 * (int32)((pPole->GetUp().z - 0.5f) * CTimeCycle::GetShadowStrength() * 2.0f) / 3,
++				poleIntensity,
+ 				0, 0, 0,
+ 				15.0f, 1.0f, 40.0f, false, 0.0f);
+ 	}
+@@ -687,6 +725,11 @@ CShadows::SetRenderModeForShadowType(uint8 ShadowType)
  void
  CShadows::RenderStoredShadows(void)
  {
@@ -3833,7 +3945,7 @@ index 3884d3bba58b2b0d53d28e8f9aba6fac1339d7cd..90200fd41f9f793139ec5f7fb5ebb56f
  	PUSH_RENDERGROUP("CShadows::RenderStoredShadows");
  
  	RenderBuffer::ClearRenderBuffer();
-@@ -785,14 +793,42 @@ CShadows::RenderStoredShadows(void)
+@@ -785,14 +828,42 @@ CShadows::RenderStoredShadows(void)
  	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)TRUE);
  	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,       (void *)TRUE);
  
@@ -5338,7 +5450,7 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
  }
  
  void
-@@ -298,17 +450,41 @@ CVisibilityPlugins::RenderFadingEntities(void)
+@@ -298,17 +450,61 @@ CVisibilityPlugins::RenderFadingEntities(void)
  {
 -	CLink<AlphaObjectInfo> *node;
  	CSimpleModelInfo *mi;
@@ -5346,11 +5458,31 @@ index 40f719a4c0e97548d8741950a480cd1787f01678..57a3d8ddad9fac904850eeeaac878e1e
 +	s_visibleAlphaEntities.clear();
 +	if(s_visibleAlphaEntities.capacity() < s_alphaEntities.size())
 +		s_visibleAlphaEntities.reserve(s_alphaEntities.size());
++#ifdef RW_VULKAN
++	const float sunRange = rw::vulkan::getSunShadowActiveRange();
++	const bool bldgShadows = sunRange > 0.0f && rw::vulkan::getSunBuildingShadowsEnabled() != 0;
++#endif
 +	for(uint32 order = 0; order < (uint32)s_alphaEntities.size(); ++order){
 +		const AlphaObjectInfo &entry = s_alphaEntities[order];
 +		CEntity *e = entry.entity;
-+		if(e->m_rwObject == nil || !CRenderer::ShouldRenderInCurrentView(e))
++		if(e->m_rwObject == nil)
 +			continue;
++		if(!CRenderer::ShouldRenderInCurrentView(e)){
++#ifdef RW_VULKAN
++			if(sunRange > 0.0f && e->bIsVisible){
++				const bool wantBldg = e->IsBuilding() && bldgShadows &&
++					!e->bIsBIGBuilding && entry.sort <= sunRange + 50.0f;
++				const bool wantDyn = (e->IsVehicle() || e->IsPed() || e->IsObject()) &&
++					entry.sort <= sunRange + 10.0f;
++				if(wantBldg || wantDyn){
++					const bool32 prevShadowOnly = rw::vulkan::setSunShadowOnlyPass(1);
++					GameRender::SubmitEntity(e, GameRender::ENTITY_DRAW_WORLD);
++					rw::vulkan::setSunShadowOnlyPass(prevShadowOnly);
++				}
++			}
++#endif
++			continue;
++		}
 +		s_visibleAlphaEntities.push_back({e, entry.sort, order});
 +	}
 +	std::sort(s_visibleAlphaEntities.begin(), s_visibleAlphaEntities.end(),

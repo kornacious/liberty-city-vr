@@ -35,12 +35,22 @@ namespace rw {
 namespace vulkan {
 namespace {
 
-inline SunShadowCsm::CascadeConfig activeCascadeConfig(void)
+inline SunShadowCsm::CascadeConfig activeCascadeConfig(bool buildingShadows)
+{
+#if defined(__ANDROID__)
+	(void)buildingShadows;
+	return SunShadowCsm::MobileConfig();
+#else
+	return SunShadowCsm::DesktopConfig(buildingShadows);
+#endif
+}
+
+inline SunShadowCsm::CascadeConfig maxCascadeConfig(void)
 {
 #if defined(__ANDROID__)
 	return SunShadowCsm::MobileConfig();
 #else
-	return SunShadowCsm::DesktopConfig();
+	return SunShadowCsm::DesktopConfig(true);
 #endif
 }
 
@@ -48,7 +58,7 @@ constexpr size_t kMaxShadowCasters =
 #if defined(__ANDROID__)
 	768u;
 #else
-	2048u;
+	4096u;
 #endif
 
 enum ShadowCasterKind : uint8 {
@@ -57,10 +67,12 @@ enum ShadowCasterKind : uint8 {
 	CASTER_CUTOUT = 2,
 	CASTER_ARRAY = 3,
 	CASTER_ARRAY_DUAL = 4,
+	CASTER_IM3D = 5,
 };
 
 struct ShadowCaster {
 	VkBuffer vbo;
+	VkDeviceSize vboOffset;
 	VkDeviceSize attribOffset;
 	VkBuffer ibo;
 	VkDeviceSize iboOffset;
@@ -105,10 +117,12 @@ struct ShadowState {
 	VkPipeline pipelineCutout = VK_NULL_HANDLE;
 	VkPipeline pipelineArray = VK_NULL_HANDLE;
 	VkPipeline pipelineArrayDual = VK_NULL_HANDLE;
+	VkPipeline pipelineIm3D = VK_NULL_HANDLE;
 
 	bool32 ready = 0;
 	bool32 failed = 0;
 	bool32 frameActive = 0;
+	float32 frameRange = 0.0f;
 	float32 frameLightVp[SunShadowCsm::kMaxCascades][16] = {};
 };
 
@@ -137,9 +151,10 @@ ensureFullShadowResources(void)
 	if(gShadow.failed || gvk.device == VK_NULL_HANDLE || gShadow.sampler == VK_NULL_HANDLE)
 		return 0;
 
-	gShadow.cfg = activeCascadeConfig();
-	const uint32 mapSize = gShadow.cfg.mapSize;
-	const uint32 cascades = gShadow.cfg.cascadeCount;
+	const SunShadowCsm::CascadeConfig allocCfg = maxCascadeConfig();
+	gShadow.cfg = activeCascadeConfig(gvk.sunBuildingShadowsEnabled != 0);
+	const uint32 mapSize = allocCfg.mapSize;
+	const uint32 cascades = allocCfg.cascadeCount;
 
 	VkImageCreateInfo imgInfo = {};
 	imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -399,25 +414,25 @@ ensureFullShadowResources(void)
 		return outPipe;
 	};
 
-	// Opaque WorldPos (12B)
+	// Opaque WorldPos (12B) — double-sided so single-sided GTA III walls/roofs/props cast shadows.
 	{
 		VkVertexInputBindingDescription b = { 0, sizeof(WorldPos), VK_VERTEX_INPUT_RATE_VERTEX };
 		VkVertexInputAttributeDescription a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(WorldPos, position) };
 		gShadow.pipelineOpaque = buildDepthPipeline(vertOpaque, VK_NULL_HANDLE, gShadow.opaqueLayout,
-		                                            &b, 1, &a, 1, VK_CULL_MODE_BACK_BIT);
+		                                            &b, 1, &a, 1, VK_CULL_MODE_NONE);
 	}
 	// Batched WorldArrayVertex (40B) & WorldArrayDualVertex (44B)
 	{
 		VkVertexInputBindingDescription b = { 0, sizeof(WorldArrayVertex), VK_VERTEX_INPUT_RATE_VERTEX };
 		VkVertexInputAttributeDescription a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(WorldArrayVertex, position) };
 		gShadow.pipelineArray = buildDepthPipeline(vertOpaque, VK_NULL_HANDLE, gShadow.opaqueLayout,
-		                                           &b, 1, &a, 1, VK_CULL_MODE_BACK_BIT);
+		                                           &b, 1, &a, 1, VK_CULL_MODE_NONE);
 	}
 	{
 		VkVertexInputBindingDescription b = { 0, sizeof(WorldArrayDualVertex), VK_VERTEX_INPUT_RATE_VERTEX };
 		VkVertexInputAttributeDescription a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(WorldArrayDualVertex, position) };
 		gShadow.pipelineArrayDual = buildDepthPipeline(vertOpaque, VK_NULL_HANDLE, gShadow.opaqueLayout,
-		                                               &b, 1, &a, 1, VK_CULL_MODE_BACK_BIT);
+		                                               &b, 1, &a, 1, VK_CULL_MODE_NONE);
 	}
 	// Skinned ped SkinVertex (56B)
 	{
@@ -442,6 +457,13 @@ ensureFullShadowResources(void)
 		};
 		gShadow.pipelineCutout = buildDepthPipeline(vertCutout, fragCutout, gShadow.cutoutLayout,
 		                                            b, 2, a, 2, VK_CULL_MODE_NONE);
+	}
+	// Im3DVertex (24B, used by tracked VR hand meshes)
+	{
+		VkVertexInputBindingDescription b = { 0, sizeof(Im3DVertex), VK_VERTEX_INPUT_RATE_VERTEX };
+		VkVertexInputAttributeDescription a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32)offsetof(Im3DVertex, position) };
+		gShadow.pipelineIm3D = buildDepthPipeline(vertOpaque, VK_NULL_HANDLE, gShadow.opaqueLayout,
+		                                          &b, 1, &a, 1, VK_CULL_MODE_NONE);
 	}
 
 	vkDestroyShaderModule(gvk.device, vertOpaque, nil);
@@ -588,6 +610,7 @@ destroySunShadowResources(void)
 		if(gShadow.pipelineCutout)    vkDestroyPipeline(gvk.device, gShadow.pipelineCutout, nil);
 		if(gShadow.pipelineArray)     vkDestroyPipeline(gvk.device, gShadow.pipelineArray, nil);
 		if(gShadow.pipelineArrayDual) vkDestroyPipeline(gvk.device, gShadow.pipelineArrayDual, nil);
+		if(gShadow.pipelineIm3D)      vkDestroyPipeline(gvk.device, gShadow.pipelineIm3D, nil);
 		if(gShadow.opaqueLayout)      vkDestroyPipelineLayout(gvk.device, gShadow.opaqueLayout, nil);
 		if(gShadow.skinLayout)        vkDestroyPipelineLayout(gvk.device, gShadow.skinLayout, nil);
 		if(gShadow.cutoutLayout)      vkDestroyPipelineLayout(gvk.device, gShadow.cutoutLayout, nil);
@@ -622,13 +645,19 @@ getSunShadowSampler(void)
 	return gShadow.sampler;
 }
 
-void
-prepareSunShadowSceneData(const float32 sunDirPlay[3],
-                          const float32 focusPosPlay[3],
-                          SceneData *scene)
+float32
+getSunShadowFrameRange(void)
 {
-	gShadowCasters.clear();
+	return gShadow.frameActive ? gShadow.frameRange : 0.0f;
+}
+
+static void
+updateSunShadowSceneData(const float32 sunDirPlay[3],
+                         const float32 focusPosPlay[3],
+                         SceneData *scene)
+{
 	gShadow.frameActive = 0;
+	gShadow.frameRange = 0.0f;
 	if(!scene)
 		return;
 	memset(scene->sunShadowParams, 0, sizeof(scene->sunShadowParams));
@@ -638,14 +667,15 @@ prepareSunShadowSceneData(const float32 sunDirPlay[3],
 	if(!ensureFullShadowResources())
 		return;
 
+	gShadow.cfg = activeCascadeConfig(gvk.sunBuildingShadowsEnabled != 0);
 	if(!SunShadowCsm::BuildCascades(gShadow.frameLightVp, sunDirPlay, focusPosPlay, gShadow.cfg))
 		return;
 
 	gShadow.frameActive = 1;
+	gShadow.frameRange = SunShadowCsm::ActiveFadeDistance(gShadow.cfg);
 	for(uint32 c = 0; c < SunShadowCsm::kMaxCascades; ++c)
 		memcpy(scene->sunShadowViewProj[c], gShadow.frameLightVp[c], sizeof(float32) * 16);
 
-	const uint32 lastCascade = gShadow.cfg.cascadeCount > 0 ? (gShadow.cfg.cascadeCount - 1u) : 0u;
 	scene->sunShadowParams[0] = 1.0f;
 	scene->sunShadowParams[1] = 1.0f / (float32)gShadow.cfg.mapSize;
 	scene->sunShadowParams[2] = (float32)gShadow.cfg.cascadeCount;
@@ -654,33 +684,54 @@ prepareSunShadowSceneData(const float32 sunDirPlay[3],
 	scene->sunShadowSplits[0] = gShadow.cfg.halfExtents[0];
 	scene->sunShadowSplits[1] = gShadow.cfg.halfExtents[1];
 	scene->sunShadowSplits[2] = gShadow.cfg.halfExtents[2];
-	scene->sunShadowSplits[3] = gShadow.cfg.halfExtents[lastCascade] - 4.0f;
+	scene->sunShadowSplits[3] = gShadow.frameRange;
+}
+
+void
+prepareSunShadowSceneData(const float32 sunDirPlay[3],
+                          const float32 focusPosPlay[3],
+                          SceneData *scene)
+{
+	gShadowCasters.clear();
+	updateSunShadowSceneData(sunDirPlay, focusPosPlay, scene);
+}
+
+void
+refreshSunShadowSceneData(const float32 sunDirPlay[3],
+                          const float32 focusPosPlay[3],
+                          SceneData *scene)
+{
+	updateSunShadowSceneData(sunDirPlay, focusPosPlay, scene);
 }
 
 static bool
-pushShadowCasterCommon(ShadowCaster &c, const float32 model[16])
+pushShadowCasterCommon(ShadowCaster &c, const float32 model[16], bool32 largeBounds = 0)
 {
 	if(!gShadow.frameActive || !gvk.sunShadowsEnabled || !gvk.firstPersonActive ||
 	   gvk.wristPanelOffscreen || c.vbo == VK_NULL_HANDLE || c.ibo == VK_NULL_HANDLE ||
 	   c.indexCount == 0 || gShadowCasters.size() >= kMaxShadowCasters)
 		return false;
 	const uint32 lastC = gShadow.cfg.cascadeCount > 0 ? (gShadow.cfg.cascadeCount - 1u) : 0u;
-	const float32 maxRange = gShadow.cfg.halfExtents[lastC] + 18.0f;
+	const float32 boundPad = largeBounds ? 60.0f : 10.0f;
+	const float32 maxRange = gShadow.cfg.halfExtents[lastC] + boundPad;
 	const float32 dx = model[12] - gvk.headPosition[0];
 	const float32 dy = model[13] - gvk.headPosition[1];
 	const float32 dz = model[14] - gvk.headPosition[2];
 	const float32 distSq = dx*dx + dy*dy + dz*dz;
 	if(distSq > maxRange * maxRange)
 		return false;
-	c.distSq = distSq;
-	memcpy(c.model, model, sizeof(c.model));
+	// Large building meshes can span 40-60m from their origin; keep them eligible
+	// for inner cascades when within maxRange so overhangs cast shadows nearby.
+	c.distSq = largeBounds ? 0.0f : distSq;
+	SunShadowCsm::SanitizeAffineModel(c.model, model);
 	gShadowCasters.push_back(c);
 	return true;
 }
 
 void
 recordSunShadowCaster(VkBuffer vbo, VkBuffer ibo, uint32 indexCount,
-                      uint32 firstIndex, const float32 model[16])
+                      uint32 firstIndex, const float32 model[16],
+                      bool32 largeBounds)
 {
 	ShadowCaster c = {};
 	c.vbo = vbo;
@@ -688,7 +739,7 @@ recordSunShadowCaster(VkBuffer vbo, VkBuffer ibo, uint32 indexCount,
 	c.indexCount = indexCount;
 	c.firstIndex = firstIndex;
 	c.kind = CASTER_OPAQUE;
-	pushShadowCasterCommon(c, model);
+	pushShadowCasterCommon(c, model, largeBounds);
 }
 
 void
@@ -751,7 +802,32 @@ recordSunShadowCasterArray(VkBuffer vbo, VkBuffer ibo,
 	   indexCount == 0 || gShadowCasters.size() >= kMaxShadowCasters)
 		return;
 	c.distSq = 0.0f;
-	memcpy(c.model, model, sizeof(c.model));
+	SunShadowCsm::SanitizeAffineModel(c.model, model);
+	gShadowCasters.push_back(c);
+}
+
+void
+recordSunShadowCasterIm3D(VkBuffer vbo, VkDeviceSize vboOffset,
+                          VkBuffer ibo, VkDeviceSize iboOffset,
+                          uint32 indexCount, const float32 model[16])
+{
+	if(gShadow.pipelineIm3D == VK_NULL_HANDLE ||
+	   !gShadow.frameActive || !gvk.sunShadowsEnabled || !gvk.firstPersonActive ||
+	   gvk.wristPanelOffscreen || vbo == VK_NULL_HANDLE || ibo == VK_NULL_HANDLE ||
+	   indexCount == 0 || gShadowCasters.size() >= kMaxShadowCasters)
+		return;
+	// Im3D hand meshes pass world-space vertices with model == worldToPlay,
+	// whose translation is the world origin (~1 km away from headPosition).
+	ShadowCaster c = {};
+	c.vbo = vbo;
+	c.vboOffset = vboOffset;
+	c.ibo = ibo;
+	c.iboOffset = iboOffset;
+	c.indexCount = indexCount;
+	c.firstIndex = 0;
+	c.kind = CASTER_IM3D;
+	c.distSq = 0.0f;
+	SunShadowCsm::SanitizeAffineModel(c.model, model);
 	gShadowCasters.push_back(c);
 }
 
@@ -810,18 +886,18 @@ recordSunShadowCommandBuffer(VkCommandBuffer cmd)
 		vkCmdSetViewport(cmd, 0, 1, &vp);
 		vkCmdSetScissor(cmd, 0, 1, &sc);
 
-		const float32 cascadeBound = gShadow.cfg.halfExtents[ci] + 18.0f;
+		const float32 cascadeBound = gShadow.cfg.halfExtents[ci] + 10.0f;
 		const float32 cascadeBoundSq = cascadeBound * cascadeBound;
 		const float32 *lightVp = gShadow.frameLightVp[ci];
 
 		VkPipeline activePipe = VK_NULL_HANDLE;
 		VkBuffer lastVbo = VK_NULL_HANDLE;
+		VkDeviceSize lastVboOffset = ~VkDeviceSize(0);
 		VkDeviceSize lastAttrib = ~VkDeviceSize(0);
 		VkBuffer lastIbo = VK_NULL_HANDLE;
 		VkDeviceSize lastIboOffset = ~VkDeviceSize(0);
 		VkIndexType lastIboType = VK_INDEX_TYPE_UINT16;
 		VkDescriptorSet lastTexSet = VK_NULL_HANDLE;
-		const VkDeviceSize zeroOffset = 0;
 
 		for(const ShadowCaster &c : gShadowCasters){
 			if(c.distSq > cascadeBoundSq)
@@ -832,6 +908,7 @@ recordSunShadowCommandBuffer(VkCommandBuffer cmd)
 			else if(c.kind == CASTER_CUTOUT)  wantPipe = gShadow.pipelineCutout;
 			else if(c.kind == CASTER_ARRAY)   wantPipe = gShadow.pipelineArray;
 			else if(c.kind == CASTER_ARRAY_DUAL) wantPipe = gShadow.pipelineArrayDual;
+			else if(c.kind == CASTER_IM3D)    wantPipe = gShadow.pipelineIm3D;
 			if(wantPipe == VK_NULL_HANDLE)
 				continue;
 
@@ -839,6 +916,7 @@ recordSunShadowCommandBuffer(VkCommandBuffer cmd)
 				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wantPipe);
 				activePipe = wantPipe;
 				lastVbo = VK_NULL_HANDLE;
+				lastVboOffset = ~VkDeviceSize(0);
 				lastAttrib = ~VkDeviceSize(0);
 				lastTexSet = VK_NULL_HANDLE;
 			}
@@ -849,6 +927,7 @@ recordSunShadowCommandBuffer(VkCommandBuffer cmd)
 					const VkDeviceSize offs[2] = { 0, c.attribOffset };
 					vkCmdBindVertexBuffers(cmd, 0, 2, bufs, offs);
 					lastVbo = c.vbo;
+					lastVboOffset = 0;
 					lastAttrib = c.attribOffset;
 				}
 				if(c.textureSet != lastTexSet){
@@ -857,9 +936,10 @@ recordSunShadowCommandBuffer(VkCommandBuffer cmd)
 					lastTexSet = c.textureSet;
 				}
 			}else{
-				if(c.vbo != lastVbo){
-					vkCmdBindVertexBuffers(cmd, 0, 1, &c.vbo, &zeroOffset);
+				if(c.vbo != lastVbo || c.vboOffset != lastVboOffset){
+					vkCmdBindVertexBuffers(cmd, 0, 1, &c.vbo, &c.vboOffset);
 					lastVbo = c.vbo;
+					lastVboOffset = c.vboOffset;
 				}
 				if(c.kind == CASTER_SKINNED && boneSet != VK_NULL_HANDLE){
 					vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,

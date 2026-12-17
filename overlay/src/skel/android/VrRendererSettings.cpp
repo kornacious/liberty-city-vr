@@ -49,6 +49,7 @@ static const Control controls[]={
 {"DynamicLightGlowIntensity",25,200,false,[](){LoadVrSettings();return int(gDynamicLightGlowIntensity);},[](int value){gDynamicLightGlowIntensity=static_cast<decltype(gDynamicLightGlowIntensity)>(value);}},
 {"DynamicLightMax",2,(int)rw::vulkan::MAX_POINT_LIGHTS,false,[](){LoadVrSettings();return int(gDynamicLightMax);},[](int value){gDynamicLightMax=clamp(value,2,(int)rw::vulkan::MAX_POINT_LIGHTS)&~1;}},
 {"SunShadows",0,1,false,[](){LoadVrSettings();return int(gSunShadows);},[](int value){gSunShadows=value!=0?1:0;}},
+{"BuildingShadows",0,1,false,[](){LoadVrSettings();return int(gBuildingShadows);},[](int value){gBuildingShadows=value!=0?1:0;}},
 {"WetRoadPuddles",0,1,false,[](){LoadVrSettings();return int(gWetRoadPuddles);},[](int value){gWetRoadPuddles=value!=0?1:0;}},
 {"HdrBloom",0,1,true,[](){LoadVrSettings();return int(gHdrBloom);},[](int value){gHdrBloom=value!=0?1:0;}},
 {"RcasSharpening",0,100,false,[](){LoadVrSettings();return int(gRcasSharpening);},[](int value){gRcasSharpening=clamp(value,0,100);}},

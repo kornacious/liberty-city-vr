@@ -207,6 +207,7 @@ VrPushDynamicLights(void)
 		gWaterSheen/100.0f, gWaterGlint/100.0f, gWaterSparks/100.0f);
 	rw::vulkan::setWetRoadStrength(gWetRoadPuddles ? CWeather::WetRoads : 0.0f);
 	rw::vulkan::setSunShadowsEnabled(gSunShadows != 0);
+	rw::vulkan::setSunBuildingShadowsEnabled(gSunShadows != 0 && gBuildingShadows != 0);
 	rw::vulkan::setGtaoEnabled(gGtao != 0);
 	rw::vulkan::setSharpeningStrength(gRcasSharpening/100.0f);
 	rw::vulkan::setMaxAnisotropy((float)gMaxAnisotropy);

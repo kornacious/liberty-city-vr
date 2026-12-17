@@ -20,16 +20,24 @@ struct CascadeConfig
 	float depthHalf = 110.0f;
 };
 
-inline CascadeConfig DesktopConfig()
+inline CascadeConfig DesktopConfig(bool buildingShadows = false)
 {
 	CascadeConfig c;
-	c.cascadeCount = 3u;
+	c.cascadeCount = buildingShadows ? 3u : 2u;
 	c.mapSize = 2048u;
-	c.halfExtents[0] = 18.0f;
-	c.halfExtents[1] = 60.0f;
-	c.halfExtents[2] = 160.0f;
-	c.depthHalf = 180.0f;
+	c.halfExtents[0] = 10.0f;
+	c.halfExtents[1] = 26.0f;
+	c.halfExtents[2] = 96.0f;
+	c.depthHalf = buildingShadows ? 140.0f : 70.0f;
 	return c;
+}
+
+inline float ActiveFadeDistance(const CascadeConfig &cfg)
+{
+	const uint32_t count = (cfg.cascadeCount >= 1u && cfg.cascadeCount <= kMaxCascades)
+		? cfg.cascadeCount : 1u;
+	const float outer = cfg.halfExtents[count - 1u];
+	return outer > 4.0f ? (outer - 4.0f) : outer;
 }
 
 inline CascadeConfig MobileConfig()
@@ -129,6 +137,17 @@ inline bool BuildCascades(float outVp[kMaxCascades][16],
 	for(uint32_t i = count; i < kMaxCascades; ++i)
 		std::memcpy(outVp[i], outVp[count - 1], sizeof(float) * 16);
 	return true;
+}
+
+// Restores the constant affine W row [0, 0, 0, 1] on a column-major model
+// matrix whose W row may carry packed per-draw root screen motion.
+inline void SanitizeAffineModel(float out[16], const float in[16])
+{
+	std::memcpy(out, in, sizeof(float) * 16);
+	out[3]  = 0.0f;
+	out[7]  = 0.0f;
+	out[11] = 0.0f;
+	out[15] = 1.0f;
 }
 
 // Selects the finest cascade covering a world-space offset from focusPos.

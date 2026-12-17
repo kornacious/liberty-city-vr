@@ -4500,6 +4500,38 @@ getSunShadowsEnabled(void)
 }
 
 void
+setSunBuildingShadowsEnabled(bool32 enabled)
+{
+	gvk.sunBuildingShadowsEnabled = enabled ? 1 : 0;
+}
+
+bool32
+getSunBuildingShadowsEnabled(void)
+{
+	return gvk.sunBuildingShadowsEnabled;
+}
+
+bool32
+setSunShadowOnlyPass(bool32 enabled)
+{
+	const bool32 prev = gvk.sunShadowOnlyPass;
+	gvk.sunShadowOnlyPass = enabled ? 1 : 0;
+	return prev;
+}
+
+bool32
+isSunShadowOnlyPass(void)
+{
+	return gvk.sunShadowOnlyPass;
+}
+
+float32
+getSunShadowActiveRange(void)
+{
+	return getSunShadowFrameRange();
+}
+
+void
 setDepthSamplingRequested(bool32 requested)
 {
 	gvk.depthSamplingRequested = requested ? 1 : 0;
@@ -4553,7 +4585,7 @@ refreshScenePointLights(void)
 	SceneData *scene = getSceneData();
 	scene->lightCount[0] = (float32)gvk.pointLightCount;
 	scene->lightCount[1] = gvk.pointLightGlowStrength;
-	if(gvk.pointLightCount == 0 && !gvk.modernWater)
+	if(gvk.pointLightCount == 0 && !gvk.modernWater && !gvk.sunShadowsEnabled)
 		return;
 	const float32 *m = gvk.worldToPlay;
 	const uint32 count = gvk.pointLightCount;
@@ -5328,6 +5360,8 @@ beginUpdate(Camera *cam)
 	if(gvk.inFrame && worldEffectsActive()){
 		refreshScenePointLights();
 		refreshSceneReprojection();
+		SceneData *scene = getSceneData();
+		refreshSunShadowSceneData(scene->waterSun, gvk.headPosition, scene);
 		uploadSceneData();
 	}
 }

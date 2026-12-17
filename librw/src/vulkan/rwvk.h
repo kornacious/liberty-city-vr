@@ -717,10 +717,15 @@ bool32 setWetRoadDraw(bool32 active);
 void setHdrBloomEnabled(bool32 enabled);
 bool32 getHdrBloomEnabled(void);
 void setPdaUnderlayActive(bool32 active);
-// Optional PCVR directional sun shadow map (2048x2048 D16 hardware PCF).
-// Off by default to preserve Quest bandwidth and baseline SDR probes.
+// Optional directional sun shadow map (PCVR: 1024x1024 D16 hardware PCF,
+// 2 cascades for nearby dynamic casters + optional 3rd cascade for buildings).
 void setSunShadowsEnabled(bool32 enabled);
 bool32 getSunShadowsEnabled(void);
+void setSunBuildingShadowsEnabled(bool32 enabled);
+bool32 getSunBuildingShadowsEnabled(void);
+bool32 setSunShadowOnlyPass(bool32 enabled);
+bool32 isSunShadowOnlyPass(void);
+float32 getSunShadowActiveRange(void);
 // Requests RAM-backed SAMPLED depth on mobile tilers (needed for SpaceWarp /
 // Hi-Z when SGSR2 is off). When false on Android with SGSR2/Hi-Z off, main
 // scene depth uses LAZILY_ALLOCATED tile memory (~15-30 MB VRAM savings).

@@ -127,6 +127,7 @@ extern int gDynamicLightIntensity;
 extern int gDynamicLightGlowIntensity;
 extern int gDynamicLightMax;
 extern int gSunShadows;
+extern int gBuildingShadows;
 extern int gWetRoadPuddles;
 extern int gMaxAnisotropy;
 extern int gHdrBloom;
