@@ -790,7 +790,7 @@ internal static class LauncherAndCliChecks
             var data = Path.Combine(root, "hd-menu-map-data");
             Directory.CreateDirectory(Path.Combine(data, "variants/pc/models"));
             File.WriteAllText(Path.Combine(data, ".libertyvr-pcvr-data"), "pcvr\n");
-            var pcMenu = Path.Combine(data, "variants/pc/models/menu.txd");
+            var pcMenu = Paths.Child(data, "variants/pc/models/menu.txd");
             File.WriteAllBytes(pcMenu, [1, 2, 3, 4]);
 
             var initial = HdMenuMapGenerator.InspectPcvr(data);
