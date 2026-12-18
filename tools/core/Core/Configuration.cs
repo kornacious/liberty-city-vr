@@ -36,6 +36,8 @@ public sealed record ManagerSettings
     public bool AllowToolDownloads { get; set; } = true;
     public UpdateChannel UpdateChannel { get; set; } = UpdateChannel.TaggedReleases;
     public bool AutoCheckUpdates { get; set; } = true;
+    public bool NotifyOnBuildComplete { get; set; } = true;
+    public bool PlaySoundOnBuildComplete { get; set; } = true;
     public string SelectedPcvrVersion { get; set; } = "";
     public GameTarget LauncherTarget { get; set; } = PcvrWorkflow.HostTarget;
     public bool PendingPostUpdateBuild { get; set; }

@@ -489,7 +489,7 @@ public sealed partial class LauncherWindow
             {
                 RefreshDiscoveredBuilds();
                 vm.Activity.ShowNotice("PCVR Ready", "Liberty City VR PCVR is installed. Return to Home to play.", isError: false);
-            });
+            }, notifyCompletion: true);
             return;
         }
 
@@ -517,7 +517,7 @@ public sealed partial class LauncherWindow
         {
             RefreshDiscoveredBuilds();
             vm.Activity.ShowNotice("PCVR Ready", $"Liberty City VR PCVR {selected.Tag} is installed.", isError: false);
-        });
+        }, notifyCompletion: true);
     }
 
     private async Task MigrateLegacyPcvrAsync()
@@ -652,7 +652,7 @@ public sealed partial class LauncherWindow
                 await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync)
                     .Perform(ManagerAction.BuildAndInstall, preflight.EffectiveOptions, token);
             }
-        });
+        }, notifyCompletion: true);
     }
 
     // ==================== MODS PAGE ====================

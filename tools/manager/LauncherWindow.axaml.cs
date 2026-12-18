@@ -116,6 +116,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private string? diagnosticsSummary { get => vm.DiagnosticsSummary; set => vm.DiagnosticsSummary = value; }
 
     // Background execution
+    private readonly BuildCompletionFeedback completionFeedback = new();
     private CancellationTokenSource? workCts;
     private bool closeAfterCancel;
     private string? lastLogPath { get => vm.Activity.LastLogPath; set => vm.Activity.LastLogPath = value; }
@@ -177,6 +178,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
 
     public void Dispose()
     {
+        completionFeedback.Dispose();
         var cts = Interlocked.Exchange(ref workCts, null);
         if (cts is null) return;
         try { cts.Cancel(); } catch (ObjectDisposedException) { }
@@ -342,7 +344,11 @@ public sealed partial class LauncherWindow : Window, IDisposable
         container.Children.Add(btn);
     }
 
-    private async Task RunBackgroundWorkAsync(string title, Func<PrivateLog, CommandRunner, CancellationToken, Task> work, Action? onSuccess = null)
+    private async Task RunBackgroundWorkAsync(
+        string title,
+        Func<PrivateLog, CommandRunner, CancellationToken, Task> work,
+        Action? onSuccess = null,
+        bool notifyCompletion = false)
     {
         if (workCts is not null) return;
         workCts = new CancellationTokenSource();
@@ -354,7 +360,9 @@ public sealed partial class LauncherWindow : Window, IDisposable
         Render();
 
         var succeeded = false;
+        var failed = false;
         var expandOnFailure = false;
+        string? failureDetail = null;
         string finalStatus;
         try
         {
@@ -381,6 +389,8 @@ public sealed partial class LauncherWindow : Window, IDisposable
         }
         catch (Exception ex)
         {
+            failed = true;
+            failureDetail = ex.Message;
             finalStatus = "Failed: " + ex.Message;
             expandOnFailure = true;
         }
@@ -392,6 +402,17 @@ public sealed partial class LauncherWindow : Window, IDisposable
 
         vm.Activity.CompleteWork(succeeded, finalStatus, expandLogOnFailure: expandOnFailure);
         ScrollActivityLogToEndIfUnfocused();
+
+        if (notifyCompletion && (succeeded || failed))
+        {
+            var hwnd = TryGetPlatformHandle()?.Handle ?? 0;
+            completionFeedback.NotifyBuildOrInstallResult(
+                settings,
+                title,
+                succeeded,
+                succeeded ? finalStatus : failureDetail,
+                hwnd);
+        }
 
         if (succeeded)
         {

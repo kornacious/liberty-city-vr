@@ -420,7 +420,7 @@ public sealed partial class LauncherWindow
                 RefreshDiscoveredBuilds();
                 _ = CheckUpdatesAsync(silent: true);
             }
-        });
+        }, notifyCompletion: true);
     }
 
     private async Task CheckUpdatesAsync(bool silent)
@@ -703,6 +703,7 @@ public sealed partial class LauncherWindow
             var autoUpdate = new CheckBox { Content = "Check for GitHub updates on Launcher startup", IsChecked = draft.AutoCheckUpdates };
             autoUpdate.IsCheckedChanged += (_, _) => draft.AutoCheckUpdates = autoUpdate.IsChecked == true;
             portableCard.Children.Add(HStack(20, allowDownloads, autoUpdate));
+            portableCard.Children.Add(MakeBuildFeedbackCheckBoxes());
 
             if (profile.PortablePcvrPaths is { } pp && !string.IsNullOrWhiteSpace(profile.InstallRoot))
             {
@@ -805,6 +806,7 @@ public sealed partial class LauncherWindow
             var autoUpdate = new CheckBox { Content = "Check for GitHub updates on Launcher startup", IsChecked = draft.AutoCheckUpdates };
             autoUpdate.IsCheckedChanged += (_, _) => draft.AutoCheckUpdates = autoUpdate.IsChecked == true;
             tabContent.Children.Add(HStack(20, allowDownloads, autoUpdate));
+            tabContent.Children.Add(MakeBuildFeedbackCheckBoxes());
 
             if (IsInstalled && !string.IsNullOrWhiteSpace(profile.InstallRoot))
             {
@@ -962,6 +964,37 @@ public sealed partial class LauncherWindow
         }
 
         return row;
+    }
+
+    private Control MakeBuildFeedbackCheckBoxes()
+    {
+        var notifyComplete = new CheckBox
+        {
+            Content = "Show system notification when build/install completes",
+            IsChecked = draft.NotifyOnBuildComplete
+        };
+        notifyComplete.IsCheckedChanged += (_, _) =>
+        {
+            var enabled = notifyComplete.IsChecked == true;
+            draft.NotifyOnBuildComplete = enabled;
+            settings.NotifyOnBuildComplete = enabled;
+            TryPersistSettings(settings);
+        };
+
+        var soundComplete = new CheckBox
+        {
+            Content = "Play sound cue when build/install completes",
+            IsChecked = draft.PlaySoundOnBuildComplete
+        };
+        soundComplete.IsCheckedChanged += (_, _) =>
+        {
+            var enabled = soundComplete.IsChecked == true;
+            draft.PlaySoundOnBuildComplete = enabled;
+            settings.PlaySoundOnBuildComplete = enabled;
+            TryPersistSettings(settings);
+        };
+
+        return HStack(20, notifyComplete, soundComplete);
     }
 
     private bool SaveSettingsFromDraft() => vm.SaveSettingsFromDraft();

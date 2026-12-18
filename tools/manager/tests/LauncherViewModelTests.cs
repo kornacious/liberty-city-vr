@@ -576,4 +576,147 @@ public sealed class LauncherViewModelTests
             TestCleanup.DeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void BuildCompletionFeedbackSettingsDefaultOnAndPersist()
+    {
+        var root = CreateTempRoot("feedback-settings");
+        try
+        {
+            var repo = CreateFakeRepo(root, 914, "0.9.14");
+            var settingsDir = Path.Combine(root, "settings");
+            var store = new SettingsStore(settingsDir);
+
+            // Defaults are enabled on a fresh ManagerSettings instance.
+            var fresh = new ManagerSettings { Repository = repo, Workplace = Path.Combine(root, "work") };
+            XAssert.True(fresh.NotifyOnBuildComplete);
+            XAssert.True(fresh.PlaySoundOnBuildComplete);
+
+            // Legacy JSON without the new keys defaults both toggles to true.
+            Directory.CreateDirectory(settingsDir);
+            var legacyJson = $$"""
+                {
+                  "Version": 1,
+                  "Repository": "{{repo.Replace("\\", "\\\\")}}",
+                  "Workplace": "{{Path.Combine(root, "work").Replace("\\", "\\\\")}}"
+                }
+                """;
+            File.WriteAllText(store.FilePath, legacyJson);
+            var loadedLegacy = store.Load();
+            XAssert.True(loadedLegacy.NotifyOnBuildComplete);
+            XAssert.True(loadedLegacy.PlaySoundOnBuildComplete);
+
+            // Explicit false values persist cleanly.
+            loadedLegacy.NotifyOnBuildComplete = false;
+            loadedLegacy.PlaySoundOnBuildComplete = false;
+            store.Save(loadedLegacy);
+
+            var reloaded = store.Load();
+            XAssert.False(reloaded.NotifyOnBuildComplete);
+            XAssert.False(reloaded.PlaySoundOnBuildComplete);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void BuildCompletionFeedbackEmbedsDistinctValidWavsAndResolvesCommands()
+    {
+        var successWav = BuildCompletionFeedback.LoadEmbeddedWav(succeeded: true);
+        var failureWav = BuildCompletionFeedback.LoadEmbeddedWav(succeeded: false);
+
+        XAssert.True(successWav.Length > 1000);
+        XAssert.True(failureWav.Length > 1000);
+        XAssert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(successWav, 0, 4));
+        XAssert.Equal("WAVE", System.Text.Encoding.ASCII.GetString(successWav, 8, 4));
+        XAssert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(failureWav, 0, 4));
+        XAssert.Equal("WAVE", System.Text.Encoding.ASCII.GetString(failureWav, 8, 4));
+        XAssert.False(successWav.AsSpan().SequenceEqual(failureWav));
+
+        // Verify both PCM WAV payloads contain audible (non-silent) waveform samples.
+        static int PeakPcm16(byte[] wav)
+        {
+            var peak = 0;
+            for (var i = 44; i + 1 < wav.Length; i += 2)
+            {
+                var sample = Math.Abs((int)BitConverter.ToInt16(wav, i));
+                if (sample > peak) peak = sample;
+            }
+            return peak;
+        }
+        XAssert.True(PeakPcm16(successWav) > 10000, "Success WAV cue must not be silent.");
+        XAssert.True(PeakPcm16(failureWav) > 10000, "Failure WAV cue must not be silent.");
+
+        var root = CreateTempRoot("feedback-wav-cache");
+        try
+        {
+            var cachedSuccess = BuildCompletionFeedback.EnsureCachedWavFile(succeeded: true, cacheDirectory: root);
+            var cachedFailure = BuildCompletionFeedback.EnsureCachedWavFile(succeeded: false, cacheDirectory: root);
+            XAssert.True(File.Exists(cachedSuccess));
+            XAssert.True(File.Exists(cachedFailure));
+            XAssert.Equal(successWav.Length, new FileInfo(cachedSuccess).Length);
+            XAssert.Equal(failureWav.Length, new FileInfo(cachedFailure).Length);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+
+        // Notification formatting & sanitization
+        var (okTitle, okBody) = BuildCompletionFeedback.FormatNotification("Build & Install PCVR", succeeded: true, detail: "Completed successfully.");
+        XAssert.Equal("Build & Install PCVR — Succeeded", okTitle);
+        XAssert.Equal("Completed successfully.", okBody);
+
+        var (failTitle, failBody) = BuildCompletionFeedback.FormatNotification("Build & Deploy APK\n", succeeded: false, detail: "Line 1\r\nLine 2");
+        XAssert.Equal("Build & Deploy APK — Failed", failTitle);
+        XAssert.Equal("Line 1 Line 2", failBody);
+
+        // Linux audio player priority: pw-play > paplay > aplay > ffplay
+        var pw = BuildCompletionFeedback.ResolveLinuxAudioPlayerCommand(
+            name => name is "pw-play" or "paplay" ? $"/usr/bin/{name}" : null, "/tmp/a.wav");
+        XAssert.NotNull(pw);
+        XAssert.Equal("/usr/bin/pw-play", pw!.Executable);
+        XAssert.Equal(["/tmp/a.wav"], pw.Arguments);
+
+        var pa = BuildCompletionFeedback.ResolveLinuxAudioPlayerCommand(
+            name => name is "paplay" or "aplay" ? $"/usr/bin/{name}" : null, "/tmp/a.wav");
+        XAssert.NotNull(pa);
+        XAssert.Equal("/usr/bin/paplay", pa!.Executable);
+
+        var aplay = BuildCompletionFeedback.ResolveLinuxAudioPlayerCommand(
+            name => name == "aplay" ? "/usr/bin/aplay" : null, "/tmp/a.wav");
+        XAssert.NotNull(aplay);
+        XAssert.Equal(["-q", "/tmp/a.wav"], aplay!.Arguments);
+
+        var ffplay = BuildCompletionFeedback.ResolveLinuxAudioPlayerCommand(
+            name => name == "ffplay" ? "/usr/bin/ffplay" : null, "/tmp/a.wav");
+        XAssert.NotNull(ffplay);
+        XAssert.Contains("-autoexit", ffplay!.Arguments);
+
+        XAssert.Null(BuildCompletionFeedback.ResolveLinuxAudioPlayerCommand(_ => null, "/tmp/a.wav"));
+
+        // Linux notification priority: notify-send > gdbus > kdialog
+        var ns = BuildCompletionFeedback.ResolveLinuxNotificationCommand(
+            name => name is "notify-send" or "gdbus" ? $"/usr/bin/{name}" : null, "Title", "Body", succeeded: false);
+        XAssert.NotNull(ns);
+        XAssert.Equal("/usr/bin/notify-send", ns!.Executable);
+        XAssert.Contains("--icon=dialog-error", ns.Arguments);
+        XAssert.Contains("Title", ns.Arguments);
+        XAssert.Contains("Body", ns.Arguments);
+
+        var gdbus = BuildCompletionFeedback.ResolveLinuxNotificationCommand(
+            name => name == "gdbus" ? "/usr/bin/gdbus" : null, "Title", "Body", succeeded: true);
+        XAssert.NotNull(gdbus);
+        XAssert.Equal("/usr/bin/gdbus", gdbus!.Executable);
+        XAssert.Contains("dialog-information", gdbus.Arguments);
+
+        var kdialog = BuildCompletionFeedback.ResolveLinuxNotificationCommand(
+            name => name == "kdialog" ? "/usr/bin/kdialog" : null, "Title", "Body", succeeded: true);
+        XAssert.NotNull(kdialog);
+        XAssert.Equal("/usr/bin/kdialog", kdialog!.Executable);
+
+        XAssert.Null(BuildCompletionFeedback.ResolveLinuxNotificationCommand(_ => null, "Title", "Body", succeeded: true));
+    }
 }

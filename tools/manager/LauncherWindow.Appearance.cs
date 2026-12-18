@@ -650,7 +650,7 @@ public sealed partial class LauncherWindow
                 log,
                 token);
             appearanceStatusBanner = $"{label} variant installed and validated. You can now switch to it anytime.";
-        });
+        }, notifyCompletion: true);
     }
 
     private void SwitchPcvrBc7(bool enable)

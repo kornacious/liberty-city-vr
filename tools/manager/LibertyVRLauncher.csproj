@@ -12,6 +12,8 @@
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <AvaloniaResource Include="../setup/Assets/StreetMarker.png" Link="Assets/StreetMarker.png" />
+    <EmbeddedResource Include="Assets/Sounds/build-success.wav" LogicalName="LibertyManager.Assets.Sounds.build-success.wav" />
+    <EmbeddedResource Include="Assets/Sounds/build-failure.wav" LogicalName="LibertyManager.Assets.Sounds.build-failure.wav" />
     <Compile Remove="tests/**/*.cs" />
     <None Update="NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
