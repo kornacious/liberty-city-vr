@@ -25,6 +25,8 @@ public sealed record LauncherProfile
     public string? InstalledTag { get; init; }
     public string? ToolsDirectory { get; init; }
     public string? PortFilesDirectory { get; init; }
+    public string? PcvrRoot { get; init; }
+    public string? StandaloneRoot { get; init; }
 }
 
 public sealed record StandaloneWorkspacePaths(
@@ -59,13 +61,30 @@ public sealed record ResolvedLauncherProfile(
     string? InstalledTag,
     string? ToolsDirectory,
     string? PortFilesDirectory,
-    string? InitialTarget = null)
+    string? InitialTarget = null,
+    string? PcvrRoot = null,
+    string? StandaloneRoot = null)
 {
     public bool IsFull => Mode == LauncherMode.Full;
     public bool IsPcvrPortable => Mode == LauncherMode.PcvrPortable;
     public bool IsStandaloneHeadset => Mode == LauncherMode.StandaloneHeadset;
     public bool IsInstalled => Mode == LauncherMode.Installed;
     public bool IsReleaseManaged => Mode is LauncherMode.Installed or LauncherMode.PcvrPortable or LauncherMode.StandaloneHeadset;
+
+    public string? EffectivePcvrRoot => Mode switch
+    {
+        LauncherMode.Installed when !string.IsNullOrWhiteSpace(PcvrRoot) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(PcvrRoot)),
+        LauncherMode.Installed when !string.IsNullOrWhiteSpace(InstallRoot) => Paths.Child(InstallRoot, "pcvr"),
+        LauncherMode.PcvrPortable when !string.IsNullOrWhiteSpace(InstallRoot) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(InstallRoot)),
+        _ => null
+    };
+
+    public string? EffectiveStandaloneRoot =>
+        IsInstalled && !string.IsNullOrWhiteSpace(StandaloneRoot)
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(StandaloneRoot))
+            : IsInstalled && !string.IsNullOrWhiteSpace(InstallRoot)
+                ? Paths.Child(InstallRoot, "standalone")
+                : null;
 
     public PcvrPaths? PortablePcvrPaths => Mode switch
     {
@@ -75,18 +94,18 @@ public sealed record ResolvedLauncherProfile(
                 Paths.Child(InstallRoot, "data"),
                 Paths.Child(InstallRoot, "user"),
                 DesktopTarget),
-        LauncherMode.Installed when !string.IsNullOrWhiteSpace(InstallRoot)
+        LauncherMode.Installed when EffectivePcvrRoot is { } pcvrRoot
             => new PcvrPaths(
-                Paths.Child(InstallRoot, "pcvr/app"),
-                Paths.Child(InstallRoot, "pcvr/data"),
-                Paths.Child(InstallRoot, "pcvr/user"),
+                Paths.Child(pcvrRoot, "app"),
+                Paths.Child(pcvrRoot, "data"),
+                Paths.Child(pcvrRoot, "user"),
                 DesktopTarget),
         _ => null
     };
 
     public StandaloneWorkspacePaths? StandalonePaths =>
-        IsInstalled && !string.IsNullOrWhiteSpace(InstallRoot)
-            ? StandaloneWorkspacePaths.FromRoot(Paths.Child(InstallRoot, "standalone"))
+        EffectiveStandaloneRoot is { } standaloneRoot
+            ? StandaloneWorkspacePaths.FromRoot(standaloneRoot)
             : null;
 
     public string? IsolatedSettingsDirectory => Mode switch
@@ -256,6 +275,12 @@ public static class LauncherProfiles
             : Path.Combine(profileDir, "tools");
         var toolsDir = ResolveOptional(raw?.ToolsDirectory) ?? defaultToolsDir;
         var portFilesDir = ResolveOptional(raw?.PortFilesDirectory) ?? Path.Combine(profileDir, "port-files");
+        var pcvrRoot = mode == LauncherMode.Installed
+            ? (ResolveOptional(raw?.PcvrRoot) ?? (installRoot is not null ? Paths.Child(installRoot, "pcvr") : null))
+            : null;
+        var standaloneRoot = mode == LauncherMode.Installed
+            ? (ResolveOptional(raw?.StandaloneRoot) ?? (installRoot is not null ? Paths.Child(installRoot, "standalone") : null))
+            : null;
 
         return new ResolvedLauncherProfile(
             Mode: mode,
@@ -268,7 +293,18 @@ public static class LauncherProfiles
             InstalledTag: string.IsNullOrWhiteSpace(raw?.InstalledTag) ? null : raw.InstalledTag.Trim(),
             ToolsDirectory: Directory.Exists(toolsDir) ? toolsDir : null,
             PortFilesDirectory: Directory.Exists(portFilesDir) ? portFilesDir : null,
-            InitialTarget: string.IsNullOrWhiteSpace(raw?.InitialTarget) ? null : raw.InitialTarget.Trim());
+            InitialTarget: string.IsNullOrWhiteSpace(raw?.InitialTarget) ? null : raw.InitialTarget.Trim(),
+            PcvrRoot: pcvrRoot,
+            StandaloneRoot: standaloneRoot);
+    }
+
+    public static string? FormatStoredInstalledRoot(string? customRoot, string installRoot, string defaultSubdir)
+    {
+        if (string.IsNullOrWhiteSpace(customRoot))
+            return null;
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(customRoot.Trim()));
+        var defaultPath = Path.TrimEndingDirectorySeparator(Paths.Child(installRoot, defaultSubdir));
+        return string.Equals(full, defaultPath, Paths.Comparison) ? null : full;
     }
 
     public static void Write(string profilePath, LauncherProfile profile)

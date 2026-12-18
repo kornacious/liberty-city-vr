@@ -14,7 +14,9 @@ public sealed record SlimSetupSelection(
     SlimSetupVariant Variant,
     string InstallRoot,
     bool CreateDesktopShortcut = true,
-    bool LaunchAfterInstall = true);
+    bool LaunchAfterInstall = true,
+    string? PcvrRoot = null,
+    string? StandaloneRoot = null);
 
 public sealed record SlimSetupProgress(int Percent, string Detail);
 
@@ -95,6 +97,83 @@ public static class SlimSetupInstaller
         return "Choose an empty folder or an existing Liberty City VR installation folder.";
     }
 
+    public static string? ValidateTargetRoot(
+        string? targetRoot,
+        string? installRoot,
+        string? otherTargetRoot,
+        string label,
+        string defaultSubdir,
+        string otherDefaultSubdir)
+    {
+        if (string.IsNullOrWhiteSpace(targetRoot))
+            return null;
+
+        var trimmed = targetRoot.Trim();
+        if (!Path.IsPathFullyQualified(trimmed))
+            return $"Choose an absolute path for {label} (or leave blank for the default folder).";
+
+        string full;
+        try
+        {
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return $"Choose a valid folder path for {label}.";
+        }
+
+        var driveRoot = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(full) ?? "");
+        if (string.Equals(full, driveRoot, Paths.Comparison))
+            return $"Choose a dedicated folder for {label} rather than a drive root.";
+
+        if (File.Exists(full))
+            return $"The selected {label} path is an existing file.";
+
+        try
+        {
+            Paths.NoLinks(full);
+        }
+        catch (InvalidDataException ex)
+        {
+            return ex.Message;
+        }
+
+        string? fullInstall = null;
+        if (!string.IsNullOrWhiteSpace(installRoot) && Path.IsPathFullyQualified(installRoot.Trim()))
+        {
+            try { fullInstall = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot.Trim())); }
+            catch (Exception) { fullInstall = null; }
+        }
+
+        if (fullInstall is not null)
+        {
+            if (Paths.Within(full, fullInstall))
+                return $"{label} cannot be the same as or contain the Launcher install folder.";
+
+            var launcherDir = Path.Combine(fullInstall, "launcher");
+            var toolsDir = Path.Combine(fullInstall, "tools");
+            if (Paths.Within(launcherDir, full) || Paths.Within(full, launcherDir) ||
+                Paths.Within(toolsDir, full) || Paths.Within(full, toolsDir))
+                return $"{label} cannot overlap the Launcher's launcher/ or tools/ folders.";
+        }
+
+        string? resolvedOther = null;
+        if (!string.IsNullOrWhiteSpace(otherTargetRoot) && Path.IsPathFullyQualified(otherTargetRoot.Trim()))
+        {
+            try { resolvedOther = Path.TrimEndingDirectorySeparator(Path.GetFullPath(otherTargetRoot.Trim())); }
+            catch (Exception) { resolvedOther = null; }
+        }
+        else if (fullInstall is not null)
+        {
+            resolvedOther = Path.Combine(fullInstall, otherDefaultSubdir);
+        }
+
+        if (resolvedOther is not null && (Paths.Within(full, resolvedOther) || Paths.Within(resolvedOther, full)))
+            return $"PCVR and Standalone folders cannot overlap each other.";
+
+        return null;
+    }
+
     public static SlimSetupResult Install(
         SlimSetupSelection selection,
         string? payloadSourceDir = null,
@@ -109,7 +188,22 @@ public static class SlimSetupInstaller
         if (validationError is not null)
             return new(false, validationError);
 
+        var pcvrRootError = ValidateTargetRoot(
+            selection.PcvrRoot, selection.InstallRoot, selection.StandaloneRoot,
+            "PCVR files folder", "pcvr", "standalone");
+        if (pcvrRootError is not null)
+            return new(false, pcvrRootError);
+
+        var standaloneRootError = ValidateTargetRoot(
+            selection.StandaloneRoot, selection.InstallRoot, selection.PcvrRoot,
+            "Standalone files folder", "standalone", "pcvr");
+        if (standaloneRootError is not null)
+            return new(false, standaloneRootError);
+
         var installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(selection.InstallRoot.Trim()));
+        var storedPcvrRoot = LauncherProfiles.FormatStoredInstalledRoot(selection.PcvrRoot, installRoot, "pcvr");
+        var storedStandaloneRoot = LauncherProfiles.FormatStoredInstalledRoot(selection.StandaloneRoot, installRoot, "standalone");
+        var effectivePcvrRoot = storedPcvrRoot ?? Paths.Child(installRoot, "pcvr");
         var launcherDir = Paths.Child(installRoot, "launcher");
         var bundledToolsDir = Paths.Child(installRoot, "tools/bundled");
         var sharedToolsDir = Paths.Child(installRoot, "tools");
@@ -144,6 +238,25 @@ public static class SlimSetupInstaller
             progress?.Report(new(60, "Installing bundled helper tools and notices…"));
             CopyBundledTools(sourceBase, bundledToolsDir, desktopTarget, token);
 
+            // Cache the bundled payload/launcher.zip (+ .sha256) in tools/cache/launcher/ for offline same-version repair.
+            var payloadZip = Path.Combine(sourceBase, "payload", "launcher.zip");
+            if (File.Exists(payloadZip))
+            {
+                try
+                {
+                    PcvrPortableUpdater.CacheLauncherArchive(
+                        installRoot,
+                        installedTag,
+                        payloadZip,
+                        sourceSha256Path: null,
+                        cachedFileNameOverride: PcvrPortableUpdater.SetupPayloadCacheArchiveName(installedTag));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    // Non-fatal: repair will still fall back to GitHub Releases if local cache is unavailable.
+                }
+            }
+
             progress?.Report(new(80, "Writing isolated Launcher profile and configuration…"));
             var initialTarget = selection.Variant switch
             {
@@ -166,11 +279,13 @@ public static class SlimSetupInstaller
                 Workplace = "../tools",
                 InstalledTag = installedTag,
                 ToolsDirectory = "../tools/bundled",
-                PortFilesDirectory = "port-files"
+                PortFilesDirectory = "port-files",
+                PcvrRoot = storedPcvrRoot,
+                StandaloneRoot = storedStandaloneRoot
             };
             LauncherProfiles.Write(Paths.Child(launcherDir, LauncherProfile.FileName), profile);
 
-            PersistInitialInstalledSettings(installRoot, launcherDir, bundledToolsDir, desktopTarget, initialTarget);
+            PersistInitialInstalledSettings(installRoot, launcherDir, bundledToolsDir, desktopTarget, initialTarget, effectivePcvrRoot);
             LauncherProfiles.WriteParentLauncherScript(installRoot, "launcher", desktopTarget, "LAUNCHER");
 
             var shortcutFailed = false;
@@ -343,7 +458,8 @@ public static class SlimSetupInstaller
         string launcherDir,
         string bundledToolsDir,
         GameTarget desktopTarget,
-        GameTarget initialTarget)
+        GameTarget initialTarget,
+        string? pcvrRootOverride = null)
     {
         var configDir = Paths.Child(launcherDir, "config");
         var store = new SettingsStore(configDir);
@@ -361,9 +477,12 @@ public static class SlimSetupInstaller
         isolated.Repository = "";
         isolated.LauncherTarget = initialTarget;
 
-        var pcvrApp = Paths.Child(installRoot, "pcvr/app");
-        var pcvrData = Paths.Child(installRoot, "pcvr/data");
-        var pcvrUser = Paths.Child(installRoot, "pcvr/user");
+        var pcvrRoot = string.IsNullOrWhiteSpace(pcvrRootOverride)
+            ? Paths.Child(installRoot, "pcvr")
+            : Path.TrimEndingDirectorySeparator(Path.GetFullPath(pcvrRootOverride));
+        var pcvrApp = Paths.Child(pcvrRoot, "app");
+        var pcvrData = Paths.Child(pcvrRoot, "data");
+        var pcvrUser = Paths.Child(pcvrRoot, "user");
         if (desktopTarget == GameTarget.LinuxPcvr)
         {
             isolated.LinuxPcvrInstallDirectory = pcvrApp;

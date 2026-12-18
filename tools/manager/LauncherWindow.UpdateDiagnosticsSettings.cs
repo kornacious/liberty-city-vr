@@ -218,6 +218,29 @@ public sealed partial class LauncherWindow
                 installedSourceTag is not null ? "pill-green" : "pill-dim"));
         }
 
+        var hasCachedLauncher = IsInstalled && !string.IsNullOrWhiteSpace(profile.InstallRoot) &&
+            PcvrPortableUpdater.TryFindCachedLauncherArchive(profile.InstallRoot, vm.CurrentLauncherTag, profile.DesktopTarget) is not null;
+
+        var currentRightControls = HStack(10, autoCheck);
+        currentRightControls.VerticalAlignment = VerticalAlignment.Center;
+        if (hasCachedLauncher)
+        {
+            var matchingRelease = launcherReleases.FirstOrDefault(r => ReleaseUpdateChecker.IsLauncherSameVersion(r.Tag, vm.CurrentLauncherTag));
+            var repairOption = matchingRelease ?? new LauncherReleaseOption(
+                Tag: vm.CurrentLauncherTag,
+                DisplayVersion: vm.CurrentLauncherDisplayVersion,
+                Title: $"Liberty City VR Launcher {vm.CurrentLauncherDisplayVersion}",
+                ReleaseUrl: ReleaseUpdateChecker.AllReleasesUrl,
+                ArchiveName: ReleaseInstallers.LauncherArchiveName(vm.CurrentLauncherTag, profile.DesktopTarget),
+                ArchiveUrl: null,
+                Sha256Url: null,
+                SetupUrl: null,
+                IsNewer: false);
+            var repairCachedBtn = MakeAsyncButton($"Repair {vm.CurrentLauncherDisplayVersion} (Cached)", () => ApplyLauncherReleaseUpdateAsync(repairOption));
+            repairCachedBtn.IsEnabled = !IsBusy;
+            currentRightControls.Children.Insert(0, repairCachedBtn);
+        }
+
         var currentCard = Card(new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
@@ -228,7 +251,7 @@ public sealed partial class LauncherWindow
                         ? $"Launcher Version: {vm.CurrentLauncherDisplayVersion}"
                         : $"Installed Version: {CurrentVersionTag}", [.. statusPills]),
                     Copy("Original game files (data/), mods, configs, and saves are never modified by Launcher or game binary updates.", "caption")),
-                new Border { Child = autoCheck, VerticalAlignment = VerticalAlignment.Center, [Grid.ColumnProperty] = 1 }
+                new Border { Child = currentRightControls, VerticalAlignment = VerticalAlignment.Center, [Grid.ColumnProperty] = 1 }
             }
         });
 
@@ -246,9 +269,17 @@ public sealed partial class LauncherWindow
             }
             else
             {
-                foreach (var lrel in launcherReleases)
+                var eligibleLauncherReleases = launcherReleases
+                    .Where(lrel => ReleaseUpdateChecker.CanInstallLauncherVersion(lrel.Tag, vm.CurrentLauncherTag))
+                    .ToList();
+                if (eligibleLauncherReleases.Count == 0)
                 {
-                    var isCurrentLauncher = string.Equals(lrel.Tag, vm.CurrentLauncherTag, StringComparison.OrdinalIgnoreCase);
+                    launcherList.Children.Add(Copy(
+                        $"You are on {vm.CurrentLauncherDisplayVersion}. No newer Launcher releases or matching reinstall packages were found.", "caption"));
+                }
+                foreach (var lrel in eligibleLauncherReleases)
+                {
+                    var isCurrentLauncher = ReleaseUpdateChecker.IsLauncherSameVersion(lrel.Tag, vm.CurrentLauncherTag);
                     var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
                     var pills = new List<Control>();
                     if (lrel.IsNewer) pills.Add(Pill("Update Available", "pill-amber"));
@@ -262,11 +293,11 @@ public sealed partial class LauncherWindow
 
                     var actions = HStack(8);
                     actions.VerticalAlignment = VerticalAlignment.Center;
-                    if (lrel.ArchiveUrl is not null && lrel.Sha256Url is not null && !isCurrentLauncher)
+                    if (lrel.ArchiveUrl is not null && lrel.Sha256Url is not null && (lrel.IsNewer || isCurrentLauncher))
                     {
                         var captured = lrel;
                         var applyBtn = MakeAsyncButton(
-                            lrel.IsNewer ? $"Update Launcher to {lrel.DisplayVersion}" : $"Switch Launcher to {lrel.DisplayVersion}",
+                            lrel.IsNewer ? $"Update Launcher to {lrel.DisplayVersion}" : $"Reinstall / Repair {lrel.DisplayVersion}",
                             () => ApplyLauncherReleaseUpdateAsync(captured),
                             lrel.IsNewer ? "accent" : null);
                         applyBtn.IsEnabled = !IsBusy;
@@ -367,16 +398,27 @@ public sealed partial class LauncherWindow
 
     private async Task ApplyLauncherReleaseUpdateAsync(LauncherReleaseOption release)
     {
+        var isReinstall = ReleaseUpdateChecker.IsLauncherSameVersion(release.Tag, vm.CurrentLauncherTag);
+        var hasCached = isReinstall && !string.IsNullOrWhiteSpace(profile.InstallRoot) &&
+            PcvrPortableUpdater.TryFindCachedLauncherArchive(profile.InstallRoot, release.Tag, profile.DesktopTarget) is not null;
+        var reinstallBody = hasCached
+            ? $"Verifies the locally cached {release.DisplayVersion} Launcher archive in tools/cache/launcher/ first (falling back to GitHub Releases if missing or invalid), replaces launcher/ and bundled helper tools, and restarts Liberty City VR Launcher. Your PCVR game, Standalone source, mods, configs, and saves remain untouched."
+            : $"Re-downloads {release.ArchiveName} from GitHub Releases, verifies its SHA-256 checksum, replaces launcher/ and bundled helper tools, and restarts Liberty City VR Launcher. Your PCVR game, Standalone source, mods, configs, and saves remain untouched.";
         var confirm = await ShowYesNoDialogAsync(
-            "Update Liberty City VR Launcher",
-            $"Update Launcher to {release.DisplayVersion}?",
-            $"Downloads {release.ArchiveName}, verifies its SHA-256 checksum, updates launcher/ and bundled helper tools, and restarts Liberty City VR Launcher. Your PCVR game, Standalone source, mods, configs, and saves remain untouched.",
-            "Update & Restart",
+            isReinstall ? "Reinstall Liberty City VR Launcher" : "Update Liberty City VR Launcher",
+            isReinstall ? $"Reinstall / repair Launcher {release.DisplayVersion}?" : $"Update Launcher to {release.DisplayVersion}?",
+            isReinstall
+                ? reinstallBody
+                : $"Downloads {release.ArchiveName}, verifies its SHA-256 checksum, updates launcher/ and bundled helper tools, and restarts Liberty City VR Launcher. Your PCVR game, Standalone source, mods, configs, and saves remain untouched.",
+            isReinstall ? "Reinstall & Restart" : "Update & Restart",
             "Cancel");
         if (!confirm) return;
 
         PortableUpdateApplyResult? applyResult = null;
-        await RunBackgroundWorkAsync($"Updating Launcher to {release.DisplayVersion}", async (log, runner, token) =>
+        var activityTitle = isReinstall
+            ? $"Reinstalling Launcher {release.DisplayVersion}"
+            : $"Updating Launcher to {release.DisplayVersion}";
+        await RunBackgroundWorkAsync(activityTitle, async (log, runner, token) =>
         {
             applyResult = await PcvrPortableUpdater.DownloadAndApplyLauncherUpdateAsync(profile, release, runner, log, token);
         }, onSuccess: () =>
@@ -784,7 +826,19 @@ public sealed partial class LauncherWindow
         else
         {
             tabContent.Children.Add(Copy("COMMON TOOLS & GENERAL", "section"));
-            if (!IsInstalled)
+            if (IsInstalled)
+            {
+                var pcvrDefault = vm.DefaultInstalledPcvrRoot;
+                var standaloneDefault = vm.DefaultInstalledStandaloneRoot;
+                tabContent.Children.Add(MakeToolPathRow("PCVR Files Folder", vm.DraftPcvrRoot,
+                    new ResolvedToolPath(pcvrDefault, string.IsNullOrWhiteSpace(vm.DraftPcvrRoot) ? ToolPathSource.AutoManaged : ToolPathSource.Custom, Directory.Exists(string.IsNullOrWhiteSpace(vm.DraftPcvrRoot) ? pcvrDefault : vm.DraftPcvrRoot), "Default"),
+                    false, v => vm.DraftPcvrRoot = v));
+                tabContent.Children.Add(MakeToolPathRow("Standalone Files Folder", vm.DraftStandaloneRoot,
+                    new ResolvedToolPath(standaloneDefault, string.IsNullOrWhiteSpace(vm.DraftStandaloneRoot) ? ToolPathSource.AutoManaged : ToolPathSource.Custom, Directory.Exists(string.IsNullOrWhiteSpace(vm.DraftStandaloneRoot) ? standaloneDefault : vm.DraftStandaloneRoot), "Default"),
+                    false, v => vm.DraftStandaloneRoot = v));
+                tabContent.Children.Add(Copy("Separate folders for PCVR (app, data, user) and Standalone headset (source, build, apks). Changing a folder points the Launcher to the new location without moving existing files.", "dim"));
+            }
+            else
             {
                 tabContent.Children.Add(MakeToolPathRow("Source Repository", draft.Repository,
                     new ResolvedToolPath(draft.Repository, ToolPathSource.Custom, Directory.Exists(draft.Repository), "Repository"),
@@ -813,6 +867,8 @@ public sealed partial class LauncherWindow
                 var quickFolders = HStack(8,
                     MakeButton("Open Install Folder", () => OpenLocalFolder(profile.InstallRoot)),
                     MakeButton("Open Logs Folder", () => OpenLocalFolder(logsDirectory)));
+                if (profile.EffectivePcvrRoot is { } pcvrRoot)
+                    quickFolders.Children.Add(MakeButton("Open PCVR Folder", () => OpenLocalFolder(pcvrRoot)));
                 if (profile.PortablePcvrPaths is { } ip)
                 {
                     quickFolders.Children.Add(MakeButton("Open PCVR Saves", () => OpenLocalFolder(Paths.Child(ip.User, "userfiles"))));

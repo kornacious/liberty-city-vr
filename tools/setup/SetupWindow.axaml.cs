@@ -196,11 +196,56 @@ public sealed partial class SetupWindow : Window, IDisposable
         var validationText = Copy(vm.DestinationError ?? "", "status");
         validationText.IsVisible = vm.DestinationError is not null;
 
+        var pcvrBox = new TextBox
+        {
+            Text = vm.PcvrRoot,
+            PlaceholderText = $"Default: {vm.DefaultPcvrRoot}"
+        };
+        var pcvrBrowseBtn = new Button { Content = "Browse…" };
+        var pcvrResetBtn = new Button { Content = "Default", IsVisible = !string.IsNullOrWhiteSpace(vm.PcvrRoot) };
+        var pcvrRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+        pcvrRow.Children.Add(pcvrBox);
+        Grid.SetColumn(pcvrBrowseBtn, 1);
+        pcvrRow.Children.Add(pcvrBrowseBtn);
+        Grid.SetColumn(pcvrResetBtn, 2);
+        pcvrRow.Children.Add(pcvrResetBtn);
+        var pcvrValidationText = Copy(vm.PcvrRootError ?? "", "status");
+        pcvrValidationText.IsVisible = vm.PcvrRootError is not null;
+
+        var standaloneBox = new TextBox
+        {
+            Text = vm.StandaloneRoot,
+            PlaceholderText = $"Default: {vm.DefaultStandaloneRoot}"
+        };
+        var standaloneBrowseBtn = new Button { Content = "Browse…" };
+        var standaloneResetBtn = new Button { Content = "Default", IsVisible = !string.IsNullOrWhiteSpace(vm.StandaloneRoot) };
+        var standaloneRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+        standaloneRow.Children.Add(standaloneBox);
+        Grid.SetColumn(standaloneBrowseBtn, 1);
+        standaloneRow.Children.Add(standaloneBrowseBtn);
+        Grid.SetColumn(standaloneResetBtn, 2);
+        standaloneRow.Children.Add(standaloneResetBtn);
+        var standaloneValidationText = Copy(vm.StandaloneRootError ?? "", "status");
+        standaloneValidationText.IsVisible = vm.StandaloneRootError is not null;
+
+        void RefreshValidation()
+        {
+            validationText.Text = vm.DestinationError ?? "";
+            validationText.IsVisible = vm.DestinationError is not null;
+            pcvrBox.PlaceholderText = $"Default: {vm.DefaultPcvrRoot}";
+            pcvrValidationText.Text = vm.PcvrRootError ?? "";
+            pcvrValidationText.IsVisible = vm.PcvrRootError is not null;
+            pcvrResetBtn.IsVisible = !string.IsNullOrWhiteSpace(vm.PcvrRoot);
+            standaloneBox.PlaceholderText = $"Default: {vm.DefaultStandaloneRoot}";
+            standaloneValidationText.Text = vm.StandaloneRootError ?? "";
+            standaloneValidationText.IsVisible = vm.StandaloneRootError is not null;
+            standaloneResetBtn.IsVisible = !string.IsNullOrWhiteSpace(vm.StandaloneRoot);
+        }
+
         pathBox.TextChanged += (_, _) =>
         {
             vm.InstallRoot = pathBox.Text ?? "";
-            validationText.Text = vm.DestinationError ?? "";
-            validationText.IsVisible = vm.DestinationError is not null;
+            RefreshValidation();
         };
         browseBtn.Click += async (_, _) =>
         {
@@ -209,11 +254,59 @@ public sealed partial class SetupWindow : Window, IDisposable
                 pathBox.Text = picked;
         };
 
+        pcvrBox.TextChanged += (_, _) =>
+        {
+            vm.PcvrRoot = pcvrBox.Text ?? "";
+            RefreshValidation();
+        };
+        pcvrBrowseBtn.Click += async (_, _) =>
+        {
+            var picked = await PickFolderAsync("Choose PCVR files folder (app, data, user)");
+            if (!string.IsNullOrWhiteSpace(picked))
+                pcvrBox.Text = picked;
+        };
+        pcvrResetBtn.Click += (_, _) => pcvrBox.Text = "";
+
+        standaloneBox.TextChanged += (_, _) =>
+        {
+            vm.StandaloneRoot = standaloneBox.Text ?? "";
+            RefreshValidation();
+        };
+        standaloneBrowseBtn.Click += async (_, _) =>
+        {
+            var picked = await PickFolderAsync("Choose Standalone headset files folder");
+            if (!string.IsNullOrWhiteSpace(picked))
+                standaloneBox.Text = picked;
+        };
+        standaloneResetBtn.Click += (_, _) => standaloneBox.Text = "";
+
         Page.Children.Add(Card(
-            Copy("Install location", "label"),
-            Copy("Creates launcher/, tools/, pcvr/, and standalone/ cleanly inside this folder.", "caption"),
+            Copy("Launcher install location", "label"),
+            Copy("Installs launcher/ and tools/ here. Leave the target folders below blank to store pcvr/ and standalone/ inside this folder as well.", "caption"),
             pathRow,
             validationText));
+
+        var customPathsPanel = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                Copy("PCVR files folder (app, data, user)", "label"),
+                pcvrRow,
+                pcvrValidationText,
+                Copy("Standalone headset files folder (source, build, apks)", "label"),
+                standaloneRow,
+                standaloneValidationText
+            }
+        };
+        var customPathsExpander = new Expander
+        {
+            Header = "Separate PCVR & Standalone storage folders (optional)",
+            IsExpanded = !string.IsNullOrWhiteSpace(vm.PcvrRoot) || !string.IsNullOrWhiteSpace(vm.StandaloneRoot),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = customPathsPanel
+        };
+        Page.Children.Add(Card(customPathsExpander));
 
         var shortcutCb = new CheckBox
         {

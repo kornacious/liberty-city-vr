@@ -719,4 +719,79 @@ public sealed class LauncherViewModelTests
 
         XAssert.Null(BuildCompletionFeedback.ResolveLinuxNotificationCommand(_ => null, "Title", "Body", succeeded: true));
     }
+
+    [Fact]
+    public void InstalledLauncherUpdatesSeparatePcvrAndStandaloneRootsInSettings()
+    {
+        var root = CreateTempRoot("installed-separate-roots");
+        try
+        {
+            var installRoot = Path.Combine(root, "LauncherDir");
+            var launcherDir = Path.Combine(installRoot, "launcher");
+            var customPcvr = Path.Combine(root, "MyPcvr");
+            var customStandalone = Path.Combine(root, "MyStandalone");
+            var retailPc = Path.Combine(root, "GTA3Retail");
+            Directory.CreateDirectory(launcherDir);
+            Directory.CreateDirectory(retailPc);
+
+            var desktopTarget = PcvrWorkflow.HostTarget;
+            LauncherProfiles.Write(Path.Combine(launcherDir, LauncherProfile.FileName), new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.Installed),
+                InstallRoot = "..",
+                Target = desktopTarget.ToString(),
+                InitialTarget = desktopTarget.ToString(),
+                Workplace = "../tools",
+                InstalledTag = "launcher-v1.1.0",
+                ToolsDirectory = "../tools/bundled",
+                PortFilesDirectory = "port-files"
+            });
+
+            var resolved = LauncherProfiles.Load(launcherDir);
+            var vm = new LauncherViewModel(resolvedProfile: resolved, baseDirectory: launcherDir);
+            XAssert.Equal("", vm.DraftPcvrRoot);
+            XAssert.Equal("", vm.DraftStandaloneRoot);
+
+            // Reject overlapping PCVR & Standalone roots
+            vm.DraftPcvrRoot = customPcvr;
+            vm.DraftStandaloneRoot = customPcvr;
+            XAssert.False(vm.SaveSettingsFromDraft());
+
+            // Reject overlap with retail GameDirectory
+            vm.Draft.GameDirectory = retailPc;
+            vm.DraftPcvrRoot = retailPc;
+            vm.DraftStandaloneRoot = customStandalone;
+            XAssert.False(vm.SaveSettingsFromDraft());
+
+            // Save distinct custom roots
+            vm.DraftPcvrRoot = customPcvr;
+            vm.DraftStandaloneRoot = customStandalone;
+            XAssert.True(vm.SaveSettingsFromDraft());
+
+            XAssert.Equal(Path.Combine(customPcvr, "app"), vm.Profile.PortablePcvrPaths!.Install);
+            XAssert.Equal(Path.Combine(customPcvr, "data"), vm.Profile.PortablePcvrPaths!.Data);
+            XAssert.Equal(Path.Combine(customPcvr, "user"), vm.Profile.PortablePcvrPaths!.User);
+            XAssert.Equal(Path.Combine(customStandalone, "source"), vm.Profile.StandalonePaths!.SourceDirectory);
+            var expectedAppSetting = desktopTarget == GameTarget.LinuxPcvr
+                ? vm.Settings.LinuxPcvrInstallDirectory
+                : vm.Settings.PcvrInstallDirectory;
+            XAssert.Equal(Path.Combine(customPcvr, "app"), expectedAppSetting);
+
+            // Reload from disk to confirm persistence in launcher-profile.json
+            var reloaded = LauncherProfiles.Load(launcherDir);
+            XAssert.Equal(Path.GetFullPath(customPcvr), reloaded.EffectivePcvrRoot);
+            XAssert.Equal(Path.GetFullPath(customStandalone), reloaded.EffectiveStandaloneRoot);
+
+            // Clearing resets back to default <InstallRoot>/pcvr and <InstallRoot>/standalone
+            vm.DraftPcvrRoot = "";
+            vm.DraftStandaloneRoot = "";
+            XAssert.True(vm.SaveSettingsFromDraft());
+            XAssert.Equal(Path.Combine(installRoot, "pcvr", "app"), vm.Profile.PortablePcvrPaths!.Install);
+            XAssert.Equal(Path.Combine(installRoot, "standalone", "source"), vm.Profile.StandalonePaths!.SourceDirectory);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
 }

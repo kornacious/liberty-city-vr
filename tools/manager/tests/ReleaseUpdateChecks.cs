@@ -40,6 +40,13 @@ internal static class ReleaseUpdateChecks
             Check(ReleaseUpdateChecker.IsLauncherReleaseTag("launcher-v1.2.3"), "launcher-v1.2.3 meets launcher floor");
             Check(ReleaseUpdateChecker.IsLauncherNewer("launcher-v1.0.1", "launcher-v1.0.0"), "launcher patch bump is newer");
             Check(!ReleaseUpdateChecker.IsLauncherNewer("launcher-v1.0.0", "launcher-v1.0.0"), "equal launcher version is not newer");
+            Check(ReleaseUpdateChecker.IsLauncherOlder("launcher-v1.0.0", "launcher-v1.0.1"), "older launcher detected");
+            Check(!ReleaseUpdateChecker.IsLauncherOlder("launcher-v1.0.1", "launcher-v1.0.1"), "equal launcher is not older");
+            Check(ReleaseUpdateChecker.IsLauncherSameVersion("launcher-v1.0.1", "launcher-v1.0.1"), "same launcher version detected");
+            Check(!ReleaseUpdateChecker.IsLauncherSameVersion("launcher-v1.0.0", "launcher-v1.0.1"), "different launcher versions are not same");
+            Check(ReleaseUpdateChecker.CanInstallLauncherVersion("launcher-v1.0.2", "launcher-v1.0.1"), "upgrade launcher allowed");
+            Check(ReleaseUpdateChecker.CanInstallLauncherVersion("launcher-v1.0.1", "launcher-v1.0.1"), "same-version reinstall allowed");
+            Check(!ReleaseUpdateChecker.CanInstallLauncherVersion("launcher-v1.0.0", "launcher-v1.0.1"), "launcher rollback blocked");
             Check(ReleaseUpdateChecker.FormatLauncherTag("1.0.0") == "launcher-v1.0.0", "format launcher tag");
             Check(ReleaseUpdateChecker.FormatLauncherDisplayVersion("launcher-v1.0.0") == "v1.0.0", "format launcher display version");
 

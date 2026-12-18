@@ -26,11 +26,13 @@ public sealed record BuildPreflightResult(
 /// </summary>
 public sealed class LauncherViewModel : ObservableObject
 {
-    private readonly ResolvedLauncherProfile profile;
+    private ResolvedLauncherProfile profile;
     private readonly SettingsStore store;
     private readonly string logsDirectory;
     private ManagerSettings settings;
     private ManagerSettings draft;
+    private string draftPcvrRoot = "";
+    private string draftStandaloneRoot = "";
 
     private IReadOnlyList<PortableReleaseOption> portableReleases = [];
     private IReadOnlyList<LauncherReleaseOption> launcherReleases = [];
@@ -164,6 +166,11 @@ public sealed class LauncherViewModel : ObservableObject
         }
 
         draft = settings with { Actions = new(settings.Actions) };
+        if (IsInstalled && !string.IsNullOrWhiteSpace(profile.InstallRoot))
+        {
+            draftPcvrRoot = LauncherProfiles.FormatStoredInstalledRoot(profile.PcvrRoot, profile.InstallRoot, "pcvr") ?? "";
+            draftStandaloneRoot = LauncherProfiles.FormatStoredInstalledRoot(profile.StandaloneRoot, profile.InstallRoot, "standalone") ?? "";
+        }
 
         if (IsPcvrPortable)
         {
@@ -254,6 +261,24 @@ public sealed class LauncherViewModel : ObservableObject
         get => draft;
         set => SetProperty(ref draft, value);
     }
+
+    public string DraftPcvrRoot
+    {
+        get => draftPcvrRoot;
+        set => SetProperty(ref draftPcvrRoot, value ?? "");
+    }
+
+    public string DraftStandaloneRoot
+    {
+        get => draftStandaloneRoot;
+        set => SetProperty(ref draftStandaloneRoot, value ?? "");
+    }
+
+    public string DefaultInstalledPcvrRoot =>
+        !string.IsNullOrWhiteSpace(profile.InstallRoot) ? Paths.Child(profile.InstallRoot, "pcvr") : "";
+
+    public string DefaultInstalledStandaloneRoot =>
+        !string.IsNullOrWhiteSpace(profile.InstallRoot) ? Paths.Child(profile.InstallRoot, "standalone") : "";
 
     public bool IsFullMode => profile.IsFull;
     public bool IsInstalled => profile.IsInstalled;
@@ -1110,6 +1135,8 @@ public sealed class LauncherViewModel : ObservableObject
     {
         try
         {
+            if (IsInstalled && !string.IsNullOrWhiteSpace(profile.InstallRoot))
+                ApplyDraftInstalledStorageRoots();
             ApplyProfileOverridesToSettings(draft);
             draft.Validate(requireRepository: !IsReleaseManaged);
             store.Save(draft, requireRepository: !IsReleaseManaged);
@@ -1123,5 +1150,76 @@ public sealed class LauncherViewModel : ObservableObject
             Activity.ShowNotice("Settings Validation Error", ex.Message, isError: true);
             return false;
         }
+    }
+
+    private void ApplyDraftInstalledStorageRoots()
+    {
+        var installRoot = profile.InstallRoot!;
+        var pcvrErr = SlimSetupInstaller.ValidateTargetRoot(
+            draftPcvrRoot, installRoot, draftStandaloneRoot, "PCVR files folder", "pcvr", "standalone");
+        if (pcvrErr is not null) throw new InvalidDataException(pcvrErr);
+
+        var standaloneErr = SlimSetupInstaller.ValidateTargetRoot(
+            draftStandaloneRoot, installRoot, draftPcvrRoot, "Standalone files folder", "standalone", "pcvr");
+        if (standaloneErr is not null) throw new InvalidDataException(standaloneErr);
+
+        var storedPcvr = LauncherProfiles.FormatStoredInstalledRoot(draftPcvrRoot, installRoot, "pcvr");
+        var storedStandalone = LauncherProfiles.FormatStoredInstalledRoot(draftStandaloneRoot, installRoot, "standalone");
+        var effectivePcvr = storedPcvr ?? Paths.Child(installRoot, "pcvr");
+        var effectiveStandalone = storedStandalone ?? Paths.Child(installRoot, "standalone");
+
+        foreach (var (rootPath, label) in new[] { (effectivePcvr, "PCVR files folder"), (effectiveStandalone, "Standalone files folder") })
+        {
+            foreach (var asset in new[] { draft.GameDirectory, draft.XboxIsoPath }.Where(p => !string.IsNullOrWhiteSpace(p)))
+            {
+                var fullAsset = Path.GetFullPath(asset.Trim());
+                if (Paths.Within(rootPath, fullAsset) || Paths.Within(fullAsset, rootPath))
+                    throw new InvalidDataException($"{label} cannot overlap your GTA III PC folder or Xbox ISO path.");
+            }
+        }
+
+        var changed = !string.Equals(effectivePcvr, profile.EffectivePcvrRoot, Paths.Comparison) ||
+                      !string.Equals(effectiveStandalone, profile.EffectiveStandaloneRoot, Paths.Comparison);
+        if (changed)
+        {
+            var profilePath = profile.ProfilePath ?? Paths.Child(profile.BaseDirectory, LauncherProfile.FileName);
+            var existingRaw = File.Exists(profilePath)
+                ? System.Text.Json.JsonSerializer.Deserialize<LauncherProfile>(
+                    File.ReadAllText(profilePath),
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                : null;
+            var updatedRaw = (existingRaw ?? new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.Installed),
+                InstallRoot = "..",
+                Target = profile.DesktopTarget.ToString(),
+                InitialTarget = profile.InitialTarget,
+                Workplace = "../tools",
+                InstalledTag = profile.InstalledTag,
+                ToolsDirectory = "../tools/bundled",
+                PortFilesDirectory = "port-files"
+            }) with
+            {
+                PcvrRoot = storedPcvr,
+                StandaloneRoot = storedStandalone
+            };
+            LauncherProfiles.Write(profilePath, updatedRaw);
+
+            profile = profile with
+            {
+                ProfilePath = profilePath,
+                PcvrRoot = effectivePcvr,
+                StandaloneRoot = effectiveStandalone
+            };
+            OnPropertyChanged(nameof(Profile));
+            OnPropertyChanged(nameof(HasPcvrInstallation));
+            OnPropertyChanged(nameof(EffectiveStandaloneSourceDirectory));
+            OnPropertyChanged(nameof(HasSourceKit));
+            OnPropertyChanged(nameof(InstalledPcvrGameTag));
+            OnPropertyChanged(nameof(InstalledStandaloneSourceTag));
+        }
+
+        DraftPcvrRoot = storedPcvr ?? "";
+        DraftStandaloneRoot = storedStandalone ?? "";
     }
 }

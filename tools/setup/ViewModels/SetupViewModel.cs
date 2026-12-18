@@ -22,6 +22,8 @@ public sealed class SetupViewModel : ObservableObject
     private readonly string versionTag;
     private SlimSetupVariant variant = SlimSetupVariant.Pcvr;
     private string installRoot;
+    private string pcvrRoot = "";
+    private string standaloneRoot = "";
     private bool createDesktopShortcut = true;
     private bool launchAfterInstall = true;
     private SetupPageState pageState = SetupPageState.Configure;
@@ -74,9 +76,58 @@ public sealed class SetupViewModel : ObservableObject
         {
             if (!SetProperty(ref installRoot, value)) return;
             OnPropertyChanged(nameof(DestinationError));
+            OnPropertyChanged(nameof(PcvrRootError));
+            OnPropertyChanged(nameof(StandaloneRootError));
+            OnPropertyChanged(nameof(DefaultPcvrRoot));
+            OnPropertyChanged(nameof(DefaultStandaloneRoot));
             OnPropertyChanged(nameof(CanInstall));
             OnPropertyChanged(nameof(Selection));
             OnPropertyChanged(nameof(PrimaryButtonEnabled));
+        }
+    }
+
+    public string PcvrRoot
+    {
+        get => pcvrRoot;
+        set
+        {
+            if (!SetProperty(ref pcvrRoot, value)) return;
+            OnPropertyChanged(nameof(PcvrRootError));
+            OnPropertyChanged(nameof(StandaloneRootError));
+            OnPropertyChanged(nameof(CanInstall));
+            OnPropertyChanged(nameof(Selection));
+            OnPropertyChanged(nameof(PrimaryButtonEnabled));
+        }
+    }
+
+    public string StandaloneRoot
+    {
+        get => standaloneRoot;
+        set
+        {
+            if (!SetProperty(ref standaloneRoot, value)) return;
+            OnPropertyChanged(nameof(StandaloneRootError));
+            OnPropertyChanged(nameof(PcvrRootError));
+            OnPropertyChanged(nameof(CanInstall));
+            OnPropertyChanged(nameof(Selection));
+            OnPropertyChanged(nameof(PrimaryButtonEnabled));
+        }
+    }
+
+    public string DefaultPcvrRoot => BuildDefaultSubfolder(installRoot, "pcvr");
+    public string DefaultStandaloneRoot => BuildDefaultSubfolder(installRoot, "standalone");
+
+    private static string BuildDefaultSubfolder(string root, string child)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+            return child;
+        try
+        {
+            return Path.Combine(Path.TrimEndingDirectorySeparator(root.Trim()), child);
+        }
+        catch (ArgumentException)
+        {
+            return child;
         }
     }
 
@@ -149,13 +200,20 @@ public sealed class SetupViewModel : ObservableObject
     }
 
     public string? DestinationError => SlimSetupInstaller.ValidateDestination(installRoot);
-    public bool CanInstall => pageState == SetupPageState.Configure && DestinationError is null;
+    public string? PcvrRootError => SlimSetupInstaller.ValidateTargetRoot(
+        pcvrRoot, installRoot, standaloneRoot, "PCVR files folder", "pcvr", "standalone");
+    public string? StandaloneRootError => SlimSetupInstaller.ValidateTargetRoot(
+        standaloneRoot, installRoot, pcvrRoot, "Standalone files folder", "standalone", "pcvr");
+    public bool CanInstall => pageState == SetupPageState.Configure &&
+        DestinationError is null && PcvrRootError is null && StandaloneRootError is null;
 
     public SlimSetupSelection Selection => new(
         Variant: variant,
         InstallRoot: installRoot.Trim(),
         CreateDesktopShortcut: createDesktopShortcut,
-        LaunchAfterInstall: launchAfterInstall);
+        LaunchAfterInstall: launchAfterInstall,
+        PcvrRoot: string.IsNullOrWhiteSpace(pcvrRoot) ? null : pcvrRoot.Trim(),
+        StandaloneRoot: string.IsNullOrWhiteSpace(standaloneRoot) ? null : standaloneRoot.Trim());
 
     public string PrimaryButtonText => pageState switch
     {

@@ -479,4 +479,289 @@ public sealed class SetupViewModelTests
             TestCleanup.DeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void SlimSetupSupportsSeparatePcvrAndStandaloneRootsAndValidatesOverlaps()
+    {
+        var root = CreateTempRoot("slim-separate-roots");
+        try
+        {
+            var payloadDir = Path.Combine(root, "payload-source");
+            var payloadLauncher = Path.Combine(payloadDir, "payload", "launcher");
+            Directory.CreateDirectory(payloadLauncher);
+            File.WriteAllText(Path.Combine(payloadLauncher, "LibertyVRLauncher.exe"), "fake-launcher");
+
+            var installDir = Path.Combine(root, "LauncherOnly");
+            var pcvrDir = Path.Combine(root, "SeparatePcvr");
+            var standaloneDir = Path.Combine(root, "SeparateStandalone");
+
+            var vm = new SetupViewModel(baseDirectory: payloadDir, isWindowsHost: true, versionTag: "1.1.0")
+            {
+                InstallRoot = installDir
+            };
+            XAssert.True(vm.CanInstall);
+
+            // Relative path rejected
+            vm.PcvrRoot = "relative/pcvr";
+            XAssert.NotNull(vm.PcvrRootError);
+            XAssert.False(vm.CanInstall);
+
+            // Overlapping launcher/ rejected
+            vm.PcvrRoot = Path.Combine(installDir, "launcher", "sub");
+            XAssert.NotNull(vm.PcvrRootError);
+
+            // Containing installRoot rejected
+            vm.PcvrRoot = root;
+            XAssert.NotNull(vm.PcvrRootError);
+
+            // Overlapping PCVR & Standalone rejected
+            vm.PcvrRoot = pcvrDir;
+            vm.StandaloneRoot = Path.Combine(pcvrDir, "nested");
+            XAssert.NotNull(vm.StandaloneRootError);
+            XAssert.False(vm.CanInstall);
+
+            // Distinct absolute paths accepted
+            vm.StandaloneRoot = standaloneDir;
+            XAssert.Null(vm.PcvrRootError);
+            XAssert.Null(vm.StandaloneRootError);
+            XAssert.True(vm.CanInstall);
+
+            var result = SlimSetupInstaller.Install(
+                vm.Selection with { CreateDesktopShortcut = false, LaunchAfterInstall = false },
+                payloadSourceDir: payloadDir,
+                desktopTargetOverride: GameTarget.WindowsPcvr,
+                versionTagOverride: "launcher-v1.1.0");
+            XAssert.True(result.Succeeded, result.Message);
+
+            var profile = LauncherProfiles.Load(Path.Combine(installDir, "launcher"));
+            XAssert.True(profile.IsInstalled);
+            XAssert.Equal(Path.GetFullPath(pcvrDir), profile.EffectivePcvrRoot);
+            XAssert.Equal(Path.GetFullPath(standaloneDir), profile.EffectiveStandaloneRoot);
+            XAssert.Equal(Path.Combine(pcvrDir, "app"), profile.PortablePcvrPaths!.Install);
+            XAssert.Equal(Path.Combine(pcvrDir, "data"), profile.PortablePcvrPaths!.Data);
+            XAssert.Equal(Path.Combine(pcvrDir, "user"), profile.PortablePcvrPaths!.User);
+            XAssert.Equal(Path.Combine(standaloneDir, "source"), profile.StandalonePaths!.SourceDirectory);
+            XAssert.Equal(Path.Combine(standaloneDir, "apks"), profile.StandalonePaths!.ApksDirectory);
+
+            var isolatedSettings = new SettingsStore(Path.Combine(installDir, "launcher", "config")).Load();
+            XAssert.Equal(Path.Combine(pcvrDir, "app"), isolatedSettings.PcvrInstallDirectory);
+            XAssert.Equal(Path.Combine(pcvrDir, "data"), isolatedSettings.PcvrDataDirectory);
+            XAssert.Equal(Path.Combine(pcvrDir, "user"), isolatedSettings.PcvrUserDirectory);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task DecoupledLauncherAndPcvrUpdatesPreserveCustomStorageRoots()
+    {
+        var root = CreateTempRoot("custom-roots-updates");
+        try
+        {
+            using var log = new PrivateLog();
+            var runner = new CommandRunner(log);
+            var target = GameTarget.WindowsPcvr;
+            var installRoot = Path.Combine(root, "LauncherDir");
+            var customPcvr = Path.Combine(root, "GameDrivePcvr");
+            var customStandalone = Path.Combine(root, "BuildDriveStandalone");
+            var liveLauncher = Path.Combine(installRoot, "launcher");
+            var liveApp = Path.Combine(customPcvr, "app");
+            var liveData = Path.Combine(customPcvr, "data");
+            var liveUser = Path.Combine(customPcvr, "user");
+            Directory.CreateDirectory(liveLauncher);
+            Directory.CreateDirectory(liveApp);
+            Directory.CreateDirectory(liveData);
+            Directory.CreateDirectory(liveUser);
+
+            File.WriteAllText(Path.Combine(liveLauncher, "LibertyVRLauncher.exe"), "launcher-v1.0.0");
+            LauncherProfiles.Write(Path.Combine(liveLauncher, LauncherProfile.FileName), new LauncherProfile
+            {
+                Mode = nameof(LauncherMode.Installed),
+                InstallRoot = "..",
+                Target = target.ToString(),
+                InitialTarget = target.ToString(),
+                Workplace = "../tools",
+                InstalledTag = "launcher-v1.0.0",
+                ToolsDirectory = "../tools/bundled",
+                PortFilesDirectory = "port-files",
+                PcvrRoot = customPcvr,
+                StandaloneRoot = customStandalone
+            });
+
+            void SeedAppDir(string dir, string marker)
+            {
+                Directory.CreateDirectory(Path.Combine(dir, "openxr-notices"));
+                File.WriteAllText(Path.Combine(dir, "libertyvr-game.exe"), marker);
+                File.WriteAllText(Path.Combine(dir, "openxr_loader.dll"), "oxr");
+                File.WriteAllText(Path.Combine(dir, "openxr-notices", "LICENSE"), "lic");
+                File.WriteAllText(Path.Combine(dir, "openxr-notices", "JsonCpp-LICENSE"), "lic");
+                File.WriteAllText(Path.Combine(dir, "IMGUI_LICENSE.txt"), "lic");
+                File.WriteAllText(Path.Combine(dir, "LIBRW_LICENSE.txt"), "lic");
+                File.WriteAllText(Path.Combine(dir, "libertyvr-engine-classic.dll"), "classic-" + marker);
+                File.WriteAllText(Path.Combine(dir, "libertyvr-engine-upstate.dll"), "upstate-" + marker);
+                File.WriteAllText(Path.Combine(dir, PcvrMods.Capabilities), "portable-engine/1\nupstate-liberty/1\n");
+                File.WriteAllText(Path.Combine(dir, ".portable-pcvr"), target.ToString());
+            }
+            SeedAppDir(liveApp, "engine-v0.9.14");
+
+            var fakeRepo = Path.Combine(root, "fake-repo");
+            Directory.CreateDirectory(Path.Combine(fakeRepo, "overlay", "gamefiles"));
+            File.WriteAllText(Path.Combine(fakeRepo, "LICENSE"), "MIT");
+            File.WriteAllText(Path.Combine(fakeRepo, "overlay", "VERSION"), "VERSION_NAME=0.9.15\nVERSION_CODE=915\nMIN_LAUNCHER_VERSION=1.0.1\n");
+            File.WriteAllText(Path.Combine(fakeRepo, "overlay", "gamefiles", "hud.txt"), "new-port");
+
+            var newLauncherRuntime = Path.Combine(root, "new-launcher-rt");
+            var newTools = Path.Combine(root, "new-tools");
+            Directory.CreateDirectory(newLauncherRuntime);
+            Directory.CreateDirectory(newTools);
+            File.WriteAllText(Path.Combine(newLauncherRuntime, "LibertyVRLauncher.exe"), "launcher-v1.0.1");
+
+            var launcherPkg = await PcvrPortableUpdater.PackageLauncherReleaseArchive(
+                newLauncherRuntime, newTools, fakeRepo, "launcher-v1.0.1", "abcdef1234567",
+                target, Path.Combine(root, "out-l"), Path.Combine(root, "stage-l"), runner, log, CancellationToken.None);
+
+            await PcvrPortableUpdater.ApplyLauncherUpdateFromArchiveAsync(
+                installRoot, target, launcherPkg.ArchivePath, launcherPkg.Sha256Path, "launcher-v1.0.1",
+                runner, log, CancellationToken.None, applyLauncherImmediately: true);
+
+            var afterLauncherUpdate = LauncherProfiles.Load(liveLauncher);
+            XAssert.Equal(Path.GetFullPath(customPcvr), afterLauncherUpdate.EffectivePcvrRoot);
+            XAssert.Equal(Path.GetFullPath(customStandalone), afterLauncherUpdate.EffectiveStandaloneRoot);
+
+            // Rollback from launcher-v1.0.1 to launcher-v1.0.0 must be blocked
+            var oldLauncherPkg = await PcvrPortableUpdater.PackageLauncherReleaseArchive(
+                newLauncherRuntime, newTools, fakeRepo, "launcher-v1.0.0", "abcdef1234567",
+                target, Path.Combine(root, "out-l-old"), Path.Combine(root, "stage-l-old"), runner, log, CancellationToken.None);
+            var rollbackErr = await XAssert.ThrowsAsync<InvalidDataException>(() =>
+                PcvrPortableUpdater.ApplyLauncherUpdateFromArchiveAsync(
+                    installRoot, target, oldLauncherPkg.ArchivePath, oldLauncherPkg.Sha256Path, "launcher-v1.0.0",
+                    runner, log, CancellationToken.None, applyLauncherImmediately: true));
+            XAssert.Contains("Rolling back the Launcher", rollbackErr.Message, StringComparison.Ordinal);
+
+            // Same-version reinstall/repair (launcher-v1.0.1 -> launcher-v1.0.1) must succeed and repair corrupted binaries
+            File.WriteAllText(Path.Combine(liveLauncher, "LibertyVRLauncher.exe"), "corrupted-binary");
+            await PcvrPortableUpdater.ApplyLauncherUpdateFromArchiveAsync(
+                installRoot, target, launcherPkg.ArchivePath, launcherPkg.Sha256Path, "launcher-v1.0.1",
+                runner, log, CancellationToken.None, applyLauncherImmediately: true);
+            XAssert.Equal("launcher-v1.0.1", File.ReadAllText(Path.Combine(liveLauncher, "LibertyVRLauncher.exe")));
+            var afterReinstall = LauncherProfiles.Load(liveLauncher);
+            XAssert.Equal(Path.GetFullPath(customPcvr), afterReinstall.EffectivePcvrRoot);
+            XAssert.Equal(Path.GetFullPath(customStandalone), afterReinstall.EffectiveStandaloneRoot);
+
+            var newAppDir = Path.Combine(root, "new-app");
+            SeedAppDir(newAppDir, "engine-v0.9.15");
+            var gamePkg = await PcvrPortableUpdater.PackagePcvrReleaseArchive(
+                newAppDir, null, null, fakeRepo, null, "v0.9.15", "abcdef1234567",
+                target, Path.Combine(root, "out-g"), Path.Combine(root, "stage-g"), runner, log, CancellationToken.None);
+
+            var gameApplied = await PcvrPortableUpdater.ApplyUpdateFromArchiveAsync(
+                installRoot, target, gamePkg.ArchivePath, gamePkg.Sha256Path, "v0.9.15",
+                runner, log, CancellationToken.None, applyLauncherImmediately: true, isInstalledLayout: true);
+            XAssert.True(gameApplied.AppUpdated);
+            XAssert.Equal("engine-v0.9.15", File.ReadAllText(Path.Combine(liveApp, "libertyvr-game.exe")));
+            XAssert.False(Directory.Exists(Path.Combine(installRoot, "pcvr")));
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task LocalLauncherCacheSupportsOfflineRepairPrunesOnUpgradeAndFallsBackWhenCorrupted()
+    {
+        var root = CreateTempRoot("launcher-local-cache");
+        try
+        {
+            using var log = new PrivateLog();
+            var runner = new CommandRunner(log);
+            var target = GameTarget.WindowsPcvr;
+
+            // Build a Setup payload/launcher.zip for launcher-v1.1.0
+            var payloadRoot = Path.Combine(root, "setup-source");
+            var payloadDir = Path.Combine(payloadRoot, "payload");
+            var stagedLauncher = Path.Combine(root, "staged-launcher-1.1.0");
+            Directory.CreateDirectory(payloadDir);
+            Directory.CreateDirectory(stagedLauncher);
+            File.WriteAllText(Path.Combine(stagedLauncher, "LibertyVRLauncher.exe"), "clean-launcher-v1.1.0");
+            ZipFile.CreateFromDirectory(stagedLauncher, Path.Combine(payloadDir, "launcher.zip"));
+
+            var installRoot = Path.Combine(root, "Install");
+            var setupResult = SlimSetupInstaller.Install(
+                new SlimSetupSelection(SlimSetupVariant.Pcvr, installRoot, CreateDesktopShortcut: false, LaunchAfterInstall: false),
+                payloadSourceDir: payloadRoot,
+                desktopTargetOverride: target,
+                versionTagOverride: "launcher-v1.1.0");
+            XAssert.True(setupResult.Succeeded, setupResult.Message);
+
+            // Verify Setup cached the payload zip + .sha256 in tools/cache/launcher/
+            var cached = PcvrPortableUpdater.TryFindCachedLauncherArchive(installRoot, "launcher-v1.1.0", target);
+            XAssert.NotNull(cached);
+            XAssert.True(File.Exists(cached!.Value.ArchivePath));
+            XAssert.True(File.Exists(cached!.Value.Sha256Path));
+
+            // Corrupt the live launcher binary and repair offline (no ArchiveUrl/Sha256Url) using the local cache
+            var liveLauncher = Path.Combine(installRoot, "launcher");
+            var liveExe = Path.Combine(liveLauncher, "LibertyVRLauncher.exe");
+            File.WriteAllText(liveExe, "corrupted-exe");
+
+            var profile = LauncherProfiles.Load(liveLauncher);
+            var offlineRelease = new LauncherReleaseOption(
+                Tag: "launcher-v1.1.0",
+                DisplayVersion: "v1.1.0",
+                Title: "Launcher v1.1.0",
+                ReleaseUrl: ReleaseUpdateChecker.AllReleasesUrl,
+                ArchiveName: ReleaseInstallers.LauncherArchiveName("launcher-v1.1.0", target),
+                ArchiveUrl: null,
+                Sha256Url: null,
+                SetupUrl: null,
+                IsNewer: false);
+
+            await PcvrPortableUpdater.DownloadAndApplyLauncherUpdateAsync(
+                profile, offlineRelease, runner, log, CancellationToken.None, applyLauncherImmediately: true);
+            XAssert.Equal("clean-launcher-v1.1.0", File.ReadAllText(liveExe));
+
+            // Corrupt the cached archive -> must delete bad cache and attempt GitHub Releases fallback
+            File.WriteAllText(cached.Value.ArchivePath, "tampered-zip-bytes");
+            await XAssert.ThrowsAsync<IOException>(() =>
+                PcvrPortableUpdater.DownloadAndApplyLauncherUpdateAsync(
+                    profile, offlineRelease, runner, log, CancellationToken.None, applyLauncherImmediately: true));
+            XAssert.Null(PcvrPortableUpdater.TryFindCachedLauncherArchive(installRoot, "launcher-v1.1.0", target));
+
+            // Upgrade to launcher-v1.2.0 -> caches v1.2.0 and prunes any older cached files
+            var fakeRepo = Path.Combine(root, "fake-repo");
+            Directory.CreateDirectory(fakeRepo);
+            File.WriteAllText(Path.Combine(fakeRepo, "LICENSE"), "MIT");
+            var newRt = Path.Combine(root, "rt-1.2.0");
+            var newTools = Path.Combine(root, "tools-1.2.0");
+            Directory.CreateDirectory(newRt);
+            Directory.CreateDirectory(newTools);
+            File.WriteAllText(Path.Combine(newRt, "LibertyVRLauncher.exe"), "clean-launcher-v1.2.0");
+
+            // Seed a stale file in tools/cache/launcher/ to verify pruning
+            var cacheDir = PcvrPortableUpdater.LauncherCacheDirectory(installRoot);
+            Directory.CreateDirectory(cacheDir);
+            var staleFile = Path.Combine(cacheDir, "Liberty-City-VR-Launcher-v1.0.0-win-x64.zip");
+            File.WriteAllText(staleFile, "old");
+
+            var pkg12 = await PcvrPortableUpdater.PackageLauncherReleaseArchive(
+                newRt, newTools, fakeRepo, "launcher-v1.2.0", "abcdef1234567",
+                target, Path.Combine(root, "out-1.2"), Path.Combine(root, "stage-1.2"), runner, log, CancellationToken.None);
+
+            await PcvrPortableUpdater.ApplyLauncherUpdateFromArchiveAsync(
+                installRoot, target, pkg12.ArchivePath, pkg12.Sha256Path, "launcher-v1.2.0",
+                runner, log, CancellationToken.None, applyLauncherImmediately: true);
+
+            XAssert.False(File.Exists(staleFile));
+            var cached12 = PcvrPortableUpdater.TryFindCachedLauncherArchive(installRoot, "launcher-v1.2.0", target);
+            XAssert.NotNull(cached12);
+            ReleaseInstallers.VerifySha256File(cached12!.Value.ArchivePath, cached12!.Value.Sha256Path);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
 }

@@ -476,6 +476,7 @@ public static class PcvrPortableUpdater
                 if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean()) continue;
                 var tag = rel.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() : null;
                 if (string.IsNullOrWhiteSpace(tag) || !ReleaseUpdateChecker.IsLauncherReleaseTag(tag)) continue;
+                if (ReleaseUpdateChecker.IsLauncherOlder(tag, currentLauncherTag)) continue;
 
                 var displayVer = ReleaseUpdateChecker.FormatLauncherDisplayVersion(tag);
                 var title = rel.TryGetProperty("name", out var nameProp) && !string.IsNullOrWhiteSpace(nameProp.GetString())
@@ -529,6 +530,8 @@ public static class PcvrPortableUpdater
     /// <summary>
     /// Downloads and applies a decoupled Launcher self-update archive (launcher-v1.0.0+) to an Installed
     /// Launcher without modifying pcvr/, standalone/, launcher/config/, launcher/logs/, or launcher/port-files/.
+    /// For same-version reinstall/repair, checks &lt;InstallRoot&gt;/tools/cache/launcher/ first and falls back
+    /// to GitHub Releases if missing, corrupted, or invalid.
     /// </summary>
     public static async Task<PortableUpdateApplyResult> DownloadAndApplyLauncherUpdateAsync(
         ResolvedLauncherProfile profile,
@@ -542,10 +545,47 @@ public static class PcvrPortableUpdater
             throw new InvalidOperationException("Decoupled Launcher self-update is only available in Installed Launcher mode.");
         if (!ReleaseUpdateChecker.IsLauncherReleaseTag(release.Tag))
             throw new InvalidDataException($"Launcher release {release.Tag} is below the minimum supported Launcher tag ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}).");
+        var currentLauncherTag = profile.InstalledTag ?? LauncherProfiles.GetEmbeddedLauncherTag();
+        if (ReleaseUpdateChecker.IsLauncherOlder(release.Tag, currentLauncherTag))
+            throw new InvalidDataException($"Rolling back the Launcher from {ReleaseUpdateChecker.FormatLauncherDisplayVersion(currentLauncherTag)} to {ReleaseUpdateChecker.FormatLauncherDisplayVersion(release.Tag)} is not supported. Only upgrading to a newer version or reinstalling the current version is allowed.");
+
+        var installRoot = profile.InstallRoot;
+        var pcvrRoot = LauncherProfiles.FormatStoredInstalledRoot(profile.PcvrRoot, installRoot, "pcvr");
+        var standaloneRoot = LauncherProfiles.FormatStoredInstalledRoot(profile.StandaloneRoot, installRoot, "standalone");
+
+        // For same-version reinstall/repair, try the local cached archive first before hitting GitHub Releases.
+        if (ReleaseUpdateChecker.IsLauncherSameVersion(release.Tag, currentLauncherTag) &&
+            TryFindCachedLauncherArchive(installRoot, release.Tag, profile.DesktopTarget) is { } cached)
+        {
+            try
+            {
+                log.Write($"Verifying local cached Launcher archive {Path.GetFileName(cached.ArchivePath)}…");
+                ReleaseInstallers.VerifySha256File(cached.ArchivePath, cached.Sha256Path);
+                return await ApplyLauncherUpdateFromArchiveAsync(
+                    installRoot,
+                    profile.DesktopTarget,
+                    cached.ArchivePath,
+                    cached.Sha256Path,
+                    release.Tag,
+                    runner,
+                    log,
+                    token,
+                    applyLauncherImmediately,
+                    initialTarget: profile.InitialTarget,
+                    pcvrRoot: pcvrRoot,
+                    standaloneRoot: standaloneRoot,
+                    updateLocalCache: false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                log.Write($"Local cached Launcher archive could not be used ({ex.Message}); falling back to GitHub Releases…");
+                TryDeleteCachedArchive(cached.ArchivePath, cached.Sha256Path);
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(release.ArchiveUrl) || string.IsNullOrWhiteSpace(release.Sha256Url))
             throw new IOException($"Launcher release {release.DisplayVersion} does not publish a downloadable Launcher update archive with a .sha256 checksum. Download the Setup executable from GitHub Releases instead.");
 
-        var installRoot = profile.InstallRoot;
         var scratch = Paths.Child(installRoot, "tools/.launcher-update-download-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
         try
@@ -569,7 +609,10 @@ public static class PcvrPortableUpdater
                 log,
                 token,
                 applyLauncherImmediately,
-                initialTarget: profile.InitialTarget);
+                initialTarget: profile.InitialTarget,
+                pcvrRoot: pcvrRoot,
+                standaloneRoot: standaloneRoot,
+                updateLocalCache: true);
         }
         finally
         {
@@ -578,6 +621,91 @@ public static class PcvrPortableUpdater
                 try { Directory.Delete(scratch, recursive: true); } catch (IOException) { }
             }
         }
+    }
+
+    public static string LauncherCacheDirectory(string installRoot) =>
+        Paths.Child(installRoot, "tools/cache/launcher");
+
+    public static string SetupPayloadCacheArchiveName(string tag) =>
+        $"Liberty-City-VR-Launcher-{ReleaseUpdateChecker.FormatLauncherDisplayVersion(tag)}-setup-payload.zip";
+
+    public static (string ArchivePath, string Sha256Path)? TryFindCachedLauncherArchive(
+        string installRoot,
+        string tag,
+        GameTarget target)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot) || !ReleaseUpdateChecker.IsLauncherReleaseTag(tag))
+            return null;
+        var cacheDir = LauncherCacheDirectory(installRoot);
+        if (!Directory.Exists(cacheDir))
+            return null;
+
+        var candidates = new[]
+        {
+            ReleaseInstallers.LauncherArchiveName(tag, target),
+            SetupPayloadCacheArchiveName(tag)
+        };
+        foreach (var name in candidates)
+        {
+            var archive = Paths.Child(cacheDir, name);
+            var sha = archive + ".sha256";
+            if (File.Exists(archive) && File.Exists(sha))
+                return (archive, sha);
+        }
+        return null;
+    }
+
+    public static void CacheLauncherArchive(
+        string installRoot,
+        string tag,
+        string sourceArchivePath,
+        string? sourceSha256Path,
+        string? cachedFileNameOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot) || !File.Exists(sourceArchivePath))
+            return;
+        Paths.NoLinks(installRoot);
+        Paths.NoLinks(sourceArchivePath);
+
+        var cacheDir = LauncherCacheDirectory(installRoot);
+        Directory.CreateDirectory(cacheDir);
+
+        var fileName = string.IsNullOrWhiteSpace(cachedFileNameOverride)
+            ? Path.GetFileName(sourceArchivePath)
+            : cachedFileNameOverride;
+        var destArchive = Paths.Child(cacheDir, fileName);
+        var destSha = destArchive + ".sha256";
+
+        // Prune older or stale cached launcher archives so only the current version is kept.
+        foreach (var existing in Directory.EnumerateFiles(cacheDir))
+        {
+            if (!string.Equals(existing, destArchive, Paths.Comparison) &&
+                !string.Equals(existing, destSha, Paths.Comparison))
+            {
+                try { File.Delete(existing); } catch (IOException) { }
+            }
+        }
+
+        if (!string.Equals(Path.GetFullPath(sourceArchivePath), Path.GetFullPath(destArchive), Paths.Comparison))
+            File.Copy(sourceArchivePath, destArchive, overwrite: true);
+
+        if (!string.IsNullOrWhiteSpace(sourceSha256Path) && File.Exists(sourceSha256Path) &&
+            string.Equals(Path.GetFileName(sourceArchivePath), fileName, StringComparison.Ordinal))
+        {
+            if (!string.Equals(Path.GetFullPath(sourceSha256Path), Path.GetFullPath(destSha), Paths.Comparison))
+                File.Copy(sourceSha256Path, destSha, overwrite: true);
+        }
+        else
+        {
+            var hash = Digests.Sha256(destArchive);
+            File.WriteAllText(destSha, ReleaseInstallers.FormatSha256Line(hash, fileName), Encoding.ASCII);
+        }
+    }
+
+    private static void TryDeleteCachedArchive(string archivePath, string sha256Path)
+    {
+        try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch (IOException) { }
+        try { if (File.Exists(sha256Path)) File.Delete(sha256Path); } catch (IOException) { }
     }
 
     public static async Task<PortableUpdateApplyResult> ApplyLauncherUpdateFromArchiveAsync(
@@ -590,7 +718,10 @@ public static class PcvrPortableUpdater
         PrivateLog log,
         CancellationToken token,
         bool applyLauncherImmediately = false,
-        string? initialTarget = null)
+        string? initialTarget = null,
+        string? pcvrRoot = null,
+        string? standaloneRoot = null,
+        bool updateLocalCache = true)
     {
         Paths.NoLinks(installRoot);
         if (!ReleaseUpdateChecker.IsLauncherReleaseTag(tag))
@@ -598,6 +729,16 @@ public static class PcvrPortableUpdater
         ReleaseInstallers.VerifySha256File(archivePath, sha256Path);
 
         var liveLauncher = Paths.Child(installRoot, "launcher");
+        var existingProfile = File.Exists(Path.Combine(liveLauncher, LauncherProfile.FileName))
+            ? LauncherProfiles.Load(liveLauncher)
+            : null;
+        if (existingProfile?.InstalledTag is { Length: > 0 } installedLauncherTag &&
+            ReleaseUpdateChecker.IsLauncherOlder(tag, installedLauncherTag))
+        {
+            throw new InvalidDataException($"Rolling back the Launcher from {ReleaseUpdateChecker.FormatLauncherDisplayVersion(installedLauncherTag)} to {ReleaseUpdateChecker.FormatLauncherDisplayVersion(tag)} is not supported. Only upgrading to a newer version or reinstalling the current version is allowed.");
+        }
+        var preservedPcvrRoot = LauncherProfiles.FormatStoredInstalledRoot(pcvrRoot ?? existingProfile?.PcvrRoot, installRoot, "pcvr");
+        var preservedStandaloneRoot = LauncherProfiles.FormatStoredInstalledRoot(standaloneRoot ?? existingProfile?.StandaloneRoot, installRoot, "standalone");
         var work = Paths.Child(installRoot, "tools/.launcher-apply-" + Guid.NewGuid().ToString("N"));
         var extractDir = Paths.Child(work, "extracted");
         Directory.CreateDirectory(extractDir);
@@ -612,9 +753,20 @@ public static class PcvrPortableUpdater
             var extractedTools = Paths.Child(root, "tools");
             var exeName = target == GameTarget.LinuxPcvr ? "LibertyVRLauncher" : "LibertyVRLauncher.exe";
             if (!Directory.Exists(extractedLauncher) || !File.Exists(Path.Combine(extractedLauncher, exeName)))
-                throw new InvalidDataException("Launcher update archive is missing the LibertyVRLauncher runtime.");
+            {
+                // Support cached Setup payload/launcher.zip layout where LibertyVRLauncher sits at archive root.
+                if (File.Exists(Path.Combine(extractDir, exeName)))
+                {
+                    extractedLauncher = extractDir;
+                    extractedTools = "";
+                }
+                else
+                {
+                    throw new InvalidDataException("Launcher update archive is missing the LibertyVRLauncher runtime.");
+                }
+            }
 
-            if (Directory.Exists(extractedTools))
+            if (!string.IsNullOrWhiteSpace(extractedTools) && Directory.Exists(extractedTools))
             {
                 var bundledDest = Paths.Child(installRoot, "tools/bundled");
                 Directory.CreateDirectory(bundledDest);
@@ -644,13 +796,27 @@ public static class PcvrPortableUpdater
                 Mode = nameof(LauncherMode.Installed),
                 InstallRoot = "..",
                 Target = target.ToString(),
-                InitialTarget = initialTarget,
+                InitialTarget = initialTarget ?? existingProfile?.InitialTarget,
                 Workplace = "../tools",
                 InstalledTag = ReleaseUpdateChecker.FormatLauncherTag(tag),
                 ToolsDirectory = "../tools/bundled",
-                PortFilesDirectory = "port-files"
+                PortFilesDirectory = "port-files",
+                PcvrRoot = preservedPcvrRoot,
+                StandaloneRoot = preservedStandaloneRoot
             };
             LauncherProfiles.Write(Paths.Child(pendingDir, LauncherProfile.FileName), updatedProfile);
+
+            if (updateLocalCache)
+            {
+                try
+                {
+                    CacheLauncherArchive(installRoot, tag, archivePath, sha256Path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    log.Write("Note: could not update local Launcher repair cache (" + ex.Message + ").");
+                }
+            }
 
             if (applyLauncherImmediately)
             {
@@ -881,8 +1047,10 @@ public static class PcvrPortableUpdater
 
         PcvrMods.RequireStopped();
         var installRoot = profile.InstallRoot;
+        var pcvrRoot = profile.EffectivePcvrRoot ?? Path.GetDirectoryName(pcvr.Install)!;
         var target = profile.DesktopTarget;
-        var work = Paths.Child(installRoot, "tools/.pcvr-install-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(pcvrRoot);
+        var work = Paths.Child(pcvrRoot, ".pcvr-install-" + Guid.NewGuid().ToString("N"));
         var extractDir = Paths.Child(work, "extracted");
         var incomingApp = Paths.Child(work, "incoming-app");
         var previousApp = Paths.Child(work, "previous-app");
@@ -904,7 +1072,7 @@ public static class PcvrPortableUpdater
             if (!ReleaseUpdateChecker.MeetsMinLauncherVersion(currentLauncherVer, layout.MinLauncherVersion))
                 throw new InvalidDataException($"Liberty City VR {tag} requires Launcher {ReleaseUpdateChecker.FormatLauncherDisplayVersion(layout.MinLauncherVersion)} or newer (installed: {ReleaseUpdateChecker.FormatLauncherDisplayVersion(currentLauncherVer)}). Update the Launcher first in Version & Update.");
 
-            Directory.CreateDirectory(Paths.Child(installRoot, "pcvr"));
+            Directory.CreateDirectory(pcvrRoot);
             Directory.CreateDirectory(pcvr.Data);
             Directory.CreateDirectory(Paths.Child(pcvr.Data, "variants"));
             Directory.CreateDirectory(pcvr.User);
@@ -1083,8 +1251,10 @@ public static class PcvrPortableUpdater
 
         var source = Path.GetFullPath(legacySourcePath.Trim());
         Paths.NoLinks(source);
-        if (Paths.Within(profile.InstallRoot, source) || Paths.Within(source, profile.InstallRoot))
-            throw new IOException("Choose a legacy PCVR installation outside the current install folder.");
+        var pcvrRoot = profile.EffectivePcvrRoot ?? Path.GetDirectoryName(dest.Install)!;
+        if (Paths.Within(profile.InstallRoot, source) || Paths.Within(source, profile.InstallRoot) ||
+            Paths.Within(pcvrRoot, source) || Paths.Within(source, pcvrRoot))
+            throw new IOException("Choose a legacy PCVR installation outside the current install and PCVR folders.");
 
         PcvrMods.RequireStopped();
 
@@ -1269,13 +1439,17 @@ public static class PcvrPortableUpdater
         PcvrMods.RequireStopped();
 
         var liveLauncher = Paths.Child(installRoot, "launcher");
-        var installedMode = isInstalledLayout ??
-            (File.Exists(Path.Combine(liveLauncher, LauncherProfile.FileName)) &&
-             LauncherProfiles.Load(liveLauncher).IsInstalled);
+        var existingProfile = File.Exists(Path.Combine(liveLauncher, LauncherProfile.FileName))
+            ? LauncherProfiles.Load(liveLauncher)
+            : null;
+        var installedMode = isInstalledLayout ?? (existingProfile?.IsInstalled == true);
 
-        var liveApp = installedMode ? Paths.Child(installRoot, "pcvr/app") : Paths.Child(installRoot, "app");
-        var liveData = installedMode ? Paths.Child(installRoot, "pcvr/data") : Paths.Child(installRoot, "data");
-        var liveUser = installedMode ? Paths.Child(installRoot, "pcvr/user") : Paths.Child(installRoot, "user");
+        var installedPcvrRoot = installedMode
+            ? (existingProfile?.EffectivePcvrRoot ?? Paths.Child(installRoot, "pcvr"))
+            : installRoot;
+        var liveApp = Paths.Child(installedPcvrRoot, "app");
+        var liveData = Paths.Child(installedPcvrRoot, "data");
+        var liveUser = Paths.Child(installedPcvrRoot, "user");
         var hasExistingPcvrApp = PortablePcvrSetup.OwnsApp(liveApp, target);
 
         if (!installedMode && !hasExistingPcvrApp)
@@ -1283,9 +1457,13 @@ public static class PcvrPortableUpdater
 
         var work = Paths.Child(installRoot, "tools/.update-apply-" + Guid.NewGuid().ToString("N"));
         var extractDir = Paths.Child(work, "extracted");
-        var incomingApp = Paths.Child(work, "incoming-app");
-        var previousApp = Paths.Child(work, "previous-app");
+        var appStageRoot = installedMode && !string.Equals(installedPcvrRoot, Paths.Child(installRoot, "pcvr"), Paths.Comparison)
+            ? Paths.Child(installedPcvrRoot, ".update-app-" + Guid.NewGuid().ToString("N"))
+            : work;
+        var incomingApp = Paths.Child(appStageRoot, "incoming-app");
+        var previousApp = Paths.Child(appStageRoot, "previous-app");
         Directory.CreateDirectory(extractDir);
+        if (hasExistingPcvrApp) Directory.CreateDirectory(appStageRoot);
 
         try
         {
@@ -1430,11 +1608,13 @@ public static class PcvrPortableUpdater
                         Mode = nameof(LauncherMode.Installed),
                         InstallRoot = "..",
                         Target = target.ToString(),
-                        InitialTarget = initialTarget,
+                        InitialTarget = initialTarget ?? existingProfile?.InitialTarget,
                         Workplace = "../tools",
                         InstalledTag = tag,
                         ToolsDirectory = "../tools/bundled",
-                        PortFilesDirectory = "port-files"
+                        PortFilesDirectory = "port-files",
+                        PcvrRoot = LauncherProfiles.FormatStoredInstalledRoot(existingProfile?.PcvrRoot, installRoot, "pcvr"),
+                        StandaloneRoot = LauncherProfiles.FormatStoredInstalledRoot(existingProfile?.StandaloneRoot, installRoot, "standalone")
                     }
                     : new LauncherProfile
                     {
@@ -1478,6 +1658,10 @@ public static class PcvrPortableUpdater
             if (Directory.Exists(work))
             {
                 try { Directory.Delete(work, recursive: true); } catch (IOException) { }
+            }
+            if (!string.Equals(appStageRoot, work, Paths.Comparison) && Directory.Exists(appStageRoot))
+            {
+                try { Directory.Delete(appStageRoot, recursive: true); } catch (IOException) { }
             }
         }
     }

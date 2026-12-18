@@ -120,6 +120,23 @@ public static partial class ReleaseUpdateChecker
         return candidate.CompareTo(current) > 0;
     }
 
+    public static bool IsLauncherOlder(string? candidateTag, string? currentVersion)
+    {
+        if (!TryParseLauncherSemVer(candidateTag, out var candidate) || !TryParseLauncherSemVer(currentVersion, out var current))
+            return false;
+        return candidate.CompareTo(current) < 0;
+    }
+
+    public static bool IsLauncherSameVersion(string? candidateTag, string? currentVersion)
+    {
+        if (!TryParseLauncherSemVer(candidateTag, out var candidate) || !TryParseLauncherSemVer(currentVersion, out var current))
+            return false;
+        return candidate.CompareTo(current) == 0;
+    }
+
+    public static bool CanInstallLauncherVersion(string? candidateTag, string? currentVersion) =>
+        IsLauncherReleaseTag(candidateTag) && !IsLauncherOlder(candidateTag, currentVersion);
+
     public static string FormatLauncherTag(string? versionOrTag)
     {
         var raw = string.IsNullOrWhiteSpace(versionOrTag) ? "1.0.0" : versionOrTag.Trim();
