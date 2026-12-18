@@ -3,6 +3,55 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.16 — Release Candidate
+
+Changes since the 0.9.15 release (`8914077` through `82a9c8b`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** remains
+experimental with initial hardware validation on a personal Pico 4 device
+(PICO OS 5.13.8: clean boot, first mission completion, and save reload across
+restarts); standalone **Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain
+experimental.
+
+Compatible with **Liberty City VR Setup & Launcher `v1.0.0` or newer**
+(`MIN_LAUNCHER_VERSION=1.0.0`). Pair with decoupled **`launcher-v1.2.0`**
+([Launcher changelog](tools/LAUNCHER_CHANGELOG.md#120)) for separate PCVR and
+Standalone storage folders, forward-only Launcher updates with a local repair
+cache, build completion audio/notifications, Linux PCVR Tri-Pack III, HD menu
+map generation, and mod/HD-map texture caching.
+
+### PCVR Real-Time Shadows (CSM) & Vulkan Rendering
+
+- Refined PCVR real-time Cascaded Shadow Maps (**CSM**), VR player/hand shadow
+  casting, hybrid blob-shadow handoff, and added a toggle for building shadow
+  casters.
+- Exempted 3D scope/UI `Im3D` draws from sun shadows and recorded `mirrorOnly`
+  shadow casters (`librw/src/vulkan/shaders/rw_world.frag`, `vkim.cpp`,
+  `vkpipe.cpp`).
+
+### VR & LovePad PDA Settings Menus
+
+- Reorganized the in-game VR settings and LovePad 2001 PDA settings menus into
+  logical categories (`VrMenuPagesGraphics.cpp`, `VrMenuActionsGraphics.cpp`,
+  `VrMenuEnums.h`, `QuestPdaLayout.h`, `QuestVrLocalization.cpp`), with
+  updated layout and settings regression tests.
+
+### OpenXR Frame Clock, Linux PCVR Parity & Texture Caching
+
+- Added `VrFrameClock` (`overlay/src/skel/android/VrFrameClock.h`) aligning
+  OpenXR predicted display time (`XrTime`) seamlessly with `CLOCK_MONOTONIC` to
+  prevent `CTimer` freezes when `XrTime` lags monotonic time (such as on WiVRn)
+  or wraps on large offsets, covered by host unit test `test-vr-frame-clock`.
+- Extended **Tri-Pack III** visual pack support (CMake capabilities,
+  `ModelSets.cpp`, VR graphics menus, and `prepare-tripack-pc.py`) to
+  **Linux PCVR** alongside Windows PCVR.
+- Extended **PCVR BC7** and **Quest / Pico ASTC** texture cache pipelines to
+  encode textures from **Upstate Liberty**, **Tri-Pack III** (PC Classic),
+  custom mods, and optional **HD pause-menu / LovePad map TXDs** (`hd-menu-maps`
+  CLI and Launcher Appearance integration).
+- Fixed Linux PCVR tooling gaps (POSIX running-process guards,
+  `linux-pcvr-builds` workplace cleanup, target-aware error text, and
+  preservation of HD menu map TXDs across legacy PCVR migrations).
+
 ## 0.9.15 — Release Candidate
 
 Changes since the 0.9.14 release (`496fdc1` through `eb78bfa`). Quest 3 and

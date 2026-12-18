@@ -1,6 +1,6 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.15 Release Candidate
+## 0.9.16 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Standalone Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8: clean boot, first
@@ -57,7 +57,7 @@ optional crisp OpenXR quad compositor layer), and **VR Damaged Hood** offers
 Flight/Noclip, weather/time, mission countdown, paginated vehicle spawn,
 **INFINITE AMMO**, **REPAIR CAR**, and **ENEMIES IGNORE PLAYER** controls are in
 the cheat menus. See the
-[changelog](../../CHANGELOG.md#0915--release-candidate) for the release changes.
+[changelog](../../CHANGELOG.md#0916--release-candidate) for the release changes.
 
 ## Controls and behavior
 

@@ -1,14 +1,14 @@
 # Liberty City VR — source build kit
 
-> **0.9.15 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
+> **0.9.16 Release Candidate covers Quest 3 and Windows PCVR. Linux PCVR, Quest 2, and Pico 4 / 4 Pro standalone targets are experimental.**
 >
 > Start with **Liberty City VR Setup** from the latest decoupled **`launcher-v*`**
-> release (`Liberty-City-VR-Setup-v1.1.0-win-x64.exe` on Windows or
-> `Liberty-City-VR-Setup-v1.1.0-linux-x64` on Linux; see
-> [Setup & Launcher changelog](tools/LAUNCHER_CHANGELOG.md#110)). The slim offline installer
+> release (`Liberty-City-VR-Setup-v1.2.0-win-x64.exe` on Windows or
+> `Liberty-City-VR-Setup-v1.2.0-linux-x64` on Linux; see
+> [Setup & Launcher changelog](tools/LAUNCHER_CHANGELOG.md#120)). The slim offline installer
 > deploys the **Universal Liberty City VR Launcher** (`launcher/`, `tools/`,
-> `pcvr/`, `standalone/`) and cleans up its temporary folder on exit. Inside the
-> Launcher, download or import PCVR release archives (`v0.9.14+`, latest `v0.9.15`) or GitHub's
+> plus configurable `pcvr/` and `standalone/` storage folders) and cleans up its temporary folder on exit. Inside the
+> Launcher, download or import PCVR release archives (`v0.9.14+`, latest `v0.9.16`) or GitHub's
 > `Source code` archive for standalone headset APK builds, and supply your legally
 > owned GTA III PC files (Steam or original CD version) or Original Xbox US 1.0
 > disc image. A source checkout can also start the Launcher directly with
@@ -41,7 +41,7 @@ Vulkan renderer. The project covers **standalone Meta Quest 3**, **Windows PCVR*
 and experimental **Linux PCVR**, **Quest 2**, and **Pico 4 / 4 Pro** in one source repository:
 [github.com/kornacious/liberty-city-vr](https://github.com/kornacious/liberty-city-vr).
 
-| Target | Status in 0.9.15 Release Candidate |
+| Target | Status in 0.9.16 Release Candidate |
 | --- | --- |
 | Quest 3 / Android ARM64 | Release candidate with finishable main missions. |
 | Quest 2 / Android ARM64 | Experimental installation using XR2 Gen 1 baseline defaults. Launch, gameplay and performance await hardware validation. |
@@ -79,6 +79,20 @@ game time with their original 30 FPS reference behavior. Pickup partitions,
 population/world cleanup, garage checks, siren yielding and distant train/plane
 updates use a separate 30 Hz gameplay clock that respects pause and slow motion.
 Crossed schedule phases are processed when a frame spans multiple ticks.
+
+The **0.9.16** release refines PCVR real-time **CSM sun shadows** (VR
+player/hand casting, hybrid blob handoff, building shadow-caster toggle,
+`mirrorOnly` casters, and 3D scope/UI `Im3D` shadow exemption), reorganizes the
+in-game **VR and LovePad PDA settings menus** into logical categories, aligns
+OpenXR `XrTime` with `CLOCK_MONOTONIC` (`VrFrameClock`) to prevent `CTimer`
+freezes on runtimes such as WiVRn, extends **Tri-Pack III** to **Linux PCVR**,
+and adds **Upstate Liberty / Tri-Pack III / custom mod / HD menu map** texture
+encoding to the PCVR **BC7** and Quest/Pico **ASTC** caches. Pair with decoupled
+**Setup & Universal Launcher `launcher-v1.2.0`**
+([Launcher changelog](tools/LAUNCHER_CHANGELOG.md#120)) for optional separate
+**PCVR** and **Standalone** storage folders, forward-only Launcher updates with
+a local repair cache (`tools/cache/launcher/`), build completion audio cues and
+system notifications, and in-Launcher **HD menu map** generation.
 
 The **0.9.15** release brings a major tactile gameplay, engine, audio, and
 modding leap: full-arsenal physical manual reload with Stage-2 action cycling
@@ -163,9 +177,9 @@ regression harness.
 
 Please report mission progression issues, VR comfort problems and compatibility bugs
 in the [Flat2VR Discord][flat2vr-discord]. See
-[the changelog](CHANGELOG.md#0915--release-candidate) for changes since 0.9.14
-and the [Setup & Launcher changelog](tools/LAUNCHER_CHANGELOG.md#110) for
-`launcher-v1.1.0` installer and launcher updates.
+[the changelog](CHANGELOG.md#0916--release-candidate) for changes since 0.9.15
+and the [Setup & Launcher changelog](tools/LAUNCHER_CHANGELOG.md#120) for
+`launcher-v1.2.0` installer and launcher updates.
 
 The port started from **Vice City VR v0.5.6**. **v0.6.0** marks the port of that
 foundation from GTA Vice City to GTA III. **v0.7.0** covers the features and fixes

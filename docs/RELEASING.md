@@ -1,13 +1,13 @@
 # Release checklist
 
-The **0.9.15 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
+The **0.9.16 Release Candidate** covers Quest 3 and Windows PCVR. Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8: clean boot, first
 mission completion, and save reload across restarts); Linux PCVR remains
 experimental pending a native retest, and Quest 2 and Pico 4 Pro installations
 await hardware validation. See
-[the changelog](../CHANGELOG.md#0915--release-candidate) for changes since 0.9.14,
-[Setup & Launcher changelog](../tools/LAUNCHER_CHANGELOG.md#110) for decoupled
-`launcher-v1.1.0` changes, and
+[the changelog](../CHANGELOG.md#0916--release-candidate) for changes since 0.9.15,
+[Setup & Launcher changelog](../tools/LAUNCHER_CHANGELOG.md#120) for decoupled
+`launcher-v1.2.0` changes, and
 [platform scope](PLATFORMS.md) for gameplay validation.
 
 Keep `overlay/VERSION` (which drives Android `versionName`, CMake project
