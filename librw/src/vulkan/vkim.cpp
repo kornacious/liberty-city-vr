@@ -187,9 +187,11 @@ prepareCommonState(uint32 shader, VkPrimitiveTopology topology,
 	if(shader == SHADER_IM2D)
 		push.surfaceProps[2] = gImmediate2DStrictDepth ? 1.0f : 0.0f;
 	else{
-		const uint32 waterBits = gvk.modernWater && gvk.im3dWaterDraw ?
-			0x1000000u : 0u;
-		memcpy(&push.surfaceProps[2], &waterBits, sizeof(waterBits));
+		const int32 scopeRole = getPhysicalScopeDrawRole();
+		const uint32 im3dBits =
+			(gvk.modernWater && gvk.im3dWaterDraw ? 0x1000000u : 0u) |
+			(scopeRole == 1 || scopeRole == 2 || gvk.wristPanelOffscreen ? 0x8000000u : 0u);
+		memcpy(&push.surfaceProps[2], &im3dBits, sizeof(im3dBits));
 	}
 	push.surfaceProps[3] = gstate.alphaTestRef / 255.0f;
 	*pipelineOut = pipeline;

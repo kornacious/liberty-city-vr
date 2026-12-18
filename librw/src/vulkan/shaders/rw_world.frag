@@ -621,7 +621,8 @@ void main()
 	}
 
 	// Optional directional sun shadow map (1-cascade 4-tap PCF mobile, 3-cascade 9-tap rotated Poisson PCF PCVR).
-	if(scene.sunShadowParams.x > 0.001 && (lightBits & 0x1000000u) == 0u){
+	// Skip modern water (bit 24) and unshadowed Im3D scope/UI overlays (bit 27).
+	if(scene.sunShadowParams.x > 0.001 && (lightBits & 0x9000000u) == 0u){
 		int cascadeCount = int(scene.sunShadowParams.z + 0.5);
 		int cascadeIdx = -1;
 		vec3 shadowCoord = vec3(0.0);

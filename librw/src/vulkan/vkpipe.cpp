@@ -3402,7 +3402,7 @@ drawAtomicMeshes(Atomic *atomic, InstanceDataHeader *header, uint32 shader,
 			gInstanceOwner.entityClass != 0 ||
 			gInstanceOwner.classicFoliage ||
 			gvk.sunBuildingShadowsEnabled != 0;
-		if(gvk.sunShadowsEnabled && !mirrorOnly && allowShadowCast){
+		if(gvk.sunShadowsEnabled && allowShadowCast){
 			const bool shadowOpaque = opaqueDraw ||
 				(vehicleSplit && gsPass == 0) ||
 				(!wantsBlend && !gsSplit && gstate.zTestEnabled && profileDepthWrite && !masked);
