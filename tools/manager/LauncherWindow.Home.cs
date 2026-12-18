@@ -627,7 +627,7 @@ public sealed partial class LauncherWindow
             : upEnabled
                 ? "Upstate Liberty v1.1.2 active (separate saves)"
                 : upInstalled
-                    ? (upSupported ? "Stock (Non-Upstate) active · Upstate installed" : "Stock active · Upstate runtime support required")
+                    ? (upSupported ? "Stock (Non-Upstate) active · Upstate installed" : "Stock active · Launch game once on headset to enable Upstate")
                     : "Stock (Non-Upstate) · Upstate Liberty not installed";
 
         var stockActive = hasModeState && !upEnabled;

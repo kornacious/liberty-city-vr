@@ -221,29 +221,10 @@ public sealed partial class LauncherWindow
         var hasCachedLauncher = IsInstalled && !string.IsNullOrWhiteSpace(profile.InstallRoot) &&
             PcvrPortableUpdater.TryFindCachedLauncherArchive(profile.InstallRoot, vm.CurrentLauncherTag, profile.DesktopTarget) is not null;
 
-        var currentRightControls = HStack(10, autoCheck);
-        currentRightControls.VerticalAlignment = VerticalAlignment.Center;
-        if (hasCachedLauncher)
-        {
-            var matchingRelease = launcherReleases.FirstOrDefault(r => ReleaseUpdateChecker.IsLauncherSameVersion(r.Tag, vm.CurrentLauncherTag));
-            var repairOption = matchingRelease ?? new LauncherReleaseOption(
-                Tag: vm.CurrentLauncherTag,
-                DisplayVersion: vm.CurrentLauncherDisplayVersion,
-                Title: $"Liberty City VR Launcher {vm.CurrentLauncherDisplayVersion}",
-                ReleaseUrl: ReleaseUpdateChecker.AllReleasesUrl,
-                ArchiveName: ReleaseInstallers.LauncherArchiveName(vm.CurrentLauncherTag, profile.DesktopTarget),
-                ArchiveUrl: null,
-                Sha256Url: null,
-                SetupUrl: null,
-                IsNewer: false);
-            var repairCachedBtn = MakeAsyncButton($"Repair {vm.CurrentLauncherDisplayVersion} (Cached)", () => ApplyLauncherReleaseUpdateAsync(repairOption));
-            repairCachedBtn.IsEnabled = !IsBusy;
-            currentRightControls.Children.Insert(0, repairCachedBtn);
-        }
-
         var currentCard = Card(new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 12,
             Children =
             {
                 VStack(3,
@@ -251,7 +232,7 @@ public sealed partial class LauncherWindow
                         ? $"Launcher Version: {vm.CurrentLauncherDisplayVersion}"
                         : $"Installed Version: {CurrentVersionTag}", [.. statusPills]),
                     Copy("Original game files (data/), mods, configs, and saves are never modified by Launcher or game binary updates.", "caption")),
-                new Border { Child = currentRightControls, VerticalAlignment = VerticalAlignment.Center, [Grid.ColumnProperty] = 1 }
+                new Border { Child = autoCheck, VerticalAlignment = VerticalAlignment.Center, [Grid.ColumnProperty] = 1 }
             }
         });
 
@@ -261,39 +242,66 @@ public sealed partial class LauncherWindow
         if (IsInstalled)
         {
             var launcherList = new StackPanel { Spacing = 8 };
-            if (launcherReleases.Count == 0)
+            var eligibleLauncherReleases = launcherReleases
+                .Where(lrel => ReleaseUpdateChecker.CanInstallLauncherVersion(lrel.Tag, vm.CurrentLauncherTag))
+                .ToList();
+            if (hasCachedLauncher && !eligibleLauncherReleases.Any(r => ReleaseUpdateChecker.IsLauncherSameVersion(r.Tag, vm.CurrentLauncherTag)))
+            {
+                eligibleLauncherReleases.Add(new LauncherReleaseOption(
+                    Tag: vm.CurrentLauncherTag,
+                    DisplayVersion: vm.CurrentLauncherDisplayVersion,
+                    Title: $"Liberty City VR Setup & Launcher {vm.CurrentLauncherDisplayVersion}",
+                    ReleaseUrl: ReleaseUpdateChecker.AllReleasesUrl,
+                    ArchiveName: ReleaseInstallers.LauncherArchiveName(vm.CurrentLauncherTag, profile.DesktopTarget),
+                    ArchiveUrl: null,
+                    Sha256Url: null,
+                    SetupUrl: null,
+                    IsNewer: false));
+            }
+
+            if (eligibleLauncherReleases.Count == 0)
             {
                 launcherList.Children.Add(Copy(updateCheckRunning
                     ? "Checking decoupled Launcher releases…"
-                    : $"Click Check Now to inspect available Launcher releases ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}+). Works for both PCVR and Standalone-only installations.", "caption"));
+                    : launcherReleases.Count == 0
+                        ? $"Click Check Now to inspect available Launcher releases ({ReleaseUpdateChecker.MinimumLauncherReleaseTag}+). Works for both PCVR and Standalone-only installations."
+                        : $"You are on {vm.CurrentLauncherDisplayVersion}. No newer Launcher releases or matching reinstall packages were found.", "caption"));
             }
             else
             {
-                var eligibleLauncherReleases = launcherReleases
-                    .Where(lrel => ReleaseUpdateChecker.CanInstallLauncherVersion(lrel.Tag, vm.CurrentLauncherTag))
-                    .ToList();
-                if (eligibleLauncherReleases.Count == 0)
+                if (launcherReleases.Count == 0)
                 {
-                    launcherList.Children.Add(Copy(
-                        $"You are on {vm.CurrentLauncherDisplayVersion}. No newer Launcher releases or matching reinstall packages were found.", "caption"));
+                    launcherList.Children.Add(Copy(updateCheckRunning
+                        ? "Checking decoupled Launcher releases…"
+                        : "Click Check Now to check GitHub for newer Launcher releases.", "caption"));
                 }
                 foreach (var lrel in eligibleLauncherReleases)
                 {
                     var isCurrentLauncher = ReleaseUpdateChecker.IsLauncherSameVersion(lrel.Tag, vm.CurrentLauncherTag);
+                    var isCurrentCached = isCurrentLauncher && hasCachedLauncher;
                     var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
                     var pills = new List<Control>();
                     if (lrel.IsNewer) pills.Add(Pill("Update Available", "pill-amber"));
                     if (isCurrentLauncher) pills.Add(Pill("Installed", "pill-green"));
+                    if (isCurrentCached) pills.Add(Pill("Cached", "pill-cyan"));
+
+                    var subtitle = lrel.ArchiveUrl is not null
+                        ? (isCurrentCached
+                            ? $"Launcher package: {lrel.ArchiveName} (uses local cache first, falls back to GitHub)"
+                            : $"Launcher package: {lrel.ArchiveName}")
+                        : isCurrentCached
+                            ? "Local repair cache available in tools/cache/launcher/"
+                            : "Open GitHub Release page to download Setup.";
 
                     rowGrid.Children.Add(VStack(3,
                         LabelWithPills(lrel.Title, [.. pills]),
-                        Copy(lrel.ArchiveUrl is not null
-                            ? $"Launcher package: {lrel.ArchiveName}"
-                            : "Open GitHub Release page to download Setup.", "dim")));
+                        Copy(subtitle, "dim")));
 
                     var actions = HStack(8);
                     actions.VerticalAlignment = VerticalAlignment.Center;
-                    if (lrel.ArchiveUrl is not null && lrel.Sha256Url is not null && (lrel.IsNewer || isCurrentLauncher))
+                    var canApply = (lrel.IsNewer && lrel.ArchiveUrl is not null && lrel.Sha256Url is not null) ||
+                                   (isCurrentLauncher && (isCurrentCached || (lrel.ArchiveUrl is not null && lrel.Sha256Url is not null)));
+                    if (canApply)
                     {
                         var captured = lrel;
                         var applyBtn = MakeAsyncButton(

@@ -883,12 +883,26 @@ public sealed partial class LauncherWindow
             upActions.Children.Add(checkBtn);
         }
 
-        page.Children.Add(Card(VStack(12,
+        var upCardChildren = new List<Control>
+        {
             upHeader,
             Copy("Map expansion with isolated native engine limits and separate saves. Works with PC Classic and Original Xbox variants. Quit the game before changing mods.", "caption"),
-            archiveRow,
-            new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 },
-            upActions)));
+            archiveRow
+        };
+        if (!isPcvr && upStatus is { Installed: true, Enabled: false, Supported: false })
+        {
+            upCardChildren.Add(new Border
+            {
+                Classes = { "card-subtle" },
+                Padding = new Thickness(12, 8),
+                Child = Copy(
+                    "Launch Liberty City VR once on your headset (into the title menu) so the APK registers its Upstate runtime capabilities, then click Refresh Headset and Enable. Upstate support is already built into every standard APK — no separate build option is needed.",
+                    "caption")
+            });
+        }
+        upCardChildren.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+        upCardChildren.Add(upActions);
+        page.Children.Add(Card(VStack(12, [.. upCardChildren])));
 
         // 2. Tri-Pack III Card (PCVR)
         if (isPcvr)

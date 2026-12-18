@@ -9,7 +9,7 @@ public sealed record ModPackage(string Id, string Version, string ArchiveSha256,
 public sealed record ModStatus(bool Installed, bool Enabled, bool Supported)
 {
     public override string ToString() => !Installed ? "Not installed" : Enabled ? "Enabled (restart required)" :
-        Supported ? "Installed, disabled" : "Installed, disabled — Upstate runtime support is required";
+        Supported ? "Installed, disabled" : "Installed, disabled — launch game once on headset to register runtime support";
 }
 
 /// <summary>Curated, hash-pinned packages. Windows plugins are reference material, never executed or deployed.</summary>
@@ -247,7 +247,7 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
             catch (Exception error) when (error is IOException or OperationCanceledException) { log.Write("Mod staging cleanup could not finish. Previous saves were preserved."); }
         }
         if (activated) log.Write(!supported
-            ? "Upstate Liberty installed, disabled. This APK has not advertised Upstate runtime support; engine adaptation is still required."
+            ? "Upstate Liberty installed, disabled. Launch Liberty City VR once on the headset so it registers its Upstate runtime capabilities, then refresh and enable it in the Launcher or in-game Appearance menu."
             : keepEnabled
                 ? "Upstate Liberty updated and remains enabled. Fully restart the game."
                 : "Upstate Liberty installed, disabled by default. Enable it in the in-game Appearance menu or Manager when ready.");
@@ -297,7 +297,7 @@ public sealed class CuratedMods(ManagerSettings settings, ICommandRunner runner,
         var status = await Status(device, mod, token);
         if (!status.Installed) throw new IOException("This mod is not installed. Choose Install first.");
         if (operation == ModOperation.Enable && !status.Supported)
-            throw new IOException("This APK has not advertised Upstate runtime support. Install a compatible APK and launch it once before enabling the mod.");
+            throw new IOException("The headset has not registered Upstate runtime support yet. Every standard Liberty City VR APK already includes Upstate support — launch Liberty City VR once on the headset (into the menu), then click Refresh Headset and enable Upstate Liberty.");
         var final = DirectoryPath(mod); var enabled = EnabledPath(mod);
         var read = await device.Shell("cat " + Q(final + "/" + Manifest), token);
         var package = JsonSerializer.Deserialize<ModPackage>(read.Output);

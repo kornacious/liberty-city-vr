@@ -377,7 +377,9 @@ public sealed partial class LauncherWindow
         var note = !installed
             ? "Upstate Liberty is not installed on this target yet. Install it from the Mods page to switch between Stock Liberty City and Upstate Liberty."
             : !supported
-                ? "Upstate Liberty files are installed, but the active build does not advertise Upstate runtime support yet. Rebuild or deploy an Upstate-capable build first."
+                ? (isPcvr
+                    ? "Upstate Liberty files are installed, but the active PCVR build does not advertise Upstate runtime support yet. Update or rebuild PCVR first."
+                    : "Upstate Liberty files are installed, but the headset has not registered runtime support yet. Launch Liberty City VR once on the headset (into the menu), then refresh. Every standard APK already includes Upstate support.")
                 : enabled
                     ? "Upstate Liberty v1.1.2 will launch with isolated Upstate save slots. Click Stock (Non-Upstate) above to return to classic Liberty City before launching."
                     : "Stock (Non-Upstate) Liberty City is active. Click Upstate Liberty v1.1.2 above to enable the map expansion before launching.";
