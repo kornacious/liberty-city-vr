@@ -64,8 +64,8 @@ DrawQuestHudPage(void)
 		"WEAPON ICON AND AMMO  < %s >", gHudWeaponPanel ? "ON" : "OFF");
 	snprintf(rows[VR_HUD_CLOCK], sizeof(rows[0]),
 		"CLOCK  < %s >", gHudClock ? "ON" : "OFF");
-	strcpy(rows[VR_HUD_SPEEDOMETER], "VEHICLE SPEEDOMETER  < OPEN >");
 	strcpy(rows[VR_HUD_NOTIFICATIONS], "NOTIFICATIONS  < OPEN >");
+	strcpy(rows[VR_HUD_PDA], "LOVEPAD 2001 PDA  < OPEN >");
 	strcpy(rows[VR_HUD_BACK], "BACK TO SETTINGS");
 	int visibleRow = 0;
 	for(int item = 0; item < VR_HUD_ITEM_COUNT; item++){

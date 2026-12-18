@@ -145,26 +145,6 @@ HandleVrMenuActionsControls(const VrMenuActionContext &ctx)
 			gXboxHeadFitNotice[0]='\0';
 			gVrMenuPage=VR_MENU_PAGE_HEAD_CALIBRATION;
 			break;
-		case VR_LOCOMOTION_REFRESH_RATE: {
-			int rates[16];
-			int count = androidgame::GetSupportedRefreshRates(rates, 16);
-			if(count <= 0){
-				static const int fallbackRates[] = { 72, 80, 90, 120 };
-				count = (int)(sizeof(fallbackRates)/sizeof(fallbackRates[0]));
-				for(int i = 0; i < count; i++)
-					rates[i] = fallbackRates[i];
-			}
-			int index = 0;
-			for(int i = 0; i < count; i++)
-				if(rates[i] == gQuestRefreshRateHz)
-					index = i;
-			index = (index + direction + count) % count;
-			gQuestRefreshRateHz = rates[index];
-			SaveVrInteger("RefreshRate", gQuestRefreshRateHz);
-			androidgame::SetPreferredRefreshRate(
-				gQuestRefreshRateHz);
-			break;
-		}
 		case VR_LOCOMOTION_SNAP_ANGLE:
 			gQuestSnapTurnAngleDegrees += direction*15;
 			if(gQuestSnapTurnAngleDegrees < 15)

@@ -81,8 +81,6 @@ DrawQuestLocomotionPage(void)
 	snprintf(rows[VR_LOCOMOTION_BODY_IK], sizeof(rows[0]),
 		"BODY IK  < %s >", gBodyIKEnabled ? "ON" : "OFF");
 	strcpy(rows[VR_LOCOMOTION_HEAD_CALIBRATION],"XBOX HEAD / BODY FIT  < OPEN >");
-	snprintf(rows[VR_LOCOMOTION_REFRESH_RATE], sizeof(rows[0]),
-		"REFRESH RATE  < %d HZ >", gQuestRefreshRateHz);
 	strcpy(rows[VR_LOCOMOTION_RECENTER], "RECENTER VIEW");
 	snprintf(rows[VR_LOCOMOTION_BORDERS], sizeof(rows[0]), "CINEMA SCREEN BORDERS  < %s >", CMenuManager::m_PrefsCutsceneBorders ? "ON" : "OFF");
 	strcpy(rows[VR_LOCOMOTION_BACK], "BACK TO SETTINGS");
@@ -782,6 +780,12 @@ DrawSharedSettingsPage()
 			break;
 		case VR_MENU_PAGE_SIMULATION:
 			DrawQuestSimulationPage();
+			break;
+		case VR_MENU_PAGE_PERFORMANCE:
+			DrawQuestPerformancePage();
+			break;
+		case VR_MENU_PAGE_DIAGNOSTICS:
+			DrawQuestDiagnosticsPage();
 			break;
 		default:
 			DrawQuestSettingsPage();

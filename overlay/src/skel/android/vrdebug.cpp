@@ -227,6 +227,8 @@ int gVrPdaSelection;
 bool gPdaPendingAction;
 int gPdaPendingMode;
 int gVrGraphicsSelection;
+int gVrPerformanceSelection;
+int gVrDiagnosticsSelection;
 int gVrVisualizationSelection;
 int gVrOptimizationSelection;
 int gVrLightingSelection;
@@ -896,6 +898,8 @@ CurrentMenuSelection(void)
 	case VR_MENU_PAGE_AUDIO: return &audioSelection;
 	case VR_MENU_PAGE_LANGUAGE: return &languageSelection;
 	case VR_MENU_PAGE_GRAPHICS: return &gVrGraphicsSelection;
+	case VR_MENU_PAGE_PERFORMANCE: return &gVrPerformanceSelection;
+	case VR_MENU_PAGE_DIAGNOSTICS: return &gVrDiagnosticsSelection;
 	case VR_MENU_PAGE_VISUALIZATION: return &gVrVisualizationSelection;
 	case VR_MENU_PAGE_OPTIMIZATIONS: return &gVrOptimizationSelection;
 	case VR_MENU_PAGE_LIGHTING: return &gVrLightingSelection;
@@ -941,6 +945,8 @@ CurrentMenuItemCount(void)
 	case VR_MENU_PAGE_LANGUAGE: return QuestGameSettings::LanguageCount;
 	case VR_MENU_PAGE_SETTINGS: return VR_MAIN_ITEM_COUNT;
 	case VR_MENU_PAGE_GRAPHICS: return VR_GRAPHICS_ITEM_COUNT;
+	case VR_MENU_PAGE_PERFORMANCE: return VR_PERF_ITEM_COUNT;
+	case VR_MENU_PAGE_DIAGNOSTICS: return VR_DIAG_ITEM_COUNT;
 	case VR_MENU_PAGE_VISUALIZATION: return VR_VIZ_ITEM_COUNT;
 	case VR_MENU_PAGE_OPTIMIZATIONS: return VR_OPT_ITEM_COUNT;
 	case VR_MENU_PAGE_LIGHTING: return VR_LIGHTING_ITEM_COUNT;
@@ -1005,16 +1011,14 @@ IsFrontendMenuItemVisible(int page, int item)
 	case VR_MENU_PAGE_CALIBRATION: case VR_MENU_PAGE_HEAD_CALIBRATION:
 	case VR_MENU_PAGE_WRIST_RADAR: case VR_MENU_PAGE_VEHICLE_CALIBRATION:
 	case VR_MENU_PAGE_HOLSTERS: case VR_MENU_PAGE_CHEATS:
-	case VR_MENU_PAGE_MISSIONS: case VR_MENU_PAGE_SIMULATION: case VR_MENU_PAGE_ABOUT: return false;
+	case VR_MENU_PAGE_MISSIONS: case VR_MENU_PAGE_SIMULATION:
+	case VR_MENU_PAGE_DIAGNOSTICS: case VR_MENU_PAGE_VISUALIZATION:
+	case VR_MENU_PAGE_ABOUT: return false;
 	case VR_MENU_PAGE_SETTINGS:
 		return item != VR_MAIN_HOLSTERS && item != VR_MAIN_CHEATS && item != VR_MAIN_ABOUT;
 	case VR_MENU_PAGE_GRAPHICS:
-		return item != VR_GRAPHICS_PROFILER && item != VR_GRAPHICS_DIAGNOSTICS && item != VR_GRAPHICS_VISUALIZATION
-#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-			&& item != VR_GRAPHICS_CULL_VIZ && item != VR_GRAPHICS_QUICK_START
-#endif
-			;
-	case VR_MENU_PAGE_OPTIMIZATIONS: return item != VR_OPT_SIMULATION;
+		return item != VR_GRAPHICS_DIAGNOSTICS;
+	case VR_MENU_PAGE_OPTIMIZATIONS: return true;
 	case VR_MENU_PAGE_WEAPONS: return item != VR_WEAPONS_CALIBRATION && item != VR_WEAPONS_DUAL_WIELD;
 	case VR_MENU_PAGE_HUD:
 		return !(item >= VR_HUD_HORIZONTAL_SCALE && item <= VR_HUD_OFFSET_Y) &&
@@ -1042,7 +1046,7 @@ IsMenuItemVisible(int page, int item)
 		return false;
 	if((FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_bGameNotLoaded) &&
 	   !IsFrontendMenuItemVisible(page, item)) return false;
-	if(page == VR_MENU_PAGE_OPTIMIZATIONS && item == VR_OPT_SIMULATION)
+	if(page == VR_MENU_PAGE_DIAGNOSTICS && item == VR_DIAG_SIMULATION)
 		return IsSimulationReplayAvailable();
 	if(page == VR_MENU_PAGE_HUD){
 		const int preset = CurrentHudPreset();
@@ -1184,13 +1188,14 @@ CurrentMenuValueRepeats(void)
 	if(gVrMenuPage == VR_MENU_PAGE_DEFORMATION)
 		return gVrDeformationSelection >= VR_DEFORMATION_STRENGTH &&
 			gVrDeformationSelection <= VR_DEFORMATION_THRESHOLD;
+	if(gVrMenuPage == VR_MENU_PAGE_GRAPHICS)
+		return gVrGraphicsSelection == VR_GRAPHICS_RCAS_SHARPENING;
 	if(gVrMenuPage == VR_MENU_PAGE_LIGHTING)
 		return gVrLightingSelection == VR_LIGHTING_INTENSITY ||
 			gVrLightingSelection == VR_LIGHTING_GLOW_INTENSITY ||
 			gVrLightingSelection == VR_LIGHTING_REFLECTION_INTENSITY ||
 			gVrLightingSelection == VR_LIGHTING_REFLECTION_SSR ||
-			gVrLightingSelection == VR_LIGHTING_SSR_DISTANCE ||
-			gVrLightingSelection == VR_LIGHTING_RCAS_SHARPENING;
+			gVrLightingSelection == VR_LIGHTING_SSR_DISTANCE;
 	if(gVrMenuPage == VR_MENU_PAGE_WATER)
 		return gVrWaterSelection >= VR_WATER_WAVES &&
 			gVrWaterSelection <= VR_WATER_SPARKS;
@@ -1229,8 +1234,8 @@ void
 ReturnFromCurrentMenuPage(void)
 {
 	if(gVrMenuPage == VR_MENU_PAGE_SIMULATION){
-		gVrMenuPage = VR_MENU_PAGE_OPTIMIZATIONS;
-		gVrOptimizationSelection = VR_OPT_SIMULATION;
+		gVrMenuPage = VR_MENU_PAGE_DIAGNOSTICS;
+		gVrDiagnosticsSelection = VR_DIAG_SIMULATION;
 		return;
 	}
 	if(gVrMenuPage == VR_MENU_PAGE_CONTROLLER_DIAGRAM){
@@ -1307,12 +1312,16 @@ ReturnFromCurrentMenuPage(void)
 		gVrMenuPage = VR_MENU_PAGE_HUD;
 		return;
 	}
-	if(gVrMenuPage == VR_MENU_PAGE_LIGHTING || gVrMenuPage == VR_MENU_PAGE_OPTIMIZATIONS || gVrMenuPage == VR_MENU_PAGE_VISUALIZATION){
-		gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
+	if(gVrMenuPage == VR_MENU_PAGE_VISUALIZATION){
+		gVrMenuPage = VR_MENU_PAGE_DIAGNOSTICS;
 		return;
 	}
-	if(gVrMenuPage == VR_MENU_PAGE_WATER){
-		gVrMenuPage = VR_MENU_PAGE_LIGHTING;
+	if(gVrMenuPage == VR_MENU_PAGE_LIGHTING ||
+	   gVrMenuPage == VR_MENU_PAGE_WATER ||
+	   gVrMenuPage == VR_MENU_PAGE_PERFORMANCE ||
+	   gVrMenuPage == VR_MENU_PAGE_OPTIMIZATIONS ||
+	   gVrMenuPage == VR_MENU_PAGE_DIAGNOSTICS){
+		gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
 		return;
 	}
 	gVrMenuPage = VR_MENU_PAGE_SETTINGS;

@@ -87,84 +87,152 @@ DrawQuestSimulationPage(void)
 }
 
 void
-DrawQuestOptimizationsPage(void)
+DrawQuestPerformancePage(void)
 {
-	BeginFullVrMenuPage("OPTIMIZATIONS", "WORLD DETAIL AND RENDERER EXPERIMENTS");
-	char rows[VR_OPT_ITEM_COUNT][112];
+	gQuestCpuPerformanceMode = Min(Max(xrvk::getPerformanceMode(),
+		(int)QUEST_CPU_PERFORMANCE_AUTO),
+		(int)QUEST_CPU_PERFORMANCE_COUNT-1);
+	BeginFullVrMenuPage("PERFORMANCE & XR", "DEVICE CLOCKS, FOVEATION AND OPENXR RUNTIME");
+	char rows[VR_PERF_ITEM_COUNT][112];
+	snprintf(rows[VR_PERF_CPU_PERFORMANCE], sizeof(rows[0]),
+		"CPU PERFORMANCE < %s > ACTIVE %s",
+		QuestCpuPerformanceModeName(gQuestCpuPerformanceMode),
+		xrvk::getActivePerformanceMode() >= 0 ?
+			QuestCpuPerformanceModeName(xrvk::getActivePerformanceMode()) :
+			"PENDING");
+	snprintf(rows[VR_PERF_GPU_PERFORMANCE], sizeof(rows[0]),
+		"GPU PERFORMANCE < %s > ACTIVE %s",
+		QuestCpuPerformanceModeName(gQuestGpuPerformanceMode),
+		xrvk::getActiveGpuPerformanceMode() >= 0 ?
+			QuestCpuPerformanceModeName(xrvk::getActiveGpuPerformanceMode()) :
+			"PENDING");
 	const char *fovNames[xrvk::FOVEATION_LEVEL_COUNT] = {
 		"OFF", "LOW", "MEDIUM", "HIGH", "DYNAMIC"
 	};
 	const int fovIdx = clamp(gFoveationLevel, 0, xrvk::FOVEATION_LEVEL_COUNT - 1);
-	snprintf(rows[VR_OPT_FOVEATION],sizeof(rows[0]),"FOVEATED RENDERING  < %s >",
+	snprintf(rows[VR_PERF_FOVEATION],sizeof(rows[0]),"FOVEATED RENDERING  < %s >",
 		xrvk::isFoveationSupported() ? fovNames[fovIdx] : "UNAVAILABLE");
-	snprintf(rows[VR_OPT_EYE_TRACKED_FOVEATION],sizeof(rows[0]),"EYE-TRACKED FOVEATION  < %s >",
+	snprintf(rows[VR_PERF_EYE_TRACKED_FOVEATION],sizeof(rows[0]),"EYE-TRACKED FOVEATION  < %s >",
 		xrvk::isEyeTrackedFoveationSupported() ? (gEyeTrackedFoveation ? "ON" : "OFF") : "UNAVAILABLE");
-	snprintf(rows[VR_OPT_SPACE_WARP],sizeof(rows[0]),"OPENXR SPACEWARP  < %s >",
-		xrvk::isSpaceWarpSupported() ? (gSpaceWarp ? "ON" : "OFF") : "UNAVAILABLE");
-	const char *sharpNames[xrvk::COMPOSITOR_SHARPENING_COUNT] = { "OFF", "NORMAL", "QUALITY" };
-	const int sharpIdx = clamp(gCompositorSharpening, 0, xrvk::COMPOSITOR_SHARPENING_COUNT - 1);
-	snprintf(rows[VR_OPT_COMPOSITOR_SHARPENING],sizeof(rows[0]),"COMPOSITOR SHARPENING  < %s >",
-		xrvk::isCompositorSharpeningSupported() ? sharpNames[sharpIdx] : "UNAVAILABLE");
-	snprintf(rows[VR_OPT_CURVED_THEATER],sizeof(rows[0]),"THEATER SCREEN SHAPE  < %s >",
-		xrvk::isCurvedTheaterSupported() ? (gCurvedTheater ? "CURVED" : "FLAT") : "FLAT");
-	snprintf(rows[VR_OPT_VISIBILITY_MASK],sizeof(rows[0]),"HIDDEN-AREA LENS MASK  < %s >",
-		xrvk::isVisibilityMaskSupported() ? (gVisibilityMask ? "ON" : "OFF") : "UNAVAILABLE");
-	snprintf(rows[VR_OPT_DEPTH_LAYER],sizeof(rows[0]),"POSITIONAL DEPTH LAYER  < %s - RESTART >",
-		gDepthLayerSubmit ? "ON" : "OFF");
-	snprintf(rows[VR_OPT_LATE_LATCH],sizeof(rows[0]),"POSE LATE LATCHING  < %s >",
-		gLateLatch ? "ON" : "OFF");
-	snprintf(rows[VR_OPT_DYNAMIC_RESOLUTION],sizeof(rows[0]),"DYNAMIC RESOLUTION (DRS)  < %s (%d%%) >",
+	snprintf(rows[VR_PERF_DYNAMIC_RESOLUTION],sizeof(rows[0]),"DYNAMIC RESOLUTION (DRS)  < %s (%d%%) >",
 		gDynamicResolution ? "ON" : "OFF", (int)(xrvk::getDynamicResolutionScale() * 100.0f + 0.5f));
-	snprintf(rows[VR_OPT_PDA_COMPOSITOR_LAYER],sizeof(rows[0]),"CRISP PDA COMPOSITOR LAYER  < %s >",
+	snprintf(rows[VR_PERF_SPACE_WARP],sizeof(rows[0]),"OPENXR SPACEWARP  < %s >",
+		xrvk::isSpaceWarpSupported() ? (gSpaceWarp ? "ON" : "OFF") : "UNAVAILABLE");
+	snprintf(rows[VR_PERF_VISIBILITY_MASK],sizeof(rows[0]),"HIDDEN-AREA LENS MASK  < %s >",
+		xrvk::isVisibilityMaskSupported() ? (gVisibilityMask ? "ON" : "OFF") : "UNAVAILABLE");
+	snprintf(rows[VR_PERF_DEPTH_LAYER],sizeof(rows[0]),"POSITIONAL DEPTH LAYER  < %s - RESTART >",
+		gDepthLayerSubmit ? "ON" : "OFF");
+	snprintf(rows[VR_PERF_LATE_LATCH],sizeof(rows[0]),"POSE LATE LATCHING  < %s >",
+		gLateLatch ? "ON" : "OFF");
+	snprintf(rows[VR_PERF_PDA_COMPOSITOR_LAYER],sizeof(rows[0]),"CRISP PDA COMPOSITOR LAYER  < %s >",
 		xrvk::isPdaCompositorLayerSupported() ? (gPdaCompositorLayer ? "ON" : "OFF") : "UNAVAILABLE");
+	strcpy(rows[VR_PERF_BACK],"BACK TO GRAPHICS");
+	for(int item=0;item<VR_PERF_ITEM_COUNT;++item){
+		DrawFullVrMenuRow(rows[item],166+item*38,2,item==gVrPerformanceSelection,true,false,
+			item!=VR_PERF_BACK && item!=VR_PERF_CPU_PERFORMANCE && item!=VR_PERF_GPU_PERFORMANCE, false);
+	}
+	DrawVrMenuText(gVrPerformanceSelection==VR_PERF_FOVEATION?"HARDWARE FOVEATION (FDM ON QUEST / VRS ON PCVR) - LIVE":
+		gVrPerformanceSelection==VR_PERF_EYE_TRACKED_FOVEATION?"GAZE-STEERED FOVEATION ON EYE-TRACKED HEADSETS":
+		gVrPerformanceSelection==VR_PERF_SPACE_WARP?"OPENXR MOTION-VECTOR FRAME SYNTHESIS - EXPERIMENTAL":
+		gVrPerformanceSelection==VR_PERF_VISIBILITY_MASK?"EARLY-Z REJECTION FOR INVISIBLE LENS CORNERS":
+		gVrPerformanceSelection==VR_PERF_DEPTH_LAYER?"SUBMIT STEREO DEPTH FOR POSITIONAL TIMEWARP (NO APPSW)":
+		gVrPerformanceSelection==VR_PERF_LATE_LATCH?"RE-LOCATE HEAD POSE BEFORE GPU SUBMIT FOR LOWER LATENCY":
+		gVrPerformanceSelection==VR_PERF_DYNAMIC_RESOLUTION?"SMOOTH FRAME-TO-FRAME IMAGERECT SCALING UNDER GPU LOAD":
+		gVrPerformanceSelection==VR_PERF_PDA_COMPOSITOR_LAYER?"RENDER LOVEPAD TEXT ON DEDICATED OPENXR QUAD LAYER":
+		"OPENXR RUNTIME AND HARDWARE PERFORMANCE CONTROLS",VR_MENU_WIDTH/2,668,2,240,178,48);
+}
+
+void
+DrawQuestOptimizationsPage(void)
+{
+	BeginFullVrMenuPage("RENDERER OPTIMIZATIONS", "LOD, CULLING AND MESH BATCHING");
+	char rows[VR_OPT_ITEM_COUNT][112];
 	const char *mode=gWorldLodMode==WorldLodPolicy::Off?"OFF - HIGH DETAIL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"AGGRESSIVE - EARLY / HIDE":gWorldLodMode==WorldLodPolicy::Performance?"PERFORMANCE - 1X SWITCH":"ON - CURRENT 2.2X MIN";
 	snprintf(rows[VR_OPT_WORLD_LOD],sizeof(rows[0]),"WORLD MODEL LOD  < %s >",mode);
+	snprintf(rows[VR_OPT_LOD_FADE],sizeof(rows[0]),"LOD FADE TRANSITION  < %s >",gLodFadeTransitions?"ON":"OFF");
+	snprintf(rows[VR_OPT_OCCLUSION],sizeof(rows[0]),"CPU OCCLUSION CULLING  < %s >",CRenderer::GetVrOcclusionCullingModeName());
+	snprintf(rows[VR_OPT_WORLD_OCCLUSION],sizeof(rows[0]),"GPU WORLD OCCLUSION  < %s >",gWorldOcclusion?"ON":"OFF");
+	snprintf(rows[VR_OPT_WORLD_BACKFACE],sizeof(rows[0]),"WORLD BACKFACE CULL  < %s >",gWorldBackface?"ON":"OFF");
+	snprintf(rows[VR_OPT_STATIC_MESH_CULL],sizeof(rows[0]),"STATIC MESH FRUSTUM CULL  < %s >",gStaticMeshCull?"ON":"OFF");
+	snprintf(rows[VR_OPT_FXAA_INTEGER],sizeof(rows[0]),"FXAA INTEGER SAMPLING  < %s >",gFxaaIntegerStencil?"ON":"OFF");
 	snprintf(rows[VR_OPT_OPAQUE_WORLD],sizeof(rows[0]),"OPAQUE WORLD FAST PATH  < %s >",gOpaqueWorldAlphaFastPath?"ON":"OFF");
 	snprintf(rows[VR_OPT_MASKED_ALPHA_SKIP],sizeof(rows[0]),"MASKED ALPHA PASS SKIP  < %s >",gMaskedAlphaPassSkip?"ON":"OFF");
 	snprintf(rows[VR_OPT_CLASSIC_FOLIAGE_CUTOUT],sizeof(rows[0]),"CLASSIC FOLIAGE CUTOUT  < %s >",gClassicFoliageCutout?"ON":"OFF");
 	snprintf(rows[VR_OPT_OPAQUE_MESH_BATCH],sizeof(rows[0]),"OPAQUE MESH BATCH  < %s >",gOpaqueMeshBatch?"ON":"OFF");
 	snprintf(rows[VR_OPT_STATIC_INSTANCES],sizeof(rows[0]),"STATIC INSTANCING  < %s >",gStaticInstances?"ON":"OFF");
 	snprintf(rows[VR_OPT_STATIC_SUBMISSION_CACHE],sizeof(rows[0]),"STATIC SUBMISSION CACHE  < %s >",gStaticSubmissionCache?"ON":"OFF");
-	snprintf(rows[VR_OPT_STATIC_MESH_CULL],sizeof(rows[0]),"STATIC MESH FRUSTUM CULL  < %s >",gStaticMeshCull?"ON":"OFF");
 	snprintf(rows[VR_OPT_STATIC_ARRAY_BATCH],sizeof(rows[0]),"STATIC TEXTURE ARRAY BATCHING  < %s >",gStaticArrayBatch?"ON":"OFF");
 	snprintf(rows[VR_OPT_CROSS_ARRAY_BATCH],sizeof(rows[0]),"CROSS-OBJECT ARRAY BATCHING  < %s >",gCrossArrayBatch?"ON":"OFF");
 	snprintf(rows[VR_OPT_OPAQUE_ORDER],sizeof(rows[0]),"OPAQUE ORDER EXPERIMENT  < %s >",gOpaqueOrderExperiment?"ON":"OFF");
-	snprintf(rows[VR_OPT_WORLD_BACKFACE],sizeof(rows[0]),"WORLD BACKFACE CULL  < %s >",gWorldBackface?"ON":"OFF");
-	snprintf(rows[VR_OPT_WORLD_OCCLUSION],sizeof(rows[0]),"WORLD OCCLUSION  < %s >",gWorldOcclusion?"ON":"OFF");
-	snprintf(rows[VR_OPT_LOD_FADE],sizeof(rows[0]),"LOD FADE TRANSITION  < %s >",gLodFadeTransitions?"ON":"OFF");
-	snprintf(rows[VR_OPT_FXAA_INTEGER],sizeof(rows[0]),"FXAA INTEGER SAMPLING  < %s >",gFxaaIntegerStencil?"ON":"OFF");
-	strcpy(rows[VR_OPT_SIMULATION],"SIMULATION REPLAY  < OPEN >");
 	strcpy(rows[VR_OPT_BACK],"BACK TO GRAPHICS");
-	int visibleRow = 0;
 	for(int item=0;item<VR_OPT_ITEM_COUNT;++item){
-		if(item == VR_OPT_SIMULATION && !IsSimulationReplayAvailable()) continue;
-		DrawFullVrMenuRow(rows[item],154+visibleRow++*18,2,item==gVrOptimizationSelection,true,false,
-			item!=VR_OPT_BACK && item!=VR_OPT_SIMULATION, item==VR_OPT_SIMULATION);
+		DrawFullVrMenuRow(rows[item],166+item*26,2,item==gVrOptimizationSelection,true,false,
+			item!=VR_OPT_BACK, false);
 	}
-	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_FOVEATION?"HARDWARE FOVEATION (FDM ON QUEST / VRS ON PCVR) - LIVE":
-        gVrOptimizationSelection==VR_OPT_EYE_TRACKED_FOVEATION?"GAZE-STEERED FOVEATION ON EYE-TRACKED HEADSETS":
-        gVrOptimizationSelection==VR_OPT_SPACE_WARP?"OPENXR MOTION-VECTOR FRAME SYNTHESIS - EXPERIMENTAL":
-        gVrOptimizationSelection==VR_OPT_COMPOSITOR_SHARPENING?"OPENXR COMPOSITOR SUPERSAMPLING AND SHARPENING":
-        gVrOptimizationSelection==VR_OPT_CURVED_THEATER?"CYLINDER CINEMA CURVE FOR MENUS AND CUTSCENES":
-        gVrOptimizationSelection==VR_OPT_VISIBILITY_MASK?"EARLY-Z REJECTION FOR INVISIBLE LENS CORNERS":
-        gVrOptimizationSelection==VR_OPT_DEPTH_LAYER?"SUBMIT STEREO DEPTH FOR POSITIONAL TIMEWARP (NO APPSW)":
-        gVrOptimizationSelection==VR_OPT_LATE_LATCH?"RE-LOCATE HEAD POSE BEFORE GPU SUBMIT FOR LOWER LATENCY":
-        gVrOptimizationSelection==VR_OPT_DYNAMIC_RESOLUTION?"SMOOTH FRAME-TO-FRAME IMAGERECT SCALING UNDER GPU LOAD":
-        gVrOptimizationSelection==VR_OPT_PDA_COMPOSITOR_LAYER?"RENDER LOVEPAD TEXT ON DEDICATED OPENXR QUAD LAYER":
-        gVrOptimizationSelection==VR_OPT_FXAA_INTEGER?"NATIVE 1:1 ONLY; OFF FILTERED / ON INTEGER STENCIL":
-        gVrOptimizationSelection==VR_OPT_LOD_FADE?"LOD DISTANCE FADES; ASSET-LOADING FADES ARE SEPARATE":
-        gVrOptimizationSelection==VR_OPT_CLASSIC_FOLIAGE_CUTOUT?"SELECTED CLASSIC FOLIAGE; SHARPER ALPHA EDGES":
-        gVrOptimizationSelection==VR_OPT_WORLD_OCCLUSION?"GPU HI-Z OCCLUSION - BOTH EYES, CULLS ALL ENTITIES":
-        gVrOptimizationSelection==VR_OPT_WORLD_BACKFACE?"CLOSED OPAQUE MESHES; COMPATIBLE WITH GPU HI-Z":
-        gVrOptimizationSelection==VR_OPT_STATIC_SUBMISSION_CACHE?"REQUIRES STATIC INSTANCING":
-        gVrOptimizationSelection==VR_OPT_STATIC_MESH_CULL?"KEEP MESHES VISIBLE IN EITHER EYE":
-        gVrOptimizationSelection==VR_OPT_STATIC_ARRAY_BATCH?"MERGE ADJACENT OPAQUE WORLD MATERIALS":
-        gVrOptimizationSelection==VR_OPT_CROSS_ARRAY_BATCH?"REQUIRES STATIC INSTANCING AND TEXTURE ARRAY BATCHING":
-        gWorldLodMode==WorldLodPolicy::Off?"OFF HIDES SCENERY THAT HAS NO HIGH-DETAIL MODEL":
+	DrawVrMenuText(gVrOptimizationSelection==VR_OPT_OCCLUSION && gOcclusionCullingMode >= VR_OCCLUSION_CULLING_AUTHORED?"AUTHORED CULLING IS EXPERIMENTAL: USE STEREO SAFE IF EYES DISAGREE":
+		gVrOptimizationSelection==VR_OPT_FXAA_INTEGER?"NATIVE 1:1 ONLY; OFF FILTERED / ON INTEGER STENCIL":
+		gVrOptimizationSelection==VR_OPT_LOD_FADE?"LOD DISTANCE FADES; ASSET-LOADING FADES ARE SEPARATE":
+		gVrOptimizationSelection==VR_OPT_CLASSIC_FOLIAGE_CUTOUT?"SELECTED CLASSIC FOLIAGE; SHARPER ALPHA EDGES":
+		gVrOptimizationSelection==VR_OPT_WORLD_OCCLUSION?"GPU HI-Z OCCLUSION - BOTH EYES, CULLS ALL ENTITIES":
+		gVrOptimizationSelection==VR_OPT_WORLD_BACKFACE?"CLOSED OPAQUE MESHES; COMPATIBLE WITH GPU HI-Z":
+		gVrOptimizationSelection==VR_OPT_STATIC_SUBMISSION_CACHE?"REQUIRES STATIC INSTANCING":
+		gVrOptimizationSelection==VR_OPT_STATIC_MESH_CULL?"KEEP MESHES VISIBLE IN EITHER EYE":
+		gVrOptimizationSelection==VR_OPT_STATIC_ARRAY_BATCH?"MERGE ADJACENT OPAQUE WORLD MATERIALS":
+		gVrOptimizationSelection==VR_OPT_CROSS_ARRAY_BATCH?"REQUIRES STATIC INSTANCING AND TEXTURE ARRAY BATCHING":
+		gWorldLodMode==WorldLodPolicy::Off?"OFF HIDES SCENERY THAT HAS NO HIGH-DETAIL MODEL":
 		gWorldLodMode==WorldLodPolicy::Aggressive?"EARLIER SWITCHING; UNPAIRED DETAIL HIDDEN":
 		gWorldLodMode==WorldLodPolicy::Performance?"EARLIER WORLD LOD SWITCHING; DISTANT COVERAGE KEPT":
 		"ON PRESERVES THE CURRENT WORLD LOD DISTANCES",VR_MENU_WIDTH/2,668,2,240,178,48);
+}
+
+void
+DrawQuestDiagnosticsPage(void)
+{
+	BeginFullVrMenuPage("DIAGNOSTICS & DEBUG", "PROFILER, LOGS AND DEVELOPER TOOLS");
+	char rows[VR_DIAG_ITEM_COUNT][112];
+	snprintf(rows[VR_DIAG_PROFILER], sizeof(rows[0]),
+		"SHOW FPS AND RENDERING STATS  < %s >",
+		gProfilerDisplayMode == 3 ? "DETAILED" :
+		gProfilerDisplayMode == 2 ? "MINIMAL" :
+		gProfilerDisplayMode == 1 ? "ON" : "OFF");
+	snprintf(rows[VR_DIAG_ACTIVE_PROFILING], sizeof(rows[0]),
+		"ACTIVE PERFORMANCE PROFILING  < %s >",
+		QuestProfilerIsRecording() ? "ON" : "OFF");
+	snprintf(rows[VR_DIAG_RENDERER_LOG], sizeof(rows[0]),
+		"* RENDERER LOG  < %s >",
+		gRenderDiagnostics ? "ON" : "OFF");
+	strcpy(rows[VR_DIAG_VISUALIZATION], "VISUALIZATION DEBUG  < OPEN >");
+#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
+	if(VrCullViz::IsActive())
+		snprintf(rows[VR_DIAG_CULL_VIZ], sizeof(rows[0]),
+			"CULLING VISUALIZER  < FROZEN - SELECT TO RESUME >");
+	else
+		snprintf(rows[VR_DIAG_CULL_VIZ], sizeof(rows[0]),
+			"CULLING VISUALIZER  < FREEZE AND PAINT >");
+	snprintf(rows[VR_DIAG_QUICK_START], sizeof(rows[0]),
+		"QUICK TEST START  < %s - NEXT LAUNCH >",
+		gQuestQuickTestStart ? "ON" : "OFF");
+#endif
+	strcpy(rows[VR_DIAG_SIMULATION], "SIMULATION REPLAY  < OPEN >");
+	strcpy(rows[VR_DIAG_BACK], "BACK TO GRAPHICS");
+	int visibleRow = 0;
+	for(int item = 0; item < VR_DIAG_ITEM_COUNT; ++item){
+		if(item == VR_DIAG_SIMULATION && !IsSimulationReplayAvailable()) continue;
+		DrawFullVrMenuRow(rows[item], 170+visibleRow++*36, 2, item == gVrDiagnosticsSelection, true, false,
+			item == VR_DIAG_PROFILER || item == VR_DIAG_RENDERER_LOG,
+			item == VR_DIAG_VISUALIZATION || item == VR_DIAG_SIMULATION);
+	}
+#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
+	if(VrCullViz::IsActive()){
+		DrawVrMenuText(VrCullViz::StatusLine(),
+			VR_MENU_WIDTH/2, 644, 2, 210, 190, 145);
+		DrawVrMenuText("BLUE DRAWN   RED OFF-FRUSTUM   ORANGE OCCLUDED   YELLOW DISTANCE",
+			VR_MENU_WIDTH/2, 668, 2, 210, 190, 145);
+	}
+#endif
+	DrawVrMenuText("LEFT STICK SELECT   L2 PREVIOUS   R2 OR A NEXT   B BACK",
+		VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
 }
 
 void
@@ -187,7 +255,7 @@ DrawQuestVisualizationPage(void)
     snprintf(rows[VR_VIZ_RANGE],sizeof(rows[0]),"OVERLAY / DEPTH RANGE < %d M >",s.range);
     for(int i=0;i<LayerCount;++i) snprintf(rows[VR_VIZ_FIRST_LAYER+i],sizeof(rows[0]),"SHOW %s < %s >",layerNames[i],s.visible[i]?"ON":"OFF");
     strcpy(rows[VR_VIZ_RESET],"RESET ALL VISUALIZATION DEBUG");
-    strcpy(rows[VR_VIZ_BACK],"BACK TO GRAPHICS");
+    strcpy(rows[VR_VIZ_BACK],"BACK TO DIAGNOSTICS");
     for(int i=0;i<VR_VIZ_ITEM_COUNT;++i)
         DrawFullVrMenuRow(rows[i],170+i*25,2,i==gVrVisualizationSelection);
     DrawVrMenuText(IsOverdraw()?"OVERDRAW: DARK TO ORANGE/WHITE = MORE SUBMITTED MESH LAYERS":
@@ -200,7 +268,7 @@ DrawQuestVisualizationPage(void)
 void
 DrawQuestGraphicsPage(void)
 {
-	BeginFullVrMenuPage("GRAPHICS", "QUEST RENDERING AND PERFORMANCE");
+	BeginFullVrMenuPage("GRAPHICS", "DISPLAY, QUALITY AND SUBMENUS");
 	xrvk::RenderScaleStatus scaleStatus = {};
 	const bool scaleStatusValid = xrvk::getRenderScaleStatus(&scaleStatus);
 	char rows[VR_GRAPHICS_ITEM_COUNT][112];
@@ -212,92 +280,70 @@ DrawQuestGraphicsPage(void)
 		snprintf(rows[VR_GRAPHICS_RENDER_SCALE], sizeof(rows[0]),
 			"OUTPUT REQUEST  < %d%% - RESTART >",
 			gQuestRenderScalePercent);
+	snprintf(rows[VR_GRAPHICS_REFRESH_RATE], sizeof(rows[0]),
+		"REFRESH RATE  < %d HZ >", gQuestRefreshRateHz);
 	snprintf(rows[VR_GRAPHICS_MSAA], sizeof(rows[0]),
 		"* STEREO MSAA  < %s - RESTART >",
 		gQuestMsaaSamples >= 4 ? "4X" :
 		gQuestMsaaSamples >= 2 ? "2X" : "OFF");
 	snprintf(rows[VR_GRAPHICS_FXAA], sizeof(rows[0]),
 		"SPATIAL AA  < %s >", gSpatialAaMode ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_PS2_ALPHA], sizeof(rows[0]),
-		"* PS2 ALPHA (FENCE FIX)  < %s >",
-		gPs2AlphaTest ? "ON" : "OFF");
+	if(gRcasSharpening == 0)
+		snprintf(rows[VR_GRAPHICS_RCAS_SHARPENING], sizeof(rows[0]),
+			"RCAS SHARPENING  < OFF >");
+	else
+		snprintf(rows[VR_GRAPHICS_RCAS_SHARPENING], sizeof(rows[0]),
+			"RCAS SHARPENING  < %d%% >", gRcasSharpening);
+	const char *sharpNames[xrvk::COMPOSITOR_SHARPENING_COUNT] = { "OFF", "NORMAL", "QUALITY" };
+	const int sharpIdx = clamp(gCompositorSharpening, 0, xrvk::COMPOSITOR_SHARPENING_COUNT - 1);
+	snprintf(rows[VR_GRAPHICS_COMPOSITOR_SHARPENING], sizeof(rows[0]),
+		"COMPOSITOR SHARPENING  < %s >",
+		xrvk::isCompositorSharpeningSupported() ? sharpNames[sharpIdx] : "UNAVAILABLE");
+	snprintf(rows[VR_GRAPHICS_MAX_ANISOTROPY], sizeof(rows[0]),
+		"ANISOTROPIC FILTER  < %dX >", gMaxAnisotropy);
 	snprintf(rows[VR_GRAPHICS_MIPMAPS], sizeof(rows[0]),
 		"* GENERATE MIPMAPS  < %s >",
 		gGenerateMipmaps ? "ON (RESTART)" : "OFF");
+	snprintf(rows[VR_GRAPHICS_DRAW_DISTANCE], sizeof(rows[0]),
+		"DRAW DISTANCE  < %.2fX >", CMenuManager::m_PrefsLOD);
+	snprintf(rows[VR_GRAPHICS_PS2_ALPHA], sizeof(rows[0]),
+		"* PS2 ALPHA (FENCE FIX)  < %s >",
+		gPs2AlphaTest ? "ON" : "OFF");
 	snprintf(rows[VR_GRAPHICS_FOLIAGE], sizeof(rows[0]),
 		"* FOLIAGE SOFTNESS  < %s >",
 		gFoliageSoftness == 3 ? "1.5 LEVELS" :
 		gFoliageSoftness == 2 ? "1.0 LEVEL" :
 		gFoliageSoftness == 1 ? "0.5 LEVEL" : "OFF");
+	snprintf(rows[VR_GRAPHICS_CURVED_THEATER], sizeof(rows[0]),
+		"THEATER SCREEN SHAPE  < %s >",
+		xrvk::isCurvedTheaterSupported() ? (gCurvedTheater ? "CURVED" : "FLAT") : "FLAT");
+	snprintf(rows[VR_GRAPHICS_LIGHTING], sizeof(rows[0]),
+		"LIGHTING & EFFECTS  < OPEN >");
+	snprintf(rows[VR_GRAPHICS_WATER], sizeof(rows[0]),
+		"MODERN WATER  < OPEN - %s >", gModernWater ? "ON" : "OFF");
+	snprintf(rows[VR_GRAPHICS_PERFORMANCE], sizeof(rows[0]),
+		"PERFORMANCE & XR  < OPEN >");
+	snprintf(rows[VR_GRAPHICS_OPTIMIZATIONS], sizeof(rows[0]),
+		"RENDERER OPTIMIZATIONS  < OPEN >");
 	snprintf(rows[VR_GRAPHICS_DIAGNOSTICS], sizeof(rows[0]),
-		"* RENDERER LOG  < %s >",
-		gRenderDiagnostics ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_COLOR], sizeof(rows[0]),
-		"COLOR FILTER  < %s >", gViceCityColorEnabled ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_PROFILER], sizeof(rows[0]),
-		"SHOW FPS AND RENDERING STATS  < %s >",
-		gProfilerDisplayMode == 3 ? "DETAILED" :
-		gProfilerDisplayMode == 2 ? "MINIMAL" :
-		gProfilerDisplayMode == 1 ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_CPU_PERFORMANCE], sizeof(rows[0]),
-		"CPU PERFORMANCE < %s > ACTIVE %s",
-		QuestCpuPerformanceModeName(gQuestCpuPerformanceMode),
-		xrvk::getActivePerformanceMode() >= 0 ?
-			QuestCpuPerformanceModeName(xrvk::getActivePerformanceMode()) :
-			"PENDING");
-	snprintf(rows[VR_GRAPHICS_GPU_PERFORMANCE], sizeof(rows[0]),
-		"GPU PERFORMANCE < %s > ACTIVE %s",
-		QuestCpuPerformanceModeName(gQuestGpuPerformanceMode),
-		xrvk::getActiveGpuPerformanceMode() >= 0 ?
-			QuestCpuPerformanceModeName(xrvk::getActiveGpuPerformanceMode()) :
-			"PENDING");
-	snprintf(rows[VR_GRAPHICS_SHADOWS], sizeof(rows[0]),
-		"WORLD SHADOWS  < %s >",
-		CShadows::IsRenderEnabled() ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_DYNAMIC_LIGHTS], sizeof(rows[0]),
-		"EFFECTS  < OPEN >  LIGHTS %s",
-		gDynamicLights >= 2 ? "ON + AIR GLOW" :
-		gDynamicLights == 1 ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_OCCLUSION], sizeof(rows[0]),
-		"OCCLUSION CULLING  < %s >",
-		CRenderer::GetVrOcclusionCullingModeName());
-#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-	if(VrCullViz::IsActive())
-		snprintf(rows[VR_GRAPHICS_CULL_VIZ], sizeof(rows[0]),
-			"CULLING VISUALIZER  < FROZEN - SELECT TO RESUME >");
-	else
-		snprintf(rows[VR_GRAPHICS_CULL_VIZ], sizeof(rows[0]),
-			"CULLING VISUALIZER  < FREEZE AND PAINT >");
-#endif
-	snprintf(rows[VR_GRAPHICS_ACTIVE_PROFILING], sizeof(rows[0]),
-		"ACTIVE PERFORMANCE PROFILING  < %s >",
-		QuestProfilerIsRecording() ? "ON" : "OFF");
-	snprintf(rows[VR_GRAPHICS_FOG], sizeof(rows[0]),
-		"DISTANCE FOG  < %s >", gDistanceFog ? "ON" : "OFF");
-#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-	snprintf(rows[VR_GRAPHICS_QUICK_START], sizeof(rows[0]),
-		"QUICK TEST START  < %s - NEXT LAUNCH >",
-		gQuestQuickTestStart ? "ON" : "OFF");
-#endif
-	snprintf(rows[VR_GRAPHICS_OPTIMIZATIONS],sizeof(rows[0]),"OPTIMIZATIONS  < OPEN >");
-	snprintf(rows[VR_GRAPHICS_VISUALIZATION],sizeof(rows[0]),"VISUALIZATION DEBUG  < OPEN >");
-	snprintf(rows[VR_GRAPHICS_DRAW_DISTANCE], sizeof(rows[0]), "DRAW DISTANCE  < %.2fX >", CMenuManager::m_PrefsLOD);
+		"DIAGNOSTICS & DEBUG  < OPEN >");
 	strcpy(rows[VR_GRAPHICS_BACK], "BACK TO SETTINGS");
+	int visibleRow = 0;
 	for(int item = 0; item < VR_GRAPHICS_ITEM_COUNT; item++){
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(!IsMenuItemVisible(VR_MENU_PAGE_GRAPHICS, item)) continue;
 #endif
-		// Compact rows leave room for the status footer.
-		DrawFullVrMenuRow(rows[item], 170+item*(VR_GRAPHICS_ITEM_COUNT>24 ? 20 : VR_GRAPHICS_ITEM_COUNT>23 ? 21 : 22), 2,
+		DrawFullVrMenuRow(rows[item], 170+visibleRow++*24, 2,
 			item == gVrGraphicsSelection, true, false,
-			item == VR_GRAPHICS_PROFILER ||
-				item == VR_GRAPHICS_MIPMAPS ||
+			item == VR_GRAPHICS_MIPMAPS ||
 				item == VR_GRAPHICS_PS2_ALPHA ||
 				item == VR_GRAPHICS_MSAA ||
-				item == VR_GRAPHICS_DIAGNOSTICS ||
 				item == VR_GRAPHICS_FOLIAGE,
-			// Highlight the lighting submenu.
-			item == VR_GRAPHICS_DYNAMIC_LIGHTS || item == VR_GRAPHICS_OPTIMIZATIONS || item == VR_GRAPHICS_VISUALIZATION);
+			item == VR_GRAPHICS_LIGHTING ||
+				item == VR_GRAPHICS_WATER ||
+				item == VR_GRAPHICS_PERFORMANCE ||
+				item == VR_GRAPHICS_OPTIMIZATIONS ||
+				item == VR_GRAPHICS_DIAGNOSTICS);
 	}
 	if(scaleStatusValid){
 		char activeScale[192];
@@ -332,19 +378,7 @@ DrawQuestGraphicsPage(void)
 				255, 105, 85);
 		}
 	}
-#if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-	if(VrCullViz::IsActive()){
-		DrawVrMenuText(VrCullViz::StatusLine(),
-			VR_MENU_WIDTH/2, 728, 2, 210, 190, 145);
-		DrawVrMenuText("BLUE DRAWN   RED OFF-FRUSTUM   ORANGE OCCLUDED   YELLOW DISTANCE",
-			VR_MENU_WIDTH/2, 746, 2, 210, 190, 145);
-	}
-	else
-#endif
-	if(gOcclusionCullingMode >= VR_OCCLUSION_CULLING_AUTHORED)
-		DrawVrMenuText("AUTHORED CULLING IS EXPERIMENTAL: USE STEREO SAFE IF EYES DISAGREE",
-			VR_MENU_WIDTH/2, 746, 2, 255, 105, 95);
-	else if(gQuestRenderScalePercent >= 150)
+	if(gQuestRenderScalePercent >= 150)
 		DrawVrMenuText("150/175% IS EXPERIMENTAL: HIGH GPU AND MEMORY LOAD",
 			VR_MENU_WIDTH/2, 746, 2, 255, 120, 95);
 	else if(gQuestRenderScalePercent > 100)
@@ -399,11 +433,11 @@ DrawQuestWeaponsPage(void)
 void
 DrawQuestLightingPage(void)
 {
-	BeginFullVrMenuPage("EFFECTS",
-		"DYNAMIC LIGHTS, AIR GLOW AND CAR REFLECTIONS");
+	BeginFullVrMenuPage("LIGHTING & EFFECTS",
+		"LIGHTS, SHADOWS, REFLECTIONS AND POST-FX");
 	char rows[VR_LIGHTING_ITEM_COUNT][112];
 	snprintf(rows[VR_LIGHTING_MODE], sizeof(rows[0]),
-		"MODE  < %s >",
+		"DYNAMIC LIGHTS  < %s >",
 		gDynamicLights >= 2 ? "ON + AIR GLOW" :
 		gDynamicLights == 1 ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_INTENSITY], sizeof(rows[0]),
@@ -412,6 +446,15 @@ DrawQuestLightingPage(void)
 		"AIR GLOW INTENSITY  < %d%% >", gDynamicLightGlowIntensity);
 	snprintf(rows[VR_LIGHTING_MAX_LIGHTS], sizeof(rows[0]),
 		"MAX LIGHTS  < %d >", gDynamicLightMax);
+	snprintf(rows[VR_LIGHTING_WORLD_SHADOWS], sizeof(rows[0]),
+		"WORLD SHADOWS  < %s >",
+		CShadows::IsRenderEnabled() ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_SUN_SHADOWS], sizeof(rows[0]),
+		"REAL-TIME SHADOWS  < %s >", gSunShadows ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_BUILDING_SHADOWS], sizeof(rows[0]),
+		"BUILDING SHADOWS  < %s >",
+		!gSunShadows ? "OFF (SHADOWS OFF)" :
+		gBuildingShadows ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_CAR_REFLECTIONS], sizeof(rows[0]),
 		"CAR REFLECTIONS  < %s >",
 		gCarReflections ? "ON" : "OFF");
@@ -430,14 +473,6 @@ DrawQuestLightingPage(void)
 		gCarReflectionScale == 1 ? "FULL" :
 		gCarReflectionScale == 2 ? "HALF" :
 		gCarReflectionScale == 4 ? "QUARTER" : "EIGHTH");
-	snprintf(rows[VR_LIGHTING_MODERN_WATER], sizeof(rows[0]),
-		"MODERN WATER  < OPEN - %s >", gModernWater ? "ON" : "OFF");
-	snprintf(rows[VR_LIGHTING_SUN_SHADOWS], sizeof(rows[0]),
-		"REAL-TIME SHADOWS  < %s >", gSunShadows ? "ON" : "OFF");
-	snprintf(rows[VR_LIGHTING_BUILDING_SHADOWS], sizeof(rows[0]),
-		"BUILDING SHADOWS  < %s >",
-		!gSunShadows ? "OFF (SHADOWS OFF)" :
-		gBuildingShadows ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_WET_ROADS], sizeof(rows[0]),
 		"WET ROAD PUDDLES  < %s >", gWetRoadPuddles ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_HDR_BLOOM], sizeof(rows[0]),
@@ -449,17 +484,13 @@ DrawQuestLightingPage(void)
 	snprintf(rows[VR_LIGHTING_GTAO], sizeof(rows[0]),
 		"CONTACT AO (GTAO)  < %s >", gGtao ? "ON" : "OFF");
 #endif
-	if(gRcasSharpening == 0)
-		snprintf(rows[VR_LIGHTING_RCAS_SHARPENING], sizeof(rows[0]),
-			"RCAS SHARPENING  < OFF >");
-	else
-		snprintf(rows[VR_LIGHTING_RCAS_SHARPENING], sizeof(rows[0]),
-			"RCAS SHARPENING  < %d%% >", gRcasSharpening);
-	snprintf(rows[VR_LIGHTING_MAX_ANISOTROPY], sizeof(rows[0]),
-		"ANISOTROPIC FILTER  < %dX >", gMaxAnisotropy);
+	snprintf(rows[VR_LIGHTING_COLOR], sizeof(rows[0]),
+		"COLOR FILTER  < %s >", gViceCityColorEnabled ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_FOG], sizeof(rows[0]),
+		"DISTANCE FOG  < %s >", gDistanceFog ? "ON" : "OFF");
 	strcpy(rows[VR_LIGHTING_BACK], "BACK TO GRAPHICS");
 	for(int item = 0; item < VR_LIGHTING_ITEM_COUNT; item++)
-		DrawFullVrMenuRow(rows[item], 144+item*26, 2,
+		DrawFullVrMenuRow(rows[item], 166+item*24, 2,
 			item == gVrLightingSelection, true, false);
 	DrawVrMenuText("INTENSITY TAMES NEON-DENSE STREETS LIKE OCEAN DRIVE",
 		VR_MENU_WIDTH/2, 620, 2, 210, 190, 145);
@@ -489,20 +520,15 @@ DrawQuestWaterPage(void)
 		"SUN GLINT  < %d%% >", gWaterGlint);
 	snprintf(rows[VR_WATER_SPARKS], sizeof(rows[0]),
 		"LIGHT SPARKS  < %d%% >", gWaterSparks);
-	snprintf(rows[VR_WATER_SSR_SCALE], sizeof(rows[0]),
-		"SSR RESOLUTION  < %s - RESTART >",
-		gCarReflectionScale == 1 ? "FULL" :
-		gCarReflectionScale == 2 ? "HALF" :
-		gCarReflectionScale == 4 ? "QUARTER" : "EIGHTH");
-	strcpy(rows[VR_WATER_BACK], "BACK TO EFFECTS");
+	strcpy(rows[VR_WATER_BACK], "BACK TO GRAPHICS");
 	for(int item = 0; item < VR_WATER_ITEM_COUNT; item++)
-		DrawFullVrMenuRow(rows[item], 166+item*40, 2,
+		DrawFullVrMenuRow(rows[item], 166+item*42, 2,
 			item == gVrWaterSelection, true, false);
 	DrawVrMenuText("BLUR AND SHIMMER LIVE IN WAVES AND DISTORTION - TURN THEM DOWN",
 		VR_MENU_WIDTH/2, 620, 2, 210, 190, 145);
 	DrawVrMenuText("REFLECTION IS THE MIRROR, SHEEN THE SKY WHERE IT CANNOT REACH",
 		VR_MENU_WIDTH/2, 644, 2, 210, 190, 145);
-	DrawVrMenuText("SSR RESOLUTION IS ONE COPY SHARED WITH CAR REFLECTIONS",
+	DrawVrMenuText("SSR RESOLUTION IS SHARED IN LIGHTING & EFFECTS",
 		VR_MENU_WIDTH/2, 668, 2, 210, 190, 145);
 }
 

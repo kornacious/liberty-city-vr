@@ -250,17 +250,19 @@ enum PageId {
 	PageTriPack = 30,
 	PagePda = 31,
 	PageControllerDiagram = 32,
+	PagePerformance = 33,
+	PageDiagnostics = 34,
 };
 
 inline const TopTab (&GetTopTabs())[TopTabCount] {
 	static const TopTab tabs[TopTabCount] = {
 		{ "GFX", 0, 6, {
 			{ "MAIN",  PageGraphics },
-			{ "OPT",   PageOptimizations },
 			{ "LIGHT", PageLighting },
 			{ "WATER", PageWater },
+			{ "PERF",  PagePerformance },
+			{ "OPT",   PageOptimizations },
 			{ "LOOK",  PageModelAssets },
-			{ "VIZ",   PageVisualization },
 		} },
 		{ "HUD", 1, 4, {
 			{ "MAIN",  PageHud },
@@ -295,9 +297,11 @@ inline const TopTab (&GetTopTabs())[TopTabCount] {
 			{ "RADIO", PageRadio },
 			{ "LANG",  PageLanguage },
 		} },
-		{ "MOD", 7, 4, {
+		{ "MOD", 7, 6, {
 			{ "CHEATS", PageCheats },
 			{ "MISSN",  PageMissions },
+			{ "DEBUG",  PageDiagnostics },
+			{ "VIZ",    PageVisualization },
 			{ "REPLAY", PageSimulation },
 			{ "ABOUT",  PageAbout },
 		} },
@@ -309,7 +313,7 @@ inline bool FindTabForPage(int page, int &topTabOut, int &subTabOut) {
 	const auto &tabs = GetTopTabs();
 	if(page == PageTriPack) {
 		topTabOut = 0;
-		subTabOut = 4; // LOOK
+		subTabOut = 5; // LOOK
 		return true;
 	}
 	for(int t = 0; t < TopTabCount; ++t) {

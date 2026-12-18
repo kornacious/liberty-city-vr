@@ -27,15 +27,31 @@ $pieces.Add($visualizationEnum.Value)
 $optimizationEnum=[regex]::Match($source,'(?ms)^enum eVrOptimizationMenuItem \{.*?^\};')
 if(-not $optimizationEnum.Success){throw 'Optimization item enum missing'}
 $pieces.Add($optimizationEnum.Value)
+$performanceEnum=[regex]::Match($source,'(?ms)^enum eVrPerformanceMenuItem \{.*?^\};')
+if(-not $performanceEnum.Success){throw 'Performance item enum missing'}
+$pieces.Add($performanceEnum.Value)
+$diagnosticsEnum=[regex]::Match($source,'(?ms)^enum eVrDiagnosticsMenuItem \{.*?^\};')
+if(-not $diagnosticsEnum.Success){throw 'Diagnostics item enum missing'}
+$pieces.Add($diagnosticsEnum.Value)
+$lightingEnum=[regex]::Match($source,'(?ms)^enum eVrLightingMenuItem \{.*?^\};')
+if(-not $lightingEnum.Success){throw 'Lighting item enum missing'}
+$pieces.Add($lightingEnum.Value)
+$waterEnum=[regex]::Match($source,'(?ms)^enum eVrWaterMenuItem \{.*?^\};')
+if(-not $waterEnum.Success){throw 'Water item enum missing'}
+$pieces.Add($waterEnum.Value)
 $pieces.Add((Definition $source 'QuestCpuPerformanceModeName'))
 $pieces.Add('void BeginFullVrMenuPage(const char *heading, const char *subtitle = nullptr);')
 $pieces.Add((Definition $source 'BeginFullVrMenuPage'))
 $pieces.Add((Definition $source 'DrawFullVrMenuRow').Replace('DrawFullVrMenuRow(','DrawFullVrMenuRowNative('))
 $page=Definition $source 'DrawQuestGraphicsPage'
 $pieces.Add($page)
+$pieces.Add((Definition $source 'DrawQuestPerformancePage'))
 $pieces.Add((Definition $source 'DrawQuestVisualizationPage'))
 $pieces.Add((Definition $source 'IsSimulationReplayAvailable'))
 $pieces.Add((Definition $source 'DrawQuestOptimizationsPage'))
+$pieces.Add((Definition $source 'DrawQuestDiagnosticsPage'))
+$pieces.Add((Definition $source 'DrawQuestLightingPage'))
+$pieces.Add((Definition $source 'DrawQuestWaterPage'))
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'graphics-menu-layout-production.inc'),($pieces -join "`n"),[Text.UTF8Encoding]::new($false))
 Write-Host ('Menu SHA256: '+(Get-FileHash -LiteralPath $MenuSourcePath).Hash)
 & (Join-Path $PSScriptRoot 'test-ragdoll.ps1') -KitRoot $StageRoot -OutDir $OutDir -Sources @('test-graphics-menu-layout.cpp')

@@ -107,187 +107,10 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
             else if(row==VR_VIZ_VELOCITY) s.velocity=!s.velocity;
             else if(row==VR_VIZ_RANGE) s.range=s.range==25?(direction>0?50:100):s.range==50?(direction>0?100:25):(direction>0?25:50);
             else if(row>=VR_VIZ_FIRST_LAYER && row<VR_VIZ_RESET) s.visible[row-VR_VIZ_FIRST_LAYER]=!s.visible[row-VR_VIZ_FIRST_LAYER];
-        }else if(gVrMenuPage == VR_MENU_PAGE_OPTIMIZATIONS && (positivePulse || decreasePulse)){
-		if(gVrOptimizationSelection == VR_OPT_FOVEATION){
-			if(xrvk::isFoveationSupported()){
-				gFoveationLevel = (gFoveationLevel+(positivePulse?1:xrvk::FOVEATION_LEVEL_COUNT-1))%xrvk::FOVEATION_LEVEL_COUNT;
-				SaveVrInteger("FoveationLevel", gFoveationLevel);
-				xrvk::setFoveationLevel(gFoveationLevel);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_EYE_TRACKED_FOVEATION){
-			if(xrvk::isEyeTrackedFoveationSupported()){
-				gEyeTrackedFoveation = !gEyeTrackedFoveation;
-				SaveVrInteger("EyeTrackedFoveation", gEyeTrackedFoveation);
-				xrvk::setEyeTrackedFoveationEnabled(gEyeTrackedFoveation != 0);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_SPACE_WARP){
-			if(xrvk::isSpaceWarpSupported()){
-				gSpaceWarp = !gSpaceWarp;
-				SaveVrInteger("SpaceWarp", gSpaceWarp);
-				if(gSpaceWarp) rw::vulkan::setDepthSamplingRequested(1);
-				xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_COMPOSITOR_SHARPENING){
-			if(xrvk::isCompositorSharpeningSupported()){
-				gCompositorSharpening = (gCompositorSharpening+(positivePulse?1:xrvk::COMPOSITOR_SHARPENING_COUNT-1))%xrvk::COMPOSITOR_SHARPENING_COUNT;
-				SaveVrInteger("CompositorSharpening", gCompositorSharpening);
-				xrvk::setCompositorSharpeningMode(gCompositorSharpening);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_CURVED_THEATER){
-			if(xrvk::isCurvedTheaterSupported()){
-				gCurvedTheater = !gCurvedTheater;
-				SaveVrInteger("CurvedTheater", gCurvedTheater);
-				xrvk::setCurvedTheaterEnabled(gCurvedTheater != 0);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_VISIBILITY_MASK){
-			if(xrvk::isVisibilityMaskSupported()){
-				gVisibilityMask = !gVisibilityMask;
-				SaveVrInteger("VisibilityMask", gVisibilityMask);
-				xrvk::setVisibilityMaskEnabled(gVisibilityMask != 0);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_DEPTH_LAYER){
-			gDepthLayerSubmit = !gDepthLayerSubmit;
-			SaveVrInteger("DepthLayerSubmit", gDepthLayerSubmit);
-			if(gDepthLayerSubmit) rw::vulkan::setDepthSamplingRequested(1);
-			xrvk::setDepthLayerEnabled(gDepthLayerSubmit != 0);
-		}else if(gVrOptimizationSelection == VR_OPT_LATE_LATCH){
-			gLateLatch = !gLateLatch;
-			SaveVrInteger("LateLatch", gLateLatch);
-			xrvk::setLateLatchEnabled(gLateLatch != 0);
-		}else if(gVrOptimizationSelection == VR_OPT_DYNAMIC_RESOLUTION){
-			gDynamicResolution = !gDynamicResolution;
-			SaveVrInteger("DynamicResolution", gDynamicResolution);
-			xrvk::setDynamicResolutionEnabled(gDynamicResolution != 0);
-		}else if(gVrOptimizationSelection == VR_OPT_PDA_COMPOSITOR_LAYER){
-			if(xrvk::isPdaCompositorLayerSupported()){
-				gPdaCompositorLayer = !gPdaCompositorLayer;
-				SaveVrInteger("PdaCompositorLayer", gPdaCompositorLayer);
-				xrvk::setPdaCompositorLayerEnabled(gPdaCompositorLayer != 0);
-			}
-		}else if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
-			gWorldLodMode = (gWorldLodMode+(positivePulse?1:WorldLodPolicy::Count-1))%WorldLodPolicy::Count;
-			SaveVrInteger("WorldLodMode",gWorldLodMode);
-			VrWorldLod::SetMode(gWorldLodMode);
-		}else if(gVrOptimizationSelection == VR_OPT_FXAA_INTEGER){
-                gFxaaIntegerStencil=!gFxaaIntegerStencil;
-                SaveVrInteger("FxaaIntegerStencil",gFxaaIntegerStencil);
-                rw::vulkan::setFxaaIntegerStencilEnabled(gFxaaIntegerStencil);
-		}else if(gVrOptimizationSelection == VR_OPT_LOD_FADE){
-                gLodFadeTransitions=!gLodFadeTransitions;
-                SaveVrInteger("LodFadeTransitions",gLodFadeTransitions);
-                VrWorldLod::SetFadeTransitions(gLodFadeTransitions!=0);
-		}else if(gVrOptimizationSelection == VR_OPT_WORLD_OCCLUSION){
-                gWorldOcclusion=!gWorldOcclusion;
-                SaveVrInteger("WorldOcclusion",gWorldOcclusion);
-                if(gWorldOcclusion) rw::vulkan::setDepthSamplingRequested(1);
-                rw::vulkan::setWorldOcclusionEnabled(gWorldOcclusion);
-		}else if(gVrOptimizationSelection == VR_OPT_WORLD_BACKFACE){
-                gWorldBackface=!gWorldBackface;
-                SaveVrInteger("WorldBackface",gWorldBackface);
-                rw::vulkan::setWorldBackfaceEnabled(gWorldBackface);
-		}else if(gVrOptimizationSelection == VR_OPT_CROSS_ARRAY_BATCH){
-			gCrossArrayBatch = !gCrossArrayBatch;
-			SaveVrInteger("CrossArrayBatch", gCrossArrayBatch);
-			rw::vulkan::setCrossArrayBatchEnabled(gCrossArrayBatch);
-		}else if(gVrOptimizationSelection == VR_OPT_STATIC_ARRAY_BATCH){
-			gStaticArrayBatch = !gStaticArrayBatch;
-			SaveVrInteger("StaticArrayBatch", gStaticArrayBatch);
-			rw::vulkan::setStaticArrayBatchEnabled(gStaticArrayBatch);
-		}else if(gVrOptimizationSelection == VR_OPT_STATIC_MESH_CULL){
-			gStaticMeshCull = !gStaticMeshCull;
-			SaveVrInteger("StaticMeshCull", gStaticMeshCull);
-			rw::vulkan::setStaticMeshCullEnabled(gStaticMeshCull);
-		}else if(gVrOptimizationSelection == VR_OPT_STATIC_SUBMISSION_CACHE){
-			gStaticSubmissionCache = !gStaticSubmissionCache;
-			SaveVrInteger("StaticSubmissionCache", gStaticSubmissionCache);
-			rw::vulkan::setStaticSubmissionCacheEnabled(gStaticSubmissionCache);
-		}else if(gVrOptimizationSelection == VR_OPT_STATIC_INSTANCES){
-			gStaticInstances = !gStaticInstances;
-			SaveVrInteger("StaticInstances", gStaticInstances);
-			rw::vulkan::setStaticInstancesEnabled(gStaticInstances);
-		}else if(gVrOptimizationSelection == VR_OPT_OPAQUE_MESH_BATCH){
-			gOpaqueMeshBatch = !gOpaqueMeshBatch;
-			SaveVrInteger("OpaqueMeshBatch", gOpaqueMeshBatch);
-			rw::vulkan::setOpaqueMeshBatchEnabled(gOpaqueMeshBatch);
-		}else if(gVrOptimizationSelection == VR_OPT_MASKED_ALPHA_SKIP){
-			gMaskedAlphaPassSkip = !gMaskedAlphaPassSkip;
-			SaveVrInteger("MaskedAlphaPassSkip", gMaskedAlphaPassSkip);
-			rw::vulkan::setMaskedAlphaPassSkipEnabled(gMaskedAlphaPassSkip);
-		}else if(gVrOptimizationSelection == VR_OPT_CLASSIC_FOLIAGE_CUTOUT){
-			gClassicFoliageCutout = !gClassicFoliageCutout;
-			SaveVrInteger("ClassicFoliageCutout", gClassicFoliageCutout);
-			rw::vulkan::setClassicFoliageCutoutEnabled(gClassicFoliageCutout);
-		}else if(gVrOptimizationSelection == VR_OPT_OPAQUE_ORDER){
-			gOpaqueOrderExperiment = !gOpaqueOrderExperiment;
-			SaveVrInteger("OpaqueOrderExperiment", gOpaqueOrderExperiment);
-			rw::vulkan::setOpaqueOrderEnabled(gOpaqueOrderExperiment);
-		}else if(gVrOptimizationSelection == VR_OPT_OPAQUE_WORLD){
-			gOpaqueWorldAlphaFastPath = !gOpaqueWorldAlphaFastPath;
-			SaveVrInteger("OpaqueWorldAlphaFastPath", gOpaqueWorldAlphaFastPath);
-			rw::vulkan::setOpaqueWorldAlphaFastPathEnabled(gOpaqueWorldAlphaFastPath);
-		}else if(gVrOptimizationSelection == VR_OPT_SIMULATION && IsSimulationReplayAvailable()){
-			gVrMenuPage = VR_MENU_PAGE_SIMULATION;
-			*CurrentMenuSelection() = 0;
-			SimulationReplayMenuAction(-1, 0);
-		}else if(gVrOptimizationSelection == VR_OPT_BACK){
-			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
-		}
-	}else if(gVrMenuPage == VR_MENU_PAGE_GRAPHICS &&
-	         (positivePulse || decreasePulse)){
-		if(gVrGraphicsSelection == VR_GRAPHICS_VISUALIZATION){
-                gVrMenuPage=VR_MENU_PAGE_VISUALIZATION;
-            }else if(gVrGraphicsSelection == VR_GRAPHICS_OPTIMIZATIONS){
-			gVrMenuPage = VR_MENU_PAGE_OPTIMIZATIONS;
-			gVrOptimizationSelection = 0;
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_RENDER_SCALE){
-			const auto &scales = xrvk::kRenderScalePresets;
-			int index = 0;
-			for(int i = 0; i < (int)ARRAY_SIZE(scales); i++)
-				if(scales[i] == gQuestRenderScalePercent)
-					index = i;
-			const int direction = decreasePulse ? -1 : 1;
-			index = (index+direction+(int)ARRAY_SIZE(scales)) %
-				(int)ARRAY_SIZE(scales);
-			gQuestRenderScalePercent = scales[index];
-			SaveVrInteger("RenderScalePercent", gQuestRenderScalePercent);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_MSAA){
-			// Off, 2x, 4x. It smooths the geometry it was made
-			// for -- railings, poles, wires. Masks are left to the
-			// mip chain; turning them into coverage instead put a
-			// dither lattice across every leaf and neon tube.
-			gQuestMsaaSamples = gQuestMsaaSamples >= 4 ? 1 :
-				gQuestMsaaSamples >= 2 ? 4 : 2;
-			SaveVrInteger("MsaaSamples", gQuestMsaaSamples);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_FOLIAGE){
-			gFoliageSoftness = (gFoliageSoftness+4+
-				(decreasePulse ? -1 : 1))%4;
-			SaveVrInteger("FoliageSoftness", gFoliageSoftness);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_DIAGNOSTICS){
-			gRenderDiagnostics = !gRenderDiagnostics;
-			SaveVrInteger("RenderDiagnostics", gRenderDiagnostics);
-			rw::vulkan::setRenderDiagnostics(gRenderDiagnostics);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_PS2_ALPHA){
-			gPs2AlphaTest = !gPs2AlphaTest;
-			SaveVrInteger("Ps2AlphaTest", gPs2AlphaTest);
-			rw::vulkan::setPs2AlphaTestEnabled(gPs2AlphaTest);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_MIPMAPS){
-			gGenerateMipmaps = !gGenerateMipmaps;
-			SaveVrInteger("GenerateMipmaps", gGenerateMipmaps);
-			rw::vulkan::setGenerateMipmaps(gGenerateMipmaps);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_FXAA){
-			gSpatialAaMode = !gSpatialAaMode;
-			SaveFxaa();
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_COLOR){
-			gViceCityColorEnabled = !gViceCityColorEnabled;
-			SaveViceCityColor();
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_PROFILER){
-			const int direction = decreasePulse ? -1 : 1;
-			gProfilerDisplayMode = (gProfilerDisplayMode+direction+4)%4;
-			QuestProfilerSetDisplayMode(gProfilerDisplayMode);
-			SaveVrInteger("ShowProfiler", gProfilerDisplayMode);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_CPU_PERFORMANCE){
+        }else if(gVrMenuPage == VR_MENU_PAGE_PERFORMANCE && (positivePulse || decreasePulse)){
+		const int direction = decreasePulse ? -1 : 1;
+		if(gVrPerformanceSelection == VR_PERF_CPU_PERFORMANCE){
 			if(xrvk::isPerformanceModeSupported()){
-				const int direction = decreasePulse ? -1 : 1;
 				gQuestCpuPerformanceMode =
 					(gQuestCpuPerformanceMode+direction+
 					 QUEST_CPU_PERFORMANCE_COUNT)%
@@ -301,9 +124,8 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 				}
 				xrvk::setPerformanceMode(gQuestCpuPerformanceMode);
 			}
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_GPU_PERFORMANCE){
+		}else if(gVrPerformanceSelection == VR_PERF_GPU_PERFORMANCE){
 			if(xrvk::isPerformanceModeSupported()){
-				const int direction = decreasePulse ? -1 : 1;
 				gQuestGpuPerformanceMode =
 					(gQuestGpuPerformanceMode+direction+
 					 QUEST_CPU_PERFORMANCE_COUNT)%
@@ -312,15 +134,64 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 				              gQuestGpuPerformanceMode);
 				xrvk::setGpuPerformanceMode(gQuestGpuPerformanceMode);
 			}
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_SHADOWS){
-			CShadows::SetRenderEnabled(!CShadows::IsRenderEnabled());
-			SaveVrInteger("ShadowsEnabled",
-				CShadows::IsRenderEnabled() ? 1 : 0);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_DYNAMIC_LIGHTS){
-			gVrMenuPage = VR_MENU_PAGE_LIGHTING;
-			gVrLightingSelection = 0;
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_OCCLUSION){
-			const int direction = decreasePulse ? -1 : 1;
+		}else if(gVrPerformanceSelection == VR_PERF_FOVEATION){
+			if(xrvk::isFoveationSupported()){
+				gFoveationLevel = (gFoveationLevel+(positivePulse?1:xrvk::FOVEATION_LEVEL_COUNT-1))%xrvk::FOVEATION_LEVEL_COUNT;
+				SaveVrInteger("FoveationLevel", gFoveationLevel);
+				xrvk::setFoveationLevel(gFoveationLevel);
+			}
+		}else if(gVrPerformanceSelection == VR_PERF_EYE_TRACKED_FOVEATION){
+			if(xrvk::isEyeTrackedFoveationSupported()){
+				gEyeTrackedFoveation = !gEyeTrackedFoveation;
+				SaveVrInteger("EyeTrackedFoveation", gEyeTrackedFoveation);
+				xrvk::setEyeTrackedFoveationEnabled(gEyeTrackedFoveation != 0);
+			}
+		}else if(gVrPerformanceSelection == VR_PERF_DYNAMIC_RESOLUTION){
+			gDynamicResolution = !gDynamicResolution;
+			SaveVrInteger("DynamicResolution", gDynamicResolution);
+			xrvk::setDynamicResolutionEnabled(gDynamicResolution != 0);
+		}else if(gVrPerformanceSelection == VR_PERF_SPACE_WARP){
+			if(xrvk::isSpaceWarpSupported()){
+				gSpaceWarp = !gSpaceWarp;
+				SaveVrInteger("SpaceWarp", gSpaceWarp);
+				if(gSpaceWarp) rw::vulkan::setDepthSamplingRequested(1);
+				xrvk::setSpaceWarpEnabled(gSpaceWarp != 0);
+			}
+		}else if(gVrPerformanceSelection == VR_PERF_VISIBILITY_MASK){
+			if(xrvk::isVisibilityMaskSupported()){
+				gVisibilityMask = !gVisibilityMask;
+				SaveVrInteger("VisibilityMask", gVisibilityMask);
+				xrvk::setVisibilityMaskEnabled(gVisibilityMask != 0);
+			}
+		}else if(gVrPerformanceSelection == VR_PERF_DEPTH_LAYER){
+			gDepthLayerSubmit = !gDepthLayerSubmit;
+			SaveVrInteger("DepthLayerSubmit", gDepthLayerSubmit);
+			if(gDepthLayerSubmit) rw::vulkan::setDepthSamplingRequested(1);
+			xrvk::setDepthLayerEnabled(gDepthLayerSubmit != 0);
+		}else if(gVrPerformanceSelection == VR_PERF_LATE_LATCH){
+			gLateLatch = !gLateLatch;
+			SaveVrInteger("LateLatch", gLateLatch);
+			xrvk::setLateLatchEnabled(gLateLatch != 0);
+		}else if(gVrPerformanceSelection == VR_PERF_PDA_COMPOSITOR_LAYER){
+			if(xrvk::isPdaCompositorLayerSupported()){
+				gPdaCompositorLayer = !gPdaCompositorLayer;
+				SaveVrInteger("PdaCompositorLayer", gPdaCompositorLayer);
+				xrvk::setPdaCompositorLayerEnabled(gPdaCompositorLayer != 0);
+			}
+		}else if(gVrPerformanceSelection == VR_PERF_BACK){
+			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
+		}
+	}else if(gVrMenuPage == VR_MENU_PAGE_OPTIMIZATIONS && (positivePulse || decreasePulse)){
+		const int direction = decreasePulse ? -1 : 1;
+		if(gVrOptimizationSelection == VR_OPT_WORLD_LOD){
+			gWorldLodMode = (gWorldLodMode+(positivePulse?1:WorldLodPolicy::Count-1))%WorldLodPolicy::Count;
+			SaveVrInteger("WorldLodMode",gWorldLodMode);
+			VrWorldLod::SetMode(gWorldLodMode);
+		}else if(gVrOptimizationSelection == VR_OPT_LOD_FADE){
+			gLodFadeTransitions=!gLodFadeTransitions;
+			SaveVrInteger("LodFadeTransitions",gLodFadeTransitions);
+			VrWorldLod::SetFadeTransitions(gLodFadeTransitions!=0);
+		}else if(gVrOptimizationSelection == VR_OPT_OCCLUSION){
 			gOcclusionCullingMode =
 				(gOcclusionCullingMode+direction+
 				 VR_OCCLUSION_CULLING_MODE_COUNT)%
@@ -330,23 +201,183 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 			// Keep older builds able to honour the explicit OFF fallback.
 			SaveVrInteger("OcclusionCulling",
 				gOcclusionCullingMode != VR_OCCLUSION_CULLING_OFF ? 1 : 0);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_ACTIVE_PROFILING){
+		}else if(gVrOptimizationSelection == VR_OPT_WORLD_OCCLUSION){
+			gWorldOcclusion=!gWorldOcclusion;
+			SaveVrInteger("WorldOcclusion",gWorldOcclusion);
+			if(gWorldOcclusion) rw::vulkan::setDepthSamplingRequested(1);
+			rw::vulkan::setWorldOcclusionEnabled(gWorldOcclusion);
+		}else if(gVrOptimizationSelection == VR_OPT_WORLD_BACKFACE){
+			gWorldBackface=!gWorldBackface;
+			SaveVrInteger("WorldBackface",gWorldBackface);
+			rw::vulkan::setWorldBackfaceEnabled(gWorldBackface);
+		}else if(gVrOptimizationSelection == VR_OPT_STATIC_MESH_CULL){
+			gStaticMeshCull = !gStaticMeshCull;
+			SaveVrInteger("StaticMeshCull", gStaticMeshCull);
+			rw::vulkan::setStaticMeshCullEnabled(gStaticMeshCull);
+		}else if(gVrOptimizationSelection == VR_OPT_FXAA_INTEGER){
+			gFxaaIntegerStencil=!gFxaaIntegerStencil;
+			SaveVrInteger("FxaaIntegerStencil",gFxaaIntegerStencil);
+			rw::vulkan::setFxaaIntegerStencilEnabled(gFxaaIntegerStencil);
+		}else if(gVrOptimizationSelection == VR_OPT_OPAQUE_WORLD){
+			gOpaqueWorldAlphaFastPath = !gOpaqueWorldAlphaFastPath;
+			SaveVrInteger("OpaqueWorldAlphaFastPath", gOpaqueWorldAlphaFastPath);
+			rw::vulkan::setOpaqueWorldAlphaFastPathEnabled(gOpaqueWorldAlphaFastPath);
+		}else if(gVrOptimizationSelection == VR_OPT_MASKED_ALPHA_SKIP){
+			gMaskedAlphaPassSkip = !gMaskedAlphaPassSkip;
+			SaveVrInteger("MaskedAlphaPassSkip", gMaskedAlphaPassSkip);
+			rw::vulkan::setMaskedAlphaPassSkipEnabled(gMaskedAlphaPassSkip);
+		}else if(gVrOptimizationSelection == VR_OPT_CLASSIC_FOLIAGE_CUTOUT){
+			gClassicFoliageCutout = !gClassicFoliageCutout;
+			SaveVrInteger("ClassicFoliageCutout", gClassicFoliageCutout);
+			rw::vulkan::setClassicFoliageCutoutEnabled(gClassicFoliageCutout);
+		}else if(gVrOptimizationSelection == VR_OPT_OPAQUE_MESH_BATCH){
+			gOpaqueMeshBatch = !gOpaqueMeshBatch;
+			SaveVrInteger("OpaqueMeshBatch", gOpaqueMeshBatch);
+			rw::vulkan::setOpaqueMeshBatchEnabled(gOpaqueMeshBatch);
+		}else if(gVrOptimizationSelection == VR_OPT_STATIC_INSTANCES){
+			gStaticInstances = !gStaticInstances;
+			SaveVrInteger("StaticInstances", gStaticInstances);
+			rw::vulkan::setStaticInstancesEnabled(gStaticInstances);
+		}else if(gVrOptimizationSelection == VR_OPT_STATIC_SUBMISSION_CACHE){
+			gStaticSubmissionCache = !gStaticSubmissionCache;
+			SaveVrInteger("StaticSubmissionCache", gStaticSubmissionCache);
+			rw::vulkan::setStaticSubmissionCacheEnabled(gStaticSubmissionCache);
+		}else if(gVrOptimizationSelection == VR_OPT_STATIC_ARRAY_BATCH){
+			gStaticArrayBatch = !gStaticArrayBatch;
+			SaveVrInteger("StaticArrayBatch", gStaticArrayBatch);
+			rw::vulkan::setStaticArrayBatchEnabled(gStaticArrayBatch);
+		}else if(gVrOptimizationSelection == VR_OPT_CROSS_ARRAY_BATCH){
+			gCrossArrayBatch = !gCrossArrayBatch;
+			SaveVrInteger("CrossArrayBatch", gCrossArrayBatch);
+			rw::vulkan::setCrossArrayBatchEnabled(gCrossArrayBatch);
+		}else if(gVrOptimizationSelection == VR_OPT_OPAQUE_ORDER){
+			gOpaqueOrderExperiment = !gOpaqueOrderExperiment;
+			SaveVrInteger("OpaqueOrderExperiment", gOpaqueOrderExperiment);
+			rw::vulkan::setOpaqueOrderEnabled(gOpaqueOrderExperiment);
+		}else if(gVrOptimizationSelection == VR_OPT_BACK){
+			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
+		}
+	}else if(gVrMenuPage == VR_MENU_PAGE_DIAGNOSTICS && (positivePulse || decreasePulse)){
+		const int direction = decreasePulse ? -1 : 1;
+		if(gVrDiagnosticsSelection == VR_DIAG_PROFILER){
+			gProfilerDisplayMode = (gProfilerDisplayMode+direction+4)%4;
+			QuestProfilerSetDisplayMode(gProfilerDisplayMode);
+			SaveVrInteger("ShowProfiler", gProfilerDisplayMode);
+		}else if(gVrDiagnosticsSelection == VR_DIAG_ACTIVE_PROFILING){
 			const bool active = !QuestProfilerIsRecording();
 			QuestProfilerSetEnabled(active);
 			SaveVrInteger("ActivePerformanceProfiling", active ? 1 : 0);
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_FOG){
-			gDistanceFog = !gDistanceFog;
-			SaveVrInteger("DistanceFog", gDistanceFog ? 1 : 0);
+		}else if(gVrDiagnosticsSelection == VR_DIAG_RENDERER_LOG){
+			gRenderDiagnostics = !gRenderDiagnostics;
+			SaveVrInteger("RenderDiagnostics", gRenderDiagnostics);
+			rw::vulkan::setRenderDiagnostics(gRenderDiagnostics);
+		}else if(gVrDiagnosticsSelection == VR_DIAG_VISUALIZATION){
+			gVrMenuPage = VR_MENU_PAGE_VISUALIZATION;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_CULL_VIZ){
+		}else if(gVrDiagnosticsSelection == VR_DIAG_CULL_VIZ){
 			VrCullViz::Toggle();
-		}else if(gVrGraphicsSelection == VR_GRAPHICS_QUICK_START){
+		}else if(gVrDiagnosticsSelection == VR_DIAG_QUICK_START){
 			gQuestQuickTestStart = !gQuestQuickTestStart;
-			SaveVrInteger("QuickTestStart",
-				gQuestQuickTestStart ? 1 : 0);
+			SaveVrInteger("QuickTestStart", gQuestQuickTestStart ? 1 : 0);
 #endif
+		}else if(gVrDiagnosticsSelection == VR_DIAG_SIMULATION && IsSimulationReplayAvailable()){
+			gVrMenuPage = VR_MENU_PAGE_SIMULATION;
+			*CurrentMenuSelection() = 0;
+			SimulationReplayMenuAction(-1, 0);
+		}else if(gVrDiagnosticsSelection == VR_DIAG_BACK){
+			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
+		}
+	}else if(gVrMenuPage == VR_MENU_PAGE_GRAPHICS &&
+	         (positivePulse || decreasePulse)){
+		const int direction = decreasePulse ? -1 : 1;
+		const int step = direction*Max(1, repeatMagnitude);
+		if(gVrGraphicsSelection == VR_GRAPHICS_RENDER_SCALE){
+			const auto &scales = xrvk::kRenderScalePresets;
+			int index = 0;
+			for(int i = 0; i < (int)ARRAY_SIZE(scales); i++)
+				if(scales[i] == gQuestRenderScalePercent)
+					index = i;
+			index = (index+direction+(int)ARRAY_SIZE(scales)) %
+				(int)ARRAY_SIZE(scales);
+			gQuestRenderScalePercent = scales[index];
+			SaveVrInteger("RenderScalePercent", gQuestRenderScalePercent);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_REFRESH_RATE){
+			int rates[16];
+			int count = androidgame::GetSupportedRefreshRates(rates, 16);
+			if(count <= 0){
+				static const int fallbackRates[] = { 72, 80, 90, 120 };
+				count = (int)(sizeof(fallbackRates)/sizeof(fallbackRates[0]));
+				for(int i = 0; i < count; i++)
+					rates[i] = fallbackRates[i];
+			}
+			int index = 0;
+			for(int i = 0; i < count; i++)
+				if(rates[i] == gQuestRefreshRateHz)
+					index = i;
+			index = (index + direction + count) % count;
+			gQuestRefreshRateHz = rates[index];
+			SaveVrInteger("RefreshRate", gQuestRefreshRateHz);
+			androidgame::SetPreferredRefreshRate(gQuestRefreshRateHz);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_MSAA){
+			gQuestMsaaSamples = gQuestMsaaSamples >= 4 ? 1 :
+				gQuestMsaaSamples >= 2 ? 4 : 2;
+			SaveVrInteger("MsaaSamples", gQuestMsaaSamples);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_FXAA){
+			gSpatialAaMode = !gSpatialAaMode;
+			SaveFxaa();
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_RCAS_SHARPENING){
+			gRcasSharpening = clamp(gRcasSharpening+step*10, 0, 100);
+			SaveVrInteger("RcasSharpening", gRcasSharpening);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_COMPOSITOR_SHARPENING){
+			if(xrvk::isCompositorSharpeningSupported()){
+				gCompositorSharpening = (gCompositorSharpening+(positivePulse?1:xrvk::COMPOSITOR_SHARPENING_COUNT-1))%xrvk::COMPOSITOR_SHARPENING_COUNT;
+				SaveVrInteger("CompositorSharpening", gCompositorSharpening);
+				xrvk::setCompositorSharpeningMode(gCompositorSharpening);
+			}
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_MAX_ANISOTROPY){
+			static const int anisoLevels[] = { 1, 4, 8, 16 };
+			int index = 0;
+			for(int i = 0; i < (int)ARRAY_SIZE(anisoLevels); i++)
+				if(anisoLevels[i] == gMaxAnisotropy)
+					index = i;
+			index = (index+direction+(int)ARRAY_SIZE(anisoLevels))%
+				(int)ARRAY_SIZE(anisoLevels);
+			gMaxAnisotropy = anisoLevels[index];
+			SaveVrInteger("MaxAnisotropy", gMaxAnisotropy);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_MIPMAPS){
+			gGenerateMipmaps = !gGenerateMipmaps;
+			SaveVrInteger("GenerateMipmaps", gGenerateMipmaps);
+			rw::vulkan::setGenerateMipmaps(gGenerateMipmaps);
 		}else if(gVrGraphicsSelection == VR_GRAPHICS_DRAW_DISTANCE){
-			QuestGameSettings::AdjustDrawDistance(decreasePulse ? -1 : 1);
+			QuestGameSettings::AdjustDrawDistance(direction);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_PS2_ALPHA){
+			gPs2AlphaTest = !gPs2AlphaTest;
+			SaveVrInteger("Ps2AlphaTest", gPs2AlphaTest);
+			rw::vulkan::setPs2AlphaTestEnabled(gPs2AlphaTest);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_FOLIAGE){
+			gFoliageSoftness = (gFoliageSoftness+4+direction)%4;
+			SaveVrInteger("FoliageSoftness", gFoliageSoftness);
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_CURVED_THEATER){
+			if(xrvk::isCurvedTheaterSupported()){
+				gCurvedTheater = !gCurvedTheater;
+				SaveVrInteger("CurvedTheater", gCurvedTheater);
+				xrvk::setCurvedTheaterEnabled(gCurvedTheater != 0);
+			}
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_LIGHTING){
+			gVrMenuPage = VR_MENU_PAGE_LIGHTING;
+			gVrLightingSelection = 0;
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_WATER){
+			gVrMenuPage = VR_MENU_PAGE_WATER;
+			gVrWaterSelection = 0;
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_PERFORMANCE){
+			gVrMenuPage = VR_MENU_PAGE_PERFORMANCE;
+			gVrPerformanceSelection = 0;
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_OPTIMIZATIONS){
+			gVrMenuPage = VR_MENU_PAGE_OPTIMIZATIONS;
+			gVrOptimizationSelection = 0;
+		}else if(gVrGraphicsSelection == VR_GRAPHICS_DIAGNOSTICS){
+			gVrMenuPage = VR_MENU_PAGE_DIAGNOSTICS;
+			gVrDiagnosticsSelection = 0;
 		}else if(gVrGraphicsSelection == VR_GRAPHICS_BACK){
 			gVrMenuPage = VR_MENU_PAGE_SETTINGS;
 		}
@@ -448,6 +479,18 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 			gDynamicLightMax = clamp(gDynamicLightMax+direction*2,
 				2, (int)rw::vulkan::MAX_POINT_LIGHTS);
 			SaveVrInteger("DynamicLightMax", gDynamicLightMax);
+		}else if(gVrLightingSelection == VR_LIGHTING_WORLD_SHADOWS){
+			CShadows::SetRenderEnabled(!CShadows::IsRenderEnabled());
+			SaveVrInteger("ShadowsEnabled",
+				CShadows::IsRenderEnabled() ? 1 : 0);
+		}else if(gVrLightingSelection == VR_LIGHTING_SUN_SHADOWS){
+			gSunShadows = !gSunShadows;
+			SaveVrInteger("SunShadows", gSunShadows);
+		}else if(gVrLightingSelection == VR_LIGHTING_BUILDING_SHADOWS){
+			if(gSunShadows){
+				gBuildingShadows = !gBuildingShadows;
+				SaveVrInteger("BuildingShadows", gBuildingShadows);
+			}
 		}else if(gVrLightingSelection == VR_LIGHTING_CAR_REFLECTIONS){
 			gCarReflections = !gCarReflections;
 			SaveVrInteger("CarReflections", gCarReflections);
@@ -480,17 +523,6 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 				(int)ARRAY_SIZE(scales);
 			gCarReflectionScale = scales[index];
 			SaveVrInteger("CarReflectionScale", gCarReflectionScale);
-		}else if(gVrLightingSelection == VR_LIGHTING_MODERN_WATER){
-			gVrMenuPage = VR_MENU_PAGE_WATER;
-			gVrWaterSelection = 0;
-		}else if(gVrLightingSelection == VR_LIGHTING_SUN_SHADOWS){
-			gSunShadows = !gSunShadows;
-			SaveVrInteger("SunShadows", gSunShadows);
-		}else if(gVrLightingSelection == VR_LIGHTING_BUILDING_SHADOWS){
-			if(gSunShadows){
-				gBuildingShadows = !gBuildingShadows;
-				SaveVrInteger("BuildingShadows", gBuildingShadows);
-			}
 		}else if(gVrLightingSelection == VR_LIGHTING_WET_ROADS){
 			gWetRoadPuddles = !gWetRoadPuddles;
 			SaveVrInteger("WetRoadPuddles", gWetRoadPuddles);
@@ -503,19 +535,12 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 			SaveVrInteger("Gtao", gGtao);
 			rw::vulkan::setGtaoEnabled(gGtao != 0);
 #endif
-		}else if(gVrLightingSelection == VR_LIGHTING_RCAS_SHARPENING){
-			gRcasSharpening = clamp(gRcasSharpening+step*10, 0, 100);
-			SaveVrInteger("RcasSharpening", gRcasSharpening);
-		}else if(gVrLightingSelection == VR_LIGHTING_MAX_ANISOTROPY){
-			static const int anisoLevels[] = { 1, 4, 8, 16 };
-			int index = 0;
-			for(int i = 0; i < (int)ARRAY_SIZE(anisoLevels); i++)
-				if(anisoLevels[i] == gMaxAnisotropy)
-					index = i;
-			index = (index+direction+(int)ARRAY_SIZE(anisoLevels))%
-				(int)ARRAY_SIZE(anisoLevels);
-			gMaxAnisotropy = anisoLevels[index];
-			SaveVrInteger("MaxAnisotropy", gMaxAnisotropy);
+		}else if(gVrLightingSelection == VR_LIGHTING_COLOR){
+			gViceCityColorEnabled = !gViceCityColorEnabled;
+			SaveViceCityColor();
+		}else if(gVrLightingSelection == VR_LIGHTING_FOG){
+			gDistanceFog = !gDistanceFog;
+			SaveVrInteger("DistanceFog", gDistanceFog ? 1 : 0);
 		}else if(gVrLightingSelection == VR_LIGHTING_BACK){
 			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
 		}
@@ -549,18 +574,8 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 		}else if(gVrWaterSelection == VR_WATER_SPARKS){
 			gWaterSparks = clamp(gWaterSparks+step*5, 0, 200);
 			SaveVrInteger("WaterSparks", gWaterSparks);
-		}else if(gVrWaterSelection == VR_WATER_SSR_SCALE){
-			static const int scales[] = { 1, 2, 4, 8 };
-			int index = 0;
-			for(int i = 0; i < (int)ARRAY_SIZE(scales); i++)
-				if(scales[i] == gCarReflectionScale)
-					index = i;
-			index = (index+direction+(int)ARRAY_SIZE(scales))%
-				(int)ARRAY_SIZE(scales);
-			gCarReflectionScale = scales[index];
-			SaveVrInteger("CarReflectionScale", gCarReflectionScale);
 		}else if(gVrWaterSelection == VR_WATER_BACK){
-			gVrMenuPage = VR_MENU_PAGE_LIGHTING;
+			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
 		}
 	}else if(gVrMenuPage == VR_MENU_PAGE_TRAFFIC &&
 	         (positivePulse || decreasePulse)){

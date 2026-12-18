@@ -64,6 +64,10 @@ namespace detail {
 using namespace QuestPdaLayout;
 static_assert(static_cast<int>(QuestPdaLayout::PageControllerDiagram) == static_cast<int>(VR_MENU_PAGE_CONTROLLER_DIAGRAM),
               "PageControllerDiagram must match VR_MENU_PAGE_CONTROLLER_DIAGRAM");
+static_assert(static_cast<int>(QuestPdaLayout::PagePerformance) == static_cast<int>(VR_MENU_PAGE_PERFORMANCE),
+              "PagePerformance must match VR_MENU_PAGE_PERFORMANCE");
+static_assert(static_cast<int>(QuestPdaLayout::PageDiagnostics) == static_cast<int>(VR_MENU_PAGE_DIAGNOSTICS),
+              "PageDiagnostics must match VR_MENU_PAGE_DIAGNOSTICS");
 
 struct Plane {
 	CVector origin, right, up, normal;

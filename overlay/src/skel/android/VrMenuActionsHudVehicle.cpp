@@ -108,12 +108,12 @@ HandleVrMenuActionsHudVehicle(const VrMenuActionContext &ctx)
 			gHudClock = !gHudClock;
 			SaveVrInteger("HudClock", gHudClock ? 1 : 0);
 			break;
-		case VR_HUD_SPEEDOMETER:
-			gVrSpeedometerReturnPage = VR_MENU_PAGE_HUD;
-			gVrMenuPage = VR_MENU_PAGE_SPEEDOMETER;
-			break;
 		case VR_HUD_NOTIFICATIONS:
 			gVrMenuPage = VR_MENU_PAGE_HUD_NOTIFICATIONS;
+			break;
+		case VR_HUD_PDA:
+			gVrMenuPage = VR_MENU_PAGE_PDA;
+			gVrPdaSelection = 0;
 			break;
 		case VR_HUD_BACK:
 			gVrMenuPage = VR_MENU_PAGE_SETTINGS;

@@ -91,14 +91,13 @@ int main(){
  Check(restart.label=="OUTPUT REQUEST"&&restart.value=="125%   RESTART","native columns preserve restart requirement and remove overlay decoration");
  Row action("BACK TO SETTINGS",true,true);Check(action.value.empty(),"actions have no false value column");
  for(int page:{VR_MENU_PAGE_CALIBRATION,VR_MENU_PAGE_HEAD_CALIBRATION,VR_MENU_PAGE_WRIST_RADAR,
-   VR_MENU_PAGE_VEHICLE_CALIBRATION,VR_MENU_PAGE_HOLSTERS,VR_MENU_PAGE_CHEATS,VR_MENU_PAGE_MISSIONS,VR_MENU_PAGE_SIMULATION,VR_MENU_PAGE_ABOUT})
+   VR_MENU_PAGE_VEHICLE_CALIBRATION,VR_MENU_PAGE_HOLSTERS,VR_MENU_PAGE_CHEATS,VR_MENU_PAGE_MISSIONS,VR_MENU_PAGE_SIMULATION,VR_MENU_PAGE_DIAGNOSTICS,VR_MENU_PAGE_VISUALIZATION,VR_MENU_PAGE_ABOUT})
   for(int row=0;row<32;++row)Check(!IsFrontendMenuItemVisible(page,row),"gameplay-only pages cannot expose frontend rows");
  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_SETTINGS,VR_MAIN_CHEATS)&&!IsFrontendMenuItemVisible(VR_MENU_PAGE_SETTINGS,VR_MAIN_HOLSTERS),"gameplay-only categories hidden");
  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_SETTINGS,VR_MAIN_ABOUT),"About is absent from native settings");
  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_WEAPONS,VR_WEAPONS_DUAL_WIELD),"Dual Wield is hidden outside live gameplay");
- for(int row:{VR_GRAPHICS_PROFILER,VR_GRAPHICS_DIAGNOSTICS,VR_GRAPHICS_CULL_VIZ,VR_GRAPHICS_QUICK_START})
-  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_GRAPHICS,row),"profiler and renderer diagnostics hidden");
- Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_OPTIMIZATIONS,VR_OPT_SIMULATION),"replay link hidden");
+ Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_GRAPHICS,VR_GRAPHICS_DIAGNOSTICS),"diagnostics submenu hidden in frontend");
+ Check(IsFrontendMenuItemVisible(VR_MENU_PAGE_OPTIMIZATIONS,VR_OPT_WORLD_LOD),"renderer optimizations remain visible in frontend");
  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_WEAPONS,VR_WEAPONS_CALIBRATION),"weapon and hand calibration hidden");
  Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_LOCOMOTION,VR_LOCOMOTION_HEAD_CALIBRATION)&&!IsFrontendMenuItemVisible(VR_MENU_PAGE_LOCOMOTION,VR_LOCOMOTION_RECENTER),"head fitting and recenter hidden");
  for(int row=VR_HUD_HORIZONTAL_SCALE;row<=VR_HUD_OFFSET_Y;++row) Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_HUD,row),"HUD placement hidden");
@@ -108,7 +107,7 @@ int main(){
  for(int row=1;row<QuestRadio::BackRow-1;++row)Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_RADIO,row),"radio placement editing and export hidden");
  for(int row=QuestSpeedometer::FirstPlacementRow;row<QuestSpeedometer::BackRow;++row)Check(!IsFrontendMenuItemVisible(VR_MENU_PAGE_SPEEDOMETER,row),"speedometer placement and reset hidden");
  Check(IsFrontendMenuItemVisible(VR_MENU_PAGE_HUD,VR_HUD_ENABLED)&&IsFrontendMenuItemVisible(VR_MENU_PAGE_SPEEDOMETER,0)&&IsFrontendMenuItemVisible(VR_MENU_PAGE_WEAPONS,VR_WEAPONS_MANUAL_RELOAD),"persistent gameplay preferences remain editable");
- gVrMenuPage=VR_MENU_PAGE_GRAPHICS;gVrMenuSelection=VR_GRAPHICS_PROFILER;menuCount=VR_GRAPHICS_ITEM_COUNT;
+ gVrMenuPage=VR_MENU_PAGE_GRAPHICS;gVrMenuSelection=VR_GRAPHICS_DIAGNOSTICS;menuCount=VR_GRAPHICS_ITEM_COUNT;
  NormalizeMenuSelection();Check(IsFrontendMenuItemVisible(gVrMenuPage,gVrMenuSelection),"stale hidden selection is replaced before action dispatch");
  gVrMenuPage=VR_MENU_PAGE_CALIBRATION;gVrMenuSelection=0;menuCount=10;
  NormalizeMenuSelection();Check(gVrMenuPage==VR_MENU_PAGE_SETTINGS&&gVrMenuSelection==0,"context-only page cannot remain active in frontend");
