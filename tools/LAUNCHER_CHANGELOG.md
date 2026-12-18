@@ -5,6 +5,71 @@ are versioned and published independently from Liberty City VR game releases
 (`v*.*.*`, tracked in `overlay/VERSION`). Existing Installed Launchers can
 self-update in **Configuration → Version & Update** without re-running Setup.
 
+## 1.2.0
+
+Decoupled Setup & Universal Launcher release (`launcher-v1.2.0`), supporting
+Liberty City VR game releases **`v0.9.14` and newer** (recommended for
+**`v0.9.16`** features: Linux PCVR Tri-Pack III, mod & HD menu map texture
+caching, separate PCVR/Standalone storage folders, local Launcher repair cache,
+and build completion audio/notifications).
+
+### Separate PCVR & Standalone Storage Folders
+
+- Added optional separate storage root configuration for **PCVR** (`app/`,
+  `data/`, `user/`) and **Standalone Headsets** (`re3/`, `source/`, `build/`,
+  `apks/`, `staging/`) in both initial **`LibertySetup`** (collapsible
+  **Separate PCVR & Standalone storage folders** section) and **Launcher →
+  Settings → Common Tools & General** (`PcvrRoot` / `StandaloneRoot` in
+  `launcher-profile.json`, defaulting to `<InstallRoot>/pcvr` and
+  `<InstallRoot>/standalone` when unset).
+- Added overlap/symlink/drive-root validation across Setup and Settings, quick
+  **Open PCVR Folder** / **Open Standalone Folder** shortcuts, same-volume
+  atomic staging in `PcvrPortableUpdater` so cross-drive PCVR installs and
+  updates move cleanly, and automatic preservation of custom roots across
+  decoupled Launcher self-updates.
+
+### Forward-Only Launcher Updates & Local Repair Cache
+
+- Removed Launcher version rollback (`ReleaseUpdateChecker.CanInstallLauncherVersion`,
+  `PcvrPortableUpdater`) so Launcher self-updates only allow **forward upgrades**
+  (`>`) and **same-version reinstall / repair** (`==`).
+- Added a self-contained local Launcher repair cache at
+  `<InstallRoot>/tools/cache/launcher/` (populated by `LibertySetup` from
+  `payload/launcher.zip` + `.sha256`, and refreshed/pruned on GitHub Launcher
+  upgrades so only the current version is kept).
+- Merged cached repair into the single **Reinstall / Repair** button under
+  **Releases & Updates → LAUNCHER RELEASES** (with a **Cached** badge and
+  offline availability): repairs verify the local cached archive first and
+  automatically fall back to GitHub Releases if the cache is missing, invalid,
+  or fails SHA-256 verification.
+
+### Build / Install Audio Cues & System Notifications
+
+- Added optional build and installation completion feedback
+  (`BuildCompletionFeedback.cs`, embedded success/failure `.wav` chimes, and
+  native Windows / Linux `notify-send` / `gdbus` / `kdialog` desktop
+  notifications) with configurable toggles in **Settings**
+  (`NotifyOnBuildComplete`, `PlaySoundOnBuildComplete`).
+
+### Linux PCVR Tooling Parity, Mod Texture Caching & HD Menu Maps
+
+- Extended **Tri-Pack III** installation, management, and pre-launch toggles to
+  **Linux PCVR** alongside Windows PCVR (`PcvrTriPack.cs`,
+  `prepare-tripack-pc.py`, Launcher Appearance & Mods).
+- Extended **PCVR BC7** and **Quest / Pico ASTC** texture cache builders
+  (`Bc7TextureCache.cs`, `AstcTextureCache.cs`, `VariantInstaller.cs`,
+  `Workflows.cs`) to encode textures from **Upstate Liberty**, **Tri-Pack III**,
+  custom mods, and optional **HD menu map TXDs**.
+- Embedded `generate-hd-menu-maps.py` into `LibertyCore`
+  (`HdMenuMapGenerator.cs`) with CLI (`hd-menu-maps`) and Launcher
+  **Appearance** UI integration, automatic PCVR BC7 refresh, and preservation
+  during legacy PCVR data migration.
+- Fixed Linux PCVR tooling gaps (POSIX running-process guards,
+  `linux-pcvr-builds` workplace pruning, target-aware error text) and clarified
+  the standalone **Upstate Liberty** enable prompt to explain that every
+  standard APK already includes Upstate support and only needs a one-time
+  headset launch to register runtime capabilities.
+
 ## 1.1.0
 
 Decoupled Setup & Universal Launcher release (`launcher-v1.1.0`), supporting

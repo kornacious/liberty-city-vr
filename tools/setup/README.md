@@ -8,7 +8,7 @@
 2. Performs **no network calls**, **no GitHub version checks**, and **no ADB headset checks**.
 3. Asks only:
    - **Starting platform** (**Windows/Linux PCVR**, **Standalone VR headset**, or **Both**)
-   - **Install location** (for example `C:\LibertyCityVR` on Windows or `~/LibertyCityVR` on Linux)
+   - **Launcher install location** (for example `C:\LibertyCityVR` on Windows or `~/LibertyCityVR` on Linux) and optional separate **PCVR** (`app`, `data`, `user`) and **Standalone headset** (`source`, `build`, `apks`) storage folders
    - Whether to create a **Desktop shortcut** and **automatically start Liberty City VR Launcher** when finished
 4. Installs the **Universal Liberty City VR Launcher** and essential bundled native helpers (`xbox-convert`, `7za.exe` / `7zz`, and third-party licenses/notices) into a clean, isolated directory layout:
 
@@ -16,9 +16,9 @@
 <InstallRoot>/
 ├── LAUNCHER.bat / LAUNCHER.sh    # Quick start wrapper
 ├── launcher/                     # Self-contained Universal Launcher + launcher-profile.json + config/ + logs/
-├── tools/                        # Shared tools (bundled/, .downloads/, .tools/, .android-sdk/)
-├── pcvr/                         # PCVR app/, data/, user/ (populated when PCVR is installed)
-└── standalone/                   # Standalone re3/, source/, build/, apks/, staging/ (populated for Quest/Pico)
+├── tools/                        # Shared tools (bundled/, cache/launcher/, .downloads/, .tools/, .android-sdk/)
+├── pcvr/                         # Default PCVR app/, data/, user/ (or custom PCVR folder)
+└── standalone/                   # Default Standalone re3/, source/, build/, apks/, staging/ (or custom Standalone folder)
 ```
 
 Everything after installation — downloading or importing PCVR release archives (`.zip` / `.tar.gz`), downloading or importing GitHub release source archives (`.tar.gz` / `.zip`) for standalone APK builds, preparing PC Classic / Original Xbox game assets, standalone ASTC / PCVR BC7 texture caching, radio conversion, curated & custom mods (Upstate Liberty / Tri-Pack III / `.zip`/`.7z`/`.rar` packages), saves/sync/migration, updates, and ADB deployment — is handled by **Liberty City VR Launcher**.
@@ -30,12 +30,12 @@ On Linux, Setup and Launcher need the X11, ICE, SM, and fontconfig libraries (vi
 Setup & Launcher releases (`launcher-v*.*.*`, tracked in `tools/LAUNCHER_VERSION` and [tools/LAUNCHER_CHANGELOG.md](../LAUNCHER_CHANGELOG.md)) are decoupled from Game releases (`v*.*.*`, tracked in `overlay/VERSION`). Build either track via `LibertyCli`:
 
 ```text
-# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.1.0)
+# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.2.0)
 CLI.bat create-installers --launcher --windows
 # or both Windows & Linux:
 CLI.bat create-installers --launcher --all
 
-# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.15)
+# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.16)
 CLI.bat create-installers --pcvr --windows
 # or both Windows & Linux:
 CLI.bat create-installers --pcvr --all
