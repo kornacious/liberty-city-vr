@@ -2,6 +2,7 @@
 #include "common.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestPdaInternal.h"
+#include "NetGameSession.h"
 #include "rtpng.h"
 
 namespace QuestPda {
@@ -489,6 +490,9 @@ void SwitchApp(int newApp) {
 		RefreshCameraGallery();
 	} else if(newApp == AppLogs) {
 		RefreshLogsRows();
+	} else if(newApp == AppNet) {
+		NetGameSession::TriggerLanScan();
+		RefreshNetRows();
 	}
 	gTextureDirty = true;
 }
@@ -705,6 +709,264 @@ RwRaster *GetCameraGalleryRaster() {
 	}
 	RwImageDestroy(img);
 	return gCamGalleryRaster;
+}
+
+
+enum class NetRowAction : uint8_t {
+	None = 0,
+	HostOrDisconnect,
+	CycleMode,
+	CycleArena,
+	CycleTraffic,
+	CycleWanted,
+	CycleMaxWanted,
+	CycleCheats,
+	CycleVoice,
+	SendPing,
+	ScanLan,
+	DirectConnect,
+	JoinRoomCode,
+	JoinLanServer
+};
+
+struct NetRowBinding {
+	NetRowAction action = NetRowAction::None;
+	int lanIndex = -1;
+};
+
+static std::vector<NetRowBinding> gNetRowBindings;
+
+void RefreshNetRows() {
+	gNetRows.clear();
+	gNetRowBindings.clear();
+	const auto snap = NetGameSession::GetUiSnapshot();
+	char hdr[96];
+	if(snap.role == NetGameSession::SessionRole::Offline) {
+		std::snprintf(hdr, sizeof(hdr), "OFFLINE | HOST OR SCAN LAN TO PLAY");
+	} else {
+		std::snprintf(hdr, sizeof(hdr), "%s | ROOM %s | %u/%u PLAYERS",
+		              snap.role == NetGameSession::SessionRole::HostListenServer ? "HOST" : "CLIENT",
+		              snap.roomCode.empty() ? "----" : snap.roomCode.c_str(),
+		              static_cast<unsigned>(snap.activePlayers),
+		              static_cast<unsigned>(snap.maxPlayers));
+	}
+	gNetHeader = hdr;
+
+	auto pushRow = [&](const std::string &label, const std::string &value,
+	                   bool available = true, NetRowAction action = NetRowAction::None, int lanIndex = -1) {
+		QuestPdaUi::RowView rv;
+		rv.label = label;
+		rv.value = value;
+		rv.available = available;
+		rv.selected = (gLockMode && (int)gNetRows.size() == gNetSelection);
+		gNetRows.push_back(std::move(rv));
+		gNetRowBindings.push_back({ action, lanIndex });
+	};
+
+	const bool editableOffline = (snap.role == NetGameSession::SessionRole::Offline);
+	if(gNetTab == 0) {
+		// LOBBY tab
+		if(editableOffline) {
+			pushRow("START LISTEN SERVER", "HOST NOW", true, NetRowAction::HostOrDisconnect);
+		} else {
+			pushRow("DISCONNECT SESSION", "LEAVE", true, NetRowAction::HostOrDisconnect);
+		}
+		pushRow("GAME MODE", lcvr::net::GameModeDisplayName(snap.selectedMode), editableOffline, NetRowAction::CycleMode);
+		pushRow("ARENA MAP", lcvr::net::ArenaDisplayName(snap.selectedArena), editableOffline, NetRowAction::CycleArena);
+		const char *trafficLabel =
+			snap.selectedTraffic == lcvr::net::TrafficDensityMode::Off ? "OFF" :
+			(snap.selectedTraffic == lcvr::net::TrafficDensityMode::Low ? "LOW" : "NORMAL");
+		pushRow("AMBIENT TRAFFIC", trafficLabel, editableOffline, NetRowAction::CycleTraffic);
+		const char *wantedLabel =
+			snap.selectedWanted == lcvr::net::WantedPolicy::Disabled ? "OFF" :
+			(snap.selectedWanted == lcvr::net::WantedPolicy::PerPlayer ? "PER-PLAYER" : "SHARED CO-OP");
+		pushRow("WANTED / POLICE", wantedLabel, editableOffline, NetRowAction::CycleWanted);
+		if(snap.selectedWanted != lcvr::net::WantedPolicy::Disabled) {
+			char maxStarsBuf[24];
+			const unsigned stars = static_cast<unsigned>(std::clamp<uint8_t>(snap.selectedMaxWantedStars, 1u, 6u));
+			std::snprintf(maxStarsBuf, sizeof(maxStarsBuf), "%u %s", stars, stars == 1u ? "STAR" : "STARS");
+			pushRow("MAX WANTED LEVEL", maxStarsBuf, editableOffline, NetRowAction::CycleMaxWanted);
+		}
+		pushRow("CHEATS", snap.selectedCheatsAllowed ? "ALLOWED" : "DISALLOWED", editableOffline, NetRowAction::CycleCheats);
+		pushRow("VOICE CHAT", lcvr::net::VoiceChannelModeName(snap.selectedVoice), true, NetRowAction::CycleVoice);
+		if(snap.connected) {
+			pushRow("TACTICAL 3D PING", "SEND PING", true, NetRowAction::SendPing);
+		}
+		pushRow("ROOM CODE", snap.roomCode.empty() ? "NOT HOSTING" : snap.roomCode, false);
+		char worldBuf[96];
+		if(!snap.objectiveSummary.empty()) {
+			std::snprintf(worldBuf, sizeof(worldBuf), "%s", snap.objectiveSummary.c_str());
+		} else if(snap.selectedMode == lcvr::net::GameModeId::WaveSurvival && snap.waveState.waveNumber > 0) {
+			std::snprintf(worldBuf, sizeof(worldBuf), "WAVE %u (%u LEFT) | %zu ENT",
+			              static_cast<unsigned>(snap.waveState.waveNumber),
+			              static_cast<unsigned>(snap.waveState.remainingAlive),
+			              snap.syncedEntityCount);
+		} else if(snap.selectedWanted != lcvr::net::WantedPolicy::Disabled) {
+			std::snprintf(worldBuf, sizeof(worldBuf), "%zu ENT | %u/%u STARS",
+			              snap.syncedEntityCount,
+			              static_cast<unsigned>(snap.effectiveWantedStars),
+			              static_cast<unsigned>(std::clamp<uint8_t>(snap.selectedMaxWantedStars, 1u, 6u)));
+		} else {
+			std::snprintf(worldBuf, sizeof(worldBuf), "%zu ENT | NO POLICE",
+			              snap.syncedEntityCount);
+		}
+		pushRow("OBJECTIVE / SYNC", worldBuf, false);
+		pushRow("STATUS", snap.statusText, false);
+	} else if(gNetTab == 1) {
+		// JOIN tab
+		pushRow("SCAN LOCAL LAN", "REFRESH", true, NetRowAction::ScanLan);
+		char directBuf[48];
+		std::snprintf(directBuf, sizeof(directBuf), "%s:%u",
+		              snap.directHostIp.c_str(), static_cast<unsigned>(snap.directPort));
+		pushRow("DIRECT CONNECT", directBuf, true, NetRowAction::DirectConnect);
+		const std::string codeVal = !snap.targetJoinRoomCode.empty()
+			? snap.targetJoinRoomCode
+			: (!snap.lanServers.empty() ? snap.lanServers[0].beacon.roomCode : "LC-XXXX");
+		pushRow("JOIN ROOM CODE", codeVal, !snap.targetJoinRoomCode.empty() || !snap.lanServers.empty(), NetRowAction::JoinRoomCode);
+		if(snap.lanServers.empty()) {
+			pushRow("NO LAN SERVERS FOUND", "UDP 23315", false);
+		} else {
+			for(int idx = 0; idx < (int)snap.lanServers.size(); ++idx) {
+				const auto &s = snap.lanServers[idx];
+				char val[48];
+				std::snprintf(val, sizeof(val), "%s %u/%u",
+				              s.beacon.roomCode.c_str(),
+				              static_cast<unsigned>(s.beacon.activePlayers),
+				              static_cast<unsigned>(s.beacon.maxPlayers));
+				pushRow(s.beacon.serverName.empty() ? s.hostIp : s.beacon.serverName,
+				        val, true, NetRowAction::JoinLanServer, idx);
+			}
+		}
+	} else {
+		// SCORE tab
+		if(snap.scoreboard.empty()) {
+			pushRow("NO ACTIVE MULTIPLAYER MATCH", "-", false);
+		} else {
+			for(const auto &r : snap.scoreboard) {
+				char stats[40];
+				std::snprintf(stats, sizeof(stats), "K:%u D:%u  %u",
+				              static_cast<unsigned>(r.kills),
+				              static_cast<unsigned>(r.deaths),
+				              static_cast<unsigned>(r.score));
+				pushRow(r.name, stats, false);
+			}
+		}
+	}
+	if(!gNetRows.empty()) {
+		gNetSelection = std::clamp(gNetSelection, 0, (int)gNetRows.size() - 1);
+		const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
+		const int maxScroll = std::max(0, (int)gNetRows.size() - visCap);
+		gNetScroll = std::clamp(gNetScroll, 0, maxScroll);
+	} else {
+		gNetSelection = 0;
+		gNetScroll = 0;
+	}
+}
+
+bool CycleNetRow(int rowIndex, int direction) {
+	if(direction == 0 || rowIndex < 0 || rowIndex >= (int)gNetRowBindings.size())
+		return false;
+	const auto snap = NetGameSession::GetUiSnapshot();
+	const bool editableOffline = (snap.role == NetGameSession::SessionRole::Offline);
+	const NetRowBinding &b = gNetRowBindings[rowIndex];
+	switch(b.action) {
+	case NetRowAction::CycleMode:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedMode(direction);
+		break;
+	case NetRowAction::CycleArena:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedArena(direction);
+		break;
+	case NetRowAction::CycleTraffic:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedTraffic(direction);
+		break;
+	case NetRowAction::CycleWanted:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedWanted(direction);
+		break;
+	case NetRowAction::CycleMaxWanted:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedMaxWantedStars(direction);
+		break;
+	case NetRowAction::CycleCheats:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedCheatsAllowed(direction);
+		break;
+	case NetRowAction::CycleVoice:
+		NetGameSession::CycleVoiceMode(direction);
+		break;
+	default:
+		return false;
+	}
+	RefreshNetRows();
+	return true;
+}
+
+void ActivateNetRow(int rowIndex) {
+	if(rowIndex < 0 || rowIndex >= (int)gNetRowBindings.size())
+		return;
+	if(CycleNetRow(rowIndex, 1))
+		return;
+
+	const auto snap = NetGameSession::GetUiSnapshot();
+	const NetRowBinding &b = gNetRowBindings[rowIndex];
+	switch(b.action) {
+	case NetRowAction::HostOrDisconnect:
+		if(snap.role == NetGameSession::SessionRole::Offline) {
+			if(NetGameSession::HostSession(snap.selectedMode, snap.selectedArena)) {
+				std::snprintf(gNotice, sizeof(gNotice), "HOSTING %s (%s)",
+				              lcvr::net::GameModeDisplayName(snap.selectedMode),
+				              NetGameSession::GetUiSnapshot().roomCode.c_str());
+			} else {
+				std::snprintf(gNotice, sizeof(gNotice), "FAILED TO START LISTEN SERVER");
+			}
+		} else {
+			NetGameSession::Disconnect();
+			std::snprintf(gNotice, sizeof(gNotice), "DISCONNECTED FROM MULTIPLAYER");
+		}
+		break;
+	case NetRowAction::SendPing:
+		if(snap.connected && NetGameSession::SendTacticalPingAtAimOrPos())
+			std::snprintf(gNotice, sizeof(gNotice), "3D TACTICAL PING SENT");
+		break;
+	case NetRowAction::ScanLan:
+		NetGameSession::TriggerLanScan();
+		std::snprintf(gNotice, sizeof(gNotice), "SCANNING LAN (UDP 23315)...");
+		break;
+	case NetRowAction::DirectConnect:
+		if(NetGameSession::JoinSession(snap.directHostIp, snap.directPort)) {
+			std::snprintf(gNotice, sizeof(gNotice), "CONNECTING TO %s:%u",
+			              snap.directHostIp.c_str(), static_cast<unsigned>(snap.directPort));
+		} else {
+			std::snprintf(gNotice, sizeof(gNotice), "DIRECT CONNECT FAILED");
+		}
+		break;
+	case NetRowAction::JoinRoomCode: {
+		const std::string code = !snap.targetJoinRoomCode.empty()
+			? snap.targetJoinRoomCode
+			: (!snap.lanServers.empty() ? snap.lanServers[0].beacon.roomCode : "");
+		if(!code.empty() && NetGameSession::JoinByRoomCode(code)) {
+			std::snprintf(gNotice, sizeof(gNotice), "JOINING ROOM %s", code.c_str());
+		} else {
+			std::snprintf(gNotice, sizeof(gNotice), "NO MATCHING ROOM CODE");
+		}
+		break;
+	}
+	case NetRowAction::JoinLanServer:
+		if(b.lanIndex >= 0 && b.lanIndex < (int)snap.lanServers.size()) {
+			const auto &srv = snap.lanServers[b.lanIndex];
+			if(NetGameSession::JoinSession(srv.hostIp, srv.beacon.gamePort)) {
+				std::snprintf(gNotice, sizeof(gNotice), "JOINING %s (%s)",
+				              srv.hostIp.c_str(), srv.beacon.roomCode.c_str());
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	RefreshNetRows();
 }
 
 

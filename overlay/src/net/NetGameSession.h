@@ -1,0 +1,111 @@
+#pragma once
+#ifndef LIBERTYVR_NET_GAME_SESSION_H
+#define LIBERTYVR_NET_GAME_SESSION_H
+
+#include "NetCoordinator.h"
+#include "NetDiscovery.h"
+#include "NetMatchRules.h"
+#include "NetObjectiveModes.h"
+#include "NetProtocol.h"
+#include "NetRoomBroker.h"
+#include "NetVoiceChat.h"
+#include "NetVrPassenger.h"
+#include "NetWaveSurvival.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class CVehicle;
+
+namespace NetGameSession {
+
+enum class SessionRole : uint8_t {
+	Offline = 0,
+	HostListenServer = 1,
+	RemoteClient = 2
+};
+
+struct UiSnapshot {
+	SessionRole role = SessionRole::Offline;
+	bool connected = false;
+	std::string statusText = "OFFLINE";
+	std::string roomCode;
+	std::string directHostIp = "127.0.0.1";
+	uint16_t directPort = lcvr::net::kDefaultGamePort;
+	lcvr::net::GameModeId selectedMode = lcvr::net::GameModeId::FenTy0_Deathmatch;
+	lcvr::net::ArenaMapId selectedArena = lcvr::net::ArenaMapId::RedLight;
+	lcvr::net::TrafficDensityMode selectedTraffic = lcvr::net::TrafficDensityMode::Off;
+	lcvr::net::WantedPolicy selectedWanted = lcvr::net::WantedPolicy::Disabled;
+	uint8_t selectedMaxWantedStars = 6;
+	bool selectedCheatsAllowed = false;
+	lcvr::net::VoiceChannelMode selectedVoice = lcvr::net::VoiceChannelMode::Off;
+	uint8_t activePlayers = 0;
+	uint8_t maxPlayers = 4;
+	uint8_t effectiveWantedStars = 0;
+	uint8_t localVehicleSeat = 7; // 0=driver, 1..3=passenger, 7=on-foot
+	size_t syncedEntityCount = 0;
+	lcvr::net::WaveState waveState{};
+	std::string objectiveSummary;
+	std::string targetJoinRoomCode;
+	bool arenaBoundaryWarning = false;
+	std::vector<lcvr::net::DiscoveredLanServer> lanServers;
+	std::vector<lcvr::net::PlayerScoreEntry> scoreboard;
+};
+
+bool IsActive();
+SessionRole Role();
+bool IsLocalPlayerPassenger();
+bool AreLocalScriptsAuthorized();
+bool AreCheatsAllowed();
+std::string GetObjectiveSummary();
+
+bool HostSession(lcvr::net::GameModeId mode,
+                 lcvr::net::ArenaMapId arena,
+                 uint16_t port = lcvr::net::kDefaultGamePort);
+bool JoinSession(const std::string &hostIp,
+                 uint16_t port = lcvr::net::kDefaultGamePort);
+bool JoinByRoomCode(const std::string &roomCode);
+void Disconnect();
+
+void CycleSelectedMode(int direction);
+void CycleSelectedArena(int direction);
+void CycleSelectedTraffic(int direction);
+void CycleSelectedWanted(int direction);
+void CycleSelectedMaxWantedStars(int direction);
+void CycleSelectedCheatsAllowed(int direction = 1);
+void CycleVoiceMode(int direction);
+lcvr::net::GameModeId SelectedMode();
+lcvr::net::ArenaMapId SelectedArena();
+lcvr::net::TrafficDensityMode SelectedTraffic();
+lcvr::net::WantedPolicy SelectedWanted();
+uint8_t SelectedMaxWantedStars();
+bool SelectedCheatsAllowed();
+lcvr::net::VoiceChannelMode SelectedVoiceMode();
+void SetDirectConnectTarget(const std::string &hostIp, uint16_t port);
+void SetBrokerEndpoint(const std::string &brokerIp, uint16_t brokerPort = lcvr::net::kDefaultBrokerPort);
+void SetTargetJoinRoomCode(const std::string &roomCode);
+
+// 3D Tactical Ping (VR aim/position or safe Lua lcvr.net.sendPing).
+bool SendTacticalPingAtAimOrPos();
+bool SendTacticalPingAt(float x, float y, float z, uint8_t pingKind = 0);
+
+// Multi-seat VR DoorGrabGesture & passenger exit hooks (called from QuestDrivingVR).
+bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide);
+void RequestLeavePassengerSeat();
+
+void TriggerLanScan();
+UiSnapshot GetUiSnapshot();
+
+// Called once per game tick from VrScripting::OnGameTick() (fast early-out when Offline).
+void Tick();
+void Shutdown();
+
+// Called from OculusVR::BeginTrackedWeaponFire() when the local player fires a weapon.
+void OnLocalWeaponFired(int hand, int weaponType,
+                        float ox, float oy, float oz,
+                        float dx, float dy, float dz);
+
+} // namespace NetGameSession
+
+#endif // LIBERTYVR_NET_GAME_SESSION_H

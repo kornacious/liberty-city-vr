@@ -1,0 +1,1917 @@
+#include "common.h"
+#include "NetStudioApp.h"
+#include "DebugVulkan.h"
+#include "DebugWorld.h"
+#include "DesktopMirror.h"
+#include "ViewerInputPolicy.h"
+#include "platform_desktop.h"
+#include "WorldSession.h"
+#include "ModelSets.h"
+#include "QuestUpstate.h"
+#include "QuestTrafficVisibility.h"
+#include "QuestAmbientCamera.h"
+#include "RendererSettings.h"
+#include "VrBodyIK.h"
+#include "VrRemoteBodyIK.h"
+#include "NetCoordinator.h"
+#include "NetDiscovery.h"
+#include "NetMatchRules.h"
+#include "NetRoomBroker.h"
+#include "NetSimClient.h"
+#include "NetSpawnResolver.h"
+#include "NetTransport.h"
+#include "xr_vulkan_session.h"
+#include "vulkan/rwvk.h"
+#include "imgui.h"
+
+#include "Automobile.h"
+#include "Camera.h"
+#include "CarCtrl.h"
+#include "CivilianPed.h"
+#include "ColPoint.h"
+#include "Collision.h"
+#include "Game.h"
+#include "main.h"
+#include "ModelIndices.h"
+#include "PathFind.h"
+#include "Ped.h"
+#include "Pools.h"
+#include "Population.h"
+#include "Streaming.h"
+#include "Vehicle.h"
+#include "Wanted.h"
+#include "WaterLevel.h"
+#include "World.h"
+#include "Zones.h"
+
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+extern bool DoRWStuffStartOfFrame_Horizon(int16, int16, int16, int16, int16, int16, int16);
+
+namespace RenderDebug {
+extern xrvk::GraphicsContext sessionGraphics;
+}
+
+namespace NetStudio {
+
+namespace {
+
+using namespace lcvr::net;
+using Clock = std::chrono::steady_clock;
+
+constexpr GameModeId kAllModes[] = {
+	GameModeId::FreeRoamNoTraffic,
+	GameModeId::FreeRoamCoop,
+	GameModeId::WaveSurvival,
+	GameModeId::FenTy0_Deathmatch,
+	GameModeId::FenTy1_DeathmatchStealth,
+	GameModeId::FenTy2_TeamDeathmatch,
+	GameModeId::FenTy3_TeamDeathmatchStealth,
+	GameModeId::FenTy4_StashTheCash,
+	GameModeId::FenTy5_CaptureTheFlag,
+	GameModeId::FenTy6_RatRace,
+	GameModeId::FenTy7_Domination,
+	GameModeId::GtaRace,
+	GameModeId::CopsAndCrooks
+};
+
+constexpr ArenaMapId kAllArenas[] = {
+	ArenaMapId::LibertyCity,
+	ArenaMapId::Portland,
+	ArenaMapId::RedLight,
+	ArenaMapId::Chinatown,
+	ArenaMapId::TheTower,
+	ArenaMapId::TheSewer,
+	ArenaMapId::IndustrialPark,
+	ArenaMapId::TheDocks,
+	ArenaMapId::Staunton
+};
+
+enum class ViewportCamMode : int {
+	FreeFlycam = 0,
+	OrbitPlayer = 1,
+	HeadsetPov = 2
+};
+
+struct ViewportCameraConfig {
+	ViewportCamMode mode = ViewportCamMode::FreeFlycam;
+	int targetPlayerId = 0;
+};
+
+struct DualLayerRenderTarget {
+	VkDevice device = VK_NULL_HANDLE;
+	VkImage image = VK_NULL_HANDLE;
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	VkImageView arrayView = VK_NULL_HANDLE;
+	VkImageView layerView[2]{ VK_NULL_HANDLE, VK_NULL_HANDLE };
+	uint32_t width = 0;
+	uint32_t height = 0;
+
+	bool Create(const androidgame::VulkanContext &ctx)
+	{
+		Destroy();
+		device = ctx.device;
+		width = ctx.width;
+		height = ctx.height;
+
+		VkImageCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+		ci.imageType = VK_IMAGE_TYPE_2D;
+		ci.format = ctx.colourFormat;
+		ci.extent = { width, height, 1 };
+		ci.mipLevels = 1;
+		ci.arrayLayers = 2;
+		ci.samples = VK_SAMPLE_COUNT_1_BIT;
+		ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+		ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		if(vkCreateImage(device, &ci, nullptr, &image) != VK_SUCCESS)
+			return false;
+
+		VkMemoryRequirements req{};
+		vkGetImageMemoryRequirements(device, image, &req);
+		VkPhysicalDeviceMemoryProperties mp{};
+		vkGetPhysicalDeviceMemoryProperties(ctx.physicalDevice, &mp);
+		uint32_t memType = UINT32_MAX;
+		for(uint32_t i = 0; i < mp.memoryTypeCount; ++i){
+			if((req.memoryTypeBits & (1u << i)) &&
+			   (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)){
+				memType = i;
+				break;
+			}
+		}
+		if(memType == UINT32_MAX)
+			return false;
+
+		VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+		ai.allocationSize = req.size;
+		ai.memoryTypeIndex = memType;
+		if(vkAllocateMemory(device, &ai, nullptr, &memory) != VK_SUCCESS)
+			return false;
+		if(vkBindImageMemory(device, image, memory, 0) != VK_SUCCESS)
+			return false;
+
+		VkImageViewCreateInfo av{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+		av.image = image;
+		av.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+		av.format = ctx.colourFormat;
+		av.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2 };
+		if(vkCreateImageView(device, &av, nullptr, &arrayView) != VK_SUCCESS)
+			return false;
+
+		for(uint32_t layer = 0; layer < 2; ++layer){
+			VkImageViewCreateInfo lv{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+			lv.image = image;
+			lv.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+			lv.format = ctx.colourFormat;
+			lv.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1 };
+			if(vkCreateImageView(device, &lv, nullptr, &layerView[layer]) != VK_SUCCESS)
+				return false;
+		}
+		return true;
+	}
+
+	void Destroy()
+	{
+		if(device == VK_NULL_HANDLE)
+			return;
+		vkDeviceWaitIdle(device);
+		for(int i = 0; i < 2; ++i){
+			if(layerView[i] != VK_NULL_HANDLE){
+				vkDestroyImageView(device, layerView[i], nullptr);
+				layerView[i] = VK_NULL_HANDLE;
+			}
+		}
+		if(arrayView != VK_NULL_HANDLE){
+			vkDestroyImageView(device, arrayView, nullptr);
+			arrayView = VK_NULL_HANDLE;
+		}
+		if(image != VK_NULL_HANDLE){
+			vkDestroyImage(device, image, nullptr);
+			image = VK_NULL_HANDLE;
+		}
+		if(memory != VK_NULL_HANDLE){
+			vkFreeMemory(device, memory, nullptr);
+			memory = VK_NULL_HANDLE;
+		}
+		device = VK_NULL_HANDLE;
+	}
+
+	~DualLayerRenderTarget() { Destroy(); }
+};
+
+struct StudioAvatarProxy {
+	CPed *ped = nullptr;
+	NetVrRigSnapshot lastRig{};
+};
+
+struct StudioEntityProxy {
+	NetEntityKind kind = NetEntityKind::Vehicle;
+	int32 poolRef = -1;
+};
+
+static CVector ClampToSafeWorldSectorBounds(const Vec3 &p)
+{
+	constexpr float kMargin = 24.0f;
+	const float x = std::isfinite(p.x) ? std::clamp(p.x, float(WORLD_MIN_X) + kMargin, float(WORLD_MAX_X) - kMargin) : 0.0f;
+	const float y = std::isfinite(p.y) ? std::clamp(p.y, float(WORLD_MIN_Y) + kMargin, float(WORLD_MAX_Y) - kMargin) : 0.0f;
+	const float z = std::isfinite(p.z) ? std::clamp(p.z, -90.0f, 450.0f) : 15.0f;
+	return CVector(x, y, z);
+}
+
+static bool IsInsideSafeWorldSectorBounds(const CVector &p)
+{
+	constexpr float kMargin = 10.0f;
+	return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
+	       p.x > float(WORLD_MIN_X) + kMargin && p.x < float(WORLD_MAX_X) - kMargin &&
+	       p.y > float(WORLD_MIN_Y) + kMargin && p.y < float(WORLD_MAX_Y) - kMargin &&
+	       p.z > -150.0f && p.z < 500.0f;
+}
+
+static bool StudioProbeGround(float x, float y, float refZ, float &outGroundZ, void *)
+{
+	if(!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(refZ))
+		return false;
+	const CVector safe = ClampToSafeWorldSectorBounds({ x, y, refZ });
+	const float windows[3][2] = {
+		{ safe.z + 2.6f,  safe.z - 8.0f },
+		{ safe.z + 18.0f, safe.z - 35.0f },
+		{ 120.0f,         -40.0f }
+	};
+	for(int wi = 0; wi < 3; ++wi){
+		CColPoint hit{};
+		CEntity *ent = nil;
+		if(CWorld::ProcessVerticalLine(
+			CVector(safe.x, safe.y, windows[wi][0]), windows[wi][1], hit, ent,
+			/*buildings=*/true, /*vehicles=*/false, /*peds=*/false,
+			/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false, nil)){
+			if(hit.normal.z >= 0.55f){
+				// Avoid popping from street level onto high building roofs during fallback passes.
+				if(wi > 0 && safe.z > -50.0f && hit.point.z > safe.z + 4.0f)
+					continue;
+				outGroundZ = hit.point.z;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool StudioCanPuppetMoveTo(const Vec3 &fromPos, const Vec3 &toPos, bool inVehicle, void *)
+{
+	const CVector a = ClampToSafeWorldSectorBounds(fromPos);
+	const CVector b = ClampToSafeWorldSectorBounds(toPos);
+	const float zOff = inVehicle ? 0.45f : 0.25f;
+	return CWorld::GetIsLineOfSightClear(
+		CVector(a.x, a.y, a.z + zOff),
+		CVector(b.x, b.y, a.z + zOff),
+		/*buildings=*/true, /*vehicles=*/false, /*peds=*/false,
+		/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false);
+}
+
+static bool IsLawVehicleModel(int32 model)
+{
+	return model == MI_POLICE || model == MI_ENFORCER || model == MI_FBICAR ||
+	       model == MI_BARRACKS || model == MI_RHINO || model == MI_PREDATOR;
+}
+
+static bool IsLawPedModel(int32 model)
+{
+	return model == MI_COP || model == MI_SWAT || model == MI_FBI || model == MI_ARMY;
+}
+
+static RenderDebug::Camera ToRenderDebugCam(const SimulatedHmdCamera &c)
+{
+	const CVector safe = ClampToSafeWorldSectorBounds(c.eyePos);
+	const Quat q = NormalizeQuat(c.worldRot);
+	RenderDebug::Camera out{};
+	out.position = { safe.x, safe.y, safe.z };
+	out.rotation = { q.x, q.y, q.z, q.w };
+	out.fov = std::clamp(c.horizontalFovDeg, 55.0f, 130.0f);
+	return out;
+}
+
+static SimulatedHmdCamera FromRenderDebugCam(const RenderDebug::Camera &c)
+{
+	SimulatedHmdCamera out{};
+	out.eyePos = { float(c.position[0]), float(c.position[1]), float(c.position[2]) };
+	out.worldRot = NormalizeQuat({ float(c.rotation[0]), float(c.rotation[1]), float(c.rotation[2]), float(c.rotation[3]) });
+	sim_math::QuatToBasis(out.worldRot, out.right, out.forward, out.up);
+	out.horizontalFovDeg = float(c.fov);
+	return out;
+}
+
+struct StudioState {
+	StartupOptions opts;
+	RenderDebug::Settings renderSettings;
+	RenderDebug::Camera flycam;
+	double flyYaw = 0.0;
+	double flyPitch = -0.35;
+	RenderDebug::HoldCameraCapture flyCapture;
+
+	// Server & discovery
+	std::unique_ptr<NetCoordinator> server;
+	LanDiscoveryResponder lanResponder;
+	NetRoomBrokerClient brokerClient;
+	std::array<uint8_t, 16> brokerToken{};
+	uint32_t lastBrokerRegMs = 0;
+	Clock::time_point serverStartClock = Clock::now();
+	bool serverRunning = false;
+
+	// Editable server config (mirrors LovePad Net -> LOBBY)
+	int modeIdx = 1; // FreeRoamCoop
+	int arenaIdx = 1; // Portland
+	int trafficIdx = 1; // Low
+	int wantedIdx = 2; // SharedCoop
+	int maxWantedStars = 6;
+	bool allowCheats = false;
+	int voiceIdx = 0; // Off
+	int maxPlayers = 16;
+	int listenPort = kDefaultGamePort;
+	char serverNameBuf[64] = "LCVR Dedicated Studio";
+	char brokerIpBuf[64] = "";
+	int brokerPort = kDefaultBrokerPort;
+
+	// Display & world controls
+	bool showWorld = true;
+	bool dualPov = false;
+	bool showSyncLabels = true;
+	bool showRadar = true;
+	bool bridgeLocalAmbient = false;
+	bool worldClearedOnce = false;
+	float hmdFovDeg = 96.0f;
+	ViewportCameraConfig leftCam{ ViewportCamMode::FreeFlycam, 0 };
+	ViewportCameraConfig rightCam{ ViewportCamMode::HeadsetPov, 0 };
+	SimulatedHmdCamera activeLeftHmd{};
+	SimulatedHmdCamera activeRightHmd{};
+	int activeLeftHiddenPid = -1;
+	int activeRightHiddenPid = -1;
+	bool showControlPanel = true;
+	bool showSimPanel = true;
+
+	// Virtual VR clients (1 optional WASD/Mouse Puppet + up to 8 Sim-VR Bots)
+	std::vector<std::unique_ptr<VirtualVrPeerInstance>> virtualPeers;
+	bool puppetCaptured = false;
+	bool wasPuppetCaptured = false;
+	bool followPuppetPovPending = false;
+	int puppetTestStage = 0;
+	bool prevTabDown = false;
+	bool prevF3Down = false;
+	bool prevFKeyDown = false;
+	bool prevGKeyDown = false;
+	bool prevRKeyDown = false;
+	bool prevVKeyDown = false;
+	bool prevLmbDown = false;
+	bool prevNumDown[7]{};
+	int newBotBehaviorIdx = 0;
+	int botSerial = 1;
+
+	// 3D world materialization caches
+	std::unordered_map<uint8_t, StudioAvatarProxy> avatarProxies;
+	std::unordered_map<uint16_t, StudioEntityProxy> entityProxies;
+	std::unordered_map<uint16_t, int32> bridgedLocalVehToNet;
+	std::unordered_map<uint16_t, int32> bridgedLocalPedToNet;
+	double simulationSeconds = 0.0;
+	double lastFrameMs = 0.0;
+	uint32_t lastBridgeMs = 0;
+	EntitySyncReport lastSyncReport{};
+	std::string statusBanner = "Ready - click Start Dedicated Server";
+
+	uint32_t ServerClockMs() const
+	{
+		return static_cast<uint32_t>(
+			std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - serverStartClock).count());
+	}
+
+	GameModeId SelectedMode() const { return kAllModes[std::clamp(modeIdx, 0, int(sizeof(kAllModes) / sizeof(kAllModes[0])) - 1)]; }
+	ArenaMapId SelectedArena() const { return kAllArenas[std::clamp(arenaIdx, 0, int(sizeof(kAllArenas) / sizeof(kAllArenas[0])) - 1)]; }
+	TrafficDensityMode SelectedTraffic() const { return static_cast<TrafficDensityMode>(std::clamp(trafficIdx, 0, 2)); }
+	WantedPolicy SelectedWanted() const { return static_cast<WantedPolicy>(std::clamp(wantedIdx, 0, 2)); }
+	VoiceChannelMode SelectedVoice() const { return static_cast<VoiceChannelMode>(std::clamp(voiceIdx, 0, 2)); }
+
+	void JumpFlycamToArena(ArenaMapId arena, bool loadStreaming = true)
+	{
+		const auto seeds = GetArenaStreetSeeds(arena);
+		const Vec3 s = seeds[0];
+		flycam.position = { s.x - 16.0, s.y - 24.0, s.z + 18.0 };
+		flyYaw = -0.55;
+		flyPitch = -0.45;
+		const Quat q = sim_math::YawPitchQuat(float(flyYaw), float(flyPitch));
+		flycam.rotation = { q.x, q.y, q.z, q.w };
+		flycam.fov = 90.0;
+
+		if(!loadStreaming)
+			return;
+
+		// Ensure target island collision & streaming are loaded.
+		const CVector cpos(s.x, s.y, s.z);
+		const eLevelName lvl = CTheZones::GetLevelFromPosition(&cpos);
+		if(lvl != CGame::currLevel){
+			CGame::currLevel = lvl;
+			CCollision::SortOutCollisionAfterLoad();
+		}
+		CStreaming::LoadScene(cpos);
+		CStreaming::LoadAllRequestedModels(false);
+	}
+
+	void DestroyWorldProxies()
+	{
+		for(auto &kv : avatarProxies){
+			if(kv.second.ped != nil){
+				VrBodyIK::UnregisterRemoteRig(kv.second.ped);
+				CWorld::Remove(kv.second.ped);
+				delete kv.second.ped;
+				kv.second.ped = nil;
+			}
+		}
+		avatarProxies.clear();
+
+		CVehiclePool *vPool = CPools::GetVehiclePool();
+		CPedPool *pPool = CPools::GetPedPool();
+		for(auto &kv : entityProxies){
+			if(kv.second.poolRef < 0) continue;
+			if(kv.second.kind == NetEntityKind::Vehicle && vPool != nil){
+				if(CVehicle *v = vPool->GetAt(kv.second.poolRef)){
+					CWorld::Remove(v);
+					delete v;
+				}
+			}else if(kv.second.kind == NetEntityKind::AmbientPed && pPool != nil){
+				if(CPed *p = pPool->GetAt(kv.second.poolRef)){
+					CWorld::Remove(p);
+					delete p;
+				}
+			}
+		}
+		entityProxies.clear();
+		bridgedLocalVehToNet.clear();
+		bridgedLocalPedToNet.clear();
+		VrBodyIK::ClearRemoteRigs();
+	}
+
+	void ScrubViewerUnsafeCopPeds()
+	{
+		std::unordered_set<const CVehicle *> keepVehs;
+		std::unordered_set<const CPed *> keepPeds;
+		CVehiclePool *vehPool = CPools::GetVehiclePool();
+		CPedPool *pedPool = CPools::GetPedPool();
+		for(const auto &kv : avatarProxies){
+			if(kv.second.ped != nil) keepPeds.insert(kv.second.ped);
+		}
+		if(vehPool != nil){
+			for(const auto &kv : entityProxies){
+				if(kv.second.kind == NetEntityKind::Vehicle && kv.second.poolRef >= 0){
+					if(CVehicle *v = vehPool->GetAt(kv.second.poolRef))
+						keepVehs.insert(v);
+				}
+			}
+			for(int32 i = 0; i < vehPool->GetSize(); ++i){
+				CVehicle *v = vehPool->GetSlot(i);
+				if(v == nil)
+					continue;
+				const bool outOfBounds = !IsInsideSafeWorldSectorBounds(v->GetPosition());
+				bool hadCop = false;
+				if(v->pDriver != nil && (outOfBounds || v->pDriver->m_nPedType == PEDTYPE_COP)){
+					CPed *d = v->pDriver;
+					v->pDriver = nil;
+					d->bInVehicle = false;
+					d->m_pMyVehicle = nil;
+					CPopulation::RemovePed(d);
+					hadCop = true;
+				}
+				for(int32 j = 0; j < v->m_nNumMaxPassengers; ++j){
+					if(v->pPassengers[j] != nil && (outOfBounds || v->pPassengers[j]->m_nPedType == PEDTYPE_COP)){
+						CPed *pg = v->pPassengers[j];
+						v->pPassengers[j] = nil;
+						if(v->m_nNumPassengers > 0)
+							--v->m_nNumPassengers;
+						pg->bInVehicle = false;
+						pg->m_pMyVehicle = nil;
+						CPopulation::RemovePed(pg);
+						hadCop = true;
+					}
+				}
+				if(outOfBounds && !keepVehs.count(v) && !v->IsTrain()){
+					CCarCtrl::RemoveFromInterestingVehicleList(v);
+					CWorld::Remove(v);
+					delete v;
+				}else if(hadCop && !keepVehs.count(v) && !v->bIsLocked && v->CanBeDeleted() && v->pDriver == nil){
+					CCarCtrl::RemoveFromInterestingVehicleList(v);
+					CWorld::Remove(v);
+					delete v;
+				}
+			}
+		}
+		if(pedPool != nil){
+			for(const auto &kv : entityProxies){
+				if(kv.second.kind == NetEntityKind::AmbientPed && kv.second.poolRef >= 0){
+					if(CPed *p = pedPool->GetAt(kv.second.poolRef))
+						keepPeds.insert(p);
+				}
+			}
+			for(int32 i = 0; i < pedPool->GetSize(); ++i){
+				CPed *p = pedPool->GetSlot(i);
+				if(p == nil)
+					continue;
+				const bool outOfBounds = !IsInsideSafeWorldSectorBounds(p->GetPosition());
+				if(p->m_nPedType != PEDTYPE_COP && (!outOfBounds || keepPeds.count(p)))
+					continue;
+				if(p->EnteringCar())
+					p->QuitEnteringCar();
+				p->bInVehicle = false;
+				p->m_pMyVehicle = nil;
+				CPopulation::RemovePed(p);
+			}
+		}
+	}
+
+	void PruneStudioAmbientWorld(const SessionManifest &m)
+	{
+		CPedPool *pedPool = CPools::GetPedPool();
+		CVehiclePool *vehPool = CPools::GetVehiclePool();
+		if(pedPool == nil && vehPool == nil)
+			return;
+
+		std::unordered_set<const CPed *> keepPeds;
+		std::unordered_set<const CVehicle *> keepVehs;
+		for(const auto &kv : avatarProxies){
+			if(kv.second.ped != nil) keepPeds.insert(kv.second.ped);
+		}
+		for(const auto &kv : entityProxies){
+			if(kv.second.poolRef < 0) continue;
+			if(kv.second.kind == NetEntityKind::Vehicle && vehPool){
+				if(CVehicle *v = vehPool->GetAt(kv.second.poolRef)) keepVehs.insert(v);
+			}else if(kv.second.kind == NetEntityKind::AmbientPed && pedPool){
+				if(CPed *p = pedPool->GetAt(kv.second.poolRef)) keepPeds.insert(p);
+			}
+		}
+
+		const auto seeds = GetArenaStreetSeeds(m.arena);
+		const Vec3 anchor = seeds[0];
+		std::vector<AmbientEntityCandidate> cands;
+		if(pedPool != nil){
+			for(int32 i = 0; i < pedPool->GetSize(); ++i){
+				CPed *p = pedPool->GetSlot(i);
+				if(p == nil || p->bInVehicle || keepPeds.count(p) || !p->CanBeDeleted())
+					continue;
+				const CVector pos = p->GetPosition();
+				cands.push_back({ i, false, p->m_nPedType == PEDTYPE_COP, { pos.x, pos.y, pos.z } });
+			}
+		}
+		if(vehPool != nil){
+			for(int32 i = 0; i < vehPool->GetSize(); ++i){
+				CVehicle *v = vehPool->GetSlot(i);
+				if(v == nil || v->IsTrain() || v->bIsLocked || keepVehs.count(v) || !v->CanBeDeleted())
+					continue;
+				const CVector pos = v->GetPosition();
+				const bool isLaw = IsLawVehicleModel(v->GetModelIndex()) ||
+					(v->pDriver != nil && v->pDriver->m_nPedType == PEDTYPE_COP);
+				cands.push_back({ i, true, isLaw, { pos.x, pos.y, pos.z } });
+			}
+		}
+
+		const uint8_t activePlayers = serverRunning && server
+			? static_cast<uint8_t>(std::max<size_t>(1, server->ConnectedPlayerCount()))
+			: 1u;
+		const HostTier tier = serverRunning && server ? server->LowestConnectedTier() : HostTier::DedicatedServer;
+		const AmbientCullPlan plan = SelectAmbientEntitiesToCull(
+			m.traffic, m.wanted, m.arena, anchor, tier, activePlayers, false, cands);
+
+		if(pedPool != nil){
+			for(int32_t slot : plan.pedHandlesToCull){
+				CPed *p = pedPool->GetSlot(slot);
+				if(p && !p->bInVehicle && p->CanBeDeleted())
+					CPopulation::RemovePed(p);
+			}
+		}
+		if(vehPool != nil){
+			for(int32_t slot : plan.vehicleHandlesToCull){
+				CVehicle *v = vehPool->GetSlot(slot);
+				if(!v || v->bIsLocked || !v->CanBeDeleted()) continue;
+				if(v->pDriver){ CPopulation::RemovePed(v->pDriver); v->pDriver = nil; }
+				for(int32 j = 0; j < v->m_nNumMaxPassengers; ++j){
+					if(v->pPassengers[j]){
+						CPopulation::RemovePed(v->pPassengers[j]);
+						v->pPassengers[j] = nil;
+						--v->m_nNumPassengers;
+					}
+				}
+				CCarCtrl::RemoveFromInterestingVehicleList(v);
+				CWorld::Remove(v);
+				delete v;
+			}
+		}
+	}
+
+	SessionManifest BuildServerManifest() const
+	{
+		SessionManifest m{};
+		m.protocolVersion = kProtocolVersion;
+		m.engine = QuestUpstate::Active() ? EngineVariant::Upstate : EngineVariant::Classic;
+		m.weapons = WeaponTableVariant::StockGta3;
+		m.assetPack = ModelSets::IsModernActive()
+			? AssetPackVariant::OriginalXboxSkinned
+			: AssetPackVariant::PcClassicRigid;
+		m.handlingHash = 0x47544133u;
+		m.allowedScriptManifestHash = 0;
+		m.mode = SelectedMode();
+		m.arena = SelectedArena();
+		m.traffic = (m.mode == GameModeId::FreeRoamNoTraffic) ? TrafficDensityMode::Off : SelectedTraffic();
+		m.wanted = SelectedWanted();
+		m.maxWantedStars = static_cast<uint8_t>(std::clamp(maxWantedStars, 1, 6));
+		m.allowCheats = allowCheats;
+		m.locomotion = IsPvpCombatMode(m.mode) ? LocomotionPolicy::PvpCooldownDash : LocomotionPolicy::UnrestrictedDash;
+		m.hostTier = HostTier::DedicatedServer;
+		m.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
+		return m;
+	}
+
+	void StopServer()
+	{
+		for(auto &vp : virtualPeers){
+			if(vp) vp->Disconnect();
+		}
+		virtualPeers.clear();
+		puppetCaptured = false;
+		DestroyWorldProxies();
+		lanResponder.Stop();
+		brokerClient.Stop();
+		if(server){
+			server->Stop();
+			server.reset();
+		}
+		serverRunning = false;
+		QuestSetMultiplayerMissionless(false);
+		QuestTrafficVisibility::SetMultiplayerNoTraffic(false);
+		QuestTrafficVisibility::ClearMultiplayerClusterCaps();
+		statusBanner = "Dedicated server stopped";
+	}
+
+	bool StartServer()
+	{
+		StopServer();
+		CoordinatorConfig cfg{};
+		cfg.manifest = BuildServerManifest();
+		cfg.port = static_cast<uint16_t>(std::clamp(listenPort, 0, 65535));
+		cfg.serverName = serverNameBuf[0] ? std::string(serverNameBuf) : (std::string("LCVR ") + ArenaDisplayName(cfg.manifest.arena));
+
+		auto srv = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
+		if(!srv->Start()){
+			statusBanner = "FAILED to bind UDP port " + std::to_string(cfg.port);
+			return false;
+		}
+		server = std::move(srv);
+		serverStartClock = Clock::now();
+		serverRunning = true;
+		lanResponder.Start(kDefaultDiscoveryPort);
+		FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
+		lastBrokerRegMs = 0;
+		if(brokerIpBuf[0] != '\0'){
+			brokerClient.Start(0);
+			brokerClient.SendRegister(
+				brokerIpBuf, static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535)),
+				server->BuildDiscoveryBeacon(), brokerToken);
+		}
+
+		QuestSetMultiplayerMissionless(true);
+		if(cfg.manifest.traffic == TrafficDensityMode::Off){
+			QuestTrafficVisibility::SetMultiplayerNoTraffic(true);
+			QuestTrafficVisibility::ClearMultiplayerClusterCaps();
+		}else{
+			QuestTrafficVisibility::SetMultiplayerNoTraffic(false);
+			const auto q = ComputeClusterSpawnQuota(HostTier::DedicatedServer, cfg.manifest.traffic, 1);
+			QuestTrafficVisibility::SetMultiplayerClusterCaps(true, q.perClientVehicles, q.perClientPeds);
+		}
+		// Keep local viewer WorldSession::Wanted() at 0: in WorldSession::IsViewer() mode
+		// FindPlayerPed() is null, so single-player CCopPed spawns would crash CopPed::ProcessControl().
+		// Authoritative multiplayer wanted stars live in NetCoordinator and sync via network proxies.
+		if(CWanted::MaximumWantedLevel != 0)
+			CWanted::SetMaximumWantedLevel(0);
+		if(CWanted *w = WorldSession::Wanted(); w != nil && w->GetWantedLevel() != 0)
+			w->SetWantedLevel(0);
+
+		JumpFlycamToArena(cfg.manifest.arena);
+		PruneStudioAmbientWorld(cfg.manifest);
+
+		statusBanner = "HOSTING ROOM " + server->RoomCode() + " ON UDP " + std::to_string(server->BoundPort());
+		return true;
+	}
+
+	VirtualVrPeerInstance *FindPuppet()
+	{
+		for(auto &vp : virtualPeers){
+			if(vp && vp->IsPuppet()) return vp.get();
+		}
+		return nullptr;
+	}
+
+	void SpawnOrRemovePuppet()
+	{
+		if(!serverRunning || !server) return;
+		for(auto it = virtualPeers.begin(); it != virtualPeers.end(); ++it){
+			if(*it && (*it)->IsPuppet()){
+				(*it)->Disconnect();
+				virtualPeers.erase(it);
+				puppetCaptured = false;
+				return;
+			}
+		}
+		SessionManifest cm = server->Manifest();
+		cm.hostTier = HostTier::DesktopPcvr;
+		auto p = std::make_unique<VirtualVrPeerInstance>(
+			"DesktopPuppetVR", true, SimVrBotBehavior::PatrolAndCombat, 0, cm, CreateEnetUdpTransport(), 0);
+		if(p->Connect("127.0.0.1", server->BoundPort())){
+			virtualPeers.push_back(std::move(p));
+		}
+	}
+
+	void SpawnSimBot(SimVrBotBehavior behavior)
+	{
+		if(!serverRunning || !server) return;
+		int botCount = 0;
+		for(const auto &vp : virtualPeers){
+			if(vp && !vp->IsPuppet()) ++botCount;
+		}
+		if(botCount >= 8) return;
+
+		SessionManifest cm = server->Manifest();
+		cm.hostTier = (botSerial % 2 == 0) ? HostTier::StandaloneHeadset : HostTier::DesktopPcvr;
+		const std::string name = "SimBot_" + std::to_string(botSerial);
+		auto b = std::make_unique<VirtualVrPeerInstance>(
+			name, false, behavior, static_cast<uint8_t>(botSerial & 7), cm, CreateEnetUdpTransport(), 0);
+		if(b->Connect("127.0.0.1", server->BoundPort())){
+			virtualPeers.push_back(std::move(b));
+			++botSerial;
+		}
+	}
+
+	void Sync3dWorldProxies()
+	{
+		if(!serverRunning || !server)
+			return;
+		const SessionManifest &m = server->Manifest();
+
+		// 1. Update traffic & wanted caps in local world.
+		const uint8_t activePlayers = static_cast<uint8_t>(std::max<size_t>(1, server->ConnectedPlayerCount()));
+		if(m.traffic == TrafficDensityMode::Off){
+			QuestTrafficVisibility::SetMultiplayerNoTraffic(true);
+			QuestTrafficVisibility::ClearMultiplayerClusterCaps();
+			renderSettings.traffic = false;
+			renderSettings.pedestrians = false;
+		}else{
+			QuestTrafficVisibility::SetMultiplayerNoTraffic(false);
+			const auto q = ComputeClusterSpawnQuota(server->LowestConnectedTier(), m.traffic, activePlayers);
+			QuestTrafficVisibility::SetMultiplayerClusterCaps(true, q.perClientVehicles, q.perClientPeds);
+			renderSettings.traffic = true;
+			renderSettings.pedestrians = true;
+		}
+		// Always keep local viewer wanted level at 0 so single-player CCarCtrl/CPopulation never
+		// spawn FindPlayerPed()-dependent CCopPed entities; server-authoritative wanted stars stay in NetCoordinator.
+		if(CWanted::MaximumWantedLevel != 0)
+			CWanted::SetMaximumWantedLevel(0);
+		if(CWanted *w = WorldSession::Wanted(); w != nil && w->GetWantedLevel() != 0)
+			w->SetWantedLevel(0);
+
+		// 2. Reconcile player avatar proxies with full 6DoF VrBodyIK.
+		std::unordered_set<uint8_t> livePlayers;
+		for(const auto &row : server->GetScoreboard()){
+			NetVrRigSnapshot rig{};
+			if(!server->GetLatestPlayerRig(row.playerId, rig))
+				continue;
+			livePlayers.insert(row.playerId);
+			auto &proxy = avatarProxies[row.playerId];
+			proxy.lastRig = rig;
+			if(proxy.ped == nil){
+				if(!CStreaming::HasModelLoaded(MI_MALE01)){
+					CStreaming::RequestModel(MI_MALE01, STREAMFLAGS_DONT_REMOVE);
+					CStreaming::LoadAllRequestedModels(false);
+				}
+				if(CStreaming::HasModelLoaded(MI_MALE01)){
+					CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, MI_MALE01);
+					if(ped != nil){
+						ped->SetPosition(ClampToSafeWorldSectorBounds(rig.rootPos));
+						ped->SetObjective(OBJECTIVE_NONE);
+						ped->SetIdle();
+						ped->CharCreatedBy = MISSION_CHAR;
+						ped->bUsesCollision = false;
+						ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+						ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+						CWorld::Add(ped);
+						proxy.ped = ped;
+					}
+				}
+			}
+			if(proxy.ped != nil){
+				proxy.ped->SetPosition(ClampToSafeWorldSectorBounds(rig.rootPos));
+				proxy.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+				proxy.ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+				proxy.ped->m_fRotationCur = rig.bodyYawRad;
+				proxy.ped->m_fRotationDest = rig.bodyYawRad;
+				proxy.ped->SetHeading(rig.bodyYawRad);
+				proxy.ped->bIsDucking = rig.crouchFraction > 0.45f;
+				proxy.ped->GetMatrix().UpdateRW();
+				proxy.ped->UpdateRwFrame();
+				proxy.ped->RemoveAndAdd();
+				VrBodyIK::RegisterRemoteRig(proxy.ped, VrRemoteBodyIK::BuildRemoteVrRigInput(rig));
+			}
+		}
+		for(auto it = avatarProxies.begin(); it != avatarProxies.end(); ){
+			if(!livePlayers.count(it->first)){
+				if(it->second.ped != nil){
+					VrBodyIK::UnregisterRemoteRig(it->second.ped);
+					CWorld::Remove(it->second.ped);
+					delete it->second.ped;
+				}
+				it = avatarProxies.erase(it);
+			}else{
+				++it;
+			}
+		}
+
+		// 3. Reconcile synced world entities (vehicles + ambient peds/wave enemies).
+		const auto &ents = server->Ownership().Entities();
+		CVehiclePool *vPool = CPools::GetVehiclePool();
+		CPedPool *pPool = CPools::GetPedPool();
+
+		for(auto it = entityProxies.begin(); it != entityProxies.end(); ){
+			if(ents.find(it->first) == ents.end()){
+				if(it->second.poolRef >= 0){
+					if(it->second.kind == NetEntityKind::Vehicle && vPool){
+						if(CVehicle *v = vPool->GetAt(it->second.poolRef)){
+							CWorld::Remove(v);
+							delete v;
+						}
+					}else if(it->second.kind == NetEntityKind::AmbientPed && pPool){
+						if(CPed *p = pPool->GetAt(it->second.poolRef)){
+							CWorld::Remove(p);
+							delete p;
+						}
+					}
+				}
+				it = entityProxies.erase(it);
+			}else{
+				++it;
+			}
+		}
+
+		for(const auto &kv : ents){
+			const ManagedNetEntity &ent = kv.second;
+			if(bridgedLocalVehToNet.count(ent.entityId) || bridgedLocalPedToNet.count(ent.entityId))
+				continue; // Already backed by a live local GTA III entity
+
+			auto pIt = entityProxies.find(ent.entityId);
+			if(ent.kind == NetEntityKind::Vehicle && vPool){
+				CVehicle *veh = (pIt != entityProxies.end() && pIt->second.poolRef >= 0) ? vPool->GetAt(pIt->second.poolRef) : nil;
+				if(veh == nil){
+					const uint16_t mid = ent.modelId ? ent.modelId : static_cast<uint16_t>(MI_KURUMA);
+					if(!CStreaming::HasModelLoaded(mid)){
+						CStreaming::RequestModel(mid, STREAMFLAGS_DONT_REMOVE);
+						CStreaming::LoadAllRequestedModels(false);
+					}
+					if(CStreaming::HasModelLoaded(mid)){
+						CAutomobile *car = new CAutomobile(mid, MISSION_VEHICLE);
+						if(car != nil){
+							car->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
+							car->SetStatus(STATUS_ABANDONED);
+							car->m_nDoorLock = CARLOCK_UNLOCKED;
+							car->bUsesCollision = false;
+							car->m_bSirenOrAlarm = IsLawVehicleModel(mid);
+							car->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+							car->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+							CWorld::Add(car);
+							car->RemoveFromMovingList();
+							car->SetIsStatic(true);
+							entityProxies[ent.entityId] = { NetEntityKind::Vehicle, CPools::GetVehicleRef(car) };
+							veh = car;
+						}
+					}
+				}
+				if(veh != nil){
+					NetVehicleSnapshot vs{};
+					if(server->GetLatestVehicleSnapshot(ent.entityId, vs)){
+						veh->SetPosition(ClampToSafeWorldSectorBounds(vs.position));
+						VrRemoteBodyIK::Vec3 r{}, f{}, u{};
+						const Quat q = NormalizeQuat(vs.orientation);
+						VrRemoteBodyIK::QuatToBasis(q, r, f, u);
+						veh->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
+						veh->GetMatrix().GetForward() = CVector(f.x, f.y, f.z);
+						veh->GetMatrix().GetUp() = CVector(u.x, u.y, u.z);
+					}else{
+						veh->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
+					}
+					veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+					veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+					veh->GetMatrix().UpdateRW();
+					veh->UpdateRwFrame();
+					veh->RemoveAndAdd();
+				}
+			}else if(ent.kind == NetEntityKind::AmbientPed && pPool){
+				CPed *ped = (pIt != entityProxies.end() && pIt->second.poolRef >= 0) ? pPool->GetAt(pIt->second.poolRef) : nil;
+				if(ped == nil){
+					const int32 mid = ent.modelId ? static_cast<int32>(ent.modelId) : MI_MALE01;
+					if(!CStreaming::HasModelLoaded(mid)){
+						CStreaming::RequestModel(mid, STREAMFLAGS_DONT_REMOVE);
+						CStreaming::LoadAllRequestedModels(false);
+					}
+					if(CStreaming::HasModelLoaded(mid)){
+						CCivilianPed *cp = new CCivilianPed(PEDTYPE_CIVMALE, mid);
+						if(cp != nil){
+							cp->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
+							cp->SetObjective(OBJECTIVE_NONE);
+							cp->SetIdle();
+							cp->CharCreatedBy = MISSION_CHAR;
+							cp->bUsesCollision = false;
+							cp->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+							cp->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+							CWorld::Add(cp);
+							entityProxies[ent.entityId] = { NetEntityKind::AmbientPed, CPools::GetPedRef(cp) };
+							ped = cp;
+						}
+					}
+				}
+				if(ped != nil){
+					NetAmbientPedSnapshot ps{};
+					if(server->GetLatestAmbientPedSnapshot(ent.entityId, ps)){
+						ped->SetPosition(ClampToSafeWorldSectorBounds(ps.position));
+						ped->SetHeading(ps.headingRad);
+					}else{
+						ped->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
+					}
+					ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+					ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+					ped->GetMatrix().UpdateRW();
+					ped->UpdateRwFrame();
+					ped->RemoveAndAdd();
+				}
+			}
+		}
+	}
+
+	SimulatedHmdCamera ResolveViewportCamera(const ViewportCameraConfig &cfg, int &hiddenPidOut) const
+	{
+		hiddenPidOut = -1;
+		if(cfg.mode == ViewportCamMode::FreeFlycam || !serverRunning || !server)
+			return FromRenderDebugCam(flycam);
+
+		NetVrRigSnapshot rig{};
+		if(!server->GetLatestPlayerRig(static_cast<uint8_t>(cfg.targetPlayerId), rig))
+			return FromRenderDebugCam(flycam);
+
+		if(cfg.mode == ViewportCamMode::HeadsetPov){
+			hiddenPidOut = cfg.targetPlayerId;
+			return ComputeSimulatedHeadsetCamera(rig, hmdFovDeg);
+		}
+
+		// Orbit third-person follow camera behind and slightly above the player.
+		const float backYaw = rig.bodyYawRad;
+		const float fx = -std::sin(backYaw);
+		const float fy = std::cos(backYaw);
+		SimulatedHmdCamera orbit{};
+		orbit.eyePos = {
+			rig.rootPos.x - fx * 4.2f,
+			rig.rootPos.y - fy * 4.2f,
+			rig.rootPos.z + 2.35f
+		};
+		orbit.worldRot = sim_math::YawPitchQuat(backYaw, -0.22f);
+		sim_math::QuatToBasis(orbit.worldRot, orbit.right, orbit.forward, orbit.up);
+		orbit.horizontalFovDeg = 85.0f;
+		return orbit;
+	}
+
+	void HandleInput(double dt, uint32_t nowMs)
+	{
+		const auto &in = Desktop::Input();
+		const auto &o = Desktop::Settings();
+		auto &io = ImGui::GetIO();
+
+		// Toggle Puppet capture with Tab or F3 when a Puppet is spawned.
+		const bool tabDown = in.keys[Desktop::Key_Tab];
+		const bool f3Down = in.keys[Desktop::Key_F3];
+		if((tabDown && !prevTabDown) || (f3Down && !prevF3Down)){
+			if(FindPuppet() != nullptr && !io.WantTextInput)
+				puppetCaptured = !puppetCaptured;
+		}
+		prevTabDown = tabDown;
+		prevF3Down = f3Down;
+
+		if(FindPuppet() == nullptr || !in.focused)
+			puppetCaptured = false;
+
+		if(puppetCaptured){
+			Desktop::SetToolCameraCapture(true);
+		}else{
+			const bool flyCap = flyCapture.Update(
+				in.focused, o.keyboard, in.buttons[1],
+				ImGui::IsAnyWindowHovered() || io.WantCaptureMouse, false);
+			Desktop::SetToolCameraCapture(flyCap);
+			if(flyCap && showWorld){
+				if(in.deltaX != 0.0f || in.deltaY != 0.0f){
+					flyYaw -= in.deltaX * 0.18 * (kPi / 180.0);
+					flyPitch = std::clamp(flyPitch - in.deltaY * 0.18 * (kPi / 180.0), -1.52, 1.52);
+					const Quat q = sim_math::YawPitchQuat(float(flyYaw), float(flyPitch));
+					flycam.rotation = { q.x, q.y, q.z, q.w };
+				}
+				auto k = [&](unsigned key) { return in.keys[key] ? 1.0 : 0.0; };
+				const double fwd = k('W') - k('S');
+				const double rgt = k('D') - k('A');
+				const double up = k('E') - k('Q');
+				const double spd = dt * 28.0 * (in.keys[Desktop::Key_Shift] ? 3.5 : 1.0) * (in.keys[Desktop::Key_Control] ? 0.25 : 1.0);
+				Vec3 rv{}, fv{}, uv{};
+				sim_math::QuatToBasis({ float(flycam.rotation[0]), float(flycam.rotation[1]), float(flycam.rotation[2]), float(flycam.rotation[3]) }, rv, fv, uv);
+				const double len = std::max(1.0, std::sqrt(fwd * fwd + rgt * rgt + up * up));
+				flycam.position[0] += spd / len * (fwd * fv.x + rgt * rv.x);
+				flycam.position[1] += spd / len * (fwd * fv.y + rgt * rv.y);
+				flycam.position[2] += spd / len * (fwd * fv.z + rgt * rv.z + up);
+			}
+		}
+
+		// Step virtual VR peers (Puppet + Sim-VR Bots).
+		VrPuppetInputs puppetIn{};
+		if(VirtualVrPeerInstance *pup = FindPuppet()){
+			if(followPuppetPovPending && pup->Client() &&
+			   pup->Client()->GetState() == NetClientSession::State::Connected &&
+			   pup->Client()->LocalPlayerId() != kInvalidPlayerId){
+				leftCam.mode = ViewportCamMode::HeadsetPov;
+				leftCam.targetPlayerId = pup->Client()->LocalPlayerId();
+				followPuppetPovPending = false;
+			}
+			if(opts.puppetSelfTest && pup->Client() &&
+			   pup->Client()->GetState() == NetClientSession::State::Connected){
+				if(leftCam.mode != ViewportCamMode::HeadsetPov){
+					leftCam.mode = ViewportCamMode::HeadsetPov;
+					leftCam.targetPlayerId = pup->Client()->LocalPlayerId();
+				}
+				// Scripted full-lifecycle Virtual VR Puppet stress sequence across 5+ seconds:
+				// 0..1s walk+sprint+look -> 1s spawn & drive car + 2 wanted stars -> 3.2s leave car + shoot + ping -> 4.0s re-enter car + clear wanted.
+				puppetIn.moveForward = 1.0f;
+				puppetIn.sprint = true;
+				puppetIn.yawDeltaRad = std::sin(float(nowMs) * 0.002f) * 0.025f;
+				puppetIn.pitchDeltaRad = std::cos(float(nowMs) * 0.003f) * 0.008f;
+				if(puppetTestStage == 0 && nowMs >= 1000u){
+					puppetTestStage = 1;
+					pup->RequestSpawnDriverVehicle(MI_KURUMA);
+					pup->Client()->ReportLocalWantedLevel(2);
+				}else if(puppetTestStage == 1 && nowMs >= 3200u){
+					puppetTestStage = 2;
+					if(pup->Client()->LocalVehicleId() != kInvalidEntityId)
+						pup->Client()->RequestLeaveVehicleSeat(pup->Client()->LocalVehicleId());
+					puppetIn.aimHeld = true;
+					puppetIn.firePressed = true;
+					puppetIn.fireHeld = true;
+					const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(pup->Puppet().LastSnapshot(), hmdFovDeg);
+					pup->Client()->SendPing3d({
+						hmd.eyePos.x + hmd.forward.x * 15.0f,
+						hmd.eyePos.y + hmd.forward.y * 15.0f,
+						hmd.eyePos.z + hmd.forward.z * 15.0f
+					}, 0);
+				}else if(puppetTestStage == 2 && nowMs >= 4000u){
+					puppetTestStage = 3;
+					pup->RequestSpawnDriverVehicle(MI_KURUMA);
+					pup->Client()->ReportLocalWantedLevel(0);
+				}
+			}else if(puppetCaptured && !io.WantTextInput){
+				puppetIn.moveForward = (in.keys['W'] ? 1.0f : 0.0f) - (in.keys['S'] ? 1.0f : 0.0f);
+				puppetIn.moveRight = (in.keys['D'] ? 1.0f : 0.0f) - (in.keys['A'] ? 1.0f : 0.0f);
+				puppetIn.sprint = in.keys[Desktop::Key_Shift];
+				puppetIn.crouch = in.keys['C'];
+				puppetIn.aimHeld = in.buttons[1];
+				puppetIn.fireHeld = in.buttons[0];
+				puppetIn.firePressed = in.buttons[0] && !prevLmbDown;
+				if(wasPuppetCaptured){
+					const float clampedDx = std::isfinite(in.deltaX) ? std::clamp(in.deltaX, -240.0f, 240.0f) : 0.0f;
+					const float clampedDy = std::isfinite(in.deltaY) ? std::clamp(in.deltaY, -240.0f, 240.0f) : 0.0f;
+					puppetIn.yawDeltaRad = -clampedDx * 0.0028f;
+					puppetIn.pitchDeltaRad = -clampedDy * 0.0028f;
+				}
+
+				if(in.keys['R'] && !prevRKeyDown) pup->Puppet().CycleWeapon(1);
+				if(in.keys['F'] && !prevFKeyDown){
+					if(pup->Client() && pup->Client()->LocalVehicleId() != kInvalidEntityId)
+						pup->Client()->RequestLeaveVehicleSeat(pup->Client()->LocalVehicleId());
+					else
+						pup->RequestSpawnDriverVehicle(MI_KURUMA);
+				}
+				if(in.keys['G'] && !prevGKeyDown && pup->Client()){
+					// Claim right-side VR shotgun passenger seat in the nearest synced vehicle!
+					uint16_t nearestVeh = kInvalidEntityId;
+					float bestDistSq = 25.0f * 25.0f;
+					const Vec3 pp = pup->Puppet().Position();
+					for(const auto &kv : pup->Client()->KnownEntities()){
+						if(kv.second.kind != NetEntityKind::Vehicle) continue;
+						const float dx = kv.second.position.x - pp.x;
+						const float dy = kv.second.position.y - pp.y;
+						if(dx * dx + dy * dy < bestDistSq){
+							bestDistSq = dx * dx + dy * dy;
+							nearestVeh = kv.first;
+						}
+					}
+					if(nearestVeh != kInvalidEntityId)
+						pup->Client()->RequestVehicleSeat(nearestVeh, 1);
+				}
+				if(in.keys['V'] && !prevVKeyDown && pup->Client()){
+					const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(pup->Puppet().LastSnapshot(), hmdFovDeg);
+					pup->Client()->SendPing3d({
+						hmd.eyePos.x + hmd.forward.x * 15.0f,
+						hmd.eyePos.y + hmd.forward.y * 15.0f,
+						hmd.eyePos.z + hmd.forward.z * 15.0f
+					}, 0);
+				}
+				for(int s = 0; s <= 6; ++s){
+					const bool down = in.keys['0' + s];
+					if(down && !prevNumDown[s] && pup->Client())
+						pup->Client()->ReportLocalWantedLevel(static_cast<uint8_t>(s));
+					prevNumDown[s] = down;
+				}
+			}
+			wasPuppetCaptured = puppetCaptured;
+			prevLmbDown = in.buttons[0];
+			prevFKeyDown = in.keys['F'];
+			prevGKeyDown = in.keys['G'];
+			prevRKeyDown = in.keys['R'];
+			prevVKeyDown = in.keys['V'];
+		}else{
+			wasPuppetCaptured = false;
+			followPuppetPovPending = false;
+		}
+
+		PuppetGroundQuery botGq{};
+		botGq.probeGround = showWorld ? &StudioProbeGround : nullptr;
+		PuppetGroundQuery puppetGq{};
+		puppetGq.probeGround = showWorld ? &StudioProbeGround : nullptr;
+		puppetGq.canMoveTo = showWorld ? &StudioCanPuppetMoveTo : nullptr;
+		for(auto &vp : virtualPeers){
+			if(!vp) continue;
+			const PuppetGroundQuery *q = showWorld ? (vp->IsPuppet() ? &puppetGq : &botGq) : nullptr;
+			vp->Step(nowMs, float(dt), vp->IsPuppet() ? &puppetIn : nullptr, q);
+		}
+	}
+
+	void DrawViewportOverlays()
+	{
+		const ImGuiIO &io = ImGui::GetIO();
+		const float dispW = io.DisplaySize.x;
+		const float dispH = io.DisplaySize.y;
+		if(dispW < 64.0f || dispH < 64.0f)
+			return;
+
+		ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+		ImGui::SetNextWindowSize(ImVec2(dispW, dispH));
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+		const ImGuiWindowFlags flags =
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+			ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+			ImGuiWindowFlags_NoBringToFrontOnFocus;
+		ImGui::Begin("##NetStudioViewportOverlay", nullptr, flags);
+		ImDrawList *dl = ImGui::GetWindowDrawList();
+
+		if(showWorld){
+			const int paneCount = dualPov ? 2 : 1;
+			if(dualPov){
+				dl->AddLine(ImVec2(dispW * 0.5f, 0.0f), ImVec2(dispW * 0.5f, dispH), IM_COL32(255, 200, 60, 220), 2.0f);
+			}
+
+			const auto board = (serverRunning && server) ? server->GetScoreboard() : std::vector<PlayerScoreEntry>{};
+			for(int pane = 0; pane < paneCount; ++pane){
+				const float vpX = dualPov ? (pane == 0 ? 0.0f : dispW * 0.5f) : 0.0f;
+				const float vpY = 0.0f;
+				const float vpW = dualPov ? (dispW * 0.5f) : dispW;
+				const float vpH = dispH;
+				const ViewportCameraConfig &vc = (pane == 0) ? leftCam : rightCam;
+				const SimulatedHmdCamera &cam = (pane == 0) ? activeLeftHmd : activeRightHmd;
+
+				// Pane header badge
+				char badge[128];
+				if(vc.mode == ViewportCamMode::FreeFlycam){
+					std::snprintf(badge, sizeof(badge), "%sFREE SPECTATOR FLYCAM (Hold RMB + WASD/QE)", dualPov ? (pane == 0 ? "[LEFT] " : "[RIGHT] ") : "");
+				}else if(vc.mode == ViewportCamMode::OrbitPlayer){
+					std::snprintf(badge, sizeof(badge), "%sFOLLOW ORBIT: PLAYER P%d", dualPov ? (pane == 0 ? "[LEFT] " : "[RIGHT] ") : "", vc.targetPlayerId);
+				}else{
+					std::snprintf(badge, sizeof(badge), "%sSIMULATED HEADSET POV: PLAYER P%d (%.0f deg FOV)", dualPov ? (pane == 0 ? "[LEFT] " : "[RIGHT] ") : "", vc.targetPlayerId, cam.horizontalFovDeg);
+				}
+				dl->AddRectFilled(ImVec2(vpX + 10.0f, vpY + 8.0f), ImVec2(vpX + 430.0f, vpY + 30.0f), IM_COL32(12, 16, 22, 195), 4.0f);
+				dl->AddText(ImVec2(vpX + 18.0f, vpY + 12.0f), IM_COL32(255, 220, 90, 255), badge);
+
+				// In Headset 6DoF POV: draw simulated VR left/right 6DoF hands, weapon laser, crosshair, and Headset HUD card!
+				if(vc.mode == ViewportCamMode::HeadsetPov && serverRunning && server){
+					NetVrRigSnapshot rig{};
+					if(server->GetLatestPlayerRig(static_cast<uint8_t>(vc.targetPlayerId), rig)){
+						for(int hand = 0; hand < 2; ++hand){
+							const WorldHandVisual hv = ComputeWorldHandVisual(rig, hand);
+							float hx = 0, hy = 0, hd = 0;
+							if(ProjectWorldToViewport(cam, hv.worldPos, vpX, vpY, vpW, vpH, hx, hy, hd)){
+								const ImU32 col = (hand == 0) ? IM_COL32(80, 220, 255, 230) : IM_COL32(255, 165, 65, 230);
+								dl->AddCircleFilled(ImVec2(hx, hy), 6.0f, col);
+								dl->AddText(ImVec2(hx + 8.0f, hy - 6.0f), col, hand == 0 ? "L-HAND" : (hv.propKind == VrHandPropKind::Weapon ? "R-WEAPON" : "R-HAND"));
+								if(hv.propKind == VrHandPropKind::Weapon){
+									const Vec3 tip{
+										hv.worldPos.x + hv.aimDir.x * 12.0f,
+										hv.worldPos.y + hv.aimDir.y * 12.0f,
+										hv.worldPos.z + hv.aimDir.z * 12.0f
+									};
+									float tx = 0, ty = 0, td = 0;
+									if(ProjectWorldToViewport(cam, tip, vpX, vpY, vpW, vpH, tx, ty, td)){
+										const ImU32 rayCol = (hv.trigger > 0.5f) ? IM_COL32(255, 70, 70, 240) : IM_COL32(255, 230, 80, 185);
+										dl->AddLine(ImVec2(hx, hy), ImVec2(tx, ty), rayCol, hv.trigger > 0.5f ? 2.5f : 1.5f);
+										dl->AddCircle(ImVec2(tx, ty), 5.0f, rayCol);
+									}
+								}
+							}
+						}
+
+						// Simulated Headset Client HUD card (top-right of pane)
+						PlayerScoreEntry pe{};
+						server->GetPlayerScore(static_cast<uint8_t>(vc.targetPlayerId), pe);
+						const uint8_t stars = server->GetPlayerWantedStars(static_cast<uint8_t>(vc.targetPlayerId));
+						const auto &m = server->Manifest();
+						const auto boundRes = EvaluateArenaBoundary(m.arena, rig.rootPos);
+						char hud[160];
+						std::snprintf(hud, sizeof(hud),
+							"%s (P%d | %s)\nHP:%u  K:%u D:%u  Stars:%u/%u\n%s%s",
+							pe.name.empty() ? "Client" : pe.name.c_str(),
+							vc.targetPlayerId,
+							HostTierName(server->GetPlayerHostTier(static_cast<uint8_t>(vc.targetPlayerId))),
+							static_cast<unsigned>(pe.health),
+							static_cast<unsigned>(pe.kills),
+							static_cast<unsigned>(pe.deaths),
+							static_cast<unsigned>(stars),
+							static_cast<unsigned>(m.wanted == WantedPolicy::Disabled ? 0 : m.maxWantedStars),
+							rig.inVehicle ? (rig.vehicleSeat == 0 ? "DRIVING" : "VR PASSENGER") : "ON FOOT",
+							boundRes.warningActive ? "  [ARENA EDGE]" : "");
+						const float bx = vpX + vpW - 285.0f;
+						const float by = vpY + 36.0f;
+						dl->AddRectFilled(ImVec2(bx, by), ImVec2(vpX + vpW - 10.0f, by + 64.0f), IM_COL32(10, 18, 28, 195), 4.0f);
+						dl->AddRect(ImVec2(bx, by), ImVec2(vpX + vpW - 10.0f, by + 64.0f), boundRes.warningActive ? IM_COL32(255, 80, 60, 230) : IM_COL32(80, 190, 255, 190), 4.0f);
+						dl->AddText(ImVec2(bx + 8.0f, by + 6.0f), IM_COL32(235, 245, 255, 255), hud);
+					}
+				}
+
+				// 3D Projected Entity Sync & Ownership Labels
+				if(showSyncLabels && serverRunning && server){
+					for(const auto &row : board){
+						if(vc.mode == ViewportCamMode::HeadsetPov && row.playerId == vc.targetPlayerId)
+							continue;
+						NetVrRigSnapshot rig{};
+						if(!server->GetLatestPlayerRig(row.playerId, rig))
+							continue;
+						float sx = 0, sy = 0, depth = 0;
+						if(ProjectWorldToViewport(cam, { rig.rootPos.x, rig.rootPos.y, rig.rootPos.z + 2.05f }, vpX, vpY, vpW, vpH, sx, sy, depth) &&
+						   depth < 180.0f && sx >= vpX && sx <= vpX + vpW){
+							char lbl[96];
+							std::snprintf(lbl, sizeof(lbl), "P%u %s | HP:%u | %u*",
+								static_cast<unsigned>(row.playerId), row.name.c_str(),
+								static_cast<unsigned>(row.health),
+								static_cast<unsigned>(server->GetPlayerWantedStars(row.playerId)));
+							dl->AddRectFilled(ImVec2(sx - 4.0f, sy - 2.0f), ImVec2(sx + 175.0f, sy + 16.0f), IM_COL32(15, 35, 18, 185), 3.0f);
+							dl->AddText(ImVec2(sx, sy), IM_COL32(110, 255, 130, 255), lbl);
+						}
+					}
+
+					for(const auto &kv : server->Ownership().Entities()){
+						const ManagedNetEntity &e = kv.second;
+						Vec3 p = e.position;
+						if(e.kind == NetEntityKind::Vehicle){
+							NetVehicleSnapshot vs{};
+							if(server->GetLatestVehicleSnapshot(e.entityId, vs)) p = vs.position;
+						}else if(e.kind == NetEntityKind::AmbientPed){
+							NetAmbientPedSnapshot ps{};
+							if(server->GetLatestAmbientPedSnapshot(e.entityId, ps)) p = ps.position;
+						}
+						float sx = 0, sy = 0, depth = 0;
+						if(ProjectWorldToViewport(cam, { p.x, p.y, p.z + 1.8f }, vpX, vpY, vpW, vpH, sx, sy, depth) &&
+						   depth < 140.0f && sx >= vpX && sx <= vpX + vpW){
+							const bool isLawVeh = (e.kind == NetEntityKind::Vehicle) && IsLawVehicleModel(e.modelId);
+							const bool isLawPed = (e.kind == NetEntityKind::AmbientPed) && IsLawPedModel(e.modelId);
+							const char *tag = isLawVeh ? "POL" : (isLawPed ? "COP" : (e.kind == NetEntityKind::Vehicle ? "VEH" : "PED"));
+							char lbl[96];
+							std::snprintf(lbl, sizeof(lbl), "%s #%u | OWN P%u | E%u %s",
+								tag,
+								static_cast<unsigned>(e.entityId),
+								static_cast<unsigned>(e.ownerPlayerId),
+								static_cast<unsigned>(e.leaseEpoch),
+								e.tier == OwnershipTier::PromotedActive ? "ACT" : "CRS");
+							const ImU32 fg = (isLawVeh || isLawPed)
+								? IM_COL32(95, 155, 255, 255)
+								: ((e.kind == NetEntityKind::Vehicle) ? IM_COL32(100, 210, 255, 255) : IM_COL32(255, 215, 110, 255));
+							dl->AddRectFilled(ImVec2(sx - 3.0f, sy - 1.0f), ImVec2(sx + 180.0f, sy + 15.0f), IM_COL32(12, 16, 24, 175), 3.0f);
+							dl->AddText(ImVec2(sx, sy), fg, lbl);
+						}
+					}
+				}
+			}
+		}
+
+		ImGui::End();
+		ImGui::PopStyleVar(2);
+		ImGui::PopStyleColor();
+	}
+
+	void Draw2dRadarWindow()
+	{
+		if(!showRadar)
+			return;
+		ImGui::SetNextWindowSize(ImVec2(320, 355), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowPos(ImVec2(945, 20), ImGuiCond_FirstUseEver);
+		if(!ImGui::Begin("2D Tactical Radar & Sync Map", &showRadar)){
+			ImGui::End();
+			return;
+		}
+		const ArenaMapId arena = (serverRunning && server) ? server->Manifest().arena : SelectedArena();
+		const ArenaBounds b = GetArenaBounds(arena);
+		const float mapSize = 290.0f;
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const ImVec2 center(origin.x + mapSize * 0.5f, origin.y + mapSize * 0.5f);
+		ImDrawList *dl = ImGui::GetWindowDrawList();
+		dl->AddRectFilled(origin, ImVec2(origin.x + mapSize, origin.y + mapSize), IM_COL32(14, 18, 24, 240));
+		dl->AddRect(origin, ImVec2(origin.x + mapSize, origin.y + mapSize), IM_COL32(70, 90, 115, 255));
+
+		const float worldSpan = b.openWorld ? 900.0f : (b.radiusMeters * 1.15f);
+		const float scale = (mapSize * 0.46f) / std::max(50.0f, worldSpan);
+		auto toMap = [&](float wx, float wy) -> ImVec2 {
+			return ImVec2(center.x + (wx - b.centerX) * scale, center.y - (wy - b.centerY) * scale);
+		};
+
+		// Arena boundary & 90% warning rings
+		if(!b.openWorld){
+			dl->AddCircle(center, b.radiusMeters * scale, IM_COL32(255, 90, 70, 220), 48, 1.8f);
+			dl->AddCircle(center, b.radiusMeters * 0.90f * scale, IM_COL32(255, 200, 70, 140), 48, 1.0f);
+		}
+
+		// Local GTA III ambient cars/peds/police when 3D world is shown
+		if(showWorld){
+			if(CVehiclePool *vp = CPools::GetVehiclePool()){
+				for(int32 i = 0; i < vp->GetSize(); ++i){
+					CVehicle *v = vp->GetSlot(i);
+					if(!v) continue;
+					const CVector p = v->GetPosition();
+					const bool copCar = IsLawVehicleModel(v->GetModelIndex());
+					dl->AddCircleFilled(toMap(p.x, p.y), copCar ? 3.5f : 2.2f, copCar ? IM_COL32(80, 130, 255, 230) : IM_COL32(120, 130, 145, 160));
+				}
+			}
+			if(CPedPool *pp = CPools::GetPedPool()){
+				for(int32 i = 0; i < pp->GetSize(); ++i){
+					CPed *p = pp->GetSlot(i);
+					if(!p || p->bInVehicle) continue;
+					const CVector pos = p->GetPosition();
+					const bool isCop = (p->m_nPedType == PEDTYPE_COP);
+					dl->AddCircleFilled(toMap(pos.x, pos.y), isCop ? 3.0f : 1.8f, isCop ? IM_COL32(60, 160, 255, 240) : IM_COL32(180, 180, 150, 130));
+				}
+			}
+		}
+
+		if(serverRunning && server){
+			// Synced entities
+			for(const auto &kv : server->Ownership().Entities()){
+				const ManagedNetEntity &e = kv.second;
+				Vec3 p = e.position;
+				if(e.kind == NetEntityKind::Vehicle){
+					NetVehicleSnapshot vs{};
+					if(server->GetLatestVehicleSnapshot(e.entityId, vs)) p = vs.position;
+					const bool isLaw = IsLawVehicleModel(e.modelId);
+					const ImVec2 mp = toMap(p.x, p.y);
+					dl->AddRectFilled(
+						ImVec2(mp.x - (isLaw ? 3.8f : 3.0f), mp.y - (isLaw ? 3.8f : 3.0f)),
+						ImVec2(mp.x + (isLaw ? 3.8f : 3.0f), mp.y + (isLaw ? 3.8f : 3.0f)),
+						isLaw ? IM_COL32(95, 155, 255, 255) : IM_COL32(90, 220, 255, 255));
+				}else if(e.kind == NetEntityKind::AmbientPed){
+					NetAmbientPedSnapshot ps{};
+					if(server->GetLatestAmbientPedSnapshot(e.entityId, ps)) p = ps.position;
+					const bool isLaw = IsLawPedModel(e.modelId);
+					dl->AddCircleFilled(toMap(p.x, p.y), isLaw ? 3.4f : 2.8f,
+						isLaw ? IM_COL32(95, 155, 255, 255) : IM_COL32(255, 210, 80, 255));
+				}
+			}
+
+			// Connected players + HMD gaze direction
+			for(const auto &row : server->GetScoreboard()){
+				NetVrRigSnapshot rig{};
+				if(!server->GetLatestPlayerRig(row.playerId, rig)) continue;
+				const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(rig, hmdFovDeg);
+				const ImVec2 pt = toMap(rig.rootPos.x, rig.rootPos.y);
+				const ImVec2 tip(pt.x + hmd.forward.x * 14.0f, pt.y - hmd.forward.y * 14.0f);
+				dl->AddLine(pt, tip, IM_COL32(120, 255, 140, 255), 2.0f);
+				dl->AddCircleFilled(pt, 4.5f, IM_COL32(60, 255, 110, 255));
+				char tag[16];
+				std::snprintf(tag, sizeof(tag), "P%u", static_cast<unsigned>(row.playerId));
+				dl->AddText(ImVec2(pt.x + 5.0f, pt.y - 6.0f), IM_COL32(235, 255, 235, 255), tag);
+			}
+		}
+
+		ImGui::Dummy(ImVec2(mapSize, mapSize));
+		ImGui::Text("Arena: %s | Green=Players Cyan=SyncVeh Gold=SyncPed Blue=Police", ArenaDisplayName(arena));
+		ImGui::End();
+	}
+
+	void DrawUi()
+	{
+		DrawViewportOverlays();
+		Draw2dRadarWindow();
+
+		// Window 1: Dedicated Server & LovePad Controls
+		if(showControlPanel){
+			ImGui::SetNextWindowSize(ImVec2(450, 700), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowPos(ImVec2(16, 36), ImGuiCond_FirstUseEver);
+			if(ImGui::Begin("Dedicated Server & World Studio (F1)", &showControlPanel)){
+				ImGui::TextColored(serverRunning ? ImVec4(0.35f, 1.0f, 0.45f, 1.0f) : ImVec4(1.0f, 0.8f, 0.35f, 1.0f),
+					"%s", statusBanner.c_str());
+				ImGui::Text("Content: %s | Frame: %.2f ms | World: %s",
+					QuestUpstate::Active() ? "Upstate" : ModelSets::GetSourceName(ModelSets::GetActive()),
+					lastFrameMs,
+					showWorld ? (dualPov ? "3D Dual POV (Non-Stereo)" : "3D Monoscopic") : "HEADLESS (No 3D Draws)");
+
+				if(!serverRunning){
+					if(ImGui::Button("Start Dedicated Server", ImVec2(210, 28))) StartServer();
+				}else{
+					if(ImGui::Button("Stop Dedicated Server", ImVec2(210, 28))) StopServer();
+				}
+				ImGui::SameLine();
+				if(ImGui::Button("Quit / Exit", ImVec2(110, 28))) platform::requestExit();
+
+				if(ImGui::CollapsingHeader("Multiplayer Settings (LovePad Parity)", ImGuiTreeNodeFlags_DefaultOpen)){
+					if(serverRunning)
+						ImGui::TextWrapped("Stop server to change lobby rules; live view & simulator controls remain active.");
+
+					ImGui::InputText("Server Name", serverNameBuf, sizeof(serverNameBuf));
+					ImGui::InputInt("UDP Port", &listenPort);
+					listenPort = std::clamp(listenPort, 0, 65535);
+					ImGui::SliderInt("Max Players", &maxPlayers, 2, 32);
+
+					const char *modeNames[13]{};
+					for(int i = 0; i < 13; ++i) modeNames[i] = GameModeDisplayName(kAllModes[i]);
+					ImGui::Combo("Game Mode", &modeIdx, modeNames, 13);
+
+					const char *arenaNames[9]{};
+					for(int i = 0; i < 9; ++i) arenaNames[i] = ArenaDisplayName(kAllArenas[i]);
+					if(ImGui::Combo("Arena Map", &arenaIdx, arenaNames, 9) && !serverRunning && showWorld){
+						JumpFlycamToArena(SelectedArena());
+					}
+					if(ImGui::Button("Jump Flycam to Arena Street") && showWorld)
+						JumpFlycamToArena(serverRunning && server ? server->Manifest().arena : SelectedArena());
+
+					const char *trafficNames[] = { "OFF (Full Despawn)", "LOW (Partial Despawn)", "NORMAL (Quota)" };
+					ImGui::Combo("Ambient Traffic", &trafficIdx, trafficNames, 3);
+
+					const char *wantedNames[] = { "OFF", "PER-PLAYER", "SHARED CO-OP" };
+					ImGui::Combo("Wanted / Police", &wantedIdx, wantedNames, 3);
+
+					if(SelectedWanted() != WantedPolicy::Disabled){
+						char starLabel[24];
+						std::snprintf(starLabel, sizeof(starLabel), "%d %s", maxWantedStars, maxWantedStars == 1 ? "STAR" : "STARS");
+						ImGui::SliderInt("Max Wanted Level", &maxWantedStars, 1, 6, starLabel);
+					}
+
+					ImGui::Checkbox("Allow Cheats in Multiplayer", &allowCheats);
+
+					const char *voiceNames[] = { "OFF (MUTED)", "3D PROXIMITY", "TEAM RADIO" };
+					ImGui::Combo("Voice Chat Mode", &voiceIdx, voiceNames, 3);
+
+					ImGui::InputText("Room Broker IP (optional)", brokerIpBuf, sizeof(brokerIpBuf));
+					ImGui::InputInt("Room Broker Port", &brokerPort);
+
+					if(serverRunning && server){
+						ImGui::Separator();
+						ImGui::Text("Room Code: %s  |  UDP Port: %u  |  Players: %zu/%u",
+							server->RoomCode().c_str(),
+							static_cast<unsigned>(server->BoundPort()),
+							server->ConnectedPlayerCount(),
+							static_cast<unsigned>(server->Manifest().maxPlayers));
+						ImGui::Text("Shared Wanted: %u/%u stars  |  Cheats: %s",
+							static_cast<unsigned>(server->SharedWantedStars()),
+							static_cast<unsigned>(server->Manifest().wanted == WantedPolicy::Disabled ? 0 : server->Manifest().maxWantedStars),
+							server->Manifest().allowCheats ? "ALLOWED" : "DISALLOWED");
+					}
+				}
+
+				if(ImGui::CollapsingHeader("3D World Display & Camera POV", ImGuiTreeNodeFlags_DefaultOpen)){
+					if(ImGui::Checkbox("Show 3D World (Non-Stereoscopic)", &showWorld)){
+						worldClearedOnce = false;
+						if(!showWorld) puppetCaptured = false;
+					}
+					if(showWorld){
+						ImGui::Checkbox("Side-by-Side Dual POV Comparison", &dualPov);
+						ImGui::Checkbox("Show 3D Entity Sync & Owner Labels", &showSyncLabels);
+						ImGui::SliderFloat("Simulated HMD FOV (deg)", &hmdFovDeg, 70.0f, 115.0f);
+
+						const char *camModes[] = { "Free Spectator Flycam", "Orbit Follow Player", "Client Headset 6DoF POV" };
+						int lm = static_cast<int>(leftCam.mode);
+						if(ImGui::Combo(dualPov ? "Left Viewport Camera" : "Main Viewport Camera", &lm, camModes, 3))
+							leftCam.mode = static_cast<ViewportCamMode>(lm);
+						if(leftCam.mode != ViewportCamMode::FreeFlycam)
+							ImGui::SliderInt(dualPov ? "Left Target Player ID" : "Target Player ID", &leftCam.targetPlayerId, 0, 15);
+
+						if(dualPov){
+							int rm = static_cast<int>(rightCam.mode);
+							if(ImGui::Combo("Right Viewport Camera", &rm, camModes, 3))
+								rightCam.mode = static_cast<ViewportCamMode>(rm);
+							if(rightCam.mode != ViewportCamMode::FreeFlycam)
+								ImGui::SliderInt("Right Target Player ID", &rightCam.targetPlayerId, 0, 15);
+						}
+					}
+					ImGui::Checkbox("Show 2D Tactical Radar Map", &showRadar);
+				}
+
+				if(ImGui::CollapsingHeader("Live Scoreboard", ImGuiTreeNodeFlags_DefaultOpen)){
+					if(!serverRunning || !server || server->GetScoreboard().empty()){
+						ImGui::TextUnformatted("No players connected yet (spawn a Virtual Puppet / Bot or join from headset).");
+					}else{
+						for(const auto &r : server->GetScoreboard()){
+							ImGui::Text("P%u %-16s | HP:%3u | K:%u D:%u | %u* | %s",
+								static_cast<unsigned>(r.playerId),
+								r.name.c_str(),
+								static_cast<unsigned>(r.health),
+								static_cast<unsigned>(r.kills),
+								static_cast<unsigned>(r.deaths),
+								static_cast<unsigned>(server->GetPlayerWantedStars(r.playerId)),
+								HostTierName(server->GetPlayerHostTier(r.playerId)));
+						}
+					}
+				}
+			}
+			ImGui::End();
+		}
+
+		// Window 2: Headset-Free Client Simulator & Sync Inspector
+		if(showSimPanel){
+			ImGui::SetNextWindowSize(ImVec2(440, 620), ImGuiCond_FirstUseEver);
+			ImGui::SetNextWindowPos(ImVec2(480, 36), ImGuiCond_FirstUseEver);
+			if(ImGui::Begin("Client Simulator & Sync Inspector (F2)", &showSimPanel)){
+				if(!serverRunning || !server){
+					ImGui::TextWrapped("Start the Dedicated Server first to spawn headset-free Virtual VR Puppet and Sim-VR Bot clients.");
+				}else{
+					if(ImGui::CollapsingHeader("Virtual VR Puppet (WASD + Mouse)", ImGuiTreeNodeFlags_DefaultOpen)){
+						VirtualVrPeerInstance *pup = FindPuppet();
+						if(ImGui::Button(pup ? "Disconnect Virtual VR Puppet" : "Spawn Virtual VR Puppet (PC Controls)")){
+							SpawnOrRemovePuppet();
+							pup = FindPuppet();
+						}
+						if(pup && pup->Client()){
+							const bool pupConnected =
+								pup->Client()->GetState() == NetClientSession::State::Connected &&
+								pup->Client()->LocalPlayerId() != kInvalidPlayerId;
+							ImGui::Checkbox("Capture Mouse/Keys for Puppet (Tab / F3)", &puppetCaptured);
+							ImGui::TextWrapped("Controls: WASD move, Shift sprint, C crouch, RMB aim/laser, LMB fire, R weapon, F car, G passenger, V ping, 0-6 wanted stars.");
+							if(ImGui::Button("View Puppet Headset POV")){
+								if(pupConnected){
+									leftCam.mode = ViewportCamMode::HeadsetPov;
+									leftCam.targetPlayerId = pup->Client()->LocalPlayerId();
+									followPuppetPovPending = false;
+								}else{
+									followPuppetPovPending = true;
+								}
+							}
+							ImGui::SameLine();
+							if(ImGui::Button("Spawn/Leave Car (F)") && pupConnected){
+								if(pup->Client()->LocalVehicleId() != kInvalidEntityId)
+									pup->Client()->RequestLeaveVehicleSeat(pup->Client()->LocalVehicleId());
+								else
+									pup->RequestSpawnDriverVehicle(MI_KURUMA);
+							}
+							if(pupConnected){
+								ImGui::Text("Puppet ID: P%u | Pos: (%.1f, %.1f, %.1f) | Weapon: %u | Stars: %u",
+									static_cast<unsigned>(pup->Client()->LocalPlayerId()),
+									pup->Puppet().Position().x, pup->Puppet().Position().y, pup->Puppet().Position().z,
+									static_cast<unsigned>(pup->Puppet().WeaponType()),
+									static_cast<unsigned>(pup->Client()->EffectiveWantedStars()));
+							}else{
+								ImGui::TextUnformatted("Puppet connecting to local dedicated server...");
+							}
+						}
+					}
+
+					if(ImGui::CollapsingHeader("Autonomous Sim-VR Bots (Real ENet Clients)", ImGuiTreeNodeFlags_DefaultOpen)){
+						const char *behaviors[] = { "Patrol & Combat", "Street Driver & Traffic Sync", "Stationary IK Target" };
+						ImGui::Combo("New Bot Behavior", &newBotBehaviorIdx, behaviors, 3);
+						if(ImGui::Button("+ Add Sim-VR Bot"))
+							SpawnSimBot(static_cast<SimVrBotBehavior>(newBotBehaviorIdx));
+						ImGui::SameLine();
+						if(ImGui::Button("Remove All Bots")){
+							for(auto it = virtualPeers.begin(); it != virtualPeers.end(); ){
+								if(*it && !(*it)->IsPuppet()){
+									(*it)->Disconnect();
+									it = virtualPeers.erase(it);
+								}else{
+									++it;
+								}
+							}
+						}
+
+						for(size_t i = 0; i < virtualPeers.size(); ++i){
+							auto &vp = virtualPeers[i];
+							if(!vp || vp->IsPuppet()) continue;
+							ImGui::PushID(static_cast<int>(i));
+							const uint8_t pid = vp->Client() ? vp->Client()->LocalPlayerId() : kInvalidPlayerId;
+							ImGui::Text("P%u %s (%s)",
+								static_cast<unsigned>(pid), vp->Name().c_str(), SimVrBotBehaviorName(vp->Behavior()));
+							ImGui::SameLine();
+							if(ImGui::Button("View HMD")){
+								if(dualPov){
+									rightCam.mode = ViewportCamMode::HeadsetPov;
+									rightCam.targetPlayerId = pid;
+								}else{
+									leftCam.mode = ViewportCamMode::HeadsetPov;
+									leftCam.targetPlayerId = pid;
+								}
+							}
+							ImGui::SameLine();
+							if(ImGui::Button("X")){
+								vp->Disconnect();
+								virtualPeers.erase(virtualPeers.begin() + static_cast<ptrdiff_t>(i));
+								ImGui::PopID();
+								break;
+							}
+							ImGui::PopID();
+						}
+					}
+
+					if(ImGui::CollapsingHeader("Sync Assessment & Bandwidth Telemetry", ImGuiTreeNodeFlags_DefaultOpen)){
+						const TransportStats ts = server->GetTransportStats();
+						ImGui::Text("Packets TX:%llu RX:%llu | Bytes TX:%.1f KB RX:%.1f KB",
+							static_cast<unsigned long long>(ts.packetsSent),
+							static_cast<unsigned long long>(ts.packetsReceived),
+							double(ts.bytesSent) / 1024.0,
+							double(ts.bytesReceived) / 1024.0);
+						ImGui::Text("Entities: %zu Vehicles, %zu Ambient Peds (Active:%zu Cruise:%zu)",
+							lastSyncReport.totalVehicles, lastSyncReport.totalAmbientPeds,
+							lastSyncReport.activeLeases, lastSyncReport.cruiseLeases);
+						ImGui::Text("Max Sync Drift -> Players: %.1f cm | Vehicles/Peds: %.1f cm",
+							lastSyncReport.maxPlayerDriftCm, lastSyncReport.maxEntityDriftCm);
+
+						if(showWorld){
+							const int localPeds = CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0;
+							const int localVehs = CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0;
+							ImGui::Text("Local 3D World Pools: %d Peds, %d Vehicles", localPeds, localVehs);
+						}
+
+						ImGui::Separator();
+						int shown = 0;
+						for(const auto &kv : server->Ownership().Entities()){
+							if(++shown > 14){ ImGui::TextUnformatted("..."); break; }
+							const ManagedNetEntity &e = kv.second;
+							ImGui::Text("#%u %-3s M:%u Own:P%u Ep:%u %s (%.0f,%.0f)",
+								static_cast<unsigned>(e.entityId),
+								e.kind == NetEntityKind::Vehicle ? "VEH" : "PED",
+								static_cast<unsigned>(e.modelId),
+								static_cast<unsigned>(e.ownerPlayerId),
+								static_cast<unsigned>(e.leaseEpoch),
+								e.tier == OwnershipTier::PromotedActive ? "ACTIVE" : "CRUISE",
+								e.position.x, e.position.y);
+						}
+					}
+				}
+			}
+			ImGui::End();
+		}
+	}
+};
+
+static StudioState *gStudio = nullptr;
+static void DrawStudioUiCallback()
+{
+	if(gStudio) gStudio->DrawUi();
+}
+
+} // namespace
+
+int Run(const StartupOptions &opts)
+{
+	StudioState st{};
+	st.opts = opts;
+	st.showWorld = opts.showWorld;
+	st.listenPort = opts.port;
+	st.maxPlayers = opts.maxPlayers;
+	st.maxWantedStars = std::clamp<int>(opts.maxWantedStars, 1, 6);
+	st.allowCheats = opts.allowCheats;
+	std::snprintf(st.serverNameBuf, sizeof(st.serverNameBuf), "%s", opts.serverName.c_str());
+	std::snprintf(st.brokerIpBuf, sizeof(st.brokerIpBuf), "%s", opts.brokerIp.c_str());
+	st.brokerPort = opts.brokerPort;
+	for(int i = 0; i < int(sizeof(kAllModes) / sizeof(kAllModes[0])); ++i){
+		if(kAllModes[i] == opts.mode){ st.modeIdx = i; break; }
+	}
+	for(int i = 0; i < int(sizeof(kAllArenas) / sizeof(kAllArenas[0])); ++i){
+		if(kAllArenas[i] == opts.arena){ st.arenaIdx = i; break; }
+	}
+	st.trafficIdx = static_cast<int>(opts.traffic);
+	st.wantedIdx = static_cast<int>(opts.wanted);
+	st.voiceIdx = static_cast<int>(opts.voice);
+
+	st.renderSettings.width = 1280;
+	st.renderSettings.height = 720;
+	st.renderSettings.views = 1; // Non-stereoscopic monoscopic renderer (zero multiview required)
+	st.renderSettings.windowWidth = 1440;
+	st.renderSettings.windowHeight = 820;
+	st.renderSettings.vsync = true;
+	st.renderSettings.hour = 12.0;
+	st.renderSettings.traffic = (opts.traffic != TrafficDensityMode::Off);
+	st.renderSettings.pedestrians = (opts.traffic != TrafficDensityMode::Off);
+
+	gStudio = &st;
+	RenderDebug::Vulkan gpu;
+	DualLayerRenderTarget compositeTarget;
+	bool engineInitialized = false;
+
+	try {
+		auto &o = Desktop::Settings();
+		o.panel = true;
+		o.statistics = true;
+		o.capture = false;
+		o.fitSource = true;
+		o.vsync = true;
+		o.eye = 0;
+		o.sideBySide = false;
+		SDL_SetWindowSize(static_cast<SDL_Window *>(Desktop::WindowHandle()),
+			st.renderSettings.windowWidth, st.renderSettings.windowHeight);
+		SDL_SetWindowTitle(static_cast<SDL_Window *>(Desktop::WindowHandle()),
+			"Liberty City VR — Dedicated Server & World Studio (Non-VR)");
+
+		gpu.Open(st.renderSettings);
+		const auto &a = gpu.context;
+		RenderDebug::sessionGraphics = {};
+		RenderDebug::sessionGraphics.instance = a.instance;
+		RenderDebug::sessionGraphics.physicalDevice = a.physicalDevice;
+		RenderDebug::sessionGraphics.device = a.device;
+		RenderDebug::sessionGraphics.fragmentStoresAndAtomicsEnabled = a.fragmentStoresAndAtomicsEnabled;
+		RenderDebug::sessionGraphics.fragmentDensityMapEnabled = a.fragmentDensityMapEnabled;
+		RenderDebug::sessionGraphics.enabledFeatures = a.enabledFeatures;
+		RenderDebug::sessionGraphics.maxSamplerAnisotropy = a.maxSamplerAnisotropy;
+		RenderDebug::sessionGraphics.queue = a.queue;
+		RenderDebug::sessionGraphics.queueFamilyIndex = a.queueFamilyIndex;
+		RenderDebug::sessionGraphics.width = a.width;
+		RenderDebug::sessionGraphics.height = a.height;
+		RenderDebug::sessionGraphics.renderScaleEffectivePercent = a.renderScaleEffectivePercent;
+		RenderDebug::sessionGraphics.viewCount = a.viewCount;
+		RenderDebug::sessionGraphics.colourFormat = a.colourFormat;
+
+		RenderDebug::Check(compositeTarget.Create(a), "Create dual-layer composite target");
+		RenderDebug::Check(androidgame::Initialise(a), "Initialize shared renderer");
+		engineInitialized = true;
+		RenderDebug::InitializeWorld();
+		st.JumpFlycamToArena(st.SelectedArena(), /*loadStreaming=*/false);
+		RenderDebug::ResetWorld(st.renderSettings, st.flycam);
+		st.JumpFlycamToArena(st.SelectedArena(), /*loadStreaming=*/true);
+
+		Desktop::SetToolUi(DrawStudioUiCallback);
+
+		if(opts.autoHost){
+			if(st.StartServer()){
+				if(opts.puppetSelfTest){
+					st.simulationSeconds = 45.0; // Exercise high CTimer (>45 s) immediately
+					st.SpawnOrRemovePuppet();
+					st.followPuppetPovPending = true;
+				}
+				for(int b = 0; b < std::clamp(opts.initialBots, 0, 8); ++b){
+					st.SpawnSimBot(b == 0 ? SimVrBotBehavior::StreetDriverAndTraffic : SimVrBotBehavior::PatrolAndCombat);
+				}
+			}
+		}
+
+		auto prevClock = Clock::now();
+		unsigned rendered = 0;
+		const uint32_t minRunMs = opts.minSeconds > 0.0 ? static_cast<uint32_t>(opts.minSeconds * 1000.0) : 0u;
+		auto shouldContinue = [&]() -> bool {
+			if(platform::exitRequested() || Desktop::QuitRequested())
+				return false;
+			if(opts.frameLimit == 0 && minRunMs == 0u)
+				return true;
+			const bool framesDone = (opts.frameLimit == 0) || (rendered >= opts.frameLimit);
+			const bool timeDone = (minRunMs == 0u) || (st.ServerClockMs() >= minRunMs);
+			return !(framesDone && timeDone);
+		};
+		while(shouldContinue()){
+			const auto frameStart = Clock::now();
+			const double dt = std::clamp(
+				std::chrono::duration<double>(frameStart - prevClock).count(), 0.001, 0.1);
+			prevClock = frameStart;
+
+			Desktop::Pump();
+			// F1 / F2 map to Desktop::Settings().panel / statistics in DesktopWindow.cpp.
+			st.showControlPanel = Desktop::Settings().panel;
+			st.showSimPanel = Desktop::Settings().statistics;
+			Desktop::BeginUi();
+
+			const uint32_t nowMs = st.ServerClockMs();
+			if(st.serverRunning && st.server){
+				st.server->Step(nowMs);
+				if(st.lanResponder.IsRunning())
+					st.lanResponder.PollAndRespond(st.server->BuildDiscoveryBeacon());
+				if(st.brokerClient.IsRunning()){
+					st.brokerClient.Poll(nowMs);
+					if(st.brokerIpBuf[0] != '\0' && nowMs - st.lastBrokerRegMs >= 5000u){
+						st.lastBrokerRegMs = nowMs;
+						st.brokerClient.SendRegister(
+							st.brokerIpBuf, static_cast<uint16_t>(std::clamp(st.brokerPort, 1, 65535)),
+							st.server->BuildDiscoveryBeacon(), st.brokerToken);
+					}
+				}
+			}
+
+			st.HandleInput(dt, nowMs);
+
+			if(st.serverRunning && st.server){
+				st.lastSyncReport = EvaluateEntitySyncSummary(*st.server, st.virtualPeers, nowMs);
+			}
+
+			if(st.showWorld){
+				st.worldClearedOnce = false;
+				st.simulationSeconds += dt;
+				st.activeLeftHmd = st.ResolveViewportCamera(st.leftCam, st.activeLeftHiddenPid);
+				st.activeRightHmd = st.dualPov
+					? st.ResolveViewportCamera(st.rightCam, st.activeRightHiddenPid)
+					: st.activeLeftHmd;
+
+				if(st.serverRunning && st.server)
+					st.Sync3dWorldProxies();
+
+				st.ScrubViewerUnsafeCopPeds();
+				RenderDebug::UpdateWorld(st.renderSettings, ToRenderDebugCam(st.activeLeftHmd), st.simulationSeconds, dt);
+				if(!WorldSession::ambient && !st.renderSettings.paused){
+					st.ScrubViewerUnsafeCopPeds();
+					CWorld::Process();
+				}
+
+				auto renderPane = [&](int layerIdx, const SimulatedHmdCamera &cam, int hidePid) {
+					CPed *hiddenPed = nil;
+					bool prevVis = true;
+					if(hidePid >= 0){
+						auto it = st.avatarProxies.find(static_cast<uint8_t>(hidePid));
+						if(it != st.avatarProxies.end() && it->second.ped != nil){
+							hiddenPed = it->second.ped;
+							prevVis = hiddenPed->bIsVisible;
+							hiddenPed->bIsVisible = false;
+						}
+					}
+					RenderDebug::SetView(ToRenderDebugCam(cam), st.renderSettings);
+					RenderDebug::Check(rw::vulkan::beginFrame(compositeTarget.image, compositeTarget.layerView[layerIdx]),
+						"Begin studio frame");
+					RenderDebug::RenderWorld(st.renderSettings);
+					rw::vulkan::endFrame();
+					if(hiddenPed != nil)
+						hiddenPed->bIsVisible = prevVis;
+				};
+
+				renderPane(0, st.activeLeftHmd, st.activeLeftHiddenPid);
+				if(st.dualPov){
+					renderPane(1, st.activeRightHmd, st.activeRightHiddenPid);
+				}
+				Desktop::Settings().sideBySide = st.dualPov;
+				Desktop::Settings().eye = 0;
+				Desktop::Present(compositeTarget.image, compositeTarget.arrayView,
+					compositeTarget.width, compositeTarget.height, 0.0f, 2);
+			}else{
+				// Headless-world mode: 0 3D scene draws per frame; present dark slate + ImGui dashboard.
+				if(!st.worldClearedOnce){
+					RenderDebug::Check(rw::vulkan::beginFrame(compositeTarget.image, compositeTarget.layerView[0]),
+						"Clear studio backdrop");
+					DoRWStuffStartOfFrame_Horizon(16, 20, 28, 10, 12, 18, 255);
+					RwCameraEndUpdate(Scene.camera);
+					rw::vulkan::endFrame();
+					st.worldClearedOnce = true;
+				}
+				Desktop::Settings().sideBySide = false;
+				Desktop::Settings().eye = 0;
+				Desktop::Present(compositeTarget.image, compositeTarget.arrayView,
+					compositeTarget.width, compositeTarget.height, 0.0f, 2);
+			}
+
+			Desktop::EndUi();
+			st.lastFrameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+			++rendered;
+			if(!st.showWorld)
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+		}
+
+		st.StopServer();
+		Desktop::SetToolUi(nullptr);
+		RenderDebug::ShutdownWorld();
+		androidgame::Shutdown();
+		engineInitialized = false;
+		compositeTarget.Destroy();
+		Desktop::ShutdownGpu();
+		gpu.Close();
+		gStudio = nullptr;
+		return 0;
+	}catch(...){
+		st.StopServer();
+		Desktop::SetToolUi(nullptr);
+		if(engineInitialized){
+			RenderDebug::ShutdownWorld();
+			androidgame::Shutdown();
+		}
+		compositeTarget.Destroy();
+		Desktop::ShutdownGpu();
+		gpu.Close();
+		gStudio = nullptr;
+		throw;
+	}
+}
+
+} // namespace NetStudio

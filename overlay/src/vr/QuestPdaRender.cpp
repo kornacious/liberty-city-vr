@@ -783,6 +783,14 @@ void Render() {
 			ui.rows = gLogsRows;
 			const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 			ui.hasPrevNextPage = ((int)gLogsRows.size() > visCap);
+		} else if(gActiveApp == AppNet) {
+			RefreshNetRows();
+			ui.appSubTab = gNetTab;
+			ui.scrollOffset = gNetScroll;
+			ui.netHeader = gNetHeader;
+			ui.rows = gNetRows;
+			const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
+			ui.hasPrevNextPage = ((int)gNetRows.size() > visCap);
 		} else if(gActiveApp == AppSettings) {
 			QuestNativeSettings::Page nativePage;
 			androidgame::VrCollectPdaSettingsPage(nativePage);

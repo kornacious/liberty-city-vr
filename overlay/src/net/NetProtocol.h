@@ -1,0 +1,385 @@
+#pragma once
+#ifndef LIBERTYVR_NET_PROTOCOL_H
+#define LIBERTYVR_NET_PROTOCOL_H
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace lcvr::net {
+
+constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
+constexpr uint16_t kProtocolVersion = 2;
+constexpr uint16_t kDefaultGamePort = 23314;
+constexpr uint16_t kDefaultDiscoveryPort = 23315;
+constexpr uint16_t kDefaultBrokerPort = 23316;
+constexpr uint16_t kMaxSafeMtu = 1200;
+constexpr uint32_t kMaxLagCompRewindMs = 250;
+constexpr uint8_t kInvalidPlayerId = 0xFFu;
+constexpr uint16_t kInvalidEntityId = 0x0000u;
+
+enum class Channel : uint8_t {
+	Control = 0,      // Reliable ordered: handshake, manifest, spawn/despawn, leases, scores
+	Events = 1,       // Reliable sequenced: fire, damage claims, vehicle seat claims, pickups, 3D pings
+	Snapshots = 2,    // Unreliable sequenced: 20-30 Hz 6DoF VR rigs & owned active vehicles
+	AmbientVoice = 3, // Unreliable sequenced: 5-10 Hz ambient ped/traffic deltas & future Opus voice
+	Count = 4
+};
+
+enum class HostTier : uint8_t {
+	StandaloneHeadset = 0, // Quest 2/3, Pico 4/4 Pro listen-server (2-4 players)
+	DesktopPcvr = 1,       // Windows/Linux PCVR listen-server (8-16 players)
+	DedicatedServer = 2    // Data-free headless libertyvr-server (16-32 players)
+};
+
+inline constexpr uint8_t MaxPlayersForTier(HostTier tier)
+{
+	switch(tier){
+	case HostTier::StandaloneHeadset: return 4;
+	case HostTier::DesktopPcvr:       return 16;
+	case HostTier::DedicatedServer:   return 32;
+	}
+	return 4;
+}
+
+inline constexpr uint8_t RecommendedSnapshotHz(HostTier tier, uint8_t activePlayers)
+{
+	if(tier == HostTier::StandaloneHeadset && activePlayers >= 3)
+		return 20;
+	return 30;
+}
+
+inline const char *HostTierName(HostTier tier)
+{
+	switch(tier){
+	case HostTier::StandaloneHeadset: return "standalone-headset";
+	case HostTier::DesktopPcvr:       return "desktop-pcvr";
+	case HostTier::DedicatedServer:   return "dedicated-server";
+	}
+	return "unknown";
+}
+
+// Covers missionless Free Roam / Co-op, all 8 cut 2001 GTA III GXT modes (FEN_TY0..7),
+// and classic community GTA multiplayer modes.
+enum class GameModeId : uint8_t {
+	FreeRoamNoTraffic = 0,
+	FreeRoamCoop = 1,
+	FenTy0_Deathmatch = 2,
+	FenTy1_DeathmatchStealth = 3,
+	FenTy2_TeamDeathmatch = 4,
+	FenTy3_TeamDeathmatchStealth = 5,
+	FenTy4_StashTheCash = 6,
+	FenTy5_CaptureTheFlag = 7,
+	FenTy6_RatRace = 8,
+	FenTy7_Domination = 9,
+	WaveSurvival = 10,
+	GtaRace = 11,
+	CopsAndCrooks = 12
+};
+
+inline bool IsTeamGameMode(GameModeId mode)
+{
+	return mode == GameModeId::FreeRoamCoop ||
+	       mode == GameModeId::FenTy2_TeamDeathmatch ||
+	       mode == GameModeId::FenTy3_TeamDeathmatchStealth ||
+	       mode == GameModeId::FenTy5_CaptureTheFlag ||
+	       mode == GameModeId::FenTy7_Domination ||
+	       mode == GameModeId::WaveSurvival ||
+	       mode == GameModeId::CopsAndCrooks;
+}
+
+inline bool IsStealthRadarMode(GameModeId mode)
+{
+	return mode == GameModeId::FenTy1_DeathmatchStealth ||
+	       mode == GameModeId::FenTy3_TeamDeathmatchStealth;
+}
+
+inline bool IsObjectiveGameMode(GameModeId mode)
+{
+	return mode == GameModeId::FenTy4_StashTheCash ||
+	       mode == GameModeId::FenTy5_CaptureTheFlag ||
+	       mode == GameModeId::FenTy6_RatRace ||
+	       mode == GameModeId::FenTy7_Domination ||
+	       mode == GameModeId::GtaRace ||
+	       mode == GameModeId::CopsAndCrooks;
+}
+
+inline bool IsPvpCombatMode(GameModeId mode)
+{
+	return mode == GameModeId::FenTy0_Deathmatch ||
+	       mode == GameModeId::FenTy1_DeathmatchStealth ||
+	       mode == GameModeId::FenTy2_TeamDeathmatch ||
+	       mode == GameModeId::FenTy3_TeamDeathmatchStealth ||
+	       mode == GameModeId::FenTy4_StashTheCash ||
+	       mode == GameModeId::FenTy5_CaptureTheFlag ||
+	       mode == GameModeId::FenTy6_RatRace ||
+	       mode == GameModeId::FenTy7_Domination ||
+	       mode == GameModeId::GtaRace ||
+	       mode == GameModeId::CopsAndCrooks;
+}
+
+// All 8 designated arena/district layouts from GTA III's cut multiplayer FEM_MA entries.
+enum class ArenaMapId : uint8_t {
+	LibertyCity = 0,
+	RedLight = 1,
+	Chinatown = 2,
+	TheTower = 3,
+	TheSewer = 4,
+	IndustrialPark = 5,
+	TheDocks = 6,
+	Staunton = 7,
+	Portland = 8
+};
+
+struct ArenaBounds {
+	ArenaMapId id = ArenaMapId::LibertyCity;
+	const char *name = "liberty-city";
+	float centerX = 892.75f;
+	float centerY = -425.75f;
+	float radiusMeters = 2400.0f;
+	float minZ = -50.0f;
+	float maxZ = 320.0f;
+	bool openWorld = true;
+	float streetZ = 14.8f;
+};
+
+inline ArenaBounds GetArenaBounds(ArenaMapId arena)
+{
+	switch(arena){
+	case ArenaMapId::LibertyCity:
+		return { arena, "liberty-city", 892.75f, -425.75f, 2400.0f, -50.0f, 320.0f, true, 14.8f };
+	case ArenaMapId::RedLight:
+		return { arena, "redlight", 892.75f, -425.75f, 185.0f, -15.0f, 95.0f, false, 14.8f };
+	case ArenaMapId::Chinatown:
+		return { arena, "chinatown", 995.0f, -690.0f, 180.0f, -15.0f, 95.0f, false, 14.9f };
+	case ArenaMapId::TheTower:
+		return { arena, "tower", 87.25f, -1548.5f, 175.0f, -15.0f, 195.0f, false, 28.3f };
+	case ArenaMapId::TheSewer:
+		return { arena, "sewer", -443.5f, -6.0f, 175.0f, -35.0f, 95.0f, false, 4.2f };
+	case ArenaMapId::IndustrialPark:
+		return { arena, "industrial", -1075.0f, -60.0f, 220.0f, -15.0f, 120.0f, false, 59.0f };
+	case ArenaMapId::TheDocks:
+		return { arena, "docks", 1210.0f, -855.0f, 215.0f, -15.0f, 95.0f, false, 15.0f };
+	case ArenaMapId::Staunton:
+		return { arena, "staunton", 96.8f, -1001.0f, 540.0f, -15.0f, 190.0f, false, 26.0f };
+	case ArenaMapId::Portland:
+		return { arena, "portland", 1145.0f, -555.0f, 585.0f, -15.0f, 130.0f, false, 15.0f };
+	}
+	return GetArenaBounds(ArenaMapId::LibertyCity);
+}
+
+enum class PacketType : uint8_t {
+	ClientHello = 1,
+	ServerChallenge = 2,
+	ClientAuth = 3,
+	ServerWelcome = 4,
+	ServerReject = 5,
+	Disconnect = 6,
+	VrRigSnapshot = 10,
+	VehicleSnapshot = 11,
+	AmbientBatchSnapshot = 12,
+	EntitySpawn = 20,
+	EntityDespawn = 21,
+	LeaseUpdate = 22,
+	SeatClaimRequest = 23,
+	SeatClaimResult = 24,
+	SeatLeaveRequest = 25,
+	WeaponFireEvent = 30,
+	DamageClaimEvent = 31,
+	DamageAppliedEvent = 32,
+	PlayerRespawnEvent = 33,
+	MatchScoreUpdate = 34,
+	Ping3dEvent = 35,
+	WantedLevelUpdate = 36,
+	WaveStateUpdate = 37,
+	ObjectiveStateUpdate = 38,
+	VoiceFrame = 39,
+	DiscoveryQuery = 40,
+	DiscoveryBeacon = 41,
+	RoomStunBindingRequest = 50,
+	RoomStunBindingResponse = 51,
+	RoomRegisterRequest = 52,
+	RoomRegisterAck = 53,
+	RoomLookupRequest = 54,
+	RoomLookupResponse = 55,
+	RoomPunchHint = 56,
+	RoomRelayFrame = 57
+};
+
+enum class RejectReason : uint8_t {
+	None = 0,
+	ProtocolMismatch = 1,
+	EngineVariantMismatch = 2,
+	WeaponTableMismatch = 3,
+	HandlingMismatch = 4,
+	UnauthorizedScripts = 5,
+	LocomotionDisallowed = 6,
+	ServerFull = 7,
+	CryptoAuthFailed = 8,
+	MalformedPacket = 9
+};
+
+// Bounds-checked little-endian serializer using byte shifts only (zero unaligned access / UBSan-clean).
+class ByteWriter {
+public:
+	explicit ByteWriter(size_t reserveBytes = 64)
+	{
+		buf_.reserve(reserveBytes);
+	}
+
+	void WriteU8(uint8_t v) { buf_.push_back(v); }
+	void WriteI8(int8_t v) { buf_.push_back(static_cast<uint8_t>(v)); }
+
+	void WriteU16(uint16_t v)
+	{
+		buf_.push_back(static_cast<uint8_t>(v & 0xFFu));
+		buf_.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+	}
+
+	void WriteI16(int16_t v) { WriteU16(static_cast<uint16_t>(v)); }
+
+	void WriteU32(uint32_t v)
+	{
+		buf_.push_back(static_cast<uint8_t>(v & 0xFFu));
+		buf_.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+		buf_.push_back(static_cast<uint8_t>((v >> 16u) & 0xFFu));
+		buf_.push_back(static_cast<uint8_t>((v >> 24u) & 0xFFu));
+	}
+
+	void WriteU64(uint64_t v)
+	{
+		for(int i = 0; i < 8; ++i)
+			buf_.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFu));
+	}
+
+	void WriteF32(float v)
+	{
+		uint32_t bits = 0;
+		std::memcpy(&bits, &v, sizeof(bits));
+		WriteU32(bits);
+	}
+
+	void WriteBytes(const uint8_t *data, size_t len)
+	{
+		if(len > 0 && data != nullptr)
+			buf_.insert(buf_.end(), data, data + len);
+	}
+
+	void WriteString(const std::string &s, size_t maxLen = 64)
+	{
+		const size_t n = std::min(s.size(), maxLen);
+		WriteU8(static_cast<uint8_t>(n));
+		if(n > 0)
+			WriteBytes(reinterpret_cast<const uint8_t *>(s.data()), n);
+	}
+
+	const std::vector<uint8_t> &Buffer() const { return buf_; }
+	std::vector<uint8_t> TakeBuffer() { return std::move(buf_); }
+	size_t Size() const { return buf_.size(); }
+
+private:
+	std::vector<uint8_t> buf_;
+};
+
+class ByteReader {
+public:
+	ByteReader(const uint8_t *data, size_t size) : data_(data), size_(size) {}
+
+	bool Ok() const { return ok_; }
+	size_t Remaining() const { return pos_ <= size_ ? (size_ - pos_) : 0; }
+	size_t Offset() const { return pos_; }
+
+	bool ReadU8(uint8_t &out)
+	{
+		if(Remaining() < 1){ ok_ = false; return false; }
+		out = data_[pos_++];
+		return true;
+	}
+
+	bool ReadI8(int8_t &out)
+	{
+		uint8_t v = 0;
+		if(!ReadU8(v)) return false;
+		out = static_cast<int8_t>(v);
+		return true;
+	}
+
+	bool ReadU16(uint16_t &out)
+	{
+		if(Remaining() < 2){ ok_ = false; return false; }
+		out = static_cast<uint16_t>(data_[pos_]) |
+		      (static_cast<uint16_t>(data_[pos_ + 1]) << 8u);
+		pos_ += 2;
+		return true;
+	}
+
+	bool ReadI16(int16_t &out)
+	{
+		uint16_t v = 0;
+		if(!ReadU16(v)) return false;
+		out = static_cast<int16_t>(v);
+		return true;
+	}
+
+	bool ReadU32(uint32_t &out)
+	{
+		if(Remaining() < 4){ ok_ = false; return false; }
+		out = static_cast<uint32_t>(data_[pos_]) |
+		      (static_cast<uint32_t>(data_[pos_ + 1]) << 8u) |
+		      (static_cast<uint32_t>(data_[pos_ + 2]) << 16u) |
+		      (static_cast<uint32_t>(data_[pos_ + 3]) << 24u);
+		pos_ += 4;
+		return true;
+	}
+
+	bool ReadU64(uint64_t &out)
+	{
+		if(Remaining() < 8){ ok_ = false; return false; }
+		uint64_t v = 0;
+		for(int i = 0; i < 8; ++i)
+			v |= (static_cast<uint64_t>(data_[pos_ + i]) << (i * 8));
+		pos_ += 8;
+		out = v;
+		return true;
+	}
+
+	bool ReadF32(float &out)
+	{
+		uint32_t bits = 0;
+		if(!ReadU32(bits)) return false;
+		std::memcpy(&out, &bits, sizeof(out));
+		return true;
+	}
+
+	bool ReadBytes(uint8_t *out, size_t len)
+	{
+		if(Remaining() < len){ ok_ = false; return false; }
+		if(len > 0 && out != nullptr)
+			std::memcpy(out, data_ + pos_, len);
+		pos_ += len;
+		return true;
+	}
+
+	bool ReadString(std::string &out, size_t maxLen = 64)
+	{
+		uint8_t n = 0;
+		if(!ReadU8(n)) return false;
+		if(n > maxLen || Remaining() < n){ ok_ = false; return false; }
+		out.assign(reinterpret_cast<const char *>(data_ + pos_), n);
+		pos_ += n;
+		return true;
+	}
+
+private:
+	const uint8_t *data_ = nullptr;
+	size_t size_ = 0;
+	size_t pos_ = 0;
+	bool ok_ = true;
+};
+
+} // namespace lcvr::net
+
+#endif // LIBERTYVR_NET_PROTOCOL_H

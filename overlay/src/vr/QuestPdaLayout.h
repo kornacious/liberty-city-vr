@@ -18,7 +18,8 @@ enum AppId {
 	AppCamera = 4,
 	AppLogs = 5,
 	AppSettings = 6,
-	AppCount = 7
+	AppNet = 7,
+	AppCount = 8
 };
 
 enum CameraAspect {
@@ -349,19 +350,24 @@ constexpr Rect BezelHomeRect      = { 370.0f, 494.0f, 430.0f, 534.0f };
 constexpr Rect BezelNextPageRect  = { 642.0f, 494.0f, 702.0f, 534.0f };
 constexpr Rect BezelLockRect      = { 714.0f, 494.0f, 774.0f, 534.0f };
 
-// Home screen 2x3 app tiles
-constexpr int HomeTileCount = 6;
+// Home screen 4+3 app tiles (Row 0: GAME, MAP, MUSIC, CAMERA; Row 1: LOGS, NET, SETTINGS)
+constexpr int HomeTileCount = 7;
 inline Rect HomeTileRect(int index) {
-	const int col = index % 3;
-	const int row = index / 3;
-	const float x0 = 24.0f + (float)col * 256.0f;
-	const float y0 = 48.0f + (float)row * 192.0f;
-	return { x0, y0, x0 + 240.0f, y0 + 176.0f };
+	constexpr float kTileW = 184.0f;
+	constexpr float kTileH = 176.0f;
+	if(index < 4) {
+		const float x0 = 16.0f + (float)index * 194.0f;
+		return { x0, 48.0f, x0 + kTileW, 48.0f + kTileH };
+	}
+	const int col = index - 4;
+	const float x0 = 113.0f + (float)col * 194.0f;
+	return { x0, 240.0f, x0 + kTileW, 240.0f + kTileH };
 }
 
-// App tab strip (Game: 3 tabs, Music: 2 tabs, Logs: 3 tabs [STATS, BRIEF, PAGER])
+// App tab strip (Game: 3 tabs, Music: 2 tabs, Logs: 3 tabs, Net: 3 tabs [LOBBY, JOIN, SCORE])
 constexpr int GameTabCount = 3;
 constexpr int LogsTabCount = 3;
+constexpr int NetTabCount = 3;
 constexpr float AppTabTop = 40.0f;
 constexpr float AppTabBottom = 70.0f;
 constexpr float AppTabLeft = 10.0f;
@@ -663,8 +669,11 @@ inline HitTarget HitTest(float x, float y, const HitContext &ctx) {
 		return hit;
 
 	case AppGame:
-	case AppLogs: {
-		const int tabCount = (ctx.activeApp == AppGame) ? GameTabCount : LogsTabCount;
+	case AppLogs:
+	case AppNet: {
+		const int tabCount = (ctx.activeApp == AppGame)
+			? GameTabCount
+			: (ctx.activeApp == AppNet ? NetTabCount : LogsTabCount);
 		for(int i = 0; i < tabCount; ++i) {
 			if(AppTabRect(i, tabCount).Contains(x, y)) {
 				hit.kind = HitTarget::AppTab;

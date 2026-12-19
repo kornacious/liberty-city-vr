@@ -12,6 +12,7 @@
 #include "VrHapticProfiles.h"
 #include "VrDrivingPhysics.h"
 #include "VrSandboxImmersion.h"
+#include "NetGameSession.h"
 #include "platform_android.h"
 #include "Pools.h"
 #include "Automobile.h"
@@ -1782,7 +1783,11 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 				hsLocal[door.armedHand].free = false;
 			}
 			if(door.triggered && door.hand >= 0){
-				gPhysicalDoorPulseFrames = 2;
+				if(NetGameSession::IsLocalPlayerPassenger()){
+					NetGameSession::RequestLeavePassengerSeat();
+				}else{
+					gPhysicalDoorPulseFrames = 2;
+				}
 				androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
 			}
 		}
@@ -2379,7 +2384,11 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 		gCabinVisuals.extUp = pickRight ? bestRightU : bestLeftU;
 	}
 	if(door.triggered && door.hand >= 0){
-		gPhysicalDoorPulseFrames = 2;
+		const bool interceptedForPassenger =
+			NetGameSession::IsActive() &&
+			NetGameSession::OnExteriorDoorGrabTriggered(nearest, pickRight);
+		if(!interceptedForPassenger)
+			gPhysicalDoorPulseFrames = 2;
 		captured |= (1u << door.hand);
 		androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
 	}

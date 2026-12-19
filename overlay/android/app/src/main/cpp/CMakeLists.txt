@@ -54,6 +54,7 @@ find_package(OpenXR REQUIRED CONFIG)
 # Shaders: GLSL -> SPIR-V, embedded as C arrays.
 # ---------------------------------------------------------------------------
 include("${RE3_ROOT}/cmake/LibertyVulkan.cmake")
+include("${RE3_ROOT}/cmake/LibertyNet.cmake")
 libertyvr_apply_build_options(librw)
 libertyvr_resolve_thin_lto(_lcvr_android_thin_lto)
 message(STATUS "libertyvr: Android build options (version=${LIBERTYVR_VERSION_NAME}/${LIBERTYVR_VERSION_CODE}, ThinLTO=${_lcvr_android_thin_lto}, ThinLTOCache=${LIBERTYVR_THIN_LTO_CACHE}, PCH=${LIBERTYVR_PCH}, AndroidReleaseOpt=${LIBERTYVR_ANDROID_RELEASE_OPT}, PGO=${LIBERTYVR_PGO_MODE}, ASan=${LIBERTYVR_ASAN}, UBSan=${LIBERTYVR_UBSAN})")
@@ -172,6 +173,7 @@ endif()
 target_link_libraries(${QUEST_ENGINE}
 	native_app_glue
 	librw
+	libertyvr-net
 	OpenXR::openxr_loader
 	vulkan
 	android

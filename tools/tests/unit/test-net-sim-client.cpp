@@ -1,0 +1,270 @@
+#include "NetCoordinator.h"
+#include "NetSimClient.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <vector>
+
+using namespace lcvr::net;
+
+namespace {
+
+void TestHeadsetPovCameraAndHandProjection()
+{
+	NetVrRigSnapshot rig{};
+	rig.rootPos = { 1025.0f, -690.0f, 15.9f };
+	rig.bodyYawRad = 0.0f; // Facing +Y
+	rig.crouchFraction = 0.5f;
+	rig.headLocalOffset = { 0.05f, 0.10f, 0.0f };
+	rig.headRot = sim_math::YawPitchQuat(0.0f, 0.0f);
+	rig.rightHand.localPos = { 0.20f, 0.45f, 1.35f };
+	rig.rightHand.localRot = sim_math::YawPitchQuat(0.0f, 0.0f);
+	rig.rightHand.propKind = VrHandPropKind::Weapon;
+	rig.rightHand.weaponType = 2;
+
+	const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(rig, 96.0f);
+	// Expected eye Z: 15.9 + (1.62 - 0.42 * 0.5) = 17.31
+	assert(std::fabs(hmd.eyePos.x - 1025.05f) < 1e-3f);
+	assert(std::fabs(hmd.eyePos.y - (-689.90f)) < 1e-3f);
+	assert(std::fabs(hmd.eyePos.z - 17.31f) < 1e-3f);
+	assert(hmd.forward.y > 0.999f);
+
+	const WorldHandVisual gun = ComputeWorldHandVisual(rig, 1);
+	assert(gun.propKind == VrHandPropKind::Weapon);
+	assert(gun.aimDir.y > 0.999f);
+
+	// Project a point straight ahead 10 m into a single 1280x720 viewport AND right half of side-by-side.
+	const Vec3 ahead{ hmd.eyePos.x, hmd.eyePos.y + 10.0f, hmd.eyePos.z };
+	float sx = 0, sy = 0, depth = 0;
+	assert(ProjectWorldToViewport(hmd, ahead, 0.0f, 0.0f, 1280.0f, 720.0f, sx, sy, depth));
+	assert(std::fabs(sx - 640.0f) < 1.0f && std::fabs(sy - 360.0f) < 1.0f && std::fabs(depth - 10.0f) < 0.05f);
+
+	assert(ProjectWorldToViewport(hmd, ahead, 640.0f, 0.0f, 640.0f, 720.0f, sx, sy, depth));
+	assert(std::fabs(sx - 960.0f) < 1.0f && std::fabs(sy - 360.0f) < 1.0f);
+
+	// Point behind the headset MUST NOT project.
+	const Vec3 behind{ hmd.eyePos.x, hmd.eyePos.y - 5.0f, hmd.eyePos.z };
+	assert(!ProjectWorldToViewport(hmd, behind, 0.0f, 0.0f, 1280.0f, 720.0f, sx, sy, depth));
+
+	std::printf("  [PASS] Simulated Headset 6DoF POV camera, world hand pose, and single/dual viewport projection\n");
+}
+
+void TestVrPuppetControllerMovementAimAndClaims()
+{
+	VrPuppetController puppet;
+	puppet.Reset({ 1025.0f, -690.0f, 15.92f }, 0.0f);
+
+	// Walk forward + aim down sights + fire
+	VrPuppetInputs in{};
+	in.moveForward = 1.0f;
+	in.sprint = true;
+	in.aimHeld = true;
+	in.firePressed = true;
+	in.fireHeld = true;
+	const NetVrRigSnapshot snap = puppet.Step(in, 0.1f, ArenaMapId::Portland, nullptr);
+	assert(snap.rootPos.y > -689.5f);
+	assert((snap.postureFlags & VR_POSTURE_SPRINTING) != 0);
+	assert((snap.postureFlags & VR_POSTURE_LASER_ON) != 0);
+	assert((snap.postureFlags & VR_POSTURE_SCOPE_AIM) != 0);
+	assert(snap.rightHand.propKind == VrHandPropKind::Weapon);
+	assert(snap.rightHand.trigger > 0.9f);
+
+	// Place a remote target directly along right-hand barrel ray and verify DamageClaim generation.
+	const WorldHandVisual gun = ComputeWorldHandVisual(snap, 1);
+	NetVrRigSnapshot targetRig{};
+	targetRig.rootPos = {
+		gun.worldPos.x + gun.aimDir.x * 18.0f,
+		gun.worldPos.y + gun.aimDir.y * 18.0f,
+		gun.worldPos.z + gun.aimDir.z * 18.0f - 1.62f
+	};
+	DamageClaim claim{};
+	assert(puppet.BuildShotClaim(1000u, { { 2u, targetRig } }, claim));
+	assert(claim.targetPlayerId == 2u);
+
+	// Driving mode swaps hands to SteeringWheel props.
+	puppet.SetVehicleState(true, 42u, 0u);
+	VrPuppetInputs driveIn{};
+	driveIn.moveForward = 1.0f;
+	const NetVrRigSnapshot driveSnap = puppet.Step(driveIn, 0.05f, ArenaMapId::Portland, nullptr);
+	assert(driveSnap.inVehicle && driveSnap.vehicleNetId == 42u && driveSnap.vehicleSeat == 0u);
+	assert(driveSnap.leftHand.propKind == VrHandPropKind::SteeringWheel);
+	assert(driveSnap.rightHand.propKind == VrHandPropKind::SteeringWheel);
+
+	// WrapAngle O(1) and NaN/Inf safety.
+	assert(std::isfinite(sim_math::WrapAngle(1e9f)) && std::fabs(sim_math::WrapAngle(1e9f)) <= kPi + 1e-4f);
+	assert(sim_math::WrapAngle(NAN) == 0.0f);
+	assert(sim_math::WrapAngle(INFINITY) == 0.0f);
+
+	// Open-world LibertyCity high-speed Puppet movement stays safely inside GTA III's [-1950, +1950] sector grid.
+	puppet.Reset({ 1945.0f, 1945.0f, 15.0f }, -kPi * 0.25f);
+	puppet.SetVehicleState(true, 42u, 0u);
+	VrPuppetInputs edgeIn{};
+	edgeIn.moveForward = 1.0f;
+	edgeIn.sprint = true;
+	for(int i = 0; i < 40; ++i)
+		puppet.Step(edgeIn, 0.1f, ArenaMapId::LibertyCity, nullptr);
+	assert(puppet.Position().x <= 1950.001f && puppet.Position().x >= -1950.001f);
+	assert(puppet.Position().y <= 1950.001f && puppet.Position().y >= -1950.001f);
+
+	// Horizontal wall-sliding via PuppetGroundQuery::canMoveTo (block X >= 100.5, allow Y motion).
+	puppet.Reset({ 100.0f, 0.0f, 15.0f }, -kPi * 0.25f); // forward = (+0.707, +0.707)
+	PuppetGroundQuery wallQ{};
+	wallQ.canMoveTo = [](const Vec3 &, const Vec3 &to, bool, void *) -> bool { return to.x < 100.5f; };
+	VrPuppetInputs diagIn{};
+	diagIn.moveForward = 1.0f;
+	for(int i = 0; i < 10; ++i)
+		puppet.Step(diagIn, 0.1f, ArenaMapId::LibertyCity, &wallQ);
+	assert(puppet.Position().x < 100.5f);
+	assert(puppet.Position().y > 1.5f); // Slid smoothly along +Y wall!
+
+	std::printf("  [PASS] Virtual VR Puppet WASD/Mouse 6DoF rig synthesis, sector clamping, wall-slide, and raycast claims\n");
+}
+
+void TestDedicatedCoordinatorZeroSlotObserverAndVirtualBots()
+{
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 12, 0, 0, 0x7777u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::Portland;
+	cfg.manifest.traffic = TrafficDensityMode::Low;
+	cfg.manifest.wanted = WantedPolicy::SharedCoop;
+	cfg.manifest.maxWantedStars = 4;
+	cfg.manifest.allowCheats = false;
+	cfg.manifest.maxPlayers = 16;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0x5100u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+	// Dedicated server occupies ZERO player slots until real or virtual clients connect!
+	assert(server.ConnectedPlayerCount() == 0u);
+
+	std::vector<std::unique_ptr<VirtualVrPeerInstance>> peers;
+	peers.push_back(std::make_unique<VirtualVrPeerInstance>(
+		"DesktopPuppetVR", true, SimVrBotBehavior::PatrolAndCombat, 0, cfg.manifest,
+		std::make_unique<LoopbackSimTransport>(hub), 0x5201u));
+	peers.push_back(std::make_unique<VirtualVrPeerInstance>(
+		"SimBot_Driver", false, SimVrBotBehavior::StreetDriverAndTraffic, 1, cfg.manifest,
+		std::make_unique<LoopbackSimTransport>(hub), 0x5202u));
+	peers.push_back(std::make_unique<VirtualVrPeerInstance>(
+		"SimBot_Patrol", false, SimVrBotBehavior::PatrolAndCombat, 2, cfg.manifest,
+		std::make_unique<LoopbackSimTransport>(hub), 0x5203u));
+
+	for(auto &p : peers)
+		assert(p->Connect("127.0.0.1", server.BoundPort()));
+
+	uint32_t nowMs = 0;
+	VrPuppetInputs puppetIn{};
+	puppetIn.moveForward = 0.5f;
+	for(int tick = 0; tick < 95; ++tick){
+		nowMs += 33;
+		server.Step(nowMs);
+		for(auto &p : peers)
+			p->Step(nowMs, 0.033f, p->IsPuppet() ? &puppetIn : nullptr, nullptr);
+	}
+
+	assert(server.ConnectedPlayerCount() == 3u);
+	// Verify server read-only inspector accessors return live 6DoF rigs for all 3 connected virtual peers.
+	for(const auto &row : server.GetScoreboard()){
+		NetVrRigSnapshot rig{};
+		assert(server.GetLatestPlayerRig(row.playerId, rig));
+		assert(EvaluateArenaBoundary(ArenaMapId::Portland, rig.rootPos).inside);
+	}
+
+	// Verify StreetDriver bot spawned & streamed both a synced vehicle and an ambient ped, and shared wanted stars!
+	const EntitySyncReport rpt = EvaluateEntitySyncSummary(server, peers, nowMs);
+	assert(rpt.connectedPlayers == 3u);
+	assert(rpt.totalVehicles >= 1u);
+	assert(rpt.totalAmbientPeds >= 1u);
+	assert(server.SharedWantedStars() == 2u);
+	assert(server.GetPlayerWantedStars(peers[0]->Client()->LocalPlayerId()) == 2u);
+
+	// Verify server cached snapshots for the driven vehicle, ambient ped, AND synchronized pursuit police units.
+	bool foundDriverVehSnap = false, foundPursuitCarSnap = false;
+	bool foundCivPedSnap = false, foundPursuitCopSnap = false;
+	uint16_t pursuitCarId = kInvalidEntityId, pursuitCopId = kInvalidEntityId;
+	for(const auto &kv : server.Ownership().Entities()){
+		if(kv.second.kind == NetEntityKind::Vehicle){
+			NetVehicleSnapshot vs{};
+			if(server.GetLatestVehicleSnapshot(kv.first, vs)){
+				if(kv.second.modelId == 112) foundDriverVehSnap = true;
+				if(kv.second.modelId == VirtualVrPeerInstance::kPursuitPoliceCarModelId){
+					foundPursuitCarSnap = true;
+					pursuitCarId = kv.first;
+				}
+			}
+		}else if(kv.second.kind == NetEntityKind::AmbientPed){
+			NetAmbientPedSnapshot ps{};
+			if(server.GetLatestAmbientPedSnapshot(kv.first, ps)){
+				if(kv.second.modelId == 7) foundCivPedSnap = true;
+				if(kv.second.modelId == VirtualVrPeerInstance::kPursuitCopPedModelId){
+					foundPursuitCopSnap = true;
+					pursuitCopId = kv.first;
+				}
+			}
+		}
+	}
+	assert(foundDriverVehSnap && foundPursuitCarSnap);
+	assert(foundCivPedSnap && foundPursuitCopSnap);
+	assert(pursuitCarId != kInvalidEntityId && pursuitCopId != kInvalidEntityId);
+	// All connected peers should observe the synchronized pursuit units with minimal sync drift.
+	for(const auto &p : peers){
+		assert(p->Client()->KnownEntities().count(pursuitCarId) == 1u);
+		assert(p->Client()->KnownEntities().count(pursuitCopId) == 1u);
+	}
+	assert(rpt.maxEntityDriftCm < 150.0f);
+
+	// Verify Virtual VR Puppet RequestSpawnDriverVehicle -> seat claim -> leave -> re-enter reuses vehicle without duplicates.
+	VirtualVrPeerInstance *pup = peers[0].get();
+	assert(pup->IsPuppet());
+	const size_t vehCountBefore = server.Ownership().CountByKind(NetEntityKind::Vehicle, OwnershipTier::PromotedActive);
+	pup->RequestSpawnDriverVehicle(112);
+	for(int tick = 0; tick < 12; ++tick){
+		nowMs += 33;
+		server.Step(nowMs);
+		for(auto &p : peers)
+			p->Step(nowMs, 0.033f, p->IsPuppet() ? &puppetIn : nullptr, nullptr);
+	}
+	const uint16_t pupCarId = pup->Client()->LocalVehicleId();
+	assert(pupCarId != kInvalidEntityId);
+	const size_t vehCountAfterSpawn = server.Ownership().CountByKind(NetEntityKind::Vehicle, OwnershipTier::PromotedActive);
+	assert(vehCountAfterSpawn == vehCountBefore + 1u);
+
+	// Leave car and request again -> must reuse pupCarId without spawning a duplicate vehicle!
+	assert(pup->Client()->RequestLeaveVehicleSeat(pupCarId));
+	for(int tick = 0; tick < 8; ++tick){
+		nowMs += 33;
+		server.Step(nowMs);
+		for(auto &p : peers)
+			p->Step(nowMs, 0.033f, p->IsPuppet() ? &puppetIn : nullptr, nullptr);
+	}
+	assert(pup->Client()->LocalVehicleId() == kInvalidEntityId);
+	pup->RequestSpawnDriverVehicle(112);
+	for(int tick = 0; tick < 8; ++tick){
+		nowMs += 33;
+		server.Step(nowMs);
+		for(auto &p : peers)
+			p->Step(nowMs, 0.033f, p->IsPuppet() ? &puppetIn : nullptr, nullptr);
+	}
+	assert(pup->Client()->LocalVehicleId() == pupCarId);
+	assert(server.Ownership().CountByKind(NetEntityKind::Vehicle, OwnershipTier::PromotedActive) == vehCountAfterSpawn);
+
+	for(auto &p : peers) p->Disconnect();
+	server.Stop();
+	std::printf("  [PASS] Dedicated server zero-slot observer, virtual Puppet + Sim-VR Bots, and entity sync snapshots\n");
+}
+
+} // namespace
+
+int main()
+{
+	std::printf("Running NetSimClient headset POV & virtual client simulator tests...\n");
+	TestHeadsetPovCameraAndHandProjection();
+	TestVrPuppetControllerMovementAimAndClaims();
+	TestDedicatedCoordinatorZeroSlotObserverAndVirtualBots();
+	std::printf("All NetSimClient tests PASSED.\n");
+	return 0;
+}

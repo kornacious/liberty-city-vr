@@ -1,0 +1,300 @@
+#pragma once
+#ifndef LIBERTYVR_NET_COORDINATOR_H
+#define LIBERTYVR_NET_COORDINATOR_H
+
+#include "NetManifest.h"
+#include "NetObjectiveModes.h"
+#include "NetOwnership.h"
+#include "NetProtocol.h"
+#include "NetTransport.h"
+#include "NetVoiceChat.h"
+#include "NetVrPassenger.h"
+#include "NetVrRigCodec.h"
+#include "NetWaveSurvival.h"
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace lcvr::net {
+
+// Generates a 6-character unambiguous room code ("LC-XXXX") from a 64-bit entropy seed.
+std::string GenerateRoomCode(uint64_t seed);
+
+// Fills a buffer using OS CSPRNG (with optional deterministic override for reproducible tests).
+void FillSecureRandom(uint8_t *out, size_t len, uint64_t deterministicSeed = 0);
+
+struct DamageClaim {
+	uint8_t targetPlayerId = kInvalidPlayerId;
+	uint32_t clientShotServerTimeMs = 0;
+	Vec3 rayOrigin{};
+	Vec3 rayDir{ 0.0f, 1.0f, 0.0f };
+	float maxRangeMeters = 80.0f;
+	uint8_t weaponType = 2; // Pistol default
+	uint8_t baseDamage = 35;
+};
+
+struct DamageOutcome {
+	bool accepted = false;
+	bool headshot = false;
+	bool killed = false;
+	uint8_t shooterId = kInvalidPlayerId;
+	uint8_t targetId = kInvalidPlayerId;
+	uint8_t damageApplied = 0;
+	uint8_t remainingHealth = 0;
+	Vec3 deathPos{};
+	Vec3 respawnPos{};
+};
+
+struct PlayerScoreEntry {
+	uint8_t playerId = kInvalidPlayerId;
+	uint8_t teamId = 0;
+	std::string name;
+	uint16_t kills = 0;
+	uint16_t deaths = 0;
+	uint32_t score = 0;
+	uint8_t health = 100;
+	bool alive = true;
+};
+
+struct SeatTransitionEvent {
+	uint16_t vehicleId = kInvalidEntityId;
+	uint8_t claimantPlayerId = kInvalidPlayerId;
+	bool granted = false;
+	uint8_t assignedSeat = 7; // 0=driver, 1..3=passenger, 7=on-foot
+	uint8_t ejectedPlayerId = kInvalidPlayerId;
+	uint16_t newLeaseEpoch = 0;
+};
+
+struct Ping3dNotification {
+	uint8_t senderPlayerId = kInvalidPlayerId;
+	uint8_t senderTeamId = 0;
+	uint8_t pingKind = 0;
+	Vec3 worldPos{};
+	uint32_t serverTimeMs = 0;
+};
+
+struct CoordinatorConfig {
+	SessionManifest manifest{};
+	std::string serverName = "Liberty City VR Server";
+	uint16_t port = kDefaultGamePort;
+	uint64_t deterministicCryptoSeed = 0; // 0 = OS CSPRNG
+	float playerInterestRadiusMeters = 300.0f;
+};
+
+// Shared Data-Free Authoritative Server Core:
+// Compiles identically into Quest/Pico listen-servers (2-4p), PCVR listen-servers (8-16p),
+// and the standalone headless libertyvr-server executable (16-32p) with zero GTA III files.
+class NetCoordinator {
+public:
+	static constexpr size_t kHistoryTicks = 16; // ~533 ms at 30 Hz (> 250 ms max rewind)
+
+	NetCoordinator(CoordinatorConfig cfg, std::unique_ptr<INetTransport> transport);
+	~NetCoordinator();
+
+	bool Start();
+	void Stop();
+	void Step(uint32_t nowMs);
+
+	uint16_t BoundPort() const;
+	const std::string &RoomCode() const { return roomCode_; }
+	const SessionManifest &Manifest() const { return cfg_.manifest; }
+	size_t ConnectedPlayerCount() const;
+	HostTier LowestConnectedTier() const;
+	ClusterSpawnQuota CurrentClusterQuota() const;
+	LanDiscoveryBeacon BuildDiscoveryBeacon() const;
+	TransportStats GetTransportStats() const;
+
+	bool GetPlayerScore(uint8_t playerId, PlayerScoreEntry &out) const;
+	std::vector<PlayerScoreEntry> GetScoreboard() const;
+	OwnershipLeaseManager &Ownership() { return ownership_; }
+	const OwnershipLeaseManager &Ownership() const { return ownership_; }
+	const WaveState &CurrentWaveState() const { return waveController_.State(); }
+	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveController_.State(); }
+	uint8_t SharedWantedStars() const { return sharedWantedStars_; }
+	bool ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs);
+
+	// Read-only inspector accessors for non-VR dedicated server UI & sync diagnostics (occupies 0 player slots).
+	bool GetLatestPlayerRig(uint8_t playerId, NetVrRigSnapshot &out) const;
+	uint8_t GetPlayerWantedStars(uint8_t playerId) const;
+	HostTier GetPlayerHostTier(uint8_t playerId) const;
+	bool GetLatestVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const;
+	bool GetLatestAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const;
+
+	// Evaluates a lag-compensated VR hit claim against the rewound 6DoF rig history (<= 250 ms).
+	DamageOutcome EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs);
+
+private:
+	enum class PeerAuthState : uint8_t {
+		AwaitingHello = 0,
+		AwaitingAuth = 1,
+		Authenticated = 2
+	};
+
+	struct PoseHistorySlot {
+		uint32_t serverTimeMs = 0;
+		NetVrRigSnapshot snap{};
+		bool valid = false;
+	};
+
+	struct PeerSession {
+		PeerHandle handle = kInvalidPeerHandle;
+		PeerAuthState authState = PeerAuthState::AwaitingHello;
+		uint8_t playerId = kInvalidPlayerId;
+		uint8_t teamId = 0;
+		std::string name;
+		SessionManifest clientManifest{};
+		NetSessionCrypto crypto;
+		std::array<uint8_t, 16> clientNonce{};
+		std::array<uint8_t, 16> serverNonce{};
+		uint8_t health = 100;
+		bool alive = true;
+		uint8_t wantedStars = 0;
+		uint16_t kills = 0;
+		uint16_t deaths = 0;
+		uint32_t score = 0;
+		uint32_t lastPingMs = 0;
+		bool hasSentPing = false;
+		uint32_t voiceWindowStartMs = 0;
+		uint16_t voicePacketsThisSec = 0;
+		bool hasSnapshot = false;
+		NetVrRigSnapshot latestSnap{};
+		std::array<PoseHistorySlot, kHistoryTicks> history{};
+		size_t historyWriteIdx = 0;
+	};
+
+	void HandleTransportEvent(const TransportEvent &ev, uint32_t nowMs);
+	void HandleControlPacket(PeerSession &peer, const uint8_t *data, size_t size, uint32_t nowMs);
+	void HandleEncryptedPacket(PeerSession &peer, Channel ch, const uint8_t *plain, size_t size, uint32_t nowMs);
+	bool SendEncrypted(PeerSession &peer, Channel ch, const std::vector<uint8_t> &plain);
+	void BroadcastEncrypted(Channel ch, const std::vector<uint8_t> &plain);
+	void BroadcastEntitySpawn(const ManagedNetEntity &entity);
+	void BroadcastWaveState();
+	void BroadcastObjectiveState();
+	void BroadcastScoreboard();
+	void SendReject(PeerHandle handle, RejectReason reason);
+	uint8_t AllocatePlayerId() const;
+	Vec3 ChooseDistributedRespawn(uint8_t victimId) const;
+	bool SampleHistoricalRig(const PeerSession &target, uint32_t targetTimeMs, NetVrRigSnapshot &out) const;
+
+	CoordinatorConfig cfg_;
+	std::unique_ptr<INetTransport> transport_;
+	std::string roomCode_;
+	bool running_ = false;
+	uint32_t tickCounter_ = 0;
+	uint64_t rngSeq_ = 1;
+	uint8_t sharedWantedStars_ = 0;
+	std::unordered_map<PeerHandle, std::unique_ptr<PeerSession>> peers_;
+	std::unordered_map<uint8_t, PeerHandle> playerToPeer_;
+	SpatialGrid2D playerGrid_;
+	OwnershipLeaseManager ownership_;
+	WaveSurvivalController waveController_;
+	ObjectiveModeController objectiveController_;
+	std::unordered_map<uint16_t, bool> waveEnemyIds_;
+	std::unordered_map<uint16_t, NetVehicleSnapshot> lastVehicleSnaps_;
+	std::unordered_map<uint16_t, NetAmbientPedSnapshot> lastAmbientPedSnaps_;
+};
+
+// Lightweight client-side protocol session used by game clients and host integration tests.
+class NetClientSession {
+public:
+	enum class State : uint8_t {
+		Disconnected = 0,
+		Connecting = 1,
+		Handshaking = 2,
+		Connected = 3,
+		Rejected = 4
+	};
+
+	NetClientSession(SessionManifest clientManifest,
+	                 std::string playerName,
+	                 std::unique_ptr<INetTransport> transport,
+	                 uint64_t deterministicCryptoSeed = 0);
+	~NetClientSession();
+
+	bool Connect(const std::string &host, uint16_t port);
+	void Disconnect();
+	void Step(uint32_t nowMs);
+
+	bool SendVrRigSnapshot(const NetVrRigSnapshot &snap);
+	bool SendDamageClaim(const DamageClaim &claim);
+	bool RequestEntitySpawn(NetEntityKind kind, uint16_t modelId, const Vec3 &pos,
+	                        OwnershipTier initialTier = OwnershipTier::CruiseOwned);
+	bool SendVehicleSnapshot(const NetVehicleSnapshot &snap);
+	bool SendAmbientBatch(const std::vector<NetAmbientPedSnapshot> &peds,
+	                      const std::vector<NetVehicleSnapshot> &cruiseCars);
+	bool RequestVehicleSeat(uint16_t vehicleNetId, uint8_t requestedSeat);
+	bool RequestLeaveVehicleSeat(uint16_t vehicleNetId);
+	bool ReportLocalWantedLevel(uint8_t stars);
+	bool ReportWaveEnemyKilled(uint16_t entityId);
+	bool SendPing3d(const Vec3 &worldPos, uint8_t pingKind = 0);
+	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
+	                    const uint8_t *encoded, size_t len);
+
+	State GetState() const { return state_; }
+	RejectReason LastRejectReason() const { return rejectReason_; }
+	uint8_t LocalPlayerId() const { return localPlayerId_; }
+	uint8_t LocalTeamId() const { return localTeamId_; }
+	uint16_t LocalVehicleId() const { return localVehicleId_; }
+	uint8_t LocalVehicleSeat() const { return localVehicleSeat_; }
+	uint8_t EffectiveWantedStars() const { return effectiveWantedStars_; }
+	const WaveState &CurrentWaveState() const { return waveState_; }
+	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveState_; }
+	const std::string &ServerRoomCode() const { return serverRoomCode_; }
+	const SessionManifest &ServerManifest() const { return serverManifest_; }
+	TransportStats GetTransportStats() const;
+
+	bool SampleRemoteRig(uint8_t remotePlayerId, uint32_t renderServerTimeMs, NetVrRigSnapshot &out) const;
+	size_t KnownRemoteRigCount() const { return remoteRigs_.size(); }
+	const std::unordered_map<uint16_t, ManagedNetEntity> &KnownEntities() const { return knownEntities_; }
+	const ManagedNetEntity *FindEntity(uint16_t entityId) const;
+	bool GetVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const;
+	bool GetAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const;
+	const std::vector<SeatTransitionEvent> &ReceivedSeatEvents() const { return seatEvents_; }
+	bool PopPendingEjectEvent(SeatTransitionEvent &out);
+	bool PopPingEvent(Ping3dNotification &out);
+	bool PopVoicePacket(VoiceWirePacket &out);
+	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
+	const std::vector<PlayerScoreEntry> &LastScoreboard() const { return scoreboard_; }
+
+private:
+	void HandleEvent(const TransportEvent &ev, uint32_t nowMs);
+	bool SendEncrypted(Channel ch, const std::vector<uint8_t> &plain);
+
+	SessionManifest clientManifest_;
+	SessionManifest serverManifest_{};
+	std::string playerName_;
+	std::unique_ptr<INetTransport> transport_;
+	uint64_t deterministicSeed_ = 0;
+	State state_ = State::Disconnected;
+	RejectReason rejectReason_ = RejectReason::None;
+	PeerHandle serverPeer_ = kInvalidPeerHandle;
+	uint8_t localPlayerId_ = kInvalidPlayerId;
+	uint8_t localTeamId_ = 0;
+	std::string serverRoomCode_;
+	NetSessionCrypto crypto_;
+	std::array<uint8_t, 16> clientNonce_{};
+	std::unordered_map<uint8_t, VrRigSnapshotBuffer> remoteRigs_;
+	std::unordered_map<uint16_t, ManagedNetEntity> knownEntities_;
+	std::unordered_map<uint16_t, NetVehicleSnapshot> remoteVehicles_;
+	std::unordered_map<uint16_t, NetAmbientPedSnapshot> remoteAmbientPeds_;
+	uint16_t localVehicleId_ = kInvalidEntityId;
+	uint8_t localVehicleSeat_ = 7;
+	uint8_t effectiveWantedStars_ = 0;
+	WaveState waveState_{};
+	ObjectiveStateSnapshot objectiveState_{};
+	std::vector<SeatTransitionEvent> seatEvents_;
+	std::vector<SeatTransitionEvent> pendingEjects_;
+	std::deque<Ping3dNotification> pendingPings_;
+	std::deque<VoiceWirePacket> pendingVoice_;
+	std::vector<DamageOutcome> damageEvents_;
+	std::vector<PlayerScoreEntry> scoreboard_;
+};
+
+} // namespace lcvr::net
+
+#endif // LIBERTYVR_NET_COORDINATOR_H

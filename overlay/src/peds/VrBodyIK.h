@@ -3,12 +3,17 @@
 class CPed;
 class CVector;
 
+namespace VrRemoteBodyIK { struct RemoteVrRigInput; }
+
 // Quest player-body IK. This module is presentation-only: it consumes the
 // already-final tracked visual hand poses and rewrites player skin bones after
 // native animation. It never owns or modifies weapon transforms, aim rays,
 // support grips, holsters, firing, or interaction anchors.
 namespace VrBodyIK
 {
+void RegisterRemoteRig(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig);
+void UnregisterRemoteRig(CPed *ped);
+void ClearRemoteRigs(void);
 bool Enabled(void);
 bool VehicleEnabled(void);
 // True while the native enter/exit/carjack animation owns the player's upper body.

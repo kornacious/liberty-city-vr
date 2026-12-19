@@ -1,0 +1,1795 @@
+#include "NetCoordinator.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <random>
+
+#if defined(__linux__) || defined(__ANDROID__)
+#include <fstream>
+#endif
+
+namespace lcvr::net {
+
+namespace {
+
+constexpr char kRoomAlphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 unambiguous chars
+
+bool RaySphereIntersect(const Vec3 &origin, const Vec3 &dirNorm, float maxDist,
+                        const Vec3 &center, float radius, float &hitDistOut)
+{
+	const float ocx = origin.x - center.x;
+	const float ocy = origin.y - center.y;
+	const float ocz = origin.z - center.z;
+	const float b = ocx * dirNorm.x + ocy * dirNorm.y + ocz * dirNorm.z;
+	const float c = (ocx * ocx + ocy * ocy + ocz * ocz) - radius * radius;
+	if(c > 0.0f && b > 0.0f)
+		return false;
+	const float disc = b * b - c;
+	if(disc < 0.0f)
+		return false;
+	float t = -b - std::sqrt(disc);
+	if(t < 0.0f) t = 0.0f;
+	if(t > maxDist)
+		return false;
+	hitDistOut = t;
+	return true;
+}
+
+Vec3 NormalizeDir(Vec3 d)
+{
+	const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+	if(!std::isfinite(len) || len < 1e-5f)
+		return { 0.0f, 1.0f, 0.0f };
+	return { d.x / len, d.y / len, d.z / len };
+}
+
+} // namespace
+
+std::string GenerateRoomCode(uint64_t seed)
+{
+	uint64_t x = seed ^ 0x9E3779B97F4A7C15ull;
+	auto nextChar = [&]() -> char {
+		x ^= x >> 12u;
+		x ^= x << 25u;
+		x ^= x >> 27u;
+		const uint64_t v = x * 0x2545F4914F6CDD1Dull;
+		return kRoomAlphabet[(v >> 59u) & 31u];
+	};
+	std::string code = "LC-";
+	code.push_back(nextChar());
+	code.push_back(nextChar());
+	code.push_back(nextChar());
+	code.push_back(nextChar());
+	return code;
+}
+
+void FillSecureRandom(uint8_t *out, size_t len, uint64_t deterministicSeed)
+{
+	if(len == 0 || out == nullptr)
+		return;
+	if(deterministicSeed != 0){
+		uint64_t s = deterministicSeed;
+		for(size_t i = 0; i < len; ++i){
+			s += 0x9E3779B97F4A7C15ull;
+			uint64_t z = s;
+			z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+			z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+			out[i] = static_cast<uint8_t>((z ^ (z >> 31u)) & 0xFFu);
+		}
+		return;
+	}
+#if defined(__linux__) || defined(__ANDROID__)
+	std::ifstream urand("/dev/urandom", std::ios::binary);
+	if(urand.read(reinterpret_cast<char *>(out), static_cast<std::streamsize>(len)))
+		return;
+#endif
+	std::random_device rd;
+	for(size_t i = 0; i < len; ++i)
+		out[i] = static_cast<uint8_t>(rd() & 0xFFu);
+}
+
+// ===========================================================================
+// NetCoordinator
+// ===========================================================================
+
+NetCoordinator::NetCoordinator(CoordinatorConfig cfg, std::unique_ptr<INetTransport> transport)
+	: cfg_(std::move(cfg)), transport_(std::move(transport))
+{
+	const uint8_t tierCap = MaxPlayersForTier(cfg_.manifest.hostTier);
+	if(cfg_.manifest.maxPlayers == 0 || cfg_.manifest.maxPlayers > tierCap)
+		cfg_.manifest.maxPlayers = tierCap;
+
+	uint8_t roomSeedBytes[8]{};
+	FillSecureRandom(roomSeedBytes, sizeof(roomSeedBytes),
+		cfg_.deterministicCryptoSeed ? (cfg_.deterministicCryptoSeed ^ 0xA5A5u) : 0u);
+	uint64_t roomSeed = 0;
+	for(int i = 0; i < 8; ++i)
+		roomSeed |= (static_cast<uint64_t>(roomSeedBytes[i]) << (i * 8));
+	roomCode_ = GenerateRoomCode(roomSeed);
+}
+
+NetCoordinator::~NetCoordinator()
+{
+	Stop();
+}
+
+bool NetCoordinator::Start()
+{
+	if(!transport_)
+		return false;
+	if(!transport_->BindServer(cfg_.port, cfg_.manifest.maxPlayers))
+		return false;
+	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena);
+	lastVehicleSnaps_.clear();
+	lastAmbientPedSnaps_.clear();
+	running_ = true;
+	return true;
+}
+
+void NetCoordinator::Stop()
+{
+	running_ = false;
+	sharedWantedStars_ = 0;
+	peers_.clear();
+	playerToPeer_.clear();
+	playerGrid_.Clear();
+	ownership_.Reset();
+	waveController_.Reset();
+	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena);
+	waveEnemyIds_.clear();
+	lastVehicleSnaps_.clear();
+	lastAmbientPedSnaps_.clear();
+	if(transport_)
+		transport_->Shutdown();
+}
+
+uint16_t NetCoordinator::BoundPort() const
+{
+	return transport_ ? transport_->LocalBoundPort() : 0;
+}
+
+size_t NetCoordinator::ConnectedPlayerCount() const
+{
+	size_t count = 0;
+	for(const auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+			++count;
+	}
+	return count;
+}
+
+HostTier NetCoordinator::LowestConnectedTier() const
+{
+	HostTier lowest = cfg_.manifest.hostTier;
+	for(const auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
+			if(static_cast<uint8_t>(kv.second->clientManifest.hostTier) < static_cast<uint8_t>(lowest))
+				lowest = kv.second->clientManifest.hostTier;
+		}
+	}
+	return lowest;
+}
+
+ClusterSpawnQuota NetCoordinator::CurrentClusterQuota() const
+{
+	const uint8_t n = static_cast<uint8_t>(std::min<size_t>(32, ConnectedPlayerCount()));
+	return ComputeClusterSpawnQuota(LowestConnectedTier(), cfg_.manifest.traffic, n);
+}
+
+LanDiscoveryBeacon NetCoordinator::BuildDiscoveryBeacon() const
+{
+	LanDiscoveryBeacon b{};
+	b.gamePort = BoundPort();
+	b.activePlayers = static_cast<uint8_t>(ConnectedPlayerCount());
+	b.maxPlayers = cfg_.manifest.maxPlayers;
+	b.hostTier = cfg_.manifest.hostTier;
+	b.mode = cfg_.manifest.mode;
+	b.arena = cfg_.manifest.arena;
+	b.roomCode = roomCode_;
+	b.serverName = cfg_.serverName;
+	return b;
+}
+
+TransportStats NetCoordinator::GetTransportStats() const
+{
+	return transport_ ? transport_->GetStats() : TransportStats{};
+}
+
+bool NetCoordinator::GetPlayerScore(uint8_t playerId, PlayerScoreEntry &out) const
+{
+	auto it = playerToPeer_.find(playerId);
+	if(it == playerToPeer_.end())
+		return false;
+	auto pIt = peers_.find(it->second);
+	if(pIt == peers_.end() || !pIt->second)
+		return false;
+	const PeerSession &p = *pIt->second;
+	out = { p.playerId, p.teamId, p.name, p.kills, p.deaths, p.score, p.health, p.alive };
+	return true;
+}
+
+std::vector<PlayerScoreEntry> NetCoordinator::GetScoreboard() const
+{
+	std::vector<PlayerScoreEntry> rows;
+	for(const auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
+			const PeerSession &p = *kv.second;
+			rows.push_back({ p.playerId, p.teamId, p.name, p.kills, p.deaths, p.score, p.health, p.alive });
+		}
+	}
+	std::sort(rows.begin(), rows.end(), [](const PlayerScoreEntry &a, const PlayerScoreEntry &b) {
+		if(a.score != b.score) return a.score > b.score;
+		return a.playerId < b.playerId;
+	});
+	return rows;
+}
+
+void NetCoordinator::Step(uint32_t nowMs)
+{
+	if(!running_ || !transport_)
+		return;
+	++tickCounter_;
+
+	std::vector<TransportEvent> events;
+	transport_->Poll(nowMs, events);
+	for(const auto &ev : events)
+		HandleTransportEvent(ev, nowMs);
+
+	// Periodic entity ownership lease maintenance & Co-op Wave Survival step.
+	if((tickCounter_ % 6u) == 0u){
+		std::vector<PlayerBubbleObserver> observers;
+		observers.reserve(peers_.size());
+		for(const auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->hasSnapshot){
+				const auto &p = *kv.second;
+				const float yaw = p.latestSnap.bodyYawRad;
+				observers.push_back({
+					p.playerId, p.teamId, p.latestSnap.rootPos,
+					{ -std::sin(yaw), std::cos(yaw), 0.0f }, true
+				});
+			}
+		}
+		if(!observers.empty()){
+			const auto leaseEvents = ownership_.UpdateLeases(observers);
+			for(uint16_t migratedId : leaseEvents.migratedEntities){
+				const ManagedNetEntity *ent = ownership_.Find(migratedId);
+				if(!ent) continue;
+				ByteWriter lu(16);
+				lu.WriteU8(static_cast<uint8_t>(PacketType::LeaseUpdate));
+				lu.WriteU16(ent->entityId);
+				lu.WriteU8(ent->ownerPlayerId);
+				lu.WriteU16(ent->leaseEpoch);
+				lu.WriteU8(static_cast<uint8_t>(ent->tier));
+				BroadcastEncrypted(Channel::Control, lu.Buffer());
+			}
+			for(uint16_t despawnedId : leaseEvents.despawnedEntities){
+				waveEnemyIds_.erase(despawnedId);
+				lastVehicleSnaps_.erase(despawnedId);
+				lastAmbientPedSnaps_.erase(despawnedId);
+				ByteWriter ds(8);
+				ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
+				ds.WriteU16(despawnedId);
+				BroadcastEncrypted(Channel::Control, ds.Buffer());
+			}
+		}
+
+		if(cfg_.manifest.mode == GameModeId::WaveSurvival && !observers.empty()){
+			std::vector<WaveEnemySpawnSpec> spawns;
+			const bool waveChanged = waveController_.StepAndGenerateSpawns(
+				nowMs, LowestConnectedTier(), observers, spawns);
+			for(const auto &sp : spawns){
+				const uint16_t eid = ownership_.SpawnEntity(
+					NetEntityKind::AmbientPed, sp.pedModelId, sp.assignedOwnerPlayerId,
+					sp.position, OwnershipTier::PromotedActive);
+				waveEnemyIds_[eid] = true;
+				if(const ManagedNetEntity *ent = ownership_.Find(eid))
+					BroadcastEntitySpawn(*ent);
+			}
+			if(waveChanged)
+				BroadcastWaveState();
+		}
+	}
+
+	// Step objective modes (FEN_TY4..7, GtaRace, CopsAndCrooks) at ~10 Hz.
+	if(IsObjectiveGameMode(cfg_.manifest.mode) && (tickCounter_ % 3u) == 0u){
+		std::vector<ObjectivePlayerInput> objInputs;
+		objInputs.reserve(peers_.size());
+		for(const auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->hasSnapshot){
+				const auto &p = *kv.second;
+				objInputs.push_back({
+					p.playerId, p.teamId, p.latestSnap.rootPos, p.alive, p.latestSnap.inVehicle
+				});
+			}
+		}
+		if(!objInputs.empty()){
+			std::vector<ObjectiveScoreAward> awards;
+			const bool changed = objectiveController_.Step(nowMs, objInputs, awards);
+			if(!awards.empty()){
+				for(const auto &a : awards){
+					auto phIt = playerToPeer_.find(a.playerId);
+					if(phIt != playerToPeer_.end()){
+						auto pIt = peers_.find(phIt->second);
+						if(pIt != peers_.end() && pIt->second)
+							pIt->second->score += a.points;
+					}
+				}
+				BroadcastScoreboard();
+			}
+			if(changed || (tickCounter_ % 30u) == 0u)
+				BroadcastObjectiveState();
+		}
+	}
+}
+
+void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t nowMs)
+{
+	if(ev.type == TransportEvent::Type::Connected){
+		auto peer = std::make_unique<PeerSession>();
+		peer->handle = ev.peer;
+		uint8_t keySeed[32]{};
+		const uint64_t seed = cfg_.deterministicCryptoSeed
+			? (cfg_.deterministicCryptoSeed + (rngSeq_++ * 0x10001u))
+			: 0u;
+		FillSecureRandom(keySeed, sizeof(keySeed), seed);
+		peer->crypto.GenerateKeyPairFromSeed(keySeed);
+		FillSecureRandom(peer->serverNonce.data(), peer->serverNonce.size(),
+			cfg_.deterministicCryptoSeed ? (seed ^ 0x7777u) : 0u);
+		peers_[ev.peer] = std::move(peer);
+		return;
+	}
+
+	if(ev.type == TransportEvent::Type::Disconnected){
+		auto it = peers_.find(ev.peer);
+		if(it != peers_.end()){
+			if(it->second && it->second->playerId != kInvalidPlayerId){
+				playerGrid_.Remove(it->second->playerId);
+				playerToPeer_.erase(it->second->playerId);
+			}
+			peers_.erase(it);
+		}
+		return;
+	}
+
+	if(ev.type == TransportEvent::Type::Packet){
+		auto it = peers_.find(ev.peer);
+		if(it == peers_.end() || !it->second)
+			return;
+		PeerSession &peer = *it->second;
+
+		if(peer.authState == PeerAuthState::AwaitingHello){
+			if(ev.channel == Channel::Control)
+				HandleControlPacket(peer, ev.payload.data(), ev.payload.size(), nowMs);
+			return;
+		}
+
+		// From AwaitingAuth onward, packets are AEAD encrypted under the derived X25519 keys.
+		std::vector<uint8_t> plain;
+		if(!peer.crypto.OpenPacket(ev.payload.data(), ev.payload.size(),
+		                           static_cast<uint8_t>(ev.channel), plain)){
+			if(peer.authState == PeerAuthState::AwaitingAuth)
+				SendReject(peer.handle, RejectReason::CryptoAuthFailed);
+			return;
+		}
+		HandleEncryptedPacket(peer, ev.channel, plain.data(), plain.size(), nowMs);
+	}
+}
+
+void NetCoordinator::HandleControlPacket(PeerSession &peer, const uint8_t *data, size_t size, uint32_t /*nowMs*/)
+{
+	ByteReader r(data, size);
+	uint32_t magic = 0;
+	uint8_t ptype = 0;
+	uint16_t protoVer = 0;
+	if(!r.ReadU32(magic) || magic != kProtocolMagic ||
+	   !r.ReadU8(ptype) || ptype != static_cast<uint8_t>(PacketType::ClientHello) ||
+	   !r.ReadU16(protoVer)){
+		SendReject(peer.handle, RejectReason::MalformedPacket);
+		return;
+	}
+	if(protoVer != kProtocolVersion){
+		SendReject(peer.handle, RejectReason::ProtocolMismatch);
+		return;
+	}
+
+	uint8_t clientPub[32]{};
+	if(!r.ReadBytes(clientPub, sizeof(clientPub)) ||
+	   !r.ReadBytes(peer.clientNonce.data(), peer.clientNonce.size())){
+		SendReject(peer.handle, RejectReason::MalformedPacket);
+		return;
+	}
+
+	if(!peer.crypto.DeriveSessionKeys(/*isServer=*/true, clientPub,
+	                                  peer.clientNonce.data(), peer.serverNonce.data())){
+		SendReject(peer.handle, RejectReason::CryptoAuthFailed);
+		return;
+	}
+
+	peer.authState = PeerAuthState::AwaitingAuth;
+
+	ByteWriter w(128);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::ServerChallenge));
+	w.WriteBytes(peer.crypto.PublicKey().data(), 32);
+	w.WriteBytes(peer.serverNonce.data(), 16);
+	cfg_.manifest.Serialize(w);
+	transport_->Send(peer.handle, Channel::Control, w.Buffer().data(), w.Size());
+}
+
+void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
+                                           const uint8_t *plain, size_t size, uint32_t nowMs)
+{
+	ByteReader r(plain, size);
+	uint8_t ptypeRaw = 0;
+	if(!r.ReadU8(ptypeRaw))
+		return;
+	const PacketType ptype = static_cast<PacketType>(ptypeRaw);
+
+	if(peer.authState == PeerAuthState::AwaitingAuth){
+		if(ch != Channel::Control || ptype != PacketType::ClientAuth)
+			return;
+		SessionManifest cm{};
+		std::string name;
+		if(!cm.Deserialize(r) || !r.ReadString(name, 32)){
+			SendReject(peer.handle, RejectReason::MalformedPacket);
+			return;
+		}
+		const ManifestVerdict verdict = ValidateClientCompatibility(cfg_.manifest, cm);
+		if(!verdict.compatible){
+			SendReject(peer.handle, verdict.reason);
+			return;
+		}
+		const uint8_t newId = AllocatePlayerId();
+		if(newId == kInvalidPlayerId){
+			SendReject(peer.handle, RejectReason::ServerFull);
+			return;
+		}
+		peer.clientManifest = cm;
+		peer.name = name.empty() ? ("Player" + std::to_string(newId)) : name;
+		peer.playerId = newId;
+		peer.teamId = IsTeamGameMode(cfg_.manifest.mode) ? static_cast<uint8_t>(newId % 2u) : newId;
+		peer.authState = PeerAuthState::Authenticated;
+		playerToPeer_[newId] = peer.handle;
+
+		ByteWriter w(96);
+		w.WriteU8(static_cast<uint8_t>(PacketType::ServerWelcome));
+		w.WriteU8(peer.playerId);
+		w.WriteU8(peer.teamId);
+		w.WriteU32(nowMs);
+		w.WriteString(roomCode_, 16);
+		cfg_.manifest.Serialize(w);
+		SendEncrypted(peer, Channel::Control, w.Buffer());
+
+		// Synchronize current shared wanted level & active wave state to newly joined peer.
+		if(cfg_.manifest.wanted == WantedPolicy::SharedCoop && sharedWantedStars_ > 0){
+			ByteWriter ww(8);
+			ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+			ww.WriteU8(peer.playerId);
+			ww.WriteU8(sharedWantedStars_);
+			ww.WriteU8(1u);
+			SendEncrypted(peer, Channel::Control, ww.Buffer());
+		}
+		if(cfg_.manifest.mode == GameModeId::WaveSurvival && waveController_.IsStarted()){
+			ByteWriter ws(24);
+			ws.WriteU8(static_cast<uint8_t>(PacketType::WaveStateUpdate));
+			waveController_.State().Encode(ws);
+			SendEncrypted(peer, Channel::Control, ws.Buffer());
+		}
+		if(IsObjectiveGameMode(cfg_.manifest.mode)){
+			ByteWriter os(160);
+			os.WriteU8(static_cast<uint8_t>(PacketType::ObjectiveStateUpdate));
+			objectiveController_.State().Encode(os);
+			SendEncrypted(peer, Channel::Control, os.Buffer());
+		}
+		return;
+	}
+
+	if(peer.authState != PeerAuthState::Authenticated)
+		return;
+
+	switch(ptype){
+	case PacketType::VrRigSnapshot: {
+		NetVrRigSnapshot snap{};
+		if(!snap.Decode(r))
+			return;
+		snap.playerId = peer.playerId; // Authoritative player ID enforcement
+		snap.headLocalOffset = ClampHeadLocalOffset(snap.headLocalOffset);
+		peer.latestSnap = snap;
+		peer.hasSnapshot = true;
+		peer.history[peer.historyWriteIdx] = { nowMs, snap, true };
+		peer.historyWriteIdx = (peer.historyWriteIdx + 1u) % kHistoryTicks;
+		playerGrid_.Upsert(peer.playerId, snap.rootPos);
+
+		// Spatial-interest-filtered relay to nearby peers.
+		std::vector<uint32_t> nearbyIds;
+		playerGrid_.QueryRadius(snap.rootPos, cfg_.playerInterestRadiusMeters, nearbyIds);
+
+		ByteWriter out(64);
+		out.WriteU8(static_cast<uint8_t>(PacketType::VrRigSnapshot));
+		out.WriteU32(nowMs);
+		snap.Encode(out);
+
+		for(uint32_t pid32 : nearbyIds){
+			const uint8_t pid = static_cast<uint8_t>(pid32);
+			if(pid == peer.playerId)
+				continue;
+			auto pHandleIt = playerToPeer_.find(pid);
+			if(pHandleIt == playerToPeer_.end())
+				continue;
+			auto targetIt = peers_.find(pHandleIt->second);
+			if(targetIt != peers_.end() && targetIt->second &&
+			   targetIt->second->authState == PeerAuthState::Authenticated){
+				SendEncrypted(*targetIt->second, Channel::Snapshots, out.Buffer());
+			}
+		}
+		break;
+	}
+	case PacketType::DamageClaimEvent: {
+		DamageClaim claim{};
+		if(!r.ReadU8(claim.targetPlayerId) ||
+		   !r.ReadU32(claim.clientShotServerTimeMs) ||
+		   !r.ReadF32(claim.rayOrigin.x) || !r.ReadF32(claim.rayOrigin.y) || !r.ReadF32(claim.rayOrigin.z) ||
+		   !r.ReadF32(claim.rayDir.x) || !r.ReadF32(claim.rayDir.y) || !r.ReadF32(claim.rayDir.z) ||
+		   !r.ReadF32(claim.maxRangeMeters) || !r.ReadU8(claim.weaponType) || !r.ReadU8(claim.baseDamage))
+			return;
+
+		const DamageOutcome res = EvaluateLagCompensatedHit(peer.playerId, claim, nowMs);
+		if(!res.accepted)
+			return;
+
+		ByteWriter dmgMsg(48);
+		dmgMsg.WriteU8(static_cast<uint8_t>(PacketType::DamageAppliedEvent));
+		dmgMsg.WriteU8(res.shooterId);
+		dmgMsg.WriteU8(res.targetId);
+		dmgMsg.WriteU8(res.damageApplied);
+		dmgMsg.WriteU8(res.remainingHealth);
+		dmgMsg.WriteU8(static_cast<uint8_t>((res.headshot ? 1u : 0u) | (res.killed ? 2u : 0u)));
+		dmgMsg.WriteF32(res.respawnPos.x);
+		dmgMsg.WriteF32(res.respawnPos.y);
+		dmgMsg.WriteF32(res.respawnPos.z);
+
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+				SendEncrypted(*kv.second, Channel::Events, dmgMsg.Buffer());
+		}
+
+		if(res.killed){
+			if(IsObjectiveGameMode(cfg_.manifest.mode)){
+				std::vector<ObjectiveScoreAward> killAwards;
+				if(objectiveController_.OnPlayerKilled(res.targetId, res.shooterId, res.deathPos, nowMs, killAwards)){
+					for(const auto &a : killAwards){
+						auto phIt = playerToPeer_.find(a.playerId);
+						if(phIt != playerToPeer_.end()){
+							auto pIt = peers_.find(phIt->second);
+							if(pIt != peers_.end() && pIt->second)
+								pIt->second->score += a.points;
+						}
+					}
+					BroadcastObjectiveState();
+				}
+			}
+			BroadcastScoreboard();
+		}
+		break;
+	}
+	case PacketType::EntitySpawn: {
+		uint8_t kindRaw = 0, tierRaw = 0;
+		uint16_t modelId = 0;
+		Vec3 pos{};
+		if(!r.ReadU8(kindRaw) || !r.ReadU16(modelId) || !r.ReadU8(tierRaw) ||
+		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
+			return;
+		if(kindRaw > static_cast<uint8_t>(NetEntityKind::ThrownWeapon) ||
+		   tierRaw > static_cast<uint8_t>(OwnershipTier::PromotedActive))
+			return;
+
+		const NetEntityKind kind = static_cast<NetEntityKind>(kindRaw);
+		const OwnershipTier tier = static_cast<OwnershipTier>(tierRaw);
+
+		if(tier == OwnershipTier::CruiseOwned){
+			const ClusterSpawnQuota quota = CurrentClusterQuota();
+			if(kind == NetEntityKind::Vehicle &&
+			   ownership_.CountByKind(NetEntityKind::Vehicle, OwnershipTier::CruiseOwned) >= quota.maxVehicles)
+				return;
+			if(kind == NetEntityKind::AmbientPed &&
+			   ownership_.CountByKind(NetEntityKind::AmbientPed, OwnershipTier::CruiseOwned) >= quota.maxPeds)
+				return;
+
+			std::vector<PlayerBubbleObserver> observers;
+			for(const auto &kv : peers_){
+				if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->hasSnapshot){
+					const float yaw = kv.second->latestSnap.bodyYawRad;
+					observers.push_back({
+						kv.second->playerId, kv.second->teamId, kv.second->latestSnap.rootPos,
+						{ -std::sin(yaw), std::cos(yaw), 0.0f }, true
+					});
+				}
+			}
+			if(!observers.empty() && !CanSpawnAmbientForAllPlayers(pos, peer.playerId, observers, false))
+				return;
+		}else if(ownership_.ActiveCount() >= 128u){
+			return;
+		}
+
+		const uint16_t eid = ownership_.SpawnEntity(kind, modelId, peer.playerId, pos, tier);
+		if(const ManagedNetEntity *ent = ownership_.Find(eid))
+			BroadcastEntitySpawn(*ent);
+		break;
+	}
+	case PacketType::EntityDespawn: {
+		uint16_t entityId = kInvalidEntityId;
+		if(!r.ReadU16(entityId))
+			return;
+		if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
+			ReportWaveEnemyEliminated(entityId, nowMs);
+		}else if(const ManagedNetEntity *ent = ownership_.Find(entityId)){
+			if(ent->ownerPlayerId == peer.playerId && ownership_.RemoveEntity(entityId)){
+				lastVehicleSnaps_.erase(entityId);
+				lastAmbientPedSnaps_.erase(entityId);
+				ByteWriter ds(8);
+				ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
+				ds.WriteU16(entityId);
+				BroadcastEncrypted(Channel::Control, ds.Buffer());
+			}
+		}
+		break;
+	}
+	case PacketType::VehicleSnapshot: {
+		NetVehicleSnapshot snap{};
+		if(!snap.Decode(r))
+			return;
+		if(!ownership_.AcceptOwnerUpdate(snap.entityId, peer.playerId, snap.leaseEpoch, snap.position))
+			return;
+		lastVehicleSnaps_[snap.entityId] = snap;
+
+		std::vector<uint32_t> nearbyPlayers;
+		playerGrid_.QueryRadius(snap.position, 320.0f, nearbyPlayers);
+
+		ByteWriter out(48);
+		out.WriteU8(static_cast<uint8_t>(PacketType::VehicleSnapshot));
+		out.WriteU32(nowMs);
+		snap.Encode(out);
+
+		for(uint32_t pid32 : nearbyPlayers){
+			const uint8_t pid = static_cast<uint8_t>(pid32);
+			if(pid == peer.playerId) continue;
+			auto phIt = playerToPeer_.find(pid);
+			if(phIt == playerToPeer_.end()) continue;
+			auto targetIt = peers_.find(phIt->second);
+			if(targetIt != peers_.end() && targetIt->second &&
+			   targetIt->second->authState == PeerAuthState::Authenticated){
+				SendEncrypted(*targetIt->second, Channel::Snapshots, out.Buffer());
+			}
+		}
+		break;
+	}
+	case PacketType::AmbientBatchSnapshot: {
+		uint8_t pedCount = 0, vehCount = 0;
+		if(!r.ReadU8(pedCount) || !r.ReadU8(vehCount))
+			return;
+		std::vector<NetAmbientPedSnapshot> validPeds;
+		std::vector<NetVehicleSnapshot> validVehs;
+		validPeds.reserve(pedCount);
+		validVehs.reserve(vehCount);
+
+		for(uint8_t i = 0; i < pedCount; ++i){
+			NetAmbientPedSnapshot ps{};
+			if(!ps.Decode(r)) return;
+			if(ownership_.AcceptOwnerUpdate(ps.entityId, peer.playerId, ps.leaseEpoch, ps.position)){
+				lastAmbientPedSnaps_[ps.entityId] = ps;
+				validPeds.push_back(ps);
+			}
+		}
+		for(uint8_t i = 0; i < vehCount; ++i){
+			NetVehicleSnapshot vs{};
+			if(!vs.Decode(r)) return;
+			if(ownership_.AcceptOwnerUpdate(vs.entityId, peer.playerId, vs.leaseEpoch, vs.position)){
+				lastVehicleSnaps_[vs.entityId] = vs;
+				validVehs.push_back(vs);
+			}
+		}
+		if(validPeds.empty() && validVehs.empty())
+			return;
+
+		// Relay only entities within 240 m of each receiving peer (spatial interest culling).
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			PeerSession &dst = *kv.second;
+			if(dst.playerId == peer.playerId || !dst.hasSnapshot)
+				continue;
+
+			const Vec3 &dstPos = dst.latestSnap.rootPos;
+			constexpr float kAmbientRadiusSq = 240.0f * 240.0f;
+			std::vector<NetAmbientPedSnapshot> dstPeds;
+			std::vector<NetVehicleSnapshot> dstVehs;
+			for(const auto &ps : validPeds){
+				const float dx = ps.position.x - dstPos.x;
+				const float dy = ps.position.y - dstPos.y;
+				if(dx * dx + dy * dy <= kAmbientRadiusSq)
+					dstPeds.push_back(ps);
+			}
+			for(const auto &vs : validVehs){
+				const float dx = vs.position.x - dstPos.x;
+				const float dy = vs.position.y - dstPos.y;
+				if(dx * dx + dy * dy <= kAmbientRadiusSq)
+					dstVehs.push_back(vs);
+			}
+			if(dstPeds.empty() && dstVehs.empty())
+				continue;
+
+			ByteWriter out(256);
+			out.WriteU8(static_cast<uint8_t>(PacketType::AmbientBatchSnapshot));
+			out.WriteU8(static_cast<uint8_t>(dstPeds.size()));
+			out.WriteU8(static_cast<uint8_t>(dstVehs.size()));
+			for(const auto &ps : dstPeds) ps.Encode(out);
+			for(const auto &vs : dstVehs) vs.Encode(out);
+			SendEncrypted(dst, Channel::AmbientVoice, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::SeatClaimRequest: {
+		uint16_t vehicleId = kInvalidEntityId;
+		uint8_t requestedSeat = 0;
+		if(!r.ReadU16(vehicleId) || !r.ReadU8(requestedSeat))
+			return;
+
+		const uint8_t currentOccupant = ownership_.FindSeatOccupant(vehicleId, requestedSeat);
+		uint8_t occupantTeamId = kInvalidPlayerId;
+		if(currentOccupant != kInvalidPlayerId){
+			auto ohIt = playerToPeer_.find(currentOccupant);
+			if(ohIt != playerToPeer_.end()){
+				auto opIt = peers_.find(ohIt->second);
+				if(opIt != peers_.end() && opIt->second)
+					occupantTeamId = opIt->second->teamId;
+			}
+		}
+
+		const bool allowCarjackFriendlyFire = !IsTeamGameMode(cfg_.manifest.mode);
+		const SeatClaimOutcome outcome = ownership_.TryClaimVehicleSeat(
+			vehicleId, requestedSeat, peer.playerId, peer.teamId,
+			occupantTeamId, allowCarjackFriendlyFire, tickCounter_);
+
+		ByteWriter res(16);
+		res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+		res.WriteU16(vehicleId);
+		res.WriteU8(peer.playerId);
+		res.WriteU8(outcome.granted ? 1u : 0u);
+		res.WriteU8(outcome.assignedSeat);
+		res.WriteU8(outcome.ejectedPlayerId);
+		res.WriteU16(outcome.newLeaseEpoch);
+		BroadcastEncrypted(Channel::Control, res.Buffer());
+		break;
+	}
+	case PacketType::SeatLeaveRequest: {
+		uint16_t vehicleId = kInvalidEntityId;
+		if(!r.ReadU16(vehicleId))
+			return;
+		if(ownership_.ReleaseVehicleSeat(vehicleId, peer.playerId)){
+			const ManagedNetEntity *ent = ownership_.Find(vehicleId);
+			ByteWriter res(16);
+			res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+			res.WriteU16(vehicleId);
+			res.WriteU8(peer.playerId);
+			res.WriteU8(1u);
+			res.WriteU8(7u); // On-foot
+			res.WriteU8(kInvalidPlayerId);
+			res.WriteU16(ent ? ent->leaseEpoch : 0u);
+			BroadcastEncrypted(Channel::Control, res.Buffer());
+		}
+		break;
+	}
+	case PacketType::WantedLevelUpdate: {
+		uint8_t stars = 0;
+		if(!r.ReadU8(stars))
+			return;
+		const uint8_t capStars = std::clamp<uint8_t>(cfg_.manifest.maxWantedStars, 1u, 6u);
+		stars = std::min<uint8_t>(capStars, stars);
+		if(cfg_.manifest.wanted == WantedPolicy::Disabled){
+			ByteWriter ww(8);
+			ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+			ww.WriteU8(peer.playerId);
+			ww.WriteU8(0u);
+			ww.WriteU8(0u);
+			SendEncrypted(peer, Channel::Control, ww.Buffer());
+		}else if(cfg_.manifest.wanted == WantedPolicy::PerPlayer){
+			peer.wantedStars = stars;
+			ByteWriter ww(8);
+			ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+			ww.WriteU8(peer.playerId);
+			ww.WriteU8(peer.wantedStars);
+			ww.WriteU8(0u);
+			SendEncrypted(peer, Channel::Control, ww.Buffer());
+		}else if(cfg_.manifest.wanted == WantedPolicy::SharedCoop){
+			sharedWantedStars_ = stars;
+			for(auto &kv : peers_){
+				if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+					kv.second->wantedStars = sharedWantedStars_;
+			}
+			ByteWriter ww(8);
+			ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+			ww.WriteU8(peer.playerId);
+			ww.WriteU8(sharedWantedStars_);
+			ww.WriteU8(1u);
+			BroadcastEncrypted(Channel::Control, ww.Buffer());
+		}
+		break;
+	}
+	case PacketType::Ping3dEvent: {
+		constexpr uint32_t kPingCooldownMs = 750u;
+		if(peer.hasSentPing && nowMs >= peer.lastPingMs && (nowMs - peer.lastPingMs) < kPingCooldownMs)
+			return;
+		uint8_t pingKind = 0;
+		Vec3 pos{};
+		if(!r.ReadU8(pingKind) || !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
+			return;
+		if(!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))
+			return;
+		pos.x = ClampF(pos.x, -3000.0f, 3000.0f);
+		pos.y = ClampF(pos.y, -3000.0f, 3000.0f);
+		pos.z = ClampF(pos.z, -200.0f, 800.0f);
+		peer.lastPingMs = nowMs;
+		peer.hasSentPing = true;
+
+		ByteWriter out(32);
+		out.WriteU8(static_cast<uint8_t>(PacketType::Ping3dEvent));
+		out.WriteU8(peer.playerId);
+		out.WriteU8(peer.teamId);
+		out.WriteU8(pingKind);
+		out.WriteF32(pos.x);
+		out.WriteF32(pos.y);
+		out.WriteF32(pos.z);
+		out.WriteU32(nowMs);
+
+		const bool teamOnly = IsTeamGameMode(cfg_.manifest.mode);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			PeerSession &dst = *kv.second;
+			if(teamOnly && dst.teamId != peer.teamId)
+				continue;
+			if(!teamOnly && dst.hasSnapshot && peer.hasSnapshot){
+				const float dx = dst.latestSnap.rootPos.x - peer.latestSnap.rootPos.x;
+				const float dy = dst.latestSnap.rootPos.y - peer.latestSnap.rootPos.y;
+				if(dx * dx + dy * dy > 300.0f * 300.0f)
+					continue;
+			}
+			SendEncrypted(dst, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::VoiceFrame: {
+		if(nowMs >= peer.voiceWindowStartMs + 1000u){
+			peer.voiceWindowStartMs = nowMs;
+			peer.voicePacketsThisSec = 0;
+		}
+		if(peer.voicePacketsThisSec >= 65u)
+			return;
+		VoiceWirePacket vp{};
+		if(!vp.Decode(r))
+			return;
+		if(vp.mode == VoiceChannelMode::Off)
+			return;
+		peer.voicePacketsThisSec += 1u;
+		vp.speakerPlayerId = peer.playerId; // Authoritative speaker identity
+
+		ByteWriter out(256);
+		out.WriteU8(static_cast<uint8_t>(PacketType::VoiceFrame));
+		vp.Encode(out);
+
+		if(vp.mode == VoiceChannelMode::TeamRadio && IsTeamGameMode(cfg_.manifest.mode)){
+			for(auto &kv : peers_){
+				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+					continue;
+				if(kv.second->playerId == peer.playerId) continue;
+				if(kv.second->teamId == peer.teamId)
+					SendEncrypted(*kv.second, Channel::AmbientVoice, out.Buffer());
+			}
+		}else{
+			// Proximity3D spatial interest routing (38 m radius).
+			if(!peer.hasSnapshot) return;
+			std::vector<uint32_t> nearby;
+			playerGrid_.QueryRadius(peer.latestSnap.rootPos, kVoiceProximityMaxMeters, nearby);
+			for(uint32_t pid32 : nearby){
+				const uint8_t pid = static_cast<uint8_t>(pid32);
+				if(pid == peer.playerId) continue;
+				auto phIt = playerToPeer_.find(pid);
+				if(phIt == playerToPeer_.end()) continue;
+				auto dstIt = peers_.find(phIt->second);
+				if(dstIt != peers_.end() && dstIt->second &&
+				   dstIt->second->authState == PeerAuthState::Authenticated){
+					SendEncrypted(*dstIt->second, Channel::AmbientVoice, out.Buffer());
+				}
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void NetCoordinator::BroadcastEncrypted(Channel ch, const std::vector<uint8_t> &plain)
+{
+	for(auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+			SendEncrypted(*kv.second, ch, plain);
+	}
+}
+
+void NetCoordinator::BroadcastEntitySpawn(const ManagedNetEntity &entity)
+{
+	ByteWriter w(32);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntitySpawn));
+	w.WriteU16(entity.entityId);
+	w.WriteU8(static_cast<uint8_t>(entity.kind));
+	w.WriteU16(entity.modelId);
+	w.WriteU8(entity.ownerPlayerId);
+	w.WriteU16(entity.leaseEpoch);
+	w.WriteU8(static_cast<uint8_t>(entity.tier));
+	w.WriteF32(entity.position.x);
+	w.WriteF32(entity.position.y);
+	w.WriteF32(entity.position.z);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastWaveState()
+{
+	ByteWriter w(24);
+	w.WriteU8(static_cast<uint8_t>(PacketType::WaveStateUpdate));
+	waveController_.State().Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastObjectiveState()
+{
+	ByteWriter w(192);
+	w.WriteU8(static_cast<uint8_t>(PacketType::ObjectiveStateUpdate));
+	objectiveController_.State().Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastScoreboard()
+{
+	const auto board = GetScoreboard();
+	ByteWriter sb(256);
+	sb.WriteU8(static_cast<uint8_t>(PacketType::MatchScoreUpdate));
+	sb.WriteU8(static_cast<uint8_t>(board.size()));
+	for(const auto &row : board){
+		sb.WriteU8(row.playerId);
+		sb.WriteU8(row.teamId);
+		sb.WriteU16(row.kills);
+		sb.WriteU16(row.deaths);
+		sb.WriteU32(row.score);
+		sb.WriteString(row.name, 32);
+	}
+	BroadcastEncrypted(Channel::Control, sb.Buffer());
+}
+
+bool NetCoordinator::ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs)
+{
+	auto it = waveEnemyIds_.find(entityId);
+	if(it == waveEnemyIds_.end())
+		return false;
+	waveEnemyIds_.erase(it);
+	lastAmbientPedSnaps_.erase(entityId);
+	lastVehicleSnaps_.erase(entityId);
+	ownership_.RemoveEntity(entityId);
+
+	ByteWriter ds(8);
+	ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
+	ds.WriteU16(entityId);
+	BroadcastEncrypted(Channel::Control, ds.Buffer());
+
+	if(waveController_.RecordWaveEnemyKilled(nowMs)){
+		BroadcastWaveState();
+		return true;
+	}
+	return false;
+}
+
+bool NetCoordinator::GetLatestPlayerRig(uint8_t playerId, NetVrRigSnapshot &out) const
+{
+	auto phIt = playerToPeer_.find(playerId);
+	if(phIt == playerToPeer_.end())
+		return false;
+	auto it = peers_.find(phIt->second);
+	if(it == peers_.end() || !it->second ||
+	   it->second->authState != PeerAuthState::Authenticated ||
+	   !it->second->hasSnapshot)
+		return false;
+	out = it->second->latestSnap;
+	return true;
+}
+
+uint8_t NetCoordinator::GetPlayerWantedStars(uint8_t playerId) const
+{
+	auto phIt = playerToPeer_.find(playerId);
+	if(phIt == playerToPeer_.end())
+		return 0;
+	auto it = peers_.find(phIt->second);
+	if(it == peers_.end() || !it->second ||
+	   it->second->authState != PeerAuthState::Authenticated)
+		return 0;
+	return it->second->wantedStars;
+}
+
+HostTier NetCoordinator::GetPlayerHostTier(uint8_t playerId) const
+{
+	auto phIt = playerToPeer_.find(playerId);
+	if(phIt == playerToPeer_.end())
+		return HostTier::DesktopPcvr;
+	auto it = peers_.find(phIt->second);
+	if(it == peers_.end() || !it->second ||
+	   it->second->authState != PeerAuthState::Authenticated)
+		return HostTier::DesktopPcvr;
+	return it->second->clientManifest.hostTier;
+}
+
+bool NetCoordinator::GetLatestVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const
+{
+	auto it = lastVehicleSnaps_.find(entityId);
+	if(it == lastVehicleSnaps_.end())
+		return false;
+	out = it->second;
+	return true;
+}
+
+bool NetCoordinator::GetLatestAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const
+{
+	auto it = lastAmbientPedSnaps_.find(entityId);
+	if(it == lastAmbientPedSnaps_.end())
+		return false;
+	out = it->second;
+	return true;
+}
+
+bool NetCoordinator::SendEncrypted(PeerSession &peer, Channel ch, const std::vector<uint8_t> &plain)
+{
+	if(!transport_ || !peer.crypto.IsReady())
+		return false;
+	std::vector<uint8_t> env;
+	if(!peer.crypto.SealPacket(plain.data(), plain.size(), static_cast<uint8_t>(ch), env))
+		return false;
+	return transport_->Send(peer.handle, ch, env.data(), env.size());
+}
+
+void NetCoordinator::SendReject(PeerHandle handle, RejectReason reason)
+{
+	if(!transport_)
+		return;
+	ByteWriter w(16);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::ServerReject));
+	w.WriteU8(static_cast<uint8_t>(reason));
+	transport_->Send(handle, Channel::Control, w.Buffer().data(), w.Size());
+	transport_->Disconnect(handle);
+}
+
+uint8_t NetCoordinator::AllocatePlayerId() const
+{
+	for(uint8_t id = 0; id < cfg_.manifest.maxPlayers; ++id){
+		if(playerToPeer_.find(id) == playerToPeer_.end())
+			return id;
+	}
+	return kInvalidPlayerId;
+}
+
+Vec3 NetCoordinator::ChooseDistributedRespawn(uint8_t victimId) const
+{
+	const ArenaBounds bounds = GetArenaBounds(cfg_.manifest.arena);
+	const float ringR = std::min(bounds.radiusMeters * 0.65f, 120.0f);
+	Vec3 bestPos{ bounds.centerX + ringR, bounds.centerY, bounds.streetZ };
+	float bestMinEnemyDist = -1.0f;
+
+	// Evaluate 8 distributed arena perimeter/street points (avoiding hospital spawn-camping).
+	for(int i = 0; i < 8; ++i){
+		const float angle = (static_cast<float>(i) / 8.0f) * kTwoPi;
+		const Vec3 cand{
+			bounds.centerX + std::cos(angle) * ringR,
+			bounds.centerY + std::sin(angle) * ringR,
+			bounds.streetZ
+		};
+		float minDist = 1e9f;
+		for(const auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == victimId || !kv.second->hasSnapshot)
+				continue;
+			const float dx = cand.x - kv.second->latestSnap.rootPos.x;
+			const float dy = cand.y - kv.second->latestSnap.rootPos.y;
+			const float d = std::sqrt(dx * dx + dy * dy);
+			if(d < minDist) minDist = d;
+		}
+		if(minDist > bestMinEnemyDist){
+			bestMinEnemyDist = minDist;
+			bestPos = cand;
+		}
+	}
+	return bestPos;
+}
+
+bool NetCoordinator::SampleHistoricalRig(const PeerSession &target, uint32_t targetTimeMs, NetVrRigSnapshot &out) const
+{
+	const PoseHistorySlot *best = nullptr;
+	uint32_t bestDiff = UINT32_MAX;
+	for(const auto &slot : target.history){
+		if(!slot.valid) continue;
+		const uint32_t diff = slot.serverTimeMs >= targetTimeMs
+			? (slot.serverTimeMs - targetTimeMs)
+			: (targetTimeMs - slot.serverTimeMs);
+		if(diff < bestDiff){
+			bestDiff = diff;
+			best = &slot;
+		}
+	}
+	if(best != nullptr){
+		out = best->snap;
+		return true;
+	}
+	if(target.hasSnapshot){
+		out = target.latestSnap;
+		return true;
+	}
+	return false;
+}
+
+DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs)
+{
+	DamageOutcome out{};
+	if(shooterId == claim.targetPlayerId)
+		return out;
+
+	auto sHandle = playerToPeer_.find(shooterId);
+	auto tHandle = playerToPeer_.find(claim.targetPlayerId);
+	if(sHandle == playerToPeer_.end() || tHandle == playerToPeer_.end())
+		return out;
+	auto sIt = peers_.find(sHandle->second);
+	auto tIt = peers_.find(tHandle->second);
+	if(sIt == peers_.end() || tIt == peers_.end() || !sIt->second || !tIt->second)
+		return out;
+
+	PeerSession &shooter = *sIt->second;
+	PeerSession &target = *tIt->second;
+	if(!shooter.alive || !target.alive)
+		return out;
+
+	// Respect team-mode friendly-fire suppression.
+	if(IsTeamGameMode(cfg_.manifest.mode) && shooter.teamId == target.teamId)
+		return out;
+
+	// Clamp lag-compensation rewind strictly within [nowMs - 250 ms, nowMs].
+	const uint32_t minRewind = nowMs > kMaxLagCompRewindMs ? (nowMs - kMaxLagCompRewindMs) : 0u;
+	const uint32_t evalTime = std::clamp(claim.clientShotServerTimeMs, minRewind, nowMs);
+
+	NetVrRigSnapshot rewound{};
+	if(!SampleHistoricalRig(target, evalTime, rewound))
+		return out;
+
+	const Vec3 dir = NormalizeDir(claim.rayDir);
+	const float maxRange = ClampF(claim.maxRangeMeters, 1.0f, 150.0f);
+
+	const Vec3 headCenter = rewound.WorldHeadCenter();
+	const Vec3 torsoCenter{ rewound.rootPos.x, rewound.rootPos.y, rewound.rootPos.z + 1.05f - rewound.crouchFraction * 0.30f };
+
+	float headDist = 0.0f, torsoDist = 0.0f;
+	const bool hitHead = RaySphereIntersect(claim.rayOrigin, dir, maxRange, headCenter, 0.24f, headDist);
+	const bool hitTorso = RaySphereIntersect(claim.rayOrigin, dir, maxRange, torsoCenter, 0.36f, torsoDist);
+	if(!hitHead && !hitTorso)
+		return out;
+
+	const bool isHeadshot = hitHead && (!hitTorso || headDist <= torsoDist + 0.15f);
+	const uint8_t dmg = isHeadshot ? 100u : std::min<uint8_t>(100u, std::max<uint8_t>(1u, claim.baseDamage));
+
+	out.accepted = true;
+	out.headshot = isHeadshot;
+	out.shooterId = shooterId;
+	out.targetId = claim.targetPlayerId;
+	out.damageApplied = dmg;
+
+	if(dmg >= target.health){
+		target.health = 0;
+		target.deaths += 1;
+		shooter.kills += 1;
+		shooter.score += isHeadshot ? 150u : 100u;
+		out.killed = true;
+		out.remainingHealth = 0;
+		out.deathPos = rewound.rootPos;
+		out.respawnPos = ChooseDistributedRespawn(target.playerId);
+		// Immediate respawn state update for active arena loop.
+		target.health = 100;
+		target.alive = true;
+		target.latestSnap.rootPos = out.respawnPos;
+		playerGrid_.Upsert(target.playerId, out.respawnPos);
+	}else{
+		target.health = static_cast<uint8_t>(target.health - dmg);
+		out.remainingHealth = target.health;
+	}
+	return out;
+}
+
+// ===========================================================================
+// NetClientSession
+// ===========================================================================
+
+NetClientSession::NetClientSession(SessionManifest clientManifest,
+                                   std::string playerName,
+                                   std::unique_ptr<INetTransport> transport,
+                                   uint64_t deterministicCryptoSeed)
+	: clientManifest_(clientManifest),
+	  playerName_(std::move(playerName)),
+	  transport_(std::move(transport)),
+	  deterministicSeed_(deterministicCryptoSeed)
+{
+	uint8_t keySeed[32]{};
+	FillSecureRandom(keySeed, sizeof(keySeed), deterministicSeed_);
+	crypto_.GenerateKeyPairFromSeed(keySeed);
+	FillSecureRandom(clientNonce_.data(), clientNonce_.size(),
+		deterministicSeed_ ? (deterministicSeed_ ^ 0x5555u) : 0u);
+}
+
+NetClientSession::~NetClientSession()
+{
+	Disconnect();
+}
+
+bool NetClientSession::Connect(const std::string &host, uint16_t port)
+{
+	if(!transport_)
+		return false;
+	state_ = State::Connecting;
+	rejectReason_ = RejectReason::None;
+	if(!transport_->ConnectClient(host, port)){
+		state_ = State::Disconnected;
+		return false;
+	}
+	return true;
+}
+
+void NetClientSession::Disconnect()
+{
+	if(transport_ && serverPeer_ != kInvalidPeerHandle)
+		transport_->Disconnect(serverPeer_);
+	if(transport_)
+		transport_->Shutdown();
+	serverPeer_ = kInvalidPeerHandle;
+	state_ = State::Disconnected;
+}
+
+void NetClientSession::Step(uint32_t nowMs)
+{
+	if(!transport_)
+		return;
+	std::vector<TransportEvent> events;
+	transport_->Poll(nowMs, events);
+	for(const auto &ev : events)
+		HandleEvent(ev, nowMs);
+}
+
+void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t /*nowMs*/)
+{
+	if(ev.type == TransportEvent::Type::Connected){
+		serverPeer_ = ev.peer;
+		state_ = State::Handshaking;
+
+		ByteWriter hello(64);
+		hello.WriteU32(kProtocolMagic);
+		hello.WriteU8(static_cast<uint8_t>(PacketType::ClientHello));
+		hello.WriteU16(clientManifest_.protocolVersion);
+		hello.WriteBytes(crypto_.PublicKey().data(), 32);
+		hello.WriteBytes(clientNonce_.data(), 16);
+		transport_->Send(serverPeer_, Channel::Control, hello.Buffer().data(), hello.Size());
+		return;
+	}
+
+	if(ev.type == TransportEvent::Type::Disconnected){
+		if(state_ != State::Rejected)
+			state_ = State::Disconnected;
+		serverPeer_ = kInvalidPeerHandle;
+		return;
+	}
+
+	if(ev.type == TransportEvent::Type::Packet){
+		if(state_ == State::Handshaking && !crypto_.IsReady()){
+			ByteReader r(ev.payload.data(), ev.payload.size());
+			uint32_t magic = 0;
+			uint8_t ptype = 0;
+			if(!r.ReadU32(magic) || magic != kProtocolMagic || !r.ReadU8(ptype))
+				return;
+			if(ptype == static_cast<uint8_t>(PacketType::ServerReject)){
+				uint8_t reason = 0;
+				if(r.ReadU8(reason))
+					rejectReason_ = static_cast<RejectReason>(reason);
+				state_ = State::Rejected;
+				return;
+			}
+			if(ptype != static_cast<uint8_t>(PacketType::ServerChallenge))
+				return;
+			uint8_t serverPub[32]{};
+			uint8_t serverNonce[16]{};
+			if(!r.ReadBytes(serverPub, 32) || !r.ReadBytes(serverNonce, 16) ||
+			   !serverManifest_.Deserialize(r))
+				return;
+			if(!crypto_.DeriveSessionKeys(/*isServer=*/false, serverPub,
+			                              clientNonce_.data(), serverNonce))
+				return;
+
+			ByteWriter auth(96);
+			auth.WriteU8(static_cast<uint8_t>(PacketType::ClientAuth));
+			clientManifest_.Serialize(auth);
+			auth.WriteString(playerName_, 32);
+			SendEncrypted(Channel::Control, auth.Buffer());
+			return;
+		}
+
+		// Plaintext ServerReject can arrive before ServerWelcome on manifest failure.
+		if(state_ == State::Handshaking && ev.payload.size() >= 6){
+			ByteReader check(ev.payload.data(), ev.payload.size());
+			uint32_t magic = 0;
+			uint8_t ptype = 0, reason = 0;
+			if(check.ReadU32(magic) && magic == kProtocolMagic &&
+			   check.ReadU8(ptype) && ptype == static_cast<uint8_t>(PacketType::ServerReject) &&
+			   check.ReadU8(reason)){
+				rejectReason_ = static_cast<RejectReason>(reason);
+				state_ = State::Rejected;
+				return;
+			}
+		}
+
+		std::vector<uint8_t> plain;
+		if(!crypto_.OpenPacket(ev.payload.data(), ev.payload.size(),
+		                       static_cast<uint8_t>(ev.channel), plain))
+			return;
+
+		ByteReader r(plain.data(), plain.size());
+		uint8_t ptypeRaw = 0;
+		if(!r.ReadU8(ptypeRaw))
+			return;
+		switch(static_cast<PacketType>(ptypeRaw)){
+		case PacketType::ServerWelcome: {
+			uint32_t serverNowMs = 0;
+			if(!r.ReadU8(localPlayerId_) || !r.ReadU8(localTeamId_) ||
+			   !r.ReadU32(serverNowMs) || !r.ReadString(serverRoomCode_, 16) ||
+			   !serverManifest_.Deserialize(r))
+				return;
+			state_ = State::Connected;
+			break;
+		}
+		case PacketType::VrRigSnapshot: {
+			uint32_t snapServerTimeMs = 0;
+			NetVrRigSnapshot snap{};
+			if(!r.ReadU32(snapServerTimeMs) || !snap.Decode(r))
+				return;
+			remoteRigs_[snap.playerId].Push(snapServerTimeMs, snap);
+			break;
+		}
+		case PacketType::DamageAppliedEvent: {
+			DamageOutcome d{};
+			uint8_t flags = 0;
+			if(!r.ReadU8(d.shooterId) || !r.ReadU8(d.targetId) ||
+			   !r.ReadU8(d.damageApplied) || !r.ReadU8(d.remainingHealth) ||
+			   !r.ReadU8(flags) ||
+			   !r.ReadF32(d.respawnPos.x) || !r.ReadF32(d.respawnPos.y) || !r.ReadF32(d.respawnPos.z))
+				return;
+			d.accepted = true;
+			d.headshot = (flags & 1u) != 0;
+			d.killed = (flags & 2u) != 0;
+			damageEvents_.push_back(d);
+			break;
+		}
+		case PacketType::MatchScoreUpdate: {
+			uint8_t count = 0;
+			if(!r.ReadU8(count)) return;
+			scoreboard_.clear();
+			for(uint8_t i = 0; i < count; ++i){
+				PlayerScoreEntry row{};
+				if(!r.ReadU8(row.playerId) || !r.ReadU8(row.teamId) ||
+				   !r.ReadU16(row.kills) || !r.ReadU16(row.deaths) ||
+				   !r.ReadU32(row.score) || !r.ReadString(row.name, 32))
+					break;
+				scoreboard_.push_back(std::move(row));
+			}
+			break;
+		}
+		case PacketType::EntitySpawn: {
+			ManagedNetEntity e{};
+			uint8_t kindRaw = 0, tierRaw = 0;
+			if(!r.ReadU16(e.entityId) || !r.ReadU8(kindRaw) || !r.ReadU16(e.modelId) ||
+			   !r.ReadU8(e.ownerPlayerId) || !r.ReadU16(e.leaseEpoch) || !r.ReadU8(tierRaw) ||
+			   !r.ReadF32(e.position.x) || !r.ReadF32(e.position.y) || !r.ReadF32(e.position.z))
+				return;
+			e.kind = static_cast<NetEntityKind>(kindRaw);
+			e.tier = static_cast<OwnershipTier>(tierRaw);
+			knownEntities_[e.entityId] = e;
+			break;
+		}
+		case PacketType::EntityDespawn: {
+			uint16_t entityId = kInvalidEntityId;
+			if(!r.ReadU16(entityId)) return;
+			knownEntities_.erase(entityId);
+			remoteVehicles_.erase(entityId);
+			remoteAmbientPeds_.erase(entityId);
+			if(localVehicleId_ == entityId){
+				localVehicleId_ = kInvalidEntityId;
+				localVehicleSeat_ = 7;
+			}
+			break;
+		}
+		case PacketType::LeaseUpdate: {
+			uint16_t entityId = kInvalidEntityId, newEpoch = 0;
+			uint8_t newOwner = kInvalidPlayerId, tierRaw = 0;
+			if(!r.ReadU16(entityId) || !r.ReadU8(newOwner) || !r.ReadU16(newEpoch) || !r.ReadU8(tierRaw))
+				return;
+			auto it = knownEntities_.find(entityId);
+			if(it != knownEntities_.end()){
+				it->second.ownerPlayerId = newOwner;
+				it->second.leaseEpoch = newEpoch;
+				it->second.tier = static_cast<OwnershipTier>(tierRaw);
+			}
+			break;
+		}
+		case PacketType::VehicleSnapshot: {
+			uint32_t snapTimeMs = 0;
+			NetVehicleSnapshot snap{};
+			if(!r.ReadU32(snapTimeMs) || !snap.Decode(r))
+				return;
+			remoteVehicles_[snap.entityId] = snap;
+			auto it = knownEntities_.find(snap.entityId);
+			if(it != knownEntities_.end()){
+				it->second.position = snap.position;
+				it->second.leaseEpoch = snap.leaseEpoch;
+			}
+			break;
+		}
+		case PacketType::AmbientBatchSnapshot: {
+			uint8_t pedCount = 0, vehCount = 0;
+			if(!r.ReadU8(pedCount) || !r.ReadU8(vehCount))
+				return;
+			for(uint8_t i = 0; i < pedCount; ++i){
+				NetAmbientPedSnapshot ps{};
+				if(!ps.Decode(r)) return;
+				remoteAmbientPeds_[ps.entityId] = ps;
+				auto it = knownEntities_.find(ps.entityId);
+				if(it != knownEntities_.end())
+					it->second.position = ps.position;
+			}
+			for(uint8_t i = 0; i < vehCount; ++i){
+				NetVehicleSnapshot vs{};
+				if(!vs.Decode(r)) return;
+				remoteVehicles_[vs.entityId] = vs;
+				auto it = knownEntities_.find(vs.entityId);
+				if(it != knownEntities_.end())
+					it->second.position = vs.position;
+			}
+			break;
+		}
+		case PacketType::SeatClaimResult: {
+			SeatTransitionEvent ev{};
+			uint8_t grantedRaw = 0;
+			if(!r.ReadU16(ev.vehicleId) || !r.ReadU8(ev.claimantPlayerId) ||
+			   !r.ReadU8(grantedRaw) || !r.ReadU8(ev.assignedSeat) ||
+			   !r.ReadU8(ev.ejectedPlayerId) || !r.ReadU16(ev.newLeaseEpoch))
+				return;
+			ev.granted = (grantedRaw != 0);
+			seatEvents_.push_back(ev);
+
+			auto eIt = knownEntities_.find(ev.vehicleId);
+			if(ev.granted && eIt != knownEntities_.end()){
+				auto &ent = eIt->second;
+				ent.leaseEpoch = ev.newLeaseEpoch;
+				for(uint8_t s = 0; s < 4; ++s){
+					if(ent.seatOccupants[s] == ev.claimantPlayerId)
+						ent.seatOccupants[s] = kInvalidPlayerId;
+				}
+				if(ev.assignedSeat < 4){
+					ent.seatOccupants[ev.assignedSeat] = ev.claimantPlayerId;
+					ent.tier = OwnershipTier::PromotedActive;
+					if(ev.assignedSeat == 0)
+						ent.ownerPlayerId = ev.claimantPlayerId;
+				}
+			}
+
+			if(ev.granted && ev.claimantPlayerId == localPlayerId_){
+				if(ev.assignedSeat < 4){
+					localVehicleId_ = ev.vehicleId;
+					localVehicleSeat_ = ev.assignedSeat;
+				}else{
+					localVehicleId_ = kInvalidEntityId;
+					localVehicleSeat_ = 7;
+				}
+			}
+			if(ev.granted && ev.ejectedPlayerId == localPlayerId_){
+				localVehicleId_ = kInvalidEntityId;
+				localVehicleSeat_ = 7;
+				pendingEjects_.push_back(ev);
+			}
+			break;
+		}
+		case PacketType::WantedLevelUpdate: {
+			uint8_t sourcePid = kInvalidPlayerId, stars = 0, shared = 0;
+			if(!r.ReadU8(sourcePid) || !r.ReadU8(stars) || !r.ReadU8(shared))
+				return;
+			if(shared != 0 || sourcePid == localPlayerId_)
+				effectiveWantedStars_ = std::min<uint8_t>(6u, stars);
+			break;
+		}
+		case PacketType::WaveStateUpdate: {
+			WaveState ws{};
+			if(!ws.Decode(r)) return;
+			waveState_ = ws;
+			break;
+		}
+		case PacketType::ObjectiveStateUpdate: {
+			ObjectiveStateSnapshot os{};
+			if(!os.Decode(r)) return;
+			objectiveState_ = std::move(os);
+			break;
+		}
+		case PacketType::Ping3dEvent: {
+			Ping3dNotification pn{};
+			if(!r.ReadU8(pn.senderPlayerId) || !r.ReadU8(pn.senderTeamId) || !r.ReadU8(pn.pingKind) ||
+			   !r.ReadF32(pn.worldPos.x) || !r.ReadF32(pn.worldPos.y) || !r.ReadF32(pn.worldPos.z) ||
+			   !r.ReadU32(pn.serverTimeMs))
+				return;
+			if(pendingPings_.size() < 32u)
+				pendingPings_.push_back(pn);
+			break;
+		}
+		case PacketType::VoiceFrame: {
+			VoiceWirePacket vp{};
+			if(!vp.Decode(r)) return;
+			if(pendingVoice_.size() < 64u)
+				pendingVoice_.push_back(std::move(vp));
+			break;
+		}
+		default:
+			break;
+		}
+	}
+}
+
+bool NetClientSession::SendEncrypted(Channel ch, const std::vector<uint8_t> &plain)
+{
+	if(!transport_ || serverPeer_ == kInvalidPeerHandle || !crypto_.IsReady())
+		return false;
+	std::vector<uint8_t> env;
+	if(!crypto_.SealPacket(plain.data(), plain.size(), static_cast<uint8_t>(ch), env))
+		return false;
+	return transport_->Send(serverPeer_, ch, env.data(), env.size());
+}
+
+bool NetClientSession::SendVrRigSnapshot(const NetVrRigSnapshot &snap)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(64);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VrRigSnapshot));
+	snap.Encode(w);
+	return SendEncrypted(Channel::Snapshots, w.Buffer());
+}
+
+bool NetClientSession::SendDamageClaim(const DamageClaim &claim)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(64);
+	w.WriteU8(static_cast<uint8_t>(PacketType::DamageClaimEvent));
+	w.WriteU8(claim.targetPlayerId);
+	w.WriteU32(claim.clientShotServerTimeMs);
+	w.WriteF32(claim.rayOrigin.x);
+	w.WriteF32(claim.rayOrigin.y);
+	w.WriteF32(claim.rayOrigin.z);
+	w.WriteF32(claim.rayDir.x);
+	w.WriteF32(claim.rayDir.y);
+	w.WriteF32(claim.rayDir.z);
+	w.WriteF32(claim.maxRangeMeters);
+	w.WriteU8(claim.weaponType);
+	w.WriteU8(claim.baseDamage);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::RequestEntitySpawn(NetEntityKind kind, uint16_t modelId, const Vec3 &pos,
+                                          OwnershipTier initialTier)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(24);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntitySpawn));
+	w.WriteU8(static_cast<uint8_t>(kind));
+	w.WriteU16(modelId);
+	w.WriteU8(static_cast<uint8_t>(initialTier));
+	w.WriteF32(pos.x);
+	w.WriteF32(pos.y);
+	w.WriteF32(pos.z);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendVehicleSnapshot(const NetVehicleSnapshot &snap)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(40);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleSnapshot));
+	snap.Encode(w);
+	return SendEncrypted(Channel::Snapshots, w.Buffer());
+}
+
+bool NetClientSession::SendAmbientBatch(const std::vector<NetAmbientPedSnapshot> &peds,
+                                        const std::vector<NetVehicleSnapshot> &cruiseCars)
+{
+	if(state_ != State::Connected)
+		return false;
+	if(peds.empty() && cruiseCars.empty())
+		return true;
+
+	// Chunk batches strictly below kMaxSafeMtu - 100 bytes so ENet never fragments unreliable ambient updates.
+	constexpr size_t kMaxPlainChunkBytes = kMaxSafeMtu - 100u;
+	size_t pIdx = 0;
+	size_t vIdx = 0;
+	bool allOk = true;
+	while(pIdx < peds.size() || vIdx < cruiseCars.size()){
+		size_t chunkBytes = 3u; // ptype + pedCount + vehCount
+		size_t pTake = 0;
+		size_t vTake = 0;
+		while(pIdx + pTake < peds.size() && pTake < 255u &&
+		      chunkBytes + kAmbientPedSnapshotWireBytes <= kMaxPlainChunkBytes){
+			chunkBytes += kAmbientPedSnapshotWireBytes;
+			++pTake;
+		}
+		while(vIdx + vTake < cruiseCars.size() && vTake < 255u &&
+		      chunkBytes + kVehicleSnapshotWireBytes <= kMaxPlainChunkBytes){
+			chunkBytes += kVehicleSnapshotWireBytes;
+			++vTake;
+		}
+		ByteWriter w(chunkBytes);
+		w.WriteU8(static_cast<uint8_t>(PacketType::AmbientBatchSnapshot));
+		w.WriteU8(static_cast<uint8_t>(pTake));
+		w.WriteU8(static_cast<uint8_t>(vTake));
+		for(size_t i = 0; i < pTake; ++i) peds[pIdx + i].Encode(w);
+		for(size_t i = 0; i < vTake; ++i) cruiseCars[vIdx + i].Encode(w);
+		if(!SendEncrypted(Channel::AmbientVoice, w.Buffer()))
+			allOk = false;
+		pIdx += pTake;
+		vIdx += vTake;
+	}
+	return allOk;
+}
+
+bool NetClientSession::RequestVehicleSeat(uint16_t vehicleNetId, uint8_t requestedSeat)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimRequest));
+	w.WriteU16(vehicleNetId);
+	w.WriteU8(requestedSeat);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::RequestLeaveVehicleSeat(uint16_t vehicleNetId)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::SeatLeaveRequest));
+	w.WriteU16(vehicleNetId);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::ReportLocalWantedLevel(uint8_t stars)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(4);
+	w.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+	w.WriteU8(std::min<uint8_t>(6u, stars));
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::ReportWaveEnemyKilled(uint16_t entityId)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(4);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
+	w.WriteU16(entityId);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendPing3d(const Vec3 &worldPos, uint8_t pingKind)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(20);
+	w.WriteU8(static_cast<uint8_t>(PacketType::Ping3dEvent));
+	w.WriteU8(pingKind);
+	w.WriteF32(worldPos.x);
+	w.WriteF32(worldPos.y);
+	w.WriteF32(worldPos.z);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
+                                      const uint8_t *encoded, size_t len)
+{
+	if(state_ != State::Connected || mode == VoiceChannelMode::Off ||
+	   encoded == nullptr || len == 0 || len > kMaxVoicePayloadBytes)
+		return false;
+	VoiceWirePacket vp{};
+	vp.speakerPlayerId = localPlayerId_;
+	vp.mode = mode;
+	vp.codec = codec;
+	vp.seq = seq;
+	vp.encoded.assign(encoded, encoded + len);
+	ByteWriter w(256);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VoiceFrame));
+	vp.Encode(w);
+	return SendEncrypted(Channel::AmbientVoice, w.Buffer());
+}
+
+const ManagedNetEntity *NetClientSession::FindEntity(uint16_t entityId) const
+{
+	auto it = knownEntities_.find(entityId);
+	return it != knownEntities_.end() ? &it->second : nullptr;
+}
+
+bool NetClientSession::GetVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const
+{
+	auto it = remoteVehicles_.find(entityId);
+	if(it == remoteVehicles_.end())
+		return false;
+	out = it->second;
+	return true;
+}
+
+bool NetClientSession::GetAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const
+{
+	auto it = remoteAmbientPeds_.find(entityId);
+	if(it == remoteAmbientPeds_.end())
+		return false;
+	out = it->second;
+	return true;
+}
+
+bool NetClientSession::PopPendingEjectEvent(SeatTransitionEvent &out)
+{
+	if(pendingEjects_.empty())
+		return false;
+	out = pendingEjects_.front();
+	pendingEjects_.erase(pendingEjects_.begin());
+	return true;
+}
+
+bool NetClientSession::PopPingEvent(Ping3dNotification &out)
+{
+	if(pendingPings_.empty())
+		return false;
+	out = pendingPings_.front();
+	pendingPings_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopVoicePacket(VoiceWirePacket &out)
+{
+	if(pendingVoice_.empty())
+		return false;
+	out = std::move(pendingVoice_.front());
+	pendingVoice_.pop_front();
+	return true;
+}
+
+TransportStats NetClientSession::GetTransportStats() const
+{
+	return transport_ ? transport_->GetStats() : TransportStats{};
+}
+
+bool NetClientSession::SampleRemoteRig(uint8_t remotePlayerId, uint32_t renderServerTimeMs, NetVrRigSnapshot &out) const
+{
+	auto it = remoteRigs_.find(remotePlayerId);
+	if(it == remoteRigs_.end())
+		return false;
+	return it->second.Sample(renderServerTimeMs, out);
+}
+
+} // namespace lcvr::net

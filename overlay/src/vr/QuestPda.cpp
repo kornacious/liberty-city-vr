@@ -102,6 +102,13 @@ int gLogsSelection = 0;
 std::string gLogsHeader;
 std::vector<QuestPdaUi::RowView> gLogsRows;
 
+// Net (Multiplayer) app state
+int gNetTab = 0; // 0 = LOBBY, 1 = JOIN, 2 = SCORE
+int gNetScroll = 0;
+int gNetSelection = 0;
+std::string gNetHeader;
+std::vector<QuestPdaUi::RowView> gNetRows;
+
 // Interaction & Collision State
 bool gInteracting = false;
 unsigned gInteractingHands = 0;
@@ -608,6 +615,10 @@ void HandlePageCycle(int direction, int settingsTotalRows) {
 		const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 		const int maxScroll = std::max(0, (int)gLogsRows.size() - visCap);
 		gLogsScroll = std::clamp(gLogsScroll + direction * visCap, 0, maxScroll);
+	} else if(gActiveApp == AppNet) {
+		const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
+		const int maxScroll = std::max(0, (int)gNetRows.size() - visCap);
+		gNetScroll = std::clamp(gNetScroll + direction * visCap, 0, maxScroll);
 	} else if(gActiveApp == AppMusic && gMusicTab == 1) {
 		const int maxScroll = std::max(0, (int)QuestPortableAudio::Tracks().size() - Mp3RowsVisible);
 		gMusicMp3Scroll = std::clamp(gMusicMp3Scroll + direction * Mp3RowsVisible, 0, maxScroll);
@@ -665,6 +676,10 @@ void ApplyDragAction(HitTarget::Kind kind, float px, float py, float dx, float d
 			const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 			const int maxScroll = std::max(0, (int)gLogsRows.size() - visCap);
 			gLogsScroll = std::clamp((int)std::round(RatioY(py, AppScrollTrackRect) * (float)maxScroll), 0, maxScroll);
+		} else if(gActiveApp == AppNet) {
+			const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
+			const int maxScroll = std::max(0, (int)gNetRows.size() - visCap);
+			gNetScroll = std::clamp((int)std::round(RatioY(py, AppScrollTrackRect) * (float)maxScroll), 0, maxScroll);
 		} else if(gActiveApp == AppMusic && gMusicTab == 1) {
 			const int maxScroll = std::max(0, (int)QuestPortableAudio::Tracks().size() - Mp3RowsVisible);
 			gMusicMp3Scroll = std::clamp((int)std::round(RatioY(py, Mp3ScrollTrackRect) * (float)maxScroll), 0, maxScroll);
@@ -740,7 +755,7 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 
 	case HitTarget::HomeTile: {
 		static const int kTileApps[HomeTileCount] = {
-			AppGame, AppMap, AppMusic, AppCamera, AppLogs, AppSettings
+			AppGame, AppMap, AppMusic, AppCamera, AppLogs, AppNet, AppSettings
 		};
 		if(hit.index >= 0 && hit.index < HomeTileCount) {
 			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
@@ -774,6 +789,11 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 			gLogsScroll = 0;
 			gLogsSelection = 0;
 			RefreshLogsRows();
+		} else if(gActiveApp == AppNet) {
+			gNetTab = std::clamp(hit.index, 0, NetTabCount - 1);
+			gNetScroll = 0;
+			gNetSelection = 0;
+			RefreshNetRows();
 		}
 		break;
 
@@ -961,6 +981,7 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 		if(gActiveApp == AppGame) gGameScroll = std::max(0, gGameScroll - 3);
 		else if(gActiveApp == AppLogs) gLogsScroll = std::max(0, gLogsScroll - 3);
+		else if(gActiveApp == AppNet) gNetScroll = std::max(0, gNetScroll - 3);
 		else if(gActiveApp == AppMusic && gMusicTab == 1) gMusicMp3Scroll = std::max(0, gMusicMp3Scroll - 3);
 		else gScrollOffset = std::max(0, gScrollOffset - 3);
 		break;
@@ -973,6 +994,10 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 			const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 			const int ms = std::max(0, (int)gLogsRows.size() - visCap);
 			gLogsScroll = std::min(ms, gLogsScroll + 3);
+		} else if(gActiveApp == AppNet) {
+			const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
+			const int ms = std::max(0, (int)gNetRows.size() - visCap);
+			gNetScroll = std::min(ms, gNetScroll + 3);
 		} else if(gActiveApp == AppMusic && gMusicTab == 1) {
 			const int ms = std::max(0, (int)QuestPortableAudio::Tracks().size() - Mp3RowsVisible);
 			gMusicMp3Scroll = std::min(ms, gMusicMp3Scroll + 3);
@@ -1031,6 +1056,14 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 					gModalFocus = 1;
 				}
 			}
+		} else if(gActiveApp == AppNet) {
+			const int headerOffset = !gNetHeader.empty() ? 1 : 0;
+			const int rowIdx = gNetScroll + (hit.index - headerOffset);
+			if(hit.index >= headerOffset && rowIdx >= 0 && rowIdx < (int)gNetRows.size()) {
+				gNetSelection = rowIdx;
+				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+				ActivateNetRow(rowIdx);
+			}
 		} else if(gActiveApp == AppSettings) {
 			const int idx = gScrollOffset + hit.index;
 			if(idx >= 0 && idx < totalRows && sourceIndices[idx] >= 0) {
@@ -1066,6 +1099,7 @@ HitContext BuildCurrentHitContext(int visibleRows, const bool *stepperFlags,
 	if(gActiveApp == AppGame) ctx.subTab = gGameTab;
 	else if(gActiveApp == AppMusic) ctx.subTab = gMusicTab;
 	else if(gActiveApp == AppLogs) ctx.subTab = gLogsTab;
+	else if(gActiveApp == AppNet) ctx.subTab = gNetTab;
 	return ctx;
 }
 
@@ -1327,22 +1361,26 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 
 	if(gActiveApp == AppHome) {
 		if(navPulseX) {
-			const int row = gHomeFocus / 3;
-			const int col = (gHomeFocus % 3 + 3 + dirX) % 3;
-			gHomeFocus = row * 3 + col;
+			if(gHomeFocus < 4) {
+				gHomeFocus = (gHomeFocus + 4 + dirX) % 4;
+			} else {
+				gHomeFocus = 4 + ((gHomeFocus - 4 + 3 + dirX) % 3);
+			}
 			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 			gTextureDirty = true;
 		}
 		if(navPulseY) {
-			const int col = gHomeFocus % 3;
-			const int row = (gHomeFocus / 3 + 2 + dirY) % 2;
-			gHomeFocus = row * 3 + col;
+			if(gHomeFocus < 4) {
+				gHomeFocus = 4 + std::min(2, gHomeFocus);
+			} else {
+				gHomeFocus = std::min(3, gHomeFocus - 4);
+			}
 			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 			gTextureDirty = true;
 		}
 		if(aEdge) {
 			static const int kTileApps[HomeTileCount] = {
-				AppGame, AppMap, AppMusic, AppCamera, AppLogs, AppSettings
+				AppGame, AppMap, AppMusic, AppCamera, AppLogs, AppNet, AppSettings
 			};
 			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 			SwitchApp(kTileApps[std::clamp(gHomeFocus, 0, HomeTileCount - 1)]);
@@ -1517,6 +1555,39 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 			const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 			const int maxScroll = std::max(0, (int)gLogsRows.size() - visCap);
 			gLogsScroll = std::clamp(gLogsScroll + dirY, 0, maxScroll);
+			gTextureDirty = true;
+		}
+		return;
+	}
+
+	if(gActiveApp == AppNet) {
+		if(xEdge || yEdge) {
+			gNetTab = (gNetTab + 1) % NetTabCount;
+			gNetScroll = 0;
+			gNetSelection = 0;
+			RefreshNetRows();
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+			gTextureDirty = true;
+		}
+		if(navPulseY && !gNetRows.empty()) {
+			const int count = (int)gNetRows.size();
+			gNetSelection = (gNetSelection + count + dirY) % count;
+			const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
+			if(gNetSelection < gNetScroll) gNetScroll = gNetSelection;
+			else if(gNetSelection >= gNetScroll + visCap) gNetScroll = gNetSelection - visCap + 1;
+			RefreshNetRows();
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+			gTextureDirty = true;
+		}
+		if(navPulseX && gNetSelection >= 0 && gNetSelection < (int)gNetRows.size()) {
+			if(CycleNetRow(gNetSelection, dirX)) {
+				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+				gTextureDirty = true;
+			}
+		}
+		if(aEdge && gNetSelection >= 0 && gNetSelection < (int)gNetRows.size()) {
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+			ActivateNetRow(gNetSelection);
 			gTextureDirty = true;
 		}
 		return;
@@ -1761,6 +1832,10 @@ void Update(bool blocked) {
 	} else if(gActiveApp == AppLogs) {
 		const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 		visibleRows = std::min((int)gLogsRows.size() - gLogsScroll, visCap);
+	} else if(gActiveApp == AppNet) {
+		const int headerRows = !gNetHeader.empty() ? 1 : 0;
+		const int visCap = AppRowsVisible - headerRows;
+		visibleRows = headerRows + std::min((int)gNetRows.size() - gNetScroll, visCap);
 	} else if(gActiveApp == AppMusic) {
 		if(gMusicTab == 0) visibleRows = QuestPortableAudio::StationCount;
 		else visibleRows = std::min((int)QuestPortableAudio::Tracks().size() - gMusicMp3Scroll, Mp3RowsVisible);

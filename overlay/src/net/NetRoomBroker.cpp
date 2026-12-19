@@ -1,0 +1,675 @@
+#include "NetRoomBroker.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace lcvr::net {
+
+namespace {
+
+#ifdef _WIN32
+using NativeSocket = SOCKET;
+constexpr NativeSocket kBadSocket = INVALID_SOCKET;
+
+bool EnsureBrokerSocketsReady()
+{
+	static bool initialized = []() {
+		WSADATA wsa{};
+		return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+	}();
+	return initialized;
+}
+
+void CloseBrokerSocket(intptr_t s)
+{
+	if(s != static_cast<intptr_t>(kBadSocket))
+		closesocket(static_cast<NativeSocket>(s));
+}
+
+bool SetBrokerNonBlocking(NativeSocket s)
+{
+	u_long mode = 1;
+	return ioctlsocket(s, FIONBIO, &mode) == 0;
+}
+#else
+using NativeSocket = int;
+constexpr NativeSocket kBadSocket = -1;
+
+bool EnsureBrokerSocketsReady() { return true; }
+
+void CloseBrokerSocket(intptr_t s)
+{
+	if(s >= 0)
+		::close(static_cast<int>(s));
+}
+
+bool SetBrokerNonBlocking(NativeSocket s)
+{
+	const int flags = fcntl(s, F_GETFL, 0);
+	if(flags < 0) return false;
+	return fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+#endif
+
+} // namespace
+
+std::string NormalizeRoomCode(const std::string &raw)
+{
+	std::string out;
+	out.reserve(raw.size());
+	for(char ch : raw){
+		const unsigned char uc = static_cast<unsigned char>(ch);
+		if(std::isalnum(uc) || ch == '-')
+			out.push_back(static_cast<char>(std::toupper(uc)));
+	}
+	if(out.size() == 4 && out.find('-') == std::string::npos)
+		out = "LC-" + out;
+	if(out.size() > 16)
+		out.resize(16);
+	return out;
+}
+
+// ===========================================================================
+// NetRoomBroker
+// ===========================================================================
+
+NetRoomBroker::NetRoomBroker() = default;
+NetRoomBroker::~NetRoomBroker() { Stop(); }
+
+bool NetRoomBroker::Start(uint16_t port)
+{
+	Stop();
+	if(!EnsureBrokerSocketsReady())
+		return false;
+
+	NativeSocket s = ::socket(AF_INET, SOCK_DGRAM, 0);
+	if(s == kBadSocket)
+		return false;
+
+	int reuse = 1;
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse));
+
+	sockaddr_in addr{};
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_ANY);
+	addr.sin_port = htons(port);
+
+	if(::bind(s, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0){
+		CloseBrokerSocket(static_cast<intptr_t>(s));
+		return false;
+	}
+	if(!SetBrokerNonBlocking(s)){
+		CloseBrokerSocket(static_cast<intptr_t>(s));
+		return false;
+	}
+
+	sockaddr_in bound{};
+	socklen_t boundLen = sizeof(bound);
+	if(::getsockname(s, reinterpret_cast<sockaddr *>(&bound), &boundLen) == 0)
+		boundPort_ = ntohs(bound.sin_port);
+	else
+		boundPort_ = port;
+
+	sock_ = static_cast<intptr_t>(s);
+	socketValid_ = true;
+	return true;
+}
+
+void NetRoomBroker::Stop()
+{
+	if(socketValid_){
+		CloseBrokerSocket(sock_);
+		sock_ = -1;
+		socketValid_ = false;
+		boundPort_ = 0;
+	}
+	rooms_.clear();
+}
+
+void NetRoomBroker::SendTo(uint32_t ipNet, uint16_t portNet, const uint8_t *data, size_t len)
+{
+	if(!socketValid_ || data == nullptr || len == 0)
+		return;
+	sockaddr_in dst{};
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = ipNet;
+	dst.sin_port = portNet;
+	::sendto(
+		static_cast<NativeSocket>(sock_),
+		reinterpret_cast<const char *>(data),
+		static_cast<int>(len),
+		0,
+		reinterpret_cast<const sockaddr *>(&dst),
+		sizeof(dst));
+}
+
+int NetRoomBroker::Poll(uint32_t nowMs)
+{
+	if(!socketValid_)
+		return 0;
+
+	int handled = 0;
+	uint8_t buf[1500]{};
+	for(int i = 0; i < 64; ++i){
+		sockaddr_in from{};
+		socklen_t fromLen = sizeof(from);
+		const auto n = ::recvfrom(
+			static_cast<NativeSocket>(sock_),
+			reinterpret_cast<char *>(buf),
+			static_cast<int>(sizeof(buf)),
+			0,
+			reinterpret_cast<sockaddr *>(&from),
+			&fromLen);
+		if(n <= 0)
+			break;
+
+		char ipBuf[INET_ADDRSTRLEN]{};
+		if(::inet_ntop(AF_INET, &from.sin_addr, ipBuf, sizeof(ipBuf)) == nullptr)
+			continue;
+
+		HandlePacket(buf, static_cast<size_t>(n),
+		             from.sin_addr.s_addr, from.sin_port,
+		             std::string(ipBuf), ntohs(from.sin_port), nowMs);
+		++handled;
+	}
+
+	PruneExpired(nowMs);
+	return handled;
+}
+
+void NetRoomBroker::PruneExpired(uint32_t nowMs)
+{
+	for(auto it = rooms_.begin(); it != rooms_.end(); ){
+		if(nowMs >= it->second.lastRefreshMs && (nowMs - it->second.lastRefreshMs) > kRoomTtlMs){
+			it = rooms_.erase(it);
+			continue;
+		}
+		auto &clients = it->second.relayClients;
+		for(auto cit = clients.begin(); cit != clients.end(); ){
+			if(nowMs >= cit->second.lastSeenMs && (nowMs - cit->second.lastSeenMs) > kRelayClientIdleMs)
+				cit = clients.erase(cit);
+			else
+				++cit;
+		}
+		++it;
+	}
+}
+
+void NetRoomBroker::HandlePacket(const uint8_t *buf, size_t len, uint32_t fromIpNet, uint16_t fromPortNet,
+                                 const std::string &fromIpStr, uint16_t fromPortHost, uint32_t nowMs)
+{
+	ByteReader r(buf, len);
+	uint32_t magic = 0;
+	uint8_t ptypeRaw = 0;
+	if(!r.ReadU32(magic) || magic != kProtocolMagic || !r.ReadU8(ptypeRaw))
+		return;
+
+	switch(static_cast<PacketType>(ptypeRaw)){
+	case PacketType::RoomStunBindingRequest: {
+		uint64_t txnId = 0;
+		if(!r.ReadU64(txnId)) return;
+		ByteWriter reply(48);
+		reply.WriteU32(kProtocolMagic);
+		reply.WriteU8(static_cast<uint8_t>(PacketType::RoomStunBindingResponse));
+		reply.WriteU64(txnId);
+		reply.WriteString(fromIpStr, 40);
+		reply.WriteU16(fromPortHost);
+		SendTo(fromIpNet, fromPortNet, reply.Buffer().data(), reply.Size());
+		break;
+	}
+	case PacketType::RoomRegisterRequest: {
+		std::string rawCode, serverName;
+		std::array<uint8_t, 16> hostToken{};
+		uint16_t localGamePort = 0;
+		uint8_t tierRaw = 0, modeRaw = 0, arenaRaw = 0, activePlayers = 0, maxPlayers = 0;
+		if(!r.ReadString(rawCode, 16) || !r.ReadBytes(hostToken.data(), hostToken.size()) ||
+		   !r.ReadU16(localGamePort) || !r.ReadU8(tierRaw) || !r.ReadU8(modeRaw) ||
+		   !r.ReadU8(arenaRaw) || !r.ReadU8(activePlayers) || !r.ReadU8(maxPlayers) ||
+		   !r.ReadString(serverName, 40))
+			return;
+
+		const std::string code = NormalizeRoomCode(rawCode);
+		bool accepted = false;
+		if(!code.empty()){
+			auto it = rooms_.find(code);
+			if(it == rooms_.end()){
+				if(rooms_.size() < 256u){
+					RoomEntry e{};
+					e.roomCode = code;
+					e.hostToken = hostToken;
+					e.hostEndpoint = { fromIpNet, fromPortNet };
+					e.hostPublicIp = fromIpStr;
+					e.hostPublicPort = fromPortHost;
+					e.hostLocalGamePort = localGamePort;
+					e.hostTier = static_cast<HostTier>(tierRaw);
+					e.mode = static_cast<GameModeId>(modeRaw);
+					e.arena = static_cast<ArenaMapId>(arenaRaw);
+					e.activePlayers = activePlayers;
+					e.maxPlayers = maxPlayers;
+					e.serverName = serverName;
+					e.lastRefreshMs = nowMs;
+					e.relayWindowStartMs = nowMs;
+					rooms_[code] = std::move(e);
+					accepted = true;
+				}
+			}else if(it->second.hostToken == hostToken){
+				RoomEntry &e = it->second;
+				e.hostEndpoint = { fromIpNet, fromPortNet };
+				e.hostPublicIp = fromIpStr;
+				e.hostPublicPort = fromPortHost;
+				e.hostLocalGamePort = localGamePort;
+				e.hostTier = static_cast<HostTier>(tierRaw);
+				e.mode = static_cast<GameModeId>(modeRaw);
+				e.arena = static_cast<ArenaMapId>(arenaRaw);
+				e.activePlayers = activePlayers;
+				e.maxPlayers = maxPlayers;
+				e.serverName = serverName;
+				e.lastRefreshMs = nowMs;
+				accepted = true;
+			}
+		}
+
+		ByteWriter ack(64);
+		ack.WriteU32(kProtocolMagic);
+		ack.WriteU8(static_cast<uint8_t>(PacketType::RoomRegisterAck));
+		ack.WriteU8(accepted ? 1u : 0u);
+		ack.WriteString(code, 16);
+		ack.WriteString(fromIpStr, 40);
+		ack.WriteU16(fromPortHost);
+		SendTo(fromIpNet, fromPortNet, ack.Buffer().data(), ack.Size());
+		break;
+	}
+	case PacketType::RoomLookupRequest: {
+		std::string rawCode;
+		uint16_t clientLocalPort = 0;
+		if(!r.ReadString(rawCode, 16) || !r.ReadU16(clientLocalPort))
+			return;
+		(void)clientLocalPort;
+
+		const std::string code = NormalizeRoomCode(rawCode);
+		auto it = rooms_.find(code);
+		const bool found = (it != rooms_.end());
+
+		ByteWriter resp(128);
+		resp.WriteU32(kProtocolMagic);
+		resp.WriteU8(static_cast<uint8_t>(PacketType::RoomLookupResponse));
+		resp.WriteU8(found ? 1u : 0u);
+		resp.WriteString(code, 16);
+		if(found){
+			const RoomEntry &e = it->second;
+			resp.WriteString(e.hostPublicIp, 40);
+			resp.WriteU16(e.hostPublicPort);
+			resp.WriteU16(e.hostLocalGamePort);
+			resp.WriteU16(boundPort_);
+			resp.WriteU8(static_cast<uint8_t>(e.hostTier));
+			resp.WriteU8(static_cast<uint8_t>(e.mode));
+			resp.WriteU8(static_cast<uint8_t>(e.arena));
+			resp.WriteU8(e.activePlayers);
+			resp.WriteU8(e.maxPlayers);
+			resp.WriteString(e.serverName, 40);
+
+			// Notify host of client's reflexive endpoint to assist NAT hole-punching.
+			ByteWriter punch(64);
+			punch.WriteU32(kProtocolMagic);
+			punch.WriteU8(static_cast<uint8_t>(PacketType::RoomPunchHint));
+			punch.WriteString(code, 16);
+			punch.WriteString(fromIpStr, 40);
+			punch.WriteU16(fromPortHost);
+			SendTo(e.hostEndpoint.ipv4NetOrder, e.hostEndpoint.portNetOrder,
+			       punch.Buffer().data(), punch.Size());
+		}
+		SendTo(fromIpNet, fromPortNet, resp.Buffer().data(), resp.Size());
+		break;
+	}
+	case PacketType::RoomRelayFrame: {
+		std::string rawCode;
+		uint8_t toHost = 0;
+		uint64_t clientSlotToken = 0;
+		uint16_t payloadLen = 0;
+		if(!r.ReadString(rawCode, 16) || !r.ReadU8(toHost) ||
+		   !r.ReadU64(clientSlotToken) || !r.ReadU16(payloadLen))
+			return;
+		if(payloadLen == 0 || payloadLen > kMaxSafeMtu || r.Remaining() < payloadLen)
+			return;
+
+		const std::string code = NormalizeRoomCode(rawCode);
+		auto it = rooms_.find(code);
+		if(it == rooms_.end())
+			return;
+		RoomEntry &room = it->second;
+
+		if(nowMs >= room.relayWindowStartMs + 1000u){
+			room.relayWindowStartMs = nowMs;
+			room.relayBytesThisSec = 0;
+		}
+		if(room.relayBytesThisSec + payloadLen > kMaxRelayBytesPerSecPerRoom)
+			return;
+		room.relayBytesThisSec += payloadLen;
+
+		std::vector<uint8_t> payload(payloadLen);
+		if(!r.ReadBytes(payload.data(), payloadLen))
+			return;
+
+		ByteWriter fwd(32 + payloadLen);
+		fwd.WriteU32(kProtocolMagic);
+		fwd.WriteU8(static_cast<uint8_t>(PacketType::RoomRelayFrame));
+		fwd.WriteString(code, 16);
+
+		if(toHost != 0){
+			// Client -> Host zero-trust encrypted relay
+			auto cit = room.relayClients.find(clientSlotToken);
+			if(cit == room.relayClients.end() && room.relayClients.size() >= kMaxRelayClientsPerRoom)
+				return;
+			room.relayClients[clientSlotToken] = { { fromIpNet, fromPortNet }, nowMs };
+			fwd.WriteU8(0u); // fromHost = false (client -> host)
+			fwd.WriteU64(clientSlotToken);
+			fwd.WriteU16(payloadLen);
+			fwd.WriteBytes(payload.data(), payloadLen);
+			SendTo(room.hostEndpoint.ipv4NetOrder, room.hostEndpoint.portNetOrder,
+			       fwd.Buffer().data(), fwd.Size());
+		}else{
+			// Host -> Client relay (verify packet came from registered host endpoint)
+			if(!(room.hostEndpoint == EndpointKey{ fromIpNet, fromPortNet }))
+				return;
+			auto cit = room.relayClients.find(clientSlotToken);
+			if(cit == room.relayClients.end())
+				return;
+			cit->second.lastSeenMs = nowMs;
+			fwd.WriteU8(1u); // fromHost = true (host -> client)
+			fwd.WriteU64(clientSlotToken);
+			fwd.WriteU16(payloadLen);
+			fwd.WriteBytes(payload.data(), payloadLen);
+			SendTo(cit->second.endpoint.ipv4NetOrder, cit->second.endpoint.portNetOrder,
+			       fwd.Buffer().data(), fwd.Size());
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+// ===========================================================================
+// NetRoomBrokerClient
+// ===========================================================================
+
+NetRoomBrokerClient::NetRoomBrokerClient() = default;
+NetRoomBrokerClient::~NetRoomBrokerClient() { Stop(); }
+
+bool NetRoomBrokerClient::Start(uint16_t localPort)
+{
+	Stop();
+	if(!EnsureBrokerSocketsReady())
+		return false;
+
+	NativeSocket s = ::socket(AF_INET, SOCK_DGRAM, 0);
+	if(s == kBadSocket)
+		return false;
+
+	sockaddr_in local{};
+	local.sin_family = AF_INET;
+	local.sin_addr.s_addr = htonl(INADDR_ANY);
+	local.sin_port = htons(localPort);
+	if(::bind(s, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) != 0){
+		CloseBrokerSocket(static_cast<intptr_t>(s));
+		return false;
+	}
+	if(!SetBrokerNonBlocking(s)){
+		CloseBrokerSocket(static_cast<intptr_t>(s));
+		return false;
+	}
+
+	sockaddr_in bound{};
+	socklen_t boundLen = sizeof(bound);
+	if(::getsockname(s, reinterpret_cast<sockaddr *>(&bound), &boundLen) == 0)
+		boundPort_ = ntohs(bound.sin_port);
+	else
+		boundPort_ = localPort;
+
+	sock_ = static_cast<intptr_t>(s);
+	socketValid_ = true;
+	return true;
+}
+
+void NetRoomBrokerClient::Stop()
+{
+	if(socketValid_){
+		CloseBrokerSocket(sock_);
+		sock_ = -1;
+		socketValid_ = false;
+		boundPort_ = 0;
+	}
+	lastStun_ = StunReflexiveEndpoint{};
+	lastRegisterAccepted_ = false;
+	lastLookup_ = RoomLookupInfo{};
+	punchHints_.clear();
+	relayedFrames_.clear();
+}
+
+bool NetRoomBrokerClient::SendPacket(const std::string &ip, uint16_t port, const std::vector<uint8_t> &buf)
+{
+	if(!socketValid_ || buf.empty())
+		return false;
+	sockaddr_in dst{};
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(port);
+	if(::inet_pton(AF_INET, ip.c_str(), &dst.sin_addr) != 1)
+		return false;
+	const auto sent = ::sendto(
+		static_cast<NativeSocket>(sock_),
+		reinterpret_cast<const char *>(buf.data()),
+		static_cast<int>(buf.size()),
+		0,
+		reinterpret_cast<const sockaddr *>(&dst),
+		sizeof(dst));
+	return sent == static_cast<decltype(sent)>(buf.size());
+}
+
+bool NetRoomBrokerClient::SendStunProbe(const std::string &brokerIp, uint16_t brokerPort, uint64_t txnId)
+{
+	ByteWriter w(24);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::RoomStunBindingRequest));
+	w.WriteU64(txnId);
+	return SendPacket(brokerIp, brokerPort, w.Buffer());
+}
+
+bool NetRoomBrokerClient::SendRegister(const std::string &brokerIp, uint16_t brokerPort,
+                                       const LanDiscoveryBeacon &beacon,
+                                       const std::array<uint8_t, 16> &hostToken)
+{
+	ByteWriter w(128);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::RoomRegisterRequest));
+	w.WriteString(NormalizeRoomCode(beacon.roomCode), 16);
+	w.WriteBytes(hostToken.data(), hostToken.size());
+	w.WriteU16(beacon.gamePort);
+	w.WriteU8(static_cast<uint8_t>(beacon.hostTier));
+	w.WriteU8(static_cast<uint8_t>(beacon.mode));
+	w.WriteU8(static_cast<uint8_t>(beacon.arena));
+	w.WriteU8(beacon.activePlayers);
+	w.WriteU8(beacon.maxPlayers);
+	w.WriteString(beacon.serverName, 40);
+	return SendPacket(brokerIp, brokerPort, w.Buffer());
+}
+
+bool NetRoomBrokerClient::SendLookup(const std::string &brokerIp, uint16_t brokerPort,
+                                     const std::string &roomCode, uint16_t clientLocalPort)
+{
+	ByteWriter w(32);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::RoomLookupRequest));
+	w.WriteString(NormalizeRoomCode(roomCode), 16);
+	w.WriteU16(clientLocalPort);
+	return SendPacket(brokerIp, brokerPort, w.Buffer());
+}
+
+bool NetRoomBrokerClient::SendRelayToHost(const std::string &brokerIp, uint16_t brokerPort,
+                                          const std::string &roomCode, uint64_t clientSlotToken,
+                                          const uint8_t *data, size_t len)
+{
+	if(data == nullptr || len == 0 || len > kMaxSafeMtu)
+		return false;
+	ByteWriter w(32 + len);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::RoomRelayFrame));
+	w.WriteString(NormalizeRoomCode(roomCode), 16);
+	w.WriteU8(1u); // toHost
+	w.WriteU64(clientSlotToken);
+	w.WriteU16(static_cast<uint16_t>(len));
+	w.WriteBytes(data, len);
+	return SendPacket(brokerIp, brokerPort, w.Buffer());
+}
+
+bool NetRoomBrokerClient::SendRelayToClient(const std::string &brokerIp, uint16_t brokerPort,
+                                            const std::string &roomCode, uint64_t clientSlotToken,
+                                            const uint8_t *data, size_t len)
+{
+	if(data == nullptr || len == 0 || len > kMaxSafeMtu)
+		return false;
+	ByteWriter w(32 + len);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::RoomRelayFrame));
+	w.WriteString(NormalizeRoomCode(roomCode), 16);
+	w.WriteU8(0u); // toClient
+	w.WriteU64(clientSlotToken);
+	w.WriteU16(static_cast<uint16_t>(len));
+	w.WriteBytes(data, len);
+	return SendPacket(brokerIp, brokerPort, w.Buffer());
+}
+
+int NetRoomBrokerClient::Poll(uint32_t /*nowMs*/)
+{
+	if(!socketValid_)
+		return 0;
+
+	int received = 0;
+	uint8_t buf[1500]{};
+	for(int i = 0; i < 64; ++i){
+		sockaddr_in from{};
+		socklen_t fromLen = sizeof(from);
+		const auto n = ::recvfrom(
+			static_cast<NativeSocket>(sock_),
+			reinterpret_cast<char *>(buf),
+			static_cast<int>(sizeof(buf)),
+			0,
+			reinterpret_cast<sockaddr *>(&from),
+			&fromLen);
+		if(n <= 0)
+			break;
+
+		ByteReader r(buf, static_cast<size_t>(n));
+		uint32_t magic = 0;
+		uint8_t ptypeRaw = 0;
+		if(!r.ReadU32(magic) || magic != kProtocolMagic || !r.ReadU8(ptypeRaw))
+			continue;
+
+		switch(static_cast<PacketType>(ptypeRaw)){
+		case PacketType::RoomStunBindingResponse: {
+			StunReflexiveEndpoint ep{};
+			if(r.ReadU64(ep.txnId) && r.ReadString(ep.publicIp, 40) && r.ReadU16(ep.publicPort)){
+				ep.valid = true;
+				lastStun_ = std::move(ep);
+			}
+			break;
+		}
+		case PacketType::RoomRegisterAck: {
+			uint8_t acc = 0;
+			std::string code, pubIp;
+			uint16_t pubPort = 0;
+			if(r.ReadU8(acc) && r.ReadString(code, 16) && r.ReadString(pubIp, 40) && r.ReadU16(pubPort)){
+				lastRegisterAccepted_ = (acc != 0);
+				if(lastRegisterAccepted_){
+					lastStun_.valid = true;
+					lastStun_.publicIp = pubIp;
+					lastStun_.publicPort = pubPort;
+				}
+			}
+			break;
+		}
+		case PacketType::RoomLookupResponse: {
+			RoomLookupInfo info{};
+			uint8_t foundRaw = 0;
+			if(!r.ReadU8(foundRaw) || !r.ReadString(info.roomCode, 16))
+				break;
+			info.received = true;
+			info.found = (foundRaw != 0);
+			if(info.found){
+				uint8_t tierRaw = 0, modeRaw = 0, arenaRaw = 0;
+				if(!r.ReadString(info.hostPublicIp, 40) || !r.ReadU16(info.hostPublicPort) ||
+				   !r.ReadU16(info.hostLocalGamePort) || !r.ReadU16(info.relayPort) ||
+				   !r.ReadU8(tierRaw) || !r.ReadU8(modeRaw) || !r.ReadU8(arenaRaw) ||
+				   !r.ReadU8(info.activePlayers) || !r.ReadU8(info.maxPlayers) ||
+				   !r.ReadString(info.serverName, 40))
+					break;
+				info.hostTier = static_cast<HostTier>(tierRaw);
+				info.mode = static_cast<GameModeId>(modeRaw);
+				info.arena = static_cast<ArenaMapId>(arenaRaw);
+			}
+			lastLookup_ = std::move(info);
+			break;
+		}
+		case PacketType::RoomPunchHint: {
+			RoomPunchHintInfo hint{};
+			if(r.ReadString(hint.roomCode, 16) && r.ReadString(hint.clientPublicIp, 40) &&
+			   r.ReadU16(hint.clientPublicPort)){
+				if(punchHints_.size() < 32u)
+					punchHints_.push_back(std::move(hint));
+			}
+			break;
+		}
+		case PacketType::RoomRelayFrame: {
+			RelayedDatagram d{};
+			uint8_t fromHostRaw = 0;
+			uint16_t payloadLen = 0;
+			if(!r.ReadString(d.roomCode, 16) || !r.ReadU8(fromHostRaw) ||
+			   !r.ReadU64(d.clientSlotToken) || !r.ReadU16(payloadLen))
+				break;
+			if(payloadLen == 0 || payloadLen > kMaxSafeMtu || r.Remaining() < payloadLen)
+				break;
+			d.fromHost = (fromHostRaw != 0);
+			d.payload.resize(payloadLen);
+			if(r.ReadBytes(d.payload.data(), payloadLen) && relayedFrames_.size() < 64u)
+				relayedFrames_.push_back(std::move(d));
+			break;
+		}
+		default:
+			break;
+		}
+		++received;
+	}
+	return received;
+}
+
+bool NetRoomBrokerClient::PopPunchHint(RoomPunchHintInfo &out)
+{
+	if(punchHints_.empty())
+		return false;
+	out = std::move(punchHints_.front());
+	punchHints_.pop_front();
+	return true;
+}
+
+bool NetRoomBrokerClient::PopRelayedFrame(RelayedDatagram &out)
+{
+	if(relayedFrames_.empty())
+		return false;
+	out = std::move(relayedFrames_.front());
+	relayedFrames_.pop_front();
+	return true;
+}
+
+} // namespace lcvr::net

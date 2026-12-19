@@ -1,0 +1,487 @@
+#include "NetCoordinator.h"
+#include "NetObjectiveModes.h"
+#include "NetRoomBroker.h"
+#include "NetScriptHash.h"
+#include "NetVoiceChat.h"
+#include "NetVoiceSpatializer.h"
+
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+using namespace lcvr::net;
+
+namespace {
+
+void TestObjectiveModesAllSix()
+{
+	// 1. FEN_TY4: Stash the Cash
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::FenTy4_StashTheCash, ArenaMapId::RedLight);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 cash0 = ctrl.State().cashPositions[0];
+		const Vec3 cash1 = ctrl.State().cashPositions[1];
+		const Vec3 stash = ctrl.State().stashZonePos;
+
+		// Player 0 picks up briefcase 0 ($500)
+		assert(ctrl.Step(100, { { 0, 0, cash0, true, false } }, awards));
+		assert(ctrl.State().playerCarriedCash[0] == 500u);
+		assert((ctrl.State().activeCashMask & 1u) == 0u);
+
+		// Player 0 killed -> drops briefcase near death pos, loses carried cash
+		assert(ctrl.OnPlayerKilled(0, 1, { cash0.x + 10.0f, cash0.y, 15.0f }, 200, awards));
+		assert(ctrl.State().playerCarriedCash[0] == 0u);
+		assert((ctrl.State().activeCashMask & 1u) != 0u);
+
+		// Player 1 grabs briefcase 1 and banks at stash zone
+		assert(ctrl.Step(300, { { 1, 1, cash1, true, false } }, awards));
+		assert(ctrl.State().playerCarriedCash[1] == 500u);
+		assert(ctrl.Step(400, { { 1, 1, stash, true, false } }, awards));
+		assert(ctrl.State().playerCarriedCash[1] == 0u);
+		assert(ctrl.State().playerBankedCash[1] == 500u);
+		assert(awards.size() == 1 && awards[0].playerId == 1 && awards[0].points == 500u);
+
+		// Wire round-trip check
+		ByteWriter w;
+		ctrl.State().Encode(w);
+		ObjectiveStateSnapshot decoded{};
+		ByteReader r(w.Buffer().data(), w.Size());
+		assert(decoded.Decode(r));
+		assert(decoded.mode == GameModeId::FenTy4_StashTheCash);
+		assert(decoded.playerBankedCash[1] == 500u);
+	}
+
+	// 2. FEN_TY5: Capture the Flag
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::FenTy5_CaptureTheFlag, ArenaMapId::Chinatown);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 redBase = ctrl.State().basePos[0];
+		const Vec3 bluBase = ctrl.State().basePos[1];
+
+		// Team 0 (Red, player 0) steals Blue flag
+		assert(ctrl.Step(100, { { 0, 0, bluBase, true, false }, { 1, 1, { bluBase.x + 30.0f, bluBase.y, 15.0f }, true, false } }, awards));
+		assert(ctrl.State().flagStatus[1] == CtfFlagStatus::Carried);
+		assert(ctrl.State().carrierPlayerId[1] == 0);
+
+		// Blue kills carrier -> flag drops, Blue touch-returns it
+		const Vec3 dropSpot{ redBase.x + 25.0f, redBase.y, 15.0f };
+		assert(ctrl.OnPlayerKilled(0, 1, dropSpot, 200, awards));
+		assert(ctrl.State().flagStatus[1] == CtfFlagStatus::Dropped);
+		const Vec3 droppedFlagPos = ctrl.State().flagPos[1];
+		assert(ctrl.Step(300, { { 1, 1, droppedFlagPos, true, false } }, awards));
+		assert(ctrl.State().flagStatus[1] == CtfFlagStatus::AtBase);
+		assert(awards.size() == 1 && awards[0].points == 50u);
+
+		// Red steals Blue flag again and captures at Red base (3 captures -> win)
+		for(int cap = 1; cap <= 3; ++cap){
+			const uint32_t t = static_cast<uint32_t>(cap * 1000);
+			assert(ctrl.Step(t, { { 0, 0, bluBase, true, false } }, awards));
+			assert(ctrl.State().flagStatus[1] == CtfFlagStatus::Carried);
+			assert(ctrl.Step(t + 200u, { { 0, 0, redBase, true, false } }, awards));
+			assert(ctrl.State().teamCaptures[0] == static_cast<uint8_t>(cap));
+		}
+		assert(ctrl.State().roundEnded);
+		assert(ctrl.State().winnerIdOrTeam == 0u);
+	}
+
+	// 3. FEN_TY6: Rat Race
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::FenTy6_RatRace, ArenaMapId::TheTower);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 ratStart = ctrl.State().ratPos;
+
+		assert(ctrl.Step(1000, { { 2, 2, ratStart, true, false } }, awards));
+		assert(ctrl.State().ratCarrierPlayerId == 2);
+
+		// Hold for 10 seconds -> 100 pts -> win
+		for(int sec = 1; sec <= 10; ++sec){
+			assert(ctrl.Step(static_cast<uint32_t>(1000 + sec * 1000), { { 2, 2, { ratStart.x + float(sec), ratStart.y, 15.0f }, true, false } }, awards));
+		}
+		assert(ctrl.State().roundEnded);
+		assert(ctrl.State().winnerIdOrTeam == 2u);
+	}
+
+	// 4. FEN_TY7: Domination
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::FenTy7_Domination, ArenaMapId::IndustrialPark);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 zoneA = ctrl.State().domZonePos[0];
+
+		// Contested by both teams -> stays neutral
+		ctrl.Step(100, { { 0, 0, zoneA, true, false }, { 1, 1, zoneA, true, false } }, awards);
+		assert(ctrl.State().domProgress[0] == 0);
+		assert(ctrl.State().domOwnerTeam[0] == 0xFFu);
+
+		// Uncontested Team 0 captures Zone A over 4 s
+		for(uint32_t t = 500; t <= 4500; t += 400)
+			ctrl.Step(t, { { 0, 0, zoneA, true, false } }, awards);
+		assert(ctrl.State().domOwnerTeam[0] == 0u);
+
+		// Periodic 1-second tick awards points to Team 0
+		ctrl.Step(5600, { { 0, 0, zoneA, true, false } }, awards);
+		assert(ctrl.State().domTeamScore[0] >= 5u);
+	}
+
+	// 5. GtaRace
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::GtaRace, ArenaMapId::Staunton);
+		std::vector<ObjectiveScoreAward> awards;
+		const auto cps = ctrl.State().checkpoints;
+		const uint8_t n = ctrl.State().checkpointCount;
+		assert(n == 6);
+
+		// Trying to skip straight to CP 2 does NOT advance CP 0
+		ctrl.Step(100, { { 0, 0, cps[2], true, true } }, awards);
+		assert(awards.empty());
+
+		// Drive cleanly through 2 full laps -> wins race
+		uint32_t t = 200;
+		for(int lap = 0; lap < 2; ++lap){
+			for(uint8_t i = 0; i < n; ++i){
+				t += 200;
+				assert(ctrl.Step(t, { { 0, 0, cps[i], true, true } }, awards));
+				assert(!awards.empty());
+			}
+		}
+		assert(ctrl.State().roundEnded);
+		assert(ctrl.State().winnerIdOrTeam == 0u);
+	}
+
+	// 6. Cops 'n' Crooks
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::CopsAndCrooks, ArenaMapId::TheDocks);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 getaway = ctrl.State().getawayPos;
+
+		// Assigns lowest Team 0 player as Boss
+		assert(ctrl.Step(100, { { 0, 0, { 0.0f, 0.0f, 15.0f }, true, true }, { 1, 1, { 50.0f, 0.0f, 15.0f }, true, true } }, awards));
+		assert(ctrl.State().bossPlayerId == 0u);
+
+		// Boss reaches getaway -> Crooks win
+		assert(ctrl.Step(200, { { 0, 0, getaway, true, true }, { 1, 1, { 50.0f, 0.0f, 15.0f }, true, true } }, awards));
+		assert(ctrl.State().roundEnded && ctrl.State().winnerIdOrTeam == 0u);
+
+		// Post-round intermission (8 s) advances to Round 2
+		assert(ctrl.Step(8300, { { 0, 0, { 0.0f, 0.0f, 15.0f }, true, true } }, awards));
+		assert(!ctrl.State().roundEnded && ctrl.State().roundNumber == 2u);
+
+		// Round 2: Cop kills Boss -> Cops win
+		ctrl.Step(8400, { { 0, 0, { 0.0f, 0.0f, 15.0f }, true, true }, { 1, 1, { 20.0f, 0.0f, 15.0f }, true, true } }, awards);
+		assert(ctrl.OnPlayerKilled(0, 1, { 0.0f, 0.0f, 15.0f }, 8500, awards));
+		assert(ctrl.State().roundEnded && ctrl.State().winnerIdOrTeam == 1u);
+		assert(awards.size() == 1 && awards[0].playerId == 1u && awards[0].points == 300u);
+	}
+
+	std::printf("  [PASS] All 6 Phase 3 objective modes (FEN_TY4..7, GtaRace, CopsAndCrooks)\n");
+}
+
+void TestVoiceCodecVadJitterAndHrtfSpatializer()
+{
+	// 1. IMA ADPCM 20 ms round-trip fidelity (440 Hz tone, SNR > 24 dB)
+	int16_t pcmIn[kVoiceFrameSamples]{};
+	int16_t silence[kVoiceFrameSamples]{};
+	for(size_t i = 0; i < kVoiceFrameSamples; ++i){
+		pcmIn[i] = static_cast<int16_t>(12000.0 * std::sin(2.0 * 3.14159265 * 440.0 * double(i) / double(kVoiceSampleRateHz)));
+	}
+	std::vector<uint8_t> encoded;
+	ImaAdpcmCodec::Encode20ms(pcmIn, encoded);
+	assert(encoded.size() == kVoiceAdpcmPayloadBytes);
+
+	int16_t pcmOut[kVoiceFrameSamples]{};
+	assert(ImaAdpcmCodec::Decode20ms(encoded.data(), encoded.size(), pcmOut));
+
+	double sigEnergy = 0.0, errEnergy = 0.0;
+	for(size_t i = 0; i < kVoiceFrameSamples; ++i){
+		const double s = double(pcmIn[i]);
+		const double e = double(pcmIn[i] - pcmOut[i]);
+		sigEnergy += s * s;
+		errEnergy += e * e;
+	}
+	const double snrDb = 10.0 * std::log10(sigEnergy / std::max(1.0, errEnergy));
+	assert(snrDb > 24.0);
+
+	// 2. VAD detects speech and suppresses pure silence after hangover
+	VoiceActivityDetector vad(220.0f, 2);
+	assert(!vad.ProcessFrame(silence));
+	assert(vad.ProcessFrame(pcmIn));
+	assert(vad.ProcessFrame(silence)); // hangover 1
+	assert(vad.ProcessFrame(silence)); // hangover 2
+	assert(!vad.ProcessFrame(silence)); // muted again
+
+	// 3. QuestHrtf binaural 3D spatialization: speaker on LEFT yields stronger LEFT ear energy,
+	//    speaker on RIGHT yields stronger RIGHT ear energy, and speaker >38 m away is silent.
+	auto measureEarRatio = [&](const Vec3 &speakerPos) -> std::pair<double, double> {
+		SpeakerSpatialStream stream;
+		for(uint16_t seq = 0; seq < 4; ++seq){
+			VoiceWirePacket pkt{};
+			pkt.speakerPlayerId = 1;
+			pkt.mode = VoiceChannelMode::Proximity3D;
+			pkt.codec = VoiceCodecId::ImaAdpcm16k;
+			pkt.seq = seq;
+			pkt.encoded = encoded;
+			assert(stream.PushPacket(pkt));
+		}
+		std::vector<float> stereo(SpeakerSpatialStream::kFrame48kSamples * 2u, 0.0f);
+		double leftE = 0.0, rightE = 0.0;
+		const Vec3 headPos{ 0.0f, 0.0f, 1.7f };
+		const Vec3 right{ 1.0f, 0.0f, 0.0f };
+		const Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+		const Vec3 up{ 0.0f, 0.0f, 1.0f };
+		for(int f = 0; f < 3; ++f){
+			std::fill(stereo.begin(), stereo.end(), 0.0f);
+			stream.Mix20ms48kStereo(headPos, right, fwd, up, speakerPos, VoiceChannelMode::Proximity3D, stereo.data());
+			for(size_t i = 0; i < SpeakerSpatialStream::kFrame48kSamples; ++i){
+				leftE  += double(stereo[i * 2u]) * double(stereo[i * 2u]);
+				rightE += double(stereo[i * 2u + 1u]) * double(stereo[i * 2u + 1u]);
+			}
+		}
+		return { leftE, rightE };
+	};
+
+	const auto leftSide = measureEarRatio({ -3.0f, 0.5f, 1.7f });  // 3 m to listener's left
+	const auto rightSide = measureEarRatio({ 3.0f, 0.5f, 1.7f });  // 3 m to listener's right
+	const auto farAway = measureEarRatio({ 50.0f, 0.0f, 1.7f });   // > 38 m culled
+	assert(leftSide.first > leftSide.second * 1.15);
+	assert(rightSide.second > rightSide.first * 1.15);
+	assert(farAway.first == 0.0 && farAway.second == 0.0);
+
+	std::printf("  [PASS] Voice ADPCM (SNR=%.1f dB), VAD, JitterBuffer & QuestHrtf 3D binaural spatialization\n", snrDb);
+}
+
+void TestLiveUdpRoomBroker()
+{
+	NetRoomBroker broker;
+	assert(broker.Start(0));
+	const uint16_t brokerPort = broker.BoundPort();
+	assert(brokerPort != 0);
+
+	NetRoomBrokerClient hostCli, joinCli, rogueCli;
+	assert(hostCli.Start(0));
+	assert(joinCli.Start(0));
+	assert(rogueCli.Start(0));
+
+	// 1. STUN binding probe
+	assert(joinCli.SendStunProbe("127.0.0.1", brokerPort, 0xCAFEBABE12345678ull));
+	uint32_t nowMs = 100;
+	for(int i = 0; i < 20 && !joinCli.LastStunEndpoint().valid; ++i){
+		nowMs += 10;
+		broker.Poll(nowMs);
+		joinCli.Poll(nowMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(joinCli.LastStunEndpoint().valid);
+	assert(joinCli.LastStunEndpoint().txnId == 0xCAFEBABE12345678ull);
+	assert(joinCli.LastStunEndpoint().publicIp == "127.0.0.1");
+	assert(joinCli.LastStunEndpoint().publicPort == joinCli.BoundPort());
+
+	// 2. Host registers LC-7K2P; rogue host with different token cannot hijack it
+	LanDiscoveryBeacon beacon{};
+	beacon.gamePort = 23314;
+	beacon.activePlayers = 1;
+	beacon.maxPlayers = 4;
+	beacon.hostTier = HostTier::StandaloneHeadset;
+	beacon.mode = GameModeId::FenTy5_CaptureTheFlag;
+	beacon.arena = ArenaMapId::RedLight;
+	beacon.roomCode = "lc-7k2p"; // lowercase verifies case-insensitive normalization
+	beacon.serverName = "Quest CTF Lobby";
+
+	std::array<uint8_t, 16> hostToken{};
+	std::array<uint8_t, 16> rogueToken{};
+	hostToken.fill(0xAA);
+	rogueToken.fill(0x55);
+
+	assert(hostCli.SendRegister("127.0.0.1", brokerPort, beacon, hostToken));
+	for(int i = 0; i < 20 && !hostCli.LastRegisterAccepted(); ++i){
+		nowMs += 10;
+		broker.Poll(nowMs);
+		hostCli.Poll(nowMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(hostCli.LastRegisterAccepted());
+	assert(broker.ActiveRoomCount() == 1);
+
+	assert(rogueCli.SendRegister("127.0.0.1", brokerPort, beacon, rogueToken));
+	for(int i = 0; i < 10; ++i){
+		nowMs += 10;
+		broker.Poll(nowMs);
+		rogueCli.Poll(nowMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(!rogueCli.LastRegisterAccepted());
+
+	// 3. Joining client looks up LC-7K2P -> gets host endpoint & host gets NAT punch hint
+	assert(joinCli.SendLookup("127.0.0.1", brokerPort, "LC-7K2P", joinCli.BoundPort()));
+	RoomPunchHintInfo punch{};
+	bool gotPunch = false;
+	for(int i = 0; i < 20 && (!joinCli.LastLookupResult().received || !gotPunch); ++i){
+		nowMs += 10;
+		broker.Poll(nowMs);
+		joinCli.Poll(nowMs);
+		hostCli.Poll(nowMs);
+		if(hostCli.PopPunchHint(punch)) gotPunch = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(joinCli.LastLookupResult().found);
+	assert(joinCli.LastLookupResult().roomCode == "LC-7K2P");
+	assert(joinCli.LastLookupResult().hostLocalGamePort == 23314);
+	assert(gotPunch && punch.clientPublicPort == joinCli.BoundPort());
+
+	// 4. Bidirectional zero-trust encrypted relay forwarding
+	const uint8_t opaqueC2H[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02 };
+	const uint8_t opaqueH2C[] = { 0xCA, 0xFE, 0xBA, 0xBE, 0x03, 0x04 };
+	const uint64_t slotToken = 0x1122334455667788ull;
+
+	assert(joinCli.SendRelayToHost("127.0.0.1", brokerPort, "LC-7K2P", slotToken, opaqueC2H, sizeof(opaqueC2H)));
+	RelayedDatagram rxHost{};
+	bool hostGotRelay = false;
+	for(int i = 0; i < 20 && !hostGotRelay; ++i){
+		nowMs += 10;
+		broker.Poll(nowMs);
+		hostCli.Poll(nowMs);
+		if(hostCli.PopRelayedFrame(rxHost)) hostGotRelay = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(hostGotRelay && !rxHost.fromHost && rxHost.clientSlotToken == slotToken);
+	assert(rxHost.payload.size() == sizeof(opaqueC2H) && rxHost.payload[0] == 0xDE);
+
+	assert(hostCli.SendRelayToClient("127.0.0.1", brokerPort, "LC-7K2P", slotToken, opaqueH2C, sizeof(opaqueH2C)));
+	RelayedDatagram rxCli{};
+	bool cliGotRelay = false;
+	for(int i = 0; i < 20 && !cliGotRelay; ++i){
+		nowMs += 10;
+		broker.Poll(nowMs);
+		joinCli.Poll(nowMs);
+		if(joinCli.PopRelayedFrame(rxCli)) cliGotRelay = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(cliGotRelay && rxCli.fromHost && rxCli.clientSlotToken == slotToken);
+	assert(rxCli.payload.size() == sizeof(opaqueH2C) && rxCli.payload[0] == 0xCA);
+
+	std::printf("  [PASS] Live UDP NetRoomBroker (STUN, LC-XXXX registry, hijack block, punch hint, zero-trust relay)\n");
+}
+
+void TestLiveEnetPhase3CtfPingAndVoice()
+{
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DesktopPcvr;
+	cfg.manifest.mode = GameModeId::FenTy5_CaptureTheFlag;
+	cfg.manifest.arena = ArenaMapId::RedLight;
+	cfg.manifest.maxPlayers = 8;
+	cfg.port = 0; // ephemeral UDP port
+	cfg.deterministicCryptoSeed = 0x7711u;
+
+	NetCoordinator server(cfg, CreateEnetUdpTransport());
+	assert(server.Start());
+	const uint16_t port = server.BoundPort();
+
+	SessionManifest m0 = cfg.manifest;
+	SessionManifest m1 = cfg.manifest;
+	m1.hostTier = HostTier::StandaloneHeadset;
+	NetClientSession c0(m0, "RedRunner", CreateEnetUdpTransport(), 0x8811u);
+	NetClientSession c1(m1, "BlueDefender", CreateEnetUdpTransport(), 0x9911u);
+	assert(c0.Connect("127.0.0.1", port));
+	assert(c1.Connect("127.0.0.1", port));
+
+	uint32_t nowMs = 0;
+	auto pump = [&](int ticks) {
+		for(int i = 0; i < ticks; ++i){
+			nowMs += 33;
+			server.Step(nowMs);
+			c0.Step(nowMs);
+			c1.Step(nowMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		}
+	};
+	pump(25);
+	assert(c0.GetState() == NetClientSession::State::Connected);
+	assert(c1.GetState() == NetClientSession::State::Connected);
+	assert(c0.LocalTeamId() != c1.LocalTeamId());
+
+	// 1. Live CTF flag grab + capture replicated via ObjectiveStateUpdate
+	const Vec3 redBase = server.CurrentObjectiveState().basePos[0];
+	const Vec3 bluBase = server.CurrentObjectiveState().basePos[1];
+	NetVrRigSnapshot r0{}, r1{};
+	r0.rootPos = bluBase; // Red player stands on Blue flag
+	r1.rootPos = { bluBase.x + 10.0f, bluBase.y, 15.0f }; // Blue player 10 m away (within 38 m voice proximity)
+	c0.SendVrRigSnapshot(r0);
+	c1.SendVrRigSnapshot(r1);
+	pump(12);
+	assert(c0.CurrentObjectiveState().flagStatus[1] == CtfFlagStatus::Carried);
+
+	// 2. Live 3D tactical ping (team-routed: Red player receives own team ping, Blue enemy does not)
+	assert(c0.SendPing3d({ redBase.x, redBase.y, 16.0f }, 1));
+	// Immediate second ping within 750 ms is rate-limited
+	assert(c0.SendPing3d({ redBase.x + 5.0f, redBase.y, 16.0f }, 2));
+	pump(10);
+	Ping3dNotification pn0{}, pn1{};
+	assert(c0.PopPingEvent(pn0) && pn0.senderPlayerId == c0.LocalPlayerId() && pn0.pingKind == 1);
+	assert(!c0.PopPingEvent(pn0)); // second rapid ping was dropped by 750 ms cooldown
+	assert(!c1.PopPingEvent(pn1)); // enemy team does not receive team ping
+
+	// 3. Live Proximity3D VoiceFrame delivered across ENet Channel::AmbientVoice (within 38 m)
+	int16_t tone[kVoiceFrameSamples]{};
+	for(size_t i = 0; i < kVoiceFrameSamples; ++i) tone[i] = 6000;
+	std::vector<uint8_t> voiceBuf;
+	ImaAdpcmCodec::Encode20ms(tone, voiceBuf);
+	assert(c0.SendVoiceFrame(VoiceChannelMode::Proximity3D, VoiceCodecId::ImaAdpcm16k, 7, voiceBuf.data(), voiceBuf.size()));
+	pump(10);
+	VoiceWirePacket rxVoice{};
+	assert(c1.PopVoicePacket(rxVoice));
+	assert(rxVoice.speakerPlayerId == c0.LocalPlayerId() && rxVoice.seq == 7);
+	assert(!c0.PopVoicePacket(rxVoice)); // never echoes back to sender
+
+	std::printf("  [PASS] Live ENet Phase 3 CTF replication, 3D tactical ping routing, and proximity voice\n");
+}
+
+void TestScriptManifestHashing()
+{
+	assert(ComputeScriptManifestHash({}) == 0u);
+	const uint32_t h1 = ComputeScriptManifestHash({
+		{ "mode_ctf.lua", "print('ctf')" },
+		{ "ArenaHud.lua", "print('hud')" }
+	});
+	const uint32_t h2 = ComputeScriptManifestHash({
+		{ "arenahud.lua", "print('hud')" },
+		{ "MODE_CTF.LUA", "print('ctf')" }
+	});
+	const uint32_t hTampered = ComputeScriptManifestHash({
+		{ "mode_ctf.lua", "print('cheat')" },
+		{ "arenahud.lua", "print('hud')" }
+	});
+	assert(h1 != 0u);
+	assert(h1 == h2);
+	assert(h1 != hTampered);
+
+	SessionManifest srv{}, cli{};
+	srv.allowedScriptManifestHash = h1;
+	cli.allowedScriptManifestHash = h1;
+	assert(ValidateClientCompatibility(srv, cli).compatible);
+	cli.allowedScriptManifestHash = hTampered;
+	const auto bad = ValidateClientCompatibility(srv, cli);
+	assert(!bad.compatible && bad.reason == RejectReason::UnauthorizedScripts);
+
+	std::printf("  [PASS] Script manifest hashing (order-independent BLAKE2b + UnauthorizedScripts enforcement)\n");
+}
+
+} // namespace
+
+int main()
+{
+	std::printf("Running Phase 3 multiplayer tests...\n");
+	TestObjectiveModesAllSix();
+	TestVoiceCodecVadJitterAndHrtfSpatializer();
+	TestLiveUdpRoomBroker();
+	TestLiveEnetPhase3CtfPingAndVoice();
+	TestScriptManifestHashing();
+	std::printf("All Phase 3 multiplayer tests PASSED.\n");
+	return 0;
+}

@@ -27,6 +27,12 @@ void SetCleoVar(int index, int32_t value);
 int ActiveCleoScriptCount();
 int ActiveLuaScriptCount();
 
+// Deterministic manifest hash of loaded CLEO/Lua scripts (0 when vanilla / none loaded).
+uint32_t GetLoadedScriptManifestHash();
+
+// Safe multiplayer event dispatch to authorized Lua lcvr.net.onEvent callbacks.
+void NotifyMultiplayerEvent(const char *eventName, int arg0 = 0, int arg1 = 0);
+
 } // namespace VrScripting
 
 #endif // LIBERTYVR_VR_SCRIPTING_RUNTIME_H

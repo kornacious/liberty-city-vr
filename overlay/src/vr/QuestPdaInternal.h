@@ -236,6 +236,13 @@ extern int gLogsSelection;
 extern std::string gLogsHeader;
 extern std::vector<QuestPdaUi::RowView> gLogsRows;
 
+// Net (Multiplayer) app state
+extern int gNetTab;
+extern int gNetScroll;
+extern int gNetSelection;
+extern std::string gNetHeader;
+extern std::vector<QuestPdaUi::RowView> gNetRows;
+
 // Interaction & Collision State
 extern bool gInteracting;
 extern unsigned gInteractingHands;
@@ -324,6 +331,9 @@ HitContext BuildCurrentHitContext(int visibleRows, const bool *stepperFlags, boo
 std::string WideToCleanAscii(const wchar *w, bool stripColorMarkers = true);
 void RefreshGameEntries();
 void RefreshLogsRows();
+void RefreshNetRows();
+void ActivateNetRow(int rowIndex);
+bool CycleNetRow(int rowIndex, int direction);
 void EnsureMapTextures();
 void ReleaseMapTextures();
 void RecenterMapOnPlayer();

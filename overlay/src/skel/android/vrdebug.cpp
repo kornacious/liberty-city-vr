@@ -33,6 +33,7 @@
 #include "VrRagdoll.h"
 #include "VrCheatMenu.h"
 #include "VrCheatWeapons.h"
+#include "NetGameSession.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "VrWorldLod.h"
 #include "CutsceneMgr.h"
@@ -823,6 +824,11 @@ SpawnVehiclePageSize(void)
 bool
 CycleQuestCheatMenuSelection(int direction)
 {
+	if(NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
+		snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "CHEATS DISALLOWED IN MULTIPLAYER");
+		gVrCheatStatusFrames = 120;
+		return false;
+	}
 	if(gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR){
 		if(direction == 0) return false;
 		const int pages = SpawnVehiclePageCount();
@@ -843,21 +849,40 @@ void
 ActivateQuestCheatMenuSelection(void)
 {
 	if(gVrCheatCategory < 0){
+		if(gVrCheatCategorySelection == VrCheatMenu::CATEGORY_COUNT+1){
+			ReturnFromCheatMenu();
+			gVrCheatStatusFrames = 0;
+			ResetMenuNavigationRepeat();
+			return;
+		}
 		if(gVrCheatCategorySelection == VrCheatMenu::CATEGORY_COUNT){
+			if(NetGameSession::IsActive()){
+				snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "MISSIONS DISABLED IN MULTIPLAYER");
+				gVrCheatStatusFrames = 120;
+				return;
+			}
 			gVrMenuPage = VR_MENU_PAGE_MISSIONS;
 			gVrMissionCategory = -1;
 			gVrMissionCategorySelection = 0;
 			gVrMissionSelection = 0;
-		}else if(gVrCheatCategorySelection == VrCheatMenu::CATEGORY_COUNT+1){
-			ReturnFromCheatMenu();
 		}else if(gVrCheatCategorySelection >= 0 &&
 		         gVrCheatCategorySelection < VrCheatMenu::CATEGORY_COUNT){
+			if(NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
+				snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "CHEATS DISALLOWED IN MULTIPLAYER");
+				gVrCheatStatusFrames = 120;
+				return;
+			}
 			gVrCheatCategory = gVrCheatCategorySelection;
 			gVrSpawnVehiclePage = 0;
 			gVrCheatSelection = 0;
 		}
 		gVrCheatStatusFrames = 0;
 		ResetMenuNavigationRepeat();
+		return;
+	}
+	if(NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
+		snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "CHEATS DISALLOWED IN MULTIPLAYER");
+		gVrCheatStatusFrames = 120;
 		return;
 	}
 	if(gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR){
@@ -1545,25 +1570,27 @@ VrDebugUpdate(const PadInput &in)
 		const bool closingCheats =
 			gVrMenuVisible && (gVrMenuPage == VR_MENU_PAGE_CHEATS ||
 			gVrMenuPage == VR_MENU_PAGE_MISSIONS);
-		if(gVrMenuVisible &&
-		   gVrMenuPage == VR_MENU_PAGE_VEHICLE_CALIBRATION)
-			OculusVR::SetQuestVehicleCalibrationPreview(false);
-		gVrMenuVisible = !closingCheats;
-		if(gVrMenuVisible) {
-			OculusVR::InvalidateQuestWeaponLaserOverrides();
-			QuestPda::OnMenuOpened();
-			QuestPda::OpenApp(QuestPdaLayout::AppSettings);
-		} else {
-			QuestPda::OnMenuClosed();
+		if(closingCheats || !NetGameSession::IsActive() || NetGameSession::AreCheatsAllowed()){
+			if(gVrMenuVisible &&
+			   gVrMenuPage == VR_MENU_PAGE_VEHICLE_CALIBRATION)
+				OculusVR::SetQuestVehicleCalibrationPreview(false);
+			gVrMenuVisible = !closingCheats;
+			if(gVrMenuVisible) {
+				OculusVR::InvalidateQuestWeaponLaserOverrides();
+				QuestPda::OnMenuOpened();
+				QuestPda::OpenApp(QuestPdaLayout::AppSettings);
+			} else {
+				QuestPda::OnMenuClosed();
+			}
+			OpenCheatMenu();
+			gVrMenuSelectDown = false;
+			gVrMenuBackDown = in.b || in.leftStickClick;
+			ResetMenuNavigationRepeat();
+			gVrMenuIncreaseDown = false;
+			gVrMenuDecreaseDown = false;
+			gVrMenuIncreaseRepeatAt = 0.0;
+			gVrMenuDecreaseRepeatAt = 0.0;
 		}
-		OpenCheatMenu();
-		gVrMenuSelectDown = false;
-		gVrMenuBackDown = in.b || in.leftStickClick;
-		ResetMenuNavigationRepeat();
-		gVrMenuIncreaseDown = false;
-		gVrMenuDecreaseDown = false;
-		gVrMenuIncreaseRepeatAt = 0.0;
-		gVrMenuDecreaseRepeatAt = 0.0;
 	}
 	gVrCheatShortcutDown = cheatShortcut;
 

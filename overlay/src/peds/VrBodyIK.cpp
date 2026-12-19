@@ -1,7 +1,9 @@
 #include "common.h"
 
 #include "VrBodyIK.h"
+#include "VrRemoteBodyIK.h"
 #include "VrRagdoll.h"
+#include <unordered_map>
 #include "Bones.h"
 #include "OculusVR.h"
 #include "Ped.h"
@@ -2326,14 +2328,200 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 }
 #endif
 
+static std::unordered_map<CPed *, VrRemoteBodyIK::RemoteVrRigInput> gRemoteVrRigs;
+
+void RegisterRemoteRig(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
+{
+	if(ped == nil)
+		return;
+	gRemoteVrRigs[ped] = rig;
+}
+
+void UnregisterRemoteRig(CPed *ped)
+{
+	if(ped == nil)
+		return;
+	gRemoteVrRigs.erase(ped);
+}
+
+void ClearRemoteRigs(void)
+{
+	gRemoteVrRigs.clear();
+}
+
+static void ApplyRemoteArmBoneMatrix(RwMatrix &mat, const CVector &origin,
+                                     const CVector &axisDir, const CVector &refHint)
+{
+	CVector fwd = axisDir;
+	if(fwd.MagnitudeSqr() < 1e-8f)
+		return;
+	fwd.Normalise();
+	CVector right = CrossProduct(refHint, fwd);
+	if(right.MagnitudeSqr() < 1e-8f)
+		right = CrossProduct(CVector(0.0f, 0.0f, 1.0f), fwd);
+	if(right.MagnitudeSqr() < 1e-8f)
+		right = CVector(1.0f, 0.0f, 0.0f);
+	right.Normalise();
+	CVector up = CrossProduct(fwd, right);
+	up.Normalise();
+	mat.right = right;
+	mat.up = fwd;
+	mat.at = up;
+	mat.pos = origin;
+	Orthonormalise(mat);
+}
+
+static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
+{
+	if(ped == nil || !rig.active || ped->GetClump() == nil || VrRagdoll::Owns(ped))
+		return;
+
+	const CMatrix &body = ped->GetMatrix();
+	const bool isSkinned = IsClumpSkinned(ped->GetClump());
+
+	VrRemoteBodyIK::Vec3 headR{}, headF{}, headU{};
+	VrRemoteBodyIK::QuatToBasis(rig.headWorldRot, headR, headF, headU);
+
+	if(isSkinned){
+#ifdef PED_SKIN
+		RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(ped->GetClump());
+		RwMatrix *mats = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
+		if(hier == nil || mats == nil)
+			return;
+
+		const int headIdx = RpHAnimIDGetIndex(hier, BONE_head);
+		if(headIdx >= 0 && headIdx < hier->numNodes){
+			RwMatrix &hm = mats[headIdx];
+			hm.right = CVector(headR.x, headR.y, headR.z);
+			hm.up    = CVector(headF.x, headF.y, headF.z);
+			hm.at    = CVector(headU.x, headU.y, headU.z);
+			Orthonormalise(hm);
+		}
+
+		for(int handIndex = 0; handIndex < 2; ++handIndex){
+			const auto &handTarget = (handIndex == 0) ? rig.leftHand : rig.rightHand;
+			if(!handTarget.valid)
+				continue;
+			ArmBones b{};
+			if(!ResolveArm(hier, handIndex == 0, b))
+				continue;
+
+			const CVector shoulderPos(mats[b.upper].pos);
+			const CVector elbowPos(mats[b.forearm].pos);
+			const CVector handPos(mats[b.hand].pos);
+			const float upperLen = Max(0.18f, (elbowPos - shoulderPos).Magnitude());
+			const float lowerLen = Max(0.18f, (handPos - elbowPos).Magnitude());
+
+			const CVector poleLocal(handIndex == 0 ? -0.45f : 0.45f, -0.78f, -0.42f);
+			const CVector poleWorld = FromBasisLocal(poleLocal, body);
+
+			const auto sol = VrRemoteBodyIK::SolveRemoteTwoBoneArm(
+				{ shoulderPos.x, shoulderPos.y, shoulderPos.z },
+				handTarget.worldPos,
+				{ poleWorld.x, poleWorld.y, poleWorld.z },
+				upperLen, lowerLen, 1.35f);
+			if(!sol.valid)
+				continue;
+
+			ApplyRemoteArmBoneMatrix(mats[b.upper], shoulderPos,
+				CVector(sol.upperDir.x, sol.upperDir.y, sol.upperDir.z), poleWorld);
+			ApplyRemoteArmBoneMatrix(mats[b.forearm],
+				CVector(sol.elbow.x, sol.elbow.y, sol.elbow.z),
+				CVector(sol.forearmDir.x, sol.forearmDir.y, sol.forearmDir.z), poleWorld);
+
+			VrRemoteBodyIK::Vec3 hr{}, hf{}, hu{};
+			VrRemoteBodyIK::QuatToBasis(handTarget.worldRot, hr, hf, hu);
+			RwMatrix &handMat = mats[b.hand];
+			handMat.right = CVector(hr.x, hr.y, hr.z);
+			handMat.up    = CVector(hu.x, hu.y, hu.z);
+			handMat.at    = CVector(hf.x, hf.y, hf.z);
+			handMat.pos   = CVector(sol.wrist.x, sol.wrist.y, sol.wrist.z);
+			Orthonormalise(handMat);
+		}
+#endif
+		return;
+	}
+
+	// PC Classic rigid clump hierarchy: update head & upper/lower/hand frames in world space.
+	if(ped->m_pFrames[PED_HEAD] != nil && ped->m_pFrames[PED_HEAD]->frame != nil){
+		RwFrame *headFrame = ped->m_pFrames[PED_HEAD]->frame;
+		RwMatrix *hm = RwFrameGetLTM(headFrame);
+		if(hm != nil){
+			hm->right = CVector(headR.x, headR.y, headR.z);
+			hm->up    = CVector(headF.x, headF.y, headF.z);
+			hm->at    = CVector(headU.x, headU.y, headU.z);
+			Orthonormalise(*hm);
+		}
+	}
+
+	for(int handIndex = 0; handIndex < 2; ++handIndex){
+		const auto &handTarget = (handIndex == 0) ? rig.leftHand : rig.rightHand;
+		if(!handTarget.valid)
+			continue;
+		RwFrame *upperFrame = (handIndex == 0) ?
+			(ped->m_pFrames[PED_UPPERARML] ? ped->m_pFrames[PED_UPPERARML]->frame : nil) :
+			(ped->m_pFrames[PED_UPPERARMR] ? ped->m_pFrames[PED_UPPERARMR]->frame : nil);
+		RwFrame *handFrame = (handIndex == 0) ?
+			(ped->m_pFrames[PED_HANDL] ? ped->m_pFrames[PED_HANDL]->frame : nil) :
+			(ped->m_pFrames[PED_HANDR] ? ped->m_pFrames[PED_HANDR]->frame : nil);
+		if(upperFrame == nil || handFrame == nil)
+			continue;
+		RwFrame *forearmFrame = RwFrameGetParent(handFrame);
+		if(forearmFrame == nil)
+			continue;
+
+		RwMatrix *uMat = RwFrameGetLTM(upperFrame);
+		RwMatrix *fMat = RwFrameGetLTM(forearmFrame);
+		RwMatrix *hMat = RwFrameGetLTM(handFrame);
+		if(uMat == nil || fMat == nil || hMat == nil)
+			continue;
+
+		const CVector shoulderPos(uMat->pos);
+		const CVector elbowPos(fMat->pos);
+		const CVector handPos(hMat->pos);
+		const float upperLen = Max(0.18f, (elbowPos - shoulderPos).Magnitude());
+		const float lowerLen = Max(0.18f, (handPos - elbowPos).Magnitude());
+		const CVector poleLocal(handIndex == 0 ? -0.45f : 0.45f, -0.78f, -0.42f);
+		const CVector poleWorld = FromBasisLocal(poleLocal, body);
+
+		const auto sol = VrRemoteBodyIK::SolveRemoteTwoBoneArm(
+			{ shoulderPos.x, shoulderPos.y, shoulderPos.z },
+			handTarget.worldPos,
+			{ poleWorld.x, poleWorld.y, poleWorld.z },
+			upperLen, lowerLen, 1.35f);
+		if(!sol.valid)
+			continue;
+
+		ApplyRemoteArmBoneMatrix(*uMat, shoulderPos,
+			CVector(sol.upperDir.x, sol.upperDir.y, sol.upperDir.z), poleWorld);
+		ApplyRemoteArmBoneMatrix(*fMat,
+			CVector(sol.elbow.x, sol.elbow.y, sol.elbow.z),
+			CVector(sol.forearmDir.x, sol.forearmDir.y, sol.forearmDir.z), poleWorld);
+
+		VrRemoteBodyIK::Vec3 hr{}, hf{}, hu{};
+		VrRemoteBodyIK::QuatToBasis(handTarget.worldRot, hr, hf, hu);
+		hMat->right = CVector(hr.x, hr.y, hr.z);
+		hMat->up    = CVector(hu.x, hu.y, hu.z);
+		hMat->at    = CVector(hf.x, hf.y, hf.z);
+		hMat->pos   = CVector(sol.wrist.x, sol.wrist.y, sol.wrist.z);
+		Orthonormalise(*hMat);
+	}
+}
+
 void Apply(CPed *ped)
 {
 #if !(defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) || !defined(GTA_VR_WEAPONS)
 	(void)ped;
 	return;
 #else
-	if(ped == nil || !ped->IsPlayer())
+	if(ped == nil)
 		return;
+	if(!ped->IsPlayer()){
+		auto it = gRemoteVrRigs.find(ped);
+		if(it != gRemoteVrRigs.end())
+			ApplyRemote(ped, it->second);
+		return;
+	}
 
 	struct SelfieCaptureGuard {
 		CPed *ped;

@@ -23,6 +23,7 @@ set(LIBERTY_HOST_TEST_INCLUDES
 	"${LIBERTYVR_OVERLAY_DIR}/src/control"
 	"${LIBERTYVR_OVERLAY_DIR}/src/core"
 	"${LIBERTYVR_OVERLAY_DIR}/src/entities"
+	"${LIBERTYVR_OVERLAY_DIR}/src/net"
 	"${LIBERTYVR_OVERLAY_DIR}/src/peds"
 	"${LIBERTYVR_OVERLAY_DIR}/src/renderer"
 	"${LIBERTYVR_OVERLAY_DIR}/src/save"
@@ -142,6 +143,30 @@ libertyvr_add_host_test(test-vehicle-placement "../vehicle-editor/tests.cpp")
 libertyvr_add_host_test(test-vehicle-speedometer "../vehicle-editor/speedometer-tests.cpp")
 libertyvr_add_host_test(test-vehicle-view-placement "../vehicle-editor/runtime-tests.cpp")
 libertyvr_add_host_test(bench-audio-dsp "bench/bench-audio-dsp.cpp")
+
+# Multiplayer Phase 1A NetCore library, data-free headless server, and host unit/loopback tests.
+include("${LIBERTYVR_OVERLAY_DIR}/cmake/LibertyNet.cmake")
+add_subdirectory("${LIBERTYVR_OVERLAY_DIR}/server" "${CMAKE_CURRENT_BINARY_DIR}/server")
+set_target_properties(libertyvr-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME libertyvr-server-help COMMAND libertyvr-server --help)
+add_test(NAME libertyvr-server-selftest COMMAND libertyvr-server --self-test)
+set_tests_properties(libertyvr-server-help libertyvr-server-selftest PROPERTIES TIMEOUT 30)
+
+set(LIBERTY_NET_HOST_TESTS
+	test-net-quantize
+	test-net-manifest
+	test-net-ownership
+	test-net-coordinator-loopback
+	test-net-phase1b
+	test-net-phase2
+	test-net-phase3
+	test-net-spawn-resolver
+	test-net-sim-client
+)
+foreach(_net_test IN LISTS LIBERTY_NET_HOST_TESTS)
+	libertyvr_add_host_test(${_net_test} "unit/${_net_test}.cpp")
+	target_link_libraries(${_net_test} PRIVATE libertyvr-net)
+endforeach()
 
 # Pure Python host tests (no game data required).
 find_package(Python3 COMPONENTS Interpreter QUIET)

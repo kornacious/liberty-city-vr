@@ -1,6 +1,26 @@
 #pragma once
 
+#include <atomic>
 #include <cstring>
+
+// Missionless multiplayer hook: when active, story/mission script threads yield
+// cleanly before executing opcodes so single-player main.scm cannot trigger
+// cutscenes, fades, or mission state corruption during multiplayer sessions.
+inline std::atomic<bool> &QuestMultiplayerMissionlessFlag()
+{
+	static std::atomic<bool> flag{ false };
+	return flag;
+}
+
+inline void QuestSetMultiplayerMissionless(bool enabled)
+{
+	QuestMultiplayerMissionlessFlag().store(enabled, std::memory_order_relaxed);
+}
+
+inline bool QuestIsMultiplayerMissionless()
+{
+	return QuestMultiplayerMissionlessFlag().load(std::memory_order_relaxed);
+}
 
 // The retail ambient "camera" thread only stages Belleville Park's bathroom:
 // fixed hallway views, fades, control freezes and entrance/exit repositioning.
@@ -12,6 +32,8 @@ inline bool QuestSkipAmbientCameraScript(const char *name, bool missionScript,
     bool missionFlag)
 {
     (void)missionScript;
+    if(QuestIsMultiplayerMissionless())
+        return true;
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
     return !missionFlag && std::strncmp(name, "camera", 8) == 0;
 #else

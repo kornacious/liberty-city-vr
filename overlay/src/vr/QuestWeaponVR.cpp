@@ -14,6 +14,7 @@
 #include "VrHapticProfiles.h"
 #include "VrAimSmoothing.h"
 #include "VrWeaponReload.h"
+#include "NetGameSession.h"
 #include "VrWorldInteraction.h"
 #include "VrWorldInteractionRuntime.h"
 #include "VrOnboarding.h"
@@ -2870,6 +2871,8 @@ IsQuestDrivingHandUnavailable(int hand)
 void
 RestrictQuestVehicleWeaponsToSidearms()
 {
+	if(NetGameSession::IsLocalPlayerPassenger())
+		return;
 	CPlayerPed *player = FindPlayerPed();
 	if(!player)
 		return;
@@ -3185,6 +3188,10 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 	gActiveFireWeaponType = weaponType;
 	gActiveFireSource = source;
 	gActiveFireDirection = direction;
+	NetGameSession::OnLocalWeaponFired(
+		hand, weaponType,
+		source.x, source.y, source.z,
+		direction.x, direction.y, direction.z);
 	if(IsPhysicalThrowable(weaponType)){
 		gActiveThrowable = GetTrackedThrowableLaunch(hand, weaponType,
 			&gActiveThrowableSource, &gActiveThrowableVelocity);

@@ -1,5 +1,7 @@
 #include "common.h"
 #include "VrScriptingRuntime.h"
+#include "NetGameSession.h"
+#include "NetScriptHash.h"
 #include "VrModLoader.h"
 #include "VrLuaVm.h"
 #include "VrSettingsStore.h"
@@ -63,6 +65,7 @@ struct LuaScriptInstance {
 	std::unique_ptr<VrLuaVm::Vm> vm;
 	std::vector<VrLuaVm::Value> tickCallbacks;
 	std::vector<VrLuaVm::Value> saveLoadedCallbacks;
+	std::vector<VrLuaVm::Value> netEventCallbacks;
 	std::vector<LuaTimer> timers;
 	bool active = false;
 };
@@ -71,6 +74,7 @@ std::vector<std::unique_ptr<CleoThread>> gCleoThreads;
 std::vector<std::unique_ptr<LuaScriptInstance>> gLuaScripts;
 CleoThread *gCurrentCleoThread = nullptr;
 uint32_t gLastTickMs = 0;
+uint32_t gLoadedScriptManifestHash = 0;
 bool gInitialized = false;
 
 std::string BaseFileName(const std::string &path)
@@ -220,6 +224,43 @@ void BindLuaApis(LuaScriptInstance &inst)
 		return { VrLuaVm::Value::String(VrModLoader::Global().ActiveSaveTag()) };
 	}));
 
+	// --- lcvr.net.* (safe read-only + ping/event multiplayer hooks) ---
+	auto lcvrNet = std::make_shared<VrLuaVm::Table>();
+	lcvrNet->SetField("isActive", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::Bool(NetGameSession::IsActive()) };
+	}));
+	lcvrNet->SetField("isHost", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::Bool(NetGameSession::Role() == NetGameSession::SessionRole::HostListenServer) };
+	}));
+	lcvrNet->SetField("getMode", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::String(lcvr::net::GameModeDisplayName(NetGameSession::SelectedMode())) };
+	}));
+	lcvrNet->SetField("getArena", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::String(lcvr::net::ArenaDisplayName(NetGameSession::SelectedArena())) };
+	}));
+	lcvrNet->SetField("getRoomCode", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::String(NetGameSession::GetUiSnapshot().roomCode) };
+	}));
+	lcvrNet->SetField("getPlayerCount", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::Number(double(NetGameSession::GetUiSnapshot().activePlayers)) };
+	}));
+	lcvrNet->SetField("getObjectiveSummary", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
+		return { VrLuaVm::Value::String(NetGameSession::GetObjectiveSummary()) };
+	}));
+	lcvrNet->SetField("sendPing", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &a) -> std::vector<VrLuaVm::Value> {
+		if(a.size() >= 3){
+			return { VrLuaVm::Value::Bool(NetGameSession::SendTacticalPingAt(
+				float(a[0].AsNumber()), float(a[1].AsNumber()), float(a[2].AsNumber()))) };
+		}
+		return { VrLuaVm::Value::Bool(false) };
+	}));
+	lcvrNet->SetField("onEvent", VrLuaVm::Value::MakeNative([&inst](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &a) -> std::vector<VrLuaVm::Value> {
+		if(!a.empty() && (a[0].type == VrLuaVm::Value::Type::Closure || a[0].type == VrLuaVm::Value::Type::Native))
+			inst.netEventCallbacks.push_back(a[0]);
+		return {};
+	}));
+	lcvr->SetField("net", VrLuaVm::Value::MakeTable(lcvrNet));
+
 	// --- gta.* (safe gameplay facade using CPools / FindPlayerPed) ---
 	auto gta = vm.EnsureTable("gta");
 	gta->SetField("getTimeMs", VrLuaVm::Value::MakeNative([](VrLuaVm::Vm &, const std::vector<VrLuaVm::Value> &) -> std::vector<VrLuaVm::Value> {
@@ -327,7 +368,9 @@ void LoadAllScripts()
 {
 	gCleoThreads.clear();
 	gLuaScripts.clear();
+	gLoadedScriptManifestHash = 0;
 	std::memset(gCleoVars, 0, sizeof(gCleoVars));
+	std::vector<std::pair<std::string, std::string>> manifestEntries;
 
 	const auto &mods = VrModLoader::Global();
 	std::vector<std::string> cleoPaths;
@@ -340,6 +383,9 @@ void LoadAllScripts()
 			SLOGE("CLEO: failed to load %s", path.c_str());
 			continue;
 		}
+		manifestEntries.emplace_back(
+			"cleo/" + thr->name,
+			std::string(reinterpret_cast<const char *>(thr->bytecode.data()), thr->bytecode.size()));
 		thr->script.Init();
 		std::snprintf(thr->script.m_abScriptName, sizeof(thr->script.m_abScriptName), "%.7s", thr->name.c_str());
 		thr->script.m_nIp = 0;
@@ -365,11 +411,13 @@ void LoadAllScripts()
 			SLOGE("Lua:%s init error: %s", inst->name.c_str(), inst->vm->LastError().c_str());
 			continue;
 		}
+		manifestEntries.emplace_back("lua/" + inst->name, src);
 		inst->active = true;
 		SLOG("Lua: loaded %s (%zu onTick, %zu timers)",
 			inst->name.c_str(), inst->tickCallbacks.size(), inst->timers.size());
 		gLuaScripts.push_back(std::move(inst));
 	}
+	gLoadedScriptManifestHash = lcvr::net::ComputeScriptManifestHash(std::move(manifestEntries));
 }
 
 } // namespace
@@ -411,59 +459,64 @@ void OnGameTick()
 		? std::min(0.1f, float(nowMs - gLastTickMs) * 0.001f) : (1.0f / 30.0f);
 	gLastTickMs = nowMs;
 
-	// 1. Tick isolated CLEO custom scripts (.cs / .cm).
-	for(auto &thr : gCleoThreads){
-		if(!thr || !thr->active || thr->bytecode.empty())
-			continue;
-		CTheScripts::ActiveScriptBase = thr->bytecode.data();
-		CTheScripts::ActiveScriptSize = static_cast<uint32>(thr->bytecode.size());
-		gCurrentCleoThread = thr.get();
-		thr->script.UpdateTimers(CTimer::GetTimeStepInMilliseconds());
-		if(nowMs >= thr->script.m_nWakeTime){
-			int safetyOps = 0;
-			while(thr->active && thr->script.m_nIp < CTheScripts::ActiveScriptSize && safetyOps < 4096){
-				if(thr->script.ProcessOneCommand() != 0)
-					break;
-				++safetyOps;
+	const bool suppressLocalMods = NetGameSession::IsActive() && !NetGameSession::AreLocalScriptsAuthorized();
+	if(!suppressLocalMods){
+		// 1. Tick isolated CLEO custom scripts (.cs / .cm).
+		for(auto &thr : gCleoThreads){
+			if(!thr || !thr->active || thr->bytecode.empty())
+				continue;
+			CTheScripts::ActiveScriptBase = thr->bytecode.data();
+			CTheScripts::ActiveScriptSize = static_cast<uint32>(thr->bytecode.size());
+			gCurrentCleoThread = thr.get();
+			thr->script.UpdateTimers(CTimer::GetTimeStepInMilliseconds());
+			if(nowMs >= thr->script.m_nWakeTime){
+				int safetyOps = 0;
+				while(thr->active && thr->script.m_nIp < CTheScripts::ActiveScriptSize && safetyOps < 4096){
+					if(thr->script.ProcessOneCommand() != 0)
+						break;
+					++safetyOps;
+				}
+				if(thr->script.m_nIp >= CTheScripts::ActiveScriptSize)
+					thr->active = false;
 			}
-			if(thr->script.m_nIp >= CTheScripts::ActiveScriptSize)
-				thr->active = false;
+			gCurrentCleoThread = nullptr;
+			CTheScripts::ActiveScriptBase = nullptr;
+			CTheScripts::ActiveScriptSize = 0;
 		}
-		gCurrentCleoThread = nullptr;
-		CTheScripts::ActiveScriptBase = nullptr;
-		CTheScripts::ActiveScriptSize = 0;
-	}
 
-	// 2. Tick Lua scripts (timers + onTick callbacks with 50k step watchdog per script).
-	for(auto &inst : gLuaScripts){
-		if(!inst || !inst->active || !inst->vm)
-			continue;
-		if(!inst->timers.empty()){
-			std::vector<LuaTimer> remaining;
-			std::vector<VrLuaVm::Value> ready;
-			for(auto &t : inst->timers){
-				if(nowMs >= t.fireAtMs) ready.push_back(t.callback);
-				else remaining.push_back(std::move(t));
+		// 2. Tick Lua scripts (timers + onTick callbacks with 50k step watchdog per script).
+		for(auto &inst : gLuaScripts){
+			if(!inst || !inst->active || !inst->vm)
+				continue;
+			if(!inst->timers.empty()){
+				std::vector<LuaTimer> remaining;
+				std::vector<VrLuaVm::Value> ready;
+				for(auto &t : inst->timers){
+					if(nowMs >= t.fireAtMs) ready.push_back(t.callback);
+					else remaining.push_back(std::move(t));
+				}
+				inst->timers = std::move(remaining);
+				for(const auto &cb : ready){
+					if(!inst->vm->Call(cb, {}))
+						SLOGE("Lua:%s timer error: %s", inst->name.c_str(), inst->vm->LastError().c_str());
+				}
 			}
-			inst->timers = std::move(remaining);
-			for(const auto &cb : ready){
-				if(!inst->vm->Call(cb, {}))
-					SLOGE("Lua:%s timer error: %s", inst->name.c_str(), inst->vm->LastError().c_str());
-			}
-		}
-		for(const auto &cb : inst->tickCallbacks){
-			if(!inst->vm->Call(cb, { VrLuaVm::Value::Number(double(dtSec)) })){
-				SLOGE("Lua:%s onTick error (disabling script): %s",
-					inst->name.c_str(), inst->vm->LastError().c_str());
-				inst->active = false;
-				break;
+			for(const auto &cb : inst->tickCallbacks){
+				if(!inst->vm->Call(cb, { VrLuaVm::Value::Number(double(dtSec)) })){
+					SLOGE("Lua:%s onTick error (disabling script): %s",
+						inst->name.c_str(), inst->vm->LastError().c_str());
+					inst->active = false;
+					break;
+				}
 			}
 		}
 	}
+	NetGameSession::Tick();
 }
 
 void OnGameShutdown()
 {
+	NetGameSession::Shutdown();
 	gInitialized = false;
 	gCurrentCleoThread = nullptr;
 	CTheScripts::ActiveScriptBase = nullptr;
@@ -647,6 +700,30 @@ int ActiveLuaScriptCount()
 	int count = 0;
 	for(const auto &l : gLuaScripts) if(l && l->active) ++count;
 	return count;
+}
+
+uint32_t GetLoadedScriptManifestHash()
+{
+	return gLoadedScriptManifestHash;
+}
+
+void NotifyMultiplayerEvent(const char *eventName, int arg0, int arg1)
+{
+	if(!gInitialized || !eventName || !NetGameSession::AreLocalScriptsAuthorized())
+		return;
+	const std::vector<VrLuaVm::Value> args = {
+		VrLuaVm::Value::String(eventName),
+		VrLuaVm::Value::Number(double(arg0)),
+		VrLuaVm::Value::Number(double(arg1))
+	};
+	for(auto &inst : gLuaScripts){
+		if(!inst || !inst->active || !inst->vm || inst->netEventCallbacks.empty())
+			continue;
+		for(const auto &cb : inst->netEventCallbacks){
+			if(!inst->vm->Call(cb, args))
+				SLOGE("Lua:%s net.onEvent error: %s", inst->name.c_str(), inst->vm->LastError().c_str());
+		}
+	}
 }
 
 } // namespace VrScripting

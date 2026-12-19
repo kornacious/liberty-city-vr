@@ -14,6 +14,7 @@
 #include "WeaponType.h"
 #include "VrCheatWeapons.h"
 #include "VrWeaponCalibrationMenu.h"
+#include "NetGameSession.h"
 
 namespace androidgame {
 
@@ -406,7 +407,10 @@ static void
 DrawQuestCheatPage(void)
 {
 	if(gVrCheatCategory < 0){
-		BeginFullVrMenuPage("CHEATS", "CHOOSE A CATEGORY");
+		const bool mpCheatsLocked = NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed();
+		BeginFullVrMenuPage(
+			mpCheatsLocked ? "CHEATS (LOCKED)" : "CHEATS",
+			mpCheatsLocked ? "CHEATS DISALLOWED BY MULTIPLAYER HOST" : "CHOOSE A CATEGORY");
 		for(int item = 0; item < VrCheatMenu::CATEGORY_COUNT+2; ++item){
 			char row[96];
 			if(item < VrCheatMenu::CATEGORY_COUNT)

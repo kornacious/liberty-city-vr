@@ -62,7 +62,8 @@
 		"${RE3_ROOT}/src/vr/VrWeaponVisuals.cpp"
 		"${RE3_ROOT}/src/vr/VrDrivingVisuals.cpp"
 		"${RE3_ROOT}/src/vr/VrDrivingTrainCamera.cpp"
-		"${RE3_ROOT}/src/vr/VrWorldInteractionRuntime.cpp")
+		"${RE3_ROOT}/src/vr/VrWorldInteractionRuntime.cpp"
+		"${RE3_ROOT}/src/net/NetGameSession.cpp")
 
 	list(APPEND LIBERTYVR_SOURCES ${GAME_SOURCES})
 
@@ -70,6 +71,6 @@
 		list(APPEND GAME_INCLUDES "${RE3_ROOT}/src/${d}")
 	endforeach()
 	list(APPEND GAME_INCLUDES "${RE3_ROOT}/src" "${RE3_ROOT}/src/audio/oal"
-	                         "${RE3_ROOT}/src/vr")
+	                         "${RE3_ROOT}/src/vr" "${RE3_ROOT}/src/net")
 	# The skeleton reaches into the app layer for the storage roots.
 	list(APPEND GAME_INCLUDES "${LIBERTYVR_APP_DIR}")

@@ -10,6 +10,7 @@
 #include "ModelSets.h"
 #include "VrBodyIK.h"
 #include "VrWeaponCalibrationMenu.h"
+#include "NetGameSession.h"
 
 namespace androidgame {
 
@@ -382,7 +383,11 @@ HandleVrMenuActionsControls(const VrMenuActionContext &ctx)
 		else if(selectPulse)
 			ActivateQuestCheatMenuSelection();
 	}else if(gVrMenuPage == VR_MENU_PAGE_MISSIONS && selectPulse){
-		if(gVrMissionCategory < 0){
+		if(NetGameSession::IsActive()){
+			snprintf(gVrCheatStatus, sizeof(gVrCheatStatus),
+				"MISSIONS DISABLED IN MULTIPLAYER");
+			gVrCheatStatusFrames = 120;
+		}else if(gVrMissionCategory < 0){
 			gVrMissionCategory = gVrMissionCategorySelection;
 			gVrMissionSelection = 0;
 		}else if(ActivateVrMission(gVrMissionCategory,

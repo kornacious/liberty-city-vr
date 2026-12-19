@@ -464,7 +464,32 @@ int main() {
 		}
 	}
 
-	// 12. Latin-1 accented ASCII folding for localized save names & briefs
+	// 12. LovePad "Net" App (Phase 1B Multiplayer) tile, tabs, hit-testing, and 4-theme render
+	{
+		static_assert(HomeTileCount == 7, "Home screen must expose 7 tiles including NET");
+		static_assert(NetTabCount == 3, "Net app must have LOBBY, JOIN, and SCORE tabs");
+		HitContext ctx;
+		ctx.activeApp = AppNet;
+		ctx.visibleRowCount = 6;
+		for(int t = 0; t < NetTabCount; ++t) {
+			const Rect r = AppTabRect(t, NetTabCount);
+			auto h = HitTest((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, ctx);
+			assert(h.kind == HitTarget::AppTab && h.index == t);
+		}
+		QuestPdaUi::RenderState netUi;
+		netUi.activeApp = AppNet;
+		netUi.appSubTab = 0;
+		netUi.netHeader = "HOST | ROOM LC-7K4M | 2/4 PLAYERS";
+		netUi.rows.push_back({ "DISCONNECT SESSION", "LEAVE", true, true, false, -1.0f });
+		netUi.rows.push_back({ "GAME MODE", "DEATHMATCH STEALTH", false, true, false, -1.0f });
+		for(int theme = 0; theme < ThemeCount; ++theme) {
+			netUi.theme = theme;
+			QuestPdaUi::Render(netUi, rgba.data());
+			assert(rgba[(10u * Width + 100u) * 4u + 3] == 255);
+		}
+	}
+
+	// 13. Latin-1 accented ASCII folding for localized save names & briefs
 	{
 		assert(FoldLatin1ToAscii('A') == nullptr);
 		assert(FoldLatin1ToAscii(0x0100u) == nullptr);

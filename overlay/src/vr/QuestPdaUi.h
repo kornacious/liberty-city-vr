@@ -94,6 +94,9 @@ struct RenderState {
 	std::string logsHeader;
 	int pagerUnreadCount = 0;
 
+	// Net app status banner (role, room code LC-XXXX, player count)
+	std::string netHeader;
+
 	// Controller diagram sub-view (AppSettings -> CTRL -> VIEW)
 	bool controllerDiagram = false;
 	int diagramController = 0;
@@ -195,9 +198,9 @@ inline const uint8_t *TabIcon8x8(int iconId) {
 	return kIcons[iconId & 7];
 }
 
-// 16x16 pixel icons for the 6 Home Screen app tiles.
+// 16x16 pixel icons for the 7 Home Screen app tiles.
 inline const uint16_t *AppIcon16x16(int tileIndex) {
-	static const uint16_t kAppIcons[6][16] = {
+	static const uint16_t kAppIcons[7][16] = {
 		// 0: GAME (3.5" Disk / Cartridge)
 		{
 			0x3FFE, 0x7FFF, 0x781F, 0x781F, 0x781F, 0x7FFF, 0x7FFF, 0x700F,
@@ -223,13 +226,18 @@ inline const uint16_t *AppIcon16x16(int tileIndex) {
 			0x1554, 0x3FFE, 0x3FFE, 0x2002, 0x2FF2, 0x2002, 0x2FF2, 0x2002,
 			0x2FF2, 0x2002, 0x2FF2, 0x2002, 0x27E2, 0x2002, 0x3FFE, 0x0000
 		},
-		// 5: SETTINGS (Orion 8-tooth gear)
+		// 5: NET (Wireless broadcast tower & signal arcs)
+		{
+			0x0000, 0x2004, 0x4812, 0x542A, 0x524A, 0x4992, 0x2184, 0x0180,
+			0x03C0, 0x0660, 0x0C30, 0x1818, 0x300C, 0x7FFE, 0x0000, 0x0000
+		},
+		// 6: SETTINGS (Orion 8-tooth gear)
 		{
 			0x0180, 0x03C0, 0x1BD8, 0x3FFC, 0x3C3C, 0x781E, 0xF81F, 0xF81F,
 			0xF81F, 0x781E, 0x3C3C, 0x3FFC, 0x1BD8, 0x03C0, 0x0180, 0x0000
 		},
 	};
-	return kAppIcons[std::clamp(tileIndex, 0, 5)];
+	return kAppIcons[std::clamp(tileIndex, 0, 6)];
 }
 
 inline QuestPdaLayout::Color BlendColor(QuestPdaLayout::Color a, QuestPdaLayout::Color b, float t) {
@@ -489,7 +497,7 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 	// --- Active App Content ---
 	if(app == AppHome) {
 		static const char *kTileNames[HomeTileCount] = {
-			"GAME", "MAP", "MUSIC", "CAMERA", "LOGS", "SETTINGS"
+			"GAME", "MAP", "MUSIC", "CAMERA", "LOGS", "NET", "SETTINGS"
 		};
 		for(int i = 0; i < HomeTileCount; ++i) {
 			const Rect r = HomeTileRect(i);
@@ -497,7 +505,7 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			                     (state.locked && state.homeFocus == i);
 			const Color tileBg = hovered ? pal.invertBg : pal.bgAlt;
 			const Color tileFg = hovered ? pal.invertInk : pal.ink;
-			const Color iconColor = (!pal.monochrome && i == 2 && !hovered) ? pal.accent : tileFg;
+			const Color iconColor = (!pal.monochrome && (i == 2 || i == 5) && !hovered) ? pal.accent : tileFg;
 			c.RoundedFill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, tileBg);
 			c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, hovered ? 3 : 2);
 			// Inner subtle Orion-style frame
@@ -506,12 +514,13 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			const int cx = (int)((r.left + r.right) * 0.5f);
 			c.DrawIcon16x16(detail::AppIcon16x16(i), cx - 40, (int)r.top + 22, 5, iconColor);
 			const std::string lbl = QuestVrLoc::Translate(lang, kTileNames[i]);
-			c.DrawTextCentered(lbl.c_str(), cx, (int)r.bottom - 34, 2, tileFg, 16);
+			c.DrawTextCentered(lbl.c_str(), cx, (int)r.bottom - 34, 2, tileFg, 14);
 		}
-	} else if(app == AppGame || app == AppLogs) {
-		const int tabCount = (app == AppGame) ? GameTabCount : LogsTabCount;
+	} else if(app == AppGame || app == AppLogs || app == AppNet) {
+		const int tabCount = (app == AppGame) ? GameTabCount : (app == AppNet ? NetTabCount : LogsTabCount);
 		static const char *kGameTabs[GameTabCount] = { "NEW / LOAD", "SAVE", "DELETE" };
 		static const char *kLogsTabs[LogsTabCount] = { "STATS", "BRIEF", "PAGER" };
+		static const char *kNetTabs[NetTabCount]   = { "LOBBY", "JOIN", "SCORE" };
 		for(int i = 0; i < tabCount; ++i) {
 			const Rect r = AppTabRect(i, tabCount);
 			const bool active = (state.appSubTab == i);
@@ -520,7 +529,8 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			const Color fg = active ? pal.accentInk : pal.ink;
 			c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, bg);
 			c.Frame((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, pal.border, active ? 2 : 1);
-			std::string lbl = QuestVrLoc::Translate(lang, app == AppGame ? kGameTabs[i] : kLogsTabs[i]);
+			const char *tabName = (app == AppGame) ? kGameTabs[i] : (app == AppNet ? kNetTabs[i] : kLogsTabs[i]);
+			std::string lbl = QuestVrLoc::Translate(lang, tabName);
 			if(app == AppLogs && i == 2 && state.pagerUnreadCount > 0) {
 				char badge[24];
 				std::snprintf(badge, sizeof(badge), " (%d)", state.pagerUnreadCount);
@@ -530,12 +540,17 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		}
 
 		c.Frame(8, 74, 763, 430, pal.border, 1);
-		const int startVis = (app == AppLogs && state.appSubTab == 0 && !state.logsHeader.empty()) ? 1 : 0;
+		const std::string *bannerText = nullptr;
+		if(app == AppLogs && state.appSubTab == 0 && !state.logsHeader.empty())
+			bannerText = &state.logsHeader;
+		else if(app == AppNet && !state.netHeader.empty())
+			bannerText = &state.netHeader;
+		const int startVis = (bannerText != nullptr) ? 1 : 0;
 		if(startVis == 1) {
 			const Rect hr = AppRowRect(0);
 			c.Fill((int)hr.left, (int)hr.top, (int)hr.right, (int)hr.bottom, pal.titleBg);
-			c.DrawTextCentered(state.logsHeader.c_str(), (int)((hr.left + hr.right) * 0.5f),
-			                   (int)hr.top + 8, 2, pal.titleInk, 56);
+			c.DrawTextCentered(bannerText->c_str(), (int)((hr.left + hr.right) * 0.5f),
+			                   (int)hr.top + 8, 2, pal.titleInk, 58);
 		}
 
 		const int visCap = AppRowsVisible - startVis;
