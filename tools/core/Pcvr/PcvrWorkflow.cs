@@ -303,7 +303,7 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
                 foreach (var variantId in new[] { "pc", "xbox" })
                 {
                     if (Directory.Exists(Path.Combine(paths.Data, "variants", variantId)))
-                        await VariantInstaller.BuildBc7ForInstalledVariantAsync(paths.Data, variantId, log, token);
+                        await VariantInstaller.BuildBc7ForInstalledVariantAsync(paths.Data, variantId, log, token, throwIfEmpty: false);
                 }
             }
         }

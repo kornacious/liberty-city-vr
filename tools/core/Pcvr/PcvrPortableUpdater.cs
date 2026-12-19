@@ -1228,11 +1228,10 @@ public static class PcvrPortableUpdater
             // so the BC7 cache includes both base variants and newly installed mod textures in one pass.
             foreach (var id in installedVariants)
             {
-                var bc7Missing = !File.Exists(Paths.Child(pcvr.Data, $"variants/{id}/{Bc7TextureCache.FileName}"));
                 var modAffectsVariant = options.InstallUpstate || (options.InstallTriPack && id == "pc");
-                if (preparedVariantIds.Contains(id) || bc7Missing || modAffectsVariant)
+                if (preparedVariantIds.Contains(id) || modAffectsVariant)
                 {
-                    await VariantInstaller.BuildBc7ForInstalledVariantAsync(pcvr.Data, id, log, token);
+                    await VariantInstaller.BuildBc7ForInstalledVariantAsync(pcvr.Data, id, log, token, throwIfEmpty: false);
                 }
             }
 

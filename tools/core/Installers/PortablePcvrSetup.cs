@@ -228,6 +228,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                 }
             }
             var converter = options.InstallXboxVariant ? SetupKitTools.XboxConverter(local.Repository) : null;
+            var preparedVariantIds = new HashSet<string>(StringComparer.Ordinal);
             if (VariantInstaller.WantsAny(options))
             {
                 var requestedIds = new[] { "pc", "xbox" }.Where(id => id == "pc" ? VariantInstaller.WantsPc(options) : options.InstallXboxVariant).ToArray();
@@ -292,6 +293,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                             Directory.Move(backup, destination);
                         throw;
                     }
+                    preparedVariantIds.Add(id);
                 }
             }
             else
@@ -332,10 +334,9 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             {
                 foreach (var id in installed)
                 {
-                    var bc7Missing = !File.Exists(Paths.Child(variants, $"{id}/{Bc7TextureCache.FileName}"));
                     var modAffectsVariant = selection.InstallUpstate || (selection.InstallTriPack && id == "pc");
-                    if (bc7Missing || modAffectsVariant)
-                        await VariantInstaller.BuildBc7ForInstalledVariantAsync(data, id, log, token);
+                    if (preparedVariantIds.Contains(id) || modAffectsVariant)
+                        await VariantInstaller.BuildBc7ForInstalledVariantAsync(data, id, log, token, throwIfEmpty: false);
                 }
             }
             var modPath = Paths.Child(data, "mods/" + CuratedMods.Upstate.Id);

@@ -145,7 +145,7 @@ public static class VariantInstaller
     /// Builds or rebuilds texture-cache-bc7.bin inside an already-installed PCVR variant (PC Classic or Original Xbox),
     /// re-sealing VARIANT_INFO.txt and .variant-hashes.json cleanly if the variant is managed.
     /// </summary>
-    public static async Task<int> BuildBc7ForInstalledVariantAsync(string dataRoot, string variantId, PrivateLog log, CancellationToken token)
+    public static async Task<int> BuildBc7ForInstalledVariantAsync(string dataRoot, string variantId, PrivateLog log, CancellationToken token, bool throwIfEmpty = true)
     {
         PcvrMods.RequireStopped();
         var normalized = variantId.Equals("xbox", StringComparison.OrdinalIgnoreCase) ? "xbox" : "pc";
@@ -168,8 +168,8 @@ public static class VariantInstaller
         }
 
         var extraModRoots = isManaged ? DiscoverModRootsForBc7(dataRoot, normalized) : [];
-        var count = await Bc7TextureCache.BuildAsync(targetDir, log, token, throwIfEmpty: true, extraRoots: extraModRoots);
-        if (isManaged)
+        var count = await Bc7TextureCache.BuildAsync(targetDir, log, token, throwIfEmpty: throwIfEmpty, extraRoots: extraModRoots);
+        if (isManaged && count > 0)
         {
             VariantMetadata? meta = null;
             var metaPath = Paths.Child(targetDir, MetaFile);
