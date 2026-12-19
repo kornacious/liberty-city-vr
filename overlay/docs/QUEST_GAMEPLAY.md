@@ -1,6 +1,6 @@
 # VR gameplay on Quest and PCVR
 
-## 0.9.16 Release Candidate
+## 0.9.17 Release Candidate
 
 Quest 3 and Windows PCVR are release candidates. Standalone Pico 4 is
 experimental with initial hardware validation (PICO OS 5.13.8: clean boot, first

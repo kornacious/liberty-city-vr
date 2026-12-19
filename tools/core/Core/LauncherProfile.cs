@@ -167,7 +167,7 @@ public static class LauncherProfiles
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => string.Equals(a.Key, "LibertyVersion", StringComparison.OrdinalIgnoreCase))
             ?.Value;
-        var clean = string.IsNullOrWhiteSpace(raw) ? "0.9.16" : raw.Trim();
+        var clean = string.IsNullOrWhiteSpace(raw) ? "0.9.17" : raw.Trim();
         return clean.StartsWith('v') || clean.StartsWith('V') ? clean : "v" + clean;
     }
 

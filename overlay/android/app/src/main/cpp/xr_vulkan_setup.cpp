@@ -294,7 +294,7 @@ createInstance(android_app *app)
 	info.enabledExtensionCount = (uint32_t)enabled.size();
 	info.enabledExtensionNames = enabled.data();
 #ifndef LIBERTYVR_VERSION_CODE
-#define LIBERTYVR_VERSION_CODE 916
+#define LIBERTYVR_VERSION_CODE 917
 #endif
 	strcpy(info.applicationInfo.applicationName, "Liberty City VR");
 	info.applicationInfo.applicationVersion = LIBERTYVR_VERSION_CODE;

@@ -3,6 +3,50 @@
 The port started from Vice City VR 0.5.6. Liberty City VR 0.6.0 marks the
 port from GTA Vice City to GTA III. Later entries describe Liberty City VR releases.
 
+## 0.9.17 — Release Candidate
+
+Changes since the 0.9.16 release (`3550c93` through `9edbf76`). Quest 3 and
+Windows PCVR retain release-candidate status. Standalone **Pico 4** remains
+experimental with initial hardware validation on a personal Pico 4 device
+(PICO OS 5.13.8: clean boot, first mission completion, and save reload across
+restarts); standalone **Pico 4 Pro**, **Quest 2**, and **Linux PCVR** remain
+experimental.
+
+Compatible with **Liberty City VR Setup & Launcher `v1.0.0` or newer**
+(`MIN_LAUNCHER_VERSION=1.0.0`). Pair with decoupled **`launcher-v1.2.1`**
+([Launcher changelog](tools/LAUNCHER_CHANGELOG.md#121)) for isolated Quest
+Classic/Xbox vs. Upstate Liberty save slots, standalone ZIP & single-file `.b`
+save import/export, standalone **Rebuild ASTC** & 1024×1024 **HD Pause Maps**,
+and mod-before-cache installation ordering.
+
+### Standalone Quest Save Path Fix & Classic / Upstate Isolation
+
+- Fixed standalone Android/Quest builds leaving `DefaultPCSaveFileName` empty
+  after `chdir(ModelSets::ContentRoot())`, which previously wrote saves inside
+  the replaceable `gamedata/variants/<pc|xbox>/` directory instead of
+  `gamedata/`, causing PCVR-transferred saves not to appear in-game and
+  in-game saves to be lost on variant reinstalls (`DesktopSaveDirectory.h`,
+  `android.cpp`).
+- Added `desktopsave::PrepareQuest(...)` routing standalone Classic/Xbox saves
+  to `<externalRoot>/gamedata/` and Upstate Liberty saves to
+  `<externalRoot>/gamedata/upstate-liberty-1.1.2/` (matching PCVR's profile
+  isolation), with one-time non-destructive migration of legacy saves and unit
+  tests in `overlay/desktop/tests/save_directory_tests.cpp`.
+- Extended `SaveProvider.java` with profile-scoped ADB content URIs
+  (`/slot/<1..9>`, `/classic/slot/<1..9>`, `/upstate/slot/<1..9>`) so Launcher
+  transfers, ZIP backups, and single `.b` imports stay isolated by profile.
+
+### Texture Caching & HD Pause Map Generation
+
+- Made `generate-hd-menu-maps.py` target-strict (`--target pcvr|quest|all`):
+  PCVR generates only **2048×2048/tile** maps (`menu_map_pcvr.txd` /
+  `menu_map_upstate_pcvr.txd`), and Standalone generates only
+  **1024×1024/tile** maps (`menu_map_quest.txd` / `menu_map_upstate_quest.txd`).
+- Reordered PCVR and Standalone Quest installations so **Tri-Pack III** and
+  **Upstate Liberty** are installed/prepared before PCVR **BC7** and Quest
+  **ASTC** texture cache encoding, ensuring newly installed mod textures are
+  encoded in a single pass.
+
 ## 0.9.16 — Release Candidate
 
 Changes since the 0.9.15 release (`8914077` through `82a9c8b`). Quest 3 and

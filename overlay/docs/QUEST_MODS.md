@@ -78,10 +78,11 @@ base police-radio mappings remain in place. Windows ASIs are neither loaded nor
 executed. Generic Windows ASI/CLEO binary compatibility is outside this adapter.
 
 The Quest frontend's numbered saves (`1.b` through `8.b`) and `autosave.b` are
-stored in `files/gamedata/`, shared across configurations. The native user-files
-directory is separate for Upstate settings, but does not relocate these slots.
-Disabling/deleting the mod preserves the saves. Manager save transfers validate
-the base format and reject expanded Upstate saves.
+stored in `files/gamedata/` for Classic/Xbox and `files/gamedata/upstate-liberty-1.1.2/`
+for Upstate Liberty (with one-time non-destructive migration of legacy Upstate saves
+from `files/gamedata/`). Disabling/deleting the mod preserves the saves. Manager
+save transfers, ZIP backups, and single `.b` imports validate and isolate Classic
+and Upstate saves via `SaveProvider`'s profile-scoped URIs.
 
 The numbered slot list verifies the save's block structure, configuration
 identity and checksum before identifying a foreign configuration. With Upstate

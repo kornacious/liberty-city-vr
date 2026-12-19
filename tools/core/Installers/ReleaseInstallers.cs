@@ -82,7 +82,7 @@ public sealed partial class ReleaseInstallers(ManagerSettings settings, ICommand
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
-        return "v0.9.16";
+        return "v0.9.17";
     }
 
     public static string DefaultLauncherReleaseTag(string repository)

@@ -11,7 +11,7 @@
     <_LibertyVersionFile>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\overlay\VERSION'))</_LibertyVersionFile>
     <_LibertyVersionRaw Condition="Exists('$(_LibertyVersionFile)')">$([System.IO.File]::ReadAllText('$(_LibertyVersionFile)'))</_LibertyVersionRaw>
     <LibertyVersionName Condition="'$(LibertyVersionName)' == '' AND '$(_LibertyVersionRaw)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_LibertyVersionRaw)', '(?m)^\s*VERSION_NAME\s*=\s*([A-Za-z0-9.-]+)\s*$').Groups[1].Value)</LibertyVersionName>
-    <LibertyVersionName Condition="'$(LibertyVersionName)' == ''">0.9.16</LibertyVersionName>
+    <LibertyVersionName Condition="'$(LibertyVersionName)' == ''">0.9.17</LibertyVersionName>
     <_LauncherVersionFile>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)LAUNCHER_VERSION'))</_LauncherVersionFile>
     <_LauncherVersionRaw Condition="Exists('$(_LauncherVersionFile)')">$([System.IO.File]::ReadAllText('$(_LauncherVersionFile)'))</_LauncherVersionRaw>
     <LauncherVersionName Condition="'$(LauncherVersionName)' == '' AND '$(_LauncherVersionRaw)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_LauncherVersionRaw)', '(?m)^\s*LAUNCHER_VERSION_NAME\s*=\s*([A-Za-z0-9.-]+)\s*$').Groups[1].Value)</LauncherVersionName>
