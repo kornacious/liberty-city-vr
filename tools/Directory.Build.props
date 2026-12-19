@@ -15,7 +15,7 @@
     <_LauncherVersionFile>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)LAUNCHER_VERSION'))</_LauncherVersionFile>
     <_LauncherVersionRaw Condition="Exists('$(_LauncherVersionFile)')">$([System.IO.File]::ReadAllText('$(_LauncherVersionFile)'))</_LauncherVersionRaw>
     <LauncherVersionName Condition="'$(LauncherVersionName)' == '' AND '$(_LauncherVersionRaw)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_LauncherVersionRaw)', '(?m)^\s*LAUNCHER_VERSION_NAME\s*=\s*([A-Za-z0-9.-]+)\s*$').Groups[1].Value)</LauncherVersionName>
-    <LauncherVersionName Condition="'$(LauncherVersionName)' == ''">1.2.0</LauncherVersionName>
+    <LauncherVersionName Condition="'$(LauncherVersionName)' == ''">1.2.1</LauncherVersionName>
   </PropertyGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">

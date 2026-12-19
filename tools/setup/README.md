@@ -30,12 +30,12 @@ On Linux, Setup and Launcher need the X11, ICE, SM, and fontconfig libraries (vi
 Setup & Launcher releases (`launcher-v*.*.*`, tracked in `tools/LAUNCHER_VERSION` and [tools/LAUNCHER_CHANGELOG.md](../LAUNCHER_CHANGELOG.md)) are decoupled from Game releases (`v*.*.*`, tracked in `overlay/VERSION`). Build either track via `LibertyCli`:
 
 ```text
-# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.2.0)
+# 1. Decoupled Setup & Launcher release (default tag from tools/LAUNCHER_VERSION, e.g. launcher-v1.2.1)
 CLI.bat create-installers --launcher --windows
 # or both Windows & Linux:
 CLI.bat create-installers --launcher --all
 
-# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.16)
+# 2. Lean PCVR Game release archive (default tag from overlay/VERSION, e.g. v0.9.17)
 CLI.bat create-installers --pcvr --windows
 # or both Windows & Linux:
 CLI.bat create-installers --pcvr --all

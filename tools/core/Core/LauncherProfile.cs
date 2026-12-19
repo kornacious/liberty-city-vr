@@ -177,7 +177,7 @@ public static class LauncherProfiles
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => string.Equals(a.Key, "LauncherVersion", StringComparison.OrdinalIgnoreCase))
             ?.Value;
-        return ReleaseUpdateChecker.FormatLauncherDisplayVersion(string.IsNullOrWhiteSpace(raw) ? "1.2.0" : raw);
+        return ReleaseUpdateChecker.FormatLauncherDisplayVersion(string.IsNullOrWhiteSpace(raw) ? "1.2.1" : raw);
     }
 
     public static string GetEmbeddedLauncherTag()
@@ -186,7 +186,7 @@ public static class LauncherProfiles
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => string.Equals(a.Key, "LauncherVersion", StringComparison.OrdinalIgnoreCase))
             ?.Value;
-        return ReleaseUpdateChecker.FormatLauncherTag(string.IsNullOrWhiteSpace(raw) ? "1.2.0" : raw);
+        return ReleaseUpdateChecker.FormatLauncherTag(string.IsNullOrWhiteSpace(raw) ? "1.2.1" : raw);
     }
 
     public static LauncherMode ParseMode(string? text)

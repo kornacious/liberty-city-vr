@@ -5,6 +5,58 @@ are versioned and published independently from Liberty City VR game releases
 (`v*.*.*`, tracked in `overlay/VERSION`). Existing Installed Launchers can
 self-update in **Configuration → Version & Update** without re-running Setup.
 
+## 1.2.1
+
+Decoupled Setup & Universal Launcher release (`launcher-v1.2.1`), supporting
+Liberty City VR game releases **`v0.9.14` and newer** (recommended for
+**`v0.9.17`** features: isolated Quest Classic/Xbox vs. Upstate Liberty save
+folders, standalone ZIP & single-file `.b` save backup/restore, standalone
+**Rebuild ASTC** & 1024×1024 **HD Pause Map** generation, and mod-before-cache
+installation ordering).
+
+### Transfer & Saves — Standalone ZIP Backup/Restore, Single `.b` Import & Profile Isolation
+
+- Added **ZIP Backup & Restore (Standalone Headset)** side-by-side with **ZIP
+  Backup & Restore (PCVR)** (`Export Selected (.zip)`, `Export All (.zip)`,
+  `Import from .zip…`), with checksum validation, Classic/Upstate profile
+  enforcement, automatic backups, and byte-for-byte read-back verification with
+  rollback on headset writes.
+- Added **Import Save File (`.b`)…** to both PCVR and Standalone Headset ZIP
+  Backup & Restore cards, visible only when **exactly one slot** is selected on
+  that side. Imports any valid `.b` file into the chosen target slot regardless
+  of source filename, validates Classic/Xbox vs. Upstate Liberty profile match,
+  and shows a Yes/No overwrite confirmation dialog when the target slot is
+  occupied.
+- Separated PCVR and Standalone Headset slot selections (`Select All` / `Clear`
+  per card), moved **Headset ↔ PC Transfer** into a full-width section between
+  ZIP Backup & Restore and Folder / LAN Save Sync, and wired **Classic / Xbox**
+  ↔ **Upstate Liberty** profile switching to refresh Standalone Headset slots
+  automatically against `SaveProvider`'s profile-scoped URIs (`/slot/<N>` vs.
+  `/upstate/slot/<N>`).
+
+### Standalone Appearance — Rebuild ASTC & Target-Strict HD Pause Maps
+
+- Added **Rebuild ASTC** / **Build ASTC Cache** on **Appearance → Standalone
+  Headset** (`VariantInstaller.BuildAndDeployAstcForHeadsetVariantAsync`),
+  encoding tiered ASTC textures locally (including Upstate Liberty, Quest HD
+  pause maps, and compatible custom mods) and pushing `texture-cache-astc.bin`
+  with SHA-256 verification.
+- Added **HD Pause Map (Standalone)** status detection and generation/regeneration
+  on **Appearance → Standalone Headset** (`HdMenuMapGenerator.GenerateForQuestAsync`),
+  pushing `menu_map_quest.txd` / `menu_map_upstate_quest.txd` to the headset
+  and refreshing the active variant's ASTC cache when present.
+- Made `generate-hd-menu-maps.py` target-strict (`--target pcvr|quest|all`):
+  PCVR generates only the **2048×2048/tile** variant, while Standalone generates
+  only the **1024×1024/tile** variant.
+
+### Mod-Before-Cache Installation Ordering
+
+- Reordered PCVR (`PortablePcvrSetup`, `PcvrPortableUpdater`, `PcvrWorkflow`)
+  and Standalone Quest (`Workflows`) installations so **Tri-Pack III** and
+  **Upstate Liberty** are installed/prepared **before** PCVR BC7 and Quest ASTC
+  texture cache encoding, ensuring newly installed mod textures are included in
+  a single cache pass.
+
 ## 1.2.0
 
 Decoupled Setup & Universal Launcher release (`launcher-v1.2.0`), supporting
