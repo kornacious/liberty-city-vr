@@ -64,6 +64,7 @@ struct SessionManifest {
 	bool clientRequiresTeleportOnly = false;
 	bool allowCheats = false;
 	uint8_t maxWantedStars = 6; // Valid range 1..6 when wanted != Disabled
+	bool serverOwnsAmbientWorld = false; // True when server (e.g. NetStudio) simulates & bridges GTA III traffic/peds
 
 	void Serialize(ByteWriter &w) const
 	{
@@ -83,19 +84,20 @@ struct SessionManifest {
 		w.WriteU8(clientRequiresTeleportOnly ? 1u : 0u);
 		w.WriteU8(allowCheats ? 1u : 0u);
 		w.WriteU8(maxWantedStars);
+		w.WriteU8(serverOwnsAmbientWorld ? 1u : 0u);
 	}
 
 	bool Deserialize(ByteReader &r)
 	{
 		uint8_t eng = 0, wep = 0, asset = 0, traf = 0, want = 0, loco = 0;
-		uint8_t tier = 0, gm = 0, ar = 0, tpOnly = 0, cheats = 0, maxStars = 0;
+		uint8_t tier = 0, gm = 0, ar = 0, tpOnly = 0, cheats = 0, maxStars = 0, srvWorld = 0;
 		if(!r.ReadU16(protocolVersion) ||
 		   !r.ReadU8(eng) || !r.ReadU8(wep) || !r.ReadU8(asset) ||
 		   !r.ReadU32(handlingHash) || !r.ReadU32(allowedScriptManifestHash) ||
 		   !r.ReadU8(traf) || !r.ReadU8(want) || !r.ReadU8(loco) ||
 		   !r.ReadU8(tier) || !r.ReadU8(gm) || !r.ReadU8(ar) ||
 		   !r.ReadU8(maxPlayers) || !r.ReadU8(tpOnly) ||
-		   !r.ReadU8(cheats) || !r.ReadU8(maxStars))
+		   !r.ReadU8(cheats) || !r.ReadU8(maxStars) || !r.ReadU8(srvWorld))
 			return false;
 		if(eng > static_cast<uint8_t>(EngineVariant::Upstate) ||
 		   wep > static_cast<uint8_t>(WeaponTableVariant::TriPack3) ||
@@ -120,6 +122,7 @@ struct SessionManifest {
 		clientRequiresTeleportOnly = (tpOnly != 0);
 		allowCheats = (cheats != 0);
 		maxWantedStars = maxStars;
+		serverOwnsAmbientWorld = (srvWorld != 0);
 		return true;
 	}
 };

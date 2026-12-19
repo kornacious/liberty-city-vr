@@ -129,7 +129,7 @@ inline RemoteVrRigInput BuildRemoteVrRigInput(const lcvr::net::NetVrRigSnapshot 
 	const Quat bodyQ = YawQuatZ(snap.bodyYawRad);
 	const Vec3 clampedHead = lcvr::net::ClampHeadLocalOffset(snap.headLocalOffset);
 	const Vec3 headWorldOff = RotateZ(clampedHead, snap.bodyYawRad);
-	const float eyeZ = 1.62f - out.crouchFraction * 0.55f;
+	const float eyeZ = lcvr::net::kStandingPelvisToEyeZ - out.crouchFraction * lcvr::net::kCrouchEyeDropZ;
 	out.headWorldPos = {
 		snap.rootPos.x + headWorldOff.x,
 		snap.rootPos.y + headWorldOff.y,

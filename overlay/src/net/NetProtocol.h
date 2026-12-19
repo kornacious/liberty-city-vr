@@ -12,12 +12,13 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 2;
+constexpr uint16_t kProtocolVersion = 3;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
 constexpr uint16_t kMaxSafeMtu = 1200;
 constexpr uint32_t kMaxLagCompRewindMs = 250;
+constexpr uint8_t kServerWorldOwnerId = 0xFAu;
 constexpr uint8_t kInvalidPlayerId = 0xFFu;
 constexpr uint16_t kInvalidEntityId = 0x0000u;
 
@@ -187,6 +188,7 @@ enum class PacketType : uint8_t {
 	SeatClaimRequest = 23,
 	SeatClaimResult = 24,
 	SeatLeaveRequest = 25,
+	WorldEntityDamage = 26,
 	WeaponFireEvent = 30,
 	DamageClaimEvent = 31,
 	DamageAppliedEvent = 32,

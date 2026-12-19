@@ -1,4 +1,5 @@
 #include "NetCoordinator.h"
+#include "NetSpawnResolver.h"
 
 #include <algorithm>
 #include <cmath>
@@ -140,6 +141,8 @@ void NetCoordinator::Stop()
 	waveEnemyIds_.clear();
 	lastVehicleSnaps_.clear();
 	lastAmbientPedSnaps_.clear();
+	pendingDeadDespawns_.clear();
+	serverEntityDamageQueue_.clear();
 	if(transport_)
 		transport_->Shutdown();
 }
@@ -288,6 +291,17 @@ void NetCoordinator::Step(uint32_t nowMs)
 			}
 			if(waveChanged)
 				BroadcastWaveState();
+		}
+
+		// Despawn dead peds / wrecked cars after their corpse/wreck display grace window.
+		if(!pendingDeadDespawns_.empty()){
+			std::vector<uint16_t> expired;
+			for(const auto &dkv : pendingDeadDespawns_){
+				if(nowMs >= dkv.second)
+					expired.push_back(dkv.first);
+			}
+			for(uint16_t eid : expired)
+				ServerDespawnWorldEntity(eid);
 		}
 	}
 
@@ -481,6 +495,49 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			os.WriteU8(static_cast<uint8_t>(PacketType::ObjectiveStateUpdate));
 			objectiveController_.State().Encode(os);
 			SendEncrypted(peer, Channel::Control, os.Buffer());
+		}
+
+		// Late-join world sync: transmit all currently active vehicles, peds, police, and seat occupancy.
+		BroadcastScoreboard();
+		for(const auto &ekv : ownership_.Entities()){
+			ManagedNetEntity ent = ekv.second;
+			if(ent.kind == NetEntityKind::Vehicle){
+				auto vsIt = lastVehicleSnaps_.find(ent.entityId);
+				if(vsIt != lastVehicleSnaps_.end())
+					ent.position = vsIt->second.position;
+			}else if(ent.kind == NetEntityKind::AmbientPed){
+				auto psIt = lastAmbientPedSnaps_.find(ent.entityId);
+				if(psIt != lastAmbientPedSnaps_.end())
+					ent.position = psIt->second.position;
+			}
+			ByteWriter es(32);
+			es.WriteU8(static_cast<uint8_t>(PacketType::EntitySpawn));
+			es.WriteU16(ent.entityId);
+			es.WriteU8(static_cast<uint8_t>(ent.kind));
+			es.WriteU16(ent.modelId);
+			es.WriteU8(ent.ownerPlayerId);
+			es.WriteU16(ent.leaseEpoch);
+			es.WriteU8(static_cast<uint8_t>(ent.tier));
+			es.WriteF32(ent.position.x);
+			es.WriteF32(ent.position.y);
+			es.WriteF32(ent.position.z);
+			SendEncrypted(peer, Channel::Control, es.Buffer());
+
+			if(ent.kind == NetEntityKind::Vehicle){
+				for(uint8_t s = 0; s < 4; ++s){
+					if(ent.seatOccupants[s] != kInvalidPlayerId){
+						ByteWriter sr(16);
+						sr.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+						sr.WriteU16(ent.entityId);
+						sr.WriteU8(ent.seatOccupants[s]);
+						sr.WriteU8(1u);
+						sr.WriteU8(s);
+						sr.WriteU8(kInvalidPlayerId);
+						sr.WriteU16(ent.leaseEpoch);
+						SendEncrypted(peer, Channel::Control, sr.Buffer());
+					}
+				}
+			}
 		}
 		return;
 	}
@@ -780,6 +837,43 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		}
 		break;
 	}
+	case PacketType::WorldEntityDamage: {
+		uint16_t entityId = kInvalidEntityId;
+		uint16_t damageAmount = 0;
+		uint8_t weaponType = 0;
+		if(!r.ReadU16(entityId) || !r.ReadU16(damageAmount) || !r.ReadU8(weaponType) || damageAmount == 0)
+			return;
+		ManagedNetEntity *ent = ownership_.FindMutable(entityId);
+		if(!ent || ent->destroyed)
+			return;
+		ent->health = (damageAmount >= ent->health) ? 0u : static_cast<uint16_t>(ent->health - damageAmount);
+		if(ent->health == 0u){
+			ent->destroyed = true;
+			if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
+				ReportWaveEnemyEliminated(entityId, nowMs);
+			}else{
+				pendingDeadDespawns_[entityId] = nowMs + (ent->kind == NetEntityKind::Vehicle ? 8000u : 3500u);
+			}
+		}
+		WorldEntityDamageEvent ev{};
+		ev.entityId = entityId;
+		ev.remainingHealth = ent->health;
+		ev.attackerPlayerId = peer.playerId;
+		ev.weaponType = weaponType;
+		ev.destroyed = ent->destroyed;
+		if(serverEntityDamageQueue_.size() < 128u)
+			serverEntityDamageQueue_.push_back(ev);
+
+		ByteWriter dw(12);
+		dw.WriteU8(static_cast<uint8_t>(PacketType::WorldEntityDamage));
+		dw.WriteU16(ev.entityId);
+		dw.WriteU16(ev.remainingHealth);
+		dw.WriteU8(ev.attackerPlayerId);
+		dw.WriteU8(ev.weaponType);
+		dw.WriteU8(ev.destroyed ? 1u : 0u);
+		BroadcastEncrypted(Channel::Events, dw.Buffer());
+		break;
+	}
 	case PacketType::WantedLevelUpdate: {
 		uint8_t stars = 0;
 		if(!r.ReadU8(stars))
@@ -1045,6 +1139,119 @@ bool NetCoordinator::GetLatestAmbientPedSnapshot(uint16_t entityId, NetAmbientPe
 	return true;
 }
 
+uint16_t NetCoordinator::ServerSpawnWorldEntity(NetEntityKind kind, uint16_t modelId,
+                                                const Vec3 &pos, OwnershipTier tier)
+{
+	const uint16_t eid = ownership_.SpawnEntity(kind, modelId, kServerWorldOwnerId, pos, tier);
+	if(const ManagedNetEntity *ent = ownership_.Find(eid))
+		BroadcastEntitySpawn(*ent);
+	return eid;
+}
+
+bool NetCoordinator::ServerDespawnWorldEntity(uint16_t entityId)
+{
+	pendingDeadDespawns_.erase(entityId);
+	waveEnemyIds_.erase(entityId);
+	if(!ownership_.RemoveEntity(entityId))
+		return false;
+	lastVehicleSnaps_.erase(entityId);
+	lastAmbientPedSnaps_.erase(entityId);
+	ByteWriter ds(8);
+	ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
+	ds.WriteU16(entityId);
+	BroadcastEncrypted(Channel::Control, ds.Buffer());
+	return true;
+}
+
+void NetCoordinator::ServerStreamWorldEntities(uint32_t /*nowMs*/,
+                                               const std::vector<NetAmbientPedSnapshot> &peds,
+                                               const std::vector<NetVehicleSnapshot> &cars)
+{
+	std::vector<NetAmbientPedSnapshot> validPeds;
+	std::vector<NetVehicleSnapshot> validCars;
+	validPeds.reserve(peds.size());
+	validCars.reserve(cars.size());
+
+	for(const auto &ps : peds){
+		const ManagedNetEntity *ent = ownership_.Find(ps.entityId);
+		if(!ent || ent->destroyed)
+			continue;
+		if(ownership_.AcceptOwnerUpdate(ps.entityId, kServerWorldOwnerId, ent->leaseEpoch, ps.position)){
+			NetAmbientPedSnapshot copy = ps;
+			copy.leaseEpoch = ent->leaseEpoch;
+			copy.health = static_cast<uint8_t>(std::min<uint16_t>(255u, ent->health));
+			lastAmbientPedSnaps_[copy.entityId] = copy;
+			validPeds.push_back(copy);
+		}
+	}
+	for(const auto &vs : cars){
+		const ManagedNetEntity *ent = ownership_.Find(vs.entityId);
+		if(!ent || ent->destroyed)
+			continue;
+		if(ownership_.AcceptOwnerUpdate(vs.entityId, kServerWorldOwnerId, ent->leaseEpoch, vs.position)){
+			NetVehicleSnapshot copy = vs;
+			copy.leaseEpoch = ent->leaseEpoch;
+			copy.health = ent->health;
+			lastVehicleSnaps_[copy.entityId] = copy;
+			validCars.push_back(copy);
+		}
+	}
+	if(validPeds.empty() && validCars.empty())
+		return;
+
+	constexpr float kSyncRadiusSq = 260.0f * 260.0f;
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		PeerSession &dst = *kv.second;
+		std::vector<NetAmbientPedSnapshot> dstPeds;
+		std::vector<NetVehicleSnapshot> dstCars;
+		for(const auto &ps : validPeds){
+			if(!dst.hasSnapshot){
+				dstPeds.push_back(ps);
+			}else{
+				const float dx = ps.position.x - dst.latestSnap.rootPos.x;
+				const float dy = ps.position.y - dst.latestSnap.rootPos.y;
+				if(dx * dx + dy * dy <= kSyncRadiusSq)
+					dstPeds.push_back(ps);
+			}
+		}
+		for(const auto &vs : validCars){
+			if(!dst.hasSnapshot){
+				dstCars.push_back(vs);
+			}else{
+				const float dx = vs.position.x - dst.latestSnap.rootPos.x;
+				const float dy = vs.position.y - dst.latestSnap.rootPos.y;
+				if(dx * dx + dy * dy <= kSyncRadiusSq)
+					dstCars.push_back(vs);
+			}
+		}
+		size_t pi = 0, ci = 0;
+		while(pi < dstPeds.size() || ci < dstCars.size()){
+			const size_t pChunk = std::min<size_t>(dstPeds.size() - pi, 18u);
+			const size_t cChunk = std::min<size_t>(dstCars.size() - ci, 14u);
+			ByteWriter out(3 + pChunk * kAmbientPedSnapshotWireBytes + cChunk * kVehicleSnapshotWireBytes);
+			out.WriteU8(static_cast<uint8_t>(PacketType::AmbientBatchSnapshot));
+			out.WriteU8(static_cast<uint8_t>(pChunk));
+			out.WriteU8(static_cast<uint8_t>(cChunk));
+			for(size_t i = 0; i < pChunk; ++i) dstPeds[pi + i].Encode(out);
+			for(size_t i = 0; i < cChunk; ++i) dstCars[ci + i].Encode(out);
+			SendEncrypted(dst, Channel::AmbientVoice, out.Buffer());
+			pi += pChunk;
+			ci += cChunk;
+		}
+	}
+}
+
+bool NetCoordinator::PopServerEntityDamageEvent(WorldEntityDamageEvent &out)
+{
+	if(serverEntityDamageQueue_.empty())
+		return false;
+	out = serverEntityDamageQueue_.front();
+	serverEntityDamageQueue_.pop_front();
+	return true;
+}
+
 bool NetCoordinator::SendEncrypted(PeerSession &peer, Channel ch, const std::vector<uint8_t> &plain)
 {
 	if(!transport_ || !peer.crypto.IsReady())
@@ -1078,33 +1285,30 @@ uint8_t NetCoordinator::AllocatePlayerId() const
 
 Vec3 NetCoordinator::ChooseDistributedRespawn(uint8_t victimId) const
 {
-	const ArenaBounds bounds = GetArenaBounds(cfg_.manifest.arena);
-	const float ringR = std::min(bounds.radiusMeters * 0.65f, 120.0f);
-	Vec3 bestPos{ bounds.centerX + ringR, bounds.centerY, bounds.streetZ };
+	const auto seeds = GetArenaStreetSeeds(cfg_.manifest.arena);
+	Vec3 bestPos{ seeds[0].x, seeds[0].y, seeds[0].z + 1.02f };
 	float bestMinEnemyDist = -1.0f;
 
-	// Evaluate 8 distributed arena perimeter/street points (avoiding hospital spawn-camping).
-	for(int i = 0; i < 8; ++i){
-		const float angle = (static_cast<float>(i) / 8.0f) * kTwoPi;
-		const Vec3 cand{
-			bounds.centerX + std::cos(angle) * ringR,
-			bounds.centerY + std::sin(angle) * ringR,
-			bounds.streetZ
-		};
-		float minDist = 1e9f;
-		for(const auto &kv : peers_){
-			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
-				continue;
-			if(kv.second->playerId == victimId || !kv.second->hasSnapshot)
-				continue;
-			const float dx = cand.x - kv.second->latestSnap.rootPos.x;
-			const float dy = cand.y - kv.second->latestSnap.rootPos.y;
-			const float d = std::sqrt(dx * dx + dy * dy);
-			if(d < minDist) minDist = d;
-		}
-		if(minDist > bestMinEnemyDist){
-			bestMinEnemyDist = minDist;
-			bestPos = cand;
+	// Evaluate the 4 verified open-sky street seeds + small street-side offsets (never inside buildings).
+	static constexpr float kOffsets[2][2] = { { 0.0f, 0.0f }, { 2.5f, -2.5f } };
+	for(size_t i = 0; i < seeds.size(); ++i){
+		for(const auto &off : kOffsets){
+			const Vec3 cand{ seeds[i].x + off[0], seeds[i].y + off[1], seeds[i].z + 1.02f };
+			float minDist = 1e9f;
+			for(const auto &kv : peers_){
+				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+					continue;
+				if(kv.second->playerId == victimId || !kv.second->hasSnapshot)
+					continue;
+				const float dx = cand.x - kv.second->latestSnap.rootPos.x;
+				const float dy = cand.y - kv.second->latestSnap.rootPos.y;
+				const float d = std::sqrt(dx * dx + dy * dy);
+				if(d < minDist) minDist = d;
+			}
+			if(minDist > bestMinEnemyDist){
+				bestMinEnemyDist = minDist;
+				bestPos = cand;
+			}
 		}
 	}
 	return bestPos;
@@ -1171,11 +1375,11 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	const float maxRange = ClampF(claim.maxRangeMeters, 1.0f, 150.0f);
 
 	const Vec3 headCenter = rewound.WorldHeadCenter();
-	const Vec3 torsoCenter{ rewound.rootPos.x, rewound.rootPos.y, rewound.rootPos.z + 1.05f - rewound.crouchFraction * 0.30f };
+	const Vec3 torsoCenter{ rewound.rootPos.x, rewound.rootPos.y, rewound.rootPos.z + 0.14f - rewound.crouchFraction * 0.22f };
 
 	float headDist = 0.0f, torsoDist = 0.0f;
-	const bool hitHead = RaySphereIntersect(claim.rayOrigin, dir, maxRange, headCenter, 0.24f, headDist);
-	const bool hitTorso = RaySphereIntersect(claim.rayOrigin, dir, maxRange, torsoCenter, 0.36f, torsoDist);
+	const bool hitHead = RaySphereIntersect(claim.rayOrigin, dir, maxRange, headCenter, 0.26f, headDist);
+	const bool hitTorso = RaySphereIntersect(claim.rayOrigin, dir, maxRange, torsoCenter, 0.42f, torsoDist);
 	if(!hitHead && !hitTorso)
 		return out;
 
@@ -1543,6 +1747,22 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t /*nowMs*/)
 				pendingVoice_.push_back(std::move(vp));
 			break;
 		}
+		case PacketType::WorldEntityDamage: {
+			WorldEntityDamageEvent ev{};
+			uint8_t destRaw = 0;
+			if(!r.ReadU16(ev.entityId) || !r.ReadU16(ev.remainingHealth) ||
+			   !r.ReadU8(ev.attackerPlayerId) || !r.ReadU8(ev.weaponType) || !r.ReadU8(destRaw))
+				return;
+			ev.destroyed = (destRaw != 0);
+			auto it = knownEntities_.find(ev.entityId);
+			if(it != knownEntities_.end()){
+				it->second.health = ev.remainingHealth;
+				it->second.destroyed = ev.destroyed;
+			}
+			if(pendingEntityDamages_.size() < 128u)
+				pendingEntityDamages_.push_back(ev);
+			break;
+		}
 		default:
 			break;
 		}
@@ -1697,6 +1917,18 @@ bool NetClientSession::ReportWaveEnemyKilled(uint16_t entityId)
 	return SendEncrypted(Channel::Control, w.Buffer());
 }
 
+bool NetClientSession::SendWorldEntityDamage(uint16_t entityId, uint16_t damageAmount, uint8_t weaponType)
+{
+	if(state_ != State::Connected || entityId == kInvalidEntityId || damageAmount == 0)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::WorldEntityDamage));
+	w.WriteU16(entityId);
+	w.WriteU16(damageAmount);
+	w.WriteU8(weaponType);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
 bool NetClientSession::SendPing3d(const Vec3 &worldPos, uint8_t pingKind)
 {
 	if(state_ != State::Connected)
@@ -1758,6 +1990,15 @@ bool NetClientSession::PopPendingEjectEvent(SeatTransitionEvent &out)
 		return false;
 	out = pendingEjects_.front();
 	pendingEjects_.erase(pendingEjects_.begin());
+	return true;
+}
+
+bool NetClientSession::PopWorldEntityDamageEvent(WorldEntityDamageEvent &out)
+{
+	if(pendingEntityDamages_.empty())
+		return false;
+	out = pendingEntityDamages_.front();
+	pendingEntityDamages_.pop_front();
 	return true;
 }
 

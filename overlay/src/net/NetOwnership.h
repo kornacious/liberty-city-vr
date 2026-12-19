@@ -239,6 +239,8 @@ struct ManagedNetEntity {
 	std::array<uint8_t, 4> seatOccupants{ kInvalidPlayerId, kInvalidPlayerId, kInvalidPlayerId, kInvalidPlayerId };
 	uint32_t lastSeatClaimTick = 0;
 	uint8_t lastSeatClaimant = kInvalidPlayerId;
+	uint16_t health = 100;
+	bool destroyed = false;
 };
 
 struct SeatClaimOutcome {
@@ -274,12 +276,20 @@ public:
 		e.leaseEpoch = 1;
 		e.tier = initialTier;
 		e.position = pos;
+		e.health = (kind == NetEntityKind::Vehicle) ? 1000u : 100u;
+		e.destroyed = false;
 		entities_[id] = e;
 		grid_.Upsert(id, pos);
 		return id;
 	}
 
 	const ManagedNetEntity *Find(uint16_t entityId) const
+	{
+		auto it = entities_.find(entityId);
+		return it != entities_.end() ? &it->second : nullptr;
+	}
+
+	ManagedNetEntity *FindMutable(uint16_t entityId)
 	{
 		auto it = entities_.find(entityId);
 		return it != entities_.end() ? &it->second : nullptr;
@@ -440,6 +450,8 @@ public:
 
 		for(auto &kv : entities_){
 			ManagedNetEntity &e = kv.second;
+			if(e.ownerPlayerId == kServerWorldOwnerId)
+				continue; // Managed directly by server world authority unless claimed by a player
 			float ownerDist = 1e9f;
 			float nearestDist = 1e9f;
 			uint8_t nearestPlayer = kInvalidPlayerId;

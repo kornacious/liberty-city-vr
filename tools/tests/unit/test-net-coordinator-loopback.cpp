@@ -108,11 +108,11 @@ void TestFourClientLoopbackWithLossLatencyAndBandwidthBudget()
 	assert(!clients[0]->SampleRemoteRig(clients[3]->LocalPlayerId(), nowMs, sampled));
 
 	// Lag-compensated Deathmatch headshot: Client 0 shoots Client 1's 6DoF head center (rewound 100 ms).
-	const Vec3 targetHead = { 950.10f, -430.0f, 15.0f + 1.62f };
+	const Vec3 targetHead = { 950.10f, -430.0f, 15.0f + kStandingPelvisToEyeZ };
 	DamageClaim claim{};
 	claim.targetPlayerId = clients[1]->LocalPlayerId();
 	claim.clientShotServerTimeMs = nowMs - 100u;
-	claim.rayOrigin = { 940.10f, -430.0f, 15.0f + 1.62f };
+	claim.rayOrigin = { 940.10f, -430.0f, 15.0f + kStandingPelvisToEyeZ };
 	claim.rayDir = { targetHead.x - claim.rayOrigin.x, 0.0f, 0.0f };
 	claim.maxRangeMeters = 50.0f;
 	claim.weaponType = 2;

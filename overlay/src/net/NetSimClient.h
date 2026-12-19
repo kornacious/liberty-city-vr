@@ -128,7 +128,7 @@ inline SimulatedHmdCamera ComputeSimulatedHeadsetCamera(const NetVrRigSnapshot &
 	SimulatedHmdCamera out{};
 	out.horizontalFovDeg = std::clamp(horizontalFovDeg, 55.0f, 130.0f);
 
-	const float eyeHeight = 1.62f - 0.42f * std::clamp(rig.crouchFraction, 0.0f, 1.0f);
+	const float eyeHeight = kStandingPelvisToEyeZ - kCrouchEyeDropZ * std::clamp(rig.crouchFraction, 0.0f, 1.0f);
 	const Vec3 localEye{
 		rig.headLocalOffset.x,
 		rig.headLocalOffset.y,
@@ -220,6 +220,7 @@ struct PuppetGroundQuery {
 	void *user = nullptr;
 	bool (*probeGround)(float x, float y, float refZ, float &outGroundZ, void *user) = nullptr;
 	bool (*canMoveTo)(const Vec3 &fromPos, const Vec3 &toPos, bool inVehicle, void *user) = nullptr;
+	bool (*findNextPathTarget)(const Vec3 &fromPos, const Vec3 &goalPos, bool inVehicle, Vec3 &outTarget, void *user) = nullptr;
 };
 
 // Synthesizes a complete 6DoF NetVrRigSnapshot from WASD + Mouse inputs (or AI steering).
@@ -285,8 +286,8 @@ public:
 		hmdPitchRad_ = std::clamp(hmdPitchRad_ + pitchDelta, -1.35f, 1.35f);
 
 		const float speed = inVehicle_
-			? (in.sprint ? 22.0f : 14.0f)
-			: (in.crouch ? 2.2f : (in.sprint ? 7.2f : 4.2f));
+			? (in.sprint ? 16.0f : 11.5f)
+			: (in.crouch ? 1.8f : (in.sprint ? 5.2f : 3.5f));
 		const float fwdX = -std::sin(hmdYawRad_);
 		const float fwdY = std::cos(hmdYawRad_);
 		const float rgtX = std::cos(hmdYawRad_);
@@ -368,24 +369,25 @@ public:
 		snap.headLocalOffset = ClampHeadLocalOffset({ 0.0f, 0.04f, bobZ });
 		snap.headRot = sim_math::YawPitchQuat(relHeadYaw, hmdPitchRad_);
 
-		const float handZBase = 1.18f - 0.36f * crouchFrac_;
-		const float swing = (len > 0.1f && !inVehicle_) ? std::sin(walkPhase_) * 0.12f : 0.0f;
+		// Pelvis-relative hand Z offsets (rootPos.z is pelvis center ~1.02 m above street).
+		const float handZBase = 0.06f - 0.22f * crouchFrac_;
+		const float swing = (len > 0.1f && !inVehicle_) ? std::sin(walkPhase_) * 0.10f : 0.0f;
 		if(inVehicle_ && vehicleSeat_ == 0){
 			// Driving hands on steering wheel rim.
-			snap.leftHand.localPos = { -0.22f, 0.36f, handZBase + 0.04f };
+			snap.leftHand.localPos = { -0.20f, 0.34f, 0.18f };
 			snap.leftHand.localRot = sim_math::YawPitchQuat(0.15f, -0.15f);
 			snap.leftHand.propKind = VrHandPropKind::SteeringWheel;
 			snap.leftHand.grip = 1.0f;
 
-			snap.rightHand.localPos = { 0.22f, 0.36f, handZBase + 0.04f };
+			snap.rightHand.localPos = { 0.20f, 0.34f, 0.18f };
 			snap.rightHand.localRot = sim_math::YawPitchQuat(-0.15f, -0.15f);
 			snap.rightHand.propKind = VrHandPropKind::SteeringWheel;
 			snap.rightHand.grip = 1.0f;
 		}else{
 			const float aimPitch = hmdPitchRad_ + recoilKick_ * 0.14f;
-			const float aimY = in.aimHeld ? 0.44f : 0.34f;
-			const float aimZ = in.aimHeld ? (1.50f - 0.40f * crouchFrac_) : (handZBase + 0.06f);
-			const float rightX = in.aimHeld ? 0.08f : 0.24f;
+			const float aimY = in.aimHeld ? 0.42f : 0.28f;
+			const float aimZ = in.aimHeld ? (0.46f - 0.28f * crouchFrac_) : (handZBase + 0.08f);
+			const float rightX = in.aimHeld ? 0.08f : 0.22f;
 
 			snap.rightHand.localPos = { rightX, aimY - recoilKick_ * 0.04f, aimZ };
 			snap.rightHand.localRot = sim_math::YawPitchQuat(relHeadYaw, aimPitch);
@@ -396,12 +398,12 @@ public:
 
 			if(in.aimHeld && weaponType_ >= 4){
 				// Two-handed rifle/shotgun foregrip support.
-				snap.leftHand.localPos = { -0.02f, aimY + 0.22f, aimZ - 0.03f };
+				snap.leftHand.localPos = { -0.02f, aimY + 0.18f, aimZ - 0.03f };
 				snap.leftHand.localRot = sim_math::YawPitchQuat(relHeadYaw + 0.2f, aimPitch);
 				snap.leftHand.propKind = VrHandPropKind::Unarmed;
 				snap.leftHand.grip = 0.9f;
 			}else{
-				snap.leftHand.localPos = { -0.26f, 0.18f + swing, handZBase - 0.08f };
+				snap.leftHand.localPos = { -0.22f, 0.14f + swing, handZBase };
 				snap.leftHand.localRot = sim_math::YawPitchQuat(0.1f, -0.25f + swing);
 				snap.leftHand.propKind = VrHandPropKind::Unarmed;
 				snap.leftHand.grip = 0.2f;
@@ -594,7 +596,14 @@ public:
 			const DamageOutcome &d = dmg[processedDamage_++];
 			if(d.targetId == client_->LocalPlayerId() && d.killed){
 				puppet_.SetVehicleState(false, kInvalidEntityId, 7);
-				puppet_.SetPosition(d.respawnPos);
+				Vec3 rpos = sim_math::ClampToWorldSectorGrid(d.respawnPos);
+				if(ground && ground->probeGround){
+					float gz = rpos.z;
+					if(ground->probeGround(rpos.x, rpos.y, rpos.z, gz, ground->user))
+						rpos.z = std::clamp(gz + 1.02f, -80.0f, 420.0f);
+				}
+				puppet_.SetPosition(rpos);
+				hasBotSubTarget_ = false;
 			}
 		}
 
@@ -620,7 +629,7 @@ public:
 				forceImmediateRigSend_ = true;
 				client_->RequestEntitySpawn(
 					NetEntityKind::Vehicle, desiredVehicleModel_, sim_math::ClampToWorldSectorGrid(puppet_.Position()), OwnershipTier::PromotedActive);
-				if(srv.traffic != TrafficDensityMode::Off){
+				if(!srv.serverOwnsAmbientWorld && srv.traffic != TrafficDensityMode::Off){
 					// Pick an ambient ped spawn on the VR anti-pop-in ring (154 m, inside [148.5, 175.5] m)
 					// clearing >= 158 m from remote peers and preferring the direction toward the bot's waypoint.
 					const auto seeds = GetArenaStreetSeeds(srv.arena);
@@ -686,6 +695,7 @@ public:
 		}
 		const uint8_t effStars = (srv.wanted == WantedPolicy::Disabled) ? 0u : client_->EffectiveWantedStars();
 		const bool shouldHavePursuit =
+			!srv.serverOwnsAmbientWorld &&
 			(effStars > 0u) &&
 			(isPuppet_ || behavior_ == SimVrBotBehavior::StreetDriverAndTraffic) &&
 			(rigSnapshotsSent_ >= 4u);
@@ -759,7 +769,7 @@ public:
 		if(isPuppet_ && manualInputs != nullptr){
 			in = *manualInputs;
 		}else if(!isPuppet_){
-			in = ComputeBotInputs(nowMs, dtSec, srv);
+			in = ComputeBotInputs(nowMs, dtSec, srv, ground);
 		}
 
 		const NetVrRigSnapshot rig = puppet_.Step(in, dtSec, srv.arena, ground);
@@ -893,7 +903,7 @@ public:
 				client_->SendAmbientBatch(peds, cars);
 		}
 
-		// Fire weapon raycast claim when Puppet fires or Combat Bot takes a shot.
+		// Fire weapon raycast claim against players OR synced world peds/vehicles.
 		if(in.firePressed){
 			std::vector<std::pair<uint8_t, NetVrRigSnapshot>> remotes;
 			for(uint8_t pid = 0; pid < srv.maxPlayers; ++pid){
@@ -903,13 +913,57 @@ public:
 					remotes.emplace_back(pid, rsnap);
 			}
 			DamageClaim claim{};
-			if(puppet_.BuildShotClaim(nowMs, remotes, claim))
+			if(puppet_.BuildShotClaim(nowMs, remotes, claim)){
 				client_->SendDamageClaim(claim);
+			}else{
+				const WorldHandVisual gun = ComputeWorldHandVisual(puppet_.LastSnapshot(), 1);
+				const Vec3 origin = gun.worldPos;
+				const Vec3 dir = gun.aimDir;
+				uint16_t bestEnt = kInvalidEntityId;
+				NetEntityKind bestKind = NetEntityKind::AmbientPed;
+				float bestAlong = 80.0f;
+				for(const auto &kv : client_->KnownEntities()){
+					const ManagedNetEntity &e = kv.second;
+					if(e.destroyed || e.entityId == client_->LocalVehicleId())
+						continue;
+					const float maxRange = (e.kind == NetEntityKind::Vehicle) ? 80.0f : 65.0f;
+					const float hitRad = (e.kind == NetEntityKind::Vehicle) ? 1.95f : 0.65f;
+					Vec3 center = e.position;
+					if(e.kind == NetEntityKind::AmbientPed){
+						NetAmbientPedSnapshot ps{};
+						if(client_->GetAmbientPedSnapshot(e.entityId, ps)) center = ps.position;
+						center.z += 0.15f;
+					}else if(e.kind == NetEntityKind::Vehicle){
+						NetVehicleSnapshot vs{};
+						if(client_->GetVehicleSnapshot(e.entityId, vs)) center = vs.position;
+					}else{
+						continue;
+					}
+					const float dx = center.x - origin.x;
+					const float dy = center.y - origin.y;
+					const float dz = center.z - origin.z;
+					const float along = dx * dir.x + dy * dir.y + dz * dir.z;
+					if(along <= 0.3f || along >= std::min(bestAlong, maxRange))
+						continue;
+					const float px = (origin.x + dir.x * along) - center.x;
+					const float py = (origin.y + dir.y * along) - center.y;
+					const float pz = (origin.z + dir.z * along) - center.z;
+					if(px * px + py * py + pz * pz <= hitRad * hitRad){
+						bestAlong = along;
+						bestEnt = e.entityId;
+						bestKind = e.kind;
+					}
+				}
+				if(bestEnt != kInvalidEntityId){
+					const uint16_t dmgAmt = (bestKind == NetEntityKind::Vehicle) ? 260u : 100u;
+					client_->SendWorldEntityDamage(bestEnt, dmgAmt, puppet_.WeaponType());
+				}
+			}
 		}
 	}
 
 private:
-	VrPuppetInputs ComputeBotInputs(uint32_t nowMs, float dtSec, const SessionManifest &srv)
+	VrPuppetInputs ComputeBotInputs(uint32_t nowMs, float dtSec, const SessionManifest &srv, const PuppetGroundQuery *ground)
 	{
 		VrPuppetInputs in{};
 		const float t = static_cast<float>(nowMs) * 0.001f + static_cast<float>(seedSlot_) * 1.7f;
@@ -926,22 +980,44 @@ private:
 		const auto seeds = GetArenaStreetSeeds(srv.arena);
 		const Vec3 wp = seeds[botWaypointIdx_ % seeds.size()];
 		const Vec3 p = puppet_.Position();
-		const float dx = wp.x - p.x;
-		const float dy = wp.y - p.y;
-		const float dist = std::hypot(dx, dy);
-		if(dist < 4.5f){
+		const float goalDx = wp.x - p.x;
+		const float goalDy = wp.y - p.y;
+		const float goalDist = std::hypot(goalDx, goalDy);
+		if(goalDist < 5.0f){
 			botWaypointIdx_ = (botWaypointIdx_ + 1u) % static_cast<uint32_t>(seeds.size());
+			hasBotSubTarget_ = false;
 		}
 
+		Vec3 steerTarget = wp;
+		if(ground != nullptr && ground->findNextPathTarget != nullptr){
+			const float subDist = hasBotSubTarget_
+				? std::hypot(botSubTarget_.x - p.x, botSubTarget_.y - p.y)
+				: 0.0f;
+			if(!hasBotSubTarget_ || subDist < 2.4f || (nowMs - lastPathQueryMs_) >= 450u){
+				lastPathQueryMs_ = nowMs;
+				Vec3 nextNode{};
+				const bool forVeh = client_ && client_->LocalVehicleId() != kInvalidEntityId;
+				if(ground->findNextPathTarget(p, wp, forVeh, nextNode, ground->user)){
+					botSubTarget_ = nextNode;
+					hasBotSubTarget_ = true;
+				}
+			}
+			if(hasBotSubTarget_)
+				steerTarget = botSubTarget_;
+		}
+
+		const float dx = steerTarget.x - p.x;
+		const float dy = steerTarget.y - p.y;
 		const float desiredYaw = std::atan2(-dx, dy);
 		const float yawErr = sim_math::WrapAngle(desiredYaw - puppet_.HmdYawRad());
 		in.yawDeltaRad = yawErr * std::min(1.0f, 4.5f * dtSec);
 		in.pitchDeltaRad = (0.0f - puppet_.HmdPitchRad()) * std::min(1.0f, 4.0f * dtSec);
-		in.moveForward = 0.85f;
-		in.sprint = (behavior_ == SimVrBotBehavior::StreetDriverAndTraffic);
+		// Match realistic GTA III player jog (~2.9 m/s on foot, ~11.5 m/s in car; never faster than players).
+		in.moveForward = 0.82f;
+		in.sprint = false;
 
 		if(behavior_ == SimVrBotBehavior::PatrolAndCombat && IsPvpCombatMode(srv.mode)){
-			in.aimHeld = (dist < 45.0f);
+			in.aimHeld = (goalDist < 45.0f);
 			if(nowMs - lastBotFireMs_ >= 1600u){
 				lastBotFireMs_ = nowMs;
 				in.firePressed = true;
@@ -976,6 +1052,9 @@ private:
 	uint32_t rigSnapshotsSent_ = 0;
 	uint16_t desiredVehicleModel_ = 112; // MI_KURUMA
 	uint32_t botWaypointIdx_ = 1;
+	bool hasBotSubTarget_ = false;
+	Vec3 botSubTarget_{};
+	uint32_t lastPathQueryMs_ = 0;
 	uint32_t lastRigSendMs_ = 0;
 	uint32_t lastAmbientSendMs_ = 0;
 	uint32_t lastBotFireMs_ = 0;

@@ -78,6 +78,14 @@ struct Ping3dNotification {
 	uint32_t serverTimeMs = 0;
 };
 
+struct WorldEntityDamageEvent {
+	uint16_t entityId = kInvalidEntityId;
+	uint16_t remainingHealth = 0;
+	uint8_t attackerPlayerId = kInvalidPlayerId;
+	uint8_t weaponType = 0;
+	bool destroyed = false;
+};
+
 struct CoordinatorConfig {
 	SessionManifest manifest{};
 	std::string serverName = "Liberty City VR Server";
@@ -124,6 +132,15 @@ public:
 	HostTier GetPlayerHostTier(uint8_t playerId) const;
 	bool GetLatestVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const;
 	bool GetLatestAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const;
+
+	// Server-world authoritative bridge API (used by libertyvr-net-studio to synchronize GTA III world peds/cars/police).
+	uint16_t ServerSpawnWorldEntity(NetEntityKind kind, uint16_t modelId, const Vec3 &pos,
+	                                OwnershipTier tier = OwnershipTier::CruiseOwned);
+	bool ServerDespawnWorldEntity(uint16_t entityId);
+	void ServerStreamWorldEntities(uint32_t nowMs,
+	                               const std::vector<NetAmbientPedSnapshot> &peds,
+	                               const std::vector<NetVehicleSnapshot> &cars);
+	bool PopServerEntityDamageEvent(WorldEntityDamageEvent &out);
 
 	// Evaluates a lag-compensated VR hit claim against the rewound 6DoF rig history (<= 250 ms).
 	DamageOutcome EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs);
@@ -197,6 +214,8 @@ private:
 	std::unordered_map<uint16_t, bool> waveEnemyIds_;
 	std::unordered_map<uint16_t, NetVehicleSnapshot> lastVehicleSnaps_;
 	std::unordered_map<uint16_t, NetAmbientPedSnapshot> lastAmbientPedSnaps_;
+	std::unordered_map<uint16_t, uint32_t> pendingDeadDespawns_;
+	std::deque<WorldEntityDamageEvent> serverEntityDamageQueue_;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -231,6 +250,7 @@ public:
 	bool RequestLeaveVehicleSeat(uint16_t vehicleNetId);
 	bool ReportLocalWantedLevel(uint8_t stars);
 	bool ReportWaveEnemyKilled(uint16_t entityId);
+	bool SendWorldEntityDamage(uint16_t entityId, uint16_t damageAmount, uint8_t weaponType = 0);
 	bool SendPing3d(const Vec3 &worldPos, uint8_t pingKind = 0);
 	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
 	                    const uint8_t *encoded, size_t len);
@@ -256,6 +276,7 @@ public:
 	bool GetAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const;
 	const std::vector<SeatTransitionEvent> &ReceivedSeatEvents() const { return seatEvents_; }
 	bool PopPendingEjectEvent(SeatTransitionEvent &out);
+	bool PopWorldEntityDamageEvent(WorldEntityDamageEvent &out);
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
 	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
@@ -289,6 +310,7 @@ private:
 	ObjectiveStateSnapshot objectiveState_{};
 	std::vector<SeatTransitionEvent> seatEvents_;
 	std::vector<SeatTransitionEvent> pendingEjects_;
+	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
 	std::vector<DamageOutcome> damageEvents_;

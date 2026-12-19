@@ -15,6 +15,9 @@ namespace lcvr::net {
 constexpr size_t kVrRigSnapshotWireBytes = 48;
 constexpr size_t kVehicleSnapshotWireBytes = 34;
 constexpr size_t kAmbientPedSnapshotWireBytes = 20;
+// GTA III CPed::GetPosition().z is pelvis center (~1.02 m above ground); standing eye level is +0.64 m above pelvis (~1.66 m above street).
+constexpr float kStandingPelvisToEyeZ = 0.64f;
+constexpr float kCrouchEyeDropZ = 0.42f;
 
 enum VrPostureBits : uint16_t {
 	VR_POSTURE_CROUCH_MASK = 0x003Fu, // 6-bit normalized crouch [0..63]
@@ -82,7 +85,7 @@ struct NetVrRigSnapshot {
 	Vec3 WorldHeadCenter() const
 	{
 		const Vec3 clamped = ClampHeadLocalOffset(headLocalOffset);
-		const float standingEyeZ = 1.62f - ClampF(crouchFraction, 0.0f, 1.0f) * 0.55f;
+		const float standingEyeZ = kStandingPelvisToEyeZ - ClampF(crouchFraction, 0.0f, 1.0f) * kCrouchEyeDropZ;
 		return {
 			rootPos.x + clamped.x,
 			rootPos.y + clamped.y,

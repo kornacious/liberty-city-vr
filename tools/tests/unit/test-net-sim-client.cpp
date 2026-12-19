@@ -25,10 +25,10 @@ void TestHeadsetPovCameraAndHandProjection()
 	rig.rightHand.weaponType = 2;
 
 	const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(rig, 96.0f);
-	// Expected eye Z: 15.9 + (1.62 - 0.42 * 0.5) = 17.31
+	// Expected eye Z (pelvis-relative): 15.9 + (0.64 - 0.42 * 0.5) = 16.33
 	assert(std::fabs(hmd.eyePos.x - 1025.05f) < 1e-3f);
 	assert(std::fabs(hmd.eyePos.y - (-689.90f)) < 1e-3f);
-	assert(std::fabs(hmd.eyePos.z - 17.31f) < 1e-3f);
+	assert(std::fabs(hmd.eyePos.z - 16.33f) < 1e-3f);
 	assert(hmd.forward.y > 0.999f);
 
 	const WorldHandVisual gun = ComputeWorldHandVisual(rig, 1);
@@ -77,7 +77,7 @@ void TestVrPuppetControllerMovementAimAndClaims()
 	targetRig.rootPos = {
 		gun.worldPos.x + gun.aimDir.x * 18.0f,
 		gun.worldPos.y + gun.aimDir.y * 18.0f,
-		gun.worldPos.z + gun.aimDir.z * 18.0f - 1.62f
+		gun.worldPos.z + gun.aimDir.z * 18.0f - kStandingPelvisToEyeZ
 	};
 	DamageClaim claim{};
 	assert(puppet.BuildShotClaim(1000u, { { 2u, targetRig } }, claim));
@@ -257,6 +257,100 @@ void TestDedicatedCoordinatorZeroSlotObserverAndVirtualBots()
 	std::printf("  [PASS] Dedicated server zero-slot observer, virtual Puppet + Sim-VR Bots, and entity sync snapshots\n");
 }
 
+void TestLateJoinSyncServerWorldBridgeAndEntityDamage()
+{
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 8, 0, 0, 0x9999u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::RedLight;
+	cfg.manifest.traffic = TrafficDensityMode::Normal;
+	cfg.manifest.wanted = WantedPolicy::SharedCoop;
+	cfg.manifest.maxWantedStars = 4;
+	cfg.manifest.serverOwnsAmbientWorld = true;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0x6100u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	// 1. Server bridges live GTA III street car and ped BEFORE any client connects.
+	const uint16_t carId = server.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 110, { 895.0f, -420.0f, 15.0f });
+	const uint16_t pedId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 15, { 890.0f, -422.0f, 15.8f });
+	assert(carId != kInvalidEntityId && pedId != kInvalidEntityId);
+
+	// 2. Late-joining clients connect (manifest.serverOwnsAmbientWorld = false on client must be accepted!).
+	SessionManifest cliManifest = cfg.manifest;
+	cliManifest.hostTier = HostTier::DesktopPcvr;
+	cliManifest.serverOwnsAmbientWorld = false;
+
+	NetClientSession c1(cliManifest, "PCVR_Player", std::make_unique<LoopbackSimTransport>(hub), 0x6201u);
+	NetClientSession c2(cliManifest, "Quest_Player", std::make_unique<LoopbackSimTransport>(hub), 0x6202u);
+	assert(c1.Connect("127.0.0.1", server.BoundPort()));
+	assert(c2.Connect("127.0.0.1", server.BoundPort()));
+
+	uint32_t nowMs = 0;
+	for(int i = 0; i < 15; ++i){
+		nowMs += 33;
+		server.Step(nowMs);
+		c1.Step(nowMs);
+		c2.Step(nowMs);
+	}
+	assert(c1.GetState() == NetClientSession::State::Connected);
+	assert(c2.GetState() == NetClientSession::State::Connected);
+	assert(c1.ServerManifest().serverOwnsAmbientWorld == true);
+	// Late-joining clients MUST immediately know both pre-existing server-bridged entities!
+	assert(c1.KnownEntities().count(carId) == 1u && c1.KnownEntities().count(pedId) == 1u);
+	assert(c2.KnownEntities().count(carId) == 1u && c2.KnownEntities().count(pedId) == 1u);
+
+	// 3. Server streams live positions; c1 kills the ped & wrecks the car; both c2 and server receive the damage!
+	NetAmbientPedSnapshot ps{};
+	ps.entityId = pedId; ps.modelId = 15; ps.position = { 891.0f, -421.0f, 15.8f }; ps.health = 100;
+	NetVehicleSnapshot vs{};
+	vs.entityId = carId; vs.modelId = 110; vs.position = { 896.0f, -419.0f, 15.0f }; vs.health = 1000;
+	server.ServerStreamWorldEntities(nowMs, { ps }, { vs });
+
+	assert(c1.SendWorldEntityDamage(pedId, 100, 2));
+	assert(c1.SendWorldEntityDamage(carId, 1000, 6));
+	for(int i = 0; i < 15; ++i){
+		nowMs += 33;
+		server.Step(nowMs);
+		c1.Step(nowMs);
+		c2.Step(nowMs);
+	}
+
+	bool srvPedKilled = false, srvCarWrecked = false;
+	WorldEntityDamageEvent sev{};
+	while(server.PopServerEntityDamageEvent(sev)){
+		if(sev.entityId == pedId && sev.destroyed && sev.remainingHealth == 0) srvPedKilled = true;
+		if(sev.entityId == carId && sev.destroyed && sev.remainingHealth == 0) srvCarWrecked = true;
+	}
+	assert(srvPedKilled && srvCarWrecked);
+
+	bool c2PedKilled = false, c2CarWrecked = false;
+	WorldEntityDamageEvent cev{};
+	while(c2.PopWorldEntityDamageEvent(cev)){
+		if(cev.entityId == pedId && cev.destroyed) c2PedKilled = true;
+		if(cev.entityId == carId && cev.destroyed) c2CarWrecked = true;
+	}
+	assert(c2PedKilled && c2CarWrecked);
+
+	// Advance past 3.5 s ped corpse despawn grace window -> ped despawns automatically across all peers.
+	for(int i = 0; i < 120; ++i){
+		nowMs += 33;
+		server.Step(nowMs);
+		c1.Step(nowMs);
+		c2.Step(nowMs);
+	}
+	assert(server.Ownership().Find(pedId) == nullptr);
+	assert(c1.KnownEntities().count(pedId) == 0u && c2.KnownEntities().count(pedId) == 0u);
+
+	c1.Disconnect();
+	c2.Disconnect();
+	server.Stop();
+	std::printf("  [PASS] Late-join entity sync, server world bridge, and bidirectional ped/car damage replication\n");
+}
+
 } // namespace
 
 int main()
@@ -265,6 +359,7 @@ int main()
 	TestHeadsetPovCameraAndHandProjection();
 	TestVrPuppetControllerMovementAimAndClaims();
 	TestDedicatedCoordinatorZeroSlotObserverAndVirtualBots();
+	TestLateJoinSyncServerWorldBridgeAndEntityDamage();
 	std::printf("All NetSimClient tests PASSED.\n");
 	return 0;
 }

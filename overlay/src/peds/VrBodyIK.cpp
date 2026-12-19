@@ -1197,11 +1197,10 @@ static CMatrix BuildDefaultHandPose(int handIndex, const CMatrix &tracked)
 	return out;
 }
 
-static bool CaptureArmSolveAnchorExplicit(const CMatrix &nativeBody,
-	const RwMatrix &upperMat, const RwMatrix &forearmMat, const RwMatrix &handMat,
-	int handIndex)
+static bool CaptureArmSolveAnchorInto(ArmSolveAnchor &cal,
+	const CMatrix &nativeBody,
+	const RwMatrix &upperMat, const RwMatrix &forearmMat, const RwMatrix &handMat)
 {
-	ArmSolveAnchor &cal = gArmSolve[handIndex];
 	if(cal.valid)
 		return true;
 
@@ -1240,6 +1239,13 @@ static bool CaptureArmSolveAnchorExplicit(const CMatrix &nativeBody,
 	return true;
 }
 
+static bool CaptureArmSolveAnchorExplicit(const CMatrix &nativeBody,
+	const RwMatrix &upperMat, const RwMatrix &forearmMat, const RwMatrix &handMat,
+	int handIndex)
+{
+	return CaptureArmSolveAnchorInto(gArmSolve[handIndex], nativeBody, upperMat, forearmMat, handMat);
+}
+
 static bool CaptureArmSolveAnchor(CPed *ped, RwMatrix *mats,
 	const ArmBones &b, int handIndex)
 {
@@ -1271,14 +1277,14 @@ StretchBoneAlongWorldDirection(RwMatrix &bone, const CVector &worldDirection,
 	bone.at = a;
 }
 
-static bool SolveArmMatrices(
+static bool SolveArmMatricesWithAnchor(
+	const ArmSolveAnchor &cal,
 	RwMatrix &upper, RwMatrix &forearm, RwMatrix &hand,
 	int handIndex,
 	const CMatrix &tracked, const CMatrix &body,
 	const CVector &physicalPitchAxis, bool pitchWeaponHand,
 	bool preserveWeaponContact)
 {
-	ArmSolveAnchor &cal = gArmSolve[handIndex];
 	const CVector shoulder = upper.pos;
 	if(!cal.valid)
 		return false;
@@ -1355,6 +1361,17 @@ static bool SolveArmMatrices(
 	(void)pitchWeaponHand;
 	(void)physicalPitchAxis;
 	return true;
+}
+
+static bool SolveArmMatrices(
+	RwMatrix &upper, RwMatrix &forearm, RwMatrix &hand,
+	int handIndex,
+	const CMatrix &tracked, const CMatrix &body,
+	const CVector &physicalPitchAxis, bool pitchWeaponHand,
+	bool preserveWeaponContact)
+{
+	return SolveArmMatricesWithAnchor(gArmSolve[handIndex], upper, forearm, hand,
+		handIndex, tracked, body, physicalPitchAxis, pitchWeaponHand, preserveWeaponContact);
 }
 
 static bool SolveArm(RpHAnimHierarchy *hier, RwMatrix *mats,
@@ -2328,7 +2345,17 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 }
 #endif
 
+struct RemotePedIkCache {
+	int32 modelIndex = -1;
+	ArmSolveAnchor arm[2]{};
+	bool headValid = false;
+	CVector headRightLocal{ 1.0f, 0.0f, 0.0f };
+	CVector headUpLocal{ 0.0f, 1.0f, 0.0f };
+	CVector headAtLocal{ 0.0f, 0.0f, 1.0f };
+};
+
 static std::unordered_map<CPed *, VrRemoteBodyIK::RemoteVrRigInput> gRemoteVrRigs;
+static std::unordered_map<CPed *, RemotePedIkCache> gRemotePedIkCache;
 
 void RegisterRemoteRig(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 {
@@ -2342,33 +2369,55 @@ void UnregisterRemoteRig(CPed *ped)
 	if(ped == nil)
 		return;
 	gRemoteVrRigs.erase(ped);
+	gRemotePedIkCache.erase(ped);
 }
 
 void ClearRemoteRigs(void)
 {
 	gRemoteVrRigs.clear();
+	gRemotePedIkCache.clear();
 }
 
-static void ApplyRemoteArmBoneMatrix(RwMatrix &mat, const CVector &origin,
-                                     const CVector &axisDir, const CVector &refHint)
+static void ApplyRelativeHeadRotation(RwMatrix &headWorld,
+                                      const CVector &restRightBodyLocal,
+                                      const CVector &restUpBodyLocal,
+                                      const CVector &restAtBodyLocal,
+                                      const CMatrix &bodyMat,
+                                      const CVector &targetFwdWorld,
+                                      const CVector &targetUpWorld)
 {
-	CVector fwd = axisDir;
-	if(fwd.MagnitudeSqr() < 1e-8f)
-		return;
-	fwd.Normalise();
-	CVector right = CrossProduct(refHint, fwd);
-	if(right.MagnitudeSqr() < 1e-8f)
-		right = CrossProduct(CVector(0.0f, 0.0f, 1.0f), fwd);
-	if(right.MagnitudeSqr() < 1e-8f)
-		right = CVector(1.0f, 0.0f, 0.0f);
-	right.Normalise();
-	CVector up = CrossProduct(fwd, right);
-	up.Normalise();
-	mat.right = right;
-	mat.up = fwd;
-	mat.at = up;
-	mat.pos = origin;
-	Orthonormalise(mat);
+	const CVector bodyFwd = Unit(bodyMat.GetForward(), CVector(0.0f, 1.0f, 0.0f));
+	const CVector tFwd = Unit(targetFwdWorld, bodyFwd);
+	const CVector restR = FromBasisLocal(restRightBodyLocal, bodyMat);
+	const CVector restU = FromBasisLocal(restUpBodyLocal, bodyMat);
+	const CVector restA = FromBasisLocal(restAtBodyLocal, bodyMat);
+
+	// First swing bodyFwd -> tFwd, preserving the ped's authored .dff head bone convention.
+	CVector r = SwingVector(bodyFwd, tFwd, restR, restU);
+	CVector u = SwingVector(bodyFwd, tFwd, restU, restR);
+	CVector a = SwingVector(bodyFwd, tFwd, restA, restR);
+
+	// Then apply head roll around tFwd to align bodyUp -> targetUpWorld.
+	const CVector swungUp = SwingVector(bodyFwd, tFwd, Unit(bodyMat.GetUp(), CVector(0.0f, 0.0f, 1.0f)), tFwd);
+	CVector projCurUp = swungUp - tFwd * DotProduct(swungUp, tFwd);
+	CVector projTgtUp = targetUpWorld - tFwd * DotProduct(targetUpWorld, tFwd);
+	if(projCurUp.MagnitudeSqr() > 1e-6f && projTgtUp.MagnitudeSqr() > 1e-6f){
+		projCurUp.Normalise();
+		projTgtUp.Normalise();
+		const float cosRoll = ClampF(DotProduct(projCurUp, projTgtUp), -1.0f, 1.0f);
+		const float sinRoll = DotProduct(CrossProduct(projCurUp, projTgtUp), tFwd);
+		const float rollAngle = atan2f(sinRoll, cosRoll);
+		if(fabsf(rollAngle) > 1e-4f){
+			r = RotateAroundAxis(r, tFwd, rollAngle);
+			u = RotateAroundAxis(u, tFwd, rollAngle);
+			a = RotateAroundAxis(a, tFwd, rollAngle);
+		}
+	}
+
+	headWorld.right = r;
+	headWorld.up = u;
+	headWorld.at = a;
+	Orthonormalise(headWorld);
 }
 
 static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
@@ -2376,11 +2425,19 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 	if(ped == nil || !rig.active || ped->GetClump() == nil || VrRagdoll::Owns(ped))
 		return;
 
-	const CMatrix &body = ped->GetMatrix();
+	RemotePedIkCache &cache = gRemotePedIkCache[ped];
+	if(cache.modelIndex != ped->GetModelIndex()){
+		cache = RemotePedIkCache();
+		cache.modelIndex = ped->GetModelIndex();
+	}
+
+	CMatrix visualBody = ped->GetMatrix();
 	const bool isSkinned = IsClumpSkinned(ped->GetClump());
 
 	VrRemoteBodyIK::Vec3 headR{}, headF{}, headU{};
 	VrRemoteBodyIK::QuatToBasis(rig.headWorldRot, headR, headF, headU);
+	const CVector headFwdWorld(headF.x, headF.y, headF.z);
+	const CVector headUpWorld(headU.x, headU.y, headU.z);
 
 	if(isSkinned){
 #ifdef PED_SKIN
@@ -2392,10 +2449,14 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 		const int headIdx = RpHAnimIDGetIndex(hier, BONE_head);
 		if(headIdx >= 0 && headIdx < hier->numNodes){
 			RwMatrix &hm = mats[headIdx];
-			hm.right = CVector(headR.x, headR.y, headR.z);
-			hm.up    = CVector(headF.x, headF.y, headF.z);
-			hm.at    = CVector(headU.x, headU.y, headU.z);
-			Orthonormalise(hm);
+			if(!cache.headValid){
+				cache.headRightLocal = ToBasisLocal(hm.right, visualBody);
+				cache.headUpLocal = ToBasisLocal(hm.up, visualBody);
+				cache.headAtLocal = ToBasisLocal(hm.at, visualBody);
+				cache.headValid = true;
+			}
+			ApplyRelativeHeadRotation(hm, cache.headRightLocal, cache.headUpLocal, cache.headAtLocal,
+				visualBody, headFwdWorld, headUpWorld);
 		}
 
 		for(int handIndex = 0; handIndex < 2; ++handIndex){
@@ -2406,54 +2467,103 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 			if(!ResolveArm(hier, handIndex == 0, b))
 				continue;
 
-			const CVector shoulderPos(mats[b.upper].pos);
-			const CVector elbowPos(mats[b.forearm].pos);
-			const CVector handPos(mats[b.hand].pos);
-			const float upperLen = Max(0.18f, (elbowPos - shoulderPos).Magnitude());
-			const float lowerLen = Max(0.18f, (handPos - elbowPos).Magnitude());
-
-			const CVector poleLocal(handIndex == 0 ? -0.45f : 0.45f, -0.78f, -0.42f);
-			const CVector poleWorld = FromBasisLocal(poleLocal, body);
-
-			const auto sol = VrRemoteBodyIK::SolveRemoteTwoBoneArm(
-				{ shoulderPos.x, shoulderPos.y, shoulderPos.z },
-				handTarget.worldPos,
-				{ poleWorld.x, poleWorld.y, poleWorld.z },
-				upperLen, lowerLen, 1.35f);
-			if(!sol.valid)
-				continue;
-
-			ApplyRemoteArmBoneMatrix(mats[b.upper], shoulderPos,
-				CVector(sol.upperDir.x, sol.upperDir.y, sol.upperDir.z), poleWorld);
-			ApplyRemoteArmBoneMatrix(mats[b.forearm],
-				CVector(sol.elbow.x, sol.elbow.y, sol.elbow.z),
-				CVector(sol.forearmDir.x, sol.forearmDir.y, sol.forearmDir.z), poleWorld);
+			CaptureArmSolveAnchorInto(cache.arm[handIndex], visualBody,
+				mats[b.upper], mats[b.forearm], mats[b.hand]);
 
 			VrRemoteBodyIK::Vec3 hr{}, hf{}, hu{};
 			VrRemoteBodyIK::QuatToBasis(handTarget.worldRot, hr, hf, hu);
-			RwMatrix &handMat = mats[b.hand];
-			handMat.right = CVector(hr.x, hr.y, hr.z);
-			handMat.up    = CVector(hu.x, hu.y, hu.z);
-			handMat.at    = CVector(hf.x, hf.y, hf.z);
-			handMat.pos   = CVector(sol.wrist.x, sol.wrist.y, sol.wrist.z);
-			Orthonormalise(handMat);
+			CMatrix rawHand;
+			rawHand.GetPosition() = CVector(handTarget.worldPos.x, handTarget.worldPos.y, handTarget.worldPos.z);
+			rawHand.GetRight() = CVector(hr.x, hr.y, hr.z);
+			rawHand.GetForward() = CVector(hf.x, hf.y, hf.z);
+			rawHand.GetUp() = CVector(hu.x, hu.y, hu.z);
+			OrthonormaliseBasis(rawHand);
+
+			const CMatrix desiredHand = BuildDefaultHandPose(handIndex, rawHand);
+			SolveArmMatricesWithAnchor(cache.arm[handIndex],
+				mats[b.upper], mats[b.forearm], mats[b.hand],
+				handIndex, desiredHand, visualBody, rawHand.GetRight(), false, false);
 		}
 #endif
 		return;
 	}
 
-	// PC Classic rigid clump hierarchy: update head & upper/lower/hand frames in world space.
-	if(ped->m_pFrames[PED_HEAD] != nil && ped->m_pFrames[PED_HEAD]->frame != nil){
-		RwFrame *headFrame = ped->m_pFrames[PED_HEAD]->frame;
-		RwMatrix *hm = RwFrameGetLTM(headFrame);
-		if(hm != nil){
-			hm->right = CVector(headR.x, headR.y, headR.z);
-			hm->up    = CVector(headF.x, headF.y, headF.z);
-			hm->at    = CVector(headU.x, headU.y, headU.z);
-			Orthonormalise(*hm);
+	// PC Classic rigid clump hierarchy:
+	// 1. Reset clump root to ped->GetMatrix() (+ crouch pelvis drop) so prior frame overrides never drift.
+	RwFrame *clumpFrame = RpClumpGetFrame(ped->GetClump());
+	if(clumpFrame != nil){
+		RwFrameGetMatrix(clumpFrame)->right = ped->GetRight();
+		RwFrameGetMatrix(clumpFrame)->up = ped->GetForward();
+		RwFrameGetMatrix(clumpFrame)->at = ped->GetUp();
+		CVector rootPos = ped->GetPosition();
+		if(rig.crouchFraction > 0.02f && !rig.inVehicle){
+			const float drop = ClampF(rig.crouchFraction * 0.34f, 0.0f, 0.34f);
+			rootPos -= ped->GetUp() * drop;
+		}
+		RwFrameGetMatrix(clumpFrame)->pos = rootPos;
+		RwFrameUpdateObjects(clumpFrame);
+		visualBody.GetPosition() = rootPos;
+	}
+
+	// 2. Stabilize Smid and Storso upright to visualBody (matching ApplyNonSkinned) before head & arm IK.
+	RwFrame *midFrame = ped->m_pFrames[PED_MID] ? ped->m_pFrames[PED_MID]->frame : nil;
+	RwFrame *headFrame = ped->m_pFrames[PED_HEAD] ? ped->m_pFrames[PED_HEAD]->frame : nil;
+	RwFrame *torsoFrame = headFrame ? RwFrameGetParent(headFrame) : nil;
+	const CVector visualRoot = visualBody.GetPosition();
+
+	if(midFrame && midFrame != torsoFrame){
+		RwFrame *midParent = RwFrameGetParent(midFrame);
+		if(midParent){
+			RwMatrix midWorld;
+			midWorld.pos = visualRoot + FromBasisLocal(CVector(0.0004f, 0.0348f, -0.068f), visualBody);
+			midWorld.right = FromBasisLocal(CVector(0.0f, 1.0f, 0.0f), visualBody);
+			midWorld.up = FromBasisLocal(CVector(0.0f, 0.0f, 1.0f), visualBody);
+			midWorld.at = FromBasisLocal(CVector(-1.0f, 0.0f, 0.0f), visualBody);
+			Orthonormalise(midWorld);
+			RwMatrix invParent, localMid;
+			rw::Matrix::invert(&invParent, RwFrameGetLTM(midParent));
+			rw::Matrix::mult(&localMid, &midWorld, &invParent);
+			*RwFrameGetMatrix(midFrame) = localMid;
+			RwFrameUpdateObjects(midFrame);
 		}
 	}
 
+	if(torsoFrame){
+		RwFrame *torsoParent = RwFrameGetParent(torsoFrame);
+		if(torsoParent){
+			RwMatrix torsoWorld;
+			torsoWorld.pos = visualRoot + FromBasisLocal(CVector(0.0004f, 0.2182f, -0.068f), visualBody);
+			torsoWorld.right = FromBasisLocal(CVector(0.0f, 1.0f, 0.0f), visualBody);
+			torsoWorld.up = FromBasisLocal(CVector(0.0f, 0.0f, 1.0f), visualBody);
+			torsoWorld.at = FromBasisLocal(CVector(-1.0f, 0.0f, 0.0f), visualBody);
+			Orthonormalise(torsoWorld);
+			RwMatrix invParent, localTorso;
+			rw::Matrix::invert(&invParent, RwFrameGetLTM(torsoParent));
+			rw::Matrix::mult(&localTorso, &torsoWorld, &invParent);
+			*RwFrameGetMatrix(torsoFrame) = localTorso;
+			RwFrameUpdateObjects(torsoFrame);
+		}
+	}
+
+	// 3. Rotate head frame relative to its authored rest basis in torso space.
+	if(headFrame != nil && torsoFrame != nil){
+		RwMatrix headWorld = *RwFrameGetLTM(headFrame);
+		if(!cache.headValid){
+			cache.headRightLocal = ToBasisLocal(headWorld.right, visualBody);
+			cache.headUpLocal = ToBasisLocal(headWorld.up, visualBody);
+			cache.headAtLocal = ToBasisLocal(headWorld.at, visualBody);
+			cache.headValid = true;
+		}
+		ApplyRelativeHeadRotation(headWorld, cache.headRightLocal, cache.headUpLocal, cache.headAtLocal,
+			visualBody, headFwdWorld, headUpWorld);
+		RwMatrix invTorso, localHead;
+		rw::Matrix::invert(&invTorso, RwFrameGetLTM(torsoFrame));
+		rw::Matrix::mult(&localHead, &headWorld, &invTorso);
+		*RwFrameGetMatrix(headFrame) = localHead;
+		RwFrameUpdateObjects(headFrame);
+	}
+
+	// 4. Solve both arms via SwingVector + BuildDefaultHandPose and commit parent-to-child RwFrame matrices.
 	for(int handIndex = 0; handIndex < 2; ++handIndex){
 		const auto &handTarget = (handIndex == 0) ? rig.leftHand : rig.rightHand;
 		if(!handTarget.valid)
@@ -2470,41 +2580,46 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 		if(forearmFrame == nil)
 			continue;
 
-		RwMatrix *uMat = RwFrameGetLTM(upperFrame);
-		RwMatrix *fMat = RwFrameGetLTM(forearmFrame);
-		RwMatrix *hMat = RwFrameGetLTM(handFrame);
-		if(uMat == nil || fMat == nil || hMat == nil)
-			continue;
+		RwMatrix upperMat = *RwFrameGetLTM(upperFrame);
+		RwMatrix forearmMat = *RwFrameGetLTM(forearmFrame);
+		RwMatrix handMat = *RwFrameGetLTM(handFrame);
 
-		const CVector shoulderPos(uMat->pos);
-		const CVector elbowPos(fMat->pos);
-		const CVector handPos(hMat->pos);
-		const float upperLen = Max(0.18f, (elbowPos - shoulderPos).Magnitude());
-		const float lowerLen = Max(0.18f, (handPos - elbowPos).Magnitude());
-		const CVector poleLocal(handIndex == 0 ? -0.45f : 0.45f, -0.78f, -0.42f);
-		const CVector poleWorld = FromBasisLocal(poleLocal, body);
-
-		const auto sol = VrRemoteBodyIK::SolveRemoteTwoBoneArm(
-			{ shoulderPos.x, shoulderPos.y, shoulderPos.z },
-			handTarget.worldPos,
-			{ poleWorld.x, poleWorld.y, poleWorld.z },
-			upperLen, lowerLen, 1.35f);
-		if(!sol.valid)
-			continue;
-
-		ApplyRemoteArmBoneMatrix(*uMat, shoulderPos,
-			CVector(sol.upperDir.x, sol.upperDir.y, sol.upperDir.z), poleWorld);
-		ApplyRemoteArmBoneMatrix(*fMat,
-			CVector(sol.elbow.x, sol.elbow.y, sol.elbow.z),
-			CVector(sol.forearmDir.x, sol.forearmDir.y, sol.forearmDir.z), poleWorld);
+		CaptureArmSolveAnchorInto(cache.arm[handIndex], visualBody, upperMat, forearmMat, handMat);
 
 		VrRemoteBodyIK::Vec3 hr{}, hf{}, hu{};
 		VrRemoteBodyIK::QuatToBasis(handTarget.worldRot, hr, hf, hu);
-		hMat->right = CVector(hr.x, hr.y, hr.z);
-		hMat->up    = CVector(hu.x, hu.y, hu.z);
-		hMat->at    = CVector(hf.x, hf.y, hf.z);
-		hMat->pos   = CVector(sol.wrist.x, sol.wrist.y, sol.wrist.z);
-		Orthonormalise(*hMat);
+		CMatrix rawHand;
+		rawHand.GetPosition() = CVector(handTarget.worldPos.x, handTarget.worldPos.y, handTarget.worldPos.z);
+		rawHand.GetRight() = CVector(hr.x, hr.y, hr.z);
+		rawHand.GetForward() = CVector(hf.x, hf.y, hf.z);
+		rawHand.GetUp() = CVector(hu.x, hu.y, hu.z);
+		OrthonormaliseBasis(rawHand);
+
+		const CMatrix desiredHand = BuildDefaultHandPose(handIndex, rawHand);
+		if(!SolveArmMatricesWithAnchor(cache.arm[handIndex], upperMat, forearmMat, handMat,
+			handIndex, desiredHand, visualBody, rawHand.GetRight(), false, false))
+			continue;
+
+		RwFrame *upperParent = RwFrameGetParent(upperFrame);
+		if(upperParent){
+			RwMatrix invParent, localUpper;
+			rw::Matrix::invert(&invParent, RwFrameGetLTM(upperParent));
+			rw::Matrix::mult(&localUpper, &upperMat, &invParent);
+			*RwFrameGetMatrix(upperFrame) = localUpper;
+			RwFrameUpdateObjects(upperFrame);
+		}
+
+		RwMatrix invUpper, localForearm;
+		rw::Matrix::invert(&invUpper, RwFrameGetLTM(upperFrame));
+		rw::Matrix::mult(&localForearm, &forearmMat, &invUpper);
+		*RwFrameGetMatrix(forearmFrame) = localForearm;
+		RwFrameUpdateObjects(forearmFrame);
+
+		RwMatrix invForearm, localHand;
+		rw::Matrix::invert(&invForearm, RwFrameGetLTM(forearmFrame));
+		rw::Matrix::mult(&localHand, &handMat, &invForearm);
+		*RwFrameGetMatrix(handFrame) = localHand;
+		RwFrameUpdateObjects(handFrame);
 	}
 }
 
