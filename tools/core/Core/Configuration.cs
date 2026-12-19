@@ -161,6 +161,7 @@ public sealed record ActionOptions
     public string GameFiles { get; set; } = "";
     public string EditorOutput { get; set; } = "";
     public SaveTransferDirection SaveDirection { get; set; } = SaveTransferDirection.QuestToPc;
+    public SaveProfile SaveProfile { get; set; } = SaveProfile.Classic;
     public int SaveSlot { get; set; } = 1;
     public int[]? SaveSlots { get; set; }
     public string PcSaveDirectory { get; set; } = "";

@@ -99,6 +99,7 @@ public sealed class LauncherViewModel : ObservableObject
     private SaveSyncPolicy saveSyncPolicy = SaveSyncPolicy.NewestWins;
     private SaveSyncResult? lastSaveSyncPreview;
     private readonly HashSet<int> selectedSaveSlots = [1];
+    private readonly HashSet<int> selectedHeadsetSaveSlots = [1];
     private string? saveStatusBanner;
     private bool headsetSavesConnected;
     private bool headsetSavesChecking;
@@ -706,6 +707,7 @@ public sealed class LauncherViewModel : ObservableObject
     }
 
     public HashSet<int> SelectedSaveSlots => selectedSaveSlots;
+    public HashSet<int> SelectedHeadsetSaveSlots => selectedHeadsetSaveSlots;
 
     public string? SaveStatusBanner
     {

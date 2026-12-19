@@ -40,6 +40,62 @@ int main(int argc, char **argv) {
         try { desktopsave::Prepare(std::string(260, 'x'), data.u8string(), false); }
         catch(const std::runtime_error &) { rejected = true; }
         if(!rejected) throw std::runtime_error("Overlong save prefix accepted");
+
+        // Quest standalone save root (<gamedata>/) and per-variant legacy migration.
+        const auto questGameData = root / "quest" / "gamedata";
+        const auto questPc = questGameData / "variants" / "pc";
+        const auto questXbox = questGameData / "variants" / "xbox";
+        fs::create_directories(questPc);
+        fs::create_directories(questXbox);
+        std::ofstream(questGameData / "1.b") << "transferred-slot-1";
+        std::ofstream(questGameData / "2.b") << "transferred-slot-2";
+        for(const char *name : {"1.b", "3.b", "autosave.b", "9.b", "unrelated.txt"})
+            std::ofstream(questPc / name) << "pc-variant-save";
+        std::ofstream(questXbox / "3.b") << "xbox-variant-slot-3";
+        std::ofstream(questXbox / "4.b") << "xbox-variant-slot-4";
+
+        const auto questPrefix = desktopsave::PrepareQuest(questGameData.u8string(), questPc.u8string());
+        if(questPrefix.empty() || questPrefix.back() != '/' ||
+           fs::u8path(questPrefix + "1.b") != questGameData / "1.b")
+            throw std::runtime_error("Wrong Quest save prefix");
+        {
+            std::string slot1;
+            std::ifstream(questGameData / "1.b") >> slot1;
+            if(slot1 != "transferred-slot-1")
+                throw std::runtime_error("Quest migration overwrote transferred save");
+        }
+        for(const char *name : {"3.b", "autosave.b"}) {
+            if(!fs::exists(questGameData / name) || !fs::exists(questPc / name))
+                throw std::runtime_error("Missing migrated Quest slot or original");
+        }
+        if(fs::exists(questGameData / "9.b") || fs::exists(questGameData / "unrelated.txt"))
+            throw std::runtime_error("Unexpected file migrated into Quest gamedata");
+        fs::remove(questGameData / "3.b");
+        desktopsave::PrepareQuest(questGameData.u8string(), questPc.u8string());
+        if(fs::exists(questGameData / "3.b"))
+            throw std::runtime_error("Deleted Quest save resurrected from pc variant");
+        desktopsave::PrepareQuest(questGameData.u8string(), questXbox.u8string());
+        {
+            std::string slot4;
+            std::ifstream(questGameData / "4.b") >> slot4;
+            if(slot4 != "xbox-variant-slot-4")
+                throw std::runtime_error("Xbox variant save was not migrated independently");
+        }
+        const auto questUpstatePrefix = desktopsave::PrepareQuest(questGameData.u8string(), questPc.u8string(), true);
+        if(questUpstatePrefix == questPrefix ||
+           fs::u8path(questUpstatePrefix + "1.b") != questGameData / "upstate-liberty-1.1.2" / "1.b")
+            throw std::runtime_error("Quest Upstate saves not isolated in upstate-liberty-1.1.2");
+        if(fs::exists(questGameData / "upstate-liberty-1.1.2" / "1.b"))
+            throw std::runtime_error("Non-Upstate root save copied into Quest Upstate folder");
+        bool questRejected = false;
+        try { desktopsave::PrepareQuest(std::string(245, 'x'), questPc.u8string()); }
+        catch(const std::runtime_error &) { questRejected = true; }
+        if(!questRejected) throw std::runtime_error("Overlong Quest save prefix accepted");
+        bool questEmptyRejected = false;
+        try { desktopsave::PrepareQuest("", questPc.u8string()); }
+        catch(const std::runtime_error &) { questEmptyRejected = true; }
+        if(!questEmptyRejected) throw std::runtime_error("Empty Quest save prefix accepted");
+
         // Optional local fixtures verify real saves without modifying originals.
         for(int i = 1; i < argc; ++i) {
             const auto fixtureData = root / ("fixture-" + std::to_string(i));

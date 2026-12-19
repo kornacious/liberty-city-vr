@@ -103,13 +103,16 @@ public interface ISaveSlotDevice
 }
 
 /// <summary>Binary data uses ADB sync files, never text stdout or shell stdin on Windows.</summary>
-public sealed class QuestSaveSlots(QuestDevice device, string temporaryDirectory, PrivateLog log) : ISaveSlotDevice
+public sealed class QuestSaveSlots(QuestDevice device, string temporaryDirectory, PrivateLog log, SaveProfile profile = SaveProfile.Classic) : ISaveSlotDevice
 {
     private const int MaximumBackupBytes = 4 * 1024 * 1024;
-    private static string Uri(int slot)
+    public SaveProfile Profile => profile;
+    private string Uri(int slot)
     {
         _ = SaveTransfer.FileName(slot);
-        return QuestDevice.SaveUri + "/slot/" + slot;
+        return profile == SaveProfile.Upstate
+            ? QuestDevice.SaveUri + "/upstate/slot/" + slot
+            : QuestDevice.SaveUri + "/slot/" + slot;
     }
     public async Task StopGame(CancellationToken token)
     {
@@ -204,6 +207,7 @@ public sealed class SaveTransfer(ManagerSettings settings, PrivateLog log,
         _ => throw new ArgumentOutOfRangeException(nameof(slot))
     };
     public static string SlotLabel(int slot) => slot == AutosaveSlot ? "Autosave" : "Slot " + slot;
+    public static string ProfileDisplayName(SaveProfile profile) => profile == SaveProfile.Upstate ? "Upstate Liberty" : "Classic / Xbox";
     public static int[] SelectedSlots(ActionOptions options)
     {
         var selected = options.SaveSlots ?? [options.SaveSlot];
@@ -266,7 +270,9 @@ public sealed class SaveTransfer(ManagerSettings settings, PrivateLog log,
             if (options.SaveDirection == SaveTransferDirection.PcToQuest)
             {
                 if (bytes is null) throw new IOException("PC save was not found: " + FileName(slot) + ". Choose the folder containing that slot.");
-                LibertySave.Validate(bytes);
+                var detected = LibertySave.InspectProfile(bytes);
+                if (detected != options.SaveProfile)
+                    throw new InvalidDataException($"{FileName(slot)} belongs to {ProfileDisplayName(detected)}, not {ProfileDisplayName(options.SaveProfile)}. Switch profiles before transferring.");
             }
         }
         var root = Path.Combine(settings.Workplace, "save-transfer"); Paths.NoLinks(root);
@@ -283,7 +289,9 @@ public sealed class SaveTransfer(ManagerSettings settings, PrivateLog log,
                 if (options.SaveDirection == SaveTransferDirection.QuestToPc)
                 {
                     if (bytes is null) throw new IOException("The selected Quest " + SlotLabel(slot) + " is empty.");
-                    LibertySave.Validate(bytes);
+                    var detected = LibertySave.InspectProfile(bytes);
+                    if (detected != options.SaveProfile)
+                        throw new InvalidDataException($"Quest {SlotLabel(slot)} belongs to {ProfileDisplayName(detected)}, not {ProfileDisplayName(options.SaveProfile)}. Switch profiles before transferring.");
                 }
             }
             // Validate every selected source and create every destination backup

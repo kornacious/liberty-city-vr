@@ -667,8 +667,20 @@ public sealed partial class LauncherWindow
             Copy("Transfer & Saves", "heading"),
             Copy("Export or import partial/full .zip save sets, or inspect and transfer saves between PCVR and a connected standalone headset.", "caption")));
 
-        var classicBtn = MakeButton("Classic / Xbox", () => { saveProfile = SaveProfile.Classic; customSaveFolder = null; saveStatusBanner = null; lastSaveSyncPreview = null; Render(); }, saveProfile == SaveProfile.Classic ? "tab-active" : "tab-idle");
-        var upstateBtn = MakeButton("Upstate Liberty", () => { saveProfile = SaveProfile.Upstate; customSaveFolder = null; saveStatusBanner = null; lastSaveSyncPreview = null; Render(); }, saveProfile == SaveProfile.Upstate ? "tab-active" : "tab-idle");
+        void SelectSaveProfile(SaveProfile next)
+        {
+            if (saveProfile == next) return;
+            saveProfile = next;
+            customSaveFolder = null;
+            saveStatusBanner = null;
+            lastSaveSyncPreview = null;
+            Render();
+            if (!IsPcvrPortable)
+                _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true);
+        }
+
+        var classicBtn = MakeButton("Classic / Xbox", () => SelectSaveProfile(SaveProfile.Classic), saveProfile == SaveProfile.Classic ? "tab-active" : "tab-idle");
+        var upstateBtn = MakeButton("Upstate Liberty", () => SelectSaveProfile(SaveProfile.Upstate), saveProfile == SaveProfile.Upstate ? "tab-active" : "tab-idle");
         var reconnectBtn = MakeAsyncButton(headsetSavesChecking ? "Checking Headset…" : "↻ Refresh / Reconnect Headset", () => RefreshHeadsetSavesAsync(silentIfUnavailable: false));
         reconnectBtn.IsEnabled = !IsBusy && !headsetSavesChecking;
 
@@ -713,51 +725,61 @@ public sealed partial class LauncherWindow
             folderGrid.Children.Add(resetFolderBtn);
         }
 
-        // Slot Selection Controls (shared across PCVR & Headset views)
-        var selAll = MakeButton("Select All", () => { for (var s = 1; s <= 9; s++) selectedSaveSlots.Add(s); Render(); });
-        var clrAll = MakeButton("Clear", () => { selectedSaveSlots.Clear(); Render(); });
-        selAll.MinHeight = clrAll.MinHeight = 28;
-        selAll.Padding = clrAll.Padding = new Thickness(10, 3);
+        // Left: PCVR / Local Backup Slots (independent selection)
+        var pcSelAll = MakeButton("Select All", () => { for (var s = 1; s <= 9; s++) selectedSaveSlots.Add(s); Render(); });
+        var pcClrAll = MakeButton("Clear", () => { selectedSaveSlots.Clear(); Render(); });
+        pcSelAll.MinHeight = pcClrAll.MinHeight = 28;
+        pcSelAll.Padding = pcClrAll.Padding = new Thickness(10, 3);
 
-        // Left: PCVR / Local Backup Slots
         var pcHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         pcHeader.Children.Add(Copy($"{(IsStandaloneOnly ? "LOCAL PC FOLDER SLOTS" : "PCVR SAVE SLOTS")} ({selectedSaveSlots.Count} selected)", "section"));
-        var pcSelBtns = HStack(6, selAll, clrAll);
+        var pcSelBtns = HStack(6, pcSelAll, pcClrAll);
         Grid.SetColumn(pcSelBtns, 1);
         pcHeader.Children.Add(pcSelBtns);
-        var pcSlotGrid = BuildSaveSlotGrid(pcSlotInfos, interactive: true, expectedProfile: saveProfile, isHeadset: false);
+        var pcSlotGrid = BuildSaveSlotGrid(pcSlotInfos, selectedSaveSlots, interactive: true, expectedProfile: saveProfile, isHeadset: false);
         var pcCard = Card(VStack(10, pcHeader, pcSlotGrid));
 
         Control slotsSection;
-        Control actionsSection;
+        Control zipSection;
+        Control? transferSection = null;
 
         var exportSelBtn = MakeAsyncButton("Export Selected (.zip)", () => ExportSavesZipAsync(exportAll: false));
         var exportAllBtn = MakeAsyncButton("Export All (.zip)", () => ExportSavesZipAsync(exportAll: true));
         var importZipBtn = MakeAsyncButton("Import from .zip…", ImportSavesZipAsync, "accent");
-        exportSelBtn.IsEnabled = exportAllBtn.IsEnabled = importZipBtn.IsEnabled = !IsBusy;
+        var importSinglePcBtn = MakeAsyncButton("Import Save File (.b)…", ImportSingleSavePcAsync);
+        exportSelBtn.IsEnabled = exportAllBtn.IsEnabled = importZipBtn.IsEnabled = importSinglePcBtn.IsEnabled = !IsBusy;
+        importSinglePcBtn.IsVisible = selectedSaveSlots.Count == 1;
 
         var zipBtns = new WrapPanel { Orientation = Orientation.Horizontal };
         exportSelBtn.Margin = new Thickness(0, 0, 8, 6);
         exportAllBtn.Margin = new Thickness(0, 0, 8, 6);
         importZipBtn.Margin = new Thickness(0, 0, 8, 6);
+        importSinglePcBtn.Margin = new Thickness(0, 0, 8, 6);
         zipBtns.Children.Add(exportSelBtn);
         zipBtns.Children.Add(exportAllBtn);
         zipBtns.Children.Add(importZipBtn);
+        zipBtns.Children.Add(importSinglePcBtn);
 
         var zipCard = Card(VStack(10,
             Copy(IsStandaloneOnly ? "ZIP BACKUP & RESTORE (LOCAL FOLDER)" : "ZIP BACKUP & RESTORE (PCVR)", "section"),
-            Copy("Export selected slots or all occupied saves to a .zip archive. Importing warns only if target slots are occupied.", "caption"),
+            Copy("Export selected slots or all occupied saves to a .zip archive, or import a .zip / single .b save into the selected slot.", "caption"),
             zipBtns));
 
         if (IsPcvrPortable)
         {
             slotsSection = pcCard;
-            actionsSection = zipCard;
+            zipSection = zipCard;
         }
         else
         {
-            var headsetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            var hsTitle = Copy("STANDALONE HEADSET SAVE SLOTS", "section");
+            var hsSelAll = MakeButton("Select All", () => { for (var s = 1; s <= 9; s++) selectedHeadsetSaveSlots.Add(s); Render(); });
+            var hsClrAll = MakeButton("Clear", () => { selectedHeadsetSaveSlots.Clear(); Render(); });
+            hsSelAll.MinHeight = hsClrAll.MinHeight = 28;
+            hsSelAll.Padding = hsClrAll.Padding = new Thickness(10, 3);
+            hsSelAll.IsEnabled = hsClrAll.IsEnabled = headsetSavesConnected && !IsBusy;
+
+            var headsetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+            var hsTitle = Copy($"STANDALONE HEADSET SAVE SLOTS ({selectedHeadsetSaveSlots.Count} selected)", "section");
             hsTitle.VerticalAlignment = VerticalAlignment.Center;
             headsetHeader.Children.Add(hsTitle);
             var headsetBadge = headsetSavesChecking
@@ -767,11 +789,14 @@ public sealed partial class LauncherWindow
                     : Pill(headsetSavesStatus ?? "Disconnected", "pill-muted");
             Grid.SetColumn(headsetBadge, 1);
             headsetHeader.Children.Add(headsetBadge);
+            var hsSelBtns = HStack(6, hsSelAll, hsClrAll);
+            Grid.SetColumn(hsSelBtns, 2);
+            headsetHeader.Children.Add(hsSelBtns);
 
             var headsetSlotsToRender = headsetSaveSlots ?? Enumerable.Range(1, 9)
                 .Select(s => new SaveSlotInfo(s, SaveTransfer.FileName(s), SaveTransfer.SlotLabel(s), false, null, 0, false))
                 .ToArray();
-            var headsetSlotGrid = BuildSaveSlotGrid(headsetSlotsToRender, interactive: headsetSavesConnected, expectedProfile: null, isHeadset: true);
+            var headsetSlotGrid = BuildSaveSlotGrid(headsetSlotsToRender, selectedHeadsetSaveSlots, interactive: headsetSavesConnected, expectedProfile: saveProfile, isHeadset: true);
             var headsetContent = VStack(10, headsetHeader, headsetSlotGrid);
             if (!headsetSavesConnected)
             {
@@ -787,29 +812,62 @@ public sealed partial class LauncherWindow
             dualGrid.Children.Add(headsetSlotsCard);
             slotsSection = dualGrid;
 
+            // Right: ZIP Backup & Restore (Standalone Headset)
+            var hsExportSelBtn = MakeAsyncButton("Export Selected (.zip)", () => ExportHeadsetSavesZipAsync(exportAll: false));
+            var hsExportAllBtn = MakeAsyncButton("Export All (.zip)", () => ExportHeadsetSavesZipAsync(exportAll: true));
+            var hsImportZipBtn = MakeAsyncButton("Import from .zip…", ImportHeadsetSavesZipAsync, headsetSavesConnected ? "accent" : null);
+            var hsImportSingleBtn = MakeAsyncButton("Import Save File (.b)…", ImportSingleSaveHeadsetAsync);
+            hsExportSelBtn.IsEnabled = hsExportAllBtn.IsEnabled = hsImportZipBtn.IsEnabled = hsImportSingleBtn.IsEnabled = headsetSavesConnected && !IsBusy;
+            hsImportSingleBtn.IsVisible = selectedHeadsetSaveSlots.Count == 1;
+
+            var hsZipBtns = new WrapPanel { Orientation = Orientation.Horizontal };
+            hsExportSelBtn.Margin = new Thickness(0, 0, 8, 6);
+            hsExportAllBtn.Margin = new Thickness(0, 0, 8, 6);
+            hsImportZipBtn.Margin = new Thickness(0, 0, 8, 6);
+            hsImportSingleBtn.Margin = new Thickness(0, 0, 8, 6);
+            hsZipBtns.Children.Add(hsExportSelBtn);
+            hsZipBtns.Children.Add(hsExportAllBtn);
+            hsZipBtns.Children.Add(hsImportZipBtn);
+            hsZipBtns.Children.Add(hsImportSingleBtn);
+
+            var headsetZipCard = Card(VStack(10,
+                Copy("ZIP BACKUP & RESTORE (STANDALONE HEADSET)", "section"),
+                Copy(headsetSavesConnected
+                    ? "Export selected slots or all occupied headset saves to a .zip archive, or import a .zip / single .b save into the selected slot."
+                    : "Connect an authorized headset and click Refresh / Reconnect Headset to back up or restore standalone saves.", "caption"),
+                hsZipBtns));
+            headsetZipCard.Opacity = headsetSavesConnected ? 1.0 : 0.62;
+
+            var zipSplit = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 14 };
+            Grid.SetColumn(zipCard, 0);
+            Grid.SetColumn(headsetZipCard, 1);
+            zipSplit.Children.Add(zipCard);
+            zipSplit.Children.Add(headsetZipCard);
+            zipSection = zipSplit;
+
+            // Full-width Headset <-> PC Transfer card between ZIP Backup & Restore and Folder / LAN Save Sync
             var qToPc = new RadioButton { GroupName = "SaveDir", Content = "Headset → PC", IsChecked = saveDirection == SaveTransferDirection.QuestToPc, IsEnabled = headsetSavesConnected && !IsBusy };
             var pcToQ = new RadioButton { GroupName = "SaveDir", Content = "PC → Headset", IsChecked = saveDirection == SaveTransferDirection.PcToQuest, IsEnabled = headsetSavesConnected && !IsBusy };
             qToPc.IsCheckedChanged += (_, _) => { if (qToPc.IsChecked == true) saveDirection = SaveTransferDirection.QuestToPc; };
             pcToQ.IsCheckedChanged += (_, _) => { if (pcToQ.IsChecked == true) saveDirection = SaveTransferDirection.PcToQuest; };
             var transferBtn = MakeAsyncButton("Transfer Selected Slots", TransferSavesHeadsetAsync, headsetSavesConnected ? "accent" : null);
-            transferBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
             transferBtn.IsEnabled = headsetSavesConnected && !IsBusy;
+
+            var transferRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 16 };
+            var dirStack = HStack(16, qToPc, pcToQ);
+            dirStack.VerticalAlignment = VerticalAlignment.Center;
+            transferRow.Children.Add(dirStack);
+            Grid.SetColumn(transferBtn, 2);
+            transferRow.Children.Add(transferBtn);
 
             var headsetTransferCard = Card(VStack(10,
                 Copy("HEADSET ↔ PC TRANSFER", "section"),
-                HStack(16, qToPc, pcToQ),
-                transferBtn,
+                transferRow,
                 Copy(headsetSavesConnected
-                    ? "Close the game before transferring. Existing destination saves are backed up automatically."
+                    ? "Close the game before transferring. Uses the source side's selected slots; existing destination saves are backed up automatically."
                     : "Connect an authorized headset and click Refresh / Reconnect Headset to enable transfers.", "dim")));
             headsetTransferCard.Opacity = headsetSavesConnected ? 1.0 : 0.62;
-
-            var actionsSplit = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 14 };
-            Grid.SetColumn(zipCard, 0);
-            Grid.SetColumn(headsetTransferCard, 1);
-            actionsSplit.Children.Add(zipCard);
-            actionsSplit.Children.Add(headsetTransferCard);
-            actionsSection = actionsSplit;
+            transferSection = headsetTransferCard;
         }
 
         var page = VStack(14, header);
@@ -817,7 +875,9 @@ public sealed partial class LauncherWindow
             page.Children.Add(Card(Copy(saveStatusBanner, "caption"), "card-subtle"));
         page.Children.Add(Card(folderGrid));
         page.Children.Add(slotsSection);
-        page.Children.Add(actionsSection);
+        page.Children.Add(zipSection);
+        if (transferSection is not null)
+            page.Children.Add(transferSection);
         page.Children.Add(BuildFolderSaveSyncCard(saveDir));
         return page;
     }
@@ -947,7 +1007,7 @@ public sealed partial class LauncherWindow
         });
     }
 
-    private Grid BuildSaveSlotGrid(SaveSlotInfo[] slotInfos, bool interactive, SaveProfile? expectedProfile, bool isHeadset)
+    private Grid BuildSaveSlotGrid(SaveSlotInfo[] slotInfos, HashSet<int> selection, bool interactive, SaveProfile? expectedProfile, bool isHeadset)
     {
         var slotGrid = new Grid
         {
@@ -959,7 +1019,7 @@ public sealed partial class LauncherWindow
         for (var i = 0; i < 9; i++)
         {
             var info = slotInfos[i];
-            var selected = selectedSaveSlots.Contains(info.Slot);
+            var selected = selection.Contains(info.Slot);
 
             string statusText;
             Avalonia.Media.IBrush statusColor;
@@ -1025,7 +1085,7 @@ public sealed partial class LauncherWindow
                 ToolTip.SetTip(tile, tooltip);
             tile.Click += (_, _) =>
             {
-                if (!selectedSaveSlots.Add(info.Slot)) selectedSaveSlots.Remove(info.Slot);
+                if (!selection.Add(info.Slot)) selection.Remove(info.Slot);
                 Render();
             };
             Grid.SetRow(tile, i / 3);
@@ -1039,6 +1099,7 @@ public sealed partial class LauncherWindow
     {
         if (headsetSavesChecking) return;
         headsetSavesChecking = true;
+        var requestedProfile = saveProfile;
         Render();
 
         try
@@ -1052,7 +1113,7 @@ public sealed partial class LauncherWindow
                 var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, CancellationToken.None, allowQuest2: true, allowPico4: true);
                 if (device is null) return (Connected: false, Status: "Disconnected", Slots: (SaveSlotInfo[]?)null);
                 var tempDir = Path.Combine(settings.Workplace, "save-transfer");
-                var slots = await new QuestSaveSlots(device, tempDir, log).InspectSlotsAsync(CancellationToken.None);
+                var slots = await new QuestSaveSlots(device, tempDir, log, requestedProfile).InspectSlotsAsync(CancellationToken.None);
                 return (Connected: true, Status: $"personal {device.Model} device", Slots: (SaveSlotInfo[]?)slots);
             });
 
@@ -1062,10 +1123,16 @@ public sealed partial class LauncherWindow
                 headsetSavesStatus = result.Status;
                 headsetSaveSlots = result.Slots;
                 headsetSavesChecking = false;
+                if (saveProfile != requestedProfile)
+                {
+                    Render();
+                    _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true);
+                    return;
+                }
                 if (!silentIfUnavailable && !result.Connected)
                     saveStatusBanner = $"Headset not detected ({result.Status}). Connect via USB with USB debugging authorized and click Refresh / Reconnect Headset.";
                 else if (!silentIfUnavailable && result.Connected)
-                    saveStatusBanner = $"Connected to {result.Status} and refreshed headset save slots.";
+                    saveStatusBanner = $"Connected to {result.Status} and refreshed {SaveTransfer.ProfileDisplayName(requestedProfile)} headset save slots.";
                 Render();
             });
         }
@@ -1089,7 +1156,7 @@ public sealed partial class LauncherWindow
         var slots = exportAll ? null : selectedSaveSlots.Order().ToArray();
         if (!exportAll && (slots is null || slots.Length == 0))
         {
-            saveStatusBanner = "Select at least one save slot before exporting.";
+            saveStatusBanner = "Select at least one PCVR save slot before exporting.";
             Render();
             return;
         }
@@ -1120,7 +1187,7 @@ public sealed partial class LauncherWindow
         try
         {
             var destDir = ActivePcSaveDirectory;
-            var inspection = SaveArchive.InspectZip(zipPath, destDir);
+            var inspection = SaveArchive.InspectZip(zipPath, destDir, expectedProfile: saveProfile);
 
             // Confirm ONLY when one or more target slots are already occupied; proceed silently if none are occupied!
             if (inspection.OccupiedDestinationSlots.Length > 0)
@@ -1143,7 +1210,7 @@ public sealed partial class LauncherWindow
 
             using var log = new PrivateLog();
             var backupRoot = Path.Combine(settings.Workplace, "save-transfer");
-            var result = SaveArchive.ImportZip(zipPath, destDir, backupRoot, log);
+            var result = SaveArchive.ImportZip(zipPath, destDir, backupRoot, log, expectedProfile: saveProfile);
             var backupNote = result.BackedUpCount > 0 ? $" ({result.BackedUpCount} previous save(s) backed up)" : "";
             saveStatusBanner = $"Imported {result.Slots.Length} save slot(s) from {Path.GetFileName(zipPath)}{backupNote}.";
         }
@@ -1154,12 +1221,324 @@ public sealed partial class LauncherWindow
         Render();
     }
 
-    private async Task TransferSavesHeadsetAsync()
+    private async Task ImportSingleSavePcAsync()
     {
-        var slots = selectedSaveSlots.Order().ToArray();
+        if (selectedSaveSlots.Count != 1)
+        {
+            saveStatusBanner = "Select exactly one PCVR save slot to import a .b save file.";
+            Render();
+            return;
+        }
+
+        var targetSlot = selectedSaveSlots.Single();
+        var filePath = await PickOpenFileAsync($"Select GTA III save file (.b) for {SaveTransfer.SlotLabel(targetSlot)}", null,
+            [new FilePickerFileType("GTA III save file") { Patterns = ["*.b"] }]);
+        if (filePath is null) return;
+
+        try
+        {
+            // Validate save checksum, structure, and Classic/Upstate profile before prompting.
+            _ = SaveArchive.InspectSingleFile(filePath, saveProfile);
+
+            var destDir = ActivePcSaveDirectory;
+            var destFile = Path.Combine(destDir, SaveTransfer.FileName(targetSlot));
+            if (File.Exists(destFile))
+            {
+                var targetLabel = SaveTransfer.SlotLabel(targetSlot);
+                var confirmed = await ShowYesNoDialogAsync(
+                    "Overwrite Existing Save?",
+                    $"{targetLabel} is already occupied",
+                    $"Importing {Path.GetFileName(filePath)} into {targetLabel} will overwrite the existing save.\n\nDo you want to import and continue? The existing save will be backed up automatically.",
+                    "Yes",
+                    "No",
+                    amberAccent: true);
+                if (!confirmed)
+                {
+                    saveStatusBanner = "Save file import cancelled.";
+                    Render();
+                    return;
+                }
+            }
+
+            using var log = new PrivateLog();
+            var backupRoot = Path.Combine(settings.Workplace, "save-transfer");
+            var result = SaveArchive.ImportSingleFile(filePath, destDir, targetSlot, saveProfile, backupRoot, log);
+            var backupNote = result.BackedUpCount > 0 ? " (previous save backed up)" : "";
+            saveStatusBanner = $"Imported {Path.GetFileName(filePath)} into PCVR {SaveTransfer.SlotLabel(targetSlot)}{backupNote}.";
+        }
+        catch (Exception ex)
+        {
+            saveStatusBanner = "Save file import failed: " + ex.Message;
+        }
+        Render();
+    }
+
+    private async Task ExportHeadsetSavesZipAsync(bool exportAll)
+    {
+        if (!headsetSavesConnected)
+        {
+            saveStatusBanner = "Connect an authorized standalone headset first.";
+            Render();
+            return;
+        }
+
+        var slots = exportAll
+            ? (headsetSaveSlots ?? []).Where(s => s.Occupied).Select(s => s.Slot).Order().ToArray()
+            : selectedHeadsetSaveSlots.Order().ToArray();
         if (slots.Length == 0)
         {
-            saveStatusBanner = "Select at least one save slot first.";
+            saveStatusBanner = exportAll
+                ? $"No occupied {SaveTransfer.ProfileDisplayName(saveProfile)} saves were found on the standalone headset."
+                : "Select at least one standalone headset save slot before exporting.";
+            Render();
+            return;
+        }
+
+        var profile = saveProfile;
+        var suggested = $"liberty-city-vr-headset-saves-{profile.ToString().ToLowerInvariant()}-{DateTime.Now:yyyyMMdd}.zip";
+        var destZip = await PickSaveFileAsync("Export standalone headset saves to ZIP", suggested, "zip",
+            [new FilePickerFileType("ZIP archive") { Patterns = ["*.zip"] }]);
+        if (destZip is null) return;
+
+        await RunBackgroundWorkAsync("Exporting Standalone Headset Saves (.zip)", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is unavailable.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("Connect an authorized standalone headset first.");
+            var root = Path.Combine(settings.Workplace, "save-transfer");
+            var scratch = Path.Combine(root, ".zip-export-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(scratch);
+            try
+            {
+                var questSlots = new QuestSaveSlots(device, scratch, log, profile);
+                await questSlots.StopGame(token);
+                var payloads = new List<(int Slot, byte[] Data)>();
+                foreach (var slot in slots)
+                {
+                    var bytes = await questSlots.Read(slot, token);
+                    if (bytes is null)
+                    {
+                        if (!exportAll)
+                            throw new IOException($"Selected headset {SaveTransfer.SlotLabel(slot)} is empty.");
+                        continue;
+                    }
+                    LibertySave.Validate(bytes);
+                    payloads.Add((slot, bytes));
+                }
+                var result = SaveArchive.ExportZipFromPayloads(payloads, destZip, profile);
+                saveStatusBanner = $"Exported {result.Slots.Length} standalone headset save slot(s) to {result.Path}.";
+            }
+            finally
+            {
+                if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+            }
+        });
+    }
+
+    private async Task ImportHeadsetSavesZipAsync()
+    {
+        if (!headsetSavesConnected)
+        {
+            saveStatusBanner = "Connect an authorized standalone headset first.";
+            Render();
+            return;
+        }
+
+        var zipPath = await PickOpenFileAsync("Select save archive (.zip) to import to standalone headset", null,
+            [new FilePickerFileType("ZIP archive") { Patterns = ["*.zip"] }]);
+        if (zipPath is null) return;
+
+        var profile = saveProfile;
+        Dictionary<int, byte[]> entries;
+        try
+        {
+            var occupiedHeadset = (headsetSaveSlots ?? []).Where(s => s.Occupied).Select(s => s.Slot);
+            var (inspection, validated) = SaveArchive.InspectZipForSlots(zipPath, occupiedHeadset, expectedProfile: profile);
+            entries = validated;
+
+            if (inspection.OccupiedDestinationSlots.Length > 0)
+            {
+                var conflictNames = string.Join(", ", inspection.OccupiedDestinationSlots.Select(SaveTransfer.SlotLabel));
+                var confirmed = await ShowYesNoDialogAsync(
+                    "Replace Existing Headset Saves?",
+                    "Occupied standalone headset save slots will be replaced",
+                    $"Importing {Path.GetFileName(zipPath)} will overwrite on headset: {conflictNames}.\n\nExisting saves will be backed up automatically under workplace/save-transfer/backups before replacement.",
+                    "Replace Saves",
+                    "Cancel",
+                    amberAccent: true);
+                if (!confirmed)
+                {
+                    saveStatusBanner = "Standalone headset ZIP import cancelled.";
+                    Render();
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            saveStatusBanner = "Standalone headset ZIP import failed: " + ex.Message;
+            Render();
+            return;
+        }
+
+        await RunBackgroundWorkAsync("Importing Saves to Standalone Headset (.zip)", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is unavailable.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("Connect an authorized standalone headset first.");
+            var root = Path.Combine(settings.Workplace, "save-transfer");
+            var scratch = Path.Combine(root, ".zip-import-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(scratch);
+            try
+            {
+                var questSlots = new QuestSaveSlots(device, scratch, log, profile);
+                await questSlots.StopGame(token);
+                var backupStamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8];
+                var backedUp = 0;
+                foreach (var (slot, data) in entries.OrderBy(kv => kv.Key))
+                {
+                    var previous = await questSlots.Read(slot, token);
+                    if (previous is not null)
+                    {
+                        SaveArchive.BackupBytes(root, backupStamp, slot, previous, "headset-zip-import", log);
+                        backedUp++;
+                    }
+                    await WriteHeadsetSlotWithRollbackAsync(questSlots, slot, data, previous, log, token);
+                }
+                var backupNote = backedUp > 0 ? $" ({backedUp} previous save(s) backed up)" : "";
+                saveStatusBanner = $"Imported {entries.Count} save slot(s) to standalone headset from {Path.GetFileName(zipPath)}{backupNote}.";
+            }
+            finally
+            {
+                if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+            }
+        }, onSuccess: () => _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true));
+    }
+
+    private async Task ImportSingleSaveHeadsetAsync()
+    {
+        if (!headsetSavesConnected)
+        {
+            saveStatusBanner = "Connect an authorized standalone headset first.";
+            Render();
+            return;
+        }
+        if (selectedHeadsetSaveSlots.Count != 1)
+        {
+            saveStatusBanner = "Select exactly one standalone headset save slot to import a .b save file.";
+            Render();
+            return;
+        }
+
+        var targetSlot = selectedHeadsetSaveSlots.Single();
+        var profile = saveProfile;
+        var filePath = await PickOpenFileAsync($"Select GTA III save file (.b) for headset {SaveTransfer.SlotLabel(targetSlot)}", null,
+            [new FilePickerFileType("GTA III save file") { Patterns = ["*.b"] }]);
+        if (filePath is null) return;
+
+        byte[] saveBytes;
+        try
+        {
+            (saveBytes, _) = SaveArchive.InspectSingleFile(filePath, profile);
+
+            var existingInfo = (headsetSaveSlots ?? []).FirstOrDefault(s => s.Slot == targetSlot);
+            if (existingInfo is { Occupied: true })
+            {
+                var targetLabel = SaveTransfer.SlotLabel(targetSlot);
+                var confirmed = await ShowYesNoDialogAsync(
+                    "Overwrite Existing Headset Save?",
+                    $"Headset {targetLabel} is already occupied",
+                    $"Importing {Path.GetFileName(filePath)} into headset {targetLabel} will overwrite the existing save.\n\nDo you want to import and continue? The existing save will be backed up automatically.",
+                    "Yes",
+                    "No",
+                    amberAccent: true);
+                if (!confirmed)
+                {
+                    saveStatusBanner = "Standalone headset save file import cancelled.";
+                    Render();
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            saveStatusBanner = "Standalone headset save file import failed: " + ex.Message;
+            Render();
+            return;
+        }
+
+        await RunBackgroundWorkAsync($"Importing Save File to Headset {SaveTransfer.SlotLabel(targetSlot)}", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is unavailable.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("Connect an authorized standalone headset first.");
+            var root = Path.Combine(settings.Workplace, "save-transfer");
+            var scratch = Path.Combine(root, ".single-import-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(scratch);
+            try
+            {
+                var questSlots = new QuestSaveSlots(device, scratch, log, profile);
+                await questSlots.StopGame(token);
+                var previous = await questSlots.Read(targetSlot, token);
+                var backedUp = false;
+                if (previous is not null)
+                {
+                    var backupStamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8];
+                    SaveArchive.BackupBytes(root, backupStamp, targetSlot, previous, "headset-single-import", log);
+                    backedUp = true;
+                }
+                await WriteHeadsetSlotWithRollbackAsync(questSlots, targetSlot, saveBytes, previous, log, token);
+                var backupNote = backedUp ? " (previous save backed up)" : "";
+                saveStatusBanner = $"Imported {Path.GetFileName(filePath)} into standalone headset {SaveTransfer.SlotLabel(targetSlot)}{backupNote}.";
+            }
+            finally
+            {
+                if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+            }
+        }, onSuccess: () => _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true));
+    }
+
+    private static async Task WriteHeadsetSlotWithRollbackAsync(
+        QuestSaveSlots questSlots, int slot, byte[] data, byte[]? previous, PrivateLog log, CancellationToken token)
+    {
+        try
+        {
+            await questSlots.Write(slot, data, token);
+            var readBack = await questSlots.Read(slot, token);
+            if (readBack is null || !readBack.AsSpan().SequenceEqual(data))
+                throw new IOException($"Headset {SaveTransfer.SlotLabel(slot)} read-back verification failed.");
+            log.Write($"Imported standalone headset {SaveTransfer.SlotLabel(slot)}; byte-for-byte read-back verified.");
+        }
+        catch
+        {
+            using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await questSlots.Write(slot, previous ?? [], recovery.Token);
+                log.Write($"Restored previous standalone headset {SaveTransfer.SlotLabel(slot)} after failed write.");
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException)
+            {
+                log.Write("Automatic slot recovery failed. Restore the local backup before using this slot.");
+            }
+            throw;
+        }
+    }
+
+    private async Task TransferSavesHeadsetAsync()
+    {
+        var sourceSelection = saveDirection == SaveTransferDirection.QuestToPc
+            ? selectedHeadsetSaveSlots
+            : selectedSaveSlots;
+        var slots = sourceSelection.Order().ToArray();
+        if (slots.Length == 0)
+        {
+            saveStatusBanner = saveDirection == SaveTransferDirection.QuestToPc
+                ? "Select at least one standalone headset save slot first."
+                : "Select at least one PCVR save slot first.";
             Render();
             return;
         }
@@ -1182,10 +1561,28 @@ public sealed partial class LauncherWindow
                 if (!confirmed) return;
             }
         }
+        else
+        {
+            var occupied = (headsetSaveSlots ?? []).Where(s => s.Occupied).Select(s => s.Slot).ToHashSet();
+            var conflicts = slots.Where(occupied.Contains).ToArray();
+            if (conflicts.Length > 0)
+            {
+                var names = string.Join(", ", conflicts.Select(SaveTransfer.SlotLabel));
+                var confirmed = await ShowYesNoDialogAsync(
+                    "Replace Existing Headset Saves?",
+                    "Occupied standalone headset save slots will be replaced",
+                    $"Transferring from PC will overwrite on headset: {names}.\n\nExisting headset saves will be backed up automatically before replacement.",
+                    "Replace Saves",
+                    "Cancel",
+                    amberAccent: true);
+                if (!confirmed) return;
+            }
+        }
 
         var opts = new ActionOptions
         {
             SaveDirection = saveDirection,
+            SaveProfile = saveProfile,
             SaveSlots = slots,
             PcSaveDirectory = pcDir
         };
@@ -1193,7 +1590,7 @@ public sealed partial class LauncherWindow
         await RunBackgroundWorkAsync("Transferring Saves", async (log, runner, token) =>
         {
             await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync).Perform(ManagerAction.TransferSave, opts, token);
-            saveStatusBanner = $"Transferred {slots.Length} save slot(s) ({(saveDirection == SaveTransferDirection.QuestToPc ? "Headset → PC" : "PC → Headset")}).";
+            saveStatusBanner = $"Transferred {slots.Length} {SaveTransfer.ProfileDisplayName(saveProfile)} save slot(s) ({(saveDirection == SaveTransferDirection.QuestToPc ? "Headset → PC" : "PC → Headset")}).";
         }, onSuccess: () => _ = RefreshHeadsetSavesAsync(silentIfUnavailable: true));
     }
 }

@@ -44,11 +44,16 @@ internal static class AstcTextureCache
         return names.Select(Paths.FindExecutable).FirstOrDefault(path => path is not null);
     }
 
-    public static async Task Build(string root, string encoder, ICommandRunner runner, PrivateLog log, CancellationToken token,
-        IReadOnlyList<string>? extraRoots = null)
+    public static async Task<int> Build(string root, string encoder, ICommandRunner runner, PrivateLog log, CancellationToken token,
+        IReadOnlyList<string>? extraRoots = null, string? outputPath = null)
     {
         log.Write("Encoding Quest ASTC textures locally (alpha-weighted mipmaps, tiered blocks). This can take several minutes.");
-        using var scratch = new TemporaryDirectory(Path.GetDirectoryName(root)!);
+        var destination = string.IsNullOrWhiteSpace(outputPath)
+            ? Path.Combine(root, "texture-cache-astc.bin")
+            : Path.GetFullPath(outputPath);
+        var scratchParent = Path.GetDirectoryName(destination) ?? Path.GetDirectoryName(root)!;
+        Directory.CreateDirectory(scratchParent);
+        using var scratch = new TemporaryDirectory(scratchParent);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var pending = new List<RenderWareTextureDecoder.RawTexture>();
         var entries = new List<(string Key, long Offset, int Width, int Height, int Levels, bool Alpha, byte Flags, byte MinAlpha, byte MaxAlpha, byte BlockDim)>();
@@ -158,8 +163,9 @@ internal static class AstcTextureCache
             writer.Write(entries.Count);
         }
         token.ThrowIfCancellationRequested();
-        File.Move(Path.Combine(scratch.Path, "cache.bin"), Path.Combine(root, "texture-cache-astc.bin"), overwrite: true);
+        File.Move(Path.Combine(scratch.Path, "cache.bin"), destination, overwrite: true);
         log.Write($"Quest ASTC cache prepared with {entries.Count} unique textures. {seen.Count - entries.Count} unsupported textures will use the original loader.");
+        return entries.Count;
     }
 
     private sealed class TemporaryDirectory : IDisposable

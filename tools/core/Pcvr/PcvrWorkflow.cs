@@ -228,7 +228,8 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
                     PcvrPrepareData = false,
                     InstallXboxVariant = variantId == "xbox"
                 };
-                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token, xboxConverter: converter);
+                var prepared = await VariantInstaller.Prepare(settings, singleOptions, portFiles, runner, log, token,
+                    xboxConverter: converter, deferBc7: preparedUpstate is not null && options.CacheBc7Textures);
                 preparedVariants[variantId] = prepared[variantId];
             }
         }
@@ -297,6 +298,14 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
             var status = PcvrMods.Install(paths, CuratedMods.Upstate, preparedUpstate, token);
             if (!status.Installed || !status.Enabled || !status.Supported)
                 throw new IOException("Setup could not verify Upstate Liberty activation on PCVR.");
+            if (options.CacheBc7Textures)
+            {
+                foreach (var variantId in new[] { "pc", "xbox" })
+                {
+                    if (Directory.Exists(Path.Combine(paths.Data, "variants", variantId)))
+                        await VariantInstaller.BuildBc7ForInstalledVariantAsync(paths.Data, variantId, log, token);
+                }
+            }
         }
         if (progress is not null)
         {

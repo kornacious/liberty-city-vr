@@ -116,7 +116,7 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
                 await new SaveTransfer(settings, log, async (temporary, cancellation) =>
                 {
                     var device = await Connect(cancellation) ?? throw new IOException("Save transfer requires an authorized, responsive standalone headset.");
-                    return new QuestSaveSlots(device, temporary, log);
+                    return new QuestSaveSlots(device, temporary, log, options.SaveProfile);
                 }).Perform(options, token);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(action));
@@ -211,6 +211,11 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
 
         var remoteInspections = new Dictionary<string, VariantInspection>(StringComparer.Ordinal);
         var variants = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!options.BuildOnly && !updateOnly && installUpstate && preparedUpstate is null)
+        {
+            install?.Report(InstallStage.InstallingUpstate, detail: "Preparing Upstate Liberty before ASTC texture encoding…");
+            preparedUpstate = await new CuratedMods(settings, runner, log).Prepare(CuratedMods.Upstate, upstateArchive ?? "", token);
+        }
         if (!options.BuildOnly && !updateOnly && VariantInstaller.WantsAny(options))
         {
             if (earlyDevice is null && !options.ForceReinstallAssets)

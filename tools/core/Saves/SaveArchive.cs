@@ -114,6 +114,29 @@ public static class SaveArchive
         if (payloads.Count == 0)
             throw new IOException("No valid saves were found to export.");
 
+        return ExportZipFromPayloads(payloads.Select(p => (p.Slot, p.Data)), targetZip, profile);
+    }
+
+    public static SaveZipResult ExportZipFromPayloads(IEnumerable<(int Slot, byte[] Data)> sourcePayloads, string zipPath, SaveProfile profile)
+    {
+        var targetZip = Path.GetFullPath(zipPath);
+        Paths.NoLinks(targetZip);
+        var parentDir = Path.GetDirectoryName(targetZip);
+        if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
+
+        var payloads = new List<(int Slot, string FileName, byte[] Data)>();
+        var seen = new HashSet<int>();
+        foreach (var (slot, data) in sourcePayloads.OrderBy(p => p.Slot))
+        {
+            if (slot is < 1 or > 9) throw new ArgumentOutOfRangeException(nameof(sourcePayloads));
+            if (!seen.Add(slot)) throw new InvalidDataException($"Duplicate save slot {SaveTransfer.SlotLabel(slot)}.");
+            LibertySave.Validate(data);
+            payloads.Add((slot, SaveTransfer.FileName(slot), data));
+        }
+
+        if (payloads.Count == 0)
+            throw new IOException("No valid saves were found to export.");
+
         var stage = targetZip + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
@@ -141,25 +164,88 @@ public static class SaveArchive
         return new(payloads.Select(p => p.Slot).ToArray(), 0, targetZip);
     }
 
-    public static SaveZipInspection InspectZip(string zipPath, string destinationDirectory, int[]? slotFilter = null)
+    public static (byte[] Data, SaveProfile DetectedProfile) InspectSingleFile(string filePath, SaveProfile expectedProfile)
+    {
+        var fullPath = Path.GetFullPath(filePath);
+        Paths.NoLinks(fullPath);
+        if (!File.Exists(fullPath))
+            throw new IOException("Save file was not found: " + fullPath);
+        var info = new FileInfo(fullPath);
+        if (info.Length is <= 0 or > MaxZipEntryBytes)
+            throw new InvalidDataException($"Save file has an invalid size ({info.Length:N0} bytes).");
+        var bytes = File.ReadAllBytes(fullPath);
+        var detected = LibertySave.InspectProfile(bytes);
+        if (detected != expectedProfile)
+        {
+            throw new InvalidDataException(
+                $"This save file belongs to {SaveTransfer.ProfileDisplayName(detected)}, not {SaveTransfer.ProfileDisplayName(expectedProfile)}. " +
+                $"Switch to the {SaveTransfer.ProfileDisplayName(detected)} profile to import it.");
+        }
+        return (bytes, detected);
+    }
+
+    public static SaveZipResult ImportSingleFile(string sourcePath, string destinationDirectory, int targetSlot,
+        SaveProfile expectedProfile, string backupRoot, PrivateLog? log = null)
+    {
+        if (targetSlot is < 1 or > 9)
+            throw new ArgumentOutOfRangeException(nameof(targetSlot));
+        var (bytes, _) = InspectSingleFile(sourcePath, expectedProfile);
+
+        var dest = Path.GetFullPath(destinationDirectory);
+        Paths.NoLinks(dest);
+        Directory.CreateDirectory(dest);
+
+        var fileName = SaveTransfer.FileName(targetSlot);
+        var destFile = Paths.Child(dest, fileName);
+        var backedUp = 0;
+        if (File.Exists(destFile))
+        {
+            var backupStamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8];
+            BackupBytes(backupRoot, backupStamp, targetSlot, File.ReadAllBytes(destFile), "single-import", log);
+            backedUp = 1;
+        }
+
+        var stage = Path.Combine(dest, ".lcvr-single-save-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            WriteDurable(stage, bytes);
+            File.Move(stage, destFile, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(stage)) File.Delete(stage);
+        }
+
+        log?.Write($"Imported {Path.GetFileName(sourcePath)} into {SaveTransfer.SlotLabel(targetSlot)} ({fileName}).");
+        return new([targetSlot], backedUp, dest);
+    }
+
+    public static SaveZipInspection InspectZip(string zipPath, string destinationDirectory, int[]? slotFilter = null, SaveProfile? expectedProfile = null)
+    {
+        var (inspection, _) = InspectZipForSlots(zipPath, OccupiedSlots(destinationDirectory), expectedProfile, slotFilter);
+        return inspection;
+    }
+
+    public static (SaveZipInspection Inspection, Dictionary<int, byte[]> Entries) InspectZipForSlots(
+        string zipPath, IEnumerable<int> occupiedDestinationSlots, SaveProfile? expectedProfile = null, int[]? slotFilter = null)
     {
         var fullZip = Path.GetFullPath(zipPath);
         Paths.NoLinks(fullZip);
         if (!File.Exists(fullZip))
             throw new IOException("Save archive was not found: " + fullZip);
 
-        var entries = ReadValidatedZipEntries(fullZip, slotFilter, out var profile);
+        var entries = ReadValidatedZipEntries(fullZip, slotFilter, expectedProfile, out var profile);
         var contained = entries.Keys.Order().ToArray();
         if (contained.Length == 0)
             throw new InvalidDataException("The selected ZIP archive does not contain any matching GTA III save files.");
 
-        var existingOccupied = OccupiedSlots(destinationDirectory).ToHashSet();
+        var existingOccupied = occupiedDestinationSlots.ToHashSet();
         var conflicts = contained.Where(existingOccupied.Contains).ToArray();
-        return new(fullZip, contained, conflicts, profile);
+        return (new SaveZipInspection(fullZip, contained, conflicts, profile), entries);
     }
 
     public static SaveZipResult ImportZip(string zipPath, string destinationDirectory, string backupRoot,
-        PrivateLog? log = null, int[]? slotFilter = null)
+        PrivateLog? log = null, int[]? slotFilter = null, SaveProfile? expectedProfile = null)
     {
         var fullZip = Path.GetFullPath(zipPath);
         Paths.NoLinks(fullZip);
@@ -168,7 +254,7 @@ public static class SaveArchive
 
         var dest = Path.GetFullPath(destinationDirectory);
         Paths.NoLinks(dest);
-        var entries = ReadValidatedZipEntries(fullZip, slotFilter, out _);
+        var entries = ReadValidatedZipEntries(fullZip, slotFilter, expectedProfile, out _);
         if (entries.Count == 0)
             throw new InvalidDataException("The selected ZIP archive does not contain any matching GTA III save files.");
 
@@ -182,13 +268,8 @@ public static class SaveArchive
             var fileName = SaveTransfer.FileName(slot);
             var destFile = Paths.Child(dest, fileName);
             if (!File.Exists(destFile)) continue;
-            var existing = File.ReadAllBytes(destFile);
-            var backupDir = Paths.Child(backupRoot, "backups/" + backupStamp);
-            Directory.CreateDirectory(backupDir);
-            var backupFile = Path.Combine(backupDir, fileName + ".zip-import.bak");
-            WriteDurable(backupFile, existing);
+            BackupBytes(backupRoot, backupStamp, slot, File.ReadAllBytes(destFile), "zip-import", log);
             backedUp++;
-            log?.Write($"Backed up existing {SaveTransfer.SlotLabel(slot)} to {backupFile}");
         }
 
         // Write imported saves atomically.
@@ -214,7 +295,18 @@ public static class SaveArchive
         return new(imported.ToArray(), backedUp, dest);
     }
 
-    private static Dictionary<int, byte[]> ReadValidatedZipEntries(string zipPath, int[]? slotFilter, out SaveProfile? profile)
+    public static string BackupBytes(string backupRoot, string backupStamp, int slot, byte[] existing, string suffix, PrivateLog? log = null)
+    {
+        var fileName = SaveTransfer.FileName(slot);
+        var backupDir = Paths.Child(backupRoot, "backups/" + backupStamp);
+        Directory.CreateDirectory(backupDir);
+        var backupFile = Path.Combine(backupDir, $"{fileName}.{suffix}.bak");
+        WriteDurable(backupFile, existing);
+        log?.Write($"Backed up existing {SaveTransfer.SlotLabel(slot)} to {backupFile}");
+        return backupFile;
+    }
+
+    private static Dictionary<int, byte[]> ReadValidatedZipEntries(string zipPath, int[]? slotFilter, SaveProfile? expectedProfile, out SaveProfile? profile)
     {
         profile = null;
         var filterSet = slotFilter is { Length: > 0 } ? slotFilter.ToHashSet() : null;
@@ -256,7 +348,14 @@ public static class SaveArchive
             using var buffer = new MemoryStream();
             stream.CopyTo(buffer);
             var bytes = buffer.ToArray();
-            LibertySave.Validate(bytes);
+            var detected = LibertySave.InspectProfile(bytes);
+            if (expectedProfile is { } exp && detected != exp)
+            {
+                throw new InvalidDataException(
+                    $"Save entry {entry.Name} belongs to {SaveTransfer.ProfileDisplayName(detected)}, not {SaveTransfer.ProfileDisplayName(exp)}. " +
+                    $"Switch to the {SaveTransfer.ProfileDisplayName(detected)} profile to import this archive.");
+            }
+            profile ??= detected;
             if (!result.TryAdd(slot, bytes))
                 throw new InvalidDataException($"Save archive contains duplicate entries for {SaveTransfer.SlotLabel(slot)}.");
         }
@@ -279,6 +378,13 @@ public static class SaveArchive
             fileName[6] is >= '1' and <= '8')
         {
             slot = fileName[6] - '0';
+            return true;
+        }
+        if (fileName.Length == 3 &&
+            fileName[0] is >= '1' and <= '8' &&
+            fileName.EndsWith(".b", StringComparison.OrdinalIgnoreCase))
+        {
+            slot = fileName[0] - '0';
             return true;
         }
         return false;

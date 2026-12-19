@@ -259,8 +259,8 @@ public sealed partial class LauncherWindow
             content.Children.Add(hdRow);
         }
 
-        // Standalone headset ASTC Texture Format row (mirrors in-game Appearance -> Texture Format)
-        if (!isPcvr && standaloneHeadsetState is { } hs)
+        // Standalone headset ASTC Texture Format row (mirrors PCVR BC7 Texture Format row above)
+        if (!isPcvr && standaloneHeadsetState is { } hs && activeVariant is not null)
         {
             var astcAvail = hs.AstcAvailableForActive;
             var astcOn = astcAvail && hs.AstcRequested;
@@ -269,22 +269,53 @@ public sealed partial class LauncherWindow
                 LabelWithPills("Texture Format (Standalone)",
                     Pill(astcOn ? "ASTC Cache" : "Original", astcOn ? "pill-green" : "pill-muted")),
                 Copy(astcAvail
-                    ? "Tiered ASTC texture cache (4×4 UI / 6×6 world / 8×8 LOD) is active by default when present and reduces headset GPU memory and bandwidth."
-                    : "No ASTC texture cache detected for the active variant. Rebuild/deploy with ASTC encoding to enable.", "caption")));
+                    ? $"Tiered ASTC texture cache (4×4 UI / 6×6 world / 8×8 LOD) is available for {variants!.ActiveDisplayName} and installed mods (Upstate Liberty, HD maps, custom mods). Click Rebuild ASTC after adding or updating texture mods."
+                    : $"No ASTC texture cache detected for {variants!.ActiveDisplayName} yet. Click Build ASTC Cache to encode textures locally (Arm astcenc) and push to the headset.", "caption")));
 
             var origBtn = MakeAsyncButton("Original", () => !astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(false), !astcOn ? "tab-active" : "tab-idle");
-            origBtn.MinWidth = 96;
+            origBtn.MinWidth = 88;
             origBtn.IsEnabled = !IsBusy;
             var astcBtn = MakeAsyncButton("ASTC Cache", () => astcOn ? Task.CompletedTask : SwitchHeadsetAstcAsync(true), astcOn ? "tab-active" : "tab-idle");
-            astcBtn.MinWidth = 112;
+            astcBtn.MinWidth = 104;
             astcBtn.IsEnabled = !IsBusy && astcAvail;
-            var seg = MakeSegmentedBox(origBtn, astcBtn);
-            seg.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(seg, 1);
-            texRow.Children.Add(seg);
+            var buildAstcBtn = MakeAsyncButton(astcAvail ? "Rebuild ASTC" : "Build ASTC Cache", () => BuildHeadsetAstcCacheAsync(activeVariant), astcAvail ? null : "accent");
+            buildAstcBtn.IsEnabled = !IsBusy;
+
+            var controls = HStack(8, MakeSegmentedBox(origBtn, astcBtn), buildAstcBtn);
+            controls.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(controls, 1);
+            texRow.Children.Add(controls);
 
             content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
             content.Children.Add(texRow);
+
+            // Optional Standalone HD Pause Map row (1024x1024/tile: menu_map_quest.txd / menu_map_upstate_quest.txd)
+            var hdMaps = hs.HdMenuMaps ?? new HdMenuMapStatus(false, false, hs.Upstate.Installed);
+            var hdPillText = hdMaps.AllApplicableInstalled ? "HD Maps Ready"
+                : hdMaps.StockInstalled ? "Stock Only"
+                : "Default Map";
+            var hdPillClass = hdMaps.AllApplicableInstalled ? "pill-green" : "pill-muted";
+            var hdCopy = hdMaps.AllApplicableInstalled
+                ? (hdMaps.UpstateInstalled
+                    ? "Optional 1024×1024/tile AI-upscaled pause & LovePad maps are installed on the headset for both Stock Liberty City and Upstate Liberty."
+                    : "Optional 1024×1024/tile AI-upscaled pause & LovePad map (menu_map_quest.txd) is installed on the headset.")
+                : hdMaps.StockInstalled && hdMaps.UpstateDataAvailable
+                    ? "Stock HD map is installed on the headset, but menu_map_upstate_quest.txd is missing for Upstate Liberty. Click Regenerate HD Maps to build and push both (1024×1024/tile)."
+                    : "Optional 1024×1024/tile AI-upscaled pause & LovePad maps are not generated on the headset yet (the game falls back to stock menu.txd). Requires Python (pillow + numpy) and realesrgan-ncnn-vulkan on PATH.";
+            var hdRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            hdRow.Children.Add(VStack(2,
+                LabelWithPills("HD Pause Map (Standalone)", Pill(hdPillText, hdPillClass)),
+                Copy(hdCopy, "caption")));
+            var hdBtn = MakeAsyncButton(
+                hdMaps.AnyInstalled ? "Regenerate HD Maps" : "Generate HD Maps",
+                () => GenerateHeadsetHdMenuMapsAsync(activeVariant));
+            hdBtn.IsEnabled = !IsBusy;
+            hdBtn.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(hdBtn, 1);
+            hdRow.Children.Add(hdBtn);
+
+            content.Children.Add(new Border { Background = BrushRes("LineBrush"), Height = 1, Opacity = 0.5 });
+            content.Children.Add(hdRow);
         }
 
         if (variants is not null)
@@ -701,6 +732,40 @@ public sealed partial class LauncherWindow
                 ? $" and refreshed BC7 cache ({string.Join(", ", result.RebuiltBc7Variants)})"
                 : "";
             appearanceStatusBanner = $"Generated {result.GeneratedFiles.Count} PCVR HD pause map file(s) in {Path.Combine(paths.Data, "models")}{bc7Note}.";
+        });
+    }
+
+    private async Task BuildHeadsetAstcCacheAsync(string variantId)
+    {
+        var label = variantId == "xbox" ? "Original Xbox" : "PC Classic";
+        await RunBackgroundWorkAsync($"Building Standalone ASTC Texture Cache ({label})", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is unavailable.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("Connect an authorized standalone headset first.");
+            var count = await VariantInstaller.BuildAndDeployAstcForHeadsetVariantAsync(
+                settings, device, variantId, runner, log, token);
+            standaloneHeadsetState = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            appearanceStatusBanner = $"Built and deployed standalone ASTC cache for {label} ({count:N0} unique textures) on personal {device.Model} device.";
+        });
+    }
+
+    private async Task GenerateHeadsetHdMenuMapsAsync(string variantId)
+    {
+        await RunBackgroundWorkAsync("Generating Standalone HD Pause Maps (1024×1024)", async (log, runner, token) =>
+        {
+            var adb = new Toolchain(settings, runner, log).FindAdb()
+                ?? throw new IOException("ADB is unavailable.");
+            var device = await QuestDevice.Connect(runner, log, adb, ChooseHeadsetDialogAsync, token, allowQuest2: true, allowPico4: true)
+                ?? throw new IOException("Connect an authorized standalone headset first.");
+            var result = await HdMenuMapGenerator.GenerateForQuestAsync(
+                settings, device, variantId, runner, log, token);
+            standaloneHeadsetState = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            var astcNote = result.RebuiltBc7Variants is { Count: > 0 }
+                ? $" and refreshed ASTC cache ({string.Join(", ", result.RebuiltBc7Variants)})"
+                : "";
+            appearanceStatusBanner = $"Generated and installed {result.GeneratedFiles.Count} standalone HD pause map file(s) (1024×1024) on personal {device.Model} device{astcNote}.";
         });
     }
 

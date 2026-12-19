@@ -1125,6 +1125,7 @@ public static class PcvrPortableUpdater
                 XboxIsoPath = hasXbox ? Path.GetFullPath(options.XboxIsoPath!.Trim()) : settings.XboxIsoPath
             };
 
+            var preparedVariantIds = new HashSet<string>(StringComparer.Ordinal);
             if (hasPc || hasXbox)
             {
                 string? portAssetsDir = null;
@@ -1163,7 +1164,8 @@ public static class PcvrPortableUpdater
                     };
                     var prepared = await VariantInstaller.Prepare(
                         local, actionOpts, portAssetsDir ?? Paths.Child(effectiveRepo, "overlay/gamefiles"),
-                        runner, log, token, xboxConverter: converter, portable: true, customStagingParent: variantStage);
+                        runner, log, token, xboxConverter: converter, portable: true, customStagingParent: variantStage,
+                        deferBc7: true);
                     var preparedDir = prepared[id];
                     VariantInstaller.Validate(preparedDir, id);
 
@@ -1181,6 +1183,7 @@ public static class PcvrPortableUpdater
                             Directory.Move(backup, destination);
                         throw;
                     }
+                    preparedVariantIds.Add(id);
                 }
             }
 
@@ -1219,6 +1222,18 @@ public static class PcvrPortableUpdater
                     () => mods.Prepare(CuratedMods.Upstate, options.UpstateArchive ?? "", token),
                     options.ForceReinstallAssets, log, token);
                 if (!status.Enabled) throw new IOException("Could not enable Upstate Liberty.");
+            }
+
+            // Encode PCVR BC7 textures AFTER mods (Tri-Pack III / Upstate Liberty) are installed
+            // so the BC7 cache includes both base variants and newly installed mod textures in one pass.
+            foreach (var id in installedVariants)
+            {
+                var bc7Missing = !File.Exists(Paths.Child(pcvr.Data, $"variants/{id}/{Bc7TextureCache.FileName}"));
+                var modAffectsVariant = options.InstallUpstate || (options.InstallTriPack && id == "pc");
+                if (preparedVariantIds.Contains(id) || bc7Missing || modAffectsVariant)
+                {
+                    await VariantInstaller.BuildBc7ForInstalledVariantAsync(pcvr.Data, id, log, token);
+                }
             }
 
             log.Write($"Installed Liberty City VR PCVR {tag} into {pcvr.Install}.");

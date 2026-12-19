@@ -107,6 +107,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
     private SaveSyncPolicy saveSyncPolicy { get => vm.SaveSyncPolicy; set => vm.SaveSyncPolicy = value; }
     private SaveSyncResult? lastSaveSyncPreview { get => vm.LastSaveSyncPreview; set => vm.LastSaveSyncPreview = value; }
     private HashSet<int> selectedSaveSlots => vm.SelectedSaveSlots;
+    private HashSet<int> selectedHeadsetSaveSlots => vm.SelectedHeadsetSaveSlots;
     private string? saveStatusBanner { get => vm.SaveStatusBanner; set => vm.SaveStatusBanner = value; }
     private bool headsetSavesConnected { get => vm.HeadsetSavesConnected; set => vm.HeadsetSavesConnected = value; }
     private bool headsetSavesChecking { get => vm.HeadsetSavesChecking; set => vm.HeadsetSavesChecking = value; }

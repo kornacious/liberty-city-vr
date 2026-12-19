@@ -107,6 +107,57 @@ internal static class SaveTransferChecks
             }
             finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
         });
+        await test("Single .b save import renames to target slot, backs up overwrites, and enforces profile match", async () =>
+        {
+            var temp = Path.Combine(Path.GetTempPath(), "lcvr-single-save-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var destDir = Path.Combine(temp, "dest");
+                var backupRoot = Path.Combine(temp, "backups");
+                Directory.CreateDirectory(destDir);
+                var incoming = Save(41);
+                var existing = Save(42);
+                var srcFile = Path.Combine(temp, "GTA3sf7_custom_name.b");
+                File.WriteAllBytes(srcFile, incoming);
+
+                // Wrong profile must be rejected before writing anything.
+                await Reject<InvalidDataException>(() =>
+                {
+                    SaveArchive.ImportSingleFile(srcFile, destDir, 2, SaveProfile.Upstate, backupRoot);
+                    return Task.CompletedTask;
+                });
+                Check(!File.Exists(Path.Combine(destDir, SaveTransfer.FileName(2))));
+
+                // First import into empty Slot 2 places bytes into GTA3sf2.b regardless of source name.
+                var first = SaveArchive.ImportSingleFile(srcFile, destDir, 2, SaveProfile.Classic, backupRoot);
+                Check(first.Slots.SequenceEqual([2]) && first.BackedUpCount == 0);
+                Check(File.ReadAllBytes(Path.Combine(destDir, SaveTransfer.FileName(2))).SequenceEqual(incoming));
+
+                // Second import over occupied Slot 2 backs up previous bytes and replaces slot.
+                var replacementFile = Path.Combine(temp, "5.b");
+                File.WriteAllBytes(replacementFile, existing);
+                var second = SaveArchive.ImportSingleFile(replacementFile, destDir, 2, SaveProfile.Classic, backupRoot);
+                Check(second.Slots.SequenceEqual([2]) && second.BackedUpCount == 1);
+                Check(File.ReadAllBytes(Path.Combine(destDir, SaveTransfer.FileName(2))).SequenceEqual(existing));
+                var baks = Directory.GetFiles(backupRoot, "*.single-import.bak", SearchOption.AllDirectories);
+                Check(baks.Length == 1 && File.ReadAllBytes(baks[0]).SequenceEqual(incoming));
+
+                // Payload-based ZIP export (headset path) + conflict inspection + profile enforcement.
+                var zipPath = Path.Combine(temp, "headset-backup.zip");
+                var exported = SaveArchive.ExportZipFromPayloads([(1, incoming), (9, existing)], zipPath, SaveProfile.Classic);
+                Check(exported.Slots.SequenceEqual([1, 9]));
+                var (inspection, entries) = SaveArchive.InspectZipForSlots(zipPath, [1, 3], SaveProfile.Classic);
+                Check(inspection.ContainedSlots.SequenceEqual([1, 9]));
+                Check(inspection.OccupiedDestinationSlots.SequenceEqual([1]));
+                Check(entries[1].SequenceEqual(incoming) && entries[9].SequenceEqual(existing));
+                await Reject<InvalidDataException>(() =>
+                {
+                    SaveArchive.InspectZipForSlots(zipPath, [], SaveProfile.Upstate);
+                    return Task.CompletedTask;
+                });
+            }
+            finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+        });
 
         async Task Exercise(SaveTransferDirection direction, Func<string, ManagerSettings, ActionOptions, Slots, Task> check)
         {

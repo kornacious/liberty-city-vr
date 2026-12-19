@@ -70,24 +70,54 @@ public final class SaveProvider extends ContentProvider {
         }
     }
 
-    private int parseSlot(Uri uri) throws FileNotFoundException {
-        if (uri == null || uri.getPathSegments().size() != 2 ||
-                !"slot".equals(uri.getPathSegments().get(0))) {
+    private static final String UPSTATE_SUBDIR = "upstate-liberty-1.1.2";
+
+    private static final class SlotTarget {
+        final int slot;
+        final boolean upstate;
+
+        SlotTarget(int slot, boolean upstate) {
+            this.slot = slot;
+            this.upstate = upstate;
+        }
+    }
+
+    private SlotTarget parseSlotTarget(Uri uri) throws FileNotFoundException {
+        if (uri == null) {
+            throw new FileNotFoundException("Expected content://.../slot/1..9 or /<classic|upstate>/slot/1..9");
+        }
+        final java.util.List<String> segments = uri.getPathSegments();
+        final boolean upstate;
+        final String slotSegment;
+        if (segments.size() == 2 && "slot".equals(segments.get(0))) {
+            upstate = false;
+            slotSegment = segments.get(1);
+        } else if (segments.size() == 3 && "slot".equals(segments.get(1))) {
+            final String profile = segments.get(0);
+            if ("classic".equals(profile)) {
+                upstate = false;
+            } else if ("upstate".equals(profile)) {
+                upstate = true;
+            } else {
+                throw new FileNotFoundException("Unknown save profile: " + profile);
+            }
+            slotSegment = segments.get(2);
+        } else {
             throw new FileNotFoundException("Expected content://.../slot/1 through /slot/9 (Autosave)");
         }
         final int slot;
         try {
-            slot = Integer.parseInt(uri.getPathSegments().get(1));
+            slot = Integer.parseInt(slotSegment);
         } catch (NumberFormatException error) {
             throw new FileNotFoundException("Invalid save slot");
         }
         if (slot < 1 || slot > 9) {
             throw new FileNotFoundException("Save slot must be between 1 and 9 (Autosave)");
         }
-        return slot;
+        return new SlotTarget(slot, upstate);
     }
 
-    private File saveFile(int slot) throws FileNotFoundException {
+    private File saveFile(SlotTarget target) throws FileNotFoundException {
         if (getContext() == null) {
             throw new FileNotFoundException("Application context is unavailable");
         }
@@ -95,9 +125,8 @@ public final class SaveProvider extends ContentProvider {
         if (externalRoot == null) {
             throw new FileNotFoundException("External files directory is unavailable");
         }
-        // The Quest frontend stores 1.b..8.b and autosave.b in gamedata. Keep this
-        // bridge aligned with that on-disk contract; the transfer tools hide
-        // the platform-specific name from users.
+        // Classic/Xbox saves live in gamedata/1.b..8.b and autosave.b;
+        // Upstate Liberty saves live in gamedata/upstate-liberty-1.1.2/1.b..8.b and autosave.b.
         final File gameData = new File(externalRoot, "gamedata");
         if (!gameData.isDirectory() && !gameData.mkdirs()) {
             throw new FileNotFoundException("Cannot create the game-data directory");
@@ -113,14 +142,23 @@ public final class SaveProvider extends ContentProvider {
                         "Cannot create game-data child " + directory);
             }
         }
-        return new File(gameData, slot == 9 ? "autosave.b" : slot + ".b");
+        final File saveDir;
+        if (target.upstate) {
+            saveDir = new File(gameData, UPSTATE_SUBDIR);
+            if (!saveDir.isDirectory() && !saveDir.mkdirs()) {
+                throw new FileNotFoundException("Cannot create the Upstate save directory");
+            }
+        } else {
+            saveDir = gameData;
+        }
+        return new File(saveDir, target.slot == 9 ? "autosave.b" : target.slot + ".b");
     }
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode)
             throws FileNotFoundException {
         enforceAdbOrAppCaller();
-        final File file = saveFile(parseSlot(uri));
+        final File file = saveFile(parseSlotTarget(uri));
         final int flags;
         if ("r".equals(mode)) {
             flags = ParcelFileDescriptor.MODE_READ_ONLY;
@@ -139,8 +177,8 @@ public final class SaveProvider extends ContentProvider {
             String[] selectionArgs, String sortOrder) {
         enforceAdbOrAppCaller();
         try {
-            final int slot = parseSlot(uri);
-            final File file = saveFile(slot);
+            final SlotTarget target = parseSlotTarget(uri);
+            final File file = saveFile(target);
             final String[] columns = projection == null ?
                     new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE } :
                     projection;
@@ -148,7 +186,7 @@ public final class SaveProvider extends ContentProvider {
             final MatrixCursor.RowBuilder row = cursor.newRow();
             for (String column : columns) {
                 if (OpenableColumns.DISPLAY_NAME.equals(column)) {
-                    row.add(slot == 9 ? "GTA3sfautosave.b" : "GTA3sf" + slot + ".b");
+                    row.add(target.slot == 9 ? "GTA3sfautosave.b" : "GTA3sf" + target.slot + ".b");
                 } else if (OpenableColumns.SIZE.equals(column)) {
                     row.add(file.isFile() ? file.length() : 0L);
                 } else {

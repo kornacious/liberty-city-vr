@@ -273,7 +273,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                         InstallXboxVariant = id == "xbox"
                     };
                     var prepared = await VariantInstaller.Prepare(local, singleOptions, portFiles ?? Path.Combine(local.Repository, "overlay/gamefiles"),
-                        runner, log, token, xboxConverter: converter, portable: true);
+                        runner, log, token, xboxConverter: converter, portable: true, deferBc7: options.CacheBc7Textures);
                     run.Report(stage, detail: $"Validating and installing {name} game files…");
                     var source = prepared[id];
                     VariantInstaller.Validate(source, id);
@@ -327,6 +327,16 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                     () => mods.Prepare(CuratedMods.Upstate, selection.UpstateArchive ?? "", token),
                     selection.ForceReinstallAssets, log, token);
                 if (!status.Enabled) throw new IOException("Could not enable Upstate Liberty.");
+            }
+            if (options.CacheBc7Textures)
+            {
+                foreach (var id in installed)
+                {
+                    var bc7Missing = !File.Exists(Paths.Child(variants, $"{id}/{Bc7TextureCache.FileName}"));
+                    var modAffectsVariant = selection.InstallUpstate || (selection.InstallTriPack && id == "pc");
+                    if (bc7Missing || modAffectsVariant)
+                        await VariantInstaller.BuildBc7ForInstalledVariantAsync(data, id, log, token);
+                }
             }
             var modPath = Paths.Child(data, "mods/" + CuratedMods.Upstate.Id);
             if (Directory.Exists(modPath)) CuratedMods.ValidatePackage(modPath, CuratedMods.Upstate);

@@ -116,7 +116,8 @@ public sealed record HeadsetAssetState(
     ModStatus Upstate,
     bool PcAstcAvailable,
     bool XboxAstcAvailable,
-    bool AstcRequested)
+    bool AstcRequested,
+    HdMenuMapStatus? HdMenuMaps = null)
 {
     public bool AstcAvailableForActive =>
         Variants.ActiveVariant == "xbox" ? XboxAstcAvailable :
@@ -285,6 +286,10 @@ public static class PreLaunchAssets
 
         var upstate = await new CuratedMods(settings, runner, log).Status(device, CuratedMods.Upstate, token);
         var variants = new AssetVariantStatus(pcInstalled, pcLegacy, xboxInstalled, activeVariant, requestedModelSet, RemoteVrSettings);
+        var hdMenuMaps = new HdMenuMapStatus(
+            StockInstalled: flags.Contains("HD_MAP_STOCK"),
+            UpstateInstalled: flags.Contains("HD_MAP_UPSTATE"),
+            UpstateDataAvailable: upstate.Installed);
 
         return new HeadsetAssetState(
             Model: device.Model,
@@ -293,7 +298,8 @@ public static class PreLaunchAssets
             Upstate: upstate,
             PcAstcAvailable: pcAstc,
             XboxAstcAvailable: xboxAstc,
-            AstcRequested: astcRequested);
+            AstcRequested: astcRequested,
+            HdMenuMaps: hdMenuMaps);
     }
 
     public static async Task SetHeadsetVariantAsync(QuestDevice device, string variant, CancellationToken token)
@@ -376,6 +382,8 @@ public static class PreLaunchAssets
         var legacyScm = QuestDevice.Quote(QuestDevice.GameData + "/data/main.scm");
         var pcAstc = QuestDevice.Quote(QuestDevice.GameData + "/variants/pc/" + AstcCacheFileName);
         var xboxAstc = QuestDevice.Quote(QuestDevice.GameData + "/variants/xbox/" + AstcCacheFileName);
+        var hdStock = QuestDevice.Quote(QuestDevice.GameData + "/" + HdMenuMapGenerator.QuestStockRelative);
+        var hdUpstate = QuestDevice.Quote(QuestDevice.GameData + "/" + HdMenuMapGenerator.QuestUpstateRelative);
 
         return
             "if [ -L " + gd + " ]; then exit 1; fi; " +
@@ -385,7 +393,9 @@ public static class PreLaunchAssets
             "head -n 1 " + xboxInfo + " | tr -d '\\r' | grep -qxF 'LCVR_VARIANT_XBOX_1'; then echo XBOX_VARIANT; fi; " +
             "if [ -f " + legacyImg + " ] && [ -f " + legacyScm + " ]; then echo PC_LEGACY; fi; " +
             "if [ -f " + pcAstc + " ]; then echo PC_ASTC; fi; " +
-            "if [ -f " + xboxAstc + " ]; then echo XBOX_ASTC; fi; true";
+            "if [ -f " + xboxAstc + " ]; then echo XBOX_ASTC; fi; " +
+            "if [ -f " + hdStock + " ]; then echo HD_MAP_STOCK; fi; " +
+            "if [ -f " + hdUpstate + " ]; then echo HD_MAP_UPSTATE; fi; true";
     }
 
     internal static bool IsCompleteLocalVariant(string dataRoot, string id)

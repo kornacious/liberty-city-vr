@@ -68,7 +68,7 @@ public static class VariantInstaller
         foreach(var (p,h) in hashes)if(!Digests.Sha256(Paths.Child(root,p)).Equals(h,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Variant checksum mismatch: "+p);
         return hashes;
     }
-    public static async Task<Dictionary<string,string>> Prepare(ManagerSettings s,ActionOptions o,string portFiles,ICommandRunner runner,PrivateLog log,CancellationToken token,string? astcEncoder = null, string? xboxConverter = null, bool portable = false, string? customStagingParent = null, IReadOnlyList<string>? extraAstcRoots = null)
+    public static async Task<Dictionary<string,string>> Prepare(ManagerSettings s,ActionOptions o,string portFiles,ICommandRunner runner,PrivateLog log,CancellationToken token,string? astcEncoder = null, string? xboxConverter = null, bool portable = false, string? customStagingParent = null, IReadOnlyList<string>? extraAstcRoots = null, bool deferBc7 = false)
     {
         ValidateSource(s,o); var prepared=new Dictionary<string,string>();
         foreach(var id in new[]{"pc","xbox"}.Where(id=>id=="pc"?WantsPc(o):o.InstallXboxVariant)) {
@@ -116,7 +116,7 @@ public static class VariantInstaller
             if (astcEncoder is not null)
                 await AstcTextureCache.Build(stage, astcEncoder, runner, log, token, extraAstcRoots);
             bool bc7Built = false;
-            if (astcEncoder is null && o.CacheBc7Textures && o.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
+            if (!deferBc7 && astcEncoder is null && o.CacheBc7Textures && o.Target is GameTarget.WindowsPcvr or GameTarget.LinuxPcvr)
             {
                 bc7Built = await Bc7TextureCache.BuildAsync(stage, log, token, throwIfEmpty: false) > 0;
             }
@@ -184,6 +184,112 @@ public static class VariantInstaller
             Validate(targetDir, normalized, allowAdditionalFiles: false);
         }
         return count;
+    }
+
+    /// <summary>
+    /// Builds or rebuilds texture-cache-astc.bin locally for an installed standalone headset variant
+    /// (including Upstate Liberty, Quest HD pause maps, and compatible custom mods) and pushes it to the headset.
+    /// </summary>
+    public static async Task<int> BuildAndDeployAstcForHeadsetVariantAsync(
+        ManagerSettings settings,
+        QuestDevice device,
+        string variantId,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token,
+        IReadOnlyList<string>? extraRoots = null)
+    {
+        var normalized = variantId.Equals("xbox", StringComparison.OrdinalIgnoreCase) ? "xbox" : "pc";
+        await device.Run(["shell", "am", "force-stop", QuestDevice.Package], token);
+
+        var astcEncoder = await new Toolchain(settings, runner as CommandRunner ?? new CommandRunner(log), log).AstcEncoder(token);
+        var stagingRoot = Path.Combine(Path.GetTempPath(), "lcvr-quest-astc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stagingRoot);
+        try
+        {
+            string? localPcvrData = null;
+            try { localPcvrData = PcvrPaths.From(settings, PcvrWorkflow.HostTarget).Data; }
+            catch (Exception) { }
+
+            string? sourceVariantDir = null;
+            string[] localVariantCandidates =
+            [
+                localPcvrData is not null ? Paths.Child(localPcvrData, "variants/" + normalized) : "",
+                Paths.Child(settings.Workplace, "standalone/staging/variants/" + normalized)
+            ];
+            foreach (var candidate in localVariantCandidates)
+            {
+                if (!string.IsNullOrWhiteSpace(candidate) &&
+                    Directory.Exists(candidate) &&
+                    File.Exists(Paths.Child(candidate, Marker)))
+                {
+                    sourceVariantDir = candidate;
+                    break;
+                }
+            }
+
+            if (sourceVariantDir is null)
+            {
+                log.Write($"No local {normalized} variant copy found; pulling texture archives from personal {device.Model} device...");
+                sourceVariantDir = Path.Combine(stagingRoot, "variant-" + normalized);
+                Directory.CreateDirectory(sourceVariantDir);
+                var remoteBase = $"{QuestDevice.GameData}/variants/{normalized}";
+                foreach (var sub in new[] { "models", "txd" })
+                {
+                    var localSub = Path.Combine(sourceVariantDir, sub);
+                    await device.Run(["pull", $"{remoteBase}/{sub}", localSub], token, check: false);
+                }
+                if (!Directory.Exists(Path.Combine(sourceVariantDir, "models")))
+                    throw new IOException($"Could not locate {normalized} variant models locally or on the connected headset.");
+            }
+
+            var explicitAstcRoots = new List<string>();
+            if (extraRoots is not null)
+                explicitAstcRoots.AddRange(extraRoots);
+
+            // Pull any Quest HD pause maps currently installed on the headset so they are included in ASTC.
+            var pulledMapsDir = Path.Combine(stagingRoot, "hd-maps");
+            Directory.CreateDirectory(pulledMapsDir);
+            var pulledAnyMap = false;
+            foreach (var mapFile in new[] { "menu_map_quest.txd", "menu_map_upstate_quest.txd" })
+            {
+                var localMap = Path.Combine(pulledMapsDir, mapFile);
+                var pull = await device.Run(["pull", $"{QuestDevice.GameData}/models/{mapFile}", localMap], token, check: false);
+                if (pull.ExitCode == 0 && File.Exists(localMap) && new FileInfo(localMap).Length > 0)
+                    pulledAnyMap = true;
+            }
+            if (pulledAnyMap)
+                explicitAstcRoots.Add(pulledMapsDir);
+
+            // If Upstate Liberty is installed on the headset and not already present in local PCVR data, pull its textures.
+            var upstateStatus = await new CuratedMods(settings, runner, log).Status(device, CuratedMods.Upstate, token);
+            if (upstateStatus.Installed)
+            {
+                var localUpstate = localPcvrData is not null ? Paths.Child(localPcvrData, "mods/" + CuratedMods.Upstate.Id) : null;
+                if (string.IsNullOrWhiteSpace(localUpstate) || !Directory.Exists(localUpstate))
+                {
+                    var pulledUpstate = Path.Combine(stagingRoot, "upstate");
+                    Directory.CreateDirectory(pulledUpstate);
+                    await device.Run(["pull", $"{QuestDevice.GameData}/mods/{CuratedMods.Upstate.Id}", pulledUpstate], token, check: false);
+                    if (Directory.Exists(pulledUpstate))
+                        explicitAstcRoots.Add(pulledUpstate);
+                }
+            }
+
+            var allExtraRoots = DiscoverModRootsForAstc(localPcvrData, explicitAstcRoots.ToArray());
+            var tempAstcPath = Path.Combine(stagingRoot, PreLaunchAssets.AstcCacheFileName);
+            var count = await AstcTextureCache.Build(sourceVariantDir, astcEncoder, runner, log, token, allExtraRoots, outputPath: tempAstcPath);
+
+            var remoteAstc = $"{QuestDevice.GameData}/variants/{normalized}/{PreLaunchAssets.AstcCacheFileName}";
+            log.Write($"Pushing ASTC texture cache ({count:N0} textures) to personal {device.Model} device...");
+            await device.Push(tempAstcPath, remoteAstc, token, Digests.Sha256(tempAstcPath));
+            await PreLaunchAssets.SetHeadsetAstcAsync(device, true, token);
+            return count;
+        }
+        finally
+        {
+            try { if (Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true); } catch (IOException) { }
+        }
     }
 
     internal static IReadOnlyList<string> DiscoverModRootsForBc7(string dataRoot, string normalizedVariantId)

@@ -7,9 +7,9 @@
 #include <unistd.h>
 
 #include "platform_android.h"
+#include "DesktopSaveDirectory.h"
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 #include "DesktopMirror.h"
-#include "DesktopSaveDirectory.h"
 #endif
 
 #include "common.h"
@@ -2526,6 +2526,17 @@ Initialise(const VulkanContext &context, bool *renderTargetStartupFailure)
 		strcpy(DefaultPCSaveFileName, prefix.c_str());
 	} catch(const std::exception &error) {
 		ALOGE("Cannot prepare persistent desktop saves: %s", error.what());
+		return false;
+	}
+#else
+	try {
+		const auto prefix = desktopsave::PrepareQuest(dataRoot,
+		    ModelSets::ContentRoot(), QuestUpstate::Active());
+		strcpy(DefaultPCSaveFileName, prefix.c_str());
+		ALOG("Quest save prefix (%s): %s",
+		     QuestUpstate::Active() ? "Upstate" : "Classic", DefaultPCSaveFileName);
+	} catch(const std::exception &error) {
+		ALOGE("Cannot prepare persistent Quest saves: %s", error.what());
 		return false;
 	}
 #endif

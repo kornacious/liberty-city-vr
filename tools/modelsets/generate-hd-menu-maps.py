@@ -379,7 +379,16 @@ def main() -> None:
     parser.add_argument("--ul-dir", type=Path, help="Optional path to local Upstate Liberty ul.dir")
     parser.add_argument("--ul-img", type=Path, help="Optional path to local Upstate Liberty ul.img")
     parser.add_argument("--output-dir", required=True, type=Path, help="Directory to write generated TXDs")
+    parser.add_argument(
+        "--target",
+        choices=("all", "pcvr", "quest"),
+        default="all",
+        help="Which resolution target(s) to pack: pcvr (2048/tile), quest (1024/tile), or all",
+    )
     args = parser.parse_args()
+
+    want_quest = args.target in ("all", "quest")
+    want_pcvr = args.target in ("all", "pcvr")
 
     menu_textures = parse_txd(args.menu_txd.read_bytes())
     tw, th = menu_textures["maptop01"].size
@@ -390,8 +399,10 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="lcvr-hd-map-") as tmp:
         work = Path(tmp)
         stock_6144 = upscale_rgba_with_esrgan(args.realesrgan, args.model, stock, work, "stock")
-        pack_map_txd(stock_6144, args.output_dir / "menu_map_quest.txd", 1024)
-        pack_map_txd(stock_6144, args.output_dir / "menu_map_pcvr.txd", 2048)
+        if want_quest:
+            pack_map_txd(stock_6144, args.output_dir / "menu_map_quest.txd", 1024)
+        if want_pcvr:
+            pack_map_txd(stock_6144, args.output_dir / "menu_map_pcvr.txd", 2048)
 
         if args.ul_dir and args.ul_img:
             dir_b = args.ul_dir.read_bytes()
@@ -426,8 +437,10 @@ def main() -> None:
             comp = np.clip(np.asarray(ul_6144, dtype=np.float32) * blend + np.asarray(stock_6144, dtype=np.float32) * (1.0 - blend), 0, 255).astype(np.uint8)
             comp[:, :, 3] = np.where(comp[:, :, 3] < 16, 0, np.where(comp[:, :, 3] > 240, 255, comp[:, :, 3]))
             upstate_6144 = Image.fromarray(comp, "RGBA")
-            pack_map_txd(upstate_6144, args.output_dir / "menu_map_upstate_quest.txd", 1024)
-            pack_map_txd(upstate_6144, args.output_dir / "menu_map_upstate_pcvr.txd", 2048)
+            if want_quest:
+                pack_map_txd(upstate_6144, args.output_dir / "menu_map_upstate_quest.txd", 1024)
+            if want_pcvr:
+                pack_map_txd(upstate_6144, args.output_dir / "menu_map_upstate_pcvr.txd", 2048)
 
 
 if __name__ == "__main__":

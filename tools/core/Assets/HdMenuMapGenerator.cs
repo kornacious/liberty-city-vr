@@ -163,7 +163,8 @@ public static class HdMenuMapGenerator
                 realesrganPath: realesrganPath,
                 modelName: modelName,
                 ulDirPath: upstate?.DirPath,
-                ulImgPath: upstate?.ImgPath);
+                ulImgPath: upstate?.ImgPath,
+                targetMode: "pcvr");
 
             var modelsDir = Paths.Child(dataRoot, "models");
             Directory.CreateDirectory(modelsDir);
@@ -206,6 +207,125 @@ public static class HdMenuMapGenerator
         }
     }
 
+    public static async Task<HdMenuMapGenerationResult> GenerateForQuestAsync(
+        ManagerSettings settings,
+        QuestDevice device,
+        string activeVariantId,
+        ICommandRunner runner,
+        PrivateLog log,
+        CancellationToken token,
+        string? realesrganPath = null,
+        string? modelName = null,
+        bool rebuildAstcIfPresent = true)
+    {
+        var normalizedVariant = activeVariantId.Equals("xbox", StringComparison.OrdinalIgnoreCase) ? "xbox" : "pc";
+        await device.Run(["shell", "am", "force-stop", QuestDevice.Package], token);
+
+        var stagingRoot = Path.Combine(Path.GetTempPath(), "lcvr-quest-hd-maps-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stagingRoot);
+        try
+        {
+            string? localPcvrData = null;
+            try { localPcvrData = PcvrPaths.From(settings, PcvrWorkflow.HostTarget).Data; }
+            catch (Exception) { }
+
+            // Resolve base menu.txd: prefer local PCVR/staged copy, otherwise pull from headset.
+            var menuTxd = localPcvrData is not null ? FindMenuTxd(localPcvrData) : null;
+            if (menuTxd is null)
+            {
+                var pulledMenu = Path.Combine(stagingRoot, "menu.txd");
+                string[] remoteCandidates =
+                [
+                    $"{QuestDevice.GameData}/variants/{normalizedVariant}/models/menu.txd",
+                    $"{QuestDevice.GameData}/variants/pc/models/menu.txd",
+                    $"{QuestDevice.GameData}/variants/xbox/models/menu.txd",
+                    $"{QuestDevice.GameData}/models/menu.txd"
+                ];
+                foreach (var remote in remoteCandidates.Distinct(StringComparer.Ordinal))
+                {
+                    var pull = await device.Run(["pull", remote, pulledMenu], token, check: false);
+                    if (pull.ExitCode == 0 && File.Exists(pulledMenu) && new FileInfo(pulledMenu).Length > 0)
+                    {
+                        menuTxd = pulledMenu;
+                        break;
+                    }
+                }
+            }
+            if (menuTxd is null)
+                throw new IOException("Could not find models/menu.txd locally or on the connected headset. Install a complete PC or Original Xbox variant first.");
+
+            // Check whether Upstate Liberty is installed on the headset; if so, resolve ul.dir / ul.img.
+            var upstateStatus = await new CuratedMods(settings, runner, log).Status(device, CuratedMods.Upstate, token);
+            (string DirPath, string ImgPath)? upstate = null;
+            if (upstateStatus.Installed)
+            {
+                if (localPcvrData is not null)
+                    upstate = FindUpstateArchive(localPcvrData);
+                if (upstate is null)
+                {
+                    var ulDir = Path.Combine(stagingRoot, "ul.dir");
+                    var ulImg = Path.Combine(stagingRoot, "ul.img");
+                    var remoteBase = $"{QuestDevice.GameData}/mods/{CuratedMods.Upstate.Id}/data/maps/UL";
+                    var p1 = await device.Run(["pull", $"{remoteBase}/ul.dir", ulDir], token, check: false);
+                    var p2 = await device.Run(["pull", $"{remoteBase}/ul.img", ulImg], token, check: false);
+                    if (p1.ExitCode == 0 && p2.ExitCode == 0 && File.Exists(ulDir) && File.Exists(ulImg))
+                        upstate = (ulDir, ulImg);
+                }
+            }
+
+            var outputDir = Path.Combine(stagingRoot, "out");
+            Directory.CreateDirectory(outputDir);
+            _ = await GenerateToDirectoryAsync(
+                settings, menuTxd, outputDir, runner, log, token,
+                realesrganPath: realesrganPath,
+                modelName: modelName,
+                ulDirPath: upstate?.DirPath,
+                ulImgPath: upstate?.ImgPath,
+                targetMode: "quest");
+
+            await device.Run(["shell", "content", "call", "--uri", QuestDevice.SaveUri, "--method", "mkdir", "--arg", QuestDevice.Quote("models")], token);
+
+            var installed = new List<string>();
+            foreach (var fileName in new[] { "menu_map_quest.txd", "menu_map_upstate_quest.txd" })
+            {
+                var staged = Path.Combine(outputDir, fileName);
+                if (!File.Exists(staged)) continue;
+                var remoteDest = $"{QuestDevice.GameData}/models/{fileName}";
+                await device.Push(staged, remoteDest, token, Digests.Sha256(staged));
+                installed.Add(remoteDest);
+                log.Write($"Installed standalone HD pause map on headset: {remoteDest}");
+            }
+
+            if (installed.Count == 0)
+                throw new IOException("HD menu map generator did not produce any standalone Quest map TXD files.");
+
+            var rebuiltAstc = new List<string>();
+            if (rebuildAstcIfPresent)
+            {
+                var checkAstc = await device.Shell(
+                    "test -f " + QuestDevice.Quote($"{QuestDevice.GameData}/variants/{normalizedVariant}/{PreLaunchAssets.AstcCacheFileName}") + " && echo HAS_ASTC",
+                    token, check: false);
+                if (checkAstc.StandardOutput.Contains("HAS_ASTC", StringComparison.Ordinal))
+                {
+                    log.Write($"Refreshing standalone ASTC texture cache for '{normalizedVariant}' variant to include HD pause map textures...");
+                    await VariantInstaller.BuildAndDeployAstcForHeadsetVariantAsync(
+                        settings, device, normalizedVariant, runner, log, token, extraRoots: [outputDir]);
+                    rebuiltAstc.Add(normalizedVariant);
+                }
+            }
+
+            var finalState = await PreLaunchAssets.InspectHeadsetAsync(device, settings, runner, log, token);
+            return new HdMenuMapGenerationResult(
+                installed,
+                finalState.HdMenuMaps ?? new HdMenuMapStatus(true, installed.Any(p => p.Contains("upstate", StringComparison.OrdinalIgnoreCase)), upstateStatus.Installed),
+                rebuiltAstc);
+        }
+        finally
+        {
+            try { if (Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true); } catch (IOException) { }
+        }
+    }
+
     public static async Task<IReadOnlyList<string>> GenerateToDirectoryAsync(
         ManagerSettings settings,
         string menuTxdPath,
@@ -216,7 +336,8 @@ public static class HdMenuMapGenerator
         string? realesrganPath = null,
         string? modelName = null,
         string? ulDirPath = null,
-        string? ulImgPath = null)
+        string? ulImgPath = null,
+        string targetMode = "all")
     {
         if (!File.Exists(menuTxdPath))
             throw new IOException("Base menu.txd was not found: " + menuTxdPath);
@@ -233,13 +354,15 @@ public static class HdMenuMapGenerator
         try
         {
             var scriptPath = ExtractScriptTo(scriptDir);
+            var normalizedTarget = targetMode is "pcvr" or "quest" ? targetMode : "all";
             var args = new List<string>
             {
                 scriptPath,
                 "--menu-txd", Path.GetFullPath(menuTxdPath),
                 "--realesrgan", esrgan,
                 "--model", model,
-                "--output-dir", Path.GetFullPath(outputDirectory)
+                "--output-dir", Path.GetFullPath(outputDirectory),
+                "--target", normalizedTarget
             };
             if (!string.IsNullOrWhiteSpace(ulDirPath) && !string.IsNullOrWhiteSpace(ulImgPath) &&
                 File.Exists(ulDirPath) && File.Exists(ulImgPath))
@@ -250,7 +373,13 @@ public static class HdMenuMapGenerator
                 args.Add(Path.GetFullPath(ulImgPath));
             }
 
-            log.Write($"Generating HD pause-menu map TXDs ({(args.Contains("--ul-dir") ? "Stock + Upstate Liberty" : "Stock Liberty City")}) using {Path.GetFileName(esrgan)} ({model})...");
+            var targetLabel = normalizedTarget switch
+            {
+                "pcvr" => "PCVR 2048×2048",
+                "quest" => "Standalone 1024×1024",
+                _ => "PCVR + Standalone"
+            };
+            log.Write($"Generating {targetLabel} HD pause-menu map TXDs ({(args.Contains("--ul-dir") ? "Stock + Upstate Liberty" : "Stock Liberty City")}) using {Path.GetFileName(esrgan)} ({model})...");
             await runner.Run(python, args, check: true, showOutput: true, token: token);
 
             var outputs = new List<string>();
