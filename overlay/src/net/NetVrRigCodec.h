@@ -230,6 +230,17 @@ struct NetVrRigSnapshot {
 	}
 };
 
+enum VehicleDamageBits : uint8_t {
+	VEH_DMG_BONNET       = 1u << 0u,
+	VEH_DMG_BOOT         = 1u << 1u,
+	VEH_DMG_DOOR_FL      = 1u << 2u,
+	VEH_DMG_DOOR_FR      = 1u << 3u,
+	VEH_DMG_BUMP_FRONT   = 1u << 4u,
+	VEH_DMG_BUMP_REAR    = 1u << 5u,
+	VEH_DMG_WINDSCREEN   = 1u << 6u,
+	VEH_DMG_ENGINE_SMOKE = 1u << 7u
+};
+
 struct NetVehicleSnapshot {
 	uint16_t entityId = kInvalidEntityId;
 	uint16_t leaseEpoch = 0;
@@ -242,8 +253,34 @@ struct NetVehicleSnapshot {
 	uint16_t health = 1000;
 	float steerAngle = 0.0f;    // [-1..+1]
 	float throttleBrake = 0.0f; // [-1..+1]
-	uint16_t flags = 0;
+	uint16_t flags = 0;         // bits 0..11: AI driverModelId (0=none), 12: siren, 13: driverDead, 14: lights, 15: engine
 	uint8_t damageMask = 0;
+
+	static constexpr uint16_t kDriverModelMask = 0x0FFFu;
+	static constexpr uint16_t kFlagSirenOn = 1u << 12u;
+	static constexpr uint16_t kFlagDriverDead = 1u << 13u;
+	static constexpr uint16_t kFlagLightsOn = 1u << 14u;
+	static constexpr uint16_t kFlagEngineOn = 1u << 15u;
+
+	static constexpr uint16_t PackFlags(uint16_t driverModelId,
+	                                    bool sirenOn,
+	                                    bool driverDead = false,
+	                                    bool lightsOn = false,
+	                                    bool engineOn = false)
+	{
+		return static_cast<uint16_t>(
+			(driverModelId & kDriverModelMask) |
+			(sirenOn ? kFlagSirenOn : 0u) |
+			(driverDead ? kFlagDriverDead : 0u) |
+			(lightsOn ? kFlagLightsOn : 0u) |
+			(engineOn ? kFlagEngineOn : 0u));
+	}
+
+	uint16_t DriverModelId() const { return static_cast<uint16_t>(flags & kDriverModelMask); }
+	bool SirenOn() const { return (flags & kFlagSirenOn) != 0u; }
+	bool DriverDead() const { return (flags & kFlagDriverDead) != 0u; }
+	bool LightsOn() const { return (flags & kFlagLightsOn) != 0u; }
+	bool EngineOn() const { return (flags & kFlagEngineOn) != 0u; }
 
 	void Encode(ByteWriter &w) const
 	{
@@ -404,6 +441,14 @@ public:
 
 	size_t Count() const { return count_; }
 
+	bool Latest(NetVrRigSnapshot &out) const
+	{
+		if(count_ == 0)
+			return false;
+		out = entries_[count_ - 1].snap;
+		return true;
+	}
+
 	bool Sample(uint32_t renderServerTimeMs, NetVrRigSnapshot &out,
 	            uint32_t interpDelayMs = kDefaultInterpDelayMs) const
 	{
@@ -445,8 +490,18 @@ public:
 		const float t = ClampF(static_cast<float>(targetTime - a.serverTimeMs) / static_cast<float>(spanMs), 0.0f, 1.0f);
 		const float dtSec = static_cast<float>(spanMs) * 0.001f;
 
+		const float dx = b.snap.rootPos.x - a.snap.rootPos.x;
+		const float dy = b.snap.rootPos.y - a.snap.rootPos.y;
+		const float dz = b.snap.rootPos.z - a.snap.rootPos.z;
+		if(dx * dx + dy * dy + dz * dz > 20.0f * 20.0f){
+			out = (t >= 0.5f) ? b.snap : a.snap;
+			return true;
+		}
+
 		out = (t >= 0.5f) ? b.snap : a.snap;
-		out.rootPos = HermiteVec3(a.snap.rootPos, a.snap.velocity, b.snap.rootPos, b.snap.velocity, dtSec, t);
+		out.rootPos = (spanMs <= 450u)
+			? HermiteVec3(a.snap.rootPos, a.snap.velocity, b.snap.rootPos, b.snap.velocity, dtSec, t)
+			: LerpVec3(a.snap.rootPos, b.snap.rootPos, t);
 		out.velocity = LerpVec3(a.snap.velocity, b.snap.velocity, t);
 		out.bodyYawRad = LerpAngle(a.snap.bodyYawRad, b.snap.bodyYawRad, t);
 		out.crouchFraction = a.snap.crouchFraction + (b.snap.crouchFraction - a.snap.crouchFraction) * t;
@@ -491,6 +546,327 @@ private:
 		out.grip = a.grip + (b.grip - a.grip) * t;
 		out.trigger = a.trigger + (b.trigger - a.trigger) * t;
 		return out;
+	}
+
+	std::array<Entry, kCapacity> entries_{};
+	size_t count_ = 0;
+};
+
+// 8-slot snapshot ring buffer for smooth 90-120 Hz remote vehicle presentation from 10-30 Hz server ticks:
+// cubic Hermite position, Slerp orientation, linear wheel steer/throttle, and damped dead-reckoning on loss.
+class VehicleSnapshotBuffer {
+public:
+	static constexpr size_t kCapacity = 8;
+	static constexpr uint32_t kDefaultInterpDelayMs = 110;
+	static constexpr uint32_t kMaxExtrapolationMs = 140;
+
+	struct Entry {
+		uint32_t serverTimeMs = 0;
+		NetVehicleSnapshot snap{};
+		bool valid = false;
+	};
+
+	void Clear()
+	{
+		count_ = 0;
+		for(auto &e : entries_) e.valid = false;
+	}
+
+	void Push(uint32_t serverTimeMs, const NetVehicleSnapshot &snap)
+	{
+		for(size_t i = 0; i < count_; ++i){
+			if(entries_[i].serverTimeMs == serverTimeMs){
+				entries_[i].snap = snap;
+				return;
+			}
+		}
+		if(count_ < kCapacity){
+			entries_[count_++] = { serverTimeMs, snap, true };
+		}else{
+			if(serverTimeMs <= entries_[0].serverTimeMs)
+				return;
+			for(size_t i = 1; i < kCapacity; ++i)
+				entries_[i - 1] = entries_[i];
+			entries_[kCapacity - 1] = { serverTimeMs, snap, true };
+		}
+		std::sort(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(count_),
+			[](const Entry &a, const Entry &b) { return a.serverTimeMs < b.serverTimeMs; });
+	}
+
+	size_t Count() const { return count_; }
+
+	bool Latest(NetVehicleSnapshot &out) const
+	{
+		if(count_ == 0)
+			return false;
+		out = entries_[count_ - 1].snap;
+		return true;
+	}
+
+	bool Sample(uint32_t renderServerTimeMs, NetVehicleSnapshot &out,
+	            uint32_t interpDelayMs = kDefaultInterpDelayMs) const
+	{
+		if(count_ == 0)
+			return false;
+		const uint32_t targetTime = renderServerTimeMs > interpDelayMs
+			? (renderServerTimeMs - interpDelayMs)
+			: 0u;
+
+		if(count_ == 1 || targetTime <= entries_[0].serverTimeMs){
+			out = entries_[0].snap;
+			return true;
+		}
+
+		const Entry &newest = entries_[count_ - 1];
+		if(targetTime >= newest.serverTimeMs){
+			out = newest.snap;
+			const uint32_t aheadMs = std::min(targetTime - newest.serverTimeMs, kMaxExtrapolationMs);
+			if(aheadMs > 0u){
+				const float dt = static_cast<float>(aheadMs) * 0.001f;
+				const float maxDt = static_cast<float>(kMaxExtrapolationMs) * 0.001f;
+				const float u = ClampF(dt / maxDt, 0.0f, 1.0f);
+				// C1-continuous linear deceleration to zero at maxDt so cars coast smoothly on packet loss.
+				const float effDt = dt * (1.0f - 0.5f * u);
+				const float velScale = 1.0f - u;
+				out.position.x += out.linearVel.x * effDt;
+				out.position.y += out.linearVel.y * effDt;
+				out.position.z += out.linearVel.z * effDt;
+				out.linearVel.x *= velScale;
+				out.linearVel.y *= velScale;
+				out.linearVel.z *= velScale;
+				out.orientation = IntegrateAngularVel(out.orientation, out.angularVel, effDt);
+				out.angularVel.x *= velScale;
+				out.angularVel.y *= velScale;
+				out.angularVel.z *= velScale;
+			}
+			return true;
+		}
+
+		size_t idx = 0;
+		for(size_t i = 0; i + 1 < count_; ++i){
+			if(entries_[i].serverTimeMs <= targetTime && targetTime <= entries_[i + 1].serverTimeMs){
+				idx = i;
+				break;
+			}
+		}
+
+		const Entry &a = entries_[idx];
+		const Entry &b = entries_[idx + 1];
+		const uint32_t spanMs = std::max<uint32_t>(1u, b.serverTimeMs - a.serverTimeMs);
+		const float t = ClampF(static_cast<float>(targetTime - a.serverTimeMs) / static_cast<float>(spanMs), 0.0f, 1.0f);
+		const float dtSec = static_cast<float>(spanMs) * 0.001f;
+
+		const float dx = b.snap.position.x - a.snap.position.x;
+		const float dy = b.snap.position.y - a.snap.position.y;
+		const float dz = b.snap.position.z - a.snap.position.z;
+		const float distSq = dx * dx + dy * dy + dz * dz;
+		if(distSq > 25.0f * 25.0f){
+			out = (t >= 0.5f) ? b.snap : a.snap;
+			return true;
+		}
+
+		out = (t >= 0.5f) ? b.snap : a.snap;
+		const float v0Sq = a.snap.linearVel.x * a.snap.linearVel.x +
+		                   a.snap.linearVel.y * a.snap.linearVel.y +
+		                   a.snap.linearVel.z * a.snap.linearVel.z;
+		const float v1Sq = b.snap.linearVel.x * b.snap.linearVel.x +
+		                   b.snap.linearVel.y * b.snap.linearVel.y +
+		                   b.snap.linearVel.z * b.snap.linearVel.z;
+		const bool useHermite = (spanMs <= 450u) && (v0Sq > 0.0025f || v1Sq > 0.0025f || distSq <= 0.0025f);
+		out.position = useHermite
+			? HermiteVec3(a.snap.position, a.snap.linearVel, b.snap.position, b.snap.linearVel, dtSec, t)
+			: LerpVec3(a.snap.position, b.snap.position, t);
+		out.orientation = SlerpQuat(a.snap.orientation, b.snap.orientation, t);
+		out.linearVel = LerpVec3(a.snap.linearVel, b.snap.linearVel, t);
+		out.angularVel = LerpVec3(a.snap.angularVel, b.snap.angularVel, t);
+		out.steerAngle = a.snap.steerAngle + (b.snap.steerAngle - a.snap.steerAngle) * t;
+		out.throttleBrake = a.snap.throttleBrake + (b.snap.throttleBrake - a.snap.throttleBrake) * t;
+		return true;
+	}
+
+private:
+	static Vec3 HermiteVec3(const Vec3 &p0, const Vec3 &v0, const Vec3 &p1, const Vec3 &v1, float dt, float t)
+	{
+		const float t2 = t * t;
+		const float t3 = t2 * t;
+		const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+		const float h10 = t3 - 2.0f * t2 + t;
+		const float h01 = -2.0f * t3 + 3.0f * t2;
+		const float h11 = t3 - t2;
+		return {
+			h00 * p0.x + h10 * (v0.x * dt) + h01 * p1.x + h11 * (v1.x * dt),
+			h00 * p0.y + h10 * (v0.y * dt) + h01 * p1.y + h11 * (v1.y * dt),
+			h00 * p0.z + h10 * (v0.z * dt) + h01 * p1.z + h11 * (v1.z * dt)
+		};
+	}
+
+	static Quat IntegrateAngularVel(const Quat &qIn, const Vec3 &w, float dt)
+	{
+		const float speedSq = w.x * w.x + w.y * w.y + w.z * w.z;
+		if(speedSq < 1e-6f || dt <= 0.0f)
+			return NormalizeQuat(qIn);
+		const Quat q = NormalizeQuat(qIn);
+		const float halfDt = 0.5f * dt;
+		// dq/dt = 0.5 * (wx, wy, wz, 0) * q
+		const Quat dq{
+			(w.x * q.w + w.y * q.z - w.z * q.y) * halfDt,
+			(w.y * q.w + w.z * q.x - w.x * q.z) * halfDt,
+			(w.z * q.w + w.x * q.y - w.y * q.x) * halfDt,
+			(-w.x * q.x - w.y * q.y - w.z * q.z) * halfDt
+		};
+		return NormalizeQuat({ q.x + dq.x, q.y + dq.y, q.z + dq.z, q.w + dq.w });
+	}
+
+	std::array<Entry, kCapacity> entries_{};
+	size_t count_ = 0;
+};
+
+// 8-slot snapshot ring buffer for smooth remote pedestrian & police presentation from 8-12 Hz updates:
+// cubic Hermite position, shortest-arc heading lerp, linear velocity, and damped dead-reckoning on loss.
+class AmbientPedSnapshotBuffer {
+public:
+	static constexpr size_t kCapacity = 8;
+	static constexpr uint32_t kDefaultInterpDelayMs = 120;
+	static constexpr uint32_t kMaxExtrapolationMs = 140;
+
+	struct Entry {
+		uint32_t serverTimeMs = 0;
+		NetAmbientPedSnapshot snap{};
+		bool valid = false;
+	};
+
+	void Clear()
+	{
+		count_ = 0;
+		for(auto &e : entries_) e.valid = false;
+	}
+
+	void Push(uint32_t serverTimeMs, const NetAmbientPedSnapshot &snap)
+	{
+		for(size_t i = 0; i < count_; ++i){
+			if(entries_[i].serverTimeMs == serverTimeMs){
+				entries_[i].snap = snap;
+				return;
+			}
+		}
+		if(count_ < kCapacity){
+			entries_[count_++] = { serverTimeMs, snap, true };
+		}else{
+			if(serverTimeMs <= entries_[0].serverTimeMs)
+				return;
+			for(size_t i = 1; i < kCapacity; ++i)
+				entries_[i - 1] = entries_[i];
+			entries_[kCapacity - 1] = { serverTimeMs, snap, true };
+		}
+		std::sort(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(count_),
+			[](const Entry &a, const Entry &b) { return a.serverTimeMs < b.serverTimeMs; });
+	}
+
+	size_t Count() const { return count_; }
+
+	bool Latest(NetAmbientPedSnapshot &out) const
+	{
+		if(count_ == 0)
+			return false;
+		out = entries_[count_ - 1].snap;
+		return true;
+	}
+
+	bool Sample(uint32_t renderServerTimeMs, NetAmbientPedSnapshot &out,
+	            uint32_t interpDelayMs = kDefaultInterpDelayMs) const
+	{
+		if(count_ == 0)
+			return false;
+		const uint32_t targetTime = renderServerTimeMs > interpDelayMs
+			? (renderServerTimeMs - interpDelayMs)
+			: 0u;
+
+		if(count_ == 1 || targetTime <= entries_[0].serverTimeMs){
+			out = entries_[0].snap;
+			return true;
+		}
+
+		const Entry &newest = entries_[count_ - 1];
+		if(targetTime >= newest.serverTimeMs){
+			out = newest.snap;
+			const uint32_t aheadMs = std::min(targetTime - newest.serverTimeMs, kMaxExtrapolationMs);
+			if(aheadMs > 0u){
+				const float dt = static_cast<float>(aheadMs) * 0.001f;
+				const float maxDt = static_cast<float>(kMaxExtrapolationMs) * 0.001f;
+				const float u = ClampF(dt / maxDt, 0.0f, 1.0f);
+				const float effDt = dt * (1.0f - 0.5f * u);
+				const float velScale = 1.0f - u;
+				out.position.x += out.velocity.x * effDt;
+				out.position.y += out.velocity.y * effDt;
+				out.position.z += out.velocity.z * effDt;
+				out.velocity.x *= velScale;
+				out.velocity.y *= velScale;
+				out.velocity.z *= velScale;
+			}
+			return true;
+		}
+
+		size_t idx = 0;
+		for(size_t i = 0; i + 1 < count_; ++i){
+			if(entries_[i].serverTimeMs <= targetTime && targetTime <= entries_[i + 1].serverTimeMs){
+				idx = i;
+				break;
+			}
+		}
+
+		const Entry &a = entries_[idx];
+		const Entry &b = entries_[idx + 1];
+		const uint32_t spanMs = std::max<uint32_t>(1u, b.serverTimeMs - a.serverTimeMs);
+		const float t = ClampF(static_cast<float>(targetTime - a.serverTimeMs) / static_cast<float>(spanMs), 0.0f, 1.0f);
+		const float dtSec = static_cast<float>(spanMs) * 0.001f;
+
+		const float dx = b.snap.position.x - a.snap.position.x;
+		const float dy = b.snap.position.y - a.snap.position.y;
+		const float dz = b.snap.position.z - a.snap.position.z;
+		const float distSq = dx * dx + dy * dy + dz * dz;
+		if(distSq > 15.0f * 15.0f){
+			out = (t >= 0.5f) ? b.snap : a.snap;
+			return true;
+		}
+
+		out = (t >= 0.5f) ? b.snap : a.snap;
+		const float v0Sq = a.snap.velocity.x * a.snap.velocity.x +
+		                   a.snap.velocity.y * a.snap.velocity.y +
+		                   a.snap.velocity.z * a.snap.velocity.z;
+		const float v1Sq = b.snap.velocity.x * b.snap.velocity.x +
+		                   b.snap.velocity.y * b.snap.velocity.y +
+		                   b.snap.velocity.z * b.snap.velocity.z;
+		const bool useHermite = (spanMs <= 450u) && (v0Sq > 0.0025f || v1Sq > 0.0025f || distSq <= 0.0025f);
+		out.position = useHermite
+			? HermiteVec3(a.snap.position, a.snap.velocity, b.snap.position, b.snap.velocity, dtSec, t)
+			: LerpVec3(a.snap.position, b.snap.position, t);
+		out.velocity = LerpVec3(a.snap.velocity, b.snap.velocity, t);
+		out.headingRad = LerpAngle(a.snap.headingRad, b.snap.headingRad, t);
+		return true;
+	}
+
+private:
+	static Vec3 HermiteVec3(const Vec3 &p0, const Vec3 &v0, const Vec3 &p1, const Vec3 &v1, float dt, float t)
+	{
+		const float t2 = t * t;
+		const float t3 = t2 * t;
+		const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+		const float h10 = t3 - 2.0f * t2 + t;
+		const float h01 = -2.0f * t3 + 3.0f * t2;
+		const float h11 = t3 - t2;
+		return {
+			h00 * p0.x + h10 * (v0.x * dt) + h01 * p1.x + h11 * (v1.x * dt),
+			h00 * p0.y + h10 * (v0.y * dt) + h01 * p1.y + h11 * (v1.y * dt),
+			h00 * p0.z + h10 * (v0.z * dt) + h01 * p1.z + h11 * (v1.z * dt)
+		};
+	}
+
+	static float LerpAngle(float a, float b, float t)
+	{
+		float diff = std::fmod(b - a + kPi, kTwoPi);
+		if(diff < 0.0f) diff += kTwoPi;
+		diff -= kPi;
+		return a + diff * t;
 	}
 
 	std::array<Entry, kCapacity> entries_{};

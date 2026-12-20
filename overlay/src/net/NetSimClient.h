@@ -646,10 +646,11 @@ public:
 							puppet_.Position().z
 						};
 						float minPeerDistSq = 1e18f;
+						const uint32_t estSrvMs = client_->EstimatedServerTimeMs(nowMs);
 						for(uint8_t pid = 0; pid < srv.maxPlayers; ++pid){
 							if(pid == client_->LocalPlayerId()) continue;
 							NetVrRigSnapshot rs{};
-							if(client_->SampleRemoteRig(pid, nowMs, rs)){
+							if(client_->SampleRemoteRig(pid, estSrvMs, rs)){
 								const float dx = cand.x - rs.rootPos.x;
 								const float dy = cand.y - rs.rootPos.y;
 								minPeerDistSq = std::min(minPeerDistSq, dx * dx + dy * dy);
@@ -830,12 +831,14 @@ public:
 						vs.position = simPursuitCarPos_;
 						vs.orientation = sim_math::YawQuat(simPursuitCarYaw_);
 						vs.linearVel = { -std::sin(simPursuitCarYaw_) * chaseSpeed, std::cos(simPursuitCarYaw_) * chaseSpeed, 0.0f };
+						vs.flags = NetVehicleSnapshot::PackFlags(kPursuitCopPedModelId, true, false);
 					}else{
 						vs.position = (client_->LocalVehicleId() == ent.entityId)
 							? Vec3{ rig.rootPos.x, rig.rootPos.y, rig.rootPos.z - 0.15f }
 							: ent.position;
 						vs.orientation = sim_math::YawQuat(rig.bodyYawRad);
 						vs.linearVel = rig.velocity;
+						vs.flags = NetVehicleSnapshot::PackFlags(0, ent.modelId == kPursuitPoliceCarModelId, false);
 					}
 					vs.health = 1000;
 					client_->SendVehicleSnapshot(vs);
@@ -864,6 +867,7 @@ public:
 					const bool isPursuitCop = (ent.modelId == kPursuitCopPedModelId);
 					const float stopDist = isPursuitCop ? 5.5f : 12.0f;
 					float heading = sim_math::WrapAngle(phase + ent.entityId);
+					Vec3 prevSp = sp;
 					if(d > stopDist){
 						const float stepM = isPursuitCop ? 0.45f : 0.225f; // 3.6 m/s cop jog vs 1.8 m/s civ walk at 8 Hz
 						sp.x += (dx / d) * stepM;
@@ -884,6 +888,7 @@ public:
 					ps.leaseEpoch = ent.leaseEpoch;
 					ps.modelId = ent.modelId;
 					ps.position = sp;
+					ps.velocity = { (sp.x - prevSp.x) * 8.0f, (sp.y - prevSp.y) * 8.0f, (sp.z - prevSp.z) * 8.0f };
 					ps.headingRad = heading;
 					ps.health = 100;
 					peds.push_back(ps);
@@ -903,25 +908,37 @@ public:
 				client_->SendAmbientBatch(peds, cars);
 		}
 
-		// Fire weapon raycast claim against players OR synced world peds/vehicles.
+		// Fire weapon raycast claim against players OR synced world peds/vehicles, and broadcast WeaponFireEvent for VFX/SFX.
 		if(in.firePressed){
+			const WorldHandVisual gun = ComputeWorldHandVisual(puppet_.LastSnapshot(), 1);
+			const Vec3 origin = gun.worldPos;
+			const Vec3 dir = gun.aimDir;
+			Vec3 impactPos{ origin.x + dir.x * 65.0f, origin.y + dir.y * 65.0f, origin.z + dir.z * 65.0f };
+			bool hasImpact = false;
+
+			const uint32_t shotServerMs = client_->EstimatedServerTimeMs(nowMs);
 			std::vector<std::pair<uint8_t, NetVrRigSnapshot>> remotes;
 			for(uint8_t pid = 0; pid < srv.maxPlayers; ++pid){
 				if(pid == client_->LocalPlayerId()) continue;
 				NetVrRigSnapshot rsnap{};
-				if(client_->SampleRemoteRig(pid, nowMs, rsnap))
+				if(client_->SampleRemoteRig(pid, shotServerMs, rsnap))
 					remotes.emplace_back(pid, rsnap);
 			}
 			DamageClaim claim{};
-			if(puppet_.BuildShotClaim(nowMs, remotes, claim)){
+			if(puppet_.BuildShotClaim(shotServerMs, remotes, claim)){
 				client_->SendDamageClaim(claim);
+				for(const auto &kv : remotes){
+					if(kv.first == claim.targetPlayerId){
+						impactPos = kv.second.WorldHeadCenter();
+						hasImpact = true;
+						break;
+					}
+				}
 			}else{
-				const WorldHandVisual gun = ComputeWorldHandVisual(puppet_.LastSnapshot(), 1);
-				const Vec3 origin = gun.worldPos;
-				const Vec3 dir = gun.aimDir;
 				uint16_t bestEnt = kInvalidEntityId;
 				NetEntityKind bestKind = NetEntityKind::AmbientPed;
 				float bestAlong = 80.0f;
+				Vec3 bestCenter{};
 				for(const auto &kv : client_->KnownEntities()){
 					const ManagedNetEntity &e = kv.second;
 					if(e.destroyed || e.entityId == client_->LocalVehicleId())
@@ -952,13 +969,17 @@ public:
 						bestAlong = along;
 						bestEnt = e.entityId;
 						bestKind = e.kind;
+						bestCenter = center;
 					}
 				}
 				if(bestEnt != kInvalidEntityId){
 					const uint16_t dmgAmt = (bestKind == NetEntityKind::Vehicle) ? 260u : 100u;
 					client_->SendWorldEntityDamage(bestEnt, dmgAmt, puppet_.WeaponType());
+					impactPos = bestCenter;
+					hasImpact = true;
 				}
 			}
+			client_->SendWeaponFire(puppet_.WeaponType(), 1u, origin, dir, impactPos, hasImpact);
 		}
 	}
 
@@ -1126,7 +1147,7 @@ inline EntitySyncReport EvaluateEntitySyncSummary(
 			if(vp->Client()->LocalPlayerId() == row.playerId)
 				continue;
 			NetVrRigSnapshot cliRig{};
-			if(vp->Client()->SampleRemoteRig(row.playerId, nowMs, cliRig)){
+			if(vp->Client()->SampleRemoteRig(row.playerId, vp->Client()->EstimatedServerTimeMs(nowMs), cliRig)){
 				const float d = std::sqrt(
 					(srvRig.rootPos.x - cliRig.rootPos.x) * (srvRig.rootPos.x - cliRig.rootPos.x) +
 					(srvRig.rootPos.y - cliRig.rootPos.y) * (srvRig.rootPos.y - cliRig.rootPos.y) +

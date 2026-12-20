@@ -31,21 +31,27 @@
 #include "CivilianPed.h"
 #include "ColPoint.h"
 #include "Collision.h"
+#include "DMAudio.h"
 #include "Game.h"
 #include "main.h"
 #include "ModelIndices.h"
 #include "ModelInfo.h"
+#include "Particle.h"
 #include "PathFind.h"
 #include "Ped.h"
 #include "PlayerInfo.h"
+#include "PointLights.h"
 #include "Pools.h"
 #include "Population.h"
 #include "RpAnimBlend.h"
+#include "SpecialFX.h"
 #include "Streaming.h"
 #include "Vehicle.h"
+#include "VehicleModelInfo.h"
 #include "VisibilityPlugins.h"
 #include "Wanted.h"
 #include "WaterLevel.h"
+#include "WeaponInfo.h"
 #include "World.h"
 #include "Zones.h"
 
@@ -219,12 +225,17 @@ struct StudioAvatarProxy {
 	CPed *ped = nullptr;
 	NetVrRigSnapshot lastRig{};
 	int32 lastAnimId = -1;
+	int32 equippedWeaponType = WEAPONTYPE_UNARMED;
 };
 
 struct StudioEntityProxy {
 	NetEntityKind kind = NetEntityKind::Vehicle;
 	int32 poolRef = -1;
 	int32 lastAnimId = -1;
+	int32 driverPoolRef = -1;
+	uint16_t driverModelId = 0;
+	int32 driverLastAnimId = -1;
+	uint8_t appliedDamageMask = 0;
 };
 
 struct AuthoritativePoliceUnit {
@@ -347,7 +358,7 @@ static CPed *SpawnClaudeAvatarProxy(const Vec3 &pos)
 	return ped;
 }
 
-static void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, bool alive, bool sprinting, float dtSec)
+static void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, bool alive, bool sprinting, float dtSec, bool inVehicle = false, uint8_t seatIndex = 0, bool lowVehicle = false)
 {
 	if(ped == nil)
 		return;
@@ -360,8 +371,16 @@ static void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpe
 		return;
 
 	AnimationId targetAnim = ANIM_STD_IDLE;
+	AssocGroupId targetGroup = ped->m_animGroup;
 	if(!alive){
+		// Death animations only exist in ASSOCGRP_STD; using ped->m_animGroup on non-STD peds indexes out of bounds.
 		targetAnim = ANIM_STD_KO_SHOT_FACE;
+		targetGroup = ASSOCGRP_STD;
+	}else if(inVehicle){
+		targetAnim = (seatIndex == 0)
+			? (lowVehicle ? ANIM_STD_CAR_SIT_LO : ANIM_STD_CAR_SIT)
+			: (lowVehicle ? ANIM_STD_CAR_SIT_P_LO : ANIM_STD_CAR_SIT_P);
+		targetGroup = ASSOCGRP_STD;
 	}else if(horizSpeed >= 4.4f || (sprinting && horizSpeed >= 2.8f)){
 		targetAnim = ANIM_STD_RUNFAST;
 	}else if(horizSpeed >= 2.2f){
@@ -371,10 +390,196 @@ static void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpe
 	}
 
 	if(static_cast<int32>(targetAnim) != lastAnimId || RpAnimBlendClumpGetAssociation(clump, targetAnim) == nil){
-		CAnimManager::BlendAnimation(clump, ped->m_animGroup, targetAnim, 8.0f);
+		CAnimManager::BlendAnimation(clump, targetGroup, targetAnim, inVehicle ? 100.0f : 8.0f);
 		lastAnimId = static_cast<int32>(targetAnim);
 	}
 	RpAnimBlendClumpUpdateAnimations(clump, std::clamp(dtSec, 0.001f, 0.05f));
+}
+
+static void SyncProxyHeldWeapon(CPed *ped, int32 &equippedWeaponType, const NetVrRigSnapshot &rig)
+{
+	if(ped == nil)
+		return;
+	int32 desired = WEAPONTYPE_UNARMED;
+	if(rig.rightHand.propKind == VrHandPropKind::Weapon &&
+	   rig.rightHand.weaponType > WEAPONTYPE_UNARMED &&
+	   rig.rightHand.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
+		desired = static_cast<int32>(rig.rightHand.weaponType);
+	}else if(rig.leftHand.propKind == VrHandPropKind::Weapon &&
+	         rig.leftHand.weaponType > WEAPONTYPE_UNARMED &&
+	         rig.leftHand.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
+		desired = static_cast<int32>(rig.leftHand.weaponType);
+	}
+	if(desired == equippedWeaponType)
+		return;
+
+	if(desired == WEAPONTYPE_UNARMED){
+		ped->RemoveWeaponModel(ped->m_wepModelID);
+		ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
+		equippedWeaponType = WEAPONTYPE_UNARMED;
+		return;
+	}
+
+	const eWeaponType wt = static_cast<eWeaponType>(desired);
+	CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(wt);
+	if(wi == nil || wi->m_nModelId <= 0)
+		return;
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(wi->m_nModelId);
+	if(mi == nil || mi->GetModelType() != MITYPE_SIMPLE)
+		return;
+	if(!CStreaming::HasModelLoaded(wi->m_nModelId) || mi->GetRwObject() == nil){
+		CStreaming::RequestModel(wi->m_nModelId, STREAMFLAGS_DONT_REMOVE);
+		CStreaming::LoadAllRequestedModels(false);
+	}
+	if(!CStreaming::HasModelLoaded(wi->m_nModelId) || mi->GetRwObject() == nil)
+		return;
+	ped->GiveWeapon(wt, 9999);
+	ped->SetCurrentWeapon(wt);
+	equippedWeaponType = desired;
+}
+
+static void PlayRemoteWeaponFireEffects(CPed *shooterPed, const WeaponFireNotification &ev)
+{
+	const CVector muzzle = ClampToSafeWorldSectorBounds(ev.muzzlePos);
+	CVector dir(ev.aimDir.x, ev.aimDir.y, ev.aimDir.z);
+	if(dir.MagnitudeSqr() < 1e-6f)
+		dir = CVector(0.0f, 1.0f, 0.0f);
+	else
+		dir.Normalise();
+
+	CVector impact = ev.hasImpact
+		? ClampToSafeWorldSectorBounds(ev.impactPos)
+		: ClampToSafeWorldSectorBounds({
+			ev.muzzlePos.x + dir.x * 75.0f,
+			ev.muzzlePos.y + dir.y * 75.0f,
+			ev.muzzlePos.z + dir.z * 75.0f
+		});
+	CVector impactNormal = -dir;
+	bool hitPed = false;
+	if(!ev.hasImpact){
+		CColPoint hit{};
+		CEntity *hitEnt = nil;
+		CEntity *savedIgnore = CWorld::pIgnoreEntity;
+		CWorld::pIgnoreEntity = shooterPed;
+		if(CWorld::ProcessLineOfSight(muzzle, impact, hit, hitEnt,
+			/*buildings=*/true, /*vehicles=*/true, /*peds=*/true,
+			/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false, /*ignoreSome=*/false)){
+			impact = hit.point;
+			impactNormal = hit.normal;
+			hitPed = (hitEnt != nil && hitEnt->IsPed());
+		}
+		CWorld::pIgnoreEntity = savedIgnore;
+	}
+
+	const eWeaponType wt = (ev.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS)
+		? static_cast<eWeaponType>(ev.weaponType)
+		: WEAPONTYPE_COLT45;
+	if(wt != WEAPONTYPE_UNARMED && wt != WEAPONTYPE_BASEBALLBAT &&
+	   wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV && wt != WEAPONTYPE_DETONATOR){
+		CPointLights::AddLight(CPointLights::LIGHT_POINT,
+			muzzle, CVector(0.0f, 0.0f, 0.0f), 5.0f,
+			1.0f, 0.8f, 0.0f, CPointLights::FOG_NONE, false);
+
+		CVector flashPos = muzzle;
+		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, 0.08f);
+		flashPos += dir * 0.06f;
+		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, 0.05f);
+		flashPos += dir * 0.05f;
+		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, 0.03f);
+		CParticle::AddParticle(PARTICLE_GUNSMOKE2, muzzle, dir * 0.14f, nil, 0.02f);
+
+		CVector traceStart = muzzle;
+		CVector traceEnd = impact;
+		CBulletTraces::AddTrace(&traceStart, &traceEnd);
+
+		if(hitPed){
+			CParticle::AddParticle(PARTICLE_BLOOD, impact, impactNormal * 0.06f);
+			CParticle::AddParticle(PARTICLE_BLOOD, impact, impactNormal * 0.08f);
+		}else{
+			CParticle::AddParticle(PARTICLE_SPARK_SMALL, impact, impactNormal * 0.12f);
+			CParticle::AddParticle(PARTICLE_GUNSMOKE2, impact, impactNormal * 0.06f, nil, 0.03f);
+		}
+	}
+
+	if(shooterPed != nil && shooterPed->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised()){
+		if(wt == WEAPONTYPE_BASEBALLBAT){
+			DMAudio.PlayOneShot(shooterPed->m_audioEntityId, SOUND_WEAPON_BAT_ATTACK, 0.0f);
+		}else if(wt == WEAPONTYPE_FLAMETHROWER){
+			DMAudio.PlayOneShot(shooterPed->m_audioEntityId, SOUND_WEAPON_FLAMETHROWER_FIRE, 0.0f);
+		}else if(wt != WEAPONTYPE_UNARMED){
+			DMAudio.PlayOneShot(shooterPed->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
+		}
+	}
+}
+
+static CPed *SpawnSeatedVehicleDriverProxy(uint16_t modelId, const CVector &pos)
+{
+	int32 mid = modelId ? static_cast<int32>(modelId) : MI_MALE01;
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(mid);
+	if(mi == nil || mid == kClaudeModelId){
+		mid = MI_MALE01;
+		mi = CModelInfo::GetModelInfo(mid);
+	}
+	if(mi == nil)
+		return nil;
+	if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil){
+		CStreaming::RequestModel(mid, STREAMFLAGS_DONT_REMOVE);
+		CStreaming::LoadAllRequestedModels(false);
+	}
+	if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
+		return nil;
+
+	CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, mid);
+	if(ped == nil)
+		return nil;
+	ped->SetPosition(ClampToSafeWorldSectorBounds({ pos.x, pos.y, pos.z }));
+	ped->SetObjective(OBJECTIVE_NONE);
+	ped->SetIdle();
+	ped->CharCreatedBy = MISSION_CHAR;
+	ped->m_fHealth = 100.0f;
+	ped->bBulletProof = true;
+	ped->bFireProof = true;
+	ped->bCollisionProof = true;
+	ped->bMeleeProof = true;
+	ped->bExplosionProof = true;
+	ped->bUsesCollision = false;
+	ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+	ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+	CWorld::Add(ped);
+	ped->RemoveFromMovingList();
+	ped->SetIsStatic(true);
+	return ped;
+}
+
+static void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32 &lastAnimId, float dtSec, bool alive)
+{
+	if(ped == nil || veh == nil)
+		return;
+	CVector seat(0.45f, 0.0f, 0.15f);
+	if(CVehicleModelInfo *mi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(veh->GetModelIndex())))
+		seat = mi->GetFrontSeatPosn();
+	const float absX = std::fabs(seat.x) > 0.05f ? std::fabs(seat.x) : 0.45f;
+	float localX = (seatIndex == 0 || seatIndex == 2) ? -absX : absX;
+	const float localY = (seatIndex >= 2) ? (seat.y - 0.80f) : seat.y;
+	const float localZ = seat.z + 0.04f;
+	if(veh->IsBoat())
+		localX = 0.0f;
+
+	const CMatrix &vm = veh->GetMatrix();
+	const CVector worldPos = vm * CVector(localX, localY, localZ);
+	ped->GetMatrix().GetRight() = vm.GetRight();
+	ped->GetMatrix().GetForward() = vm.GetForward();
+	ped->GetMatrix().GetUp() = vm.GetUp();
+	ped->SetPosition(ClampToSafeWorldSectorBounds({ worldPos.x, worldPos.y, worldPos.z }));
+	const float vehHeading = vm.GetForward().Heading();
+	ped->m_fRotationCur = vehHeading;
+	ped->m_fRotationDest = vehHeading;
+	ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+	ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+	UpdatePedLocomotionAnim(ped, lastAnimId, 0.0f, alive && !veh->bIsBus, false, dtSec, true, seatIndex, veh->bLowVehicle);
+	ped->GetMatrix().UpdateRW();
+	ped->UpdateRwFrame();
+	ped->RemoveAndAdd();
 }
 
 static bool StudioProbeGround(float x, float y, float refZ, float &outGroundZ, void *)
@@ -474,6 +679,119 @@ static bool IsLawVehicleModel(int32 model)
 static bool IsLawPedModel(int32 model)
 {
 	return model == MI_COP || model == MI_SWAT || model == MI_FBI || model == MI_ARMY;
+}
+
+static uint8_t ExtractVehicleDamageMask(CVehicle *veh)
+{
+	if(veh == nil || !veh->IsCar())
+		return 0u;
+	CAutomobile *car = static_cast<CAutomobile *>(veh);
+	uint8_t mask = 0u;
+	if(car->Damage.GetDoorStatus(DOOR_BONNET) != DOOR_STATUS_OK) mask |= VEH_DMG_BONNET;
+	if(car->Damage.GetDoorStatus(DOOR_BOOT) != DOOR_STATUS_OK) mask |= VEH_DMG_BOOT;
+	if(car->Damage.GetDoorStatus(DOOR_FRONT_LEFT) != DOOR_STATUS_OK) mask |= VEH_DMG_DOOR_FL;
+	if(car->Damage.GetDoorStatus(DOOR_FRONT_RIGHT) != DOOR_STATUS_OK) mask |= VEH_DMG_DOOR_FR;
+	if(car->Damage.GetPanelStatus(VEHBUMPER_FRONT) != PANEL_STATUS_OK) mask |= VEH_DMG_BUMP_FRONT;
+	if(car->Damage.GetPanelStatus(VEHBUMPER_REAR) != PANEL_STATUS_OK) mask |= VEH_DMG_BUMP_REAR;
+	if(car->Damage.GetPanelStatus(VEHPANEL_WINDSCREEN) != PANEL_STATUS_OK) mask |= VEH_DMG_WINDSCREEN;
+	if(car->Damage.GetEngineStatus() >= ENGINE_STATUS_SMOKE) mask |= VEH_DMG_ENGINE_SMOKE;
+	return mask;
+}
+
+static void ApplyVehicleDamageMask(CVehicle *veh, uint8_t desiredMask, uint8_t &appliedMask)
+{
+	if(veh == nil || !veh->IsCar() || desiredMask == appliedMask)
+		return;
+	CAutomobile *car = static_cast<CAutomobile *>(veh);
+	const uint8_t added = static_cast<uint8_t>(desiredMask & ~appliedMask);
+	if((added & VEH_DMG_BONNET) && car->IsComponentPresent(CAR_BONNET)){
+		car->Damage.SetDoorStatus(DOOR_BONNET, DOOR_STATUS_SMASHED);
+		car->SetDoorDamage(CAR_BONNET, DOOR_BONNET, true);
+	}
+	if((added & VEH_DMG_BOOT) && car->IsComponentPresent(CAR_BOOT)){
+		car->Damage.SetDoorStatus(DOOR_BOOT, DOOR_STATUS_SMASHED);
+		car->SetDoorDamage(CAR_BOOT, DOOR_BOOT, true);
+	}
+	if((added & VEH_DMG_DOOR_FL) && car->IsComponentPresent(CAR_DOOR_LF)){
+		car->Damage.SetDoorStatus(DOOR_FRONT_LEFT, DOOR_STATUS_SMASHED);
+		car->SetDoorDamage(CAR_DOOR_LF, DOOR_FRONT_LEFT, true);
+	}
+	if((added & VEH_DMG_DOOR_FR) && car->IsComponentPresent(CAR_DOOR_RF)){
+		car->Damage.SetDoorStatus(DOOR_FRONT_RIGHT, DOOR_STATUS_SMASHED);
+		car->SetDoorDamage(CAR_DOOR_RF, DOOR_FRONT_RIGHT, true);
+	}
+	if((added & VEH_DMG_BUMP_FRONT) && car->IsComponentPresent(CAR_BUMP_FRONT)){
+		car->Damage.SetPanelStatus(VEHBUMPER_FRONT, PANEL_STATUS_SMASHED1);
+		car->SetBumperDamage(CAR_BUMP_FRONT, VEHBUMPER_FRONT, true);
+	}
+	if((added & VEH_DMG_BUMP_REAR) && car->IsComponentPresent(CAR_BUMP_REAR)){
+		car->Damage.SetPanelStatus(VEHBUMPER_REAR, PANEL_STATUS_SMASHED1);
+		car->SetBumperDamage(CAR_BUMP_REAR, VEHBUMPER_REAR, true);
+	}
+	if((added & VEH_DMG_WINDSCREEN) && car->IsComponentPresent(CAR_WINDSCREEN)){
+		car->Damage.SetPanelStatus(VEHPANEL_WINDSCREEN, PANEL_STATUS_SMASHED1);
+		car->SetPanelDamage(CAR_WINDSCREEN, VEHPANEL_WINDSCREEN, true);
+	}
+	if((added & VEH_DMG_ENGINE_SMOKE) && car->Damage.GetEngineStatus() < ENGINE_STATUS_SMOKE){
+		car->Damage.SetEngineStatus(ENGINE_STATUS_SMOKE);
+	}
+	if(desiredMask == 0u && appliedMask != 0u)
+		car->Fix();
+	appliedMask = desiredMask;
+}
+
+static void PrepareVehicleExtrasBeforeSpawn(uint16_t modelId, int8_t extra0, int8_t extra1)
+{
+	CVehicleModelInfo *vmi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(modelId));
+	const int32 maxComps = (vmi != nil) ? vmi->m_numComps : 0;
+	auto sanitize = [maxComps](int8_t e) -> int8 {
+		if(e == -2) return -2;
+		if(e < 0) return -1;
+		return (e < maxComps) ? static_cast<int8>(e) : -1;
+	};
+	CVehicleModelInfo::ms_compsToUse[0] = sanitize(extra0);
+	CVehicleModelInfo::ms_compsToUse[1] = sanitize(extra1);
+}
+
+static void ResetVehicleExtrasAfterSpawn()
+{
+	CVehicleModelInfo::ms_compsToUse[0] = -2;
+	CVehicleModelInfo::ms_compsToUse[1] = -2;
+}
+
+static void ApplyVehicleVisualAppearance(CAutomobile *car, uint8_t colour1, uint8_t colour2)
+{
+	if(car == nil)
+		return;
+	if(colour1 != 0xFFu)
+		car->m_currentColour1 = colour1;
+	if(colour2 != 0xFFu)
+		car->m_currentColour2 = colour2;
+}
+
+static void AdvanceRemoteVehicleWheelVisuals(CVehicle *veh, const NetVehicleSnapshot &vs, float dtSec)
+{
+	if(veh == nil)
+		return;
+	veh->m_fSteerAngle = std::clamp(vs.steerAngle, -0.8f, 0.8f);
+	veh->m_fGasPedal = std::max(0.0f, vs.throttleBrake);
+	veh->m_fBrakePedal = std::max(0.0f, -vs.throttleBrake);
+	veh->bLightsOn = vs.LightsOn();
+	veh->bEngineOn = vs.EngineOn() || (std::hypot(vs.linearVel.x, vs.linearVel.y) > 0.2f);
+	if(veh->IsCar()){
+		CAutomobile *car = static_cast<CAutomobile *>(veh);
+		const float fwdSpeedMps = DotProduct(
+			car->GetForward(),
+			CVector(vs.linearVel.x, vs.linearVel.y, vs.linearVel.z));
+		const float dRot = -(fwdSpeedMps * std::clamp(dtSec, 0.001f, 0.05f)) / 0.35f;
+		for(int w = 0; w < 4; ++w){
+			car->m_aWheelRotation[w] += dRot;
+			if(car->m_aWheelRotation[w] > kTwoPi)
+				car->m_aWheelRotation[w] -= kTwoPi;
+			else if(car->m_aWheelRotation[w] < -kTwoPi)
+				car->m_aWheelRotation[w] += kTwoPi;
+		}
+	}
 }
 
 static RenderDebug::Camera ToRenderDebugCam(const SimulatedHmdCamera &c)
@@ -629,6 +947,12 @@ struct StudioState {
 		CVehiclePool *vPool = CPools::GetVehiclePool();
 		CPedPool *pPool = CPools::GetPedPool();
 		for(auto &kv : entityProxies){
+			if(kv.second.driverPoolRef >= 0 && pPool != nil){
+				if(CPed *dp = pPool->GetAt(kv.second.driverPoolRef)){
+					CWorld::Remove(dp);
+					delete dp;
+				}
+			}
 			if(kv.second.poolRef < 0) continue;
 			if(kv.second.kind == NetEntityKind::Vehicle && vPool != nil){
 				if(CVehicle *v = vPool->GetAt(kv.second.poolRef)){
@@ -711,6 +1035,10 @@ struct StudioState {
 					if(CPed *p = pedPool->GetAt(kv.second.poolRef))
 						keepPeds.insert(p);
 				}
+				if(kv.second.driverPoolRef >= 0){
+					if(CPed *dp = pedPool->GetAt(kv.second.driverPoolRef))
+						keepPeds.insert(dp);
+				}
 			}
 			for(int32 i = 0; i < pedPool->GetSize(); ++i){
 				CPed *p = pedPool->GetSlot(i);
@@ -741,6 +1069,9 @@ struct StudioState {
 			if(kv.second.ped != nil) keepPeds.insert(kv.second.ped);
 		}
 		for(const auto &kv : entityProxies){
+			if(kv.second.driverPoolRef >= 0 && pedPool){
+				if(CPed *dp = pedPool->GetAt(kv.second.driverPoolRef)) keepPeds.insert(dp);
+			}
 			if(kv.second.poolRef < 0) continue;
 			if(kv.second.kind == NetEntityKind::Vehicle && vehPool){
 				if(CVehicle *v = vehPool->GetAt(kv.second.poolRef)) keepVehs.insert(v);
@@ -1132,7 +1463,7 @@ struct StudioState {
 					if(dmgEv.destroyed && !p->DyingOrDead()){
 						p->SetDead();
 						if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
-							CAnimManager::BlendAnimation(clump, p->m_animGroup, ANIM_STD_KO_SHOT_FACE, 8.0f);
+							CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 8.0f);
 					}
 				}
 				continue;
@@ -1261,6 +1592,9 @@ struct StudioState {
 				if(kv.second.ped != nil) skipPeds.insert(kv.second.ped);
 			}
 			for(const auto &kv : entityProxies){
+				if(kv.second.driverPoolRef >= 0 && pPool != nil){
+					if(CPed *dp = pPool->GetAt(kv.second.driverPoolRef)) skipPeds.insert(dp);
+				}
 				if(kv.second.poolRef < 0) continue;
 				if(kv.second.kind == NetEntityKind::Vehicle && vPool != nil){
 					if(CVehicle *v = vPool->GetAt(kv.second.poolRef)) skipVehs.insert(v);
@@ -1289,7 +1623,9 @@ struct StudioState {
 						NetEntityKind::Vehicle,
 						static_cast<uint16_t>(v->GetModelIndex()),
 						{ pos.x, pos.y, pos.z },
-						OwnershipTier::CruiseOwned);
+						OwnershipTier::CruiseOwned,
+						v->m_currentColour1, v->m_currentColour2,
+						v->m_aExtras[0], v->m_aExtras[1]);
 					if(netId != kInvalidEntityId){
 						bridgedNetToVehRef[netId] = ref;
 						bridgedVehRefToNet[ref] = netId;
@@ -1338,6 +1674,7 @@ struct StudioState {
 				if(me == nullptr || v == nil) continue;
 				const CVector p = v->GetPosition();
 				const CVector vel = v->GetMoveSpeed();
+				const CVector ang = v->GetTurnSpeed();
 				NetVehicleSnapshot vs{};
 				vs.entityId = kv.first;
 				vs.leaseEpoch = me->leaseEpoch;
@@ -1345,7 +1682,17 @@ struct StudioState {
 				vs.position = { p.x, p.y, p.z };
 				vs.orientation = MatrixToQuat(v->GetMatrix());
 				vs.linearVel = { vel.x * 50.0f, vel.y * 50.0f, vel.z * 50.0f };
+				vs.angularVel = { ang.x * 50.0f, ang.y * 50.0f, ang.z * 50.0f };
 				vs.health = me->destroyed ? 0u : static_cast<uint16_t>(std::clamp(v->m_fHealth, 0.0f, 1000.0f));
+				vs.steerAngle = std::clamp(v->m_fSteerAngle, -1.0f, 1.0f);
+				vs.throttleBrake = std::clamp(v->m_fGasPedal - v->m_fBrakePedal, -1.0f, 1.0f);
+				const uint16_t drvModel = (v->pDriver != nil && !v->pDriver->IsPlayer())
+					? static_cast<uint16_t>(v->pDriver->GetModelIndex())
+					: 0u;
+				const bool drvDead = (v->pDriver != nil && v->pDriver->DyingOrDead());
+				vs.flags = NetVehicleSnapshot::PackFlags(
+					drvModel, v->m_bSirenOrAlarm != 0, drvDead, v->bLightsOn != 0, v->bEngineOn != 0);
+				vs.damageMask = ExtractVehicleDamageMask(v);
 				carSnaps.push_back(vs);
 			}
 		}
@@ -1384,6 +1731,10 @@ struct StudioState {
 				vs.orientation = sim_math::YawPitchQuat(u.yawRad, 0.0f);
 				vs.linearVel = u.velocity;
 				vs.health = me->destroyed ? 0u : me->health;
+				const uint16_t polDriver = (u.modelId == MI_FBICAR)
+					? static_cast<uint16_t>(MI_FBI)
+					: ((u.modelId == MI_ENFORCER) ? static_cast<uint16_t>(MI_SWAT) : static_cast<uint16_t>(MI_COP));
+				vs.flags = NetVehicleSnapshot::PackFlags(polDriver, true, me->destroyed, true, !me->destroyed);
 				carSnaps.push_back(vs);
 			}else{
 				NetAmbientPedSnapshot ps{};
@@ -1406,6 +1757,7 @@ struct StudioState {
 	{
 		if(!serverRunning || !server)
 			return;
+		const uint32_t renderServerMs = ServerClockMs();
 		const SessionManifest &m = server->Manifest();
 
 		// 1. Update traffic & wanted caps in local world.
@@ -1429,66 +1781,26 @@ struct StudioState {
 		if(CWanted *w = WorldSession::Wanted(); w != nil && w->GetWantedLevel() != 0)
 			w->SetWantedLevel(0);
 
-		// 2. Reconcile player avatar proxies (Claude model 0 + full 6DoF VrBodyIK + locomotion).
-		std::unordered_set<uint8_t> livePlayers;
-		for(const auto &row : server->GetScoreboard()){
-			NetVrRigSnapshot rig{};
-			if(!server->GetLatestPlayerRig(row.playerId, rig))
-				continue;
-			livePlayers.insert(row.playerId);
-			auto &proxy = avatarProxies[row.playerId];
-			proxy.lastRig = rig;
-			if(proxy.ped != nil && (proxy.ped->DyingOrDead() || proxy.ped->m_rwObject == nil || proxy.ped->GetClump() == nil)){
-				VrBodyIK::UnregisterRemoteRig(proxy.ped);
-				CWorld::Remove(proxy.ped);
-				delete proxy.ped;
-				proxy.ped = nil;
-				proxy.lastAnimId = -1;
-			}
-			if(proxy.ped == nil){
-				proxy.ped = SpawnClaudeAvatarProxy(rig.rootPos);
-				proxy.lastAnimId = -1;
-			}
-			if(proxy.ped != nil){
-				const bool alive = (rig.postureFlags & VR_POSTURE_ALIVE) != 0;
-				proxy.ped->SetPosition(ClampToSafeWorldSectorBounds(rig.rootPos));
-				proxy.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-				proxy.ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-				proxy.ped->m_fHealth = 100.0f;
-				proxy.ped->m_fRotationCur = rig.bodyYawRad;
-				proxy.ped->m_fRotationDest = rig.bodyYawRad;
-				proxy.ped->SetHeading(rig.bodyYawRad);
-				proxy.ped->bIsDucking = rig.crouchFraction > 0.45f;
-				UpdatePedLocomotionAnim(
-					proxy.ped, proxy.lastAnimId,
-					std::hypot(rig.velocity.x, rig.velocity.y),
-					alive, (rig.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec);
-				proxy.ped->GetMatrix().UpdateRW();
-				proxy.ped->UpdateRwFrame();
-				proxy.ped->RemoveAndAdd();
-				VrBodyIK::RegisterRemoteRig(proxy.ped, VrRemoteBodyIK::BuildRemoteVrRigInput(rig));
-			}
-		}
-		for(auto it = avatarProxies.begin(); it != avatarProxies.end(); ){
-			if(!livePlayers.count(it->first)){
-				if(it->second.ped != nil){
-					VrBodyIK::UnregisterRemoteRig(it->second.ped);
-					CWorld::Remove(it->second.ped);
-					delete it->second.ped;
-				}
-				it = avatarProxies.erase(it);
-			}else{
-				++it;
-			}
-		}
-
-		// 3. Reconcile synced world entities (client-driven vehicles + authoritative police / wave enemies).
+		// 2. Reconcile synced world entities FIRST (vehicles + seated AI drivers + police / wave enemies).
 		const auto &ents = server->Ownership().Entities();
 		CVehiclePool *vPool = CPools::GetVehiclePool();
 		CPedPool *pPool = CPools::GetPedPool();
 
+		auto destroyProxyDriver = [&](StudioEntityProxy &ep) {
+			if(ep.driverPoolRef >= 0 && pPool != nil){
+				if(CPed *dp = pPool->GetAt(ep.driverPoolRef)){
+					CWorld::Remove(dp);
+					delete dp;
+				}
+			}
+			ep.driverPoolRef = -1;
+			ep.driverModelId = 0;
+			ep.driverLastAnimId = -1;
+		};
+
 		for(auto it = entityProxies.begin(); it != entityProxies.end(); ){
 			if(ents.find(it->first) == ents.end()){
+				destroyProxyDriver(it->second);
 				if(it->second.poolRef >= 0){
 					if(it->second.kind == NetEntityKind::Vehicle && vPool){
 						if(CVehicle *v = vPool->GetAt(it->second.poolRef)){
@@ -1523,8 +1835,11 @@ struct StudioState {
 						CStreaming::LoadAllRequestedModels(false);
 					}
 					if(CStreaming::HasModelLoaded(mid)){
+						PrepareVehicleExtrasBeforeSpawn(mid, ent.extra0, ent.extra1);
 						CAutomobile *car = new CAutomobile(mid, MISSION_VEHICLE);
+						ResetVehicleExtrasAfterSpawn();
 						if(car != nil){
+							ApplyVehicleVisualAppearance(car, ent.colour1, ent.colour2);
 							car->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
 							car->SetStatus(STATUS_ABANDONED);
 							car->m_nDoorLock = CARLOCK_UNLOCKED;
@@ -1535,14 +1850,19 @@ struct StudioState {
 							CWorld::Add(car);
 							car->RemoveFromMovingList();
 							car->SetIsStatic(true);
-							entityProxies[ent.entityId] = { NetEntityKind::Vehicle, CPools::GetVehicleRef(car), -1 };
+							entityProxies[ent.entityId] = { NetEntityKind::Vehicle, CPools::GetVehicleRef(car), -1, -1, 0, -1, 0 };
 							veh = car;
 						}
 					}
 				}
 				if(veh != nil){
+					auto &ep = entityProxies[ent.entityId];
 					NetVehicleSnapshot vs{};
-					if(server->GetLatestVehicleSnapshot(ent.entityId, vs)){
+					const uint32_t vehInterpMs = (ent.tier == OwnershipTier::PromotedActive)
+						? 75u
+						: VehicleSnapshotBuffer::kDefaultInterpDelayMs;
+					const bool hasSnap = server->SampleVehicleSnapshot(ent.entityId, renderServerMs, vs, vehInterpMs);
+					if(hasSnap){
 						veh->SetPosition(ClampToSafeWorldSectorBounds(vs.position));
 						VrRemoteBodyIK::Vec3 r{}, f{}, u{};
 						const Quat q = NormalizeQuat(vs.orientation);
@@ -1551,6 +1871,9 @@ struct StudioState {
 						veh->GetMatrix().GetForward() = CVector(f.x, f.y, f.z);
 						veh->GetMatrix().GetUp() = CVector(u.x, u.y, u.z);
 						veh->m_fHealth = static_cast<float>(vs.health);
+						veh->m_bSirenOrAlarm = vs.SirenOn() || IsLawVehicleModel(veh->GetModelIndex());
+						AdvanceRemoteVehicleWheelVisuals(veh, vs, dtSec);
+						ApplyVehicleDamageMask(veh, vs.damageMask, ep.appliedDamageMask);
 					}else{
 						veh->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
 					}
@@ -1561,6 +1884,32 @@ struct StudioState {
 					veh->GetMatrix().UpdateRW();
 					veh->UpdateRwFrame();
 					veh->RemoveAndAdd();
+
+					// Materialize visible seated AI driver inside proxy vehicles (e.g. authoritative police cruisers).
+					const uint16_t wantDriverModel = (hasSnap && !ent.destroyed && ent.seatOccupants[0] == kInvalidPlayerId && !veh->bIsBus)
+						? vs.DriverModelId()
+						: 0u;
+					if(wantDriverModel == 0u){
+						if(ep.driverPoolRef >= 0)
+							destroyProxyDriver(ep);
+					}else if(pPool != nil){
+						CPed *drv = (ep.driverPoolRef >= 0) ? pPool->GetAt(ep.driverPoolRef) : nil;
+						if(drv != nil && ep.driverModelId != wantDriverModel){
+							destroyProxyDriver(ep);
+							drv = nil;
+						}
+						if(drv == nil){
+							drv = SpawnSeatedVehicleDriverProxy(wantDriverModel, veh->GetPosition());
+							if(drv != nil){
+								ep.driverPoolRef = CPools::GetPedRef(drv);
+								ep.driverModelId = wantDriverModel;
+								ep.driverLastAnimId = -1;
+							}
+						}
+						if(drv != nil){
+							PositionPedInVehicleSeat(drv, veh, 0u, ep.driverLastAnimId, dtSec, !vs.DriverDead());
+						}
+					}
 				}
 			}else if(ent.kind == NetEntityKind::AmbientPed && pPool){
 				CPed *ped = (pIt != entityProxies.end() && pIt->second.poolRef >= 0) ? pPool->GetAt(pIt->second.poolRef) : nil;
@@ -1588,7 +1937,7 @@ struct StudioState {
 							CWorld::Add(cp);
 							cp->RemoveFromMovingList();
 							cp->SetIsStatic(true);
-							entityProxies[ent.entityId] = { NetEntityKind::AmbientPed, CPools::GetPedRef(cp), -1 };
+							entityProxies[ent.entityId] = { NetEntityKind::AmbientPed, CPools::GetPedRef(cp), -1, -1, 0, -1 };
 							ped = cp;
 						}
 					}
@@ -1598,7 +1947,7 @@ struct StudioState {
 					float spd = 0.0f;
 					bool alive = !ent.destroyed;
 					NetAmbientPedSnapshot ps{};
-					if(server->GetLatestAmbientPedSnapshot(ent.entityId, ps)){
+					if(server->SampleAmbientPedSnapshot(ent.entityId, renderServerMs, ps)){
 						ped->SetPosition(ClampToSafeWorldSectorBounds(ps.position));
 						ped->SetHeading(ps.headingRad);
 						spd = std::hypot(ps.velocity.x, ps.velocity.y);
@@ -1615,6 +1964,94 @@ struct StudioState {
 				}
 			}
 		}
+
+		// 3. Reconcile player avatar proxies (Claude model 0 + held weapons + seated/on-foot + full 6DoF VrBodyIK).
+		auto findVehicleByNetId = [&](uint16_t netVehId) -> CVehicle * {
+			if(vPool == nil || netVehId == kInvalidEntityId)
+				return nil;
+			auto epIt = entityProxies.find(netVehId);
+			if(epIt != entityProxies.end() && epIt->second.kind == NetEntityKind::Vehicle && epIt->second.poolRef >= 0)
+				return vPool->GetAt(epIt->second.poolRef);
+			auto brIt = bridgedNetToVehRef.find(netVehId);
+			if(brIt != bridgedNetToVehRef.end() && brIt->second >= 0)
+				return vPool->GetAt(brIt->second);
+			return nil;
+		};
+
+		std::unordered_set<uint8_t> livePlayers;
+		for(const auto &row : server->GetScoreboard()){
+			NetVrRigSnapshot rig{};
+			if(!server->SamplePlayerRig(row.playerId, renderServerMs, rig))
+				continue;
+			livePlayers.insert(row.playerId);
+			auto &proxy = avatarProxies[row.playerId];
+			proxy.lastRig = rig;
+			if(proxy.ped != nil && (proxy.ped->DyingOrDead() || proxy.ped->m_rwObject == nil || proxy.ped->GetClump() == nil)){
+				VrBodyIK::UnregisterRemoteRig(proxy.ped);
+				CWorld::Remove(proxy.ped);
+				delete proxy.ped;
+				proxy.ped = nil;
+				proxy.lastAnimId = -1;
+				proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
+			}
+			if(proxy.ped == nil){
+				proxy.ped = SpawnClaudeAvatarProxy(rig.rootPos);
+				proxy.lastAnimId = -1;
+				proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
+			}
+			if(proxy.ped != nil){
+				const bool alive = (rig.postureFlags & VR_POSTURE_ALIVE) != 0;
+				SyncProxyHeldWeapon(proxy.ped, proxy.equippedWeaponType, rig);
+				proxy.ped->m_fHealth = 100.0f;
+				CVehicle *seatVeh = rig.inVehicle ? findVehicleByNetId(rig.vehicleNetId) : nil;
+				NetVrRigSnapshot ikRig = rig;
+				if(seatVeh != nil){
+					PositionPedInVehicleSeat(proxy.ped, seatVeh, rig.vehicleSeat, proxy.lastAnimId, dtSec, alive);
+					const CVector sp = proxy.ped->GetPosition();
+					ikRig.rootPos = { sp.x, sp.y, sp.z };
+					ikRig.bodyYawRad = proxy.ped->m_fRotationCur;
+				}else{
+					proxy.ped->SetPosition(ClampToSafeWorldSectorBounds(rig.rootPos));
+					proxy.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+					proxy.ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+					proxy.ped->m_fRotationCur = rig.bodyYawRad;
+					proxy.ped->m_fRotationDest = rig.bodyYawRad;
+					proxy.ped->SetHeading(rig.bodyYawRad);
+					proxy.ped->bIsDucking = rig.crouchFraction > 0.45f;
+					UpdatePedLocomotionAnim(
+						proxy.ped, proxy.lastAnimId,
+						std::hypot(rig.velocity.x, rig.velocity.y),
+						alive, (rig.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec,
+						rig.inVehicle, rig.vehicleSeat, false);
+					proxy.ped->GetMatrix().UpdateRW();
+					proxy.ped->UpdateRwFrame();
+					proxy.ped->RemoveAndAdd();
+				}
+				VrBodyIK::RegisterRemoteRig(proxy.ped, VrRemoteBodyIK::BuildRemoteVrRigInput(ikRig));
+			}
+		}
+		for(auto it = avatarProxies.begin(); it != avatarProxies.end(); ){
+			if(!livePlayers.count(it->first)){
+				if(it->second.ped != nil){
+					VrBodyIK::UnregisterRemoteRig(it->second.ped);
+					CWorld::Remove(it->second.ped);
+					delete it->second.ped;
+				}
+				it = avatarProxies.erase(it);
+			}else{
+				++it;
+			}
+		}
+
+		// 4. Render remote weapon fire VFX (muzzle flash, tracers, sparks) & 3D gunshot SFX.
+		WeaponFireNotification fireEv{};
+		while(server->PopServerWeaponFireEvent(fireEv)){
+			CPed *shooterPed = nil;
+			auto aIt = avatarProxies.find(fireEv.shooterPlayerId);
+			if(aIt != avatarProxies.end())
+				shooterPed = aIt->second.ped;
+			PlayRemoteWeaponFireEffects(shooterPed, fireEv);
+		}
 	}
 
 	SimulatedHmdCamera ResolveViewportCamera(const ViewportCameraConfig &cfg, int &hiddenPidOut) const
@@ -1624,7 +2061,7 @@ struct StudioState {
 			return FromRenderDebugCam(flycam);
 
 		NetVrRigSnapshot rig{};
-		if(!server->GetLatestPlayerRig(static_cast<uint8_t>(cfg.targetPlayerId), rig))
+		if(!server->SamplePlayerRig(static_cast<uint8_t>(cfg.targetPlayerId), ServerClockMs(), rig))
 			return FromRenderDebugCam(flycam);
 
 		if(cfg.mode == ViewportCamMode::HeadsetPov){
@@ -1728,6 +2165,11 @@ struct StudioState {
 					puppetIn.aimHeld = true;
 					puppetIn.firePressed = true;
 					puppetIn.fireHeld = true;
+					// Exercise killing a synchronized ambient ped (including non-ASSOCGRP_STD ped groups) via WorldEntityDamage.
+					for(const auto &kv : bridgedNetToPedRef){
+						pup->Client()->SendWorldEntityDamage(kv.first, 250u, pup->Puppet().WeaponType());
+						break;
+					}
 					const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(pup->Puppet().LastSnapshot(), hmdFovDeg);
 					pup->Client()->SendPing3d({
 						hmd.eyePos.x + hmd.forward.x * 15.0f,
@@ -2427,6 +2869,7 @@ int Run(const StartupOptions &opts)
 		RenderDebug::InitializeWorld();
 		st.JumpFlycamToArena(st.SelectedArena(), /*loadStreaming=*/false);
 		RenderDebug::ResetWorld(st.renderSettings, st.flycam);
+		CWeaponInfo::Initialise();
 		st.JumpFlycamToArena(st.SelectedArena(), /*loadStreaming=*/true);
 
 		Desktop::SetToolUi(DrawStudioUiCallback);

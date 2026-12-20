@@ -195,6 +195,66 @@ void TestSnapshotInterpolationAndBoundedExtrapolation()
 	assert(std::fabs(extrap.rootPos.x - 2.0f) < 0.05f);
 }
 
+void TestVehicleAndPedSnapshotBuffers()
+{
+	// Vehicle Hermite interpolation, Slerp orientation, steer/throttle lerp, and damped dead-reckoning.
+	VehicleSnapshotBuffer vbuf;
+	NetVehicleSnapshot v0{};
+	v0.entityId = 10;
+	v0.position = { 0.0f, 0.0f, 15.0f };
+	v0.linearVel = { 20.0f, 0.0f, 0.0f };
+	v0.orientation = AxisAngleQuat(0.0f, 0.0f, 1.0f, 0.0f);
+	v0.steerAngle = -0.4f;
+	v0.throttleBrake = 0.2f;
+	v0.flags = NetVehicleSnapshot::PackFlags(7u, true, false, true, true);
+	v0.damageMask = VEH_DMG_BONNET | VEH_DMG_BUMP_FRONT;
+	assert(v0.LightsOn() && v0.EngineOn() && v0.SirenOn() && v0.DriverModelId() == 7u);
+
+	NetVehicleSnapshot v1 = v0;
+	v1.position = { 2.0f, 0.0f, 15.0f }; // 20 m/s * 0.1 s = 2.0 m
+	v1.orientation = AxisAngleQuat(0.0f, 0.0f, 1.0f, 0.8f);
+	v1.steerAngle = 0.4f;
+	v1.throttleBrake = 0.8f;
+
+	vbuf.Push(1000, v0);
+	vbuf.Push(1100, v1);
+
+	NetVehicleSnapshot mid{};
+	// renderServerTimeMs = 1160, interpDelay = 110 => target = 1050 (exact midpoint t=0.5)
+	assert(vbuf.Sample(1160, mid, 110));
+	assert(std::fabs(mid.position.x - 1.0f) < 0.03f);
+	assert(std::fabs(mid.steerAngle - 0.0f) < 0.02f);
+	assert(std::fabs(mid.throttleBrake - 0.5f) < 0.02f);
+	assert(QuatAngularErrorDegrees(mid.orientation, AxisAngleQuat(0.0f, 0.0f, 1.0f, 0.4f)) < 1.0f);
+
+	// Damped dead-reckoning past newest snapshot: at maxDt = 0.14s, displacement = 0.5 * 0.14 * 20 = 1.4 m (x = 3.4 m) and velocity -> 0.
+	NetVehicleSnapshot extrap{};
+	assert(vbuf.Sample(2000, extrap, 110));
+	assert(std::fabs(extrap.position.x - 3.4f) < 0.05f);
+	assert(std::fabs(extrap.linearVel.x) < 0.05f);
+
+	// Ambient ped Hermite + shortest-arc angle wrap across +/- pi.
+	AmbientPedSnapshotBuffer pbuf;
+	NetAmbientPedSnapshot p0{};
+	p0.entityId = 20;
+	p0.position = { 10.0f, 0.0f, 15.0f };
+	p0.velocity = { 2.0f, 0.0f, 0.0f };
+	p0.headingRad = 3.0f;
+
+	NetAmbientPedSnapshot p1 = p0;
+	p1.position = { 10.2f, 0.0f, 15.0f };
+	p1.headingRad = -3.0f; // shortest arc across pi, NOT through 0!
+
+	pbuf.Push(1000, p0);
+	pbuf.Push(1100, p1);
+
+	NetAmbientPedSnapshot pmid{};
+	assert(pbuf.Sample(1170, pmid, 120)); // target = 1050 (t=0.5)
+	assert(std::fabs(pmid.position.x - 10.1f) < 0.02f);
+	assert(std::fabs(std::fabs(pmid.headingRad) - kPi) < 0.08f);
+	std::printf("  vehicle & ambient ped Hermite/Slerp/damped-extrapolation buffers PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -204,6 +264,7 @@ int main()
 	TestWireSizesAndRoundTrip();
 	TestAntiWallClipHeadClamp();
 	TestSnapshotInterpolationAndBoundedExtrapolation();
+	TestVehicleAndPedSnapshotBuffers();
 	std::printf("test-net-quantize PASS\n");
 	return 0;
 }

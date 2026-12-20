@@ -216,7 +216,133 @@ void TestLiveEnetUdpLoopback()
 	NetVrRigSnapshot out{};
 	assert(c0.SampleRemoteRig(c1.LocalPlayerId(), nowMs, out));
 	assert(c1.SampleRemoteRig(c0.LocalPlayerId(), nowMs, out));
-	std::printf("  live ENet UDP 127.0.0.1:%u handshake, rejection & rig sync PASS\n",
+
+	// Verify WeaponFireEvent relay (Client 0 -> Server Studio queue + Client 1, not echoed back to Client 0).
+	assert(c0.SendWeaponFire(
+		5u /* AK47 */, 1u,
+		{ 10.2f, 20.5f, 16.2f }, { 1.0f, 0.0f, 0.0f },
+		{ 18.0f, 20.5f, 16.2f }, true));
+
+	bool gotServerFire = false;
+	bool gotPeerFire = false;
+	WeaponFireNotification srvFire{};
+	WeaponFireNotification peerFire{};
+	for(int i = 0; i < 40 && (!gotServerFire || !gotPeerFire); ++i){
+		nowMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - t0).count());
+		server.Step(nowMs);
+		c0.Step(nowMs);
+		c1.Step(nowMs);
+		if(!gotServerFire && server.PopServerWeaponFireEvent(srvFire))
+			gotServerFire = true;
+		if(!gotPeerFire && c1.PopWeaponFireEvent(peerFire))
+			gotPeerFire = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotServerFire);
+	assert(gotPeerFire);
+	assert(srvFire.shooterPlayerId == c0.LocalPlayerId());
+	assert(srvFire.weaponType == 5u);
+	assert(srvFire.hasImpact);
+	assert(peerFire.shooterPlayerId == c0.LocalPlayerId());
+	assert(peerFire.weaponType == 5u);
+	assert(peerFire.hasImpact);
+	WeaponFireNotification echoCheck{};
+	assert(!c0.PopWeaponFireEvent(echoCheck));
+
+	// Verify NetVehicleSnapshot appearance (colour1/2, extra0/1), lights/engine/damage flags,
+	// clock-offset sync, smooth Hermite interpolation, and late-join visual parity over live ENet UDP.
+	const uint16_t carId = server.ServerSpawnWorldEntity(
+		NetEntityKind::Vehicle, 116u /* MI_POLICE */, { 15.0f, 22.0f, 15.0f },
+		OwnershipTier::PromotedActive, 42u, 77u, 1, -1);
+	assert(carId != kInvalidEntityId);
+	NetVehicleSnapshot vs{};
+	vs.entityId = carId;
+	vs.modelId = 116u;
+	vs.position = { 15.0f, 22.0f, 15.0f };
+	vs.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+	vs.linearVel = { 10.0f, 0.0f, 0.0f };
+	vs.steerAngle = 0.25f;
+	vs.throttleBrake = 0.6f;
+	vs.health = 1000u;
+	vs.flags = NetVehicleSnapshot::PackFlags(7u /* MI_MALE01 / cop */, true, false, true, true);
+	vs.damageMask = VEH_DMG_BONNET | VEH_DMG_BUMP_FRONT;
+	assert(vs.DriverModelId() == 7u);
+	assert(vs.SirenOn());
+	assert(!vs.DriverDead());
+	assert(vs.LightsOn());
+	assert(vs.EngineOn());
+
+	// Stream two timestamped snapshots 100 ms apart to verify live buffer interpolation.
+	const uint32_t snapT0 = nowMs;
+	server.ServerStreamWorldEntities(snapT0, {}, { vs });
+	for(int i = 0; i < 20; ++i){
+		nowMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - t0).count());
+		server.Step(nowMs);
+		c0.Step(nowMs);
+		c1.Step(nowMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	NetVehicleSnapshot vs2 = vs;
+	vs2.position = { 16.0f, 22.0f, 15.0f };
+	vs2.steerAngle = -0.25f;
+	const uint32_t snapT1 = snapT0 + 100u;
+	server.ServerStreamWorldEntities(snapT1, {}, { vs2 });
+
+	bool gotCarSnap = false;
+	NetVehicleSnapshot rxCar{};
+	for(int i = 0; i < 40 && !gotCarSnap; ++i){
+		nowMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - t0).count());
+		server.Step(nowMs);
+		c0.Step(nowMs);
+		c1.Step(nowMs);
+		if(c1.GetVehicleSnapshot(carId, rxCar) && rxCar.position.x > 15.5f)
+			gotCarSnap = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotCarSnap);
+	assert(rxCar.DriverModelId() == 7u);
+	assert(rxCar.SirenOn());
+	assert(!rxCar.DriverDead());
+	assert(rxCar.LightsOn());
+	assert(rxCar.EngineOn());
+	assert(rxCar.damageMask == (VEH_DMG_BONNET | VEH_DMG_BUMP_FRONT));
+
+	const ManagedNetEntity *cliEnt = c1.FindEntity(carId);
+	assert(cliEnt != nullptr);
+	assert(cliEnt->colour1 == 42u && cliEnt->colour2 == 77u);
+	assert(cliEnt->extra0 == 1 && cliEnt->extra1 == -1);
+
+	// Sample exact midpoint between snapT0 and snapT1 (target = snapT0 + 50 => render = snapT0 + 160 with delay 110).
+	NetVehicleSnapshot interpCar{};
+	assert(c1.SampleVehicleSnapshot(carId, snapT0 + 160u, interpCar, 110u));
+	assert(std::fabs(interpCar.position.x - 15.5f) < 0.08f);
+	assert(std::fabs(interpCar.steerAngle) < 0.05f);
+
+	// Verify late-joining client with a skewed local clock (+45,000 ms server lead) syncs clock & receives colour/extras!
+	NetClientSession cLate(m1, "LateJoiner", CreateEnetUdpTransport(), 0xCC01u);
+	assert(cLate.Connect("127.0.0.1", boundPort));
+	constexpr uint32_t kServerClockLeadMs = 45000u;
+	uint32_t lateLocalMs = 0;
+	for(int i = 0; i < 120 && cLate.GetState() != NetClientSession::State::Connected; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		cLate.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(cLate.GetState() == NetClientSession::State::Connected);
+	assert(cLate.HasServerClockSync());
+	const uint32_t estSrvMs = cLate.EstimatedServerTimeMs(lateLocalMs);
+	const int64_t clockErrMs = static_cast<int64_t>(estSrvMs) - static_cast<int64_t>(kServerClockLeadMs + lateLocalMs);
+	assert(std::llabs(clockErrMs) < 250);
+	const ManagedNetEntity *lateEnt = cLate.FindEntity(carId);
+	assert(lateEnt != nullptr);
+	assert(lateEnt->colour1 == 42u && lateEnt->colour2 == 77u);
+	assert(lateEnt->extra0 == 1 && lateEnt->extra1 == -1);
+
+	std::printf("  live ENet UDP 127.0.0.1:%u handshake, clock-offset sync, visual parity & Hermite interp PASS\n",
 		static_cast<unsigned>(boundPort));
 }
 

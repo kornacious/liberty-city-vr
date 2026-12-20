@@ -86,6 +86,16 @@ struct WorldEntityDamageEvent {
 	bool destroyed = false;
 };
 
+struct WeaponFireNotification {
+	uint8_t shooterPlayerId = kInvalidPlayerId;
+	uint8_t weaponType = 0;
+	uint8_t handIndex = 1; // 0 = left, 1 = right
+	Vec3 muzzlePos{};
+	Vec3 aimDir{ 0.0f, 1.0f, 0.0f };
+	Vec3 impactPos{};
+	bool hasImpact = false;
+};
+
 struct CoordinatorConfig {
 	SessionManifest manifest{};
 	std::string serverName = "Liberty City VR Server";
@@ -128,19 +138,28 @@ public:
 
 	// Read-only inspector accessors for non-VR dedicated server UI & sync diagnostics (occupies 0 player slots).
 	bool GetLatestPlayerRig(uint8_t playerId, NetVrRigSnapshot &out) const;
+	bool SamplePlayerRig(uint8_t playerId, uint32_t renderServerTimeMs, NetVrRigSnapshot &out,
+	                     uint32_t interpDelayMs = VrRigSnapshotBuffer::kDefaultInterpDelayMs) const;
 	uint8_t GetPlayerWantedStars(uint8_t playerId) const;
 	HostTier GetPlayerHostTier(uint8_t playerId) const;
 	bool GetLatestVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const;
+	bool SampleVehicleSnapshot(uint16_t entityId, uint32_t renderServerTimeMs, NetVehicleSnapshot &out,
+	                           uint32_t interpDelayMs = VehicleSnapshotBuffer::kDefaultInterpDelayMs) const;
 	bool GetLatestAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const;
+	bool SampleAmbientPedSnapshot(uint16_t entityId, uint32_t renderServerTimeMs, NetAmbientPedSnapshot &out,
+	                              uint32_t interpDelayMs = AmbientPedSnapshotBuffer::kDefaultInterpDelayMs) const;
 
 	// Server-world authoritative bridge API (used by libertyvr-net-studio to synchronize GTA III world peds/cars/police).
 	uint16_t ServerSpawnWorldEntity(NetEntityKind kind, uint16_t modelId, const Vec3 &pos,
-	                                OwnershipTier tier = OwnershipTier::CruiseOwned);
+	                                OwnershipTier tier = OwnershipTier::CruiseOwned,
+	                                uint8_t colour1 = 0xFFu, uint8_t colour2 = 0xFFu,
+	                                int8_t extra0 = -2, int8_t extra1 = -2);
 	bool ServerDespawnWorldEntity(uint16_t entityId);
 	void ServerStreamWorldEntities(uint32_t nowMs,
 	                               const std::vector<NetAmbientPedSnapshot> &peds,
 	                               const std::vector<NetVehicleSnapshot> &cars);
 	bool PopServerEntityDamageEvent(WorldEntityDamageEvent &out);
+	bool PopServerWeaponFireEvent(WeaponFireNotification &out);
 
 	// Evaluates a lag-compensated VR hit claim against the rewound 6DoF rig history (<= 250 ms).
 	DamageOutcome EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs);
@@ -180,6 +199,7 @@ private:
 		uint16_t voicePacketsThisSec = 0;
 		bool hasSnapshot = false;
 		NetVrRigSnapshot latestSnap{};
+		VrRigSnapshotBuffer rigBuffer{};
 		std::array<PoseHistorySlot, kHistoryTicks> history{};
 		size_t historyWriteIdx = 0;
 	};
@@ -212,10 +232,11 @@ private:
 	WaveSurvivalController waveController_;
 	ObjectiveModeController objectiveController_;
 	std::unordered_map<uint16_t, bool> waveEnemyIds_;
-	std::unordered_map<uint16_t, NetVehicleSnapshot> lastVehicleSnaps_;
-	std::unordered_map<uint16_t, NetAmbientPedSnapshot> lastAmbientPedSnaps_;
+	std::unordered_map<uint16_t, VehicleSnapshotBuffer> vehicleSnapBuffers_;
+	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> ambientPedSnapBuffers_;
 	std::unordered_map<uint16_t, uint32_t> pendingDeadDespawns_;
 	std::deque<WorldEntityDamageEvent> serverEntityDamageQueue_;
+	std::deque<WeaponFireNotification> serverWeaponFireQueue_;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -240,9 +261,14 @@ public:
 	void Step(uint32_t nowMs);
 
 	bool SendVrRigSnapshot(const NetVrRigSnapshot &snap);
+	bool SendWeaponFire(uint8_t weaponType, uint8_t handIndex,
+	                    const Vec3 &muzzlePos, const Vec3 &aimDir,
+	                    const Vec3 &impactPos, bool hasImpact);
 	bool SendDamageClaim(const DamageClaim &claim);
 	bool RequestEntitySpawn(NetEntityKind kind, uint16_t modelId, const Vec3 &pos,
-	                        OwnershipTier initialTier = OwnershipTier::CruiseOwned);
+	                        OwnershipTier initialTier = OwnershipTier::CruiseOwned,
+	                        uint8_t colour1 = 0xFFu, uint8_t colour2 = 0xFFu,
+	                        int8_t extra0 = -2, int8_t extra1 = -2);
 	bool SendVehicleSnapshot(const NetVehicleSnapshot &snap);
 	bool SendAmbientBatch(const std::vector<NetAmbientPedSnapshot> &peds,
 	                      const std::vector<NetVehicleSnapshot> &cruiseCars);
@@ -268,15 +294,24 @@ public:
 	const SessionManifest &ServerManifest() const { return serverManifest_; }
 	TransportStats GetTransportStats() const;
 
-	bool SampleRemoteRig(uint8_t remotePlayerId, uint32_t renderServerTimeMs, NetVrRigSnapshot &out) const;
+	bool SampleRemoteRig(uint8_t remotePlayerId, uint32_t renderServerTimeMs, NetVrRigSnapshot &out,
+	                     uint32_t interpDelayMs = VrRigSnapshotBuffer::kDefaultInterpDelayMs) const;
 	size_t KnownRemoteRigCount() const { return remoteRigs_.size(); }
 	const std::unordered_map<uint16_t, ManagedNetEntity> &KnownEntities() const { return knownEntities_; }
 	const ManagedNetEntity *FindEntity(uint16_t entityId) const;
 	bool GetVehicleSnapshot(uint16_t entityId, NetVehicleSnapshot &out) const;
+	bool SampleVehicleSnapshot(uint16_t entityId, uint32_t renderServerTimeMs, NetVehicleSnapshot &out,
+	                           uint32_t interpDelayMs = VehicleSnapshotBuffer::kDefaultInterpDelayMs) const;
 	bool GetAmbientPedSnapshot(uint16_t entityId, NetAmbientPedSnapshot &out) const;
+	bool SampleAmbientPedSnapshot(uint16_t entityId, uint32_t renderServerTimeMs, NetAmbientPedSnapshot &out,
+	                              uint32_t interpDelayMs = AmbientPedSnapshotBuffer::kDefaultInterpDelayMs) const;
+	uint32_t EstimatedServerTimeMs(uint32_t localNowMs) const;
+	bool HasServerClockSync() const { return hasServerClock_; }
+	int64_t ServerClockOffsetMs() const { return serverClockOffsetMs_; }
 	const std::vector<SeatTransitionEvent> &ReceivedSeatEvents() const { return seatEvents_; }
 	bool PopPendingEjectEvent(SeatTransitionEvent &out);
 	bool PopWorldEntityDamageEvent(WorldEntityDamageEvent &out);
+	bool PopWeaponFireEvent(WeaponFireNotification &out);
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
 	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
@@ -284,6 +319,7 @@ public:
 
 private:
 	void HandleEvent(const TransportEvent &ev, uint32_t nowMs);
+	void UpdateServerClock(uint32_t serverTimeMs, uint32_t localNowMs, bool hardReset);
 	bool SendEncrypted(Channel ch, const std::vector<uint8_t> &plain);
 
 	SessionManifest clientManifest_;
@@ -301,8 +337,10 @@ private:
 	std::array<uint8_t, 16> clientNonce_{};
 	std::unordered_map<uint8_t, VrRigSnapshotBuffer> remoteRigs_;
 	std::unordered_map<uint16_t, ManagedNetEntity> knownEntities_;
-	std::unordered_map<uint16_t, NetVehicleSnapshot> remoteVehicles_;
-	std::unordered_map<uint16_t, NetAmbientPedSnapshot> remoteAmbientPeds_;
+	std::unordered_map<uint16_t, VehicleSnapshotBuffer> remoteVehicles_;
+	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> remoteAmbientPeds_;
+	bool hasServerClock_ = false;
+	int64_t serverClockOffsetMs_ = 0;
 	uint16_t localVehicleId_ = kInvalidEntityId;
 	uint8_t localVehicleSeat_ = 7;
 	uint8_t effectiveWantedStars_ = 0;
@@ -311,6 +349,7 @@ private:
 	std::vector<SeatTransitionEvent> seatEvents_;
 	std::vector<SeatTransitionEvent> pendingEjects_;
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;
+	std::deque<WeaponFireNotification> pendingWeaponFires_;
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
 	std::vector<DamageOutcome> damageEvents_;

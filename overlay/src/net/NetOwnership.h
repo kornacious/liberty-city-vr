@@ -241,6 +241,10 @@ struct ManagedNetEntity {
 	uint8_t lastSeatClaimant = kInvalidPlayerId;
 	uint16_t health = 100;
 	bool destroyed = false;
+	uint8_t colour1 = 0xFFu; // 0xFF = model default
+	uint8_t colour2 = 0xFFu;
+	int8_t extra0 = -2;      // -2 = model default/random, -1 = none, 0..5 = specific extra
+	int8_t extra1 = -2;
 };
 
 struct SeatClaimOutcome {
@@ -281,6 +285,22 @@ public:
 		entities_[id] = e;
 		grid_.Upsert(id, pos);
 		return id;
+	}
+
+	bool SetEntityVisualAppearance(uint16_t entityId,
+	                               uint8_t colour1,
+	                               uint8_t colour2,
+	                               int8_t extra0,
+	                               int8_t extra1)
+	{
+		auto it = entities_.find(entityId);
+		if(it == entities_.end())
+			return false;
+		it->second.colour1 = colour1;
+		it->second.colour2 = colour2;
+		it->second.extra0 = extra0;
+		it->second.extra1 = extra1;
+		return true;
 	}
 
 	const ManagedNetEntity *Find(uint16_t entityId) const
