@@ -139,6 +139,7 @@ void SetRunWithoutLimitsEnabled(bool enabled);
 void SetTrackedWeaponRenderMatrix(int hand, int slot, int weaponType,
 	const CMatrix *matrix,
 	const CMatrix *contactMatrix = nil);
+bool GetTrackedWeaponContactMatrix(int hand, CMatrix *matrix, int *weaponType = nil);
 int GetDroppedWeaponSlot(int hand);
 bool GetDroppedWeaponMatrix(int slot, CMatrix *matrix, int copy = -1);
 void GetTrackedWeaponOffset(float *offsetX, float *offsetY, float *offsetZ);

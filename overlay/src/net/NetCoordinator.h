@@ -86,10 +86,22 @@ struct WorldEntityDamageEvent {
 	bool destroyed = false;
 };
 
+enum WeaponFireHitKind : uint8_t {
+	WEAPON_HIT_WORLD = 0,
+	WEAPON_HIT_PED = 1,
+	WEAPON_HIT_VEHICLE = 2,
+	WEAPON_HIT_PLAYER = 3
+};
+
 struct WeaponFireNotification {
 	uint8_t shooterPlayerId = kInvalidPlayerId;
 	uint8_t weaponType = 0;
 	uint8_t handIndex = 1; // 0 = left, 1 = right
+	uint16_t shotSeq = 0;
+	uint32_t clientShotServerTimeMs = 0;
+	uint16_t spreadSeed = 0;
+	uint8_t hitKind = WEAPON_HIT_WORLD;
+	uint16_t hitEntityId = kInvalidEntityId;
 	Vec3 muzzlePos{};
 	Vec3 aimDir{ 0.0f, 1.0f, 0.0f };
 	Vec3 impactPos{};
@@ -239,6 +251,7 @@ private:
 	uint8_t AllocatePlayerId() const;
 	Vec3 ChooseDistributedRespawn(uint8_t victimId) const;
 	bool SampleHistoricalRig(const PeerSession &target, uint32_t targetTimeMs, NetVrRigSnapshot &out) const;
+	void ValidateWeaponFireWorldRewind(const PeerSession &shooter, WeaponFireNotification &ev, uint32_t nowMs);
 
 	CoordinatorConfig cfg_;
 	std::unique_ptr<INetTransport> transport_;
@@ -290,7 +303,11 @@ public:
 	bool SendVrRigSnapshot(const NetVrRigSnapshot &snap);
 	bool SendWeaponFire(uint8_t weaponType, uint8_t handIndex,
 	                    const Vec3 &muzzlePos, const Vec3 &aimDir,
-	                    const Vec3 &impactPos, bool hasImpact);
+	                    const Vec3 &impactPos, bool hasImpact,
+	                    uint32_t clientShotServerTimeMs = 0,
+	                    uint16_t spreadSeed = 0,
+	                    uint8_t hitKind = WEAPON_HIT_WORLD,
+	                    uint16_t hitEntityId = kInvalidEntityId);
 	bool SendDamageClaim(const DamageClaim &claim);
 	bool RequestEntitySpawn(NetEntityKind kind, uint16_t modelId, const Vec3 &pos,
 	                        OwnershipTier initialTier = OwnershipTier::CruiseOwned,
@@ -388,6 +405,7 @@ private:
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;
 	std::deque<EntityInteractionNotification> pendingEntityInteractions_;
 	std::deque<WeaponFireNotification> pendingWeaponFires_;
+	uint16_t localShotSeq_ = 0;
 	std::deque<WorldEffectNotification> pendingWorldEffects_;
 	NetWorldEnvironmentSnapshot worldEnv_{};
 	bool hasWorldEnv_ = false;

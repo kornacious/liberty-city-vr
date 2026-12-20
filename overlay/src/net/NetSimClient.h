@@ -973,13 +973,23 @@ public:
 					}
 				}
 				if(bestEnt != kInvalidEntityId){
-					const uint16_t dmgAmt = (bestKind == NetEntityKind::Vehicle) ? 260u : 100u;
-					client_->SendWorldEntityDamage(bestEnt, dmgAmt, puppet_.WeaponType());
+					const bool isHitscanFirearm = (puppet_.WeaponType() >= 2u && puppet_.WeaponType() <= 7u);
+					if(!isHitscanFirearm){
+						const uint16_t dmgAmt = (bestKind == NetEntityKind::Vehicle) ? 260u : 100u;
+						client_->SendWorldEntityDamage(bestEnt, dmgAmt, puppet_.WeaponType());
+					}
 					impactPos = bestCenter;
 					hasImpact = true;
 				}
 			}
-			client_->SendWeaponFire(puppet_.WeaponType(), 1u, origin, dir, impactPos, hasImpact);
+			uint8_t hitKind = WEAPON_HIT_WORLD;
+			uint16_t hitEid = kInvalidEntityId;
+			if(claim.targetPlayerId != kInvalidPlayerId){
+				hitKind = WEAPON_HIT_PLAYER;
+			}
+			const bool isHitscanFirearm = (puppet_.WeaponType() >= 2u && puppet_.WeaponType() <= 7u);
+			client_->SendWeaponFire(puppet_.WeaponType(), 1u, origin, dir, impactPos, hasImpact && !isHitscanFirearm,
+				shotServerMs, 0u, hitKind, hitEid);
 		}
 	}
 

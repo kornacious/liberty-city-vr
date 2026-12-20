@@ -24,6 +24,14 @@ struct RemoteVrHandTarget {
 	bool valid = false;
 };
 
+struct RemoteVrWeaponPose {
+	Vec3 worldPos{};
+	Quat worldRot{};
+	uint8_t handIndex = 1;
+	uint8_t weaponType = 0;
+	bool valid = false;
+};
+
 struct RemoteVrRigInput {
 	Vec3 rootPos{};
 	float bodyYawRad = 0.0f;
@@ -32,6 +40,7 @@ struct RemoteVrRigInput {
 	Quat headWorldRot{};
 	RemoteVrHandTarget leftHand{};
 	RemoteVrHandTarget rightHand{};
+	RemoteVrWeaponPose heldWeapon{};
 	bool inVehicle = false;
 	bool active = false;
 };
@@ -150,6 +159,13 @@ inline RemoteVrRigInput BuildRemoteVrRigInput(const lcvr::net::NetVrRigSnapshot 
 	};
 	out.leftHand = buildHand(snap.leftHand);
 	out.rightHand = buildHand(snap.rightHand);
+	if(snap.heldWeaponPose.valid){
+		out.heldWeapon.worldPos = AddV(snap.rootPos, RotateZ(snap.heldWeaponPose.localPos, snap.bodyYawRad));
+		out.heldWeapon.worldRot = MulQuat(bodyQ, snap.heldWeaponPose.localRot);
+		out.heldWeapon.handIndex = snap.heldWeaponPose.handIndex;
+		out.heldWeapon.weaponType = snap.heldWeaponPose.weaponType;
+		out.heldWeapon.valid = IsFiniteV(out.heldWeapon.worldPos);
+	}
 	return out;
 }
 

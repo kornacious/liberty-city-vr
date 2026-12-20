@@ -18,7 +18,8 @@ constexpr uint8_t kMaxSafeAnimGroup = 18u;   // ASSOCGRP_PANICCHUNKY (portable a
 constexpr size_t kMaxPedAnimLayers = 3u;
 constexpr size_t kPedAnimLayerWireBytes = 5u;
 
-constexpr size_t kVrRigSnapshotWireBytes = 60;
+constexpr size_t kCalibratedWeaponPoseWireBytes = 11u;
+constexpr size_t kVrRigSnapshotWireBytes = 71;
 constexpr size_t kVehicleSnapshotWireBytes = 40;
 constexpr size_t kAmbientPedSnapshotMinWireBytes = 29;
 constexpr size_t kAmbientPedSnapshotMaxWireBytes =
@@ -246,6 +247,97 @@ struct NetVrHandPose {
 	uint8_t propFlags = 0;  // 4-bit reload/fire/grip sub-flags
 };
 
+// Compact 11-byte calibrated 6DoF pose of the VR player's held weapon atomic (root-relative).
+// Eliminates per-weapon IK orientation drift by streaming the exact first-person calibrated transform
+// (including recoil spring, grip offsets, and two-handed forend lock) at 0.12 mm / <0.08 deg precision.
+struct NetCalibratedWeaponPose {
+	bool valid = false;
+	uint8_t handIndex = 1;  // 0 = left, 1 = right
+	uint8_t weaponType = 0; // GTA III eWeaponType [0..63]
+	Vec3 localPos{};        // Body-root-relative meters (clamped +/-4.0 m)
+	Quat localRot{};        // Body-root-relative GTA III weapon DFF CMatrix orientation
+
+	static int16_t PackPosI16(float v)
+	{
+		return static_cast<int16_t>(std::lround(ClampF(v, -4.0f, 4.0f) * 8191.0f));
+	}
+	static float UnpackPosI16(int16_t q)
+	{
+		return static_cast<float>(q) / 8191.0f;
+	}
+
+	void Encode(ByteWriter &w) const
+	{
+		const uint8_t hdr =
+			(valid ? 1u : 0u) |
+			((handIndex & 1u) << 1u) |
+			((weaponType & 0x3Fu) << 2u);
+		w.WriteU8(hdr);
+		w.WriteI16(PackPosI16(localPos.x));
+		w.WriteI16(PackPosI16(localPos.y));
+		w.WriteI16(PackPosI16(localPos.z));
+		w.WriteU32(PackQuatSmallestThree(localRot));
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		uint8_t hdr = 0;
+		int16_t lx = 0, ly = 0, lz = 0;
+		uint32_t rq = 0;
+		if(!r.ReadU8(hdr) || !r.ReadI16(lx) || !r.ReadI16(ly) || !r.ReadI16(lz) || !r.ReadU32(rq))
+			return false;
+		valid = (hdr & 1u) != 0u;
+		handIndex = static_cast<uint8_t>((hdr >> 1u) & 1u);
+		weaponType = static_cast<uint8_t>((hdr >> 2u) & 0x3Fu);
+		localPos = { UnpackPosI16(lx), UnpackPosI16(ly), UnpackPosI16(lz) };
+		localRot = UnpackQuatSmallestThree(rq);
+		return true;
+	}
+};
+
+// Deterministic shotgun pellet ray direction shared by server-rewind hit validation
+// and every client's remote tracer renderer so all 6 pellets match identically everywhere.
+inline Vec3 ComputeShotgunPelletDir(const Vec3 &aimDirIn, uint16_t spreadSeed, uint8_t pelletIdx)
+{
+	const float len = std::sqrt(aimDirIn.x * aimDirIn.x + aimDirIn.y * aimDirIn.y + aimDirIn.z * aimDirIn.z);
+	const Vec3 fwd = (len > 1e-5f)
+		? Vec3{ aimDirIn.x / len, aimDirIn.y / len, aimDirIn.z / len }
+		: Vec3{ 0.0f, 1.0f, 0.0f };
+	const Vec3 refUp = (std::fabs(fwd.z) < 0.95f) ? Vec3{ 0.0f, 0.0f, 1.0f } : Vec3{ 1.0f, 0.0f, 0.0f };
+	// right = Cross(fwd, refUp), up = Cross(right, fwd)
+	Vec3 right{
+		fwd.y * refUp.z - fwd.z * refUp.y,
+		fwd.z * refUp.x - fwd.x * refUp.z,
+		fwd.x * refUp.y - fwd.y * refUp.x
+	};
+	const float rLen = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+	if(rLen > 1e-5f){ right.x /= rLen; right.y /= rLen; right.z /= rLen; }
+	Vec3 up{
+		right.y * fwd.z - right.z * fwd.y,
+		right.z * fwd.x - right.x * fwd.z,
+		right.x * fwd.y - right.y * fwd.x
+	};
+
+	uint32_t h = static_cast<uint32_t>(spreadSeed) * 747796405u + static_cast<uint32_t>(pelletIdx + 1u) * 2891336453u;
+	h ^= h >> 16u; h *= 0x7FEB352Du; h ^= h >> 15u;
+	const float u1 = static_cast<float>(h & 0xFFFFu) / 65535.0f;
+	const float u2 = static_cast<float>((h >> 16u) & 0xFFFFu) / 65535.0f;
+	// 6-pellet cone (~4.2 deg half-angle, pellet 0 near center for crisp close-range aim).
+	const float maxSpread = (pelletIdx == 0) ? 0.015f : 0.074f;
+	const float radius = maxSpread * std::sqrt(u1);
+	const float theta = u2 * kTwoPi;
+	const float ox = std::cos(theta) * radius;
+	const float oy = std::sin(theta) * radius;
+	Vec3 d{
+		fwd.x + right.x * ox + up.x * oy,
+		fwd.y + right.y * ox + up.y * oy,
+		fwd.z + right.z * ox + up.z * oy
+	};
+	const float dLen = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+	if(dLen > 1e-5f){ d.x /= dLen; d.y /= dLen; d.z /= dLen; }
+	return d;
+}
+
 struct NetVrRigSnapshot {
 	uint8_t playerId = kInvalidPlayerId;
 	uint16_t tickSeq = 0;
@@ -269,6 +361,7 @@ struct NetVrRigSnapshot {
 	float vehicleThrottleBrake = 0.0f;// [-1..+1]
 	uint8_t weaponAimMode = 0;
 	NetPedAnimLayer bodyAnim{};       // Live GTA III primary/body anim layer (exact directional fall/enter/exit/death/jump)
+	NetCalibratedWeaponPose heldWeaponPose{}; // Direct calibrated 6DoF held weapon transform (root-relative)
 
 	// Returns world-space head center (incorporating crouch and clamped roomscale offset)
 	// for VR-aligned lag-compensated head hitbox checks.
@@ -336,6 +429,7 @@ struct NetVrRigSnapshot {
 		w.WriteI8(PackFloatI8(vehicleThrottleBrake, 1.0f));
 		w.WriteU8(weaponAimMode);
 		bodyAnim.Encode(w);
+		heldWeaponPose.Encode(w);
 
 		(void)start;
 	}
@@ -412,7 +506,7 @@ struct NetVrRigSnapshot {
 		int8_t steerQ = 0, throttleQ = 0;
 		if(!r.ReadU16(vehicleNetId) || !r.ReadU8(seatFlags) ||
 		   !r.ReadI8(steerQ) || !r.ReadI8(throttleQ) || !r.ReadU8(weaponAimMode) ||
-		   !bodyAnim.Decode(r))
+		   !bodyAnim.Decode(r) || !heldWeaponPose.Decode(r))
 			return false;
 
 		vehicleSeat = static_cast<uint8_t>(seatFlags & 0x07u);
@@ -868,6 +962,15 @@ public:
 		out.vehicleSteerOrLean = a.snap.vehicleSteerOrLean + (b.snap.vehicleSteerOrLean - a.snap.vehicleSteerOrLean) * t;
 		out.vehicleThrottleBrake = a.snap.vehicleThrottleBrake + (b.snap.vehicleThrottleBrake - a.snap.vehicleThrottleBrake) * t;
 		out.bodyAnim = InterpolateSingleAnimLayer(a.snap.bodyAnim, b.snap.bodyAnim, t);
+		if(a.snap.heldWeaponPose.valid && b.snap.heldWeaponPose.valid &&
+		   a.snap.heldWeaponPose.weaponType == b.snap.heldWeaponPose.weaponType &&
+		   a.snap.heldWeaponPose.handIndex == b.snap.heldWeaponPose.handIndex){
+			out.heldWeaponPose = b.snap.heldWeaponPose;
+			out.heldWeaponPose.localPos = LerpVec3(a.snap.heldWeaponPose.localPos, b.snap.heldWeaponPose.localPos, t);
+			out.heldWeaponPose.localRot = SlerpQuat(a.snap.heldWeaponPose.localRot, b.snap.heldWeaponPose.localRot, t);
+		}else{
+			out.heldWeaponPose = (t >= 0.5f) ? b.snap.heldWeaponPose : a.snap.heldWeaponPose;
+		}
 		return true;
 	}
 
@@ -913,7 +1016,7 @@ private:
 // cubic Hermite position, Slerp orientation, linear wheel steer/throttle, and damped dead-reckoning on loss.
 class VehicleSnapshotBuffer {
 public:
-	static constexpr size_t kCapacity = 8;
+	static constexpr size_t kCapacity = 12;
 	static constexpr uint32_t kDefaultInterpDelayMs = 95;
 	static constexpr uint32_t kMaxExtrapolationMs = 140;
 
@@ -1082,7 +1185,7 @@ private:
 // cubic Hermite position, shortest-arc heading lerp, linear velocity, and damped dead-reckoning on loss.
 class AmbientPedSnapshotBuffer {
 public:
-	static constexpr size_t kCapacity = 8;
+	static constexpr size_t kCapacity = 12;
 	static constexpr uint32_t kDefaultInterpDelayMs = 95;
 	static constexpr uint32_t kMaxExtrapolationMs = 140;
 

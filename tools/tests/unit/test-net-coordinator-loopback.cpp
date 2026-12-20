@@ -547,7 +547,63 @@ void TestLiveEnetUdpLoopback()
 	assert(npcDmg.shooterId == kServerWorldOwnerId && npcDmg.targetId == c1.LocalPlayerId() &&
 	       npcDmg.damageApplied == 12u && !npcDmg.killed);
 
-	std::printf("  live ENet UDP 127.0.0.1:%u Milestones 1+2+3 + PedSpeech/NPC-Retaliation PASS\n",
+	// Verify server-rewind hitscan validation on WeaponFireEvent:
+	// Stream a moving ambient ped at t0=(20, 20, 15) and t1=(24, 20, 15) 140 ms later.
+	// Client c1 shoots toward t0=(20, 20, 15.62) with clientShotServerTimeMs = t0 -> server rewinds,
+	// registers the sniper headshot, kills the ped authoritatively, and relays hitKind=WEAPON_HIT_PED!
+	const uint16_t rewindPedId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 9u, { 20.0f, 20.0f, 15.0f });
+	assert(rewindPedId != kInvalidEntityId);
+	const uint32_t t0SrvMs = kServerClockLeadMs + lateLocalMs;
+	NetAmbientPedSnapshot rwP0{};
+	rwP0.entityId = rewindPedId;
+	rwP0.modelId = 9u;
+	rwP0.position = { 20.0f, 20.0f, 15.0f };
+	rwP0.velocity = { 28.0f, 0.0f, 0.0f };
+	rwP0.health = 100u;
+	server.ServerStreamWorldEntities(t0SrvMs, { rwP0 }, {});
+	lateLocalMs += 140u;
+	const uint32_t t1SrvMs = kServerClockLeadMs + lateLocalMs;
+	NetAmbientPedSnapshot rwP1 = rwP0;
+	rwP1.position = { 24.0f, 20.0f, 15.0f }; // Moved 4 m away by current server time!
+	server.ServerStreamWorldEntities(t1SrvMs, { rwP1 }, {});
+	server.Step(t1SrvMs);
+
+	// c1 aims directly at the rewound head position (20, 20, 15.62) from (20, 10, 15.62).
+	assert(c1.SendWeaponFire(
+		7u, 1u,
+		{ 20.0f, 10.0f, 15.62f }, { 0.0f, 1.0f, 0.0f },
+		{ 20.0f, 90.0f, 15.62f }, false,
+		t0SrvMs, 777u, WEAPON_HIT_WORLD, kInvalidEntityId));
+
+	bool gotRewoundFire = false;
+	WeaponFireNotification rxFire{};
+	for(int i = 0; i < 40 && !gotRewoundFire; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		cLate.Step(lateLocalMs);
+		if(cLate.PopWeaponFireEvent(rxFire) && rxFire.hitEntityId == rewindPedId)
+			gotRewoundFire = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotRewoundFire);
+	assert(rxFire.hasImpact && rxFire.hitKind == WEAPON_HIT_PED && rxFire.hitEntityId == rewindPedId);
+	assert(rxFire.spreadSeed == 777u && rxFire.shotSeq > 0u);
+	const ManagedNetEntity *killedByRewind = server.Ownership().Find(rewindPedId);
+	assert(killedByRewind != nullptr && killedByRewind->destroyed && killedByRewind->health == 0u);
+	// Authoritative server-rewind hit MUST enqueue a server damage event for dedicated-server/Studio world sync.
+	bool gotServerRewindDmg = false;
+	WorldEntityDamageEvent srvDmg{};
+	while(server.PopServerEntityDamageEvent(srvDmg)){
+		if(srvDmg.entityId == rewindPedId && srvDmg.destroyed && srvDmg.remainingHealth == 0u &&
+		   srvDmg.attackerPlayerId == c1.LocalPlayerId()){
+			gotServerRewindDmg = true;
+			break;
+		}
+	}
+	assert(gotServerRewindDmg);
+
+	std::printf("  live ENet UDP 127.0.0.1:%u Milestones 1+2+3 + PedSpeech/NPC-Retaliation + ServerRewind PASS\n",
 		static_cast<unsigned>(boundPort));
 }
 

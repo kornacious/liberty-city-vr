@@ -606,6 +606,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		WeaponFireNotification ev{};
 		uint8_t flags = 0;
 		if(!r.ReadU8(ev.weaponType) || !r.ReadU8(ev.handIndex) || !r.ReadU8(flags) ||
+		   !r.ReadU16(ev.shotSeq) || !r.ReadU32(ev.clientShotServerTimeMs) ||
+		   !r.ReadU16(ev.spreadSeed) || !r.ReadU8(ev.hitKind) || !r.ReadU16(ev.hitEntityId) ||
 		   !r.ReadF32(ev.muzzlePos.x) || !r.ReadF32(ev.muzzlePos.y) || !r.ReadF32(ev.muzzlePos.z) ||
 		   !r.ReadF32(ev.aimDir.x) || !r.ReadF32(ev.aimDir.y) || !r.ReadF32(ev.aimDir.z) ||
 		   !r.ReadF32(ev.impactPos.x) || !r.ReadF32(ev.impactPos.y) || !r.ReadF32(ev.impactPos.z))
@@ -617,21 +619,32 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		ev.handIndex = (ev.handIndex == 0u) ? 0u : 1u;
 		ev.aimDir = NormalizeDir(ev.aimDir);
 		ev.hasImpact = (flags & 1u) != 0u;
+		if(ev.hitKind > WEAPON_HIT_PLAYER)
+			ev.hitKind = WEAPON_HIT_WORLD;
 		ev.muzzlePos.x = ClampF(ev.muzzlePos.x, -3000.0f, 3000.0f);
 		ev.muzzlePos.y = ClampF(ev.muzzlePos.y, -3000.0f, 3000.0f);
 		ev.muzzlePos.z = ClampF(ev.muzzlePos.z, -200.0f, 800.0f);
 		ev.impactPos.x = ClampF(ev.impactPos.x, -3000.0f, 3000.0f);
 		ev.impactPos.y = ClampF(ev.impactPos.y, -3000.0f, 3000.0f);
 		ev.impactPos.z = ClampF(ev.impactPos.z, -200.0f, 800.0f);
+
+		// Authoritative server-rewind hitscan validation against ambient peds & vehicles.
+		ValidateWeaponFireWorldRewind(peer, ev, nowMs);
+
 		if(serverWeaponFireQueue_.size() < 128u)
 			serverWeaponFireQueue_.push_back(ev);
 
-		ByteWriter out(48);
+		ByteWriter out(64);
 		out.WriteU8(static_cast<uint8_t>(PacketType::WeaponFireEvent));
 		out.WriteU8(ev.shooterPlayerId);
 		out.WriteU8(ev.weaponType);
 		out.WriteU8(ev.handIndex);
 		out.WriteU8(ev.hasImpact ? 1u : 0u);
+		out.WriteU16(ev.shotSeq);
+		out.WriteU32(ev.clientShotServerTimeMs);
+		out.WriteU16(ev.spreadSeed);
+		out.WriteU8(ev.hitKind);
+		out.WriteU16(ev.hitEntityId);
 		out.WriteF32(ev.muzzlePos.x);
 		out.WriteF32(ev.muzzlePos.y);
 		out.WriteF32(ev.muzzlePos.z);
@@ -962,7 +975,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		ev.attackerPlayerId = peer.playerId;
 		ev.weaponType = weaponType;
 		ev.destroyed = ent->destroyed;
-		if(serverEntityDamageQueue_.size() < 128u)
+		if(serverEntityDamageQueue_.size() < 256u)
 			serverEntityDamageQueue_.push_back(ev);
 
 		ByteWriter dw(12);
@@ -1503,6 +1516,15 @@ bool NetCoordinator::ServerApplyWorldEntityDamage(uint16_t entityId, uint16_t da
 			pendingDeadDespawns_[entityId] = nowMs + (ent->kind == NetEntityKind::Vehicle ? 8000u : 3500u);
 		}
 	}
+	if(attackerPlayerId != kServerWorldOwnerId && serverEntityDamageQueue_.size() < 256u){
+		WorldEntityDamageEvent ev{};
+		ev.entityId = entityId;
+		ev.remainingHealth = ent->health;
+		ev.attackerPlayerId = attackerPlayerId;
+		ev.weaponType = weaponType;
+		ev.destroyed = ent->destroyed;
+		serverEntityDamageQueue_.push_back(ev);
+	}
 	ByteWriter dw(12);
 	dw.WriteU8(static_cast<uint8_t>(PacketType::WorldEntityDamage));
 	dw.WriteU16(entityId);
@@ -1844,6 +1866,198 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	return out;
 }
 
+void NetCoordinator::ValidateWeaponFireWorldRewind(const PeerSession &shooter,
+                                                   WeaponFireNotification &ev,
+                                                   uint32_t nowMs)
+{
+	// Authoritative lag-compensated rewind hitscan for GTA III firearms (Colt45..SniperRifle).
+	// Melee, flamethrower, and explosive projectiles use dedicated interaction/explosion paths.
+	if(ev.weaponType < 2u || ev.weaponType > 7u)
+		return;
+
+	float baseRange = 55.0f;
+	uint16_t baseDamage = 25u;
+	uint8_t pelletCount = 1u;
+	switch(ev.weaponType){
+	case 2u: baseRange = 48.0f;  baseDamage = 25u; pelletCount = 1u; break; // Colt45
+	case 3u: baseRange = 48.0f;  baseDamage = 20u; pelletCount = 1u; break; // Uzi
+	case 4u: baseRange = 32.0f;  baseDamage = 20u; pelletCount = 6u; break; // Shotgun
+	case 5u: baseRange = 75.0f;  baseDamage = 34u; pelletCount = 1u; break; // AK47
+	case 6u: baseRange = 95.0f;  baseDamage = 38u; pelletCount = 1u; break; // M16
+	case 7u: baseRange = 160.0f; baseDamage = 100u; pelletCount = 1u; break; // SniperRifle
+	default: return;
+	}
+
+	const uint32_t minRewind = nowMs > kMaxLagCompRewindMs ? (nowMs - kMaxLagCompRewindMs) : 0u;
+	const uint32_t evalTime = (ev.clientShotServerTimeMs != 0u)
+		? std::clamp(ev.clientShotServerTimeMs, minRewind, nowMs)
+		: nowMs;
+
+	// Never allow rewound hits beyond a closer solid wall/world or player impact reported by the shooter.
+	float rayMaxDist = baseRange;
+	if(ev.hasImpact && (ev.hitKind == WEAPON_HIT_WORLD || ev.hitKind == WEAPON_HIT_PLAYER)){
+		const float dx = ev.impactPos.x - ev.muzzlePos.x;
+		const float dy = ev.impactPos.y - ev.muzzlePos.y;
+		const float dz = ev.impactPos.z - ev.muzzlePos.z;
+		const float clientImpactDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+		if(std::isfinite(clientImpactDist) && clientImpactDist > 0.25f)
+			rayMaxDist = std::min(rayMaxDist, clientImpactDist + 0.45f);
+	}
+
+	const uint16_t ignoreShooterVeh =
+		(shooter.hasSnapshot && shooter.latestSnap.inVehicle) ? shooter.latestSnap.vehicleNetId : kInvalidEntityId;
+
+	struct RewoundHitAccum {
+		NetEntityKind kind = NetEntityKind::AmbientPed;
+		uint16_t totalDamage = 0;
+		bool headshot = false;
+	};
+	std::unordered_map<uint16_t, RewoundHitAccum> hitAccums;
+	float bestOverallDist = rayMaxDist;
+	uint16_t bestOverallEntity = kInvalidEntityId;
+	uint8_t bestOverallKind = ev.hitKind;
+	Vec3 bestOverallPoint = ev.impactPos;
+
+	for(uint8_t p = 0; p < pelletCount; ++p){
+		const Vec3 rayDir = (pelletCount > 1u)
+			? ComputeShotgunPelletDir(ev.aimDir, ev.spreadSeed, p)
+			: ev.aimDir;
+		float bestDist = rayMaxDist;
+		uint16_t bestEntity = kInvalidEntityId;
+		NetEntityKind bestKind = NetEntityKind::AmbientPed;
+		bool bestHeadshot = false;
+		uint16_t bestDmg = baseDamage;
+
+		for(const auto &ekv : ownership_.Entities()){
+			const ManagedNetEntity &ent = ekv.second;
+			if(ent.destroyed)
+				continue;
+			if(ent.kind == NetEntityKind::AmbientPed){
+				Vec3 pedPos = ent.position;
+				auto bufIt = ambientPedSnapBuffers_.find(ent.entityId);
+				if(bufIt != ambientPedSnapBuffers_.end()){
+					NetAmbientPedSnapshot rewound{};
+					if(bufIt->second.Sample(evalTime, rewound, /*interpDelayMs=*/0u)){
+						if(rewound.health == 0u)
+							continue;
+						pedPos = rewound.position;
+					}
+				}
+				const Vec3 headC{ pedPos.x, pedPos.y, pedPos.z + 0.62f };
+				const Vec3 torsoC{ pedPos.x, pedPos.y, pedPos.z + 0.14f };
+				const Vec3 legsC{ pedPos.x, pedPos.y, pedPos.z - 0.38f };
+				float dHead = 0.0f, dTorso = 0.0f, dLegs = 0.0f;
+				const bool hHead = RaySphereIntersect(ev.muzzlePos, rayDir, bestDist, headC, 0.27f, dHead);
+				const bool hTorso = RaySphereIntersect(ev.muzzlePos, rayDir, bestDist, torsoC, 0.42f, dTorso);
+				const bool hLegs = RaySphereIntersect(ev.muzzlePos, rayDir, bestDist, legsC, 0.38f, dLegs);
+				if(!hHead && !hTorso && !hLegs)
+					continue;
+				float dMin = bestDist;
+				bool isHead = false;
+				if(hHead && dHead < dMin){ dMin = dHead; isHead = true; }
+				if(hTorso && dTorso < dMin){ dMin = dTorso; isHead = false; }
+				if(hLegs && dLegs < dMin){ dMin = dLegs; isHead = false; }
+				if(hHead && dHead <= dMin + 0.18f)
+					isHead = true;
+				if(dMin < bestDist){
+					bestDist = dMin;
+					bestEntity = ent.entityId;
+					bestKind = NetEntityKind::AmbientPed;
+					bestHeadshot = isHead;
+					bestDmg = isHead
+						? static_cast<uint16_t>(std::min<uint32_t>(200u, static_cast<uint32_t>(baseDamage) * 3u))
+						: baseDamage;
+				}
+			}else if(ent.kind == NetEntityKind::Vehicle){
+				if(ent.entityId == ignoreShooterVeh)
+					continue;
+				Vec3 vehPos = ent.position;
+				Quat vehRot{ 0.0f, 0.0f, 0.0f, 1.0f };
+				auto bufIt = vehicleSnapBuffers_.find(ent.entityId);
+				if(bufIt != vehicleSnapBuffers_.end()){
+					NetVehicleSnapshot rewound{};
+					if(bufIt->second.Sample(evalTime, rewound, /*interpDelayMs=*/0u)){
+						if(rewound.health == 0u)
+							continue;
+						vehPos = rewound.position;
+						vehRot = NormalizeQuat(rewound.orientation);
+					}
+				}
+				// 3-sphere chassis volume along the vehicle's forward (+Y) axis covers full ~5 m sedans/vans/trucks.
+				const float xx = vehRot.x * vehRot.x, zz = vehRot.z * vehRot.z;
+				const float xy = vehRot.x * vehRot.y, yz = vehRot.y * vehRot.z;
+				const float wx = vehRot.w * vehRot.x, wz = vehRot.w * vehRot.z;
+				const Vec3 vFwd{ 2.0f * (xy - wz), 1.0f - 2.0f * (xx + zz), 2.0f * (yz + wx) };
+				const Vec3 centers[3] = {
+					{ vehPos.x, vehPos.y, vehPos.z + 0.15f },
+					{ vehPos.x + vFwd.x * 1.45f, vehPos.y + vFwd.y * 1.45f, vehPos.z + vFwd.z * 1.45f + 0.15f },
+					{ vehPos.x - vFwd.x * 1.45f, vehPos.y - vFwd.y * 1.45f, vehPos.z - vFwd.z * 1.45f + 0.15f }
+				};
+				float dCar = bestDist;
+				bool hitCar = false;
+				for(int s = 0; s < 3; ++s){
+					float ds = 0.0f;
+					if(RaySphereIntersect(ev.muzzlePos, rayDir, dCar, centers[s], 1.75f, ds) && ds < dCar){
+						dCar = ds;
+						hitCar = true;
+					}
+				}
+				if(hitCar && dCar < bestDist){
+					bestDist = dCar;
+					bestEntity = ent.entityId;
+					bestKind = NetEntityKind::Vehicle;
+					bestHeadshot = false;
+					bestDmg = static_cast<uint16_t>(std::min<uint32_t>(260u, static_cast<uint32_t>(baseDamage) * 2u));
+				}
+			}
+		}
+
+		if(bestEntity != kInvalidEntityId){
+			auto &acc = hitAccums[bestEntity];
+			acc.kind = bestKind;
+			acc.totalDamage = static_cast<uint16_t>(std::min<uint32_t>(1000u, static_cast<uint32_t>(acc.totalDamage) + bestDmg));
+			acc.headshot = acc.headshot || bestHeadshot;
+			if(bestDist < bestOverallDist){
+				bestOverallDist = bestDist;
+				bestOverallEntity = bestEntity;
+				bestOverallKind = (bestKind == NetEntityKind::AmbientPed) ? WEAPON_HIT_PED : WEAPON_HIT_VEHICLE;
+				bestOverallPoint = {
+					ev.muzzlePos.x + rayDir.x * bestDist,
+					ev.muzzlePos.y + rayDir.y * bestDist,
+					ev.muzzlePos.z + rayDir.z * bestDist
+				};
+			}
+		}
+	}
+
+	if(bestOverallEntity != kInvalidEntityId){
+		ev.hasImpact = true;
+		ev.impactPos = bestOverallPoint;
+		ev.hitKind = bestOverallKind;
+		ev.hitEntityId = bestOverallEntity;
+	}
+
+	for(const auto &hkv : hitAccums){
+		const uint16_t eid = hkv.first;
+		const RewoundHitAccum &acc = hkv.second;
+		if(acc.totalDamage == 0u)
+			continue;
+		ServerApplyWorldEntityDamage(eid, acc.totalDamage, ev.weaponType, shooter.playerId, nowMs);
+		tempPromotedUntilMs_[eid] = nowMs + 5000u;
+		if(acc.kind == NetEntityKind::AmbientPed){
+			EntityInteractionNotification inter{};
+			inter.entityId = eid;
+			inter.instigatorPlayerId = shooter.playerId;
+			inter.kind = EntityInteractionKind::BulletHit;
+			inter.sourcePos = ev.muzzlePos;
+			inter.impulseDir = ev.aimDir;
+			inter.intensity = static_cast<float>(acc.totalDamage);
+			if(serverEntityInteractionQueue_.size() < 256u)
+				serverEntityInteractionQueue_.push_back(inter);
+		}
+	}
+}
+
 // ===========================================================================
 // NetClientSession
 // ===========================================================================
@@ -2036,11 +2250,15 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			uint8_t flags = 0;
 			if(!r.ReadU8(ev.shooterPlayerId) || !r.ReadU8(ev.weaponType) ||
 			   !r.ReadU8(ev.handIndex) || !r.ReadU8(flags) ||
+			   !r.ReadU16(ev.shotSeq) || !r.ReadU32(ev.clientShotServerTimeMs) ||
+			   !r.ReadU16(ev.spreadSeed) || !r.ReadU8(ev.hitKind) || !r.ReadU16(ev.hitEntityId) ||
 			   !r.ReadF32(ev.muzzlePos.x) || !r.ReadF32(ev.muzzlePos.y) || !r.ReadF32(ev.muzzlePos.z) ||
 			   !r.ReadF32(ev.aimDir.x) || !r.ReadF32(ev.aimDir.y) || !r.ReadF32(ev.aimDir.z) ||
 			   !r.ReadF32(ev.impactPos.x) || !r.ReadF32(ev.impactPos.y) || !r.ReadF32(ev.impactPos.z))
 				return;
 			ev.hasImpact = (flags & 1u) != 0u;
+			if(ev.hitKind > WEAPON_HIT_PLAYER)
+				ev.hitKind = WEAPON_HIT_WORLD;
 			if(pendingWeaponFires_.size() < 128u)
 				pendingWeaponFires_.push_back(ev);
 			break;
@@ -2312,15 +2530,28 @@ bool NetClientSession::SendVrRigSnapshot(const NetVrRigSnapshot &snap)
 
 bool NetClientSession::SendWeaponFire(uint8_t weaponType, uint8_t handIndex,
                                       const Vec3 &muzzlePos, const Vec3 &aimDir,
-                                      const Vec3 &impactPos, bool hasImpact)
+                                      const Vec3 &impactPos, bool hasImpact,
+                                      uint32_t clientShotServerTimeMs,
+                                      uint16_t spreadSeed,
+                                      uint8_t hitKind,
+                                      uint16_t hitEntityId)
 {
 	if(state_ != State::Connected)
 		return false;
-	ByteWriter w(48);
+	const uint16_t seq = ++localShotSeq_;
+	const uint16_t seed = (spreadSeed != 0u)
+		? spreadSeed
+		: static_cast<uint16_t>((seq * 25173u + (clientShotServerTimeMs & 0xFFFFu)) ^ 0x5A3Cu);
+	ByteWriter w(64);
 	w.WriteU8(static_cast<uint8_t>(PacketType::WeaponFireEvent));
 	w.WriteU8(weaponType);
 	w.WriteU8(handIndex == 0u ? 0u : 1u);
 	w.WriteU8(hasImpact ? 1u : 0u);
+	w.WriteU16(seq);
+	w.WriteU32(clientShotServerTimeMs);
+	w.WriteU16(seed);
+	w.WriteU8(hitKind);
+	w.WriteU16(hitEntityId);
 	w.WriteF32(muzzlePos.x);
 	w.WriteF32(muzzlePos.y);
 	w.WriteF32(muzzlePos.z);

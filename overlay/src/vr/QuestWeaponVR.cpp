@@ -2934,6 +2934,46 @@ SetTrackedWeaponRenderMatrix(int hand, int slot, int weaponType,
 	}
 }
 
+bool
+GetTrackedWeaponContactMatrix(int hand, CMatrix *matrix, int *weaponTypeOut)
+{
+	if(!matrix || hand < 0 || hand >= VR_HAND_COUNT || !gPoseValid[hand])
+		return false;
+	const int slot = gHeldSlot[hand];
+	if(slot < 0)
+		return false;
+	const int weaponType = GetVrWeaponTypeForSlot(slot);
+	if(weaponType <= WEAPONTYPE_UNARMED)
+		return false;
+	const uint32 frame = CTimer::GetFrameCounter();
+	if(gWeaponContactSlot[hand] == slot &&
+	   gWeaponContactType[hand] == weaponType &&
+	   frame - gWeaponContactFrame[hand] <= 2U){
+		*matrix = gWeaponContactMatrix[hand];
+		if(weaponTypeOut) *weaponTypeOut = weaponType;
+		return true;
+	}
+	const WeaponCalibration *calibration = GetCalibration(hand, weaponType);
+	if(!calibration)
+		return false;
+	CMatrix built;
+	if(!BuildWeaponModelMatrix(hand, *calibration, &built))
+		return false;
+	if(!VrBodyIK::WeaponOwnershipActive()){
+		CVector pivot, axis;
+		float angle;
+		if(BuildTwoHandRotation(hand, weaponType, &pivot, &axis, &angle)){
+			built.GetRight() = RotateAroundAxis(built.GetRight(), axis, angle);
+			built.GetUp() = RotateAroundAxis(built.GetUp(), axis, angle);
+			built.GetForward() = RotateAroundAxis(built.GetForward(), axis, angle);
+			built.GetPosition() = pivot + RotateAroundAxis(built.GetPosition() - pivot, axis, angle);
+		}
+	}
+	*matrix = built;
+	if(weaponTypeOut) *weaponTypeOut = weaponType;
+	return true;
+}
+
 int GetDroppedWeaponSlot(int hand) { return hand >= 0 && hand < VR_HAND_COUNT ? gDropped[hand].slot : -1; }
 
 bool

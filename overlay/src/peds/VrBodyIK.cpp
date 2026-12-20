@@ -2476,19 +2476,33 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 			const CVector handR(hr.x, hr.y, hr.z);
 			const CVector handF(hf.x, hf.y, hf.z);
 			const CVector handU(hu.x, hu.y, hu.z);
-			const bool holdingWeaponOnRightHand =
-				handIndex == 1 &&
-				(ped->m_pWeaponModel != nil ||
-				 handTarget.propKind == static_cast<uint8_t>(lcvr::net::VrHandPropKind::Weapon));
+			const bool holdingWeaponOnThisHand =
+				(handTarget.propKind == static_cast<uint8_t>(lcvr::net::VrHandPropKind::Weapon)) ||
+				(handIndex == 1 && ped->m_pWeaponModel != nil);
 			CMatrix desiredHand;
-			if(holdingWeaponOnRightHand){
-				// GTA III weapon DFFs attached to PED_HANDR have barrel along RwMatrix::right (+X),
-				// scope/top along RwMatrix::up (+Y), and right side along RwMatrix::at (+Z).
-				// SolveArmMatricesWithAnchor copies GetRight->right, GetUp->up, GetForward->at.
-				desiredHand.GetPosition() = handPos;
-				desiredHand.GetRight() = handF;
-				desiredHand.GetUp() = handU;
-				desiredHand.GetForward() = handR;
+			if(holdingWeaponOnThisHand){
+				// GTA III weapon DFFs on PED_HANDR / PED_HANDL have:
+				//   RwMatrix::right (DFF +X) = barrel forward (+weaponF)
+				//   RwMatrix::at    (DFF +Z) = weapon top/scope (+weaponU)
+				//   RwMatrix::up    (DFF +Y) = Cross(at, right) = Cross(weaponU, weaponF) = -weaponR
+				// SolveArmMatricesWithAnchor copies GetRight->right, GetUp->up, GetForward->at,
+				// and Orthonormalise computes up = Cross(at, right) = -weaponR (det = +1).
+				CVector weaponPos = handPos;
+				CVector weaponR = handR;
+				CVector weaponF = handF;
+				CVector weaponU = handU;
+				if(rig.heldWeapon.valid && rig.heldWeapon.handIndex == static_cast<uint8_t>(handIndex)){
+					VrRemoteBodyIK::Vec3 wr{}, wf{}, wu{};
+					VrRemoteBodyIK::QuatToBasis(rig.heldWeapon.worldRot, wr, wf, wu);
+					weaponPos = CVector(rig.heldWeapon.worldPos.x, rig.heldWeapon.worldPos.y, rig.heldWeapon.worldPos.z);
+					weaponR = CVector(wr.x, wr.y, wr.z);
+					weaponF = CVector(wf.x, wf.y, wf.z);
+					weaponU = CVector(wu.x, wu.y, wu.z);
+				}
+				desiredHand.GetPosition() = weaponPos;
+				desiredHand.GetRight() = weaponF;
+				desiredHand.GetUp() = -weaponR;
+				desiredHand.GetForward() = weaponU;
 			}else{
 				CMatrix rawHand;
 				rawHand.GetPosition() = handPos;
@@ -2500,7 +2514,20 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 			}
 			SolveArmMatricesWithAnchor(cache.arm[handIndex],
 				mats[b.upper], mats[b.forearm], mats[b.hand],
-				handIndex, desiredHand, visualBody, handR, false, false);
+				handIndex, desiredHand, visualBody, handR, false, holdingWeaponOnThisHand);
+			if(handIndex == 0 && ped->m_pFrames[PED_HANDL] != nil && ped->m_pFrames[PED_HANDL]->frame != nil){
+				RwFrame *lhFrame = ped->m_pFrames[PED_HANDL]->frame;
+				RwFrame *lhParent = RwFrameGetParent(lhFrame);
+				if(lhParent != nil){
+					RwMatrix invParent, localHand;
+					rw::Matrix::invert(&invParent, RwFrameGetLTM(lhParent));
+					rw::Matrix::mult(&localHand, &mats[b.hand], &invParent);
+					*RwFrameGetMatrix(lhFrame) = localHand;
+				}else{
+					*RwFrameGetMatrix(lhFrame) = mats[b.hand];
+				}
+				RwFrameUpdateObjects(lhFrame);
+			}
 		}
 #endif
 		return;
@@ -2610,19 +2637,33 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 		const CVector handR(hr.x, hr.y, hr.z);
 		const CVector handF(hf.x, hf.y, hf.z);
 		const CVector handU(hu.x, hu.y, hu.z);
-		const bool holdingWeaponOnRightHand =
-			handIndex == 1 &&
-			(ped->m_pWeaponModel != nil ||
-			 handTarget.propKind == static_cast<uint8_t>(lcvr::net::VrHandPropKind::Weapon));
+		const bool holdingWeaponOnThisHand =
+			(handTarget.propKind == static_cast<uint8_t>(lcvr::net::VrHandPropKind::Weapon)) ||
+			(handIndex == 1 && ped->m_pWeaponModel != nil);
 		CMatrix desiredHand;
-		if(holdingWeaponOnRightHand){
-			// GTA III weapon DFFs attached to PED_HANDR have barrel along RwMatrix::right (+X),
-			// scope/top along RwMatrix::up (+Y), and right side along RwMatrix::at (+Z).
-			// SolveArmMatricesWithAnchor copies GetRight->right, GetUp->up, GetForward->at.
-			desiredHand.GetPosition() = handPos;
-			desiredHand.GetRight() = handF;
-			desiredHand.GetUp() = handU;
-			desiredHand.GetForward() = handR;
+		if(holdingWeaponOnThisHand){
+			// GTA III weapon DFFs on PED_HANDR / PED_HANDL have:
+			//   RwMatrix::right (DFF +X) = barrel forward (+weaponF)
+			//   RwMatrix::at    (DFF +Z) = weapon top/scope (+weaponU)
+			//   RwMatrix::up    (DFF +Y) = Cross(at, right) = Cross(weaponU, weaponF) = -weaponR
+			// SolveArmMatricesWithAnchor copies GetRight->right, GetUp->up, GetForward->at,
+			// and Orthonormalise computes up = Cross(at, right) = -weaponR (det = +1).
+			CVector weaponPos = handPos;
+			CVector weaponR = handR;
+			CVector weaponF = handF;
+			CVector weaponU = handU;
+			if(rig.heldWeapon.valid && rig.heldWeapon.handIndex == static_cast<uint8_t>(handIndex)){
+				VrRemoteBodyIK::Vec3 wr{}, wf{}, wu{};
+				VrRemoteBodyIK::QuatToBasis(rig.heldWeapon.worldRot, wr, wf, wu);
+				weaponPos = CVector(rig.heldWeapon.worldPos.x, rig.heldWeapon.worldPos.y, rig.heldWeapon.worldPos.z);
+				weaponR = CVector(wr.x, wr.y, wr.z);
+				weaponF = CVector(wf.x, wf.y, wf.z);
+				weaponU = CVector(wu.x, wu.y, wu.z);
+			}
+			desiredHand.GetPosition() = weaponPos;
+			desiredHand.GetRight() = weaponF;
+			desiredHand.GetUp() = -weaponR;
+			desiredHand.GetForward() = weaponU;
 		}else{
 			CMatrix rawHand;
 			rawHand.GetPosition() = handPos;
@@ -2633,7 +2674,7 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 			desiredHand = BuildDefaultHandPose(handIndex, rawHand);
 		}
 		if(!SolveArmMatricesWithAnchor(cache.arm[handIndex], upperMat, forearmMat, handMat,
-			handIndex, desiredHand, visualBody, handR, false, false))
+			handIndex, desiredHand, visualBody, handR, false, holdingWeaponOnThisHand))
 			continue;
 
 		RwFrame *upperParent = RwFrameGetParent(upperFrame);

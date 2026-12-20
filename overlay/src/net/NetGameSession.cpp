@@ -96,6 +96,8 @@ struct RemoteAvatarProxy {
 	bool hasFiredLoud = false;
 	int32 lastAnimId = -1;
 	int32 equippedWeaponType = WEAPONTYPE_UNARMED;
+	int32 equippedLeftWeaponType = WEAPONTYPE_UNARMED;
+	RpAtomic *leftWeaponAtomic = nil;
 	NetVrRigSnapshot lastSampled{};
 };
 
@@ -210,6 +212,7 @@ size_t gProcessedSeatEvents = 0;
 uint32_t gLastAppliedEnvSeq = 0;
 bool gTrafficLightPhaseSynced = false;
 uint32_t gLastHostEnvSyncMs = 0;
+uint32_t gLastLocalHitscanFireMs = 0;
 uint32_t gLastPropScanMs = 0;
 std::unordered_set<int32> gReportedBrokenPropRefs;
 std::vector<RecentCarExplosion> gRecentCarExplosions;
@@ -426,24 +429,61 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 		CMatrix handMat;
 		float grip = 0.0f, trigger = 0.0f;
 		if(OculusVR::GetTrackedVisualHandMatrix(handIdx, &handMat, &grip, &trigger)){
-			// Convert tracked visual hand matrix into a proper right-handed (det = +1)
-			// semantic hand basis: Forward (+Y) = VR aim ray, Up (+Z) = thumb/weapon-top axis,
-			// Right (+X) = Cross(Forward, Up). Matches NetSimClient and VrBodyIK::ApplyRemote.
-			CVector aimOrigin, forward;
-			if(!OculusVR::GetTrackedVisualHandAimRay(handIdx, &aimOrigin, &forward))
-				forward = handMat.GetUp();
-			if(forward.MagnitudeSqr() > 1e-6f)
-				forward.Normalise();
-			else
-				forward = CVector(0.0f, 1.0f, 0.0f);
+			// Convert tracked visual hand (or exact calibrated rendered weapon matrix) into a
+			// guaranteed right-handed (det = +1) semantic basis:
+			//   Forward (+Y) = weapon DFF +X (barrel forward, including two-hand & calibration),
+			//   Up      (+Z) = weapon DFF +Z (scope / iron-sights top),
+			//   Right   (+X) = Cross(Forward, Up).
+			const bool holdingWeapon = OculusVR::IsTrackedWeaponHeld(handIdx);
+			const int heldSlot = holdingWeapon ? OculusVR::GetHeldWeaponSlot(handIdx) : -1;
+			const int heldWepType = (heldSlot >= 0)
+				? std::max(0, OculusVR::GetVrWeaponTypeForSlot(heldSlot))
+				: 0;
+
+			CVector samplePos = handMat.GetPosition();
+			CVector forward(0.0f, 1.0f, 0.0f);
 			CVector up = handMat.GetRight() * (handIdx == 1 ? 1.0f : -1.0f);
-			up -= forward * DotProduct(up, forward);
-			if(up.MagnitudeSqr() < 1e-4f)
-				up = CVector(0.0f, 0.0f, 1.0f) - forward * forward.z;
-			if(up.MagnitudeSqr() > 1e-6f)
-				up.Normalise();
-			else
-				up = CVector(0.0f, 0.0f, 1.0f);
+			bool gotWeaponBasis = false;
+			if(holdingWeapon && heldWepType > WEAPONTYPE_UNARMED){
+				CMatrix weapMat;
+				int weapType = 0;
+				if(OculusVR::GetTrackedWeaponContactMatrix(handIdx, &weapMat, &weapType)){
+					CVector wf = weapMat.GetRight();
+					CVector wu = weapMat.GetUp();
+					if(wf.MagnitudeSqr() > 1e-6f && wu.MagnitudeSqr() > 1e-6f){
+						wf.Normalise();
+						wu -= wf * DotProduct(wu, wf);
+						if(wu.MagnitudeSqr() > 1e-4f){
+							wu.Normalise();
+							forward = wf;
+							up = wu;
+							const CVector delta = weapMat.GetPosition() - handMat.GetPosition();
+							if(delta.MagnitudeSqr() <= 0.60f * 0.60f)
+								samplePos = weapMat.GetPosition();
+							gotWeaponBasis = true;
+						}
+					}
+				}
+			}
+			if(!gotWeaponBasis){
+				CVector aimOrigin;
+				bool gotBarrel = false;
+				if(holdingWeapon && heldWepType > WEAPONTYPE_UNARMED)
+					gotBarrel = OculusVR::GetTrackedWeaponAim(handIdx, heldWepType, &aimOrigin, &forward);
+				if(!gotBarrel && !OculusVR::GetTrackedVisualHandAimRay(handIdx, &aimOrigin, &forward))
+					forward = handMat.GetUp();
+				if(forward.MagnitudeSqr() > 1e-6f)
+					forward.Normalise();
+				else
+					forward = CVector(0.0f, 1.0f, 0.0f);
+				up -= forward * DotProduct(up, forward);
+				if(up.MagnitudeSqr() < 1e-4f)
+					up = CVector(0.0f, 0.0f, 1.0f) - forward * forward.z;
+				if(up.MagnitudeSqr() > 1e-6f)
+					up.Normalise();
+				else
+					up = CVector(0.0f, 0.0f, 1.0f);
+			}
 			CVector right = CrossProduct(forward, up);
 			if(right.MagnitudeSqr() > 1e-6f)
 				right.Normalise();
@@ -457,16 +497,15 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			presMat.GetRight() = right;
 			presMat.GetForward() = forward;
 			presMat.GetUp() = up;
-			presMat.GetPosition() = handMat.GetPosition();
+			presMat.GetPosition() = samplePos;
 
-			out.localPos = WorldToBodyLocal(handMat.GetPosition(), pos, yaw);
+			out.localPos = WorldToBodyLocal(samplePos, pos, yaw);
 			out.localRot = VrRemoteBodyIK::MulQuat(invBodyQ, MatrixToQuat(presMat));
 			out.grip = grip;
 			out.trigger = trigger;
-			if(OculusVR::IsTrackedWeaponHeld(handIdx)){
+			if(holdingWeapon){
 				out.propKind = VrHandPropKind::Weapon;
-				const int slot = OculusVR::GetHeldWeaponSlot(handIdx);
-				out.weaponType = static_cast<uint8_t>(std::max(0, OculusVR::GetVrWeaponTypeForSlot(slot)));
+				out.weaponType = static_cast<uint8_t>(heldWepType);
 			}else if(OculusVR::IsImmersiveSteeringHandleGrabbed(handIdx)){
 				out.propKind = VrHandPropKind::SteeringWheel;
 			}else if(OculusVR::IsImmersiveBikeHandleGrabbed(handIdx)){
@@ -478,6 +517,21 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 	};
 	fillHand(0, snap.leftHand);
 	fillHand(1, snap.rightHand);
+	// Populate heldWeaponPose for protocol v9 parity; both leftHand and rightHand already carry
+	// the exact calibrated det=+1 weapon pose for single-hand, left-hand, two-hand, and dual-wield.
+	{
+		const int primaryWeapHand =
+			(snap.rightHand.propKind == VrHandPropKind::Weapon) ? 1 :
+			((snap.leftHand.propKind == VrHandPropKind::Weapon) ? 0 : -1);
+		if(primaryWeapHand >= 0){
+			const NetVrHandPose &srcHand = (primaryWeapHand == 1) ? snap.rightHand : snap.leftHand;
+			snap.heldWeaponPose.valid = true;
+			snap.heldWeaponPose.handIndex = static_cast<uint8_t>(primaryWeapHand);
+			snap.heldWeaponPose.weaponType = static_cast<uint8_t>(std::min<uint8_t>(srcHand.weaponType, 63u));
+			snap.heldWeaponPose.localPos = srcHand.localPos;
+			snap.heldWeaponPose.localRot = srcHand.localRot;
+		}
+	}
 	if(snap.leftHand.propKind != VrHandPropKind::Weapon &&
 	   snap.rightHand.propKind != VrHandPropKind::Weapon){
 		const eWeaponType activeWep = player->GetWeapon()->m_eWeaponType;
@@ -525,6 +579,18 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 	return snap;
 }
 
+void ClearProxyLeftWeapon(CPed *ped, RpAtomic *&leftWeaponAtomic, int32 &equippedLeftWeaponType)
+{
+	if(leftWeaponAtomic != nil){
+		if(ped != nil && ped->GetClump() != nil)
+			RpClumpRemoveAtomic(ped->GetClump(), leftWeaponAtomic);
+		RpAtomicSetFrame(leftWeaponAtomic, nil);
+		RpAtomicDestroy(leftWeaponAtomic);
+		leftWeaponAtomic = nil;
+	}
+	equippedLeftWeaponType = WEAPONTYPE_UNARMED;
+}
+
 void DestroyProxy(RemoteAvatarProxy &proxy)
 {
 	if(proxy.radarBlip != 0){
@@ -532,6 +598,7 @@ void DestroyProxy(RemoteAvatarProxy &proxy)
 		proxy.radarBlip = 0;
 		proxy.radarBlipVisible = false;
 	}
+	ClearProxyLeftWeapon(proxy.ped, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
 	if(proxy.ped != nil){
 		VrBodyIK::UnregisterRemoteRig(proxy.ped);
 		CWorld::Remove(proxy.ped);
@@ -902,46 +969,75 @@ void ApplyAuthoritativePedInteraction(CPed *p, const EntityInteractionNotificati
 	}
 }
 
-void SyncProxyHeldWeapon(CPed *ped, int32 &equippedWeaponType, const NetVrRigSnapshot &rig)
+void SyncProxyHeldWeapon(CPed *ped, int32 &equippedWeaponType,
+                         int32 &equippedLeftWeaponType, RpAtomic *&leftWeaponAtomic,
+                         const NetVrRigSnapshot &rig)
 {
 	if(ped == nil)
 		return;
-	int32 desired = WEAPONTYPE_UNARMED;
+	auto ensureWeaponModelLoaded = [](int32 wepType) -> CBaseModelInfo * {
+		if(wepType <= WEAPONTYPE_UNARMED || wepType >= WEAPONTYPE_TOTAL_INVENTORY_WEAPONS)
+			return nil;
+		CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(static_cast<eWeaponType>(wepType));
+		if(wi == nil || wi->m_nModelId <= 0)
+			return nil;
+		CBaseModelInfo *mi = CModelInfo::GetModelInfo(wi->m_nModelId);
+		if(mi == nil || mi->GetModelType() != MITYPE_SIMPLE)
+			return nil;
+		if(!CStreaming::HasModelLoaded(wi->m_nModelId) || mi->GetRwObject() == nil){
+			CStreaming::RequestModel(wi->m_nModelId, STREAMFLAGS_DONT_REMOVE);
+			CStreaming::LoadAllRequestedModels(false);
+		}
+		if(!CStreaming::HasModelLoaded(wi->m_nModelId) || mi->GetRwObject() == nil)
+			return nil;
+		return mi;
+	};
+
+	// 1. Right hand (PED_HANDR via native CPed weapon model) — ONLY when right hand holds a weapon.
+	int32 desiredRight = WEAPONTYPE_UNARMED;
 	if(rig.rightHand.propKind == VrHandPropKind::Weapon &&
 	   rig.rightHand.weaponType > WEAPONTYPE_UNARMED &&
 	   rig.rightHand.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
-		desired = static_cast<int32>(rig.rightHand.weaponType);
-	}else if(rig.leftHand.propKind == VrHandPropKind::Weapon &&
-	         rig.leftHand.weaponType > WEAPONTYPE_UNARMED &&
-	         rig.leftHand.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
-		desired = static_cast<int32>(rig.leftHand.weaponType);
+		desiredRight = static_cast<int32>(rig.rightHand.weaponType);
 	}
-	if(desired == equippedWeaponType)
-		return;
+	if(desiredRight != equippedWeaponType){
+		if(desiredRight == WEAPONTYPE_UNARMED){
+			ped->RemoveWeaponModel(ped->m_wepModelID);
+			ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
+			equippedWeaponType = WEAPONTYPE_UNARMED;
+		}else if(ensureWeaponModelLoaded(desiredRight) != nil){
+			const eWeaponType wt = static_cast<eWeaponType>(desiredRight);
+			ped->GiveWeapon(wt, 9999);
+			ped->SetCurrentWeapon(wt);
+			equippedWeaponType = desiredRight;
+		}
+	}
 
-	if(desired == WEAPONTYPE_UNARMED){
-		ped->RemoveWeaponModel(ped->m_wepModelID);
-		ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
-		equippedWeaponType = WEAPONTYPE_UNARMED;
-		return;
+	// 2. Left hand (PED_HANDL via managed RpAtomic) — supports left-handed & dual-wield play.
+	int32 desiredLeft = WEAPONTYPE_UNARMED;
+	if(rig.leftHand.propKind == VrHandPropKind::Weapon &&
+	   rig.leftHand.weaponType > WEAPONTYPE_UNARMED &&
+	   rig.leftHand.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
+		desiredLeft = static_cast<int32>(rig.leftHand.weaponType);
 	}
-
-	const eWeaponType wt = static_cast<eWeaponType>(desired);
-	CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(wt);
-	if(wi == nil || wi->m_nModelId <= 0)
-		return;
-	CBaseModelInfo *mi = CModelInfo::GetModelInfo(wi->m_nModelId);
-	if(mi == nil || mi->GetModelType() != MITYPE_SIMPLE)
-		return;
-	if(!CStreaming::HasModelLoaded(wi->m_nModelId) || mi->GetRwObject() == nil){
-		CStreaming::RequestModel(wi->m_nModelId, STREAMFLAGS_DONT_REMOVE);
-		CStreaming::LoadAllRequestedModels(false);
+	if(desiredLeft != equippedLeftWeaponType){
+		ClearProxyLeftWeapon(ped, leftWeaponAtomic, equippedLeftWeaponType);
+		if(desiredLeft != WEAPONTYPE_UNARMED && ped->GetClump() != nil &&
+		   ped->m_pFrames[PED_HANDL] != nil && ped->m_pFrames[PED_HANDL]->frame != nil){
+			if(CBaseModelInfo *mi = ensureWeaponModelLoaded(desiredLeft)){
+				RpAtomic *atomic = (RpAtomic *)(mi->CreateInstance());
+				if(atomic != nil){
+					RwFrame *oldFrame = RpAtomicGetFrame(atomic);
+					RpAtomicSetFrame(atomic, ped->m_pFrames[PED_HANDL]->frame);
+					if(oldFrame != nil)
+						RwFrameDestroy(oldFrame);
+					RpClumpAddAtomic(ped->GetClump(), atomic);
+					leftWeaponAtomic = atomic;
+					equippedLeftWeaponType = desiredLeft;
+				}
+			}
+		}
 	}
-	if(!CStreaming::HasModelLoaded(wi->m_nModelId) || mi->GetRwObject() == nil)
-		return;
-	ped->GiveWeapon(wt, 9999);
-	ped->SetCurrentWeapon(wt);
-	equippedWeaponType = desired;
 }
 
 void PlayRemoteWeaponFireEffects(CPed *shooterPed, const WeaponFireNotification &ev)
@@ -953,61 +1049,114 @@ void PlayRemoteWeaponFireEffects(CPed *shooterPed, const WeaponFireNotification 
 	else
 		dir.Normalise();
 
-	CVector impact = ev.hasImpact
-		? ClampToSafeWorldSectorBounds(ev.impactPos)
-		: ClampToSafeWorldSectorBounds({
-			ev.muzzlePos.x + dir.x * 75.0f,
-			ev.muzzlePos.y + dir.y * 75.0f,
-			ev.muzzlePos.z + dir.z * 75.0f
-		});
-	CVector impactNormal = -dir;
-	bool hitPed = false;
-	if(!ev.hasImpact){
-		CColPoint hit{};
-		CEntity *hitEnt = nil;
-		CEntity *savedIgnore = CWorld::pIgnoreEntity;
-		CWorld::pIgnoreEntity = shooterPed;
-		if(CWorld::ProcessLineOfSight(muzzle, impact, hit, hitEnt,
-			/*buildings=*/true, /*vehicles=*/true, /*peds=*/true,
-			/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false, /*ignoreSome=*/false)){
-			impact = hit.point;
-			impactNormal = hit.normal;
-			hitPed = (hitEnt != nil && hitEnt->IsPed());
-		}
-		CWorld::pIgnoreEntity = savedIgnore;
-	}
-
 	const eWeaponType wt = (ev.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS)
 		? static_cast<eWeaponType>(ev.weaponType)
 		: WEAPONTYPE_COLT45;
-	if(wt != WEAPONTYPE_UNARMED && wt != WEAPONTYPE_BASEBALLBAT &&
-	   wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV && wt != WEAPONTYPE_DETONATOR){
+
+	auto emitShotImpact = [&](const CVector &pt, const CVector &normal, uint8_t hitKind) {
+		if(hitKind == WEAPON_HIT_PED || hitKind == WEAPON_HIT_PLAYER){
+			CParticle::AddParticle(PARTICLE_BLOOD, pt, normal * 0.06f);
+			CParticle::AddParticle(PARTICLE_BLOOD, pt, normal * 0.10f);
+		}else if(hitKind == WEAPON_HIT_VEHICLE){
+			CParticle::AddParticle(PARTICLE_SPARK_SMALL, pt, normal * 0.16f);
+			CParticle::AddParticle(PARTICLE_SPARK_SMALL, pt, normal * 0.10f);
+			CParticle::AddParticle(PARTICLE_GUNSMOKE2, pt, normal * 0.06f, nil, 0.03f);
+		}else{
+			CParticle::AddParticle(PARTICLE_SPARK_SMALL, pt, normal * 0.12f);
+			CParticle::AddParticle(PARTICLE_GUNSMOKE2, pt, normal * 0.06f, nil, 0.03f);
+		}
+	};
+
+	if(wt == WEAPONTYPE_FLAMETHROWER){
+		for(int k = 0; k < 3; ++k){
+			const CVector fp = muzzle + dir * (0.15f + 0.12f * float(k));
+			CParticle::AddParticle(PARTICLE_FLAME, fp, dir * 0.35f, nil, 0.16f);
+		}
+	}else if(wt != WEAPONTYPE_UNARMED && wt != WEAPONTYPE_BASEBALLBAT &&
+	         wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV && wt != WEAPONTYPE_DETONATOR){
 		CPointLights::AddLight(CPointLights::LIGHT_POINT,
-			muzzle, CVector(0.0f, 0.0f, 0.0f), 5.0f,
+			muzzle, CVector(0.0f, 0.0f, 0.0f), wt == WEAPONTYPE_SHOTGUN ? 7.0f : 5.0f,
 			1.0f, 0.8f, 0.0f, CPointLights::FOG_NONE, false);
 
 		CVector flashPos = muzzle;
-		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, 0.08f);
+		const float flashScale = (wt == WEAPONTYPE_SHOTGUN || wt == WEAPONTYPE_SNIPERRIFLE) ? 0.12f : 0.08f;
+		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, flashScale);
 		flashPos += dir * 0.06f;
-		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, 0.05f);
+		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, flashScale * 0.65f);
 		flashPos += dir * 0.05f;
-		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, 0.03f);
-		CParticle::AddParticle(PARTICLE_GUNSMOKE2, muzzle, dir * 0.14f, nil, 0.02f);
+		CParticle::AddParticle(PARTICLE_GUNFLASH_NOANIM, flashPos, CVector(0.0f, 0.0f, 0.0f), nil, flashScale * 0.40f);
+		CParticle::AddParticle(PARTICLE_GUNSMOKE2, muzzle, dir * 0.14f, nil, 0.03f);
 
-		CVector traceStart = muzzle;
-		CVector traceEnd = impact;
-		CBulletTraces::AddTrace(&traceStart, &traceEnd);
-
-		if(hitPed){
-			CParticle::AddParticle(PARTICLE_BLOOD, impact, impactNormal * 0.06f);
-			CParticle::AddParticle(PARTICLE_BLOOD, impact, impactNormal * 0.08f);
+		if(wt == WEAPONTYPE_SHOTGUN){
+			// Emit all 6 deterministic spread pellets matching server-rewind hit validation.
+			for(uint8_t p = 0; p < 6u; ++p){
+				const Vec3 pd = ComputeShotgunPelletDir(ev.aimDir, ev.spreadSeed, p);
+				const CVector pDir(pd.x, pd.y, pd.z);
+				CVector pEnd = ClampToSafeWorldSectorBounds({
+					ev.muzzlePos.x + pd.x * 32.0f,
+					ev.muzzlePos.y + pd.y * 32.0f,
+					ev.muzzlePos.z + pd.z * 32.0f
+				});
+				CVector pNorm = -pDir;
+				uint8_t pHitKind = WEAPON_HIT_WORLD;
+				bool pHit = false;
+				CColPoint hit{};
+				CEntity *hitEnt = nil;
+				CEntity *savedIgnore = CWorld::pIgnoreEntity;
+				CWorld::pIgnoreEntity = shooterPed;
+				if(CWorld::ProcessLineOfSight(muzzle, pEnd, hit, hitEnt,
+					true, true, true, true, true, false, false)){
+					pEnd = hit.point;
+					pNorm = hit.normal;
+					pHit = true;
+					if(hitEnt != nil && hitEnt->IsPed()) pHitKind = WEAPON_HIT_PED;
+					else if(hitEnt != nil && hitEnt->IsVehicle()) pHitKind = WEAPON_HIT_VEHICLE;
+				}
+				CWorld::pIgnoreEntity = savedIgnore;
+				CVector traceStart = muzzle;
+				CBulletTraces::AddTrace(&traceStart, &pEnd);
+				if(pHit)
+					emitShotImpact(pEnd, pNorm, pHitKind);
+				else if(p == 0 && ev.hasImpact)
+					emitShotImpact(ClampToSafeWorldSectorBounds(ev.impactPos), -dir, ev.hitKind);
+			}
 		}else{
-			CParticle::AddParticle(PARTICLE_SPARK_SMALL, impact, impactNormal * 0.12f);
-			CParticle::AddParticle(PARTICLE_GUNSMOKE2, impact, impactNormal * 0.06f, nil, 0.03f);
+			CVector impact = ev.hasImpact
+				? ClampToSafeWorldSectorBounds(ev.impactPos)
+				: ClampToSafeWorldSectorBounds({
+					ev.muzzlePos.x + dir.x * 75.0f,
+					ev.muzzlePos.y + dir.y * 75.0f,
+					ev.muzzlePos.z + dir.z * 75.0f
+				});
+			CVector impactNormal = -dir;
+			uint8_t hitKind = ev.hitKind;
+			if(!ev.hasImpact){
+				CColPoint hit{};
+				CEntity *hitEnt = nil;
+				CEntity *savedIgnore = CWorld::pIgnoreEntity;
+				CWorld::pIgnoreEntity = shooterPed;
+				if(CWorld::ProcessLineOfSight(muzzle, impact, hit, hitEnt,
+					true, true, true, true, true, false, false)){
+					impact = hit.point;
+					impactNormal = hit.normal;
+					if(hitEnt != nil && hitEnt->IsPed()) hitKind = WEAPON_HIT_PED;
+					else if(hitEnt != nil && hitEnt->IsVehicle()) hitKind = WEAPON_HIT_VEHICLE;
+				}
+				CWorld::pIgnoreEntity = savedIgnore;
+			}
+			CVector traceStart = muzzle;
+			CBulletTraces::AddTrace(&traceStart, &impact);
+			emitShotImpact(impact, impactNormal, hitKind);
 		}
 	}
 
 	if(shooterPed != nil && shooterPed->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised()){
+		// Swap only the weapon-type enum across PlayOneShot (never GiveWeapon/AddWeaponModel)
+		// so left-handed shots play the exact gun sound without spawning a ghost weapon on PED_HANDR.
+		CWeapon *activeSlot = shooterPed->GetWeapon();
+		const eWeaponType prevWep = (activeSlot != nil) ? activeSlot->m_eWeaponType : WEAPONTYPE_UNARMED;
+		if(activeSlot != nil && wt > WEAPONTYPE_UNARMED && wt < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS)
+			activeSlot->m_eWeaponType = wt;
 		if(wt == WEAPONTYPE_BASEBALLBAT){
 			DMAudio.PlayOneShot(shooterPed->m_audioEntityId, SOUND_WEAPON_BAT_ATTACK, 0.0f);
 		}else if(wt == WEAPONTYPE_FLAMETHROWER){
@@ -1015,6 +1164,8 @@ void PlayRemoteWeaponFireEffects(CPed *shooterPed, const WeaponFireNotification 
 		}else if(wt != WEAPONTYPE_UNARMED){
 			DMAudio.PlayOneShot(shooterPed->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
 		}
+		if(activeSlot != nil)
+			activeSlot->m_eWeaponType = prevWep;
 	}
 }
 
@@ -3099,12 +3250,21 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					}
 
 					// Detect local weapon/collision damage inflicted by this client before applying remote snapshot.
+					// Hitscan firearms (Colt45..SniperRifle) are validated authoritatively by server rewind on WeaponFireEvent,
+					// so skip duplicate local bullet health-delta forwarding during recent hitscan fire.
+					const bool recentHitscanVeh =
+						(nowMs - gLastLocalHitscanFireMs <= 180u) &&
+						(localWeapon >= WEAPONTYPE_COLT45 && localWeapon <= WEAPONTYPE_SNIPERRIFLE);
 					if(!proxy.destroyed && proxy.lastSyncedHealth > 0.0f){
 						if(veh->GetStatus() == STATUS_WRECKED || veh->bRenderScorched || veh->m_fHealth <= 0.0f){
 							TriggerFullVehicleBlowUp(veh, localPed, nowMs);
-							gClient->SendWorldEntityDamage(ent.entityId,
-								static_cast<uint16_t>(std::clamp(proxy.lastSyncedHealth + 50.0f, 100.0f, 2000.0f)),
-								localWeapon);
+							// Always notify the server on a local vehicle blowup if the server still thinks it's alive
+							// so an exploded car never keeps driving forward from server cruise updates.
+							if(!ent.destroyed){
+								gClient->SendWorldEntityDamage(ent.entityId,
+									static_cast<uint16_t>(std::clamp(proxy.lastSyncedHealth + 50.0f, 100.0f, 2000.0f)),
+									localWeapon);
+							}
 							const CVector vp = veh->GetPosition();
 							gClient->SendWorldEffect(
 								WorldEffectKind::Explosion, static_cast<uint8_t>(EXPLOSION_CAR), 0u,
@@ -3112,9 +3272,11 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							proxy.destroyed = true;
 							proxy.lastSyncedHealth = 0.0f;
 						}else if(veh->m_fHealth + 5.0f < proxy.lastSyncedHealth){
-							const uint16_t delta = static_cast<uint16_t>(
-								std::clamp(proxy.lastSyncedHealth - veh->m_fHealth, 1.0f, 2000.0f));
-							gClient->SendWorldEntityDamage(ent.entityId, delta, localWeapon);
+							if(!recentHitscanVeh){
+								const uint16_t delta = static_cast<uint16_t>(
+									std::clamp(proxy.lastSyncedHealth - veh->m_fHealth, 1.0f, 2000.0f));
+								gClient->SendWorldEntityDamage(ent.entityId, delta, localWeapon);
+							}
 							proxy.lastSyncedHealth = veh->m_fHealth;
 						}
 					}
@@ -3232,6 +3394,11 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					SetEntityKinematicMode(ped, true, proxy.isKinematic);
 
 					// Detect local weapon/melee/car kills & non-lethal hits inflicted by this client before applying remote snapshot.
+					// Hitscan firearms (Colt45..SniperRifle) are validated authoritatively via server-rewind on WeaponFireEvent;
+					// melee, flamethrower, car hits, and explosions forward directly while hitscan still gives instant 0 ms local audio/flinch.
+					const bool recentHitscanPed =
+						(nowMs - gLastLocalHitscanFireMs <= 180u) &&
+						(localWeapon >= WEAPONTYPE_COLT45 && localWeapon <= WEAPONTYPE_SNIPERRIFLE);
 					if(!proxy.destroyed && proxy.lastSyncedHealth > 0.0f){
 						const CVector pedPos = ped->GetPosition();
 						const Vec3 srcPos = (localPed != nil)
@@ -3243,7 +3410,16 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						const Vec3 hitDir{ hdx / hlen, hdy / hlen, 0.0f };
 
 						if(ped->DyingOrDead() || ped->m_fHealth <= 0.0f){
-							gClient->SendWorldEntityDamage(ent.entityId, 200u, localWeapon);
+							// Always notify the server on a local ped kill if the server hasn't marked it dead yet
+							// so Studio and VR clients never desync (dead on client, still running on server).
+							if(!ent.destroyed){
+								gClient->SendWorldEntityDamage(ent.entityId, 200u, localWeapon);
+								if(localWeapon <= WEAPONTYPE_BASEBALLBAT){
+									gClient->SendWeaponFire(localWeapon, 1u, srcPos, hitDir,
+										{ pedPos.x, pedPos.y, pedPos.z }, true,
+										gClient->EstimatedServerTimeMs(nowMs), 0u, WEAPON_HIT_PED, ent.entityId);
+								}
+							}
 							if(ped->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised() && (nowMs - proxy.lastSpeechMs) >= 350u){
 								proxy.lastSpeechMs = nowMs;
 								DMAudio.SetEntityStatus(ped->m_audioEntityId, TRUE);
@@ -3254,11 +3430,18 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						}else if(ped->m_fHealth + 2.0f < proxy.lastSyncedHealth){
 							const uint16_t delta = static_cast<uint16_t>(
 								std::clamp(proxy.lastSyncedHealth - ped->m_fHealth, 1.0f, 255.0f));
-							gClient->SendWorldEntityDamage(ent.entityId, delta, localWeapon);
 							const EntityInteractionKind hitKind = (localWeapon <= WEAPONTYPE_BASEBALLBAT)
 								? EntityInteractionKind::MeleeHit
 								: EntityInteractionKind::BulletHit;
-							gClient->SendEntityInteraction(ent.entityId, hitKind, srcPos, hitDir, static_cast<float>(delta));
+							if(!recentHitscanPed){
+								gClient->SendWorldEntityDamage(ent.entityId, delta, localWeapon);
+								gClient->SendEntityInteraction(ent.entityId, hitKind, srcPos, hitDir, static_cast<float>(delta));
+								if(localWeapon <= WEAPONTYPE_BASEBALLBAT){
+									gClient->SendWeaponFire(localWeapon, 1u, srcPos, hitDir,
+										{ pedPos.x, pedPos.y, pedPos.z }, true,
+										gClient->EstimatedServerTimeMs(nowMs), 0u, WEAPON_HIT_PED, ent.entityId);
+								}
+							}
 							if(ped->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised() && (nowMs - proxy.lastSpeechMs) >= 350u){
 								proxy.lastSpeechMs = nowMs;
 								DMAudio.SetEntityStatus(ped->m_audioEntityId, TRUE);
@@ -3401,8 +3584,14 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 								const float edy = safePedPos.y - lp.y;
 								nearEnteringPlayer = (edx * edx + edy * edy) <= (2.4f * 2.4f);
 							}
-							// Never let a dumped carjack driver or recovering ped block the player from entering a car.
-							ped->bUsesCollision = !(pedDownOrGettingUp || nearEnteringPlayer);
+							// Keep alive kinematic ped proxies in PED_IDLE with collision enabled (except when
+							// blocking a car door the local player is actively entering) so local baseball-bat
+							// knockdowns (SetFall -> PED_FALL) never make the ped immune to gunshots afterwards.
+							if(ped->m_nPedState != PED_IDLE)
+								ped->SetPedState(PED_IDLE);
+							ped->bBulletProof = false;
+							ped->bIsStanding = !pedDownOrGettingUp;
+							ped->bUsesCollision = !nearEnteringPlayer;
 							const bool localHitPredicting =
 								(nowMs < proxy.localHitPredictUntilMs) &&
 								(rps.animState <= static_cast<uint8_t>(NetPedAnimState::SprintFlee));
@@ -4247,6 +4436,7 @@ void Tick()
 		proxy.lastSampled = sampled;
 
 		if(proxy.ped != nil && (proxy.ped->DyingOrDead() || proxy.ped->m_rwObject == nil || proxy.ped->GetClump() == nil)){
+			ClearProxyLeftWeapon(proxy.ped, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
 			VrBodyIK::UnregisterRemoteRig(proxy.ped);
 			if(proxy.radarBlip != 0){
 				CRadar::ClearBlip(proxy.radarBlip);
@@ -4263,6 +4453,8 @@ void Tick()
 			proxy.ped = SpawnRemotePlayerAvatar(sampled.rootPos);
 			proxy.lastAnimId = -1;
 			proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
+			proxy.equippedLeftWeaponType = WEAPONTYPE_UNARMED;
+			proxy.leftWeaponAtomic = nil;
 		}
 
 		if(proxy.ped != nil){
@@ -4291,7 +4483,8 @@ void Tick()
 			else if(bodyMode == NetPlayerBodyAnimMode::Carjacking)
 				explicitAnim = static_cast<uint8_t>(NetPedAnimState::Carjacking);
 
-			SyncProxyHeldWeapon(proxy.ped, proxy.equippedWeaponType, sampled);
+			SyncProxyHeldWeapon(proxy.ped, proxy.equippedWeaponType,
+				proxy.equippedLeftWeaponType, proxy.leftWeaponAtomic, sampled);
 			proxy.ped->m_fHealth = 100.0f;
 			proxy.ped->bRespondsToThreats = false;
 
@@ -4486,12 +4679,25 @@ void OnLocalWeaponFired(int hand, int weaponType,
 		}
 	}
 
-	// Broadcast WeaponFireEvent for every shot so peers & Studio render muzzle flash, tracers, impacts, and 3D gunshot audio.
+	// Broadcast WeaponFireEvent for every shot so server-rewind validates hits against
+	// ambient peds/vehicles and peers & Studio render muzzle flash, tracers, impacts, and 3D gunshot audio.
+	const uint32_t nowShotMs = SessionClockMs();
+	const uint32_t estSrvMs = gClient->EstimatedServerTimeMs(nowShotMs);
+	const uint32_t shotRewindServerMs =
+		(estSrvMs > AmbientPedSnapshotBuffer::kDefaultInterpDelayMs)
+			? (estSrvMs - AmbientPedSnapshotBuffer::kDefaultInterpDelayMs)
+			: estSrvMs;
+	if(weaponType >= WEAPONTYPE_COLT45 && weaponType <= WEAPONTYPE_SNIPERRIFLE)
+		gLastLocalHitscanFireMs = nowShotMs;
+
 	Vec3 impactPos{ origin.x + dir.x * 80.0f, origin.y + dir.y * 80.0f, origin.z + dir.z * 80.0f };
 	bool hasImpact = false;
+	uint8_t hitKind = WEAPON_HIT_WORLD;
+	uint16_t hitEntityId = kInvalidEntityId;
 	if(bestTarget != kInvalidPlayerId){
 		impactPos = VrRemoteBodyIK::AddV(origin, VrRemoteBodyIK::ScaleV(dir, bestAlong));
 		hasImpact = true;
+		hitKind = WEAPON_HIT_PLAYER;
 	}else{
 		CColPoint hit{};
 		CEntity *hitEnt = nil;
@@ -4505,13 +4711,29 @@ void OnLocalWeaponFired(int hand, int weaponType,
 			/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false, /*ignoreSome=*/false)){
 			impactPos = { hit.point.x, hit.point.y, hit.point.z };
 			hasImpact = true;
+			if(hitEnt != nil && hitEnt->IsPed()){
+				hitKind = WEAPON_HIT_PED;
+				const int32 hitRef = CPools::GetPedRef(static_cast<CPed *>(hitEnt));
+				for(const auto &wkv : gWorldEntities){
+					if(wkv.second.kind == NetEntityKind::AmbientPed && wkv.second.poolRef == hitRef){
+						hitEntityId = wkv.first;
+						break;
+					}
+				}
+			}else if(hitEnt != nil && hitEnt->IsVehicle()){
+				hitKind = WEAPON_HIT_VEHICLE;
+				const int32 hitRef = CPools::GetVehicleRef(static_cast<CVehicle *>(hitEnt));
+				if(auto vIt = gVehRefToNetId.find(hitRef); vIt != gVehRefToNetId.end())
+					hitEntityId = vIt->second;
+			}
 		}
 		CWorld::pIgnoreEntity = savedIgnore;
 	}
 	gClient->SendWeaponFire(
 		static_cast<uint8_t>(std::clamp(weaponType, 0, 255)),
 		static_cast<uint8_t>(hand == 0 ? 0 : 1),
-		origin, dir, impactPos, hasImpact);
+		origin, dir, impactPos, hasImpact,
+		shotRewindServerMs, 0u, hitKind, hitEntityId);
 
 	// Synchronize explosive/incendiary projectile launches (RPG, Grenade, Molotov).
 	if(weaponType == WEAPONTYPE_ROCKETLAUNCHER || weaponType == WEAPONTYPE_GRENADE || weaponType == WEAPONTYPE_MOLOTOV){

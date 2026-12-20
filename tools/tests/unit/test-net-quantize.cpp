@@ -72,11 +72,16 @@ void TestWireSizesAndRoundTrip()
 	rig.vehicleThrottleBrake = 0.75f;
 	rig.weaponAimMode = 2;
 	rig.bodyAnim = { 122u, 0.92f, 0.45f, 1.15f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
+	rig.heldWeaponPose.valid = true;
+	rig.heldWeaponPose.handIndex = 1;
+	rig.heldWeaponPose.weaponType = 7; // SniperRifle
+	rig.heldWeaponPose.localPos = { 0.24f, 0.48f, 0.31f };
+	rig.heldWeaponPose.localRot = AxisAngleQuat(0.2f, 0.9f, -0.3f, 0.85f);
 
-	ByteWriter w(64);
+	ByteWriter w(80);
 	rig.Encode(w);
 	assert(w.Size() == kVrRigSnapshotWireBytes);
-	assert(kVrRigSnapshotWireBytes == 60);
+	assert(kVrRigSnapshotWireBytes == 71);
 
 	NetVrRigSnapshot decoded{};
 	ByteReader r(w.Buffer().data(), w.Size());
@@ -102,6 +107,19 @@ void TestWireSizesAndRoundTrip()
 	assert(std::fabs(decoded.bodyAnim.normTime - 0.45f) < 0.01f);
 	assert(std::fabs(decoded.bodyAnim.speed - 1.15f) < 0.02f);
 	assert(decoded.bodyAnim.IsRunning() && decoded.bodyAnim.IsPartial());
+	assert(decoded.heldWeaponPose.valid && decoded.heldWeaponPose.handIndex == 1 && decoded.heldWeaponPose.weaponType == 7);
+	assert(std::fabs(decoded.heldWeaponPose.localPos.x - 0.24f) < 0.001f);
+	assert(std::fabs(decoded.heldWeaponPose.localPos.y - 0.48f) < 0.001f);
+	assert(std::fabs(decoded.heldWeaponPose.localPos.z - 0.31f) < 0.001f);
+	assert(QuatAngularErrorDegrees(decoded.heldWeaponPose.localRot, rig.heldWeaponPose.localRot) < 0.15f);
+
+	// Deterministic shotgun pellet spread: identical seed & index produces identical unit vector within cone.
+	const Vec3 aim{ 0.0f, 1.0f, 0.0f };
+	const Vec3 pel0a = ComputeShotgunPelletDir(aim, 12345u, 2u);
+	const Vec3 pel0b = ComputeShotgunPelletDir(aim, 12345u, 2u);
+	assert(std::fabs(pel0a.x - pel0b.x) < 1e-6f && std::fabs(pel0a.y - pel0b.y) < 1e-6f && std::fabs(pel0a.z - pel0b.z) < 1e-6f);
+	const float pelLen = std::sqrt(pel0a.x * pel0a.x + pel0a.y * pel0a.y + pel0a.z * pel0a.z);
+	assert(std::fabs(pelLen - 1.0f) < 1e-4f && pel0a.y > 0.99f);
 
 	// Vehicle snapshot exact 34-byte size.
 	NetVehicleSnapshot veh{};
