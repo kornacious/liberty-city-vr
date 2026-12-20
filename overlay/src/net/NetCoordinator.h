@@ -96,6 +96,15 @@ struct WeaponFireNotification {
 	bool hasImpact = false;
 };
 
+struct EntityInteractionNotification {
+	uint16_t entityId = kInvalidEntityId;
+	uint8_t instigatorPlayerId = kInvalidPlayerId;
+	EntityInteractionKind kind = EntityInteractionKind::MeleeHit;
+	Vec3 sourcePos{};
+	Vec3 impulseDir{};
+	float intensity = 1.0f;
+};
+
 struct CoordinatorConfig {
 	SessionManifest manifest{};
 	std::string serverName = "Liberty City VR Server";
@@ -160,6 +169,8 @@ public:
 	                               const std::vector<NetVehicleSnapshot> &cars);
 	bool PopServerEntityDamageEvent(WorldEntityDamageEvent &out);
 	bool PopServerWeaponFireEvent(WeaponFireNotification &out);
+	bool PopServerEntityInteractionEvent(EntityInteractionNotification &out);
+	bool IsEntityTemporarilyPromoted(uint16_t entityId, uint32_t nowMs) const;
 
 	// Evaluates a lag-compensated VR hit claim against the rewound 6DoF rig history (<= 250 ms).
 	DamageOutcome EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs);
@@ -235,8 +246,10 @@ private:
 	std::unordered_map<uint16_t, VehicleSnapshotBuffer> vehicleSnapBuffers_;
 	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> ambientPedSnapBuffers_;
 	std::unordered_map<uint16_t, uint32_t> pendingDeadDespawns_;
+	std::unordered_map<uint16_t, uint32_t> tempPromotedUntilMs_;
 	std::deque<WorldEntityDamageEvent> serverEntityDamageQueue_;
 	std::deque<WeaponFireNotification> serverWeaponFireQueue_;
+	std::deque<EntityInteractionNotification> serverEntityInteractionQueue_;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -277,6 +290,9 @@ public:
 	bool ReportLocalWantedLevel(uint8_t stars);
 	bool ReportWaveEnemyKilled(uint16_t entityId);
 	bool SendWorldEntityDamage(uint16_t entityId, uint16_t damageAmount, uint8_t weaponType = 0);
+	bool SendEntityInteraction(uint16_t entityId, EntityInteractionKind kind,
+	                           const Vec3 &sourcePos, const Vec3 &impulseDir,
+	                           float intensity = 1.0f);
 	bool SendPing3d(const Vec3 &worldPos, uint8_t pingKind = 0);
 	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
 	                    const uint8_t *encoded, size_t len);
@@ -311,6 +327,7 @@ public:
 	const std::vector<SeatTransitionEvent> &ReceivedSeatEvents() const { return seatEvents_; }
 	bool PopPendingEjectEvent(SeatTransitionEvent &out);
 	bool PopWorldEntityDamageEvent(WorldEntityDamageEvent &out);
+	bool PopEntityInteractionEvent(EntityInteractionNotification &out);
 	bool PopWeaponFireEvent(WeaponFireNotification &out);
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
@@ -349,6 +366,7 @@ private:
 	std::vector<SeatTransitionEvent> seatEvents_;
 	std::vector<SeatTransitionEvent> pendingEjects_;
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;
+	std::deque<EntityInteractionNotification> pendingEntityInteractions_;
 	std::deque<WeaponFireNotification> pendingWeaponFires_;
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;

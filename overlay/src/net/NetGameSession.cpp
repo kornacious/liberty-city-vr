@@ -104,6 +104,8 @@ struct SyncedWorldEntityProxy {
 	int32 driverLastAnimId = -1;
 	bool isKinematic = false;
 	uint8_t appliedDamageMask = 0;
+	uint32_t localHitPredictUntilMs = 0;
+	uint32_t lastInteractionSentMs = 0;
 };
 
 constexpr int32 kClaudeModelId = 0;
@@ -169,7 +171,13 @@ std::unordered_map<uint16_t, int32> gBridgedHostNetToVehRef;
 std::unordered_map<int32, uint16_t> gBridgedHostVehRefToNet;
 std::unordered_map<uint16_t, int32> gBridgedHostNetToPedRef;
 std::unordered_map<int32, uint16_t> gBridgedHostPedRefToNet;
+std::unordered_map<uint16_t, uint32_t> gBridgedHostPedHitUntilMs;
 uint32_t gLastHostBridgeMs = 0;
+uint32_t gLastHostPromotedBridgeMs = 0;
+uint16_t gOptimisticHijackVehId = kInvalidEntityId;
+uint32_t gOptimisticHijackUntilMs = 0;
+uint32_t gSeatGrantedAtMs = 0;
+size_t gProcessedSeatEvents = 0;
 std::unordered_map<uint8_t, SpeakerSpatialStream> gVoiceStreams;
 int32 gObjectiveRadarBlip = 0;
 Vec3 gLastObjectiveBlipPos{};
@@ -417,7 +425,13 @@ void DestroyAllWorldEntities()
 	gBridgedHostVehRefToNet.clear();
 	gBridgedHostNetToPedRef.clear();
 	gBridgedHostPedRefToNet.clear();
+	gBridgedHostPedHitUntilMs.clear();
 	gLastHostBridgeMs = 0;
+	gLastHostPromotedBridgeMs = 0;
+	gOptimisticHijackVehId = kInvalidEntityId;
+	gOptimisticHijackUntilMs = 0;
+	gSeatGrantedAtMs = 0;
+	gProcessedSeatEvents = 0;
 }
 
 void DestroyAllProxies()
@@ -510,7 +524,7 @@ CPed *SpawnRemotePlayerAvatar(const Vec3 &pos)
 	return ped;
 }
 
-void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, bool alive, bool sprinting, float dtSec, bool inVehicle = false, uint8_t seatIndex = 0, bool lowVehicle = false)
+void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, bool alive, bool sprinting, float dtSec, bool inVehicle = false, uint8_t seatIndex = 0, bool lowVehicle = false, uint8_t explicitAnimState = 0)
 {
 	if(ped == nil)
 		return;
@@ -524,7 +538,8 @@ void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, boo
 
 	AnimationId targetAnim = ANIM_STD_IDLE;
 	AssocGroupId targetGroup = ped->m_animGroup;
-	if(!alive){
+	const NetPedAnimState st = static_cast<NetPedAnimState>(explicitAnimState);
+	if(!alive || st == NetPedAnimState::Dead){
 		// Death animations only exist in ASSOCGRP_STD; using ped->m_animGroup on non-STD peds indexes out of bounds.
 		targetAnim = ANIM_STD_KO_SHOT_FACE;
 		targetGroup = ASSOCGRP_STD;
@@ -533,11 +548,29 @@ void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, boo
 			? (lowVehicle ? ANIM_STD_CAR_SIT_LO : ANIM_STD_CAR_SIT)
 			: (lowVehicle ? ANIM_STD_CAR_SIT_P_LO : ANIM_STD_CAR_SIT_P);
 		targetGroup = ASSOCGRP_STD;
-	}else if(horizSpeed >= 4.4f || (sprinting && horizSpeed >= 2.8f)){
+	}else if(st == NetPedAnimState::HitStagger){
+		targetAnim = ANIM_STD_HIT_FRONT;
+		targetGroup = ASSOCGRP_STD;
+	}else if(st == NetPedAnimState::Knockdown){
+		targetAnim = ANIM_STD_HIT_FLOOR;
+		targetGroup = ASSOCGRP_STD;
+	}else if(st == NetPedAnimState::GetUp){
+		targetAnim = ANIM_STD_GET_UP;
+		targetGroup = ASSOCGRP_STD;
+	}else if(st == NetPedAnimState::DuckCower){
+		targetAnim = ANIM_STD_HANDSCOWER;
+		targetGroup = ASSOCGRP_STD;
+	}else if(st == NetPedAnimState::MeleeAttack){
+		targetAnim = ANIM_STD_PUNCH;
+		targetGroup = ASSOCGRP_STD;
+	}else if(st == NetPedAnimState::GunAimFire){
+		targetAnim = ANIM_STD_WEAPON_HGUN_BODY;
+		targetGroup = ASSOCGRP_STD;
+	}else if(st == NetPedAnimState::SprintFlee || horizSpeed >= 4.4f || (sprinting && horizSpeed >= 2.8f)){
 		targetAnim = ANIM_STD_RUNFAST;
-	}else if(horizSpeed >= 2.2f){
+	}else if(st == NetPedAnimState::Run || horizSpeed >= 2.2f){
 		targetAnim = ANIM_STD_RUN;
-	}else if(horizSpeed >= 0.35f){
+	}else if(st == NetPedAnimState::Walk || horizSpeed >= 0.35f){
 		targetAnim = ANIM_STD_WALK;
 	}
 
@@ -546,6 +579,105 @@ void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, boo
 		lastAnimId = static_cast<int32>(targetAnim);
 	}
 	RpAnimBlendClumpUpdateAnimations(clump, std::clamp(dtSec, 0.001f, 0.05f));
+}
+
+uint8_t ClassifyPedAnimState(CPed *p, bool hitStaggerActive)
+{
+	if(p == nil)
+		return static_cast<uint8_t>(NetPedAnimState::Idle);
+	if(p->DyingOrDead() || p->m_nPedState == PED_DIE || p->m_nPedState == PED_DEAD)
+		return static_cast<uint8_t>(NetPedAnimState::Dead);
+	if(p->m_nPedState == PED_FALL)
+		return static_cast<uint8_t>(NetPedAnimState::Knockdown);
+	if(p->m_nPedState == PED_GETUP)
+		return static_cast<uint8_t>(NetPedAnimState::GetUp);
+	if(hitStaggerActive || p->m_nPedState == PED_STAGGER)
+		return static_cast<uint8_t>(NetPedAnimState::HitStagger);
+	if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIT_FRONT) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIT_BACK) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HITBYGUN_FRONT) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HITBYGUN_BACK) != nil)
+			return static_cast<uint8_t>(NetPedAnimState::HitStagger);
+		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIGHIMPACT_FRONT) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIT_FLOOR) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_FALL_COLLAPSE) != nil)
+			return static_cast<uint8_t>(NetPedAnimState::Knockdown);
+		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GET_UP) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GET_UP_FRONT) != nil)
+			return static_cast<uint8_t>(NetPedAnimState::GetUp);
+		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HANDSCOWER) != nil ||
+		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_DUCK_DOWN) != nil)
+			return static_cast<uint8_t>(NetPedAnimState::DuckCower);
+	}
+	if(p->bIsDucking || p->m_nWaitState == WAITSTATE_PLAYANIM_DUCK ||
+	   p->m_nWaitState == WAITSTATE_PLAYANIM_COWER ||
+	   p->m_nWaitState == WAITSTATE_PLAYANIM_HANDSCOWER)
+		return static_cast<uint8_t>(NetPedAnimState::DuckCower);
+	if(p->m_nPedState == PED_ATTACK || p->m_nPedState == PED_FIGHT)
+		return static_cast<uint8_t>(NetPedAnimState::MeleeAttack);
+	if(p->m_nPedState == PED_AIM_GUN)
+		return static_cast<uint8_t>(NetPedAnimState::GunAimFire);
+	const CVector vel = p->GetMoveSpeed();
+	const float spd = std::hypot(vel.x * 50.0f, vel.y * 50.0f);
+	if(p->m_nPedState == PED_FLEE_POS || p->m_nPedState == PED_FLEE_ENTITY ||
+	   p->m_nMoveState == PEDMOVE_SPRINT || spd >= 4.2f)
+		return static_cast<uint8_t>(NetPedAnimState::SprintFlee);
+	if(p->m_nMoveState == PEDMOVE_RUN || spd >= 2.2f)
+		return static_cast<uint8_t>(NetPedAnimState::Run);
+	if(p->m_nMoveState == PEDMOVE_WALK || spd >= 0.35f)
+		return static_cast<uint8_t>(NetPedAnimState::Walk);
+	return static_cast<uint8_t>(NetPedAnimState::Idle);
+}
+
+void ApplyAuthoritativePedInteraction(CPed *p, const EntityInteractionNotification &ev)
+{
+	if(p == nil || p->DyingOrDead() || p->bInVehicle || p->IsPlayer())
+		return;
+	const CVector pedPos = p->GetPosition();
+	const CVector2D threatPos(ev.sourcePos.x, ev.sourcePos.y);
+	const float awayYaw = std::atan2(-(pedPos.x - ev.sourcePos.x), pedPos.y - ev.sourcePos.y);
+
+	if(ev.kind == EntityInteractionKind::VehicleBump){
+		const float push = std::clamp(ev.intensity * 0.015f, 0.04f, 0.22f);
+		p->m_vecMoveSpeed.x += ev.impulseDir.x * push;
+		p->m_vecMoveSpeed.y += ev.impulseDir.y * push;
+		p->m_vecMoveSpeed.z = std::max(p->m_vecMoveSpeed.z, 0.06f);
+		if(ev.intensity >= 3.2f){
+			p->SetFall(1100, ANIM_STD_HIGHIMPACT_FRONT, 1);
+			p->m_fleeFromPosX = threatPos.x;
+			p->m_fleeFromPosY = threatPos.y;
+			p->m_fleeTimer = CTimer::GetTimeInMilliseconds() + 15000u;
+		}else{
+			if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
+				CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_HIT_FRONT, 8.0f);
+			p->m_fRotationDest = awayYaw;
+			p->SetFlee(threatPos, 15000);
+			p->SetMoveState(PEDMOVE_SPRINT);
+			p->SetMoveAnim();
+		}
+	}else if(ev.kind == EntityInteractionKind::MeleeHit || ev.kind == EntityInteractionKind::BulletHit){
+		if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+			const AnimationId hitAnim = (ev.kind == EntityInteractionKind::BulletHit)
+				? ANIM_STD_HITBYGUN_FRONT
+				: ANIM_STD_HIT_FRONT;
+			CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, hitAnim, 8.0f);
+		}
+		const float push = (ev.kind == EntityInteractionKind::MeleeHit) ? 0.09f : 0.05f;
+		p->m_vecMoveSpeed.x += ev.impulseDir.x * push;
+		p->m_vecMoveSpeed.y += ev.impulseDir.y * push;
+		p->m_fRotationDest = awayYaw;
+		p->SetFlee(threatPos, 15000);
+		p->SetMoveState(PEDMOVE_SPRINT);
+		p->SetMoveAnim();
+	}else if(ev.kind == EntityInteractionKind::GunshotPanic){
+		if(p->m_nPedState != PED_FALL && p->m_nPedState != PED_GETUP){
+			p->m_fRotationDest = awayYaw;
+			p->SetFlee(threatPos, 12000);
+			p->SetMoveState(PEDMOVE_SPRINT);
+			p->SetMoveAnim();
+		}
+	}
 }
 
 void SyncProxyHeldWeapon(CPed *ped, int32 &equippedWeaponType, const NetVrRigSnapshot &rig)
@@ -1566,7 +1698,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 	CVehiclePool *vPool = CPools::GetVehiclePool();
 	CPedPool *pPool = CPools::GetPedPool();
 
-	// 1. Apply incoming damage/kill events from remote clients onto the Host's live GTA III entities.
+	// 1. Apply incoming damage/kill & interaction events from remote clients onto the Host's live GTA III entities.
 	WorldEntityDamageEvent dmgEv{};
 	while(gHostCoordinator->PopServerEntityDamageEvent(dmgEv)){
 		auto pIt = gBridgedHostNetToPedRef.find(dmgEv.entityId);
@@ -1577,6 +1709,28 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 					p->SetDead();
 					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
 						CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 8.0f);
+				}else if(!dmgEv.destroyed && !p->DyingOrDead()){
+					EntityInteractionNotification fallback{};
+					fallback.entityId = dmgEv.entityId;
+					fallback.instigatorPlayerId = dmgEv.attackerPlayerId;
+					fallback.kind = (dmgEv.weaponType <= WEAPONTYPE_BASEBALLBAT)
+						? EntityInteractionKind::MeleeHit
+						: EntityInteractionKind::BulletHit;
+					NetVrRigSnapshot atkRig{};
+					if(gHostCoordinator->GetLatestPlayerRig(dmgEv.attackerPlayerId, atkRig)){
+						fallback.sourcePos = atkRig.rootPos;
+						const CVector pp = p->GetPosition();
+						const float dx = pp.x - atkRig.rootPos.x;
+						const float dy = pp.y - atkRig.rootPos.y;
+						const float len = std::max(0.01f, std::hypot(dx, dy));
+						fallback.impulseDir = { dx / len, dy / len, 0.0f };
+					}else{
+						const CVector pp = p->GetPosition();
+						fallback.sourcePos = { pp.x, pp.y, pp.z };
+						fallback.impulseDir = { 0.0f, 1.0f, 0.0f };
+					}
+					ApplyAuthoritativePedInteraction(p, fallback);
+					gBridgedHostPedHitUntilMs[dmgEv.entityId] = nowMs + 420u;
 				}
 			}
 			continue;
@@ -1588,6 +1742,21 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 				if(dmgEv.destroyed){
 					v->m_fHealth = 0.0f;
 					v->SetStatus(STATUS_WRECKED);
+				}
+			}
+		}
+	}
+
+	EntityInteractionNotification interEv{};
+	while(gHostCoordinator->PopServerEntityInteractionEvent(interEv)){
+		auto pIt = gBridgedHostNetToPedRef.find(interEv.entityId);
+		if(pIt != gBridgedHostNetToPedRef.end() && pPool != nil){
+			if(CPed *p = pPool->GetAt(pIt->second)){
+				ApplyAuthoritativePedInteraction(p, interEv);
+				if(interEv.kind == EntityInteractionKind::MeleeHit ||
+				   interEv.kind == EntityInteractionKind::BulletHit ||
+				   (interEv.kind == EntityInteractionKind::VehicleBump && interEv.intensity < 3.2f)){
+					gBridgedHostPedHitUntilMs[interEv.entityId] = nowMs + 420u;
 				}
 			}
 		}
@@ -1627,8 +1796,49 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			continue;
 		}
 		if(me->ownerPlayerId != kServerWorldOwnerId){
-			// A player claimed the driver seat: hand off seamlessly into gWorldEntities.
-			gWorldEntities[netId] = { netId, NetEntityKind::Vehicle, ref, std::clamp(v->m_fHealth, 0.0f, 1000.0f), false, -1 };
+			// A player claimed the driver seat: eject any AI driver into a live synced fleeing ped,
+			// then hand off seamlessly into gWorldEntities.
+			if(v->pDriver != nil && !v->pDriver->IsPlayer()){
+				CPed *ejected = v->pDriver;
+				v->RemoveDriver();
+				ejected->bInVehicle = false;
+				ejected->m_pMyVehicle = nil;
+				ejected->RemoveInCarAnims();
+				if(ejected->m_pVehicleAnim != nil){
+					ejected->m_pVehicleAnim->blendDelta = -1000.0f;
+					ejected->m_pVehicleAnim = nil;
+				}
+				const CVector vPos = v->GetPosition();
+				CVector exitPos = v->GetMatrix() * CVector(-1.85f, 0.0f, 0.20f);
+				exitPos = ClampToSafeWorldSectorBounds({ exitPos.x, exitPos.y, exitPos.z });
+				float gz = exitPos.z, nz = 1.0f;
+				if(Re3ProbeGround(exitPos.x, exitPos.y, exitPos.z, gz, nz, nullptr) && nz >= 0.55f)
+					exitPos.z = gz + 1.02f;
+				ejected->SetPosition(exitPos);
+				ejected->bUsesCollision = true;
+				ejected->bIsVisible = true;
+				ejected->SetIsStatic(false);
+				CWorld::Remove(ejected);
+				CWorld::Add(ejected);
+				ejected->ClearObjective();
+				ejected->SetIdle();
+				ejected->SetFlee(CVector2D(vPos.x, vPos.y), 15000);
+				ejected->SetMoveState(PEDMOVE_SPRINT);
+				ejected->SetMoveAnim();
+				const int32 ejRef = CPools::GetPedRef(ejected);
+				if(ejRef >= 0 && !gBridgedHostPedRefToNet.count(ejRef)){
+					const uint16_t ejNetId = gHostCoordinator->ServerSpawnWorldEntity(
+						NetEntityKind::AmbientPed,
+						static_cast<uint16_t>(ejected->GetModelIndex()),
+						{ exitPos.x, exitPos.y, exitPos.z },
+						OwnershipTier::PromotedActive);
+					if(ejNetId != kInvalidEntityId){
+						gBridgedHostNetToPedRef[ejNetId] = ejRef;
+						gBridgedHostPedRefToNet[ejRef] = ejNetId;
+					}
+				}
+			}
+			gWorldEntities[netId] = { netId, NetEntityKind::Vehicle, ref, std::clamp(v->m_fHealth, 0.0f, 1000.0f), false, -1, -1, 0, -1, false, ExtractVehicleDamageMask(v), 0, 0 };
 			gVehRefToNetId[ref] = netId;
 			gBridgedHostVehRefToNet.erase(ref);
 			it = gBridgedHostNetToVehRef.erase(it);
@@ -1646,6 +1856,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 
 		if(me == nullptr){
 			gBridgedHostPedRefToNet.erase(ref);
+			gBridgedHostPedHitUntilMs.erase(netId);
 			if(p != nil && !p->IsPlayer() && !p->bInVehicle)
 				CPopulation::RemovePed(p);
 			it = gBridgedHostNetToPedRef.erase(it);
@@ -1653,6 +1864,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 		}
 		if(p == nil || p->IsPlayer() || p->bInVehicle || !IsInsideSafeWorldSectorBounds(p->GetPosition())){
 			gBridgedHostPedRefToNet.erase(ref);
+			gBridgedHostPedHitUntilMs.erase(netId);
 			gHostCoordinator->ServerDespawnWorldEntity(netId);
 			it = gBridgedHostNetToPedRef.erase(it);
 			continue;
@@ -1764,17 +1976,24 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 		}
 	}
 
-	// 5. Stream host world snapshots at 15 Hz (every 66 ms).
-	if(nowMs - gLastHostBridgeMs < 66u)
+	// 5. Stream host world snapshots: 15 Hz (66 ms) baseline + 30 Hz (33 ms) boost for interacted/promoted peds.
+	const bool fullTick = (nowMs - gLastHostBridgeMs >= 66u);
+	const bool promotedTick = !fullTick && (nowMs - gLastHostPromotedBridgeMs >= 33u);
+	if(!fullTick && !promotedTick)
 		return;
-	gLastHostBridgeMs = nowMs;
+	if(fullTick){
+		gLastHostBridgeMs = nowMs;
+		gLastHostPromotedBridgeMs = nowMs;
+	}else{
+		gLastHostPromotedBridgeMs = nowMs;
+	}
 
 	std::vector<NetVehicleSnapshot> carSnaps;
 	std::vector<NetAmbientPedSnapshot> pedSnaps;
 	carSnaps.reserve(gBridgedHostNetToVehRef.size());
 	pedSnaps.reserve(gBridgedHostNetToPedRef.size());
 
-	if(vPool != nil){
+	if(fullTick && vPool != nil){
 		for(const auto &kv : gBridgedHostNetToVehRef){
 			const ManagedNetEntity *me = gHostCoordinator->Ownership().Find(kv.first);
 			CVehicle *v = vPool->GetAt(kv.second);
@@ -1810,8 +2029,14 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			const ManagedNetEntity *me = gHostCoordinator->Ownership().Find(kv.first);
 			CPed *p = pPool->GetAt(kv.second);
 			if(me == nullptr || p == nil) continue;
+			const bool isBoosted = (me->tier == OwnershipTier::PromotedActive) ||
+			                       gHostCoordinator->IsEntityTemporarilyPromoted(kv.first, nowMs);
+			if(!fullTick && !isBoosted)
+				continue;
 			const CVector pos = p->GetPosition();
 			const CVector vel = p->GetMoveSpeed();
+			auto hIt = gBridgedHostPedHitUntilMs.find(kv.first);
+			const bool hitActive = (hIt != gBridgedHostPedHitUntilMs.end() && nowMs < hIt->second);
 			NetAmbientPedSnapshot ps{};
 			ps.entityId = kv.first;
 			ps.leaseEpoch = me->leaseEpoch;
@@ -1819,6 +2044,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			ps.position = { pos.x, pos.y, pos.z };
 			ps.velocity = { vel.x * 50.0f, vel.y * 50.0f, vel.z * 50.0f };
 			ps.headingRad = p->m_fRotationCur;
+			ps.animState = ClassifyPedAnimState(p, hitActive);
 			ps.health = (me->destroyed || p->DyingOrDead())
 				? 0u
 				: static_cast<uint8_t>(std::clamp(p->m_fHealth, 0.0f, 255.0f));
@@ -1844,7 +2070,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 		? static_cast<uint8_t>(std::clamp<int>(static_cast<int>(localPed->GetWeapon()->m_eWeaponType), 0, 255))
 		: 0u;
 
-	// 0. Drain authoritative WorldEntityDamage events from coordinator.
+	// 0. Drain authoritative WorldEntityDamage, EntityInteraction, and SeatTransition events from coordinator.
 	WorldEntityDamageEvent dmgEv{};
 	while(gClient->PopWorldEntityDamageEvent(dmgEv)){
 		auto it = gWorldEntities.find(dmgEv.entityId);
@@ -1872,6 +2098,37 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 		}
 	}
 
+	EntityInteractionNotification cliInterEv{};
+	while(gClient->PopEntityInteractionEvent(cliInterEv)){
+		auto it = gWorldEntities.find(cliInterEv.entityId);
+		if(it != gWorldEntities.end() && it->second.kind == NetEntityKind::AmbientPed &&
+		   it->second.poolRef >= 0 && pPool != nil){
+			if(CPed *p = pPool->GetAt(it->second.poolRef))
+				ApplyAuthoritativePedInteraction(p, cliInterEv);
+		}
+	}
+
+	const auto &seatEvs = gClient->ReceivedSeatEvents();
+	while(gProcessedSeatEvents < seatEvs.size()){
+		const SeatTransitionEvent &sev = seatEvs[gProcessedSeatEvents++];
+		if(sev.claimantPlayerId == gClient->LocalPlayerId()){
+			if(sev.granted && sev.assignedSeat < 4){
+				gSeatGrantedAtMs = nowMs;
+				if(sev.vehicleId == gOptimisticHijackVehId)
+					gOptimisticHijackVehId = kInvalidEntityId;
+			}else if(!sev.granted && sev.vehicleId == gOptimisticHijackVehId){
+				gOptimisticHijackVehId = kInvalidEntityId;
+				if(localPed != nil && localPed->m_pMyVehicle != nil){
+					auto it = gVehRefToNetId.find(CPools::GetVehicleRef(localPed->m_pMyVehicle));
+					if(it != gVehRefToNetId.end() && it->second == sev.vehicleId)
+						DetachLocalPlayerFromVehicle(localPed);
+				}
+			}
+		}
+	}
+	if(gOptimisticHijackVehId != kInvalidEntityId && nowMs >= gOptimisticHijackUntilMs)
+		gOptimisticHijackVehId = kInvalidEntityId;
+
 	// 1. Remove local proxies whose NetEntityId was despawned by the coordinator.
 	auto destroyProxyDriver = [&](SyncedWorldEntityProxy &sp) {
 		if(sp.driverPoolRef >= 0 && pPool != nil){
@@ -1884,6 +2141,46 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 		sp.driverModelId = 0;
 		sp.driverLastAnimId = -1;
 	};
+
+	// 1b. Hook standard button car entry (not just VR door grab) for 0 ms optimistic hijack & clean exit release.
+	if(localPed != nil && !IsLocalPlayerPassenger()){
+		CVehicle *enterVeh = nil;
+		if(localPed->m_pMyVehicle != nil){
+			enterVeh = localPed->m_pMyVehicle;
+		}else if((localPed->EnteringCar() || localPed->m_nPedState == PED_SEEK_CAR ||
+		          localPed->m_nPedState == PED_ENTER_CAR || localPed->m_nPedState == PED_CARJACK ||
+		          localPed->m_nPedState == PED_OPEN_DOOR) &&
+		         localPed->m_pSeekTarget != nil && localPed->m_pSeekTarget->IsVehicle()){
+			enterVeh = static_cast<CVehicle *>(localPed->m_pSeekTarget);
+		}
+		if(enterVeh != nil){
+			const int32 ref = CPools::GetVehicleRef(enterVeh);
+			auto vIt = gVehRefToNetId.find(ref);
+			if(vIt != gVehRefToNetId.end()){
+				const uint16_t netId = vIt->second;
+				const ManagedNetEntity *me = gClient->FindEntity(netId);
+				if(me != nullptr && me->ownerPlayerId != gClient->LocalPlayerId() &&
+				   gClient->LocalVehicleId() != netId && gOptimisticHijackVehId != netId){
+					gOptimisticHijackVehId = netId;
+					gOptimisticHijackUntilMs = nowMs + 750u;
+					gClient->RequestVehicleSeat(netId, 0);
+					auto wIt = gWorldEntities.find(netId);
+					if(wIt != gWorldEntities.end()){
+						SetEntityKinematicMode(enterVeh, false, wIt->second.isKinematic);
+						if(wIt->second.driverPoolRef >= 0)
+							destroyProxyDriver(wIt->second);
+					}
+				}
+			}
+		}else if(gClient->LocalVehicleId() != kInvalidEntityId &&
+		         gClient->LocalVehicleSeat() == 0 &&
+		         (nowMs - gSeatGrantedAtMs >= 450u) &&
+		         !localPed->bInVehicle && !localPed->EnteringCar() &&
+		         localPed->m_nPedState != PED_ENTER_CAR && localPed->m_nPedState != PED_CARJACK &&
+		         localPed->m_nPedState != PED_DRIVING && localPed->m_nPedState != PED_OPEN_DOOR){
+			gClient->RequestLeaveVehicleSeat(gClient->LocalVehicleId());
+		}
+	}
 
 	for(auto it = gWorldEntities.begin(); it != gWorldEntities.end(); ){
 		if(known.find(it->first) == known.end()){
@@ -1928,13 +2225,15 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				veh = SpawnSyncedVehicle(ent.modelId, ent.position, ent.colour1, ent.colour2, ent.extra0, ent.extra1);
 				if(veh != nil){
 					const int32 ref = CPools::GetVehicleRef(veh);
-					gWorldEntities[ent.entityId] = { ent.entityId, NetEntityKind::Vehicle, ref, float(ent.health), ent.destroyed, -1, -1, 0, -1, false, 0 };
+					gWorldEntities[ent.entityId] = { ent.entityId, NetEntityKind::Vehicle, ref, float(ent.health), ent.destroyed, -1, -1, 0, -1, false, 0, 0, 0 };
 					gVehRefToNetId[ref] = ent.entityId;
 				}
 			}
 			if(veh != nil){
 				auto &proxy = gWorldEntities[ent.entityId];
 				if(ent.ownerPlayerId == gClient->LocalPlayerId()){
+					if(gOptimisticHijackVehId == ent.entityId)
+						gOptimisticHijackVehId = kInvalidEntityId;
 					SetEntityKinematicMode(veh, false, proxy.isKinematic);
 					if(proxy.driverPoolRef >= 0)
 						destroyProxyDriver(proxy);
@@ -1967,8 +2266,19 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					else if(sendAmbientTick)
 						ownedCruiseCars.push_back(vs);
 				}else{
-					const bool localPlayerInside = VehicleHasPlayerOccupant(veh);
-					SetEntityKinematicMode(veh, !localPlayerInside, proxy.isKinematic);
+					const bool optimisticHijack = (gOptimisticHijackVehId == ent.entityId && nowMs < gOptimisticHijackUntilMs);
+					const bool localPlayerDriving =
+						optimisticHijack ||
+						(localPed != nil && !IsLocalPlayerPassenger() &&
+						 (veh->pDriver == localPed || localPed->m_pMyVehicle == veh));
+					SetEntityKinematicMode(veh, !localPlayerDriving, proxy.isKinematic);
+
+					if(localPlayerDriving){
+						if(proxy.driverPoolRef >= 0)
+							destroyProxyDriver(proxy);
+						// Optimistic 0 ms hijack control: hold local physics while server lease handoff finishes.
+						continue;
+					}
 
 					// Detect local weapon/collision damage inflicted by this client before applying remote snapshot.
 					if(!proxy.destroyed && proxy.lastSyncedHealth > 0.0f){
@@ -2066,7 +2376,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				}
 				ped = SpawnRemoteProxyPed(spawnPos, ent.modelId ? ent.modelId : MI_MALE01);
 				if(ped != nil){
-					gWorldEntities[ent.entityId] = { ent.entityId, NetEntityKind::AmbientPed, CPools::GetPedRef(ped), float(ent.health), ent.destroyed, -1 };
+					gWorldEntities[ent.entityId] = { ent.entityId, NetEntityKind::AmbientPed, CPools::GetPedRef(ped), float(ent.health), ent.destroyed, -1, -1, 0, -1, false, 0, 0, 0 };
 				}
 			}
 			if(ped != nil){
@@ -2085,6 +2395,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						ps.position = { p.x, p.y, p.z };
 						ps.velocity = { v.x * 50.0f, v.y * 50.0f, v.z * 50.0f };
 						ps.headingRad = ped->m_fRotationCur;
+						ps.animState = ClassifyPedAnimState(ped, false);
 						ps.health = static_cast<uint8_t>(std::clamp(ped->m_fHealth, 0.0f, 255.0f));
 						proxy.lastSyncedHealth = static_cast<float>(ps.health);
 						ownedCruisePeds.push_back(ps);
@@ -2092,8 +2403,17 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				}else{
 					SetEntityKinematicMode(ped, true, proxy.isKinematic);
 
-					// Detect local weapon/melee/car kills inflicted by this client before applying remote snapshot.
+					// Detect local weapon/melee/car kills & non-lethal hits inflicted by this client before applying remote snapshot.
 					if(!proxy.destroyed && proxy.lastSyncedHealth > 0.0f){
+						const CVector pedPos = ped->GetPosition();
+						const Vec3 srcPos = (localPed != nil)
+							? Vec3{ localPed->GetPosition().x, localPed->GetPosition().y, localPed->GetPosition().z }
+							: Vec3{ pedPos.x, pedPos.y, pedPos.z };
+						const float hdx = pedPos.x - srcPos.x;
+						const float hdy = pedPos.y - srcPos.y;
+						const float hlen = std::max(0.01f, std::hypot(hdx, hdy));
+						const Vec3 hitDir{ hdx / hlen, hdy / hlen, 0.0f };
+
 						if(ped->DyingOrDead() || ped->m_fHealth <= 0.0f){
 							gClient->SendWorldEntityDamage(ent.entityId, 200u, localWeapon);
 							proxy.destroyed = true;
@@ -2102,7 +2422,39 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							const uint16_t delta = static_cast<uint16_t>(
 								std::clamp(proxy.lastSyncedHealth - ped->m_fHealth, 1.0f, 255.0f));
 							gClient->SendWorldEntityDamage(ent.entityId, delta, localWeapon);
+							const EntityInteractionKind hitKind = (localWeapon <= WEAPONTYPE_BASEBALLBAT)
+								? EntityInteractionKind::MeleeHit
+								: EntityInteractionKind::BulletHit;
+							gClient->SendEntityInteraction(ent.entityId, hitKind, srcPos, hitDir, static_cast<float>(delta));
+							proxy.lastInteractionSentMs = nowMs;
+							proxy.localHitPredictUntilMs = nowMs + 220u;
 							proxy.lastSyncedHealth = ped->m_fHealth;
+						}
+
+						// Detect local player vehicle nudges/impacts against kinematic remote peds.
+						if(!proxy.destroyed && localPed != nil && localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+						   (nowMs - proxy.lastInteractionSentMs >= 650u)){
+							CVehicle *lveh = localPed->m_pMyVehicle;
+							const CVector vp = lveh->GetPosition();
+							const CVector vv = lveh->GetMoveSpeed();
+							const float carSpeed = std::hypot(vv.x * 50.0f, vv.y * 50.0f);
+							const float dx = pedPos.x - vp.x;
+							const float dy = pedPos.y - vp.y;
+							const float dz = pedPos.z - vp.z;
+							if(carSpeed > 1.4f && (dx * dx + dy * dy <= 2.35f * 2.35f) && std::fabs(dz) < 2.2f){
+								const float dlen = std::max(0.01f, std::hypot(dx, dy));
+								gClient->SendEntityInteraction(
+									ent.entityId, EntityInteractionKind::VehicleBump,
+									{ vp.x, vp.y, vp.z }, { dx / dlen, dy / dlen, 0.0f }, carSpeed);
+								if(carSpeed >= 7.0f){
+									gClient->SendWorldEntityDamage(
+										ent.entityId,
+										static_cast<uint16_t>(std::clamp(carSpeed * 12.0f, 35.0f, 200.0f)),
+										0u);
+								}
+								proxy.lastInteractionSentMs = nowMs;
+								proxy.localHitPredictUntilMs = nowMs + 250u;
+							}
 						}
 					}
 
@@ -2131,7 +2483,11 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							ped->m_fHealth = static_cast<float>(rps.health);
 							proxy.lastSyncedHealth = static_cast<float>(rps.health);
 							const float spd = std::hypot(rps.velocity.x, rps.velocity.y);
-							UpdatePedLocomotionAnim(ped, proxy.lastAnimId, spd, true, spd >= 4.2f, dtSec);
+							const uint8_t effAnim = (nowMs < proxy.localHitPredictUntilMs &&
+							                         rps.animState <= static_cast<uint8_t>(NetPedAnimState::SprintFlee))
+								? static_cast<uint8_t>(NetPedAnimState::HitStagger)
+								: rps.animState;
+							UpdatePedLocomotionAnim(ped, proxy.lastAnimId, spd, true, spd >= 4.2f, dtSec, false, 0, false, effAnim);
 							ped->GetMatrix().UpdateRW();
 							ped->UpdateRwFrame();
 							ped->RemoveAndAdd();
@@ -2511,6 +2867,27 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide)
 	const uint8_t preferredSeat = PreferredSeatForDoorGrab(
 		grabbedRightSide ? VehicleDoorSide::PassengerRight : VehicleDoorSide::DriverLeft);
 	gClient->RequestVehicleSeat(netId, preferredSeat);
+	if(!grabbedRightSide){
+		// 0 ms optimistic hijack: unlock physics and hide static AI driver proxy immediately while lease transfers.
+		const uint32_t nowMs = SessionClockMs();
+		gOptimisticHijackVehId = netId;
+		gOptimisticHijackUntilMs = nowMs + 750u;
+		auto wIt = gWorldEntities.find(netId);
+		if(wIt != gWorldEntities.end()){
+			SetEntityKinematicMode(vehicle, false, wIt->second.isKinematic);
+			if(wIt->second.driverPoolRef >= 0){
+				if(CPedPool *pPool = CPools::GetPedPool()){
+					if(CPed *dp = pPool->GetAt(wIt->second.driverPoolRef)){
+						CWorld::Remove(dp);
+						delete dp;
+					}
+				}
+				wIt->second.driverPoolRef = -1;
+				wIt->second.driverModelId = 0;
+				wIt->second.driverLastAnimId = -1;
+			}
+		}
+	}
 	// Intercept right-side grabs (shotgun passenger) so single-player driver entry doesn't fight it.
 	return grabbedRightSide;
 }
@@ -3119,6 +3496,38 @@ void OnLocalWeaponFired(int hand, int weaponType,
 		static_cast<uint8_t>(std::clamp(weaponType, 0, 255)),
 		static_cast<uint8_t>(hand == 0 ? 0 : 1),
 		origin, dir, impactPos, hasImpact);
+
+	// Alert up to 6 nearby synced ambient peds on loud firearm discharge so they visibly panic and flee.
+	if(weaponType >= WEAPONTYPE_COLT45 && weaponType != WEAPONTYPE_DETONATOR){
+		if(CPedPool *pPool = CPools::GetPedPool()){
+			const uint32_t nowMs = SessionClockMs();
+			int alerted = 0;
+			constexpr float kPanicRadiusSq = 18.0f * 18.0f;
+			for(auto &kv : gWorldEntities){
+				if(alerted >= 6)
+					break;
+				auto &proxy = kv.second;
+				if(proxy.kind != NetEntityKind::AmbientPed || proxy.destroyed || proxy.poolRef < 0)
+					continue;
+				if(nowMs - proxy.lastInteractionSentMs < 1500u)
+					continue;
+				CPed *ped = pPool->GetAt(proxy.poolRef);
+				if(ped == nil || ped->DyingOrDead())
+					continue;
+				const CVector pp = ped->GetPosition();
+				const float dx = pp.x - origin.x;
+				const float dy = pp.y - origin.y;
+				if(dx * dx + dy * dy <= kPanicRadiusSq){
+					const float dlen = std::max(0.01f, std::hypot(dx, dy));
+					gClient->SendEntityInteraction(
+						proxy.entityId, EntityInteractionKind::GunshotPanic,
+						origin, { dx / dlen, dy / dlen, 0.0f }, 1.0f);
+					proxy.lastInteractionSentMs = nowMs;
+					++alerted;
+				}
+			}
+		}
+	}
 
 	if(bestTarget != kInvalidPlayerId){
 		DamageClaim claim{};

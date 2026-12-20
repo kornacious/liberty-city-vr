@@ -142,8 +142,10 @@ void NetCoordinator::Stop()
 	vehicleSnapBuffers_.clear();
 	ambientPedSnapBuffers_.clear();
 	pendingDeadDespawns_.clear();
+	tempPromotedUntilMs_.clear();
 	serverEntityDamageQueue_.clear();
 	serverWeaponFireQueue_.clear();
+	serverEntityInteractionQueue_.clear();
 	if(transport_)
 		transport_->Shutdown();
 }
@@ -271,6 +273,7 @@ void NetCoordinator::Step(uint32_t nowMs)
 				waveEnemyIds_.erase(despawnedId);
 				vehicleSnapBuffers_.erase(despawnedId);
 				ambientPedSnapBuffers_.erase(despawnedId);
+				tempPromotedUntilMs_.erase(despawnedId);
 				ByteWriter ds(8);
 				ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
 				ds.WriteU16(despawnedId);
@@ -751,6 +754,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			if(ent->ownerPlayerId == peer.playerId && ownership_.RemoveEntity(entityId)){
 				vehicleSnapBuffers_.erase(entityId);
 				ambientPedSnapBuffers_.erase(entityId);
+				tempPromotedUntilMs_.erase(entityId);
 				ByteWriter ds(8);
 				ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
 				ds.WriteU16(entityId);
@@ -940,6 +944,63 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		dw.WriteU8(ev.weaponType);
 		dw.WriteU8(ev.destroyed ? 1u : 0u);
 		BroadcastEncrypted(Channel::Events, dw.Buffer());
+		break;
+	}
+	case PacketType::EntityInteractionEvent: {
+		EntityInteractionNotification ev{};
+		uint8_t kindRaw = 0;
+		if(!r.ReadU16(ev.entityId) || !r.ReadU8(kindRaw) ||
+		   !r.ReadF32(ev.sourcePos.x) || !r.ReadF32(ev.sourcePos.y) || !r.ReadF32(ev.sourcePos.z) ||
+		   !r.ReadF32(ev.impulseDir.x) || !r.ReadF32(ev.impulseDir.y) || !r.ReadF32(ev.impulseDir.z) ||
+		   !r.ReadF32(ev.intensity))
+			return;
+		if(kindRaw > static_cast<uint8_t>(EntityInteractionKind::VehicleHijack))
+			return;
+		if(!std::isfinite(ev.sourcePos.x) || !std::isfinite(ev.sourcePos.y) || !std::isfinite(ev.sourcePos.z) ||
+		   !std::isfinite(ev.impulseDir.x) || !std::isfinite(ev.impulseDir.y) || !std::isfinite(ev.impulseDir.z) ||
+		   !std::isfinite(ev.intensity))
+			return;
+		const ManagedNetEntity *ent = ownership_.Find(ev.entityId);
+		if(!ent || ent->destroyed)
+			return;
+
+		ev.instigatorPlayerId = peer.playerId;
+		ev.kind = static_cast<EntityInteractionKind>(kindRaw);
+		ev.sourcePos.x = ClampF(ev.sourcePos.x, -3000.0f, 3000.0f);
+		ev.sourcePos.y = ClampF(ev.sourcePos.y, -3000.0f, 3000.0f);
+		ev.sourcePos.z = ClampF(ev.sourcePos.z, -200.0f, 800.0f);
+		ev.impulseDir = NormalizeDir(ev.impulseDir);
+		ev.intensity = ClampF(ev.intensity, 0.0f, 50.0f);
+
+		// Temporarily promote reacted entities into a 6-second high-rate simulation window.
+		tempPromotedUntilMs_[ev.entityId] = nowMs + 6000u;
+
+		if(serverEntityInteractionQueue_.size() < 128u)
+			serverEntityInteractionQueue_.push_back(ev);
+
+		// Forward to the authoritative player owner if not server-world-owned.
+		if(ent->ownerPlayerId != kServerWorldOwnerId && ent->ownerPlayerId != peer.playerId){
+			auto phIt = playerToPeer_.find(ent->ownerPlayerId);
+			if(phIt != playerToPeer_.end()){
+				auto dstIt = peers_.find(phIt->second);
+				if(dstIt != peers_.end() && dstIt->second &&
+				   dstIt->second->authState == PeerAuthState::Authenticated){
+					ByteWriter iw(40);
+					iw.WriteU8(static_cast<uint8_t>(PacketType::EntityInteractionEvent));
+					iw.WriteU16(ev.entityId);
+					iw.WriteU8(ev.instigatorPlayerId);
+					iw.WriteU8(static_cast<uint8_t>(ev.kind));
+					iw.WriteF32(ev.sourcePos.x);
+					iw.WriteF32(ev.sourcePos.y);
+					iw.WriteF32(ev.sourcePos.z);
+					iw.WriteF32(ev.impulseDir.x);
+					iw.WriteF32(ev.impulseDir.y);
+					iw.WriteF32(ev.impulseDir.z);
+					iw.WriteF32(ev.intensity);
+					SendEncrypted(*dstIt->second, Channel::Events, iw.Buffer());
+				}
+			}
+		}
 		break;
 	}
 	case PacketType::WantedLevelUpdate: {
@@ -1259,6 +1320,7 @@ uint16_t NetCoordinator::ServerSpawnWorldEntity(NetEntityKind kind, uint16_t mod
 bool NetCoordinator::ServerDespawnWorldEntity(uint16_t entityId)
 {
 	pendingDeadDespawns_.erase(entityId);
+	tempPromotedUntilMs_.erase(entityId);
 	waveEnemyIds_.erase(entityId);
 	if(!ownership_.RemoveEntity(entityId))
 		return false;
@@ -1368,6 +1430,21 @@ bool NetCoordinator::PopServerWeaponFireEvent(WeaponFireNotification &out)
 	out = serverWeaponFireQueue_.front();
 	serverWeaponFireQueue_.pop_front();
 	return true;
+}
+
+bool NetCoordinator::PopServerEntityInteractionEvent(EntityInteractionNotification &out)
+{
+	if(serverEntityInteractionQueue_.empty())
+		return false;
+	out = serverEntityInteractionQueue_.front();
+	serverEntityInteractionQueue_.pop_front();
+	return true;
+}
+
+bool NetCoordinator::IsEntityTemporarilyPromoted(uint16_t entityId, uint32_t nowMs) const
+{
+	auto it = tempPromotedUntilMs_.find(entityId);
+	return it != tempPromotedUntilMs_.end() && nowMs < it->second;
 }
 
 bool NetCoordinator::SendEncrypted(PeerSession &peer, Channel ch, const std::vector<uint8_t> &plain)
@@ -1928,6 +2005,21 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				pendingEntityDamages_.push_back(ev);
 			break;
 		}
+		case PacketType::EntityInteractionEvent: {
+			EntityInteractionNotification ev{};
+			uint8_t kindRaw = 0;
+			if(!r.ReadU16(ev.entityId) || !r.ReadU8(ev.instigatorPlayerId) || !r.ReadU8(kindRaw) ||
+			   !r.ReadF32(ev.sourcePos.x) || !r.ReadF32(ev.sourcePos.y) || !r.ReadF32(ev.sourcePos.z) ||
+			   !r.ReadF32(ev.impulseDir.x) || !r.ReadF32(ev.impulseDir.y) || !r.ReadF32(ev.impulseDir.z) ||
+			   !r.ReadF32(ev.intensity))
+				return;
+			if(kindRaw > static_cast<uint8_t>(EntityInteractionKind::VehicleHijack))
+				return;
+			ev.kind = static_cast<EntityInteractionKind>(kindRaw);
+			if(pendingEntityInteractions_.size() < 128u)
+				pendingEntityInteractions_.push_back(ev);
+			break;
+		}
 		default:
 			break;
 		}
@@ -2123,6 +2215,26 @@ bool NetClientSession::SendWorldEntityDamage(uint16_t entityId, uint16_t damageA
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
+bool NetClientSession::SendEntityInteraction(uint16_t entityId, EntityInteractionKind kind,
+                                             const Vec3 &sourcePos, const Vec3 &impulseDir,
+                                             float intensity)
+{
+	if(state_ != State::Connected || entityId == kInvalidEntityId)
+		return false;
+	ByteWriter w(40);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntityInteractionEvent));
+	w.WriteU16(entityId);
+	w.WriteU8(static_cast<uint8_t>(kind));
+	w.WriteF32(sourcePos.x);
+	w.WriteF32(sourcePos.y);
+	w.WriteF32(sourcePos.z);
+	w.WriteF32(impulseDir.x);
+	w.WriteF32(impulseDir.y);
+	w.WriteF32(impulseDir.z);
+	w.WriteF32(intensity);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
 bool NetClientSession::SendPing3d(const Vec3 &worldPos, uint8_t pingKind)
 {
 	if(state_ != State::Connected)
@@ -2209,6 +2321,15 @@ bool NetClientSession::PopWorldEntityDamageEvent(WorldEntityDamageEvent &out)
 		return false;
 	out = pendingEntityDamages_.front();
 	pendingEntityDamages_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopEntityInteractionEvent(EntityInteractionNotification &out)
+{
+	if(pendingEntityInteractions_.empty())
+		return false;
+	out = pendingEntityInteractions_.front();
+	pendingEntityInteractions_.pop_front();
 	return true;
 }
 

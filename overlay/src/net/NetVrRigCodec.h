@@ -340,6 +340,28 @@ struct NetVehicleSnapshot {
 	}
 };
 
+enum class NetPedAnimState : uint8_t {
+	Idle = 0,
+	Walk = 1,
+	Run = 2,
+	SprintFlee = 3,
+	DuckCower = 4,
+	HitStagger = 5,
+	Knockdown = 6,
+	GetUp = 7,
+	MeleeAttack = 8,
+	GunAimFire = 9,
+	Dead = 10
+};
+
+enum class EntityInteractionKind : uint8_t {
+	MeleeHit = 0,
+	BulletHit = 1,
+	GunshotPanic = 2,
+	VehicleBump = 3,
+	VehicleHijack = 4
+};
+
 struct NetAmbientPedSnapshot {
 	uint16_t entityId = kInvalidEntityId;
 	uint16_t leaseEpoch = 0;

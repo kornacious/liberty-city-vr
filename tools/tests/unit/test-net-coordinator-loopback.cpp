@@ -342,7 +342,84 @@ void TestLiveEnetUdpLoopback()
 	assert(lateEnt->colour1 == 42u && lateEnt->colour2 == 77u);
 	assert(lateEnt->extra0 == 1 && lateEnt->extra1 == -1);
 
-	std::printf("  live ENet UDP 127.0.0.1:%u handshake, clock-offset sync, visual parity & Hermite interp PASS\n",
+	// Milestone 2: verify EntityInteractionEvent, temporary promotion, NetPedAnimState replication,
+	// and server-owned vehicle hijack + clean exit release over live ENet UDP.
+	const uint16_t pedId = server.ServerSpawnWorldEntity(
+		NetEntityKind::AmbientPed, 7u, { 12.0f, 20.0f, 15.0f }, OwnershipTier::CruiseOwned);
+	assert(pedId != kInvalidEntityId);
+	for(int i = 0; i < 30 && c1.FindEntity(pedId) == nullptr; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c0.Step(lateLocalMs);
+		c1.Step(lateLocalMs);
+		cLate.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(c1.FindEntity(pedId) != nullptr);
+
+	assert(c1.SendEntityInteraction(pedId, EntityInteractionKind::MeleeHit, { 11.0f, 20.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, 25.0f));
+	bool gotInteraction = false;
+	EntityInteractionNotification rxInter{};
+	for(int i = 0; i < 40 && !gotInteraction; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		if(server.PopServerEntityInteractionEvent(rxInter))
+			gotInteraction = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotInteraction);
+	assert(rxInter.entityId == pedId);
+	assert(rxInter.instigatorPlayerId == c1.LocalPlayerId());
+	assert(rxInter.kind == EntityInteractionKind::MeleeHit);
+	assert(server.IsEntityTemporarilyPromoted(pedId, kServerClockLeadMs + lateLocalMs));
+
+	// Stream NetPedAnimState::HitStagger and confirm cLate receives it via SampleAmbientPedSnapshot.
+	NetAmbientPedSnapshot pedSnap{};
+	pedSnap.entityId = pedId;
+	pedSnap.modelId = 7u;
+	pedSnap.position = { 12.5f, 20.0f, 15.0f };
+	pedSnap.velocity = { 4.5f, 0.0f, 0.0f };
+	pedSnap.headingRad = 1.2f;
+	pedSnap.animState = static_cast<uint8_t>(NetPedAnimState::HitStagger);
+	pedSnap.health = 75u;
+	server.ServerStreamWorldEntities(kServerClockLeadMs + lateLocalMs, { pedSnap }, {});
+	bool gotPedAnim = false;
+	NetAmbientPedSnapshot rxPed{};
+	for(int i = 0; i < 40 && !gotPedAnim; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		cLate.Step(lateLocalMs);
+		if(cLate.SampleAmbientPedSnapshot(pedId, cLate.EstimatedServerTimeMs(lateLocalMs), rxPed))
+			gotPedAnim = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotPedAnim);
+	assert(rxPed.animState == static_cast<uint8_t>(NetPedAnimState::HitStagger));
+
+	// Hijack server-owned carId from c1 -> ownership transfers from kServerWorldOwnerId to c1, then cleanly leaves.
+	assert(c1.RequestVehicleSeat(carId, 0));
+	for(int i = 0; i < 40 && c1.LocalVehicleId() != carId; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		cLate.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(c1.LocalVehicleId() == carId && c1.LocalVehicleSeat() == 0);
+	const ManagedNetEntity *srvCarAfter = server.Ownership().Find(carId);
+	assert(srvCarAfter != nullptr && srvCarAfter->ownerPlayerId == c1.LocalPlayerId());
+
+	assert(c1.RequestLeaveVehicleSeat(carId));
+	for(int i = 0; i < 40 && c1.LocalVehicleId() != kInvalidEntityId; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(c1.LocalVehicleId() == kInvalidEntityId && c1.LocalVehicleSeat() == 7);
+
+	std::printf("  live ENet UDP 127.0.0.1:%u handshake, clock-offset sync, visual parity, carjack & ped reactions PASS\n",
 		static_cast<unsigned>(boundPort));
 }
 
