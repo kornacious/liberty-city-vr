@@ -2472,17 +2472,35 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 
 			VrRemoteBodyIK::Vec3 hr{}, hf{}, hu{};
 			VrRemoteBodyIK::QuatToBasis(handTarget.worldRot, hr, hf, hu);
-			CMatrix rawHand;
-			rawHand.GetPosition() = CVector(handTarget.worldPos.x, handTarget.worldPos.y, handTarget.worldPos.z);
-			rawHand.GetRight() = CVector(hr.x, hr.y, hr.z);
-			rawHand.GetForward() = CVector(hf.x, hf.y, hf.z);
-			rawHand.GetUp() = CVector(hu.x, hu.y, hu.z);
-			OrthonormaliseBasis(rawHand);
-
-			const CMatrix desiredHand = BuildDefaultHandPose(handIndex, rawHand);
+			const CVector handPos(handTarget.worldPos.x, handTarget.worldPos.y, handTarget.worldPos.z);
+			const CVector handR(hr.x, hr.y, hr.z);
+			const CVector handF(hf.x, hf.y, hf.z);
+			const CVector handU(hu.x, hu.y, hu.z);
+			const bool holdingWeaponOnRightHand =
+				handIndex == 1 &&
+				(ped->m_pWeaponModel != nil ||
+				 handTarget.propKind == static_cast<uint8_t>(lcvr::net::VrHandPropKind::Weapon));
+			CMatrix desiredHand;
+			if(holdingWeaponOnRightHand){
+				// GTA III weapon DFFs attached to PED_HANDR have barrel along RwMatrix::right (+X),
+				// scope/top along RwMatrix::up (+Y), and right side along RwMatrix::at (+Z).
+				// SolveArmMatricesWithAnchor copies GetRight->right, GetUp->up, GetForward->at.
+				desiredHand.GetPosition() = handPos;
+				desiredHand.GetRight() = handF;
+				desiredHand.GetUp() = handU;
+				desiredHand.GetForward() = handR;
+			}else{
+				CMatrix rawHand;
+				rawHand.GetPosition() = handPos;
+				rawHand.GetRight() = handR;
+				rawHand.GetForward() = handF;
+				rawHand.GetUp() = handU;
+				OrthonormaliseBasis(rawHand);
+				desiredHand = BuildDefaultHandPose(handIndex, rawHand);
+			}
 			SolveArmMatricesWithAnchor(cache.arm[handIndex],
 				mats[b.upper], mats[b.forearm], mats[b.hand],
-				handIndex, desiredHand, visualBody, rawHand.GetRight(), false, false);
+				handIndex, desiredHand, visualBody, handR, false, false);
 		}
 #endif
 		return;
@@ -2588,16 +2606,34 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 
 		VrRemoteBodyIK::Vec3 hr{}, hf{}, hu{};
 		VrRemoteBodyIK::QuatToBasis(handTarget.worldRot, hr, hf, hu);
-		CMatrix rawHand;
-		rawHand.GetPosition() = CVector(handTarget.worldPos.x, handTarget.worldPos.y, handTarget.worldPos.z);
-		rawHand.GetRight() = CVector(hr.x, hr.y, hr.z);
-		rawHand.GetForward() = CVector(hf.x, hf.y, hf.z);
-		rawHand.GetUp() = CVector(hu.x, hu.y, hu.z);
-		OrthonormaliseBasis(rawHand);
-
-		const CMatrix desiredHand = BuildDefaultHandPose(handIndex, rawHand);
+		const CVector handPos(handTarget.worldPos.x, handTarget.worldPos.y, handTarget.worldPos.z);
+		const CVector handR(hr.x, hr.y, hr.z);
+		const CVector handF(hf.x, hf.y, hf.z);
+		const CVector handU(hu.x, hu.y, hu.z);
+		const bool holdingWeaponOnRightHand =
+			handIndex == 1 &&
+			(ped->m_pWeaponModel != nil ||
+			 handTarget.propKind == static_cast<uint8_t>(lcvr::net::VrHandPropKind::Weapon));
+		CMatrix desiredHand;
+		if(holdingWeaponOnRightHand){
+			// GTA III weapon DFFs attached to PED_HANDR have barrel along RwMatrix::right (+X),
+			// scope/top along RwMatrix::up (+Y), and right side along RwMatrix::at (+Z).
+			// SolveArmMatricesWithAnchor copies GetRight->right, GetUp->up, GetForward->at.
+			desiredHand.GetPosition() = handPos;
+			desiredHand.GetRight() = handF;
+			desiredHand.GetUp() = handU;
+			desiredHand.GetForward() = handR;
+		}else{
+			CMatrix rawHand;
+			rawHand.GetPosition() = handPos;
+			rawHand.GetRight() = handR;
+			rawHand.GetForward() = handF;
+			rawHand.GetUp() = handU;
+			OrthonormaliseBasis(rawHand);
+			desiredHand = BuildDefaultHandPose(handIndex, rawHand);
+		}
 		if(!SolveArmMatricesWithAnchor(cache.arm[handIndex], upperMat, forearmMat, handMat,
-			handIndex, desiredHand, visualBody, rawHand.GetRight(), false, false))
+			handIndex, desiredHand, visualBody, handR, false, false))
 			continue;
 
 		RwFrame *upperParent = RwFrameGetParent(upperFrame);

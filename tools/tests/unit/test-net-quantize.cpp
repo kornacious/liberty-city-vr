@@ -116,7 +116,7 @@ void TestWireSizesAndRoundTrip()
 	ByteWriter vw(48);
 	veh.Encode(vw);
 	assert(vw.Size() == kVehicleSnapshotWireBytes);
-	assert(kVehicleSnapshotWireBytes == 34);
+	assert(kVehicleSnapshotWireBytes == 40);
 
 	NetVehicleSnapshot vehOut{};
 	ByteReader vr(vw.Buffer().data(), vw.Size());
@@ -139,7 +139,7 @@ void TestWireSizesAndRoundTrip()
 	ByteWriter pw(32);
 	ped.Encode(pw);
 	assert(pw.Size() == kAmbientPedSnapshotWireBytes);
-	assert(kAmbientPedSnapshotWireBytes == 20);
+	assert(kAmbientPedSnapshotWireBytes == 27);
 
 	NetAmbientPedSnapshot pedOut{};
 	ByteReader pr(pw.Buffer().data(), pw.Size());

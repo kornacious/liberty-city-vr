@@ -13,8 +13,8 @@
 namespace lcvr::net {
 
 constexpr size_t kVrRigSnapshotWireBytes = 48;
-constexpr size_t kVehicleSnapshotWireBytes = 34;
-constexpr size_t kAmbientPedSnapshotWireBytes = 20;
+constexpr size_t kVehicleSnapshotWireBytes = 40;
+constexpr size_t kAmbientPedSnapshotWireBytes = 27;
 // GTA III CPed::GetPosition().z is pelvis center (~1.02 m above ground); standing eye level is +0.64 m above pelvis (~1.66 m above street).
 constexpr float kStandingPelvisToEyeZ = 0.64f;
 constexpr float kCrouchEyeDropZ = 0.42f;
@@ -45,6 +45,16 @@ enum class VrHandPropKind : uint8_t {
 	DoorHandle = 8,
 	LovePadPda = 9,
 	ThrownProp = 10
+};
+
+enum class NetPlayerBodyAnimMode : uint8_t {
+	NormalVrIk = 0, // Upper body driven by VrBodyIK, lower body by locomotion/seated anim
+	Knockdown = 1,  // Full-body fall/knockdown (VrBodyIK suspended so torso + legs stay attached)
+	GetUp = 2,      // Full-body get-up from floor (VrBodyIK suspended until standing)
+	Dead = 3,       // Full-body death collapse (VrBodyIK suspended)
+	EnteringCar = 4,// Full-body car door open / climb-in animation
+	ExitingCar = 5, // Full-body car door open / climb-out animation
+	Carjacking = 6  // Full-body pull driver out of car animation
 };
 
 struct NetVrHandPose {
@@ -288,9 +298,9 @@ struct NetVehicleSnapshot {
 		w.WriteU16(leaseEpoch);
 		w.WriteU16(modelId);
 		w.WriteU16(tickSeq);
-		w.WriteU16(PackFloatU16(position.x, kWorldMinXY, kWorldMaxXY));
-		w.WriteU16(PackFloatU16(position.y, kWorldMinXY, kWorldMaxXY));
-		w.WriteU16(PackFloatU16(position.z, kWorldMinZ, kWorldMaxZ));
+		w.WriteF32(ClampF(position.x, kWorldMinXY, kWorldMaxXY));
+		w.WriteF32(ClampF(position.y, kWorldMinXY, kWorldMaxXY));
+		w.WriteF32(ClampF(position.z, kWorldMinZ, kWorldMaxZ));
 		w.WriteU32(PackQuatSmallestThree(orientation));
 		w.WriteI16(static_cast<int16_t>(std::lround(ClampF(linearVel.x, -100.0f, 100.0f) * 256.0f)));
 		w.WriteI16(static_cast<int16_t>(std::lround(ClampF(linearVel.y, -100.0f, 100.0f) * 256.0f)));
@@ -309,23 +319,25 @@ struct NetVehicleSnapshot {
 	{
 		if(r.Remaining() < kVehicleSnapshotWireBytes)
 			return false;
-		uint16_t px = 0, py = 0, pz = 0;
+		float px = 0.0f, py = 0.0f, pz = 0.0f;
 		uint32_t q = 0;
 		int16_t lvx = 0, lvy = 0, lvz = 0;
 		int8_t avx = 0, avy = 0, avz = 0, st = 0, th = 0;
 		if(!r.ReadU16(entityId) || !r.ReadU16(leaseEpoch) ||
 		   !r.ReadU16(modelId) || !r.ReadU16(tickSeq) ||
-		   !r.ReadU16(px) || !r.ReadU16(py) || !r.ReadU16(pz) ||
+		   !r.ReadF32(px) || !r.ReadF32(py) || !r.ReadF32(pz) ||
 		   !r.ReadU32(q) ||
 		   !r.ReadI16(lvx) || !r.ReadI16(lvy) || !r.ReadI16(lvz) ||
 		   !r.ReadI8(avx) || !r.ReadI8(avy) || !r.ReadI8(avz) ||
 		   !r.ReadU16(health) || !r.ReadI8(st) || !r.ReadI8(th) ||
 		   !r.ReadU16(flags) || !r.ReadU8(damageMask))
 			return false;
+		if(!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz))
+			return false;
 		position = {
-			UnpackFloatU16(px, kWorldMinXY, kWorldMaxXY),
-			UnpackFloatU16(py, kWorldMinXY, kWorldMaxXY),
-			UnpackFloatU16(pz, kWorldMinZ, kWorldMaxZ)
+			ClampF(px, kWorldMinXY, kWorldMaxXY),
+			ClampF(py, kWorldMinXY, kWorldMaxXY),
+			ClampF(pz, kWorldMinZ, kWorldMaxZ)
 		};
 		orientation = UnpackQuatSmallestThree(q);
 		linearVel = { lvx / 256.0f, lvy / 256.0f, lvz / 256.0f };
@@ -351,7 +363,11 @@ enum class NetPedAnimState : uint8_t {
 	GetUp = 7,
 	MeleeAttack = 8,
 	GunAimFire = 9,
-	Dead = 10
+	Dead = 10,
+	IdleChat = 11,
+	EnteringCar = 12,
+	ExitingCar = 13,
+	Carjacking = 14
 };
 
 enum class EntityInteractionKind : uint8_t {
@@ -360,6 +376,108 @@ enum class EntityInteractionKind : uint8_t {
 	GunshotPanic = 2,
 	VehicleBump = 3,
 	VehicleHijack = 4
+};
+
+struct NetWorldEnvironmentSnapshot {
+	uint8_t gameHour = 12;
+	uint8_t gameMinute = 0;
+	uint16_t msPerGameMinute = 1000;
+	int8_t oldWeather = 0;    // 0=Sunny, 1=Cloudy, 2=Rainy, 3=Foggy
+	int8_t newWeather = 0;
+	int8_t forcedWeather = -1; // -1 = none, 0..3 = forced
+	uint8_t weatherInterpQ = 0; // [0..255] -> [0.0..1.0]
+	uint16_t trafficLightPhaseMs = 0; // CTimer::GetTimeInMilliseconds() % 16384
+	uint32_t serverTimeMs = 0;
+
+	float WeatherInterp() const { return static_cast<float>(weatherInterpQ) / 255.0f; }
+	void SetWeatherInterp(float v)
+	{
+		weatherInterpQ = static_cast<uint8_t>(std::lround(ClampF(v, 0.0f, 1.0f) * 255.0f));
+	}
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteU8(gameHour % 24u);
+		w.WriteU8(gameMinute % 60u);
+		w.WriteU16(msPerGameMinute);
+		w.WriteI8(oldWeather);
+		w.WriteI8(newWeather);
+		w.WriteI8(forcedWeather);
+		w.WriteU8(weatherInterpQ);
+		w.WriteU16(static_cast<uint16_t>(trafficLightPhaseMs & 16383u));
+		w.WriteU32(serverTimeMs);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		if(!r.ReadU8(gameHour) || !r.ReadU8(gameMinute) || !r.ReadU16(msPerGameMinute) ||
+		   !r.ReadI8(oldWeather) || !r.ReadI8(newWeather) || !r.ReadI8(forcedWeather) ||
+		   !r.ReadU8(weatherInterpQ) || !r.ReadU16(trafficLightPhaseMs) || !r.ReadU32(serverTimeMs))
+			return false;
+		gameHour %= 24u;
+		gameMinute %= 60u;
+		oldWeather = static_cast<int8_t>(std::clamp<int>(oldWeather, 0, 3));
+		newWeather = static_cast<int8_t>(std::clamp<int>(newWeather, 0, 3));
+		if(forcedWeather < -1 || forcedWeather > 3) forcedWeather = -1;
+		trafficLightPhaseMs &= 16383u;
+		return true;
+	}
+};
+
+enum class WorldEffectKind : uint8_t {
+	Explosion = 0,       // subType = eExplosionType
+	Fire = 1,            // subType = flame strength * 10
+	ProjectileLaunch = 2,// subType = eWeaponType (Grenade, Molotov, RocketLauncher)
+	PropBreak = 3,       // modelId = destructible street prop model index
+	PedSpeech = 4        // subType = DMAudio SOUND_PED_* ID, modelId = entityId (ped or car)
+};
+
+struct WorldEffectNotification {
+	uint8_t instigatorPlayerId = kInvalidPlayerId;
+	WorldEffectKind kind = WorldEffectKind::Explosion;
+	uint8_t subType = 0;
+	uint16_t modelId = 0;
+	Vec3 position{};
+	Vec3 direction{ 0.0f, 1.0f, 0.0f };
+	float magnitude = 1.0f;
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteU8(instigatorPlayerId);
+		w.WriteU8(static_cast<uint8_t>(kind));
+		w.WriteU8(subType);
+		w.WriteU16(modelId);
+		w.WriteF32(position.x);
+		w.WriteF32(position.y);
+		w.WriteF32(position.z);
+		w.WriteF32(direction.x);
+		w.WriteF32(direction.y);
+		w.WriteF32(direction.z);
+		w.WriteF32(magnitude);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		uint8_t kindRaw = 0;
+		if(!r.ReadU8(instigatorPlayerId) || !r.ReadU8(kindRaw) || !r.ReadU8(subType) ||
+		   !r.ReadU16(modelId) ||
+		   !r.ReadF32(position.x) || !r.ReadF32(position.y) || !r.ReadF32(position.z) ||
+		   !r.ReadF32(direction.x) || !r.ReadF32(direction.y) || !r.ReadF32(direction.z) ||
+		   !r.ReadF32(magnitude))
+			return false;
+		if(kindRaw > static_cast<uint8_t>(WorldEffectKind::PedSpeech))
+			return false;
+		if(!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+		   !std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z) ||
+		   !std::isfinite(magnitude))
+			return false;
+		kind = static_cast<WorldEffectKind>(kindRaw);
+		position.x = ClampF(position.x, -3000.0f, 3000.0f);
+		position.y = ClampF(position.y, -3000.0f, 3000.0f);
+		position.z = ClampF(position.z, -200.0f, 800.0f);
+		magnitude = ClampF(magnitude, 0.0f, 100.0f);
+		return true;
+	}
 };
 
 struct NetAmbientPedSnapshot {
@@ -378,13 +496,16 @@ struct NetAmbientPedSnapshot {
 		w.WriteU16(entityId);
 		w.WriteU16(leaseEpoch);
 		w.WriteU16(modelId);
-		w.WriteU16(PackFloatU16(position.x, kWorldMinXY, kWorldMaxXY));
-		w.WriteU16(PackFloatU16(position.y, kWorldMinXY, kWorldMaxXY));
-		w.WriteU16(PackFloatU16(position.z, kWorldMinZ, kWorldMaxZ));
+		w.WriteF32(ClampF(position.x, kWorldMinXY, kWorldMaxXY));
+		w.WriteF32(ClampF(position.y, kWorldMinXY, kWorldMaxXY));
+		w.WriteF32(ClampF(position.z, kWorldMinZ, kWorldMaxZ));
 		w.WriteI8(PackFloatI8(velocity.x, 20.0f));
 		w.WriteI8(PackFloatI8(velocity.y, 20.0f));
 		w.WriteI8(PackFloatI8(velocity.z, 20.0f));
-		w.WriteU8(PackAngleU8(headingRad));
+		float normAng = std::fmod(headingRad, kTwoPi);
+		if(normAng < 0.0f) normAng += kTwoPi;
+		const uint16_t hq = static_cast<uint16_t>(std::lround((normAng / kTwoPi) * 65535.0f)) & 0xFFFFu;
+		w.WriteU16(hq);
 		w.WriteU8(animState);
 		w.WriteU8(health);
 		w.WriteU16(weaponAndFlags);
@@ -394,26 +515,28 @@ struct NetAmbientPedSnapshot {
 	{
 		if(r.Remaining() < kAmbientPedSnapshotWireBytes)
 			return false;
-		uint16_t px = 0, py = 0, pz = 0;
+		float px = 0.0f, py = 0.0f, pz = 0.0f;
 		int8_t vx = 0, vy = 0, vz = 0;
-		uint8_t hq = 0;
+		uint16_t hq = 0;
 		if(!r.ReadU16(entityId) || !r.ReadU16(leaseEpoch) || !r.ReadU16(modelId) ||
-		   !r.ReadU16(px) || !r.ReadU16(py) || !r.ReadU16(pz) ||
+		   !r.ReadF32(px) || !r.ReadF32(py) || !r.ReadF32(pz) ||
 		   !r.ReadI8(vx) || !r.ReadI8(vy) || !r.ReadI8(vz) ||
-		   !r.ReadU8(hq) || !r.ReadU8(animState) || !r.ReadU8(health) ||
+		   !r.ReadU16(hq) || !r.ReadU8(animState) || !r.ReadU8(health) ||
 		   !r.ReadU16(weaponAndFlags))
 			return false;
+		if(!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz))
+			return false;
 		position = {
-			UnpackFloatU16(px, kWorldMinXY, kWorldMaxXY),
-			UnpackFloatU16(py, kWorldMinXY, kWorldMaxXY),
-			UnpackFloatU16(pz, kWorldMinZ, kWorldMaxZ)
+			ClampF(px, kWorldMinXY, kWorldMaxXY),
+			ClampF(py, kWorldMinXY, kWorldMaxXY),
+			ClampF(pz, kWorldMinZ, kWorldMaxZ)
 		};
 		velocity = {
 			UnpackFloatI8(vx, 20.0f),
 			UnpackFloatI8(vy, 20.0f),
 			UnpackFloatI8(vz, 20.0f)
 		};
-		headingRad = UnpackAngleU8(hq);
+		headingRad = (static_cast<float>(hq) / 65535.0f) * kTwoPi;
 		return true;
 	}
 };
@@ -579,7 +702,7 @@ private:
 class VehicleSnapshotBuffer {
 public:
 	static constexpr size_t kCapacity = 8;
-	static constexpr uint32_t kDefaultInterpDelayMs = 110;
+	static constexpr uint32_t kDefaultInterpDelayMs = 95;
 	static constexpr uint32_t kMaxExtrapolationMs = 140;
 
 	struct Entry {
@@ -748,7 +871,7 @@ private:
 class AmbientPedSnapshotBuffer {
 public:
 	static constexpr size_t kCapacity = 8;
-	static constexpr uint32_t kDefaultInterpDelayMs = 120;
+	static constexpr uint32_t kDefaultInterpDelayMs = 95;
 	static constexpr uint32_t kMaxExtrapolationMs = 140;
 
 	struct Entry {
@@ -858,7 +981,14 @@ public:
 		const float v1Sq = b.snap.velocity.x * b.snap.velocity.x +
 		                   b.snap.velocity.y * b.snap.velocity.y +
 		                   b.snap.velocity.z * b.snap.velocity.z;
-		const bool useHermite = (spanMs <= 450u) && (v0Sq > 0.0025f || v1Sq > 0.0025f || distSq <= 0.0025f);
+		const float velDot = a.snap.velocity.x * b.snap.velocity.x + a.snap.velocity.y * b.snap.velocity.y;
+		const bool combatOrStop =
+			out.animState >= static_cast<uint8_t>(NetPedAnimState::HitStagger) &&
+			out.animState <= static_cast<uint8_t>(NetPedAnimState::Dead);
+		// Use Hermite only during steady directional locomotion; linear interpolation prevents
+		// combat/low-speed overshoot when peds stop, pivot, or throw punches in close quarters.
+		const bool useHermite = !combatOrStop && (spanMs <= 350u) &&
+			(v0Sq >= 1.2f * 1.2f && v1Sq >= 1.2f * 1.2f && velDot > 0.35f);
 		out.position = useHermite
 			? HermiteVec3(a.snap.position, a.snap.velocity, b.snap.position, b.snap.velocity, dtSec, t)
 			: LerpVec3(a.snap.position, b.snap.position, t);

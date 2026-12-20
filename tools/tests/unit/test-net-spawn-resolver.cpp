@@ -203,9 +203,9 @@ void TestAmbientCullPartialLowAndNormalQuotas()
 	QuestTrafficVisibility::SetMultiplayerNoTraffic(false);
 	QuestTrafficVisibility::ClearMultiplayerClusterCaps();
 
-	assert(low1p.perClientVehicles == 8 && low1p.perClientPeds == 13);
-	assert(normal1p.perClientVehicles == 16 && normal1p.perClientPeds == 25);
-	assert(low4pQuest.perClientVehicles == 5 && low4pQuest.perClientPeds == 7);
+	assert(low1p.perClientVehicles == 8 && low1p.perClientPeds == 8);
+	assert(normal1p.perClientVehicles == 16 && normal1p.perClientPeds == 16);
+	assert(low4pQuest.perClientVehicles == 5 && low4pQuest.perClientPeds == 6);
 
 	const ArenaBounds redLight = GetArenaBounds(ArenaMapId::RedLight);
 	const Vec3 spawnPos{ redLight.centerX, redLight.centerY, redLight.streetZ };
@@ -241,40 +241,40 @@ void TestAmbientCullPartialLowAndNormalQuotas()
 	for(int i = 0; i < 16; ++i)
 		cands.push_back({ 140 + i, true, false, { spawnPos.x - (28.0f + i * 6.5f), spawnPos.y - 4.0f, spawnPos.z } });
 
-	// Low density (1p Desktop): 30 total peds -> keep 13 closest valid (handles 40..52), cull 17;
+	// Low density (1p Desktop): 30 total peds -> keep 8 closest valid (handles 40..47), cull 22;
 	// 24 total cars -> keep 8 closest valid (handles 140..147), cull 16.
 	const AmbientCullPlan lowPlan = SelectAmbientEntitiesToCull(
 		TrafficDensityMode::Low, WantedPolicy::Disabled, ArenaMapId::RedLight,
 		spawnPos, HostTier::DesktopPcvr, 1, /*clearSpawnBubble=*/true, cands);
-	assert(lowPlan.pedHandlesToCull.size() == 30u - 13u);
+	assert(lowPlan.pedHandlesToCull.size() == 30u - 8u);
 	assert(lowPlan.vehicleHandlesToCull.size() == 24u - 8u);
 
 	std::unordered_set<int32_t> lowCulledPeds(lowPlan.pedHandlesToCull.begin(), lowPlan.pedHandlesToCull.end());
 	std::unordered_set<int32_t> lowCulledCars(lowPlan.vehicleHandlesToCull.begin(), lowPlan.vehicleHandlesToCull.end());
 	// Bubble (<22 m), cops, out-of-arena, and farthest beyond quota must all be culled:
 	assert(lowCulledPeds.count(0) && lowCulledPeds.count(10) && lowCulledPeds.count(20) && lowCulledPeds.count(30) && lowCulledPeds.count(59));
-	assert(!lowCulledPeds.count(40) && !lowCulledPeds.count(52));
+	assert(!lowCulledPeds.count(40) && !lowCulledPeds.count(47) && lowCulledPeds.count(48));
 	assert(lowCulledCars.count(100) && lowCulledCars.count(110) && lowCulledCars.count(120) && lowCulledCars.count(130) && lowCulledCars.count(155));
 	assert(!lowCulledCars.count(140) && !lowCulledCars.count(147));
 
-	// Low density (4p StandaloneHeadset): trims further to 7 peds and 5 cars.
+	// Low density (4p StandaloneHeadset): trims further to 6 peds and 5 cars.
 	const AmbientCullPlan low4pPlan = SelectAmbientEntitiesToCull(
 		TrafficDensityMode::Low, WantedPolicy::Disabled, ArenaMapId::RedLight,
 		spawnPos, HostTier::StandaloneHeadset, 4, /*clearSpawnBubble=*/true, cands);
-	assert(low4pPlan.pedHandlesToCull.size() == 30u - 7u);
+	assert(low4pPlan.pedHandlesToCull.size() == 30u - 6u);
 	assert(low4pPlan.vehicleHandlesToCull.size() == 24u - 5u);
 
 	// Normal density (1p Desktop): 14 m bubble (0..2, 100..101), cops (20..21, 120..121),
 	// out-of-arena (30..32, 130..131) culled; 16..20 m ring (10..11, 110..111) survives;
-	// surviving pool: 22 peds (<= 25 quota -> 0 extra culled) and 18 cars (> 16 quota -> 2 farthest culled).
+	// surviving pool: 22 peds (> 16 quota -> 6 farthest culled) and 18 cars (> 16 quota -> 2 farthest culled).
 	const AmbientCullPlan normalPlan = SelectAmbientEntitiesToCull(
 		TrafficDensityMode::Normal, WantedPolicy::Disabled, ArenaMapId::RedLight,
 		spawnPos, HostTier::DesktopPcvr, 1, /*clearSpawnBubble=*/true, cands);
-	assert(normalPlan.pedHandlesToCull.size() == 30u - 22u);
+	assert(normalPlan.pedHandlesToCull.size() == 30u - 16u);
 	assert(normalPlan.vehicleHandlesToCull.size() == 24u - 16u);
 	std::unordered_set<int32_t> normalCulledPeds(normalPlan.pedHandlesToCull.begin(), normalPlan.pedHandlesToCull.end());
 	std::unordered_set<int32_t> normalCulledCars(normalPlan.vehicleHandlesToCull.begin(), normalPlan.vehicleHandlesToCull.end());
-	assert(!normalCulledPeds.count(10) && !normalCulledCars.count(110));
+	assert(!normalCulledPeds.count(10) && !normalCulledPeds.count(53) && normalCulledPeds.count(54) && !normalCulledCars.count(110));
 	assert(normalCulledCars.count(154) && normalCulledCars.count(155));
 
 	std::printf("  [PASS] Partial Low/Normal ambient despawn honors spawn bubble, cops, arena bounds, and tier quotas\n");

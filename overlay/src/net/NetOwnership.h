@@ -57,7 +57,7 @@ inline ClusterSpawnQuota ComputeClusterSpawnQuota(HostTier lowestConnectedTier,
 		: static_cast<int>(12.0f * QuestTrafficVisibility::CarMultiplierFromPercent(densityPct) + 0.5f);
 	const int basePeds = densityPct <= 0
 		? 0
-		: static_cast<int>(25.0f * QuestTrafficVisibility::PedMultiplierFromPercent(densityPct) + 0.5f);
+		: static_cast<int>(16.0f * QuestTrafficVisibility::PedMultiplierFromPercent(densityPct) + 0.5f);
 
 	int tierMaxCars = 20;
 	int tierMaxPeds = 30;

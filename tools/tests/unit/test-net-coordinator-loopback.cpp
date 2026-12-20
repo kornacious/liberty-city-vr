@@ -419,7 +419,128 @@ void TestLiveEnetUdpLoopback()
 	}
 	assert(c1.LocalVehicleId() == kInvalidEntityId && c1.LocalVehicleSeat() == 7);
 
-	std::printf("  live ENet UDP 127.0.0.1:%u handshake, clock-offset sync, visual parity, carjack & ped reactions PASS\n",
+	// Milestone 3: verify WorldEnvironmentSync (clock, weather, traffic light phase) + late-join delivery,
+	// and WorldEffectEvent (Explosion & PropBreak) relay without echoing back to the instigator.
+	NetWorldEnvironmentSnapshot env{};
+	env.gameHour = 21;
+	env.gameMinute = 45;
+	env.msPerGameMinute = 1000;
+	env.oldWeather = 2; // Rainy
+	env.newWeather = 3; // Foggy
+	env.forcedWeather = 2;
+	env.SetWeatherInterp(0.5f);
+	env.trafficLightPhaseMs = 9123u;
+	server.ServerUpdateWorldEnvironment(env, kServerClockLeadMs + lateLocalMs);
+
+	for(int i = 0; i < 40 && (!c0.HasWorldEnvironment() || !c1.HasWorldEnvironment()); ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c0.Step(lateLocalMs);
+		c1.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(c0.HasWorldEnvironment() && c1.HasWorldEnvironment());
+	assert(c1.WorldEnvironment().gameHour == 21 && c1.WorldEnvironment().gameMinute == 45);
+	assert(c1.WorldEnvironment().oldWeather == 2 && c1.WorldEnvironment().newWeather == 3);
+	assert(c1.WorldEnvironment().forcedWeather == 2);
+	assert(std::fabs(c1.WorldEnvironment().WeatherInterp() - 0.5f) < 0.02f);
+	assert(c1.WorldEnvironment().trafficLightPhaseMs == 9123u);
+
+	// Fresh client joining after WorldEnvironmentSync must receive the current environment automatically on welcome.
+	NetClientSession cEnvLate(m1, "EnvLateJoiner", CreateEnetUdpTransport(), 0xDD02u);
+	assert(cEnvLate.Connect("127.0.0.1", boundPort));
+	for(int i = 0; i < 120 && !cEnvLate.HasWorldEnvironment(); ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		cEnvLate.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(cEnvLate.GetState() == NetClientSession::State::Connected);
+	assert(cEnvLate.HasWorldEnvironment());
+	assert(cEnvLate.WorldEnvironment().gameHour == 21 && cEnvLate.WorldEnvironment().trafficLightPhaseMs == 9123u);
+
+	// Verify WorldEffectEvent (PropBreak + Explosion) reaches server queue & peer c1, not echoed back to c0.
+	assert(c0.SendWorldEffect(
+		WorldEffectKind::PropBreak, 0u, 1226u /* lamppost */,
+		{ 14.0f, 20.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, 8.5f));
+	bool gotSrvFx = false, gotPeerFx = false;
+	WorldEffectNotification srvFx{}, peerFx{};
+	for(int i = 0; i < 40 && (!gotSrvFx || !gotPeerFx); ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c0.Step(lateLocalMs);
+		c1.Step(lateLocalMs);
+		if(!gotSrvFx && server.PopServerWorldEffectEvent(srvFx)) gotSrvFx = true;
+		if(!gotPeerFx && c1.PopWorldEffectEvent(peerFx)) gotPeerFx = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotSrvFx && gotPeerFx);
+	assert(srvFx.kind == WorldEffectKind::PropBreak && srvFx.modelId == 1226u && srvFx.instigatorPlayerId == c0.LocalPlayerId());
+	assert(peerFx.kind == WorldEffectKind::PropBreak && peerFx.modelId == 1226u && peerFx.instigatorPlayerId == c0.LocalPlayerId());
+	WorldEffectNotification echoFx{};
+	assert(!c0.PopWorldEffectEvent(echoFx));
+
+	// Verify PedSpeech broadcast reaches nearby client c1 (within 65 m), NPC retaliation damage hits c1,
+	// and ServerNpcReclaimVehicle cleanly evicts c1 back to kServerWorldOwnerId with a curb-eject event.
+	WorldEffectNotification pedTalk{};
+	pedTalk.kind = WorldEffectKind::PedSpeech;
+	pedTalk.subType = 119u; // SOUND_PED_CAR_JACKED
+	pedTalk.modelId = pedId;
+	pedTalk.position = { 10.0f, 18.0f, 15.0f };
+	server.ServerBroadcastWorldEffect(pedTalk);
+	bool gotSpeech = false;
+	WorldEffectNotification recvSpeech{};
+	for(int i = 0; i < 40 && !gotSpeech; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		if(c1.PopWorldEffectEvent(recvSpeech) && recvSpeech.kind == WorldEffectKind::PedSpeech)
+			gotSpeech = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotSpeech && recvSpeech.subType == 119u && recvSpeech.modelId == pedId);
+
+	// Re-hijack carId as c1, then have an angry NPC reclaim it -> c1 receives PopPendingEjectEvent.
+	assert(c1.RequestVehicleSeat(carId, 0));
+	for(int i = 0; i < 40 && c1.LocalVehicleId() != carId; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(c1.LocalVehicleId() == carId);
+	assert(server.ServerNpcReclaimVehicle(carId, c1.LocalPlayerId()));
+	bool gotNpcEject = false;
+	SeatTransitionEvent npcEjectEv{};
+	for(int i = 0; i < 40 && !gotNpcEject; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		if(c1.PopPendingEjectEvent(npcEjectEv))
+			gotNpcEject = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(gotNpcEject && npcEjectEv.vehicleId == carId && npcEjectEv.ejectedPlayerId == c1.LocalPlayerId());
+	assert(c1.LocalVehicleId() == kInvalidEntityId && c1.LocalVehicleSeat() == 7);
+	const ManagedNetEntity *reclaimed = server.Ownership().Find(carId);
+	assert(reclaimed != nullptr && reclaimed->ownerPlayerId == kServerWorldOwnerId &&
+	       reclaimed->seatOccupants[0] == kInvalidPlayerId);
+
+	// Verify ServerApplyNpcDamageToPlayer delivers DamageAppliedEvent from kServerWorldOwnerId.
+	const size_t prevDmgCount = c1.ReceivedDamageEvents().size();
+	assert(server.ServerApplyNpcDamageToPlayer(c1.LocalPlayerId(), 12u, kServerClockLeadMs + lateLocalMs));
+	for(int i = 0; i < 40 && c1.ReceivedDamageEvents().size() == prevDmgCount; ++i){
+		lateLocalMs += 5u;
+		server.Step(kServerClockLeadMs + lateLocalMs);
+		c1.Step(lateLocalMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(c1.ReceivedDamageEvents().size() > prevDmgCount);
+	const DamageOutcome &npcDmg = c1.ReceivedDamageEvents().back();
+	assert(npcDmg.shooterId == kServerWorldOwnerId && npcDmg.targetId == c1.LocalPlayerId() &&
+	       npcDmg.damageApplied == 12u && !npcDmg.killed);
+
+	std::printf("  live ENet UDP 127.0.0.1:%u Milestones 1+2+3 + PedSpeech/NPC-Retaliation PASS\n",
 		static_cast<unsigned>(boundPort));
 }
 

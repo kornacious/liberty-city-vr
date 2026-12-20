@@ -164,6 +164,8 @@ public:
 	                                uint8_t colour1 = 0xFFu, uint8_t colour2 = 0xFFu,
 	                                int8_t extra0 = -2, int8_t extra1 = -2);
 	bool ServerDespawnWorldEntity(uint16_t entityId);
+	bool ServerApplyWorldEntityDamage(uint16_t entityId, uint16_t damageAmount, uint8_t weaponType,
+	                                  uint8_t attackerPlayerId, uint32_t nowMs);
 	void ServerStreamWorldEntities(uint32_t nowMs,
 	                               const std::vector<NetAmbientPedSnapshot> &peds,
 	                               const std::vector<NetVehicleSnapshot> &cars);
@@ -171,6 +173,15 @@ public:
 	bool PopServerWeaponFireEvent(WeaponFireNotification &out);
 	bool PopServerEntityInteractionEvent(EntityInteractionNotification &out);
 	bool IsEntityTemporarilyPromoted(uint16_t entityId, uint32_t nowMs) const;
+
+	// Shared world environment (clock, weather, traffic lights) & destructible/world effects.
+	void ServerUpdateWorldEnvironment(const NetWorldEnvironmentSnapshot &env, uint32_t nowMs);
+	bool HasWorldEnvironment() const { return hasWorldEnv_; }
+	const NetWorldEnvironmentSnapshot &CurrentWorldEnvironment() const { return worldEnv_; }
+	void ServerBroadcastWorldEffect(const WorldEffectNotification &ev);
+	bool PopServerWorldEffectEvent(WorldEffectNotification &out);
+	bool ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_t damageAmount, uint32_t nowMs);
+	bool ServerNpcReclaimVehicle(uint16_t vehicleId, uint8_t driverPlayerId);
 
 	// Evaluates a lag-compensated VR hit claim against the rewound 6DoF rig history (<= 250 ms).
 	DamageOutcome EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs);
@@ -250,6 +261,9 @@ private:
 	std::deque<WorldEntityDamageEvent> serverEntityDamageQueue_;
 	std::deque<WeaponFireNotification> serverWeaponFireQueue_;
 	std::deque<EntityInteractionNotification> serverEntityInteractionQueue_;
+	std::deque<WorldEffectNotification> serverWorldEffectQueue_;
+	NetWorldEnvironmentSnapshot worldEnv_{};
+	bool hasWorldEnv_ = false;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -293,6 +307,8 @@ public:
 	bool SendEntityInteraction(uint16_t entityId, EntityInteractionKind kind,
 	                           const Vec3 &sourcePos, const Vec3 &impulseDir,
 	                           float intensity = 1.0f);
+	bool SendWorldEffect(WorldEffectKind kind, uint8_t subType, uint16_t modelId,
+	                     const Vec3 &position, const Vec3 &direction, float magnitude = 1.0f);
 	bool SendPing3d(const Vec3 &worldPos, uint8_t pingKind = 0);
 	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
 	                    const uint8_t *encoded, size_t len);
@@ -329,6 +345,10 @@ public:
 	bool PopWorldEntityDamageEvent(WorldEntityDamageEvent &out);
 	bool PopEntityInteractionEvent(EntityInteractionNotification &out);
 	bool PopWeaponFireEvent(WeaponFireNotification &out);
+	bool PopWorldEffectEvent(WorldEffectNotification &out);
+	bool HasWorldEnvironment() const { return hasWorldEnv_; }
+	uint32_t WorldEnvironmentSeq() const { return worldEnvSeq_; }
+	const NetWorldEnvironmentSnapshot &WorldEnvironment() const { return worldEnv_; }
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
 	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
@@ -368,6 +388,10 @@ private:
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;
 	std::deque<EntityInteractionNotification> pendingEntityInteractions_;
 	std::deque<WeaponFireNotification> pendingWeaponFires_;
+	std::deque<WorldEffectNotification> pendingWorldEffects_;
+	NetWorldEnvironmentSnapshot worldEnv_{};
+	bool hasWorldEnv_ = false;
+	uint32_t worldEnvSeq_ = 0;
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
 	std::vector<DamageOutcome> damageEvents_;
