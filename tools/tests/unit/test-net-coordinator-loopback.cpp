@@ -374,7 +374,7 @@ void TestLiveEnetUdpLoopback()
 	assert(rxInter.kind == EntityInteractionKind::MeleeHit);
 	assert(server.IsEntityTemporarilyPromoted(pedId, kServerClockLeadMs + lateLocalMs));
 
-	// Stream NetPedAnimState::HitStagger and confirm cLate receives it via SampleAmbientPedSnapshot.
+	// Stream NetPedAnimState::HitStagger + live anim stack and confirm cLate receives it via SampleAmbientPedSnapshot.
 	NetAmbientPedSnapshot pedSnap{};
 	pedSnap.entityId = pedId;
 	pedSnap.modelId = 7u;
@@ -383,6 +383,10 @@ void TestLiveEnetUdpLoopback()
 	pedSnap.headingRad = 1.2f;
 	pedSnap.animState = static_cast<uint8_t>(NetPedAnimState::HitStagger);
 	pedSnap.health = 75u;
+	pedSnap.animGroup = 8u; // ASSOCGRP_GANG1
+	pedSnap.animLayerCount = 2u;
+	pedSnap.animLayers[0] = { 39u, 0.95f, 0.30f, 1.0f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
+	pedSnap.animLayers[1] = { 1u,  0.65f, 0.50f, 1.15f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_REPEAT };
 	server.ServerStreamWorldEntities(kServerClockLeadMs + lateLocalMs, { pedSnap }, {});
 	bool gotPedAnim = false;
 	NetAmbientPedSnapshot rxPed{};
@@ -396,6 +400,9 @@ void TestLiveEnetUdpLoopback()
 	}
 	assert(gotPedAnim);
 	assert(rxPed.animState == static_cast<uint8_t>(NetPedAnimState::HitStagger));
+	assert(rxPed.animGroup == 8u && rxPed.animLayerCount == 2u);
+	assert(rxPed.animLayers[0].animId == 39u && rxPed.animLayers[0].IsPartial());
+	assert(rxPed.animLayers[1].animId == 1u && rxPed.animLayers[1].IsRepeating());
 
 	// Hijack server-owned carId from c1 -> ownership transfers from kServerWorldOwnerId to c1, then cleanly leaves.
 	assert(c1.RequestVehicleSeat(carId, 0));

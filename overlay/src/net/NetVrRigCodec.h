@@ -12,9 +12,188 @@
 
 namespace lcvr::net {
 
-constexpr size_t kVrRigSnapshotWireBytes = 48;
+constexpr uint8_t kInvalidAnimId = 0xFFu;
+constexpr uint8_t kMaxSafeAnimId = 209u;     // ANIM_STD_NUM - 1 (portable across PCVR + Quest)
+constexpr uint8_t kMaxSafeAnimGroup = 18u;   // ASSOCGRP_PANICCHUNKY (portable across PCVR + Quest)
+constexpr size_t kMaxPedAnimLayers = 3u;
+constexpr size_t kPedAnimLayerWireBytes = 5u;
+
+constexpr size_t kVrRigSnapshotWireBytes = 60;
 constexpr size_t kVehicleSnapshotWireBytes = 40;
-constexpr size_t kAmbientPedSnapshotWireBytes = 27;
+constexpr size_t kAmbientPedSnapshotMinWireBytes = 29;
+constexpr size_t kAmbientPedSnapshotMaxWireBytes =
+	kAmbientPedSnapshotMinWireBytes + kMaxPedAnimLayers * kPedAnimLayerWireBytes; // 44 bytes
+constexpr size_t kAmbientPedSnapshotWireBytes = kAmbientPedSnapshotMinWireBytes;
+
+enum PedAnimLayerFlags : uint8_t {
+	PED_ANIM_FLAG_RUNNING           = 1u << 0u,
+	PED_ANIM_FLAG_REPEAT            = 1u << 1u,
+	PED_ANIM_FLAG_PARTIAL           = 1u << 2u,
+	PED_ANIM_FLAG_FADEOUT_WHEN_DONE = 1u << 3u
+};
+
+// Compact 5-byte wire representation of one live GTA III CAnimBlendAssociation slot.
+struct NetPedAnimLayer {
+	uint8_t animId = kInvalidAnimId; // GTA III AnimationId [0..209], 0xFF = empty
+	float blendWeight = 0.0f;        // [0..1]
+	float normTime = 0.0f;           // [0..1] = currentTime / totalLength
+	float speed = 1.0f;              // [0..2.55]
+	uint8_t flags = 0;               // PedAnimLayerFlags
+
+	bool Valid() const { return animId <= kMaxSafeAnimId && blendWeight > 0.004f; }
+	bool IsRunning() const { return (flags & PED_ANIM_FLAG_RUNNING) != 0u; }
+	bool IsRepeating() const { return (flags & PED_ANIM_FLAG_REPEAT) != 0u; }
+	bool IsPartial() const { return (flags & PED_ANIM_FLAG_PARTIAL) != 0u; }
+
+	void Encode(ByteWriter &w) const
+	{
+		const uint8_t safeId = (animId <= kMaxSafeAnimId) ? animId : kInvalidAnimId;
+		const uint8_t wq = static_cast<uint8_t>(std::lround(ClampF(blendWeight, 0.0f, 1.0f) * 255.0f));
+		const uint8_t tq = static_cast<uint8_t>(std::lround(ClampF(normTime, 0.0f, 1.0f) * 255.0f));
+		const uint8_t sq = static_cast<uint8_t>(std::lround(ClampF(speed, 0.0f, 2.55f) * 100.0f));
+		w.WriteU8(safeId);
+		w.WriteU8(wq);
+		w.WriteU8(tq);
+		w.WriteU8(sq);
+		w.WriteU8(static_cast<uint8_t>(flags & 0x0Fu));
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		uint8_t id = kInvalidAnimId, wq = 0, tq = 0, sq = 100, fl = 0;
+		if(!r.ReadU8(id) || !r.ReadU8(wq) || !r.ReadU8(tq) || !r.ReadU8(sq) || !r.ReadU8(fl))
+			return false;
+		animId = (id <= kMaxSafeAnimId) ? id : kInvalidAnimId;
+		blendWeight = static_cast<float>(wq) / 255.0f;
+		normTime = static_cast<float>(tq) / 255.0f;
+		speed = static_cast<float>(sq) * 0.01f;
+		flags = static_cast<uint8_t>(fl & 0x0Fu);
+		return true;
+	}
+};
+
+inline NetPedAnimLayer InterpolateSingleAnimLayer(const NetPedAnimLayer &a, const NetPedAnimLayer &b, float t)
+{
+	if(!a.Valid() && !b.Valid())
+		return {};
+	if(!a.Valid())
+		return b;
+	if(!b.Valid())
+		return a;
+	if(a.animId != b.animId)
+		return (t >= 0.5f) ? b : a;
+
+	NetPedAnimLayer out = (t >= 0.5f) ? b : a;
+	out.blendWeight = a.blendWeight + (b.blendWeight - a.blendWeight) * t;
+	out.speed = a.speed + (b.speed - a.speed) * t;
+	if(b.IsRepeating()){
+		float diff = b.normTime - a.normTime;
+		if(diff < -0.5f) diff += 1.0f;
+		else if(diff > 0.5f) diff -= 1.0f;
+		float nt = std::fmod(a.normTime + diff * t, 1.0f);
+		if(nt < 0.0f) nt += 1.0f;
+		out.normTime = ClampF(nt, 0.0f, 1.0f);
+	}else if(b.normTime >= a.normTime){
+		out.normTime = ClampF(a.normTime + (b.normTime - a.normTime) * t, 0.0f, 1.0f);
+	}else{
+		out.normTime = (t >= 0.5f) ? b.normTime : a.normTime;
+	}
+	return out;
+}
+
+inline uint8_t InterpolateAnimLayerStack(const std::array<NetPedAnimLayer, kMaxPedAnimLayers> &aLayers,
+                                         uint8_t aCount,
+                                         const std::array<NetPedAnimLayer, kMaxPedAnimLayers> &bLayers,
+                                         uint8_t bCount,
+                                         float t,
+                                         std::array<NetPedAnimLayer, kMaxPedAnimLayers> &outLayers)
+{
+	outLayers = {};
+	const size_t ac = std::min<size_t>(aCount, kMaxPedAnimLayers);
+	const size_t bc = std::min<size_t>(bCount, kMaxPedAnimLayers);
+	if(ac == 0 && bc == 0)
+		return 0;
+	if(ac == 0){
+		for(size_t i = 0; i < bc; ++i) outLayers[i] = bLayers[i];
+		return static_cast<uint8_t>(bc);
+	}
+	if(bc == 0){
+		for(size_t i = 0; i < ac; ++i) outLayers[i] = aLayers[i];
+		return static_cast<uint8_t>(ac);
+	}
+
+	std::array<NetPedAnimLayer, kMaxPedAnimLayers * 2u> cands{};
+	size_t candCount = 0;
+
+	for(size_t bi = 0; bi < bc; ++bi){
+		const NetPedAnimLayer &lb = bLayers[bi];
+		if(!lb.Valid())
+			continue;
+		const NetPedAnimLayer *matchA = nullptr;
+		for(size_t ai = 0; ai < ac; ++ai){
+			if(aLayers[ai].Valid() && aLayers[ai].animId == lb.animId){
+				matchA = &aLayers[ai];
+				break;
+			}
+		}
+		NetPedAnimLayer merged{};
+		if(matchA != nullptr){
+			merged = InterpolateSingleAnimLayer(*matchA, lb, t);
+		}else{
+			merged = lb;
+			merged.blendWeight = lb.blendWeight * t;
+		}
+		if(merged.blendWeight > 0.015f && candCount < cands.size())
+			cands[candCount++] = merged;
+	}
+
+	for(size_t ai = 0; ai < ac; ++ai){
+		const NetPedAnimLayer &la = aLayers[ai];
+		if(!la.Valid())
+			continue;
+		bool inB = false;
+		for(size_t bi = 0; bi < bc; ++bi){
+			if(bLayers[bi].Valid() && bLayers[bi].animId == la.animId){
+				inB = true;
+				break;
+			}
+		}
+		if(!inB){
+			NetPedAnimLayer fading = la;
+			fading.blendWeight = la.blendWeight * (1.0f - t);
+			if(fading.blendWeight > 0.015f && candCount < cands.size())
+				cands[candCount++] = fading;
+		}
+	}
+
+	if(candCount == 0){
+		outLayers[0] = (t >= 0.5f) ? bLayers[0] : aLayers[0];
+		return outLayers[0].Valid() ? 1u : 0u;
+	}
+
+	// Keep the strongest partial overlay (e.g., punch/hit/chat/carjack) alongside the top full-body layers.
+	std::sort(cands.begin(), cands.begin() + static_cast<std::ptrdiff_t>(candCount),
+		[](const NetPedAnimLayer &x, const NetPedAnimLayer &y) {
+			return x.blendWeight > y.blendWeight;
+		});
+
+	size_t outCount = 0;
+	int bestPartialIdx = -1;
+	for(size_t i = 0; i < candCount; ++i){
+		if(cands[i].IsPartial()){
+			bestPartialIdx = static_cast<int>(i);
+			break;
+		}
+	}
+	if(bestPartialIdx >= 0)
+		outLayers[outCount++] = cands[static_cast<size_t>(bestPartialIdx)];
+	for(size_t i = 0; i < candCount && outCount < kMaxPedAnimLayers; ++i){
+		if(static_cast<int>(i) == bestPartialIdx)
+			continue;
+		outLayers[outCount++] = cands[i];
+	}
+	return static_cast<uint8_t>(outCount);
+}
 // GTA III CPed::GetPosition().z is pelvis center (~1.02 m above ground); standing eye level is +0.64 m above pelvis (~1.66 m above street).
 constexpr float kStandingPelvisToEyeZ = 0.64f;
 constexpr float kCrouchEyeDropZ = 0.42f;
@@ -89,6 +268,7 @@ struct NetVrRigSnapshot {
 	float vehicleSteerOrLean = 0.0f;  // [-1..+1]
 	float vehicleThrottleBrake = 0.0f;// [-1..+1]
 	uint8_t weaponAimMode = 0;
+	NetPedAnimLayer bodyAnim{};       // Live GTA III primary/body anim layer (exact directional fall/enter/exit/death/jump)
 
 	// Returns world-space head center (incorporating crouch and clamped roomscale offset)
 	// for VR-aligned lag-compensated head hitbox checks.
@@ -108,13 +288,16 @@ struct NetVrRigSnapshot {
 		const size_t start = w.Size();
 		w.WriteU8(playerId);
 		w.WriteU16(tickSeq);
-		w.WriteU16(PackFloatU16(rootPos.x, kWorldMinXY, kWorldMaxXY));
-		w.WriteU16(PackFloatU16(rootPos.y, kWorldMinXY, kWorldMaxXY));
-		w.WriteU16(PackFloatU16(rootPos.z, kWorldMinZ, kWorldMaxZ));
+		w.WriteF32(ClampF(rootPos.x, kWorldMinXY, kWorldMaxXY));
+		w.WriteF32(ClampF(rootPos.y, kWorldMinXY, kWorldMaxXY));
+		w.WriteF32(ClampF(rootPos.z, kWorldMinZ, kWorldMaxZ));
 		w.WriteI8(PackFloatI8(velocity.x, kMaxSyncSpeedMps));
 		w.WriteI8(PackFloatI8(velocity.y, kMaxSyncSpeedMps));
 		w.WriteI8(PackFloatI8(velocity.z, kMaxSyncSpeedMps));
-		w.WriteU8(PackAngleU8(bodyYawRad));
+		float normYaw = std::fmod(bodyYawRad, kTwoPi);
+		if(normYaw < 0.0f) normYaw += kTwoPi;
+		const uint16_t yawQ16 = static_cast<uint16_t>(std::lround((normYaw / kTwoPi) * 65535.0f)) & 0xFFFFu;
+		w.WriteU16(yawQ16);
 
 		const uint16_t crouchQ = static_cast<uint16_t>(std::lround(ClampF(crouchFraction, 0.0f, 1.0f) * 63.0f)) & VR_POSTURE_CROUCH_MASK;
 		const uint16_t packedPosture = static_cast<uint16_t>((postureFlags & ~VR_POSTURE_CROUCH_MASK) | crouchQ);
@@ -152,6 +335,7 @@ struct NetVrRigSnapshot {
 		w.WriteI8(PackFloatI8(vehicleSteerOrLean, 1.0f));
 		w.WriteI8(PackFloatI8(vehicleThrottleBrake, 1.0f));
 		w.WriteU8(weaponAimMode);
+		bodyAnim.Encode(w);
 
 		(void)start;
 	}
@@ -161,31 +345,33 @@ struct NetVrRigSnapshot {
 		if(r.Remaining() < kVrRigSnapshotWireBytes)
 			return false;
 
-		uint16_t px = 0, py = 0, pz = 0, packedPosture = 0;
+		float px = 0.0f, py = 0.0f, pz = 0.0f;
+		uint16_t yawQ16 = 0, packedPosture = 0;
 		int8_t vx = 0, vy = 0, vz = 0;
-		uint8_t yawQ = 0;
 		int8_t hx = 0, hy = 0, hz = 0;
 		uint32_t hq = 0;
 
 		if(!r.ReadU8(playerId) || !r.ReadU16(tickSeq) ||
-		   !r.ReadU16(px) || !r.ReadU16(py) || !r.ReadU16(pz) ||
+		   !r.ReadF32(px) || !r.ReadF32(py) || !r.ReadF32(pz) ||
 		   !r.ReadI8(vx) || !r.ReadI8(vy) || !r.ReadI8(vz) ||
-		   !r.ReadU8(yawQ) || !r.ReadU16(packedPosture) ||
+		   !r.ReadU16(yawQ16) || !r.ReadU16(packedPosture) ||
 		   !r.ReadI8(hx) || !r.ReadI8(hy) || !r.ReadI8(hz) ||
 		   !r.ReadU32(hq))
 			return false;
+		if(!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz))
+			return false;
 
 		rootPos = {
-			UnpackFloatU16(px, kWorldMinXY, kWorldMaxXY),
-			UnpackFloatU16(py, kWorldMinXY, kWorldMaxXY),
-			UnpackFloatU16(pz, kWorldMinZ, kWorldMaxZ)
+			ClampF(px, kWorldMinXY, kWorldMaxXY),
+			ClampF(py, kWorldMinXY, kWorldMaxXY),
+			ClampF(pz, kWorldMinZ, kWorldMaxZ)
 		};
 		velocity = {
 			UnpackFloatI8(vx, kMaxSyncSpeedMps),
 			UnpackFloatI8(vy, kMaxSyncSpeedMps),
 			UnpackFloatI8(vz, kMaxSyncSpeedMps)
 		};
-		bodyYawRad = UnpackAngleU8(yawQ);
+		bodyYawRad = (static_cast<float>(yawQ16) / 65535.0f) * kTwoPi;
 		crouchFraction = static_cast<float>(packedPosture & VR_POSTURE_CROUCH_MASK) / 63.0f;
 		postureFlags = static_cast<uint16_t>(packedPosture & ~VR_POSTURE_CROUCH_MASK);
 		headLocalOffset = ClampHeadLocalOffset({
@@ -225,7 +411,8 @@ struct NetVrRigSnapshot {
 		uint8_t seatFlags = 0;
 		int8_t steerQ = 0, throttleQ = 0;
 		if(!r.ReadU16(vehicleNetId) || !r.ReadU8(seatFlags) ||
-		   !r.ReadI8(steerQ) || !r.ReadI8(throttleQ) || !r.ReadU8(weaponAimMode))
+		   !r.ReadI8(steerQ) || !r.ReadI8(throttleQ) || !r.ReadU8(weaponAimMode) ||
+		   !bodyAnim.Decode(r))
 			return false;
 
 		vehicleSeat = static_cast<uint8_t>(seatFlags & 0x07u);
@@ -490,6 +677,15 @@ struct NetAmbientPedSnapshot {
 	uint8_t animState = 0;
 	uint8_t health = 100;
 	uint16_t weaponAndFlags = 0;
+	uint8_t animGroup = 0;      // GTA III AssocGroupId [0..18] (man, woman, gang1, fat, old, panicchunky, etc.)
+	uint8_t animLayerCount = 0; // [0..kMaxPedAnimLayers] live CAnimBlendAssociation layers
+	std::array<NetPedAnimLayer, kMaxPedAnimLayers> animLayers{};
+
+	size_t WireBytes() const
+	{
+		return kAmbientPedSnapshotMinWireBytes +
+			std::min<size_t>(animLayerCount, kMaxPedAnimLayers) * kPedAnimLayerWireBytes;
+	}
 
 	void Encode(ByteWriter &w) const
 	{
@@ -509,23 +705,38 @@ struct NetAmbientPedSnapshot {
 		w.WriteU8(animState);
 		w.WriteU8(health);
 		w.WriteU16(weaponAndFlags);
+		w.WriteU8(std::min<uint8_t>(animGroup, kMaxSafeAnimGroup));
+		const uint8_t count = static_cast<uint8_t>(std::min<size_t>(animLayerCount, kMaxPedAnimLayers));
+		w.WriteU8(count);
+		for(uint8_t i = 0; i < count; ++i)
+			animLayers[i].Encode(w);
 	}
 
 	bool Decode(ByteReader &r)
 	{
-		if(r.Remaining() < kAmbientPedSnapshotWireBytes)
+		if(r.Remaining() < kAmbientPedSnapshotMinWireBytes)
 			return false;
 		float px = 0.0f, py = 0.0f, pz = 0.0f;
 		int8_t vx = 0, vy = 0, vz = 0;
 		uint16_t hq = 0;
+		uint8_t rawGroup = 0, rawCount = 0;
 		if(!r.ReadU16(entityId) || !r.ReadU16(leaseEpoch) || !r.ReadU16(modelId) ||
 		   !r.ReadF32(px) || !r.ReadF32(py) || !r.ReadF32(pz) ||
 		   !r.ReadI8(vx) || !r.ReadI8(vy) || !r.ReadI8(vz) ||
 		   !r.ReadU16(hq) || !r.ReadU8(animState) || !r.ReadU8(health) ||
-		   !r.ReadU16(weaponAndFlags))
+		   !r.ReadU16(weaponAndFlags) || !r.ReadU8(rawGroup) || !r.ReadU8(rawCount))
+			return false;
+		if(rawCount > kMaxPedAnimLayers || r.Remaining() < static_cast<size_t>(rawCount) * kPedAnimLayerWireBytes)
 			return false;
 		if(!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz))
 			return false;
+		animGroup = std::min<uint8_t>(rawGroup, kMaxSafeAnimGroup);
+		animLayerCount = rawCount;
+		animLayers = {};
+		for(uint8_t i = 0; i < animLayerCount; ++i){
+			if(!animLayers[i].Decode(r))
+				return false;
+		}
 		position = {
 			ClampF(px, kWorldMinXY, kWorldMaxXY),
 			ClampF(py, kWorldMinXY, kWorldMaxXY),
@@ -656,6 +867,7 @@ public:
 		out.rightHand = InterpHand(a.snap.rightHand, b.snap.rightHand, t);
 		out.vehicleSteerOrLean = a.snap.vehicleSteerOrLean + (b.snap.vehicleSteerOrLean - a.snap.vehicleSteerOrLean) * t;
 		out.vehicleThrottleBrake = a.snap.vehicleThrottleBrake + (b.snap.vehicleThrottleBrake - a.snap.vehicleThrottleBrake) * t;
+		out.bodyAnim = InterpolateSingleAnimLayer(a.snap.bodyAnim, b.snap.bodyAnim, t);
 		return true;
 	}
 
@@ -994,6 +1206,10 @@ public:
 			: LerpVec3(a.snap.position, b.snap.position, t);
 		out.velocity = LerpVec3(a.snap.velocity, b.snap.velocity, t);
 		out.headingRad = LerpAngle(a.snap.headingRad, b.snap.headingRad, t);
+		out.animLayerCount = InterpolateAnimLayerStack(
+			a.snap.animLayers, a.snap.animLayerCount,
+			b.snap.animLayers, b.snap.animLayerCount,
+			t, out.animLayers);
 		return true;
 	}
 

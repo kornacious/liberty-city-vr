@@ -858,14 +858,32 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			if(dstPeds.empty() && dstVehs.empty())
 				continue;
 
-			ByteWriter out(256);
-			out.WriteU8(static_cast<uint8_t>(PacketType::AmbientBatchSnapshot));
-			out.WriteU32(nowMs);
-			out.WriteU8(static_cast<uint8_t>(dstPeds.size()));
-			out.WriteU8(static_cast<uint8_t>(dstVehs.size()));
-			for(const auto &ps : dstPeds) ps.Encode(out);
-			for(const auto &vs : dstVehs) vs.Encode(out);
-			SendEncrypted(dst, Channel::AmbientVoice, out.Buffer());
+			constexpr size_t kMaxPlainChunkBytes = kMaxSafeMtu - 100u;
+			size_t pi = 0, ci = 0;
+			while(pi < dstPeds.size() || ci < dstVehs.size()){
+				size_t chunkBytes = 7u;
+				size_t pChunk = 0, cChunk = 0;
+				while(pi + pChunk < dstPeds.size() && pChunk < 255u &&
+				      (pChunk == 0 || chunkBytes + dstPeds[pi + pChunk].WireBytes() <= kMaxPlainChunkBytes)){
+					chunkBytes += dstPeds[pi + pChunk].WireBytes();
+					++pChunk;
+				}
+				while(ci + cChunk < dstVehs.size() && cChunk < 255u &&
+				      (chunkBytes + kVehicleSnapshotWireBytes <= kMaxPlainChunkBytes || (pChunk == 0 && cChunk == 0))){
+					chunkBytes += kVehicleSnapshotWireBytes;
+					++cChunk;
+				}
+				ByteWriter out(chunkBytes);
+				out.WriteU8(static_cast<uint8_t>(PacketType::AmbientBatchSnapshot));
+				out.WriteU32(nowMs);
+				out.WriteU8(static_cast<uint8_t>(pChunk));
+				out.WriteU8(static_cast<uint8_t>(cChunk));
+				for(size_t i = 0; i < pChunk; ++i) dstPeds[pi + i].Encode(out);
+				for(size_t i = 0; i < cChunk; ++i) dstVehs[ci + i].Encode(out);
+				SendEncrypted(dst, Channel::AmbientVoice, out.Buffer());
+				pi += pChunk;
+				ci += cChunk;
+			}
 		}
 		break;
 	}
@@ -1387,24 +1405,24 @@ void NetCoordinator::ServerStreamWorldEntities(uint32_t nowMs,
 
 	for(const auto &ps : peds){
 		const ManagedNetEntity *ent = ownership_.Find(ps.entityId);
-		if(!ent || ent->destroyed)
+		if(!ent)
 			continue;
 		if(ownership_.AcceptOwnerUpdate(ps.entityId, kServerWorldOwnerId, ent->leaseEpoch, ps.position)){
 			NetAmbientPedSnapshot copy = ps;
 			copy.leaseEpoch = ent->leaseEpoch;
-			copy.health = static_cast<uint8_t>(std::min<uint16_t>(255u, ent->health));
+			copy.health = ent->destroyed ? 0u : static_cast<uint8_t>(std::min<uint16_t>(255u, ent->health));
 			ambientPedSnapBuffers_[copy.entityId].Push(nowMs, copy);
 			validPeds.push_back(copy);
 		}
 	}
 	for(const auto &vs : cars){
 		const ManagedNetEntity *ent = ownership_.Find(vs.entityId);
-		if(!ent || ent->destroyed)
+		if(!ent)
 			continue;
 		if(ownership_.AcceptOwnerUpdate(vs.entityId, kServerWorldOwnerId, ent->leaseEpoch, vs.position)){
 			NetVehicleSnapshot copy = vs;
 			copy.leaseEpoch = ent->leaseEpoch;
-			copy.health = ent->health;
+			copy.health = ent->destroyed ? 0u : ent->health;
 			vehicleSnapBuffers_[copy.entityId].Push(nowMs, copy);
 			validCars.push_back(copy);
 		}
@@ -1439,11 +1457,22 @@ void NetCoordinator::ServerStreamWorldEntities(uint32_t nowMs,
 					dstCars.push_back(vs);
 			}
 		}
+		constexpr size_t kMaxPlainChunkBytes = kMaxSafeMtu - 100u;
 		size_t pi = 0, ci = 0;
 		while(pi < dstPeds.size() || ci < dstCars.size()){
-			const size_t pChunk = std::min<size_t>(dstPeds.size() - pi, 18u);
-			const size_t cChunk = std::min<size_t>(dstCars.size() - ci, 14u);
-			ByteWriter out(7 + pChunk * kAmbientPedSnapshotWireBytes + cChunk * kVehicleSnapshotWireBytes);
+			size_t chunkBytes = 7u;
+			size_t pChunk = 0, cChunk = 0;
+			while(pi + pChunk < dstPeds.size() && pChunk < 255u &&
+			      (pChunk == 0 || chunkBytes + dstPeds[pi + pChunk].WireBytes() <= kMaxPlainChunkBytes)){
+				chunkBytes += dstPeds[pi + pChunk].WireBytes();
+				++pChunk;
+			}
+			while(ci + cChunk < dstCars.size() && cChunk < 255u &&
+			      (chunkBytes + kVehicleSnapshotWireBytes <= kMaxPlainChunkBytes || (pChunk == 0 && cChunk == 0))){
+				chunkBytes += kVehicleSnapshotWireBytes;
+				++cChunk;
+			}
+			ByteWriter out(chunkBytes);
 			out.WriteU8(static_cast<uint8_t>(PacketType::AmbientBatchSnapshot));
 			out.WriteU32(nowMs);
 			out.WriteU8(static_cast<uint8_t>(pChunk));
@@ -2374,8 +2403,8 @@ bool NetClientSession::SendAmbientBatch(const std::vector<NetAmbientPedSnapshot>
 		size_t pTake = 0;
 		size_t vTake = 0;
 		while(pIdx + pTake < peds.size() && pTake < 255u &&
-		      chunkBytes + kAmbientPedSnapshotWireBytes <= kMaxPlainChunkBytes){
-			chunkBytes += kAmbientPedSnapshotWireBytes;
+		      (pTake == 0 || chunkBytes + peds[pIdx + pTake].WireBytes() <= kMaxPlainChunkBytes)){
+			chunkBytes += peds[pIdx + pTake].WireBytes();
 			++pTake;
 		}
 		while(vIdx + vTake < cruiseCars.size() && vTake < 255u &&

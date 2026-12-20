@@ -63,6 +63,7 @@
 #include "WeaponInfo.h"
 #include "Weather.h"
 #include "World.h"
+#include "NetPedAnimSync.h"
 #include "Zones.h"
 
 #include <algorithm>
@@ -393,19 +394,27 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GET_UP_RIGHT) != nil){
 				bodyMode = NetPlayerBodyAnimMode::GetUp;
 			}else if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GETOUT_LHS) != nil ||
-			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GETOUT_LO_LHS) != nil){
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GETOUT_LO_LHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GETOUT_RHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_GETOUT_LO_RHS) != nil){
 				bodyMode = NetPlayerBodyAnimMode::ExitingCar;
 			}else if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_PULL_OUT_PED_LHS) != nil ||
-			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_PULL_OUT_PED_LO_LHS) != nil){
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_PULL_OUT_PED_LO_LHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_PULL_OUT_PED_RHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_PULL_OUT_PED_LO_RHS) != nil){
 				bodyMode = NetPlayerBodyAnimMode::Carjacking;
 			}else if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_GET_IN_LHS) != nil ||
 			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_GET_IN_LO_LHS) != nil ||
-			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_OPEN_DOOR_LHS) != nil){
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_OPEN_DOOR_LHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_GET_IN_RHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_GET_IN_LO_RHS) != nil ||
+			         RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_OPEN_DOOR_RHS) != nil){
 				bodyMode = NetPlayerBodyAnimMode::EnteringCar;
 			}
 		}
 	}
 	snap.weaponAimMode = static_cast<uint8_t>(bodyMode);
+	anim_sync::CapturePrimaryPlayerBodyAnim(player, snap.bodyAnim);
 
 	const Quat invBodyQ = InverseYawQuat(yaw);
 	const CMatrix &camMat = TheCamera.GetMatrix();
@@ -2210,13 +2219,12 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			if(CPed *p = pPool->GetAt(pIt->second)){
 				p->m_fHealth = static_cast<float>(dmgEv.remainingHealth);
 				if(dmgEv.destroyed && !p->DyingOrDead()){
-					p->Say(SOUND_PED_DEATH);
 					broadcastHostPedSpeech(dmgEv.entityId, p, SOUND_PED_DEATH);
-					p->SetDead();
-					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
-						if(CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 8.0f))
-							assoc->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
-					}
+					const AnimationId dieAnim = (dmgEv.weaponType <= WEAPONTYPE_BASEBALLBAT)
+						? ANIM_STD_KO_FRONT
+						: ANIM_STD_KO_SHOT_FACE;
+					p->SetDie(dieAnim, 4.0f, 1.0f);
+					gHostCoordinator->Ownership().PromoteEntity(dmgEv.entityId);
 				}else if(!dmgEv.destroyed && !p->DyingOrDead()){
 					EntityInteractionNotification fallback{};
 					fallback.entityId = dmgEv.entityId;
@@ -2812,6 +2820,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			ps.health = (me->destroyed || p->DyingOrDead())
 				? 0u
 				: static_cast<uint8_t>(std::clamp(p->m_fHealth, 0.0f, 255.0f));
+			anim_sync::CaptureLivePedAnimStack(p, ps);
 			pedSnaps.push_back(ps);
 		}
 	}
@@ -2864,8 +2873,13 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				p->m_fHealth = static_cast<float>(dmgEv.remainingHealth);
 				if(dmgEv.destroyed && !p->DyingOrDead()){
 					p->SetDead();
-					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
-						CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 8.0f);
+					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+						const AnimationId dieAnim = (dmgEv.weaponType <= WEAPONTYPE_BASEBALLBAT)
+							? ANIM_STD_KO_FRONT
+							: ANIM_STD_KO_SHOT_FACE;
+						if(CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, dieAnim, 6.0f))
+							assoc->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
+					}
 				}
 			}
 		}else if(it->second.kind == NetEntityKind::Vehicle && vPool != nil){
@@ -3210,6 +3224,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						ps.headingRad = ped->m_fRotationCur;
 						ps.animState = ClassifyPedAnimState(ped, false);
 						ps.health = static_cast<uint8_t>(std::clamp(ped->m_fHealth, 0.0f, 255.0f));
+						anim_sync::CaptureLivePedAnimStack(ped, ps);
 						proxy.lastSyncedHealth = static_cast<float>(ps.health);
 						ownedCruisePeds.push_back(ps);
 					}
@@ -3313,15 +3328,42 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							ped->m_fHealth = 0.0f;
 							ped->bUsesCollision = false;
 							ped->bIsVisible = true;
-							if(!ped->DyingOrDead()){
+							if(!ped->DyingOrDead())
 								ped->SetDead();
+							const bool snapIsDead = (rps.health == 0) ||
+								(rps.animState == static_cast<uint8_t>(NetPedAnimState::Dead));
+							if(snapIsDead){
+								ped->SetPosition(ClampToSafeWorldSectorBounds(rps.position));
+								ped->m_fRotationCur = rps.headingRad;
+								ped->m_fRotationDest = rps.headingRad;
+								ped->SetHeading(rps.headingRad);
+							}
+							const bool appliedDeadStack = snapIsDead &&
+								anim_sync::ApplyReplicatedPedAnimStack(ped, rps, proxy.lastAnimId, dtSec);
+							if(!appliedDeadStack){
 								if(RpClump *clump = ped->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
-									if(CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 8.0f))
-										assoc->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
+									bool hasDeathAnim = false;
+									if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
+										for(CAnimBlendLink *link = clumpData->link.next; link != nil; link = link->next){
+											CAnimBlendAssociation *a = CAnimBlendAssociation::FromLink(link);
+											if(a != nil && a->animId >= ANIM_STD_KO_FRONT && a->animId <= ANIM_STD_KO_SHOT_LEG_R){
+												hasDeathAnim = true;
+												a->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
+												break;
+											}
+										}
+									}
+									if(!hasDeathAnim){
+										if(CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 6.0f))
+											assoc->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
+									}
+									if(ped->m_movingListNode == nil)
+										RpAnimBlendClumpUpdateAnimations(clump, std::clamp(dtSec, 0.001f, 0.05f));
 								}
 							}
-							if(RpClump *clump = ped->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
-								RpAnimBlendClumpUpdateAnimations(clump, dtSec);
+							ped->GetMatrix().UpdateRW();
+							ped->UpdateRwFrame();
+							ped->RemoveAndAdd();
 						}else{
 							const CVector safePedPos = ClampToSafeWorldSectorBounds(rps.position);
 							ped->SetPosition(safePedPos);
@@ -3361,7 +3403,13 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							}
 							// Never let a dumped carjack driver or recovering ped block the player from entering a car.
 							ped->bUsesCollision = !(pedDownOrGettingUp || nearEnteringPlayer);
-							UpdatePedLocomotionAnim(ped, proxy.lastAnimId, spd, true, spd >= 5.6f, dtSec, false, 0, false, effAnim);
+							const bool localHitPredicting =
+								(nowMs < proxy.localHitPredictUntilMs) &&
+								(rps.animState <= static_cast<uint8_t>(NetPedAnimState::SprintFlee));
+							if(localHitPredicting ||
+							   !anim_sync::ApplyReplicatedPedAnimStack(ped, rps, proxy.lastAnimId, dtSec)){
+								UpdatePedLocomotionAnim(ped, proxy.lastAnimId, spd, true, spd >= 5.6f, dtSec, false, 0, false, effAnim);
+							}
 							ped->GetMatrix().UpdateRW();
 							ped->UpdateRwFrame();
 							ped->RemoveAndAdd();
@@ -4251,7 +4299,19 @@ void Tick()
 				? findVehicleByNetId(sampled.vehicleNetId)
 				: nil;
 			if(transitionVeh != nil && transitionVeh->IsCar()){
-				static_cast<CAutomobile *>(transitionVeh)->OpenDoor(CAR_DOOR_LF, DOOR_FRONT_LEFT, 1.0f);
+				const uint8_t aid = sampled.bodyAnim.animId;
+				const bool rhsDoor =
+					aid == static_cast<uint8_t>(ANIM_STD_CAR_OPEN_DOOR_RHS) ||
+					aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_RHS) ||
+					aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_LO_RHS) ||
+					aid == static_cast<uint8_t>(ANIM_STD_GETOUT_RHS) ||
+					aid == static_cast<uint8_t>(ANIM_STD_GETOUT_LO_RHS) ||
+					aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_RHS) ||
+					aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_LO_RHS);
+				static_cast<CAutomobile *>(transitionVeh)->OpenDoor(
+					rhsDoor ? CAR_DOOR_RF : CAR_DOOR_LF,
+					rhsDoor ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT,
+					1.0f);
 			}
 
 			NetVrRigSnapshot ikRig = sampled;
@@ -4292,12 +4352,20 @@ void Tick()
 				proxy.ped->m_fRotationDest = sampled.bodyYawRad;
 				proxy.ped->SetHeading(sampled.bodyYawRad);
 				proxy.ped->bIsDucking = sampled.crouchFraction > 0.45f;
-				UpdatePedLocomotionAnim(
-					proxy.ped, proxy.lastAnimId,
-					std::hypot(sampled.velocity.x, sampled.velocity.y),
-					alive, (sampled.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec,
-					sampled.inVehicle && !carTransition, sampled.vehicleSeat,
-					transitionVeh != nil ? transitionVeh->bLowVehicle : false, explicitAnim);
+				const bool isJumpOrFallAnim = sampled.bodyAnim.Valid() &&
+					sampled.bodyAnim.animId >= static_cast<uint8_t>(ANIM_STD_JUMP_LAUNCH) &&
+					sampled.bodyAnim.animId <= static_cast<uint8_t>(ANIM_STD_FALL_COLLAPSE);
+				if((fullBodyOverride || isJumpOrFallAnim) && sampled.bodyAnim.Valid() &&
+				   anim_sync::ApplyReplicatedPlayerBodyAnim(proxy.ped, sampled.bodyAnim, proxy.lastAnimId, dtSec)){
+					// Replicated exact directional death/knockdown/getup/car-entry/jump animation.
+				}else{
+					UpdatePedLocomotionAnim(
+						proxy.ped, proxy.lastAnimId,
+						std::hypot(sampled.velocity.x, sampled.velocity.y),
+						alive, (sampled.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec,
+						sampled.inVehicle && !carTransition, sampled.vehicleSeat,
+						transitionVeh != nil ? transitionVeh->bLowVehicle : false, explicitAnim);
+				}
 				proxy.ped->GetMatrix().UpdateRW();
 				proxy.ped->UpdateRwFrame();
 				proxy.ped->RemoveAndAdd();

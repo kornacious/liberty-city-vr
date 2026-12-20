@@ -71,11 +71,12 @@ void TestWireSizesAndRoundTrip()
 	rig.vehicleSteerOrLean = -0.42f;
 	rig.vehicleThrottleBrake = 0.75f;
 	rig.weaponAimMode = 2;
+	rig.bodyAnim = { 122u, 0.92f, 0.45f, 1.15f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
 
 	ByteWriter w(64);
 	rig.Encode(w);
 	assert(w.Size() == kVrRigSnapshotWireBytes);
-	assert(kVrRigSnapshotWireBytes == 48);
+	assert(kVrRigSnapshotWireBytes == 60);
 
 	NetVrRigSnapshot decoded{};
 	ByteReader r(w.Buffer().data(), w.Size());
@@ -83,9 +84,9 @@ void TestWireSizesAndRoundTrip()
 	assert(r.Remaining() == 0);
 	assert(decoded.playerId == 3);
 	assert(decoded.tickSeq == 4201);
-	assert(std::fabs(decoded.rootPos.x - rig.rootPos.x) < 0.09f);
-	assert(std::fabs(decoded.rootPos.y - rig.rootPos.y) < 0.09f);
-	assert(std::fabs(decoded.rootPos.z - rig.rootPos.z) < 0.02f);
+	assert(std::fabs(decoded.rootPos.x - rig.rootPos.x) < 0.001f);
+	assert(std::fabs(decoded.rootPos.y - rig.rootPos.y) < 0.001f);
+	assert(std::fabs(decoded.rootPos.z - rig.rootPos.z) < 0.001f);
 	assert(std::fabs(decoded.crouchFraction - rig.crouchFraction) < 0.03f);
 	assert((decoded.postureFlags & VR_POSTURE_DUAL_WIELD) != 0);
 	assert((decoded.postureFlags & VR_POSTURE_LASER_ON) != 0);
@@ -96,6 +97,11 @@ void TestWireSizesAndRoundTrip()
 	assert(decoded.rightHand.propKind == VrHandPropKind::Weapon && decoded.rightHand.weaponType == 2);
 	assert(decoded.inVehicle && decoded.vehicleNetId == 17 && decoded.vehicleSeat == 1);
 	assert(decoded.sirenOn && decoded.twoHandSupportLocked && !decoded.handbrakeEngaged);
+	assert(decoded.bodyAnim.Valid() && decoded.bodyAnim.animId == 122u);
+	assert(std::fabs(decoded.bodyAnim.blendWeight - 0.92f) < 0.01f);
+	assert(std::fabs(decoded.bodyAnim.normTime - 0.45f) < 0.01f);
+	assert(std::fabs(decoded.bodyAnim.speed - 1.15f) < 0.02f);
+	assert(decoded.bodyAnim.IsRunning() && decoded.bodyAnim.IsPartial());
 
 	// Vehicle snapshot exact 34-byte size.
 	NetVehicleSnapshot veh{};
@@ -124,7 +130,7 @@ void TestWireSizesAndRoundTrip()
 	assert(vehOut.entityId == 17 && vehOut.leaseEpoch == 4 && vehOut.health == 840);
 	assert(QuatAngularErrorDegrees(vehOut.orientation, veh.orientation) < 0.15f);
 
-	// Ambient ped snapshot exact 20-byte size.
+	// Ambient ped snapshot variable wire size: 29 bytes (0 layers) .. 44 bytes (3 live anim layers).
 	NetAmbientPedSnapshot ped{};
 	ped.entityId = 55;
 	ped.leaseEpoch = 2;
@@ -135,16 +141,43 @@ void TestWireSizesAndRoundTrip()
 	ped.animState = 7;
 	ped.health = 95;
 	ped.weaponAndFlags = 0x0102u;
+	ped.animGroup = 15u; // ASSOCGRP_SEXYWOMAN
 
 	ByteWriter pw(32);
 	ped.Encode(pw);
-	assert(pw.Size() == kAmbientPedSnapshotWireBytes);
-	assert(kAmbientPedSnapshotWireBytes == 27);
+	assert(pw.Size() == kAmbientPedSnapshotMinWireBytes);
+	assert(kAmbientPedSnapshotMinWireBytes == 29);
+	assert(ped.WireBytes() == 29);
 
 	NetAmbientPedSnapshot pedOut{};
 	ByteReader pr(pw.Buffer().data(), pw.Size());
 	assert(pedOut.Decode(pr));
 	assert(pedOut.entityId == 55 && pedOut.health == 95 && pedOut.animState == 7);
+	assert(pedOut.animGroup == 15u && pedOut.animLayerCount == 0u);
+
+	// Full 3-layer live animation-stack round-trip (44 bytes) + cross-platform animGroup clamping.
+	ped.animGroup = 24u; // Exceeds kMaxSafeAnimGroup (18) -> clamped safely to 18.
+	ped.animLayerCount = 3u;
+	ped.animLayers[0] = { 58u, 0.90f, 0.35f, 1.00f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
+	ped.animLayers[1] = { 1u,  0.70f, 0.80f, 1.25f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_REPEAT };
+	ped.animLayers[2] = { 0u,  0.30f, 0.20f, 0.95f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_REPEAT };
+	ByteWriter pw3(64);
+	ped.Encode(pw3);
+	assert(pw3.Size() == kAmbientPedSnapshotMaxWireBytes);
+	assert(kAmbientPedSnapshotMaxWireBytes == 44);
+	assert(ped.WireBytes() == 44);
+
+	NetAmbientPedSnapshot pedOut3{};
+	ByteReader pr3(pw3.Buffer().data(), pw3.Size());
+	assert(pedOut3.Decode(pr3));
+	assert(pr3.Remaining() == 0);
+	assert(pedOut3.animGroup == kMaxSafeAnimGroup);
+	assert(pedOut3.animLayerCount == 3u);
+	assert(pedOut3.animLayers[0].animId == 58u && pedOut3.animLayers[0].IsPartial());
+	assert(pedOut3.animLayers[1].animId == 1u && pedOut3.animLayers[1].IsRepeating());
+	assert(std::fabs(pedOut3.animLayers[1].normTime - 0.80f) < 0.01f);
+	assert(std::fabs(pedOut3.animLayers[1].speed - 1.25f) < 0.02f);
+	assert(pedOut3.animLayers[2].animId == 0u && std::fabs(pedOut3.animLayers[2].blendWeight - 0.30f) < 0.01f);
 }
 
 void TestAntiWallClipHeadClamp()
@@ -233,17 +266,25 @@ void TestVehicleAndPedSnapshotBuffers()
 	assert(std::fabs(extrap.position.x - 3.4f) < 0.05f);
 	assert(std::fabs(extrap.linearVel.x) < 0.05f);
 
-	// Ambient ped Hermite + shortest-arc angle wrap across +/- pi.
+	// Ambient ped Hermite + shortest-arc angle wrap across +/- pi + live animation-stack interpolation.
 	AmbientPedSnapshotBuffer pbuf;
 	NetAmbientPedSnapshot p0{};
 	p0.entityId = 20;
 	p0.position = { 10.0f, 0.0f, 15.0f };
 	p0.velocity = { 2.0f, 0.0f, 0.0f };
 	p0.headingRad = 3.0f;
+	p0.animGroup = 12u; // ASSOCGRP_WOMAN
+	p0.animLayerCount = 2u;
+	// Repeating walk cycle wrapping 0.90 -> 0.10 across 1.0 boundary, plus a fading-out idle chat partial.
+	p0.animLayers[0] = { 0u, 0.80f, 0.90f, 1.0f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_REPEAT };
+	p0.animLayers[1] = { 11u, 0.60f, 0.40f, 1.0f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
 
 	NetAmbientPedSnapshot p1 = p0;
 	p1.position = { 10.2f, 0.0f, 15.0f };
 	p1.headingRad = -3.0f; // shortest arc across pi, NOT through 0!
+	p1.animLayerCount = 2u;
+	p1.animLayers[0] = { 0u, 0.40f, 0.10f, 1.2f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_REPEAT };
+	p1.animLayers[1] = { 1u, 0.60f, 0.25f, 1.1f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_REPEAT };
 
 	pbuf.Push(1000, p0);
 	pbuf.Push(1100, p1);
@@ -252,7 +293,37 @@ void TestVehicleAndPedSnapshotBuffers()
 	assert(pbuf.Sample(1170, pmid, 120)); // target = 1050 (t=0.5)
 	assert(std::fabs(pmid.position.x - 10.1f) < 0.02f);
 	assert(std::fabs(std::fabs(pmid.headingRad) - kPi) < 0.08f);
-	std::printf("  vehicle & ambient ped Hermite/Slerp/damped-extrapolation buffers PASS\n");
+	assert(pmid.animLayerCount == 3u);
+	// Partial layer (11) must be preserved during crossfade alongside walk (0) and run (1).
+	bool sawWalk = false, sawRun = false, sawPartial = false;
+	for(uint8_t i = 0; i < pmid.animLayerCount; ++i){
+		const auto &l = pmid.animLayers[i];
+		if(l.animId == 0u){
+			sawWalk = true;
+			assert(std::fabs(l.blendWeight - 0.60f) < 0.02f);
+			// Wrap-aware midpoint between 0.90 and 0.10 is 0.00 (or 1.00), NOT 0.50!
+			assert(l.normTime < 0.05f || l.normTime > 0.95f);
+			assert(std::fabs(l.speed - 1.10f) < 0.02f);
+		}else if(l.animId == 1u){
+			sawRun = true;
+			assert(std::fabs(l.blendWeight - 0.30f) < 0.02f);
+		}else if(l.animId == 11u){
+			sawPartial = true;
+			assert(l.IsPartial());
+			assert(std::fabs(l.blendWeight - 0.30f) < 0.02f);
+		}
+	}
+	assert(sawWalk && sawRun && sawPartial);
+
+	// Non-repeating one-shot restart (0.95 -> 0.05 without REPEAT flag) must NOT wrap backward through 0.0!
+	NetPedAnimLayer shotA{ 58u, 1.0f, 0.95f, 1.0f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
+	NetPedAnimLayer shotB{ 58u, 1.0f, 0.05f, 1.0f, PED_ANIM_FLAG_RUNNING | PED_ANIM_FLAG_PARTIAL };
+	const NetPedAnimLayer shotBefore = InterpolateSingleAnimLayer(shotA, shotB, 0.25f);
+	const NetPedAnimLayer shotAfter = InterpolateSingleAnimLayer(shotA, shotB, 0.75f);
+	assert(std::fabs(shotBefore.normTime - 0.95f) < 0.01f);
+	assert(std::fabs(shotAfter.normTime - 0.05f) < 0.01f);
+
+	std::printf("  vehicle & ambient ped Hermite/Slerp/anim-stack interpolation buffers PASS\n");
 }
 
 } // namespace

@@ -60,6 +60,7 @@
 #include "WeaponInfo.h"
 #include "Weather.h"
 #include "World.h"
+#include "NetPedAnimSync.h"
 #include "Zones.h"
 
 #include <SDL3/SDL.h>
@@ -1765,13 +1766,12 @@ struct StudioState {
 				if(CPed *p = pPool->GetAt(pIt->second)){
 					p->m_fHealth = static_cast<float>(dmgEv.remainingHealth);
 					if(dmgEv.destroyed && !p->DyingOrDead()){
-						p->Say(SOUND_PED_DEATH);
 						broadcastPedSpeech(dmgEv.entityId, p, SOUND_PED_DEATH);
-						p->SetDead();
-						if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
-							if(CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_KO_SHOT_FACE, 8.0f))
-								assoc->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
-						}
+						const AnimationId dieAnim = (dmgEv.weaponType <= WEAPONTYPE_BASEBALLBAT)
+							? ANIM_STD_KO_FRONT
+							: ANIM_STD_KO_SHOT_FACE;
+						p->SetDie(dieAnim, 4.0f, 1.0f);
+						server->Ownership().PromoteEntity(dmgEv.entityId);
 					}else if(!dmgEv.destroyed && !p->DyingOrDead()){
 						// Trigger immediate hit flinch & flee/retaliate on non-lethal damage too.
 						EntityInteractionNotification fallback{};
@@ -2380,6 +2380,7 @@ struct StudioState {
 				ps.health = (me->destroyed || p->DyingOrDead())
 					? 0u
 					: static_cast<uint8_t>(std::clamp(p->m_fHealth, 0.0f, 255.0f));
+				anim_sync::CaptureLivePedAnimStack(p, ps);
 				pedSnaps.push_back(ps);
 			}
 		}
@@ -2760,6 +2761,7 @@ struct StudioState {
 					float spd = 0.0f;
 					bool alive = !ent.destroyed;
 					uint8_t animSt = 0;
+					bool appliedAnimStack = false;
 					NetAmbientPedSnapshot ps{};
 					if(server->SampleAmbientPedSnapshot(ent.entityId, renderServerMs, ps)){
 						ped->SetPosition(ClampToSafeWorldSectorBounds(ps.position));
@@ -2767,10 +2769,12 @@ struct StudioState {
 						spd = std::hypot(ps.velocity.x, ps.velocity.y);
 						alive = alive && (ps.health > 0);
 						animSt = ps.animState;
+						appliedAnimStack = anim_sync::ApplyReplicatedPedAnimStack(ped, ps, ep.lastAnimId, dtSec);
 					}else{
 						ped->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
 					}
-					UpdatePedLocomotionAnim(ped, ep.lastAnimId, spd, alive, spd >= 5.6f, dtSec, false, 0, false, animSt);
+					if(!appliedAnimStack)
+						UpdatePedLocomotionAnim(ped, ep.lastAnimId, spd, alive, spd >= 5.6f, dtSec, false, 0, false, animSt);
 					ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 					ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
 					ped->GetMatrix().UpdateRW();
@@ -2848,7 +2852,19 @@ struct StudioState {
 					? findVehicleByNetId(rig.vehicleNetId)
 					: nil;
 				if(transitionVeh != nil && transitionVeh->IsCar()){
-					static_cast<CAutomobile *>(transitionVeh)->OpenDoor(CAR_DOOR_LF, DOOR_FRONT_LEFT, 1.0f);
+					const uint8_t aid = rig.bodyAnim.animId;
+					const bool rhsDoor =
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_OPEN_DOOR_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_LO_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_GETOUT_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_GETOUT_LO_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_LO_RHS);
+					static_cast<CAutomobile *>(transitionVeh)->OpenDoor(
+						rhsDoor ? CAR_DOOR_RF : CAR_DOOR_LF,
+						rhsDoor ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT,
+						1.0f);
 				}
 
 				CVehicle *seatVeh = (rig.inVehicle && !carTransition) ? findVehicleByNetId(rig.vehicleNetId) : nil;
@@ -2899,12 +2915,20 @@ struct StudioState {
 					proxy.ped->m_fRotationDest = rig.bodyYawRad;
 					proxy.ped->SetHeading(rig.bodyYawRad);
 					proxy.ped->bIsDucking = rig.crouchFraction > 0.45f;
-					UpdatePedLocomotionAnim(
-						proxy.ped, proxy.lastAnimId,
-						std::hypot(rig.velocity.x, rig.velocity.y),
-						alive, (rig.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec,
-						rig.inVehicle && !carTransition, rig.vehicleSeat,
-						transitionVeh != nil ? transitionVeh->bLowVehicle : false, explicitAnim);
+					const bool isJumpOrFallAnim = rig.bodyAnim.Valid() &&
+						rig.bodyAnim.animId >= static_cast<uint8_t>(ANIM_STD_JUMP_LAUNCH) &&
+						rig.bodyAnim.animId <= static_cast<uint8_t>(ANIM_STD_FALL_COLLAPSE);
+					if((fullBodyOverride || isJumpOrFallAnim) && rig.bodyAnim.Valid() &&
+					   anim_sync::ApplyReplicatedPlayerBodyAnim(proxy.ped, rig.bodyAnim, proxy.lastAnimId, dtSec)){
+						// Replicated exact directional death/knockdown/getup/car-entry/jump animation.
+					}else{
+						UpdatePedLocomotionAnim(
+							proxy.ped, proxy.lastAnimId,
+							std::hypot(rig.velocity.x, rig.velocity.y),
+							alive, (rig.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec,
+							rig.inVehicle && !carTransition, rig.vehicleSeat,
+							transitionVeh != nil ? transitionVeh->bLowVehicle : false, explicitAnim);
+					}
 					proxy.ped->GetMatrix().UpdateRW();
 					proxy.ped->UpdateRwFrame();
 					proxy.ped->RemoveAndAdd();
