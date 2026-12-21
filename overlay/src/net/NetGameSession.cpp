@@ -49,6 +49,7 @@
 #include "PointLights.h"
 #include "Pools.h"
 #include "Population.h"
+#include "Projectile.h"
 #include "ProjectileInfo.h"
 #include "Radar.h"
 #include "RpAnimBlend.h"
@@ -213,9 +214,26 @@ uint32_t gLastAppliedEnvSeq = 0;
 bool gTrafficLightPhaseSynced = false;
 uint32_t gLastHostEnvSyncMs = 0;
 uint32_t gLastLocalHitscanFireMs = 0;
+uint32_t gLastLocalFlamethrowerFireMs = 0;
+uint32_t gLastLocalFireScanMs = 0;
 uint32_t gLastPropScanMs = 0;
 std::unordered_set<int32> gReportedBrokenPropRefs;
 std::vector<RecentCarExplosion> gRecentCarExplosions;
+
+struct LocalTrackedProjectile {
+	bool active = false;
+	uint16_t clientSeq = 0;
+	NetProjectileType type = NetProjectileType::Grenade;
+	Vec3 lastPos{};
+	Vec3 lastSentVel{};
+	uint32_t lastSyncMs = 0;
+};
+constexpr size_t kMaxTrackedProjectileSlots = sizeof(gaProjectileInfo) / sizeof(gaProjectileInfo[0]);
+std::array<LocalTrackedProjectile, kMaxTrackedProjectileSlots> gLocalTrackedProjectiles{};
+std::array<bool, kMaxTrackedProjectileSlots> gRemoteOwnedProjectileSlot{};
+std::unordered_map<uint16_t, int> gRemoteProjectileIdToSlot;
+uint16_t gNextLocalProjectileSeq = 1;
+std::unordered_map<int, uint32_t> gReportedLocalFireStartTimes;
 std::unordered_map<uint8_t, SpeakerSpatialStream> gVoiceStreams;
 int32 gObjectiveRadarBlip = 0;
 Vec3 gLastObjectiveBlipPos{};
@@ -659,6 +677,13 @@ void DestroyAllWorldEntities()
 	gLastPropScanMs = 0;
 	gReportedBrokenPropRefs.clear();
 	gRecentCarExplosions.clear();
+	gLastLocalFlamethrowerFireMs = 0;
+	gLastLocalFireScanMs = 0;
+	gLocalTrackedProjectiles.fill({});
+	gRemoteOwnedProjectileSlot.fill(false);
+	gRemoteProjectileIdToSlot.clear();
+	gNextLocalProjectileSeq = 1;
+	gReportedLocalFireStartTimes.clear();
 }
 
 void DestroyAllProxies()
@@ -1070,12 +1095,23 @@ void PlayRemoteWeaponFireEffects(CPed *shooterPed, const WeaponFireNotification 
 	};
 
 	if(wt == WEAPONTYPE_FLAMETHROWER){
-		for(int k = 0; k < 3; ++k){
-			const CVector fp = muzzle + dir * (0.15f + 0.12f * float(k));
-			CParticle::AddParticle(PARTICLE_FLAME, fp, dir * 0.35f, nil, 0.16f);
+		// Full GTA III pressurized ~6 m flame stream with expanding spread & warm dynamic orange glow.
+		CPointLights::AddLight(CPointLights::LIGHT_POINT,
+			muzzle + dir * 1.8f, CVector(0.0f, 0.0f, 0.0f), 11.0f,
+			1.0f, 0.52f, 0.08f, CPointLights::FOG_NONE, false);
+		for(int k = 0; k < 6; ++k){
+			const float step = 0.25f + 0.35f * float(k);
+			const CVector fp = muzzle + dir * step;
+			const float jetSpeed = 0.28f + 0.05f * float(k);
+			const float jitterX = (float(((ev.shotSeq + k * 13) & 7) - 3)) * 0.012f;
+			const float jitterY = (float(((ev.shotSeq + k * 29) & 7) - 3)) * 0.012f;
+			const float jitterZ = 0.015f + (float(((ev.shotSeq + k * 7) & 3)) * 0.008f);
+			const CVector fvel(dir.x * jetSpeed + jitterX, dir.y * jetSpeed + jitterY, dir.z * jetSpeed + jitterZ);
+			CParticle::AddParticle(PARTICLE_FLAME, fp, fvel, nil, 0.22f + 0.06f * float(k));
 		}
 	}else if(wt != WEAPONTYPE_UNARMED && wt != WEAPONTYPE_BASEBALLBAT &&
-	         wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV && wt != WEAPONTYPE_DETONATOR){
+	         wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV &&
+	         wt != WEAPONTYPE_ROCKETLAUNCHER && wt != WEAPONTYPE_DETONATOR){
 		CPointLights::AddLight(CPointLights::LIGHT_POINT,
 			muzzle, CVector(0.0f, 0.0f, 0.0f), wt == WEAPONTYPE_SHOTGUN ? 7.0f : 5.0f,
 			1.0f, 0.8f, 0.0f, CPointLights::FOG_NONE, false);
@@ -2265,6 +2301,230 @@ void ScanLocalBrokenProps(uint32_t nowMs)
 			static_cast<uint16_t>(obj->GetModelIndex()),
 			{ op.x, op.y, op.z }, dir, std::max(1.5f, spd));
 		++sentThisScan;
+	}
+}
+
+void ApplyRemoteProjectileEvent(const NetProjectileEvent &ev)
+{
+	const ProjectileSpec spec = GetProjectileSpec(ev.type);
+	const eWeaponType wt = static_cast<eWeaponType>(spec.weaponType);
+	const CVector pos = ClampToSafeWorldSectorBounds(ev.position);
+	const CVector velRe3(ev.velocity.x / 50.0f, ev.velocity.y / 50.0f, ev.velocity.z / 50.0f);
+
+	CPed *shooter = nil;
+	auto rIt = gRemoteProxies.find(ev.instigatorPlayerId);
+	if(rIt != gRemoteProxies.end())
+		shooter = rIt->second.ped;
+	if(shooter == nil)
+		shooter = FindPlayerPed();
+
+	if(ev.op == NetProjectileOp::Launch){
+		if(shooter == nil)
+			return;
+		int32 modelId = MI_GRENADE;
+		if(ev.type == NetProjectileType::Molotov) modelId = MI_MOLOTOV;
+		else if(ev.type == NetProjectileType::Rocket) modelId = MI_MISSILE;
+		if(!CStreaming::HasModelLoaded(modelId)){
+			CStreaming::RequestModel(modelId, STREAMFLAGS_DONT_REMOVE);
+			CStreaming::LoadAllRequestedModels(false);
+		}
+		int freeSlot = -1;
+		for(size_t i = 0; i < kMaxTrackedProjectileSlots; ++i){
+			if(!gaProjectileInfo[i].m_bInUse){
+				freeSlot = static_cast<int>(i);
+				break;
+			}
+		}
+		if(freeSlot < 0)
+			return;
+		const float speedNorm = std::clamp(std::sqrt(ev.velocity.x * ev.velocity.x + ev.velocity.y * ev.velocity.y + ev.velocity.z * ev.velocity.z) / 25.0f, 0.2f, 2.0f);
+		if(CProjectileInfo::AddProjectile(shooter, wt, pos, speedNorm, &velRe3)){
+			int slot = (gaProjectileInfo[freeSlot].m_bInUse && CProjectileInfo::ms_apProjectile[freeSlot] != nil)
+				? freeSlot : -1;
+			if(slot < 0){
+				for(size_t i = 0; i < kMaxTrackedProjectileSlots; ++i){
+					if(gaProjectileInfo[i].m_bInUse && !gRemoteOwnedProjectileSlot[i] &&
+					   !gLocalTrackedProjectiles[i].active && gaProjectileInfo[i].m_pSource == shooter){
+						slot = static_cast<int>(i);
+						break;
+					}
+				}
+			}
+			if(slot >= 0){
+				gRemoteOwnedProjectileSlot[static_cast<size_t>(slot)] = true;
+				gRemoteProjectileIdToSlot[ev.projectileId] = slot;
+				// Add +450 ms fuse grace so the authoritative Detonate event triggers one exact blast.
+				gaProjectileInfo[slot].m_nExplosionTime = CTimer::GetTimeInMilliseconds() +
+					static_cast<uint32>(std::clamp<uint16_t>(ev.fuseRemainingMs, 150u, 5000u)) + 450u;
+				if(CProjectile *proj = CProjectileInfo::ms_apProjectile[slot]){
+					proj->SetPosition(pos);
+					proj->SetMoveSpeed(velRe3);
+					proj->RemoveAndAdd();
+				}
+			}
+		}
+		return;
+	}
+
+	if(ev.op == NetProjectileOp::StateSync){
+		auto it = gRemoteProjectileIdToSlot.find(ev.projectileId);
+		if(it == gRemoteProjectileIdToSlot.end())
+			return;
+		const int slot = it->second;
+		if(slot < 0 || static_cast<size_t>(slot) >= kMaxTrackedProjectileSlots || !gaProjectileInfo[slot].m_bInUse){
+			gRemoteProjectileIdToSlot.erase(it);
+			return;
+		}
+		if(CProjectile *proj = CProjectileInfo::ms_apProjectile[slot]){
+			proj->SetPosition(pos);
+			proj->SetMoveSpeed(velRe3);
+			proj->GetMatrix().UpdateRW();
+			proj->UpdateRwFrame();
+			proj->RemoveAndAdd();
+			gaProjectileInfo[slot].m_vecPos = pos;
+		}
+		if(ev.fuseRemainingMs > 0u){
+			gaProjectileInfo[slot].m_nExplosionTime = CTimer::GetTimeInMilliseconds() +
+				static_cast<uint32>(std::clamp<uint16_t>(ev.fuseRemainingMs, 100u, 5000u)) + 450u;
+		}
+		return;
+	}
+
+	if(ev.op == NetProjectileOp::Detonate){
+		auto it = gRemoteProjectileIdToSlot.find(ev.projectileId);
+		if(it != gRemoteProjectileIdToSlot.end()){
+			const int slot = it->second;
+			if(slot >= 0 && static_cast<size_t>(slot) < kMaxTrackedProjectileSlots){
+				gRemoteOwnedProjectileSlot[static_cast<size_t>(slot)] = false;
+				if(gaProjectileInfo[slot].m_bInUse){
+					gaProjectileInfo[slot].m_bInUse = false;
+					if(CProjectile *proj = CProjectileInfo::ms_apProjectile[slot]){
+						CWorld::Remove(proj);
+						delete proj;
+						CProjectileInfo::ms_apProjectile[slot] = nil;
+					}
+				}
+			}
+			gRemoteProjectileIdToSlot.erase(it);
+		}
+		const eExplosionType et = static_cast<eExplosionType>(spec.explosionType);
+		CExplosion::AddExplosion(nil, shooter, et, pos, 0);
+	}
+}
+
+void PollLocalProjectilesAndFires(uint32_t nowMs)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return;
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil)
+		return;
+	const uint32 gameMs = CTimer::GetTimeInMilliseconds();
+
+	// Clean stale remote slot flags if a remote projectile expired locally.
+	for(auto it = gRemoteProjectileIdToSlot.begin(); it != gRemoteProjectileIdToSlot.end(); ){
+		const int slot = it->second;
+		if(slot < 0 || static_cast<size_t>(slot) >= kMaxTrackedProjectileSlots || !gaProjectileInfo[slot].m_bInUse){
+			if(slot >= 0 && static_cast<size_t>(slot) < kMaxTrackedProjectileSlots)
+				gRemoteOwnedProjectileSlot[static_cast<size_t>(slot)] = false;
+			it = gRemoteProjectileIdToSlot.erase(it);
+		}else{
+			++it;
+		}
+	}
+
+	// Track every local player-launched projectile (VR tracked throws, RPGs, desktop throws).
+	for(size_t i = 0; i < kMaxTrackedProjectileSlots; ++i){
+		if(gRemoteOwnedProjectileSlot[i])
+			continue;
+		CProjectileInfo &info = gaProjectileInfo[i];
+		CProjectile *proj = CProjectileInfo::ms_apProjectile[i];
+		LocalTrackedProjectile &tr = gLocalTrackedProjectiles[i];
+
+		if(info.m_bInUse && proj != nil && info.m_pSource == localPed){
+			NetProjectileType pType = NetProjectileType::Grenade;
+			if(!WeaponTypeToProjectileType(static_cast<uint8_t>(info.m_eWeaponType), pType))
+				continue;
+			const CVector p = proj->GetPosition();
+			const CVector mv = proj->GetMoveSpeed();
+			const Vec3 pos{ p.x, p.y, p.z };
+			const Vec3 vel{ mv.x * 50.0f, mv.y * 50.0f, mv.z * 50.0f };
+			const uint16_t remFuse = (info.m_nExplosionTime > gameMs)
+				? static_cast<uint16_t>(std::min<uint32>(5000u, info.m_nExplosionTime - gameMs))
+				: 0u;
+
+			if(!tr.active){
+				tr.active = true;
+				tr.clientSeq = gNextLocalProjectileSeq++;
+				if(tr.clientSeq == 0u) tr.clientSeq = gNextLocalProjectileSeq++;
+				tr.type = pType;
+				tr.lastPos = pos;
+				tr.lastSentVel = vel;
+				tr.lastSyncMs = nowMs;
+
+				NetProjectileEvent launch{};
+				launch.op = NetProjectileOp::Launch;
+				launch.type = pType;
+				launch.clientSeq = tr.clientSeq;
+				launch.fuseRemainingMs = remFuse > 0u ? remFuse : GetProjectileSpec(pType).defaultFuseMs;
+				launch.position = pos;
+				launch.velocity = vel;
+				gClient->SendProjectileEvent(launch);
+			}else{
+				const float dvx = vel.x - tr.lastSentVel.x;
+				const float dvy = vel.y - tr.lastSentVel.y;
+				const float dvz = vel.z - tr.lastSentVel.z;
+				const bool bounced = (dvx * dvx + dvy * dvy + dvz * dvz) > (2.8f * 2.8f);
+				const bool periodicSync = (pType == NetProjectileType::Grenade) && (nowMs - tr.lastSyncMs >= 100u);
+				if(bounced || periodicSync){
+					tr.lastSentVel = vel;
+					tr.lastSyncMs = nowMs;
+					NetProjectileEvent sync{};
+					sync.op = NetProjectileOp::StateSync;
+					sync.type = pType;
+					sync.clientSeq = tr.clientSeq;
+					sync.fuseRemainingMs = remFuse;
+					sync.position = pos;
+					sync.velocity = vel;
+					gClient->SendProjectileEvent(sync);
+				}
+				tr.lastPos = pos;
+			}
+		}else if(tr.active){
+			// Local projectile just detonated via collision or fuse expiry!
+			NetProjectileEvent det{};
+			det.op = NetProjectileOp::Detonate;
+			det.type = tr.type;
+			det.clientSeq = tr.clientSeq;
+			det.fuseRemainingMs = 0u;
+			det.position = tr.lastPos;
+			det.velocity = { 0.0f, 0.0f, 0.0f };
+			gClient->SendProjectileEvent(det);
+			tr = {};
+		}
+	}
+
+	// Replicate newly ignited local ground fires (e.g. flamethrower ground burns) every 250 ms.
+	if(nowMs - gLastLocalFireScanMs >= 250u){
+		gLastLocalFireScanMs = nowMs;
+		int sentFires = 0;
+		for(int i = 0; i < NUM_FIRES && sentFires < 2; ++i){
+			CFire &f = gFireManager.m_aFires[i];
+			if(!f.m_bIsOngoing || f.m_pEntity != nil || f.m_pSource != localPed)
+				continue;
+			auto it = gReportedLocalFireStartTimes.find(i);
+			if(it != gReportedLocalFireStartTimes.end() && it->second == f.m_nStartTime)
+				continue;
+			gReportedLocalFireStartTimes[i] = f.m_nStartTime;
+			gClient->SendWorldEffect(
+				WorldEffectKind::Fire,
+				static_cast<uint8_t>(std::clamp(f.m_fStrength * 10.0f, 6.0f, 28.0f)),
+				0u,
+				{ f.m_vecPos.x, f.m_vecPos.y, f.m_vecPos.z },
+				{ 0.0f, 0.0f, 1.0f },
+				std::clamp(f.m_fStrength, 0.6f, 2.8f));
+			++sentFires;
+		}
 	}
 }
 
@@ -4699,10 +4959,37 @@ void Tick()
 		ApplyRemoteWorldEnvironment(gClient->WorldEnvironment());
 	}
 
-	// Drain incoming remote explosions, fires, projectiles, and destructible prop breaks, and scan local broken props.
+	// Drain incoming remote explosions, fires, projectiles, and destructible prop breaks, and poll local projectiles/props.
 	WorldEffectNotification fxEv{};
 	while(gClient->PopWorldEffectEvent(fxEv))
 		ApplyRemoteWorldEffect(fxEv);
+	NetProjectileEvent projEv{};
+	while(gClient->PopProjectileEvent(projEv))
+		ApplyRemoteProjectileEvent(projEv);
+	if(localAmbientAuth && gHostCoordinator){
+		NetProjectileEvent hostProj{};
+		while(gHostCoordinator->PopServerProjectileEvent(hostProj)){
+			if(hostProj.op == NetProjectileOp::Detonate){
+				if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+					for(const auto &kv : gBridgedHostNetToVehRef){
+						if(CVehicle *v = vPool->GetAt(kv.second)){
+							const CVector vp = v->GetPosition();
+							const BlastEvaluation ev = EvaluateBlastFalloff(
+								hostProj.type, hostProj.position, { vp.x, vp.y, vp.z }, true, false);
+							if(ev.inRange && !v->IsTrain()){
+								if(v->GetStatus() == STATUS_SIMPLE){
+									v->SetStatus(STATUS_PHYSICS);
+									CCarCtrl::SwitchVehicleToRealPhysics(v);
+								}
+								v->m_vecMoveSpeed += CVector(ev.impulseMps.x / 50.0f, ev.impulseMps.y / 50.0f, ev.impulseMps.z / 50.0f);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	PollLocalProjectilesAndFires(nowMs);
 	ScanLocalBrokenProps(nowMs);
 
 	SyncWantedAndWaveState();
@@ -4764,9 +5051,14 @@ void OnLocalWeaponFired(int hand, int weaponType,
 		}
 	}
 
-	// Broadcast WeaponFireEvent for every shot so server-rewind validates hits against
-	// ambient peds/vehicles and peers & Studio render muzzle flash, tracers, impacts, and 3D gunshot audio.
+	// Throttle continuous flamethrower WeaponFireEvent packets cleanly (~15 Hz) so the flame stream
+	// stays fluid and server-rewind cone damage runs steadily without flooding Channel::Events.
 	const uint32_t nowShotMs = SessionClockMs();
+	if(weaponType == WEAPONTYPE_FLAMETHROWER){
+		if(gLastLocalFlamethrowerFireMs != 0u && nowShotMs - gLastLocalFlamethrowerFireMs < 66u)
+			return;
+		gLastLocalFlamethrowerFireMs = nowShotMs;
+	}
 	const uint32_t estSrvMs = gClient->EstimatedServerTimeMs(nowShotMs);
 	const uint32_t shotRewindServerMs =
 		(estSrvMs > AmbientPedSnapshotBuffer::kDefaultInterpDelayMs)
@@ -4775,7 +5067,8 @@ void OnLocalWeaponFired(int hand, int weaponType,
 	if(weaponType >= WEAPONTYPE_COLT45 && weaponType <= WEAPONTYPE_SNIPERRIFLE)
 		gLastLocalHitscanFireMs = nowShotMs;
 
-	Vec3 impactPos{ origin.x + dir.x * 80.0f, origin.y + dir.y * 80.0f, origin.z + dir.z * 80.0f };
+	const float probeDist = (weaponType == WEAPONTYPE_FLAMETHROWER) ? 7.2f : 80.0f;
+	Vec3 impactPos{ origin.x + dir.x * probeDist, origin.y + dir.y * probeDist, origin.z + dir.z * probeDist };
 	bool hasImpact = false;
 	uint8_t hitKind = WEAPON_HIT_WORLD;
 	uint16_t hitEntityId = kInvalidEntityId;
@@ -4820,13 +5113,25 @@ void OnLocalWeaponFired(int hand, int weaponType,
 		origin, dir, impactPos, hasImpact,
 		shotRewindServerMs, 0u, hitKind, hitEntityId);
 
-	// Synchronize explosive/incendiary projectile launches (RPG, Grenade, Molotov).
-	if(weaponType == WEAPONTYPE_ROCKETLAUNCHER || weaponType == WEAPONTYPE_GRENADE || weaponType == WEAPONTYPE_MOLOTOV){
-		gClient->SendWorldEffect(
-			WorldEffectKind::ProjectileLaunch,
-			static_cast<uint8_t>(weaponType), 0u,
-			origin, dir,
-			weaponType == WEAPONTYPE_ROCKETLAUNCHER ? 1.0f : 0.65f);
+	// Note: Grenades, Molotovs, and RPG rockets are tracked with exact VR throw/launch velocity,
+	// bounce state sync, and exact detonation point by PollLocalProjectilesAndFires().
+	// Handle immediate point-blank RPG wall detonation (when vrRocketBlocked calls RemoveNotAdd
+	// without allocating a CProjectileInfo flight slot).
+	if(weaponType == WEAPONTYPE_ROCKETLAUNCHER && hasImpact){
+		const float dx = impactPos.x - origin.x;
+		const float dy = impactPos.y - origin.y;
+		const float dz = impactPos.z - origin.z;
+		if(dx * dx + dy * dy + dz * dz < 1.35f * 1.35f){
+			NetProjectileEvent det{};
+			det.op = NetProjectileOp::Detonate;
+			det.type = NetProjectileType::Rocket;
+			det.projectileId = 0u;
+			det.clientSeq = 0u;
+			det.fuseRemainingMs = 0u;
+			det.position = impactPos;
+			det.velocity = { 0.0f, 0.0f, 0.0f };
+			gClient->SendProjectileEvent(det);
+		}
 	}
 
 	// Alert up to 6 nearby synced ambient peds on loud firearm discharge so they visibly panic and flee.

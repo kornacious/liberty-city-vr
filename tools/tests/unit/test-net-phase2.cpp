@@ -453,6 +453,144 @@ void TestMaxWantedStarCapEnforcement()
 	std::printf("  maxWantedStars (1..6) server clamping (SharedCoop & PerPlayer) + Portland manifest sync PASS\n");
 }
 
+void TestProjectileAndFlamethrowerLoopback()
+{
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 0, 0, 0xC001u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+	cfg.manifest.arena = ArenaMapId::RedLight;
+	cfg.manifest.maxPlayers = 8;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0xC002u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	std::vector<std::unique_ptr<NetClientSession>> clients;
+	for(int i = 0; i < 2; ++i){
+		auto c = std::make_unique<NetClientSession>(
+			cfg.manifest, "P" + std::to_string(i), std::make_unique<LoopbackSimTransport>(hub),
+			0xC100u + static_cast<uint64_t>(i));
+		assert(c->Connect("127.0.0.1", server.BoundPort()));
+		clients.push_back(std::move(c));
+	}
+
+	uint32_t nowMs = 0;
+	StepAll(nowMs, 33, 18, server, clients);
+	assert(clients[0]->GetState() == NetClientSession::State::Connected);
+	assert(clients[1]->GetState() == NetClientSession::State::Connected);
+
+	// Place Player 0 & Player 1 near Red Light street, plus 1 ambient ped & 1 vehicle.
+	NetVrRigSnapshot r0{}, r1{};
+	r0.rootPos = { 900.0f, -420.0f, 15.0f };
+	r1.rootPos = { 900.0f, -405.0f, 15.0f }; // 15 m north of P0
+	assert(clients[0]->SendVrRigSnapshot(r0));
+	assert(clients[1]->SendVrRigSnapshot(r1));
+	const uint16_t pedId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 31u, { 900.0f, -412.0f, 15.0f });
+	const uint16_t vehId = server.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 100u, { 903.0f, -406.0f, 15.0f });
+	StepAll(nowMs, 33, 10, server, clients);
+
+	// 1. Grenade Launch -> Bounce StateSync -> Detonate: relayed to P1 + authoritative blast damage to ped!
+	NetProjectileEvent gLaunch{};
+	gLaunch.op = NetProjectileOp::Launch;
+	gLaunch.type = NetProjectileType::Grenade;
+	gLaunch.clientSeq = 11u;
+	gLaunch.fuseRemainingMs = 1500u;
+	gLaunch.position = { 900.0f, -419.0f, 16.0f };
+	gLaunch.velocity = { 0.0f, 10.0f, 4.0f };
+	assert(clients[0]->SendProjectileEvent(gLaunch));
+	StepAll(nowMs, 33, 6, server, clients);
+
+	NetProjectileEvent recvP1{};
+	assert(clients[1]->PopProjectileEvent(recvP1));
+	assert(recvP1.op == NetProjectileOp::Launch && recvP1.type == NetProjectileType::Grenade && recvP1.projectileId != 0u);
+	const uint16_t grenadeSrvId = recvP1.projectileId;
+
+	NetProjectileEvent gSync{};
+	gSync.op = NetProjectileOp::StateSync;
+	gSync.type = NetProjectileType::Grenade;
+	gSync.clientSeq = 11u;
+	gSync.fuseRemainingMs = 900u;
+	gSync.position = { 900.0f, -413.0f, 15.1f };
+	gSync.velocity = { 0.5f, 3.0f, 2.0f };
+	assert(clients[0]->SendProjectileEvent(gSync));
+	StepAll(nowMs, 33, 6, server, clients);
+	assert(clients[1]->PopProjectileEvent(recvP1));
+	assert(recvP1.op == NetProjectileOp::StateSync && recvP1.projectileId == grenadeSrvId);
+
+	NetProjectileEvent gDet{};
+	gDet.op = NetProjectileOp::Detonate;
+	gDet.type = NetProjectileType::Grenade;
+	gDet.clientSeq = 11u;
+	gDet.position = { 900.0f, -412.2f, 15.0f };
+	assert(clients[0]->SendProjectileEvent(gDet));
+	StepAll(nowMs, 33, 6, server, clients);
+	assert(clients[1]->PopProjectileEvent(recvP1));
+	assert(recvP1.op == NetProjectileOp::Detonate && recvP1.projectileId == grenadeSrvId);
+	const ManagedNetEntity *pedAfterGrenade = server.Ownership().Find(pedId);
+	assert(pedAfterGrenade != nullptr && pedAfterGrenade->destroyed);
+
+	// 2. Molotov Launch -> Detonate: spawns 4 synchronized WorldEffectKind::Fire patches on P1!
+	NetProjectileEvent mLaunch{};
+	mLaunch.op = NetProjectileOp::Launch;
+	mLaunch.type = NetProjectileType::Molotov;
+	mLaunch.clientSeq = 12u;
+	mLaunch.fuseRemainingMs = 1500u;
+	mLaunch.position = { 900.0f, -418.0f, 16.0f };
+	mLaunch.velocity = { 0.0f, 8.0f, 3.0f };
+	assert(clients[0]->SendProjectileEvent(mLaunch));
+	StepAll(nowMs, 33, 5, server, clients);
+	assert(clients[1]->PopProjectileEvent(recvP1) && recvP1.op == NetProjectileOp::Launch);
+
+	NetProjectileEvent mDet{};
+	mDet.op = NetProjectileOp::Detonate;
+	mDet.type = NetProjectileType::Molotov;
+	mDet.clientSeq = 12u;
+	mDet.position = { 900.0f, -408.0f, 15.0f };
+	assert(clients[0]->SendProjectileEvent(mDet));
+	StepAll(nowMs, 33, 6, server, clients);
+	assert(clients[1]->PopProjectileEvent(recvP1) && recvP1.op == NetProjectileOp::Detonate);
+	int molotovFireCount = 0;
+	WorldEffectNotification fx{};
+	while(clients[1]->PopWorldEffectEvent(fx)){
+		if(fx.kind == WorldEffectKind::Fire) ++molotovFireCount;
+	}
+	assert(molotovFireCount == 4);
+
+	// 3. RPG Rocket direct detonation next to vehicle & P1: destroys vehicle + applies PvP blast damage!
+	NetProjectileEvent rDet{};
+	rDet.op = NetProjectileOp::Detonate;
+	rDet.type = NetProjectileType::Rocket;
+	rDet.clientSeq = 13u;
+	rDet.position = { 902.5f, -405.8f, 15.0f };
+	assert(clients[0]->SendProjectileEvent(rDet));
+	StepAll(nowMs, 33, 6, server, clients);
+	const ManagedNetEntity *vehAfterRpg = server.Ownership().Find(vehId);
+	assert(vehAfterRpg != nullptr && vehAfterRpg->destroyed);
+	assert(!clients[1]->ReceivedDamageEvents().empty());
+
+	// 4. Flamethrower cone fire: server-rewind damages nearby ambient ped + ignites synced ground fire!
+	const uint16_t flamePedId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 32u, { 900.0f, -416.5f, 15.0f });
+	StepAll(nowMs, 33, 4, server, clients);
+	assert(clients[0]->SendWeaponFire(
+		kWeaponTypeFlamethrower, 1u,
+		{ 900.0f, -419.5f, 15.4f }, { 0.0f, 1.0f, 0.0f },
+		{ 900.0f, -415.0f, 14.8f }, true, nowMs, 0u, WEAPON_HIT_WORLD, kInvalidEntityId));
+	StepAll(nowMs, 33, 6, server, clients);
+	const ManagedNetEntity *flamePed = server.Ownership().Find(flamePedId);
+	assert(flamePed != nullptr && flamePed->health < 100u);
+	bool sawFlameGroundFire = false;
+	while(clients[1]->PopWorldEffectEvent(fx)){
+		if(fx.kind == WorldEffectKind::Fire) sawFlameGroundFire = true;
+	}
+	assert(sawFlameGroundFire);
+
+	for(auto &c : clients) c->Disconnect();
+	server.Stop();
+	std::printf("  Grenade bounce/detonate, Molotov fires, RPG blast & Flamethrower cone loopback PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -462,6 +600,7 @@ int main()
 	TestLiveEnetMultiSeatVrPassengerAndComfortCarjack();
 	TestWaveSurvivalProgressionAndTrafficQuotaCaps();
 	TestMaxWantedStarCapEnforcement();
+	TestProjectileAndFlamethrowerLoopback();
 	std::printf("test-net-phase2 PASS\n");
 	return 0;
 }

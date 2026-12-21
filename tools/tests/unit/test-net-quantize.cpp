@@ -1,6 +1,7 @@
 #include "NetQuantize.h"
 #include "NetAoiRelevancy.h"
 #include "NetMultiAnchor.h"
+#include "NetProjectileSync.h"
 #include "NetStudioConfig.h"
 #include "NetVrRigCodec.h"
 
@@ -498,6 +499,86 @@ void TestMultiAnchorWorldStreaming()
 	std::printf("  multi-anchor clustering, fair pool budgets & round-robin scheduler PASS\n");
 }
 
+void TestProjectileAndFlamethrowerSync()
+{
+	// 1. WeaponType <-> NetProjectileType mapping & specs.
+	NetProjectileType pt = NetProjectileType::Grenade;
+	assert(WeaponTypeToProjectileType(kWeaponTypeGrenade, pt) && pt == NetProjectileType::Grenade);
+	assert(WeaponTypeToProjectileType(kWeaponTypeMolotov, pt) && pt == NetProjectileType::Molotov);
+	assert(WeaponTypeToProjectileType(kWeaponTypeRocketLauncher, pt) && pt == NetProjectileType::Rocket);
+	assert(!WeaponTypeToProjectileType(kWeaponTypeFlamethrower, pt));
+	assert(GetProjectileSpec(NetProjectileType::Rocket).gravityMps2 == 0.0f);
+	assert(GetProjectileSpec(NetProjectileType::Molotov).groundFireCount == 4u);
+
+	// 2. NetProjectileEvent wire round-trip & safety clamping (speed cap & NaN rejection).
+	NetProjectileEvent ev{};
+	ev.op = NetProjectileOp::Launch;
+	ev.type = NetProjectileType::Grenade;
+	ev.instigatorPlayerId = 3u;
+	ev.projectileId = 42u;
+	ev.clientSeq = 7u;
+	ev.fuseRemainingMs = 1950u;
+	ev.position = { 910.25f, -412.5f, 16.2f };
+	ev.velocity = { 12.5f, -6.0f, 7.25f };
+	ByteWriter w(48);
+	ev.Encode(w);
+	ByteReader r(w.Buffer().data(), w.Size());
+	NetProjectileEvent dec{};
+	assert(dec.Decode(r));
+	assert(dec.op == NetProjectileOp::Launch && dec.type == NetProjectileType::Grenade);
+	assert(dec.instigatorPlayerId == 3u && dec.projectileId == 42u && dec.clientSeq == 7u);
+	assert(dec.fuseRemainingMs == 1950u);
+	assert(std::fabs(dec.position.x - 910.25f) < 1e-4f && std::fabs(dec.velocity.z - 7.25f) < 1e-4f);
+
+	// Overspeed velocity clamped to <= 150 m/s.
+	NetProjectileEvent fast = ev;
+	fast.velocity = { 500.0f, 0.0f, 0.0f };
+	ByteWriter w2(48);
+	fast.Encode(w2);
+	ByteReader r2(w2.Buffer().data(), w2.Size());
+	NetProjectileEvent decFast{};
+	assert(decFast.Decode(r2));
+	assert(std::fabs(decFast.velocity.x - 150.0f) < 0.05f);
+
+	// 3. Blast falloff & impulse physics.
+	const BlastEvaluation directRpg = EvaluateBlastFalloff(
+		NetProjectileType::Rocket, { 100.0f, 100.0f, 15.0f }, { 101.0f, 100.0f, 15.0f }, true, false);
+	assert(directRpg.inRange && directRpg.damage > 800u && directRpg.impulseMps.x > 0.0f && directRpg.impulseMps.z > 1.5f);
+	const BlastEvaluation farMiss = EvaluateBlastFalloff(
+		NetProjectileType::Grenade, { 100.0f, 100.0f, 15.0f }, { 125.0f, 100.0f, 15.0f }, false, false);
+	assert(!farMiss.inRange && farMiss.damage == 0u);
+
+	// 4. Deterministic Molotov fire cluster (4 spots around detonation).
+	const auto spots = ComputeMolotovFireSpots({ 900.0f, -400.0f, 15.0f }, 17u);
+	assert(spots.size() == 4u);
+	assert(std::fabs(spots[0].x - 900.0f) < 1e-4f && std::fabs(spots[0].y + 400.0f) < 1e-4f);
+	for(size_t i = 1; i < spots.size(); ++i){
+		const float d = std::hypot(spots[i].x - 900.0f, spots[i].y + 400.0f);
+		assert(d >= 1.2f && d <= 2.4f);
+	}
+
+	// 5. Flamethrower cone hit geometry.
+	const FlameConeHit hitInCone = EvaluateFlamethrowerCone(
+		{ 0.0f, 0.0f, 1.4f }, { 0.0f, 1.0f, 0.0f }, 7.2f, { 0.35f, 4.0f, 1.4f }, 0.45f);
+	assert(hitInCone.hit && hitInCone.intensity > 0.5f);
+	const FlameConeHit missBehind = EvaluateFlamethrowerCone(
+		{ 0.0f, 0.0f, 1.4f }, { 0.0f, 1.0f, 0.0f }, 7.2f, { 0.0f, -2.0f, 1.4f }, 0.45f);
+	assert(!missBehind.hit);
+	const FlameConeHit missWide = EvaluateFlamethrowerCone(
+		{ 0.0f, 0.0f, 1.4f }, { 0.0f, 1.0f, 0.0f }, 7.2f, { 3.5f, 4.0f, 1.4f }, 0.45f);
+	assert(!missWide.hit);
+
+	// 6. Ballistic step (grenade falls under gravity; rocket flies level).
+	Vec3 gPos{ 0.0f, 0.0f, 10.0f }, gVel{ 10.0f, 0.0f, 5.0f };
+	StepBallisticProjectile(NetProjectileType::Grenade, gPos, gVel, 0.1f);
+	assert(gVel.z < 3.5f && gPos.x > 0.9f);
+	Vec3 rPos{ 0.0f, 0.0f, 10.0f }, rVel{ 0.0f, 60.0f, 0.0f };
+	StepBallisticProjectile(NetProjectileType::Rocket, rPos, rVel, 0.1f);
+	assert(std::fabs(rVel.z) < 1e-4f && std::fabs(rPos.y - 6.0f) < 1e-3f);
+
+	std::printf("  projectile wire codec, blast falloff, molotov fire cluster & flamethrower cone PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -510,6 +591,7 @@ int main()
 	TestVehicleAndPedSnapshotBuffers();
 	TestAoiRelevancyAndStudioConfig();
 	TestMultiAnchorWorldStreaming();
+	TestProjectileAndFlamethrowerSync();
 	std::printf("test-net-quantize PASS\n");
 	return 0;
 }

@@ -147,6 +147,9 @@ void NetCoordinator::Stop()
 	serverWeaponFireQueue_.clear();
 	serverEntityInteractionQueue_.clear();
 	serverWorldEffectQueue_.clear();
+	serverProjectileQueue_.clear();
+	activeProjectiles_.clear();
+	nextProjectileId_ = 1;
 	hasWorldEnv_ = false;
 	worldEnv_ = {};
 	if(transport_)
@@ -244,6 +247,8 @@ void NetCoordinator::Step(uint32_t nowMs)
 	transport_->Poll(nowMs, events);
 	for(const auto &ev : events)
 		HandleTransportEvent(ev, nowMs);
+
+	StepActiveProjectiles(nowMs);
 
 	// Periodic entity ownership lease maintenance & Co-op Wave Survival step.
 	if((tickCounter_ % 6u) == 0u){
@@ -1086,6 +1091,13 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		}
 		break;
 	}
+	case PacketType::ProjectileEvent: {
+		NetProjectileEvent pev{};
+		if(!pev.Decode(r))
+			return;
+		HandleProjectileEvent(peer, pev, nowMs);
+		break;
+	}
 	case PacketType::WantedLevelUpdate: {
 		uint8_t stars = 0;
 		if(!r.ReadU8(stars))
@@ -1817,6 +1829,312 @@ bool NetCoordinator::PopServerWorldEffectEvent(WorldEffectNotification &out)
 	return true;
 }
 
+bool NetCoordinator::PopServerProjectileEvent(NetProjectileEvent &out)
+{
+	if(serverProjectileQueue_.empty())
+		return false;
+	out = serverProjectileQueue_.front();
+	serverProjectileQueue_.pop_front();
+	return true;
+}
+
+void NetCoordinator::RelayProjectileEvent(const NetProjectileEvent &ev, uint8_t excludePlayerId)
+{
+	ByteWriter out(48);
+	out.WriteU8(static_cast<uint8_t>(PacketType::ProjectileEvent));
+	ev.Encode(out);
+
+	constexpr float kProjectileRelayRadiusSq = 260.0f * 260.0f;
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		PeerSession &dst = *kv.second;
+		if(dst.playerId == excludePlayerId)
+			continue;
+		if(dst.hasSnapshot){
+			const float dx = dst.latestSnap.rootPos.x - ev.position.x;
+			const float dy = dst.latestSnap.rootPos.y - ev.position.y;
+			if(dx * dx + dy * dy > kProjectileRelayRadiusSq)
+				continue;
+		}
+		SendEncrypted(dst, Channel::Events, out.Buffer());
+	}
+}
+
+void NetCoordinator::HandleProjectileEvent(PeerSession &peer, const NetProjectileEvent &inEv, uint32_t nowMs)
+{
+	NetProjectileEvent ev = inEv;
+	ev.instigatorPlayerId = peer.playerId;
+
+	if(ev.op == NetProjectileOp::Launch){
+		const ProjectileSpec spec = GetProjectileSpec(ev.type);
+		uint16_t assignedId = nextProjectileId_++;
+		if(assignedId == 0u)
+			assignedId = nextProjectileId_++;
+		ev.projectileId = assignedId;
+		if(ev.fuseRemainingMs == 0u)
+			ev.fuseRemainingMs = spec.defaultFuseMs;
+
+		// Cap active tracked projectiles to prevent spam/pool exhaustion.
+		if(activeProjectiles_.size() >= 64u){
+			auto oldest = activeProjectiles_.begin();
+			for(auto it = activeProjectiles_.begin(); it != activeProjectiles_.end(); ++it){
+				if(it->second.fuseEndMs < oldest->second.fuseEndMs)
+					oldest = it;
+			}
+			if(oldest != activeProjectiles_.end())
+				activeProjectiles_.erase(oldest);
+		}
+
+		ActiveServerProjectile ap{};
+		ap.projectileId = assignedId;
+		ap.clientSeq = ev.clientSeq;
+		ap.instigatorPlayerId = peer.playerId;
+		ap.type = ev.type;
+		ap.position = ev.position;
+		ap.velocity = ev.velocity;
+		ap.lastStepMs = nowMs;
+		// Safety grace (+450 ms) lets the launching client report exact collision detonation first.
+		ap.fuseEndMs = nowMs + static_cast<uint32_t>(std::clamp<uint16_t>(ev.fuseRemainingMs, 150u, 5000u)) + 450u;
+		activeProjectiles_[assignedId] = ap;
+
+		if(serverProjectileQueue_.size() < 128u)
+			serverProjectileQueue_.push_back(ev);
+		RelayProjectileEvent(ev, peer.playerId);
+		return;
+	}
+
+	// Match existing active projectile by server ID or (instigator, clientSeq).
+	auto findActive = [&]() -> std::unordered_map<uint16_t, ActiveServerProjectile>::iterator {
+		if(ev.projectileId != 0u){
+			auto it = activeProjectiles_.find(ev.projectileId);
+			if(it != activeProjectiles_.end() && it->second.instigatorPlayerId == peer.playerId)
+				return it;
+		}
+		if(ev.clientSeq != 0u){
+			for(auto it = activeProjectiles_.begin(); it != activeProjectiles_.end(); ++it){
+				if(it->second.instigatorPlayerId == peer.playerId && it->second.clientSeq == ev.clientSeq)
+					return it;
+			}
+		}
+		return activeProjectiles_.end();
+	};
+
+	if(ev.op == NetProjectileOp::StateSync){
+		auto it = findActive();
+		if(it == activeProjectiles_.end())
+			return;
+		ev.projectileId = it->second.projectileId;
+		ev.type = it->second.type;
+		it->second.position = ev.position;
+		it->second.velocity = ev.velocity;
+		it->second.lastStepMs = nowMs;
+		if(ev.fuseRemainingMs > 0u)
+			it->second.fuseEndMs = nowMs + static_cast<uint32_t>(std::clamp<uint16_t>(ev.fuseRemainingMs, 100u, 5000u)) + 450u;
+
+		if(serverProjectileQueue_.size() < 128u)
+			serverProjectileQueue_.push_back(ev);
+		RelayProjectileEvent(ev, peer.playerId);
+		return;
+	}
+
+	if(ev.op == NetProjectileOp::Detonate){
+		auto it = findActive();
+		if(it != activeProjectiles_.end()){
+			ev.projectileId = it->second.projectileId;
+			ev.type = it->second.type;
+			activeProjectiles_.erase(it);
+		}else if(ev.projectileId != 0u){
+			// Already detonated by timeout or duplicate client packet -> deduplicate cleanly.
+			return;
+		}else{
+			// Immediate point-blank detonation (e.g. RPG fired against a close wall without flight slot).
+			uint16_t assignedId = nextProjectileId_++;
+			if(assignedId == 0u)
+				assignedId = nextProjectileId_++;
+			ev.projectileId = assignedId;
+		}
+		ev.fuseRemainingMs = 0u;
+
+		if(serverProjectileQueue_.size() < 128u)
+			serverProjectileQueue_.push_back(ev);
+		RelayProjectileEvent(ev, peer.playerId);
+		ApplyServerExplosionBlast(peer.playerId, ev.type, ev.position, ev.projectileId, nowMs);
+	}
+}
+
+void NetCoordinator::StepActiveProjectiles(uint32_t nowMs)
+{
+	if(activeProjectiles_.empty())
+		return;
+	std::vector<ActiveServerProjectile> expired;
+	for(auto it = activeProjectiles_.begin(); it != activeProjectiles_.end(); ){
+		ActiveServerProjectile &ap = it->second;
+		const float dtSec = (nowMs > ap.lastStepMs)
+			? std::min(0.1f, static_cast<float>(nowMs - ap.lastStepMs) * 0.001f)
+			: 0.0f;
+		if(dtSec > 0.0f){
+			StepBallisticProjectile(ap.type, ap.position, ap.velocity, dtSec);
+			ap.lastStepMs = nowMs;
+		}
+		if(nowMs >= ap.fuseEndMs){
+			expired.push_back(ap);
+			it = activeProjectiles_.erase(it);
+		}else{
+			++it;
+		}
+	}
+	for(const auto &ap : expired){
+		NetProjectileEvent det{};
+		det.op = NetProjectileOp::Detonate;
+		det.type = ap.type;
+		det.instigatorPlayerId = ap.instigatorPlayerId;
+		det.projectileId = ap.projectileId;
+		det.clientSeq = ap.clientSeq;
+		det.fuseRemainingMs = 0u;
+		det.position = ap.position;
+		det.velocity = ap.velocity;
+		if(serverProjectileQueue_.size() < 128u)
+			serverProjectileQueue_.push_back(det);
+		RelayProjectileEvent(det, kInvalidPlayerId);
+		ApplyServerExplosionBlast(ap.instigatorPlayerId, ap.type, ap.position, ap.projectileId, nowMs);
+	}
+}
+
+void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetProjectileType type,
+                                               const Vec3 &blastPos, uint16_t projectileId, uint32_t nowMs)
+{
+	const ProjectileSpec spec = GetProjectileSpec(type);
+
+	// 1. Authoritative blast damage to synced ambient peds and vehicles within blast radius.
+	struct PendingBlastHit {
+		uint16_t entityId = kInvalidEntityId;
+		uint16_t damage = 0;
+	};
+	std::vector<PendingBlastHit> entityHits;
+	for(const auto &ekv : ownership_.Entities()){
+		const ManagedNetEntity &ent = ekv.second;
+		if(ent.destroyed)
+			continue;
+		Vec3 pos = ent.position;
+		if(ent.kind == NetEntityKind::AmbientPed){
+			NetAmbientPedSnapshot latest{};
+			if(GetLatestAmbientPedSnapshot(ent.entityId, latest))
+				pos = latest.position;
+		}else if(ent.kind == NetEntityKind::Vehicle){
+			NetVehicleSnapshot latest{};
+			if(GetLatestVehicleSnapshot(ent.entityId, latest))
+				pos = latest.position;
+		}else{
+			continue;
+		}
+		const BlastEvaluation eval = EvaluateBlastFalloff(
+			type, blastPos, pos, ent.kind == NetEntityKind::Vehicle, /*isPlayer=*/false);
+		if(eval.inRange && eval.damage > 0u)
+			entityHits.push_back({ ent.entityId, eval.damage });
+	}
+	for(const auto &h : entityHits){
+		ownership_.PromoteEntity(h.entityId);
+		tempPromotedUntilMs_[h.entityId] = nowMs + 4500u;
+		ServerApplyWorldEntityDamage(h.entityId, h.damage, spec.weaponType, instigatorPlayerId, nowMs);
+	}
+
+	// 2. Authoritative PvP player blast damage (respecting mode & friendly-fire rules).
+	const bool pvpAllowed = IsPvpCombatMode(cfg_.manifest.mode);
+	uint8_t shooterTeam = 0xFFu;
+	PeerSession *shooterPeer = nullptr;
+	if(auto sHandle = playerToPeer_.find(instigatorPlayerId); sHandle != playerToPeer_.end()){
+		if(auto sIt = peers_.find(sHandle->second); sIt != peers_.end() && sIt->second){
+			shooterPeer = sIt->second.get();
+			shooterTeam = shooterPeer->teamId;
+		}
+	}
+	if(pvpAllowed){
+		bool scoreboardDirty = false;
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			PeerSession &target = *kv.second;
+			if(!target.alive || !target.hasSnapshot)
+				continue;
+			if(target.playerId == instigatorPlayerId)
+				continue;
+			if(IsTeamGameMode(cfg_.manifest.mode) && shooterTeam == target.teamId)
+				continue;
+			const BlastEvaluation eval = EvaluateBlastFalloff(
+				type, blastPos, target.latestSnap.rootPos, /*isVehicle=*/false, /*isPlayer=*/true);
+			if(!eval.inRange || eval.damage == 0u)
+				continue;
+			const uint8_t dmg = static_cast<uint8_t>(std::min<uint16_t>(100u, eval.damage));
+			DamageOutcome res{};
+			res.accepted = true;
+			res.shooterId = instigatorPlayerId;
+			res.targetId = target.playerId;
+			res.damageApplied = dmg;
+			if(dmg >= target.health){
+				target.health = 0;
+				target.deaths += 1;
+				if(shooterPeer != nullptr){
+					shooterPeer->kills += 1;
+					shooterPeer->score += 100;
+				}
+				res.killed = true;
+				res.remainingHealth = 0;
+				res.deathPos = target.latestSnap.rootPos;
+				res.respawnPos = ChooseDistributedRespawn(target.playerId);
+				target.health = 100;
+				target.alive = true;
+				target.latestSnap.rootPos = res.respawnPos;
+				playerGrid_.Upsert(target.playerId, res.respawnPos);
+				scoreboardDirty = true;
+			}else{
+				target.health = static_cast<uint8_t>(target.health - dmg);
+				res.remainingHealth = target.health;
+			}
+
+			ByteWriter dmgMsg(48);
+			dmgMsg.WriteU8(static_cast<uint8_t>(PacketType::DamageAppliedEvent));
+			dmgMsg.WriteU8(res.shooterId);
+			dmgMsg.WriteU8(res.targetId);
+			dmgMsg.WriteU8(res.damageApplied);
+			dmgMsg.WriteU8(res.remainingHealth);
+			dmgMsg.WriteU8(static_cast<uint8_t>((res.headshot ? 1u : 0u) | (res.killed ? 2u : 0u)));
+			dmgMsg.WriteF32(res.respawnPos.x);
+			dmgMsg.WriteF32(res.respawnPos.y);
+			dmgMsg.WriteF32(res.respawnPos.z);
+			for(auto &dkv : peers_){
+				if(dkv.second && dkv.second->authState == PeerAuthState::Authenticated)
+					SendEncrypted(*dkv.second, Channel::Events, dmgMsg.Buffer());
+			}
+			if(res.killed && IsObjectiveGameMode(cfg_.manifest.mode)){
+				std::vector<ObjectiveScoreAward> killAwards;
+				if(objectiveController_.OnPlayerKilled(res.targetId, instigatorPlayerId, res.deathPos, nowMs, killAwards))
+					BroadcastObjectiveState();
+			}
+		}
+		if(scoreboardDirty)
+			BroadcastScoreboard();
+	}
+
+	// 3. Synchronized ground fire cluster for Molotov cocktails.
+	if(spec.groundFireCount > 0u){
+		const auto fireSpots = ComputeMolotovFireSpots(blastPos, projectileId);
+		for(const Vec3 &spot : fireSpots){
+			WorldEffectNotification fireEv{};
+			fireEv.instigatorPlayerId = instigatorPlayerId;
+			fireEv.kind = WorldEffectKind::Fire;
+			fireEv.subType = 16u;
+			fireEv.modelId = projectileId;
+			fireEv.position = spot;
+			fireEv.direction = { 0.0f, 0.0f, 1.0f };
+			fireEv.magnitude = 1.6f;
+			if(serverWorldEffectQueue_.size() < 128u)
+				serverWorldEffectQueue_.push_back(fireEv);
+			ServerBroadcastWorldEffect(fireEv);
+		}
+	}
+}
+
 bool NetCoordinator::ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_t damageAmount, uint32_t nowMs)
 {
 	if(damageAmount == 0)
@@ -2066,12 +2384,173 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	return out;
 }
 
-void NetCoordinator::ValidateWeaponFireWorldRewind(const PeerSession &shooter,
+void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
                                                    WeaponFireNotification &ev,
                                                    uint32_t nowMs)
 {
+	// Handle continuous Flamethrower cone rewind validation & synchronized ground fires.
+	if(ev.weaponType == kWeaponTypeFlamethrower){
+		if(shooter.lastFlameDamageMs != 0u && nowMs < shooter.lastFlameDamageMs + 55u)
+			return;
+		shooter.lastFlameDamageMs = nowMs;
+
+		const uint32_t minRewind = nowMs > kMaxLagCompRewindMs ? (nowMs - kMaxLagCompRewindMs) : 0u;
+		const uint32_t evalTime = (ev.clientShotServerTimeMs != 0u)
+			? std::clamp(ev.clientShotServerTimeMs, minRewind, nowMs)
+			: nowMs;
+
+		float coneRange = 7.2f;
+		if(ev.hasImpact && ev.hitKind == WEAPON_HIT_WORLD){
+			const float dx = ev.impactPos.x - ev.muzzlePos.x;
+			const float dy = ev.impactPos.y - ev.muzzlePos.y;
+			const float dz = ev.impactPos.z - ev.muzzlePos.z;
+			const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+			if(std::isfinite(d) && d > 0.35f)
+				coneRange = std::min(coneRange, d + 0.35f);
+		}
+
+		const uint16_t ignoreShooterVeh =
+			(shooter.hasSnapshot && shooter.latestSnap.inVehicle) ? shooter.latestSnap.vehicleNetId : kInvalidEntityId;
+
+		struct FlameHitTarget {
+			uint16_t entityId = kInvalidEntityId;
+			uint16_t damage = 0;
+		};
+		std::vector<FlameHitTarget> hits;
+		for(const auto &ekv : ownership_.Entities()){
+			const ManagedNetEntity &ent = ekv.second;
+			if(ent.destroyed)
+				continue;
+			if(ent.kind == NetEntityKind::AmbientPed){
+				Vec3 pedPos = ent.position;
+				auto bufIt = ambientPedSnapBuffers_.find(ent.entityId);
+				if(bufIt != ambientPedSnapBuffers_.end()){
+					NetAmbientPedSnapshot rewound{};
+					if(bufIt->second.Sample(evalTime, rewound, /*interpDelayMs=*/0u)){
+						if(rewound.health == 0u)
+							continue;
+						pedPos = rewound.position;
+					}
+				}
+				const FlameConeHit fh = EvaluateFlamethrowerCone(
+					ev.muzzlePos, ev.aimDir, coneRange, { pedPos.x, pedPos.y, pedPos.z + 0.15f }, 0.45f);
+				if(fh.hit){
+					const uint16_t dmg = static_cast<uint16_t>(std::max<long>(10L, std::lround(26.0f * fh.intensity)));
+					hits.push_back({ ent.entityId, dmg });
+				}
+			}else if(ent.kind == NetEntityKind::Vehicle){
+				if(ent.entityId == ignoreShooterVeh)
+					continue;
+				Vec3 vehPos = ent.position;
+				auto bufIt = vehicleSnapBuffers_.find(ent.entityId);
+				if(bufIt != vehicleSnapBuffers_.end()){
+					NetVehicleSnapshot rewound{};
+					if(bufIt->second.Sample(evalTime, rewound, /*interpDelayMs=*/0u)){
+						if(rewound.health == 0u)
+							continue;
+						vehPos = rewound.position;
+					}
+				}
+				const FlameConeHit fh = EvaluateFlamethrowerCone(
+					ev.muzzlePos, ev.aimDir, coneRange, vehPos, 1.75f);
+				if(fh.hit){
+					const uint16_t dmg = static_cast<uint16_t>(std::max<long>(14L, std::lround(36.0f * fh.intensity)));
+					hits.push_back({ ent.entityId, dmg });
+				}
+			}
+		}
+		for(const auto &h : hits){
+			ownership_.PromoteEntity(h.entityId);
+			tempPromotedUntilMs_[h.entityId] = nowMs + 4000u;
+			ServerApplyWorldEntityDamage(h.entityId, h.damage, kWeaponTypeFlamethrower, shooter.playerId, nowMs);
+		}
+
+		// Authoritative PvP flamethrower cone damage against other players.
+		if(IsPvpCombatMode(cfg_.manifest.mode)){
+			bool scoreboardDirty = false;
+			for(auto &kv : peers_){
+				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+					continue;
+				PeerSession &target = *kv.second;
+				if(target.playerId == shooter.playerId || !target.alive || !target.hasSnapshot)
+					continue;
+				if(IsTeamGameMode(cfg_.manifest.mode) && shooter.teamId == target.teamId)
+					continue;
+				NetVrRigSnapshot targetRig = target.latestSnap;
+				SampleHistoricalRig(target, evalTime, targetRig);
+				const FlameConeHit fh = EvaluateFlamethrowerCone(
+					ev.muzzlePos, ev.aimDir, coneRange,
+					{ targetRig.rootPos.x, targetRig.rootPos.y, targetRig.rootPos.z + 0.15f }, 0.45f);
+				if(!fh.hit)
+					continue;
+				const uint8_t dmg = static_cast<uint8_t>(std::max<long>(6L, std::lround(14.0f * fh.intensity)));
+				DamageOutcome res{};
+				res.accepted = true;
+				res.shooterId = shooter.playerId;
+				res.targetId = target.playerId;
+				res.damageApplied = dmg;
+				if(dmg >= target.health){
+					target.health = 0;
+					target.deaths += 1;
+					shooter.kills += 1;
+					shooter.score += 100;
+					res.killed = true;
+					res.remainingHealth = 0;
+					res.deathPos = target.latestSnap.rootPos;
+					res.respawnPos = ChooseDistributedRespawn(target.playerId);
+					target.health = 100;
+					target.alive = true;
+					target.latestSnap.rootPos = res.respawnPos;
+					playerGrid_.Upsert(target.playerId, res.respawnPos);
+					scoreboardDirty = true;
+				}else{
+					target.health = static_cast<uint8_t>(target.health - dmg);
+					res.remainingHealth = target.health;
+				}
+				ByteWriter dmgMsg(48);
+				dmgMsg.WriteU8(static_cast<uint8_t>(PacketType::DamageAppliedEvent));
+				dmgMsg.WriteU8(res.shooterId);
+				dmgMsg.WriteU8(res.targetId);
+				dmgMsg.WriteU8(res.damageApplied);
+				dmgMsg.WriteU8(res.remainingHealth);
+				dmgMsg.WriteU8(static_cast<uint8_t>((res.headshot ? 1u : 0u) | (res.killed ? 2u : 0u)));
+				dmgMsg.WriteF32(res.respawnPos.x);
+				dmgMsg.WriteF32(res.respawnPos.y);
+				dmgMsg.WriteF32(res.respawnPos.z);
+				for(auto &dkv : peers_){
+					if(dkv.second && dkv.second->authState == PeerAuthState::Authenticated)
+						SendEncrypted(*dkv.second, Channel::Events, dmgMsg.Buffer());
+				}
+			}
+			if(scoreboardDirty)
+				BroadcastScoreboard();
+		}
+
+		// Ignite synchronized ground fire where the flamethrower stream hits ground/objects (throttled every 380 ms).
+		if(ev.hasImpact && (shooter.lastFlameGroundFireMs == 0u || nowMs >= shooter.lastFlameGroundFireMs + 380u)){
+			const float dx = ev.impactPos.x - ev.muzzlePos.x;
+			const float dy = ev.impactPos.y - ev.muzzlePos.y;
+			const float dz = ev.impactPos.z - ev.muzzlePos.z;
+			if(dx * dx + dy * dy + dz * dz <= 7.8f * 7.8f){
+				shooter.lastFlameGroundFireMs = nowMs;
+				WorldEffectNotification fireEv{};
+				fireEv.instigatorPlayerId = shooter.playerId;
+				fireEv.kind = WorldEffectKind::Fire;
+				fireEv.subType = 12u;
+				fireEv.modelId = 0u;
+				fireEv.position = ev.impactPos;
+				fireEv.direction = { 0.0f, 0.0f, 1.0f };
+				fireEv.magnitude = 1.25f;
+				if(serverWorldEffectQueue_.size() < 128u)
+					serverWorldEffectQueue_.push_back(fireEv);
+				ServerBroadcastWorldEffect(fireEv);
+			}
+		}
+		return;
+	}
+
 	// Authoritative lag-compensated rewind hitscan for GTA III firearms (Colt45..SniperRifle).
-	// Melee, flamethrower, and explosive projectiles use dedicated interaction/explosion paths.
+	// Melee and explosive projectiles use dedicated interaction/projectile paths.
 	if(ev.weaponType < 2u || ev.weaponType > 7u)
 		return;
 
@@ -2309,6 +2788,7 @@ void NetClientSession::Disconnect()
 	hasWorldEnv_ = false;
 	worldEnvSeq_ = 0;
 	pendingWorldEffects_.clear();
+	pendingProjectiles_.clear();
 }
 
 void NetClientSession::UpdateServerClock(uint32_t serverTimeMs, uint32_t localNowMs, bool hardReset)
@@ -2702,6 +3182,14 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				pendingWorldEffects_.push_back(ev);
 			break;
 		}
+		case PacketType::ProjectileEvent: {
+			NetProjectileEvent pev{};
+			if(!pev.Decode(r))
+				return;
+			if(pendingProjectiles_.size() < 128u)
+				pendingProjectiles_.push_back(pev);
+			break;
+		}
 		default:
 			break;
 		}
@@ -2949,6 +3437,18 @@ bool NetClientSession::SendWorldEffect(WorldEffectKind kind, uint8_t subType, ui
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
+bool NetClientSession::SendProjectileEvent(const NetProjectileEvent &evIn)
+{
+	if(state_ != State::Connected)
+		return false;
+	NetProjectileEvent ev = evIn;
+	ev.instigatorPlayerId = localPlayerId_;
+	ByteWriter w(48);
+	w.WriteU8(static_cast<uint8_t>(PacketType::ProjectileEvent));
+	ev.Encode(w);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
 bool NetClientSession::SendPing3d(const Vec3 &worldPos, uint8_t pingKind)
 {
 	if(state_ != State::Connected)
@@ -3062,6 +3562,15 @@ bool NetClientSession::PopWorldEffectEvent(WorldEffectNotification &out)
 		return false;
 	out = pendingWorldEffects_.front();
 	pendingWorldEffects_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopProjectileEvent(NetProjectileEvent &out)
+{
+	if(pendingProjectiles_.empty())
+		return false;
+	out = pendingProjectiles_.front();
+	pendingProjectiles_.pop_front();
 	return true;
 }
 

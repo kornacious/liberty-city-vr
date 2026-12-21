@@ -3228,15 +3228,15 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 	gActiveFireWeaponType = weaponType;
 	gActiveFireSource = source;
 	gActiveFireDirection = direction;
-	NetGameSession::OnLocalWeaponFired(
-		hand, weaponType,
-		source.x, source.y, source.z,
-		direction.x, direction.y, direction.z);
 	if(IsPhysicalThrowable(weaponType)){
 		gActiveThrowable = GetTrackedThrowableLaunch(hand, weaponType,
 			&gActiveThrowableSource, &gActiveThrowableVelocity);
 	}else
 		gActiveThrowable = false;
+	NetGameSession::OnLocalWeaponFired(
+		hand, weaponType,
+		source.x, source.y, source.z,
+		direction.x, direction.y, direction.z);
 }
 
 void

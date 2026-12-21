@@ -51,6 +51,7 @@
 #include "PointLights.h"
 #include "Pools.h"
 #include "Population.h"
+#include "Projectile.h"
 #include "RpAnimBlend.h"
 #include "SpecialFX.h"
 #include "Streaming.h"
@@ -778,12 +779,22 @@ static void PlayRemoteWeaponFireEffects(CPed *shooterPed, const WeaponFireNotifi
 	};
 
 	if(wt == WEAPONTYPE_FLAMETHROWER){
-		for(int k = 0; k < 3; ++k){
-			const CVector fp = muzzle + dir * (0.15f + 0.12f * float(k));
-			CParticle::AddParticle(PARTICLE_FLAME, fp, dir * 0.35f, nil, 0.16f);
+		CPointLights::AddLight(CPointLights::LIGHT_POINT,
+			muzzle + dir * 1.8f, CVector(0.0f, 0.0f, 0.0f), 11.0f,
+			1.0f, 0.52f, 0.08f, CPointLights::FOG_NONE, false);
+		for(int k = 0; k < 6; ++k){
+			const float step = 0.25f + 0.35f * float(k);
+			const CVector fp = muzzle + dir * step;
+			const float jetSpeed = 0.28f + 0.05f * float(k);
+			const float jitterX = (float(((ev.shotSeq + k * 13) & 7) - 3)) * 0.012f;
+			const float jitterY = (float(((ev.shotSeq + k * 29) & 7) - 3)) * 0.012f;
+			const float jitterZ = 0.015f + (float(((ev.shotSeq + k * 7) & 3)) * 0.008f);
+			const CVector fvel(dir.x * jetSpeed + jitterX, dir.y * jetSpeed + jitterY, dir.z * jetSpeed + jitterZ);
+			CParticle::AddParticle(PARTICLE_FLAME, fp, fvel, nil, 0.22f + 0.06f * float(k));
 		}
 	}else if(wt != WEAPONTYPE_UNARMED && wt != WEAPONTYPE_BASEBALLBAT &&
-	         wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV && wt != WEAPONTYPE_DETONATOR){
+	         wt != WEAPONTYPE_GRENADE && wt != WEAPONTYPE_MOLOTOV &&
+	         wt != WEAPONTYPE_ROCKETLAUNCHER && wt != WEAPONTYPE_DETONATOR){
 		CPointLights::AddLight(CPointLights::LIGHT_POINT,
 			muzzle, CVector(0.0f, 0.0f, 0.0f), wt == WEAPONTYPE_SHOTGUN ? 7.0f : 5.0f,
 			1.0f, 0.8f, 0.0f, CPointLights::FOG_NONE, false);
@@ -1260,6 +1271,17 @@ struct StudioState {
 		uint32_t lastSpeechMs = 0;
 	};
 
+	struct StudioActiveProjectile {
+		uint16_t projectileId = 0;
+		NetProjectileType type = NetProjectileType::Grenade;
+		uint8_t instigatorPlayerId = kInvalidPlayerId;
+		Vec3 position{};
+		Vec3 velocity{};
+		uint32_t expireMs = 0;
+		uint32_t lastTrailMs = 0;
+		CProjectile *meshObj = nil;
+	};
+
 	// 3D world materialization caches
 	std::unordered_map<uint8_t, StudioAvatarProxy> avatarProxies;
 	std::unordered_map<uint16_t, StudioEntityProxy> entityProxies;
@@ -1273,6 +1295,8 @@ struct StudioState {
 	std::unordered_map<uint16_t, RetaliatingDriver> retaliatingDrivers;
 	std::unordered_map<uint16_t, AuthoritativePoliceUnit> authPoliceUnits;
 	std::vector<StudioActiveFire> activeStudioFires;
+	std::unordered_map<uint16_t, StudioActiveProjectile> activeStudioProjectiles;
+	uint32_t lastStudioFireDamageMs = 0;
 	uint32_t lastPoliceSpawnMs = 0;
 	double simulationSeconds = 0.0;
 	double lastFrameMs = 0.0;
@@ -1455,6 +1479,15 @@ struct StudioState {
 		retaliatingDrivers.clear();
 		authPoliceUnits.clear();
 		activeStudioFires.clear();
+		for(auto &kv : activeStudioProjectiles){
+			if(kv.second.meshObj != nil){
+				CWorld::Remove(kv.second.meshObj);
+				delete kv.second.meshObj;
+				kv.second.meshObj = nil;
+			}
+		}
+		activeStudioProjectiles.clear();
+		lastStudioFireDamageMs = 0;
 		lastPoliceSpawnMs = 0;
 		lastBridgeMs = 0;
 		lastPromotedBridgeMs = 0;
@@ -2027,6 +2060,9 @@ struct StudioState {
 						p->SetDie(dieAnim, 4.0f, 1.0f);
 						server->Ownership().PromoteEntity(dmgEv.entityId);
 					}else if(!dmgEv.destroyed && !p->DyingOrDead()){
+						if(dmgEv.weaponType == kWeaponTypeFlamethrower){
+							CParticle::AddParticle(PARTICLE_CARFLAME, p->GetPosition(), CVector(0.0f, 0.0f, 0.06f), nil, 0.9f);
+						}
 						// Trigger immediate hit flinch & flee/retaliate on non-lethal damage too.
 						EntityInteractionNotification fallback{};
 						fallback.entityId = dmgEv.entityId;
@@ -2940,6 +2976,204 @@ struct StudioState {
 		}
 	}
 
+	void ApplyStudioProjectileEvent(const NetProjectileEvent &ev, uint32_t nowMs)
+	{
+		const CVector pos = ClampToSafeWorldSectorBounds(ev.position);
+		if(ev.op == NetProjectileOp::Launch){
+			auto oldIt = activeStudioProjectiles.find(ev.projectileId);
+			if(oldIt != activeStudioProjectiles.end()){
+				if(oldIt->second.meshObj != nil){
+					CWorld::Remove(oldIt->second.meshObj);
+					delete oldIt->second.meshObj;
+				}
+				activeStudioProjectiles.erase(oldIt);
+			}
+			StudioActiveProjectile sp{};
+			sp.projectileId = ev.projectileId;
+			sp.type = ev.type;
+			sp.instigatorPlayerId = ev.instigatorPlayerId;
+			sp.position = { pos.x, pos.y, pos.z };
+			sp.velocity = ev.velocity;
+			sp.expireMs = nowMs + static_cast<uint32_t>(std::clamp<uint16_t>(ev.fuseRemainingMs, 200u, 5000u)) + 800u;
+			sp.lastTrailMs = nowMs;
+
+			int32 mid = MI_GRENADE;
+			if(ev.type == NetProjectileType::Molotov) mid = MI_MOLOTOV;
+			else if(ev.type == NetProjectileType::Rocket) mid = MI_MISSILE;
+			if(!CStreaming::HasModelLoaded(mid)){
+				CStreaming::RequestModel(mid, STREAMFLAGS_DONT_REMOVE);
+				CStreaming::LoadAllRequestedModels(false);
+			}
+			if(CStreaming::HasModelLoaded(mid) && CPools::GetObjectPool() != nil &&
+			   CPools::GetObjectPool()->GetNoOfFreeSpaces() > 2){
+				CProjectile *obj = new CProjectile(mid);
+				if(obj != nil){
+					obj->SetPosition(pos);
+					obj->bUsesCollision = false;
+					obj->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
+					CWorld::Add(obj);
+					obj->RemoveFromMovingList();
+					obj->SetIsStatic(true);
+					sp.meshObj = obj;
+				}
+			}
+			activeStudioProjectiles[ev.projectileId] = sp;
+			if(ev.type == NetProjectileType::Rocket){
+				CPointLights::AddLight(CPointLights::LIGHT_POINT,
+					pos, CVector(0.0f, 0.0f, 0.0f), 8.0f,
+					1.0f, 0.65f, 0.15f, CPointLights::FOG_NONE, false);
+				CParticle::AddParticle(PARTICLE_GUNSMOKE2, pos, CVector(0.0f, 0.0f, 0.04f), nil, 0.4f);
+			}
+			return;
+		}
+
+		if(ev.op == NetProjectileOp::StateSync){
+			auto it = activeStudioProjectiles.find(ev.projectileId);
+			if(it == activeStudioProjectiles.end())
+				return;
+			it->second.position = { pos.x, pos.y, pos.z };
+			it->second.velocity = ev.velocity;
+			if(ev.fuseRemainingMs > 0u)
+				it->second.expireMs = nowMs + static_cast<uint32_t>(std::clamp<uint16_t>(ev.fuseRemainingMs, 100u, 5000u)) + 800u;
+			if(it->second.meshObj != nil){
+				it->second.meshObj->SetPosition(pos);
+				it->second.meshObj->GetMatrix().UpdateRW();
+				it->second.meshObj->UpdateRwFrame();
+				it->second.meshObj->RemoveAndAdd();
+			}
+			return;
+		}
+
+		if(ev.op == NetProjectileOp::Detonate){
+			auto it = activeStudioProjectiles.find(ev.projectileId);
+			if(it != activeStudioProjectiles.end()){
+				if(it->second.meshObj != nil){
+					CWorld::Remove(it->second.meshObj);
+					delete it->second.meshObj;
+					it->second.meshObj = nil;
+				}
+				activeStudioProjectiles.erase(it);
+			}
+			const ProjectileSpec spec = GetProjectileSpec(ev.type);
+			WorldEffectNotification blast{};
+			blast.instigatorPlayerId = ev.instigatorPlayerId;
+			blast.kind = WorldEffectKind::Explosion;
+			blast.subType = spec.explosionType;
+			blast.position = { pos.x, pos.y, pos.z };
+			blast.direction = { 0.0f, 0.0f, 1.0f };
+			blast.magnitude = 1.0f;
+			ApplyStudioWorldEffect(blast, nowMs);
+
+			// Apply physical blast knockback impulses to nearby Studio bridged vehicles & peds.
+			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+				for(const auto &kv : bridgedNetToVehRef){
+					if(CVehicle *v = vPool->GetAt(kv.second)){
+						if(v->IsTrain()) continue;
+						const CVector vp = v->GetPosition();
+						const BlastEvaluation be = EvaluateBlastFalloff(
+							ev.type, blast.position, { vp.x, vp.y, vp.z }, /*isVehicle=*/true, /*isPlayer=*/false);
+						if(!be.inRange) continue;
+						if(v->GetStatus() == STATUS_SIMPLE){
+							v->SetStatus(STATUS_PHYSICS);
+							CCarCtrl::SwitchVehicleToRealPhysics(v);
+						}
+						v->m_vecMoveSpeed += CVector(be.impulseMps.x / 50.0f, be.impulseMps.y / 50.0f, be.impulseMps.z / 50.0f);
+						v->m_vecTurnSpeed += CVector(0.025f * be.falloff, -0.020f * be.falloff, 0.030f * be.falloff);
+					}
+				}
+			}
+			if(CPedPool *pPool = CPools::GetPedPool()){
+				for(const auto &kv : bridgedNetToPedRef){
+					if(CPed *p = pPool->GetAt(kv.second)){
+						const CVector pp = p->GetPosition();
+						const BlastEvaluation be = EvaluateBlastFalloff(
+							ev.type, blast.position, { pp.x, pp.y, pp.z }, /*isVehicle=*/false, /*isPlayer=*/false);
+						if(!be.inRange) continue;
+						p->SetMoveSpeed(be.impulseMps.x / 50.0f, be.impulseMps.y / 50.0f, be.impulseMps.z / 50.0f);
+						if(!p->DyingOrDead()){
+							if(be.damage >= static_cast<uint16_t>(p->m_fHealth))
+								p->SetDie(ANIM_STD_KO_SHOT_FACE, 4.0f, 1.0f);
+							else
+								p->SetFall(1400, ANIM_STD_HIGHIMPACT_FRONT, 1);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	void StepStudioActiveProjectiles(float dtSec, uint32_t nowMs)
+	{
+		for(auto it = activeStudioProjectiles.begin(); it != activeStudioProjectiles.end(); ){
+			StudioActiveProjectile &sp = it->second;
+			if(nowMs >= sp.expireMs){
+				if(sp.meshObj != nil){
+					CWorld::Remove(sp.meshObj);
+					delete sp.meshObj;
+					sp.meshObj = nil;
+				}
+				it = activeStudioProjectiles.erase(it);
+				continue;
+			}
+			const Vec3 prevPos = sp.position;
+			StepBallisticProjectile(sp.type, sp.position, sp.velocity, dtSec);
+			const CVector p0 = ClampToSafeWorldSectorBounds(prevPos);
+			CVector p1 = ClampToSafeWorldSectorBounds(sp.position);
+
+			// Bounce grenade smoothly against buildings/ground in Studio's 3D world.
+			if(sp.type == NetProjectileType::Grenade){
+				CColPoint hit{};
+				CEntity *hitEnt = nil;
+				if(CWorld::ProcessLineOfSight(p0, p1, hit, hitEnt, true, true, false, true, false, false, false)){
+					p1 = hit.point + hit.normal * 0.08f;
+					sp.position = { p1.x, p1.y, p1.z };
+					const float vn = sp.velocity.x * hit.normal.x + sp.velocity.y * hit.normal.y + sp.velocity.z * hit.normal.z;
+					if(vn < 0.0f){
+						constexpr float e = 0.50f;
+						sp.velocity.x = (sp.velocity.x - (1.0f + e) * vn * hit.normal.x) * 0.85f;
+						sp.velocity.y = (sp.velocity.y - (1.0f + e) * vn * hit.normal.y) * 0.85f;
+						sp.velocity.z = (sp.velocity.z - (1.0f + e) * vn * hit.normal.z) * 0.85f;
+					}
+				}
+			}
+
+			if(sp.meshObj != nil){
+				sp.meshObj->SetPosition(p1);
+				const float spd = std::sqrt(sp.velocity.x * sp.velocity.x + sp.velocity.y * sp.velocity.y + sp.velocity.z * sp.velocity.z);
+				if(sp.type == NetProjectileType::Rocket && spd > 0.5f){
+					CVector fwd(sp.velocity.x / spd, sp.velocity.y / spd, sp.velocity.z / spd);
+					CVector up(0.0f, 0.0f, 1.0f);
+					if(std::fabs(DotProduct(up, fwd)) > 0.98f) up = CVector(0.0f, 1.0f, 0.0f);
+					CVector right = CrossProduct(up, fwd);
+					right.Normalise();
+					up = CrossProduct(fwd, right);
+					up.Normalise();
+					sp.meshObj->GetMatrix().GetRight() = right;
+					sp.meshObj->GetMatrix().GetForward() = fwd;
+					sp.meshObj->GetMatrix().GetUp() = up;
+				}
+				sp.meshObj->GetMatrix().UpdateRW();
+				sp.meshObj->UpdateRwFrame();
+				sp.meshObj->RemoveAndAdd();
+			}
+
+			if(sp.type == NetProjectileType::Rocket){
+				CPointLights::AddLight(CPointLights::LIGHT_POINT,
+					p1, CVector(0.0f, 0.0f, 0.0f), 9.0f,
+					1.0f, 0.6f, 0.15f, CPointLights::FOG_NONE, false);
+				if(nowMs - sp.lastTrailMs >= 20u){
+					sp.lastTrailMs = nowMs;
+					CParticle::AddParticle(PARTICLE_SMOKE, p1, CVector(0.0f, 0.0f, 0.0f));
+					CParticle::AddParticle(PARTICLE_FLAME, p1, CVector(0.0f, 0.0f, 0.0f), nil, 0.22f);
+				}
+			}else if(sp.type == NetProjectileType::Molotov && nowMs - sp.lastTrailMs >= 35u){
+				sp.lastTrailMs = nowMs;
+				CParticle::AddParticle(PARTICLE_FLAME, p1 + CVector(0.0f, 0.0f, 0.12f), CVector(0.0f, 0.0f, 0.03f), nil, 0.14f);
+			}
+			++it;
+		}
+	}
+
 	void StepStudioActiveFires(uint32_t nowMs)
 	{
 		for(auto it = activeStudioFires.begin(); it != activeStudioFires.end(); ){
@@ -2956,6 +3190,46 @@ struct StudioState {
 				it->position, CVector(0.0f, 0.0f, 0.0f), 10.0f,
 				0.95f, 0.55f, 0.1f, CPointLights::FOG_NONE, false);
 			++it;
+		}
+
+		// Ground fires damage & panic nearby bridged peds and slowly scorch vehicles parked in flames (every 500 ms).
+		if(!activeStudioFires.empty() && serverRunning && server && nowMs - lastStudioFireDamageMs >= 500u){
+			lastStudioFireDamageMs = nowMs;
+			if(CPedPool *pPool = CPools::GetPedPool()){
+				for(const auto &kv : bridgedNetToPedRef){
+					CPed *p = pPool->GetAt(kv.second);
+					if(p == nil || p->DyingOrDead()) continue;
+					const CVector pp = p->GetPosition();
+					for(const auto &f : activeStudioFires){
+						const float dx = pp.x - f.position.x;
+						const float dy = pp.y - f.position.y;
+						const float dz = pp.z - f.position.z;
+						if(dx * dx + dy * dy <= 1.85f * 1.85f && std::fabs(dz) < 2.2f){
+							server->ServerApplyWorldEntityDamage(kv.first, 18u, kWeaponTypeFlamethrower, kServerWorldOwnerId, nowMs);
+							p->SetFlee(CVector2D(f.position.x, f.position.y), 5000);
+							p->SetMoveState(PEDMOVE_RUN);
+							p->SetMoveAnim();
+							break;
+						}
+					}
+				}
+			}
+			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+				for(const auto &kv : bridgedNetToVehRef){
+					CVehicle *v = vPool->GetAt(kv.second);
+					if(v == nil || v->IsTrain() || v->GetStatus() == STATUS_WRECKED || v->bRenderScorched) continue;
+					const CVector vp = v->GetPosition();
+					for(const auto &f : activeStudioFires){
+						const float dx = vp.x - f.position.x;
+						const float dy = vp.y - f.position.y;
+						const float dz = vp.z - f.position.z;
+						if(dx * dx + dy * dy <= 2.4f * 2.4f && std::fabs(dz) < 2.5f){
+							server->ServerApplyWorldEntityDamage(kv.first, 32u, kWeaponTypeFlamethrower, kServerWorldOwnerId, nowMs);
+							break;
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -3418,10 +3692,14 @@ struct StudioState {
 			PlayRemoteWeaponFireEffects(shooterPed, fireEv);
 		}
 
-		// 5. Render incoming remote world effects (explosions, fire, projectiles, destructible street props).
+		// 5. Render incoming remote world effects & live projectiles (grenades, molotovs, rockets, fires, destructible props).
 		WorldEffectNotification fxEv{};
 		while(server->PopServerWorldEffectEvent(fxEv))
 			ApplyStudioWorldEffect(fxEv, renderServerMs);
+		NetProjectileEvent projEv{};
+		while(server->PopServerProjectileEvent(projEv))
+			ApplyStudioProjectileEvent(projEv, renderServerMs);
+		StepStudioActiveProjectiles(dtSec, renderServerMs);
 		StepStudioActiveFires(renderServerMs);
 	}
 
@@ -3571,17 +3849,57 @@ struct StudioState {
 						hmd.eyePos.y + hmd.forward.y * 15.0f,
 						hmd.eyePos.z + hmd.forward.z * 15.0f
 					}, 0);
-					// Exercise Milestone 3 world effects (explosion & fire) in live 3D Studio viewer mode.
-					pup->Client()->SendWorldEffect(
-						WorldEffectKind::Explosion, static_cast<uint8_t>(EXPLOSION_GRENADE), 0u,
-						{ hmd.eyePos.x + hmd.forward.x * 12.0f, hmd.eyePos.y + hmd.forward.y * 12.0f, pupPos.z },
-						{ 0.0f, 0.0f, 1.0f }, 1.0f);
-					pup->Client()->SendWorldEffect(
-						WorldEffectKind::Fire, 14u, 0u,
-						{ hmd.eyePos.x + hmd.forward.x * 10.0f, hmd.eyePos.y + hmd.forward.y * 10.0f, pupPos.z - 0.8f },
-						{ 0.0f, 0.0f, 1.0f }, 1.4f);
+					// Exercise Milestone 3 world effects & Milestone 6 live projectiles (Grenade, Molotov, RPG) + Flamethrower stream!
+					NetProjectileEvent gLaunch{};
+					gLaunch.op = NetProjectileOp::Launch;
+					gLaunch.type = NetProjectileType::Grenade;
+					gLaunch.clientSeq = 1u;
+					gLaunch.fuseRemainingMs = 700u;
+					gLaunch.position = { hmd.eyePos.x + hmd.forward.x * 1.2f, hmd.eyePos.y + hmd.forward.y * 1.2f, pupPos.z + 0.5f };
+					gLaunch.velocity = { hmd.forward.x * 14.0f, hmd.forward.y * 14.0f, 6.5f };
+					pup->Client()->SendProjectileEvent(gLaunch);
+
+					NetProjectileEvent mLaunch{};
+					mLaunch.op = NetProjectileOp::Launch;
+					mLaunch.type = NetProjectileType::Molotov;
+					mLaunch.clientSeq = 2u;
+					mLaunch.fuseRemainingMs = 600u;
+					mLaunch.position = { hmd.eyePos.x + hmd.forward.x * 1.2f, hmd.eyePos.y + hmd.forward.y * 1.2f, pupPos.z + 0.5f };
+					mLaunch.velocity = { hmd.forward.x * 11.0f, hmd.forward.y * 11.0f, 5.0f };
+					pup->Client()->SendProjectileEvent(mLaunch);
+
+					NetProjectileEvent rLaunch{};
+					rLaunch.op = NetProjectileOp::Launch;
+					rLaunch.type = NetProjectileType::Rocket;
+					rLaunch.clientSeq = 3u;
+					rLaunch.fuseRemainingMs = 500u;
+					rLaunch.position = { hmd.eyePos.x + hmd.forward.x * 1.5f, hmd.eyePos.y + hmd.forward.y * 1.5f, pupPos.z + 0.6f };
+					rLaunch.velocity = { hmd.forward.x * 55.0f, hmd.forward.y * 55.0f, 0.0f };
+					pup->Client()->SendProjectileEvent(rLaunch);
+
+					pup->Client()->SendWeaponFire(
+						kWeaponTypeFlamethrower, 1u,
+						{ hmd.eyePos.x + hmd.forward.x * 0.8f, hmd.eyePos.y + hmd.forward.y * 0.8f, pupPos.z + 0.4f },
+						hmd.forward,
+						{ hmd.eyePos.x + hmd.forward.x * 5.0f, hmd.eyePos.y + hmd.forward.y * 5.0f, pupPos.z - 0.6f },
+						true, nowMs, 0u, WEAPON_HIT_WORLD, kInvalidEntityId);
 				}else if(puppetTestStage == 2 && nowMs >= 4000u){
 					puppetTestStage = 3;
+					const SimulatedHmdCamera hmd = ComputeSimulatedHeadsetCamera(pup->Puppet().LastSnapshot(), hmdFovDeg);
+					const Vec3 pupPos = pup->Puppet().Position();
+					for(uint16_t seq = 1u; seq <= 3u; ++seq){
+						NetProjectileEvent det{};
+						det.op = NetProjectileOp::Detonate;
+						det.type = (seq == 1u) ? NetProjectileType::Grenade
+							: ((seq == 2u) ? NetProjectileType::Molotov : NetProjectileType::Rocket);
+						det.clientSeq = seq;
+						det.position = {
+							hmd.eyePos.x + hmd.forward.x * (8.0f + float(seq) * 3.0f),
+							hmd.eyePos.y + hmd.forward.y * (8.0f + float(seq) * 3.0f),
+							pupPos.z
+						};
+						pup->Client()->SendProjectileEvent(det);
+					}
 					// Exercise hijacking a server-bridged ambient traffic car (ejecting its AI driver into a synced fleeing ped).
 					uint16_t hijackTarget = kInvalidEntityId;
 					for(const auto &kv : bridgedNetToVehRef){

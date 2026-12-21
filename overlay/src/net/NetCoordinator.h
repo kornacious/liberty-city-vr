@@ -6,6 +6,7 @@
 #include "NetManifest.h"
 #include "NetObjectiveModes.h"
 #include "NetOwnership.h"
+#include "NetProjectileSync.h"
 #include "NetProtocol.h"
 #include "NetTransport.h"
 #include "NetVoiceChat.h"
@@ -196,6 +197,7 @@ public:
 	const NetWorldEnvironmentSnapshot &CurrentWorldEnvironment() const { return worldEnv_; }
 	void ServerBroadcastWorldEffect(const WorldEffectNotification &ev);
 	bool PopServerWorldEffectEvent(WorldEffectNotification &out);
+	bool PopServerProjectileEvent(NetProjectileEvent &out);
 	bool ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_t damageAmount, uint32_t nowMs);
 	bool ServerNpcReclaimVehicle(uint16_t vehicleId, uint8_t driverPlayerId);
 
@@ -243,6 +245,19 @@ private:
 		std::unordered_set<uint16_t> knownEntities;
 		std::unordered_map<uint16_t, uint32_t> lastEntitySentMs;
 		uint32_t lastAoiSyncMs = 0;
+		uint32_t lastFlameDamageMs = 0;
+		uint32_t lastFlameGroundFireMs = 0;
+	};
+
+	struct ActiveServerProjectile {
+		uint16_t projectileId = 0;
+		uint16_t clientSeq = 0;
+		uint8_t instigatorPlayerId = kInvalidPlayerId;
+		NetProjectileType type = NetProjectileType::Grenade;
+		Vec3 position{};
+		Vec3 velocity{};
+		uint32_t lastStepMs = 0;
+		uint32_t fuseEndMs = 0;
 	};
 
 	void HandleTransportEvent(const TransportEvent &ev, uint32_t nowMs);
@@ -263,7 +278,12 @@ private:
 	uint8_t AllocatePlayerId() const;
 	Vec3 ChooseDistributedRespawn(uint8_t victimId) const;
 	bool SampleHistoricalRig(const PeerSession &target, uint32_t targetTimeMs, NetVrRigSnapshot &out) const;
-	void ValidateWeaponFireWorldRewind(const PeerSession &shooter, WeaponFireNotification &ev, uint32_t nowMs);
+	void ValidateWeaponFireWorldRewind(PeerSession &shooter, WeaponFireNotification &ev, uint32_t nowMs);
+	void HandleProjectileEvent(PeerSession &peer, const NetProjectileEvent &inEv, uint32_t nowMs);
+	void StepActiveProjectiles(uint32_t nowMs);
+	void ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetProjectileType type,
+	                               const Vec3 &blastPos, uint16_t projectileId, uint32_t nowMs);
+	void RelayProjectileEvent(const NetProjectileEvent &ev, uint8_t excludePlayerId);
 
 	CoordinatorConfig cfg_;
 	std::unique_ptr<INetTransport> transport_;
@@ -287,6 +307,9 @@ private:
 	std::deque<WeaponFireNotification> serverWeaponFireQueue_;
 	std::deque<EntityInteractionNotification> serverEntityInteractionQueue_;
 	std::deque<WorldEffectNotification> serverWorldEffectQueue_;
+	std::deque<NetProjectileEvent> serverProjectileQueue_;
+	std::unordered_map<uint16_t, ActiveServerProjectile> activeProjectiles_;
+	uint16_t nextProjectileId_ = 1;
 	NetWorldEnvironmentSnapshot worldEnv_{};
 	bool hasWorldEnv_ = false;
 };
@@ -338,6 +361,7 @@ public:
 	                           float intensity = 1.0f);
 	bool SendWorldEffect(WorldEffectKind kind, uint8_t subType, uint16_t modelId,
 	                     const Vec3 &position, const Vec3 &direction, float magnitude = 1.0f);
+	bool SendProjectileEvent(const NetProjectileEvent &ev);
 	bool SendPing3d(const Vec3 &worldPos, uint8_t pingKind = 0);
 	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
 	                    const uint8_t *encoded, size_t len);
@@ -375,6 +399,7 @@ public:
 	bool PopEntityInteractionEvent(EntityInteractionNotification &out);
 	bool PopWeaponFireEvent(WeaponFireNotification &out);
 	bool PopWorldEffectEvent(WorldEffectNotification &out);
+	bool PopProjectileEvent(NetProjectileEvent &out);
 	bool HasWorldEnvironment() const { return hasWorldEnv_; }
 	uint32_t WorldEnvironmentSeq() const { return worldEnvSeq_; }
 	const NetWorldEnvironmentSnapshot &WorldEnvironment() const { return worldEnv_; }
@@ -417,6 +442,7 @@ private:
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;
 	std::deque<EntityInteractionNotification> pendingEntityInteractions_;
 	std::deque<WeaponFireNotification> pendingWeaponFires_;
+	std::deque<NetProjectileEvent> pendingProjectiles_;
 	uint16_t localShotSeq_ = 0;
 	std::deque<WorldEffectNotification> pendingWorldEffects_;
 	NetWorldEnvironmentSnapshot worldEnv_{};
