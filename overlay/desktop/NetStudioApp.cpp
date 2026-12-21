@@ -16,6 +16,7 @@
 #include "NetCoordinator.h"
 #include "NetDiscovery.h"
 #include "NetMatchRules.h"
+#include "NetMultiAnchor.h"
 #include "NetRoomBroker.h"
 #include "NetSimClient.h"
 #include "NetSpawnResolver.h"
@@ -362,6 +363,7 @@ static CPed *SpawnClaudeAvatarProxy(const Vec3 &pos)
 	ped->SetObjective(OBJECTIVE_NONE);
 	ped->SetIdle();
 	ped->CharCreatedBy = MISSION_CHAR;
+	ped->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
 	ped->m_fHealth = 100.0f;
 	ped->bBulletProof = true;
 	ped->bFireProof = true;
@@ -900,6 +902,7 @@ static CPed *SpawnSeatedVehicleDriverProxy(uint16_t modelId, const CVector &pos)
 	ped->SetObjective(OBJECTIVE_NONE);
 	ped->SetIdle();
 	ped->CharCreatedBy = MISSION_CHAR;
+	ped->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
 	ped->m_fHealth = 100.0f;
 	ped->bBulletProof = true;
 	ped->bFireProof = true;
@@ -1279,6 +1282,12 @@ struct StudioState {
 	uint32_t lastBurnParticleMs = 0;
 	uint32_t lastEnvSyncMs = 0;
 	bool envSyncDirty = true;
+	MultiAnchorScheduler multiAnchor{ 1000u };
+	std::vector<StreamingAnchorCluster> activeStreamingClusters;
+	int activeStreamingClusterIdx = -1;
+	uint32_t lastZoneStreamMs = 0;
+	bool multiIslandPuppetPlaced = false;
+	uint16_t maxObservedEntityId = 0;
 	EntitySyncReport lastSyncReport{};
 	std::string statusBanner = "Ready - click Start Dedicated Server";
 
@@ -1451,7 +1460,65 @@ struct StudioState {
 		lastPromotedBridgeMs = 0;
 		lastEnvSyncMs = 0;
 		envSyncDirty = true;
+		multiAnchor.Reset();
+		activeStreamingClusters.clear();
+		activeStreamingClusterIdx = -1;
+		lastZoneStreamMs = 0;
 		VrBodyIK::ClearRemoteRigs();
+	}
+
+	void RefreshStreamingClusters()
+	{
+		std::vector<Vec3> playerAnchors;
+		if(serverRunning && server){
+			for(const auto &row : server->GetScoreboard()){
+				NetVrRigSnapshot rig{};
+				if(server->GetLatestPlayerRig(row.playerId, rig))
+					playerAnchors.push_back(rig.rootPos);
+			}
+		}
+		const Vec3 flyPos{ float(flycam.position[0]), float(flycam.position[1]), float(flycam.position[2]) };
+		activeStreamingClusters = BuildStreamingClusters(playerAnchors, &flyPos, 180.0f);
+
+		const HostTier tier = (serverRunning && server) ? server->LowestConnectedTier() : HostTier::DedicatedServer;
+		const TrafficDensityMode traffic = (serverRunning && server) ? server->Manifest().traffic : SelectedTraffic();
+		AllocateClusterPoolBudgets(activeStreamingClusters, tier, traffic);
+
+		if(serverRunning && server && traffic != TrafficDensityMode::Off){
+			uint16_t sumVeh = 0u;
+			uint16_t sumPed = 0u;
+			for(const auto &c : activeStreamingClusters){
+				sumVeh = static_cast<uint16_t>(sumVeh + c.vehicleBudget);
+				sumPed = static_cast<uint16_t>(sumPed + c.pedBudget);
+			}
+			QuestTrafficVisibility::SetMultiplayerClusterCaps(
+				true,
+				std::clamp<int>(int(sumVeh) + 8, 12, 64),
+				std::clamp<int>(int(sumPed) + 4, 10, 48));
+		}
+
+		CVehiclePool *vPool = CPools::GetVehiclePool();
+		CPedPool *pPool = CPools::GetPedPool();
+		if(vPool != nil){
+			for(const auto &kv : bridgedNetToVehRef){
+				if(CVehicle *v = vPool->GetAt(kv.second)){
+					const CVector p = v->GetPosition();
+					const int ci = FindOwningClusterIndex({ p.x, p.y, p.z }, activeStreamingClusters, 205.0f);
+					if(ci >= 0)
+						++activeStreamingClusters[static_cast<size_t>(ci)].currentVehicles;
+				}
+			}
+		}
+		if(pPool != nil){
+			for(const auto &kv : bridgedNetToPedRef){
+				if(CPed *p = pPool->GetAt(kv.second)){
+					const CVector pp = p->GetPosition();
+					const int ci = FindOwningClusterIndex({ pp.x, pp.y, pp.z }, activeStreamingClusters, 185.0f);
+					if(ci >= 0)
+						++activeStreamingClusters[static_cast<size_t>(ci)].currentPeds;
+				}
+			}
+		}
 	}
 
 	void ScrubViewerUnsafeCopPeds()
@@ -2082,6 +2149,33 @@ struct StudioState {
 				it = bridgedNetToVehRef.erase(it);
 				continue;
 			}
+			{
+				const CVector vp = v->GetPosition();
+				const bool anyPlayerSeat =
+					me->seatOccupants[0] != kInvalidPlayerId || me->seatOccupants[1] != kInvalidPlayerId ||
+					me->seatOccupants[2] != kInvalidPlayerId || me->seatOccupants[3] != kInvalidPlayerId;
+				if(me->ownerPlayerId == kServerWorldOwnerId && !anyPlayerSeat &&
+				   ShouldPruneFromAllClusters({ vp.x, vp.y, vp.z }, activeStreamingClusters, 235.0f)){
+					bridgedVehRefToNet.erase(ref);
+					bridgedCarDriverLastSoundStart.erase(netId);
+					server->ServerDespawnWorldEntity(netId);
+					if(!v->IsTrain()){
+						if(v->pDriver != nil){ CPopulation::RemovePed(v->pDriver); v->pDriver = nil; }
+						for(int32 j = 0; j < v->m_nNumMaxPassengers; ++j){
+							if(v->pPassengers[j] != nil){
+								CPopulation::RemovePed(v->pPassengers[j]);
+								v->pPassengers[j] = nil;
+								if(v->m_nNumPassengers > 0) --v->m_nNumPassengers;
+							}
+						}
+						CCarCtrl::RemoveFromInterestingVehicleList(v);
+						CWorld::Remove(v);
+						delete v;
+					}
+					it = bridgedNetToVehRef.erase(it);
+					continue;
+				}
+			}
 			if(me->ownerPlayerId != kServerWorldOwnerId){
 				// A client claimed the driver seat: bring the car to an instant stop, pull the AI driver
 				// safely clear of the doorway and dump them onto the road just like singleplayer GTA III,
@@ -2199,6 +2293,20 @@ struct StudioState {
 				server->ServerDespawnWorldEntity(netId);
 				it = bridgedNetToPedRef.erase(it);
 				continue;
+			}
+			{
+				const CVector pp = p->GetPosition();
+				if(me->ownerPlayerId == kServerWorldOwnerId &&
+				   ShouldPruneFromAllClusters({ pp.x, pp.y, pp.z }, activeStreamingClusters, 215.0f)){
+					bridgedPedRefToNet.erase(ref);
+					bridgedPedHitUntilMs.erase(netId);
+					bridgedPedLastSoundStart.erase(netId);
+					retaliatingDrivers.erase(netId);
+					server->ServerDespawnWorldEntity(netId);
+					CPopulation::RemovePed(p);
+					it = bridgedNetToPedRef.erase(it);
+					continue;
+				}
 			}
 			++it;
 		}
@@ -2364,27 +2472,9 @@ struct StudioState {
 			}
 		}
 
-		// 4. Register newly spawned local GTA III ambient cars & peds into the coordinator.
+		// 4. Register newly spawned local GTA III ambient cars & peds into the coordinator using fair per-cluster budgets.
 		if(m.traffic != TrafficDensityMode::Off){
-			std::vector<Vec3> anchors;
-			for(const auto &row : server->GetScoreboard()){
-				NetVrRigSnapshot rig{};
-				if(server->GetLatestPlayerRig(row.playerId, rig))
-					anchors.push_back(rig.rootPos);
-			}
-			if(anchors.empty())
-				anchors.push_back({ float(flycam.position[0]), float(flycam.position[1]), float(flycam.position[2]) });
-
-			auto nearAnyAnchor = [&](const CVector &pos, float maxDist) -> bool {
-				const float d2Max = maxDist * maxDist;
-				for(const auto &a : anchors){
-					const float dx = pos.x - a.x;
-					const float dy = pos.y - a.y;
-					if(dx * dx + dy * dy <= d2Max)
-						return true;
-				}
-				return false;
-			};
+			RefreshStreamingClusters();
 
 			std::unordered_set<const CVehicle *> skipVehs;
 			std::unordered_set<const CPed *> skipPeds;
@@ -2403,34 +2493,32 @@ struct StudioState {
 				}
 			}
 
-			const uint8_t activePlayers = static_cast<uint8_t>(std::max<size_t>(1, server->ConnectedPlayerCount()));
-			const auto quota = ComputeClusterSpawnQuota(server->LowestConnectedTier(), m.traffic, activePlayers);
-			const size_t maxVehs = std::clamp<size_t>(size_t(quota.perClientVehicles) * 2u, 4u, 20u);
-			const size_t maxPeds = std::clamp<size_t>(size_t(quota.perClientPeds), 4u, 14u);
-
-			// Prevent overcrowding around single Ped Attractors (such as Luigi's Sex Club 7 in Red Light District).
-			if(pPool != nil && !anchors.empty()){
-				const Vec3 primaryAnchor = anchors[0];
-				int nearAnchorCount = 0;
+			// Prevent overcrowding around single Ped Attractors (such as Luigi's Sex Club 7) across every active cluster.
+			if(pPool != nil && !activeStreamingClusters.empty()){
+				std::vector<int> nearCounts(activeStreamingClusters.size(), 0);
 				for(int32 i = 0; i < pPool->GetSize(); ++i){
 					CPed *p = pPool->GetSlot(i);
 					if(p == nil || p->bInVehicle || p->m_nPedType == PEDTYPE_COP || p->DyingOrDead() || skipPeds.count(p))
 						continue;
 					const CVector pos = p->GetPosition();
-					const float dx = pos.x - primaryAnchor.x;
-					const float dy = pos.y - primaryAnchor.y;
-					if(dx * dx + dy * dy <= 18.0f * 18.0f){
-						++nearAnchorCount;
-						const int32 ref = CPools::GetPedRef(p);
-						if(nearAnchorCount > 5 && !bridgedPedRefToNet.count(ref) && p->CanBeDeleted()){
-							CPopulation::RemovePed(p);
+					for(size_t ci = 0; ci < activeStreamingClusters.size(); ++ci){
+						const Vec3 &ac = activeStreamingClusters[ci].center;
+						const float dx = pos.x - ac.x;
+						const float dy = pos.y - ac.y;
+						if(dx * dx + dy * dy <= 18.0f * 18.0f){
+							++nearCounts[ci];
+							const int32 ref = CPools::GetPedRef(p);
+							if(nearCounts[ci] > 5 && !bridgedPedRefToNet.count(ref) && p->CanBeDeleted()){
+								CPopulation::RemovePed(p);
+							}
+							break;
 						}
 					}
 				}
 			}
 
-			if(vPool != nil && bridgedNetToVehRef.size() < maxVehs){
-				for(int32 i = 0; i < vPool->GetSize() && bridgedNetToVehRef.size() < maxVehs; ++i){
+			if(vPool != nil && bridgedNetToVehRef.size() < kSafeServerMaxBridgedVehicles){
+				for(int32 i = 0; i < vPool->GetSize() && bridgedNetToVehRef.size() < kSafeServerMaxBridgedVehicles; ++i){
 					CVehicle *v = vPool->GetSlot(i);
 					if(v == nil || v->IsTrain() || skipVehs.count(v))
 						continue;
@@ -2438,7 +2526,13 @@ struct StudioState {
 					if(bridgedVehRefToNet.count(ref))
 						continue;
 					const CVector pos = v->GetPosition();
-					if(!IsInsideSafeWorldSectorBounds(pos) || !nearAnyAnchor(pos, 185.0f))
+					if(!IsInsideSafeWorldSectorBounds(pos))
+						continue;
+					const int ci = FindOwningClusterIndex({ pos.x, pos.y, pos.z }, activeStreamingClusters, 205.0f);
+					if(ci < 0)
+						continue;
+					auto &cluster = activeStreamingClusters[static_cast<size_t>(ci)];
+					if(cluster.currentVehicles >= cluster.vehicleBudget)
 						continue;
 					const uint16_t netId = server->ServerSpawnWorldEntity(
 						NetEntityKind::Vehicle,
@@ -2450,12 +2544,52 @@ struct StudioState {
 					if(netId != kInvalidEntityId){
 						bridgedNetToVehRef[netId] = ref;
 						bridgedVehRefToNet[ref] = netId;
+						++cluster.currentVehicles;
+						maxObservedEntityId = std::max(maxObservedEntityId, netId);
 					}
 				}
 			}
 
-			if(pPool != nil && bridgedNetToPedRef.size() < maxPeds){
-				for(int32 i = 0; i < pPool->GetSize() && bridgedNetToPedRef.size() < maxPeds; ++i){
+			// In multi-anchor mode CCarCtrl::RemoveDistantCars() is skipped (it is single-camera),
+			// so prune any unbridged stray vehicles that are far from all clusters or over budget
+			// when the vehicle pool is running low on headroom.
+			if(vPool != nil && activeStreamingClusters.size() > 1u){
+				const bool lowPoolHeadroom = (vPool->GetNoOfFreeSpaces() < 32);
+				for(int32 i = vPool->GetSize() - 1; i >= 0; --i){
+					CVehicle *v = vPool->GetSlot(i);
+					if(v == nil || v->IsTrain() || skipVehs.count(v) || v->bIsLocked || !v->CanBeDeleted())
+						continue;
+					const int32 ref = CPools::GetVehicleRef(v);
+					if(bridgedVehRefToNet.count(ref))
+						continue;
+					const CVector pos = v->GetPosition();
+					const bool tooFarFromAll = ShouldPruneFromAllClusters({ pos.x, pos.y, pos.z }, activeStreamingClusters, 235.0f);
+					bool excessInFullCluster = false;
+					if(!tooFarFromAll && lowPoolHeadroom){
+						const int ci = FindOwningClusterIndex({ pos.x, pos.y, pos.z }, activeStreamingClusters, 205.0f);
+						if(ci >= 0 && activeStreamingClusters[static_cast<size_t>(ci)].currentVehicles >=
+						              activeStreamingClusters[static_cast<size_t>(ci)].vehicleBudget){
+							excessInFullCluster = true;
+						}
+					}
+					if(tooFarFromAll || excessInFullCluster){
+						if(v->pDriver != nil){ CPopulation::RemovePed(v->pDriver); v->pDriver = nil; }
+						for(int32 j = 0; j < v->m_nNumMaxPassengers; ++j){
+							if(v->pPassengers[j] != nil){
+								CPopulation::RemovePed(v->pPassengers[j]);
+								v->pPassengers[j] = nil;
+								if(v->m_nNumPassengers > 0) --v->m_nNumPassengers;
+							}
+						}
+						CCarCtrl::RemoveFromInterestingVehicleList(v);
+						CWorld::Remove(v);
+						delete v;
+					}
+				}
+			}
+
+			if(pPool != nil && bridgedNetToPedRef.size() < kSafeServerMaxBridgedPeds){
+				for(int32 i = 0; i < pPool->GetSize() && bridgedNetToPedRef.size() < kSafeServerMaxBridgedPeds; ++i){
 					CPed *p = pPool->GetSlot(i);
 					if(p == nil || p->bInVehicle || p->m_nPedType == PEDTYPE_COP || p->DyingOrDead() || skipPeds.count(p))
 						continue;
@@ -2463,7 +2597,13 @@ struct StudioState {
 					if(bridgedPedRefToNet.count(ref))
 						continue;
 					const CVector pos = p->GetPosition();
-					if(!IsInsideSafeWorldSectorBounds(pos) || !nearAnyAnchor(pos, 165.0f))
+					if(!IsInsideSafeWorldSectorBounds(pos))
+						continue;
+					const int ci = FindOwningClusterIndex({ pos.x, pos.y, pos.z }, activeStreamingClusters, 185.0f);
+					if(ci < 0)
+						continue;
+					auto &cluster = activeStreamingClusters[static_cast<size_t>(ci)];
+					if(cluster.currentPeds >= cluster.pedBudget)
 						continue;
 					const uint16_t netId = server->ServerSpawnWorldEntity(
 						NetEntityKind::AmbientPed,
@@ -2473,6 +2613,8 @@ struct StudioState {
 					if(netId != kInvalidEntityId){
 						bridgedNetToPedRef[netId] = ref;
 						bridgedPedRefToNet[ref] = netId;
+						++cluster.currentPeds;
+						maxObservedEntityId = std::max(maxObservedEntityId, netId);
 					}
 				}
 			}
@@ -2905,6 +3047,7 @@ struct StudioState {
 						if(car != nil){
 							ApplyVehicleVisualAppearance(car, ent.colour1, ent.colour2);
 							car->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
+							car->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
 							car->SetStatus(STATUS_ABANDONED);
 							car->m_nDoorLock = CARLOCK_UNLOCKED;
 							car->bUsesCollision = true;
@@ -3043,6 +3186,7 @@ struct StudioState {
 							cp->SetObjective(OBJECTIVE_NONE);
 							cp->SetIdle();
 							cp->CharCreatedBy = MISSION_CHAR;
+							cp->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
 							cp->bBulletProof = true;
 							cp->bFireProof = true;
 							cp->bCollisionProof = true;
@@ -3368,6 +3512,17 @@ struct StudioState {
 				leftCam.mode = ViewportCamMode::HeadsetPov;
 				leftCam.targetPlayerId = pup->Client()->LocalPlayerId();
 				followPuppetPovPending = false;
+			}
+			if(opts.multiIslandTest && !multiIslandPuppetPlaced && pup->Client() &&
+			   pup->Client()->GetState() == NetClientSession::State::Connected){
+				// Place Virtual VR Puppet on Staunton Island (Bedford Point / Belleville street)
+				// while autonomous Sim-VR Bot(s) stay on Portland to verify simultaneous multi-island streaming.
+				Vec3 stauntonSpot{ 115.0f, -912.0f, 26.0f };
+				float gz = stauntonSpot.z;
+				if(StudioProbeGround(stauntonSpot.x, stauntonSpot.y, stauntonSpot.z + 4.0f, gz, nullptr))
+					stauntonSpot.z = gz + 1.05f;
+				pup->Puppet().SetPosition(stauntonSpot);
+				multiIslandPuppetPlaced = true;
 			}
 			if(opts.puppetSelfTest && pup->Client() &&
 			   pup->Client()->GetState() == NetClientSession::State::Connected){
@@ -4043,6 +4198,25 @@ struct StudioState {
 							ImGui::Text("Local 3D World Pools: %d Peds, %d Vehicles", localPeds, localVehs);
 						}
 
+						if(!activeStreamingClusters.empty()){
+							ImGui::Separator();
+							ImGui::Text("Multi-Anchor Streaming (%zu %s):",
+								activeStreamingClusters.size(),
+								activeStreamingClusters.size() == 1 ? "cluster" : "clusters");
+							for(size_t ci = 0; ci < activeStreamingClusters.size(); ++ci){
+								const auto &c = activeStreamingClusters[ci];
+								ImGui::Text("  C%zu %-9s | %up | Veh %u/%u | Ped %u/%u%s",
+									ci,
+									LibertyIslandName(c.island),
+									static_cast<unsigned>(c.playerCount),
+									static_cast<unsigned>(c.currentVehicles),
+									static_cast<unsigned>(c.vehicleBudget),
+									static_cast<unsigned>(c.currentPeds),
+									static_cast<unsigned>(c.pedBudget),
+									(static_cast<int>(ci) == activeStreamingClusterIdx) ? " [ACTIVE]" : "");
+							}
+						}
+
 						const auto aoiBoard = server->GetScoreboard();
 						if(!aoiBoard.empty()){
 							ImGui::Separator();
@@ -4120,6 +4294,14 @@ static void LoadAllIslandBigBuildingsForStudio()
 	// Portland, Staunton, and Shoreside Vale big-building LODs and keep high island residency so
 	// every zone across Liberty City renders solidly in Studio's free flycam and POV views.
 	FrontEndMenuManager.m_PrefsIslandLoading = CMenuManager::ISLAND_LOADING_HIGH;
+#ifdef NO_ISLAND_LOADING
+	if(!CCollision::bAlreadyLoaded){
+		if(CGame::currLevel == LEVEL_GENERIC)
+			CGame::currLevel = LEVEL_INDUSTRIAL;
+		CCollision::ms_collisionInMemory = LEVEL_GENERIC;
+		CCollision::SortOutCollisionAfterLoad();
+	}
+#endif
 	CStreaming::RequestBigBuildings(LEVEL_GENERIC);
 	CStreaming::RequestBigBuildings(LEVEL_INDUSTRIAL);
 	CStreaming::RequestBigBuildings(LEVEL_COMMERCIAL);
@@ -4224,7 +4406,7 @@ int Run(const StartupOptions &opts)
 
 		if(opts.autoHost){
 			if(st.StartServer()){
-				if(opts.puppetSelfTest){
+				if(opts.puppetSelfTest || opts.multiIslandTest){
 					st.simulationSeconds = 45.0; // Exercise high CTimer (>45 s) immediately
 					st.SpawnOrRemovePuppet();
 					st.followPuppetPovPending = true;
@@ -4308,25 +4490,192 @@ int Run(const StartupOptions &opts)
 				}
 
 				st.ScrubViewerUnsafeCopPeds();
+
+				// Multi-Anchor Server World Streaming:
+				// Cluster all connected players across Liberty City (Portland / Staunton / Shoreside Vale)
+				// and rotate the simulation/spawning anchor round-robin across clusters while protecting
+				// other clusters' live bridged vehicles & peds from CCarCtrl::RemoveDistantCars/CPopulation.
+				st.RefreshStreamingClusters();
+				st.activeStreamingClusterIdx = st.multiAnchor.SelectActiveClusterIndex(st.activeStreamingClusters, nowMs);
+				SimulatedHmdCamera simAnchorHmd = st.activeLeftHmd;
+				if(st.serverRunning && st.server && st.activeStreamingClusterIdx >= 0 &&
+				   static_cast<size_t>(st.activeStreamingClusterIdx) < st.activeStreamingClusters.size()){
+					const auto &ac = st.activeStreamingClusters[static_cast<size_t>(st.activeStreamingClusterIdx)];
+					if(ac.playerCount > 0u){
+						simAnchorHmd.eyePos = { ac.center.x, ac.center.y, ac.center.z + 16.0f };
+					}
+				}
+
 				{
+					const CVector anchorPos(simAnchorHmd.eyePos.x, simAnchorHmd.eyePos.y, simAnchorHmd.eyePos.z);
 					const CVector camPos(st.activeLeftHmd.eyePos.x, st.activeLeftHmd.eyePos.y, st.activeLeftHmd.eyePos.z);
-					const eLevelName camLvl = CTheZones::GetLevelFromPosition(&camPos);
-					if(camLvl != LEVEL_GENERIC && camLvl != CGame::currLevel){
-						CGame::currLevel = camLvl;
-						CCollision::SortOutCollisionAfterLoad();
+					// Only reload island collision when single-cluster switches islands; ISLAND_LOADING_HIGH
+					// keeps all 3 islands resident simultaneously for multi-island roaming.
+					if(st.activeStreamingClusters.size() <= 1u){
+						const eLevelName anchorLvl = CTheZones::GetLevelFromPosition(&anchorPos);
+						if(anchorLvl != LEVEL_GENERIC && anchorLvl != CGame::currLevel){
+							CGame::currLevel = anchorLvl;
+							CCollision::SortOutCollisionAfterLoad();
+						}
 					}
 					static CVector lastStreamAnchor(0.0f, 0.0f, 0.0f);
 					static bool hasStreamAnchor = false;
-					if(!hasStreamAnchor || (camPos - lastStreamAnchor).MagnitudeSqr() > 45.0f * 45.0f){
-						lastStreamAnchor = camPos;
+					const bool movedAnchor = !hasStreamAnchor || ((anchorPos - lastStreamAnchor).MagnitudeSqr() > 35.0f * 35.0f);
+					if(movedAnchor){
+						lastStreamAnchor = anchorPos;
 						hasStreamAnchor = true;
-						CStreaming::AddModelsToRequestList(camPos);
+						CStreaming::AddModelsToRequestList(anchorPos);
+						if(WorldSession::ambient && (nowMs - st.lastZoneStreamMs >= 250u || st.lastZoneStreamMs == 0u)){
+							st.lastZoneStreamMs = nowMs;
+							CStreaming::StreamZoneModels(anchorPos);
+						}
+					}
+					if(st.showWorld && (camPos - anchorPos).MagnitudeSqr() > 60.0f * 60.0f){
+						static CVector lastCamStreamPos(0.0f, 0.0f, 0.0f);
+						static bool hasCamStream = false;
+						if(!hasCamStream || (camPos - lastCamStreamPos).MagnitudeSqr() > 45.0f * 45.0f){
+							lastCamStreamPos = camPos;
+							hasCamStream = true;
+							CStreaming::AddModelsToRequestList(camPos);
+						}
 					}
 				}
-				RenderDebug::UpdateWorld(st.renderSettings, ToRenderDebugCam(st.activeLeftHmd), st.simulationSeconds, dt);
-				if(!WorldSession::ambient && !st.renderSettings.paused){
-					st.ScrubViewerUnsafeCopPeds();
-					CWorld::Process();
+
+				{
+					// Pool-ref RAII guard:
+					// 1. Temporarily mark live bridged vehicles/peds (and their drivers/passengers) with
+					//    MISSION_VEHICLE/MISSION_CHAR AND non-LEVEL_GENERIC m_nZoneLevel so neither
+					//    CPopulation::ManagePopulation() nor CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
+					//    can delete or teleport other islands' entities onto Callahan Bridge on anchor rotation.
+					// 2. Scale CCarCtrl::MaxNumberOfCarsInUse, CPopulation::MaxNumberOfPedsInUse, and
+					//    density multipliers across all active clusters so Cluster 1 (e.g. Staunton) is
+					//    never blocked from spawning by Cluster 0's (e.g. Portland's) live entities.
+					struct MultiAnchorBridgeGuard {
+						struct SavedVeh { int32 ref; uint8 createdBy; int8 zoneLevel; };
+						struct SavedPed { int32 ref; uint8 createdBy; int8 zoneLevel; };
+						std::vector<SavedVeh> savedVehs;
+						std::vector<SavedPed> savedPeds;
+						float savedPedDensity = 1.0f;
+						float savedCarDensity = 1.0f;
+						int32 savedMaxCars = 12;
+						int32 savedMaxPeds = 25;
+						bool capsBoosted = false;
+
+						MultiAnchorBridgeGuard(StudioState &s)
+						{
+							if(!s.serverRunning || !s.server)
+								return;
+							CVehiclePool *vp = CPools::GetVehiclePool();
+							CPedPool *pp = CPools::GetPedPool();
+							const uint32 nowGameMs = CTimer::GetTimeInMilliseconds();
+							auto protectPed = [&](CPed *p) {
+								if(p == nil) return;
+								const int32 pref = CPools::GetPedRef(p);
+								if(pref < 0) return;
+								savedPeds.push_back({ pref, p->CharCreatedBy, p->m_nZoneLevel });
+								p->CharCreatedBy = MISSION_CHAR;
+								p->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
+								p->m_nExtendedRangeTimer = nowGameMs + 10000u;
+							};
+							if(vp != nil){
+								savedVehs.reserve(s.bridgedNetToVehRef.size());
+								for(const auto &kv : s.bridgedNetToVehRef){
+									if(CVehicle *v = vp->GetAt(kv.second)){
+										const CVector p = v->GetPosition();
+										if(!ShouldPruneFromAllClusters({ p.x, p.y, p.z }, s.activeStreamingClusters, 235.0f)){
+											savedVehs.push_back({ kv.second, v->VehicleCreatedBy, v->m_nZoneLevel });
+											v->VehicleCreatedBy = MISSION_VEHICLE;
+											v->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
+											if(v->pDriver != nil)
+												protectPed(v->pDriver);
+											for(int32 j = 0; j < v->m_nNumMaxPassengers; ++j){
+												if(v->pPassengers[j] != nil)
+													protectPed(v->pPassengers[j]);
+											}
+										}
+									}
+								}
+							}
+							if(pp != nil){
+								savedPeds.reserve(savedPeds.size() + s.bridgedNetToPedRef.size());
+								for(const auto &kv : s.bridgedNetToPedRef){
+									if(CPed *p = pp->GetAt(kv.second)){
+										const CVector pos = p->GetPosition();
+										const bool expiredCorpse = p->DyingOrDead() &&
+											(nowGameMs - p->m_bloodyFootprintCountOrDeathTime > 12000u);
+										if(!expiredCorpse &&
+										   !ShouldPruneFromAllClusters({ pos.x, pos.y, pos.z }, s.activeStreamingClusters, 215.0f)){
+											protectPed(p);
+										}
+									}
+								}
+							}
+							if(s.activeStreamingClusters.size() > 1u){
+								savedPedDensity = CPopulation::PedDensityMultiplier;
+								savedCarDensity = CCarCtrl::CarDensityMultiplier;
+								savedMaxCars = CCarCtrl::MaxNumberOfCarsInUse;
+								savedMaxPeds = CPopulation::MaxNumberOfPedsInUse;
+
+								uint16_t totalVehBudget = 0u;
+								uint16_t totalPedBudget = 0u;
+								for(const auto &c : s.activeStreamingClusters){
+									totalVehBudget = static_cast<uint16_t>(totalVehBudget + c.vehicleBudget);
+									totalPedBudget = static_cast<uint16_t>(totalPedBudget + c.pedBudget);
+								}
+								const float clusterScale = std::min(4.0f, static_cast<float>(s.activeStreamingClusters.size()));
+								CPopulation::PedDensityMultiplier = std::clamp(std::max(savedPedDensity, 1.0f) * clusterScale + 0.5f, 1.5f, 6.0f);
+								CCarCtrl::CarDensityMultiplier = std::clamp(std::max(savedCarDensity, 1.0f) * clusterScale + 0.5f, 1.5f, 6.0f);
+								CCarCtrl::MaxNumberOfCarsInUse = std::clamp<int32>(
+									int32(totalVehBudget) + int32(s.entityProxies.size()) + 8, 16, 68);
+								CPopulation::MaxNumberOfPedsInUse = std::clamp<int32>(
+									int32(totalPedBudget) + 6, 12, 48);
+								capsBoosted = true;
+							}
+						}
+
+						~MultiAnchorBridgeGuard()
+						{
+							if(CVehiclePool *vp = CPools::GetVehiclePool()){
+								for(const auto &e : savedVehs){
+									if(CVehicle *v = vp->GetAt(e.ref)){
+										v->VehicleCreatedBy = e.createdBy;
+										v->m_nZoneLevel = e.zoneLevel;
+									}
+								}
+							}
+							if(CPedPool *pp = CPools::GetPedPool()){
+								for(const auto &e : savedPeds){
+									if(CPed *p = pp->GetAt(e.ref)){
+										p->CharCreatedBy = e.createdBy;
+										p->m_nZoneLevel = e.zoneLevel;
+									}
+								}
+							}
+							if(capsBoosted){
+								CPopulation::PedDensityMultiplier = savedPedDensity;
+								CCarCtrl::CarDensityMultiplier = savedCarDensity;
+								CCarCtrl::MaxNumberOfCarsInUse = savedMaxCars;
+								CPopulation::MaxNumberOfPedsInUse = savedMaxPeds;
+							}
+						}
+					};
+
+					RenderDebug::WorldStepOptions stepOpt{};
+					if(st.serverRunning && st.server && st.activeStreamingClusters.size() > 1u){
+						stepOpt.multiAnchorMode = true;
+						if(st.activeStreamingClusterIdx >= 0 &&
+						   static_cast<size_t>(st.activeStreamingClusterIdx) < st.activeStreamingClusters.size()){
+							const auto &ac = st.activeStreamingClusters[static_cast<size_t>(st.activeStreamingClusterIdx)];
+							stepOpt.allowTrafficSpawn = (ac.currentVehicles < ac.vehicleBudget);
+							stepOpt.allowPedSpawn = (ac.currentPeds < ac.pedBudget);
+						}
+					}
+					MultiAnchorBridgeGuard bridgeGuard(st);
+					RenderDebug::UpdateWorld(st.renderSettings, ToRenderDebugCam(simAnchorHmd), st.simulationSeconds, dt, stepOpt);
+					if(!WorldSession::ambient && !st.renderSettings.paused){
+						st.ScrubViewerUnsafeCopPeds();
+						CWorld::Process();
+					}
 				}
 
 				if(st.serverRunning && st.server)
@@ -4385,6 +4734,23 @@ int Run(const StartupOptions &opts)
 				std::this_thread::sleep_for(std::chrono::milliseconds(16));
 		}
 
+		if(opts.multiIslandTest){
+			st.RefreshStreamingClusters();
+			std::fprintf(stderr, "[MultiIslandTest] frames=%u maxEntityId=%u bridgedVeh=%zu bridgedPed=%zu clusters=%zu",
+				rendered,
+				unsigned(st.maxObservedEntityId),
+				st.bridgedNetToVehRef.size(),
+				st.bridgedNetToPedRef.size(),
+				st.activeStreamingClusters.size());
+			for(size_t ci = 0; ci < st.activeStreamingClusters.size(); ++ci){
+				const auto &c = st.activeStreamingClusters[ci];
+				std::fprintf(stderr, " | C%zu(%s %up V:%u/%u P:%u/%u)",
+					ci, LibertyIslandName(c.island), unsigned(c.playerCount),
+					unsigned(c.currentVehicles), unsigned(c.vehicleBudget),
+					unsigned(c.currentPeds), unsigned(c.pedBudget));
+			}
+			std::fprintf(stderr, "\n");
+		}
 		st.StopServer();
 		Desktop::SetToolUi(nullptr);
 		RenderDebug::ShutdownWorld();

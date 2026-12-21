@@ -45,6 +45,7 @@ struct StartupOptions {
 	unsigned frameLimit = 0;
 	double minSeconds = 0.0;
 	bool puppetSelfTest = false;
+	bool multiIslandTest = false;
 };
 
 int Run(const StartupOptions &opts);

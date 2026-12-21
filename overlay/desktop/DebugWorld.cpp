@@ -97,18 +97,54 @@ void ResetWorld(const Settings &s,const Camera &c){
     CStreaming::LoadScene(TheCamera.GetPosition());CStreaming::LoadAllRequestedModels(false);
 }
 void UpdateWorld(const Settings &s,const Camera &c,double elapsed,double step){
+    UpdateWorld(s,c,elapsed,step,WorldStepOptions{});
+}
+void UpdateWorld(const Settings &s,const Camera &c,double elapsed,double step,const WorldStepOptions &opt){
     SetView(c,s);WorldSession::ambient=s.traffic||s.pedestrians;
     if(WorldSession::ambient&&!ambientPrepared){CStreaming::LoadInitialVehicles();CStreaming::StreamZoneModels(TheCamera.GetPosition());CStreaming::LoadAllRequestedModels(false);ambientPrepared=true;}
     const double simulation=elapsed;sessionTime=static_cast<long long>(std::llround(simulation*1e9));
     CTimer::UpdateObservationTime(uint64(sessionTime),s.paused?0:uint64(std::llround(step*1e9)));
     double hour=std::fmod(s.hour+(s.clock?simulation/60:0),24.);CClock::ms_nGameClockHours=uint8(hour);CClock::ms_nGameClockMinutes=uint8((hour-std::floor(hour))*60);CClock::ms_nGameClockSeconds=uint16(std::fmod(hour*3600,60));
     CWeather::OldWeatherType=s.weather;CWeather::NewWeatherType=s.nextWeather;CWeather::InterpolationValue=float(s.weatherBlend);if(!s.paused)CWeather::Update();CTimeCycle::Update();
-    CTheZones::Update();CCollision::Update();
+    CTheZones::Update();
+#ifdef NO_ISLAND_LOADING
+    if(opt.multiAnchorMode&&CCollision::bAlreadyLoaded){
+        // All three islands' collision files are already resident via ISLAND_LOADING_HIGH.
+        // Avoid CCollision::Update() -> LoadCollisionWhenINeedIt() / DealWithZoneChange()
+        // which would hitch the frame and trigger MoveCarsAndPedsOutOfAbandonedZones()
+        // to teleport other islands' traffic onto Callahan Bridge on every anchor rotation.
+        if(CTheZones::m_CurrLevel!=LEVEL_GENERIC){
+            CGame::currLevel=CTheZones::m_CurrLevel;
+            CCollision::ms_collisionInMemory=CGame::currLevel;
+        }
+    }else
+#endif
+    {
+        CCollision::Update();
+    }
     androidgame::QuestProfilerBeginPhase(androidgame::QUEST_PROFILER_PHASE_STREAMING);CStreaming::Update();androidgame::QuestProfilerEndPhase(androidgame::QUEST_PROFILER_PHASE_STREAMING);
     androidgame::VrPushDynamicLights();
     CSprite2d::InitPerFrame();CFont::InitPerFrame();CPointLights::InitPerFrame();
     if(!s.paused){CClouds::Update();CMovingThings::Update();CParticle::Update();CSpecialFX::Update();CCoronas::DoSunAndMoon();CCoronas::Update();CShadows::UpdateStaticShadows();CShadows::UpdatePermanentShadows();
-        if(s.pedestrians)CPopulation::Update();if(s.traffic){CCarCtrl::bCarsGeneratedAroundCamera=true;CCarCtrl::GenerateRandomCars();CCarCtrl::RemoveDistantCars();}
+        if(s.pedestrians){
+            if(opt.multiAnchorMode&&!opt.allowPedSpawn){
+                const int32 savedMaxPeds=CPopulation::MaxNumberOfPedsInUse;
+                CPopulation::MaxNumberOfPedsInUse=0;
+                CPopulation::Update();
+                CPopulation::MaxNumberOfPedsInUse=savedMaxPeds;
+            }else{
+                CPopulation::Update();
+            }
+        }
+        if(s.traffic){
+            CCarCtrl::bCarsGeneratedAroundCamera=true;
+            if(!opt.multiAnchorMode||opt.allowTrafficSpawn)
+                CCarCtrl::GenerateRandomCars();
+            // Single-camera RemoveDistantCars would wipe other clusters' traffic; in multi-anchor
+            // mode the dedicated server prunes vehicles across all active player clusters instead.
+            if(!opt.multiAnchorMode)
+                CCarCtrl::RemoveDistantCars();
+        }
         if(WorldSession::ambient)CWorld::Process();
     }
     Check(FindPlayerPed()==nullptr,"Player created during observation update");

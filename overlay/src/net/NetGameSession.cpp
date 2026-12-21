@@ -2906,8 +2906,11 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			const ManagedNetEntity *me = gHostCoordinator->Ownership().Find(kv.first);
 			CVehicle *v = vPool->GetAt(kv.second);
 			if(me == nullptr || v == nil) continue;
+			const CVector vpCur = v->GetPosition();
 			const bool isBoosted = (me->tier == OwnershipTier::PromotedActive) ||
-			                       gHostCoordinator->IsEntityTemporarilyPromoted(kv.first, nowMs);
+			                       gHostCoordinator->IsEntityTemporarilyPromoted(kv.first, nowMs) ||
+			                       gHostCoordinator->IsEntityNearAnyPlayer({ vpCur.x, vpCur.y, vpCur.z }, 35.0f) ||
+			                       (v->m_fHealth > 0.0f && v->m_fHealth < 250.0f);
 			if(!fullTick && !isBoosted)
 				continue;
 			const bool wreckedNow = (v->GetStatus() == STATUS_WRECKED || v->bRenderScorched || v->m_fHealth <= 0.0f);
@@ -2944,7 +2947,8 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 				: 0u;
 			const bool drvDead = (v->pDriver != nil && v->pDriver->DyingOrDead());
 			vs.flags = NetVehicleSnapshot::PackFlags(
-				drvModel, v->m_bSirenOrAlarm != 0, drvDead, v->bLightsOn != 0, v->bEngineOn != 0);
+				drvModel, v->m_bSirenOrAlarm != 0, drvDead, v->bLightsOn != 0, v->bEngineOn != 0,
+				v->m_nCarHornTimer != 0, v->m_fBrakePedal > 0.1f || v->bIsHandbrakeOn != 0);
 			vs.damageMask = ExtractVehicleDamageMask(v);
 			carSnaps.push_back(vs);
 		}
@@ -2954,11 +2958,12 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			const ManagedNetEntity *me = gHostCoordinator->Ownership().Find(kv.first);
 			CPed *p = pPool->GetAt(kv.second);
 			if(me == nullptr || p == nil) continue;
+			const CVector pos = p->GetPosition();
 			const bool isBoosted = (me->tier == OwnershipTier::PromotedActive) ||
-			                       gHostCoordinator->IsEntityTemporarilyPromoted(kv.first, nowMs);
+			                       gHostCoordinator->IsEntityTemporarilyPromoted(kv.first, nowMs) ||
+			                       gHostCoordinator->IsEntityNearAnyPlayer({ pos.x, pos.y, pos.z }, 35.0f);
 			if(!fullTick && !isBoosted)
 				continue;
-			const CVector pos = p->GetPosition();
 			const CVector vel = p->GetMoveSpeed();
 			auto hIt = gBridgedHostPedHitUntilMs.find(kv.first);
 			const bool hitActive = (hIt != gBridgedHostPedHitUntilMs.end() && nowMs < hIt->second);

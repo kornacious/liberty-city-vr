@@ -93,12 +93,14 @@ int main(int argc, char **argv)
 					"  --frames <N>                 Render/step at least N frames then exit cleanly\n"
 					"  --min-seconds <S>            Run at least S wall-clock seconds before exiting\n"
 					"  --puppet-test                Spawn and exercise scripted Virtual VR Puppet controls\n"
+					"  --multi-island-test          Place Puppet on Staunton while bots roam Portland to verify multi-island streaming\n"
 					"Controls: F1 server panel, F2 client simulator, Hold RMB + WASD/QE flycam, Tab/F3 capture Virtual VR Puppet.\n";
 				FinishStudio(0);
 			}
 			if(arg == "--no-world"){ opts.showWorld = false; opts.cliOverrideMask |= NetStudio::kCliOverrideShowWorld; continue; }
 			if(arg == "--auto-host"){ opts.autoHost = true; continue; }
 			if(arg == "--puppet-test"){ opts.puppetSelfTest = true; continue; }
+			if(arg == "--multi-island-test"){ opts.multiIslandTest = true; continue; }
 			if(i + 1 >= argc) throw std::invalid_argument("Missing value for " + arg);
 			const std::string val = argv[++i];
 			if(arg == "--game-data"){ data = val; explicitData = true; }

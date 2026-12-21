@@ -1,5 +1,6 @@
 #include "NetQuantize.h"
 #include "NetAoiRelevancy.h"
+#include "NetMultiAnchor.h"
 #include "NetStudioConfig.h"
 #include "NetVrRigCodec.h"
 
@@ -419,6 +420,84 @@ void TestAoiRelevancyAndStudioConfig()
 	std::printf("  AOI relevancy tier budgets & Net-Studio config round-trip PASS\n");
 }
 
+void TestMultiAnchorWorldStreaming()
+{
+	// 1. Island classification across Portland, Staunton, and Shoreside Vale.
+	assert(ClassifyLibertyIsland({ 900.0f, -400.0f, 15.0f }) == LibertyIsland::Portland);
+	assert(ClassifyLibertyIsland({ 120.0f, -500.0f, 25.0f }) == LibertyIsland::Staunton);
+	assert(ClassifyLibertyIsland({ -800.0f, -200.0f, 20.0f }) == LibertyIsland::Shoreside);
+
+	// 2. Player clustering: 2 nearby Portland players merge into 1 cluster, Staunton & Shoreside form separate clusters.
+	std::vector<Vec3> players{
+		{ 900.0f, -400.0f, 15.0f },
+		{ 940.0f, -420.0f, 15.0f }, // 44.7 m from player 0 -> merges
+		{ 120.0f, -500.0f, 25.0f }, // Staunton -> cluster 1
+		{ -800.0f, -200.0f, 20.0f } // Shoreside -> cluster 2
+	};
+	auto clusters = BuildStreamingClusters(players, nullptr, 180.0f);
+	assert(clusters.size() == 3u);
+	assert(clusters[0].playerCount == 2u && clusters[0].island == LibertyIsland::Portland);
+	assert(std::fabs(clusters[0].center.x - 920.0f) < 0.05f);
+	assert(clusters[1].playerCount == 1u && clusters[1].island == LibertyIsland::Staunton);
+	assert(clusters[2].playerCount == 1u && clusters[2].island == LibertyIsland::Shoreside);
+
+	// Fallback spectator cluster when 0 players are connected.
+	const Vec3 flycam{ 880.0f, -420.0f, 28.0f };
+	auto emptyClusters = BuildStreamingClusters({}, &flycam, 180.0f);
+	assert(emptyClusters.size() == 1u && emptyClusters[0].playerCount == 0u);
+
+	// 3. Fair per-cluster pool budgets within safe re3 global ceilings (no cluster starvation!).
+	AllocateClusterPoolBudgets(clusters, HostTier::DesktopPcvr, TrafficDensityMode::Normal);
+	uint16_t sumVeh = 0, sumPed = 0;
+	for(const auto &c : clusters){
+		assert(c.vehicleBudget >= 4u && c.pedBudget >= 4u);
+		sumVeh += c.vehicleBudget;
+		sumPed += c.pedBudget;
+	}
+	assert(sumVeh <= kSafeServerMaxBridgedVehicles && sumPed <= kSafeServerMaxBridgedPeds);
+	assert(clusters[0].vehicleBudget >= clusters[1].vehicleBudget); // 2-player cluster >= 1-player cluster
+
+	auto questClusters = clusters;
+	AllocateClusterPoolBudgets(questClusters, HostTier::StandaloneHeadset, TrafficDensityMode::Normal);
+	uint16_t qSumVeh = 0, qSumPed = 0;
+	for(const auto &c : questClusters){ qSumVeh += c.vehicleBudget; qSumPed += c.pedBudget; }
+	assert(qSumVeh <= 24u && qSumPed <= 20u);
+
+	auto offClusters = clusters;
+	AllocateClusterPoolBudgets(offClusters, HostTier::DesktopPcvr, TrafficDensityMode::Off);
+	for(const auto &c : offClusters)
+		assert(c.vehicleBudget == 0u && c.pedBudget == 0u);
+
+	// 4. Owning cluster lookup & multi-cluster pruning (entity near Staunton must NOT be pruned!).
+	assert(FindOwningClusterIndex({ 140.0f, -490.0f, 25.0f }, clusters, 205.0f) == 1);
+	assert(!ShouldPruneFromAllClusters({ 140.0f, -490.0f, 25.0f }, clusters, 235.0f));
+	assert(ShouldPruneFromAllClusters({ -350.0f, 600.0f, 15.0f }, clusters, 235.0f));
+
+	// 5. Round-robin scheduler: dwell time while populating, fast-track starving cluster,
+	//    quick yield once active cluster hits budget, and calm dwell when all clusters are full.
+	MultiAnchorScheduler sched(1000u);
+	clusters[0].currentVehicles = 8u; clusters[0].currentPeds = 6u; // Still below budget
+	clusters[1].currentVehicles = 0u; clusters[1].currentPeds = 0u; // Starving Staunton cluster!
+	clusters[2].currentVehicles = 5u; clusters[2].currentPeds = 4u;
+	assert(sched.SelectActiveClusterIndex(clusters, 1000u) == 0);
+	assert(sched.SelectActiveClusterIndex(clusters, 1300u) == 0); // Still inside 600 ms dwell window (no thrash!)
+	assert(sched.SelectActiveClusterIndex(clusters, 1650u) == 1); // Fast-tracks starving cluster 1 after 600 ms
+
+	// Once cluster 1 hits full budget, yields quickly (250 ms) to still-needy cluster 2!
+	clusters[1].currentVehicles = clusters[1].vehicleBudget;
+	clusters[1].currentPeds = clusters[1].pedBudget;
+	assert(sched.SelectActiveClusterIndex(clusters, 1800u) == 1); // < 250 ms
+	assert(sched.SelectActiveClusterIndex(clusters, 1950u) == 2); // Yields to needy cluster 2
+
+	// Once all clusters meet full budget, dwells calmly (>= 2000 ms) without ping-ponging islands.
+	clusters[0].currentVehicles = clusters[0].vehicleBudget; clusters[0].currentPeds = clusters[0].pedBudget;
+	clusters[2].currentVehicles = clusters[2].vehicleBudget; clusters[2].currentPeds = clusters[2].pedBudget;
+	assert(sched.SelectActiveClusterIndex(clusters, 3000u) == 2); // Still calm (< 2000 ms)
+	assert(sched.SelectActiveClusterIndex(clusters, 4000u) == 0); // Calmly rotates after 2000 ms
+
+	std::printf("  multi-anchor clustering, fair pool budgets & round-robin scheduler PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -430,6 +509,7 @@ int main()
 	TestSnapshotInterpolationAndBoundedExtrapolation();
 	TestVehicleAndPedSnapshotBuffers();
 	TestAoiRelevancyAndStudioConfig();
+	TestMultiAnchorWorldStreaming();
 	std::printf("test-net-quantize PASS\n");
 	return 0;
 }
