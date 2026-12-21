@@ -96,33 +96,37 @@ int main(int argc, char **argv)
 					"Controls: F1 server panel, F2 client simulator, Hold RMB + WASD/QE flycam, Tab/F3 capture Virtual VR Puppet.\n";
 				FinishStudio(0);
 			}
-			if(arg == "--no-world"){ opts.showWorld = false; continue; }
+			if(arg == "--no-world"){ opts.showWorld = false; opts.cliOverrideMask |= NetStudio::kCliOverrideShowWorld; continue; }
 			if(arg == "--auto-host"){ opts.autoHost = true; continue; }
 			if(arg == "--puppet-test"){ opts.puppetSelfTest = true; continue; }
 			if(i + 1 >= argc) throw std::invalid_argument("Missing value for " + arg);
 			const std::string val = argv[++i];
 			if(arg == "--game-data"){ data = val; explicitData = true; }
 			else if(arg == "--user-data"){ user = val; explicitUser = true; }
-			else if(arg == "--port"){ opts.port = static_cast<uint16_t>(std::clamp<unsigned long>(std::stoul(val), 0, 65535)); }
-			else if(arg == "--max-players"){ opts.maxPlayers = static_cast<uint8_t>(std::clamp<unsigned long>(std::stoul(val), 2, 32)); }
-			else if(arg == "--mode"){ if(!ParseModeArg(val, opts.mode)) throw std::invalid_argument("Unknown mode: " + val); }
-			else if(arg == "--arena"){ if(!ParseArenaArg(val, opts.arena)) throw std::invalid_argument("Unknown arena: " + val); }
+			else if(arg == "--port"){ opts.port = static_cast<uint16_t>(std::clamp<unsigned long>(std::stoul(val), 0, 65535)); opts.cliOverrideMask |= NetStudio::kCliOverridePort; }
+			else if(arg == "--max-players"){ opts.maxPlayers = static_cast<uint8_t>(std::clamp<unsigned long>(std::stoul(val), 2, 32)); opts.cliOverrideMask |= NetStudio::kCliOverrideMaxPlayers; }
+			else if(arg == "--mode"){ if(!ParseModeArg(val, opts.mode)) throw std::invalid_argument("Unknown mode: " + val); opts.cliOverrideMask |= NetStudio::kCliOverrideMode; }
+			else if(arg == "--arena"){ if(!ParseArenaArg(val, opts.arena)) throw std::invalid_argument("Unknown arena: " + val); opts.cliOverrideMask |= NetStudio::kCliOverrideArena; }
 			else if(arg == "--traffic"){
 				if(val == "off") opts.traffic = lcvr::net::TrafficDensityMode::Off;
 				else if(val == "low") opts.traffic = lcvr::net::TrafficDensityMode::Low;
 				else if(val == "normal") opts.traffic = lcvr::net::TrafficDensityMode::Normal;
 				else throw std::invalid_argument("Unknown traffic: " + val);
+				opts.cliOverrideMask |= NetStudio::kCliOverrideTraffic;
 			}else if(arg == "--wanted"){
 				if(val == "off") opts.wanted = lcvr::net::WantedPolicy::Disabled;
 				else if(val == "per-player") opts.wanted = lcvr::net::WantedPolicy::PerPlayer;
 				else if(val == "shared") opts.wanted = lcvr::net::WantedPolicy::SharedCoop;
 				else throw std::invalid_argument("Unknown wanted policy: " + val);
+				opts.cliOverrideMask |= NetStudio::kCliOverrideWanted;
 			}else if(arg == "--max-wanted"){
 				opts.maxWantedStars = static_cast<uint8_t>(std::clamp<unsigned long>(std::stoul(val), 1, 6));
+				opts.cliOverrideMask |= NetStudio::kCliOverrideMaxWantedStars;
 			}else if(arg == "--cheats"){
 				if(val == "allow") opts.allowCheats = true;
 				else if(val == "disallow") opts.allowCheats = false;
 				else throw std::invalid_argument("Unknown cheats policy: " + val);
+				opts.cliOverrideMask |= NetStudio::kCliOverrideAllowCheats;
 			}else if(arg == "--broker"){
 				const size_t colon = val.rfind(':');
 				if(colon != std::string::npos){
@@ -131,6 +135,7 @@ int main(int argc, char **argv)
 				}else{
 					opts.brokerIp = val;
 				}
+				opts.cliOverrideMask |= NetStudio::kCliOverrideBroker;
 			}else if(arg == "--bots"){
 				opts.initialBots = static_cast<int>(std::clamp<unsigned long>(std::stoul(val), 0, 8));
 			}else if(arg == "--frames"){

@@ -547,7 +547,9 @@ struct NetVehicleSnapshot {
 	uint16_t flags = 0;         // bits 0..11: AI driverModelId (0=none), 12: siren, 13: driverDead, 14: lights, 15: engine
 	uint8_t damageMask = 0;
 
-	static constexpr uint16_t kDriverModelMask = 0x0FFFu;
+	static constexpr uint16_t kDriverModelMask = 0x03FFu;
+	static constexpr uint16_t kFlagHornOn = 1u << 10u;
+	static constexpr uint16_t kFlagBraking = 1u << 11u;
 	static constexpr uint16_t kFlagSirenOn = 1u << 12u;
 	static constexpr uint16_t kFlagDriverDead = 1u << 13u;
 	static constexpr uint16_t kFlagLightsOn = 1u << 14u;
@@ -557,10 +559,14 @@ struct NetVehicleSnapshot {
 	                                    bool sirenOn,
 	                                    bool driverDead = false,
 	                                    bool lightsOn = false,
-	                                    bool engineOn = false)
+	                                    bool engineOn = false,
+	                                    bool hornOn = false,
+	                                    bool braking = false)
 	{
 		return static_cast<uint16_t>(
 			(driverModelId & kDriverModelMask) |
+			(hornOn ? kFlagHornOn : 0u) |
+			(braking ? kFlagBraking : 0u) |
 			(sirenOn ? kFlagSirenOn : 0u) |
 			(driverDead ? kFlagDriverDead : 0u) |
 			(lightsOn ? kFlagLightsOn : 0u) |
@@ -568,6 +574,8 @@ struct NetVehicleSnapshot {
 	}
 
 	uint16_t DriverModelId() const { return static_cast<uint16_t>(flags & kDriverModelMask); }
+	bool HornOn() const { return (flags & kFlagHornOn) != 0u; }
+	bool Braking() const { return (flags & kFlagBraking) != 0u; }
 	bool SirenOn() const { return (flags & kFlagSirenOn) != 0u; }
 	bool DriverDead() const { return (flags & kFlagDriverDead) != 0u; }
 	bool LightsOn() const { return (flags & kFlagLightsOn) != 0u; }
@@ -656,7 +664,8 @@ enum class EntityInteractionKind : uint8_t {
 	BulletHit = 1,
 	GunshotPanic = 2,
 	VehicleBump = 3,
-	VehicleHijack = 4
+	VehicleHijack = 4,
+	VehicleRam = 5
 };
 
 struct NetWorldEnvironmentSnapshot {

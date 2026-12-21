@@ -87,7 +87,8 @@ void TestDistributedEntityLifecycleBatchingAndLeaseMigration()
 	StepAll(nowMs, 33, 10, server, clients);
 	assert(server.Ownership().ActiveCount() == 2);
 	assert(clients[0]->KnownEntities().size() == 2);
-	assert(clients[1]->KnownEntities().size() == 2);
+	// Client 1 is at (140, 0), 302 m away (> 260 m PCVR AOI) -> culled until moving closer!
+	assert(clients[1]->KnownEntities().size() == 0);
 
 	uint16_t carId = kInvalidEntityId, pedId = kInvalidEntityId;
 	for(const auto &kv : clients[0]->KnownEntities()){
@@ -96,9 +97,11 @@ void TestDistributedEntityLifecycleBatchingAndLeaseMigration()
 	}
 	assert(carId != kInvalidEntityId && pedId != kInvalidEntityId);
 
-	// Move Client 1 within 240 m of the ambient entities (at (-50, 0)), keep Client 2 at (600, 0).
+	// Move Client 1 within AOI of the ambient entities (at (-50, 0), ~112 m away), keep Client 2 at (600, 0).
 	pushRig(1, { -50.0f, 0.0f, 15.0f });
-	StepAll(nowMs, 33, 6, server, clients);
+	StepAll(nowMs, 33, 14, server, clients);
+	assert(clients[1]->KnownEntities().size() == 2);
+	assert(clients[2]->KnownEntities().size() == 0);
 
 	// Client 0 streams an MTU-safe AmbientBatchSnapshot (8 Hz cruise tier) for car + ped.
 	NetVehicleSnapshot carSnap{};

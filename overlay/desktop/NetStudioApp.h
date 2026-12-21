@@ -11,8 +11,22 @@
 
 namespace NetStudio {
 
+enum StartupOverrideBits : uint32_t {
+	kCliOverridePort           = 1u << 0u,
+	kCliOverrideMaxPlayers     = 1u << 1u,
+	kCliOverrideMode           = 1u << 2u,
+	kCliOverrideArena          = 1u << 3u,
+	kCliOverrideTraffic        = 1u << 4u,
+	kCliOverrideWanted         = 1u << 5u,
+	kCliOverrideMaxWantedStars = 1u << 6u,
+	kCliOverrideAllowCheats    = 1u << 7u,
+	kCliOverrideBroker         = 1u << 8u,
+	kCliOverrideShowWorld      = 1u << 9u
+};
+
 struct StartupOptions {
 	std::string userDir;
+	uint32_t cliOverrideMask = 0;
 	uint16_t port = lcvr::net::kDefaultGamePort;
 	uint8_t maxPlayers = 16;
 	std::string serverName = "LCVR Dedicated Studio";

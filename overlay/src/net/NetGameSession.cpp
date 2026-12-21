@@ -227,6 +227,8 @@ bool gLastNotifiedObjectiveEnded = false;
 std::chrono::steady_clock::time_point gSessionStart;
 uint32_t gLastRigSendMs = 0;
 uint32_t gLastAmbientSendMs = 0;
+uint32_t gLastDriverVehSendMs = 0;
+uint32_t gLastVehRamSendMs = 0;
 uint16_t gLocalRigSeq = 0;
 size_t gProcessedDamageEvents = 0;
 uint8_t gLastReportedWantedStars = 0;
@@ -3048,10 +3050,20 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 		const ManagedNetEntity *me = gClient->FindEntity(cliInterEv.entityId);
 		if(it != gWorldEntities.end() && me != nullptr &&
 		   me->ownerPlayerId == gClient->LocalPlayerId() &&
-		   it->second.kind == NetEntityKind::AmbientPed &&
-		   it->second.poolRef >= 0 && pPool != nil){
-			if(CPed *p = pPool->GetAt(it->second.poolRef))
-				ApplyAuthoritativePedInteraction(p, cliInterEv);
+		   it->second.poolRef >= 0){
+			if(it->second.kind == NetEntityKind::AmbientPed && pPool != nil){
+				if(CPed *p = pPool->GetAt(it->second.poolRef))
+					ApplyAuthoritativePedInteraction(p, cliInterEv);
+			}else if(it->second.kind == NetEntityKind::Vehicle &&
+			         cliInterEv.kind == EntityInteractionKind::VehicleRam && vPool != nil){
+				if(CVehicle *v = vPool->GetAt(it->second.poolRef)){
+					if(!v->GetIsStatic() && v->GetStatus() != STATUS_WRECKED){
+						const float imp = std::clamp(cliInterEv.intensity * 0.0085f, 0.02f, 0.14f);
+						v->m_vecMoveSpeed.x += cliInterEv.impulseDir.x * imp;
+						v->m_vecMoveSpeed.y += cliInterEv.impulseDir.y * imp;
+					}
+				}
+			}
 		}
 	}
 
@@ -3166,6 +3178,9 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 	const bool sendAmbientTick = (nowMs - gLastAmbientSendMs) >= 125u; // 8 Hz cruise sync
 	if(sendAmbientTick)
 		gLastAmbientSendMs = nowMs;
+	const bool sendDriverVehTick = (nowMs - gLastDriverVehSendMs) >= 22u; // ~45 Hz driver vehicle relay
+	if(sendDriverVehTick)
+		gLastDriverVehSendMs = nowMs;
 
 	for(const auto &kv : known){
 		const ManagedNetEntity &ent = kv.second;
@@ -3226,13 +3241,58 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					vs.flags = NetVehicleSnapshot::PackFlags(
 						drvModel, veh->m_bSirenOrAlarm != 0,
 						veh->pDriver != nil && veh->pDriver->DyingOrDead(),
-						veh->bLightsOn != 0, veh->bEngineOn != 0);
+						veh->bLightsOn != 0, veh->bEngineOn != 0,
+						veh->m_nCarHornTimer != 0,
+						veh->m_fBrakePedal > 0.1f || veh->bIsHandbrakeOn != 0);
 					vs.damageMask = ExtractVehicleDamageMask(veh);
 					proxy.lastSyncedHealth = static_cast<float>(vs.health);
-					if(ent.tier == OwnershipTier::PromotedActive)
-						gClient->SendVehicleSnapshot(vs);
-					else if(sendAmbientTick)
+					const bool highRateDriverVeh = (ent.tier == OwnershipTier::PromotedActive) ||
+						(ent.seatOccupants[0] == gClient->LocalPlayerId()) ||
+						(localPed != nil && veh->pDriver == localPed);
+					if(highRateDriverVeh){
+						if(sendDriverVehTick)
+							gClient->SendVehicleSnapshot(vs);
+					}else if(sendAmbientTick){
 						ownedCruiseCars.push_back(vs);
+					}
+					// Player-to-player vehicle ramming reconciliation: when our driven car impacts another
+					// player-driven vehicle at closing speed > 3.5 m/s, forward a VehicleRam impulse.
+					if(localPed != nil && veh->pDriver == localPed && (nowMs - gLastVehRamSendMs) >= 280u){
+						const CVector myVel = veh->GetMoveSpeed() * 50.0f;
+						const float mySpeed = std::hypot(myVel.x, myVel.y);
+						if(mySpeed > 3.5f){
+							for(const auto &okv : known){
+								const ManagedNetEntity &oEnt = okv.second;
+								if(oEnt.entityId == ent.entityId || oEnt.kind != NetEntityKind::Vehicle ||
+								   oEnt.destroyed || oEnt.ownerPlayerId == gClient->LocalPlayerId() ||
+								   oEnt.seatOccupants[0] == kInvalidPlayerId)
+									continue;
+								auto oIt = gWorldEntities.find(oEnt.entityId);
+								if(oIt == gWorldEntities.end() || oIt->second.poolRef < 0)
+									continue;
+								CVehicle *oVeh = vPool->GetAt(oIt->second.poolRef);
+								if(oVeh == nil) continue;
+								const CVector op = oVeh->GetPosition();
+								const float rdx = op.x - p.x;
+								const float rdy = op.y - p.y;
+								const float rdz = op.z - p.z;
+								const float dist2 = rdx * rdx + rdy * rdy;
+								if(dist2 <= 3.6f * 3.6f && std::fabs(rdz) < 2.2f){
+									const float dist = std::max(0.05f, std::sqrt(dist2));
+									const Vec3 dir{ rdx / dist, rdy / dist, 0.0f };
+									const CVector oVel = oVeh->GetMoveSpeed() * 50.0f;
+									const float closing = (myVel.x - oVel.x) * dir.x + (myVel.y - oVel.y) * dir.y;
+									if(closing > 3.5f){
+										gClient->SendEntityInteraction(
+											oEnt.entityId, EntityInteractionKind::VehicleRam,
+											{ p.x, p.y, p.z }, dir, closing);
+										gLastVehRamSendMs = nowMs;
+										break;
+									}
+								}
+							}
+						}
+					}
 				}else{
 					const bool optimisticHijack = (gOptimisticHijackVehId == ent.entityId && nowMs < gOptimisticHijackUntilMs);
 					const bool localPlayerDriving =
@@ -3281,9 +3341,20 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						}
 					}
 
-					const uint32_t vehInterpMs = (ent.tier == OwnershipTier::PromotedActive)
-						? 75u
-						: VehicleSnapshotBuffer::kDefaultInterpDelayMs;
+					const bool playerDrivenRemote = (ent.seatOccupants[0] != kInvalidPlayerId);
+					bool nearLocalPlayer = false;
+					if(localPed != nil){
+						const CVector lp = localPed->GetPosition();
+						const CVector vp = veh->GetPosition();
+						const float dx = vp.x - lp.x;
+						const float dy = vp.y - lp.y;
+						nearLocalPlayer = (dx * dx + dy * dy <= 35.0f * 35.0f);
+					}
+					const uint32_t vehInterpMs = playerDrivenRemote
+						? 55u
+						: ((ent.tier == OwnershipTier::PromotedActive || nearLocalPlayer)
+							? 75u
+							: VehicleSnapshotBuffer::kDefaultInterpDelayMs);
 					NetVehicleSnapshot remoteSnap{};
 					if(gClient->SampleVehicleSnapshot(ent.entityId, renderServerMs, remoteSnap, vehInterpMs)){
 						veh->SetPosition(ClampToSafeWorldSectorBounds(remoteSnap.position));
@@ -3299,7 +3370,12 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						                  remoteSnap.angularVel.y / 50.0f,
 						                  remoteSnap.angularVel.z / 50.0f);
 						veh->m_bSirenOrAlarm = remoteSnap.SirenOn() || IsLawEnforcementVehicleModel(veh->GetModelIndex());
+						veh->bLightsOn = remoteSnap.LightsOn() ? 1 : 0;
+						veh->bEngineOn = remoteSnap.EngineOn() ? 1 : 0;
+						veh->m_nCarHornTimer = remoteSnap.HornOn() ? 2 : 0;
 						AdvanceRemoteVehicleWheelVisuals(veh, remoteSnap, dtSec);
+						if(remoteSnap.Braking())
+							veh->m_fBrakePedal = 1.0f;
 						ApplyVehicleDamageMask(veh, remoteSnap.damageMask, proxy.appliedDamageMask);
 						if(ent.destroyed || remoteSnap.health == 0){
 							if(!proxy.destroyed || !veh->bRenderScorched)
@@ -4078,6 +4154,8 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	gSessionStart = std::chrono::steady_clock::now();
 	gLastRigSendMs = 0;
 	gLastAmbientSendMs = 0;
+	gLastDriverVehSendMs = 0;
+	gLastVehRamSendMs = 0;
 	gProcessedDamageEvents = 0;
 	gLastReportedWantedStars = 0;
 	gLastNotifiedWave = 0;
@@ -4135,6 +4213,8 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	gSessionStart = std::chrono::steady_clock::now();
 	gLastRigSendMs = 0;
 	gLastAmbientSendMs = 0;
+	gLastDriverVehSendMs = 0;
+	gLastVehRamSendMs = 0;
 	gProcessedDamageEvents = 0;
 	gLastReportedWantedStars = 0;
 	gLastNotifiedWave = 0;

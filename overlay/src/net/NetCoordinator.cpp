@@ -277,10 +277,18 @@ void NetCoordinator::Step(uint32_t nowMs)
 				vehicleSnapBuffers_.erase(despawnedId);
 				ambientPedSnapBuffers_.erase(despawnedId);
 				tempPromotedUntilMs_.erase(despawnedId);
-				ByteWriter ds(8);
-				ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
-				ds.WriteU16(despawnedId);
-				BroadcastEncrypted(Channel::Control, ds.Buffer());
+				BroadcastEntityDespawn(despawnedId);
+			}
+		}
+
+		// Per-client AOI relevancy sync (every ~200 ms per peer with a known position):
+		// spawns entities entering the peer's tier AOI and despawns entities beyond hysteresis.
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated || !kv.second->hasSnapshot)
+				continue;
+			PeerSession &peer = *kv.second;
+			if(nowMs >= peer.lastAoiSyncMs + 200u || peer.lastAoiSyncMs == 0u){
+				SyncPeerAoiRelevancy(peer, nowMs);
 			}
 		}
 
@@ -512,7 +520,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			SendEncrypted(peer, Channel::Control, ew.Buffer());
 		}
 
-		// Late-join world sync: transmit all currently active vehicles, peds, police, and seat occupancy.
+		// Late-join world sync: transmit currently active entities (initial set trimmed by AOI on first rig snapshot).
 		BroadcastScoreboard();
 		for(const auto &ekv : ownership_.Entities()){
 			ManagedNetEntity ent = ekv.second;
@@ -525,38 +533,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				if(GetLatestAmbientPedSnapshot(ent.entityId, latestPs))
 					ent.position = latestPs.position;
 			}
-			ByteWriter es(40);
-			es.WriteU8(static_cast<uint8_t>(PacketType::EntitySpawn));
-			es.WriteU16(ent.entityId);
-			es.WriteU8(static_cast<uint8_t>(ent.kind));
-			es.WriteU16(ent.modelId);
-			es.WriteU8(ent.ownerPlayerId);
-			es.WriteU16(ent.leaseEpoch);
-			es.WriteU8(static_cast<uint8_t>(ent.tier));
-			es.WriteF32(ent.position.x);
-			es.WriteF32(ent.position.y);
-			es.WriteF32(ent.position.z);
-			es.WriteU8(ent.colour1);
-			es.WriteU8(ent.colour2);
-			es.WriteI8(ent.extra0);
-			es.WriteI8(ent.extra1);
-			SendEncrypted(peer, Channel::Control, es.Buffer());
-
-			if(ent.kind == NetEntityKind::Vehicle){
-				for(uint8_t s = 0; s < 4; ++s){
-					if(ent.seatOccupants[s] != kInvalidPlayerId){
-						ByteWriter sr(16);
-						sr.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
-						sr.WriteU16(ent.entityId);
-						sr.WriteU8(ent.seatOccupants[s]);
-						sr.WriteU8(1u);
-						sr.WriteU8(s);
-						sr.WriteU8(kInvalidPlayerId);
-						sr.WriteU16(ent.leaseEpoch);
-						SendEncrypted(peer, Channel::Control, sr.Buffer());
-					}
-				}
-			}
+			SendEntitySpawnToPeer(peer, ent);
 		}
 		return;
 	}
@@ -571,12 +548,15 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			return;
 		snap.playerId = peer.playerId; // Authoritative player ID enforcement
 		snap.headLocalOffset = ClampHeadLocalOffset(snap.headLocalOffset);
+		const bool firstSnap = !peer.hasSnapshot;
 		peer.latestSnap = snap;
 		peer.hasSnapshot = true;
 		peer.rigBuffer.Push(nowMs, snap);
 		peer.history[peer.historyWriteIdx] = { nowMs, snap, true };
 		peer.historyWriteIdx = (peer.historyWriteIdx + 1u) % kHistoryTicks;
 		playerGrid_.Upsert(peer.playerId, snap.rootPos);
+		if(firstSnap)
+			SyncPeerAoiRelevancy(peer, nowMs);
 
 		// Spatial-interest-filtered relay to nearby peers.
 		std::vector<uint32_t> nearbyIds;
@@ -779,10 +759,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				vehicleSnapBuffers_.erase(entityId);
 				ambientPedSnapBuffers_.erase(entityId);
 				tempPromotedUntilMs_.erase(entityId);
-				ByteWriter ds(8);
-				ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
-				ds.WriteU16(entityId);
-				BroadcastEncrypted(Channel::Control, ds.Buffer());
+				BroadcastEntityDespawn(entityId);
 			}
 		}
 		break;
@@ -803,6 +780,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		out.WriteU32(nowMs);
 		snap.Encode(out);
 
+		const ManagedNetEntity *vehEnt = ownership_.Find(snap.entityId);
 		for(uint32_t pid32 : nearbyPlayers){
 			const uint8_t pid = static_cast<uint8_t>(pid32);
 			if(pid == peer.playerId) continue;
@@ -811,7 +789,14 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			auto targetIt = peers_.find(phIt->second);
 			if(targetIt != peers_.end() && targetIt->second &&
 			   targetIt->second->authState == PeerAuthState::Authenticated){
-				SendEncrypted(*targetIt->second, Channel::Snapshots, out.Buffer());
+				PeerSession &dst = *targetIt->second;
+				if(vehEnt != nullptr && dst.knownEntities.find(snap.entityId) == dst.knownEntities.end()){
+					ManagedNetEntity spawnEnt = *vehEnt;
+					spawnEnt.position = snap.position;
+					SendEntitySpawnToPeer(dst, spawnEnt);
+				}
+				SendEncrypted(dst, Channel::Snapshots, out.Buffer());
+				dst.lastEntitySentMs[snap.entityId] = nowMs;
 			}
 		}
 		break;
@@ -844,7 +829,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(validPeds.empty() && validVehs.empty())
 			return;
 
-		// Relay only entities within 240 m of each receiving peer (spatial interest culling).
+		// Relay only AOI-relevant entities with distance-tiered update throttling per peer.
 		for(auto &kv : peers_){
 			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 				continue;
@@ -853,20 +838,44 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				continue;
 
 			const Vec3 &dstPos = dst.latestSnap.rootPos;
-			constexpr float kAmbientRadiusSq = 240.0f * 240.0f;
+			const HostTier dstTier = dst.clientManifest.hostTier;
 			std::vector<NetAmbientPedSnapshot> dstPeds;
 			std::vector<NetVehicleSnapshot> dstVehs;
 			for(const auto &ps : validPeds){
+				if(dst.knownEntities.find(ps.entityId) == dst.knownEntities.end())
+					continue;
 				const float dx = ps.position.x - dstPos.x;
 				const float dy = ps.position.y - dstPos.y;
-				if(dx * dx + dy * dy <= kAmbientRadiusSq)
-					dstPeds.push_back(ps);
+				const float d2 = dx * dx + dy * dy;
+				const ManagedNetEntity *ent = ownership_.Find(ps.entityId);
+				const bool urgent = (ps.health == 0u) || (ent && ent->destroyed);
+				const bool boosted = urgent || (ent && IsHighPriorityEntityForPeer(*ent, dst)) ||
+					IsEntityTemporarilyPromoted(ps.entityId, nowMs);
+				const uint32_t minInt = ComputeAoiSnapshotIntervalMs(dstTier, d2, boosted);
+				auto lsIt = dst.lastEntitySentMs.find(ps.entityId);
+				if(!urgent && lsIt != dst.lastEntitySentMs.end() && nowMs >= lsIt->second &&
+				   (nowMs - lsIt->second) < minInt)
+					continue;
+				dst.lastEntitySentMs[ps.entityId] = nowMs;
+				dstPeds.push_back(ps);
 			}
 			for(const auto &vs : validVehs){
+				if(dst.knownEntities.find(vs.entityId) == dst.knownEntities.end())
+					continue;
 				const float dx = vs.position.x - dstPos.x;
 				const float dy = vs.position.y - dstPos.y;
-				if(dx * dx + dy * dy <= kAmbientRadiusSq)
-					dstVehs.push_back(vs);
+				const float d2 = dx * dx + dy * dy;
+				const ManagedNetEntity *ent = ownership_.Find(vs.entityId);
+				const bool urgent = (vs.health == 0u) || (ent && ent->destroyed);
+				const bool boosted = urgent || (ent && IsHighPriorityEntityForPeer(*ent, dst)) ||
+					IsEntityTemporarilyPromoted(vs.entityId, nowMs);
+				const uint32_t minInt = ComputeAoiSnapshotIntervalMs(dstTier, d2, boosted);
+				auto lsIt = dst.lastEntitySentMs.find(vs.entityId);
+				if(!urgent && lsIt != dst.lastEntitySentMs.end() && nowMs >= lsIt->second &&
+				   (nowMs - lsIt->second) < minInt)
+					continue;
+				dst.lastEntitySentMs[vs.entityId] = nowMs;
+				dstVehs.push_back(vs);
 			}
 			if(dstPeds.empty() && dstVehs.empty())
 				continue;
@@ -996,7 +1005,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		   !r.ReadF32(ev.impulseDir.x) || !r.ReadF32(ev.impulseDir.y) || !r.ReadF32(ev.impulseDir.z) ||
 		   !r.ReadF32(ev.intensity))
 			return;
-		if(kindRaw > static_cast<uint8_t>(EntityInteractionKind::VehicleHijack))
+		if(kindRaw > static_cast<uint8_t>(EntityInteractionKind::VehicleRam))
 			return;
 		if(!std::isfinite(ev.sourcePos.x) || !std::isfinite(ev.sourcePos.y) || !std::isfinite(ev.sourcePos.z) ||
 		   !std::isfinite(ev.impulseDir.x) || !std::isfinite(ev.impulseDir.y) || !std::isfinite(ev.impulseDir.z) ||
@@ -1215,7 +1224,24 @@ void NetCoordinator::BroadcastEncrypted(Channel ch, const std::vector<uint8_t> &
 	}
 }
 
-void NetCoordinator::BroadcastEntitySpawn(const ManagedNetEntity &entity)
+bool NetCoordinator::IsHighPriorityEntityForPeer(const ManagedNetEntity &entity, const PeerSession &peer) const
+{
+	if(entity.ownerPlayerId == peer.playerId)
+		return true;
+	if(waveEnemyIds_.find(entity.entityId) != waveEnemyIds_.end())
+		return true;
+	if(entity.kind == NetEntityKind::Vehicle){
+		for(uint8_t s = 0; s < 4; ++s){
+			if(entity.seatOccupants[s] != kInvalidPlayerId)
+				return true;
+		}
+	}
+	if(entity.tier == OwnershipTier::PromotedActive)
+		return true;
+	return false;
+}
+
+void NetCoordinator::SendEntitySpawnToPeer(PeerSession &peer, const ManagedNetEntity &entity)
 {
 	ByteWriter w(40);
 	w.WriteU8(static_cast<uint8_t>(PacketType::EntitySpawn));
@@ -1232,7 +1258,139 @@ void NetCoordinator::BroadcastEntitySpawn(const ManagedNetEntity &entity)
 	w.WriteU8(entity.colour2);
 	w.WriteI8(entity.extra0);
 	w.WriteI8(entity.extra1);
-	BroadcastEncrypted(Channel::Control, w.Buffer());
+	SendEncrypted(peer, Channel::Control, w.Buffer());
+	peer.knownEntities.insert(entity.entityId);
+	peer.lastEntitySentMs.erase(entity.entityId);
+
+	if(entity.kind == NetEntityKind::Vehicle){
+		for(uint8_t s = 0; s < 4; ++s){
+			if(entity.seatOccupants[s] != kInvalidPlayerId){
+				ByteWriter sr(16);
+				sr.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+				sr.WriteU16(entity.entityId);
+				sr.WriteU8(entity.seatOccupants[s]);
+				sr.WriteU8(1u);
+				sr.WriteU8(s);
+				sr.WriteU8(kInvalidPlayerId);
+				sr.WriteU16(entity.leaseEpoch);
+				SendEncrypted(peer, Channel::Control, sr.Buffer());
+			}
+		}
+	}
+}
+
+void NetCoordinator::SendEntityDespawnToPeer(PeerSession &peer, uint16_t entityId)
+{
+	if(peer.knownEntities.erase(entityId) == 0u)
+		return;
+	peer.lastEntitySentMs.erase(entityId);
+	ByteWriter ds(8);
+	ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
+	ds.WriteU16(entityId);
+	SendEncrypted(peer, Channel::Control, ds.Buffer());
+}
+
+void NetCoordinator::BroadcastEntitySpawn(const ManagedNetEntity &entity)
+{
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		PeerSession &peer = *kv.second;
+		if(!peer.hasSnapshot){
+			SendEntitySpawnToPeer(peer, entity);
+			continue;
+		}
+		const AoiTierProfile prof = ComputeAoiTierProfile(peer.clientManifest.hostTier);
+		const float dx = entity.position.x - peer.latestSnap.rootPos.x;
+		const float dy = entity.position.y - peer.latestSnap.rootPos.y;
+		const float d2 = dx * dx + dy * dy;
+		const bool prio = IsHighPriorityEntityForPeer(entity, peer);
+		if(prio){
+			if(d2 <= prof.highPriorityRadiusMeters * prof.highPriorityRadiusMeters)
+				SendEntitySpawnToPeer(peer, entity);
+			continue;
+		}
+		if(d2 > prof.farRadiusMeters * prof.farRadiusMeters)
+			continue;
+		const bool inNear = d2 <= prof.nearRadiusMeters * prof.nearRadiusMeters;
+		if(inNear){
+			SendEntitySpawnToPeer(peer, entity);
+		}else{
+			size_t curKindCount = 0;
+			for(uint16_t kid : peer.knownEntities){
+				if(const ManagedNetEntity *ke = ownership_.Find(kid)){
+					if(ke->kind == entity.kind && !IsHighPriorityEntityForPeer(*ke, peer))
+						++curKindCount;
+				}
+			}
+			const size_t budget = (entity.kind == NetEntityKind::Vehicle)
+				? prof.maxAmbientVehicles
+				: prof.maxAmbientPeds;
+			if(curKindCount < budget)
+				SendEntitySpawnToPeer(peer, entity);
+		}
+	}
+}
+
+void NetCoordinator::BroadcastEntityDespawn(uint16_t entityId)
+{
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		SendEntityDespawnToPeer(*kv.second, entityId);
+	}
+}
+
+void NetCoordinator::SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs)
+{
+	if(!peer.hasSnapshot)
+		return;
+	peer.lastAoiSyncMs = nowMs;
+
+	std::vector<AoiCandidate> cands;
+	cands.reserve(ownership_.Entities().size());
+	for(const auto &ekv : ownership_.Entities()){
+		const ManagedNetEntity &ent = ekv.second;
+		Vec3 pos = ent.position;
+		if(ent.kind == NetEntityKind::Vehicle){
+			NetVehicleSnapshot latestVs{};
+			if(GetLatestVehicleSnapshot(ent.entityId, latestVs))
+				pos = latestVs.position;
+		}else if(ent.kind == NetEntityKind::AmbientPed){
+			NetAmbientPedSnapshot latestPs{};
+			if(GetLatestAmbientPedSnapshot(ent.entityId, latestPs))
+				pos = latestPs.position;
+		}
+		AoiCandidate c{};
+		c.entityId = ent.entityId;
+		c.kind = ent.kind;
+		c.position = pos;
+		c.highPriority = IsHighPriorityEntityForPeer(ent, peer);
+		c.currentlyKnown = (peer.knownEntities.find(ent.entityId) != peer.knownEntities.end());
+		cands.push_back(c);
+	}
+
+	const AoiRelevancyDiff diff = EvaluatePeerAoiRelevancy(
+		peer.clientManifest.hostTier, peer.latestSnap.rootPos, cands);
+
+	for(uint16_t despawnId : diff.toDespawn)
+		SendEntityDespawnToPeer(peer, despawnId);
+
+	for(uint16_t spawnId : diff.toSpawn){
+		const ManagedNetEntity *ent = ownership_.Find(spawnId);
+		if(!ent) continue;
+		ManagedNetEntity copy = *ent;
+		if(copy.kind == NetEntityKind::Vehicle){
+			NetVehicleSnapshot latestVs{};
+			if(GetLatestVehicleSnapshot(copy.entityId, latestVs))
+				copy.position = latestVs.position;
+		}else if(copy.kind == NetEntityKind::AmbientPed){
+			NetAmbientPedSnapshot latestPs{};
+			if(GetLatestAmbientPedSnapshot(copy.entityId, latestPs))
+				copy.position = latestPs.position;
+		}
+		SendEntitySpawnToPeer(peer, copy);
+	}
 }
 
 void NetCoordinator::BroadcastWaveState()
@@ -1400,10 +1558,7 @@ bool NetCoordinator::ServerDespawnWorldEntity(uint16_t entityId)
 		return false;
 	vehicleSnapBuffers_.erase(entityId);
 	ambientPedSnapBuffers_.erase(entityId);
-	ByteWriter ds(8);
-	ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
-	ds.WriteU16(entityId);
-	BroadcastEncrypted(Channel::Control, ds.Buffer());
+	BroadcastEntityDespawn(entityId);
 	return true;
 }
 
@@ -1443,32 +1598,52 @@ void NetCoordinator::ServerStreamWorldEntities(uint32_t nowMs,
 	if(validPeds.empty() && validCars.empty())
 		return;
 
-	constexpr float kSyncRadiusSq = 260.0f * 260.0f;
 	for(auto &kv : peers_){
 		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 			continue;
 		PeerSession &dst = *kv.second;
+		const HostTier dstTier = dst.clientManifest.hostTier;
 		std::vector<NetAmbientPedSnapshot> dstPeds;
 		std::vector<NetVehicleSnapshot> dstCars;
 		for(const auto &ps : validPeds){
-			if(!dst.hasSnapshot){
-				dstPeds.push_back(ps);
-			}else{
+			if(dst.knownEntities.find(ps.entityId) == dst.knownEntities.end())
+				continue;
+			if(dst.hasSnapshot){
 				const float dx = ps.position.x - dst.latestSnap.rootPos.x;
 				const float dy = ps.position.y - dst.latestSnap.rootPos.y;
-				if(dx * dx + dy * dy <= kSyncRadiusSq)
-					dstPeds.push_back(ps);
+				const float d2 = dx * dx + dy * dy;
+				const ManagedNetEntity *ent = ownership_.Find(ps.entityId);
+				const bool urgent = (ps.health == 0u) || (ent && ent->destroyed);
+				const bool boosted = urgent || (ent && IsHighPriorityEntityForPeer(*ent, dst)) ||
+					IsEntityTemporarilyPromoted(ps.entityId, nowMs);
+				const uint32_t minInt = ComputeAoiSnapshotIntervalMs(dstTier, d2, boosted);
+				auto lsIt = dst.lastEntitySentMs.find(ps.entityId);
+				if(!urgent && lsIt != dst.lastEntitySentMs.end() && nowMs >= lsIt->second &&
+				   (nowMs - lsIt->second) < minInt)
+					continue;
+				dst.lastEntitySentMs[ps.entityId] = nowMs;
 			}
+			dstPeds.push_back(ps);
 		}
 		for(const auto &vs : validCars){
-			if(!dst.hasSnapshot){
-				dstCars.push_back(vs);
-			}else{
+			if(dst.knownEntities.find(vs.entityId) == dst.knownEntities.end())
+				continue;
+			if(dst.hasSnapshot){
 				const float dx = vs.position.x - dst.latestSnap.rootPos.x;
 				const float dy = vs.position.y - dst.latestSnap.rootPos.y;
-				if(dx * dx + dy * dy <= kSyncRadiusSq)
-					dstCars.push_back(vs);
+				const float d2 = dx * dx + dy * dy;
+				const ManagedNetEntity *ent = ownership_.Find(vs.entityId);
+				const bool urgent = (vs.health == 0u) || (ent && ent->destroyed);
+				const bool boosted = urgent || (ent && IsHighPriorityEntityForPeer(*ent, dst)) ||
+					IsEntityTemporarilyPromoted(vs.entityId, nowMs);
+				const uint32_t minInt = ComputeAoiSnapshotIntervalMs(dstTier, d2, boosted);
+				auto lsIt = dst.lastEntitySentMs.find(vs.entityId);
+				if(!urgent && lsIt != dst.lastEntitySentMs.end() && nowMs >= lsIt->second &&
+				   (nowMs - lsIt->second) < minInt)
+					continue;
+				dst.lastEntitySentMs[vs.entityId] = nowMs;
 			}
+			dstCars.push_back(vs);
 		}
 		constexpr size_t kMaxPlainChunkBytes = kMaxSafeMtu - 100u;
 		size_t pi = 0, ci = 0;
@@ -1567,6 +1742,31 @@ bool NetCoordinator::IsEntityTemporarilyPromoted(uint16_t entityId, uint32_t now
 {
 	auto it = tempPromotedUntilMs_.find(entityId);
 	return it != tempPromotedUntilMs_.end() && nowMs < it->second;
+}
+
+bool NetCoordinator::IsEntityNearAnyPlayer(const Vec3 &pos, float radiusMeters) const
+{
+	const float r2 = radiusMeters * radiusMeters;
+	for(const auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated || !kv.second->hasSnapshot)
+			continue;
+		const float dx = pos.x - kv.second->latestSnap.rootPos.x;
+		const float dy = pos.y - kv.second->latestSnap.rootPos.y;
+		if(dx * dx + dy * dy <= r2)
+			return true;
+	}
+	return false;
+}
+
+size_t NetCoordinator::GetPlayerAoiEntityCount(uint8_t playerId) const
+{
+	auto phIt = playerToPeer_.find(playerId);
+	if(phIt == playerToPeer_.end())
+		return 0u;
+	auto it = peers_.find(phIt->second);
+	if(it == peers_.end() || !it->second)
+		return 0u;
+	return it->second->knownEntities.size();
 }
 
 void NetCoordinator::ServerUpdateWorldEnvironment(const NetWorldEnvironmentSnapshot &env, uint32_t nowMs)
@@ -2477,7 +2677,7 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			   !r.ReadF32(ev.impulseDir.x) || !r.ReadF32(ev.impulseDir.y) || !r.ReadF32(ev.impulseDir.z) ||
 			   !r.ReadF32(ev.intensity))
 				return;
-			if(kindRaw > static_cast<uint8_t>(EntityInteractionKind::VehicleHijack))
+			if(kindRaw > static_cast<uint8_t>(EntityInteractionKind::VehicleRam))
 				return;
 			ev.kind = static_cast<EntityInteractionKind>(kindRaw);
 			if(pendingEntityInteractions_.size() < 128u)

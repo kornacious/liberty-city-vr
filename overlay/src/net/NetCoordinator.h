@@ -2,6 +2,7 @@
 #ifndef LIBERTYVR_NET_COORDINATOR_H
 #define LIBERTYVR_NET_COORDINATOR_H
 
+#include "NetAoiRelevancy.h"
 #include "NetManifest.h"
 #include "NetObjectiveModes.h"
 #include "NetOwnership.h"
@@ -18,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lcvr::net {
@@ -185,6 +187,8 @@ public:
 	bool PopServerWeaponFireEvent(WeaponFireNotification &out);
 	bool PopServerEntityInteractionEvent(EntityInteractionNotification &out);
 	bool IsEntityTemporarilyPromoted(uint16_t entityId, uint32_t nowMs) const;
+	bool IsEntityNearAnyPlayer(const Vec3 &pos, float radiusMeters = 35.0f) const;
+	size_t GetPlayerAoiEntityCount(uint8_t playerId) const;
 
 	// Shared world environment (clock, weather, traffic lights) & destructible/world effects.
 	void ServerUpdateWorldEnvironment(const NetWorldEnvironmentSnapshot &env, uint32_t nowMs);
@@ -236,6 +240,9 @@ private:
 		VrRigSnapshotBuffer rigBuffer{};
 		std::array<PoseHistorySlot, kHistoryTicks> history{};
 		size_t historyWriteIdx = 0;
+		std::unordered_set<uint16_t> knownEntities;
+		std::unordered_map<uint16_t, uint32_t> lastEntitySentMs;
+		uint32_t lastAoiSyncMs = 0;
 	};
 
 	void HandleTransportEvent(const TransportEvent &ev, uint32_t nowMs);
@@ -243,7 +250,12 @@ private:
 	void HandleEncryptedPacket(PeerSession &peer, Channel ch, const uint8_t *plain, size_t size, uint32_t nowMs);
 	bool SendEncrypted(PeerSession &peer, Channel ch, const std::vector<uint8_t> &plain);
 	void BroadcastEncrypted(Channel ch, const std::vector<uint8_t> &plain);
+	bool IsHighPriorityEntityForPeer(const ManagedNetEntity &entity, const PeerSession &peer) const;
+	void SendEntitySpawnToPeer(PeerSession &peer, const ManagedNetEntity &entity);
+	void SendEntityDespawnToPeer(PeerSession &peer, uint16_t entityId);
 	void BroadcastEntitySpawn(const ManagedNetEntity &entity);
+	void BroadcastEntityDespawn(uint16_t entityId);
+	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
 	void BroadcastWaveState();
 	void BroadcastObjectiveState();
 	void BroadcastScoreboard();

@@ -603,7 +603,106 @@ void TestLiveEnetUdpLoopback()
 	}
 	assert(gotServerRewindDmg);
 
-	std::printf("  live ENet UDP 127.0.0.1:%u Milestones 1+2+3 + PedSpeech/NPC-Retaliation + ServerRewind PASS\n",
+	// Verify per-client AOI relevancy (StandaloneHeadset vs DesktopPcvr) + dynamic enter/exit spawn/despawn
+	// + automatic 35 m proximity check + VehicleRam impulse relay over live ENet UDP!
+	{
+		SessionManifest mQuest = m1;
+		mQuest.hostTier = HostTier::StandaloneHeadset;
+		NetClientSession cQuest(mQuest, "QuestAoi", CreateEnetUdpTransport(), 0xEE01u);
+		assert(cQuest.Connect("127.0.0.1", boundPort));
+		for(int i = 0; i < 120 && cQuest.GetState() != NetClientSession::State::Connected; ++i){
+			lateLocalMs += 5u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			cQuest.Step(lateLocalMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		assert(cQuest.GetState() == NetClientSession::State::Connected);
+
+		// Place c1 (PCVR) and cQuest (StandaloneHeadset) both at (0, 0, 15).
+		NetVrRigSnapshot rigOrigin{};
+		rigOrigin.rootPos = { 0.0f, 0.0f, 15.0f };
+		rigOrigin.tickSeq = 100u;
+		assert(c1.SendVrRigSnapshot(rigOrigin));
+		assert(cQuest.SendVrRigSnapshot(rigOrigin));
+		for(int i = 0; i < 30; ++i){
+			lateLocalMs += 10u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			c1.Step(lateLocalMs);
+			cQuest.Step(lateLocalMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+
+		// Spawn 3 ambient peds: near (20 m), mid-far (180 m: PCVR-only), and ultra-far (400 m: culled for both).
+		const uint16_t aoiNearId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 9u, { 20.0f, 0.0f, 15.0f });
+		const uint16_t aoiMidId  = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 9u, { 180.0f, 0.0f, 15.0f });
+		const uint16_t aoiFarId  = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 9u, { 400.0f, 0.0f, 15.0f });
+		assert(server.IsEntityNearAnyPlayer({ 20.0f, 0.0f, 15.0f }, 35.0f));
+		assert(!server.IsEntityNearAnyPlayer({ 180.0f, 0.0f, 15.0f }, 35.0f));
+
+		for(int i = 0; i < 30; ++i){
+			lateLocalMs += 10u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			c1.Step(lateLocalMs);
+			cQuest.Step(lateLocalMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(c1.FindEntity(aoiNearId) != nullptr);
+		assert(c1.FindEntity(aoiMidId) != nullptr);
+		assert(c1.FindEntity(aoiFarId) == nullptr);
+		assert(cQuest.FindEntity(aoiNearId) != nullptr);
+		assert(cQuest.FindEntity(aoiMidId) == nullptr); // Outside Standalone 150 m far radius
+		assert(cQuest.FindEntity(aoiFarId) == nullptr);
+
+		// Walk Quest client closer to (100, 0, 15) -> aoiMidId (distance 80 m) dynamically enters Quest AOI!
+		rigOrigin.rootPos = { 100.0f, 0.0f, 15.0f };
+		rigOrigin.tickSeq = 101u;
+		assert(cQuest.SendVrRigSnapshot(rigOrigin));
+		for(int i = 0; i < 45 && cQuest.FindEntity(aoiMidId) == nullptr; ++i){
+			lateLocalMs += 15u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			cQuest.Step(lateLocalMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(cQuest.FindEntity(aoiMidId) != nullptr);
+
+		// Walk Quest client away to (-100, 0, 15) (distance 280 m > 175 m hysteresis) -> dynamically despawns!
+		rigOrigin.rootPos = { -100.0f, 0.0f, 15.0f };
+		rigOrigin.tickSeq = 102u;
+		assert(cQuest.SendVrRigSnapshot(rigOrigin));
+		for(int i = 0; i < 45 && cQuest.FindEntity(aoiMidId) != nullptr; ++i){
+			lateLocalMs += 15u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			cQuest.Step(lateLocalMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(cQuest.FindEntity(aoiMidId) == nullptr);
+		assert(server.GetPlayerAoiEntityCount(cQuest.LocalPlayerId()) < server.GetPlayerAoiEntityCount(c1.LocalPlayerId()));
+
+		// Verify VehicleRam impulse forwards from cQuest to c1's owned car.
+		assert(c1.RequestVehicleSeat(carId, 0));
+		for(int i = 0; i < 30 && c1.LocalVehicleId() != carId; ++i){
+			lateLocalMs += 5u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			c1.Step(lateLocalMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(cQuest.SendEntityInteraction(carId, EntityInteractionKind::VehicleRam, { 8.0f, 10.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, 12.0f));
+		bool gotRam = false;
+		EntityInteractionNotification ramEv{};
+		for(int i = 0; i < 40 && !gotRam; ++i){
+			lateLocalMs += 5u;
+			server.Step(kServerClockLeadMs + lateLocalMs);
+			c1.Step(lateLocalMs);
+			cQuest.Step(lateLocalMs);
+			if(c1.PopEntityInteractionEvent(ramEv) && ramEv.kind == EntityInteractionKind::VehicleRam && ramEv.entityId == carId)
+				gotRam = true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(gotRam && std::fabs(ramEv.intensity - 12.0f) < 0.05f);
+		cQuest.Disconnect();
+	}
+
+	std::printf("  live ENet UDP 127.0.0.1:%u Milestones 1+2+3 + ServerRewind + AOI/VehicleRam PASS\n",
 		static_cast<unsigned>(boundPort));
 }
 

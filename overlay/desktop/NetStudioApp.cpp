@@ -19,7 +19,9 @@
 #include "NetRoomBroker.h"
 #include "NetSimClient.h"
 #include "NetSpawnResolver.h"
+#include "NetStudioConfig.h"
 #include "NetTransport.h"
+#include <filesystem>
 #include "xr_vulkan_session.h"
 #include "vulkan/rwvk.h"
 #include "imgui.h"
@@ -1286,6 +1288,82 @@ struct StudioState {
 			std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - serverStartClock).count());
 	}
 
+	std::string ConfigFilePath() const
+	{
+		if(opts.userDir.empty())
+			return "net-studio.ini";
+		return (std::filesystem::u8path(opts.userDir) / "net-studio.ini").u8string();
+	}
+
+	bool SaveConfigToDisk()
+	{
+		NetStudioSavedConfig cfg{};
+		cfg.serverName = serverNameBuf;
+		cfg.port = static_cast<uint16_t>(std::clamp(listenPort, 0, 65535));
+		cfg.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
+		cfg.modeIdx = modeIdx;
+		cfg.arenaIdx = arenaIdx;
+		cfg.trafficIdx = trafficIdx;
+		cfg.wantedIdx = wantedIdx;
+		cfg.maxWantedStars = maxWantedStars;
+		cfg.allowCheats = allowCheats;
+		cfg.voiceIdx = voiceIdx;
+		cfg.brokerIp = brokerIpBuf;
+		cfg.brokerPort = static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535));
+		cfg.showWorld = showWorld;
+		cfg.dualPov = dualPov;
+		cfg.showSyncLabels = showSyncLabels;
+		cfg.showRadar = showRadar;
+		cfg.hmdFovDeg = hmdFovDeg;
+		cfg.timeOfDayHour = static_cast<float>(renderSettings.hour);
+		cfg.advanceClock = renderSettings.clock;
+		cfg.weather = std::clamp(renderSettings.weather, 0, 3);
+
+		const std::string path = ConfigFilePath();
+		std::error_code ec;
+		if(!opts.userDir.empty())
+			std::filesystem::create_directories(std::filesystem::u8path(opts.userDir), ec);
+		if(SaveNetStudioConfigFile(path, cfg)){
+			statusBanner = "Saved configuration to net-studio.ini";
+			return true;
+		}
+		statusBanner = "ERROR: Failed to save net-studio.ini";
+		return false;
+	}
+
+	bool LoadConfigFromDisk(uint32_t cliOverrideMask)
+	{
+		NetStudioSavedConfig cfg{};
+		if(!LoadNetStudioConfigFile(ConfigFilePath(), cfg))
+			return false;
+		std::snprintf(serverNameBuf, sizeof(serverNameBuf), "%s", cfg.serverName.c_str());
+		if((cliOverrideMask & kCliOverridePort) == 0u) listenPort = cfg.port;
+		if((cliOverrideMask & kCliOverrideMaxPlayers) == 0u) maxPlayers = cfg.maxPlayers;
+		if((cliOverrideMask & kCliOverrideMode) == 0u) modeIdx = cfg.modeIdx;
+		if((cliOverrideMask & kCliOverrideArena) == 0u) arenaIdx = cfg.arenaIdx;
+		if((cliOverrideMask & kCliOverrideTraffic) == 0u) trafficIdx = cfg.trafficIdx;
+		if((cliOverrideMask & kCliOverrideWanted) == 0u) wantedIdx = cfg.wantedIdx;
+		if((cliOverrideMask & kCliOverrideMaxWantedStars) == 0u) maxWantedStars = cfg.maxWantedStars;
+		if((cliOverrideMask & kCliOverrideAllowCheats) == 0u) allowCheats = cfg.allowCheats;
+		voiceIdx = cfg.voiceIdx;
+		if((cliOverrideMask & kCliOverrideBroker) == 0u){
+			std::snprintf(brokerIpBuf, sizeof(brokerIpBuf), "%s", cfg.brokerIp.c_str());
+			brokerPort = cfg.brokerPort;
+		}
+		if((cliOverrideMask & kCliOverrideShowWorld) == 0u) showWorld = cfg.showWorld;
+		dualPov = cfg.dualPov;
+		showSyncLabels = cfg.showSyncLabels;
+		showRadar = cfg.showRadar;
+		hmdFovDeg = cfg.hmdFovDeg;
+		renderSettings.hour = static_cast<double>(cfg.timeOfDayHour);
+		renderSettings.clock = cfg.advanceClock;
+		renderSettings.weather = cfg.weather;
+		renderSettings.nextWeather = cfg.weather;
+		renderSettings.weatherBlend = 0.0;
+		envSyncDirty = true;
+		return true;
+	}
+
 	GameModeId SelectedMode() const { return kAllModes[std::clamp(modeIdx, 0, int(sizeof(kAllModes) / sizeof(kAllModes[0])) - 1)]; }
 	ArenaMapId SelectedArena() const { return kAllArenas[std::clamp(arenaIdx, 0, int(sizeof(kAllArenas) / sizeof(kAllArenas[0])) - 1)]; }
 	TrafficDensityMode SelectedTraffic() const { return static_cast<TrafficDensityMode>(std::clamp(trafficIdx, 0, 2)); }
@@ -2491,8 +2569,11 @@ struct StudioState {
 				const ManagedNetEntity *me = server->Ownership().Find(kv.first);
 				CVehicle *v = vPool->GetAt(kv.second);
 				if(me == nullptr || v == nil) continue;
+				const CVector vpCur = v->GetPosition();
 				const bool isBoosted = (me->tier == OwnershipTier::PromotedActive) ||
-				                       server->IsEntityTemporarilyPromoted(kv.first, nowMs);
+				                       server->IsEntityTemporarilyPromoted(kv.first, nowMs) ||
+				                       server->IsEntityNearAnyPlayer({ vpCur.x, vpCur.y, vpCur.z }, 35.0f) ||
+				                       (v->m_fHealth > 0.0f && v->m_fHealth < 250.0f);
 				if(!fullTick && !isBoosted)
 					continue;
 				const bool wreckedNow = (v->GetStatus() == STATUS_WRECKED || v->bRenderScorched || v->m_fHealth <= 0.0f);
@@ -2529,7 +2610,8 @@ struct StudioState {
 					: 0u;
 				const bool drvDead = (v->pDriver != nil && v->pDriver->DyingOrDead());
 				vs.flags = NetVehicleSnapshot::PackFlags(
-					drvModel, v->m_bSirenOrAlarm != 0, drvDead, v->bLightsOn != 0, v->bEngineOn != 0);
+					drvModel, v->m_bSirenOrAlarm != 0, drvDead, v->bLightsOn != 0, v->bEngineOn != 0,
+					v->m_nCarHornTimer != 0, v->m_fBrakePedal > 0.1f || v->bIsHandbrakeOn != 0);
 				vs.damageMask = ExtractVehicleDamageMask(v);
 				carSnaps.push_back(vs);
 			}
@@ -2539,11 +2621,12 @@ struct StudioState {
 				const ManagedNetEntity *me = server->Ownership().Find(kv.first);
 				CPed *p = pPool->GetAt(kv.second);
 				if(me == nullptr || p == nil) continue;
+				const CVector pos = p->GetPosition();
 				const bool isBoosted = (me->tier == OwnershipTier::PromotedActive) ||
-				                       server->IsEntityTemporarilyPromoted(kv.first, nowMs);
+				                       server->IsEntityTemporarilyPromoted(kv.first, nowMs) ||
+				                       server->IsEntityNearAnyPlayer({ pos.x, pos.y, pos.z }, 35.0f);
 				if(!fullTick && !isBoosted)
 					continue;
-				const CVector pos = p->GetPosition();
 				const CVector vel = p->GetMoveSpeed();
 				auto hIt = bridgedPedHitUntilMs.find(kv.first);
 				const bool hitActive = (hIt != bridgedPedHitUntilMs.end() && nowMs < hIt->second);
@@ -2838,15 +2921,56 @@ struct StudioState {
 				}
 				if(veh != nil){
 					auto &ep = entityProxies[ent.entityId];
+					// If a previously player-owned car returned to server ownership (driver disconnected or released
+					// lease while moving), transfer it cleanly back into live Studio physics preserving momentum!
+					if(ent.ownerPlayerId == kServerWorldOwnerId && !authPoliceUnits.count(ent.entityId)){
+						NetVehicleSnapshot handoffSnap{};
+						if(server->GetLatestVehicleSnapshot(ent.entityId, handoffSnap)){
+							veh->SetPosition(ClampToSafeWorldSectorBounds(handoffSnap.position));
+							VrRemoteBodyIK::Vec3 r{}, f{}, u{};
+							VrRemoteBodyIK::QuatToBasis(NormalizeQuat(handoffSnap.orientation), r, f, u);
+							veh->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
+							veh->GetMatrix().GetForward() = CVector(f.x, f.y, f.z);
+							veh->GetMatrix().GetUp() = CVector(u.x, u.y, u.z);
+							veh->SetMoveSpeed(handoffSnap.linearVel.x / 50.0f,
+							                  handoffSnap.linearVel.y / 50.0f,
+							                  handoffSnap.linearVel.z / 50.0f);
+							veh->SetTurnSpeed(handoffSnap.angularVel.x / 50.0f,
+							                  handoffSnap.angularVel.y / 50.0f,
+							                  handoffSnap.angularVel.z / 50.0f);
+							veh->m_fHealth = static_cast<float>(handoffSnap.health);
+						}
+						if(ep.driverPoolRef >= 0)
+							destroyProxyDriver(ep);
+						const int32 vRef = ep.poolRef;
+						entityProxies.erase(ent.entityId);
+						bridgedNetToVehRef[ent.entityId] = vRef;
+						bridgedVehRefToNet[vRef] = ent.entityId;
+						veh->SetIsStatic(false);
+						veh->AddToMovingList();
+						veh->SetStatus(ent.destroyed ? STATUS_WRECKED : STATUS_PHYSICS);
+						veh->AutoPilot.m_nCruiseSpeed = 0;
+						veh->AutoPilot.m_nCarMission = MISSION_NONE;
+						veh->AutoPilot.m_nDrivingStyle = DRIVINGSTYLE_STOP_FOR_CARS;
+						veh->m_fGasPedal = 0.0f;
+						veh->m_fBrakePedal = 0.25f;
+						veh->GetMatrix().UpdateRW();
+						veh->UpdateRwFrame();
+						veh->RemoveAndAdd();
+						continue;
+					}
 					if(!veh->GetIsStatic() || veh->m_movingListNode != nil){
 						veh->RemoveFromMovingList();
 						veh->SetIsStatic(true);
 					}
 					veh->bUsesCollision = true;
 					NetVehicleSnapshot vs{};
-					const uint32_t vehInterpMs = (ent.tier == OwnershipTier::PromotedActive)
-						? 75u
-						: VehicleSnapshotBuffer::kDefaultInterpDelayMs;
+					const bool playerDriven = (ent.seatOccupants[0] != kInvalidPlayerId);
+					const uint32_t vehInterpMs = playerDriven
+						? 55u
+						: ((ent.tier == OwnershipTier::PromotedActive)
+							? 75u
+							: VehicleSnapshotBuffer::kDefaultInterpDelayMs);
 					const bool hasSnap = server->SampleVehicleSnapshot(ent.entityId, renderServerMs, vs, vehInterpMs);
 					if(hasSnap){
 						veh->SetPosition(ClampToSafeWorldSectorBounds(vs.position));
@@ -2860,7 +2984,12 @@ struct StudioState {
 						veh->SetTurnSpeed(vs.angularVel.x / 50.0f, vs.angularVel.y / 50.0f, vs.angularVel.z / 50.0f);
 						veh->m_fHealth = static_cast<float>(vs.health);
 						veh->m_bSirenOrAlarm = vs.SirenOn() || IsLawVehicleModel(veh->GetModelIndex());
+						veh->bLightsOn = vs.LightsOn() ? 1 : 0;
+						veh->bEngineOn = vs.EngineOn() ? 1 : 0;
+						veh->m_nCarHornTimer = vs.HornOn() ? 2 : 0;
 						AdvanceRemoteVehicleWheelVisuals(veh, vs, dtSec);
+						if(vs.Braking())
+							veh->m_fBrakePedal = 1.0f;
 						ApplyVehicleDamageMask(veh, vs.damageMask, ep.appliedDamageMask);
 					}else{
 						veh->SetPosition(ClampToSafeWorldSectorBounds(ent.position));
@@ -3666,12 +3795,16 @@ struct StudioState {
 					showWorld ? (dualPov ? "3D Dual POV (Non-Stereo)" : "3D Monoscopic") : "HEADLESS (No 3D Draws)");
 
 				if(!serverRunning){
-					if(ImGui::Button("Start Dedicated Server", ImVec2(210, 28))) StartServer();
+					if(ImGui::Button("Start Dedicated Server", ImVec2(185, 28))) StartServer();
 				}else{
-					if(ImGui::Button("Stop Dedicated Server", ImVec2(210, 28))) StopServer();
+					if(ImGui::Button("Stop Dedicated Server", ImVec2(185, 28))) StopServer();
 				}
 				ImGui::SameLine();
-				if(ImGui::Button("Quit / Exit", ImVec2(110, 28))) platform::requestExit();
+				if(ImGui::Button("Save Configuration", ImVec2(142, 28))) SaveConfigToDisk();
+				if(ImGui::IsItemHovered())
+					ImGui::SetTooltip("Save all server, display, and environment settings to:\n%s", ConfigFilePath().c_str());
+				ImGui::SameLine();
+				if(ImGui::Button("Quit / Exit", ImVec2(92, 28))) platform::requestExit();
 
 				if(ImGui::CollapsingHeader("Multiplayer Settings (LovePad Parity)", ImGuiTreeNodeFlags_DefaultOpen)){
 					if(serverRunning)
@@ -3910,6 +4043,23 @@ struct StudioState {
 							ImGui::Text("Local 3D World Pools: %d Peds, %d Vehicles", localPeds, localVehs);
 						}
 
+						const auto aoiBoard = server->GetScoreboard();
+						if(!aoiBoard.empty()){
+							ImGui::Separator();
+							ImGui::TextUnformatted("Per-Client AOI Relevancy:");
+							for(const auto &r : aoiBoard){
+								const HostTier pt = server->GetPlayerHostTier(r.playerId);
+								const AoiTierProfile ap = ComputeAoiTierProfile(pt);
+								ImGui::Text("  P%u %-12s [%s | AOI:%zu/%u | R:%.0fm]",
+									static_cast<unsigned>(r.playerId),
+									r.name.c_str(),
+									HostTierName(pt),
+									server->GetPlayerAoiEntityCount(r.playerId),
+									static_cast<unsigned>(ap.maxAmbientPeds + ap.maxAmbientVehicles),
+									ap.farRadiusMeters);
+							}
+						}
+
 						ImGui::Separator();
 						int shown = 0;
 						for(const auto &kv : server->Ownership().Entities()){
@@ -4014,8 +4164,10 @@ int Run(const StartupOptions &opts)
 	st.renderSettings.windowHeight = 820;
 	st.renderSettings.vsync = true;
 	st.renderSettings.hour = 12.0;
-	st.renderSettings.traffic = (opts.traffic != TrafficDensityMode::Off);
-	st.renderSettings.pedestrians = (opts.traffic != TrafficDensityMode::Off);
+	if(st.LoadConfigFromDisk(opts.cliOverrideMask))
+		st.statusBanner = "Loaded saved configuration (net-studio.ini)";
+	st.renderSettings.traffic = (st.SelectedTraffic() != TrafficDensityMode::Off);
+	st.renderSettings.pedestrians = (st.SelectedTraffic() != TrafficDensityMode::Off);
 
 	gStudio = &st;
 	RenderDebug::Vulkan gpu;
@@ -4031,10 +4183,12 @@ int Run(const StartupOptions &opts)
 		o.vsync = true;
 		o.eye = 0;
 		o.sideBySide = false;
-		SDL_SetWindowSize(static_cast<SDL_Window *>(Desktop::WindowHandle()),
-			st.renderSettings.windowWidth, st.renderSettings.windowHeight);
-		SDL_SetWindowTitle(static_cast<SDL_Window *>(Desktop::WindowHandle()),
+		SDL_Window *studioWin = static_cast<SDL_Window *>(Desktop::WindowHandle());
+		SDL_SetWindowResizable(studioWin, true);
+		SDL_SetWindowSize(studioWin, st.renderSettings.windowWidth, st.renderSettings.windowHeight);
+		SDL_SetWindowTitle(studioWin,
 			"Liberty City VR — Dedicated Server & World Studio (Non-VR)");
+		SDL_MaximizeWindow(studioWin);
 
 		gpu.Open(st.renderSettings);
 		const auto &a = gpu.context;

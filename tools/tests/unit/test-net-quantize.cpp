@@ -1,4 +1,6 @@
 #include "NetQuantize.h"
+#include "NetAoiRelevancy.h"
+#include "NetStudioConfig.h"
 #include "NetVrRigCodec.h"
 
 #include <cassert>
@@ -257,9 +259,9 @@ void TestVehicleAndPedSnapshotBuffers()
 	v0.orientation = AxisAngleQuat(0.0f, 0.0f, 1.0f, 0.0f);
 	v0.steerAngle = -0.4f;
 	v0.throttleBrake = 0.2f;
-	v0.flags = NetVehicleSnapshot::PackFlags(7u, true, false, true, true);
+	v0.flags = NetVehicleSnapshot::PackFlags(7u, true, false, true, true, true, true);
 	v0.damageMask = VEH_DMG_BONNET | VEH_DMG_BUMP_FRONT;
-	assert(v0.LightsOn() && v0.EngineOn() && v0.SirenOn() && v0.DriverModelId() == 7u);
+	assert(v0.LightsOn() && v0.EngineOn() && v0.SirenOn() && v0.HornOn() && v0.Braking() && v0.DriverModelId() == 7u);
 
 	NetVehicleSnapshot v1 = v0;
 	v1.position = { 2.0f, 0.0f, 15.0f }; // 20 m/s * 0.1 s = 2.0 m
@@ -344,6 +346,79 @@ void TestVehicleAndPedSnapshotBuffers()
 	std::printf("  vehicle & ambient ped Hermite/Slerp/anim-stack interpolation buffers PASS\n");
 }
 
+void TestAoiRelevancyAndStudioConfig()
+{
+	// 1. Per-client AOI tier profiles, near-ring parity, hysteresis, high-priority protection & distance-tiered intervals.
+	const AoiTierProfile quest = ComputeAoiTierProfile(HostTier::StandaloneHeadset);
+	const AoiTierProfile pcvr = ComputeAoiTierProfile(HostTier::DesktopPcvr);
+	assert(quest.nearRadiusMeters == pcvr.nearRadiusMeters);
+	assert(quest.farRadiusMeters < pcvr.farRadiusMeters);
+	assert(quest.maxAmbientPeds < pcvr.maxAmbientPeds);
+	assert(ComputeAoiSnapshotIntervalMs(HostTier::DesktopPcvr, 20.0f * 20.0f, false) == 30u);
+	assert(ComputeAoiSnapshotIntervalMs(HostTier::DesktopPcvr, 90.0f * 90.0f, false) == 64u);
+	assert(ComputeAoiSnapshotIntervalMs(HostTier::DesktopPcvr, 200.0f * 200.0f, false) == 195u);
+	assert(ComputeAoiSnapshotIntervalMs(HostTier::StandaloneHeadset, 200.0f * 200.0f, true) == 30u);
+
+	std::vector<AoiCandidate> cands{
+		{ 1u, NetEntityKind::AmbientPed, { 25.0f, 0.0f, 15.0f }, false, false },  // Near ring: both Quest & PCVR
+		{ 2u, NetEntityKind::AmbientPed, { 160.0f, 0.0f, 15.0f }, false, true },  // Inside Quest exit hysteresis (175 m)
+		{ 3u, NetEntityKind::AmbientPed, { 185.0f, 0.0f, 15.0f }, false, false }, // Outside Quest (150 m), inside PCVR (260 m)
+		{ 4u, NetEntityKind::Vehicle,    { 220.0f, 0.0f, 15.0f }, true,  false }, // High-priority player vehicle: both!
+		{ 5u, NetEntityKind::AmbientPed, { 350.0f, 0.0f, 15.0f }, false, true }   // Far outside both -> despawn!
+	};
+	const AoiRelevancyDiff qDiff = EvaluatePeerAoiRelevancy(HostTier::StandaloneHeadset, { 0.0f, 0.0f, 15.0f }, cands);
+	assert(qDiff.relevant.count(1u) == 1u);
+	assert(qDiff.relevant.count(2u) == 1u); // Retained by hysteresis
+	assert(qDiff.relevant.count(3u) == 0u); // Culled on Quest
+	assert(qDiff.relevant.count(4u) == 1u); // High-priority player car kept
+	assert(qDiff.relevant.count(5u) == 0u); // Despawned
+
+	const AoiRelevancyDiff pDiff = EvaluatePeerAoiRelevancy(HostTier::DesktopPcvr, { 0.0f, 0.0f, 15.0f }, cands);
+	assert(pDiff.relevant.count(1u) == 1u);
+	assert(pDiff.relevant.count(2u) == 1u);
+	assert(pDiff.relevant.count(3u) == 1u); // Kept on PCVR!
+	assert(pDiff.relevant.count(4u) == 1u);
+	assert(pDiff.relevant.count(5u) == 0u);
+
+	// 2. Net-Studio saved configuration INI serialize/parse/clamp round-trip.
+	NetStudioSavedConfig cfg{};
+	cfg.serverName = "Portland Night Crew";
+	cfg.port = 24500u;
+	cfg.maxPlayers = 12u;
+	cfg.modeIdx = 3;
+	cfg.arenaIdx = 2;
+	cfg.trafficIdx = 2;
+	cfg.wantedIdx = 1;
+	cfg.maxWantedStars = 4;
+	cfg.allowCheats = true;
+	cfg.voiceIdx = 1;
+	cfg.brokerIp = "10.0.0.5";
+	cfg.brokerPort = 23319u;
+	cfg.showWorld = false;
+	cfg.dualPov = true;
+	cfg.showSyncLabels = false;
+	cfg.showRadar = true;
+	cfg.hmdFovDeg = 104.5f;
+	cfg.timeOfDayHour = 21.5f;
+	cfg.advanceClock = true;
+	cfg.weather = 2;
+
+	const std::string ini = SerializeNetStudioConfig(cfg);
+	NetStudioSavedConfig parsed{};
+	assert(ParseNetStudioConfig(ini, parsed));
+	assert(parsed.serverName == "Portland Night Crew");
+	assert(parsed.port == 24500u && parsed.maxPlayers == 12u);
+	assert(parsed.modeIdx == 3 && parsed.arenaIdx == 2 && parsed.trafficIdx == 2);
+	assert(parsed.wantedIdx == 1 && parsed.maxWantedStars == 4 && parsed.allowCheats);
+	assert(parsed.voiceIdx == 1 && parsed.brokerIp == "10.0.0.5" && parsed.brokerPort == 23319u);
+	assert(!parsed.showWorld && parsed.dualPov && !parsed.showSyncLabels && parsed.showRadar);
+	assert(std::fabs(parsed.hmdFovDeg - 104.5f) < 0.05f);
+	assert(std::fabs(parsed.timeOfDayHour - 21.5f) < 0.05f);
+	assert(parsed.advanceClock && parsed.weather == 2);
+
+	std::printf("  AOI relevancy tier budgets & Net-Studio config round-trip PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -354,6 +429,7 @@ int main()
 	TestAntiWallClipHeadClamp();
 	TestSnapshotInterpolationAndBoundedExtrapolation();
 	TestVehicleAndPedSnapshotBuffers();
+	TestAoiRelevancyAndStudioConfig();
 	std::printf("test-net-quantize PASS\n");
 	return 0;
 }
