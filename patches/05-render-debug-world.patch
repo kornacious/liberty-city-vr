@@ -24,15 +24,6 @@
  	CStreaming::LoadInitialPeds();
  	CStreaming::RequestBigBuildings(LEVEL_GENERIC);
  	CStreaming::LoadAllRequestedModels(false);
-@@ -579,7 +580,7 @@ bool CGame::Initialise(const char* datFile)
- 	LoadingScreen("Loading the Game", "Setup game variables", nil);
- 	CRadar::Initialise();
- 	CRadar::LoadTextures();
--	CWeapon::InitialiseWeapons();
-+	if (!WorldSession::IsViewer()) CWeapon::InitialiseWeapons();
- 
- 	LoadingScreen("Loading the Game", "Setup traffic lights", nil);
- 	CTrafficLights::ScanForLightsOnMap();
 @@ -590,7 +591,7 @@ bool CGame::Initialise(const char* datFile)
  #if GTA_VERSION <= GTA3_PS2_160
  	for (int i = 0; i < NUMPLAYERS; i++)
@@ -75,24 +66,6 @@
  	}
  
  	LoadingScreen("Loading the Game", "Load scene", nil);
-@@ -693,7 +694,7 @@ bool CGame::ShutDown(void)
- #endif
- 	CMovingThings::Shutdown();
- 	gPhoneInfo.Shutdown();
--	CWeapon::ShutdownWeapons();
-+	if (!WorldSession::IsViewer()) CWeapon::ShutdownWeapons();
- 	CPedType::Shutdown();
- 	CMBlur::MotionBlurClose();
- 	
-@@ -771,7 +772,7 @@ void CGame::ReInitGameObjectVariables(void)
- #ifdef SCREEN_DROPLETS
- 	ScreenDroplets::Initialise();
- #endif
--	CWeapon::InitialiseWeapons();
-+	if (!WorldSession::IsViewer()) CWeapon::InitialiseWeapons();
- 	CPopulation::Initialise();
- 	
- 	for (int i = 0; i < NUMPLAYERS; i++)
 @@ -787,7 +788,7 @@ void CGame::ReInitGameObjectVariables(void)
  	gPhoneInfo.Initialise();
  
@@ -153,7 +126,7 @@
  CVector
  FindPlayerCoors(void)
  {
-+	if (WorldSession::IsViewer()) return TheCamera.GetPosition();
++	if (WorldSession::IsViewer() && !WorldSession::FocusPlayerPed()) return TheCamera.GetPosition();
  #ifdef FIX_BUGS
  	if (CReplay::IsPlayingBack())
  		return TheCamera.GetPosition();
@@ -161,7 +134,7 @@
  const CVector &
  FindPlayerSpeed(void)
  {
-+	if (WorldSession::IsViewer()) { static CVector stationary(0.0f,0.0f,0.0f); return stationary; }
++	if (WorldSession::IsViewer() && !WorldSession::FocusPlayerPed()) { static CVector stationary(0.0f,0.0f,0.0f); return stationary; }
  #ifdef FIX_BUGS
  	static CVector vecTmpVector(0.0f, 0.0f, 0.0f);
  	if (CReplay::IsPlayingBack())
@@ -169,7 +142,7 @@
  CEntity *
  FindPlayerEntity(void)
  {
-+	if (WorldSession::IsViewer()) return nil;
++	if (WorldSession::IsViewer() && !WorldSession::FocusPlayerPed()) return nil;
  	CPlayerPed *ped = FindPlayerPed();
  	if(ped->InVehicle())
  		return ped->m_pMyVehicle;
@@ -193,7 +166,7 @@
  float
  FindPlayerHeading(void)
  {
-+	if (WorldSession::IsViewer()) return TheCamera.GetForward().Heading();
++	if (WorldSession::IsViewer() && !WorldSession::FocusPlayerPed()) return TheCamera.GetForward().Heading();
  	if(CWorld::Players[CWorld::PlayerInFocus].m_pRemoteVehicle)
  		return CWorld::Players[CWorld::PlayerInFocus].m_pRemoteVehicle->GetForward().Heading();
  	if(FindPlayerVehicle()) return FindPlayerVehicle()->GetForward().Heading();
@@ -205,7 +178,29 @@
  #include "SimulationReplay.h"
  #include "VehicleCapture.h"
  #include "QuestGameTime.h"
-@@ -2017,7 +2018,7 @@ CWorld::Process(void)
+@@ -1934,17 +1935,21 @@ CWorld::Process(void)
+ 			if(movingEnt->bRemoveFromWorld) {
+ 				RemoveEntityInsteadOfProcessingIt(movingEnt);
+ 			} else {
++				if(WorldSession::IsMultiplayerServer())
++					WorldSession::BindFocusForEntity(movingEnt);
+ 				movingEnt->ProcessControl();
+ 				if(movingEnt->GetIsStatic()) { movingEnt->RemoveFromMovingList(); }
+ 			}
+ 		}
+ 		bForceProcessControl = true;
+ 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
+ 			CPhysical *movingEnt = (CPhysical *)node->item;
+ 			if(movingEnt->bWasPostponed) {
+ 				if(movingEnt->bRemoveFromWorld) {
+ 					RemoveEntityInsteadOfProcessingIt(movingEnt);
+ 				} else {
++					if(WorldSession::IsMultiplayerServer())
++						WorldSession::BindFocusForEntity(movingEnt);
+ 					movingEnt->ProcessControl();
+ 					if(movingEnt->GetIsStatic()) { movingEnt->RemoveFromMovingList(); }
+ 				}
+@@ -2017,7 +2022,7 @@ CWorld::Process(void)
  			}
  		}
  		CMessages::Process();
@@ -564,21 +559,24 @@
  #include "QuestUpstate.h"
  #include "QuestGameTime.h"
  
-@@ -750,7 +751,7 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
+@@ -750,9 +751,9 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
  	CPlayerInfo *playerInfo = &CWorld::Players[CWorld::PlayerInFocus];
  	CVector playerCentreOfWorld = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
  	CTheZones::GetZoneInfoForTimeOfDay(&playerCentreOfWorld, &zoneInfo);
 -	CWanted *wantedInfo = playerInfo->m_pPed->m_pWanted;
 +	CWanted *wantedInfo = WorldSession::Wanted();
  	if (wantedInfo->GetWantedLevel() > 2) {
- 		if (ms_nNumCop < wantedInfo->m_MaxCops && !playerInfo->m_pPed->bInVehicle
+-		if (ms_nNumCop < wantedInfo->m_MaxCops && !playerInfo->m_pPed->bInVehicle
++		if (ms_nNumCop < wantedInfo->m_MaxCops && playerInfo->m_pPed && !playerInfo->m_pPed->bInVehicle
  			&& (CCarCtrl::NumLawEnforcerCars >= wantedInfo->m_MaximumLawEnforcerVehicles
+ 				|| CCarCtrl::NumRandomCars >= playerInfo->m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier
+ 				|| CCarCtrl::NumFiretrucksOnDuty + CCarCtrl::NumAmbulancesOnDuty + CCarCtrl::NumParkedCars
 @@ -777,7 +778,7 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
  #endif
  
  	if (ms_nTotalPeds < maxPossiblePedsForArea || addCop) {
 -		int decisionThreshold = CGeneral::GetRandomNumberInRange(0, 1000);
-+		int decisionThreshold = WorldSession::IsViewer() ? 1000 : CGeneral::GetRandomNumberInRange(0, 1000);
++		int decisionThreshold = (WorldSession::IsViewer() && !WorldSession::IsMultiplayerServer()) ? 1000 : CGeneral::GetRandomNumberInRange(0, 1000);
  		if (decisionThreshold < zoneInfo.copDensity || addCop) {
  			pedTypeToAdd = PEDTYPE_COP;
  			modelToAdd = ChoosePolicePedOccupation();
@@ -674,7 +672,41 @@
  
  #include "World.h"
  #include "PlayerPed.h"
-@@ -197,7 +198,7 @@ CCopPed::ClearPursuit(void)
+@@ -88,6 +89,8 @@ CCopPed::SetArrestPlayer(CPed *player)
+ {
+ 	if (!IsPedInControl() || !player)
+ 		return;
++	if (WorldSession::IsMultiplayerServer() && WorldSession::HandlePlayerArrestAttempt((CPlayerPed*)player, this))
++		return;
+ 
+ 	switch (m_nCopType) {
+ 		case COP_FBI:
+@@ -143,10 +146,10 @@ void
+ CCopPed::ClearPursuit(void)
+ {
+ 	CPlayerPed *player = FindPlayerPed();
+-	if (!player)
++	if (!player && !WorldSession::IsMultiplayerServer())
+ 		return;
+ 
+-	CWanted *wanted = player->m_pWanted;
++	CWanted *wanted = WorldSession::Wanted();
+ 	int ourCopId = 0;
+ 	bool foundMyself = false;
+ 	int biggestCopId = 0;
+@@ -186,7 +189,10 @@ CCopPed::ClearPursuit(void)
+ 				SetSeek((CEntity*)m_pMyVehicle, 2.5f);
+ 			} else {
+ 				m_nLastPedState = PED_WANDER_PATH;
+-				SetFindPathAndFlee(FindPlayerPed()->GetPosition(), 10000, true);
++				if (FindPlayerPed())
++					SetFindPathAndFlee(FindPlayerPed()->GetPosition(), 10000, true);
++				else
++					SetWanderPath(CGeneral::GetRandomNumber() & 7);
+ 			}
+ 		} else {
+ 			SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER, m_pMyVehicle);
+@@ -197,7 +203,7 @@ CCopPed::ClearPursuit(void)
  void
  CCopPed::SetPursuit(bool ignoreCopLimit)
  {
@@ -683,7 +715,7 @@
  	if (m_bIsInPursuit || !IsPedInControl())
  		return;
  
-@@ -309,7 +310,7 @@ CCopPed::ScanForCrimes(void)
+@@ -309,8 +315,10 @@ CCopPed::ScanForCrimes(void)
  void
  CCopPed::CopAI(void)
  {
@@ -691,7 +723,19 @@
 +	CWanted *wanted = WorldSession::Wanted();
  	int wantedLevel = wanted->GetWantedLevel();
  	CPhysical *playerOrHisVeh = FindPlayerVehicle() ? (CPhysical*)FindPlayerVehicle() : (CPhysical*)FindPlayerPed();
++	if (!playerOrHisVeh)
++		return;
  
+ 	if (wanted->m_bIgnoredByEveryone || wanted->IsIgnoredByCops()) {
+@@ -600,6 +608,8 @@ CCopPed::ProcessControl(void)
+ 
+ 	CPhysical *playerOrHisVeh = FindPlayerVehicle() ? (CPhysical*)FindPlayerVehicle() : (CPhysical*)FindPlayerPed();
+ 	CPlayerPed *player = FindPlayerPed();
++	if (!player || !playerOrHisVeh)
++		return;
+ 
+ 	m_fDistanceToTarget = (playerOrHisVeh->GetPosition() - GetPosition()).Magnitude();
+ 	if (player->m_nPedState == PED_ARRESTED || player->DyingOrDead()) {
 --- a/src/peds/CivilianPed.cpp
 +++ b/src/peds/CivilianPed.cpp
 @@ -1,4 +1,5 @@
@@ -735,3 +779,156 @@
  	   (AutoPilot.m_nCarMission == MISSION_RAMPLAYER_FARAWAY || AutoPilot.m_nCarMission == MISSION_RAMPLAYER_CLOSE ||
  	    AutoPilot.m_nCarMission == MISSION_BLOCKPLAYER_FARAWAY || AutoPilot.m_nCarMission == MISSION_BLOCKPLAYER_CLOSE) &&
  		FindPlayerSpeed().Magnitude() > 0.3f){
+--- a/src/peds/PedFight.cpp
++++ b/src/peds/PedFight.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "SimulationReplay.h"
+ 
+ #include "main.h"
+@@ -2064,4 +2065,8 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
+ {
+ 	if(androidgame::SimulationReplayIgnoreDamage(this, damagedBy)) return false;
++	if(WorldSession::IsMultiplayerServer() && IsPlayer()) {
++		WorldSession::NotifyPlayerProxyDamaged((CPlayerPed*)this, damagedBy, (int32)method, damage * 0.33f);
++		return false;
++	}
+ 	CPlayerPed *player = FindPlayerPed();
+ 	float dieDelta = 4.0f;
+--- a/src/weapons/Weapon.cpp
++++ b/src/weapons/Weapon.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "SimulationReplay.h"
+ #if (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))) && defined(RW_VULKAN)
+ #include "QuestProfiler.h"
+@@ -1095,6 +1096,13 @@ CWeapon::FireInstantHit(CEntity *shooter, CVector *fireSource)
+ 
+ 	DoBulletImpact(shooter, victim, fireSource, &target, &point, ahead,
+ 		useVrAim ? &vrTraceSource : fireSource);
++	if (WorldSession::IsMultiplayerServer() && shooter != nil && shooter->IsPed() && !((CPed*)shooter)->IsPlayer()) {
++		const CVector imp = victim ? point.point : target;
++		WorldSession::NotifyNpcWeaponFire(shooter, (int32)m_eWeaponType,
++			fireSource->x, fireSource->y, fireSource->z,
++			target.x, target.y, target.z,
++			victim, imp.x, imp.y, imp.z);
++	}
+ 
+ 	return true;
+ }
+@@ -2641,6 +2649,12 @@ FireOneInstantHitRound(CVector *source, CVector *target, int32 damage)
+ 			PlayOneShotScriptObject(SCRIPT_SOUND_BULLET_HIT_WATER, point.point); // no sound(empty)
+ 		}
+ 	}
++	if (WorldSession::IsMultiplayerServer()) {
++		const CVector imp = victim ? point.point : *target;
++		WorldSession::NotifyHeliFireRound(source->x, source->y, source->z,
++			target->x, target->y, target->z,
++			victim, imp.x, imp.y, imp.z, damage);
++	}
+ }
+ 
+ bool
+--- a/src/vehicles/Heli.cpp
++++ b/src/vehicles/Heli.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "main.h"
+ 
+ #include "General.h"
+@@ -436,7 +437,7 @@ CHeli::ProcessControl(void)
+ 			// Shoot
+ 			int shootTimeout;
+ 			if (m_heliType == HELI_TYPE_RANDOM) {
+-				switch (FindPlayerPed()->m_pWanted->GetWantedLevel()) {
++				switch (WorldSession::Wanted()->GetWantedLevel()) {
+ 				case 0:
+ 				case 1:
+ 				case 2: shootTimeout = 999999; break;
+@@ -451,7 +452,7 @@ CHeli::ProcessControl(void)
+ 			else
+ 				shootTimeout = 1500;
+ 
+-			if (FindPlayerPed()->m_pWanted->IsIgnored())
++			if (WorldSession::Wanted()->IsIgnored())
+ 				m_nShootTimer = CTimer::GetTimeInMilliseconds();
+ 			else {
+ 				// Check if line of sight is clear
+@@ -905,7 +906,7 @@ CHeli::UpdateHelis(void)
+ #ifdef FIX_BUGS
+ 		CReplay::IsPlayingBack() ? 0 :
+ #endif
+-		FindPlayerPed()->m_pWanted->NumOfHelisRequired();
++		WorldSession::Wanted()->NumOfHelisRequired();
+ 	if(CStreaming::HasModelLoaded(MI_CHOPPER) && CTimer::GetTimeInMilliseconds() > TestForNewRandomHelisTimer){
+ 		// Spawn a police heli
+ 		TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + 15000;
+@@ -1007,10 +1008,12 @@ CHeli::UpdateHelis(void)
+ 			CStats::HelisDestroyed++;
+ 			CStats::PeopleKilledByPlayer += 2;
+ 			CStats::PedsKilledOfThisType[PEDTYPE_COP] += 2;
+-			CWorld::Players[CWorld::PlayerInFocus].m_nMoney += 250;
+-			pos = CWorld::Players[CWorld::PlayerInFocus].m_pPed->GetPosition();
+-			CWorld::Players[CWorld::PlayerInFocus].m_pPed->m_pWanted->RegisterCrime_Immediately(CRIME_SHOOT_HELI,
+-				pos, i + 19843, false);
++			if (CWorld::Players[CWorld::PlayerInFocus].m_pPed) {
++				CWorld::Players[CWorld::PlayerInFocus].m_nMoney += 250;
++				pos = CWorld::Players[CWorld::PlayerInFocus].m_pPed->GetPosition();
++				CWorld::Players[CWorld::PlayerInFocus].m_pPed->m_pWanted->RegisterCrime_Immediately(CRIME_SHOOT_HELI,
++					pos, i + 19843, false);
++			}
+ 
+ 			TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + 50000;
+ 		}else if(pHelis[i] && pHelis[i]->m_heliStatus == HELI_STATUS_SHOT_DOWN && CTimer::GetTimeInMilliseconds()+7000 > pHelis[i]->m_nExplosionTimer){
+--- a/src/control/RoadBlocks.cpp
++++ b/src/control/RoadBlocks.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "RoadBlocks.h"
+ #include "PathFind.h"
+@@ -103,7 +104,7 @@ void
+ CRoadBlocks::GenerateRoadBlocks(void) 
+ { 
+ #ifdef SQUEEZE_PERFORMANCE
+-	if (FindPlayerPed()->m_pWanted->m_RoadblockDensity == 0)
++	if (WorldSession::Wanted()->m_RoadblockDensity == 0)
+ 		return;
+ #endif
+ 	CMatrix offsetMatrix;
+@@ -118,8 +119,8 @@ CRoadBlocks::GenerateRoadBlocks(void)
+ 			vecDistance.Magnitude() < ROADBLOCKDIST) {
+ 			if (!InOrOut[nRoadblockNode]) {
+ 				InOrOut[nRoadblockNode] = true;
+-				if (FindPlayerVehicle() && (CGeneral::GetRandomNumber() & 0x7F) < FindPlayerPed()->m_pWanted->m_RoadblockDensity) {
+-					CWanted *pPlayerWanted = FindPlayerPed()->m_pWanted;
++				CWanted *pPlayerWanted = WorldSession::Wanted();
++				if ((FindPlayerVehicle() || (WorldSession::IsMultiplayerServer() && FindPlayerPed())) && (CGeneral::GetRandomNumber() & 0x7F) < pPlayerWanted->m_RoadblockDensity) {
+ 					float fMapObjectRadius = 2.0f * mapObject->GetColModel()->boundingBox.max.x;
+ 					int32 vehicleId = MI_POLICE;
+ 					if (pPlayerWanted->AreArmyRequired())
+--- a/src/audio/AudioScriptObject.cpp
++++ b/src/audio/AudioScriptObject.cpp
+@@ -1,5 +1,6 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "AudioScriptObject.h"
+ #include "Pools.h"
+ #include "DMAudio.h"
+@@ -93,7 +94,11 @@
+ void
+ PlayOneShotScriptObject(uint8 id, CVector const &pos)
+ {
++	if (!DMAudio.IsAudioInitialised() || WorldSession::IsViewer())
++		return;
+ 	cAudioScriptObject *audioScriptObject = new cAudioScriptObject();
++	if (audioScriptObject == nil)
++		return;
+ 	audioScriptObject->Posn = pos;
+ 	audioScriptObject->AudioId = id;
+ 	audioScriptObject->AudioEntity = AEHANDLE_NONE;

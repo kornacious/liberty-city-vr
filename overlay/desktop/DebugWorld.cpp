@@ -32,6 +32,13 @@
 #include "SpecialFX.h"
 #include "Population.h"
 #include "CarCtrl.h"
+#include "Accident.h"
+#include "EventList.h"
+#include "Fire.h"
+#include "Heli.h"
+#include "RoadBlocks.h"
+#include "WaterCannon.h"
+#include "Weapon.h"
 #include "Frontend.h"
 #include "Lights.h"
 #include "XrMath.h"
@@ -145,15 +152,27 @@ void UpdateWorld(const Settings &s,const Camera &c,double elapsed,double step,co
             if(!opt.multiAnchorMode)
                 CCarCtrl::RemoveDistantCars();
         }
+        if(WorldSession::IsMultiplayerServer()){
+            CEventList::Update();
+            gFireManager.Update();
+            gAccidentManager.Update();
+            CWeapon::UpdateWeapons();
+            CWaterCannons::Update();
+            WorldSession::BindHighestWantedFocus();
+            CHeli::UpdateHelis();
+            CRoadBlocks::GenerateRoadBlocks();
+        }
         if(WorldSession::ambient)CWorld::Process();
     }
-    Check(FindPlayerPed()==nullptr,"Player created during observation update");
+    if(!WorldSession::IsMultiplayerServer())
+        Check(FindPlayerPed()==nullptr,"Player created during observation update");
 }
 void RenderWorld(const Settings &s){
     VrWorldLod::BeginFrame(androidgame::VrWorldLodMode());
     auto &v=rw::vulkan::DebugVisualization::Get();v.mesh=decltype(v.mesh)(s.mesh);v.shading=decltype(v.shading)(s.shading);v.bounds=s.bounds;v.collision=s.collision;v.velocity=s.velocity;v.range=s.range;for(int i=0;i<9;++i)v.visible[i]=s.layers[i];
     rw::vulkan::uploadFinishedMips();SetLightsWithTimeOfDayColour(Scene.world);
     androidgame::QuestProfilerBeginPhase(androidgame::QUEST_PROFILER_PHASE_WORLD_LIST);CRenderer::ConstructRenderList();androidgame::QuestProfilerEndPhase(androidgame::QUEST_PROFILER_PHASE_WORLD_LIST);
+    if(WorldSession::IsMultiplayerServer()) CHeli::SpecialHeliPreRender();
     CRenderer::PreRender();
     Check(DoRWStuffStartOfFrame_Horizon(CTimeCycle::GetSkyTopRed(),CTimeCycle::GetSkyTopGreen(),CTimeCycle::GetSkyTopBlue(),CTimeCycle::GetSkyBottomRed(),CTimeCycle::GetSkyBottomGreen(),CTimeCycle::GetSkyBottomBlue(),255),"Begin shared world camera");
     DefinedState();CRenderer::SetVrPerViewCulling(true);RenderScene();RenderEffects();CRenderer::SetVrPerViewCulling(false);RwCameraEndUpdate(Scene.camera);

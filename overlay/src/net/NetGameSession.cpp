@@ -38,6 +38,7 @@
 #include "Fire.h"
 #include "Game.h"
 #include "General.h"
+#include "Heli.h"
 #include "ModelIndices.h"
 #include "ModelInfo.h"
 #include "Object.h"
@@ -61,6 +62,7 @@
 #include "VehicleModelInfo.h"
 #include "VisibilityPlugins.h"
 #include "Wanted.h"
+#include "WaterCannon.h"
 #include "WaterLevel.h"
 #include "WeaponInfo.h"
 #include "Weather.h"
@@ -125,6 +127,7 @@ struct SyncedWorldEntityProxy {
 	uint32_t lastInteractionSentMs = 0;
 	uint32_t lastFireParticleMs = 0;
 	uint32_t lastSpeechMs = 0;
+	int32 equippedWeaponType = WEAPONTYPE_UNARMED;
 };
 
 struct HostRetaliatingDriver {
@@ -241,6 +244,48 @@ std::array<bool, kMaxTrackedProjectileSlots> gRemoteOwnedProjectileSlot{};
 std::unordered_map<uint16_t, int> gRemoteProjectileIdToSlot;
 uint16_t gNextLocalProjectileSeq = 1;
 std::unordered_map<int, uint32_t> gReportedLocalFireStartTimes;
+std::array<int32, kMaxPoliceHeliSlots> gRemotePoliceHeliPoolRefs{ -1, -1 };
+std::array<uint16_t, kMaxPoliceHeliSlots> gRemotePoliceHeliIds{};
+std::array<bool, kMaxPoliceHeliSlots> gRemotePoliceHeliTailDetached{};
+std::array<uint32_t, kMaxPoliceHeliSlots> gRemotePoliceHeliLastShoutMs{};
+uint32_t gLastRemoteHeliSmokeMs = 0;
+PoliceHeliController gHostPoliceHeliCtrl;
+uint32_t gLastHostHeliBroadcastMs = 0;
+uint32_t gHostPoliceRng = 0x9E3779B9u;
+
+CHeli *GetRemotePoliceHeli(uint8_t slot)
+{
+	if(slot >= kMaxPoliceHeliSlots)
+		return nil;
+	const int32 ref = gRemotePoliceHeliPoolRefs[slot];
+	if(ref < 0)
+		return nil;
+	CVehiclePool *vPool = CPools::GetVehiclePool();
+	if(vPool == nil){
+		gRemotePoliceHeliPoolRefs[slot] = -1;
+		return nil;
+	}
+	CVehicle *v = vPool->GetAt(ref);
+	if(v == nil || !v->IsHeli()){
+		gRemotePoliceHeliPoolRefs[slot] = -1;
+		return nil;
+	}
+	return static_cast<CHeli *>(v);
+}
+
+void DestroyRemotePoliceHeliSlot(uint8_t slot)
+{
+	if(slot >= kMaxPoliceHeliSlots)
+		return;
+	if(CHeli *h = GetRemotePoliceHeli(slot)){
+		CWorld::Remove(h);
+		delete h;
+	}
+	gRemotePoliceHeliPoolRefs[slot] = -1;
+	gRemotePoliceHeliIds[slot] = 0u;
+	gRemotePoliceHeliTailDetached[slot] = false;
+	gRemotePoliceHeliLastShoutMs[slot] = 0u;
+}
 enum class PassengerTransitionPhase : uint8_t {
 	None = 0,
 	Entering = 1,
@@ -840,6 +885,11 @@ void DestroyAllWorldEntities()
 	gRemoteProjectileIdToSlot.clear();
 	gNextLocalProjectileSeq = 1;
 	gReportedLocalFireStartTimes.clear();
+	for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot)
+		DestroyRemotePoliceHeliSlot(slot);
+	gLastRemoteHeliSmokeMs = 0;
+	gHostPoliceHeliCtrl.Reset();
+	gLastHostHeliBroadcastMs = 0;
 	RestoreLocalPassengerPhysicsState();
 	gPassengerComfort.Reset();
 	gPassengerPhase = PassengerTransitionPhase::None;
@@ -862,6 +912,8 @@ void DestroyAllProxies()
 		DestroyProxy(kv.second);
 	gRemoteProxies.clear();
 	DestroyAllWorldEntities();
+	for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot)
+		DestroyRemotePoliceHeliSlot(slot);
 	gVoiceStreams.clear();
 	if(gObjectiveRadarBlip != 0){
 		CRadar::ClearBlip(gObjectiveRadarBlip);
@@ -2434,6 +2486,35 @@ void ApplyRemoteWorldEffect(const WorldEffectNotification &ev)
 			DMAudio.SetEntityStatus(speaker->m_audioEntityId, TRUE);
 			DMAudio.PlayOneShot(speaker->m_audioEntityId, ev.subType, 1.0f);
 		}
+	}else if(ev.kind == WorldEffectKind::WaterCannon){
+		CVector nozzle = pos;
+		CVector sprayDir(ev.direction.x, ev.direction.y, ev.direction.z);
+		if(sprayDir.MagnitudeSqr() < 1e-6f) sprayDir = CVector(0.0f, 1.0f, 0.0f);
+		else sprayDir.Normalise();
+		CVector sprayVel = sprayDir * 0.55f;
+		CWaterCannons::UpdateOne(static_cast<uint32>(ev.modelId ? ev.modelId : 1u), &nozzle, &sprayVel);
+		CParticle::AddParticle(PARTICLE_WATER_HYDRANT, nozzle + sprayDir * 1.4f, sprayDir * 0.25f);
+		// Extinguish local ground fires along the firetruck water stream.
+		const CVector sprayHit = nozzle + sprayDir * 10.0f;
+		for(int i = 0; i < NUM_FIRES; ++i){
+			CFire &f = gFireManager.m_aFires[i];
+			if(!f.m_bIsOngoing)
+				continue;
+			const float dx = f.m_vecPos.x - sprayHit.x;
+			const float dy = f.m_vecPos.y - sprayHit.y;
+			if(dx * dx + dy * dy <= 14.0f * 14.0f)
+				f.Extinguish();
+		}
+	}else if(ev.kind == WorldEffectKind::HeliTracer){
+		CVector dir(ev.direction.x, ev.direction.y, ev.direction.z);
+		if(dir.MagnitudeSqr() < 1e-6f) dir = CVector(0.0f, 0.0f, -1.0f);
+		else dir.Normalise();
+		const float span = std::clamp(ev.magnitude, 8.0f, 75.0f);
+		const CVector endPt = pos + dir * span;
+		CParticle::AddParticle(PARTICLE_HELI_ATTACK, pos, (endPt - pos) * 0.15f);
+		CPointLights::AddLight(CPointLights::LIGHT_POINT,
+			pos, CVector(0.0f, 0.0f, 0.0f), 8.0f,
+			1.0f, 0.85f, 0.35f, CPointLights::FOG_NONE, false);
 	}
 }
 
@@ -2735,6 +2816,10 @@ void ScrubUnsyncedClientEntities()
 		keepPeds.insert(localPed);
 	if(localVeh != nil)
 		keepVehs.insert(localVeh);
+	for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+		if(CHeli *h = GetRemotePoliceHeli(slot))
+			keepVehs.insert(h);
+	}
 	for(const auto &kv : gRemoteProxies){
 		if(kv.second.ped != nil)
 			keepPeds.insert(kv.second.ped);
@@ -2768,7 +2853,7 @@ void ScrubUnsyncedClientEntities()
 	if(vehPool != nil){
 		for(int32 i = 0; i < vehPool->GetSize(); ++i){
 			CVehicle *v = vehPool->GetSlot(i);
-			if(v == nil || v->IsTrain() || keepVehs.count(v) || VehicleHasPlayerOccupant(v))
+			if(v == nil || v->IsTrain() || v->IsHeli() || v->IsPlane() || keepVehs.count(v) || VehicleHasPlayerOccupant(v))
 				continue;
 			if(v->pDriver != nil){
 				if(!v->pDriver->IsPlayer())
@@ -3505,6 +3590,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 		auto it = gWorldEntities.find(dmgEv.entityId);
 		if(it == gWorldEntities.end() || it->second.poolRef < 0)
 			continue;
+		const bool wasDestroyed = it->second.destroyed;
 		it->second.lastSyncedHealth = static_cast<float>(dmgEv.remainingHealth);
 		it->second.destroyed = dmgEv.destroyed;
 		if(it->second.kind == NetEntityKind::AmbientPed && pPool != nil){
@@ -3519,6 +3605,13 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						if(CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, dieAnim, 6.0f))
 							assoc->flags &= ~(ASSOC_REPEAT | ASSOC_FADEOUTWHENDONE);
 					}
+				}else if(!dmgEv.destroyed && wasDestroyed && dmgEv.remainingHealth > 0){
+					// Paramedic CPR revive!
+					p->bUsesCollision = true;
+					p->SetPedState(PED_IDLE);
+					p->SetMoveState(PEDMOVE_STILL);
+					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
+						CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_GET_UP, 8.0f);
 				}
 			}
 		}else if(it->second.kind == NetEntityKind::Vehicle && vPool != nil){
@@ -4150,6 +4243,25 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							ped->SetHeading(smoothYaw);
 							ped->m_fHealth = static_cast<float>(rps.health);
 							proxy.lastSyncedHealth = static_cast<float>(rps.health);
+							// Equip authentic weapons on synced police / SWAT / FBI / Army officers.
+							const int32 desiredWep = static_cast<int32>(rps.weaponAndFlags & 0xFFu);
+							if(desiredWep != proxy.equippedWeaponType &&
+							   desiredWep >= WEAPONTYPE_UNARMED && desiredWep < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
+								if(desiredWep == WEAPONTYPE_UNARMED){
+									ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
+									proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
+								}else{
+									const eWeaponType wt = static_cast<eWeaponType>(desiredWep);
+									const int32 wModel = CWeaponInfo::GetWeaponInfo(wt)->m_nModelId;
+									if(wModel <= 0 || CStreaming::HasModelLoaded(wModel)){
+										ped->GiveWeapon(wt, 9999);
+										ped->SetCurrentWeapon(wt);
+										proxy.equippedWeaponType = desiredWep;
+									}else{
+										CStreaming::RequestModel(wModel, 0);
+									}
+								}
+							}
 							const float spd = std::hypot(rps.velocity.x, rps.velocity.y);
 							const uint8_t effAnim = (nowMs < proxy.localHitPredictUntilMs &&
 							                         rps.animState <= static_cast<uint8_t>(NetPedAnimState::SprintFlee))
@@ -4278,6 +4390,220 @@ void EnforceMultiplayerCheatPolicy(bool allowCheats)
 	}
 }
 
+void SyncPoliceHeliVisualAndListenHost(uint32_t nowMs, float dtSec)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return;
+
+	// When hosting as a VR Listen-Server, run the authoritative Police Helicopter simulation too.
+	if(gRole == SessionRole::HostListenServer && gHostCoordinator){
+		const SessionManifest &m = gHostCoordinator->Manifest();
+		PoliceHeliDamageEvent heliDmg{};
+		while(gHostCoordinator->PopServerPoliceHeliDamageEvent(heliDmg)){
+			if(gHostPoliceHeliCtrl.ApplyDamage(heliDmg.heliId, heliDmg.damageAmount, nowMs))
+				gHostCoordinator->ServerBroadcastPoliceHeli(gHostPoliceHeliCtrl.State(), true);
+		}
+		if(m.wanted == WantedPolicy::Disabled){
+			if(gHostPoliceHeliCtrl.IsActive()){
+				gHostPoliceHeliCtrl.Despawn();
+				gHostCoordinator->ServerBroadcastPoliceHeli(gHostPoliceHeliCtrl.State(), true);
+			}
+		}else{
+			uint8_t maxStars = 0;
+			uint8_t leadPid = kInvalidPlayerId;
+			Vec3 leadPos{};
+			for(const auto &row : gHostCoordinator->GetScoreboard()){
+				const uint8_t s = gHostCoordinator->GetPlayerWantedStars(row.playerId);
+				if(s > maxStars){
+					NetVrRigSnapshot rig{};
+					if(gHostCoordinator->GetLatestPlayerRig(row.playerId, rig)){
+						maxStars = s;
+						leadPid = row.playerId;
+						leadPos = rig.rootPos;
+					}
+				}
+			}
+			float groundZ = leadPos.z - 1.0f;
+			if(gHostPoliceHeliCtrl.IsActive()){
+				bool found = false;
+				const float gz = CWorld::FindGroundZFor3DCoord(
+					gHostPoliceHeliCtrl.State().position.x,
+					gHostPoliceHeliCtrl.State().position.y,
+					gHostPoliceHeliCtrl.State().position.z, &found);
+				if(found) groundZ = gz;
+			}
+			const bool wasActive = gHostPoliceHeliCtrl.IsActive();
+			const PoliceHeliStepEvents ev = gHostPoliceHeliCtrl.Step(
+				maxStars >= 3u, maxStars, leadPid, leadPos, groundZ, dtSec, nowMs);
+			if(gHostPoliceHeliCtrl.IsActive()){
+				if(ev.fireBurst){
+					WorldEffectNotification tr{};
+					tr.kind = WorldEffectKind::HeliTracer;
+					tr.position = ev.burstOrigin;
+					tr.direction = {
+						ev.burstTarget.x - ev.burstOrigin.x,
+						ev.burstTarget.y - ev.burstOrigin.y,
+						ev.burstTarget.z - ev.burstOrigin.z
+					};
+					tr.magnitude = std::hypot(tr.direction.x, tr.direction.y);
+					gHostCoordinator->ServerBroadcastWorldEffect(tr);
+					gHostCoordinator->ServerBroadcastNpcWeaponFire(
+						kWeaponM16, ev.burstOrigin, tr.direction, ev.burstTarget, true, nowMs);
+					gHostPoliceRng = gHostPoliceRng * 1664525u + 1013904223u;
+					if(((gHostPoliceRng >> 16u) & 0xFFu) < 76u){
+						gHostCoordinator->ServerApplyNpcDamageToPlayer(ev.burstTargetPlayerId, 7u, nowMs);
+					}
+				}
+				if(!wasActive || (nowMs - gLastHostHeliBroadcastMs) >= 50u){
+					gLastHostHeliBroadcastMs = nowMs;
+					gHostCoordinator->ServerBroadcastPoliceHeli(gHostPoliceHeliCtrl.State(), !wasActive);
+				}
+			}else if(wasActive){
+				gHostCoordinator->ServerBroadcastPoliceHeli(gHostPoliceHeliCtrl.State(), true);
+				if(ev.crashedExplosion){
+					WorldEffectNotification blast{};
+					blast.kind = WorldEffectKind::Explosion;
+					blast.subType = static_cast<uint8_t>(EXPLOSION_CAR);
+					blast.position = ev.crashPos;
+					blast.direction = { 0.0f, 0.0f, 1.0f };
+					blast.magnitude = 1.2f;
+					gHostCoordinator->ServerBroadcastWorldEffect(blast);
+				}
+			}
+		}
+	}
+
+	// Render up to 2 synced kinematic CHeli proxies (real spinning rotors, authentic ground CShadows
+	// spotlight disc, nose flare corona, blinking red tail strobe, rotor wash dust, rotor/megaphone SFX,
+	// and two-stage tail-break shoot-down) on EVERY VR client.
+	const bool remoteOwnsHelis = (gRole == SessionRole::RemoteClient && gClient->ServerManifest().serverOwnsAmbientWorld);
+	if(remoteOwnsHelis){
+		// Suppress local unsynced single-player CHeli spawns when the dedicated server owns police helis.
+		CHeli::TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + 30000u;
+		for(int i = 0; i < 2; ++i){
+			if(CHeli::pHelis[i] != nil){
+				CWorld::Remove(CHeli::pHelis[i]);
+				delete CHeli::pHelis[i];
+				CHeli::pHelis[i] = nil;
+			}
+		}
+		CHeli::NumRandomHelis = 0;
+	}
+
+	for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+		if(!gClient->HasPoliceHeliState(slot) || !gClient->CurrentPoliceHeliState(slot).IsActive()){
+			DestroyRemotePoliceHeliSlot(slot);
+			continue;
+		}
+		const NetPoliceHeliState &hs = gClient->CurrentPoliceHeliState(slot);
+		if(GetRemotePoliceHeli(slot) != nil && gRemotePoliceHeliIds[slot] != hs.heliId)
+			DestroyRemotePoliceHeliSlot(slot);
+
+		if(GetRemotePoliceHeli(slot) == nil){
+			if(!CStreaming::HasModelLoaded(MI_CHOPPER)){
+				CStreaming::RequestModel(MI_CHOPPER, STREAMFLAGS_DONT_REMOVE);
+				CStreaming::LoadAllRequestedModels(false);
+			}
+			if(CStreaming::HasModelLoaded(MI_CHOPPER) && CPools::GetVehiclePool() != nil &&
+			   CPools::GetVehiclePool()->GetNoOfFreeSpaces() > 2){
+				CHeli *heli = new CHeli(MI_CHOPPER, PERMANENT_VEHICLE);
+				if(heli != nil){
+					heli->m_heliType = HELI_TYPE_RANDOM;
+					heli->m_nHeliId = static_cast<int8>(slot);
+					heli->bIsLocked = true;
+					heli->bUsesCollision = false;
+					heli->SetStatus(STATUS_HELI);
+					heli->SetPosition(ClampToSafeWorldSectorBounds(hs.position));
+					heli->m_nZoneLevel = static_cast<int8>(LEVEL_INDUSTRIAL);
+					CWorld::Add(heli);
+					// Keep off the moving list so CHeli::ProcessControl() does not fight server state,
+					// while CHeli::Render() spins top/back rotors, PreRender() emits rotor dust,
+					// PreRenderAlways() draws the authentic spotlight shadow/coronas, and DMAudio plays rotors!
+					heli->RemoveFromMovingList();
+					heli->SetIsStatic(true);
+					gRemotePoliceHeliPoolRefs[slot] = CPools::GetVehicleRef(heli);
+					gRemotePoliceHeliIds[slot] = hs.heliId;
+					gRemotePoliceHeliTailDetached[slot] = false;
+					gRemotePoliceHeliLastShoutMs[slot] = nowMs;
+				}
+			}
+		}
+
+		CHeli *heli = GetRemotePoliceHeli(slot);
+		if(heli != nil){
+			const uint32_t lastUpd = gClient->PoliceHeliLastUpdateMs(slot);
+			const float ageSec = std::clamp(
+				static_cast<float>(nowMs >= lastUpd ? (nowMs - lastUpd) : 0u) * 0.001f,
+				0.0f, 0.12f);
+			const Vec3 smoothPos{
+				hs.position.x + hs.velocity.x * ageSec,
+				hs.position.y + hs.velocity.y * ageSec,
+				hs.position.z + hs.velocity.z * ageSec
+			};
+			const CVector safePos = ClampToSafeWorldSectorBounds(smoothPos);
+			const float cy = std::cos(hs.yawRad);
+			const float sy = std::sin(hs.yawRad);
+			const float cp = std::cos(hs.pitchRad);
+			const float sp = std::sin(hs.pitchRad);
+			const float cr = std::cos(hs.rollRad);
+			const float sr = std::sin(hs.rollRad);
+			const CVector fwd(-sy * cp, cy * cp, sp);
+			const CVector r0(cy, sy, 0.0f);
+			const CVector u0(sy * sp, -cy * sp, cp);
+			const CVector rightV = r0 * cr - u0 * sr;
+			const CVector upV = r0 * sr + u0 * cr;
+
+			CMatrix &hm = heli->GetMatrix();
+			hm.GetRight() = rightV;
+			hm.GetForward() = fwd;
+			hm.GetUp() = upV;
+			hm.GetPosition() = safePos;
+			heli->m_vecMoveSpeed = CVector(hs.velocity.x / 50.0f, hs.velocity.y / 50.0f, hs.velocity.z / 50.0f);
+			heli->m_fSearchLightX = hs.spotlightTarget.x;
+			heli->m_fSearchLightY = hs.spotlightTarget.y;
+			heli->m_fSearchLightIntensity = std::clamp(hs.searchLightIntensity, 0.0f, 1.0f);
+			if(hs.Scorched() || hs.phase == HELI_PHASE_TAIL_OFF)
+				heli->bRenderScorched = true;
+			hm.UpdateRW();
+			heli->UpdateRwFrame();
+			heli->RemoveAndAdd();
+
+			// Render authentic GTA III CHeli searchlight shadow disc, nose headlight flare & blinking red tail strobe.
+			heli->PreRenderAlways();
+
+			// Stage-1 authentic GTA III tail-break & scorch when shot down.
+			if(hs.phase == HELI_PHASE_TAIL_OFF && !gRemotePoliceHeliTailDetached[slot]){
+				gRemotePoliceHeliTailDetached[slot] = true;
+				heli->SpawnFlyingComponent(HELI_BACKROTOR);
+				heli->SpawnFlyingComponent(HELI_TAIL);
+				heli->bRenderScorched = true;
+				CExplosion::AddExplosion(nil, nil, EXPLOSION_HELI, safePos - fwd * 2.5f, 0);
+			}
+
+			// Authentic megaphone shout when the sweeping spotlight locks onto the local player.
+			if(hs.searchLightIntensity >= 0.9f && heli->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised()){
+				if(CPlayerPed *lp = FindPlayerPed()){
+					const CVector lpPos = lp->GetPosition();
+					const float dx = lpPos.x - hs.spotlightTarget.x;
+					const float dy = lpPos.y - hs.spotlightTarget.y;
+					if(dx * dx + dy * dy <= 49.0f && (nowMs - gRemotePoliceHeliLastShoutMs[slot]) >= 6500u){
+						gRemotePoliceHeliLastShoutMs[slot] = nowMs;
+						DMAudio.PlayOneShot(heli->m_audioEntityId, SOUND_PED_HELI_PLAYER_FOUND, 0.0f);
+					}
+				}
+			}
+
+			if((hs.phase == HELI_PHASE_SMOKING || hs.phase == HELI_PHASE_CRASHING || hs.phase == HELI_PHASE_TAIL_OFF) &&
+			   (nowMs - gLastRemoteHeliSmokeMs) >= 65u){
+				gLastRemoteHeliSmokeMs = nowMs;
+				CParticle::AddParticle(PARTICLE_CARFLAME_SMOKE, safePos, CVector(0.0f, 0.0f, 0.35f));
+				if(hs.phase == HELI_PHASE_CRASHING || hs.phase == HELI_PHASE_TAIL_OFF)
+					CParticle::AddParticle(PARTICLE_CARFLAME, safePos, CVector(0.0f, 0.0f, 0.12f), nil, 1.4f);
+			}
+		}
+	}
+}
+
 void SyncWantedAndWaveState()
 {
 	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
@@ -4305,9 +4631,16 @@ void SyncWantedAndWaveState()
 				gClient->ReportLocalWantedLevel(localStars);
 			}
 			const uint8_t eff = std::min<uint8_t>(capStars, gClient->EffectiveWantedStars());
-			if(m.wanted == WantedPolicy::SharedCoop && eff != localStars){
+			if((m.wanted == WantedPolicy::SharedCoop || m.serverOwnsAmbientWorld) && eff != localStars){
 				gLastReportedWantedStars = eff;
 				localPed->m_pWanted->SetWantedLevel(eff);
+			}
+			// Keep HUD wanted stars visible while preventing local unsynced roadblock/cop spawns
+			// when the dedicated server owns the authoritative police & roadblock simulation.
+			if(m.serverOwnsAmbientWorld && gRole == SessionRole::RemoteClient){
+				localPed->m_pWanted->m_RoadblockDensity = 0;
+				localPed->m_pWanted->m_MaximumLawEnforcerVehicles = 0;
+				localPed->m_pWanted->m_MaxCops = 0;
 			}
 		}
 	}
@@ -5670,19 +6003,81 @@ void Tick()
 		}
 	}
 
-	// Render incoming remote weapon fire VFX (muzzle flash, tracers, impact sparks) & 3D gunshot SFX.
+	// Render incoming remote weapon fire VFX (muzzle flash, tracers, impact sparks) & 3D gunshot SFX
+	// for BOTH remote VR players AND authoritative server NPCs (Police, SWAT, FBI, Army, Helicopters).
 	WeaponFireNotification fireEv{};
 	while(gClient->PopWeaponFireEvent(fireEv)){
 		CPed *shooterPed = nil;
-		auto rIt = gRemoteProxies.find(fireEv.shooterPlayerId);
-		if(rIt != gRemoteProxies.end()){
-			shooterPed = rIt->second.ped;
-			if(fireEv.weaponType >= WEAPONTYPE_COLT45){
-				rIt->second.lastLoudFireMs = nowMs;
-				rIt->second.hasFiredLoud = true;
+		if(fireEv.shooterPlayerId == kServerWorldOwnerId){
+			if(fireEv.shooterEntityId != kInvalidEntityId){
+				auto wIt = gWorldEntities.find(fireEv.shooterEntityId);
+				if(wIt != gWorldEntities.end() && wIt->second.kind == NetEntityKind::AmbientPed &&
+				   wIt->second.poolRef >= 0 && CPools::GetPedPool() != nil){
+					shooterPed = CPools::GetPedPool()->GetAt(wIt->second.poolRef);
+				}
+			}
+		}else{
+			auto rIt = gRemoteProxies.find(fireEv.shooterPlayerId);
+			if(rIt != gRemoteProxies.end()){
+				shooterPed = rIt->second.ped;
+				if(fireEv.weaponType >= WEAPONTYPE_COLT45){
+					rIt->second.lastLoudFireMs = nowMs;
+					rIt->second.hasFiredLoud = true;
+				}
 			}
 		}
 		PlayRemoteWeaponFireEffects(shooterPed, fireEv);
+		// If shot came from a Police Helicopter or an out-of-AOI NPC ped (shooterPed == nil),
+		// still emit authentic 3D gunshot audio from the matching CHeli audio entity or nearby synced ped!
+		if(shooterPed == nil && fireEv.shooterPlayerId == kServerWorldOwnerId && DMAudio.IsAudioInitialised()){
+			int32 audioId = -1;
+			float bestDistSq = 1e12f;
+			for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+				if(CHeli *h = GetRemotePoliceHeli(slot); h != nil && h->m_audioEntityId >= 0){
+					const CVector hp = h->GetPosition();
+					const float dx = hp.x - fireEv.muzzlePos.x;
+					const float dy = hp.y - fireEv.muzzlePos.y;
+					const float dz = hp.z - fireEv.muzzlePos.z;
+					const float d2 = dx * dx + dy * dy + dz * dz;
+					if(d2 < bestDistSq && d2 < 25.0f * 25.0f){
+						bestDistSq = d2;
+						audioId = h->m_audioEntityId;
+					}
+				}
+			}
+			if(audioId >= 0){
+				DMAudio.PlayOneShot(audioId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
+			}else if(CPedPool *pPool = CPools::GetPedPool()){
+				// Find the closest synced ped within 3.5 m of the muzzle (handles late-spawned cops)
+				CPed *nearestPed = nil;
+				float bestPedD2 = 3.5f * 3.5f;
+				for(const auto &wkv : gWorldEntities){
+					if(wkv.second.kind != NetEntityKind::AmbientPed || wkv.second.poolRef < 0) continue;
+					if(CPed *p = pPool->GetAt(wkv.second.poolRef); p != nil && p->m_audioEntityId >= 0){
+						const CVector pp = p->GetPosition();
+						const float dx = pp.x - fireEv.muzzlePos.x;
+						const float dy = pp.y - fireEv.muzzlePos.y;
+						const float d2 = dx * dx + dy * dy;
+						if(d2 < bestPedD2){
+							bestPedD2 = d2;
+							nearestPed = p;
+						}
+					}
+				}
+				if(nearestPed != nil){
+					const eWeaponType wt = (fireEv.weaponType < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS)
+						? static_cast<eWeaponType>(fireEv.weaponType)
+						: WEAPONTYPE_COLT45;
+					CWeapon *activeSlot = nearestPed->GetWeapon();
+					const eWeaponType prevWep = (activeSlot != nil) ? activeSlot->m_eWeaponType : WEAPONTYPE_UNARMED;
+					if(activeSlot != nil && wt > WEAPONTYPE_UNARMED && wt < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS)
+						activeSlot->m_eWeaponType = wt;
+					DMAudio.PlayOneShot(nearestPed->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
+					if(activeSlot != nil)
+						activeSlot->m_eWeaponType = prevWep;
+				}
+			}
+		}
 	}
 
 	// Synchronize shared world environment (CClock, CWeather, CTrafficLights) on remote clients.
@@ -5771,6 +6166,7 @@ void Tick()
 	}
 
 	SyncWantedAndWaveState();
+	SyncPoliceHeliVisualAndListenHost(nowMs, std::clamp(CTimer::GetTimeStepInSeconds(), 0.001f, 0.1f));
 	SyncPingsAndVoice(nowMs);
 	gPickups.UpdateRespawns(nowMs);
 }
@@ -5826,6 +6222,32 @@ void OnLocalWeaponFired(int hand, int weaponType,
 		if(testSphere(targetHead, 0.28f, hitAlong) || testSphere(targetTorso, 0.52f, hitAlong)){
 			bestAlong = hitAlong;
 			bestTarget = kv.first;
+		}
+	}
+
+	// Allow VR players to shoot down either synced Police Helicopter slot (hitscan + RPG).
+	for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+		if(!gClient->HasPoliceHeliState(slot))
+			continue;
+		const NetPoliceHeliState &hs = gClient->CurrentPoliceHeliState(slot);
+		if(!hs.IsActive() || hs.phase == HELI_PHASE_CRASHING || hs.phase == HELI_PHASE_TAIL_OFF)
+			continue;
+		const Vec3 toHeli = VrRemoteBodyIK::SubV(hs.position, origin);
+		const float along = VrRemoteBodyIK::DotV(toHeli, dir);
+		if(along > 1.0f && along < 140.0f){
+			const Vec3 closest = VrRemoteBodyIK::AddV(origin, VrRemoteBodyIK::ScaleV(dir, along));
+			const float perpSq = VrRemoteBodyIK::LenSqV(VrRemoteBodyIK::SubV(hs.position, closest));
+			constexpr float kHeliHitRadius = 5.0f;
+			if(perpSq <= kHeliHitRadius * kHeliHitRadius){
+				uint16_t heliDmg = 35u;
+				if(weaponType == WEAPONTYPE_SNIPERRIFLE) heliDmg = 140u;
+				else if(weaponType == WEAPONTYPE_M16 || weaponType == WEAPONTYPE_AK47) heliDmg = 55u;
+				else if(weaponType == WEAPONTYPE_SHOTGUN) heliDmg = 85u;
+				else if(weaponType == WEAPONTYPE_ROCKETLAUNCHER) heliDmg = 500u;
+				gClient->SendPoliceHeliDamage(hs.heliId, heliDmg, static_cast<uint8_t>(std::clamp(weaponType, 0, 255)));
+				CParticle::AddParticle(PARTICLE_SPARK, CVector(closest.x, closest.y, closest.z), CVector(0.0f, 0.0f, 0.15f));
+				break;
+			}
 		}
 	}
 

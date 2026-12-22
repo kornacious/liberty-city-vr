@@ -12,6 +12,7 @@
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
 #include "NetVrRigCodec.h"
+#include "NetWantedEscalation.h"
 #include "NetWaveSurvival.h"
 
 #include <array>
@@ -98,6 +99,7 @@ enum WeaponFireHitKind : uint8_t {
 
 struct WeaponFireNotification {
 	uint8_t shooterPlayerId = kInvalidPlayerId;
+	uint16_t shooterEntityId = kInvalidEntityId; // Non-invalid for server NPC ped shooters (enables 3D DMAudio gunfire SFX)
 	uint8_t weaponType = 0;
 	uint8_t handIndex = 1; // 0 = left, 1 = right
 	uint16_t shotSeq = 0;
@@ -200,6 +202,18 @@ public:
 	bool PopServerProjectileEvent(NetProjectileEvent &out);
 	bool ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_t damageAmount, uint32_t nowMs);
 	bool ServerNpcReclaimVehicle(uint16_t vehicleId, uint8_t driverPlayerId);
+	void ServerRecordCrime(uint8_t playerId, CrimeKind kind, uint32_t nowMs);
+	void ServerSetPlayerWantedStars(uint8_t playerId, uint8_t stars, uint32_t nowMs);
+	void ServerMarkPoliceSight(uint8_t playerId, uint32_t nowMs);
+	void ServerBroadcastPoliceHeli(const NetPoliceHeliState &state, bool reliable = false);
+	const NetPoliceHeliState &CurrentPoliceHeliState(uint8_t slot = 0u) const { return policeHeliStates_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
+	bool PopServerPoliceHeliDamageEvent(PoliceHeliDamageEvent &out);
+	void ServerBroadcastNpcWeaponFire(uint8_t weaponType, const Vec3 &muzzlePos, const Vec3 &aimDir,
+	                                  const Vec3 &impactPos, bool hasImpact, uint32_t nowMs,
+	                                  uint16_t shooterEntityId = kInvalidEntityId,
+	                                  uint8_t hitKind = WEAPON_HIT_WORLD);
+	void ServerExtendEntityDespawn(uint16_t entityId, uint32_t despawnAtMs);
+	bool ServerRevivePedEntity(uint16_t entityId, uint16_t restoredHealth = 100u);
 
 	// Evaluates a lag-compensated VR hit claim against the rewound 6DoF rig history (<= 250 ms).
 	DamageOutcome EvaluateLagCompensatedHit(uint8_t shooterId, const DamageClaim &claim, uint32_t nowMs);
@@ -312,6 +326,10 @@ private:
 	uint16_t nextProjectileId_ = 1;
 	NetWorldEnvironmentSnapshot worldEnv_{};
 	bool hasWorldEnv_ = false;
+	WantedCrimeTracker wantedCrimeTracker_;
+	std::array<NetPoliceHeliState, kMaxPoliceHeliSlots> policeHeliStates_{};
+	std::deque<PoliceHeliDamageEvent> serverPoliceHeliDamageQueue_;
+	uint16_t npcShotSeq_ = 0;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -362,6 +380,7 @@ public:
 	bool SendWorldEffect(WorldEffectKind kind, uint8_t subType, uint16_t modelId,
 	                     const Vec3 &position, const Vec3 &direction, float magnitude = 1.0f);
 	bool SendProjectileEvent(const NetProjectileEvent &ev);
+	bool SendPoliceHeliDamage(uint16_t heliId, uint16_t damageAmount, uint8_t weaponType = 0);
 	bool SendPing3d(const Vec3 &worldPos, uint8_t pingKind = 0);
 	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
 	                    const uint8_t *encoded, size_t len);
@@ -403,6 +422,9 @@ public:
 	bool HasWorldEnvironment() const { return hasWorldEnv_; }
 	uint32_t WorldEnvironmentSeq() const { return worldEnvSeq_; }
 	const NetWorldEnvironmentSnapshot &WorldEnvironment() const { return worldEnv_; }
+	const NetPoliceHeliState &CurrentPoliceHeliState(uint8_t slot = 0u) const { return policeHeliStates_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
+	bool HasPoliceHeliState(uint8_t slot = 0u) const { return hasPoliceHeliState_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
+	uint32_t PoliceHeliLastUpdateMs(uint8_t slot = 0u) const { return policeHeliLastUpdateMs_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
 	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
@@ -448,6 +470,9 @@ private:
 	NetWorldEnvironmentSnapshot worldEnv_{};
 	bool hasWorldEnv_ = false;
 	uint32_t worldEnvSeq_ = 0;
+	std::array<NetPoliceHeliState, kMaxPoliceHeliSlots> policeHeliStates_{};
+	std::array<bool, kMaxPoliceHeliSlots> hasPoliceHeliState_{};
+	std::array<uint32_t, kMaxPoliceHeliSlots> policeHeliLastUpdateMs_{};
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
 	std::vector<DamageOutcome> damageEvents_;

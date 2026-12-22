@@ -719,7 +719,9 @@ enum class WorldEffectKind : uint8_t {
 	Fire = 1,            // subType = flame strength * 10
 	ProjectileLaunch = 2,// subType = eWeaponType (Grenade, Molotov, RocketLauncher)
 	PropBreak = 3,       // modelId = destructible street prop model index
-	PedSpeech = 4        // subType = DMAudio SOUND_PED_* ID, modelId = entityId (ped or car)
+	PedSpeech = 4,       // subType = DMAudio SOUND_PED_* ID, modelId = entityId (ped or car)
+	WaterCannon = 5,     // modelId = firetruck entityId, position = turret pos, direction = spray dir
+	HeliTracer = 6       // position = heli muzzle, direction = aim dir, magnitude = range
 };
 
 struct WorldEffectNotification {
@@ -755,7 +757,7 @@ struct WorldEffectNotification {
 		   !r.ReadF32(direction.x) || !r.ReadF32(direction.y) || !r.ReadF32(direction.z) ||
 		   !r.ReadF32(magnitude))
 			return false;
-		if(kindRaw > static_cast<uint8_t>(WorldEffectKind::PedSpeech))
+		if(kindRaw > static_cast<uint8_t>(WorldEffectKind::HeliTracer))
 			return false;
 		if(!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
 		   !std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z) ||

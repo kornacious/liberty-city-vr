@@ -12,7 +12,7 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 11;
+constexpr uint16_t kProtocolVersion = 12;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
@@ -205,6 +205,8 @@ enum class PacketType : uint8_t {
 	DiscoveryQuery = 40,
 	DiscoveryBeacon = 41,
 	ProjectileEvent = 42,
+	PoliceHeliUpdate = 43,
+	PoliceHeliDamage = 44,
 	RoomStunBindingRequest = 50,
 	RoomStunBindingResponse = 51,
 	RoomRegisterRequest = 52,

@@ -162,6 +162,7 @@ set(LIBERTY_NET_HOST_TESTS
 	test-net-phase3
 	test-net-spawn-resolver
 	test-net-sim-client
+	test-net-wanted
 )
 foreach(_net_test IN LISTS LIBERTY_NET_HOST_TESTS)
 	libertyvr_add_host_test(${_net_test} "unit/${_net_test}.cpp")

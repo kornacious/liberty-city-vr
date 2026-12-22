@@ -132,6 +132,9 @@ void NetCoordinator::Stop()
 {
 	running_ = false;
 	sharedWantedStars_ = 0;
+	wantedCrimeTracker_.Reset();
+	policeHeliStates_ = {};
+	serverPoliceHeliDamageQueue_.clear();
 	peers_.clear();
 	playerToPeer_.clear();
 	playerGrid_.Clear();
@@ -294,6 +297,22 @@ void NetCoordinator::Step(uint32_t nowMs)
 			PeerSession &peer = *kv.second;
 			if(nowMs >= peer.lastAoiSyncMs + 200u || peer.lastAoiSyncMs == 0u){
 				SyncPeerAoiRelevancy(peer, nowMs);
+			}
+		}
+
+		// Periodic evasion cooldown decay for wanted players (every ~1 s).
+		if(cfg_.manifest.wanted != WantedPolicy::Disabled && (tickCounter_ % 30u) == 0u){
+			for(auto &kv : peers_){
+				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+					continue;
+				PeerSession &p = *kv.second;
+				if(p.wantedStars == 0u)
+					continue;
+				uint8_t decayedStars = p.wantedStars;
+				if(wantedCrimeTracker_.StepEvasionDecay(p.playerId, nowMs, decayedStars) &&
+				   decayedStars != p.wantedStars){
+					ServerSetPlayerWantedStars(p.playerId, decayedStars, nowMs);
+				}
 			}
 		}
 
@@ -524,6 +543,14 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			envNow.Encode(ew);
 			SendEncrypted(peer, Channel::Control, ew.Buffer());
 		}
+		for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+			if(policeHeliStates_[slot].IsActive()){
+				ByteWriter hw(80);
+				hw.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliUpdate));
+				policeHeliStates_[slot].Encode(hw);
+				SendEncrypted(peer, Channel::Control, hw.Buffer());
+			}
+		}
 
 		// Late-join world sync: transmit currently active entities (initial set trimmed by AOI on first rig snapshot).
 		BroadcastScoreboard();
@@ -619,9 +646,10 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(serverWeaponFireQueue_.size() < 128u)
 			serverWeaponFireQueue_.push_back(ev);
 
-		ByteWriter out(64);
+		ByteWriter out(72);
 		out.WriteU8(static_cast<uint8_t>(PacketType::WeaponFireEvent));
 		out.WriteU8(ev.shooterPlayerId);
+		out.WriteU16(kInvalidEntityId); // shooterEntityId (player shot)
 		out.WriteU8(ev.weaponType);
 		out.WriteU8(ev.handIndex);
 		out.WriteU8(ev.hasImpact ? 1u : 0u);
@@ -983,6 +1011,19 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				pendingDeadDespawns_[entityId] = nowMs + (ent->kind == NetEntityKind::Vehicle ? 8000u : 3500u);
 			}
 		}
+		if(cfg_.manifest.wanted != WantedPolicy::Disabled && peer.playerId != kInvalidPlayerId){
+			if(ent->kind == NetEntityKind::AmbientPed){
+				if(IsPolicePedModelId(ent->modelId))
+					ServerRecordCrime(peer.playerId, ent->destroyed ? CrimeKind::PoliceKilled : CrimeKind::PoliceAssaulted, nowMs);
+				else if(ent->destroyed)
+					ServerRecordCrime(peer.playerId, CrimeKind::CivilianKilled, nowMs);
+			}else if(ent->kind == NetEntityKind::Vehicle){
+				if(ent->destroyed)
+					ServerRecordCrime(peer.playerId, CrimeKind::VehicleDestroyed, nowMs);
+				else if(IsPoliceVehicleModelId(ent->modelId))
+					ServerRecordCrime(peer.playerId, CrimeKind::PoliceAssaulted, nowMs);
+			}
+		}
 		WorldEntityDamageEvent ev{};
 		ev.entityId = entityId;
 		ev.remainingHealth = ent->health;
@@ -1098,6 +1139,26 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		HandleProjectileEvent(peer, pev, nowMs);
 		break;
 	}
+	case PacketType::PoliceHeliDamage: {
+		uint16_t heliId = 0, dmgAmt = 0;
+		uint8_t wType = 0;
+		if(!r.ReadU16(heliId) || !r.ReadU16(dmgAmt) || !r.ReadU8(wType) || dmgAmt == 0u)
+			return;
+		bool matchedHeli = false;
+		for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+			if(policeHeliStates_[slot].IsActive() && policeHeliStates_[slot].heliId == heliId){
+				matchedHeli = true;
+				break;
+			}
+		}
+		if(matchedHeli){
+			if(serverPoliceHeliDamageQueue_.size() < 64u)
+				serverPoliceHeliDamageQueue_.push_back({ peer.playerId, heliId, std::min<uint16_t>(dmgAmt, 500u), wType });
+			if(cfg_.manifest.wanted != WantedPolicy::Disabled)
+				ServerRecordCrime(peer.playerId, CrimeKind::PoliceAssaulted, nowMs);
+		}
+		break;
+	}
 	case PacketType::WantedLevelUpdate: {
 		uint8_t stars = 0;
 		if(!r.ReadU8(stars))
@@ -1113,6 +1174,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			SendEncrypted(peer, Channel::Control, ww.Buffer());
 		}else if(cfg_.manifest.wanted == WantedPolicy::PerPlayer){
 			peer.wantedStars = stars;
+			wantedCrimeTracker_.ForceStars(peer.playerId, stars, nowMs);
 			ByteWriter ww(8);
 			ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
 			ww.WriteU8(peer.playerId);
@@ -1122,8 +1184,10 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		}else if(cfg_.manifest.wanted == WantedPolicy::SharedCoop){
 			sharedWantedStars_ = stars;
 			for(auto &kv : peers_){
-				if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+				if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
 					kv.second->wantedStars = sharedWantedStars_;
+					wantedCrimeTracker_.ForceStars(kv.second->playerId, sharedWantedStars_, nowMs);
+				}
 			}
 			ByteWriter ww(8);
 			ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
@@ -1556,6 +1620,10 @@ uint16_t NetCoordinator::ServerSpawnWorldEntity(NetEntityKind kind, uint16_t mod
 {
 	const uint16_t eid = ownership_.SpawnEntity(kind, modelId, kServerWorldOwnerId, pos, tier);
 	ownership_.SetEntityVisualAppearance(eid, colour1, colour2, extra0, extra1);
+	if(ManagedNetEntity *mut = ownership_.FindMutable(eid)){
+		if(kind == NetEntityKind::Vehicle && (IsPoliceVehicleModelId(modelId) || IsEmergencyServiceVehicleModelId(modelId)))
+			mut->health = InitialHealthForServiceVehicle(modelId);
+	}
 	if(const ManagedNetEntity *ent = ownership_.Find(eid))
 		BroadcastEntitySpawn(*ent);
 	return eid;
@@ -1703,6 +1771,20 @@ bool NetCoordinator::ServerApplyWorldEntityDamage(uint16_t entityId, uint16_t da
 			pendingDeadDespawns_[entityId] = nowMs + (ent->kind == NetEntityKind::Vehicle ? 8000u : 3500u);
 		}
 	}
+	if(cfg_.manifest.wanted != WantedPolicy::Disabled &&
+	   attackerPlayerId != kServerWorldOwnerId && attackerPlayerId != kInvalidPlayerId){
+		if(ent->kind == NetEntityKind::AmbientPed){
+			if(IsPolicePedModelId(ent->modelId))
+				ServerRecordCrime(attackerPlayerId, ent->destroyed ? CrimeKind::PoliceKilled : CrimeKind::PoliceAssaulted, nowMs);
+			else if(ent->destroyed)
+				ServerRecordCrime(attackerPlayerId, CrimeKind::CivilianKilled, nowMs);
+		}else if(ent->kind == NetEntityKind::Vehicle){
+			if(ent->destroyed)
+				ServerRecordCrime(attackerPlayerId, CrimeKind::VehicleDestroyed, nowMs);
+			else if(IsPoliceVehicleModelId(ent->modelId))
+				ServerRecordCrime(attackerPlayerId, CrimeKind::PoliceAssaulted, nowMs);
+		}
+	}
 	if(attackerPlayerId != kServerWorldOwnerId && serverEntityDamageQueue_.size() < 256u){
 		WorldEntityDamageEvent ev{};
 		ev.entityId = entityId;
@@ -1835,6 +1917,158 @@ bool NetCoordinator::PopServerProjectileEvent(NetProjectileEvent &out)
 		return false;
 	out = serverProjectileQueue_.front();
 	serverProjectileQueue_.pop_front();
+	return true;
+}
+
+void NetCoordinator::ServerSetPlayerWantedStars(uint8_t playerId, uint8_t stars, uint32_t nowMs)
+{
+	if(cfg_.manifest.wanted == WantedPolicy::Disabled)
+		return;
+	const uint8_t capStars = std::clamp<uint8_t>(cfg_.manifest.maxWantedStars, 1u, 6u);
+	stars = std::min<uint8_t>(capStars, stars);
+	if(cfg_.manifest.wanted == WantedPolicy::SharedCoop){
+		sharedWantedStars_ = stars;
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
+				kv.second->wantedStars = sharedWantedStars_;
+				wantedCrimeTracker_.SyncStarsPreserveHeat(kv.second->playerId, sharedWantedStars_, nowMs);
+			}
+		}
+		ByteWriter ww(8);
+		ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+		ww.WriteU8(playerId);
+		ww.WriteU8(sharedWantedStars_);
+		ww.WriteU8(1u);
+		BroadcastEncrypted(Channel::Control, ww.Buffer());
+	}else{
+		auto phIt = playerToPeer_.find(playerId);
+		if(phIt == playerToPeer_.end())
+			return;
+		auto pIt = peers_.find(phIt->second);
+		if(pIt == peers_.end() || !pIt->second || pIt->second->authState != PeerAuthState::Authenticated)
+			return;
+		pIt->second->wantedStars = stars;
+		wantedCrimeTracker_.SyncStarsPreserveHeat(playerId, stars, nowMs);
+		ByteWriter ww(8);
+		ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+		ww.WriteU8(playerId);
+		ww.WriteU8(stars);
+		ww.WriteU8(0u);
+		SendEncrypted(*pIt->second, Channel::Control, ww.Buffer());
+	}
+}
+
+void NetCoordinator::ServerRecordCrime(uint8_t playerId, CrimeKind kind, uint32_t nowMs)
+{
+	if(cfg_.manifest.wanted == WantedPolicy::Disabled ||
+	   playerId == kInvalidPlayerId || playerId == kServerWorldOwnerId)
+		return;
+	const uint8_t capStars = std::clamp<uint8_t>(cfg_.manifest.maxWantedStars, 1u, 6u);
+	uint8_t nextStars = 0;
+	if(wantedCrimeTracker_.RecordCrime(playerId, kind, capStars, nowMs, nextStars)){
+		if(cfg_.manifest.wanted == WantedPolicy::SharedCoop){
+			if(nextStars > sharedWantedStars_)
+				ServerSetPlayerWantedStars(playerId, nextStars, nowMs);
+		}else{
+			ServerSetPlayerWantedStars(playerId, nextStars, nowMs);
+		}
+	}
+}
+
+void NetCoordinator::ServerMarkPoliceSight(uint8_t playerId, uint32_t nowMs)
+{
+	wantedCrimeTracker_.MarkPoliceSight(playerId, nowMs);
+}
+
+void NetCoordinator::ServerBroadcastPoliceHeli(const NetPoliceHeliState &state, bool reliable)
+{
+	const uint8_t slot = (state.heliSlot < kMaxPoliceHeliSlots) ? state.heliSlot : 0u;
+	NetPoliceHeliState norm = state;
+	norm.heliSlot = slot;
+	const bool phaseChanged = (norm.phase != policeHeliStates_[slot].phase) || (norm.heliId != policeHeliStates_[slot].heliId);
+	policeHeliStates_[slot] = norm;
+	ByteWriter hw(80);
+	hw.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliUpdate));
+	policeHeliStates_[slot].Encode(hw);
+	BroadcastEncrypted((reliable || phaseChanged) ? Channel::Control : Channel::Snapshots, hw.Buffer());
+}
+
+bool NetCoordinator::PopServerPoliceHeliDamageEvent(PoliceHeliDamageEvent &out)
+{
+	if(serverPoliceHeliDamageQueue_.empty())
+		return false;
+	out = serverPoliceHeliDamageQueue_.front();
+	serverPoliceHeliDamageQueue_.pop_front();
+	return true;
+}
+
+void NetCoordinator::ServerBroadcastNpcWeaponFire(uint8_t weaponType, const Vec3 &muzzlePos, const Vec3 &aimDir,
+                                                 const Vec3 &impactPos, bool hasImpact, uint32_t nowMs,
+                                                 uint16_t shooterEntityId, uint8_t hitKind)
+{
+	const Vec3 normDir = NormalizeDir(aimDir);
+	const uint16_t seq = ++npcShotSeq_;
+	const uint16_t seed = static_cast<uint16_t>((seq * 131u) ^ (nowMs & 0xFFFFu));
+	ByteWriter fw(72);
+	fw.WriteU8(static_cast<uint8_t>(PacketType::WeaponFireEvent));
+	fw.WriteU8(kServerWorldOwnerId);
+	fw.WriteU16(shooterEntityId);
+	fw.WriteU8(weaponType);
+	fw.WriteU8(1u); // right hand
+	fw.WriteU8(hasImpact ? 1u : 0u); // flags (bit 0 = hasImpact)
+	fw.WriteU16(seq);
+	fw.WriteU32(nowMs);
+	fw.WriteU16(seed);
+	fw.WriteU8(hitKind <= WEAPON_HIT_PLAYER ? hitKind : static_cast<uint8_t>(WEAPON_HIT_WORLD));
+	fw.WriteU16(kInvalidEntityId);
+	fw.WriteF32(muzzlePos.x);
+	fw.WriteF32(muzzlePos.y);
+	fw.WriteF32(muzzlePos.z);
+	fw.WriteF32(normDir.x);
+	fw.WriteF32(normDir.y);
+	fw.WriteF32(normDir.z);
+	fw.WriteF32(impactPos.x);
+	fw.WriteF32(impactPos.y);
+	fw.WriteF32(impactPos.z);
+
+	constexpr float kNpcFireRadiusSq = 140.0f * 140.0f;
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		PeerSession &dst = *kv.second;
+		if(dst.hasSnapshot){
+			const float dx = dst.latestSnap.rootPos.x - muzzlePos.x;
+			const float dy = dst.latestSnap.rootPos.y - muzzlePos.y;
+			if(dx * dx + dy * dy > kNpcFireRadiusSq)
+				continue;
+		}
+		SendEncrypted(dst, Channel::Events, fw.Buffer());
+	}
+}
+
+void NetCoordinator::ServerExtendEntityDespawn(uint16_t entityId, uint32_t despawnAtMs)
+{
+	auto it = pendingDeadDespawns_.find(entityId);
+	if(it != pendingDeadDespawns_.end() && despawnAtMs > it->second)
+		it->second = despawnAtMs;
+}
+
+bool NetCoordinator::ServerRevivePedEntity(uint16_t entityId, uint16_t restoredHealth)
+{
+	ManagedNetEntity *ent = ownership_.FindMutable(entityId);
+	if(!ent || ent->kind != NetEntityKind::AmbientPed)
+		return false;
+	ent->destroyed = false;
+	ent->health = std::clamp<uint16_t>(restoredHealth, 1u, 255u);
+	pendingDeadDespawns_.erase(entityId);
+	ByteWriter dw(12);
+	dw.WriteU8(static_cast<uint8_t>(PacketType::WorldEntityDamage));
+	dw.WriteU16(entityId);
+	dw.WriteU16(ent->health);
+	dw.WriteU8(kServerWorldOwnerId);
+	dw.WriteU8(0u);
+	dw.WriteU8(0u); // destroyed = false (revived!)
+	BroadcastEncrypted(Channel::Events, dw.Buffer());
 	return true;
 }
 
@@ -2188,6 +2422,11 @@ bool NetCoordinator::ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_
 			SendEncrypted(*kv.second, Channel::Events, dmgMsg.Buffer());
 	}
 	if(res.killed){
+		if(cfg_.manifest.wanted == WantedPolicy::PerPlayer){
+			ServerSetPlayerWantedStars(res.targetId, 0u, nowMs);
+		}else if(cfg_.manifest.wanted == WantedPolicy::SharedCoop && ConnectedPlayerCount() <= 1u){
+			ServerSetPlayerWantedStars(res.targetId, 0u, nowMs);
+		}
 		if(IsObjectiveGameMode(cfg_.manifest.mode)){
 			std::vector<ObjectiveScoreAward> killAwards;
 			if(objectiveController_.OnPlayerKilled(res.targetId, kServerWorldOwnerId, res.deathPos, nowMs, killAwards))
@@ -2928,7 +3167,7 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 		case PacketType::WeaponFireEvent: {
 			WeaponFireNotification ev{};
 			uint8_t flags = 0;
-			if(!r.ReadU8(ev.shooterPlayerId) || !r.ReadU8(ev.weaponType) ||
+			if(!r.ReadU8(ev.shooterPlayerId) || !r.ReadU16(ev.shooterEntityId) || !r.ReadU8(ev.weaponType) ||
 			   !r.ReadU8(ev.handIndex) || !r.ReadU8(flags) ||
 			   !r.ReadU16(ev.shotSeq) || !r.ReadU32(ev.clientShotServerTimeMs) ||
 			   !r.ReadU16(ev.spreadSeed) || !r.ReadU8(ev.hitKind) || !r.ReadU16(ev.hitEntityId) ||
@@ -3102,6 +3341,16 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				return;
 			if(shared != 0 || sourcePid == localPlayerId_)
 				effectiveWantedStars_ = std::min<uint8_t>(6u, stars);
+			break;
+		}
+		case PacketType::PoliceHeliUpdate: {
+			NetPoliceHeliState hs{};
+			if(!hs.Decode(r))
+				return;
+			const uint8_t slot = (hs.heliSlot < kMaxPoliceHeliSlots) ? hs.heliSlot : 0u;
+			policeHeliStates_[slot] = hs;
+			hasPoliceHeliState_[slot] = true;
+			policeHeliLastUpdateMs_[slot] = nowMs;
 			break;
 		}
 		case PacketType::WaveStateUpdate: {
@@ -3452,6 +3701,18 @@ bool NetClientSession::SendProjectileEvent(const NetProjectileEvent &evIn)
 	ByteWriter w(48);
 	w.WriteU8(static_cast<uint8_t>(PacketType::ProjectileEvent));
 	ev.Encode(w);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendPoliceHeliDamage(uint16_t heliId, uint16_t damageAmount, uint8_t weaponType)
+{
+	if(state_ != State::Connected || heliId == 0u || damageAmount == 0u)
+		return false;
+	ByteWriter w(10);
+	w.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliDamage));
+	w.WriteU16(heliId);
+	w.WriteU16(damageAmount);
+	w.WriteU8(weaponType);
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
