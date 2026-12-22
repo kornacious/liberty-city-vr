@@ -370,7 +370,8 @@ static void
 BuildInteriorDoorModel(MeshBuilder &opaque, MeshBuilder &glow,
                        const OculusVR::QuestCabinVisuals &vis, float pulse)
 {
-	const CVector &r = vis.intDoorRight;
+	const float inSign = vis.interiorDoorRightSide ? -1.0f : 1.0f;
+	const CVector r = vis.intDoorRight * inSign;
 	const CVector &f = vis.intDoorForward;
 	const CVector &u = vis.intDoorUp;
 	const CVector &p = vis.interiorDoorPos;

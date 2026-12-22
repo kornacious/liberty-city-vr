@@ -21,6 +21,7 @@
 #include "ModelSets.h"
 #include "OculusVR.h"
 #include "VrBodyIK.h"
+#include "VrRagdoll.h"
 #include "VrRemoteBodyIK.h"
 #include "AnimBlendAssociation.h"
 #include "AnimManager.h"
@@ -100,6 +101,12 @@ struct RemoteAvatarProxy {
 	int32 equippedLeftWeaponType = WEAPONTYPE_UNARMED;
 	RpAtomic *leftWeaponAtomic = nil;
 	NetVrRigSnapshot lastSampled{};
+	bool prevInVehicle = false;
+	uint8_t prevVehicleSeat = 7;
+	uint16_t prevVehicleNetId = kInvalidEntityId;
+	uint32_t doorSwingUntilMs = 0;
+	uint16_t doorSwingVehId = kInvalidEntityId;
+	uint8_t doorSwingSeat = 0;
 };
 
 struct SyncedWorldEntityProxy {
@@ -234,6 +241,121 @@ std::array<bool, kMaxTrackedProjectileSlots> gRemoteOwnedProjectileSlot{};
 std::unordered_map<uint16_t, int> gRemoteProjectileIdToSlot;
 uint16_t gNextLocalProjectileSeq = 1;
 std::unordered_map<int, uint32_t> gReportedLocalFireStartTimes;
+enum class PassengerTransitionPhase : uint8_t {
+	None = 0,
+	Entering = 1,
+	Seated = 2,
+	Exiting = 3
+};
+
+PassengerComfortFilter gPassengerComfort;
+PassengerTransitionPhase gPassengerPhase = PassengerTransitionPhase::None;
+bool gWasLocalPassenger = false;
+bool gPassengerCollisionSuspended = false;
+uint16_t gLocalPassengerVehId = kInvalidEntityId;
+uint8_t gLocalPassengerSeat = 7;
+int32 gLocalPassengerAnimId = -1;
+uint32 gLocalPassengerLastComfortFrame = 0xFFFFFFFFu;
+uint32_t gPaxTransStartMs = 0;
+CVector gPaxEnterStartLocal(0.0f, 0.0f, 0.0f);
+uint16_t gPaxExitVehId = kInvalidEntityId;
+uint8_t gPaxExitSeat = 1;
+uint32_t gLocalPassengerDoorOpenUntilMs = 0;
+uint16_t gLocalPassengerDoorVehId = kInvalidEntityId;
+uint8_t gLocalPassengerDoorSeat = 1;
+uint32_t gLastButtonDriveByAmmo = 0xFFFFFFFFu;
+uint32_t gLastButtonDriveByTimer = 0;
+uint32_t gLastButtonDriveBySentMs = 0;
+
+CVehicle *FindSyncedVehicleByNetId(uint16_t netVehId)
+{
+	CVehiclePool *vPool = CPools::GetVehiclePool();
+	if(vPool == nil || netVehId == kInvalidEntityId)
+		return nil;
+	auto wIt = gWorldEntities.find(netVehId);
+	if(wIt != gWorldEntities.end() && wIt->second.kind == NetEntityKind::Vehicle && wIt->second.poolRef >= 0)
+		return vPool->GetAt(wIt->second.poolRef);
+	auto bIt = gBridgedHostNetToVehRef.find(netVehId);
+	if(bIt != gBridgedHostNetToVehRef.end() && bIt->second >= 0)
+		return vPool->GetAt(bIt->second);
+	return nil;
+}
+
+void OpenVehicleDoorForSeat(CVehicle *veh, uint8_t seatIndex, float openRatio)
+{
+	if(veh == nil || !veh->IsCar())
+		return;
+	CAutomobile *car = static_cast<CAutomobile *>(veh);
+	int32 node = CAR_DOOR_LF;
+	eDoors door = DOOR_FRONT_LEFT;
+	switch(DoorSideForSeat(seatIndex)){
+	case VehicleDoorSide::DriverLeft:     node = CAR_DOOR_LF; door = DOOR_FRONT_LEFT;  break;
+	case VehicleDoorSide::PassengerRight: node = CAR_DOOR_RF; door = DOOR_FRONT_RIGHT; break;
+	case VehicleDoorSide::RearLeft:
+		if(car->m_aCarNodes[CAR_DOOR_LR] != nil){ node = CAR_DOOR_LR; door = DOOR_REAR_LEFT; }
+		else{ node = CAR_DOOR_LF; door = DOOR_FRONT_LEFT; }
+		break;
+	case VehicleDoorSide::RearRight:
+		if(car->m_aCarNodes[CAR_DOOR_RR] != nil){ node = CAR_DOOR_RR; door = DOOR_REAR_RIGHT; }
+		else{ node = CAR_DOOR_RF; door = DOOR_FRONT_RIGHT; }
+		break;
+	}
+	if(car->m_aCarNodes[node] != nil)
+		car->OpenDoor(node, door, openRatio);
+}
+
+void RestoreLocalPassengerPhysicsState()
+{
+	if(!gPassengerCollisionSuspended && gLocalPassengerAnimId < 0)
+		return;
+	if(CPlayerPed *lp = FindPlayerPed()){
+		if(lp->EnteringCar())
+			lp->QuitEnteringCar();
+		lp->ClearObjective();
+		lp->m_pVehicleAnim = nil;
+		lp->bUsesCollision = true;
+		lp->bAffectedByGravity = true;
+		if(!lp->DyingOrDead()){
+			lp->SetPedState(PED_IDLE);
+			lp->SetMoveState(PEDMOVE_STILL);
+			lp->RestoreHeadingRate();
+		}
+		lp->SetHeading(lp->m_fRotationCur);
+		if(RpClump *clump = lp->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+			if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
+				CAnimBlendLink *link = clumpData->link.next;
+				while(link != nil){
+					CAnimBlendLink *nextLink = link->next;
+					CAnimBlendAssociation *assoc = CAnimBlendAssociation::FromLink(link);
+					if(assoc != nil && (assoc->animId == ANIM_STD_CAR_SIT ||
+					                    assoc->animId == ANIM_STD_CAR_SIT_LO ||
+					                    assoc->animId == ANIM_STD_CAR_SIT_P ||
+					                    assoc->animId == ANIM_STD_CAR_SIT_P_LO ||
+					                    assoc->animId == ANIM_STD_CAR_OPEN_DOOR_LHS ||
+					                    assoc->animId == ANIM_STD_CAR_OPEN_DOOR_RHS ||
+					                    assoc->animId == ANIM_STD_CAR_GET_IN_LHS ||
+					                    assoc->animId == ANIM_STD_CAR_GET_IN_LO_LHS ||
+					                    assoc->animId == ANIM_STD_CAR_GET_IN_RHS ||
+					                    assoc->animId == ANIM_STD_CAR_GET_IN_LO_RHS ||
+					                    assoc->animId == ANIM_STD_GETOUT_LHS ||
+					                    assoc->animId == ANIM_STD_GETOUT_LO_LHS ||
+					                    assoc->animId == ANIM_STD_GETOUT_RHS ||
+					                    assoc->animId == ANIM_STD_GETOUT_LO_RHS)){
+						delete assoc;
+					}
+					link = nextLink;
+				}
+			}
+			CAnimManager::BlendAnimation(clump, lp->m_animGroup, ANIM_STD_IDLE, 100.0f);
+			RpAnimBlendClumpUpdateAnimations(clump, 0.001f);
+		}
+		lp->GetMatrix().UpdateRW();
+		lp->UpdateRwFrame();
+	}
+	gPassengerCollisionSuspended = false;
+	gLocalPassengerAnimId = -1;
+	gLocalPassengerLastComfortFrame = 0xFFFFFFFFu;
+}
 std::unordered_map<uint8_t, SpeakerSpatialStream> gVoiceStreams;
 int32 gObjectiveRadarBlip = 0;
 Vec3 gLastObjectiveBlipPos{};
@@ -394,6 +516,10 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 	NetPlayerBodyAnimMode bodyMode = NetPlayerBodyAnimMode::NormalVrIk;
 	if(localDead){
 		bodyMode = NetPlayerBodyAnimMode::Dead;
+	}else if(gPassengerPhase == PassengerTransitionPhase::Exiting){
+		bodyMode = NetPlayerBodyAnimMode::ExitingCar;
+	}else if(gPassengerPhase == PassengerTransitionPhase::Entering){
+		bodyMode = NetPlayerBodyAnimMode::EnteringCar;
 	}else if(player->m_nPedState == PED_EXIT_CAR){
 		bodyMode = NetPlayerBodyAnimMode::ExitingCar;
 	}else if(player->m_nPedState == PED_CARJACK || player->m_nPedState == PED_DRAG_FROM_CAR){
@@ -438,6 +564,28 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 	}
 	snap.weaponAimMode = static_cast<uint8_t>(bodyMode);
 	anim_sync::CapturePrimaryPlayerBodyAnim(player, snap.bodyAnim);
+	// When driving in button drive-by mode (ANIM_STD_CAR_DRIVEBY_LEFT/RIGHT), stream that exact
+	// lean-out animation layer so remote players & Studio animate the driver leaning out the window.
+	if(player->bInVehicle && !localDead){
+		if(RpClump *clump = player->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+			CAnimBlendAssociation *dbAssoc = RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_LEFT);
+			if(dbAssoc == nil)
+				dbAssoc = RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_RIGHT);
+			if(dbAssoc != nil && dbAssoc->blendAmount > 0.05f){
+				snap.bodyAnim.animId = static_cast<uint8_t>(dbAssoc->animId);
+				const float dur = (dbAssoc->hierarchy != nil && dbAssoc->hierarchy->totalLength > 0.001f)
+					? dbAssoc->hierarchy->totalLength : 1.0f;
+				snap.bodyAnim.normTime = std::clamp(dbAssoc->currentTime / dur, 0.0f, 1.0f);
+				snap.bodyAnim.blendWeight = std::clamp(dbAssoc->blendAmount, 0.0f, 1.0f);
+				snap.bodyAnim.speed = std::clamp(dbAssoc->speed, 0.0f, 2.55f);
+				uint8_t fl = 0;
+				if(dbAssoc->flags & ASSOC_RUNNING) fl |= PED_ANIM_FLAG_RUNNING;
+				if(dbAssoc->flags & ASSOC_REPEAT) fl |= PED_ANIM_FLAG_REPEAT;
+				if(dbAssoc->flags & ASSOC_PARTIAL) fl |= PED_ANIM_FLAG_PARTIAL;
+				snap.bodyAnim.flags = fl;
+			}
+		}
+	}
 
 	const Quat invBodyQ = InverseYawQuat(yaw);
 	const CMatrix &camMat = TheCamera.GetMatrix();
@@ -579,13 +727,21 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 		// During car entry/exit/carjack, keep inVehicle = false so remote viewers render the
 		// full-body door-open + climb animation at rootPos instead of snapping into the seat early.
 		snap.inVehicle = false;
-		snap.vehicleSeat = 0;
-		CVehicle *tv = player->m_pMyVehicle;
-		if(tv == nil && player->m_pSeekTarget != nil && player->m_pSeekTarget->IsVehicle())
-			tv = static_cast<CVehicle *>(player->m_pSeekTarget);
-		snap.vehicleNetId = resolveVehNetId(tv);
-		if(snap.vehicleNetId == kInvalidEntityId && gClient && gClient->LocalVehicleId() != kInvalidEntityId)
-			snap.vehicleNetId = gClient->LocalVehicleId();
+		if(gPassengerPhase == PassengerTransitionPhase::Entering){
+			snap.vehicleSeat = gLocalPassengerSeat;
+			snap.vehicleNetId = gLocalPassengerVehId;
+		}else if(gPassengerPhase == PassengerTransitionPhase::Exiting){
+			snap.vehicleSeat = gPaxExitSeat;
+			snap.vehicleNetId = gPaxExitVehId;
+		}else{
+			snap.vehicleSeat = 0;
+			CVehicle *tv = player->m_pMyVehicle;
+			if(tv == nil && player->m_pSeekTarget != nil && player->m_pSeekTarget->IsVehicle())
+				tv = static_cast<CVehicle *>(player->m_pSeekTarget);
+			snap.vehicleNetId = resolveVehNetId(tv);
+			if(snap.vehicleNetId == kInvalidEntityId && gClient && gClient->LocalVehicleId() != kInvalidEntityId)
+				snap.vehicleNetId = gClient->LocalVehicleId();
+		}
 	}else if(gClient && gClient->LocalVehicleId() != kInvalidEntityId && gClient->LocalVehicleSeat() < 4 &&
 	         (IsLocalPlayerPassenger() || player->bInVehicle || player->m_nPedState == PED_DRIVING)){
 		snap.inVehicle = true;
@@ -684,6 +840,20 @@ void DestroyAllWorldEntities()
 	gRemoteProjectileIdToSlot.clear();
 	gNextLocalProjectileSeq = 1;
 	gReportedLocalFireStartTimes.clear();
+	RestoreLocalPassengerPhysicsState();
+	gPassengerComfort.Reset();
+	gPassengerPhase = PassengerTransitionPhase::None;
+	gWasLocalPassenger = false;
+	gLocalPassengerVehId = kInvalidEntityId;
+	gLocalPassengerSeat = 7;
+	gPaxTransStartMs = 0;
+	gPaxExitVehId = kInvalidEntityId;
+	gPaxExitSeat = 1;
+	gLocalPassengerDoorOpenUntilMs = 0;
+	gLocalPassengerDoorVehId = kInvalidEntityId;
+	gLastButtonDriveByAmmo = 0xFFFFFFFFu;
+	gLastButtonDriveByTimer = 0;
+	gLastButtonDriveBySentMs = 0;
 }
 
 void DestroyAllProxies()
@@ -879,8 +1049,19 @@ void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, boo
 		}
 		lastAnimId = static_cast<int32>(targetAnim);
 	}
-	if(activeAssoc != nil)
-		activeAssoc->speed = animSpeed;
+	if(activeAssoc != nil){
+		if(inVehicle){
+			// CAR_SIT / CAR_SIT_P / *_LO hold their upright seated pose at t=0;
+			// advancing their timeline plays lateral sway/crash/slump keyframes.
+			activeAssoc->blendAmount = 1.0f;
+			activeAssoc->blendDelta = 0.0f;
+			activeAssoc->speed = 0.0f;
+			activeAssoc->flags &= ~(ASSOC_RUNNING | ASSOC_REPEAT | ASSOC_DELETEFADEDOUT | ASSOC_FADEOUTWHENDONE);
+			activeAssoc->SetCurrentTime(0.0f);
+		}else{
+			activeAssoc->speed = animSpeed;
+		}
+	}
 	if(ped->m_movingListNode == nil)
 		RpAnimBlendClumpUpdateAnimations(clump, std::clamp(dtSec, 0.001f, 0.05f));
 }
@@ -1247,7 +1428,8 @@ CPed *SpawnSeatedVehicleDriverProxy(uint16_t modelId, const CVector &pos)
 	return ped;
 }
 
-void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32 &lastAnimId, float dtSec, bool alive)
+void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32 &lastAnimId, float dtSec, bool alive,
+                              const NetPedAnimLayer *bodyAnim = nullptr)
 {
 	if(ped == nil || veh == nil)
 		return;
@@ -1272,7 +1454,14 @@ void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32
 	ped->m_fRotationDest = vehHeading;
 	ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 	ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-	UpdatePedLocomotionAnim(ped, lastAnimId, 0.0f, alive, false, dtSec, true, seatIndex, veh->bLowVehicle, 0, !veh->bIsBus);
+	const bool replicatedDriveBy = alive && bodyAnim != nullptr && bodyAnim->Valid() &&
+		(bodyAnim->animId == static_cast<uint8_t>(ANIM_STD_CAR_DRIVEBY_LEFT) ||
+		 bodyAnim->animId == static_cast<uint8_t>(ANIM_STD_CAR_DRIVEBY_RIGHT));
+	if(replicatedDriveBy && anim_sync::ApplyReplicatedPlayerBodyAnim(ped, *bodyAnim, lastAnimId, dtSec)){
+		// Replicated driver lean-out Uzi drive-by pose.
+	}else{
+		UpdatePedLocomotionAnim(ped, lastAnimId, 0.0f, alive, false, dtSec, true, seatIndex, veh->bLowVehicle, 0, !veh->bIsBus);
+	}
 	ped->GetMatrix().UpdateRW();
 	ped->UpdateRwFrame();
 	ped->RemoveAndAdd();
@@ -2758,6 +2947,38 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			it = gBridgedHostNetToVehRef.erase(it);
 			continue;
 		}
+		if(me->ownerPlayerId == kServerWorldOwnerId && me->seatOccupants[0] == kInvalidPlayerId &&
+		   v->IsCar() && !v->IsTrain() && v->pDriver != nil){
+			const bool hasHumanPassenger =
+				me->seatOccupants[1] != kInvalidPlayerId ||
+				me->seatOccupants[2] != kInvalidPlayerId ||
+				me->seatOccupants[3] != kInvalidPlayerId;
+			if(hasHumanPassenger){
+				const ArenaBounds bounds = GetArenaBounds(gHostCoordinator->Manifest().arena);
+				if(!bounds.openWorld){
+					const CVector vp = v->GetPosition();
+					const float dx = vp.x - bounds.centerX;
+					const float dy = vp.y - bounds.centerY;
+					const float dist = std::hypot(dx, dy);
+					if(dist >= bounds.radiusMeters * 0.84f){
+						v->AutoPilot.m_vecDestinationCoors = CVector(bounds.centerX, bounds.centerY, bounds.streetZ);
+						v->AutoPilot.m_nCarMission = MISSION_GOTOCOORDS;
+						v->AutoPilot.m_nCruiseSpeed = std::max<uint8>(12, v->AutoPilot.m_nCruiseSpeed);
+						const CVector fwd = v->GetForward();
+						const float outwardDot = (dist > 1e-4f) ? ((dx * fwd.x + dy * fwd.y) / dist) : 0.0f;
+						if(dist >= bounds.radiusMeters * 0.96f && outwardDot > 0.0f){
+							v->m_vecMoveSpeed *= 0.78f;
+							v->AutoPilot.m_nCruiseSpeed = 0;
+						}
+					}else if(dist <= bounds.radiusMeters * 0.62f &&
+					         v->AutoPilot.m_nCarMission == MISSION_GOTOCOORDS){
+						v->AutoPilot.m_nCarMission = MISSION_CRUISE;
+						if(v->AutoPilot.m_nCruiseSpeed < 10)
+							v->AutoPilot.m_nCruiseSpeed = 14;
+					}
+				}
+			}
+		}
 		if(me->ownerPlayerId != kServerWorldOwnerId){
 			// A player claimed the driver seat: stop car velocity, dump AI driver safely clear of the
 			// doorway onto the street like singleplayer GTA III, then let personality decide retaliation/flee.
@@ -3393,18 +3614,37 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				const ManagedNetEntity *me = gClient->FindEntity(netId);
 				if(me != nullptr &&
 				   gClient->LocalVehicleId() != netId && gOptimisticHijackVehId != netId){
-					gOptimisticHijackVehId = netId;
-					gOptimisticHijackUntilMs = nowMs + 750u;
-					gClient->RequestVehicleSeat(netId, 0);
-					auto wIt = gWorldEntities.find(netId);
-					if(wIt != gWorldEntities.end()){
-						SetEntityKinematicMode(enterVeh, false, wIt->second.isKinematic);
-						if(me->ownerPlayerId != gClient->LocalPlayerId()){
-							enterVeh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-							enterVeh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+					// In Co-op/Team modes, if a friendly teammate is already driving this car, automatically
+					// board as a passenger (seat 1..3) instead of trying to carjack our own teammate!
+					const uint8_t curDriver = me->seatOccupants[0];
+					bool friendlyDriver = false;
+					if(curDriver != kInvalidPlayerId && curDriver != gClient->LocalPlayerId()){
+						auto rIt = gRemoteProxies.find(curDriver);
+						if(rIt != gRemoteProxies.end()){
+							friendlyDriver = ShouldAutoBoardFriendlyPassenger(
+								IsTeamGameMode(gClient->ServerManifest().mode),
+								gClient->LocalTeamId(), rIt->second.teamId, true);
 						}
-						if(wIt->second.driverPoolRef >= 0)
-							destroyProxyDriver(wIt->second);
+					}
+					if(friendlyDriver){
+						localPed->ClearObjective();
+						localPed->SetIdle();
+						gClient->RequestVehicleSeat(netId, 1);
+						PushNetPager("BOARDING TEAMMATE VEHICLE (PASSENGER)");
+					}else{
+						gOptimisticHijackVehId = netId;
+						gOptimisticHijackUntilMs = nowMs + 750u;
+						gClient->RequestVehicleSeat(netId, 0);
+						auto wIt = gWorldEntities.find(netId);
+						if(wIt != gWorldEntities.end()){
+							SetEntityKinematicMode(enterVeh, false, wIt->second.isKinematic);
+							if(me->ownerPlayerId != gClient->LocalPlayerId()){
+								enterVeh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+								enterVeh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+							}
+							if(wIt->second.driverPoolRef >= 0)
+								destroyProxyDriver(wIt->second);
+						}
 					}
 				}
 			}
@@ -3580,6 +3820,10 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					const bool recentHitscanVeh =
 						(nowMs - gLastLocalHitscanFireMs <= 180u) &&
 						(localWeapon >= WEAPONTYPE_COLT45 && localWeapon <= WEAPONTYPE_SNIPERRIFLE);
+					const bool localPaxSelfMelee =
+						IsLocalPlayerPassenger() &&
+						ent.entityId == gClient->LocalVehicleId() &&
+						(localWeapon == WEAPONTYPE_UNARMED || localWeapon == WEAPONTYPE_BASEBALLBAT);
 					if(!proxy.destroyed && proxy.lastSyncedHealth > 0.0f){
 						if(veh->GetStatus() == STATUS_WRECKED || veh->bRenderScorched || veh->m_fHealth <= 0.0f){
 							TriggerFullVehicleBlowUp(veh, localPed, nowMs);
@@ -3597,7 +3841,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							proxy.destroyed = true;
 							proxy.lastSyncedHealth = 0.0f;
 						}else if(veh->m_fHealth + 5.0f < proxy.lastSyncedHealth){
-							if(!recentHitscanVeh){
+							if(!recentHitscanVeh && !localPaxSelfMelee){
 								const uint16_t delta = static_cast<uint16_t>(
 									std::clamp(proxy.lastSyncedHealth - veh->m_fHealth, 1.0f, 2000.0f));
 								gClient->SendWorldEntityDamage(ent.entityId, delta, localWeapon);
@@ -3953,22 +4197,29 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 	if(sendAmbientTick && (!ownedCruisePeds.empty() || !ownedCruiseCars.empty()))
 		gClient->SendAmbientBatch(ownedCruisePeds, ownedCruiseCars);
 
-	// 3. Keep local VR passenger anchored smoothly to passenger seat (seat 1..3).
-	if(localPed != nil && IsLocalPlayerPassenger() && vPool){
-		auto it = gWorldEntities.find(gClient->LocalVehicleId());
-		if(it != gWorldEntities.end() && it->second.poolRef >= 0){
-			if(CVehicle *veh = vPool->GetAt(it->second.poolRef)){
-				const CVector vp = veh->GetPosition();
-				const CVector vr = veh->GetRight();
-				const CVector vf = veh->GetForward();
-				const CVector vu = veh->GetUp();
-				const auto seatPose = ComputePassengerSeatWorldPose(
-					{ vp.x, vp.y, vp.z }, { vr.x, vr.y, vr.z },
-					{ vf.x, vf.y, vf.z }, { vu.x, vu.y, vu.z },
-					gClient->LocalVehicleSeat());
-				localPed->SetPosition(CVector(seatPose.worldPos.x, seatPose.worldPos.y, seatPose.worldPos.z));
-				localPed->SetMoveSpeed(veh->GetMoveSpeed());
-			}
+	// 3. Keep local VR passenger smoothly animated through entry/seated/exit transitions
+	//    and swing doors shut cleanly after exit completes.
+	const bool isPassengerNow = (localPed != nil && IsLocalPlayerPassenger());
+	if(isPassengerNow){
+		SyncLocalPassengerSeatPose(false);
+	}else if(gWasLocalPassenger || gPassengerPhase != PassengerTransitionPhase::None){
+		RestoreLocalPassengerPhysicsState();
+		gPassengerComfort.Reset();
+		gPassengerPhase = PassengerTransitionPhase::None;
+		gWasLocalPassenger = false;
+		gLocalPassengerVehId = kInvalidEntityId;
+		gLocalPassengerSeat = 7;
+		gPaxExitVehId = kInvalidEntityId;
+	}
+	if(!isPassengerNow && gLocalPassengerDoorOpenUntilMs != 0u){
+		CVehicle *veh = FindSyncedVehicleByNetId(gLocalPassengerDoorVehId);
+		if(veh != nil && nowMs < gLocalPassengerDoorOpenUntilMs){
+			const float rem = static_cast<float>(gLocalPassengerDoorOpenUntilMs - nowMs) / 380.0f;
+			OpenVehicleDoorForSeat(veh, gLocalPassengerDoorSeat, std::clamp(rem, 0.0f, 1.0f));
+		}else{
+			if(veh != nil)
+				OpenVehicleDoorForSeat(veh, gLocalPassengerDoorSeat, 0.0f);
+			gLocalPassengerDoorOpenUntilMs = 0u;
 		}
 	}
 
@@ -4162,6 +4413,418 @@ bool IsLocalPlayerPassenger()
 	       gClient->LocalVehicleSeat() <= 3;
 }
 
+bool IsLocalPassengerTransitioning()
+{
+	return IsLocalPlayerPassenger() &&
+	       (gPassengerPhase == PassengerTransitionPhase::Entering ||
+	        gPassengerPhase == PassengerTransitionPhase::Exiting);
+}
+
+bool GetLocalPassengerVehicleAndSeat(CVehicle **outVeh, uint8_t *outSeat)
+{
+	if(!IsLocalPlayerPassenger())
+		return false;
+	CVehicle *veh = FindSyncedVehicleByNetId(gClient->LocalVehicleId());
+	if(veh == nil)
+		return false;
+	if(outVeh != nullptr)
+		*outVeh = veh;
+	if(outSeat != nullptr)
+		*outSeat = gClient->LocalVehicleSeat();
+	return true;
+}
+
+static void PlayLocalPassengerAnim(CPlayerPed *localPed, AnimationId targetAnim, float animDt, bool oneShot)
+{
+	if(localPed == nil)
+		return;
+	RpClump *clump = localPed->GetClump();
+	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
+		return;
+	if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
+		CAnimBlendLink *link = clumpData->link.next;
+		while(link != nil){
+			CAnimBlendLink *nextLink = link->next;
+			CAnimBlendAssociation *assoc = CAnimBlendAssociation::FromLink(link);
+			if(assoc != nil && assoc->animId != targetAnim){
+				if(localPed->m_pVehicleAnim == assoc)
+					localPed->m_pVehicleAnim = nil;
+				delete assoc;
+			}
+			link = nextLink;
+		}
+	}
+	CAnimBlendAssociation *active = RpAnimBlendClumpGetAssociation(clump, targetAnim);
+	if(static_cast<int32>(targetAnim) != gLocalPassengerAnimId || active == nil){
+		active = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, targetAnim, 100.0f);
+		gLocalPassengerAnimId = static_cast<int32>(targetAnim);
+	}
+	if(active != nil){
+		// Always re-pin weight/delta/flags every tick so CPlayerPed::SetRealMoveAnim()
+		// (which blends ANIM_STD_IDLE with blendDelta=-8 on full-body anims) can never
+		// fade out or delete the passenger animation.
+		active->blendAmount = 1.0f;
+		active->blendDelta = 0.0f;
+		active->flags &= ~(ASSOC_DELETEFADEDOUT | ASSOC_FADEOUTWHENDONE);
+		if(oneShot){
+			active->speed = 1.0f;
+			active->flags |= ASSOC_RUNNING;
+			active->flags &= ~ASSOC_REPEAT;
+		}else{
+			// CAR_SIT_P / CAR_SIT_P_LO hold the upright seated pose at t=0; advancing
+			// or looping their timeline plays crash/slump/lean keyframes that throw
+			// the upper body and VR camera around the cabin! Freeze cleanly at t=0.
+			active->speed = 0.0f;
+			active->flags &= ~(ASSOC_RUNNING | ASSOC_REPEAT);
+			active->SetCurrentTime(0.0f);
+		}
+	}
+	static uint32 gLastPaxAnimAdvanceFrame = 0xFFFFFFFFu;
+	const uint32 curFrame = CTimer::GetFrameCounter();
+	const float effectiveDt = (curFrame == gLastPaxAnimAdvanceFrame)
+		? 0.001f
+		: std::clamp(animDt, 0.001f, 0.05f);
+	gLastPaxAnimAdvanceFrame = curFrame;
+	RpAnimBlendClumpUpdateAnimations(clump, effectiveDt);
+}
+
+static CVector ComputeSafeDoorExitWorldPos(CVehicle *veh, uint8_t seatIndex, CPlayerPed *localPed)
+{
+	CVector seat(0.45f, 0.0f, 0.15f);
+	if(CVehicleModelInfo *mi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(veh->GetModelIndex())))
+		seat = mi->GetFrontSeatPosn();
+	float halfW = 0.90f;
+	if(CColModel *col = veh->GetColModel())
+		halfW = std::clamp(col->boundingBox.max.x, 0.72f, 1.35f);
+	const Vec3 fs{ seat.x, seat.y, seat.z };
+	const CMatrix &vm = veh->GetMatrix();
+	const float absX = std::fabs(seat.x) > 0.05f ? std::fabs(seat.x) : 0.45f;
+	const CVector seatWorld = vm * CVector((seatIndex == 0 || seatIndex == 2) ? -absX : absX,
+	                                       (seatIndex >= 2) ? (seat.y - 0.80f) : seat.y,
+	                                       seat.z + 0.04f);
+	const float feetOffset = (localPed != nil)
+		? std::max(0.95f, localPed->GetDistanceFromCentreOfMassToBaseOfModel())
+		: 1.02f;
+
+	// Try: 1) clear door-side curb offset, 2) tighter clearance, 3) opposite door.
+	const uint8_t oppSeat = (seatIndex == 1) ? 0u : ((seatIndex == 2) ? 3u : ((seatIndex == 3) ? 2u : 1u));
+	const struct Candidate { uint8_t seat; float clearance; } candidates[3] = {
+		{ seatIndex, 0.56f },
+		{ seatIndex, 0.36f },
+		{ oppSeat,   0.56f }
+	};
+
+	CEntity *savedIgnore = CWorld::pIgnoreEntity;
+	CWorld::pIgnoreEntity = veh;
+	CVector chosen = seatWorld;
+	bool found = false;
+	for(const auto &cand : candidates){
+		const Vec3 loc = ComputeDoorSideExitLocalOffset(cand.seat, halfW, &fs, cand.clearance);
+		CVector world = vm * CVector(loc.x, loc.y, loc.z);
+		CColPoint wallHit{};
+		CEntity *wallEnt = nil;
+		const bool blocked = CWorld::ProcessLineOfSight(
+			seatWorld + CVector(0.0f, 0.0f, 0.35f),
+			world + CVector(0.0f, 0.0f, 0.35f),
+			wallHit, wallEnt,
+			/*buildings=*/true, /*vehicles=*/false, /*peds=*/false,
+			/*objects=*/true, /*dummies=*/false, /*seeThrough=*/false, /*ignoreSome=*/false);
+		if(blocked)
+			continue;
+		bool groundFound = false;
+		const float gz = CWorld::FindGroundZFor3DCoord(world.x, world.y, world.z + 1.2f, &groundFound);
+		if(groundFound && std::fabs(gz - world.z) < 4.5f){
+			world.z = gz + feetOffset;
+		}else{
+			world.z = veh->GetPosition().z + 0.25f;
+		}
+		chosen = ClampToSafeWorldSectorBounds({ world.x, world.y, world.z });
+		found = true;
+		break;
+	}
+	CWorld::pIgnoreEntity = savedIgnore;
+	if(!found){
+		const Vec3 loc = ComputeDoorSideExitLocalOffset(seatIndex, halfW, &fs, 0.46f);
+		CVector world = vm * CVector(loc.x, loc.y, loc.z);
+		world.z = veh->GetPosition().z + 0.35f;
+		chosen = ClampToSafeWorldSectorBounds({ world.x, world.y, world.z });
+	}
+	return chosen;
+}
+
+static void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat)
+{
+	CPlayerPed *localPed = FindPlayerPed();
+	const uint32_t nowMs = SessionClockMs();
+	const float preservedYaw = (localPed != nil) ? localPed->m_fRotationCur : 0.0f;
+	CVector exitPos(0.0f, 0.0f, 0.0f);
+	bool haveExitPos = false;
+	if(localPed != nil && veh != nil){
+		exitPos = ComputeSafeDoorExitWorldPos(veh, seat, localPed);
+		haveExitPos = true;
+	}
+	if(gClient)
+		gClient->RequestLeaveVehicleSeat(vehId);
+	RestoreLocalPassengerPhysicsState();
+	gPassengerComfort.Reset();
+	gPassengerPhase = PassengerTransitionPhase::None;
+	gWasLocalPassenger = false;
+	gLocalPassengerVehId = kInvalidEntityId;
+	gLocalPassengerSeat = 7;
+	gPaxExitVehId = kInvalidEntityId;
+	if(veh != nil){
+		gLocalPassengerDoorVehId = vehId;
+		gLocalPassengerDoorSeat = seat;
+		gLocalPassengerDoorOpenUntilMs = nowMs + 380u;
+		OpenVehicleDoorForSeat(veh, seat, 1.0f);
+	}
+	if(localPed != nil && haveExitPos){
+		localPed->Teleport(exitPos);
+		localPed->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+		localPed->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+		localPed->m_collPoly.valid = false;
+		localPed->m_pCurrentPhysSurface = nil;
+		localPed->bIsStanding = true;
+		localPed->bWasStanding = true;
+		localPed->bIsInTheAir = false;
+		localPed->bIsLanding = false;
+		localPed->SetHeading(preservedYaw);
+		localPed->GetMatrix().UpdateRW();
+		localPed->UpdateRwFrame();
+	}
+}
+
+static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefresh)
+{
+	CPlayerPed *localPed = FindPlayerPed();
+	CVehicle *veh = nil;
+	uint8_t pSeat = 7;
+	if(localPed == nil || !GetLocalPassengerVehicleAndSeat(&veh, &pSeat) || veh == nil)
+		return;
+
+	const uint16_t pVehId = gClient->LocalVehicleId();
+	const uint32_t nowMs = SessionClockMs();
+
+	// Seat & door geometry matching PositionPedInVehicleSeat() identically.
+	CVector seat(0.45f, 0.0f, 0.15f);
+	if(CVehicleModelInfo *mi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(veh->GetModelIndex())))
+		seat = mi->GetFrontSeatPosn();
+	float halfW = 0.90f;
+	if(CColModel *col = veh->GetColModel())
+		halfW = std::clamp(col->boundingBox.max.x, 0.72f, 1.35f);
+	const Vec3 fs{ seat.x, seat.y, seat.z };
+	const float absX = std::fabs(seat.x) > 0.05f ? std::fabs(seat.x) : 0.45f;
+	float localX = (pSeat == 0 || pSeat == 2) ? -absX : absX;
+	const float localY = (pSeat >= 2) ? (seat.y - 0.80f) : seat.y;
+	const float localZ = seat.z + 0.04f;
+	if(veh->IsBoat())
+		localX = 0.0f;
+
+	const CMatrix &vm = veh->GetMatrix();
+	const CVector seatLocal(localX, localY, localZ);
+	const Vec3 threshV = ComputeDoorSideExitLocalOffset(pSeat, halfW, &fs, 0.40f);
+	const CVector doorThresholdLocal(threshV.x, threshV.y, threshV.z);
+
+	if(!gWasLocalPassenger || gLocalPassengerVehId != pVehId || gLocalPassengerSeat != pSeat){
+		const CVector rel = localPed->GetPosition() - veh->GetPosition();
+		CVector startLocal(
+			DotProduct(rel, vm.GetRight()),
+			DotProduct(rel, vm.GetForward()),
+			DotProduct(rel, vm.GetUp()));
+		const CVector deltaFromThresh = startLocal - doorThresholdLocal;
+		if(deltaFromThresh.MagnitudeSqr() > 1.8f * 1.8f)
+			startLocal = doorThresholdLocal;
+		gPaxEnterStartLocal = startLocal;
+		gPaxTransStartMs = nowMs;
+		gPassengerPhase = PassengerTransitionPhase::Entering;
+		gWasLocalPassenger = true;
+		gLocalPassengerVehId = pVehId;
+		gLocalPassengerSeat = pSeat;
+		gLocalPassengerAnimId = -1;
+		gLocalPassengerDoorVehId = pVehId;
+		gLocalPassengerDoorSeat = pSeat;
+		gLocalPassengerDoorOpenUntilMs = 0u;
+	}
+
+	// Keep the passenger grounded and out of airborne/fall states: with bUsesCollision=false,
+	// CPhysical::ProcessControl clears bIsStanding every tick, which otherwise causes
+	// CPed::ProcessControl to trigger bIsInTheAir -> PED_FALL / ANIM_STD_FALL after ~1-1.5s,
+	// collapsing the head onto the legs and shutting off Sitting Body IK.
+	localPed->bUsesCollision = false;
+	localPed->bAffectedByGravity = false;
+	localPed->bIsStanding = true;
+	localPed->bWasStanding = true;
+	localPed->bIsInTheAir = false;
+	localPed->bIsLanding = false;
+	localPed->bFallenDown = false;
+	localPed->bIsDucking = false;
+	localPed->m_collPoly.valid = false;
+	localPed->m_pCurrentPhysSurface = nil;
+	gPassengerCollisionSuspended = true;
+	if(!postPhysics && !localPed->DyingOrDead()){
+		if(VrRagdoll::Owns(localPed))
+			VrRagdoll::Release(localPed);
+		const PedState st = localPed->m_nPedState;
+		if(localPed->EnteringCar() ||
+		   st == PED_SEEK_CAR ||
+		   st == PED_OPEN_DOOR ||
+		   st == PED_ENTER_CAR ||
+		   st == PED_EXIT_CAR ||
+		   st == PED_FALL ||
+		   st == PED_GETUP ||
+		   st == PED_STAGGER ||
+		   st == PED_DIVE_AWAY ||
+		   st == PED_STEP_AWAY ||
+		   st == PED_JUMP ||
+		   st == PED_HANDS_UP ||
+		   st == PED_DRAG_FROM_CAR ||
+		   st == PED_FLEE_POS ||
+		   st == PED_FLEE_ENTITY){
+			if(localPed->EnteringCar())
+				localPed->QuitEnteringCar();
+			if(st == PED_FALL)
+				localPed->ClearFall();
+			localPed->ClearObjective();
+			localPed->SetPedState(PED_IDLE);
+			localPed->SetMoveState(PEDMOVE_STILL);
+			localPed->RestoreHeadingRate();
+		}
+	}
+
+	const bool rightSide = (pSeat == 1 || pSeat == 3);
+	const float animDt = (postPhysics || preRenderRefresh)
+		? 0.001f
+		: std::clamp(CTimer::GetTimeStepInSeconds(), 0.001f, 0.05f);
+	CVector targetWorld = vm * seatLocal;
+	AnimationId activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_SIT_P_LO : ANIM_STD_CAR_SIT_P;
+	bool oneShotAnim = false;
+
+	if(gPassengerPhase == PassengerTransitionPhase::Entering){
+		const float elapsedSec = static_cast<float>(nowMs - gPaxTransStartMs) * 0.001f;
+		const PassengerTransitionEval ev = EvaluatePassengerEnterTransition(elapsedSec);
+		OpenVehicleDoorForSeat(veh, pSeat, ev.doorOpenRatio);
+		if(ev.openingDoorPhase){
+			const float openU = std::clamp(elapsedSec / 0.24f, 0.0f, 1.0f);
+			const float s = openU * openU * (3.0f - 2.0f * openU);
+			const CVector curLocal = gPaxEnterStartLocal + (doorThresholdLocal - gPaxEnterStartLocal) * s;
+			targetWorld = vm * curLocal;
+			activeAnim = rightSide ? ANIM_STD_CAR_OPEN_DOOR_RHS : ANIM_STD_CAR_OPEN_DOOR_LHS;
+			oneShotAnim = true;
+		}else{
+			const CVector curLocal = doorThresholdLocal + (seatLocal - doorThresholdLocal) * ev.slideAlpha;
+			targetWorld = vm * curLocal;
+			if(rightSide)
+				activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_GET_IN_LO_RHS : ANIM_STD_CAR_GET_IN_RHS;
+			else
+				activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_GET_IN_LO_LHS : ANIM_STD_CAR_GET_IN_LHS;
+			oneShotAnim = true;
+		}
+		if(ev.completed){
+			gPassengerPhase = PassengerTransitionPhase::Seated;
+			gLocalPassengerAnimId = -1;
+			gLocalPassengerDoorVehId = pVehId;
+			gLocalPassengerDoorSeat = pSeat;
+			gLocalPassengerDoorOpenUntilMs = nowMs + 220u;
+			activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_SIT_P_LO : ANIM_STD_CAR_SIT_P;
+			oneShotAnim = false;
+			targetWorld = vm * seatLocal;
+		}
+	}else if(gPassengerPhase == PassengerTransitionPhase::Exiting){
+		const float elapsedSec = static_cast<float>(nowMs - gPaxTransStartMs) * 0.001f;
+		const PassengerTransitionEval ev = EvaluatePassengerExitTransition(elapsedSec);
+		OpenVehicleDoorForSeat(veh, pSeat, ev.doorOpenRatio);
+		const CVector seatWorld = vm * seatLocal;
+		const CVector exitWorld = ComputeSafeDoorExitWorldPos(veh, pSeat, localPed);
+		targetWorld = seatWorld + (exitWorld - seatWorld) * ev.slideAlpha;
+		if(rightSide)
+			activeAnim = veh->bLowVehicle ? ANIM_STD_GETOUT_LO_RHS : ANIM_STD_GETOUT_RHS;
+		else
+			activeAnim = veh->bLowVehicle ? ANIM_STD_GETOUT_LO_LHS : ANIM_STD_GETOUT_LHS;
+		oneShotAnim = true;
+		if(ev.completed){
+			FinalizePassengerExitNow(veh, gPaxExitVehId != kInvalidEntityId ? gPaxExitVehId : pVehId, pSeat);
+			return;
+		}
+	}else{
+		// Seated: finish smoothly shutting the door after entry if still closing.
+		if(gLocalPassengerDoorOpenUntilMs != 0u){
+			if(nowMs < gLocalPassengerDoorOpenUntilMs){
+				const float rem = static_cast<float>(gLocalPassengerDoorOpenUntilMs - nowMs) / 220.0f;
+				OpenVehicleDoorForSeat(veh, pSeat, std::clamp(rem, 0.0f, 1.0f));
+			}else{
+				OpenVehicleDoorForSeat(veh, pSeat, 0.0f);
+				gLocalPassengerDoorOpenUntilMs = 0u;
+			}
+		}
+	}
+
+	localPed->GetMatrix().GetRight() = vm.GetRight();
+	localPed->GetMatrix().GetForward() = vm.GetForward();
+	localPed->GetMatrix().GetUp() = vm.GetUp();
+	localPed->SetPosition(ClampToSafeWorldSectorBounds({ targetWorld.x, targetWorld.y, targetWorld.z }));
+	const float vehHeading = vm.GetForward().Heading();
+	localPed->m_fRotationCur = vehHeading;
+	localPed->m_fRotationDest = vehHeading;
+	localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+	localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+	localPed->bIsDucking = false;
+
+	if(!postPhysics){
+		PlayLocalPassengerAnim(localPed, activeAnim, animDt, oneShotAnim);
+	}
+	// Cancel any baked horizontal root-bone translation inside CAR_GET_IN / GETOUT
+	// animations so the rendered body & VR head glide strictly along our door<->seat curve
+	// with zero double-slide or snap when switching to CAR_SIT_P or IDLE.
+	if(gPassengerPhase == PassengerTransitionPhase::Entering ||
+	   gPassengerPhase == PassengerTransitionPhase::Exiting){
+		CVector waistOffLocal(0.0f, 0.0f, 0.0f);
+		if(localPed->m_pFrames[PED_MID] != nil && localPed->m_pFrames[PED_MID]->frame != nil &&
+		   localPed->GetClump() != nil){
+			RwFrame *waistFrame = RwFrameGetParent(localPed->m_pFrames[PED_MID]->frame);
+			if(waistFrame != nil && waistFrame != RpClumpGetFrame(localPed->GetClump())){
+				const RwV3d &wPos = RwFrameGetMatrix(waistFrame)->pos;
+				waistOffLocal = CVector(std::clamp(wPos.x, -1.2f, 1.2f), std::clamp(wPos.y, -1.2f, 1.2f), 0.0f);
+			}
+		}
+		if(waistOffLocal.MagnitudeSqr() > 1e-6f){
+			const CVector compensated = targetWorld - (vm.GetRight() * waistOffLocal.x + vm.GetForward() * waistOffLocal.y);
+			localPed->SetPosition(ClampToSafeWorldSectorBounds({ compensated.x, compensated.y, compensated.z }));
+		}
+	}
+	if(!postPhysics){
+		localPed->GetMatrix().UpdateRW();
+		localPed->UpdateRwFrame();
+#ifdef PED_SKIN
+		if(localPed->GetClump() != nil && IsClumpSkinned(localPed->GetClump()))
+			localPed->UpdateRpHAnim();
+#endif
+	}else if(localPed->GetClump() != nil){
+		// Post-physics runs AFTER CPed::PreRender() / VrBodyIK::Apply() has already solved
+		// the passenger's arms to the VR hands. Update ONLY the clump root translation/basis
+		// so the seated body stays locked to a moving vehicle without wiping out VrBodyIK arms!
+		if(RwFrame *clumpFrame = RpClumpGetFrame(localPed->GetClump())){
+			RwMatrix *m = RwFrameGetMatrix(clumpFrame);
+			m->right = localPed->GetRight();
+			m->up = localPed->GetForward();
+			m->at = localPed->GetUp();
+			m->pos = localPed->GetPosition();
+			RwFrameUpdateObjects(clumpFrame);
+		}
+	}
+}
+
+void SyncLocalPassengerSeatPose(bool postPhysics)
+{
+	SyncLocalPassengerSeatPoseImpl(postPhysics, false);
+}
+
+void RefreshLocalPassengerPreRenderPose(CPed *ped)
+{
+	if(ped == nil || !ped->IsPlayer() || !IsLocalPlayerPassenger())
+		return;
+	SyncLocalPassengerSeatPoseImpl(false, true);
+}
+
 bool AreLocalScriptsAuthorized()
 {
 	if(!IsActive())
@@ -4293,7 +4956,7 @@ bool SendTacticalPingAtAimOrPos()
 	return false;
 }
 
-bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide)
+bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool grabbedRear)
 {
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected || vehicle == nil)
 		return false;
@@ -4313,13 +4976,41 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide)
 			OwnershipTier::PromotedActive,
 			vehicle->m_currentColour1, vehicle->m_currentColour2,
 			vehicle->m_aExtras[0], vehicle->m_aExtras[1]);
-		return grabbedRightSide;
+		return grabbedRightSide || grabbedRear;
 	}
 
-	const uint8_t preferredSeat = PreferredSeatForDoorGrab(
-		grabbedRightSide ? VehicleDoorSide::PassengerRight : VehicleDoorSide::DriverLeft);
+	// Safety guard: if already riding as a passenger inside this vehicle, grabbing its door
+	// exits cleanly instead of re-requesting the same seat.
+	if(IsLocalPlayerPassenger() && netId == gClient->LocalVehicleId()){
+		RequestLeavePassengerSeat();
+		return true;
+	}
+
+	VehicleDoorSide doorSide = grabbedRightSide ? VehicleDoorSide::PassengerRight : VehicleDoorSide::DriverLeft;
+	if(grabbedRear)
+		doorSide = grabbedRightSide ? VehicleDoorSide::RearRight : VehicleDoorSide::RearLeft;
+	uint8_t preferredSeat = PreferredSeatForDoorGrab(doorSide);
+
+	// In Co-op / Team modes, grabbing the left door of a teammate's occupied vehicle automatically
+	// boards as a passenger instead of carjacking your teammate.
+	if(preferredSeat == 0){
+		if(const ManagedNetEntity *me = gClient->FindEntity(netId)){
+			const uint8_t curDriver = me->seatOccupants[0];
+			if(curDriver != kInvalidPlayerId && curDriver != gClient->LocalPlayerId()){
+				auto rIt = gRemoteProxies.find(curDriver);
+				if(rIt != gRemoteProxies.end() &&
+				   ShouldAutoBoardFriendlyPassenger(
+					   IsTeamGameMode(gClient->ServerManifest().mode),
+					   gClient->LocalTeamId(), rIt->second.teamId, true)){
+					preferredSeat = 1;
+				}
+			}
+		}
+	}
+
+	const bool requestPassenger = (preferredSeat >= 1);
 	gClient->RequestVehicleSeat(netId, preferredSeat);
-	if(!grabbedRightSide){
+	if(!requestPassenger){
 		// 0 ms optimistic hijack: unlock physics and hide static AI driver proxy immediately while lease transfers.
 		const uint32_t nowMs = SessionClockMs();
 		gOptimisticHijackVehId = netId;
@@ -4341,37 +5032,33 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide)
 				wIt->second.driverLastAnimId = -1;
 			}
 		}
+	}else{
+		OpenVehicleDoorForSeat(vehicle, preferredSeat, 1.0f);
 	}
-	// Intercept right-side grabs (shotgun passenger) so single-player driver entry doesn't fight it.
-	return grabbedRightSide;
+	// Intercept passenger grabs (front-right, rear-left, rear-right, or friendly-driver fallback)
+	// so single-player driver entry doesn't fight it.
+	return requestPassenger;
 }
 
 void RequestLeavePassengerSeat()
 {
 	if(!IsLocalPlayerPassenger() || !gClient)
 		return;
+	if(gPassengerPhase == PassengerTransitionPhase::Exiting)
+		return;
 	const uint16_t vehId = gClient->LocalVehicleId();
 	const uint8_t seat = gClient->LocalVehicleSeat();
-	gClient->RequestLeaveVehicleSeat(vehId);
-
-	CPlayerPed *localPed = FindPlayerPed();
-	CVehiclePool *vPool = CPools::GetVehiclePool();
-	if(localPed != nil && vPool){
-		auto it = gWorldEntities.find(vehId);
-		if(it != gWorldEntities.end() && it->second.poolRef >= 0){
-			if(CVehicle *veh = vPool->GetAt(it->second.poolRef)){
-				const CVector vp = veh->GetPosition();
-				const CVector vr = veh->GetRight();
-				const CVector vu = veh->GetUp();
-				const auto curb = ComputeCurbEjectPose(
-					{ vp.x, vp.y, vp.z }, { vr.x, vr.y, vr.z }, { vu.x, vu.y, vu.z },
-					seat, localPed->m_fRotationCur);
-				TeleportLocalPlayerToSafeStreet(
-					gSelectedArena, gClient->LocalPlayerId(),
-					&curb.worldPos, &curb.preservedYawRad);
-			}
-		}
+	CVehicle *veh = FindSyncedVehicleByNetId(vehId);
+	if(veh == nil){
+		FinalizePassengerExitNow(nil, vehId, seat);
+		return;
 	}
+	// Begin smooth animated door-open + step-out right beside the open door.
+	gPaxExitVehId = vehId;
+	gPaxExitSeat = seat;
+	gPaxTransStartMs = SessionClockMs();
+	gPassengerPhase = PassengerTransitionPhase::Exiting;
+	gLocalPassengerAnimId = -1;
 }
 
 void TriggerLanScan()
@@ -4686,14 +5373,27 @@ void Tick()
 
 	// Enforce FEM_MA soft warning & safe street-level arena boundary pullback on local player.
 	if(localPed != nil){
+		CVehicle *paxVeh = nil;
+		const bool isPax = GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr);
 		const CVector lp = (localPed->InVehicle() && localPed->m_pMyVehicle != nil)
 			? localPed->m_pMyVehicle->GetPosition()
-			: localPed->GetPosition();
+			: ((isPax && paxVeh != nil) ? paxVeh->GetPosition() : localPed->GetPosition());
 		const auto boundRes = EvaluateArenaBoundary(srvManifest.arena, { lp.x, lp.y, lp.z });
 		gBoundaryWarning = boundRes.warningActive;
 		if(!boundRes.inside && (nowMs - gLastBoundaryTeleportMs >= 1000u)){
 			gLastBoundaryTeleportMs = nowMs;
-			if(!IsLocalPlayerPassenger()){
+			if(isPax){
+				// If an AI-driven car still crosses past the arena boundary, cleanly exit at the
+				// boundary edge rather than riding out of bounds and teleporting back later.
+				const ManagedNetEntity *me = gClient->FindEntity(gClient->LocalVehicleId());
+				const bool aiDriven = (me == nullptr || me->seatOccupants[0] == kInvalidPlayerId);
+				const ArenaBounds b = GetArenaBounds(srvManifest.arena);
+				const float dist = std::hypot(lp.x - b.centerX, lp.y - b.centerY);
+				if(aiDriven && !b.openWorld && dist > b.radiusMeters + 4.0f && !IsLocalPassengerTransitioning()){
+					RequestLeavePassengerSeat();
+					PushNetPager("AI DRIVER AT ARENA EDGE - EXITING");
+				}
+			}else{
 				const ArenaBounds b = GetArenaBounds(srvManifest.arena);
 				const float dx = lp.x - b.centerX;
 				const float dy = lp.y - b.centerY;
@@ -4837,19 +5537,23 @@ void Tick()
 				? findVehicleByNetId(sampled.vehicleNetId)
 				: nil;
 			if(transitionVeh != nil && transitionVeh->IsCar()){
-				const uint8_t aid = sampled.bodyAnim.animId;
-				const bool rhsDoor =
-					aid == static_cast<uint8_t>(ANIM_STD_CAR_OPEN_DOOR_RHS) ||
-					aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_RHS) ||
-					aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_LO_RHS) ||
-					aid == static_cast<uint8_t>(ANIM_STD_GETOUT_RHS) ||
-					aid == static_cast<uint8_t>(ANIM_STD_GETOUT_LO_RHS) ||
-					aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_RHS) ||
-					aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_LO_RHS);
-				static_cast<CAutomobile *>(transitionVeh)->OpenDoor(
-					rhsDoor ? CAR_DOOR_RF : CAR_DOOR_LF,
-					rhsDoor ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT,
-					1.0f);
+				if(sampled.vehicleSeat >= 1u && sampled.vehicleSeat <= 3u){
+					OpenVehicleDoorForSeat(transitionVeh, sampled.vehicleSeat, 1.0f);
+				}else{
+					const uint8_t aid = sampled.bodyAnim.animId;
+					const bool rhsDoor =
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_OPEN_DOOR_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_LO_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_GETOUT_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_GETOUT_LO_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_RHS) ||
+						aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_LO_RHS);
+					static_cast<CAutomobile *>(transitionVeh)->OpenDoor(
+						rhsDoor ? CAR_DOOR_RF : CAR_DOOR_LF,
+						rhsDoor ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT,
+						1.0f);
+				}
 			}
 
 			NetVrRigSnapshot ikRig = sampled;
@@ -4870,7 +5574,7 @@ void Tick()
 
 			if(seatVeh != nil){
 				proxy.ped->bUsesCollision = false;
-				PositionPedInVehicleSeat(proxy.ped, seatVeh, sampled.vehicleSeat, proxy.lastAnimId, dtSec, alive);
+				PositionPedInVehicleSeat(proxy.ped, seatVeh, sampled.vehicleSeat, proxy.lastAnimId, dtSec, alive, &sampled.bodyAnim);
 				const CVector sp = proxy.ped->GetPosition();
 				ikRig.rootPos = { sp.x, sp.y, sp.z };
 				ikRig.bodyYawRad = proxy.ped->m_fRotationCur;
@@ -4907,6 +5611,34 @@ void Tick()
 				proxy.ped->GetMatrix().UpdateRW();
 				proxy.ped->UpdateRwFrame();
 				proxy.ped->RemoveAndAdd();
+			}
+
+			// Smooth remote passenger/driver door swing handoff whenever an occupant boards or exits a seat.
+			const bool nowInVeh = (seatVeh != nil);
+			const uint16_t curVehId = nowInVeh ? sampled.vehicleNetId : kInvalidEntityId;
+			if(nowInVeh && (!proxy.prevInVehicle || proxy.prevVehicleSeat != sampled.vehicleSeat)){
+				if(sampled.vehicleSeat >= 1u){
+					proxy.doorSwingVehId = curVehId;
+					proxy.doorSwingSeat = sampled.vehicleSeat;
+					proxy.doorSwingUntilMs = nowMs + 650u;
+				}
+			}else if(!nowInVeh && proxy.prevInVehicle && proxy.prevVehicleNetId != kInvalidEntityId && proxy.prevVehicleSeat >= 1u){
+				proxy.doorSwingVehId = proxy.prevVehicleNetId;
+				proxy.doorSwingSeat = proxy.prevVehicleSeat;
+				proxy.doorSwingUntilMs = nowMs + 650u;
+			}
+			proxy.prevInVehicle = nowInVeh;
+			proxy.prevVehicleSeat = nowInVeh ? sampled.vehicleSeat : 7u;
+			proxy.prevVehicleNetId = curVehId;
+			if(proxy.doorSwingUntilMs != 0u){
+				CVehicle *swingVeh = findVehicleByNetId(proxy.doorSwingVehId);
+				if(swingVeh != nil && nowMs < proxy.doorSwingUntilMs){
+					OpenVehicleDoorForSeat(swingVeh, proxy.doorSwingSeat, 1.0f);
+				}else{
+					if(swingVeh != nil)
+						OpenVehicleDoorForSeat(swingVeh, proxy.doorSwingSeat, 0.0f);
+					proxy.doorSwingUntilMs = 0u;
+				}
 			}
 
 			if(alive && !fullBodyOverride){
@@ -4991,6 +5723,52 @@ void Tick()
 	}
 	PollLocalProjectilesAndFires(nowMs);
 	ScanLocalBrokenProps(nowMs);
+
+	// Replicate native button drive-by Uzi shots (CAutomobile::DoDriveByShootings -> weapon->FireFromCar)
+	// which bypass OculusVR::BeginTrackedWeaponFire() in Default / 3rd-person driving mode.
+	if(CPlayerPed *lp = FindPlayerPed(); lp != nil && lp->InVehicle() && lp->m_pMyVehicle != nil){
+		CWeapon *activeWep = lp->GetWeapon();
+		if(activeWep != nil && activeWep->m_eWeaponType == WEAPONTYPE_UZI){
+			const uint32_t curAmmo = static_cast<uint32_t>(std::max<int32>(0, activeWep->m_nAmmoTotal));
+			const uint32_t curTimer = activeWep->m_nTimer;
+			const int btnDir = OculusVR::GetQuestVehicleButtonFireDirection(lp->m_pMyVehicle);
+			bool driveByAnimActive = false;
+			int animDir = btnDir;
+			if(RpClump *clump = lp->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+				if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_LEFT) != nil){
+					driveByAnimActive = true;
+					if(animDir < 0) animDir = 1;
+				}else if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_RIGHT) != nil){
+					driveByAnimActive = true;
+					if(animDir < 0) animDir = 2;
+				}
+			}
+			const bool shotDetected = (gLastButtonDriveByAmmo != 0xFFFFFFFFu && curAmmo < gLastButtonDriveByAmmo) ||
+			                          (btnDir >= 0 && curTimer > gLastButtonDriveByTimer && (nowMs - gLastButtonDriveBySentMs) >= 60u);
+			const bool trackedShotJustSent = (nowMs - gLastLocalHitscanFireMs) <= 50u;
+			if((btnDir >= 0 || driveByAnimActive) && shotDetected && !trackedShotJustSent){
+				gLastButtonDriveBySentMs = nowMs;
+				CVehicle *v = lp->m_pMyVehicle;
+				const CVector vp = v->GetPosition();
+				const CVector vr = v->GetRight();
+				const CVector vf = v->GetForward();
+				const CVector vu = v->GetUp();
+				const DriveByShotGeometry geom = ComputeDriveByMuzzleAndDir(
+					{ vp.x, vp.y, vp.z }, { vr.x, vr.y, vr.z },
+					{ vf.x, vf.y, vf.z }, { vu.x, vu.y, vu.z },
+					0u, animDir >= 0 ? animDir : 0);
+				OnLocalWeaponFired(1, WEAPONTYPE_UZI,
+					geom.muzzlePos.x, geom.muzzlePos.y, geom.muzzlePos.z,
+					geom.aimDir.x, geom.aimDir.y, geom.aimDir.z);
+			}
+			gLastButtonDriveByAmmo = curAmmo;
+			gLastButtonDriveByTimer = curTimer;
+		}else{
+			gLastButtonDriveByAmmo = 0xFFFFFFFFu;
+		}
+	}else{
+		gLastButtonDriveByAmmo = 0xFFFFFFFFu;
+	}
 
 	SyncWantedAndWaveState();
 	SyncPingsAndVoice(nowMs);
@@ -5079,17 +5857,38 @@ void OnLocalWeaponFired(int hand, int weaponType,
 	}else{
 		CColPoint hit{};
 		CEntity *hitEnt = nil;
+		CPlayerPed *localPlayer = FindPlayerPed();
+		CVehicle *ownVeh = (localPlayer != nil && localPlayer->InVehicle()) ? localPlayer->m_pMyVehicle : nil;
+		if(ownVeh == nil)
+			GetLocalPassengerVehicleAndSeat(&ownVeh, nullptr);
 		CEntity *savedIgnore = CWorld::pIgnoreEntity;
-		CWorld::pIgnoreEntity = FindPlayerPed();
+		// Ignore the shooter's own vehicle (driver OR passenger drive-by) so the local ray probe
+		// never collides with our own door frame / pillar instead of the target outside the window.
+		CWorld::pIgnoreEntity = (ownVeh != nil) ? static_cast<CEntity *>(ownVeh) : static_cast<CEntity *>(localPlayer);
 		if(CWorld::ProcessLineOfSight(
 			CVector(origin.x, origin.y, origin.z),
 			CVector(impactPos.x, impactPos.y, impactPos.z),
 			hit, hitEnt,
 			/*buildings=*/true, /*vehicles=*/true, /*peds=*/true,
 			/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false, /*ignoreSome=*/false)){
-			impactPos = { hit.point.x, hit.point.y, hit.point.z };
-			hasImpact = true;
-			if(hitEnt != nil && hitEnt->IsPed()){
+			if(hitEnt == localPlayer){
+				// Re-probe slightly past own body if ownVeh was ignored.
+				CWorld::pIgnoreEntity = localPlayer;
+				if(CWorld::ProcessLineOfSight(
+					CVector(hit.point.x + dir.x * 0.25f, hit.point.y + dir.y * 0.25f, hit.point.z + dir.z * 0.25f),
+					CVector(impactPos.x, impactPos.y, impactPos.z),
+					hit, hitEnt,
+					true, true, true, true, true, false, false)){
+					if(hitEnt != ownVeh){
+						impactPos = { hit.point.x, hit.point.y, hit.point.z };
+						hasImpact = true;
+					}
+				}
+			}else{
+				impactPos = { hit.point.x, hit.point.y, hit.point.z };
+				hasImpact = true;
+			}
+			if(hasImpact && hitEnt != nil && hitEnt->IsPed()){
 				hitKind = WEAPON_HIT_PED;
 				const int32 hitRef = CPools::GetPedRef(static_cast<CPed *>(hitEnt));
 				for(const auto &wkv : gWorldEntities){
@@ -5098,7 +5897,7 @@ void OnLocalWeaponFired(int hand, int weaponType,
 						break;
 					}
 				}
-			}else if(hitEnt != nil && hitEnt->IsVehicle()){
+			}else if(hasImpact && hitEnt != nil && hitEnt->IsVehicle()){
 				hitKind = WEAPON_HIT_VEHICLE;
 				const int32 hitRef = CPools::GetVehicleRef(static_cast<CVehicle *>(hitEnt));
 				if(auto vIt = gVehRefToNetId.find(hitRef); vIt != gVehRefToNetId.end())

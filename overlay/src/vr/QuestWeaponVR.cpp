@@ -1826,6 +1826,7 @@ UpdateMelee()
 		   frame-gMeleeStrike[hand].frame > 1U)
 			gMeleeStrike[hand].pending = false;
 		if(!IsGameplayAvailable() || FindPlayerVehicle() ||
+		   NetGameSession::IsLocalPlayerPassenger() ||
 		   !gPoseValid[hand] || IsSupportHand(hand) ||
 		   QuestPda::IsHeldInHand(hand)){
 			gMeleeStrike[hand].pending = false;
@@ -2152,12 +2153,21 @@ BuildScopeCentreTarget(CVector *target)
 	*target = origin+forward*150.0f;
 	CColPoint point;
 	CEntity *hitEntity = nil;
+	CVehicle *paxVeh = nil;
+	bool paxRemoved = false;
+	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil &&
+	   paxVeh->m_entryInfoList.first != nil){
+		paxVeh->Remove();
+		paxRemoved = true;
+	}
 	CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
 	CWorld::pIgnoreEntity = FindPlayerPed();
 	if(CWorld::ProcessLineOfSight(origin, *target, point, hitEntity,
 	   true, true, true, true, true, false, false))
 		*target = point.point;
 	CWorld::pIgnoreEntity = savedIgnoreEntity;
+	if(paxRemoved)
+		paxVeh->Add();
 	return true;
 }
 
@@ -2495,6 +2505,21 @@ ApplyTouchInput(CControllerState *state)
 		// Re-apply physical exterior car door pull pulse AFTER VrApplyPadBindings
 		// so pulling a car door handle on foot is not wiped before CPad reads it.
 		ApplyQuestPhysicalDoorPulseToPad(state);
+		// While seated as a multiplayer passenger, keep on-foot stick/jump/sprint/Triangle
+		// suppressed AFTER VrApplyPadBindings so B/Triangle never leaks into native single-player
+		// EnterCar (which would trap CPlayerPed in PED_OPEN_DOOR/PED_ENTER_CAR and freeze controls).
+		if(NetGameSession::IsLocalPlayerPassenger()){
+			state->LeftStickX = 0;
+			state->LeftStickY = 0;
+			state->Square = 0;
+			state->Cross = 0;
+			state->Triangle = 0;
+			if(CPlayerPed *paxPlayer = FindPlayerPed(); paxPlayer != nil){
+				const eWeaponType wt = paxPlayer->GetWeapon()->m_eWeaponType;
+				if(wt == WEAPONTYPE_UNARMED || wt == WEAPONTYPE_BASEBALLBAT)
+					state->Circle = 0;
+			}
+		}
 	}
 	if(weaponCycleLeft || weaponCycleRight){
 		state->RightStickX = 0;
@@ -2587,12 +2612,21 @@ GetTrackedScopeReticlePos(float *screenX, float *screenY, float *worldTarget)
 	CVector targetPoint = source + direction * CWeaponInfo::GetWeaponInfo((eWeaponType)gScopeWeaponType)->m_fRange;
 	CColPoint point;
 	CEntity *hitEntity = nil;
+	CVehicle *paxVeh = nil;
+	bool paxRemoved = false;
+	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil &&
+	   paxVeh->m_entryInfoList.first != nil){
+		paxVeh->Remove();
+		paxRemoved = true;
+	}
 	CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
 	CWorld::pIgnoreEntity = FindPlayerPed();
 	if(CWorld::ProcessLineOfSight(source, targetPoint, point, hitEntity,
 	   true, true, true, true, true, true, false))
 		targetPoint = point.point;
 	CWorld::pIgnoreEntity = savedIgnoreEntity;
+	if(paxRemoved)
+		paxVeh->Add();
 	if(worldTarget){
 		worldTarget[0] = targetPoint.x;
 		worldTarget[1] = targetPoint.y;
@@ -3162,12 +3196,21 @@ GetTrackedThrowableLaunch(int hand, int weaponType, CVector *source,
 			reach *= 1.0f/requestedDistance;
 			CColPoint point;
 			CEntity *hitEntity = nil;
+			CVehicle *paxVeh = nil;
+			bool paxRemoved = false;
+			if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil &&
+			   paxVeh->m_entryInfoList.first != nil){
+				paxVeh->Remove();
+				paxRemoved = true;
+			}
 			CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
 			CWorld::pIgnoreEntity = FindPlayerPed();
 			const bool hit = CWorld::ProcessLineOfSight(anchor, *source,
 				point, hitEntity, true, true, true, true, true, false,
 				false);
 			CWorld::pIgnoreEntity = savedIgnoreEntity;
+			if(paxRemoved)
+				paxVeh->Add();
 			if(hit){
 				const float safeDistance = Max(0.0f,
 					(point.point-anchor).Magnitude()-0.08f);
@@ -3192,10 +3235,33 @@ bool IsTrackedThrowablePreviewActive(int hand)
 		gThrowablePreview[hand] && gTriggerPressed[hand];
 }
 
+static int32 gFireIgnorePaxVehRef = -1;
+static bool gFireIgnorePaxRemoved = false;
+static bool gFireIgnorePaxBulletProof = false;
+static bool gFireIgnorePaxCanBeDamaged = true;
+
+static void
+RestorePassengerFireVehicleCollision()
+{
+	if(gFireIgnorePaxVehRef < 0)
+		return;
+	if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+		if(CVehicle *veh = vPool->GetAt(gFireIgnorePaxVehRef)){
+			veh->bBulletProof = gFireIgnorePaxBulletProof;
+			veh->bCanBeDamaged = gFireIgnorePaxCanBeDamaged;
+			if(gFireIgnorePaxRemoved && veh->m_entryInfoList.first == nil)
+				veh->Add();
+		}
+	}
+	gFireIgnorePaxVehRef = -1;
+	gFireIgnorePaxRemoved = false;
+}
+
 void
 BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 	const CVector &direction)
 {
+	RestorePassengerFireVehicleCollision();
 	gActiveFire = true;
 	gActiveFireHand = hand;
 	// Differentiated weapon-class recoil envelope (light pistol/SMG vs rifle vs shotgun/sniper/launcher),
@@ -3237,11 +3303,29 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 		hand, weaponType,
 		source.x, source.y, source.z,
 		direction.x, direction.y, direction.z);
+
+	// Temporarily unlink the passenger's own vehicle from CSector collision lists and mark it
+	// immune for the synchronous duration of trackedWeapon.Fire(...) so hitscan, shotgun pellets,
+	// sniper, flamethrower, RPG muzzle-clear checks, and melee swings pass cleanly out of the car
+	// without colliding with or exploding the vehicle from within.
+	CVehicle *paxVeh = nil;
+	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil){
+		gFireIgnorePaxVehRef = CPools::GetVehicleRef(paxVeh);
+		gFireIgnorePaxBulletProof = paxVeh->bBulletProof;
+		gFireIgnorePaxCanBeDamaged = paxVeh->bCanBeDamaged;
+		paxVeh->bBulletProof = true;
+		paxVeh->bCanBeDamaged = false;
+		if(paxVeh->m_entryInfoList.first != nil){
+			paxVeh->Remove();
+			gFireIgnorePaxRemoved = true;
+		}
+	}
 }
 
 void
 EndTrackedWeaponFire()
 {
+	RestorePassengerFireVehicleCollision();
 	gActiveFire = false;
 	gActiveFireHand = -1;
 	gActiveFireWeaponType = -1;
@@ -3863,7 +3947,8 @@ bool ConsumePhysicalMeleeStrike(int hand, int *slot, int *weaponType,
 	   !sweepStart || !sweepEnd || !gMeleeStrike[hand].pending)
 		return false;
 	MeleeStrike &strike = gMeleeStrike[hand];
-	if(CTimer::GetFrameCounter()-strike.frame > 1U){
+	if(NetGameSession::IsLocalPlayerPassenger() ||
+	   CTimer::GetFrameCounter()-strike.frame > 1U){
 		strike.pending = false;
 		return false;
 	}

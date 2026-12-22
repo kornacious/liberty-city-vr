@@ -240,6 +240,12 @@ struct StudioAvatarProxy {
 	int32 equippedWeaponType = WEAPONTYPE_UNARMED;
 	int32 equippedLeftWeaponType = WEAPONTYPE_UNARMED;
 	RpAtomic *leftWeaponAtomic = nil;
+	bool prevInVehicle = false;
+	uint8_t prevVehicleSeat = 7;
+	uint16_t prevVehicleNetId = kInvalidEntityId;
+	uint32_t doorSwingUntilMs = 0;
+	uint16_t doorSwingVehId = kInvalidEntityId;
+	uint8_t doorSwingSeat = 0;
 };
 
 struct StudioEntityProxy {
@@ -551,8 +557,19 @@ static void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpe
 		}
 		lastAnimId = static_cast<int32>(targetAnim);
 	}
-	if(activeAssoc != nil)
-		activeAssoc->speed = animSpeed;
+	if(activeAssoc != nil){
+		if(inVehicle){
+			// CAR_SIT / CAR_SIT_P / *_LO hold their upright seated pose at t=0;
+			// advancing their timeline plays lateral sway/crash/slump keyframes.
+			activeAssoc->blendAmount = 1.0f;
+			activeAssoc->blendDelta = 0.0f;
+			activeAssoc->speed = 0.0f;
+			activeAssoc->flags &= ~(ASSOC_RUNNING | ASSOC_REPEAT | ASSOC_DELETEFADEDOUT | ASSOC_FADEOUTWHENDONE);
+			activeAssoc->SetCurrentTime(0.0f);
+		}else{
+			activeAssoc->speed = animSpeed;
+		}
+	}
 	if(ped->m_movingListNode == nil)
 		RpAnimBlendClumpUpdateAnimations(clump, std::clamp(dtSec, 0.001f, 0.05f));
 }
@@ -930,7 +947,31 @@ static CPed *SpawnSeatedVehicleDriverProxy(uint16_t modelId, const CVector &pos)
 	return ped;
 }
 
-static void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32 &lastAnimId, float dtSec, bool alive)
+static void OpenStudioVehicleDoorForSeat(CVehicle *veh, uint8_t seatIndex, float openRatio)
+{
+	if(veh == nil || !veh->IsCar())
+		return;
+	CAutomobile *car = static_cast<CAutomobile *>(veh);
+	int32 node = CAR_DOOR_LF;
+	eDoors door = DOOR_FRONT_LEFT;
+	switch(DoorSideForSeat(seatIndex)){
+	case VehicleDoorSide::DriverLeft:     node = CAR_DOOR_LF; door = DOOR_FRONT_LEFT;  break;
+	case VehicleDoorSide::PassengerRight: node = CAR_DOOR_RF; door = DOOR_FRONT_RIGHT; break;
+	case VehicleDoorSide::RearLeft:
+		if(car->m_aCarNodes[CAR_DOOR_LR] != nil){ node = CAR_DOOR_LR; door = DOOR_REAR_LEFT; }
+		else{ node = CAR_DOOR_LF; door = DOOR_FRONT_LEFT; }
+		break;
+	case VehicleDoorSide::RearRight:
+		if(car->m_aCarNodes[CAR_DOOR_RR] != nil){ node = CAR_DOOR_RR; door = DOOR_REAR_RIGHT; }
+		else{ node = CAR_DOOR_RF; door = DOOR_FRONT_RIGHT; }
+		break;
+	}
+	if(car->m_aCarNodes[node] != nil)
+		car->OpenDoor(node, door, openRatio);
+}
+
+static void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32 &lastAnimId, float dtSec, bool alive,
+                                     const NetPedAnimLayer *bodyAnim = nullptr)
 {
 	if(ped == nil || veh == nil)
 		return;
@@ -955,7 +996,14 @@ static void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex
 	ped->m_fRotationDest = vehHeading;
 	ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 	ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-	UpdatePedLocomotionAnim(ped, lastAnimId, 0.0f, alive, false, dtSec, true, seatIndex, veh->bLowVehicle, 0, !veh->bIsBus);
+	const bool replicatedDriveBy = alive && bodyAnim != nullptr && bodyAnim->Valid() &&
+		(bodyAnim->animId == static_cast<uint8_t>(ANIM_STD_CAR_DRIVEBY_LEFT) ||
+		 bodyAnim->animId == static_cast<uint8_t>(ANIM_STD_CAR_DRIVEBY_RIGHT));
+	if(replicatedDriveBy && anim_sync::ApplyReplicatedPlayerBodyAnim(ped, *bodyAnim, lastAnimId, dtSec)){
+		// Replicated driver lean-out Uzi drive-by pose.
+	}else{
+		UpdatePedLocomotionAnim(ped, lastAnimId, 0.0f, alive, false, dtSec, true, seatIndex, veh->bLowVehicle, 0, !veh->bIsBus);
+	}
 	ped->GetMatrix().UpdateRW();
 	ped->UpdateRwFrame();
 	ped->RemoveAndAdd();
@@ -2210,6 +2258,38 @@ struct StudioState {
 					}
 					it = bridgedNetToVehRef.erase(it);
 					continue;
+				}
+			}
+			if(me->ownerPlayerId == kServerWorldOwnerId && me->seatOccupants[0] == kInvalidPlayerId &&
+			   v->IsCar() && !v->IsTrain() && v->pDriver != nil){
+				const bool hasHumanPassenger =
+					me->seatOccupants[1] != kInvalidPlayerId ||
+					me->seatOccupants[2] != kInvalidPlayerId ||
+					me->seatOccupants[3] != kInvalidPlayerId;
+				if(hasHumanPassenger){
+					const ArenaBounds bounds = GetArenaBounds(server->Manifest().arena);
+					if(!bounds.openWorld){
+						const CVector vp = v->GetPosition();
+						const float dx = vp.x - bounds.centerX;
+						const float dy = vp.y - bounds.centerY;
+						const float dist = std::hypot(dx, dy);
+						if(dist >= bounds.radiusMeters * 0.84f){
+							v->AutoPilot.m_vecDestinationCoors = CVector(bounds.centerX, bounds.centerY, bounds.streetZ);
+							v->AutoPilot.m_nCarMission = MISSION_GOTOCOORDS;
+							v->AutoPilot.m_nCruiseSpeed = std::max<uint8>(12, v->AutoPilot.m_nCruiseSpeed);
+							const CVector fwd = v->GetForward();
+							const float outwardDot = (dist > 1e-4f) ? ((dx * fwd.x + dy * fwd.y) / dist) : 0.0f;
+							if(dist >= bounds.radiusMeters * 0.96f && outwardDot > 0.0f){
+								v->m_vecMoveSpeed *= 0.78f;
+								v->AutoPilot.m_nCruiseSpeed = 0;
+							}
+						}else if(dist <= bounds.radiusMeters * 0.62f &&
+						         v->AutoPilot.m_nCarMission == MISSION_GOTOCOORDS){
+							v->AutoPilot.m_nCarMission = MISSION_CRUISE;
+							if(v->AutoPilot.m_nCruiseSpeed < 10)
+								v->AutoPilot.m_nCruiseSpeed = 14;
+						}
+					}
 				}
 			}
 			if(me->ownerPlayerId != kServerWorldOwnerId){
@@ -3581,19 +3661,23 @@ struct StudioState {
 					? findVehicleByNetId(rig.vehicleNetId)
 					: nil;
 				if(transitionVeh != nil && transitionVeh->IsCar()){
-					const uint8_t aid = rig.bodyAnim.animId;
-					const bool rhsDoor =
-						aid == static_cast<uint8_t>(ANIM_STD_CAR_OPEN_DOOR_RHS) ||
-						aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_RHS) ||
-						aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_LO_RHS) ||
-						aid == static_cast<uint8_t>(ANIM_STD_GETOUT_RHS) ||
-						aid == static_cast<uint8_t>(ANIM_STD_GETOUT_LO_RHS) ||
-						aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_RHS) ||
-						aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_LO_RHS);
-					static_cast<CAutomobile *>(transitionVeh)->OpenDoor(
-						rhsDoor ? CAR_DOOR_RF : CAR_DOOR_LF,
-						rhsDoor ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT,
-						1.0f);
+					if(rig.vehicleSeat >= 1u && rig.vehicleSeat <= 3u){
+						OpenStudioVehicleDoorForSeat(transitionVeh, rig.vehicleSeat, 1.0f);
+					}else{
+						const uint8_t aid = rig.bodyAnim.animId;
+						const bool rhsDoor =
+							aid == static_cast<uint8_t>(ANIM_STD_CAR_OPEN_DOOR_RHS) ||
+							aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_RHS) ||
+							aid == static_cast<uint8_t>(ANIM_STD_CAR_GET_IN_LO_RHS) ||
+							aid == static_cast<uint8_t>(ANIM_STD_GETOUT_RHS) ||
+							aid == static_cast<uint8_t>(ANIM_STD_GETOUT_LO_RHS) ||
+							aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_RHS) ||
+							aid == static_cast<uint8_t>(ANIM_STD_CAR_PULL_OUT_PED_LO_RHS);
+						static_cast<CAutomobile *>(transitionVeh)->OpenDoor(
+							rhsDoor ? CAR_DOOR_RF : CAR_DOOR_LF,
+							rhsDoor ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT,
+							1.0f);
+					}
 				}
 
 				CVehicle *seatVeh = (rig.inVehicle && !carTransition) ? findVehicleByNetId(rig.vehicleNetId) : nil;
@@ -3619,7 +3703,7 @@ struct StudioState {
 						proxy.ped->RemoveFromMovingList();
 						proxy.ped->SetIsStatic(true);
 					}
-					PositionPedInVehicleSeat(proxy.ped, seatVeh, rig.vehicleSeat, proxy.lastAnimId, dtSec, alive);
+					PositionPedInVehicleSeat(proxy.ped, seatVeh, rig.vehicleSeat, proxy.lastAnimId, dtSec, alive, &rig.bodyAnim);
 					const CVector sp = proxy.ped->GetPosition();
 					ikRig.rootPos = { sp.x, sp.y, sp.z };
 					ikRig.bodyYawRad = proxy.ped->m_fRotationCur;
@@ -3661,6 +3745,32 @@ struct StudioState {
 					proxy.ped->GetMatrix().UpdateRW();
 					proxy.ped->UpdateRwFrame();
 					proxy.ped->RemoveAndAdd();
+				}
+				const bool nowInVeh = (seatVeh != nil);
+				const uint16_t curVehId = nowInVeh ? rig.vehicleNetId : kInvalidEntityId;
+				if(nowInVeh && (!proxy.prevInVehicle || proxy.prevVehicleSeat != rig.vehicleSeat)){
+					if(rig.vehicleSeat >= 1u){
+						proxy.doorSwingVehId = curVehId;
+						proxy.doorSwingSeat = rig.vehicleSeat;
+						proxy.doorSwingUntilMs = renderServerMs + 650u;
+					}
+				}else if(!nowInVeh && proxy.prevInVehicle && proxy.prevVehicleNetId != kInvalidEntityId && proxy.prevVehicleSeat >= 1u){
+					proxy.doorSwingVehId = proxy.prevVehicleNetId;
+					proxy.doorSwingSeat = proxy.prevVehicleSeat;
+					proxy.doorSwingUntilMs = renderServerMs + 650u;
+				}
+				proxy.prevInVehicle = nowInVeh;
+				proxy.prevVehicleSeat = nowInVeh ? rig.vehicleSeat : 7u;
+				proxy.prevVehicleNetId = curVehId;
+				if(proxy.doorSwingUntilMs != 0u){
+					CVehicle *swingVeh = findVehicleByNetId(proxy.doorSwingVehId);
+					if(swingVeh != nil && renderServerMs < proxy.doorSwingUntilMs){
+						OpenStudioVehicleDoorForSeat(swingVeh, proxy.doorSwingSeat, 1.0f);
+					}else{
+						if(swingVeh != nil)
+							OpenStudioVehicleDoorForSeat(swingVeh, proxy.doorSwingSeat, 0.0f);
+						proxy.doorSwingUntilMs = 0u;
+					}
 				}
 				if(alive && !fullBodyOverride)
 					VrBodyIK::RegisterRemoteRig(proxy.ped, VrRemoteBodyIK::BuildRemoteVrRigInput(ikRig));

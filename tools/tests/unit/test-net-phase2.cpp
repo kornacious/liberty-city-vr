@@ -591,6 +591,96 @@ void TestProjectileAndFlamethrowerLoopback()
 	std::printf("  Grenade bounce/detonate, Molotov fires, RPG blast & Flamethrower cone loopback PASS\n");
 }
 
+void TestMultiSeatDriverAndPassengerDriveBySync()
+{
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 0, 0, 0xD001u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::RedLight;
+	cfg.manifest.maxPlayers = 8;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0xD002u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	std::vector<std::unique_ptr<NetClientSession>> clients;
+	for(int i = 0; i < 2; ++i){
+		auto c = std::make_unique<NetClientSession>(
+			cfg.manifest, "Crew" + std::to_string(i), std::make_unique<LoopbackSimTransport>(hub),
+			0xD100u + static_cast<uint64_t>(i));
+		assert(c->Connect("127.0.0.1", server.BoundPort()));
+		clients.push_back(std::move(c));
+	}
+
+	uint32_t nowMs = 0;
+	StepAll(nowMs, 33, 18, server, clients);
+
+	// Spawn a 4-seat sedan + 2 ambient peds on the left & right sidewalks.
+	const uint16_t carId = server.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 100u, { 900.0f, -410.0f, 15.0f });
+	const uint16_t leftPedId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 31u, { 892.0f, -410.0f, 15.0f });
+	const uint16_t rightPedId = server.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 32u, { 908.0f, -410.0f, 15.0f });
+	StepAll(nowMs, 33, 8, server, clients);
+
+	// P0 claims driver seat (0); P1 claims shotgun passenger seat (1).
+	assert(clients[0]->RequestVehicleSeat(carId, 0));
+	assert(clients[1]->RequestVehicleSeat(carId, 1));
+	StepAll(nowMs, 33, 8, server, clients);
+	assert(clients[0]->LocalVehicleId() == carId && clients[0]->LocalVehicleSeat() == 0);
+	assert(clients[1]->LocalVehicleId() == carId && clients[1]->LocalVehicleSeat() == 1);
+
+	// Both players report inVehicle = true on their VR rigs so server rewind ignores carId for BOTH!
+	NetVrRigSnapshot drvRig{}, paxRig{};
+	drvRig.rootPos = { 899.5f, -410.0f, 15.3f };
+	drvRig.inVehicle = true; drvRig.vehicleNetId = carId; drvRig.vehicleSeat = 0;
+	paxRig.rootPos = { 900.5f, -410.0f, 15.3f };
+	paxRig.inVehicle = true; paxRig.vehicleNetId = carId; paxRig.vehicleSeat = 1;
+	assert(clients[0]->SendVrRigSnapshot(drvRig));
+	assert(clients[1]->SendVrRigSnapshot(paxRig));
+	StepAll(nowMs, 33, 6, server, clients);
+
+	// Driver fires Uzi left window at leftPedId; Passenger fires Uzi right window at rightPedId.
+	const DriveByShotGeometry drvShot = ComputeDriveByMuzzleAndDir(
+		{ 900.0f, -410.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, 0u, 1);
+	const DriveByShotGeometry paxShot = ComputeDriveByMuzzleAndDir(
+		{ 900.0f, -410.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, 1u, 2);
+	assert(clients[0]->SendWeaponFire(3u, 1u, drvShot.muzzlePos, drvShot.aimDir, { 892.0f, -410.0f, 15.3f }, false, nowMs));
+	assert(clients[1]->SendWeaponFire(3u, 1u, paxShot.muzzlePos, paxShot.aimDir, { 908.0f, -410.0f, 15.3f }, false, nowMs));
+	StepAll(nowMs, 33, 6, server, clients);
+
+	// Both peers must receive each other's drive-by WeaponFireEvent, both peds took damage, and carId is UNHARMED!
+	WeaponFireNotification fromPax{}, fromDrv{};
+	assert(clients[0]->PopWeaponFireEvent(fromPax) && fromPax.shooterPlayerId == clients[1]->LocalPlayerId() && fromPax.weaponType == 3u);
+	assert(clients[1]->PopWeaponFireEvent(fromDrv) && fromDrv.shooterPlayerId == clients[0]->LocalPlayerId() && fromDrv.weaponType == 3u);
+	const ManagedNetEntity *carEnt = server.Ownership().Find(carId);
+	const ManagedNetEntity *lPed = server.Ownership().Find(leftPedId);
+	const ManagedNetEntity *rPed = server.Ownership().Find(rightPedId);
+	assert(carEnt != nullptr && carEnt->health == 1000u);
+	assert(lPed != nullptr && lPed->health < 100u);
+	assert(rPed != nullptr && rPed->health < 100u);
+
+	// Passenger leaves seat 1: local seat clears immediately (0 ms client-side exit, no snap-back),
+	// then passenger boards rear-right seat (3) and leaves cleanly as well.
+	assert(clients[1]->RequestLeaveVehicleSeat(carId));
+	assert(clients[1]->LocalVehicleId() == kInvalidEntityId && clients[1]->LocalVehicleSeat() == 7u);
+	StepAll(nowMs, 33, 8, server, clients);
+	assert(clients[1]->LocalVehicleId() == kInvalidEntityId && clients[1]->LocalVehicleSeat() == 7u);
+	assert(server.Ownership().Find(carId)->seatOccupants[1] == kInvalidPlayerId);
+
+	assert(clients[1]->RequestVehicleSeat(carId, 3));
+	StepAll(nowMs, 33, 8, server, clients);
+	assert(clients[1]->LocalVehicleId() == carId && clients[1]->LocalVehicleSeat() == 3u);
+	assert(clients[1]->RequestLeaveVehicleSeat(carId));
+	assert(clients[1]->LocalVehicleId() == kInvalidEntityId && clients[1]->LocalVehicleSeat() == 7u);
+	StepAll(nowMs, 33, 8, server, clients);
+	assert(server.Ownership().Find(carId)->seatOccupants[3] == kInvalidPlayerId);
+
+	for(auto &c : clients) c->Disconnect();
+	server.Stop();
+	std::printf("  multi-seat driver + passenger simultaneous Uzi drive-by sync PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -601,6 +691,7 @@ int main()
 	TestWaveSurvivalProgressionAndTrafficQuotaCaps();
 	TestMaxWantedStarCapEnforcement();
 	TestProjectileAndFlamethrowerLoopback();
+	TestMultiSeatDriverAndPassengerDriveBySync();
 	std::printf("test-net-phase2 PASS\n");
 	return 0;
 }

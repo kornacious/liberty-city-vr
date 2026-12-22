@@ -50,6 +50,15 @@ static bool IsQuestVehicleThirdPerson(){return thirdPerson;}
 static bool gCarWindowsVisible=true;
 static int saved=-1;
 static void SaveSetting(const char *key,int value){assert(!strcmp(key,"ImmersiveCarWindowsVisible"));saved=value;}
+static CVehicle *mpPassengerCar=nil;
+namespace NetGameSession {
+bool GetLocalPassengerVehicleAndSeat(CVehicle **outVeh, unsigned char *outSeat=nullptr){
+ if(!mpPassengerCar) return false;
+ if(outVeh) *outVeh=mpPassengerCar;
+ if(outSeat) *outSeat=1;
+ return true;
+}
+}
 static int gVrVehicleSubpage=0,kind=0;
 static bool seat=true,defaultSeat=false;
 namespace OculusVR {
@@ -113,7 +122,10 @@ int main(){
  player.dead=true; assert(!ShouldHideQuestCarWindows(&car)); player.dead=false;
  car.pDriver=nullptr; assert(!ShouldHideQuestCarWindows(&car)); car.pDriver=&player;
  car.car=false; assert(!ShouldHideQuestCarWindows(&car)); car.car=true;
- active=nullptr; assert(!ShouldHideQuestCarWindows(&car)); active=&car;
+ active=nullptr; assert(!ShouldHideQuestCarWindows(&car));
+ mpPassengerCar=&car; assert(ShouldHideQuestCarWindows(&car)); assert(!ShouldHideQuestCarWindows(&other));
+ thirdPerson=true; assert(!ShouldHideQuestCarWindows(&car)); thirdPerson=false;
+ mpPassengerCar=nullptr; active=&car;
  ToggleQuestCarWindowsVisible(); assert(saved==1 && !ShouldHideQuestCarWindows(&car));
  // Every kind, mode, view and seat context must fit on both pages.
  int contexts=0,maxRows=0;

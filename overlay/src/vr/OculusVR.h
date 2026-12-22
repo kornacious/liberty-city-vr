@@ -259,6 +259,7 @@ struct QuestCabinVisuals
 	bool interiorDoorVisible;
 	bool interiorDoorNear;
 	bool interiorDoorArmed;
+	bool interiorDoorRightSide;
 	float interiorDoorPull;
 	CVector interiorDoorPos;
 	CVector intDoorRight;
@@ -268,6 +269,7 @@ struct QuestCabinVisuals
 	bool exteriorDoorNear;
 	bool exteriorDoorArmed;
 	bool exteriorDoorRightSide;
+	bool exteriorDoorRear;
 	float exteriorDoorPull;
 	CVector exteriorDoorPos;
 	CVector extRight;

@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+class CPed;
 class CVehicle;
 
 namespace NetGameSession {
@@ -56,6 +57,10 @@ struct UiSnapshot {
 bool IsActive();
 SessionRole Role();
 bool IsLocalPlayerPassenger();
+bool IsLocalPassengerTransitioning();
+bool GetLocalPassengerVehicleAndSeat(CVehicle **outVeh, uint8_t *outSeat = nullptr);
+void SyncLocalPassengerSeatPose(bool postPhysics);
+void RefreshLocalPassengerPreRenderPose(CPed *ped);
 bool AreLocalScriptsAuthorized();
 bool AreCheatsAllowed();
 std::string GetObjectiveSummary();
@@ -91,7 +96,7 @@ bool SendTacticalPingAtAimOrPos();
 bool SendTacticalPingAt(float x, float y, float z, uint8_t pingKind = 0);
 
 // Multi-seat VR DoorGrabGesture & passenger exit hooks (called from QuestDrivingVR).
-bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide);
+bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool grabbedRear = false);
 void RequestLeavePassengerSeat();
 
 void TriggerLanScan();

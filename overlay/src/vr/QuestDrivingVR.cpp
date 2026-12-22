@@ -230,10 +230,14 @@ struct CabinVisualSyncCache {
 	CVector handbrakeLocal{ 0.0f, 0.0f, 0.0f };
 	CVector sirenLocal{ 0.0f, 0.0f, 0.0f };
 	CVector intDoorUserOffset{ 0.0f, 0.0f, 0.0f };
+	bool intDoorRightSide = false;
+	bool intDoorRear = false;
 	int extVehicleRef = -1;
+	bool extDoorRear = false;
 };
 static CabinVisualSyncCache gCabinSyncCache{};
 static uint32 gCabinCapturedMask = 0;
+static bool gPassengerTriangleWasDown = false;
 
 static bool gVrRadioChangeJustPressed;
 
@@ -1117,13 +1121,21 @@ FindIntactDoorAtomicCb(RpAtomic *atomic, void *data)
 static bool
 ComputeCarDoorHandleWorld(CVehicle *veh, bool rightSide, bool interior,
                           CVector *outPos, CVector *outRight,
-                          CVector *outFwd, CVector *outUp)
+                          CVector *outFwd, CVector *outUp,
+                          bool rearDoor = false)
 {
 	if(!veh || !veh->IsCar() || !outPos)
 		return false;
 	CAutomobile *car = static_cast<CAutomobile *>(veh);
+	const int nodeIdx = rearDoor
+		? (rightSide ? CAR_DOOR_RR : CAR_DOOR_LR)
+		: (rightSide ? CAR_DOOR_RF : CAR_DOOR_LF);
+	if(rearDoor && veh->m_nNumMaxPassengers < 3 && car->m_aCarNodes[nodeIdx] == nil)
+		return false;
 	const bool noDoors = car->pHandling && (car->pHandling->Flags & HANDLING_NO_DOORS) != 0;
-	const eDoors doorId = rightSide ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT;
+	const eDoors doorId = rearDoor
+		? (rightSide ? DOOR_REAR_RIGHT : DOOR_REAR_LEFT)
+		: (rightSide ? DOOR_FRONT_RIGHT : DOOR_FRONT_LEFT);
 	const bool doorMissing = car->Damage.GetDoorStatus(doorId) == DOOR_STATUS_MISSING;
 	if(interior && (noDoors || doorMissing))
 		return false;
@@ -1134,11 +1146,12 @@ ComputeCarDoorHandleWorld(CVehicle *veh, bool rightSide, bool interior,
 	const CVector vUp = veh->GetUp();
 
 	if(!noDoors && !doorMissing && veh->GetClump()){
-		const int nodeIdx = rightSide ? CAR_DOOR_RF : CAR_DOOR_LF;
 		RwFrame *doorFrame = car->m_aCarNodes[nodeIdx];
 		DoorAtomicFindCtx ctx{};
 		ctx.wantFrame = doorFrame;
-		ctx.wantName = rightSide ? "door_rf_dummy" : "door_lf_dummy";
+		ctx.wantName = rearDoor
+			? (rightSide ? "door_rr_dummy" : "door_lr_dummy")
+			: (rightSide ? "door_rf_dummy" : "door_lf_dummy");
 		RpClumpForAllAtomics(veh->GetClump(), FindIntactDoorAtomicCb, &ctx);
 		if(ctx.found){
 			RwFrame *actualFrame = RpAtomicGetFrame(ctx.found);
@@ -1243,8 +1256,9 @@ ComputeCarDoorHandleWorld(CVehicle *veh, bool rightSide, bool interior,
 	if(CVehicleModelInfo *mi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(veh->GetModelIndex())))
 		seat = mi->GetFrontSeatPosn();
 	const float sideSign = rightSide ? 1.0f : -1.0f;
+	const float rearYShift = rearDoor ? -0.80f : 0.0f;
 	const float xOff = interior ? (sideSign * (halfWidth - 0.10f)) : (sideSign * (halfWidth + 0.015f));
-	const float yOff = interior ? (seat.y + 0.16f) : (seat.y + 0.04f);
+	const float yOff = (interior ? (seat.y + 0.16f) : (seat.y + 0.04f)) + rearYShift;
 	const float zOff = clamp(seat.z + 0.24f, 0.18f, boxMaxZ - 0.18f);
 	*outPos = vPos + vRight * xOff + vFwd * yOff + vUp * zOff;
 	if(outRight) *outRight = vRight;
@@ -1767,7 +1781,10 @@ UpdateImmersiveCarInput(const float *grips, uint32 blockedHands)
 				DotProduct(intDoorR, cUp)
 			};
 			const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorLocalAnchor, doorOutLocal, hsLocal, nowMs, true);
+			gCabinSyncCache.intDoorRightSide = false;
+			gCabinSyncCache.intDoorRear = false;
 			gCabinVisuals.interiorDoorVisible = true;
+			gCabinVisuals.interiorDoorRightSide = false;
 			gCabinVisuals.interiorDoorPos = doorWorld;
 			gCabinVisuals.intDoorRight = intDoorR;
 			gCabinVisuals.intDoorForward = intDoorF;
@@ -2272,11 +2289,165 @@ MapEnterExitToPad(CControllerState *state)
 }
 
 static uint32
+UpdateMultiplayerPassengerDoorExit(const float *grips, CControllerState *state, uint32 blockedHands)
+{
+	gCabinVisuals = QuestCabinVisuals{};
+	gCabinCapturedMask = 0;
+
+	CVehicle *paxVeh = nil;
+	uint8_t paxSeat = 7;
+	if(!NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, &paxSeat) || paxVeh == nil){
+		gPassengerTriangleWasDown = false;
+		return 0;
+	}
+
+	// Suppress on-foot locomotion/jump/sprint while riding as a multiplayer passenger,
+	// and allow pressing the standard vehicle exit button (B / Triangle) to leave cleanly.
+	if(state){
+		const bool triDown = state->Triangle > 0;
+		const bool triRising = triDown && !gPassengerTriangleWasDown;
+		gPassengerTriangleWasDown = triDown;
+		state->LeftStickX = 0;
+		state->LeftStickY = 0;
+		state->Square = 0;
+		state->Cross = 0;
+		if(triDown)
+			state->Triangle = 0;
+		if(triRising){
+			NetGameSession::RequestLeavePassengerSeat();
+			return 0;
+		}
+	}
+
+	if(!gPhysicalCabinControlsEnabled || blockedHands == 3u || NetGameSession::IsLocalPassengerTransitioning())
+		return 0;
+	CPlayerPed *player = FindPlayerPed();
+	if(!player || player->DyingOrDead())
+		return 0;
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+	   CGame::playingIntro || TheCamera.m_WideScreenOn ||
+	   FrontEndMenuManager.m_bGameNotLoaded)
+		return 0;
+
+	const CVector cPos = paxVeh->GetPosition();
+	const CVector cRight = paxVeh->GetRight();
+	const CVector cFwd = paxVeh->GetForward();
+	const CVector cUp = paxVeh->GetUp();
+
+	VrSandboxImmersion::HandState hsLocal[2]{};
+	bool anyFreeHand = false;
+	for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+		CVector pos;
+		if(GetRawHandPosition(hand, &pos)){
+			const CVector rel = pos - cPos;
+			hsLocal[hand].pos = {
+				DotProduct(rel, cRight),
+				DotProduct(rel, cFwd),
+				DotProduct(rel, cUp)
+			};
+			hsLocal[hand].grip = grips[hand];
+			hsLocal[hand].valid = true;
+			hsLocal[hand].free = (blockedHands & (1u << hand)) == 0 &&
+				!IsTrackedWeaponHeld(hand) &&
+				!IsHandNearHeldWeaponSupportOrBody(hand);
+			if(hsLocal[hand].free)
+				anyFreeHand = true;
+		}
+	}
+	if(!anyFreeHand)
+		return 0;
+
+	const bool rightSide = (paxSeat == 1 || paxSeat == 3);
+	const bool rearDoor = (paxSeat == 2 || paxSeat == 3);
+	CVector intDoorWorldPos, intDoorR, intDoorF, intDoorU;
+	bool haveDoor = ComputeCarDoorHandleWorld(paxVeh, rightSide, /*interior=*/true,
+	                                          &intDoorWorldPos, &intDoorR, &intDoorF, &intDoorU, rearDoor);
+	if(!haveDoor){
+		// Fallback for open-top/doorless or ripped-off door vehicles so passenger can still grab-exit.
+		haveDoor = ComputeCarDoorHandleWorld(paxVeh, rightSide, /*interior=*/false,
+		                                     &intDoorWorldPos, &intDoorR, &intDoorF, &intDoorU, rearDoor);
+	}
+	if(!haveDoor && rearDoor){
+		haveDoor = ComputeCarDoorHandleWorld(paxVeh, rightSide, /*interior=*/true,
+		                                     &intDoorWorldPos, &intDoorR, &intDoorF, &intDoorU, false) ||
+		           ComputeCarDoorHandleWorld(paxVeh, rightSide, /*interior=*/false,
+		                                     &intDoorWorldPos, &intDoorR, &intDoorF, &intDoorU, false);
+	}
+	if(!haveDoor)
+		return 0;
+
+	const CVector doorRel = intDoorWorldPos - cPos;
+	const VrSandboxImmersion::Vec3 doorLocalAnchor{
+		DotProduct(doorRel, cRight),
+		DotProduct(doorRel, cFwd),
+		DotProduct(doorRel, cUp)
+	};
+	const float sideSign = rightSide ? -1.0f : 1.0f;
+	const VrSandboxImmersion::Vec3 doorAxisLocal{
+		DotProduct(intDoorR, cRight) * sideSign,
+		DotProduct(intDoorR, cFwd) * sideSign,
+		DotProduct(intDoorR, cUp) * sideSign
+	};
+	auto handNearLocalAnchor = [&](const VrSandboxImmersion::Vec3 &anchor, float r) -> bool {
+		for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+			if(hsLocal[hand].valid && hsLocal[hand].free &&
+			   VrSandboxImmersion::Distance(hsLocal[hand].pos, anchor) <= r)
+				return true;
+		}
+		return false;
+	};
+
+	const uint32 nowMs = CTimer::GetTimeInMillisecondsNonClipped();
+	const auto door = gPhysicalDoorGrab.UpdateInteriorExit(doorLocalAnchor, doorAxisLocal, hsLocal, nowMs, true);
+
+	gCabinSyncCache.inCarVehicle = paxVeh;
+	gCabinSyncCache.extVehicleRef = -1;
+	gCabinSyncCache.intDoorUserOffset = CVector(0.0f, 0.0f, 0.0f);
+	gCabinSyncCache.intDoorRightSide = rightSide;
+	gCabinSyncCache.intDoorRear = rearDoor;
+
+	gCabinVisuals.active = true;
+	gCabinVisuals.right = cRight;
+	gCabinVisuals.forward = cFwd;
+	gCabinVisuals.up = cUp;
+	gCabinVisuals.interiorDoorVisible = true;
+	gCabinVisuals.interiorDoorRightSide = rightSide;
+	gCabinVisuals.interiorDoorPos = intDoorWorldPos;
+	gCabinVisuals.intDoorRight = intDoorR;
+	gCabinVisuals.intDoorForward = intDoorF;
+	gCabinVisuals.intDoorUp = intDoorU;
+	gCabinVisuals.interiorDoorNear = handNearLocalAnchor(doorLocalAnchor, 0.28f);
+	gCabinVisuals.interiorDoorArmed = door.armed;
+	gCabinVisuals.interiorDoorPull = door.pullFraction;
+
+	uint32 captured = 0;
+	if(door.justArmed && door.armedHand >= 0)
+		androidgame::TriggerHapticEvent(door.armedHand, VrHapticProfiles::HAPTIC_UI_CLICK, 0.45f);
+	if(door.armed && door.armedHand >= 0)
+		captured |= (1u << door.armedHand);
+	for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
+		if(hsLocal[hand].valid && hsLocal[hand].free &&
+		   VrSandboxImmersion::Distance(hsLocal[hand].pos, doorLocalAnchor) <= VrSandboxImmersion::DoorGrabGesture::kInteriorGrabRadius &&
+		   grips[hand] >= 0.45f){
+			captured |= (1u << hand);
+		}
+	}
+	if(door.triggered && door.hand >= 0){
+		NetGameSession::RequestLeavePassengerSeat();
+		captured |= (1u << door.hand);
+		androidgame::TriggerHapticEvent(door.hand, VrHapticProfiles::HAPTIC_VEHICLE_GRAB, 0.9f);
+	}
+	gCabinCapturedMask = captured;
+	return captured;
+}
+
+static uint32
 UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 {
 	gCabinVisuals = QuestCabinVisuals{};
 	gCabinCapturedMask = 0;
-	if(!gPhysicalCabinControlsEnabled || FindPlayerVehicle() || blockedHands == 3u)
+	gPassengerTriangleWasDown = false;
+	if(!gPhysicalCabinControlsEnabled || FindPlayerVehicle() || NetGameSession::IsLocalPlayerPassenger() || blockedHands == 3u)
 		return 0;
 	CPlayerPed *player = FindPlayerPed();
 	if(!player || player->DyingOrDead() || !IsQuestFirstPersonOnFoot())
@@ -2304,14 +2475,16 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 	if(!anyFreeHand)
 		return 0;
 
-	// Search by actual door-handle distance with a generous 7.5m vehicle-center prefilter
-	// so long vehicles (Bus, Coach, Firetruck, Stretch, Linerunner, Flatbed) are included.
+	// Search by actual door-handle distance across all available doors (LF, RF, and LR/RR on 4-door cars)
+	// with a generous 7.5m vehicle-center prefilter for long vehicles.
 	const CVector playerPos = player->GetPosition();
 	CVehicle *nearest = nil;
 	float bestHandleDistSq = 2.4f * 2.4f;
 	CVector bestLeftDoor, bestRightDoor;
 	CVector bestLeftR, bestLeftF, bestLeftU;
 	CVector bestRightR, bestRightF, bestRightU;
+	bool bestLeftRear = false;
+	bool bestRightRear = false;
 	CVehiclePool *pool = CPools::GetVehiclePool();
 	if(pool){
 		for(int i = 0; i < pool->GetSize(); ++i){
@@ -2321,17 +2494,46 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 			if((v->GetPosition() - playerPos).MagnitudeSqr() > 7.5f * 7.5f)
 				continue;
 			CVector lPos, lR, lF, lU, rPos, rR, rF, rU;
-			if(!ComputeCarDoorHandleWorld(v, false, false, &lPos, &lR, &lF, &lU) ||
-			   !ComputeCarDoorHandleWorld(v, true, false, &rPos, &rR, &rF, &rU))
+			if(!ComputeCarDoorHandleWorld(v, false, false, &lPos, &lR, &lF, &lU, false) ||
+			   !ComputeCarDoorHandleWorld(v, true, false, &rPos, &rR, &rF, &rU, false))
 				continue;
+			CVector rlPos, rlR, rlF, rlU, rrPos, rrR, rrF, rrU;
+			const bool hasRearLeft = ComputeCarDoorHandleWorld(v, false, false, &rlPos, &rlR, &rlF, &rlU, true);
+			const bool hasRearRight = ComputeCarDoorHandleWorld(v, true, false, &rrPos, &rrR, &rrF, &rrU, true);
+
+			// Pick closest left door (LF vs LR) and closest right door (RF vs RR) for this vehicle.
+			float bestCarLeftSq = 1e9f, bestCarRightSq = 1e9f;
+			bool carLeftIsRear = false, carRightIsRear = false;
 			for(int hand = 0; hand < VR_HAND_COUNT; ++hand){
 				if(!hs[hand].valid || !hs[hand].free) continue;
 				const CVector hp(hs[hand].pos.x, hs[hand].pos.y, hs[hand].pos.z);
-				const float dSq = Min((hp - lPos).MagnitudeSqr(), (hp - rPos).MagnitudeSqr());
-				if(dSq < bestHandleDistSq){
-					bestHandleDistSq = dSq;
-					nearest = v;
+				const float dLF = (hp - lPos).MagnitudeSqr();
+				if(dLF < bestCarLeftSq){ bestCarLeftSq = dLF; carLeftIsRear = false; }
+				if(hasRearLeft){
+					const float dLR = (hp - rlPos).MagnitudeSqr();
+					if(dLR < bestCarLeftSq){ bestCarLeftSq = dLR; carLeftIsRear = true; }
+				}
+				const float dRF = (hp - rPos).MagnitudeSqr();
+				if(dRF < bestCarRightSq){ bestCarRightSq = dRF; carRightIsRear = false; }
+				if(hasRearRight){
+					const float dRR = (hp - rrPos).MagnitudeSqr();
+					if(dRR < bestCarRightSq){ bestCarRightSq = dRR; carRightIsRear = true; }
+				}
+			}
+			const float dSq = Min(bestCarLeftSq, bestCarRightSq);
+			if(dSq < bestHandleDistSq){
+				bestHandleDistSq = dSq;
+				nearest = v;
+				bestLeftRear = carLeftIsRear;
+				bestRightRear = carRightIsRear;
+				if(carLeftIsRear){
+					bestLeftDoor = rlPos; bestLeftR = rlR; bestLeftF = rlF; bestLeftU = rlU;
+				}else{
 					bestLeftDoor = lPos; bestLeftR = lR; bestLeftF = lF; bestLeftU = lU;
+				}
+				if(carRightIsRear){
+					bestRightDoor = rrPos; bestRightR = rrR; bestRightF = rrF; bestRightU = rrU;
+				}else{
 					bestRightDoor = rPos; bestRightR = rR; bestRightF = rF; bestRightU = rU;
 				}
 			}
@@ -2369,14 +2571,17 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 		if(d <= VrSandboxImmersion::DoorGrabGesture::kExteriorGrabRadius && grips[hand] >= 0.45f)
 			captured |= (1u << hand);
 	}
+	const bool pickRear = pickRight ? bestRightRear : bestLeftRear;
 	if(bestD <= VrSandboxImmersion::DoorGrabGesture::kExteriorGrabRadius || door.armed){
 		gCabinSyncCache.inCarVehicle = nil;
 		gCabinSyncCache.extVehicleRef = CPools::GetVehicleRef(nearest);
+		gCabinSyncCache.extDoorRear = pickRear;
 		gCabinVisuals.active = true;
 		gCabinVisuals.exteriorDoorVisible = true;
 		gCabinVisuals.exteriorDoorNear = true;
 		gCabinVisuals.exteriorDoorArmed = door.armed;
 		gCabinVisuals.exteriorDoorRightSide = pickRight;
+		gCabinVisuals.exteriorDoorRear = pickRear;
 		gCabinVisuals.exteriorDoorPull = door.pullFraction;
 		gCabinVisuals.exteriorDoorPos = pickRight ? bestRightDoor : bestLeftDoor;
 		gCabinVisuals.extRight = pickRight ? bestRightR : bestLeftR;
@@ -2386,7 +2591,7 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 	if(door.triggered && door.hand >= 0){
 		const bool interceptedForPassenger =
 			NetGameSession::IsActive() &&
-			NetGameSession::OnExteriorDoorGrabTriggered(nearest, pickRight);
+			NetGameSession::OnExteriorDoorGrabTriggered(nearest, pickRight, pickRear);
 		if(!interceptedForPassenger)
 			gPhysicalDoorPulseFrames = 2;
 		captured |= (1u << door.hand);
@@ -2568,6 +2773,8 @@ UpdateQuestDrivingInput(CControllerState *state, bool blocked)
 		gPhysicalHandbrakeEngaged = false;
 		if(blocked)
 			gPhysicalDoorPulseFrames = 0;
+		else if(NetGameSession::IsLocalPlayerPassenger())
+			captured |= UpdateMultiplayerPassengerDoorExit(grips, state, blockedHands | captured);
 		else
 			captured |= UpdateOnFootDoorGrab(grips, blockedHands | captured);
 	}
@@ -3196,6 +3403,8 @@ static int
 GetDefaultVehicleViewTypeForCurrentVehicle()
 {
 	CVehicle *vehicle = FindPlayerVehicle();
+	if(!vehicle)
+		NetGameSession::GetLocalPassengerVehicleAndSeat(&vehicle, nullptr);
 	if(!vehicle || GetDrivingTypeForVehicle(vehicle) != VR_DRIVING_DEFAULT)
 		return -1;
 	if(vehicle->IsBike())
@@ -3448,9 +3657,21 @@ void ToggleQuestCarWindowsVisible()
 bool ShouldHideQuestCarWindows(CVehicle *vehicle)
 {
 	LoadDrivingSettings();
-	return !gCarWindowsVisible && vehicle && vehicle->IsCar() &&
-		vehicle == GetActivePlayerCar() &&
-		IsFirstPersonDrivingEnvironmentActive(vehicle);
+	if(gCarWindowsVisible || !vehicle || !vehicle->IsCar())
+		return false;
+	if(vehicle == GetActivePlayerCar() && IsFirstPersonDrivingEnvironmentActive(vehicle))
+		return true;
+	CVehicle *paxVeh = nil;
+	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh == vehicle){
+		return gVrFirstPersonActive && !IsQuestVehicleThirdPerson() &&
+			gGameState == GS_PLAYING_GAME &&
+			!FrontEndMenuManager.m_bGameNotLoaded &&
+			!CGame::playingIntro &&
+			!CCutsceneMgr::IsRunning() &&
+			!CCutsceneMgr::IsCutsceneProcessing() &&
+			!TheCamera.m_WideScreenOn;
+	}
+	return false;
 }
 
 int GetQuestDamagedHoodMode()
@@ -3648,6 +3869,8 @@ ApplyQuestVehicleViewOffset(CMatrix *eyeCamera)
 	LoadDrivingSettings();
 	CVehicle *vehicle = FindPlayerVehicle();
 	if(!vehicle)
+		NetGameSession::GetLocalPassengerVehicleAndSeat(&vehicle, nullptr);
+	if(!vehicle)
 		return;
 	const int modelId = vehicle->GetModelIndex();
 	const int defaultViewType = GetDefaultVehicleViewTypeForCurrentVehicle();
@@ -3705,6 +3928,8 @@ GetQuestCabinVisuals(QuestCabinVisuals *out)
 	// matrices at render time so controls stay 100% locked to the car at any speed.
 	if(out->handbrakeVisible || out->sirenVisible || out->interiorDoorVisible){
 		CVehicle *car = FindPlayerVehicle();
+		if(!car)
+			NetGameSession::GetLocalPassengerVehicleAndSeat(&car, nullptr);
 		if(car && car == gCabinSyncCache.inCarVehicle){
 			const CVector cPos = car->GetPosition();
 			const CVector cRight = car->GetRight();
@@ -3724,8 +3949,13 @@ GetQuestCabinVisuals(QuestCabinVisuals *out)
 			}
 			if(out->interiorDoorVisible){
 				CVector dPos, dR, dF, dU;
-				if(ComputeCarDoorHandleWorld(car, /*rightSide=*/false, /*interior=*/true,
-				                             &dPos, &dR, &dF, &dU)){
+				bool ok = ComputeCarDoorHandleWorld(car, gCabinSyncCache.intDoorRightSide, /*interior=*/true,
+				                                    &dPos, &dR, &dF, &dU, gCabinSyncCache.intDoorRear);
+				if(!ok && (gCabinSyncCache.intDoorRightSide || gCabinSyncCache.intDoorRear)){
+					ok = ComputeCarDoorHandleWorld(car, gCabinSyncCache.intDoorRightSide, /*interior=*/false,
+					                               &dPos, &dR, &dF, &dU, gCabinSyncCache.intDoorRear);
+				}
+				if(ok){
 					const CVector &uOff = gCabinSyncCache.intDoorUserOffset;
 					out->interiorDoorPos = dPos + cRight * uOff.x + cFwd * uOff.y + cUp * uOff.z;
 					out->intDoorRight = dR;
@@ -3739,7 +3969,7 @@ GetQuestCabinVisuals(QuestCabinVisuals *out)
 		if(CVehicle *extVeh = CPools::GetVehiclePool()->GetAt(gCabinSyncCache.extVehicleRef)){
 			CVector dPos, dR, dF, dU;
 			if(ComputeCarDoorHandleWorld(extVeh, out->exteriorDoorRightSide, /*interior=*/false,
-			                             &dPos, &dR, &dF, &dU)){
+			                             &dPos, &dR, &dF, &dU, gCabinSyncCache.extDoorRear)){
 				out->exteriorDoorPos = dPos;
 				out->extRight = dR;
 				out->extForward = dF;

@@ -373,16 +373,27 @@ public:
 		const float handZBase = 0.06f - 0.22f * crouchFrac_;
 		const float swing = (len > 0.1f && !inVehicle_) ? std::sin(walkPhase_) * 0.10f : 0.0f;
 		if(inVehicle_ && vehicleSeat_ == 0){
-			// Driving hands on steering wheel rim.
+			// Driving left hand on steering wheel rim; right hand aims out window when firing drive-by sidearms.
 			snap.leftHand.localPos = { -0.20f, 0.34f, 0.18f };
 			snap.leftHand.localRot = sim_math::YawPitchQuat(0.15f, -0.15f);
 			snap.leftHand.propKind = VrHandPropKind::SteeringWheel;
 			snap.leftHand.grip = 1.0f;
 
-			snap.rightHand.localPos = { 0.20f, 0.34f, 0.18f };
-			snap.rightHand.localRot = sim_math::YawPitchQuat(-0.15f, -0.15f);
-			snap.rightHand.propKind = VrHandPropKind::SteeringWheel;
-			snap.rightHand.grip = 1.0f;
+			const bool driverDriveBy = (in.aimHeld || in.fireHeld || in.firePressed) &&
+				(weaponType_ == 2u || weaponType_ == 3u);
+			if(driverDriveBy){
+				snap.rightHand.localPos = { -0.34f, 0.36f, 0.32f };
+				snap.rightHand.localRot = sim_math::YawPitchQuat(relHeadYaw, hmdPitchRad_ + recoilKick_ * 0.14f);
+				snap.rightHand.propKind = VrHandPropKind::Weapon;
+				snap.rightHand.weaponType = weaponType_;
+				snap.rightHand.grip = 0.9f;
+				snap.rightHand.trigger = (in.fireHeld || in.firePressed) ? 1.0f : 0.0f;
+			}else{
+				snap.rightHand.localPos = { 0.20f, 0.34f, 0.18f };
+				snap.rightHand.localRot = sim_math::YawPitchQuat(-0.15f, -0.15f);
+				snap.rightHand.propKind = VrHandPropKind::SteeringWheel;
+				snap.rightHand.grip = 1.0f;
+			}
 		}else{
 			const float aimPitch = hmdPitchRad_ + recoilKick_ * 0.14f;
 			const float aimY = in.aimHeld ? 0.42f : 0.28f;

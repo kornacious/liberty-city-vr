@@ -3,6 +3,7 @@
 #include "NetMultiAnchor.h"
 #include "NetProjectileSync.h"
 #include "NetStudioConfig.h"
+#include "NetVrPassenger.h"
 #include "NetVrRigCodec.h"
 
 #include <cassert>
@@ -579,6 +580,90 @@ void TestProjectileAndFlamethrowerSync()
 	std::printf("  projectile wire codec, blast falloff, molotov fire cluster & flamethrower cone PASS\n");
 }
 
+void TestDriveByAndPassengerPolish()
+{
+	// 1. 4-door mapping & friendly Co-op teammate auto-passenger boarding policy.
+	assert(DoorSideForSeat(0) == VehicleDoorSide::DriverLeft);
+	assert(DoorSideForSeat(1) == VehicleDoorSide::PassengerRight);
+	assert(DoorSideForSeat(2) == VehicleDoorSide::RearLeft);
+	assert(DoorSideForSeat(3) == VehicleDoorSide::RearRight);
+	assert(ShouldAutoBoardFriendlyPassenger(true, 0u, 0u, true));
+	assert(!ShouldAutoBoardFriendlyPassenger(true, 0u, 1u, true));   // Enemy team -> carjack allowed
+	assert(!ShouldAutoBoardFriendlyPassenger(false, 0u, 0u, true));  // FFA -> carjack allowed
+
+	// 2. Horizon-level seat pose with vehicle-specific frontSeatOverride (e.g. pitched car on ramp!).
+	const Vec3 frontSeat{ 0.52f, 0.18f, 0.26f };
+	const float pitch = 0.25f;
+	const Vec3 pitchedFwd{ 0.0f, std::cos(pitch), std::sin(pitch) };
+	const Vec3 pitchedUp{ 0.0f, -std::sin(pitch), std::cos(pitch) };
+	const PassengerSeatPose rearRight = ComputePassengerSeatWorldPose(
+		{ 100.0f, 200.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, pitchedFwd, pitchedUp, 3u, &frontSeat);
+	assert(rearRight.seatIndex == 3u);
+	assert(std::fabs(rearRight.horizonForward.z) < 1e-5f); // Zero horizon tilt!
+	assert(std::fabs(rearRight.horizonRight.z) < 1e-5f);
+	assert(rearRight.worldPos.x > 100.45f);
+
+	// 3. PassengerComfortFilter: smooth 280 ms entry glide, pothole Z damping, and <= 0.16 m XY cabin clamp.
+	PassengerComfortFilter filter;
+	filter.BeginEnterTransition({ 101.5f, 200.0f, 15.0f });
+	assert(filter.IsEntering());
+	filter.Update({ 100.5f, 200.0f, 15.3f }, 0.07f);
+	Vec3 mid = filter.Update({ 100.5f, 200.0f, 15.3f }, 0.07f);
+	assert(filter.IsEntering());
+	assert(mid.x > 100.8f && mid.x < 101.2f); // Midway through cubic ease (140 ms / 280 ms)
+	filter.Update({ 100.5f, 200.0f, 15.3f }, 0.08f);
+	Vec3 end = filter.Update({ 100.5f, 200.0f, 15.3f }, 0.08f);
+	assert(!filter.IsEntering());
+	assert(std::fabs(end.x - 100.5f) < 1e-3f);
+
+	// Sudden 0.20 m curb bump is smoothly damped (< 25% transmitted on a single 16 ms frame).
+	Vec3 afterBump = filter.Update({ 100.5f, 200.0f, 15.50f }, 0.016f);
+	assert(afterBump.z - 15.3f < 0.05f);
+	// Large vertical jump stays clamped within kMaxZLagMeters (0.22 m) of cabin seat.
+	Vec3 afterJump = filter.Update({ 100.5f, 200.0f, 15.90f }, 0.016f);
+	assert(std::fabs(15.90f - afterJump.z) <= PassengerComfortFilter::kMaxZLagMeters + 1e-3f);
+	// High-speed lateral jerk stays clamped within kMaxXyLagMeters (0.16 m) of cabin seat.
+	Vec3 afterTurn = filter.Update({ 101.5f, 200.0f, 15.90f }, 0.016f);
+	assert(std::fabs(101.5f - afterTurn.x) <= PassengerComfortFilter::kMaxXyLagMeters + 1e-3f);
+
+	// 4. Exterior drive-by muzzle geometry clears car chassis on left, right, and forward shots.
+	const DriveByShotGeometry leftShot = ComputeDriveByMuzzleAndDir(
+		{ 100.0f, 200.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, 0u, 1);
+	assert(leftShot.muzzlePos.x <= 98.9f && leftShot.aimDir.x < -0.99f);
+	const DriveByShotGeometry rightShot = ComputeDriveByMuzzleAndDir(
+		{ 100.0f, 200.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, 1u, 2);
+	assert(rightShot.muzzlePos.x >= 101.1f && rightShot.aimDir.x > 0.99f);
+	const DriveByShotGeometry fwdShot = ComputeDriveByMuzzleAndDir(
+		{ 100.0f, 200.0f, 15.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, 0u, 0);
+	assert(fwdShot.muzzlePos.y >= 201.5f && fwdShot.aimDir.y > 0.99f);
+
+	// 5. Door-side exit offset lands directly beside each seat's own door (not meters away).
+	const Vec3 exitFrontSeat{ 0.46f, 0.15f, 0.20f };
+	const Vec3 exitRF = ComputeDoorSideExitLocalOffset(1u, 0.90f, &exitFrontSeat, 0.46f);
+	const Vec3 exitLR = ComputeDoorSideExitLocalOffset(2u, 0.90f, &exitFrontSeat, 0.46f);
+	const Vec3 exitRR = ComputeDoorSideExitLocalOffset(3u, 0.90f, &exitFrontSeat, 0.46f);
+	assert(std::fabs(exitRF.x - 1.36f) < 1e-3f && std::fabs(exitRF.y - 0.15f) < 1e-3f);
+	assert(std::fabs(exitLR.x + 1.36f) < 1e-3f && std::fabs(exitLR.y - (0.15f - 0.80f)) < 1e-3f);
+	assert(std::fabs(exitRR.x - 1.36f) < 1e-3f && std::fabs(exitRR.y - (0.15f - 0.80f)) < 1e-3f);
+
+	// 6. Smooth animated enter & exit transition curves swing door open, glide smoothly, and complete cleanly.
+	const auto entOpen = EvaluatePassengerEnterTransition(0.12f);
+	assert(entOpen.openingDoorPhase && !entOpen.completed && entOpen.doorOpenRatio > 0.4f && entOpen.slideAlpha == 0.0f);
+	const auto entMid = EvaluatePassengerEnterTransition(0.51f);
+	assert(!entMid.openingDoorPhase && !entMid.completed && entMid.doorOpenRatio == 1.0f && entMid.slideAlpha > 0.4f && entMid.slideAlpha < 0.6f);
+	const auto entDone = EvaluatePassengerEnterTransition(0.80f);
+	assert(entDone.completed && entDone.slideAlpha == 1.0f && entDone.doorOpenRatio < 0.5f);
+
+	const auto exOpen = EvaluatePassengerExitTransition(0.05f);
+	assert(exOpen.openingDoorPhase && !exOpen.completed && exOpen.doorOpenRatio > 0.05f && exOpen.slideAlpha == 0.0f);
+	const auto exMid = EvaluatePassengerExitTransition(0.30f);
+	assert(!exMid.openingDoorPhase && !exMid.completed && exMid.doorOpenRatio == 1.0f && exMid.slideAlpha > 0.4f && exMid.slideAlpha < 0.6f);
+	const auto exDone = EvaluatePassengerExitTransition(0.55f);
+	assert(exDone.completed && exDone.slideAlpha == 1.0f && exDone.doorOpenRatio == 1.0f);
+
+	std::printf("  drive-by geometry, 4-door mapping, friendly passenger board, enter/exit curves & comfort filter PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -592,6 +677,7 @@ int main()
 	TestAoiRelevancyAndStudioConfig();
 	TestMultiAnchorWorldStreaming();
 	TestProjectileAndFlamethrowerSync();
+	TestDriveByAndPassengerPolish();
 	std::printf("test-net-quantize PASS\n");
 	return 0;
 }

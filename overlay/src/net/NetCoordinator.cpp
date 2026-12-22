@@ -3360,6 +3360,12 @@ bool NetClientSession::RequestLeaveVehicleSeat(uint16_t vehicleNetId)
 {
 	if(state_ != State::Connected)
 		return false;
+	// Clear local seat occupancy immediately so client-side VR passenger anchor
+	// and physics exit in 0 ms without snapping back while SeatLeaveRequest is in flight.
+	if(localVehicleId_ == vehicleNetId){
+		localVehicleId_ = kInvalidEntityId;
+		localVehicleSeat_ = 7;
+	}
 	ByteWriter w(8);
 	w.WriteU8(static_cast<uint8_t>(PacketType::SeatLeaveRequest));
 	w.WriteU16(vehicleNetId);

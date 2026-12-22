@@ -53,6 +53,7 @@
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
 #include "VrKnockdownView.h"
+#include "NetGameSession.h"
 #include "VrCrouchView.h"
 #include "ColPoint.h"
 #include "CutsceneMgr.h"
@@ -217,7 +218,7 @@ PlayerUsingFallView(CPlayerPed *player)
 static bool
 PlayerKnockedDown(CPlayerPed *player)
 {
-	if(!player || player->InVehicle() || player->DyingOrDead()) return false;
+	if(!player || player->InVehicle() || NetGameSession::IsLocalPlayerPassenger() || player->DyingOrDead()) return false;
 	if(ModelSets::IsModernActive() &&
 	   (player->GetPedState()==PED_ARRESTED || player->GetPedState()==PED_HANDS_UP ||
 	    CWorld::Players[CWorld::PlayerInFocus].m_WBState==WBSTATE_BUSTED)) return true;
@@ -233,6 +234,7 @@ androidgame::VrKnockdownPresentationActive(void)
 {
 	CPlayerPed *player = FindPlayerPed();
 	return gVrFirstPersonActive && player && !player->InVehicle() &&
+		!NetGameSession::IsLocalPlayerPassenger() &&
 		!player->DyingOrDead() && !FrontEndMenuManager.m_bMenuActive &&
 		!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
 		(!TheCamera.m_WideScreenOn || (ModelSets::IsModernActive() && PlayerKnockedDown(player))) &&
@@ -1073,13 +1075,17 @@ SyncRenderWareCameraToVrView(void)
 	}
 }
 
+static float gPassengerLookYawOffset = 0.0f;
+static CVehicle *gPassengerLookVehicle = nil;
+static uint8_t gPassengerLookSeat = 7;
+
 static void
-UpdateQuestVehicleSeatRecenter(CPlayerPed *player, bool seatReady, bool postPhysics)
+UpdateQuestVehicleSeatRecenter(CPlayerPed *player, CVehicle *activeVeh, int activeSeat,
+                               bool seatReady, bool postPhysics)
 {
-	CVehicle *vehicle = player != nil && player->InVehicle() ?
-		player->m_pMyVehicle : nil;
-	int seat = -1;
-	if(vehicle != nil){
+	CVehicle *vehicle = activeVeh;
+	int seat = activeSeat;
+	if(vehicle != nil && seat < 0){
 		if(vehicle->pDriver == player)
 			seat = 0;
 		else
@@ -1096,6 +1102,7 @@ UpdateQuestVehicleSeatRecenter(CPlayerPed *player, bool seatReady, bool postPhys
 		// with fresh tracking, then apply the ordinary calibrated anchor below.
 		// Subsequent leaning and wheel grabs keep their basis.
 		androidgame::VrRecenterView();
+		gPassengerLookYawOffset = 0.0f;
 #if defined(LIBERTYVR_DEV_TOOLS) && LIBERTYVR_DEV_TOOLS
 		ALOG("vehicle seat recentered model=%d seat=%d", vehicle->GetModelIndex(), seat);
 #endif
@@ -1119,6 +1126,25 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 	// leaves whoever lands on that address walking around headless.
 	VrCutsceneCamera::ResetActiveActor();
 	CPlayerPed *player = FindPlayerPed();
+	CVehicle *mpPaxVeh = nil;
+	uint8_t mpPaxSeat = 7;
+	const bool mpPassenger = player != nil && !player->InVehicle() &&
+		NetGameSession::GetLocalPassengerVehicleAndSeat(&mpPaxVeh, &mpPaxSeat) && mpPaxVeh != nil;
+	if(mpPassenger){
+		if(gPassengerLookVehicle != mpPaxVeh || gPassengerLookSeat != mpPaxSeat){
+			gPassengerLookVehicle = mpPaxVeh;
+			gPassengerLookSeat = mpPaxSeat;
+			gPassengerLookYawOffset = 0.0f;
+		}
+		NetGameSession::SyncLocalPassengerSeatPose(postPhysics);
+	}else{
+		gPassengerLookVehicle = nil;
+		gPassengerLookSeat = 7;
+		gPassengerLookYawOffset = 0.0f;
+	}
+	CVehicle *activeVeh = (player != nil && player->InVehicle())
+		? player->m_pMyVehicle
+		: (mpPassenger ? mpPaxVeh : nil);
 	const bool remoteMode =
 		CWorld::Players[CWorld::PlayerInFocus].IsPlayerInRemoteMode();
 	const bool remoteChase = VrRemoteChaseActive(remoteMode);
@@ -1156,7 +1182,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		ikVehicleStateValid = false;
 	}
 	const bool vehicleOwnsIkState =
-		player != nil && player->InVehicle() && !vehicleTransition;
+		player != nil && activeVeh != nil && !vehicleTransition;
 	if(!ikVehicleStateValid){
 		ikVehicleOwned = vehicleOwnsIkState;
 		ikVehicleStateValid = true;
@@ -1241,7 +1267,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 	static bool knockdownFrameValid;
 	static uint32 knockdownFrame;
 	static float knockdownBaseYaw, lastOnFootYaw;
-	const bool knockdownContext = wantFirstPerson && !player->InVehicle() &&
+	const bool knockdownContext = wantFirstPerson && activeVeh == nil &&
 		player->m_rwObject && !player->DyingOrDead() && !vehicleTransition;
 	if(!knockdownContext || knockdownPlayer != player ||
 	   (player->GetPosition()-knockdownRoot).MagnitudeSqr() > 25.0f)
@@ -1255,15 +1281,14 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 	knockdownPlayer = player;
 	if(player) knockdownRoot = player->GetPosition();
 	gVrPlayerEntity = (CEntity*)player;
-	gVrInVehicle = wantFirstPerson && player->InVehicle() &&
+	gVrInVehicle = wantFirstPerson && activeVeh != nil &&
 		!vehicleTransition &&
-		player->m_pMyVehicle != nil &&
 		!thirdPersonVehicle;
 	{
 		float cabinOcc = 0.0f;
-		if(gVrInVehicle && player->m_pMyVehicle != nil &&
-		   !player->m_pMyVehicle->IsBoat() && !player->m_pMyVehicle->IsBike()){
-			CVehicle *veh = player->m_pMyVehicle;
+		if(gVrInVehicle && activeVeh != nil &&
+		   !activeVeh->IsBoat() && !activeVeh->IsBike()){
+			CVehicle *veh = activeVeh;
 			const int model = veh->GetModelIndex();
 			const bool openTop =
 				model == MI_BANSHEE || model == MI_BFINJECT ||
@@ -1299,8 +1324,10 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		}
 		QuestAudio::SetCabinOcclusionAmount(cabinOcc);
 	}
-	UpdateQuestVehicleSeatRecenter(player,
-		gVrInVehicle && !trainPassenger && !vehicleTransition && playerVehicleState == PED_DRIVING &&
+	const bool paxSeatedReady = mpPassenger && !NetGameSession::IsLocalPassengerTransitioning();
+	UpdateQuestVehicleSeatRecenter(player, activeVeh, mpPassenger ? (int)mpPaxSeat : -1,
+		gVrInVehicle && !trainPassenger && !vehicleTransition &&
+		(playerVehicleState == PED_DRIVING || paxSeatedReady) &&
 		!FrontEndMenuManager.m_bGameNotLoaded && !FrontEndMenuManager.m_bWantToRestart &&
 		!FrontEndMenuManager.m_bWantToLoad && !androidgame::VrMenuConsumesInput() &&
 		player->m_rwObject != nil && !player->DyingOrDead() &&
@@ -1330,7 +1357,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		(!OculusVR::AreTrackedHandsEnabled() ||
 		 (!gVrInVehicle && !androidgame::VrBodyIKEnabled() &&
 		  !androidgame::VrKnockdownPresentationActive()) ||
-		 (gVrInVehicle && OculusVR::IsImmersiveDrivingActive() && !vehicleBodyIK));
+		 (gVrInVehicle && (OculusVR::IsImmersiveDrivingActive() || mpPassenger) && !vehicleBodyIK));
 #else
 	gVrHidePlayerBody = gVrCameraInsidePlayerHead;
 #endif
@@ -1438,12 +1465,12 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		}else{
 			player->m_pedIK.GetComponentPosition(head, PED_HEAD);
 		}
-		if(gVrInVehicle && player->m_pMyVehicle->IsBike()){
+		if(gVrInVehicle && activeVeh != nil && activeVeh->IsBike()){
 			static CVehicle *seatVehicle;
 			static CVector seatLocal;
 			static bool seatLatched;
 			static bool seatBodyIKMode;
-			CVehicle *bike = player->m_pMyVehicle;
+			CVehicle *bike = activeVeh;
 
 #ifdef GTA_VR_WEAPONS
 			const bool bikeBodyIK = VrBodyIK::VehicleEnabled();
@@ -1518,8 +1545,8 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		}else{
 #ifdef GTA_VR_WEAPONS
 			const bool exactBikeNeckCamera =
-				player->m_pMyVehicle != nil &&
-				player->m_pMyVehicle->IsBike() &&
+				activeVeh != nil &&
+				activeVeh->IsBike() &&
 				VrBodyIK::VehicleEnabled();
 #else
 			const bool exactBikeNeckCamera = false;
@@ -1549,8 +1576,8 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 #ifdef GTA_VR_WEAPONS
 		if(gVrInVehicle){
 			const bool lockedBikeBodyCamera =
-				player->m_pMyVehicle != nil &&
-				player->m_pMyVehicle->IsBike() &&
+				activeVeh != nil &&
+				activeVeh->IsBike() &&
 				VrBodyIK::VehicleEnabled();
 
 			// The motorcycle Body IK camera is already built directly from the
@@ -1765,7 +1792,7 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 				!PlayerKnockedDown(player) && !xboxButtonCrouchCam && !xboxPhysicalCrouchCam &&
 				playerVehicleState != PED_JUMP && (!gVrInVehicle || trainPassenger);
 			head = trainPassenger && gVrInVehicle ? boneHead : comfortableHead.Position(player, player->GetClump(),
-				player->InVehicle() ? player->m_pMyVehicle : nil,
+				activeVeh,
 				player->GetMatrix(), boneHead, androidgame::VrHeadBobbingEnabled(),
 				routineHeadMotion, postPhysics,
 				xboxButtonCrouchCam,
@@ -1787,9 +1814,17 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 				const CVector right=train->GetRight();
 				heading=right*(DotProduct(boneHead-train->GetPosition(),right)<0.0f ? -1.0f : 1.0f);
 				vertical=train->GetUp();
-			}else if(gVrInVehicle && player->m_pMyVehicle != nil){
-				CVehicle *carrier = player->m_pMyVehicle;
-				if(!trainPassenger) heading = carrier->GetForward();
+			}else if(gVrInVehicle && activeVeh != nil){
+				CVehicle *carrier = activeVeh;
+				if(!trainPassenger){
+					heading = carrier->GetForward();
+					if(mpPassenger && fabsf(gPassengerLookYawOffset) > 1e-4f){
+						const float cy = Cos(gPassengerLookYawOffset);
+						const float sy = Sin(gPassengerLookYawOffset);
+						const CVector rgt = carrier->GetRight();
+						heading = heading * cy - rgt * sy;
+					}
+				}
 				vertical = carrier->GetUp();
 				if(carrier->IsBike() && OculusVR::IsQuestBikeHorizonLocked())
 					vertical = CVector(0,0,1);
@@ -1828,9 +1863,15 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 		}
 #ifdef GTA_VR_WEAPONS
 		CVehicle *viewVehicle =
-			gVrInVehicle ? player->m_pMyVehicle : nil;
+			gVrInVehicle ? activeVeh : nil;
 		if(viewVehicle && !exactBoneCamera){
 			CVector vehicleForward = trainPassenger ? forward : viewVehicle->GetForward();
+			if(mpPassenger && fabsf(gPassengerLookYawOffset) > 1e-4f){
+				const float cy = Cos(gPassengerLookYawOffset);
+				const float sy = Sin(gPassengerLookYawOffset);
+				const CVector rgt = viewVehicle->GetRight();
+				vehicleForward = vehicleForward * cy - rgt * sy;
+			}
 			// Unlocked vehicles inherit the complete authored vehicle basis.
 			// Bike horizon lock preserves the bike's forward vector (including
 			// pitch over hills/wheelies) and replaces only its rolled up vector
@@ -2006,6 +2047,14 @@ ApplyQuestSnapTurn(float stickX)
 	gQuestSnapTurnStickLatched = true;
 	const float delta = -copysignf(
 		DEGTORAD((float)androidgame::VrSnapTurnAngleDegrees()), stickX);
+	if(NetGameSession::IsLocalPlayerPassenger()){
+		if(!NetGameSession::IsLocalPassengerTransitioning()){
+			gPassengerLookYawOffset += delta;
+			while(gPassengerLookYawOffset >= PI) gPassengerLookYawOffset -= TWOPI;
+			while(gPassengerLookYawOffset < -PI) gPassengerLookYawOffset += TWOPI;
+		}
+		return;
+	}
 	CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
 	cam.Beta += delta;
 	cam.m_fTrueBeta += delta;
@@ -2141,10 +2190,20 @@ CapturePad(RwInt32 padID)
 	if(onFootGameplay){
 		if(androidgame::VrUsesSnapTurn())
 			rightStickX = 0.0f;
-		else
+		else{
 			rightStickX = clamp(
 				rightStickX*androidgame::VrSmoothTurnScale(),
 				-1.0f, 1.0f);
+			if(NetGameSession::IsLocalPlayerPassenger() &&
+			   !NetGameSession::IsLocalPassengerTransitioning() &&
+			   fabsf(rightStickX) > 0.01f){
+				const float dt = clamp(CTimer::GetTimeStepInSeconds(), 0.001f, 0.05f);
+				gPassengerLookYawOffset -= rightStickX * 2.2f * dt;
+				while(gPassengerLookYawOffset >= PI) gPassengerLookYawOffset -= TWOPI;
+				while(gPassengerLookYawOffset < -PI) gPassengerLookYawOffset += TWOPI;
+				rightStickX = 0.0f;
+			}
+		}
 		if(localHeadYawValid &&
 		   androidgame::VrUsesExperimentalHeadTurning()){
 			const float moveMagnitudeSqr =

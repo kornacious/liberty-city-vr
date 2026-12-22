@@ -29,6 +29,7 @@ extern void VrUpdateFirstPersonAnchor(bool postPhysics);
 #include "QuestHeadAttachment.h"
 #include "QuestBodyPosture.h"
 #include "QuestPda.h"
+#include "NetGameSession.h"
 #ifdef RW_VULKAN
 #include "vulkan/rwvk.h"
 #endif
@@ -148,6 +149,8 @@ bool GetCameraHeadPose(CPed *ped, CVector *position, CVector *right,
 bool
 Enabled(void)
 {
+	if(NetGameSession::IsLocalPlayerPassenger())
+		return VehicleEnabled();
 	return androidgame::VrBodyIKEnabled();
 }
 
@@ -213,11 +216,14 @@ WeaponOwnershipActive(void)
 	if(!BodyIKGameplayContext())
 		return false;
 
+	CPlayerPed *player = FindPlayerPed();
+	if(NetGameSession::IsLocalPlayerPassenger())
+		return VehicleEnabled() && ::gVrFirstPersonActive && player != nil;
+
 	if(Enabled() && (OculusVR::IsQuestFirstPersonOnFoot() ||
 	   (::gVrFirstPersonActive && gVehicleTransitionActive)))
 		return true;
 
-	CPlayerPed *player = FindPlayerPed();
 	return VehicleEnabled() && ::gVrFirstPersonActive &&
 		player != nil && player->InVehicle() &&
 		player->m_pMyVehicle != nil;
@@ -2720,6 +2726,12 @@ void Apply(CPed *ped)
 		~SelfieCaptureGuard() { CaptureSelfieSkinnedPose(ped); }
 	} selfieCaptureGuard{ ped };
 
+	// If riding as a multiplayer passenger, purge any ANIM_STD_IDLE / PED_FALL
+	// injected by CPlayerPed::ProcessControl during CGame::Process() and lock
+	// the seated skeleton to the live post-physics vehicle BEFORE CaptureNativeCameraHead.
+	if(NetGameSession::IsLocalPlayerPassenger())
+		NetGameSession::RefreshLocalPassengerPreRenderPose(ped);
+
 	// CPed::PreRender has just rebuilt native/ragdoll matrices. Refresh even
 	// when body IK is disabled, a vehicle transition owns the body, or the
 	// player is knocked down. Resetting IK must not discard this camera pose.
@@ -2761,12 +2773,14 @@ void Apply(CPed *ped)
 		return;
 	}
 
+	const bool mpPassenger = NetGameSession::IsLocalPlayerPassenger();
+	const bool mpPaxTransition = NetGameSession::IsLocalPassengerTransitioning();
 	const bool onFootIK =
-		Enabled() && (OculusVR::IsQuestFirstPersonOnFoot() ||
+		!mpPassenger && Enabled() && (OculusVR::IsQuestFirstPersonOnFoot() ||
 		              (::gVrFirstPersonActive && gVehicleTransitionActive));
 	const bool vehicleIK =
-		!onFootIK && VehicleEnabled() && ::gVrFirstPersonActive &&
-		ped->InVehicle() && ped->m_pMyVehicle != nil;
+		!onFootIK && !mpPaxTransition && VehicleEnabled() && ::gVrFirstPersonActive &&
+		((ped->InVehicle() && ped->m_pMyVehicle != nil) || mpPassenger);
 	if(!onFootIK && !vehicleIK)
 		return;
 
