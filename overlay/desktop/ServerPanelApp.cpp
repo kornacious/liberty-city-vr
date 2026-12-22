@@ -486,6 +486,7 @@ struct ServerUiState {
 	int maxWantedStars = 6;
 	bool highStarEvasionDecay = false;
 	bool allowCheats = false;
+	bool unlockAllIslands = true;
 	int voiceIdx = 0;
 	char brokerIpBuf[64]{};
 	int brokerPort = kDefaultBrokerPort;
@@ -530,6 +531,7 @@ struct ServerUiState {
 		cfg.maxWantedStars = std::clamp(maxWantedStars, 1, 6);
 		cfg.highStarEvasionDecay = highStarEvasionDecay;
 		cfg.allowCheats = allowCheats;
+		cfg.unlockAllIslands = unlockAllIslands;
 		cfg.voiceIdx = std::clamp(voiceIdx, 0, 2);
 		cfg.brokerIp = brokerIpBuf;
 		cfg.brokerPort = static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535));
@@ -551,6 +553,7 @@ struct ServerUiState {
 		maxWantedStars = std::clamp(cfg.maxWantedStars, 1, 6);
 		highStarEvasionDecay = cfg.highStarEvasionDecay;
 		allowCheats = cfg.allowCheats;
+		unlockAllIslands = cfg.unlockAllIslands;
 		voiceIdx = std::clamp(cfg.voiceIdx, 0, 2);
 		std::snprintf(brokerIpBuf, sizeof(brokerIpBuf), "%s", cfg.brokerIp.c_str());
 		brokerPort = std::clamp<int>(cfg.brokerPort, 1, 65535);
@@ -583,6 +586,7 @@ struct ServerUiState {
 		cfg.manifest.maxWantedStars = static_cast<uint8_t>(std::clamp(maxWantedStars, 1, 6));
 		cfg.manifest.highStarEvasionDecay = highStarEvasionDecay;
 		cfg.manifest.allowCheats = allowCheats;
+		cfg.manifest.unlockAllIslands = unlockAllIslands;
 
 		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 		if(!server->Start()){
@@ -721,6 +725,7 @@ struct ServerUiState {
 					ImGui::Checkbox("Allow 2*-6* Evasion Decay (Off = Strict GTA3)", &highStarEvasionDecay);
 				}
 
+				ImGui::Checkbox("Unlock All 3 Islands (Open Bridges & Tunnels)", &unlockAllIslands);
 				ImGui::Checkbox("Allow Cheats in Multiplayer", &allowCheats);
 
 				static const char *kVoiceNames[3] = { "OFF", "3D PROXIMITY", "TEAM RADIO" };

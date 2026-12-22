@@ -81,6 +81,13 @@ enum class GameModeId : uint8_t {
 	CopsAndCrooks = 12
 };
 
+inline bool IsCooperativeMode(GameModeId mode)
+{
+	return mode == GameModeId::FreeRoamCoop ||
+	       mode == GameModeId::FreeRoamNoTraffic ||
+	       mode == GameModeId::WaveSurvival;
+}
+
 inline bool IsTeamGameMode(GameModeId mode)
 {
 	return mode == GameModeId::FreeRoamCoop ||

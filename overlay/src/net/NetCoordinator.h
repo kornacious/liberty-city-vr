@@ -563,6 +563,7 @@ private:
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
 	std::deque<EntityAssignNetIdEvent> pendingAssignedIds_;
+	std::unordered_map<uint32_t, ManagedNetEntity> pendingTempClaims_;
 	std::deque<EntityAdoptEvent> pendingAdopts_;
 	std::deque<VehicleCustodyEvent> pendingCustodies_;
 	std::deque<CarPromotedEvent> pendingCarPromotions_;

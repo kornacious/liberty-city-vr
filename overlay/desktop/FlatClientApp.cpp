@@ -46,6 +46,7 @@
 #include "Weapon.h"
 #include "WeaponInfo.h"
 #include "World.h"
+#include "Zones.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -327,6 +328,9 @@ struct FlatClientState {
 	bool showGameHud = true;
 	bool firstPersonView = false; // Stock 3rd-person by default so Claude & weapons are visible!
 	bool spectatorMode = false;   // F2: Free-Fly Spectator & 3D Entity-Owner Inspector
+	bool noclipFlyMode = false;   // N: No-Clip + Free Fly for rapid cross-island testing
+	bool prevNoclipFlyMode = false;
+	int32 noclipVehPoolRef = -1;
 	bool showEntityLabels = true;
 	bool mouseCaptured = false;
 	bool crouchToggled = false;
@@ -349,6 +353,7 @@ struct FlatClientState {
 	bool prevKeyG = false;
 	bool prevKeyF = false;
 	bool prevKeyP = false;
+	bool prevKeyN = false;
 	bool prevFKeys[7]{};
 	bool prevNumKeys[10]{};
 	bool starterWeaponsGiven = false;
@@ -359,6 +364,27 @@ struct FlatClientState {
 	{
 		return static_cast<uint32_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - startTime).count());
+	}
+
+	void RestoreNoclipPhysics(CPlayerPed *player)
+	{
+		if(player != nil){
+			player->bUsesCollision = true;
+			player->bAffectedByGravity = true;
+			player->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			player->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+		}
+		if(noclipVehPoolRef >= 0){
+			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+				if(CVehicle *v = vPool->GetAt(noclipVehPoolRef)){
+					v->bUsesCollision = true;
+					v->bAffectedByGravity = true;
+					v->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+					v->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+				}
+			}
+			noclipVehPoolRef = -1;
+		}
 	}
 
 	void SyncSpectatorToPlayer()
@@ -445,6 +471,12 @@ struct FlatClientState {
 		}
 		if(edgeKey('C', prevKeyC)) crouchToggled = !crouchToggled;
 		if(edgeKey('P', prevKeyP)) NetGameSession::SendTacticalPingAtAimOrPos();
+		if(edgeKey('N', prevKeyN)) noclipFlyMode = !noclipFlyMode;
+
+		if(!noclipFlyMode && prevNoclipFlyMode){
+			RestoreNoclipPhysics(player);
+		}
+		prevNoclipFlyMode = noclipFlyMode;
 
 		// Number keys 1..9 quick weapon equip.
 		static constexpr eWeaponType kWeaponHotkeys[9] = {
@@ -506,7 +538,7 @@ struct FlatClientState {
 				NetGameSession::RequestLeavePassengerSeat();
 			}else if(inVehDriver && player->m_pMyVehicle != nil){
 				player->SetObjective(OBJECTIVE_LEAVE_CAR, player->m_pMyVehicle);
-			}else if(!inVehDriver){
+			}else if(!inVehDriver && !player->EnteringCar()){
 				bool rightSide = false, rearHalf = false;
 				if(CVehicle *veh = FindNearestVehicleForPlayer(player->GetPosition(), 5.5f, rightSide, rearHalf)){
 					player->SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER, veh);
@@ -518,7 +550,69 @@ struct FlatClientState {
 		const bool aiming = allowControls && !in.wantMouse && in.buttons[1];
 		const bool firing = allowControls && !in.wantMouse && in.buttons[0] && (mouseCaptured || aiming);
 
-		if(allowControls && !inVehDriver && !isPassenger && !player->DyingOrDead()){
+		if(noclipFlyMode && !isPassenger && !player->DyingOrDead()){
+			CVehicle *flyVeh = (inVehDriver && player->m_pMyVehicle != nil) ? player->m_pMyVehicle : nil;
+			CPhysical *target = (flyVeh != nil) ? static_cast<CPhysical *>(flyVeh) : static_cast<CPhysical *>(player);
+			if(flyVeh != nil){
+				noclipVehPoolRef = CPools::GetVehicleRef(flyVeh);
+			}else if(noclipVehPoolRef >= 0){
+				if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+					if(CVehicle *oldV = vPool->GetAt(noclipVehPoolRef)){
+						oldV->bUsesCollision = true;
+						oldV->bAffectedByGravity = true;
+					}
+				}
+				noclipVehPoolRef = -1;
+			}
+			target->bUsesCollision = false;
+			target->bAffectedByGravity = false;
+			target->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			target->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+			if(flyVeh == nil){
+				player->bIsInTheAir = false;
+				player->bIsLanding = false;
+				player->bIsStanding = true;
+				player->bWasStanding = true;
+				player->m_nMoveState = PEDMOVE_STILL;
+			}
+
+			CVector pos = target->GetPosition();
+			if(allowControls){
+				const float fwdIn = (in.keys['W'] ? 1.0f : 0.0f) - (in.keys['S'] ? 1.0f : 0.0f);
+				const float rgtIn = (in.keys['D'] ? 1.0f : 0.0f) - (in.keys['A'] ? 1.0f : 0.0f);
+				const float upIn = ((in.keys[Desktop::Key_Space] || in.keys['E']) ? 1.0f : 0.0f) -
+					((in.keys[Desktop::Key_Control] || in.keys['Q']) ? 1.0f : 0.0f);
+				const float spd = static_cast<float>(dt) * (in.keys[Desktop::Key_Shift] ? 90.0f : 24.0f);
+				const Vec3 fv = flat_math::ForwardFromYawPitch(lookYaw, lookPitch);
+				const Vec3 rv = flat_math::RightFromYaw(lookYaw);
+				const float mag = std::max(1.0f, std::sqrt(fwdIn * fwdIn + rgtIn * rgtIn + upIn * upIn));
+				pos.x += (spd / mag) * (fwdIn * fv.x + rgtIn * rv.x);
+				pos.y += (spd / mag) * (fwdIn * fv.y + rgtIn * rv.y);
+				pos.z += (spd / mag) * (fwdIn * fv.z + upIn);
+				pos.x = std::clamp(pos.x, float(WORLD_MIN_X) + 30.0f, float(WORLD_MAX_X) - 30.0f);
+				pos.y = std::clamp(pos.y, float(WORLD_MIN_Y) + 30.0f, float(WORLD_MAX_Y) - 30.0f);
+				pos.z = std::clamp(pos.z, -20.0f, 420.0f);
+			}
+			target->SetPosition(pos);
+			if(flyVeh == nil){
+				player->m_fRotationCur = lookYaw;
+				player->m_fRotationDest = lookYaw;
+				player->SetHeading(lookYaw);
+				if(aiming || firing){
+					player->SetAimFlag(lookYaw);
+					player->m_fLookDirection = lookYaw;
+				}
+			}else{
+				flyVeh->SetHeading(lookYaw);
+			}
+			target->GetMatrix().UpdateRW();
+			target->UpdateRwFrame();
+			target->RemoveAndAdd();
+
+			const eLevelName targetLevel = CTheZones::GetLevelFromPosition(&pos);
+			if(targetLevel != LEVEL_GENERIC && targetLevel != CGame::currLevel)
+				CGame::currLevel = targetLevel;
+		}else if(allowControls && !inVehDriver && !isPassenger && !player->DyingOrDead()){
 			float fwdIn = (in.keys['W'] ? 1.0f : 0.0f) - (in.keys['S'] ? 1.0f : 0.0f);
 			float rightIn = (in.keys['D'] ? 1.0f : 0.0f) - (in.keys['A'] ? 1.0f : 0.0f);
 			const float mag = std::hypot(fwdIn, rightIn);
@@ -638,7 +732,7 @@ struct FlatClientState {
 			}
 		}
 
-		// Top spectator banner when F2 Free-Fly Spectator is active.
+		// Top spectator / noclip banner.
 		if(spectatorMode){
 			const char *banner = "FREE-FLY SPECTATOR & ENTITY INSPECTOR (F2 to return to player | WASD+QE fly | Shift fast | RMB/Tab look)";
 			const ImVec2 ts = ImGui::CalcTextSize(banner);
@@ -647,6 +741,14 @@ struct FlatClientState {
 				IM_COL32(14, 28, 48, 220), 4.0f);
 			ovl->AddText(ImVec2(cx - ts.x * 0.5f, 12.0f), IM_COL32(120, 220, 255, 255), banner);
 		}else{
+			if(noclipFlyMode){
+				const char *banner = "NO-CLIP + FLY ACTIVE (N to toggle | WASD move | Space/E up | Ctrl/Q down | Shift fast)";
+				const ImVec2 ts = ImGui::CalcTextSize(banner);
+				const float cx = io.DisplaySize.x * 0.5f;
+				ovl->AddRectFilled(ImVec2(cx - ts.x * 0.5f - 10.0f, 8.0f), ImVec2(cx + ts.x * 0.5f + 10.0f, 30.0f),
+					IM_COL32(42, 24, 12, 220), 4.0f);
+				ovl->AddText(ImVec2(cx - ts.x * 0.5f, 12.0f), IM_COL32(255, 210, 110, 255), banner);
+			}
 			// Crisp center aim crosshair when aiming or captured.
 			const auto &in = Desktop::Input();
 			const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
@@ -723,6 +825,7 @@ struct FlatClientState {
 			ImGui::Checkbox("First-Person View (V) [Off = Stock 3rd-Person]", &firstPersonView);
 			if(ImGui::Checkbox("Free-Fly Spectator & Inspector (F2)", &spectatorMode) && spectatorMode)
 				SyncSpectatorToPlayer();
+			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
 			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
 			ImGui::Text("VR Sim Hand (H): %s | Mouse (Tab): %s",
 				FlatHandModeName(handMode), mouseCaptured ? "CAPTURED" : "FREE");
@@ -732,7 +835,7 @@ struct FlatClientState {
 				ImGui::Text("Pos: (%.1f, %.1f, %.1f) | HP: %.0f | Stars: %d | Seat: %u",
 					p.x, p.y, p.z, player->m_fHealth, stars, unsigned(snap.localVehicleSeat));
 			}
-			ImGui::TextWrapped("Controls: WASD move, Shift sprint, C crouch, RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, V 3rd/1st cam, F1 panel, F2 spectator, F5-F10 stars.");
+			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, V 3rd/1st cam, F1 panel, F2 spectator, F5-F10 stars.");
 
 			if(!snap.scoreboard.empty()){
 				ImGui::Separator();
@@ -879,6 +982,9 @@ int Run(const StartupOptions &opts)
 			// Top-of-frame hard SP <-> MP world reload (exact same boundary as VR android.cpp).
 			if(NetGameSession::HasPendingWorldTransition()){
 				st.starterWeaponsGiven = false;
+				st.noclipFlyMode = false;
+				st.prevNoclipFlyMode = false;
+				st.noclipVehPoolRef = -1;
 				NetGameSession::ExecutePendingWorldTransition();
 				if(CPlayerPed *p = FindPlayerPed()){
 					st.lookYaw = p->m_fRotationCur;
@@ -898,6 +1004,20 @@ int Run(const StartupOptions &opts)
 
 			// Step full native re3 simulation + VrScripting::OnGameTick() -> NetGameSession::Tick()!
 			CGame::Process();
+
+			// Keep No-Clip + Fly velocity/gravity pinned after CGame::Process() so native physics
+			// never pulls the flying player/car downward between frames.
+			if(st.noclipFlyMode && !st.spectatorMode){
+				if(CPlayerPed *lp = FindPlayerPed(); lp != nil && !lp->DyingOrDead() && !NetGameSession::IsLocalPlayerPassenger()){
+					CPhysical *t = (lp->bInVehicle && lp->m_pMyVehicle != nil)
+						? static_cast<CPhysical *>(lp->m_pMyVehicle)
+						: static_cast<CPhysical *>(lp);
+					t->bUsesCollision = false;
+					t->bAffectedByGravity = false;
+					t->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+					t->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+				}
+			}
 
 			// Pump real GTA III audio every frame (engines, sirens, gunfire, speech, radio)!
 			DMAudio.Service();

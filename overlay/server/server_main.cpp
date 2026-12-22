@@ -293,6 +293,10 @@ int main(int argc, char **argv)
 			if(std::strcmp(v, "allow") == 0) cfg.manifest.allowCheats = true;
 			else if(std::strcmp(v, "disallow") == 0) cfg.manifest.allowCheats = false;
 			else { std::fprintf(stderr, "Unknown cheats policy '%s'\n", v); return 2; }
+		}else if(arg == "--lock-islands"){
+			cfg.manifest.unlockAllIslands = false;
+		}else if(arg == "--unlock-islands"){
+			cfg.manifest.unlockAllIslands = true;
 		}else if(arg == "--name"){
 			const char *v = needValue("--name");
 			if(!v) return 2;

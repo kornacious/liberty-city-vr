@@ -132,10 +132,12 @@ void TestMonocypherX25519AeadAndReplayWindow()
 void TestManifestPortlandCheatsAndMaxWantedSerialization()
 {
 	SessionManifest m{};
+	assert(m.unlockAllIslands == true);
 	m.arena = ArenaMapId::Portland;
 	m.wanted = WantedPolicy::SharedCoop;
 	m.allowCheats = true;
 	m.maxWantedStars = 3;
+	m.unlockAllIslands = false;
 
 	ByteWriter w(64);
 	m.Serialize(w);
@@ -147,12 +149,14 @@ void TestManifestPortlandCheatsAndMaxWantedSerialization()
 	assert(decoded.wanted == WantedPolicy::SharedCoop);
 	assert(decoded.allowCheats == true);
 	assert(decoded.maxWantedStars == 3);
+	assert(decoded.unlockAllIslands == false);
 
-	// Client with different pre-join local cheat/max-wanted defaults must still be accepted
+	// Client with different pre-join local cheat/max-wanted/island defaults must still be accepted
 	// (clients adopt server-authoritative rules from ServerWelcome).
 	SessionManifest clientDefaults = m;
 	clientDefaults.allowCheats = false;
 	clientDefaults.maxWantedStars = 6;
+	clientDefaults.unlockAllIslands = true;
 	const auto verdict = ValidateClientCompatibility(m, clientDefaults);
 	assert(verdict.compatible && verdict.reason == RejectReason::None);
 

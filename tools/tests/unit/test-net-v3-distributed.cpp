@@ -228,8 +228,16 @@ void TestThreeClientV3DistributedLoopback()
 	EntityAssignNetIdEvent aCop{}, aCar{};
 	assert(c0.PopAssignedEntityNetId(aCop) && aCop.tempId == 1001u);
 	assert(c0.PopAssignedEntityNetId(aCar) && aCar.tempId == 1002u);
+	assert(c0.FindEntity(aCop.entityId) != nullptr && c0.FindEntity(aCop.entityId)->ownerPlayerId == c0.LocalPlayerId());
+	assert(c0.FindEntity(aCar.entityId) != nullptr && c0.FindEntity(aCar.entityId)->ownerPlayerId == c0.LocalPlayerId());
 	assert(c1.FindEntity(aCop.entityId) != nullptr);
 	assert(c1.FindEntity(aCar.entityId) != nullptr);
+	// Pump past AOI sync ticks (250ms+): owner c0 must never be AOI-despawned, while distant c2 (850m) stays clean.
+	pump(15);
+	assert(c0.FindEntity(aCop.entityId) != nullptr);
+	assert(c0.FindEntity(aCar.entityId) != nullptr);
+	assert(c2.FindEntity(aCop.entityId) == nullptr);
+	assert(c2.FindEntity(aCar.entityId) == nullptr);
 
 	// 2. Cop handover from Alice to wanted Bob.
 	assert(c0.SendCopHandover(aCop.entityId, aCar.entityId, c1.LocalPlayerId()));

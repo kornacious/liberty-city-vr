@@ -724,6 +724,7 @@ enum class NetRowAction : uint8_t {
 	CycleWanted,
 	CycleMaxWanted,
 	CycleCheats,
+	CycleUnlockIslands,
 	CycleVoice,
 	SendPing,
 	ScanLan,
@@ -829,6 +830,7 @@ void RefreshNetRows() {
 			std::snprintf(maxStarsBuf, sizeof(maxStarsBuf), "%u %s", stars, stars == 1u ? "STAR" : "STARS");
 			pushRow("MAX WANTED LEVEL", maxStarsBuf, editableOffline, NetRowAction::CycleMaxWanted);
 		}
+		pushRow("ALL 3 ISLANDS", snap.selectedUnlockAllIslands ? "UNLOCKED" : "STORY LOCKED", editableOffline, NetRowAction::CycleUnlockIslands);
 		pushRow("CHEATS", snap.selectedCheatsAllowed ? "ALLOWED" : "DISALLOWED", editableOffline, NetRowAction::CycleCheats);
 		pushRow("VOICE CHAT", lcvr::net::VoiceChannelModeName(snap.selectedVoice), true, NetRowAction::CycleVoice);
 		if(snap.connected) {
@@ -935,6 +937,10 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::CycleCheats:
 		if(!editableOffline) return false;
 		NetGameSession::CycleSelectedCheatsAllowed(direction);
+		break;
+	case NetRowAction::CycleUnlockIslands:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedUnlockAllIslands(direction);
 		break;
 	case NetRowAction::CycleVoice:
 		NetGameSession::CycleVoiceMode(direction);

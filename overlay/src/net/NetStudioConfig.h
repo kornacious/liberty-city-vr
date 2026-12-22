@@ -28,6 +28,7 @@ struct NetStudioSavedConfig {
 	int maxWantedStars = 6;
 	bool highStarEvasionDecay = false;
 	bool allowCheats = false;
+	bool unlockAllIslands = true;
 	int voiceIdx = 0;          // Off
 	std::string brokerIp;
 	uint16_t brokerPort = kDefaultBrokerPort;
@@ -86,6 +87,7 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "MaxWantedStars=" << std::clamp(cfg.maxWantedStars, 1, 6) << "\n";
 	os << "HighStarEvasionDecay=" << (cfg.highStarEvasionDecay ? 1 : 0) << "\n";
 	os << "AllowCheats=" << (cfg.allowCheats ? 1 : 0) << "\n";
+	os << "UnlockAllIslands=" << (cfg.unlockAllIslands ? 1 : 0) << "\n";
 	os << "VoiceIdx=" << std::clamp(cfg.voiceIdx, 0, 2) << "\n";
 	os << "BrokerIp=" << detail::SanitizeStudioIniValue(cfg.brokerIp, 63u) << "\n";
 	os << "BrokerPort=" << static_cast<unsigned>(std::clamp<int>(cfg.brokerPort, 1, 65535)) << "\n";
@@ -150,6 +152,9 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "AllowCheats"){
 			out.allowCheats = detail::ParseStudioBool(val, out.allowCheats);
+			anyKey = true;
+		}else if(key == "UnlockAllIslands"){
+			out.unlockAllIslands = detail::ParseStudioBool(val, out.unlockAllIslands);
 			anyKey = true;
 		}else if(key == "VoiceIdx"){
 			out.voiceIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 2));

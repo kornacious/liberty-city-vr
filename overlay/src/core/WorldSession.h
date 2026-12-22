@@ -6,6 +6,7 @@
 
 class CCopPed;
 class CEntity;
+class CPed;
 class CPlayerPed;
 class CVehicle;
 class CWanted;
@@ -124,5 +125,102 @@ void NotifyHeliFireRound(float srcX, float srcY, float srcZ,
 void NotifyPlayerProxyDamaged(CPlayerPed *victimPlayer, CEntity *attacker,
                               int32_t weaponType, float damage);
 bool HandlePlayerArrestAttempt(CPlayerPed *victimPlayer, CCopPed *cop);
+
+// V3 Distributed Client-Authoritative World hooks (all null/no-op in single-player).
+using WorldEntityLifecycleCallback = void (*)(CEntity *entity);
+using PedSayCallback = void (*)(CPed *ped, uint16_t soundId);
+using BuiltCopReplicaCountCallback = int32_t (*)();
+using TrafficPoliceRoomCallback = bool (*)(int32_t &outRandomDelta, int32_t &outLawDelta);
+using UnbuiltSpotBlockedCallback = bool (*)(float x, float y, float z, float radius,
+                                            bool checkVehicles, bool checkPeds);
+
+inline WorldEntityLifecycleCallback onWorldEntityAdded = nullptr;
+inline WorldEntityLifecycleCallback onWorldEntityRemoved = nullptr;
+inline PedSayCallback onPedSay = nullptr;
+inline BuiltCopReplicaCountCallback getBuiltCopReplicaCount = nullptr;
+inline TrafficPoliceRoomCallback getTrafficPoliceRoom = nullptr;
+inline UnbuiltSpotBlockedCallback isSpawnSpotBlockedByUnbuilt = nullptr;
+
+inline void ClearDistributedClientHooks() {
+    onWorldEntityAdded = nullptr;
+    onWorldEntityRemoved = nullptr;
+    onPedSay = nullptr;
+    getBuiltCopReplicaCount = nullptr;
+    getTrafficPoliceRoom = nullptr;
+    isSpawnSpotBlockedByUnbuilt = nullptr;
+}
+
+inline void NotifyWorldEntityAdded(CEntity *entity) {
+    if(IsMultiplayerClient() && onWorldEntityAdded != nullptr && entity != nullptr)
+        onWorldEntityAdded(entity);
+}
+
+inline void NotifyWorldEntityRemoved(CEntity *entity) {
+    if(IsMultiplayerClient() && onWorldEntityRemoved != nullptr && entity != nullptr)
+        onWorldEntityRemoved(entity);
+}
+
+inline void NotifyPedSay(CPed *ped, uint16_t soundId) {
+    if(IsMultiplayerClient() && onPedSay != nullptr && ped != nullptr)
+        onPedSay(ped, soundId);
+}
+
+inline bool IsSpawnSpotBlockedByUnbuilt(float x, float y, float z, float radius,
+                                        bool checkVehicles, bool checkPeds) {
+    if(!IsMultiplayerClient() || isSpawnSpotBlockedByUnbuilt == nullptr)
+        return false;
+    return isSpawnSpotBlockedByUnbuilt(x, y, z, radius, checkVehicles, checkPeds);
+}
+
+struct ScopedPopulationCopRoom {
+    uint32_t *numCopPtr = nullptr;
+    uint32_t addedDelta = 0;
+
+    explicit ScopedPopulationCopRoom(uint32_t &numCop) {
+        if(IsMultiplayerClient() && getBuiltCopReplicaCount != nullptr) {
+            const int32_t d = getBuiltCopReplicaCount();
+            if(d > 0) {
+                numCopPtr = &numCop;
+                addedDelta = static_cast<uint32_t>(d);
+                *numCopPtr += addedDelta;
+            }
+        }
+    }
+    ~ScopedPopulationCopRoom() {
+        if(numCopPtr != nullptr && addedDelta != 0)
+            *numCopPtr = (*numCopPtr >= addedDelta) ? (*numCopPtr - addedDelta) : 0u;
+    }
+    ScopedPopulationCopRoom(const ScopedPopulationCopRoom &) = delete;
+    ScopedPopulationCopRoom &operator=(const ScopedPopulationCopRoom &) = delete;
+};
+
+struct ScopedTrafficPoliceRoom {
+    int32_t *numRandomPtr = nullptr;
+    int32_t *numLawPtr = nullptr;
+    int32_t randomDelta = 0;
+    int32_t lawDelta = 0;
+
+    ScopedTrafficPoliceRoom(int32_t &numRandom, int32_t &numLaw) {
+        if(IsMultiplayerClient() && getTrafficPoliceRoom != nullptr) {
+            int32_t dRand = 0, dLaw = 0;
+            if(getTrafficPoliceRoom(dRand, dLaw) && (dRand > 0 || dLaw > 0)) {
+                numRandomPtr = &numRandom;
+                numLawPtr = &numLaw;
+                randomDelta = dRand;
+                lawDelta = dLaw;
+                *numRandomPtr -= randomDelta;
+                *numLawPtr -= lawDelta;
+            }
+        }
+    }
+    ~ScopedTrafficPoliceRoom() {
+        if(numRandomPtr != nullptr && randomDelta != 0)
+            *numRandomPtr += randomDelta;
+        if(numLawPtr != nullptr && lawDelta != 0)
+            *numLawPtr += lawDelta;
+    }
+    ScopedTrafficPoliceRoom(const ScopedTrafficPoliceRoom &) = delete;
+    ScopedTrafficPoliceRoom &operator=(const ScopedTrafficPoliceRoom &) = delete;
+};
 
 }

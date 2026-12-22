@@ -546,7 +546,9 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		peer.clientManifest = cm;
 		peer.name = name.empty() ? ("Player" + std::to_string(newId)) : name;
 		peer.playerId = newId;
-		peer.teamId = IsTeamGameMode(cfg_.manifest.mode) ? static_cast<uint8_t>(newId % 2u) : newId;
+		peer.teamId = IsCooperativeMode(cfg_.manifest.mode)
+			? 0u
+			: (IsTeamGameMode(cfg_.manifest.mode) ? static_cast<uint8_t>(newId % 2u) : newId);
 		peer.authState = PeerAuthState::Authenticated;
 		playerToPeer_[newId] = peer.handle;
 
@@ -1738,6 +1740,21 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 	if(adopter != kInvalidPlayerId && !ent->destroyed){
 		uint16_t newEpoch = 1;
 		if(ownership_.TransferOwner(entityId, adopter, &newEpoch)){
+			// The releasing peer already tore down its local entity; clear its knownEntities entry
+			// so AOI will cleanly re-send EntitySpawn if it later walks back near the adopter.
+			if(auto lph = playerToPeer_.find(leavingOwnerId); lph != playerToPeer_.end()){
+				if(auto lp = peers_.find(lph->second); lp != peers_.end() && lp->second){
+					lp->second->knownEntities.erase(entityId);
+					lp->second->lastEntitySentMs.erase(entityId);
+				}
+			}
+			if(auto phIt = playerToPeer_.find(adopter); phIt != playerToPeer_.end()){
+				if(auto pIt = peers_.find(phIt->second); pIt != peers_.end() && pIt->second &&
+				   pIt->second->knownEntities.find(entityId) == pIt->second->knownEntities.end()){
+					if(const ManagedNetEntity *updated = ownership_.Find(entityId))
+						SendEntitySpawnToPeer(*pIt->second, *updated);
+				}
+			}
 			BroadcastEntityAdopt(entityId, adopter, newEpoch, false);
 			return;
 		}
@@ -1761,6 +1778,8 @@ void NetCoordinator::SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs)
 	cands.reserve(ownership_.Entities().size());
 	for(const auto &ekv : ownership_.Entities()){
 		const ManagedNetEntity &ent = ekv.second;
+		if(ent.ownerPlayerId == peer.playerId)
+			continue; // Never AOI-despawn or re-spawn entities natively owned by this peer
 		Vec3 pos = ent.position;
 		if(ent.kind == NetEntityKind::Vehicle){
 			NetVehicleSnapshot latestVs{};
@@ -3362,6 +3381,15 @@ void NetClientSession::Disconnect()
 	worldEnvSeq_ = 0;
 	pendingWorldEffects_.clear();
 	pendingProjectiles_.clear();
+	pendingTempClaims_.clear();
+	pendingAssignedIds_.clear();
+	pendingAdopts_.clear();
+	pendingCustodies_.clear();
+	pendingCarPromotions_.clear();
+	pendingPedSpeeches_.clear();
+	pendingResprays_.clear();
+	pendingPickups_.clear();
+	pendingPlayerHealths_.clear();
 }
 
 void NetClientSession::UpdateServerClock(uint32_t serverTimeMs, uint32_t localNowMs, bool hardReset)
@@ -3781,6 +3809,15 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			EntityAssignNetIdEvent ev{};
 			if(!r.ReadU32(ev.tempId) || !r.ReadU16(ev.entityId) || !r.ReadU16(ev.leaseEpoch))
 				return;
+			auto tcIt = pendingTempClaims_.find(ev.tempId);
+			if(tcIt != pendingTempClaims_.end()){
+				ManagedNetEntity owned = tcIt->second;
+				owned.entityId = ev.entityId;
+				owned.ownerPlayerId = localPlayerId_;
+				owned.leaseEpoch = ev.leaseEpoch;
+				knownEntities_[ev.entityId] = owned;
+				pendingTempClaims_.erase(tcIt);
+			}
 			if(pendingAssignedIds_.size() < 256u)
 				pendingAssignedIds_.push_back(ev);
 			break;
@@ -4318,12 +4355,34 @@ bool NetClientSession::ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind ki
 	w.WriteU8(colour2);
 	w.WriteI8(extra0);
 	w.WriteI8(extra1);
-	return SendEncrypted(Channel::Control, w.Buffer());
+	if(!SendEncrypted(Channel::Control, w.Buffer()))
+		return false;
+	ManagedNetEntity pending{};
+	pending.entityId = kInvalidEntityId;
+	pending.kind = kind;
+	pending.modelId = modelId;
+	pending.ownerPlayerId = localPlayerId_;
+	pending.leaseEpoch = 1;
+	pending.tier = OwnershipTier::CruiseOwned;
+	pending.position = pos;
+	pending.colour1 = colour1;
+	pending.colour2 = colour2;
+	pending.extra0 = extra0;
+	pending.extra1 = extra1;
+	pending.pedType = pedType;
+	pending.health = (kind == NetEntityKind::Vehicle) ? 1000u : 100u;
+	pendingTempClaims_[tempId] = pending;
+	return true;
 }
 
 bool NetClientSession::ReleaseAmbientEntity(uint16_t entityId)
 {
-	if(state_ != State::Connected || entityId == kInvalidEntityId)
+	if(entityId == kInvalidEntityId)
+		return false;
+	knownEntities_.erase(entityId);
+	remoteVehicles_.erase(entityId);
+	remoteAmbientPeds_.erase(entityId);
+	if(state_ != State::Connected)
 		return false;
 	ByteWriter w(8);
 	w.WriteU8(static_cast<uint8_t>(PacketType::EntityReleaseRequest));
