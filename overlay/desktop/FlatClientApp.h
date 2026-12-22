@@ -1,0 +1,27 @@
+#pragma once
+#ifndef LIBERTYVR_FLAT_CLIENT_APP_H
+#define LIBERTYVR_FLAT_CLIENT_APP_H
+
+#include "NetProtocol.h"
+
+#include <cstdint>
+#include <string>
+
+namespace FlatClient {
+
+struct StartupOptions {
+	std::string connectIp = "127.0.0.1";
+	uint16_t connectPort = lcvr::net::kDefaultGamePort;
+	std::string playerName = "FlatTester1";
+	std::string userDir;
+	bool autoConnect = false;
+	bool startFirstPerson = true;
+	unsigned frameLimit = 0; // 0 = interactive until window closed
+	double minSeconds = 0.0; // Minimum wall-clock seconds before frameLimit exits
+};
+
+int Run(const StartupOptions &opts);
+
+} // namespace FlatClient
+
+#endif // LIBERTYVR_FLAT_CLIENT_APP_H

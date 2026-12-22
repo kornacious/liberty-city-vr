@@ -231,7 +231,7 @@
  		return;
  
 -	if(FindPlayerPed()->m_pWanted->AreSwatRequired()){
-+	if(WorldSession::Wanted()->AreSwatRequired()){
++	if(WorldSession::HighestWanted()->AreSwatRequired()){
  		RequestModel(MI_ENFORCER, STREAMFLAGS_DONT_REMOVE);
  		RequestModel(MI_SWAT, STREAMFLAGS_DONT_REMOVE);
  	}else{
@@ -240,7 +240,7 @@
  	}
  
 -	if(FindPlayerPed()->m_pWanted->AreFbiRequired()){
-+	if(WorldSession::Wanted()->AreFbiRequired()){
++	if(WorldSession::HighestWanted()->AreFbiRequired()){
  		RequestModel(MI_FBICAR, STREAMFLAGS_DONT_REMOVE);
  		RequestModel(MI_FBI, STREAMFLAGS_DONT_REMOVE);
  	}else{
@@ -249,7 +249,7 @@
  	}
  
 -	if(FindPlayerPed()->m_pWanted->AreArmyRequired()){
-+	if(WorldSession::Wanted()->AreArmyRequired()){
++	if(WorldSession::HighestWanted()->AreArmyRequired()){
  		RequestModel(MI_RHINO, STREAMFLAGS_DONT_REMOVE);
  		RequestModel(MI_BARRACKS, STREAMFLAGS_DONT_REMOVE);
  		RequestModel(MI_ARMY, STREAMFLAGS_DONT_REMOVE);
@@ -258,7 +258,7 @@
  	}
  
 -	if(FindPlayerPed()->m_pWanted->NumOfHelisRequired() > 0)
-+	if(WorldSession::Wanted()->NumOfHelisRequired() > 0)
++	if(WorldSession::HighestWanted()->NumOfHelisRequired() > 0)
  		RequestModel(MI_CHOPPER, STREAMFLAGS_DONT_REMOVE);
  	else
  		SetModelIsDeletable(MI_CHOPPER);
@@ -348,7 +348,7 @@
  		carModel = ChoosePoliceCarModel();
  	}else{
  		carModel = ChooseModel(&zone, &vecTargetPos, &carClass);
-+		if(carModel < 0 || (WorldSession::IsViewer() && carClass >= TOTAL_CUSTOM_CLASSES)) return;
++		if(carModel < 0 || (WorldSession::IsRenderDebugViewer() && carClass >= TOTAL_CUSTOM_CLASSES)) return;
  		if (carClass == COPS && pWanted->GetWantedLevel() >= 1)
  			/* All cop spawns with wanted level are handled by condition above. */
  			/* In particular it means that cop cars never spawn if player has wanted level of 1. */
@@ -681,7 +681,7 @@
  
  	switch (m_nCopType) {
  		case COP_FBI:
-@@ -143,10 +146,10 @@ void
+@@ -143,15 +146,18 @@ void
  CCopPed::ClearPursuit(void)
  {
  	CPlayerPed *player = FindPlayerPed();
@@ -694,6 +694,14 @@
  	int ourCopId = 0;
  	bool foundMyself = false;
  	int biggestCopId = 0;
+ 	if (!m_bIsInPursuit)
+ 		return;
+ 
+ 	m_bIsInPursuit = false;
++	if (WorldSession::IsMultiplayerServer())
++		WorldSession::UnregisterCopFromAllWanted(this);
++	else
+ 	for (int i = 0; i < Max(wanted->m_MaxCops, wanted->m_CurrentCops); ++i)  {
 @@ -186,7 +189,10 @@ CCopPed::ClearPursuit(void)
  				SetSeek((CEntity*)m_pMyVehicle, 2.5f);
  			} else {
@@ -818,7 +826,21 @@
  
  	return true;
  }
-@@ -2641,6 +2649,12 @@ FireOneInstantHitRound(CVector *source, CVector *target, int32 damage)
+@@ -1706,6 +1714,13 @@ CWeapon::FireShotgun(CEntity *shooter, CVector *fireSource)
+ 			CVector traceTarget = *fireSource;
+ 			traceTarget += (target - (*fireSource)) * Min(info->m_fRange, 30.0f) / info->m_fRange;
+ 			CBulletTraces::AddTrace(fireSource, &traceTarget);
+ 		}
++		if (i == 2 && WorldSession::IsMultiplayerServer() && shooter != nil && shooter->IsPed() && !((CPed*)shooter)->IsPlayer()) {
++			const CVector imp = victim ? point.point : target;
++			WorldSession::NotifyNpcWeaponFire(shooter, (int32)m_eWeaponType,
++				fireSource->x, fireSource->y, fireSource->z,
++				target.x, target.y, target.z,
++				victim, imp.x, imp.y, imp.z);
++		}
+ 	}
+ 
+@@ -2641,6 +2656,12 @@ FireOneInstantHitRound(CVector *source, CVector *target, int32 damage)
  			PlayOneShotScriptObject(SCRIPT_SOUND_BULLET_HIT_WATER, point.point); // no sound(empty)
  		}
  	}
@@ -862,7 +884,7 @@
  		CReplay::IsPlayingBack() ? 0 :
  #endif
 -		FindPlayerPed()->m_pWanted->NumOfHelisRequired();
-+		WorldSession::Wanted()->NumOfHelisRequired();
++		WorldSession::HighestWanted()->NumOfHelisRequired();
  	if(CStreaming::HasModelLoaded(MI_CHOPPER) && CTimer::GetTimeInMilliseconds() > TestForNewRandomHelisTimer){
  		// Spawn a police heli
  		TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + 15000;

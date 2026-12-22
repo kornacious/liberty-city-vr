@@ -678,6 +678,7 @@ struct NetWorldEnvironmentSnapshot {
 	uint8_t weatherInterpQ = 0; // [0..255] -> [0.0..1.0]
 	uint16_t trafficLightPhaseMs = 0; // CTimer::GetTimeInMilliseconds() % 16384
 	uint32_t serverTimeMs = 0;
+	uint8_t bridgeState = 0xFFu; // 0..5 = CBridge::State (0xFF = unspecified)
 
 	float WeatherInterp() const { return static_cast<float>(weatherInterpQ) / 255.0f; }
 	void SetWeatherInterp(float v)
@@ -696,6 +697,8 @@ struct NetWorldEnvironmentSnapshot {
 		w.WriteU8(weatherInterpQ);
 		w.WriteU16(static_cast<uint16_t>(trafficLightPhaseMs & 16383u));
 		w.WriteU32(serverTimeMs);
+		if(bridgeState <= 5u)
+			w.WriteU8(bridgeState);
 	}
 
 	bool Decode(ByteReader &r)
@@ -704,6 +707,12 @@ struct NetWorldEnvironmentSnapshot {
 		   !r.ReadI8(oldWeather) || !r.ReadI8(newWeather) || !r.ReadI8(forcedWeather) ||
 		   !r.ReadU8(weatherInterpQ) || !r.ReadU16(trafficLightPhaseMs) || !r.ReadU32(serverTimeMs))
 			return false;
+		bridgeState = 0xFFu;
+		if(r.Remaining() >= 1){
+			uint8_t bs = 0xFFu;
+			if(r.ReadU8(bs) && bs <= 5u)
+				bridgeState = bs;
+		}
 		gameHour %= 24u;
 		gameMinute %= 60u;
 		oldWeather = static_cast<int8_t>(std::clamp<int>(oldWeather, 0, 3));

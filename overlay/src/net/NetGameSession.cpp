@@ -1,6 +1,9 @@
 #include "common.h"
 #include "NetGameSession.h"
+#include "client/NetClientPoolGuards.h"
+#include "client/NetClientTransition.h"
 #include "NetCoordinator.h"
+#include "WorldSession.h"
 #include "NetDiscovery.h"
 #include "NetMatchRules.h"
 #include "NetObjectiveModes.h"
@@ -27,15 +30,18 @@
 #include "AnimManager.h"
 #include "AudioManager.h"
 #include "Automobile.h"
+#include "Bridge.h"
 #include "Camera.h"
 #include "CarCtrl.h"
 #include "CivilianPed.h"
 #include "Clock.h"
 #include "ColPoint.h"
 #include "Collision.h"
+#include "CutsceneMgr.h"
 #include "DMAudio.h"
 #include "Explosion.h"
 #include "Fire.h"
+#include "Frontend.h"
 #include "Game.h"
 #include "General.h"
 #include "Heli.h"
@@ -92,7 +98,7 @@ using namespace lcvr::net;
 struct RemoteAvatarProxy {
 	uint8_t playerId = kInvalidPlayerId;
 	uint8_t teamId = 0;
-	CPed *ped = nullptr;
+	int32 pedPoolRef = -1; // Generation-checked CPools::GetPedRef handle (never raw CPed*)
 	int32 radarBlip = 0;
 	bool radarBlipVisible = false;
 	uint32_t lastSeenMs = 0;
@@ -110,6 +116,20 @@ struct RemoteAvatarProxy {
 	uint16_t doorSwingVehId = kInvalidEntityId;
 	uint8_t doorSwingSeat = 0;
 };
+
+std::string gLocalPlayerName = "ClientVR";
+FlatSimulatedRigPose gLocalSimulatedRig{};
+
+inline CPed *ResolveAvatarProxyPed(RemoteAvatarProxy &proxy)
+{
+	return ResolvePedPoolRef(proxy.pedPoolRef);
+}
+
+inline CPed *ResolveAvatarProxyPedConst(const RemoteAvatarProxy &proxy)
+{
+	int32 ref = proxy.pedPoolRef;
+	return ResolvePedPoolRef(ref);
+}
 
 struct SyncedWorldEntityProxy {
 	uint16_t entityId = kInvalidEntityId;
@@ -728,8 +748,17 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			}
 		}
 	};
-	fillHand(0, snap.leftHand);
-	fillHand(1, snap.rightHand);
+	if(gLocalSimulatedRig.active){
+		snap.headLocalOffset = ClampHeadLocalOffset(gLocalSimulatedRig.headLocalOffset);
+		snap.headRot = gLocalSimulatedRig.headRot;
+		snap.leftHand = gLocalSimulatedRig.leftHand;
+		snap.rightHand = gLocalSimulatedRig.rightHand;
+		if(gLocalSimulatedRig.laserOn) snap.postureFlags |= VR_POSTURE_LASER_ON;
+		if(gLocalSimulatedRig.scopeAim) snap.postureFlags |= VR_POSTURE_SCOPE_AIM;
+	}else{
+		fillHand(0, snap.leftHand);
+		fillHand(1, snap.rightHand);
+	}
 	// Populate heldWeaponPose for protocol v9 parity; both leftHand and rightHand already carry
 	// the exact calibrated det=+1 weapon pose for single-hand, left-hand, two-hand, and dual-wield.
 	{
@@ -819,13 +848,14 @@ void DestroyProxy(RemoteAvatarProxy &proxy)
 		proxy.radarBlip = 0;
 		proxy.radarBlipVisible = false;
 	}
-	ClearProxyLeftWeapon(proxy.ped, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
-	if(proxy.ped != nil){
-		VrBodyIK::UnregisterRemoteRig(proxy.ped);
-		CWorld::Remove(proxy.ped);
-		delete proxy.ped;
-		proxy.ped = nil;
+	CPed *ped = ResolveAvatarProxyPed(proxy);
+	ClearProxyLeftWeapon(ped, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
+	if(ped != nil){
+		VrBodyIK::UnregisterRemoteRig(ped);
+		CWorld::Remove(ped);
+		delete ped;
 	}
+	proxy.pedPoolRef = -1;
 }
 
 void DestroyAllWorldEntities()
@@ -1769,6 +1799,11 @@ void ApplyMultiplayerWorldPolicies(bool active, TrafficDensityMode traffic,
                                    HostTier lowestTier, uint8_t playerCount)
 {
 	QuestSetMultiplayerMissionless(active);
+	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer){
+		WorldSession::SetMode(active
+			? WorldSession::EngineMode::MultiplayerClient
+			: WorldSession::EngineMode::SinglePlayer);
+	}
 	if(!active){
 		QuestTrafficVisibility::SetMultiplayerNoTraffic(false);
 		QuestTrafficVisibility::ClearMultiplayerClusterCaps();
@@ -1925,8 +1960,9 @@ bool Re3IsNearOtherPed(const Vec3 &pedCenter, float minDistMeters, void *)
 {
 	const float minSq = minDistMeters * minDistMeters;
 	for(const auto &kv : gRemoteProxies){
-		if(kv.second.ped == nil) continue;
-		const CVector p = kv.second.ped->GetPosition();
+		CPed *ped = ResolveAvatarProxyPedConst(kv.second);
+		if(ped == nil) continue;
+		const CVector p = ped->GetPosition();
 		const float dx = p.x - pedCenter.x;
 		const float dy = p.y - pedCenter.y;
 		if(dx * dx + dy * dy < minSq)
@@ -2218,8 +2254,8 @@ void PruneExistingAmbientWorld(ArenaMapId arena,
 		protectedVehicles.insert(playerVeh);
 
 	for(const auto &kv : gRemoteProxies){
-		if(kv.second.ped != nil)
-			protectedPeds.insert(kv.second.ped);
+		if(CPed *ped = ResolveAvatarProxyPedConst(kv.second))
+			protectedPeds.insert(ped);
 	}
 	for(const auto &kv : gWorldEntities){
 		if(kv.second.driverPoolRef >= 0 && pedPool != nil){
@@ -2363,6 +2399,10 @@ void ApplyRemoteWorldEnvironment(const NetWorldEnvironmentSnapshot &env)
 		}
 		gTrafficLightPhaseSynced = true;
 	}
+	if(env.bridgeState <= 5u && CBridge::State != static_cast<int>(env.bridgeState)){
+		CBridge::State = static_cast<int>(env.bridgeState);
+		CBridge::OldState = CBridge::State;
+	}
 }
 
 void ApplyRemoteWorldEffect(const WorldEffectNotification &ev)
@@ -2409,7 +2449,7 @@ void ApplyRemoteWorldEffect(const WorldEffectNotification &ev)
 			CPed *shooter = nil;
 			auto rIt = gRemoteProxies.find(ev.instigatorPlayerId);
 			if(rIt != gRemoteProxies.end())
-				shooter = rIt->second.ped;
+				shooter = ResolveAvatarProxyPed(rIt->second);
 			if(shooter == nil)
 				shooter = FindPlayerPed();
 			if(shooter != nil){
@@ -2584,7 +2624,7 @@ void ApplyRemoteProjectileEvent(const NetProjectileEvent &ev)
 	CPed *shooter = nil;
 	auto rIt = gRemoteProxies.find(ev.instigatorPlayerId);
 	if(rIt != gRemoteProxies.end())
-		shooter = rIt->second.ped;
+		shooter = ResolveAvatarProxyPed(rIt->second);
 	if(shooter == nil)
 		shooter = FindPlayerPed();
 
@@ -2821,8 +2861,8 @@ void ScrubUnsyncedClientEntities()
 			keepVehs.insert(h);
 	}
 	for(const auto &kv : gRemoteProxies){
-		if(kv.second.ped != nil)
-			keepPeds.insert(kv.second.ped);
+		if(CPed *ped = ResolveAvatarProxyPedConst(kv.second))
+			keepPeds.insert(ped);
 	}
 	for(const auto &kv : gWorldEntities){
 		if(kv.second.driverPoolRef >= 0 && pedPool != nil){
@@ -3203,7 +3243,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 		if(gClient && rd.targetPlayerId == gClient->LocalPlayerId())
 			targetPed = FindPlayerPed();
 		else if(auto rIt = gRemoteProxies.find(rd.targetPlayerId); rIt != gRemoteProxies.end())
-			targetPed = rIt->second.ped;
+			targetPed = ResolveAvatarProxyPed(rIt->second);
 
 		const ManagedNetEntity *vehMe = (rd.vehNetId != kInvalidEntityId)
 			? gHostCoordinator->Ownership().Find(rd.vehNetId)
@@ -3355,7 +3395,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 		if(CPlayerPed *lp = FindPlayerPed())
 			skipPeds.insert(lp);
 		for(const auto &kv : gRemoteProxies){
-			if(kv.second.ped != nil) skipPeds.insert(kv.second.ped);
+			if(CPed *ped = ResolveAvatarProxyPedConst(kv.second)) skipPeds.insert(ped);
 		}
 		for(const auto &kv : gWorldEntities){
 			if(kv.second.driverPoolRef >= 0 && pPool != nil){
@@ -3565,6 +3605,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 			: static_cast<int8_t>(-1);
 		env.SetWeatherInterp(CWeather::InterpolationValue);
 		env.trafficLightPhaseMs = static_cast<uint16_t>(CTimer::GetTimeInMilliseconds() & 16383u);
+		env.bridgeState = static_cast<uint8_t>(std::clamp(CBridge::State, 0, 5));
 		gHostCoordinator->ServerUpdateWorldEnvironment(env, nowMs);
 	}
 }
@@ -5266,6 +5307,19 @@ void SetTargetJoinRoomCode(const std::string &roomCode)
 	gTargetJoinRoomCode = NormalizeRoomCode(roomCode);
 }
 
+void SetLocalPlayerName(const std::string &name)
+{
+	gLocalPlayerName = name.empty() ? "ClientVR" : name.substr(0, 23);
+}
+
+void SetLocalSimulatedRigPose(const FlatSimulatedRigPose *overridePose)
+{
+	if(overridePose != nullptr && overridePose->active)
+		gLocalSimulatedRig = *overridePose;
+	else
+		gLocalSimulatedRig = FlatSimulatedRigPose{};
+}
+
 bool SendTacticalPingAt(float x, float y, float z, uint8_t pingKind)
 {
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
@@ -5484,8 +5538,9 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	SetDirectConnectTarget(hostIp, port);
 
 	SessionManifest m = BuildLocalManifest(gSelectedMode, gSelectedArena);
+	const std::string displayName = gLocalPlayerName.empty() ? "ClientVR" : gLocalPlayerName;
 	auto cli = std::make_unique<NetClientSession>(
-		m, "ClientVR", CreateEnetUdpTransport(), 0);
+		m, displayName, CreateEnetUdpTransport(), 0);
 	if(!cli->Connect(gDirectHostIp, gDirectPort)){
 		gStatusText = "CONNECT FAILED";
 		return false;
@@ -5493,6 +5548,9 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 
 	gClient = std::move(cli);
 	gRole = SessionRole::RemoteClient;
+	QuestSetMultiplayerMissionless(true);
+	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer)
+		WorldSession::SetMode(WorldSession::EngineMode::MultiplayerClient);
 	SaveSinglePlayerWantedCapIfNeeded();
 	gDisallowedCheatsResetDone = false;
 	gSessionStart = std::chrono::steady_clock::now();
@@ -5562,6 +5620,124 @@ void Disconnect()
 	}
 	gStatusText = "OFFLINE";
 	ApplyMultiplayerWorldPolicies(false, TrafficDensityMode::Normal, HostTier::DesktopPcvr, 1);
+}
+
+namespace {
+SessionTransitionRequest gPendingTransition{};
+} // namespace
+
+void RequestHostWithReload(GameModeId mode, ArenaMapId arena, uint16_t port)
+{
+	gPendingTransition.Clear();
+	gPendingTransition.kind = SessionTransitionKind::HostListenServer;
+	gPendingTransition.mode = mode;
+	gPendingTransition.arena = arena;
+	gPendingTransition.port = port;
+	gStatusText = "RELOADING WORLD FOR HOST...";
+}
+
+void RequestJoinWithReload(const std::string &hostIp, uint16_t port)
+{
+	gPendingTransition.Clear();
+	gPendingTransition.kind = SessionTransitionKind::JoinDirect;
+	gPendingTransition.hostIp = hostIp;
+	gPendingTransition.port = port;
+	gStatusText = "RELOADING WORLD TO JOIN...";
+}
+
+void RequestJoinByRoomCodeWithReload(const std::string &roomCode)
+{
+	const std::string code = NormalizeRoomCode(roomCode);
+	if(code.empty())
+		return;
+	gPendingTransition.Clear();
+	gPendingTransition.kind = SessionTransitionKind::JoinRoomCode;
+	gPendingTransition.roomCode = code;
+	gStatusText = "RELOADING WORLD FOR " + code + "...";
+}
+
+void RequestDisconnectToSinglePlayerWithReload()
+{
+	gPendingTransition.Clear();
+	gPendingTransition.kind = SessionTransitionKind::ReturnToSinglePlayer;
+	gStatusText = "RELOADING SINGLEPLAYER WORLD...";
+}
+
+bool HasPendingWorldTransition()
+{
+	return gPendingTransition.Pending();
+}
+
+bool ExecutePendingWorldTransition()
+{
+	if(!gPendingTransition.Pending())
+		return false;
+
+	SessionTransitionRequest req = gPendingTransition;
+	gPendingTransition.Clear();
+
+	// Resolve LAN room code BEFORE ShutDownForRestart() stops gLanScanner.
+	if(req.kind == SessionTransitionKind::JoinRoomCode){
+		const std::string code = NormalizeRoomCode(req.roomCode);
+		for(const auto &srv : gLanScanner.Servers()){
+			if(NormalizeRoomCode(srv.beacon.roomCode) == code){
+				req.kind = SessionTransitionKind::JoinDirect;
+				req.hostIp = srv.hostIp;
+				req.port = srv.beacon.gamePort;
+				break;
+			}
+		}
+	}
+
+	// 1. Cleanly tear down active ENet session & destroy all MP proxies BEFORE engine restart.
+	Disconnect();
+	CPad::ResetCheats();
+	CPad::StopPadsShaking();
+	DMAudio.ChangeMusicMode(MUSICMODE_DISABLE);
+	CTimer::Stop();
+
+	// 2. Hard world reload via native CGame::ShutDownForRestart + InitialiseWhenRestarting.
+	//    Keep SinglePlayer mode & missionless=false during InitialiseWhenRestarting() so
+	//    main.scm executes COMMAND_CREATE_PLAYER and allocates a fresh CWorld::Players[0].
+	QuestSetMultiplayerMissionless(false);
+	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer)
+		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+
+	CGame::ShutDownForRestart();
+	CGame::InitialiseWhenRestarting();
+	DMAudio.ChangeMusicMode(MUSICMODE_GAME);
+	if(req.EntersMultiplayer()){
+		QuestSetMultiplayerMissionless(true);
+		if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+			CCutsceneMgr::DeleteCutsceneData();
+		CGame::playingIntro = false;
+		TheCamera.m_WideScreenOn = false;
+		TheCamera.Fade(0.0f, FADE_IN);
+		FrontEndMenuManager.m_bMenuActive = false;
+		FrontEndMenuManager.m_bGameNotLoaded = false;
+		CWorld::Players[0].MakePlayerSafe(false);
+	}
+
+	// 3. If entering Multiplayer, switch cleanly into MultiplayerClient and start/join session.
+	bool ok = true;
+	switch(req.kind){
+	case SessionTransitionKind::HostListenServer:
+		ok = HostSession(req.mode, req.arena, req.port);
+		break;
+	case SessionTransitionKind::JoinDirect:
+		ok = JoinSession(req.hostIp, req.port);
+		break;
+	case SessionTransitionKind::JoinRoomCode:
+		ok = JoinByRoomCode(req.roomCode);
+		break;
+	case SessionTransitionKind::ReturnToSinglePlayer:
+		PushNetPager("RETURNED TO SINGLEPLAYER - WORLD RELOADED");
+		ok = true;
+		break;
+	default:
+		break;
+	}
+	return ok;
 }
 
 UiSnapshot GetUiSnapshot()
@@ -5813,29 +5989,32 @@ void Tick()
 		proxy.lastSeenMs = nowMs;
 		proxy.lastSampled = sampled;
 
-		if(proxy.ped != nil && (proxy.ped->DyingOrDead() || proxy.ped->m_rwObject == nil || proxy.ped->GetClump() == nil)){
-			ClearProxyLeftWeapon(proxy.ped, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
-			VrBodyIK::UnregisterRemoteRig(proxy.ped);
+		CPed *proxyPed = ResolveAvatarProxyPed(proxy);
+		if(proxyPed != nil && (proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || proxyPed->GetClump() == nil)){
+			ClearProxyLeftWeapon(proxyPed, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
+			VrBodyIK::UnregisterRemoteRig(proxyPed);
 			if(proxy.radarBlip != 0){
 				CRadar::ClearBlip(proxy.radarBlip);
 				proxy.radarBlip = 0;
 				proxy.radarBlipVisible = false;
 			}
-			CWorld::Remove(proxy.ped);
-			delete proxy.ped;
-			proxy.ped = nil;
+			CWorld::Remove(proxyPed);
+			delete proxyPed;
+			proxyPed = nil;
+			proxy.pedPoolRef = -1;
 			proxy.lastAnimId = -1;
 			proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
 		}
-		if(proxy.ped == nil){
-			proxy.ped = SpawnRemotePlayerAvatar(sampled.rootPos);
+		if(proxyPed == nil){
+			proxyPed = SpawnRemotePlayerAvatar(sampled.rootPos);
+			proxy.pedPoolRef = (proxyPed != nil) ? CPools::GetPedRef(proxyPed) : -1;
 			proxy.lastAnimId = -1;
 			proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
 			proxy.equippedLeftWeaponType = WEAPONTYPE_UNARMED;
 			proxy.leftWeaponAtomic = nil;
 		}
 
-		if(proxy.ped != nil){
+		if(proxyPed != nil){
 			const bool alive = (sampled.postureFlags & VR_POSTURE_ALIVE) != 0;
 			const auto bodyMode = static_cast<NetPlayerBodyAnimMode>(sampled.weaponAimMode);
 			const bool carTransition =
@@ -5861,10 +6040,10 @@ void Tick()
 			else if(bodyMode == NetPlayerBodyAnimMode::Carjacking)
 				explicitAnim = static_cast<uint8_t>(NetPedAnimState::Carjacking);
 
-			SyncProxyHeldWeapon(proxy.ped, proxy.equippedWeaponType,
+			SyncProxyHeldWeapon(proxyPed, proxy.equippedWeaponType,
 				proxy.equippedLeftWeaponType, proxy.leftWeaponAtomic, sampled);
-			proxy.ped->m_fHealth = 100.0f;
-			proxy.ped->bRespondsToThreats = false;
+			proxyPed->m_fHealth = 100.0f;
+			proxyPed->bRespondsToThreats = false;
 
 			CVehicle *transitionVeh = (carTransition && sampled.vehicleNetId != kInvalidEntityId)
 				? findVehicleByNetId(sampled.vehicleNetId)
@@ -5906,44 +6085,44 @@ void Tick()
 			}
 
 			if(seatVeh != nil){
-				proxy.ped->bUsesCollision = false;
-				PositionPedInVehicleSeat(proxy.ped, seatVeh, sampled.vehicleSeat, proxy.lastAnimId, dtSec, alive, &sampled.bodyAnim);
-				const CVector sp = proxy.ped->GetPosition();
+				proxyPed->bUsesCollision = false;
+				PositionPedInVehicleSeat(proxyPed, seatVeh, sampled.vehicleSeat, proxy.lastAnimId, dtSec, alive, &sampled.bodyAnim);
+				const CVector sp = proxyPed->GetPosition();
 				ikRig.rootPos = { sp.x, sp.y, sp.z };
-				ikRig.bodyYawRad = proxy.ped->m_fRotationCur;
+				ikRig.bodyYawRad = proxyPed->m_fRotationCur;
 				ikRig.inVehicle = true;
 			}else{
-				proxy.ped->bInVehicle = false;
-				proxy.ped->m_pMyVehicle = nil;
-				proxy.ped->bUsesCollision = alive && !fullBodyOverride && !sampled.inVehicle;
-				if(!proxy.ped->GetIsStatic() || proxy.ped->m_movingListNode != nil){
-					proxy.ped->RemoveFromMovingList();
-					proxy.ped->SetIsStatic(true);
+				proxyPed->bInVehicle = false;
+				proxyPed->m_pMyVehicle = nil;
+				proxyPed->bUsesCollision = alive && !fullBodyOverride && !sampled.inVehicle;
+				if(!proxyPed->GetIsStatic() || proxyPed->m_movingListNode != nil){
+					proxyPed->RemoveFromMovingList();
+					proxyPed->SetIsStatic(true);
 				}
-				proxy.ped->SetPosition(ClampToSafeWorldSectorBounds(sampled.rootPos));
-				proxy.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-				proxy.ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-				proxy.ped->m_fRotationCur = sampled.bodyYawRad;
-				proxy.ped->m_fRotationDest = sampled.bodyYawRad;
-				proxy.ped->SetHeading(sampled.bodyYawRad);
-				proxy.ped->bIsDucking = sampled.crouchFraction > 0.45f;
+				proxyPed->SetPosition(ClampToSafeWorldSectorBounds(sampled.rootPos));
+				proxyPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+				proxyPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+				proxyPed->m_fRotationCur = sampled.bodyYawRad;
+				proxyPed->m_fRotationDest = sampled.bodyYawRad;
+				proxyPed->SetHeading(sampled.bodyYawRad);
+				proxyPed->bIsDucking = sampled.crouchFraction > 0.45f;
 				const bool isJumpOrFallAnim = sampled.bodyAnim.Valid() &&
 					sampled.bodyAnim.animId >= static_cast<uint8_t>(ANIM_STD_JUMP_LAUNCH) &&
 					sampled.bodyAnim.animId <= static_cast<uint8_t>(ANIM_STD_FALL_COLLAPSE);
 				if((fullBodyOverride || isJumpOrFallAnim) && sampled.bodyAnim.Valid() &&
-				   anim_sync::ApplyReplicatedPlayerBodyAnim(proxy.ped, sampled.bodyAnim, proxy.lastAnimId, dtSec)){
+				   anim_sync::ApplyReplicatedPlayerBodyAnim(proxyPed, sampled.bodyAnim, proxy.lastAnimId, dtSec)){
 					// Replicated exact directional death/knockdown/getup/car-entry/jump animation.
 				}else{
 					UpdatePedLocomotionAnim(
-						proxy.ped, proxy.lastAnimId,
+						proxyPed, proxy.lastAnimId,
 						std::hypot(sampled.velocity.x, sampled.velocity.y),
 						alive, (sampled.postureFlags & VR_POSTURE_SPRINTING) != 0, dtSec,
 						sampled.inVehicle && !carTransition, sampled.vehicleSeat,
 						transitionVeh != nil ? transitionVeh->bLowVehicle : false, explicitAnim);
 				}
-				proxy.ped->GetMatrix().UpdateRW();
-				proxy.ped->UpdateRwFrame();
-				proxy.ped->RemoveAndAdd();
+				proxyPed->GetMatrix().UpdateRW();
+				proxyPed->UpdateRwFrame();
+				proxyPed->RemoveAndAdd();
 			}
 
 			// Smooth remote passenger/driver door swing handoff whenever an occupant boards or exits a seat.
@@ -5976,9 +6155,9 @@ void Tick()
 
 			if(alive && !fullBodyOverride){
 				const auto ikInput = VrRemoteBodyIK::BuildRemoteVrRigInput(ikRig);
-				VrBodyIK::RegisterRemoteRig(proxy.ped, ikInput);
+				VrBodyIK::RegisterRemoteRig(proxyPed, ikInput);
 			}else{
-				VrBodyIK::UnregisterRemoteRig(proxy.ped);
+				VrBodyIK::UnregisterRemoteRig(proxyPed);
 			}
 
 			RadarTargetState rt{};
@@ -5993,7 +6172,7 @@ void Tick()
 			const bool showBlip = IsPlayerBlipVisible(
 				srvManifest.mode, gClient->LocalTeamId(), viewerPos, rt, nowMs);
 			if(showBlip && proxy.radarBlip == 0){
-				proxy.radarBlip = CRadar::SetEntityBlip(BLIP_CHAR, CPools::GetPedRef(proxy.ped), 0, BLIP_DISPLAY_BLIP_ONLY);
+				proxy.radarBlip = CRadar::SetEntityBlip(BLIP_CHAR, CPools::GetPedRef(proxyPed), 0, BLIP_DISPLAY_BLIP_ONLY);
 				proxy.radarBlipVisible = (proxy.radarBlip != 0);
 			}else if(!showBlip && proxy.radarBlip != 0){
 				CRadar::ClearBlip(proxy.radarBlip);
@@ -6019,7 +6198,7 @@ void Tick()
 		}else{
 			auto rIt = gRemoteProxies.find(fireEv.shooterPlayerId);
 			if(rIt != gRemoteProxies.end()){
-				shooterPed = rIt->second.ped;
+				shooterPed = ResolveAvatarProxyPed(rIt->second);
 				if(fireEv.weaponType >= WEAPONTYPE_COLT45){
 					rIt->second.lastLoudFireMs = nowMs;
 					rIt->second.hasFiredLoud = true;

@@ -57,7 +57,7 @@ int main(int argc,char **argv){
         if(MatchedProfile::active && assetvariants::sessionSelection<0 && MatchedProfile::requested.count("setting_ModelSet"))assetvariants::sessionSelection=MatchedProfile::requested.at("setting_ModelSet")>=1?1:0;
         const int variant=assetvariants::Select(data);RenderDebug::Check(variant>=0,"Prepared Classic/Original Xbox data is missing or incomplete");
         if(scenario.content=="classic")RenderDebug::Check(variant==0,"Scenario requires the Classic variant");if(scenario.content=="xbox")RenderDebug::Check(variant==1,"Scenario requires the Original Xbox variant");
-        WorldSession::viewer=true;WorldSession::settings=scenario.settings.graphics;
+        WorldSession::SetMode(WorldSession::EngineMode::RenderDebugViewer);WorldSession::settings=scenario.settings.graphics;
         failure=1;RenderDebug::Check(platform::configureDesktop(data,user),"Cannot configure local viewer data/services");configured=true;
         RenderDebug::Check(Desktop::Open(user),"Cannot create SDL viewer window");
         int result=RenderDebug::Run(scenario,user,output,!scenarioFile.empty(),frames);

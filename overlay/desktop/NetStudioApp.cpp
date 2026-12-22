@@ -1,7 +1,7 @@
 #include "common.h"
 #include "NetStudioApp.h"
 #include "DebugVulkan.h"
-#include "DebugWorld.h"
+#include "ServerWorldRuntime.h"
 #include "DesktopMirror.h"
 #include "ViewerInputPolicy.h"
 #include "platform_desktop.h"
@@ -31,6 +31,7 @@
 #include "AnimBlendAssociation.h"
 #include "AnimManager.h"
 #include "Automobile.h"
+#include "Bridge.h"
 #include "Camera.h"
 #include "CarCtrl.h"
 #include "CivilianPed.h"
@@ -1361,6 +1362,7 @@ struct StudioState {
 	std::vector<StreamingAnchorCluster> activeStreamingClusters;
 	int activeStreamingClusterIdx = -1;
 	uint32_t lastZoneStreamMs = 0;
+	bool hadConnectedPlayers = false;
 	bool multiIslandPuppetPlaced = false;
 	uint16_t maxObservedEntityId = 0;
 	EntitySyncReport lastSyncReport{};
@@ -1489,6 +1491,8 @@ struct StudioState {
 		for(auto &kv : avatarProxies){
 			ClearProxyLeftWeapon(kv.second.ped, kv.second.leftWeaponAtomic, kv.second.equippedLeftWeaponType);
 			if(kv.second.ped != nil){
+				if(kv.second.ped->IsPlayer())
+					WorldSession::DetachPlayerPedWanted(static_cast<CPlayerPed *>(kv.second.ped));
 				VrBodyIK::UnregisterRemoteRig(kv.second.ped);
 				CWorld::Remove(kv.second.ped);
 				delete kv.second.ped;
@@ -1542,8 +1546,7 @@ struct StudioState {
 		lastHeliBroadcastMs = 0;
 		lastPoliceModelReqMs = 0;
 		lastArrestPushMs = 0;
-		if(CWanted *w = WorldSession::Wanted(); w != nil)
-			w->Reset();
+		WorldSession::ResetServerWantedPools();
 		WorldSession::ClearServerFocusTargets();
 		activeStudioFires.clear();
 		for(auto &kv : activeStudioProjectiles){
@@ -1576,14 +1579,14 @@ struct StudioState {
 					playerAnchors.push_back(rig.rootPos);
 			}
 		}
-		const Vec3 flyPos{ float(flycam.position[0]), float(flycam.position[1]), float(flycam.position[2]) };
-		activeStreamingClusters = BuildStreamingClusters(playerAnchors, &flyPos, 180.0f);
+		// Observer camera NEVER spawns or anchors world entities: pass nullptr so 0 connected players
+		// produces 0 clusters and keeps the dedicated server cleanly dormant until Player 1 joins.
+		activeStreamingClusters = BuildStreamingClusters(playerAnchors, nullptr, 180.0f);
 
-		const HostTier tier = (serverRunning && server) ? server->LowestConnectedTier() : HostTier::DedicatedServer;
 		const TrafficDensityMode traffic = (serverRunning && server) ? server->Manifest().traffic : SelectedTraffic();
-		AllocateClusterPoolBudgets(activeStreamingClusters, tier, traffic);
+		AllocateServerFullDensityClusterBudgets(activeStreamingClusters, traffic);
 
-		if(serverRunning && server && traffic != TrafficDensityMode::Off){
+		if(serverRunning && server && traffic != TrafficDensityMode::Off && !activeStreamingClusters.empty()){
 			uint16_t sumVeh = 0u;
 			uint16_t sumPed = 0u;
 			for(const auto &c : activeStreamingClusters){
@@ -1592,8 +1595,8 @@ struct StudioState {
 			}
 			QuestTrafficVisibility::SetMultiplayerClusterCaps(
 				true,
-				std::clamp<int>(int(sumVeh) + 8, 12, 64),
-				std::clamp<int>(int(sumPed) + 4, 10, 48));
+				std::clamp<int>(int(sumVeh) + 12, 16, 256),
+				std::clamp<int>(int(sumPed) + 8, 12, 384));
 		}
 
 		CVehiclePool *vPool = CPools::GetVehiclePool();
@@ -1911,7 +1914,9 @@ struct StudioState {
 		WorldSession::onPlayerArrestAttempt = nullptr;
 		sActiveInstance = nullptr;
 		DestroyWorldProxies();
-		WorldSession::multiplayerServer = false;
+		ServerWorldRuntime::FlushDynamicWorldToDormant();
+		hadConnectedPlayers = false;
+		WorldSession::SetPerPlayerWanted(false);
 		lanResponder.Stop();
 		brokerClient.Stop();
 		if(server){
@@ -1941,7 +1946,8 @@ struct StudioState {
 		server = std::move(srv);
 		serverStartClock = Clock::now();
 		serverRunning = true;
-		WorldSession::multiplayerServer = true;
+		WorldSession::SetMode(WorldSession::EngineMode::MultiplayerServer);
+		WorldSession::SetPerPlayerWanted(cfg.manifest.wanted == WantedPolicy::PerPlayer);
 		sActiveInstance = this;
 		WorldSession::onNpcWeaponFire = &StudioState::OnNativeNpcWeaponFire;
 		WorldSession::onHeliFireRound = &StudioState::OnNativeHeliFireRound;
@@ -1971,10 +1977,7 @@ struct StudioState {
 			? 0
 			: static_cast<int32>(std::clamp<uint8_t>(cfg.manifest.maxWantedStars, 1u, 6u));
 		CWanted::SetMaximumWantedLevel(maxCap);
-		if(CWanted *w = WorldSession::Wanted(); w != nil){
-			w->Reset();
-			w->SetWantedLevel(0);
-		}
+		WorldSession::ResetServerWantedPools();
 
 		JumpFlycamToArena(cfg.manifest.arena);
 		PruneStudioAmbientWorld(cfg.manifest);
@@ -2038,7 +2041,12 @@ struct StudioState {
 		const SessionManifest &m = server->Manifest();
 		CWanted *sw = WorldSession::Wanted();
 
-		// 1. Compute highest active wanted star level across connected players and sync native CWanted.
+		// 1. Sync native CWanted state (either true per-player CWanted instances or shared server CWanted).
+		const int32 wantedCap = (m.wanted == WantedPolicy::Disabled)
+			? 0
+			: static_cast<int32>(std::clamp<uint8_t>(m.maxWantedStars, 1u, 6u));
+		if(CWanted::MaximumWantedLevel != wantedCap)
+			CWanted::SetMaximumWantedLevel(wantedCap);
 		uint8_t maxStars = 0u;
 		if(m.wanted != WantedPolicy::Disabled){
 			const uint8_t capStars = std::clamp<uint8_t>(m.maxWantedStars, 1u, 6u);
@@ -2048,12 +2056,21 @@ struct StudioState {
 					maxStars = s;
 			}
 		}
-		if(sw != nil){
-			const int32 wantedCap = (m.wanted == WantedPolicy::Disabled)
-				? 0
-				: static_cast<int32>(std::clamp<uint8_t>(m.maxWantedStars, 1u, 6u));
-			if(CWanted::MaximumWantedLevel != wantedCap)
-				CWanted::SetMaximumWantedLevel(wantedCap);
+		if(WorldSession::IsPerPlayerWanted()){
+			for(const auto &kv : avatarProxies){
+				if(kv.second.ped == nil || !kv.second.ped->IsPlayer()) continue;
+				CPlayerPed *pp = static_cast<CPlayerPed *>(kv.second.ped);
+				if(pp->m_pWanted == nil) continue;
+				const uint8_t pStars = (m.wanted == WantedPolicy::Disabled)
+					? 0u
+					: std::min<uint8_t>(static_cast<uint8_t>(wantedCap), server->GetPlayerWantedStars(kv.first));
+				if(pp->m_pWanted->GetWantedLevel() != static_cast<int32>(pStars)){
+					pp->m_pWanted->SetWantedLevel(static_cast<int32>(pStars));
+					if(pStars == 0u)
+						pp->m_pWanted->ResetPolicePursuit();
+				}
+			}
+		}else if(sw != nil){
 			if(sw->GetWantedLevel() != static_cast<int32>(maxStars)){
 				sw->SetWantedLevel(static_cast<int32>(maxStars));
 				if(maxStars == 0u)
@@ -2765,8 +2782,8 @@ struct StudioState {
 				}
 			}
 
-			if(vPool != nil && bridgedNetToVehRef.size() < kSafeServerMaxBridgedVehicles){
-				for(int32 i = 0; i < vPool->GetSize() && bridgedNetToVehRef.size() < kSafeServerMaxBridgedVehicles; ++i){
+			if(vPool != nil && bridgedNetToVehRef.size() < kServerFullDensityMaxBridgedVehicles){
+				for(int32 i = 0; i < vPool->GetSize() && bridgedNetToVehRef.size() < kServerFullDensityMaxBridgedVehicles; ++i){
 					CVehicle *v = vPool->GetSlot(i);
 					if(v == nil || v->IsTrain() || v->IsHeli() || skipVehs.count(v))
 						continue;
@@ -2803,11 +2820,11 @@ struct StudioState {
 				}
 			}
 
-			// In multi-anchor mode CCarCtrl::RemoveDistantCars() is skipped (it is single-camera),
-			// so prune any unbridged stray vehicles that are far from all clusters or over budget
-			// when the vehicle pool is running low on headroom.
-			if(vPool != nil && activeStreamingClusters.size() > 1u){
-				const bool lowPoolHeadroom = (vPool->GetNoOfFreeSpaces() < 32);
+			// ServerWorldRuntime never runs single-camera CCarCtrl::RemoveDistantCars(),
+			// so prune any unbridged stray vehicles that are far from ALL active player clusters
+			// or over budget when pool headroom gets tight.
+			if(vPool != nil && !activeStreamingClusters.empty()){
+				const bool lowPoolHeadroom = (vPool->GetNoOfFreeSpaces() < 64);
 				for(int32 i = vPool->GetSize() - 1; i >= 0; --i){
 					CVehicle *v = vPool->GetSlot(i);
 					if(v == nil || v->IsTrain() || v->IsHeli() || v->IsPlane() || skipVehs.count(v) || v->bIsLocked || !v->CanBeDeleted())
@@ -2841,8 +2858,8 @@ struct StudioState {
 				}
 			}
 
-			if(pPool != nil && bridgedNetToPedRef.size() < kSafeServerMaxBridgedPeds){
-				for(int32 i = 0; i < pPool->GetSize() && bridgedNetToPedRef.size() < kSafeServerMaxBridgedPeds; ++i){
+			if(pPool != nil && bridgedNetToPedRef.size() < kServerFullDensityMaxBridgedPeds){
+				for(int32 i = 0; i < pPool->GetSize() && bridgedNetToPedRef.size() < kServerFullDensityMaxBridgedPeds; ++i){
 					CPed *p = pPool->GetSlot(i);
 					if(p == nil || p->bInVehicle || p->IsPlayer() || p->DyingOrDead() || skipPeds.count(p))
 						continue;
@@ -3082,6 +3099,7 @@ struct StudioState {
 				: static_cast<int8_t>(-1);
 			env.SetWeatherInterp(CWeather::InterpolationValue);
 			env.trafficLightPhaseMs = static_cast<uint16_t>(CTimer::GetTimeInMilliseconds() & 16383u);
+			env.bridgeState = static_cast<uint8_t>(std::clamp(CBridge::State, 0, 5));
 			server->ServerUpdateWorldEnvironment(env, nowMs);
 		}
 	}
@@ -3926,8 +3944,8 @@ struct StudioState {
 		}
 		for(auto it = avatarProxies.begin(); it != avatarProxies.end(); ){
 			if(!livePlayers.count(it->first)){
-				if(it->second.ped != nil && WorldSession::FocusPlayerPed() == it->second.ped)
-					WorldSession::SetFocusPlayerPed(nullptr);
+				if(it->second.ped != nil && it->second.ped->IsPlayer())
+					WorldSession::DetachPlayerPedWanted(static_cast<CPlayerPed *>(it->second.ped));
 				ClearProxyLeftWeapon(it->second.ped, it->second.leftWeaponAtomic, it->second.equippedLeftWeaponType);
 				if(it->second.ped != nil){
 					VrBodyIK::UnregisterRemoteRig(it->second.ped);
@@ -4795,22 +4813,32 @@ struct StudioState {
 						ImGui::Text("Max Sync Drift -> Players: %.1f cm | Vehicles/Peds: %.1f cm",
 							lastSyncReport.maxPlayerDriftCm, lastSyncReport.maxEntityDriftCm);
 
-						if(showWorld){
-							const int localPeds = CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0;
-							const int localVehs = CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0;
-							ImGui::Text("Local 3D World Pools: %d Peds, %d Vehicles", localPeds, localVehs);
+						const int localPeds = CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0;
+						const int maxPeds = CPools::GetPedPool() ? CPools::GetPedPool()->GetSize() : 0;
+						const int localVehs = CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0;
+						const int maxVehs = CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetSize() : 0;
+						if(ServerWorldRuntime::IsWorldDormant()){
+							ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1.0f),
+								"World State: DORMANT (0 players — observer camera read-only)");
+						}else{
+							ImGui::TextColored(ImVec4(0.55f, 1.0f, 0.65f, 1.0f),
+								"World State: LIVE (%zu cluster%s x SP density)",
+								activeStreamingClusters.size(),
+								activeStreamingClusters.size() == 1u ? "" : "s");
 						}
+						ImGui::Text("Server Pools: %d/%d Peds, %d/%d Vehicles", localPeds, maxPeds, localVehs, maxVehs);
 
 						if(serverRunning && server){
 							ImGui::Separator();
-							CWanted *sw = WorldSession::Wanted();
+							CWanted *sw = WorldSession::HighestWanted();
 							const int curStars = sw ? sw->GetWantedLevel() : 0;
 							const int curHelis = (CHeli::pHelis[HELI_RANDOM0] != nil ? 1 : 0) +
 							                     (CHeli::pHelis[HELI_RANDOM1] != nil ? 1 : 0);
 							const int h0Hp = CHeli::pHelis[HELI_RANDOM0]
 								? std::max(0, 700 - static_cast<int>(CHeli::pHelis[HELI_RANDOM0]->m_nBulletDamage))
 								: 0;
-							ImGui::Text("Native Police: %d* | Cops: %d | Law Cars: %d | Helis: %d (H0: %d/700 HP)",
+							ImGui::Text("Native Police (%s): %d* | Cops: %d | Law Cars: %d | Helis: %d (H0: %d/700 HP)",
+								WorldSession::IsPerPlayerWanted() ? "Per-Player" : "Shared",
 								curStars,
 								static_cast<int>(CPopulation::ms_nNumCop),
 								static_cast<int>(CCarCtrl::NumLawEnforcerCars),
@@ -5041,10 +5069,22 @@ int Run(const StartupOptions &opts)
 		RenderDebug::Check(compositeTarget.Create(a), "Create dual-layer composite target");
 		RenderDebug::Check(androidgame::Initialise(a), "Initialize shared renderer");
 		engineInitialized = true;
-		RenderDebug::InitializeWorld();
+		ServerWorldRuntime::Initialize();
 		DisableVrCullingForStudioViewer();
 		st.JumpFlycamToArena(st.SelectedArena(), /*loadStreaming=*/false);
-		RenderDebug::ResetWorld(st.renderSettings, st.flycam);
+		auto buildEnvConfig = [&](const StudioState &s) {
+			ServerWorldRuntime::EnvironmentConfig ec{};
+			ec.hour = s.renderSettings.hour;
+			ec.clock = s.renderSettings.clock;
+			ec.weather = s.renderSettings.weather;
+			ec.nextWeather = s.renderSettings.nextWeather;
+			ec.weatherBlend = s.renderSettings.weatherBlend;
+			ec.paused = s.renderSettings.paused;
+			ec.traffic = s.renderSettings.traffic;
+			ec.pedestrians = s.renderSettings.pedestrians;
+			return ec;
+		};
+		ServerWorldRuntime::Reset(buildEnvConfig(st), st.flycam);
 		DisableVrCullingForStudioViewer();
 		CWeaponInfo::Initialise();
 		st.JumpFlycamToArena(st.SelectedArena(), /*loadStreaming=*/true);
@@ -5139,46 +5179,50 @@ int Run(const StartupOptions &opts)
 
 				st.ScrubOutOfBoundsEntities();
 
-				// Multi-Anchor Server World Streaming:
-				// Cluster all connected players across Liberty City (Portland / Staunton / Shoreside Vale)
-				// and rotate the simulation/spawning anchor round-robin across clusters while protecting
-				// other clusters' live bridged vehicles & peds from CCarCtrl::RemoveDistantCars/CPopulation.
+				// Multi-Anchor Server World Streaming (Decoupled ServerWorldRuntime):
+				// - 0 connected players -> world stays DORMANT (observer camera never spawns peds/cars).
+				// - Last player leaves  -> flush dynamic entities back to 0 and enter dormant idle.
+				// - 1+ players          -> every cluster spawns full single-player street density.
 				st.RefreshStreamingClusters();
-				st.activeStreamingClusterIdx = st.multiAnchor.SelectActiveClusterIndex(st.activeStreamingClusters, nowMs);
-				SimulatedHmdCamera simAnchorHmd = st.activeLeftHmd;
-				if(st.serverRunning && st.server && st.activeStreamingClusterIdx >= 0 &&
-				   static_cast<size_t>(st.activeStreamingClusterIdx) < st.activeStreamingClusters.size()){
-					const auto &ac = st.activeStreamingClusters[static_cast<size_t>(st.activeStreamingClusterIdx)];
-					if(ac.playerCount > 0u){
-						simAnchorHmd.eyePos = { ac.center.x, ac.center.y, ac.center.z + 16.0f };
-					}
+				const bool hasActivePlayers = st.serverRunning && st.server && !st.activeStreamingClusters.empty();
+				if(st.hadConnectedPlayers && !hasActivePlayers){
+					st.DestroyWorldProxies();
+					ServerWorldRuntime::FlushDynamicWorldToDormant();
 				}
+				st.hadConnectedPlayers = hasActivePlayers;
+				st.activeStreamingClusterIdx = hasActivePlayers
+					? st.multiAnchor.SelectActiveClusterIndex(st.activeStreamingClusters, nowMs)
+					: -1;
 
 				{
-					const CVector anchorPos(simAnchorHmd.eyePos.x, simAnchorHmd.eyePos.y, simAnchorHmd.eyePos.z);
-					const CVector camPos(st.activeLeftHmd.eyePos.x, st.activeLeftHmd.eyePos.y, st.activeLeftHmd.eyePos.z);
-					// Only reload island collision when single-cluster switches islands; ISLAND_LOADING_HIGH
-					// keeps all 3 islands resident simultaneously for multi-island roaming.
-					if(st.activeStreamingClusters.size() <= 1u){
-						const eLevelName anchorLvl = CTheZones::GetLevelFromPosition(&anchorPos);
-						if(anchorLvl != LEVEL_GENERIC && anchorLvl != CGame::currLevel){
-							CGame::currLevel = anchorLvl;
-							CCollision::SortOutCollisionAfterLoad();
+					// Stream static map geometry around the active player cluster AND (if 3D observer is open)
+					// around the read-only observer camera so buildings stay loaded without spawning traffic there.
+					if(hasActivePlayers && st.activeStreamingClusterIdx >= 0 &&
+					   static_cast<size_t>(st.activeStreamingClusterIdx) < st.activeStreamingClusters.size()){
+						const auto &ac = st.activeStreamingClusters[static_cast<size_t>(st.activeStreamingClusterIdx)];
+						const CVector anchorPos(ac.center.x, ac.center.y, ac.center.z + 16.0f);
+						if(st.activeStreamingClusters.size() <= 1u){
+							const eLevelName anchorLvl = CTheZones::GetLevelFromPosition(&anchorPos);
+							if(anchorLvl != LEVEL_GENERIC && anchorLvl != CGame::currLevel){
+								CGame::currLevel = anchorLvl;
+								CCollision::SortOutCollisionAfterLoad();
+							}
+						}
+						static CVector lastStreamAnchor(0.0f, 0.0f, 0.0f);
+						static bool hasStreamAnchor = false;
+						const bool movedAnchor = !hasStreamAnchor || ((anchorPos - lastStreamAnchor).MagnitudeSqr() > 35.0f * 35.0f);
+						if(movedAnchor){
+							lastStreamAnchor = anchorPos;
+							hasStreamAnchor = true;
+							CStreaming::AddModelsToRequestList(anchorPos);
+							if(nowMs - st.lastZoneStreamMs >= 250u || st.lastZoneStreamMs == 0u){
+								st.lastZoneStreamMs = nowMs;
+								CStreaming::StreamZoneModels(anchorPos);
+							}
 						}
 					}
-					static CVector lastStreamAnchor(0.0f, 0.0f, 0.0f);
-					static bool hasStreamAnchor = false;
-					const bool movedAnchor = !hasStreamAnchor || ((anchorPos - lastStreamAnchor).MagnitudeSqr() > 35.0f * 35.0f);
-					if(movedAnchor){
-						lastStreamAnchor = anchorPos;
-						hasStreamAnchor = true;
-						CStreaming::AddModelsToRequestList(anchorPos);
-						if(WorldSession::ambient && (nowMs - st.lastZoneStreamMs >= 250u || st.lastZoneStreamMs == 0u)){
-							st.lastZoneStreamMs = nowMs;
-							CStreaming::StreamZoneModels(anchorPos);
-						}
-					}
-					if(st.showWorld && (camPos - anchorPos).MagnitudeSqr() > 60.0f * 60.0f){
+					if(st.showWorld){
+						const CVector camPos(st.activeLeftHmd.eyePos.x, st.activeLeftHmd.eyePos.y, st.activeLeftHmd.eyePos.z);
 						static CVector lastCamStreamPos(0.0f, 0.0f, 0.0f);
 						static bool hasCamStream = false;
 						if(!hasCamStream || (camPos - lastCamStreamPos).MagnitudeSqr() > 45.0f * 45.0f){
@@ -5190,28 +5234,17 @@ int Run(const StartupOptions &opts)
 				}
 
 				{
-					// Pool-ref RAII guard:
-					// 1. Temporarily mark live bridged vehicles/peds (and their drivers/passengers) with
-					//    MISSION_VEHICLE/MISSION_CHAR AND non-LEVEL_GENERIC m_nZoneLevel so neither
-					//    CPopulation::ManagePopulation() nor CPopulation::MoveCarsAndPedsOutOfAbandonedZones()
-					//    can delete or teleport other islands' entities onto Callahan Bridge on anchor rotation.
-					// 2. Scale CCarCtrl::MaxNumberOfCarsInUse, CPopulation::MaxNumberOfPedsInUse, and
-					//    density multipliers across all active clusters so Cluster 1 (e.g. Staunton) is
-					//    never blocked from spawning by Cluster 0's (e.g. Portland's) live entities.
+					// Protect live bridged entities across all active clusters from single-camera
+					// CPopulation::ManagePopulation() / abandoned-zone culling while each cluster spawns.
 					struct MultiAnchorBridgeGuard {
 						struct SavedVeh { int32 ref; uint8 createdBy; int8 zoneLevel; };
 						struct SavedPed { int32 ref; uint8 createdBy; int8 zoneLevel; };
 						std::vector<SavedVeh> savedVehs;
 						std::vector<SavedPed> savedPeds;
-						float savedPedDensity = 1.0f;
-						float savedCarDensity = 1.0f;
-						int32 savedMaxCars = 12;
-						int32 savedMaxPeds = 25;
-						bool capsBoosted = false;
 
 						MultiAnchorBridgeGuard(StudioState &s)
 						{
-							if(!s.serverRunning || !s.server)
+							if(!s.serverRunning || !s.server || s.activeStreamingClusters.empty())
 								return;
 							CVehiclePool *vp = CPools::GetVehiclePool();
 							CPedPool *pp = CPools::GetPedPool();
@@ -5258,27 +5291,6 @@ int Run(const StartupOptions &opts)
 									}
 								}
 							}
-							if(s.activeStreamingClusters.size() > 1u){
-								savedPedDensity = CPopulation::PedDensityMultiplier;
-								savedCarDensity = CCarCtrl::CarDensityMultiplier;
-								savedMaxCars = CCarCtrl::MaxNumberOfCarsInUse;
-								savedMaxPeds = CPopulation::MaxNumberOfPedsInUse;
-
-								uint16_t totalVehBudget = 0u;
-								uint16_t totalPedBudget = 0u;
-								for(const auto &c : s.activeStreamingClusters){
-									totalVehBudget = static_cast<uint16_t>(totalVehBudget + c.vehicleBudget);
-									totalPedBudget = static_cast<uint16_t>(totalPedBudget + c.pedBudget);
-								}
-								const float clusterScale = std::min(4.0f, static_cast<float>(s.activeStreamingClusters.size()));
-								CPopulation::PedDensityMultiplier = std::clamp(std::max(savedPedDensity, 1.0f) * clusterScale + 0.5f, 1.5f, 6.0f);
-								CCarCtrl::CarDensityMultiplier = std::clamp(std::max(savedCarDensity, 1.0f) * clusterScale + 0.5f, 1.5f, 6.0f);
-								CCarCtrl::MaxNumberOfCarsInUse = std::clamp<int32>(
-									int32(totalVehBudget) + int32(s.entityProxies.size()) + 8, 16, 68);
-								CPopulation::MaxNumberOfPedsInUse = std::clamp<int32>(
-									int32(totalPedBudget) + 6, 12, 48);
-								capsBoosted = true;
-							}
 						}
 
 						~MultiAnchorBridgeGuard()
@@ -5299,38 +5311,42 @@ int Run(const StartupOptions &opts)
 									}
 								}
 							}
-							if(capsBoosted){
-								CPopulation::PedDensityMultiplier = savedPedDensity;
-								CCarCtrl::CarDensityMultiplier = savedCarDensity;
-								CCarCtrl::MaxNumberOfCarsInUse = savedMaxCars;
-								CPopulation::MaxNumberOfPedsInUse = savedMaxPeds;
-							}
 						}
 					};
 
-					RenderDebug::WorldStepOptions stepOpt{};
-					if(st.serverRunning && st.server && st.activeStreamingClusters.size() > 1u){
-						stepOpt.multiAnchorMode = true;
-						if(st.activeStreamingClusterIdx >= 0 &&
-						   static_cast<size_t>(st.activeStreamingClusterIdx) < st.activeStreamingClusters.size()){
-							const auto &ac = st.activeStreamingClusters[static_cast<size_t>(st.activeStreamingClusterIdx)];
-							stepOpt.allowTrafficSpawn = (ac.currentVehicles < ac.vehicleBudget);
-							stepOpt.allowPedSpawn = (ac.currentPeds < ac.pedBudget);
+					std::vector<ServerWorldRuntime::SimClusterAnchor> simAnchors;
+					if(hasActivePlayers){
+						simAnchors.reserve(st.activeStreamingClusters.size());
+						for(const auto &cl : st.activeStreamingClusters){
+							ServerWorldRuntime::SimClusterAnchor a{};
+							a.x = cl.center.x;
+							a.y = cl.center.y;
+							a.z = cl.center.z;
+							a.allowTrafficSpawn = (cl.currentVehicles < cl.vehicleBudget);
+							a.allowPedSpawn = (cl.currentPeds < cl.pedBudget);
+							a.vehicleDeficit = (cl.vehicleBudget > cl.currentVehicles)
+								? static_cast<uint16_t>(cl.vehicleBudget - cl.currentVehicles) : 0u;
+							a.pedDeficit = (cl.pedBudget > cl.currentPeds)
+								? static_cast<uint16_t>(cl.pedBudget - cl.currentPeds) : 0u;
+							simAnchors.push_back(a);
 						}
 					}
 					MultiAnchorBridgeGuard bridgeGuard(st);
-					RenderDebug::UpdateWorld(st.renderSettings, ToRenderDebugCam(simAnchorHmd), st.simulationSeconds, dt, stepOpt);
-					if(!WorldSession::ambient && !st.renderSettings.paused){
-						st.ScrubOutOfBoundsEntities();
-						CWorld::Process();
-					}
+					ServerWorldRuntime::StepSimulation(
+						buildEnvConfig(st), st.simulationSeconds, dt,
+						simAnchors.data(), simAnchors.size());
 				}
 
-				if(st.serverRunning && st.server)
+				if(hasActivePlayers)
 					st.BridgeStudioAmbientWorldToNetwork(nowMs);
 			}
 
 			if(st.showWorld){
+				ServerWorldRuntime::ObserverRenderConfig obsRc{};
+				obsRc.width = st.renderSettings.width;
+				obsRc.height = st.renderSettings.height;
+				obsRc.nearClip = st.renderSettings.nearClip;
+				obsRc.farClip = st.renderSettings.farClip;
 				auto renderPane = [&](int layerIdx, const SimulatedHmdCamera &cam, int hidePid) {
 					CPed *hiddenPed = nil;
 					bool prevVis = true;
@@ -5342,10 +5358,9 @@ int Run(const StartupOptions &opts)
 							hiddenPed->bIsVisible = false;
 						}
 					}
-					RenderDebug::SetView(ToRenderDebugCam(cam), st.renderSettings);
 					RenderDebug::Check(rw::vulkan::beginFrame(compositeTarget.image, compositeTarget.layerView[layerIdx]),
 						"Begin studio frame");
-					RenderDebug::RenderWorld(st.renderSettings);
+					ServerWorldRuntime::RenderObserverView(ToRenderDebugCam(cam), obsRc);
 					rw::vulkan::endFrame();
 					if(hiddenPed != nil)
 						hiddenPed->bIsVisible = prevVis;
@@ -5382,6 +5397,17 @@ int Run(const StartupOptions &opts)
 				std::this_thread::sleep_for(std::chrono::milliseconds(16));
 		}
 
+		if(opts.frameLimit > 0 || opts.minSeconds > 0.0){
+			std::fprintf(stderr, "[NetStudio] frames=%u running=%d port=%u players=%zu maxEntityId=%u bridgedVeh=%zu bridgedPed=%zu status=\"%s\"\n",
+				rendered,
+				st.serverRunning ? 1 : 0,
+				st.server ? unsigned(st.server->BoundPort()) : 0u,
+				st.server ? st.server->ConnectedPlayerCount() : 0u,
+				unsigned(st.maxObservedEntityId),
+				st.bridgedNetToVehRef.size(),
+				st.bridgedNetToPedRef.size(),
+				st.statusBanner.c_str());
+		}
 		if(opts.multiIslandTest){
 			st.RefreshStreamingClusters();
 			std::fprintf(stderr, "[MultiIslandTest] frames=%u maxEntityId=%u bridgedVeh=%zu bridgedPed=%zu clusters=%zu",
@@ -5401,7 +5427,7 @@ int Run(const StartupOptions &opts)
 		}
 		st.StopServer();
 		Desktop::SetToolUi(nullptr);
-		RenderDebug::ShutdownWorld();
+		ServerWorldRuntime::Shutdown();
 		androidgame::Shutdown();
 		engineInitialized = false;
 		compositeTarget.Destroy();
@@ -5413,7 +5439,7 @@ int Run(const StartupOptions &opts)
 		st.StopServer();
 		Desktop::SetToolUi(nullptr);
 		if(engineInitialized){
-			RenderDebug::ShutdownWorld();
+			ServerWorldRuntime::Shutdown();
 			androidgame::Shutdown();
 		}
 		compositeTarget.Destroy();

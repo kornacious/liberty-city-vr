@@ -987,7 +987,8 @@ static PdaGameTransitionState gPdaGameTransition;
 bool
 androidgame::VrHasPendingPdaGameTransition(void)
 {
-	return gPdaGameTransition.active || QuestPda::HasPendingGameTransition();
+	return gPdaGameTransition.active || QuestPda::HasPendingGameTransition() ||
+	       NetGameSession::HasPendingWorldTransition();
 }
 
 bool
@@ -2922,6 +2923,20 @@ Step(void)
 			FrontEndMenuManager.m_bFirstTime = false;
 			FrontEndMenuManager.m_bWantToRestart = true;
 		}
+	}
+
+	// Hard SP <-> MP world-reload transition requested from LovePad (outside CGame::Process).
+	if(NetGameSession::HasPendingWorldTransition()){
+		gVehicleSeatRecenter.Reset();
+		LoadingScreen("Switching World", nil, "loadsc0");
+		if(gGameState != GS_PLAYING_GAME){
+			ALOG("initialising baseline world before multiplayer transition (state=%u)", gGameState);
+			InitialiseGame();
+			FrontEndMenuManager.m_bGameNotLoaded = false;
+			gGameState = GS_PLAYING_GAME;
+		}
+		NetGameSession::ExecutePendingWorldTransition();
+		return;
 	}
 
 	// Starting a new game or loading a save asks for a restart rather than

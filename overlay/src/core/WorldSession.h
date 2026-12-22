@@ -10,22 +10,63 @@ class CPlayerPed;
 class CVehicle;
 class CWanted;
 
-// A world may be observed without a player, or simulated as an authoritative
-// multi-player server with multiple remote player proxies. Single-player remains the default.
+// Explicit engine session mode separating singleplayer, passive render-debug
+// observation, authoritative multiplayer server simulation, and multiplayer client.
 namespace WorldSession {
 
+enum class EngineMode : uint8_t {
+    SinglePlayer = 0,
+    RenderDebugViewer = 1,
+    MultiplayerServer = 2,
+    MultiplayerClient = 3,
+};
+
+inline EngineMode mode = EngineMode::SinglePlayer;
+// Legacy compatibility flags (kept in sync by SetMode; RenderDebug/unit tests may still toggle viewer).
 inline bool viewer = false;
 inline bool ambient = false;
 inline bool multiplayerServer = false;
+inline bool perPlayerWanted = false;
 inline std::map<std::string,int> settings;
 
-// Neutral law-enforcement state for ambient AI when there is no player entity,
-// or the shared authoritative server CWanted pool when multiplayerServer is true.
+inline EngineMode Mode() {
+    if (mode != EngineMode::SinglePlayer) return mode;
+    if (multiplayerServer) return EngineMode::MultiplayerServer;
+    if (viewer) return EngineMode::RenderDebugViewer;
+    return EngineMode::SinglePlayer;
+}
+
+inline void SetMode(EngineMode m) {
+    mode = m;
+    viewer = (m == EngineMode::RenderDebugViewer || m == EngineMode::MultiplayerServer);
+    multiplayerServer = (m == EngineMode::MultiplayerServer);
+}
+
+inline bool IsSinglePlayer() { return Mode() == EngineMode::SinglePlayer; }
+inline bool IsRenderDebugViewer() { return Mode() == EngineMode::RenderDebugViewer; }
+inline bool IsMultiplayerServer() { return Mode() == EngineMode::MultiplayerServer; }
+inline bool IsMultiplayerClient() { return Mode() == EngineMode::MultiplayerClient; }
+// True for desktop host modes without a local single-player protagonist (RenderDebugViewer or MultiplayerServer).
+inline bool IsNonPlayerSession() { return IsRenderDebugViewer() || IsMultiplayerServer(); }
+// Backward-compatible alias used by viewer/settings-routing helpers.
+inline bool IsViewer() { return IsNonPlayerSession(); }
+
+inline bool IsPerPlayerWanted() { return IsMultiplayerServer() && perPlayerWanted; }
+inline void SetPerPlayerWanted(bool enabled) { perPlayerWanted = enabled; }
+
+// Active CWanted for the currently focused entity/player (per-player CPlayerPed::m_pWanted when
+// IsPerPlayerWanted() is enabled, shared authoritative CWanted in SharedCoop, or neutral in viewer).
 CWanted *Wanted();
+// Highest-wanted CWanted across all connected players (used by CStreaming & CHeli spawning).
+CWanted *HighestWanted();
+
+// Detaches cops from a server CPlayerPed::m_pWanted before deleting that proxy (or on server reset).
+void DetachPlayerPedWanted(CPlayerPed *ped);
+void ResetServerWantedPools();
+// Removes a cop from whichever CWanted (shared or per-player) currently tracks it.
+bool UnregisterCopFromAllWanted(CCopPed *cop);
 
 inline float observation[3] = {-180.f, 180.f, 35.f};
-inline bool IsViewer() { return viewer; }
-inline bool IsMultiplayerServer() { return multiplayerServer; }
 inline void Observe(float x, float y, float z) {
     observation[0]=x; observation[1]=y; observation[2]=z;
 }
@@ -45,8 +86,8 @@ void SetServerFocusTargets(const ServerFocusTarget *targets, size_t count);
 void ClearServerFocusTargets();
 // Binds FindPlayerPed()/CWorld::Players[0].m_pPed to the nearest appropriate player for an entity.
 void BindFocusForEntity(CEntity *entity);
-// Binds focus to the nearest connected player (optionally preferring wanted players).
-void BindNearestFocusTarget(float x, float y, float z, bool preferWanted);
+// Binds focus to the nearest connected player (optionally preferring wanted players within maxWantedDist).
+void BindNearestFocusTarget(float x, float y, float z, bool preferWanted, float maxWantedDist = 1e6f);
 // Binds focus to the highest-wanted connected player (or first connected player).
 void BindHighestWantedFocus();
 

@@ -1,6 +1,7 @@
 #include "common.h"
 #include "WorldSession.h"
 #include "Wanted.h"
+#include "CopPed.h"
 #include "PlayerPed.h"
 #include "PlayerInfo.h"
 #include "Vehicle.h"
@@ -8,37 +9,146 @@
 #include "World.h"
 #include "Timer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace {
 CPlayerPed *gFocusPlayerPed = nullptr;
 std::vector<WorldSession::ServerFocusTarget> gFocusTargets;
+
+CWanted &SharedServerWanted() {
+    static CWanted serverWanted;
+    static bool serverInit = false;
+    if(!serverInit){
+        serverWanted.Initialise();
+        serverInit = true;
+    }
+    return serverWanted;
+}
+
+void DetachAllCopsFromWanted(CWanted *w) {
+    if(w == nullptr)
+        return;
+    const int cap = static_cast<int>(ARRAY_SIZE(w->m_pCops));
+    for(int i = 0; i < cap; ++i){
+        if(CCopPed *cop = w->m_pCops[i]){
+            cop->m_bIsInPursuit = false;
+            w->m_pCops[i] = nil;
+        }
+    }
+    w->m_CurrentCops = 0;
+}
+
+bool RemoveCopFromWanted(CWanted *w, CCopPed *cop) {
+    if(w == nullptr || cop == nullptr)
+        return false;
+    int ourCopId = 0;
+    bool found = false;
+    int biggestCopId = 0;
+    const int cap = static_cast<int>(ARRAY_SIZE(w->m_pCops));
+    const int limit = std::min<int>(cap, std::max<int>(w->m_MaxCops, w->m_CurrentCops));
+    for(int i = 0; i < limit; ++i){
+        if(!found && w->m_pCops[i] == cop){
+            w->m_pCops[i] = nil;
+            if(w->m_CurrentCops > 0)
+                --w->m_CurrentCops;
+            found = true;
+            ourCopId = i;
+            biggestCopId = i;
+        }else if(w->m_pCops[i] != nil){
+            biggestCopId = i;
+        }
+    }
+    if(found && biggestCopId > ourCopId){
+        w->m_pCops[ourCopId] = w->m_pCops[biggestCopId];
+        w->m_pCops[biggestCopId] = nil;
+    }
+    return found;
+}
 } // namespace
 
 CWanted *WorldSession::Wanted(){
-    if(multiplayerServer){
-        static CWanted serverWanted;
-        static bool serverInit = false;
-        if(!serverInit){
-            serverWanted.Initialise();
-            serverInit = true;
-        }
-        return &serverWanted;
+    if(IsMultiplayerServer()){
+        if(perPlayerWanted && gFocusPlayerPed != nullptr && gFocusPlayerPed->m_pWanted != nullptr)
+            return gFocusPlayerPed->m_pWanted;
+        return &SharedServerWanted();
     }
-    if(auto player=FindPlayerPed())return player->m_pWanted;
-    static CWanted neutral;static bool initialized=false;
-    if(!initialized){neutral.Initialise();initialized=true;}
+    if(auto player = FindPlayerPed()) return player->m_pWanted;
+    static CWanted neutral;
+    static bool initialized = false;
+    if(!initialized){ neutral.Initialise(); initialized = true; }
     return &neutral;
 }
 
+CWanted *WorldSession::HighestWanted(){
+    if(IsMultiplayerServer()){
+        CWanted *best = &SharedServerWanted();
+        if(perPlayerWanted){
+            int32 bestLevel = -1;
+            for(const auto &t : gFocusTargets){
+                if(t.ped != nullptr && t.ped->m_pWanted != nullptr){
+                    const int32 lvl = t.ped->m_pWanted->GetWantedLevel();
+                    if(lvl > bestLevel){
+                        bestLevel = lvl;
+                        best = t.ped->m_pWanted;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+    return Wanted();
+}
+
+void WorldSession::DetachPlayerPedWanted(CPlayerPed *ped){
+    if(ped == nullptr)
+        return;
+    if(gFocusPlayerPed == ped)
+        SetFocusPlayerPed(nullptr);
+    gFocusTargets.erase(
+        std::remove_if(gFocusTargets.begin(), gFocusTargets.end(),
+                       [ped](const ServerFocusTarget &t) { return t.ped == ped; }),
+        gFocusTargets.end());
+    if(ped->m_pWanted != nullptr){
+        DetachAllCopsFromWanted(ped->m_pWanted);
+        ped->m_pWanted->ClearQdCrimes();
+        ped->m_pWanted->Reset();
+    }
+}
+
+void WorldSession::ResetServerWantedPools(){
+    for(const auto &t : gFocusTargets){
+        if(t.ped != nullptr && t.ped->m_pWanted != nullptr){
+            DetachAllCopsFromWanted(t.ped->m_pWanted);
+            t.ped->m_pWanted->Reset();
+        }
+    }
+    CWanted &sw = SharedServerWanted();
+    DetachAllCopsFromWanted(&sw);
+    sw.Reset();
+}
+
+bool WorldSession::UnregisterCopFromAllWanted(CCopPed *cop){
+    if(cop == nullptr)
+        return false;
+    bool removed = RemoveCopFromWanted(&SharedServerWanted(), cop);
+    for(const auto &t : gFocusTargets){
+        if(t.ped != nullptr && t.ped->m_pWanted != nullptr){
+            if(RemoveCopFromWanted(t.ped->m_pWanted, cop))
+                removed = true;
+        }
+    }
+    return removed;
+}
+
 CPlayerPed *WorldSession::FocusPlayerPed(){
-    return multiplayerServer ? gFocusPlayerPed : nullptr;
+    return IsMultiplayerServer() ? gFocusPlayerPed : nullptr;
 }
 
 void WorldSession::SetFocusPlayerPed(CPlayerPed *ped){
     gFocusPlayerPed = ped;
-    if(multiplayerServer){
+    if(IsMultiplayerServer()){
         CWorld::Players[CWorld::PlayerInFocus].m_pPed = ped;
     }
 }
@@ -68,16 +178,16 @@ void WorldSession::SetServerFocusTargets(const ServerFocusTarget *targets, size_
 void WorldSession::ClearServerFocusTargets(){
     gFocusTargets.clear();
     gFocusPlayerPed = nullptr;
-    if(viewer){
+    if(IsNonPlayerSession()){
         CWorld::Players[CWorld::PlayerInFocus].m_pPed = nullptr;
     }
 }
 
-void WorldSession::BindNearestFocusTarget(float x, float y, float z, bool preferWanted){
-    if(!multiplayerServer || gFocusTargets.empty())
+void WorldSession::BindNearestFocusTarget(float x, float y, float z, bool preferWanted, float maxWantedDist){
+    if(!IsMultiplayerServer() || gFocusTargets.empty())
         return;
     const ServerFocusTarget *bestWanted = nullptr;
-    float bestWantedDistSq = 1e20f;
+    float bestWantedDistSq = maxWantedDist * maxWantedDist;
     const ServerFocusTarget *bestAny = nullptr;
     float bestAnyDistSq = 1e20f;
 
@@ -103,24 +213,35 @@ void WorldSession::BindNearestFocusTarget(float x, float y, float z, bool prefer
 }
 
 void WorldSession::BindFocusForEntity(CEntity *entity){
-    if(!multiplayerServer || entity == nullptr || gFocusTargets.empty())
+    if(!IsMultiplayerServer() || entity == nullptr || gFocusTargets.empty())
         return;
     bool preferWanted = false;
+    float maxWantedDist = 1e6f;
     if(entity->IsPed()){
         CPed *ped = static_cast<CPed *>(entity);
-        if(ped->m_nPedType == PEDTYPE_COP)
+        if(ped->m_nPedType == PEDTYPE_COP){
             preferWanted = true;
+            // In PerPlayer wanted mode, cops on another island (e.g. 0-star Portland) stay bound
+            // to their local 0-star player rather than aggroing across islands on a 5-star player.
+            if(perPlayerWanted)
+                maxWantedDist = 220.0f;
+        }
     }else if(entity->IsVehicle()){
         CVehicle *veh = static_cast<CVehicle *>(entity);
-        if(veh->bIsLawEnforcer || veh->IsHeli())
+        if(veh->IsHeli()){
             preferWanted = true;
+        }else if(veh->bIsLawEnforcer){
+            preferWanted = true;
+            if(perPlayerWanted)
+                maxWantedDist = 240.0f;
+        }
     }
     const CVector pos = entity->GetPosition();
-    BindNearestFocusTarget(pos.x, pos.y, pos.z, preferWanted);
+    BindNearestFocusTarget(pos.x, pos.y, pos.z, preferWanted, maxWantedDist);
 }
 
 void WorldSession::BindHighestWantedFocus(){
-    if(!multiplayerServer || gFocusTargets.empty()){
+    if(!IsMultiplayerServer() || gFocusTargets.empty()){
         SetFocusPlayerPed(nullptr);
         return;
     }
@@ -141,7 +262,7 @@ void WorldSession::NotifyNpcWeaponFire(CEntity *shooter, int32_t weaponType,
                                        float tgtX, float tgtY, float tgtZ,
                                        CEntity *victim,
                                        float impX, float impY, float impZ){
-    if(multiplayerServer && onNpcWeaponFire != nullptr)
+    if(IsMultiplayerServer() && onNpcWeaponFire != nullptr)
         onNpcWeaponFire(shooter, weaponType, srcX, srcY, srcZ, tgtX, tgtY, tgtZ, victim, impX, impY, impZ);
 }
 
@@ -150,20 +271,20 @@ void WorldSession::NotifyHeliFireRound(float srcX, float srcY, float srcZ,
                                        CEntity *victim,
                                        float impX, float impY, float impZ,
                                        int32_t damage){
-    if(multiplayerServer && onHeliFireRound != nullptr)
+    if(IsMultiplayerServer() && onHeliFireRound != nullptr)
         onHeliFireRound(srcX, srcY, srcZ, tgtX, tgtY, tgtZ, victim, impX, impY, impZ, damage);
 }
 
 void WorldSession::NotifyPlayerProxyDamaged(CPlayerPed *victimPlayer, CEntity *attacker,
                                             int32_t weaponType, float damage){
-    if(multiplayerServer && onPlayerProxyDamaged != nullptr)
+    if(IsMultiplayerServer() && onPlayerProxyDamaged != nullptr)
         onPlayerProxyDamaged(victimPlayer, attacker, weaponType, damage);
 }
 
 bool WorldSession::HandlePlayerArrestAttempt(CPlayerPed *victimPlayer, CCopPed *cop){
-    if(multiplayerServer && onPlayerArrestAttempt != nullptr)
+    if(IsMultiplayerServer() && onPlayerArrestAttempt != nullptr)
         return onPlayerArrestAttempt(victimPlayer, cop);
-    return multiplayerServer;
+    return IsMultiplayerServer();
 }
 
 #ifdef LIBERTYVR_DESKTOP

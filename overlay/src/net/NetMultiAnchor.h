@@ -50,10 +50,14 @@ struct StreamingAnchorCluster {
 	uint16_t currentPeds = 0;
 };
 
-// Safe server-side global ceilings staying comfortably below re3's fixed 110 vehicle / 140 ped pools
-// (leaving headroom for player avatars, seated drivers, police cruisers, and temporary spawns).
+// Safe server-side global ceilings for listen-server / classic 110 vehicle / 140 ped pools.
 constexpr uint16_t kSafeServerMaxBridgedVehicles = 44u;
 constexpr uint16_t kSafeServerMaxBridgedPeds = 36u;
+
+// Expanded dedicated-server ceilings (backed by VrRuntimePools 512 vehicles / 768 peds)
+// giving every active player cluster full single-player street density simultaneously.
+constexpr uint16_t kServerFullDensityMaxBridgedVehicles = 240u;
+constexpr uint16_t kServerFullDensityMaxBridgedPeds = 360u;
 
 inline std::vector<StreamingAnchorCluster> BuildStreamingClusters(
 	const std::vector<Vec3> &playerPositions,
@@ -172,6 +176,37 @@ inline void AllocateClusterPoolBudgets(std::vector<StreamingAnchorCluster> &clus
 	for(size_t i = clusters.size(); i > 0 && usedPed > globalPedCap; --i){
 		auto &c = clusters[i - 1];
 		if(c.pedBudget > 1u){ --c.pedBudget; --usedPed; }
+	}
+}
+
+// Dedicated PC server per-cluster full single-player density allocator:
+// Every active player cluster independently receives full SP density (N clusters x SP density),
+// bounded only by the expanded dedicated-server pool ceilings (each client still receives only
+// its local AOI bubble via NetAoiRelevancy).
+inline void AllocateServerFullDensityClusterBudgets(std::vector<StreamingAnchorCluster> &clusters,
+                                                    TrafficDensityMode traffic)
+{
+	if(clusters.empty())
+		return;
+	if(traffic == TrafficDensityMode::Off){
+		for(auto &c : clusters){
+			c.vehicleBudget = 0u;
+			c.pedBudget = 0u;
+		}
+		return;
+	}
+	const uint16_t perClusterVeh = (traffic == TrafficDensityMode::Low) ? 12u : 20u;
+	const uint16_t perClusterPed = (traffic == TrafficDensityMode::Low) ? 14u : 26u;
+	const uint16_t maxGlobalVeh = (traffic == TrafficDensityMode::Low) ? 144u : kServerFullDensityMaxBridgedVehicles;
+	const uint16_t maxGlobalPed = (traffic == TrafficDensityMode::Low) ? 180u : kServerFullDensityMaxBridgedPeds;
+
+	const uint16_t effVeh = static_cast<uint16_t>(
+		std::min<size_t>(perClusterVeh, maxGlobalVeh / std::max<size_t>(1u, clusters.size())));
+	const uint16_t effPed = static_cast<uint16_t>(
+		std::min<size_t>(perClusterPed, maxGlobalPed / std::max<size_t>(1u, clusters.size())));
+	for(auto &c : clusters){
+		c.vehicleBudget = std::max<uint16_t>(4u, effVeh);
+		c.pedBudget = std::max<uint16_t>(4u, effPed);
 	}
 }
 

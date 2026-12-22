@@ -181,7 +181,7 @@ int main(int argc, char **argv)
 		RenderDebug::Check(variant >= 0, "Prepared Classic/Original Xbox data is missing or incomplete");
 
 		opts.userDir = user;
-		WorldSession::viewer = true;
+		WorldSession::SetMode(WorldSession::EngineMode::MultiplayerServer);
 		failure = 1;
 		RenderDebug::Check(platform::configureDesktop(data, user), "Cannot configure local net-studio desktop services");
 		configured = true;

@@ -8,6 +8,8 @@
 namespace QuestPda {
 namespace detail {
 
+static void ClearNetConfirm();
+
 // --- Helpers for GTA III strings, Save Slots, Map, Logs, Camera ---
 
 std::string WideToCleanAscii(const wchar *w, bool stripColorMarkers) {
@@ -491,6 +493,7 @@ void SwitchApp(int newApp) {
 	} else if(newApp == AppLogs) {
 		RefreshLogsRows();
 	} else if(newApp == AppNet) {
+		ClearNetConfirm();
 		NetGameSession::TriggerLanScan();
 		RefreshNetRows();
 	}
@@ -726,7 +729,9 @@ enum class NetRowAction : uint8_t {
 	ScanLan,
 	DirectConnect,
 	JoinRoomCode,
-	JoinLanServer
+	JoinLanServer,
+	ConfirmTransition,
+	CancelTransition
 };
 
 struct NetRowBinding {
@@ -734,23 +739,28 @@ struct NetRowBinding {
 	int lanIndex = -1;
 };
 
+struct NetPendingConfirm {
+	enum class Kind : uint8_t { None = 0, Host, DirectConnect, JoinRoomCode, JoinLan, Disconnect };
+	Kind kind = Kind::None;
+	lcvr::net::GameModeId mode = lcvr::net::GameModeId::FreeRoamCoop;
+	lcvr::net::ArenaMapId arena = lcvr::net::ArenaMapId::RedLight;
+	std::string hostIp;
+	uint16_t port = lcvr::net::kDefaultGamePort;
+	std::string roomCode;
+	std::string label;
+	bool Active() const { return kind != Kind::None; }
+	void Clear() { *this = NetPendingConfirm{}; }
+};
+
 static std::vector<NetRowBinding> gNetRowBindings;
+static NetPendingConfirm gNetConfirm;
+
+static void ClearNetConfirm() { gNetConfirm.Clear(); }
 
 void RefreshNetRows() {
 	gNetRows.clear();
 	gNetRowBindings.clear();
 	const auto snap = NetGameSession::GetUiSnapshot();
-	char hdr[96];
-	if(snap.role == NetGameSession::SessionRole::Offline) {
-		std::snprintf(hdr, sizeof(hdr), "OFFLINE | HOST OR SCAN LAN TO PLAY");
-	} else {
-		std::snprintf(hdr, sizeof(hdr), "%s | ROOM %s | %u/%u PLAYERS",
-		              snap.role == NetGameSession::SessionRole::HostListenServer ? "HOST" : "CLIENT",
-		              snap.roomCode.empty() ? "----" : snap.roomCode.c_str(),
-		              static_cast<unsigned>(snap.activePlayers),
-		              static_cast<unsigned>(snap.maxPlayers));
-	}
-	gNetHeader = hdr;
 
 	auto pushRow = [&](const std::string &label, const std::string &value,
 	                   bool available = true, NetRowAction action = NetRowAction::None, int lanIndex = -1) {
@@ -762,6 +772,38 @@ void RefreshNetRows() {
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
 	};
+
+	if(gNetConfirm.Active()) {
+		if(gNetConfirm.kind == NetPendingConfirm::Kind::Disconnect) {
+			gNetHeader = "LEAVE MULTIPLAYER & RELOAD SINGLEPLAYER?";
+			pushRow("CONFIRM RELOAD", "RETURN TO SP", true, NetRowAction::ConfirmTransition);
+			pushRow("CANCEL", "STAY IN MP", true, NetRowAction::CancelTransition);
+			pushRow("WARNING", "RELOADS FULL SP WORLD", false);
+		} else {
+			gNetHeader = "RELOAD WORLD FOR MULTIPLAYER?";
+			pushRow("CONFIRM RELOAD", "ENTER MP NOW", true, NetRowAction::ConfirmTransition);
+			pushRow("CANCEL", "STAY IN SP", true, NetRowAction::CancelTransition);
+			pushRow("TARGET", gNetConfirm.label, false);
+			pushRow("WARNING", "UNSAVED SP PROGRESS LOST", false);
+		}
+		if(!gNetRows.empty()) {
+			gNetSelection = std::clamp(gNetSelection, 0, (int)gNetRows.size() - 1);
+			gNetScroll = 0;
+		}
+		return;
+	}
+
+	char hdr[96];
+	if(snap.role == NetGameSession::SessionRole::Offline) {
+		std::snprintf(hdr, sizeof(hdr), "OFFLINE | HOST OR SCAN LAN TO PLAY");
+	} else {
+		std::snprintf(hdr, sizeof(hdr), "%s | ROOM %s | %u/%u PLAYERS",
+		              snap.role == NetGameSession::SessionRole::HostListenServer ? "HOST" : "CLIENT",
+		              snap.roomCode.empty() ? "----" : snap.roomCode.c_str(),
+		              static_cast<unsigned>(snap.activePlayers),
+		              static_cast<unsigned>(snap.maxPlayers));
+	}
+	gNetHeader = hdr;
 
 	const bool editableOffline = (snap.role == NetGameSession::SessionRole::Offline);
 	if(gNetTab == 0) {
@@ -915,16 +957,20 @@ void ActivateNetRow(int rowIndex) {
 	switch(b.action) {
 	case NetRowAction::HostOrDisconnect:
 		if(snap.role == NetGameSession::SessionRole::Offline) {
-			if(NetGameSession::HostSession(snap.selectedMode, snap.selectedArena)) {
-				std::snprintf(gNotice, sizeof(gNotice), "HOSTING %s (%s)",
-				              lcvr::net::GameModeDisplayName(snap.selectedMode),
-				              NetGameSession::GetUiSnapshot().roomCode.c_str());
-			} else {
-				std::snprintf(gNotice, sizeof(gNotice), "FAILED TO START LISTEN SERVER");
-			}
+			gNetConfirm.Clear();
+			gNetConfirm.kind = NetPendingConfirm::Kind::Host;
+			gNetConfirm.mode = snap.selectedMode;
+			gNetConfirm.arena = snap.selectedArena;
+			gNetConfirm.port = lcvr::net::kDefaultGamePort;
+			gNetConfirm.label = std::string("HOST ") + lcvr::net::ArenaDisplayName(snap.selectedArena);
+			gNetSelection = 0;
+			std::snprintf(gNotice, sizeof(gNotice), "CONFIRM WORLD RELOAD TO HOST");
 		} else {
-			NetGameSession::Disconnect();
-			std::snprintf(gNotice, sizeof(gNotice), "DISCONNECTED FROM MULTIPLAYER");
+			gNetConfirm.Clear();
+			gNetConfirm.kind = NetPendingConfirm::Kind::Disconnect;
+			gNetConfirm.label = "SINGLEPLAYER";
+			gNetSelection = 0;
+			std::snprintf(gNotice, sizeof(gNotice), "CONFIRM RELOAD TO SINGLEPLAYER");
 		}
 		break;
 	case NetRowAction::SendPing:
@@ -936,19 +982,25 @@ void ActivateNetRow(int rowIndex) {
 		std::snprintf(gNotice, sizeof(gNotice), "SCANNING LAN (UDP 23315)...");
 		break;
 	case NetRowAction::DirectConnect:
-		if(NetGameSession::JoinSession(snap.directHostIp, snap.directPort)) {
-			std::snprintf(gNotice, sizeof(gNotice), "CONNECTING TO %s:%u",
-			              snap.directHostIp.c_str(), static_cast<unsigned>(snap.directPort));
-		} else {
-			std::snprintf(gNotice, sizeof(gNotice), "DIRECT CONNECT FAILED");
-		}
+		gNetConfirm.Clear();
+		gNetConfirm.kind = NetPendingConfirm::Kind::DirectConnect;
+		gNetConfirm.hostIp = snap.directHostIp;
+		gNetConfirm.port = snap.directPort;
+		gNetConfirm.label = snap.directHostIp + ":" + std::to_string(snap.directPort);
+		gNetSelection = 0;
+		std::snprintf(gNotice, sizeof(gNotice), "CONFIRM WORLD RELOAD TO JOIN");
 		break;
 	case NetRowAction::JoinRoomCode: {
 		const std::string code = !snap.targetJoinRoomCode.empty()
 			? snap.targetJoinRoomCode
 			: (!snap.lanServers.empty() ? snap.lanServers[0].beacon.roomCode : "");
-		if(!code.empty() && NetGameSession::JoinByRoomCode(code)) {
-			std::snprintf(gNotice, sizeof(gNotice), "JOINING ROOM %s", code.c_str());
+		if(!code.empty()) {
+			gNetConfirm.Clear();
+			gNetConfirm.kind = NetPendingConfirm::Kind::JoinRoomCode;
+			gNetConfirm.roomCode = code;
+			gNetConfirm.label = "ROOM " + code;
+			gNetSelection = 0;
+			std::snprintf(gNotice, sizeof(gNotice), "CONFIRM RELOAD FOR %s", code.c_str());
 		} else {
 			std::snprintf(gNotice, sizeof(gNotice), "NO MATCHING ROOM CODE");
 		}
@@ -957,11 +1009,44 @@ void ActivateNetRow(int rowIndex) {
 	case NetRowAction::JoinLanServer:
 		if(b.lanIndex >= 0 && b.lanIndex < (int)snap.lanServers.size()) {
 			const auto &srv = snap.lanServers[b.lanIndex];
-			if(NetGameSession::JoinSession(srv.hostIp, srv.beacon.gamePort)) {
-				std::snprintf(gNotice, sizeof(gNotice), "JOINING %s (%s)",
-				              srv.hostIp.c_str(), srv.beacon.roomCode.c_str());
-			}
+			gNetConfirm.Clear();
+			gNetConfirm.kind = NetPendingConfirm::Kind::JoinLan;
+			gNetConfirm.hostIp = srv.hostIp;
+			gNetConfirm.port = srv.beacon.gamePort;
+			gNetConfirm.label = srv.beacon.serverName.empty() ? srv.hostIp : srv.beacon.serverName;
+			gNetSelection = 0;
+			std::snprintf(gNotice, sizeof(gNotice), "CONFIRM RELOAD TO JOIN %s", srv.beacon.roomCode.c_str());
 		}
+		break;
+	case NetRowAction::ConfirmTransition: {
+		const NetPendingConfirm req = gNetConfirm;
+		gNetConfirm.Clear();
+		switch(req.kind) {
+		case NetPendingConfirm::Kind::Host:
+			NetGameSession::RequestHostWithReload(req.mode, req.arena, req.port);
+			std::snprintf(gNotice, sizeof(gNotice), "RELOADING WORLD FOR HOST...");
+			break;
+		case NetPendingConfirm::Kind::DirectConnect:
+		case NetPendingConfirm::Kind::JoinLan:
+			NetGameSession::RequestJoinWithReload(req.hostIp, req.port);
+			std::snprintf(gNotice, sizeof(gNotice), "RELOADING WORLD TO JOIN %s...", req.hostIp.c_str());
+			break;
+		case NetPendingConfirm::Kind::JoinRoomCode:
+			NetGameSession::RequestJoinByRoomCodeWithReload(req.roomCode);
+			std::snprintf(gNotice, sizeof(gNotice), "RELOADING WORLD FOR %s...", req.roomCode.c_str());
+			break;
+		case NetPendingConfirm::Kind::Disconnect:
+			NetGameSession::RequestDisconnectToSinglePlayerWithReload();
+			std::snprintf(gNotice, sizeof(gNotice), "RELOADING SINGLEPLAYER WORLD...");
+			break;
+		default:
+			break;
+		}
+		break;
+	}
+	case NetRowAction::CancelTransition:
+		gNetConfirm.Clear();
+		std::snprintf(gNotice, sizeof(gNotice), "WORLD RELOAD CANCELLED");
 		break;
 	default:
 		break;

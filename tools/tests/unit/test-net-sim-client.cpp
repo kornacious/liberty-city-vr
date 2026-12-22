@@ -1,5 +1,8 @@
 #include "NetCoordinator.h"
+#include "NetMultiAnchor.h"
 #include "NetSimClient.h"
+#include "client/FlatVrRigInput.h"
+#include "client/NetClientTransition.h"
 
 #include <cassert>
 #include <cmath>
@@ -351,6 +354,129 @@ void TestLateJoinSyncServerWorldBridgeAndEntityDamage()
 	std::printf("  [PASS] Late-join entity sync, server world bridge, and bidirectional ped/car damage replication\n");
 }
 
+void TestServerFullDensityMultiClusterAndDormantEmpty()
+{
+	// 1. 0 connected players with nullptr fallback -> 0 clusters (dormant server; observer cannot spawn traffic).
+	std::vector<Vec3> emptyPlayers;
+	auto emptyClusters = BuildStreamingClusters(emptyPlayers, nullptr, 180.0f);
+	assert(emptyClusters.empty());
+
+	// 2. 3 players split across Portland, Staunton, and Shoreside Vale -> 3 independent full SP density clusters!
+	std::vector<Vec3> threeIslands{
+		{ 900.0f, -420.0f, 15.0f },  // Portland
+		{ 120.0f, -650.0f, 25.0f },  // Staunton
+		{ -950.0f, -200.0f, 30.0f }, // Shoreside Vale
+	};
+	auto clusters = BuildStreamingClusters(threeIslands, nullptr, 180.0f);
+	assert(clusters.size() == 3u);
+	assert(clusters[0].island == LibertyIsland::Portland);
+	assert(clusters[1].island == LibertyIsland::Staunton);
+	assert(clusters[2].island == LibertyIsland::Shoreside);
+
+	AllocateServerFullDensityClusterBudgets(clusters, TrafficDensityMode::Normal);
+	for(const auto &c : clusters){
+		assert(c.vehicleBudget == 20u);
+		assert(c.pedBudget == 26u);
+	}
+	AllocateServerFullDensityClusterBudgets(clusters, TrafficDensityMode::Low);
+	for(const auto &c : clusters){
+		assert(c.vehicleBudget == 12u);
+		assert(c.pedBudget == 14u);
+	}
+	AllocateServerFullDensityClusterBudgets(clusters, TrafficDensityMode::Off);
+	for(const auto &c : clusters){
+		assert(c.vehicleBudget == 0u && c.pedBudget == 0u);
+	}
+	std::printf("  [PASS] ServerWorldRuntime dormant-when-empty & N-cluster full SP density budgets\n");
+}
+
+void TestSessionTransitionRequests()
+{
+	SessionTransitionRequest req{};
+	assert(!req.Pending());
+	assert(!req.EntersMultiplayer());
+
+	req.kind = SessionTransitionKind::HostListenServer;
+	req.mode = GameModeId::FreeRoamCoop;
+	req.arena = ArenaMapId::LibertyCity;
+	req.port = 23314;
+	assert(req.Pending());
+	assert(req.EntersMultiplayer());
+
+	req.kind = SessionTransitionKind::JoinDirect;
+	assert(req.Pending() && req.EntersMultiplayer());
+
+	req.kind = SessionTransitionKind::JoinRoomCode;
+	req.roomCode = "LC-ABCD";
+	assert(req.Pending() && req.EntersMultiplayer());
+
+	req.kind = SessionTransitionKind::ReturnToSinglePlayer;
+	assert(req.Pending());
+	assert(!req.EntersMultiplayer());
+
+	req.Clear();
+	assert(!req.Pending());
+	assert(!req.EntersMultiplayer());
+	std::printf("  [PASS] SessionTransitionRequest hard SP <-> MP reload state machine\n");
+}
+
+void TestFlatVrRigInputSimulation()
+{
+	FlatVrInputState in{};
+	in.bodyYawRad = 0.0f;
+	in.lookYawRad = 0.0f;
+	in.lookPitchRad = 0.15f;
+	in.crouchFraction = 0.0f;
+	in.aiming = true;
+	in.firing = true;
+	in.activeWeaponType = 2; // Colt45
+	in.handMode = FlatHandMode::RightHand;
+
+	const auto rightPose = BuildFlatSimulatedRigPose(in);
+	assert(rightPose.active);
+	assert(rightPose.rightHand.propKind == VrHandPropKind::Weapon);
+	assert(rightPose.rightHand.weaponType == 2);
+	assert(rightPose.rightHand.trigger > 0.9f);
+	assert(rightPose.leftHand.propKind == VrHandPropKind::Unarmed);
+	assert(rightPose.laserOn);
+
+	in.handMode = FlatHandMode::LeftHand;
+	const auto leftPose = BuildFlatSimulatedRigPose(in);
+	assert(leftPose.leftHand.propKind == VrHandPropKind::Weapon);
+	assert(leftPose.leftHand.weaponType == 2);
+	assert(leftPose.rightHand.propKind == VrHandPropKind::Unarmed);
+
+	in.handMode = FlatHandMode::DualWield;
+	const auto dualPose = BuildFlatSimulatedRigPose(in);
+	assert(dualPose.leftHand.propKind == VrHandPropKind::Weapon);
+	assert(dualPose.rightHand.propKind == VrHandPropKind::Weapon);
+
+	// Driving without aiming/firing grips steering wheel with both hands.
+	in.inVehicle = true;
+	in.vehicleSeat = 0;
+	in.aiming = false;
+	in.firing = false;
+	const auto drivePose = BuildFlatSimulatedRigPose(in);
+	assert(drivePose.leftHand.propKind == VrHandPropKind::SteeringWheel);
+	assert(drivePose.rightHand.propKind == VrHandPropKind::SteeringWheel);
+
+	// Passenger seat aiming enables free drive-by weapon pose.
+	in.vehicleSeat = 1;
+	in.aiming = true;
+	in.firing = true;
+	in.handMode = FlatHandMode::RightHand;
+	const auto paxPose = BuildFlatSimulatedRigPose(in);
+	assert(paxPose.rightHand.propKind == VrHandPropKind::Weapon);
+	assert(paxPose.laserOn);
+
+	// Aim ray faces +Y when yaw=0, pitch=0.
+	Vec3 origin{}, dir{};
+	ComputeFlatAimRay({ 100.0f, 200.0f, 15.0f }, 0.0f, 0.0f, origin, dir);
+	assert(std::fabs(dir.x) < 1e-4f && std::fabs(dir.y - 1.0f) < 1e-4f && std::fabs(dir.z) < 1e-4f);
+	assert(std::fabs(origin.y - 200.45f) < 1e-3f);
+	std::printf("  [PASS] FlatVrRigInput 6DoF head/hand/dual-wield/steering/passenger simulation\n");
+}
+
 } // namespace
 
 int main()
@@ -360,6 +486,9 @@ int main()
 	TestVrPuppetControllerMovementAimAndClaims();
 	TestDedicatedCoordinatorZeroSlotObserverAndVirtualBots();
 	TestLateJoinSyncServerWorldBridgeAndEntityDamage();
+	TestServerFullDensityMultiClusterAndDormantEmpty();
+	TestSessionTransitionRequests();
+	TestFlatVrRigInputSimulation();
 	std::printf("All NetSimClient tests PASSED.\n");
 	return 0;
 }

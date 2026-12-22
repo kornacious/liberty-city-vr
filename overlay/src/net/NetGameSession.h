@@ -11,6 +11,7 @@
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
 #include "NetWaveSurvival.h"
+#include "client/FlatVrRigInput.h"
 
 #include <cstdint>
 #include <string>
@@ -73,6 +74,18 @@ bool JoinSession(const std::string &hostIp,
 bool JoinByRoomCode(const std::string &roomCode);
 void Disconnect();
 
+// Hard world-reload session transitions (safe SP <-> MP boundary with zero leaked state).
+void RequestHostWithReload(lcvr::net::GameModeId mode,
+                           lcvr::net::ArenaMapId arena,
+                           uint16_t port = lcvr::net::kDefaultGamePort);
+void RequestJoinWithReload(const std::string &hostIp,
+                           uint16_t port = lcvr::net::kDefaultGamePort);
+void RequestJoinByRoomCodeWithReload(const std::string &roomCode);
+void RequestDisconnectToSinglePlayerWithReload();
+bool HasPendingWorldTransition();
+// Executed at the top of the main frame loop (outside CGame::Process / CWorld::Process).
+bool ExecutePendingWorldTransition();
+
 void CycleSelectedMode(int direction);
 void CycleSelectedArena(int direction);
 void CycleSelectedTraffic(int direction);
@@ -90,6 +103,8 @@ lcvr::net::VoiceChannelMode SelectedVoiceMode();
 void SetDirectConnectTarget(const std::string &hostIp, uint16_t port);
 void SetBrokerEndpoint(const std::string &brokerIp, uint16_t brokerPort = lcvr::net::kDefaultBrokerPort);
 void SetTargetJoinRoomCode(const std::string &roomCode);
+void SetLocalPlayerName(const std::string &name);
+void SetLocalSimulatedRigPose(const lcvr::net::FlatSimulatedRigPose *overridePose);
 
 // 3D Tactical Ping (VR aim/position or safe Lua lcvr.net.sendPing).
 bool SendTacticalPingAtAimOrPos();
