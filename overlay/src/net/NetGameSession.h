@@ -117,6 +117,14 @@ void RequestLeavePassengerSeat();
 void TriggerLanScan();
 UiSnapshot GetUiSnapshot();
 
+struct InspectorLabelTarget {
+	lcvr::net::Vec3 worldPos{};
+	std::string label;
+	uint8_t kind = 0; // 0=player, 1=vehicle, 2=ped, 3=cop
+	bool localOwned = false;
+};
+void GetInspectorTargets(std::vector<InspectorLabelTarget> &out);
+
 // Called once per game tick from VrScripting::OnGameTick() (fast early-out when Offline).
 void Tick();
 void Shutdown();

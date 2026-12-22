@@ -6567,4 +6567,74 @@ void OnLocalWeaponFired(int hand, int weaponType,
 	}
 }
 
+void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
+{
+	out.clear();
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return;
+	const uint8_t localPid = gClient->LocalPlayerId();
+	CPedPool *pPool = CPools::GetPedPool();
+	CVehiclePool *vPool = CPools::GetVehiclePool();
+
+	if(CPlayerPed *lp = FindPlayerPed()){
+		const CVector p = lp->GetPosition();
+		char buf[96];
+		std::snprintf(buf, sizeof(buf), "P%u %s [LOCAL] HP:%.0f",
+			unsigned(localPid), gLocalPlayerName.c_str(), lp->m_fHealth);
+		out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, true });
+	}
+
+	for(const auto &kv : gRemoteProxies){
+		if(pPool == nil || kv.second.pedPoolRef < 0) continue;
+		CPed *ped = pPool->GetAt(kv.second.pedPoolRef);
+		if(ped == nil) continue;
+		const CVector p = ped->GetPosition();
+		const char *pName = "Remote";
+		for(const auto &row : gClient->LastScoreboard()){
+			if(row.playerId == kv.first && !row.name.empty()){
+				pName = row.name.c_str();
+				break;
+			}
+		}
+		char buf[96];
+		std::snprintf(buf, sizeof(buf), "P%u %s HP:%.0f",
+			unsigned(kv.first), pName, ped->m_fHealth);
+		out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, false });
+	}
+
+	for(const auto &kv : gClient->KnownEntities()){
+		const ManagedNetEntity &ent = kv.second;
+		Vec3 pos = ent.position;
+		auto wIt = gWorldEntities.find(ent.entityId);
+		if(wIt != gWorldEntities.end() && wIt->second.poolRef >= 0){
+			if(ent.kind == NetEntityKind::Vehicle && vPool != nil){
+				if(CVehicle *v = vPool->GetAt(wIt->second.poolRef)){
+					const CVector vp = v->GetPosition();
+					pos = { vp.x, vp.y, vp.z + 1.55f };
+				}
+			}else if(ent.kind == NetEntityKind::AmbientPed && pPool != nil){
+				if(CPed *p = pPool->GetAt(wIt->second.poolRef)){
+					const CVector pp = p->GetPosition();
+					pos = { pp.x, pp.y, pp.z + 1.15f };
+				}
+			}
+		}
+		const bool mine = (ent.ownerPlayerId == localPid);
+		const bool isCop = (ent.kind == NetEntityKind::AmbientPed &&
+			ent.pedType == static_cast<uint8_t>(AmbientPedKind::Cop));
+		char buf[96];
+		if(ent.kind == NetEntityKind::Vehicle){
+			std::snprintf(buf, sizeof(buf), "VEH #%u M:%u OWN:P%u%s",
+				unsigned(ent.entityId), unsigned(ent.modelId),
+				unsigned(ent.ownerPlayerId), ent.isSessionVehicle ? " [SES]" : "");
+			out.push_back({ pos, buf, 1u, mine });
+		}else if(ent.kind == NetEntityKind::AmbientPed){
+			std::snprintf(buf, sizeof(buf), "%s #%u M:%u OWN:P%u",
+				isCop ? "COP" : "PED", unsigned(ent.entityId),
+				unsigned(ent.modelId), unsigned(ent.ownerPlayerId));
+			out.push_back({ pos, buf, isCop ? 3u : 2u, mine });
+		}
+	}
+}
+
 } // namespace NetGameSession

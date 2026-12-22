@@ -353,6 +353,8 @@ float VrScopeZoomFactor(void);
 // once and submitted to both eyes on a world-locked cinema quad instead of
 // being interpreted as an immersive stereo world.
 bool VrShouldUseTheaterMode(void);
+void SetNonVrFlatscreenMode(bool enabled);
+bool IsNonVrFlatscreenMode(void);
 bool VrHasPendingPdaGameTransition(void);
 bool VrHasTrackedSceneCamera(void);
 

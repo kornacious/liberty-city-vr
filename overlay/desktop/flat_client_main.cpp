@@ -39,26 +39,34 @@ int main(int argc, char **argv)
 			const std::string arg = argv[i];
 			if(arg == "--help" || arg == "-h"){
 				std::cout <<
-					"Liberty City VR — Non-VR Flatscreen Multiplayer Test Client (no OpenXR/headset required)\n"
+					"Liberty City VR — Stock Flatscreen Multiplayer Test Client & Spectator (no OpenXR/headset required)\n"
 					"Usage: libertyvr-flat-client [options]\n"
 					"  --game-data DIR          Prepared PC/Xbox/Upstate game data directory (defaults via pcvr-paths.ini)\n"
 					"  --user-data DIR          User directory (isolated under <dir>/flat-client-<name>)\n"
 					"  --connect <ip[:port]>    Auto-connect to dedicated/listen server on launch\n"
+					"  --port <1..65535>        Override server UDP port (default: 23314)\n"
 					"  --name <playerName>      Display name on scoreboard (default: FlatTester1)\n"
-					"  --third-person           Start in 3rd-person view instead of simulated 1st-person VR view\n"
+					"  --first-person           Start in simulated 1st-person VR view instead of stock 3rd-person view\n"
+					"  --third-person           Start in stock 3rd-person view (default)\n"
+					"  --spectator              Start directly in F2 Free-Fly Spectator & Entity-Owner Inspector\n"
 					"  --frames <N>             Render/step at least N frames then exit cleanly\n"
 					"  --min-seconds <S>        Run at least S wall-clock seconds before exiting\n"
-					"Controls: Tab mouse capture, WASD move, Shift sprint, C crouch, RMB aim/laser, LMB fire,\n"
-					"          1-9 weapons, F driver car, G passenger seat, H hand mode (R/L/Dual), V 1st/3rd cam, F5-F10 wanted stars.\n";
+					"Controls: Tab/Click mouse capture, WASD move, Shift sprint, C crouch, RMB aim, LMB fire,\n"
+					"          1-9 weapons, F driver car, G passenger seat, H VR hand mode, V 3rd/1st cam,\n"
+					"          F1 toggle connect panel, F2 toggle Free-Fly Spectator & 3D entity labels, F5-F10 wanted stars.\n";
 				FinishFlatClient(0);
 			}
 			if(arg == "--third-person"){ opts.startFirstPerson = false; continue; }
+			if(arg == "--first-person"){ opts.startFirstPerson = true; continue; }
+			if(arg == "--spectator"){ opts.startSpectator = true; continue; }
 			if(i + 1 >= argc) throw std::invalid_argument("Missing value for " + arg);
 			const std::string val = argv[++i];
 			if(arg == "--game-data"){ data = val; explicitData = true; }
 			else if(arg == "--user-data"){ user = val; explicitUser = true; }
 			else if(arg == "--name"){ opts.playerName = val.empty() ? "FlatTester1" : val.substr(0, 23); }
-			else if(arg == "--connect"){
+			else if(arg == "--port"){
+				opts.connectPort = static_cast<uint16_t>(std::clamp<unsigned long>(std::stoul(val), 1, 65535));
+			}else if(arg == "--connect"){
 				const size_t colon = val.rfind(':');
 				if(colon != std::string::npos){
 					opts.connectIp = val.substr(0, colon);
@@ -118,14 +126,14 @@ int main(int argc, char **argv)
 		RenderDebug::Check(platform::configureDesktop(data, user), "Cannot configure local flat-client desktop services");
 		configured = true;
 		RenderDebug::Check(Desktop::Open(user), "Cannot create SDL flat-client window");
-		const int result = FlatClient::Run(opts);
+		const int rc = FlatClient::Run(opts);
 		Desktop::Close();
 		platform::shutdownDesktop();
-		FinishFlatClient(result);
+		FinishFlatClient(rc);
 	}catch(const std::exception &e){
 		Desktop::Close();
 		if(configured) platform::shutdownDesktop();
-		std::cerr << "Flat Client: " << e.what() << '\n';
-		FinishFlatClient(dynamic_cast<const std::invalid_argument *>(&e) ? 2 : failure);
+		std::cerr << "Flatscreen client: " << e.what() << '\n';
+		FinishFlatClient(failure);
 	}
 }

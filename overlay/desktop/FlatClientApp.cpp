@@ -3,6 +3,9 @@
 #include "DebugVulkan.h"
 #include "DesktopMirror.h"
 #include "RenderDebugCore.h"
+#include "RendererSettings.h"
+#include "VrWorldLod.h"
+#include "android.h"
 #include "platform_desktop.h"
 #include "WorldSession.h"
 #include "QuestUpstate.h"
@@ -17,8 +20,12 @@
 #include "CutsceneMgr.h"
 #include "DMAudio.h"
 #include "Draw.h"
+#include "Font.h"
 #include "Frontend.h"
 #include "Game.h"
+#include "Heli.h"
+#include "Hud.h"
+#include "Lights.h"
 #include "platform.h"
 #include "crossplatform.h"
 #include "main.h"
@@ -28,6 +35,7 @@
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
 #include "Pools.h"
+#include "Radar.h"
 #include "Renderer.h"
 #include "Script.h"
 #include "Streaming.h"
@@ -167,29 +175,38 @@ struct FlatRenderTarget {
 	~FlatRenderTarget() { Destroy(); }
 };
 
-void ApplyMonoscopicCameraPose(const CVector &pos, const CVector &right, const CVector &forward, const CVector &up,
-                               float fovDeg, int width, int height, float nearClip, float farClip)
+struct ActiveFlatCamera {
+	CVector pos{ 892.75f, -425.75f, 17.0f };
+	CVector right{ 1.0f, 0.0f, 0.0f };
+	CVector forward{ 0.0f, 1.0f, 0.0f };
+	CVector up{ 0.0f, 0.0f, 1.0f };
+	float fovDeg = 70.0f;
+	int width = 1280;
+	int height = 720;
+};
+
+void ApplyMonoscopicCameraPose(const ActiveFlatCamera &cam, float nearClip, float farClip)
 {
-	TheCamera.GetMatrix().GetRight() = -right;
-	TheCamera.GetMatrix().GetForward() = forward;
-	TheCamera.GetMatrix().GetUp() = up;
-	TheCamera.GetMatrix().GetPosition() = pos;
-	TheCamera.m_vecGameCamPos = pos;
-	TheCamera.Cams[TheCamera.ActiveCam].Source = pos;
-	TheCamera.Cams[TheCamera.ActiveCam].Front = forward;
-	TheCamera.Cams[TheCamera.ActiveCam].Up = up;
-	TheCamera.Cams[TheCamera.ActiveCam].FOV = fovDeg;
-	CDraw::SetFOV(fovDeg);
-	CDraw::SetAspectRatio(float(width) / float(std::max(1, height)));
+	TheCamera.GetMatrix().GetRight() = -cam.right;
+	TheCamera.GetMatrix().GetForward() = cam.forward;
+	TheCamera.GetMatrix().GetUp() = cam.up;
+	TheCamera.GetMatrix().GetPosition() = cam.pos;
+	TheCamera.m_vecGameCamPos = cam.pos;
+	TheCamera.Cams[TheCamera.ActiveCam].Source = cam.pos;
+	TheCamera.Cams[TheCamera.ActiveCam].Front = cam.forward;
+	TheCamera.Cams[TheCamera.ActiveCam].Up = cam.up;
+	TheCamera.Cams[TheCamera.ActiveCam].FOV = cam.fovDeg;
+	CDraw::SetFOV(cam.fovDeg);
+	CDraw::SetAspectRatio(float(cam.width) / float(std::max(1, cam.height)));
 	TheCamera.CalculateDerivedValues();
 
 	if(Scene.camera != nil){
 		RwFrame *frame = RwCameraGetFrame(Scene.camera);
 		RwMatrix *matrix = RwFrameGetMatrix(frame);
-		*RwMatrixGetPos(matrix) = pos;
-		*RwMatrixGetAt(matrix) = forward;
-		*RwMatrixGetUp(matrix) = up;
-		*RwMatrixGetRight(matrix) = -right;
+		*RwMatrixGetPos(matrix) = cam.pos;
+		*RwMatrixGetAt(matrix) = cam.forward;
+		*RwMatrixGetUp(matrix) = cam.up;
+		*RwMatrixGetRight(matrix) = -cam.right;
 		RwMatrixUpdate(matrix);
 		RwFrameUpdateObjects(frame);
 		RwCameraSetNearClipPlane(Scene.camera, nearClip);
@@ -198,8 +215,8 @@ void ApplyMonoscopicCameraPose(const CVector &pos, const CVector &right, const C
 		CDraw::SetNearClipZ(nearClip);
 		CDraw::SetFarClipZ(farClip);
 		RwV2d window = {
-			float(std::tan(double(fovDeg) * 3.141592653589793 / 360.0)),
-			float(std::tan(double(fovDeg) * 3.141592653589793 / 360.0) * double(height) / double(std::max(1, width)))
+			float(std::tan(double(cam.fovDeg) * 3.141592653589793 / 360.0)),
+			float(std::tan(double(cam.fovDeg) * 3.141592653589793 / 360.0) * double(cam.height) / double(std::max(1, cam.width)))
 		};
 		RwCameraSetViewWindow(Scene.camera, &window);
 	}
@@ -209,8 +226,8 @@ void ApplyMonoscopicCameraPose(const CVector &pos, const CVector &right, const C
 	float origin[3] = {}, identity[4] = { 0, 0, 0, 1 };
 	rw::vulkan::setHeadPose(origin, 0, identity);
 	XrMath::Mat4 vp[2];
-	const float half = float(double(fovDeg) * 3.141592653589793 / 360.0);
-	const float vertical = std::atan(std::tan(half) * float(height) / float(std::max(1, width)));
+	const float half = float(double(cam.fovDeg) * 3.141592653589793 / 360.0);
+	const float vertical = std::atan(std::tan(half) * float(cam.height) / float(std::max(1, cam.width)));
 	const XrFovf xrFov{ -half, half, vertical, -vertical };
 	for(int i = 0; i < 2; ++i){
 		XrPosef pose{};
@@ -220,7 +237,30 @@ void ApplyMonoscopicCameraPose(const CVector &pos, const CVector &right, const C
 			XrMath::viewFromPose(pose));
 	}
 	rw::vulkan::setStereoViewProjection(vp[0].m, vp[1].m);
-	rw::vulkan::setSgsrHorizontalFovDegrees(fovDeg);
+	rw::vulkan::setSgsrHorizontalFovDegrees(cam.fovDeg);
+}
+
+bool ProjectWorldToScreen(const ActiveFlatCamera &cam, const Vec3 &worldPos,
+                          const Desktop::Picture &pic, ImVec2 &outScreen)
+{
+	const float dx = worldPos.x - cam.pos.x;
+	const float dy = worldPos.y - cam.pos.y;
+	const float dz = worldPos.z - cam.pos.z;
+	const float depth = dx * cam.forward.x + dy * cam.forward.y + dz * cam.forward.z;
+	if(depth <= 0.35f || depth > 220.0f)
+		return false;
+	const float rx = dx * cam.right.x + dy * cam.right.y + dz * cam.right.z;
+	const float ry = dx * cam.up.x + dy * cam.up.y + dz * cam.up.z;
+	const float tanHalfH = std::tan(cam.fovDeg * 0.5f * 3.14159265f / 180.0f);
+	const float tanHalfV = tanHalfH * float(cam.height) / float(std::max(1, cam.width));
+	const float ndcX = rx / (depth * tanHalfH);
+	const float ndcY = ry / (depth * tanHalfV);
+	if(ndcX < -1.05f || ndcX > 1.05f || ndcY < -1.05f || ndcY > 1.05f)
+		return false;
+	const float u = 0.5f + 0.5f * ndcX;
+	const float v = 0.5f - 0.5f * ndcY;
+	outScreen = ImVec2(pic.x + u * pic.width, pic.y + v * pic.height);
+	return true;
 }
 
 void GiveStarterTestWeapons(CPlayerPed *player)
@@ -283,16 +323,26 @@ struct FlatClientState {
 	char playerNameBuf[32]{};
 	char roomCodeBuf[24]{};
 
-	bool showHud = true;
-	bool firstPersonView = true;
+	bool showConnectPanel = true;
+	bool showGameHud = true;
+	bool firstPersonView = false; // Stock 3rd-person by default so Claude & weapons are visible!
+	bool spectatorMode = false;   // F2: Free-Fly Spectator & 3D Entity-Owner Inspector
+	bool showEntityLabels = true;
 	bool mouseCaptured = false;
 	bool crouchToggled = false;
 	FlatHandMode handMode = FlatHandMode::RightHand;
 
 	float lookYaw = 0.0f;
-	float lookPitch = 0.0f;
+	float lookPitch = -0.10f;
+	CVector spectatorPos{ 892.75f, -425.75f, 24.0f };
+	float spectatorYaw = 0.0f;
+	float spectatorPitch = -0.25f;
+	ActiveFlatCamera activeCam{};
+
 	uint32_t lastFireMs = 0;
 	bool prevTab = false;
+	bool prevF1 = false;
+	bool prevF2 = false;
 	bool prevKeyV = false;
 	bool prevKeyH = false;
 	bool prevKeyC = false;
@@ -304,12 +354,21 @@ struct FlatClientState {
 	bool starterWeaponsGiven = false;
 	double lastFrameMs = 0.0;
 	Clock::time_point startTime = Clock::now();
-	uint32_t sessionConnectCount = 0;
 
 	uint32_t ElapsedMs() const
 	{
 		return static_cast<uint32_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - startTime).count());
+	}
+
+	void SyncSpectatorToPlayer()
+	{
+		if(CPlayerPed *p = FindPlayerPed()){
+			const CVector pos = p->GetPosition();
+			spectatorPos = pos + CVector(0.0f, 0.0f, 4.5f);
+			spectatorYaw = lookYaw;
+			spectatorPitch = -0.25f;
+		}
 	}
 
 	void ApplyCameraAndControls(double dt, uint32_t nowMs)
@@ -331,6 +390,15 @@ struct FlatClientState {
 			return pressed;
 		};
 
+		// F1 toggles compact connect/telemetry window; F2 toggles Free-Fly Spectator & Entity Inspector.
+		if(edgeKey(Desktop::Key_F1, prevF1))
+			showConnectPanel = !showConnectPanel;
+		if(edgeKey(Desktop::Key_F2, prevF2)){
+			spectatorMode = !spectatorMode;
+			if(spectatorMode)
+				SyncSpectatorToPlayer();
+		}
+
 		if(edgeKey(Desktop::Key_Tab, prevTab)){
 			mouseCaptured = !mouseCaptured;
 			Desktop::Settings().capture = mouseCaptured;
@@ -341,6 +409,36 @@ struct FlatClientState {
 			Desktop::Settings().capture = false;
 			Desktop::SetToolCameraCapture(false);
 		}
+
+		// Mouse look whenever captured or holding RMB outside ImGui.
+		const bool lookActive = in.focused && (mouseCaptured || (!in.wantMouse && in.buttons[1]));
+		if(spectatorMode){
+			if(lookActive){
+				constexpr float kSens = 0.0028f;
+				spectatorYaw = flat_math::WrapAngle(spectatorYaw - in.deltaX * kSens);
+				spectatorPitch = std::clamp(spectatorPitch - in.deltaY * kSens, -1.48f, 1.48f);
+			}
+			const bool allowFly = in.focused && !in.wantKeyboard;
+			if(allowFly){
+				const float fwdIn = (in.keys['W'] ? 1.0f : 0.0f) - (in.keys['S'] ? 1.0f : 0.0f);
+				const float rgtIn = (in.keys['D'] ? 1.0f : 0.0f) - (in.keys['A'] ? 1.0f : 0.0f);
+				const float upIn = (in.keys['E'] ? 1.0f : 0.0f) - (in.keys['Q'] ? 1.0f : 0.0f);
+				const float spd = static_cast<float>(dt) * 26.0f *
+					(in.keys[Desktop::Key_Shift] ? 3.5f : 1.0f) *
+					(in.keys[Desktop::Key_Control] ? 0.25f : 1.0f);
+				const Vec3 fv = flat_math::ForwardFromYawPitch(spectatorYaw, spectatorPitch);
+				const Vec3 rv = flat_math::RightFromYaw(spectatorYaw);
+				const float mag = std::max(1.0f, std::sqrt(fwdIn * fwdIn + rgtIn * rgtIn + upIn * upIn));
+				spectatorPos.x += (spd / mag) * (fwdIn * fv.x + rgtIn * rv.x);
+				spectatorPos.y += (spd / mag) * (fwdIn * fv.y + rgtIn * rv.y);
+				spectatorPos.z += (spd / mag) * (fwdIn * fv.z + upIn);
+				spectatorPos.x = std::clamp(spectatorPos.x, -1950.0f, 1950.0f);
+				spectatorPos.y = std::clamp(spectatorPos.y, -1950.0f, 1950.0f);
+				spectatorPos.z = std::clamp(spectatorPos.z, -20.0f, 360.0f);
+			}
+			return;
+		}
+
 		if(edgeKey('V', prevKeyV)) firstPersonView = !firstPersonView;
 		if(edgeKey('H', prevKeyH)){
 			handMode = static_cast<FlatHandMode>((static_cast<int>(handMode) + 1) % 3);
@@ -381,8 +479,6 @@ struct FlatClientState {
 			}
 		}
 
-		// Mouse look whenever captured or holding RMB outside ImGui.
-		const bool lookActive = in.focused && (mouseCaptured || (!in.wantMouse && in.buttons[1]));
 		if(lookActive){
 			constexpr float kSens = 0.0028f;
 			lookYaw = flat_math::WrapAngle(lookYaw - in.deltaX * kSens);
@@ -418,7 +514,6 @@ struct FlatClientState {
 			}
 		}
 
-		// Direct smooth first-person WASD locomotion on foot when not driving/passenger.
 		const bool allowControls = in.focused && !in.wantKeyboard;
 		const bool aiming = allowControls && !in.wantMouse && in.buttons[1];
 		const bool firing = allowControls && !in.wantMouse && in.buttons[0] && (mouseCaptured || aiming);
@@ -439,25 +534,30 @@ struct FlatClientState {
 				CVector curVel = player->GetMoveSpeed();
 				player->SetMoveSpeed(vx / 50.0f, vy / 50.0f, curVel.z);
 				player->m_nMoveState = sprint ? PEDMOVE_SPRINT : PEDMOVE_RUN;
-				player->m_fRotationCur = lookYaw;
-				player->m_fRotationDest = lookYaw;
-				player->SetHeading(lookYaw);
+				const float moveYaw = aiming ? lookYaw : std::atan2(-vx, vy);
+				player->m_fRotationCur = moveYaw;
+				player->m_fRotationDest = moveYaw;
+				player->SetHeading(moveYaw);
 			}else if(aiming || firing){
 				player->m_fRotationCur = lookYaw;
 				player->m_fRotationDest = lookYaw;
 				player->SetHeading(lookYaw);
 			}
 			player->bIsDucking = crouchToggled;
+			if(aiming || firing){
+				player->SetAimFlag(lookYaw);
+				player->m_fLookDirection = lookYaw;
+			}
 		}else if(allowControls && inVehDriver && player->m_pMyVehicle != nil){
-			// Feed standard driving controls into CPad::GetPad(0) via Desktop::UpdateGameInput()!
-			// Also sync lookYaw gently to vehicle heading unless player is looking around.
 			if(!lookActive){
 				const CVector vf = player->m_pMyVehicle->GetForward();
-				lookYaw = std::atan2(-vf.x, vf.y);
+				const float targetYaw = std::atan2(-vf.x, vf.y);
+				float diff = flat_math::WrapAngle(targetYaw - lookYaw);
+				lookYaw = flat_math::WrapAngle(lookYaw + diff * std::clamp(static_cast<float>(dt) * 4.5f, 0.0f, 1.0f));
 			}
 		}
 
-		// Weapon firing (simulated VR trigger -> real weapon hit + network WeaponFireEvent).
+		// Weapon firing along exact 3D camera pitch/yaw aim ray.
 		const eWeaponType activeWep = player->GetWeapon()->m_eWeaponType;
 		if(firing && !player->DyingOrDead() && activeWep > WEAPONTYPE_UNARMED){
 			const uint32_t cooldownMs =
@@ -471,7 +571,7 @@ struct FlatClientState {
 				ComputeFlatAimRay({ pPos.x, pPos.y, pPos.z + eyeZ }, lookYaw, lookPitch, origin, dir);
 				const int fireHand = (handMode == FlatHandMode::LeftHand) ? 0 : 1;
 				CVector fireStart(origin.x, origin.y, origin.z);
-				CVector fireEnd(origin.x + dir.x * 90.0f, origin.y + dir.y * 90.0f, origin.z + dir.z * 90.0f);
+				CVector fireTarget(origin.x + dir.x * 95.0f, origin.y + dir.y * 95.0f, origin.z + dir.z * 95.0f);
 				player->GetWeapon()->Fire(player, &fireStart);
 				NetGameSession::OnLocalWeaponFired(
 					fireHand, static_cast<int>(activeWep),
@@ -483,12 +583,11 @@ struct FlatClientState {
 						origin.x, origin.y, origin.z,
 						dir.x, dir.y, dir.z);
 				}
-				(void)fireEnd;
+				(void)fireTarget;
 			}
 		}
 
-		// Publish simulated 6DoF VR rig pose to NetGameSession so remote VR players & Studio see
-		// our head look, aiming hands, left/right/dual-wield, steering wheel grip, and drive-by!
+		// Publish simulated 6DoF VR rig pose so VR teammates see our aim/hands/weapons accurately.
 		const auto uiSnap = NetGameSession::GetUiSnapshot();
 		FlatVrInputState rigIn{};
 		rigIn.bodyYawRad = player->m_fRotationCur;
@@ -503,19 +602,70 @@ struct FlatClientState {
 		rigIn.handMode = handMode;
 		const FlatSimulatedRigPose simRig = BuildFlatSimulatedRigPose(rigIn);
 		NetGameSession::SetLocalSimulatedRigPose(&simRig);
-		(void)dt;
 	}
 
 	void DrawUi()
 	{
-		if(!showHud)
-			return;
 		const auto snap = NetGameSession::GetUiSnapshot();
 		CPlayerPed *player = FindPlayerPed();
+		const ImGuiIO &io = ImGui::GetIO();
+		ImDrawList *ovl = ImGui::GetOverlayDrawList();
+
+		// 3D Floating Entity-Owner & Player Labels when in Spectator mode (or enabled in panel).
+		if((spectatorMode || showEntityLabels) && snap.connected){
+			std::vector<NetGameSession::InspectorLabelTarget> labels;
+			NetGameSession::GetInspectorTargets(labels);
+			Desktop::Picture pic = Desktop::CurrentPicture();
+			if(pic.width <= 0 || pic.height <= 0){
+				pic.x = 0.0f; pic.y = 0.0f;
+				pic.width = io.DisplaySize.x; pic.height = io.DisplaySize.y;
+			}
+			for(const auto &t : labels){
+				ImVec2 scr{};
+				if(!ProjectWorldToScreen(activeCam, t.worldPos, pic, scr))
+					continue;
+				ImU32 fg = IM_COL32(235, 245, 255, 240);
+				if(t.kind == 0) fg = t.localOwned ? IM_COL32(95, 255, 130, 255) : IM_COL32(130, 255, 170, 255);
+				else if(t.kind == 1) fg = t.localOwned ? IM_COL32(90, 235, 255, 255) : IM_COL32(170, 225, 255, 235);
+				else if(t.kind == 3) fg = IM_COL32(115, 165, 255, 255);
+				else fg = IM_COL32(255, 205, 105, 225);
+
+				const ImVec2 ts = ImGui::CalcTextSize(t.label.c_str());
+				const ImVec2 pMin(scr.x - ts.x * 0.5f - 4.0f, scr.y - ts.y - 4.0f);
+				const ImVec2 pMax(scr.x + ts.x * 0.5f + 4.0f, scr.y + 2.0f);
+				ovl->AddRectFilled(pMin, pMax, IM_COL32(10, 14, 22, 185), 3.0f);
+				ovl->AddText(ImVec2(pMin.x + 4.0f, pMin.y + 2.0f), fg, t.label.c_str());
+			}
+		}
+
+		// Top spectator banner when F2 Free-Fly Spectator is active.
+		if(spectatorMode){
+			const char *banner = "FREE-FLY SPECTATOR & ENTITY INSPECTOR (F2 to return to player | WASD+QE fly | Shift fast | RMB/Tab look)";
+			const ImVec2 ts = ImGui::CalcTextSize(banner);
+			const float cx = io.DisplaySize.x * 0.5f;
+			ovl->AddRectFilled(ImVec2(cx - ts.x * 0.5f - 10.0f, 8.0f), ImVec2(cx + ts.x * 0.5f + 10.0f, 30.0f),
+				IM_COL32(14, 28, 48, 220), 4.0f);
+			ovl->AddText(ImVec2(cx - ts.x * 0.5f, 12.0f), IM_COL32(120, 220, 255, 255), banner);
+		}else{
+			// Crisp center aim crosshair when aiming or captured.
+			const auto &in = Desktop::Input();
+			const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
+			if(firstPersonView || aiming || mouseCaptured){
+				const ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
+				const ImU32 col = aiming ? IM_COL32(255, 235, 95, 235) : IM_COL32(255, 255, 255, 190);
+				ovl->AddLine(ImVec2(c.x - 8, c.y), ImVec2(c.x - 2, c.y), col, 1.5f);
+				ovl->AddLine(ImVec2(c.x + 2, c.y), ImVec2(c.x + 8, c.y), col, 1.5f);
+				ovl->AddLine(ImVec2(c.x, c.y - 8), ImVec2(c.x, c.y - 2), col, 1.5f);
+				ovl->AddLine(ImVec2(c.x, c.y + 2), ImVec2(c.x, c.y + 8), col, 1.5f);
+			}
+		}
+
+		if(!showConnectPanel)
+			return;
 
 		ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(390, 420), ImGuiCond_FirstUseEver);
-		if(ImGui::Begin("LCVR Flatscreen Test Client (Non-VR)", &showHud)){
+		ImGui::SetNextWindowSize(ImVec2(375, 430), ImGuiCond_FirstUseEver);
+		if(ImGui::Begin("LCVR Flatscreen Client (F1 Hide | F2 Spectator)", &showConnectPanel)){
 			ImGui::Text("Status: %s | Frame: %.2f ms", snap.statusText.c_str(), lastFrameMs);
 			if(snap.connected){
 				ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.45f, 1.0f),
@@ -569,9 +719,12 @@ struct FlatClientState {
 			}
 
 			ImGui::Separator();
-			ImGui::Text("Simulated 6DoF VR Rig & Controls:");
-			ImGui::Checkbox("First-Person Simulated VR View (V)", &firstPersonView);
-			ImGui::Text("Hand Mode (H): %s | Mouse Capture (Tab): %s",
+			ImGui::Checkbox("Stock GTA III HUD & Radar", &showGameHud);
+			ImGui::Checkbox("First-Person View (V) [Off = Stock 3rd-Person]", &firstPersonView);
+			if(ImGui::Checkbox("Free-Fly Spectator & Inspector (F2)", &spectatorMode) && spectatorMode)
+				SyncSpectatorToPlayer();
+			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
+			ImGui::Text("VR Sim Hand (H): %s | Mouse (Tab): %s",
 				FlatHandModeName(handMode), mouseCaptured ? "CAPTURED" : "FREE");
 			if(player != nil){
 				const CVector p = player->GetPosition();
@@ -579,7 +732,7 @@ struct FlatClientState {
 				ImGui::Text("Pos: (%.1f, %.1f, %.1f) | HP: %.0f | Stars: %d | Seat: %u",
 					p.x, p.y, p.z, player->m_fHealth, stars, unsigned(snap.localVehicleSeat));
 			}
-			ImGui::TextWrapped("WASD move, Shift sprint, C crouch, RMB aim/laser, LMB fire, 1-9 weapons, F driver car, G passenger seat, H hand mode, V 1st/3rd cam, F5-F10 wanted stars.");
+			ImGui::TextWrapped("Controls: WASD move, Shift sprint, C crouch, RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, V 3rd/1st cam, F1 panel, F2 spectator, F5-F10 stars.");
 
 			if(!snap.scoreboard.empty()){
 				ImGui::Separator();
@@ -592,16 +745,6 @@ struct FlatClientState {
 			}
 		}
 		ImGui::End();
-
-		// Minimal center crosshair when in First-Person Simulated VR mode.
-		if(firstPersonView){
-			const ImGuiIO &io = ImGui::GetIO();
-			ImDrawList *dl = ImGui::GetOverlayDrawList();
-			const ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
-			const ImU32 col = IM_COL32(255, 255, 255, 190);
-			dl->AddLine(ImVec2(c.x - 8, c.y), ImVec2(c.x + 8, c.y), col, 1.5f);
-			dl->AddLine(ImVec2(c.x, c.y - 8), ImVec2(c.x, c.y + 8), col, 1.5f);
-		}
 	}
 };
 
@@ -621,6 +764,7 @@ int Run(const StartupOptions &opts)
 	st.port = static_cast<int>(opts.connectPort);
 	std::snprintf(st.playerNameBuf, sizeof(st.playerNameBuf), "%s", opts.playerName.c_str());
 	st.firstPersonView = opts.startFirstPerson;
+	st.spectatorMode = opts.startSpectator;
 	st.startTime = Clock::now();
 	gFlatClient = &st;
 
@@ -638,8 +782,10 @@ int Run(const StartupOptions &opts)
 	bool gameInitialized = false;
 
 	try {
+		androidgame::SetNonVrFlatscreenMode(true);
+
 		auto &o = Desktop::Settings();
-		o.panel = true;
+		o.panel = false; // We manage F1 ourselves so stock Desktop panel never obscures HUD
 		o.statistics = false;
 		o.capture = false;
 		o.fitSource = true;
@@ -650,7 +796,7 @@ int Run(const StartupOptions &opts)
 		SDL_Window *win = static_cast<SDL_Window *>(Desktop::WindowHandle());
 		SDL_SetWindowResizable(win, true);
 		SDL_SetWindowSize(win, renderSettings.windowWidth, renderSettings.windowHeight);
-		const std::string title = "Liberty City VR — Flatscreen Test Client (" + opts.playerName + ")";
+		const std::string title = "Liberty City VR — Flatscreen Client (" + opts.playerName + ")";
 		SDL_SetWindowTitle(win, title.c_str());
 
 		gpu.Open(renderSettings);
@@ -695,6 +841,7 @@ int Run(const StartupOptions &opts)
 			CTheScripts::Process();
 		if(CPlayerPed *p = FindPlayerPed()){
 			st.lookYaw = p->m_fRotationCur;
+			st.SyncSpectatorToPlayer();
 		}
 
 		NetGameSession::SetLocalPlayerName(opts.playerName);
@@ -727,17 +874,20 @@ int Run(const StartupOptions &opts)
 			prevClock = frameStart;
 
 			Desktop::Pump();
-			st.showHud = Desktop::Settings().panel;
 			Desktop::BeginUi();
 
 			// Top-of-frame hard SP <-> MP world reload (exact same boundary as VR android.cpp).
 			if(NetGameSession::HasPendingWorldTransition()){
 				st.starterWeaponsGiven = false;
 				NetGameSession::ExecutePendingWorldTransition();
-				if(CPlayerPed *p = FindPlayerPed())
+				if(CPlayerPed *p = FindPlayerPed()){
 					st.lookYaw = p->m_fRotationCur;
+					if(st.spectatorMode) st.SyncSpectatorToPlayer();
+				}
 			}
 
+			// Suppress stock pause/settings menu so flatscreen test client never pauses MP!
+			FrontEndMenuManager.m_bMenuActive = false;
 			CTimer::m_UserPause = false;
 			CTimer::m_CodePause = false;
 			CTimer::Update();
@@ -746,8 +896,11 @@ int Run(const StartupOptions &opts)
 			Desktop::UpdateGameInput();
 			st.ApplyCameraAndControls(dt, st.ElapsedMs());
 
-			// Step full native re3 simulation + VrScripting::OnGameTick() -> NetGameSession::Tick() + DMAudio!
+			// Step full native re3 simulation + VrScripting::OnGameTick() -> NetGameSession::Tick()!
 			CGame::Process();
+
+			// Pump real GTA III audio every frame (engines, sirens, gunfire, speech, radio)!
+			DMAudio.Service();
 
 			if(NetGameSession::IsLocalPlayerPassenger()){
 				NetGameSession::SyncLocalPassengerSeatPose(true);
@@ -759,13 +912,30 @@ int Run(const StartupOptions &opts)
 				maxSyncedEntities = std::max(maxSyncedEntities, snap.syncedEntityCount);
 			}
 
-			// Compute monoscopic render camera (First-Person Simulated VR POV or 3rd-Person Chase).
+			// Compute monoscopic render camera (F2 Free-Fly Spectator, Stock 3rd-Person, or 1st-Person).
 			CPlayerPed *player = FindPlayerPed();
 			bool prevPlayerVis = true;
-			if(player != nil){
+			bool hidPlayer = false;
+			st.activeCam.width = renderSettings.width;
+			st.activeCam.height = renderSettings.height;
+
+			if(st.spectatorMode){
+				const Vec3 fwdV = flat_math::ForwardFromYawPitch(st.spectatorYaw, st.spectatorPitch);
+				const CVector forward(fwdV.x, fwdV.y, fwdV.z);
+				CVector right = CrossProduct(forward, CVector(0.0f, 0.0f, 1.0f));
+				if(right.MagnitudeSqr() > 1e-6f) right.Normalise();
+				else right = CVector(1.0f, 0.0f, 0.0f);
+				CVector up = CrossProduct(right, forward);
+				up.Normalise();
+				st.activeCam.pos = st.spectatorPos;
+				st.activeCam.right = right;
+				st.activeCam.forward = forward;
+				st.activeCam.up = up;
+				st.activeCam.fovDeg = 78.0f;
+			}else if(player != nil){
 				const CVector pPos = player->GetPosition();
 				const bool seated = player->bInVehicle || NetGameSession::IsLocalPlayerPassenger();
-				const float eyeZ = seated ? 0.50f : (st.crouchToggled ? 0.27f : 0.62f);
+				const float eyeZ = seated ? 0.55f : (st.crouchToggled ? 0.27f : 0.65f);
 				const Vec3 fwdV = flat_math::ForwardFromYawPitch(st.lookYaw, st.lookPitch);
 				const CVector forward(fwdV.x, fwdV.y, fwdV.z);
 				CVector right = CrossProduct(forward, CVector(0.0f, 0.0f, 1.0f));
@@ -774,33 +944,80 @@ int Run(const StartupOptions &opts)
 				CVector up = CrossProduct(right, forward);
 				up.Normalise();
 
-				CVector camPos = pPos + CVector(0.0f, 0.0f, eyeZ);
+				const auto &in = Desktop::Input();
+				const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
+				const CVector pivot = pPos + CVector(0.0f, 0.0f, eyeZ);
+				CVector camPos = pivot;
 				if(st.firstPersonView){
 					prevPlayerVis = player->bIsVisible;
 					player->bIsVisible = false;
+					hidPlayer = true;
+					st.activeCam.fovDeg = aiming ? 64.0f : 80.0f;
 				}else{
-					camPos = camPos - forward * (seated ? 5.8f : 3.6f) + CVector(0.0f, 0.0f, seated ? 1.8f : 0.8f);
+					const float dist = seated ? 5.8f : (aiming ? 2.15f : 3.75f);
+					const float shoulderRight = seated ? 0.0f : (aiming ? 0.48f : 0.18f);
+					const float liftZ = seated ? 1.55f : (aiming ? 0.22f : 0.55f);
+					CVector desired = pivot - forward * dist + right * shoulderRight + CVector(0.0f, 0.0f, liftZ);
+					// Pull camera forward if a building/wall sits between Claude and desired camera position.
+					CColPoint colPt{};
+					CEntity *hitEnt = nil;
+					if(CWorld::ProcessLineOfSight(pivot, desired, colPt, hitEnt, true, false, false, true, false, false, true)){
+						const CVector d = colPt.point - pivot;
+						const float len = d.Magnitude();
+						if(len > 0.35f)
+							desired = pivot + d * ((len - 0.25f) / len);
+					}
+					camPos = desired;
+					st.activeCam.fovDeg = aiming ? 58.0f : 70.0f;
 				}
-
-				ApplyMonoscopicCameraPose(
-					camPos, right, forward, up,
-					st.firstPersonView ? 82.0f : 70.0f,
-					renderSettings.width, renderSettings.height,
-					0.12f, 1500.0f);
+				st.activeCam.pos = camPos;
+				st.activeCam.right = right;
+				st.activeCam.forward = forward;
+				st.activeCam.up = up;
 			}
 
+			ApplyMonoscopicCameraPose(st.activeCam, 0.12f, 1500.0f);
+
 			RenderDebug::Check(rw::vulkan::beginFrame(target.image, target.layerView[0]), "Begin flat client frame");
-			DoRWStuffStartOfFrame_Horizon(CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue(),
+			VrWorldLod::BeginFrame(androidgame::VrWorldLodMode());
+			rw::vulkan::uploadFinishedMips();
+			SetLightsWithTimeOfDayColour(Scene.world);
+			CRenderer::ConstructRenderList();
+			CHeli::SpecialHeliPreRender();
+			CRenderer::PreRender();
+			DoRWStuffStartOfFrame_Horizon(
+				CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue(),
 				CTimeCycle::GetSkyBottomRed(), CTimeCycle::GetSkyBottomGreen(), CTimeCycle::GetSkyBottomBlue(), 255);
 			DefinedState();
-			CRenderer::ConstructRenderList();
-			CRenderer::PreRender();
 			RenderScene();
 			RenderEffects();
+
+			// Render authentic stock GTA III 2D HUD & Radar (health, armour, money, clock, wanted stars,
+			// equipped weapon/ammo, and bottom-left minimap with blips) directly onto the flatscreen frame!
+			if(st.showGameHud && !st.spectatorMode){
+				RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+				RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+				RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+				RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+				rw::vulkan::setImmediate2DFullscreen(true, float(RsGlobal.width), float(RsGlobal.height));
+				rw::vulkan::setIm2DSafeAreaScale(1.0f);
+				CHud::Draw();
+				CHud::DrawAfterFade();
+				CFont::DrawFonts();
+				rw::vulkan::setImmediate2DFullscreen(false, 0.0f, 0.0f);
+			}
+
 			RwCameraEndUpdate(Scene.camera);
+			RendererSettings::ApplyFrame(false);
+			rw::vulkan::setFogParams(
+				androidgame::VrDistanceFogEnabled() ? CTimeCycle::GetFogStart() : 0.0f,
+				androidgame::VrDistanceFogEnabled() ? 1500.0f : 0.0f);
 			rw::vulkan::endFrame();
 
-			if(player != nil && st.firstPersonView){
+			if(player != nil && hidPlayer){
 				player->bIsVisible = prevPlayerVis;
 			}
 
@@ -822,6 +1039,7 @@ int Run(const StartupOptions &opts)
 
 		NetGameSession::SetLocalSimulatedRigPose(nullptr);
 		NetGameSession::Shutdown();
+		androidgame::SetNonVrFlatscreenMode(false);
 		Desktop::SetToolUi(nullptr);
 		if(gameInitialized){
 			CGame::ShutDown();
@@ -839,6 +1057,7 @@ int Run(const StartupOptions &opts)
 	}catch(...){
 		NetGameSession::SetLocalSimulatedRigPose(nullptr);
 		NetGameSession::Shutdown();
+		androidgame::SetNonVrFlatscreenMode(false);
 		Desktop::SetToolUi(nullptr);
 		if(gameInitialized){
 			CGame::ShutDown();

@@ -991,6 +991,24 @@ androidgame::VrHasPendingPdaGameTransition(void)
 	       NetGameSession::HasPendingWorldTransition();
 }
 
+bool gNonVrFlatscreenMode = false;
+
+void
+androidgame::SetNonVrFlatscreenMode(bool enabled)
+{
+	gNonVrFlatscreenMode = enabled;
+	if(enabled){
+		rw::vulkan::setFirstPersonAnchor(nil, 0.0f, 0, 0);
+		rw::vulkan::clearFirstPersonEyePoses();
+	}
+}
+
+bool
+androidgame::IsNonVrFlatscreenMode(void)
+{
+	return gNonVrFlatscreenMode;
+}
+
 bool
 androidgame::VrShouldUseTheaterMode(void)
 {
@@ -1122,6 +1140,11 @@ UpdateQuestVehicleSeatRecenter(CPlayerPed *player, CVehicle *activeVeh, int acti
 void
 VrUpdateFirstPersonAnchor(bool postPhysics)
 {
+	if(androidgame::IsNonVrFlatscreenMode()){
+		rw::vulkan::setFirstPersonAnchor(nil, 0.0f, 0, 0);
+		rw::vulkan::clearFirstPersonEyePoses();
+		return;
+	}
 	// Cleared here rather than where it is set: every ped tests this
 	// pointer in PreRender, and a scene that ends without clearing it
 	// leaves whoever lands on that address walking around headless.

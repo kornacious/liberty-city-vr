@@ -1080,6 +1080,8 @@ void *
 BeginVrWristPanel(int panel, float centreX, float centreY, float width,
                   float height, int hand)
 {
+	if(IsNonVrFlatscreenMode())
+		return nil;
 	if(panel < 0 || panel >= rw::vulkan::WRIST_PANEL_COUNT)
 		return nil;
 	gWristPanelCentre[panel][0] = centreX;

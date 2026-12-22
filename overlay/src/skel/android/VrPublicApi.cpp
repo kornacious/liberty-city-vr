@@ -452,6 +452,7 @@ VrDistanceFogEnabled(void)
 bool
 VrHudWeaponPanelEnabled(void)
 {
+	if(IsNonVrFlatscreenMode()) return true;
 	LoadVrSettings();
 	return gHudWeaponPanel;
 }
@@ -459,6 +460,7 @@ VrHudWeaponPanelEnabled(void)
 bool
 VrHudClockEnabled(void)
 {
+	if(IsNonVrFlatscreenMode()) return true;
 	LoadVrSettings();
 	return gHudClock;
 }
@@ -473,6 +475,7 @@ VrHudNotificationEnabled(HudNotification notification)
 bool
 VrGameplayHudEnabled(void)
 {
+	if(IsNonVrFlatscreenMode()) return true;
 	LoadVrSettings();
 	return gGameplayHudEnabled;
 }

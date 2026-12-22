@@ -15,9 +15,10 @@ struct StartupOptions {
 	std::string playerName = "FlatTester1";
 	std::string userDir;
 	bool autoConnect = false;
-	bool startFirstPerson = true;
-	unsigned frameLimit = 0; // 0 = interactive until window closed
-	double minSeconds = 0.0; // Minimum wall-clock seconds before frameLimit exits
+	bool startFirstPerson = false; // Stock 3rd-person GTA III camera by default
+	bool startSpectator = false;   // Start directly in F2 Free-Fly Spectator & Entity Inspector
+	unsigned frameLimit = 0;       // 0 = interactive until window closed
+	double minSeconds = 0.0;       // Minimum wall-clock seconds before frameLimit exits
 };
 
 int Run(const StartupOptions &opts);
