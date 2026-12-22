@@ -19,7 +19,7 @@ constexpr size_t kMaxPedAnimLayers = 3u;
 constexpr size_t kPedAnimLayerWireBytes = 5u;
 
 constexpr size_t kCalibratedWeaponPoseWireBytes = 11u;
-constexpr size_t kVrRigSnapshotWireBytes = 71;
+constexpr size_t kVrRigSnapshotWireBytes = 78;
 constexpr size_t kVehicleSnapshotWireBytes = 40;
 constexpr size_t kAmbientPedSnapshotMinWireBytes = 29;
 constexpr size_t kAmbientPedSnapshotMaxWireBytes =
@@ -363,6 +363,23 @@ struct NetVrRigSnapshot {
 	NetPedAnimLayer bodyAnim{};       // Live GTA III primary/body anim layer (exact directional fall/enter/exit/death/jump)
 	NetCalibratedWeaponPose heldWeaponPose{}; // Direct calibrated 6DoF held weapon transform (root-relative)
 
+	// V3 foot-slide-free locomotion blend weights (WALK, RUN, RUNFAST, IDLE, STARTWALK) [0..255]
+	// + normalized stride phase [0..255] + wanted/invulnerability flags byte.
+	std::array<uint8_t, 5> locoWeight{ 0u, 0u, 0u, 255u, 0u };
+	uint8_t locoPhase = 0u;
+	uint8_t wantedAndFlags = 0u; // bits 0..2: stars (0..6), bit 3: borrowed, bit 4: invulnerable
+
+	uint8_t WantedStars() const { return std::min<uint8_t>(static_cast<uint8_t>(wantedAndFlags & 0x07u), 6u); }
+	bool WantedBorrowed() const { return (wantedAndFlags & (1u << 3u)) != 0u; }
+	bool Invulnerable() const { return (wantedAndFlags & (1u << 4u)) != 0u; }
+	void SetWantedAndFlags(uint8_t stars, bool borrowed, bool invulnerable)
+	{
+		wantedAndFlags = static_cast<uint8_t>(
+			(std::min<uint8_t>(stars, 6u) & 0x07u) |
+			(borrowed ? (1u << 3u) : 0u) |
+			(invulnerable ? (1u << 4u) : 0u));
+	}
+
 	// Returns world-space head center (incorporating crouch and clamped roomscale offset)
 	// for VR-aligned lag-compensated head hitbox checks.
 	Vec3 WorldHeadCenter() const
@@ -430,6 +447,10 @@ struct NetVrRigSnapshot {
 		w.WriteU8(weaponAimMode);
 		bodyAnim.Encode(w);
 		heldWeaponPose.Encode(w);
+		for(uint8_t lw : locoWeight)
+			w.WriteU8(lw);
+		w.WriteU8(locoPhase);
+		w.WriteU8(wantedAndFlags);
 
 		(void)start;
 	}
@@ -506,7 +527,10 @@ struct NetVrRigSnapshot {
 		int8_t steerQ = 0, throttleQ = 0;
 		if(!r.ReadU16(vehicleNetId) || !r.ReadU8(seatFlags) ||
 		   !r.ReadI8(steerQ) || !r.ReadI8(throttleQ) || !r.ReadU8(weaponAimMode) ||
-		   !bodyAnim.Decode(r) || !heldWeaponPose.Decode(r))
+		   !bodyAnim.Decode(r) || !heldWeaponPose.Decode(r) ||
+		   !r.ReadU8(locoWeight[0]) || !r.ReadU8(locoWeight[1]) || !r.ReadU8(locoWeight[2]) ||
+		   !r.ReadU8(locoWeight[3]) || !r.ReadU8(locoWeight[4]) ||
+		   !r.ReadU8(locoPhase) || !r.ReadU8(wantedAndFlags))
 			return false;
 
 		vehicleSeat = static_cast<uint8_t>(seatFlags & 0x07u);
@@ -982,6 +1006,20 @@ public:
 		out.vehicleSteerOrLean = a.snap.vehicleSteerOrLean + (b.snap.vehicleSteerOrLean - a.snap.vehicleSteerOrLean) * t;
 		out.vehicleThrottleBrake = a.snap.vehicleThrottleBrake + (b.snap.vehicleThrottleBrake - a.snap.vehicleThrottleBrake) * t;
 		out.bodyAnim = InterpolateSingleAnimLayer(a.snap.bodyAnim, b.snap.bodyAnim, t);
+		for(size_t li = 0; li < 5u; ++li){
+			const float w = static_cast<float>(a.snap.locoWeight[li]) +
+			                (static_cast<float>(b.snap.locoWeight[li]) - static_cast<float>(a.snap.locoWeight[li])) * t;
+			out.locoWeight[li] = static_cast<uint8_t>(std::clamp<long>(std::lround(w), 0l, 255l));
+		}
+		{
+			float pDiff = static_cast<float>(b.snap.locoPhase) - static_cast<float>(a.snap.locoPhase);
+			if(pDiff < -128.0f) pDiff += 256.0f;
+			else if(pDiff > 128.0f) pDiff -= 256.0f;
+			float ph = std::fmod(static_cast<float>(a.snap.locoPhase) + pDiff * t, 256.0f);
+			if(ph < 0.0f) ph += 256.0f;
+			out.locoPhase = static_cast<uint8_t>(std::clamp<long>(std::lround(ph), 0l, 255l));
+		}
+		out.wantedAndFlags = b.snap.wantedAndFlags;
 		if(a.snap.heldWeaponPose.valid && b.snap.heldWeaponPose.valid &&
 		   a.snap.heldWeaponPose.weaponType == b.snap.heldWeaponPose.weaponType &&
 		   a.snap.heldWeaponPose.handIndex == b.snap.heldWeaponPose.handIndex){

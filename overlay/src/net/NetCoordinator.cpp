@@ -396,11 +396,56 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 	if(ev.type == TransportEvent::Type::Disconnected){
 		auto it = peers_.find(ev.peer);
 		if(it != peers_.end()){
+			uint8_t leavingId = kInvalidPlayerId;
 			if(it->second && it->second->playerId != kInvalidPlayerId){
-				playerGrid_.Remove(it->second->playerId);
-				playerToPeer_.erase(it->second->playerId);
+				leavingId = it->second->playerId;
+				playerGrid_.Remove(leavingId);
+				playerToPeer_.erase(leavingId);
 			}
 			peers_.erase(it);
+
+			if(leavingId != kInvalidPlayerId){
+				// Release seats/custody and seamlessly adopt or despawn entities owned by the leaver.
+				std::vector<uint16_t> ownedByLeaver;
+				std::vector<uint16_t> vehiclesWithLeaver;
+				for(const auto &kv : ownership_.Entities()){
+					const ManagedNetEntity &ent = kv.second;
+					if(ent.ownerPlayerId == leavingId)
+						ownedByLeaver.push_back(kv.first);
+					if(ent.kind == NetEntityKind::Vehicle){
+						bool touched = (ent.custodianPlayerId == leavingId);
+						for(uint8_t occ : ent.seatOccupants){
+							if(occ == leavingId) touched = true;
+						}
+						if(touched)
+							vehiclesWithLeaver.push_back(kv.first);
+					}
+				}
+				for(uint16_t vid : vehiclesWithLeaver){
+					uint8_t releasedSeat = 7;
+					if(ownership_.ReleaseVehicleSeat(vid, leavingId, &releasedSeat)){
+						const ManagedNetEntity *vent = ownership_.Find(vid);
+						ByteWriter res(16);
+						res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+						res.WriteU16(vid);
+						res.WriteU8(leavingId);
+						res.WriteU8(1u);
+						res.WriteU8(7u);
+						res.WriteU8(kInvalidPlayerId);
+						res.WriteU16(vent ? vent->leaseEpoch : 0u);
+						BroadcastEncrypted(Channel::Control, res.Buffer());
+					}
+					if(const ManagedNetEntity *vent = ownership_.Find(vid);
+					   vent != nullptr && vent->custodianPlayerId == leavingId){
+						ownership_.ClearVehicleCustodian(vid);
+						BroadcastVehicleCustody(vid, kInvalidPlayerId, vent->leaseEpoch);
+					}
+				}
+				for(uint16_t eid : ownedByLeaver){
+					HandleAmbientReleaseOrAdopt(eid, leavingId);
+				}
+				BroadcastScoreboard();
+			}
 		}
 		return;
 	}
@@ -959,10 +1004,29 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			}
 		}
 
+		const bool wasAmbientCar = [&]() {
+			const ManagedNetEntity *cur = ownership_.Find(vehicleId);
+			return cur != nullptr && cur->kind == NetEntityKind::Vehicle && !cur->isSessionVehicle;
+		}();
+
 		const bool allowCarjackFriendlyFire = !IsTeamGameMode(cfg_.manifest.mode);
 		const SeatClaimOutcome outcome = ownership_.TryClaimVehicleSeat(
 			vehicleId, requestedSeat, peer.playerId, peer.teamId,
 			occupantTeamId, allowCarjackFriendlyFire, tickCounter_);
+
+		if(outcome.granted && outcome.assignedSeat == 0){
+			ownership_.ClearVehicleCustodian(vehicleId);
+			if(wasAmbientCar){
+				uint16_t promoEpoch = outcome.newLeaseEpoch;
+				ownership_.PromoteAmbientCarToSession(vehicleId, peer.playerId, &promoEpoch);
+				ByteWriter pm(12);
+				pm.WriteU8(static_cast<uint8_t>(PacketType::CarPromoted));
+				pm.WriteU16(vehicleId);
+				pm.WriteU8(peer.playerId);
+				pm.WriteU16(promoEpoch);
+				BroadcastEncrypted(Channel::Control, pm.Buffer());
+			}
+		}
 
 		ByteWriter res(16);
 		res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
@@ -979,7 +1043,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		uint16_t vehicleId = kInvalidEntityId;
 		if(!r.ReadU16(vehicleId))
 			return;
-		if(ownership_.ReleaseVehicleSeat(vehicleId, peer.playerId)){
+		uint8_t releasedSeat = 7;
+		if(ownership_.ReleaseVehicleSeat(vehicleId, peer.playerId, &releasedSeat)){
 			const ManagedNetEntity *ent = ownership_.Find(vehicleId);
 			ByteWriter res(16);
 			res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
@@ -990,6 +1055,13 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			res.WriteU8(kInvalidPlayerId);
 			res.WriteU16(ent ? ent->leaseEpoch : 0u);
 			BroadcastEncrypted(Channel::Control, res.Buffer());
+
+			// Grant short-lived custodian ownership to the exiting driver until the car comes to rest.
+			if(releasedSeat == 0 && ent != nullptr && !ent->destroyed){
+				ownership_.SetVehicleCustodian(vehicleId, peer.playerId);
+				const ManagedNetEntity *updated = ownership_.Find(vehicleId);
+				BroadcastVehicleCustody(vehicleId, peer.playerId, updated ? updated->leaseEpoch : 1u);
+			}
 		}
 		break;
 	}
@@ -1287,6 +1359,191 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		}
 		break;
 	}
+	case PacketType::EntityTempClaim: {
+		uint32_t tempId = 0;
+		uint8_t kindRaw = 0, pedType = 0, c1 = 0xFFu, c2 = 0xFFu;
+		uint16_t modelId = 0;
+		int8_t e0 = -2, e1 = -2;
+		Vec3 pos{};
+		if(!r.ReadU32(tempId) || !r.ReadU8(kindRaw) || !r.ReadU16(modelId) || !r.ReadU8(pedType) ||
+		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z) ||
+		   !r.ReadU8(c1) || !r.ReadU8(c2) || !r.ReadI8(e0) || !r.ReadI8(e1))
+			return;
+		if(kindRaw > static_cast<uint8_t>(NetEntityKind::ThrownWeapon))
+			return;
+		const uint16_t assignedId = ownership_.SpawnEntity(
+			static_cast<NetEntityKind>(kindRaw), modelId, peer.playerId, pos, OwnershipTier::CruiseOwned);
+		ownership_.SetEntityVisualAppearance(assignedId, c1, c2, e0, e1);
+		if(ManagedNetEntity *ent = ownership_.FindMutable(assignedId)){
+			ent->pedType = pedType;
+			ent->isSessionVehicle = false;
+			ByteWriter assign(12);
+			assign.WriteU8(static_cast<uint8_t>(PacketType::EntityAssignNetId));
+			assign.WriteU32(tempId);
+			assign.WriteU16(assignedId);
+			assign.WriteU16(ent->leaseEpoch);
+			SendEncrypted(peer, Channel::Control, assign.Buffer());
+			peer.knownEntities.insert(assignedId);
+
+			for(auto &kv : peers_){
+				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+					continue;
+				if(kv.second->playerId == peer.playerId)
+					continue;
+				SendEntitySpawnToPeer(*kv.second, *ent);
+			}
+		}
+		break;
+	}
+	case PacketType::EntityReleaseRequest: {
+		uint16_t entityId = kInvalidEntityId;
+		if(!r.ReadU16(entityId))
+			return;
+		const ManagedNetEntity *ent = ownership_.Find(entityId);
+		if(ent == nullptr || ent->ownerPlayerId != peer.playerId)
+			return;
+		HandleAmbientReleaseOrAdopt(entityId, peer.playerId);
+		break;
+	}
+	case PacketType::VehicleSettled: {
+		uint16_t vehicleId = kInvalidEntityId;
+		if(!r.ReadU16(vehicleId))
+			return;
+		const ManagedNetEntity *ent = ownership_.Find(vehicleId);
+		if(ent == nullptr || ent->kind != NetEntityKind::Vehicle)
+			return;
+		if(ent->custodianPlayerId != peer.playerId)
+			return;
+		ownership_.ClearVehicleCustodian(vehicleId);
+		BroadcastVehicleCustody(vehicleId, kInvalidPlayerId, ent->leaseEpoch);
+		break;
+	}
+	case PacketType::CopHandover: {
+		uint16_t copEntityId = kInvalidEntityId;
+		uint16_t cruiserEntityId = kInvalidEntityId;
+		uint8_t targetPlayerId = kInvalidPlayerId;
+		if(!r.ReadU16(copEntityId) || !r.ReadU16(cruiserEntityId) || !r.ReadU8(targetPlayerId))
+			return;
+		if(playerToPeer_.find(targetPlayerId) == playerToPeer_.end())
+			return;
+		if(const ManagedNetEntity *copEnt = ownership_.Find(copEntityId);
+		   copEnt != nullptr && copEnt->ownerPlayerId == peer.playerId){
+			uint16_t newEpoch = 1;
+			if(ownership_.TransferOwner(copEntityId, targetPlayerId, &newEpoch))
+				BroadcastEntityAdopt(copEntityId, targetPlayerId, newEpoch, true);
+		}
+		if(cruiserEntityId != kInvalidEntityId){
+			if(const ManagedNetEntity *carEnt = ownership_.Find(cruiserEntityId);
+			   carEnt != nullptr && carEnt->ownerPlayerId == peer.playerId &&
+			   carEnt->seatOccupants[0] == kInvalidPlayerId){
+				uint16_t newEpoch = 1;
+				if(ownership_.TransferOwner(cruiserEntityId, targetPlayerId, &newEpoch))
+					BroadcastEntityAdopt(cruiserEntityId, targetPlayerId, newEpoch, true);
+			}
+		}
+		break;
+	}
+	case PacketType::PedSpeechEvent: {
+		uint16_t entityId = kInvalidEntityId;
+		uint16_t soundId = 0;
+		if(!r.ReadU16(entityId) || !r.ReadU16(soundId))
+			return;
+		if(entityId != kInvalidEntityId){
+			const ManagedNetEntity *ent = ownership_.Find(entityId);
+			if(ent == nullptr || ent->ownerPlayerId != peer.playerId)
+				return;
+		}
+		ByteWriter out(12);
+		out.WriteU8(static_cast<uint8_t>(PacketType::PedSpeechEvent));
+		out.WriteU8(peer.playerId);
+		out.WriteU16(entityId);
+		out.WriteU16(soundId);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == peer.playerId)
+				continue;
+			SendEncrypted(*kv.second, Channel::AmbientVoice, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::ResprayEvent: {
+		uint16_t vehicleId = kInvalidEntityId;
+		uint8_t c1 = 0xFFu, c2 = 0xFFu;
+		if(!r.ReadU16(vehicleId) || !r.ReadU8(c1) || !r.ReadU8(c2))
+			return;
+		if(ManagedNetEntity *vent = ownership_.FindMutable(vehicleId)){
+			vent->colour1 = c1;
+			vent->colour2 = c2;
+			vent->health = 1000u;
+			vent->damagePanels = 0u;
+			vent->damageDoors = 0u;
+		}
+		ByteWriter out(12);
+		out.WriteU8(static_cast<uint8_t>(PacketType::ResprayEvent));
+		out.WriteU8(peer.playerId);
+		out.WriteU16(vehicleId);
+		out.WriteU8(c1);
+		out.WriteU8(c2);
+		BroadcastEncrypted(Channel::Events, out.Buffer());
+		break;
+	}
+	case PacketType::PickupTakenEvent: {
+		uint8_t kindRaw = 0;
+		Vec3 pos{};
+		if(!r.ReadU8(kindRaw) || !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
+			return;
+		ByteWriter out(20);
+		out.WriteU8(static_cast<uint8_t>(PacketType::PickupTakenEvent));
+		out.WriteU8(peer.playerId);
+		out.WriteU8(kindRaw);
+		out.WriteF32(pos.x);
+		out.WriteF32(pos.y);
+		out.WriteF32(pos.z);
+		BroadcastEncrypted(Channel::Events, out.Buffer());
+		break;
+	}
+	case PacketType::PlayerHealthSync: {
+		uint8_t hp = 100, arm = 0, flags = 0;
+		uint16_t deathAnim = 0xFFFFu;
+		if(!r.ReadU8(hp) || !r.ReadU8(arm) || !r.ReadU8(flags) || !r.ReadU16(deathAnim))
+			return;
+		peer.health = hp;
+		peer.alive = (flags & 1u) != 0u;
+		ByteWriter out(12);
+		out.WriteU8(static_cast<uint8_t>(PacketType::PlayerHealthSync));
+		out.WriteU8(peer.playerId);
+		out.WriteU8(hp);
+		out.WriteU8(arm);
+		out.WriteU8(flags);
+		out.WriteU16(deathAnim);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == peer.playerId)
+				continue;
+			SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::PoliceHeliUpdate: {
+		NetPoliceHeliState hs{};
+		if(!hs.Decode(r))
+			return;
+		if(hs.heliSlot < kMaxPoliceHeliSlots)
+			policeHeliStates_[hs.heliSlot] = hs;
+		ByteWriter out(64);
+		out.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliUpdate));
+		hs.Encode(out);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == peer.playerId)
+				continue;
+			SendEncrypted(*kv.second, ch, out.Buffer());
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -1334,6 +1591,14 @@ void NetCoordinator::SendEntitySpawnToPeer(PeerSession &peer, const ManagedNetEn
 	w.WriteU8(entity.colour2);
 	w.WriteI8(entity.extra0);
 	w.WriteI8(entity.extra1);
+	w.WriteU8(entity.pedType);
+	w.WriteU8(entity.custodianPlayerId);
+	const uint8_t metaFlags =
+		(entity.isSessionVehicle ? 1u : 0u) |
+		(entity.destroyed ? 2u : 0u);
+	w.WriteU8(metaFlags);
+	w.WriteU16(entity.health);
+	w.WriteU16(entity.deathAnimId);
 	SendEncrypted(peer, Channel::Control, w.Buffer());
 	peer.knownEntities.insert(entity.entityId);
 	peer.lastEntitySentMs.erase(entity.entityId);
@@ -1415,6 +1680,75 @@ void NetCoordinator::BroadcastEntityDespawn(uint16_t entityId)
 			continue;
 		SendEntityDespawnToPeer(*kv.second, entityId);
 	}
+}
+
+void NetCoordinator::BroadcastEntityAdopt(uint16_t entityId, uint8_t newOwnerPlayerId,
+                                          uint16_t newLeaseEpoch, bool pursuitHandover)
+{
+	ByteWriter w(12);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntityAdopt));
+	w.WriteU16(entityId);
+	w.WriteU8(newOwnerPlayerId);
+	w.WriteU16(newLeaseEpoch);
+	w.WriteU8(pursuitHandover ? 1u : 0u);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastVehicleCustody(uint16_t vehicleId, uint8_t custodianPlayerId, uint16_t leaseEpoch)
+{
+	ByteWriter w(12);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleCustody));
+	w.WriteU16(vehicleId);
+	w.WriteU8(custodianPlayerId);
+	w.WriteU16(leaseEpoch);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId)
+{
+	const ManagedNetEntity *ent = ownership_.Find(entityId);
+	if(ent == nullptr)
+		return;
+
+	// Never despawn an occupied vehicle; hand it to its driver or first passenger.
+	if(ent->kind == NetEntityKind::Vehicle){
+		for(uint8_t occ : ent->seatOccupants){
+			if(occ != kInvalidPlayerId && occ != leavingOwnerId &&
+			   playerToPeer_.find(occ) != playerToPeer_.end()){
+				uint16_t newEpoch = 1;
+				if(ownership_.TransferOwner(entityId, occ, &newEpoch))
+					BroadcastEntityAdopt(entityId, occ, newEpoch, false);
+				return;
+			}
+		}
+	}
+
+	std::vector<AdoptPeerCandidate> candidates;
+	candidates.reserve(peers_.size());
+	for(const auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		if(kv.second->playerId == leavingOwnerId)
+			continue;
+		const Vec3 pos = kv.second->hasSnapshot ? kv.second->latestSnap.rootPos : Vec3{};
+		candidates.push_back({ kv.second->playerId, pos, kv.second->hasSnapshot });
+	}
+
+	const uint8_t adopter = SelectBestAdopter(ent->position, leavingOwnerId, candidates, kMaxAmbientAdoptDistMeters);
+	if(adopter != kInvalidPlayerId && !ent->destroyed){
+		uint16_t newEpoch = 1;
+		if(ownership_.TransferOwner(entityId, adopter, &newEpoch)){
+			BroadcastEntityAdopt(entityId, adopter, newEpoch, false);
+			return;
+		}
+	}
+
+	waveEnemyIds_.erase(entityId);
+	vehicleSnapBuffers_.erase(entityId);
+	ambientPedSnapBuffers_.erase(entityId);
+	tempPromotedUntilMs_.erase(entityId);
+	ownership_.RemoveEntity(entityId);
+	BroadcastEntityDespawn(entityId);
 }
 
 void NetCoordinator::SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs)
@@ -3212,14 +3546,18 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 		}
 		case PacketType::EntitySpawn: {
 			ManagedNetEntity e{};
-			uint8_t kindRaw = 0, tierRaw = 0;
+			uint8_t kindRaw = 0, tierRaw = 0, metaFlags = 0;
 			if(!r.ReadU16(e.entityId) || !r.ReadU8(kindRaw) || !r.ReadU16(e.modelId) ||
 			   !r.ReadU8(e.ownerPlayerId) || !r.ReadU16(e.leaseEpoch) || !r.ReadU8(tierRaw) ||
 			   !r.ReadF32(e.position.x) || !r.ReadF32(e.position.y) || !r.ReadF32(e.position.z) ||
-			   !r.ReadU8(e.colour1) || !r.ReadU8(e.colour2) || !r.ReadI8(e.extra0) || !r.ReadI8(e.extra1))
+			   !r.ReadU8(e.colour1) || !r.ReadU8(e.colour2) || !r.ReadI8(e.extra0) || !r.ReadI8(e.extra1) ||
+			   !r.ReadU8(e.pedType) || !r.ReadU8(e.custodianPlayerId) || !r.ReadU8(metaFlags) ||
+			   !r.ReadU16(e.health) || !r.ReadU16(e.deathAnimId))
 				return;
 			e.kind = static_cast<NetEntityKind>(kindRaw);
 			e.tier = static_cast<OwnershipTier>(tierRaw);
+			e.isSessionVehicle = (metaFlags & 1u) != 0u;
+			e.destroyed = (metaFlags & 2u) != 0u;
 			knownEntities_[e.entityId] = e;
 			break;
 		}
@@ -3437,6 +3775,107 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				return;
 			if(pendingProjectiles_.size() < 128u)
 				pendingProjectiles_.push_back(pev);
+			break;
+		}
+		case PacketType::EntityAssignNetId: {
+			EntityAssignNetIdEvent ev{};
+			if(!r.ReadU32(ev.tempId) || !r.ReadU16(ev.entityId) || !r.ReadU16(ev.leaseEpoch))
+				return;
+			if(pendingAssignedIds_.size() < 256u)
+				pendingAssignedIds_.push_back(ev);
+			break;
+		}
+		case PacketType::EntityAdopt: {
+			EntityAdoptEvent ev{};
+			uint8_t pursuit = 0;
+			if(!r.ReadU16(ev.entityId) || !r.ReadU8(ev.newOwnerPlayerId) ||
+			   !r.ReadU16(ev.newLeaseEpoch) || !r.ReadU8(pursuit))
+				return;
+			ev.pursuitHandover = (pursuit != 0u);
+			auto it = knownEntities_.find(ev.entityId);
+			if(it != knownEntities_.end()){
+				it->second.ownerPlayerId = ev.newOwnerPlayerId;
+				it->second.leaseEpoch = ev.newLeaseEpoch;
+			}
+			if(pendingAdopts_.size() < 256u)
+				pendingAdopts_.push_back(ev);
+			break;
+		}
+		case PacketType::VehicleCustody: {
+			VehicleCustodyEvent ev{};
+			if(!r.ReadU16(ev.vehicleId) || !r.ReadU8(ev.custodianPlayerId) || !r.ReadU16(ev.leaseEpoch))
+				return;
+			auto it = knownEntities_.find(ev.vehicleId);
+			if(it != knownEntities_.end()){
+				it->second.custodianPlayerId = ev.custodianPlayerId;
+				it->second.leaseEpoch = ev.leaseEpoch;
+				if(ev.custodianPlayerId != kInvalidPlayerId)
+					it->second.ownerPlayerId = ev.custodianPlayerId;
+			}
+			if(pendingCustodies_.size() < 128u)
+				pendingCustodies_.push_back(ev);
+			break;
+		}
+		case PacketType::CarPromoted: {
+			CarPromotedEvent ev{};
+			if(!r.ReadU16(ev.vehicleId) || !r.ReadU8(ev.driverPlayerId) || !r.ReadU16(ev.newLeaseEpoch))
+				return;
+			auto it = knownEntities_.find(ev.vehicleId);
+			if(it != knownEntities_.end()){
+				it->second.isSessionVehicle = true;
+				it->second.custodianPlayerId = kInvalidPlayerId;
+				it->second.ownerPlayerId = ev.driverPlayerId;
+				it->second.leaseEpoch = ev.newLeaseEpoch;
+				it->second.tier = OwnershipTier::PromotedActive;
+			}
+			if(pendingCarPromotions_.size() < 128u)
+				pendingCarPromotions_.push_back(ev);
+			break;
+		}
+		case PacketType::PedSpeechEvent: {
+			PedSpeechNotification ev{};
+			if(!r.ReadU8(ev.speakerPlayerId) || !r.ReadU16(ev.entityId) || !r.ReadU16(ev.soundId))
+				return;
+			if(pendingPedSpeeches_.size() < 128u)
+				pendingPedSpeeches_.push_back(ev);
+			break;
+		}
+		case PacketType::ResprayEvent: {
+			ResprayNotification ev{};
+			if(!r.ReadU8(ev.payerPlayerId) || !r.ReadU16(ev.vehicleId) ||
+			   !r.ReadU8(ev.colour1) || !r.ReadU8(ev.colour2))
+				return;
+			auto it = knownEntities_.find(ev.vehicleId);
+			if(it != knownEntities_.end()){
+				it->second.colour1 = ev.colour1;
+				it->second.colour2 = ev.colour2;
+				it->second.health = 1000u;
+			}
+			if(pendingResprays_.size() < 64u)
+				pendingResprays_.push_back(ev);
+			break;
+		}
+		case PacketType::PickupTakenEvent: {
+			PickupTakenNotification ev{};
+			uint8_t kindRaw = 0;
+			if(!r.ReadU8(ev.collectorPlayerId) || !r.ReadU8(kindRaw) ||
+			   !r.ReadF32(ev.position.x) || !r.ReadF32(ev.position.y) || !r.ReadF32(ev.position.z))
+				return;
+			ev.kind = static_cast<SharedPickupKind>(std::min<uint8_t>(kindRaw, 3u));
+			if(pendingPickups_.size() < 64u)
+				pendingPickups_.push_back(ev);
+			break;
+		}
+		case PacketType::PlayerHealthSync: {
+			PlayerHealthNotification ev{};
+			uint8_t flags = 0;
+			if(!r.ReadU8(ev.playerId) || !r.ReadU8(ev.health) || !r.ReadU8(ev.armour) ||
+			   !r.ReadU8(flags) || !r.ReadU16(ev.deathAnimId))
+				return;
+			ev.alive = (flags & 1u) != 0u;
+			ev.invulnerable = (flags & 2u) != 0u;
+			if(pendingPlayerHealths_.size() < 64u)
+				pendingPlayerHealths_.push_back(ev);
 			break;
 		}
 		default:
@@ -3856,6 +4295,185 @@ bool NetClientSession::PopVoicePacket(VoiceWirePacket &out)
 		return false;
 	out = std::move(pendingVoice_.front());
 	pendingVoice_.pop_front();
+	return true;
+}
+
+bool NetClientSession::ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind kind, uint16_t modelId,
+                                               const Vec3 &pos, uint8_t pedType,
+                                               uint8_t colour1, uint8_t colour2,
+                                               int8_t extra0, int8_t extra1)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(32);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntityTempClaim));
+	w.WriteU32(tempId);
+	w.WriteU8(static_cast<uint8_t>(kind));
+	w.WriteU16(modelId);
+	w.WriteU8(pedType);
+	w.WriteF32(pos.x);
+	w.WriteF32(pos.y);
+	w.WriteF32(pos.z);
+	w.WriteU8(colour1);
+	w.WriteU8(colour2);
+	w.WriteI8(extra0);
+	w.WriteI8(extra1);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::ReleaseAmbientEntity(uint16_t entityId)
+{
+	if(state_ != State::Connected || entityId == kInvalidEntityId)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::EntityReleaseRequest));
+	w.WriteU16(entityId);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendVehicleSettled(uint16_t vehicleId)
+{
+	if(state_ != State::Connected || vehicleId == kInvalidEntityId)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleSettled));
+	w.WriteU16(vehicleId);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCopHandover(uint16_t copEntityId, uint16_t cruiserEntityId, uint8_t targetPlayerId)
+{
+	if(state_ != State::Connected || copEntityId == kInvalidEntityId || targetPlayerId == kInvalidPlayerId)
+		return false;
+	ByteWriter w(12);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CopHandover));
+	w.WriteU16(copEntityId);
+	w.WriteU16(cruiserEntityId);
+	w.WriteU8(targetPlayerId);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendPedSpeech(uint16_t entityId, uint16_t soundId)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::PedSpeechEvent));
+	w.WriteU16(entityId);
+	w.WriteU16(soundId);
+	return SendEncrypted(Channel::AmbientVoice, w.Buffer());
+}
+
+bool NetClientSession::SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t colour2)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::ResprayEvent));
+	w.WriteU16(vehicleId);
+	w.WriteU8(colour1);
+	w.WriteU8(colour2);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendPickupTaken(SharedPickupKind kind, const Vec3 &position)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(20);
+	w.WriteU8(static_cast<uint8_t>(PacketType::PickupTakenEvent));
+	w.WriteU8(static_cast<uint8_t>(kind));
+	w.WriteF32(position.x);
+	w.WriteF32(position.y);
+	w.WriteF32(position.z);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
+                                            bool invulnerable, uint16_t deathAnimId)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(12);
+	w.WriteU8(static_cast<uint8_t>(PacketType::PlayerHealthSync));
+	w.WriteU8(health);
+	w.WriteU8(armour);
+	w.WriteU8(static_cast<uint8_t>((alive ? 1u : 0u) | (invulnerable ? 2u : 0u)));
+	w.WriteU16(deathAnimId);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(64);
+	w.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliUpdate));
+	state.Encode(w);
+	return SendEncrypted(reliable ? Channel::Events : Channel::Snapshots, w.Buffer());
+}
+
+bool NetClientSession::PopAssignedEntityNetId(EntityAssignNetIdEvent &out)
+{
+	if(pendingAssignedIds_.empty()) return false;
+	out = pendingAssignedIds_.front();
+	pendingAssignedIds_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopEntityAdoptEvent(EntityAdoptEvent &out)
+{
+	if(pendingAdopts_.empty()) return false;
+	out = pendingAdopts_.front();
+	pendingAdopts_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopVehicleCustodyEvent(VehicleCustodyEvent &out)
+{
+	if(pendingCustodies_.empty()) return false;
+	out = pendingCustodies_.front();
+	pendingCustodies_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCarPromotedEvent(CarPromotedEvent &out)
+{
+	if(pendingCarPromotions_.empty()) return false;
+	out = pendingCarPromotions_.front();
+	pendingCarPromotions_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopPedSpeechEvent(PedSpeechNotification &out)
+{
+	if(pendingPedSpeeches_.empty()) return false;
+	out = pendingPedSpeeches_.front();
+	pendingPedSpeeches_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopResprayEvent(ResprayNotification &out)
+{
+	if(pendingResprays_.empty()) return false;
+	out = pendingResprays_.front();
+	pendingResprays_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopPickupTakenEvent(PickupTakenNotification &out)
+{
+	if(pendingPickups_.empty()) return false;
+	out = pendingPickups_.front();
+	pendingPickups_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopPlayerHealthEvent(PlayerHealthNotification &out)
+{
+	if(pendingPlayerHealths_.empty()) return false;
+	out = pendingPlayerHealths_.front();
+	pendingPlayerHealths_.pop_front();
 	return true;
 }
 

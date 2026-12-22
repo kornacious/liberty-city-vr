@@ -188,20 +188,15 @@ constexpr GameModeId kSelectableModes[] = {
 constexpr ArenaMapId kSelectableArenas[] = {
 	ArenaMapId::LibertyCity,
 	ArenaMapId::Portland,
-	ArenaMapId::RedLight,
-	ArenaMapId::Chinatown,
-	ArenaMapId::TheTower,
-	ArenaMapId::TheSewer,
-	ArenaMapId::IndustrialPark,
-	ArenaMapId::TheDocks,
-	ArenaMapId::Staunton
+	ArenaMapId::Staunton,
+	ArenaMapId::Shoreside
 };
 
 SessionRole gRole = SessionRole::Offline;
-GameModeId gSelectedMode = GameModeId::FenTy0_Deathmatch;
-ArenaMapId gSelectedArena = ArenaMapId::RedLight;
-TrafficDensityMode gSelectedTraffic = TrafficDensityMode::Off;
-WantedPolicy gSelectedWanted = WantedPolicy::Disabled;
+GameModeId gSelectedMode = GameModeId::FreeRoamCoop;
+ArenaMapId gSelectedArena = ArenaMapId::LibertyCity;
+TrafficDensityMode gSelectedTraffic = TrafficDensityMode::Normal;
+WantedPolicy gSelectedWanted = WantedPolicy::PerPlayer;
 uint8_t gSelectedMaxWantedStars = 6;
 bool gSelectedCheatsAllowed = false;
 VoiceChannelMode gSelectedVoice = VoiceChannelMode::Off;
@@ -4517,7 +4512,8 @@ void SyncPoliceHeliVisualAndListenHost(uint32_t nowMs, float dtSec)
 	// Render up to 2 synced kinematic CHeli proxies (real spinning rotors, authentic ground CShadows
 	// spotlight disc, nose flare corona, blinking red tail strobe, rotor wash dust, rotor/megaphone SFX,
 	// and two-stage tail-break shoot-down) on EVERY VR client.
-	const bool remoteOwnsHelis = (gRole == SessionRole::RemoteClient && gClient->ServerManifest().serverOwnsAmbientWorld);
+	// In V3 distributed mode, each wanted client runs native CHeli and relays remote helis.
+	const bool remoteOwnsHelis = false;
 	if(remoteOwnsHelis){
 		// Suppress local unsynced single-player CHeli spawns when the dedicated server owns police helis.
 		CHeli::TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + 30000u;
@@ -4672,16 +4668,9 @@ void SyncWantedAndWaveState()
 				gClient->ReportLocalWantedLevel(localStars);
 			}
 			const uint8_t eff = std::min<uint8_t>(capStars, gClient->EffectiveWantedStars());
-			if((m.wanted == WantedPolicy::SharedCoop || m.serverOwnsAmbientWorld) && eff != localStars){
+			if(m.wanted == WantedPolicy::SharedCoop && eff != localStars){
 				gLastReportedWantedStars = eff;
 				localPed->m_pWanted->SetWantedLevel(eff);
-			}
-			// Keep HUD wanted stars visible while preventing local unsynced roadblock/cop spawns
-			// when the dedicated server owns the authoritative police & roadblock simulation.
-			if(m.serverOwnsAmbientWorld && gRole == SessionRole::RemoteClient){
-				localPed->m_pWanted->m_RoadblockDensity = 0;
-				localPed->m_pWanted->m_MaximumLawEnforcerVehicles = 0;
-				localPed->m_pWanted->m_MaxCops = 0;
 			}
 		}
 	}
@@ -5466,7 +5455,6 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 
 	CoordinatorConfig cfg{};
 	cfg.manifest = BuildLocalManifest(mode, arena);
-	cfg.manifest.serverOwnsAmbientWorld = true;
 	cfg.port = port;
 	cfg.serverName = std::string("LCVR ") + ArenaDisplayName(arena);
 

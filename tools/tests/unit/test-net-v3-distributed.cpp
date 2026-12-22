@@ -1,0 +1,294 @@
+#include "NetCoordinator.h"
+#include "NetDistributedWorld.h"
+#include "NetWantedEscalation.h"
+#include "client/FlatVrRigInput.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <vector>
+
+using namespace lcvr::net;
+
+namespace {
+
+void TestReplicaRangeAndUnbuiltSpotGuard()
+{
+	// 160 m build / 200 m drop hysteresis prevents boundary thrashing.
+	assert(ReplicaInRange(false, 159.0f, 0.0f));
+	assert(!ReplicaInRange(false, 165.0f, 0.0f));
+	assert(ReplicaInRange(true, 185.0f, 0.0f));   // Still held inside 200 m hysteresis band
+	assert(!ReplicaInRange(true, 205.0f, 0.0f));  // Dropped past 200 m
+
+	assert(UnbuiltWorthNoting(true, 290.0f, 0.0f));
+	assert(!UnbuiltWorthNoting(true, 310.0f, 0.0f));
+	assert(UnbuiltWorthNoting(false, 140.0f, 0.0f));
+	assert(!UnbuiltWorthNoting(false, 160.0f, 0.0f));
+
+	const Vec3 unbuiltCars[1] = { { 100.0f, 200.0f, 15.0f } };
+	const Vec3 unbuiltPeds[1] = { { 50.0f, 60.0f, 15.0f } };
+	assert(SpotTakenByUnbuilt({ 102.0f, 200.0f, 15.0f }, 1.5f, true, false, unbuiltCars, 1, unbuiltPeds, 1));
+	assert(!SpotTakenByUnbuilt({ 110.0f, 200.0f, 15.0f }, 1.5f, true, false, unbuiltCars, 1, unbuiltPeds, 1));
+	assert(SpotTakenByUnbuilt({ 51.0f, 60.0f, 15.0f }, 0.8f, false, true, unbuiltCars, 1, unbuiltPeds, 1));
+	assert(!SpotTakenByUnbuilt({ 55.0f, 60.0f, 15.0f }, 0.8f, false, true, unbuiltCars, 1, unbuiltPeds, 1));
+	std::printf("  [PASS] Replica 160m/200m hysteresis & unbuilt-spot collision guard\n");
+}
+
+void TestAmbientCreditScheduler()
+{
+	std::vector<Vec3> peers = { { 0.0f, 0.0f, 15.0f } };
+	std::vector<AmbientStreamCandidate> rows(12);
+	for(size_t i = 0; i < rows.size(); ++i){
+		rows[i].entityId = static_cast<uint16_t>(100 + i);
+		rows[i].position = { static_cast<float>(20 + i * 25), 0.0f, 15.0f };
+		rows[i].neverSent = false;
+	}
+	rows[11].urgentStateChanged = true; // Far row with siren/death change must jump to front!
+
+	auto b0 = PickAmbientStreamBatch(rows, peers, 4);
+	assert(b0.size() == 4u);
+	assert(b0[0] == 11u); // Urgent row goes first
+
+	// Over 12 ticks every single row must get turns (no starvation of far entities!).
+	std::vector<int> sentCounts(rows.size(), 0);
+	for(int tick = 0; tick < 12; ++tick){
+		auto batch = PickAmbientStreamBatch(rows, peers, 4);
+		for(size_t idx : batch)
+			++sentCounts[idx];
+	}
+	for(size_t i = 0; i < rows.size(); ++i)
+		assert(sentCounts[i] >= 1);
+	assert(sentCounts[0] > sentCounts[10]); // Close entities still stream much more frequently than far ones!
+	std::printf("  [PASS] Credit-based round-robin ambient stream scheduler\n");
+}
+
+void TestAdoptionStatusAndCopHandoverPolicies()
+{
+	std::vector<AdoptPeerCandidate> peers = {
+		{ 1, { 100.0f, 0.0f, 15.0f }, true },
+		{ 2, { 40.0f, 0.0f, 15.0f }, true },
+		{ 3, { 300.0f, 0.0f, 15.0f }, true }
+	};
+	assert(SelectBestAdopter({ 30.0f, 0.0f, 15.0f }, 0, peers) == 2u);
+	assert(SelectBestAdopter({ 600.0f, 0.0f, 15.0f }, 0, peers) == kInvalidPlayerId);
+
+	assert(PlanPedAdoption(true, true, false, AmbientPedKind::Civilian, false) == AdoptPlan::Convert);
+	assert(PlanPedAdoption(true, true, true, AmbientPedKind::Civilian, false) == AdoptPlan::Release);
+	assert(PlanPedAdoption(true, true, false, AmbientPedKind::Cop, true) == AdoptPlan::RebuildAsCop);
+	assert(PlanPedAdoption(true, true, false, AmbientPedKind::Cop, false) == AdoptPlan::Release);
+
+	assert(PlanCarAdoption(true, true, false, false) == AdoptPlan::Convert);
+	assert(PlanCarAdoption(true, true, false, true) == AdoptPlan::KeepForClaim);
+	assert(PlanCarAdoption(true, true, true, false) == AdoptPlan::Release);
+
+	// Vehicle status & AI suppression rules (never STATUS_SIMPLE!).
+	assert(StatusAfterSeating(kVehStatusAbandoned, true) == kVehStatusPhysics);
+	assert(StatusAfterSeating(kVehStatusAbandoned, false) == kVehStatusAbandoned);
+	assert(StatusAfterSeating(kVehStatusWrecked, true) == kVehStatusWrecked);
+	assert(!CarAiMayRun(kVehStatusPhysics, true, false));
+	assert(CarAiMayRun(kVehStatusPhysics, true, true));
+	assert(CarAiMayRun(kVehStatusPhysics, false, false));
+
+	// Cop handover: peer wanted within 30 m & host unwanted -> hand over to peer; respects 10 s cooldown.
+	std::vector<CopHandoverPeer> copPeers = {
+		{ 1, { 10.0f, 0.0f, 15.0f }, 3u, true },
+		{ 2, { 5.0f, 0.0f, 15.0f }, 0u, true }
+	};
+	assert(DecideCopHandoverTarget({ 0.0f, 0.0f, 15.0f }, 0, 0, { 0.0f, 0.0f, 15.0f }, copPeers, 0, 5000u) == 1u);
+	assert(DecideCopHandoverTarget({ 0.0f, 0.0f, 15.0f }, 0, 0, { 0.0f, 0.0f, 15.0f }, copPeers, 4000u, 8000u) == kInvalidPlayerId);
+	// If host is ALSO wanted and closer, do NOT hand away the host's pursuing cop!
+	assert(DecideCopHandoverTarget({ 0.0f, 0.0f, 15.0f }, 0, 2, { 5.0f, 0.0f, 15.0f }, copPeers, 0, 15000u) == kInvalidPlayerId);
+
+	// Police counter room for wanted player on a busy street full of peers' traffic replicas.
+	assert(CopsTheGateSees(2, 3) == 5);
+	const auto room = ComputeTrafficRoomForPolice(8, 1, 10, 2, 4, 3, 2, 6, 20000u, 5000u);
+	assert(room.Any() && room.randomDelta == 8 && room.lawDelta == 1 && room.capDelta == 9);
+
+	std::printf("  [PASS] Adoption, vehicle STATUS_PHYSICS, cop handover & counter room policies\n");
+}
+
+void TestPlanWantedAndSharedDeadlockPrevention()
+{
+	// 1. PerPlayer lone player: PlanWanted NEVER writes while engine climbs naturally (preserves chaos!).
+	{
+		WantedPlanInput in{};
+		in.policy = WantedPolicy::PerPlayer;
+		in.engineStars = 2;
+		in.lastAppliedStars = 1;
+		in.ownEarnedStars = 1;
+		const auto out = PlanWanted(in);
+		assert(!out.shouldWriteEngine && out.targetStars == 2 && out.newOwnEarnedStars == 2 && !out.isBorrowed);
+	}
+	// 2. PerPlayer shared car: passenger gets driver's 4*, and adopted stars become passenger's own on exit.
+	{
+		WantedPlanInput in{};
+		in.policy = WantedPolicy::PerPlayer;
+		in.engineStars = 0;
+		in.lastAppliedStars = 0;
+		in.ownEarnedStars = 0;
+		in.vehicleCoOccupantMaxStars = 4;
+		const auto out = PlanWanted(in);
+		assert(out.shouldWriteEngine && out.targetStars == 4 && out.newOwnEarnedStars == 4);
+	}
+	// 3. SharedCoop anti-deadlock trace:
+	//    A earns 4 -> B borrows 4 (isBorrowed=true) -> A dies -> A reports 0 -> B drops to 0!
+	{
+		WantedPlanInput bIn{};
+		bIn.policy = WantedPolicy::SharedCoop;
+		bIn.engineStars = 0;
+		bIn.lastAppliedStars = 0;
+		bIn.ownEarnedStars = 0;
+		bIn.sessionNonBorrowedMaxStars = 4; // From A
+		const auto b1 = PlanWanted(bIn);
+		assert(b1.shouldWriteEngine && b1.targetStars == 4 && b1.newOwnEarnedStars == 0 && b1.isBorrowed);
+
+		// Now A died -> non-borrowed floor drops to 0 -> B clears!
+		bIn.engineStars = 4;
+		bIn.lastAppliedStars = b1.newAppliedStars;
+		bIn.ownEarnedStars = b1.newOwnEarnedStars;
+		bIn.sessionNonBorrowedMaxStars = 0;
+		const auto b2 = PlanWanted(bIn);
+		assert(b2.shouldWriteEngine && b2.targetStars == 0 && !b2.isBorrowed);
+	}
+	// 4. WantedPeerHold: Pay'n'Spray clears to 0 while car-mate's stale snapshot still reports 4 -> held at 0!
+	{
+		WantedPeerHold hold{};
+		HoldWantedPeer(hold, 4u, 0u, 10000u);
+		assert(CountedWantedLevel(hold, 4u, 10500u) == 0u); // Stale 4 capped to 0
+		assert(CountedWantedLevel(hold, 0u, 10600u) == 0u); // Peer caught up -> hold released
+		assert(!hold.active);
+
+		// If peer never drops after 3 s, hold expires so real stars re-apply.
+		HoldWantedPeer(hold, 4u, 0u, 20000u);
+		assert(CountedWantedLevel(hold, 4u, 23500u) == 4u);
+		assert(!hold.active);
+	}
+	std::printf("  [PASS] PlanWanted (PerPlayer, SharedCoop anti-deadlock, 3s Pay'n'Spray hold)\n");
+}
+
+void TestThreeClientV3DistributedLoopback()
+{
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 18, 3, 0, 0x9090u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::LibertyCity;
+	cfg.manifest.traffic = TrafficDensityMode::Normal;
+	cfg.manifest.wanted = WantedPolicy::PerPlayer;
+	cfg.manifest.maxWantedStars = 6;
+	cfg.manifest.highStarEvasionDecay = false;
+	cfg.manifest.allowCheats = true;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0x5555u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	SessionManifest m = cfg.manifest;
+	m.hostTier = HostTier::DesktopPcvr;
+	NetClientSession c0(m, "AliceVR", std::make_unique<LoopbackSimTransport>(hub), 0x1111u);
+	NetClientSession c1(m, "BobFlat", std::make_unique<LoopbackSimTransport>(hub), 0x2222u);
+	NetClientSession c2(m, "CarolStaunton", std::make_unique<LoopbackSimTransport>(hub), 0x3333u);
+
+	assert(c0.Connect("127.0.0.1", server.BoundPort()));
+	assert(c1.Connect("127.0.0.1", server.BoundPort()));
+	assert(c2.Connect("127.0.0.1", server.BoundPort()));
+
+	uint32_t nowMs = 0;
+	auto pump = [&](int ticks) {
+		for(int t = 0; t < ticks; ++t){
+			nowMs += 33;
+			server.Step(nowMs);
+			c0.Step(nowMs);
+			c1.Step(nowMs);
+			c2.Step(nowMs);
+		}
+	};
+	pump(20);
+	assert(c0.GetState() == NetClientSession::State::Connected);
+	assert(c1.GetState() == NetClientSession::State::Connected);
+	assert(c2.GetState() == NetClientSession::State::Connected);
+
+	// Alice & Bob in Portland (25 m apart); Carol far away in Staunton (~850 m away).
+	NetVrRigSnapshot r0{}, r1{}, r2{};
+	r0.rootPos = { 900.0f, -430.0f, 15.0f };
+	r1.rootPos = { 925.0f, -430.0f, 15.0f };
+	r2.rootPos = { 100.0f, -950.0f, 26.0f };
+	c0.SendVrRigSnapshot(r0);
+	c1.SendVrRigSnapshot(r1);
+	c2.SendVrRigSnapshot(r2);
+	pump(10);
+
+	// 1. Alice spawns an ambient cop (pedType=1) and police car via tempId -> server assigns netIds.
+	assert(c0.ClaimLocalAmbientEntity(1001u, NetEntityKind::AmbientPed, kModelCop, { 912.0f, -430.0f, 15.0f }, 1u));
+	assert(c0.ClaimLocalAmbientEntity(1002u, NetEntityKind::Vehicle, kModelPolice, { 915.0f, -430.0f, 15.0f }, 0u, 0u, 1u, -1, -1));
+	pump(10);
+
+	EntityAssignNetIdEvent aCop{}, aCar{};
+	assert(c0.PopAssignedEntityNetId(aCop) && aCop.tempId == 1001u);
+	assert(c0.PopAssignedEntityNetId(aCar) && aCar.tempId == 1002u);
+	assert(c1.FindEntity(aCop.entityId) != nullptr);
+	assert(c1.FindEntity(aCar.entityId) != nullptr);
+
+	// 2. Cop handover from Alice to wanted Bob.
+	assert(c0.SendCopHandover(aCop.entityId, aCar.entityId, c1.LocalPlayerId()));
+	pump(10);
+	EntityAdoptEvent ad1{}, ad2{};
+	assert(c1.PopEntityAdoptEvent(ad1) && ad1.pursuitHandover && ad1.newOwnerPlayerId == c1.LocalPlayerId());
+	assert(c1.PopEntityAdoptEvent(ad2) && ad2.pursuitHandover && ad2.newOwnerPlayerId == c1.LocalPlayerId());
+
+	// 3. Speech, Respray, PickupTaken, and owner-authoritative PlayerHealthSync (with invulnerable flag!).
+	assert(c1.SendPedSpeech(aCop.entityId, 123u));
+	assert(c1.SendRespray(aCar.entityId, 6u, 6u));
+	assert(c1.SendPickupTaken(SharedPickupKind::PoliceBribe, { 925.0f, -430.0f, 15.0f }));
+	assert(c0.SendPlayerHealthSync(100u, 50u, true, true, 0xFFFFu));
+	pump(10);
+
+	PedSpeechNotification sp{};
+	assert(c0.PopPedSpeechEvent(sp) && sp.entityId == aCop.entityId && sp.soundId == 123u);
+	ResprayNotification rs{};
+	assert(c0.PopResprayEvent(rs) && rs.vehicleId == aCar.entityId && rs.colour1 == 6u);
+	PickupTakenNotification pk{};
+	assert(c0.PopPickupTakenEvent(pk) && pk.kind == SharedPickupKind::PoliceBribe);
+	PlayerHealthNotification ph{};
+	assert(c1.PopPlayerHealthEvent(ph) && ph.playerId == c0.LocalPlayerId() && ph.invulnerable);
+
+	// 4. Bob disconnects -> his Portland cop & cruiser seamlessly adopt to nearby Alice (NOT Carol in Staunton!).
+	c1.Disconnect();
+	pump(10);
+	bool aliceAdoptedCop = false, aliceAdoptedCar = false;
+	EntityAdoptEvent ad{};
+	while(c0.PopEntityAdoptEvent(ad)){
+		if(ad.entityId == aCop.entityId && ad.newOwnerPlayerId == c0.LocalPlayerId()) aliceAdoptedCop = true;
+		if(ad.entityId == aCar.entityId && ad.newOwnerPlayerId == c0.LocalPlayerId()) aliceAdoptedCar = true;
+	}
+	assert(aliceAdoptedCop && aliceAdoptedCar);
+
+	// 5. Flatscreen simulated VR rig math check (retained from V2).
+	FlatVrInputState fi{};
+	fi.bodyYawRad = 0.0f;
+	fi.lookYawRad = 0.25f;
+	fi.lookPitchRad = 0.15f;
+	fi.aiming = true;
+	fi.handMode = FlatHandMode::DualWield;
+	fi.activeWeaponType = 3;
+	const FlatSimulatedRigPose simRig = BuildFlatSimulatedRigPose(fi);
+	assert(simRig.leftHand.weaponType == 3 && simRig.rightHand.weaponType == 3);
+
+	std::printf("  [PASS] 3-client V3 distributed loopback (tempClaim, copHandover, speech/respray/health, disconnect adopt)\n");
+}
+
+} // namespace
+
+int main()
+{
+	std::printf("Running test-net-v3-distributed...\n");
+	TestReplicaRangeAndUnbuiltSpotGuard();
+	TestAmbientCreditScheduler();
+	TestAdoptionStatusAndCopHandoverPolicies();
+	TestPlanWantedAndSharedDeadlockPrevention();
+	TestThreeClientV3DistributedLoopback();
+	std::printf("test-net-v3-distributed PASS\n");
+	return 0;
+}

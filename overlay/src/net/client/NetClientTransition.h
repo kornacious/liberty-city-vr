@@ -25,7 +25,7 @@ enum class SessionTransitionKind : uint8_t {
 struct SessionTransitionRequest {
 	SessionTransitionKind kind = SessionTransitionKind::None;
 	GameModeId mode = GameModeId::FreeRoamCoop;
-	ArenaMapId arena = ArenaMapId::RedLight;
+	ArenaMapId arena = ArenaMapId::LibertyCity;
 	std::string hostIp = "127.0.0.1";
 	uint16_t port = kDefaultGamePort;
 	std::string roomCode;

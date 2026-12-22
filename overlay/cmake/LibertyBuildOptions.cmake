@@ -224,8 +224,6 @@ function(libertyvr_apply_re3_pch TARGET_NAME RE3_ROOT_DIR)
 		xr_vulkan_input.cpp
 		RenderDebugClient.cpp
 		DebugWorld.cpp
-		ServerWorldRuntime.cpp
-		NetStudioApp.cpp
 		FlatClientApp.cpp
 		flat_client_main.cpp
 		DebugVulkan.cpp

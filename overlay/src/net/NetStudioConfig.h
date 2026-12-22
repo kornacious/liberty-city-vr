@@ -18,26 +18,27 @@ namespace lcvr {
 namespace net {
 
 struct NetStudioSavedConfig {
-	std::string serverName = "LCVR Dedicated Studio";
+	std::string serverName = "LCVR Dedicated Server";
 	uint16_t port = kDefaultGamePort;
 	uint8_t maxPlayers = 16;
 	int modeIdx = 1;           // FreeRoamCoop
-	int arenaIdx = 1;          // Portland
-	int trafficIdx = 1;        // Low
-	int wantedIdx = 2;         // SharedCoop
+	int arenaIdx = 0;          // 0=LibertyCity, 1=Portland, 2=Staunton, 3=Shoreside
+	int trafficIdx = 2;        // Normal
+	int wantedIdx = 1;         // PerPlayer
 	int maxWantedStars = 6;
+	bool highStarEvasionDecay = false;
 	bool allowCheats = false;
 	int voiceIdx = 0;          // Off
 	std::string brokerIp;
 	uint16_t brokerPort = kDefaultBrokerPort;
 
-	bool showWorld = true;
+	bool showWorld = false;
 	bool dualPov = false;
 	bool showSyncLabels = true;
 	bool showRadar = true;
 	float hmdFovDeg = 96.0f;
 	float timeOfDayHour = 12.0f;
-	bool advanceClock = false;
+	bool advanceClock = true;
 	int weather = 0;           // 0=Sunny..3=Foggy
 };
 
@@ -83,6 +84,7 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "TrafficIdx=" << std::clamp(cfg.trafficIdx, 0, 2) << "\n";
 	os << "WantedIdx=" << std::clamp(cfg.wantedIdx, 0, 2) << "\n";
 	os << "MaxWantedStars=" << std::clamp(cfg.maxWantedStars, 1, 6) << "\n";
+	os << "HighStarEvasionDecay=" << (cfg.highStarEvasionDecay ? 1 : 0) << "\n";
 	os << "AllowCheats=" << (cfg.allowCheats ? 1 : 0) << "\n";
 	os << "VoiceIdx=" << std::clamp(cfg.voiceIdx, 0, 2) << "\n";
 	os << "BrokerIp=" << detail::SanitizeStudioIniValue(cfg.brokerIp, 63u) << "\n";
@@ -142,6 +144,9 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "MaxWantedStars"){
 			out.maxWantedStars = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 6));
+			anyKey = true;
+		}else if(key == "HighStarEvasionDecay"){
+			out.highStarEvasionDecay = detail::ParseStudioBool(val, out.highStarEvasionDecay);
 			anyKey = true;
 		}else if(key == "AllowCheats"){
 			out.allowCheats = detail::ParseStudioBool(val, out.allowCheats);

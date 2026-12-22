@@ -35,10 +35,10 @@ struct UiSnapshot {
 	std::string roomCode;
 	std::string directHostIp = "127.0.0.1";
 	uint16_t directPort = lcvr::net::kDefaultGamePort;
-	lcvr::net::GameModeId selectedMode = lcvr::net::GameModeId::FenTy0_Deathmatch;
-	lcvr::net::ArenaMapId selectedArena = lcvr::net::ArenaMapId::RedLight;
-	lcvr::net::TrafficDensityMode selectedTraffic = lcvr::net::TrafficDensityMode::Off;
-	lcvr::net::WantedPolicy selectedWanted = lcvr::net::WantedPolicy::Disabled;
+	lcvr::net::GameModeId selectedMode = lcvr::net::GameModeId::FreeRoamCoop;
+	lcvr::net::ArenaMapId selectedArena = lcvr::net::ArenaMapId::LibertyCity;
+	lcvr::net::TrafficDensityMode selectedTraffic = lcvr::net::TrafficDensityMode::Normal;
+	lcvr::net::WantedPolicy selectedWanted = lcvr::net::WantedPolicy::PerPlayer;
 	uint8_t selectedMaxWantedStars = 6;
 	bool selectedCheatsAllowed = false;
 	lcvr::net::VoiceChannelMode selectedVoice = lcvr::net::VoiceChannelMode::Off;

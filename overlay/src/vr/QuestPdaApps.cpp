@@ -743,7 +743,7 @@ struct NetPendingConfirm {
 	enum class Kind : uint8_t { None = 0, Host, DirectConnect, JoinRoomCode, JoinLan, Disconnect };
 	Kind kind = Kind::None;
 	lcvr::net::GameModeId mode = lcvr::net::GameModeId::FreeRoamCoop;
-	lcvr::net::ArenaMapId arena = lcvr::net::ArenaMapId::RedLight;
+	lcvr::net::ArenaMapId arena = lcvr::net::ArenaMapId::LibertyCity;
 	std::string hostIp;
 	uint16_t port = lcvr::net::kDefaultGamePort;
 	std::string roomCode;

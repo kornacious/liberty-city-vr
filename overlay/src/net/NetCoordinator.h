@@ -3,6 +3,7 @@
 #define LIBERTYVR_NET_COORDINATOR_H
 
 #include "NetAoiRelevancy.h"
+#include "NetDistributedWorld.h"
 #include "NetManifest.h"
 #include "NetObjectiveModes.h"
 #include "NetOwnership.h"
@@ -120,6 +121,66 @@ struct EntityInteractionNotification {
 	Vec3 sourcePos{};
 	Vec3 impulseDir{};
 	float intensity = 1.0f;
+};
+
+struct EntityAssignNetIdEvent {
+	uint32_t tempId = 0;
+	uint16_t entityId = kInvalidEntityId;
+	uint16_t leaseEpoch = 1;
+};
+
+struct EntityAdoptEvent {
+	uint16_t entityId = kInvalidEntityId;
+	uint8_t newOwnerPlayerId = kInvalidPlayerId;
+	uint16_t newLeaseEpoch = 1;
+	bool pursuitHandover = false;
+};
+
+struct VehicleCustodyEvent {
+	uint16_t vehicleId = kInvalidEntityId;
+	uint8_t custodianPlayerId = kInvalidPlayerId;
+	uint16_t leaseEpoch = 1;
+};
+
+struct CarPromotedEvent {
+	uint16_t vehicleId = kInvalidEntityId;
+	uint8_t driverPlayerId = kInvalidPlayerId;
+	uint16_t newLeaseEpoch = 1;
+};
+
+struct PedSpeechNotification {
+	uint8_t speakerPlayerId = kInvalidPlayerId;
+	uint16_t entityId = kInvalidEntityId; // kInvalidEntityId => speakerPlayerId's own ped
+	uint16_t soundId = 0;
+};
+
+struct ResprayNotification {
+	uint8_t payerPlayerId = kInvalidPlayerId;
+	uint16_t vehicleId = kInvalidEntityId;
+	uint8_t colour1 = 0xFFu;
+	uint8_t colour2 = 0xFFu;
+};
+
+enum class SharedPickupKind : uint8_t {
+	Health = 0,
+	Armour = 1,
+	PoliceBribe = 2,
+	Weapon = 3
+};
+
+struct PickupTakenNotification {
+	uint8_t collectorPlayerId = kInvalidPlayerId;
+	SharedPickupKind kind = SharedPickupKind::PoliceBribe;
+	Vec3 position{};
+};
+
+struct PlayerHealthNotification {
+	uint8_t playerId = kInvalidPlayerId;
+	uint8_t health = 100;
+	uint8_t armour = 0;
+	bool alive = true;
+	bool invulnerable = false;
+	uint16_t deathAnimId = 0xFFFFu;
 };
 
 struct CoordinatorConfig {
@@ -284,6 +345,9 @@ private:
 	void SendEntityDespawnToPeer(PeerSession &peer, uint16_t entityId);
 	void BroadcastEntitySpawn(const ManagedNetEntity &entity);
 	void BroadcastEntityDespawn(uint16_t entityId);
+	void BroadcastEntityAdopt(uint16_t entityId, uint8_t newOwnerPlayerId, uint16_t newLeaseEpoch, bool pursuitHandover);
+	void BroadcastVehicleCustody(uint16_t vehicleId, uint8_t custodianPlayerId, uint16_t leaseEpoch);
+	void HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId);
 	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
 	void BroadcastWaveState();
 	void BroadcastObjectiveState();
@@ -385,6 +449,21 @@ public:
 	bool SendVoiceFrame(VoiceChannelMode mode, VoiceCodecId codec, uint16_t seq,
 	                    const uint8_t *encoded, size_t len);
 
+	// V3 Distributed Client-Authoritative World client commands:
+	bool ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind kind, uint16_t modelId,
+	                             const Vec3 &pos, uint8_t pedType = 0,
+	                             uint8_t colour1 = 0xFFu, uint8_t colour2 = 0xFFu,
+	                             int8_t extra0 = -2, int8_t extra1 = -2);
+	bool ReleaseAmbientEntity(uint16_t entityId);
+	bool SendVehicleSettled(uint16_t vehicleId);
+	bool SendCopHandover(uint16_t copEntityId, uint16_t cruiserEntityId, uint8_t targetPlayerId);
+	bool SendPedSpeech(uint16_t entityId, uint16_t soundId);
+	bool SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t colour2);
+	bool SendPickupTaken(SharedPickupKind kind, const Vec3 &position);
+	bool SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
+	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
+	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
+
 	State GetState() const { return state_; }
 	RejectReason LastRejectReason() const { return rejectReason_; }
 	uint8_t LocalPlayerId() const { return localPlayerId_; }
@@ -427,6 +506,14 @@ public:
 	uint32_t PoliceHeliLastUpdateMs(uint8_t slot = 0u) const { return policeHeliLastUpdateMs_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
+	bool PopAssignedEntityNetId(EntityAssignNetIdEvent &out);
+	bool PopEntityAdoptEvent(EntityAdoptEvent &out);
+	bool PopVehicleCustodyEvent(VehicleCustodyEvent &out);
+	bool PopCarPromotedEvent(CarPromotedEvent &out);
+	bool PopPedSpeechEvent(PedSpeechNotification &out);
+	bool PopResprayEvent(ResprayNotification &out);
+	bool PopPickupTakenEvent(PickupTakenNotification &out);
+	bool PopPlayerHealthEvent(PlayerHealthNotification &out);
 	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
 	const std::vector<PlayerScoreEntry> &LastScoreboard() const { return scoreboard_; }
 
@@ -475,6 +562,14 @@ private:
 	std::array<uint32_t, kMaxPoliceHeliSlots> policeHeliLastUpdateMs_{};
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
+	std::deque<EntityAssignNetIdEvent> pendingAssignedIds_;
+	std::deque<EntityAdoptEvent> pendingAdopts_;
+	std::deque<VehicleCustodyEvent> pendingCustodies_;
+	std::deque<CarPromotedEvent> pendingCarPromotions_;
+	std::deque<PedSpeechNotification> pendingPedSpeeches_;
+	std::deque<ResprayNotification> pendingResprays_;
+	std::deque<PickupTakenNotification> pendingPickups_;
+	std::deque<PlayerHealthNotification> pendingPlayerHealths_;
 	std::vector<DamageOutcome> damageEvents_;
 	std::vector<PlayerScoreEntry> scoreboard_;
 };

@@ -161,7 +161,7 @@ set(LIBERTY_NET_HOST_TESTS
 	test-net-phase2
 	test-net-phase3
 	test-net-spawn-resolver
-	test-net-sim-client
+	test-net-v3-distributed
 	test-net-wanted
 )
 foreach(_net_test IN LISTS LIBERTY_NET_HOST_TESTS)

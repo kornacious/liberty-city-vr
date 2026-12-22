@@ -812,6 +812,129 @@ private:
 	bool hasFiretruck_ = false;
 };
 
+// ============================================================================
+// V3 Distributed Pure Wanted-Level Arithmetic (PlanWanted + Peer Hold)
+// ============================================================================
+// Every client runs native singleplayer CWanted + CCopPed + CRoadBlocks + CHeli.
+// PlanWanted decides when to write a floor into local CPlayerPed::SetWantedLevel
+// without resetting accumulated chaos, preventing shared-mode deadlocks via
+// `isBorrowed` and preventing stale 40 ms snapshots from undoing Pay'n'Spray /
+// Bribe / death clears via the 3-second WantedPeerHold cap.
+
+constexpr uint32_t kWantedHoldMs = 3000u;
+
+struct WantedPeerHold {
+	uint8_t heldCap = 6;
+	uint8_t reportedWhenHeld = 0;
+	uint32_t expiresAtMs = 0;
+	bool active = false;
+};
+
+inline void HoldWantedPeer(WantedPeerHold &hold, uint8_t peerCurrentReportedStars,
+                           uint8_t newLocalTargetStars, uint32_t nowMs)
+{
+	if(peerCurrentReportedStars > newLocalTargetStars){
+		hold.heldCap = newLocalTargetStars;
+		hold.reportedWhenHeld = peerCurrentReportedStars;
+		hold.expiresAtMs = nowMs + kWantedHoldMs;
+		hold.active = true;
+	}
+}
+
+inline uint8_t CountedWantedLevel(WantedPeerHold &hold, uint8_t peerReportedStars, uint32_t nowMs)
+{
+	if(!hold.active)
+		return peerReportedStars;
+	if(peerReportedStars < hold.reportedWhenHeld || nowMs >= hold.expiresAtMs){
+		hold.active = false;
+		return peerReportedStars;
+	}
+	return std::min(peerReportedStars, hold.heldCap);
+}
+
+struct WantedPlanInput {
+	WantedPolicy policy = WantedPolicy::PerPlayer;
+	uint8_t engineStars = 0;
+	uint8_t lastAppliedStars = 0;
+	uint8_t ownEarnedStars = 0;
+	uint8_t maxWantedStars = 6;
+	uint8_t vehicleCoOccupantMaxStars = 0;   // Used in PerPlayer (GTA Online shared-car rule)
+	uint8_t sessionNonBorrowedMaxStars = 0;  // Used in SharedCoop (excludes borrowers to break deadlock)
+};
+
+struct WantedPlanOutput {
+	uint8_t targetStars = 0;
+	uint8_t newOwnEarnedStars = 0;
+	uint8_t newAppliedStars = 0;
+	bool shouldWriteEngine = false;
+	bool isBorrowed = false;
+};
+
+inline WantedPlanOutput PlanWanted(const WantedPlanInput &in)
+{
+	const uint8_t cap = std::clamp<uint8_t>(in.maxWantedStars, 1u, 6u);
+	const uint8_t engine = std::min<uint8_t>(in.engineStars, 6u);
+	uint8_t own = std::min<uint8_t>(in.ownEarnedStars, cap);
+
+	// Re-read own earned stars ONLY when the local engine moved away from what we last wrote.
+	if(engine > in.lastAppliedStars){
+		own = std::min<uint8_t>(engine, cap); // Local crime raised stars
+	}else if(engine < in.lastAppliedStars){
+		own = std::min<uint8_t>(own, engine); // Death, bust, bribe, or respray lowered stars (never raises own!)
+	}
+
+	uint8_t floorStars = 0;
+	if(in.policy == WantedPolicy::PerPlayer){
+		floorStars = std::min<uint8_t>(in.vehicleCoOccupantMaxStars, cap);
+	}else if(in.policy == WantedPolicy::SharedCoop){
+		floorStars = std::min<uint8_t>(in.sessionNonBorrowedMaxStars, cap);
+	}
+
+	const uint8_t target = (in.policy == WantedPolicy::Disabled)
+		? 0u
+		: std::min<uint8_t>(std::max<uint8_t>(own, floorStars), cap);
+
+	WantedPlanOutput out{};
+	out.targetStars = target;
+	out.shouldWriteEngine = (target != engine);
+	out.newAppliedStars = target;
+	if(in.policy == WantedPolicy::PerPlayer){
+		// In PerPlayer, a star adopted from sharing a car becomes yours so police don't abort when you exit.
+		out.newOwnEarnedStars = target;
+		out.isBorrowed = false;
+	}else if(in.policy == WantedPolicy::SharedCoop){
+		out.newOwnEarnedStars = own;
+		out.isBorrowed = (target > own);
+	}else{
+		out.newOwnEarnedStars = 0u;
+		out.isBorrowed = false;
+	}
+	return out;
+}
+
+inline Vec3 GetNearestPoliceStationSpawn(const Vec3 &pos)
+{
+	// Authentic GTA III Police Station release points:
+	// Portland View, Torrington (Staunton Island), Pike Creek (Shoreside Vale)
+	static constexpr std::array<Vec3, 3> kStations = {{
+		{ 1142.8f, -675.2f, 14.9f },
+		{ 340.5f,  -1123.5f, 25.9f },
+		{ -1255.0f, -135.5f, 58.8f }
+	}};
+	Vec3 best = kStations[0];
+	float bestD2 = 1e20f;
+	for(const Vec3 &s : kStations){
+		const float dx = pos.x - s.x;
+		const float dy = pos.y - s.y;
+		const float d2 = dx * dx + dy * dy;
+		if(d2 < bestD2){
+			bestD2 = d2;
+			best = s;
+		}
+	}
+	return best;
+}
+
 } // namespace lcvr::net
 
 #endif // LIBERTYVR_NET_WANTED_ESCALATION_H

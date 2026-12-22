@@ -12,7 +12,7 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 12;
+constexpr uint16_t kProtocolVersion = 20;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
@@ -132,7 +132,8 @@ enum class ArenaMapId : uint8_t {
 	IndustrialPark = 5,
 	TheDocks = 6,
 	Staunton = 7,
-	Portland = 8
+	Portland = 8,
+	Shoreside = 9
 };
 
 struct ArenaBounds {
@@ -168,6 +169,8 @@ inline ArenaBounds GetArenaBounds(ArenaMapId arena)
 		return { arena, "staunton", 96.8f, -1001.0f, 540.0f, -15.0f, 190.0f, false, 26.0f };
 	case ArenaMapId::Portland:
 		return { arena, "portland", 1145.0f, -555.0f, 585.0f, -15.0f, 130.0f, false, 15.0f };
+	case ArenaMapId::Shoreside:
+		return { arena, "shoreside", -1075.0f, -60.0f, 680.0f, -15.0f, 160.0f, false, 59.0f };
 	}
 	return GetArenaBounds(ArenaMapId::LibertyCity);
 }
@@ -214,7 +217,20 @@ enum class PacketType : uint8_t {
 	RoomLookupRequest = 54,
 	RoomLookupResponse = 55,
 	RoomPunchHint = 56,
-	RoomRelayFrame = 57
+	RoomRelayFrame = 57,
+	// V3 Distributed Client-Authoritative World packets (Protocol v20)
+	EntityTempClaim = 60,
+	EntityAssignNetId = 61,
+	EntityAdopt = 62,
+	VehicleCustody = 63,
+	VehicleSettled = 64,
+	CarPromoted = 65,
+	CopHandover = 66,
+	PedSpeechEvent = 67,
+	ResprayEvent = 68,
+	PickupTakenEvent = 69,
+	PlayerHealthSync = 70,
+	EntityReleaseRequest = 71
 };
 
 enum class RejectReason : uint8_t {

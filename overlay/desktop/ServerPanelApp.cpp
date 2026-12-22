@@ -1,0 +1,1024 @@
+#include "ServerPanelApp.h"
+#include "DesktopMirror.h"
+#include "NetCoordinator.h"
+#include "NetDiscovery.h"
+#include "NetDistributedWorld.h"
+#include "NetManifest.h"
+#include "NetMatchRules.h"
+#include "NetProtocol.h"
+#include "NetRoomBroker.h"
+#include "NetStudioConfig.h"
+#include "NetTransport.h"
+#include "NetWantedEscalation.h"
+
+#include "imgui.h"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#include <vulkan/vulkan.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
+#include <sys/types.h>
+#endif
+
+namespace ServerPanel {
+namespace {
+
+using namespace lcvr::net;
+using Clock = std::chrono::steady_clock;
+
+std::atomic<bool> gStopSignal{ false };
+
+void OnSignal(int)
+{
+	gStopSignal.store(true, std::memory_order_relaxed);
+}
+
+constexpr ArenaMapId kServerSelectableArenas[] = {
+	ArenaMapId::LibertyCity,
+	ArenaMapId::Portland,
+	ArenaMapId::Staunton,
+	ArenaMapId::Shoreside
+};
+constexpr const char *kServerArenaLabels[] = {
+	"LIBERTY CITY (OPEN WORLD)",
+	"PORTLAND",
+	"STAUNTON ISLAND",
+	"SHORESIDE VALE"
+};
+
+constexpr GameModeId kServerSelectableModes[] = {
+	GameModeId::FreeRoamNoTraffic,
+	GameModeId::FreeRoamCoop,
+	GameModeId::FenTy0_Deathmatch,
+	GameModeId::FenTy1_DeathmatchStealth,
+	GameModeId::FenTy2_TeamDeathmatch,
+	GameModeId::FenTy3_TeamDeathmatchStealth,
+	GameModeId::FenTy4_StashTheCash,
+	GameModeId::FenTy5_CaptureTheFlag,
+	GameModeId::FenTy6_RatRace,
+	GameModeId::FenTy7_Domination,
+	GameModeId::WaveSurvival,
+	GameModeId::GtaRace,
+	GameModeId::CopsAndCrooks
+};
+
+// Minimal self-contained Vulkan context + 16x16 dark-slate backdrop image so
+// Desktop::Present renders the ImGui control panel with zero re3 / librw linkage.
+struct MinimalPanelVulkan {
+	VkInstance instance = VK_NULL_HANDLE;
+	VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+	VkDevice device = VK_NULL_HANDLE;
+	VkQueue queue = VK_NULL_HANDLE;
+	uint32_t queueFamily = 0;
+	VkCommandPool cmdPool = VK_NULL_HANDLE;
+	VkImage backdropImage = VK_NULL_HANDLE;
+	VkDeviceMemory backdropMemory = VK_NULL_HANDLE;
+	VkImageView backdropView = VK_NULL_HANDLE;
+
+	static void Check(VkResult r, const char *what)
+	{
+		if(r != VK_SUCCESS)
+			throw std::runtime_error(std::string(what) + " (Vulkan " + std::to_string(r) + ")");
+	}
+
+	void Open()
+	{
+		VkApplicationInfo app{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
+		app.pApplicationName = "Liberty City VR Dedicated Server";
+		app.apiVersion = VK_API_VERSION_1_1;
+
+		unsigned extCount = 0;
+		const char *const *exts = Desktop::VulkanExtensions(extCount);
+		VkInstanceCreateInfo ici{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+		ici.pApplicationInfo = &app;
+		ici.enabledExtensionCount = extCount;
+		ici.ppEnabledExtensionNames = exts;
+		Check(vkCreateInstance(&ici, nullptr, &instance), "vkCreateInstance");
+
+		VkSurfaceKHR surface = VK_NULL_HANDLE;
+		if(!SDL_Vulkan_CreateSurface(static_cast<SDL_Window *>(Desktop::WindowHandle()), instance, nullptr, &surface))
+			throw std::runtime_error("SDL_Vulkan_CreateSurface failed");
+
+		try {
+			uint32_t devCount = 0;
+			Check(vkEnumeratePhysicalDevices(instance, &devCount, nullptr), "vkEnumeratePhysicalDevices");
+			std::vector<VkPhysicalDevice> devs(devCount);
+			Check(vkEnumeratePhysicalDevices(instance, &devCount, devs.data()), "vkEnumeratePhysicalDevices");
+
+			int bestScore = -1;
+			for(VkPhysicalDevice pd : devs){
+				VkPhysicalDeviceProperties props{};
+				vkGetPhysicalDeviceProperties(pd, &props);
+				if(props.apiVersion < VK_API_VERSION_1_1) continue;
+				uint32_t qCount = 0;
+				vkGetPhysicalDeviceQueueFamilyProperties(pd, &qCount, nullptr);
+				std::vector<VkQueueFamilyProperties> qProps(qCount);
+				vkGetPhysicalDeviceQueueFamilyProperties(pd, &qCount, qProps.data());
+				for(uint32_t qi = 0; qi < qCount; ++qi){
+					VkBool32 present = VK_FALSE;
+					vkGetPhysicalDeviceSurfaceSupportKHR(pd, qi, surface, &present);
+					if(present && (qProps[qi].queueFlags & VK_QUEUE_GRAPHICS_BIT)){
+						const int score = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) ? 2 : 1;
+						if(score > bestScore){
+							bestScore = score;
+							physicalDevice = pd;
+							queueFamily = qi;
+						}
+					}
+				}
+			}
+			if(physicalDevice == VK_NULL_HANDLE)
+				throw std::runtime_error("No Vulkan 1.1 graphics/present GPU found");
+
+			const float prio = 1.0f;
+			VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+			qci.queueFamilyIndex = queueFamily;
+			qci.queueCount = 1;
+			qci.pQueuePriorities = &prio;
+
+			const char *swapchainExt = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+			VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+			dci.queueCreateInfoCount = 1;
+			dci.pQueueCreateInfos = &qci;
+			dci.enabledExtensionCount = 1;
+			dci.ppEnabledExtensionNames = &swapchainExt;
+			Check(vkCreateDevice(physicalDevice, &dci, nullptr, &device), "vkCreateDevice");
+			vkGetDeviceQueue(device, queueFamily, 0, &queue);
+
+			// Create 16x16 2-layer backdrop image initialized to dark slate in COLOR_ATTACHMENT_OPTIMAL.
+			VkImageCreateInfo imgCi{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+			imgCi.imageType = VK_IMAGE_TYPE_2D;
+			imgCi.format = VK_FORMAT_R8G8B8A8_UNORM;
+			imgCi.extent = { 16, 16, 1 };
+			imgCi.mipLevels = 1;
+			imgCi.arrayLayers = 2;
+			imgCi.samples = VK_SAMPLE_COUNT_1_BIT;
+			imgCi.tiling = VK_IMAGE_TILING_OPTIMAL;
+			imgCi.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+			Check(vkCreateImage(device, &imgCi, nullptr, &backdropImage), "vkCreateImage");
+
+			VkMemoryRequirements req{};
+			vkGetImageMemoryRequirements(device, backdropImage, &req);
+			VkPhysicalDeviceMemoryProperties mp{};
+			vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mp);
+			uint32_t memIdx = UINT32_MAX;
+			for(uint32_t i = 0; i < mp.memoryTypeCount; ++i){
+				if((req.memoryTypeBits & (1u << i)) &&
+				   (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)){
+					memIdx = i;
+					break;
+				}
+			}
+			if(memIdx == UINT32_MAX)
+				throw std::runtime_error("No device-local memory for backdrop image");
+			VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+			mai.allocationSize = req.size;
+			mai.memoryTypeIndex = memIdx;
+			Check(vkAllocateMemory(device, &mai, nullptr, &backdropMemory), "vkAllocateMemory");
+			Check(vkBindImageMemory(device, backdropImage, backdropMemory, 0), "vkBindImageMemory");
+
+			VkImageViewCreateInfo ivci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+			ivci.image = backdropImage;
+			ivci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+			ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+			ivci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2 };
+			Check(vkCreateImageView(device, &ivci, nullptr, &backdropView), "vkCreateImageView");
+
+			VkCommandPoolCreateInfo cpci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+			cpci.queueFamilyIndex = queueFamily;
+			cpci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+			Check(vkCreateCommandPool(device, &cpci, nullptr, &cmdPool), "vkCreateCommandPool");
+
+			VkCommandBuffer cmd = VK_NULL_HANDLE;
+			VkCommandBufferAllocateInfo cbai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+			cbai.commandPool = cmdPool;
+			cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			cbai.commandBufferCount = 1;
+			Check(vkAllocateCommandBuffers(device, &cbai, &cmd), "vkAllocateCommandBuffers");
+
+			VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+			cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			Check(vkBeginCommandBuffer(cmd, &cbbi), "vkBeginCommandBuffer");
+
+			VkImageMemoryBarrier toDst{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+			toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+			toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			toDst.image = backdropImage;
+			toDst.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2 };
+			toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+			VkClearColorValue clearCol{};
+			clearCol.float32[0] = 0.06f;
+			clearCol.float32[1] = 0.08f;
+			clearCol.float32[2] = 0.12f;
+			clearCol.float32[3] = 1.0f;
+			VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2 };
+			vkCmdClearColorImage(cmd, backdropImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearCol, 1, &range);
+
+			VkImageMemoryBarrier toColor{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+			toColor.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			toColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			toColor.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			toColor.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			toColor.image = backdropImage;
+			toColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2 };
+			toColor.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			toColor.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+			vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				0, 0, nullptr, 0, nullptr, 1, &toColor);
+
+			Check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+			VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+			si.commandBufferCount = 1;
+			si.pCommandBuffers = &cmd;
+			Check(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit");
+			Check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+			vkFreeCommandBuffers(device, cmdPool, 1, &cmd);
+		}catch(...){
+			vkDestroySurfaceKHR(instance, surface, nullptr);
+			throw;
+		}
+		vkDestroySurfaceKHR(instance, surface, nullptr);
+
+		if(!Desktop::InitializeGpu(instance, physicalDevice, device, queue, queueFamily))
+			throw std::runtime_error("Desktop::InitializeGpu failed");
+	}
+
+	void Close()
+	{
+		if(device != VK_NULL_HANDLE){
+			vkDeviceWaitIdle(device);
+			Desktop::ShutdownGpu();
+			if(cmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(device, cmdPool, nullptr);
+			if(backdropView != VK_NULL_HANDLE) vkDestroyImageView(device, backdropView, nullptr);
+			if(backdropImage != VK_NULL_HANDLE) vkDestroyImage(device, backdropImage, nullptr);
+			if(backdropMemory != VK_NULL_HANDLE) vkFreeMemory(device, backdropMemory, nullptr);
+			vkDestroyDevice(device, nullptr);
+		}
+		if(instance != VK_NULL_HANDLE)
+			vkDestroyInstance(instance, nullptr);
+		instance = VK_NULL_HANDLE;
+		physicalDevice = VK_NULL_HANDLE;
+		device = VK_NULL_HANDLE;
+		queue = VK_NULL_HANDLE;
+		cmdPool = VK_NULL_HANDLE;
+		backdropImage = VK_NULL_HANDLE;
+		backdropMemory = VK_NULL_HANDLE;
+		backdropView = VK_NULL_HANDLE;
+	}
+};
+
+std::filesystem::path ExecutableDir()
+{
+#if defined(_WIN32)
+	wchar_t buf[MAX_PATH]{};
+	const DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+	if(len > 0)
+		return std::filesystem::path(buf).parent_path();
+	return std::filesystem::current_path();
+#else
+	char buf[4096]{};
+	const ssize_t len = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+	if(len > 0){
+		buf[len] = '\0';
+		return std::filesystem::path(buf).parent_path();
+	}
+	return std::filesystem::current_path();
+#endif
+}
+
+bool SpawnFlatscreenClientProcess(uint16_t port, const std::string &playerName, std::string &outStatus)
+{
+	const std::filesystem::path dir = ExecutableDir();
+#if defined(_WIN32)
+	const std::filesystem::path exe = dir / "libertyvr-flat-client.exe";
+	if(!std::filesystem::exists(exe)){
+		outStatus = "libertyvr-flat-client.exe not found next to server binary.";
+		return false;
+	}
+	std::string cmd = "\"" + exe.string() + "\" --connect 127.0.0.1 --port " +
+		std::to_string(port) + " --name \"" + playerName + "\"";
+	STARTUPINFOA si{};
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi{};
+	std::vector<char> mutableCmd(cmd.begin(), cmd.end());
+	mutableCmd.push_back('\0');
+	if(!CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+	                   CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi)){
+		outStatus = "Failed to spawn libertyvr-flat-client.exe.";
+		return false;
+	}
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	outStatus = "Launched flatscreen client \"" + playerName + "\" -> 127.0.0.1:" + std::to_string(port);
+	return true;
+#else
+	const std::filesystem::path exe = dir / "libertyvr-flat-client";
+	if(!std::filesystem::exists(exe)){
+		outStatus = "libertyvr-flat-client not found in " + dir.string();
+		return false;
+	}
+	const std::string portStr = std::to_string(port);
+	const pid_t pid = ::fork();
+	if(pid < 0){
+		outStatus = "fork() failed while spawning libertyvr-flat-client.";
+		return false;
+	}
+	if(pid == 0){
+		::setsid();
+		const std::string exeStr = exe.string();
+		char *argv[] = {
+			const_cast<char *>(exeStr.c_str()),
+			const_cast<char *>("--connect"),
+			const_cast<char *>("127.0.0.1"),
+			const_cast<char *>("--port"),
+			const_cast<char *>(portStr.c_str()),
+			const_cast<char *>("--name"),
+			const_cast<char *>(playerName.c_str()),
+			nullptr
+		};
+		::execv(exeStr.c_str(), argv);
+		::_exit(127);
+	}
+	outStatus = "Launched flatscreen client \"" + playerName + "\" (PID " + std::to_string(pid) +
+		") -> 127.0.0.1:" + portStr;
+	return true;
+#endif
+}
+
+int RunSelfTest()
+{
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 20, 4, 0, 0x7777u });
+
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::LibertyCity;
+	cfg.manifest.traffic = TrafficDensityMode::Normal;
+	cfg.manifest.wanted = WantedPolicy::PerPlayer;
+	cfg.manifest.maxPlayers = 16;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0x1001u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	if(!server.Start()){
+		std::fprintf(stderr, "self-test FAIL: coordinator start\n");
+		return 1;
+	}
+
+	SessionManifest m0 = cfg.manifest;
+	m0.hostTier = HostTier::StandaloneHeadset;
+	NetClientSession c0(m0, "QuestHost", std::make_unique<LoopbackSimTransport>(hub), 0x2001u);
+
+	SessionManifest m1 = cfg.manifest;
+	m1.hostTier = HostTier::DesktopPcvr;
+	NetClientSession c1(m1, "FlatTester1", std::make_unique<LoopbackSimTransport>(hub), 0x3001u);
+
+	if(!c0.Connect("127.0.0.1", server.BoundPort()) || !c1.Connect("127.0.0.1", server.BoundPort())){
+		std::fprintf(stderr, "self-test FAIL: connect\n");
+		return 1;
+	}
+
+	uint32_t nowMs = 0;
+	auto pump = [&](int ticks) {
+		for(int t = 0; t < ticks; ++t){
+			nowMs += 33;
+			server.Step(nowMs);
+			c0.Step(nowMs);
+			c1.Step(nowMs);
+		}
+	};
+	pump(20);
+	if(c0.GetState() != NetClientSession::State::Connected || c1.GetState() != NetClientSession::State::Connected){
+		std::fprintf(stderr, "self-test FAIL: handshake\n");
+		return 1;
+	}
+
+	// Send initial positions near Portland street so adoption range checks have valid peer positions.
+	NetVrRigSnapshot r0{}, r1{};
+	r0.rootPos = { 900.0f, -430.0f, 15.0f };
+	r1.rootPos = { 925.0f, -430.0f, 15.0f };
+	r0.SetWantedAndFlags(0, false, true);
+	r1.SetWantedAndFlags(3, false, false);
+	c0.SendVrRigSnapshot(r0);
+	c1.SendVrRigSnapshot(r1);
+	pump(10);
+
+	// 1. V3 tempId -> netId ambient car claim.
+	c0.ClaimLocalAmbientEntity(42u, NetEntityKind::Vehicle, 116u, { 910.0f, -430.0f, 15.0f }, 0u, 1u, 2u, 0, -1);
+	pump(10);
+	EntityAssignNetIdEvent assign{};
+	if(!c0.PopAssignedEntityNetId(assign) || assign.tempId != 42u || assign.entityId == kInvalidEntityId){
+		std::fprintf(stderr, "self-test FAIL: EntityTempClaim -> EntityAssignNetId\n");
+		return 1;
+	}
+
+	// 2. Client 1 claims seat 0 -> in-place CarPromoted under same netId.
+	c1.RequestVehicleSeat(assign.entityId, 0u);
+	pump(10);
+	CarPromotedEvent promo{};
+	if(!c1.PopCarPromotedEvent(promo) || promo.vehicleId != assign.entityId || promo.driverPlayerId != c1.LocalPlayerId()){
+		std::fprintf(stderr, "self-test FAIL: ambient CarPromoted\n");
+		return 1;
+	}
+
+	// 3. Client 1 leaves seat 0 -> custodian assigned -> VehicleSettled clears custody.
+	c1.RequestLeaveVehicleSeat(assign.entityId);
+	pump(10);
+	VehicleCustodyEvent cust{};
+	if(!c1.PopVehicleCustodyEvent(cust) || cust.custodianPlayerId != c1.LocalPlayerId()){
+		std::fprintf(stderr, "self-test FAIL: VehicleCustody on exit\n");
+		return 1;
+	}
+	c1.SendVehicleSettled(assign.entityId);
+	pump(10);
+	if(!c1.PopVehicleCustodyEvent(cust) || cust.custodianPlayerId != kInvalidPlayerId){
+		std::fprintf(stderr, "self-test FAIL: VehicleSettled clear\n");
+		return 1;
+	}
+
+	// 4. Voluntary release adopts to nearby peer instead of despawning.
+	c1.ReleaseAmbientEntity(assign.entityId);
+	pump(10);
+	EntityAdoptEvent adopt{};
+	if(!c0.PopEntityAdoptEvent(adopt) || adopt.entityId != assign.entityId || adopt.newOwnerPlayerId != c0.LocalPlayerId()){
+		std::fprintf(stderr, "self-test FAIL: EntityAdopt handoff\n");
+		return 1;
+	}
+
+	std::printf("libertyvr-server V3 self-test PASS (room=%s, proto=v%u, rigBytes=%zu)\n",
+		server.RoomCode().c_str(), unsigned(kProtocolVersion), kVrRigSnapshotWireBytes);
+	return 0;
+}
+
+struct ServerUiState {
+	char serverNameBuf[64]{};
+	int port = kDefaultGamePort;
+	int maxPlayers = 16;
+	int modeIdx = 1;    // FreeRoamCoop
+	int arenaIdx = 0;   // LibertyCity
+	int trafficIdx = 2; // Normal
+	int wantedIdx = 1;  // PerPlayer
+	int maxWantedStars = 6;
+	bool highStarEvasionDecay = false;
+	bool allowCheats = false;
+	int voiceIdx = 0;
+	char brokerIpBuf[64]{};
+	int brokerPort = kDefaultBrokerPort;
+	bool runLocalBroker = false;
+
+	float timeOfDayHour = 12.0f;
+	bool advanceClock = true;
+	int weather = 0;
+
+	char launchClientNameBuf[32]{};
+	int launchedClientCounter = 1;
+	std::string configPath;
+	std::string statusBanner = "Server stopped (zero game data required)";
+
+	bool serverRunning = false;
+	std::unique_ptr<NetCoordinator> server;
+	LanDiscoveryResponder lanResponder;
+	NetRoomBrokerClient brokerClient;
+	std::unique_ptr<NetRoomBroker> localBroker;
+	std::array<uint8_t, 16> brokerToken{};
+	uint32_t lastBrokerRegMs = 0;
+	uint32_t lastEnvSyncMs = 0;
+	Clock::time_point startTime = Clock::now();
+	double lastFrameMs = 0.0;
+
+	uint32_t ClockMs() const
+	{
+		return static_cast<uint32_t>(
+			std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - startTime).count());
+	}
+
+	NetStudioSavedConfig CaptureConfig() const
+	{
+		NetStudioSavedConfig cfg{};
+		cfg.serverName = serverNameBuf;
+		cfg.port = static_cast<uint16_t>(std::clamp(port, 0, 65535));
+		cfg.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
+		cfg.modeIdx = std::clamp(modeIdx, 0, 12);
+		cfg.arenaIdx = std::clamp(arenaIdx, 0, 3);
+		cfg.trafficIdx = std::clamp(trafficIdx, 0, 2);
+		cfg.wantedIdx = std::clamp(wantedIdx, 0, 2);
+		cfg.maxWantedStars = std::clamp(maxWantedStars, 1, 6);
+		cfg.highStarEvasionDecay = highStarEvasionDecay;
+		cfg.allowCheats = allowCheats;
+		cfg.voiceIdx = std::clamp(voiceIdx, 0, 2);
+		cfg.brokerIp = brokerIpBuf;
+		cfg.brokerPort = static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535));
+		cfg.timeOfDayHour = timeOfDayHour;
+		cfg.advanceClock = advanceClock;
+		cfg.weather = std::clamp(weather, 0, 3);
+		return cfg;
+	}
+
+	void ApplyConfig(const NetStudioSavedConfig &cfg)
+	{
+		std::snprintf(serverNameBuf, sizeof(serverNameBuf), "%s", cfg.serverName.c_str());
+		port = cfg.port;
+		maxPlayers = std::clamp<int>(cfg.maxPlayers, 2, 32);
+		modeIdx = std::clamp(cfg.modeIdx, 0, 12);
+		arenaIdx = std::clamp(cfg.arenaIdx, 0, 3);
+		trafficIdx = std::clamp(cfg.trafficIdx, 0, 2);
+		wantedIdx = std::clamp(cfg.wantedIdx, 0, 2);
+		maxWantedStars = std::clamp(cfg.maxWantedStars, 1, 6);
+		highStarEvasionDecay = cfg.highStarEvasionDecay;
+		allowCheats = cfg.allowCheats;
+		voiceIdx = std::clamp(cfg.voiceIdx, 0, 2);
+		std::snprintf(brokerIpBuf, sizeof(brokerIpBuf), "%s", cfg.brokerIp.c_str());
+		brokerPort = std::clamp<int>(cfg.brokerPort, 1, 65535);
+		timeOfDayHour = std::clamp(cfg.timeOfDayHour, 0.0f, 23.95f);
+		advanceClock = cfg.advanceClock;
+		weather = std::clamp(cfg.weather, 0, 3);
+	}
+
+	bool StartServer()
+	{
+		StopServer();
+
+		if(runLocalBroker){
+			localBroker = std::make_unique<NetRoomBroker>();
+			if(!localBroker->Start(static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535)))){
+				localBroker.reset();
+			}
+		}
+
+		CoordinatorConfig cfg{};
+		cfg.serverName = serverNameBuf[0] ? serverNameBuf : "LCVR Dedicated Server";
+		cfg.port = static_cast<uint16_t>(std::clamp(port, 0, 65535));
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.hostTier = HostTier::DedicatedServer;
+		cfg.manifest.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
+		cfg.manifest.mode = kServerSelectableModes[std::clamp(modeIdx, 0, 12)];
+		cfg.manifest.arena = kServerSelectableArenas[std::clamp(arenaIdx, 0, 3)];
+		cfg.manifest.traffic = static_cast<TrafficDensityMode>(std::clamp(trafficIdx, 0, 2));
+		cfg.manifest.wanted = static_cast<WantedPolicy>(std::clamp(wantedIdx, 0, 2));
+		cfg.manifest.maxWantedStars = static_cast<uint8_t>(std::clamp(maxWantedStars, 1, 6));
+		cfg.manifest.highStarEvasionDecay = highStarEvasionDecay;
+		cfg.manifest.allowCheats = allowCheats;
+
+		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
+		if(!server->Start()){
+			server.reset();
+			statusBanner = "ERROR: Failed to bind UDP port " + std::to_string(cfg.port);
+			return false;
+		}
+		port = server->BoundPort();
+		lanResponder.Start(kDefaultDiscoveryPort);
+		if(brokerIpBuf[0] != '\0'){
+			FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
+			brokerClient.Start();
+			lastBrokerRegMs = 0;
+		}
+		serverRunning = true;
+		lastEnvSyncMs = 0;
+		statusBanner = "HOSTING ROOM " + server->RoomCode() + " ON UDP " + std::to_string(port) +
+			" (Protocol v" + std::to_string(kProtocolVersion) + " — Distributed Data-Free)";
+		return true;
+	}
+
+	void StopServer()
+	{
+		lanResponder.Stop();
+		brokerClient.Stop();
+		if(server){
+			server->Stop();
+			server.reset();
+		}
+		if(localBroker){
+			localBroker->Stop();
+			localBroker.reset();
+		}
+		serverRunning = false;
+		statusBanner = "Server stopped (zero game data required)";
+	}
+
+	void StepNetwork(double dtSec)
+	{
+		const uint32_t nowMs = ClockMs();
+		if(localBroker)
+			localBroker->Poll(nowMs);
+		if(!serverRunning || !server)
+			return;
+
+		server->Step(nowMs);
+		if(lanResponder.IsRunning())
+			lanResponder.PollAndRespond(server->BuildDiscoveryBeacon());
+		if(brokerClient.IsRunning()){
+			brokerClient.Poll(nowMs);
+			if(brokerIpBuf[0] != '\0' && (lastBrokerRegMs == 0u || nowMs - lastBrokerRegMs >= 5000u)){
+				lastBrokerRegMs = nowMs;
+				brokerClient.SendRegister(
+					brokerIpBuf, static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535)),
+					server->BuildDiscoveryBeacon(), brokerToken);
+			}
+		}
+
+		if(advanceClock){
+			// Authentic GTA III game clock: 1 real second = 1 game minute (1/60 hour).
+			timeOfDayHour = std::fmod(timeOfDayHour + static_cast<float>(dtSec) / 60.0f, 24.0f);
+		}
+		if(lastEnvSyncMs == 0u || nowMs - lastEnvSyncMs >= 1000u){
+			lastEnvSyncMs = nowMs;
+			NetWorldEnvironmentSnapshot env{};
+			const int totalMins = static_cast<int>(timeOfDayHour * 60.0f) % (24 * 60);
+			env.gameHour = static_cast<uint8_t>(totalMins / 60);
+			env.gameMinute = static_cast<uint8_t>(totalMins % 60);
+			env.msPerGameMinute = advanceClock ? 1000u : 60000u;
+			env.oldWeather = static_cast<int8_t>(weather);
+			env.newWeather = static_cast<int8_t>(weather);
+			env.forcedWeather = static_cast<int8_t>(weather);
+			env.trafficLightPhaseMs = static_cast<uint16_t>(nowMs & 16383u);
+			server->ServerUpdateWorldEnvironment(env, nowMs);
+		}
+	}
+
+	void DrawUi()
+	{
+		const ImGuiIO &io = ImGui::GetIO();
+		const float winW = std::max(800.0f, io.DisplaySize.x);
+		const float winH = std::max(540.0f, io.DisplaySize.y);
+
+		// Left Pane: Lobby Configuration & Controls (LovePad Parity)
+		ImGui::SetNextWindowPos(ImVec2(14, 14), ImGuiCond_Always);
+		ImGui::SetNextWindowSize(ImVec2(430, winH - 28), ImGuiCond_Always);
+		if(ImGui::Begin("Liberty City VR — Dedicated Server (V3 Data-Free)", nullptr,
+		                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse)){
+			ImGui::TextColored(serverRunning ? ImVec4(0.35f, 0.95f, 0.45f, 1.0f) : ImVec4(0.95f, 0.75f, 0.35f, 1.0f),
+				"%s", statusBanner.c_str());
+			ImGui::Text("Zero GTA III files required | Frame: %.2f ms", lastFrameMs);
+			ImGui::Separator();
+
+			if(!serverRunning){
+				if(ImGui::Button("Start Dedicated Server", ImVec2(190, 28)))
+					StartServer();
+			}else{
+				if(ImGui::Button("Stop Dedicated Server", ImVec2(190, 28)))
+					StopServer();
+			}
+			ImGui::SameLine();
+			if(ImGui::Button("Save Configuration", ImVec2(140, 28))){
+				if(SaveNetStudioConfigFile(configPath, CaptureConfig()))
+					statusBanner = "Saved config -> " + configPath;
+				else
+					statusBanner = "ERROR: Failed to save " + configPath;
+			}
+
+			ImGui::Separator();
+			if(ImGui::CollapsingHeader("Lobby Settings (LovePad Parity)", ImGuiTreeNodeFlags_DefaultOpen)){
+				if(serverRunning)
+					ImGui::TextDisabled("Stop server to change lobby rules.");
+				ImGui::InputText("Server Name", serverNameBuf, sizeof(serverNameBuf));
+				ImGui::InputInt("UDP Port", &port);
+				port = std::clamp(port, 0, 65535);
+				ImGui::SliderInt("Max Players", &maxPlayers, 2, 32);
+
+				static const char *kModeNames[13] = {
+					"FREE ROAM (NO TRAFFIC)", "CO-OP SANDBOX", "DEATHMATCH", "DEATHMATCH STEALTH",
+					"TEAM DEATHMATCH", "TEAM DM STEALTH", "STASH THE CASH", "CAPTURE THE FLAG",
+					"RAT RACE", "DOMINATION", "WAVE SURVIVAL", "GTA RACE", "COPS N CROOKS"
+				};
+				ImGui::Combo("Game Mode", &modeIdx, kModeNames, 13);
+				ImGui::Combo("Spawn / Map", &arenaIdx, kServerArenaLabels, 4);
+
+				static const char *kTrafficNames[3] = { "OFF", "LOW", "NORMAL (FULL NATIVE)" };
+				ImGui::Combo("Ambient Traffic & Peds", &trafficIdx, kTrafficNames, 3);
+
+				static const char *kWantedNames[3] = { "OFF", "PER-PLAYER (NATIVE)", "SHARED CO-OP" };
+				ImGui::Combo("Wanted / Police", &wantedIdx, kWantedNames, 3);
+				if(wantedIdx != 0){
+					static const char *kStarLabels[6] = { "1 STAR", "2 STARS", "3 STARS", "4 STARS", "5 STARS", "6 STARS" };
+					int starIdx = std::clamp(maxWantedStars - 1, 0, 5);
+					if(ImGui::Combo("Max Wanted Level", &starIdx, kStarLabels, 6))
+						maxWantedStars = starIdx + 1;
+					ImGui::Checkbox("Allow 2*-6* Evasion Decay (Off = Strict GTA3)", &highStarEvasionDecay);
+				}
+
+				ImGui::Checkbox("Allow Cheats in Multiplayer", &allowCheats);
+
+				static const char *kVoiceNames[3] = { "OFF", "3D PROXIMITY", "TEAM RADIO" };
+				ImGui::Combo("Voice Chat", &voiceIdx, kVoiceNames, 3);
+
+				ImGui::InputText("Room Broker IP (optional)", brokerIpBuf, sizeof(brokerIpBuf));
+				ImGui::InputInt("Broker Port", &brokerPort);
+				brokerPort = std::clamp(brokerPort, 1, 65535);
+				ImGui::Checkbox("Host Local Room Broker", &runLocalBroker);
+			}
+
+			ImGui::Separator();
+			if(ImGui::CollapsingHeader("Shared World Clock & Weather", ImGuiTreeNodeFlags_DefaultOpen)){
+				ImGui::SliderFloat("Time of Day (h)", &timeOfDayHour, 0.0f, 23.95f, "%.2f h");
+				ImGui::Checkbox("Advance Game Clock", &advanceClock);
+				static const char *kWeathers[4] = { "Sunny", "Cloudy", "Rainy", "Foggy" };
+				ImGui::Combo("Weather", &weather, kWeathers, 4);
+			}
+
+			ImGui::Separator();
+			if(ImGui::CollapsingHeader("Multi-Instance Flatscreen Testing", ImGuiTreeNodeFlags_DefaultOpen)){
+				ImGui::TextWrapped("Launch one or more stock re3 Flatscreen Clients to test multi-player sync, multi-island roaming, police, and vehicles alongside your VR headset.");
+				ImGui::InputText("Next Client Name", launchClientNameBuf, sizeof(launchClientNameBuf));
+				if(ImGui::Button("Launch Local Flatscreen Client", ImVec2(260, 28))){
+					if(!serverRunning)
+						StartServer();
+					if(serverRunning){
+						const std::string name = launchClientNameBuf[0] ? launchClientNameBuf : ("FlatTester" + std::to_string(launchedClientCounter));
+						std::string msg;
+						if(SpawnFlatscreenClientProcess(static_cast<uint16_t>(port), name, msg)){
+							++launchedClientCounter;
+							std::snprintf(launchClientNameBuf, sizeof(launchClientNameBuf), "FlatTester%d", launchedClientCounter);
+						}
+						statusBanner = msg;
+					}
+				}
+			}
+		}
+		ImGui::End();
+
+		// Right Pane: Live Connected Players, Distributed Ownership Telemetry & 2D Liberty City Map
+		const float rightX = 458.0f;
+		const float rightW = std::max(340.0f, winW - rightX - 14.0f);
+		ImGui::SetNextWindowPos(ImVec2(rightX, 14), ImGuiCond_Always);
+		ImGui::SetNextWindowSize(ImVec2(rightW, winH - 28), ImGuiCond_Always);
+		if(ImGui::Begin("Live Distributed World Inspector", nullptr,
+		                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse)){
+			if(serverRunning && server){
+				const TransportStats ts = server->GetTransportStats();
+				size_t vehCount = 0, sessionVehCount = 0, pedCount = 0, copCount = 0;
+				for(const auto &kv : server->Ownership().Entities()){
+					const ManagedNetEntity &e = kv.second;
+					if(e.kind == NetEntityKind::Vehicle){
+						++vehCount;
+						if(e.isSessionVehicle) ++sessionVehCount;
+					}else if(e.kind == NetEntityKind::AmbientPed){
+						++pedCount;
+						if(e.pedType == static_cast<uint8_t>(AmbientPedKind::Cop)) ++copCount;
+					}
+				}
+
+				ImGui::Text("Room Code: %s  |  UDP Port: %u  |  Players: %zu/%u",
+					server->RoomCode().c_str(), unsigned(server->BoundPort()),
+					server->ConnectedPlayerCount(), unsigned(server->Manifest().maxPlayers));
+				ImGui::Text("Distributed Entities: %zu total  (%zu Veh [%zu session], %zu Peds [%zu cops])",
+					server->Ownership().ActiveCount(), vehCount, sessionVehCount, pedCount, copCount);
+				ImGui::Text("Transport: TX %llu pkts (%.1f KB)  |  RX %llu pkts (%.1f KB)",
+					static_cast<unsigned long long>(ts.packetsSent), double(ts.bytesSent) / 1024.0,
+					static_cast<unsigned long long>(ts.packetsReceived), double(ts.bytesReceived) / 1024.0);
+				ImGui::Separator();
+
+				ImGui::Text("Connected Players:");
+				const auto board = server->GetScoreboard();
+				if(board.empty()){
+					ImGui::TextDisabled("  No players connected yet. Join from VR LovePad or click 'Launch Local Flatscreen Client'.");
+				}else{
+					for(const auto &row : board){
+						NetVrRigSnapshot rig{};
+						const bool hasRig = server->GetLatestPlayerRig(row.playerId, rig);
+						const HostTier tier = server->GetPlayerHostTier(row.playerId);
+						if(hasRig){
+							ImGui::Text("  P%u %-16s [%s] HP:%3u%s Stars:%u%s Pos:(%.0f, %.0f, %.0f) %s",
+								unsigned(row.playerId), row.name.c_str(), HostTierName(tier),
+								unsigned(row.health), rig.Invulnerable() ? " GOD" : "",
+								unsigned(rig.WantedStars()), rig.WantedBorrowed() ? "(B)" : "",
+								rig.rootPos.x, rig.rootPos.y, rig.rootPos.z,
+								rig.inVehicle ? (rig.vehicleSeat == 0 ? "DRIVING" : "PASSENGER") : "ON FOOT");
+						}else{
+							ImGui::Text("  P%u %-16s [%s] HP:%3u (awaiting first rig)",
+								unsigned(row.playerId), row.name.c_str(), HostTierName(tier), unsigned(row.health));
+						}
+					}
+				}
+
+				ImGui::Separator();
+				ImGui::Text("2D Liberty City Live Ownership Map (Green=Players, Cyan=Vehicles, Amber=Peds, Blue=Cops):");
+				const ImVec2 avail = ImGui::GetContentRegionAvail();
+				const float mapSize = std::max(220.0f, std::min(avail.x - 8.0f, avail.y - 8.0f));
+				const ImVec2 origin = ImGui::GetCursorScreenPos();
+				ImDrawList *dl = ImGui::GetWindowDrawList();
+				dl->AddRectFilled(origin, ImVec2(origin.x + mapSize, origin.y + mapSize), IM_COL32(14, 22, 34, 255), 4.0f);
+				dl->AddRect(origin, ImVec2(origin.x + mapSize, origin.y + mapSize), IM_COL32(70, 95, 130, 255), 4.0f);
+
+				// Map world [-1800..+1800] x [-1800..+1800] onto square canvas.
+				auto toCanvas = [&](float wx, float wy) -> ImVec2 {
+					const float nx = std::clamp((wx + 1800.0f) / 3600.0f, 0.0f, 1.0f);
+					const float ny = std::clamp(1.0f - (wy + 1800.0f) / 3600.0f, 0.0f, 1.0f);
+					return ImVec2(origin.x + nx * mapSize, origin.y + ny * mapSize);
+				};
+
+				// Draw subtle island region labels (Shoreside, Staunton, Portland).
+				dl->AddText(toCanvas(-1200.0f, 200.0f), IM_COL32(90, 120, 155, 160), "SHORESIDE");
+				dl->AddText(toCanvas(60.0f, -600.0f), IM_COL32(90, 120, 155, 160), "STAUNTON");
+				dl->AddText(toCanvas(1000.0f, -400.0f), IM_COL32(90, 120, 155, 160), "PORTLAND");
+
+				for(const auto &kv : server->Ownership().Entities()){
+					const ManagedNetEntity &e = kv.second;
+					const ImVec2 pt = toCanvas(e.position.x, e.position.y);
+					if(e.kind == NetEntityKind::Vehicle){
+						const ImU32 col = e.isSessionVehicle ? IM_COL32(80, 240, 255, 255) : IM_COL32(70, 185, 220, 200);
+						dl->AddRectFilled(ImVec2(pt.x - 2.5f, pt.y - 2.5f), ImVec2(pt.x + 2.5f, pt.y + 2.5f), col);
+					}else if(e.kind == NetEntityKind::AmbientPed){
+						const ImU32 col = (e.pedType == static_cast<uint8_t>(AmbientPedKind::Cop))
+							? IM_COL32(90, 145, 255, 255)
+							: IM_COL32(235, 185, 70, 180);
+						dl->AddCircleFilled(pt, 2.0f, col);
+					}
+				}
+				for(const auto &row : board){
+					NetVrRigSnapshot rig{};
+					if(!server->GetLatestPlayerRig(row.playerId, rig))
+						continue;
+					const ImVec2 pt = toCanvas(rig.rootPos.x, rig.rootPos.y);
+					dl->AddCircleFilled(pt, 5.0f, IM_COL32(75, 255, 110, 255));
+					dl->AddCircle(pt, 160.0f / 3600.0f * mapSize, IM_COL32(75, 255, 110, 75));
+					char lbl[32];
+					std::snprintf(lbl, sizeof(lbl), "P%u %s", unsigned(row.playerId), row.name.c_str());
+					dl->AddText(ImVec2(pt.x + 7.0f, pt.y - 6.0f), IM_COL32(220, 255, 225, 255), lbl);
+				}
+				ImGui::Dummy(ImVec2(mapSize, mapSize));
+			}else{
+				ImGui::TextDisabled("Start the dedicated server on the left to inspect connected players and distributed entities.");
+			}
+		}
+		ImGui::End();
+	}
+};
+
+static ServerUiState *gServerUi = nullptr;
+static void DrawServerUiCallback()
+{
+	if(gServerUi != nullptr)
+		gServerUi->DrawUi();
+}
+
+} // namespace
+
+int Run(const StartupOptions &opts)
+{
+	if(opts.selfTest)
+		return RunSelfTest();
+
+	std::signal(SIGINT, OnSignal);
+	std::signal(SIGTERM, OnSignal);
+
+	ServerUiState st{};
+	st.configPath = opts.configPath.empty()
+		? (ExecutableDir() / "libertyvr_server.ini").string()
+		: opts.configPath;
+
+	NetStudioSavedConfig savedCfg{};
+	if(LoadNetStudioConfigFile(st.configPath, savedCfg)){
+		st.ApplyConfig(savedCfg);
+	}else{
+		st.ApplyConfig(savedCfg);
+	}
+	if(!opts.serverName.empty() && opts.serverName != "LCVR Dedicated Server")
+		std::snprintf(st.serverNameBuf, sizeof(st.serverNameBuf), "%s", opts.serverName.c_str());
+	if(opts.portExplicit)
+		st.port = opts.port;
+	if(opts.maxPlayers >= 2 && opts.maxPlayers <= 32)
+		st.maxPlayers = opts.maxPlayers;
+	if(opts.enableBroker){
+		st.runLocalBroker = true;
+		st.brokerPort = opts.brokerPort;
+	}
+	std::snprintf(st.launchClientNameBuf, sizeof(st.launchClientNameBuf), "FlatTester1");
+
+	// Pure headless CLI mode: zero SDL/Vulkan/GPU initialization!
+	if(opts.headless || opts.brokerOnly){
+		if(opts.brokerOnly){
+			NetRoomBroker broker;
+			if(!broker.Start(opts.brokerPort)){
+				std::fprintf(stderr, "Failed to bind room broker on UDP port %u\n", unsigned(opts.brokerPort));
+				return 1;
+			}
+			std::printf("Liberty City VR Room Broker listening on UDP %u\n", unsigned(broker.BoundPort()));
+			uint64_t ticks = 0;
+			const auto t0 = Clock::now();
+			while(!gStopSignal.load(std::memory_order_relaxed)){
+				const uint32_t nowMs = static_cast<uint32_t>(
+					std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
+				broker.Poll(nowMs);
+				++ticks;
+				if(opts.maxTicks > 0 && ticks >= opts.maxTicks)
+					break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			}
+			broker.Stop();
+			return 0;
+		}
+
+		if(!st.StartServer()){
+			std::fprintf(stderr, "%s\n", st.statusBanner.c_str());
+			return 1;
+		}
+		std::printf("Liberty City VR V3 Headless Server started | Room=%s | UDP=%u | Protocol=v%u | MaxPlayers=%d\n",
+			st.server->RoomCode().c_str(), unsigned(st.server->BoundPort()),
+			unsigned(kProtocolVersion), st.maxPlayers);
+		uint64_t ticks = 0;
+		auto prev = Clock::now();
+		while(!gStopSignal.load(std::memory_order_relaxed)){
+			const auto now = Clock::now();
+			const double dt = std::clamp(std::chrono::duration<double>(now - prev).count(), 0.001, 0.1);
+			prev = now;
+			st.StepNetwork(dt);
+			++ticks;
+			if(opts.maxTicks > 0 && ticks >= opts.maxTicks)
+				break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+		}
+		st.StopServer();
+		return 0;
+	}
+
+	// Lightweight GUI Control Panel mode (SDL3 + minimal Vulkan backdrop + ImGui, zero re3).
+	if(!Desktop::Open(ExecutableDir().string())){
+		std::fprintf(stderr, "Failed to open desktop window for libertyvr-server\n");
+		return 1;
+	}
+
+	MinimalPanelVulkan gpu;
+	gServerUi = &st;
+	try {
+		auto &o = Desktop::Settings();
+		o.panel = true;
+		o.statistics = false;
+		o.capture = false;
+		o.fitSource = false;
+		o.vsync = true;
+		o.sideBySide = false;
+
+		SDL_Window *win = static_cast<SDL_Window *>(Desktop::WindowHandle());
+		SDL_SetWindowResizable(win, true);
+		SDL_SetWindowTitle(win, "Liberty City VR — Dedicated Server (V3 Data-Free)");
+		SDL_MaximizeWindow(win);
+
+		gpu.Open();
+		Desktop::SetToolUi(DrawServerUiCallback);
+
+		if(opts.autoStart)
+			st.StartServer();
+
+		auto prev = Clock::now();
+		uint64_t ticks = 0;
+		while(!Desktop::QuitRequested() && !gStopSignal.load(std::memory_order_relaxed)){
+			const auto frameStart = Clock::now();
+			const double dt = std::clamp(std::chrono::duration<double>(frameStart - prev).count(), 0.001, 0.1);
+			prev = frameStart;
+
+			Desktop::Pump();
+			st.StepNetwork(dt);
+			Desktop::BeginUi();
+			Desktop::Present(gpu.backdropImage, gpu.backdropView, 16, 16, 0.0f, 2);
+			Desktop::EndUi();
+
+			st.lastFrameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+			++ticks;
+			if(opts.maxTicks > 0 && ticks >= opts.maxTicks)
+				break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(12));
+		}
+
+		st.StopServer();
+		Desktop::SetToolUi(nullptr);
+		gpu.Close();
+		Desktop::Close();
+		gServerUi = nullptr;
+		return 0;
+	}catch(const std::exception &ex){
+		std::fprintf(stderr, "libertyvr-server error: %s\n", ex.what());
+		st.StopServer();
+		Desktop::SetToolUi(nullptr);
+		gpu.Close();
+		Desktop::Close();
+		gServerUi = nullptr;
+		return 1;
+	}
+}
+
+} // namespace ServerPanel

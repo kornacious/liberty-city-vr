@@ -83,6 +83,13 @@ inline std::array<Vec3, 4> GetArenaStreetSeeds(ArenaMapId arena)
 			{ 1219.75f, -319.7f,  27.4f },
 			{ 1210.0f,  -822.0f,  15.0f }
 		}};
+	case ArenaMapId::Shoreside:
+		return {{
+			{ -1075.0f, -60.0f,  59.0f },
+			{ -1042.0f, -60.0f,  59.0f },
+			{ -1108.0f, -60.0f,  59.0f },
+			{ -1075.0f, -22.0f,  59.0f }
+		}};
 	}
 	return GetArenaStreetSeeds(ArenaMapId::LibertyCity);
 }

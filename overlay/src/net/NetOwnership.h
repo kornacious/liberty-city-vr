@@ -245,6 +245,13 @@ struct ManagedNetEntity {
 	uint8_t colour2 = 0xFFu;
 	int8_t extra0 = -2;      // -2 = model default/random, -1 = none, 0..5 = specific extra
 	int8_t extra1 = -2;
+	// V3 Distributed World fields:
+	uint8_t custodianPlayerId = kInvalidPlayerId; // Short-lived physics owner of a rolling driverless vehicle
+	bool isSessionVehicle = false;                // Promoted in-place when any player claims seat 0
+	uint8_t pedType = 0;                          // 0=civ, 1=cop, 2=medic, 3=fireman
+	uint32_t damagePanels = 0;
+	uint16_t damageDoors = 0;
+	uint16_t deathAnimId = 0xFFFFu;
 };
 
 struct SeatClaimOutcome {
@@ -386,6 +393,59 @@ public:
 			it->second.ownerPlayerId = preferredOwner;
 			++it->second.leaseEpoch;
 		}
+		return true;
+	}
+
+	bool TransferOwner(uint16_t entityId, uint8_t newOwnerPlayerId, uint16_t *newEpochOut = nullptr)
+	{
+		auto it = entities_.find(entityId);
+		if(it == entities_.end() || newOwnerPlayerId == kInvalidPlayerId)
+			return false;
+		if(it->second.ownerPlayerId != newOwnerPlayerId){
+			it->second.ownerPlayerId = newOwnerPlayerId;
+			++it->second.leaseEpoch;
+		}
+		if(newEpochOut != nullptr)
+			*newEpochOut = it->second.leaseEpoch;
+		return true;
+	}
+
+	bool SetVehicleCustodian(uint16_t vehicleId, uint8_t custodianPlayerId)
+	{
+		auto it = entities_.find(vehicleId);
+		if(it == entities_.end() || it->second.kind != NetEntityKind::Vehicle)
+			return false;
+		it->second.custodianPlayerId = custodianPlayerId;
+		if(custodianPlayerId != kInvalidPlayerId && it->second.ownerPlayerId != custodianPlayerId){
+			it->second.ownerPlayerId = custodianPlayerId;
+			++it->second.leaseEpoch;
+		}
+		return true;
+	}
+
+	bool ClearVehicleCustodian(uint16_t vehicleId)
+	{
+		auto it = entities_.find(vehicleId);
+		if(it == entities_.end() || it->second.kind != NetEntityKind::Vehicle)
+			return false;
+		it->second.custodianPlayerId = kInvalidPlayerId;
+		return true;
+	}
+
+	bool PromoteAmbientCarToSession(uint16_t vehicleId, uint8_t driverPlayerId, uint16_t *newEpochOut = nullptr)
+	{
+		auto it = entities_.find(vehicleId);
+		if(it == entities_.end() || it->second.kind != NetEntityKind::Vehicle)
+			return false;
+		it->second.isSessionVehicle = true;
+		it->second.custodianPlayerId = kInvalidPlayerId;
+		it->second.tier = OwnershipTier::PromotedActive;
+		if(driverPlayerId != kInvalidPlayerId && it->second.ownerPlayerId != driverPlayerId){
+			it->second.ownerPlayerId = driverPlayerId;
+			++it->second.leaseEpoch;
+		}
+		if(newEpochOut != nullptr)
+			*newEpochOut = it->second.leaseEpoch;
 		return true;
 	}
 

@@ -310,6 +310,7 @@ inline const char *ArenaDisplayName(ArenaMapId arena)
 	case ArenaMapId::TheDocks:       return "THE DOCKS";
 	case ArenaMapId::Staunton:       return "STAUNTON";
 	case ArenaMapId::Portland:       return "PORTLAND";
+	case ArenaMapId::Shoreside:      return "SHORESIDE VALE";
 	}
 	return "LIBERTY CITY";
 }

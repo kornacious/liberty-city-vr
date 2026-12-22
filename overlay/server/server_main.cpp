@@ -42,11 +42,11 @@ void PrintHelp()
 		"  --weapons <stock|tripack>      Required weapon table variant (default: stock)\n"
 		"  --mode <name>                  freeroam|coop|dm|stealth-dm|tdm|stealth-tdm|\n"
 		"                                 stash-cash|ctf|rat-race|domination|survival|race|cnc\n"
-		"  --arena <name>                 liberty-city|portland|redlight|chinatown|tower|sewer|\n"
-		"                                 industrial|docks|staunton\n"
-		"  --traffic <off|low|normal>     Ambient pedestrian/traffic density (default: off)\n"
-		"  --wanted <off|per-player|shared> Police wanted policy (default: off)\n"
+		"  --arena <name>                 liberty-city|portland|staunton|shoreside\n"
+		"  --traffic <off|low|normal>     Ambient pedestrian/traffic density (default: normal)\n"
+		"  --wanted <off|per-player|shared> Police wanted policy (default: per-player)\n"
 		"  --max-wanted <1..6>            Maximum police wanted stars when wanted enabled (default: 6)\n"
+		"  --high-star-decay <on|off>     Allow 2*-6* evasion decay (default: off = strict GTA3)\n"
 		"  --cheats <allow|disallow>      Allow or disallow VR/game cheats in session (default: disallow)\n"
 		"  --name <string>                Server display name for LAN discovery beacons\n"
 		"  --ticks <N>                    Run N ticks at 30 Hz then exit cleanly (0 = run until signal)\n",
@@ -77,14 +77,14 @@ bool ParseArena(const std::string &s, lcvr::net::ArenaMapId &out)
 {
 	using lcvr::net::ArenaMapId;
 	if(s == "liberty-city") { out = ArenaMapId::LibertyCity; return true; }
-	if(s == "redlight")     { out = ArenaMapId::RedLight; return true; }
+	if(s == "portland")     { out = ArenaMapId::Portland; return true; }
+	if(s == "staunton")     { out = ArenaMapId::Staunton; return true; }
+	if(s == "shoreside")    { out = ArenaMapId::Shoreside; return true; }
 	if(s == "chinatown")    { out = ArenaMapId::Chinatown; return true; }
 	if(s == "tower")        { out = ArenaMapId::TheTower; return true; }
 	if(s == "sewer")        { out = ArenaMapId::TheSewer; return true; }
 	if(s == "industrial")   { out = ArenaMapId::IndustrialPark; return true; }
 	if(s == "docks")        { out = ArenaMapId::TheDocks; return true; }
-	if(s == "staunton")     { out = ArenaMapId::Staunton; return true; }
-	if(s == "portland")     { out = ArenaMapId::Portland; return true; }
 	return false;
 }
 
@@ -98,8 +98,8 @@ int RunSelfTest()
 	cfg.manifest.hostTier = HostTier::DedicatedServer;
 	cfg.manifest.engine = EngineVariant::Classic;
 	cfg.manifest.weapons = WeaponTableVariant::StockGta3;
-	cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
-	cfg.manifest.arena = ArenaMapId::RedLight;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::LibertyCity;
 	cfg.manifest.maxPlayers = 16;
 	cfg.port = kDefaultGamePort;
 	cfg.deterministicCryptoSeed = 0x1001u;
@@ -174,7 +174,7 @@ int RunSelfTest()
 
 	// Smoke-test Phase 3 ObjectiveModeController & ImaAdpcmCodec.
 	ObjectiveModeController obj;
-	obj.Reset(GameModeId::FenTy5_CaptureTheFlag, ArenaMapId::RedLight);
+	obj.Reset(GameModeId::FenTy5_CaptureTheFlag, ArenaMapId::Portland);
 	int16_t pcmIn[kVoiceFrameSamples]{};
 	for(size_t i = 0; i < kVoiceFrameSamples; ++i)
 		pcmIn[i] = static_cast<int16_t>(8000.0 * std::sin(2.0 * 3.14159265 * 440.0 * double(i) / double(kVoiceSampleRateHz)));
