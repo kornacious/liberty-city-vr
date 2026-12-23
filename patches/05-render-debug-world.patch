@@ -236,7 +236,7 @@
  					movingEnt->ProcessControl();
  					if(movingEnt->GetIsStatic()) { movingEnt->RemoveFromMovingList(); }
  				}
-@@ -2017,7 +2022,7 @@ CWorld::Process(void)
+@@ -2017,13 +2022,14 @@ CWorld::Process(void)
  			}
  		}
  		CMessages::Process();
@@ -245,6 +245,13 @@
  		CRecordDataForChase::SaveOrRetrieveCarPositions();
  		if(QuestGameTime::Due(8, 1)) {
  			RemoveFallenPeds();
+ 		}
+ 		if(QuestGameTime::Due(8, 5)) {
+ 			RemoveFallenCars();
+ 		}
+ 	}
++	WorldSession::NotifyPostWorldPhysics();
+ }
 --- a/src/core/Streaming.cpp
 +++ b/src/core/Streaming.cpp
 @@ -1,4 +1,5 @@
@@ -440,7 +447,23 @@
  		CStreaming::HasModelLoaded(MI_RHINO) &&
  		CStreaming::HasModelLoaded(MI_BARRACKS) &&
  		CStreaming::HasModelLoaded(MI_ARMY))
-@@ -2689,7 +2694,7 @@ void CCarCtrl::FindLinksToGoWithTheseNodes(CVehicle* pVehicle)
+@@ -2058,5 +2063,7 @@
+ void CCarCtrl::SteerAICarWithPhysics(CVehicle* pVehicle)
+ {
++	if (!WorldSession::CanRunCarAi(pVehicle))
++		return;
+ 	float swerve;
+ 	float accel;
+ 	float brake;
+@@ -2249,5 +2256,7 @@
+ void CCarCtrl::SteerAIBoatWithPhysics(CBoat* pBoat)
+ {
++	if (!WorldSession::CanRunCarAi(pBoat))
++		return;
+ 	if (pBoat->AutoPilot.m_nCarMission == MISSION_GOTOCOORDS_ASTHECROWSWIMS){
+ 		SteerAIBoatWithPhysicsHeadingForTarget(pBoat,
+ 			pBoat->AutoPilot.m_vecDestinationCoors.x, pBoat->AutoPilot.m_vecDestinationCoors.y,
+@@ -2689,7 +2698,7 @@ void CCarCtrl::FindLinksToGoWithTheseNodes(CVehicle* pVehicle)
  
  void CCarCtrl::GenerateEmergencyServicesCar(void)
  {
@@ -457,7 +480,15 @@
  
  #include "CarAI.h"
  
-@@ -67,8 +68,8 @@ void CCarAI::UpdateCarAI(CVehicle* pVehicle)
+@@ -41,5 +42,7 @@
+ void CCarAI::UpdateCarAI(CVehicle* pVehicle)
+ {
++	if (!WorldSession::CanRunCarAi(pVehicle))
++		return;
+ 	if (pVehicle->bIsLawEnforcer){
+ 		if (pVehicle->AutoPilot.m_nCarMission == MISSION_BLOCKCAR_FARAWAY ||
+ 			pVehicle->AutoPilot.m_nCarMission == MISSION_RAMPLAYER_FARAWAY ||
+@@ -67,8 +70,8 @@ void CCarAI::UpdateCarAI(CVehicle* pVehicle)
  				if (pVehicle->UsesSiren(pVehicle->GetModelIndex()))
  					pVehicle->m_bSirenOrAlarm = true;
  			}
@@ -640,6 +671,15 @@
  			checkIntervalInTime = 0.0f;
  		else
  			checkIntervalInTime = 2.0f / FindPlayerPed()->m_fMoveSpeed;
+@@ -6765,6 +6766,8 @@
+ void
+ CPed::SetDie(AnimationId animId, float delta, float speed)
+ {
++	if (WorldSession::ShouldBlockPedSetDie(this))
++		return;
+ 	CPlayerPed *player = FindPlayerPed();
+ 	if (player == this) {
+ 		if (!player->m_bCanBeDamaged)
 @@ -6696,7 +6697,7 @@ CPed::SetEvasiveDive(CPhysical *reason, uint8 onlyRandomJump)
  
  	if (reason->IsVehicle() && m_nPedType == PEDTYPE_COP) {
@@ -840,6 +880,33 @@
  	   (AutoPilot.m_nCarMission == MISSION_RAMPLAYER_FARAWAY || AutoPilot.m_nCarMission == MISSION_RAMPLAYER_CLOSE ||
  	    AutoPilot.m_nCarMission == MISSION_BLOCKPLAYER_FARAWAY || AutoPilot.m_nCarMission == MISSION_BLOCKPLAYER_CLOSE) &&
  		FindPlayerSpeed().Magnitude() > 0.3f){
+@@ -3498,7 +3499,8 @@
+ void
+ CAutomobile::VehicleDamage(float impulse, uint16 damagedPiece)
+ {
+ 	if(androidgame::SimulationReplayProtected(this)) return;
++	if(WorldSession::ShouldBlockVehicleCollisionDamage(this)) return;
+ 	int i;
+ 	float damageMultiplier = 0.2f;
+ 	bool doubleMoney = false;
+@@ -4121,7 +4123,8 @@
+ void
+ CAutomobile::BlowUpCar(CEntity *culprit)
+ {
+ 	if(androidgame::SimulationReplayProtected(this)) return;
++	if(WorldSession::ShouldBlockVehicleBlowUp(this, culprit)) return;
+ 	int i;
+ 	RpAtomic *atomic;
+ 
+@@ -4240,7 +4243,8 @@
+ void
+ CAutomobile::BurstTyre(uint8 wheel)
+ {
+ 	if(androidgame::SimulationReplayProtected(this)) return;
++	if(WorldSession::ShouldBlockVehicleCollisionDamage(this)) return;
+ 	switch(wheel){
+ 	case CAR_PIECE_WHEEL_LF: wheel = CARWHEEL_FRONT_LEFT; break;
+ 	case CAR_PIECE_WHEEL_RF: wheel = CARWHEEL_FRONT_RIGHT; break;
 --- a/src/peds/PedFight.cpp
 +++ b/src/peds/PedFight.cpp
 @@ -1,4 +1,5 @@
@@ -848,13 +915,15 @@
  #include "SimulationReplay.h"
  
  #include "main.h"
-@@ -2064,4 +2065,8 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
+@@ -2064,4 +2065,10 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
  {
  	if(androidgame::SimulationReplayIgnoreDamage(this, damagedBy)) return false;
 +	if(WorldSession::IsMultiplayerServer() && IsPlayer()) {
 +		WorldSession::NotifyPlayerProxyDamaged((CPlayerPed*)this, damagedBy, (int32)method, damage * 0.33f);
 +		return false;
 +	}
++	if(WorldSession::ShouldBlockPedDamage(this, damagedBy, (int32)method, damage))
++		return false;
  	CPlayerPed *player = FindPlayerPed();
  	float dieDelta = 4.0f;
 --- a/src/weapons/Weapon.cpp
@@ -1042,3 +1111,21 @@
  }
  
  void
+--- a/src/vehicles/Vehicle.cpp
++++ b/src/vehicles/Vehicle.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "SimulationReplay.h"
+ #include "main.h"
+ 
+@@ -626,7 +627,9 @@
+ void
+ CVehicle::InflictDamage(CEntity* damagedBy, eWeaponType weaponType, float damage)
+ {
+ 	if(androidgame::SimulationReplayIgnoreDamage(this, damagedBy)) return;
++	if(WorldSession::ShouldBlockVehicleDamage(this, damagedBy, (int32)weaponType, damage))
++		return;
+ 	if (!bCanBeDamaged)
+ 		return;
+ 	if (bOnlyDamagedByPlayer && (damagedBy != FindPlayerPed() && damagedBy != FindPlayerVehicle()))

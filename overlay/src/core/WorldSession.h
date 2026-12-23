@@ -133,6 +133,13 @@ using BuiltCopReplicaCountCallback = int32_t (*)();
 using TrafficPoliceRoomCallback = bool (*)(int32_t &outRandomDelta, int32_t &outLawDelta);
 using UnbuiltSpotBlockedCallback = bool (*)(float x, float y, float z, float radius,
                                             bool checkVehicles, bool checkPeds);
+using CanRunCarAiCallback = bool (*)(const CVehicle *veh);
+using PostWorldPhysicsCallback = void (*)();
+using ShouldBlockPedDamageCallback = bool (*)(CPed *ped, CEntity *attacker, int32_t weaponType, float damage);
+using ShouldBlockPedSetDieCallback = bool (*)(CPed *ped);
+using ShouldBlockVehicleDamageCallback = bool (*)(CVehicle *veh, CEntity *attacker, int32_t weaponType, float damage);
+using ShouldBlockVehicleCollisionDamageCallback = bool (*)(const CVehicle *veh);
+using ShouldBlockVehicleBlowUpCallback = bool (*)(CVehicle *veh, CEntity *culprit);
 
 inline WorldEntityLifecycleCallback onWorldEntityAdded = nullptr;
 inline WorldEntityLifecycleCallback onWorldEntityRemoved = nullptr;
@@ -140,6 +147,13 @@ inline PedSayCallback onPedSay = nullptr;
 inline BuiltCopReplicaCountCallback getBuiltCopReplicaCount = nullptr;
 inline TrafficPoliceRoomCallback getTrafficPoliceRoom = nullptr;
 inline UnbuiltSpotBlockedCallback isSpawnSpotBlockedByUnbuilt = nullptr;
+inline CanRunCarAiCallback canRunCarAi = nullptr;
+inline PostWorldPhysicsCallback onPostWorldPhysics = nullptr;
+inline ShouldBlockPedDamageCallback shouldBlockPedDamage = nullptr;
+inline ShouldBlockPedSetDieCallback shouldBlockPedSetDie = nullptr;
+inline ShouldBlockVehicleDamageCallback shouldBlockVehicleDamage = nullptr;
+inline ShouldBlockVehicleCollisionDamageCallback shouldBlockVehicleCollisionDamage = nullptr;
+inline ShouldBlockVehicleBlowUpCallback shouldBlockVehicleBlowUp = nullptr;
 
 inline void ClearDistributedClientHooks() {
     onWorldEntityAdded = nullptr;
@@ -148,6 +162,13 @@ inline void ClearDistributedClientHooks() {
     getBuiltCopReplicaCount = nullptr;
     getTrafficPoliceRoom = nullptr;
     isSpawnSpotBlockedByUnbuilt = nullptr;
+    canRunCarAi = nullptr;
+    onPostWorldPhysics = nullptr;
+    shouldBlockPedDamage = nullptr;
+    shouldBlockPedSetDie = nullptr;
+    shouldBlockVehicleDamage = nullptr;
+    shouldBlockVehicleCollisionDamage = nullptr;
+    shouldBlockVehicleBlowUp = nullptr;
 }
 
 inline void NotifyWorldEntityAdded(CEntity *entity) {
@@ -170,6 +191,47 @@ inline bool IsSpawnSpotBlockedByUnbuilt(float x, float y, float z, float radius,
     if(!IsMultiplayerClient() || isSpawnSpotBlockedByUnbuilt == nullptr)
         return false;
     return isSpawnSpotBlockedByUnbuilt(x, y, z, radius, checkVehicles, checkPeds);
+}
+
+inline bool CanRunCarAi(const CVehicle *veh) {
+    if(!IsMultiplayerClient() || canRunCarAi == nullptr || veh == nullptr)
+        return true;
+    return canRunCarAi(veh);
+}
+
+inline void NotifyPostWorldPhysics() {
+    if(IsMultiplayerClient() && onPostWorldPhysics != nullptr)
+        onPostWorldPhysics();
+}
+
+inline bool ShouldBlockPedDamage(CPed *ped, CEntity *attacker, int32_t weaponType, float damage) {
+    if(!IsMultiplayerClient() || shouldBlockPedDamage == nullptr || ped == nullptr)
+        return false;
+    return shouldBlockPedDamage(ped, attacker, weaponType, damage);
+}
+
+inline bool ShouldBlockPedSetDie(CPed *ped) {
+    if(!IsMultiplayerClient() || shouldBlockPedSetDie == nullptr || ped == nullptr)
+        return false;
+    return shouldBlockPedSetDie(ped);
+}
+
+inline bool ShouldBlockVehicleDamage(CVehicle *veh, CEntity *attacker, int32_t weaponType, float damage) {
+    if(!IsMultiplayerClient() || shouldBlockVehicleDamage == nullptr || veh == nullptr)
+        return false;
+    return shouldBlockVehicleDamage(veh, attacker, weaponType, damage);
+}
+
+inline bool ShouldBlockVehicleCollisionDamage(const CVehicle *veh) {
+    if(!IsMultiplayerClient() || shouldBlockVehicleCollisionDamage == nullptr || veh == nullptr)
+        return false;
+    return shouldBlockVehicleCollisionDamage(veh);
+}
+
+inline bool ShouldBlockVehicleBlowUp(CVehicle *veh, CEntity *culprit) {
+    if(!IsMultiplayerClient() || shouldBlockVehicleBlowUp == nullptr || veh == nullptr)
+        return false;
+    return shouldBlockVehicleBlowUp(veh, culprit);
 }
 
 struct ScopedPopulationCopRoom {

@@ -388,6 +388,150 @@ inline bool ApplyReplicatedPlayerBodyAnim(CPed *ped,
 	return true;
 }
 
+// Captures the 5 native GTA III locomotion channels (ANIM_STD_WALK..ANIM_STD_STARTWALK)
+// and dominant stride phase [0..255] directly from a player's clump (CoopIII-style ReadLegs),
+// eliminating foot-sliding when remote viewers animate legs underneath 6DoF upper-body VrBodyIK.
+inline void CaptureLocomotionLegs(CPed *ped,
+                                  std::array<uint8_t, 5> &outWeights,
+                                  uint8_t &outPhase)
+{
+	outWeights = { 0u, 0u, 0u, 255u, 0u };
+	outPhase = 0u;
+	if(ped == nil)
+		return;
+	RpClump *clump = ped->GetClump();
+	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
+		return;
+	CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump);
+	if(clumpData == nil)
+		return;
+
+	float sums[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	float bestStrideWeight = 0.0f;
+	CAnimBlendAssociation *bestStrideAssoc = nil;
+	for(CAnimBlendLink *link = clumpData->link.next; link != nil; link = link->next){
+		CAnimBlendAssociation *assoc = CAnimBlendAssociation::FromLink(link);
+		if(assoc == nil || (assoc->flags & ASSOC_PARTIAL) != 0)
+			continue;
+		const int32 id = assoc->animId;
+		if(id < static_cast<int32>(ANIM_STD_WALK) || id > static_cast<int32>(ANIM_STD_STARTWALK))
+			continue;
+		if(!std::isfinite(assoc->blendAmount) || assoc->blendAmount <= 0.0f)
+			continue;
+		sums[id] += assoc->blendAmount;
+		if((assoc->flags & ASSOC_MOVEMENT) != 0 && assoc->blendAmount > bestStrideWeight){
+			bestStrideWeight = assoc->blendAmount;
+			bestStrideAssoc = assoc;
+		}
+	}
+	float totalSum = 0.0f;
+	for(int i = 0; i < 5; ++i)
+		totalSum += sums[i];
+	if(totalSum <= 0.004f)
+		return;
+	for(int i = 0; i < 5; ++i)
+		outWeights[static_cast<size_t>(i)] = static_cast<uint8_t>(std::lround(ClampF(sums[i], 0.0f, 1.0f) * 255.0f));
+	if(bestStrideAssoc != nil && bestStrideAssoc->hierarchy != nil &&
+	   bestStrideAssoc->hierarchy->totalLength > 1e-4f && std::isfinite(bestStrideAssoc->currentTime)){
+		float norm = std::fmod(bestStrideAssoc->currentTime / bestStrideAssoc->hierarchy->totalLength, 1.0f);
+		if(norm < 0.0f) norm += 1.0f;
+		outPhase = static_cast<uint8_t>(std::lround(ClampF(norm, 0.0f, 1.0f) * 255.0f));
+	}
+}
+
+// Applies exact 5-channel locomotion blend weights + phase-locked stride onto a remote player avatar
+// so legs match the remote player's exact walk/run/sprint/idle cycle beneath 6DoF upper-body VrBodyIK.
+inline bool ApplyLocomotionLegs(CPed *ped,
+                                const std::array<uint8_t, 5> &weights,
+                                uint8_t phaseByte,
+                                int32 &lastAnimId,
+                                float dtSec,
+                                bool visible = true)
+{
+	if(ped == nil)
+		return false;
+	uint32_t sum = 0u;
+	int dominantIdx = 3;
+	uint8_t dominantW = 0u;
+	for(size_t i = 0; i < 5u; ++i){
+		sum += weights[i];
+		if(weights[i] > dominantW){
+			dominantW = weights[i];
+			dominantIdx = static_cast<int>(i);
+		}
+	}
+	if(sum == 0u)
+		return false;
+
+	RpClump *clump = ped->GetClump();
+	if(clump == nil)
+		return false;
+	CVisibilityPlugins::SetClumpAlpha(clump, 255);
+	ped->bIsVisible = visible;
+	if(!RpAnimBlendClumpIsInitialized(clump))
+		return false;
+	CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump);
+	if(clumpData == nil)
+		return false;
+
+	const float clampedDt = std::clamp(dtSec, 0.001f, 0.05f);
+	const float normPhase = static_cast<float>(phaseByte) / 255.0f;
+
+	// Remove non-locomotion or zero-weight associations so stale falls/jumps/car anims never stick.
+	bool keptSlot[5] = { false, false, false, false, false };
+	CAnimBlendLink *link = clumpData->link.next;
+	while(link != nil){
+		CAnimBlendLink *nextLink = link->next;
+		CAnimBlendAssociation *assoc = CAnimBlendAssociation::FromLink(link);
+		if(assoc != nil){
+			const int32 id = assoc->animId;
+			if(id >= 0 && id < 5 && weights[static_cast<size_t>(id)] > 0u &&
+			   (assoc->flags & ASSOC_PARTIAL) == 0 && !keptSlot[id]){
+				keptSlot[id] = true;
+			}else{
+				delete assoc;
+			}
+		}
+		link = nextLink;
+	}
+
+	const AssocGroupId pedGroup = ClampSafeAnimGroup(static_cast<int32>(ped->m_animGroup));
+	for(int i = 0; i < 5; ++i){
+		const uint8_t wq = weights[static_cast<size_t>(i)];
+		if(wq == 0u)
+			continue;
+		const AnimationId aid = static_cast<AnimationId>(i);
+		const AssocGroupId targetGroup = ResolveSafeAnimGroupForId(pedGroup, aid);
+		CAnimBlendAssociation *tmpl = CAnimManager::GetAnimAssociation(targetGroup, aid);
+		if(tmpl == nil || tmpl->hierarchy == nil)
+			continue;
+		CAnimBlendAssociation *assoc = RpAnimBlendClumpGetAssociation(clump, aid);
+		if(assoc != nil && assoc->hierarchy != tmpl->hierarchy){
+			delete assoc;
+			assoc = nil;
+		}
+		if(assoc == nil)
+			assoc = CAnimManager::AddAnimation(clump, targetGroup, aid);
+		if(assoc == nil || assoc->hierarchy == nil)
+			continue;
+		assoc->callbackType = CAnimBlendAssociation::CB_NONE;
+		assoc->callback = nil;
+		assoc->blendAmount = static_cast<float>(wq) / 255.0f;
+		assoc->blendDelta = 0.0f;
+		assoc->speed = 1.0f;
+		assoc->flags |= (ASSOC_RUNNING | ASSOC_REPEAT);
+		assoc->flags &= ~(ASSOC_DELETEFADEDOUT | ASSOC_FADEOUTWHENDONE);
+		if((assoc->flags & ASSOC_MOVEMENT) != 0 && assoc->hierarchy->totalLength > 1e-4f){
+			assoc->currentTime = ClampF(normPhase * assoc->hierarchy->totalLength, 0.0f, assoc->hierarchy->totalLength);
+		}
+	}
+
+	lastAnimId = dominantIdx;
+	if(ped->m_movingListNode == nil)
+		RpAnimBlendClumpUpdateAnimations(clump, clampedDt);
+	return true;
+}
+
 } // namespace lcvr::net::anim_sync
 
 #endif // LIBERTYVR_NET_PED_ANIM_SYNC_H

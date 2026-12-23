@@ -287,6 +287,124 @@ void TestThreeClientV3DistributedLoopback()
 	std::printf("  [PASS] 3-client V3 distributed loopback (tempClaim, copHandover, speech/respray/health, disconnect adopt)\n");
 }
 
+void TestV3Phase4CustodianCombatAndLocoSync()
+{
+	// 1. LocoWeight[5] + locoPhase wire round-trip & circular phase interpolation.
+	NetVrRigSnapshot r0{};
+	r0.playerId = 1;
+	r0.rootPos = { 900.0f, -420.0f, 15.0f };
+	r0.locoWeight = { 40u, 215u, 0u, 0u, 0u };
+	r0.locoPhase = 240u;
+	r0.SetWantedAndFlags(3u, false, true);
+
+	ByteWriter w(128);
+	r0.Encode(w);
+	assert(w.Size() == kVrRigSnapshotWireBytes);
+	ByteReader r(w.Buffer().data(), w.Buffer().size());
+	NetVrRigSnapshot rDec{};
+	assert(rDec.Decode(r));
+	assert(rDec.locoWeight == r0.locoWeight);
+	assert(rDec.locoPhase == 240u);
+	assert(rDec.WantedStars() == 3u && !rDec.WantedBorrowed() && rDec.Invulnerable());
+
+	// 2. Driver -> Custodian -> VehicleSettled & Invulnerable cheat protection over loopback.
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 12, 2, 0, 0x51A4u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+	cfg.manifest.arena = ArenaMapId::LibertyCity;
+	cfg.manifest.traffic = TrafficDensityMode::Normal;
+	cfg.manifest.wanted = WantedPolicy::PerPlayer;
+	cfg.manifest.allowCheats = true;
+	cfg.port = 23331;
+	cfg.deterministicCryptoSeed = 0x51A4ULL;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	SessionManifest cm = cfg.manifest;
+	cm.hostTier = HostTier::DesktopPcvr;
+	NetClientSession c0(cm, "Driver", std::make_unique<LoopbackSimTransport>(hub), 0x5201ULL);
+	NetClientSession c1(cm, "Observer", std::make_unique<LoopbackSimTransport>(hub), 0x5202ULL);
+	assert(c0.Connect("127.0.0.1", server.BoundPort()));
+	assert(c1.Connect("127.0.0.1", server.BoundPort()));
+
+	uint32_t t = 1000;
+	auto pump = [&](int steps) {
+		for(int i = 0; i < steps; ++i){
+			t += 20;
+			server.Step(t);
+			c0.Step(t);
+			c1.Step(t);
+		}
+	};
+	pump(15);
+	assert(c0.GetState() == NetClientSession::State::Connected);
+	assert(c1.GetState() == NetClientSession::State::Connected);
+
+	// Place both players nearby; c1 turns on godmode/invulnerability cheat.
+	NetVrRigSnapshot s0{}, s1{};
+	s0.rootPos = { 900.0f, -420.0f, 15.0f };
+	s1.rootPos = { 906.0f, -420.0f, 15.0f };
+	s1.SetWantedAndFlags(0u, false, true);
+	c0.SendVrRigSnapshot(s0);
+	c1.SendVrRigSnapshot(s1);
+	pump(5);
+
+	// c0 fires a lethal headshot DamageClaim at invulnerable c1 -> must be rejected cleanly!
+	DamageClaim dc{};
+	dc.targetPlayerId = c1.LocalPlayerId();
+	dc.clientShotServerTimeMs = t;
+	dc.rayOrigin = { 900.0f, -420.0f, 15.64f };
+	dc.rayDir = { 1.0f, 0.0f, 0.0f };
+	dc.maxRangeMeters = 50.0f;
+	dc.weaponType = 2;
+	dc.baseDamage = 100;
+	c0.SendDamageClaim(dc);
+	pump(5);
+	assert(c1.ReceivedDamageEvents().empty());
+
+	// c0 claims an ambient car, boards seat 0 (CarPromoted), then exits (VehicleCustody -> VehicleSettled).
+	assert(c0.ClaimLocalAmbientEntity(7001u, NetEntityKind::Vehicle, 110u, { 902.0f, -420.0f, 15.0f }, 0u, 3u, 5u));
+	pump(5);
+	EntityAssignNetIdEvent aCar{};
+	assert(c0.PopAssignedEntityNetId(aCar));
+	assert(c0.RequestVehicleSeat(aCar.entityId, 0));
+	pump(5);
+	CarPromotedEvent promo{};
+	assert(c1.PopCarPromotedEvent(promo) && promo.vehicleId == aCar.entityId && promo.driverPlayerId == c0.LocalPlayerId());
+
+	assert(c0.RequestLeaveVehicleSeat(aCar.entityId));
+	pump(5);
+	VehicleCustodyEvent custStart{};
+	assert(c0.PopVehicleCustodyEvent(custStart) && custStart.vehicleId == aCar.entityId &&
+	       custStart.custodianPlayerId == c0.LocalPlayerId());
+
+	// Custodian streams rolling vehicle snapshot -> accepted and relayed to c1!
+	NetVehicleSnapshot vs{};
+	vs.entityId = aCar.entityId;
+	vs.leaseEpoch = custStart.leaseEpoch;
+	vs.modelId = 110u;
+	vs.position = { 904.5f, -420.0f, 15.0f };
+	vs.flags = NetVehicleSnapshot::PackFlags(0u, false, false, true, true, true, true);
+	assert(c0.SendVehicleSnapshot(vs));
+	pump(4);
+	NetVehicleSnapshot rxVs{};
+	assert(c1.GetVehicleSnapshot(aCar.entityId, rxVs) && std::fabs(rxVs.position.x - 904.5f) < 0.05f && rxVs.HornOn());
+
+	// Car settles -> custodian sends VehicleSettled -> custody cleared on all clients!
+	assert(c0.SendVehicleSettled(aCar.entityId));
+	pump(5);
+	VehicleCustodyEvent custEnd{};
+	assert(c1.PopVehicleCustodyEvent(custEnd));
+	// Drain initial start event on c1 if present before end event.
+	if(custEnd.custodianPlayerId == c0.LocalPlayerId())
+		assert(c1.PopVehicleCustodyEvent(custEnd));
+	assert(custEnd.vehicleId == aCar.entityId && custEnd.custodianPlayerId == kInvalidPlayerId);
+
+	std::printf("  [PASS] V3-4 custodian settle, CarPromoted, invulnerable cheat guard, and locoWeight/locoPhase\n");
+}
+
 } // namespace
 
 int main()
@@ -297,6 +415,7 @@ int main()
 	TestAdoptionStatusAndCopHandoverPolicies();
 	TestPlanWantedAndSharedDeadlockPrevention();
 	TestThreeClientV3DistributedLoopback();
+	TestV3Phase4CustodianCombatAndLocoSync();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

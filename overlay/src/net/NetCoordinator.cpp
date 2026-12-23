@@ -2644,6 +2644,8 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 			PeerSession &target = *kv.second;
 			if(!target.alive || !target.hasSnapshot)
 				continue;
+			if(cfg_.manifest.allowCheats && target.latestSnap.Invulnerable())
+				continue;
 			if(target.playerId == instigatorPlayerId)
 				continue;
 			if(IsTeamGameMode(cfg_.manifest.mode) && shooterTeam == target.teamId)
@@ -2920,6 +2922,8 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	PeerSession &shooter = *sIt->second;
 	PeerSession &target = *tIt->second;
 	if(!shooter.alive || !target.alive)
+		return out;
+	if(cfg_.manifest.allowCheats && target.latestSnap.Invulnerable())
 		return out;
 
 	// Respect team-mode friendly-fire suppression.
