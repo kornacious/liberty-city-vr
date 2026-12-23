@@ -9711,7 +9711,7 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 			std::snprintf(buf, sizeof(buf), "%s #%u M:%u OWN:P%u",
 				isCop ? "COP" : "PED", unsigned(ent.entityId),
 				unsigned(ent.modelId), unsigned(ent.ownerPlayerId));
-			out.push_back({ pos, buf, isCop ? 3u : 2u, mine });
+			out.push_back({ pos, buf, static_cast<uint8_t>(isCop ? 3u : 2u), mine });
 		}
 	}
 }
