@@ -405,6 +405,170 @@ void TestV3Phase4CustodianCombatAndLocoSync()
 	std::printf("  [PASS] V3-4 custodian settle, CarPromoted, invulnerable cheat guard, and locoWeight/locoPhase\n");
 }
 
+void TestV3Phase5PoliceWantedResprayBribeAndHeli()
+{
+	// 1. PlanWanted: PerPlayer shared-car adoption, SharedCoop borrow + 3s peer hold, Disabled.
+	{
+		WantedPlanInput in{};
+		in.policy = WantedPolicy::PerPlayer;
+		in.engineStars = 0;
+		in.lastAppliedStars = 0;
+		in.ownEarnedStars = 0;
+		in.maxWantedStars = 4;
+		in.vehicleCoOccupantMaxStars = 5;
+		const WantedPlanOutput out = PlanWanted(in);
+		assert(out.targetStars == 4 && out.shouldWriteEngine && out.newOwnEarnedStars == 4 && !out.isBorrowed);
+	}
+	{
+		// SharedCoop: player clears stars at Pay'n'Spray -> 3s peer hold blocks stale 4-star snapshot!
+		WantedPeerHold hold{};
+		HoldWantedPeer(hold, 4u, 0u, 1000u);
+		assert(CountedWantedLevel(hold, 4u, 1200u) == 0u);
+		assert(CountedWantedLevel(hold, 4u, 3999u) == 0u);
+		// Once peer drops below 4 (they received respray too) or 3s passes, hold releases cleanly.
+		assert(CountedWantedLevel(hold, 0u, 1500u) == 0u && !hold.active);
+	}
+	{
+		// Nearest GTA III police station selection across Portland / Staunton / Shoreside.
+		const Vec3 pStation = GetNearestPoliceStationSpawn({ 900.0f, -450.0f, 15.0f });
+		const Vec3 sStation = GetNearestPoliceStationSpawn({ 150.0f, -950.0f, 26.0f });
+		const Vec3 vStation = GetNearestPoliceStationSpawn({ -1100.0f, -100.0f, 58.0f });
+		assert(pStation.x > 1000.0f);
+		assert(sStation.x > 200.0f && sStation.x < 500.0f);
+		assert(vStation.x < -1000.0f);
+	}
+
+	// 2. Loopback test: ResprayEvent + PickupTaken(Bribe) + Native CHeli::pHelis[0..1] relay.
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 2, 0, 0x6100u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::LibertyCity;
+	cfg.manifest.wanted = WantedPolicy::SharedCoop;
+	cfg.manifest.maxWantedStars = 6;
+	cfg.manifest.highStarEvasionDecay = false;
+	cfg.port = 23332;
+	cfg.deterministicCryptoSeed = 0x6100ULL;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	SessionManifest cm = cfg.manifest;
+	cm.hostTier = HostTier::DesktopPcvr;
+	NetClientSession c0(cm, "WantedDriver", std::make_unique<LoopbackSimTransport>(hub), 0x6201ULL);
+	NetClientSession c1(cm, "CoopPartner", std::make_unique<LoopbackSimTransport>(hub), 0x6202ULL);
+	assert(c0.Connect("127.0.0.1", server.BoundPort()));
+	assert(c1.Connect("127.0.0.1", server.BoundPort()));
+
+	uint32_t t = 1000;
+	auto pump = [&](int steps) {
+		for(int i = 0; i < steps; ++i){
+			t += 20;
+			server.Step(t);
+			c0.Step(t);
+			c1.Step(t);
+		}
+	};
+	pump(15);
+	assert(c0.GetState() == NetClientSession::State::Connected);
+	assert(c1.GetState() == NetClientSession::State::Connected);
+
+	// Claim car, damage it, then respray -> health restores to 1000 & colour syncs to partner.
+	assert(c0.ClaimLocalAmbientEntity(8001u, NetEntityKind::Vehicle, 110u, { 925.0f, -355.0f, 15.0f }, 0u, 1u, 1u));
+	pump(5);
+	EntityAssignNetIdEvent aCar{};
+	assert(c0.PopAssignedEntityNetId(aCar));
+	assert(c0.SendWorldEntityDamage(aCar.entityId, 400u, 2u));
+	pump(4);
+	assert(c0.SendRespray(aCar.entityId, 14u, 22u));
+	pump(5);
+	ResprayNotification rEv{};
+	assert(c1.PopResprayEvent(rEv) && rEv.vehicleId == aCar.entityId && rEv.colour1 == 14u && rEv.colour2 == 22u);
+	const ManagedNetEntity *srvCar = server.Ownership().Find(aCar.entityId);
+	assert(srvCar != nullptr && srvCar->health == 1000u && srvCar->colour1 == 14u && srvCar->colour2 == 22u);
+
+	// Police Bribe pickup relay.
+	assert(c0.SendPickupTaken(SharedPickupKind::PoliceBribe, { 910.0f, -400.0f, 15.0f }));
+	pump(5);
+	PickupTakenNotification pEv{};
+	assert(c1.PopPickupTakenEvent(pEv) && pEv.kind == SharedPickupKind::PoliceBribe);
+
+	// Native CHeli::pHelis[0] relay (active -> tail-off -> inactive).
+	NetPoliceHeliState hs{};
+	hs.heliSlot = 0;
+	hs.phase = HELI_PHASE_ACTIVE;
+	hs.targetPlayerId = c0.LocalPlayerId();
+	hs.heliId = 2u;
+	hs.position = { 920.0f, -410.0f, 52.0f };
+	hs.searchLightIntensity = 1.0f;
+	hs.flags = HELI_FLAG_SPOTLIGHT | HELI_FLAG_FIRING;
+	assert(c0.SendPoliceHeliUpdate(hs, true));
+	pump(5);
+	assert(c1.HasPoliceHeliState(0) && c1.CurrentPoliceHeliState(0).phase == HELI_PHASE_ACTIVE &&
+	       c1.CurrentPoliceHeliState(0).heliId == 2u);
+
+	hs.phase = HELI_PHASE_TAIL_OFF;
+	hs.flags |= HELI_FLAG_SCORCHED;
+	assert(c0.SendPoliceHeliUpdate(hs, true));
+	pump(5);
+	assert(c1.CurrentPoliceHeliState(0).phase == HELI_PHASE_TAIL_OFF && c1.CurrentPoliceHeliState(0).Scorched());
+
+	hs.phase = HELI_PHASE_INACTIVE;
+	assert(c0.SendPoliceHeliUpdate(hs, true));
+	pump(5);
+	assert(!c1.CurrentPoliceHeliState(0).IsActive());
+
+	// 3. Cop live release MUST despawn cleanly (zero EntityAdopt ping-pong between nearby peers!).
+	NetVrRigSnapshot p0{}, p1{};
+	p0.rootPos = { 910.0f, -330.0f, 10.0f };
+	p1.rootPos = { 914.0f, -330.0f, 10.0f };
+	c0.SendVrRigSnapshot(p0);
+	c1.SendVrRigSnapshot(p1);
+	pump(4);
+	assert(c0.ClaimLocalAmbientEntity(8099u, NetEntityKind::AmbientPed, 1u, { 912.0f, -330.0f, 10.0f },
+	                                  static_cast<uint8_t>(AmbientPedKind::Cop)));
+	pump(5);
+	EntityAssignNetIdEvent aCop{};
+	assert(c0.PopAssignedEntityNetId(aCop));
+	assert(c0.ReleaseAmbientEntity(aCop.entityId));
+	pump(6);
+	EntityAdoptEvent strayAdopt{};
+	assert(!c1.PopEntityAdoptEvent(strayAdopt));
+	assert(server.Ownership().Find(aCop.entityId) == nullptr);
+
+	// 4. Singleplayer-authentic 60 s dead ped / wrecked vehicle lifetime + synchronized owner despawn:
+	//    Dead peds and wrecked vehicles must NOT vanish after 3.5 s / 8 s (so Ambulances & Firetrucks
+	//    have time to arrive), and when the owner releases them, all peers despawn in lockstep.
+	assert(c0.ClaimLocalAmbientEntity(8101u, NetEntityKind::AmbientPed, 34u, { 912.0f, -328.0f, 10.0f }, 0u));
+	assert(c0.ClaimLocalAmbientEntity(8102u, NetEntityKind::Vehicle, 110u, { 915.0f, -328.0f, 10.0f }, 0u));
+	pump(5);
+	EntityAssignNetIdEvent aPed{}, aWreckCar{};
+	assert(c0.PopAssignedEntityNetId(aPed));
+	assert(c0.PopAssignedEntityNetId(aWreckCar));
+	assert(c0.SendWorldEntityDamage(aPed.entityId, 200u, 2u));
+	assert(c0.SendWorldEntityDamage(aWreckCar.entityId, 2000u, 0u));
+	pump(5);
+	assert(server.Ownership().Find(aPed.entityId) != nullptr && server.Ownership().Find(aPed.entityId)->destroyed);
+	assert(server.Ownership().Find(aWreckCar.entityId) != nullptr && server.Ownership().Find(aWreckCar.entityId)->destroyed);
+	// Advance 25 seconds (well past old 3.5 s / 8 s timers): both corpse and wreck must STILL exist!
+	t += 25000u;
+	pump(6);
+	assert(server.Ownership().Find(aPed.entityId) != nullptr);
+	assert(server.Ownership().Find(aWreckCar.entityId) != nullptr);
+	assert(c1.FindEntity(aPed.entityId) != nullptr && c1.FindEntity(aPed.entityId)->destroyed);
+	assert(c1.FindEntity(aWreckCar.entityId) != nullptr && c1.FindEntity(aWreckCar.entityId)->destroyed);
+	// When owner's native GTA III reaps after 60 s and sends Release, both server and peer despawn together.
+	assert(c0.ReleaseAmbientEntity(aPed.entityId));
+	assert(c0.ReleaseAmbientEntity(aWreckCar.entityId));
+	pump(5);
+	assert(server.Ownership().Find(aPed.entityId) == nullptr);
+	assert(server.Ownership().Find(aWreckCar.entityId) == nullptr);
+	assert(c1.FindEntity(aPed.entityId) == nullptr);
+	assert(c1.FindEntity(aWreckCar.entityId) == nullptr);
+
+	std::printf("  [PASS] V3-5 PlanWanted/PeerHold, Pay'n'Spray respray, Police Bribe, native CHeli[0..1], zero-pingpong cop release, and 60s SP corpse/wreck lifetimes\n");
+}
+
 } // namespace
 
 int main()
@@ -416,6 +580,7 @@ int main()
 	TestPlanWantedAndSharedDeadlockPrevention();
 	TestThreeClientV3DistributedLoopback();
 	TestV3Phase4CustodianCombatAndLocoSync();
+	TestV3Phase5PoliceWantedResprayBribeAndHeli();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

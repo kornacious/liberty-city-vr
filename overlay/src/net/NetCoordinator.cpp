@@ -442,7 +442,7 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 					}
 				}
 				for(uint16_t eid : ownedByLeaver){
-					HandleAmbientReleaseOrAdopt(eid, leavingId);
+					HandleAmbientReleaseOrAdopt(eid, leavingId, /*ownerDisconnected=*/true, nowMs);
 				}
 				BroadcastScoreboard();
 			}
@@ -1082,7 +1082,12 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
 				ReportWaveEnemyEliminated(entityId, nowMs);
 			}else{
-				pendingDeadDespawns_[entityId] = nowMs + (ent->kind == NetEntityKind::Vehicle ? 8000u : 3500u);
+				// Match GTA III singleplayer corpse/wreck lifetimes (60 s in Population.cpp & CarCtrl.cpp)
+				// so Ambulances have time to revive dead peds and Firetrucks have time to extinguish wrecks.
+				// In V3 distributed mode, the owner's native GTA III reaps at 60 s and sends EntityReleaseRequest;
+				// keep a 65 s safety backstop for client-owned entities so orphaned dead entities still clean up.
+				const uint32_t deadLifetimeMs = (ent->ownerPlayerId == kServerWorldOwnerId) ? 60000u : 65000u;
+				pendingDeadDespawns_[entityId] = nowMs + deadLifetimeMs;
 			}
 		}
 		if(cfg_.manifest.wanted != WantedPolicy::Disabled && peer.playerId != kInvalidPlayerId){
@@ -1404,7 +1409,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		const ManagedNetEntity *ent = ownership_.Find(entityId);
 		if(ent == nullptr || ent->ownerPlayerId != peer.playerId)
 			return;
-		HandleAmbientReleaseOrAdopt(entityId, peer.playerId);
+		HandleAmbientReleaseOrAdopt(entityId, peer.playerId, /*ownerDisconnected=*/false, nowMs);
 		break;
 	}
 	case PacketType::VehicleSettled: {
@@ -1706,7 +1711,8 @@ void NetCoordinator::BroadcastVehicleCustody(uint16_t vehicleId, uint8_t custodi
 	BroadcastEncrypted(Channel::Control, w.Buffer());
 }
 
-void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId)
+void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId,
+                                                 bool ownerDisconnected, uint32_t nowMs)
 {
 	const ManagedNetEntity *ent = ownership_.Find(entityId);
 	if(ent == nullptr)
@@ -1718,45 +1724,71 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 			if(occ != kInvalidPlayerId && occ != leavingOwnerId &&
 			   playerToPeer_.find(occ) != playerToPeer_.end()){
 				uint16_t newEpoch = 1;
-				if(ownership_.TransferOwner(entityId, occ, &newEpoch))
+				if(ownership_.TransferOwner(entityId, occ, &newEpoch)){
+					lastEntityAdoptMs_[entityId] = nowMs;
 					BroadcastEntityAdopt(entityId, occ, newEpoch, false);
+				}
 				return;
 			}
 		}
 	}
 
-	std::vector<AdoptPeerCandidate> candidates;
-	candidates.reserve(peers_.size());
-	for(const auto &kv : peers_){
-		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
-			continue;
-		if(kv.second->playerId == leavingOwnerId)
-			continue;
-		const Vec3 pos = kv.second->hasSnapshot ? kv.second->latestSnap.rootPos : Vec3{};
-		candidates.push_back({ kv.second->playerId, pos, kv.second->hasSnapshot });
+	const bool isNonCivPed = (ent->kind == NetEntityKind::AmbientPed) &&
+		(ent->pedType != static_cast<uint8_t>(AmbientPedKind::Civilian));
+	const bool isCopPed = (ent->kind == NetEntityKind::AmbientPed) &&
+		(ent->pedType == static_cast<uint8_t>(AmbientPedKind::Cop));
+
+	// Prevent infinite EntityAdopt <-> EntityReleaseRequest ping-pong:
+	// 1. Live release of a Cop/Medic/Fireman (e.g. cop entered a cruiser, died, or rejected adoption)
+	//    must despawn cleanly rather than bouncing to another peer (only explicit CopHandover or
+	//    owner disconnect transfers a cop with pursuitHandover=true).
+	// 2. If any entity was adopted within the last 1.5 s and the adopter immediately released it,
+	//    despawn cleanly instead of bouncing back to the previous owner.
+	bool allowAdopt = !ent->destroyed;
+	if(isNonCivPed && !(ownerDisconnected && isCopPed))
+		allowAdopt = false;
+	if(allowAdopt && !ownerDisconnected){
+		if(auto aIt = lastEntityAdoptMs_.find(entityId);
+		   aIt != lastEntityAdoptMs_.end() && nowMs >= aIt->second && (nowMs - aIt->second) < 1500u){
+			allowAdopt = false;
+		}
 	}
 
-	const uint8_t adopter = SelectBestAdopter(ent->position, leavingOwnerId, candidates, kMaxAmbientAdoptDistMeters);
-	if(adopter != kInvalidPlayerId && !ent->destroyed){
-		uint16_t newEpoch = 1;
-		if(ownership_.TransferOwner(entityId, adopter, &newEpoch)){
-			// The releasing peer already tore down its local entity; clear its knownEntities entry
-			// so AOI will cleanly re-send EntitySpawn if it later walks back near the adopter.
-			if(auto lph = playerToPeer_.find(leavingOwnerId); lph != playerToPeer_.end()){
-				if(auto lp = peers_.find(lph->second); lp != peers_.end() && lp->second){
-					lp->second->knownEntities.erase(entityId);
-					lp->second->lastEntitySentMs.erase(entityId);
+	if(allowAdopt){
+		std::vector<AdoptPeerCandidate> candidates;
+		candidates.reserve(peers_.size());
+		for(const auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == leavingOwnerId)
+				continue;
+			const Vec3 pos = kv.second->hasSnapshot ? kv.second->latestSnap.rootPos : Vec3{};
+			candidates.push_back({ kv.second->playerId, pos, kv.second->hasSnapshot });
+		}
+
+		const uint8_t adopter = SelectBestAdopter(ent->position, leavingOwnerId, candidates, kMaxAmbientAdoptDistMeters);
+		if(adopter != kInvalidPlayerId){
+			uint16_t newEpoch = 1;
+			if(ownership_.TransferOwner(entityId, adopter, &newEpoch)){
+				lastEntityAdoptMs_[entityId] = nowMs;
+				// The releasing peer already tore down its local entity; clear its knownEntities entry
+				// so AOI will cleanly re-send EntitySpawn if it later walks back near the adopter.
+				if(auto lph = playerToPeer_.find(leavingOwnerId); lph != playerToPeer_.end()){
+					if(auto lp = peers_.find(lph->second); lp != peers_.end() && lp->second){
+						lp->second->knownEntities.erase(entityId);
+						lp->second->lastEntitySentMs.erase(entityId);
+					}
 				}
-			}
-			if(auto phIt = playerToPeer_.find(adopter); phIt != playerToPeer_.end()){
-				if(auto pIt = peers_.find(phIt->second); pIt != peers_.end() && pIt->second &&
-				   pIt->second->knownEntities.find(entityId) == pIt->second->knownEntities.end()){
-					if(const ManagedNetEntity *updated = ownership_.Find(entityId))
-						SendEntitySpawnToPeer(*pIt->second, *updated);
+				if(auto phIt = playerToPeer_.find(adopter); phIt != playerToPeer_.end()){
+					if(auto pIt = peers_.find(phIt->second); pIt != peers_.end() && pIt->second &&
+					   pIt->second->knownEntities.find(entityId) == pIt->second->knownEntities.end()){
+						if(const ManagedNetEntity *updated = ownership_.Find(entityId))
+							SendEntitySpawnToPeer(*pIt->second, *updated);
+					}
 				}
+				BroadcastEntityAdopt(entityId, adopter, newEpoch, ownerDisconnected && isCopPed);
+				return;
 			}
-			BroadcastEntityAdopt(entityId, adopter, newEpoch, false);
-			return;
 		}
 	}
 
@@ -1764,6 +1796,7 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 	vehicleSnapBuffers_.erase(entityId);
 	ambientPedSnapBuffers_.erase(entityId);
 	tempPromotedUntilMs_.erase(entityId);
+	lastEntityAdoptMs_.erase(entityId);
 	ownership_.RemoveEntity(entityId);
 	BroadcastEntityDespawn(entityId);
 }
@@ -2121,7 +2154,8 @@ bool NetCoordinator::ServerApplyWorldEntityDamage(uint16_t entityId, uint16_t da
 		if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
 			ReportWaveEnemyEliminated(entityId, nowMs);
 		}else{
-			pendingDeadDespawns_[entityId] = nowMs + (ent->kind == NetEntityKind::Vehicle ? 8000u : 3500u);
+			const uint32_t deadLifetimeMs = (ent->ownerPlayerId == kServerWorldOwnerId) ? 60000u : 65000u;
+			pendingDeadDespawns_[entityId] = nowMs + deadLifetimeMs;
 		}
 	}
 	if(cfg_.manifest.wanted != WantedPolicy::Disabled &&

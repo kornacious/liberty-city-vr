@@ -17,7 +17,7 @@ SDL_Window *window=nullptr;
 SDL_Gamepad *gamepad=nullptr;
 Options options;
 InputState input;
-bool quit=false,resize=true,uiActive=false,renderingDetails=false;
+bool quit=false,resize=true,uiActive=false,renderingDetails=false,toolFunctionKeys=false;
 ImGuiContext *context=nullptr;
 void (*toolUi)()=nullptr;
 std::string toolLayout;
@@ -87,10 +87,11 @@ void OpenGamepad() {
 Options &Settings(){return options;}
 const InputState &Input(){return input;}
 void SetToolUi(void (*draw)()){
-  if(toolUi && !draw)SetToolCameraCapture(false);
+  if(toolUi && !draw){SetToolCameraCapture(false);toolFunctionKeys=false;}
   toolUi=draw;
   if(context && draw){toolLayout=(std::filesystem::u8path(config).parent_path()/"viewer-layout.ini").u8string();ImGui::GetIO().IniFilename=toolLayout.c_str();}
 }
+void SetToolFunctionKeyPassthrough(bool enabled){toolFunctionKeys=enabled;}
 void SetToolCameraCapture(bool captured){
   if(options.capture!=captured){
     options.capture=captured;input.deltaX=input.deltaY=0;
@@ -110,7 +111,7 @@ void ClientSize(unsigned &w,unsigned &h){int x=0,y=0;if(window && !(SDL_GetWindo
 void SetMode(WindowMode mode){if(!window)return;SDL_SetWindowFullscreen(window,mode==WindowMode::Fullscreen);SDL_SetWindowBordered(window,mode==WindowMode::Windowed);options.mode=mode;resize=true;Cursor();Save();}
 void ResetWindow(){if(!window)return;SetMode(WindowMode::Windowed);SDL_SetWindowSize(window,960,960);SDL_SetWindowPosition(window,SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED);}
 void InjectFocus(bool focused){input={};input.focused=focused;if(context){auto &io=ImGui::GetIO();for(auto &v:io.KeysDown)v=false;for(auto &v:io.MouseDown)v=false;}Cursor();}
-void InjectKey(unsigned key,bool down){if(key>=512)return;if(key>=Key_F1 && key<=Key_F12){if(down)Shortcut(key);return;}input.keys[key]=down;if(context)ImGui::GetIO().KeysDown[key]=down;}
+void InjectKey(unsigned key,bool down){if(key>=512)return;if(key>=Key_F1 && key<=Key_F12 && !toolFunctionKeys){if(down)Shortcut(key);return;}input.keys[key]=down;if(context)ImGui::GetIO().KeysDown[key]=down;}
 bool Open(const std::string &root, const std::string &configRoot) {
   if(window)return true;
   if(!SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_GAMEPAD))return false;
@@ -140,7 +141,7 @@ void Pump() {
       if(e.key.down && e.key.key==SDLK_F4 && (e.key.mod&SDL_KMOD_ALT)){quit=true;break;}
       if(!e.key.repeat)InjectKey(KeyIndex(e.key.key),e.key.down);break;
     case SDL_EVENT_TEXT_INPUT:
-      if(options.panel){const unsigned char *p=reinterpret_cast<const unsigned char*>(e.text.text);while(*p){unsigned c=*p++;if(c>=0xc0){int n=c<0xe0?1:c<0xf0?2:3;c&=(1u<<(6-n))-1;while(n-- && *p)c=(c<<6)|(*p++&63);}if(c<=0xffff)ImGui::GetIO().AddInputCharacter(ImWchar(c));}}break;
+      if(options.panel || toolUi){const unsigned char *p=reinterpret_cast<const unsigned char*>(e.text.text);while(*p){unsigned c=*p++;if(c>=0xc0){int n=c<0xe0?1:c<0xf0?2:3;c&=(1u<<(6-n))-1;while(n-- && *p)c=(c<<6)|(*p++&63);}if(c<=0xffff)ImGui::GetIO().AddInputCharacter(ImWchar(c));}}break;
     case SDL_EVENT_MOUSE_MOTION:{int w=1,h=1;SDL_GetWindowSize(window,&w,&h);unsigned pw,ph;ClientSize(pw,ph);input.mouseX=e.motion.x*pw/std::max(1,w);input.mouseY=e.motion.y*ph/std::max(1,h);input.deltaX+=e.motion.xrel;input.deltaY+=e.motion.yrel;break;}
     case SDL_EVENT_MOUSE_BUTTON_DOWN:case SDL_EVENT_MOUSE_BUTTON_UP:{int b=e.button.button==SDL_BUTTON_LEFT?0:e.button.button==SDL_BUTTON_RIGHT?1:e.button.button==SDL_BUTTON_MIDDLE?2:e.button.button==SDL_BUTTON_X1?3:4;input.buttons[b]=e.button.down;break;}
     case SDL_EVENT_MOUSE_WHEEL:input.wheel+=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-e.wheel.y:e.wheel.y;break;
@@ -179,7 +180,12 @@ void BeginUi() {
   io.KeyAlt = input.keys[Key_Alt];
   ImGui::NewFrame();
   uiActive = true;
-  if(toolUi){toolUi();return;}
+  if(toolUi){
+    toolUi();
+    input.wantMouse = io.WantCaptureMouse;
+    input.wantKeyboard = io.WantCaptureKeyboard || io.WantTextInput;
+    return;
+  }
   if (options.panel) {
     ImGui::SetNextWindowSize(ImVec2(390, 460), ImGuiCond_FirstUseEver);
     ImGui::Begin("Desktop preview (F1)", &options.panel);

@@ -266,7 +266,7 @@ bool ProjectWorldToScreen(const ActiveFlatCamera &cam, const Vec3 &worldPos,
 
 void GiveStarterTestWeapons(CPlayerPed *player)
 {
-	if(player == nil) return;
+	if(player == nil || player->m_rwObject == nil) return;
 	struct WepInit { eWeaponType type; int32 ammo; };
 	static constexpr WepInit kLoadout[] = {
 		{ WEAPONTYPE_BASEBALLBAT,    1 },
@@ -277,6 +277,8 @@ void GiveStarterTestWeapons(CPlayerPed *player)
 		{ WEAPONTYPE_M16,            240 },
 		{ WEAPONTYPE_SNIPERRIFLE,    40 },
 		{ WEAPONTYPE_ROCKETLAUNCHER, 12 },
+		{ WEAPONTYPE_FLAMETHROWER,   150 },
+		{ WEAPONTYPE_MOLOTOV,        12 },
 		{ WEAPONTYPE_GRENADE,        12 },
 	};
 	for(const auto &w : kLoadout){
@@ -334,6 +336,9 @@ struct FlatClientState {
 	bool showEntityLabels = true;
 	bool mouseCaptured = false;
 	bool crouchToggled = false;
+	bool invulnerableCheat = false;
+	bool carInvincibleCheat = false;
+	int32 invincibleVehPoolRef = -1;
 	FlatHandMode handMode = FlatHandMode::RightHand;
 
 	float lookYaw = 0.0f;
@@ -357,6 +362,7 @@ struct FlatClientState {
 	bool prevFKeys[7]{};
 	bool prevNumKeys[10]{};
 	bool starterWeaponsGiven = false;
+	uint8_t prevWbState = WBSTATE_PLAYING;
 	double lastFrameMs = 0.0;
 	Clock::time_point startTime = Clock::now();
 
@@ -397,29 +403,120 @@ struct FlatClientState {
 		}
 	}
 
+	void RestoreInvincibleCar()
+	{
+		if(invincibleVehPoolRef < 0)
+			return;
+		if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+			if(CVehicle *v = vPool->GetAt(invincibleVehPoolRef)){
+				v->bCanBeDamaged = true;
+				v->bBulletProof = false;
+				v->bFireProof = false;
+				v->bExplosionProof = false;
+				v->bCollisionProof = false;
+				v->bMeleeProof = false;
+			}
+		}
+		invincibleVehPoolRef = -1;
+	}
+
+	void ApplyFlatCheats(CPlayerPed *player)
+	{
+		if(player == nil)
+			return;
+		const bool cheatsPermitted = NetGameSession::AreCheatsAllowed();
+		if(!cheatsPermitted){
+			if(invulnerableCheat){
+				invulnerableCheat = false;
+				player->m_bCanBeDamaged = true;
+				player->bBulletProof = false;
+				player->bFireProof = false;
+				player->bExplosionProof = false;
+				player->bCollisionProof = false;
+				player->bMeleeProof = false;
+			}
+			if(carInvincibleCheat){
+				carInvincibleCheat = false;
+				RestoreInvincibleCar();
+			}
+			return;
+		}
+
+		if(invulnerableCheat){
+			player->m_bCanBeDamaged = false;
+			player->bBulletProof = true;
+			player->bFireProof = true;
+			player->bExplosionProof = true;
+			player->bCollisionProof = true;
+			player->bMeleeProof = true;
+			if(!player->DyingOrDead() && player->m_fHealth < 100.0f)
+				player->m_fHealth = 100.0f;
+		}else if(!player->m_bCanBeDamaged){
+			player->m_bCanBeDamaged = true;
+			player->bBulletProof = false;
+			player->bFireProof = false;
+			player->bExplosionProof = false;
+			player->bCollisionProof = false;
+			player->bMeleeProof = false;
+		}
+
+		CVehicle *curVeh = (player->bInVehicle && player->m_pMyVehicle != nil) ? player->m_pMyVehicle : nil;
+		if(carInvincibleCheat && curVeh != nil){
+			const int32 curRef = CPools::GetVehicleRef(curVeh);
+			if(invincibleVehPoolRef >= 0 && invincibleVehPoolRef != curRef)
+				RestoreInvincibleCar();
+			invincibleVehPoolRef = curRef;
+			curVeh->bCanBeDamaged = false;
+			curVeh->bBulletProof = true;
+			curVeh->bFireProof = true;
+			curVeh->bExplosionProof = true;
+			curVeh->bCollisionProof = true;
+			curVeh->bMeleeProof = true;
+			if(curVeh->GetStatus() != STATUS_WRECKED){
+				curVeh->m_fHealth = 1000.0f;
+				if(curVeh->IsCar())
+					static_cast<CAutomobile *>(curVeh)->m_fFireBlowUpTimer = 0.0f;
+			}
+		}else if(invincibleVehPoolRef >= 0){
+			RestoreInvincibleCar();
+		}
+	}
+
 	void ApplyCameraAndControls(double dt, uint32_t nowMs)
 	{
 		CPlayerPed *player = FindPlayerPed();
 		if(player == nil)
 			return;
 
-		if(!starterWeaponsGiven && NetGameSession::IsActive()){
+		ApplyFlatCheats(player);
+
+		if(!starterWeaponsGiven && NetGameSession::IsActive() && player->m_rwObject != nil){
 			GiveStarterTestWeapons(player);
 			starterWeaponsGiven = true;
 		}
 
 		const auto &in = Desktop::Input();
+		const bool typingInUi = ImGui::GetIO().WantTextInput;
+		const bool uiBlocksKeys = in.wantKeyboard || typingInUi;
 		auto edgeKey = [&](int key, bool &prev) -> bool {
-			const bool cur = in.focused && !in.wantKeyboard && in.keys[key];
+			const bool cur = in.focused && !uiBlocksKeys && in.keys[key];
+			const bool pressed = cur && !prev;
+			prev = cur;
+			return pressed;
+		};
+		auto edgeFunctionKey = [&](int key, bool &prev) -> bool {
+			// Function keys (F1, F2, F5..F11) work even while the ImGui panel is focused,
+			// unless the user is actively typing inside a text input field.
+			const bool cur = in.focused && !typingInUi && in.keys[key];
 			const bool pressed = cur && !prev;
 			prev = cur;
 			return pressed;
 		};
 
 		// F1 toggles compact connect/telemetry window; F2 toggles Free-Fly Spectator & Entity Inspector.
-		if(edgeKey(Desktop::Key_F1, prevF1))
+		if(edgeFunctionKey(Desktop::Key_F1, prevF1))
 			showConnectPanel = !showConnectPanel;
-		if(edgeKey(Desktop::Key_F2, prevF2)){
+		if(edgeFunctionKey(Desktop::Key_F2, prevF2)){
 			spectatorMode = !spectatorMode;
 			if(spectatorMode)
 				SyncSpectatorToPlayer();
@@ -492,21 +589,22 @@ struct FlatClientState {
 		};
 		for(int k = 1; k <= 9; ++k){
 			if(edgeKey('0' + k, prevNumKeys[k])){
-				if(!starterWeaponsGiven){
-					GiveStarterTestWeapons(player);
-					starterWeaponsGiven = true;
+				if(player->m_rwObject != nil){
+					if(!starterWeaponsGiven){
+						GiveStarterTestWeapons(player);
+						starterWeaponsGiven = true;
+					}
+					player->SetCurrentWeapon(kWeaponHotkeys[k - 1]);
 				}
-				player->SetCurrentWeapon(kWeaponHotkeys[k - 1]);
 			}
 		}
 
-		// F5..F10 quick wanted stars 0..6 for fast police/escalation testing.
-		for(int f = 0; f < 6; ++f){
+		// F5..F11 quick wanted stars 0..6 (F5=0, F6=1, F7=2, F8=3, F9=4, F10=5, F11=6) for fast police testing.
+		for(int f = 0; f < 7; ++f){
 			const int sdlKey = Desktop::Key_F5 + f;
-			if(edgeKey(sdlKey, prevFKeys[f])){
+			if(edgeFunctionKey(sdlKey, prevFKeys[f])){
 				if(player->m_pWanted != nil){
-					const int targetStars = (f == 0) ? 0 : (f + 1);
-					player->m_pWanted->SetWantedLevel(targetStars);
+					player->m_pWanted->SetWantedLevel(f);
 				}
 			}
 		}
@@ -517,11 +615,23 @@ struct FlatClientState {
 			lookPitch = std::clamp(lookPitch - in.deltaY * kSens, -1.20f, 1.20f);
 		}
 
+		const uint8_t wbState = CWorld::Players[CWorld::PlayerInFocus].m_WBState;
+		if(prevWbState != WBSTATE_PLAYING && wbState == WBSTATE_PLAYING){
+			lookYaw = player->m_fRotationCur;
+			lookPitch = -0.05f;
+		}
+		prevWbState = wbState;
+		const bool playerCanAct = (wbState == WBSTATE_PLAYING) && !player->DyingOrDead() &&
+			(player->m_nPedState != PED_ARRESTED) &&
+			(player->m_nPedState != PED_GETUP) &&
+			(player->m_nPedState != PED_FALL) &&
+			!NetGameSession::IsLocalPassengerTransitioning();
+
 		const bool isPassenger = NetGameSession::IsLocalPlayerPassenger();
 		const bool inVehDriver = player->bInVehicle && !isPassenger;
 
 		// Passenger enter/exit with G.
-		if(edgeKey('G', prevKeyG)){
+		if(playerCanAct && edgeKey('G', prevKeyG)){
 			if(isPassenger){
 				NetGameSession::RequestLeavePassengerSeat();
 			}else if(!inVehDriver){
@@ -533,7 +643,7 @@ struct FlatClientState {
 		}
 
 		// Driver enter/exit with F (also exits passenger if pressed while passenger).
-		if(edgeKey('F', prevKeyF)){
+		if(playerCanAct && edgeKey('F', prevKeyF)){
 			if(isPassenger){
 				NetGameSession::RequestLeavePassengerSeat();
 			}else if(inVehDriver && player->m_pMyVehicle != nil){
@@ -546,11 +656,11 @@ struct FlatClientState {
 			}
 		}
 
-		const bool allowControls = in.focused && !in.wantKeyboard;
+		const bool allowControls = playerCanAct && in.focused && !in.wantKeyboard;
 		const bool aiming = allowControls && !in.wantMouse && in.buttons[1];
 		const bool firing = allowControls && !in.wantMouse && in.buttons[0] && (mouseCaptured || aiming);
 
-		if(noclipFlyMode && !isPassenger && !player->DyingOrDead()){
+		if(playerCanAct && noclipFlyMode && !isPassenger){
 			CVehicle *flyVeh = (inVehDriver && player->m_pMyVehicle != nil) ? player->m_pMyVehicle : nil;
 			CPhysical *target = (flyVeh != nil) ? static_cast<CPhysical *>(flyVeh) : static_cast<CPhysical *>(player);
 			if(flyVeh != nil){
@@ -653,7 +763,7 @@ struct FlatClientState {
 
 		// Weapon firing along exact 3D camera pitch/yaw aim ray.
 		const eWeaponType activeWep = player->GetWeapon()->m_eWeaponType;
-		if(firing && !player->DyingOrDead() && activeWep > WEAPONTYPE_UNARMED){
+		if(firing && playerCanAct && activeWep > WEAPONTYPE_UNARMED){
 			const uint32_t cooldownMs =
 				(activeWep == WEAPONTYPE_UZI || activeWep == WEAPONTYPE_AK47 || activeWep == WEAPONTYPE_M16) ? 110u :
 				(activeWep == WEAPONTYPE_SHOTGUN || activeWep == WEAPONTYPE_SNIPERRIFLE) ? 650u : 260u;
@@ -666,7 +776,33 @@ struct FlatClientState {
 				const int fireHand = (handMode == FlatHandMode::LeftHand) ? 0 : 1;
 				CVector fireStart(origin.x, origin.y, origin.z);
 				CVector fireTarget(origin.x + dir.x * 95.0f, origin.y + dir.y * 95.0f, origin.z + dir.z * 95.0f);
+				// Bypass own-vehicle collision for drive-by bullets/melee (driver OR passenger),
+				// matching singleplayer & VR drive-by rules while still letting close grenades/molotovs damage it.
+				CVehicle *ownVeh = (player->bInVehicle && player->m_pMyVehicle != nil) ? player->m_pMyVehicle : nil;
+				if(ownVeh == nil)
+					NetGameSession::GetLocalPassengerVehicleAndSeat(&ownVeh, nullptr);
+				const bool shieldOwnVeh = (ownVeh != nil) &&
+					(activeWep != WEAPONTYPE_GRENADE) && (activeWep != WEAPONTYPE_MOLOTOV);
+				bool savedBulletProof = false;
+				bool savedCanBeDamaged = true;
+				bool removedOwnVeh = false;
+				if(shieldOwnVeh){
+					savedBulletProof = ownVeh->bBulletProof;
+					savedCanBeDamaged = ownVeh->bCanBeDamaged;
+					ownVeh->bBulletProof = true;
+					ownVeh->bCanBeDamaged = false;
+					if(ownVeh->m_entryInfoList.first != nil){
+						ownVeh->Remove();
+						removedOwnVeh = true;
+					}
+				}
 				player->GetWeapon()->Fire(player, &fireStart);
+				if(shieldOwnVeh){
+					if(removedOwnVeh)
+						ownVeh->Add();
+					ownVeh->bBulletProof = savedBulletProof;
+					ownVeh->bCanBeDamaged = savedCanBeDamaged;
+				}
 				NetGameSession::OnLocalWeaponFired(
 					fireHand, static_cast<int>(activeWep),
 					origin.x, origin.y, origin.z,
@@ -777,7 +913,12 @@ struct FlatClientState {
 			}
 			ImGui::Separator();
 
-			ImGui::InputText("Player Name", playerNameBuf, sizeof(playerNameBuf));
+			if(ImGui::InputText("Player Name", playerNameBuf, sizeof(playerNameBuf))){
+				if(SDL_Window *win = static_cast<SDL_Window *>(Desktop::WindowHandle())){
+					std::string title = std::string("Liberty City VR — Flatscreen Client (") + playerNameBuf + ")";
+					SDL_SetWindowTitle(win, title.c_str());
+				}
+			}
 			ImGui::InputText("Server IP", hostIpBuf, sizeof(hostIpBuf));
 			ImGui::InputInt("UDP Port", &port);
 			port = std::clamp(port, 1, 65535);
@@ -827,6 +968,26 @@ struct FlatClientState {
 				SyncSpectatorToPlayer();
 			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
 			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
+
+			ImGui::Separator();
+			const bool cheatsPermitted = NetGameSession::AreCheatsAllowed();
+			if(cheatsPermitted){
+				if(ImGui::Button(invulnerableCheat ? "Invulnerable: ON" : "Invulnerable: OFF"))
+					invulnerableCheat = !invulnerableCheat;
+				ImGui::SameLine();
+				if(ImGui::Button("Add Weapons") && player != nil && player->m_rwObject != nil){
+					GiveStarterTestWeapons(player);
+					starterWeaponsGiven = true;
+				}
+				ImGui::SameLine();
+				if(ImGui::Button(carInvincibleCheat ? "Undamageable Car: ON" : "Undamageable Car: OFF")){
+					carInvincibleCheat = !carInvincibleCheat;
+					if(!carInvincibleCheat)
+						RestoreInvincibleCar();
+				}
+			}else{
+				ImGui::TextDisabled("Cheats disabled by server");
+			}
 			ImGui::Text("VR Sim Hand (H): %s | Mouse (Tab): %s",
 				FlatHandModeName(handMode), mouseCaptured ? "CAPTURED" : "FREE");
 			if(player != nil){
@@ -835,7 +996,7 @@ struct FlatClientState {
 				ImGui::Text("Pos: (%.1f, %.1f, %.1f) | HP: %.0f | Stars: %d | Seat: %u",
 					p.x, p.y, p.z, player->m_fHealth, stars, unsigned(snap.localVehicleSeat));
 			}
-			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, V 3rd/1st cam, F1 panel, F2 spectator, F5-F10 stars.");
+			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, V 3rd/1st cam, F1 panel, F2 spectator, F5-F11 stars (0-6).");
 
 			if(!snap.scoreboard.empty()){
 				ImGui::Separator();
@@ -954,6 +1115,7 @@ int Run(const StartupOptions &opts)
 		}
 
 		Desktop::SetToolUi(DrawFlatClientUiCallback);
+		Desktop::SetToolFunctionKeyPassthrough(true);
 
 		auto prevClock = Clock::now();
 		unsigned rendered = 0;
@@ -985,6 +1147,7 @@ int Run(const StartupOptions &opts)
 				st.noclipFlyMode = false;
 				st.prevNoclipFlyMode = false;
 				st.noclipVehPoolRef = -1;
+				st.invincibleVehPoolRef = -1;
 				NetGameSession::ExecutePendingWorldTransition();
 				if(CPlayerPed *p = FindPlayerPed()){
 					st.lookYaw = p->m_fRotationCur;

@@ -140,6 +140,9 @@ using ShouldBlockPedSetDieCallback = bool (*)(CPed *ped);
 using ShouldBlockVehicleDamageCallback = bool (*)(CVehicle *veh, CEntity *attacker, int32_t weaponType, float damage);
 using ShouldBlockVehicleCollisionDamageCallback = bool (*)(const CVehicle *veh);
 using ShouldBlockVehicleBlowUpCallback = bool (*)(CVehicle *veh, CEntity *culprit);
+using VehicleResprayedCallback = void (*)(CVehicle *veh, uint8_t colour1, uint8_t colour2);
+using PickupTakenCallback = void (*)(int16_t modelIndex, float x, float y, float z);
+using PassengerArrestCallback = bool (*)(CVehicle *veh, CCopPed *cop);
 
 inline WorldEntityLifecycleCallback onWorldEntityAdded = nullptr;
 inline WorldEntityLifecycleCallback onWorldEntityRemoved = nullptr;
@@ -154,6 +157,10 @@ inline ShouldBlockPedSetDieCallback shouldBlockPedSetDie = nullptr;
 inline ShouldBlockVehicleDamageCallback shouldBlockVehicleDamage = nullptr;
 inline ShouldBlockVehicleCollisionDamageCallback shouldBlockVehicleCollisionDamage = nullptr;
 inline ShouldBlockVehicleBlowUpCallback shouldBlockVehicleBlowUp = nullptr;
+inline VehicleResprayedCallback onVehicleResprayed = nullptr;
+inline PickupTakenCallback onPickupTaken = nullptr;
+inline PassengerArrestCallback onTryArrestLocalPassenger = nullptr;
+inline bool allowHighStarEvasionDecay = false;
 
 inline void ClearDistributedClientHooks() {
     onWorldEntityAdded = nullptr;
@@ -169,6 +176,10 @@ inline void ClearDistributedClientHooks() {
     shouldBlockVehicleDamage = nullptr;
     shouldBlockVehicleCollisionDamage = nullptr;
     shouldBlockVehicleBlowUp = nullptr;
+    onVehicleResprayed = nullptr;
+    onPickupTaken = nullptr;
+    onTryArrestLocalPassenger = nullptr;
+    allowHighStarEvasionDecay = false;
 }
 
 inline void NotifyWorldEntityAdded(CEntity *entity) {
@@ -232,6 +243,26 @@ inline bool ShouldBlockVehicleBlowUp(CVehicle *veh, CEntity *culprit) {
     if(!IsMultiplayerClient() || shouldBlockVehicleBlowUp == nullptr || veh == nullptr)
         return false;
     return shouldBlockVehicleBlowUp(veh, culprit);
+}
+
+inline void NotifyVehicleResprayed(CVehicle *veh, uint8_t colour1, uint8_t colour2) {
+    if(IsMultiplayerClient() && onVehicleResprayed != nullptr && veh != nullptr)
+        onVehicleResprayed(veh, colour1, colour2);
+}
+
+inline void NotifyPickupTaken(int16_t modelIndex, float x, float y, float z) {
+    if(IsMultiplayerClient() && onPickupTaken != nullptr)
+        onPickupTaken(modelIndex, x, y, z);
+}
+
+inline bool TryArrestLocalPassenger(CVehicle *veh, CCopPed *cop) {
+    if(!IsMultiplayerClient() || onTryArrestLocalPassenger == nullptr || veh == nullptr || cop == nullptr)
+        return false;
+    return onTryArrestLocalPassenger(veh, cop);
+}
+
+inline bool AllowHighStarEvasionDecay() {
+    return IsMultiplayerClient() && allowHighStarEvasionDecay;
 }
 
 struct ScopedPopulationCopRoom {

@@ -3304,20 +3304,25 @@ BeginTrackedWeaponFire(int hand, int weaponType, const CVector &source,
 		source.x, source.y, source.z,
 		direction.x, direction.y, direction.z);
 
-	// Temporarily unlink the passenger's own vehicle from CSector collision lists and mark it
-	// immune for the synchronous duration of trackedWeapon.Fire(...) so hitscan, shotgun pellets,
-	// sniper, flamethrower, RPG muzzle-clear checks, and melee swings pass cleanly out of the car
-	// without colliding with or exploding the vehicle from within.
-	CVehicle *paxVeh = nil;
-	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil){
-		gFireIgnorePaxVehRef = CPools::GetVehicleRef(paxVeh);
-		gFireIgnorePaxBulletProof = paxVeh->bBulletProof;
-		gFireIgnorePaxCanBeDamaged = paxVeh->bCanBeDamaged;
-		paxVeh->bBulletProof = true;
-		paxVeh->bCanBeDamaged = false;
-		if(paxVeh->m_entryInfoList.first != nil){
-			paxVeh->Remove();
-			gFireIgnorePaxRemoved = true;
+	// Temporarily unlink the shooter's own vehicle (driver OR passenger) from CSector collision
+	// lists and mark it immune for the synchronous duration of trackedWeapon.Fire(...) so bullets,
+	// shotgun pellets, sniper, flamethrower, RPG muzzle-clear checks, and melee swings pass
+	// cleanly out of the car without colliding with or exploding the vehicle from within.
+	// Grenades and Molotovs are excluded so close-range thrown explosives still damage the car.
+	if(!IsPhysicalThrowable(weaponType)){
+		CVehicle *ownVeh = FindPlayerVehicle();
+		if(ownVeh == nil)
+			NetGameSession::GetLocalPassengerVehicleAndSeat(&ownVeh, nullptr);
+		if(ownVeh != nil){
+			gFireIgnorePaxVehRef = CPools::GetVehicleRef(ownVeh);
+			gFireIgnorePaxBulletProof = ownVeh->bBulletProof;
+			gFireIgnorePaxCanBeDamaged = ownVeh->bCanBeDamaged;
+			ownVeh->bBulletProof = true;
+			ownVeh->bCanBeDamaged = false;
+			if(ownVeh->m_entryInfoList.first != nil){
+				ownVeh->Remove();
+				gFireIgnorePaxRemoved = true;
+			}
 		}
 	}
 }

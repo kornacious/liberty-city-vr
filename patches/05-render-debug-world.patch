@@ -837,6 +837,16 @@
  
  	m_fDistanceToTarget = (playerOrHisVeh->GetPosition() - GetPosition()).Magnitude();
  	if (player->m_nPedState == PED_ARRESTED || player->DyingOrDead()) {
+@@ -695,7 +705,8 @@
+ 					} else if (1.5f + GetPosition().z <= m_vecSeekPos.z || GetPosition().z - 0.3f >= m_vecSeekPos.z) {
+ 						SetMoveState(PEDMOVE_STILL);
+ 					} else if (playerVeh && playerVeh->CanPedEnterCar() && playerVeh->m_nNumGettingIn == 0) {
+-						SetCarJack(playerVeh);
++						if (!WorldSession::TryArrestLocalPassenger(playerVeh, this))
++							SetCarJack(playerVeh);
+ 					}
+ 				}
+ 			}
 --- a/src/peds/CivilianPed.cpp
 +++ b/src/peds/CivilianPed.cpp
 @@ -1,4 +1,5 @@
@@ -1129,3 +1139,64 @@
  	if (!bCanBeDamaged)
  		return;
  	if (bOnlyDamagedByPlayer && (damagedBy != FindPlayerPed() && damagedBy != FindPlayerVehicle()))
+--- a/src/control/Garages.cpp
++++ b/src/control/Garages.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "QuestUpstate.h"
+ #include "QuestGameTime.h"
+ 
+@@ -442,6 +443,8 @@
+ 					else
+ 						CGarages::TriggerMessage("GA_16", -1, 4000, -1); // Respray is complementary.
+ 				}
++				if (FindPlayerVehicle())
++					WorldSession::NotifyVehicleResprayed(FindPlayerVehicle(), FindPlayerVehicle()->m_currentColour1, FindPlayerVehicle()->m_currentColour2);
+ 				m_bResprayHappened = true;
+ 			}
+ 			CWorld::CallOffChaseForArea(
+--- a/src/control/Pickups.cpp
++++ b/src/control/Pickups.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "QuestGameTime.h"
+ 
+ #include "main.h"
+@@ -240,6 +241,8 @@
+ 						m_nTimer = CTimer::GetTimeInMilliseconds() + 720000;
+ 				}
+ 
++				if (m_pObject)
++					WorldSession::NotifyPickupTaken(m_pObject->GetModelIndex(), m_pObject->GetPosition().x, m_pObject->GetPosition().y, m_pObject->GetPosition().z);
+ 				result = true;
+ 				CWorld::Remove(m_pObject);
+ 				delete m_pObject;
+--- a/src/core/Wanted.cpp
++++ b/src/core/Wanted.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "Pools.h"
+ #include "ModelIndices.h"
+@@ -393,14 +394,15 @@
+ 		return;
+ 	}
+ 	if (CTimer::GetTimeInMilliseconds() - m_nLastUpdateTime > 1000) {
+-		if (m_nWantedLevel > 1) {
++		if (m_nWantedLevel > 1 && !WorldSession::AllowHighStarEvasionDecay()) {
+ 			m_nLastUpdateTime = CTimer::GetTimeInMilliseconds();
+ 		} else {
+-			float radius = 18.0f;
++			float radius = (m_nWantedLevel > 1) ? 45.0f : 18.0f;
+ 			CVector playerPos = FindPlayerCoors();
+ 			if (WorkOutPolicePresence(playerPos, radius) == 0) {
+ 				m_nLastUpdateTime = CTimer::GetTimeInMilliseconds();
+-				m_nChaos = Max(0, m_nChaos - 1);
++				const int32 decayStep = (m_nWantedLevel > 1) ? Max(1, m_nWantedLevel * 8) : 1;
++				m_nChaos = Max(0, m_nChaos - decayStep);
+ 				UpdateWantedLevel();
+ 			}
+ 		}

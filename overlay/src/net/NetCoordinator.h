@@ -347,7 +347,7 @@ private:
 	void BroadcastEntityDespawn(uint16_t entityId);
 	void BroadcastEntityAdopt(uint16_t entityId, uint8_t newOwnerPlayerId, uint16_t newLeaseEpoch, bool pursuitHandover);
 	void BroadcastVehicleCustody(uint16_t vehicleId, uint8_t custodianPlayerId, uint16_t leaseEpoch);
-	void HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId);
+	void HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId, bool ownerDisconnected, uint32_t nowMs);
 	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
 	void BroadcastWaveState();
 	void BroadcastObjectiveState();
@@ -381,6 +381,7 @@ private:
 	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> ambientPedSnapBuffers_;
 	std::unordered_map<uint16_t, uint32_t> pendingDeadDespawns_;
 	std::unordered_map<uint16_t, uint32_t> tempPromotedUntilMs_;
+	std::unordered_map<uint16_t, uint32_t> lastEntityAdoptMs_;
 	std::deque<WorldEntityDamageEvent> serverEntityDamageQueue_;
 	std::deque<WeaponFireNotification> serverWeaponFireQueue_;
 	std::deque<EntityInteractionNotification> serverEntityInteractionQueue_;

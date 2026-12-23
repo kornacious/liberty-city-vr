@@ -348,6 +348,8 @@ VrSpatialAaMode(void)
 bool
 VrWristPanelEnabled(int panel)
 {
+	if(IsNonVrFlatscreenMode())
+		return false;
 	LoadVrSettings();
 	if(panel < 0 || panel >= WRIST_PANEL_COUNT)
 		return false;

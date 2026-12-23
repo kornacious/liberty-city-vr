@@ -243,6 +243,15 @@ inline void SyncSingleAssociationToLayer(RpClump *clump,
 	}
 }
 
+inline bool IsDeathOrFloorAnimId(int32 animId)
+{
+	return (animId >= static_cast<int32>(ANIM_STD_KO_FRONT) &&
+	        animId <= static_cast<int32>(ANIM_STD_KO_SHOT_LEG_R)) ||
+	       animId == static_cast<int32>(ANIM_STD_HIT_FLOOR) ||
+	       animId == static_cast<int32>(ANIM_STD_HIT_FLOOR_FRONT) ||
+	       animId == static_cast<int32>(ANIM_STD_FALL_COLLAPSE);
+}
+
 // Reconstructs a remote ambient ped's live m_animGroup + CAnimBlendAssociation blend stack.
 // Returns false when the snapshot has no live layers (caller falls back to UpdatePedLocomotionAnim).
 inline bool ApplyReplicatedPedAnimStack(CPed *ped,
@@ -264,12 +273,20 @@ inline bool ApplyReplicatedPedAnimStack(CPed *ped,
 	if(clumpData == nil)
 		return false;
 
+	const bool isDead = (snap.health == 0) ||
+		(snap.animState == static_cast<uint8_t>(NetPedAnimState::Dead));
+
 	std::array<NetPedAnimLayer, kMaxPedAnimLayers> desired{};
 	size_t desiredCount = 0;
 	const size_t rawCount = std::min<size_t>(snap.animLayerCount, kMaxPedAnimLayers);
 	for(size_t i = 0; i < rawCount; ++i){
 		const NetPedAnimLayer &l = snap.animLayers[i];
 		if(!l.Valid())
+			continue;
+		// Never apply standing/running locomotion layers onto a dead ped; if the snapshot
+		// didn't capture a genuine death/floor animation yet, return false so caller runs
+		// the dedicated death-collapse animation immediately.
+		if(isDead && !IsDeathOrFloorAnimId(static_cast<int32>(l.animId)))
 			continue;
 		bool dup = false;
 		for(size_t j = 0; j < desiredCount; ++j){
@@ -286,9 +303,6 @@ inline bool ApplyReplicatedPedAnimStack(CPed *ped,
 
 	const float clampedDt = std::clamp(dtSec, 0.001f, 0.05f);
 	ped->m_animGroup = ClampSafeAnimGroup(static_cast<int32>(snap.animGroup));
-
-	const bool isDead = (snap.health == 0) ||
-		(snap.animState == static_cast<uint8_t>(NetPedAnimState::Dead));
 
 	// Purge stale/conflicting associations and deduplicate existing clump links.
 	std::array<uint8_t, kMaxPedAnimLayers> keptSeen{};
@@ -337,7 +351,7 @@ inline bool ApplyReplicatedPedAnimStack(CPed *ped,
 		SyncSingleAssociationToLayer(clump, ped->m_animGroup, desired[i], clampedDt);
 
 	lastAnimId = static_cast<int32>(desired[0].animId);
-	if(ped->m_movingListNode == nil)
+	if(ped->m_movingListNode == nil || isDead)
 		RpAnimBlendClumpUpdateAnimations(clump, clampedDt);
 	return true;
 }

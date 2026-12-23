@@ -50,6 +50,7 @@ void Present(VkImage image, VkImageView view, unsigned width, unsigned height,
 // A tool can supply its own UI while retaining SDL input and Vulkan UI drawing.
 void SetToolUi(void (*draw)());
 void SetToolCameraCapture(bool captured);
+void SetToolFunctionKeyPassthrough(bool enabled);
 void SetGameOverlay(const unsigned char *rgba, int width, int height,
                     bool menu, bool detailedStats = false);
 Picture CurrentPicture();
