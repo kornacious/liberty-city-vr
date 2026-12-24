@@ -566,7 +566,68 @@ void TestV3Phase5PoliceWantedResprayBribeAndHeli()
 	assert(c1.FindEntity(aPed.entityId) == nullptr);
 	assert(c1.FindEntity(aWreckCar.entityId) == nullptr);
 
-	std::printf("  [PASS] V3-5 PlanWanted/PeerHold, Pay'n'Spray respray, Police Bribe, native CHeli[0..1], zero-pingpong cop release, and 60s SP corpse/wreck lifetimes\n");
+	// 5. Paramedic CPR revive sync: dead ped revived by owner clears server destroyed/pending-despawn
+	//    state, broadcasts WorldEntityDamage(destroyed=false, hp=100) to all peers, and survives >70 s.
+	assert(c0.ClaimLocalAmbientEntity(8103u, NetEntityKind::AmbientPed, 34u, { 912.0f, -326.0f, 10.0f }, 0u));
+	pump(5);
+	EntityAssignNetIdEvent aRevPed{};
+	assert(c0.PopAssignedEntityNetId(aRevPed));
+	assert(c0.SendWorldEntityDamage(aRevPed.entityId, 200u, 2u));
+	pump(5);
+	assert(server.Ownership().Find(aRevPed.entityId)->destroyed);
+	assert(c1.FindEntity(aRevPed.entityId)->destroyed);
+	{ WorldEntityDamageEvent drain{}; while(c1.PopWorldEntityDamageEvent(drain)) {} }
+	assert(c0.SendPedRevived(aRevPed.entityId, 100u));
+	pump(5);
+	assert(!server.Ownership().Find(aRevPed.entityId)->destroyed);
+	assert(server.Ownership().Find(aRevPed.entityId)->health == 100u);
+	assert(c1.FindEntity(aRevPed.entityId) != nullptr && !c1.FindEntity(aRevPed.entityId)->destroyed);
+	WorldEntityDamageEvent revEv{};
+	bool sawReviveEv = false;
+	while(c1.PopWorldEntityDamageEvent(revEv)){
+		if(revEv.entityId == aRevPed.entityId && !revEv.destroyed && revEv.remainingHealth == 100u)
+			sawReviveEv = true;
+	}
+	assert(sawReviveEv);
+	// Advance 70 seconds: cancelled pendingDeadDespawns_ must NOT reap the revived ped!
+	t += 70000u;
+	pump(6);
+	assert(server.Ownership().Find(aRevPed.entityId) != nullptr && !server.Ownership().Find(aRevPed.entityId)->destroyed);
+
+	// 6. Vehicle seat capacity enforcement: 2-door Banshee clamps rear seat claims to seat 1 (max 2 seats),
+	//    and 1-seat vehicles deny passenger seat claims outright.
+	assert(c0.ClaimLocalAmbientEntity(8104u, NetEntityKind::Vehicle, 119u, { 916.0f, -326.0f, 10.0f }, 0u));
+	pump(5);
+	EntityAssignNetIdEvent aBanshee{};
+	assert(c0.PopAssignedEntityNetId(aBanshee));
+	assert(c0.RequestVehicleSeat(aBanshee.entityId, 0u, 2u));
+	pump(4);
+	assert(c0.LocalVehicleSeat() == 0u);
+	assert(c1.RequestVehicleSeat(aBanshee.entityId, 3u, 2u)); // Rear seat on 2-door car -> clamped to 1
+	pump(5);
+	assert(c1.LocalVehicleId() == aBanshee.entityId && c1.LocalVehicleSeat() == 1u);
+	// 1-seat vehicle rejects passenger claims cleanly.
+	assert(c0.ClaimLocalAmbientEntity(8105u, NetEntityKind::Vehicle, 122u, { 920.0f, -326.0f, 10.0f }, 0u));
+	pump(5);
+	EntityAssignNetIdEvent aRhino{};
+	assert(c0.PopAssignedEntityNetId(aRhino));
+	assert(c1.RequestVehicleSeat(aRhino.entityId, 1u, 1u));
+	pump(5);
+	assert(c1.LocalVehicleId() == aBanshee.entityId); // Denied; remained in previous seat
+
+	// 7. Distant respawn/teleport relay (e.g. busted -> police station 400 m away outside AOI):
+	//    Peer 1 standing at the arrest spot must IMMEDIATELY see Peer 0 move to the police station
+	//    (never leaving Peer 0's ghost body behind at the old arrest spot).
+	p0.rootPos = { 1142.8f, -675.2f, 14.9f }; // Portland View Police Station (>400 m from Red Light)
+	p0.inVehicle = false;
+	c0.SendVrRigSnapshot(p0);
+	pump(5);
+	NetVrRigSnapshot p0SeenByP1{};
+	assert(c1.SampleRemoteRig(c0.LocalPlayerId(), t, p0SeenByP1));
+	assert(std::fabs(p0SeenByP1.rootPos.x - 1142.8f) < 1.0f &&
+	       std::fabs(p0SeenByP1.rootPos.y - (-675.2f)) < 1.0f);
+
+	std::printf("  [PASS] V3-5 PlanWanted/PeerHold, Pay'n'Spray respray, Police Bribe, native CHeli[0..1], zero-pingpong cop release, 60s SP lifetimes, medic CPR revive sync, 2-door seat caps & distant respawn relay\n");
 }
 
 } // namespace

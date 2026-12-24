@@ -459,12 +459,19 @@ public:
 	                                     uint8_t claimantTeamId,
 	                                     uint8_t occupantTeamId,
 	                                     bool friendlyFireAllowed,
-	                                     uint32_t serverTick)
+	                                     uint32_t serverTick,
+	                                     uint8_t maxSeats = 4)
 	{
 		SeatClaimOutcome out{};
+		const uint8_t seatLimit = std::clamp<uint8_t>(maxSeats, 1u, 4u);
 		auto it = entities_.find(vehicleId);
 		if(it == entities_.end() || it->second.kind != NetEntityKind::Vehicle || requestedSeat >= 4)
 			return out;
+		if(requestedSeat >= seatLimit){
+			if(seatLimit <= 1u)
+				return out;
+			requestedSeat = 1u;
+		}
 		ManagedNetEntity &v = it->second;
 
 		// Same-tick tie-breaker on the exact same seat: lower claimantPlayerId wins deterministically.
@@ -485,9 +492,10 @@ public:
 		if(existing != kInvalidPlayerId && existing != claimantPlayerId){
 			const bool sameTeam = (claimantTeamId == occupantTeamId) && !friendlyFireAllowed;
 			if(sameTeam){
-				// Co-op / TDM friendly grab: automatically route to the first free passenger seat.
+				// Co-op / TDM friendly grab: automatically route to the first free passenger seat
+				// within this vehicle's real seat capacity (e.g. max 2 seats on a 2-door Banshee).
 				bool foundAlt = false;
-				for(uint8_t s = 1; s < 4; ++s){
+				for(uint8_t s = 1; s < seatLimit; ++s){
 					if(v.seatOccupants[s] == kInvalidPlayerId){
 						targetSeat = s;
 						foundAlt = true;

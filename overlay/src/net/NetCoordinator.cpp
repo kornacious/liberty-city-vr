@@ -628,27 +628,38 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		snap.playerId = peer.playerId; // Authoritative player ID enforcement
 		snap.headLocalOffset = ClampHeadLocalOffset(snap.headLocalOffset);
 		const bool firstSnap = !peer.hasSnapshot;
+		const Vec3 prevPos = peer.latestSnap.rootPos;
+		const bool largeJump = !firstSnap &&
+			((snap.rootPos.x - prevPos.x) * (snap.rootPos.x - prevPos.x) +
+			 (snap.rootPos.y - prevPos.y) * (snap.rootPos.y - prevPos.y) +
+			 (snap.rootPos.z - prevPos.z) * (snap.rootPos.z - prevPos.z) > 25.0f * 25.0f);
 		peer.latestSnap = snap;
 		peer.hasSnapshot = true;
 		peer.rigBuffer.Push(nowMs, snap);
 		peer.history[peer.historyWriteIdx] = { nowMs, snap, true };
 		peer.historyWriteIdx = (peer.historyWriteIdx + 1u) % kHistoryTicks;
 		playerGrid_.Upsert(peer.playerId, snap.rootPos);
-		if(firstSnap)
+		if(firstSnap || largeJump)
 			SyncPeerAoiRelevancy(peer, nowMs);
-
-		// Spatial-interest-filtered relay to nearby peers.
-		std::vector<uint32_t> nearbyIds;
-		playerGrid_.QueryRadius(snap.rootPos, cfg_.playerInterestRadiusMeters, nearbyIds);
 
 		ByteWriter out(64);
 		out.WriteU8(static_cast<uint8_t>(PacketType::VrRigSnapshot));
 		out.WriteU32(nowMs);
 		snap.Encode(out);
 
+		// Spatial-interest-filtered relay:
+		// - Send at full 20-30 Hz to peers currently inside playerInterestRadiusMeters.
+		// - If this player just moved/teleported out of a peer's AOI (e.g. busted -> police station,
+		//   wasted -> hospital, or drove away), send ONE reliable final snapshot to peers that were
+		//   within AOI at prevPos so their remote avatar never stays frozen at the old spot!
+		std::vector<uint32_t> nearbyIds;
+		playerGrid_.QueryRadius(snap.rootPos, cfg_.playerInterestRadiusMeters, nearbyIds);
+		std::unordered_set<uint8_t> sentTo;
+		sentTo.reserve(nearbyIds.size() + 4u);
+		const Channel curCh = largeJump ? Channel::Events : Channel::Snapshots;
 		for(uint32_t pid32 : nearbyIds){
 			const uint8_t pid = static_cast<uint8_t>(pid32);
-			if(pid == peer.playerId)
+			if(pid == peer.playerId || !sentTo.insert(pid).second)
 				continue;
 			auto pHandleIt = playerToPeer_.find(pid);
 			if(pHandleIt == playerToPeer_.end())
@@ -656,7 +667,30 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			auto targetIt = peers_.find(pHandleIt->second);
 			if(targetIt != peers_.end() && targetIt->second &&
 			   targetIt->second->authState == PeerAuthState::Authenticated){
-				SendEncrypted(*targetIt->second, Channel::Snapshots, out.Buffer());
+				SendEncrypted(*targetIt->second, curCh, out.Buffer());
+			}
+		}
+		if(!firstSnap){
+			const float movedSq =
+				(snap.rootPos.x - prevPos.x) * (snap.rootPos.x - prevPos.x) +
+				(snap.rootPos.y - prevPos.y) * (snap.rootPos.y - prevPos.y) +
+				(snap.rootPos.z - prevPos.z) * (snap.rootPos.z - prevPos.z);
+			if(movedSq > 1.0f){
+				std::vector<uint32_t> prevNearbyIds;
+				playerGrid_.QueryRadius(prevPos, cfg_.playerInterestRadiusMeters, prevNearbyIds);
+				for(uint32_t pid32 : prevNearbyIds){
+					const uint8_t pid = static_cast<uint8_t>(pid32);
+					if(pid == peer.playerId || !sentTo.insert(pid).second)
+						continue;
+					auto pHandleIt = playerToPeer_.find(pid);
+					if(pHandleIt == playerToPeer_.end())
+						continue;
+					auto targetIt = peers_.find(pHandleIt->second);
+					if(targetIt != peers_.end() && targetIt->second &&
+					   targetIt->second->authState == PeerAuthState::Authenticated){
+						SendEncrypted(*targetIt->second, Channel::Events, out.Buffer());
+					}
+				}
 			}
 		}
 		break;
@@ -992,8 +1026,27 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 	case PacketType::SeatClaimRequest: {
 		uint16_t vehicleId = kInvalidEntityId;
 		uint8_t requestedSeat = 0;
+		uint8_t maxSeats = 4;
 		if(!r.ReadU16(vehicleId) || !r.ReadU8(requestedSeat))
 			return;
+		if(r.Remaining() >= 1u)
+			r.ReadU8(maxSeats);
+		maxSeats = std::clamp<uint8_t>(maxSeats, 1u, 4u);
+		if(requestedSeat >= maxSeats){
+			if(maxSeats <= 1u){
+				ByteWriter res(16);
+				res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+				res.WriteU16(vehicleId);
+				res.WriteU8(peer.playerId);
+				res.WriteU8(0u);
+				res.WriteU8(7u);
+				res.WriteU8(kInvalidPlayerId);
+				res.WriteU16(0u);
+				BroadcastEncrypted(Channel::Control, res.Buffer());
+				break;
+			}
+			requestedSeat = 1u;
+		}
 
 		const uint8_t currentOccupant = ownership_.FindSeatOccupant(vehicleId, requestedSeat);
 		uint8_t occupantTeamId = kInvalidPlayerId;
@@ -1014,7 +1067,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		const bool allowCarjackFriendlyFire = !IsTeamGameMode(cfg_.manifest.mode);
 		const SeatClaimOutcome outcome = ownership_.TryClaimVehicleSeat(
 			vehicleId, requestedSeat, peer.playerId, peer.teamId,
-			occupantTeamId, allowCarjackFriendlyFire, tickCounter_);
+			occupantTeamId, allowCarjackFriendlyFire, tickCounter_, maxSeats);
 
 		if(outcome.granted && outcome.assignedSeat == 0){
 			ownership_.ClearVehicleCustodian(vehicleId);
@@ -1071,10 +1124,24 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		uint16_t entityId = kInvalidEntityId;
 		uint16_t damageAmount = 0;
 		uint8_t weaponType = 0;
-		if(!r.ReadU16(entityId) || !r.ReadU16(damageAmount) || !r.ReadU8(weaponType) || damageAmount == 0)
+		if(!r.ReadU16(entityId) || !r.ReadU16(damageAmount) || !r.ReadU8(weaponType))
 			return;
 		ManagedNetEntity *ent = ownership_.FindMutable(entityId);
-		if(!ent || ent->destroyed)
+		if(!ent)
+			return;
+		if(damageAmount == 0u){
+			// Authoritative Paramedic CPR revive reported by a client (restored HP in weaponType).
+			if(ent->kind != NetEntityKind::AmbientPed || !ent->destroyed || weaponType == 0u)
+				return;
+			if(peer.playerId != kInvalidPlayerId && ent->ownerPlayerId != peer.playerId){
+				uint16_t newEpoch = ent->leaseEpoch;
+				if(ownership_.TransferOwner(entityId, peer.playerId, &newEpoch))
+					BroadcastEntityAdopt(entityId, peer.playerId, newEpoch, false);
+			}
+			ServerRevivePedEntity(entityId, weaponType);
+			return;
+		}
+		if(ent->destroyed)
 			return;
 		ent->health = (damageAmount >= ent->health) ? 0u : static_cast<uint16_t>(ent->health - damageAmount);
 		if(ent->health == 0u){
@@ -3798,6 +3865,11 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				it->second.health = ev.remainingHealth;
 				it->second.destroyed = ev.destroyed;
 			}
+			if(!ev.destroyed && ev.remainingHealth > 0u){
+				// Drop any stale pre-revive health==0 snapshots so the freshly revived ped
+				// is never re-killed before the owner's next alive snapshot arrives.
+				remoteAmbientPeds_.erase(ev.entityId);
+			}
 			if(pendingEntityDamages_.size() < 128u)
 				pendingEntityDamages_.push_back(ev);
 			break;
@@ -4108,7 +4180,7 @@ bool NetClientSession::SendAmbientBatch(const std::vector<NetAmbientPedSnapshot>
 	return allOk;
 }
 
-bool NetClientSession::RequestVehicleSeat(uint16_t vehicleNetId, uint8_t requestedSeat)
+bool NetClientSession::RequestVehicleSeat(uint16_t vehicleNetId, uint8_t requestedSeat, uint8_t maxSeats)
 {
 	if(state_ != State::Connected)
 		return false;
@@ -4116,6 +4188,7 @@ bool NetClientSession::RequestVehicleSeat(uint16_t vehicleNetId, uint8_t request
 	w.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimRequest));
 	w.WriteU16(vehicleNetId);
 	w.WriteU8(requestedSeat);
+	w.WriteU8(std::clamp<uint8_t>(maxSeats, 1u, 4u));
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
@@ -4164,6 +4237,18 @@ bool NetClientSession::SendWorldEntityDamage(uint16_t entityId, uint16_t damageA
 	w.WriteU16(entityId);
 	w.WriteU16(damageAmount);
 	w.WriteU8(weaponType);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendPedRevived(uint16_t entityId, uint8_t restoredHealth)
+{
+	if(state_ != State::Connected || entityId == kInvalidEntityId || restoredHealth == 0u)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::WorldEntityDamage));
+	w.WriteU16(entityId);
+	w.WriteU16(0u); // damageAmount == 0 signals authoritative Paramedic CPR revive
+	w.WriteU8(restoredHealth);
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 

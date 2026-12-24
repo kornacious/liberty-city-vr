@@ -314,7 +314,15 @@ CVehicle *FindNearestVehicleForPlayer(const CVector &playerPos, float maxDist,
 	if(best != nil){
 		const CVector rel = playerPos - best->GetPosition();
 		outRightSide = DotProduct(rel, best->GetRight()) >= 0.0f;
-		outRearHalf = DotProduct(rel, best->GetForward()) < 0.0f;
+		bool hasRearSeats = false;
+		if(best->IsCar()){
+			const CAutomobile *car = static_cast<const CAutomobile *>(best);
+			hasRearSeats =
+				car->m_aCarNodes[CAR_DOOR_LR] != nil &&
+				car->m_aCarNodes[CAR_DOOR_RR] != nil &&
+				CVehicleModelInfo::GetMaximumNumberOfPassengersFromNumberOfDoors(best->GetModelIndex()) >= 3;
+		}
+		outRearHalf = hasRearSeats && (DotProduct(rel, best->GetForward()) < 0.0f);
 	}
 	return best;
 }
@@ -637,6 +645,10 @@ struct FlatClientState {
 			}else if(!inVehDriver){
 				bool rightSide = true, rearHalf = false;
 				if(CVehicle *veh = FindNearestVehicleForPlayer(player->GetPosition(), 5.5f, rightSide, rearHalf)){
+					// G always requests a passenger seat; on 2-door cars (or front half),
+					// force front-right passenger seat 1 so standing near the left side doesn't hijack driver.
+					if(!rearHalf)
+						rightSide = true;
 					NetGameSession::OnExteriorDoorGrabTriggered(veh, rightSide, rearHalf);
 				}
 			}

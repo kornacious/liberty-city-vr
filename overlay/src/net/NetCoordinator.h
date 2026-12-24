@@ -434,11 +434,12 @@ public:
 	bool SendVehicleSnapshot(const NetVehicleSnapshot &snap);
 	bool SendAmbientBatch(const std::vector<NetAmbientPedSnapshot> &peds,
 	                      const std::vector<NetVehicleSnapshot> &cruiseCars);
-	bool RequestVehicleSeat(uint16_t vehicleNetId, uint8_t requestedSeat);
+	bool RequestVehicleSeat(uint16_t vehicleNetId, uint8_t requestedSeat, uint8_t maxSeats = 4);
 	bool RequestLeaveVehicleSeat(uint16_t vehicleNetId);
 	bool ReportLocalWantedLevel(uint8_t stars);
 	bool ReportWaveEnemyKilled(uint16_t entityId);
 	bool SendWorldEntityDamage(uint16_t entityId, uint16_t damageAmount, uint8_t weaponType = 0);
+	bool SendPedRevived(uint16_t entityId, uint8_t restoredHealth);
 	bool SendEntityInteraction(uint16_t entityId, EntityInteractionKind kind,
 	                           const Vec3 &sourcePos, const Vec3 &impulseDir,
 	                           float intensity = 1.0f);

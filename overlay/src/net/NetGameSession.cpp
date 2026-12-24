@@ -424,6 +424,8 @@ int32 gLocalPassengerAnimId = -1;
 uint32 gLocalPassengerLastComfortFrame = 0xFFFFFFFFu;
 uint32_t gPaxTransStartMs = 0;
 CVector gPaxEnterStartLocal(0.0f, 0.0f, 0.0f);
+float gPaxEnterPullOutSec = 0.0f;
+bool gPaxEnterDidDragNpc = false;
 uint16_t gPaxExitVehId = kInvalidEntityId;
 uint8_t gPaxExitSeat = 1;
 bool gPaxDragIsArrest = false;
@@ -458,6 +460,26 @@ CVehicle *FindSyncedVehicleByNetId(uint16_t netVehId)
 	if(bIt != gBridgedHostNetToVehRef.end() && bIt->second >= 0)
 		return vPool->GetAt(bIt->second);
 	return nil;
+}
+
+bool VehicleSupportsRearPassengerSeats(CVehicle *veh)
+{
+	if(veh == nil || !veh->IsCar())
+		return false;
+	const CAutomobile *car = static_cast<const CAutomobile *>(veh);
+	if(car->m_aCarNodes[CAR_DOOR_LR] == nil || car->m_aCarNodes[CAR_DOOR_RR] == nil)
+		return false;
+	return CVehicleModelInfo::GetMaximumNumberOfPassengersFromNumberOfDoors(veh->GetModelIndex()) >= 3;
+}
+
+uint8_t MaxTotalSeatsForVehicle(CVehicle *veh)
+{
+	if(veh == nil)
+		return 1u;
+	if(VehicleSupportsRearPassengerSeats(veh))
+		return 4u;
+	const int maxPax = CVehicleModelInfo::GetMaximumNumberOfPassengersFromNumberOfDoors(veh->GetModelIndex());
+	return (maxPax >= 1) ? 2u : 1u;
 }
 
 void ResolveSeatDoorNodeAndDoor(CVehicle *veh, uint8_t seatIndex, int32 &outNode, eDoors &outDoor)
@@ -1108,6 +1130,8 @@ void DestroyAllWorldEntities()
 	gLocalPassengerVehId = kInvalidEntityId;
 	gLocalPassengerSeat = 7;
 	gPaxTransStartMs = 0;
+	gPaxEnterPullOutSec = 0.0f;
+	gPaxEnterDidDragNpc = false;
 	gPaxExitVehId = kInvalidEntityId;
 	gPaxExitSeat = 1;
 	gPaxDragIsArrest = false;
@@ -4671,6 +4695,104 @@ void EnsureMultiplayerRestartPoints()
 		static_cast<unsigned>(CRestart::NumberOfPoliceRestarts));
 }
 
+void RevivePedCleanlyForMultiplayer(CPed *p, float restoredHp, bool isOwner)
+{
+	if(p == nil)
+		return;
+	p->m_fHealth = std::clamp(restoredHp, 1.0f, 255.0f);
+	p->bUsesCollision = true;
+	p->bIsPedDieAnimPlaying = false;
+	p->bKnockedUpIntoAir = false;
+	p->bFadeOut = false;
+	p->m_pCollidingEntity = nil;
+	if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+		if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
+			CAnimBlendLink *link = clumpData->link.next;
+			while(link != nil){
+				CAnimBlendLink *nextLink = link->next;
+				CAnimBlendAssociation *a = CAnimBlendAssociation::FromLink(link);
+				if(a != nil && anim_sync::IsDeathOrFloorAnimId(a->animId))
+					delete a;
+				link = nextLink;
+			}
+		}
+		if(isOwner){
+			p->SetPedState(PED_NONE);
+			p->m_nLastPedState = PED_WANDER_PATH;
+			p->SetGetUp();
+			p->SetMoveState(PEDMOVE_WALK);
+			p->RestartNonPartialAnims();
+		}else{
+			p->SetPedState(PED_IDLE);
+			p->SetMoveState(PEDMOVE_STILL);
+			CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_GET_UP, 8.0f);
+		}
+		RpAnimBlendClumpUpdateAnimations(clump, 0.001f);
+	}
+}
+
+CPed *FindNpcInVehiclePassengerSeat(CVehicle *veh, uint8_t seat)
+{
+	if(veh == nil || seat < 1u || seat > 3u)
+		return nil;
+	const uint8_t pIdx = static_cast<uint8_t>(seat - 1u);
+	if(pIdx >= ARRAY_SIZE(veh->pPassengers))
+		return nil;
+	CPed *pax = veh->pPassengers[pIdx];
+	if(pax == nil || pax->IsPlayer())
+		return nil;
+	if(IsRemoteAvatarPedRef(CPools::GetPedRef(pax)))
+		return nil;
+	return pax;
+}
+
+void ForceClearRemainingNpcInPassengerSeat(CVehicle *veh, uint8_t seat, CPlayerPed *localPed)
+{
+	CPed *npcPax = FindNpcInVehiclePassengerSeat(veh, seat);
+	if(npcPax == nil || npcPax->m_nPedState == PED_DRAG_FROM_CAR)
+		return;
+	const CVector dropPos = (localPed != nil)
+		? ComputeSafeDoorExitWorldPos(veh, seat, localPed)
+		: (veh->GetPosition() + veh->GetRight() * ((seat == 1 || seat == 3) ? 1.8f : -1.8f));
+	veh->RemovePassenger(npcPax);
+	npcPax->bInVehicle = false;
+	npcPax->bUsesCollision = !npcPax->DyingOrDead();
+	npcPax->Teleport(dropPos);
+	npcPax->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+	if(!npcPax->DyingOrDead()){
+		npcPax->SetPedState(PED_IDLE);
+		npcPax->SetMoveState(PEDMOVE_STILL);
+	}
+}
+
+void DragNpcOutOfPassengerSeat(CVehicle *veh, uint8_t seat, CPlayerPed *localPed)
+{
+	CPed *npcPax = FindNpcInVehiclePassengerSeat(veh, seat);
+	if(npcPax == nil)
+		return;
+	if(npcPax->DyingOrDead() || !npcPax->bInVehicle){
+		ForceClearRemainingNpcInPassengerSeat(veh, seat, localPed);
+		return;
+	}
+	int32 doorNode = CAR_DOOR_RF;
+	eDoors door = DOOR_FRONT_RIGHT;
+	ResolveSeatDoorNodeAndDoor(veh, seat, doorNode, door);
+	npcPax->SetBeingDraggedFromCar(veh, static_cast<uint32>(doorNode), false);
+	if(localPed != nil){
+		if(npcPax->m_nPedType == PEDTYPE_COP){
+			localPed->SetWantedLevelNoDrop(1);
+			npcPax->bGonnaKillTheCarJacker = true;
+			npcPax->SetObjective(OBJECTIVE_KILL_CHAR_ON_FOOT, localPed);
+		}else if(npcPax->m_pedStats != nil && npcPax->m_pedStats->m_temper > npcPax->m_pedStats->m_fear){
+			npcPax->bGonnaKillTheCarJacker = true;
+			npcPax->SetObjective(OBJECTIVE_KILL_CHAR_ON_FOOT, localPed);
+		}else{
+			npcPax->bFleeAfterExitingCar = true;
+			npcPax->SetObjective(OBJECTIVE_FLEE_CHAR_ON_FOOT_TILL_SAFE, localPed);
+		}
+	}
+}
+
 void ReleaseDraggedOutPuller(int32 pullerRef)
 {
 	if(pullerRef < 0)
@@ -5769,6 +5891,10 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 			if(deadNow && !h.lastDeadOrWrecked && h.netId != kInvalidEntityId){
 				gClient->SendWorldEntityDamage(h.netId, 200u, 0u);
 				h.urgent = true;
+			}else if(!deadNow && h.lastDeadOrWrecked && curHp > 0u && h.netId != kInvalidEntityId){
+				// Native Paramedic finished CPR and revived this locally hosted ped!
+				gClient->SendPedRevived(h.netId, static_cast<uint8_t>(std::min<uint16_t>(255u, curHp)));
+				h.urgent = true;
 			}
 			if(deadNow != h.lastDeadOrWrecked || (h.lastHealth > curHp + 5u))
 				h.urgent = true;
@@ -5949,6 +6075,11 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 								: ANIM_STD_KO_SHOT_FACE;
 							p->SetDie(dieAnim, 4.0f, 1.0f);
 							h.lastDeadOrWrecked = true;
+						}else if(!dmgEv.destroyed && dmgEv.remainingHealth > 0 &&
+						         (p->DyingOrDead() || h.lastDeadOrWrecked)){
+							// Paramedic CPR revive arrived from a peer!
+							RevivePedCleanlyForMultiplayer(p, static_cast<float>(dmgEv.remainingHealth), true);
+							h.lastDeadOrWrecked = false;
 						}else if(!dmgEv.destroyed && !p->DyingOrDead()){
 							h.lastHitUntilMs = nowMs + 420u;
 						}
@@ -6007,13 +6138,10 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						}
 						RpAnimBlendClumpUpdateAnimations(clump, 0.001f);
 					}
-				}else if(!dmgEv.destroyed && wasDestroyed && dmgEv.remainingHealth > 0){
+				}else if(!dmgEv.destroyed && (wasDestroyed || p->DyingOrDead()) && dmgEv.remainingHealth > 0){
 					// Paramedic CPR revive!
-					p->bUsesCollision = true;
-					p->SetPedState(PED_IDLE);
-					p->SetMoveState(PEDMOVE_STILL);
-					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
-						CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_GET_UP, 8.0f);
+					RevivePedCleanlyForMultiplayer(p, static_cast<float>(dmgEv.remainingHealth), false);
+					it->second.lastAnimId = -1;
 				}
 			}
 		}else if(it->second.kind == NetEntityKind::Vehicle && vPool != nil){
@@ -6154,17 +6282,20 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						}
 					}
 					if(friendlyDriver){
-						if(localPed->EnteringCar())
-							localPed->QuitEnteringCar();
-						localPed->ClearObjective();
-						localPed->SetPedState(PED_IDLE);
-						localPed->SetMoveState(PEDMOVE_STILL);
-						gClient->RequestVehicleSeat(netId, 1);
-						PushNetPager("BOARDING TEAMMATE VEHICLE (PASSENGER)");
+						const uint8_t maxSeats = MaxTotalSeatsForVehicle(enterVeh);
+						if(maxSeats >= 2u){
+							if(localPed->EnteringCar())
+								localPed->QuitEnteringCar();
+							localPed->ClearObjective();
+							localPed->SetPedState(PED_IDLE);
+							localPed->SetMoveState(PEDMOVE_STILL);
+							gClient->RequestVehicleSeat(netId, 1, maxSeats);
+							PushNetPager("BOARDING TEAMMATE VEHICLE (PASSENGER)");
+						}
 					}else{
 						gOptimisticHijackVehId = netId;
 						gOptimisticHijackUntilMs = nowMs + 750u;
-						gClient->RequestVehicleSeat(netId, 0);
+						gClient->RequestVehicleSeat(netId, 0, MaxTotalSeatsForVehicle(enterVeh));
 						auto wIt = gWorldEntities.find(netId);
 						if(wIt != gWorldEntities.end()){
 							SetEntityKinematicMode(enterVeh, false, wIt->second.isKinematic);
@@ -6223,6 +6354,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 	const CVector anchorCenter = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
 	std::vector<NetAmbientPedSnapshot> ownedCruisePeds;
 	std::vector<NetVehicleSnapshot> ownedCruiseCars;
+	std::vector<uint16_t> entitiesToRelease;
 	const bool sendAmbientTick = (nowMs - gLastAmbientSendMs) >= 125u; // 8 Hz cruise sync
 	if(sendAmbientTick)
 		gLastAmbientSendMs = nowMs;
@@ -6298,10 +6430,10 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				veh = vPool->GetAt(pIt->second.poolRef);
 			if(veh == nil){
 				// If WE own this vehicle on the server, our native GTA III engine already reaped it
-				// (e.g. after 60 s wrecked or pool cleanup). Release it on the server immediately so
-				// every remote client despawns it in lockstep and no orphan label remains.
+				// (e.g. after 60 s wrecked or pool cleanup). Defer release until after iterating `known`
+				// so ReleaseAmbientEntity() never invalidates the active unordered_map iterator!
 				if(!remoteOwned){
-					gClient->ReleaseAmbientEntity(ent.entityId);
+					entitiesToRelease.push_back(ent.entityId);
 					if(pIt != gWorldEntities.end())
 						gWorldEntities.erase(pIt);
 					continue;
@@ -6567,9 +6699,10 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				ped = pPool->GetAt(pIt->second.poolRef);
 			if(ped == nil){
 				// If WE own this ped on the server (not in gHostedByTempId), our native GTA III
-				// engine already reaped it. Release on the server so all peers despawn in lockstep.
+				// engine already reaped it. Defer release until after iterating `known` so
+				// ReleaseAmbientEntity() never invalidates the active unordered_map iterator!
 				if(!remoteOwned){
-					gClient->ReleaseAmbientEntity(ent.entityId);
+					entitiesToRelease.push_back(ent.entityId);
 					if(pIt != gWorldEntities.end())
 						gWorldEntities.erase(pIt);
 					continue;
@@ -6595,6 +6728,11 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						gClient->SendWorldEntityDamage(ent.entityId, 200u, 0u);
 						if(gClient->ServerManifest().mode == GameModeId::WaveSurvival)
 							gClient->ReportWaveEnemyKilled(ent.entityId);
+					}else if(!deadNow && proxy.destroyed && ped->m_fHealth > 0.0f){
+						const uint8_t hp = static_cast<uint8_t>(std::clamp(ped->m_fHealth, 1.0f, 255.0f));
+						proxy.destroyed = false;
+						proxy.lastSyncedHealth = static_cast<float>(hp);
+						gClient->SendPedRevived(ent.entityId, hp);
 					}
 					if(sendAmbientTick){
 						NetAmbientPedSnapshot ps{};
@@ -6722,6 +6860,17 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 								DMAudio.PlayOneShot(ped->m_audioEntityId, SOUND_PED_EVADE, 1.0f);
 							}
 						}
+					}
+
+					// If a local Paramedic finished CPR on this dead replica corpse (jumping health
+					// from 0 -> 100 and clearing DyingOrDead), propagate the revive to the coordinator
+					// so all peers stay synchronized instead of leaving it dead on other clients.
+					if(proxy.destroyed && !ped->DyingOrDead() && ped->m_fHealth >= 50.0f){
+						const uint8_t hp = static_cast<uint8_t>(std::clamp(ped->m_fHealth, 1.0f, 255.0f));
+						proxy.destroyed = false;
+						proxy.lastSyncedHealth = static_cast<float>(hp);
+						proxy.lastAnimId = -1;
+						gClient->SendPedRevived(ent.entityId, hp);
 					}
 
 					NetAmbientPedSnapshot rps{};
@@ -6871,6 +7020,9 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 			}
 		}
 	}
+
+	for(uint16_t eid : entitiesToRelease)
+		gClient->ReleaseAmbientEntity(eid);
 
 	if(sendAmbientTick && (!ownedCruisePeds.empty() || !ownedCruiseCars.empty()))
 		gClient->SendAmbientBatch(ownedCruisePeds, ownedCruiseCars);
@@ -7722,6 +7874,8 @@ void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat)
 	gWasLocalPassenger = false;
 	gLocalPassengerVehId = kInvalidEntityId;
 	gLocalPassengerSeat = 7;
+	gPaxEnterPullOutSec = 0.0f;
+	gPaxEnterDidDragNpc = false;
 	gPaxExitVehId = kInvalidEntityId;
 	gPaxDragIsArrest = false;
 	gPaxDragPullerRef = -1;
@@ -7790,6 +7944,20 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 		if(deltaFromThresh.MagnitudeSqr() > 1.8f * 1.8f)
 			startLocal = doorThresholdLocal;
 		gPaxEnterStartLocal = startLocal;
+		gPaxEnterPullOutSec = 0.0f;
+		gPaxEnterDidDragNpc = false;
+		if(FindNpcInVehiclePassengerSeat(veh, pSeat) != nil){
+			const bool enterRight = (pSeat == 1 || pSeat == 3);
+			const AnimationId pullAnim = enterRight
+				? (veh->bLowVehicle ? ANIM_STD_CAR_PULL_OUT_PED_LO_RHS : ANIM_STD_CAR_PULL_OUT_PED_RHS)
+				: (veh->bLowVehicle ? ANIM_STD_CAR_PULL_OUT_PED_LO_LHS : ANIM_STD_CAR_PULL_OUT_PED_LHS);
+			float pullSec = 1.05f;
+			if(CAnimBlendAssociation *tmpl = CAnimManager::GetAnimAssociation(ASSOCGRP_STD, pullAnim)){
+				if(tmpl->hierarchy != nil && tmpl->hierarchy->totalLength > 0.35f)
+					pullSec = std::clamp(tmpl->hierarchy->totalLength, 0.85f, 1.45f);
+			}
+			gPaxEnterPullOutSec = pullSec;
+		}
 		gPaxTransStartMs = nowMs;
 		gPassengerPhase = PassengerTransitionPhase::Entering;
 		gWasLocalPassenger = true;
@@ -7856,16 +8024,39 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 
 	if(gPassengerPhase == PassengerTransitionPhase::Entering){
 		const float elapsedSec = static_cast<float>(nowMs - gPaxTransStartMs) * 0.001f;
-		const PassengerTransitionEval ev = EvaluatePassengerEnterTransition(elapsedSec);
-		OpenVehicleDoorForSeat(veh, pSeat, ev.doorOpenRatio);
-		if(ev.openingDoorPhase){
+		const float pullEndSec = 0.24f + gPaxEnterPullOutSec;
+		if(elapsedSec < 0.24f){
 			const float openU = std::clamp(elapsedSec / 0.24f, 0.0f, 1.0f);
+			OpenVehicleDoorForSeat(veh, pSeat, openU);
+			if(veh->pDriver != nil && !veh->pDriver->IsPlayer())
+				veh->AutoPilot.m_nCruiseSpeed = 0;
 			const float s = openU * openU * (3.0f - 2.0f * openU);
 			const CVector curLocal = gPaxEnterStartLocal + (doorThresholdLocal - gPaxEnterStartLocal) * s;
 			targetWorld = vm * curLocal;
 			activeAnim = rightSide ? ANIM_STD_CAR_OPEN_DOOR_RHS : ANIM_STD_CAR_OPEN_DOOR_LHS;
 			oneShotAnim = true;
+		}else if(gPaxEnterPullOutSec > 0.0f && elapsedSec < pullEndSec){
+			// Pull the occupying NPC passenger out of this seat before sliding in,
+			// matching singleplayer carjack behavior instead of sitting on top of the NPC.
+			OpenVehicleDoorForSeat(veh, pSeat, 1.0f);
+			if(veh->pDriver != nil && !veh->pDriver->IsPlayer())
+				veh->AutoPilot.m_nCruiseSpeed = 0;
+			if(!gPaxEnterDidDragNpc && !postPhysics && !preRenderRefresh){
+				DragNpcOutOfPassengerSeat(veh, pSeat, localPed);
+				gPaxEnterDidDragNpc = true;
+			}
+			targetWorld = vm * doorThresholdLocal;
+			if(rightSide)
+				activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_PULL_OUT_PED_LO_RHS : ANIM_STD_CAR_PULL_OUT_PED_RHS;
+			else
+				activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_PULL_OUT_PED_LO_LHS : ANIM_STD_CAR_PULL_OUT_PED_LHS;
+			oneShotAnim = true;
 		}else{
+			if(!postPhysics && !preRenderRefresh && FindNpcInVehiclePassengerSeat(veh, pSeat) != nil)
+				ForceClearRemainingNpcInPassengerSeat(veh, pSeat, localPed);
+			const float adjustedElapsed = std::max(0.24f, elapsedSec - gPaxEnterPullOutSec);
+			const PassengerTransitionEval ev = EvaluatePassengerEnterTransition(adjustedElapsed);
+			OpenVehicleDoorForSeat(veh, pSeat, ev.doorOpenRatio);
 			const CVector curLocal = doorThresholdLocal + (seatLocal - doorThresholdLocal) * ev.slideAlpha;
 			targetWorld = vm * curLocal;
 			if(rightSide)
@@ -7873,16 +8064,20 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 			else
 				activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_GET_IN_LO_LHS : ANIM_STD_CAR_GET_IN_LHS;
 			oneShotAnim = true;
-		}
-		if(ev.completed){
-			gPassengerPhase = PassengerTransitionPhase::Seated;
-			gLocalPassengerAnimId = -1;
-			gLocalPassengerDoorVehId = pVehId;
-			gLocalPassengerDoorSeat = pSeat;
-			gLocalPassengerDoorOpenUntilMs = nowMs + 220u;
-			activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_SIT_P_LO : ANIM_STD_CAR_SIT_P;
-			oneShotAnim = false;
-			targetWorld = vm * seatLocal;
+			if(ev.completed){
+				gPassengerPhase = PassengerTransitionPhase::Seated;
+				gPaxEnterPullOutSec = 0.0f;
+				gPaxEnterDidDragNpc = false;
+				gLocalPassengerAnimId = -1;
+				gLocalPassengerDoorVehId = pVehId;
+				gLocalPassengerDoorSeat = pSeat;
+				gLocalPassengerDoorOpenUntilMs = nowMs + 220u;
+				if(veh->pDriver != nil && !veh->pDriver->IsPlayer() && veh->AutoPilot.m_nCruiseSpeed == 0)
+					veh->AutoPilot.m_nCruiseSpeed = 14;
+				activeAnim = veh->bLowVehicle ? ANIM_STD_CAR_SIT_P_LO : ANIM_STD_CAR_SIT_P;
+				oneShotAnim = false;
+				targetWorld = vm * seatLocal;
+			}
 		}
 	}else if(gPassengerPhase == PassengerTransitionPhase::Exiting){
 		const float elapsedSec = static_cast<float>(nowMs - gPaxTransStartMs) * 0.001f;
@@ -8303,6 +8498,11 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool 
 		return true;
 	}
 
+	const uint8_t maxSeats = MaxTotalSeatsForVehicle(vehicle);
+	const bool allowRear = VehicleSupportsRearPassengerSeats(vehicle);
+	if(grabbedRear && !allowRear)
+		grabbedRear = false;
+
 	VehicleDoorSide doorSide = grabbedRightSide ? VehicleDoorSide::PassengerRight : VehicleDoorSide::DriverLeft;
 	if(grabbedRear)
 		doorSide = grabbedRightSide ? VehicleDoorSide::RearRight : VehicleDoorSide::RearLeft;
@@ -8325,8 +8525,16 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool 
 		}
 	}
 
+	// Respect the vehicle's actual seat capacity (e.g. 2-door Banshee = seats 0..1 only;
+	// 1-seat vehicles = driver seat 0 only).
+	if(preferredSeat >= maxSeats){
+		if(maxSeats <= 1u)
+			return false;
+		preferredSeat = 1u;
+	}
+
 	const bool requestPassenger = (preferredSeat >= 1);
-	gClient->RequestVehicleSeat(netId, preferredSeat);
+	gClient->RequestVehicleSeat(netId, preferredSeat, maxSeats);
 	if(!requestPassenger){
 		// 0 ms optimistic hijack: unlock physics and hide static AI driver proxy immediately while lease transfers.
 		const uint32_t nowMs = SessionClockMs();
@@ -9036,7 +9244,13 @@ void Tick()
 		proxy.lastSampled = sampled;
 
 		CPed *proxyPed = ResolveAvatarProxyPed(proxy);
-		if(proxyPed != nil && (proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || proxyPed->GetClump() == nil)){
+		const float rdx = sampled.rootPos.x - viewerPos.x;
+		const float rdy = sampled.rootPos.y - viewerPos.y;
+		const float remoteDistSq = rdx * rdx + rdy * rdy;
+		const bool farAwayAvatar = (proxyPed != nil)
+			? (remoteDistSq > 240.0f * 240.0f)
+			: (remoteDistSq > 220.0f * 220.0f);
+		if(proxyPed != nil && (farAwayAvatar || proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || proxyPed->GetClump() == nil)){
 			ClearProxyLeftWeapon(proxyPed, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
 			VrBodyIK::UnregisterRemoteRig(proxyPed);
 			if(proxy.radarBlip != 0){
@@ -9051,6 +9265,8 @@ void Tick()
 			proxy.lastAnimId = -1;
 			proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
 		}
+		if(farAwayAvatar)
+			continue;
 		if(proxyPed == nil){
 			proxyPed = SpawnRemotePlayerAvatar(sampled.rootPos);
 			proxy.pedPoolRef = (proxyPed != nil) ? CPools::GetPedRef(proxyPed) : -1;

@@ -913,6 +913,20 @@ public:
 
 	void Push(uint32_t serverTimeMs, const NetVrRigSnapshot &snap)
 	{
+		// On a large teleport/respawn jump (e.g. busted -> police station or wasted -> hospital),
+		// flush pre-teleport samples so the avatar snaps cleanly instead of streaking across the map.
+		if(count_ > 0 && serverTimeMs >= entries_[count_ - 1].serverTimeMs){
+			const Vec3 &prev = entries_[count_ - 1].snap.rootPos;
+			const float dx = snap.rootPos.x - prev.x;
+			const float dy = snap.rootPos.y - prev.y;
+			const float dz = snap.rootPos.z - prev.z;
+			if(dx * dx + dy * dy + dz * dz > 25.0f * 25.0f){
+				Clear();
+				entries_[0] = { serverTimeMs, snap, true };
+				count_ = 1;
+				return;
+			}
+		}
 		// Insert sorted by serverTimeMs; drop duplicates older than existing oldest when full.
 		for(size_t i = 0; i < count_; ++i){
 			if(entries_[i].serverTimeMs == serverTimeMs){

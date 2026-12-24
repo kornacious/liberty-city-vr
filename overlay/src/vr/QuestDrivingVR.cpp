@@ -1130,7 +1130,9 @@ ComputeCarDoorHandleWorld(CVehicle *veh, bool rightSide, bool interior,
 	const int nodeIdx = rearDoor
 		? (rightSide ? CAR_DOOR_RR : CAR_DOOR_LR)
 		: (rightSide ? CAR_DOOR_RF : CAR_DOOR_LF);
-	if(rearDoor && veh->m_nNumMaxPassengers < 3 && car->m_aCarNodes[nodeIdx] == nil)
+	if(rearDoor &&
+	   (car->m_aCarNodes[nodeIdx] == nil ||
+	    CVehicleModelInfo::GetMaximumNumberOfPassengersFromNumberOfDoors(veh->GetModelIndex()) < 3))
 		return false;
 	const bool noDoors = car->pHandling && (car->pHandling->Flags & HANDLING_NO_DOORS) != 0;
 	const eDoors doorId = rearDoor
