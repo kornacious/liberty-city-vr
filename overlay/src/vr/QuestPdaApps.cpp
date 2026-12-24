@@ -728,6 +728,7 @@ enum class NetRowAction : uint8_t {
 	CycleVoice,
 	SendPing,
 	ScanLan,
+	CycleDirectIpOctet,
 	DirectConnect,
 	JoinRoomCode,
 	JoinLanServer,
@@ -770,22 +771,32 @@ void RefreshNetRows() {
 		rv.value = value;
 		rv.available = available;
 		rv.selected = (gLockMode && (int)gNetRows.size() == gNetSelection);
+		rv.hasStepper = available && (
+			action == NetRowAction::CycleMode ||
+			action == NetRowAction::CycleArena ||
+			action == NetRowAction::CycleTraffic ||
+			action == NetRowAction::CycleWanted ||
+			action == NetRowAction::CycleMaxWanted ||
+			action == NetRowAction::CycleCheats ||
+			action == NetRowAction::CycleUnlockIslands ||
+			action == NetRowAction::CycleVoice ||
+			action == NetRowAction::CycleDirectIpOctet);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
 	};
 
 	if(gNetConfirm.Active()) {
 		if(gNetConfirm.kind == NetPendingConfirm::Kind::Disconnect) {
-			gNetHeader = "LEAVE MULTIPLAYER & RELOAD SINGLEPLAYER?";
-			pushRow("CONFIRM RELOAD", "RETURN TO SP", true, NetRowAction::ConfirmTransition);
+			gNetHeader = "LEAVE MULTIPLAYER & RESTORE SINGLEPLAYER?";
+			pushRow("CONFIRM LEAVE", "RETURN TO SP", true, NetRowAction::ConfirmTransition);
 			pushRow("CANCEL", "STAY IN MP", true, NetRowAction::CancelTransition);
-			pushRow("WARNING", "RELOADS FULL SP WORLD", false);
+			pushRow("NOTE", "RESTORES TEMP SP SNAPSHOT", false);
 		} else {
-			gNetHeader = "RELOAD WORLD FOR MULTIPLAYER?";
-			pushRow("CONFIRM RELOAD", "ENTER MP NOW", true, NetRowAction::ConfirmTransition);
+			gNetHeader = "ENTER MULTIPLAYER SESSION?";
+			pushRow("CONFIRM ENTER", "ENTER MP NOW", true, NetRowAction::ConfirmTransition);
 			pushRow("CANCEL", "STAY IN SP", true, NetRowAction::CancelTransition);
 			pushRow("TARGET", gNetConfirm.label, false);
-			pushRow("WARNING", "UNSAVED SP PROGRESS LOST", false);
+			pushRow("AUTO-SAVE", "SP SAVED TO TEMP SLOT", false);
 		}
 		if(!gNetRows.empty()) {
 			gNetSelection = std::clamp(gNetSelection, 0, (int)gNetRows.size() - 1);
@@ -837,6 +848,16 @@ void RefreshNetRows() {
 			pushRow("TACTICAL 3D PING", "SEND PING", true, NetRowAction::SendPing);
 		}
 		pushRow("ROOM CODE", snap.roomCode.empty() ? "NOT HOSTING" : snap.roomCode, false);
+		{
+			static std::string cachedLanIp;
+			static double cachedLanIpAt = -100.0;
+			const double nowS = Now();
+			if(nowS - cachedLanIpAt >= 5.0 || cachedLanIp.empty()){
+				cachedLanIpAt = nowS;
+				cachedLanIp = lcvr::net::GetPrimaryLocalLanIpv4();
+			}
+			pushRow("LOCAL LAN IP", cachedLanIp.empty() ? "OFFLINE" : cachedLanIp, false);
+		}
 		char worldBuf[96];
 		if(!snap.objectiveSummary.empty()) {
 			std::snprintf(worldBuf, sizeof(worldBuf), "%s", snap.objectiveSummary.c_str());
@@ -857,21 +878,45 @@ void RefreshNetRows() {
 		pushRow("OBJECTIVE / SYNC", worldBuf, false);
 		pushRow("STATUS", snap.statusText, false);
 	} else if(gNetTab == 1) {
-		// JOIN tab
+		// JOIN tab — auto-refresh LAN scan every 5.0 s while browsing offline without interrupting
+		// an active paced unicast sweep so Quest/Pico hosts pop up reliably.
+		if(editableOffline) {
+			static double lastAutoLanScanS = -100.0;
+			const double nowS = Now();
+			if(nowS - lastAutoLanScanS >= 5.0) {
+				lastAutoLanScanS = nowS;
+				NetGameSession::TriggerLanScan(false);
+			}
+			// Seed Direct Connect IP from our local LAN /24 prefix instead of 127.0.0.1
+			// so players can dial another headset's last octet (.1..254) directly in VR.
+			if(snap.directHostIp == "127.0.0.1" || snap.directHostIp.empty()) {
+				const std::string localIp = lcvr::net::GetPrimaryLocalLanIpv4();
+				const size_t lastDot = localIp.rfind('.');
+				if(lastDot != std::string::npos) {
+					const int selfOctet = std::atoi(localIp.c_str() + lastDot + 1);
+					const int initialOctet = (selfOctet == 1) ? 2 : 1;
+					NetGameSession::SetDirectConnectTarget(
+						localIp.substr(0, lastDot + 1) + std::to_string(initialOctet),
+						snap.directPort);
+				}
+			}
+		}
+		const auto freshSnap = NetGameSession::GetUiSnapshot();
 		pushRow("SCAN LOCAL LAN", "REFRESH", true, NetRowAction::ScanLan);
+		pushRow("TARGET IP (-/+ | TAP +10)", freshSnap.directHostIp, editableOffline, NetRowAction::CycleDirectIpOctet);
 		char directBuf[48];
 		std::snprintf(directBuf, sizeof(directBuf), "%s:%u",
-		              snap.directHostIp.c_str(), static_cast<unsigned>(snap.directPort));
+		              freshSnap.directHostIp.c_str(), static_cast<unsigned>(freshSnap.directPort));
 		pushRow("DIRECT CONNECT", directBuf, true, NetRowAction::DirectConnect);
-		const std::string codeVal = !snap.targetJoinRoomCode.empty()
-			? snap.targetJoinRoomCode
-			: (!snap.lanServers.empty() ? snap.lanServers[0].beacon.roomCode : "LC-XXXX");
-		pushRow("JOIN ROOM CODE", codeVal, !snap.targetJoinRoomCode.empty() || !snap.lanServers.empty(), NetRowAction::JoinRoomCode);
-		if(snap.lanServers.empty()) {
+		const std::string codeVal = !freshSnap.targetJoinRoomCode.empty()
+			? freshSnap.targetJoinRoomCode
+			: (!freshSnap.lanServers.empty() ? freshSnap.lanServers[0].beacon.roomCode : "LC-XXXX");
+		pushRow("JOIN ROOM CODE", codeVal, !freshSnap.targetJoinRoomCode.empty() || !freshSnap.lanServers.empty(), NetRowAction::JoinRoomCode);
+		if(freshSnap.lanServers.empty()) {
 			pushRow("NO LAN SERVERS FOUND", "UDP 23315", false);
 		} else {
-			for(int idx = 0; idx < (int)snap.lanServers.size(); ++idx) {
-				const auto &s = snap.lanServers[idx];
+			for(int idx = 0; idx < (int)freshSnap.lanServers.size(); ++idx) {
+				const auto &s = freshSnap.lanServers[idx];
 				char val[48];
 				std::snprintf(val, sizeof(val), "%s %u/%u",
 				              s.beacon.roomCode.c_str(),
@@ -945,6 +990,28 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::CycleVoice:
 		NetGameSession::CycleVoiceMode(direction);
 		break;
+	case NetRowAction::CycleDirectIpOctet: {
+		if(!editableOffline) return false;
+		std::string ip = snap.directHostIp;
+		size_t lastDot = ip.rfind('.');
+		if(lastDot == std::string::npos || ip == "127.0.0.1") {
+			const std::string localIp = lcvr::net::GetPrimaryLocalLanIpv4();
+			const size_t ld = localIp.rfind('.');
+			if(ld != std::string::npos) {
+				ip = localIp.substr(0, ld + 1) + "1";
+				lastDot = ld;
+			}
+		}
+		if(lastDot != std::string::npos) {
+			int octet = std::atoi(ip.c_str() + lastDot + 1);
+			if(octet < 1 || octet > 254) octet = 1;
+			octet = ((octet - 1 + direction) % 254 + 254) % 254 + 1;
+			NetGameSession::SetDirectConnectTarget(
+				ip.substr(0, lastDot + 1) + std::to_string(octet),
+				snap.directPort);
+		}
+		break;
+	}
 	default:
 		return false;
 	}
@@ -955,6 +1022,10 @@ bool CycleNetRow(int rowIndex, int direction) {
 void ActivateNetRow(int rowIndex) {
 	if(rowIndex < 0 || rowIndex >= (int)gNetRowBindings.size())
 		return;
+	if(gNetRowBindings[rowIndex].action == NetRowAction::CycleDirectIpOctet) {
+		CycleNetRow(rowIndex, 10);
+		return;
+	}
 	if(CycleNetRow(rowIndex, 1))
 		return;
 
@@ -984,7 +1055,7 @@ void ActivateNetRow(int rowIndex) {
 			std::snprintf(gNotice, sizeof(gNotice), "3D TACTICAL PING SENT");
 		break;
 	case NetRowAction::ScanLan:
-		NetGameSession::TriggerLanScan();
+		NetGameSession::TriggerLanScan(true);
 		std::snprintf(gNotice, sizeof(gNotice), "SCANNING LAN (UDP 23315)...");
 		break;
 	case NetRowAction::DirectConnect:
@@ -1031,19 +1102,23 @@ void ActivateNetRow(int rowIndex) {
 		case NetPendingConfirm::Kind::Host:
 			NetGameSession::RequestHostWithReload(req.mode, req.arena, req.port);
 			std::snprintf(gNotice, sizeof(gNotice), "RELOADING WORLD FOR HOST...");
+			QuestPda::ForceCloseAll();
 			break;
 		case NetPendingConfirm::Kind::DirectConnect:
 		case NetPendingConfirm::Kind::JoinLan:
 			NetGameSession::RequestJoinWithReload(req.hostIp, req.port);
 			std::snprintf(gNotice, sizeof(gNotice), "RELOADING WORLD TO JOIN %s...", req.hostIp.c_str());
+			QuestPda::ForceCloseAll();
 			break;
 		case NetPendingConfirm::Kind::JoinRoomCode:
 			NetGameSession::RequestJoinByRoomCodeWithReload(req.roomCode);
 			std::snprintf(gNotice, sizeof(gNotice), "RELOADING WORLD FOR %s...", req.roomCode.c_str());
+			QuestPda::ForceCloseAll();
 			break;
 		case NetPendingConfirm::Kind::Disconnect:
 			NetGameSession::RequestDisconnectToSinglePlayerWithReload();
 			std::snprintf(gNotice, sizeof(gNotice), "RELOADING SINGLEPLAYER WORLD...");
+			QuestPda::ForceCloseAll();
 			break;
 		default:
 			break;

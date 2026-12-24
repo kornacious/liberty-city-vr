@@ -368,6 +368,7 @@ private:
 	std::string roomCode_;
 	bool running_ = false;
 	uint32_t tickCounter_ = 0;
+	uint32_t lastKeepaliveMs_ = 0;
 	uint64_t rngSeq_ = 1;
 	uint8_t sharedWantedStars_ = 0;
 	std::unordered_map<PeerHandle, std::unique_ptr<PeerSession>> peers_;
@@ -466,8 +467,12 @@ public:
 	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
 
+	static constexpr uint32_t kServerResponseTimeoutMs = 15000u;
+
 	State GetState() const { return state_; }
 	RejectReason LastRejectReason() const { return rejectReason_; }
+	bool WasUnexpectedlyDisconnected() const { return unexpectedDisconnect_; }
+	uint32_t LastServerRecvMs() const { return lastServerRecvMs_; }
 	uint8_t LocalPlayerId() const { return localPlayerId_; }
 	uint8_t LocalTeamId() const { return localTeamId_; }
 	uint16_t LocalVehicleId() const { return localVehicleId_; }
@@ -543,6 +548,10 @@ private:
 	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> remoteAmbientPeds_;
 	bool hasServerClock_ = false;
 	int64_t serverClockOffsetMs_ = 0;
+	uint32_t lastServerRecvMs_ = 0;
+	uint32_t connectStartMs_ = 0;
+	bool everConnected_ = false;
+	bool unexpectedDisconnect_ = false;
 	uint16_t localVehicleId_ = kInvalidEntityId;
 	uint8_t localVehicleSeat_ = 7;
 	uint8_t effectiveWantedStars_ = 0;

@@ -72,6 +72,16 @@ int audioGetStreamDuration(int stream);
 bool audioIsStreamPlaying(int stream);
 bool audioGetStreamSpectrum(int stream, float outBands[16]);
 
+// Multiplayer platform helpers (Android Wi-Fi MulticastLock for Quest/Pico LAN discovery
+// and runtime RECORD_AUDIO permission request for voice chat; no-op/granted on desktop).
+#ifdef __ANDROID__
+void setLanMulticastLock(bool acquire);
+bool ensureRecordAudioPermission();
+#else
+inline void setLanMulticastLock(bool) {}
+inline bool ensureRecordAudioPermission() { return true; }
+#endif
+
 } // namespace platform
 
 // ---------------------------------------------------------------------------

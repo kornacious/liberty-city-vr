@@ -2948,6 +2948,9 @@ Step(void)
 		}
 	}
 
+	// Keep LAN discovery & listen-host responder alive every frame even in frontend/pause/LovePad.
+	NetGameSession::PollBackgroundNetwork();
+
 	// Hard SP <-> MP world-reload transition requested from LovePad (outside CGame::Process).
 	if(NetGameSession::HasPendingWorldTransition()){
 		gVehicleSeatRecenter.Reset();

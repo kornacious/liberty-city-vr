@@ -551,8 +551,10 @@ void TestV3Phase5PoliceWantedResprayBribeAndHeli()
 	assert(server.Ownership().Find(aPed.entityId) != nullptr && server.Ownership().Find(aPed.entityId)->destroyed);
 	assert(server.Ownership().Find(aWreckCar.entityId) != nullptr && server.Ownership().Find(aWreckCar.entityId)->destroyed);
 	// Advance 25 seconds (well past old 3.5 s / 8 s timers): both corpse and wreck must STILL exist!
-	t += 25000u;
-	pump(6);
+	for(int step2s = 0; step2s < 13; ++step2s){
+		t += 2000u;
+		pump(2);
+	}
 	assert(server.Ownership().Find(aPed.entityId) != nullptr);
 	assert(server.Ownership().Find(aWreckCar.entityId) != nullptr);
 	assert(c1.FindEntity(aPed.entityId) != nullptr && c1.FindEntity(aPed.entityId)->destroyed);
@@ -590,8 +592,10 @@ void TestV3Phase5PoliceWantedResprayBribeAndHeli()
 	}
 	assert(sawReviveEv);
 	// Advance 70 seconds: cancelled pendingDeadDespawns_ must NOT reap the revived ped!
-	t += 70000u;
-	pump(6);
+	for(int step2s = 0; step2s < 35; ++step2s){
+		t += 2000u;
+		pump(2);
+	}
 	assert(server.Ownership().Find(aRevPed.entityId) != nullptr && !server.Ownership().Find(aRevPed.entityId)->destroyed);
 
 	// 6. Vehicle seat capacity enforcement: 2-door Banshee clamps rear seat claims to seat 1 (max 2 seats),
@@ -627,7 +631,29 @@ void TestV3Phase5PoliceWantedResprayBribeAndHeli()
 	assert(std::fabs(p0SeenByP1.rootPos.x - 1142.8f) < 1.0f &&
 	       std::fabs(p0SeenByP1.rootPos.y - (-675.2f)) < 1.0f);
 
-	std::printf("  [PASS] V3-5 PlanWanted/PeerHold, Pay'n'Spray respray, Police Bribe, native CHeli[0..1], zero-pingpong cop release, 60s SP lifetimes, medic CPR revive sync, 2-door seat caps & distant respawn relay\n");
+	// 8. Server keepalive prevents false idle timeouts over 20+ seconds, while stopping the server
+	//    or 15 s silence immediately flags WasUnexpectedlyDisconnected() for the 3-2-1 SP return.
+	for(int i = 0; i < 12; ++i){
+		t += 2000u;
+		server.Step(t);
+		c0.Step(t);
+		c1.Step(t);
+	}
+	assert(c0.GetState() == NetClientSession::State::Connected && !c0.WasUnexpectedlyDisconnected());
+	assert(c1.GetState() == NetClientSession::State::Connected && !c1.WasUnexpectedlyDisconnected());
+
+	// Simulate 15 seconds of total server silence (e.g. host crashed / Wi-Fi dropped): c1 times out.
+	t += NetClientSession::kServerResponseTimeoutMs + 100u;
+	c1.Step(t);
+	assert(c1.WasUnexpectedlyDisconnected());
+	assert(c1.GetState() == NetClientSession::State::Disconnected);
+
+	// Graceful server stop notifies remaining clients immediately.
+	server.Stop();
+	c0.Step(t + 33u);
+	assert(c0.WasUnexpectedlyDisconnected());
+
+	std::printf("  [PASS] V3-5 PlanWanted/PeerHold, Pay'n'Spray respray, Police Bribe, native CHeli[0..1], zero-pingpong cop release, 60s SP lifetimes, medic CPR revive sync, 2-door seat caps, distant respawn relay & 15s keepalive/disconnect watchdog\n");
 }
 
 } // namespace

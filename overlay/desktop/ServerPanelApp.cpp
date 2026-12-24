@@ -633,8 +633,15 @@ struct ServerUiState {
 			return;
 
 		server->Step(nowMs);
-		if(lanResponder.IsRunning())
-			lanResponder.PollAndRespond(server->BuildDiscoveryBeacon());
+		if(lanResponder.IsRunning()){
+			const LanDiscoveryBeacon beacon = server->BuildDiscoveryBeacon();
+			lanResponder.PollAndRespond(beacon);
+			static uint32_t lastLanBeaconMs = 0;
+			if(lastLanBeaconMs == 0u || nowMs - lastLanBeaconMs >= 1500u){
+				lastLanBeaconMs = nowMs;
+				lanResponder.BroadcastBeacon(beacon);
+			}
+		}
 		if(brokerClient.IsRunning()){
 			brokerClient.Poll(nowMs);
 			if(brokerIpBuf[0] != '\0' && (lastBrokerRegMs == 0u || nowMs - lastBrokerRegMs >= 5000u)){

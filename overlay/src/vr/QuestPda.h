@@ -34,6 +34,7 @@ void SyncSettingsSelection(int visibleRowIndex);
 
 void OnMenuOpened();
 void OnMenuClosed();
+void ForceCloseAll();
 void Update(bool blocked);
 void Render();
 void Shutdown();

@@ -130,7 +130,19 @@ bool NetCoordinator::Start()
 
 void NetCoordinator::Stop()
 {
+	if(running_ && transport_){
+		// Notify connected peers before shutdown so clients detect graceful server stop immediately.
+		ByteWriter bye(4);
+		bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+				SendEncrypted(*kv.second, Channel::Control, bye.Buffer());
+		}
+		std::vector<TransportEvent> flushEvents;
+		transport_->Poll(0u, flushEvents);
+	}
 	running_ = false;
+	lastKeepaliveMs_ = 0;
 	sharedWantedStars_ = 0;
 	wantedCrimeTracker_.Reset();
 	policeHeliStates_ = {};
@@ -287,6 +299,16 @@ void NetCoordinator::Step(uint32_t nowMs)
 				tempPromotedUntilMs_.erase(despawnedId);
 				BroadcastEntityDespawn(despawnedId);
 			}
+		}
+
+		// Periodic 2 Hz lightweight server keepalive so idle clients always receive
+		// packets well inside the 15 s disconnect-timeout watchdog and stay clock-synced.
+		if(lastKeepaliveMs_ == 0u || (nowMs >= lastKeepaliveMs_ && (nowMs - lastKeepaliveMs_) >= 2000u)){
+			lastKeepaliveMs_ = nowMs;
+			ByteWriter ka(8);
+			ka.WriteU8(static_cast<uint8_t>(PacketType::ServerKeepalive));
+			ka.WriteU32(nowMs);
+			BroadcastEncrypted(Channel::Snapshots, ka.Buffer());
 		}
 
 		// Per-client AOI relevancy sync (every ~200 ms per peer with a known position):
@@ -3465,6 +3487,10 @@ bool NetClientSession::Connect(const std::string &host, uint16_t port)
 		return false;
 	state_ = State::Connecting;
 	rejectReason_ = RejectReason::None;
+	lastServerRecvMs_ = 0;
+	connectStartMs_ = 0;
+	everConnected_ = false;
+	unexpectedDisconnect_ = false;
 	if(!transport_->ConnectClient(host, port)){
 		state_ = State::Disconnected;
 		return false;
@@ -3530,6 +3556,22 @@ void NetClientSession::Step(uint32_t nowMs)
 	transport_->Poll(nowMs, events);
 	for(const auto &ev : events)
 		HandleEvent(ev, nowMs);
+
+	if(state_ == State::Connected){
+		if(lastServerRecvMs_ == 0u)
+			lastServerRecvMs_ = nowMs;
+		else if(nowMs >= lastServerRecvMs_ && (nowMs - lastServerRecvMs_) >= kServerResponseTimeoutMs){
+			unexpectedDisconnect_ = true;
+			Disconnect();
+		}
+	}else if(state_ == State::Connecting || state_ == State::Handshaking){
+		if(connectStartMs_ == 0u)
+			connectStartMs_ = nowMs;
+		else if(nowMs >= connectStartMs_ && (nowMs - connectStartMs_) >= kServerResponseTimeoutMs){
+			unexpectedDisconnect_ = true;
+			Disconnect();
+		}
+	}
 }
 
 void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
@@ -3549,6 +3591,8 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 	}
 
 	if(ev.type == TransportEvent::Type::Disconnected){
+		if(everConnected_ && state_ != State::Rejected)
+			unexpectedDisconnect_ = true;
 		if(state_ != State::Rejected)
 			state_ = State::Disconnected;
 		serverPeer_ = kInvalidPeerHandle;
@@ -3611,7 +3655,20 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 		uint8_t ptypeRaw = 0;
 		if(!r.ReadU8(ptypeRaw))
 			return;
+		lastServerRecvMs_ = nowMs;
 		switch(static_cast<PacketType>(ptypeRaw)){
+		case PacketType::Disconnect: {
+			if(everConnected_)
+				unexpectedDisconnect_ = true;
+			Disconnect();
+			break;
+		}
+		case PacketType::ServerKeepalive: {
+			uint32_t srvNow = 0;
+			if(r.ReadU32(srvNow))
+				UpdateServerClock(srvNow, nowMs, false);
+			break;
+		}
 		case PacketType::ServerWelcome: {
 			uint32_t serverNowMs = 0;
 			if(!r.ReadU8(localPlayerId_) || !r.ReadU8(localTeamId_) ||
@@ -3619,6 +3676,8 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			   !serverManifest_.Deserialize(r))
 				return;
 			UpdateServerClock(serverNowMs, nowMs, /*hardReset=*/true);
+			everConnected_ = true;
+			lastServerRecvMs_ = nowMs;
 			state_ = State::Connected;
 			break;
 		}

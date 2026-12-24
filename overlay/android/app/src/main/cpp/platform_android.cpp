@@ -35,6 +35,11 @@ static char gStorageRoot[512] = "";
 static char gGameDataRoot[512] = "";
 static JavaVM *gJavaVm = nullptr;
 static AAssetManager *gAssets = nullptr;
+static jobject gActivityRef = nullptr;
+static jobject gWifiMulticastLock = nullptr;
+static jobject gWifiLowLatencyLock = nullptr;
+static std::mutex gNetPlatformMutex;
+static bool gMicPermissionRequested = false;
 static jclass gMediaPlayerClass = nullptr;
 
 struct MediaPlayerMethods {
@@ -627,6 +632,12 @@ setNativeActivity(ANativeActivity *activity)
 	JNIEnv *env = getEnv(&attached);
 	if(env == nullptr)
 		return;
+	if(activity->clazz != nullptr){
+		std::lock_guard<std::mutex> lk(gNetPlatformMutex);
+		if(gActivityRef != nullptr)
+			env->DeleteGlobalRef(gActivityRef);
+		gActivityRef = env->NewGlobalRef(activity->clazz);
+	}
 	jclass localClass = env->FindClass("android/media/MediaPlayer");
 	if(localClass == nullptr || checkJavaException(env, "MediaPlayer class")){
 		releaseEnv(attached);
@@ -1357,6 +1368,152 @@ bool audioIsStreamPlaying(int stream)
 bool audioGetStreamSpectrum(int stream, float outBands[16])
 {
 	return NativeStreamMixer::Global().GetSpectrum(stream, outBands);
+}
+
+void setLanMulticastLock(bool acquire)
+{
+	std::lock_guard<std::mutex> lk(gNetPlatformMutex);
+	if(gJavaVm == nullptr || gActivityRef == nullptr)
+		return;
+	bool attached = false;
+	JNIEnv *env = getEnv(&attached);
+	if(env == nullptr)
+		return;
+
+	if(acquire){
+		if(gWifiMulticastLock == nullptr || gWifiLowLatencyLock == nullptr){
+			jclass ctxCls = env->GetObjectClass(gActivityRef);
+			jmethodID getAppCtx = ctxCls ? env->GetMethodID(ctxCls, "getApplicationContext", "()Landroid/content/Context;") : nullptr;
+			jobject appCtx = getAppCtx ? env->CallObjectMethod(gActivityRef, getAppCtx) : nullptr;
+			if(env->ExceptionCheck()) env->ExceptionClear();
+			jobject targetCtx = appCtx ? appCtx : gActivityRef;
+			jclass tCls = env->GetObjectClass(targetCtx);
+			jmethodID getSysSvc = tCls ? env->GetMethodID(tCls, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : nullptr;
+			jstring wifiStr = env->NewStringUTF("wifi");
+			jobject wifiMgr = (getSysSvc && wifiStr) ? env->CallObjectMethod(targetCtx, getSysSvc, wifiStr) : nullptr;
+			if(env->ExceptionCheck()) env->ExceptionClear();
+			if(wifiMgr != nullptr){
+				jclass wmCls = env->GetObjectClass(wifiMgr);
+				if(gWifiMulticastLock == nullptr){
+					jmethodID createLock = wmCls ? env->GetMethodID(wmCls, "createMulticastLock", "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;") : nullptr;
+					jstring tagStr = env->NewStringUTF("lcvr_lan");
+					jobject localLock = (createLock && tagStr) ? env->CallObjectMethod(wifiMgr, createLock, tagStr) : nullptr;
+					if(env->ExceptionCheck()) env->ExceptionClear();
+					if(localLock != nullptr){
+						jclass lockCls = env->GetObjectClass(localLock);
+						jmethodID setRefCnt = lockCls ? env->GetMethodID(lockCls, "setReferenceCounted", "(Z)V") : nullptr;
+						if(setRefCnt)
+							env->CallVoidMethod(localLock, setRefCnt, JNI_FALSE);
+						if(env->ExceptionCheck()) env->ExceptionClear();
+						gWifiMulticastLock = env->NewGlobalRef(localLock);
+						if(lockCls) env->DeleteLocalRef(lockCls);
+						env->DeleteLocalRef(localLock);
+					}
+					if(tagStr) env->DeleteLocalRef(tagStr);
+				}
+				if(gWifiLowLatencyLock == nullptr){
+					// Keep Wi-Fi radio awake (WIFI_MODE_FULL_LOW_LATENCY = 4 on API 29+, fallback HIGH_PERF = 3)
+					// so an idle host headset sitting on a table answers LAN discovery & ENet packets promptly.
+					jmethodID createWifiLock = wmCls ? env->GetMethodID(wmCls, "createWifiLock", "(ILjava/lang/String;)Landroid/net/wifi/WifiManager$WifiLock;") : nullptr;
+					jstring wTag = env->NewStringUTF("lcvr_lan_wifi");
+					jobject wLock = (createWifiLock && wTag) ? env->CallObjectMethod(wifiMgr, createWifiLock, (jint)4, wTag) : nullptr;
+					if(env->ExceptionCheck()){ env->ExceptionClear(); wLock = nullptr; }
+					if(wLock == nullptr && createWifiLock && wTag){
+						wLock = env->CallObjectMethod(wifiMgr, createWifiLock, (jint)3, wTag);
+						if(env->ExceptionCheck()){ env->ExceptionClear(); wLock = nullptr; }
+					}
+					if(wLock != nullptr){
+						jclass wCls = env->GetObjectClass(wLock);
+						jmethodID setRefCnt = wCls ? env->GetMethodID(wCls, "setReferenceCounted", "(Z)V") : nullptr;
+						if(setRefCnt)
+							env->CallVoidMethod(wLock, setRefCnt, JNI_FALSE);
+						if(env->ExceptionCheck()) env->ExceptionClear();
+						gWifiLowLatencyLock = env->NewGlobalRef(wLock);
+						if(wCls) env->DeleteLocalRef(wCls);
+						env->DeleteLocalRef(wLock);
+					}
+					if(wTag) env->DeleteLocalRef(wTag);
+				}
+				if(wmCls) env->DeleteLocalRef(wmCls);
+				env->DeleteLocalRef(wifiMgr);
+			}
+			if(wifiStr) env->DeleteLocalRef(wifiStr);
+			if(tCls) env->DeleteLocalRef(tCls);
+			if(appCtx) env->DeleteLocalRef(appCtx);
+			if(ctxCls) env->DeleteLocalRef(ctxCls);
+		}
+		auto acquireLockObj = [&](jobject obj) {
+			if(obj == nullptr) return;
+			jclass lockCls = env->GetObjectClass(obj);
+			jmethodID isHeld = lockCls ? env->GetMethodID(lockCls, "isHeld", "()Z") : nullptr;
+			jmethodID acq = lockCls ? env->GetMethodID(lockCls, "acquire", "()V") : nullptr;
+			const bool held = isHeld ? (env->CallBooleanMethod(obj, isHeld) == JNI_TRUE) : false;
+			if(env->ExceptionCheck()) env->ExceptionClear();
+			if(!held && acq){
+				env->CallVoidMethod(obj, acq);
+				if(env->ExceptionCheck()) env->ExceptionClear();
+			}
+			if(lockCls) env->DeleteLocalRef(lockCls);
+		};
+		acquireLockObj(gWifiMulticastLock);
+		acquireLockObj(gWifiLowLatencyLock);
+	}else{
+		auto releaseLockObj = [&](jobject obj) {
+			if(obj == nullptr) return;
+			jclass lockCls = env->GetObjectClass(obj);
+			jmethodID isHeld = lockCls ? env->GetMethodID(lockCls, "isHeld", "()Z") : nullptr;
+			jmethodID rel = lockCls ? env->GetMethodID(lockCls, "release", "()V") : nullptr;
+			const bool held = isHeld ? (env->CallBooleanMethod(obj, isHeld) == JNI_TRUE) : false;
+			if(env->ExceptionCheck()) env->ExceptionClear();
+			if(held && rel){
+				env->CallVoidMethod(obj, rel);
+				if(env->ExceptionCheck()) env->ExceptionClear();
+			}
+			if(lockCls) env->DeleteLocalRef(lockCls);
+		};
+		releaseLockObj(gWifiMulticastLock);
+		releaseLockObj(gWifiLowLatencyLock);
+	}
+	releaseEnv(attached);
+}
+
+bool ensureRecordAudioPermission()
+{
+	std::lock_guard<std::mutex> lk(gNetPlatformMutex);
+	if(gJavaVm == nullptr || gActivityRef == nullptr)
+		return false;
+	bool attached = false;
+	JNIEnv *env = getEnv(&attached);
+	if(env == nullptr)
+		return false;
+
+	bool granted = false;
+	jclass actCls = env->GetObjectClass(gActivityRef);
+	jmethodID checkPerm = actCls ? env->GetMethodID(actCls, "checkSelfPermission", "(Ljava/lang/String;)I") : nullptr;
+	jstring permStr = env->NewStringUTF("android.permission.RECORD_AUDIO");
+	if(checkPerm && permStr){
+		const jint res = env->CallIntMethod(gActivityRef, checkPerm, permStr);
+		if(env->ExceptionCheck()) env->ExceptionClear();
+		else granted = (res == 0);
+	}
+	if(!granted && !gMicPermissionRequested && actCls && permStr){
+		gMicPermissionRequested = true;
+		jmethodID reqPerms = env->GetMethodID(actCls, "requestPermissions", "([Ljava/lang/String;I)V");
+		jclass strCls = env->FindClass("java/lang/String");
+		if(reqPerms && strCls){
+			jobjectArray arr = env->NewObjectArray(1, strCls, permStr);
+			if(arr){
+				env->CallVoidMethod(gActivityRef, reqPerms, arr, (jint)7001);
+				if(env->ExceptionCheck()) env->ExceptionClear();
+				env->DeleteLocalRef(arr);
+			}
+		}
+		if(strCls) env->DeleteLocalRef(strCls);
+	}
+	if(permStr) env->DeleteLocalRef(permStr);
+	if(actCls) env->DeleteLocalRef(actCls);
+	releaseEnv(attached);
+	return granted;
 }
 
 const char *storageRoot(void) { return gStorageRoot; }

@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-	<!-- Normal install-time permissions for cross-platform LAN/Internet multiplayer.
-	     RECORD_AUDIO is intentionally omitted until optional Phase 3 voice chat. -->
+	<!-- Normal install-time permissions for cross-platform LAN/Internet multiplayer
+	     (CHANGE_WIFI_MULTICAST_STATE lets Quest/Pico receive LAN UDP broadcasts), plus
+	     optional runtime RECORD_AUDIO requested only when multiplayer voice chat is enabled. -->
 	<uses-permission android:name="android.permission.INTERNET" />
 	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+	<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+	<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+	<uses-permission android:name="android.permission.WAKE_LOCK" />
+	<uses-permission android:name="android.permission.RECORD_AUDIO" />
 
 	<!-- 6DOF headset with tracked controllers. Marked optional because PICO OS
 	     does not advertise android.hardware.vr.headtracking in pm features,

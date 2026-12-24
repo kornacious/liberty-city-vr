@@ -189,6 +189,7 @@ enum class PacketType : uint8_t {
 	ServerWelcome = 4,
 	ServerReject = 5,
 	Disconnect = 6,
+	ServerKeepalive = 7,
 	VrRigSnapshot = 10,
 	VehicleSnapshot = 11,
 	AmbientBatchSnapshot = 12,

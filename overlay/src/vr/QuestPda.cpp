@@ -2,6 +2,7 @@
 #include "common.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 #include "QuestPdaInternal.h"
+#include "NetGameSession.h"
 
 namespace QuestPda {
 namespace detail {
@@ -1062,7 +1063,15 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 			if(hit.index >= headerOffset && rowIdx >= 0 && rowIdx < (int)gNetRows.size()) {
 				gNetSelection = rowIdx;
 				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
-				ActivateNetRow(rowIdx);
+				if(hit.kind == HitTarget::RowDec) {
+					if(!CycleNetRow(rowIdx, -1))
+						ActivateNetRow(rowIdx);
+				} else if(hit.kind == HitTarget::RowInc) {
+					if(!CycleNetRow(rowIdx, 1))
+						ActivateNetRow(rowIdx);
+				} else {
+					ActivateNetRow(rowIdx);
+				}
 			}
 		} else if(gActiveApp == AppSettings) {
 			const int idx = gScrollOffset + hit.index;
@@ -1645,6 +1654,8 @@ void OnMenuOpened() {
 void OnMenuClosed() {
 	gHeldHand = -1;
 	gHeldGripLatched = false;
+	gAnchor.pinned = false;
+	gHasPinnedPlane = false;
 	gInteracting = false;
 	gInteractingHands = 0;
 	gPointingHands = 0;
@@ -1668,6 +1679,13 @@ void OnMenuClosed() {
 	}
 }
 
+void ForceCloseAll() {
+	gAnchor.pinned = false;
+	gHasPinnedPlane = false;
+	androidgame::VrClosePdaMenu();
+	OnMenuClosed();
+}
+
 void Update(bool blocked) {
 	LoadSettings();
 	const auto &input = androidgame::GetPadInput();
@@ -1675,9 +1693,10 @@ void Update(bool blocked) {
 	const float dt = gLastUpdateTime > 0.0 ? std::clamp((float)(now - gLastUpdateTime), 0.0f, 0.1f) : 0.016f;
 	gLastUpdateTime = now;
 
-	// Portable music & camera save completion ALWAYS service even while PDA is closed or locked.
+	// Portable music, camera save, & LAN discovery ALWAYS service even while PDA is closed or locked.
 	QuestPortableAudio::Service(dt);
 	PollCameraCapture();
+	NetGameSession::PollBackgroundNetwork();
 
 	if(gCamFlash > 0.0f) {
 		gCamFlash = std::max(0.0f, gCamFlash - dt * 4.5f);
@@ -1833,9 +1852,16 @@ void Update(bool blocked) {
 		const int visCap = (gLogsTab == 0 && !gLogsHeader.empty()) ? (AppRowsVisible - 1) : AppRowsVisible;
 		visibleRows = std::min((int)gLogsRows.size() - gLogsScroll, visCap);
 	} else if(gActiveApp == AppNet) {
+		RefreshNetRows();
 		const int headerRows = !gNetHeader.empty() ? 1 : 0;
 		const int visCap = AppRowsVisible - headerRows;
 		visibleRows = headerRows + std::min((int)gNetRows.size() - gNetScroll, visCap);
+		for(int i = 0; i < RowsVisible; ++i) {
+			const int rowIdx = gNetScroll + (i - headerRows);
+			stepperFlags[i] = (i >= headerRows && rowIdx >= 0 && rowIdx < (int)gNetRows.size())
+				? gNetRows[rowIdx].hasStepper
+				: false;
+		}
 	} else if(gActiveApp == AppMusic) {
 		if(gMusicTab == 0) visibleRows = QuestPortableAudio::StationCount;
 		else visibleRows = std::min((int)QuestPortableAudio::Tracks().size() - gMusicMp3Scroll, Mp3RowsVisible);

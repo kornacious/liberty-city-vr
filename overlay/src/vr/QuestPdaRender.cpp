@@ -65,6 +65,7 @@ uint64_t HashState(const QuestPdaUi::RenderState &s) {
 	mix((uint64_t)(int)(s.camShutterFlash * 20.0f));
 	mixStr(s.camToast);
 	mixStr(s.logsHeader);
+	mixStr(s.netHeader);
 	mix((uint64_t)s.pagerUnreadCount);
 	mix((uint64_t)s.controllerDiagram);
 	if(s.controllerDiagram) {

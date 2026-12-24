@@ -126,6 +126,9 @@ struct StreamWorker {
 };
 
 SDL_AudioStream *output=nullptr;SDL_AudioDeviceID device=0;
+SDL_AudioStream *micStream=nullptr;
+std::mutex micMutex;
+std::atomic<bool> micActive{false};
 std::atomic<NativeAudioOutput::Callback> sfx{nullptr};
 std::atomic<void*> sfxUser{nullptr};
 std::array<std::unique_ptr<StreamWorker>, NativeStreamMixer::kSlotCount> workers;
@@ -182,6 +185,7 @@ bool OpenOutput(){SDL_AudioDeviceID physical=SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
 namespace DesktopAudio {
 bool Initialize(const std::string &root){if(initialized)return true;audioReady=SDL_InitSubSystem(SDL_INIT_AUDIO);initialized=true;preferenceFile=(std::filesystem::u8path(root)/"desktop-audio.cfg").u8string();std::ifstream file(std::filesystem::u8path(preferenceFile));std::getline(file,preference);if(audioReady)OpenOutput();else status="Audio unavailable; waiting for an output backend";return true;}
 void Shutdown(){
+  NativeAudioOutput::StopMicCapture();
   CloseOutput();
   {
     std::lock_guard<std::mutex> lk(workerMutex);
@@ -213,6 +217,48 @@ bool Open(Callback callback,void *user){
 void Close(){
   sfx.store(nullptr, std::memory_order_release);
   sfxUser.store(nullptr, std::memory_order_relaxed);
+}
+bool StartMicCapture(){
+  std::lock_guard<std::mutex> lk(micMutex);
+  if(micActive.load(std::memory_order_acquire))
+    return true;
+  if(!audioReady)
+    audioReady = SDL_InitSubSystem(SDL_INIT_AUDIO);
+  if(!audioReady)
+    return false;
+  SDL_AudioSpec micSpec{ SDL_AUDIO_S16, 1, 16000 };
+  micStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &micSpec, nullptr, nullptr);
+  if(!micStream)
+    return false;
+  if(!SDL_ResumeAudioStreamDevice(micStream)){
+    SDL_DestroyAudioStream(micStream);
+    micStream = nullptr;
+    return false;
+  }
+  micActive.store(true, std::memory_order_release);
+  return true;
+}
+void StopMicCapture(){
+  std::lock_guard<std::mutex> lk(micMutex);
+  micActive.store(false, std::memory_order_release);
+  if(micStream){
+    SDL_DestroyAudioStream(micStream);
+    micStream = nullptr;
+  }
+}
+bool IsMicCaptureActive(){
+  return micActive.load(std::memory_order_acquire);
+}
+bool PopMicFrame16k(int16_t outSamples[320]){
+  if(!outSamples || !micActive.load(std::memory_order_acquire))
+    return false;
+  std::lock_guard<std::mutex> lk(micMutex);
+  if(!micStream)
+    return false;
+  constexpr int kFrameBytes = 320 * int(sizeof(int16_t));
+  if(SDL_GetAudioStreamAvailable(micStream) < kFrameBytes)
+    return false;
+  return SDL_GetAudioStreamData(micStream, outSamples, kFrameBytes) == kFrameBytes;
 }
 }
 

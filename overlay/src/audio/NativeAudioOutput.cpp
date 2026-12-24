@@ -1,8 +1,10 @@
 #ifdef __ANDROID__
 #include "NativeAudioOutput.h"
+#include "PlatformServices.h"
 #include "QuestAudioRt.h"
 #include <aaudio/AAudio.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -158,6 +160,156 @@ bool Open(Callback render, void *context)
 	if(!ok)
 		gWantOpen.store(false, std::memory_order_release);
 	return ok;
+}
+
+namespace {
+
+constexpr size_t kMicRingSize = 8192u; // power of 2 (~512 ms @ 16 kHz)
+constexpr size_t kMicRingMask = kMicRingSize - 1u;
+
+std::mutex gMicMutex;
+AAudioStream *gMicStream = nullptr;
+std::atomic<bool> gMicActive{false};
+std::array<int16_t, kMicRingSize> gMicRing{};
+std::atomic<uint32_t> gMicWriteIdx{0};
+std::atomic<uint32_t> gMicReadIdx{0};
+int32_t gMicHwRate = 16000;
+int32_t gMicHwChannels = 1;
+double gMicResamplePhase = 0.0;
+int16_t gMicPrevSample = 0;
+
+void pushMicSample16k(int16_t sample)
+{
+	const uint32_t w = gMicWriteIdx.load(std::memory_order_relaxed);
+	const uint32_t r = gMicReadIdx.load(std::memory_order_acquire);
+	if((w - r) >= kMicRingSize)
+		return; // Drop newest on overrun rather than blocking RT audio callback.
+	gMicRing[w & kMicRingMask] = sample;
+	gMicWriteIdx.store(w + 1u, std::memory_order_release);
+}
+
+aaudio_data_callback_result_t
+onMicData(AAudioStream *, void *, void *data, int32_t frames)
+{
+	if(!data || frames <= 0)
+		return AAUDIO_CALLBACK_RESULT_CONTINUE;
+	const int16_t *in = static_cast<const int16_t *>(data);
+	const int32_t ch = std::max<int32_t>(1, gMicHwChannels);
+	if(gMicHwRate == 16000){
+		for(int32_t i = 0; i < frames; ++i)
+			pushMicSample16k(in[i * ch]);
+		return AAUDIO_CALLBACK_RESULT_CONTINUE;
+	}
+	const double step = static_cast<double>(gMicHwRate) / 16000.0;
+	double phase = gMicResamplePhase;
+	for(int32_t i = 0; i < frames; ++i){
+		const int16_t cur = in[i * ch];
+		while(phase < 1.0){
+			const double t = std::clamp(phase, 0.0, 1.0);
+			const double s = static_cast<double>(gMicPrevSample) * (1.0 - t) + static_cast<double>(cur) * t;
+			pushMicSample16k(static_cast<int16_t>(std::clamp(s, -32768.0, 32767.0)));
+			phase += step;
+		}
+		phase -= 1.0;
+		gMicPrevSample = cur;
+	}
+	gMicResamplePhase = phase;
+	return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+void closeMicLocked()
+{
+	gMicActive.store(false, std::memory_order_release);
+	if(gMicStream){
+		AAudioStream_requestStop(gMicStream);
+		AAudioStream_close(gMicStream);
+		gMicStream = nullptr;
+	}
+	gMicWriteIdx.store(0u, std::memory_order_release);
+	gMicReadIdx.store(0u, std::memory_order_release);
+	gMicResamplePhase = 0.0;
+	gMicPrevSample = 0;
+}
+
+bool tryOpenMicStream(int32_t requestedRate, bool voiceCommPreset)
+{
+	AAudioStreamBuilder *builder = nullptr;
+	if(AAudio_createStreamBuilder(&builder) != AAUDIO_OK)
+		return false;
+	AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
+	AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+	AAudioStreamBuilder_setChannelCount(builder, 1);
+	if(requestedRate > 0)
+		AAudioStreamBuilder_setSampleRate(builder, requestedRate);
+	if(voiceCommPreset)
+		AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+	AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+	AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+	AAudioStreamBuilder_setDataCallback(builder, onMicData, nullptr);
+	const aaudio_result_t res = AAudioStreamBuilder_openStream(builder, &gMicStream);
+	AAudioStreamBuilder_delete(builder);
+	if(res != AAUDIO_OK || !gMicStream){
+		closeMicLocked();
+		return false;
+	}
+	gMicHwRate = AAudioStream_getSampleRate(gMicStream);
+	gMicHwChannels = AAudioStream_getChannelCount(gMicStream);
+	if(gMicHwRate < 8000 || gMicHwRate > 192000){
+		closeMicLocked();
+		return false;
+	}
+	gMicWriteIdx.store(0u, std::memory_order_release);
+	gMicReadIdx.store(0u, std::memory_order_release);
+	gMicResamplePhase = 0.0;
+	gMicPrevSample = 0;
+	if(AAudioStream_requestStart(gMicStream) != AAUDIO_OK){
+		closeMicLocked();
+		return false;
+	}
+	gMicActive.store(true, std::memory_order_release);
+	return true;
+}
+
+} // namespace
+
+bool StartMicCapture()
+{
+	std::lock_guard<std::mutex> lk(gMicMutex);
+	if(gMicActive.load(std::memory_order_acquire))
+		return true;
+	if(!platform::ensureRecordAudioPermission())
+		return false;
+	closeMicLocked();
+	if(tryOpenMicStream(16000, true))
+		return true;
+	if(tryOpenMicStream(0, true))
+		return true;
+	return tryOpenMicStream(0, false);
+}
+
+void StopMicCapture()
+{
+	std::lock_guard<std::mutex> lk(gMicMutex);
+	closeMicLocked();
+}
+
+bool IsMicCaptureActive()
+{
+	return gMicActive.load(std::memory_order_acquire);
+}
+
+bool PopMicFrame16k(int16_t outSamples[320])
+{
+	if(!outSamples || !gMicActive.load(std::memory_order_acquire))
+		return false;
+	const uint32_t r = gMicReadIdx.load(std::memory_order_relaxed);
+	const uint32_t w = gMicWriteIdx.load(std::memory_order_acquire);
+	if((w - r) < 320u)
+		return false;
+	for(uint32_t i = 0; i < 320u; ++i)
+		outSamples[i] = gMicRing[(r + i) & kMicRingMask];
+	gMicReadIdx.store(r + 320u, std::memory_order_release);
+	return true;
 }
 
 } // namespace NativeAudioOutput

@@ -19,10 +19,14 @@
 #include "NetWaveSurvival.h"
 #include "VrScriptingRuntime.h"
 #include "QuestAmbientCamera.h"
+#include "QuestAudio.h"
 #include "QuestPagerInbox.h"
+#include "QuestPda.h"
 #include "QuestTrafficVisibility.h"
 #include "QuestUpstate.h"
 #include "ModelSets.h"
+#include "NativeAudioOutput.h"
+#include "PlatformServices.h"
 #include "OculusVR.h"
 #include "VrBodyIK.h"
 #include "VrRagdoll.h"
@@ -43,12 +47,15 @@
 #include "CutsceneMgr.h"
 #include "DMAudio.h"
 #include "Explosion.h"
+#include "FileMgr.h"
 #include "Fire.h"
 #include "Frontend.h"
 #include "Game.h"
 #include "Garages.h"
 #include "General.h"
+#include "GenericGameStorage.h"
 #include "Heli.h"
+#include "Messages.h"
 #include "ModelIndices.h"
 #include "ModelInfo.h"
 #include "Object.h"
@@ -72,6 +79,7 @@
 #include "SpecialFX.h"
 #include "Stats.h"
 #include "Streaming.h"
+#include "Text.h"
 #include "Timer.h"
 #include "Vehicle.h"
 #include "VehicleModelInfo.h"
@@ -91,6 +99,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -579,7 +588,240 @@ void RestoreLocalPassengerPhysicsState()
 	gLocalPassengerAnimId = -1;
 	gLocalPassengerLastComfortFrame = 0xFFFFFFFFu;
 }
-std::unordered_map<uint8_t, SpeakerSpatialStream> gVoiceStreams;
+struct VoiceSpeakerRuntime {
+	SpeakerSpatialStream stream;
+	Vec3 headPos{};
+	VoiceChannelMode mode = VoiceChannelMode::Proximity3D;
+	bool sameVehicle = false;
+	std::array<float, SpeakerSpatialStream::kFrame48kSamples * 2u> residual{};
+	size_t residualRead = 0;
+	size_t residualAvail = 0;
+};
+
+std::mutex gVoiceMixMutex;
+std::unordered_map<uint8_t, VoiceSpeakerRuntime> gVoiceStreams;
+Vec3 gVoiceListenerPos{};
+Vec3 gVoiceListenerRight{ 1.0f, 0.0f, 0.0f };
+Vec3 gVoiceListenerForward{ 0.0f, 1.0f, 0.0f };
+Vec3 gVoiceListenerUp{ 0.0f, 0.0f, 1.0f };
+bool gVoiceListenerValid = false;
+VoiceActivityDetector gLocalVoiceVad;
+uint16_t gLocalVoiceSeq = 0;
+uint32_t gLastMicRetryMs = 0;
+bool gVoiceMixRegistered = false;
+
+uint32_t gLastLanBeaconBroadcastMs = 0;
+
+// Hidden temporary singleplayer auto-save (never visible in slots 1..8, deleted on startup/exit).
+bool gHasTempSinglePlayerSave = false;
+bool gCleanedStartupTempSave = false;
+bool gInWorldTransition = false;
+
+// Graceful server-disconnect / 15 s timeout 3-2-1 countdown back to temporary singleplayer save.
+bool gDisconnectCountdownActive = false;
+uint32_t gDisconnectCountdownStartMs = 0;
+int gDisconnectCountdownLastSec = 0;
+
+void MixMultiplayerVoice48k(int32_t *stereoMix48k, int32_t numFrames)
+{
+	if(stereoMix48k == nullptr || numFrames <= 0)
+		return;
+	std::unique_lock<std::mutex> lk(gVoiceMixMutex, std::try_to_lock);
+	if(!lk.owns_lock() || !gVoiceListenerValid || gVoiceStreams.empty())
+		return;
+
+	constexpr float kVoiceScale = 28000.0f;
+	for(auto &kv : gVoiceStreams){
+		VoiceSpeakerRuntime &sp = kv.second;
+		if(sp.mode == VoiceChannelMode::Off)
+			continue;
+		const Vec3 effSpeakerPos = sp.sameVehicle
+			? Vec3{
+				gVoiceListenerPos.x + gVoiceListenerRight.x * 0.35f,
+				gVoiceListenerPos.y + gVoiceListenerRight.y * 0.35f,
+				gVoiceListenerPos.z + gVoiceListenerRight.z * 0.35f
+			}
+			: sp.headPos;
+
+		int32_t outPos = 0;
+		while(outPos < numFrames){
+			if(sp.residualRead >= sp.residualAvail){
+				sp.residual.fill(0.0f);
+				sp.residualRead = 0;
+				const bool mixed = sp.stream.Mix20ms48kStereo(
+					gVoiceListenerPos, gVoiceListenerRight, gVoiceListenerForward, gVoiceListenerUp,
+					effSpeakerPos, sp.mode, sp.residual.data());
+				if(!mixed){
+					sp.residualAvail = 0;
+					break;
+				}
+				sp.residualAvail = SpeakerSpatialStream::kFrame48kSamples;
+			}
+			const int32_t take = std::min<int32_t>(
+				numFrames - outPos,
+				static_cast<int32_t>(sp.residualAvail - sp.residualRead));
+			for(int32_t i = 0; i < take; ++i){
+				const size_t srcIdx = (sp.residualRead + static_cast<size_t>(i)) * 2u;
+				const int32_t dstIdx = (outPos + i) * 2;
+				stereoMix48k[dstIdx]     += static_cast<int32_t>(sp.residual[srcIdx]     * kVoiceScale);
+				stereoMix48k[dstIdx + 1] += static_cast<int32_t>(sp.residual[srcIdx + 1] * kVoiceScale);
+			}
+			sp.residualRead += static_cast<size_t>(take);
+			outPos += take;
+		}
+	}
+}
+
+std::string GetTempSinglePlayerSavePath()
+{
+	std::string path;
+	if(DefaultPCSaveFileName[0] != '\0'){
+		path = std::string(DefaultPCSaveFileName) + "_mp_resume.tmp";
+	}else{
+		const char *root = platform::storageRoot();
+		if(root != nullptr && root[0] != '\0')
+			path = std::string(root) + "/GTA3sf_mp_resume.tmp";
+		else
+			path = "GTA3sf_mp_resume.tmp";
+	}
+	for(char &c : path){
+		if(c == '\\')
+			c = '/';
+	}
+	return path;
+}
+
+void DeleteTempSinglePlayerSave()
+{
+	const std::string path = GetTempSinglePlayerSavePath();
+	if(!path.empty())
+		std::remove(path.c_str());
+	gHasTempSinglePlayerSave = false;
+}
+
+// Validates a standalone save file directly by path (unlike CheckDataNotCorrupt(slot, ...),
+// which ignores the caller's path and always checks GTA3sf<slot+1>.b!).
+bool VerifyTempSaveFile(const std::string &path)
+{
+	if(path.empty() || path.size() >= sizeof(LoadFileName))
+		return false;
+	CFileMgr::SetDir("");
+	const int file = CFileMgr::OpenFile(path.c_str(), "rb");
+	if(file == 0)
+		return false;
+
+	constexpr uint32 kExpectedSaveBytes = LCVR_UPSTATE_LIMIT(806916u, 201729u);
+	constexpr uint32 kMaxBlockBytes = LCVR_UPSTATE_LIMIT(220000u, 55000u);
+	const uint32 expectedPayloadBytes = static_cast<uint32>(align4bytes(static_cast<int32>(kExpectedSaveBytes - sizeof(uint32))));
+	std::vector<uint8_t> blockBuf(kMaxBlockBytes);
+	int32 blocknum = 0;
+	eLevelName level = LEVEL_GENERIC;
+	int32 computedSum = 0;
+	uint32 bytesProcessed = 0;
+	bool ok = true;
+
+	while(kExpectedSaveBytes - sizeof(uint32) > bytesProcessed && blocknum < 40){
+		int32 blocksize = 0;
+		if(CFileMgr::Read(file, reinterpret_cast<char *>(&blocksize), sizeof(blocksize)) != sizeof(blocksize) ||
+		   CFileMgr::GetErrorReadWrite(file)){
+			ok = false;
+			break;
+		}
+		const int32 alignedSize = align4bytes(blocksize);
+		if(blocksize <= 0 || static_cast<uint32>(alignedSize) > blockBuf.size() ||
+		   static_cast<uint32>(alignedSize) > expectedPayloadBytes - bytesProcessed){
+			ok = false;
+			break;
+		}
+		if(CFileMgr::Read(file, reinterpret_cast<char *>(blockBuf.data()), static_cast<size_t>(alignedSize)) != static_cast<size_t>(alignedSize) ||
+		   CFileMgr::GetErrorReadWrite(file)){
+			ok = false;
+			break;
+		}
+		const uint8 *bsBytes = reinterpret_cast<const uint8 *>(&blocksize);
+		computedSum += bsBytes[0] + bsBytes[1] + bsBytes[2] + bsBytes[3];
+		for(int32 i = 0; i < alignedSize; ++i){
+			computedSum += blockBuf[static_cast<size_t>(i)];
+			++bytesProcessed;
+		}
+		if(blocknum == 0 && alignedSize >= 8)
+			std::memcpy(&level, blockBuf.data() + 4, sizeof(level));
+		++blocknum;
+	}
+
+	int32 fileCheckSum = 0;
+	if(ok && bytesProcessed == expectedPayloadBytes &&
+	   CFileMgr::Read(file, reinterpret_cast<char *>(&fileCheckSum), sizeof(fileCheckSum)) == sizeof(fileCheckSum) &&
+	   !CFileMgr::GetErrorReadWrite(file)){
+		ok = (computedSum == fileCheckSum);
+	}else{
+		ok = false;
+	}
+	const bool closedOk = (CFileMgr::CloseFile(file) == 0);
+	if(ok && closedOk){
+		m_LevelToLoad = level;
+		return true;
+	}
+	return false;
+}
+
+bool SaveSinglePlayerTempSnapshot()
+{
+	if(FindPlayerPed() == nil || FrontEndMenuManager.m_bGameNotLoaded ||
+	   CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing()){
+		std::fprintf(stderr, "[NetSession] Temp SP save skipped (ped=%d notLoaded=%d cutscene=%d)\n",
+			FindPlayerPed() != nil ? 1 : 0, FrontEndMenuManager.m_bGameNotLoaded ? 1 : 0,
+			(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing()) ? 1 : 0);
+		return false;
+	}
+	const std::string path = GetTempSinglePlayerSavePath();
+	if(path.empty() || path.size() >= sizeof(LoadFileName))
+		return false;
+	CFileMgr::SetDir("");
+	const int file = CFileMgr::OpenFile(path.c_str(), "wb");
+	if(file == 0){
+		std::fprintf(stderr, "[NetSession] Temp SP save open failed: %s\n", path.c_str());
+		return false;
+	}
+	// Save exact as-is singleplayer state (including exact heading/vehicle via QuickSave pose trailer)
+	// without DoGameSpecificStuffBeforeSave()'s 6-hour clock skip.
+	CGame::TidyUpMemory(true, false);
+#ifdef MISSION_REPLAY
+	const int8 prevQuickSave = IsQuickSave;
+	IsQuickSave = SAVE_TYPE_QUICKSAVE;
+#endif
+	const bool ok = GenericSave(file);
+#ifdef MISSION_REPLAY
+	IsQuickSave = prevQuickSave;
+#endif
+	const bool closedOk = (CFileMgr::CloseFile(file) == 0);
+	const bool valid = ok && closedOk && VerifyTempSaveFile(path);
+	std::fprintf(stderr, "[NetSession] Temp SP save: %s ok=%d closed=%d valid=%d\n",
+		path.c_str(), ok ? 1 : 0, closedOk ? 1 : 0, valid ? 1 : 0);
+	if(valid){
+		gCleanedStartupTempSave = true;
+		gHasTempSinglePlayerSave = true;
+		return true;
+	}
+	std::remove(path.c_str());
+	gHasTempSinglePlayerSave = false;
+	return false;
+}
+
+void PushNetPager(const std::string &msg);
+
+void ShowDisconnectCountdownBanner(int secLeft)
+{
+	char msg[128];
+	std::snprintf(msg, sizeof(msg),
+		"Disconnected from server, returning to singleplayer in %d", secLeft);
+	PushNetPager(msg);
+	wchar wmsg[128];
+	AsciiToUnicode(msg, wmsg);
+	CMessages::AddMessageJumpQ(wmsg, 1100, 0);
+	if(DMAudio.IsAudioInitialised())
+		DMAudio.PlayFrontEndSound(SOUND_CLOCK_TICK, 0);
+}
 int32 gObjectiveRadarBlip = 0;
 Vec3 gLastObjectiveBlipPos{};
 bool gHasObjectiveBlipPos = false;
@@ -609,10 +851,18 @@ bool gSavedSinglePlayerWantedCapValid = false;
 int32 gSavedSinglePlayerWantedCap = 6;
 bool gDisallowedCheatsResetDone = false;
 
+uint32_t MonotonicClockMs()
+{
+	static const auto kProcessStart = std::chrono::steady_clock::now();
+	const auto now = std::chrono::steady_clock::now();
+	return static_cast<uint32_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(now - kProcessStart).count());
+}
+
 uint32_t SessionClockMs()
 {
 	if(gRole == SessionRole::Offline)
-		return CTimer::GetTimeInMilliseconds();
+		return MonotonicClockMs();
 	const auto now = std::chrono::steady_clock::now();
 	return static_cast<uint32_t>(
 		std::chrono::duration_cast<std::chrono::milliseconds>(now - gSessionStart).count());
@@ -1155,7 +1405,14 @@ void DestroyAllProxies()
 	DestroyAllWorldEntities();
 	for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot)
 		DestroyRemotePoliceHeliSlot(slot);
-	gVoiceStreams.clear();
+	{
+		std::lock_guard<std::mutex> lk(gVoiceMixMutex);
+		gVoiceStreams.clear();
+		gVoiceListenerValid = false;
+	}
+	gLocalVoiceVad.Reset();
+	gLocalVoiceSeq = 0;
+	gLastMicRetryMs = 0;
 	if(gObjectiveRadarBlip != 0){
 		CRadar::ClearBlip(gObjectiveRadarBlip);
 		gObjectiveRadarBlip = 0;
@@ -7687,11 +7944,82 @@ void SyncPingsAndVoice(uint32_t nowMs)
 		VrScripting::NotifyMultiplayerEvent("ping_3d", static_cast<int>(pn.senderPlayerId), static_cast<int>(pn.pingKind));
 	}
 
-	VoiceWirePacket vp{};
-	while(gClient->PopVoicePacket(vp)){
-		if(gSelectedVoice == VoiceChannelMode::Off)
-			continue;
-		gVoiceStreams[vp.speakerPlayerId].PushPacket(vp);
+	const bool voiceOn = (gSelectedVoice != VoiceChannelMode::Off);
+	if(voiceOn){
+		if(!gVoiceMixRegistered){
+			QuestAudio::SetVoiceMixCallback(&MixMultiplayerVoice48k);
+			gVoiceMixRegistered = true;
+		}
+		if(!NativeAudioOutput::IsMicCaptureActive() &&
+		   (gLastMicRetryMs == 0u || nowMs - gLastMicRetryMs >= 1500u)){
+			gLastMicRetryMs = nowMs;
+			NativeAudioOutput::StartMicCapture();
+		}
+		if(NativeAudioOutput::IsMicCaptureActive()){
+			int16_t pcm16k[kVoiceFrameSamples]{};
+			std::vector<uint8_t> encoded;
+			for(int frames = 0; frames < 4 && NativeAudioOutput::PopMicFrame16k(pcm16k); ++frames){
+				if(gLocalVoiceVad.ProcessFrame(pcm16k)){
+					ImaAdpcmCodec::Encode20ms(pcm16k, encoded);
+					gClient->SendVoiceFrame(
+						gSelectedVoice, VoiceCodecId::ImaAdpcm16k, gLocalVoiceSeq++,
+						encoded.data(), encoded.size());
+				}
+			}
+		}
+	}else{
+		if(NativeAudioOutput::IsMicCaptureActive())
+			NativeAudioOutput::StopMicCapture();
+		if(gVoiceMixRegistered){
+			QuestAudio::SetVoiceMixCallback(nullptr);
+			gVoiceMixRegistered = false;
+		}
+	}
+
+	// Update listener & speaker spatial poses under gVoiceMixMutex and drain incoming voice packets.
+	{
+		std::lock_guard<std::mutex> lk(gVoiceMixMutex);
+		const CMatrix &camMat = TheCamera.GetMatrix();
+		const CVector lp = camMat.GetPosition();
+		const CVector lr = camMat.GetRight();
+		const CVector lf = camMat.GetForward();
+		const CVector lu = camMat.GetUp();
+		gVoiceListenerPos = { lp.x, lp.y, lp.z };
+		gVoiceListenerRight = { lr.x, lr.y, lr.z };
+		gVoiceListenerForward = { lf.x, lf.y, lf.z };
+		gVoiceListenerUp = { lu.x, lu.y, lu.z };
+		gVoiceListenerValid = voiceOn;
+
+		const uint16_t localVehId = gClient->LocalVehicleId();
+		for(auto &kv : gVoiceStreams){
+			auto rIt = gRemoteProxies.find(kv.first);
+			if(rIt != gRemoteProxies.end()){
+				kv.second.headPos = rIt->second.lastSampled.WorldHeadCenter();
+				kv.second.sameVehicle =
+					(localVehId != kInvalidEntityId) &&
+					rIt->second.lastSampled.inVehicle &&
+					(rIt->second.lastSampled.vehicleNetId == localVehId);
+			}
+		}
+
+		VoiceWirePacket vp{};
+		while(gClient->PopVoicePacket(vp)){
+			if(!voiceOn)
+				continue;
+			VoiceSpeakerRuntime &sp = gVoiceStreams[vp.speakerPlayerId];
+			sp.mode = (gSelectedVoice == VoiceChannelMode::TeamRadio || vp.mode == VoiceChannelMode::TeamRadio)
+				? VoiceChannelMode::TeamRadio
+				: VoiceChannelMode::Proximity3D;
+			auto rIt = gRemoteProxies.find(vp.speakerPlayerId);
+			if(rIt != gRemoteProxies.end()){
+				sp.headPos = rIt->second.lastSampled.WorldHeadCenter();
+				sp.sameVehicle =
+					(localVehId != kInvalidEntityId) &&
+					rIt->second.lastSampled.inVehicle &&
+					(rIt->second.lastSampled.vehicleNetId == localVehId);
+			}
+			sp.stream.PushPacket(vp);
+		}
 	}
 }
 
@@ -8591,18 +8919,33 @@ void RequestLeavePassengerSeat()
 	gLocalPassengerAnimId = -1;
 }
 
-void TriggerLanScan()
+void TriggerLanScan(bool forceRestartSweep)
 {
+	platform::setLanMulticastLock(true);
 	if(!gLanScanner.IsRunning())
 		gLanScanner.Start();
-	if(gLanScanner.IsRunning()){
-		gLanScanner.SendQuery(kDefaultDiscoveryPort, "255.255.255.255");
-		gLanScanner.SendQuery(kDefaultDiscoveryPort, "127.0.0.1");
+	if(gLanScanner.IsRunning())
+		gLanScanner.SendBroadcastQueries(kDefaultDiscoveryPort, forceRestartSweep);
+}
+
+void PollBackgroundNetwork()
+{
+	const uint32_t monoMs = MonotonicClockMs();
+	if(gLanScanner.IsRunning())
+		gLanScanner.Poll(monoMs, 10000u);
+	if(gHostCoordinator && gLanResponder.IsRunning()){
+		const LanDiscoveryBeacon beacon = gHostCoordinator->BuildDiscoveryBeacon();
+		gLanResponder.PollAndRespond(beacon);
+		if(gLastLanBeaconBroadcastMs == 0u || monoMs - gLastLanBeaconBroadcastMs >= 1500u){
+			gLastLanBeaconBroadcastMs = monoMs;
+			gLanResponder.BroadcastBeacon(beacon);
+		}
 	}
 }
 
 bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 {
+	QuestPda::ForceCloseAll();
 	Disconnect();
 	gSelectedMode = mode;
 	gSelectedArena = arena;
@@ -8647,7 +8990,9 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	gLastBrokerRegisterMs = 0;
 	FillSecureRandom(gHostBrokerToken.data(), gHostBrokerToken.size(), 0);
 	gPickups.LoadArena(arena);
+	platform::setLanMulticastLock(true);
 	gLanResponder.Start(kDefaultDiscoveryPort);
+	gLastLanBeaconBroadcastMs = 0;
 	if(!gBrokerIp.empty()){
 		if(!gBrokerClient.IsRunning()) gBrokerClient.Start(0);
 		gBrokerClient.SendRegister(gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken);
@@ -8683,6 +9028,7 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 
 bool JoinSession(const std::string &hostIp, uint16_t port)
 {
+	QuestPda::ForceCloseAll();
 	Disconnect();
 	SetDirectConnectTarget(hostIp, port);
 
@@ -8750,9 +9096,20 @@ bool JoinByRoomCode(const std::string &roomCode)
 
 void Disconnect()
 {
+	QuestPda::ForceCloseAll();
+	if(NativeAudioOutput::IsMicCaptureActive())
+		NativeAudioOutput::StopMicCapture();
+	if(gVoiceMixRegistered){
+		QuestAudio::SetVoiceMixCallback(nullptr);
+		gVoiceMixRegistered = false;
+	}
+	gDisconnectCountdownActive = false;
+	gDisconnectCountdownLastSec = 0;
 	WorldSession::ClearDistributedClientHooks();
 	DestroyAllProxies();
 	gLanResponder.Stop();
+	if(!gLanScanner.IsRunning())
+		platform::setLanMulticastLock(false);
 	gPendingBrokerLookupCode.clear();
 	if(gClient){
 		gClient->Disconnect();
@@ -8862,6 +9219,17 @@ bool ExecutePendingWorldTransition()
 		}
 	}
 
+	// 0. Close LovePad / legacy VR overlay cleanly before world transition so a held PDA
+	//    never turns into a floating pinned overlay during ShutDownForRestart().
+	QuestPda::ForceCloseAll();
+	FrontEndMenuManager.m_bMenuActive = false;
+
+	// If transitioning from Singleplayer into Multiplayer, seamlessly auto-save the current
+	// SP state as-is into a hidden temporary file so returning to SP restores it cleanly.
+	if(req.EntersMultiplayer() && gRole == SessionRole::Offline){
+		SaveSinglePlayerTempSnapshot();
+	}
+
 	// 1. Cleanly tear down active ENet session & destroy all MP proxies BEFORE engine restart.
 	Disconnect();
 	CPad::ResetCheats();
@@ -8876,8 +9244,38 @@ bool ExecutePendingWorldTransition()
 	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer)
 		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
 
+	bool restoredTempSpSave = false;
+	const bool hadTempSave = gHasTempSinglePlayerSave;
+	std::string tempPath;
+	bool verified = false;
+	if(req.kind == SessionTransitionKind::ReturnToSinglePlayer && hadTempSave){
+		tempPath = GetTempSinglePlayerSavePath();
+		verified = !tempPath.empty() && VerifyTempSaveFile(tempPath);
+		if(verified){
+			CStreaming::DeleteAllRwObjects();
+			CFileMgr::SetDir("");
+			std::snprintf(LoadFileName, sizeof(LoadFileName), "%s", tempPath.c_str());
+			FrontEndMenuManager.m_bWantToLoad = true;
+			b_FoundRecentSavedGameWantToLoad = true;
+			restoredTempSpSave = true;
+		}
+	}
+
+	gInWorldTransition = true;
 	CGame::ShutDownForRestart();
 	CGame::InitialiseWhenRestarting();
+	gInWorldTransition = false;
+	// CGame::InitialiseWhenRestarting() clears m_bWantToLoad on GenericLoad() failure and
+	// leaves it true on success, so this verifies the temp snapshot actually loaded!
+	const bool tempSpLoadSucceeded = restoredTempSpSave && FrontEndMenuManager.m_bWantToLoad;
+	FrontEndMenuManager.m_bWantToLoad = false;
+	b_FoundRecentSavedGameWantToLoad = false;
+	if(req.kind == SessionTransitionKind::ReturnToSinglePlayer){
+		std::fprintf(stderr, "[NetSession] Temp SP restore: has=%d verified=%d attempted=%d succeeded=%d\n",
+			hadTempSave ? 1 : 0, verified ? 1 : 0,
+			restoredTempSpSave ? 1 : 0, tempSpLoadSucceeded ? 1 : 0);
+		DeleteTempSinglePlayerSave();
+	}
 	DMAudio.ChangeMusicMode(MUSICMODE_GAME);
 	if(req.EntersMultiplayer()){
 		// Run main.scm initialization ticks BEFORE enabling missionless mode so retail GTA III
@@ -8899,6 +9297,12 @@ bool ExecutePendingWorldTransition()
 		// Ensure starting multiplayer cash covers Pay'n'Spray ($1000) and Bomb Shops right away.
 		if(CWorld::Players[0].m_nMoney < 10000)
 			CWorld::Players[0].m_nMoney = 10000;
+	}else if(tempSpLoadSucceeded){
+		TheCamera.m_WideScreenOn = false;
+		TheCamera.Fade(0.0f, FADE_IN);
+		TheCamera.RestoreWithJumpCut();
+		FrontEndMenuManager.m_bMenuActive = false;
+		FrontEndMenuManager.m_bGameNotLoaded = false;
 	}
 
 	// 3. If entering Multiplayer, switch cleanly into MultiplayerClient and start/join session.
@@ -8914,12 +9318,15 @@ bool ExecutePendingWorldTransition()
 		ok = JoinByRoomCode(req.roomCode);
 		break;
 	case SessionTransitionKind::ReturnToSinglePlayer:
-		PushNetPager("RETURNED TO SINGLEPLAYER - WORLD RELOADED");
+		PushNetPager(tempSpLoadSucceeded
+			? "RETURNED TO SINGLEPLAYER - PROGRESS RESTORED"
+			: "RETURNED TO SINGLEPLAYER - WORLD RELOADED");
 		ok = true;
 		break;
 	default:
 		break;
 	}
+	QuestPda::ForceCloseAll();
 	return ok;
 }
 
@@ -8969,9 +9376,32 @@ UiSnapshot GetUiSnapshot()
 
 void Tick()
 {
+	if(!gCleanedStartupTempSave){
+		gCleanedStartupTempSave = true;
+		if(!gHasTempSinglePlayerSave)
+			DeleteTempSinglePlayerSave();
+	}
+
 	const uint32_t nowMs = SessionClockMs();
-	if(gLanScanner.IsRunning())
-		gLanScanner.Poll(nowMs);
+	PollBackgroundNetwork();
+
+	if(gDisconnectCountdownActive){
+		const uint32_t elapsedMs = (nowMs >= gDisconnectCountdownStartMs)
+			? (nowMs - gDisconnectCountdownStartMs)
+			: 0u;
+		if(elapsedMs >= 3000u){
+			gDisconnectCountdownActive = false;
+			gDisconnectCountdownLastSec = 0;
+			RequestDisconnectToSinglePlayerWithReload();
+		}else{
+			const int secLeft = 3 - static_cast<int>(elapsedMs / 1000u);
+			if(secLeft != gDisconnectCountdownLastSec){
+				gDisconnectCountdownLastSec = secLeft;
+				ShowDisconnectCountdownBanner(secLeft);
+			}
+		}
+		return;
+	}
 
 	if(gBrokerClient.IsRunning()){
 		gBrokerClient.Poll(nowMs);
@@ -8994,8 +9424,6 @@ void Tick()
 
 	if(gHostCoordinator){
 		gHostCoordinator->Step(nowMs);
-		if(gLanResponder.IsRunning())
-			gLanResponder.PollAndRespond(gHostCoordinator->BuildDiscoveryBeacon());
 		if(!gBrokerIp.empty() && gBrokerClient.IsRunning() && nowMs - gLastBrokerRegisterMs >= 5000u){
 			gLastBrokerRegisterMs = nowMs;
 			gBrokerClient.SendRegister(gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken);
@@ -9011,6 +9439,24 @@ void Tick()
 		gStatusText = "REJECTED (CODE " + std::to_string(static_cast<int>(gClient->LastRejectReason())) + ")";
 		PushNetPager("NET SESSION REJECTED - CHECK ENGINE/MOD MANIFEST");
 		Disconnect();
+		return;
+	}
+
+	if(gRole == SessionRole::RemoteClient && gClient->WasUnexpectedlyDisconnected()){
+		QuestPda::ForceCloseAll();
+		if(NativeAudioOutput::IsMicCaptureActive())
+			NativeAudioOutput::StopMicCapture();
+		if(gVoiceMixRegistered){
+			QuestAudio::SetVoiceMixCallback(nullptr);
+			gVoiceMixRegistered = false;
+		}
+		gClient->Disconnect();
+		gClient.reset();
+		gStatusText = "DISCONNECTED FROM SERVER";
+		gDisconnectCountdownActive = true;
+		gDisconnectCountdownStartMs = nowMs;
+		gDisconnectCountdownLastSec = 3;
+		ShowDisconnectCountdownBanner(3);
 		return;
 	}
 
@@ -9620,9 +10066,13 @@ void Tick()
 
 void Shutdown()
 {
+	if(gInWorldTransition)
+		return;
 	Disconnect();
 	gLanScanner.Stop();
 	gBrokerClient.Stop();
+	platform::setLanMulticastLock(false);
+	DeleteTempSinglePlayerSave();
 }
 
 void OnLocalWeaponFired(int hand, int weaponType,

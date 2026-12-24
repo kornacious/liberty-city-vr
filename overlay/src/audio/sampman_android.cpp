@@ -255,6 +255,7 @@ static std::atomic<float> gPendingSubBassHaptic{0.0f};
 static std::atomic<float> gPendingSubBassL{0.0f};
 static std::atomic<float> gPendingSubBassR{0.0f};
 static std::atomic<float> gPendingSubBassFreqHz{85.0f};
+static std::atomic<QuestAudio::VoiceMixCallback> gVoiceMixCallback{nullptr};
 
 static std::atomic<bool> gMonoMode{false};
 static std::atomic<bool> gDialogueActive{false};
@@ -854,6 +855,10 @@ mixBlock(int32_t *mix, int32_t numFrames)
 			mix[frame * 2 + 1] += int32_t(wetR);
 		}
 	}
+
+	// 8. Mix multiplayer 3D HRTF / Team-Radio voice chat streams into master bus.
+	if(auto vcb = gVoiceMixCallback.load(std::memory_order_acquire))
+		vcb(mix, numFrames);
 }
 
 static int32_t
@@ -1197,6 +1202,12 @@ QuestAudio::SetRoomReverbProbe(const float distances[5])
 		gReverbProbe[i].store(med, std::memory_order_relaxed);
 	}
 	gReverbProbeVersion.fetch_add(1, std::memory_order_release);
+}
+
+void
+QuestAudio::SetVoiceMixCallback(VoiceMixCallback callback)
+{
+	gVoiceMixCallback.store(callback, std::memory_order_release);
 }
 
 float

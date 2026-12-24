@@ -1,8 +1,13 @@
 #pragma once
 
+#include <cstdint>
+
 class CVector;
 
 namespace QuestAudio {
+// Optional real-time stereo 48 kHz voice chat mixer callback (mixed before master limiter).
+using VoiceMixCallback = void (*)(int32_t *stereoMix48k, int32_t numFrames);
+void SetVoiceMixCallback(VoiceMixCallback callback);
 // Game-thread listener snapshot, refreshed before servicing audio, without
 // replacing the game camera used by simulation and visibility.
 void UpdateListener();

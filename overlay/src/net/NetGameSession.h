@@ -117,7 +117,9 @@ bool SendTacticalPingAt(float x, float y, float z, uint8_t pingKind = 0);
 bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool grabbedRear = false);
 void RequestLeavePassengerSeat();
 
-void TriggerLanScan();
+void TriggerLanScan(bool forceRestartSweep = true);
+// Lightweight background LAN discovery + listen-host beacon poll (safe to call even when paused / in LovePad).
+void PollBackgroundNetwork();
 UiSnapshot GetUiSnapshot();
 
 struct InspectorLabelTarget {
