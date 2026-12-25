@@ -870,6 +870,11 @@ uint32_t gLocalSpawnProtectedUntilMs = 0;
 bool gLocalSpawnShieldApplied = false;
 float gLocalSpawnShieldFloorHp = 100.0f;
 uint8_t gLastShieldHudSec = 0;
+uint32_t gRaceFlippedSinceMs = 0;
+uint32_t gLastRaceManualResetMs = 0;
+uint32_t gLastHudStripRefreshMs = 0;
+uint16_t gLastRatWarnThreshold = 0;
+uint32_t gLastCarrierNoDriveBannerMs = 0;
 bool gArenaPickupsLoadedForSession = false;
 bool gStarterLoadoutApplied = false;
 std::chrono::steady_clock::time_point gSessionStart;
@@ -1563,6 +1568,11 @@ void DestroyAllProxies()
 	gLastActiveMatchRemSec = 0xFFFFu;
 	gLocalSpawnProtectedUntilMs = 0;
 	gLastShieldHudSec = 0;
+	gRaceFlippedSinceMs = 0;
+	gLastRaceManualResetMs = 0;
+	gLastHudStripRefreshMs = 0;
+	gLastRatWarnThreshold = 0;
+	gLastCarrierNoDriveBannerMs = 0;
 	if(gLocalSpawnShieldApplied){
 		if(CPlayerPed *lp = FindPlayerPed(); lp != nil && lp->m_bCanBeDamaged){
 			lp->bBulletProof = false;
@@ -3435,23 +3445,36 @@ void SpawnLocalPlayerForMode(GameModeId mode, ArenaMapId arena, uint8_t localPid
 	gPendingCrewPassengerSeat = 7;
 	gPendingCrewPassengerUntilMs = 0;
 	gRaceWreckRespawnAtMs = 0;
+	gRaceFlippedSinceMs = 0;
 
 	const bool inStagingWait = gClient &&
 		(gClient->CurrentMatchState().phase == MatchPhase::WaitingForTeams);
 
 	if(mode == GameModeId::GtaRace && gClient){
 		const auto &os = gClient->CurrentObjectiveState();
+		// Compact active-racer grid slot (0..N-1) so players with sparse IDs (e.g. P0 & P4) line up
+		// side-by-side on Row 0 instead of leaving empty grid rows between them!
+		std::vector<uint8_t> activeRacers;
+		for(const auto &row : gClient->LastScoreboard())
+			activeRacers.push_back(row.playerId);
+		if(std::find(activeRacers.begin(), activeRacers.end(), localPid) == activeRacers.end())
+			activeRacers.push_back(localPid);
+		std::sort(activeRacers.begin(), activeRacers.end());
+		uint8_t gridSlot = 0u;
+		for(size_t i = 0; i < activeRacers.size(); ++i){
+			if(activeRacers[i] == localPid){ gridSlot = static_cast<uint8_t>(i); break; }
+		}
 		Vec3 gridPos{};
 		float gridHeading = 0.0f;
-		ComputeRaceGridStart(os, localPid, gridPos, gridHeading);
+		ComputeRaceGridStart(os, gridSlot, gridPos, gridHeading);
 		// Snap the race grid directly to asphalt PATH_CAR road lanes (never parks or sidewalks).
 		const Vec3 cp0Road = SnapVehicleToRoadLane(os.checkpoints[0]);
 		const float fwdX = -std::sin(gridHeading);
 		const float fwdY = std::cos(gridHeading);
 		const float rightX = fwdY;
 		const float rightY = -fwdX;
-		const int row = static_cast<int>(localPid / 2u);
-		const float lane = (localPid % 2u == 0u) ? -2.1f : 2.1f;
+		const int row = static_cast<int>(gridSlot / 2u);
+		const float lane = (gridSlot % 2u == 0u) ? -2.1f : 2.1f;
 		const float backDist = 10.0f + static_cast<float>(row) * 7.2f;
 		Vec3 roadSlot{
 			cp0Road.x - fwdX * backDist + rightX * lane,
@@ -9259,7 +9282,27 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					: "BLUE TEAM: STEAL THE RED FLAG & RETURN HOME!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy7_Domination){
 				ShowModeHudBanner("DOMINATION: CAPTURE ZONES A-E! HOLD ALL 5 FOR 30s TO WIN!", 3800u, SOUND_PART_MISSION_COMPLETE);
-			}else if(os.mode == GameModeId::FenTy4_StashTheCash){
+			}else if(os.mode == GameModeId::FenTy6_RatRace){
+			// Live hunter warnings at 45s / 50s / 55s hold milestones so players know the carrier is close to winning!
+			if(os.ratCarrierPlayerId < 32u && !os.roundEnded){
+				const uint16_t held = os.ratHoldScores[os.ratCarrierPlayerId];
+				uint16_t thresh = 0u;
+				if(held >= 55u) thresh = 55u;
+				else if(held >= 50u) thresh = 50u;
+				else if(held >= 45u) thresh = 45u;
+				if(thresh > gLastRatWarnThreshold){
+					gLastRatWarnThreshold = thresh;
+					char wmsg[96];
+					if(os.ratCarrierPlayerId == localPid)
+						std::snprintf(wmsg, sizeof(wmsg), "HOLD ON! %us / %us - ALMOST THERE!", unsigned(held), unsigned(os.ratTargetScore));
+					else
+						std::snprintf(wmsg, sizeof(wmsg), "STOP P%u! RAT HELD %us / %us!", unsigned(os.ratCarrierPlayerId), unsigned(held), unsigned(os.ratTargetScore));
+					ShowModeHudBanner(wmsg, 2400u, SOUND_CLOCK_TICK);
+				}
+			}else if(os.ratCarrierPlayerId == kInvalidPlayerId){
+				gLastRatWarnThreshold = 0u;
+			}
+		}else if(os.mode == GameModeId::FenTy4_StashTheCash){
 				ShowModeHudBanner("STASH THE CASH: GRAB BRIEFCASES & BANK AT YELLOW STASH!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy6_RatRace){
 				ShowModeHudBanner("RAT RACE: HOLD THE GOLDEN BULLION FOR 60 SECONDS!", 3500u, SOUND_PART_MISSION_COMPLETE);
@@ -9299,10 +9342,16 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			// Clear persistent flag-taken HUD indicator in BOTH Classic HUD & Immersive VR HUD!
 			const uint8_t myTeam = static_cast<uint8_t>(localTeam % 2u);
 			const uint8_t enemyTeam = static_cast<uint8_t>(1u - myTeam);
+			const bool bothFlagsTaken =
+				(os.flagStatus[0] == CtfFlagStatus::Carried && os.flagStatus[1] == CtfFlagStatus::Carried);
 			if(os.flagStatus[enemyTeam] == CtfFlagStatus::Carried && os.carrierPlayerId[enemyTeam] == localPid){
-				ShowPersistentModeHudTip(myTeam == 0u
-					? "YOU HAVE THE BLUE FLAG! RETURN TO RED BASE!"
-					: "YOU HAVE THE RED FLAG! RETURN TO BLUE BASE!", nowMs, 550u);
+				if(bothFlagsTaken){
+					ShowPersistentModeHudTip("BOTH FLAGS TAKEN! KILL ENEMY CARRIER TO SCORE!", nowMs, 550u);
+				}else{
+					ShowPersistentModeHudTip(myTeam == 0u
+						? "YOU HAVE THE BLUE FLAG! RETURN TO RED BASE!"
+						: "YOU HAVE THE RED FLAG! RETURN TO BLUE BASE!", nowMs, 550u);
+				}
 			}else if(os.flagStatus[myTeam] == CtfFlagStatus::Carried){
 				char hmsg[112];
 				std::snprintf(hmsg, sizeof(hmsg), "ALERT: %s FLAG TAKEN BY P%u! STOP THEM!",
@@ -9377,6 +9426,26 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			}
 			gPrevDomLockdownTeam = os.domLockdownTeam;
 			gPrevDomLockdownSec = os.domLockdownRemainingSec;
+		}else if(os.mode == GameModeId::FenTy6_RatRace){
+			// Live hunter warnings at 45s / 50s / 55s hold milestones so players know the carrier is close to winning!
+			if(os.ratCarrierPlayerId < 32u && !os.roundEnded){
+				const uint16_t held = os.ratHoldScores[os.ratCarrierPlayerId];
+				uint16_t thresh = 0u;
+				if(held >= 55u) thresh = 55u;
+				else if(held >= 50u) thresh = 50u;
+				else if(held >= 45u) thresh = 45u;
+				if(thresh > gLastRatWarnThreshold){
+					gLastRatWarnThreshold = thresh;
+					char wmsg[96];
+					if(os.ratCarrierPlayerId == localPid)
+						std::snprintf(wmsg, sizeof(wmsg), "HOLD ON! %us / %us - ALMOST THERE!", unsigned(held), unsigned(os.ratTargetScore));
+					else
+						std::snprintf(wmsg, sizeof(wmsg), "STOP P%u! RAT HELD %us / %us!", unsigned(os.ratCarrierPlayerId), unsigned(held), unsigned(os.ratTargetScore));
+					ShowModeHudBanner(wmsg, 2400u, SOUND_CLOCK_TICK);
+				}
+			}else if(os.ratCarrierPlayerId == kInvalidPlayerId){
+				gLastRatWarnThreshold = 0u;
+			}
 		}else if(os.mode == GameModeId::FenTy4_StashTheCash){
 			if(gHasPrevStashZonePos){
 				const float sdx = os.stashZonePos.x - gPrevStashZonePos.x;
@@ -9403,6 +9472,7 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 				}
 				if(gRaceWreckRespawnAtMs != 0u && nowMs >= gRaceWreckRespawnAtMs){
 					gRaceWreckRespawnAtMs = 0u;
+					gRaceFlippedSinceMs = 0u;
 					// Cancel hospital sequence and immediately reset at last passed road checkpoint.
 					CWorld::Players[CWorld::PlayerInFocus].m_WBState = WBSTATE_PLAYING;
 					localPed->m_fHealth = 100.0f;
@@ -9410,6 +9480,26 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					localPed->bFadeOut = false;
 					gClient->SendPlayerHealthSync(100u, static_cast<uint8_t>(std::clamp(localPed->m_fArmour, 0.0f, 100.0f)), true, false);
 					ResetLocalRaceVehicle();
+				}else if(gRaceWreckRespawnAtMs == 0u && localPed->bInVehicle && localPed->m_pMyVehicle != nil){
+					// P1-6: Auto upside-down / flipped car recovery after 3 seconds!
+					CVehicle *rv = localPed->m_pMyVehicle;
+					const float upZ = rv->GetUp().z;
+					const float spdMps = rv->m_vecMoveSpeed.Magnitude() * 50.0f;
+					if(upZ < 0.15f && spdMps < 3.0f){
+						if(gRaceFlippedSinceMs == 0u){
+							gRaceFlippedSinceMs = nowMs;
+							ShowModeHudBanner("CAR FLIPPED! AUTO-RECOVERY IN 3s (OR PRESS R)...", 2200u, SOUND_CLOCK_TICK);
+						}else if(nowMs - gRaceFlippedSinceMs >= 3000u){
+							gRaceFlippedSinceMs = 0u;
+							gLastRaceManualResetMs = 0u;
+							ResetLocalRaceVehicle();
+							ShowModeHudBanner("CAR FLIPPED - AUTO RECOVERED!", 2000u, SOUND_PART_MISSION_COMPLETE);
+						}
+					}else{
+						gRaceFlippedSinceMs = 0u;
+					}
+				}else{
+					gRaceFlippedSinceMs = 0u;
 				}
 			}
 			for(const auto &rp : os.raceProgress){
@@ -9674,6 +9764,36 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			break;
 		}
 
+		// P1-7: Enforce CTF flag & Rat Race bullion on-foot / passenger-only rule locally (no driving!).
+		if(localPed != nil && !localPed->DyingOrDead() && !os.roundEnded){
+			const bool carryingRestricted =
+				(os.mode == GameModeId::FenTy5_CaptureTheFlag &&
+				 ((os.flagStatus[0] == CtfFlagStatus::Carried && os.carrierPlayerId[0] == localPid) ||
+				  (os.flagStatus[1] == CtfFlagStatus::Carried && os.carrierPlayerId[1] == localPid))) ||
+				(os.mode == GameModeId::FenTy6_RatRace && os.ratCarrierPlayerId == localPid);
+			if(carryingRestricted){
+				const bool seatedAsDriver = localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+					localPed->m_pMyVehicle->pDriver == localPed;
+				const bool enteringDriverSeat = !localPed->bInVehicle &&
+					(localPed->m_nPedState == PED_ENTER_CAR || localPed->m_nPedState == PED_CARJACK);
+				if(seatedAsDriver){
+					DetachLocalPlayerFromVehicle(localPed);
+					if(nowMs - gLastCarrierNoDriveBannerMs >= 1500u){
+						gLastCarrierNoDriveBannerMs = nowMs;
+						ShowModeHudBanner("NO DRIVING WHILE CARRYING! RUN OR RIDE AS PASSENGER!", 2400u, SOUND_FRONTEND_FAIL);
+					}
+				}else if(enteringDriverSeat){
+					localPed->ClearObjective();
+					localPed->SetPedState(PED_IDLE);
+					localPed->SetMoveState(PEDMOVE_STILL);
+					if(nowMs - gLastCarrierNoDriveBannerMs >= 1500u){
+						gLastCarrierNoDriveBannerMs = nowMs;
+						ShowModeHudBanner("CANNOT DRIVE WHILE CARRYING! USE PASSENGER SEAT OR RUN!", 2400u, SOUND_FRONTEND_FAIL);
+					}
+				}
+			}
+		}
+
 		// Periodic refresh of secondary radar blips (Domination A-E zones, both CTF flags, Stash cash drops).
 		if(gLastMultiBlipRefreshMs == 0u || nowMs - gLastMultiBlipRefreshMs >= 1000u){
 			gLastMultiBlipRefreshMs = nowMs;
@@ -9695,7 +9815,32 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 				gExtraObjectiveBlips.push_back(CRadar::SetCoordBlip(
 					BLIP_COORD, CVector(os.flagPos[1].x, os.flagPos[1].y, os.flagPos[1].z),
 					5, BLIP_DISPLAY_BLIP_ONLY));
-			}else if(os.mode == GameModeId::FenTy4_StashTheCash){
+				// Permanent green home-base return pad blip so carriers always see their exact drop-off base!
+				const uint8_t myTeam = static_cast<uint8_t>(localTeam % 2u);
+				gExtraObjectiveBlips.push_back(CRadar::SetCoordBlip(
+					BLIP_COORD, CVector(os.basePos[myTeam].x, os.basePos[myTeam].y, os.basePos[myTeam].z),
+					1, BLIP_DISPLAY_BLIP_ONLY));
+			}else if(os.mode == GameModeId::FenTy6_RatRace){
+			// Live hunter warnings at 45s / 50s / 55s hold milestones so players know the carrier is close to winning!
+			if(os.ratCarrierPlayerId < 32u && !os.roundEnded){
+				const uint16_t held = os.ratHoldScores[os.ratCarrierPlayerId];
+				uint16_t thresh = 0u;
+				if(held >= 55u) thresh = 55u;
+				else if(held >= 50u) thresh = 50u;
+				else if(held >= 45u) thresh = 45u;
+				if(thresh > gLastRatWarnThreshold){
+					gLastRatWarnThreshold = thresh;
+					char wmsg[96];
+					if(os.ratCarrierPlayerId == localPid)
+						std::snprintf(wmsg, sizeof(wmsg), "HOLD ON! %us / %us - ALMOST THERE!", unsigned(held), unsigned(os.ratTargetScore));
+					else
+						std::snprintf(wmsg, sizeof(wmsg), "STOP P%u! RAT HELD %us / %us!", unsigned(os.ratCarrierPlayerId), unsigned(held), unsigned(os.ratTargetScore));
+					ShowModeHudBanner(wmsg, 2400u, SOUND_CLOCK_TICK);
+				}
+			}else if(os.ratCarrierPlayerId == kInvalidPlayerId){
+				gLastRatWarnThreshold = 0u;
+			}
+		}else if(os.mode == GameModeId::FenTy4_StashTheCash){
 				for(int i = 0; i < 4; ++i){
 					if((os.activeCashMask & (1u << i)) != 0){
 						gExtraObjectiveBlips.push_back(CRadar::SetCoordBlip(
@@ -9810,6 +9955,27 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					}
 				}
 			}
+		}
+	}
+	// P1-5: Always-visible lightweight Classic + Immersive HUD strip for all non-FreeRoam modes
+	// (uses stock GTA III help box when no urgent shield/flag/lockdown tip was pushed in the last 1.1 s).
+	if((IsPvpCombatMode(m.mode) || m.mode == GameModeId::WaveSurvival) &&
+	   (nowMs - gLastHudStripRefreshMs >= 1200u) &&
+	   (gLastPersistentHudHintMs == 0u || nowMs - gLastPersistentHudHintMs >= 1100u)){
+		const std::string summary = GetMatchSummary();
+		if(!summary.empty()){
+			gLastHudStripRefreshMs = nowMs;
+			char stripBuf[144];
+			const auto &ms = gClient->CurrentMatchState();
+			if(IsObjectiveGameMode(m.mode) && ms.phase == MatchPhase::Active && ms.remainingSec > 0u){
+				std::snprintf(stripBuf, sizeof(stripBuf), "%s  |  %u:%02u",
+					summary.c_str(), unsigned(ms.remainingSec / 60u), unsigned(ms.remainingSec % 60u));
+			}else{
+				std::snprintf(stripBuf, sizeof(stripBuf), "%s", summary.c_str());
+			}
+			wchar wstrip[160]{};
+			AsciiToUnicode(stripBuf, wstrip);
+			CHud::SetHelpMessage(wstrip, true);
 		}
 	}
 }
@@ -10761,9 +10927,14 @@ bool ResetLocalRaceVehicle()
 	const auto &m = gClient->ServerManifest();
 	if(m.mode != GameModeId::GtaRace)
 		return false;
+	const uint32_t nowMs = SessionClockMs();
+	if(gLastRaceManualResetMs != 0u && nowMs - gLastRaceManualResetMs < 2500u)
+		return false;
 	CPlayerPed *localPed = FindPlayerPed();
 	if(localPed == nil || localPed->DyingOrDead())
 		return false;
+	gLastRaceManualResetMs = nowMs;
+	gRaceFlippedSinceMs = 0u;
 	const auto &os = gClient->CurrentObjectiveState();
 	Vec3 resetPos{};
 	float heading = localPed->m_fRotationCur;

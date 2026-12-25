@@ -371,6 +371,7 @@ struct FlatClientState {
 	bool prevKeyF = false;
 	bool prevKeyP = false;
 	bool prevKeyN = false;
+	bool prevKeyR = false;
 	bool prevFKeys[7]{};
 	bool prevNumKeys[10]{};
 	bool starterWeaponsGiven = false;
@@ -581,6 +582,7 @@ struct FlatClientState {
 		if(edgeKey('C', prevKeyC)) crouchToggled = !crouchToggled;
 		if(edgeKey('P', prevKeyP)) NetGameSession::SendTacticalPingAtAimOrPos();
 		if(edgeKey('N', prevKeyN)) noclipFlyMode = !noclipFlyMode;
+		if(edgeKey('R', prevKeyR)) NetGameSession::ResetLocalRaceVehicle();
 
 		if(!noclipFlyMode && prevNoclipFlyMode){
 			RestoreNoclipPhysics(player);
@@ -902,6 +904,23 @@ struct FlatClientState {
 					IM_COL32(42, 24, 12, 220), 4.0f);
 				ovl->AddText(ImVec2(cx - ts.x * 0.5f, 12.0f), IM_COL32(255, 210, 110, 255), banner);
 			}
+			// P1-5: Always-visible lightweight top-center mode HUD strip (visible even when F1 panel is hidden!).
+			if(snap.connected && !snap.matchSummary.empty() && !lcvr::net::IsFreeRoamMode(snap.selectedMode)){
+				char hudStrip[160];
+				if(snap.selectedMode == lcvr::net::GameModeId::GtaRace)
+					std::snprintf(hudStrip, sizeof(hudStrip), "%s | %s  [R: Reset Car]",
+						lcvr::net::GameModeDisplayName(snap.selectedMode), snap.matchSummary.c_str());
+				else
+					std::snprintf(hudStrip, sizeof(hudStrip), "%s | %s",
+						lcvr::net::GameModeDisplayName(snap.selectedMode), snap.matchSummary.c_str());
+				const ImVec2 ts = ImGui::CalcTextSize(hudStrip);
+				const float cx = io.DisplaySize.x * 0.5f;
+				const float yTop = (spectatorMode || noclipFlyMode) ? 36.0f : 8.0f;
+				ovl->AddRectFilled(ImVec2(cx - ts.x * 0.5f - 10.0f, yTop),
+					ImVec2(cx + ts.x * 0.5f + 10.0f, yTop + 22.0f),
+					IM_COL32(14, 18, 28, 210), 4.0f);
+				ovl->AddText(ImVec2(cx - ts.x * 0.5f, yTop + 4.0f), IM_COL32(255, 220, 100, 255), hudStrip);
+			}
 			// Crisp center aim crosshair when aiming or captured.
 			const auto &in = Desktop::Input();
 			const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
@@ -957,6 +976,11 @@ struct FlatClientState {
 				if(ImGui::Button("Disconnect & Reload SP")){
 					starterWeaponsGiven = false;
 					NetGameSession::RequestDisconnectToSinglePlayerWithReload();
+				}
+				if(snap.selectedMode == lcvr::net::GameModeId::GtaRace){
+					ImGui::SameLine();
+					if(ImGui::Button("Reset Race Car (R)"))
+						NetGameSession::ResetLocalRaceVehicle();
 				}
 			}
 
@@ -1036,7 +1060,7 @@ struct FlatClientState {
 				ImGui::Text("Pos: (%.1f, %.1f, %.1f) | HP: %.0f | Stars: %d | Seat: %u",
 					p.x, p.y, p.z, player->m_fHealth, stars, unsigned(snap.localVehicleSeat));
 			}
-			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, V 3rd/1st cam, F1 panel, F2 spectator, F5-F11 stars (0-6).");
+			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, R reset race car, V 3rd/1st cam, F1 panel, F2 spectator, F5-F11 stars (0-6).");
 
 			if(!snap.scoreboard.empty()){
 				ImGui::Separator();

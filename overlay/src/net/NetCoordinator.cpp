@@ -428,7 +428,7 @@ void NetCoordinator::Step(uint32_t nowMs)
 				if(!p.hasSnapshot && objectivesActive)
 					continue;
 				objInputs.push_back({
-					p.playerId, p.teamId, p.latestSnap.rootPos, p.alive, p.latestSnap.inVehicle
+					p.playerId, p.teamId, p.latestSnap.rootPos, p.alive, p.latestSnap.inVehicle, p.latestSnap.vehicleSeat
 				});
 			}
 		}
@@ -1214,6 +1214,21 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				break;
 			}
 			requestedSeat = 1u;
+		}
+
+		// P1-7: CTF flag & Rat Race bullion carriers are restricted to on-foot or passenger seat (no driving!).
+		if(requestedSeat == 0u &&
+		   objectiveController_.IsPlayerCarryingRestrictedObjective(peer.playerId)){
+			ByteWriter res(16);
+			res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+			res.WriteU16(vehicleId);
+			res.WriteU8(peer.playerId);
+			res.WriteU8(0u);
+			res.WriteU8(7u);
+			res.WriteU8(kInvalidPlayerId);
+			res.WriteU16(0u);
+			BroadcastEncrypted(Channel::Control, res.Buffer());
+			break;
 		}
 
 		const uint8_t currentOccupant = ownership_.FindSeatOccupant(vehicleId, requestedSeat);
@@ -3871,6 +3886,7 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 		target.armour = 0;
 		target.alive = true;
 		target.spawnProtectedUntilMs = nowMs + 7000u;
+		BroadcastPlayerShieldState(target, nowMs);
 		target.latestSnap.rootPos = out.respawnPos;
 		playerGrid_.Upsert(target.playerId, out.respawnPos);
 	}else{
@@ -4006,6 +4022,7 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 					target.health = 100;
 					target.alive = true;
 					target.spawnProtectedUntilMs = nowMs + 7000u;
+					BroadcastPlayerShieldState(target, nowMs);
 					target.latestSnap.rootPos = res.respawnPos;
 					playerGrid_.Upsert(target.playerId, res.respawnPos);
 					scoreboardDirty = true;

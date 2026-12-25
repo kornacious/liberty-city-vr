@@ -21,6 +21,7 @@ struct ObjectivePlayerInput {
 	Vec3 position{};
 	bool alive = true;
 	bool inVehicle = false;
+	uint8_t vehicleSeat = 7u; // 0 = driver, 1..3 = passenger, 7 = on-foot
 };
 
 struct ObjectiveScoreAward {
@@ -1559,6 +1560,20 @@ public:
 		}
 	}
 
+	bool IsPlayerCarryingRestrictedObjective(uint8_t playerId) const
+	{
+		if(playerId == kInvalidPlayerId)
+			return false;
+		if(state_.mode == GameModeId::FenTy5_CaptureTheFlag){
+			return (state_.flagStatus[0] == CtfFlagStatus::Carried && state_.carrierPlayerId[0] == playerId) ||
+			       (state_.flagStatus[1] == CtfFlagStatus::Carried && state_.carrierPlayerId[1] == playerId);
+		}
+		if(state_.mode == GameModeId::FenTy6_RatRace){
+			return state_.ratCarrierPlayerId == playerId;
+		}
+		return false;
+	}
+
 private:
 	static float Dist2DSq(const Vec3 &a, const Vec3 &b)
 	{
@@ -1644,30 +1659,41 @@ private:
 			if(!p.alive || p.playerId == kInvalidPlayerId) continue;
 			const uint8_t myTeam = static_cast<uint8_t>(p.teamId % 2u);
 			const uint8_t enemyTeam = static_cast<uint8_t>(1u - myTeam);
+			// Flag carriers are restricted to on-foot or passenger seat (no driving while carrying!).
+			const bool isDriving = p.inVehicle && (p.vehicleSeat == 0u);
 
-			// Update carried flag position & check capture at home base.
+			// Update carried flag position & check capture at home base (or force-drop if driving).
 			if(state_.flagStatus[enemyTeam] == CtfFlagStatus::Carried &&
 			   state_.carrierPlayerId[enemyTeam] == p.playerId){
-				state_.flagPos[enemyTeam] = p.position;
-				if(state_.flagStatus[myTeam] == CtfFlagStatus::AtBase &&
-				   Dist2DSq(p.position, state_.basePos[myTeam]) <= 3.5f * 3.5f){
-					state_.teamCaptures[myTeam] += 1;
-					state_.flagStatus[enemyTeam] = CtfFlagStatus::AtBase;
-					state_.flagPos[enemyTeam] = state_.basePos[enemyTeam];
+				if(isDriving){
+					state_.flagStatus[enemyTeam] = CtfFlagStatus::Dropped;
+					state_.flagPos[enemyTeam] = p.position;
 					state_.carrierPlayerId[enemyTeam] = kInvalidPlayerId;
-					awardsOut.push_back({ p.playerId, myTeam, 250u });
+					flagDroppedAtMs_[enemyTeam] = nowMs;
 					changed = true;
-					if(state_.teamCaptures[myTeam] >= state_.captureLimit){
-						state_.roundEnded = true;
-						state_.winnerIdOrTeam = myTeam;
-						roundEndedAtMs_ = nowMs;
-						return true;
+				}else{
+					state_.flagPos[enemyTeam] = p.position;
+					if(state_.flagStatus[myTeam] == CtfFlagStatus::AtBase &&
+					   Dist2DSq(p.position, state_.basePos[myTeam]) <= 3.5f * 3.5f){
+						state_.teamCaptures[myTeam] += 1;
+						state_.flagStatus[enemyTeam] = CtfFlagStatus::AtBase;
+						state_.flagPos[enemyTeam] = state_.basePos[enemyTeam];
+						state_.carrierPlayerId[enemyTeam] = kInvalidPlayerId;
+						awardsOut.push_back({ p.playerId, myTeam, 250u });
+						changed = true;
+						if(state_.teamCaptures[myTeam] >= state_.captureLimit){
+							state_.roundEnded = true;
+							state_.winnerIdOrTeam = myTeam;
+							roundEndedAtMs_ = nowMs;
+							return true;
+						}
 					}
 				}
 			}
 
-			// Grab enemy flag if AtBase or Dropped.
-			if(state_.flagStatus[enemyTeam] != CtfFlagStatus::Carried &&
+			// Grab enemy flag if AtBase or Dropped (on-foot or passenger only — never from driver seat!).
+			if(!isDriving &&
+			   state_.flagStatus[enemyTeam] != CtfFlagStatus::Carried &&
 			   Dist2DSq(p.position, state_.flagPos[enemyTeam]) <= 2.5f * 2.5f){
 				state_.flagStatus[enemyTeam] = CtfFlagStatus::Carried;
 				state_.carrierPlayerId[enemyTeam] = p.playerId;
@@ -1715,6 +1741,8 @@ private:
 		if(state_.ratCarrierPlayerId == kInvalidPlayerId){
 			for(const auto &p : players){
 				if(!p.alive || p.playerId >= 32u) continue;
+				// Rat bullion carrier must be on-foot or passenger (no driving while holding!).
+				if(p.inVehicle && p.vehicleSeat == 0u) continue;
 				if(Dist2DSq(p.position, state_.ratPos) <= 2.5f * 2.5f){
 					state_.ratCarrierPlayerId = p.playerId;
 					state_.ratPos = p.position;
@@ -1734,7 +1762,10 @@ private:
 				break;
 			}
 		}
-		if(!carrier){
+		if(!carrier || (carrier->inVehicle && carrier->vehicleSeat == 0u)){
+			if(carrier)
+				state_.ratPos = carrier->position;
+			state_.primaryObjectivePos = state_.ratPos;
 			state_.ratCarrierPlayerId = kInvalidPlayerId;
 			return true;
 		}
@@ -1936,6 +1967,9 @@ private:
 				changed = true;
 			}
 			const uint8_t cp = prog->nextCheckpoint % state_.checkpointCount;
+			// Require being inside a vehicle to register GTA Race checkpoints (no sprinting across on foot!).
+			if(!p.inVehicle)
+				continue;
 			// 16 m road-width capture radius matches the 10 m cyan gate cylinder across multi-lane streets.
 			if(Dist2DSq(p.position, state_.checkpoints[cp]) <= 16.0f * 16.0f){
 				uint32_t pts = 50u;

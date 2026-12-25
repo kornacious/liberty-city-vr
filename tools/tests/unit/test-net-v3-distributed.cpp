@@ -1756,6 +1756,180 @@ void TestV37gP1PolishAndReplication()
 	std::printf("  [PASS] V3-7g P1-1 Domination 1800pt/2x-speed/contested, P1-2 pickupId sync, P1-3 Wave kill/score credit, P1-4 replicated 7s spawn shield\n");
 }
 
+void TestV37hP1RaceAndCarrierVehicleRules()
+{
+	// 1. P1-6: GTA Race requires being inside a vehicle to register checkpoints (walking across on foot is ignored).
+	{
+		ObjectiveModeController race;
+		race.Reset(GameModeId::GtaRace, ArenaMapId::Portland, 1u, 1u, false, 999u);
+		const Vec3 cp1 = race.State().checkpoints[1];
+		std::vector<ObjectiveScoreAward> awards;
+
+		// Player 0 walks onto CP 1 ON FOOT (inVehicle == false) -> must NOT advance checkpoint!
+		race.Step(1000u, { { 0u, 0u, cp1, true, false, 7u } }, awards);
+		assert(race.State().raceProgress.size() == 1u);
+		assert(race.State().raceProgress[0].nextCheckpoint == 1u);
+		assert(awards.empty());
+
+		// Player 0 drives through CP 1 IN VEHICLE (inVehicle == true) -> advances to CP 2!
+		assert(race.Step(1200u, { { 0u, 0u, cp1, true, true, 0u } }, awards));
+		assert(race.State().raceProgress[0].nextCheckpoint == 2u);
+		assert(!awards.empty());
+	}
+
+	// 2. P1-7: CTF & Rat Race carriers restricted to on-foot or passenger seat (drivers cannot pick up; driving forces drop;
+	//    passenger seat IS permitted so a teammate can drive the carrier!).
+	{
+		ObjectiveModeController ctf;
+		ctf.Reset(GameModeId::FenTy5_CaptureTheFlag, ArenaMapId::BellevillePark, 1u, 1u, false, 1111u);
+		const Vec3 blueFlag = ctf.State().flagPos[1];
+		std::vector<ObjectiveScoreAward> awards;
+
+		// Red player in DRIVER seat (inVehicle=true, seat=0) cannot scoop Blue Flag!
+		ctf.Step(1000u, { { 0u, 0u, blueFlag, true, true, 0u } }, awards);
+		assert(ctf.State().flagStatus[1] == CtfFlagStatus::AtBase);
+
+		// Red player in PASSENGER seat (inVehicle=true, seat=1) CAN grab and carry Blue Flag!
+		assert(ctf.Step(1200u, { { 0u, 0u, blueFlag, true, true, 1u } }, awards));
+		assert(ctf.State().flagStatus[1] == CtfFlagStatus::Carried && ctf.State().carrierPlayerId[1] == 0u);
+		assert(ctf.IsPlayerCarryingRestrictedObjective(0u));
+
+		// If carrier switches to DRIVER seat (seat=0), flag immediately drops!
+		assert(ctf.Step(1400u, { { 0u, 0u, { blueFlag.x + 10.0f, blueFlag.y, blueFlag.z }, true, true, 0u } }, awards));
+		assert(ctf.State().flagStatus[1] == CtfFlagStatus::Dropped);
+		assert(!ctf.IsPlayerCarryingRestrictedObjective(0u));
+
+		// Rat Race: driver cannot pick up; passenger can hold; switching to driver drops bullion!
+		ObjectiveModeController rat;
+		rat.Reset(GameModeId::FenTy6_RatRace, ArenaMapId::Chinatown, 1u, 1u, false, 2222u);
+		const Vec3 ratPos = rat.State().ratPos;
+		rat.Step(1000u, { { 0u, 0u, ratPos, true, true, 0u } }, awards);
+		assert(rat.State().ratCarrierPlayerId == kInvalidPlayerId);
+		assert(rat.Step(1200u, { { 0u, 0u, ratPos, true, true, 2u } }, awards));
+		assert(rat.State().ratCarrierPlayerId == 0u && rat.IsPlayerCarryingRestrictedObjective(0u));
+		assert(rat.Step(1400u, { { 0u, 0u, ratPos, true, true, 0u } }, awards));
+		assert(rat.State().ratCarrierPlayerId == kInvalidPlayerId);
+	}
+
+	// 3. P1-7 End-to-End Coordinator SeatClaimRequest: carrier rejected for seat 0 (driver) but GRANTED seat 1 (passenger)!
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9201u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23329;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::FenTy6_RatRace;
+		cfg.manifest.arena = ArenaMapId::Chinatown;
+		cfg.manifest.minPlayersToStart = 2;
+		cfg.manifest.maxPlayers = 4;
+		cfg.deterministicCryptoSeed = 0x920101u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "R0", std::make_unique<LoopbackSimTransport>(hub), 0x920102u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "R1", std::make_unique<LoopbackSimTransport>(hub), 0x920103u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				c0->Step(t);
+				c1->Step(t);
+			}
+		};
+		pump(25);
+		for(int k = 0; k < 100 && coord.CurrentMatchState().phase != MatchPhase::Active; ++k)
+			pump(1);
+		assert(coord.CurrentMatchState().phase == MatchPhase::Active);
+
+		// P0 grabs the Rat Bullion on foot!
+		const Vec3 ratPos = coord.CurrentObjectiveState().ratPos;
+		NetVrRigSnapshot s0{}, s1{};
+		s0.tickSeq = 2; s0.rootPos = ratPos; s0.postureFlags = VR_POSTURE_ALIVE; s0.inVehicle = false; s0.vehicleSeat = 7u;
+		s1.tickSeq = 2; s1.rootPos = { ratPos.x + 15.0f, ratPos.y, ratPos.z }; s1.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(s0);
+		c1->SendVrRigSnapshot(s1);
+		pump(10);
+		assert(coord.CurrentObjectiveState().ratCarrierPlayerId == c0->LocalPlayerId());
+
+		// Spawn a vehicle near P0; P0 tries to claim Seat 0 (Driver) -> REJECTED! Seat 1 (Passenger) -> GRANTED!
+		const uint16_t vehId = coord.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 110u, ratPos);
+		pump(6);
+		const size_t beforeSeats = c0->ReceivedSeatEvents().size();
+		assert(c0->RequestVehicleSeat(vehId, 0u, 4u));
+		pump(6);
+		assert(c0->ReceivedSeatEvents().size() > beforeSeats);
+		assert(!c0->ReceivedSeatEvents().back().granted);
+
+		const size_t beforePass = c0->ReceivedSeatEvents().size();
+		assert(c0->RequestVehicleSeat(vehId, 1u, 4u));
+		pump(6);
+		assert(c0->ReceivedSeatEvents().size() > beforePass);
+		assert(c0->ReceivedSeatEvents().back().granted && c0->ReceivedSeatEvents().back().assignedSeat == 1u);
+		coord.Stop();
+	}
+
+	// 4. P1-7 Stealth Bat +25 takedown bonus verification (125 pts + lethal 1-hit kill for weaponType=1 in Stealth DM).
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9202u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23330;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::FenTy1_DeathmatchStealth;
+		cfg.manifest.arena = ArenaMapId::Chinatown;
+		cfg.manifest.minPlayersToStart = 2;
+		cfg.manifest.maxPlayers = 4;
+		cfg.deterministicCryptoSeed = 0x920201u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "Bat0", std::make_unique<LoopbackSimTransport>(hub), 0x920202u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "Vic1", std::make_unique<LoopbackSimTransport>(hub), 0x920203u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				c0->Step(t);
+				c1->Step(t);
+			}
+		};
+		pump(25);
+		for(int k = 0; k < 100 && coord.CurrentMatchState().phase != MatchPhase::Active; ++k)
+			pump(1);
+
+		NetVrRigSnapshot s0{}, s1{};
+		s0.tickSeq = 3; s0.rootPos = { 995.0f, -690.0f, 15.0f }; s0.postureFlags = VR_POSTURE_ALIVE;
+		s1.tickSeq = 3; s1.rootPos = { 995.0f, -688.0f, 15.0f }; s1.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(s0);
+		c1->SendVrRigSnapshot(s1);
+		pump(6);
+
+		DamageClaim batClaim{};
+		batClaim.targetPlayerId = c1->LocalPlayerId();
+		batClaim.clientShotServerTimeMs = t;
+		batClaim.rayOrigin = { 995.0f, -690.0f, 15.1f };
+		batClaim.rayDir = { 0.0f, 1.0f, 0.0f };
+		batClaim.maxRangeMeters = 4.0f;
+		batClaim.weaponType = 1u; // WEAPONTYPE_BASEBALLBAT
+		batClaim.baseDamage = 25u;
+		assert(c0->SendDamageClaim(batClaim));
+		pump(8);
+
+		PlayerScoreEntry sc0{};
+		assert(coord.GetPlayerScore(c0->LocalPlayerId(), sc0));
+		assert(sc0.kills == 1u && sc0.score == 125u); // 100 + 25 Stealth Bat bonus!
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-7h P1-6 GTA Race in-vehicle checkpoints, P1-7 CTF/Rat on-foot/passenger-only seat lock & Stealth Bat +25 takedown bonus\n");
+}
+
 } // namespace
 
 int main()
@@ -1774,6 +1948,7 @@ int main()
 	TestV37dRaceLoopsIslandBoxesAndCopsCrooksCaptain();
 	TestV37fP0IntegrityAndOvertime();
 	TestV37gP1PolishAndReplication();
+	TestV37hP1RaceAndCarrierVehicleRules();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }
