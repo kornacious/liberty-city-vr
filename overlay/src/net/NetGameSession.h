@@ -52,6 +52,13 @@ struct UiSnapshot {
 	lcvr::net::RaceVehicleClass selectedRaceVehicleClass = lcvr::net::RaceVehicleClass::Sports;
 	bool selectedRequireStrictEvenTeams = false;
 	lcvr::net::VoiceChannelMode selectedVoice = lcvr::net::VoiceChannelMode::Off;
+	lcvr::net::VoiceInputMode selectedVoiceInputMode = lcvr::net::VoiceInputMode::OpenMicVad;
+	uint8_t masterVoiceVolumePct = 100;
+	bool localMicTransmitting = false;
+	bool localMicCaptureReady = false;
+	bool localPttHeld = false;
+	bool showPlayerNameplates = true;
+	uint8_t localPlayerId = lcvr::net::kInvalidPlayerId;
 	uint8_t activePlayers = 0;
 	uint8_t maxPlayers = 4;
 	uint8_t effectiveWantedStars = 0;
@@ -64,8 +71,15 @@ struct UiSnapshot {
 	std::string matchSummary;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
+	struct PeerVoiceUiState {
+		uint8_t playerId = lcvr::net::kInvalidPlayerId;
+		bool speaking = false;
+		bool muted = false;
+		uint8_t volumePct = 100;
+	};
 	std::vector<lcvr::net::DiscoveredLanServer> lanServers;
 	std::vector<lcvr::net::PlayerScoreEntry> scoreboard;
+	std::vector<PeerVoiceUiState> peerVoiceStates;
 };
 
 bool IsActive();
@@ -117,6 +131,12 @@ void CycleSelectedObjectiveTarget(int direction);
 void CycleSelectedRaceVehicleClass(int direction);
 void CycleSelectedStrictEvenTeams(int direction = 1);
 void CycleVoiceMode(int direction);
+void CycleVoiceInputMode(int direction = 1);
+void CycleMasterVoiceVolume(int direction);
+void CyclePeerVoiceVolume(uint8_t playerId, int direction = 1);
+void TogglePeerMuted(uint8_t playerId);
+void SetLocalPushToTalkHeld(bool held);
+void CycleShowPlayerNameplates(int direction = 1);
 bool RequestSelectTeam(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto
 bool HostForceStartMatch();
 bool HostRestartMatch();

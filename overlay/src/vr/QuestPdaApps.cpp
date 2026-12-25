@@ -739,6 +739,10 @@ enum class NetRowAction : uint8_t {
 	HostRestartMatch,
 	HostAutoBalance,
 	CycleVoice,
+	CycleVoiceInputMode,
+	CycleMasterVoiceVolume,
+	CycleNameplates,
+	CyclePeerVoiceVolume,
 	SendPing,
 	ResetRaceCar,
 	ScanLan,
@@ -804,6 +808,10 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleStrictEvenTeams ||
 			action == NetRowAction::SwitchTeam ||
 			action == NetRowAction::CycleVoice ||
+			action == NetRowAction::CycleVoiceInputMode ||
+			action == NetRowAction::CycleMasterVoiceVolume ||
+			action == NetRowAction::CycleNameplates ||
+			action == NetRowAction::CyclePeerVoiceVolume ||
 			action == NetRowAction::CycleDirectIpOctet);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
@@ -924,6 +932,15 @@ void RefreshNetRows() {
 		pushRow("ALL 3 ISLANDS", snap.selectedUnlockAllIslands ? "UNLOCKED" : "STORY LOCKED", editableOffline, NetRowAction::CycleUnlockIslands);
 		pushRow("CHEATS", snap.selectedCheatsAllowed ? "ALLOWED" : "DISALLOWED", editableOffline, NetRowAction::CycleCheats);
 		pushRow("VOICE CHAT", lcvr::net::VoiceChannelModeName(snap.selectedVoice), true, NetRowAction::CycleVoice);
+		if(snap.selectedVoice != lcvr::net::VoiceChannelMode::Off) {
+			pushRow("MIC INPUT", lcvr::net::VoiceInputModeName(snap.selectedVoiceInputMode), true, NetRowAction::CycleVoiceInputMode);
+		}
+		{
+			char volBuf[24];
+			std::snprintf(volBuf, sizeof(volBuf), "%u%%", static_cast<unsigned>(snap.masterVoiceVolumePct));
+			pushRow("VOICE VOLUME", volBuf, true, NetRowAction::CycleMasterVoiceVolume);
+		}
+		pushRow("PLAYER NAMEPLATES", snap.showPlayerNameplates ? "ON" : "OFF", true, NetRowAction::CycleNameplates);
 		if(snap.connected) {
 			pushRow("TACTICAL 3D PING", "SEND PING", true, NetRowAction::SendPing);
 			if(snap.selectedMode == lcvr::net::GameModeId::GtaRace) {
@@ -1034,21 +1051,44 @@ void RefreshNetRows() {
 			const bool showTeams = lcvr::net::IsTeamGameMode(snap.selectedMode) &&
 				!lcvr::net::IsCooperativeMode(snap.selectedMode);
 			for(const auto &r : snap.scoreboard) {
-				char nameBuf[48];
+				bool speaking = false, muted = false;
+				uint8_t volPct = 100u;
+				for(const auto &pv : snap.peerVoiceStates) {
+					if(pv.playerId == r.playerId) {
+						speaking = pv.speaking;
+						muted = pv.muted;
+						volPct = pv.volumePct;
+						break;
+					}
+				}
+				const bool isSelf = (r.playerId == snap.localPlayerId);
+				const char *vTag = speaking ? "[TALK] " : (muted && !isSelf ? "[MUTE] " : "");
+				char nameBuf[64];
 				if(showTeams) {
 					const char *tag = (snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks)
 						? ((r.teamId % 2u) == 0u ? "[CRK] " : "[COP] ")
 						: ((r.teamId % 2u) == 0u ? "[RED] " : "[BLU] ");
-					std::snprintf(nameBuf, sizeof(nameBuf), "%s%s", tag, r.name.c_str());
+					std::snprintf(nameBuf, sizeof(nameBuf), "%s%s%s", vTag, tag, r.name.c_str());
 				} else {
-					std::snprintf(nameBuf, sizeof(nameBuf), "%s", r.name.c_str());
+					std::snprintf(nameBuf, sizeof(nameBuf), "%s%s", vTag, r.name.c_str());
 				}
-				char stats[40];
-				std::snprintf(stats, sizeof(stats), "K:%u D:%u  %u",
-				              static_cast<unsigned>(r.kills),
-				              static_cast<unsigned>(r.deaths),
-				              static_cast<unsigned>(r.score));
-				pushRow(nameBuf, stats, false);
+				char stats[56];
+				if(isSelf) {
+					std::snprintf(stats, sizeof(stats), "K:%u D:%u  %u",
+					              static_cast<unsigned>(r.kills),
+					              static_cast<unsigned>(r.deaths),
+					              static_cast<unsigned>(r.score));
+					pushRow(nameBuf, stats, false);
+				} else {
+					char vStr[16];
+					if(muted) std::snprintf(vStr, sizeof(vStr), "MUTED");
+					else std::snprintf(vStr, sizeof(vStr), "V:%u%%", static_cast<unsigned>(volPct));
+					std::snprintf(stats, sizeof(stats), "K:%u D:%u %s",
+					              static_cast<unsigned>(r.kills),
+					              static_cast<unsigned>(r.deaths),
+					              vStr);
+					pushRow(nameBuf, stats, true, NetRowAction::CyclePeerVoiceVolume, static_cast<int>(r.playerId));
+				}
 			}
 		}
 	}
@@ -1142,6 +1182,19 @@ bool CycleNetRow(int rowIndex, int direction) {
 	}
 	case NetRowAction::CycleVoice:
 		NetGameSession::CycleVoiceMode(direction);
+		break;
+	case NetRowAction::CycleVoiceInputMode:
+		NetGameSession::CycleVoiceInputMode(direction);
+		break;
+	case NetRowAction::CycleMasterVoiceVolume:
+		NetGameSession::CycleMasterVoiceVolume(direction);
+		break;
+	case NetRowAction::CycleNameplates:
+		NetGameSession::CycleShowPlayerNameplates(direction);
+		break;
+	case NetRowAction::CyclePeerVoiceVolume:
+		if(b.lanIndex >= 0 && b.lanIndex < 255)
+			NetGameSession::CyclePeerVoiceVolume(static_cast<uint8_t>(b.lanIndex), direction);
 		break;
 	case NetRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;

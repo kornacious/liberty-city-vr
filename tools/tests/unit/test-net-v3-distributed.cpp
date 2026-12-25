@@ -3,6 +3,7 @@
 #include "NetMatchRules.h"
 #include "NetSpawnResolver.h"
 #include "NetStudioConfig.h"
+#include "NetVoiceSpatializer.h"
 #include "NetWantedEscalation.h"
 #include "client/FlatVrRigInput.h"
 
@@ -2016,6 +2017,125 @@ void TestV37iP2ConfigParityAndRaceClasses()
 	std::printf("  [PASS] V3-7i P2-1 Manifest v23 config parity, INI persistence, objective target overrides & GTA Race vehicle classes\n");
 }
 
+void TestV38SpatialVoiceCoopRadioAndCarRadioSync()
+{
+	// 1. SpeakerSpatialStream gainMultiplier scaling (0.0 muted vs 0.5 vs 1.5) in TeamRadio & Proximity3D.
+	{
+		int16_t tone[kVoiceFrameSamples]{};
+		for(size_t i = 0; i < kVoiceFrameSamples; ++i)
+			tone[i] = static_cast<int16_t>(8000.0 * std::sin(2.0 * 3.14159265 * 440.0 * double(i) / 16000.0));
+		std::vector<uint8_t> enc;
+		ImaAdpcmCodec::Encode20ms(tone, enc);
+
+		auto measurePeak = [&](float gainMult, VoiceChannelMode mode) -> float {
+			SpeakerSpatialStream st;
+			for(uint16_t s = 0; s < 3u; ++s){
+				VoiceWirePacket p{ 1u, mode, VoiceCodecId::ImaAdpcm16k, s, enc };
+				assert(st.PushPacket(p));
+			}
+			std::array<float, SpeakerSpatialStream::kFrame48kSamples * 2u> mix{};
+			st.Mix20ms48kStereo({ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 },
+				{ 2.0f, 0.0f, 0.0f }, mode, mix.data(), gainMult);
+			float peak = 0.0f;
+			for(float v : mix) peak = std::max(peak, std::fabs(v));
+			return peak;
+		};
+		assert(measurePeak(0.0f, VoiceChannelMode::Proximity3D) == 0.0f);
+		const float pLow = measurePeak(0.5f, VoiceChannelMode::TeamRadio);
+		const float pHigh = measurePeak(1.5f, VoiceChannelMode::TeamRadio);
+		assert(pLow > 0.01f && pHigh > pLow * 2.5f);
+	}
+
+	// 2. Co-op Sandbox map-wide TeamRadio routing + 38 m Proximity3D spatial culling + VehicleRadioSync (live & late-boarding).
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9801u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23332;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::FreeRoamCoop;
+		cfg.manifest.arena = ArenaMapId::LibertyCity;
+		cfg.manifest.maxPlayers = 4;
+		cfg.deterministicCryptoSeed = 0x980101u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "Driver", std::make_unique<LoopbackSimTransport>(hub), 0x980102u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "Pass1", std::make_unique<LoopbackSimTransport>(hub), 0x980103u);
+		auto c2 = std::make_unique<NetClientSession>(cfg.manifest, "Pass2", std::make_unique<LoopbackSimTransport>(hub), 0x980104u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+		assert(c2->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				c0->Step(t);
+				c1->Step(t);
+				c2->Step(t);
+			}
+		};
+		pump(25);
+
+		// Place P0 in Portland and P1 900 m away in Staunton.
+		NetVrRigSnapshot r0{}, r1{}, r2{};
+		r0.tickSeq = 1; r0.rootPos = { 900.0f, -430.0f, 15.0f }; r0.postureFlags = VR_POSTURE_ALIVE;
+		r1.tickSeq = 1; r1.rootPos = { 0.0f, -430.0f, 22.0f };   r1.postureFlags = VR_POSTURE_ALIVE;
+		r2.tickSeq = 1; r2.rootPos = { 902.0f, -430.0f, 15.0f }; r2.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(r0);
+		c1->SendVrRigSnapshot(r1);
+		c2->SendVrRigSnapshot(r2);
+		pump(8);
+
+		int16_t tone[kVoiceFrameSamples]{};
+		for(size_t i = 0; i < kVoiceFrameSamples; ++i) tone[i] = 4000;
+		std::vector<uint8_t> enc;
+		ImaAdpcmCodec::Encode20ms(tone, enc);
+
+		// Proximity3D from P0 reaches nearby P2 (2 m) but NOT distant P1 (900 m).
+		assert(c0->SendVoiceFrame(VoiceChannelMode::Proximity3D, VoiceCodecId::ImaAdpcm16k, 1u, enc.data(), enc.size()));
+		pump(6);
+		VoiceWirePacket vp{};
+		assert(!c1->PopVoicePacket(vp));
+		assert(c2->PopVoicePacket(vp) && vp.speakerPlayerId == c0->LocalPlayerId());
+
+		// TeamRadio in Co-op Sandbox reaches distant P1 (900 m) across islands!
+		assert(c0->SendVoiceFrame(VoiceChannelMode::TeamRadio, VoiceCodecId::ImaAdpcm16k, 2u, enc.data(), enc.size()));
+		pump(6);
+		assert(c1->PopVoicePacket(vp) && vp.mode == VoiceChannelMode::TeamRadio && vp.speakerPlayerId == c0->LocalPlayerId());
+
+		// Synchronized Car Radio: P0 claims Driver seat, tunes station 7 -> P2 (already seated or late-boarding) receives station 7!
+		const uint16_t vehId = coord.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 110u, { 900.0f, -430.0f, 15.0f });
+		pump(6);
+		assert(c0->RequestVehicleSeat(vehId, 0u, 4u));
+		pump(6);
+		assert(c0->SendVehicleRadioSync(vehId, 7u));
+		pump(6);
+		VehicleRadioNotification rv{};
+		bool p2GotLiveRadio = false;
+		while(c2->PopVehicleRadioEvent(rv)){
+			if(rv.vehicleId == vehId && rv.radioStation == 7u)
+				p2GotLiveRadio = true;
+		}
+		assert(p2GotLiveRadio);
+
+		// Drain any prior radio events on P1, then P1 boards as passenger (seat 1) -> server auto-sends cached station 7!
+		while(c1->PopVehicleRadioEvent(rv)) {}
+		assert(c1->RequestVehicleSeat(vehId, 1u, 4u));
+		pump(6);
+		bool p1GotCachedRadio = false;
+		while(c1->PopVehicleRadioEvent(rv)){
+			if(rv.vehicleId == vehId && rv.radioStation == 7u)
+				p1GotCachedRadio = true;
+		}
+		assert(p1GotCachedRadio);
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-8 Spatial voice gain/mute scaling, Co-op map-wide TeamRadio, and Driver->Passenger VehicleRadioSync\n");
+}
+
 } // namespace
 
 int main()
@@ -2036,6 +2156,7 @@ int main()
 	TestV37gP1PolishAndReplication();
 	TestV37hP1RaceAndCarrierVehicleRules();
 	TestV37iP2ConfigParityAndRaceClasses();
+	TestV38SpatialVoiceCoopRadioAndCarRadioSync();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

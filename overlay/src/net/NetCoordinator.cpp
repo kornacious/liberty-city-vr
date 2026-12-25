@@ -1286,6 +1286,19 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		res.WriteU8(outcome.ejectedPlayerId);
 		res.WriteU16(outcome.newLeaseEpoch);
 		BroadcastEncrypted(Channel::Control, res.Buffer());
+
+		// Sync the driver's current car radio station to newly boarded passengers immediately!
+		if(outcome.granted && outcome.assignedSeat >= 1u){
+			if(const ManagedNetEntity *vent = ownership_.Find(vehicleId);
+			   vent != nullptr && vent->radioStation != 0xFFu){
+				ByteWriter rw(8);
+				rw.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
+				rw.WriteU8(vent->seatOccupants[0]);
+				rw.WriteU16(vehicleId);
+				rw.WriteU8(vent->radioStation);
+				SendEncrypted(peer, Channel::Events, rw.Buffer());
+			}
+		}
 		break;
 	}
 	case PacketType::SeatLeaveRequest: {
@@ -1600,12 +1613,14 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		out.WriteU8(static_cast<uint8_t>(PacketType::VoiceFrame));
 		vp.Encode(out);
 
-		if(vp.mode == VoiceChannelMode::TeamRadio && IsTeamGameMode(cfg_.manifest.mode)){
+		const bool teamRadioAllowed =
+			IsTeamGameMode(cfg_.manifest.mode) || IsCooperativeMode(cfg_.manifest.mode);
+		if(vp.mode == VoiceChannelMode::TeamRadio && teamRadioAllowed){
 			for(auto &kv : peers_){
 				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 					continue;
 				if(kv.second->playerId == peer.playerId) continue;
-				if(kv.second->teamId == peer.teamId)
+				if(IsCooperativeMode(cfg_.manifest.mode) || kv.second->teamId == peer.teamId)
 					SendEncrypted(*kv.second, Channel::AmbientVoice, out.Buffer());
 			}
 		}else{
@@ -1872,6 +1887,31 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			if(kv.second->playerId == peer.playerId)
 				continue;
 			SendEncrypted(*kv.second, ch, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::VehicleRadioSync: {
+		uint16_t vehicleId = kInvalidEntityId;
+		uint8_t station = 0xFFu;
+		if(!r.ReadU16(vehicleId) || !r.ReadU8(station))
+			return;
+		ManagedNetEntity *ent = ownership_.FindMutable(vehicleId);
+		if(!ent || ent->kind != NetEntityKind::Vehicle)
+			return;
+		if(ent->seatOccupants[0] != peer.playerId && ent->ownerPlayerId != peer.playerId)
+			return;
+		ent->radioStation = station;
+		ByteWriter out(8);
+		out.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
+		out.WriteU8(peer.playerId);
+		out.WriteU16(vehicleId);
+		out.WriteU8(station);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == peer.playerId)
+				continue;
+			SendEncrypted(*kv.second, Channel::Events, out.Buffer());
 		}
 		break;
 	}
@@ -4927,6 +4967,14 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				pendingPlayerHealths_.push_back(ev);
 			break;
 		}
+		case PacketType::VehicleRadioSync: {
+			VehicleRadioNotification ev{};
+			if(!r.ReadU8(ev.driverPlayerId) || !r.ReadU16(ev.vehicleId) || !r.ReadU8(ev.radioStation))
+				return;
+			if(pendingVehicleRadios_.size() < 32u)
+				pendingVehicleRadios_.push_back(ev);
+			break;
+		}
 		default:
 			break;
 		}
@@ -5460,6 +5508,17 @@ bool NetClientSession::SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t 
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
+bool NetClientSession::SendVehicleRadioSync(uint16_t vehicleId, uint8_t radioStation)
+{
+	if(state_ != State::Connected || vehicleId == kInvalidEntityId)
+		return false;
+	ByteWriter w(6);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
+	w.WriteU16(vehicleId);
+	w.WriteU8(radioStation);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
 bool NetClientSession::SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId)
 {
 	if(state_ != State::Connected)
@@ -5543,6 +5602,14 @@ bool NetClientSession::PopResprayEvent(ResprayNotification &out)
 	if(pendingResprays_.empty()) return false;
 	out = pendingResprays_.front();
 	pendingResprays_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopVehicleRadioEvent(VehicleRadioNotification &out)
+{
+	if(pendingVehicleRadios_.empty()) return false;
+	out = pendingVehicleRadios_.front();
+	pendingVehicleRadios_.pop_front();
 	return true;
 }
 

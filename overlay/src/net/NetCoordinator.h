@@ -162,6 +162,12 @@ struct ResprayNotification {
 	uint8_t colour2 = 0xFFu;
 };
 
+struct VehicleRadioNotification {
+	uint8_t driverPlayerId = kInvalidPlayerId;
+	uint16_t vehicleId = kInvalidEntityId;
+	uint8_t radioStation = 0xFFu;
+};
+
 enum class SharedPickupKind : uint8_t {
 	Health = 0,
 	Armour = 1,
@@ -489,6 +495,7 @@ public:
 	bool SendCopHandover(uint16_t copEntityId, uint16_t cruiserEntityId, uint8_t targetPlayerId);
 	bool SendPedSpeech(uint16_t entityId, uint16_t soundId);
 	bool SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t colour2);
+	bool SendVehicleRadioSync(uint16_t vehicleId, uint8_t radioStation);
 	bool SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId = 0xFFu);
 	bool SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
 	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
@@ -548,6 +555,7 @@ public:
 	bool PopCarPromotedEvent(CarPromotedEvent &out);
 	bool PopPedSpeechEvent(PedSpeechNotification &out);
 	bool PopResprayEvent(ResprayNotification &out);
+	bool PopVehicleRadioEvent(VehicleRadioNotification &out);
 	bool PopPickupTakenEvent(PickupTakenNotification &out);
 	bool PopPlayerHealthEvent(PlayerHealthNotification &out);
 	bool HasReceivedObjectiveState() const { return hasObjectiveState_; }
@@ -614,6 +622,7 @@ private:
 	std::deque<CarPromotedEvent> pendingCarPromotions_;
 	std::deque<PedSpeechNotification> pendingPedSpeeches_;
 	std::deque<ResprayNotification> pendingResprays_;
+	std::deque<VehicleRadioNotification> pendingVehicleRadios_;
 	std::deque<PickupTakenNotification> pendingPickups_;
 	std::deque<PlayerHealthNotification> pendingPlayerHealths_;
 	std::vector<DamageOutcome> damageEvents_;

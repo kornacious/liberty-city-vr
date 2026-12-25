@@ -60,21 +60,25 @@ public:
 	                      const Vec3 &listenerUp,
 	                      const Vec3 &speakerHeadPos,
 	                      VoiceChannelMode mode,
-	                      float *interleavedStereoOut)
+	                      float *interleavedStereoOut,
+	                      float gainMultiplier = 1.0f)
 	{
 		if(interleavedStereoOut == nullptr || mode == VoiceChannelMode::Off)
 			return false;
+		const float effUserGain = std::clamp(gainMultiplier, 0.0f, 2.25f);
 
 		float mono16k[kVoiceFrameSamples]{};
 		const bool hasVoice = jitter_.PopFloatFrame(mono16k);
-		if(!hasVoice && std::fabs(lastMonoSample_) < 1e-5f)
+		if((!hasVoice && std::fabs(lastMonoSample_) < 1e-5f) || effUserGain <= 1e-4f){
+			lastMonoSample_ = 0.0f;
 			return false;
+		}
 
 		if(mode == VoiceChannelMode::TeamRadio){
 			// Crisp 350 Hz - 3.4 kHz 1-pole bandpass walkie-talkie mix (both ears equal).
 			constexpr float kHpAlpha = 0.955f;
 			constexpr float kLpAlpha = 0.36f;
-			constexpr float kRadioGain = 0.65f;
+			const float radioGain = 0.65f * effUserGain;
 			float prev = lastMonoSample_;
 			for(size_t i = 0; i < kVoiceFrameSamples; ++i){
 				const float cur = mono16k[i];
@@ -85,7 +89,7 @@ public:
 					radioHpPrevIn_ = s;
 					radioHpPrevOut_ = hp;
 					radioLpState_ += kLpAlpha * (hp - radioLpState_);
-					const float out = radioLpState_ * kRadioGain;
+					const float out = radioLpState_ * radioGain;
 					const size_t idx = (i * 3u + static_cast<size_t>(sub)) * 2u;
 					interleavedStereoOut[idx]     += out;
 					interleavedStereoOut[idx + 1] += out;
@@ -101,7 +105,7 @@ public:
 		const float dy = speakerHeadPos.y - listenerHeadPos.y;
 		const float dz = speakerHeadPos.z - listenerHeadPos.z;
 		const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-		const float gain = ComputeVoiceProximityGain(dist);
+		const float gain = ComputeVoiceProximityGain(dist) * effUserGain;
 		if(gain <= 1e-4f){
 			lastMonoSample_ = mono16k[kVoiceFrameSamples - 1u];
 			return false;

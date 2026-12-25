@@ -14,10 +14,24 @@
 namespace lcvr::net {
 
 enum class VoiceChannelMode : uint8_t {
-	Off = 0,         // Privacy-safe default: microphone muted, zero voice egress
+	Off = 0,         // Privacy-safe default: microphone muted, zero voice egress (still receives others!)
 	Proximity3D = 1, // Spatialized via QuestHrtf within 38 m
-	TeamRadio = 2    // Team-wide walkie-talkie bandpass channel
+	TeamRadio = 2    // Team/co-op-wide walkie-talkie bandpass channel
 };
+
+enum class VoiceInputMode : uint8_t {
+	OpenMicVad = 0, // Automatic Voice Activity Detection
+	PushToTalk = 1  // Transmit only while PTT key / VR button is held
+};
+
+inline const char *VoiceInputModeName(VoiceInputMode mode)
+{
+	switch(mode){
+	case VoiceInputMode::OpenMicVad: return "OPEN MIC (VAD)";
+	case VoiceInputMode::PushToTalk: return "PUSH-TO-TALK";
+	}
+	return "OPEN MIC (VAD)";
+}
 
 enum class VoiceCodecId : uint8_t {
 	ImaAdpcm16k = 0, // Built-in zero-dependency 20 ms stateless-per-frame IMA ADPCM (164 B/frame)
@@ -177,7 +191,7 @@ public:
 // RMS energy + hangover Voice Activity Detector so silent mics send 0 packets/sec.
 class VoiceActivityDetector {
 public:
-	explicit VoiceActivityDetector(float rmsThreshold = 220.0f, int hangoverFrames = 6)
+	explicit VoiceActivityDetector(float rmsThreshold = 120.0f, int hangoverFrames = 8)
 		: rmsThreshold_(rmsThreshold), hangoverFrames_(hangoverFrames) {}
 
 	bool ProcessFrame(const int16_t pcm[kVoiceFrameSamples])

@@ -274,6 +274,22 @@ bool gAllIslandsUnlockedApplied = false;
 std::vector<int32> gHiddenIslandBarrierBuildings;
 std::vector<int32> gHiddenIslandBarrierObjects;
 VoiceChannelMode gSelectedVoice = VoiceChannelMode::Off;
+VoiceInputMode gSelectedVoiceInputMode = VoiceInputMode::OpenMicVad;
+uint8_t gMasterVoiceVolumePct = 100;
+bool gLocalPttHeld = false;
+uint32_t gLocalMicSpeakingUntilMs = 0;
+bool gShowPlayerNameplates = true;
+Vec3 gActivePingPos{};
+uint8_t gActivePingSender = kInvalidPlayerId;
+uint8_t gActivePingKind = 0;
+uint16_t gLastRadioSyncVehId = kInvalidEntityId;
+uint8_t gLastSentCarRadioStation = 0xFFu;
+
+struct PeerVoicePref {
+	bool muted = false;
+	uint8_t volumePct = 100;
+};
+std::unordered_map<uint8_t, PeerVoicePref> gPeerVoicePrefs;
 std::string gDirectHostIp = "127.0.0.1";
 uint16_t gDirectPort = kDefaultGamePort;
 std::string gBrokerIp;
@@ -623,6 +639,9 @@ struct VoiceSpeakerRuntime {
 	Vec3 headPos{};
 	VoiceChannelMode mode = VoiceChannelMode::Proximity3D;
 	bool sameVehicle = false;
+	bool muted = false;
+	float gainMultiplier = 1.0f;
+	uint32_t lastVoiceActiveMs = 0;
 	std::array<float, SpeakerSpatialStream::kFrame48kSamples * 2u> residual{};
 	size_t residualRead = 0;
 	size_t residualAvail = 0;
@@ -663,7 +682,7 @@ void MixMultiplayerVoice48k(int32_t *stereoMix48k, int32_t numFrames)
 	constexpr float kVoiceScale = 28000.0f;
 	for(auto &kv : gVoiceStreams){
 		VoiceSpeakerRuntime &sp = kv.second;
-		if(sp.mode == VoiceChannelMode::Off)
+		if(sp.mode == VoiceChannelMode::Off || sp.muted || sp.gainMultiplier <= 0.001f)
 			continue;
 		const Vec3 effSpeakerPos = sp.sameVehicle
 			? Vec3{
@@ -680,7 +699,7 @@ void MixMultiplayerVoice48k(int32_t *stereoMix48k, int32_t numFrames)
 				sp.residualRead = 0;
 				const bool mixed = sp.stream.Mix20ms48kStereo(
 					gVoiceListenerPos, gVoiceListenerRight, gVoiceListenerForward, gVoiceListenerUp,
-					effSpeakerPos, sp.mode, sp.residual.data());
+					effSpeakerPos, sp.mode, sp.residual.data(), sp.gainMultiplier);
 				if(!mixed){
 					sp.residualAvail = 0;
 					break;
@@ -1596,6 +1615,12 @@ void DestroyAllProxies()
 		gPingRadarBlip = 0;
 		gPingBlipExpireMs = 0;
 	}
+	gActivePingSender = kInvalidPlayerId;
+	gLocalMicSpeakingUntilMs = 0;
+	gLocalPttHeld = false;
+	gLocalVoiceVad.Reset();
+	gLastRadioSyncVehId = kInvalidEntityId;
+	gLastSentCarRadioStation = 0xFFu;
 	VrBodyIK::ClearRemoteRigs();
 }
 
@@ -10017,6 +10042,7 @@ void SyncPingsAndVoice(uint32_t nowMs)
 	if(gPingRadarBlip != 0 && nowMs >= gPingBlipExpireMs){
 		CRadar::ClearBlip(gPingRadarBlip);
 		gPingRadarBlip = 0;
+		gActivePingSender = kInvalidPlayerId;
 	}
 
 	Ping3dNotification pn{};
@@ -10026,28 +10052,97 @@ void SyncPingsAndVoice(uint32_t nowMs)
 		gPingRadarBlip = CRadar::SetCoordBlip(
 			BLIP_COORD, CVector(pn.worldPos.x, pn.worldPos.y, pn.worldPos.z), 4, BLIP_DISPLAY_BLIP_ONLY);
 		gPingBlipExpireMs = nowMs + 8000u;
+		gActivePingPos = pn.worldPos;
+		gActivePingSender = pn.senderPlayerId;
+		gActivePingKind = pn.pingKind;
 		char msg[80];
 		std::snprintf(msg, sizeof(msg), "TACTICAL PING FROM P%u", static_cast<unsigned>(pn.senderPlayerId));
 		PushNetPager(msg);
+		ShowModeHudBanner(msg, 1800u, SOUND_CLOCK_TICK);
 		VrScripting::NotifyMultiplayerEvent("ping_3d", static_cast<int>(pn.senderPlayerId), static_cast<int>(pn.pingKind));
 	}
 
-	const bool voiceOn = (gSelectedVoice != VoiceChannelMode::Off);
-	if(voiceOn){
+	// P3-8: Render bright 3D world ping chevron & ground ring for active tactical pings (VR + Flatscreen).
+	if(gPingRadarBlip != 0 && nowMs < gPingBlipExpireMs){
+		CVector pg = SnapMarkerToStreet(gActivePingPos, 0.2f);
+		CVector pgArrow(pg.x, pg.y, pg.z + 2.6f);
+		C3dMarkers::PlaceMarkerSet(0x5A000001u, MARKERTYPE_CYLINDER, pg, 1.8f, 255, 225, 45, 210, 512, 0.22f, 0);
+		C3dMarkers::PlaceMarker(0x5A000002u, MARKERTYPE_ARROW, pgArrow,
+			2.1f, 255, 225, 45, 240, 512, 0.26f, 0);
+	}
+
+	// P3-8: Synchronized car radio station (driver -> passengers in the same vehicle).
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed != nil){
+		const uint16_t localVehId = gClient->LocalVehicleId();
+		if(localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+		   localPed->m_pMyVehicle->pDriver == localPed && localVehId != kInvalidEntityId){
+			const uint8_t curStation = static_cast<uint8_t>(std::clamp<int>(DMAudio.GetRadioInCar(), 0, 12));
+			if(curStation != gLastSentCarRadioStation || localVehId != gLastRadioSyncVehId){
+				gLastSentCarRadioStation = curStation;
+				gLastRadioSyncVehId = localVehId;
+				gClient->SendVehicleRadioSync(localVehId, curStation);
+			}
+		}else if(!localPed->bInVehicle){
+			gLastRadioSyncVehId = kInvalidEntityId;
+			gLastSentCarRadioStation = 0xFFu;
+		}
+	}
+	VehicleRadioNotification radioEv{};
+	while(gClient->PopVehicleRadioEvent(radioEv)){
+		if(localPed != nil && localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+		   gClient->LocalVehicleId() == radioEv.vehicleId &&
+		   gClient->LocalVehicleSeat() >= 1u && gClient->LocalVehicleSeat() <= 3u){
+			if(DMAudio.GetRadioInCar() != static_cast<int>(radioEv.radioStation)){
+				DMAudio.SetRadioInCar(radioEv.radioStation);
+				localPed->m_pMyVehicle->m_nRadioStation = radioEv.radioStation;
+			}
+		}
+	}
+
+	// P3-8: Always register voice playback mixer while connected (even if local mic is muted!)
+	// so players with muted mics still hear teammates speaking in 3D proximity / team radio.
+	const bool playbackOn = (gMasterVoiceVolumePct > 0u);
+	if(playbackOn){
 		if(!gVoiceMixRegistered){
 			QuestAudio::SetVoiceMixCallback(&MixMultiplayerVoice48k);
 			gVoiceMixRegistered = true;
 		}
+	}else if(gVoiceMixRegistered){
+		QuestAudio::SetVoiceMixCallback(nullptr);
+		gVoiceMixRegistered = false;
+	}
+
+	const bool micEnabled = (gSelectedVoice != VoiceChannelMode::Off);
+	if(micEnabled){
 		if(!NativeAudioOutput::IsMicCaptureActive() &&
 		   (gLastMicRetryMs == 0u || nowMs - gLastMicRetryMs >= 1500u)){
 			gLastMicRetryMs = nowMs;
 			NativeAudioOutput::StartMicCapture();
 		}
 		if(NativeAudioOutput::IsMicCaptureActive()){
+			// Natural VR walkie-talkie PTT gesture: hold Left Grip near ear/shoulder (<= 0.30 m from HMD)
+			// when in Push-to-Talk mode (works alongside keyboard 'T' PTT with zero button conflicts!).
+			bool vrShoulderPtt = false;
+			if(gSelectedVoiceInputMode == VoiceInputMode::PushToTalk && OculusVR::AreTrackedHandsEnabled()){
+				CMatrix lhMat{};
+				float lhGrip = 0.0f, lhTrig = 0.0f;
+				if(OculusVR::GetTrackedVisualHandMatrix(0, &lhMat, &lhGrip, &lhTrig) && lhGrip >= 0.65f){
+					const CVector hmdP = TheCamera.GetMatrix().GetPosition();
+					const CVector handP = lhMat.GetPosition();
+					const float dSq = (handP - hmdP).MagnitudeSqr();
+					vrShoulderPtt = (dSq <= 0.34f * 0.34f);
+				}
+			}
+			const bool effectivePtt = gLocalPttHeld || vrShoulderPtt;
 			int16_t pcm16k[kVoiceFrameSamples]{};
 			std::vector<uint8_t> encoded;
 			for(int frames = 0; frames < 4 && NativeAudioOutput::PopMicFrame16k(pcm16k); ++frames){
-				if(gLocalVoiceVad.ProcessFrame(pcm16k)){
+				const bool shouldTx = (gSelectedVoiceInputMode == VoiceInputMode::PushToTalk)
+					? effectivePtt
+					: gLocalVoiceVad.ProcessFrame(pcm16k);
+				if(shouldTx){
+					gLocalMicSpeakingUntilMs = nowMs + 320u;
 					ImaAdpcmCodec::Encode20ms(pcm16k, encoded);
 					gClient->SendVoiceFrame(
 						gSelectedVoice, VoiceCodecId::ImaAdpcm16k, gLocalVoiceSeq++,
@@ -10058,13 +10153,11 @@ void SyncPingsAndVoice(uint32_t nowMs)
 	}else{
 		if(NativeAudioOutput::IsMicCaptureActive())
 			NativeAudioOutput::StopMicCapture();
-		if(gVoiceMixRegistered){
-			QuestAudio::SetVoiceMixCallback(nullptr);
-			gVoiceMixRegistered = false;
-		}
+		gLocalMicSpeakingUntilMs = 0u;
 	}
 
 	// Update listener & speaker spatial poses under gVoiceMixMutex and drain incoming voice packets.
+	std::vector<std::pair<uint8_t, Vec3>> activeSpeakers3d;
 	{
 		std::lock_guard<std::mutex> lk(gVoiceMixMutex);
 		const CMatrix &camMat = TheCamera.GetMatrix();
@@ -10076,10 +10169,15 @@ void SyncPingsAndVoice(uint32_t nowMs)
 		gVoiceListenerRight = { lr.x, lr.y, lr.z };
 		gVoiceListenerForward = { lf.x, lf.y, lf.z };
 		gVoiceListenerUp = { lu.x, lu.y, lu.z };
-		gVoiceListenerValid = voiceOn;
+		gVoiceListenerValid = playbackOn;
 
+		const float masterScale = static_cast<float>(gMasterVoiceVolumePct) * 0.01f;
 		const uint16_t localVehId = gClient->LocalVehicleId();
 		for(auto &kv : gVoiceStreams){
+			const auto prefIt = gPeerVoicePrefs.find(kv.first);
+			const PeerVoicePref pref = (prefIt != gPeerVoicePrefs.end()) ? prefIt->second : PeerVoicePref{};
+			kv.second.muted = pref.muted;
+			kv.second.gainMultiplier = pref.muted ? 0.0f : (masterScale * static_cast<float>(pref.volumePct) * 0.01f);
 			auto rIt = gRemoteProxies.find(kv.first);
 			if(rIt != gRemoteProxies.end()){
 				kv.second.headPos = rIt->second.lastSampled.WorldHeadCenter();
@@ -10092,12 +10190,17 @@ void SyncPingsAndVoice(uint32_t nowMs)
 
 		VoiceWirePacket vp{};
 		while(gClient->PopVoicePacket(vp)){
-			if(!voiceOn)
+			if(!playbackOn)
 				continue;
+			const auto prefIt = gPeerVoicePrefs.find(vp.speakerPlayerId);
+			const PeerVoicePref pref = (prefIt != gPeerVoicePrefs.end()) ? prefIt->second : PeerVoicePref{};
 			VoiceSpeakerRuntime &sp = gVoiceStreams[vp.speakerPlayerId];
-			sp.mode = (gSelectedVoice == VoiceChannelMode::TeamRadio || vp.mode == VoiceChannelMode::TeamRadio)
+			sp.muted = pref.muted;
+			sp.gainMultiplier = pref.muted ? 0.0f : (masterScale * static_cast<float>(pref.volumePct) * 0.01f);
+			sp.mode = (vp.mode == VoiceChannelMode::TeamRadio)
 				? VoiceChannelMode::TeamRadio
 				: VoiceChannelMode::Proximity3D;
+			sp.lastVoiceActiveMs = nowMs;
 			auto rIt = gRemoteProxies.find(vp.speakerPlayerId);
 			if(rIt != gRemoteProxies.end()){
 				sp.headPos = rIt->second.lastSampled.WorldHeadCenter();
@@ -10106,8 +10209,23 @@ void SyncPingsAndVoice(uint32_t nowMs)
 					rIt->second.lastSampled.inVehicle &&
 					(rIt->second.lastSampled.vehicleNetId == localVehId);
 			}
-			sp.stream.PushPacket(vp);
+			if(!sp.muted)
+				sp.stream.PushPacket(vp);
 		}
+
+		for(const auto &kv : gVoiceStreams){
+			if(!kv.second.muted && kv.second.lastVoiceActiveMs != 0u && nowMs <= kv.second.lastVoiceActiveMs + 380u){
+				activeSpeakers3d.push_back({ kv.first, kv.second.headPos });
+			}
+		}
+	}
+
+	// P3-8: Pulsing 3D cyan/emerald speaking indicator floating above actively speaking remote avatars!
+	for(const auto &sp3d : activeSpeakers3d){
+		CVector spArrow(sp3d.second.x, sp3d.second.y, sp3d.second.z + 0.65f);
+		C3dMarkers::PlaceMarker(0x5A100000u + static_cast<uint32>(sp3d.first),
+			MARKERTYPE_ARROW, spArrow,
+			0.45f, 45, 240, 175, 225, 256, 0.14f, 0);
 	}
 }
 
@@ -11072,6 +11190,61 @@ void CycleVoiceMode(int direction)
 	gSelectedVoice = static_cast<VoiceChannelMode>((cur + 3 + direction) % 3);
 }
 
+void CycleVoiceInputMode(int /*direction*/)
+{
+	gSelectedVoiceInputMode = (gSelectedVoiceInputMode == VoiceInputMode::OpenMicVad)
+		? VoiceInputMode::PushToTalk
+		: VoiceInputMode::OpenMicVad;
+}
+
+void CycleMasterVoiceVolume(int direction)
+{
+	constexpr int kSteps[7] = { 0, 25, 50, 75, 100, 125, 150 };
+	int idx = 4;
+	for(int i = 0; i < 7; ++i){
+		if(kSteps[i] == static_cast<int>(gMasterVoiceVolumePct)){ idx = i; break; }
+	}
+	idx = (idx + 7 + (direction % 7)) % 7;
+	gMasterVoiceVolumePct = static_cast<uint8_t>(kSteps[idx]);
+}
+
+void CyclePeerVoiceVolume(uint8_t playerId, int direction)
+{
+	if(playerId == kInvalidPlayerId)
+		return;
+	auto &pref = gPeerVoicePrefs[playerId];
+	// States: 0 = 100%, 1 = 150%, 2 = MUTED, 3 = 50%
+	int state = pref.muted ? 2 : (pref.volumePct >= 140u ? 1 : (pref.volumePct <= 60u ? 3 : 0));
+	state = (state + 4 + (direction % 4)) % 4;
+	if(state == 2){
+		pref.muted = true;
+		pref.volumePct = 0u;
+	}else{
+		pref.muted = false;
+		pref.volumePct = (state == 1) ? 150u : ((state == 3) ? 50u : 100u);
+	}
+}
+
+void TogglePeerMuted(uint8_t playerId)
+{
+	if(playerId == kInvalidPlayerId)
+		return;
+	auto &pref = gPeerVoicePrefs[playerId];
+	pref.muted = !pref.muted;
+	if(!pref.muted && pref.volumePct == 0u)
+		pref.volumePct = 100u;
+}
+
+void SetLocalPushToTalkHeld(bool held)
+{
+	gLocalPttHeld = held;
+}
+
+void CycleShowPlayerNameplates(int /*direction*/)
+{
+	gShowPlayerNameplates = !gShowPlayerNameplates;
+}
+
 GameModeId SelectedMode() { return gSelectedMode; }
 ArenaMapId SelectedArena() { return gSelectedArena; }
 TrafficDensityMode SelectedTraffic() { return gSelectedTraffic; }
@@ -11748,6 +11921,15 @@ UiSnapshot GetUiSnapshot()
 	out.selectedRaceVehicleClass = gSelectedRaceVehicleClass;
 	out.selectedRequireStrictEvenTeams = gSelectedRequireStrictEvenTeams;
 	out.selectedVoice = gSelectedVoice;
+	out.selectedVoiceInputMode = gSelectedVoiceInputMode;
+	out.masterVoiceVolumePct = gMasterVoiceVolumePct;
+	const uint32_t uiNowMs = SessionClockMs();
+	out.localMicTransmitting = (gLocalMicSpeakingUntilMs != 0u && uiNowMs <= gLocalMicSpeakingUntilMs);
+	out.localMicCaptureReady = NativeAudioOutput::IsMicCaptureActive();
+	out.localPttHeld = gLocalPttHeld;
+	out.showPlayerNameplates = gShowPlayerNameplates;
+	if(gClient)
+		out.localPlayerId = gClient->LocalPlayerId();
 	out.objectiveSummary = GetObjectiveSummary();
 	out.matchSummary = GetMatchSummary();
 	out.targetJoinRoomCode = gTargetJoinRoomCode;
@@ -11783,6 +11965,30 @@ UiSnapshot GetUiSnapshot()
 		out.activePlayers = static_cast<uint8_t>(out.scoreboard.size());
 	}else{
 		out.maxPlayers = MaxPlayersForTier(LocalHostTier());
+	}
+	{
+		std::lock_guard<std::mutex> lk(gVoiceMixMutex);
+		for(const auto &row : out.scoreboard){
+			UiSnapshot::PeerVoiceUiState pvs{};
+			pvs.playerId = row.playerId;
+			if(row.playerId == out.localPlayerId){
+				pvs.speaking = out.localMicTransmitting;
+				pvs.muted = (gSelectedVoice == VoiceChannelMode::Off);
+				pvs.volumePct = gMasterVoiceVolumePct;
+			}else{
+				const auto pIt = gPeerVoicePrefs.find(row.playerId);
+				if(pIt != gPeerVoicePrefs.end()){
+					pvs.muted = pIt->second.muted;
+					pvs.volumePct = pIt->second.volumePct;
+				}
+				const auto sIt = gVoiceStreams.find(row.playerId);
+				if(sIt != gVoiceStreams.end()){
+					pvs.speaking = !pvs.muted && sIt->second.lastVoiceActiveMs != 0u &&
+						(uiNowMs <= sIt->second.lastVoiceActiveMs + 380u);
+				}
+			}
+			out.peerVoiceStates.push_back(pvs);
+		}
 	}
 	return out;
 }
@@ -13026,52 +13232,81 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 	if(CPlayerPed *lp = FindPlayerPed()){
 		const CVector p = lp->GetPosition();
 		viewerPos = { p.x, p.y, p.z };
-		char buf[96];
-		std::snprintf(buf, sizeof(buf), "%sP%u %s [LOCAL] HP:%.0f",
-			gLocalSpawnShieldApplied ? "[SHIELD] " : "",
-			unsigned(localPid), gLocalPlayerName.c_str(), lp->m_fHealth);
-		out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, true });
+		if(gShowPlayerNameplates){
+			const bool talking = (gLocalMicSpeakingUntilMs != 0u && nowMs <= gLocalMicSpeakingUntilMs);
+			char buf[112];
+			std::snprintf(buf, sizeof(buf), "%s%sP%u %s [LOCAL] HP:%.0f",
+				gLocalSpawnShieldApplied ? "[SHIELD] " : "",
+				talking ? "[MIC] " : "",
+				unsigned(localPid), gLocalPlayerName.c_str(), lp->m_fHealth);
+			out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, true });
+		}
 	}
 
-	for(const auto &kv : gRemoteProxies){
-		if(pPool == nil || kv.second.pedPoolRef < 0) continue;
-		CPed *ped = pPool->GetAt(kv.second.pedPoolRef);
-		if(ped == nil) continue;
-		const CVector p = ped->GetPosition();
-		RadarTargetState rt{};
-		rt.playerId = kv.first;
-		rt.teamId = kv.second.teamId;
-		rt.position = { p.x, p.y, p.z };
-		rt.alive = (kv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0;
-		rt.sprinting = (kv.second.lastSampled.postureFlags & VR_POSTURE_SPRINTING) != 0;
-		rt.lastLoudFireMs = kv.second.lastLoudFireMs;
-		rt.hasFiredLoud = kv.second.hasFiredLoud;
-		if(!IsEnemyNameplateVisible(srvManifest.mode, gClient->LocalTeamId(), viewerPos, rt, nowMs))
-			continue;
-		const char *pName = "Remote";
-		for(const auto &row : gClient->LastScoreboard()){
-			if(row.playerId == kv.first && !row.name.empty()){
-				pName = row.name.c_str();
-				break;
+	if(gShowPlayerNameplates){
+		std::unordered_map<uint8_t, std::pair<bool, VoiceChannelMode>> speakingSnapshot;
+		{
+			std::lock_guard<std::mutex> lk(gVoiceMixMutex);
+			for(const auto &vkv : gVoiceStreams){
+				if(!vkv.second.muted && vkv.second.lastVoiceActiveMs != 0u && nowMs <= vkv.second.lastVoiceActiveMs + 380u)
+					speakingSnapshot[vkv.first] = { true, vkv.second.mode };
 			}
 		}
-		const char *roleTag = "";
-		if(srvManifest.mode == GameModeId::CopsAndCrooks){
-			const auto &os = gClient->CurrentObjectiveState();
-			if(kv.first == os.bossPlayerId) roleTag = "[BOSS] ";
-			else if(kv.first == os.captainPlayerId) roleTag = "[CPT] ";
-			else roleTag = ((kv.second.teamId % 2u) == 0u) ? "[CRK] " : "[COP] ";
-		}else if(IsPvpCombatMode(srvManifest.mode) && IsTeamGameMode(srvManifest.mode)){
-			roleTag = ((kv.second.teamId % 2u) == 0u) ? "[RED] " : "[BLU] ";
-		}else if(srvManifest.mode == GameModeId::FenTy4_StashTheCash && kv.first < 32u &&
-		         gClient->CurrentObjectiveState().playerCarriedCash[kv.first] > 0u){
-			roleTag = "[$] ";
+		for(const auto &kv : gRemoteProxies){
+			if(pPool == nil || kv.second.pedPoolRef < 0) continue;
+			CPed *ped = pPool->GetAt(kv.second.pedPoolRef);
+			if(ped == nil) continue;
+			const CVector p = ped->GetPosition();
+			RadarTargetState rt{};
+			rt.playerId = kv.first;
+			rt.teamId = kv.second.teamId;
+			rt.position = { p.x, p.y, p.z };
+			rt.alive = (kv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0;
+			rt.sprinting = (kv.second.lastSampled.postureFlags & VR_POSTURE_SPRINTING) != 0;
+			rt.lastLoudFireMs = kv.second.lastLoudFireMs;
+			rt.hasFiredLoud = kv.second.hasFiredLoud;
+			if(!IsEnemyNameplateVisible(srvManifest.mode, gClient->LocalTeamId(), viewerPos, rt, nowMs))
+				continue;
+			const char *pName = "Remote";
+			for(const auto &row : gClient->LastScoreboard()){
+				if(row.playerId == kv.first && !row.name.empty()){
+					pName = row.name.c_str();
+					break;
+				}
+			}
+			const char *roleTag = "";
+			if(srvManifest.mode == GameModeId::CopsAndCrooks){
+				const auto &os = gClient->CurrentObjectiveState();
+				if(kv.first == os.bossPlayerId) roleTag = "[BOSS] ";
+				else if(kv.first == os.captainPlayerId) roleTag = "[CPT] ";
+				else roleTag = ((kv.second.teamId % 2u) == 0u) ? "[CRK] " : "[COP] ";
+			}else if(IsPvpCombatMode(srvManifest.mode) && IsTeamGameMode(srvManifest.mode)){
+				roleTag = ((kv.second.teamId % 2u) == 0u) ? "[RED] " : "[BLU] ";
+			}else if(srvManifest.mode == GameModeId::FenTy4_StashTheCash && kv.first < 32u &&
+			         gClient->CurrentObjectiveState().playerCarriedCash[kv.first] > 0u){
+				roleTag = "[$] ";
+			}
+			const char *shieldTag = kv.second.syncedSpawnProtected ? "[SHIELD] " : "";
+			const char *voiceTag = "";
+			if(auto spIt = speakingSnapshot.find(kv.first); spIt != speakingSnapshot.end() && spIt->second.first){
+				voiceTag = (spIt->second.second == VoiceChannelMode::TeamRadio) ? "[RADIO] " : "[TALKING] ";
+			}else if(auto pfIt = gPeerVoicePrefs.find(kv.first); pfIt != gPeerVoicePrefs.end() && pfIt->second.muted){
+				voiceTag = "[MUTED] ";
+			}
+			const float distM = std::hypot(p.x - viewerPos.x, p.y - viewerPos.y);
+			char buf[128];
+			std::snprintf(buf, sizeof(buf), "%s%s%sP%u %s (%.0fm) HP:%.0f",
+				voiceTag, shieldTag, roleTag, unsigned(kv.first), pName, distM, ped->m_fHealth);
+			out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, false });
 		}
-		const char *shieldTag = kv.second.syncedSpawnProtected ? "[SHIELD] " : "";
-		char buf[112];
-		std::snprintf(buf, sizeof(buf), "%s%sP%u %s HP:%.0f",
-			shieldTag, roleTag, unsigned(kv.first), pName, ped->m_fHealth);
-		out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, false });
+	}
+
+	// Floating label for active 3D tactical ping!
+	if(gPingRadarBlip != 0 && nowMs < gPingBlipExpireMs){
+		const float pDist = std::hypot(gActivePingPos.x - viewerPos.x, gActivePingPos.y - viewerPos.y);
+		char pbuf[64];
+		std::snprintf(pbuf, sizeof(pbuf), "PING [P%u] (%.0fm)", unsigned(gActivePingSender), pDist);
+		out.push_back({ { gActivePingPos.x, gActivePingPos.y, gActivePingPos.z + 2.6f }, pbuf, 0u, true });
 	}
 
 	// Floating labels for all 5 active Domination zones (A..E) & arena pickups so players know what each beacon is.

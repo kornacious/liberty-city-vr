@@ -372,6 +372,7 @@ struct FlatClientState {
 	bool prevKeyP = false;
 	bool prevKeyN = false;
 	bool prevKeyR = false;
+	bool prevKeyM = false;
 	bool prevFKeys[7]{};
 	bool prevNumKeys[10]{};
 	bool starterWeaponsGiven = false;
@@ -583,6 +584,8 @@ struct FlatClientState {
 		if(edgeKey('P', prevKeyP)) NetGameSession::SendTacticalPingAtAimOrPos();
 		if(edgeKey('N', prevKeyN)) noclipFlyMode = !noclipFlyMode;
 		if(edgeKey('R', prevKeyR)) NetGameSession::ResetLocalRaceVehicle();
+		if(edgeKey('M', prevKeyM)) NetGameSession::CycleVoiceMode(1);
+		NetGameSession::SetLocalPushToTalkHeld(in.focused && !in.wantKeyboard && in.keys['T']);
 
 		if(!noclipFlyMode && prevNoclipFlyMode){
 			RestoreNoclipPhysics(player);
@@ -921,6 +924,29 @@ struct FlatClientState {
 					IM_COL32(14, 18, 28, 210), 4.0f);
 				ovl->AddText(ImVec2(cx - ts.x * 0.5f, yTop + 4.0f), IM_COL32(255, 220, 100, 255), hudStrip);
 			}
+			// P3-8: Lightweight voice / mic status pill at bottom-left when connected with active voice or speakers.
+			if(snap.connected){
+				std::string voiceStatus;
+				if(snap.localMicTransmitting){
+					voiceStatus = std::string("[MIC LIVE: ") + lcvr::net::VoiceChannelModeName(snap.selectedVoice) + "]";
+				}else if(snap.selectedVoice != lcvr::net::VoiceChannelMode::Off &&
+				         snap.selectedVoiceInputMode == lcvr::net::VoiceInputMode::PushToTalk){
+					voiceStatus = "[PTT: HOLD T]";
+				}
+				for(const auto &pv : snap.peerVoiceStates){
+					if(pv.speaking && pv.playerId != snap.localPlayerId){
+						if(!voiceStatus.empty()) voiceStatus += "  ";
+						voiceStatus += "[TALKING: P" + std::to_string(unsigned(pv.playerId)) + "]";
+					}
+				}
+				if(!voiceStatus.empty()){
+					const ImVec2 ts = ImGui::CalcTextSize(voiceStatus.c_str());
+					const float yBot = io.DisplaySize.y - 34.0f;
+					ovl->AddRectFilled(ImVec2(14.0f, yBot), ImVec2(14.0f + ts.x + 18.0f, yBot + 22.0f),
+						IM_COL32(12, 34, 28, 215), 4.0f);
+					ovl->AddText(ImVec2(23.0f, yBot + 4.0f), IM_COL32(80, 255, 185, 255), voiceStatus.c_str());
+				}
+			}
 			// Crisp center aim crosshair when aiming or captured.
 			const auto &in = Desktop::Input();
 			const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
@@ -1060,7 +1086,26 @@ struct FlatClientState {
 				ImGui::Text("Pos: (%.1f, %.1f, %.1f) | HP: %.0f | Stars: %d | Seat: %u",
 					p.x, p.y, p.z, player->m_fHealth, stars, unsigned(snap.localVehicleSeat));
 			}
-			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, R reset race car, V 3rd/1st cam, F1 panel, F2 spectator, F5-F11 stars (0-6).");
+			ImGui::TextWrapped("Controls: WASD move, Shift sprint/boost, C crouch, N noclip+fly (Space/E up, Ctrl/Q down), RMB aim/pitch, LMB fire, 1-9 weapons, F driver, G passenger, P 3D ping, M voice mode, T push-to-talk, R reset race car, V 3rd/1st cam, F1 panel, F2 spectator, F5-F11 stars (0-6).");
+
+			if(snap.connected){
+				ImGui::Separator();
+				ImGui::Text("Voice: %s | Input: %s | Vol: %u%%%s",
+					lcvr::net::VoiceChannelModeName(snap.selectedVoice),
+					lcvr::net::VoiceInputModeName(snap.selectedVoiceInputMode),
+					unsigned(snap.masterVoiceVolumePct),
+					snap.localMicTransmitting ? " [LIVE]" : "");
+				if(ImGui::SmallButton("Voice Mode (M)")) NetGameSession::CycleVoiceMode(1);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("VAD / PTT")) NetGameSession::CycleVoiceInputMode(1);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Vol-")) NetGameSession::CycleMasterVoiceVolume(-1);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Vol+")) NetGameSession::CycleMasterVoiceVolume(1);
+				ImGui::SameLine();
+				if(ImGui::SmallButton(snap.showPlayerNameplates ? "Tags: ON" : "Tags: OFF"))
+					NetGameSession::CycleShowPlayerNameplates(1);
+			}
 
 			if(!snap.scoreboard.empty()){
 				ImGui::Separator();
@@ -1068,13 +1113,29 @@ struct FlatClientState {
 				const bool showTeams = lcvr::net::IsTeamGameMode(snap.selectedMode) &&
 					!lcvr::net::IsCooperativeMode(snap.selectedMode);
 				for(const auto &r : snap.scoreboard){
+					bool speaking = false, muted = false;
+					uint8_t volPct = 100u;
+					for(const auto &pv : snap.peerVoiceStates){
+						if(pv.playerId == r.playerId){
+							speaking = pv.speaking; muted = pv.muted; volPct = pv.volumePct; break;
+						}
+					}
 					const char *tag = !showTeams ? "" :
 						(snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks
 							? ((r.teamId % 2u) == 0u ? "[CRK] " : "[COP] ")
 							: ((r.teamId % 2u) == 0u ? "[RED] " : "[BLU] "));
-					ImGui::Text("  %sP%u %-16s  K:%u D:%u  Score:%u",
+					ImGui::Text("  %s%sP%u %-14s K:%u D:%u S:%u",
+						speaking ? "[TALK] " : "",
 						tag, unsigned(r.playerId), r.name.c_str(),
 						unsigned(r.kills), unsigned(r.deaths), unsigned(r.score));
+					if(r.playerId != snap.localPlayerId){
+						ImGui::SameLine();
+						char btnId[32];
+						if(muted) std::snprintf(btnId, sizeof(btnId), "UNMUTE##v%u", unsigned(r.playerId));
+						else std::snprintf(btnId, sizeof(btnId), "%u%%##v%u", unsigned(volPct), unsigned(r.playerId));
+						if(ImGui::SmallButton(btnId))
+							NetGameSession::CyclePeerVoiceVolume(r.playerId, 1);
+					}
 				}
 			}
 		}
