@@ -111,6 +111,29 @@ inline bool IsPlayerBlipVisible(GameModeId mode,
 	return false;
 }
 
+// Stealth ruleset also conceals overhead 3D enemy nameplates beyond close-quarters range
+// unless the enemy recently fired an unsuppressed weapon.
+inline bool IsEnemyNameplateVisible(GameModeId mode,
+                                    uint8_t viewerTeamId,
+                                    const Vec3 &viewerPos,
+                                    const RadarTargetState &target,
+                                    uint32_t nowMs)
+{
+	if(!target.alive)
+		return false;
+	if(!IsStealthRadarMode(mode))
+		return true;
+	if(IsTeamGameMode(mode) && target.teamId == viewerTeamId)
+		return true;
+	if(target.hasFiredLoud && nowMs >= target.lastLoudFireMs &&
+	   (nowMs - target.lastLoudFireMs) <= 2500u)
+		return true;
+	const float dx = target.position.x - viewerPos.x;
+	const float dy = target.position.y - viewerPos.y;
+	const float dz = target.position.z - viewerPos.z;
+	return (dx * dx + dy * dy + dz * dz) <= (10.0f * 10.0f);
+}
+
 // ---------------------------------------------------------------------------
 // 3. Deterministic Weapon / Health / Armour Pickups for All 8 FEM_MA Arenas
 // ---------------------------------------------------------------------------
@@ -134,39 +157,203 @@ struct ArenaPickupSlot {
 	uint32_t respawnAtMs = 0;
 };
 
+inline const char *ArenaPickupLabel(ArenaPickupKind kind)
+{
+	switch(kind){
+	case ArenaPickupKind::Health:        return "HEALTH";
+	case ArenaPickupKind::Armour:        return "ARMOUR";
+	case ArenaPickupKind::WeaponPistol:  return "COLT 45";
+	case ArenaPickupKind::WeaponUzi:     return "UZI";
+	case ArenaPickupKind::WeaponShotgun: return "SHOTGUN";
+	case ArenaPickupKind::WeaponAk47:    return "AK-47";
+	case ArenaPickupKind::WeaponM16:     return "M16";
+	case ArenaPickupKind::WeaponSniper:  return "SNIPER";
+	case ArenaPickupKind::WeaponBat:     return "BAT";
+	}
+	return "PICKUP";
+}
+
 class ArenaPickupManager {
 public:
 	static constexpr uint32_t kDefaultRespawnMs = 15000u;
 	static constexpr float kGrabRadiusMeters = 1.65f;
 
-	void LoadArena(ArenaMapId arena)
+	void LoadArena(ArenaMapId arena, bool stealthMode = false)
 	{
 		slots_.clear();
 		const ArenaBounds b = GetArenaBounds(arena);
-		const float r = b.openWorld ? 95.0f : std::min(b.radiusMeters * 0.55f, 95.0f);
 
-		// 8 curated weapon/health/armour points arranged around the arena center.
+		// Curated open-street pickup coordinates so pickups never clip inside hollow buildings.
 		const ArenaPickupKind kinds[8] = {
 			ArenaPickupKind::Health,
 			ArenaPickupKind::Armour,
 			ArenaPickupKind::WeaponUzi,
 			ArenaPickupKind::WeaponShotgun,
-			ArenaPickupKind::WeaponAk47,
-			ArenaPickupKind::WeaponM16,
+			stealthMode ? ArenaPickupKind::WeaponBat : ArenaPickupKind::WeaponAk47,
+			stealthMode ? ArenaPickupKind::Health : ArenaPickupKind::WeaponM16,
 			ArenaPickupKind::WeaponSniper,
-			ArenaPickupKind::WeaponBat
+			stealthMode ? ArenaPickupKind::Armour : ArenaPickupKind::WeaponBat
 		};
+
+		auto curatedPoints = [&](ArenaMapId a, std::vector<Vec3> &pts) {
+			switch(a){
+			case ArenaMapId::LibertyCity:
+			case ArenaMapId::Portland:
+				pts = {
+					{ 892.75f,  -425.75f, 14.8f },
+					{ 912.0f,   -395.0f,  14.8f },
+					{ 995.0f,   -690.0f,  14.9f },
+					{ 1045.0f,  -210.0f,  14.8f },
+					{ 1145.0f,  -555.0f,  15.0f },
+					{ 1219.75f, -319.7f,  27.4f },
+					{ 1210.0f,  -822.0f,  15.0f },
+					{ 1142.8f,  -675.2f,  14.9f }
+				};
+				break;
+			case ArenaMapId::Chinatown:
+				pts = {
+					{ 995.0f,  -690.0f, 14.9f },
+					{ 965.0f,  -685.0f, 14.9f },
+					{ 1025.0f, -690.0f, 14.9f },
+					{ 995.0f,  -722.0f, 14.9f },
+					{ 940.0f,  -670.0f, 14.9f },
+					{ 1055.0f, -715.0f, 14.9f },
+					{ 995.0f,  -650.0f, 14.9f },
+					{ 1035.0f, -660.0f, 14.9f }
+				};
+				break;
+			case ArenaMapId::TheDocks:
+				pts = {
+					{ 1210.0f, -822.0f, 15.0f },
+					{ 1224.5f, -840.2f, 15.0f },
+					{ 1191.6f, -870.0f, 15.0f },
+					{ 1188.0f, -842.0f, 15.0f },
+					{ 1255.0f, -895.0f, 15.0f },
+					{ 1165.0f, -815.0f, 15.0f },
+					{ 1235.0f, -875.0f, 15.0f },
+					{ 1175.0f, -860.0f, 15.0f }
+				};
+				break;
+			case ArenaMapId::Staunton:
+				pts = {
+					{ 38.75f,  -725.375f, 22.8f },
+					{ 96.8f,   -1001.0f,  26.0f },
+					{ 310.0f,  -1045.0f,  26.0f },
+					{ 340.5f,  -1123.5f,  25.9f },
+					{ 87.25f,  -1548.5f,  28.3f },
+					{ 195.0f,  -545.0f,   26.0f },
+					{ 183.5f,  -120.0f,   16.2f },
+					{ 245.0f,  -1355.0f,  26.0f }
+				};
+				break;
+			case ArenaMapId::TheTower:
+				pts = {
+					{ 87.25f,  -1548.5f, 28.3f },
+					{ 87.25f,  -1515.0f, 28.3f },
+					{ 62.0f,   -1548.5f, 28.3f },
+					{ 112.0f,  -1548.5f, 28.3f },
+					{ 45.0f,   -1510.0f, 28.3f },
+					{ 130.0f,  -1565.0f, 28.3f },
+					{ 95.0f,   -1585.0f, 28.3f },
+					{ 70.0f,   -1495.0f, 28.3f }
+				};
+				break;
+			case ArenaMapId::BellevillePark:
+				pts = {
+					{ 38.75f,  -725.375f, 22.8f },
+					{ 70.0f,   -690.0f,   26.0f },
+					{ 10.0f,   -765.0f,   22.8f },
+					{ 96.8f,   -755.0f,   26.0f },
+					{ 10.0f,   -685.0f,   22.8f },
+					{ 80.0f,   -790.0f,   26.0f },
+					{ -15.0f,  -720.0f,   26.0f },
+					{ 55.0f,   -660.0f,   26.0f }
+				};
+				break;
+			case ArenaMapId::FortStaunton:
+				pts = {
+					{ 183.5f,  -17.5f,  16.2f },
+					{ 183.5f,  -120.0f, 16.2f },
+					{ 130.0f,  -165.0f, 16.2f },
+					{ 235.0f,  -110.0f, 16.2f },
+					{ 145.0f,  -65.0f,  16.2f },
+					{ 220.0f,  -165.0f, 16.2f },
+					{ 165.0f,  -185.0f, 16.2f },
+					{ 210.0f,  -60.0f,  16.2f }
+				};
+				break;
+			case ArenaMapId::Torrington:
+				pts = {
+					{ 340.5f,  -1123.5f, 25.9f },
+					{ 310.0f,  -1045.0f, 26.0f },
+					{ 255.0f,  -1145.0f, 26.0f },
+					{ 345.0f,  -1210.0f, 25.9f },
+					{ 285.0f,  -1085.0f, 26.0f },
+					{ 325.0f,  -1165.0f, 25.9f },
+					{ 270.0f,  -1040.0f, 26.0f },
+					{ 355.0f,  -1095.0f, 25.9f }
+				};
+				break;
+			case ArenaMapId::Shoreside:
+			case ArenaMapId::IndustrialPark:
+				pts = {
+					{ -1075.0f, -60.0f,  59.0f },
+					{ -1042.0f, -60.0f,  59.0f },
+					{ -1108.0f, -60.0f,  59.0f },
+					{ -1075.0f, -22.0f,  59.0f },
+					{ -1145.0f, -95.0f,  59.0f },
+					{ -1015.0f, -20.0f,  59.0f },
+					{ -1255.0f, -135.5f, 58.8f },
+					{ -1042.0f, -195.0f, 39.0f }
+				};
+				break;
+			case ArenaMapId::FrancisAirport:
+				pts = {
+					{ -1255.0f, -610.0f, 11.2f },
+					{ -1210.0f, -565.0f, 11.2f },
+					{ -1315.0f, -650.0f, 11.2f },
+					{ -1275.0f, -715.0f, 11.2f },
+					{ -1185.0f, -530.0f, 11.2f },
+					{ -1325.0f, -700.0f, 11.2f },
+					{ -1235.0f, -645.0f, 11.2f },
+					{ -1290.0f, -595.0f, 11.2f }
+				};
+				break;
+			case ArenaMapId::CochraneDam:
+				pts = {
+					{ -720.0f, 180.0f, 59.0f },
+					{ -780.0f, 145.0f, 59.0f },
+					{ -665.0f, 155.0f, 59.0f },
+					{ -720.0f, 235.0f, 59.0f },
+					{ -805.0f, 125.0f, 59.0f },
+					{ -645.0f, 210.0f, 59.0f },
+					{ -750.0f, 200.0f, 59.0f },
+					{ -690.0f, 130.0f, 59.0f }
+				};
+				break;
+			default:
+				break;
+			}
+		};
+
+		std::vector<Vec3> pts;
+		curatedPoints(arena, pts);
+		const float r = b.openWorld ? 95.0f : std::min(b.radiusMeters * 0.55f, 95.0f);
 		for(uint8_t i = 0; i < 8; ++i){
-			const float ang = (static_cast<float>(i) / 8.0f) * kTwoPi;
-			const float ringScale = (i % 2 == 0) ? 0.55f : 1.0f;
 			ArenaPickupSlot s{};
 			s.pickupId = i;
 			s.kind = kinds[i];
-			s.position = {
-				b.centerX + std::cos(ang) * (r * ringScale),
-				b.centerY + std::sin(ang) * (r * ringScale),
-				b.streetZ
-			};
+			if(i < pts.size()){
+				s.position = pts[i];
+			}else{
+				const float ang = (static_cast<float>(i) / 8.0f) * kTwoPi;
+				const float ringScale = (i % 2 == 0) ? 0.55f : 1.0f;
+				s.position = {
+					b.centerX + std::cos(ang) * (r * ringScale),
+					b.centerY + std::sin(ang) * (r * ringScale),
+					b.streetZ
+				};
+			}
 			s.available = true;
 			s.respawnAtMs = 0;
 			slots_.push_back(s);
@@ -289,7 +476,7 @@ inline const char *GameModeDisplayName(GameModeId mode)
 	case GameModeId::FenTy3_TeamDeathmatchStealth: return "TEAM DM STEALTH";
 	case GameModeId::FenTy4_StashTheCash:        return "STASH THE CASH";
 	case GameModeId::FenTy5_CaptureTheFlag:      return "CAPTURE THE FLAG";
-	case GameModeId::FenTy6_RatRace:             return "RAT RACE";
+	case GameModeId::FenTy6_RatRace:             return "RAT RACE (KEEPAWAY)";
 	case GameModeId::FenTy7_Domination:          return "DOMINATION";
 	case GameModeId::WaveSurvival:               return "WAVE SURVIVAL";
 	case GameModeId::GtaRace:                    return "GTA RACE";
@@ -311,6 +498,11 @@ inline const char *ArenaDisplayName(ArenaMapId arena)
 	case ArenaMapId::Staunton:       return "STAUNTON";
 	case ArenaMapId::Portland:       return "PORTLAND";
 	case ArenaMapId::Shoreside:      return "SHORESIDE VALE";
+	case ArenaMapId::BellevillePark: return "BELLEVILLE PARK (STAUNTON)";
+	case ArenaMapId::FortStaunton:   return "FORT STAUNTON (STAUNTON)";
+	case ArenaMapId::Torrington:     return "TORRINGTON (STAUNTON)";
+	case ArenaMapId::FrancisAirport: return "FRANCIS AIRPORT (SHORESIDE)";
+	case ArenaMapId::CochraneDam:    return "COCHRANE DAM (SHORESIDE)";
 	}
 	return "LIBERTY CITY";
 }

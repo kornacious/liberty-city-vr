@@ -90,8 +90,140 @@ inline std::array<Vec3, 4> GetArenaStreetSeeds(ArenaMapId arena)
 			{ -1108.0f, -60.0f,  59.0f },
 			{ -1075.0f, -22.0f,  59.0f }
 		}};
+	case ArenaMapId::BellevillePark:
+		return {{
+			{ 38.75f,  -725.375f, 22.8f },
+			{ 70.0f,   -690.0f,   26.0f },
+			{ 10.0f,   -765.0f,   22.8f },
+			{ 96.8f,   -755.0f,   26.0f }
+		}};
+	case ArenaMapId::FortStaunton:
+		return {{
+			{ 183.5f,  -17.5f,    16.2f },
+			{ 183.5f,  -120.0f,   16.2f },
+			{ 130.0f,  -165.0f,   16.2f },
+			{ 235.0f,  -110.0f,   16.2f }
+		}};
+	case ArenaMapId::Torrington:
+		return {{
+			{ 340.5f,  -1123.5f,  25.9f },
+			{ 310.0f,  -1045.0f,  26.0f },
+			{ 255.0f,  -1145.0f,  26.0f },
+			{ 345.0f,  -1210.0f,  25.9f }
+		}};
+	case ArenaMapId::FrancisAirport:
+		return {{
+			{ -1255.0f, -610.0f,  11.2f },
+			{ -1210.0f, -565.0f,  11.2f },
+			{ -1315.0f, -650.0f,  11.2f },
+			{ -1275.0f, -715.0f,  11.2f }
+		}};
+	case ArenaMapId::CochraneDam:
+		return {{
+			{ -720.0f,  180.0f,   59.0f },
+			{ -780.0f,  145.0f,   59.0f },
+			{ -665.0f,  155.0f,   59.0f },
+			{ -720.0f,  235.0f,   59.0f }
+		}};
 	}
 	return GetArenaStreetSeeds(ArenaMapId::LibertyCity);
+}
+
+// Opposing team base spawn seeds (Team 0 = Red / Crooks, Team 1 = Blue / Cops)
+// so team modes (TDM, CTF, Domination, Cops & Crooks) never spawn enemies side-by-side.
+inline std::array<Vec3, 2> GetArenaTeamBaseSeeds(ArenaMapId arena, uint8_t teamId)
+{
+	const bool t1 = ((teamId % 2u) == 1u);
+	switch(arena){
+	case ArenaMapId::LibertyCity:
+	case ArenaMapId::Portland:
+		return t1
+			? std::array<Vec3, 2>{{ { 1210.0f, -822.0f, 15.0f }, { 1142.8f, -675.2f, 14.9f } }} // Docks / Portland Police
+			: std::array<Vec3, 2>{{ { 892.75f, -425.75f, 14.8f }, { 906.0f, -405.0f, 14.8f } }}; // Red Light
+	case ArenaMapId::Chinatown:
+		return t1
+			? std::array<Vec3, 2>{{ { 1070.0f, -690.0f, 14.9f }, { 1055.0f, -720.0f, 14.9f } }}
+			: std::array<Vec3, 2>{{ { 920.0f,  -690.0f, 14.9f }, { 935.0f,  -660.0f, 14.9f } }};
+	case ArenaMapId::TheDocks:
+		return t1
+			? std::array<Vec3, 2>{{ { 1275.0f, -920.0f, 15.0f }, { 1255.0f, -895.0f, 15.0f } }}
+			: std::array<Vec3, 2>{{ { 1145.0f, -790.0f, 15.0f }, { 1165.0f, -815.0f, 15.0f } }};
+	case ArenaMapId::Staunton:
+		return t1
+			? std::array<Vec3, 2>{{ { 340.5f, -1123.5f, 25.9f }, { 310.0f, -1045.0f, 26.0f } }} // Torrington Police
+			: std::array<Vec3, 2>{{ { 38.75f, -725.375f, 22.8f }, { 70.0f, -690.0f, 26.0f } }}; // Belleville Park
+	case ArenaMapId::TheTower:
+		return t1
+			? std::array<Vec3, 2>{{ { 155.0f, -1585.0f, 28.3f }, { 130.0f, -1565.0f, 28.3f } }}
+			: std::array<Vec3, 2>{{ { 25.0f,  -1490.0f, 28.3f }, { 50.0f,  -1510.0f, 28.3f } }};
+	case ArenaMapId::BellevillePark:
+		return t1
+			? std::array<Vec3, 2>{{ { 110.0f, -805.0f, 26.0f }, { 96.8f, -765.0f, 26.0f } }}
+			: std::array<Vec3, 2>{{ { -25.0f, -645.0f, 26.0f }, { 10.0f, -685.0f, 22.8f } }};
+	case ArenaMapId::FortStaunton:
+		return t1
+			? std::array<Vec3, 2>{{ { 265.0f, -195.0f, 16.2f }, { 235.0f, -155.0f, 16.2f } }}
+			: std::array<Vec3, 2>{{ { 115.0f, -45.0f,  16.2f }, { 150.0f, -25.0f,  16.2f } }};
+	case ArenaMapId::Torrington:
+		return t1
+			? std::array<Vec3, 2>{{ { 365.0f, -1215.0f, 25.9f }, { 340.5f, -1165.0f, 25.9f } }}
+			: std::array<Vec3, 2>{{ { 245.0f, -1025.0f, 26.0f }, { 275.0f, -1045.0f, 26.0f } }};
+	case ArenaMapId::Shoreside:
+		return t1
+			? std::array<Vec3, 2>{{ { -1255.0f, -135.5f, 58.8f }, { -1255.0f, -610.0f, 11.2f } }} // Pike Creek Police / Airport
+			: std::array<Vec3, 2>{{ { -720.0f,  180.0f,  59.0f }, { -1042.0f, -195.0f, 39.0f } }}; // Cedar Grove / Wichita
+	case ArenaMapId::IndustrialPark:
+		return t1
+			? std::array<Vec3, 2>{{ { -1175.0f, -125.0f, 59.0f }, { -1145.0f, -95.0f, 59.0f } }}
+			: std::array<Vec3, 2>{{ { -985.0f,  10.0f,   59.0f }, { -1015.0f, -20.0f, 59.0f } }};
+	case ArenaMapId::FrancisAirport:
+		return t1
+			? std::array<Vec3, 2>{{ { -1340.0f, -725.0f, 11.2f }, { -1305.0f, -690.0f, 11.2f } }}
+			: std::array<Vec3, 2>{{ { -1175.0f, -515.0f, 11.2f }, { -1210.0f, -550.0f, 11.2f } }};
+	case ArenaMapId::CochraneDam:
+		return t1
+			? std::array<Vec3, 2>{{ { -825.0f, 115.0f, 59.0f }, { -790.0f, 140.0f, 59.0f } }}
+			: std::array<Vec3, 2>{{ { -625.0f, 235.0f, 59.0f }, { -660.0f, 205.0f, 59.0f } }};
+	default: {
+		const ArenaBounds b = GetArenaBounds(arena);
+		const float off = b.openWorld ? 110.0f : std::min(b.radiusMeters * 0.45f, 110.0f);
+		return t1
+			? std::array<Vec3, 2>{{ { b.centerX + off, b.centerY, b.streetZ }, { b.centerX + off * 0.8f, b.centerY + 12.0f, b.streetZ } }}
+			: std::array<Vec3, 2>{{ { b.centerX - off, b.centerY, b.streetZ }, { b.centerX - off * 0.8f, b.centerY - 12.0f, b.streetZ } }};
+	}
+	}
+}
+
+// Selects the curated street seed furthest from all alive opponents (anti-spawn-camp FFA spawn).
+inline Vec3 SelectBestFreeForAllSpawnSeed(ArenaMapId arena, uint8_t playerSlot,
+                                          const std::vector<Vec3> &opponentPositions)
+{
+	const auto seeds = GetArenaStreetSeeds(arena);
+	const auto b0 = GetArenaTeamBaseSeeds(arena, 0u);
+	const auto b1 = GetArenaTeamBaseSeeds(arena, 1u);
+	const std::array<Vec3, 6> candidates = {{
+		seeds[0], seeds[1], seeds[2], seeds[3], b0[0], b1[0]
+	}};
+	if(opponentPositions.empty())
+		return candidates[playerSlot % candidates.size()];
+
+	Vec3 best = candidates[playerSlot % candidates.size()];
+	float bestMinDistSq = -1.0f;
+	for(size_t i = 0; i < candidates.size(); ++i){
+		const Vec3 &c = candidates[(playerSlot + i) % candidates.size()];
+		float minDistSq = 1e18f;
+		for(const Vec3 &op : opponentPositions){
+			const float dx = c.x - op.x;
+			const float dy = c.y - op.y;
+			const float d2 = dx * dx + dy * dy;
+			if(d2 < minDistSq) minDistSq = d2;
+		}
+		if(minDistSq > bestMinDistSq){
+			bestMinDistSq = minDistSq;
+			best = c;
+		}
+	}
+	return best;
 }
 
 struct SpawnWorldCallbacks {

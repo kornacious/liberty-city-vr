@@ -57,30 +57,49 @@ constexpr ArenaMapId kServerSelectableArenas[] = {
 	ArenaMapId::LibertyCity,
 	ArenaMapId::Portland,
 	ArenaMapId::Staunton,
-	ArenaMapId::Shoreside
+	ArenaMapId::Shoreside,
+	ArenaMapId::Chinatown,
+	ArenaMapId::TheDocks,
+	ArenaMapId::BellevillePark,
+	ArenaMapId::FortStaunton,
+	ArenaMapId::Torrington,
+	ArenaMapId::TheTower,
+	ArenaMapId::IndustrialPark,
+	ArenaMapId::FrancisAirport,
+	ArenaMapId::CochraneDam
 };
+constexpr int kServerArenaCount = static_cast<int>(sizeof(kServerSelectableArenas) / sizeof(kServerSelectableArenas[0]));
 constexpr const char *kServerArenaLabels[] = {
 	"LIBERTY CITY (OPEN WORLD)",
-	"PORTLAND",
-	"STAUNTON ISLAND",
-	"SHORESIDE VALE"
+	"PORTLAND (FULL ISLAND)",
+	"STAUNTON ISLAND (FULL ISLAND)",
+	"SHORESIDE VALE (FULL ISLAND)",
+	"CHINATOWN (PORTLAND ARENA)",
+	"PORTLAND DOCKS (PORTLAND ARENA)",
+	"BELLEVILLE PARK (STAUNTON ARENA)",
+	"FORT STAUNTON / CAMPUS (STAUNTON ARENA)",
+	"TORRINGTON / CASINO (STAUNTON ARENA)",
+	"BEDFORD POINT / TOWER (STAUNTON ARENA)",
+	"PIKE CREEK / INDUSTRIAL (SHORESIDE ARENA)",
+	"FRANCIS AIRPORT (SHORESIDE ARENA)",
+	"COCHRANE DAM / CEDAR GROVE (SHORESIDE ARENA)"
 };
 
+// Clean 10-mode roster: FreeRoamNoTraffic retired (use Traffic: Off inside Co-op Sandbox);
+// Stealth DM / TDM folded into the Stealth Ruleset checkbox under DM / TDM.
 constexpr GameModeId kServerSelectableModes[] = {
-	GameModeId::FreeRoamNoTraffic,
 	GameModeId::FreeRoamCoop,
+	GameModeId::WaveSurvival,
 	GameModeId::FenTy0_Deathmatch,
-	GameModeId::FenTy1_DeathmatchStealth,
 	GameModeId::FenTy2_TeamDeathmatch,
-	GameModeId::FenTy3_TeamDeathmatchStealth,
 	GameModeId::FenTy4_StashTheCash,
 	GameModeId::FenTy5_CaptureTheFlag,
 	GameModeId::FenTy6_RatRace,
 	GameModeId::FenTy7_Domination,
-	GameModeId::WaveSurvival,
 	GameModeId::GtaRace,
 	GameModeId::CopsAndCrooks
 };
+constexpr int kServerModeCount = static_cast<int>(sizeof(kServerSelectableModes) / sizeof(kServerSelectableModes[0]));
 
 // Minimal self-contained Vulkan context + 16x16 dark-slate backdrop image so
 // Desktop::Present renders the ImGui control panel with zero re3 / librw linkage.
@@ -479,13 +498,15 @@ struct ServerUiState {
 	char serverNameBuf[64]{};
 	int port = kDefaultGamePort;
 	int maxPlayers = 16;
-	int modeIdx = 1;    // FreeRoamCoop
+	int modeIdx = 0;    // FreeRoamCoop
 	int arenaIdx = 0;   // LibertyCity
 	int trafficIdx = 2; // Normal
 	int wantedIdx = 1;  // PerPlayer
 	int maxWantedStars = 6;
 	int matchKillLimit = 20;
 	int matchTimeLimitMin = 5;
+	bool stealthRuleset = false;
+	bool friendlyFire = false;
 	bool highStarEvasionDecay = false;
 	bool allowCheats = false;
 	bool unlockAllIslands = true;
@@ -526,11 +547,15 @@ struct ServerUiState {
 		cfg.serverName = serverNameBuf;
 		cfg.port = static_cast<uint16_t>(std::clamp(port, 0, 65535));
 		cfg.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
-		cfg.modeIdx = std::clamp(modeIdx, 0, 12);
-		cfg.arenaIdx = std::clamp(arenaIdx, 0, 3);
+		cfg.modeIdx = std::clamp(modeIdx, 0, kServerModeCount - 1);
+		cfg.arenaIdx = std::clamp(arenaIdx, 0, kServerArenaCount - 1);
 		cfg.trafficIdx = std::clamp(trafficIdx, 0, 2);
 		cfg.wantedIdx = std::clamp(wantedIdx, 0, 2);
 		cfg.maxWantedStars = std::clamp(maxWantedStars, 1, 6);
+		cfg.matchKillLimit = std::clamp(matchKillLimit, 5, 100);
+		cfg.matchTimeLimitMin = std::clamp(matchTimeLimitMin, 1, 30);
+		cfg.stealthRuleset = stealthRuleset;
+		cfg.friendlyFire = friendlyFire;
 		cfg.highStarEvasionDecay = highStarEvasionDecay;
 		cfg.allowCheats = allowCheats;
 		cfg.unlockAllIslands = unlockAllIslands;
@@ -548,11 +573,15 @@ struct ServerUiState {
 		std::snprintf(serverNameBuf, sizeof(serverNameBuf), "%s", cfg.serverName.c_str());
 		port = cfg.port;
 		maxPlayers = std::clamp<int>(cfg.maxPlayers, 2, 32);
-		modeIdx = std::clamp(cfg.modeIdx, 0, 12);
-		arenaIdx = std::clamp(cfg.arenaIdx, 0, 3);
+		modeIdx = std::clamp(cfg.modeIdx, 0, kServerModeCount - 1);
+		arenaIdx = std::clamp(cfg.arenaIdx, 0, kServerArenaCount - 1);
 		trafficIdx = std::clamp(cfg.trafficIdx, 0, 2);
 		wantedIdx = std::clamp(cfg.wantedIdx, 0, 2);
 		maxWantedStars = std::clamp(cfg.maxWantedStars, 1, 6);
+		matchKillLimit = std::clamp(cfg.matchKillLimit, 5, 100);
+		matchTimeLimitMin = std::clamp(cfg.matchTimeLimitMin, 1, 30);
+		stealthRuleset = cfg.stealthRuleset;
+		friendlyFire = cfg.friendlyFire;
 		highStarEvasionDecay = cfg.highStarEvasionDecay;
 		allowCheats = cfg.allowCheats;
 		unlockAllIslands = cfg.unlockAllIslands;
@@ -562,6 +591,41 @@ struct ServerUiState {
 		timeOfDayHour = std::clamp(cfg.timeOfDayHour, 0.0f, 23.95f);
 		advanceClock = cfg.advanceClock;
 		weather = std::clamp(cfg.weather, 0, 3);
+	}
+
+	GameModeId ResolvedSelectedMode() const
+	{
+		const GameModeId base = kServerSelectableModes[std::clamp(modeIdx, 0, kServerModeCount - 1)];
+		if(stealthRuleset){
+			if(base == GameModeId::FenTy0_Deathmatch) return GameModeId::FenTy1_DeathmatchStealth;
+			if(base == GameModeId::FenTy2_TeamDeathmatch) return GameModeId::FenTy3_TeamDeathmatchStealth;
+		}
+		return base;
+	}
+
+	void ApplySmartDefaultsForServerMode(GameModeId mode)
+	{
+		if(mode == GameModeId::FreeRoamCoop){
+			arenaIdx = 0; // Liberty City
+			trafficIdx = 2; // Normal
+			wantedIdx = 1; // PerPlayer
+		}else if(mode == GameModeId::WaveSurvival){
+			if(arenaIdx == 0) arenaIdx = 4; // Chinatown
+			trafficIdx = 0;
+			wantedIdx = 0;
+		}else if(mode == GameModeId::GtaRace){
+			if(arenaIdx == 0 || arenaIdx >= 4) arenaIdx = 1; // Portland full island
+			trafficIdx = 1; // Low
+			wantedIdx = 0;
+		}else if(mode == GameModeId::CopsAndCrooks){
+			if(arenaIdx == 0 || arenaIdx >= 4) arenaIdx = 1; // Portland full island
+			trafficIdx = 2; // Normal
+			wantedIdx = 0;
+		}else{
+			if(arenaIdx < 4) arenaIdx = 4; // Chinatown compact arena
+			trafficIdx = 0;
+			wantedIdx = 0;
+		}
 	}
 
 	bool StartServer()
@@ -575,22 +639,31 @@ struct ServerUiState {
 			}
 		}
 
+		const GameModeId effMode = ResolvedSelectedMode();
+		if(IsStealthRadarMode(effMode)){
+			timeOfDayHour = 23.0f;
+			weather = 3; // Foggy night ambush atmosphere
+		}
+
 		CoordinatorConfig cfg{};
 		cfg.serverName = serverNameBuf[0] ? serverNameBuf : "LCVR Dedicated Server";
 		cfg.port = static_cast<uint16_t>(std::clamp(port, 0, 65535));
 		cfg.manifest.protocolVersion = kProtocolVersion;
 		cfg.manifest.hostTier = HostTier::DedicatedServer;
 		cfg.manifest.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
-		cfg.manifest.mode = kServerSelectableModes[std::clamp(modeIdx, 0, 12)];
-		cfg.manifest.arena = kServerSelectableArenas[std::clamp(arenaIdx, 0, 3)];
+		cfg.manifest.mode = effMode;
+		cfg.manifest.arena = kServerSelectableArenas[std::clamp(arenaIdx, 0, kServerArenaCount - 1)];
 		cfg.manifest.traffic = static_cast<TrafficDensityMode>(std::clamp(trafficIdx, 0, 2));
-		cfg.manifest.wanted = static_cast<WantedPolicy>(std::clamp(wantedIdx, 0, 2));
+		cfg.manifest.wanted = (effMode == GameModeId::WaveSurvival)
+			? WantedPolicy::Disabled
+			: static_cast<WantedPolicy>(std::clamp(wantedIdx, 0, 2));
 		cfg.manifest.maxWantedStars = static_cast<uint8_t>(std::clamp(maxWantedStars, 1, 6));
 		cfg.manifest.highStarEvasionDecay = highStarEvasionDecay;
 		cfg.manifest.allowCheats = allowCheats;
 		cfg.manifest.unlockAllIslands = unlockAllIslands;
-		cfg.matchKillLimit = static_cast<uint16_t>(std::clamp(matchKillLimit, 1, 200));
-		cfg.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 60) * 60);
+		cfg.manifest.friendlyFire = friendlyFire;
+		cfg.matchKillLimit = static_cast<uint16_t>(std::clamp(matchKillLimit, 5, 100));
+		cfg.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 30) * 60);
 
 		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 		if(!server->Start()){
@@ -715,16 +788,27 @@ struct ServerUiState {
 				port = std::clamp(port, 0, 65535);
 				ImGui::SliderInt("Max Players", &maxPlayers, 2, 32);
 
-				static const char *kModeNames[13] = {
-					"FREE ROAM (NO TRAFFIC)", "CO-OP SANDBOX", "DEATHMATCH", "DEATHMATCH STEALTH",
-					"TEAM DEATHMATCH", "TEAM DM STEALTH", "STASH THE CASH", "CAPTURE THE FLAG",
-					"RAT RACE", "DOMINATION", "WAVE SURVIVAL", "GTA RACE", "COPS N CROOKS"
+				static const char *kModeNames[kServerModeCount] = {
+					"CO-OP SANDBOX", "WAVE SURVIVAL", "DEATHMATCH", "TEAM DEATHMATCH",
+					"STASH THE CASH", "CAPTURE THE FLAG", "RAT RACE (KEEPAWAY)",
+					"DOMINATION", "GTA RACE", "COPS N CROOKS"
 				};
-				ImGui::Combo("Game Mode", &modeIdx, kModeNames, 13);
-				ImGui::Combo("Spawn / Map", &arenaIdx, kServerArenaLabels, 4);
+				if(ImGui::Combo("Game Mode", &modeIdx, kModeNames, kServerModeCount)){
+					ApplySmartDefaultsForServerMode(kServerSelectableModes[std::clamp(modeIdx, 0, kServerModeCount - 1)]);
+				}
+				ImGui::Combo("Spawn / Arena", &arenaIdx, kServerArenaLabels, kServerArenaCount);
 				{
-					const GameModeId selMode = kServerSelectableModes[std::clamp(modeIdx, 0, 12)];
-					if(IsPvpCombatMode(selMode) && !IsObjectiveGameMode(selMode)){
+					const GameModeId baseMode = kServerSelectableModes[std::clamp(modeIdx, 0, kServerModeCount - 1)];
+					if(baseMode == GameModeId::FreeRoamCoop){
+						ImGui::Checkbox("Co-op Friendly Fire (Allow Player PvP)", &friendlyFire);
+					}
+					if(baseMode == GameModeId::FenTy0_Deathmatch || baseMode == GameModeId::FenTy2_TeamDeathmatch){
+						if(ImGui::Checkbox("Stealth Ruleset (Night/Fog + Hidden Radar/Tags + Silent Bat)", &stealthRuleset)){
+							if(stealthRuleset){
+								timeOfDayHour = 23.0f;
+								weather = 3;
+							}
+						}
 						ImGui::SliderInt("Kill Limit", &matchKillLimit, 5, 50);
 						ImGui::SliderInt("Time Limit (min)", &matchTimeLimitMin, 1, 20);
 					}
@@ -813,10 +897,11 @@ struct ServerUiState {
 					if(activeMode == GameModeId::WaveSurvival){
 						const WaveState &ws = server->CurrentWaveState();
 						ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f),
-							"Mode: %s | Wave %u (%s) | Remaining: %u/%u%s",
+							"Mode: %s | Wave %u (%s) | Left: %u/%u | Lives: %u%s",
 							GameModeDisplayName(activeMode), unsigned(ws.waveNumber),
 							WaveFactionName(ws.faction), unsigned(ws.remainingAlive),
-							unsigned(ws.totalEnemies), ws.intermission ? " [INTERMISSION]" : "");
+							unsigned(ws.totalEnemies), unsigned(ws.teamLivesRemaining),
+							ws.teamWiped ? " [WIPED]" : (ws.intermission ? " [INTERMISSION]" : ""));
 					}else if(IsObjectiveGameMode(activeMode)){
 						const auto &os = server->CurrentObjectiveState();
 						const std::string objStr = FormatObjectiveSummary(os, 0u, 0u);

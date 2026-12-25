@@ -1,5 +1,7 @@
 #include "NetCoordinator.h"
 #include "NetDistributedWorld.h"
+#include "NetMatchRules.h"
+#include "NetSpawnResolver.h"
 #include "NetWantedEscalation.h"
 #include "client/FlatVrRigInput.h"
 
@@ -836,6 +838,116 @@ void TestV37CompetitiveAndWaveLifecycle()
 	std::printf("  [PASS] V3-7 PvP armour/headshots, 3s spawn protection, DM/TDM match lifecycle (Active->PostMatch->Countdown->Round2), WaveSurvival distributed WaveEnemy metadata & curated street objectives\n");
 }
 
+void TestV37bModeIdentityAndNewArenas()
+{
+	// 1. Verify all 5 new compact Staunton & Shoreside arenas have valid bounds, street seeds,
+	//    opposing team base spawns, curated pickups, and LAN beacon decode acceptance.
+	const ArenaMapId newArenas[5] = {
+		ArenaMapId::BellevillePark,
+		ArenaMapId::FortStaunton,
+		ArenaMapId::Torrington,
+		ArenaMapId::FrancisAirport,
+		ArenaMapId::CochraneDam
+	};
+	for(ArenaMapId a : newArenas){
+		assert(IsCompactArena(a));
+		const ArenaBounds b = GetArenaBounds(a);
+		assert(!b.openWorld && b.radiusMeters >= 180.0f && b.radiusMeters <= 250.0f);
+		const auto base0 = GetArenaTeamBaseSeeds(a, 0u);
+		const auto base1 = GetArenaTeamBaseSeeds(a, 1u);
+		const float sep = std::hypot(base0[0].x - base1[0].x, base0[0].y - base1[0].y);
+		assert(sep >= 120.0f); // Red & Blue bases must be cleanly separated!
+
+		ArenaPickupManager pm;
+		pm.LoadArena(a, true);
+		assert(pm.Slots().size() == 8u);
+		assert(pm.Slots()[0].kind == ArenaPickupKind::Health);
+
+		LanDiscoveryBeacon beacon{};
+		beacon.mode = GameModeId::FenTy7_Domination;
+		beacon.arena = a;
+		beacon.roomCode = "LC-TEST";
+		beacon.serverName = "District Arena";
+		ByteWriter bw;
+		beacon.Encode(bw);
+		ByteReader br(bw.Buffer().data(), bw.Size());
+		LanDiscoveryBeacon decoded{};
+		assert(decoded.Decode(br) && decoded.arena == a);
+	}
+
+	// 2. Verify Stash the Cash rotating drop-off + full carried loot drop + high-roller bonus.
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::FenTy4_StashTheCash, ArenaMapId::BellevillePark);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 initialStash = ctrl.State().stashZonePos;
+		assert(ctrl.Step(100, { { 0, 0, ctrl.State().cashPositions[0], true, false } }, awards));
+		assert(ctrl.Step(200, { { 0, 0, ctrl.State().cashPositions[1], true, false } }, awards));
+		assert(ctrl.State().playerCarriedCash[0] == 1000u);
+		// Dying drops ALL $1000 into the dropped briefcase (never destroys $500!).
+		assert(ctrl.OnPlayerKilled(0, 1, { 50.0f, -720.0f, 22.8f }, 300, awards));
+		assert(ctrl.State().playerCarriedCash[0] == 0u);
+		assert(ctrl.State().cashValues[0] == 1000u);
+		// Killer picks up the $1000 bag and banks -> +25% high-roller bonus ($1250) & stash rotates!
+		assert(ctrl.Step(400, { { 1, 1, ctrl.State().cashPositions[0], true, false } }, awards));
+		assert(ctrl.State().playerCarriedCash[1] == 1000u);
+		assert(ctrl.Step(500, { { 1, 1, initialStash, true, false } }, awards));
+		assert(ctrl.State().playerBankedCash[1] == 1250u);
+		assert(std::hypot(ctrl.State().stashZonePos.x - initialStash.x,
+		                  ctrl.State().stashZonePos.y - initialStash.y) > 5.0f);
+	}
+
+	// 3. Verify Cops & Crooks info asymmetry (Cop radar tracks Boss, Crook sees Getaway; requires both teams).
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::CopsAndCrooks, ArenaMapId::Torrington);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 getaway = ctrl.State().getawayPos;
+		// Solo Crook cannot win unopposed with 0 Cops!
+		ctrl.Step(100, { { 0, 0, getaway, true, true } }, awards);
+		assert(!ctrl.State().bothTeamsPresent && !ctrl.State().roundEnded);
+		// With Cop present, Cop's primary nav target is Boss position, NOT Getaway!
+		const Vec3 bossSpot{ 280.0f, -1080.0f, 26.0f };
+		ctrl.Step(200, { { 0, 0, bossSpot, true, true }, { 1, 1, { 360.0f, -1200.0f, 25.9f }, true, true } }, awards);
+		assert(ctrl.State().bothTeamsPresent);
+		const Vec3 crookNav = PrimaryNavigationTargetForPlayer(ctrl.State(), 0u, 0u);
+		const Vec3 copNav = PrimaryNavigationTargetForPlayer(ctrl.State(), 1u, 1u);
+		assert(std::fabs(crookNav.x - getaway.x) < 1.0f);
+		assert(std::fabs(copNav.x - bossSpot.x) < 1.0f);
+	}
+
+	// 4. Verify Stealth nameplate hiding, Co-op Friendly Fire manifest flag, and Wave Survival Team Lives/Wipe.
+	{
+		RadarTargetState farEnemy{};
+		farEnemy.playerId = 2; farEnemy.teamId = 1; farEnemy.alive = true;
+		farEnemy.position = { 40.0f, 0.0f, 15.0f };
+		assert(!IsEnemyNameplateVisible(GameModeId::FenTy1_DeathmatchStealth, 0u, { 0.0f, 0.0f, 15.0f }, farEnemy, 5000u));
+		farEnemy.position = { 6.0f, 0.0f, 15.0f };
+		assert(IsEnemyNameplateVisible(GameModeId::FenTy1_DeathmatchStealth, 0u, { 0.0f, 0.0f, 15.0f }, farEnemy, 5000u));
+
+		SessionManifest m{};
+		m.friendlyFire = true;
+		m.arena = ArenaMapId::FrancisAirport;
+		ByteWriter mw;
+		m.Serialize(mw);
+		ByteReader mr(mw.Buffer().data(), mw.Size());
+		SessionManifest md{};
+		assert(md.Deserialize(mr) && md.friendlyFire && md.arena == ArenaMapId::FrancisAirport);
+		assert(IsPvpDamageAllowed(GameModeId::FreeRoamCoop, true));
+		assert(!IsPvpDamageAllowed(GameModeId::FreeRoamCoop, false));
+
+		WaveSurvivalController wc;
+		wc.Start(1000u, 1u);
+		const uint8_t startLives = wc.State().teamLivesRemaining;
+		assert(startLives >= 2u);
+		for(uint8_t i = 0; i < startLives; ++i)
+			assert(wc.RecordPlayerDeath(2000u + i * 100u));
+		assert(wc.State().teamWiped && wc.State().intermission);
+	}
+
+	std::printf("  [PASS] V3-7b 5 new Staunton/Shoreside arenas, opposing team bases, Stash loot/rotation, Cops&Crooks asymmetry, Stealth tags, Co-op FF & Wave team-wipe\n");
+}
+
 } // namespace
 
 int main()
@@ -849,6 +961,7 @@ int main()
 	TestV3Phase4CustodianCombatAndLocoSync();
 	TestV3Phase5PoliceWantedResprayBribeAndHeli();
 	TestV37CompetitiveAndWaveLifecycle();
+	TestV37bModeIdentityAndNewArenas();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

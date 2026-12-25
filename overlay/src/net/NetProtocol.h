@@ -81,6 +81,12 @@ enum class GameModeId : uint8_t {
 	CopsAndCrooks = 12
 };
 
+inline bool IsFreeRoamMode(GameModeId mode)
+{
+	return mode == GameModeId::FreeRoamCoop ||
+	       mode == GameModeId::FreeRoamNoTraffic;
+}
+
 inline bool IsCooperativeMode(GameModeId mode)
 {
 	return mode == GameModeId::FreeRoamCoop ||
@@ -129,7 +135,13 @@ inline bool IsPvpCombatMode(GameModeId mode)
 	       mode == GameModeId::CopsAndCrooks;
 }
 
-// All 8 designated arena/district layouts from GTA III's cut multiplayer FEM_MA entries.
+inline bool IsPvpDamageAllowed(GameModeId mode, bool coopFriendlyFire)
+{
+	return IsPvpCombatMode(mode) || (IsFreeRoamMode(mode) && coopFriendlyFire);
+}
+
+// Open-world, full-island, and compact district arenas across all 3 islands
+// (Portland, Staunton Island, and Shoreside Vale).
 enum class ArenaMapId : uint8_t {
 	LibertyCity = 0,
 	RedLight = 1,
@@ -140,8 +152,23 @@ enum class ArenaMapId : uint8_t {
 	TheDocks = 6,
 	Staunton = 7,
 	Portland = 8,
-	Shoreside = 9
+	Shoreside = 9,
+	BellevillePark = 10,
+	FortStaunton = 11,
+	Torrington = 12,
+	FrancisAirport = 13,
+	CochraneDam = 14
 };
+
+constexpr ArenaMapId kMaxArenaMapId = ArenaMapId::CochraneDam;
+
+inline bool IsCompactArena(ArenaMapId arena)
+{
+	return arena != ArenaMapId::LibertyCity &&
+	       arena != ArenaMapId::Portland &&
+	       arena != ArenaMapId::Staunton &&
+	       arena != ArenaMapId::Shoreside;
+}
 
 struct ArenaBounds {
 	ArenaMapId id = ArenaMapId::LibertyCity;
@@ -178,6 +205,16 @@ inline ArenaBounds GetArenaBounds(ArenaMapId arena)
 		return { arena, "portland", 1145.0f, -555.0f, 585.0f, -15.0f, 130.0f, false, 15.0f };
 	case ArenaMapId::Shoreside:
 		return { arena, "shoreside", -1075.0f, -60.0f, 680.0f, -15.0f, 160.0f, false, 59.0f };
+	case ArenaMapId::BellevillePark:
+		return { arena, "belleville-park", 38.75f, -725.375f, 200.0f, -15.0f, 150.0f, false, 22.8f };
+	case ArenaMapId::FortStaunton:
+		return { arena, "fort-staunton", 183.5f, -120.0f, 215.0f, -15.0f, 160.0f, false, 16.2f };
+	case ArenaMapId::Torrington:
+		return { arena, "torrington", 310.0f, -1123.5f, 205.0f, -15.0f, 170.0f, false, 25.9f };
+	case ArenaMapId::FrancisAirport:
+		return { arena, "francis-airport", -1255.0f, -610.0f, 240.0f, -15.0f, 120.0f, false, 11.2f };
+	case ArenaMapId::CochraneDam:
+		return { arena, "cochrane-dam", -720.0f, 180.0f, 225.0f, -15.0f, 160.0f, false, 59.0f };
 	}
 	return GetArenaBounds(ArenaMapId::LibertyCity);
 }
@@ -418,7 +455,8 @@ enum class MatchPhase : uint8_t {
 	FreeRoam = 0,
 	Countdown = 1,
 	Active = 2,
-	PostMatch = 3
+	PostMatch = 3,
+	WaitingForTeams = 4
 };
 
 struct MatchLifecycleState {
@@ -450,7 +488,7 @@ struct MatchLifecycleState {
 		   !r.ReadU16(killLimit) || !r.ReadU16(timeLimitSec) ||
 		   !r.ReadU8(winnerIdOrTeam) || !r.ReadU8(teamFlag) || !r.ReadU32(winnerScore))
 			return false;
-		phase = static_cast<MatchPhase>(ph <= 3u ? ph : 3u);
+		phase = static_cast<MatchPhase>(ph <= 4u ? ph : 3u);
 		winnerIsTeam = (teamFlag != 0u);
 		return true;
 	}

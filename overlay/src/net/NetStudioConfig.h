@@ -21,11 +21,15 @@ struct NetStudioSavedConfig {
 	std::string serverName = "LCVR Dedicated Server";
 	uint16_t port = kDefaultGamePort;
 	uint8_t maxPlayers = 16;
-	int modeIdx = 1;           // FreeRoamCoop
-	int arenaIdx = 0;          // 0=LibertyCity, 1=Portland, 2=Staunton, 3=Shoreside
+	int modeIdx = 0;           // 0=FreeRoamCoop (FreeRoamNoTraffic retired)
+	int arenaIdx = 0;          // 0=LibertyCity..12=CochraneDam
 	int trafficIdx = 2;        // Normal
 	int wantedIdx = 1;         // PerPlayer
 	int maxWantedStars = 6;
+	int matchKillLimit = 20;
+	int matchTimeLimitMin = 5;
+	bool stealthRuleset = false;
+	bool friendlyFire = false;
 	bool highStarEvasionDecay = false;
 	bool allowCheats = false;
 	bool unlockAllIslands = true;
@@ -81,10 +85,14 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "Port=" << static_cast<unsigned>(cfg.port) << "\n";
 	os << "MaxPlayers=" << static_cast<unsigned>(std::clamp<int>(cfg.maxPlayers, 2, 32)) << "\n";
 	os << "ModeIdx=" << std::clamp(cfg.modeIdx, 0, 12) << "\n";
-	os << "ArenaIdx=" << std::clamp(cfg.arenaIdx, 0, 8) << "\n";
+	os << "ArenaIdx=" << std::clamp(cfg.arenaIdx, 0, 15) << "\n";
 	os << "TrafficIdx=" << std::clamp(cfg.trafficIdx, 0, 2) << "\n";
 	os << "WantedIdx=" << std::clamp(cfg.wantedIdx, 0, 2) << "\n";
 	os << "MaxWantedStars=" << std::clamp(cfg.maxWantedStars, 1, 6) << "\n";
+	os << "MatchKillLimit=" << std::clamp(cfg.matchKillLimit, 5, 100) << "\n";
+	os << "MatchTimeLimitMin=" << std::clamp(cfg.matchTimeLimitMin, 1, 30) << "\n";
+	os << "StealthRuleset=" << (cfg.stealthRuleset ? 1 : 0) << "\n";
+	os << "FriendlyFire=" << (cfg.friendlyFire ? 1 : 0) << "\n";
 	os << "HighStarEvasionDecay=" << (cfg.highStarEvasionDecay ? 1 : 0) << "\n";
 	os << "AllowCheats=" << (cfg.allowCheats ? 1 : 0) << "\n";
 	os << "UnlockAllIslands=" << (cfg.unlockAllIslands ? 1 : 0) << "\n";
@@ -136,7 +144,7 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			out.modeIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 12));
 			anyKey = true;
 		}else if(key == "ArenaIdx"){
-			out.arenaIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 8));
+			out.arenaIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 15));
 			anyKey = true;
 		}else if(key == "TrafficIdx"){
 			out.trafficIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 2));
@@ -146,6 +154,18 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "MaxWantedStars"){
 			out.maxWantedStars = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 6));
+			anyKey = true;
+		}else if(key == "MatchKillLimit"){
+			out.matchKillLimit = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 5, 100));
+			anyKey = true;
+		}else if(key == "MatchTimeLimitMin"){
+			out.matchTimeLimitMin = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 30));
+			anyKey = true;
+		}else if(key == "StealthRuleset"){
+			out.stealthRuleset = detail::ParseStudioBool(val, out.stealthRuleset);
+			anyKey = true;
+		}else if(key == "FriendlyFire"){
+			out.friendlyFire = detail::ParseStudioBool(val, out.friendlyFire);
 			anyKey = true;
 		}else if(key == "HighStarEvasionDecay"){
 			out.highStarEvasionDecay = detail::ParseStudioBool(val, out.highStarEvasionDecay);

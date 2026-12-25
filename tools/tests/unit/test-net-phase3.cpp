@@ -89,7 +89,7 @@ void TestObjectiveModesAllSix()
 		assert(ctrl.State().winnerIdOrTeam == 0u);
 	}
 
-	// 3. FEN_TY6: Rat Race
+	// 3. FEN_TY6: Rat Race (60-second keepaway + hunter bounty)
 	{
 		ObjectiveModeController ctrl;
 		ctrl.Reset(GameModeId::FenTy6_RatRace, ArenaMapId::TheTower);
@@ -99,8 +99,8 @@ void TestObjectiveModesAllSix()
 		assert(ctrl.Step(1000, { { 2, 2, ratStart, true, false } }, awards));
 		assert(ctrl.State().ratCarrierPlayerId == 2);
 
-		// Hold for 10 seconds -> 100 pts -> win
-		for(int sec = 1; sec <= 10; ++sec){
+		// Hold for 60 seconds -> 60/60 -> win
+		for(int sec = 1; sec <= 60; ++sec){
 			assert(ctrl.Step(static_cast<uint32_t>(1000 + sec * 1000), { { 2, 2, { ratStart.x + float(sec), ratStart.y, 15.0f }, true, false } }, awards));
 		}
 		assert(ctrl.State().roundEnded);

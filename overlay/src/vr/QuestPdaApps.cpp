@@ -725,8 +725,11 @@ enum class NetRowAction : uint8_t {
 	CycleMaxWanted,
 	CycleCheats,
 	CycleUnlockIslands,
+	CycleStealthRuleset,
+	CycleFriendlyFire,
 	CycleVoice,
 	SendPing,
+	ResetRaceCar,
 	ScanLan,
 	CycleDirectIpOctet,
 	DirectConnect,
@@ -779,6 +782,8 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleMaxWanted ||
 			action == NetRowAction::CycleCheats ||
 			action == NetRowAction::CycleUnlockIslands ||
+			action == NetRowAction::CycleStealthRuleset ||
+			action == NetRowAction::CycleFriendlyFire ||
 			action == NetRowAction::CycleVoice ||
 			action == NetRowAction::CycleDirectIpOctet);
 		gNetRows.push_back(std::move(rv));
@@ -826,6 +831,13 @@ void RefreshNetRows() {
 			pushRow("DISCONNECT SESSION", "LEAVE", true, NetRowAction::HostOrDisconnect);
 		}
 		pushRow("GAME MODE", lcvr::net::GameModeDisplayName(snap.selectedMode), editableOffline, NetRowAction::CycleMode);
+		if(snap.selectedMode == lcvr::net::GameModeId::FenTy0_Deathmatch ||
+		   snap.selectedMode == lcvr::net::GameModeId::FenTy2_TeamDeathmatch) {
+			pushRow("STEALTH RULESET", snap.selectedStealthRuleset ? "ON (NIGHT/FOG)" : "OFF", editableOffline, NetRowAction::CycleStealthRuleset);
+		}
+		if(snap.selectedMode == lcvr::net::GameModeId::FreeRoamCoop) {
+			pushRow("FRIENDLY FIRE", snap.selectedFriendlyFire ? "ON (CO-OP PVP)" : "OFF", editableOffline, NetRowAction::CycleFriendlyFire);
+		}
 		pushRow("ARENA MAP", lcvr::net::ArenaDisplayName(snap.selectedArena), editableOffline, NetRowAction::CycleArena);
 		const char *trafficLabel =
 			snap.selectedTraffic == lcvr::net::TrafficDensityMode::Off ? "OFF" :
@@ -846,6 +858,9 @@ void RefreshNetRows() {
 		pushRow("VOICE CHAT", lcvr::net::VoiceChannelModeName(snap.selectedVoice), true, NetRowAction::CycleVoice);
 		if(snap.connected) {
 			pushRow("TACTICAL 3D PING", "SEND PING", true, NetRowAction::SendPing);
+			if(snap.selectedMode == lcvr::net::GameModeId::GtaRace) {
+				pushRow("RESET RACE CAR", "SPAWN BANSHEE", true, NetRowAction::ResetRaceCar);
+			}
 		}
 		pushRow("ROOM CODE", snap.roomCode.empty() ? "NOT HOSTING" : snap.roomCode, false);
 		{
@@ -1003,6 +1018,14 @@ bool CycleNetRow(int rowIndex, int direction) {
 		if(!editableOffline) return false;
 		NetGameSession::CycleSelectedUnlockAllIslands(direction);
 		break;
+	case NetRowAction::CycleStealthRuleset:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedStealthRuleset(direction);
+		break;
+	case NetRowAction::CycleFriendlyFire:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedFriendlyFire(direction);
+		break;
 	case NetRowAction::CycleVoice:
 		NetGameSession::CycleVoiceMode(direction);
 		break;
@@ -1144,6 +1167,10 @@ void ActivateNetRow(int rowIndex) {
 	case NetRowAction::CancelTransition:
 		gNetConfirm.Clear();
 		std::snprintf(gNotice, sizeof(gNotice), "WORLD RELOAD CANCELLED");
+		break;
+	case NetRowAction::ResetRaceCar:
+		if(NetGameSession::ResetLocalRaceVehicle())
+			std::snprintf(gNotice, sizeof(gNotice), "RACE VEHICLE RESET");
 		break;
 	default:
 		break;

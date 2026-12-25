@@ -51,6 +51,7 @@ struct ObjectiveStateSnapshot {
 
 	// FEN_TY4: Stash the Cash
 	std::array<Vec3, 4> cashPositions{};
+	std::array<uint16_t, 4> cashValues{ 500, 500, 500, 500 };
 	uint8_t activeCashMask = 0;
 	Vec3 stashZonePos{};
 	std::array<uint16_t, 32> playerCarriedCash{};
@@ -65,18 +66,18 @@ struct ObjectiveStateSnapshot {
 	std::array<uint8_t, 2> teamCaptures{ 0, 0 };
 	uint8_t captureLimit = 3;
 
-	// FEN_TY6: Rat Race
+	// FEN_TY6: Rat Race (Keepaway)
 	uint8_t ratCarrierPlayerId = kInvalidPlayerId;
 	Vec3 ratPos{};
 	std::array<uint16_t, 32> ratHoldScores{};
-	uint16_t ratTargetScore = 100;
+	uint16_t ratTargetScore = 60; // 60 seconds of hold time (+1/sec)
 
 	// FEN_TY7: Domination
 	std::array<Vec3, 3> domZonePos{};
 	std::array<uint8_t, 3> domOwnerTeam{ 0xFFu, 0xFFu, 0xFFu };
 	std::array<int8_t, 3> domProgress{ 0, 0, 0 }; // -100 = Team 0, +100 = Team 1
 	std::array<uint16_t, 2> domTeamScore{ 0, 0 };
-	uint16_t domTargetScore = 150;
+	uint16_t domTargetScore = 450; // +5/sec per zone -> ~2-3 min tactical tug-of-war
 
 	// GtaRace
 	uint8_t checkpointCount = 6;
@@ -87,6 +88,8 @@ struct ObjectiveStateSnapshot {
 	// CopsAndCrooks
 	uint8_t bossPlayerId = kInvalidPlayerId;
 	Vec3 getawayPos{};
+	Vec3 bossPos{};
+	bool bothTeamsPresent = false;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -110,6 +113,7 @@ struct ObjectiveStateSnapshot {
 				w.WriteF32(cashPositions[i].x);
 				w.WriteF32(cashPositions[i].y);
 				w.WriteF32(cashPositions[i].z);
+				w.WriteU16(cashValues[i]);
 			}
 			std::vector<uint8_t> carriers;
 			for(uint8_t pid = 0; pid < 32; ++pid){
@@ -192,6 +196,10 @@ struct ObjectiveStateSnapshot {
 			w.WriteF32(getawayPos.x);
 			w.WriteF32(getawayPos.y);
 			w.WriteF32(getawayPos.z);
+			w.WriteF32(bossPos.x);
+			w.WriteF32(bossPos.y);
+			w.WriteF32(bossPos.z);
+			w.WriteU8(bothTeamsPresent ? 1u : 0u);
 			break;
 		}
 		default:
@@ -221,7 +229,8 @@ struct ObjectiveStateSnapshot {
 			   !r.ReadF32(stashZonePos.x) || !r.ReadF32(stashZonePos.y) || !r.ReadF32(stashZonePos.z))
 				return false;
 			for(size_t i = 0; i < 4; ++i){
-				if(!r.ReadF32(cashPositions[i].x) || !r.ReadF32(cashPositions[i].y) || !r.ReadF32(cashPositions[i].z))
+				if(!r.ReadF32(cashPositions[i].x) || !r.ReadF32(cashPositions[i].y) || !r.ReadF32(cashPositions[i].z) ||
+				   !r.ReadU16(cashValues[i]))
 					return false;
 			}
 			uint8_t count = 0;
@@ -294,9 +303,13 @@ struct ObjectiveStateSnapshot {
 			return true;
 		}
 		case GameModeId::CopsAndCrooks: {
+			uint8_t bothFlag = 0;
 			if(!r.ReadU8(bossPlayerId) ||
-			   !r.ReadF32(getawayPos.x) || !r.ReadF32(getawayPos.y) || !r.ReadF32(getawayPos.z))
+			   !r.ReadF32(getawayPos.x) || !r.ReadF32(getawayPos.y) || !r.ReadF32(getawayPos.z) ||
+			   !r.ReadF32(bossPos.x) || !r.ReadF32(bossPos.y) || !r.ReadF32(bossPos.z) ||
+			   !r.ReadU8(bothFlag))
 				return false;
+			bothTeamsPresent = (bothFlag != 0u);
 			return true;
 		}
 		default:
@@ -330,7 +343,7 @@ public:
 		// flags, domination zones, race checkpoints, and getaway zones never spawn inside buildings.
 		struct ArenaStreetObjectives {
 			bool curated = false;
-			Vec3 stashZone{};
+			std::array<Vec3, 3> stashZones{};
 			std::array<Vec3, 4> cash{};
 			std::array<Vec3, 2> ctfBases{};
 			Vec3 ratStart{};
@@ -344,7 +357,11 @@ public:
 			case ArenaMapId::LibertyCity:
 			case ArenaMapId::Portland:
 				o.curated = true;
-				o.stashZone = { 1045.0f, -210.0f, 14.8f }; // Hepburn Heights / Harwood road
+				o.stashZones = {{
+					{ 1045.0f, -210.0f, 14.8f }, // Hepburn Heights / Harwood road
+					{ 1210.0f, -822.0f, 15.0f }, // Portland Docks
+					{ 912.0f,  -395.0f, 14.8f }  // Red Light North
+				}};
 				o.cash = {{
 					{ 892.75f,  -425.75f, 14.8f }, // Red Light District main street
 					{ 995.0f,   -690.0f,  14.9f }, // Chinatown road
@@ -371,9 +388,79 @@ public:
 				}};
 				o.getaway = { 1210.0f, -822.0f, 15.0f }; // Portland Docks extraction
 				break;
+			case ArenaMapId::Chinatown:
+				o.curated = true;
+				o.stashZones = {{
+					{ 995.0f,  -650.0f, 14.9f },
+					{ 940.0f,  -670.0f, 14.9f },
+					{ 1055.0f, -715.0f, 14.9f }
+				}};
+				o.cash = {{
+					{ 995.0f,  -690.0f, 14.9f },
+					{ 965.0f,  -685.0f, 14.9f },
+					{ 1025.0f, -690.0f, 14.9f },
+					{ 995.0f,  -722.0f, 14.9f }
+				}};
+				o.ctfBases = {{
+					{ 920.0f,  -690.0f, 14.9f },
+					{ 1070.0f, -690.0f, 14.9f }
+				}};
+				o.ratStart = { 995.0f, -690.0f, 14.9f };
+				o.domZones = {{
+					{ 940.0f,  -685.0f, 14.9f },
+					{ 995.0f,  -690.0f, 14.9f },
+					{ 1055.0f, -715.0f, 14.9f }
+				}};
+				o.raceLoop = {{
+					{ 920.0f,  -690.0f, 14.9f },
+					{ 995.0f,  -650.0f, 14.9f },
+					{ 1070.0f, -690.0f, 14.9f },
+					{ 1055.0f, -722.0f, 14.9f },
+					{ 995.0f,  -722.0f, 14.9f },
+					{ 940.0f,  -710.0f, 14.9f }
+				}};
+				o.getaway = { 1070.0f, -690.0f, 14.9f };
+				break;
+			case ArenaMapId::TheDocks:
+				o.curated = true;
+				o.stashZones = {{
+					{ 1210.0f, -822.0f, 15.0f },
+					{ 1255.0f, -895.0f, 15.0f },
+					{ 1165.0f, -815.0f, 15.0f }
+				}};
+				o.cash = {{
+					{ 1224.5f, -840.2f, 15.0f },
+					{ 1191.6f, -870.0f, 15.0f },
+					{ 1188.0f, -842.0f, 15.0f },
+					{ 1235.0f, -875.0f, 15.0f }
+				}};
+				o.ctfBases = {{
+					{ 1145.0f, -790.0f, 15.0f },
+					{ 1275.0f, -920.0f, 15.0f }
+				}};
+				o.ratStart = { 1210.0f, -855.0f, 15.0f };
+				o.domZones = {{
+					{ 1165.0f, -815.0f, 15.0f },
+					{ 1210.0f, -855.0f, 15.0f },
+					{ 1255.0f, -895.0f, 15.0f }
+				}};
+				o.raceLoop = {{
+					{ 1145.0f, -790.0f, 15.0f },
+					{ 1210.0f, -822.0f, 15.0f },
+					{ 1275.0f, -870.0f, 15.0f },
+					{ 1255.0f, -920.0f, 15.0f },
+					{ 1191.6f, -895.0f, 15.0f },
+					{ 1165.0f, -842.0f, 15.0f }
+				}};
+				o.getaway = { 1275.0f, -920.0f, 15.0f };
+				break;
 			case ArenaMapId::Staunton:
 				o.curated = true;
-				o.stashZone = { 38.75f, -725.375f, 22.8f };
+				o.stashZones = {{
+					{ 38.75f,  -725.375f, 22.8f },
+					{ 340.5f,  -1123.5f,  25.9f },
+					{ 183.5f,  -120.0f,   16.2f }
+				}};
 				o.cash = {{
 					{ 96.8f,   -1001.0f, 26.0f },
 					{ 310.0f,  -1045.0f, 26.0f },
@@ -382,13 +469,13 @@ public:
 				}};
 				o.ctfBases = {{
 					{ 38.75f,  -725.375f, 22.8f },
-					{ 87.25f,  -1548.5f,  28.3f }
+					{ 340.5f,  -1123.5f,  25.9f }
 				}};
 				o.ratStart = { 96.8f, -1001.0f, 26.0f };
 				o.domZones = {{
 					{ 38.75f,  -725.375f, 22.8f },
 					{ 96.8f,   -1001.0f,  26.0f },
-					{ 245.0f,  -1355.0f,  26.0f }
+					{ 310.0f,  -1123.5f,  25.9f }
 				}};
 				o.raceLoop = {{
 					{ 96.8f,   -1001.0f,  26.0f },
@@ -400,9 +487,145 @@ public:
 				}};
 				o.getaway = { 87.25f, -1548.5f, 28.3f };
 				break;
+			case ArenaMapId::TheTower:
+				o.curated = true;
+				o.stashZones = {{
+					{ 87.25f, -1515.0f, 28.3f },
+					{ 45.0f,  -1510.0f, 28.3f },
+					{ 130.0f, -1565.0f, 28.3f }
+				}};
+				o.cash = {{
+					{ 87.25f, -1548.5f, 28.3f },
+					{ 62.0f,  -1548.5f, 28.3f },
+					{ 112.0f, -1548.5f, 28.3f },
+					{ 95.0f,  -1585.0f, 28.3f }
+				}};
+				o.ctfBases = {{
+					{ 25.0f,  -1490.0f, 28.3f },
+					{ 155.0f, -1585.0f, 28.3f }
+				}};
+				o.ratStart = { 87.25f, -1548.5f, 28.3f };
+				o.domZones = {{
+					{ 45.0f,  -1510.0f, 28.3f },
+					{ 87.25f, -1548.5f, 28.3f },
+					{ 130.0f, -1565.0f, 28.3f }
+				}};
+				o.raceLoop = {{
+					{ 25.0f,  -1490.0f, 28.3f },
+					{ 87.25f, -1515.0f, 28.3f },
+					{ 155.0f, -1548.5f, 28.3f },
+					{ 130.0f, -1585.0f, 28.3f },
+					{ 87.25f, -1585.0f, 28.3f },
+					{ 45.0f,  -1548.5f, 28.3f }
+				}};
+				o.getaway = { 155.0f, -1585.0f, 28.3f };
+				break;
+			case ArenaMapId::BellevillePark:
+				o.curated = true;
+				o.stashZones = {{
+					{ 38.75f, -725.375f, 22.8f },
+					{ 96.8f,  -755.0f,   26.0f },
+					{ 10.0f,  -685.0f,   22.8f }
+				}};
+				o.cash = {{
+					{ 70.0f,  -690.0f, 26.0f },
+					{ 10.0f,  -765.0f, 22.8f },
+					{ 80.0f,  -790.0f, 26.0f },
+					{ -15.0f, -720.0f, 26.0f }
+				}};
+				o.ctfBases = {{
+					{ -25.0f, -645.0f, 26.0f },
+					{ 110.0f, -805.0f, 26.0f }
+				}};
+				o.ratStart = { 38.75f, -725.375f, 22.8f };
+				o.domZones = {{
+					{ 10.0f,  -685.0f,   22.8f },
+					{ 38.75f, -725.375f, 22.8f },
+					{ 96.8f,  -765.0f,   26.0f }
+				}};
+				o.raceLoop = {{
+					{ -25.0f, -645.0f, 26.0f },
+					{ 55.0f,  -660.0f, 26.0f },
+					{ 110.0f, -725.0f, 26.0f },
+					{ 110.0f, -805.0f, 26.0f },
+					{ 38.75f, -790.0f, 26.0f },
+					{ -15.0f, -720.0f, 26.0f }
+				}};
+				o.getaway = { 110.0f, -805.0f, 26.0f };
+				break;
+			case ArenaMapId::FortStaunton:
+				o.curated = true;
+				o.stashZones = {{
+					{ 183.5f, -17.5f,  16.2f },
+					{ 130.0f, -165.0f, 16.2f },
+					{ 235.0f, -110.0f, 16.2f }
+				}};
+				o.cash = {{
+					{ 183.5f, -120.0f, 16.2f },
+					{ 145.0f, -65.0f,  16.2f },
+					{ 220.0f, -165.0f, 16.2f },
+					{ 165.0f, -185.0f, 16.2f }
+				}};
+				o.ctfBases = {{
+					{ 115.0f, -45.0f,  16.2f },
+					{ 265.0f, -195.0f, 16.2f }
+				}};
+				o.ratStart = { 183.5f, -120.0f, 16.2f };
+				o.domZones = {{
+					{ 150.0f, -45.0f,  16.2f },
+					{ 183.5f, -120.0f, 16.2f },
+					{ 235.0f, -165.0f, 16.2f }
+				}};
+				o.raceLoop = {{
+					{ 115.0f, -45.0f,  16.2f },
+					{ 183.5f, -17.5f,  16.2f },
+					{ 235.0f, -110.0f, 16.2f },
+					{ 265.0f, -195.0f, 16.2f },
+					{ 165.0f, -185.0f, 16.2f },
+					{ 130.0f, -120.0f, 16.2f }
+				}};
+				o.getaway = { 265.0f, -195.0f, 16.2f };
+				break;
+			case ArenaMapId::Torrington:
+				o.curated = true;
+				o.stashZones = {{
+					{ 340.5f, -1123.5f, 25.9f },
+					{ 255.0f, -1145.0f, 26.0f },
+					{ 310.0f, -1045.0f, 26.0f }
+				}};
+				o.cash = {{
+					{ 285.0f, -1085.0f, 26.0f },
+					{ 325.0f, -1165.0f, 25.9f },
+					{ 270.0f, -1040.0f, 26.0f },
+					{ 355.0f, -1095.0f, 25.9f }
+				}};
+				o.ctfBases = {{
+					{ 245.0f, -1025.0f, 26.0f },
+					{ 365.0f, -1215.0f, 25.9f }
+				}};
+				o.ratStart = { 310.0f, -1123.5f, 25.9f };
+				o.domZones = {{
+					{ 275.0f, -1045.0f, 26.0f },
+					{ 310.0f, -1123.5f, 25.9f },
+					{ 345.0f, -1195.0f, 25.9f }
+				}};
+				o.raceLoop = {{
+					{ 245.0f, -1025.0f, 26.0f },
+					{ 310.0f, -1045.0f, 26.0f },
+					{ 355.0f, -1123.5f, 25.9f },
+					{ 365.0f, -1215.0f, 25.9f },
+					{ 295.0f, -1195.0f, 25.9f },
+					{ 255.0f, -1115.0f, 26.0f }
+				}};
+				o.getaway = { 365.0f, -1215.0f, 25.9f };
+				break;
 			case ArenaMapId::Shoreside:
 				o.curated = true;
-				o.stashZone = { -1255.0f, -610.0f, 11.2f };
+				o.stashZones = {{
+					{ -1255.0f, -610.0f, 11.2f },
+					{ -1075.0f, -60.0f,  59.0f },
+					{ -720.0f,  180.0f,  59.0f }
+				}};
 				o.cash = {{
 					{ -1075.0f, -60.0f,  59.0f },
 					{ -1042.0f, -195.0f, 39.0f },
@@ -410,8 +633,8 @@ public:
 					{ -680.0f,  -180.0f, 19.0f }
 				}};
 				o.ctfBases = {{
-					{ -1075.0f, -60.0f,  59.0f },
-					{ -1255.0f, -610.0f, 11.2f }
+					{ -720.0f,  180.0f,  59.0f },
+					{ -1255.0f, -135.5f, 58.8f }
 				}};
 				o.ratStart = { -1042.0f, -195.0f, 39.0f };
 				o.domZones = {{
@@ -429,29 +652,138 @@ public:
 				}};
 				o.getaway = { -1255.0f, -610.0f, 11.2f };
 				break;
+			case ArenaMapId::IndustrialPark:
+				o.curated = true;
+				o.stashZones = {{
+					{ -1075.0f, -22.0f, 59.0f },
+					{ -1145.0f, -95.0f, 59.0f },
+					{ -1015.0f, -20.0f, 59.0f }
+				}};
+				o.cash = {{
+					{ -1075.0f, -60.0f, 59.0f },
+					{ -1042.0f, -60.0f, 59.0f },
+					{ -1108.0f, -60.0f, 59.0f },
+					{ -1075.0f, -95.0f, 59.0f }
+				}};
+				o.ctfBases = {{
+					{ -985.0f,  10.0f,   59.0f },
+					{ -1175.0f, -125.0f, 59.0f }
+				}};
+				o.ratStart = { -1075.0f, -60.0f, 59.0f };
+				o.domZones = {{
+					{ -1015.0f, -20.0f, 59.0f },
+					{ -1075.0f, -60.0f, 59.0f },
+					{ -1145.0f, -95.0f, 59.0f }
+				}};
+				o.raceLoop = {{
+					{ -985.0f,  10.0f,   59.0f },
+					{ -1075.0f, -22.0f,  59.0f },
+					{ -1145.0f, -60.0f,  59.0f },
+					{ -1175.0f, -125.0f, 59.0f },
+					{ -1075.0f, -105.0f, 59.0f },
+					{ -1015.0f, -60.0f,  59.0f }
+				}};
+				o.getaway = { -1175.0f, -125.0f, 59.0f };
+				break;
+			case ArenaMapId::FrancisAirport:
+				o.curated = true;
+				o.stashZones = {{
+					{ -1255.0f, -610.0f, 11.2f },
+					{ -1185.0f, -530.0f, 11.2f },
+					{ -1325.0f, -700.0f, 11.2f }
+				}};
+				o.cash = {{
+					{ -1210.0f, -565.0f, 11.2f },
+					{ -1315.0f, -650.0f, 11.2f },
+					{ -1275.0f, -715.0f, 11.2f },
+					{ -1235.0f, -645.0f, 11.2f }
+				}};
+				o.ctfBases = {{
+					{ -1175.0f, -515.0f, 11.2f },
+					{ -1340.0f, -725.0f, 11.2f }
+				}};
+				o.ratStart = { -1255.0f, -610.0f, 11.2f };
+				o.domZones = {{
+					{ -1210.0f, -565.0f, 11.2f },
+					{ -1255.0f, -610.0f, 11.2f },
+					{ -1315.0f, -685.0f, 11.2f }
+				}};
+				o.raceLoop = {{
+					{ -1175.0f, -515.0f, 11.2f },
+					{ -1255.0f, -565.0f, 11.2f },
+					{ -1315.0f, -650.0f, 11.2f },
+					{ -1340.0f, -725.0f, 11.2f },
+					{ -1255.0f, -715.0f, 11.2f },
+					{ -1210.0f, -610.0f, 11.2f }
+				}};
+				o.getaway = { -1340.0f, -725.0f, 11.2f };
+				break;
+			case ArenaMapId::CochraneDam:
+				o.curated = true;
+				o.stashZones = {{
+					{ -720.0f, 180.0f, 59.0f },
+					{ -805.0f, 125.0f, 59.0f },
+					{ -645.0f, 210.0f, 59.0f }
+				}};
+				o.cash = {{
+					{ -780.0f, 145.0f, 59.0f },
+					{ -665.0f, 155.0f, 59.0f },
+					{ -720.0f, 235.0f, 59.0f },
+					{ -750.0f, 200.0f, 59.0f }
+				}};
+				o.ctfBases = {{
+					{ -625.0f, 235.0f, 59.0f },
+					{ -825.0f, 115.0f, 59.0f }
+				}};
+				o.ratStart = { -720.0f, 180.0f, 59.0f };
+				o.domZones = {{
+					{ -660.0f, 205.0f, 59.0f },
+					{ -720.0f, 180.0f, 59.0f },
+					{ -790.0f, 140.0f, 59.0f }
+				}};
+				o.raceLoop = {{
+					{ -625.0f, 235.0f, 59.0f },
+					{ -720.0f, 235.0f, 59.0f },
+					{ -780.0f, 180.0f, 59.0f },
+					{ -825.0f, 115.0f, 59.0f },
+					{ -720.0f, 130.0f, 59.0f },
+					{ -665.0f, 155.0f, 59.0f }
+				}};
+				o.getaway = { -825.0f, 115.0f, 59.0f };
+				break;
 			default:
 				break;
 			}
 			return o;
 		};
 		const ArenaStreetObjectives curated = getCurated(arena);
+		stashRotationIdx_ = 0u;
+		if(curated.curated){
+			curatedCashSpawnPositions_ = curated.cash;
+			curatedStashZones_ = curated.stashZones;
+			hasCuratedStash_ = true;
+		}else{
+			hasCuratedStash_ = false;
+			curatedStashZones_ = {{
+				{ b.centerX, b.centerY + r * 0.65f, b.streetZ },
+				{ b.centerX + r * 0.55f, b.centerY - r * 0.35f, b.streetZ },
+				{ b.centerX - r * 0.55f, b.centerY - r * 0.35f, b.streetZ }
+			}};
+			for(int i = 0; i < 4; ++i){
+				const float ang = (static_cast<float>(i) / 4.0f) * kTwoPi + 0.4f;
+				curatedCashSpawnPositions_[i] = {
+					b.centerX + std::cos(ang) * (r * 0.50f),
+					b.centerY + std::sin(ang) * (r * 0.50f),
+					b.streetZ
+				};
+			}
+		}
 
 		switch(mode){
 		case GameModeId::FenTy4_StashTheCash: {
-			if(curated.curated){
-				state_.stashZonePos = curated.stashZone;
-				state_.cashPositions = curated.cash;
-			}else{
-				state_.stashZonePos = { b.centerX, b.centerY + r * 0.65f, b.streetZ };
-				for(int i = 0; i < 4; ++i){
-					const float ang = (static_cast<float>(i) / 4.0f) * kTwoPi + 0.4f;
-					state_.cashPositions[i] = {
-						b.centerX + std::cos(ang) * (r * 0.50f),
-						b.centerY + std::sin(ang) * (r * 0.50f),
-						b.streetZ
-					};
-				}
-			}
+			state_.stashZonePos = curatedStashZones_[0];
+			state_.cashPositions = curatedCashSpawnPositions_;
+			state_.cashValues = { kBriefcaseValue, kBriefcaseValue, kBriefcaseValue, kBriefcaseValue };
 			state_.primaryObjectivePos = state_.stashZonePos;
 			state_.activeCashMask = 0x0Fu;
 			break;
@@ -587,13 +919,15 @@ public:
 		switch(state_.mode){
 		case GameModeId::FenTy4_StashTheCash: {
 			if(victimId < 32u && state_.playerCarriedCash[victimId] > 0){
+				const uint16_t droppedVal = state_.playerCarriedCash[victimId];
 				state_.playerCarriedCash[victimId] = 0;
-				// Drop briefcase into the first inactive slot (or slot 0).
+				// Drop the FULL carried loot into an inactive slot (or slot 0) so cash is never destroyed.
 				int dropSlot = 0;
 				for(int i = 0; i < 4; ++i){
 					if((state_.activeCashMask & (1u << i)) == 0){ dropSlot = i; break; }
 				}
 				state_.cashPositions[dropSlot] = { deathPos.x + 1.5f, deathPos.y, deathPos.z };
+				state_.cashValues[dropSlot] = droppedVal;
 				state_.activeCashMask |= static_cast<uint8_t>(1u << dropSlot);
 				changed = true;
 			}
@@ -616,6 +950,9 @@ public:
 				state_.ratCarrierPlayerId = kInvalidPlayerId;
 				state_.ratPos = { deathPos.x + 1.5f, deathPos.y, deathPos.z };
 				state_.primaryObjectivePos = state_.ratPos;
+				// Hunter bounty for taking down the Rat Carrier!
+				if(killerId != kInvalidPlayerId && killerId != victimId)
+					awardsOut.push_back({ killerId, killerId, 50u });
 				changed = true;
 			}
 			break;
@@ -650,17 +987,13 @@ private:
 	                      std::vector<ObjectiveScoreAward> &awardsOut)
 	{
 		bool changed = false;
-		// Respawn all 4 briefcases if none are left and nobody carries cash.
+		// Respawn all 4 briefcases on curated street positions when cleared (never inside buildings!).
 		if(state_.activeCashMask == 0){
 			bool anyCarried = false;
 			for(uint16_t c : state_.playerCarriedCash){ if(c > 0){ anyCarried = true; break; } }
 			if(!anyCarried){
-				const ArenaBounds b = GetArenaBounds(state_.arena);
-				const float r = b.openWorld ? 140.0f : std::min(b.radiusMeters * 0.60f, 140.0f);
-				for(int i = 0; i < 4; ++i){
-					const float ang = (static_cast<float>(i) / 4.0f) * kTwoPi + 0.4f;
-					state_.cashPositions[i] = { b.centerX + std::cos(ang) * (r * 0.50f), b.centerY + std::sin(ang) * (r * 0.50f), b.streetZ };
-				}
+				state_.cashPositions = curatedCashSpawnPositions_;
+				state_.cashValues = { kBriefcaseValue, kBriefcaseValue, kBriefcaseValue, kBriefcaseValue };
 				state_.activeCashMask = 0x0Fu;
 				changed = true;
 			}
@@ -670,19 +1003,29 @@ private:
 			if(!p.alive || p.playerId >= 32u) continue;
 			for(int i = 0; i < 4; ++i){
 				if((state_.activeCashMask & (1u << i)) == 0) continue;
-				if(Dist2DSq(p.position, state_.cashPositions[i]) <= 2.2f * 2.2f){
+				if(Dist2DSq(p.position, state_.cashPositions[i]) <= 2.4f * 2.4f){
+					const uint16_t bagVal = state_.cashValues[i] > 0 ? state_.cashValues[i] : kBriefcaseValue;
 					state_.activeCashMask &= static_cast<uint8_t>(~(1u << i));
+					state_.cashValues[i] = kBriefcaseValue;
 					state_.playerCarriedCash[p.playerId] = static_cast<uint16_t>(
-						std::min<uint32_t>(60000u, state_.playerCarriedCash[p.playerId] + kBriefcaseValue));
+						std::min<uint32_t>(60000u, state_.playerCarriedCash[p.playerId] + bagVal));
 					changed = true;
 				}
 			}
 			if(state_.playerCarriedCash[p.playerId] > 0 &&
-			   Dist2DSq(p.position, state_.stashZonePos) <= 4.0f * 4.0f){
-				const uint16_t banked = state_.playerCarriedCash[p.playerId];
+			   Dist2DSq(p.position, state_.stashZonePos) <= 4.2f * 4.2f){
+				const uint16_t rawCarried = state_.playerCarriedCash[p.playerId];
+				// Risk/reward high-roller bonus (+25%) for banking 2+ briefcases ($1000+) at once!
+				const uint32_t banked = (rawCarried >= 1000u)
+					? static_cast<uint32_t>(rawCarried + (rawCarried / 4u))
+					: static_cast<uint32_t>(rawCarried);
 				state_.playerCarriedCash[p.playerId] = 0;
 				state_.playerBankedCash[p.playerId] += banked;
 				awardsOut.push_back({ p.playerId, p.teamId, banked });
+				// Rotate stash drop-off across 3 curated streets to prevent stash camping.
+				stashRotationIdx_ = (stashRotationIdx_ + 1u) % 3u;
+				state_.stashZonePos = curatedStashZones_[stashRotationIdx_];
+				state_.primaryObjectivePos = state_.stashZonePos;
 				changed = true;
 				if(state_.playerBankedCash[p.playerId] >= state_.cashWinTarget){
 					state_.roundEnded = true;
@@ -816,7 +1159,8 @@ private:
 		if(nowMs >= lastScoreTickMs_ + 1000u){
 			lastScoreTickMs_ = nowMs;
 			if(carrier->playerId < 32u){
-				state_.ratHoldScores[carrier->playerId] += 10u;
+				// +1 sec/point toward 60-second intense chase (prevents 10-second instant wins).
+				state_.ratHoldScores[carrier->playerId] += 1u;
 				awardsOut.push_back({ carrier->playerId, carrier->teamId, 10u });
 				changed = true;
 				if(state_.ratHoldScores[carrier->playerId] >= state_.ratTargetScore){
@@ -852,6 +1196,13 @@ private:
 				}
 				if(state_.domProgress[z] <= -100 && state_.domOwnerTeam[z] != 0u){
 					state_.domOwnerTeam[z] = 0u;
+					// Award +50 capture bonus to every teammate standing inside the zone!
+					for(const auto &p : players){
+						if(p.alive && (p.teamId % 2u) == 0u &&
+						   Dist2DSq(p.position, state_.domZonePos[z]) <= 6.5f * 6.5f){
+							awardsOut.push_back({ p.playerId, 0u, 50u });
+						}
+					}
 					changed = true;
 				}
 			}else if(teamCount[1] > 0 && teamCount[0] == 0){
@@ -862,6 +1213,12 @@ private:
 				}
 				if(state_.domProgress[z] >= 100 && state_.domOwnerTeam[z] != 1u){
 					state_.domOwnerTeam[z] = 1u;
+					for(const auto &p : players){
+						if(p.alive && (p.teamId % 2u) == 1u &&
+						   Dist2DSq(p.position, state_.domZonePos[z]) <= 6.5f * 6.5f){
+							awardsOut.push_back({ p.playerId, 1u, 50u });
+						}
+					}
 					changed = true;
 				}
 			}
@@ -880,11 +1237,10 @@ private:
 				if(teamGain[t] == 0) continue;
 				state_.domTeamScore[t] = static_cast<uint16_t>(state_.domTeamScore[t] + teamGain[t]);
 				changed = true;
-				// Award points to the first active player on that team so scoreboard reflects domination score.
+				// Credit territory tick score across ALL teammates on the scoreboard.
 				for(const auto &p : players){
 					if((p.teamId % 2u) == t){
 						awardsOut.push_back({ p.playerId, t, teamGain[t] });
-						break;
 					}
 				}
 				if(state_.domTeamScore[t] >= state_.domTargetScore){
@@ -942,6 +1298,17 @@ private:
 	                       std::vector<ObjectiveScoreAward> &awardsOut)
 	{
 		bool changed = false;
+		bool hasCrook = false, hasCop = false;
+		for(const auto &p : players){
+			if((p.teamId % 2u) == 0u) hasCrook = true;
+			else hasCop = true;
+		}
+		const bool bothNow = (hasCrook && hasCop);
+		if(bothNow != state_.bothTeamsPresent){
+			state_.bothTeamsPresent = bothNow;
+			changed = true;
+		}
+
 		// Assign lowest-ID alive Team 0 (Crook) player as The Boss if none assigned.
 		bool bossPresent = false;
 		const ObjectivePlayerInput *bossInput = nullptr;
@@ -966,23 +1333,79 @@ private:
 			}
 		}
 
-		if(bossInput && bossInput->alive &&
-		   Dist2DSq(bossInput->position, state_.getawayPos) <= 5.0f * 5.0f){
-			state_.roundEnded = true;
-			state_.winnerIdOrTeam = 0u; // Crooks escaped!
-			roundEndedAtMs_ = nowMs;
-			awardsOut.push_back({ bossInput->playerId, 0u, 300u });
-			return true;
+		if(bossInput && bossInput->alive){
+			if(Dist2DSq(state_.bossPos, bossInput->position) > 2.0f * 2.0f){
+				state_.bossPos = bossInput->position;
+				changed = true;
+			}
+			// Require at least 1 Cop & 1 Crook before Boss can complete the escape.
+			if(state_.bothTeamsPresent &&
+			   Dist2DSq(bossInput->position, state_.getawayPos) <= 5.5f * 5.5f){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = 0u; // Crooks escaped!
+				roundEndedAtMs_ = nowMs;
+				awardsOut.push_back({ bossInput->playerId, 0u, 300u });
+				return true;
+			}
 		}
 		return changed;
 	}
 
 	ObjectiveStateSnapshot state_{};
+	std::array<Vec3, 4> curatedCashSpawnPositions_{};
+	std::array<Vec3, 3> curatedStashZones_{};
+	bool hasCuratedStash_ = false;
+	uint8_t stashRotationIdx_ = 0u;
 	uint32_t lastStepMs_ = 0;
 	uint32_t lastScoreTickMs_ = 0;
 	uint32_t roundEndedAtMs_ = 0;
 	std::array<uint32_t, 2> flagDroppedAtMs_{ 0, 0 };
 };
+
+// Computes 2-wide road starting grid placement for GTA Race facing Checkpoint #0.
+inline void ComputeRaceGridStart(const ObjectiveStateSnapshot &s, uint8_t slot,
+                                 Vec3 &outPos, float &outHeadingRad)
+{
+	const Vec3 cp0 = s.checkpoints[0];
+	const Vec3 cp1 = (s.checkpointCount > 1u) ? s.checkpoints[1] : Vec3{ cp0.x, cp0.y + 40.0f, cp0.z };
+	float dx = cp1.x - cp0.x;
+	float dy = cp1.y - cp0.y;
+	const float len = std::sqrt(dx * dx + dy * dy);
+	if(len > 1e-3f){ dx /= len; dy /= len; }
+	else { dx = 0.0f; dy = 1.0f; }
+	// GTA III heading: 0 = North (+Y), +angle = CCW (-X) -> atan2(-dx, dy).
+	outHeadingRad = std::atan2(-dx, dy);
+	const float rightX = dy;
+	const float rightY = -dx;
+	const int row = static_cast<int>(slot / 2u);
+	const float lane = (slot % 2u == 0u) ? -2.2f : 2.2f;
+	const float backDist = 14.0f + static_cast<float>(row) * 7.5f;
+	outPos = {
+		cp0.x - dx * backDist + rightX * lane,
+		cp0.y - dy * backDist + rightY * lane,
+		cp0.z
+	};
+}
+
+inline uint8_t ComputeRaceRank(const ObjectiveStateSnapshot &s, uint8_t playerId, uint8_t &outTotalRacers)
+{
+	outTotalRacers = static_cast<uint8_t>(std::max<size_t>(1u, s.raceProgress.size()));
+	uint32_t myScore = 0u;
+	for(const auto &rp : s.raceProgress){
+		if(rp.playerId == playerId){
+			myScore = static_cast<uint32_t>(rp.lap) * 32u + rp.nextCheckpoint;
+			break;
+		}
+	}
+	uint8_t rank = 1u;
+	for(const auto &rp : s.raceProgress){
+		if(rp.playerId == playerId) continue;
+		const uint32_t other = static_cast<uint32_t>(rp.lap) * 32u + rp.nextCheckpoint;
+		if(other > myScore)
+			++rank;
+	}
+	return rank;
+}
 
 inline Vec3 PrimaryNavigationTargetForPlayer(const ObjectiveStateSnapshot &s,
                                              uint8_t localPlayerId,
@@ -1019,6 +1442,9 @@ inline Vec3 PrimaryNavigationTargetForPlayer(const ObjectiveStateSnapshot &s,
 		}
 		return s.checkpoints[0];
 	case GameModeId::CopsAndCrooks:
+		// Asymmetric intelligence: Crooks see the secret Getaway; Cops track The Boss live!
+		if((localTeamId % 2u) == 1u && s.bossPlayerId != kInvalidPlayerId)
+			return s.bossPos;
 		return s.getawayPos;
 	default:
 		return s.primaryObjectivePos;
@@ -1048,26 +1474,30 @@ inline std::string FormatObjectiveSummary(const ObjectiveStateSnapshot &s,
 		return buf;
 	case GameModeId::FenTy6_RatRace:
 		if(s.ratCarrierPlayerId == kInvalidPlayerId)
-			return "RAT UNCLAIMED - GRAB BEACON";
-		std::snprintf(buf, sizeof(buf), "RAT HELD BY P%u (%u/%u)",
+			return "RAT UNCLAIMED - GRAB GOLDEN BEACON";
+		std::snprintf(buf, sizeof(buf), "RAT HELD BY P%u (%us/%us)",
 		              static_cast<unsigned>(s.ratCarrierPlayerId),
 		              static_cast<unsigned>(s.ratCarrierPlayerId < 32u ? s.ratHoldScores[s.ratCarrierPlayerId] : 0u),
 		              static_cast<unsigned>(s.ratTargetScore));
 		return buf;
 	case GameModeId::FenTy7_Domination:
-		std::snprintf(buf, sizeof(buf), "DOM RED %u - %u BLU (%c/%c/%c)",
+		std::snprintf(buf, sizeof(buf), "DOM RED %u - %u BLU /%u (%c/%c/%c)",
 		              static_cast<unsigned>(s.domTeamScore[0]),
 		              static_cast<unsigned>(s.domTeamScore[1]),
+		              static_cast<unsigned>(s.domTargetScore),
 		              s.domOwnerTeam[0] == 0 ? 'R' : (s.domOwnerTeam[0] == 1 ? 'B' : '-'),
 		              s.domOwnerTeam[1] == 0 ? 'R' : (s.domOwnerTeam[1] == 1 ? 'B' : '-'),
 		              s.domOwnerTeam[2] == 0 ? 'R' : (s.domOwnerTeam[2] == 1 ? 'B' : '-'));
 		return buf;
 	case GameModeId::GtaRace: {
-		uint8_t lap = 0, cp = 0;
+		uint8_t lap = 0, cp = 0, total = 1;
 		for(const auto &rp : s.raceProgress){
 			if(rp.playerId == localPlayerId){ lap = rp.lap; cp = rp.nextCheckpoint; break; }
 		}
-		std::snprintf(buf, sizeof(buf), "LAP %u/%u | CP %u/%u",
+		const uint8_t rank = ComputeRaceRank(s, localPlayerId, total);
+		std::snprintf(buf, sizeof(buf), "POS %u/%u | LAP %u/%u | CP %u/%u",
+		              static_cast<unsigned>(rank),
+		              static_cast<unsigned>(total),
 		              static_cast<unsigned>(std::min<uint8_t>(s.targetLaps, static_cast<uint8_t>(lap + 1u))),
 		              static_cast<unsigned>(s.targetLaps),
 		              static_cast<unsigned>(cp + 1u),
@@ -1075,11 +1505,13 @@ inline std::string FormatObjectiveSummary(const ObjectiveStateSnapshot &s,
 		return buf;
 	}
 	case GameModeId::CopsAndCrooks:
+		if(!s.bothTeamsPresent)
+			return "WAITING FOR BOTH TEAMS (NEED 1+ CROOK & 1+ COP)";
 		if(s.bossPlayerId == kInvalidPlayerId)
 			return "WAITING FOR CROOKS BOSS";
-		std::snprintf(buf, sizeof(buf), "%s | BOSS P%u -> GETAWAY",
-		              (localTeamId % 2u) == 0u ? "CROOKS" : "COPS",
-		              static_cast<unsigned>(s.bossPlayerId));
+		std::snprintf(buf, sizeof(buf), "%s | %s",
+		              (localTeamId % 2u) == 0u ? "CROOKS: ESCORT BOSS TO GETAWAY" : "COPS: HUNT BOSS ON RADAR",
+		              (localPlayerId == s.bossPlayerId) ? "YOU ARE THE BOSS" : "ACTIVE");
 		return buf;
 	default:
 		return {};

@@ -984,6 +984,10 @@ struct FlatClientState {
 				SyncSpectatorToPlayer();
 			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
 			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
+			if(snap.connected && snap.selectedMode == lcvr::net::GameModeId::GtaRace){
+				if(ImGui::Button("Reset Race Vehicle"))
+					NetGameSession::ResetLocalRaceVehicle();
+			}
 
 			ImGui::Separator();
 			const bool cheatsPermitted = NetGameSession::AreCheatsAllowed();

@@ -92,7 +92,7 @@ struct LanDiscoveryBeacon {
 			return false;
 		if(tier > static_cast<uint8_t>(HostTier::DedicatedServer) ||
 		   gm > static_cast<uint8_t>(GameModeId::CopsAndCrooks) ||
-		   ar > static_cast<uint8_t>(ArenaMapId::Portland))
+		   ar > static_cast<uint8_t>(kMaxArenaMapId))
 			return false;
 		hostTier = static_cast<HostTier>(tier);
 		mode = static_cast<GameModeId>(gm);

@@ -42,6 +42,8 @@ struct WaveState {
 	bool intermission = false;
 	uint32_t nextTransitionMs = 0;
 	bool resupplyGranted = false;
+	uint8_t teamLivesRemaining = 4;
+	bool teamWiped = false;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -50,8 +52,11 @@ struct WaveState {
 		w.WriteU8(totalEnemies);
 		w.WriteU8(remainingAlive);
 		w.WriteU8(activeSpawned);
-		w.WriteU8(static_cast<uint8_t>((intermission ? 1u : 0u) | (resupplyGranted ? 2u : 0u)));
+		w.WriteU8(static_cast<uint8_t>((intermission ? 1u : 0u) |
+		                               (resupplyGranted ? 2u : 0u) |
+		                               (teamWiped ? 4u : 0u)));
 		w.WriteU32(nextTransitionMs);
+		w.WriteU8(teamLivesRemaining);
 	}
 
 	bool Decode(ByteReader &r)
@@ -67,6 +72,13 @@ struct WaveState {
 		faction = static_cast<WaveFaction>(fac);
 		intermission = (flags & 1u) != 0;
 		resupplyGranted = (flags & 2u) != 0;
+		teamWiped = (flags & 4u) != 0;
+		if(r.Remaining() >= 1u){
+			if(!r.ReadU8(teamLivesRemaining))
+				return false;
+		}else{
+			teamLivesRemaining = 4u;
+		}
 		return true;
 	}
 };
@@ -133,7 +145,8 @@ public:
 		bool changed = false;
 		if(state_.intermission){
 			if(nowMs >= state_.nextTransitionMs){
-				BeginWave(static_cast<uint16_t>(state_.waveNumber + 1u),
+				const uint16_t nextWave = state_.teamWiped ? 1u : static_cast<uint16_t>(state_.waveNumber + 1u);
+				BeginWave(nextWave,
 				          nowMs,
 				          static_cast<uint8_t>(std::min<size_t>(32, players.size())));
 				changed = true;
@@ -200,6 +213,23 @@ public:
 		if(state_.remainingAlive == 0){
 			state_.intermission = true;
 			state_.resupplyGranted = true;
+			state_.teamWiped = false;
+			state_.nextTransitionMs = nowMs + kIntermissionMs;
+		}
+		return true;
+	}
+
+	// Decrements shared team lives on player death; triggers a Wave Over team-wipe reset when 0.
+	bool RecordPlayerDeath(uint32_t nowMs)
+	{
+		if(!started_ || state_.intermission)
+			return false;
+		if(state_.teamLivesRemaining > 0u)
+			--state_.teamLivesRemaining;
+		if(state_.teamLivesRemaining == 0u){
+			state_.intermission = true;
+			state_.resupplyGranted = true;
+			state_.teamWiped = true;
 			state_.nextTransitionMs = nowMs + kIntermissionMs;
 		}
 		return true;
@@ -215,6 +245,8 @@ private:
 		state_.activeSpawned = 0;
 		state_.intermission = false;
 		state_.resupplyGranted = false;
+		state_.teamWiped = false;
+		state_.teamLivesRemaining = static_cast<uint8_t>(std::clamp<int>(activePlayers * 2 + 1, 2, 16));
 		state_.nextTransitionMs = nowMs;
 		spawnedThisWave_ = 0;
 	}
