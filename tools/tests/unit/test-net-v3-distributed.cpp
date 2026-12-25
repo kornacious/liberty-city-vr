@@ -1407,6 +1407,213 @@ void TestV37dRaceLoopsIslandBoxesAndCopsCrooksCaptain()
 	std::printf("  [PASS] V3-7d Full-island boxes, main-road GTA Race loops, Cops&Crooks series+tiebreaker, CS rotation, 5+ car overflow & Captain stale-intel tracking\n");
 }
 
+void TestV37fP0IntegrityAndOvertime()
+{
+	// 1. P0-1: Wave Survival team wipe despawns all active wave enemies & owner disconnect replaces wave enemy without softlock.
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9001u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23325;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::WaveSurvival;
+		cfg.manifest.arena = ArenaMapId::Chinatown;
+		cfg.manifest.minPlayersToStart = 1;
+		cfg.manifest.maxPlayers = 4;
+		cfg.deterministicCryptoSeed = 0x900101u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "W0", std::make_unique<LoopbackSimTransport>(hub), 0x900102u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "W1", std::make_unique<LoopbackSimTransport>(hub), 0x900103u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				if(c0) c0->Step(t);
+				if(c1) c1->Step(t);
+			}
+		};
+		pump(25);
+		assert(c0->GetState() == NetClientSession::State::Connected);
+		assert(c1->GetState() == NetClientSession::State::Connected);
+
+		NetVrRigSnapshot s0{}, s1{};
+		s0.tickSeq = 1; s0.rootPos = { 995.0f, -690.0f, 14.8f }; s0.postureFlags = VR_POSTURE_ALIVE;
+		s1.tickSeq = 1; s1.rootPos = { 1005.0f, -690.0f, 14.8f }; s1.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(s0);
+		c1->SendVrRigSnapshot(s1);
+		pump(40);
+		assert(coord.CurrentWaveState().waveNumber == 1u);
+		assert(coord.CurrentWaveState().activeSpawned > 0u);
+
+		// Disconnect P1 (who owns roughly half of spawned wave enemies): their wave enemies despawn
+		// and WaveSurvivalController decrements activeSpawned so replacement spawns arrive for P0!
+		const uint16_t remBefore = coord.CurrentWaveState().remainingAlive;
+		c1->Disconnect();
+		c1.reset();
+		pump(30);
+		assert(coord.CurrentWaveState().remainingAlive == remBefore);
+		assert(coord.CurrentWaveState().activeSpawned > 0u);
+
+		// Drain all remaining team lives via PlayerHealthSync deaths -> teamWiped must immediately despawn all wave enemies!
+		const uint8_t livesLeft = coord.CurrentWaveState().teamLivesRemaining;
+		for(uint8_t i = 0; i < livesLeft; ++i){
+			c0->SendPlayerHealthSync(0u, 0u, false, false, 0u);
+			pump(4);
+			if(i + 1u < livesLeft){
+				c0->SendPlayerHealthSync(100u, 0u, true, false, 0xFFFFu);
+				pump(4);
+			}
+		}
+		assert(coord.CurrentWaveState().teamWiped);
+		assert(coord.Ownership().Entities().empty());
+
+		// Last player disconnects -> wave controller cleanly resets to wave 0.
+		c0->Disconnect();
+		c0.reset();
+		pump(10);
+		assert(coord.CurrentWaveState().waveNumber == 0u);
+		coord.Stop();
+	}
+
+	// 2. P0-2: Non-PvP death drops CTF flag + increments scoreboard deaths; disconnect returns emptied team match to WaitingForTeams.
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9002u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23326;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::FenTy5_CaptureTheFlag;
+		cfg.manifest.arena = ArenaMapId::BellevillePark;
+		cfg.manifest.minPlayersToStart = 2;
+		cfg.manifest.maxPlayers = 4;
+		cfg.matchTimeLimitSec = 10;
+		cfg.deterministicCryptoSeed = 0x900201u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "Red0", std::make_unique<LoopbackSimTransport>(hub), 0x900202u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "Blu1", std::make_unique<LoopbackSimTransport>(hub), 0x900203u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				if(c0) c0->Step(t);
+				if(c1) c1->Step(t);
+			}
+		};
+		pump(25);
+		for(int k = 0; k < 100 && coord.CurrentMatchState().phase != MatchPhase::Active; ++k)
+			pump(1);
+		assert(coord.CurrentMatchState().phase == MatchPhase::Active);
+
+		// Red player (P0, team 0) walks onto Blue Flag (flag 1) -> picks it up!
+		const Vec3 blueBase = coord.CurrentObjectiveState().flagPos[1];
+		const Vec3 redBase = coord.CurrentObjectiveState().flagPos[0];
+		NetVrRigSnapshot r0{}, r1{};
+		r0.tickSeq = 2; r0.rootPos = blueBase; r0.postureFlags = VR_POSTURE_ALIVE;
+		r1.tickSeq = 2; r1.rootPos = { redBase.x + 25.0f, redBase.y, redBase.z }; r1.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(r0);
+		c1->SendVrRigSnapshot(r1);
+		pump(10);
+		assert(coord.CurrentObjectiveState().flagStatus[1] == CtfFlagStatus::Carried);
+		assert(coord.CurrentObjectiveState().carrierPlayerId[1] == c0->LocalPlayerId());
+
+		// Non-PvP death (e.g. drowning/explosion) via PlayerHealthSync(alive=false) MUST drop Blue Flag AND credit death!
+		c0->SendPlayerHealthSync(0u, 0u, false, false, 0u);
+		pump(8);
+		assert(coord.CurrentObjectiveState().flagStatus[1] == CtfFlagStatus::Dropped);
+		PlayerScoreEntry ps0{};
+		assert(coord.GetPlayerScore(c0->LocalPlayerId(), ps0) && ps0.deaths == 1u);
+
+		// P0 respawns, picks up dropped Blue Flag again, then disconnects -> flag drops AND match pauses back to WaitingForTeams!
+		c0->SendPlayerHealthSync(100u, 0u, true, false, 0xFFFFu);
+		r0.tickSeq = 3; r0.rootPos = coord.CurrentObjectiveState().flagPos[1];
+		c0->SendVrRigSnapshot(r0);
+		pump(8);
+		assert(coord.CurrentObjectiveState().flagStatus[1] == CtfFlagStatus::Carried);
+
+		c0->Disconnect();
+		c0.reset();
+		pump(10);
+		assert(coord.CurrentMatchState().phase == MatchPhase::WaitingForTeams);
+		coord.Stop();
+	}
+
+	// 3. P0-3: Objective timeout (Cops win Cops'n'Crooks; tied CTF triggers +60s Overtime then Draw) & TDM Overtime + Draw.
+	{
+		// 3a. Direct ObjectiveModeController::ConcludeOnTimeLimit checks
+		ObjectiveModeController cnc;
+		cnc.Reset(GameModeId::CopsAndCrooks, ArenaMapId::Portland, 1u, 3u, false, 777u);
+		std::vector<ObjectiveScoreAward> awards;
+		cnc.Step(1000u, { { 0, 0, cnc.State().crooksSpawnPos, true, true }, { 1, 1, cnc.State().copsSpawnPos, true, true } }, awards);
+		bool needOt = false;
+		assert(cnc.ConcludeOnTimeLimit(2000u, true, needOt));
+		assert(!needOt && cnc.State().roundEnded && cnc.State().winnerIdOrTeam == 1u);
+
+		// Tied Domination: first timeout asks for Overtime, second timeout resolves as Draw (kInvalidPlayerId).
+		ObjectiveModeController dom;
+		dom.Reset(GameModeId::FenTy7_Domination, ArenaMapId::Chinatown, 1u, 1u, false, 888u);
+		assert(!dom.ConcludeOnTimeLimit(2000u, true, needOt) && needOt && !dom.State().roundEnded);
+		assert(dom.ConcludeOnTimeLimit(62000u, false, needOt) && !needOt && dom.State().roundEnded);
+		assert(dom.State().winnerIdOrTeam == kInvalidPlayerId);
+
+		// 3b. End-to-end TDM tie at matchTimeLimitSec -> triggers +60s Overtime instead of Red bias, then Draw after OT!
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9003u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23327;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::FenTy2_TeamDeathmatch;
+		cfg.manifest.arena = ArenaMapId::Chinatown;
+		cfg.manifest.minPlayersToStart = 2;
+		cfg.manifest.maxPlayers = 4;
+		cfg.matchKillLimit = 20;
+		cfg.matchTimeLimitSec = 5; // Short 5 s regulation for fast test
+		cfg.deterministicCryptoSeed = 0x900301u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "R0", std::make_unique<LoopbackSimTransport>(hub), 0x900302u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "B1", std::make_unique<LoopbackSimTransport>(hub), 0x900303u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks, uint32_t dtMs = 50u) {
+			for(int k = 0; k < ticks; ++k){
+				t += dtMs;
+				coord.Step(t);
+				c0->Step(t);
+				c1->Step(t);
+			}
+		};
+		pump(25);
+		for(int k = 0; k < 100 && coord.CurrentMatchState().phase != MatchPhase::Active; ++k)
+			pump(1);
+		assert(coord.CurrentMatchState().phase == MatchPhase::Active);
+
+		// Advance 6 s past the 5 s regulation limit while tied 0-0 -> MUST stay Active with ~60 s Overtime!
+		pump(12, 500u);
+		assert(coord.CurrentMatchState().phase == MatchPhase::Active);
+		assert(coord.CurrentMatchState().remainingSec >= 55u && coord.CurrentMatchState().remainingSec <= 60u);
+
+		// Advance 62 s past the 60 s Overtime while still tied 0-0 -> PostMatch Draw (winnerIdOrTeam == kInvalidPlayerId)!
+		pump(125, 500u);
+		assert(coord.CurrentMatchState().phase == MatchPhase::PostMatch);
+		assert(coord.CurrentMatchState().winnerIdOrTeam == kInvalidPlayerId);
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-7f P0-1 Wave wipe/disconnect recovery, P0-2 non-PvP death/disconnect objective & team-staging rules, P0-3 timeout/Overtime/Draw resolution\n");
+}
+
 } // namespace
 
 int main()
@@ -1423,6 +1630,7 @@ int main()
 	TestV37bModeIdentityAndNewArenas();
 	TestV37cStagingTeamBalanceAndCrewSeats();
 	TestV37dRaceLoopsIslandBoxesAndCopsCrooksCaptain();
+	TestV37fP0IntegrityAndOvertime();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

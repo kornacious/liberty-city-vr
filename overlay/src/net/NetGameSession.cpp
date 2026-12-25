@@ -862,6 +862,7 @@ bool gPendingCountdownRoundSpawn = false;
 bool gGangHostilitySuppressed = false;
 uint32_t gLastGangNeutralizeMs = 0;
 uint16_t gLastMatchCountdownSec = 0;
+uint16_t gLastActiveMatchRemSec = 0xFFFFu;
 bool gArenaPickupsLoadedForSession = false;
 bool gStarterLoadoutApplied = false;
 std::chrono::steady_clock::time_point gSessionStart;
@@ -1550,6 +1551,7 @@ void DestroyAllProxies()
 	}
 	gLastGangNeutralizeMs = 0;
 	gLastMatchCountdownSec = 0;
+	gLastActiveMatchRemSec = 0xFFFFu;
 	if(gPingRadarBlip != 0){
 		CRadar::ClearBlip(gPingRadarBlip);
 		gPingRadarBlip = 0;
@@ -9121,10 +9123,20 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 				localPed->m_pMyVehicle->m_fBrakePedal = 0.0f;
 				localPed->m_pMyVehicle->SetStatus(STATUS_PLAYER);
 			}
+			gLastActiveMatchRemSec = ms.remainingSec;
 			ShowModeHudBanner(m.mode == GameModeId::GtaRace ? "GO! GO! GO!" : "FIGHT!", 1800u, SOUND_PART_MISSION_COMPLETE);
+		}else if(ms.phase == MatchPhase::Active){
+			if(gLastActiveMatchRemSec <= 5u && ms.remainingSec >= 55u){
+				PushNetPager("TIED! +60s OVERTIME!");
+				ShowModeHudBanner("OVERTIME! +60 SECONDS!", 3500u, SOUND_PART_MISSION_COMPLETE);
+			}
+			gLastActiveMatchRemSec = ms.remainingSec;
 		}else if(!IsObjectiveGameMode(m.mode) && ms.phase == MatchPhase::PostMatch && gLastNotifiedMatchPhase != MatchPhase::PostMatch){
 			char msg[96];
-			if(ms.winnerIsTeam){
+			if(ms.winnerIdOrTeam == kInvalidPlayerId){
+				std::snprintf(msg, sizeof(msg), "MATCH OVER - DRAW! (%u PTS)",
+				              static_cast<unsigned>(ms.winnerScore));
+			}else if(ms.winnerIsTeam){
 				std::snprintf(msg, sizeof(msg), "MATCH OVER - %s TEAM WINS (%u PTS)",
 				              (ms.winnerIdOrTeam == 0u) ? "RED" : "BLUE",
 				              static_cast<unsigned>(ms.winnerScore));
@@ -9643,6 +9655,9 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					              (os.winnerIdOrTeam == 0u) ? "CROOKS" : "COPS",
 					              unsigned(os.teamRoundWins[0]), unsigned(os.teamRoundWins[1]));
 				}
+			}else if(os.winnerIdOrTeam == kInvalidPlayerId){
+				std::snprintf(msg, sizeof(msg), "ROUND %u COMPLETE - DRAW!",
+				              static_cast<unsigned>(os.roundNumber));
 			}else if(IsTeamGameMode(os.mode)){
 				std::snprintf(msg, sizeof(msg), "ROUND %u COMPLETE - %s TEAM WINS!",
 				              static_cast<unsigned>(os.roundNumber),
@@ -10525,7 +10540,9 @@ std::string GetMatchSummary()
 		if(ms.phase == MatchPhase::Countdown){
 			std::snprintf(buf, sizeof(buf), "ROUND %u IN %us", unsigned(ms.roundNumber), unsigned(ms.remainingSec));
 		}else if(ms.phase == MatchPhase::PostMatch){
-			if(ms.winnerIsTeam)
+			if(ms.winnerIdOrTeam == kInvalidPlayerId)
+				std::snprintf(buf, sizeof(buf), "MATCH DRAW (%u PTS)", unsigned(ms.winnerScore));
+			else if(ms.winnerIsTeam)
 				std::snprintf(buf, sizeof(buf), "WINNER: %s TEAM (%u PTS)",
 					ms.winnerIdOrTeam == 0u ? "RED" : "BLUE", unsigned(ms.winnerScore));
 			else

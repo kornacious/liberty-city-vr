@@ -424,6 +424,7 @@ private:
 struct MatchEndVerdict {
 	bool ended = false;
 	bool timeExpired = false;
+	bool isTie = false;
 	uint8_t winnerIdOrTeam = kInvalidPlayerId;
 	uint32_t winningScore = 0;
 };
@@ -446,10 +447,11 @@ inline MatchEndVerdict EvaluateMatchEnd(GameModeId mode,
 			teamKills[t] += r.kills;
 			teamScore[t] += r.score;
 		}
+		const bool exactTie = (teamKills[0] == teamKills[1] && teamScore[0] == teamScore[1]);
 		const uint8_t leadTeam = (teamKills[1] > teamKills[0] ||
 		                          (teamKills[1] == teamKills[0] && teamScore[1] > teamScore[0]))
 			? 1u : 0u;
-		if(killLimit > 0 && teamKills[leadTeam] >= killLimit){
+		if(killLimit > 0 && !exactTie && teamKills[leadTeam] >= killLimit){
 			out.ended = true;
 			out.winnerIdOrTeam = leadTeam;
 			out.winningScore = teamScore[leadTeam];
@@ -458,7 +460,8 @@ inline MatchEndVerdict EvaluateMatchEnd(GameModeId mode,
 		if(timeLimitSec > 0 && elapsedSec >= timeLimitSec){
 			out.ended = true;
 			out.timeExpired = true;
-			out.winnerIdOrTeam = leadTeam;
+			out.isTie = exactTie;
+			out.winnerIdOrTeam = exactTie ? kInvalidPlayerId : leadTeam;
 			out.winningScore = teamScore[leadTeam];
 		}
 		return out;
@@ -469,6 +472,12 @@ inline MatchEndVerdict EvaluateMatchEnd(GameModeId mode,
 		if(r.kills > best->kills || (r.kills == best->kills && r.score > best->score))
 			best = &r;
 	}
+	int topCount = 0;
+	for(const auto &r : board){
+		if(r.kills == best->kills && r.score == best->score)
+			++topCount;
+	}
+	const bool exactTie = (board.size() >= 2u && topCount >= 2);
 	if(killLimit > 0 && best->kills >= killLimit){
 		out.ended = true;
 		out.winnerIdOrTeam = best->playerId;
@@ -478,7 +487,8 @@ inline MatchEndVerdict EvaluateMatchEnd(GameModeId mode,
 	if(timeLimitSec > 0 && elapsedSec >= timeLimitSec){
 		out.ended = true;
 		out.timeExpired = true;
-		out.winnerIdOrTeam = best->playerId;
+		out.isTie = exactTie;
+		out.winnerIdOrTeam = exactTie ? kInvalidPlayerId : best->playerId;
 		out.winningScore = best->score;
 	}
 	return out;

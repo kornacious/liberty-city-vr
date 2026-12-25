@@ -219,6 +219,25 @@ public:
 		return true;
 	}
 
+	// Accounts for an active wave enemy despawning without being killed (e.g. owner disconnected
+	// or distance-reaped) so StepAndGenerateSpawns spawns a clean replacement on an active player
+	// instead of permanently stranding remainingAlive > 0!
+	bool RecordWaveEnemyDespawnedWithoutKill()
+	{
+		if(!started_ || state_.intermission)
+			return false;
+		bool changed = false;
+		if(state_.activeSpawned > 0){
+			--state_.activeSpawned;
+			changed = true;
+		}
+		if(spawnedThisWave_ > 0){
+			--spawnedThisWave_;
+			changed = true;
+		}
+		return changed;
+	}
+
 	// Decrements shared team lives on player death; triggers a Wave Over team-wipe reset when 0.
 	bool RecordPlayerDeath(uint32_t nowMs)
 	{

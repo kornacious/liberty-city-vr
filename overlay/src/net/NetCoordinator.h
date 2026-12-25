@@ -359,6 +359,7 @@ private:
 	void BroadcastVehicleCustody(uint16_t vehicleId, uint8_t custodianPlayerId, uint16_t leaseEpoch);
 	void HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId, bool ownerDisconnected, uint32_t nowMs);
 	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
+	void DespawnAllActiveWaveEnemies();
 	void BroadcastWaveState();
 	void RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs);
 	void BroadcastObjectiveState();
@@ -395,6 +396,9 @@ private:
 	MatchLifecycleState matchState_{};
 	uint32_t matchPhaseStartedMs_ = 0;
 	uint32_t matchLastBroadcastSec_ = 0xFFFFFFFFu;
+	uint32_t matchEffectiveTimeLimitSec_ = 0;
+	bool matchOvertimeActive_ = false;
+	bool matchForceStarted_ = false;
 	std::unordered_map<uint16_t, bool> waveEnemyIds_;
 	std::unordered_map<uint16_t, VehicleSnapshotBuffer> vehicleSnapBuffers_;
 	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> ambientPedSnapBuffers_;

@@ -1338,6 +1338,224 @@ public:
 		return changed;
 	}
 
+	// Cleanly drops carried objectives & prunes stale roster entries when a player disconnects mid-match.
+	bool OnPlayerDisconnected(uint8_t playerId, const Vec3 &lastPos, uint32_t nowMs)
+	{
+		if(!IsObjectiveGameMode(state_.mode) || playerId == kInvalidPlayerId)
+			return false;
+		bool changed = false;
+		switch(state_.mode){
+		case GameModeId::FenTy4_StashTheCash: {
+			if(playerId < 32u && state_.playerCarriedCash[playerId] > 0u){
+				const uint16_t droppedVal = state_.playerCarriedCash[playerId];
+				state_.playerCarriedCash[playerId] = 0u;
+				int dropSlot = 0;
+				for(int i = 0; i < 4; ++i){
+					if((state_.activeCashMask & (1u << i)) == 0){ dropSlot = i; break; }
+				}
+				state_.cashPositions[dropSlot] = { lastPos.x + 1.5f, lastPos.y, lastPos.z };
+				state_.cashValues[dropSlot] = droppedVal;
+				state_.activeCashMask |= static_cast<uint8_t>(1u << dropSlot);
+				changed = true;
+			}
+			break;
+		}
+		case GameModeId::FenTy5_CaptureTheFlag: {
+			for(int t = 0; t < 2; ++t){
+				if(state_.flagStatus[t] == CtfFlagStatus::Carried && state_.carrierPlayerId[t] == playerId){
+					state_.flagStatus[t] = CtfFlagStatus::Dropped;
+					state_.carrierPlayerId[t] = kInvalidPlayerId;
+					state_.flagPos[t] = { lastPos.x + 1.5f, lastPos.y, lastPos.z };
+					flagDroppedAtMs_[t] = nowMs;
+					changed = true;
+				}
+			}
+			break;
+		}
+		case GameModeId::FenTy6_RatRace: {
+			if(state_.ratCarrierPlayerId == playerId){
+				state_.ratCarrierPlayerId = kInvalidPlayerId;
+				state_.ratPos = { lastPos.x + 1.5f, lastPos.y, lastPos.z };
+				state_.primaryObjectivePos = state_.ratPos;
+				changed = true;
+			}
+			break;
+		}
+		case GameModeId::GtaRace: {
+			const size_t before = state_.raceProgress.size();
+			state_.raceProgress.erase(
+				std::remove_if(state_.raceProgress.begin(), state_.raceProgress.end(),
+				               [playerId](const RacePlayerProgress &rp) { return rp.playerId == playerId; }),
+				state_.raceProgress.end());
+			if(state_.raceProgress.size() != before)
+				changed = true;
+			break;
+		}
+		case GameModeId::CopsAndCrooks: {
+			const size_t before = state_.crewAssignments.size();
+			state_.crewAssignments.erase(
+				std::remove_if(state_.crewAssignments.begin(), state_.crewAssignments.end(),
+				               [playerId](const CrewSeatAssignment &ca) { return ca.playerId == playerId; }),
+				state_.crewAssignments.end());
+			if(state_.crewAssignments.size() != before)
+				changed = true;
+			if(state_.captainPlayerId == playerId){
+				state_.captainPlayerId = kInvalidPlayerId;
+				if(state_.captainAlive){
+					state_.captainAlive = false;
+					state_.bossIntelStale = true;
+				}
+				changed = true;
+			}
+			if(state_.bossPlayerId == playerId){
+				state_.bossPlayerId = kInvalidPlayerId;
+				changed = true;
+			}
+			break;
+		}
+		default:
+			break;
+		}
+		return changed;
+	}
+
+	// Resolves an objective round when the match timer hits 0:00.
+	// Returns true if the round concluded (sets state_.roundEnded & winnerIdOrTeam),
+	// or false with outNeedOvertime = true when teams/leaders are deadlocked in a tie!
+	bool ConcludeOnTimeLimit(uint32_t nowMs, bool allowOvertime, bool &outNeedOvertime)
+	{
+		outNeedOvertime = false;
+		if(!IsObjectiveGameMode(state_.mode) || state_.roundEnded)
+			return false;
+
+		switch(state_.mode){
+		case GameModeId::CopsAndCrooks: {
+			// Boss failed to reach the Getaway before time expired -> Cops win the round!
+			ConcludeCopsAndCrooksRound(1u, nowMs);
+			return true;
+		}
+		case GameModeId::FenTy7_Domination: {
+			if(state_.domTeamScore[0] != state_.domTeamScore[1]){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = (state_.domTeamScore[0] > state_.domTeamScore[1]) ? 0u : 1u;
+				roundEndedAtMs_ = nowMs;
+				return true;
+			}
+			int owned[2] = { 0, 0 };
+			for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z){
+				if(state_.domOwnerTeam[z] < 2u) ++owned[state_.domOwnerTeam[z]];
+			}
+			if(owned[0] != owned[1]){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = (owned[0] > owned[1]) ? 0u : 1u;
+				roundEndedAtMs_ = nowMs;
+				return true;
+			}
+			if(allowOvertime){ outNeedOvertime = true; return false; }
+			state_.roundEnded = true;
+			state_.winnerIdOrTeam = kInvalidPlayerId; // Draw
+			roundEndedAtMs_ = nowMs;
+			return true;
+		}
+		case GameModeId::FenTy5_CaptureTheFlag: {
+			if(state_.teamCaptures[0] != state_.teamCaptures[1]){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = (state_.teamCaptures[0] > state_.teamCaptures[1]) ? 0u : 1u;
+				roundEndedAtMs_ = nowMs;
+				return true;
+			}
+			if(allowOvertime){ outNeedOvertime = true; return false; }
+			state_.roundEnded = true;
+			state_.winnerIdOrTeam = kInvalidPlayerId; // Draw
+			roundEndedAtMs_ = nowMs;
+			return true;
+		}
+		case GameModeId::FenTy4_StashTheCash: {
+			uint8_t bestPid = kInvalidPlayerId;
+			uint32_t bestBank = 0u;
+			uint16_t bestCarry = 0u;
+			int tieCount = 0;
+			for(uint8_t pid = 0; pid < 32u; ++pid){
+				const uint32_t b = state_.playerBankedCash[pid];
+				const uint16_t c = state_.playerCarriedCash[pid];
+				if(b == 0u && c == 0u) continue;
+				if(bestPid == kInvalidPlayerId || b > bestBank || (b == bestBank && c > bestCarry)){
+					bestPid = pid; bestBank = b; bestCarry = c; tieCount = 1;
+				}else if(b == bestBank && c == bestCarry){
+					++tieCount;
+				}
+			}
+			if(bestPid != kInvalidPlayerId && tieCount == 1){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = bestPid;
+				roundEndedAtMs_ = nowMs;
+				return true;
+			}
+			if(allowOvertime){ outNeedOvertime = true; return false; }
+			state_.roundEnded = true;
+			state_.winnerIdOrTeam = kInvalidPlayerId;
+			roundEndedAtMs_ = nowMs;
+			return true;
+		}
+		case GameModeId::FenTy6_RatRace: {
+			uint8_t bestPid = kInvalidPlayerId;
+			uint16_t bestHold = 0u;
+			int tieCount = 0;
+			for(uint8_t pid = 0; pid < 32u; ++pid){
+				const uint16_t h = state_.ratHoldScores[pid];
+				if(h == 0u) continue;
+				if(bestPid == kInvalidPlayerId || h > bestHold){
+					bestPid = pid; bestHold = h; tieCount = 1;
+				}else if(h == bestHold){
+					++tieCount;
+				}
+			}
+			if(bestPid != kInvalidPlayerId && tieCount == 1){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = bestPid;
+				roundEndedAtMs_ = nowMs;
+				return true;
+			}
+			if(allowOvertime){ outNeedOvertime = true; return false; }
+			state_.roundEnded = true;
+			state_.winnerIdOrTeam = kInvalidPlayerId;
+			roundEndedAtMs_ = nowMs;
+			return true;
+		}
+		case GameModeId::GtaRace: {
+			uint8_t bestPid = kInvalidPlayerId;
+			uint32_t bestOrder = 0u;
+			int tieCount = 0;
+			for(const auto &rp : state_.raceProgress){
+				const uint32_t passedInLap = (state_.checkpointCount > 1u)
+					? (rp.nextCheckpoint == 0u ? static_cast<uint32_t>(state_.checkpointCount - 1u) : static_cast<uint32_t>(rp.nextCheckpoint - 1u))
+					: 0u;
+				const uint32_t ord = static_cast<uint32_t>(rp.lap) * 32u + passedInLap + 1u;
+				if(bestPid == kInvalidPlayerId || ord > bestOrder){
+					bestPid = rp.playerId;
+					bestOrder = ord;
+					tieCount = 1;
+				}else if(ord == bestOrder){
+					++tieCount;
+				}
+			}
+			if(bestPid != kInvalidPlayerId && tieCount == 1){
+				state_.roundEnded = true;
+				state_.winnerIdOrTeam = bestPid;
+				roundEndedAtMs_ = nowMs;
+				return true;
+			}
+			if(allowOvertime){ outNeedOvertime = true; return false; }
+			state_.roundEnded = true;
+			state_.winnerIdOrTeam = kInvalidPlayerId;
+			roundEndedAtMs_ = nowMs;
+			return true;
+		}
+		default:
+			return false;
+		}
+	}
+
 private:
 	static float Dist2DSq(const Vec3 &a, const Vec3 &b)
 	{
