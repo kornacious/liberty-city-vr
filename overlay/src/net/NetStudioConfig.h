@@ -29,6 +29,8 @@ struct NetStudioSavedConfig {
 	int matchKillLimit = 20;
 	int matchTimeLimitMin = 5;
 	int matchTargetRounds = 6;
+	int objectiveTargetValue = 0; // 0 = mode smart default
+	int raceVehicleClassIdx = 0;  // 0=Sports(Banshee)..5=Chaos(Rhino)
 	int minPlayersToStart = 1;
 	bool requireStrictEvenTeams = false;
 	bool stealthRuleset = false;
@@ -96,6 +98,8 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "MatchKillLimit=" << std::clamp(cfg.matchKillLimit, 5, 100) << "\n";
 	os << "MatchTimeLimitMin=" << std::clamp(cfg.matchTimeLimitMin, 1, 30) << "\n";
 	os << "MatchTargetRounds=" << std::clamp(cfg.matchTargetRounds, 1, 20) << "\n";
+	os << "ObjectiveTargetValue=" << std::clamp(cfg.objectiveTargetValue, 0, 20000) << "\n";
+	os << "RaceVehicleClass=" << std::clamp(cfg.raceVehicleClassIdx, 0, 5) << "\n";
 	os << "MinPlayersToStart=" << std::clamp(cfg.minPlayersToStart, 1, 16) << "\n";
 	os << "RequireStrictEvenTeams=" << (cfg.requireStrictEvenTeams ? 1 : 0) << "\n";
 	os << "StealthRuleset=" << (cfg.stealthRuleset ? 1 : 0) << "\n";
@@ -171,6 +175,12 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "MatchTargetRounds"){
 			out.matchTargetRounds = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 20));
+			anyKey = true;
+		}else if(key == "ObjectiveTargetValue"){
+			out.objectiveTargetValue = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 20000));
+			anyKey = true;
+		}else if(key == "RaceVehicleClass"){
+			out.raceVehicleClassIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 5));
 			anyKey = true;
 		}else if(key == "MinPlayersToStart"){
 			out.minPlayersToStart = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 16));

@@ -599,6 +599,8 @@ struct ServerUiState {
 	int matchKillLimit = 20;
 	int matchTimeLimitMin = 5;
 	int matchTargetRounds = 6;
+	int objectiveTargetValue = 0; // 0 = mode smart default
+	int raceVehicleClassIdx = 0;  // 0=Sports(Banshee)..5=Chaos(Rhino)
 	int minPlayersToStart = 1;
 	bool requireStrictEvenTeams = false;
 	bool stealthRuleset = false;
@@ -665,6 +667,8 @@ struct ServerUiState {
 		cfg.matchKillLimit = std::clamp(matchKillLimit, 5, 100);
 		cfg.matchTimeLimitMin = std::clamp(matchTimeLimitMin, 1, 30);
 		cfg.matchTargetRounds = std::clamp(matchTargetRounds, 1, 20);
+		cfg.objectiveTargetValue = std::clamp(objectiveTargetValue, 0, 20000);
+		cfg.raceVehicleClassIdx = std::clamp(raceVehicleClassIdx, 0, int(kRaceVehicleClassCount) - 1);
 		cfg.minPlayersToStart = std::clamp(minPlayersToStart, 1, 16);
 		cfg.requireStrictEvenTeams = requireStrictEvenTeams;
 		cfg.stealthRuleset = stealthRuleset;
@@ -695,6 +699,8 @@ struct ServerUiState {
 		matchKillLimit = std::clamp(cfg.matchKillLimit, 5, 100);
 		matchTimeLimitMin = std::clamp(cfg.matchTimeLimitMin, 1, 30);
 		matchTargetRounds = std::clamp(cfg.matchTargetRounds, 1, 20);
+		objectiveTargetValue = std::clamp(cfg.objectiveTargetValue, 0, 20000);
+		raceVehicleClassIdx = std::clamp(cfg.raceVehicleClassIdx, 0, int(kRaceVehicleClassCount) - 1);
 		minPlayersToStart = std::clamp(cfg.minPlayersToStart, 1, 16);
 		requireStrictEvenTeams = cfg.requireStrictEvenTeams;
 		stealthRuleset = cfg.stealthRuleset;
@@ -724,6 +730,7 @@ struct ServerUiState {
 	void ApplySmartDefaultsForServerMode(GameModeId mode)
 	{
 		minPlayersToStart = static_cast<int>(DefaultMinPlayersForMode(mode));
+		objectiveTargetValue = static_cast<int>(DefaultObjectiveTargetForMode(mode));
 		if(mode == GameModeId::FreeRoamCoop){
 			arenaIdx = 0; // Liberty City
 			trafficIdx = 2; // Normal
@@ -784,8 +791,12 @@ struct ServerUiState {
 		cfg.manifest.requireStrictEvenTeams = requireStrictEvenTeams;
 		cfg.manifest.minPlayersToStart = static_cast<uint8_t>(std::clamp(minPlayersToStart, 1, 16));
 		cfg.manifest.matchTargetRounds = static_cast<uint8_t>(std::clamp(matchTargetRounds, 1, 20));
-		cfg.matchKillLimit = static_cast<uint16_t>(std::clamp(matchKillLimit, 5, 100));
-		cfg.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 30) * 60);
+		cfg.manifest.matchKillLimit = static_cast<uint16_t>(std::clamp(matchKillLimit, 5, 100));
+		cfg.manifest.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 30) * 60);
+		cfg.manifest.objectiveTargetValue = static_cast<uint16_t>(std::clamp(objectiveTargetValue, 0, 20000));
+		cfg.manifest.raceVehicleClass = static_cast<RaceVehicleClass>(std::clamp(raceVehicleClassIdx, 0, int(kRaceVehicleClassCount) - 1));
+		cfg.matchKillLimit = cfg.manifest.matchKillLimit;
+		cfg.matchTimeLimitSec = cfg.manifest.matchTimeLimitSec;
 
 		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 		if(!server->Start()){
@@ -944,12 +955,36 @@ struct ServerUiState {
 							}
 						}
 						ImGui::SliderInt("Kill Limit", &matchKillLimit, 5, 50);
-						ImGui::SliderInt("Time Limit (min)", &matchTimeLimitMin, 1, 20);
 					}
 					if(IsPvpCombatMode(baseMode)){
+						ImGui::SliderInt("Time Limit (min)", &matchTimeLimitMin, 1, 20);
 						ImGui::SliderInt("Min Players to Start", &minPlayersToStart, 1, 16);
-						if(baseMode == GameModeId::CopsAndCrooks)
+						if(baseMode == GameModeId::FenTy4_StashTheCash){
+							if(objectiveTargetValue < 1000 || objectiveTargetValue > 10000) objectiveTargetValue = 2500;
+							ImGui::SliderInt("Cash Target ($)", &objectiveTargetValue, 1000, 10000);
+						}else if(baseMode == GameModeId::FenTy5_CaptureTheFlag){
+							if(objectiveTargetValue < 1 || objectiveTargetValue > 10) objectiveTargetValue = 3;
+							ImGui::SliderInt("Flag Captures", &objectiveTargetValue, 1, 10);
+						}else if(baseMode == GameModeId::FenTy6_RatRace){
+							if(objectiveTargetValue < 30 || objectiveTargetValue > 180) objectiveTargetValue = 60;
+							ImGui::SliderInt("Rat Hold Target (sec)", &objectiveTargetValue, 30, 180);
+						}else if(baseMode == GameModeId::FenTy7_Domination){
+							if(objectiveTargetValue < 600 || objectiveTargetValue > 3600) objectiveTargetValue = 1800;
+							ImGui::SliderInt("Domination Target Pts", &objectiveTargetValue, 600, 3600);
+						}else if(baseMode == GameModeId::GtaRace){
+							if(objectiveTargetValue < 1 || objectiveTargetValue > 5) objectiveTargetValue = 2;
+							ImGui::SliderInt("Race Laps", &objectiveTargetValue, 1, 5);
+							static const char *kRaceClassNames[kRaceVehicleClassCount] = {
+								"Sports (Banshee)", "Muscle (Stallion)", "Mafia (Sentinel)",
+								"Super (Cheetah)", "Offroad (Patriot)", "Chaos (Rhino)"
+							};
+							ImGui::Combo("Race Vehicle Class", &raceVehicleClassIdx, kRaceClassNames, int(kRaceVehicleClassCount));
+						}else if(baseMode == GameModeId::CopsAndCrooks){
 							ImGui::SliderInt("Rounds (Ties -> Bonus Final)", &matchTargetRounds, 1, 20);
+							if(trafficIdx == 0)
+								ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.25f, 1.0f),
+									"Tip: Enable LOW/NORMAL traffic so respawned players can steal cars!");
+						}
 						if(IsTeamGameMode(baseMode))
 							ImGui::Checkbox("Require Strict Even Teams (Off = |T0-T1| <= 1)", &requireStrictEvenTeams);
 					}

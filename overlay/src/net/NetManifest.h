@@ -47,6 +47,55 @@ enum class LocomotionPolicy : uint8_t {
 	SmoothOnly = 2        // Strict PvP: smooth locomotion required
 };
 
+enum class RaceVehicleClass : uint8_t {
+	Sports = 0,  // Banshee
+	Muscle = 1,  // Stallion
+	Mafia = 2,   // Mafia Sentinel
+	Super = 3,   // Cheetah
+	Offroad = 4, // Patriot
+	Chaos = 5    // Rhino Tank
+};
+
+constexpr uint8_t kRaceVehicleClassCount = 6u;
+
+inline const char *RaceVehicleClassName(RaceVehicleClass cls)
+{
+	switch(cls){
+	case RaceVehicleClass::Sports:  return "SPORTS (BANSHEE)";
+	case RaceVehicleClass::Muscle:  return "MUSCLE (STALLION)";
+	case RaceVehicleClass::Mafia:   return "MAFIA (SENTINEL)";
+	case RaceVehicleClass::Super:   return "SUPER (CHEETAH)";
+	case RaceVehicleClass::Offroad: return "OFFROAD (PATRIOT)";
+	case RaceVehicleClass::Chaos:   return "CHAOS (RHINO)";
+	}
+	return "SPORTS (BANSHEE)";
+}
+
+inline const char *RaceVehicleShortName(RaceVehicleClass cls)
+{
+	switch(cls){
+	case RaceVehicleClass::Sports:  return "BANSHEE";
+	case RaceVehicleClass::Muscle:  return "STALLION";
+	case RaceVehicleClass::Mafia:   return "SENTINEL";
+	case RaceVehicleClass::Super:   return "CHEETAH";
+	case RaceVehicleClass::Offroad: return "PATRIOT";
+	case RaceVehicleClass::Chaos:   return "RHINO";
+	}
+	return "BANSHEE";
+}
+
+inline uint16_t DefaultObjectiveTargetForMode(GameModeId mode)
+{
+	switch(mode){
+	case GameModeId::FenTy4_StashTheCash:     return 2500u; // $2500
+	case GameModeId::FenTy5_CaptureTheFlag:   return 3u;    // 3 captures
+	case GameModeId::FenTy6_RatRace:          return 60u;   // 60 seconds
+	case GameModeId::FenTy7_Domination:       return 1800u; // 1800 pts
+	case GameModeId::GtaRace:                 return 2u;    // 2 laps
+	default:                                  return 0u;
+	}
+}
+
 struct SessionManifest {
 	uint16_t protocolVersion = kProtocolVersion;
 	EngineVariant engine = EngineVariant::Classic;
@@ -70,6 +119,10 @@ struct SessionManifest {
 	bool requireStrictEvenTeams = false; // Default false = balanced within 1 (|T0-T1|<=1); true = exact T0==T1
 	uint8_t minPlayersToStart = 1; // Minimum players required before competitive/objective match starts (1..32)
 	uint8_t matchTargetRounds = 6; // Target rounds for round-based modes like Cops 'n' Crooks (1..20; ties trigger bonus round)
+	uint16_t matchKillLimit = 20;  // Kill target for Deathmatch / Team Deathmatch (5..100)
+	uint16_t matchTimeLimitSec = 300; // Match/round time limit in seconds (60..1800)
+	uint16_t objectiveTargetValue = 0; // 0 = mode smart default; else Stash $, CTF caps, Rat sec, Dom pts, Race laps
+	RaceVehicleClass raceVehicleClass = RaceVehicleClass::Sports;
 
 	void Serialize(ByteWriter &w) const
 	{
@@ -95,12 +148,18 @@ struct SessionManifest {
 		                               (requireStrictEvenTeams ? 4u : 0u)));
 		w.WriteU8(static_cast<uint8_t>(std::clamp<uint8_t>(minPlayersToStart, 1u, 32u)));
 		w.WriteU8(static_cast<uint8_t>(std::clamp<uint8_t>(matchTargetRounds, 1u, 20u)));
+		w.WriteU16(static_cast<uint16_t>(std::clamp<uint16_t>(matchKillLimit, 5u, 100u)));
+		w.WriteU16(static_cast<uint16_t>(std::clamp<uint16_t>(matchTimeLimitSec, 0u, 1800u)));
+		w.WriteU16(objectiveTargetValue);
+		w.WriteU8(static_cast<uint8_t>(std::min<uint8_t>(static_cast<uint8_t>(raceVehicleClass), kRaceVehicleClassCount - 1u)));
 	}
 
 	bool Deserialize(ByteReader &r)
 	{
 		uint8_t eng = 0, wep = 0, asset = 0, traf = 0, want = 0, loco = 0;
 		uint8_t tier = 0, gm = 0, ar = 0, tpOnly = 0, cheats = 0, maxStars = 0, highDecay = 0, flags = 1, minP = 1, tgtR = 6;
+		uint16_t killLim = 20, timeLimSec = 300, objTgt = 0;
+		uint8_t raceCls = 0;
 		if(!r.ReadU16(protocolVersion) ||
 		   !r.ReadU8(eng) || !r.ReadU8(wep) || !r.ReadU8(asset) ||
 		   !r.ReadU32(handlingHash) || !r.ReadU32(allowedScriptManifestHash) ||
@@ -116,6 +175,10 @@ struct SessionManifest {
 		}
 		if(r.Remaining() >= 1u){
 			if(!r.ReadU8(tgtR))
+				return false;
+		}
+		if(r.Remaining() >= 7u){
+			if(!r.ReadU16(killLim) || !r.ReadU16(timeLimSec) || !r.ReadU16(objTgt) || !r.ReadU8(raceCls))
 				return false;
 		}
 		if(eng > static_cast<uint8_t>(EngineVariant::Upstate) ||
@@ -147,6 +210,10 @@ struct SessionManifest {
 		requireStrictEvenTeams = (flags & 4u) != 0u;
 		minPlayersToStart = static_cast<uint8_t>(std::clamp<uint8_t>(minP, 1u, 32u));
 		matchTargetRounds = static_cast<uint8_t>(std::clamp<uint8_t>(tgtR, 1u, 20u));
+		matchKillLimit = static_cast<uint16_t>(std::clamp<uint16_t>(killLim, 5u, 100u));
+		matchTimeLimitSec = static_cast<uint16_t>(std::clamp<uint16_t>(timeLimSec, 0u, 1800u));
+		objectiveTargetValue = objTgt;
+		raceVehicleClass = static_cast<RaceVehicleClass>(std::min<uint8_t>(raceCls, kRaceVehicleClassCount - 1u));
 		return true;
 	}
 };

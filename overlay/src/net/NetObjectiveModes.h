@@ -421,11 +421,16 @@ public:
 	static constexpr uint32_t kDomLockdownDurationMs = 30000u;
 
 	void Reset(GameModeId mode, ArenaMapId arena, uint16_t roundNum = 1,
-	           uint8_t targetRounds = 6, bool preserveSeries = false, uint32_t entropySeed = 0u)
+	           uint8_t targetRounds = 6, bool preserveSeries = false, uint32_t entropySeed = 0u,
+	           uint16_t objectiveTargetOverride = 0u)
 	{
 		const auto prevWins = state_.teamRoundWins;
 		const bool prevBonus = state_.isBonusTiebreakerRound;
 		const uint32_t prevRatIdx = lastRatSpawnIdx_;
+		if(objectiveTargetOverride > 0u)
+			objectiveTargetOverride_ = objectiveTargetOverride;
+		else if(!preserveSeries)
+			objectiveTargetOverride_ = 0u;
 		state_ = ObjectiveStateSnapshot{};
 		state_.mode = mode;
 		state_.arena = arena;
@@ -1211,6 +1216,27 @@ public:
 		default:
 			break;
 		}
+		if(objectiveTargetOverride_ > 0u){
+			switch(mode){
+			case GameModeId::FenTy4_StashTheCash:
+				state_.cashWinTarget = std::clamp<uint32_t>(objectiveTargetOverride_, 1000u, 20000u);
+				break;
+			case GameModeId::FenTy5_CaptureTheFlag:
+				state_.captureLimit = static_cast<uint8_t>(std::clamp<uint16_t>(objectiveTargetOverride_, 1u, 15u));
+				break;
+			case GameModeId::FenTy6_RatRace:
+				state_.ratTargetScore = std::clamp<uint16_t>(objectiveTargetOverride_, 15u, 300u);
+				break;
+			case GameModeId::FenTy7_Domination:
+				state_.domTargetScore = std::clamp<uint16_t>(objectiveTargetOverride_, 300u, 5000u);
+				break;
+			case GameModeId::GtaRace:
+				state_.targetLaps = static_cast<uint8_t>(std::clamp<uint16_t>(objectiveTargetOverride_, 1u, 10u));
+				break;
+			default:
+				break;
+			}
+		}
 	}
 
 	const ObjectiveStateSnapshot &State() const { return state_; }
@@ -1228,13 +1254,14 @@ public:
 			if(roundEndedAtMs_ > 0 && nowMs >= roundEndedAtMs_ + kPostRoundIntermissionMs){
 				if(state_.mode == GameModeId::CopsAndCrooks && state_.matchComplete){
 					// Start a brand-new series after overall match podium finishes!
-					Reset(state_.mode, state_.arena, 1u, state_.targetRounds, false, nowMs);
+					Reset(state_.mode, state_.arena, 1u, state_.targetRounds, false, nowMs, objectiveTargetOverride_);
 				}else{
 					Reset(state_.mode, state_.arena,
 					      static_cast<uint16_t>(state_.roundNumber + 1u),
 					      state_.targetRounds,
 					      state_.mode == GameModeId::CopsAndCrooks,
-					      nowMs);
+					      nowMs,
+					      objectiveTargetOverride_);
 				}
 				return true;
 			}
@@ -2198,6 +2225,7 @@ private:
 	uint32_t domLockdownStartedMs_ = 0;
 	uint32_t resetCounter_ = 0;
 	uint32_t lastRatSpawnIdx_ = 0;
+	uint16_t objectiveTargetOverride_ = 0;
 };
 
 // Computes 2-wide road starting grid placement for GTA Race facing Checkpoint #0.

@@ -2,6 +2,7 @@
 #include "NetDistributedWorld.h"
 #include "NetMatchRules.h"
 #include "NetSpawnResolver.h"
+#include "NetStudioConfig.h"
 #include "NetWantedEscalation.h"
 #include "client/FlatVrRigInput.h"
 
@@ -1930,6 +1931,91 @@ void TestV37hP1RaceAndCarrierVehicleRules()
 	std::printf("  [PASS] V3-7h P1-6 GTA Race in-vehicle checkpoints, P1-7 CTF/Rat on-foot/passenger-only seat lock & Stealth Bat +25 takedown bonus\n");
 }
 
+void TestV37iP2ConfigParityAndRaceClasses()
+{
+	// 1. SessionManifest v23 wire round-trip of kill limit, time limit, objective target, and race vehicle class.
+	{
+		SessionManifest m{};
+		m.mode = GameModeId::GtaRace;
+		m.arena = ArenaMapId::Staunton;
+		m.matchKillLimit = 35u;
+		m.matchTimeLimitSec = 600u;
+		m.objectiveTargetValue = 4u;
+		m.raceVehicleClass = RaceVehicleClass::Super;
+		ByteWriter bw;
+		m.Serialize(bw);
+		ByteReader br(bw.Buffer().data(), bw.Size());
+		SessionManifest dec{};
+		assert(dec.Deserialize(br));
+		assert(dec.matchKillLimit == 35u);
+		assert(dec.matchTimeLimitSec == 600u);
+		assert(dec.objectiveTargetValue == 4u);
+		assert(dec.raceVehicleClass == RaceVehicleClass::Super);
+	}
+
+	// 2. NetStudioSavedConfig INI round-trip for ObjectiveTargetValue and RaceVehicleClass.
+	{
+		NetStudioSavedConfig cfg{};
+		cfg.objectiveTargetValue = 2400;
+		cfg.raceVehicleClassIdx = static_cast<int>(RaceVehicleClass::Chaos);
+		const std::string ini = SerializeNetStudioConfig(cfg);
+		NetStudioSavedConfig parsed{};
+		assert(ParseNetStudioConfig(ini, parsed));
+		assert(parsed.objectiveTargetValue == 2400);
+		assert(parsed.raceVehicleClassIdx == static_cast<int>(RaceVehicleClass::Chaos));
+	}
+
+	// 3. ObjectiveModeController custom objective target overrides across all 5 tunable modes.
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::FenTy4_StashTheCash, ArenaMapId::Chinatown, 1u, 1u, false, 1u, 4000u);
+		assert(ctrl.State().cashWinTarget == 4000u);
+		ctrl.Reset(GameModeId::FenTy5_CaptureTheFlag, ArenaMapId::BellevillePark, 1u, 1u, false, 2u, 5u);
+		assert(ctrl.State().captureLimit == 5u);
+		ctrl.Reset(GameModeId::FenTy6_RatRace, ArenaMapId::Chinatown, 1u, 1u, false, 3u, 90u);
+		assert(ctrl.State().ratTargetScore == 90u);
+		ctrl.Reset(GameModeId::FenTy7_Domination, ArenaMapId::Chinatown, 1u, 1u, false, 4u, 2400u);
+		assert(ctrl.State().domTargetScore == 2400u);
+		ctrl.Reset(GameModeId::GtaRace, ArenaMapId::Portland, 1u, 1u, false, 5u, 4u);
+		assert(ctrl.State().targetLaps == 4u);
+	}
+
+	// 4. End-to-end Coordinator -> Client manifest & objective target sync (GTA Race 4 laps + Super Cheetah class).
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9301u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23331;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::GtaRace;
+		cfg.manifest.arena = ArenaMapId::Portland;
+		cfg.manifest.minPlayersToStart = 1;
+		cfg.manifest.matchTimeLimitSec = 420u;
+		cfg.manifest.objectiveTargetValue = 4u;
+		cfg.manifest.raceVehicleClass = RaceVehicleClass::Super;
+		cfg.deterministicCryptoSeed = 0x930101u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "Racer0", std::make_unique<LoopbackSimTransport>(hub), 0x930102u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		for(int k = 0; k < 30; ++k){
+			t += 50u;
+			coord.Step(t);
+			c0->Step(t);
+		}
+		assert(c0->GetState() == NetClientSession::State::Connected);
+		assert(c0->ServerManifest().matchTimeLimitSec == 420u);
+		assert(c0->ServerManifest().objectiveTargetValue == 4u);
+		assert(c0->ServerManifest().raceVehicleClass == RaceVehicleClass::Super);
+		assert(c0->CurrentObjectiveState().targetLaps == 4u);
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-7i P2-1 Manifest v23 config parity, INI persistence, objective target overrides & GTA Race vehicle classes\n");
+}
+
 } // namespace
 
 int main()
@@ -1949,6 +2035,7 @@ int main()
 	TestV37fP0IntegrityAndOvertime();
 	TestV37gP1PolishAndReplication();
 	TestV37hP1RaceAndCarrierVehicleRules();
+	TestV37iP2ConfigParityAndRaceClasses();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

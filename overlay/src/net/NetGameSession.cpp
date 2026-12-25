@@ -265,6 +265,10 @@ bool gSelectedStealthRuleset = false;
 bool gSelectedFriendlyFire = false;
 uint8_t gSelectedMinPlayers = 1;
 uint8_t gSelectedTargetRounds = 6;
+uint16_t gSelectedKillLimit = 20;
+uint16_t gSelectedTimeLimitMin = 5;
+uint16_t gSelectedObjectiveTarget = 0;
+RaceVehicleClass gSelectedRaceVehicleClass = RaceVehicleClass::Sports;
 bool gSelectedRequireStrictEvenTeams = false;
 bool gAllIslandsUnlockedApplied = false;
 std::vector<int32> gHiddenIslandBarrierBuildings;
@@ -996,6 +1000,10 @@ SessionManifest BuildLocalManifest(GameModeId mode, ArenaMapId arena)
 	m.requireStrictEvenTeams = gSelectedRequireStrictEvenTeams;
 	m.minPlayersToStart = std::clamp<uint8_t>(gSelectedMinPlayers, 1u, 32u);
 	m.matchTargetRounds = std::clamp<uint8_t>(gSelectedTargetRounds, 1u, 20u);
+	m.matchKillLimit = static_cast<uint16_t>(std::clamp<uint16_t>(gSelectedKillLimit, 5u, 100u));
+	m.matchTimeLimitSec = static_cast<uint16_t>(std::clamp<uint16_t>(gSelectedTimeLimitMin, 1u, 30u) * 60u);
+	m.objectiveTargetValue = gSelectedObjectiveTarget;
+	m.raceVehicleClass = gSelectedRaceVehicleClass;
 	m.locomotion = IsPvpCombatMode(mode)
 		? LocomotionPolicy::PvpCooldownDash
 		: LocomotionPolicy::UnrestrictedDash;
@@ -2481,6 +2489,26 @@ CAutomobile *SpawnModeStarterVehicleNearby(CPlayerPed *ped, int32 modelId, bool 
 	return car;
 }
 
+int32 RaceVehicleModelIndex(RaceVehicleClass cls)
+{
+	switch(cls){
+	case RaceVehicleClass::Sports:  return MI_BANSHEE;
+	case RaceVehicleClass::Muscle:  return MI_STALLION;
+	case RaceVehicleClass::Mafia:   return MI_MAFIA;
+	case RaceVehicleClass::Super:   return MI_CHEETAH;
+	case RaceVehicleClass::Offroad: return MI_PATRIOT;
+	case RaceVehicleClass::Chaos:   return MI_RHINO;
+	}
+	return MI_BANSHEE;
+}
+
+int32 ActiveSessionRaceVehicleModel()
+{
+	if(gClient && gClient->GetState() == NetClientSession::State::Connected)
+		return RaceVehicleModelIndex(gClient->ServerManifest().raceVehicleClass);
+	return RaceVehicleModelIndex(gSelectedRaceVehicleClass);
+}
+
 void GrantModeStarterLoadout(GameModeId mode, uint8_t teamId, CPlayerPed *ped, bool spawnModeVehicle)
 {
 	if(ped == nil || mode == GameModeId::FreeRoamCoop || mode == GameModeId::FreeRoamNoTraffic)
@@ -2495,7 +2523,7 @@ void GrantModeStarterLoadout(GameModeId mode, uint8_t teamId, CPlayerPed *ped, b
 		GiveWeaponLoaded(ped, WEAPONTYPE_UZI, 300);
 		ped->SetCurrentWeapon(WEAPONTYPE_UZI);
 		if(spawnModeVehicle && !ped->bInVehicle)
-			SpawnModeStarterVehicleNearby(ped, MI_BANSHEE, true);
+			SpawnModeStarterVehicleNearby(ped, ActiveSessionRaceVehicleModel(), true);
 	}else if(mode == GameModeId::CopsAndCrooks){
 		// Crew vehicles in Cops 'n' Crooks are spawned strictly ONCE per round inside SpawnLocalPlayerForMode()
 		// (never on mid-round death respawns!).
@@ -2974,7 +3002,8 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 		return nil;
 	if(!CStreaming::HasModelLoaded(modelId) || mi->GetRwObject() == nil){
 		const bool urgentModeVeh = !ambientReplica ||
-			modelId == MI_MAFIA || modelId == MI_POLICE || modelId == MI_BANSHEE;
+			modelId == MI_MAFIA || modelId == MI_POLICE || modelId == MI_BANSHEE ||
+			modelId == MI_STALLION || modelId == MI_CHEETAH || modelId == MI_PATRIOT || modelId == MI_RHINO;
 		CStreaming::RequestModel(modelId, 0);
 		if(urgentModeVeh)
 			CStreaming::LoadAllRequestedModels(false);
@@ -3494,7 +3523,7 @@ void SpawnLocalPlayerForMode(GameModeId mode, ArenaMapId arena, uint8_t localPid
 		GrantModeStarterLoadout(mode, localTeamId, localPed, false);
 		if(!inStagingWait){
 			// 2-wide GTA Race grid lanes are spaced ~4.2 m laterally; keep 3.6 m clearance so staggered cars never stack.
-			if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, MI_BANSHEE, true, &roadSlot, &gridHeading, 3.6f))
+			if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, ActiveSessionRaceVehicleModel(), true, &roadSlot, &gridHeading, 3.6f))
 				gLastSpawnedCrewVehRef = CPools::GetVehicleRef(car);
 		}
 		return;
@@ -10807,6 +10836,7 @@ std::string GetMatchSummary()
 void ApplySmartDefaultsForMode(GameModeId mode)
 {
 	gSelectedMinPlayers = DefaultMinPlayersForMode(mode);
+	gSelectedObjectiveTarget = DefaultObjectiveTargetForMode(mode);
 	if(mode == GameModeId::FreeRoamCoop){
 		gSelectedArena = ArenaMapId::LibertyCity;
 		gSelectedTraffic = TrafficDensityMode::Normal;
@@ -10908,6 +10938,48 @@ void CycleSelectedTargetRounds(int direction)
 	gSelectedTargetRounds = static_cast<uint8_t>(((cur + 20 + (direction % 20)) % 20) + 1);
 }
 
+void CycleSelectedKillLimit(int direction)
+{
+	constexpr int kMin = 5, kMax = 50, kStep = 5;
+	const int count = (kMax - kMin) / kStep + 1;
+	int idx = (std::clamp<int>(static_cast<int>(gSelectedKillLimit), kMin, kMax) - kMin) / kStep;
+	idx = (idx + count + (direction % count)) % count;
+	gSelectedKillLimit = static_cast<uint16_t>(kMin + idx * kStep);
+}
+
+void CycleSelectedTimeLimitMin(int direction)
+{
+	const int cur = std::clamp<int>(static_cast<int>(gSelectedTimeLimitMin), 1, 20) - 1;
+	gSelectedTimeLimitMin = static_cast<uint16_t>(((cur + 20 + (direction % 20)) % 20) + 1);
+}
+
+void CycleSelectedObjectiveTarget(int direction)
+{
+	int minV = 0, maxV = 0, step = 1;
+	switch(gSelectedMode){
+	case GameModeId::FenTy4_StashTheCash:   minV = 1000; maxV = 10000; step = 500; break;
+	case GameModeId::FenTy5_CaptureTheFlag: minV = 1;    maxV = 10;    step = 1;   break;
+	case GameModeId::FenTy6_RatRace:        minV = 30;   maxV = 180;   step = 15;  break;
+	case GameModeId::FenTy7_Domination:     minV = 600;  maxV = 3600;  step = 300; break;
+	case GameModeId::GtaRace:               minV = 1;    maxV = 5;     step = 1;   break;
+	default: return;
+	}
+	const int count = (maxV - minV) / step + 1;
+	const int curVal = (gSelectedObjectiveTarget >= minV && gSelectedObjectiveTarget <= maxV)
+		? static_cast<int>(gSelectedObjectiveTarget)
+		: static_cast<int>(DefaultObjectiveTargetForMode(gSelectedMode));
+	int idx = (std::clamp(curVal, minV, maxV) - minV) / step;
+	idx = (idx + count + (direction % count)) % count;
+	gSelectedObjectiveTarget = static_cast<uint16_t>(minV + idx * step);
+}
+
+void CycleSelectedRaceVehicleClass(int direction)
+{
+	const int n = static_cast<int>(kRaceVehicleClassCount);
+	const int cur = static_cast<int>(gSelectedRaceVehicleClass);
+	gSelectedRaceVehicleClass = static_cast<RaceVehicleClass>((cur + n + (direction % n)) % n);
+}
+
 void CycleSelectedStrictEvenTeams(int /*direction*/)
 {
 	gSelectedRequireStrictEvenTeams = !gSelectedRequireStrictEvenTeams;
@@ -10918,6 +10990,30 @@ bool RequestSelectTeam(uint8_t teamOrAuto)
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 	return gClient->RequestTeamSelect(teamOrAuto);
+}
+
+bool HostForceStartMatch()
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator)
+		return false;
+	gHostCoordinator->ForceStartMatch(SessionClockMs());
+	return true;
+}
+
+bool HostRestartMatch()
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator)
+		return false;
+	gHostCoordinator->RestartMatch(SessionClockMs());
+	return true;
+}
+
+bool HostAutoBalanceTeams()
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator)
+		return false;
+	gHostCoordinator->AutoBalanceTeams(SessionClockMs());
+	return true;
 }
 
 bool ResetLocalRaceVehicle()
@@ -10964,7 +11060,7 @@ bool ResetLocalRaceVehicle()
 	CStreaming::LoadScene(dest);
 	localPed->Teleport(dest);
 	localPed->SetHeading(heading);
-	if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, MI_BANSHEE, true, &roadPos, &heading))
+	if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, ActiveSessionRaceVehicleModel(), true, &roadPos, &heading))
 		gLastSpawnedCrewVehRef = CPools::GetVehicleRef(car);
 	ShowModeHudBanner("RACE VEHICLE RESET!", 1800u, SOUND_CLOCK_TICK);
 	return true;
@@ -10987,6 +11083,10 @@ bool SelectedStealthRuleset() { return gSelectedStealthRuleset; }
 bool SelectedFriendlyFire() { return gSelectedFriendlyFire; }
 uint8_t SelectedMinPlayers() { return gSelectedMinPlayers; }
 uint8_t SelectedTargetRounds() { return gSelectedTargetRounds; }
+uint16_t SelectedKillLimit() { return gSelectedKillLimit; }
+uint16_t SelectedTimeLimitMin() { return gSelectedTimeLimitMin; }
+uint16_t SelectedObjectiveTarget() { return gSelectedObjectiveTarget; }
+RaceVehicleClass SelectedRaceVehicleClass() { return gSelectedRaceVehicleClass; }
 bool SelectedRequireStrictEvenTeams() { return gSelectedRequireStrictEvenTeams; }
 VoiceChannelMode SelectedVoiceMode() { return gSelectedVoice; }
 
@@ -11199,6 +11299,8 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 
 	CoordinatorConfig cfg{};
 	cfg.manifest = BuildLocalManifest(mode, arena);
+	cfg.matchKillLimit = cfg.manifest.matchKillLimit;
+	cfg.matchTimeLimitSec = cfg.manifest.matchTimeLimitSec;
 	cfg.port = port;
 	cfg.serverName = std::string("LCVR ") + ArenaDisplayName(arena);
 
@@ -11640,6 +11742,10 @@ UiSnapshot GetUiSnapshot()
 	out.selectedFriendlyFire = gSelectedFriendlyFire;
 	out.selectedMinPlayers = gSelectedMinPlayers;
 	out.selectedTargetRounds = gSelectedTargetRounds;
+	out.selectedKillLimit = gSelectedKillLimit;
+	out.selectedTimeLimitMin = gSelectedTimeLimitMin;
+	out.selectedObjectiveTarget = gSelectedObjectiveTarget;
+	out.selectedRaceVehicleClass = gSelectedRaceVehicleClass;
 	out.selectedRequireStrictEvenTeams = gSelectedRequireStrictEvenTeams;
 	out.selectedVoice = gSelectedVoice;
 	out.objectiveSummary = GetObjectiveSummary();
@@ -11652,6 +11758,10 @@ UiSnapshot GetUiSnapshot()
 		if(gClient->GetState() == NetClientSession::State::Connected){
 			out.selectedMode = gClient->ServerManifest().mode;
 			out.selectedArena = gClient->ServerManifest().arena;
+			out.selectedKillLimit = gClient->ServerManifest().matchKillLimit;
+			out.selectedTimeLimitMin = static_cast<uint16_t>(std::max<uint16_t>(1u, gClient->ServerManifest().matchTimeLimitSec / 60u));
+			out.selectedObjectiveTarget = gClient->ServerManifest().objectiveTargetValue;
+			out.selectedRaceVehicleClass = gClient->ServerManifest().raceVehicleClass;
 		}
 		out.effectiveWantedStars = gClient->EffectiveWantedStars();
 		out.localVehicleSeat = gClient->LocalVehicleSeat();

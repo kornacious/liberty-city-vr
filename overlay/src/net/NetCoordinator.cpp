@@ -122,8 +122,18 @@ bool NetCoordinator::Start()
 		return false;
 	if(!transport_->BindServer(cfg_.port, cfg_.manifest.maxPlayers))
 		return false;
+	// Synchronize manifest & coordinator kill/time limits cleanly regardless of which side set them.
+	if(cfg_.matchKillLimit != 20u && cfg_.manifest.matchKillLimit == 20u)
+		cfg_.manifest.matchKillLimit = cfg_.matchKillLimit;
+	else
+		cfg_.matchKillLimit = cfg_.manifest.matchKillLimit;
+	if(cfg_.matchTimeLimitSec != 300u && cfg_.manifest.matchTimeLimitSec == 300u)
+		cfg_.manifest.matchTimeLimitSec = cfg_.matchTimeLimitSec;
+	else
+		cfg_.matchTimeLimitSec = cfg_.manifest.matchTimeLimitSec;
 	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false,
-		static_cast<uint32_t>(cfg_.deterministicCryptoSeed ^ 0xA511E9B3u));
+		static_cast<uint32_t>(cfg_.deterministicCryptoSeed ^ 0xA511E9B3u),
+		cfg_.manifest.objectiveTargetValue);
 	matchState_ = MatchLifecycleState{};
 	matchState_.killLimit = cfg_.matchKillLimit;
 	matchState_.timeLimitSec = cfg_.matchTimeLimitSec;
@@ -179,7 +189,8 @@ void NetCoordinator::Stop()
 	ownership_.Reset();
 	waveController_.Reset();
 	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false,
-		static_cast<uint32_t>(tickCounter_ ^ 0x51F15E5u));
+		static_cast<uint32_t>(tickCounter_ ^ 0x51F15E5u),
+		cfg_.manifest.objectiveTargetValue);
 	matchState_ = MatchLifecycleState{};
 	matchPhaseStartedMs_ = 0;
 	matchLastBroadcastSec_ = 0xFFFFFFFFu;
@@ -2354,7 +2365,7 @@ void NetCoordinator::ForceStartMatch(uint32_t nowMs)
 	if(IsObjectiveGameMode(cfg_.manifest.mode)){
 		objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena,
 			static_cast<uint16_t>(std::max<uint16_t>(1u, objectiveController_.State().roundNumber)),
-			cfg_.manifest.matchTargetRounds, false, nowMs);
+			cfg_.manifest.matchTargetRounds, false, nowMs, cfg_.manifest.objectiveTargetValue);
 		RefreshCopsAndCrooksStagingAssignments(nowMs);
 		BroadcastObjectiveState();
 	}
@@ -2395,7 +2406,8 @@ void NetCoordinator::RestartMatch(uint32_t nowMs)
 	}
 	if(IsObjectiveGameMode(cfg_.manifest.mode)){
 		objectiveController_.Reset(
-			cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false, nowMs);
+			cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false, nowMs,
+			cfg_.manifest.objectiveTargetValue);
 		RefreshCopsAndCrooksStagingAssignments(nowMs);
 		BroadcastObjectiveState();
 	}
@@ -2476,7 +2488,7 @@ void NetCoordinator::StepMatchLifecycle(uint32_t nowMs)
 			matchLastBroadcastSec_ = 0xFFFFFFFFu;
 			if(IsObjectiveGameMode(cfg_.manifest.mode)){
 				objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u,
-					cfg_.manifest.matchTargetRounds, false, nowMs);
+					cfg_.manifest.matchTargetRounds, false, nowMs, cfg_.manifest.objectiveTargetValue);
 				RefreshCopsAndCrooksStagingAssignments(nowMs);
 				BroadcastObjectiveState();
 			}

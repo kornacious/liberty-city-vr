@@ -729,8 +729,15 @@ enum class NetRowAction : uint8_t {
 	CycleFriendlyFire,
 	CycleMinPlayers,
 	CycleTargetRounds,
+	CycleKillLimit,
+	CycleTimeLimit,
+	CycleObjectiveTarget,
+	CycleRaceVehicleClass,
 	CycleStrictEvenTeams,
 	SwitchTeam,
+	HostForceStart,
+	HostRestartMatch,
+	HostAutoBalance,
 	CycleVoice,
 	SendPing,
 	ResetRaceCar,
@@ -790,6 +797,10 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleFriendlyFire ||
 			action == NetRowAction::CycleMinPlayers ||
 			action == NetRowAction::CycleTargetRounds ||
+			action == NetRowAction::CycleKillLimit ||
+			action == NetRowAction::CycleTimeLimit ||
+			action == NetRowAction::CycleObjectiveTarget ||
+			action == NetRowAction::CycleRaceVehicleClass ||
 			action == NetRowAction::CycleStrictEvenTeams ||
 			action == NetRowAction::SwitchTeam ||
 			action == NetRowAction::CycleVoice ||
@@ -842,15 +853,45 @@ void RefreshNetRows() {
 		if(snap.selectedMode == lcvr::net::GameModeId::FenTy0_Deathmatch ||
 		   snap.selectedMode == lcvr::net::GameModeId::FenTy2_TeamDeathmatch) {
 			pushRow("STEALTH RULESET", snap.selectedStealthRuleset ? "ON (NIGHT/FOG)" : "OFF", editableOffline, NetRowAction::CycleStealthRuleset);
+			char killBuf[24];
+			std::snprintf(killBuf, sizeof(killBuf), "%u KILLS", static_cast<unsigned>(snap.selectedKillLimit));
+			pushRow("KILL LIMIT", killBuf, editableOffline, NetRowAction::CycleKillLimit);
 		}
 		if(snap.selectedMode == lcvr::net::GameModeId::FreeRoamCoop) {
 			pushRow("FRIENDLY FIRE", snap.selectedFriendlyFire ? "ON (CO-OP PVP)" : "OFF", editableOffline, NetRowAction::CycleFriendlyFire);
 		}
 		if(lcvr::net::IsPvpCombatMode(snap.selectedMode)) {
+			char timeBuf[24];
+			std::snprintf(timeBuf, sizeof(timeBuf), "%u MIN", static_cast<unsigned>(snap.selectedTimeLimitMin));
+			pushRow("TIME LIMIT", timeBuf, editableOffline, NetRowAction::CycleTimeLimit);
 			char minBuf[24];
 			std::snprintf(minBuf, sizeof(minBuf), "%u PLAYERS", static_cast<unsigned>(snap.selectedMinPlayers));
 			pushRow("MIN PLAYERS", minBuf, editableOffline, NetRowAction::CycleMinPlayers);
-			if(snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks) {
+			const uint16_t effObjTgt = (snap.selectedObjectiveTarget > 0u)
+				? snap.selectedObjectiveTarget
+				: lcvr::net::DefaultObjectiveTargetForMode(snap.selectedMode);
+			if(snap.selectedMode == lcvr::net::GameModeId::FenTy4_StashTheCash) {
+				char objBuf[24];
+				std::snprintf(objBuf, sizeof(objBuf), "$%u", static_cast<unsigned>(effObjTgt));
+				pushRow("CASH TARGET", objBuf, editableOffline, NetRowAction::CycleObjectiveTarget);
+			} else if(snap.selectedMode == lcvr::net::GameModeId::FenTy5_CaptureTheFlag) {
+				char objBuf[24];
+				std::snprintf(objBuf, sizeof(objBuf), "%u CAPS", static_cast<unsigned>(effObjTgt));
+				pushRow("FLAG CAPTURES", objBuf, editableOffline, NetRowAction::CycleObjectiveTarget);
+			} else if(snap.selectedMode == lcvr::net::GameModeId::FenTy6_RatRace) {
+				char objBuf[24];
+				std::snprintf(objBuf, sizeof(objBuf), "%u SEC", static_cast<unsigned>(effObjTgt));
+				pushRow("HOLD TARGET", objBuf, editableOffline, NetRowAction::CycleObjectiveTarget);
+			} else if(snap.selectedMode == lcvr::net::GameModeId::FenTy7_Domination) {
+				char objBuf[24];
+				std::snprintf(objBuf, sizeof(objBuf), "%u PTS", static_cast<unsigned>(effObjTgt));
+				pushRow("SCORE TARGET", objBuf, editableOffline, NetRowAction::CycleObjectiveTarget);
+			} else if(snap.selectedMode == lcvr::net::GameModeId::GtaRace) {
+				char objBuf[24];
+				std::snprintf(objBuf, sizeof(objBuf), "%u %s", static_cast<unsigned>(effObjTgt), effObjTgt == 1u ? "LAP" : "LAPS");
+				pushRow("RACE LAPS", objBuf, editableOffline, NetRowAction::CycleObjectiveTarget);
+				pushRow("RACE VEHICLE", lcvr::net::RaceVehicleClassName(snap.selectedRaceVehicleClass), editableOffline, NetRowAction::CycleRaceVehicleClass);
+			} else if(snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks) {
 				char rndBuf[24];
 				std::snprintf(rndBuf, sizeof(rndBuf), "%u ROUNDS", static_cast<unsigned>(snap.selectedTargetRounds));
 				pushRow("MATCH ROUNDS", rndBuf, editableOffline, NetRowAction::CycleTargetRounds);
@@ -886,7 +927,19 @@ void RefreshNetRows() {
 		if(snap.connected) {
 			pushRow("TACTICAL 3D PING", "SEND PING", true, NetRowAction::SendPing);
 			if(snap.selectedMode == lcvr::net::GameModeId::GtaRace) {
-				pushRow("RESET RACE CAR", "SPAWN BANSHEE", true, NetRowAction::ResetRaceCar);
+				std::string resetLbl = std::string("SPAWN ") + lcvr::net::RaceVehicleShortName(snap.selectedRaceVehicleClass);
+				pushRow("RESET RACE CAR", resetLbl, true, NetRowAction::ResetRaceCar);
+			}
+			if(snap.role == NetGameSession::SessionRole::HostListenServer &&
+			   (lcvr::net::IsPvpCombatMode(snap.selectedMode) || snap.selectedMode == lcvr::net::GameModeId::WaveSurvival)) {
+				if(lcvr::net::IsPvpCombatMode(snap.selectedMode) &&
+				   snap.matchState.phase == lcvr::net::MatchPhase::WaitingForTeams) {
+					pushRow("FORCE START MATCH", "START NOW", true, NetRowAction::HostForceStart);
+				}
+				pushRow("RESTART MATCH", "NEXT ROUND", true, NetRowAction::HostRestartMatch);
+				if(lcvr::net::IsTeamGameMode(snap.selectedMode) && !lcvr::net::IsCooperativeMode(snap.selectedMode)) {
+					pushRow("AUTO-BALANCE TEAMS", "BALANCE", true, NetRowAction::HostAutoBalance);
+				}
 			}
 		}
 		pushRow("ROOM CODE", snap.roomCode.empty() ? "NOT HOSTING" : snap.roomCode, false);
@@ -1061,6 +1114,22 @@ bool CycleNetRow(int rowIndex, int direction) {
 		if(!editableOffline) return false;
 		NetGameSession::CycleSelectedTargetRounds(direction);
 		break;
+	case NetRowAction::CycleKillLimit:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedKillLimit(direction);
+		break;
+	case NetRowAction::CycleTimeLimit:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedTimeLimitMin(direction);
+		break;
+	case NetRowAction::CycleObjectiveTarget:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedObjectiveTarget(direction);
+		break;
+	case NetRowAction::CycleRaceVehicleClass:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedRaceVehicleClass(direction);
+		break;
 	case NetRowAction::CycleStrictEvenTeams:
 		if(!editableOffline) return false;
 		NetGameSession::CycleSelectedStrictEvenTeams(direction);
@@ -1216,6 +1285,18 @@ void ActivateNetRow(int rowIndex) {
 	case NetRowAction::ResetRaceCar:
 		if(NetGameSession::ResetLocalRaceVehicle())
 			std::snprintf(gNotice, sizeof(gNotice), "RACE VEHICLE RESET");
+		break;
+	case NetRowAction::HostForceStart:
+		if(NetGameSession::HostForceStartMatch())
+			std::snprintf(gNotice, sizeof(gNotice), "FORCE STARTED MATCH");
+		break;
+	case NetRowAction::HostRestartMatch:
+		if(NetGameSession::HostRestartMatch())
+			std::snprintf(gNotice, sizeof(gNotice), "MATCH RESTARTED");
+		break;
+	case NetRowAction::HostAutoBalance:
+		if(NetGameSession::HostAutoBalanceTeams())
+			std::snprintf(gNotice, sizeof(gNotice), "TEAMS AUTO-BALANCED");
 		break;
 	default:
 		break;
