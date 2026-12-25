@@ -65,23 +65,32 @@ void TestLanDiscoveryLoopback()
 
 void TestArenaBoundsStealthRadarAndPickups()
 {
-	// 1. All 9 arenas (8 FEM_MA + Portland island) have valid bounds & soft/hard clamping.
-	for(uint8_t a = 0; a <= static_cast<uint8_t>(ArenaMapId::Portland); ++a){
+	// 1. All arenas (Open World, full-island boxes & compact circular districts) have valid soft/hard clamping.
+	for(uint8_t a = 0; a <= static_cast<uint8_t>(kMaxArenaMapId); ++a){
 		const auto arena = static_cast<ArenaMapId>(a);
 		const ArenaBounds b = GetArenaBounds(arena);
 		assert(b.radiusMeters >= 120.0f);
 
-		const auto centerRes = EvaluateArenaBoundary(arena, { b.centerX, b.centerY, 15.0f });
+		const auto centerRes = EvaluateArenaBoundary(arena, { b.centerX, b.centerY, b.streetZ });
 		assert(centerRes.inside && !centerRes.warningActive);
 
 		if(!b.openWorld){
-			const auto warnRes = EvaluateArenaBoundary(arena, { b.centerX + b.radiusMeters * 0.94f, b.centerY, 15.0f });
-			assert(warnRes.inside && warnRes.warningActive);
+			if(b.useBox){
+				const auto warnRes = EvaluateArenaBoundary(arena, { b.maxX - 15.0f, b.centerY, b.streetZ });
+				assert(warnRes.inside && warnRes.warningActive);
 
-			const auto outRes = EvaluateArenaBoundary(arena, { b.centerX + b.radiusMeters * 1.40f, b.centerY, 15.0f });
-			assert(!outRes.inside && outRes.warningActive);
-			const float clampedDist = std::hypot(outRes.clampedPos.x - b.centerX, outRes.clampedPos.y - b.centerY);
-			assert(std::fabs(clampedDist - b.radiusMeters) < 0.05f);
+				const auto outRes = EvaluateArenaBoundary(arena, { b.maxX + 120.0f, b.centerY, b.streetZ });
+				assert(!outRes.inside && outRes.warningActive);
+				assert(std::fabs(outRes.clampedPos.x - b.maxX) < 0.05f);
+			}else{
+				const auto warnRes = EvaluateArenaBoundary(arena, { b.centerX + b.radiusMeters * 0.94f, b.centerY, b.streetZ });
+				assert(warnRes.inside && warnRes.warningActive);
+
+				const auto outRes = EvaluateArenaBoundary(arena, { b.centerX + b.radiusMeters * 1.40f, b.centerY, b.streetZ });
+				assert(!outRes.inside && outRes.warningActive);
+				const float clampedDist = std::hypot(outRes.clampedPos.x - b.centerX, outRes.clampedPos.y - b.centerY);
+				assert(std::fabs(clampedDist - b.radiusMeters) < 0.05f);
+			}
 		}
 	}
 

@@ -122,13 +122,22 @@ bool NetCoordinator::Start()
 		return false;
 	if(!transport_->BindServer(cfg_.port, cfg_.manifest.maxPlayers))
 		return false;
-	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena);
+	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false,
+		static_cast<uint32_t>(cfg_.deterministicCryptoSeed ^ 0xA511E9B3u));
 	matchState_ = MatchLifecycleState{};
 	matchState_.killLimit = cfg_.matchKillLimit;
 	matchState_.timeLimitSec = cfg_.matchTimeLimitSec;
+	matchState_.minPlayersRequired = std::clamp<uint8_t>(cfg_.manifest.minPlayersToStart, 1u, 32u);
 	if(IsPvpCombatMode(cfg_.manifest.mode)){
-		matchState_.phase = MatchPhase::Active;
-		matchState_.remainingSec = cfg_.matchTimeLimitSec;
+		if(matchState_.minPlayersRequired > 1u ||
+		   (IsTeamGameMode(cfg_.manifest.mode) && cfg_.manifest.requireStrictEvenTeams)){
+			matchState_.phase = MatchPhase::WaitingForTeams;
+			matchState_.waitReason = MatchWaitReason::NeedMorePlayers;
+			matchState_.remainingSec = 0;
+		}else{
+			matchState_.phase = MatchPhase::Active;
+			matchState_.remainingSec = cfg_.matchTimeLimitSec;
+		}
 	}else{
 		matchState_.phase = MatchPhase::FreeRoam;
 		matchState_.remainingSec = 0;
@@ -165,7 +174,8 @@ void NetCoordinator::Stop()
 	playerGrid_.Clear();
 	ownership_.Reset();
 	waveController_.Reset();
-	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena);
+	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false,
+		static_cast<uint32_t>(tickCounter_ ^ 0x51F15E5u));
 	matchState_ = MatchLifecycleState{};
 	matchPhaseStartedMs_ = 0;
 	matchLastBroadcastSec_ = 0xFFFFFFFFu;
@@ -388,33 +398,86 @@ void NetCoordinator::Step(uint32_t nowMs)
 	}
 
 	// Step objective modes (FEN_TY4..7, GtaRace, CopsAndCrooks) at ~10 Hz.
+	// Pause objective scoring/capture/escape while waiting in pre-match staging or countdown.
+	const bool objectivesActive =
+		(matchState_.phase != MatchPhase::WaitingForTeams &&
+		 matchState_.phase != MatchPhase::Countdown &&
+		 matchState_.phase != MatchPhase::PostMatch);
 	if(IsObjectiveGameMode(cfg_.manifest.mode) && (tickCounter_ % 3u) == 0u){
 		std::vector<ObjectivePlayerInput> objInputs;
 		objInputs.reserve(peers_.size());
 		for(const auto &kv : peers_){
-			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->hasSnapshot){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
 				const auto &p = *kv.second;
+				if(!p.hasSnapshot && objectivesActive)
+					continue;
 				objInputs.push_back({
 					p.playerId, p.teamId, p.latestSnap.rootPos, p.alive, p.latestSnap.inVehicle
 				});
 			}
 		}
 		if(!objInputs.empty()){
-			std::vector<ObjectiveScoreAward> awards;
-			const bool changed = objectiveController_.Step(nowMs, objInputs, awards);
-			if(!awards.empty()){
-				for(const auto &a : awards){
-					auto phIt = playerToPeer_.find(a.playerId);
-					if(phIt != playerToPeer_.end()){
-						auto pIt = peers_.find(phIt->second);
-						if(pIt != peers_.end() && pIt->second)
-							pIt->second->score += a.points;
+			if(objectivesActive){
+				const bool wasEnded = objectiveController_.State().roundEnded;
+				const uint16_t prevRound = objectiveController_.State().roundNumber;
+				std::vector<ObjectiveScoreAward> awards;
+				const bool changed = objectiveController_.Step(nowMs, objInputs, awards);
+				if(!awards.empty()){
+					for(const auto &a : awards){
+						auto phIt = playerToPeer_.find(a.playerId);
+						if(phIt != playerToPeer_.end()){
+							auto pIt = peers_.find(phIt->second);
+							if(pIt != peers_.end() && pIt->second)
+								pIt->second->score += a.points;
+						}
 					}
+					BroadcastScoreboard();
 				}
-				BroadcastScoreboard();
-			}
-			if(changed || (tickCounter_ % 30u) == 0u)
+				const bool roundAutoRolled = wasEnded && !objectiveController_.State().roundEnded &&
+					(objectiveController_.State().roundNumber != prevRound);
+				if(roundAutoRolled){
+					// Restore all players alive BEFORE computing rotated Boss/Captain/Driver seats
+					// so Boss position & live tracking initialize cleanly at the new round's Point A!
+					for(auto &kv : peers_){
+						if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
+							kv.second->health = 100;
+							kv.second->armour = 0;
+							kv.second->alive = true;
+							kv.second->spawnProtectedUntilMs = nowMs + 7000u;
+						}
+					}
+					if(cfg_.manifest.mode == GameModeId::CopsAndCrooks){
+						const auto &st = objectiveController_.State();
+						std::vector<ObjectivePlayerInput> stagingInputs = objInputs;
+						for(auto &si : stagingInputs){
+							si.alive = true;
+							si.inVehicle = false;
+							si.position = ((si.teamId % 2u) == 0u) ? st.crooksSpawnPos : st.copsSpawnPos;
+						}
+						std::vector<ObjectiveScoreAward> ignoredAwards;
+						objectiveController_.Step(nowMs, stagingInputs, ignoredAwards);
+					}
+					const uint16_t cdSec = (cfg_.manifest.mode == GameModeId::CopsAndCrooks) ? 5u : 3u;
+					matchState_.roundNumber = objectiveController_.State().roundNumber;
+					matchState_.phase = MatchPhase::Countdown;
+					matchState_.remainingSec = cdSec;
+					matchPhaseStartedMs_ = nowMs;
+					matchLastBroadcastSec_ = cdSec;
+					BroadcastObjectiveState();
+					BroadcastMatchLifecycle();
+				}else if(changed || (tickCounter_ % 30u) == 0u){
+					BroadcastObjectiveState();
+				}
+			}else if(cfg_.manifest.mode == GameModeId::CopsAndCrooks && (tickCounter_ % 15u) == 0u){
+				// Keep Cops & Crooks crew seat assignments & Boss role fresh during staging/countdown
+				// without allowing Boss escape before the match is active.
+				std::vector<ObjectivePlayerInput> stagingInputs = objInputs;
+				for(auto &si : stagingInputs)
+					si.position = { 0.0f, 0.0f, 0.0f };
+				std::vector<ObjectiveScoreAward> ignoredAwards;
+				objectiveController_.Step(nowMs, stagingInputs, ignoredAwards);
 				BroadcastObjectiveState();
+			}
 		}
 	}
 
@@ -592,9 +655,21 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		peer.clientManifest = cm;
 		peer.name = name.empty() ? ("Player" + std::to_string(newId)) : name;
 		peer.playerId = newId;
-		peer.teamId = IsCooperativeMode(cfg_.manifest.mode)
-			? 0u
-			: (IsTeamGameMode(cfg_.manifest.mode) ? static_cast<uint8_t>(newId % 2u) : newId);
+		if(IsCooperativeMode(cfg_.manifest.mode)){
+			peer.teamId = 0u;
+		}else if(IsTeamGameMode(cfg_.manifest.mode)){
+			// Auto-balance on join: place into whichever team currently has fewer players.
+			uint8_t c0 = 0, c1 = 0;
+			for(const auto &kv : peers_){
+				if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
+					if((kv.second->teamId % 2u) == 0u) ++c0;
+					else ++c1;
+				}
+			}
+			peer.teamId = (c0 <= c1) ? 0u : 1u;
+		}else{
+			peer.teamId = newId;
+		}
 		peer.authState = PeerAuthState::Authenticated;
 		playerToPeer_[newId] = peer.handle;
 
@@ -623,6 +698,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			SendEncrypted(peer, Channel::Control, ws.Buffer());
 		}
 		if(IsObjectiveGameMode(cfg_.manifest.mode)){
+			if(cfg_.manifest.mode == GameModeId::CopsAndCrooks)
+				RefreshCopsAndCrooksStagingAssignments(nowMs);
 			ByteWriter os(160);
 			os.WriteU8(static_cast<uint8_t>(PacketType::ObjectiveStateUpdate));
 			objectiveController_.State().Encode(os);
@@ -773,8 +850,9 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		ev.impactPos.y = ClampF(ev.impactPos.y, -3000.0f, 3000.0f);
 		ev.impactPos.z = ClampF(ev.impactPos.z, -200.0f, 800.0f);
 
-		// Firing a weapon immediately ends spawn protection so a respawned player cannot abuse invulnerability.
-		peer.spawnProtectedUntilMs = 0u;
+		// Preserve full 7 s anti-spawn-camp invincibility in PvP modes.
+		if(!IsPvpCombatMode(cfg_.manifest.mode))
+			peer.spawnProtectedUntilMs = 0u;
 
 		// Authoritative server-rewind hitscan validation against ambient peds & vehicles.
 		ValidateWeaponFireWorldRewind(peer, ev, nowMs);
@@ -830,7 +908,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		   !r.ReadF32(claim.maxRangeMeters) || !r.ReadU8(claim.weaponType) || !r.ReadU8(claim.baseDamage))
 			return;
 
-		peer.spawnProtectedUntilMs = 0u;
+		if(!IsPvpCombatMode(cfg_.manifest.mode))
+			peer.spawnProtectedUntilMs = 0u;
 		const DamageOutcome res = EvaluateLagCompensatedHit(peer.playerId, claim, nowMs);
 		if(!res.accepted)
 			return;
@@ -1641,12 +1720,30 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(!r.ReadU8(hp) || !r.ReadU8(arm) || !r.ReadU8(flags) || !r.ReadU16(deathAnim))
 			return;
 		const bool wasAlive = peer.alive;
-		peer.health = hp;
-		peer.armour = arm;
-		peer.alive = (flags & 1u) != 0u;
+		const bool aliveNow = (flags & 1u) != 0u;
+		// Prevent an in-flight stale client PlayerHealthSync from overwriting fresh server-authoritative
+		// PvP damage back to 100 HP / full armour while DamageAppliedEvent is still in transit!
+		const bool recentPvpHit = IsPvpCombatMode(cfg_.manifest.mode) &&
+			peer.lastPvpDamageMs != 0u && nowMs < peer.lastPvpDamageMs + 1500u;
+		if(recentPvpHit && aliveNow){
+			peer.health = std::min(peer.health, hp);
+			peer.armour = std::min(peer.armour, arm);
+		}else{
+			peer.health = hp;
+			peer.armour = arm;
+		}
+		peer.alive = aliveNow;
+		hp = peer.health;
+		arm = peer.armour;
 		if(cfg_.manifest.mode == GameModeId::WaveSurvival && wasAlive && !peer.alive){
 			if(waveController_.RecordPlayerDeath(nowMs))
 				BroadcastWaveState();
+		}
+		if(cfg_.manifest.mode == GameModeId::CopsAndCrooks && wasAlive && !peer.alive &&
+		   matchState_.phase == MatchPhase::Active){
+			std::vector<ObjectiveScoreAward> objAwards;
+			if(objectiveController_.OnPlayerKilled(peer.playerId, kInvalidPlayerId, peer.latestSnap.rootPos, nowMs, objAwards))
+				BroadcastObjectiveState();
 		}
 		ByteWriter out(12);
 		out.WriteU8(static_cast<uint8_t>(PacketType::PlayerHealthSync));
@@ -1680,6 +1777,35 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				continue;
 			SendEncrypted(*kv.second, ch, out.Buffer());
 		}
+		break;
+	}
+	case PacketType::TeamSelectRequest: {
+		uint8_t desired = 2u; // 0=Red/Crooks, 1=Blue/Cops, 2=Auto
+		if(!r.ReadU8(desired))
+			return;
+		if(!IsTeamGameMode(cfg_.manifest.mode) || IsCooperativeMode(cfg_.manifest.mode))
+			return;
+		uint8_t c0 = 0, c1 = 0;
+		for(const auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId){
+				if((kv.second->teamId % 2u) == 0u) ++c0;
+				else ++c1;
+			}
+		}
+		const uint8_t targetTeam = (desired <= 1u) ? desired : ((c0 <= c1) ? 0u : 1u);
+		if(targetTeam == (peer.teamId % 2u))
+			return;
+		// Unrestricted during WaitingForTeams / PostMatch; during Active/Countdown only allow moving to smaller team.
+		const bool stagingOrPost =
+			(matchState_.phase == MatchPhase::WaitingForTeams || matchState_.phase == MatchPhase::PostMatch);
+		const uint8_t targetCount = (targetTeam == 0u) ? c0 : c1;
+		const uint8_t otherCount = (targetTeam == 0u) ? c1 : c0;
+		if(!stagingOrPost && targetCount > otherCount)
+			return;
+		peer.teamId = targetTeam;
+		BroadcastTeamAssignment(peer.playerId, peer.teamId);
+		BroadcastScoreboard();
+		StepMatchLifecycle(nowMs);
 		break;
 	}
 	default:
@@ -2004,10 +2130,119 @@ void NetCoordinator::BroadcastObjectiveState()
 
 void NetCoordinator::BroadcastMatchLifecycle()
 {
-	ByteWriter w(24);
+	ByteWriter w(32);
 	w.WriteU8(static_cast<uint8_t>(PacketType::MatchLifecycleUpdate));
 	matchState_.Encode(w);
 	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastTeamAssignment(uint8_t playerId, uint8_t teamId)
+{
+	ByteWriter w(6);
+	w.WriteU8(static_cast<uint8_t>(PacketType::TeamAssignmentUpdate));
+	w.WriteU8(playerId);
+	w.WriteU8(teamId);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::EvaluateStartReadiness(MatchWaitReason &outReason, uint8_t &outT0, uint8_t &outT1) const
+{
+	outReason = MatchWaitReason::None;
+	outT0 = 0;
+	outT1 = 0;
+	uint8_t total = 0;
+	for(const auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		++total;
+		if((kv.second->teamId % 2u) == 0u) ++outT0;
+		else ++outT1;
+	}
+	const uint8_t minReq = std::clamp<uint8_t>(cfg_.manifest.minPlayersToStart, 1u, 32u);
+	if(total < minReq){
+		outReason = MatchWaitReason::NeedMorePlayers;
+		return;
+	}
+	if(IsTeamGameMode(cfg_.manifest.mode) && !IsCooperativeMode(cfg_.manifest.mode)){
+		const uint8_t minPerTeam =
+			(cfg_.manifest.mode == GameModeId::CopsAndCrooks && minReq >= 4u) ? 2u :
+			(minReq >= 2u ? 1u : 0u);
+		if(minPerTeam > 0u && (outT0 < minPerTeam || outT1 < minPerTeam)){
+			outReason = (minPerTeam >= 2u) ? MatchWaitReason::NeedCrewMembers : MatchWaitReason::TeamsUnbalanced;
+			return;
+		}
+		if(minReq >= 2u || cfg_.manifest.requireStrictEvenTeams){
+			const int diff = std::abs(static_cast<int>(outT0) - static_cast<int>(outT1));
+			const int maxDiff = cfg_.manifest.requireStrictEvenTeams ? 0 : 1;
+			if(diff > maxDiff){
+				outReason = MatchWaitReason::TeamsUnbalanced;
+				return;
+			}
+		}
+	}
+}
+
+void NetCoordinator::AutoBalanceTeams(uint32_t nowMs)
+{
+	if(!IsTeamGameMode(cfg_.manifest.mode) || IsCooperativeMode(cfg_.manifest.mode))
+		return;
+	std::vector<PeerSession *> authed;
+	for(auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+			authed.push_back(kv.second.get());
+	}
+	std::sort(authed.begin(), authed.end(), [](const PeerSession *a, const PeerSession *b) {
+		return a->playerId < b->playerId;
+	});
+	for(size_t i = 0; i < authed.size(); ++i){
+		const uint8_t newTeam = static_cast<uint8_t>(i % 2u);
+		if(authed[i]->teamId != newTeam){
+			authed[i]->teamId = newTeam;
+			BroadcastTeamAssignment(authed[i]->playerId, newTeam);
+		}
+	}
+	BroadcastScoreboard();
+	StepMatchLifecycle(nowMs);
+}
+
+void NetCoordinator::RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs)
+{
+	if(cfg_.manifest.mode != GameModeId::CopsAndCrooks)
+		return;
+	std::vector<ObjectivePlayerInput> inputs;
+	inputs.reserve(peers_.size());
+	for(const auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+			inputs.push_back({ kv.second->playerId, kv.second->teamId, { 0.0f, 0.0f, 0.0f }, true, false });
+	}
+	if(!inputs.empty()){
+		std::vector<ObjectiveScoreAward> ignored;
+		objectiveController_.Step(nowMs, inputs, ignored);
+	}
+}
+
+void NetCoordinator::ForceStartMatch(uint32_t nowMs)
+{
+	if(!IsPvpCombatMode(cfg_.manifest.mode))
+		return;
+	if(IsObjectiveGameMode(cfg_.manifest.mode)){
+		objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena,
+			static_cast<uint16_t>(std::max<uint16_t>(1u, objectiveController_.State().roundNumber)),
+			cfg_.manifest.matchTargetRounds, false, nowMs);
+		RefreshCopsAndCrooksStagingAssignments(nowMs);
+		BroadcastObjectiveState();
+	}
+	const uint16_t cdSec = (cfg_.manifest.mode == GameModeId::CopsAndCrooks) ? 5u : 3u;
+	matchState_.phase = MatchPhase::Countdown;
+	matchState_.waitReason = MatchWaitReason::None;
+	matchState_.remainingSec = cdSec;
+	matchState_.winnerIdOrTeam = kInvalidPlayerId;
+	matchState_.winnerIsTeam = IsTeamGameMode(cfg_.manifest.mode);
+	matchState_.winnerScore = 0;
+	matchPhaseStartedMs_ = nowMs;
+	matchLastBroadcastSec_ = cdSec;
+	BroadcastMatchLifecycle();
+	BroadcastScoreboard();
 }
 
 void NetCoordinator::RestartMatch(uint32_t nowMs)
@@ -2022,7 +2257,7 @@ void NetCoordinator::RestartMatch(uint32_t nowMs)
 		p.health = 100;
 		p.armour = 0;
 		p.alive = true;
-		p.spawnProtectedUntilMs = nowMs + 3000u;
+		p.spawnProtectedUntilMs = nowMs + 7000u;
 	}
 	if(cfg_.manifest.mode == GameModeId::WaveSurvival){
 		waveController_.Reset();
@@ -2037,13 +2272,15 @@ void NetCoordinator::RestartMatch(uint32_t nowMs)
 	}
 	if(IsObjectiveGameMode(cfg_.manifest.mode)){
 		objectiveController_.Reset(
-			cfg_.manifest.mode, cfg_.manifest.arena,
-			static_cast<uint16_t>(objectiveController_.State().roundNumber + 1u));
+			cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false, nowMs);
+		RefreshCopsAndCrooksStagingAssignments(nowMs);
 		BroadcastObjectiveState();
 	}
 	if(IsPvpCombatMode(cfg_.manifest.mode)){
 		const uint16_t cdSec = (cfg_.manifest.mode == GameModeId::CopsAndCrooks) ? 5u : 3u;
-		matchState_.roundNumber = static_cast<uint16_t>(matchState_.roundNumber + 1u);
+		matchState_.roundNumber = IsObjectiveGameMode(cfg_.manifest.mode)
+			? objectiveController_.State().roundNumber
+			: static_cast<uint16_t>(matchState_.roundNumber + 1u);
 		matchState_.phase = MatchPhase::Countdown;
 		matchState_.remainingSec = cdSec;
 		matchState_.winnerIdOrTeam = kInvalidPlayerId;
@@ -2060,10 +2297,40 @@ void NetCoordinator::StepMatchLifecycle(uint32_t nowMs)
 {
 	if(!IsPvpCombatMode(cfg_.manifest.mode))
 		return;
-	if(ConnectedPlayerCount() == 0u)
+
+	MatchWaitReason waitReason = MatchWaitReason::None;
+	uint8_t t0 = 0, t1 = 0;
+	EvaluateStartReadiness(waitReason, t0, t1);
+	const uint8_t totalConnected = static_cast<uint8_t>(std::min<size_t>(32u, ConnectedPlayerCount()));
+	const bool countsChanged =
+		(matchState_.waitReason != waitReason ||
+		 matchState_.connectedPlayers != totalConnected ||
+		 matchState_.team0Count != t0 ||
+		 matchState_.team1Count != t1);
+	matchState_.waitReason = waitReason;
+	matchState_.minPlayersRequired = std::clamp<uint8_t>(cfg_.manifest.minPlayersToStart, 1u, 32u);
+	matchState_.connectedPlayers = totalConnected;
+	matchState_.team0Count = t0;
+	matchState_.team1Count = t1;
+
+	if(totalConnected == 0u){
+		if(matchState_.minPlayersRequired > 1u && matchState_.phase != MatchPhase::WaitingForTeams){
+			matchState_.phase = MatchPhase::WaitingForTeams;
+			matchState_.remainingSec = 0;
+		}
 		return;
+	}
 	if(matchPhaseStartedMs_ == 0u)
 		matchPhaseStartedMs_ = nowMs;
+
+	if(matchState_.phase == MatchPhase::WaitingForTeams){
+		if(waitReason == MatchWaitReason::None){
+			ForceStartMatch(nowMs);
+		}else if(countsChanged){
+			BroadcastMatchLifecycle();
+		}
+		return;
+	}
 
 	const uint32_t countdownSec = (cfg_.manifest.mode == GameModeId::CopsAndCrooks) ? 5u : 3u;
 	const uint32_t kCountdownMs = countdownSec * 1000u;
@@ -2931,8 +3198,11 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 		ServerApplyWorldEntityDamage(h.entityId, h.damage, spec.weaponType, instigatorPlayerId, nowMs);
 	}
 
-	// 2. Authoritative PvP player blast damage (respecting mode & friendly-fire rules).
-	const bool pvpAllowed = IsPvpDamageAllowed(cfg_.manifest.mode, cfg_.manifest.friendlyFire);
+	// 2. Authoritative PvP player blast damage (respecting mode, staging phase & friendly-fire rules).
+	const bool pvpAllowed = IsPvpDamageAllowed(cfg_.manifest.mode, cfg_.manifest.friendlyFire) &&
+		matchState_.phase != MatchPhase::WaitingForTeams &&
+		matchState_.phase != MatchPhase::Countdown &&
+		matchState_.phase != MatchPhase::PostMatch;
 	uint8_t shooterTeam = 0xFFu;
 	PeerSession *shooterPeer = nullptr;
 	if(auto sHandle = playerToPeer_.find(instigatorPlayerId); sHandle != playerToPeer_.end()){
@@ -2948,6 +3218,8 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 				continue;
 			PeerSession &target = *kv.second;
 			if(!target.alive || !target.hasSnapshot)
+				continue;
+			if(nowMs < target.spawnProtectedUntilMs)
 				continue;
 			if(cfg_.manifest.allowCheats && target.latestSnap.Invulnerable())
 				continue;
@@ -2980,6 +3252,7 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 				res.respawnPos = ChooseDistributedRespawn(target.playerId);
 				target.health = 100;
 				target.alive = true;
+				target.spawnProtectedUntilMs = nowMs + 7000u;
 				target.latestSnap.rootPos = res.respawnPos;
 				playerGrid_.Upsert(target.playerId, res.respawnPos);
 				scoreboardDirty = true;
@@ -2988,6 +3261,7 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 				res.remainingHealth = target.health;
 			}
 
+			target.lastPvpDamageMs = nowMs;
 			ByteWriter dmgMsg(48);
 			dmgMsg.WriteU8(static_cast<uint8_t>(PacketType::DamageAppliedEvent));
 			dmgMsg.WriteU8(res.shooterId);
@@ -2998,6 +3272,7 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 			dmgMsg.WriteF32(res.respawnPos.x);
 			dmgMsg.WriteF32(res.respawnPos.y);
 			dmgMsg.WriteF32(res.respawnPos.z);
+			dmgMsg.WriteU8(target.armour);
 			for(auto &dkv : peers_){
 				if(dkv.second && dkv.second->authState == PeerAuthState::Authenticated)
 					SendEncrypted(*dkv.second, Channel::Events, dmgMsg.Buffer());
@@ -3061,6 +3336,7 @@ bool NetCoordinator::ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_
 		res.respawnPos = ChooseDistributedRespawn(target.playerId);
 		target.health = 100;
 		target.alive = true;
+		target.spawnProtectedUntilMs = nowMs + 7000u;
 		target.latestSnap.rootPos = res.respawnPos;
 		playerGrid_.Upsert(target.playerId, res.respawnPos);
 	}else{
@@ -3163,11 +3439,112 @@ Vec3 NetCoordinator::ChooseDistributedRespawn(uint8_t victimId) const
 			victimTeam = pIt->second->teamId;
 	}
 
-	// Team PvP modes respawn victims at their own opposing team base (preventing instant spawn-camping).
-	if(IsPvpCombatMode(cfg_.manifest.mode) && IsTeamGameMode(cfg_.manifest.mode)){
+	// Cops 'n' Crooks mid-round respawn: randomized on-foot street position ~250 m away from death
+	// (no car, never back at original round start, and never right on top of the Boss Getaway).
+	if(cfg_.manifest.mode == GameModeId::CopsAndCrooks){
+		const auto &os = objectiveController_.State();
+		const ArenaBounds b = GetArenaBounds(cfg_.manifest.arena);
+		Vec3 deathOrigin = ((victimTeam % 2u) == 0u) ? os.crooksSpawnPos : os.copsSpawnPos;
+		uint16_t deathCount = 0u;
+		if(auto hIt = playerToPeer_.find(victimId); hIt != playerToPeer_.end()){
+			if(auto pIt = peers_.find(hIt->second); pIt != peers_.end() && pIt->second){
+				if(pIt->second->hasSnapshot)
+					deathOrigin = pIt->second->latestSnap.rootPos;
+				deathCount = pIt->second->deaths;
+			}
+		}
+		const bool fullMap = b.openWorld || b.useBox;
+		const float targetDist = fullMap ? 250.0f : std::clamp(b.radiusMeters * 0.85f, 75.0f, 250.0f);
+		const float minGetawayClearSq = fullMap ? (110.0f * 110.0f) : (45.0f * 45.0f);
+		const uint32_t seed =
+			static_cast<uint32_t>(tickCounter_) * 2654435761u ^
+			(static_cast<uint32_t>(victimId) * 7919u) ^
+			(static_cast<uint32_t>(deathCount) * 3571u) ^
+			(static_cast<uint32_t>(os.roundNumber) * 997u);
+		const float baseAngle = static_cast<float>(seed % 360u) * (3.14159265f / 180.0f);
+
+		Vec3 bestCand = deathOrigin;
+		float bestScore = -1e9f;
+		for(int attempt = 0; attempt < 16; ++attempt){
+			const float ang = baseAngle + static_cast<float>(attempt) * (6.2831853f / 16.0f);
+			const float jitter = 0.92f + static_cast<float>((seed + static_cast<uint32_t>(attempt * 37)) % 17u) * 0.01f;
+			const float r = targetDist * jitter;
+			const float cx = deathOrigin.x + std::cos(ang) * r;
+			const float cy = deathOrigin.y + std::sin(ang) * r;
+			if(!b.openWorld && !b.ContainsXY(cx, cy, 24.0f))
+				continue;
+			if(cx < -1900.0f || cx > 1840.0f || cy < -1720.0f || cy > 640.0f)
+				continue;
+			const float gx = cx - os.getawayPos.x;
+			const float gy = cy - os.getawayPos.y;
+			const float gSq = gx * gx + gy * gy;
+			float score = std::min(gSq, minGetawayClearSq * 2.0f);
+			if(gSq >= minGetawayClearSq){
+				return { cx, cy, b.streetZ + 1.02f };
+			}
+			if(score > bestScore){
+				bestScore = score;
+				bestCand = { cx, cy, b.streetZ + 1.02f };
+			}
+		}
+		return bestCand;
+	}
+
+	// Wave Survival: respawn near alive squadmates (never far away at a hospital).
+	if(cfg_.manifest.mode == GameModeId::WaveSurvival){
+		std::vector<Vec3> aliveTeammates;
+		for(const auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == victimId || !kv.second->alive || !kv.second->hasSnapshot)
+				continue;
+			aliveTeammates.push_back(kv.second->latestSnap.rootPos);
+		}
+		const uint32_t entropy = static_cast<uint32_t>(tickCounter_) * 2654435761u ^ (static_cast<uint32_t>(victimId) * 7919u);
+		const Vec3 squadPos = SelectWaveSurvivalSquadSpawn(cfg_.manifest.arena, victimId, aliveTeammates, entropy);
+		return { squadPos.x, squadPos.y, squadPos.z + 1.02f };
+	}
+
+	uint16_t victimDeaths = 0u;
+	if(auto hIt = playerToPeer_.find(victimId); hIt != playerToPeer_.end()){
+		if(auto pIt = peers_.find(hIt->second); pIt != peers_.end() && pIt->second)
+			victimDeaths = pIt->second->deaths;
+	}
+	const uint32_t respawnEntropy =
+		static_cast<uint32_t>(tickCounter_) * 2654435761u ^
+		(static_cast<uint32_t>(victimId) * 7919u) ^
+		(static_cast<uint32_t>(victimDeaths) * 3571u) ^
+		(static_cast<uint32_t>(matchState_.roundNumber) * 997u);
+
+	std::vector<Vec3> allAliveOthers;
+	std::vector<Vec3> aliveEnemies;
+	for(const auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		if(kv.second->playerId == victimId || !kv.second->alive || !kv.second->hasSnapshot)
+			continue;
+		allAliveOthers.push_back(kv.second->latestSnap.rootPos);
+		if(!IsTeamGameMode(cfg_.manifest.mode) || kv.second->teamId != victimTeam)
+			aliveEnemies.push_back(kv.second->latestSnap.rootPos);
+	}
+
+	// Team base objective modes (CTF / Domination): prefer team base if clear of enemies (>= 35 m),
+	// otherwise fall back to a randomized safe street spawn >= 35 m from enemies.
+	if(cfg_.manifest.mode == GameModeId::FenTy5_CaptureTheFlag ||
+	   cfg_.manifest.mode == GameModeId::FenTy7_Domination){
 		const auto baseSeeds = GetArenaTeamBaseSeeds(cfg_.manifest.arena, victimTeam);
-		const Vec3 chosen = baseSeeds[victimId % baseSeeds.size()];
-		return { chosen.x, chosen.y, chosen.z + 1.02f };
+		const Vec3 chosen = baseSeeds[(victimId + victimDeaths) % baseSeeds.size()];
+		bool baseSafe = true;
+		for(const Vec3 &ep : aliveEnemies){
+			const float dx = chosen.x - ep.x;
+			const float dy = chosen.y - ep.y;
+			if(dx * dx + dy * dy < 35.0f * 35.0f){ baseSafe = false; break; }
+		}
+		if(baseSafe)
+			return { chosen.x, chosen.y, chosen.z + 1.02f };
+		const Vec3 fallback = SelectBestFreeForAllSpawnSeed(
+			cfg_.manifest.arena, victimId, aliveEnemies, respawnEntropy, 35.0f);
+		return { fallback.x, fallback.y, fallback.z + 1.02f };
 	}
 
 	// GTA Race respawns racers at their last passed checkpoint.
@@ -3186,16 +3563,10 @@ Vec3 NetCoordinator::ChooseDistributedRespawn(uint8_t victimId) const
 		}
 	}
 
-	// FFA modes pick the curated street seed furthest from alive opponents.
-	std::vector<Vec3> oppPos;
-	for(const auto &kv : peers_){
-		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
-			continue;
-		if(kv.second->playerId == victimId || !kv.second->hasSnapshot)
-			continue;
-		oppPos.push_back(kv.second->latestSnap.rootPos);
-	}
-	const Vec3 best = SelectBestFreeForAllSpawnSeed(cfg_.manifest.arena, victimId, oppPos);
+	// DM, TDM (all subsequent respawns!), Stash the Cash, and Rat Race:
+	// Heavily randomized street spawns guaranteed >= 35 m (30-40 m buffer) from all other alive players!
+	const Vec3 best = SelectBestFreeForAllSpawnSeed(
+		cfg_.manifest.arena, victimId, allAliveOthers, respawnEntropy, 35.0f);
 	return { best.x, best.y, best.z + 1.02f };
 }
 
@@ -3243,7 +3614,9 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	PeerSession &target = *tIt->second;
 	if(!shooter.alive || !target.alive)
 		return out;
-	if(matchState_.phase == MatchPhase::PostMatch || matchState_.phase == MatchPhase::Countdown)
+	if(matchState_.phase == MatchPhase::PostMatch ||
+	   matchState_.phase == MatchPhase::Countdown ||
+	   matchState_.phase == MatchPhase::WaitingForTeams)
 		return out;
 	if(nowMs < target.spawnProtectedUntilMs)
 		return out;
@@ -3267,15 +3640,21 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 		return out;
 
 	const Vec3 dir = NormalizeDir(claim.rayDir);
-	const float maxRange = ClampF(claim.maxRangeMeters, 1.0f, 150.0f);
+	const bool isMeleeWeapon = (claim.weaponType <= 1u);
+	const float maxRange = isMeleeWeapon
+		? ClampF(claim.maxRangeMeters, 0.5f, 3.6f)
+		: ClampF(claim.maxRangeMeters, 1.0f, 150.0f);
 
 	const Vec3 headCenter = rewound.WorldHeadCenter();
 	const Vec3 torsoCenter{ rewound.rootPos.x, rewound.rootPos.y, rewound.rootPos.z + 0.14f - rewound.crouchFraction * 0.22f };
+	const Vec3 legsCenter{ rewound.rootPos.x, rewound.rootPos.y, rewound.rootPos.z - 0.38f };
+	const float torsoRadius = rewound.inVehicle ? 0.68f : 0.52f;
 
-	float headDist = 0.0f, torsoDist = 0.0f;
-	const bool hitHead = RaySphereIntersect(claim.rayOrigin, dir, maxRange, headCenter, 0.26f, headDist);
-	const bool hitTorso = RaySphereIntersect(claim.rayOrigin, dir, maxRange, torsoCenter, 0.42f, torsoDist);
-	if(!hitHead && !hitTorso)
+	float headDist = 0.0f, torsoDist = 0.0f, legsDist = 0.0f;
+	const bool hitHead = RaySphereIntersect(claim.rayOrigin, dir, maxRange, headCenter, 0.30f, headDist);
+	const bool hitTorso = RaySphereIntersect(claim.rayOrigin, dir, maxRange, torsoCenter, torsoRadius, torsoDist);
+	const bool hitLegs = !rewound.inVehicle && RaySphereIntersect(claim.rayOrigin, dir, maxRange, legsCenter, 0.44f, legsDist);
+	if(!hitHead && !hitTorso && !hitLegs)
 		return out;
 
 	const bool isHeadshot = hitHead && (!hitTorso || headDist <= torsoDist + 0.15f);
@@ -3291,6 +3670,7 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	out.shooterId = shooterId;
 	out.targetId = claim.targetPlayerId;
 	out.damageApplied = ApplyPvpDamageWithArmour(target.health, target.armour, rawDmg, out.headshot);
+	target.lastPvpDamageMs = nowMs;
 
 	if(target.health == 0u){
 		target.deaths += 1;
@@ -3305,7 +3685,7 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 		target.health = 100;
 		target.armour = 0;
 		target.alive = true;
-		target.spawnProtectedUntilMs = nowMs + 3000u;
+		target.spawnProtectedUntilMs = nowMs + 7000u;
 		target.latestSnap.rootPos = out.respawnPos;
 		playerGrid_.Upsert(target.playerId, out.respawnPos);
 	}else{
@@ -3397,13 +3777,20 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 		}
 
 		// Authoritative PvP flamethrower cone damage against other players.
-		if(IsPvpDamageAllowed(cfg_.manifest.mode, cfg_.manifest.friendlyFire)){
+		if(IsPvpDamageAllowed(cfg_.manifest.mode, cfg_.manifest.friendlyFire) &&
+		   matchState_.phase != MatchPhase::WaitingForTeams &&
+		   matchState_.phase != MatchPhase::Countdown &&
+		   matchState_.phase != MatchPhase::PostMatch){
 			bool scoreboardDirty = false;
 			for(auto &kv : peers_){
 				if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 					continue;
 				PeerSession &target = *kv.second;
 				if(target.playerId == shooter.playerId || !target.alive || !target.hasSnapshot)
+					continue;
+				if(nowMs < target.spawnProtectedUntilMs)
+					continue;
+				if(cfg_.manifest.allowCheats && target.latestSnap.Invulnerable())
 					continue;
 				const bool blockTeamFf = IsTeamGameMode(cfg_.manifest.mode) &&
 					!(IsFreeRoamMode(cfg_.manifest.mode) && cfg_.manifest.friendlyFire);
@@ -3433,6 +3820,7 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 					res.respawnPos = ChooseDistributedRespawn(target.playerId);
 					target.health = 100;
 					target.alive = true;
+					target.spawnProtectedUntilMs = nowMs + 7000u;
 					target.latestSnap.rootPos = res.respawnPos;
 					playerGrid_.Upsert(target.playerId, res.respawnPos);
 					scoreboardDirty = true;
@@ -3440,6 +3828,7 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 					target.health = static_cast<uint8_t>(target.health - dmg);
 					res.remainingHealth = target.health;
 				}
+				target.lastPvpDamageMs = nowMs;
 				ByteWriter dmgMsg(48);
 				dmgMsg.WriteU8(static_cast<uint8_t>(PacketType::DamageAppliedEvent));
 				dmgMsg.WriteU8(res.shooterId);
@@ -3450,6 +3839,7 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 				dmgMsg.WriteF32(res.respawnPos.x);
 				dmgMsg.WriteF32(res.respawnPos.y);
 				dmgMsg.WriteF32(res.respawnPos.z);
+				dmgMsg.WriteU8(target.armour);
 				for(auto &dkv : peers_){
 					if(dkv.second && dkv.second->authState == PeerAuthState::Authenticated)
 						SendEncrypted(*dkv.second, Channel::Events, dmgMsg.Buffer());
@@ -3724,6 +4114,8 @@ void NetClientSession::Disconnect()
 	serverClockOffsetMs_ = 0;
 	hasWorldEnv_ = false;
 	worldEnvSeq_ = 0;
+	hasObjectiveState_ = false;
+	localTeamChanged_ = false;
 	pendingWorldEffects_.clear();
 	pendingProjectiles_.clear();
 	pendingTempClaims_.clear();
@@ -4109,12 +4501,26 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			ObjectiveStateSnapshot os{};
 			if(!os.Decode(r)) return;
 			objectiveState_ = std::move(os);
+			hasObjectiveState_ = true;
 			break;
 		}
 		case PacketType::MatchLifecycleUpdate: {
 			MatchLifecycleState ms{};
 			if(!ms.Decode(r)) return;
 			matchState_ = ms;
+			break;
+		}
+		case PacketType::TeamAssignmentUpdate: {
+			uint8_t pid = kInvalidPlayerId, newTeam = 0;
+			if(!r.ReadU8(pid) || !r.ReadU8(newTeam)) return;
+			if(pid == localPlayerId_ && localTeamId_ != newTeam){
+				localTeamId_ = newTeam;
+				localTeamChanged_ = true;
+			}
+			for(auto &row : scoreboard_){
+				if(row.playerId == pid)
+					row.teamId = newTeam;
+			}
 			break;
 		}
 		case PacketType::Ping3dEvent: {
@@ -4938,6 +5344,24 @@ bool NetClientSession::PopPlayerHealthEvent(PlayerHealthNotification &out)
 	out = pendingPlayerHealths_.front();
 	pendingPlayerHealths_.pop_front();
 	return true;
+}
+
+bool NetClientSession::PopLocalTeamChanged(uint8_t &newTeamOut)
+{
+	if(!localTeamChanged_) return false;
+	localTeamChanged_ = false;
+	newTeamOut = localTeamId_;
+	return true;
+}
+
+bool NetClientSession::RequestTeamSelect(uint8_t teamOrAuto)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(4);
+	w.WriteU8(static_cast<uint8_t>(PacketType::TeamSelectRequest));
+	w.WriteU8(teamOrAuto);
+	return SendEncrypted(Channel::Control, w.Buffer());
 }
 
 TransportStats NetClientSession::GetTransportStats() const

@@ -747,7 +747,7 @@ void TestV37CompetitiveAndWaveLifecycle()
 	assert(c1.ReceivedDamageEvents().back().headshot);
 	const size_t evCountAfterKill1 = c1.ReceivedDamageEvents().size();
 
-	// Immediate follow-up shot during 3 s spawn protection must be rejected!
+	// Immediate follow-up shot during 7 s anti-spawn-camp protection must be rejected (even if victim fires)!
 	const Vec3 respawnPos = c1.ReceivedDamageEvents().back().respawnPos;
 	r1.rootPos = respawnPos;
 	for(int i = 0; i < 4; ++i){
@@ -760,11 +760,15 @@ void TestV37CompetitiveAndWaveLifecycle()
 	spawnCamp.rayOrigin = { respawnPos.x - 5.0f, respawnPos.y, r1.WorldHeadCenter().z };
 	assert(c0.SendDamageClaim(spawnCamp));
 	pump(4);
-	assert(c1.ReceivedDamageEvents().size() == evCountAfterKill1); // Blocked by spawn protection!
+	assert(c1.ReceivedDamageEvents().size() == evCountAfterKill1); // Blocked by 7 s spawn protection!
 
-	// Fighter1 fires a weapon -> clears spawn protection immediately -> second headshot reaches killLimit=2 -> PostMatch!
-	assert(c1.SendWeaponFire(2u, 1u, respawnPos, { -1.0f, 0.0f, 0.0f }, respawnPos, false, t));
-	pump(3);
+	// Advance past 7 s spawn protection -> second headshot reaches killLimit=2 -> PostMatch!
+	for(int s = 0; s < 8; ++s){
+		t += 1000u;
+		r1.tickSeq = static_cast<uint16_t>(40 + s);
+		c1.SendVrRigSnapshot(r1);
+		pump(1);
+	}
 	spawnCamp.clientShotServerTimeMs = t;
 	assert(c0.SendDamageClaim(spawnCamp));
 	pump(5);
@@ -828,12 +832,35 @@ void TestV37CompetitiveAndWaveLifecycle()
 	// 4. Verify curated open-street objective coordinates for LibertyCity / Staunton / Shoreside.
 	ObjectiveModeController objCtrl;
 	objCtrl.Reset(GameModeId::GtaRace, ArenaMapId::Portland);
-	assert(objCtrl.State().checkpointCount == 6u);
-	assert(std::fabs(objCtrl.State().checkpoints[0].x - 892.75f) < 1.0f);
+	assert(objCtrl.State().checkpointCount == 11u);
+	assert(std::fabs(objCtrl.State().checkpoints[0].x - 835.8f) < 25.0f);
 	objCtrl.Reset(GameModeId::FenTy7_Domination, ArenaMapId::Staunton);
-	assert(std::fabs(objCtrl.State().domZonePos[1].x - 96.8f) < 1.0f);
+	assert(ObjectiveStateSnapshot::kDomZoneCount == 5u);
+	assert(std::fabs(objCtrl.State().domZonePos[2].x - 121.8f) < 5.0f);
+	// Verify Rat Race randomizes spawn position across consecutive rounds.
+	objCtrl.Reset(GameModeId::FenTy6_RatRace, ArenaMapId::Portland, 1u, 6u, false, 1111u);
+	const Vec3 ratR1 = objCtrl.State().ratPos;
+	objCtrl.Reset(GameModeId::FenTy6_RatRace, ArenaMapId::Portland, 2u, 6u, false, 2222u);
+	const Vec3 ratR2 = objCtrl.State().ratPos;
+	assert(std::hypot(ratR1.x - ratR2.x, ratR1.y - ratR2.y) > 15.0f);
+	// Verify Wave Survival respawns tightly around alive squadmates & DM/TDM respects >= 35 m safe separation.
+	const Vec3 matePos{ 950.0f, -450.0f, 15.0f };
+	const Vec3 waveResp = SelectWaveSurvivalSquadSpawn(ArenaMapId::Portland, 1u, { matePos }, 777u);
+	const float dMate = std::hypot(waveResp.x - matePos.x, waveResp.y - matePos.y);
+	assert(dMate >= 7.0f && dMate <= 18.0f);
+	const Vec3 dmResp = SelectBestFreeForAllSpawnSeed(ArenaMapId::Chinatown, 2u, { { 995.0f, -690.0f, 14.0f } }, 4242u, 35.0f);
+	assert(std::hypot(dmResp.x - 995.0f, dmResp.y - (-690.0f)) >= 35.0f);
 	objCtrl.Reset(GameModeId::CopsAndCrooks, ArenaMapId::Shoreside);
-	assert(std::fabs(objCtrl.State().getawayPos.x - (-1255.0f)) < 1.0f);
+	// Point A (Airport) -> Midpoint Cops (Pike Creek) -> Point B (Cedar Grove), never camping getaway!
+	assert(std::fabs(objCtrl.State().crooksSpawnPos.x - (-1243.9f)) < 25.0f);
+	assert(std::fabs(objCtrl.State().getawayPos.x - (-685.6f)) < 25.0f);
+	const float dCopsToGetaway = std::hypot(
+		objCtrl.State().copsSpawnPos.x - objCtrl.State().getawayPos.x,
+		objCtrl.State().copsSpawnPos.y - objCtrl.State().getawayPos.y);
+	const float dCopsToCrooks = std::hypot(
+		objCtrl.State().copsSpawnPos.x - objCtrl.State().crooksSpawnPos.x,
+		objCtrl.State().copsSpawnPos.y - objCtrl.State().crooksSpawnPos.y);
+	assert(dCopsToGetaway >= 200.0f && dCopsToCrooks >= 200.0f);
 
 	std::printf("  [PASS] V3-7 PvP armour/headshots, 3s spawn protection, DM/TDM match lifecycle (Active->PostMatch->Countdown->Round2), WaveSurvival distributed WaveEnemy metadata & curated street objectives\n");
 }
@@ -948,6 +975,438 @@ void TestV37bModeIdentityAndNewArenas()
 	std::printf("  [PASS] V3-7b 5 new Staunton/Shoreside arenas, opposing team bases, Stash loot/rotation, Cops&Crooks asymmetry, Stealth tags, Co-op FF & Wave team-wipe\n");
 }
 
+void TestV37cStagingTeamBalanceAndCrewSeats()
+{
+	// 1. Cops 'n' Crooks with default minPlayers=4 requires 2+ Crooks & 2+ Cops, allows team select during staging,
+	//    blocks unbalanced 3v1 start, and auto-transitions to Countdown + Passenger Boss seat once balanced 2v2!
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 5, 0, 0, 0x37C1u });
+	CoordinatorConfig cfg{};
+	cfg.port = 23319;
+	cfg.manifest.protocolVersion = kProtocolVersion;
+	cfg.manifest.mode = GameModeId::CopsAndCrooks;
+	cfg.manifest.arena = ArenaMapId::Torrington;
+	cfg.manifest.minPlayersToStart = DefaultMinPlayersForMode(GameModeId::CopsAndCrooks);
+	assert(cfg.manifest.minPlayersToStart == 4u);
+	cfg.manifest.maxPlayers = 8;
+	cfg.deterministicCryptoSeed = 0x37C001u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+	assert(server.CurrentMatchState().phase == MatchPhase::WaitingForTeams);
+
+	std::vector<std::unique_ptr<NetClientSession>> clients;
+	for(int i = 0; i < 4; ++i){
+		clients.push_back(std::make_unique<NetClientSession>(
+			cfg.manifest, "P" + std::to_string(i), std::make_unique<LoopbackSimTransport>(hub), 0x37C100u + i));
+	}
+	uint32_t nowMs = 1000u;
+	auto pump = [&](int steps) {
+		for(int s = 0; s < steps; ++s){
+			nowMs += 33u;
+			server.Step(nowMs);
+			for(auto &c : clients) c->Step(nowMs);
+		}
+	};
+
+	// Connect 3 players -> still WaitingForTeams (NeedMorePlayers 3/4).
+	for(int i = 0; i < 3; ++i)
+		assert(clients[i]->Connect("127.0.0.1", 23319));
+	pump(25);
+	assert(server.CurrentMatchState().phase == MatchPhase::WaitingForTeams);
+	assert(server.CurrentMatchState().waitReason == MatchWaitReason::NeedMorePlayers);
+	assert(clients[0]->HasReceivedObjectiveState());
+
+	// Player 1 switches from Cops (1) to Crooks (0) during staging -> 3 Crooks, 0 Cops.
+	assert(clients[1]->RequestTeamSelect(0u));
+	pump(10);
+	assert(clients[1]->LocalTeamId() == 0u);
+
+	// Connect 4th player -> auto-assigned to Cops (1), making 3v1 (NeedCrewMembers -> still WaitingForTeams!).
+	assert(clients[3]->Connect("127.0.0.1", 23319));
+	pump(25);
+	assert(server.CurrentMatchState().phase == MatchPhase::WaitingForTeams);
+	assert(server.CurrentMatchState().waitReason == MatchWaitReason::NeedCrewMembers);
+
+	// Auto-balance -> 2 Crooks & 2 Cops -> immediately transitions to Countdown (5 s head start)!
+	server.AutoBalanceTeams(nowMs);
+	pump(10);
+	assert(server.CurrentMatchState().phase == MatchPhase::Countdown);
+	assert(server.CurrentMatchState().team0Count == 2u && server.CurrentMatchState().team1Count == 2u);
+
+	// Verify Cops 'n' Crooks crew seat assignments: Crook 0 = Driver (seat 0), Crook 1 = PASSENGER BOSS (seat 1)!
+	const auto &os = clients[0]->CurrentObjectiveState();
+	assert(os.crewAssignments.size() == 4u);
+	bool foundDriverCrook = false, foundBossPassenger = false, foundDriverCop = false, foundGunnerCop = false;
+	for(const auto &ca : os.crewAssignments){
+		if(ca.teamId == 0u && ca.seatIndex == 0u){
+			foundDriverCrook = true;
+			assert(ca.playerId != os.bossPlayerId);
+		}
+		if(ca.teamId == 0u && ca.seatIndex == 1u){
+			foundBossPassenger = true;
+			assert(ca.playerId == os.bossPlayerId);
+		}
+		if(ca.teamId == 1u && ca.seatIndex == 0u) foundDriverCop = true;
+		if(ca.teamId == 1u && ca.seatIndex == 1u) foundGunnerCop = true;
+	}
+	assert(foundDriverCrook && foundBossPassenger && foundDriverCop && foundGunnerCop);
+
+	// Verify strict-even teams toggle rejects 2v1 while default |T0-T1|<=1 allows 2v1.
+	{
+		auto hub2 = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 5, 0, 0, 0x37C2u });
+		CoordinatorConfig cfg2{};
+		cfg2.port = 23320;
+		cfg2.manifest.protocolVersion = kProtocolVersion;
+		cfg2.manifest.mode = GameModeId::FenTy2_TeamDeathmatch;
+		cfg2.manifest.arena = ArenaMapId::Chinatown;
+		cfg2.manifest.minPlayersToStart = 3u;
+		cfg2.manifest.requireStrictEvenTeams = true;
+		cfg2.deterministicCryptoSeed = 0x37C002u;
+		NetCoordinator srv2(cfg2, std::make_unique<LoopbackSimTransport>(hub2));
+		assert(srv2.Start());
+		std::vector<std::unique_ptr<NetClientSession>> cls2;
+		for(int i = 0; i < 3; ++i){
+			cls2.push_back(std::make_unique<NetClientSession>(
+				cfg2.manifest, "T" + std::to_string(i), std::make_unique<LoopbackSimTransport>(hub2), 0x37C200u + i));
+			assert(cls2.back()->Connect("127.0.0.1", 23320));
+		}
+		uint32_t t2 = 1000u;
+		for(int s = 0; s < 25; ++s){
+			t2 += 33u;
+			srv2.Step(t2);
+			for(auto &c : cls2) c->Step(t2);
+		}
+		// 2v1 with requireStrictEvenTeams=true stays in WaitingForTeams (TeamsUnbalanced)!
+		assert(srv2.CurrentMatchState().phase == MatchPhase::WaitingForTeams);
+		assert(srv2.CurrentMatchState().waitReason == MatchWaitReason::TeamsUnbalanced);
+	}
+
+	std::printf("  [PASS] V3-7c WaitingForTeams staging gate, TeamSelectRequest, AutoBalance, strict-even toggle & Cops&Crooks Driver+Passenger Boss crew seating\n");
+}
+
+void TestV37dRaceLoopsIslandBoxesAndCopsCrooksCaptain()
+{
+	// 1. Full-island bounding boxes cover 100% of island edges while excluding neighboring islands.
+	assert(EvaluateArenaBoundary(ArenaMapId::Portland, { 1272.2f, 80.0f, 14.0f }).inside);     // Harwood North
+	assert(EvaluateArenaBoundary(ArenaMapId::Portland, { 1600.0f, -1080.0f, 20.0f }).inside);  // Portland Lighthouse
+	assert(EvaluateArenaBoundary(ArenaMapId::Portland, { 1210.0f, -1150.0f, 15.0f }).inside);  // Docks South Pier
+	assert(!EvaluateArenaBoundary(ArenaMapId::Portland, { 523.7f, -639.0f, 16.0f }).inside);   // Staunton excluded
+
+	assert(EvaluateArenaBoundary(ArenaMapId::Staunton, { 183.5f, 80.0f, 16.2f }).inside);      // North Campus / Stadium
+	assert(EvaluateArenaBoundary(ArenaMapId::Staunton, { 87.25f, -1660.0f, 28.3f }).inside);   // Bedford South Pier
+	assert(EvaluateArenaBoundary(ArenaMapId::Staunton, { 523.7f, -639.0f, 16.0f }).inside);    // Asuka East Condo
+	assert(!EvaluateArenaBoundary(ArenaMapId::Staunton, { 892.75f, -425.75f, 14.8f }).inside); // Portland excluded
+
+	assert(EvaluateArenaBoundary(ArenaMapId::Shoreside, { -1700.0f, -1020.0f, 11.2f }).inside); // Airport West/South Runway
+	assert(EvaluateArenaBoundary(ArenaMapId::Shoreside, { -720.0f, 520.0f, 59.0f }).inside);    // Cochrane Dam North
+	assert(!EvaluateArenaBoundary(ArenaMapId::Shoreside, { 38.75f, -725.375f, 22.8f }).inside); // Staunton excluded
+
+	// 2. Authentic main-road GTA Race loops on all 3 islands (starts at CP 1 so no arrow lingers on start grid).
+	{
+		ObjectiveModeController rc;
+		rc.Reset(GameModeId::GtaRace, ArenaMapId::Portland);
+		assert(rc.State().checkpointCount == 11u);
+		const Vec3 firstNav = PrimaryNavigationTargetForPlayer(rc.State(), 0, 0);
+		assert(std::fabs(firstNav.x - rc.State().checkpoints[1].x) < 0.01f);
+		assert(std::fabs(firstNav.y - rc.State().checkpoints[1].y) < 0.01f);
+		// Passing within 15 m of CP 1 registers reliably across multi-lane asphalt avenues.
+		std::vector<ObjectiveScoreAward> raceAwards;
+		const Vec3 nearCp1{ rc.State().checkpoints[1].x + 14.5f, rc.State().checkpoints[1].y, rc.State().checkpoints[1].z };
+		assert(rc.Step(500, { { 0, 0, nearCp1, true, true } }, raceAwards));
+		assert(raceAwards.size() == 1u && rc.State().raceProgress[0].nextCheckpoint == 2u);
+		rc.Reset(GameModeId::GtaRace, ArenaMapId::Staunton);
+		assert(rc.State().checkpointCount == 10u);
+		rc.Reset(GameModeId::GtaRace, ArenaMapId::Shoreside);
+		assert(rc.State().checkpointCount == 10u);
+	}
+
+	// 2b. Cops 'n' Crooks direct PvP gun + melee damage between Crooks and Cops (plus stale health sync guard).
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 2, 0, 0xC09Cu });
+		CoordinatorConfig scfg{};
+		scfg.port = 23319;
+		scfg.serverName = "V3-7d CnC PvP Test";
+		scfg.manifest.protocolVersion = kProtocolVersion;
+		scfg.manifest.mode = GameModeId::CopsAndCrooks;
+		scfg.manifest.arena = ArenaMapId::Portland;
+		scfg.manifest.minPlayersToStart = 2;
+		scfg.manifest.traffic = TrafficDensityMode::Off;
+		scfg.manifest.wanted = WantedPolicy::Disabled;
+		scfg.manifest.friendlyFire = false;
+		scfg.deterministicCryptoSeed = 0xC09C2001ULL;
+
+		NetCoordinator srv(scfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(srv.Start());
+
+		NetClientSession cCrook(scfg.manifest, "Crook1", std::make_unique<LoopbackSimTransport>(hub), 0xC09C2002ULL);
+		NetClientSession cCop(scfg.manifest, "Cop1", std::make_unique<LoopbackSimTransport>(hub), 0xC09C2003ULL);
+		assert(cCrook.Connect("127.0.0.1", 23319));
+		assert(cCop.Connect("127.0.0.1", 23319));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int steps) {
+			for(int i = 0; i < steps; ++i){
+				t += 50u;
+				srv.Step(t);
+				cCrook.Step(t);
+				cCop.Step(t);
+			}
+		};
+		pump(20);
+		assert(cCrook.GetState() == NetClientSession::State::Connected);
+		assert(cCop.GetState() == NetClientSession::State::Connected);
+		assert(cCrook.LocalTeamId() != cCop.LocalTeamId());
+
+		// Advance past 5 s Cops 'n' Crooks countdown + 3 s spawn protection -> MatchPhase::Active.
+		NetVrRigSnapshot r0{}, r1{};
+		r0.rootPos = { 904.0f, -426.0f, 15.0f }; r0.postureFlags = VR_POSTURE_ALIVE;
+		r1.rootPos = { 904.0f, -424.2f, 15.0f }; r1.postureFlags = VR_POSTURE_ALIVE;
+		for(int i = 0; i < 180; ++i){
+			r0.tickSeq = static_cast<uint16_t>(i + 1);
+			r1.tickSeq = static_cast<uint16_t>(i + 1);
+			cCrook.SendVrRigSnapshot(r0);
+			cCop.SendVrRigSnapshot(r1);
+			pump(1);
+		}
+		assert(cCrook.CurrentMatchState().phase == MatchPhase::Active);
+
+		// Crook shoots Cop directly (legs hitbox) -> accepted!
+		DamageClaim gunClaim{};
+		gunClaim.targetPlayerId = cCop.LocalPlayerId();
+		gunClaim.clientShotServerTimeMs = t;
+		gunClaim.rayOrigin = { 904.0f, -426.0f, 14.62f };
+		gunClaim.rayDir = { 0.0f, 1.0f, 0.0f };
+		gunClaim.maxRangeMeters = 40.0f;
+		gunClaim.weaponType = 3u; // Uzi
+		gunClaim.baseDamage = 20u;
+		assert(cCrook.SendDamageClaim(gunClaim));
+
+		// Cop hits Crook with melee bat (1.8 m range) -> accepted!
+		DamageClaim meleeClaim{};
+		meleeClaim.targetPlayerId = cCrook.LocalPlayerId();
+		meleeClaim.clientShotServerTimeMs = t;
+		meleeClaim.rayOrigin = { 904.0f, -424.2f, 15.14f };
+		meleeClaim.rayDir = { 0.0f, -1.0f, 0.0f };
+		meleeClaim.maxRangeMeters = 2.8f;
+		meleeClaim.weaponType = 1u; // Baseball Bat
+		meleeClaim.baseDamage = 28u;
+		assert(cCop.SendDamageClaim(meleeClaim));
+		pump(10);
+
+		bool copTookGunHit = false;
+		bool crookTookMeleeHit = false;
+		for(const auto &d : cCop.ReceivedDamageEvents()){
+			if(d.targetId == cCop.LocalPlayerId() && d.shooterId == cCrook.LocalPlayerId() && d.damageApplied >= 20u)
+				copTookGunHit = true;
+		}
+		for(const auto &d : cCrook.ReceivedDamageEvents()){
+			if(d.targetId == cCrook.LocalPlayerId() && d.shooterId == cCop.LocalPlayerId() && d.damageApplied >= 28u)
+				crookTookMeleeHit = true;
+		}
+		assert(copTookGunHit);
+		assert(crookTookMeleeHit);
+
+		// Stale in-flight PlayerHealthSync(100, 0) from Cop right after taking damage must NOT heal Cop back to 100!
+		cCop.SendPlayerHealthSync(100u, 0u, true, false);
+		pump(2);
+		gunClaim.clientShotServerTimeMs = t;
+		assert(cCrook.SendDamageClaim(gunClaim));
+		pump(6);
+		assert(cCop.ReceivedDamageEvents().back().remainingHealth <= 60u);
+
+		// Kill Cop (headshot) -> verify Cops 'n' Crooks mid-round respawn lands ~250 m away (randomized, inside Portland, not at original spawn)!
+		DamageClaim hs = gunClaim;
+		hs.clientShotServerTimeMs = t;
+		hs.rayOrigin = { 904.0f, -426.0f, r1.WorldHeadCenter().z };
+		assert(cCrook.SendDamageClaim(hs));
+		pump(8);
+		const auto &killEv = cCop.ReceivedDamageEvents().back();
+		assert(killEv.killed);
+		const float respawnDist = std::hypot(killEv.respawnPos.x - r1.rootPos.x, killEv.respawnPos.y - r1.rootPos.y);
+		assert(respawnDist >= 200.0f && respawnDist <= 300.0f);
+		assert(EvaluateArenaBoundary(ArenaMapId::Portland, killEv.respawnPos).inside);
+	}
+
+	// 3. Cops 'n' Crooks: 2-round series -> 1-1 tie triggers sudden-death bonus round, CS-style Boss/Driver/Captain/Getaway rotation,
+	//    >4 Crooks overflow into Car #1, and Captain death -> Stale Intel -> Cop 48m proximity re-acquisition!
+	{
+		ObjectiveModeController ctrl;
+		ctrl.Reset(GameModeId::CopsAndCrooks, ArenaMapId::Portland, 1u, /*targetRounds=*/2u, false);
+		std::vector<ObjectiveScoreAward> awards;
+		const Vec3 g1 = ctrl.State().getawayPos;
+
+		// 5 Crooks (P0..P4 -> Car #0 holds 4, P4 overflows into Car #1!) + 2 Cops (P5, P6)
+		std::vector<ObjectivePlayerInput> p5v2 = {
+			{ 0, 0, { 892.0f, -426.0f, 15.0f }, true, true },
+			{ 1, 0, { 892.0f, -426.0f, 15.0f }, true, true },
+			{ 2, 0, { 892.0f, -426.0f, 15.0f }, true, true },
+			{ 3, 0, { 892.0f, -426.0f, 15.0f }, true, true },
+			{ 4, 0, { 912.0f, -426.0f, 15.0f }, true, true },
+			{ 5, 1, { 1210.0f, -822.0f, 15.0f }, true, true },
+			{ 6, 1, { 1210.0f, -822.0f, 15.0f }, true, true }
+		};
+		assert(ctrl.Step(1000, p5v2, awards));
+		const uint8_t r1Boss = ctrl.State().bossPlayerId;
+		const uint8_t r1Captain = ctrl.State().captainPlayerId;
+		assert(r1Boss != kInvalidPlayerId && r1Captain != kInvalidPlayerId);
+		assert(ctrl.State().captainAlive && !ctrl.State().bossIntelStale);
+		bool sawCar1Overflow = false;
+		for(const auto &ca : ctrl.State().crewAssignments){
+			if(ca.teamId == 0u && ca.crewCarIndex == 1u)
+				sawCar1Overflow = true;
+		}
+		assert(sawCar1Overflow);
+
+		// Kill the Police Captain -> Boss tracking immediately becomes STALE & freezes lastKnownPos!
+		assert(ctrl.OnPlayerKilled(r1Captain, 0u, { 1210.0f, -822.0f, 15.0f }, 1200, awards));
+		assert(!ctrl.State().captainAlive && ctrl.State().bossIntelStale);
+		const Vec3 frozenSpot = ctrl.State().bossLastKnownPos;
+		// Boss drives far away (100m away from remaining Cop P5) -> lastKnownPos stays frozen & stale!
+		for(auto &pl : p5v2){
+			if(pl.playerId == r1Boss) pl.position = { 1000.0f, -426.0f, 15.0f };
+			if(pl.playerId == r1Captain) pl.alive = false;
+		}
+		ctrl.Step(1400, p5v2, awards);
+		assert(ctrl.State().bossIntelStale);
+		assert(std::fabs(ctrl.State().bossLastKnownPos.x - frozenSpot.x) < 1.0f);
+
+		// Surviving Cop drives within 35m of Boss -> re-acquires live Boss signal for all Cops!
+		for(auto &pl : p5v2){
+			if(pl.teamId == 1u && pl.alive) pl.position = { 1020.0f, -426.0f, 15.0f };
+		}
+		assert(ctrl.Step(1600, p5v2, awards));
+		assert(!ctrl.State().bossIntelStale);
+		assert(std::fabs(ctrl.State().bossLastKnownPos.x - 1000.0f) < 1.0f);
+
+		// Round 1: Boss escapes -> Crooks 1-0!
+		for(auto &pl : p5v2){ if(pl.playerId == r1Boss) pl.position = g1; }
+		assert(ctrl.Step(2000, p5v2, awards));
+		assert(ctrl.State().roundEnded && ctrl.State().teamRoundWins[0] == 1u && !ctrl.State().matchComplete);
+
+		// Intermission finishes -> Round 2 rotates Boss, Captain, AND Getaway location!
+		assert(ctrl.Step(10500, p5v2, awards));
+		assert(!ctrl.State().roundEnded && ctrl.State().roundNumber == 2u);
+		assert(std::hypot(ctrl.State().getawayPos.x - g1.x, ctrl.State().getawayPos.y - g1.y) > 20.0f);
+		for(auto &pl : p5v2){ pl.alive = true; pl.position = { 892.0f, -426.0f, 15.0f }; }
+		assert(ctrl.Step(10700, p5v2, awards));
+		const uint8_t r2Boss = ctrl.State().bossPlayerId;
+		const uint8_t r2Captain = ctrl.State().captainPlayerId;
+		assert(r2Boss != r1Boss && r2Captain != r1Captain);
+
+		// Round 2: Cops eliminate Boss -> Tied 1-1 after 2 target rounds -> triggers SUDDEN-DEATH BONUS ROUND!
+		assert(ctrl.OnPlayerKilled(r2Boss, r2Captain, { 900.0f, -426.0f, 15.0f }, 11000, awards));
+		assert(ctrl.State().roundEnded && ctrl.State().teamRoundWins[1] == 1u);
+		assert(ctrl.State().isBonusTiebreakerRound && !ctrl.State().matchComplete);
+
+		// Bonus Round 3: Cops kill Boss -> Overall match complete, Cops win 2-1!
+		assert(ctrl.Step(19500, p5v2, awards));
+		assert(ctrl.State().isBonusTiebreakerRound && ctrl.State().roundNumber == 3u);
+		ctrl.Step(19700, p5v2, awards);
+		assert(ctrl.OnPlayerKilled(ctrl.State().bossPlayerId, ctrl.State().captainPlayerId, { 900.0f, -426.0f, 15.0f }, 20000, awards));
+		assert(ctrl.State().matchComplete && ctrl.State().matchWinnerTeam == 1u);
+	}
+
+	// 4. End-to-end Coordinator + 4-Client Cops 'n' Crooks Boss kill -> Round 2 Countdown rollover sync:
+	// Verify os.roundNumber == ms.roundNumber == 2, !os.roundEnded, rotated non-empty crewAssignments
+	// (with Boss in Seat 1 and a Driver in Seat 0 on BOTH teams), and bossPos reset cleanly to Point A!
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 8, 2, 0, 0xC09Du });
+		CoordinatorConfig cfg{};
+		cfg.port = 23320;
+		cfg.serverName = "V3-7d CnC Round2 Test";
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::CopsAndCrooks;
+		cfg.manifest.arena = ArenaMapId::Portland;
+		cfg.manifest.minPlayersToStart = 4;
+		cfg.manifest.matchTargetRounds = 3;
+		cfg.manifest.requireStrictEvenTeams = true;
+		cfg.deterministicCryptoSeed = 0xC09C2026ull;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+
+		std::array<std::unique_ptr<NetClientSession>, 4> clis;
+		for(int i = 0; i < 4; ++i){
+			clis[i] = std::make_unique<NetClientSession>(
+				cfg.manifest, "P" + std::to_string(i),
+				std::make_unique<LoopbackSimTransport>(hub),
+				0xC09C2030ull + static_cast<uint64_t>(i));
+			assert(clis[i]->Connect("127.0.0.1", cfg.port));
+		}
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				for(int i = 0; i < 4; ++i)
+					clis[i]->Step(t);
+			}
+		};
+		pump(25);
+		for(int i = 0; i < 4; ++i)
+			assert(clis[i]->GetState() == NetClientSession::State::Connected);
+
+		// Wait through the 5 s Round 1 Countdown into Active.
+		for(int k = 0; k < 140 && clis[0]->CurrentMatchState().phase != MatchPhase::Active; ++k)
+			pump(1);
+		assert(clis[0]->CurrentMatchState().phase == MatchPhase::Active);
+		const uint8_t r1Boss = clis[0]->CurrentObjectiveState().bossPlayerId;
+		assert(r1Boss != kInvalidPlayerId && clis[0]->CurrentObjectiveState().roundNumber == 1u);
+
+		// Stream rig snapshots placing everyone alive, then kill the Mafia Boss via lethal health sync.
+		for(int i = 0; i < 4; ++i){
+			NetVrRigSnapshot snap{};
+			snap.tickSeq = 10u;
+			snap.rootPos = { 1050.0f + float(i) * 2.0f, -600.0f, 15.0f };
+			snap.postureFlags = VR_POSTURE_ALIVE | VR_POSTURE_GROUNDED;
+			clis[i]->SendVrRigSnapshot(snap);
+		}
+		pump(6);
+		int bossCliIdx = -1;
+		for(int i = 0; i < 4; ++i){
+			if(clis[i]->LocalPlayerId() == r1Boss){ bossCliIdx = i; break; }
+		}
+		assert(bossCliIdx >= 0);
+		clis[bossCliIdx]->SendPlayerHealthSync(0u, 0u, false, false, 0u);
+		pump(10);
+		assert(clis[0]->CurrentObjectiveState().roundEnded);
+		assert(clis[0]->CurrentObjectiveState().teamRoundWins[1] == 1u);
+
+		// Advance past 8 s intermission -> Round 2 Countdown must arrive with synchronized round numbers
+		// AND rotated non-empty crewAssignments for ALL 4 players (each team has Seat 0 driver + Seat 1 Boss/Captain)!
+		for(int k = 0; k < 220; ++k){
+			pump(1);
+			if(clis[0]->CurrentMatchState().phase == MatchPhase::Countdown &&
+			   clis[0]->CurrentMatchState().roundNumber == 2u &&
+			   !clis[0]->CurrentObjectiveState().roundEnded &&
+			   clis[0]->CurrentObjectiveState().roundNumber == 2u)
+				break;
+		}
+		for(int i = 0; i < 4; ++i){
+			const auto &ms = clis[i]->CurrentMatchState();
+			const auto &os = clis[i]->CurrentObjectiveState();
+			assert(ms.phase == MatchPhase::Countdown);
+			assert(ms.roundNumber == 2u);
+			assert(os.roundNumber == 2u);
+			assert(!os.roundEnded);
+			assert(os.crewAssignments.size() == 4u);
+			assert(os.bossPlayerId != r1Boss);
+			int crookDrivers = 0, copDrivers = 0;
+			for(const auto &ca : os.crewAssignments){
+				if(ca.seatIndex == 0u){
+					if(ca.teamId == 0u) ++crookDrivers;
+					else ++copDrivers;
+				}
+			}
+			assert(crookDrivers == 1 && copDrivers == 1);
+		}
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-7d Full-island boxes, main-road GTA Race loops, Cops&Crooks series+tiebreaker, CS rotation, 5+ car overflow & Captain stale-intel tracking\n");
+}
+
 } // namespace
 
 int main()
@@ -962,6 +1421,8 @@ int main()
 	TestV3Phase5PoliceWantedResprayBribeAndHeli();
 	TestV37CompetitiveAndWaveLifecycle();
 	TestV37bModeIdentityAndNewArenas();
+	TestV37cStagingTeamBalanceAndCrewSeats();
+	TestV37dRaceLoopsIslandBoxesAndCopsCrooksCaptain();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

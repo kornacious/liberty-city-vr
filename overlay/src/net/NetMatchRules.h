@@ -29,23 +29,32 @@ inline ArenaBoundaryResult EvaluateArenaBoundary(ArenaMapId arena, const Vec3 &p
 	ArenaBoundaryResult out{};
 	out.clampedPos = pos;
 
-	const float dx = pos.x - b.centerX;
-	const float dy = pos.y - b.centerY;
-	const float dist = std::sqrt(dx * dx + dy * dy);
-	out.distanceToEdgeMeters = b.radiusMeters - dist;
-
 	if(b.openWorld){
 		out.inside = true;
 		out.warningActive = false;
+		out.distanceToEdgeMeters = b.radiusMeters;
 		return out;
 	}
 
-	out.warningActive = dist >= (b.radiusMeters * 0.90f);
-	if(dist > b.radiusMeters && dist > 1e-4f){
-		const float scale = b.radiusMeters / dist;
-		out.clampedPos.x = b.centerX + dx * scale;
-		out.clampedPos.y = b.centerY + dy * scale;
-		out.inside = false;
+	if(b.useBox){
+		out.distanceToEdgeMeters = b.SignedDistanceToEdgeXY(pos.x, pos.y);
+		out.warningActive = out.distanceToEdgeMeters <= 45.0f;
+		if(pos.x < b.minX){ out.clampedPos.x = b.minX; out.inside = false; }
+		else if(pos.x > b.maxX){ out.clampedPos.x = b.maxX; out.inside = false; }
+		if(pos.y < b.minY){ out.clampedPos.y = b.minY; out.inside = false; }
+		else if(pos.y > b.maxY){ out.clampedPos.y = b.maxY; out.inside = false; }
+	}else{
+		const float dx = pos.x - b.centerX;
+		const float dy = pos.y - b.centerY;
+		const float dist = std::sqrt(dx * dx + dy * dy);
+		out.distanceToEdgeMeters = b.radiusMeters - dist;
+		out.warningActive = dist >= (b.radiusMeters * 0.90f);
+		if(dist > b.radiusMeters && dist > 1e-4f){
+			const float scale = b.radiusMeters / dist;
+			out.clampedPos.x = b.centerX + dx * scale;
+			out.clampedPos.y = b.centerY + dy * scale;
+			out.inside = false;
+		}
 	}
 	if(out.clampedPos.z < b.minZ){
 		out.clampedPos.z = b.minZ;
@@ -361,6 +370,16 @@ public:
 	}
 
 	const std::vector<ArenaPickupSlot> &Slots() const { return slots_; }
+
+	void SetSlotPosition(uint8_t pickupId, const Vec3 &pos)
+	{
+		for(auto &s : slots_){
+			if(s.pickupId == pickupId){
+				s.position = pos;
+				return;
+			}
+		}
+	}
 
 	bool TryClaimPickup(uint8_t pickupId, const Vec3 &playerPos, uint32_t nowMs,
 	                    ArenaPickupKind *claimedKindOut = nullptr)

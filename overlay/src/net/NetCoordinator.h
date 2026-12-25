@@ -225,6 +225,8 @@ public:
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveController_.State(); }
 	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
 	void RestartMatch(uint32_t nowMs);
+	void AutoBalanceTeams(uint32_t nowMs);
+	void ForceStartMatch(uint32_t nowMs);
 	uint8_t SharedWantedStars() const { return sharedWantedStars_; }
 	bool ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs);
 
@@ -329,6 +331,7 @@ private:
 		uint32_t lastAoiSyncMs = 0;
 		uint32_t lastFlameDamageMs = 0;
 		uint32_t lastFlameGroundFireMs = 0;
+		uint32_t lastPvpDamageMs = 0;
 	};
 
 	struct ActiveServerProjectile {
@@ -357,8 +360,11 @@ private:
 	void HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId, bool ownerDisconnected, uint32_t nowMs);
 	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
 	void BroadcastWaveState();
+	void RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs);
 	void BroadcastObjectiveState();
 	void BroadcastMatchLifecycle();
+	void BroadcastTeamAssignment(uint8_t playerId, uint8_t teamId);
+	void EvaluateStartReadiness(MatchWaitReason &outReason, uint8_t &outT0, uint8_t &outT1) const;
 	void StepMatchLifecycle(uint32_t nowMs);
 	void BroadcastScoreboard();
 	void SendReject(PeerHandle handle, RejectReason reason);
@@ -478,6 +484,7 @@ public:
 	bool SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
 	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
+	bool RequestTeamSelect(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto-Balance
 
 	static constexpr uint32_t kServerResponseTimeoutMs = 15000u;
 
@@ -534,6 +541,8 @@ public:
 	bool PopResprayEvent(ResprayNotification &out);
 	bool PopPickupTakenEvent(PickupTakenNotification &out);
 	bool PopPlayerHealthEvent(PlayerHealthNotification &out);
+	bool HasReceivedObjectiveState() const { return hasObjectiveState_; }
+	bool PopLocalTeamChanged(uint8_t &newTeamOut);
 	const std::vector<DamageOutcome> &ReceivedDamageEvents() const { return damageEvents_; }
 	const std::vector<PlayerScoreEntry> &LastScoreboard() const { return scoreboard_; }
 
@@ -570,6 +579,8 @@ private:
 	uint8_t effectiveWantedStars_ = 0;
 	WaveState waveState_{};
 	ObjectiveStateSnapshot objectiveState_{};
+	bool hasObjectiveState_ = false;
+	bool localTeamChanged_ = false;
 	MatchLifecycleState matchState_{};
 	std::vector<SeatTransitionEvent> seatEvents_;
 	std::vector<SeatTransitionEvent> pendingEjects_;

@@ -59,6 +59,7 @@ int main(int argc, char **argv)
 			if(arg == "--third-person"){ opts.startFirstPerson = false; continue; }
 			if(arg == "--first-person"){ opts.startFirstPerson = true; continue; }
 			if(arg == "--spectator"){ opts.startSpectator = true; continue; }
+			if(arg == "--verify-race-roads"){ opts.verifyRaceRoads = true; continue; }
 			if(i + 1 >= argc) throw std::invalid_argument("Missing value for " + arg);
 			const std::string val = argv[++i];
 			if(arg == "--game-data"){ data = val; explicitData = true; }

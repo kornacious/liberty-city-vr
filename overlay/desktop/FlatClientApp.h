@@ -19,6 +19,7 @@ struct StartupOptions {
 	bool startSpectator = false;   // Start directly in F2 Free-Fly Spectator & Entity Inspector
 	unsigned frameLimit = 0;       // 0 = interactive until window closed
 	double minSeconds = 0.0;       // Minimum wall-clock seconds before frameLimit exits
+	bool verifyRaceRoads = false;  // Print PATH_CAR road snaps for all curated GTA Race circuits then exit
 };
 
 int Run(const StartupOptions &opts);

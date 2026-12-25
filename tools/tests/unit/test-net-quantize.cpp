@@ -385,6 +385,7 @@ void TestAoiRelevancyAndStudioConfig()
 
 	// 2. Net-Studio saved configuration INI serialize/parse/clamp round-trip.
 	NetStudioSavedConfig cfg{};
+	assert(cfg.autoCloseLaunchedFlatClients); // On by default
 	cfg.serverName = "Portland Night Crew";
 	cfg.port = 24500u;
 	cfg.maxPlayers = 12u;
@@ -405,9 +406,11 @@ void TestAoiRelevancyAndStudioConfig()
 	cfg.timeOfDayHour = 21.5f;
 	cfg.advanceClock = true;
 	cfg.weather = 2;
+	cfg.autoCloseLaunchedFlatClients = false;
 
 	const std::string ini = SerializeNetStudioConfig(cfg);
 	NetStudioSavedConfig parsed{};
+	assert(parsed.autoCloseLaunchedFlatClients);
 	assert(ParseNetStudioConfig(ini, parsed));
 	assert(parsed.serverName == "Portland Night Crew");
 	assert(parsed.port == 24500u && parsed.maxPlayers == 12u);
@@ -417,7 +420,7 @@ void TestAoiRelevancyAndStudioConfig()
 	assert(!parsed.showWorld && parsed.dualPov && !parsed.showSyncLabels && parsed.showRadar);
 	assert(std::fabs(parsed.hmdFovDeg - 104.5f) < 0.05f);
 	assert(std::fabs(parsed.timeOfDayHour - 21.5f) < 0.05f);
-	assert(parsed.advanceClock && parsed.weather == 2);
+	assert(parsed.advanceClock && parsed.weather == 2 && !parsed.autoCloseLaunchedFlatClients);
 
 	std::printf("  AOI relevancy tier budgets & Net-Studio config round-trip PASS\n");
 }

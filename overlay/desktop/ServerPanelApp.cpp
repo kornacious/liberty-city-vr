@@ -38,6 +38,7 @@
 #else
 #include <unistd.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #endif
 
 namespace ServerPanel {
@@ -330,8 +331,21 @@ std::filesystem::path ExecutableDir()
 #endif
 }
 
-bool SpawnFlatscreenClientProcess(uint16_t port, const std::string &playerName, std::string &outStatus)
+struct LaunchedFlatClient {
+	std::string name;
+#if defined(_WIN32)
+	HANDLE processHandle = nullptr;
+	DWORD pid = 0;
+#else
+	pid_t pid = -1;
+#endif
+};
+
+bool SpawnFlatscreenClientProcess(uint16_t port, const std::string &playerName,
+                                  LaunchedFlatClient &outProc, std::string &outStatus)
 {
+	outProc = {};
+	outProc.name = playerName;
 	const std::filesystem::path dir = ExecutableDir();
 #if defined(_WIN32)
 	const std::filesystem::path exe = dir / "libertyvr-flat-client.exe";
@@ -352,7 +366,8 @@ bool SpawnFlatscreenClientProcess(uint16_t port, const std::string &playerName, 
 		return false;
 	}
 	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
+	outProc.processHandle = pi.hProcess;
+	outProc.pid = pi.dwProcessId;
 	outStatus = "Launched flatscreen client \"" + playerName + "\" -> 127.0.0.1:" + std::to_string(port);
 	return true;
 #else
@@ -383,10 +398,88 @@ bool SpawnFlatscreenClientProcess(uint16_t port, const std::string &playerName, 
 		::execv(exeStr.c_str(), argv);
 		::_exit(127);
 	}
+	outProc.pid = pid;
 	outStatus = "Launched flatscreen client \"" + playerName + "\" (PID " + std::to_string(pid) +
 		") -> 127.0.0.1:" + portStr;
 	return true;
 #endif
+}
+
+void PruneExitedFlatClients(std::vector<LaunchedFlatClient> &clients)
+{
+	auto it = clients.begin();
+	while(it != clients.end()){
+#if defined(_WIN32)
+		if(it->processHandle == nullptr){
+			it = clients.erase(it);
+			continue;
+		}
+		if(WaitForSingleObject(it->processHandle, 0) == WAIT_OBJECT_0){
+			CloseHandle(it->processHandle);
+			it->processHandle = nullptr;
+			it = clients.erase(it);
+			continue;
+		}
+#else
+		if(it->pid <= 0){
+			it = clients.erase(it);
+			continue;
+		}
+		int status = 0;
+		const pid_t res = ::waitpid(it->pid, &status, WNOHANG);
+		if(res == it->pid || res < 0){
+			it = clients.erase(it);
+			continue;
+		}
+#endif
+		++it;
+	}
+}
+
+size_t TerminateLaunchedFlatClients(std::vector<LaunchedFlatClient> &clients)
+{
+	PruneExitedFlatClients(clients);
+	if(clients.empty())
+		return 0;
+
+	const size_t count = clients.size();
+#if defined(_WIN32)
+	for(auto &c : clients){
+		if(c.processHandle != nullptr){
+			TerminateProcess(c.processHandle, 0);
+		}
+	}
+	for(auto &c : clients){
+		if(c.processHandle != nullptr){
+			WaitForSingleObject(c.processHandle, 1500);
+			CloseHandle(c.processHandle);
+			c.processHandle = nullptr;
+		}
+	}
+	clients.clear();
+#else
+	// Send SIGTERM to each child's process group (-pid) so both libertyvr-flat-client
+	// and any dispatched sibling (e.g., libertyvr-flat-client-upstate) exit cleanly.
+	for(const auto &c : clients){
+		if(c.pid > 0)
+			::kill(-c.pid, SIGTERM);
+	}
+	const auto deadline = Clock::now() + std::chrono::milliseconds(1200);
+	while(!clients.empty() && Clock::now() < deadline){
+		PruneExitedFlatClients(clients);
+		if(!clients.empty())
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	}
+	for(const auto &c : clients){
+		if(c.pid > 0){
+			::kill(-c.pid, SIGKILL);
+			int status = 0;
+			::waitpid(c.pid, &status, 0);
+		}
+	}
+	clients.clear();
+#endif
+	return count;
 }
 
 int RunSelfTest()
@@ -505,6 +598,9 @@ struct ServerUiState {
 	int maxWantedStars = 6;
 	int matchKillLimit = 20;
 	int matchTimeLimitMin = 5;
+	int matchTargetRounds = 6;
+	int minPlayersToStart = 1;
+	bool requireStrictEvenTeams = false;
 	bool stealthRuleset = false;
 	bool friendlyFire = false;
 	bool highStarEvasionDecay = false;
@@ -521,6 +617,8 @@ struct ServerUiState {
 
 	char launchClientNameBuf[32]{};
 	int launchedClientCounter = 1;
+	bool autoCloseLaunchedFlatClients = true;
+	std::vector<LaunchedFlatClient> launchedFlatClients;
 	std::string configPath;
 	std::string statusBanner = "Server stopped (zero game data required)";
 
@@ -534,6 +632,18 @@ struct ServerUiState {
 	uint32_t lastEnvSyncMs = 0;
 	Clock::time_point startTime = Clock::now();
 	double lastFrameMs = 0.0;
+
+	~ServerUiState()
+	{
+#if defined(_WIN32)
+		for(auto &c : launchedFlatClients){
+			if(c.processHandle != nullptr){
+				CloseHandle(c.processHandle);
+				c.processHandle = nullptr;
+			}
+		}
+#endif
+	}
 
 	uint32_t ClockMs() const
 	{
@@ -554,6 +664,9 @@ struct ServerUiState {
 		cfg.maxWantedStars = std::clamp(maxWantedStars, 1, 6);
 		cfg.matchKillLimit = std::clamp(matchKillLimit, 5, 100);
 		cfg.matchTimeLimitMin = std::clamp(matchTimeLimitMin, 1, 30);
+		cfg.matchTargetRounds = std::clamp(matchTargetRounds, 1, 20);
+		cfg.minPlayersToStart = std::clamp(minPlayersToStart, 1, 16);
+		cfg.requireStrictEvenTeams = requireStrictEvenTeams;
 		cfg.stealthRuleset = stealthRuleset;
 		cfg.friendlyFire = friendlyFire;
 		cfg.highStarEvasionDecay = highStarEvasionDecay;
@@ -565,6 +678,7 @@ struct ServerUiState {
 		cfg.timeOfDayHour = timeOfDayHour;
 		cfg.advanceClock = advanceClock;
 		cfg.weather = std::clamp(weather, 0, 3);
+		cfg.autoCloseLaunchedFlatClients = autoCloseLaunchedFlatClients;
 		return cfg;
 	}
 
@@ -580,6 +694,9 @@ struct ServerUiState {
 		maxWantedStars = std::clamp(cfg.maxWantedStars, 1, 6);
 		matchKillLimit = std::clamp(cfg.matchKillLimit, 5, 100);
 		matchTimeLimitMin = std::clamp(cfg.matchTimeLimitMin, 1, 30);
+		matchTargetRounds = std::clamp(cfg.matchTargetRounds, 1, 20);
+		minPlayersToStart = std::clamp(cfg.minPlayersToStart, 1, 16);
+		requireStrictEvenTeams = cfg.requireStrictEvenTeams;
 		stealthRuleset = cfg.stealthRuleset;
 		friendlyFire = cfg.friendlyFire;
 		highStarEvasionDecay = cfg.highStarEvasionDecay;
@@ -591,6 +708,7 @@ struct ServerUiState {
 		timeOfDayHour = std::clamp(cfg.timeOfDayHour, 0.0f, 23.95f);
 		advanceClock = cfg.advanceClock;
 		weather = std::clamp(cfg.weather, 0, 3);
+		autoCloseLaunchedFlatClients = cfg.autoCloseLaunchedFlatClients;
 	}
 
 	GameModeId ResolvedSelectedMode() const
@@ -605,6 +723,7 @@ struct ServerUiState {
 
 	void ApplySmartDefaultsForServerMode(GameModeId mode)
 	{
+		minPlayersToStart = static_cast<int>(DefaultMinPlayersForMode(mode));
 		if(mode == GameModeId::FreeRoamCoop){
 			arenaIdx = 0; // Liberty City
 			trafficIdx = 2; // Normal
@@ -630,7 +749,7 @@ struct ServerUiState {
 
 	bool StartServer()
 	{
-		StopServer();
+		StopServer(false);
 
 		if(runLocalBroker){
 			localBroker = std::make_unique<NetRoomBroker>();
@@ -662,6 +781,9 @@ struct ServerUiState {
 		cfg.manifest.allowCheats = allowCheats;
 		cfg.manifest.unlockAllIslands = unlockAllIslands;
 		cfg.manifest.friendlyFire = friendlyFire;
+		cfg.manifest.requireStrictEvenTeams = requireStrictEvenTeams;
+		cfg.manifest.minPlayersToStart = static_cast<uint8_t>(std::clamp(minPlayersToStart, 1, 16));
+		cfg.manifest.matchTargetRounds = static_cast<uint8_t>(std::clamp(matchTargetRounds, 1, 20));
 		cfg.matchKillLimit = static_cast<uint16_t>(std::clamp(matchKillLimit, 5, 100));
 		cfg.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 30) * 60);
 
@@ -685,7 +807,7 @@ struct ServerUiState {
 		return true;
 	}
 
-	void StopServer()
+	void StopServer(bool stopLaunchedClients = true)
 	{
 		lanResponder.Stop();
 		brokerClient.Stop();
@@ -698,11 +820,23 @@ struct ServerUiState {
 			localBroker.reset();
 		}
 		serverRunning = false;
-		statusBanner = "Server stopped (zero game data required)";
+		size_t closedClients = 0;
+		if(stopLaunchedClients && autoCloseLaunchedFlatClients){
+			closedClients = TerminateLaunchedFlatClients(launchedFlatClients);
+		}else{
+			PruneExitedFlatClients(launchedFlatClients);
+		}
+		if(closedClients > 0){
+			statusBanner = "Server stopped (closed " + std::to_string(closedClients) +
+				" launched flat client" + (closedClients == 1 ? "" : "s") + ")";
+		}else{
+			statusBanner = "Server stopped (zero game data required)";
+		}
 	}
 
 	void StepNetwork(double dtSec)
 	{
+		PruneExitedFlatClients(launchedFlatClients);
 		const uint32_t nowMs = ClockMs();
 		if(localBroker)
 			localBroker->Poll(nowMs);
@@ -812,6 +946,13 @@ struct ServerUiState {
 						ImGui::SliderInt("Kill Limit", &matchKillLimit, 5, 50);
 						ImGui::SliderInt("Time Limit (min)", &matchTimeLimitMin, 1, 20);
 					}
+					if(IsPvpCombatMode(baseMode)){
+						ImGui::SliderInt("Min Players to Start", &minPlayersToStart, 1, 16);
+						if(baseMode == GameModeId::CopsAndCrooks)
+							ImGui::SliderInt("Rounds (Ties -> Bonus Final)", &matchTargetRounds, 1, 20);
+						if(IsTeamGameMode(baseMode))
+							ImGui::Checkbox("Require Strict Even Teams (Off = |T0-T1| <= 1)", &requireStrictEvenTeams);
+					}
 				}
 
 				static const char *kTrafficNames[3] = { "OFF", "LOW", "NORMAL (FULL NATIVE)" };
@@ -856,12 +997,23 @@ struct ServerUiState {
 						StartServer();
 					if(serverRunning){
 						const std::string name = launchClientNameBuf[0] ? launchClientNameBuf : ("FlatTester" + std::to_string(launchedClientCounter));
+						LaunchedFlatClient proc{};
 						std::string msg;
-						if(SpawnFlatscreenClientProcess(static_cast<uint16_t>(port), name, msg)){
+						if(SpawnFlatscreenClientProcess(static_cast<uint16_t>(port), name, proc, msg)){
+							launchedFlatClients.push_back(std::move(proc));
 							++launchedClientCounter;
 							std::snprintf(launchClientNameBuf, sizeof(launchClientNameBuf), "FlatTester%d", launchedClientCounter);
 						}
 						statusBanner = msg;
+					}
+				}
+				ImGui::Checkbox("Exit launched flat clients when server stops/exits", &autoCloseLaunchedFlatClients);
+				if(!launchedFlatClients.empty()){
+					ImGui::Text("Launched flat clients running: %zu", launchedFlatClients.size());
+					ImGui::SameLine();
+					if(ImGui::SmallButton("Close All")){
+						const size_t n = TerminateLaunchedFlatClients(launchedFlatClients);
+						statusBanner = "Closed " + std::to_string(n) + " launched flat client" + (n == 1 ? "" : "s");
 					}
 				}
 			}
@@ -903,26 +1055,49 @@ struct ServerUiState {
 							unsigned(ws.totalEnemies), unsigned(ws.teamLivesRemaining),
 							ws.teamWiped ? " [WIPED]" : (ws.intermission ? " [INTERMISSION]" : ""));
 					}else if(IsObjectiveGameMode(activeMode)){
+						const auto &ms = server->CurrentMatchState();
 						const auto &os = server->CurrentObjectiveState();
 						const std::string objStr = FormatObjectiveSummary(os, 0u, 0u);
-						ImGui::TextColored(ImVec4(0.40f, 0.88f, 1.0f, 1.0f),
-							"Mode: %s | Round %u | %s%s",
-							GameModeDisplayName(activeMode), unsigned(os.roundNumber),
-							objStr.c_str(), os.roundEnded ? " [ROUND COMPLETE]" : "");
+						if(ms.phase == MatchPhase::WaitingForTeams){
+							ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.25f, 1.0f),
+								"Mode: %s | STAGING (%u/%u players | T0:%u T1:%u)",
+								GameModeDisplayName(activeMode), unsigned(ms.connectedPlayers),
+								unsigned(ms.minPlayersRequired), unsigned(ms.team0Count), unsigned(ms.team1Count));
+						}else{
+							ImGui::TextColored(ImVec4(0.40f, 0.88f, 1.0f, 1.0f),
+								"Mode: %s | Round %u | %s%s",
+								GameModeDisplayName(activeMode), unsigned(os.roundNumber),
+								objStr.c_str(), os.roundEnded ? " [ROUND COMPLETE]" : "");
+						}
 					}else{
 						const MatchLifecycleState &ms = server->CurrentMatchState();
 						const char *phaseStr =
-							ms.phase == MatchPhase::Countdown ? "COUNTDOWN" :
-							(ms.phase == MatchPhase::PostMatch ? "POST-MATCH" : "ACTIVE");
+							ms.phase == MatchPhase::WaitingForTeams ? "WAITING FOR PLAYERS" :
+							(ms.phase == MatchPhase::Countdown ? "COUNTDOWN" :
+							(ms.phase == MatchPhase::PostMatch ? "POST-MATCH" : "ACTIVE"));
 						ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f),
-							"Mode: %s | Round %u [%s] | Timer: %u:%02u | Kill Limit: %u",
+							"Mode: %s | Round %u [%s] | Players %u/%u | Timer: %u:%02u",
 							GameModeDisplayName(activeMode), unsigned(ms.roundNumber), phaseStr,
-							unsigned(ms.remainingSec / 60u), unsigned(ms.remainingSec % 60u),
-							unsigned(ms.killLimit));
+							unsigned(ms.connectedPlayers), unsigned(ms.minPlayersRequired),
+							unsigned(ms.remainingSec / 60u), unsigned(ms.remainingSec % 60u));
 					}
-					if(ImGui::Button("Restart Match / Next Round", ImVec2(210, 24))){
+					if(ImGui::Button("Restart Match / Next Round", ImVec2(205, 24))){
 						server->RestartMatch(ClockMs());
 						statusBanner = "Match restarted for next round";
+					}
+					if(IsPvpCombatMode(activeMode) && server->CurrentMatchState().phase == MatchPhase::WaitingForTeams){
+						ImGui::SameLine();
+						if(ImGui::Button("Force Start", ImVec2(110, 24))){
+							server->ForceStartMatch(ClockMs());
+							statusBanner = "Force-started match countdown";
+						}
+					}
+					if(IsTeamGameMode(activeMode) && !IsCooperativeMode(activeMode)){
+						ImGui::SameLine();
+						if(ImGui::Button("Auto-Balance Teams", ImVec2(150, 24))){
+							server->AutoBalanceTeams(ClockMs());
+							statusBanner = "Teams auto-balanced";
+						}
 					}
 				}
 				ImGui::Text("Distributed Entities: %zu total  (%zu Veh [%zu session], %zu Peds [%zu cops])",

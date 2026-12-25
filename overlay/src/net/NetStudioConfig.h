@@ -28,6 +28,9 @@ struct NetStudioSavedConfig {
 	int maxWantedStars = 6;
 	int matchKillLimit = 20;
 	int matchTimeLimitMin = 5;
+	int matchTargetRounds = 6;
+	int minPlayersToStart = 1;
+	bool requireStrictEvenTeams = false;
 	bool stealthRuleset = false;
 	bool friendlyFire = false;
 	bool highStarEvasionDecay = false;
@@ -45,6 +48,7 @@ struct NetStudioSavedConfig {
 	float timeOfDayHour = 12.0f;
 	bool advanceClock = true;
 	int weather = 0;           // 0=Sunny..3=Foggy
+	bool autoCloseLaunchedFlatClients = true;
 };
 
 namespace detail {
@@ -91,6 +95,9 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "MaxWantedStars=" << std::clamp(cfg.maxWantedStars, 1, 6) << "\n";
 	os << "MatchKillLimit=" << std::clamp(cfg.matchKillLimit, 5, 100) << "\n";
 	os << "MatchTimeLimitMin=" << std::clamp(cfg.matchTimeLimitMin, 1, 30) << "\n";
+	os << "MatchTargetRounds=" << std::clamp(cfg.matchTargetRounds, 1, 20) << "\n";
+	os << "MinPlayersToStart=" << std::clamp(cfg.minPlayersToStart, 1, 16) << "\n";
+	os << "RequireStrictEvenTeams=" << (cfg.requireStrictEvenTeams ? 1 : 0) << "\n";
 	os << "StealthRuleset=" << (cfg.stealthRuleset ? 1 : 0) << "\n";
 	os << "FriendlyFire=" << (cfg.friendlyFire ? 1 : 0) << "\n";
 	os << "HighStarEvasionDecay=" << (cfg.highStarEvasionDecay ? 1 : 0) << "\n";
@@ -110,6 +117,7 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "TimeOfDayHour=" << fbuf << "\n";
 	os << "AdvanceClock=" << (cfg.advanceClock ? 1 : 0) << "\n";
 	os << "Weather=" << std::clamp(cfg.weather, 0, 3) << "\n";
+	os << "AutoCloseLaunchedFlatClients=" << (cfg.autoCloseLaunchedFlatClients ? 1 : 0) << "\n";
 	return os.str();
 }
 
@@ -161,6 +169,15 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 		}else if(key == "MatchTimeLimitMin"){
 			out.matchTimeLimitMin = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 30));
 			anyKey = true;
+		}else if(key == "MatchTargetRounds"){
+			out.matchTargetRounds = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 20));
+			anyKey = true;
+		}else if(key == "MinPlayersToStart"){
+			out.minPlayersToStart = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 16));
+			anyKey = true;
+		}else if(key == "RequireStrictEvenTeams"){
+			out.requireStrictEvenTeams = detail::ParseStudioBool(val, out.requireStrictEvenTeams);
+			anyKey = true;
 		}else if(key == "StealthRuleset"){
 			out.stealthRuleset = detail::ParseStudioBool(val, out.stealthRuleset);
 			anyKey = true;
@@ -210,6 +227,9 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "Weather"){
 			out.weather = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 3));
+			anyKey = true;
+		}else if(key == "AutoCloseLaunchedFlatClients"){
+			out.autoCloseLaunchedFlatClients = detail::ParseStudioBool(val, out.autoCloseLaunchedFlatClients);
 			anyKey = true;
 		}
 	}

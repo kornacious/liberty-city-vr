@@ -10,6 +10,8 @@
 #include "WorldSession.h"
 #include "QuestUpstate.h"
 #include "NetGameSession.h"
+#include "NetMatchRules.h"
+#include "NetObjectiveModes.h"
 #include "client/FlatVrRigInput.h"
 #include "XrMath.h"
 #include "xr_vulkan_session.h"
@@ -18,6 +20,7 @@
 
 #include "Camera.h"
 #include "CutsceneMgr.h"
+#include "Directory.h"
 #include "DMAudio.h"
 #include "Draw.h"
 #include "Font.h"
@@ -31,6 +34,7 @@
 #include "main.h"
 #include "ModelIndices.h"
 #include "Pad.h"
+#include "PathFind.h"
 #include "Ped.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
@@ -773,10 +777,11 @@ struct FlatClientState {
 			}
 		}
 
-		// Weapon firing along exact 3D camera pitch/yaw aim ray.
+		// Weapon firing / melee swinging along exact 3D camera pitch/yaw aim ray.
 		const eWeaponType activeWep = player->GetWeapon()->m_eWeaponType;
-		if(firing && playerCanAct && activeWep > WEAPONTYPE_UNARMED){
+		if(firing && playerCanAct && activeWep >= WEAPONTYPE_UNARMED){
 			const uint32_t cooldownMs =
+				(activeWep <= WEAPONTYPE_BASEBALLBAT) ? 420u :
 				(activeWep == WEAPONTYPE_UZI || activeWep == WEAPONTYPE_AK47 || activeWep == WEAPONTYPE_M16) ? 110u :
 				(activeWep == WEAPONTYPE_SHOTGUN || activeWep == WEAPONTYPE_SNIPERRIFLE) ? 650u : 260u;
 			if(nowMs - lastFireMs >= cooldownMs){
@@ -984,6 +989,21 @@ struct FlatClientState {
 				SyncSpectatorToPlayer();
 			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
 			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
+			if(snap.connected && lcvr::net::IsTeamGameMode(snap.selectedMode) && !lcvr::net::IsCooperativeMode(snap.selectedMode)){
+				const bool cnc = (snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks);
+				ImGui::Text("Team: %s", cnc
+					? ((snap.localTeamId % 2u) == 0u ? "CROOKS" : "COPS")
+					: ((snap.localTeamId % 2u) == 0u ? "RED" : "BLUE"));
+				ImGui::SameLine();
+				if(ImGui::Button(cnc ? "Join Crooks" : "Join Red"))
+					NetGameSession::RequestSelectTeam(0u);
+				ImGui::SameLine();
+				if(ImGui::Button(cnc ? "Join Cops" : "Join Blue"))
+					NetGameSession::RequestSelectTeam(1u);
+				ImGui::SameLine();
+				if(ImGui::Button("Auto"))
+					NetGameSession::RequestSelectTeam(2u);
+			}
 			if(snap.connected && snap.selectedMode == lcvr::net::GameModeId::GtaRace){
 				if(ImGui::Button("Reset Race Vehicle"))
 					NetGameSession::ResetLocalRaceVehicle();
@@ -1135,6 +1155,137 @@ int Run(const StartupOptions &opts)
 		}
 
 		NetGameSession::SetLocalPlayerName(opts.playerName);
+		if(opts.verifyRaceRoads){
+			using namespace lcvr::net;
+			// Verify Salvatore Leone special character ("frankie") is present in gta3.img extra objects dir.
+			if(CStreaming::ms_pExtraObjectsDir != nil){
+				uint32 pos = 0, sz = 0;
+				const bool hasFrankie = CStreaming::ms_pExtraObjectsDir->FindItem("frankie", pos, sz);
+				if(hasFrankie){
+					CStreaming::RequestSpecialChar(0, "frankie", STREAMFLAGS_DONT_REMOVE);
+					CStreaming::LoadAllRequestedModels(false);
+				}
+				std::fprintf(stderr, "[BossModel] frankie in extraObjectsDir=%d loaded=%d\n",
+					hasFrankie ? 1 : 0, CStreaming::HasSpecialCharLoaded(0) ? 1 : 0);
+			}
+			auto findBestSurfaceCarNode = [&](float tx, float ty, float minZ, float maxR) -> int32 {
+				int32 best = -1;
+				float bestD2 = maxR * maxR;
+				for(int gx = -3; gx <= 3; ++gx){
+					for(int gy = -3; gy <= 3; ++gy){
+						const float sx = tx + float(gx) * 30.0f;
+						const float sy = ty + float(gy) * 30.0f;
+						const int32 idx = ThePaths.FindNodeClosestToCoors(CVector(sx, sy, 24.0f), PATH_CAR, 55.0f, false, false);
+						if(idx < 0 || idx >= ThePaths.m_numPathNodes)
+							continue;
+						const CVector p = ThePaths.m_pathNodes[idx].GetPosition();
+						if(p.z < minZ)
+							continue;
+						const float dx = p.x - tx;
+						const float dy = p.y - ty;
+						const float d2 = dx * dx + dy * dy;
+						if(d2 >= bestD2)
+							continue;
+						bool fLow = false, fSky = false;
+						const float zLow = CWorld::FindGroundZFor3DCoord(p.x, p.y, p.z + 2.5f, &fLow);
+						const float zSky = CWorld::FindGroundZFor3DCoord(p.x, p.y, p.z + 35.0f, &fSky);
+						if(!fLow || std::fabs(zLow - p.z) > 3.0f)
+							continue;
+						if(fSky && zSky > zLow + 2.5f)
+							continue;
+						bestD2 = d2;
+						best = idx;
+					}
+				}
+				return best;
+			};
+			auto auditPoint = [&](const char *tag, const Vec3 &pt) {
+				CVector probe(pt.x, pt.y, pt.z);
+				CStreaming::LoadScene(probe);
+				const int32 node = ThePaths.FindNodeClosestToCoors(probe, PATH_CAR, 90.0f, false, false);
+				bool fLow = false, fSky = false;
+				const float zLow = CWorld::FindGroundZFor3DCoord(pt.x, pt.y, pt.z + 2.5f, &fLow);
+				const float zSky = CWorld::FindGroundZFor3DCoord(pt.x, pt.y, pt.z + 35.0f, &fSky);
+				const bool roofAbove = fLow && fSky && (zSky > zLow + 2.5f);
+				if(node >= 0 && node < ThePaths.m_numPathNodes){
+					const CVector rp = ThePaths.m_pathNodes[node].GetPosition();
+					const float dist = std::hypot(rp.x - pt.x, rp.y - pt.y);
+					std::fprintf(stderr, "  %s: cfg=(%.1f, %.1f, %.1f) -> road=(%.1f, %.1f, %.1f) d=%.1fm zLow=%.1f zSky=%.1f%s\n",
+						tag, pt.x, pt.y, pt.z, rp.x, rp.y, rp.z, dist,
+						fLow ? zLow : -999.0f, fSky ? zSky : -999.0f,
+						roofAbove ? " [ROOF_OVERHEAD!]" : "");
+					if(dist > 2.0f || roofAbove || !fLow || pt.z < 8.0f){
+						const int32 surf = findBestSurfaceCarNode(pt.x, pt.y, 9.0f, 140.0f);
+						if(surf >= 0){
+							const CVector sp = ThePaths.m_pathNodes[surf].GetPosition();
+							std::fprintf(stderr, "    -> BEST_OPEN_SURFACE: (%.1f, %.1f, %.1f)\n", sp.x, sp.y, sp.z);
+						}
+					}
+				}else{
+					std::fprintf(stderr, "  %s: cfg=(%.1f, %.1f, %.1f) -> NO_ROAD_NODE\n",
+						tag, pt.x, pt.y, pt.z);
+				}
+			};
+			auto auditSegment = [&](uint8_t aIdx, const Vec3 &a, uint8_t bIdx, const Vec3 &b) {
+				CPathNode *nodes[64]{};
+				int16 numNodes = 0;
+				float roadDist = -1.0f;
+				ThePaths.DoPathSearch(PATH_CAR, CVector(a.x, a.y, a.z), -1, CVector(b.x, b.y, b.z),
+					nodes, &numNodes, 64, nil, &roadDist, 3000.0f, -1);
+				const float euclid = std::hypot(b.x - a.x, b.y - a.y);
+				const float ratio = (euclid > 1.0f && roadDist > 0.0f) ? (roadDist / euclid) : 99.0f;
+				if(numNodes <= 0 || ratio > 1.55f){
+					std::fprintf(stderr, "  SEG %u->%u: euclid=%.0fm road=%.0fm ratio=%.2f nodes=%d [DETOUR_WARN!]\n",
+						unsigned(aIdx), unsigned(bIdx), euclid, roadDist, ratio, int(numNodes));
+					if(numNodes >= 3){
+						const CVector mid = nodes[numNodes / 2]->GetPosition();
+						std::fprintf(stderr, "    -> PATH_MID: (%.1f, %.1f, %.1f)\n", mid.x, mid.y, mid.z);
+					}
+				}else{
+					std::fprintf(stderr, "  SEG %u->%u: euclid=%.0fm road=%.0fm ratio=%.2f nodes=%d OK\n",
+						unsigned(aIdx), unsigned(bIdx), euclid, roadDist, ratio, int(numNodes));
+				}
+			};
+			for(uint8_t aid = 0; aid <= static_cast<uint8_t>(kMaxArenaMapId); ++aid){
+				const ArenaMapId arena = static_cast<ArenaMapId>(aid);
+				if(arena == ArenaMapId::RedLight || arena == ArenaMapId::TheSewer)
+					continue;
+				ObjectiveModeController oc;
+				oc.Reset(GameModeId::GtaRace, arena);
+				const auto &s = oc.State();
+				std::fprintf(stderr, "[RaceAudit] Arena %u (%s) cps=%u:\n",
+					unsigned(aid), ArenaDisplayName(arena), unsigned(s.checkpointCount));
+				for(uint8_t i = 0; i < s.checkpointCount; ++i){
+					char tag[16];
+					std::snprintf(tag, sizeof(tag), "CP%u", unsigned(i));
+					auditPoint(tag, s.checkpoints[i]);
+				}
+				for(uint8_t i = 0; i < s.checkpointCount; ++i){
+					const uint8_t j = static_cast<uint8_t>((i + 1u) % s.checkpointCount);
+					auditSegment(i, s.checkpoints[i], j, s.checkpoints[j]);
+				}
+				std::fprintf(stderr, "[CnCAudit] Arena %u (%s):\n", unsigned(aid), ArenaDisplayName(arena));
+				for(uint16_t r = 1u; r <= 4u; ++r){
+					oc.Reset(GameModeId::CopsAndCrooks, arena, r, 6u, false);
+					const auto &cs = oc.State();
+					const float dAB = std::hypot(cs.getawayPos.x - cs.crooksSpawnPos.x, cs.getawayPos.y - cs.crooksSpawnPos.y);
+					const float dCA = std::hypot(cs.copsSpawnPos.x - cs.crooksSpawnPos.x, cs.copsSpawnPos.y - cs.crooksSpawnPos.y);
+					const float dCB = std::hypot(cs.copsSpawnPos.x - cs.getawayPos.x, cs.copsSpawnPos.y - cs.getawayPos.y);
+					std::fprintf(stderr, "  R%u: d(A,B)=%.0fm d(Cops,A)=%.0fm d(Cops,B)=%.0fm\n",
+						unsigned(r), dAB, dCA, dCB);
+					auditPoint("  CrooksA", cs.crooksSpawnPos);
+					auditPoint("  CopsMid", cs.copsSpawnPos);
+					auditPoint("  GetawayB", cs.getawayPos);
+				}
+			}
+			CGame::ShutDown();
+			androidgame::Shutdown();
+			target.Destroy();
+			Desktop::ShutdownGpu();
+			gpu.Close();
+			gFlatClient = nullptr;
+			return 0;
+		}
 		NetGameSession::TriggerLanScan();
 		if(opts.autoConnect){
 			NetGameSession::RequestJoinWithReload(opts.connectIp, opts.connectPort);

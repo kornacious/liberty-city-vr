@@ -3,6 +3,7 @@
 #define LIBERTYVR_NET_PROTOCOL_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -12,7 +13,7 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 20;
+constexpr uint16_t kProtocolVersion = 21;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
@@ -140,6 +141,15 @@ inline bool IsPvpDamageAllowed(GameModeId mode, bool coopFriendlyFire)
 	return IsPvpCombatMode(mode) || (IsFreeRoamMode(mode) && coopFriendlyFire);
 }
 
+inline uint8_t DefaultMinPlayersForMode(GameModeId mode)
+{
+	if(IsCooperativeMode(mode))
+		return 1u;
+	if(mode == GameModeId::CopsAndCrooks)
+		return 4u; // 2 Crooks (Driver + Passenger Boss) vs 2 Cops (Driver + Passenger Gunner)
+	return 2u;
+}
+
 // Open-world, full-island, and compact district arenas across all 3 islands
 // (Portland, Staunton Island, and Shoreside Vale).
 enum class ArenaMapId : uint8_t {
@@ -180,13 +190,46 @@ struct ArenaBounds {
 	float maxZ = 320.0f;
 	bool openWorld = true;
 	float streetZ = 14.8f;
+	bool useBox = false;
+	float minX = -2000.0f;
+	float maxX = 2000.0f;
+	float minY = -2000.0f;
+	float maxY = 2000.0f;
+
+	bool ContainsXY(float x, float y, float margin = 0.0f) const
+	{
+		if(openWorld) return true;
+		if(useBox){
+			return x >= (minX + margin) && x <= (maxX - margin) &&
+			       y >= (minY + margin) && y <= (maxY - margin);
+		}
+		const float dx = x - centerX;
+		const float dy = y - centerY;
+		const float r = std::max(8.0f, radiusMeters - margin);
+		return (dx * dx + dy * dy) <= (r * r);
+	}
+
+	float SignedDistanceToEdgeXY(float x, float y) const
+	{
+		if(openWorld) return 2400.0f;
+		if(useBox){
+			const float dxMin = x - minX;
+			const float dxMax = maxX - x;
+			const float dyMin = y - minY;
+			const float dyMax = maxY - y;
+			return std::min(std::min(dxMin, dxMax), std::min(dyMin, dyMax));
+		}
+		const float dx = x - centerX;
+		const float dy = y - centerY;
+		return radiusMeters - std::sqrt(dx * dx + dy * dy);
+	}
 };
 
 inline ArenaBounds GetArenaBounds(ArenaMapId arena)
 {
 	switch(arena){
 	case ArenaMapId::LibertyCity:
-		return { arena, "liberty-city", 892.75f, -425.75f, 2400.0f, -50.0f, 320.0f, true, 14.8f };
+		return { arena, "liberty-city", 892.75f, -425.75f, 2400.0f, -50.0f, 320.0f, true, 14.8f, false, -2000.0f, 2000.0f, -2000.0f, 2000.0f };
 	case ArenaMapId::RedLight:
 		return { arena, "redlight", 892.75f, -425.75f, 185.0f, -15.0f, 95.0f, false, 14.8f };
 	case ArenaMapId::Chinatown:
@@ -199,12 +242,14 @@ inline ArenaBounds GetArenaBounds(ArenaMapId arena)
 		return { arena, "industrial", -1075.0f, -60.0f, 220.0f, -15.0f, 120.0f, false, 59.0f };
 	case ArenaMapId::TheDocks:
 		return { arena, "docks", 1210.0f, -855.0f, 215.0f, -15.0f, 95.0f, false, 15.0f };
+	// Full-island zones use authentic axis-aligned island bounding boxes so 100% of every road,
+	// beach, pier, lighthouse, stadium, runway, and dam on the island is accessible without edge rejection!
 	case ArenaMapId::Staunton:
-		return { arena, "staunton", 96.8f, -1001.0f, 540.0f, -15.0f, 190.0f, false, 26.0f };
+		return { arena, "staunton", 160.0f, -800.0f, 980.0f, -25.0f, 220.0f, false, 26.0f, true, -260.0f, 640.0f, -1760.0f, 260.0f };
 	case ArenaMapId::Portland:
-		return { arena, "portland", 1145.0f, -555.0f, 585.0f, -15.0f, 130.0f, false, 15.0f };
+		return { arena, "portland", 1180.0f, -550.0f, 820.0f, -25.0f, 160.0f, false, 15.0f, true, 680.0f, 1880.0f, -1340.0f, 280.0f };
 	case ArenaMapId::Shoreside:
-		return { arena, "shoreside", -1075.0f, -60.0f, 680.0f, -15.0f, 160.0f, false, 59.0f };
+		return { arena, "shoreside", -1050.0f, -260.0f, 960.0f, -25.0f, 180.0f, false, 59.0f, true, -1960.0f, -260.0f, -1200.0f, 680.0f };
 	case ArenaMapId::BellevillePark:
 		return { arena, "belleville-park", 38.75f, -725.375f, 200.0f, -15.0f, 150.0f, false, 22.8f };
 	case ArenaMapId::FortStaunton:
@@ -276,7 +321,9 @@ enum class PacketType : uint8_t {
 	PickupTakenEvent = 69,
 	PlayerHealthSync = 70,
 	EntityReleaseRequest = 71,
-	MatchLifecycleUpdate = 72
+	MatchLifecycleUpdate = 72,
+	TeamSelectRequest = 73,
+	TeamAssignmentUpdate = 74
 };
 
 enum class RejectReason : uint8_t {
@@ -459,6 +506,13 @@ enum class MatchPhase : uint8_t {
 	WaitingForTeams = 4
 };
 
+enum class MatchWaitReason : uint8_t {
+	None = 0,
+	NeedMorePlayers = 1,
+	TeamsUnbalanced = 2,
+	NeedCrewMembers = 3
+};
+
 struct MatchLifecycleState {
 	MatchPhase phase = MatchPhase::FreeRoam;
 	uint16_t roundNumber = 1;
@@ -468,6 +522,11 @@ struct MatchLifecycleState {
 	uint8_t winnerIdOrTeam = kInvalidPlayerId;
 	bool winnerIsTeam = false;
 	uint32_t winnerScore = 0;
+	MatchWaitReason waitReason = MatchWaitReason::None;
+	uint8_t minPlayersRequired = 1;
+	uint8_t connectedPlayers = 0;
+	uint8_t team0Count = 0;
+	uint8_t team1Count = 0;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -479,6 +538,11 @@ struct MatchLifecycleState {
 		w.WriteU8(winnerIdOrTeam);
 		w.WriteU8(winnerIsTeam ? 1u : 0u);
 		w.WriteU32(winnerScore);
+		w.WriteU8(static_cast<uint8_t>(waitReason));
+		w.WriteU8(minPlayersRequired);
+		w.WriteU8(connectedPlayers);
+		w.WriteU8(team0Count);
+		w.WriteU8(team1Count);
 	}
 
 	bool Decode(ByteReader &r)
@@ -490,6 +554,19 @@ struct MatchLifecycleState {
 			return false;
 		phase = static_cast<MatchPhase>(ph <= 4u ? ph : 3u);
 		winnerIsTeam = (teamFlag != 0u);
+		if(r.Remaining() >= 5u){
+			uint8_t wr = 0;
+			if(!r.ReadU8(wr) || !r.ReadU8(minPlayersRequired) || !r.ReadU8(connectedPlayers) ||
+			   !r.ReadU8(team0Count) || !r.ReadU8(team1Count))
+				return false;
+			waitReason = static_cast<MatchWaitReason>(wr <= 3u ? wr : 0u);
+		}else{
+			waitReason = MatchWaitReason::None;
+			minPlayersRequired = 1u;
+			connectedPlayers = 0u;
+			team0Count = 0u;
+			team1Count = 0u;
+		}
 		return true;
 	}
 };

@@ -45,6 +45,7 @@
 #include "Collision.h"
 #include "CopPed.h"
 #include "CutsceneMgr.h"
+#include "Directory.h"
 #include "DMAudio.h"
 #include "Explosion.h"
 #include "FileMgr.h"
@@ -55,6 +56,7 @@
 #include "General.h"
 #include "GenericGameStorage.h"
 #include "Heli.h"
+#include "Hud.h"
 #include "Messages.h"
 #include "ModelIndices.h"
 #include "ModelInfo.h"
@@ -63,6 +65,7 @@
 #include "Particle.h"
 #include "PathFind.h"
 #include "Ped.h"
+#include "PedType.h"
 #include "Pickups.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
@@ -257,6 +260,9 @@ bool gSelectedCheatsAllowed = false;
 bool gSelectedUnlockAllIslands = true;
 bool gSelectedStealthRuleset = false;
 bool gSelectedFriendlyFire = false;
+uint8_t gSelectedMinPlayers = 1;
+uint8_t gSelectedTargetRounds = 6;
+bool gSelectedRequireStrictEvenTeams = false;
 bool gAllIslandsUnlockedApplied = false;
 std::vector<int32> gHiddenIslandBarrierBuildings;
 std::vector<int32> gHiddenIslandBarrierObjects;
@@ -844,12 +850,17 @@ std::vector<int32> gExtraObjectiveBlips;
 Vec3 gLastObjectiveBlipPos{};
 bool gHasObjectiveBlipPos = false;
 uint32_t gLastMultiBlipRefreshMs = 0;
+std::unordered_map<uint8_t, uint32_t> gLastDirectPvpClaimMs;
 int32 gPingRadarBlip = 0;
 uint32_t gPingBlipExpireMs = 0;
 uint16_t gLastNotifiedObjectiveRound = 0;
 bool gLastNotifiedObjectiveEnded = false;
 MatchPhase gLastNotifiedMatchPhase = MatchPhase::FreeRoam;
 uint16_t gLastNotifiedMatchRound = 0;
+uint16_t gCrewCarSpawnedForRound = 0;
+bool gPendingCountdownRoundSpawn = false;
+bool gGangHostilitySuppressed = false;
+uint32_t gLastGangNeutralizeMs = 0;
 uint16_t gLastMatchCountdownSec = 0;
 bool gArenaPickupsLoadedForSession = false;
 bool gStarterLoadoutApplied = false;
@@ -868,14 +879,33 @@ bool gInitialArenaSpawnDone = false;
 bool gModeRoleIntroShown = false;
 std::array<CtfFlagStatus, 2> gPrevCtfFlagStatus{ CtfFlagStatus::AtBase, CtfFlagStatus::AtBase };
 std::array<uint8_t, 2> gPrevCtfCaptures{ 0, 0 };
-std::array<uint8_t, 3> gPrevDomOwner{ 0xFFu, 0xFFu, 0xFFu };
+std::array<uint8_t, ObjectiveStateSnapshot::kDomZoneCount> gPrevDomOwner{ 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
+uint8_t gPrevDomLockdownTeam = kInvalidPlayerId;
+uint16_t gPrevDomLockdownSec = 0;
 uint32_t gLastDomProgressBannerMs = 0;
+uint32_t gLastPersistentHudHintMs = 0;
+uint32_t gWaveDeathRespawnAtMs = 0;
+std::array<int32, 8> gArenaPickupObjRefs{ -1, -1, -1, -1, -1, -1, -1, -1 };
+std::array<int32, 8> gObjectivePropObjRefs{ -1, -1, -1, -1, -1, -1, -1, -1 };
+std::array<Vec3, 8> gObjectivePropLastPos{};
+std::array<int32, 8> gObjectivePropLastModel{ -1, -1, -1, -1, -1, -1, -1, -1 };
 Vec3 gPrevStashZonePos{};
 bool gHasPrevStashZonePos = false;
 uint8_t gPrevLocalRaceLap = 0;
 uint8_t gPrevLocalRaceCp = 0;
 bool gHasPrevLocalRaceProgress = false;
 bool gStealthAtmosphereApplied = false;
+MatchWaitReason gLastNotifiedWaitReason = MatchWaitReason::None;
+uint8_t gLastNotifiedWaitCount = 0;
+int32 gPendingCrewPassengerModel = 0;
+uint8_t gPendingCrewPassengerSeat = 7;
+uint32_t gPendingCrewPassengerUntilMs = 0;
+uint32_t gLastCrewSeatReqMs = 0;
+int32 gLastSpawnedCrewVehRef = -1;
+uint32_t gRaceWreckRespawnAtMs = 0;
+bool gPrevCaptainAlive = true;
+bool gPrevBossIntelStale = false;
+int32 gLastObjectiveBlipColor = -1;
 uint32_t gLastBoundaryTeleportMs = 0;
 bool gLastPrunedPolicyValid = false;
 TrafficDensityMode gLastPrunedTraffic = TrafficDensityMode::Off;
@@ -950,6 +980,9 @@ SessionManifest BuildLocalManifest(GameModeId mode, ArenaMapId arena)
 	m.allowCheats = gSelectedCheatsAllowed;
 	m.unlockAllIslands = gSelectedUnlockAllIslands;
 	m.friendlyFire = gSelectedFriendlyFire;
+	m.requireStrictEvenTeams = gSelectedRequireStrictEvenTeams;
+	m.minPlayersToStart = std::clamp<uint8_t>(gSelectedMinPlayers, 1u, 32u);
+	m.matchTargetRounds = std::clamp<uint8_t>(gSelectedTargetRounds, 1u, 20u);
 	m.locomotion = IsPvpCombatMode(mode)
 		? LocomotionPolicy::PvpCooldownDash
 		: LocomotionPolicy::UnrestrictedDash;
@@ -1049,7 +1082,7 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 		bodyMode = NetPlayerBodyAnimMode::ExitingCar;
 	}else if(player->m_nPedState == PED_CARJACK || player->m_nPedState == PED_DRAG_FROM_CAR){
 		bodyMode = NetPlayerBodyAnimMode::Carjacking;
-	}else if(player->m_nPedState == PED_ENTER_CAR || player->m_nPedState == PED_OPEN_DOOR || player->EnteringCar()){
+	}else if(!player->bInVehicle && (player->m_nPedState == PED_ENTER_CAR || player->m_nPedState == PED_OPEN_DOOR || player->EnteringCar())){
 		bodyMode = NetPlayerBodyAnimMode::EnteringCar;
 	}else if(!player->bInVehicle){
 		if(player->m_nPedState == PED_FALL){
@@ -1286,15 +1319,18 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			if(snap.vehicleNetId == kInvalidEntityId && gClient && gClient->LocalVehicleId() != kInvalidEntityId)
 				snap.vehicleNetId = gClient->LocalVehicleId();
 		}
+	}else if(player->InVehicle() && player->m_pMyVehicle != nil && !IsLocalPlayerPassenger()){
+		snap.inVehicle = true;
+		snap.vehicleSeat = 0;
+		const uint16_t resolvedVehId = resolveVehNetId(player->m_pMyVehicle);
+		snap.vehicleNetId = (resolvedVehId != kInvalidEntityId)
+			? resolvedVehId
+			: ((gClient && gClient->LocalVehicleSeat() == 0) ? gClient->LocalVehicleId() : kInvalidEntityId);
 	}else if(gClient && gClient->LocalVehicleId() != kInvalidEntityId && gClient->LocalVehicleSeat() < 4 &&
 	         (IsLocalPlayerPassenger() || player->bInVehicle || player->m_nPedState == PED_DRIVING)){
 		snap.inVehicle = true;
 		snap.vehicleNetId = gClient->LocalVehicleId();
 		snap.vehicleSeat = gClient->LocalVehicleSeat();
-	}else if(player->InVehicle() && player->m_pMyVehicle != nil){
-		snap.inVehicle = true;
-		snap.vehicleSeat = 0;
-		snap.vehicleNetId = resolveVehNetId(player->m_pMyVehicle);
 	}
 	return snap;
 }
@@ -1473,10 +1509,46 @@ void DestroyAllProxies()
 	}
 	gExtraObjectiveBlips.clear();
 	gLastMultiBlipRefreshMs = 0;
+	gLastDirectPvpClaimMs.clear();
+	// Cleanly remove any custom spinning pickup & objective CObject props so nothing leaks to singleplayer.
+	if(CObjectPool *oPool = CPools::GetObjectPool()){
+		ScopedReplicaGuard guard;
+		for(int32 &ref : gArenaPickupObjRefs){
+			if(ref >= 0){
+				if(CObject *obj = oPool->GetAt(ref)){
+					CWorld::Remove(obj);
+					delete obj;
+				}
+				ref = -1;
+			}
+		}
+		for(size_t i = 0; i < gObjectivePropObjRefs.size(); ++i){
+			if(gObjectivePropObjRefs[i] >= 0){
+				if(CObject *obj = oPool->GetAt(gObjectivePropObjRefs[i])){
+					CWorld::Remove(obj);
+					delete obj;
+				}
+				gObjectivePropObjRefs[i] = -1;
+			}
+			gObjectivePropLastModel[i] = -1;
+		}
+	}
+	gPrevDomOwner.fill(0xFFu);
+	gPrevDomLockdownTeam = kInvalidPlayerId;
+	gPrevDomLockdownSec = 0;
+	gLastPersistentHudHintMs = 0;
+	gWaveDeathRespawnAtMs = 0;
 	gArenaPickupsLoadedForSession = false;
 	gStarterLoadoutApplied = false;
 	gLastNotifiedMatchPhase = MatchPhase::FreeRoam;
 	gLastNotifiedMatchRound = 0;
+	gCrewCarSpawnedForRound = 0;
+	gPendingCountdownRoundSpawn = false;
+	if(gGangHostilitySuppressed){
+		CPedType::LoadPedData();
+		gGangHostilitySuppressed = false;
+	}
+	gLastGangNeutralizeMs = 0;
 	gLastMatchCountdownSec = 0;
 	if(gPingRadarBlip != 0){
 		CRadar::ClearBlip(gPingRadarBlip);
@@ -1563,11 +1635,36 @@ bool EnsureClaudeModelLoaded()
 	return CStreaming::HasModelLoaded(kClaudeModelId) && mi->GetRwObject() != nil;
 }
 
-int32 ResolveAvatarModelForMode(GameModeId mode, uint8_t pid, uint8_t teamId, uint8_t bossPlayerId)
+int32 EnsureSalvatoreModelLoaded()
+{
+	if(CStreaming::ms_pExtraObjectsDir == nil)
+		return MI_GANG01;
+	static constexpr const char *kSalvatoreNames[] = { "frankie", "frank", "salv" };
+	for(const char *cand : kSalvatoreNames){
+		uint32 pos = 0, size = 0;
+		if(!CStreaming::ms_pExtraObjectsDir->FindItem(cand, pos, size))
+			continue;
+		CBaseModelInfo *smi = CModelInfo::GetModelInfo(MI_SPECIAL01);
+		const bool alreadyLoaded = CStreaming::HasSpecialCharLoaded(0) &&
+			smi != nil && smi->GetRwObject() != nil &&
+			CGeneral::faststrcmp(smi->GetModelName(), cand) == 0;
+		if(!alreadyLoaded){
+			CStreaming::RequestSpecialChar(0, cand, STREAMFLAGS_DONT_REMOVE);
+			CStreaming::LoadAllRequestedModels(false);
+		}
+		smi = CModelInfo::GetModelInfo(MI_SPECIAL01);
+		if(CStreaming::HasSpecialCharLoaded(0) && smi != nil && smi->GetRwObject() != nil)
+			return MI_SPECIAL01;
+	}
+	return MI_GANG01;
+}
+
+int32 ResolveAvatarModelForMode(GameModeId mode, uint8_t pid, uint8_t teamId,
+                                uint8_t bossPlayerId, uint8_t captainPlayerId = kInvalidPlayerId)
 {
 	if(mode == GameModeId::CopsAndCrooks){
-		if((teamId % 2u) == 1u) return MI_COP;
-		return (pid == bossPlayerId) ? MI_GANG01 : MI_GANG02;
+		if((teamId % 2u) == 1u) return (pid == captainPlayerId) ? MI_SWAT : MI_COP;
+		return (pid == bossPlayerId) ? EnsureSalvatoreModelLoaded() : MI_GANG02;
 	}
 	if(IsPvpCombatMode(mode) && IsTeamGameMode(mode)){
 		return ((teamId % 2u) == 0u) ? MI_GANG05 : MI_GANG03; // Red = Diablos, Blue = Triads
@@ -1579,7 +1676,9 @@ CPed *SpawnRemotePlayerAvatar(const Vec3 &pos, int32 preferredModelId = -1)
 {
 	ScopedReplicaGuard replicaGuard;
 	int32 modelId = (preferredModelId > 0) ? preferredModelId : (EnsureClaudeModelLoaded() ? kClaudeModelId : MI_MALE01);
-	if(modelId != kClaudeModelId && !CStreaming::HasModelLoaded(modelId)){
+	if(modelId == MI_SPECIAL01){
+		modelId = EnsureSalvatoreModelLoaded();
+	}else if(modelId != kClaudeModelId && !CStreaming::HasModelLoaded(modelId)){
 		CStreaming::RequestModel(modelId, STREAMFLAGS_DONT_REMOVE);
 		CStreaming::LoadAllRequestedModels(false);
 	}
@@ -2211,7 +2310,70 @@ void GiveWeaponLoaded(CPlayerPed *ped, eWeaponType wt, int32 ammo)
 
 bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate = false);
 
-CAutomobile *SpawnModeStarterVehicleNearby(CPlayerPed *ped, int32 modelId, bool seatDriverImmediately = false, const Vec3 *explicitPos = nullptr, const float *explicitHeading = nullptr)
+// Checks if any active vehicle already sits within minClearanceM (2D) of pos.
+bool IsVehicleSpotOccupied(const CVector &pos, float minClearanceM)
+{
+	CVehiclePool *vPool = CPools::GetVehiclePool();
+	if(vPool == nil)
+		return false;
+	const float minSq = minClearanceM * minClearanceM;
+	const int size = vPool->GetSize();
+	for(int i = 0; i < size; ++i){
+		CVehicle *other = vPool->GetSlot(i);
+		if(other == nil)
+			continue;
+		const CVector op = other->GetPosition();
+		const float dx = op.x - pos.x;
+		const float dy = op.y - pos.y;
+		if(dx * dx + dy * dy < minSq && std::fabs(op.z - pos.z) < 4.5f)
+			return true;
+	}
+	return false;
+}
+
+// Probes ground Z strictly from below overhead El-Train / bridge decks (~6.5 m above street)
+// so GTA Race & crew vehicles NEVER spawn up on elevated train tracks!
+float FindSafeRoadGroundZ(float x, float y, float refZ)
+{
+	bool foundZ = false;
+	float gz = CWorld::FindGroundZFor3DCoord(x, y, refZ + 2.2f, &foundZ);
+	if(!foundZ){
+		gz = CWorld::FindGroundZFor3DCoord(x, y, refZ + 3.6f, &foundZ);
+	}
+	if(foundZ && gz <= refZ + 2.5f && gz >= refZ - 12.0f)
+		return gz + 0.85f;
+	return refZ + 0.85f;
+}
+
+CVector FindClearRoadSpotForVehicle(const CVector &desiredPos, float headingRad, float minClearanceM)
+{
+	if(!IsVehicleSpotOccupied(desiredPos, minClearanceM))
+		return desiredPos;
+	const float fwdX = -std::sin(headingRad);
+	const float fwdY = std::cos(headingRad);
+	const float rightX = fwdY;
+	const float rightY = -fwdX;
+	static constexpr float kOffsets[][2] = {
+		{  9.0f,  0.0f }, { -9.0f,  0.0f },
+		{  0.0f,  4.2f }, {  0.0f, -4.2f },
+		{ 16.0f,  0.0f }, {-16.0f,  0.0f },
+		{  9.0f,  4.2f }, {  9.0f, -4.2f },
+		{-9.0f,  4.2f }, { -9.0f, -4.2f },
+		{ 24.0f,  0.0f }, {-24.0f,  0.0f }
+	};
+	for(const auto &off : kOffsets){
+		CVector cand(
+			desiredPos.x + fwdX * off[0] + rightX * off[1],
+			desiredPos.y + fwdY * off[0] + rightY * off[1],
+			desiredPos.z);
+		cand.z = FindSafeRoadGroundZ(cand.x, cand.y, desiredPos.z);
+		if(!IsVehicleSpotOccupied(cand, minClearanceM))
+			return cand;
+	}
+	return desiredPos;
+}
+
+CAutomobile *SpawnModeStarterVehicleNearby(CPlayerPed *ped, int32 modelId, bool seatDriverImmediately = false, const Vec3 *explicitPos = nullptr, const float *explicitHeading = nullptr, float minClearanceM = 6.5f)
 {
 	if(ped == nil || ped->bInVehicle || CPools::GetVehiclePool() == nil ||
 	   CPools::GetVehiclePool()->GetNoOfFreeSpaces() <= 6)
@@ -2224,24 +2386,62 @@ CAutomobile *SpawnModeStarterVehicleNearby(CPlayerPed *ped, int32 modelId, bool 
 		return nil;
 	const CVector fwd = ped->GetForward();
 	const CVector right = ped->GetRight();
+	const float heading = (explicitHeading != nullptr) ? *explicitHeading : ped->m_fRotationCur;
 	CVector spawnPos = (explicitPos != nullptr)
 		? CVector(explicitPos->x, explicitPos->y, explicitPos->z)
 		: (ped->GetPosition() + right * 3.2f + fwd * 2.5f);
-	bool foundZ = false;
-	const float gz = CWorld::FindGroundZFor3DCoord(spawnPos.x, spawnPos.y, spawnPos.z + 4.0f, &foundZ);
-	if(foundZ)
-		spawnPos.z = gz + 0.85f;
+	spawnPos.z = FindSafeRoadGroundZ(spawnPos.x, spawnPos.y, spawnPos.z);
+	spawnPos = FindClearRoadSpotForVehicle(spawnPos, heading, minClearanceM);
 	CAutomobile *car = new CAutomobile(modelId, RANDOM_VEHICLE);
 	if(car == nil)
 		return nil;
 	car->SetPosition(ClampToSafeWorldSectorBounds({ spawnPos.x, spawnPos.y, spawnPos.z }));
-	car->SetHeading(explicitHeading != nullptr ? *explicitHeading : ped->m_fRotationCur);
-	car->SetStatus(seatDriverImmediately ? STATUS_PLAYER : STATUS_ABANDONED);
+	car->SetHeading(heading);
+	// Always start as STATUS_ABANDONED before WarpPedIntoCar + SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER)
+	// so re3 properly binds PED_DRIVING and immediate player throttle/steering controls on Frame 1!
+	car->SetStatus(STATUS_ABANDONED);
 	car->m_nDoorLock = CARLOCK_UNLOCKED;
 	car->bEngineOn = true;
 	CWorld::Add(car);
 	if(seatDriverImmediately){
+		// Clear stale current/previous objectives first so CPed::SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER, car)
+		// never silently aborts (PedAI.cpp returns early if m_prevObjective == newObj!), then clear m_objective
+		// immediately AFTER WarpPedIntoCar so CPed::ProcessObjective() never clobbers PED_DRIVING -> PED_IDLE!
+		ped->m_objective = OBJECTIVE_NONE;
+		ped->m_prevObjective = OBJECTIVE_NONE;
+		ped->m_carInObjective = nil;
+		ped->m_pSeekTarget = nil;
+		ped->bObjectiveCompleted = false;
+		ped->SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER, car);
 		ped->WarpPedIntoCar(car);
+		if(car->pDriver != ped){
+			car->SetDriver(ped);
+			if(car->pDriver != nil)
+				car->pDriver->RegisterReference((CEntity **)&car->pDriver);
+		}
+		ped->m_objective = OBJECTIVE_NONE;
+		ped->m_prevObjective = OBJECTIVE_NONE;
+		ped->m_carInObjective = nil;
+		ped->m_pSeekTarget = nil;
+		ped->bObjectiveCompleted = false;
+		ped->bInVehicle = true;
+		ped->m_pMyVehicle = car;
+		ped->bUsesCollision = false;
+		ped->bRenderPedInCar = !car->bIsBus;
+		ped->SetPedState(PED_DRIVING);
+		ped->m_nLastPedState = PED_DRIVING;
+		ped->SetMoveState(PEDMOVE_NONE);
+		car->SetStatus(STATUS_PLAYER);
+		car->bEngineOn = true;
+		car->bIsHandbrakeOn = false;
+		car->m_fBrakePedal = 0.0f;
+		car->m_fGasPedal = 0.0f;
+		car->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+		car->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+		if(car->m_movingListNode == nil){
+			car->SetIsStatic(false);
+			car->AddToMovingList();
+		}
 		TheCamera.RestoreWithJumpCut();
 	}
 	ClaimLocalVehicleIfEligible(car, true);
@@ -2264,20 +2464,18 @@ void GrantModeStarterLoadout(GameModeId mode, uint8_t teamId, CPlayerPed *ped, b
 		if(spawnModeVehicle && !ped->bInVehicle)
 			SpawnModeStarterVehicleNearby(ped, MI_BANSHEE, true);
 	}else if(mode == GameModeId::CopsAndCrooks){
+		// Crew vehicles in Cops 'n' Crooks are spawned strictly ONCE per round inside SpawnLocalPlayerForMode()
+		// (never on mid-round death respawns!).
 		if((teamId % 2u) == 1u){
 			GiveWeaponLoaded(ped, WEAPONTYPE_COLT45, 150);
 			GiveWeaponLoaded(ped, WEAPONTYPE_SHOTGUN, 40);
 			ped->SetCurrentWeapon(WEAPONTYPE_COLT45);
 			if(ped->m_fArmour < 75.0f) ped->m_fArmour = 75.0f;
-			if(spawnModeVehicle && !ped->bInVehicle)
-				SpawnModeStarterVehicleNearby(ped, MI_POLICE, true);
 		}else{
 			GiveWeaponLoaded(ped, WEAPONTYPE_UZI, 240);
 			GiveWeaponLoaded(ped, WEAPONTYPE_SHOTGUN, 30);
 			ped->SetCurrentWeapon(WEAPONTYPE_UZI);
 			if(ped->m_fArmour < 50.0f) ped->m_fArmour = 50.0f;
-			if(spawnModeVehicle && !ped->bInVehicle)
-				SpawnModeStarterVehicleNearby(ped, MI_MAFIA, false);
 		}
 	}else{
 		GiveWeaponLoaded(ped, WEAPONTYPE_COLT45, 140);
@@ -2373,9 +2571,12 @@ CPed *SpawnOwnedWaveCombatantPed(const ManagedNetEntity &ent)
 
 CVector SnapMarkerToStreet(const Vec3 &p, float zBias = 0.0f)
 {
+	// Probe strictly from +2.5 m above the street coordinate (NEVER +25 m from the sky) so markers
+	// never snap onto building roofs, awnings, overpasses, or elevated El-train tracks!
 	bool found = false;
-	const float gz = CWorld::FindGroundZFor3DCoord(p.x, p.y, p.z + 25.0f, &found);
-	return CVector(p.x, p.y, (found ? gz : p.z) + zBias);
+	const float gz = CWorld::FindGroundZFor3DCoord(p.x, p.y, p.z + 2.5f, &found);
+	const bool saneStreetZ = found && (gz <= p.z + 2.0f) && (gz >= p.z - 6.0f);
+	return CVector(p.x, p.y, (saneStreetZ ? gz : p.z) + zBias);
 }
 
 void ApplyArenaPickupToLocalPlayer(ArenaPickupKind kind, CPlayerPed *ped)
@@ -2422,6 +2623,108 @@ void ApplyArenaPickupToLocalPlayer(ArenaPickupKind kind, CPlayerPed *ped)
 		break;
 	}
 	ShowModeHudBanner(label, 1400u, SOUND_FRONTEND_MENU_SETTING_CHANGE);
+}
+
+int32 ModelIndexForArenaPickupKind(ArenaPickupKind kind)
+{
+	switch(kind){
+	case ArenaPickupKind::Health:        return MI_PICKUP_HEALTH;
+	case ArenaPickupKind::Armour:        return MI_PICKUP_BODYARMOUR;
+	case ArenaPickupKind::WeaponPistol:  return CPickups::ModelForWeapon(WEAPONTYPE_COLT45);
+	case ArenaPickupKind::WeaponUzi:     return CPickups::ModelForWeapon(WEAPONTYPE_UZI);
+	case ArenaPickupKind::WeaponShotgun: return CPickups::ModelForWeapon(WEAPONTYPE_SHOTGUN);
+	case ArenaPickupKind::WeaponAk47:    return CPickups::ModelForWeapon(WEAPONTYPE_AK47);
+	case ArenaPickupKind::WeaponM16:     return CPickups::ModelForWeapon(WEAPONTYPE_M16);
+	case ArenaPickupKind::WeaponSniper:  return CPickups::ModelForWeapon(WEAPONTYPE_SNIPERRIFLE);
+	case ArenaPickupKind::WeaponBat:     return CPickups::ModelForWeapon(WEAPONTYPE_BASEBALLBAT);
+	}
+	return MI_PICKUP_HEALTH;
+}
+
+// Maintains a single authentic spinning GTA III CObject pickup prop (bIsPickup = true)
+// for arena weapon/health/armour pickups and mode props (Briefcase, Hidden Package/SPANK, Gold Bullion).
+void EnsureCustomPickupProp(int32 &poolRef, Vec3 &lastPos, int32 &lastModel,
+                            bool wantActive, int32 modelId, const Vec3 &worldPos, float zLift = 0.85f)
+{
+	CObjectPool *oPool = CPools::GetObjectPool();
+	if(oPool == nil)
+		return;
+	CObject *existing = (poolRef >= 0) ? oPool->GetAt(poolRef) : nil;
+	if(!wantActive || modelId <= 0){
+		if(existing != nil){
+			ScopedReplicaGuard guard;
+			CWorld::Remove(existing);
+			delete existing;
+		}
+		poolRef = -1;
+		lastModel = -1;
+		return;
+	}
+	if(!CStreaming::HasModelLoaded(modelId)){
+		CStreaming::RequestModel(modelId, 0);
+		CStreaming::LoadAllRequestedModels(false);
+		if(!CStreaming::HasModelLoaded(modelId))
+			return;
+	}
+	CVector groundPos = SnapMarkerToStreet(worldPos, zLift);
+	if(existing == nil || lastModel != modelId){
+		if(existing != nil){
+			ScopedReplicaGuard guard;
+			CWorld::Remove(existing);
+			delete existing;
+		}
+		if(oPool->GetNoOfFreeSpaces() <= 6)
+			return;
+		ScopedReplicaGuard guard;
+		CObject *obj = new CObject(modelId, false);
+		if(obj == nil)
+			return;
+		obj->ObjectCreatedBy = MISSION_OBJECT;
+		obj->SetPosition(groundPos);
+		obj->SetOrientation(0.0f, 0.0f, -HALFPI);
+		obj->GetMatrix().UpdateRW();
+		obj->UpdateRwFrame();
+		obj->bAffectedByGravity = false;
+		obj->bExplosionProof = true;
+		obj->bUsesCollision = false;
+		obj->bIsPickup = true;
+		obj->bPickupObjWithMessage = false;
+		obj->bOutOfStock = false;
+		CWorld::Add(obj);
+		poolRef = CPools::GetObjectRef(obj);
+		lastModel = modelId;
+		lastPos = { groundPos.x, groundPos.y, groundPos.z };
+	}else{
+		const float dx = groundPos.x - lastPos.x;
+		const float dy = groundPos.y - lastPos.y;
+		const float dz = groundPos.z - lastPos.z;
+		if(dx * dx + dy * dy + dz * dz > 0.04f){
+			existing->SetPosition(groundPos);
+			existing->GetMatrix().UpdateRW();
+			existing->UpdateRwFrame();
+			existing->RemoveAndAdd();
+			lastPos = { groundPos.x, groundPos.y, groundPos.z };
+		}
+	}
+}
+
+uint32 QuantizedMarkerPosTag(const Vec3 &p)
+{
+	const uint32 qx = static_cast<uint32>(static_cast<int32>(std::lround(p.x * 0.5f)) & 0x3FF);
+	const uint32 qy = static_cast<uint32>(static_cast<int32>(std::lround(p.y * 0.5f)) & 0x3FF);
+	return (qx << 10) | qy;
+}
+
+void ShowPersistentModeHudTip(const char *msg, uint32_t nowMs, uint32_t minIntervalMs = 450u)
+{
+	if(msg == nullptr || msg[0] == '\0')
+		return;
+	if(gLastPersistentHudHintMs != 0u && nowMs - gLastPersistentHudHintMs < minIntervalMs)
+		return;
+	gLastPersistentHudHintMs = nowMs;
+	wchar wbuf[160]{};
+	AsciiToUnicode(msg, wbuf);
+	CHud::SetHelpMessage(wbuf, true);
 }
 
 bool IsLawEnforcementVehicleModel(int32 model);
@@ -2641,8 +2944,13 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 	if(vmi->m_vehicleType != VEHICLE_TYPE_CAR)
 		return nil;
 	if(!CStreaming::HasModelLoaded(modelId) || mi->GetRwObject() == nil){
+		const bool urgentModeVeh = !ambientReplica ||
+			modelId == MI_MAFIA || modelId == MI_POLICE || modelId == MI_BANSHEE;
 		CStreaming::RequestModel(modelId, 0);
-		return nil;
+		if(urgentModeVeh)
+			CStreaming::LoadAllRequestedModels(false);
+		if(!CStreaming::HasModelLoaded(modelId) || mi->GetRwObject() == nil)
+			return nil;
 	}
 	PrepareVehicleExtrasBeforeSpawn(modelId, extra0, extra1);
 	// V3 Self-Limiting Density Invariant:
@@ -2861,6 +3169,9 @@ SpawnWorldCallbacks MakeRe3SpawnCallbacks(Re3SpawnQueryState &st)
 
 void DetachLocalPlayerFromVehicle(CPlayerPed *player)
 {
+	if(gClient && gClient->LocalVehicleId() != kInvalidEntityId){
+		gClient->RequestLeaveVehicleSeat(gClient->LocalVehicleId());
+	}
 	if(player == nil)
 		return;
 	if(player->EnteringCar())
@@ -2905,6 +3216,10 @@ void DetachLocalPlayerFromVehicle(CPlayerPed *player)
 		player->m_pVehicleAnim = nil;
 	}
 	player->ClearObjective();
+	player->m_objective = OBJECTIVE_NONE;
+	player->m_prevObjective = OBJECTIVE_NONE;
+	player->m_carInObjective = nil;
+	player->m_pSeekTarget = nil;
 	player->SetPedState(PED_IDLE);
 	player->SetMoveState(PEDMOVE_STILL);
 	player->SetMoveAnim();
@@ -2952,26 +3267,289 @@ void TeleportLocalPlayerToSafeStreet(ArenaMapId arena,
 	}
 }
 
+// Snaps a vehicle spawn anchor strictly onto a ground-level asphalt PATH_CAR road lane
+// (never parks, sidewalks, or overhead El-Train / subway tracks!).
+Vec3 SnapVehicleToRoadLane(const Vec3 &hint)
+{
+	CVector pos(hint.x, hint.y, hint.z);
+	CStreaming::LoadScene(pos);
+	const int32 carNode = ThePaths.FindNodeClosestToCoors(pos, PATH_CAR, 65.0f, false, false);
+	if(carNode >= 0 && carNode < ThePaths.m_numPathNodes){
+		pos = ThePaths.m_pathNodes[carNode].GetPosition();
+	}
+	pos.z = FindSafeRoadGroundZ(pos.x, pos.y, pos.z);
+	return { pos.x, pos.y, pos.z };
+}
+
+// Resolves all 8 arena weapon/health/armour pickups onto verified outdoor open-sky street positions
+// (NEVER inside hollow buildings!) and guarantees >= 18 m separation from ALL objective markers
+// (Stash drop/briefcases, CTF bases/flags, Rat Race beacon, all 5 Domination zones) & >= 14 m from each other!
+void ResolveOpenSkySeparatedPickups(ArenaMapId arena, const ObjectiveStateSnapshot *os)
+{
+	std::vector<Vec3> avoidZones;
+	if(os != nullptr){
+		switch(os->mode){
+		case GameModeId::FenTy4_StashTheCash:
+			avoidZones.push_back(os->stashZonePos);
+			for(const Vec3 &cp : os->cashPositions) avoidZones.push_back(cp);
+			break;
+		case GameModeId::FenTy5_CaptureTheFlag:
+			avoidZones.push_back(os->basePos[0]);
+			avoidZones.push_back(os->basePos[1]);
+			avoidZones.push_back(os->flagPos[0]);
+			avoidZones.push_back(os->flagPos[1]);
+			break;
+		case GameModeId::FenTy6_RatRace:
+			avoidZones.push_back(os->ratPos);
+			break;
+		case GameModeId::FenTy7_Domination:
+			for(const Vec3 &zp : os->domZonePos) avoidZones.push_back(zp);
+			break;
+		default:
+			break;
+		}
+	}
+
+	constexpr float kMinObjectiveSepSq = 18.0f * 18.0f;
+	constexpr float kMinPickupSepSq = 14.0f * 14.0f;
+	std::vector<Vec3> placed;
+	placed.reserve(8);
+
+	Re3SpawnQueryState st{};
+	const SpawnWorldCallbacks cb = MakeRe3SpawnCallbacks(st);
+	const ArenaBounds bounds = GetArenaBounds(arena);
+
+	auto isWellSeparated = [&](const Vec3 &p) -> bool {
+		for(const Vec3 &az : avoidZones){
+			const float dx = p.x - az.x;
+			const float dy = p.y - az.y;
+			if(dx * dx + dy * dy < kMinObjectiveSepSq)
+				return false;
+		}
+		for(const Vec3 &pp : placed){
+			const float dx = p.x - pp.x;
+			const float dy = p.y - pp.y;
+			if(dx * dx + dy * dy < kMinPickupSepSq)
+				return false;
+		}
+		return true;
+	};
+
+	const auto rawSlots = gPickups.Slots();
+	for(const auto &slot : rawSlots){
+		Vec3 chosen = slot.position;
+		bool foundIdeal = false;
+		// Try the curated hint first, then spiral out across outdoor street points until open-sky & clear of all objectives!
+		static constexpr float kSpiralR[] = { 0.0f, 24.0f, 40.0f, 58.0f, 82.0f };
+		for(float rad : kSpiralR){
+			const int steps = (rad <= 0.1f) ? 1 : 8;
+			for(int k = 0; k < steps; ++k){
+				const float ang = (static_cast<float>(k) / static_cast<float>(steps)) * kTwoPi +
+					static_cast<float>(slot.pickupId) * 0.785398f;
+				Vec3 hint{
+					slot.position.x + std::cos(ang) * rad,
+					slot.position.y + std::sin(ang) * rad,
+					slot.position.z
+				};
+				if(!bounds.openWorld && !bounds.ContainsXY(hint.x, hint.y, 14.0f))
+					continue;
+				const SpawnResolution res = ResolveSafeStreetSpawn(arena, slot.pickupId, &hint, 1.0f, cb);
+				if(!res.valid || !res.openSky)
+					continue;
+				const Vec3 cand{ res.pedCenterPos.x, res.pedCenterPos.y, res.groundZ };
+				if(isWellSeparated(cand)){
+					chosen = cand;
+					foundIdeal = true;
+					break;
+				}
+			}
+			if(foundIdeal)
+				break;
+		}
+		if(!foundIdeal){
+			const SpawnResolution res = ResolveSafeStreetSpawn(arena, slot.pickupId, &slot.position, 1.0f, cb);
+			if(res.valid)
+				chosen = { res.pedCenterPos.x, res.pedCenterPos.y, res.groundZ };
+		}
+		gPickups.SetSlotPosition(slot.pickupId, chosen);
+		placed.push_back(chosen);
+	}
+}
+
+void EraseHostedRecordByTempId(uint32_t tempId, bool releaseOnServer);
+
+void CleanupPreviousRoundCrewVehicle()
+{
+	if(gLastSpawnedCrewVehRef < 0)
+		return;
+	CVehiclePool *vPool = CPools::GetVehiclePool();
+	if(vPool != nil){
+		if(CVehicle *oldVeh = vPool->GetAt(gLastSpawnedCrewVehRef)){
+			if(auto htIt = gHostedVehRefToTempId.find(gLastSpawnedCrewVehRef); htIt != gHostedVehRefToTempId.end()){
+				EraseHostedRecordByTempId(htIt->second, true);
+			}
+			if(oldVeh->pDriver == nil && oldVeh->m_nNumPassengers == 0){
+				CCarCtrl::RemoveFromInterestingVehicleList(oldVeh);
+				CWorld::Remove(oldVeh);
+				delete oldVeh;
+			}
+		}
+	}
+	gLastSpawnedCrewVehRef = -1;
+}
+
 void SpawnLocalPlayerForMode(GameModeId mode, ArenaMapId arena, uint8_t localPid, uint8_t localTeamId)
 {
 	CPlayerPed *localPed = FindPlayerPed();
 	if(localPed == nil)
 		return;
 
+	gPendingCrewPassengerModel = 0;
+	gPendingCrewPassengerSeat = 7;
+	gPendingCrewPassengerUntilMs = 0;
+	gRaceWreckRespawnAtMs = 0;
+
+	const bool inStagingWait = gClient &&
+		(gClient->CurrentMatchState().phase == MatchPhase::WaitingForTeams);
+
 	if(mode == GameModeId::GtaRace && gClient){
 		const auto &os = gClient->CurrentObjectiveState();
 		Vec3 gridPos{};
 		float gridHeading = 0.0f;
 		ComputeRaceGridStart(os, localPid, gridPos, gridHeading);
-		TeleportLocalPlayerToSafeStreet(arena, localPid, &gridPos, &gridHeading);
+		// Snap the race grid directly to asphalt PATH_CAR road lanes (never parks or sidewalks).
+		const Vec3 cp0Road = SnapVehicleToRoadLane(os.checkpoints[0]);
+		const float fwdX = -std::sin(gridHeading);
+		const float fwdY = std::cos(gridHeading);
+		const float rightX = fwdY;
+		const float rightY = -fwdX;
+		const int row = static_cast<int>(localPid / 2u);
+		const float lane = (localPid % 2u == 0u) ? -2.1f : 2.1f;
+		const float backDist = 10.0f + static_cast<float>(row) * 7.2f;
+		Vec3 roadSlot{
+			cp0Road.x - fwdX * backDist + rightX * lane,
+			cp0Road.y - fwdY * backDist + rightY * lane,
+			cp0Road.z
+		};
+		const Vec3 snappedRoad = SnapVehicleToRoadLane(roadSlot);
+		// Keep lateral lane separation if multiple racers snapped onto the same road node.
+		roadSlot = { snappedRoad.x + rightX * (lane * 0.65f), snappedRoad.y + rightY * (lane * 0.65f), snappedRoad.z };
+
+		DetachLocalPlayerFromVehicle(localPed);
+		CleanupPreviousRoundCrewVehicle();
+		const CVector dest(roadSlot.x, roadSlot.y, roadSlot.z + 0.5f);
+		CStreaming::LoadScene(dest);
+		localPed->Teleport(dest);
+		localPed->SetHeading(gridHeading);
 		GrantModeStarterLoadout(mode, localTeamId, localPed, false);
-		const CVector lp = localPed->GetPosition();
-		const Vec3 carPos{ lp.x, lp.y, lp.z };
-		SpawnModeStarterVehicleNearby(localPed, MI_BANSHEE, true, &carPos, &gridHeading);
+		if(!inStagingWait){
+			// 2-wide GTA Race grid lanes are spaced ~4.2 m laterally; keep 3.6 m clearance so staggered cars never stack.
+			if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, MI_BANSHEE, true, &roadSlot, &gridHeading, 3.6f))
+				gLastSpawnedCrewVehRef = CPools::GetVehicleRef(car);
+		}
+		return;
+	}
+
+	if(mode == GameModeId::CopsAndCrooks && gClient){
+		const auto &os = gClient->CurrentObjectiveState();
+		const auto baseSeeds = GetArenaTeamBaseSeeds(arena, localTeamId);
+		const bool isCopTeam = ((localTeamId % 2u) == 1u);
+		const Vec3 scenarioSpawn = isCopTeam ? os.copsSpawnPos : os.crooksSpawnPos;
+		const bool hasScenarioSpawn = (scenarioSpawn.x != 0.0f || scenarioSpawn.y != 0.0f);
+		// Crooks start at Point A facing toward the midpoint/getaway; Cops start at the midpoint facing toward Point A!
+		const Vec3 aimTarget = isCopTeam ? os.crooksSpawnPos : os.getawayPos;
+		uint8_t crewCarIdx = 0u;
+		uint8_t assignedSeat = 0u;
+		bool foundAssign = false;
+		for(const auto &ca : os.crewAssignments){
+			if(ca.playerId == localPid){
+				crewCarIdx = ca.crewCarIndex;
+				assignedSeat = ca.seatIndex;
+				foundAssign = true;
+				break;
+			}
+		}
+		if(!foundAssign){
+			// Safe fallback if crewAssignments hasn't arrived yet: Boss & Captain ride passenger when team has 2+ players.
+			const auto &ms = gClient->CurrentMatchState();
+			const uint8_t myTeamCount = isCopTeam ? ms.team1Count : ms.team0Count;
+			if(myTeamCount >= 2u && (localPid == os.bossPlayerId || localPid == os.captainPlayerId))
+				assignedSeat = 1u;
+		}
+		const Vec3 teamRoad = SnapVehicleToRoadLane(hasScenarioSpawn ? scenarioSpawn : baseSeeds[0]);
+		float spawnHeading = 0.0f;
+		const float aimDx = aimTarget.x - teamRoad.x;
+		const float aimDy = aimTarget.y - teamRoad.y;
+		if(aimDx * aimDx + aimDy * aimDy > 4.0f)
+			spawnHeading = std::atan2(-aimDx, aimDy);
+		Vec3 crewPos = teamRoad;
+		if(crewCarIdx > 0u){
+			// Space overflow crew cars (>4 teammates per team) cleanly >= 20 m behind Car #0 along the road.
+			const float fwdX = -std::sin(spawnHeading);
+			const float fwdY = std::cos(spawnHeading);
+			const float distM = static_cast<float>(crewCarIdx) * 22.0f;
+			const Vec3 rawOverflow{ teamRoad.x - fwdX * distM, teamRoad.y - fwdY * distM, teamRoad.z };
+			const Vec3 snappedOverflow = SnapVehicleToRoadLane(rawOverflow);
+			const float sepSq = (snappedOverflow.x - teamRoad.x) * (snappedOverflow.x - teamRoad.x) +
+			                    (snappedOverflow.y - teamRoad.y) * (snappedOverflow.y - teamRoad.y);
+			crewPos = (sepSq >= 12.0f * 12.0f) ? snappedOverflow : rawOverflow;
+		}
+
+		if(inStagingWait){
+			TeleportLocalPlayerToSafeStreet(arena, localPid, &crewPos, &spawnHeading);
+			GrantModeStarterLoadout(mode, localTeamId, localPed, false);
+			return;
+		}
+
+		const int32 crewModel = isCopTeam ? MI_POLICE : MI_MAFIA;
+		const uint16_t curRound = std::max<uint16_t>(1u, os.roundNumber);
+		DetachLocalPlayerFromVehicle(localPed);
+		CleanupPreviousRoundCrewVehicle();
+		if(assignedSeat == 0u){
+			// Designated Crew Driver spawns the shared 4-door crew vehicle ONCE per round with >= 8.5 m clearance!
+			const CVector dest(crewPos.x, crewPos.y, crewPos.z + 0.5f);
+			CStreaming::LoadScene(dest);
+			localPed->Teleport(dest);
+			localPed->SetHeading(spawnHeading);
+			GrantModeStarterLoadout(mode, localTeamId, localPed, false);
+			if(gCrewCarSpawnedForRound != curRound){
+				if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, crewModel, true, &crewPos, &spawnHeading, 8.5f)){
+					gLastSpawnedCrewVehRef = CPools::GetVehicleRef(car);
+					gCrewCarSpawnedForRound = curRound;
+					if(crewModel == MI_POLICE)
+						car->m_bSirenOrAlarm = true;
+				}
+			}
+		}else{
+			// Crew Passenger (THE BOSS in Seat 1 of Crooks Car #0 / POLICE CAPTAIN in Seat 1 of Cops Car #0)
+			// spawns beside their assigned crew car and automatically seats inside during Countdown!
+			const Vec3 sidePos{ crewPos.x + 2.4f, crewPos.y, crewPos.z };
+			TeleportLocalPlayerToSafeStreet(arena, localPid, &sidePos, nullptr);
+			GrantModeStarterLoadout(mode, localTeamId, localPed, false);
+			gPendingCrewPassengerModel = crewModel;
+			gPendingCrewPassengerSeat = std::clamp<uint8_t>(assignedSeat, 1u, 3u);
+			gPendingCrewPassengerUntilMs = SessionClockMs() + 10000u;
+			gLastCrewSeatReqMs = 0u;
+		}
+		return;
+	}
+
+	if(mode == GameModeId::WaveSurvival){
+		std::vector<Vec3> aliveTeammates;
+		for(const auto &kv : gRemoteProxies){
+			if((kv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0)
+				aliveTeammates.push_back(kv.second.lastSampled.rootPos);
+		}
+		const Vec3 squadSeed = SelectWaveSurvivalSquadSpawn(
+			arena, localPid, aliveTeammates, SessionClockMs() ^ (static_cast<uint32_t>(localPid) * 997u));
+		TeleportLocalPlayerToSafeStreet(arena, localPid, &squadSeed, nullptr);
+		GrantModeStarterLoadout(mode, localTeamId, localPed, false);
 		return;
 	}
 
 	if(IsPvpCombatMode(mode) && IsTeamGameMode(mode)){
+		// TDM starts teams together at opposite bases on the very first match/round spawn;
+		// CTF & Domination start teams at their opposite perimeter bases.
 		Vec3 teamHint{};
 		if(mode == GameModeId::FenTy5_CaptureTheFlag && gClient){
 			teamHint = gClient->CurrentObjectiveState().basePos[localTeamId % 2u];
@@ -2980,19 +3558,22 @@ void SpawnLocalPlayerForMode(GameModeId mode, ArenaMapId arena, uint8_t localPid
 			teamHint = baseSeeds[localPid % baseSeeds.size()];
 		}
 		TeleportLocalPlayerToSafeStreet(arena, localPid, &teamHint, nullptr);
-		GrantModeStarterLoadout(mode, localTeamId, localPed, true);
+		GrantModeStarterLoadout(mode, localTeamId, localPed, !inStagingWait);
 		return;
 	}
 
 	if(IsPvpCombatMode(mode)){
+		// Deathmatch, Stash the Cash, and Rat Race: heavily randomized open-street spawn >= 35 m from others!
 		std::vector<Vec3> oppPos;
 		for(const auto &kv : gRemoteProxies){
 			if((kv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0)
 				oppPos.push_back(kv.second.lastSampled.rootPos);
 		}
-		const Vec3 bestSeed = SelectBestFreeForAllSpawnSeed(arena, localPid, oppPos);
+		const uint32_t entropy = SessionClockMs() ^ (static_cast<uint32_t>(localPid) * 7919u) ^
+			static_cast<uint32_t>(gClient ? gClient->CurrentMatchState().roundNumber * 3571u : 0u);
+		const Vec3 bestSeed = SelectBestFreeForAllSpawnSeed(arena, localPid, oppPos, entropy, 35.0f);
 		TeleportLocalPlayerToSafeStreet(arena, localPid, &bestSeed, nullptr);
-		GrantModeStarterLoadout(mode, localTeamId, localPed, true);
+		GrantModeStarterLoadout(mode, localTeamId, localPed, !inStagingWait);
 		return;
 	}
 
@@ -3018,14 +3599,19 @@ bool PullDrivenVehicleBackInsideArena(CPlayerPed *player,
 	if(std::isfinite(inwardHint.x) && std::isfinite(inwardHint.y) && std::isfinite(inwardHint.z)){
 		Vec3 clamped = inwardHint;
 		if(!bounds.openWorld){
-			const float dx = clamped.x - bounds.centerX;
-			const float dy = clamped.y - bounds.centerY;
-			const float dist = std::sqrt(dx * dx + dy * dy);
-			const float safeR = std::max(10.0f, bounds.radiusMeters * 0.85f);
-			if(dist > safeR && dist > 1e-4f){
-				const float s = safeR / dist;
-				clamped.x = bounds.centerX + dx * s;
-				clamped.y = bounds.centerY + dy * s;
+			if(bounds.useBox){
+				clamped.x = std::clamp(clamped.x, bounds.minX + 24.0f, bounds.maxX - 24.0f);
+				clamped.y = std::clamp(clamped.y, bounds.minY + 24.0f, bounds.maxY - 24.0f);
+			}else{
+				const float dx = clamped.x - bounds.centerX;
+				const float dy = clamped.y - bounds.centerY;
+				const float dist = std::sqrt(dx * dx + dy * dy);
+				const float safeR = std::max(10.0f, bounds.radiusMeters * 0.85f);
+				if(dist > safeR && dist > 1e-4f){
+					const float s = safeR / dist;
+					clamped.x = bounds.centerX + dx * s;
+					clamped.y = bounds.centerY + dy * s;
+				}
 			}
 		}
 		candidateSeeds.push_back(clamped);
@@ -3035,8 +3621,6 @@ bool PullDrivenVehicleBackInsideArena(CPlayerPed *player,
 
 	Re3SpawnQueryState st{};
 	st.ignoreEntity = veh;
-	const float maxRoadR = std::max(8.0f, bounds.radiusMeters - 6.0f);
-	const float maxRoadRSq = maxRoadR * maxRoadR;
 	const float baseOffset = std::max(0.75f, veh->GetDistanceFromCentreOfMassToBaseOfModel());
 	static constexpr float kRoadOffsets[5][2] = {
 		{ 0.0f, 0.0f }, { 4.0f, 0.0f }, { -4.0f, 0.0f }, { 0.0f, 4.0f }, { 0.0f, -4.0f }
@@ -3047,23 +3631,15 @@ bool PullDrivenVehicleBackInsideArena(CPlayerPed *player,
 		Vec3 carNode{};
 		if(!Re3FindClosestCarNode(seed, 115.0f, carNode, &st))
 			continue;
-		if(!bounds.openWorld){
-			const float ndx = carNode.x - bounds.centerX;
-			const float ndy = carNode.y - bounds.centerY;
-			if(ndx * ndx + ndy * ndy > maxRoadRSq)
-				continue;
-		}
+		if(!bounds.openWorld && !bounds.ContainsXY(carNode.x, carNode.y, 6.0f))
+			continue;
 		Re3EnsureSceneLoaded(carNode, &st);
 
 		for(const auto &off : kRoadOffsets){
 			const float rx = carNode.x + off[0];
 			const float ry = carNode.y + off[1];
-			if(!bounds.openWorld){
-				const float rdx = rx - bounds.centerX;
-				const float rdy = ry - bounds.centerY;
-				if(rdx * rdx + rdy * rdy > maxRoadRSq)
-					continue;
-			}
+			if(!bounds.openWorld && !bounds.ContainsXY(rx, ry, 6.0f))
+				continue;
 			float groundZ = carNode.z;
 			float normalZ = 1.0f;
 			if(!Re3ProbeGround(rx, ry, carNode.z, groundZ, normalZ, &st) || normalZ < 0.70f)
@@ -4016,20 +4592,16 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 				const ArenaBounds bounds = GetArenaBounds(gHostCoordinator->Manifest().arena);
 				if(!bounds.openWorld){
 					const CVector vp = v->GetPosition();
-					const float dx = vp.x - bounds.centerX;
-					const float dy = vp.y - bounds.centerY;
-					const float dist = std::hypot(dx, dy);
-					if(dist >= bounds.radiusMeters * 0.84f){
+					const float edgeDist = bounds.SignedDistanceToEdgeXY(vp.x, vp.y);
+					if(edgeDist <= 38.0f){
 						v->AutoPilot.m_vecDestinationCoors = CVector(bounds.centerX, bounds.centerY, bounds.streetZ);
 						v->AutoPilot.m_nCarMission = MISSION_GOTOCOORDS;
 						v->AutoPilot.m_nCruiseSpeed = std::max<uint8>(12, v->AutoPilot.m_nCruiseSpeed);
-						const CVector fwd = v->GetForward();
-						const float outwardDot = (dist > 1e-4f) ? ((dx * fwd.x + dy * fwd.y) / dist) : 0.0f;
-						if(dist >= bounds.radiusMeters * 0.96f && outwardDot > 0.0f){
+						if(edgeDist <= 8.0f){
 							v->m_vecMoveSpeed *= 0.78f;
 							v->AutoPilot.m_nCruiseSpeed = 0;
 						}
-					}else if(dist <= bounds.radiusMeters * 0.62f &&
+					}else if(edgeDist >= 95.0f &&
 					         v->AutoPilot.m_nCarMission == MISSION_GOTOCOORDS){
 						v->AutoPilot.m_nCarMission = MISSION_CRUISE;
 						if(v->AutoPilot.m_nCruiseSpeed < 10)
@@ -4884,10 +5456,11 @@ bool FindRemoteVehicleReplicaNetId(const CVehicle *veh, uint16_t *outNetId = nul
 	return true;
 }
 
-bool FindRemotePedReplicaInfo(const CPed *ped, uint16_t *outNetId = nullptr, bool *outIsRemotePlayer = nullptr)
+bool FindRemotePedReplicaInfo(const CPed *ped, uint16_t *outNetId = nullptr, bool *outIsRemotePlayer = nullptr, uint8_t *outRemotePlayerId = nullptr)
 {
 	if(outNetId != nullptr) *outNetId = kInvalidEntityId;
 	if(outIsRemotePlayer != nullptr) *outIsRemotePlayer = false;
+	if(outRemotePlayerId != nullptr) *outRemotePlayerId = kInvalidPlayerId;
 	if(ped == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 	const int32 ref = CPools::GetPedRef(const_cast<CPed *>(ped));
@@ -4896,6 +5469,7 @@ bool FindRemotePedReplicaInfo(const CPed *ped, uint16_t *outNetId = nullptr, boo
 	for(const auto &kv : gRemoteProxies){
 		if(kv.second.pedPoolRef == ref){
 			if(outIsRemotePlayer != nullptr) *outIsRemotePlayer = true;
+			if(outRemotePlayerId != nullptr) *outRemotePlayerId = kv.first;
 			return true;
 		}
 	}
@@ -5036,10 +5610,52 @@ bool OnDistributedShouldBlockPedDamage(CPed *ped, CEntity *attacker, int32_t wea
 	}
 	uint16_t netId = kInvalidEntityId;
 	bool isRemotePlayer = false;
-	if(!FindRemotePedReplicaInfo(ped, &netId, &isRemotePlayer))
+	uint8_t remotePid = kInvalidPlayerId;
+	if(!FindRemotePedReplicaInfo(ped, &netId, &isRemotePlayer, &remotePid))
 		return false;
-	if(isRemotePlayer)
-		return true; // Remote player health is victim-authoritative (+ DamageClaim/WeaponFireEvent).
+	if(isRemotePlayer){
+		// Forward direct GTA III hits on remote players (fists, baseball bat, shotgun pellets,
+		// 3rd-person gunfire, car rams) as authoritative server-validated DamageClaims so Cops & Crooks
+		// and all PvP modes register every melee & gun hit reliably!
+		if(remotePid != kInvalidPlayerId && IsLocalPlayerOrVehicleEntity(attacker) && damage > 0.0f){
+			const auto &manifest = gClient->ServerManifest();
+			if(IsPvpDamageAllowed(manifest.mode, manifest.friendlyFire)){
+				const uint32_t nowMs = SessionClockMs();
+				uint32_t &lastClaimMs = gLastDirectPvpClaimMs[remotePid];
+				if(nowMs - lastClaimMs >= 65u){
+					lastClaimMs = nowMs;
+					auto rIt = gRemoteProxies.find(remotePid);
+					const Vec3 tgtCenter = (rIt != gRemoteProxies.end())
+						? Vec3{ rIt->second.lastSampled.rootPos.x, rIt->second.lastSampled.rootPos.y, rIt->second.lastSampled.rootPos.z + 0.14f }
+						: Vec3{ ped->GetPosition().x, ped->GetPosition().y, ped->GetPosition().z + 0.14f };
+					const CVector ap = attacker->GetPosition();
+					const Vec3 srcPos{ ap.x, ap.y, ap.z + (attacker->IsVehicle() ? 0.50f : 0.55f) };
+					const Vec3 delta{ tgtCenter.x - srcPos.x, tgtCenter.y - srcPos.y, tgtCenter.z - srcPos.z };
+					const float dist = std::max(0.05f, std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z));
+					const Vec3 rayDir{ delta.x / dist, delta.y / dist, delta.z / dist };
+					const uint8_t wepOut = attacker->IsVehicle()
+						? 1u
+						: static_cast<uint8_t>(std::clamp<int32_t>(weaponType, 0, 255));
+					const uint32_t estSrvMs = gClient->EstimatedServerTimeMs(nowMs);
+					const uint32_t rewindMs = (estSrvMs > AmbientPedSnapshotBuffer::kDefaultInterpDelayMs)
+						? (estSrvMs - AmbientPedSnapshotBuffer::kDefaultInterpDelayMs)
+						: estSrvMs;
+					DamageClaim claim{};
+					claim.targetPlayerId = remotePid;
+					claim.clientShotServerTimeMs = rewindMs;
+					claim.rayOrigin = srcPos;
+					claim.rayDir = rayDir;
+					claim.maxRangeMeters = std::min(120.0f, dist + 2.5f);
+					claim.weaponType = wepOut;
+					claim.baseDamage = attacker->IsVehicle()
+						? static_cast<uint8_t>(std::clamp(damage, 12.0f, 75.0f))
+						: PvpWeaponBaseDamage(wepOut, false);
+					gClient->SendDamageClaim(claim);
+				}
+			}
+		}
+		return true; // Remote player health is server/victim-authoritative (+ DamageClaim).
+	}
 
 	if(netId != kInvalidEntityId && IsLocalPlayerOrVehicleEntity(attacker) && damage > 0.0f){
 		const uint32_t nowMs = SessionClockMs();
@@ -8371,13 +8987,107 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 		}
 	}
 
-	// Unified match lifecycle banners, countdown audio, grid/head-start freeze & round reset.
+	// Handle player team-change confirmation from server (TeamSelectRequest / Auto-Balance).
+	uint8_t newLocalTeam = 0u;
+	if(gClient->PopLocalTeamChanged(newLocalTeam)){
+		const char *teamLabel = (m.mode == GameModeId::CopsAndCrooks)
+			? ((newLocalTeam % 2u) == 0u ? "CROOKS" : "COPS")
+			: ((newLocalTeam % 2u) == 0u ? "RED TEAM" : "BLUE TEAM");
+		char tmsg[64];
+		std::snprintf(tmsg, sizeof(tmsg), "JOINED %s", teamLabel);
+		ShowModeHudBanner(tmsg, 2200u, SOUND_CLOCK_TICK);
+		if(gInitialArenaSpawnDone && localPed != nil){
+			SpawnLocalPlayerForMode(m.mode, m.arena, gClient->LocalPlayerId(), newLocalTeam);
+		}
+	}
+
+	// Auto-seat Cops 'n' Crooks crew passengers (including The Boss in Seat 1!) into their team's crew car.
+	if(gPendingCrewPassengerUntilMs != 0u && localPed != nil){
+		if(IsLocalPlayerPassenger() || localPed->bInVehicle || nowMs >= gPendingCrewPassengerUntilMs){
+			gPendingCrewPassengerUntilMs = 0u;
+			gPendingCrewPassengerModel = 0;
+			gPendingCrewPassengerSeat = 7;
+		}else if(nowMs - gLastCrewSeatReqMs >= 250u){
+			gLastCrewSeatReqMs = nowMs;
+			const CVector lp = localPed->GetPosition();
+			CVehiclePool *vPool = CPools::GetVehiclePool();
+			uint16_t bestVehId = kInvalidEntityId;
+			float bestDistSq = 45.0f * 45.0f;
+			for(const auto &wkv : gWorldEntities){
+				if(wkv.second.kind != NetEntityKind::Vehicle || wkv.second.poolRef < 0 || vPool == nil)
+					continue;
+				CVehicle *v = vPool->GetAt(wkv.second.poolRef);
+				if(v == nil || v->GetModelIndex() != gPendingCrewPassengerModel || v->GetStatus() == STATUS_WRECKED)
+					continue;
+				if(const ManagedNetEntity *me = gClient->FindEntity(wkv.first)){
+					const uint8_t occ = me->seatOccupants[gPendingCrewPassengerSeat];
+					if(occ != kInvalidPlayerId && occ != gClient->LocalPlayerId())
+						continue;
+				}
+				const CVector vp = v->GetPosition();
+				const float d2 = (vp.x - lp.x) * (vp.x - lp.x) + (vp.y - lp.y) * (vp.y - lp.y);
+				if(d2 < bestDistSq){
+					bestDistSq = d2;
+					bestVehId = wkv.first;
+				}
+			}
+			if(bestVehId != kInvalidEntityId){
+				gClient->RequestVehicleSeat(bestVehId, gPendingCrewPassengerSeat, 4u);
+			}
+		}
+	}
+
+	// Unified match lifecycle banners, staging wait notices, countdown audio, grid/head-start freeze & round reset.
 	if(IsPvpCombatMode(m.mode)){
 		const MatchLifecycleState &ms = gClient->CurrentMatchState();
-		if(ms.phase == MatchPhase::Countdown){
-			if(ms.roundNumber != gLastNotifiedMatchRound){
-				gLastNotifiedMatchRound = ms.roundNumber;
-				if(localPed != nil){
+		if(ms.phase == MatchPhase::WaitingForTeams){
+			if(gLastNotifiedMatchPhase != MatchPhase::WaitingForTeams ||
+			   ms.waitReason != gLastNotifiedWaitReason ||
+			   ms.connectedPlayers != gLastNotifiedWaitCount){
+				gLastNotifiedWaitReason = ms.waitReason;
+				gLastNotifiedWaitCount = ms.connectedPlayers;
+				char wmsg[96];
+				if(ms.waitReason == MatchWaitReason::NeedCrewMembers){
+					std::snprintf(wmsg, sizeof(wmsg), "STAGING: NEED 2+ CROOKS & 2+ COPS (CRK %u / COP %u)",
+					              unsigned(ms.team0Count), unsigned(ms.team1Count));
+				}else if(ms.waitReason == MatchWaitReason::TeamsUnbalanced){
+					if(m.mode == GameModeId::CopsAndCrooks)
+						std::snprintf(wmsg, sizeof(wmsg), "TEAMS UNBALANCED (CRK %u vs COP %u) - SWITCH TEAM",
+						              unsigned(ms.team0Count), unsigned(ms.team1Count));
+					else
+						std::snprintf(wmsg, sizeof(wmsg), "TEAMS UNBALANCED (RED %u vs BLU %u) - SWITCH TEAM",
+						              unsigned(ms.team0Count), unsigned(ms.team1Count));
+				}else{
+					std::snprintf(wmsg, sizeof(wmsg), "WAITING FOR PLAYERS (%u/%u) TO START MATCH",
+					              unsigned(ms.connectedPlayers), unsigned(ms.minPlayersRequired));
+				}
+				ShowModeHudBanner(wmsg, 3500u, SOUND_CLOCK_TICK);
+			}
+		}else if(ms.phase == MatchPhase::Countdown){
+			if(gLastNotifiedMatchPhase != MatchPhase::Countdown || ms.roundNumber != gLastNotifiedMatchRound){
+				gPendingCountdownRoundSpawn = true;
+				gLastMatchCountdownSec = 0xFFFFu;
+			}
+			if(gPendingCountdownRoundSpawn && localPed != nil){
+				const auto &os = gClient->CurrentObjectiveState();
+				bool objReady = !IsObjectiveGameMode(m.mode);
+				if(!objReady && gClient->HasReceivedObjectiveState() &&
+				   !os.roundEnded && os.roundNumber == ms.roundNumber){
+					objReady = (m.mode != GameModeId::CopsAndCrooks) || !os.crewAssignments.empty();
+				}
+				if(objReady){
+					gPendingCountdownRoundSpawn = false;
+					gLastNotifiedMatchRound = ms.roundNumber;
+					if(IsObjectiveGameMode(m.mode)){
+						gLastNotifiedObjectiveRound = os.roundNumber;
+						gLastNotifiedObjectiveEnded = false;
+					}
+					// Always clear the once-per-round crew car guard when a fresh round's Countdown spawns players,
+					// so Round 2+, Bonus Tiebreakers, and 1-round Series Restarts ALWAYS spawn fresh crew cars!
+					gCrewCarSpawnedForRound = 0u;
+					gModeRoleIntroShown = false;
+					gPrevCaptainAlive = true;
+					gPrevBossIntelStale = false;
 					localPed->m_fHealth = 100.0f;
 					SpawnLocalPlayerForMode(m.mode, m.arena, gClient->LocalPlayerId(), gClient->LocalTeamId());
 				}
@@ -8407,6 +9117,10 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 				ShowModeHudBanner(msg, 1100u, SOUND_CLOCK_TICK);
 			}
 		}else if(ms.phase == MatchPhase::Active && gLastNotifiedMatchPhase == MatchPhase::Countdown){
+			if(localPed != nil && localPed->bInVehicle && localPed->m_pMyVehicle != nil){
+				localPed->m_pMyVehicle->m_fBrakePedal = 0.0f;
+				localPed->m_pMyVehicle->SetStatus(STATUS_PLAYER);
+			}
 			ShowModeHudBanner(m.mode == GameModeId::GtaRace ? "GO! GO! GO!" : "FIGHT!", 1800u, SOUND_PART_MISSION_COMPLETE);
 		}else if(!IsObjectiveGameMode(m.mode) && ms.phase == MatchPhase::PostMatch && gLastNotifiedMatchPhase != MatchPhase::PostMatch){
 			char msg[96];
@@ -8431,37 +9145,47 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 		const uint8_t localPid = gClient->LocalPlayerId();
 		const uint8_t localTeam = gClient->LocalTeamId();
 
-		// One-time role intro banner so every player immediately knows their mode objective.
-		if(!gModeRoleIntroShown && gInitialArenaSpawnDone){
+		// One-time role intro banner per round so every player immediately knows their rotated role.
+		if(!gModeRoleIntroShown && gInitialArenaSpawnDone &&
+		   gClient->CurrentMatchState().phase != MatchPhase::WaitingForTeams){
 			gModeRoleIntroShown = true;
 			if(os.mode == GameModeId::CopsAndCrooks){
+				const char *prefix = os.isBonusTiebreakerRound ? "BONUS TIEBREAKER! " : "";
+				char roleBuf[112];
 				if((localTeam % 2u) == 0u){
-					ShowModeHudBanner(localPid == os.bossPlayerId
-						? "YOU ARE THE BOSS - REACH THE GREEN GETAWAY!"
-						: "CROOKS: ESCORT THE BOSS TO THE GETAWAY!", 4000u, SOUND_PART_MISSION_COMPLETE);
+					if(localPid == os.bossPlayerId)
+						std::snprintf(roleBuf, sizeof(roleBuf), "%sYOU ARE THE BOSS - REACH GREEN GETAWAY!", prefix);
+					else
+						std::snprintf(roleBuf, sizeof(roleBuf), "%sCROOKS - DRIVE & ESCORT THE BOSS!", prefix);
 				}else{
-					ShowModeHudBanner("COPS: TRACK & ELIMINATE THE BOSS ON RADAR!", 4000u, SOUND_PART_MISSION_COMPLETE);
+					if(localPid == os.captainPlayerId)
+						std::snprintf(roleBuf, sizeof(roleBuf), "%sYOU ARE POLICE CAPTAIN - STAY ALIVE TO TRACK BOSS!", prefix);
+					else
+						std::snprintf(roleBuf, sizeof(roleBuf), "%sCOPS - PROTECT CAPTAIN & ELIMINATE THE BOSS!", prefix);
 				}
+				ShowModeHudBanner(roleBuf, 4200u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy5_CaptureTheFlag){
 				ShowModeHudBanner((localTeam % 2u) == 0u
 					? "RED TEAM: STEAL THE BLUE FLAG & RETURN HOME!"
 					: "BLUE TEAM: STEAL THE RED FLAG & RETURN HOME!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy7_Domination){
-				ShowModeHudBanner("DOMINATION: CAPTURE & HOLD ZONES A, B, AND C!", 3500u, SOUND_PART_MISSION_COMPLETE);
+				ShowModeHudBanner("DOMINATION: CAPTURE ZONES A-E! HOLD ALL 5 FOR 30s TO WIN!", 3800u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy4_StashTheCash){
 				ShowModeHudBanner("STASH THE CASH: GRAB BRIEFCASES & BANK AT YELLOW STASH!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy6_RatRace){
-				ShowModeHudBanner("RAT RACE: HOLD THE GOLDEN BEACON FOR 60 SECONDS!", 3500u, SOUND_PART_MISSION_COMPLETE);
+				ShowModeHudBanner("RAT RACE: HOLD THE GOLDEN BULLION FOR 60 SECONDS!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::GtaRace){
 				ShowModeHudBanner("GTA RACE: HIT ALL CHECKPOINTS - WEAPONS ALLOWED!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}
 		}
 
-		// Live mode event transitions (CTF alerts, Domination progress/flips, Stash rotation, Race checkpoints).
+		// Live mode event transitions (CTF alerts + persistent Classic/Immersive flag HUD,
+		// 5-zone Battlefront Domination progress/lockdown, Stash rotation, Race checkpoints).
 		if(os.mode == GameModeId::FenTy5_CaptureTheFlag){
 			for(int t = 0; t < 2; ++t){
 				const char *flagName = (t == 0) ? "RED" : "BLUE";
 				const char *enemyName = (t == 0) ? "BLUE" : "RED";
+				const bool isMyTeamFlag = (static_cast<uint8_t>(t) == (localTeam % 2u));
 				if(os.teamCaptures[t] > gPrevCtfCaptures[t]){
 					char cmsg[96];
 					std::snprintf(cmsg, sizeof(cmsg), "%s TEAM CAPTURED THE FLAG! (%u/%u)",
@@ -8469,43 +9193,98 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					ShowModeHudBanner(cmsg, 3000u, SOUND_PART_MISSION_COMPLETE);
 				}else if(os.flagStatus[t] != gPrevCtfFlagStatus[t]){
 					char fmsg[96];
-					if(os.flagStatus[t] == CtfFlagStatus::Carried)
-						std::snprintf(fmsg, sizeof(fmsg), "%s STOLE THE %s FLAG!", enemyName, flagName);
-					else if(os.flagStatus[t] == CtfFlagStatus::Dropped)
+					int snd = SOUND_CLOCK_TICK;
+					if(os.flagStatus[t] == CtfFlagStatus::Carried){
+						std::snprintf(fmsg, sizeof(fmsg), "%s TEAM TOOK THE %s FLAG!", enemyName, flagName);
+						snd = isMyTeamFlag ? SOUND_FRONTEND_FAIL : SOUND_PART_MISSION_COMPLETE;
+					}else if(os.flagStatus[t] == CtfFlagStatus::Dropped){
 						std::snprintf(fmsg, sizeof(fmsg), "%s FLAG DROPPED!", flagName);
-					else
+					}else{
 						std::snprintf(fmsg, sizeof(fmsg), "%s FLAG RETURNED TO BASE!", flagName);
-					ShowModeHudBanner(fmsg, 2600u, SOUND_CLOCK_TICK);
+					}
+					ShowModeHudBanner(fmsg, 2800u, snd);
 				}
 				gPrevCtfFlagStatus[t] = os.flagStatus[t];
 				gPrevCtfCaptures[t] = os.teamCaptures[t];
 			}
+			// Clear persistent flag-taken HUD indicator in BOTH Classic HUD & Immersive VR HUD!
+			const uint8_t myTeam = static_cast<uint8_t>(localTeam % 2u);
+			const uint8_t enemyTeam = static_cast<uint8_t>(1u - myTeam);
+			if(os.flagStatus[enemyTeam] == CtfFlagStatus::Carried && os.carrierPlayerId[enemyTeam] == localPid){
+				ShowPersistentModeHudTip(myTeam == 0u
+					? "YOU HAVE THE BLUE FLAG! RETURN TO RED BASE!"
+					: "YOU HAVE THE RED FLAG! RETURN TO BLUE BASE!", nowMs, 550u);
+			}else if(os.flagStatus[myTeam] == CtfFlagStatus::Carried){
+				char hmsg[112];
+				std::snprintf(hmsg, sizeof(hmsg), "ALERT: %s FLAG TAKEN BY P%u! STOP THEM!",
+					myTeam == 0u ? "RED" : "BLUE", unsigned(os.carrierPlayerId[myTeam]));
+				ShowPersistentModeHudTip(hmsg, nowMs, 550u);
+			}else if(os.flagStatus[enemyTeam] == CtfFlagStatus::Carried){
+				char hmsg[112];
+				std::snprintf(hmsg, sizeof(hmsg), "ESCORT P%u CARRYING THE %s FLAG!",
+					unsigned(os.carrierPlayerId[enemyTeam]), enemyTeam == 0u ? "RED" : "BLUE");
+				ShowPersistentModeHudTip(hmsg, nowMs, 650u);
+			}else if(os.flagStatus[0] == CtfFlagStatus::Dropped || os.flagStatus[1] == CtfFlagStatus::Dropped){
+				const bool rDrop = (os.flagStatus[0] == CtfFlagStatus::Dropped);
+				ShowPersistentModeHudTip(rDrop
+					? "RED FLAG DROPPED ON THE STREET!"
+					: "BLUE FLAG DROPPED ON THE STREET!", nowMs, 750u);
+			}
 		}else if(os.mode == GameModeId::FenTy7_Domination){
-			static constexpr char kZoneLetters[3] = { 'A', 'B', 'C' };
-			for(int z = 0; z < 3; ++z){
-				if(os.domOwnerTeam[z] != gPrevDomOwner[z] && os.domOwnerTeam[z] < 2u){
+			static constexpr char kZoneLetters[ObjectiveStateSnapshot::kDomZoneCount] = { 'A', 'B', 'C', 'D', 'E' };
+			for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z){
+				if(os.domOwnerTeam[z] != gPrevDomOwner[z]){
 					char dmsg[96];
-					std::snprintf(dmsg, sizeof(dmsg), "%s TEAM CAPTURED ZONE %c!",
-					              os.domOwnerTeam[z] == 0u ? "RED" : "BLUE", kZoneLetters[z]);
-					ShowModeHudBanner(dmsg, 2600u, SOUND_PART_MISSION_COMPLETE);
+					if(os.domOwnerTeam[z] < 2u){
+						std::snprintf(dmsg, sizeof(dmsg), "%s TEAM CAPTURED ZONE %c!",
+						              os.domOwnerTeam[z] == 0u ? "RED" : "BLUE", kZoneLetters[z]);
+						ShowModeHudBanner(dmsg, 2600u, SOUND_PART_MISSION_COMPLETE);
+					}else if(gPrevDomOwner[z] < 2u){
+						std::snprintf(dmsg, sizeof(dmsg), "ZONE %c NEUTRALIZED!", kZoneLetters[z]);
+						ShowModeHudBanner(dmsg, 2200u, SOUND_CLOCK_TICK);
+					}
 				}
 				gPrevDomOwner[z] = os.domOwnerTeam[z];
 				if(localPed != nil && !localPed->DyingOrDead()){
 					const CVector lp = localPed->GetPosition();
 					const float dx = lp.x - os.domZonePos[z].x;
 					const float dy = lp.y - os.domZonePos[z].y;
-					if(dx * dx + dy * dy <= 6.5f * 6.5f && nowMs - gLastDomProgressBannerMs >= 650u){
+					if(dx * dx + dy * dy <= 6.8f * 6.8f && nowMs - gLastDomProgressBannerMs >= 600u){
 						gLastDomProgressBannerMs = nowMs;
-						const int pct = std::abs(static_cast<int>(os.domProgress[z]));
+						const uint8_t myT = static_cast<uint8_t>(localTeam % 2u);
+						const int prog = static_cast<int>(os.domProgress[z]);
+						const int pct = std::abs(prog);
 						char pmsg[96];
-						if(os.domOwnerTeam[z] == (localTeam % 2u) && pct >= 100)
+						if(os.domOwnerTeam[z] == myT && pct >= 100){
 							std::snprintf(pmsg, sizeof(pmsg), "HOLDING ZONE %c (SECURED)", kZoneLetters[z]);
-						else
+						}else if((myT == 0u && prog > 0) || (myT == 1u && prog < 0)){
+							// Draining enemy zone from 100% -> 0% (Neutral) first!
+							std::snprintf(pmsg, sizeof(pmsg), "NEUTRALIZING ZONE %c... %d%% LEFT", kZoneLetters[z], pct);
+						}else{
 							std::snprintf(pmsg, sizeof(pmsg), "CAPTURING ZONE %c... %d%%", kZoneLetters[z], pct);
+						}
 						ShowModeHudBanner(pmsg, 850u, SOUND_CLOCK_TICK);
 					}
 				}
 			}
+			// 5-Zone Total Domination 30-second Lockdown Countdown!
+			if(os.domLockdownTeam < 2u && !os.roundEnded){
+				if(os.domLockdownTeam != gPrevDomLockdownTeam || os.domLockdownRemainingSec != gPrevDomLockdownSec){
+					char lmsg[112];
+					const char *holdName = (os.domLockdownTeam == 0u) ? "RED" : "BLUE";
+					if(os.domLockdownTeam == (localTeam % 2u))
+						std::snprintf(lmsg, sizeof(lmsg), "ALL 5 ZONES HELD! VICTORY IN %us!", unsigned(os.domLockdownRemainingSec));
+					else
+						std::snprintf(lmsg, sizeof(lmsg), "%s HOLDS ALL 5 ZONES! NEUTRALIZE 1 IN %us!", holdName, unsigned(os.domLockdownRemainingSec));
+					ShowPersistentModeHudTip(lmsg, nowMs, 400u);
+					if(os.domLockdownRemainingSec <= 10u || os.domLockdownTeam != gPrevDomLockdownTeam)
+						ShowModeHudBanner(lmsg, 1200u, SOUND_CLOCK_TICK);
+				}
+			}else if(gPrevDomLockdownTeam < 2u && !os.roundEnded){
+				ShowModeHudBanner("LOCKDOWN BROKEN! A ZONE WAS NEUTRALIZED!", 2800u, SOUND_PART_MISSION_COMPLETE);
+			}
+			gPrevDomLockdownTeam = os.domLockdownTeam;
+			gPrevDomLockdownSec = os.domLockdownRemainingSec;
 		}else if(os.mode == GameModeId::FenTy4_StashTheCash){
 			if(gHasPrevStashZonePos){
 				const float sdx = os.stashZonePos.x - gPrevStashZonePos.x;
@@ -8517,6 +9296,30 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			gPrevStashZonePos = os.stashZonePos;
 			gHasPrevStashZonePos = true;
 		}else if(os.mode == GameModeId::GtaRace){
+			// GTA Online style wreck/explosion recovery: bypass hospital respawn & warp right back
+			// onto the asphalt road at the last passed checkpoint inside a fresh Banshee!
+			if(gClient->CurrentMatchState().phase == MatchPhase::Active && localPed != nil && !os.roundEnded){
+				const bool vehWrecked = localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+					(localPed->m_pMyVehicle->GetStatus() == STATUS_WRECKED ||
+					 localPed->m_pMyVehicle->bRenderScorched ||
+					 localPed->m_pMyVehicle->m_fHealth <= 0.0f);
+				const bool pedDeadOrWasted = localPed->DyingOrDead() || localPed->m_fHealth <= 0.0f ||
+					CWorld::Players[CWorld::PlayerInFocus].m_WBState == WBSTATE_WASTED;
+				if((vehWrecked || pedDeadOrWasted) && gRaceWreckRespawnAtMs == 0u){
+					gRaceWreckRespawnAtMs = nowMs + 2400u;
+					ShowModeHudBanner("WRECKED! RESPAWNING AT LAST CHECKPOINT...", 2400u, SOUND_FRONTEND_FAIL);
+				}
+				if(gRaceWreckRespawnAtMs != 0u && nowMs >= gRaceWreckRespawnAtMs){
+					gRaceWreckRespawnAtMs = 0u;
+					// Cancel hospital sequence and immediately reset at last passed road checkpoint.
+					CWorld::Players[CWorld::PlayerInFocus].m_WBState = WBSTATE_PLAYING;
+					localPed->m_fHealth = 100.0f;
+					localPed->SetPedState(PED_IDLE);
+					localPed->bFadeOut = false;
+					gClient->SendPlayerHealthSync(100u, static_cast<uint8_t>(std::clamp(localPed->m_fArmour, 0.0f, 100.0f)), true, false);
+					ResetLocalRaceVehicle();
+				}
+			}
 			for(const auto &rp : os.raceProgress){
 				if(rp.playerId != localPid) continue;
 				if(gHasPrevLocalRaceProgress &&
@@ -8524,12 +9327,20 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					uint8_t totalRacers = 1u;
 					const uint8_t rank = ComputeRaceRank(os, localPid, totalRacers);
 					char rmsg[96];
-					std::snprintf(rmsg, sizeof(rmsg), "CHECKPOINT %u/%u | LAP %u/%u | POS %u/%u",
-					              unsigned(rp.nextCheckpoint == 0 ? os.checkpointCount : rp.nextCheckpoint),
-					              unsigned(os.checkpointCount),
-					              unsigned(std::min<uint8_t>(os.targetLaps, static_cast<uint8_t>(rp.lap + 1u))),
-					              unsigned(os.targetLaps),
-					              unsigned(rank), unsigned(totalRacers));
+					if(rp.lap > gPrevLocalRaceLap){
+						std::snprintf(rmsg, sizeof(rmsg), "LAP %u/%u COMPLETE! | POS %u/%u",
+						              unsigned(rp.lap), unsigned(os.targetLaps),
+						              unsigned(rank), unsigned(totalRacers));
+					}else{
+						const uint8_t passedInLap = (os.checkpointCount > 1u)
+							? (rp.nextCheckpoint == 0u ? static_cast<uint8_t>(os.checkpointCount - 1u) : static_cast<uint8_t>(rp.nextCheckpoint - 1u))
+							: 0u;
+						std::snprintf(rmsg, sizeof(rmsg), "CHECKPOINT %u/%u | LAP %u/%u | POS %u/%u",
+						              unsigned(passedInLap), unsigned(os.checkpointCount),
+						              unsigned(std::min<uint8_t>(os.targetLaps, static_cast<uint8_t>(rp.lap + 1u))),
+						              unsigned(os.targetLaps),
+						              unsigned(rank), unsigned(totalRacers));
+					}
 					ShowModeHudBanner(rmsg, 2200u, SOUND_PART_MISSION_COMPLETE);
 				}
 				gPrevLocalRaceLap = rp.lap;
@@ -8537,40 +9348,90 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 				gHasPrevLocalRaceProgress = true;
 				break;
 			}
+		}else if(os.mode == GameModeId::CopsAndCrooks){
+			// Live Captain-down & stale-intel transition alerts!
+			if(gPrevCaptainAlive && !os.captainAlive && !os.roundEnded){
+				if((localTeam % 2u) == 1u)
+					ShowModeHudBanner("CAPTAIN DOWN! LIVE BOSS TRACKING LOST!", 3800u, SOUND_FRONTEND_FAIL);
+				else
+					ShowModeHudBanner("POLICE CAPTAIN ELIMINATED! COPS LOST YOUR SIGNAL!", 3800u, SOUND_PART_MISSION_COMPLETE);
+			}else if(!os.captainAlive && !os.roundEnded && (localTeam % 2u) == 1u){
+				if(gPrevBossIntelStale && !os.bossIntelStale)
+					ShowModeHudBanner("BOSS SPOTTED NEARBY! SIGNAL UPDATED!", 2400u, SOUND_PART_MISSION_COMPLETE);
+				else if(!gPrevBossIntelStale && os.bossIntelStale)
+					ShowModeHudBanner("BOSS SIGNAL LOST - LAST KNOWN POS (STALE)", 2400u, SOUND_CLOCK_TICK);
+			}
+			gPrevCaptainAlive = os.captainAlive;
+			gPrevBossIntelStale = os.bossIntelStale;
 		}
 
 		const Vec3 target = PrimaryNavigationTargetForPlayer(os, localPid, localTeam);
+		// Cops see Gold (2) blip when Boss intel is live, and static Grey/White (4) blip when stale!
+		const int32 objBlipColor =
+			(os.mode == GameModeId::CopsAndCrooks && (localTeam % 2u) == 1u && os.bossIntelStale) ? 4 : 2;
 		const float dx = target.x - gLastObjectiveBlipPos.x;
 		const float dy = target.y - gLastObjectiveBlipPos.y;
-		if(!gHasObjectiveBlipPos || dx * dx + dy * dy > 4.0f){
+		if(!gHasObjectiveBlipPos || dx * dx + dy * dy > 4.0f || objBlipColor != gLastObjectiveBlipColor){
 			if(gObjectiveRadarBlip != 0)
 				CRadar::ClearBlip(gObjectiveRadarBlip);
 			gObjectiveRadarBlip = CRadar::SetCoordBlip(
-				BLIP_COORD, CVector(target.x, target.y, target.z), 2, BLIP_DISPLAY_BLIP_ONLY);
+				BLIP_COORD, CVector(target.x, target.y, target.z), objBlipColor, BLIP_DISPLAY_BLIP_ONLY);
 			gLastObjectiveBlipPos = target;
+			gLastObjectiveBlipColor = objBlipColor;
 			gHasObjectiveBlipPos = true;
 		}
 
-		// Draw 3D world beacons every frame (C3dMarkers::PlaceMarkerSet is per-frame idempotent).
+		// Draw 3D world beacons & authentic GTA III objective prop models every frame.
+		// NOTE: In re3, C3dMarkers::PlaceMarker ignores position/RGB updates when reusing the same
+		// cylinder ID, so moving/recoloring cylinders MUST encode their position/color tag in the ID!
 		constexpr uint32 kObjMarkerBase = 0x4C435600u;
+		const bool stashActive = (os.mode == GameModeId::FenTy4_StashTheCash);
+		const bool ctfActive = (os.mode == GameModeId::FenTy5_CaptureTheFlag);
+		const bool ratActive = (os.mode == GameModeId::FenTy6_RatRace);
+
+		// Slots 0..3: Stash the Cash Briefcase models (MI_BRIEFCASE)
+		for(int i = 0; i < 4; ++i){
+			const bool showBag = stashActive && ((os.activeCashMask & (1u << i)) != 0);
+			EnsureCustomPickupProp(
+				gObjectivePropObjRefs[i], gObjectivePropLastPos[i], gObjectivePropLastModel[i],
+				showBag, MI_BRIEFCASE, os.cashPositions[i], 0.90f);
+		}
+		// Slots 4..5: Capture the Flag Hidden Package / SPANK models (MI_COLLECTABLE1) when on ground/base
+		for(int t = 0; t < 2; ++t){
+			const bool showFlag = ctfActive && (os.flagStatus[t] != CtfFlagStatus::Carried);
+			EnsureCustomPickupProp(
+				gObjectivePropObjRefs[4 + t], gObjectivePropLastPos[4 + t], gObjectivePropLastModel[4 + t],
+				showFlag, MI_COLLECTABLE1, os.flagPos[t], 0.95f);
+		}
+		// Slot 6: Rat Race Golden Bullion model (MI_BULLION) when unclaimed on street
+		EnsureCustomPickupProp(
+			gObjectivePropObjRefs[6], gObjectivePropLastPos[6], gObjectivePropLastModel[6],
+			ratActive && (os.ratCarrierPlayerId == kInvalidPlayerId), MI_BULLION, os.ratPos, 0.95f);
+
 		switch(os.mode){
 		case GameModeId::FenTy4_StashTheCash: {
 			for(int i = 0; i < 4; ++i){
 				if((os.activeCashMask & (1u << i)) == 0) continue;
 				CVector cp = SnapMarkerToStreet(os.cashPositions[i]);
-				C3dMarkers::PlaceMarkerSet(kObjMarkerBase + static_cast<uint32>(i),
-					MARKERTYPE_CYLINDER, cp, 2.2f, 40, 235, 90, 190, 1024, 0.14f, 0);
+				const uint32 id = 0x51000000u + (static_cast<uint32>(i) << 21) + QuantizedMarkerPosTag(os.cashPositions[i]);
+				C3dMarkers::PlaceMarkerSet(id,
+					MARKERTYPE_CYLINDER, cp, 2.0f, 40, 235, 90, 175, 1024, 0.14f, 0);
 			}
+			// Dedicated Stash Drop-Off cylinder (moves cleanly when rotated!) + single golden arrow.
 			CVector stashPos = SnapMarkerToStreet(os.stashZonePos);
-			C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 10u,
-				MARKERTYPE_CYLINDER, stashPos, 4.2f, 255, 210, 40, 200, 1024, 0.12f, 0);
+			const uint32 stashId = 0x52000000u + QuantizedMarkerPosTag(os.stashZonePos);
+			C3dMarkers::PlaceMarkerSet(stashId,
+				MARKERTYPE_CYLINDER, stashPos, 4.4f, 255, 210, 40, 215, 1024, 0.12f, 0);
+			CVector stashArrow(stashPos.x, stashPos.y, stashPos.z + 4.4f);
+			C3dMarkers::PlaceMarker(kObjMarkerBase + 11u,
+				MARKERTYPE_ARROW, stashArrow, 2.2f, 255, 215, 40, 235, 512, 0.22f, 0);
 			// Highlight remote cash carriers with a golden 3D halo so hunters can spot high-value targets.
 			uint32 haloIdx = 0;
 			for(const auto &rkv : gRemoteProxies){
 				if(rkv.first < 32u && os.playerCarriedCash[rkv.first] > 0u){
-					CVector hp = SnapMarkerToStreet(rkv.second.lastSampled.rootPos, 0.15f);
-					C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 12u + (haloIdx++ % 6u),
-						MARKERTYPE_CYLINDER, hp, 1.5f, 255, 215, 35, 190, 512, 0.18f, 0);
+					CVector hp = SnapMarkerToStreet(rkv.second.lastSampled.rootPos, 2.15f);
+					C3dMarkers::PlaceMarker(kObjMarkerBase + 12u + (haloIdx++ % 6u),
+						MARKERTYPE_ARROW, hp, 1.6f, 255, 215, 35, 230, 512, 0.20f, 0);
 				}
 			}
 			break;
@@ -8578,66 +9439,142 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 		case GameModeId::FenTy5_CaptureTheFlag: {
 			CVector b0 = SnapMarkerToStreet(os.basePos[0]);
 			CVector b1 = SnapMarkerToStreet(os.basePos[1]);
-			C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 20u,
-				MARKERTYPE_CYLINDER, b0, 3.5f, 240, 50, 50, 160, 1024, 0.10f, 0);
-			C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 21u,
-				MARKERTYPE_CYLINDER, b1, 3.5f, 50, 140, 255, 160, 1024, 0.10f, 0);
-			CVector f0 = SnapMarkerToStreet(os.flagPos[0], 0.3f);
-			CVector f1 = SnapMarkerToStreet(os.flagPos[1], 0.3f);
-			C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 22u,
-				MARKERTYPE_CYLINDER, f0, 1.4f, 255, 90, 90, 230, 512, 0.22f, 0);
-			C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 23u,
-				MARKERTYPE_CYLINDER, f1, 1.4f, 90, 180, 255, 230, 512, 0.22f, 0);
+			C3dMarkers::PlaceMarkerSet(0x53000000u + QuantizedMarkerPosTag(os.basePos[0]),
+				MARKERTYPE_CYLINDER, b0, 3.8f, 240, 50, 50, 175, 1024, 0.10f, 0);
+			C3dMarkers::PlaceMarkerSet(0x53400000u + QuantizedMarkerPosTag(os.basePos[1]),
+				MARKERTYPE_CYLINDER, b1, 3.8f, 50, 140, 255, 175, 1024, 0.10f, 0);
+			for(int t = 0; t < 2; ++t){
+				const uint8 fr = (t == 0) ? 255 : 70;
+				const uint8 fg = (t == 0) ? 75 : 175;
+				const uint8 fb = (t == 0) ? 75 : 255;
+				if(os.flagStatus[t] == CtfFlagStatus::Carried){
+					// Single bright team-colored arrow tracking the flag carrier!
+					if(os.carrierPlayerId[t] != localPid){
+						CVector cf = SnapMarkerToStreet(os.flagPos[t], 2.25f);
+						C3dMarkers::PlaceMarker(kObjMarkerBase + 24u + static_cast<uint32>(t),
+							MARKERTYPE_ARROW, cf, 1.9f, fr, fg, fb, 240, 512, 0.22f, 0);
+					}
+				}else{
+					CVector fp = SnapMarkerToStreet(os.flagPos[t], 0.2f);
+					const uint32 fid = (t == 0 ? 0x54000000u : 0x54400000u) + QuantizedMarkerPosTag(os.flagPos[t]);
+					C3dMarkers::PlaceMarkerSet(fid,
+						MARKERTYPE_CYLINDER, fp, 1.8f, fr, fg, fb, 225, 512, 0.20f, 0);
+				}
+			}
 			break;
 		}
 		case GameModeId::FenTy6_RatRace: {
-			CVector rp = SnapMarkerToStreet(os.ratPos, 0.2f);
-			C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 30u,
-				MARKERTYPE_CYLINDER, rp, 2.4f, 255, 225, 40, 220, 512, 0.20f, 0);
+			if(os.ratCarrierPlayerId == kInvalidPlayerId){
+				CVector rp = SnapMarkerToStreet(os.ratPos, 0.15f);
+				C3dMarkers::PlaceMarkerSet(0x55000000u + QuantizedMarkerPosTag(os.ratPos),
+					MARKERTYPE_CYLINDER, rp, 2.4f, 255, 220, 40, 220, 512, 0.20f, 0);
+			}else if(os.ratCarrierPlayerId != localPid){
+				CVector rp = SnapMarkerToStreet(os.ratPos, 2.25f);
+				C3dMarkers::PlaceMarker(kObjMarkerBase + 31u,
+					MARKERTYPE_ARROW, rp, 2.0f, 255, 220, 40, 240, 512, 0.22f, 0);
+			}
 			break;
 		}
 		case GameModeId::FenTy7_Domination: {
-			for(int z = 0; z < 3; ++z){
+			// Battlefront-style live color transitions: Red (-100) <-> White (0 Neutral) <-> Blue (+100)!
+			// Quantized color bucket is encoded in marker ID so C3dMarkers dynamically recolors the cylinder!
+			for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z){
 				CVector zp = SnapMarkerToStreet(os.domZonePos[z]);
-				uint8 r = 225, g = 225, b = 225;
-				if(os.domOwnerTeam[z] == 0u){ r = 240; g = 55; b = 55; }
-				else if(os.domOwnerTeam[z] == 1u){ r = 55; g = 145; b = 255; }
-				C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 40u + static_cast<uint32>(z),
-					MARKERTYPE_CYLINDER, zp, 6.5f, r, g, b, 175, 1024, 0.10f, 0);
+				const int prog = std::clamp<int>(static_cast<int>(os.domProgress[z]), -100, 100);
+				uint8 r = 235, g = 235, b = 235;
+				if(prog < 0){
+					const float t = static_cast<float>(-prog) / 100.0f;
+					r = static_cast<uint8>(235.0f + (245.0f - 235.0f) * t);
+					g = static_cast<uint8>(235.0f + (45.0f - 235.0f) * t);
+					b = static_cast<uint8>(235.0f + (45.0f - 235.0f) * t);
+				}else if(prog > 0){
+					const float t = static_cast<float>(prog) / 100.0f;
+					r = static_cast<uint8>(235.0f + (45.0f - 235.0f) * t);
+					g = static_cast<uint8>(235.0f + (140.0f - 235.0f) * t);
+					b = static_cast<uint8>(235.0f + (255.0f - 235.0f) * t);
+				}
+				const uint32 colorBucket = static_cast<uint32>((prog + 100) / 5); // 41 smooth color steps
+				const uint32 domId = 0x56000000u + (static_cast<uint32>(z) << 12) + colorBucket;
+				C3dMarkers::PlaceMarkerSet(domId,
+					MARKERTYPE_CYLINDER, zp, 6.8f, r, g, b, 195, 1024, 0.10f, 0);
 			}
 			break;
 		}
 		case GameModeId::GtaRace: {
-			if(os.checkpointCount > 0){
-				uint8_t curCp = 0;
+			const MatchPhase racePhase = gClient->CurrentMatchState().phase;
+			if(os.checkpointCount > 0 && !os.roundEnded &&
+			   racePhase != MatchPhase::WaitingForTeams && racePhase != MatchPhase::PostMatch){
+				uint8_t curCp = (os.checkpointCount > 1u) ? 1u : 0u;
+				uint8_t curLap = 0u;
 				for(const auto &rp : os.raceProgress){
 					if(rp.playerId == localPid){
 						curCp = rp.nextCheckpoint % os.checkpointCount;
+						curLap = rp.lap;
 						break;
 					}
 				}
+				// Final checkpoint on the last lap (crossing Finish Line CP 0) glows bright RED;
+				// all preceding checkpoints glow consistent bright CYAN with unique per-CP IDs so
+				// C3dMarkers renders the full cylinder at EVERY checkpoint (#1..last), never stuck on #1!
+				const bool isFinalCp = (curLap + 1u >= os.targetLaps) && (curCp == 0u);
 				CVector cpNow = SnapMarkerToStreet(os.checkpoints[curCp]);
-				C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 50u,
-					MARKERTYPE_CYLINDER, cpNow, 9.0f, 40, 235, 255, 215, 768, 0.16f, 0);
-				if(os.checkpointCount > 1){
+				const uint32 curCpId = 0x57000000u + (static_cast<uint32>(curCp) << 2) + (isFinalCp ? 1u : 0u);
+				if(isFinalCp){
+					C3dMarkers::PlaceMarkerSet(curCpId,
+						MARKERTYPE_CYLINDER, cpNow, 10.0f, 245, 40, 40, 230, 512, 0.16f, 0);
+				}else{
+					C3dMarkers::PlaceMarkerSet(curCpId,
+						MARKERTYPE_CYLINDER, cpNow, 10.0f, 35, 225, 255, 220, 768, 0.14f, 0);
+				}
+				// Subtle preview of upcoming checkpoint (unique ID per nextCp; red if nextCp is the finish line!).
+				if(os.checkpointCount > 1 && !isFinalCp){
 					const uint8_t nextCp = static_cast<uint8_t>((curCp + 1u) % os.checkpointCount);
+					const bool nextIsFinal = (curLap + 1u >= os.targetLaps) && (nextCp == 0u);
 					CVector cpNext = SnapMarkerToStreet(os.checkpoints[nextCp]);
-					C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 51u,
-						MARKERTYPE_CYLINDER, cpNext, 6.0f, 255, 210, 40, 110, 1024, 0.08f, 0);
+					const uint32 nextCpId = 0x57100000u + (static_cast<uint32>(nextCp) << 2) + (nextIsFinal ? 1u : 0u);
+					C3dMarkers::PlaceMarkerSet(nextCpId, MARKERTYPE_CYLINDER, cpNext, 7.5f,
+						nextIsFinal ? 245 : 35,
+						nextIsFinal ? 45 : 195,
+						nextIsFinal ? 45 : 235,
+						115, 1024, 0.08f, 0);
+				}
+				// Turismo-style single floating arrow tracking every rival racer (no double checkpoint arrows!).
+				for(const auto &rkv : gRemoteProxies){
+					const auto &rig = rkv.second.lastSampled;
+					if((rig.postureFlags & VR_POSTURE_ALIVE) == 0)
+						continue;
+					CVector ap(rig.rootPos.x, rig.rootPos.y, rig.rootPos.z + 2.3f);
+					if(rig.inVehicle && rig.vehicleNetId != kInvalidEntityId){
+						if(CVehicle *rv = FindSyncedVehicleByNetId(rig.vehicleNetId)){
+							const CVector vp = rv->GetPosition();
+							ap = CVector(vp.x, vp.y, vp.z + 2.65f);
+						}
+					}
+					C3dMarkers::PlaceMarker(0x57200000u + static_cast<uint32>(rkv.first),
+						MARKERTYPE_ARROW, ap, 1.85f, 255, 215, 35, 235, 512, 0.20f, 0);
 				}
 			}
 			break;
 		}
 		case GameModeId::CopsAndCrooks: {
-			// Asymmetric 3D marker: ONLY Crooks see the secret Getaway zone; Cops see a pulsing gold marker on The Boss!
+			// Asymmetric 3D marker: ONLY Crooks see the secret Getaway zone;
+			// Cops see bright Gold on LIVE Boss intel, or dim Grey/Violet at STALE last-known position!
 			if((localTeam % 2u) == 0u){
 				CVector gp = SnapMarkerToStreet(os.getawayPos);
-				C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 60u,
-					MARKERTYPE_CYLINDER, gp, 5.5f, 50, 240, 100, 210, 768, 0.16f, 0);
+				C3dMarkers::PlaceMarkerSet(0x58000000u + QuantizedMarkerPosTag(os.getawayPos),
+					MARKERTYPE_CYLINDER, gp, 6.5f, 50, 240, 100, 215, 768, 0.16f, 0);
+				CVector gArrow(gp.x, gp.y, gp.z + 4.5f);
+				C3dMarkers::PlaceMarker(kObjMarkerBase + 62u,
+					MARKERTYPE_ARROW, gArrow, 2.4f, 50, 240, 100, 235, 512, 0.22f, 0);
 			}else if(os.bossPlayerId != kInvalidPlayerId){
-				CVector bp = SnapMarkerToStreet(os.bossPos, 0.25f);
-				C3dMarkers::PlaceMarkerSet(kObjMarkerBase + 61u,
-					MARKERTYPE_CYLINDER, bp, 2.2f, 255, 195, 35, 215, 512, 0.20f, 0);
+				CVector bp = SnapMarkerToStreet(os.bossLastKnownPos, 0.25f);
+				if(os.bossIntelStale){
+					C3dMarkers::PlaceMarkerSet(0x58400000u + QuantizedMarkerPosTag(os.bossLastKnownPos),
+						MARKERTYPE_CYLINDER, bp, 3.0f, 150, 150, 180, 155, 1024, 0.05f, 0);
+				}else{
+					C3dMarkers::PlaceMarkerSet(0x58800000u + QuantizedMarkerPosTag(os.bossLastKnownPos),
+						MARKERTYPE_CYLINDER, bp, 2.4f, 255, 195, 35, 225, 512, 0.20f, 0);
+				}
 			}
 			break;
 		}
@@ -8645,7 +9582,7 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			break;
 		}
 
-		// Periodic refresh of secondary radar blips (Domination A/B/C zones, both CTF flags, Stash cash drops).
+		// Periodic refresh of secondary radar blips (Domination A-E zones, both CTF flags, Stash cash drops).
 		if(gLastMultiBlipRefreshMs == 0u || nowMs - gLastMultiBlipRefreshMs >= 1000u){
 			gLastMultiBlipRefreshMs = nowMs;
 			for(int32 b : gExtraObjectiveBlips){
@@ -8653,7 +9590,7 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			}
 			gExtraObjectiveBlips.clear();
 			if(os.mode == GameModeId::FenTy7_Domination){
-				for(int z = 0; z < 3; ++z){
+				for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z){
 					const int32 col = (os.domOwnerTeam[z] == 0u) ? 0 : ((os.domOwnerTeam[z] == 1u) ? 5 : 4);
 					gExtraObjectiveBlips.push_back(CRadar::SetCoordBlip(
 						BLIP_COORD, CVector(os.domZonePos[z].x, os.domZonePos[z].y, os.domZonePos[z].z),
@@ -8674,16 +9611,38 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 							1, BLIP_DISPLAY_BLIP_ONLY));
 					}
 				}
+			}else if(os.mode == GameModeId::GtaRace && os.checkpointCount > 1){
+				// Show upcoming checkpoint (curCp + 1) as secondary radar blip so drivers preview the next turn!
+				uint8_t curCp = 1u;
+				uint8_t curLap = 0u;
+				for(const auto &rp : os.raceProgress){
+					if(rp.playerId == localPid){ curCp = rp.nextCheckpoint % os.checkpointCount; curLap = rp.lap; break; }
+				}
+				const uint8_t nextCp = static_cast<uint8_t>((curCp + 1u) % os.checkpointCount);
+				const bool nextIsFinal = (curLap + 1u >= os.targetLaps) && (nextCp == 0u);
+				gExtraObjectiveBlips.push_back(CRadar::SetCoordBlip(
+					BLIP_COORD, CVector(os.checkpoints[nextCp].x, os.checkpoints[nextCp].y, os.checkpoints[nextCp].z),
+					nextIsFinal ? 0 : 5, BLIP_DISPLAY_BLIP_ONLY));
 			}
 		}
 
 		if(os.roundEnded && !gLastNotifiedObjectiveEnded){
 			gLastNotifiedObjectiveEnded = true;
-			char msg[96];
+			char msg[112];
 			if(os.mode == GameModeId::CopsAndCrooks){
-				std::snprintf(msg, sizeof(msg), "ROUND %u COMPLETE - %s WIN!",
-				              static_cast<unsigned>(os.roundNumber),
-				              (os.winnerIdOrTeam == 0u) ? "CROOKS ESCAPED - CROOKS" : "BOSS ELIMINATED - COPS");
+				if(os.matchComplete){
+					std::snprintf(msg, sizeof(msg), "MATCH OVER! %s WIN THE SERIES (%u-%u)!",
+					              (os.matchWinnerTeam == 0u) ? "CROOKS" : "COPS",
+					              unsigned(os.teamRoundWins[0]), unsigned(os.teamRoundWins[1]));
+				}else if(os.isBonusTiebreakerRound){
+					std::snprintf(msg, sizeof(msg), "TIED %u-%u! FINAL SUDDEN-DEATH BONUS ROUND NEXT!",
+					              unsigned(os.teamRoundWins[0]), unsigned(os.teamRoundWins[1]));
+				}else{
+					std::snprintf(msg, sizeof(msg), "ROUND %u/%u: %s WIN! (CRK %u - %u COP)",
+					              unsigned(os.roundNumber), unsigned(os.targetRounds),
+					              (os.winnerIdOrTeam == 0u) ? "CROOKS" : "COPS",
+					              unsigned(os.teamRoundWins[0]), unsigned(os.teamRoundWins[1]));
+				}
 			}else if(IsTeamGameMode(os.mode)){
 				std::snprintf(msg, sizeof(msg), "ROUND %u COMPLETE - %s TEAM WINS!",
 				              static_cast<unsigned>(os.roundNumber),
@@ -8700,8 +9659,14 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 			const bool wasRoundBefore = (gLastNotifiedObjectiveRound != 0);
 			gLastNotifiedObjectiveRound = os.roundNumber;
 			gLastNotifiedObjectiveEnded = false;
-			if(wasRoundBefore && localPed != nil){
+			// Competitive objective modes (Cops 'n' Crooks, GTA Race, CTF, etc.) always enter MatchPhase::Countdown
+			// on round rollover; let the Countdown gate above be the single synchronized spawn trigger so an early
+			// ObjectiveStateUpdate can NEVER spawn & immediately delete the new round's crew car!
+			if(wasRoundBefore && !IsPvpCombatMode(m.mode) && localPed != nil){
 				localPed->m_fHealth = 100.0f;
+				gModeRoleIntroShown = false;
+				gPrevCaptainAlive = true;
+				gPrevBossIntelStale = false;
 				SpawnLocalPlayerForMode(m.mode, m.arena, localPid, localTeam);
 				char rmsg[64];
 				std::snprintf(rmsg, sizeof(rmsg), "ROUND %u STARTED!", static_cast<unsigned>(os.roundNumber));
@@ -8710,38 +9675,44 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 		}
 	}
 
-	// Interactive synchronized arena pickups (Health, Armour, Weapons) for PvP / Objective / Wave modes.
-	if(IsPvpCombatMode(m.mode) || m.mode == GameModeId::WaveSurvival){
-		if(!gArenaPickupsLoadedForSession){
+	// Interactive synchronized arena pickups (Health, Armour, Weapons) for foot PvP / Objective / Wave modes.
+	// Resolved onto verified outdoor open-sky streets (never inside buildings!), kept >= 18 m away from
+	// all objective markers, and rendered as genuine spinning GTA III pickup models (no generic cylinders!).
+	if((IsPvpCombatMode(m.mode) && m.mode != GameModeId::GtaRace) || m.mode == GameModeId::WaveSurvival){
+		const bool objReadyForPickups = !IsObjectiveGameMode(m.mode) || gClient->HasReceivedObjectiveState();
+		if(!gArenaPickupsLoadedForSession && objReadyForPickups){
 			gPickups.LoadArena(m.arena, IsStealthRadarMode(m.mode));
+			const ObjectiveStateSnapshot *osPtr = IsObjectiveGameMode(m.mode)
+				? &gClient->CurrentObjectiveState() : nullptr;
+			ResolveOpenSkySeparatedPickups(m.arena, osPtr);
 			gArenaPickupsLoadedForSession = true;
 		}
-		gPickups.UpdateRespawns(nowMs);
-		const Vec3 localPos = (localPed != nil)
-			? Vec3{ localPed->GetPosition().x, localPed->GetPosition().y, localPed->GetPosition().z }
-			: Vec3{};
-		constexpr uint32 kPickupMarkerBase = 0x4C435700u;
-		for(const auto &slot : gPickups.Slots()){
-			if(!slot.available)
-				continue;
-			const float dx = slot.position.x - localPos.x;
-			const float dy = slot.position.y - localPos.y;
-			if(dx * dx + dy * dy <= 120.0f * 120.0f){
-				CVector pp = SnapMarkerToStreet(slot.position);
-				uint8 r = 245, g = 210, b = 50;
-				if(slot.kind == ArenaPickupKind::Health){ r = 60; g = 240; b = 90; }
-				else if(slot.kind == ArenaPickupKind::Armour){ r = 70; g = 165; b = 255; }
-				C3dMarkers::PlaceMarkerSet(kPickupMarkerBase + static_cast<uint32>(slot.pickupId),
-					MARKERTYPE_CYLINDER, pp, 1.35f, r, g, b, 175, 1024, 0.15f, 0);
-			}
-			if(localPed != nil && !localPed->DyingOrDead()){
-				ArenaPickupKind claimed{};
-				if(gPickups.TryClaimPickup(slot.pickupId, localPos, nowMs, &claimed)){
-					ApplyArenaPickupToLocalPlayer(claimed, localPed);
-					const SharedPickupKind sharedKind =
-						(claimed == ArenaPickupKind::Health) ? SharedPickupKind::Health :
-						((claimed == ArenaPickupKind::Armour) ? SharedPickupKind::Armour : SharedPickupKind::Weapon);
-					gClient->SendPickupTaken(sharedKind, slot.position);
+		if(gArenaPickupsLoadedForSession){
+			gPickups.UpdateRespawns(nowMs);
+			const Vec3 localPos = (localPed != nil)
+				? Vec3{ localPed->GetPosition().x, localPed->GetPosition().y, localPed->GetPosition().z }
+				: Vec3{};
+			static std::array<Vec3, 8> sPickupPropLastPos{};
+			static std::array<int32, 8> sPickupPropLastModel{ -1, -1, -1, -1, -1, -1, -1, -1 };
+			for(const auto &slot : gPickups.Slots()){
+				const size_t idx = static_cast<size_t>(slot.pickupId);
+				if(idx >= gArenaPickupObjRefs.size())
+					continue;
+				const float dx = slot.position.x - localPos.x;
+				const float dy = slot.position.y - localPos.y;
+				const bool showModel = slot.available && (dx * dx + dy * dy <= 150.0f * 150.0f);
+				EnsureCustomPickupProp(
+					gArenaPickupObjRefs[idx], sPickupPropLastPos[idx], sPickupPropLastModel[idx],
+					showModel, ModelIndexForArenaPickupKind(slot.kind), slot.position, 0.88f);
+				if(slot.available && localPed != nil && !localPed->DyingOrDead()){
+					ArenaPickupKind claimed{};
+					if(gPickups.TryClaimPickup(slot.pickupId, localPos, nowMs, &claimed)){
+						ApplyArenaPickupToLocalPlayer(claimed, localPed);
+						const SharedPickupKind sharedKind =
+							(claimed == ArenaPickupKind::Health) ? SharedPickupKind::Health :
+							((claimed == ArenaPickupKind::Armour) ? SharedPickupKind::Armour : SharedPickupKind::Weapon);
+						gClient->SendPickupTaken(sharedKind, slot.position);
+					}
 				}
 			}
 		}
@@ -9510,6 +10481,24 @@ std::string GetMatchSummary()
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return {};
 	const auto &m = gClient->ServerManifest();
+	if(IsPvpCombatMode(m.mode)){
+		const auto &ms = gClient->CurrentMatchState();
+		if(ms.phase == MatchPhase::WaitingForTeams){
+			char buf[96];
+			if(ms.waitReason == MatchWaitReason::NeedCrewMembers){
+				std::snprintf(buf, sizeof(buf), "WAITING: NEED 2+ CRK & 2+ COP (CRK %u / COP %u)",
+					unsigned(ms.team0Count), unsigned(ms.team1Count));
+			}else if(ms.waitReason == MatchWaitReason::TeamsUnbalanced){
+				std::snprintf(buf, sizeof(buf), "TEAMS UNBALANCED (%s %u - %s %u)",
+					m.mode == GameModeId::CopsAndCrooks ? "CRK" : "RED", unsigned(ms.team0Count),
+					m.mode == GameModeId::CopsAndCrooks ? "COP" : "BLU", unsigned(ms.team1Count));
+			}else{
+				std::snprintf(buf, sizeof(buf), "WAITING FOR PLAYERS (%u/%u)",
+					unsigned(ms.connectedPlayers), unsigned(ms.minPlayersRequired));
+			}
+			return buf;
+		}
+	}
 	if(IsObjectiveGameMode(m.mode))
 		return GetObjectiveSummary();
 	if(m.mode == GameModeId::WaveSurvival){
@@ -9554,6 +10543,7 @@ std::string GetMatchSummary()
 
 void ApplySmartDefaultsForMode(GameModeId mode)
 {
+	gSelectedMinPlayers = DefaultMinPlayersForMode(mode);
 	if(mode == GameModeId::FreeRoamCoop){
 		gSelectedArena = ArenaMapId::LibertyCity;
 		gSelectedTraffic = TrafficDensityMode::Normal;
@@ -9643,6 +10633,30 @@ void CycleSelectedFriendlyFire(int /*direction*/)
 	gSelectedFriendlyFire = !gSelectedFriendlyFire;
 }
 
+void CycleSelectedMinPlayers(int direction)
+{
+	const int cur = std::clamp<int>(static_cast<int>(gSelectedMinPlayers), 1, 16) - 1;
+	gSelectedMinPlayers = static_cast<uint8_t>(((cur + 16 + (direction % 16)) % 16) + 1);
+}
+
+void CycleSelectedTargetRounds(int direction)
+{
+	const int cur = std::clamp<int>(static_cast<int>(gSelectedTargetRounds), 1, 20) - 1;
+	gSelectedTargetRounds = static_cast<uint8_t>(((cur + 20 + (direction % 20)) % 20) + 1);
+}
+
+void CycleSelectedStrictEvenTeams(int /*direction*/)
+{
+	gSelectedRequireStrictEvenTeams = !gSelectedRequireStrictEvenTeams;
+}
+
+bool RequestSelectTeam(uint8_t teamOrAuto)
+{
+	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	return gClient->RequestTeamSelect(teamOrAuto);
+}
+
 bool ResetLocalRaceVehicle()
 {
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
@@ -9657,8 +10671,8 @@ bool ResetLocalRaceVehicle()
 	Vec3 resetPos{};
 	float heading = localPed->m_fRotationCur;
 	if(os.checkpointCount > 0u){
+		uint8_t nextCp = (os.checkpointCount > 1u) ? 1u : 0u;
 		uint8_t prevCp = 0u;
-		uint8_t nextCp = 0u;
 		for(const auto &rp : os.raceProgress){
 			if(rp.playerId == gClient->LocalPlayerId()){
 				nextCp = rp.nextCheckpoint % os.checkpointCount;
@@ -9675,10 +10689,15 @@ bool ResetLocalRaceVehicle()
 	}else{
 		ComputeRaceGridStart(os, gClient->LocalPlayerId(), resetPos, heading);
 	}
-	TeleportLocalPlayerToSafeStreet(m.arena, gClient->LocalPlayerId(), &resetPos, &heading);
-	const CVector lp = localPed->GetPosition();
-	const Vec3 carPos{ lp.x, lp.y, lp.z };
-	SpawnModeStarterVehicleNearby(localPed, MI_BANSHEE, true, &carPos, &heading);
+	const Vec3 roadPos = SnapVehicleToRoadLane(resetPos);
+	DetachLocalPlayerFromVehicle(localPed);
+	CleanupPreviousRoundCrewVehicle();
+	const CVector dest(roadPos.x, roadPos.y, roadPos.z + 0.5f);
+	CStreaming::LoadScene(dest);
+	localPed->Teleport(dest);
+	localPed->SetHeading(heading);
+	if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, MI_BANSHEE, true, &roadPos, &heading))
+		gLastSpawnedCrewVehRef = CPools::GetVehicleRef(car);
 	ShowModeHudBanner("RACE VEHICLE RESET!", 1800u, SOUND_CLOCK_TICK);
 	return true;
 }
@@ -9698,6 +10717,9 @@ bool SelectedCheatsAllowed() { return gSelectedCheatsAllowed; }
 bool SelectedUnlockAllIslands() { return gSelectedUnlockAllIslands; }
 bool SelectedStealthRuleset() { return gSelectedStealthRuleset; }
 bool SelectedFriendlyFire() { return gSelectedFriendlyFire; }
+uint8_t SelectedMinPlayers() { return gSelectedMinPlayers; }
+uint8_t SelectedTargetRounds() { return gSelectedTargetRounds; }
+bool SelectedRequireStrictEvenTeams() { return gSelectedRequireStrictEvenTeams; }
 VoiceChannelMode SelectedVoiceMode() { return gSelectedVoice; }
 
 void SetDirectConnectTarget(const std::string &hostIp, uint16_t port)
@@ -9946,11 +10968,21 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	gModeRoleIntroShown = false;
 	gPrevCtfFlagStatus = { CtfFlagStatus::AtBase, CtfFlagStatus::AtBase };
 	gPrevCtfCaptures = { 0, 0 };
-	gPrevDomOwner = { 0xFFu, 0xFFu, 0xFFu };
+	gPrevDomOwner.fill(0xFFu);
+	gPrevDomLockdownTeam = kInvalidPlayerId;
+	gPrevDomLockdownSec = 0;
+	gLastPersistentHudHintMs = 0;
+	gWaveDeathRespawnAtMs = 0;
 	gLastDomProgressBannerMs = 0;
 	gHasPrevStashZonePos = false;
 	gHasPrevLocalRaceProgress = false;
 	gStealthAtmosphereApplied = false;
+	gLastNotifiedWaitReason = MatchWaitReason::None;
+	gLastNotifiedWaitCount = 0;
+	gPendingCrewPassengerModel = 0;
+	gPendingCrewPassengerSeat = 7;
+	gPendingCrewPassengerUntilMs = 0;
+	gPendingCountdownRoundSpawn = false;
 	gLastNotifiedObjectiveRound = 0;
 	gLastNotifiedObjectiveEnded = false;
 	gLastBrokerRegisterMs = 0;
@@ -10037,11 +11069,21 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	gModeRoleIntroShown = false;
 	gPrevCtfFlagStatus = { CtfFlagStatus::AtBase, CtfFlagStatus::AtBase };
 	gPrevCtfCaptures = { 0, 0 };
-	gPrevDomOwner = { 0xFFu, 0xFFu, 0xFFu };
+	gPrevDomOwner.fill(0xFFu);
+	gPrevDomLockdownTeam = kInvalidPlayerId;
+	gPrevDomLockdownSec = 0;
+	gLastPersistentHudHintMs = 0;
+	gWaveDeathRespawnAtMs = 0;
 	gLastDomProgressBannerMs = 0;
 	gHasPrevStashZonePos = false;
 	gHasPrevLocalRaceProgress = false;
 	gStealthAtmosphereApplied = false;
+	gLastNotifiedWaitReason = MatchWaitReason::None;
+	gLastNotifiedWaitCount = 0;
+	gPendingCrewPassengerModel = 0;
+	gPendingCrewPassengerSeat = 7;
+	gPendingCrewPassengerUntilMs = 0;
+	gPendingCountdownRoundSpawn = false;
 	gInitialArenaSpawnDone = false;
 	gLastBoundaryTeleportMs = 0;
 	gLastPrunedPolicyValid = false;
@@ -10328,6 +11370,9 @@ UiSnapshot GetUiSnapshot()
 	out.selectedUnlockAllIslands = gSelectedUnlockAllIslands;
 	out.selectedStealthRuleset = gSelectedStealthRuleset;
 	out.selectedFriendlyFire = gSelectedFriendlyFire;
+	out.selectedMinPlayers = gSelectedMinPlayers;
+	out.selectedTargetRounds = gSelectedTargetRounds;
+	out.selectedRequireStrictEvenTeams = gSelectedRequireStrictEvenTeams;
 	out.selectedVoice = gSelectedVoice;
 	out.objectiveSummary = GetObjectiveSummary();
 	out.matchSummary = GetMatchSummary();
@@ -10336,6 +11381,10 @@ UiSnapshot GetUiSnapshot()
 	out.lanServers = gLanScanner.Servers();
 
 	if(gClient){
+		if(gClient->GetState() == NetClientSession::State::Connected){
+			out.selectedMode = gClient->ServerManifest().mode;
+			out.selectedArena = gClient->ServerManifest().arena;
+		}
 		out.effectiveWantedStars = gClient->EffectiveWantedStars();
 		out.localVehicleSeat = gClient->LocalVehicleSeat();
 		out.localTeamId = gClient->LocalTeamId();
@@ -10477,6 +11526,36 @@ void Tick()
 	// Ensure joining clients (and host if deferred) start on a safe, open-sky street position.
 	CPlayerPed *localPed = FindPlayerPed();
 	{
+		// Wave Survival squad-vicinity death recovery: bypass GTA III's hospital fade entirely
+		// and respawn right near alive squadmates after 2.2 s!
+		if(srvManifest.mode == GameModeId::WaveSurvival && localPed != nil && gInitialArenaSpawnDone){
+			const bool pedDeadOrWasted = localPed->DyingOrDead() || localPed->m_fHealth <= 0.0f ||
+				CWorld::Players[CWorld::PlayerInFocus].m_WBState == WBSTATE_WASTED;
+			if(pedDeadOrWasted && gWaveDeathRespawnAtMs == 0u){
+				gWaveDeathRespawnAtMs = nowMs + 2200u;
+				ShowModeHudBanner("DOWN! RESPAWNING NEAR SQUAD...", 2200u, SOUND_FRONTEND_FAIL);
+			}
+			if(gWaveDeathRespawnAtMs != 0u && nowMs >= gWaveDeathRespawnAtMs){
+				gWaveDeathRespawnAtMs = 0u;
+				CWorld::Players[CWorld::PlayerInFocus].m_WBState = WBSTATE_PLAYING;
+				localPed->m_fHealth = 100.0f;
+				localPed->m_fArmour = 50.0f;
+				localPed->SetPedState(PED_IDLE);
+				localPed->bFadeOut = false;
+				std::vector<Vec3> aliveSquad;
+				for(const auto &rkv : gRemoteProxies){
+					if((rkv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0)
+						aliveSquad.push_back(rkv.second.lastSampled.rootPos);
+				}
+				const Vec3 squadSpot = SelectWaveSurvivalSquadSpawn(
+					srvManifest.arena, gClient->LocalPlayerId(), aliveSquad, nowMs);
+				TeleportLocalPlayerToSafeStreet(srvManifest.arena, gClient->LocalPlayerId(), &squadSpot, nullptr);
+				GrantModeStarterLoadout(srvManifest.mode, gClient->LocalTeamId(), localPed, false);
+				gClient->SendPlayerHealthSync(100u, 50u, true, false);
+				ShowModeHudBanner("RESPAWNED NEAR SQUAD!", 2200u, SOUND_CLOCK_TICK);
+			}
+		}
+
 		const uint8_t curWb = CWorld::Players[CWorld::PlayerInFocus].m_WBState;
 		if(gLastLocalWbState != WBSTATE_PLAYING && curWb == WBSTATE_PLAYING){
 			ArmAllWantedPeerHolds(0u, nowMs);
@@ -10489,10 +11568,54 @@ void Tick()
 				gLastReportedWantedStars = 0;
 				gClient->ReportLocalWantedLevel(0u);
 			}
+			// Non-PvP mid-round death (e.g. car explosion / fall) handling by mode:
+			if(srvManifest.mode == GameModeId::WaveSurvival && localPed != nil){
+				std::vector<Vec3> aliveSquad;
+				for(const auto &rkv : gRemoteProxies){
+					if((rkv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0)
+						aliveSquad.push_back(rkv.second.lastSampled.rootPos);
+				}
+				const Vec3 squadSpot = SelectWaveSurvivalSquadSpawn(
+					srvManifest.arena, gClient->LocalPlayerId(), aliveSquad, nowMs);
+				TeleportLocalPlayerToSafeStreet(srvManifest.arena, gClient->LocalPlayerId(), &squadSpot, nullptr);
+				GrantModeStarterLoadout(srvManifest.mode, gClient->LocalTeamId(), localPed, false);
+				ShowModeHudBanner("RESPAWNED NEAR SQUAD!", 2200u, SOUND_CLOCK_TICK);
+			}else if(srvManifest.mode == GameModeId::CopsAndCrooks &&
+			   gClient->CurrentMatchState().phase == MatchPhase::Active &&
+			   !gClient->CurrentObjectiveState().roundEnded &&
+			   localPed != nil){
+				const CVector lp = localPed->GetPosition();
+				const ArenaBounds b = GetArenaBounds(srvManifest.arena);
+				const float dist = (b.openWorld || b.useBox) ? 250.0f : std::clamp(b.radiusMeters * 0.85f, 75.0f, 250.0f);
+				const float ang = static_cast<float>((nowMs / 17u + gClient->LocalPlayerId() * 97u) % 360u) * (3.14159265f / 180.0f);
+				Vec3 hint{ lp.x + std::cos(ang) * dist, lp.y + std::sin(ang) * dist, lp.z };
+				if(!b.openWorld && !b.ContainsXY(hint.x, hint.y, 24.0f))
+					hint = { b.centerX + std::cos(ang) * (dist * 0.5f), b.centerY + std::sin(ang) * (dist * 0.5f), b.streetZ };
+				TeleportLocalPlayerToSafeStreet(srvManifest.arena, gClient->LocalPlayerId(), &hint, nullptr);
+				GrantModeStarterLoadout(srvManifest.mode, gClient->LocalTeamId(), localPed, false);
+				ShowModeHudBanner("RESPAWNED ON FOOT (~250m)", 2200u, SOUND_CLOCK_TICK);
+			}else if(IsPvpCombatMode(srvManifest.mode) && srvManifest.mode != GameModeId::GtaRace &&
+			         srvManifest.mode != GameModeId::CopsAndCrooks && localPed != nil){
+				std::vector<Vec3> aliveOthers;
+				for(const auto &rkv : gRemoteProxies){
+					if((rkv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0)
+						aliveOthers.push_back(rkv.second.lastSampled.rootPos);
+				}
+				const Vec3 safeSpot = SelectBestFreeForAllSpawnSeed(
+					srvManifest.arena, gClient->LocalPlayerId(), aliveOthers, nowMs, 35.0f);
+				TeleportLocalPlayerToSafeStreet(srvManifest.arena, gClient->LocalPlayerId(), &safeSpot, nullptr);
+				GrantModeStarterLoadout(srvManifest.mode, gClient->LocalTeamId(), localPed, false);
+				ShowModeHudBanner("RESPAWNED - SPAWN PROTECTED (7s)", 2400u, SOUND_CLOCK_TICK);
+			}
 		}
 		gLastLocalWbState = curWb;
 	}
-	if(!gInitialArenaSpawnDone && localPed != nil){
+	const bool objectiveStateReady = !IsObjectiveGameMode(srvManifest.mode) ||
+		(gClient->HasReceivedObjectiveState() &&
+		 (srvManifest.mode != GameModeId::CopsAndCrooks ||
+		  gClient->CurrentMatchState().phase == MatchPhase::WaitingForTeams ||
+		  !gClient->CurrentObjectiveState().crewAssignments.empty()));
+	if(!gInitialArenaSpawnDone && localPed != nil && objectiveStateReady){
 		const TrafficDensityMode effTraffic = srvManifest.traffic;
 		if(effTraffic == TrafficDensityMode::Off){
 			PruneExistingAmbientWorld(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount, true);
@@ -10504,6 +11627,10 @@ void Tick()
 		}
 		RecordPrunedAmbientPolicy(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount);
 		gInitialArenaSpawnDone = true;
+		gLastNotifiedMatchRound = gClient->CurrentMatchState().roundNumber;
+		gLastNotifiedMatchPhase = gClient->CurrentMatchState().phase;
+		if(IsObjectiveGameMode(srvManifest.mode))
+			gLastNotifiedObjectiveRound = gClient->CurrentObjectiveState().roundNumber;
 		gLastBoundaryTeleportMs = nowMs;
 	}
 	if(gInitialArenaSpawnDone && !gStarterLoadoutApplied && localPed != nil){
@@ -10526,6 +11653,49 @@ void Tick()
 		ScrubUnsyncedClientEntities();
 	}
 
+	// Suppress ambient gang hostility (Cartel, Mafia, Triads, Diablos, Yakuza, Yardies, Hoods) against
+	// players in all non-Co-op Sandbox modes so story/Claude gang grudges never interfere with competitive modes.
+	{
+		const bool suppressGangs = (srvManifest.mode != GameModeId::FreeRoamCoop);
+		if(suppressGangs){
+			if(!gGangHostilitySuppressed || (nowMs - gLastGangNeutralizeMs >= 300u)){
+				constexpr uint32 kAllPlayerFlags =
+					PED_FLAG_PLAYER1 | PED_FLAG_PLAYER2 | PED_FLAG_PLAYER3 | PED_FLAG_PLAYER4;
+				for(int pt = PEDTYPE_GANG1; pt <= PEDTYPE_GANG9; ++pt)
+					CPedType::RemoveThreat(pt, kAllPlayerFlags);
+				if(CPedPool *pPool = CPools::GetPedPool()){
+					const int size = pPool->GetSize();
+					for(int i = 0; i < size; ++i){
+						CPed *p = pPool->GetSlot(i);
+						if(p == nil || p == localPed || p->DyingOrDead())
+							continue;
+						if(p->m_nPedType < PEDTYPE_GANG1 || p->m_nPedType > PEDTYPE_GANG9)
+							continue;
+						// Preserve Wave Survival mission-scripted enemies.
+						if(srvManifest.mode == GameModeId::WaveSurvival && p->CharCreatedBy == MISSION_CHAR)
+							continue;
+						p->m_fearFlags &= ~kAllPlayerFlags;
+						const bool targetingPlayer =
+							(p->m_threatEntity == localPed) ||
+							(p->m_pedInObjective == localPed) ||
+							(p->m_pPointGunAt == localPed);
+						if(targetingPlayer){
+							p->m_threatEntity = nil;
+							p->ClearPointGunAt();
+							p->ClearObjective();
+							p->SetWanderPath(CGeneral::GetRandomNumber() & 7);
+						}
+					}
+				}
+				gGangHostilitySuppressed = true;
+				gLastGangNeutralizeMs = nowMs;
+			}
+		}else if(gGangHostilitySuppressed){
+			CPedType::LoadPedData();
+			gGangHostilitySuppressed = false;
+		}
+	}
+
 	// Enforce FEM_MA soft warning & safe street-level arena boundary pullback on local player.
 	if(localPed != nil){
 		CVehicle *paxVeh = nil;
@@ -10543,22 +11713,29 @@ void Tick()
 				const ManagedNetEntity *me = gClient->FindEntity(gClient->LocalVehicleId());
 				const bool aiDriven = (me == nullptr || me->seatOccupants[0] == kInvalidPlayerId);
 				const ArenaBounds b = GetArenaBounds(srvManifest.arena);
-				const float dist = std::hypot(lp.x - b.centerX, lp.y - b.centerY);
-				if(aiDriven && !b.openWorld && dist > b.radiusMeters + 4.0f && !IsLocalPassengerTransitioning()){
+				if(aiDriven && !b.openWorld && b.SignedDistanceToEdgeXY(lp.x, lp.y) < -4.0f && !IsLocalPassengerTransitioning()){
 					RequestLeavePassengerSeat();
 					PushNetPager("AI DRIVER AT ARENA EDGE - EXITING");
 				}
 			}else{
 				const ArenaBounds b = GetArenaBounds(srvManifest.arena);
-				const float dx = lp.x - b.centerX;
-				const float dy = lp.y - b.centerY;
-				const float dist = std::sqrt(dx * dx + dy * dy);
 				Vec3 inwardHint{ b.centerX, b.centerY, b.streetZ };
-				if(!b.openWorld && dist > 1e-4f){
-					const float safeR = b.radiusMeters * 0.88f;
-					inwardHint.x = b.centerX + (dx / dist) * safeR;
-					inwardHint.y = b.centerY + (dy / dist) * safeR;
-					inwardHint.z = lp.z;
+				if(!b.openWorld){
+					if(b.useBox){
+						inwardHint.x = std::clamp(lp.x, b.minX + 22.0f, b.maxX - 22.0f);
+						inwardHint.y = std::clamp(lp.y, b.minY + 22.0f, b.maxY - 22.0f);
+						inwardHint.z = lp.z;
+					}else{
+						const float dx = lp.x - b.centerX;
+						const float dy = lp.y - b.centerY;
+						const float dist = std::sqrt(dx * dx + dy * dy);
+						if(dist > 1e-4f){
+							const float safeR = b.radiusMeters * 0.88f;
+							inwardHint.x = b.centerX + (dx / dist) * safeR;
+							inwardHint.y = b.centerY + (dy / dist) * safeR;
+							inwardHint.z = lp.z;
+						}
+					}
 				}
 				const bool pulledInCar =
 					localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
@@ -10632,7 +11809,8 @@ void Tick()
 				Vec3 respawnTarget = d.respawnPos;
 				float respawnYaw = localPed->m_fRotationCur;
 				bool useYaw = false;
-				if(IsCooperativeMode(srvManifest.mode) && CRestart::NumberOfHospitalRestarts > 0){
+				if(IsCooperativeMode(srvManifest.mode) && srvManifest.mode != GameModeId::WaveSurvival &&
+				   CRestart::NumberOfHospitalRestarts > 0){
 					CVector hospPos{};
 					float hospDeg = 0.0f;
 					CRestart::FindClosestHospitalRestartPoint(localPed->GetPosition(), &hospPos, &hospDeg);
@@ -10642,25 +11820,55 @@ void Tick()
 				}
 				TeleportLocalPlayerToSafeStreet(srvManifest.arena, gClient->LocalPlayerId(),
 					&respawnTarget, useYaw ? &respawnYaw : nullptr);
-				GrantModeStarterLoadout(srvManifest.mode, gClient->LocalTeamId(), localPed, true);
+				// Never spawn extra crew vehicles on mid-round respawn in Cops 'n' Crooks!
+				const bool spawnVehOnRespawn = (srvManifest.mode == GameModeId::GtaRace);
+				GrantModeStarterLoadout(srvManifest.mode, gClient->LocalTeamId(), localPed, spawnVehOnRespawn);
 				PruneExistingAmbientWorld(srvManifest.arena, srvManifest.traffic, srvManifest.wanted, lowestTier, activeCount, true);
-				char msg[96];
-				std::snprintf(msg, sizeof(msg), d.headshot
-					? "ELIMINATED BY P%u (HEADSHOT) - RESPAWNED"
-					: "ELIMINATED BY P%u - RESPAWNED", unsigned(d.shooterId));
+				char msg[112];
+				if(srvManifest.mode == GameModeId::WaveSurvival){
+					std::snprintf(msg, sizeof(msg), "DOWNED - RESPAWNED NEAR SQUAD (7s SHIELD)");
+				}else if(srvManifest.mode == GameModeId::CopsAndCrooks){
+					std::snprintf(msg, sizeof(msg), d.headshot
+						? "ELIMINATED BY P%u (HEADSHOT) - RESPAWNED ON FOOT (~250m)"
+						: "ELIMINATED BY P%u - RESPAWNED ON FOOT (~250m)", unsigned(d.shooterId));
+				}else{
+					std::snprintf(msg, sizeof(msg), d.headshot
+						? "ELIMINATED BY P%u (HEADSHOT) - 7s SPAWN PROTECTION"
+						: "ELIMINATED BY P%u - 7s SPAWN PROTECTION", unsigned(d.shooterId));
+				}
 				PushNetPager(msg);
 				ShowModeHudBanner(msg, 2400u, SOUND_FRONTEND_FAIL);
 			}else{
 				localPed->m_fHealth = static_cast<float>(d.remainingHealth);
 				localPed->m_fArmour = static_cast<float>(d.remainingArmour);
+				gLastSentLocalHp = d.remainingHealth;
+				gLastSentLocalArmour = d.remainingArmour;
+				if(localPed->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised())
+					DMAudio.PlayOneShot(localPed->m_audioEntityId, SOUND_PED_BULLET_HIT, 1.0f);
+				const CVector hp = localPed->GetPosition();
+				CParticle::AddParticle(PARTICLE_BLOOD_SMALL, CVector(hp.x, hp.y, hp.z + 0.25f), CVector(0.0f, 0.0f, 0.08f));
 			}
-		}else if(d.shooterId == gClient->LocalPlayerId() && d.killed){
-			char msg[96];
-			std::snprintf(msg, sizeof(msg), d.headshot
-				? "ELIMINATED P%u (+150 HEADSHOT)"
-				: "ELIMINATED P%u (+100)", unsigned(d.targetId));
-			PushNetPager(msg);
-			ShowModeHudBanner(msg, 2200u, SOUND_PART_MISSION_COMPLETE);
+		}else if(d.shooterId == gClient->LocalPlayerId()){
+			if(d.killed){
+				char msg[96];
+				std::snprintf(msg, sizeof(msg), d.headshot
+					? "ELIMINATED P%u (+150 HEADSHOT)"
+					: "ELIMINATED P%u (+100)", unsigned(d.targetId));
+				PushNetPager(msg);
+				ShowModeHudBanner(msg, 2200u, SOUND_PART_MISSION_COMPLETE);
+			}else{
+				// Instant shooter hit-confirm feedback (blood burst + hit audio on struck remote player).
+				if(auto rIt = gRemoteProxies.find(d.targetId); rIt != gRemoteProxies.end()){
+					const Vec3 &tp = rIt->second.lastSampled.rootPos;
+					CParticle::AddParticle(PARTICLE_BLOOD_SMALL, CVector(tp.x, tp.y, tp.z + 0.25f), CVector(0.0f, 0.0f, 0.08f));
+					if(CPedPool *pp = CPools::GetPedPool()){
+						if(CPed *rped = (rIt->second.pedPoolRef >= 0) ? pp->GetAt(rIt->second.pedPoolRef) : nil){
+							if(rped->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised())
+								DMAudio.PlayOneShot(rped->m_audioEntityId, SOUND_PED_HIT, 1.0f);
+						}
+					}
+				}
+			}
 		}else if(d.killed){
 			char msg[96];
 			std::snprintf(msg, sizeof(msg), d.headshot
@@ -10693,9 +11901,18 @@ void Tick()
 
 		auto &proxy = gRemoteProxies[pid];
 		proxy.playerId = pid;
-		proxy.teamId = IsCooperativeMode(srvManifest.mode)
+		uint8_t resolvedTeamId = IsCooperativeMode(srvManifest.mode)
 			? 0u
 			: (IsTeamGameMode(srvManifest.mode) ? static_cast<uint8_t>(pid % 2u) : pid);
+		if(!IsCooperativeMode(srvManifest.mode) && IsTeamGameMode(srvManifest.mode)){
+			for(const auto &se : gClient->LastScoreboard()){
+				if(se.playerId == pid){
+					resolvedTeamId = se.teamId;
+					break;
+				}
+			}
+		}
+		proxy.teamId = resolvedTeamId;
 		proxy.lastSeenMs = nowMs;
 		proxy.lastSampled = sampled;
 
@@ -10708,7 +11925,8 @@ void Tick()
 			: (remoteDistSq > 220.0f * 220.0f);
 		const int32 desiredModel = ResolveAvatarModelForMode(
 			srvManifest.mode, pid, proxy.teamId,
-			(srvManifest.mode == GameModeId::CopsAndCrooks) ? gClient->CurrentObjectiveState().bossPlayerId : kInvalidPlayerId);
+			(srvManifest.mode == GameModeId::CopsAndCrooks) ? gClient->CurrentObjectiveState().bossPlayerId : kInvalidPlayerId,
+			(srvManifest.mode == GameModeId::CopsAndCrooks) ? gClient->CurrentObjectiveState().captainPlayerId : kInvalidPlayerId);
 		const bool modelChanged = (proxyPed != nil && proxy.spawnedModelId >= 0 && proxy.spawnedModelId != desiredModel);
 		if(proxyPed != nil && (farAwayAvatar || modelChanged || proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || proxyPed->GetClump() == nil)){
 			ClearProxyLeftWeapon(proxyPed, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
@@ -10799,17 +12017,36 @@ void Tick()
 			NetVrRigSnapshot ikRig = sampled;
 			CVehicle *seatVeh = (sampled.inVehicle && !carTransition) ? findVehicleByNetId(sampled.vehicleNetId) : nil;
 			if(sampled.inVehicle && !carTransition && seatVeh == nil && vPool != nil){
+				// Only fall back to a vehicle that explicitly lists `pid` in seatOccupants, or an owned
+				// vehicle right at `sampled.rootPos` (<= 6 m) — NEVER teleport the remote driver into a
+				// random distant ambient traffic car that happens to share `ownerPlayerId == pid`!
+				float bestOwnedDistSq = 6.0f * 6.0f;
+				CVehicle *nearestOwnedVeh = nil;
 				for(const auto &ekv : gClient->KnownEntities()){
 					const ManagedNetEntity &me = ekv.second;
 					if(me.kind != NetEntityKind::Vehicle) continue;
-					bool seated = (me.ownerPlayerId == pid);
-					for(uint8_t s = 0; s < 4 && !seated; ++s)
-						if(me.seatOccupants[s] == pid) seated = true;
-					if(seated){
+					bool explicitlySeated = false;
+					for(uint8_t s = 0; s < 4; ++s){
+						if(me.seatOccupants[s] == pid){ explicitlySeated = true; break; }
+					}
+					if(explicitlySeated){
 						seatVeh = findVehicleByNetId(me.entityId);
 						if(seatVeh != nil) break;
+					}else if(me.ownerPlayerId == pid){
+						if(CVehicle *cand = findVehicleByNetId(me.entityId)){
+							const CVector cp = cand->GetPosition();
+							const float dx = cp.x - sampled.rootPos.x;
+							const float dy = cp.y - sampled.rootPos.y;
+							const float d2 = dx * dx + dy * dy;
+							if(d2 < bestOwnedDistSq){
+								bestOwnedDistSq = d2;
+								nearestOwnedVeh = cand;
+							}
+						}
 					}
 				}
+				if(seatVeh == nil)
+					seatVeh = nearestOwnedVeh;
 			}
 
 			if(seatVeh != nil){
@@ -10900,8 +12137,15 @@ void Tick()
 			rt.lastLoudFireMs = proxy.lastLoudFireMs;
 			rt.hasFiredLoud = proxy.hasFiredLoud;
 
-			const bool showBlip = IsPlayerBlipVisible(
+			bool showBlip = IsPlayerBlipVisible(
 				srvManifest.mode, gClient->LocalTeamId(), viewerPos, rt, nowMs);
+			// In Cops 'n' Crooks when the Police Captain is dead and Boss intel is STALE, conceal the Boss's
+			// live entity radar blip from Cops so they only see the static grey Last Known Position until re-spotted!
+			if(srvManifest.mode == GameModeId::CopsAndCrooks && (gClient->LocalTeamId() % 2u) == 1u){
+				const auto &os = gClient->CurrentObjectiveState();
+				if(os.bossIntelStale && (proxy.teamId % 2u) == 0u)
+					showBlip = false;
+			}
 			// Role- & team-aware radar colors:
 			// 0=Red (Enemy), 1=Green (Co-op Ally), 2=Yellow/Gold (Carrier/Boss), 5=Cyan/Blue (Team Ally)
 			int32 desiredBlipColor = 0;
@@ -11124,8 +12368,9 @@ void OnLocalWeaponFired(int hand, int weaponType,
 
 	const Vec3 origin{ ox, oy, oz };
 	const Vec3 dir = VrRemoteBodyIK::NormV({ dx, dy, dz });
+	const bool isMeleeWeapon = (weaponType <= WEAPONTYPE_BASEBALLBAT);
 	uint8_t bestTarget = kInvalidPlayerId;
-	float bestAlong = 100.0f;
+	float bestAlong = isMeleeWeapon ? 2.8f : 100.0f;
 
 	for(const auto &kv : gRemoteProxies){
 		const NetVrRigSnapshot &rig = kv.second.lastSampled;
@@ -11137,10 +12382,15 @@ void OnLocalWeaponFired(int hand, int weaponType,
 			rig.rootPos.y,
 			rig.rootPos.z + 0.14f - rig.crouchFraction * 0.22f
 		};
+		const Vec3 targetLegs{
+			rig.rootPos.x,
+			rig.rootPos.y,
+			rig.rootPos.z - 0.38f
+		};
 		auto testSphere = [&](const Vec3 &center, float radius, float &outAlong) -> bool {
 			const Vec3 toTarget = VrRemoteBodyIK::SubV(center, origin);
 			const float along = VrRemoteBodyIK::DotV(toTarget, dir);
-			if(along <= 0.2f || along >= bestAlong)
+			if(along <= 0.1f || along >= bestAlong)
 				return false;
 			const Vec3 closest = VrRemoteBodyIK::AddV(origin, VrRemoteBodyIK::ScaleV(dir, along));
 			const float perpSq = VrRemoteBodyIK::LenSqV(VrRemoteBodyIK::SubV(center, closest));
@@ -11155,8 +12405,11 @@ void OnLocalWeaponFired(int hand, int weaponType,
 			outAlong = along;
 			return true;
 		};
+		const float torsoRad = rig.inVehicle ? 0.65f : 0.52f;
 		float hitAlong = 0.0f;
-		if(testSphere(targetHead, 0.28f, hitAlong) || testSphere(targetTorso, 0.52f, hitAlong)){
+		if(testSphere(targetHead, 0.30f, hitAlong) ||
+		   testSphere(targetTorso, torsoRad, hitAlong) ||
+		   (!rig.inVehicle && testSphere(targetLegs, 0.44f, hitAlong))){
 			bestAlong = hitAlong;
 			bestTarget = kv.first;
 		}
@@ -11325,12 +12578,13 @@ void OnLocalWeaponFired(int hand, int weaponType,
 	}
 
 	if(bestTarget != kInvalidPlayerId){
+		gLastDirectPvpClaimMs[bestTarget] = nowShotMs;
 		DamageClaim claim{};
 		claim.targetPlayerId = bestTarget;
-		claim.clientShotServerTimeMs = gClient->EstimatedServerTimeMs(SessionClockMs());
+		claim.clientShotServerTimeMs = shotRewindServerMs;
 		claim.rayOrigin = origin;
 		claim.rayDir = dir;
-		claim.maxRangeMeters = 100.0f;
+		claim.maxRangeMeters = isMeleeWeapon ? 3.2f : 100.0f;
 		claim.weaponType = static_cast<uint8_t>(std::clamp(weaponType, 0, 255));
 		claim.baseDamage = PvpWeaponBaseDamage(claim.weaponType, false);
 		gClient->SendDamageClaim(claim);
@@ -11382,7 +12636,9 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 		}
 		const char *roleTag = "";
 		if(srvManifest.mode == GameModeId::CopsAndCrooks){
-			if(kv.first == gClient->CurrentObjectiveState().bossPlayerId) roleTag = "[BOSS] ";
+			const auto &os = gClient->CurrentObjectiveState();
+			if(kv.first == os.bossPlayerId) roleTag = "[BOSS] ";
+			else if(kv.first == os.captainPlayerId) roleTag = "[CPT] ";
 			else roleTag = ((kv.second.teamId % 2u) == 0u) ? "[CRK] " : "[COP] ";
 		}else if(IsPvpCombatMode(srvManifest.mode) && IsTeamGameMode(srvManifest.mode)){
 			roleTag = ((kv.second.teamId % 2u) == 0u) ? "[RED] " : "[BLU] ";
@@ -11408,7 +12664,8 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 			out.push_back({ { os.domZonePos[z].x, os.domZonePos[z].y, os.domZonePos[z].z + 2.2f }, zbuf, 0u, false });
 		}
 	}
-	if(IsPvpCombatMode(srvManifest.mode) || srvManifest.mode == GameModeId::WaveSurvival){
+	if((IsPvpCombatMode(srvManifest.mode) && srvManifest.mode != GameModeId::GtaRace) ||
+	   srvManifest.mode == GameModeId::WaveSurvival){
 		for(const auto &slot : gPickups.Slots()){
 			if(!slot.available) continue;
 			const float dx = slot.position.x - viewerPos.x;

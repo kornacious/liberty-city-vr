@@ -727,6 +727,10 @@ enum class NetRowAction : uint8_t {
 	CycleUnlockIslands,
 	CycleStealthRuleset,
 	CycleFriendlyFire,
+	CycleMinPlayers,
+	CycleTargetRounds,
+	CycleStrictEvenTeams,
+	SwitchTeam,
 	CycleVoice,
 	SendPing,
 	ResetRaceCar,
@@ -784,6 +788,10 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleUnlockIslands ||
 			action == NetRowAction::CycleStealthRuleset ||
 			action == NetRowAction::CycleFriendlyFire ||
+			action == NetRowAction::CycleMinPlayers ||
+			action == NetRowAction::CycleTargetRounds ||
+			action == NetRowAction::CycleStrictEvenTeams ||
+			action == NetRowAction::SwitchTeam ||
 			action == NetRowAction::CycleVoice ||
 			action == NetRowAction::CycleDirectIpOctet);
 		gNetRows.push_back(std::move(rv));
@@ -837,6 +845,25 @@ void RefreshNetRows() {
 		}
 		if(snap.selectedMode == lcvr::net::GameModeId::FreeRoamCoop) {
 			pushRow("FRIENDLY FIRE", snap.selectedFriendlyFire ? "ON (CO-OP PVP)" : "OFF", editableOffline, NetRowAction::CycleFriendlyFire);
+		}
+		if(lcvr::net::IsPvpCombatMode(snap.selectedMode)) {
+			char minBuf[24];
+			std::snprintf(minBuf, sizeof(minBuf), "%u PLAYERS", static_cast<unsigned>(snap.selectedMinPlayers));
+			pushRow("MIN PLAYERS", minBuf, editableOffline, NetRowAction::CycleMinPlayers);
+			if(snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks) {
+				char rndBuf[24];
+				std::snprintf(rndBuf, sizeof(rndBuf), "%u ROUNDS", static_cast<unsigned>(snap.selectedTargetRounds));
+				pushRow("MATCH ROUNDS", rndBuf, editableOffline, NetRowAction::CycleTargetRounds);
+			}
+			if(lcvr::net::IsTeamGameMode(snap.selectedMode)) {
+				pushRow("TEAM BALANCE", snap.selectedRequireStrictEvenTeams ? "STRICT EVEN" : "WITHIN 1", editableOffline, NetRowAction::CycleStrictEvenTeams);
+			}
+		}
+		if(snap.connected && lcvr::net::IsTeamGameMode(snap.selectedMode) && !lcvr::net::IsCooperativeMode(snap.selectedMode)) {
+			const char *curTeamStr = (snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks)
+				? ((snap.localTeamId % 2u) == 0u ? "CROOKS" : "COPS")
+				: ((snap.localTeamId % 2u) == 0u ? "RED TEAM" : "BLUE TEAM");
+			pushRow("MY TEAM", curTeamStr, true, NetRowAction::SwitchTeam);
 		}
 		pushRow("ARENA MAP", lcvr::net::ArenaDisplayName(snap.selectedArena), editableOffline, NetRowAction::CycleArena);
 		const char *trafficLabel =
@@ -1026,6 +1053,24 @@ bool CycleNetRow(int rowIndex, int direction) {
 		if(!editableOffline) return false;
 		NetGameSession::CycleSelectedFriendlyFire(direction);
 		break;
+	case NetRowAction::CycleMinPlayers:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedMinPlayers(direction);
+		break;
+	case NetRowAction::CycleTargetRounds:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedTargetRounds(direction);
+		break;
+	case NetRowAction::CycleStrictEvenTeams:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedStrictEvenTeams(direction);
+		break;
+	case NetRowAction::SwitchTeam: {
+		if(!snap.connected) return false;
+		const uint8_t nextTeam = static_cast<uint8_t>((snap.localTeamId + 1u) % 2u);
+		NetGameSession::RequestSelectTeam(nextTeam);
+		break;
+	}
 	case NetRowAction::CycleVoice:
 		NetGameSession::CycleVoiceMode(direction);
 		break;

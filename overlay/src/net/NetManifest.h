@@ -67,6 +67,9 @@ struct SessionManifest {
 	bool highStarEvasionDecay = false; // Default false = authentic GTA III 1*-only decay
 	bool unlockAllIslands = true; // Default true = repair Callahan Bridge, open Porter Tunnel & Shoreside Lift Bridge
 	bool friendlyFire = false; // Optional PvP / friendly fire inside Co-op Sandbox
+	bool requireStrictEvenTeams = false; // Default false = balanced within 1 (|T0-T1|<=1); true = exact T0==T1
+	uint8_t minPlayersToStart = 1; // Minimum players required before competitive/objective match starts (1..32)
+	uint8_t matchTargetRounds = 6; // Target rounds for round-based modes like Cops 'n' Crooks (1..20; ties trigger bonus round)
 
 	void Serialize(ByteWriter &w) const
 	{
@@ -87,13 +90,17 @@ struct SessionManifest {
 		w.WriteU8(allowCheats ? 1u : 0u);
 		w.WriteU8(maxWantedStars);
 		w.WriteU8(highStarEvasionDecay ? 1u : 0u);
-		w.WriteU8(static_cast<uint8_t>((unlockAllIslands ? 1u : 0u) | (friendlyFire ? 2u : 0u)));
+		w.WriteU8(static_cast<uint8_t>((unlockAllIslands ? 1u : 0u) |
+		                               (friendlyFire ? 2u : 0u) |
+		                               (requireStrictEvenTeams ? 4u : 0u)));
+		w.WriteU8(static_cast<uint8_t>(std::clamp<uint8_t>(minPlayersToStart, 1u, 32u)));
+		w.WriteU8(static_cast<uint8_t>(std::clamp<uint8_t>(matchTargetRounds, 1u, 20u)));
 	}
 
 	bool Deserialize(ByteReader &r)
 	{
 		uint8_t eng = 0, wep = 0, asset = 0, traf = 0, want = 0, loco = 0;
-		uint8_t tier = 0, gm = 0, ar = 0, tpOnly = 0, cheats = 0, maxStars = 0, highDecay = 0, flags = 1;
+		uint8_t tier = 0, gm = 0, ar = 0, tpOnly = 0, cheats = 0, maxStars = 0, highDecay = 0, flags = 1, minP = 1, tgtR = 6;
 		if(!r.ReadU16(protocolVersion) ||
 		   !r.ReadU8(eng) || !r.ReadU8(wep) || !r.ReadU8(asset) ||
 		   !r.ReadU32(handlingHash) || !r.ReadU32(allowedScriptManifestHash) ||
@@ -103,6 +110,14 @@ struct SessionManifest {
 		   !r.ReadU8(cheats) || !r.ReadU8(maxStars) || !r.ReadU8(highDecay) ||
 		   !r.ReadU8(flags))
 			return false;
+		if(r.Remaining() >= 1u){
+			if(!r.ReadU8(minP))
+				return false;
+		}
+		if(r.Remaining() >= 1u){
+			if(!r.ReadU8(tgtR))
+				return false;
+		}
 		if(eng > static_cast<uint8_t>(EngineVariant::Upstate) ||
 		   wep > static_cast<uint8_t>(WeaponTableVariant::TriPack3) ||
 		   asset > static_cast<uint8_t>(AssetPackVariant::OriginalXboxSkinned) ||
@@ -129,6 +144,9 @@ struct SessionManifest {
 		highStarEvasionDecay = (highDecay != 0);
 		unlockAllIslands = (flags & 1u) != 0u;
 		friendlyFire = (flags & 2u) != 0u;
+		requireStrictEvenTeams = (flags & 4u) != 0u;
+		minPlayersToStart = static_cast<uint8_t>(std::clamp<uint8_t>(minP, 1u, 32u));
+		matchTargetRounds = static_cast<uint8_t>(std::clamp<uint8_t>(tgtR, 1u, 20u));
 		return true;
 	}
 };

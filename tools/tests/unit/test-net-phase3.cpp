@@ -107,11 +107,12 @@ void TestObjectiveModesAllSix()
 		assert(ctrl.State().winnerIdOrTeam == 2u);
 	}
 
-	// 4. FEN_TY7: Domination
+	// 4. FEN_TY7: Domination (5 zones A-E, Battlefront 30s neutral->owned / 60s enemy->neutral->friendly, 30s 5-cap lockdown)
 	{
 		ObjectiveModeController ctrl;
 		ctrl.Reset(GameModeId::FenTy7_Domination, ArenaMapId::IndustrialPark);
 		std::vector<ObjectiveScoreAward> awards;
+		assert(ObjectiveStateSnapshot::kDomZoneCount == 5u);
 		const Vec3 zoneA = ctrl.State().domZonePos[0];
 
 		// Contested by both teams -> stays neutral
@@ -119,33 +120,78 @@ void TestObjectiveModesAllSix()
 		assert(ctrl.State().domProgress[0] == 0);
 		assert(ctrl.State().domOwnerTeam[0] == 0xFFu);
 
-		// Uncontested Team 0 captures Zone A over 4 s
-		for(uint32_t t = 500; t <= 4500; t += 400)
+		// Uncontested Team 0 captures neutral Zone A over 30 s (NOT captured at 15 s!)
+		uint32_t t = 100;
+		for(int s = 0; s < 30; ++s){ // 15 s
+			t += 500;
 			ctrl.Step(t, { { 0, 0, zoneA, true, false } }, awards);
+		}
+		assert(ctrl.State().domOwnerTeam[0] == 0xFFu);
+		assert(ctrl.State().domProgress[0] <= -45 && ctrl.State().domProgress[0] >= -55);
+		for(int s = 0; s < 32; ++s){ // +16 s -> >= 30 s total -> Red captures!
+			t += 500;
+			ctrl.Step(t, { { 0, 0, zoneA, true, false } }, awards);
+		}
 		assert(ctrl.State().domOwnerTeam[0] == 0u);
+		assert(ctrl.State().domProgress[0] == -100);
 
 		// Periodic 1-second tick awards points to Team 0
-		ctrl.Step(5600, { { 0, 0, zoneA, true, false } }, awards);
+		t += 1100;
+		ctrl.Step(t, { { 0, 0, zoneA, true, false } }, awards);
 		assert(ctrl.State().domTeamScore[0] >= 5u);
+
+		// Blue (Team 1) drains Red-owned Zone A: 30 s to neutralize (-100 -> 0 White), then 30 s to capture (0 -> +100 Blue) = 60 s!
+		for(int s = 0; s < 62; ++s){
+			t += 500;
+			ctrl.Step(t, { { 1, 1, zoneA, true, false } }, awards);
+		}
+		assert(ctrl.State().domOwnerTeam[0] == 0xFFu); // Neutralized after 30 s!
+		for(int s = 0; s < 62; ++s){
+			t += 500;
+			ctrl.Step(t, { { 1, 1, zoneA, true, false } }, awards);
+		}
+		assert(ctrl.State().domOwnerTeam[0] == 1u); // Captured by Blue after 60 s total!
+
+		// 5-Zone Total Domination Lockdown: Blue captures remaining 4 zones B..E -> 30 s lockdown starts!
+		std::vector<ObjectivePlayerInput> all5Blue;
+		for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z)
+			all5Blue.push_back({ static_cast<uint8_t>(1 + z), 1u, ctrl.State().domZonePos[z], true, false });
+		for(int s = 0; s < 64; ++s){
+			t += 500;
+			ctrl.Step(t, all5Blue, awards);
+		}
+		assert(ctrl.State().domLockdownTeam == 1u);
+		assert(ctrl.State().domLockdownRemainingSec > 0u && ctrl.State().domLockdownRemainingSec <= 30u);
+		assert(!ctrl.State().roundEnded);
+
+		// Hold all 5 zones for 30 s -> Blue wins by total domination!
+		for(int s = 0; s < 65 && !ctrl.State().roundEnded; ++s){
+			t += 500;
+			ctrl.Step(t, {}, awards);
+		}
+		assert(ctrl.State().roundEnded);
+		assert(ctrl.State().winnerIdOrTeam == 1u);
 	}
 
 	// 5. GtaRace
 	{
+		// 5. GtaRace (authentic 10-gate Staunton Grand Avenue road circuit)
 		ObjectiveModeController ctrl;
 		ctrl.Reset(GameModeId::GtaRace, ArenaMapId::Staunton);
 		std::vector<ObjectiveScoreAward> awards;
 		const auto cps = ctrl.State().checkpoints;
 		const uint8_t n = ctrl.State().checkpointCount;
-		assert(n == 6);
+		assert(n == 10);
 
-		// Trying to skip straight to CP 2 does NOT advance CP 0
+		// Trying to skip straight to CP 2 does NOT advance CP 1 (racers start at CP 1 and finish lap on CP 0)
 		ctrl.Step(100, { { 0, 0, cps[2], true, true } }, awards);
 		assert(awards.empty());
 
-		// Drive cleanly through 2 full laps -> wins race
+		// Drive cleanly through 2 full laps (1..n-1 then 0 = Start/Finish line) -> wins race
 		uint32_t t = 200;
 		for(int lap = 0; lap < 2; ++lap){
-			for(uint8_t i = 0; i < n; ++i){
+			for(uint8_t step = 0; step < n; ++step){
+				const uint8_t i = static_cast<uint8_t>((step + 1u) % n);
 				t += 200;
 				assert(ctrl.Step(t, { { 0, 0, cps[i], true, true } }, awards));
 				assert(!awards.empty());
