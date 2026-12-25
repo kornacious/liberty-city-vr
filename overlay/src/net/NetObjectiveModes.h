@@ -85,9 +85,10 @@ struct ObjectiveStateSnapshot {
 	std::array<uint8_t, kDomZoneCount> domOwnerTeam{ 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
 	std::array<int8_t, kDomZoneCount> domProgress{ 0, 0, 0, 0, 0 }; // -100 = Team 0 (Red), 0 = Neutral, +100 = Team 1 (Blue)
 	std::array<uint16_t, 2> domTeamScore{ 0, 0 };
-	uint16_t domTargetScore = 600; // +5/sec per zone + 30s total-domination lockdown win
+	uint16_t domTargetScore = 1800; // +5/sec per zone (3 zones = 15 pts/s -> ~2-5 min 5-zone match) + 30s total-domination lockdown win
 	uint8_t domLockdownTeam = kInvalidPlayerId;
 	uint16_t domLockdownRemainingSec = 0;
+	uint8_t domContestedMask = 0; // Bit z set when both Red & Blue stand inside Zone z simultaneously
 
 	// GtaRace (up to 12 main-road checkpoints forming a true street lap)
 	uint8_t checkpointCount = 6;
@@ -188,6 +189,7 @@ struct ObjectiveStateSnapshot {
 			w.WriteU16(domTeamScore[1]);
 			w.WriteU8(domLockdownTeam);
 			w.WriteU16(domLockdownRemainingSec);
+			w.WriteU8(domContestedMask);
 			for(size_t z = 0; z < kDomZoneCount; ++z){
 				w.WriteF32(domZonePos[z].x);
 				w.WriteF32(domZonePos[z].y);
@@ -329,7 +331,7 @@ struct ObjectiveStateSnapshot {
 		}
 		case GameModeId::FenTy7_Domination: {
 			if(!r.ReadU16(domTargetScore) || !r.ReadU16(domTeamScore[0]) || !r.ReadU16(domTeamScore[1]) ||
-			   !r.ReadU8(domLockdownTeam) || !r.ReadU16(domLockdownRemainingSec))
+			   !r.ReadU8(domLockdownTeam) || !r.ReadU16(domLockdownRemainingSec) || !r.ReadU8(domContestedMask))
 				return false;
 			for(size_t z = 0; z < kDomZoneCount; ++z){
 				if(!r.ReadF32(domZonePos[z].x) || !r.ReadF32(domZonePos[z].y) || !r.ReadF32(domZonePos[z].z) ||
@@ -1158,6 +1160,7 @@ public:
 			}
 			state_.domLockdownTeam = kInvalidPlayerId;
 			state_.domLockdownRemainingSec = 0;
+			state_.domContestedMask = 0;
 			state_.primaryObjectivePos = state_.domZonePos[0];
 			break;
 		}
@@ -1761,8 +1764,10 @@ private:
 	{
 		bool changed = false;
 		// Star Wars: Battlefront (2004/2005) style capture rate:
-		// 30.0 seconds neutral (0) -> captured (+/-100), and 60.0 seconds full enemy (+/-100) -> neutral (0) -> friendly (-/+100)!
-		const float stepDelta = (static_cast<float>(dtMs) / (kDomCaptureDurationSec * 1000.0f)) * 100.0f;
+		// 1 player = 1.0x (30.0s neutral -> captured, 60.0s full enemy -> neutral -> friendly);
+		// additional friendly teammates in the zone scale capture speed up to 2.0x (15.0s / 30.0s)!
+		const float baseStepDelta = (static_cast<float>(dtMs) / (kDomCaptureDurationSec * 1000.0f)) * 100.0f;
+		uint8_t newContestedMask = 0u;
 
 		for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z){
 			int teamCount[2] = { 0, 0 };
@@ -1772,8 +1777,12 @@ private:
 					teamCount[p.teamId % 2u] += 1;
 				}
 			}
-			if(teamCount[0] > 0 && teamCount[1] == 0){
-				// Red (Team 0) pushes progress toward -100.
+			if(teamCount[0] > 0 && teamCount[1] > 0){
+				newContestedMask |= static_cast<uint8_t>(1u << z);
+			}else if(teamCount[0] > 0 && teamCount[1] == 0){
+				// Red (Team 0) pushes progress toward -100 (1p = 1.0x, 2p = 1.5x, 3p+ = 2.0x).
+				const float speedMult = std::min(2.0f, 1.0f + 0.5f * static_cast<float>(teamCount[0] - 1));
+				const float stepDelta = baseStepDelta * speedMult;
 				const float prevF = domProgressFloat_[z];
 				domProgressFloat_[z] = std::max(-100.0f, prevF - stepDelta);
 				const int8_t nextI = static_cast<int8_t>(std::lround(domProgressFloat_[z]));
@@ -1800,7 +1809,9 @@ private:
 					changed = true;
 				}
 			}else if(teamCount[1] > 0 && teamCount[0] == 0){
-				// Blue (Team 1) pushes progress toward +100.
+				// Blue (Team 1) pushes progress toward +100 (1p = 1.0x, 2p = 1.5x, 3p+ = 2.0x).
+				const float speedMult = std::min(2.0f, 1.0f + 0.5f * static_cast<float>(teamCount[1] - 1));
+				const float stepDelta = baseStepDelta * speedMult;
 				const float prevF = domProgressFloat_[z];
 				domProgressFloat_[z] = std::min(100.0f, prevF + stepDelta);
 				const int8_t nextI = static_cast<int8_t>(std::lround(domProgressFloat_[z]));
@@ -1827,6 +1838,10 @@ private:
 					changed = true;
 				}
 			}
+		}
+		if(newContestedMask != state_.domContestedMask){
+			state_.domContestedMask = newContestedMask;
+			changed = true;
 		}
 
 		// 5-Zone Total Domination Lockdown: if one team holds ALL 5 zones, start a 30-second countdown.
@@ -2296,11 +2311,12 @@ inline std::string FormatObjectiveSummary(const ObjectiveStateSnapshot &s,
 			              static_cast<unsigned>(s.domLockdownRemainingSec),
 			              ch(0), ch(1), ch(2), ch(3), ch(4));
 		}else{
-			std::snprintf(buf, sizeof(buf), "DOM RED %u - %u BLU /%u (%c%c%c%c%c)",
+			std::snprintf(buf, sizeof(buf), "DOM RED %u - %u BLU /%u (%c%c%c%c%c)%s",
 			              static_cast<unsigned>(s.domTeamScore[0]),
 			              static_cast<unsigned>(s.domTeamScore[1]),
 			              static_cast<unsigned>(s.domTargetScore),
-			              ch(0), ch(1), ch(2), ch(3), ch(4));
+			              ch(0), ch(1), ch(2), ch(3), ch(4),
+			              s.domContestedMask != 0u ? " [CONTESTED]" : "");
 		}
 		return buf;
 	}

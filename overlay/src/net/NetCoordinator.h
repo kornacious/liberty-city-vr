@@ -172,6 +172,7 @@ enum class SharedPickupKind : uint8_t {
 struct PickupTakenNotification {
 	uint8_t collectorPlayerId = kInvalidPlayerId;
 	SharedPickupKind kind = SharedPickupKind::PoliceBribe;
+	uint8_t pickupId = 0xFFu; // 0..7 = ArenaPickupManager slot ID, 0xFF = world GTA III pickup
 	Vec3 position{};
 };
 
@@ -181,6 +182,8 @@ struct PlayerHealthNotification {
 	uint8_t armour = 0;
 	bool alive = true;
 	bool invulnerable = false;
+	bool spawnProtected = false;
+	uint8_t shieldRemainingSec = 0;
 	uint16_t deathAnimId = 0xFFFFu;
 };
 
@@ -228,7 +231,7 @@ public:
 	void AutoBalanceTeams(uint32_t nowMs);
 	void ForceStartMatch(uint32_t nowMs);
 	uint8_t SharedWantedStars() const { return sharedWantedStars_; }
-	bool ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs);
+	bool ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs, uint8_t killerPlayerId = kInvalidPlayerId);
 
 	// Read-only inspector accessors for non-VR dedicated server UI & sync diagnostics (occupies 0 player slots).
 	bool GetLatestPlayerRig(uint8_t playerId, NetVrRigSnapshot &out) const;
@@ -313,6 +316,7 @@ private:
 		uint8_t armour = 0;
 		bool alive = true;
 		uint32_t spawnProtectedUntilMs = 0;
+		uint8_t lastBroadcastShieldSec = 0;
 		uint8_t wantedStars = 0;
 		uint16_t kills = 0;
 		uint16_t deaths = 0;
@@ -360,6 +364,7 @@ private:
 	void HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leavingOwnerId, bool ownerDisconnected, uint32_t nowMs);
 	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
 	void DespawnAllActiveWaveEnemies();
+	void BroadcastPlayerShieldState(PeerSession &peer, uint32_t nowMs);
 	void BroadcastWaveState();
 	void RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs);
 	void BroadcastObjectiveState();
@@ -484,7 +489,7 @@ public:
 	bool SendCopHandover(uint16_t copEntityId, uint16_t cruiserEntityId, uint8_t targetPlayerId);
 	bool SendPedSpeech(uint16_t entityId, uint16_t soundId);
 	bool SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t colour2);
-	bool SendPickupTaken(SharedPickupKind kind, const Vec3 &position);
+	bool SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId = 0xFFu);
 	bool SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
 	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);

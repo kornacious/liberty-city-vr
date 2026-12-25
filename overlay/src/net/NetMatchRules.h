@@ -381,6 +381,18 @@ public:
 		}
 	}
 
+	bool MarkPickupClaimedById(uint8_t pickupId, uint32_t nowMs)
+	{
+		for(auto &s : slots_){
+			if(s.pickupId != pickupId) continue;
+			if(!s.available) return false;
+			s.available = false;
+			s.respawnAtMs = nowMs + kDefaultRespawnMs;
+			return true;
+		}
+		return false;
+	}
+
 	bool TryClaimPickup(uint8_t pickupId, const Vec3 &playerPos, uint32_t nowMs,
 	                    ArenaPickupKind *claimedKindOut = nullptr)
 	{

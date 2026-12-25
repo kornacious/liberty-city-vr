@@ -146,6 +146,8 @@ struct RemoteAvatarProxy {
 	uint8_t syncedArmour = 0;
 	bool syncedAlive = true;
 	bool syncedInvulnerable = false;
+	bool syncedSpawnProtected = false;
+	uint8_t syncedShieldRemSec = 0;
 	uint16_t syncedDeathAnimId = 0xFFFFu;
 	bool hasSyncedHealth = false;
 };
@@ -190,6 +192,7 @@ struct SyncedWorldEntityProxy {
 	bool isWaveEnemy = false;
 	uint32_t lastWaveOrderMs = 0;
 	uint32_t waveFarSinceMs = 0;
+	uint32_t lastRemoteFireFxMs = 0;
 };
 
 struct CustodianVehicleState {
@@ -863,6 +866,10 @@ bool gGangHostilitySuppressed = false;
 uint32_t gLastGangNeutralizeMs = 0;
 uint16_t gLastMatchCountdownSec = 0;
 uint16_t gLastActiveMatchRemSec = 0xFFFFu;
+uint32_t gLocalSpawnProtectedUntilMs = 0;
+bool gLocalSpawnShieldApplied = false;
+float gLocalSpawnShieldFloorHp = 100.0f;
+uint8_t gLastShieldHudSec = 0;
 bool gArenaPickupsLoadedForSession = false;
 bool gStarterLoadoutApplied = false;
 std::chrono::steady_clock::time_point gSessionStart;
@@ -1128,8 +1135,10 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 		const uint8_t localStars = (player->m_pWanted != nil)
 			? static_cast<uint8_t>(std::clamp<int>(player->m_pWanted->GetWantedLevel(), 0, 6))
 			: 0u;
-		const bool localInvuln = !player->m_bCanBeDamaged ||
-			(player->bBulletProof && player->bFireProof && player->bExplosionProof && player->bCollisionProof);
+		const bool localInvuln = gLocalSpawnShieldApplied
+			? !player->m_bCanBeDamaged
+			: (!player->m_bCanBeDamaged ||
+			   (player->bBulletProof && player->bFireProof && player->bExplosionProof && player->bCollisionProof));
 		snap.SetWantedAndFlags(localStars, gLocalWantedBorrowed, localInvuln);
 	}
 	// When driving in button drive-by mode (ANIM_STD_CAR_DRIVEBY_LEFT/RIGHT), stream that exact
@@ -1552,6 +1561,18 @@ void DestroyAllProxies()
 	gLastGangNeutralizeMs = 0;
 	gLastMatchCountdownSec = 0;
 	gLastActiveMatchRemSec = 0xFFFFu;
+	gLocalSpawnProtectedUntilMs = 0;
+	gLastShieldHudSec = 0;
+	if(gLocalSpawnShieldApplied){
+		if(CPlayerPed *lp = FindPlayerPed(); lp != nil && lp->m_bCanBeDamaged){
+			lp->bBulletProof = false;
+			lp->bFireProof = false;
+			lp->bExplosionProof = false;
+			lp->bCollisionProof = false;
+			lp->bMeleeProof = false;
+		}
+		gLocalSpawnShieldApplied = false;
+	}
 	if(gPingRadarBlip != 0){
 		CRadar::ClearBlip(gPingRadarBlip);
 		gPingRadarBlip = 0;
@@ -2512,6 +2533,8 @@ CPed *FindNearestAlivePlayerPed(const CVector &fromPos)
 	return best;
 }
 
+Vec3 ResolveStreetPointForWaveEnemy(ArenaMapId arena, uint8_t slot, const Vec3 &hint);
+
 CPed *SpawnOwnedWaveCombatantPed(const ManagedNetEntity &ent)
 {
 	ScopedReplicaGuard replicaGuard;
@@ -2543,15 +2566,9 @@ CPed *SpawnOwnedWaveCombatantPed(const ManagedNetEntity &ent)
 		}
 	}
 
-	CVector spawnPos(ent.position.x, ent.position.y, ent.position.z);
-	const int32 nodeIdx = ThePaths.FindNodeClosestToCoors(spawnPos, PATH_PED, 65.0f, false, false);
-	if(nodeIdx >= 0 && nodeIdx < ThePaths.m_numPathNodes){
-		spawnPos = ThePaths.m_pathNodes[nodeIdx].GetPosition();
-	}
-	bool foundZ = false;
-	const float gz = CWorld::FindGroundZFor3DCoord(spawnPos.x, spawnPos.y, spawnPos.z + 18.0f, &foundZ);
-	if(foundZ)
-		spawnPos.z = gz + 1.0f;
+	const ArenaMapId arena = gClient ? gClient->ServerManifest().arena : ArenaMapId::Portland;
+	const Vec3 safeStreet = ResolveStreetPointForWaveEnemy(arena, static_cast<uint8_t>(ent.entityId & 0xFFu), ent.position);
+	CVector spawnPos(safeStreet.x, safeStreet.y, safeStreet.z);
 
 	CCivilianPed *ped = new CCivilianPed(PEDTYPE_GANG1, modelIndex);
 	if(ped == nil)
@@ -3230,6 +3247,14 @@ void DetachLocalPlayerFromVehicle(CPlayerPed *player)
 		CWorld::Add(player);
 		AudioManager.PlayerJustLeftCar();
 	}
+}
+
+Vec3 ResolveStreetPointForWaveEnemy(ArenaMapId arena, uint8_t slot, const Vec3 &hint)
+{
+	Re3SpawnQueryState st{};
+	const SpawnWorldCallbacks cb = MakeRe3SpawnCallbacks(st);
+	const SpawnResolution res = ResolveSafeStreetSpawn(arena, slot, &hint, 1.0f, cb);
+	return res.pedCenterPos;
 }
 
 void TeleportLocalPlayerToSafeStreet(ArenaMapId arena,
@@ -5413,6 +5438,8 @@ bool IsLocalPlayerInvulnerable(const CPlayerPed *player)
 {
 	if(player == nil)
 		return false;
+	if(gLocalSpawnShieldApplied)
+		return !player->m_bCanBeDamaged;
 	return !player->m_bCanBeDamaged ||
 		(player->bBulletProof && player->bFireProof && player->bExplosionProof && player->bCollisionProof);
 }
@@ -6951,9 +6978,13 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 	while(gClient->PopPickupTakenEvent(pickupEv)){
 		if(pickupEv.collectorPlayerId == localPid)
 			continue;
-		for(const auto &slot : gPickups.Slots()){
-			if(slot.available)
-				gPickups.TryClaimPickup(slot.pickupId, pickupEv.position, nowMs);
+		if(pickupEv.pickupId != 0xFFu){
+			gPickups.MarkPickupClaimedById(pickupEv.pickupId, nowMs);
+		}else{
+			for(const auto &slot : gPickups.Slots()){
+				if(slot.available)
+					gPickups.TryClaimPickup(slot.pickupId, pickupEv.position, nowMs);
+			}
 		}
 		const int16 wantModel =
 			(pickupEv.kind == SharedPickupKind::PoliceBribe) ? MI_PICKUP_BRIBE :
@@ -7980,7 +8011,27 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 				}
 				ped = SpawnRemoteProxyPed(ent.position, ent.modelId ? ent.modelId : MI_MALE01);
 				if(ped != nil){
-					gWorldEntities[ent.entityId] = { ent.entityId, NetEntityKind::AmbientPed, CPools::GetPedRef(ped), float(ent.health), ent.destroyed, -1, -1, 0, -1, false, 0, 0, 0 };
+					SyncedWorldEntityProxy rp{};
+					rp.entityId = ent.entityId;
+					rp.kind = NetEntityKind::AmbientPed;
+					rp.poolRef = CPools::GetPedRef(ped);
+					rp.lastSyncedHealth = float(ent.health);
+					rp.destroyed = ent.destroyed;
+					rp.isWaveEnemy = (ent.pedType == static_cast<uint8_t>(AmbientPedKind::WaveEnemy));
+					if(rp.isWaveEnemy && !ent.destroyed &&
+					   ent.extra0 >= static_cast<int8_t>(WEAPONTYPE_COLT45) &&
+					   ent.extra0 <= static_cast<int8_t>(WEAPONTYPE_M16)){
+						const eWeaponType wt = static_cast<eWeaponType>(ent.extra0);
+						const int32 wModel = CWeaponInfo::GetWeaponInfo(wt)->m_nModelId;
+						if(wModel <= 0 || CStreaming::HasModelLoaded(wModel)){
+							ped->GiveWeapon(wt, 9999);
+							ped->SetCurrentWeapon(wt);
+							rp.equippedWeaponType = static_cast<int32>(wt);
+						}else{
+							CStreaming::RequestModel(wModel, 0);
+						}
+					}
+					gWorldEntities[ent.entityId] = rp;
 					if(ent.destroyed){
 						ped->m_fHealth = 0.0f;
 						ped->SetDead();
@@ -8048,7 +8099,9 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						ps.headingRad = ped->m_fRotationCur;
 						ps.animState = ClassifyPedAnimState(ped, false);
 						ps.health = deadNow ? 0u : static_cast<uint8_t>(std::clamp(ped->m_fHealth, 0.0f, 255.0f));
-						ps.weaponAndFlags = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(ped->GetWeapon()->m_eWeaponType), 0, 255));
+						const uint16_t wepLow = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(ped->GetWeapon()->m_eWeaponType), 0, 255));
+						const bool firingNow = !deadNow && (ped->m_nPedState == PED_ATTACK);
+						ps.weaponAndFlags = static_cast<uint16_t>(wepLow | (firingNow ? 0x0100u : 0u));
 						anim_sync::CaptureLivePedAnimStack(ped, ps);
 						proxy.lastSyncedHealth = static_cast<float>(ps.health);
 						ownedCruisePeds.push_back(ps);
@@ -8261,8 +8314,14 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							ped->SetHeading(smoothYaw);
 							ped->m_fHealth = static_cast<float>(rps.health);
 							proxy.lastSyncedHealth = static_cast<float>(rps.health);
-							// Equip authentic weapons on synced police / SWAT / FBI / Army officers.
-							const int32 desiredWep = static_cast<int32>(rps.weaponAndFlags & 0xFFu);
+							// Equip authentic weapons on synced police / SWAT / FBI / Army officers and Wave Survival enemies.
+							int32 desiredWep = static_cast<int32>(rps.weaponAndFlags & 0xFFu);
+							if(desiredWep == WEAPONTYPE_UNARMED &&
+							   ent.pedType == static_cast<uint8_t>(AmbientPedKind::WaveEnemy) &&
+							   ent.extra0 >= static_cast<int8_t>(WEAPONTYPE_COLT45) &&
+							   ent.extra0 <= static_cast<int8_t>(WEAPONTYPE_M16)){
+								desiredWep = static_cast<int32>(ent.extra0);
+							}
 							if(desiredWep != proxy.equippedWeaponType &&
 							   desiredWep >= WEAPONTYPE_UNARMED && desiredWep < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS){
 								if(desiredWep == WEAPONTYPE_UNARMED){
@@ -8278,6 +8337,24 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 									}else{
 										CStreaming::RequestModel(wModel, 0);
 									}
+								}
+							}
+							// Play gunfire audio & muzzle flash on remote armed Wave/NPC combatants when firing.
+							const bool remoteFiring = (rps.weaponAndFlags & 0x0100u) != 0u;
+							if(remoteFiring && desiredWep >= WEAPONTYPE_COLT45 && desiredWep <= WEAPONTYPE_M16){
+								const uint32_t cadenceMs =
+									(desiredWep == WEAPONTYPE_SHOTGUN) ? 720u :
+									((desiredWep == WEAPONTYPE_COLT45) ? 420u : 150u);
+								if(nowMs - proxy.lastRemoteFireFxMs >= cadenceMs){
+									proxy.lastRemoteFireFxMs = nowMs;
+									if(ped->m_audioEntityId >= 0 && DMAudio.IsAudioInitialised()){
+										DMAudio.SetEntityStatus(ped->m_audioEntityId, TRUE);
+										DMAudio.PlayOneShot(ped->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
+									}
+									const float fwdX = -std::sin(smoothYaw);
+									const float fwdY = std::cos(smoothYaw);
+									const CVector muzzle(safePedPos.x + fwdX * 0.65f, safePedPos.y + fwdY * 0.65f, safePedPos.z + 0.35f);
+									CParticle::AddParticle(PARTICLE_GUNFLASH, muzzle, CVector(fwdX * 0.1f, fwdY * 0.1f, 0.02f), nil, 0.12f);
 								}
 							}
 							const float spd = std::hypot(rps.velocity.x, rps.velocity.y);
@@ -9266,8 +9343,11 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 						const uint8_t myT = static_cast<uint8_t>(localTeam % 2u);
 						const int prog = static_cast<int>(os.domProgress[z]);
 						const int pct = std::abs(prog);
+						const bool contested = (os.domContestedMask & static_cast<uint8_t>(1u << z)) != 0u;
 						char pmsg[96];
-						if(os.domOwnerTeam[z] == myT && pct >= 100){
+						if(contested){
+							std::snprintf(pmsg, sizeof(pmsg), "ZONE %c CONTESTED! (%d%%)", kZoneLetters[z], pct);
+						}else if(os.domOwnerTeam[z] == myT && pct >= 100){
 							std::snprintf(pmsg, sizeof(pmsg), "HOLDING ZONE %c (SECURED)", kZoneLetters[z]);
 						}else if((myT == 0u && prog > 0) || (myT == 1u && prog < 0)){
 							// Draining enemy zone from 100% -> 0% (Neutral) first!
@@ -9726,7 +9806,7 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 						const SharedPickupKind sharedKind =
 							(claimed == ArenaPickupKind::Health) ? SharedPickupKind::Health :
 							((claimed == ArenaPickupKind::Armour) ? SharedPickupKind::Armour : SharedPickupKind::Weapon);
-						gClient->SendPickupTaken(sharedKind, slot.position);
+						gClient->SendPickupTaken(sharedKind, slot.position, slot.pickupId);
 					}
 				}
 			}
@@ -11800,17 +11880,59 @@ void Tick()
 		}
 	}
 
-	// Drain incoming victim-authoritative player health notifications for remote proxies.
+	// Drain incoming victim-authoritative player health & spawn-shield notifications.
 	PlayerHealthNotification hpEv{};
 	while(gClient->PopPlayerHealthEvent(hpEv)){
+		if(hpEv.playerId == gClient->LocalPlayerId()){
+			if(hpEv.spawnProtected && hpEv.shieldRemainingSec > 0u){
+				const bool wasShielded = (nowMs < gLocalSpawnProtectedUntilMs);
+				gLocalSpawnProtectedUntilMs = nowMs + static_cast<uint32_t>(hpEv.shieldRemainingSec) * 1000u;
+				if(!wasShielded && localPed != nil)
+					gLocalSpawnShieldFloorHp = std::max(100.0f, localPed->m_fHealth);
+			}else{
+				gLocalSpawnProtectedUntilMs = 0u;
+			}
+			continue;
+		}
 		auto &rp = gRemoteProxies[hpEv.playerId];
 		rp.playerId = hpEv.playerId;
 		rp.syncedHealth = hpEv.health;
 		rp.syncedArmour = hpEv.armour;
 		rp.syncedAlive = hpEv.alive;
 		rp.syncedInvulnerable = hpEv.invulnerable;
+		rp.syncedSpawnProtected = hpEv.spawnProtected;
+		rp.syncedShieldRemSec = hpEv.shieldRemainingSec;
 		rp.syncedDeathAnimId = hpEv.deathAnimId;
 		rp.hasSyncedHealth = true;
+	}
+
+	// Enforce replicated 7 s spawn shield locally (blocks local NPC/explosion/car damage + live HUD countdown).
+	if(localPed != nil && !localPed->DyingOrDead() && nowMs < gLocalSpawnProtectedUntilMs){
+		localPed->bBulletProof = true;
+		localPed->bFireProof = true;
+		localPed->bExplosionProof = true;
+		localPed->bCollisionProof = true;
+		localPed->bMeleeProof = true;
+		if(localPed->m_fHealth < gLocalSpawnShieldFloorHp)
+			localPed->m_fHealth = gLocalSpawnShieldFloorHp;
+		gLocalSpawnShieldApplied = true;
+		const uint8_t remSec = static_cast<uint8_t>(std::min<uint32_t>(255u, (gLocalSpawnProtectedUntilMs - nowMs + 999u) / 1000u));
+		if(remSec != gLastShieldHudSec && remSec > 0u){
+			gLastShieldHudSec = remSec;
+			char smsg[64];
+			std::snprintf(smsg, sizeof(smsg), "SPAWN SHIELD ACTIVE: %us", unsigned(remSec));
+			ShowPersistentModeHudTip(smsg, nowMs, 300u);
+		}
+	}else if(gLocalSpawnShieldApplied){
+		if(localPed != nil && localPed->m_bCanBeDamaged){
+			localPed->bBulletProof = false;
+			localPed->bFireProof = false;
+			localPed->bExplosionProof = false;
+			localPed->bCollisionProof = false;
+			localPed->bMeleeProof = false;
+		}
+		gLocalSpawnShieldApplied = false;
+		gLastShieldHudSec = 0u;
 	}
 
 	// Handle incoming damage & respawn notifications (respecting local invulnerability when cheats are allowed).
@@ -12624,7 +12746,8 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 		const CVector p = lp->GetPosition();
 		viewerPos = { p.x, p.y, p.z };
 		char buf[96];
-		std::snprintf(buf, sizeof(buf), "P%u %s [LOCAL] HP:%.0f",
+		std::snprintf(buf, sizeof(buf), "%sP%u %s [LOCAL] HP:%.0f",
+			gLocalSpawnShieldApplied ? "[SHIELD] " : "",
 			unsigned(localPid), gLocalPlayerName.c_str(), lp->m_fHealth);
 		out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, true });
 	}
@@ -12663,18 +12786,22 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 		         gClient->CurrentObjectiveState().playerCarriedCash[kv.first] > 0u){
 			roleTag = "[$] ";
 		}
-		char buf[96];
-		std::snprintf(buf, sizeof(buf), "%sP%u %s HP:%.0f",
-			roleTag, unsigned(kv.first), pName, ped->m_fHealth);
+		const char *shieldTag = kv.second.syncedSpawnProtected ? "[SHIELD] " : "";
+		char buf[112];
+		std::snprintf(buf, sizeof(buf), "%s%sP%u %s HP:%.0f",
+			shieldTag, roleTag, unsigned(kv.first), pName, ped->m_fHealth);
 		out.push_back({ { p.x, p.y, p.z + 1.25f }, buf, 0u, false });
 	}
 
-	// Floating labels for active Domination zones (A/B/C) & arena pickups so players know what each beacon is.
+	// Floating labels for all 5 active Domination zones (A..E) & arena pickups so players know what each beacon is.
 	if(srvManifest.mode == GameModeId::FenTy7_Domination){
-		static constexpr char kZoneLetters[3] = { 'A', 'B', 'C' };
+		static constexpr char kZoneLetters[ObjectiveStateSnapshot::kDomZoneCount] = { 'A', 'B', 'C', 'D', 'E' };
 		const auto &os = gClient->CurrentObjectiveState();
-		for(int z = 0; z < 3; ++z){
-			const char *ownerStr = (os.domOwnerTeam[z] == 0u) ? "RED" : ((os.domOwnerTeam[z] == 1u) ? "BLU" : "NEUTRAL");
+		for(size_t z = 0; z < ObjectiveStateSnapshot::kDomZoneCount; ++z){
+			const bool contested = (os.domContestedMask & static_cast<uint8_t>(1u << z)) != 0u;
+			const char *ownerStr = contested
+				? "CONTESTED"
+				: ((os.domOwnerTeam[z] == 0u) ? "RED" : ((os.domOwnerTeam[z] == 1u) ? "BLU" : "NEUTRAL"));
 			char zbuf[64];
 			std::snprintf(zbuf, sizeof(zbuf), "ZONE %c [%s %d%%]",
 				kZoneLetters[z], ownerStr, std::abs(static_cast<int>(os.domProgress[z])));

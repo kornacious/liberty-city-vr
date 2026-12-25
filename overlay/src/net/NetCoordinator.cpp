@@ -349,10 +349,15 @@ void NetCoordinator::Step(uint32_t nowMs)
 		// Per-client AOI relevancy sync (every ~200 ms per peer with a known position):
 		// spawns entities entering the peer's tier AOI and despawns entities beyond hysteresis.
 		for(auto &kv : peers_){
-			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated || !kv.second->hasSnapshot)
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 				continue;
 			PeerSession &peer = *kv.second;
-			if(nowMs >= peer.lastAoiSyncMs + 200u || peer.lastAoiSyncMs == 0u){
+			const uint8_t shieldSec = (peer.spawnProtectedUntilMs > nowMs)
+				? static_cast<uint8_t>(std::min<uint32_t>(255u, (peer.spawnProtectedUntilMs - nowMs + 999u) / 1000u))
+				: 0u;
+			if(shieldSec != peer.lastBroadcastShieldSec)
+				BroadcastPlayerShieldState(peer, nowMs);
+			if(peer.hasSnapshot && (nowMs >= peer.lastAoiSyncMs + 200u || peer.lastAoiSyncMs == 0u)){
 				SyncPeerAoiRelevancy(peer, nowMs);
 			}
 		}
@@ -1030,7 +1035,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(!r.ReadU16(entityId))
 			return;
 		if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
-			ReportWaveEnemyEliminated(entityId, nowMs);
+			ReportWaveEnemyEliminated(entityId, nowMs, peer.playerId);
 		}else if(const ManagedNetEntity *ent = ownership_.Find(entityId)){
 			if(ent->ownerPlayerId == peer.playerId && ownership_.RemoveEntity(entityId)){
 				vehicleSnapBuffers_.erase(entityId);
@@ -1310,7 +1315,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(ent->health == 0u){
 			ent->destroyed = true;
 			if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
-				ReportWaveEnemyEliminated(entityId, nowMs);
+				ReportWaveEnemyEliminated(entityId, nowMs, peer.playerId);
 			}else{
 				// Match GTA III singleplayer corpse/wreck lifetimes (60 s in Population.cpp & CarCtrl.cpp)
 				// so Ambulances have time to revive dead peds and Firetrucks have time to extinguish wrecks.
@@ -1727,13 +1732,16 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 	}
 	case PacketType::PickupTakenEvent: {
 		uint8_t kindRaw = 0;
+		uint8_t pickupId = 0xFFu;
 		Vec3 pos{};
-		if(!r.ReadU8(kindRaw) || !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
+		if(!r.ReadU8(kindRaw) || !r.ReadU8(pickupId) ||
+		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
 			return;
-		ByteWriter out(20);
+		ByteWriter out(22);
 		out.WriteU8(static_cast<uint8_t>(PacketType::PickupTakenEvent));
 		out.WriteU8(peer.playerId);
 		out.WriteU8(kindRaw);
+		out.WriteU8(pickupId);
 		out.WriteF32(pos.x);
 		out.WriteF32(pos.y);
 		out.WriteF32(pos.z);
@@ -1761,6 +1769,13 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		peer.alive = aliveNow;
 		hp = peer.health;
 		arm = peer.armour;
+		// Grant authoritative 7 s spawn protection when respawning from a non-PvP death in PvP/Wave modes.
+		if(!wasAlive && peer.alive &&
+		   ((IsPvpCombatMode(cfg_.manifest.mode) && cfg_.manifest.mode != GameModeId::GtaRace) ||
+		    cfg_.manifest.mode == GameModeId::WaveSurvival)){
+			peer.spawnProtectedUntilMs = nowMs + 7000u;
+			BroadcastPlayerShieldState(peer, nowMs);
+		}
 		if(cfg_.manifest.mode == GameModeId::WaveSurvival && wasAlive && !peer.alive){
 			if(waveController_.RecordPlayerDeath(nowMs)){
 				if(waveController_.State().teamWiped)
@@ -1795,13 +1810,18 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				}
 			}
 		}
+		const uint8_t shieldSec = (peer.spawnProtectedUntilMs > nowMs)
+			? static_cast<uint8_t>(std::min<uint32_t>(255u, (peer.spawnProtectedUntilMs - nowMs + 999u) / 1000u))
+			: 0u;
+		const uint8_t outFlags = static_cast<uint8_t>((flags & 0x03u) | (shieldSec > 0u ? 4u : 0u));
 		ByteWriter out(12);
 		out.WriteU8(static_cast<uint8_t>(PacketType::PlayerHealthSync));
 		out.WriteU8(peer.playerId);
 		out.WriteU8(hp);
 		out.WriteU8(arm);
-		out.WriteU8(flags);
+		out.WriteU8(outFlags);
 		out.WriteU16(deathAnim);
+		out.WriteU8(shieldSec);
 		for(auto &kv : peers_){
 			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 				continue;
@@ -2175,6 +2195,25 @@ void NetCoordinator::DespawnAllActiveWaveEnemies()
 	waveEnemyIds_.clear();
 	for(uint16_t eid : toDespawn)
 		ServerDespawnWorldEntity(eid);
+}
+
+void NetCoordinator::BroadcastPlayerShieldState(PeerSession &peer, uint32_t nowMs)
+{
+	const uint8_t shieldSec = (peer.spawnProtectedUntilMs > nowMs)
+		? static_cast<uint8_t>(std::min<uint32_t>(255u, (peer.spawnProtectedUntilMs - nowMs + 999u) / 1000u))
+		: 0u;
+	peer.lastBroadcastShieldSec = shieldSec;
+	const uint8_t outFlags = static_cast<uint8_t>((peer.alive ? 1u : 0u) | (shieldSec > 0u ? 4u : 0u));
+	ByteWriter out(12);
+	out.WriteU8(static_cast<uint8_t>(PacketType::PlayerHealthSync));
+	out.WriteU8(peer.playerId);
+	out.WriteU8(peer.health);
+	out.WriteU8(peer.armour);
+	out.WriteU8(outFlags);
+	out.WriteU16(0xFFFFu);
+	out.WriteU8(shieldSec);
+	// Send to ALL authenticated peers INCLUDING `peer` itself so local HUD + shield enforcement stay synced!
+	BroadcastEncrypted(Channel::Events, out.Buffer());
 }
 
 void NetCoordinator::BroadcastWaveState()
@@ -2557,7 +2596,7 @@ void NetCoordinator::BroadcastScoreboard()
 	BroadcastEncrypted(Channel::Control, sb.Buffer());
 }
 
-bool NetCoordinator::ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs)
+bool NetCoordinator::ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs, uint8_t killerPlayerId)
 {
 	auto it = waveEnemyIds_.find(entityId);
 	if(it == waveEnemyIds_.end())
@@ -2571,6 +2610,19 @@ bool NetCoordinator::ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs
 	ds.WriteU8(static_cast<uint8_t>(PacketType::EntityDespawn));
 	ds.WriteU16(entityId);
 	BroadcastEncrypted(Channel::Control, ds.Buffer());
+
+	if(killerPlayerId != kInvalidPlayerId && killerPlayerId != kServerWorldOwnerId){
+		auto phIt = playerToPeer_.find(killerPlayerId);
+		if(phIt != playerToPeer_.end()){
+			auto pIt = peers_.find(phIt->second);
+			if(pIt != peers_.end() && pIt->second){
+				const uint32_t waveBonus = 100u + static_cast<uint32_t>(waveController_.State().waveNumber) * 25u;
+				pIt->second->kills += 1u;
+				pIt->second->score += waveBonus;
+				BroadcastScoreboard();
+			}
+		}
+	}
 
 	if(waveController_.RecordWaveEnemyKilled(nowMs)){
 		BroadcastWaveState();
@@ -2821,7 +2873,7 @@ bool NetCoordinator::ServerApplyWorldEntityDamage(uint16_t entityId, uint16_t da
 	if(ent->health == 0u){
 		ent->destroyed = true;
 		if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
-			ReportWaveEnemyEliminated(entityId, nowMs);
+			ReportWaveEnemyEliminated(entityId, nowMs, attackerPlayerId);
 		}else{
 			const uint32_t deadLifetimeMs = (ent->ownerPlayerId == kServerWorldOwnerId) ? 60000u : 65000u;
 			pendingDeadDespawns_[entityId] = nowMs + deadLifetimeMs;
@@ -3384,6 +3436,7 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 				target.health = 100;
 				target.alive = true;
 				target.spawnProtectedUntilMs = nowMs + 7000u;
+				BroadcastPlayerShieldState(target, nowMs);
 				target.latestSnap.rootPos = res.respawnPos;
 				playerGrid_.Upsert(target.playerId, res.respawnPos);
 				scoreboardDirty = true;
@@ -3468,6 +3521,7 @@ bool NetCoordinator::ServerApplyNpcDamageToPlayer(uint8_t targetPlayerId, uint8_
 		target.health = 100;
 		target.alive = true;
 		target.spawnProtectedUntilMs = nowMs + 7000u;
+		BroadcastPlayerShieldState(target, nowMs);
 		target.latestSnap.rootPos = res.respawnPos;
 		playerGrid_.Upsert(target.playerId, res.respawnPos);
 	}else{
@@ -4823,7 +4877,7 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 		case PacketType::PickupTakenEvent: {
 			PickupTakenNotification ev{};
 			uint8_t kindRaw = 0;
-			if(!r.ReadU8(ev.collectorPlayerId) || !r.ReadU8(kindRaw) ||
+			if(!r.ReadU8(ev.collectorPlayerId) || !r.ReadU8(kindRaw) || !r.ReadU8(ev.pickupId) ||
 			   !r.ReadF32(ev.position.x) || !r.ReadF32(ev.position.y) || !r.ReadF32(ev.position.z))
 				return;
 			ev.kind = static_cast<SharedPickupKind>(std::min<uint8_t>(kindRaw, 3u));
@@ -4835,10 +4889,11 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			PlayerHealthNotification ev{};
 			uint8_t flags = 0;
 			if(!r.ReadU8(ev.playerId) || !r.ReadU8(ev.health) || !r.ReadU8(ev.armour) ||
-			   !r.ReadU8(flags) || !r.ReadU16(ev.deathAnimId))
+			   !r.ReadU8(flags) || !r.ReadU16(ev.deathAnimId) || !r.ReadU8(ev.shieldRemainingSec))
 				return;
 			ev.alive = (flags & 1u) != 0u;
 			ev.invulnerable = (flags & 2u) != 0u;
+			ev.spawnProtected = ((flags & 4u) != 0u) && (ev.shieldRemainingSec > 0u);
 			if(pendingPlayerHealths_.size() < 64u)
 				pendingPlayerHealths_.push_back(ev);
 			break;
@@ -5376,13 +5431,14 @@ bool NetClientSession::SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t 
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
-bool NetClientSession::SendPickupTaken(SharedPickupKind kind, const Vec3 &position)
+bool NetClientSession::SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId)
 {
 	if(state_ != State::Connected)
 		return false;
-	ByteWriter w(20);
+	ByteWriter w(22);
 	w.WriteU8(static_cast<uint8_t>(PacketType::PickupTakenEvent));
 	w.WriteU8(static_cast<uint8_t>(kind));
+	w.WriteU8(pickupId);
 	w.WriteF32(position.x);
 	w.WriteF32(position.y);
 	w.WriteF32(position.z);

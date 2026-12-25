@@ -1614,6 +1614,148 @@ void TestV37fP0IntegrityAndOvertime()
 	std::printf("  [PASS] V3-7f P0-1 Wave wipe/disconnect recovery, P0-2 non-PvP death/disconnect objective & team-staging rules, P0-3 timeout/Overtime/Draw resolution\n");
 }
 
+void TestV37gP1PolishAndReplication()
+{
+	// 1. P1-1: Domination target score 1800, 2x multi-player capture speed (3 teammates = 15 s), contested mask & wire codec.
+	{
+		ObjectiveModeController dom;
+		dom.Reset(GameModeId::FenTy7_Domination, ArenaMapId::Chinatown, 1u, 1u, false, 1234u);
+		assert(dom.State().domTargetScore == 1800u);
+		const Vec3 z0 = dom.State().domZonePos[0];
+		std::vector<ObjectiveScoreAward> awards;
+
+		// 3 Red teammates stand on Zone A -> 2.0x speed captures neutral -> Red (-100) in ~15 s (NOT 30 s)!
+		uint32_t t = 1000u;
+		for(int i = 0; i < 64; ++i){
+			t += 250u;
+			dom.Step(t, { { 0, 0, z0, true, false }, { 2, 0, z0, true, false }, { 4, 0, z0, true, false } }, awards);
+		}
+		assert(dom.State().domOwnerTeam[0] == 0u && dom.State().domProgress[0] == -100);
+		assert(dom.State().domContestedMask == 0u);
+
+		// Blue enters Zone A while Red is still inside -> CONTESTED! Progress freezes and bit 0 is set.
+		t += 1000u;
+		assert(dom.Step(t, { { 0, 0, z0, true, false }, { 1, 1, z0, true, false } }, awards));
+		assert(dom.State().domContestedMask == 1u);
+		assert(dom.State().domProgress[0] == -100);
+
+		// Verify domContestedMask round-trips cleanly over ObjectiveStateSnapshot wire codec.
+		ByteWriter w;
+		dom.State().Encode(w);
+		ByteReader r(w.Buffer().data(), w.Size());
+		ObjectiveStateSnapshot decoded{};
+		assert(decoded.Decode(r));
+		assert(decoded.domTargetScore == 1800u && decoded.domContestedMask == 1u);
+	}
+
+	// 2. P1-2: PickupTakenEvent carries exact pickupId + ArenaPickupManager::MarkPickupClaimedById.
+	{
+		ArenaPickupManager pm;
+		pm.LoadArena(ArenaMapId::Chinatown, true);
+		assert(pm.Slots()[3].available);
+		assert(pm.MarkPickupClaimedById(3u, 5000u));
+		assert(!pm.Slots()[3].available);
+		assert(!pm.MarkPickupClaimedById(3u, 5100u)); // Already on cooldown
+	}
+
+	// 3. P1-2 + P1-3 + P1-4 end-to-end loopback: PickupTakenEvent pickupId relay, Wave enemy kill/score credit,
+	//    and replicated 7 s spawn shield broadcast to BOTH local player and remote peers (+ auto-expiry to 0).
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x9101u });
+		CoordinatorConfig cfg{};
+		cfg.port = 23328;
+		cfg.manifest.protocolVersion = kProtocolVersion;
+		cfg.manifest.mode = GameModeId::WaveSurvival;
+		cfg.manifest.arena = ArenaMapId::Chinatown;
+		cfg.manifest.minPlayersToStart = 1;
+		cfg.manifest.maxPlayers = 4;
+		cfg.deterministicCryptoSeed = 0x910101u;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "P0", std::make_unique<LoopbackSimTransport>(hub), 0x910102u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "P1", std::make_unique<LoopbackSimTransport>(hub), 0x910103u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks, uint32_t dtMs = 50u) {
+			for(int k = 0; k < ticks; ++k){
+				t += dtMs;
+				coord.Step(t);
+				c0->Step(t);
+				c1->Step(t);
+			}
+		};
+		pump(25);
+
+		// P1-2: Client 0 sends pickupId=3 -> Client 1 receives exact pickupId=3!
+		assert(c0->SendPickupTaken(SharedPickupKind::Weapon, { 995.0f, -690.0f, 15.0f }, 3u));
+		pump(6);
+		PickupTakenNotification pEv{};
+		bool gotPickupId3 = false;
+		while(c1->PopPickupTakenEvent(pEv)){
+			if(pEv.pickupId == 3u && pEv.collectorPlayerId == c0->LocalPlayerId())
+				gotPickupId3 = true;
+		}
+		assert(gotPickupId3);
+
+		// P1-3: Spawn Wave 1 enemy, kill via SendWorldEntityDamage -> killer gets +1 kill & +125 score (no double count)!
+		NetVrRigSnapshot s0{};
+		s0.tickSeq = 1; s0.rootPos = { 995.0f, -690.0f, 14.8f }; s0.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(s0);
+		pump(40);
+		uint16_t waveEid = kInvalidEntityId;
+		for(const auto &ekv : coord.Ownership().Entities()){
+			if(ekv.second.pedType == static_cast<uint8_t>(AmbientPedKind::WaveEnemy)){
+				waveEid = ekv.first;
+				break;
+			}
+		}
+		assert(waveEid != kInvalidEntityId);
+		assert(c0->SendWorldEntityDamage(waveEid, 500u, 2u));
+		assert(c0->ReportWaveEnemyKilled(waveEid)); // Redundant report must NOT double-credit!
+		pump(8);
+		PlayerScoreEntry sc0{};
+		assert(coord.GetPlayerScore(c0->LocalPlayerId(), sc0));
+		assert(sc0.kills == 1u && sc0.score == 125u);
+
+		// P1-4: P0 dies & respawns -> server broadcasts 7 s spawn shield to BOTH P0 (self) and P1 (remote),
+		// then auto-broadcasts expiry (spawnProtected == false) after 7.5 s!
+		c0->SendPlayerHealthSync(0u, 0u, false, false, 0u);
+		pump(4);
+		c0->SendPlayerHealthSync(100u, 0u, true, false, 0xFFFFu);
+		pump(6);
+		bool p0SawOwnShield = false, p1SawP0Shield = false;
+		PlayerHealthNotification hEv{};
+		while(c0->PopPlayerHealthEvent(hEv)){
+			if(hEv.playerId == c0->LocalPlayerId() && hEv.spawnProtected && hEv.shieldRemainingSec >= 6u)
+				p0SawOwnShield = true;
+		}
+		while(c1->PopPlayerHealthEvent(hEv)){
+			if(hEv.playerId == c0->LocalPlayerId() && hEv.spawnProtected && hEv.shieldRemainingSec >= 6u)
+				p1SawP0Shield = true;
+		}
+		assert(p0SawOwnShield && p1SawP0Shield);
+
+		// Advance past 7 s shield expiry + delivery ticks -> server notifies both P0 and P1!
+		pump(24, 500u);
+		bool p0SawShieldEnd = false, p1SawShieldEnd = false;
+		while(c0->PopPlayerHealthEvent(hEv)){
+			if(hEv.playerId == c0->LocalPlayerId() && !hEv.spawnProtected && hEv.shieldRemainingSec == 0u)
+				p0SawShieldEnd = true;
+		}
+		while(c1->PopPlayerHealthEvent(hEv)){
+			if(hEv.playerId == c0->LocalPlayerId() && !hEv.spawnProtected && hEv.shieldRemainingSec == 0u)
+				p1SawShieldEnd = true;
+		}
+		assert(p0SawShieldEnd && p1SawShieldEnd);
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-7g P1-1 Domination 1800pt/2x-speed/contested, P1-2 pickupId sync, P1-3 Wave kill/score credit, P1-4 replicated 7s spawn shield\n");
+}
+
 } // namespace
 
 int main()
@@ -1631,6 +1773,7 @@ int main()
 	TestV37cStagingTeamBalanceAndCrewSeats();
 	TestV37dRaceLoopsIslandBoxesAndCopsCrooksCaptain();
 	TestV37fP0IntegrityAndOvertime();
+	TestV37gP1PolishAndReplication();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }
