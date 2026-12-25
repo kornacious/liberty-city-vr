@@ -47,9 +47,12 @@ struct UiSnapshot {
 	uint8_t maxPlayers = 4;
 	uint8_t effectiveWantedStars = 0;
 	uint8_t localVehicleSeat = 7; // 0=driver, 1..3=passenger, 7=on-foot
+	uint8_t localTeamId = 0;
 	size_t syncedEntityCount = 0;
 	lcvr::net::WaveState waveState{};
+	lcvr::net::MatchLifecycleState matchState{};
 	std::string objectiveSummary;
+	std::string matchSummary;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
 	std::vector<lcvr::net::DiscoveredLanServer> lanServers;
@@ -66,6 +69,7 @@ void RefreshLocalPassengerPreRenderPose(CPed *ped);
 bool AreLocalScriptsAuthorized();
 bool AreCheatsAllowed();
 std::string GetObjectiveSummary();
+std::string GetMatchSummary();
 
 bool HostSession(lcvr::net::GameModeId mode,
                  lcvr::net::ArenaMapId arena,

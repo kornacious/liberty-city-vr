@@ -157,7 +157,8 @@ enum class AmbientPedKind : uint8_t {
 	Civilian = 0,
 	Cop = 1,
 	Medic = 2,
-	Fireman = 3
+	Fireman = 3,
+	WaveEnemy = 4
 };
 
 enum class AdoptPlan : uint8_t {

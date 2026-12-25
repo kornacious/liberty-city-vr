@@ -922,6 +922,10 @@ struct FlatClientState {
 					"CONNECTED | Room: %s | Players: %u/%u | Synced: %zu",
 					snap.roomCode.empty() ? "----" : snap.roomCode.c_str(),
 					unsigned(snap.activePlayers), unsigned(snap.maxPlayers), snap.syncedEntityCount);
+				if(!snap.matchSummary.empty()){
+					ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.30f, 1.0f),
+						"%s | %s", lcvr::net::GameModeDisplayName(snap.selectedMode), snap.matchSummary.c_str());
+				}
 			}
 			ImGui::Separator();
 
@@ -1013,9 +1017,15 @@ struct FlatClientState {
 			if(!snap.scoreboard.empty()){
 				ImGui::Separator();
 				ImGui::Text("Scoreboard:");
+				const bool showTeams = lcvr::net::IsTeamGameMode(snap.selectedMode) &&
+					!lcvr::net::IsCooperativeMode(snap.selectedMode);
 				for(const auto &r : snap.scoreboard){
-					ImGui::Text("  P%u %-16s  K:%u D:%u  Score:%u",
-						unsigned(r.playerId), r.name.c_str(),
+					const char *tag = !showTeams ? "" :
+						(snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks
+							? ((r.teamId % 2u) == 0u ? "[CRK] " : "[COP] ")
+							: ((r.teamId % 2u) == 0u ? "[RED] " : "[BLU] "));
+					ImGui::Text("  %sP%u %-16s  K:%u D:%u  Score:%u",
+						tag, unsigned(r.playerId), r.name.c_str(),
 						unsigned(r.kills), unsigned(r.deaths), unsigned(r.score));
 				}
 			}

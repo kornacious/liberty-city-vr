@@ -51,6 +51,7 @@ struct DamageOutcome {
 	uint8_t targetId = kInvalidPlayerId;
 	uint8_t damageApplied = 0;
 	uint8_t remainingHealth = 0;
+	uint8_t remainingArmour = 0;
 	Vec3 deathPos{};
 	Vec3 respawnPos{};
 };
@@ -189,6 +190,8 @@ struct CoordinatorConfig {
 	uint16_t port = kDefaultGamePort;
 	uint64_t deterministicCryptoSeed = 0; // 0 = OS CSPRNG
 	float playerInterestRadiusMeters = 300.0f;
+	uint16_t matchKillLimit = 20;
+	uint16_t matchTimeLimitSec = 300;
 };
 
 // Shared Data-Free Authoritative Server Core:
@@ -220,6 +223,8 @@ public:
 	const OwnershipLeaseManager &Ownership() const { return ownership_; }
 	const WaveState &CurrentWaveState() const { return waveController_.State(); }
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveController_.State(); }
+	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
+	void RestartMatch(uint32_t nowMs);
 	uint8_t SharedWantedStars() const { return sharedWantedStars_; }
 	bool ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs);
 
@@ -303,7 +308,9 @@ private:
 		std::array<uint8_t, 16> clientNonce{};
 		std::array<uint8_t, 16> serverNonce{};
 		uint8_t health = 100;
+		uint8_t armour = 0;
 		bool alive = true;
+		uint32_t spawnProtectedUntilMs = 0;
 		uint8_t wantedStars = 0;
 		uint16_t kills = 0;
 		uint16_t deaths = 0;
@@ -351,6 +358,8 @@ private:
 	void SyncPeerAoiRelevancy(PeerSession &peer, uint32_t nowMs);
 	void BroadcastWaveState();
 	void BroadcastObjectiveState();
+	void BroadcastMatchLifecycle();
+	void StepMatchLifecycle(uint32_t nowMs);
 	void BroadcastScoreboard();
 	void SendReject(PeerHandle handle, RejectReason reason);
 	uint8_t AllocatePlayerId() const;
@@ -377,6 +386,9 @@ private:
 	OwnershipLeaseManager ownership_;
 	WaveSurvivalController waveController_;
 	ObjectiveModeController objectiveController_;
+	MatchLifecycleState matchState_{};
+	uint32_t matchPhaseStartedMs_ = 0;
+	uint32_t matchLastBroadcastSec_ = 0xFFFFFFFFu;
 	std::unordered_map<uint16_t, bool> waveEnemyIds_;
 	std::unordered_map<uint16_t, VehicleSnapshotBuffer> vehicleSnapBuffers_;
 	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> ambientPedSnapBuffers_;
@@ -480,6 +492,7 @@ public:
 	uint8_t EffectiveWantedStars() const { return effectiveWantedStars_; }
 	const WaveState &CurrentWaveState() const { return waveState_; }
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveState_; }
+	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
 	const std::string &ServerRoomCode() const { return serverRoomCode_; }
 	const SessionManifest &ServerManifest() const { return serverManifest_; }
 	TransportStats GetTransportStats() const;
@@ -557,6 +570,7 @@ private:
 	uint8_t effectiveWantedStars_ = 0;
 	WaveState waveState_{};
 	ObjectiveStateSnapshot objectiveState_{};
+	MatchLifecycleState matchState_{};
 	std::vector<SeatTransitionEvent> seatEvents_;
 	std::vector<SeatTransitionEvent> pendingEjects_;
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;

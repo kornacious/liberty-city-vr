@@ -859,7 +859,9 @@ void RefreshNetRows() {
 			pushRow("LOCAL LAN IP", cachedLanIp.empty() ? "OFFLINE" : cachedLanIp, false);
 		}
 		char worldBuf[96];
-		if(!snap.objectiveSummary.empty()) {
+		if(!snap.matchSummary.empty()) {
+			std::snprintf(worldBuf, sizeof(worldBuf), "%s", snap.matchSummary.c_str());
+		} else if(!snap.objectiveSummary.empty()) {
 			std::snprintf(worldBuf, sizeof(worldBuf), "%s", snap.objectiveSummary.c_str());
 		} else if(snap.selectedMode == lcvr::net::GameModeId::WaveSurvival && snap.waveState.waveNumber > 0) {
 			std::snprintf(worldBuf, sizeof(worldBuf), "WAVE %u (%u LEFT) | %zu ENT",
@@ -928,16 +930,30 @@ void RefreshNetRows() {
 		}
 	} else {
 		// SCORE tab
+		if(!snap.matchSummary.empty()) {
+			pushRow("MATCH", snap.matchSummary, false);
+		}
 		if(snap.scoreboard.empty()) {
 			pushRow("NO ACTIVE MULTIPLAYER MATCH", "-", false);
 		} else {
+			const bool showTeams = lcvr::net::IsTeamGameMode(snap.selectedMode) &&
+				!lcvr::net::IsCooperativeMode(snap.selectedMode);
 			for(const auto &r : snap.scoreboard) {
+				char nameBuf[48];
+				if(showTeams) {
+					const char *tag = (snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks)
+						? ((r.teamId % 2u) == 0u ? "[CRK] " : "[COP] ")
+						: ((r.teamId % 2u) == 0u ? "[RED] " : "[BLU] ");
+					std::snprintf(nameBuf, sizeof(nameBuf), "%s%s", tag, r.name.c_str());
+				} else {
+					std::snprintf(nameBuf, sizeof(nameBuf), "%s", r.name.c_str());
+				}
 				char stats[40];
 				std::snprintf(stats, sizeof(stats), "K:%u D:%u  %u",
 				              static_cast<unsigned>(r.kills),
 				              static_cast<unsigned>(r.deaths),
 				              static_cast<unsigned>(r.score));
-				pushRow(r.name, stats, false);
+				pushRow(nameBuf, stats, false);
 			}
 		}
 	}

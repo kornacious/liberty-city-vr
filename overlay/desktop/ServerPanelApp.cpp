@@ -484,6 +484,8 @@ struct ServerUiState {
 	int trafficIdx = 2; // Normal
 	int wantedIdx = 1;  // PerPlayer
 	int maxWantedStars = 6;
+	int matchKillLimit = 20;
+	int matchTimeLimitMin = 5;
 	bool highStarEvasionDecay = false;
 	bool allowCheats = false;
 	bool unlockAllIslands = true;
@@ -587,6 +589,8 @@ struct ServerUiState {
 		cfg.manifest.highStarEvasionDecay = highStarEvasionDecay;
 		cfg.manifest.allowCheats = allowCheats;
 		cfg.manifest.unlockAllIslands = unlockAllIslands;
+		cfg.matchKillLimit = static_cast<uint16_t>(std::clamp(matchKillLimit, 1, 200));
+		cfg.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 60) * 60);
 
 		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 		if(!server->Start()){
@@ -718,6 +722,13 @@ struct ServerUiState {
 				};
 				ImGui::Combo("Game Mode", &modeIdx, kModeNames, 13);
 				ImGui::Combo("Spawn / Map", &arenaIdx, kServerArenaLabels, 4);
+				{
+					const GameModeId selMode = kServerSelectableModes[std::clamp(modeIdx, 0, 12)];
+					if(IsPvpCombatMode(selMode) && !IsObjectiveGameMode(selMode)){
+						ImGui::SliderInt("Kill Limit", &matchKillLimit, 5, 50);
+						ImGui::SliderInt("Time Limit (min)", &matchTimeLimitMin, 1, 20);
+					}
+				}
 
 				static const char *kTrafficNames[3] = { "OFF", "LOW", "NORMAL (FULL NATIVE)" };
 				ImGui::Combo("Ambient Traffic & Peds", &trafficIdx, kTrafficNames, 3);
@@ -797,6 +808,38 @@ struct ServerUiState {
 				ImGui::Text("Room Code: %s  |  UDP Port: %u  |  Players: %zu/%u",
 					server->RoomCode().c_str(), unsigned(server->BoundPort()),
 					server->ConnectedPlayerCount(), unsigned(server->Manifest().maxPlayers));
+				const GameModeId activeMode = server->Manifest().mode;
+				if(IsPvpCombatMode(activeMode) || activeMode == GameModeId::WaveSurvival){
+					if(activeMode == GameModeId::WaveSurvival){
+						const WaveState &ws = server->CurrentWaveState();
+						ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f),
+							"Mode: %s | Wave %u (%s) | Remaining: %u/%u%s",
+							GameModeDisplayName(activeMode), unsigned(ws.waveNumber),
+							WaveFactionName(ws.faction), unsigned(ws.remainingAlive),
+							unsigned(ws.totalEnemies), ws.intermission ? " [INTERMISSION]" : "");
+					}else if(IsObjectiveGameMode(activeMode)){
+						const auto &os = server->CurrentObjectiveState();
+						const std::string objStr = FormatObjectiveSummary(os, 0u, 0u);
+						ImGui::TextColored(ImVec4(0.40f, 0.88f, 1.0f, 1.0f),
+							"Mode: %s | Round %u | %s%s",
+							GameModeDisplayName(activeMode), unsigned(os.roundNumber),
+							objStr.c_str(), os.roundEnded ? " [ROUND COMPLETE]" : "");
+					}else{
+						const MatchLifecycleState &ms = server->CurrentMatchState();
+						const char *phaseStr =
+							ms.phase == MatchPhase::Countdown ? "COUNTDOWN" :
+							(ms.phase == MatchPhase::PostMatch ? "POST-MATCH" : "ACTIVE");
+						ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f),
+							"Mode: %s | Round %u [%s] | Timer: %u:%02u | Kill Limit: %u",
+							GameModeDisplayName(activeMode), unsigned(ms.roundNumber), phaseStr,
+							unsigned(ms.remainingSec / 60u), unsigned(ms.remainingSec % 60u),
+							unsigned(ms.killLimit));
+					}
+					if(ImGui::Button("Restart Match / Next Round", ImVec2(210, 24))){
+						server->RestartMatch(ClockMs());
+						statusBanner = "Match restarted for next round";
+					}
+				}
 				ImGui::Text("Distributed Entities: %zu total  (%zu Veh [%zu session], %zu Peds [%zu cops])",
 					server->Ownership().ActiveCount(), vehCount, sessionVehCount, pedCount, copCount);
 				ImGui::Text("Transport: TX %llu pkts (%.1f KB)  |  RX %llu pkts (%.1f KB)",

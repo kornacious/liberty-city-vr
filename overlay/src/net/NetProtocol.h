@@ -238,7 +238,8 @@ enum class PacketType : uint8_t {
 	ResprayEvent = 68,
 	PickupTakenEvent = 69,
 	PlayerHealthSync = 70,
-	EntityReleaseRequest = 71
+	EntityReleaseRequest = 71,
+	MatchLifecycleUpdate = 72
 };
 
 enum class RejectReason : uint8_t {
@@ -411,6 +412,85 @@ private:
 	size_t pos_ = 0;
 	bool ok_ = true;
 };
+
+// Competitive PvP damage, body-armour absorption & match lifecycle state.
+enum class MatchPhase : uint8_t {
+	FreeRoam = 0,
+	Countdown = 1,
+	Active = 2,
+	PostMatch = 3
+};
+
+struct MatchLifecycleState {
+	MatchPhase phase = MatchPhase::FreeRoam;
+	uint16_t roundNumber = 1;
+	uint16_t remainingSec = 0;
+	uint16_t killLimit = 20;
+	uint16_t timeLimitSec = 300;
+	uint8_t winnerIdOrTeam = kInvalidPlayerId;
+	bool winnerIsTeam = false;
+	uint32_t winnerScore = 0;
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteU8(static_cast<uint8_t>(phase));
+		w.WriteU16(roundNumber);
+		w.WriteU16(remainingSec);
+		w.WriteU16(killLimit);
+		w.WriteU16(timeLimitSec);
+		w.WriteU8(winnerIdOrTeam);
+		w.WriteU8(winnerIsTeam ? 1u : 0u);
+		w.WriteU32(winnerScore);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		uint8_t ph = 0, teamFlag = 0;
+		if(!r.ReadU8(ph) || !r.ReadU16(roundNumber) || !r.ReadU16(remainingSec) ||
+		   !r.ReadU16(killLimit) || !r.ReadU16(timeLimitSec) ||
+		   !r.ReadU8(winnerIdOrTeam) || !r.ReadU8(teamFlag) || !r.ReadU32(winnerScore))
+			return false;
+		phase = static_cast<MatchPhase>(ph <= 3u ? ph : 3u);
+		winnerIsTeam = (teamFlag != 0u);
+		return true;
+	}
+};
+
+// Authentic GTA III PvP weapon base damage (precision firearm headshots deal 100 dmg).
+inline uint8_t PvpWeaponBaseDamage(uint8_t weaponType, bool headshot)
+{
+	if(headshot && weaponType >= 2u && weaponType <= 7u)
+		return 100u;
+	switch(weaponType){
+	case 0u: return 15u; // Unarmed
+	case 1u: return 28u; // Baseball Bat
+	case 2u: return 25u; // Colt 45
+	case 3u: return 20u; // Uzi
+	case 4u: return 75u; // Shotgun
+	case 5u: return 35u; // AK-47
+	case 6u: return 45u; // M16
+	case 7u: return 100u; // Sniper Rifle
+	case 8u: return 100u; // RPG
+	case 9u: return 18u; // Flamethrower tick
+	default: return 30u;
+	}
+}
+
+// Applies GTA III body-armour absorption (body hits drain armour first; firearm headshots bypass armour).
+inline uint8_t ApplyPvpDamageWithArmour(uint8_t &health, uint8_t &armour, uint8_t rawDamage, bool headshot)
+{
+	uint8_t remainingDmg = rawDamage;
+	if(!headshot && armour > 0u){
+		const uint8_t absorbed = armour < remainingDmg ? armour : remainingDmg;
+		armour = static_cast<uint8_t>(armour - absorbed);
+		remainingDmg = static_cast<uint8_t>(remainingDmg - absorbed);
+	}
+	if(remainingDmg >= health)
+		health = 0u;
+	else
+		health = static_cast<uint8_t>(health - remainingDmg);
+	return rawDamage;
+}
 
 } // namespace lcvr::net
 

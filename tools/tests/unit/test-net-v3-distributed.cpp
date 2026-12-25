@@ -656,6 +656,186 @@ void TestV3Phase5PoliceWantedResprayBribeAndHeli()
 	std::printf("  [PASS] V3-5 PlanWanted/PeerHold, Pay'n'Spray respray, Police Bribe, native CHeli[0..1], zero-pingpong cop release, 60s SP lifetimes, medic CPR revive sync, 2-door seat caps, distant respawn relay & 15s keepalive/disconnect watchdog\n");
 }
 
+void TestV37CompetitiveAndWaveLifecycle()
+{
+	// 1. Armour absorption + precision headshot bypass.
+	uint8_t hp = 100u, arm = 50u;
+	ApplyPvpDamageWithArmour(hp, arm, PvpWeaponBaseDamage(2u, false), false); // Colt45 body: 25 dmg
+	assert(arm == 25u && hp == 100u);
+	ApplyPvpDamageWithArmour(hp, arm, PvpWeaponBaseDamage(4u, false), false); // Shotgun body: 75 dmg -> 25 arm + 50 hp
+	assert(arm == 0u && hp == 50u);
+	hp = 100u; arm = 100u;
+	ApplyPvpDamageWithArmour(hp, arm, PvpWeaponBaseDamage(2u, true), true); // Colt45 headshot bypasses armour
+	assert(hp == 0u && arm == 100u);
+
+	// 2. Deathmatch match lifecycle: armour sync, spawn protection after kill, firing clears spawn
+	//    protection, kill limit -> PostMatch podium -> 8s -> Countdown -> 3s -> Active Round 2!
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 2, 0, 0x7700u });
+	CoordinatorConfig cfg{};
+	cfg.port = 23314;
+	cfg.serverName = "V3-7 DM Test";
+	cfg.manifest.protocolVersion = kProtocolVersion;
+	cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+	cfg.manifest.arena = ArenaMapId::Portland;
+	cfg.manifest.allowCheats = false;
+	cfg.manifest.maxPlayers = 8;
+	cfg.matchKillLimit = 2;
+	cfg.matchTimeLimitSec = 180;
+	cfg.deterministicCryptoSeed = 0x770011u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	NetClientSession c0(cfg.manifest, "Fighter0", std::make_unique<LoopbackSimTransport>(hub), 0x770022u);
+	NetClientSession c1(cfg.manifest, "Fighter1", std::make_unique<LoopbackSimTransport>(hub), 0x770033u);
+	assert(c0.Connect("127.0.0.1", 23314));
+	assert(c1.Connect("127.0.0.1", 23314));
+
+	uint32_t t = 1000u;
+	auto pump = [&](int steps) {
+		for(int i = 0; i < steps; ++i){
+			t += 33u;
+			server.Step(t);
+			c0.Step(t);
+			c1.Step(t);
+		}
+	};
+	pump(15);
+	assert(c0.GetState() == NetClientSession::State::Connected);
+	assert(c1.GetState() == NetClientSession::State::Connected);
+	assert(c0.CurrentMatchState().phase == MatchPhase::Active);
+	assert(c0.CurrentMatchState().roundNumber == 1u);
+
+	// Place Fighter0 and Fighter1 facing each other; give Fighter1 50 armour.
+	NetVrRigSnapshot r0{}, r1{};
+	r0.rootPos = { 1000.0f, -690.0f, 15.0f }; r0.postureFlags = VR_POSTURE_ALIVE;
+	r1.rootPos = { 1010.0f, -690.0f, 15.0f }; r1.postureFlags = VR_POSTURE_ALIVE;
+	c1.SendPlayerHealthSync(100u, 50u, true, false);
+	for(int i = 0; i < 6; ++i){
+		r0.tickSeq = static_cast<uint16_t>(i + 1);
+		r1.tickSeq = static_cast<uint16_t>(i + 1);
+		c0.SendVrRigSnapshot(r0);
+		c1.SendVrRigSnapshot(r1);
+		pump(2);
+	}
+
+	// Body shot (Colt45 = 25) should reduce Fighter1's armour from 50 -> 25 while keeping HP = 100.
+	DamageClaim bodyShot{};
+	bodyShot.targetPlayerId = c1.LocalPlayerId();
+	bodyShot.clientShotServerTimeMs = t;
+	bodyShot.rayOrigin = { 1000.0f, -690.0f, 15.14f };
+	bodyShot.rayDir = { 1.0f, 0.0f, 0.0f };
+	bodyShot.maxRangeMeters = 40.0f;
+	bodyShot.weaponType = 2u;
+	bodyShot.baseDamage = PvpWeaponBaseDamage(2u, false);
+	assert(c0.SendDamageClaim(bodyShot));
+	pump(5);
+	assert(!c1.ReceivedDamageEvents().empty());
+	assert(c1.ReceivedDamageEvents().back().remainingHealth == 100u);
+	assert(c1.ReceivedDamageEvents().back().remainingArmour == 25u);
+	assert(!c1.ReceivedDamageEvents().back().killed);
+
+	// Headshot kills Fighter1 -> grants 3 s spawn protection to Fighter1!
+	DamageClaim headShot = bodyShot;
+	headShot.clientShotServerTimeMs = t;
+	headShot.rayOrigin = { 1000.0f, -690.0f, r1.WorldHeadCenter().z };
+	assert(c0.SendDamageClaim(headShot));
+	pump(5);
+	assert(c1.ReceivedDamageEvents().back().killed);
+	assert(c1.ReceivedDamageEvents().back().headshot);
+	const size_t evCountAfterKill1 = c1.ReceivedDamageEvents().size();
+
+	// Immediate follow-up shot during 3 s spawn protection must be rejected!
+	const Vec3 respawnPos = c1.ReceivedDamageEvents().back().respawnPos;
+	r1.rootPos = respawnPos;
+	for(int i = 0; i < 4; ++i){
+		r1.tickSeq = static_cast<uint16_t>(20 + i);
+		c1.SendVrRigSnapshot(r1);
+		pump(1);
+	}
+	DamageClaim spawnCamp = headShot;
+	spawnCamp.clientShotServerTimeMs = t;
+	spawnCamp.rayOrigin = { respawnPos.x - 5.0f, respawnPos.y, r1.WorldHeadCenter().z };
+	assert(c0.SendDamageClaim(spawnCamp));
+	pump(4);
+	assert(c1.ReceivedDamageEvents().size() == evCountAfterKill1); // Blocked by spawn protection!
+
+	// Fighter1 fires a weapon -> clears spawn protection immediately -> second headshot reaches killLimit=2 -> PostMatch!
+	assert(c1.SendWeaponFire(2u, 1u, respawnPos, { -1.0f, 0.0f, 0.0f }, respawnPos, false, t));
+	pump(3);
+	spawnCamp.clientShotServerTimeMs = t;
+	assert(c0.SendDamageClaim(spawnCamp));
+	pump(5);
+	assert(c1.ReceivedDamageEvents().size() == evCountAfterKill1 + 1u);
+	assert(c1.ReceivedDamageEvents().back().killed);
+	assert(server.CurrentMatchState().phase == MatchPhase::PostMatch);
+	assert(server.CurrentMatchState().winnerIdOrTeam == c0.LocalPlayerId());
+	assert(c0.CurrentMatchState().phase == MatchPhase::PostMatch);
+
+	// Advance 8.5 s (in 1 s steps) -> transitions to Countdown Round 2 -> advance 3.5 s -> Active Round 2 with reset scores!
+	for(int s = 0; s < 9; ++s){ t += 1000u; pump(2); }
+	assert(server.CurrentMatchState().phase == MatchPhase::Countdown);
+	assert(server.CurrentMatchState().roundNumber == 2u);
+	assert(c0.CurrentMatchState().phase == MatchPhase::Countdown);
+	for(int s = 0; s < 4; ++s){ t += 1000u; pump(2); }
+	assert(server.CurrentMatchState().phase == MatchPhase::Active);
+	assert(server.CurrentMatchState().roundNumber == 2u);
+	PlayerScoreEntry p0Score{};
+	assert(server.GetPlayerScore(c0.LocalPlayerId(), p0Score) && p0Score.kills == 0u && p0Score.score == 0u);
+
+	// 3. Wave Survival distributed combatant metadata (AmbientPedKind::WaveEnemy + faction weapon in extra0).
+	auto waveHub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 2, 0, 0x8800u });
+	CoordinatorConfig wcfg{};
+	wcfg.port = 23315;
+	wcfg.manifest.protocolVersion = kProtocolVersion;
+	wcfg.manifest.mode = GameModeId::WaveSurvival;
+	wcfg.manifest.arena = ArenaMapId::Portland;
+	wcfg.manifest.maxPlayers = 4;
+	wcfg.deterministicCryptoSeed = 0x880011u;
+	NetCoordinator wServer(wcfg, std::make_unique<LoopbackSimTransport>(waveHub));
+	assert(wServer.Start());
+	NetClientSession wc0(wcfg.manifest, "Survivor0", std::make_unique<LoopbackSimTransport>(waveHub), 0x880022u);
+	assert(wc0.Connect("127.0.0.1", 23315));
+	uint32_t wt = 1000u;
+	for(int i = 0; i < 20; ++i){
+		wt += 33u;
+		wServer.Step(wt);
+		wc0.Step(wt);
+	}
+	assert(wc0.GetState() == NetClientSession::State::Connected);
+	NetVrRigSnapshot wr{};
+	wr.rootPos = { 995.0f, -690.0f, 15.0f }; wr.postureFlags = VR_POSTURE_ALIVE;
+	wc0.SendVrRigSnapshot(wr);
+	for(int i = 0; i < 25; ++i){
+		wt += 33u;
+		wServer.Step(wt);
+		wc0.Step(wt);
+	}
+	assert(wc0.CurrentWaveState().waveNumber == 1u);
+	size_t wavePedCount = 0;
+	for(const auto &ekv : wc0.KnownEntities()){
+		if(ekv.second.kind == NetEntityKind::AmbientPed &&
+		   ekv.second.pedType == static_cast<uint8_t>(AmbientPedKind::WaveEnemy)){
+			assert(ekv.second.extra0 == 2); // Wave 1 Leone Mob -> Colt 45
+			assert(ekv.second.health == 100u);
+			++wavePedCount;
+		}
+	}
+	assert(wavePedCount >= 4u);
+
+	// 4. Verify curated open-street objective coordinates for LibertyCity / Staunton / Shoreside.
+	ObjectiveModeController objCtrl;
+	objCtrl.Reset(GameModeId::GtaRace, ArenaMapId::Portland);
+	assert(objCtrl.State().checkpointCount == 6u);
+	assert(std::fabs(objCtrl.State().checkpoints[0].x - 892.75f) < 1.0f);
+	objCtrl.Reset(GameModeId::FenTy7_Domination, ArenaMapId::Staunton);
+	assert(std::fabs(objCtrl.State().domZonePos[1].x - 96.8f) < 1.0f);
+	objCtrl.Reset(GameModeId::CopsAndCrooks, ArenaMapId::Shoreside);
+	assert(std::fabs(objCtrl.State().getawayPos.x - (-1255.0f)) < 1.0f);
+
+	std::printf("  [PASS] V3-7 PvP armour/headshots, 3s spawn protection, DM/TDM match lifecycle (Active->PostMatch->Countdown->Round2), WaveSurvival distributed WaveEnemy metadata & curated street objectives\n");
+}
+
 } // namespace
 
 int main()
@@ -668,6 +848,7 @@ int main()
 	TestThreeClientV3DistributedLoopback();
 	TestV3Phase4CustodianCombatAndLocoSync();
 	TestV3Phase5PoliceWantedResprayBribeAndHeli();
+	TestV37CompetitiveAndWaveLifecycle();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }
