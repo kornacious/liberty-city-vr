@@ -2617,9 +2617,27 @@ void TestSoloArcadeOfflineControllers()
 		assert(!qReq.EntersMultiplayer());
 		qReq.Clear();
 		assert(!qReq.Pending());
+
+		// 6. Horizon-Locked Comfort Curb Ejection & Animated Drag-Out Recovery policy + Auto-Unflip persistence flags.
+		const CurbDragRecoveryPolicy comfortOn = EvaluateCurbDragRecoveryPolicy(true);
+		assert(comfortOn.lockHorizonCamera);
+		assert(comfortOn.useAnimatedGetUp);
+		assert(comfortOn.pullerPostHoldMs == 1250u);
+		assert(comfortOn.keepPedUprightDuringSlide);
+
+		const CurbDragRecoveryPolicy comfortOff = EvaluateCurbDragRecoveryPolicy(false);
+		assert(!comfortOff.lockHorizonCamera);
+		assert(!comfortOff.useAnimatedGetUp);
+		assert(comfortOff.pullerPostHoldMs == 0u);
+		assert(!comfortOff.keepPedUprightDuringSlide);
+
+		assert(WorldSession::comfortCurbDragRecovery); // Default ON for VR comfort
+		assert(!WorldSession::singlePlayerAutoUnflipCar); // Default OFF for classic GTA III burn
+		WorldSession::ClearDistributedClientHooks();
+		assert(WorldSession::comfortCurbDragRecovery); // Must survive MP disconnect!
 	}
 
-	std::printf("  [PASS] Singleplayer Backports #2-#5: Solo Arcade, 2*-6* Evasion Decay isolation & Quick-Snapshot transition\n");
+	std::printf("  [PASS] Singleplayer Backports #2-#8: Solo Arcade, Evasion Decay, Quick-Snapshot, Comfort Curb/Drag Recovery & Auto-Unflip\n");
 }
 
 } // namespace

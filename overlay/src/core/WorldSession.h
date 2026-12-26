@@ -162,6 +162,8 @@ inline PickupTakenCallback onPickupTaken = nullptr;
 inline PassengerArrestCallback onTryArrestLocalPassenger = nullptr;
 inline bool allowHighStarEvasionDecay = false;
 inline bool singlePlayerHighStarEvasionDecay = false;
+inline bool singlePlayerAutoUnflipCar = false;
+inline bool comfortCurbDragRecovery = true;
 
 inline void ClearDistributedClientHooks() {
     onWorldEntityAdded = nullptr;

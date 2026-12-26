@@ -799,6 +799,10 @@ enum class NetRowAction : uint8_t {
 	SoloToggleEvasionDecay,
 	SoloSaveQuickSnapshot,
 	SoloRestoreQuickSnapshot,
+	SoloPlacePing,
+	SoloClearPing,
+	SoloUnflipCar,
+	SoloToggleAutoUnflip,
 	ConfirmTransition,
 	CancelTransition
 };
@@ -871,7 +875,8 @@ void RefreshNetRows() {
 			action == NetRowAction::SoloCycleRaceVehicle ||
 			action == NetRowAction::SoloCycleRaceLaps ||
 			action == NetRowAction::SoloToggleAllIslands ||
-			action == NetRowAction::SoloToggleEvasionDecay);
+			action == NetRowAction::SoloToggleEvasionDecay ||
+			action == NetRowAction::SoloToggleAutoUnflip);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
 	};
@@ -1210,6 +1215,14 @@ void RefreshNetRows() {
 		pushRow("2*-6* POLICE EVASION DECAY", snap.spHighStarEvasionDecay ? "ON" : "OFF", editableOffline, NetRowAction::SoloToggleEvasionDecay);
 		pushRow("QUICK-SAVE SNAPSHOT", snap.quickSnapshotAvailable ? snap.quickSnapshotLabel : "SAVE NOW", editableOffline && NetGameSession::CanSaveQuickSnapshot(), NetRowAction::SoloSaveQuickSnapshot);
 		pushRow("QUICK-RESTORE SNAPSHOT", snap.quickSnapshotAvailable ? snap.quickSnapshotLabel : "EMPTY", editableOffline && snap.quickSnapshotAvailable, NetRowAction::SoloRestoreQuickSnapshot);
+		pushRow("PLACE 3D TACTICAL PING", "AIM RAY", editableOffline, NetRowAction::SoloPlacePing);
+		if(snap.spPingActive) {
+			char distBuf[24];
+			std::snprintf(distBuf, sizeof(distBuf), "%dm (CLEAR)", static_cast<int>(std::round(snap.spPingDistanceM)));
+			pushRow("CLEAR 3D PING", distBuf, editableOffline, NetRowAction::SoloClearPing);
+		}
+		pushRow("UNFLIP / RESET CAR", "UPRIGHT", editableOffline, NetRowAction::SoloUnflipCar);
+		pushRow("AUTO-UNFLIP CAR", snap.spAutoUnflipCar ? "ON (3s)" : "OFF", editableOffline, NetRowAction::SoloToggleAutoUnflip);
 		if(!snap.soloArcadeNotice.empty()) {
 			pushRow("LAST EVENT", snap.soloArcadeNotice, false);
 		}
@@ -1356,6 +1369,10 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::SoloToggleEvasionDecay:
 		if(!editableOffline) return false;
 		NetGameSession::ToggleSinglePlayerHighStarEvasionDecay();
+		break;
+	case NetRowAction::SoloToggleAutoUnflip:
+		if(!editableOffline) return false;
+		NetGameSession::ToggleSinglePlayerAutoUnflipCar();
 		break;
 	case NetRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;
@@ -1598,6 +1615,24 @@ void ActivateNetRow(int rowIndex) {
 			std::snprintf(gNotice, sizeof(gNotice), "RESTORING QUICK SNAPSHOT...");
 		else
 			std::snprintf(gNotice, sizeof(gNotice), "NO QUICK SNAPSHOT SAVED");
+		break;
+	case NetRowAction::SoloPlacePing:
+		if(NetGameSession::SendTacticalPingAtAimOrPos()) {
+			std::snprintf(gNotice, sizeof(gNotice), "3D TACTICAL PING PLACED");
+			QuestPda::ForceCloseAll();
+		}
+		break;
+	case NetRowAction::SoloClearPing:
+		if(NetGameSession::ClearLocalTacticalPing())
+			std::snprintf(gNotice, sizeof(gNotice), "3D PING CLEARED");
+		break;
+	case NetRowAction::SoloUnflipCar:
+		if(NetGameSession::UnflipOrResetLocalVehicle()) {
+			std::snprintf(gNotice, sizeof(gNotice), "VEHICLE UNFLIPPED");
+			QuestPda::ForceCloseAll();
+		} else {
+			std::snprintf(gNotice, sizeof(gNotice), "NO NEARBY CAR TO UNFLIP");
+		}
 		break;
 	default:
 		break;

@@ -54,6 +54,7 @@
 #include "PlayerPed.h"
 #include "VrKnockdownView.h"
 #include "NetGameSession.h"
+#include "WorldSession.h"
 #include "VrCrouchView.h"
 #include "ColPoint.h"
 #include "CutsceneMgr.h"
@@ -155,6 +156,7 @@ androidgame::VrPhysicalCrouchDrop(void)
 }
 static int gKnockdownTilt = -1;
 static int gImmersiveFallView = -1;
+static int gComfortCurbDragRecovery = -1;
 extern bool gVrFirstPersonActive;
 
 bool
@@ -189,6 +191,27 @@ androidgame::VrToggleImmersiveFallView(void)
 	gImmersiveFallView = !VrImmersiveFallViewEnabled();
 	WritePrivateProfileStringA("VR", "ImmersiveFallView",
 		gImmersiveFallView ? "1" : "0", ".\\vr_settings.ini");
+}
+
+bool
+androidgame::VrComfortCurbDragRecoveryEnabled(void)
+{
+	if(gComfortCurbDragRecovery < 0){
+		gComfortCurbDragRecovery = GetPrivateProfileIntA("VR", "ComfortCurbDragRecovery", 1,
+			".\\vr_settings.ini") != 0 ? 1 : 0;
+		WorldSession::comfortCurbDragRecovery = (gComfortCurbDragRecovery != 0);
+	}
+	return WorldSession::comfortCurbDragRecovery;
+}
+
+void
+androidgame::VrToggleComfortCurbDragRecovery(void)
+{
+	const bool next = !VrComfortCurbDragRecoveryEnabled();
+	gComfortCurbDragRecovery = next ? 1 : 0;
+	WorldSession::comfortCurbDragRecovery = next;
+	WritePrivateProfileStringA("VR", "ComfortCurbDragRecovery",
+		next ? "1" : "0", ".\\vr_settings.ini");
 }
 
 static bool
@@ -1704,7 +1727,14 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 					posed = true;
 				}
 			}
-			const bool tilt = androidgame::VrKnockdownTiltEnabled() || PlayerUsingFallView(player);
+			const bool inCurbOrDragRecovery =
+				NetGameSession::IsLocalPassengerTransitioning() ||
+				player->GetPedState() == PED_DRAG_FROM_CAR ||
+				gettingUp;
+			const bool horizonLockedDrag =
+				androidgame::VrComfortCurbDragRecoveryEnabled() && inCurbOrDragRecovery;
+			const bool tilt = !horizonLockedDrag &&
+				(androidgame::VrKnockdownTiltEnabled() || PlayerUsingFallView(player));
 			const float normalYaw = Atan2(forward.y, forward.x);
 			if(!knockdownHeadingValid){
 				lastOnFootYaw = normalYaw;

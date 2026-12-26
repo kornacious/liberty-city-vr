@@ -133,6 +133,9 @@ HandleVrMenuActionsControls(const VrMenuActionContext &ctx)
 		case VR_LOCOMOTION_FALL_VIEW:
 			androidgame::VrToggleImmersiveFallView();
 			break;
+		case VR_LOCOMOTION_COMFORT_CURB_DRAG:
+			androidgame::VrToggleComfortCurbDragRecovery();
+			break;
 		case VR_LOCOMOTION_BODY_IK:
 			LoadPersistentBodyIKSettings();
 			gBodyIKEnabled = !gBodyIKEnabled;

@@ -1190,6 +1190,24 @@ struct FlatClientState {
 					if(ImGui::SmallButton(qLbl))
 						NetGameSession::RequestRestoreQuickSnapshot();
 				}
+				if(ImGui::SmallButton("3D Ping (P)"))
+					NetGameSession::SendTacticalPingAtAimOrPos();
+				if(snap.spPingActive){
+					ImGui::SameLine();
+					char pLbl[48];
+					std::snprintf(pLbl, sizeof(pLbl), "Clear Ping (%dm)", int(std::round(snap.spPingDistanceM)));
+					if(ImGui::SmallButton(pLbl))
+						NetGameSession::ClearLocalTacticalPing();
+				}
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Unflip Car (R)"))
+					NetGameSession::UnflipOrResetLocalVehicle();
+				bool spAutoUnflip = snap.spAutoUnflipCar;
+				if(ImGui::Checkbox("Auto-Unflip Overturned Car (3s)", &spAutoUnflip))
+					NetGameSession::ToggleSinglePlayerAutoUnflipCar();
+				bool comfortCurb = snap.comfortCurbDragRecovery;
+				if(ImGui::Checkbox("Curb Eject / Drag Recovery (Horizon-Lock)", &comfortCurb))
+					NetGameSession::ToggleComfortCurbDragRecovery();
 			}
 
 			ImGui::Separator();

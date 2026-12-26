@@ -76,6 +76,9 @@ DrawQuestLocomotionPage(void)
 	snprintf(rows[VR_LOCOMOTION_FALL_VIEW], sizeof(rows[0]),
 		"FALL VIEW  < %s >",
 		androidgame::VrImmersiveFallViewEnabled() ? "IMMERSIVE" : "STANDARD");
+	snprintf(rows[VR_LOCOMOTION_COMFORT_CURB_DRAG], sizeof(rows[0]),
+		"CURB EJECT / DRAG RECOVERY  < %s >",
+		androidgame::VrComfortCurbDragRecoveryEnabled() ? "HORIZON-LOCKED" : "RAW / CLASSIC");
 	snprintf(rows[VR_LOCOMOTION_CUTSCENES], sizeof(rows[0]),
 		"CUTSCENES  < %s >",
 		gCutsceneMode ? "STEREO  R3 CAMERA  L3 KEEP" : "CINEMA SCREEN");
@@ -110,6 +113,10 @@ DrawQuestLocomotionPage(void)
 		DrawVrMenuText(
 			"BODY IGNORES PHYSICAL TURNS - PRESS A TO REACH IT",
 			VR_MENU_WIDTH/2, 668, 2, 255, 205, 90);
+	else if(gVrLocomotionSelection == VR_LOCOMOTION_COMFORT_CURB_DRAG)
+		DrawVrMenuText(
+			"LOCKS HORIZON & EASES CURB EJECT / CARJACK DRAG-OUT RECOVERY",
+			VR_MENU_WIDTH/2, 668, 2, 210, 235, 195);
 	else if(!gNativeSettingsPage && total > visibleWindow){
 		char pageBuf[32];
 		snprintf(pageBuf, sizeof(pageBuf), "PAGE %d / %d",
@@ -455,9 +462,10 @@ DrawQuestCheatPage(void)
 		gVrCheatCategory == VrCheatMenu::GENERAL ? "FLIGHT: STICK MOVE / A UP / B DOWN / R2 BOOST" : nullptr);
 	const int cheatCount = VrCheatMenu::Count(gVrCheatCategory,
 		GetVrCheatCount());
-	const int extraGeneralCount = (gVrCheatCategory == VrCheatMenu::GENERAL) ? 1 : 0;
+	const int extraOverlayCount =
+		(gVrCheatCategory == VrCheatMenu::GENERAL || gVrCheatCategory == VrCheatMenu::VEHICLE_EFFECTS) ? 1 : 0;
 	const int count = gVrCheatCategory == VrCheatMenu::WEAPONS ?
-		cheatCount+VrCheatWeapons::Count() : cheatCount+extraGeneralCount;
+		cheatCount+VrCheatWeapons::Count() : cheatCount+extraOverlayCount;
 	const int first = count > 0 ?
 		(gVrCheatSelection/VR_CHEAT_ITEMS_PER_PAGE)*
 			VR_CHEAT_ITEMS_PER_PAGE : 0;
@@ -467,19 +475,22 @@ DrawQuestCheatPage(void)
 		const int item = first+row;
 		const bool isUnlockAllIslandsItem =
 			(gVrCheatCategory == VrCheatMenu::GENERAL && item == cheatCount);
+		const bool isUnflipCarItem =
+			(gVrCheatCategory == VrCheatMenu::VEHICLE_EFFECTS && item == cheatCount);
 		const int source = item < cheatCount ?
 			VrCheatMenu::SourceIndex(gVrCheatCategory, item, GetVrCheatCount()) : -1;
 		const char *name = isUnlockAllIslandsItem ?
 			"UNLOCK ALL 3 ISLANDS" :
+			(isUnflipCarItem ? "UNFLIP / RESET CAR" :
 			(gVrCheatCategory == VrCheatMenu::WEAPONS ?
 				(item < cheatCount ?
 					(item == 0 ? "GIVE ALL WEAPONS" : GetVrCheatName(source)) :
 					VrCheatWeapons::kWeapons[item-cheatCount].name) :
-				GetVrCheatName(source));
+				GetVrCheatName(source)));
 		bool toggleEnabled = false;
 		const bool isToggle = isUnlockAllIslandsItem
 			? (toggleEnabled = NetGameSession::IsSinglePlayerAllIslandsUnlocked(), true)
-			: (source >= 0 && GetVrCheatToggleState(source, &toggleEnabled));
+			: (!isUnflipCarItem && source >= 0 && GetVrCheatToggleState(source, &toggleEnabled));
 		char label[128];
 		int nameLength = (int)strlen(name);
 		// Older backend names already carry a state suffix. Render it once,

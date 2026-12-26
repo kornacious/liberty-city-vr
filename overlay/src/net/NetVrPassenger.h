@@ -81,6 +81,20 @@ inline constexpr bool ResolveSinglePlayerPassengerSeat(bool isCar,
 	return true;
 }
 
+struct CurbDragRecoveryPolicy {
+	bool lockHorizonCamera = true;         // Suppress pitch/roll HMD tilt during curb eject, drag-out & get-up
+	bool useAnimatedGetUp = true;          // Play full ANIM_STD_GET_UP recovery after being pulled to curb
+	uint32_t pullerPostHoldMs = 1250u;     // Grace window before puller resumes attacking on curb
+	bool keepPedUprightDuringSlide = true; // Keep ped matrix level during curb exit/drag glide
+};
+
+inline constexpr CurbDragRecoveryPolicy EvaluateCurbDragRecoveryPolicy(bool comfortEnabled)
+{
+	if(comfortEnabled)
+		return { true, true, 1250u, true };
+	return { false, false, 0u, false };
+}
+
 struct PassengerSeatPose {
 	Vec3 worldPos{};
 	Vec3 right{ 1.0f, 0.0f, 0.0f };

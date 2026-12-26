@@ -741,6 +741,16 @@ bool gHasQuickSnapshot = false;
 bool gProbedQuickSnapshot = false;
 std::string gQuickSnapshotLabel;
 
+// Offline Singleplayer 3D Tactical Ping, Enhanced Prop VFX, and Vehicle Auto-Unflip state.
+bool gSpPingActive = false;
+Vec3 gSpPingPos{};
+int32 gSpPingBlip = 0;
+const CPlayerPed *gSpPingOwnerPed = nil;
+std::unordered_set<int32> gSpPropVfxRefs;
+uint32_t gSpLastPropVfxScanMs = 0u;
+uint32_t gSpCarFlippedSinceMs = 0u;
+uint32_t gSpLastManualUnflipMs = 0u;
+
 // Graceful server-disconnect / 15 s timeout 3-2-1 countdown back to temporary singleplayer save.
 bool gDisconnectCountdownActive = false;
 uint32_t gDisconnectCountdownStartMs = 0;
@@ -4185,6 +4195,94 @@ void ApplyRemoteWorldEnvironment(const NetWorldEnvironmentSnapshot &env)
 	}
 }
 
+void SpawnDestructiblePropVfx(uint16_t modelId, const CVector &pos, const CVector &dir, bool glassBroken)
+{
+	// Authentic street-prop destruction VFX: fire hydrant water geyser, streetlight/traffic-light
+	// electrical sparks + flash, and wooden/glass street-prop debris bursts.
+	if(modelId == static_cast<uint16_t>(MI_FIRE_HYDRANT)){
+		for(int k = 0; k < 10; ++k){
+			const CVector sprayDir(
+				(static_cast<float>(k % 3) - 1.0f) * 0.035f,
+				(static_cast<float>((k / 3) % 3) - 1.0f) * 0.035f,
+				0.30f + static_cast<float>(k) * 0.025f);
+			CParticle::AddParticle(PARTICLE_WATER_HYDRANT, pos, sprayDir, nil, 0.36f);
+		}
+		CParticle::AddParticle(PARTICLE_WATER_HYDRANT, pos + CVector(0.0f, 0.0f, 0.5f), CVector(0.0f, 0.0f, 0.42f), nil, 0.48f);
+	}else if(modelId == static_cast<uint16_t>(MI_TRAFFICLIGHTS) ||
+	         modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS1) ||
+	         modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS2) ||
+	         modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS3) ||
+	         modelId == static_cast<uint16_t>(MI_DOUBLESTREETLIGHTS) ||
+	         modelId == static_cast<uint16_t>(MI_STREETLAMP1) ||
+	         modelId == static_cast<uint16_t>(MI_STREETLAMP2)){
+		for(int k = 0; k < 8; ++k){
+			const float ang = static_cast<float>(k) * 0.7854f;
+			const CVector sparkDir(std::cos(ang) * 0.16f, std::sin(ang) * 0.16f, 0.14f);
+			CParticle::AddParticle(PARTICLE_SPARK, pos, sparkDir, nil, 0.20f);
+		}
+		CPointLights::AddLight(CPointLights::LIGHT_POINT,
+			pos + CVector(0.0f, 0.0f, 0.6f), CVector(0.0f, 0.0f, 0.0f), 9.0f,
+			1.0f, 0.85f, 0.45f, CPointLights::FOG_NONE, false);
+	}else{
+		for(int k = 0; k < 5; ++k){
+			const float ang = static_cast<float>(k) * 1.2566f;
+			const CVector burst(
+				dir.x * 0.08f + std::cos(ang) * 0.10f,
+				dir.y * 0.08f + std::sin(ang) * 0.10f,
+				0.10f + static_cast<float>(k % 2) * 0.05f);
+			CParticle::AddParticle(glassBroken ? PARTICLE_SPARK : PARTICLE_CAR_DEBRIS,
+				pos + CVector(0.0f, 0.0f, 0.4f), burst, nil, glassBroken ? 0.14f : 0.22f);
+		}
+		CParticle::AddParticle(PARTICLE_SMOKE, pos + CVector(0.0f, 0.0f, 0.35f), CVector(0.0f, 0.0f, 0.05f), nil, 0.45f);
+	}
+}
+
+void StepSinglePlayerPropVfx(CPlayerPed *localPed, uint32_t nowMs)
+{
+	if(localPed == nil || nowMs - gSpLastPropVfxScanMs < 80u)
+		return;
+	gSpLastPropVfxScanMs = nowMs;
+
+	CObjectPool *oPool = CPools::GetObjectPool();
+	if(oPool == nil)
+		return;
+	const CVector anchor = (localPed->InVehicle() && localPed->m_pMyVehicle != nil)
+		? localPed->m_pMyVehicle->GetPosition()
+		: localPed->GetPosition();
+	if(gSpPropVfxRefs.size() > 512u)
+		gSpPropVfxRefs.clear();
+
+	int triggered = 0;
+	for(int32 i = 0; i < oPool->GetSize() && triggered < 4; ++i){
+		CObject *obj = oPool->GetSlot(i);
+		if(obj == nil || obj->bIsPickup || obj->ObjectCreatedBy == TEMP_OBJECT)
+			continue;
+		const CVector op = obj->GetPosition();
+		const float dx = op.x - anchor.x;
+		const float dy = op.y - anchor.y;
+		if(dx * dx + dy * dy > 26.0f * 26.0f)
+			continue;
+		const bool uprootedOrDamaged =
+			obj->bHasBeenDamaged ||
+			obj->bGlassBroken ||
+			(!obj->GetIsStatic() && obj->m_fUprootLimit > 0.0f &&
+			 (obj->GetUp().z < 0.78f || obj->GetMoveSpeed().MagnitudeSqr() > 0.008f));
+		if(!uprootedOrDamaged)
+			continue;
+		const int32 oRef = CPools::GetObjectRef(obj);
+		if(oRef < 0 || !gSpPropVfxRefs.insert(oRef).second)
+			continue;
+
+		CVector dir = obj->GetMoveSpeed();
+		if(dir.MagnitudeSqr() < 1e-4f)
+			dir = CVector(dx, dy, 0.0f);
+		if(dir.MagnitudeSqr() > 1e-4f)
+			dir.Normalise();
+		SpawnDestructiblePropVfx(static_cast<uint16_t>(obj->GetModelIndex()), op, dir, obj->bGlassBroken != 0);
+		++triggered;
+	}
+}
+
 void ApplyRemoteWorldEffect(const WorldEffectNotification &ev)
 {
 	const CVector pos = ClampToSafeWorldSectorBounds(ev.position);
@@ -4280,28 +4378,8 @@ void ApplyRemoteWorldEffect(const WorldEffectNotification &ev)
 					bestObj->ObjectDamage(1000.0f);
 			}
 		}
-		// Phase V3-10: Authentic street-prop destruction VFX (fire hydrant geyser & electrical pole sparks).
-		if(ev.modelId == static_cast<uint16_t>(MI_FIRE_HYDRANT)){
-			for(int k = 0; k < 8; ++k){
-				const CVector sprayDir(
-					(static_cast<float>(k % 3) - 1.0f) * 0.03f,
-					(static_cast<float>((k / 3) % 3) - 1.0f) * 0.03f,
-					0.32f + static_cast<float>(k) * 0.02f);
-				CParticle::AddParticle(PARTICLE_WATER_HYDRANT, pos, sprayDir, nil, 0.35f);
-			}
-		}else if(ev.modelId == static_cast<uint16_t>(MI_TRAFFICLIGHTS) ||
-		         ev.modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS1) ||
-		         ev.modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS2) ||
-		         ev.modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS3) ||
-		         ev.modelId == static_cast<uint16_t>(MI_DOUBLESTREETLIGHTS) ||
-		         ev.modelId == static_cast<uint16_t>(MI_STREETLAMP1) ||
-		         ev.modelId == static_cast<uint16_t>(MI_STREETLAMP2)){
-			for(int k = 0; k < 6; ++k){
-				const float ang = static_cast<float>(k) * 1.0472f;
-				const CVector sparkDir(std::cos(ang) * 0.14f, std::sin(ang) * 0.14f, 0.12f);
-				CParticle::AddParticle(PARTICLE_SPARK, pos, sparkDir, nil, 0.18f);
-			}
-		}
+		// Phase V3-10: Authentic street-prop destruction VFX (fire hydrant geyser, electrical sparks & debris).
+		SpawnDestructiblePropVfx(ev.modelId, pos, CVector(ev.direction.x, ev.direction.y, ev.direction.z), false);
 	}else if(ev.kind == WorldEffectKind::PedSpeech){
 		if(ev.subType < SOUND_PED_DEATH || ev.subType > SOUND_INJURED_PED_MALE_PRISON || !DMAudio.IsAudioInitialised())
 			return;
@@ -11346,10 +11424,12 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 					PushNetPager("BUSTED IN PASSENGER SEAT");
 				}else{
 					localPed->m_bCanBeDamaged = true;
-					// Match CPed::PedSetDraggedOutCarCB() (Ped.cpp:4411): after landing on the ground
-					// at the end of ANIM_STD_JACKEDCAR_*, play the authentic ANIM_STD_GET_UP animation
-					// with PedGetupCB instead of snapping straight to standing idle.
-					if(localPed->CanSetPedState() && localPed->GetClump() != nil){
+					const CurbDragRecoveryPolicy recovery =
+						EvaluateCurbDragRecoveryPolicy(WorldSession::comfortCurbDragRecovery);
+					// When Horizon-Locked Comfort Curb & Drag-Out Recovery is enabled, play the
+					// authentic ANIM_STD_GET_UP recovery animation with PedGetupCB and hold the
+					// puller for 1.25 s before attacking instead of raw immediate tumble/punching.
+					if(recovery.useAnimatedGetUp && localPed->CanSetPedState() && localPed->GetClump() != nil){
 						localPed->SetStoredState();
 						localPed->SetPedState(PED_GETUP);
 						localPed->bGetUpAnimStarted = true;
@@ -11359,11 +11439,10 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 							RpAnimBlendClumpUpdateAnimations(localPed->GetClump(), 0.001f);
 						}
 					}
-					// Wait for Claude to finish getting up before the puller resumes attacking,
-					// matching driver-side carjack pacing instead of punching while still on the floor.
-					if(puller != nil && !puller->DyingOrDead() && !IsRemoteWorldReplicaPedRef(pullerRef)){
+					if(recovery.pullerPostHoldMs > 0u &&
+					   puller != nil && !puller->DyingOrDead() && !IsRemoteWorldReplicaPedRef(pullerRef)){
 						gPaxDragPostHoldPullerRef = pullerRef;
-						gPaxDragPostHoldUntilMs = nowMs + 1250u;
+						gPaxDragPostHoldUntilMs = nowMs + recovery.pullerPostHoldMs;
 					}
 					PushNetPager("PULLED FROM PASSENGER SEAT");
 				}
@@ -11383,9 +11462,27 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 		}
 	}
 
-	localPed->GetMatrix().GetRight() = vm.GetRight();
-	localPed->GetMatrix().GetForward() = vm.GetForward();
-	localPed->GetMatrix().GetUp() = vm.GetUp();
+	const CurbDragRecoveryPolicy slidePolicy =
+		EvaluateCurbDragRecoveryPolicy(WorldSession::comfortCurbDragRecovery);
+	const bool keepLevelSlide = slidePolicy.keepPedUprightDuringSlide &&
+		(gPassengerPhase == PassengerTransitionPhase::Exiting ||
+		 gPassengerPhase == PassengerTransitionPhase::DraggedOut);
+	if(keepLevelSlide){
+		CVector levelFwd(vm.GetForward().x, vm.GetForward().y, 0.0f);
+		if(levelFwd.MagnitudeSqr() < 1e-4f)
+			levelFwd = CVector(0.0f, 1.0f, 0.0f);
+		else
+			levelFwd.Normalise();
+		const CVector levelUp(0.0f, 0.0f, 1.0f);
+		const CVector levelRight(levelFwd.y, -levelFwd.x, 0.0f);
+		localPed->GetMatrix().GetRight() = levelRight;
+		localPed->GetMatrix().GetForward() = levelFwd;
+		localPed->GetMatrix().GetUp() = levelUp;
+	}else{
+		localPed->GetMatrix().GetRight() = vm.GetRight();
+		localPed->GetMatrix().GetForward() = vm.GetForward();
+		localPed->GetMatrix().GetUp() = vm.GetUp();
+	}
 	localPed->SetPosition(ClampToSafeWorldSectorBounds({ targetWorld.x, targetWorld.y, targetWorld.z }));
 	const float vehHeading = vm.GetForward().Heading();
 	localPed->m_fRotationCur = vehHeading;
@@ -11743,8 +11840,11 @@ bool HostAutoBalanceTeams()
 
 bool ResetLocalRaceVehicle()
 {
-	if(gRole == SessionRole::Offline && gSoloArcade.ActiveMode() == SoloArcadeMode::StreetRace)
-		return ResetSoloRaceVehicle();
+	if(gRole == SessionRole::Offline){
+		if(gSoloArcade.ActiveMode() == SoloArcadeMode::StreetRace)
+			return ResetSoloRaceVehicle();
+		return UnflipOrResetLocalVehicle();
+	}
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 	const auto &m = gClient->ServerManifest();
@@ -12334,6 +12434,196 @@ bool ToggleSinglePlayerHighStarEvasionDecay()
 		1800u, SOUND_CLOCK_TICK);
 	return WorldSession::singlePlayerHighStarEvasionDecay;
 }
+
+bool ToggleSinglePlayerAutoUnflipCar()
+{
+	WorldSession::singlePlayerAutoUnflipCar = !WorldSession::singlePlayerAutoUnflipCar;
+	WritePrivateProfileStringA("VR", "SinglePlayerAutoUnflipCar",
+		WorldSession::singlePlayerAutoUnflipCar ? "1" : "0", ".\\vr_settings.ini");
+	ShowModeHudBanner(
+		WorldSession::singlePlayerAutoUnflipCar
+			? "AUTO-UNFLIP OVERTURNED CAR: ON"
+			: "AUTO-UNFLIP OVERTURNED CAR: OFF",
+		1800u, SOUND_CLOCK_TICK);
+	return WorldSession::singlePlayerAutoUnflipCar;
+}
+
+bool UnflipOrResetLocalVehicle()
+{
+	if(gRole != SessionRole::Offline)
+		return false;
+	const uint32_t nowMs = SessionClockMs();
+	if(gSpLastManualUnflipMs != 0u && nowMs - gSpLastManualUnflipMs < 1200u)
+		return false;
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil || localPed->DyingOrDead() || FrontEndMenuManager.m_bGameNotLoaded)
+		return false;
+
+	CVehicle *veh = (localPed->bInVehicle && localPed->m_pMyVehicle != nil)
+		? localPed->m_pMyVehicle
+		: nil;
+	if(veh == nil && CPools::GetVehiclePool() != nil){
+		CVehiclePool *vPool = CPools::GetVehiclePool();
+		const CVector lp = localPed->GetPosition();
+		float bestD2 = 8.0f * 8.0f;
+		for(int32 i = 0; i < vPool->GetSize(); ++i){
+			CVehicle *cand = vPool->GetSlot(i);
+			if(cand == nil || !cand->IsCar() || cand->GetStatus() == STATUS_WRECKED || cand->bRenderScorched)
+				continue;
+			const CVector cp = cand->GetPosition();
+			const float dx = cp.x - lp.x;
+			const float dy = cp.y - lp.y;
+			const float d2 = dx * dx + dy * dy;
+			if(d2 < bestD2){
+				bestD2 = d2;
+				veh = cand;
+			}
+		}
+	}
+	if(veh == nil || !veh->IsCar() || veh->GetStatus() == STATUS_WRECKED || veh->bRenderScorched)
+		return false;
+
+	gSpLastManualUnflipMs = nowMs;
+	gSpCarFlippedSinceMs = 0u;
+	const CVector vp = veh->GetPosition();
+	const float heading = veh->GetForward().Heading();
+	bool foundGround = false;
+	const float gz = CWorld::FindGroundZFor3DCoord(vp.x, vp.y, vp.z + 3.0f, &foundGround);
+	const float safeZ = foundGround ? (gz + 0.95f) : (vp.z + 1.0f);
+
+	veh->SetOrientation(0.0f, 0.0f, heading);
+	veh->SetPosition(ClampToSafeWorldSectorBounds({ vp.x, vp.y, safeZ }));
+	veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+	veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+	if(veh->m_pCarFire != nil){
+		veh->m_pCarFire->Extinguish();
+		veh->m_pCarFire = nil;
+	}
+	if(veh->m_fHealth < 350.0f)
+		veh->m_fHealth = 350.0f;
+	veh->GetMatrix().UpdateRW();
+	veh->UpdateRwFrame();
+	ShowModeHudBanner("VEHICLE UNFLIPPED!", 1800u, SOUND_CLOCK_TICK);
+	return true;
+}
+
+bool IsComfortCurbDragRecoveryEnabled()
+{
+	return WorldSession::comfortCurbDragRecovery;
+}
+
+bool ToggleComfortCurbDragRecovery()
+{
+	WorldSession::comfortCurbDragRecovery = !WorldSession::comfortCurbDragRecovery;
+	WritePrivateProfileStringA("VR", "ComfortCurbDragRecovery",
+		WorldSession::comfortCurbDragRecovery ? "1" : "0", ".\\vr_settings.ini");
+	ShowModeHudBanner(
+		WorldSession::comfortCurbDragRecovery
+			? "CURB EJECT / DRAG RECOVERY: HORIZON-LOCKED"
+			: "CURB EJECT / DRAG RECOVERY: RAW / CLASSIC",
+		2000u, SOUND_CLOCK_TICK);
+	return WorldSession::comfortCurbDragRecovery;
+}
+
+bool HasLocalTacticalPing()
+{
+	return gRole == SessionRole::Offline && gSpPingActive;
+}
+
+bool ClearLocalTacticalPing()
+{
+	const bool had = gSpPingActive || gSpPingBlip != 0;
+	if(gSpPingBlip != 0){
+		CRadar::ClearBlip(gSpPingBlip);
+		gSpPingBlip = 0;
+	}
+	gSpPingActive = false;
+	gSpPingPos = {};
+	gSpPingOwnerPed = nil;
+	return had;
+}
+
+namespace {
+
+void StepSinglePlayerTacticalPingAndMapMarkers(CPlayerPed *localPed)
+{
+	if(localPed == nil)
+		return;
+	const CVector lp = localPed->GetPosition();
+
+	// 1. Offline 3D Tactical Waypoint Ping (golden beacon + auto-clear on arrival).
+	if(gSpPingActive){
+		if(gSpPingOwnerPed != nil && gSpPingOwnerPed != localPed){
+			ClearLocalTacticalPing();
+		}else{
+			const float dx = gSpPingPos.x - lp.x;
+			const float dy = gSpPingPos.y - lp.y;
+			if(dx * dx + dy * dy <= 7.5f * 7.5f){
+				ClearLocalTacticalPing();
+				ShowModeHudBanner("3D WAYPOINT PING REACHED!", 1600u, SOUND_CLOCK_TICK);
+			}else{
+				CVector pg = SnapMarkerToStreet(gSpPingPos, 0.2f);
+				CVector pgArrow(pg.x, pg.y, pg.z + 2.8f);
+				C3dMarkers::PlaceMarkerSet(0x5D000001u, MARKERTYPE_CYLINDER, pg, 2.0f, 255, 225, 45, 215, 512, 0.22f, 0);
+				C3dMarkers::PlaceMarker(0x5D000002u, MARKERTYPE_ARROW, pgArrow, 2.2f, 255, 225, 45, 240, 512, 0.26f, 0);
+			}
+		}
+	}
+
+	// 2. Custom LovePad Map Waypoint 3D World Beacon (cyan pillar + auto-clear on arrival).
+	for(int i = 0; i < NUMRADARBLIPS; ++i){
+		const sRadarTrace &tr = CRadar::ms_RadarTrace[i];
+		if(!tr.m_bInUse || tr.m_eRadarSprite != RADAR_SPRITE_WAYPOINT)
+			continue;
+		const float wx = tr.m_vec2DPos.x;
+		const float wy = tr.m_vec2DPos.y;
+		const float dx = wx - lp.x;
+		const float dy = wy - lp.y;
+		const float d2 = dx * dx + dy * dy;
+		if(d2 <= 10.0f * 10.0f){
+#ifdef MENU_MAP
+			if(CRadar::TargetMarkerId != -1)
+				CRadar::ToggleTargetMarker(0.0f, 0.0f);
+#endif
+			ShowModeHudBanner("MAP WAYPOINT REACHED!", 1600u, SOUND_CLOCK_TICK);
+			break;
+		}
+		if(d2 <= 420.0f * 420.0f){
+			const float gz = CWorld::FindGroundZForCoord(wx, wy);
+			const float wz = (gz > -20.0f && gz < 260.0f) ? gz : lp.z;
+			CVector mp(wx, wy, wz + 0.25f);
+			CVector mpArrow(wx, wy, wz + 3.8f);
+			C3dMarkers::PlaceMarkerSet(0x5D000010u, MARKERTYPE_CYLINDER, mp, 2.8f, 40, 225, 255, 210, 768, 0.18f, 0);
+			C3dMarkers::PlaceMarker(0x5D000011u, MARKERTYPE_ARROW, mpArrow, 2.6f, 40, 225, 255, 240, 512, 0.24f, 0);
+		}
+		break;
+	}
+}
+
+void StepSinglePlayerVehicleAutoUnflip(CPlayerPed *localPed, uint32_t nowMs)
+{
+	if(!WorldSession::singlePlayerAutoUnflipCar || localPed == nil ||
+	   gSoloArcade.ActiveMode() == SoloArcadeMode::StreetRace){
+		gSpCarFlippedSinceMs = 0u;
+		return;
+	}
+	if(localPed->bInVehicle && localPed->m_pMyVehicle != nil && localPed->m_pMyVehicle->IsCar()){
+		CVehicle *v = localPed->m_pMyVehicle;
+		const bool upsideDown = (v->GetUp().z < -0.35f) && (v->m_vecMoveSpeed.MagnitudeSqr() < 0.04f);
+		if(upsideDown){
+			if(gSpCarFlippedSinceMs == 0u)
+				gSpCarFlippedSinceMs = nowMs;
+			else if(nowMs - gSpCarFlippedSinceMs >= 3000u){
+				gSpCarFlippedSinceMs = 0u;
+				UnflipOrResetLocalVehicle();
+			}
+			return;
+		}
+	}
+	gSpCarFlippedSinceMs = 0u;
+}
+
+} // namespace
 
 bool HasQuickSnapshot()
 {
@@ -12990,17 +13280,55 @@ void SetLocalSimulatedRigPose(const FlatSimulatedRigPose *overridePose)
 
 bool SendTacticalPingAt(float x, float y, float z, uint8_t pingKind)
 {
-	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+	if(!IsActive()){
+		CPlayerPed *p = FindPlayerPed();
+		if(p == nil || FrontEndMenuManager.m_bGameNotLoaded)
+			return false;
+		if(gSpPingBlip != 0)
+			CRadar::ClearBlip(gSpPingBlip);
+		gSpPingPos = { x, y, z };
+		gSpPingBlip = CRadar::SetCoordBlip(
+			BLIP_COORD, CVector(x, y, z), 4, BLIP_DISPLAY_BLIP_ONLY);
+		gSpPingActive = true;
+		gSpPingOwnerPed = p;
+		const CVector lp = p->GetPosition();
+		const int distM = static_cast<int>(std::round(std::hypot(x - lp.x, y - lp.y)));
+		char msg[72];
+		std::snprintf(msg, sizeof(msg), "3D WAYPOINT PING PLACED (%dm)", distM);
+		PushNetPager(msg);
+		ShowModeHudBanner(msg, 1800u, SOUND_CLOCK_TICK);
+		return true;
+	}
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 	return gClient->SendPing3d({ x, y, z }, pingKind);
 }
 
 bool SendTacticalPingAtAimOrPos()
 {
-	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
-		return false;
 	CPlayerPed *p = FindPlayerPed();
 	if(p == nil) return false;
+	if(!IsActive()){
+		CVector origin = TheCamera.GetPosition();
+		CVector fwd = TheCamera.GetForward();
+		if(fwd.MagnitudeSqr() < 1e-4f){
+			origin = p->GetPosition() + CVector(0.0f, 0.0f, 1.5f);
+			fwd = p->GetForward();
+		}else{
+			fwd.Normalise();
+		}
+		const CVector target = origin + fwd * 160.0f;
+		CColPoint hitCol{};
+		CEntity *hitEnt = nil;
+		CVector pingWorld = p->GetPosition() + fwd * 16.0f;
+		if(CWorld::ProcessLineOfSight(origin, target, hitCol, hitEnt,
+				true, true, true, true, false, false, false)){
+			pingWorld = hitCol.point;
+		}
+		return SendTacticalPingAt(pingWorld.x, pingWorld.y, pingWorld.z, 0u);
+	}
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
 	const CVector pos = p->GetPosition();
 	const CVector fwd = TheCamera.GetForward();
 	const Vec3 pingPos{ pos.x + fwd.x * 12.0f, pos.y + fwd.y * 12.0f, pos.z + 1.2f };
@@ -13403,6 +13731,9 @@ bool JoinByRoomCode(const std::string &roomCode)
 void Disconnect()
 {
 	StopSoloArcade();
+	ClearLocalTacticalPing();
+	gSpPropVfxRefs.clear();
+	gSpCarFlippedSinceMs = 0u;
 	QuestPda::ForceCloseAll();
 	if(NativeAudioOutput::IsMicCaptureActive())
 		NativeAudioOutput::StopMicCapture();
@@ -13730,6 +14061,15 @@ UiSnapshot GetUiSnapshot()
 	out.spHighStarEvasionDecay = WorldSession::singlePlayerHighStarEvasionDecay;
 	out.quickSnapshotAvailable = HasQuickSnapshot();
 	out.quickSnapshotLabel = GetQuickSnapshotLabel();
+	out.spPingActive = HasLocalTacticalPing();
+	if(out.spPingActive){
+		if(CPlayerPed *lp = FindPlayerPed()){
+			const CVector p = lp->GetPosition();
+			out.spPingDistanceM = std::hypot(gSpPingPos.x - p.x, gSpPingPos.y - p.y);
+		}
+	}
+	out.spAutoUnflipCar = WorldSession::singlePlayerAutoUnflipCar;
+	out.comfortCurbDragRecovery = WorldSession::comfortCurbDragRecovery;
 	out.targetJoinRoomCode = gTargetJoinRoomCode;
 	out.arenaBoundaryWarning = gBoundaryWarning;
 	out.lanServers = gLanScanner.Servers();
@@ -13864,6 +14204,11 @@ void Tick()
 		}
 		if(gSoloArcade.IsActive()){
 			StepSoloArcade(spPed, nowMs);
+		}
+		if(spPed != nil && !FrontEndMenuManager.m_bGameNotLoaded && !CGame::playingIntro){
+			StepSinglePlayerTacticalPingAndMapMarkers(spPed);
+			StepSinglePlayerPropVfx(spPed, nowMs);
+			StepSinglePlayerVehicleAutoUnflip(spPed, nowMs);
 		}
 		return;
 	}

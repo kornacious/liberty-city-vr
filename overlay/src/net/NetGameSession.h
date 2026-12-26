@@ -91,6 +91,10 @@ struct UiSnapshot {
 	bool spHighStarEvasionDecay = false;
 	bool quickSnapshotAvailable = false;
 	std::string quickSnapshotLabel;
+	bool spPingActive = false;
+	float spPingDistanceM = 0.0f;
+	bool spAutoUnflipCar = false;
+	bool comfortCurbDragRecovery = true;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
 	struct PeerVoiceUiState {
@@ -191,6 +195,12 @@ bool IsSinglePlayerAllIslandsUnlocked();
 bool SetSinglePlayerAllIslandsUnlocked(bool unlock);
 bool ToggleSinglePlayerAllIslandsUnlocked();
 bool ToggleSinglePlayerHighStarEvasionDecay();
+bool ToggleSinglePlayerAutoUnflipCar();
+bool UnflipOrResetLocalVehicle();
+bool IsComfortCurbDragRecoveryEnabled();
+bool ToggleComfortCurbDragRecovery();
+bool HasLocalTacticalPing();
+bool ClearLocalTacticalPing();
 bool HasQuickSnapshot();
 std::string GetQuickSnapshotLabel();
 bool CanSaveQuickSnapshot();

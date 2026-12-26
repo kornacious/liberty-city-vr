@@ -381,6 +381,8 @@ bool VrKnockdownTiltEnabled(void);
 void VrToggleKnockdownTilt(void);
 bool VrImmersiveFallViewEnabled(void);
 void VrToggleImmersiveFallView(void);
+bool VrComfortCurbDragRecoveryEnabled(void);
+void VrToggleComfortCurbDragRecovery(void);
 
 // Latch the pose being held now as the neutral one. A player who started
 // seated and then stood up is riding an eye height taken while seated until

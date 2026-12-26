@@ -632,6 +632,10 @@ LoadVrSettings(void)
 		(int)QUEST_VEHICLE_VISUAL_MODE_COUNT-1));
 	WorldSession::singlePlayerHighStarEvasionDecay = GetPrivateProfileIntA("VR",
 		"SinglePlayerHighStarEvasionDecay", 0, ".\\vr_settings.ini") != 0;
+	WorldSession::singlePlayerAutoUnflipCar = GetPrivateProfileIntA("VR",
+		"SinglePlayerAutoUnflipCar", 0, ".\\vr_settings.ini") != 0;
+	WorldSession::comfortCurbDragRecovery = GetPrivateProfileIntA("VR",
+		"ComfortCurbDragRecovery", 1, ".\\vr_settings.ini") != 0;
 	gVrWelcomePending = GetPrivateProfileIntA("VR", "WelcomeShown", 0,
 		".\\vr_settings.ini") == 0;
 	gVrWelcomeFirstRun = gVrWelcomePending;

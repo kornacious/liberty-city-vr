@@ -912,6 +912,17 @@ ActivateQuestCheatMenuSelection(void)
 		gVrCheatStatusFrames = 120;
 		return;
 	}
+	const int vehicleEffectCount = gVrCheatCategory == VrCheatMenu::VEHICLE_EFFECTS ?
+		VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount()) : 0;
+	if(gVrCheatCategory == VrCheatMenu::VEHICLE_EFFECTS && gVrCheatSelection == vehicleEffectCount){
+		const bool ok = NetGameSession::IsActive()
+			? NetGameSession::ResetLocalRaceVehicle()
+			: NetGameSession::UnflipOrResetLocalVehicle();
+		snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "%s",
+			ok ? "VEHICLE UNFLIPPED / RESET" : "NO OVERTURNED / NEARBY CAR");
+		gVrCheatStatusFrames = 120;
+		return;
+	}
 	const int weaponCheatCount = gVrCheatCategory == VrCheatMenu::WEAPONS ?
 		VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount()) : 0;
 	const int source = gVrCheatCategory == VrCheatMenu::WEAPONS && gVrCheatSelection >= weaponCheatCount ?
@@ -1023,7 +1034,7 @@ CurrentMenuItemCount(void)
 			gVrCheatCategory < 0 ? VrCheatMenu::CATEGORY_COUNT+2 :
 			gVrCheatCategory == VrCheatMenu::WEAPONS ?
 				VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount())+VrCheatWeapons::Count() :
-			gVrCheatCategory == VrCheatMenu::GENERAL ?
+			(gVrCheatCategory == VrCheatMenu::GENERAL || gVrCheatCategory == VrCheatMenu::VEHICLE_EFFECTS) ?
 				VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount())+1 :
 			VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount());
 	case VR_MENU_PAGE_MISSIONS:
