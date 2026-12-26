@@ -119,13 +119,6 @@ void TestRuntimePoolsConfig()
 	CHECK(defaultPcvr.vehicles == 160);
 	const auto defaultQuest = VrRuntimePools::LoadFromStore(emptyStore, defaults, false);
 	CHECK(defaultQuest.vehicles == 110);
-	// Authoritative PC dedicated server scales pools for N x single-player clusters.
-	const auto defaultServer = VrRuntimePools::LoadFromStore(emptyStore, defaults, true, true);
-	CHECK(defaultServer.vehicles == VrRuntimePools::Clamps::kServerMaxVehicles);
-	CHECK(defaultServer.peds == VrRuntimePools::Clamps::kServerMaxPeds);
-	CHECK(defaultServer.ptrNodes == 200000);
-	CHECK(defaultServer.entryInfos == 60000);
-	CHECK(defaultServer.objects == 4096);
 
 	std::filesystem::remove_all(dir);
 }

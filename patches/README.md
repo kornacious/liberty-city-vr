@@ -9,7 +9,8 @@ base ordering conflicts, followed by optional layered feature patches (`05+`):
 - `02-re3-rendering-rw.patch` — Renderer (`src/renderer/`), RenderWare (`src/rw/`), and `src/fakerw/`.
 - `03-re3-gameplay-vr.patch` — Gameplay, VR input, camera, peds, vehicles, weapons, and animation.
 - `04-re3-audio.patch` — Audio subsystem (`src/audio/`).
-- `05-render-debug-world.patch` — Layered render-debug world viewer hooks applied on top of `01`–`03`.
+- `05-render-debug-world.patch` — Layered render-debug world viewer hooks applied on top of `01`–`04`.
+- `06-multiplayer-world.patch` — Layered V3 distributed multiplayer & shared `WorldSession` engine hooks applied on top of `01`–`05`.
 
 Assembly applies every `*.patch` in lexical order before copying `overlay/`
 and the bundled `librw` fork. The upstream checkout is never modified. Quest,

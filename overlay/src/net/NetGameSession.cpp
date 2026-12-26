@@ -3213,11 +3213,9 @@ void ApplyMultiplayerWorldPolicies(bool active, TrafficDensityMode traffic,
                                    HostTier /*lowestTier*/, uint8_t /*playerCount*/)
 {
 	QuestSetMultiplayerMissionless(active);
-	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer){
-		WorldSession::SetMode(active
-			? WorldSession::EngineMode::MultiplayerClient
-			: WorldSession::EngineMode::SinglePlayer);
-	}
+	WorldSession::SetMode(active
+		? WorldSession::EngineMode::MultiplayerClient
+		: WorldSession::EngineMode::SinglePlayer);
 	if(!active){
 		QuestTrafficVisibility::SetMultiplayerNoTraffic(false);
 		QuestTrafficVisibility::ClearMultiplayerClusterCaps();
@@ -13659,8 +13657,7 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	gClient = std::move(cli);
 	gRole = SessionRole::RemoteClient;
 	QuestSetMultiplayerMissionless(true);
-	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer)
-		WorldSession::SetMode(WorldSession::EngineMode::MultiplayerClient);
+	WorldSession::SetMode(WorldSession::EngineMode::MultiplayerClient);
 	InstallDistributedWorldHooks();
 	EnsureMultiplayerRestartPoints();
 	EnsureClaudeModelLoaded();
@@ -13900,8 +13897,7 @@ bool ExecutePendingWorldTransition()
 	//    Keep SinglePlayer mode & missionless=false during InitialiseWhenRestarting() so
 	//    main.scm executes COMMAND_CREATE_PLAYER and allocates a fresh CWorld::Players[0].
 	QuestSetMultiplayerMissionless(false);
-	if(WorldSession::Mode() != WorldSession::EngineMode::MultiplayerServer)
-		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+	WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
 
 	bool restoredTempSpSave = false;
 	const bool hadTempSave = gHasTempSinglePlayerSave;

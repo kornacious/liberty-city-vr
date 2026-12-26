@@ -20,7 +20,7 @@ public sealed record DoctorCheckResult(string Name, bool Ok, string Detail);
 
 /// <summary>
 /// Maintainer developer tooling for managing the subsystem-split re3 patch
-/// series (01..04 + 05-render-debug-world.patch) and checking local build tools.
+/// series (01..04 + layered 05-render-debug-world / 06-multiplayer-world) and checking local build tools.
 /// </summary>
 public static partial class PatchSeriesTool
 {
@@ -29,6 +29,7 @@ public static partial class PatchSeriesTool
     public const string GameplayVrPatch = "03-re3-gameplay-vr.patch";
     public const string AudioPatch = "04-re3-audio.patch";
     public const string RenderDebugWorldPatch = "05-render-debug-world.patch";
+    public const string MultiplayerWorldPatch = "06-multiplayer-world.patch";
 
     public static readonly string[] CanonicalBasePatches =
     [
@@ -43,6 +44,7 @@ public static partial class PatchSeriesTool
     public static readonly string[] LayeredOverlayPatches =
     [
         RenderDebugWorldPatch,
+        MultiplayerWorldPatch,
     ];
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);

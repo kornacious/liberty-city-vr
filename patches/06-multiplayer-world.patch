@@ -1,0 +1,311 @@
+diff --git a/src/control/CarAI.cpp b/src/control/CarAI.cpp
+index cf4e258..a5c344b 100644
+--- a/src/control/CarAI.cpp
++++ b/src/control/CarAI.cpp
+@@ -41,6 +41,8 @@ float CCarAI::FindSwitchDistanceFar(CVehicle* pVehicle)
+ 
+ void CCarAI::UpdateCarAI(CVehicle* pVehicle)
+ {
++	if (!WorldSession::CanRunCarAi(pVehicle))
++		return;
+ 	if (pVehicle->bIsLawEnforcer){
+ 		if (pVehicle->AutoPilot.m_nCarMission == MISSION_BLOCKCAR_FARAWAY ||
+ 			pVehicle->AutoPilot.m_nCarMission == MISSION_RAMPLAYER_FARAWAY ||
+diff --git a/src/control/CarCtrl.cpp b/src/control/CarCtrl.cpp
+index 8c41c65..d91e93f 100644
+--- a/src/control/CarCtrl.cpp
++++ b/src/control/CarCtrl.cpp
+@@ -121,6 +121,7 @@ void
+ CCarCtrl::GenerateOneRandomCar()
+ {
+ 	static int32 unk = 0;
++	WorldSession::ScopedTrafficPoliceRoom policeRoomGuard(NumRandomCars, NumLawEnforcerCars);
+ 	CPlayerInfo* pPlayer = &CWorld::Players[CWorld::PlayerInFocus];
+ 	CVector vecTargetPos = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
+ 	CVector2D vecPlayerSpeed = FindPlayerSpeed();
+@@ -2116,6 +2117,8 @@ float CCarCtrl::FindSpeedMultiplier(float angleChange, float minAngle, float max
+ 
+ void CCarCtrl::SteerAICarWithPhysics(CVehicle* pVehicle)
+ {
++	if (!WorldSession::CanRunCarAi(pVehicle))
++		return;
+ 	float swerve;
+ 	float accel;
+ 	float brake;
+@@ -2307,6 +2310,8 @@ void CCarCtrl::SteerAICarWithPhysics_OnlyMission(CVehicle* pVehicle, float* pSwe
+ 
+ void CCarCtrl::SteerAIBoatWithPhysics(CBoat* pBoat)
+ {
++	if (!WorldSession::CanRunCarAi(pBoat))
++		return;
+ 	if (pBoat->AutoPilot.m_nCarMission == MISSION_GOTOCOORDS_ASTHECROWSWIMS){
+ 		SteerAIBoatWithPhysicsHeadingForTarget(pBoat,
+ 			pBoat->AutoPilot.m_vecDestinationCoors.x, pBoat->AutoPilot.m_vecDestinationCoors.y,
+diff --git a/src/control/Garages.cpp b/src/control/Garages.cpp
+index 0e0c21a..65e734c 100644
+--- a/src/control/Garages.cpp
++++ b/src/control/Garages.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "QuestUpstate.h"
+ #include "QuestGameTime.h"
+ 
+@@ -455,6 +456,8 @@ void CGarage::Update()
+ 					else
+ 						CGarages::TriggerMessage("GA_16", -1, 4000, -1); // Respray is complementary.
+ 				}
++				if (FindPlayerVehicle())
++					WorldSession::NotifyVehicleResprayed(FindPlayerVehicle(), FindPlayerVehicle()->m_currentColour1, FindPlayerVehicle()->m_currentColour2);
+ 				m_bResprayHappened = true;
+ 			}
+ 			CWorld::CallOffChaseForArea(
+diff --git a/src/control/Pickups.cpp b/src/control/Pickups.cpp
+index dcd037b..67ae7d1 100644
+--- a/src/control/Pickups.cpp
++++ b/src/control/Pickups.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "QuestGameTime.h"
+ 
+ #include "main.h"
+@@ -241,6 +242,8 @@ CPickup::Update(CPlayerPed *player, CVehicle *vehicle, int playerId)
+ 						m_nTimer = CTimer::GetTimeInMilliseconds() + 720000;
+ 				}
+ 
++				if (m_pObject)
++					WorldSession::NotifyPickupTaken(m_pObject->GetModelIndex(), m_pObject->GetPosition().x, m_pObject->GetPosition().y, m_pObject->GetPosition().z);
+ 				result = true;
+ 				CWorld::Remove(m_pObject);
+ 				delete m_pObject;
+diff --git a/src/core/Wanted.cpp b/src/core/Wanted.cpp
+index 20f807a..d1d593a 100644
+--- a/src/core/Wanted.cpp
++++ b/src/core/Wanted.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "Pools.h"
+ #include "ModelIndices.h"
+@@ -394,14 +395,15 @@ CWanted::Update(void)
+ 		return;
+ 	}
+ 	if (CTimer::GetTimeInMilliseconds() - m_nLastUpdateTime > 1000) {
+-		if (m_nWantedLevel > 1) {
++		if (m_nWantedLevel > 1 && !WorldSession::AllowHighStarEvasionDecay()) {
+ 			m_nLastUpdateTime = CTimer::GetTimeInMilliseconds();
+ 		} else {
+-			float radius = 18.0f;
++			float radius = (m_nWantedLevel > 1) ? 45.0f : 18.0f;
+ 			CVector playerPos = FindPlayerCoors();
+ 			if (WorkOutPolicePresence(playerPos, radius) == 0) {
+ 				m_nLastUpdateTime = CTimer::GetTimeInMilliseconds();
+-				m_nChaos = Max(0, m_nChaos - 1);
++				const int32 decayStep = (m_nWantedLevel > 1) ? Max(1, m_nWantedLevel * 8) : 1;
++				m_nChaos = Max(0, m_nChaos - decayStep);
+ 				UpdateWantedLevel();
+ 			}
+ 		}
+diff --git a/src/core/World.cpp b/src/core/World.cpp
+index 824f734..d523293 100644
+--- a/src/core/World.cpp
++++ b/src/core/World.cpp
+@@ -87,6 +87,7 @@ CWorld::Add(CEntity *ent)
+ 	if(ent->IsBuilding() || ent->IsDummy()) return;
+ 
+ 	if(!ent->GetIsStatic()) ((CPhysical *)ent)->AddToMovingList();
++	WorldSession::NotifyWorldEntityAdded(ent);
+ }
+ 
+ void
+@@ -101,7 +102,8 @@ CWorld::Remove(CEntity *ent)
+ 
+ 	if(ent->IsBuilding() || ent->IsDummy()) return;
+ 
+-	if(!ent->GetIsStatic()) ((CPhysical *)ent)->RemoveFromMovingList();
++	((CPhysical *)ent)->RemoveFromMovingList();
++	WorldSession::NotifyWorldEntityRemoved(ent);
+ }
+ 
+ void
+@@ -1135,6 +1137,10 @@ CWorld::FindObjectsKindaColliding(const CVector &position, float radius, bool bC
+ 			}
+ 		}
+ 	}
++	if(*nCollidingEntities == 0 && aEntities == nil && (bVehicles || bPeds) &&
++	   WorldSession::IsSpawnSpotBlockedByUnbuilt(position.x, position.y, position.z, radius, bVehicles, bPeds)) {
++		*nCollidingEntities = 1;
++	}
+ }
+ 
+ void
+@@ -2062,6 +2068,7 @@ CWorld::Process(void)
+ 			RemoveFallenCars();
+ 		}
+ 	}
++	WorldSession::NotifyPostWorldPhysics();
+ }
+ 
+ void
+diff --git a/src/entities/Physical.cpp b/src/entities/Physical.cpp
+index 44ebc7c..1d0518e 100644
+--- a/src/entities/Physical.cpp
++++ b/src/entities/Physical.cpp
+@@ -138,6 +138,7 @@ CPhysical::CPhysical(void)
+ 
+ CPhysical::~CPhysical(void)
+ {
++	RemoveFromMovingList();
+ 	m_entryInfoList.Flush();
+ }
+ 
+@@ -288,7 +289,8 @@ CPhysical::GetBoundRect(void)
+ void
+ CPhysical::AddToMovingList(void)
+ {
+-	m_movingListNode = CWorld::GetMovingEntityList().InsertItem(this);
++	if(m_movingListNode == nil)
++		m_movingListNode = CWorld::GetMovingEntityList().InsertItem(this);
+ }
+ 
+ void
+diff --git a/src/peds/CopPed.cpp b/src/peds/CopPed.cpp
+index add7280..80c8f9f 100644
+--- a/src/peds/CopPed.cpp
++++ b/src/peds/CopPed.cpp
+@@ -705,7 +705,8 @@ CCopPed::ProcessControl(void)
+ 					} else if (1.5f + GetPosition().z <= m_vecSeekPos.z || GetPosition().z - 0.3f >= m_vecSeekPos.z) {
+ 						SetMoveState(PEDMOVE_STILL);
+ 					} else if (playerVeh && playerVeh->CanPedEnterCar() && playerVeh->m_nNumGettingIn == 0) {
+-						SetCarJack(playerVeh);
++						if (!WorldSession::TryArrestLocalPassenger(playerVeh, this))
++							SetCarJack(playerVeh);
+ 					}
+ 				}
+ 			}
+diff --git a/src/peds/Ped.cpp b/src/peds/Ped.cpp
+index c70f226..227c785 100644
+--- a/src/peds/Ped.cpp
++++ b/src/peds/Ped.cpp
+@@ -6766,6 +6766,8 @@ CPed::PedEvadeCB(CAnimBlendAssociation* animAssoc, void* arg)
+ void
+ CPed::SetDie(AnimationId animId, float delta, float speed)
+ {
++	if (WorldSession::ShouldBlockPedSetDie(this))
++		return;
+ 	CPlayerPed *player = FindPlayerPed();
+ 	if (player == this) {
+ 		if (!player->m_bCanBeDamaged)
+diff --git a/src/peds/PedAI.cpp b/src/peds/PedAI.cpp
+index 2b773e8..4f81094 100644
+--- a/src/peds/PedAI.cpp
++++ b/src/peds/PedAI.cpp
+@@ -3583,6 +3583,10 @@ CPed::EnterCar(void)
+ {
+ 	if (IsNotInWreckedVehicle() && m_fHealth > 0.0f) {
+ 		CVehicle *veh = (CVehicle*)m_pSeekTarget;
++		if (veh == nil) {
++			QuitEnteringCar();
++			return;
++		}
+ 
+ 		// Not used.
+ 		// CVector posForDoor = GetPositionToOpenCarDoor(veh, m_vehDoor);
+diff --git a/src/peds/PedChat.cpp b/src/peds/PedChat.cpp
+index 459fe7e..611be39 100644
+--- a/src/peds/PedChat.cpp
++++ b/src/peds/PedChat.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "Camera.h"
+ #include "DMAudio.h"
+ #include "General.h"
+@@ -152,6 +153,7 @@ CPed::Say(uint16 audio)
+ 				+ m_lastSoundStart
+ 				+ (uint32) CGeneral::GetRandomNumberInRange(0, CommentWaitTime[audio - SOUND_PED_DEATH].m_nMaxRandomDelayTime) <= CTimer::GetTimeInMilliseconds()) {
+ 			m_queuedSound = audio;
++			WorldSession::NotifyPedSay(this, audio);
+ 		}
+ 	}
+ }
+diff --git a/src/peds/PedFight.cpp b/src/peds/PedFight.cpp
+index 1dd57e5..7b3adfa 100644
+--- a/src/peds/PedFight.cpp
++++ b/src/peds/PedFight.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "SimulationReplay.h"
+ 
+ #include "main.h"
+@@ -2064,6 +2065,8 @@ bool
+ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPieceTypes pedPiece, uint8 direction, bool forceHeadRemoval)
+ {
+ 	if(androidgame::SimulationReplayIgnoreDamage(this, damagedBy)) return false;
++	if(WorldSession::ShouldBlockPedDamage(this, damagedBy, (int32)method, damage))
++		return false;
+ 	CPlayerPed *player = FindPlayerPed();
+ 	float dieDelta = 4.0f;
+ 	float dieSpeed = 0.0f;
+diff --git a/src/peds/Population.cpp b/src/peds/Population.cpp
+index d7f5204..fd0e3dc 100644
+--- a/src/peds/Population.cpp
++++ b/src/peds/Population.cpp
+@@ -760,6 +760,7 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
+ 	CPed *gangLeader = nil;
+ 	bool addCop = false;
+ 	CPlayerInfo *playerInfo = &CWorld::Players[CWorld::PlayerInFocus];
++	WorldSession::ScopedPopulationCopRoom copRoomGuard(ms_nNumCop);
+ 	CVector playerCentreOfWorld = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
+ 	CTheZones::GetZoneInfoForTimeOfDay(&playerCentreOfWorld, &zoneInfo);
+ 	CWanted *wantedInfo = WorldSession::Wanted();
+diff --git a/src/vehicles/Automobile.cpp b/src/vehicles/Automobile.cpp
+index d76177a..a6790c4 100644
+--- a/src/vehicles/Automobile.cpp
++++ b/src/vehicles/Automobile.cpp
+@@ -3500,6 +3500,7 @@ void
+ CAutomobile::VehicleDamage(float impulse, uint16 damagedPiece)
+ {
+ 	if(androidgame::SimulationReplayProtected(this)) return;
++	if(WorldSession::ShouldBlockVehicleCollisionDamage(this)) return;
+ 	int i;
+ 	float damageMultiplier = 0.2f;
+ 	bool doubleMoney = false;
+@@ -4123,6 +4124,7 @@ void
+ CAutomobile::BlowUpCar(CEntity *culprit)
+ {
+ 	if(androidgame::SimulationReplayProtected(this)) return;
++	if(WorldSession::ShouldBlockVehicleBlowUp(this, culprit)) return;
+ 	int i;
+ 	RpAtomic *atomic;
+ 
+@@ -4242,6 +4244,7 @@ void
+ CAutomobile::BurstTyre(uint8 wheel)
+ {
+ 	if(androidgame::SimulationReplayProtected(this)) return;
++	if(WorldSession::ShouldBlockVehicleCollisionDamage(this)) return;
+ 	switch(wheel){
+ 	case CAR_PIECE_WHEEL_LF: wheel = CARWHEEL_FRONT_LEFT; break;
+ 	case CAR_PIECE_WHEEL_RF: wheel = CARWHEEL_FRONT_RIGHT; break;
+diff --git a/src/vehicles/Vehicle.cpp b/src/vehicles/Vehicle.cpp
+index c763b22..917f5e9 100644
+--- a/src/vehicles/Vehicle.cpp
++++ b/src/vehicles/Vehicle.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ #include "SimulationReplay.h"
+ #include "main.h"
+ 
+@@ -627,6 +628,8 @@ void
+ CVehicle::InflictDamage(CEntity* damagedBy, eWeaponType weaponType, float damage)
+ {
+ 	if(androidgame::SimulationReplayIgnoreDamage(this, damagedBy)) return;
++	if(WorldSession::ShouldBlockVehicleDamage(this, damagedBy, (int32)weaponType, damage))
++		return;
+ 	if (!bCanBeDamaged)
+ 		return;
+ 	if (bOnlyDamagedByPlayer && (damagedBy != FindPlayerPed() && damagedBy != FindPlayerVehicle()))
