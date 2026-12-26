@@ -13,7 +13,7 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 24;
+constexpr uint16_t kProtocolVersion = 25;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
@@ -324,7 +324,11 @@ enum class PacketType : uint8_t {
 	MatchLifecycleUpdate = 72,
 	TeamSelectRequest = 73,
 	TeamAssignmentUpdate = 74,
-	VehicleRadioSync = 75
+	VehicleRadioSync = 75,
+	VehicleBombSync = 76,
+	GarageDoorSync = 77,
+	CoopActivityAction = 78,
+	CoopActivityUpdate = 79
 };
 
 enum class RejectReason : uint8_t {

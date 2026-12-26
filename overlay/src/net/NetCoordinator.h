@@ -3,6 +3,7 @@
 #define LIBERTYVR_NET_COORDINATOR_H
 
 #include "NetAoiRelevancy.h"
+#include "NetCoopActivities.h"
 #include "NetDistributedWorld.h"
 #include "NetManifest.h"
 #include "NetObjectiveModes.h"
@@ -166,19 +167,40 @@ struct VehicleRadioNotification {
 	uint8_t driverPlayerId = kInvalidPlayerId;
 	uint16_t vehicleId = kInvalidEntityId;
 	uint8_t radioStation = 0xFFu;
+	uint32_t trackPosMs = 0u;
+	uint32_t sentServerTimeMs = 0u;
+	uint32_t customTrackHash = 0u;
+};
+
+struct VehicleBombNotification {
+	uint8_t instigatorPlayerId = kInvalidPlayerId;
+	uint16_t vehicleId = kInvalidEntityId;
+	uint8_t bombType = 0u;
+	bool detonating = false;
+};
+
+struct GarageDoorNotification {
+	uint8_t instigatorPlayerId = kInvalidPlayerId;
+	uint8_t garageIndex = 0u;
+	uint8_t garageState = 0u;
+	uint8_t doorRatioQ = 0u; // 0..255
 };
 
 enum class SharedPickupKind : uint8_t {
 	Health = 0,
 	Armour = 1,
 	PoliceBribe = 2,
-	Weapon = 3
+	Weapon = 3,
+	HiddenPackage = 4,
+	DroppedWeapon = 5
 };
 
 struct PickupTakenNotification {
 	uint8_t collectorPlayerId = kInvalidPlayerId;
 	SharedPickupKind kind = SharedPickupKind::PoliceBribe;
 	uint8_t pickupId = 0xFFu; // 0..7 = ArenaPickupManager slot ID, 0xFF = world GTA III pickup
+	uint16_t modelIndex = 0u; // GTA III model index (e.g. weapon model, MI_COLLECTABLE1, MI_PICKUP_*)
+	uint16_t quantity = 0u;   // Ammo for DroppedWeapon or 0
 	Vec3 position{};
 };
 
@@ -232,6 +254,7 @@ public:
 	const OwnershipLeaseManager &Ownership() const { return ownership_; }
 	const WaveState &CurrentWaveState() const { return waveController_.State(); }
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveController_.State(); }
+	const CoopActivityState &CurrentCoopActivityState() const { return coopActivity_.State(); }
 	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
 	void RestartMatch(uint32_t nowMs);
 	void AutoBalanceTeams(uint32_t nowMs);
@@ -374,6 +397,7 @@ private:
 	void BroadcastWaveState();
 	void RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs);
 	void BroadcastObjectiveState();
+	void BroadcastCoopActivityState();
 	void BroadcastMatchLifecycle();
 	void BroadcastTeamAssignment(uint8_t playerId, uint8_t teamId);
 	void EvaluateStartReadiness(MatchWaitReason &outReason, uint8_t &outT0, uint8_t &outT1) const;
@@ -404,6 +428,7 @@ private:
 	OwnershipLeaseManager ownership_;
 	WaveSurvivalController waveController_;
 	ObjectiveModeController objectiveController_;
+	CoopActivityController coopActivity_;
 	MatchLifecycleState matchState_{};
 	uint32_t matchPhaseStartedMs_ = 0;
 	uint32_t matchLastBroadcastSec_ = 0xFFFFFFFFu;
@@ -495,8 +520,13 @@ public:
 	bool SendCopHandover(uint16_t copEntityId, uint16_t cruiserEntityId, uint8_t targetPlayerId);
 	bool SendPedSpeech(uint16_t entityId, uint16_t soundId);
 	bool SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t colour2);
-	bool SendVehicleRadioSync(uint16_t vehicleId, uint8_t radioStation);
-	bool SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId = 0xFFu);
+	bool SendVehicleRadioSync(uint16_t vehicleId, uint8_t radioStation,
+	                          uint32_t trackPosMs = 0u, uint32_t customTrackHash = 0u);
+	bool SendVehicleBombSync(uint16_t vehicleId, uint8_t bombType, bool detonating = false);
+	bool SendGarageDoorSync(uint8_t garageIndex, uint8_t garageState, uint8_t doorRatioQ);
+	bool SendCoopActivityAction(uint8_t action, CoopActivityKind kind, const Vec3 &pos = {});
+	bool SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId = 0xFFu,
+	                     uint16_t modelIndex = 0u, uint16_t quantity = 0u);
 	bool SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
 	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
@@ -515,6 +545,7 @@ public:
 	uint8_t EffectiveWantedStars() const { return effectiveWantedStars_; }
 	const WaveState &CurrentWaveState() const { return waveState_; }
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveState_; }
+	const CoopActivityState &CurrentCoopActivityState() const { return coopActivityState_; }
 	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
 	const std::string &ServerRoomCode() const { return serverRoomCode_; }
 	const SessionManifest &ServerManifest() const { return serverManifest_; }
@@ -556,6 +587,8 @@ public:
 	bool PopPedSpeechEvent(PedSpeechNotification &out);
 	bool PopResprayEvent(ResprayNotification &out);
 	bool PopVehicleRadioEvent(VehicleRadioNotification &out);
+	bool PopVehicleBombEvent(VehicleBombNotification &out);
+	bool PopGarageDoorEvent(GarageDoorNotification &out);
 	bool PopPickupTakenEvent(PickupTakenNotification &out);
 	bool PopPlayerHealthEvent(PlayerHealthNotification &out);
 	bool HasReceivedObjectiveState() const { return hasObjectiveState_; }
@@ -596,6 +629,7 @@ private:
 	uint8_t effectiveWantedStars_ = 0;
 	WaveState waveState_{};
 	ObjectiveStateSnapshot objectiveState_{};
+	CoopActivityState coopActivityState_{};
 	bool hasObjectiveState_ = false;
 	bool localTeamChanged_ = false;
 	MatchLifecycleState matchState_{};
@@ -623,6 +657,8 @@ private:
 	std::deque<PedSpeechNotification> pendingPedSpeeches_;
 	std::deque<ResprayNotification> pendingResprays_;
 	std::deque<VehicleRadioNotification> pendingVehicleRadios_;
+	std::deque<VehicleBombNotification> pendingVehicleBombs_;
+	std::deque<GarageDoorNotification> pendingGarageDoors_;
 	std::deque<PickupTakenNotification> pendingPickups_;
 	std::deque<PlayerHealthNotification> pendingPlayerHealths_;
 	std::vector<DamageOutcome> damageEvents_;

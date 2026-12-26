@@ -253,6 +253,10 @@ struct ManagedNetEntity {
 	uint16_t damageDoors = 0;
 	uint16_t deathAnimId = 0xFFFFu;
 	uint8_t radioStation = 0xFFu; // 0xFF = unset, else GTA III car radio station index (0..11)
+	uint32_t radioTrackPosMs = 0u;
+	uint32_t radioSyncedServerMs = 0u;
+	uint32_t radioCustomTrackHash = 0u;
+	uint8_t bombType = 0u;        // CARBOMB_NONE..CARBOMB_ONIGNITIONACTIVE
 };
 
 struct SeatClaimOutcome {

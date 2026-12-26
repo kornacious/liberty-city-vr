@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -356,12 +357,31 @@ int main(int argc, char **argv)
 
 	const auto startClock = std::chrono::steady_clock::now();
 	uint64_t ticks = 0;
+	uint32_t lastEnvMs = 0u;
+	float clockHours = 12.0f;
 	while(!gStopRequested.load(std::memory_order_relaxed)){
-		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::steady_clock::now() - startClock).count();
+		const uint32_t nowMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - startClock).count());
 		if(enableBroker)
-			broker.Poll(static_cast<uint32_t>(elapsed));
-		server.Step(static_cast<uint32_t>(elapsed));
+			broker.Poll(nowMs);
+		server.Step(nowMs);
+		if(lastEnvMs == 0u || nowMs - lastEnvMs >= 1000u){
+			const uint32_t dtMs = (lastEnvMs == 0u) ? 0u : (nowMs - lastEnvMs);
+			lastEnvMs = nowMs;
+			clockHours = std::fmod(clockHours + (static_cast<float>(dtMs) / 1000.0f) / 60.0f, 24.0f);
+			NetWorldEnvironmentSnapshot env{};
+			const int totalMins = static_cast<int>(clockHours * 60.0f) % (24 * 60);
+			env.gameHour = static_cast<uint8_t>(totalMins / 60);
+			env.gameMinute = static_cast<uint8_t>(totalMins % 60);
+			env.msPerGameMinute = 1000u;
+			env.trafficLightPhaseMs = static_cast<uint16_t>(nowMs & 16383u);
+			env.worldCyclePhaseMs = nowMs & 0x3FFFFu;
+			if(cfg.manifest.unlockAllIslands){
+				env.bridgePhaseMs = static_cast<uint16_t>(std::min<uint32_t>(nowMs & 0xFFFFu, 65534u));
+				ComputeBridgeStateAndLiftFromPhase(env.bridgePhaseMs, env.bridgeState, env.bridgeLiftQ);
+			}
+			server.ServerUpdateWorldEnvironment(env, nowMs);
+		}
 		++ticks;
 		if(maxTicks > 0 && ticks >= maxTicks)
 			break;

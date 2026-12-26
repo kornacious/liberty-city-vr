@@ -750,6 +750,7 @@ enum class NetRowAction : uint8_t {
 	DirectConnect,
 	JoinRoomCode,
 	JoinLanServer,
+	CycleCoopActivity,
 	ConfirmTransition,
 	CancelTransition
 };
@@ -812,6 +813,7 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleMasterVoiceVolume ||
 			action == NetRowAction::CycleNameplates ||
 			action == NetRowAction::CyclePeerVoiceVolume ||
+			action == NetRowAction::CycleCoopActivity ||
 			action == NetRowAction::CycleDirectIpOctet);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
@@ -942,6 +944,12 @@ void RefreshNetRows() {
 		}
 		pushRow("PLAYER NAMEPLATES", snap.showPlayerNameplates ? "ON" : "OFF", true, NetRowAction::CycleNameplates);
 		if(snap.connected) {
+			if(snap.selectedMode == lcvr::net::GameModeId::FreeRoamCoop) {
+				const char *actLabel = snap.coopActivityState.active
+					? lcvr::net::CoopActivityName(snap.coopActivityState.kind)
+					: "NONE (START)";
+				pushRow("CO-OP ACTIVITY", actLabel, true, NetRowAction::CycleCoopActivity);
+			}
 			pushRow("TACTICAL 3D PING", "SEND PING", true, NetRowAction::SendPing);
 			if(snap.selectedMode == lcvr::net::GameModeId::GtaRace) {
 				std::string resetLbl = std::string("SPAWN ") + lcvr::net::RaceVehicleShortName(snap.selectedRaceVehicleClass);
@@ -1195,6 +1203,9 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::CyclePeerVoiceVolume:
 		if(b.lanIndex >= 0 && b.lanIndex < 255)
 			NetGameSession::CyclePeerVoiceVolume(static_cast<uint8_t>(b.lanIndex), direction);
+		break;
+	case NetRowAction::CycleCoopActivity:
+		NetGameSession::CycleCoopActivity(direction);
 		break;
 	case NetRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;

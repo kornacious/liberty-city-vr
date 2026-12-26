@@ -134,6 +134,7 @@ bool NetCoordinator::Start()
 	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false,
 		static_cast<uint32_t>(cfg_.deterministicCryptoSeed ^ 0xA511E9B3u),
 		cfg_.manifest.objectiveTargetValue);
+	coopActivity_.Reset();
 	matchState_ = MatchLifecycleState{};
 	matchState_.killLimit = cfg_.matchKillLimit;
 	matchState_.timeLimitSec = cfg_.matchTimeLimitSec;
@@ -191,6 +192,7 @@ void NetCoordinator::Stop()
 	objectiveController_.Reset(cfg_.manifest.mode, cfg_.manifest.arena, 1u, cfg_.manifest.matchTargetRounds, false,
 		static_cast<uint32_t>(tickCounter_ ^ 0x51F15E5u),
 		cfg_.manifest.objectiveTargetValue);
+	coopActivity_.Reset();
 	matchState_ = MatchLifecycleState{};
 	matchPhaseStartedMs_ = 0;
 	matchLastBroadcastSec_ = 0xFFFFFFFFu;
@@ -511,6 +513,34 @@ void NetCoordinator::Step(uint32_t nowMs)
 		}
 	}
 
+	// Step Co-op Side-Activities (Rampage / Vigilante / Paramedic / Firefighter / Taxi) in FreeRoamCoop.
+	if(cfg_.manifest.mode == GameModeId::FreeRoamCoop && coopActivity_.State().active && (tickCounter_ % 6u) == 0u){
+		std::vector<CoopActivityPlayerInput> cInputs;
+		cInputs.reserve(peers_.size());
+		for(const auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated || !kv.second->hasSnapshot)
+				continue;
+			const auto &p = *kv.second;
+			cInputs.push_back({
+				p.playerId,
+				p.latestSnap.rootPos,
+				p.alive,
+				p.latestSnap.inVehicle
+			});
+		}
+		uint32_t cashAwarded = 0u;
+		if(coopActivity_.Step(nowMs, cInputs, cashAwarded)){
+			if(cashAwarded > 0u){
+				for(auto &kv : peers_){
+					if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+						kv.second->score += static_cast<int32_t>(cashAwarded);
+				}
+				BroadcastScoreboard();
+			}
+			BroadcastCoopActivityState();
+		}
+	}
+
 	// Step DM / TDM match lifecycle (timer, kill-limit victory, 8 s podium, 3 s rematch countdown).
 	StepMatchLifecycle(nowMs);
 }
@@ -753,10 +783,23 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			matchState_.Encode(ms);
 			SendEncrypted(peer, Channel::Control, ms.Buffer());
 		}
+		if(cfg_.manifest.mode == GameModeId::FreeRoamCoop && coopActivity_.State().active){
+			ByteWriter cw(64);
+			cw.WriteU8(static_cast<uint8_t>(PacketType::CoopActivityUpdate));
+			coopActivity_.State().Encode(cw);
+			SendEncrypted(peer, Channel::Control, cw.Buffer());
+		}
 		if(hasWorldEnv_){
 			NetWorldEnvironmentSnapshot envNow = worldEnv_;
+			const uint32_t dtMs = (nowMs >= worldEnv_.serverTimeMs) ? (nowMs - worldEnv_.serverTimeMs) : 0u;
+			if(envNow.worldCyclePhaseMs <= 0x3FFFFu)
+				envNow.worldCyclePhaseMs = (envNow.worldCyclePhaseMs + dtMs) & 0x3FFFFu;
+			if(envNow.bridgePhaseMs != 0xFFFFu){
+				envNow.bridgePhaseMs = static_cast<uint16_t>(std::min<uint32_t>((envNow.bridgePhaseMs + dtMs) & 0xFFFFu, 65534u));
+				ComputeBridgeStateAndLiftFromPhase(envNow.bridgePhaseMs, envNow.bridgeState, envNow.bridgeLiftQ);
+			}
 			envNow.serverTimeMs = nowMs;
-			ByteWriter ew(24);
+			ByteWriter ew(48);
 			ew.WriteU8(static_cast<uint8_t>(PacketType::WorldEnvironmentSync));
 			envNow.Encode(ew);
 			SendEncrypted(peer, Channel::Control, ew.Buffer());
@@ -784,6 +827,15 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 					ent.position = latestPs.position;
 			}
 			SendEntitySpawnToPeer(peer, ent);
+			if(ent.kind == NetEntityKind::Vehicle && ent.bombType != 0u){
+				ByteWriter bw(8);
+				bw.WriteU8(static_cast<uint8_t>(PacketType::VehicleBombSync));
+				bw.WriteU8(ent.ownerPlayerId);
+				bw.WriteU16(ent.entityId);
+				bw.WriteU8(ent.bombType);
+				bw.WriteU8(0u);
+				SendEncrypted(peer, Channel::Events, bw.Buffer());
+			}
 		}
 		return;
 	}
@@ -1287,16 +1339,32 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		res.WriteU16(outcome.newLeaseEpoch);
 		BroadcastEncrypted(Channel::Control, res.Buffer());
 
-		// Sync the driver's current car radio station to newly boarded passengers immediately!
+		// Sync the driver's current car radio station & armed 8-Ball bomb state to newly boarded passengers!
 		if(outcome.granted && outcome.assignedSeat >= 1u){
-			if(const ManagedNetEntity *vent = ownership_.Find(vehicleId);
-			   vent != nullptr && vent->radioStation != 0xFFu){
-				ByteWriter rw(8);
-				rw.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
-				rw.WriteU8(vent->seatOccupants[0]);
-				rw.WriteU16(vehicleId);
-				rw.WriteU8(vent->radioStation);
-				SendEncrypted(peer, Channel::Events, rw.Buffer());
+			if(const ManagedNetEntity *vent = ownership_.Find(vehicleId)){
+				if(vent->radioStation != 0xFFu){
+					const uint32_t elapsed = (nowMs >= vent->radioSyncedServerMs)
+						? (nowMs - vent->radioSyncedServerMs)
+						: 0u;
+					ByteWriter rw(20);
+					rw.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
+					rw.WriteU8(vent->seatOccupants[0]);
+					rw.WriteU16(vehicleId);
+					rw.WriteU8(vent->radioStation);
+					rw.WriteU32(vent->radioTrackPosMs + elapsed);
+					rw.WriteU32(nowMs);
+					rw.WriteU32(vent->radioCustomTrackHash);
+					SendEncrypted(peer, Channel::Events, rw.Buffer());
+				}
+				if(vent->bombType != 0u){
+					ByteWriter bw(8);
+					bw.WriteU8(static_cast<uint8_t>(PacketType::VehicleBombSync));
+					bw.WriteU8(vent->ownerPlayerId);
+					bw.WriteU16(vehicleId);
+					bw.WriteU8(vent->bombType);
+					bw.WriteU8(0u);
+					SendEncrypted(peer, Channel::Events, bw.Buffer());
+				}
 			}
 		}
 		break;
@@ -1362,6 +1430,27 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				// keep a 65 s safety backstop for client-owned entities so orphaned dead entities still clean up.
 				const uint32_t deadLifetimeMs = (ent->ownerPlayerId == kServerWorldOwnerId) ? 60000u : 65000u;
 				pendingDeadDespawns_[entityId] = nowMs + deadLifetimeMs;
+			}
+			// Auto-credit Co-op Rampage & Vigilante side-activities on ambient ped/vehicle kills.
+			if(cfg_.manifest.mode == GameModeId::FreeRoamCoop && coopActivity_.State().active){
+				uint32_t actCash = 0u;
+				bool actChanged = false;
+				if(coopActivity_.State().kind == CoopActivityKind::Rampage &&
+				   (ent->kind == NetEntityKind::AmbientPed || ent->kind == NetEntityKind::Vehicle)){
+					actChanged = coopActivity_.RecordProgressEvent(CoopActivityKind::Rampage, ent->position, nowMs, actCash);
+				}else if(coopActivity_.State().kind == CoopActivityKind::Vigilante){
+					actChanged = coopActivity_.RecordProgressEvent(CoopActivityKind::Vigilante, ent->position, nowMs, actCash);
+				}
+				if(actChanged){
+					if(actCash > 0u){
+						for(auto &kv : peers_){
+							if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+								kv.second->score += static_cast<int32_t>(actCash);
+						}
+						BroadcastScoreboard();
+					}
+					BroadcastCoopActivityState();
+				}
 			}
 		}
 		if(cfg_.manifest.wanted != WantedPolicy::Disabled && peer.playerId != kInvalidPlayerId){
@@ -1461,6 +1550,30 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		ev.direction = NormalizeDir(ev.direction);
 		if(serverWorldEffectQueue_.size() < 128u)
 			serverWorldEffectQueue_.push_back(ev);
+
+		// Auto-credit Co-op Firefighter when a firetruck water cannon sprays near the active fire spot.
+		if(ev.kind == WorldEffectKind::WaterCannon &&
+		   cfg_.manifest.mode == GameModeId::FreeRoamCoop &&
+		   coopActivity_.State().active &&
+		   coopActivity_.State().kind == CoopActivityKind::Firefighter){
+			const Vec3 sprayHit{
+				ev.position.x + ev.direction.x * 10.0f,
+				ev.position.y + ev.direction.y * 10.0f,
+				ev.position.z + ev.direction.z * 10.0f
+			};
+			uint32_t actCash = 0u;
+			if(coopActivity_.RecordProgressEvent(CoopActivityKind::Firefighter, sprayHit, nowMs, actCash) ||
+			   coopActivity_.RecordProgressEvent(CoopActivityKind::Firefighter, ev.position, nowMs, actCash)){
+				if(actCash > 0u){
+					for(auto &kv : peers_){
+						if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+							kv.second->score += static_cast<int32_t>(actCash);
+					}
+					BroadcastScoreboard();
+				}
+				BroadcastCoopActivityState();
+			}
+		}
 
 		ByteWriter out(48);
 		out.WriteU8(static_cast<uint8_t>(PacketType::WorldEffectEvent));
@@ -1774,11 +1887,26 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 	case PacketType::PickupTakenEvent: {
 		uint8_t kindRaw = 0;
 		uint8_t pickupId = 0xFFu;
+		uint16_t modelIndex = 0u;
+		uint16_t quantity = 0u;
 		Vec3 pos{};
 		if(!r.ReadU8(kindRaw) || !r.ReadU8(pickupId) ||
 		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
 			return;
-		ByteWriter out(22);
+		if(r.Remaining() >= 4){
+			(void)r.ReadU16(modelIndex);
+			(void)r.ReadU16(quantity);
+		}
+		if(kindRaw == static_cast<uint8_t>(SharedPickupKind::HiddenPackage) &&
+		   cfg_.manifest.mode == GameModeId::FreeRoamCoop){
+			// Co-op Hidden Package discovery awards $1,000 squad score!
+			for(auto &kv : peers_){
+				if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+					kv.second->score += 1000;
+			}
+			BroadcastScoreboard();
+		}
+		ByteWriter out(28);
 		out.WriteU8(static_cast<uint8_t>(PacketType::PickupTakenEvent));
 		out.WriteU8(peer.playerId);
 		out.WriteU8(kindRaw);
@@ -1786,6 +1914,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		out.WriteF32(pos.x);
 		out.WriteF32(pos.y);
 		out.WriteF32(pos.z);
+		out.WriteU16(modelIndex);
+		out.WriteU16(quantity);
 		BroadcastEncrypted(Channel::Events, out.Buffer());
 		break;
 	}
@@ -1893,25 +2023,113 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 	case PacketType::VehicleRadioSync: {
 		uint16_t vehicleId = kInvalidEntityId;
 		uint8_t station = 0xFFu;
+		uint32_t trackPosMs = 0u, customHash = 0u;
 		if(!r.ReadU16(vehicleId) || !r.ReadU8(station))
 			return;
+		if(r.Remaining() >= 8){
+			(void)r.ReadU32(trackPosMs);
+			(void)r.ReadU32(customHash);
+		}
 		ManagedNetEntity *ent = ownership_.FindMutable(vehicleId);
 		if(!ent || ent->kind != NetEntityKind::Vehicle)
 			return;
 		if(ent->seatOccupants[0] != peer.playerId && ent->ownerPlayerId != peer.playerId)
 			return;
 		ent->radioStation = station;
-		ByteWriter out(8);
+		ent->radioTrackPosMs = trackPosMs;
+		ent->radioSyncedServerMs = nowMs;
+		ent->radioCustomTrackHash = customHash;
+		ByteWriter out(20);
 		out.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
 		out.WriteU8(peer.playerId);
 		out.WriteU16(vehicleId);
 		out.WriteU8(station);
+		out.WriteU32(trackPosMs);
+		out.WriteU32(nowMs);
+		out.WriteU32(customHash);
 		for(auto &kv : peers_){
 			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
 				continue;
 			if(kv.second->playerId == peer.playerId)
 				continue;
 			SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::VehicleBombSync: {
+		uint16_t vehicleId = kInvalidEntityId;
+		uint8_t bombType = 0u, flags = 0u;
+		if(!r.ReadU16(vehicleId) || !r.ReadU8(bombType) || !r.ReadU8(flags))
+			return;
+		ManagedNetEntity *ent = ownership_.FindMutable(vehicleId);
+		if(!ent || ent->kind != NetEntityKind::Vehicle)
+			return;
+		const bool detonating = (flags & 1u) != 0u;
+		ent->bombType = detonating ? 0u : bombType;
+		ByteWriter out(8);
+		out.WriteU8(static_cast<uint8_t>(PacketType::VehicleBombSync));
+		out.WriteU8(peer.playerId);
+		out.WriteU16(vehicleId);
+		out.WriteU8(bombType);
+		out.WriteU8(flags);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == peer.playerId)
+				continue;
+			SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::GarageDoorSync: {
+		uint8_t garageIndex = 0u, garageState = 0u, doorPosQ = 0u;
+		if(!r.ReadU8(garageIndex) || !r.ReadU8(garageState) || !r.ReadU8(doorPosQ))
+			return;
+		ByteWriter out(8);
+		out.WriteU8(static_cast<uint8_t>(PacketType::GarageDoorSync));
+		out.WriteU8(peer.playerId);
+		out.WriteU8(garageIndex);
+		out.WriteU8(garageState);
+		out.WriteU8(doorPosQ);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(kv.second->playerId == peer.playerId)
+				continue;
+			SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopActivityAction: {
+		uint8_t action = 0u, kindRaw = 0u;
+		Vec3 pos{};
+		if(!r.ReadU8(action) || !r.ReadU8(kindRaw) ||
+		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
+			return;
+		if(cfg_.manifest.mode != GameModeId::FreeRoamCoop)
+			return;
+		if(kindRaw > static_cast<uint8_t>(CoopActivityKind::Taxi))
+			return;
+		const CoopActivityKind kind = static_cast<CoopActivityKind>(kindRaw);
+		bool changed = false;
+		uint32_t cashAwarded = 0u;
+		if(action == 0u){
+			changed = coopActivity_.Stop();
+		}else if(action == 1u){
+			const Vec3 anchor = peer.hasSnapshot ? peer.latestSnap.rootPos : pos;
+			changed = coopActivity_.Start(kind, peer.playerId, anchor, nowMs);
+		}else if(action == 2u){
+			changed = coopActivity_.RecordProgressEvent(kind, pos, nowMs, cashAwarded);
+		}
+		if(changed){
+			if(cashAwarded > 0u){
+				for(auto &kv : peers_){
+					if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+						kv.second->score += static_cast<int32_t>(cashAwarded);
+				}
+				BroadcastScoreboard();
+			}
+			BroadcastCoopActivityState();
 		}
 		break;
 	}
@@ -2295,6 +2513,14 @@ void NetCoordinator::BroadcastObjectiveState()
 	ByteWriter w(192);
 	w.WriteU8(static_cast<uint8_t>(PacketType::ObjectiveStateUpdate));
 	objectiveController_.State().Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastCoopActivityState()
+{
+	ByteWriter w(64);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopActivityUpdate));
+	coopActivity_.State().Encode(w);
 	BroadcastEncrypted(Channel::Control, w.Buffer());
 }
 
@@ -3042,9 +3268,22 @@ void NetCoordinator::ServerUpdateWorldEnvironment(const NetWorldEnvironmentSnaps
 {
 	worldEnv_ = env;
 	worldEnv_.serverTimeMs = nowMs;
+	if(worldEnv_.worldCyclePhaseMs == 0xFFFFFFFFu){
+		if(worldEnv_.trafficLightPhaseMs != 0u){
+			worldEnv_.worldCyclePhaseMs =
+				((nowMs & ~0x3FFFu) | (static_cast<uint32_t>(worldEnv_.trafficLightPhaseMs) & 0x3FFFu)) & 0x3FFFFu;
+		}else{
+			worldEnv_.worldCyclePhaseMs = nowMs & 0x3FFFFu;
+			worldEnv_.trafficLightPhaseMs = static_cast<uint16_t>(worldEnv_.worldCyclePhaseMs & 0x3FFFu);
+		}
+	}
+	if(worldEnv_.bridgePhaseMs == 0xFFFFu && cfg_.manifest.unlockAllIslands){
+		worldEnv_.bridgePhaseMs = static_cast<uint16_t>(std::min<uint32_t>(nowMs & 0xFFFFu, 65534u));
+		ComputeBridgeStateAndLiftFromPhase(worldEnv_.bridgePhaseMs, worldEnv_.bridgeState, worldEnv_.bridgeLiftQ);
+	}
 	hasWorldEnv_ = true;
 
-	ByteWriter w(24);
+	ByteWriter w(48);
 	w.WriteU8(static_cast<uint8_t>(PacketType::WorldEnvironmentSync));
 	worldEnv_.Encode(w);
 	BroadcastEncrypted(Channel::Control, w.Buffer());
@@ -4379,8 +4618,12 @@ void NetClientSession::Disconnect()
 	pendingCarPromotions_.clear();
 	pendingPedSpeeches_.clear();
 	pendingResprays_.clear();
+	pendingVehicleRadios_.clear();
+	pendingVehicleBombs_.clear();
+	pendingGarageDoors_.clear();
 	pendingPickups_.clear();
 	pendingPlayerHealths_.clear();
+	coopActivityState_ = {};
 }
 
 void NetClientSession::UpdateServerClock(uint32_t serverTimeMs, uint32_t localNowMs, bool hardReset)
@@ -4949,7 +5192,11 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			if(!r.ReadU8(ev.collectorPlayerId) || !r.ReadU8(kindRaw) || !r.ReadU8(ev.pickupId) ||
 			   !r.ReadF32(ev.position.x) || !r.ReadF32(ev.position.y) || !r.ReadF32(ev.position.z))
 				return;
-			ev.kind = static_cast<SharedPickupKind>(std::min<uint8_t>(kindRaw, 3u));
+			if(r.Remaining() >= 4){
+				(void)r.ReadU16(ev.modelIndex);
+				(void)r.ReadU16(ev.quantity);
+			}
+			ev.kind = static_cast<SharedPickupKind>(std::min<uint8_t>(kindRaw, 5u));
 			if(pendingPickups_.size() < 64u)
 				pendingPickups_.push_back(ev);
 			break;
@@ -4971,8 +5218,39 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			VehicleRadioNotification ev{};
 			if(!r.ReadU8(ev.driverPlayerId) || !r.ReadU16(ev.vehicleId) || !r.ReadU8(ev.radioStation))
 				return;
+			if(r.Remaining() >= 12){
+				(void)r.ReadU32(ev.trackPosMs);
+				(void)r.ReadU32(ev.sentServerTimeMs);
+				(void)r.ReadU32(ev.customTrackHash);
+			}
 			if(pendingVehicleRadios_.size() < 32u)
 				pendingVehicleRadios_.push_back(ev);
+			break;
+		}
+		case PacketType::VehicleBombSync: {
+			VehicleBombNotification ev{};
+			uint8_t flags = 0u;
+			if(!r.ReadU8(ev.instigatorPlayerId) || !r.ReadU16(ev.vehicleId) ||
+			   !r.ReadU8(ev.bombType) || !r.ReadU8(flags))
+				return;
+			ev.detonating = (flags & 1u) != 0u;
+			if(pendingVehicleBombs_.size() < 32u)
+				pendingVehicleBombs_.push_back(ev);
+			break;
+		}
+		case PacketType::GarageDoorSync: {
+			GarageDoorNotification ev{};
+			if(!r.ReadU8(ev.instigatorPlayerId) || !r.ReadU8(ev.garageIndex) ||
+			   !r.ReadU8(ev.garageState) || !r.ReadU8(ev.doorRatioQ))
+				return;
+			if(pendingGarageDoors_.size() < 64u)
+				pendingGarageDoors_.push_back(ev);
+			break;
+		}
+		case PacketType::CoopActivityUpdate: {
+			CoopActivityState cs{};
+			if(!cs.Decode(r)) return;
+			coopActivityState_ = cs;
 			break;
 		}
 		default:
@@ -5508,28 +5786,72 @@ bool NetClientSession::SendRespray(uint16_t vehicleId, uint8_t colour1, uint8_t 
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
-bool NetClientSession::SendVehicleRadioSync(uint16_t vehicleId, uint8_t radioStation)
+bool NetClientSession::SendVehicleRadioSync(uint16_t vehicleId, uint8_t radioStation,
+                                            uint32_t trackPosMs, uint32_t customTrackHash)
 {
 	if(state_ != State::Connected || vehicleId == kInvalidEntityId)
 		return false;
-	ByteWriter w(6);
+	ByteWriter w(16);
 	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleRadioSync));
 	w.WriteU16(vehicleId);
 	w.WriteU8(radioStation);
+	w.WriteU32(trackPosMs);
+	w.WriteU32(customTrackHash);
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
-bool NetClientSession::SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId)
+bool NetClientSession::SendVehicleBombSync(uint16_t vehicleId, uint8_t bombType, bool detonating)
+{
+	if(state_ != State::Connected || vehicleId == kInvalidEntityId)
+		return false;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleBombSync));
+	w.WriteU16(vehicleId);
+	w.WriteU8(bombType);
+	w.WriteU8(detonating ? 1u : 0u);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendGarageDoorSync(uint8_t garageIndex, uint8_t garageState, uint8_t doorPosQ)
 {
 	if(state_ != State::Connected)
 		return false;
-	ByteWriter w(22);
+	ByteWriter w(6);
+	w.WriteU8(static_cast<uint8_t>(PacketType::GarageDoorSync));
+	w.WriteU8(garageIndex);
+	w.WriteU8(garageState);
+	w.WriteU8(doorPosQ);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendCoopActivityAction(uint8_t action, CoopActivityKind kind, const Vec3 &pos)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(20);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopActivityAction));
+	w.WriteU8(action);
+	w.WriteU8(static_cast<uint8_t>(kind));
+	w.WriteF32(pos.x);
+	w.WriteF32(pos.y);
+	w.WriteF32(pos.z);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendPickupTaken(SharedPickupKind kind, const Vec3 &position, uint8_t pickupId,
+                                       uint16_t modelIndex, uint16_t quantity)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(26);
 	w.WriteU8(static_cast<uint8_t>(PacketType::PickupTakenEvent));
 	w.WriteU8(static_cast<uint8_t>(kind));
 	w.WriteU8(pickupId);
 	w.WriteF32(position.x);
 	w.WriteF32(position.y);
 	w.WriteF32(position.z);
+	w.WriteU16(modelIndex);
+	w.WriteU16(quantity);
 	return SendEncrypted(Channel::Events, w.Buffer());
 }
 
@@ -5610,6 +5932,22 @@ bool NetClientSession::PopVehicleRadioEvent(VehicleRadioNotification &out)
 	if(pendingVehicleRadios_.empty()) return false;
 	out = pendingVehicleRadios_.front();
 	pendingVehicleRadios_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopVehicleBombEvent(VehicleBombNotification &out)
+{
+	if(pendingVehicleBombs_.empty()) return false;
+	out = pendingVehicleBombs_.front();
+	pendingVehicleBombs_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopGarageDoorEvent(GarageDoorNotification &out)
+{
+	if(pendingGarageDoors_.empty()) return false;
+	out = pendingGarageDoors_.front();
+	pendingGarageDoors_.pop_front();
 	return true;
 }
 

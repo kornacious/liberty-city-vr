@@ -20,6 +20,7 @@
 #include "VrScriptingRuntime.h"
 #include "QuestAmbientCamera.h"
 #include "QuestAudio.h"
+#include "QuestMusic.h"
 #include "QuestPagerInbox.h"
 #include "QuestPda.h"
 #include "QuestTrafficVisibility.h"
@@ -35,6 +36,7 @@
 #include "AnimManager.h"
 #include "AudioManager.h"
 #include "Automobile.h"
+#include "Boat.h"
 #include "Bridge.h"
 #include "Building.h"
 #include "Camera.h"
@@ -58,6 +60,7 @@
 #include "Heli.h"
 #include "Hud.h"
 #include "Messages.h"
+#include "MusicManager.h"
 #include "ModelIndices.h"
 #include "ModelInfo.h"
 #include "Object.h"
@@ -77,6 +80,7 @@
 #include "Radar.h"
 #include "Restart.h"
 #include "RpAnimBlend.h"
+#include "sampman.h"
 #include "Script.h"
 #include "ScriptCommands.h"
 #include "SpecialFX.h"
@@ -84,6 +88,7 @@
 #include "Streaming.h"
 #include "Text.h"
 #include "Timer.h"
+#include "Train.h"
 #include "Vehicle.h"
 #include "VehicleModelInfo.h"
 #include "VisibilityPlugins.h"
@@ -109,6 +114,9 @@
 extern int GetVrCheatCount(void);
 extern bool GetVrCheatToggleState(int index, bool *enabled);
 extern bool ActivateVrCheat(int index);
+
+extern int32 gNumRetunePresses;
+extern int32 gRetuneCounter;
 
 namespace NetGameSession {
 
@@ -150,6 +158,8 @@ struct RemoteAvatarProxy {
 	uint8_t syncedShieldRemSec = 0;
 	uint16_t syncedDeathAnimId = 0xFFFFu;
 	bool hasSyncedHealth = false;
+	bool onTrain = false;
+	Vec3 trainInteriorPos{};
 };
 
 std::string gLocalPlayerName = "ClientVR";
@@ -284,6 +294,20 @@ uint8_t gActivePingSender = kInvalidPlayerId;
 uint8_t gActivePingKind = 0;
 uint16_t gLastRadioSyncVehId = kInvalidEntityId;
 uint8_t gLastSentCarRadioStation = 0xFFu;
+uint32_t gLastSentCarRadioSyncMs = 0u;
+uint32_t gLastSentCarRadioCustomHash = 0u;
+uint8_t gSyncedPassengerRadioStation = 0xFFu;
+uint16_t gSyncedPassengerRadioVehId = kInvalidEntityId;
+uint16_t gLastBombSyncVehId = kInvalidEntityId;
+uint8_t gLastSentCarBombType = 0u;
+std::array<uint8_t, NUM_GARAGES> gLastGarageStates{};
+std::array<uint32_t, NUM_GARAGES> gRemoteGarageOverrideUntilMs{};
+uint32_t gLastGarageScanMs = 0u;
+int32 gCoopActivityBlip = 0;
+Vec3 gCoopActivityBlipPos{};
+bool gCoopActivityPrevActive = false;
+uint32_t gCoopActivityPaidCash = 0u;
+uint32_t gLastCoopFireRefreshMs = 0u;
 
 struct PeerVoicePref {
 	bool muted = false;
@@ -1109,9 +1133,15 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 
 	// Report authoritative full-body override state (Knockdown / GetUp / Dead / EnteringCar / ExitingCar / Carjacking)
 	// so remote viewers suspend upper-body VrBodyIK and animate the entire body + car door smoothly.
+	const bool onTrain = (player->m_pMyVehicle != nil && player->m_pMyVehicle->IsTrain()) &&
+		(player->bInVehicle || player->m_nPedState == PED_ENTER_TRAIN || player->m_nPedState == PED_EXIT_TRAIN);
 	NetPlayerBodyAnimMode bodyMode = NetPlayerBodyAnimMode::NormalVrIk;
 	if(localDead){
 		bodyMode = NetPlayerBodyAnimMode::Dead;
+	}else if(onTrain){
+		bodyMode = (player->m_nPedState == PED_EXIT_TRAIN)
+			? NetPlayerBodyAnimMode::ExitingCar
+			: NetPlayerBodyAnimMode::EnteringCar;
 	}else if(gPassengerPhase == PassengerTransitionPhase::DraggedOut){
 		bodyMode = NetPlayerBodyAnimMode::Carjacking;
 	}else if(gPassengerPhase == PassengerTransitionPhase::Exiting){
@@ -1162,6 +1192,18 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 	}
 	snap.weaponAimMode = static_cast<uint8_t>(bodyMode);
 	anim_sync::CapturePrimaryPlayerBodyAnim(player, snap.bodyAnim);
+	if(onTrain && !localDead){
+		const uint8_t desiredTrainAnim = (player->m_nPedState == PED_EXIT_TRAIN)
+			? static_cast<uint8_t>(ANIM_STD_TRAIN_GETOUT)
+			: static_cast<uint8_t>(ANIM_STD_TRAIN_GETIN);
+		if(!snap.bodyAnim.Valid() || snap.bodyAnim.animId != desiredTrainAnim){
+			snap.bodyAnim.animId = desiredTrainAnim;
+			snap.bodyAnim.normTime = (player->bInVehicle && player->m_nPedState != PED_EXIT_TRAIN) ? 1.0f : 0.0f;
+			snap.bodyAnim.blendWeight = 1.0f;
+			snap.bodyAnim.speed = 1.0f;
+			snap.bodyAnim.flags = (player->bInVehicle && player->m_nPedState != PED_EXIT_TRAIN) ? 0u : PED_ANIM_FLAG_RUNNING;
+		}
+	}
 	anim_sync::CaptureLocomotionLegs(player, snap.locoWeight, snap.locoPhase);
 	{
 		const uint8_t localStars = (player->m_pWanted != nil)
@@ -1341,7 +1383,14 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			return bIt->second;
 		return kInvalidEntityId;
 	};
-	if(inCarTransition){
+	if(onTrain){
+		// Trains are deterministic world vehicles (no vehicleNetId): keep inVehicle = false so
+		// remote viewers never apply car-sitting fallback, and instead lock onto the local CTrain
+		// wagon with ANIM_STD_TRAIN_GETIN/GETOUT's native +1.5m cabin offset & standing pose.
+		snap.inVehicle = false;
+		snap.vehicleNetId = kInvalidEntityId;
+		snap.vehicleSeat = 7;
+	}else if(inCarTransition){
 		// During car entry/exit/carjack, keep inVehicle = false so remote viewers render the
 		// full-body door-open + climb animation at rootPos instead of snapping into the seat early.
 		snap.inVehicle = false;
@@ -1621,6 +1670,22 @@ void DestroyAllProxies()
 	gLocalVoiceVad.Reset();
 	gLastRadioSyncVehId = kInvalidEntityId;
 	gLastSentCarRadioStation = 0xFFu;
+	gLastSentCarRadioSyncMs = 0u;
+	gLastSentCarRadioCustomHash = 0u;
+	gSyncedPassengerRadioStation = 0xFFu;
+	gSyncedPassengerRadioVehId = kInvalidEntityId;
+	gLastBombSyncVehId = kInvalidEntityId;
+	gLastSentCarBombType = 0u;
+	gLastGarageStates.fill(0xFFu);
+	gRemoteGarageOverrideUntilMs.fill(0u);
+	gLastGarageScanMs = 0u;
+	if(gCoopActivityBlip != 0){
+		CRadar::ClearBlip(gCoopActivityBlip);
+		gCoopActivityBlip = 0;
+	}
+	gCoopActivityPrevActive = false;
+	gCoopActivityPaidCash = 0u;
+	gLastCoopFireRefreshMs = 0u;
 	VrBodyIK::ClearRemoteRigs();
 }
 
@@ -2889,14 +2954,14 @@ void ResetVehicleExtrasAfterSpawn()
 	CVehicleModelInfo::ms_compsToUse[1] = -2;
 }
 
-void ApplyVehicleVisualAppearance(CAutomobile *car, uint8_t colour1, uint8_t colour2)
+void ApplyVehicleVisualAppearance(CVehicle *veh, uint8_t colour1, uint8_t colour2)
 {
-	if(car == nil)
+	if(veh == nil)
 		return;
 	if(colour1 != 0xFFu)
-		car->m_currentColour1 = colour1;
+		veh->m_currentColour1 = colour1;
 	if(colour2 != 0xFFu)
-		car->m_currentColour2 = colour2;
+		veh->m_currentColour2 = colour2;
 }
 
 void AdvanceRemoteVehicleWheelVisuals(CVehicle *veh, const NetVehicleSnapshot &vs, float dtSec)
@@ -3023,7 +3088,7 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 	if(mi == nil || mi->GetModelType() != MITYPE_VEHICLE)
 		return nil;
 	CVehicleModelInfo *vmi = static_cast<CVehicleModelInfo *>(mi);
-	if(vmi->m_vehicleType != VEHICLE_TYPE_CAR)
+	if(vmi->m_vehicleType != VEHICLE_TYPE_CAR && vmi->m_vehicleType != VEHICLE_TYPE_BOAT)
 		return nil;
 	if(!CStreaming::HasModelLoaded(modelId) || mi->GetRwObject() == nil){
 		const bool urgentModeVeh = !ambientReplica ||
@@ -3040,19 +3105,25 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 	// Ambient vehicle replicas MUST be constructed as RANDOM_VEHICLE (so CVehicle::CVehicle
 	// increments CCarCtrl::NumRandomCars just like native traffic and prevents 2x city doubling),
 	// with bIsLocked = true so local GTA III reapers never delete an active remote replica.
-	CAutomobile *car = new CAutomobile(modelId, ambientReplica ? RANDOM_VEHICLE : MISSION_VEHICLE);
+	CVehicle *veh = nil;
+	const bool isBoat = (mi->GetModelType() == MITYPE_VEHICLE &&
+	                     static_cast<CVehicleModelInfo *>(mi)->m_vehicleType == VEHICLE_TYPE_BOAT);
+	if(isBoat)
+		veh = new CBoat(modelId, ambientReplica ? RANDOM_VEHICLE : MISSION_VEHICLE);
+	else
+		veh = new CAutomobile(modelId, ambientReplica ? RANDOM_VEHICLE : MISSION_VEHICLE);
 	ResetVehicleExtrasAfterSpawn();
-	if(car == nil)
+	if(veh == nil)
 		return nil;
 	if(ambientReplica)
-		car->bIsLocked = true;
-	ApplyVehicleVisualAppearance(car, colour1, colour2);
-	car->SetPosition(ClampToSafeWorldSectorBounds(pos));
-	car->SetStatus(STATUS_ABANDONED);
-	car->m_nDoorLock = CARLOCK_UNLOCKED;
-	car->m_bSirenOrAlarm = false;
-	CWorld::Add(car);
-	return car;
+		veh->bIsLocked = true;
+	ApplyVehicleVisualAppearance(veh, colour1, colour2);
+	veh->SetPosition(ClampToSafeWorldSectorBounds(pos));
+	veh->SetStatus(STATUS_ABANDONED);
+	veh->m_nDoorLock = CARLOCK_UNLOCKED;
+	veh->m_bSirenOrAlarm = false;
+	CWorld::Add(veh);
+	return veh;
 }
 
 void ApplyMultiplayerWorldPolicies(bool active, TrafficDensityMode traffic,
@@ -3910,6 +3981,8 @@ void PruneExistingAmbientWorld(ArenaMapId arena,
 				continue;
 			if(VehicleHasPlayerOccupant(pVeh))
 				continue;
+			if(CGarages::IsPointWithinHideOutGarage(pVeh->GetPosition()))
+				continue;
 			if(!pVeh->CanBeDeleted())
 				continue;
 
@@ -3988,21 +4061,52 @@ void ApplyRemoteWorldEnvironment(const NetWorldEnvironmentSnapshot &env)
 		: static_cast<int16>(-1);
 	CWeather::InterpolationValue = env.WeatherInterp();
 
-	// Align CTrafficLights (CTimer::GetTimeInMilliseconds() % 16384) without ever moving CTimer backwards.
+	// Align CTimer modulo 0x40000 (262,144 ms) without ever moving CTimer backwards.
+	// Because Traffic Lights (0x4000), Lift Bridge (0x10000), El-Train (0x20000), and Subway (0x40000)
+	// are all power-of-two divisors of 0x40000, this single phase alignment locks ALL FOUR simultaneously!
+	const uint32_t estSrvNow = gClient ? gClient->EstimatedServerTimeMs(SessionClockMs()) : env.serverTimeMs;
+	const uint32_t transitMs = (estSrvNow >= env.serverTimeMs && estSrvNow - env.serverTimeMs < 5000u)
+		? (estSrvNow - env.serverTimeMs)
+		: 0u;
 	const uint32 curMs = CTimer::GetTimeInMilliseconds();
-	const uint32 localPhase = curMs & 16383u;
-	const uint32 targetPhase = env.trafficLightPhaseMs & 16383u;
-	const uint32 forwardDelta = (targetPhase - localPhase) & 16383u;
-	const uint32 minCyclicErr = std::min(forwardDelta, (16384u - forwardDelta) & 16383u);
+	const uint32 baseCycle = (env.worldCyclePhaseMs <= 0x3FFFFu)
+		? env.worldCyclePhaseMs
+		: (env.serverTimeMs & 0x3FFFFu);
+	const uint32 targetCycle = (baseCycle + transitMs) & 0x3FFFFu;
+	const uint32 localCycle = curMs & 0x3FFFFu;
+	const uint32 forwardDelta = (targetCycle - localCycle) & 0x3FFFFu;
+	const uint32 minCyclicErr = std::min(forwardDelta, (0x40000u - forwardDelta) & 0x3FFFFu);
 	if(!gTrafficLightPhaseSynced || minCyclicErr > 1200u){
 		if(forwardDelta > 0u){
 			CTimer::SetTimeInMilliseconds(curMs + forwardDelta);
 			CTimer::SetPreviousTimeInMilliseconds(CTimer::GetPreviousTimeInMilliseconds() + forwardDelta);
 			CClock::ms_nLastClockTick += forwardDelta;
+			if(CBridge::TimeOfBridgeBecomingOperational != 0u)
+				CBridge::TimeOfBridgeBecomingOperational += forwardDelta;
+			for(int32 i = 0; i < NUMPICKUPS; ++i){
+				if(CPickups::aPickUps[i].m_bRemoved && CPickups::aPickUps[i].m_nTimer > curMs)
+					CPickups::aPickUps[i].m_nTimer += forwardDelta;
+			}
+			CTrain::UpdateTrains();
 		}
 		gTrafficLightPhaseSynced = true;
 	}
-	if(env.bridgeState <= 5u && CBridge::State != static_cast<int>(env.bridgeState)){
+
+	// Synchronize Shoreside Vale Lift Bridge directly via CBridge::TimeOfBridgeBecomingOperational
+	// so CBridge::Update() computes the exact same liftHeight, State, and traffic lights on every client.
+	if(CStats::CommercialPassed && env.bridgePhaseMs != 0xFFFFu){
+		const uint16_t targetBridgeElapsed = static_cast<uint16_t>((env.bridgePhaseMs + transitMs) & 0xFFFFu);
+		const uint32 curGameMs = CTimer::GetTimeInMilliseconds();
+		const uint16_t curBridgeElapsed = static_cast<uint16_t>((curGameMs - CBridge::TimeOfBridgeBecomingOperational) & 0xFFFFu);
+		const uint16_t bFwd = static_cast<uint16_t>(targetBridgeElapsed - curBridgeElapsed);
+		const uint16_t bErr = std::min<uint16_t>(bFwd, static_cast<uint16_t>(0u - bFwd));
+		if(CBridge::TimeOfBridgeBecomingOperational == 0u || bErr > 400u){
+			uint32 newBase = curGameMs - static_cast<uint32>(targetBridgeElapsed);
+			if(newBase == 0u) newBase = 0x10000u;
+			CBridge::TimeOfBridgeBecomingOperational = newBase;
+			CBridge::Update();
+		}
+	}else if(env.bridgeState <= 5u && !CStats::CommercialPassed){
 		CBridge::State = static_cast<int>(env.bridgeState);
 		CBridge::OldState = CBridge::State;
 	}
@@ -4101,6 +4205,28 @@ void ApplyRemoteWorldEffect(const WorldEffectNotification &ev)
 				bestObj->m_vecTurnSpeed.y += ev.direction.x * 0.09f;
 				if(bestObj->m_nCollisionDamageEffect != DAMAGE_EFFECT_NONE)
 					bestObj->ObjectDamage(1000.0f);
+			}
+		}
+		// Phase V3-10: Authentic street-prop destruction VFX (fire hydrant geyser & electrical pole sparks).
+		if(ev.modelId == static_cast<uint16_t>(MI_FIRE_HYDRANT)){
+			for(int k = 0; k < 8; ++k){
+				const CVector sprayDir(
+					(static_cast<float>(k % 3) - 1.0f) * 0.03f,
+					(static_cast<float>((k / 3) % 3) - 1.0f) * 0.03f,
+					0.32f + static_cast<float>(k) * 0.02f);
+				CParticle::AddParticle(PARTICLE_WATER_HYDRANT, pos, sprayDir, nil, 0.35f);
+			}
+		}else if(ev.modelId == static_cast<uint16_t>(MI_TRAFFICLIGHTS) ||
+		         ev.modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS1) ||
+		         ev.modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS2) ||
+		         ev.modelId == static_cast<uint16_t>(MI_SINGLESTREETLIGHTS3) ||
+		         ev.modelId == static_cast<uint16_t>(MI_DOUBLESTREETLIGHTS) ||
+		         ev.modelId == static_cast<uint16_t>(MI_STREETLAMP1) ||
+		         ev.modelId == static_cast<uint16_t>(MI_STREETLAMP2)){
+			for(int k = 0; k < 6; ++k){
+				const float ang = static_cast<float>(k) * 1.0472f;
+				const CVector sparkDir(std::cos(ang) * 0.14f, std::sin(ang) * 0.14f, 0.12f);
+				CParticle::AddParticle(PARTICLE_SPARK, pos, sparkDir, nil, 0.18f);
 			}
 		}
 	}else if(ev.kind == WorldEffectKind::PedSpeech){
@@ -5216,6 +5342,20 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 		env.SetWeatherInterp(CWeather::InterpolationValue);
 		env.trafficLightPhaseMs = static_cast<uint16_t>(CTimer::GetTimeInMilliseconds() & 16383u);
 		env.bridgeState = static_cast<uint8_t>(std::clamp(CBridge::State, 0, 5));
+		env.SetBridgeLiftRatio(std::clamp(CBridge::OldLift / 25.0f, 0.0f, 1.0f));
+		if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+			size_t leadIdx = 0u;
+			for(int32 i = 0; i < vPool->GetSize() && leadIdx < 4u; ++i){
+				CVehicle *v = vPool->GetSlot(i);
+				if(v == nil || !v->IsTrain())
+					continue;
+				CTrain *tr = static_cast<CTrain *>(v);
+				if(!tr->m_bIsFirstWagon)
+					continue;
+				const long q = std::clamp<long>(std::lround(tr->m_fWagonPosition * 4.0f), 0l, 65534l);
+				env.trainTrackPosQ[leadIdx++] = static_cast<uint16_t>(q);
+			}
+		}
 		gHostCoordinator->ServerUpdateWorldEnvironment(env, nowMs);
 	}
 }
@@ -5281,7 +5421,7 @@ bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate)
 		return false;
 	if(!bypassTrafficGate && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
 		return false;
-	if(!v->IsCar() || v->IsTrain() || v->IsHeli() || v->IsRealPlane() || v->IsBoat())
+	if((!v->IsCar() && !v->IsBoat()) || v->IsTrain() || v->IsHeli() || v->IsRealPlane())
 		return false;
 	if(v->VehicleCreatedBy != RANDOM_VEHICLE || v->bIsLocked)
 		return false;
@@ -5916,9 +6056,15 @@ void OnDistributedPickupTaken(int16_t modelIndex, float x, float y, float z)
 	}else if(modelIndex == MI_PICKUP_BODYARMOUR){
 		kind = SharedPickupKind::Armour;
 		syncable = true;
+	}else if(modelIndex == MI_COLLECTABLE1){
+		kind = SharedPickupKind::HiddenPackage;
+		syncable = true;
+	}else if(CPickups::WeaponForModel(modelIndex) != WEAPONTYPE_UNARMED){
+		kind = SharedPickupKind::Weapon;
+		syncable = true;
 	}
 	if(syncable)
-		gClient->SendPickupTaken(kind, { x, y, z });
+		gClient->SendPickupTaken(kind, { x, y, z }, 0xFFu, static_cast<uint16_t>(std::max<int16_t>(0, modelIndex)), 0u);
 }
 
 void DisengageLocalPolicePursuit(CPlayerPed *localPed);
@@ -7055,6 +7201,17 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 	while(gClient->PopPickupTakenEvent(pickupEv)){
 		if(pickupEv.collectorPlayerId == localPid)
 			continue;
+		if(pickupEv.kind == SharedPickupKind::DroppedWeapon){
+			// Phase V3-10: Spawn a lootable temporary weapon pickup where a peer died.
+			const eWeaponType droppedWt = CPickups::WeaponForModel(static_cast<int32>(pickupEv.modelIndex));
+			if(droppedWt >= WEAPONTYPE_BASEBALLBAT && droppedWt <= WEAPONTYPE_FLAMETHROWER){
+				const CVector dropPos = ClampToSafeWorldSectorBounds(pickupEv.position);
+				CPickups::GenerateNewOne_WeaponType(
+					dropPos, droppedWt, PICKUP_ONCE_TIMEOUT,
+					std::max<uint16_t>(1u, pickupEv.quantity));
+			}
+			continue;
+		}
 		if(pickupEv.pickupId != 0xFFu){
 			gPickups.MarkPickupClaimedById(pickupEv.pickupId, nowMs);
 		}else{
@@ -7063,10 +7220,12 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 					gPickups.TryClaimPickup(slot.pickupId, pickupEv.position, nowMs);
 			}
 		}
-		const int16 wantModel =
-			(pickupEv.kind == SharedPickupKind::PoliceBribe) ? MI_PICKUP_BRIBE :
-			((pickupEv.kind == SharedPickupKind::Health) ? MI_PICKUP_HEALTH :
-			((pickupEv.kind == SharedPickupKind::Armour) ? MI_PICKUP_BODYARMOUR : 0));
+		const int16 wantModel = (pickupEv.modelIndex != 0u)
+			? static_cast<int16>(pickupEv.modelIndex)
+			: ((pickupEv.kind == SharedPickupKind::PoliceBribe) ? MI_PICKUP_BRIBE :
+			  ((pickupEv.kind == SharedPickupKind::Health) ? MI_PICKUP_HEALTH :
+			  ((pickupEv.kind == SharedPickupKind::Armour) ? MI_PICKUP_BODYARMOUR :
+			  ((pickupEv.kind == SharedPickupKind::HiddenPackage) ? MI_COLLECTABLE1 : 0))));
 		if(wantModel != 0){
 			for(int32 i = 0; i < NUMPICKUPS; ++i){
 				CPickup &pk = CPickups::aPickUps[i];
@@ -7081,11 +7240,23 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 					delete pk.m_pObject;
 					pk.m_pObject = nil;
 					pk.m_bRemoved = true;
-					pk.m_nTimer = CTimer::GetTimeInMilliseconds() +
-						((wantModel == MI_PICKUP_BRIBE) ? 300000u : 30000u);
+					const uint32 respawnMs =
+						(wantModel == MI_PICKUP_BRIBE) ? 300000u :
+						((pickupEv.kind == SharedPickupKind::Weapon ||
+						  pickupEv.kind == SharedPickupKind::HiddenPackage) ? 720000u : 30000u);
+					pk.m_nTimer = CTimer::GetTimeInMilliseconds() + respawnMs;
 					break;
 				}
 			}
+		}
+		if(pickupEv.kind == SharedPickupKind::HiddenPackage &&
+		   gClient->ServerManifest().mode == GameModeId::FreeRoamCoop){
+			CWorld::Players[0].m_nMoney += 1000;
+			char pkgMsg[72];
+			std::snprintf(pkgMsg, sizeof(pkgMsg), "HIDDEN PACKAGE FOUND BY P%u (+$1000)",
+			              unsigned(pickupEv.collectorPlayerId));
+			PushNetPager(pkgMsg);
+			ShowModeHudBanner(pkgMsg, 2200u, SOUND_CLOCK_TICK);
 		}
 		if(pickupEv.kind == SharedPickupKind::PoliceBribe && localPed != nil && localPed->m_pWanted != nil){
 			bool shareDrop = (gClient->ServerManifest().wanted == WantedPolicy::SharedCoop);
@@ -10071,32 +10242,361 @@ void SyncPingsAndVoice(uint32_t nowMs)
 			2.1f, 255, 225, 45, 240, 512, 0.26f, 0);
 	}
 
-	// P3-8: Synchronized car radio station (driver -> passengers in the same vehicle).
+	// P3-8 / V3-10: Sample-accurate synchronized car radio (driver -> passengers).
+	// Only the driver can tune; stock stations (0..8) seek to the driver's exact audio offset,
+	// while custom USERTRACK (9) stays silent on passengers unless they have the exact same track.
+	auto computeLocalCustomTrackHash = []() -> uint32_t {
+		if(!QuestMusic::Available())
+			return 0u;
+		const char *title = QuestMusic::Title();
+		const uint32_t len = QuestMusic::Length();
+		if(title == nullptr || title[0] == '\0' || len == 0u)
+			return 0u;
+		uint32_t h = 2166136261u;
+		for(const unsigned char *p = reinterpret_cast<const unsigned char *>(title); *p; ++p){
+			unsigned char c = *p;
+			if(c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+			h ^= c;
+			h *= 16777619u;
+		}
+		h ^= len;
+		h *= 16777619u;
+		return (h == 0u) ? 1u : h;
+	};
+	auto readLiveRadioPosMs = [](uint8_t station) -> uint32_t {
+		if(station < USERTRACK){
+			if(MusicManager.IsInitialised()){
+				if(MusicManager.m_nPlayingTrack == station && SampleManager.IsStreamPlaying()){
+					const int32 pos = SampleManager.GetStreamedFilePosition();
+					return (pos > 0) ? static_cast<uint32_t>(pos) : 0u;
+				}
+				return MusicManager.GetTrackStartPos(station);
+			}
+		}else if(station == USERTRACK && QuestMusic::Available()){
+			const int pos = QuestMusic::Position();
+			return (pos > 0) ? static_cast<uint32_t>(pos) : 0u;
+		}
+		return 0u;
+	};
+
 	CPlayerPed *localPed = FindPlayerPed();
 	if(localPed != nil){
 		const uint16_t localVehId = gClient->LocalVehicleId();
+		const uint8_t localSeat = gClient->LocalVehicleSeat();
 		if(localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
 		   localPed->m_pMyVehicle->pDriver == localPed && localVehId != kInvalidEntityId){
 			const uint8_t curStation = static_cast<uint8_t>(std::clamp<int>(DMAudio.GetRadioInCar(), 0, 12));
-			if(curStation != gLastSentCarRadioStation || localVehId != gLastRadioSyncVehId){
+			const uint32_t curCustomHash = (curStation == USERTRACK) ? computeLocalCustomTrackHash() : 0u;
+			const bool changed = (curStation != gLastSentCarRadioStation) ||
+			                     (localVehId != gLastRadioSyncVehId) ||
+			                     (curCustomHash != gLastSentCarRadioCustomHash);
+			const bool heartbeat = (gLastSentCarRadioSyncMs == 0u || nowMs - gLastSentCarRadioSyncMs >= 4000u);
+			if(changed || heartbeat){
 				gLastSentCarRadioStation = curStation;
 				gLastRadioSyncVehId = localVehId;
-				gClient->SendVehicleRadioSync(localVehId, curStation);
+				gLastSentCarRadioCustomHash = curCustomHash;
+				gLastSentCarRadioSyncMs = nowMs;
+				gClient->SendVehicleRadioSync(localVehId, curStation, readLiveRadioPosMs(curStation), curCustomHash);
 			}
+			gSyncedPassengerRadioVehId = kInvalidEntityId;
+			gSyncedPassengerRadioStation = 0xFFu;
+		}else if(localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+		         localSeat >= 1u && localSeat <= 3u && localVehId != kInvalidEntityId){
+			// Lock passenger radio tuning (only the driver may change the car's radio station).
+			gNumRetunePresses = 0;
+			gRetuneCounter = 0;
+			if(gSyncedPassengerRadioVehId == localVehId && gSyncedPassengerRadioStation != 0xFFu &&
+			   localPed->m_pMyVehicle->m_nRadioStation != gSyncedPassengerRadioStation){
+				localPed->m_pMyVehicle->m_nRadioStation = gSyncedPassengerRadioStation;
+				DMAudio.SetRadioInCar(gSyncedPassengerRadioStation);
+			}
+			gLastRadioSyncVehId = kInvalidEntityId;
+			gLastSentCarRadioStation = 0xFFu;
 		}else if(!localPed->bInVehicle){
 			gLastRadioSyncVehId = kInvalidEntityId;
 			gLastSentCarRadioStation = 0xFFu;
+			gLastSentCarRadioSyncMs = 0u;
+			gLastSentCarRadioCustomHash = 0u;
+			gSyncedPassengerRadioVehId = kInvalidEntityId;
+			gSyncedPassengerRadioStation = 0xFFu;
 		}
 	}
 	VehicleRadioNotification radioEv{};
 	while(gClient->PopVehicleRadioEvent(radioEv)){
-		if(localPed != nil && localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
-		   gClient->LocalVehicleId() == radioEv.vehicleId &&
-		   gClient->LocalVehicleSeat() >= 1u && gClient->LocalVehicleSeat() <= 3u){
-			if(DMAudio.GetRadioInCar() != static_cast<int>(radioEv.radioStation)){
-				DMAudio.SetRadioInCar(radioEv.radioStation);
-				localPed->m_pMyVehicle->m_nRadioStation = radioEv.radioStation;
+		if(localPed == nil || !localPed->bInVehicle || localPed->m_pMyVehicle == nil)
+			continue;
+		if(gClient->LocalVehicleId() != radioEv.vehicleId ||
+		   gClient->LocalVehicleSeat() < 1u || gClient->LocalVehicleSeat() > 3u)
+			continue;
+		CVehicle *myVeh = localPed->m_pMyVehicle;
+		const uint32_t estSrv = gClient->EstimatedServerTimeMs(nowMs);
+		const uint32_t transitMs = (radioEv.sentServerTimeMs != 0u && estSrv >= radioEv.sentServerTimeMs &&
+		                            estSrv - radioEv.sentServerTimeMs < 5000u)
+			? (estSrv - radioEv.sentServerTimeMs)
+			: 0u;
+		uint32_t targetPosMs = radioEv.trackPosMs + transitMs;
+
+		if(radioEv.radioStation < USERTRACK){
+			// Stock GTA III radio station (Head Radio .. Chatterbox): seek to driver's exact track position!
+			const uint8 st = radioEv.radioStation;
+			const uint32 trackLen = MusicManager.IsInitialised() ? MusicManager.m_aTracks[st].m_nLength : 0u;
+			if(trackLen > 0u)
+				targetPosMs %= trackLen;
+			bool needSeek = (myVeh->m_nRadioStation != st) ||
+			                (MusicManager.m_nPlayingTrack != st) ||
+			                !SampleManager.IsStreamPlaying();
+			if(!needSeek && trackLen > 0u){
+				const uint32 curPos = static_cast<uint32>(std::max<int32>(0, SampleManager.GetStreamedFilePosition())) % trackLen;
+				const uint32 fwd = (targetPosMs + trackLen - curPos) % trackLen;
+				const uint32 err = std::min(fwd, trackLen - fwd);
+				if(err > 750u)
+					needSeek = true;
 			}
+			gSyncedPassengerRadioVehId = radioEv.vehicleId;
+			gSyncedPassengerRadioStation = st;
+			myVeh->m_nRadioStation = st;
+			if(MusicManager.IsInitialised()){
+				MusicManager.m_aTracks[st].m_nPosition = targetPosMs;
+				MusicManager.m_aTracks[st].m_nLastPosCheckTimer = CTimer::GetTimeInMillisecondsPauseMode();
+				if(needSeek && MusicManager.PlayerInCar() && !MusicManager.UsesPoliceRadio(myVeh)){
+					SampleManager.SetStreamedVolumeAndPan(0, 63, FALSE);
+					SampleManager.StopStreamedFile();
+					if(SampleManager.StartStreamedFile(st, targetPosMs)){
+						SampleManager.SetStreamedVolumeAndPan(100, 63, FALSE);
+						MusicManager.m_nPlayingTrack = st;
+						MusicManager.m_nNextTrack = st;
+					}
+				}
+			}
+		}else if(radioEv.radioStation == USERTRACK){
+			// Custom user MP3 radio: silent for passengers unless they have the exact same custom track!
+			const bool sameCustom = (radioEv.customTrackHash != 0u &&
+			                         computeLocalCustomTrackHash() == radioEv.customTrackHash);
+			if(sameCustom && QuestMusic::Available()){
+				const uint32 len = QuestMusic::Length();
+				if(len > 0u) targetPosMs %= len;
+				gSyncedPassengerRadioVehId = radioEv.vehicleId;
+				gSyncedPassengerRadioStation = USERTRACK;
+				myVeh->m_nRadioStation = USERTRACK;
+				const uint32 curPos = static_cast<uint32>(std::max<int>(0, QuestMusic::Position()));
+				const uint32 err = (curPos > targetPosMs) ? (curPos - targetPosMs) : (targetPosMs - curPos);
+				if(!QuestMusic::Playing() || err > 750u || MusicManager.m_nPlayingTrack != USERTRACK){
+					MusicManager.m_aTracks[USERTRACK].m_nPosition = targetPosMs;
+					MusicManager.m_aTracks[USERTRACK].m_nLastPosCheckTimer = CTimer::GetTimeInMillisecondsPauseMode();
+					SampleManager.StopStreamedFile();
+					if(SampleManager.StartStreamedFile(USERTRACK, targetPosMs)){
+						SampleManager.SetStreamedVolumeAndPan(100, 63, FALSE);
+						MusicManager.m_nPlayingTrack = USERTRACK;
+						MusicManager.m_nNextTrack = USERTRACK;
+					}
+				}
+			}else{
+				gSyncedPassengerRadioVehId = radioEv.vehicleId;
+				gSyncedPassengerRadioStation = RADIO_OFF;
+				myVeh->m_nRadioStation = RADIO_OFF;
+				DMAudio.SetRadioInCar(RADIO_OFF);
+				if(MusicManager.IsInitialised() && MusicManager.m_nNextTrack < RADIO_OFF){
+					SampleManager.StopStreamedFile();
+					MusicManager.m_nNextTrack = RADIO_OFF;
+					MusicManager.m_nPlayingTrack = RADIO_OFF;
+				}
+			}
+		}else{
+			// RADIO_OFF or POLICE_RADIO
+			const uint8 st = radioEv.radioStation;
+			gSyncedPassengerRadioVehId = radioEv.vehicleId;
+			gSyncedPassengerRadioStation = st;
+			myVeh->m_nRadioStation = st;
+			DMAudio.SetRadioInCar(st);
+			if(st == RADIO_OFF && MusicManager.IsInitialised() && MusicManager.m_nNextTrack < RADIO_OFF){
+				SampleManager.StopStreamedFile();
+				MusicManager.m_nNextTrack = RADIO_OFF;
+				MusicManager.m_nPlayingTrack = RADIO_OFF;
+			}
+		}
+	}
+
+	// Phase V3-10: 8-Ball Car Bomb synchronization (rigged & armed bombs across drivers/passengers/observers).
+	if(localPed != nil){
+		const uint16_t localVehId = gClient->LocalVehicleId();
+		if(localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+		   localPed->m_pMyVehicle->IsCar() && localVehId != kInvalidEntityId){
+			CAutomobile *car = static_cast<CAutomobile *>(localPed->m_pMyVehicle);
+			const uint8_t curBomb = car->m_bombType;
+			const bool wreckedNow = (car->GetStatus() == STATUS_WRECKED || car->bRenderScorched || car->m_fHealth <= 0.0f);
+			if(localVehId != gLastBombSyncVehId){
+				gLastBombSyncVehId = localVehId;
+				gLastSentCarBombType = curBomb;
+				if(curBomb != CARBOMB_NONE)
+					gClient->SendVehicleBombSync(localVehId, curBomb, false);
+			}else if(curBomb != gLastSentCarBombType){
+				const bool detonating = (gLastSentCarBombType != CARBOMB_NONE && curBomb == CARBOMB_NONE && wreckedNow);
+				gLastSentCarBombType = curBomb;
+				gClient->SendVehicleBombSync(localVehId, curBomb, detonating);
+			}
+		}else if(!localPed->bInVehicle){
+			gLastBombSyncVehId = kInvalidEntityId;
+			gLastSentCarBombType = 0u;
+		}
+	}
+	VehicleBombNotification bombEv{};
+	while(gClient->PopVehicleBombEvent(bombEv)){
+		if(CVehicle *rv = FindSyncedVehicleByNetId(bombEv.vehicleId); rv != nil && rv->IsCar()){
+			CAutomobile *car = static_cast<CAutomobile *>(rv);
+			car->m_bombType = bombEv.detonating ? static_cast<uint8>(CARBOMB_NONE) : bombEv.bombType;
+			if(bombEv.detonating){
+				TriggerFullVehicleBlowUp(rv, nil, nowMs);
+			}else if(bombEv.bombType != CARBOMB_NONE){
+				ShowModeHudBanner("8-BALL BOMB RIGGED ON VEHICLE!", 1800u, SOUND_CLOCK_TICK);
+			}
+		}
+	}
+
+	// Phase V3-10: Shared Pay'n'Spray, 8-Ball Bomb Shop & Safehouse Garage door synchronization.
+	if(localPed != nil && (gLastGarageScanMs == 0u || nowMs - gLastGarageScanMs >= 200u)){
+		gLastGarageScanMs = nowMs;
+		const CVector lp = localPed->GetPosition();
+		const uint32 numGarages = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+		for(uint32 i = 0u; i < numGarages; ++i){
+			CGarage &g = CGarages::aGarages[i];
+			const bool syncableType =
+				(g.m_eGarageType == GARAGE_RESPRAY) ||
+				(g.m_eGarageType == GARAGE_BOMBSHOP1) ||
+				(g.m_eGarageType == GARAGE_BOMBSHOP2) ||
+				(g.m_eGarageType == GARAGE_BOMBSHOP3) ||
+				(g.m_eGarageType == GARAGE_HIDEOUT_ONE) ||
+				(g.m_eGarageType == GARAGE_HIDEOUT_TWO) ||
+				(g.m_eGarageType == GARAGE_HIDEOUT_THREE);
+			if(!syncableType)
+				continue;
+			const float dx = lp.x - g.GetGarageCenterX();
+			const float dy = lp.y - g.GetGarageCenterY();
+			if(dx * dx + dy * dy > 32.0f * 32.0f)
+				continue;
+			if(nowMs < gRemoteGarageOverrideUntilMs[i])
+				continue;
+			if(gLastGarageStates[i] == 0xFFu){
+				gLastGarageStates[i] = g.m_eGarageState;
+			}else if(g.m_eGarageState != gLastGarageStates[i]){
+				gLastGarageStates[i] = g.m_eGarageState;
+				const float ratio = (g.m_fDoorHeight > 0.05f)
+					? std::clamp(g.m_fDoorPos / g.m_fDoorHeight, 0.0f, 1.0f)
+					: 0.0f;
+				gClient->SendGarageDoorSync(
+					static_cast<uint8_t>(i),
+					g.m_eGarageState,
+					static_cast<uint8_t>(std::lround(ratio * 255.0f)));
+			}
+		}
+	}
+	GarageDoorNotification gEv{};
+	while(gClient->PopGarageDoorEvent(gEv)){
+		const uint32 numGarages = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+		if(gEv.garageIndex < numGarages){
+			CGarage &g = CGarages::aGarages[gEv.garageIndex];
+			const CVector camPos = TheCamera.GetPosition();
+			const float dx = camPos.x - g.GetGarageCenterX();
+			const float dy = camPos.y - g.GetGarageCenterY();
+			if(dx * dx + dy * dy <= 140.0f * 140.0f){
+				g.m_eGarageState = gEv.garageState;
+				if(g.m_fDoorHeight > 0.05f){
+					g.m_fDoorPos = (static_cast<float>(gEv.doorRatioQ) / 255.0f) * g.m_fDoorHeight;
+					g.UpdateDoorsHeight();
+				}
+				gLastGarageStates[gEv.garageIndex] = gEv.garageState;
+				gRemoteGarageOverrideUntilMs[gEv.garageIndex] = nowMs + 1500u;
+			}
+		}
+	}
+
+	// Phase V3-10: Shared Co-op Side-Activities (Rampage / Vigilante / Paramedic / Firefighter / Taxi).
+	if(gClient->ServerManifest().mode == GameModeId::FreeRoamCoop){
+		const CoopActivityState &cs = gClient->CurrentCoopActivityState();
+		if(cs.totalRewardCash > gCoopActivityPaidCash){
+			const uint32_t delta = cs.totalRewardCash - gCoopActivityPaidCash;
+			gCoopActivityPaidCash = cs.totalRewardCash;
+			CWorld::Players[0].m_nMoney += static_cast<int32>(delta);
+		}else if(!cs.active && cs.totalRewardCash == 0u){
+			gCoopActivityPaidCash = 0u;
+		}
+		if(!gCoopActivityPrevActive && cs.active){
+			char msg[80];
+			std::snprintf(msg, sizeof(msg), "%s STARTED!", CoopActivityName(cs.kind));
+			PushNetPager(msg);
+			ShowModeHudBanner(msg, 2400u, SOUND_CLOCK_TICK);
+		}else if(gCoopActivityPrevActive && !cs.active){
+			if(cs.completed){
+				char msg[88];
+				std::snprintf(msg, sizeof(msg), "%s COMPLETE! (+$%u)", CoopActivityName(cs.kind), unsigned(cs.totalRewardCash));
+				PushNetPager(msg);
+				ShowModeHudBanner(msg, 2800u, SOUND_CLOCK_TICK);
+			}else if(cs.failed){
+				char msg[80];
+				std::snprintf(msg, sizeof(msg), "%s FAILED - TIME UP", CoopActivityName(cs.kind));
+				PushNetPager(msg);
+				ShowModeHudBanner(msg, 2200u, SOUND_CLOCK_TICK);
+			}
+		}
+		gCoopActivityPrevActive = cs.active;
+
+		if(cs.active){
+			const Vec3 wp = cs.carryingTarget ? cs.dropoffPos : cs.targetPos;
+			const bool hasWp = (cs.kind != CoopActivityKind::Rampage);
+			if(hasWp){
+				const float ddx = wp.x - gCoopActivityBlipPos.x;
+				const float ddy = wp.y - gCoopActivityBlipPos.y;
+				if(gCoopActivityBlip == 0 || (ddx * ddx + ddy * ddy) > 9.0f){
+					if(gCoopActivityBlip != 0)
+						CRadar::ClearBlip(gCoopActivityBlip);
+					const uint8 blipCol =
+						(cs.kind == CoopActivityKind::Vigilante) ? 0u :
+						((cs.kind == CoopActivityKind::Paramedic) ? 1u :
+						((cs.kind == CoopActivityKind::Firefighter) ? 3u : 4u));
+					gCoopActivityBlip = CRadar::SetCoordBlip(
+						BLIP_COORD, CVector(wp.x, wp.y, wp.z), blipCol, BLIP_DISPLAY_BLIP_ONLY);
+					gCoopActivityBlipPos = wp;
+				}
+				CVector mPos = SnapMarkerToStreet(wp, 0.25f);
+				CVector mArrow(mPos.x, mPos.y, mPos.z + 3.2f);
+				uint8 rCol = 255u, gCol = 210u, bCol = 40u;
+				if(cs.kind == CoopActivityKind::Vigilante){ rCol = 245u; gCol = 55u; bCol = 55u; }
+				else if(cs.kind == CoopActivityKind::Paramedic){ rCol = 55u; gCol = 235u; bCol = 95u; }
+				else if(cs.kind == CoopActivityKind::Firefighter){ rCol = 255u; gCol = 120u; bCol = 30u; }
+				C3dMarkers::PlaceMarkerSet(0x5B000001u, MARKERTYPE_CYLINDER, mPos,
+					cs.carryingTarget ? 3.5f : 2.8f, rCol, gCol, bCol, 200, 512, 0.2f, 0);
+				C3dMarkers::PlaceMarker(0x5B000002u, MARKERTYPE_ARROW, mArrow,
+					2.4f, rCol, gCol, bCol, 240, 512, 0.28f, 0);
+
+				// Keep a live fire burning at the Firefighter target spot for water-cannon extinguishing.
+				if(cs.kind == CoopActivityKind::Firefighter && localPed != nil &&
+				   (gLastCoopFireRefreshMs == 0u || nowMs - gLastCoopFireRefreshMs >= 3000u)){
+					const CVector lp = localPed->GetPosition();
+					const float fdx = lp.x - mPos.x;
+					const float fdy = lp.y - mPos.y;
+					if(fdx * fdx + fdy * fdy <= 150.0f * 150.0f){
+						gLastCoopFireRefreshMs = nowMs;
+						gFireManager.StartFire(mPos, 1.8f, false);
+					}
+				}
+			}else if(gCoopActivityBlip != 0){
+				CRadar::ClearBlip(gCoopActivityBlip);
+				gCoopActivityBlip = 0;
+			}
+
+			// Show active Co-op Side-Activity status on persistent Classic/Immersive HUD strip.
+			if((nowMs - gLastHudStripRefreshMs >= 1200u) &&
+			   (gLastPersistentHudHintMs == 0u || nowMs - gLastPersistentHudHintMs >= 1100u)){
+				const std::string csum = FormatCoopActivitySummary(cs);
+				if(!csum.empty()){
+					gLastHudStripRefreshMs = nowMs;
+					wchar wstrip[160]{};
+					AsciiToUnicode(csum.c_str(), wstrip);
+					CHud::SetHelpMessage(wstrip, true);
+				}
+			}
+		}else if(gCoopActivityBlip != 0){
+			CRadar::ClearBlip(gCoopActivityBlip);
+			gCoopActivityBlip = 0;
 		}
 	}
 
@@ -10948,6 +11448,11 @@ std::string GetMatchSummary()
 		}
 		return buf;
 	}
+	if(m.mode == GameModeId::FreeRoamCoop){
+		const std::string csum = FormatCoopActivitySummary(gClient->CurrentCoopActivityState());
+		if(!csum.empty())
+			return csum;
+	}
 	return {};
 }
 
@@ -11182,6 +11687,41 @@ bool ResetLocalRaceVehicle()
 		gLastSpawnedCrewVehRef = CPools::GetVehicleRef(car);
 	ShowModeHudBanner("RACE VEHICLE RESET!", 1800u, SOUND_CLOCK_TICK);
 	return true;
+}
+
+bool StartCoopActivity(CoopActivityKind kind)
+{
+	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	if(gClient->ServerManifest().mode != GameModeId::FreeRoamCoop)
+		return false;
+	if(kind == CoopActivityKind::None)
+		return StopCoopActivity();
+	Vec3 pos{};
+	if(CPlayerPed *lp = FindPlayerPed()){
+		const CVector p = lp->GetPosition();
+		pos = { p.x, p.y, p.z };
+	}
+	return gClient->SendCoopActivityAction(1u, kind, pos);
+}
+
+bool StopCoopActivity()
+{
+	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	return gClient->SendCoopActivityAction(0u, CoopActivityKind::None, {});
+}
+
+bool CycleCoopActivity(int direction)
+{
+	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	if(gClient->ServerManifest().mode != GameModeId::FreeRoamCoop)
+		return false;
+	const auto &cs = gClient->CurrentCoopActivityState();
+	const int cur = cs.active ? static_cast<int>(cs.kind) : 0;
+	const int next = (cur + 6 + direction) % 6;
+	return StartCoopActivity(static_cast<CoopActivityKind>(next));
 }
 
 void CycleVoiceMode(int direction)
@@ -11951,6 +12491,8 @@ UiSnapshot GetUiSnapshot()
 		out.syncedEntityCount = gClient->KnownEntities().size();
 		out.waveState = gClient->CurrentWaveState();
 		out.matchState = gClient->CurrentMatchState();
+		out.coopActivityState = gClient->CurrentCoopActivityState();
+		out.coopActivitySummary = FormatCoopActivitySummary(out.coopActivityState);
 	}
 
 	if(gHostCoordinator){
@@ -12359,6 +12901,24 @@ void Tick()
 					deathAnim = deadLayer.animId;
 			}
 			gClient->SendPlayerHealthSync(hpNow, armNow, aliveNow, invulnNow, deathAnim);
+			// Phase V3-10: Drop currently equipped weapon as a shared timed pickup when dying.
+			if(gLastSentLocalAlive && !aliveNow){
+				if(CWeapon *wep = localPed->GetWeapon()){
+					const eWeaponType wt = wep->m_eWeaponType;
+					if(wt >= WEAPONTYPE_BASEBALLBAT && wt <= WEAPONTYPE_FLAMETHROWER && wep->m_nAmmoTotal > 0){
+						const int32 wModel = CPickups::ModelForWeapon(wt);
+						if(wModel > 0){
+							const CVector dp = localPed->GetPosition();
+							gClient->SendPickupTaken(
+								SharedPickupKind::DroppedWeapon,
+								{ dp.x, dp.y, dp.z + 0.35f },
+								0xFFu,
+								static_cast<uint16_t>(wModel),
+								static_cast<uint16_t>(std::min<uint32>(wep->m_nAmmoTotal, 250u)));
+						}
+					}
+				}
+			}
 			gLastSentLocalHp = hpNow;
 			gLastSentLocalArmour = armNow;
 			gLastSentLocalAlive = aliveNow;
@@ -12676,6 +13236,7 @@ void Tick()
 			}
 
 			if(seatVeh != nil){
+				proxy.onTrain = false;
 				proxyPed->bUsesCollision = false;
 				PositionPedInVehicleSeat(proxyPed, seatVeh, sampled.vehicleSeat, proxy.lastAnimId, dtSec, alive, &sampled.bodyAnim);
 				const CVector sp = proxyPed->GetPosition();
@@ -12683,26 +13244,73 @@ void Tick()
 				ikRig.bodyYawRad = proxyPed->m_fRotationCur;
 				ikRig.inVehicle = true;
 			}else{
+				const bool remoteOnTrain = alive && sampled.bodyAnim.Valid() &&
+					(sampled.bodyAnim.animId == static_cast<uint8_t>(ANIM_STD_TRAIN_GETIN) ||
+					 sampled.bodyAnim.animId == static_cast<uint8_t>(ANIM_STD_TRAIN_GETOUT));
+				proxy.onTrain = false;
 				proxyPed->bInVehicle = false;
 				proxyPed->m_pMyVehicle = nil;
-				proxyPed->bUsesCollision = alive && !fullBodyOverride && !sampled.inVehicle;
+				proxyPed->bUsesCollision = alive && !fullBodyOverride && !sampled.inVehicle && !remoteOnTrain;
 				if(!proxyPed->GetIsStatic() || proxyPed->m_movingListNode != nil){
 					proxyPed->RemoveFromMovingList();
 					proxyPed->SetIsStatic(true);
 				}
-				proxyPed->SetPosition(ClampToSafeWorldSectorBounds(sampled.rootPos));
+				CVector targetPedPos = ClampToSafeWorldSectorBounds(sampled.rootPos);
+				float targetPedYaw = sampled.bodyYawRad;
+				if(remoteOnTrain && vPool != nil){
+					// Lock remote train riders directly to the synchronized local CTrain wagon slot
+					// (matching CPed::LineUpPedWithTrain verbatim) to eliminate 100 ms track lag while
+					// ANIM_STD_TRAIN_GETIN/GETOUT applies its native +1.5 m interior cabin offset!
+					float bestSlotD2 = 16.0f * 16.0f;
+					CVector bestLineUpPos = targetPedPos;
+					CVector bestInteriorPos = targetPedPos;
+					float bestTrainYaw = targetPedYaw;
+					bool foundTrain = false;
+					const CVector enterOffset(1.5f, 0.0f, -0.2f);
+					for(int32 ti = 0; ti < vPool->GetSize(); ++ti){
+						CVehicle *tv = vPool->GetSlot(ti);
+						if(tv == nil || !tv->IsTrain())
+							continue;
+						CVehicleModelInfo *tmi = static_cast<CVehicleModelInfo *>(CModelInfo::GetModelInfo(tv->GetModelIndex()));
+						if(tmi == nil)
+							continue;
+						for(int slot = TRAIN_POS_LEFT_ENTRY; slot <= TRAIN_POS_RIGHT_ENTRY; ++slot){
+							const CVector lineUp = Multiply3x3(tv->GetMatrix(), tmi->m_positions[slot] - enterOffset) + tv->GetPosition();
+							const float dx = lineUp.x - targetPedPos.x;
+							const float dy = lineUp.y - targetPedPos.y;
+							const float dz = lineUp.z - targetPedPos.z;
+							const float d2 = dx * dx + dy * dy + dz * dz;
+							if(d2 < bestSlotD2){
+								bestSlotD2 = d2;
+								bestLineUpPos = lineUp;
+								bestInteriorPos = Multiply3x3(tv->GetMatrix(), tmi->m_positions[slot]) + tv->GetPosition();
+								bestTrainYaw = tv->GetForward().Heading() - HALFPI;
+								foundTrain = true;
+							}
+						}
+					}
+					if(foundTrain){
+						targetPedPos = bestLineUpPos;
+						targetPedYaw = bestTrainYaw;
+						proxy.onTrain = true;
+						proxy.trainInteriorPos = { bestInteriorPos.x, bestInteriorPos.y, bestInteriorPos.z };
+						ikRig.rootPos = proxy.trainInteriorPos;
+						ikRig.bodyYawRad = targetPedYaw;
+					}
+				}
+				proxyPed->SetPosition(targetPedPos);
 				proxyPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 				proxyPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-				proxyPed->m_fRotationCur = sampled.bodyYawRad;
-				proxyPed->m_fRotationDest = sampled.bodyYawRad;
-				proxyPed->SetHeading(sampled.bodyYawRad);
+				proxyPed->m_fRotationCur = targetPedYaw;
+				proxyPed->m_fRotationDest = targetPedYaw;
+				proxyPed->SetHeading(targetPedYaw);
 				proxyPed->bIsDucking = sampled.crouchFraction > 0.45f;
 				const bool isJumpOrFallAnim = sampled.bodyAnim.Valid() &&
 					sampled.bodyAnim.animId >= static_cast<uint8_t>(ANIM_STD_JUMP_LAUNCH) &&
 					sampled.bodyAnim.animId <= static_cast<uint8_t>(ANIM_STD_FALL_COLLAPSE);
-				if((fullBodyOverride || isJumpOrFallAnim) && sampled.bodyAnim.Valid() &&
+				if((fullBodyOverride || remoteOnTrain || isJumpOrFallAnim) && sampled.bodyAnim.Valid() &&
 				   anim_sync::ApplyReplicatedPlayerBodyAnim(proxyPed, sampled.bodyAnim, proxy.lastAnimId, dtSec)){
-					// Replicated exact directional death/knockdown/getup/car-entry/jump animation.
+					// Replicated exact directional death/knockdown/getup/car-entry/train/jump animation.
 				}else if(alive && !fullBodyOverride && !sampled.inVehicle &&
 				         anim_sync::ApplyLocomotionLegs(proxyPed, sampled.locoWeight, sampled.locoPhase, proxy.lastAnimId, dtSec)){
 					// V3-4 Foot-slide-free 5-channel leg locomotion underneath 6DoF upper-body VrBodyIK.
@@ -12883,8 +13491,36 @@ void Tick()
 		}
 	}
 
-	// Synchronize shared world environment (CClock, CWeather, CTrafficLights) on remote clients.
-	if(!localAmbientAuth && gClient->HasWorldEnvironment() && gClient->WorldEnvironmentSeq() != gLastAppliedEnvSeq){
+	// Synchronize shared world environment (CClock, CWeather, CTrafficLights, CTrain & CBridge).
+	if(localAmbientAuth && gHostCoordinator){
+		// Listen-server host broadcasts its own clock, weather, train cycle (0x3FFFF) & bridge cycle (0xFFFF) at 1 Hz.
+		if(gLastHostEnvSyncMs == 0u || (nowMs - gLastHostEnvSyncMs >= 1000u)){
+			gLastHostEnvSyncMs = nowMs;
+			NetWorldEnvironmentSnapshot env{};
+			env.gameHour = CClock::ms_nGameClockHours % 24u;
+			env.gameMinute = CClock::ms_nGameClockMinutes % 60u;
+			env.msPerGameMinute = static_cast<uint16_t>(std::clamp<uint32>(CClock::ms_nMillisecondsPerGameMinute, 100u, 60000u));
+			env.oldWeather = static_cast<int8_t>(std::clamp<int>(CWeather::OldWeatherType, 0, 3));
+			env.newWeather = static_cast<int8_t>(std::clamp<int>(CWeather::NewWeatherType, 0, 3));
+			env.forcedWeather = (CWeather::ForcedWeatherType >= 0 && CWeather::ForcedWeatherType <= 3)
+				? static_cast<int8_t>(CWeather::ForcedWeatherType)
+				: static_cast<int8_t>(-1);
+			env.SetWeatherInterp(CWeather::InterpolationValue);
+			const uint32 hostGameMs = CTimer::GetTimeInMilliseconds();
+			env.worldCyclePhaseMs = hostGameMs & 0x3FFFFu;
+			env.trafficLightPhaseMs = static_cast<uint16_t>(hostGameMs & 0x3FFFu);
+			if(CStats::CommercialPassed){
+				if(CBridge::TimeOfBridgeBecomingOperational == 0u)
+					CBridge::TimeOfBridgeBecomingOperational = (hostGameMs != 0u) ? hostGameMs : 0x10000u;
+				env.bridgePhaseMs = static_cast<uint16_t>(std::min<uint32_t>((hostGameMs - CBridge::TimeOfBridgeBecomingOperational) & 0xFFFFu, 65534u));
+				ComputeBridgeStateAndLiftFromPhase(env.bridgePhaseMs, env.bridgeState, env.bridgeLiftQ);
+			}else{
+				env.bridgeState = static_cast<uint8_t>(std::clamp(CBridge::State, 0, 5));
+				env.SetBridgeLiftRatio(std::clamp(CBridge::OldLift / 25.0f, 0.0f, 1.0f));
+			}
+			gHostCoordinator->ServerUpdateWorldEnvironment(env, nowMs);
+		}
+	}else if(!localAmbientAuth && gClient->HasWorldEnvironment() && gClient->WorldEnvironmentSeq() != gLastAppliedEnvSeq){
 		gLastAppliedEnvSeq = gClient->WorldEnvironmentSeq();
 		ApplyRemoteWorldEnvironment(gClient->WorldEnvironment());
 	}
@@ -13230,7 +13866,9 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 	const uint32_t nowMs = SessionClockMs();
 	Vec3 viewerPos{};
 	if(CPlayerPed *lp = FindPlayerPed()){
-		const CVector p = lp->GetPosition();
+		CVector p = lp->GetPosition();
+		if(lp->bInVehicle && lp->m_pMyVehicle != nil && lp->m_pMyVehicle->IsTrain())
+			p += lp->GetForward() * 1.5f;
 		viewerPos = { p.x, p.y, p.z };
 		if(gShowPlayerNameplates){
 			const bool talking = (gLocalMicSpeakingUntilMs != 0u && nowMs <= gLocalMicSpeakingUntilMs);
@@ -13256,7 +13894,9 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 			if(pPool == nil || kv.second.pedPoolRef < 0) continue;
 			CPed *ped = pPool->GetAt(kv.second.pedPoolRef);
 			if(ped == nil) continue;
-			const CVector p = ped->GetPosition();
+			const CVector p = kv.second.onTrain
+				? CVector(kv.second.trainInteriorPos.x, kv.second.trainInteriorPos.y, kv.second.trainInteriorPos.z)
+				: ped->GetPosition();
 			RadarTargetState rt{};
 			rt.playerId = kv.first;
 			rt.teamId = kv.second.teamId;

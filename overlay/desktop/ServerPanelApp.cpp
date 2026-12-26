@@ -889,6 +889,11 @@ struct ServerUiState {
 			env.newWeather = static_cast<int8_t>(weather);
 			env.forcedWeather = static_cast<int8_t>(weather);
 			env.trafficLightPhaseMs = static_cast<uint16_t>(nowMs & 16383u);
+			env.worldCyclePhaseMs = nowMs & 0x3FFFFu;
+			if(unlockAllIslands){
+				env.bridgePhaseMs = static_cast<uint16_t>(std::min<uint32_t>(nowMs & 0xFFFFu, 65534u));
+				ComputeBridgeStateAndLiftFromPhase(env.bridgePhaseMs, env.bridgeState, env.bridgeLiftQ);
+			}
 			server->ServerUpdateWorldEnvironment(env, nowMs);
 		}
 	}

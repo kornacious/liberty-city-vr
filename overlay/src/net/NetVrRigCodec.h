@@ -692,6 +692,28 @@ enum class EntityInteractionKind : uint8_t {
 	VehicleRam = 5
 };
 
+inline void ComputeBridgeStateAndLiftFromPhase(uint16_t bridgePhaseMs, uint8_t &outState, uint8_t &outLiftQ)
+{
+	float liftRatio = 0.0f;
+	if(bridgePhaseMs < 10000u){
+		outState = 2u; // STATE_LIFT_PART_MOVING_DOWN
+		liftRatio = 1.0f - static_cast<float>(bridgePhaseMs) / 10000.0f;
+	}else if(bridgePhaseMs < 40000u){
+		outState = 3u; // STATE_LIFT_PART_IS_DOWN
+		liftRatio = 0.0f;
+	}else if(bridgePhaseMs < 50000u){
+		outState = 4u; // STATE_LIFT_PART_ABOUT_TO_MOVE_UP
+		liftRatio = 0.0f;
+	}else if(bridgePhaseMs < 60000u){
+		outState = 5u; // STATE_LIFT_PART_MOVING_UP
+		liftRatio = static_cast<float>(bridgePhaseMs - 50000u) / 10000.0f;
+	}else{
+		outState = 1u; // STATE_LIFT_PART_IS_UP
+		liftRatio = 1.0f;
+	}
+	outLiftQ = static_cast<uint8_t>(std::lround(ClampF(liftRatio, 0.0f, 1.0f) * 255.0f));
+}
+
 struct NetWorldEnvironmentSnapshot {
 	uint8_t gameHour = 12;
 	uint8_t gameMinute = 0;
@@ -703,11 +725,21 @@ struct NetWorldEnvironmentSnapshot {
 	uint16_t trafficLightPhaseMs = 0; // CTimer::GetTimeInMilliseconds() % 16384
 	uint32_t serverTimeMs = 0;
 	uint8_t bridgeState = 0xFFu; // 0..5 = CBridge::State (0xFF = unspecified)
+	uint8_t bridgeLiftQ = 0u;    // [0..255] -> [0.0..1.0] Shoreside lift deck progress
+	std::array<uint16_t, 4> trainTrackPosQ{ 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu }; // legacy/telemetry lead CTrain wagons (0.25m units)
+	uint32_t worldCyclePhaseMs = 0xFFFFFFFFu; // CTimer & 0x3FFFF (262,144 ms: locks traffic lights 0x4000, bridge 0x10000, El-Train 0x20000 & Subway 0x40000)
+	uint16_t bridgePhaseMs = 0xFFFFu;         // uint16 elapsed ms in CBridge::Update() cycle (0xFFFF = locked/unspecified)
 
 	float WeatherInterp() const { return static_cast<float>(weatherInterpQ) / 255.0f; }
 	void SetWeatherInterp(float v)
 	{
 		weatherInterpQ = static_cast<uint8_t>(std::lround(ClampF(v, 0.0f, 1.0f) * 255.0f));
+	}
+
+	float BridgeLiftRatio() const { return static_cast<float>(bridgeLiftQ) / 255.0f; }
+	void SetBridgeLiftRatio(float v)
+	{
+		bridgeLiftQ = static_cast<uint8_t>(std::lround(ClampF(v, 0.0f, 1.0f) * 255.0f));
 	}
 
 	void Encode(ByteWriter &w) const
@@ -721,8 +753,12 @@ struct NetWorldEnvironmentSnapshot {
 		w.WriteU8(weatherInterpQ);
 		w.WriteU16(static_cast<uint16_t>(trafficLightPhaseMs & 16383u));
 		w.WriteU32(serverTimeMs);
-		if(bridgeState <= 5u)
-			w.WriteU8(bridgeState);
+		w.WriteU8(bridgeState <= 5u ? bridgeState : 0xFFu);
+		w.WriteU8(bridgeLiftQ);
+		for(uint16_t q : trainTrackPosQ)
+			w.WriteU16(q);
+		w.WriteU32(worldCyclePhaseMs);
+		w.WriteU16(bridgePhaseMs);
 	}
 
 	bool Decode(ByteReader &r)
@@ -732,10 +768,23 @@ struct NetWorldEnvironmentSnapshot {
 		   !r.ReadU8(weatherInterpQ) || !r.ReadU16(trafficLightPhaseMs) || !r.ReadU32(serverTimeMs))
 			return false;
 		bridgeState = 0xFFu;
+		bridgeLiftQ = 0u;
+		trainTrackPosQ = { 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu };
+		worldCyclePhaseMs = 0xFFFFFFFFu;
+		bridgePhaseMs = 0xFFFFu;
 		if(r.Remaining() >= 1){
 			uint8_t bs = 0xFFu;
 			if(r.ReadU8(bs) && bs <= 5u)
 				bridgeState = bs;
+		}
+		if(r.Remaining() >= 9){
+			(void)r.ReadU8(bridgeLiftQ);
+			for(uint16_t &q : trainTrackPosQ)
+				(void)r.ReadU16(q);
+		}
+		if(r.Remaining() >= 6){
+			(void)r.ReadU32(worldCyclePhaseMs);
+			(void)r.ReadU16(bridgePhaseMs);
 		}
 		gameHour %= 24u;
 		gameMinute %= 60u;
@@ -743,6 +792,8 @@ struct NetWorldEnvironmentSnapshot {
 		newWeather = static_cast<int8_t>(std::clamp<int>(newWeather, 0, 3));
 		if(forcedWeather < -1 || forcedWeather > 3) forcedWeather = -1;
 		trafficLightPhaseMs &= 16383u;
+		if(worldCyclePhaseMs != 0xFFFFFFFFu)
+			worldCyclePhaseMs &= 0x3FFFFu;
 		return true;
 	}
 };

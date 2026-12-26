@@ -1058,6 +1058,21 @@ struct FlatClientState {
 				if(ImGui::Button("Reset Race Vehicle"))
 					NetGameSession::ResetLocalRaceVehicle();
 			}
+			if(snap.connected && snap.selectedMode == lcvr::net::GameModeId::FreeRoamCoop){
+				ImGui::Separator();
+				ImGui::Text("Co-op Activities: %s",
+					snap.coopActivityState.active ? snap.coopActivitySummary.c_str() : "Idle");
+				if(ImGui::SmallButton("Rampage")) NetGameSession::StartCoopActivity(lcvr::net::CoopActivityKind::Rampage);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Vigilante")) NetGameSession::StartCoopActivity(lcvr::net::CoopActivityKind::Vigilante);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Paramedic")) NetGameSession::StartCoopActivity(lcvr::net::CoopActivityKind::Paramedic);
+				if(ImGui::SmallButton("Firefighter")) NetGameSession::StartCoopActivity(lcvr::net::CoopActivityKind::Firefighter);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Taxi")) NetGameSession::StartCoopActivity(lcvr::net::CoopActivityKind::Taxi);
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Stop Activity")) NetGameSession::StopCoopActivity();
+			}
 
 			ImGui::Separator();
 			const bool cheatsPermitted = NetGameSession::AreCheatsAllowed();

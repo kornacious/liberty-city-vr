@@ -2,6 +2,7 @@
 #ifndef LIBERTYVR_NET_GAME_SESSION_H
 #define LIBERTYVR_NET_GAME_SESSION_H
 
+#include "NetCoopActivities.h"
 #include "NetCoordinator.h"
 #include "NetDiscovery.h"
 #include "NetMatchRules.h"
@@ -67,8 +68,10 @@ struct UiSnapshot {
 	size_t syncedEntityCount = 0;
 	lcvr::net::WaveState waveState{};
 	lcvr::net::MatchLifecycleState matchState{};
+	lcvr::net::CoopActivityState coopActivityState{};
 	std::string objectiveSummary;
 	std::string matchSummary;
+	std::string coopActivitySummary;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
 	struct PeerVoiceUiState {
@@ -142,6 +145,9 @@ bool HostForceStartMatch();
 bool HostRestartMatch();
 bool HostAutoBalanceTeams();
 bool ResetLocalRaceVehicle();
+bool StartCoopActivity(lcvr::net::CoopActivityKind kind);
+bool StopCoopActivity();
+bool CycleCoopActivity(int direction);
 lcvr::net::GameModeId SelectedMode();
 lcvr::net::ArenaMapId SelectedArena();
 lcvr::net::TrafficDensityMode SelectedTraffic();

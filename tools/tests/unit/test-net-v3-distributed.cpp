@@ -2105,35 +2105,199 @@ void TestV38SpatialVoiceCoopRadioAndCarRadioSync()
 		pump(6);
 		assert(c1->PopVoicePacket(vp) && vp.mode == VoiceChannelMode::TeamRadio && vp.speakerPlayerId == c0->LocalPlayerId());
 
-		// Synchronized Car Radio: P0 claims Driver seat, tunes station 7 -> P2 (already seated or late-boarding) receives station 7!
+		// Synchronized Car Radio: P0 claims Driver seat, tunes station 7 at 45200 ms -> P2 receives exact trackPosMs!
 		const uint16_t vehId = coord.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 110u, { 900.0f, -430.0f, 15.0f });
 		pump(6);
 		assert(c0->RequestVehicleSeat(vehId, 0u, 4u));
 		pump(6);
-		assert(c0->SendVehicleRadioSync(vehId, 7u));
+		assert(c0->SendVehicleRadioSync(vehId, 7u, 45200u, 0u));
 		pump(6);
 		VehicleRadioNotification rv{};
 		bool p2GotLiveRadio = false;
 		while(c2->PopVehicleRadioEvent(rv)){
-			if(rv.vehicleId == vehId && rv.radioStation == 7u)
+			if(rv.vehicleId == vehId && rv.radioStation == 7u && rv.trackPosMs == 45200u && rv.sentServerTimeMs > 0u)
 				p2GotLiveRadio = true;
 		}
 		assert(p2GotLiveRadio);
 
-		// Drain any prior radio events on P1, then P1 boards as passenger (seat 1) -> server auto-sends cached station 7!
+		// Advance server time by 500 ms, then P1 boards as passenger (seat 1) -> server auto-sends extrapolated trackPosMs!
+		pump(10);
 		while(c1->PopVehicleRadioEvent(rv)) {}
 		assert(c1->RequestVehicleSeat(vehId, 1u, 4u));
 		pump(6);
 		bool p1GotCachedRadio = false;
 		while(c1->PopVehicleRadioEvent(rv)){
-			if(rv.vehicleId == vehId && rv.radioStation == 7u)
+			if(rv.vehicleId == vehId && rv.radioStation == 7u && rv.trackPosMs >= 45500u && rv.sentServerTimeMs > 0u)
 				p1GotCachedRadio = true;
 		}
 		assert(p1GotCachedRadio);
+
+		// Custom USERTRACK (9) carries customTrackHash so passengers without matching custom files stay silent.
+		assert(c0->SendVehicleRadioSync(vehId, 9u, 12345u, 0xCAFEBABEu));
+		pump(6);
+		bool p1GotCustomHash = false;
+		while(c1->PopVehicleRadioEvent(rv)){
+			if(rv.vehicleId == vehId && rv.radioStation == 9u && rv.trackPosMs == 12345u && rv.customTrackHash == 0xCAFEBABEu)
+				p1GotCustomHash = true;
+		}
+		assert(p1GotCustomHash);
 		coord.Stop();
 	}
 
 	std::printf("  [PASS] V3-8 Spatial voice gain/mute scaling, Co-op map-wide TeamRadio, and Driver->Passenger VehicleRadioSync\n");
+}
+
+void TestV310OpenWorldActivitiesAndInfra()
+{
+	// 1. NetWorldEnvironmentSnapshot deterministic world cycle (trains + traffic lights) & lift bridge phase round-trip.
+	{
+		NetWorldEnvironmentSnapshot env{};
+		env.gameHour = 19u;
+		env.gameMinute = 42u;
+		env.worldCyclePhaseMs = 195432u; // inside 0x3FFFF (262,144 ms)
+		env.bridgePhaseMs = 54000u;      // STATE_LIFT_PART_MOVING_UP (40% lifted)
+		ComputeBridgeStateAndLiftFromPhase(env.bridgePhaseMs, env.bridgeState, env.bridgeLiftQ);
+		assert(env.bridgeState == 5u && std::fabs(env.BridgeLiftRatio() - 0.40f) < 0.01f);
+		env.trainTrackPosQ = { 1200u, 4800u, 9600u, 0xFFFFu };
+		ByteWriter w(64);
+		env.Encode(w);
+		ByteReader r(w.Buffer().data(), w.Buffer().size());
+		NetWorldEnvironmentSnapshot dec{};
+		assert(dec.Decode(r));
+		assert(dec.bridgeState == 5u);
+		assert(dec.worldCyclePhaseMs == 195432u && dec.bridgePhaseMs == 54000u);
+		assert(std::fabs(dec.BridgeLiftRatio() - 0.40f) < 0.01f);
+		assert(dec.trainTrackPosQ[0] == 1200u && dec.trainTrackPosQ[1] == 4800u &&
+		       dec.trainTrackPosQ[2] == 9600u && dec.trainTrackPosQ[3] == 0xFFFFu);
+	}
+
+	// 2. End-to-end Co-op Sandbox V3-10 sync: 8-Ball bomb, garage doors, Hidden Package & DroppedWeapon,
+	//    and shared Rampage / Paramedic / Firefighter side-activities.
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x1010u });
+		CoordinatorConfig cfg{};
+		cfg.port = 24810;
+		cfg.manifest.mode = GameModeId::FreeRoamCoop;
+		cfg.manifest.arena = ArenaMapId::LibertyCity;
+		cfg.manifest.maxPlayers = 4;
+		cfg.manifest.traffic = TrafficDensityMode::Normal;
+		cfg.manifest.wanted = WantedPolicy::PerPlayer;
+		cfg.deterministicCryptoSeed = 0x10102020ull;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		auto c0 = std::make_unique<NetClientSession>(cfg.manifest, "P0", std::make_unique<LoopbackSimTransport>(hub), 0xA101u);
+		auto c1 = std::make_unique<NetClientSession>(cfg.manifest, "P1", std::make_unique<LoopbackSimTransport>(hub), 0xA102u);
+		assert(c0->Connect("127.0.0.1", cfg.port));
+		assert(c1->Connect("127.0.0.1", cfg.port));
+
+		uint32_t t = 1000u;
+		auto pump = [&](int ticks) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				c0->Step(t);
+				c1->Step(t);
+			}
+		};
+		pump(25);
+
+		NetVrRigSnapshot r0{}, r1{};
+		r0.tickSeq = 1; r0.rootPos = { 900.0f, -430.0f, 15.0f }; r0.postureFlags = VR_POSTURE_ALIVE;
+		r1.tickSeq = 1; r1.rootPos = { 904.0f, -430.0f, 15.0f }; r1.postureFlags = VR_POSTURE_ALIVE;
+		c0->SendVrRigSnapshot(r0);
+		c1->SendVrRigSnapshot(r1);
+		pump(6);
+
+		// 2a. 8-Ball Bomb Sync: rig timed bomb (1) on vehicle -> P1 receives bomb sync, and boarding passenger gets cached bomb.
+		const uint16_t vehId = coord.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 110u, { 900.0f, -430.0f, 15.0f });
+		pump(6);
+		assert(c0->RequestVehicleSeat(vehId, 0u, 4u));
+		pump(4);
+		assert(c0->SendVehicleBombSync(vehId, 1u, false));
+		pump(6);
+		VehicleBombNotification bv{};
+		bool gotBomb = false;
+		while(c1->PopVehicleBombEvent(bv)){
+			if(bv.vehicleId == vehId && bv.bombType == 1u && !bv.detonating) gotBomb = true;
+		}
+		assert(gotBomb);
+		assert(c1->RequestVehicleSeat(vehId, 1u, 4u));
+		pump(6);
+		bool gotCachedBomb = false;
+		while(c1->PopVehicleBombEvent(bv)){
+			if(bv.vehicleId == vehId && bv.bombType == 1u) gotCachedBomb = true;
+		}
+		assert(gotCachedBomb);
+		assert(c0->SendVehicleBombSync(vehId, 1u, true));
+		pump(6);
+		bool gotDetonate = false;
+		while(c1->PopVehicleBombEvent(bv)){
+			if(bv.vehicleId == vehId && bv.detonating) gotDetonate = true;
+		}
+		assert(gotDetonate);
+
+		// 2b. Garage door sync relay.
+		assert(c0->SendGarageDoorSync(5u, 3u, 180u));
+		pump(6);
+		GarageDoorNotification gv{};
+		assert(c1->PopGarageDoorEvent(gv) && gv.garageIndex == 5u && gv.garageState == 3u && gv.doorRatioQ == 180u);
+
+		// 2c. Hidden Package (+1000 squad score) & DroppedWeapon (modelIndex + quantity) sync.
+		assert(c0->SendPickupTaken(SharedPickupKind::HiddenPackage, { 910.0f, -420.0f, 15.0f }, 0xFFu, 1368u, 1u));
+		assert(c0->SendPickupTaken(SharedPickupKind::DroppedWeapon, { 912.0f, -420.0f, 15.0f }, 0xFFu, 175u, 45u));
+		pump(6);
+		PickupTakenNotification pk{};
+		bool gotPkg = false, gotDrop = false;
+		while(c1->PopPickupTakenEvent(pk)){
+			if(pk.kind == SharedPickupKind::HiddenPackage && pk.modelIndex == 1368u) gotPkg = true;
+			if(pk.kind == SharedPickupKind::DroppedWeapon && pk.modelIndex == 175u && pk.quantity == 45u) gotDrop = true;
+		}
+		assert(gotPkg && gotDrop);
+		PlayerScoreEntry p1Score{};
+		assert(coord.GetPlayerScore(c1->LocalPlayerId(), p1Score) && p1Score.score >= 1000);
+
+		// 2d. Co-op Rampage: start + 20 ambient ped kills -> completion with $5,000 bonus!
+		assert(c0->SendCoopActivityAction(1u, CoopActivityKind::Rampage, { 900.0f, -430.0f, 15.0f }));
+		pump(6);
+		assert(c1->CurrentCoopActivityState().active && c1->CurrentCoopActivityState().kind == CoopActivityKind::Rampage);
+		for(int k = 0; k < 20; ++k){
+			const uint16_t pedId = coord.ServerSpawnWorldEntity(NetEntityKind::AmbientPed, 30u, { 905.0f + k, -430.0f, 15.0f });
+			c0->SendWorldEntityDamage(pedId, 1000u, 3u);
+			pump(2);
+		}
+		pump(6);
+		assert(!c1->CurrentCoopActivityState().active && c1->CurrentCoopActivityState().completed);
+		assert(c1->CurrentCoopActivityState().totalRewardCash == 20u * 150u + 5000u);
+
+		// 2e. Co-op Firefighter: start + WaterCannon WorldEffect near targetPos advances to Level 2!
+		assert(c0->SendCoopActivityAction(1u, CoopActivityKind::Firefighter, { 900.0f, -430.0f, 15.0f }));
+		pump(6);
+		const Vec3 fireSpot = c1->CurrentCoopActivityState().targetPos;
+		assert(c1->CurrentCoopActivityState().active && c1->CurrentCoopActivityState().level == 1u);
+		assert(c0->SendWorldEffect(WorldEffectKind::WaterCannon, 0u, 0u,
+			{ fireSpot.x - 6.0f, fireSpot.y, fireSpot.z }, { 1.0f, 0.0f, 0.0f }, 1.0f));
+		pump(6);
+		assert(c1->CurrentCoopActivityState().active && c1->CurrentCoopActivityState().level == 2u);
+
+		// 2f. Co-op Paramedic: drive to patient pickup -> drive to hospital -> advances to Level 2!
+		assert(c0->SendCoopActivityAction(1u, CoopActivityKind::Paramedic, { 900.0f, -430.0f, 15.0f }));
+		pump(6);
+		const Vec3 patPos = c1->CurrentCoopActivityState().targetPos;
+		const Vec3 hospPos = c1->CurrentCoopActivityState().dropoffPos;
+		r0.tickSeq = 2; r0.rootPos = patPos; r0.inVehicle = true; r0.vehicleNetId = vehId;
+		c0->SendVrRigSnapshot(r0);
+		pump(10);
+		assert(c1->CurrentCoopActivityState().carryingTarget);
+		r0.tickSeq = 3; r0.rootPos = hospPos; r0.inVehicle = true; r0.vehicleNetId = vehId;
+		c0->SendVrRigSnapshot(r0);
+		pump(10);
+		assert(c1->CurrentCoopActivityState().level == 2u && !c1->CurrentCoopActivityState().carryingTarget);
+
+		coord.Stop();
+	}
+
+	std::printf("  [PASS] V3-10 Shared pickups/drops, 8-Ball bombs, garage doors, trains/lift bridge, and Co-op Side-Activities\n");
 }
 
 } // namespace
@@ -2157,6 +2321,7 @@ int main()
 	TestV37hP1RaceAndCarrierVehicleRules();
 	TestV37iP2ConfigParityAndRaceClasses();
 	TestV38SpatialVoiceCoopRadioAndCarRadioSync();
+	TestV310OpenWorldActivitiesAndInfra();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }
