@@ -11,6 +11,7 @@
 #include "NetQuantize.h"
 #include "NetRoomBroker.h"
 #include "NetServerFavorites.h"
+#include "NetSoloArcade.h"
 #include "NetSpawnResolver.h"
 #include "NetTransport.h"
 #include "NetVoiceChat.h"
@@ -124,6 +125,7 @@ namespace NetGameSession {
 CVector ComputeSafeDoorExitWorldPos(CVehicle *veh, uint8_t seatIndex, CPlayerPed *localPed);
 void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat);
 void StepLocalPassengerLifecycle(CPlayerPed *localPed, uint32_t nowMs);
+void StepSoloArcade(CPlayerPed *localPed, uint32_t nowMs);
 
 namespace {
 
@@ -310,6 +312,28 @@ Vec3 gCoopActivityBlipPos{};
 bool gCoopActivityPrevActive = false;
 uint32_t gCoopActivityPaidCash = 0u;
 uint32_t gLastCoopFireRefreshMs = 0u;
+
+// Offline Singleplayer Solo Arcade state (zero main.scm, auto-cleans on mission/save/MP).
+SoloArcadeController gSoloArcade;
+std::vector<int32> gSoloWaveEnemyRefs;
+std::unordered_set<int32> gSoloCountedDeadPedRefs;
+int32 gSoloArcadeBlip = 0;
+Vec3 gSoloArcadeBlipPos{};
+int32 gSoloArcadeVehRef = -1;
+const CPlayerPed *gSoloArcadeOwnerPed = nil;
+uint32_t gSoloLastAiRefreshMs = 0u;
+uint32_t gSoloLastHudRefreshMs = 0u;
+uint32_t gSoloLastRampageScanMs = 0u;
+uint32_t gSoloWaveSpawnSeq = 0u;
+bool gSoloPlayerDeathRecorded = false;
+bool gSoloFireLitForPos = false;
+Vec3 gSoloFirePos{};
+uint32_t gSoloFireLitAtMs = 0u;
+bool gSoloVigilanteSpawnedForPos = false;
+Vec3 gSoloVigilanteTargetPos{};
+uint32_t gSoloRaceFlippedSinceMs = 0u;
+uint32_t gSoloLastManualRaceResetMs = 0u;
+std::string gSoloArcadeNotice;
 
 struct PeerVoicePref {
 	bool muted = false;
@@ -11682,6 +11706,8 @@ bool HostAutoBalanceTeams()
 
 bool ResetLocalRaceVehicle()
 {
+	if(gRole == SessionRole::Offline && gSoloArcade.ActiveMode() == SoloArcadeMode::StreetRace)
+		return ResetSoloRaceVehicle();
 	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 	const auto &m = gClient->ServerManifest();
@@ -11763,6 +11789,793 @@ bool CycleCoopActivity(int direction)
 	const int cur = cs.active ? static_cast<int>(cs.kind) : 0;
 	const int next = (cur + 6 + direction) % 6;
 	return StartCoopActivity(static_cast<CoopActivityKind>(next));
+}
+
+namespace {
+
+bool IsSoloArcadeBlockedByStory()
+{
+	if(gRole != SessionRole::Offline)
+		return true;
+	if(FrontEndMenuManager.m_bGameNotLoaded || CGame::playingIntro)
+		return true;
+	if(CTheScripts::IsPlayerOnAMission() || CCutsceneMgr::IsRunning())
+		return true;
+	if(FindPlayerPed() == nil)
+		return true;
+	return false;
+}
+
+void ClearSoloArcadeBlip()
+{
+	if(gSoloArcadeBlip != 0){
+		CRadar::ClearBlip(gSoloArcadeBlip);
+		gSoloArcadeBlip = 0;
+	}
+	gSoloArcadeBlipPos = {};
+}
+
+void CleanupSoloWaveEnemies(bool deleteLiving)
+{
+	if(CPedPool *pPool = CPools::GetPedPool()){
+		for(int32 ref : gSoloWaveEnemyRefs){
+			CPed *p = pPool->GetAt(ref);
+			if(p == nil)
+				continue;
+			if(deleteLiving && !p->DyingOrDead()){
+				if(p->bInVehicle && p->m_pMyVehicle != nil)
+					p->m_pMyVehicle->RemovePassenger(p);
+				CWorld::Remove(p);
+				delete p;
+			}else{
+				p->CharCreatedBy = RANDOM_CHAR;
+			}
+		}
+	}
+	gSoloWaveEnemyRefs.clear();
+}
+
+void ReleaseSoloArcadeVehicle(bool destroyIfUnoccupied)
+{
+	if(gSoloArcadeVehRef >= 0){
+		if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+			if(CVehicle *v = vPool->GetAt(gSoloArcadeVehRef)){
+				CPlayerPed *lp = FindPlayerPed();
+				const bool playerInside = (lp != nil && lp->bInVehicle && lp->m_pMyVehicle == v);
+				if(destroyIfUnoccupied && !playerInside && v->pDriver == nil){
+					CWorld::Remove(v);
+					delete v;
+				}else{
+					v->VehicleCreatedBy = RANDOM_VEHICLE;
+				}
+			}
+		}
+	}
+	gSoloArcadeVehRef = -1;
+}
+
+int32 SpawnSoloCombatantPed(uint16_t modelId, uint8_t weaponType, uint8_t health,
+                            const Vec3 &hintPos, ArenaMapId arena, uint8_t slot,
+                            CPlayerPed *targetPed)
+{
+	if(CPools::GetPedPool() == nil || CPools::GetPedPool()->GetNoOfFreeSpaces() <= 6)
+		return -1;
+	int32 modelIndex = (modelId != 0 && modelId != kClaudeModelId)
+		? static_cast<int32>(modelId)
+		: MI_GANG01;
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelIndex);
+	if(mi == nil){
+		modelIndex = MI_GANG01;
+		mi = CModelInfo::GetModelInfo(modelIndex);
+	}
+	if(mi == nil)
+		return -1;
+	if(!CStreaming::HasModelLoaded(modelIndex) || mi->GetRwObject() == nil){
+		CStreaming::RequestModel(modelIndex, 0);
+		return -1;
+	}
+	const eWeaponType wt = (weaponType >= static_cast<uint8_t>(WEAPONTYPE_COLT45) &&
+	                        weaponType <= static_cast<uint8_t>(WEAPONTYPE_M16))
+		? static_cast<eWeaponType>(weaponType)
+		: WEAPONTYPE_COLT45;
+	if(const CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(wt); wi != nil && wi->m_nModelId > 0){
+		if(!CStreaming::HasModelLoaded(wi->m_nModelId)){
+			CStreaming::RequestModel(wi->m_nModelId, 0);
+			return -1;
+		}
+	}
+
+	CVector spawnPos;
+	if(arena == ArenaMapId::LibertyCity){
+		spawnPos = SnapMarkerToStreet(hintPos, 0.85f);
+	}else{
+		const Vec3 safeStreet = ResolveStreetPointForWaveEnemy(arena, slot, hintPos);
+		spawnPos = CVector(safeStreet.x, safeStreet.y, safeStreet.z);
+	}
+	spawnPos = ClampToSafeWorldSectorBounds({ spawnPos.x, spawnPos.y, spawnPos.z });
+
+	CCivilianPed *ped = new CCivilianPed(PEDTYPE_GANG1, modelIndex);
+	if(ped == nil)
+		return -1;
+	ped->SetPosition(spawnPos);
+	ped->CharCreatedBy = MISSION_CHAR;
+	ped->m_fHealth = std::clamp<float>(static_cast<float>(health), 60.0f, 250.0f);
+	ped->bUsesCollision = true;
+	ped->bAffectedByGravity = true;
+	ped->GiveWeapon(wt, 9999);
+	ped->SetCurrentWeapon(wt);
+	CWorld::Add(ped);
+	if(targetPed != nil && !targetPed->DyingOrDead()){
+		ped->SetObjective(OBJECTIVE_KILL_CHAR_ON_FOOT, targetPed);
+		ped->SetAttack(targetPed);
+	}
+	return CPools::GetPedRef(ped);
+}
+
+void SeedSoloCountedDeadPeds()
+{
+	gSoloCountedDeadPedRefs.clear();
+	if(CPedPool *pPool = CPools::GetPedPool()){
+		const int32 poolSz = pPool->GetSize();
+		for(int32 i = 0; i < poolSz; ++i){
+			CPed *p = pPool->GetSlot(i);
+			if(p != nil && (p->DyingOrDead() || p->m_fHealth <= 0.0f))
+				gSoloCountedDeadPedRefs.insert(CPools::GetPedRef(p));
+		}
+	}
+}
+
+void UpdateSoloArcadeBlip(const Vec3 &pos, uint8 color)
+{
+	const float dx = pos.x - gSoloArcadeBlipPos.x;
+	const float dy = pos.y - gSoloArcadeBlipPos.y;
+	if(gSoloArcadeBlip == 0 || (dx * dx + dy * dy) > 9.0f){
+		ClearSoloArcadeBlip();
+		gSoloArcadeBlip = CRadar::SetCoordBlip(
+			BLIP_COORD, CVector(pos.x, pos.y, pos.z), color, BLIP_DISPLAY_BLIP_ONLY);
+		gSoloArcadeBlipPos = pos;
+	}
+}
+
+} // namespace
+
+bool IsSoloArcadeActive()
+{
+	return gRole == SessionRole::Offline && gSoloArcade.IsActive();
+}
+
+bool StopSoloArcade()
+{
+	const bool wasActive = gSoloArcade.IsActive() || !gSoloWaveEnemyRefs.empty() || gSoloArcadeBlip != 0;
+	CleanupSoloWaveEnemies(true);
+	ReleaseSoloArcadeVehicle(false);
+	ClearSoloArcadeBlip();
+	gSoloCountedDeadPedRefs.clear();
+	gSoloArcade.Stop();
+	gSoloArcadeOwnerPed = nil;
+	gSoloPlayerDeathRecorded = false;
+	gSoloFireLitForPos = false;
+	gSoloVigilanteSpawnedForPos = false;
+	gSoloRaceFlippedSinceMs = 0u;
+	if(wasActive){
+		gSoloArcadeNotice = "SOLO ARCADE STOPPED";
+		ShowModeHudBanner("SOLO ARCADE STOPPED", 1600u, SOUND_CLOCK_TICK);
+	}
+	return wasActive;
+}
+
+bool StartSoloWaveSurvival(ArenaMapId arena)
+{
+	if(IsSoloArcadeBlockedByStory()){
+		gSoloArcadeNotice = "FINISH STORY MISSION FIRST";
+		ShowModeHudBanner("SOLO ARCADE: FINISH MISSION FIRST", 2200u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil)
+		return false;
+
+	CleanupSoloWaveEnemies(true);
+	ReleaseSoloArcadeVehicle(false);
+	ClearSoloArcadeBlip();
+	gSoloCountedDeadPedRefs.clear();
+
+	const uint32_t nowMs = SessionClockMs();
+	if(!gSoloArcade.StartWaveSurvival(arena, nowMs, false)){
+		gSoloArcadeNotice = gSoloArcade.LastNotice();
+		return false;
+	}
+	gSoloArcadeOwnerPed = localPed;
+	gSoloPlayerDeathRecorded = false;
+	gSoloLastAiRefreshMs = 0u;
+	gSoloLastHudRefreshMs = 0u;
+	gSoloWaveSpawnSeq = 0u;
+
+	if(arena != ArenaMapId::LibertyCity){
+		const ArenaBounds b = GetArenaBounds(arena);
+		const CVector lp = localPed->GetPosition();
+		const float dx = lp.x - b.centerX;
+		const float dy = lp.y - b.centerY;
+		if(!b.ContainsXY(lp.x, lp.y, 12.0f) || (dx * dx + dy * dy) > 220.0f * 220.0f){
+			DetachLocalPlayerFromVehicle(localPed);
+			TeleportLocalPlayerToSafeStreet(arena, 0u, nullptr, nullptr);
+		}
+	}
+
+	if(localPed->m_fHealth < 100.0f) localPed->m_fHealth = 100.0f;
+	if(localPed->m_fArmour < 50.0f) localPed->m_fArmour = 50.0f;
+	if(localPed->GetWeapon()->m_eWeaponType == WEAPONTYPE_UNARMED){
+		GiveWeaponLoaded(localPed, WEAPONTYPE_COLT45, 160);
+		GiveWeaponLoaded(localPed, WEAPONTYPE_UZI, 240);
+		localPed->SetCurrentWeapon(WEAPONTYPE_UZI);
+	}
+
+	gSoloArcadeNotice = gSoloArcade.LastNotice();
+	PushNetPager(gSoloArcadeNotice);
+	ShowModeHudBanner(gSoloArcadeNotice.c_str(), 2600u, SOUND_PART_MISSION_COMPLETE);
+	QuestPda::ForceCloseAll();
+	return true;
+}
+
+bool StartSoloSideActivity(CoopActivityKind kind)
+{
+	if(kind == CoopActivityKind::None)
+		return StopSoloArcade();
+	if(IsSoloArcadeBlockedByStory()){
+		gSoloArcadeNotice = "FINISH STORY MISSION FIRST";
+		ShowModeHudBanner("SOLO ARCADE: FINISH MISSION FIRST", 2200u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil)
+		return false;
+
+	CleanupSoloWaveEnemies(true);
+	ReleaseSoloArcadeVehicle(false);
+	ClearSoloArcadeBlip();
+	gSoloFireLitForPos = false;
+	gSoloVigilanteSpawnedForPos = false;
+
+	const CVector lp = localPed->GetPosition();
+	const Vec3 anchor{ lp.x, lp.y, lp.z };
+	const uint32_t nowMs = SessionClockMs();
+	if(!gSoloArcade.StartSideActivity(kind, anchor, nowMs, false)){
+		gSoloArcadeNotice = gSoloArcade.LastNotice();
+		return false;
+	}
+	gSoloArcadeOwnerPed = localPed;
+	gSoloLastHudRefreshMs = 0u;
+	gSoloLastRampageScanMs = 0u;
+	SeedSoloCountedDeadPeds();
+
+	// If player launches a vehicle side-activity on foot, spawn the matching classic GTA III
+	// service vehicle right on the road and seat them so they can jump straight into action!
+	if(!localPed->bInVehicle){
+		int32 vehModel = -1;
+		if(kind == CoopActivityKind::Vigilante)        vehModel = MI_POLICE;
+		else if(kind == CoopActivityKind::Paramedic)   vehModel = MI_AMBULAN;
+		else if(kind == CoopActivityKind::Firefighter) vehModel = MI_FIRETRUCK;
+		else if(kind == CoopActivityKind::Taxi)        vehModel = MI_TAXI;
+		if(vehModel > 0){
+			if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, vehModel, true))
+				gSoloArcadeVehRef = CPools::GetVehicleRef(car);
+		}
+	}
+	if(kind == CoopActivityKind::Rampage && localPed->GetWeapon()->m_eWeaponType == WEAPONTYPE_UNARMED){
+		GiveWeaponLoaded(localPed, WEAPONTYPE_UZI, 300);
+		GiveWeaponLoaded(localPed, WEAPONTYPE_SHOTGUN, 40);
+		localPed->SetCurrentWeapon(WEAPONTYPE_UZI);
+	}
+
+	gSoloArcadeNotice = gSoloArcade.LastNotice();
+	PushNetPager(gSoloArcadeNotice);
+	ShowModeHudBanner(gSoloArcadeNotice.c_str(), 2600u, SOUND_CLOCK_TICK);
+	QuestPda::ForceCloseAll();
+	return true;
+}
+
+bool StartSoloStreetRace(ArenaMapId arena, RaceVehicleClass vehClass, uint8_t laps)
+{
+	if(IsSoloArcadeBlockedByStory()){
+		gSoloArcadeNotice = "FINISH STORY MISSION FIRST";
+		ShowModeHudBanner("SOLO ARCADE: FINISH MISSION FIRST", 2200u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil)
+		return false;
+
+	CleanupSoloWaveEnemies(true);
+	ReleaseSoloArcadeVehicle(true);
+	ClearSoloArcadeBlip();
+	gSoloCountedDeadPedRefs.clear();
+
+	const uint32_t nowMs = SessionClockMs();
+	if(!gSoloArcade.StartStreetRace(arena, vehClass, laps, nowMs, false)){
+		gSoloArcadeNotice = gSoloArcade.LastNotice();
+		return false;
+	}
+	gSoloArcadeOwnerPed = localPed;
+	gSoloRaceFlippedSinceMs = 0u;
+	gSoloLastManualRaceResetMs = 0u;
+	gSoloLastHudRefreshMs = 0u;
+
+	const auto &rs = gSoloArcade.Race();
+	Vec3 startPos = (rs.checkpointCount > 0u) ? rs.checkpoints[0] : Vec3{ 892.0f, -426.0f, 15.0f };
+	float heading = 0.0f;
+	if(rs.checkpointCount > 1u){
+		const float dx = rs.checkpoints[1].x - startPos.x;
+		const float dy = rs.checkpoints[1].y - startPos.y;
+		if(dx * dx + dy * dy > 1.0f)
+			heading = std::atan2(-dx, dy);
+	}
+	const Vec3 roadPos = SnapVehicleToRoadLane(startPos);
+	DetachLocalPlayerFromVehicle(localPed);
+	const CVector dest(roadPos.x, roadPos.y, roadPos.z + 0.5f);
+	CStreaming::LoadScene(dest);
+	localPed->Teleport(dest);
+	localPed->SetHeading(heading);
+	if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, RaceVehicleModelIndex(vehClass), true, &roadPos, &heading, 3.6f))
+		gSoloArcadeVehRef = CPools::GetVehicleRef(car);
+
+	gSoloArcadeNotice = gSoloArcade.LastNotice();
+	PushNetPager(gSoloArcadeNotice);
+	ShowModeHudBanner("SOLO STREET RACE - GO!", 2200u, SOUND_PART_MISSION_COMPLETE);
+	QuestPda::ForceCloseAll();
+	return true;
+}
+
+bool ResetSoloRaceVehicle()
+{
+	if(gRole != SessionRole::Offline || gSoloArcade.ActiveMode() != SoloArcadeMode::StreetRace)
+		return false;
+	const uint32_t nowMs = SessionClockMs();
+	if(gSoloLastManualRaceResetMs != 0u && nowMs - gSoloLastManualRaceResetMs < 2000u)
+		return false;
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil || localPed->DyingOrDead())
+		return false;
+
+	gSoloLastManualRaceResetMs = nowMs;
+	gSoloRaceFlippedSinceMs = 0u;
+	const auto &rs = gSoloArcade.Race();
+	uint8_t lap = 0u, nextCp = 1u, totalCps = 1u, targetLaps = 1u;
+	gSoloArcade.GetCurrentRaceProgress(lap, nextCp, totalCps, targetLaps);
+	const uint8_t prevCp = (totalCps > 0u)
+		? static_cast<uint8_t>((nextCp + totalCps - 1u) % totalCps)
+		: 0u;
+	Vec3 resetPos = (totalCps > 0u) ? rs.checkpoints[prevCp] : Vec3{ localPed->GetPosition().x, localPed->GetPosition().y, localPed->GetPosition().z };
+	float heading = localPed->m_fRotationCur;
+	if(totalCps > 1u){
+		const Vec3 tgt = rs.checkpoints[nextCp % totalCps];
+		const float dx = tgt.x - resetPos.x;
+		const float dy = tgt.y - resetPos.y;
+		if(dx * dx + dy * dy > 1.0f)
+			heading = std::atan2(-dx, dy);
+	}
+	const Vec3 roadPos = SnapVehicleToRoadLane(resetPos);
+	DetachLocalPlayerFromVehicle(localPed);
+	ReleaseSoloArcadeVehicle(true);
+	const CVector dest(roadPos.x, roadPos.y, roadPos.z + 0.5f);
+	CStreaming::LoadScene(dest);
+	localPed->Teleport(dest);
+	localPed->SetHeading(heading);
+	if(CAutomobile *car = SpawnModeStarterVehicleNearby(localPed, RaceVehicleModelIndex(gSoloArcade.Config().raceVehicleClass), true, &roadPos, &heading, 3.6f))
+		gSoloArcadeVehRef = CPools::GetVehicleRef(car);
+	ShowModeHudBanner("RACE VEHICLE RESET!", 1600u, SOUND_CLOCK_TICK);
+	return true;
+}
+
+void CycleSoloWaveArena(int direction)
+{
+	constexpr int n = static_cast<int>(sizeof(kSelectableArenas) / sizeof(kSelectableArenas[0]));
+	int idx = 0;
+	for(int i = 0; i < n; ++i){
+		if(kSelectableArenas[i] == gSoloArcade.Config().waveArena){ idx = i; break; }
+	}
+	idx = (idx + n + (direction % n)) % n;
+	gSoloArcade.MutableConfig().waveArena = kSelectableArenas[idx];
+}
+
+void CycleSoloRaceArena(int direction)
+{
+	static constexpr ArenaMapId kSoloRaceCircuits[] = {
+		ArenaMapId::Portland,
+		ArenaMapId::Staunton,
+		ArenaMapId::Shoreside,
+		ArenaMapId::Chinatown,
+		ArenaMapId::TheDocks,
+		ArenaMapId::BellevillePark,
+		ArenaMapId::FortStaunton,
+		ArenaMapId::Torrington,
+		ArenaMapId::IndustrialPark,
+		ArenaMapId::FrancisAirport
+	};
+	constexpr int n = static_cast<int>(sizeof(kSoloRaceCircuits) / sizeof(kSoloRaceCircuits[0]));
+	int idx = 0;
+	for(int i = 0; i < n; ++i){
+		if(kSoloRaceCircuits[i] == gSoloArcade.Config().raceArena){ idx = i; break; }
+	}
+	idx = (idx + n + (direction % n)) % n;
+	gSoloArcade.MutableConfig().raceArena = kSoloRaceCircuits[idx];
+}
+
+void CycleSoloRaceVehicleClass(int direction)
+{
+	const int cur = static_cast<int>(gSoloArcade.Config().raceVehicleClass);
+	const int next = (cur + 6 + (direction % 6)) % 6;
+	gSoloArcade.MutableConfig().raceVehicleClass = static_cast<RaceVehicleClass>(next);
+}
+
+void CycleSoloRaceLaps(int direction)
+{
+	const int cur = static_cast<int>(gSoloArcade.Config().raceLaps);
+	const int next = ((cur - 1 + 5 + (direction % 5)) % 5) + 1;
+	gSoloArcade.MutableConfig().raceLaps = static_cast<uint8_t>(next);
+}
+
+void StepSoloArcade(CPlayerPed *localPed, uint32_t nowMs)
+{
+	if(!gSoloArcade.IsActive())
+		return;
+
+	// Auto-stop and clean up cleanly if player starts a story mission, triggers a cutscene,
+	// loads a save / starts new game (player pointer changed), or leaves offline mode.
+	if(IsSoloArcadeBlockedByStory() || localPed == nil ||
+	   (gSoloArcadeOwnerPed != nil && localPed != gSoloArcadeOwnerPed)){
+		StopSoloArcade();
+		return;
+	}
+
+	const CVector lp = localPed->GetPosition();
+	const Vec3 playerPos{ lp.x, lp.y, lp.z };
+	const bool playerAlive = !localPed->DyingOrDead() && localPed->m_fHealth > 0.0f &&
+		CWorld::Players[CWorld::PlayerInFocus].m_WBState == WBSTATE_PLAYING;
+	const bool inVeh = localPed->bInVehicle && localPed->m_pMyVehicle != nil;
+	const uint8_t seat = inVeh ? (IsLocalPlayerPassenger() ? 1u : 0u) : 7u;
+
+	switch(gSoloArcade.ActiveMode()){
+	case SoloArcadeMode::WaveSurvival: {
+		// 1. Track deaths/despawns & keep enemies aggressively hunting the player.
+		CPedPool *pPool = CPools::GetPedPool();
+		const bool refreshAi = (nowMs - gSoloLastAiRefreshMs >= 1100u);
+		if(refreshAi)
+			gSoloLastAiRefreshMs = nowMs;
+
+		CPed *nearestEnemy = nil;
+		float nearestD2 = 1e12f;
+		for(auto it = gSoloWaveEnemyRefs.begin(); it != gSoloWaveEnemyRefs.end(); ){
+			CPed *ep = (pPool != nil) ? pPool->GetAt(*it) : nil;
+			if(ep == nil){
+				gSoloArcade.RecordWaveEnemyDespawned();
+				it = gSoloWaveEnemyRefs.erase(it);
+				continue;
+			}
+			if(ep->DyingOrDead() || ep->m_fHealth <= 0.0f){
+				uint32_t cash = 0u;
+				bool cleared = false;
+				if(gSoloArcade.RecordWaveEnemyKilled(nowMs, cash, cleared)){
+					if(cash > 0u)
+						CWorld::Players[0].m_nMoney += static_cast<int32>(cash);
+					if(cleared){
+						localPed->m_fHealth = 100.0f;
+						localPed->m_fArmour = 100.0f;
+						GiveWeaponLoaded(localPed, WEAPONTYPE_UZI, 180);
+						GiveWeaponLoaded(localPed, WEAPONTYPE_SHOTGUN, 24);
+						char msg[96];
+						std::snprintf(msg, sizeof(msg), "WAVE %u CLEARED! RESUPPLIED (+$%u)",
+						              unsigned(gSoloArcade.Wave().waveNumber), unsigned(cash));
+						gSoloArcadeNotice = msg;
+						PushNetPager(msg);
+						ShowModeHudBanner(msg, 2800u, SOUND_PART_MISSION_COMPLETE);
+					}
+				}
+				ep->CharCreatedBy = RANDOM_CHAR;
+				it = gSoloWaveEnemyRefs.erase(it);
+				continue;
+			}
+			const CVector epPos = ep->GetPosition();
+			const float dx = epPos.x - lp.x;
+			const float dy = epPos.y - lp.y;
+			const float d2 = dx * dx + dy * dy;
+			if(d2 > 240.0f * 240.0f){
+				CWorld::Remove(ep);
+				delete ep;
+				gSoloArcade.RecordWaveEnemyDespawned();
+				it = gSoloWaveEnemyRefs.erase(it);
+				continue;
+			}
+			if(d2 < nearestD2){
+				nearestD2 = d2;
+				nearestEnemy = ep;
+			}
+			if(refreshAi && playerAlive){
+				if(ep->m_objective != OBJECTIVE_KILL_CHAR_ON_FOOT || ep->m_pedInObjective != localPed){
+					ep->SetObjective(OBJECTIVE_KILL_CHAR_ON_FOOT, localPed);
+					ep->SetAttack(localPed);
+				}
+			}
+			++it;
+		}
+
+		// Guide the player to the final stragglers when <= 3 enemies remain!
+		if(nearestEnemy != nil && gSoloArcade.Wave().remainingAlive <= 3u && !gSoloArcade.Wave().intermission){
+			const CVector np = nearestEnemy->GetPosition();
+			UpdateSoloArcadeBlip({ np.x, np.y, np.z }, 0u);
+			CVector arrowPos(np.x, np.y, np.z + 1.85f);
+			C3dMarkers::PlaceMarker(0x5C000001u, MARKERTYPE_ARROW, arrowPos, 1.4f, 245, 55, 55, 230, 512, 0.25f, 0);
+		}else{
+			ClearSoloArcadeBlip();
+		}
+
+		// 2. Player death check.
+		if(!playerAlive){
+			if(!gSoloPlayerDeathRecorded){
+				gSoloPlayerDeathRecorded = true;
+				gSoloArcade.RecordWavePlayerDeath(nowMs);
+				if(gSoloArcade.Wave().teamWiped){
+					CleanupSoloWaveEnemies(true);
+					char msg[88];
+					std::snprintf(msg, sizeof(msg), "WAVE OVER! REACHED WAVE %u ($%u)",
+					              unsigned(gSoloArcade.Wave().waveNumber), unsigned(gSoloArcade.TotalCashEarned()));
+					gSoloArcadeNotice = msg;
+					PushNetPager(msg);
+					ShowModeHudBanner(msg, 3000u, SOUND_FRONTEND_FAIL);
+				}
+			}
+		}else{
+			gSoloPlayerDeathRecorded = false;
+		}
+
+		// 3. Step wave machine & spawn new wave combatants.
+		std::vector<WaveEnemySpawnSpec> spawns;
+		bool waveStarted = false, waveCleared = false;
+		gSoloArcade.StepWave(nowMs, playerPos, playerAlive, LocalHostTier(), spawns, waveStarted, waveCleared);
+		if(waveStarted){
+			char msg[80];
+			std::snprintf(msg, sizeof(msg), "SOLO WAVE %u: %s!",
+			              unsigned(gSoloArcade.Wave().waveNumber), WaveFactionName(gSoloArcade.Wave().faction));
+			gSoloArcadeNotice = msg;
+			PushNetPager(msg);
+			ShowModeHudBanner(msg, 2400u, SOUND_CLOCK_TICK);
+		}
+		for(const auto &sp : spawns){
+			const int32 ref = SpawnSoloCombatantPed(
+				sp.pedModelId, sp.weaponType, sp.health, sp.position,
+				gSoloArcade.Config().waveArena, static_cast<uint8_t>((gSoloWaveSpawnSeq++) & 0xFFu), localPed);
+			if(ref >= 0){
+				gSoloWaveEnemyRefs.push_back(ref);
+			}else{
+				// Model still streaming or pool full: return slot so controller retries cleanly next tick.
+				gSoloArcade.RecordWaveEnemyDespawned();
+			}
+		}
+		break;
+	}
+
+	case SoloArcadeMode::SideActivity: {
+		const CoopActivityState preState = gSoloArcade.Activity();
+		uint32_t cash = 0u;
+		gSoloArcade.StepSideActivity(nowMs, playerPos, playerAlive, inVeh, cash);
+		if(cash > 0u)
+			CWorld::Players[0].m_nMoney += static_cast<int32>(cash);
+
+		if(!gSoloArcade.IsActive()){
+			CleanupSoloWaveEnemies(true);
+			ClearSoloArcadeBlip();
+			gSoloArcadeNotice = gSoloArcade.LastNotice();
+			PushNetPager(gSoloArcadeNotice);
+			ShowModeHudBanner(gSoloArcadeNotice.c_str(), 2800u,
+			                  preState.completed ? SOUND_PART_MISSION_COMPLETE : SOUND_FRONTEND_FAIL);
+			return;
+		}
+
+		const CoopActivityState &cs = gSoloArcade.Activity();
+		// Rampage / Vigilante local kill detection.
+		if((cs.kind == CoopActivityKind::Rampage || cs.kind == CoopActivityKind::Vigilante) &&
+		   nowMs - gSoloLastRampageScanMs >= 150u){
+			gSoloLastRampageScanMs = nowMs;
+			if(CPedPool *pPool = CPools::GetPedPool()){
+				const int32 poolSz = pPool->GetSize();
+				for(int32 i = 0; i < poolSz; ++i){
+					CPed *p = pPool->GetSlot(i);
+					if(p == nil || p == localPed) continue;
+					if(!p->DyingOrDead() && p->m_fHealth > 0.0f) continue;
+					const int32 ref = CPools::GetPedRef(p);
+					if(!gSoloCountedDeadPedRefs.insert(ref).second) continue;
+					const CVector pp = p->GetPosition();
+					const float dx = pp.x - lp.x;
+					const float dy = pp.y - lp.y;
+					if(dx * dx + dy * dy > 130.0f * 130.0f) continue;
+					uint32_t evCash = 0u;
+					if(gSoloArcade.RecordSideActivityEvent(cs.kind, { pp.x, pp.y, pp.z }, nowMs, evCash)){
+						if(evCash > 0u)
+							CWorld::Players[0].m_nMoney += static_cast<int32>(evCash);
+						if(!gSoloArcade.IsActive()){
+							CleanupSoloWaveEnemies(true);
+							ClearSoloArcadeBlip();
+							gSoloArcadeNotice = gSoloArcade.LastNotice();
+							PushNetPager(gSoloArcadeNotice);
+							ShowModeHudBanner(gSoloArcadeNotice.c_str(), 2800u, SOUND_PART_MISSION_COMPLETE);
+							return;
+						}
+						DMAudio.PlayFrontEndSound(SOUND_PART_MISSION_COMPLETE, 0);
+					}
+				}
+			}
+		}
+
+		// Waypoint rendering, Vigilante criminal spawn, and Firefighter live fire.
+		const CoopActivityState &cur = gSoloArcade.Activity();
+		if(cur.kind != CoopActivityKind::Rampage){
+			const Vec3 wp = cur.carryingTarget ? cur.dropoffPos : cur.targetPos;
+			const uint8 blipCol =
+				(cur.kind == CoopActivityKind::Vigilante) ? 0u :
+				((cur.kind == CoopActivityKind::Paramedic) ? 1u :
+				((cur.kind == CoopActivityKind::Firefighter) ? 3u : 4u));
+			UpdateSoloArcadeBlip(wp, blipCol);
+			CVector mPos = SnapMarkerToStreet(wp, 0.25f);
+			CVector mArrow(mPos.x, mPos.y, mPos.z + 3.2f);
+			uint8 rCol = 255u, gCol = 210u, bCol = 40u;
+			if(cur.kind == CoopActivityKind::Vigilante){ rCol = 245u; gCol = 55u; bCol = 55u; }
+			else if(cur.kind == CoopActivityKind::Paramedic){ rCol = 55u; gCol = 235u; bCol = 95u; }
+			else if(cur.kind == CoopActivityKind::Firefighter){ rCol = 255u; gCol = 120u; bCol = 30u; }
+			C3dMarkers::PlaceMarkerSet(0x5C000010u, MARKERTYPE_CYLINDER, mPos,
+				cur.carryingTarget ? 3.5f : 2.8f, rCol, gCol, bCol, 200, 512, 0.2f, 0);
+			C3dMarkers::PlaceMarker(0x5C000011u, MARKERTYPE_ARROW, mArrow,
+				2.4f, rCol, gCol, bCol, 240, 512, 0.28f, 0);
+
+			const float wdx = lp.x - mPos.x;
+			const float wdy = lp.y - mPos.y;
+			const float distSq = wdx * wdx + wdy * wdy;
+
+			// Vigilante: spawn an armed street criminal at the waypoint once player is in range!
+			if(cur.kind == CoopActivityKind::Vigilante){
+				const float tdx = wp.x - gSoloVigilanteTargetPos.x;
+				const float tdy = wp.y - gSoloVigilanteTargetPos.y;
+				if(!gSoloVigilanteSpawnedForPos || (tdx * tdx + tdy * tdy) > 9.0f){
+					CleanupSoloWaveEnemies(false);
+					if(distSq <= 150.0f * 150.0f){
+						const int32 ref = SpawnSoloCombatantPed(
+							MI_GANG01, static_cast<uint8_t>(WEAPONTYPE_COLT45), 110u,
+							wp, ArenaMapId::LibertyCity, 0u, localPed);
+						if(ref >= 0){
+							gSoloWaveEnemyRefs.push_back(ref);
+							gSoloVigilanteSpawnedForPos = true;
+							gSoloVigilanteTargetPos = wp;
+						}
+					}
+				}
+			}
+
+			// Firefighter: ignite real fire at targetPos & detect water-cannon extinguishing!
+			if(cur.kind == CoopActivityKind::Firefighter){
+				const float fdx = wp.x - gSoloFirePos.x;
+				const float fdy = wp.y - gSoloFirePos.y;
+				if(!gSoloFireLitForPos || (fdx * fdx + fdy * fdy) > 9.0f){
+					if(distSq <= 150.0f * 150.0f){
+						gFireManager.StartFire(mPos, 1.8f, false);
+						gSoloFireLitForPos = true;
+						gSoloFirePos = wp;
+						gSoloFireLitAtMs = nowMs;
+					}
+				}else if(nowMs - gSoloFireLitAtMs >= 700u && distSq <= 30.0f * 30.0f){
+					bool anyFireBurning = false;
+					for(int i = 0; i < NUM_FIRES; ++i){
+						const CFire &f = gFireManager.m_aFires[i];
+						if(!f.m_bIsOngoing) continue;
+						const float bx = f.m_vecPos.x - mPos.x;
+						const float by = f.m_vecPos.y - mPos.y;
+						if(bx * bx + by * by <= 14.0f * 14.0f){
+							anyFireBurning = true;
+							break;
+						}
+					}
+					const bool sprayingWater = inVeh &&
+						localPed->m_pMyVehicle->GetModelIndex() == MI_FIRETRUCK &&
+						distSq <= 24.0f * 24.0f &&
+						CPad::GetPad(0)->GetCarGunFired();
+					if(!anyFireBurning || sprayingWater){
+						for(int i = 0; i < NUM_FIRES; ++i){
+							CFire &f = gFireManager.m_aFires[i];
+							if(!f.m_bIsOngoing) continue;
+							const float bx = f.m_vecPos.x - mPos.x;
+							const float by = f.m_vecPos.y - mPos.y;
+							if(bx * bx + by * by <= 14.0f * 14.0f)
+								f.Extinguish();
+						}
+						uint32_t fCash = 0u;
+						if(gSoloArcade.RecordSideActivityEvent(CoopActivityKind::Firefighter, wp, nowMs, fCash)){
+							gSoloFireLitForPos = false;
+							if(fCash > 0u)
+								CWorld::Players[0].m_nMoney += static_cast<int32>(fCash);
+							DMAudio.PlayFrontEndSound(SOUND_PART_MISSION_COMPLETE, 0);
+							ShowModeHudBanner("FIRE EXTINGUISHED!", 1600u, SOUND_PART_MISSION_COMPLETE);
+						}
+					}
+				}
+			}
+		}else{
+			ClearSoloArcadeBlip();
+		}
+		break;
+	}
+
+	case SoloArcadeMode::StreetRace: {
+		uint32_t cash = 0u;
+		bool cpHit = false, raceFinished = false;
+		gSoloArcade.StepStreetRace(nowMs, playerPos, playerAlive, inVeh, seat, cash, cpHit, raceFinished);
+		if(cash > 0u)
+			CWorld::Players[0].m_nMoney += static_cast<int32>(cash);
+		if(raceFinished){
+			ClearSoloArcadeBlip();
+			ReleaseSoloArcadeVehicle(false);
+			gSoloArcadeNotice = gSoloArcade.LastNotice();
+			PushNetPager(gSoloArcadeNotice);
+			ShowModeHudBanner(gSoloArcadeNotice.c_str(), 3400u, SOUND_PART_MISSION_COMPLETE);
+			return;
+		}
+		if(cpHit)
+			DMAudio.PlayFrontEndSound(SOUND_PART_MISSION_COMPLETE, 0);
+
+		// Render bright CYAN / RED finish checkpoints + subtle next checkpoint preview + radar blip!
+		const auto &rs = gSoloArcade.Race();
+		uint8_t curLap = 0u, curCp = 0u, totalCps = 0u, targetLaps = 1u;
+		gSoloArcade.GetCurrentRaceProgress(curLap, curCp, totalCps, targetLaps);
+		if(totalCps > 0u){
+			const bool isFinalCp = (curLap + 1u >= targetLaps) && (curCp == 0u);
+			const Vec3 cpWorld = rs.checkpoints[curCp % totalCps];
+			UpdateSoloArcadeBlip(cpWorld, isFinalCp ? 0u : 5u);
+			CVector cpNow = SnapMarkerToStreet(cpWorld);
+			const uint32 curCpId = 0x5C100000u + (static_cast<uint32>(curCp) << 2) + (isFinalCp ? 1u : 0u);
+			if(isFinalCp){
+				C3dMarkers::PlaceMarkerSet(curCpId, MARKERTYPE_CYLINDER, cpNow, 10.0f, 245, 40, 40, 230, 512, 0.16f, 0);
+			}else{
+				C3dMarkers::PlaceMarkerSet(curCpId, MARKERTYPE_CYLINDER, cpNow, 10.0f, 35, 225, 255, 220, 768, 0.14f, 0);
+			}
+			if(totalCps > 1u && !isFinalCp){
+				const uint8_t nextCp = static_cast<uint8_t>((curCp + 1u) % totalCps);
+				const bool nextIsFinal = (curLap + 1u >= targetLaps) && (nextCp == 0u);
+				CVector cpNext = SnapMarkerToStreet(rs.checkpoints[nextCp]);
+				const uint32 nextCpId = 0x5C200000u + (static_cast<uint32>(nextCp) << 2) + (nextIsFinal ? 1u : 0u);
+				C3dMarkers::PlaceMarkerSet(nextCpId, MARKERTYPE_CYLINDER, cpNext, 7.5f,
+					nextIsFinal ? 245 : 35, nextIsFinal ? 45 : 195, nextIsFinal ? 45 : 235, 115, 1024, 0.08f, 0);
+			}
+		}
+
+		// 3-second upside-down auto-recovery in Solo Street Race!
+		if(inVeh && localPed->m_pMyVehicle != nil){
+			CVehicle *rv = localPed->m_pMyVehicle;
+			const bool upsideDown = (rv->GetUp().z < -0.35f) && (rv->m_vecMoveSpeed.MagnitudeSqr() < 0.04f);
+			if(upsideDown){
+				if(gSoloRaceFlippedSinceMs == 0u)
+					gSoloRaceFlippedSinceMs = nowMs;
+				else if(nowMs - gSoloRaceFlippedSinceMs >= 3000u)
+					ResetSoloRaceVehicle();
+			}else{
+				gSoloRaceFlippedSinceMs = 0u;
+			}
+		}else{
+			gSoloRaceFlippedSinceMs = 0u;
+		}
+		break;
+	}
+
+	case SoloArcadeMode::None:
+	default:
+		break;
+	}
+
+	// Refresh GTA III Classic/Immersive HUD help strip with live Solo Arcade status.
+	if(nowMs - gSoloLastHudRefreshMs >= 1000u){
+		gSoloLastHudRefreshMs = nowMs;
+		const std::string sum = gSoloArcade.FormatSummary(nowMs);
+		if(!sum.empty()){
+			wchar wstrip[160]{};
+			AsciiToUnicode(sum.c_str(), wstrip);
+			CHud::SetHelpMessage(wstrip, true);
+		}
+	}
 }
 
 void CycleVoiceMode(int direction)
@@ -12376,6 +13189,7 @@ bool JoinByRoomCode(const std::string &roomCode)
 
 void Disconnect()
 {
+	StopSoloArcade();
 	QuestPda::ForceCloseAll();
 	if(NativeAudioOutput::IsMicCaptureActive())
 		NativeAudioOutput::StopMicCapture();
@@ -12653,6 +13467,14 @@ UiSnapshot GetUiSnapshot()
 		out.localPlayerId = gClient->LocalPlayerId();
 	out.objectiveSummary = GetObjectiveSummary();
 	out.matchSummary = GetMatchSummary();
+	out.soloArcadeMode = gSoloArcade.ActiveMode();
+	out.soloArcadeMissionBlocked = IsSoloArcadeBlockedByStory();
+	out.soloWaveArena = gSoloArcade.Config().waveArena;
+	out.soloRaceArena = gSoloArcade.Config().raceArena;
+	out.soloRaceVehicleClass = gSoloArcade.Config().raceVehicleClass;
+	out.soloRaceLaps = gSoloArcade.Config().raceLaps;
+	out.soloArcadeSummary = gSoloArcade.FormatSummary(uiNowMs);
+	out.soloArcadeNotice = gSoloArcadeNotice;
 	out.targetJoinRoomCode = gTargetJoinRoomCode;
 	out.arenaBoundaryWarning = gBoundaryWarning;
 	out.lanServers = gLanScanner.Servers();
@@ -12769,10 +13591,14 @@ void Tick()
 	}
 
 	if(gRole == SessionRole::Offline){
+		CPlayerPed *spPed = FindPlayerPed();
 		if(gSpPassengerVehRef >= 0 || gWasLocalPassenger ||
 		   gPassengerPhase != PassengerTransitionPhase::None ||
 		   gLocalPassengerDoorOpenUntilMs != 0u || gPaxDragPostHoldPullerRef >= 0){
-			StepLocalPassengerLifecycle(FindPlayerPed(), nowMs);
+			StepLocalPassengerLifecycle(spPed, nowMs);
+		}
+		if(gSoloArcade.IsActive()){
+			StepSoloArcade(spPed, nowMs);
 		}
 		return;
 	}

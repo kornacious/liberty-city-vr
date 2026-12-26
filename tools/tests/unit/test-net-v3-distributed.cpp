@@ -3,6 +3,7 @@
 #include "NetMatchRules.h"
 #include "NetRoomBroker.h"
 #include "NetServerFavorites.h"
+#include "NetSoloArcade.h"
 #include "NetSpawnResolver.h"
 #include "NetStudioConfig.h"
 #include "NetVoiceSpatializer.h"
@@ -2484,6 +2485,110 @@ void TestV39WanRelayOpsAndFavorites()
 	std::printf("  [PASS] V3-9 Passwords, Kick/Ban, Idle Timeout, Rate-Limit, Hot-Reload, Favorites & Zero-Trust Broker Relay\n");
 }
 
+void TestSoloArcadeOfflineControllers()
+{
+	SoloArcadeController solo;
+	const Vec3 playerPos{ 892.0f, -426.0f, 15.0f };
+
+	// 1. Story mission guard blocks every offline Solo Arcade mode safely.
+	assert(!solo.StartWaveSurvival(ArenaMapId::LibertyCity, 1000u, true));
+	assert(!solo.IsActive());
+	assert(!solo.StartSideActivity(CoopActivityKind::Rampage, playerPos, 1000u, true));
+	assert(!solo.IsActive());
+	assert(!solo.StartStreetRace(ArenaMapId::Portland, RaceVehicleClass::Sports, 1u, 1000u, true));
+	assert(!solo.IsActive());
+
+	// 2. Offline Solo Wave Survival: spawn -> despawn retry -> clear wave 1 -> intermission -> wave 2 (Triads).
+	assert(solo.StartWaveSurvival(ArenaMapId::Chinatown, 2000u, false));
+	assert(solo.ActiveMode() == SoloArcadeMode::WaveSurvival);
+	assert(solo.Wave().waveNumber == 1u);
+	assert(solo.Wave().faction == WaveFaction::LeoneMob);
+	std::vector<WaveEnemySpawnSpec> spawns;
+	bool waveStarted = false, waveCleared = false;
+	assert(solo.StepWave(2100u, playerPos, true, HostTier::DesktopPcvr, spawns, waveStarted, waveCleared));
+	assert(!spawns.empty());
+	const uint8_t totalW1 = solo.Wave().totalEnemies;
+	// Returning one unstreamed spawn slot must allow replacement on next tick.
+	assert(solo.RecordWaveEnemyDespawned());
+	assert(solo.StepWave(2200u, playerPos, true, HostTier::DesktopPcvr, spawns, waveStarted, waveCleared));
+	assert(spawns.size() == 1u);
+	// Kill every enemy in Wave 1 -> wave clear bonus + intermission.
+	uint32_t totalWaveCash = 0u;
+	bool sawClear = false;
+	for(uint8_t k = 0; k < totalW1; ++k){
+		uint32_t cash = 0u;
+		bool cleared = false;
+		assert(solo.RecordWaveEnemyKilled(3000u + k * 100u, cash, cleared));
+		totalWaveCash += cash;
+		if(cleared) sawClear = true;
+	}
+	assert(sawClear);
+	assert(solo.Wave().intermission);
+	assert(totalWaveCash == static_cast<uint32_t>(totalW1) * 150u + 1000u);
+	assert(!solo.FormatSummary(3500u).empty());
+	// Advance past 8 s intermission -> Wave 2 (Triads)!
+	assert(solo.StepWave(15000u, playerPos, true, HostTier::DesktopPcvr, spawns, waveStarted, waveCleared));
+	assert(waveStarted);
+	assert(solo.Wave().waveNumber == 2u);
+	assert(solo.Wave().faction == WaveFaction::Triads);
+	assert(solo.BestWaveReached() == 2u);
+	solo.Stop();
+	assert(!solo.IsActive());
+
+	// 3. Offline Solo Side-Activities: Rampage (20 kills), Paramedic (pickup -> hospital), Firefighter.
+	assert(solo.StartSideActivity(CoopActivityKind::Rampage, playerPos, 20000u, false));
+	assert(solo.ActiveMode() == SoloArcadeMode::SideActivity);
+	uint32_t rampCash = 0u;
+	for(int k = 0; k < 20; ++k){
+		uint32_t c = 0u;
+		assert(solo.RecordSideActivityEvent(CoopActivityKind::Rampage, playerPos, 21000u + k * 200u, c));
+		rampCash += c;
+	}
+	assert(rampCash == 20u * 150u + 5000u);
+	assert(!solo.IsActive()); // Auto-completed!
+
+	assert(solo.StartSideActivity(CoopActivityKind::Paramedic, playerPos, 30000u, false));
+	const Vec3 pickupPos = solo.Activity().targetPos;
+	const Vec3 hospPos = solo.Activity().dropoffPos;
+	uint32_t medCash = 0u;
+	assert(solo.StepSideActivity(31000u, pickupPos, true, true, medCash));
+	assert(solo.Activity().carryingTarget);
+	assert(solo.StepSideActivity(32000u, hospPos, true, true, medCash));
+	assert(medCash == 350u);
+	assert(solo.Activity().level == 2u);
+
+	assert(solo.StartSideActivity(CoopActivityKind::Firefighter, playerPos, 40000u, false));
+	uint32_t fireCash = 0u;
+	assert(solo.RecordSideActivityEvent(CoopActivityKind::Firefighter, solo.Activity().targetPos, 41000u, fireCash));
+	assert(fireCash == 400u);
+	assert(solo.Activity().level == 2u);
+
+	// 4. Offline Solo Street Race (1-lap Portland circuit -> checkpoint payouts + finish payout + elapsed time).
+	assert(solo.StartStreetRace(ArenaMapId::Portland, RaceVehicleClass::Super, 1u, 50000u, false));
+	assert(solo.ActiveMode() == SoloArcadeMode::StreetRace);
+	const auto rs = solo.Race();
+	assert(rs.checkpointCount >= 6u);
+	uint32_t raceCash = 0u;
+	bool finished = false;
+	uint32_t rt = 51000u;
+	for(uint8_t step = 0u; step < rs.checkpointCount; ++step){
+		const uint8_t cpIdx = static_cast<uint8_t>((1u + step) % rs.checkpointCount);
+		uint32_t c = 0u;
+		bool cpHit = false, done = false;
+		rt += 2000u;
+		solo.StepStreetRace(rt, rs.checkpoints[cpIdx], true, true, 0u, c, cpHit, done);
+		assert(cpHit);
+		raceCash += c;
+		if(done) finished = true;
+	}
+	assert(finished);
+	assert(!solo.IsActive());
+	assert(solo.LastRaceElapsedMs() > 0u);
+	assert(raceCash == static_cast<uint32_t>(rs.checkpointCount) * 250u + 2500u);
+
+	std::printf("  [PASS] Singleplayer Backport #2: Offline Solo Arcade (Wave Survival, Rampage/Paramedic/Firefighter, Street Race & story-mission guard)\n");
+}
+
 } // namespace
 
 int main()
@@ -2507,6 +2612,7 @@ int main()
 	TestV38SpatialVoiceCoopRadioAndCarRadioSync();
 	TestV310OpenWorldActivitiesAndInfra();
 	TestV39WanRelayOpsAndFavorites();
+	TestSoloArcadeOfflineControllers();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

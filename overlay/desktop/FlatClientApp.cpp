@@ -1118,6 +1118,63 @@ struct FlatClientState {
 				if(ImGui::SmallButton("Stop Activity")) NetGameSession::StopCoopActivity();
 			}
 
+			if(snap.role == NetGameSession::SessionRole::Offline){
+				ImGui::Separator();
+				const bool soloActive = (snap.soloArcadeMode != lcvr::net::SoloArcadeMode::None);
+				if(soloActive && !snap.soloArcadeSummary.empty()){
+					ImGui::TextColored(ImVec4(0.35f, 0.92f, 1.0f, 1.0f), "Solo Arcade: %s", snap.soloArcadeSummary.c_str());
+				}else if(snap.soloArcadeMissionBlocked){
+					ImGui::TextDisabled("Solo Arcade: Blocked during story mission");
+				}else{
+					ImGui::Text("Solo Arcade (Offline SP): Idle");
+				}
+				if(soloActive){
+					if(ImGui::SmallButton("Stop Solo Arcade"))
+						NetGameSession::StopSoloArcade();
+					if(snap.soloArcadeMode == lcvr::net::SoloArcadeMode::StreetRace){
+						ImGui::SameLine();
+						if(ImGui::SmallButton("Reset Race Car (R)"))
+							NetGameSession::ResetSoloRaceVehicle();
+					}
+				}
+				if(!snap.soloArcadeMissionBlocked){
+					if(ImGui::SmallButton("Wave Survival"))
+						NetGameSession::StartSoloWaveSurvival(snap.soloWaveArena);
+					ImGui::SameLine();
+					if(ImGui::SmallButton("<##swarena")) NetGameSession::CycleSoloWaveArena(-1);
+					ImGui::SameLine();
+					ImGui::Text("%s", lcvr::net::SoloWaveArenaDisplayName(snap.soloWaveArena));
+					ImGui::SameLine();
+					if(ImGui::SmallButton(">##swarena")) NetGameSession::CycleSoloWaveArena(1);
+
+					if(ImGui::SmallButton("Rampage##solo")) NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Rampage);
+					ImGui::SameLine();
+					if(ImGui::SmallButton("Vigilante##solo")) NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Vigilante);
+					ImGui::SameLine();
+					if(ImGui::SmallButton("Paramedic##solo")) NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Paramedic);
+					if(ImGui::SmallButton("Firefighter##solo")) NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Firefighter);
+					ImGui::SameLine();
+					if(ImGui::SmallButton("Taxi##solo")) NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Taxi);
+
+					if(ImGui::SmallButton("Street Race##solo"))
+						NetGameSession::StartSoloStreetRace(snap.soloRaceArena, snap.soloRaceVehicleClass, snap.soloRaceLaps);
+					ImGui::SameLine();
+					if(ImGui::SmallButton("<##srarena")) NetGameSession::CycleSoloRaceArena(-1);
+					ImGui::SameLine();
+					ImGui::Text("%s", lcvr::net::ArenaDisplayName(snap.soloRaceArena));
+					ImGui::SameLine();
+					if(ImGui::SmallButton(">##srarena")) NetGameSession::CycleSoloRaceArena(1);
+
+					if(ImGui::SmallButton("<##srveh")) NetGameSession::CycleSoloRaceVehicleClass(-1);
+					ImGui::SameLine();
+					ImGui::Text("%s (%uL)", lcvr::net::RaceVehicleShortName(snap.soloRaceVehicleClass), unsigned(snap.soloRaceLaps));
+					ImGui::SameLine();
+					if(ImGui::SmallButton(">##srveh")) NetGameSession::CycleSoloRaceVehicleClass(1);
+					ImGui::SameLine();
+					if(ImGui::SmallButton("+Lap")) NetGameSession::CycleSoloRaceLaps(1);
+				}
+			}
+
 			ImGui::Separator();
 			const bool cheatsPermitted = NetGameSession::AreCheatsAllowed();
 			if(cheatsPermitted){

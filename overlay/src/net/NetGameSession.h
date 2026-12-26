@@ -10,6 +10,7 @@
 #include "NetProtocol.h"
 #include "NetRoomBroker.h"
 #include "NetServerFavorites.h"
+#include "NetSoloArcade.h"
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
 #include "NetWaveSurvival.h"
@@ -78,6 +79,14 @@ struct UiSnapshot {
 	std::string objectiveSummary;
 	std::string matchSummary;
 	std::string coopActivitySummary;
+	lcvr::net::SoloArcadeMode soloArcadeMode = lcvr::net::SoloArcadeMode::None;
+	bool soloArcadeMissionBlocked = false;
+	lcvr::net::ArenaMapId soloWaveArena = lcvr::net::ArenaMapId::LibertyCity;
+	lcvr::net::ArenaMapId soloRaceArena = lcvr::net::ArenaMapId::Portland;
+	lcvr::net::RaceVehicleClass soloRaceVehicleClass = lcvr::net::RaceVehicleClass::Sports;
+	uint8_t soloRaceLaps = 2;
+	std::string soloArcadeSummary;
+	std::string soloArcadeNotice;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
 	struct PeerVoiceUiState {
@@ -162,6 +171,18 @@ bool ResetLocalRaceVehicle();
 bool StartCoopActivity(lcvr::net::CoopActivityKind kind);
 bool StopCoopActivity();
 bool CycleCoopActivity(int direction);
+bool IsSoloArcadeActive();
+bool StartSoloWaveSurvival(lcvr::net::ArenaMapId arena);
+bool StartSoloSideActivity(lcvr::net::CoopActivityKind kind);
+bool StartSoloStreetRace(lcvr::net::ArenaMapId arena,
+                         lcvr::net::RaceVehicleClass vehClass,
+                         uint8_t laps);
+bool StopSoloArcade();
+bool ResetSoloRaceVehicle();
+void CycleSoloWaveArena(int direction);
+void CycleSoloRaceArena(int direction);
+void CycleSoloRaceVehicleClass(int direction);
+void CycleSoloRaceLaps(int direction);
 lcvr::net::GameModeId SelectedMode();
 lcvr::net::ArenaMapId SelectedArena();
 lcvr::net::TrafficDensityMode SelectedTraffic();

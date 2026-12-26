@@ -467,7 +467,7 @@ int main() {
 	// 12. LovePad "Net" App (Phase 1B Multiplayer) tile, tabs, hit-testing, and 4-theme render
 	{
 		static_assert(HomeTileCount == 7, "Home screen must expose 7 tiles including NET");
-		static_assert(NetTabCount == 3, "Net app must have LOBBY, JOIN, and SCORE tabs");
+		static_assert(NetTabCount == 4, "Net app must have LOBBY, JOIN, SCORE, and ARCADE tabs");
 		HitContext ctx;
 		ctx.activeApp = AppNet;
 		ctx.visibleRowCount = 6;

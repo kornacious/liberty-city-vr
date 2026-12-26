@@ -756,6 +756,19 @@ enum class NetRowAction : uint8_t {
 	CycleJoinPassword,
 	SaveFavorite,
 	JoinFavorite,
+	SoloStopArcade,
+	SoloStartWave,
+	SoloCycleWaveArena,
+	SoloStartRampage,
+	SoloStartVigilante,
+	SoloStartParamedic,
+	SoloStartFirefighter,
+	SoloStartTaxi,
+	SoloStartRace,
+	SoloResetRaceCar,
+	SoloCycleRaceArena,
+	SoloCycleRaceVehicle,
+	SoloCycleRaceLaps,
 	ConfirmTransition,
 	CancelTransition
 };
@@ -822,7 +835,11 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleInviteOnly ||
 			action == NetRowAction::CycleLobbyPassword ||
 			action == NetRowAction::CycleJoinPassword ||
-			action == NetRowAction::CycleDirectIpOctet);
+			action == NetRowAction::CycleDirectIpOctet ||
+			action == NetRowAction::SoloCycleWaveArena ||
+			action == NetRowAction::SoloCycleRaceArena ||
+			action == NetRowAction::SoloCycleRaceVehicle ||
+			action == NetRowAction::SoloCycleRaceLaps);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
 	};
@@ -1069,7 +1086,7 @@ void RefreshNetRows() {
 				        val, true, NetRowAction::JoinLanServer, idx);
 			}
 		}
-	} else {
+	} else if(gNetTab == 2) {
 		// SCORE tab
 		if(!snap.matchSummary.empty()) {
 			pushRow("MATCH", snap.matchSummary, false);
@@ -1119,6 +1136,46 @@ void RefreshNetRows() {
 					pushRow(nameBuf, stats, true, NetRowAction::CyclePeerVoiceVolume, static_cast<int>(r.playerId));
 				}
 			}
+		}
+	} else {
+		// ARCADE tab — Offline Singleplayer Wave Survival, Side-Activities & Street Races
+		const bool soloReady = editableOffline && !snap.soloArcadeMissionBlocked;
+		const bool soloActive = editableOffline && (snap.soloArcadeMode != lcvr::net::SoloArcadeMode::None);
+		if(!editableOffline) {
+			gNetHeader = "SOLO ARCADE | DISCONNECT MP TO PLAY SOLO";
+		} else if(snap.soloArcadeMissionBlocked) {
+			gNetHeader = "SOLO ARCADE | FINISH STORY MISSION FIRST";
+		} else if(soloActive && !snap.soloArcadeSummary.empty()) {
+			gNetHeader = snap.soloArcadeSummary;
+		} else {
+			gNetHeader = "SOLO ARCADE | OFFLINE SINGLEPLAYER MODES";
+		}
+
+		if(soloActive) {
+			pushRow("STOP SOLO ARCADE", lcvr::net::SoloArcadeModeName(snap.soloArcadeMode), true, NetRowAction::SoloStopArcade);
+			if(snap.soloArcadeMode == lcvr::net::SoloArcadeMode::StreetRace) {
+				pushRow("RESET RACE CAR", lcvr::net::RaceVehicleShortName(snap.soloRaceVehicleClass), true, NetRowAction::SoloResetRaceCar);
+			}
+		}
+		pushRow("START WAVE SURVIVAL", "PLAY SOLO", soloReady, NetRowAction::SoloStartWave);
+		pushRow("WAVE ARENA", lcvr::net::SoloWaveArenaDisplayName(snap.soloWaveArena), editableOffline, NetRowAction::SoloCycleWaveArena);
+		pushRow("SOLO RAMPAGE", "20 KILLS / 2:00", soloReady, NetRowAction::SoloStartRampage);
+		pushRow("SOLO VIGILANTE", "POLICE TARGET", soloReady, NetRowAction::SoloStartVigilante);
+		pushRow("SOLO PARAMEDIC", "AMBULANCE RUN", soloReady, NetRowAction::SoloStartParamedic);
+		pushRow("SOLO FIREFIGHTER", "EXTINGUISH FIRE", soloReady, NetRowAction::SoloStartFirefighter);
+		pushRow("SOLO TAXI", "STREET FARES", soloReady, NetRowAction::SoloStartTaxi);
+		pushRow("START STREET RACE", "TIME TRIAL", soloReady, NetRowAction::SoloStartRace);
+		pushRow("RACE CIRCUIT", lcvr::net::ArenaDisplayName(snap.soloRaceArena), editableOffline, NetRowAction::SoloCycleRaceArena);
+		pushRow("RACE VEHICLE", lcvr::net::RaceVehicleClassName(snap.soloRaceVehicleClass), editableOffline, NetRowAction::SoloCycleRaceVehicle);
+		{
+			char lapBuf[24];
+			std::snprintf(lapBuf, sizeof(lapBuf), "%u %s",
+			              static_cast<unsigned>(snap.soloRaceLaps),
+			              snap.soloRaceLaps == 1u ? "LAP" : "LAPS");
+			pushRow("RACE LAPS", lapBuf, editableOffline, NetRowAction::SoloCycleRaceLaps);
+		}
+		if(!snap.soloArcadeNotice.empty()) {
+			pushRow("LAST EVENT", snap.soloArcadeNotice, false);
 		}
 	}
 	if(!gNetRows.empty()) {
@@ -1239,6 +1296,22 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::CycleJoinPassword:
 		if(!editableOffline) return false;
 		NetGameSession::CycleJoinPasswordPreset(direction);
+		break;
+	case NetRowAction::SoloCycleWaveArena:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSoloWaveArena(direction);
+		break;
+	case NetRowAction::SoloCycleRaceArena:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSoloRaceArena(direction);
+		break;
+	case NetRowAction::SoloCycleRaceVehicle:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSoloRaceVehicleClass(direction);
+		break;
+	case NetRowAction::SoloCycleRaceLaps:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSoloRaceLaps(direction);
 		break;
 	case NetRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;
@@ -1419,6 +1492,56 @@ void ActivateNetRow(int rowIndex) {
 	case NetRowAction::HostAutoBalance:
 		if(NetGameSession::HostAutoBalanceTeams())
 			std::snprintf(gNotice, sizeof(gNotice), "TEAMS AUTO-BALANCED");
+		break;
+	case NetRowAction::SoloStopArcade:
+		if(NetGameSession::StopSoloArcade())
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO ARCADE STOPPED");
+		break;
+	case NetRowAction::SoloStartWave:
+		if(NetGameSession::StartSoloWaveSurvival(snap.soloWaveArena))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO WAVE SURVIVAL STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloStartRampage:
+		if(NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Rampage))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO RAMPAGE STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloStartVigilante:
+		if(NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Vigilante))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO VIGILANTE STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloStartParamedic:
+		if(NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Paramedic))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO PARAMEDIC STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloStartFirefighter:
+		if(NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Firefighter))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO FIREFIGHTER STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloStartTaxi:
+		if(NetGameSession::StartSoloSideActivity(lcvr::net::CoopActivityKind::Taxi))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO TAXI STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloStartRace:
+		if(NetGameSession::StartSoloStreetRace(snap.soloRaceArena, snap.soloRaceVehicleClass, snap.soloRaceLaps))
+			std::snprintf(gNotice, sizeof(gNotice), "SOLO STREET RACE STARTED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "FINISH STORY MISSION FIRST");
+		break;
+	case NetRowAction::SoloResetRaceCar:
+		if(NetGameSession::ResetSoloRaceVehicle())
+			std::snprintf(gNotice, sizeof(gNotice), "RACE VEHICLE RESET");
 		break;
 	default:
 		break;

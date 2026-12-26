@@ -520,7 +520,7 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		const int tabCount = (app == AppGame) ? GameTabCount : (app == AppNet ? NetTabCount : LogsTabCount);
 		static const char *kGameTabs[GameTabCount] = { "NEW / LOAD", "SAVE", "DELETE" };
 		static const char *kLogsTabs[LogsTabCount] = { "STATS", "BRIEF", "PAGER" };
-		static const char *kNetTabs[NetTabCount]   = { "LOBBY", "JOIN", "SCORE" };
+		static const char *kNetTabs[NetTabCount]   = { "LOBBY", "JOIN", "SCORE", "ARCADE" };
 		for(int i = 0; i < tabCount; ++i) {
 			const Rect r = AppTabRect(i, tabCount);
 			const bool active = (state.appSubTab == i);
