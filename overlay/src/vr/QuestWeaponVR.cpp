@@ -2153,12 +2153,13 @@ BuildScopeCentreTarget(CVector *target)
 	*target = origin+forward*150.0f;
 	CColPoint point;
 	CEntity *hitEntity = nil;
-	CVehicle *paxVeh = nil;
-	bool paxRemoved = false;
-	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil &&
-	   paxVeh->m_entryInfoList.first != nil){
-		paxVeh->Remove();
-		paxRemoved = true;
+	CVehicle *ownVeh = FindPlayerVehicle();
+	if(ownVeh == nil)
+		NetGameSession::GetLocalPassengerVehicleAndSeat(&ownVeh, nullptr);
+	bool ownVehRemoved = false;
+	if(ownVeh != nil && ownVeh->m_entryInfoList.first != nil){
+		ownVeh->Remove();
+		ownVehRemoved = true;
 	}
 	CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
 	CWorld::pIgnoreEntity = FindPlayerPed();
@@ -2166,8 +2167,8 @@ BuildScopeCentreTarget(CVector *target)
 	   true, true, true, true, true, false, false))
 		*target = point.point;
 	CWorld::pIgnoreEntity = savedIgnoreEntity;
-	if(paxRemoved)
-		paxVeh->Add();
+	if(ownVehRemoved)
+		ownVeh->Add();
 	return true;
 }
 
@@ -2612,12 +2613,13 @@ GetTrackedScopeReticlePos(float *screenX, float *screenY, float *worldTarget)
 	CVector targetPoint = source + direction * CWeaponInfo::GetWeaponInfo((eWeaponType)gScopeWeaponType)->m_fRange;
 	CColPoint point;
 	CEntity *hitEntity = nil;
-	CVehicle *paxVeh = nil;
-	bool paxRemoved = false;
-	if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil &&
-	   paxVeh->m_entryInfoList.first != nil){
-		paxVeh->Remove();
-		paxRemoved = true;
+	CVehicle *ownVeh = FindPlayerVehicle();
+	if(ownVeh == nil)
+		NetGameSession::GetLocalPassengerVehicleAndSeat(&ownVeh, nullptr);
+	bool ownVehRemoved = false;
+	if(ownVeh != nil && ownVeh->m_entryInfoList.first != nil){
+		ownVeh->Remove();
+		ownVehRemoved = true;
 	}
 	CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
 	CWorld::pIgnoreEntity = FindPlayerPed();
@@ -2625,8 +2627,8 @@ GetTrackedScopeReticlePos(float *screenX, float *screenY, float *worldTarget)
 	   true, true, true, true, true, true, false))
 		targetPoint = point.point;
 	CWorld::pIgnoreEntity = savedIgnoreEntity;
-	if(paxRemoved)
-		paxVeh->Add();
+	if(ownVehRemoved)
+		ownVeh->Add();
 	if(worldTarget){
 		worldTarget[0] = targetPoint.x;
 		worldTarget[1] = targetPoint.y;
@@ -3196,12 +3198,13 @@ GetTrackedThrowableLaunch(int hand, int weaponType, CVector *source,
 			reach *= 1.0f/requestedDistance;
 			CColPoint point;
 			CEntity *hitEntity = nil;
-			CVehicle *paxVeh = nil;
-			bool paxRemoved = false;
-			if(NetGameSession::GetLocalPassengerVehicleAndSeat(&paxVeh, nullptr) && paxVeh != nil &&
-			   paxVeh->m_entryInfoList.first != nil){
-				paxVeh->Remove();
-				paxRemoved = true;
+			CVehicle *ownVeh = FindPlayerVehicle();
+			if(ownVeh == nil)
+				NetGameSession::GetLocalPassengerVehicleAndSeat(&ownVeh, nullptr);
+			bool ownVehRemoved = false;
+			if(ownVeh != nil && ownVeh->m_entryInfoList.first != nil){
+				ownVeh->Remove();
+				ownVehRemoved = true;
 			}
 			CEntity *savedIgnoreEntity = CWorld::pIgnoreEntity;
 			CWorld::pIgnoreEntity = FindPlayerPed();
@@ -3209,8 +3212,8 @@ GetTrackedThrowableLaunch(int hand, int weaponType, CVector *source,
 				point, hitEntity, true, true, true, true, true, false,
 				false);
 			CWorld::pIgnoreEntity = savedIgnoreEntity;
-			if(paxRemoved)
-				paxVeh->Add();
+			if(ownVehRemoved)
+				ownVeh->Add();
 			if(hit){
 				const float safeDistance = Max(0.0f,
 					(point.point-anchor).Magnitude()-0.08f);

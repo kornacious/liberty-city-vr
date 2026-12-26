@@ -2460,6 +2460,27 @@ void TestV39WanRelayOpsAndFavorites()
 		broker.Stop();
 	}
 
+	// 4. Singleplayer VR multi-door passenger seat policy (NPC ride-along, 2-door vs 4-door, mission car guard).
+	{
+		uint8_t seat = 7u;
+		// Left-front door NEVER intercepts -> native driver hijack/entry.
+		assert(!ResolveSinglePlayerPassengerSeat(true, false, false, false, false, false, true, 4, true, seat));
+		// Front-right door on 4-door civilian/NPC car -> seat 1 (shotgun ride-along).
+		assert(ResolveSinglePlayerPassengerSeat(true, false, true, false, false, false, true, 4, true, seat) && seat == 1u);
+		// Rear-left & rear-right doors on 4-door car -> seats 2 and 3.
+		assert(ResolveSinglePlayerPassengerSeat(true, false, false, true, false, false, true, 4, true, seat) && seat == 2u);
+		assert(ResolveSinglePlayerPassengerSeat(true, false, true, true, false, false, true, 4, true, seat) && seat == 3u);
+		// 2-door sports car (Banshee, maxSeats=2, supportsRear=false): rear-left does NOT intercept; front-right -> seat 1.
+		assert(!ResolveSinglePlayerPassengerSeat(true, false, false, true, false, false, true, 2, false, seat));
+		assert(ResolveSinglePlayerPassengerSeat(true, false, true, true, false, false, true, 2, false, seat) && seat == 1u);
+		// Story mission safety: unoccupied MISSION_VEHICLE front-right falls through to driver entry; rear door still allows passenger.
+		assert(!ResolveSinglePlayerPassengerSeat(true, false, true, false, true, true, false, 4, true, seat));
+		assert(ResolveSinglePlayerPassengerSeat(true, false, true, true, true, true, false, 4, true, seat) && seat == 3u);
+		// Wrecked or 1-seat vehicles never board as passenger.
+		assert(!ResolveSinglePlayerPassengerSeat(true, true, true, false, false, false, true, 4, true, seat));
+		assert(!ResolveSinglePlayerPassengerSeat(true, false, true, false, false, false, true, 1, false, seat));
+	}
+
 	std::printf("  [PASS] V3-9 Passwords, Kick/Ban, Idle Timeout, Rate-Limit, Hot-Reload, Favorites & Zero-Trust Broker Relay\n");
 }
 

@@ -47,6 +47,40 @@ inline constexpr bool ShouldAutoBoardFriendlyPassenger(bool isTeamMode,
 	return isTeamMode && driverIsOtherPlayer && localTeamId == driverTeamId;
 }
 
+// Singleplayer VR multi-door passenger boarding policy:
+// - Left-front door always lets native GTA III hijack/enter as driver.
+// - Front-right / rear-left / rear-right doors board as passenger (respecting 2-door vs 4-door seats),
+//   enabling NPC ride-alongs in taxis, civilian traffic, cop cars, and gang cars.
+// - Protects main.scm story missions: grabbing the front-right door of an unoccupied MISSION_VEHICLE
+//   while on a mission falls through to native driver entry so story scripts never soft-lock.
+inline constexpr bool ResolveSinglePlayerPassengerSeat(bool isCar,
+                                                       bool isWrecked,
+                                                       bool grabbedRightSide,
+                                                       bool grabbedRear,
+                                                       bool onMission,
+                                                       bool isMissionVehicle,
+                                                       bool hasNpcDriver,
+                                                       uint8_t maxSeats,
+                                                       bool supportsRearSeats,
+                                                       uint8_t &outSeat)
+{
+	outSeat = 7u;
+	if(!isCar || isWrecked || maxSeats <= 1u)
+		return false;
+	const bool wantRear = grabbedRear && supportsRearSeats;
+	if(!grabbedRightSide && !wantRear)
+		return false; // Left-front door -> normal driver entry
+	if(onMission && isMissionVehicle && !hasNpcDriver && !wantRear)
+		return false; // Protect empty mission car front-right slide-across in story missions
+	uint8_t seat = wantRear
+		? (grabbedRightSide ? 3u : 2u)
+		: 1u;
+	if(seat >= maxSeats)
+		seat = 1u;
+	outSeat = seat;
+	return true;
+}
+
 struct PassengerSeatPose {
 	Vec3 worldPos{};
 	Vec3 right{ 1.0f, 0.0f, 0.0f };

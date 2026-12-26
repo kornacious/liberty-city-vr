@@ -105,7 +105,7 @@ void SetMusicVolume(int volume)
 
 void CycleRadioStation(int direction)
 {
-    if(NetGameSession::IsLocalPlayerPassenger()) return;
+    if(NetGameSession::IsActive() && NetGameSession::IsLocalPlayerPassenger()) return;
     int station = DMAudio.GetRadioInCar();
     if(station < 0 || station > 11) station = 11;
     do { station = (station+(direction < 0 ? -1 : 1)+12)%12; }

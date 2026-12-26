@@ -2592,7 +2592,6 @@ UpdateOnFootDoorGrab(const float *grips, uint32 blockedHands)
 	}
 	if(door.triggered && door.hand >= 0){
 		const bool interceptedForPassenger =
-			NetGameSession::IsActive() &&
 			NetGameSession::OnExteriorDoorGrabTriggered(nearest, pickRight, pickRear);
 		if(!interceptedForPassenger)
 			gPhysicalDoorPulseFrames = 2;

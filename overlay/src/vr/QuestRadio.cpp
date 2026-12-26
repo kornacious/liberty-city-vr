@@ -178,12 +178,12 @@ bool BuildPlane(Plane &p) {
     p.width=.40f*values[6]/100.f; return true;
 }
 void Station(int direction) {
-    if(NetGameSession::IsLocalPlayerPassenger()) return;
+    if(NetGameSession::IsActive() && NetGameSession::IsLocalPlayerPassenger()) return;
     CVehicle *v=Vehicle(); if(!v || MusicManager.UsesPoliceRadio(v)) return;
     QuestGameSettings::CycleRadioStation(direction);
 }
 void Activate(int button) {
-    if(NetGameSession::IsLocalPlayerPassenger() && button != 2 && button != 3) return;
+    if(NetGameSession::IsActive() && NetGameSession::IsLocalPlayerPassenger() && button != 2 && button != 3) return;
     bool custom=MusicManager.GetNextTrack()==USERTRACK;
     if(button<2) Station(button==0?-1:1);
     else if(button<4) {

@@ -123,6 +123,7 @@ namespace NetGameSession {
 
 CVector ComputeSafeDoorExitWorldPos(CVehicle *veh, uint8_t seatIndex, CPlayerPed *localPed);
 void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat);
+void StepLocalPassengerLifecycle(CPlayerPed *localPed, uint32_t nowMs);
 
 namespace {
 
@@ -505,6 +506,10 @@ bool gWasLocalPassenger = false;
 bool gPassengerCollisionSuspended = false;
 uint16_t gLocalPassengerVehId = kInvalidEntityId;
 uint8_t gLocalPassengerSeat = 7;
+int32 gSpPassengerVehRef = -1;      // Generation-checked vehicle ref for Singleplayer VR passenger mode
+uint8_t gSpPassengerSeat = 7;       // 1..3 when riding as SP passenger, 7 = none
+int32 gSpPassengerDoorVehRef = -1;  // Vehicle ref for post-exit door-close animation in SP
+constexpr uint16_t kSpPassengerSentinelVehId = 0xFFFEu;
 int32 gLocalPassengerAnimId = -1;
 uint32 gLocalPassengerLastComfortFrame = 0xFFFFFFFFu;
 uint32_t gPaxTransStartMs = 0;
@@ -1561,6 +1566,9 @@ void DestroyAllWorldEntities()
 	gWasLocalPassenger = false;
 	gLocalPassengerVehId = kInvalidEntityId;
 	gLocalPassengerSeat = 7;
+	gSpPassengerVehRef = -1;
+	gSpPassengerSeat = 7;
+	gSpPassengerDoorVehRef = -1;
 	gPaxTransStartMs = 0;
 	gPaxEnterPullOutSec = 0.0f;
 	gPaxEnterDidDragNpc = false;
@@ -6521,8 +6529,10 @@ void StartLocalPassengerDragOut(CVehicle *veh, uint16_t paxVehId, uint8_t seat,
 	}
 	localPed->Say(SOUND_PED_CAR_JACKED);
 	if(isPoliceArrest){
-		EnsureMultiplayerRestartPoints();
-		ArmAllWantedPeerHolds(0u, nowMs);
+		if(IsActive()){
+			EnsureMultiplayerRestartPoints();
+			ArmAllWantedPeerHolds(0u, nowMs);
+		}
 		localPed->m_bCanBeDamaged = false;
 	}
 	gPassengerPhase = PassengerTransitionPhase::DraggedOut;
@@ -6540,9 +6550,10 @@ void StartLocalPassengerDragOut(CVehicle *veh, uint16_t paxVehId, uint8_t seat,
 
 bool OnDistributedTryArrestLocalPassenger(CVehicle *veh, CCopPed *cop)
 {
-	if(veh == nil || cop == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+	if(veh == nil || cop == nil)
 		return false;
-	if(!IsLocalPlayerPassenger() || gLocalPassengerVehId == kInvalidEntityId)
+	const uint16_t activeVehId = (IsActive() && gClient) ? gClient->LocalVehicleId() : kSpPassengerSentinelVehId;
+	if(!IsLocalPlayerPassenger() || activeVehId == kInvalidEntityId)
 		return false;
 	if(gPassengerPhase == PassengerTransitionPhase::DraggedOut)
 		return true;
@@ -6558,14 +6569,14 @@ bool OnDistributedTryArrestLocalPassenger(CVehicle *veh, CCopPed *cop)
 		return true; // Moving too fast for a cop to open the passenger door cleanly.
 
 	gLastPassengerArrestMs = nowMs;
-	StartLocalPassengerDragOut(veh, gLocalPassengerVehId, gLocalPassengerSeat, cop, true, nowMs);
+	uint8_t curSeat = 1u;
+	GetLocalPassengerVehicleAndSeat(nullptr, &curSeat);
+	StartLocalPassengerDragOut(veh, activeVehId, curSeat, cop, true, nowMs);
 	return true;
 }
 
 void StepLocalPassengerThreatAndArrest(uint32_t nowMs)
 {
-	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
-		return;
 	if(!IsLocalPlayerPassenger() || gPassengerPhase != PassengerTransitionPhase::Seated)
 		return;
 	CPlayerPed *localPed = FindPlayerPed();
@@ -6576,7 +6587,7 @@ void StepLocalPassengerThreatAndArrest(uint32_t nowMs)
 	uint8_t pSeat = 7;
 	if(!GetLocalPassengerVehicleAndSeat(&paxVeh, &pSeat) || paxVeh == nil)
 		return;
-	const uint16_t paxVehId = gClient->LocalVehicleId();
+	const uint16_t paxVehId = (IsActive() && gClient) ? gClient->LocalVehicleId() : kSpPassengerSentinelVehId;
 	if(paxVehId == kInvalidEntityId)
 		return;
 
@@ -8661,75 +8672,9 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 	if(sendAmbientTick && (!ownedCruisePeds.empty() || !ownedCruiseCars.empty()))
 		gClient->SendAmbientBatch(ownedCruisePeds, ownedCruiseCars);
 
-	// 3. Keep local VR passenger smoothly animated through entry/seated/exit transitions,
-	//    handle cops arresting / hostile peds pulling the passenger out, kill & detach cleanly
-	//    if the ridden car explodes (matching CAutomobile::BlowUpCar -> SetDead -> Hospital respawn),
-	//    detach immediately on death/bust, and swing doors shut.
-	const bool isPassengerNow = (localPed != nil && IsLocalPlayerPassenger());
-	CVehicle *curPaxVeh = nil;
-	uint8_t curPaxSeat = 7;
-	if(isPassengerNow)
-		GetLocalPassengerVehicleAndSeat(&curPaxVeh, &curPaxSeat);
-	const bool paxVehExploded =
-		isPassengerNow && curPaxVeh != nil &&
-		(curPaxVeh->GetStatus() == STATUS_WRECKED || curPaxVeh->bRenderScorched || curPaxVeh->m_fHealth <= 0.0f);
-	if(isPassengerNow && (IsLocalPlayerDeadOrBusted(localPed) || paxVehExploded)){
-		const uint16_t paxVehId = gClient ? gClient->LocalVehicleId() : kInvalidEntityId;
-		if(gClient && paxVehId != kInvalidEntityId)
-			gClient->RequestLeaveVehicleSeat(paxVehId);
-		RestoreLocalPassengerPhysicsState();
-		gPassengerComfort.Reset();
-		gPassengerPhase = PassengerTransitionPhase::None;
-		gWasLocalPassenger = false;
-		gLocalPassengerVehId = kInvalidEntityId;
-		gLocalPassengerSeat = 7;
-		gPaxExitVehId = kInvalidEntityId;
-		if(curPaxVeh != nil && curPaxSeat >= 1 && curPaxSeat <= 3){
-			gLocalPassengerDoorVehId = paxVehId;
-			gLocalPassengerDoorSeat = curPaxSeat;
-			gLocalPassengerDoorOpenUntilMs = nowMs + 380u;
-			OpenVehicleDoorForSeat(curPaxVeh, curPaxSeat, 1.0f);
-		}
-		// Match CAutomobile::BlowUpCar(): when the ridden car explodes, transition a non-invulnerable
-		// passenger directly to PED_DEAD so CGameLogic::Update() runs the full WBSTATE_WASTED
-		// hospital respawn flow identically to a driver (never stuck in PED_DIE or alive at wreck).
-		if(paxVehExploded && localPed->m_nPedState != PED_DEAD &&
-		   CWorld::Players[CWorld::PlayerInFocus].m_WBState == WBSTATE_PLAYING){
-			const bool invuln = gClient && gClient->ServerManifest().allowCheats && IsLocalPlayerInvulnerable(localPed);
-			if(!invuln){
-				localPed->m_fHealth = 0.0f;
-				localPed->SetDead();
-			}
-		}
-	}else if(isPassengerNow){
-		SyncLocalPassengerSeatPose(false);
-		StepLocalPassengerThreatAndArrest(nowMs);
-	}else if(gWasLocalPassenger || gPassengerPhase != PassengerTransitionPhase::None){
-		ReleaseDraggedOutPuller(gPaxDragPullerRef);
-		RestoreLocalPassengerPhysicsState();
-		gPassengerComfort.Reset();
-		gPassengerPhase = PassengerTransitionPhase::None;
-		gWasLocalPassenger = false;
-		gLocalPassengerVehId = kInvalidEntityId;
-		gLocalPassengerSeat = 7;
-		gPaxExitVehId = kInvalidEntityId;
-		gPaxDragIsArrest = false;
-		gPaxDragPullerRef = -1;
-		gPaxDragPullerAnimId = -1;
-		gPaxDragOpenDoorSec = 0.0f;
-	}
-	StepLocalPassengerPostDragPullerHold(nowMs);
-	if(!isPassengerNow && gLocalPassengerDoorOpenUntilMs != 0u){
-		CVehicle *veh = FindSyncedVehicleByNetId(gLocalPassengerDoorVehId);
-		if(veh != nil && nowMs < gLocalPassengerDoorOpenUntilMs){
-			const float rem = static_cast<float>(gLocalPassengerDoorOpenUntilMs - nowMs) / 380.0f;
-			OpenVehicleDoorForSeat(veh, gLocalPassengerDoorSeat, std::clamp(rem, 0.0f, 1.0f));
-		}else{
-			if(veh != nil)
-				OpenVehicleDoorForSeat(veh, gLocalPassengerDoorSeat, 0.0f);
-			gLocalPassengerDoorOpenUntilMs = 0u;
-		}
-	}
+	// 3. Shared local VR passenger lifecycle (entry/seated/exit, NPC ride-along, police/ped drag-out,
+	//    car explosion death/hospital respawn, and smooth door closing — shared by MP & Singleplayer!).
+	StepLocalPassengerLifecycle(localPed, nowMs);
 
 	// 4. Handle PvP comfort carjack ejection (zero forced VR horizon roll/pitch).
 	SeatTransitionEvent ejectEv{};
@@ -10747,12 +10692,19 @@ SessionRole Role()
 	return gRole;
 }
 
+void StepLocalPassengerLifecycle(CPlayerPed *localPed, uint32_t nowMs);
+
 bool IsLocalPlayerPassenger()
 {
-	return IsActive() && gClient &&
-	       gClient->LocalVehicleId() != kInvalidEntityId &&
-	       gClient->LocalVehicleSeat() >= 1 &&
-	       gClient->LocalVehicleSeat() <= 3;
+	if(IsActive()){
+		return gClient &&
+		       gClient->LocalVehicleId() != kInvalidEntityId &&
+		       gClient->LocalVehicleSeat() >= 1 &&
+		       gClient->LocalVehicleSeat() <= 3;
+	}
+	return gSpPassengerVehRef >= 0 &&
+	       gSpPassengerSeat >= 1 && gSpPassengerSeat <= 3 &&
+	       ResolveVehiclePoolRef(gSpPassengerVehRef) != nil;
 }
 
 bool IsLocalPassengerTransitioning()
@@ -10767,14 +10719,94 @@ bool GetLocalPassengerVehicleAndSeat(CVehicle **outVeh, uint8_t *outSeat)
 {
 	if(!IsLocalPlayerPassenger())
 		return false;
-	CVehicle *veh = FindSyncedVehicleByNetId(gClient->LocalVehicleId());
+	CVehicle *veh = IsActive()
+		? FindSyncedVehicleByNetId(gClient->LocalVehicleId())
+		: ResolveVehiclePoolRef(gSpPassengerVehRef);
 	if(veh == nil)
 		return false;
 	if(outVeh != nullptr)
 		*outVeh = veh;
 	if(outSeat != nullptr)
-		*outSeat = gClient->LocalVehicleSeat();
+		*outSeat = IsActive() ? gClient->LocalVehicleSeat() : gSpPassengerSeat;
 	return true;
+}
+
+void StepLocalPassengerLifecycle(CPlayerPed *localPed, uint32_t nowMs)
+{
+	const bool isPassengerNow = (localPed != nil && IsLocalPlayerPassenger());
+	CVehicle *curPaxVeh = nil;
+	uint8_t curPaxSeat = 7;
+	if(isPassengerNow)
+		GetLocalPassengerVehicleAndSeat(&curPaxVeh, &curPaxSeat);
+	const bool spBlocked = !IsActive() &&
+		(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+		 FrontEndMenuManager.m_bGameNotLoaded || CGame::playingIntro);
+	const bool paxVehExploded =
+		isPassengerNow && curPaxVeh != nil &&
+		(curPaxVeh->GetStatus() == STATUS_WRECKED || curPaxVeh->bRenderScorched || curPaxVeh->m_fHealth <= 0.0f);
+	if(isPassengerNow && (IsLocalPlayerDeadOrBusted(localPed) || paxVehExploded || spBlocked)){
+		const uint16_t paxVehId = (IsActive() && gClient) ? gClient->LocalVehicleId() : kSpPassengerSentinelVehId;
+		if(IsActive() && gClient && paxVehId != kInvalidEntityId)
+			gClient->RequestLeaveVehicleSeat(paxVehId);
+		RestoreLocalPassengerPhysicsState();
+		gPassengerComfort.Reset();
+		gPassengerPhase = PassengerTransitionPhase::None;
+		gWasLocalPassenger = false;
+		gLocalPassengerVehId = kInvalidEntityId;
+		gLocalPassengerSeat = 7;
+		gSpPassengerVehRef = -1;
+		gSpPassengerSeat = 7;
+		gPaxExitVehId = kInvalidEntityId;
+		if(curPaxVeh != nil && curPaxSeat >= 1 && curPaxSeat <= 3){
+			gLocalPassengerDoorVehId = paxVehId;
+			gSpPassengerDoorVehRef = CPools::GetVehicleRef(curPaxVeh);
+			gLocalPassengerDoorSeat = curPaxSeat;
+			gLocalPassengerDoorOpenUntilMs = nowMs + 380u;
+			OpenVehicleDoorForSeat(curPaxVeh, curPaxSeat, 1.0f);
+		}
+		if(paxVehExploded && localPed->m_nPedState != PED_DEAD &&
+		   CWorld::Players[CWorld::PlayerInFocus].m_WBState == WBSTATE_PLAYING){
+			const bool invuln = (!IsActive() || (gClient && gClient->ServerManifest().allowCheats)) &&
+				IsLocalPlayerInvulnerable(localPed);
+			if(!invuln){
+				localPed->m_fHealth = 0.0f;
+				localPed->SetDead();
+			}
+		}
+	}else if(isPassengerNow){
+		SyncLocalPassengerSeatPose(false);
+		StepLocalPassengerThreatAndArrest(nowMs);
+	}else if(gWasLocalPassenger || gPassengerPhase != PassengerTransitionPhase::None || gSpPassengerVehRef >= 0){
+		ReleaseDraggedOutPuller(gPaxDragPullerRef);
+		RestoreLocalPassengerPhysicsState();
+		gPassengerComfort.Reset();
+		gPassengerPhase = PassengerTransitionPhase::None;
+		gWasLocalPassenger = false;
+		gLocalPassengerVehId = kInvalidEntityId;
+		gLocalPassengerSeat = 7;
+		gSpPassengerVehRef = -1;
+		gSpPassengerSeat = 7;
+		gPaxExitVehId = kInvalidEntityId;
+		gPaxDragIsArrest = false;
+		gPaxDragPullerRef = -1;
+		gPaxDragPullerAnimId = -1;
+		gPaxDragOpenDoorSec = 0.0f;
+	}
+	StepLocalPassengerPostDragPullerHold(nowMs);
+	if(!isPassengerNow && gLocalPassengerDoorOpenUntilMs != 0u){
+		CVehicle *veh = (!IsActive() || gLocalPassengerDoorVehId == kSpPassengerSentinelVehId)
+			? ResolveVehiclePoolRef(gSpPassengerDoorVehRef)
+			: FindSyncedVehicleByNetId(gLocalPassengerDoorVehId);
+		if(veh != nil && nowMs < gLocalPassengerDoorOpenUntilMs){
+			const float rem = static_cast<float>(gLocalPassengerDoorOpenUntilMs - nowMs) / 380.0f;
+			OpenVehicleDoorForSeat(veh, gLocalPassengerDoorSeat, std::clamp(rem, 0.0f, 1.0f));
+		}else{
+			if(veh != nil)
+				OpenVehicleDoorForSeat(veh, gLocalPassengerDoorSeat, 0.0f);
+			gLocalPassengerDoorOpenUntilMs = 0u;
+			gSpPassengerDoorVehRef = -1;
+		}
+	}
 }
 
 static void PlayLocalPassengerAnim(CPlayerPed *localPed, AnimationId targetAnim, float animDt, bool oneShot)
@@ -10906,7 +10938,7 @@ void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat)
 		exitPos = ComputeSafeDoorExitWorldPos(veh, seat, localPed);
 		haveExitPos = true;
 	}
-	if(gClient)
+	if(IsActive() && gClient && vehId != kInvalidEntityId && vehId != kSpPassengerSentinelVehId)
 		gClient->RequestLeaveVehicleSeat(vehId);
 	RestoreLocalPassengerPhysicsState();
 	gPassengerComfort.Reset();
@@ -10914,6 +10946,8 @@ void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat)
 	gWasLocalPassenger = false;
 	gLocalPassengerVehId = kInvalidEntityId;
 	gLocalPassengerSeat = 7;
+	gSpPassengerVehRef = -1;
+	gSpPassengerSeat = 7;
 	gPaxEnterPullOutSec = 0.0f;
 	gPaxEnterDidDragNpc = false;
 	gPaxExitVehId = kInvalidEntityId;
@@ -10923,6 +10957,7 @@ void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat)
 	gPaxDragOpenDoorSec = 0.0f;
 	if(veh != nil){
 		gLocalPassengerDoorVehId = vehId;
+		gSpPassengerDoorVehRef = CPools::GetVehicleRef(veh);
 		gLocalPassengerDoorSeat = seat;
 		gLocalPassengerDoorOpenUntilMs = nowMs + 380u;
 		OpenVehicleDoorForSeat(veh, seat, 1.0f);
@@ -10951,7 +10986,7 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 	if(localPed == nil || IsLocalPlayerDeadOrBusted(localPed) || !GetLocalPassengerVehicleAndSeat(&veh, &pSeat) || veh == nil)
 		return;
 
-	const uint16_t pVehId = gClient->LocalVehicleId();
+	const uint16_t pVehId = (IsActive() && gClient) ? gClient->LocalVehicleId() : kSpPassengerSentinelVehId;
 	const uint32_t nowMs = SessionClockMs();
 
 	// Seat & door geometry matching PositionPedInVehicleSeat() identically.
@@ -11952,7 +11987,46 @@ bool SendTacticalPingAtAimOrPos()
 
 bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool grabbedRear)
 {
-	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected || vehicle == nil)
+	if(vehicle == nil)
+		return false;
+
+	// Singleplayer VR / Flatscreen Multi-Door Passenger Riding & NPC Ride-Along:
+	if(!IsActive()){
+		if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+		   FrontEndMenuManager.m_bGameNotLoaded || CGame::playingIntro)
+			return false;
+		const int32 vehRef = CPools::GetVehicleRef(vehicle);
+		if(vehRef < 0)
+			return false;
+		if(IsLocalPlayerPassenger() && vehRef == gSpPassengerVehRef){
+			RequestLeavePassengerSeat();
+			return true;
+		}
+		const uint8_t maxSeats = MaxTotalSeatsForVehicle(vehicle);
+		const bool allowRear = VehicleSupportsRearPassengerSeats(vehicle);
+		const bool hasNpcDriver = (vehicle->pDriver != nil && !vehicle->pDriver->IsPlayer());
+		uint8_t spSeat = 7u;
+		if(!ResolveSinglePlayerPassengerSeat(
+				vehicle->IsCar(),
+				vehicle->GetStatus() == STATUS_WRECKED || vehicle->bRenderScorched || vehicle->m_fHealth <= 0.0f,
+				grabbedRightSide, grabbedRear,
+				CTheScripts::IsPlayerOnAMission(),
+				vehicle->VehicleCreatedBy == MISSION_VEHICLE,
+				hasNpcDriver, maxSeats, allowRear, spSeat)){
+			return false;
+		}
+		if(CPlayerPed *lp = FindPlayerPed(); lp != nil && lp->EnteringCar()){
+			lp->QuitEnteringCar();
+			lp->ClearObjective();
+		}
+		gSpPassengerVehRef = vehRef;
+		gSpPassengerSeat = spSeat;
+		gSpPassengerDoorVehRef = vehRef;
+		OpenVehicleDoorForSeat(vehicle, spSeat, 1.0f);
+		return true;
+	}
+
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 
 	const int32 vehRef = CPools::GetVehicleRef(vehicle);
@@ -12054,13 +12128,14 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool 
 
 void RequestLeavePassengerSeat()
 {
-	if(!IsLocalPlayerPassenger() || !gClient)
+	if(!IsLocalPlayerPassenger())
 		return;
 	if(gPassengerPhase == PassengerTransitionPhase::Exiting)
 		return;
-	const uint16_t vehId = gClient->LocalVehicleId();
-	const uint8_t seat = gClient->LocalVehicleSeat();
-	CVehicle *veh = FindSyncedVehicleByNetId(vehId);
+	CVehicle *veh = nil;
+	uint8_t seat = 7u;
+	GetLocalPassengerVehicleAndSeat(&veh, &seat);
+	const uint16_t vehId = (IsActive() && gClient) ? gClient->LocalVehicleId() : kSpPassengerSentinelVehId;
 	if(veh == nil){
 		FinalizePassengerExitNow(nil, vehId, seat);
 		return;
@@ -12693,8 +12768,14 @@ void Tick()
 		}
 	}
 
-	if(gRole == SessionRole::Offline)
+	if(gRole == SessionRole::Offline){
+		if(gSpPassengerVehRef >= 0 || gWasLocalPassenger ||
+		   gPassengerPhase != PassengerTransitionPhase::None ||
+		   gLocalPassengerDoorOpenUntilMs != 0u || gPaxDragPostHoldPullerRef >= 0){
+			StepLocalPassengerLifecycle(FindPlayerPed(), nowMs);
+		}
 		return;
+	}
 
 	if(gHostCoordinator){
 		gHostCoordinator->Step(nowMs);
