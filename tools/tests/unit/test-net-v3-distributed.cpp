@@ -1,6 +1,8 @@
 #include "NetCoordinator.h"
 #include "NetDistributedWorld.h"
 #include "NetMatchRules.h"
+#include "NetRoomBroker.h"
+#include "NetServerFavorites.h"
 #include "NetSpawnResolver.h"
 #include "NetStudioConfig.h"
 #include "NetVoiceSpatializer.h"
@@ -2300,6 +2302,167 @@ void TestV310OpenWorldActivitiesAndInfra()
 	std::printf("  [PASS] V3-10 Shared pickups/drops, 8-Ball bombs, garage doors, trains/lift bridge, and Co-op Side-Activities\n");
 }
 
+void TestV39WanRelayOpsAndFavorites()
+{
+	// 1. Persistent server favorites & NetStudioSavedConfig V3-9 fields round-trip.
+	{
+		std::vector<SavedFavoriteServer> favs;
+		UpsertFavoriteServer(favs, { "Home PCVR", "192.168.1.50", 23314, "198.51.100.10", 23316, "LC-8BAL", "8BALL" });
+		UpsertFavoriteServer(favs, { "Home PCVR Updated", "192.168.1.50", 23314, "198.51.100.10", 23316, "LC-8BAL", "2001" });
+		assert(favs.size() == 1u);
+		const std::string wire = SerializeFavoriteServers(favs);
+		const auto parsed = ParseFavoriteServers(wire);
+		assert(parsed.size() == 1u);
+		assert(parsed[0].name == "Home PCVR Updated" && parsed[0].hostIp == "192.168.1.50" &&
+		       parsed[0].port == 23314 && parsed[0].brokerIp == "198.51.100.10" &&
+		       parsed[0].roomCode == "LC-8BAL" && parsed[0].password == "2001");
+
+		NetStudioSavedConfig cfg{};
+		cfg.lobbyPassword = "8BALL";
+		cfg.inviteOnly = true;
+		cfg.idleTimeoutSec = 600u;
+		cfg.maxPacketsPerSec = 180u;
+		cfg.adminLogFile = "ops.jsonl";
+		NetStudioSavedConfig dec{};
+		assert(ParseNetStudioConfig(SerializeNetStudioConfig(cfg), dec));
+		assert(dec.lobbyPassword == "8BALL" && dec.inviteOnly && dec.idleTimeoutSec == 600u &&
+		       dec.maxPacketsPerSec == 180u && dec.adminLogFile == "ops.jsonl");
+	}
+
+	// 2. Lobby password auth, admin kick/ban/unban, hot-reload, idle timeout, and rate limiting.
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 4, 0, 0, 0x3901u });
+		CoordinatorConfig cfg{};
+		cfg.port = 24910;
+		cfg.manifest.mode = GameModeId::FreeRoamCoop;
+		cfg.manifest.arena = ArenaMapId::LibertyCity;
+		cfg.manifest.maxPlayers = 4;
+		cfg.lobbyPassword = "8BALL";
+		cfg.inviteOnly = true;
+		cfg.idleTimeoutSec = 4u;
+		cfg.maxPacketsPerSec = 25u;
+		cfg.deterministicCryptoSeed = 0x390101ull;
+
+		NetCoordinator coord(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(coord.Start());
+		assert(coord.IsInviteOnly() && coord.HasLobbyPassword());
+
+		uint32_t t = 1000u;
+		auto pumpAll = [&](int ticks, std::vector<NetClientSession *> clients) {
+			for(int k = 0; k < ticks; ++k){
+				t += 50u;
+				coord.Step(t);
+				for(auto *c : clients)
+					if(c) c->Step(t);
+			}
+		};
+
+		// 2a. Wrong password rejected with RejectReason::InvalidPassword.
+		auto badCli = std::make_unique<NetClientSession>(cfg.manifest, "Intruder", std::make_unique<LoopbackSimTransport>(hub), 0x390102ull);
+		badCli->SetLobbyPassword("WRONG");
+		assert(badCli->Connect("127.0.0.1", cfg.port));
+		pumpAll(20, { badCli.get() });
+		assert(badCli->GetState() == NetClientSession::State::Rejected);
+		assert(badCli->LastRejectReason() == RejectReason::InvalidPassword);
+
+		// 2b. Correct password connects cleanly -> Admin KickPlayer works with RejectReason::Kicked.
+		auto okCli = std::make_unique<NetClientSession>(cfg.manifest, "Friend", std::make_unique<LoopbackSimTransport>(hub), 0x390103ull);
+		okCli->SetLobbyPassword("8BALL");
+		assert(okCli->Connect("127.0.0.1", cfg.port));
+		pumpAll(20, { okCli.get() });
+		assert(okCli->GetState() == NetClientSession::State::Connected);
+		assert(coord.GetConnectedPeerInfos(t).size() == 1u);
+		assert(coord.KickPlayer(okCli->LocalPlayerId(), "test kick"));
+		pumpAll(10, { okCli.get() });
+		assert(okCli->GetState() == NetClientSession::State::Disconnected);
+		assert(okCli->LastRejectReason() == RejectReason::Kicked);
+
+		// 2c. IP ban/unban list & HotReloadSettings.
+		coord.BanIp("203.0.113.5");
+		assert(coord.IsIpBanned("203.0.113.5"));
+		assert(coord.UnbanIp("203.0.113.5") && !coord.IsIpBanned("203.0.113.5"));
+		coord.HotReloadSettings("Reloaded", "2001", false, 3u, 20u, true, true, 5u, 30u, 600u, t);
+		assert(!coord.IsInviteOnly() && coord.HasLobbyPassword());
+
+		// 2d. Idle timeout disconnects inactive player after 3 seconds.
+		auto idleCli = std::make_unique<NetClientSession>(cfg.manifest, "IdleGuy", std::make_unique<LoopbackSimTransport>(hub), 0x390104ull);
+		idleCli->SetLobbyPassword("2001");
+		assert(idleCli->Connect("127.0.0.1", cfg.port));
+		pumpAll(20, { idleCli.get() });
+		assert(idleCli->GetState() == NetClientSession::State::Connected);
+		pumpAll(90, { idleCli.get() }); // +4.5 s with no movement/actions -> idle kick!
+		assert(idleCli->GetState() == NetClientSession::State::Disconnected);
+		assert(idleCli->LastRejectReason() == RejectReason::IdleTimeout);
+
+		// 2e. Packet rate-limiter disconnects packet flooder (> 2x maxPacketsPerSec = 40 pkts in 1 s).
+		auto floodCli = std::make_unique<NetClientSession>(cfg.manifest, "Flooder", std::make_unique<LoopbackSimTransport>(hub), 0x390105ull);
+		floodCli->SetLobbyPassword("2001");
+		assert(floodCli->Connect("127.0.0.1", cfg.port));
+		pumpAll(20, { floodCli.get() });
+		assert(floodCli->GetState() == NetClientSession::State::Connected);
+		NetVrRigSnapshot spam{};
+		spam.rootPos = { 900.0f, -430.0f, 15.0f };
+		spam.postureFlags = VR_POSTURE_ALIVE;
+		for(int s = 0; s < 50; ++s){
+			spam.tickSeq = static_cast<uint16_t>(s + 1);
+			floodCli->SendVrRigSnapshot(spam);
+		}
+		pumpAll(6, { floodCli.get() });
+		assert(floodCli->GetState() == NetClientSession::State::Disconnected);
+		assert(floodCli->LastRejectReason() == RejectReason::RateLimited);
+		assert(!coord.OpsLog().Entries().empty());
+		coord.Stop();
+	}
+
+	// 3. End-to-end Zero-Trust Encrypted Broker Relay Transport over live localhost UDP NetRoomBroker!
+	{
+		NetRoomBroker broker;
+		assert(broker.Start(0));
+		const uint16_t bPort = broker.BoundPort();
+		const std::string roomCode = "LC-RLY9";
+		std::array<uint8_t, 16> hostTok{};
+		hostTok.fill(0x5Au);
+
+		CoordinatorConfig cfg{};
+		cfg.port = 0;
+		cfg.manifest.mode = GameModeId::FreeRoamCoop;
+		cfg.manifest.arena = ArenaMapId::LibertyCity;
+		cfg.manifest.maxPlayers = 4;
+		cfg.lobbyPassword = "RELAY";
+		cfg.deterministicCryptoSeed = 0x399901ull;
+
+		LanDiscoveryBeacon hostBeacon{};
+		hostBeacon.roomCode = roomCode;
+		hostBeacon.serverName = "RelayTest";
+		hostBeacon.maxPlayers = 4;
+
+		auto srvTr = CreateBrokerRelayTransport("127.0.0.1", bPort, roomCode, 0u, &hostBeacon, &hostTok);
+		NetCoordinator coord(cfg, std::move(srvTr));
+		assert(coord.Start());
+
+		auto cliTr = CreateBrokerRelayTransport("127.0.0.1", bPort, roomCode, 0x1122334455667788ull);
+		NetClientSession cli(cfg.manifest, "RelayClient", std::move(cliTr), 0x399902ull);
+		cli.SetLobbyPassword("RELAY");
+		assert(cli.Connect("127.0.0.1", bPort));
+
+		uint32_t t = 5000u;
+		for(int k = 0; k < 40; ++k){
+			t += 20u;
+			broker.Poll(t);
+			coord.Step(t);
+			broker.Poll(t);
+			cli.Step(t);
+			broker.Poll(t);
+		}
+		assert(cli.GetState() == NetClientSession::State::Connected);
+		assert(coord.ConnectedPlayerCount() == 1u);
+		coord.Stop();
+		broker.Stop();
+	}
+
+	std::printf("  [PASS] V3-9 Passwords, Kick/Ban, Idle Timeout, Rate-Limit, Hot-Reload, Favorites & Zero-Trust Broker Relay\n");
+}
+
 } // namespace
 
 int main()
@@ -2322,6 +2485,7 @@ int main()
 	TestV37iP2ConfigParityAndRaceClasses();
 	TestV38SpatialVoiceCoopRadioAndCarRadioSync();
 	TestV310OpenWorldActivitiesAndInfra();
+	TestV39WanRelayOpsAndFavorites();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }

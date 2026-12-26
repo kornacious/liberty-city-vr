@@ -751,6 +751,11 @@ enum class NetRowAction : uint8_t {
 	JoinRoomCode,
 	JoinLanServer,
 	CycleCoopActivity,
+	CycleInviteOnly,
+	CycleLobbyPassword,
+	CycleJoinPassword,
+	SaveFavorite,
+	JoinFavorite,
 	ConfirmTransition,
 	CancelTransition
 };
@@ -814,6 +819,9 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleNameplates ||
 			action == NetRowAction::CyclePeerVoiceVolume ||
 			action == NetRowAction::CycleCoopActivity ||
+			action == NetRowAction::CycleInviteOnly ||
+			action == NetRowAction::CycleLobbyPassword ||
+			action == NetRowAction::CycleJoinPassword ||
 			action == NetRowAction::CycleDirectIpOctet);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
@@ -933,6 +941,8 @@ void RefreshNetRows() {
 		}
 		pushRow("ALL 3 ISLANDS", snap.selectedUnlockAllIslands ? "UNLOCKED" : "STORY LOCKED", editableOffline, NetRowAction::CycleUnlockIslands);
 		pushRow("CHEATS", snap.selectedCheatsAllowed ? "ALLOWED" : "DISALLOWED", editableOffline, NetRowAction::CycleCheats);
+		pushRow("INVITE ONLY", snap.selectedInviteOnly ? "ON (CODE/IP)" : "OFF (LAN)", editableOffline, NetRowAction::CycleInviteOnly);
+		pushRow("LOBBY PASSWORD", snap.lobbyPassword.empty() ? "NONE" : snap.lobbyPassword, editableOffline, NetRowAction::CycleLobbyPassword);
 		pushRow("VOICE CHAT", lcvr::net::VoiceChannelModeName(snap.selectedVoice), true, NetRowAction::CycleVoice);
 		if(snap.selectedVoice != lcvr::net::VoiceChannelMode::Off) {
 			pushRow("MIC INPUT", lcvr::net::VoiceInputModeName(snap.selectedVoiceInputMode), true, NetRowAction::CycleVoiceInputMode);
@@ -1026,14 +1036,25 @@ void RefreshNetRows() {
 		const auto freshSnap = NetGameSession::GetUiSnapshot();
 		pushRow("SCAN LOCAL LAN", "REFRESH", true, NetRowAction::ScanLan);
 		pushRow("TARGET IP (-/+ | TAP +10)", freshSnap.directHostIp, editableOffline, NetRowAction::CycleDirectIpOctet);
+		pushRow("JOIN PASSWORD", freshSnap.joinPassword.empty() ? "NONE" : freshSnap.joinPassword, editableOffline, NetRowAction::CycleJoinPassword);
 		char directBuf[48];
 		std::snprintf(directBuf, sizeof(directBuf), "%s:%u",
 		              freshSnap.directHostIp.c_str(), static_cast<unsigned>(freshSnap.directPort));
 		pushRow("DIRECT CONNECT", directBuf, true, NetRowAction::DirectConnect);
+		pushRow("SAVE TO FAVORITES", "SAVE IP", editableOffline, NetRowAction::SaveFavorite);
 		const std::string codeVal = !freshSnap.targetJoinRoomCode.empty()
 			? freshSnap.targetJoinRoomCode
 			: (!freshSnap.lanServers.empty() ? freshSnap.lanServers[0].beacon.roomCode : "LC-XXXX");
 		pushRow("JOIN ROOM CODE", codeVal, !freshSnap.targetJoinRoomCode.empty() || !freshSnap.lanServers.empty(), NetRowAction::JoinRoomCode);
+		if(!freshSnap.favoriteServers.empty()) {
+			for(int fidx = 0; fidx < (int)freshSnap.favoriteServers.size(); ++fidx) {
+				const auto &fav = freshSnap.favoriteServers[fidx];
+				char fval[48];
+				std::snprintf(fval, sizeof(fval), "%s:%u",
+				              fav.hostIp.c_str(), static_cast<unsigned>(fav.port));
+				pushRow(std::string("[FAV] ") + fav.name, fval, true, NetRowAction::JoinFavorite, fidx);
+			}
+		}
 		if(freshSnap.lanServers.empty()) {
 			pushRow("NO LAN SERVERS FOUND", "UDP 23315", false);
 		} else {
@@ -1207,6 +1228,18 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::CycleCoopActivity:
 		NetGameSession::CycleCoopActivity(direction);
 		break;
+	case NetRowAction::CycleInviteOnly:
+		if(!editableOffline) return false;
+		NetGameSession::CycleSelectedInviteOnly(direction);
+		break;
+	case NetRowAction::CycleLobbyPassword:
+		if(!editableOffline) return false;
+		NetGameSession::CycleLobbyPasswordPreset(direction);
+		break;
+	case NetRowAction::CycleJoinPassword:
+		if(!editableOffline) return false;
+		NetGameSession::CycleJoinPasswordPreset(direction);
+		break;
 	case NetRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;
 		std::string ip = snap.directHostIp;
@@ -1310,6 +1343,31 @@ void ActivateNetRow(int rowIndex) {
 			gNetConfirm.label = srv.beacon.serverName.empty() ? srv.hostIp : srv.beacon.serverName;
 			gNetSelection = 0;
 			std::snprintf(gNotice, sizeof(gNotice), "CONFIRM RELOAD TO JOIN %s", srv.beacon.roomCode.c_str());
+		}
+		break;
+	case NetRowAction::SaveFavorite:
+		if(NetGameSession::SaveCurrentTargetAsFavorite())
+			std::snprintf(gNotice, sizeof(gNotice), "SAVED FAVORITE %s", snap.directHostIp.c_str());
+		break;
+	case NetRowAction::JoinFavorite:
+		if(b.lanIndex >= 0 && b.lanIndex < (int)snap.favoriteServers.size()) {
+			const auto &fav = snap.favoriteServers[b.lanIndex];
+			NetGameSession::SetJoinPassword(fav.password);
+			if(!fav.brokerIp.empty())
+				NetGameSession::SetBrokerEndpoint(fav.brokerIp, fav.brokerPort);
+			gNetConfirm.Clear();
+			if(!fav.hostIp.empty()) {
+				gNetConfirm.kind = NetPendingConfirm::Kind::DirectConnect;
+				gNetConfirm.hostIp = fav.hostIp;
+				gNetConfirm.port = fav.port;
+				gNetConfirm.label = fav.name;
+			} else {
+				gNetConfirm.kind = NetPendingConfirm::Kind::JoinRoomCode;
+				gNetConfirm.roomCode = fav.roomCode;
+				gNetConfirm.label = fav.name;
+			}
+			gNetSelection = 0;
+			std::snprintf(gNotice, sizeof(gNotice), "CONFIRM RELOAD TO JOIN %s", fav.name.c_str());
 		}
 		break;
 	case NetRowAction::ConfirmTransition: {

@@ -1,8 +1,10 @@
 #include "NetCoordinator.h"
+#include "NetDiscovery.h"
 #include "NetManifest.h"
 #include "NetObjectiveModes.h"
 #include "NetProtocol.h"
 #include "NetRoomBroker.h"
+#include "NetStudioConfig.h"
 #include "NetTransport.h"
 #include "NetVoiceChat.h"
 #include "NetVrRigCodec.h"
@@ -49,6 +51,15 @@ void PrintHelp()
 		"  --max-wanted <1..6>            Maximum police wanted stars when wanted enabled (default: 6)\n"
 		"  --high-star-decay <on|off>     Allow 2*-6* evasion decay (default: off = strict GTA3)\n"
 		"  --cheats <allow|disallow>      Allow or disallow VR/game cheats in session (default: disallow)\n"
+		"  --password <string>            Require AEAD-encrypted lobby password (default: none)\n"
+		"  --invite-only                  Suppress LAN discovery beacons (join via room code / IP only)\n"
+		"  --idle-timeout <sec>           Kick idle players after N seconds (default: 0 = disabled)\n"
+		"  --rate-limit <pps>             Per-peer packet flood cap per second (default: 240, 0 = off)\n"
+		"  --ban-ip <ipv4>                Pre-ban IPv4 address (repeatable)\n"
+		"  --log-file <path>              Append structured JSONL ops log to file\n"
+		"  --config <ini-path>            Load server INI settings before CLI overrides\n"
+		"  --broker-ip <ipv4>             Register LC-XXXX room code with external WAN broker\n"
+		"  --status-interval <sec>        Print periodic player/entity status line (default: 0 = off)\n"
 		"  --name <string>                Server display name for LAN discovery beacons\n"
 		"  --ticks <N>                    Run N ticks at 30 Hz then exit cleanly (0 = run until signal)\n",
 		static_cast<unsigned>(lcvr::net::kDefaultGamePort),
@@ -211,6 +222,9 @@ int main(int argc, char **argv)
 	bool enableBroker = false;
 	bool portExplicit = false;
 	uint16_t brokerPort = kDefaultBrokerPort;
+	std::string brokerIp;
+	std::vector<std::string> initialBans;
+	uint32_t statusIntervalSec = 0u;
 
 	for(int i = 1; i < argc; ++i){
 		const std::string arg = argv[i];
@@ -298,6 +312,60 @@ int main(int argc, char **argv)
 			cfg.manifest.unlockAllIslands = false;
 		}else if(arg == "--unlock-islands"){
 			cfg.manifest.unlockAllIslands = true;
+		}else if(arg == "--password"){
+			const char *v = needValue("--password");
+			if(!v) return 2;
+			cfg.lobbyPassword = v;
+		}else if(arg == "--invite-only"){
+			cfg.inviteOnly = true;
+		}else if(arg == "--idle-timeout"){
+			const char *v = needValue("--idle-timeout");
+			if(!v) return 2;
+			cfg.idleTimeoutSec = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+		}else if(arg == "--rate-limit"){
+			const char *v = needValue("--rate-limit");
+			if(!v) return 2;
+			cfg.maxPacketsPerSec = static_cast<uint16_t>(std::clamp<unsigned long>(std::strtoul(v, nullptr, 10), 0, 2000));
+		}else if(arg == "--ban-ip"){
+			const char *v = needValue("--ban-ip");
+			if(!v) return 2;
+			initialBans.emplace_back(v);
+		}else if(arg == "--log-file"){
+			const char *v = needValue("--log-file");
+			if(!v) return 2;
+			cfg.adminLogFile = v;
+		}else if(arg == "--broker-ip"){
+			const char *v = needValue("--broker-ip");
+			if(!v) return 2;
+			brokerIp = v;
+		}else if(arg == "--status-interval"){
+			const char *v = needValue("--status-interval");
+			if(!v) return 2;
+			statusIntervalSec = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+		}else if(arg == "--config"){
+			const char *v = needValue("--config");
+			if(!v) return 2;
+			NetStudioSavedConfig ini{};
+			if(LoadNetStudioConfigFile(v, ini)){
+				cfg.serverName = ini.serverName;
+				if(!portExplicit) cfg.port = ini.port;
+				cfg.manifest.maxPlayers = ini.maxPlayers;
+				cfg.manifest.allowCheats = ini.allowCheats;
+				cfg.manifest.unlockAllIslands = ini.unlockAllIslands;
+				cfg.manifest.friendlyFire = ini.friendlyFire;
+				cfg.manifest.highStarEvasionDecay = ini.highStarEvasionDecay;
+				cfg.manifest.maxWantedStars = static_cast<uint8_t>(std::clamp(ini.maxWantedStars, 1, 6));
+				cfg.manifest.minPlayersToStart = static_cast<uint8_t>(std::clamp(ini.minPlayersToStart, 1, 16));
+				cfg.manifest.matchKillLimit = static_cast<uint16_t>(std::clamp(ini.matchKillLimit, 5, 100));
+				cfg.manifest.matchTimeLimitSec = static_cast<uint16_t>(std::clamp(ini.matchTimeLimitMin, 1, 30) * 60);
+				cfg.lobbyPassword = ini.lobbyPassword;
+				cfg.inviteOnly = ini.inviteOnly;
+				cfg.idleTimeoutSec = ini.idleTimeoutSec;
+				cfg.maxPacketsPerSec = ini.maxPacketsPerSec;
+				cfg.adminLogFile = ini.adminLogFile;
+				if(!ini.brokerIp.empty()) brokerIp = ini.brokerIp;
+				brokerPort = ini.brokerPort;
+			}
 		}else if(arg == "--name"){
 			const char *v = needValue("--name");
 			if(!v) return 2;
@@ -343,21 +411,39 @@ int main(int argc, char **argv)
 	}
 
 	NetCoordinator server(cfg, CreateEnetUdpTransport());
+	for(const auto &ip : initialBans)
+		server.BanIp(ip);
 	if(!server.Start()){
 		std::fprintf(stderr, "Failed to bind ENet UDP server on port %u\n", static_cast<unsigned>(cfg.port));
 		broker.Stop();
 		return 1;
 	}
 
-	std::printf("libertyvr-server listening on UDP %u (room=%s, maxPlayers=%u, arena=%s)\n",
+	LanDiscoveryResponder lanResponder;
+	if(!cfg.inviteOnly)
+		lanResponder.Start(kDefaultDiscoveryPort);
+
+	NetRoomBrokerClient brokerClient;
+	std::array<uint8_t, 16> brokerToken{};
+	if(!brokerIp.empty()){
+		FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
+		brokerClient.Start(0);
+	}
+
+	std::printf("libertyvr-server listening on UDP %u (room=%s, maxPlayers=%u, arena=%s%s%s)\n",
 		static_cast<unsigned>(server.BoundPort()),
 		server.RoomCode().c_str(),
 		static_cast<unsigned>(server.Manifest().maxPlayers),
-		GetArenaBounds(server.Manifest().arena).name);
+		GetArenaBounds(server.Manifest().arena).name,
+		cfg.lobbyPassword.empty() ? "" : ", passworded",
+		cfg.inviteOnly ? ", invite-only" : "");
 
 	const auto startClock = std::chrono::steady_clock::now();
 	uint64_t ticks = 0;
 	uint32_t lastEnvMs = 0u;
+	uint32_t lastLanBeaconMs = 0u;
+	uint32_t lastBrokerRegMs = 0u;
+	uint32_t lastStatusMs = 0u;
 	float clockHours = 12.0f;
 	while(!gStopRequested.load(std::memory_order_relaxed)){
 		const uint32_t nowMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -365,6 +451,36 @@ int main(int argc, char **argv)
 		if(enableBroker)
 			broker.Poll(nowMs);
 		server.Step(nowMs);
+		if(lanResponder.IsRunning() && !server.IsInviteOnly()){
+			const LanDiscoveryBeacon b = server.BuildDiscoveryBeacon();
+			lanResponder.PollAndRespond(b);
+			if(lastLanBeaconMs == 0u || nowMs - lastLanBeaconMs >= 1500u){
+				lastLanBeaconMs = nowMs;
+				lanResponder.BroadcastBeacon(b);
+			}
+		}
+		if(brokerClient.IsRunning()){
+			brokerClient.Poll(nowMs);
+			RoomPunchHintInfo hint{};
+			while(brokerClient.PopPunchHint(hint)){
+				for(int p = 0; p < 3; ++p)
+					server.SendNatPunchTo(hint.clientPublicIp, hint.clientPublicPort);
+			}
+			if(!brokerIp.empty() && (lastBrokerRegMs == 0u || nowMs - lastBrokerRegMs >= 5000u)){
+				lastBrokerRegMs = nowMs;
+				brokerClient.SendRegister(brokerIp, brokerPort, server.BuildDiscoveryBeacon(), brokerToken);
+			}
+		}
+		if(statusIntervalSec > 0u && (lastStatusMs == 0u || nowMs - lastStatusMs >= statusIntervalSec * 1000u)){
+			lastStatusMs = nowMs;
+			const auto ts = server.GetTransportStats();
+			std::printf("[STATUS] room=%s players=%zu/%u entities=%zu tx=%llu rx=%llu\n",
+				server.RoomCode().c_str(), server.ConnectedPlayerCount(),
+				unsigned(server.Manifest().maxPlayers), server.Ownership().ActiveCount(),
+				static_cast<unsigned long long>(ts.packetsSent),
+				static_cast<unsigned long long>(ts.packetsReceived));
+			std::fflush(stdout);
+		}
 		if(lastEnvMs == 0u || nowMs - lastEnvMs >= 1000u){
 			const uint32_t dtMs = (lastEnvMs == 0u) ? 0u : (nowMs - lastEnvMs);
 			lastEnvMs = nowMs;

@@ -612,6 +612,12 @@ struct ServerUiState {
 	char brokerIpBuf[64]{};
 	int brokerPort = kDefaultBrokerPort;
 	bool runLocalBroker = false;
+	char lobbyPasswordBuf[36]{};
+	bool inviteOnly = false;
+	int idleTimeoutSec = 0;
+	int maxPacketsPerSec = 240;
+	char adminLogFileBuf[128]{};
+	char banIpInputBuf[64]{};
 
 	float timeOfDayHour = 12.0f;
 	bool advanceClock = true;
@@ -679,6 +685,11 @@ struct ServerUiState {
 		cfg.voiceIdx = std::clamp(voiceIdx, 0, 2);
 		cfg.brokerIp = brokerIpBuf;
 		cfg.brokerPort = static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535));
+		cfg.lobbyPassword = lobbyPasswordBuf;
+		cfg.inviteOnly = inviteOnly;
+		cfg.idleTimeoutSec = static_cast<uint32_t>(std::clamp(idleTimeoutSec, 0, 7200));
+		cfg.maxPacketsPerSec = static_cast<uint16_t>(std::clamp(maxPacketsPerSec, 60, 2000));
+		cfg.adminLogFile = adminLogFileBuf;
 		cfg.timeOfDayHour = timeOfDayHour;
 		cfg.advanceClock = advanceClock;
 		cfg.weather = std::clamp(weather, 0, 3);
@@ -711,6 +722,11 @@ struct ServerUiState {
 		voiceIdx = std::clamp(cfg.voiceIdx, 0, 2);
 		std::snprintf(brokerIpBuf, sizeof(brokerIpBuf), "%s", cfg.brokerIp.c_str());
 		brokerPort = std::clamp<int>(cfg.brokerPort, 1, 65535);
+		std::snprintf(lobbyPasswordBuf, sizeof(lobbyPasswordBuf), "%s", cfg.lobbyPassword.c_str());
+		inviteOnly = cfg.inviteOnly;
+		idleTimeoutSec = static_cast<int>(std::clamp<uint32_t>(cfg.idleTimeoutSec, 0u, 7200u));
+		maxPacketsPerSec = static_cast<int>(std::clamp<uint16_t>(cfg.maxPacketsPerSec, 60u, 2000u));
+		std::snprintf(adminLogFileBuf, sizeof(adminLogFileBuf), "%s", cfg.adminLogFile.c_str());
 		timeOfDayHour = std::clamp(cfg.timeOfDayHour, 0.0f, 23.95f);
 		advanceClock = cfg.advanceClock;
 		weather = std::clamp(cfg.weather, 0, 3);
@@ -797,6 +813,11 @@ struct ServerUiState {
 		cfg.manifest.raceVehicleClass = static_cast<RaceVehicleClass>(std::clamp(raceVehicleClassIdx, 0, int(kRaceVehicleClassCount) - 1));
 		cfg.matchKillLimit = cfg.manifest.matchKillLimit;
 		cfg.matchTimeLimitSec = cfg.manifest.matchTimeLimitSec;
+		cfg.lobbyPassword = lobbyPasswordBuf;
+		cfg.inviteOnly = inviteOnly;
+		cfg.idleTimeoutSec = static_cast<uint32_t>(std::clamp(idleTimeoutSec, 0, 7200));
+		cfg.maxPacketsPerSec = static_cast<uint16_t>(std::clamp(maxPacketsPerSec, 60, 2000));
+		cfg.adminLogFile = adminLogFileBuf;
 
 		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 		if(!server->Start()){
@@ -805,7 +826,8 @@ struct ServerUiState {
 			return false;
 		}
 		port = server->BoundPort();
-		lanResponder.Start(kDefaultDiscoveryPort);
+		if(!inviteOnly)
+			lanResponder.Start(kDefaultDiscoveryPort);
 		if(brokerIpBuf[0] != '\0'){
 			FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
 			brokerClient.Start();
@@ -855,7 +877,7 @@ struct ServerUiState {
 			return;
 
 		server->Step(nowMs);
-		if(lanResponder.IsRunning()){
+		if(lanResponder.IsRunning() && !server->IsInviteOnly()){
 			const LanDiscoveryBeacon beacon = server->BuildDiscoveryBeacon();
 			lanResponder.PollAndRespond(beacon);
 			static uint32_t lastLanBeaconMs = 0;
@@ -866,6 +888,11 @@ struct ServerUiState {
 		}
 		if(brokerClient.IsRunning()){
 			brokerClient.Poll(nowMs);
+			RoomPunchHintInfo hint{};
+			while(brokerClient.PopPunchHint(hint)){
+				for(int p = 0; p < 3; ++p)
+					server->SendNatPunchTo(hint.clientPublicIp, hint.clientPublicPort);
+			}
 			if(brokerIpBuf[0] != '\0' && (lastBrokerRegMs == 0u || nowMs - lastBrokerRegMs >= 5000u)){
 				lastBrokerRegMs = nowMs;
 				brokerClient.SendRegister(
@@ -1021,6 +1048,33 @@ struct ServerUiState {
 			}
 
 			ImGui::Separator();
+			if(ImGui::CollapsingHeader("Access, Security & Server Ops", ImGuiTreeNodeFlags_DefaultOpen)){
+				ImGui::InputText("Lobby Password", lobbyPasswordBuf, sizeof(lobbyPasswordBuf));
+				ImGui::Checkbox("Invite-Only (Hide from LAN Discovery)", &inviteOnly);
+				ImGui::InputInt("Idle Timeout (sec, 0=Off)", &idleTimeoutSec);
+				idleTimeoutSec = std::clamp(idleTimeoutSec, 0, 7200);
+				ImGui::InputInt("Max Packets/Sec per Peer", &maxPacketsPerSec);
+				maxPacketsPerSec = std::clamp(maxPacketsPerSec, 60, 2000);
+				ImGui::InputText("Ops Log File (JSONL)", adminLogFileBuf, sizeof(adminLogFileBuf));
+				if(serverRunning && server){
+					if(ImGui::Button("Hot-Reload Live Settings", ImVec2(230, 24))){
+						server->HotReloadSettings(
+							serverNameBuf, lobbyPasswordBuf, inviteOnly,
+							static_cast<uint32_t>(idleTimeoutSec),
+							static_cast<uint16_t>(maxPacketsPerSec),
+							allowCheats, friendlyFire,
+							static_cast<uint8_t>(std::clamp(maxWantedStars, 1, 6)),
+							static_cast<uint16_t>(std::clamp(matchKillLimit, 5, 100)),
+							static_cast<uint16_t>(std::clamp(matchTimeLimitMin, 1, 30) * 60),
+							ClockMs());
+						if(inviteOnly) lanResponder.Stop();
+						else if(!lanResponder.IsRunning()) lanResponder.Start(kDefaultDiscoveryPort);
+						statusBanner = "Hot-reloaded live server settings";
+					}
+				}
+			}
+
+			ImGui::Separator();
 			if(ImGui::CollapsingHeader("Shared World Clock & Weather", ImGuiTreeNodeFlags_DefaultOpen)){
 				ImGui::SliderFloat("Time of Day (h)", &timeOfDayHour, 0.0f, 23.95f, "%.2f h");
 				ImGui::Checkbox("Advance Game Clock", &advanceClock);
@@ -1147,8 +1201,9 @@ struct ServerUiState {
 					static_cast<unsigned long long>(ts.packetsReceived), double(ts.bytesReceived) / 1024.0);
 				ImGui::Separator();
 
-				ImGui::Text("Connected Players:");
+				ImGui::Text("Connected Players (Admin Roster):");
 				const auto board = server->GetScoreboard();
+				const auto peerInfos = server->GetConnectedPeerInfos(ClockMs());
 				if(board.empty()){
 					ImGui::TextDisabled("  No players connected yet. Join from VR LovePad or click 'Launch Local Flatscreen Client'.");
 				}else{
@@ -1156,18 +1211,56 @@ struct ServerUiState {
 						NetVrRigSnapshot rig{};
 						const bool hasRig = server->GetLatestPlayerRig(row.playerId, rig);
 						const HostTier tier = server->GetPlayerHostTier(row.playerId);
+						const ConnectedPeerAdminInfo *adminInfo = nullptr;
+						for(const auto &pi : peerInfos){
+							if(pi.playerId == row.playerId){ adminInfo = &pi; break; }
+						}
 						if(hasRig){
-							ImGui::Text("  P%u %-16s [%s] HP:%3u%s Stars:%u%s Pos:(%.0f, %.0f, %.0f) %s",
+							ImGui::Text("  P%u %-14s [%s] HP:%3u %s %u pps idle:%us",
 								unsigned(row.playerId), row.name.c_str(), HostTierName(tier),
-								unsigned(row.health), rig.Invulnerable() ? " GOD" : "",
-								unsigned(rig.WantedStars()), rig.WantedBorrowed() ? "(B)" : "",
-								rig.rootPos.x, rig.rootPos.y, rig.rootPos.z,
-								rig.inVehicle ? (rig.vehicleSeat == 0 ? "DRIVING" : "PASSENGER") : "ON FOOT");
+								unsigned(row.health),
+								rig.inVehicle ? (rig.vehicleSeat == 0 ? "DRV" : "PAX") : "FOOT",
+								adminInfo ? unsigned(adminInfo->packetsPerSec) : 0u,
+								adminInfo ? unsigned(adminInfo->idleSec) : 0u);
 						}else{
-							ImGui::Text("  P%u %-16s [%s] HP:%3u (awaiting first rig)",
+							ImGui::Text("  P%u %-14s [%s] HP:%3u (connecting)",
 								unsigned(row.playerId), row.name.c_str(), HostTierName(tier), unsigned(row.health));
 						}
+						ImGui::SameLine();
+						char kBtn[32], bBtn[32];
+						std::snprintf(kBtn, sizeof(kBtn), "Kick##k%u", unsigned(row.playerId));
+						std::snprintf(bBtn, sizeof(bBtn), "Ban##b%u", unsigned(row.playerId));
+						if(ImGui::SmallButton(kBtn)){
+							server->KickPlayer(row.playerId, "Admin kick");
+							statusBanner = "Kicked P" + std::to_string(unsigned(row.playerId));
+						}
+						ImGui::SameLine();
+						if(ImGui::SmallButton(bBtn)){
+							server->BanPlayer(row.playerId, "Admin ban");
+							statusBanner = "Banned P" + std::to_string(unsigned(row.playerId));
+						}
 					}
+				}
+				if(ImGui::CollapsingHeader("IP Bans & Structured Ops Log")){
+					ImGui::InputText("Ban IPv4", banIpInputBuf, sizeof(banIpInputBuf));
+					ImGui::SameLine();
+					if(ImGui::SmallButton("Add Ban") && banIpInputBuf[0] != '\0'){
+						server->BanIp(banIpInputBuf);
+						banIpInputBuf[0] = '\0';
+					}
+					const auto bans = server->BannedIps();
+					for(const auto &bip : bans){
+						ImGui::Text("  Banned: %s", bip.c_str());
+						ImGui::SameLine();
+						std::string ub = "Unban##" + bip;
+						if(ImGui::SmallButton(ub.c_str()))
+							server->UnbanIp(bip);
+					}
+					ImGui::Separator();
+					const auto &logs = server->OpsLog().Entries();
+					const size_t startIdx = (logs.size() > 8u) ? (logs.size() - 8u) : 0u;
+					for(size_t li = startIdx; li < logs.size(); ++li)
+						ImGui::TextWrapped("%s", ServerOpsLog::FormatLine(logs[li]).c_str());
 				}
 
 				ImGui::Separator();

@@ -9,6 +9,7 @@
 #include "NetObjectiveModes.h"
 #include "NetProtocol.h"
 #include "NetRoomBroker.h"
+#include "NetServerFavorites.h"
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
 #include "NetWaveSurvival.h"
@@ -43,6 +44,11 @@ struct UiSnapshot {
 	uint8_t selectedMaxWantedStars = 6;
 	bool selectedCheatsAllowed = false;
 	bool selectedUnlockAllIslands = true;
+	bool selectedInviteOnly = false;
+	std::string lobbyPassword;
+	std::string joinPassword;
+	std::string brokerIp;
+	uint16_t brokerPort = lcvr::net::kDefaultBrokerPort;
 	bool selectedStealthRuleset = false;
 	bool selectedFriendlyFire = false;
 	uint8_t selectedMinPlayers = 1;
@@ -81,6 +87,7 @@ struct UiSnapshot {
 		uint8_t volumePct = 100;
 	};
 	std::vector<lcvr::net::DiscoveredLanServer> lanServers;
+	std::vector<lcvr::net::SavedFavoriteServer> favoriteServers;
 	std::vector<lcvr::net::PlayerScoreEntry> scoreboard;
 	std::vector<PeerVoiceUiState> peerVoiceStates;
 };
@@ -124,6 +131,13 @@ void CycleSelectedWanted(int direction);
 void CycleSelectedMaxWantedStars(int direction);
 void CycleSelectedCheatsAllowed(int direction = 1);
 void CycleSelectedUnlockAllIslands(int direction = 1);
+void CycleSelectedInviteOnly(int direction = 1);
+void CycleLobbyPasswordPreset(int direction = 1);
+void CycleJoinPasswordPreset(int direction = 1);
+void SetLobbyPassword(const std::string &password);
+void SetJoinPassword(const std::string &password);
+bool SaveCurrentTargetAsFavorite(const std::string &customName = "");
+bool RemoveFavoriteServer(size_t index);
 void CycleSelectedStealthRuleset(int direction = 1);
 void CycleSelectedFriendlyFire(int direction = 1);
 void CycleSelectedMinPlayers(int direction);

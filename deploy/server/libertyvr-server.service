@@ -1,0 +1,41 @@
+[Unit]
+Description=Liberty City VR Data-Free Dedicated Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=libertyvr-server
+LogsDirectory=libertyvr-server
+WorkingDirectory=/var/lib/libertyvr-server
+
+# Customize mode, password, broker, and limits via /etc/libertyvr-server.ini or flags below.
+ExecStart=/usr/local/bin/libertyvr-server \
+    --port 23314 \
+    --broker-port 23316 \
+    --mode coop \
+    --arena liberty-city \
+    --max-players 16 \
+    --idle-timeout 900 \
+    --rate-limit 240 \
+    --log-file /var/log/libertyvr-server/ops.jsonl \
+    --status-interval 60
+
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

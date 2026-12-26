@@ -13,7 +13,7 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 25;
+constexpr uint16_t kProtocolVersion = 26;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
@@ -341,8 +341,35 @@ enum class RejectReason : uint8_t {
 	LocomotionDisallowed = 6,
 	ServerFull = 7,
 	CryptoAuthFailed = 8,
-	MalformedPacket = 9
+	MalformedPacket = 9,
+	InvalidPassword = 10,
+	Banned = 11,
+	RateLimited = 12,
+	Kicked = 13,
+	IdleTimeout = 14
 };
+
+inline const char *RejectReasonName(RejectReason r)
+{
+	switch(r){
+	case RejectReason::None:                  return "NONE";
+	case RejectReason::ProtocolMismatch:      return "PROTOCOL VERSION MISMATCH";
+	case RejectReason::EngineVariantMismatch: return "ENGINE VARIANT MISMATCH";
+	case RejectReason::WeaponTableMismatch:   return "WEAPON TABLE MISMATCH";
+	case RejectReason::HandlingMismatch:      return "HANDLING MISMATCH";
+	case RejectReason::UnauthorizedScripts:   return "UNAUTHORIZED SCRIPTS";
+	case RejectReason::LocomotionDisallowed:  return "LOCOMOTION POLICY DISALLOWED";
+	case RejectReason::ServerFull:            return "SERVER FULL";
+	case RejectReason::CryptoAuthFailed:      return "CRYPTO AUTH FAILED";
+	case RejectReason::MalformedPacket:       return "MALFORMED PACKET";
+	case RejectReason::InvalidPassword:       return "INVALID LOBBY PASSWORD";
+	case RejectReason::Banned:                return "BANNED BY SERVER";
+	case RejectReason::RateLimited:           return "RATE LIMITED";
+	case RejectReason::Kicked:                return "KICKED BY ADMIN";
+	case RejectReason::IdleTimeout:           return "IDLE TIMEOUT";
+	}
+	return "REJECTED";
+}
 
 // Bounds-checked little-endian serializer using byte shifts only (zero unaligned access / UBSan-clean).
 class ByteWriter {

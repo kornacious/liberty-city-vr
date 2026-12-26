@@ -4,10 +4,12 @@
 
 #include "NetDiscovery.h"
 #include "NetProtocol.h"
+#include "NetTransport.h"
 
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -170,6 +172,17 @@ private:
 	std::deque<RoomPunchHintInfo> punchHints_;
 	std::deque<RelayedDatagram> relayedFrames_;
 };
+
+// Zero-trust encrypted UDP relay INetTransport fallback via NetRoomBroker (for strict symmetric NATs).
+// Wraps NetCoordinator/NetClientSession packets inside PacketType::RoomRelayFrame so the broker
+// never sees plaintext beyond the initial X25519 public key exchange.
+std::unique_ptr<INetTransport> CreateBrokerRelayTransport(
+	const std::string &brokerIp,
+	uint16_t brokerPort,
+	const std::string &roomCode,
+	uint64_t clientSlotToken = 0u,
+	const LanDiscoveryBeacon *hostBeacon = nullptr,
+	const std::array<uint8_t, 16> *hostToken = nullptr);
 
 } // namespace lcvr::net
 

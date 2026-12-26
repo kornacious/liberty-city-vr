@@ -10,6 +10,7 @@
 #include "NetOwnership.h"
 #include "NetProjectileSync.h"
 #include "NetProtocol.h"
+#include "NetServerOps.h"
 #include "NetTransport.h"
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
@@ -223,6 +224,11 @@ struct CoordinatorConfig {
 	float playerInterestRadiusMeters = 300.0f;
 	uint16_t matchKillLimit = 20;
 	uint16_t matchTimeLimitSec = 300;
+	std::string lobbyPassword;           // Optional AEAD-protected lobby password (empty = open)
+	bool inviteOnly = false;             // Suppresses public LAN discovery broadcasts
+	uint32_t idleTimeoutSec = 0u;        // 0 = disabled; else kick inactive players after N sec
+	uint16_t maxPacketsPerSec = 240u;    // Per-peer flood cap (0 = disabled)
+	std::string adminLogFile;            // Optional JSONL structured ops log path
 };
 
 // Shared Data-Free Authoritative Server Core:
@@ -259,6 +265,29 @@ public:
 	void RestartMatch(uint32_t nowMs);
 	void AutoBalanceTeams(uint32_t nowMs);
 	void ForceStartMatch(uint32_t nowMs);
+	// Phase V3-9: WAN NAT hole-punch & Dedicated Server Production Hardening API:
+	bool SendNatPunchTo(const std::string &ip, uint16_t port);
+	bool KickPlayer(uint8_t playerId, const std::string &reason = "");
+	bool BanPlayer(uint8_t playerId, const std::string &reason = "");
+	void BanIp(const std::string &ip);
+	bool UnbanIp(const std::string &ip);
+	bool IsIpBanned(const std::string &ip) const;
+	std::vector<std::string> BannedIps() const;
+	std::vector<ConnectedPeerAdminInfo> GetConnectedPeerInfos(uint32_t nowMs) const;
+	void HotReloadSettings(const std::string &serverName,
+	                       const std::string &lobbyPassword,
+	                       bool inviteOnly,
+	                       uint32_t idleTimeoutSec,
+	                       uint16_t maxPacketsPerSec,
+	                       bool allowCheats,
+	                       bool friendlyFire,
+	                       uint8_t maxWantedStars,
+	                       uint16_t matchKillLimit,
+	                       uint16_t matchTimeLimitSec,
+	                       uint32_t nowMs);
+	const ServerOpsLog &OpsLog() const { return opsLog_; }
+	bool IsInviteOnly() const { return cfg_.inviteOnly; }
+	bool HasLobbyPassword() const { return !cfg_.lobbyPassword.empty(); }
 	uint8_t SharedWantedStars() const { return sharedWantedStars_; }
 	bool ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs, uint8_t killerPlayerId = kInvalidPlayerId);
 
@@ -365,6 +394,14 @@ private:
 		uint32_t lastFlameDamageMs = 0;
 		uint32_t lastFlameGroundFireMs = 0;
 		uint32_t lastPvpDamageMs = 0;
+		// Phase V3-9: Server Ops hardening (IP tracking, idle timeout, rate/malformed flood protection).
+		std::string remoteIp;
+		uint32_t lastActivityMs = 0;
+		Vec3 lastActivityPos{};
+		uint32_t pktWindowStartMs = 0;
+		uint16_t pktsThisSec = 0;
+		uint16_t lastPktsPerSec = 0;
+		uint16_t malformedStrikes = 0;
 	};
 
 	struct ActiveServerProjectile {
@@ -454,6 +491,9 @@ private:
 	std::array<NetPoliceHeliState, kMaxPoliceHeliSlots> policeHeliStates_{};
 	std::deque<PoliceHeliDamageEvent> serverPoliceHeliDamageQueue_;
 	uint16_t npcShotSeq_ = 0;
+	std::unordered_set<std::string> bannedIps_;
+	ServerOpsLog opsLog_;
+	uint32_t lastStepNowMs_ = 0;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -474,6 +514,7 @@ public:
 	~NetClientSession();
 
 	bool Connect(const std::string &host, uint16_t port);
+	void SetLobbyPassword(const std::string &password) { lobbyPassword_ = password; }
 	void Disconnect();
 	void Step(uint32_t nowMs);
 
@@ -604,6 +645,7 @@ private:
 	SessionManifest clientManifest_;
 	SessionManifest serverManifest_{};
 	std::string playerName_;
+	std::string lobbyPassword_;
 	std::unique_ptr<INetTransport> transport_;
 	uint64_t deterministicSeed_ = 0;
 	State state_ = State::Disconnected;

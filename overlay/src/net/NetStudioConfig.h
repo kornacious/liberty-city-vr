@@ -41,6 +41,11 @@ struct NetStudioSavedConfig {
 	int voiceIdx = 0;          // Off
 	std::string brokerIp;
 	uint16_t brokerPort = kDefaultBrokerPort;
+	std::string lobbyPassword;
+	bool inviteOnly = false;
+	uint32_t idleTimeoutSec = 0; // 0 = disabled
+	uint16_t maxPacketsPerSec = 240;
+	std::string adminLogFile;
 
 	bool showWorld = false;
 	bool dualPov = false;
@@ -110,6 +115,11 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "VoiceIdx=" << std::clamp(cfg.voiceIdx, 0, 2) << "\n";
 	os << "BrokerIp=" << detail::SanitizeStudioIniValue(cfg.brokerIp, 63u) << "\n";
 	os << "BrokerPort=" << static_cast<unsigned>(std::clamp<int>(cfg.brokerPort, 1, 65535)) << "\n";
+	os << "LobbyPassword=" << detail::SanitizeStudioIniValue(cfg.lobbyPassword, 32u) << "\n";
+	os << "InviteOnly=" << (cfg.inviteOnly ? 1 : 0) << "\n";
+	os << "IdleTimeoutSec=" << static_cast<unsigned>(std::clamp<uint32_t>(cfg.idleTimeoutSec, 0u, 7200u)) << "\n";
+	os << "MaxPacketsPerSec=" << static_cast<unsigned>(std::clamp<int>(cfg.maxPacketsPerSec, 60, 2000)) << "\n";
+	os << "AdminLogFile=" << detail::SanitizeStudioIniValue(cfg.adminLogFile, 127u) << "\n";
 	os << "ShowWorld=" << (cfg.showWorld ? 1 : 0) << "\n";
 	os << "DualPov=" << (cfg.dualPov ? 1 : 0) << "\n";
 	os << "ShowSyncLabels=" << (cfg.showSyncLabels ? 1 : 0) << "\n";
@@ -211,6 +221,21 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "BrokerPort"){
 			out.brokerPort = static_cast<uint16_t>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 1, 65535));
+			anyKey = true;
+		}else if(key == "LobbyPassword"){
+			out.lobbyPassword = detail::SanitizeStudioIniValue(val, 32u);
+			anyKey = true;
+		}else if(key == "InviteOnly"){
+			out.inviteOnly = detail::ParseStudioBool(val, out.inviteOnly);
+			anyKey = true;
+		}else if(key == "IdleTimeoutSec"){
+			out.idleTimeoutSec = static_cast<uint32_t>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 7200));
+			anyKey = true;
+		}else if(key == "MaxPacketsPerSec"){
+			out.maxPacketsPerSec = static_cast<uint16_t>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 60, 2000));
+			anyKey = true;
+		}else if(key == "AdminLogFile"){
+			out.adminLogFile = detail::SanitizeStudioIniValue(val, 127u);
 			anyKey = true;
 		}else if(key == "ShowWorld"){
 			out.showWorld = detail::ParseStudioBool(val, out.showWorld);

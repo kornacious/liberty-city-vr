@@ -218,6 +218,32 @@ public:
 	uint16_t LocalBoundPort() const override { return boundPort_; }
 	TransportStats GetStats() const override { return stats_; }
 
+	bool SendRawPunchDatagram(const std::string &ip, uint16_t port) override
+	{
+		if(host_ == nullptr || ip.empty() || port == 0u)
+			return false;
+		ENetAddress dst{};
+		if(enet_address_set_host(&dst, ip.c_str()) != 0)
+			return false;
+		dst.port = port;
+		static const uint8_t kPunchMagic[4] = { 'L', 'C', 'V', 'P' };
+		ENetBuffer buf{};
+		buf.data = const_cast<uint8_t *>(kPunchMagic);
+		buf.dataLength = sizeof(kPunchMagic);
+		return enet_socket_send(host_->socket, &dst, &buf, 1) >= 0;
+	}
+
+	std::string GetPeerRemoteIp(PeerHandle peerHandle) const override
+	{
+		auto it = peers_.find(peerHandle);
+		if(it == peers_.end() || it->second == nullptr)
+			return {};
+		char ipBuf[64]{};
+		if(enet_address_get_host_ip(&it->second->address, ipBuf, sizeof(ipBuf)) != 0)
+			return {};
+		return std::string(ipBuf);
+	}
+
 private:
 	bool initialized_ = false;
 	bool isServer_ = false;

@@ -337,6 +337,9 @@ struct FlatClientState {
 	int port = kDefaultGamePort;
 	char playerNameBuf[32]{};
 	char roomCodeBuf[24]{};
+	char joinPasswordBuf[36]{};
+	char brokerIpBuf[64]{};
+	int brokerPort = kDefaultBrokerPort;
 
 	bool showConnectPanel = true;
 	bool showGameHud = true;
@@ -988,15 +991,27 @@ struct FlatClientState {
 			ImGui::InputText("Server IP", hostIpBuf, sizeof(hostIpBuf));
 			ImGui::InputInt("UDP Port", &port);
 			port = std::clamp(port, 1, 65535);
+			ImGui::InputText("Password (opt)", joinPasswordBuf, sizeof(joinPasswordBuf));
+			ImGui::InputText("Broker IP (WAN)", brokerIpBuf, sizeof(brokerIpBuf));
 
 			if(snap.role == NetGameSession::SessionRole::Offline){
 				if(ImGui::Button("Connect (Hard Reload)")){
 					NetGameSession::SetLocalPlayerName(playerNameBuf);
+					NetGameSession::SetJoinPassword(joinPasswordBuf);
+					NetGameSession::SetBrokerEndpoint(brokerIpBuf, static_cast<uint16_t>(brokerPort));
 					NetGameSession::RequestJoinWithReload(hostIpBuf, static_cast<uint16_t>(port));
 				}
 				ImGui::SameLine();
 				if(ImGui::Button("Scan LAN")){
 					NetGameSession::TriggerLanScan();
+				}
+				ImGui::SameLine();
+				if(ImGui::Button("Save Fav")){
+					NetGameSession::SetDirectConnectTarget(hostIpBuf, static_cast<uint16_t>(port));
+					NetGameSession::SetJoinPassword(joinPasswordBuf);
+					NetGameSession::SetBrokerEndpoint(brokerIpBuf, static_cast<uint16_t>(brokerPort));
+					NetGameSession::SetTargetJoinRoomCode(roomCodeBuf);
+					NetGameSession::SaveCurrentTargetAsFavorite();
 				}
 			}else{
 				if(ImGui::Button("Disconnect & Reload SP")){
@@ -1014,7 +1029,36 @@ struct FlatClientState {
 			ImGui::SameLine();
 			if(ImGui::Button("Join Code") && roomCodeBuf[0] != '\0'){
 				NetGameSession::SetLocalPlayerName(playerNameBuf);
+				NetGameSession::SetJoinPassword(joinPasswordBuf);
+				NetGameSession::SetBrokerEndpoint(brokerIpBuf, static_cast<uint16_t>(brokerPort));
 				NetGameSession::RequestJoinByRoomCodeWithReload(roomCodeBuf);
+			}
+
+			if(!snap.favoriteServers.empty() && snap.role == NetGameSession::SessionRole::Offline){
+				ImGui::Separator();
+				ImGui::Text("Saved Favorites (%zu):", snap.favoriteServers.size());
+				for(size_t fi = 0; fi < snap.favoriteServers.size(); ++fi){
+					const auto &fav = snap.favoriteServers[fi];
+					char flbl[128];
+					std::snprintf(flbl, sizeof(flbl), "Join %s##fav%zu", fav.name.c_str(), fi);
+					if(ImGui::SmallButton(flbl)){
+						NetGameSession::SetLocalPlayerName(playerNameBuf);
+						NetGameSession::SetJoinPassword(fav.password.empty() ? std::string(joinPasswordBuf) : fav.password);
+						if(!fav.brokerIp.empty())
+							NetGameSession::SetBrokerEndpoint(fav.brokerIp, fav.brokerPort);
+						if(!fav.hostIp.empty())
+							NetGameSession::RequestJoinWithReload(fav.hostIp, fav.port);
+						else
+							NetGameSession::RequestJoinByRoomCodeWithReload(fav.roomCode);
+					}
+					ImGui::SameLine();
+					char delLbl[24];
+					std::snprintf(delLbl, sizeof(delLbl), "X##delfav%zu", fi);
+					if(ImGui::SmallButton(delLbl)){
+						NetGameSession::RemoveFavoriteServer(fi);
+						break;
+					}
+				}
 			}
 
 			if(!snap.lanServers.empty() && snap.role == NetGameSession::SessionRole::Offline){

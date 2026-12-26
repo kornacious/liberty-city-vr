@@ -161,6 +161,12 @@ bool NetCoordinator::Start()
 	matchLastBroadcastSec_ = 0xFFFFFFFFu;
 	vehicleSnapBuffers_.clear();
 	ambientPedSnapBuffers_.clear();
+	opsLog_.SetLogFilePath(cfg_.adminLogFile);
+	opsLog_.Record(0u, "START",
+		"Room " + roomCode_ + " bound on UDP " + std::to_string(BoundPort()) +
+		" (" + GameModeDisplayName(cfg_.manifest.mode) +
+		(cfg_.lobbyPassword.empty() ? "" : ", PASSWORDED") +
+		(cfg_.inviteOnly ? ", INVITE-ONLY" : "") + ")");
 	running_ = true;
 	return true;
 }
@@ -168,6 +174,7 @@ bool NetCoordinator::Start()
 void NetCoordinator::Stop()
 {
 	if(running_ && transport_){
+		opsLog_.Record(lastStepNowMs_, "STOP", "Server shutting down (" + roomCode_ + ")");
 		// Notify connected peers before shutdown so clients detect graceful server stop immediately.
 		ByteWriter bye(4);
 		bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
@@ -303,6 +310,7 @@ void NetCoordinator::Step(uint32_t nowMs)
 	if(!running_ || !transport_)
 		return;
 	++tickCounter_;
+	lastStepNowMs_ = nowMs;
 
 	std::vector<TransportEvent> events;
 	transport_->Poll(nowMs, events);
@@ -541,6 +549,36 @@ void NetCoordinator::Step(uint32_t nowMs)
 		}
 	}
 
+	// Phase V3-9: Idle timeout watchdog (runs every ~1 s when idleTimeoutSec > 0).
+	if(cfg_.idleTimeoutSec > 0u && (tickCounter_ % 30u) == 0u){
+		const uint32_t timeoutMs = cfg_.idleTimeoutSec * 1000u;
+		std::vector<uint8_t> idlePlayers;
+		for(const auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			const PeerSession &p = *kv.second;
+			if(p.lastActivityMs > 0u && nowMs > p.lastActivityMs && (nowMs - p.lastActivityMs) >= timeoutMs)
+				idlePlayers.push_back(p.playerId);
+		}
+		for(uint8_t pid : idlePlayers){
+			auto pIt = playerToPeer_.find(pid);
+			if(pIt == playerToPeer_.end()) continue;
+			auto peerIt = peers_.find(pIt->second);
+			if(peerIt == peers_.end() || !peerIt->second) continue;
+			PeerSession &p = *peerIt->second;
+			opsLog_.Record(nowMs, "IDLE_KICK",
+				"P" + std::to_string(unsigned(pid)) + " (" + p.name + ") idle >= " +
+				std::to_string(cfg_.idleTimeoutSec) + "s");
+			ByteWriter bye(4);
+			bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
+			bye.WriteU8(static_cast<uint8_t>(RejectReason::IdleTimeout));
+			SendEncrypted(p, Channel::Control, bye.Buffer());
+			const PeerHandle h = p.handle;
+			transport_->Disconnect(h);
+			HandleTransportEvent({ TransportEvent::Type::Disconnected, h, Channel::Control, {} }, nowMs);
+		}
+	}
+
 	// Step DM / TDM match lifecycle (timer, kill-limit victory, 8 s podium, 3 s rematch countdown).
 	StepMatchLifecycle(nowMs);
 }
@@ -548,8 +586,17 @@ void NetCoordinator::Step(uint32_t nowMs)
 void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t nowMs)
 {
 	if(ev.type == TransportEvent::Type::Connected){
+		const std::string remoteIp = transport_ ? transport_->GetPeerRemoteIp(ev.peer) : std::string{};
+		if(!remoteIp.empty() && bannedIps_.find(remoteIp) != bannedIps_.end()){
+			opsLog_.Record(nowMs, "REJECT", "Blocked banned IP " + remoteIp);
+			SendReject(ev.peer, RejectReason::Banned);
+			return;
+		}
 		auto peer = std::make_unique<PeerSession>();
 		peer->handle = ev.peer;
+		peer->remoteIp = remoteIp;
+		peer->lastActivityMs = nowMs;
+		peer->pktWindowStartMs = nowMs;
 		uint8_t keySeed[32]{};
 		const uint64_t seed = cfg_.deterministicCryptoSeed
 			? (cfg_.deterministicCryptoSeed + (rngSeq_++ * 0x10001u))
@@ -569,6 +616,9 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 			Vec3 leavingLastPos{};
 			if(it->second && it->second->playerId != kInvalidPlayerId){
 				leavingId = it->second->playerId;
+				opsLog_.Record(nowMs, "LEAVE",
+					"P" + std::to_string(unsigned(leavingId)) + " (" + it->second->name +
+					(it->second->remoteIp.empty() ? ")" : (", " + it->second->remoteIp + ")")));
 				if(it->second->hasSnapshot)
 					leavingLastPos = it->second->latestSnap.rootPos;
 				playerGrid_.Remove(leavingId);
@@ -637,6 +687,35 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 			return;
 		PeerSession &peer = *it->second;
 
+		// Phase V3-9: Per-peer packet rate limiter & malformed-packet flood protection.
+		if(nowMs >= peer.pktWindowStartMs + 1000u){
+			peer.lastPktsPerSec = peer.pktsThisSec;
+			peer.pktsThisSec = 0u;
+			peer.pktWindowStartMs = nowMs;
+		}
+		peer.pktsThisSec = static_cast<uint16_t>(std::min<uint32_t>(65535u, peer.pktsThisSec + 1u));
+		if(cfg_.maxPacketsPerSec > 0u && peer.pktsThisSec > cfg_.maxPacketsPerSec){
+			if(peer.pktsThisSec == cfg_.maxPacketsPerSec + 1u){
+				opsLog_.Record(nowMs, "RATE_LIMIT",
+					"Throttled peer " + (peer.name.empty() ? std::to_string(ev.peer) : peer.name) +
+					" (" + std::to_string(peer.pktsThisSec) + " pkt/s)");
+			}
+			if(peer.pktsThisSec > static_cast<uint16_t>(cfg_.maxPacketsPerSec * 2u)){
+				if(peer.authState == PeerAuthState::Authenticated){
+					ByteWriter bye(4);
+					bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
+					bye.WriteU8(static_cast<uint8_t>(RejectReason::RateLimited));
+					SendEncrypted(peer, Channel::Control, bye.Buffer());
+				}else{
+					SendReject(peer.handle, RejectReason::RateLimited);
+				}
+				const PeerHandle h = peer.handle;
+				transport_->Disconnect(h);
+				HandleTransportEvent({ TransportEvent::Type::Disconnected, h, Channel::Control, {} }, nowMs);
+			}
+			return;
+		}
+
 		if(peer.authState == PeerAuthState::AwaitingHello){
 			if(ev.channel == Channel::Control)
 				HandleControlPacket(peer, ev.payload.data(), ev.payload.size(), nowMs);
@@ -647,8 +726,21 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 		std::vector<uint8_t> plain;
 		if(!peer.crypto.OpenPacket(ev.payload.data(), ev.payload.size(),
 		                           static_cast<uint8_t>(ev.channel), plain)){
-			if(peer.authState == PeerAuthState::AwaitingAuth)
+			peer.malformedStrikes += 1u;
+			if(peer.authState == PeerAuthState::AwaitingAuth){
+				opsLog_.Record(nowMs, "REJECT", "Crypto auth failed from " + peer.remoteIp);
 				SendReject(peer.handle, RejectReason::CryptoAuthFailed);
+			}else if(peer.malformedStrikes >= 20u){
+				opsLog_.Record(nowMs, "RATE_LIMIT",
+					"Dropped P" + std::to_string(unsigned(peer.playerId)) + " after 20 malformed/tampered packets");
+				ByteWriter bye(4);
+				bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
+				bye.WriteU8(static_cast<uint8_t>(RejectReason::RateLimited));
+				SendEncrypted(peer, Channel::Control, bye.Buffer());
+				const PeerHandle h = peer.handle;
+				transport_->Disconnect(h);
+				HandleTransportEvent({ TransportEvent::Type::Disconnected, h, Channel::Control, {} }, nowMs);
+			}
 			return;
 		}
 		HandleEncryptedPacket(peer, ev.channel, plain.data(), plain.size(), nowMs);
@@ -714,19 +806,35 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			SendReject(peer.handle, RejectReason::MalformedPacket);
 			return;
 		}
+		std::string providedPassword;
+		if(r.Remaining() >= 1u)
+			(void)r.ReadString(providedPassword, 32);
+		if(!cfg_.lobbyPassword.empty() && !ConstantTimePasswordEquals(cfg_.lobbyPassword, providedPassword)){
+			opsLog_.Record(nowMs, "REJECT",
+				"Wrong lobby password from " + (name.empty() ? peer.remoteIp : name));
+			SendReject(peer.handle, RejectReason::InvalidPassword);
+			return;
+		}
 		const ManifestVerdict verdict = ValidateClientCompatibility(cfg_.manifest, cm);
 		if(!verdict.compatible){
+			opsLog_.Record(nowMs, "REJECT",
+				std::string(RejectReasonName(verdict.reason)) + " from " + (name.empty() ? peer.remoteIp : name));
 			SendReject(peer.handle, verdict.reason);
 			return;
 		}
 		const uint8_t newId = AllocatePlayerId();
 		if(newId == kInvalidPlayerId){
+			opsLog_.Record(nowMs, "REJECT", "Server full for " + (name.empty() ? peer.remoteIp : name));
 			SendReject(peer.handle, RejectReason::ServerFull);
 			return;
 		}
 		peer.clientManifest = cm;
 		peer.name = name.empty() ? ("Player" + std::to_string(newId)) : name;
 		peer.playerId = newId;
+		peer.lastActivityMs = nowMs;
+		opsLog_.Record(nowMs, "JOIN",
+			"P" + std::to_string(unsigned(newId)) + " (" + peer.name +
+			(peer.remoteIp.empty() ? ")" : (", " + peer.remoteIp + ")")));
 		if(IsCooperativeMode(cfg_.manifest.mode)){
 			peer.teamId = 0u;
 		}else if(IsTeamGameMode(cfg_.manifest.mode)){
@@ -843,11 +951,21 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 	if(peer.authState != PeerAuthState::Authenticated)
 		return;
 
+	if(ptype != PacketType::VrRigSnapshot && ptype != PacketType::PlayerHealthSync)
+		peer.lastActivityMs = nowMs;
+
 	switch(ptype){
 	case PacketType::VrRigSnapshot: {
 		NetVrRigSnapshot snap{};
 		if(!snap.Decode(r))
 			return;
+		const float movedSq =
+			(snap.rootPos.x - peer.lastActivityPos.x) * (snap.rootPos.x - peer.lastActivityPos.x) +
+			(snap.rootPos.y - peer.lastActivityPos.y) * (snap.rootPos.y - peer.lastActivityPos.y);
+		if(!peer.hasSnapshot || movedSq > 0.25f || std::fabs(snap.bodyYawRad - peer.latestSnap.bodyYawRad) > 0.08f){
+			peer.lastActivityMs = nowMs;
+			peer.lastActivityPos = snap.rootPos;
+		}
 		snap.playerId = peer.playerId; // Authoritative player ID enforcement
 		snap.headLocalOffset = ClampHeadLocalOffset(snap.headLocalOffset);
 		const bool firstSnap = !peer.hasSnapshot;
@@ -2889,6 +3007,151 @@ void NetCoordinator::BroadcastScoreboard()
 	BroadcastEncrypted(Channel::Control, sb.Buffer());
 }
 
+bool NetCoordinator::SendNatPunchTo(const std::string &ip, uint16_t port)
+{
+	if(!running_ || !transport_ || ip.empty() || port == 0u)
+		return false;
+	return transport_->SendRawPunchDatagram(ip, port);
+}
+
+bool NetCoordinator::KickPlayer(uint8_t playerId, const std::string &reason)
+{
+	auto pIt = playerToPeer_.find(playerId);
+	if(pIt == playerToPeer_.end())
+		return false;
+	auto peerIt = peers_.find(pIt->second);
+	if(peerIt == peers_.end() || !peerIt->second)
+		return false;
+	PeerSession &p = *peerIt->second;
+	opsLog_.Record(lastStepNowMs_, "KICK",
+		"Kicked P" + std::to_string(unsigned(playerId)) + " (" + p.name + ")" +
+		(reason.empty() ? "" : (": " + reason)));
+	ByteWriter bye(4);
+	bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
+	bye.WriteU8(static_cast<uint8_t>(RejectReason::Kicked));
+	SendEncrypted(p, Channel::Control, bye.Buffer());
+	const PeerHandle h = p.handle;
+	if(transport_)
+		transport_->Disconnect(h);
+	HandleTransportEvent({ TransportEvent::Type::Disconnected, h, Channel::Control, {} }, lastStepNowMs_);
+	return true;
+}
+
+bool NetCoordinator::BanPlayer(uint8_t playerId, const std::string &reason)
+{
+	auto pIt = playerToPeer_.find(playerId);
+	if(pIt == playerToPeer_.end())
+		return false;
+	auto peerIt = peers_.find(pIt->second);
+	if(peerIt == peers_.end() || !peerIt->second)
+		return false;
+	PeerSession &p = *peerIt->second;
+	const std::string ip = p.remoteIp;
+	if(!ip.empty())
+		bannedIps_.insert(ip);
+	opsLog_.Record(lastStepNowMs_, "BAN",
+		"Banned P" + std::to_string(unsigned(playerId)) + " (" + p.name +
+		(ip.empty() ? ")" : (", IP " + ip + ")")) +
+		(reason.empty() ? "" : (": " + reason)));
+	ByteWriter bye(4);
+	bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
+	bye.WriteU8(static_cast<uint8_t>(RejectReason::Banned));
+	SendEncrypted(p, Channel::Control, bye.Buffer());
+	const PeerHandle h = p.handle;
+	if(transport_)
+		transport_->Disconnect(h);
+	HandleTransportEvent({ TransportEvent::Type::Disconnected, h, Channel::Control, {} }, lastStepNowMs_);
+	return true;
+}
+
+void NetCoordinator::BanIp(const std::string &ip)
+{
+	if(ip.empty()) return;
+	bannedIps_.insert(ip);
+	opsLog_.Record(lastStepNowMs_, "BAN", "Added IP ban: " + ip);
+}
+
+bool NetCoordinator::UnbanIp(const std::string &ip)
+{
+	if(bannedIps_.erase(ip) == 0u)
+		return false;
+	opsLog_.Record(lastStepNowMs_, "UNBAN", "Removed IP ban: " + ip);
+	return true;
+}
+
+bool NetCoordinator::IsIpBanned(const std::string &ip) const
+{
+	return !ip.empty() && bannedIps_.find(ip) != bannedIps_.end();
+}
+
+std::vector<std::string> NetCoordinator::BannedIps() const
+{
+	std::vector<std::string> out(bannedIps_.begin(), bannedIps_.end());
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+std::vector<ConnectedPeerAdminInfo> NetCoordinator::GetConnectedPeerInfos(uint32_t nowMs) const
+{
+	std::vector<ConnectedPeerAdminInfo> out;
+	for(const auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		const PeerSession &p = *kv.second;
+		ConnectedPeerAdminInfo info{};
+		info.playerId = p.playerId;
+		info.teamId = p.teamId;
+		info.name = p.name;
+		info.remoteIp = p.remoteIp;
+		info.score = static_cast<int32_t>(p.score);
+		info.kills = p.kills;
+		info.deaths = p.deaths;
+		info.idleSec = (nowMs >= p.lastActivityMs) ? ((nowMs - p.lastActivityMs) / 1000u) : 0u;
+		info.packetsPerSec = std::max(p.lastPktsPerSec, p.pktsThisSec);
+		info.malformedCount = p.malformedStrikes;
+		out.push_back(std::move(info));
+	}
+	std::sort(out.begin(), out.end(), [](const ConnectedPeerAdminInfo &a, const ConnectedPeerAdminInfo &b) {
+		return a.playerId < b.playerId;
+	});
+	return out;
+}
+
+void NetCoordinator::HotReloadSettings(const std::string &serverName,
+                                       const std::string &lobbyPassword,
+                                       bool inviteOnly,
+                                       uint32_t idleTimeoutSec,
+                                       uint16_t maxPacketsPerSec,
+                                       bool allowCheats,
+                                       bool friendlyFire,
+                                       uint8_t maxWantedStars,
+                                       uint16_t matchKillLimit,
+                                       uint16_t matchTimeLimitSec,
+                                       uint32_t nowMs)
+{
+	if(!serverName.empty())
+		cfg_.serverName = serverName;
+	cfg_.lobbyPassword = lobbyPassword;
+	cfg_.inviteOnly = inviteOnly;
+	cfg_.idleTimeoutSec = idleTimeoutSec;
+	cfg_.maxPacketsPerSec = maxPacketsPerSec;
+	cfg_.manifest.allowCheats = allowCheats;
+	cfg_.manifest.friendlyFire = friendlyFire;
+	cfg_.manifest.maxWantedStars = std::clamp<uint8_t>(maxWantedStars, 1u, 6u);
+	cfg_.manifest.matchKillLimit = std::clamp<uint16_t>(matchKillLimit, 5u, 100u);
+	cfg_.manifest.matchTimeLimitSec = std::clamp<uint16_t>(matchTimeLimitSec, 0u, 1800u);
+	cfg_.matchKillLimit = cfg_.manifest.matchKillLimit;
+	cfg_.matchTimeLimitSec = cfg_.manifest.matchTimeLimitSec;
+	matchState_.killLimit = cfg_.matchKillLimit;
+	matchState_.timeLimitSec = cfg_.matchTimeLimitSec;
+	opsLog_.Record(nowMs, "HOT_RELOAD",
+		"Updated live config: name='" + cfg_.serverName +
+		"', pw=" + (cfg_.lobbyPassword.empty() ? "none" : "set") +
+		", inviteOnly=" + (cfg_.inviteOnly ? "yes" : "no") +
+		", idle=" + std::to_string(cfg_.idleTimeoutSec) + "s, rate=" +
+		std::to_string(cfg_.maxPacketsPerSec) + "pps");
+}
+
 bool NetCoordinator::ReportWaveEnemyEliminated(uint16_t entityId, uint32_t nowMs, uint8_t killerPlayerId)
 {
 	auto it = waveEnemyIds_.find(entityId);
@@ -4727,10 +4990,11 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			                              clientNonce_.data(), serverNonce))
 				return;
 
-			ByteWriter auth(96);
+			ByteWriter auth(132);
 			auth.WriteU8(static_cast<uint8_t>(PacketType::ClientAuth));
 			clientManifest_.Serialize(auth);
 			auth.WriteString(playerName_, 32);
+			auth.WriteString(lobbyPassword_, 32);
 			SendEncrypted(Channel::Control, auth.Buffer());
 			return;
 		}
@@ -4761,6 +5025,9 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 		lastServerRecvMs_ = nowMs;
 		switch(static_cast<PacketType>(ptypeRaw)){
 		case PacketType::Disconnect: {
+			uint8_t reasonRaw = 0u;
+			if(r.Remaining() >= 1u && r.ReadU8(reasonRaw) && reasonRaw != 0u)
+				rejectReason_ = static_cast<RejectReason>(reasonRaw);
 			if(everConnected_)
 				unexpectedDisconnect_ = true;
 			Disconnect();

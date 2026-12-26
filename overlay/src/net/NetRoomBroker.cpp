@@ -672,4 +672,220 @@ bool NetRoomBrokerClient::PopRelayedFrame(RelayedDatagram &out)
 	return true;
 }
 
+namespace {
+
+// Wire framing inside RoomRelayFrame payload: [0xA9, 0x56, kind(0=data,1=connect,2=disconnect), channel, payload...]
+constexpr uint8_t kRelayMagic0 = 0xA9u;
+constexpr uint8_t kRelayMagic1 = 0x56u;
+
+class BrokerRelayTransport final : public INetTransport {
+public:
+	BrokerRelayTransport(std::string brokerIp, uint16_t brokerPort, std::string roomCode,
+	                     uint64_t clientSlotToken, const LanDiscoveryBeacon *hostBeacon,
+	                     const std::array<uint8_t, 16> *hostToken)
+		: brokerIp_(std::move(brokerIp)),
+		  brokerPort_(brokerPort),
+		  roomCode_(NormalizeRoomCode(roomCode)),
+		  clientSlotToken_(clientSlotToken ? clientSlotToken : 0x52454C4159000001ull)
+	{
+		if(hostBeacon != nullptr){
+			hostBeacon_ = *hostBeacon;
+			hasHostBeacon_ = true;
+		}
+		if(hostToken != nullptr)
+			hostToken_ = *hostToken;
+	}
+
+	~BrokerRelayTransport() override { Shutdown(); }
+
+	bool BindServer(uint16_t port, uint8_t maxPeers) override
+	{
+		Shutdown();
+		if(!brokerClient_.Start(port))
+			return false;
+		isServer_ = true;
+		maxPeers_ = maxPeers;
+		if(!hasHostBeacon_){
+			hostBeacon_.roomCode = roomCode_;
+			hostBeacon_.gamePort = brokerClient_.BoundPort();
+			hostBeacon_.maxPlayers = maxPeers;
+		}else{
+			hostBeacon_.roomCode = roomCode_;
+		}
+		lastRegisterMs_ = 0u;
+		brokerClient_.SendRegister(brokerIp_, brokerPort_, hostBeacon_, hostToken_);
+		return true;
+	}
+
+	bool ConnectClient(const std::string &/*host*/, uint16_t /*port*/) override
+	{
+		Shutdown();
+		if(!brokerClient_.Start(0u))
+			return false;
+		isServer_ = false;
+		pendingClientConnect_ = true;
+		// Send lightweight relay hello so host emits TransportEvent::Connected immediately.
+		uint8_t hello[4] = { kRelayMagic0, kRelayMagic1, 1u, static_cast<uint8_t>(Channel::Control) };
+		brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, clientSlotToken_, hello, sizeof(hello));
+		return true;
+	}
+
+	void Disconnect(PeerHandle peer) override
+	{
+		if(!brokerClient_.IsRunning())
+			return;
+		uint8_t bye[4] = { kRelayMagic0, kRelayMagic1, 2u, static_cast<uint8_t>(Channel::Control) };
+		if(isServer_){
+			auto it = handleToSlot_.find(peer);
+			if(it != handleToSlot_.end()){
+				brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, it->second, bye, sizeof(bye));
+				slotToHandle_.erase(it->second);
+				handleToSlot_.erase(it);
+			}
+		}else{
+			brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, clientSlotToken_, bye, sizeof(bye));
+		}
+	}
+
+	void Shutdown() override
+	{
+		brokerClient_.Stop();
+		slotToHandle_.clear();
+		handleToSlot_.clear();
+		pendingClientConnect_ = false;
+		isServer_ = false;
+	}
+
+	bool Send(PeerHandle peer, Channel channel, const uint8_t *data, size_t size) override
+	{
+		if(!brokerClient_.IsRunning() || data == nullptr || size == 0u || size + 4u > kMaxSafeMtu)
+			return false;
+		std::vector<uint8_t> frame;
+		frame.reserve(4u + size);
+		frame.push_back(kRelayMagic0);
+		frame.push_back(kRelayMagic1);
+		frame.push_back(0u); // data
+		frame.push_back(static_cast<uint8_t>(channel));
+		frame.insert(frame.end(), data, data + size);
+
+		bool ok = false;
+		if(isServer_){
+			auto it = handleToSlot_.find(peer);
+			if(it == handleToSlot_.end())
+				return false;
+			ok = brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, it->second, frame.data(), frame.size());
+		}else{
+			ok = brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, clientSlotToken_, frame.data(), frame.size());
+		}
+		if(ok){
+			stats_.packetsSent += 1u;
+			stats_.bytesSent += frame.size() + 32u;
+		}
+		return ok;
+	}
+
+	void Poll(uint32_t nowMs, std::vector<TransportEvent> &outEvents) override
+	{
+		outEvents.clear();
+		if(!brokerClient_.IsRunning())
+			return;
+		if(isServer_ && (lastRegisterMs_ == 0u || nowMs - lastRegisterMs_ >= 5000u)){
+			lastRegisterMs_ = nowMs;
+			brokerClient_.SendRegister(brokerIp_, brokerPort_, hostBeacon_, hostToken_);
+		}
+		if(!isServer_ && pendingClientConnect_){
+			pendingClientConnect_ = false;
+			outEvents.push_back({ TransportEvent::Type::Connected, 1u, Channel::Control, {} });
+		}
+		brokerClient_.Poll(nowMs);
+		RelayedDatagram dg{};
+		while(brokerClient_.PopRelayedFrame(dg)){
+			if(dg.payload.size() < 4u || dg.payload[0] != kRelayMagic0 || dg.payload[1] != kRelayMagic1)
+				continue;
+			const uint8_t kind = dg.payload[2];
+			const Channel ch = dg.payload[3] < static_cast<uint8_t>(Channel::Count)
+				? static_cast<Channel>(dg.payload[3])
+				: Channel::Control;
+			stats_.packetsReceived += 1u;
+			stats_.bytesReceived += dg.payload.size() + 32u;
+
+			if(isServer_){
+				if(dg.fromHost) continue;
+				auto sit = slotToHandle_.find(dg.clientSlotToken);
+				PeerHandle h = kInvalidPeerHandle;
+				if(sit == slotToHandle_.end()){
+					if(kind == 2u || slotToHandle_.size() >= maxPeers_)
+						continue;
+					h = nextPeerHandle_++;
+					slotToHandle_[dg.clientSlotToken] = h;
+					handleToSlot_[h] = dg.clientSlotToken;
+					outEvents.push_back({ TransportEvent::Type::Connected, h, Channel::Control, {} });
+				}else{
+					h = sit->second;
+				}
+				if(kind == 2u){
+					slotToHandle_.erase(dg.clientSlotToken);
+					handleToSlot_.erase(h);
+					outEvents.push_back({ TransportEvent::Type::Disconnected, h, Channel::Control, {} });
+				}else if(kind == 0u && dg.payload.size() > 4u){
+					std::vector<uint8_t> body(dg.payload.begin() + 4, dg.payload.end());
+					outEvents.push_back({ TransportEvent::Type::Packet, h, ch, std::move(body) });
+				}
+			}else{
+				if(!dg.fromHost || dg.clientSlotToken != clientSlotToken_) continue;
+				if(kind == 2u){
+					outEvents.push_back({ TransportEvent::Type::Disconnected, 1u, Channel::Control, {} });
+				}else if(kind == 0u && dg.payload.size() > 4u){
+					std::vector<uint8_t> body(dg.payload.begin() + 4, dg.payload.end());
+					outEvents.push_back({ TransportEvent::Type::Packet, 1u, ch, std::move(body) });
+				}
+			}
+		}
+	}
+
+	uint16_t LocalBoundPort() const override { return brokerClient_.BoundPort(); }
+	TransportStats GetStats() const override { return stats_; }
+	std::string GetPeerRemoteIp(PeerHandle peer) const override
+	{
+		if(isServer_){
+			auto it = handleToSlot_.find(peer);
+			if(it != handleToSlot_.end())
+				return "relay:" + std::to_string(it->second);
+		}
+		return "relay:" + brokerIp_;
+	}
+
+private:
+	std::string brokerIp_;
+	uint16_t brokerPort_ = kDefaultBrokerPort;
+	std::string roomCode_;
+	uint64_t clientSlotToken_ = 0;
+	LanDiscoveryBeacon hostBeacon_{};
+	bool hasHostBeacon_ = false;
+	std::array<uint8_t, 16> hostToken_{};
+	NetRoomBrokerClient brokerClient_;
+	bool isServer_ = false;
+	uint8_t maxPeers_ = 16;
+	bool pendingClientConnect_ = false;
+	uint32_t lastRegisterMs_ = 0u;
+	PeerHandle nextPeerHandle_ = 1u;
+	std::unordered_map<uint64_t, PeerHandle> slotToHandle_;
+	std::unordered_map<PeerHandle, uint64_t> handleToSlot_;
+	TransportStats stats_{};
+};
+
+} // namespace
+
+std::unique_ptr<INetTransport> CreateBrokerRelayTransport(
+	const std::string &brokerIp,
+	uint16_t brokerPort,
+	const std::string &roomCode,
+	uint64_t clientSlotToken,
+	const LanDiscoveryBeacon *hostBeacon,
+	const std::array<uint8_t, 16> *hostToken)
+{
+	return std::make_unique<BrokerRelayTransport>(
+		brokerIp, brokerPort, roomCode, clientSlotToken, hostBeacon, hostToken);
+}
+
 } // namespace lcvr::net

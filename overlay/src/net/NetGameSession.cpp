@@ -10,6 +10,7 @@
 #include "NetObjectiveModes.h"
 #include "NetQuantize.h"
 #include "NetRoomBroker.h"
+#include "NetServerFavorites.h"
 #include "NetSpawnResolver.h"
 #include "NetTransport.h"
 #include "NetVoiceChat.h"
@@ -318,6 +319,11 @@ std::string gDirectHostIp = "127.0.0.1";
 uint16_t gDirectPort = kDefaultGamePort;
 std::string gBrokerIp;
 uint16_t gBrokerPort = kDefaultBrokerPort;
+bool gSelectedInviteOnly = false;
+std::string gLobbyPassword;
+std::string gJoinPassword;
+std::vector<SavedFavoriteServer> gFavoriteServers;
+bool gFavoritesLoaded = false;
 std::string gTargetJoinRoomCode;
 std::string gPendingBrokerLookupCode;
 std::array<uint8_t, 16> gHostBrokerToken{};
@@ -11803,10 +11809,98 @@ RaceVehicleClass SelectedRaceVehicleClass() { return gSelectedRaceVehicleClass; 
 bool SelectedRequireStrictEvenTeams() { return gSelectedRequireStrictEvenTeams; }
 VoiceChannelMode SelectedVoiceMode() { return gSelectedVoice; }
 
+std::string GetFavoritesFilePath()
+{
+	const char *root = platform::storageRoot();
+	std::string path = (root != nullptr && root[0] != '\0')
+		? (std::string(root) + "/lcvr_mp_favorites.ini")
+		: std::string("lcvr_mp_favorites.ini");
+	for(char &c : path){
+		if(c == '\\') c = '/';
+	}
+	return path;
+}
+
+void EnsureFavoritesLoaded()
+{
+	if(gFavoritesLoaded)
+		return;
+	gFavoritesLoaded = true;
+	LoadFavoriteServersFromFile(GetFavoritesFilePath(), gFavoriteServers);
+}
+
+constexpr const char *kVrPasswordPresets[5] = { "", "1234", "2001", "3333", "8BALL" };
+
+std::string CyclePasswordPresetValue(const std::string &current, int direction)
+{
+	int idx = 0;
+	for(int i = 0; i < 5; ++i){
+		if(current == kVrPasswordPresets[i]){
+			idx = i;
+			break;
+		}
+	}
+	idx = (idx + 5 + (direction >= 0 ? 1 : -1)) % 5;
+	return kVrPasswordPresets[idx];
+}
+
 void SetDirectConnectTarget(const std::string &hostIp, uint16_t port)
 {
 	if(!hostIp.empty()) gDirectHostIp = hostIp;
 	if(port != 0) gDirectPort = port;
+}
+
+void SetLobbyPassword(const std::string &password)
+{
+	gLobbyPassword = password.substr(0, 32);
+}
+
+void SetJoinPassword(const std::string &password)
+{
+	gJoinPassword = password.substr(0, 32);
+}
+
+void CycleSelectedInviteOnly(int /*direction*/)
+{
+	gSelectedInviteOnly = !gSelectedInviteOnly;
+}
+
+void CycleLobbyPasswordPreset(int direction)
+{
+	gLobbyPassword = CyclePasswordPresetValue(gLobbyPassword, direction);
+}
+
+void CycleJoinPasswordPreset(int direction)
+{
+	gJoinPassword = CyclePasswordPresetValue(gJoinPassword, direction);
+}
+
+bool SaveCurrentTargetAsFavorite(const std::string &customName)
+{
+	EnsureFavoritesLoaded();
+	if(gDirectHostIp.empty() && gTargetJoinRoomCode.empty())
+		return false;
+	SavedFavoriteServer fav{};
+	fav.hostIp = gDirectHostIp;
+	fav.port = gDirectPort ? gDirectPort : kDefaultGamePort;
+	fav.brokerIp = gBrokerIp;
+	fav.brokerPort = gBrokerPort ? gBrokerPort : kDefaultBrokerPort;
+	fav.roomCode = gTargetJoinRoomCode;
+	fav.password = gJoinPassword;
+	fav.name = !customName.empty()
+		? customName
+		: (!fav.roomCode.empty() ? ("ROOM " + fav.roomCode) : (fav.hostIp + ":" + std::to_string(fav.port)));
+	UpsertFavoriteServer(gFavoriteServers, fav);
+	return SaveFavoriteServersToFile(GetFavoritesFilePath(), gFavoriteServers);
+}
+
+bool RemoveFavoriteServer(size_t index)
+{
+	EnsureFavoritesLoaded();
+	if(index >= gFavoriteServers.size())
+		return false;
+	gFavoriteServers.erase(gFavoriteServers.begin() + static_cast<ptrdiff_t>(index));
+	return SaveFavoriteServersToFile(GetFavoritesFilePath(), gFavoriteServers);
 }
 
 void SetBrokerEndpoint(const std::string &brokerIp, uint16_t brokerPort)
@@ -11993,7 +12087,7 @@ void PollBackgroundNetwork()
 	const uint32_t monoMs = MonotonicClockMs();
 	if(gLanScanner.IsRunning())
 		gLanScanner.Poll(monoMs, 10000u);
-	if(gHostCoordinator && gLanResponder.IsRunning()){
+	if(gHostCoordinator && gLanResponder.IsRunning() && !gHostCoordinator->IsInviteOnly()){
 		const LanDiscoveryBeacon beacon = gHostCoordinator->BuildDiscoveryBeacon();
 		gLanResponder.PollAndRespond(beacon);
 		if(gLastLanBeaconBroadcastMs == 0u || monoMs - gLastLanBeaconBroadcastMs >= 1500u){
@@ -12016,6 +12110,8 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	cfg.matchTimeLimitSec = cfg.manifest.matchTimeLimitSec;
 	cfg.port = port;
 	cfg.serverName = std::string("LCVR ") + ArenaDisplayName(arena);
+	cfg.lobbyPassword = gLobbyPassword;
+	cfg.inviteOnly = gSelectedInviteOnly;
 
 	auto srv = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 	if(!srv->Start()){
@@ -12026,6 +12122,7 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	const uint16_t boundPort = srv->BoundPort();
 	auto cli = std::make_unique<NetClientSession>(
 		cfg.manifest, "HostVR", CreateEnetUdpTransport(), 0);
+	cli->SetLobbyPassword(gLobbyPassword);
 	if(!cli->Connect("127.0.0.1", boundPort)){
 		srv->Stop();
 		gStatusText = "LOOPBACK CONNECT FAILED";
@@ -12072,7 +12169,8 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	FillSecureRandom(gHostBrokerToken.data(), gHostBrokerToken.size(), 0);
 	gPickups.LoadArena(arena);
 	platform::setLanMulticastLock(true);
-	gLanResponder.Start(kDefaultDiscoveryPort);
+	if(!gSelectedInviteOnly)
+		gLanResponder.Start(kDefaultDiscoveryPort);
 	gLastLanBeaconBroadcastMs = 0;
 	if(!gBrokerIp.empty()){
 		if(!gBrokerClient.IsRunning()) gBrokerClient.Start(0);
@@ -12123,6 +12221,7 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	const std::string displayName = gLocalPlayerName.empty() ? "ClientVR" : gLocalPlayerName;
 	auto cli = std::make_unique<NetClientSession>(
 		m, displayName, CreateEnetUdpTransport(), 0);
+	cli->SetLobbyPassword(gJoinPassword);
 	if(!cli->Connect(gDirectHostIp, gDirectPort)){
 		gStatusText = "CONNECT FAILED";
 		return false;
@@ -12449,8 +12548,15 @@ UiSnapshot GetUiSnapshot()
 	out.selectedTraffic = gSelectedTraffic;
 	out.selectedWanted = gSelectedWanted;
 	out.selectedMaxWantedStars = gSelectedMaxWantedStars;
+	EnsureFavoritesLoaded();
 	out.selectedCheatsAllowed = gSelectedCheatsAllowed;
 	out.selectedUnlockAllIslands = gSelectedUnlockAllIslands;
+	out.selectedInviteOnly = gSelectedInviteOnly;
+	out.lobbyPassword = gLobbyPassword;
+	out.joinPassword = gJoinPassword;
+	out.brokerIp = gBrokerIp;
+	out.brokerPort = gBrokerPort;
+	out.favoriteServers = gFavoriteServers;
 	out.selectedStealthRuleset = gSelectedStealthRuleset;
 	out.selectedFriendlyFire = gSelectedFriendlyFire;
 	out.selectedMinPlayers = gSelectedMinPlayers;
@@ -12566,6 +12672,13 @@ void Tick()
 
 	if(gBrokerClient.IsRunning()){
 		gBrokerClient.Poll(nowMs);
+		if(gHostCoordinator){
+			RoomPunchHintInfo hint{};
+			while(gBrokerClient.PopPunchHint(hint)){
+				for(int p = 0; p < 3; ++p)
+					gHostCoordinator->SendNatPunchTo(hint.clientPublicIp, hint.clientPublicPort);
+			}
+		}
 		if(!gPendingBrokerLookupCode.empty()){
 			const auto &res = gBrokerClient.LastLookupResult();
 			if(res.received && NormalizeRoomCode(res.roomCode) == gPendingBrokerLookupCode){
@@ -12597,8 +12710,10 @@ void Tick()
 	gClient->Step(nowMs);
 
 	if(gClient->GetState() == NetClientSession::State::Rejected){
-		gStatusText = "REJECTED (CODE " + std::to_string(static_cast<int>(gClient->LastRejectReason())) + ")";
-		PushNetPager("NET SESSION REJECTED - CHECK ENGINE/MOD MANIFEST");
+		const char *why = RejectReasonName(gClient->LastRejectReason());
+		gStatusText = std::string("REJECTED: ") + why;
+		PushNetPager(std::string("NET REJECTED - ") + why);
+		ShowModeHudBanner(gStatusText.c_str(), 2800u, SOUND_FRONTEND_FAIL);
 		Disconnect();
 		return;
 	}

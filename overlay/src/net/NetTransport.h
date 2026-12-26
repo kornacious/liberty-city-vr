@@ -50,6 +50,10 @@ public:
 
 	virtual uint16_t LocalBoundPort() const = 0;
 	virtual TransportStats GetStats() const = 0;
+
+	// Optional NAT hole-punch & peer IP inspection (supported by EnetUdpTransport; no-op in loopback).
+	virtual bool SendRawPunchDatagram(const std::string &/*ip*/, uint16_t /*port*/) { return false; }
+	virtual std::string GetPeerRemoteIp(PeerHandle /*peer*/) const { return {}; }
 };
 
 // LAN discovery beacon payload (broadcast/responded over UDP port 23315).
