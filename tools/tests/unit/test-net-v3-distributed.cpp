@@ -8,7 +8,9 @@
 #include "NetStudioConfig.h"
 #include "NetVoiceSpatializer.h"
 #include "NetWantedEscalation.h"
+#include "WorldSession.h"
 #include "client/FlatVrRigInput.h"
+#include "client/NetClientTransition.h"
 
 #include <cassert>
 #include <cmath>
@@ -2586,7 +2588,38 @@ void TestSoloArcadeOfflineControllers()
 	assert(solo.LastRaceElapsedMs() > 0u);
 	assert(raceCash == static_cast<uint32_t>(rs.checkpointCount) * 250u + 2500u);
 
-	std::printf("  [PASS] Singleplayer Backport #2: Offline Solo Arcade (Wave Survival, Rampage/Paramedic/Firefighter, Street Race & story-mission guard)\n");
+	// 5. High-Star Evasion Decay (2*-6*) Singleplayer vs Multiplayer isolation + Quick-Snapshot transition state.
+	{
+		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+		WorldSession::singlePlayerHighStarEvasionDecay = false;
+		WorldSession::allowHighStarEvasionDecay = false;
+		assert(!WorldSession::AllowHighStarEvasionDecay()); // Default authentic GTA III (1* only)
+
+		WorldSession::singlePlayerHighStarEvasionDecay = true;
+		assert(WorldSession::AllowHighStarEvasionDecay()); // Enabled in Singleplayer
+
+		// In Multiplayer, server policy overrides local Singleplayer preference!
+		WorldSession::SetMode(WorldSession::EngineMode::MultiplayerClient);
+		assert(!WorldSession::AllowHighStarEvasionDecay());
+		WorldSession::allowHighStarEvasionDecay = true;
+		assert(WorldSession::AllowHighStarEvasionDecay());
+		// Disconnecting clears MP hooks without wiping the user's persistent SP preference.
+		WorldSession::ClearDistributedClientHooks();
+		assert(!WorldSession::allowHighStarEvasionDecay);
+		assert(WorldSession::singlePlayerHighStarEvasionDecay);
+		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+		assert(WorldSession::AllowHighStarEvasionDecay());
+		WorldSession::singlePlayerHighStarEvasionDecay = false;
+
+		SessionTransitionRequest qReq{};
+		qReq.kind = SessionTransitionKind::RestoreQuickSnapshot;
+		assert(qReq.Pending());
+		assert(!qReq.EntersMultiplayer());
+		qReq.Clear();
+		assert(!qReq.Pending());
+	}
+
+	std::printf("  [PASS] Singleplayer Backports #2-#5: Solo Arcade, 2*-6* Evasion Decay isolation & Quick-Snapshot transition\n");
 }
 
 } // namespace

@@ -1055,6 +1055,27 @@ void ActivateHit(const HitTarget &hit, float hitPx, float hitPy, const std::vect
 					gModal = ModalDeleteSlot;
 					gModalSlot = ge.slot;
 					gModalFocus = 1;
+				} else if(ge.action == GameEntry::ActionSaveQuickSnapshot) {
+					if(NetGameSession::SaveQuickSnapshot()) {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+						std::snprintf(gNotice, sizeof(gNotice), "QUICK SNAPSHOT SAVED");
+					} else {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+						std::snprintf(gNotice, sizeof(gNotice), "SNAPSHOT UNAVAILABLE RIGHT NOW");
+					}
+					RefreshGameEntries();
+				} else if(ge.action == GameEntry::ActionLoadQuickSnapshot) {
+					if(NetGameSession::RequestRestoreQuickSnapshot()) {
+						std::snprintf(gNotice, sizeof(gNotice), "RESTORING QUICK SNAPSHOT...");
+					} else {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+						std::snprintf(gNotice, sizeof(gNotice), "NO QUICK SNAPSHOT SAVED");
+						RefreshGameEntries();
+					}
+				} else if(ge.action == GameEntry::ActionDeleteQuickSnapshot) {
+					NetGameSession::DeleteQuickSnapshot();
+					std::snprintf(gNotice, sizeof(gNotice), "QUICK SNAPSHOT DELETED");
+					RefreshGameEntries();
 				}
 			}
 		} else if(gActiveApp == AppNet) {
@@ -1435,6 +1456,27 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 					}
 				} else if(ge.action == GameEntry::ActionDeleteSlot) {
 					gModal = ModalDeleteSlot; gModalSlot = ge.slot; gModalFocus = 1;
+				} else if(ge.action == GameEntry::ActionSaveQuickSnapshot) {
+					if(NetGameSession::SaveQuickSnapshot()) {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+						std::snprintf(gNotice, sizeof(gNotice), "QUICK SNAPSHOT SAVED");
+					} else {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+						std::snprintf(gNotice, sizeof(gNotice), "SNAPSHOT UNAVAILABLE RIGHT NOW");
+					}
+					RefreshGameEntries();
+				} else if(ge.action == GameEntry::ActionLoadQuickSnapshot) {
+					if(NetGameSession::RequestRestoreQuickSnapshot()) {
+						std::snprintf(gNotice, sizeof(gNotice), "RESTORING QUICK SNAPSHOT...");
+					} else {
+						DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+						std::snprintf(gNotice, sizeof(gNotice), "NO QUICK SNAPSHOT SAVED");
+						RefreshGameEntries();
+					}
+				} else if(ge.action == GameEntry::ActionDeleteQuickSnapshot) {
+					NetGameSession::DeleteQuickSnapshot();
+					std::snprintf(gNotice, sizeof(gNotice), "QUICK SNAPSHOT DELETED");
+					RefreshGameEntries();
 				}
 				gTextureDirty = true;
 			}

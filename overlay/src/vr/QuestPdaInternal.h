@@ -107,6 +107,9 @@ struct GameEntry {
 		ActionLoadSlot = 4,
 		ActionDeleteSlot = 5,
 		ActionSaveSlot = 6,
+		ActionSaveQuickSnapshot = 7,
+		ActionLoadQuickSnapshot = 8,
+		ActionDeleteQuickSnapshot = 9,
 	};
 	Action action = ActionNone;
 	int slot = 0; // AUTOSAVE_SLOT (-1) or 0..7

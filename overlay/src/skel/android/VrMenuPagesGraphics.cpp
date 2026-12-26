@@ -563,6 +563,9 @@ DrawQuestTrafficPage(void)
 		"VEHICLE DEFORMATION  < OPEN - %s >",
 		VehicleDeformation::IsVehicleDeformationEnabled() ? "ON" : "OFF");
 	strcpy(rows[VR_TRAFFIC_RAGDOLLS], "RAGDOLL  < OPEN >");
+	snprintf(rows[VR_TRAFFIC_POLICE_EVASION_DECAY], sizeof(rows[0]),
+		"2*-6* POLICE EVASION DECAY  < %s >",
+		WorldSession::singlePlayerHighStarEvasionDecay ? "ON" : "OFF");
 	strcpy(rows[VR_TRAFFIC_DEFAULTS],
 		"RESTORE DEFAULTS < 100/100% / MEASURE / BALANCED / STOCK / DEFORM OFF >");
 	strcpy(rows[VR_TRAFFIC_BACK], "BACK TO SETTINGS");

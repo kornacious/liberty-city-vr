@@ -455,8 +455,9 @@ DrawQuestCheatPage(void)
 		gVrCheatCategory == VrCheatMenu::GENERAL ? "FLIGHT: STICK MOVE / A UP / B DOWN / R2 BOOST" : nullptr);
 	const int cheatCount = VrCheatMenu::Count(gVrCheatCategory,
 		GetVrCheatCount());
+	const int extraGeneralCount = (gVrCheatCategory == VrCheatMenu::GENERAL) ? 1 : 0;
 	const int count = gVrCheatCategory == VrCheatMenu::WEAPONS ?
-		cheatCount+VrCheatWeapons::Count() : cheatCount;
+		cheatCount+VrCheatWeapons::Count() : cheatCount+extraGeneralCount;
 	const int first = count > 0 ?
 		(gVrCheatSelection/VR_CHEAT_ITEMS_PER_PAGE)*
 			VR_CHEAT_ITEMS_PER_PAGE : 0;
@@ -464,16 +465,21 @@ DrawQuestCheatPage(void)
 	    row < VR_CHEAT_ITEMS_PER_PAGE && first+row < count;
 	    row++){
 		const int item = first+row;
+		const bool isUnlockAllIslandsItem =
+			(gVrCheatCategory == VrCheatMenu::GENERAL && item == cheatCount);
 		const int source = item < cheatCount ?
 			VrCheatMenu::SourceIndex(gVrCheatCategory, item, GetVrCheatCount()) : -1;
-		const char *name = gVrCheatCategory == VrCheatMenu::WEAPONS ?
-			(item < cheatCount ?
-				(item == 0 ? "GIVE ALL WEAPONS" : GetVrCheatName(source)) :
-				VrCheatWeapons::kWeapons[item-cheatCount].name) :
-			GetVrCheatName(source);
+		const char *name = isUnlockAllIslandsItem ?
+			"UNLOCK ALL 3 ISLANDS" :
+			(gVrCheatCategory == VrCheatMenu::WEAPONS ?
+				(item < cheatCount ?
+					(item == 0 ? "GIVE ALL WEAPONS" : GetVrCheatName(source)) :
+					VrCheatWeapons::kWeapons[item-cheatCount].name) :
+				GetVrCheatName(source));
 		bool toggleEnabled = false;
-		const bool isToggle = source >= 0 &&
-			GetVrCheatToggleState(source, &toggleEnabled);
+		const bool isToggle = isUnlockAllIslandsItem
+			? (toggleEnabled = NetGameSession::IsSinglePlayerAllIslandsUnlocked(), true)
+			: (source >= 0 && GetVrCheatToggleState(source, &toggleEnabled));
 		char label[128];
 		int nameLength = (int)strlen(name);
 		// Older backend names already carry a state suffix. Render it once,

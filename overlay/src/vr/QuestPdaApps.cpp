@@ -110,6 +110,15 @@ void RefreshGameEntries() {
 			autoValid ? ("AUTOSAVE: " + autoMission) : "AUTOSAVE (EMPTY)",
 			autoDate, autoValid
 		});
+		if(NetGameSession::Role() == NetGameSession::SessionRole::Offline) {
+			const bool hasSnap = NetGameSession::HasQuickSnapshot();
+			gGameEntries.push_back({
+				GameEntry::ActionLoadQuickSnapshot, -2,
+				hasSnap ? "QUICK-RESTORE SNAPSHOT" : "QUICK SNAPSHOT (EMPTY)",
+				hasSnap ? NetGameSession::GetQuickSnapshotLabel() : "-",
+				hasSnap
+			});
+		}
 
 		for(int s = 0; s < SLOT_COUNT; ++s) {
 			const int status = Slots[s + 1];
@@ -142,6 +151,15 @@ void RefreshGameEntries() {
 		// SAVE tab: quick-save anywhere (except on a mission / unavailable states)
 		const bool canSave = CanQuickSaveGame();
 		gGameLastCanQuickSave = canSave;
+		if(NetGameSession::Role() == NetGameSession::SessionRole::Offline) {
+			const bool canSnap = NetGameSession::CanSaveQuickSnapshot();
+			gGameEntries.push_back({
+				GameEntry::ActionSaveQuickSnapshot, -2,
+				"QUICK-SAVE SNAPSHOT",
+				canSnap ? (NetGameSession::HasQuickSnapshot() ? ("OVERWRITE " + NetGameSession::GetQuickSnapshotLabel()) : "SAVE NOW") : "UNAVAILABLE",
+				canSnap
+			});
+		}
 		if(!canSave) {
 			const char *reason = CTheScripts::IsPlayerOnAMission()
 				? "SAVE UNAVAILABLE DURING MISSION"
@@ -180,7 +198,15 @@ void RefreshGameEntries() {
 			gGameEntries.push_back({ GameEntry::ActionSaveSlot, s, title, date, canSave });
 		}
 	} else {
-		// DELETE tab: manual save slots 1..8 only (no New Game, no Autosave)
+		// DELETE tab: manual save slots 1..8 (+ quick snapshot if present)
+		if(NetGameSession::Role() == NetGameSession::SessionRole::Offline && NetGameSession::HasQuickSnapshot()) {
+			gGameEntries.push_back({
+				GameEntry::ActionDeleteQuickSnapshot, -2,
+				"QUICK SNAPSHOT",
+				NetGameSession::GetQuickSnapshotLabel(),
+				true
+			});
+		}
 		for(int s = 0; s < SLOT_COUNT; ++s) {
 			const int status = Slots[s + 1];
 			bool present = (status != SLOT_EMPTY);
@@ -769,6 +795,10 @@ enum class NetRowAction : uint8_t {
 	SoloCycleRaceArena,
 	SoloCycleRaceVehicle,
 	SoloCycleRaceLaps,
+	SoloToggleAllIslands,
+	SoloToggleEvasionDecay,
+	SoloSaveQuickSnapshot,
+	SoloRestoreQuickSnapshot,
 	ConfirmTransition,
 	CancelTransition
 };
@@ -839,7 +869,9 @@ void RefreshNetRows() {
 			action == NetRowAction::SoloCycleWaveArena ||
 			action == NetRowAction::SoloCycleRaceArena ||
 			action == NetRowAction::SoloCycleRaceVehicle ||
-			action == NetRowAction::SoloCycleRaceLaps);
+			action == NetRowAction::SoloCycleRaceLaps ||
+			action == NetRowAction::SoloToggleAllIslands ||
+			action == NetRowAction::SoloToggleEvasionDecay);
 		gNetRows.push_back(std::move(rv));
 		gNetRowBindings.push_back({ action, lanIndex });
 	};
@@ -1174,6 +1206,10 @@ void RefreshNetRows() {
 			              snap.soloRaceLaps == 1u ? "LAP" : "LAPS");
 			pushRow("RACE LAPS", lapBuf, editableOffline, NetRowAction::SoloCycleRaceLaps);
 		}
+		pushRow("UNLOCK ALL 3 ISLANDS", snap.spAllIslandsUnlocked ? "UNLOCKED" : "STORY LOCKED", editableOffline, NetRowAction::SoloToggleAllIslands);
+		pushRow("2*-6* POLICE EVASION DECAY", snap.spHighStarEvasionDecay ? "ON" : "OFF", editableOffline, NetRowAction::SoloToggleEvasionDecay);
+		pushRow("QUICK-SAVE SNAPSHOT", snap.quickSnapshotAvailable ? snap.quickSnapshotLabel : "SAVE NOW", editableOffline && NetGameSession::CanSaveQuickSnapshot(), NetRowAction::SoloSaveQuickSnapshot);
+		pushRow("QUICK-RESTORE SNAPSHOT", snap.quickSnapshotAvailable ? snap.quickSnapshotLabel : "EMPTY", editableOffline && snap.quickSnapshotAvailable, NetRowAction::SoloRestoreQuickSnapshot);
 		if(!snap.soloArcadeNotice.empty()) {
 			pushRow("LAST EVENT", snap.soloArcadeNotice, false);
 		}
@@ -1312,6 +1348,14 @@ bool CycleNetRow(int rowIndex, int direction) {
 	case NetRowAction::SoloCycleRaceLaps:
 		if(!editableOffline) return false;
 		NetGameSession::CycleSoloRaceLaps(direction);
+		break;
+	case NetRowAction::SoloToggleAllIslands:
+		if(!editableOffline) return false;
+		NetGameSession::ToggleSinglePlayerAllIslandsUnlocked();
+		break;
+	case NetRowAction::SoloToggleEvasionDecay:
+		if(!editableOffline) return false;
+		NetGameSession::ToggleSinglePlayerHighStarEvasionDecay();
 		break;
 	case NetRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;
@@ -1542,6 +1586,18 @@ void ActivateNetRow(int rowIndex) {
 	case NetRowAction::SoloResetRaceCar:
 		if(NetGameSession::ResetSoloRaceVehicle())
 			std::snprintf(gNotice, sizeof(gNotice), "RACE VEHICLE RESET");
+		break;
+	case NetRowAction::SoloSaveQuickSnapshot:
+		if(NetGameSession::SaveQuickSnapshot())
+			std::snprintf(gNotice, sizeof(gNotice), "QUICK SNAPSHOT SAVED");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "SNAPSHOT UNAVAILABLE RIGHT NOW");
+		break;
+	case NetRowAction::SoloRestoreQuickSnapshot:
+		if(NetGameSession::RequestRestoreQuickSnapshot())
+			std::snprintf(gNotice, sizeof(gNotice), "RESTORING QUICK SNAPSHOT...");
+		else
+			std::snprintf(gNotice, sizeof(gNotice), "NO QUICK SNAPSHOT SAVED");
 		break;
 	default:
 		break;

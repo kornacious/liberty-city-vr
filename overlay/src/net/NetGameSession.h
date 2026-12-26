@@ -87,6 +87,10 @@ struct UiSnapshot {
 	uint8_t soloRaceLaps = 2;
 	std::string soloArcadeSummary;
 	std::string soloArcadeNotice;
+	bool spAllIslandsUnlocked = false;
+	bool spHighStarEvasionDecay = false;
+	bool quickSnapshotAvailable = false;
+	std::string quickSnapshotLabel;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
 	struct PeerVoiceUiState {
@@ -183,6 +187,16 @@ void CycleSoloWaveArena(int direction);
 void CycleSoloRaceArena(int direction);
 void CycleSoloRaceVehicleClass(int direction);
 void CycleSoloRaceLaps(int direction);
+bool IsSinglePlayerAllIslandsUnlocked();
+bool SetSinglePlayerAllIslandsUnlocked(bool unlock);
+bool ToggleSinglePlayerAllIslandsUnlocked();
+bool ToggleSinglePlayerHighStarEvasionDecay();
+bool HasQuickSnapshot();
+std::string GetQuickSnapshotLabel();
+bool CanSaveQuickSnapshot();
+bool SaveQuickSnapshot();
+bool RequestRestoreQuickSnapshot();
+bool DeleteQuickSnapshot();
 lcvr::net::GameModeId SelectedMode();
 lcvr::net::ArenaMapId SelectedArena();
 lcvr::net::TrafficDensityMode SelectedTraffic();

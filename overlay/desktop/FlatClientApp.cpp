@@ -1173,6 +1173,23 @@ struct FlatClientState {
 					ImGui::SameLine();
 					if(ImGui::SmallButton("+Lap")) NetGameSession::CycleSoloRaceLaps(1);
 				}
+
+				// Singleplayer Sandbox QoL: High-Star Evasion Decay, All-3-Islands Unlock, Quick-Snapshot
+				bool spDecay = snap.spHighStarEvasionDecay;
+				if(ImGui::Checkbox("2*-6* Police Evasion Decay (SP)", &spDecay))
+					NetGameSession::ToggleSinglePlayerHighStarEvasionDecay();
+				if(ImGui::SmallButton(snap.spAllIslandsUnlocked ? "All 3 Islands: UNLOCKED" : "All 3 Islands: STORY"))
+					NetGameSession::ToggleSinglePlayerAllIslandsUnlocked();
+				ImGui::SameLine();
+				if(ImGui::SmallButton("Quick-Save Snap"))
+					NetGameSession::SaveQuickSnapshot();
+				if(snap.quickSnapshotAvailable){
+					ImGui::SameLine();
+					char qLbl[64];
+					std::snprintf(qLbl, sizeof(qLbl), "Restore (%s)", snap.quickSnapshotLabel.c_str());
+					if(ImGui::SmallButton(qLbl))
+						NetGameSession::RequestRestoreQuickSnapshot();
+				}
 			}
 
 			ImGui::Separator();

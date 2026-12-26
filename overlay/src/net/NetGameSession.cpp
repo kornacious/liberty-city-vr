@@ -285,8 +285,19 @@ uint16_t gSelectedObjectiveTarget = 0;
 RaceVehicleClass gSelectedRaceVehicleClass = RaceVehicleClass::Sports;
 bool gSelectedRequireStrictEvenTeams = false;
 bool gAllIslandsUnlockedApplied = false;
+struct SwappedBridgeBuilding {
+	int32 poolRef = -1;
+	int32 origModelId = -1;
+};
 std::vector<int32> gHiddenIslandBarrierBuildings;
 std::vector<int32> gHiddenIslandBarrierObjects;
+std::vector<SwappedBridgeBuilding> gSpSwappedBridgeBuildings;
+bool gSpAllIslandsUnlocked = false;
+const CPlayerPed *gSpAllIslandsOwnerPed = nil;
+bool gSpSavedIslandStatsValid = false;
+int32 gSpOrigIndustrialPassed = 0;
+int32 gSpOrigCommercialPassed = 0;
+int32 gSpOrigSuburbanPassed = 0;
 VoiceChannelMode gSelectedVoice = VoiceChannelMode::Off;
 VoiceInputMode gSelectedVoiceInputMode = VoiceInputMode::OpenMicVad;
 uint8_t gMasterVoiceVolumePct = 100;
@@ -725,6 +736,11 @@ bool gHasTempSinglePlayerSave = false;
 bool gCleanedStartupTempSave = false;
 bool gInWorldTransition = false;
 
+// User-triggered Quick-Snapshot Save/Restore (separate file from user slots 1..8 and MP temp save).
+bool gHasQuickSnapshot = false;
+bool gProbedQuickSnapshot = false;
+std::string gQuickSnapshotLabel;
+
 // Graceful server-disconnect / 15 s timeout 3-2-1 countdown back to temporary singleplayer save.
 bool gDisconnectCountdownActive = false;
 uint32_t gDisconnectCountdownStartMs = 0;
@@ -791,6 +807,25 @@ std::string GetTempSinglePlayerSavePath()
 			path = std::string(root) + "/GTA3sf_mp_resume.tmp";
 		else
 			path = "GTA3sf_mp_resume.tmp";
+	}
+	for(char &c : path){
+		if(c == '\\')
+			c = '/';
+	}
+	return path;
+}
+
+std::string GetQuickSnapshotSavePath()
+{
+	std::string path;
+	if(DefaultPCSaveFileName[0] != '\0'){
+		path = std::string(DefaultPCSaveFileName) + "_quick_snap.tmp";
+	}else{
+		const char *root = platform::storageRoot();
+		if(root != nullptr && root[0] != '\0')
+			path = std::string(root) + "/GTA3sf_quick_snap.tmp";
+		else
+			path = "GTA3sf_quick_snap.tmp";
 	}
 	for(char &c : path){
 		if(c == '\\')
@@ -8813,6 +8848,8 @@ void ApplyUnlockAllIslandsIfNeeded(bool unlockAllIslands)
 		const int32 mid = b->GetModelIndex();
 		for(const auto &sp : bridgeRepairs){
 			if(sp.fromId >= 0 && sp.toId >= 0 && mid == sp.fromId){
+				if(poolRef >= 0)
+					gSpSwappedBridgeBuildings.push_back({ poolRef, sp.fromId });
 				b->ReplaceWithNewModel(sp.toId);
 				return;
 			}
@@ -12214,6 +12251,182 @@ void CycleSoloRaceLaps(int direction)
 	gSoloArcade.MutableConfig().raceLaps = static_cast<uint8_t>(next);
 }
 
+bool IsSinglePlayerAllIslandsUnlocked()
+{
+	return gRole == SessionRole::Offline && gSpAllIslandsUnlocked;
+}
+
+bool SetSinglePlayerAllIslandsUnlocked(bool unlock)
+{
+	if(gRole != SessionRole::Offline || FindPlayerPed() == nil || FrontEndMenuManager.m_bGameNotLoaded)
+		return false;
+	if(unlock == gSpAllIslandsUnlocked)
+		return true;
+
+	if(unlock){
+		if(!gSpSavedIslandStatsValid){
+			gSpOrigIndustrialPassed = CStats::IndustrialPassed;
+			gSpOrigCommercialPassed = CStats::CommercialPassed;
+			gSpOrigSuburbanPassed = CStats::SuburbanPassed;
+			gSpSavedIslandStatsValid = true;
+		}
+		gAllIslandsUnlockedApplied = false;
+		ApplyUnlockAllIslandsIfNeeded(true);
+		gSpAllIslandsUnlocked = true;
+		gSpAllIslandsOwnerPed = FindPlayerPed();
+		PushNetPager("ALL 3 ISLANDS UNLOCKED (SANDBOX)");
+		ShowModeHudBanner("ALL 3 ISLANDS UNLOCKED!", 2400u, SOUND_PART_MISSION_COMPLETE);
+	}else{
+		if(CBuildingPool *bPool = CPools::GetBuildingPool()){
+			for(int32 ref : gHiddenIslandBarrierBuildings){
+				if(CBuilding *b = bPool->GetAt(ref)){
+					b->bIsVisible = true;
+					b->bUsesCollision = true;
+				}
+			}
+			for(const auto &sw : gSpSwappedBridgeBuildings){
+				if(sw.poolRef >= 0 && sw.origModelId >= 0){
+					if(CBuilding *b = bPool->GetAt(sw.poolRef))
+						b->ReplaceWithNewModel(sw.origModelId);
+				}
+			}
+		}
+		if(CObjectPool *oPool = CPools::GetObjectPool()){
+			for(int32 ref : gHiddenIslandBarrierObjects){
+				if(CObject *obj = oPool->GetAt(ref)){
+					obj->bIsVisible = true;
+					obj->bUsesCollision = true;
+				}
+			}
+		}
+		gHiddenIslandBarrierBuildings.clear();
+		gHiddenIslandBarrierObjects.clear();
+		gSpSwappedBridgeBuildings.clear();
+		if(gSpSavedIslandStatsValid){
+			CStats::IndustrialPassed = gSpOrigIndustrialPassed;
+			CStats::CommercialPassed = gSpOrigCommercialPassed;
+			CStats::SuburbanPassed = gSpOrigSuburbanPassed;
+			gSpSavedIslandStatsValid = false;
+		}
+		gAllIslandsUnlockedApplied = false;
+		gSpAllIslandsUnlocked = false;
+		gSpAllIslandsOwnerPed = nil;
+		PushNetPager("ISLAND BARRIERS RESTORED");
+		ShowModeHudBanner("ISLAND BARRIERS RESTORED", 2000u, SOUND_CLOCK_TICK);
+	}
+	return true;
+}
+
+bool ToggleSinglePlayerAllIslandsUnlocked()
+{
+	return SetSinglePlayerAllIslandsUnlocked(!IsSinglePlayerAllIslandsUnlocked());
+}
+
+bool ToggleSinglePlayerHighStarEvasionDecay()
+{
+	WorldSession::singlePlayerHighStarEvasionDecay = !WorldSession::singlePlayerHighStarEvasionDecay;
+	WritePrivateProfileStringA("VR", "SinglePlayerHighStarEvasionDecay",
+		WorldSession::singlePlayerHighStarEvasionDecay ? "1" : "0", ".\\vr_settings.ini");
+	ShowModeHudBanner(
+		WorldSession::singlePlayerHighStarEvasionDecay
+			? "2*-6* POLICE EVASION DECAY: ON"
+			: "2*-6* POLICE EVASION DECAY: OFF",
+		1800u, SOUND_CLOCK_TICK);
+	return WorldSession::singlePlayerHighStarEvasionDecay;
+}
+
+bool HasQuickSnapshot()
+{
+	if(!gProbedQuickSnapshot){
+		gProbedQuickSnapshot = true;
+		const std::string path = GetQuickSnapshotSavePath();
+		gHasQuickSnapshot = !path.empty() && VerifyTempSaveFile(path);
+		if(gHasQuickSnapshot && gQuickSnapshotLabel.empty())
+			gQuickSnapshotLabel = "READY";
+	}
+	return gHasQuickSnapshot;
+}
+
+std::string GetQuickSnapshotLabel()
+{
+	if(!HasQuickSnapshot())
+		return "EMPTY";
+	return gQuickSnapshotLabel.empty() ? "READY" : gQuickSnapshotLabel;
+}
+
+bool CanSaveQuickSnapshot()
+{
+	if(gRole != SessionRole::Offline)
+		return false;
+	CPlayerPed *lp = FindPlayerPed();
+	if(lp == nil || lp->DyingOrDead() || FrontEndMenuManager.m_bGameNotLoaded || CGame::playingIntro)
+		return false;
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+		return false;
+	if(CTheScripts::IsPlayerOnAMission() || gSoloArcade.IsActive())
+		return false;
+	return true;
+}
+
+bool SaveQuickSnapshot()
+{
+	if(!CanSaveQuickSnapshot()){
+		ShowModeHudBanner("QUICK SNAPSHOT UNAVAILABLE RIGHT NOW", 2000u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+	const std::string path = GetQuickSnapshotSavePath();
+	if(path.empty() || path.size() >= sizeof(LoadFileName))
+		return false;
+
+	CFileMgr::SetDir("");
+	const int file = CFileMgr::OpenFile(path.c_str(), "wb");
+	if(file == 0){
+		ShowModeHudBanner("QUICK SNAPSHOT WRITE FAILED", 2000u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+	CGame::TidyUpMemory(true, false);
+#ifdef MISSION_REPLAY
+	const int8 prevQuickSave = IsQuickSave;
+	IsQuickSave = SAVE_TYPE_QUICKSAVE;
+#endif
+	const bool ok = GenericSave(file);
+#ifdef MISSION_REPLAY
+	IsQuickSave = prevQuickSave;
+#endif
+	const bool closedOk = (CFileMgr::CloseFile(file) == 0);
+	const bool valid = ok && closedOk && VerifyTempSaveFile(path);
+	gProbedQuickSnapshot = true;
+	if(!valid){
+		std::remove(path.c_str());
+		gHasQuickSnapshot = false;
+		gQuickSnapshotLabel.clear();
+		ShowModeHudBanner("QUICK SNAPSHOT FAILED", 2000u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+
+	gHasQuickSnapshot = true;
+	const CVector lp = FindPlayerPed()->GetPosition();
+	const char *island = (lp.x >= 550.0f) ? "PORTLAND" : ((lp.x >= -500.0f) ? "STAUNTON" : "SHORESIDE");
+	char lbl[48];
+	std::snprintf(lbl, sizeof(lbl), "%s %02d:%02d",
+	              island, static_cast<int>(CClock::GetHours()), static_cast<int>(CClock::GetMinutes()));
+	gQuickSnapshotLabel = lbl;
+	PushNetPager(std::string("QUICK SNAPSHOT SAVED (") + lbl + ")");
+	ShowModeHudBanner("QUICK SNAPSHOT SAVED!", 2200u, SOUND_FRONTEND_MENU_SETTING_CHANGE);
+	return true;
+}
+
+bool DeleteQuickSnapshot()
+{
+	const std::string path = GetQuickSnapshotSavePath();
+	if(!path.empty())
+		std::remove(path.c_str());
+	gProbedQuickSnapshot = true;
+	gHasQuickSnapshot = false;
+	gQuickSnapshotLabel.clear();
+	return true;
+}
+
 void StepSoloArcade(CPlayerPed *localPed, uint32_t nowMs)
 {
 	if(!gSoloArcade.IsActive())
@@ -13237,7 +13450,11 @@ void Disconnect()
 	}
 	gHiddenIslandBarrierBuildings.clear();
 	gHiddenIslandBarrierObjects.clear();
+	gSpSwappedBridgeBuildings.clear();
 	gAllIslandsUnlockedApplied = false;
+	gSpAllIslandsUnlocked = false;
+	gSpAllIslandsOwnerPed = nil;
+	gSpSavedIslandStatsValid = false;
 	if(gSavedSinglePlayerWantedCapValid){
 		CWanted::SetMaximumWantedLevel(gSavedSinglePlayerWantedCap);
 		gSavedSinglePlayerWantedCapValid = false;
@@ -13285,6 +13502,23 @@ void RequestDisconnectToSinglePlayerWithReload()
 	gPendingTransition.Clear();
 	gPendingTransition.kind = SessionTransitionKind::ReturnToSinglePlayer;
 	gStatusText = "RELOADING SINGLEPLAYER WORLD...";
+}
+
+bool RequestRestoreQuickSnapshot()
+{
+	if(gRole != SessionRole::Offline || !HasQuickSnapshot())
+		return false;
+	const std::string path = GetQuickSnapshotSavePath();
+	if(path.empty() || !VerifyTempSaveFile(path)){
+		gHasQuickSnapshot = false;
+		gQuickSnapshotLabel.clear();
+		ShowModeHudBanner("QUICK SNAPSHOT CORRUPT OR EMPTY", 2000u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
+	QuestPda::ForceCloseAll();
+	gPendingTransition.Clear();
+	gPendingTransition.kind = SessionTransitionKind::RestoreQuickSnapshot;
+	return true;
 }
 
 bool HasPendingWorldTransition()
@@ -13340,9 +13574,21 @@ bool ExecutePendingWorldTransition()
 
 	bool restoredTempSpSave = false;
 	const bool hadTempSave = gHasTempSinglePlayerSave;
+	const bool isQuickSnapRestore = (req.kind == SessionTransitionKind::RestoreQuickSnapshot);
 	std::string tempPath;
 	bool verified = false;
-	if(req.kind == SessionTransitionKind::ReturnToSinglePlayer && hadTempSave){
+	if(isQuickSnapRestore){
+		tempPath = GetQuickSnapshotSavePath();
+		verified = !tempPath.empty() && VerifyTempSaveFile(tempPath);
+		if(verified){
+			CStreaming::DeleteAllRwObjects();
+			CFileMgr::SetDir("");
+			std::snprintf(LoadFileName, sizeof(LoadFileName), "%s", tempPath.c_str());
+			FrontEndMenuManager.m_bWantToLoad = true;
+			b_FoundRecentSavedGameWantToLoad = true;
+			restoredTempSpSave = true;
+		}
+	}else if(req.kind == SessionTransitionKind::ReturnToSinglePlayer && hadTempSave){
 		tempPath = GetTempSinglePlayerSavePath();
 		verified = !tempPath.empty() && VerifyTempSaveFile(tempPath);
 		if(verified){
@@ -13369,6 +13615,9 @@ bool ExecutePendingWorldTransition()
 			hadTempSave ? 1 : 0, verified ? 1 : 0,
 			restoredTempSpSave ? 1 : 0, tempSpLoadSucceeded ? 1 : 0);
 		DeleteTempSinglePlayerSave();
+	}else if(isQuickSnapRestore){
+		std::fprintf(stderr, "[NetSession] Quick Snapshot restore: verified=%d attempted=%d succeeded=%d\n",
+			verified ? 1 : 0, restoredTempSpSave ? 1 : 0, tempSpLoadSucceeded ? 1 : 0);
 	}
 	DMAudio.ChangeMusicMode(MUSICMODE_GAME);
 	if(req.EntersMultiplayer()){
@@ -13397,6 +13646,8 @@ bool ExecutePendingWorldTransition()
 		TheCamera.RestoreWithJumpCut();
 		FrontEndMenuManager.m_bMenuActive = false;
 		FrontEndMenuManager.m_bGameNotLoaded = false;
+		if(isQuickSnapRestore)
+			ShowModeHudBanner("QUICK SNAPSHOT RESTORED!", 2200u, SOUND_CLOCK_TICK);
 	}
 
 	// 3. If entering Multiplayer, switch cleanly into MultiplayerClient and start/join session.
@@ -13475,6 +13726,10 @@ UiSnapshot GetUiSnapshot()
 	out.soloRaceLaps = gSoloArcade.Config().raceLaps;
 	out.soloArcadeSummary = gSoloArcade.FormatSummary(uiNowMs);
 	out.soloArcadeNotice = gSoloArcadeNotice;
+	out.spAllIslandsUnlocked = IsSinglePlayerAllIslandsUnlocked();
+	out.spHighStarEvasionDecay = WorldSession::singlePlayerHighStarEvasionDecay;
+	out.quickSnapshotAvailable = HasQuickSnapshot();
+	out.quickSnapshotLabel = GetQuickSnapshotLabel();
 	out.targetJoinRoomCode = gTargetJoinRoomCode;
 	out.arenaBoundaryWarning = gBoundaryWarning;
 	out.lanServers = gLanScanner.Servers();
@@ -13592,6 +13847,16 @@ void Tick()
 
 	if(gRole == SessionRole::Offline){
 		CPlayerPed *spPed = FindPlayerPed();
+		if(gSpAllIslandsUnlocked && gSpAllIslandsOwnerPed != nil && spPed != gSpAllIslandsOwnerPed){
+			// World reloaded (New Game / Load Save): drop stale pool refs cleanly.
+			gHiddenIslandBarrierBuildings.clear();
+			gHiddenIslandBarrierObjects.clear();
+			gSpSwappedBridgeBuildings.clear();
+			gAllIslandsUnlockedApplied = false;
+			gSpAllIslandsUnlocked = false;
+			gSpAllIslandsOwnerPed = nil;
+			gSpSavedIslandStatsValid = false;
+		}
 		if(gSpPassengerVehRef >= 0 || gWasLocalPassenger ||
 		   gPassengerPhase != PassengerTransitionPhase::None ||
 		   gLocalPassengerDoorOpenUntilMs != 0u || gPaxDragPostHoldPullerRef >= 0){

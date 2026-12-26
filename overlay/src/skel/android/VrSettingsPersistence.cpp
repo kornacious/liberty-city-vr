@@ -4,6 +4,7 @@
 #include "VrPersistentModes.h"
 #include "VrSettingsStore.h"
 #include "World.h"
+#include "WorldSession.h"
 #include "Vehicle.h"
 #include "QuestProfiler.h"
 #include "PhysicsDirector.h"
@@ -629,6 +630,8 @@ LoadVrSettings(void)
 		".\\vr_settings.ini"),
 		(int)QUEST_VEHICLE_VISUAL_STOCK),
 		(int)QUEST_VEHICLE_VISUAL_MODE_COUNT-1));
+	WorldSession::singlePlayerHighStarEvasionDecay = GetPrivateProfileIntA("VR",
+		"SinglePlayerHighStarEvasionDecay", 0, ".\\vr_settings.ini") != 0;
 	gVrWelcomePending = GetPrivateProfileIntA("VR", "WelcomeShown", 0,
 		".\\vr_settings.ini") == 0;
 	gVrWelcomeFirstRun = gVrWelcomePending;

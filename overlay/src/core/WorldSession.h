@@ -161,6 +161,7 @@ inline VehicleResprayedCallback onVehicleResprayed = nullptr;
 inline PickupTakenCallback onPickupTaken = nullptr;
 inline PassengerArrestCallback onTryArrestLocalPassenger = nullptr;
 inline bool allowHighStarEvasionDecay = false;
+inline bool singlePlayerHighStarEvasionDecay = false;
 
 inline void ClearDistributedClientHooks() {
     onWorldEntityAdded = nullptr;
@@ -262,7 +263,7 @@ inline bool TryArrestLocalPassenger(CVehicle *veh, CCopPed *cop) {
 }
 
 inline bool AllowHighStarEvasionDecay() {
-    return IsMultiplayerClient() && allowHighStarEvasionDecay;
+    return IsMultiplayerClient() ? allowHighStarEvasionDecay : singlePlayerHighStarEvasionDecay;
 }
 
 struct ScopedPopulationCopRoom {

@@ -607,6 +607,12 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 		case VR_TRAFFIC_RAGDOLLS:
 			OpenRagdollMenu();
 			break;
+		case VR_TRAFFIC_POLICE_EVASION_DECAY:
+			WorldSession::singlePlayerHighStarEvasionDecay =
+				!WorldSession::singlePlayerHighStarEvasionDecay;
+			SaveVrInteger("SinglePlayerHighStarEvasionDecay",
+				WorldSession::singlePlayerHighStarEvasionDecay ? 1 : 0);
+			break;
 		case VR_TRAFFIC_VEHICLE_DEFORMATION:
 			OpenDeformationMenu();
 			break;
@@ -639,6 +645,8 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 				QUEST_VEHICLE_VISUAL_STOCK);
 			VehicleDeformation::SetVehicleDeformationEnabled(false);
 			SaveVrInteger("VehicleDeformation", 0);
+			WorldSession::singlePlayerHighStarEvasionDecay = false;
+			SaveVrInteger("SinglePlayerHighStarEvasionDecay", 0);
 			SaveVrInteger("PedTrafficPercent",
 				gTrafficPedPercent);
 			SaveVrInteger("CarTrafficPercent",

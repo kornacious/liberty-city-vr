@@ -19,7 +19,8 @@ enum class SessionTransitionKind : uint8_t {
 	HostListenServer = 1,
 	JoinDirect = 2,
 	JoinRoomCode = 3,
-	ReturnToSinglePlayer = 4
+	ReturnToSinglePlayer = 4,
+	RestoreQuickSnapshot = 5
 };
 
 struct SessionTransitionRequest {

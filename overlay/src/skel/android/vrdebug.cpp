@@ -898,6 +898,20 @@ ActivateQuestCheatMenuSelection(void)
 		}
 		return;
 	}
+	const int generalCheatCount = gVrCheatCategory == VrCheatMenu::GENERAL ?
+		VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount()) : 0;
+	if(gVrCheatCategory == VrCheatMenu::GENERAL && gVrCheatSelection == generalCheatCount){
+		if(NetGameSession::IsActive()){
+			snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "CONTROLLED BY MULTIPLAYER SERVER");
+		}else{
+			const bool ok = NetGameSession::ToggleSinglePlayerAllIslandsUnlocked();
+			snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "%s",
+				ok ? (NetGameSession::IsSinglePlayerAllIslandsUnlocked() ? "ALL 3 ISLANDS UNLOCKED" : "ISLAND BARRIERS RESTORED")
+				   : "UNAVAILABLE RIGHT NOW");
+		}
+		gVrCheatStatusFrames = 120;
+		return;
+	}
 	const int weaponCheatCount = gVrCheatCategory == VrCheatMenu::WEAPONS ?
 		VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount()) : 0;
 	const int source = gVrCheatCategory == VrCheatMenu::WEAPONS && gVrCheatSelection >= weaponCheatCount ?
@@ -1009,6 +1023,8 @@ CurrentMenuItemCount(void)
 			gVrCheatCategory < 0 ? VrCheatMenu::CATEGORY_COUNT+2 :
 			gVrCheatCategory == VrCheatMenu::WEAPONS ?
 				VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount())+VrCheatWeapons::Count() :
+			gVrCheatCategory == VrCheatMenu::GENERAL ?
+				VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount())+1 :
 			VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount());
 	case VR_MENU_PAGE_MISSIONS:
 		return Max(1, gVrMissionCategory < 0 ?
