@@ -2451,6 +2451,12 @@ void PositionPedInVehicleSeat(CPed *ped, CVehicle *veh, uint8_t seatIndex, int32
 	ped->GetMatrix().GetForward() = vm.GetForward();
 	ped->GetMatrix().GetUp() = vm.GetUp();
 	ped->SetPosition(ClampToSafeWorldSectorBounds({ worldPos.x, worldPos.y, worldPos.z }));
+	// Clear stale cull-zone surface reference from before boarding: with bInVehicle=false and
+	// bUsesCollision=false, CRenderer::IsEntityCullZoneVisible() otherwise culls the seated ped
+	// whenever the car enters a CCullZone (Chinatown, Portland Police/Hospital, etc.) that marks
+	// the old curb/road surface as bZoneCulled2.
+	ped->m_pCurSurface = nil;
+	ped->m_pCurrentPhysSurface = nil;
 	const float vehHeading = vm.GetForward().Heading();
 	ped->m_fRotationCur = vehHeading;
 	ped->m_fRotationDest = vehHeading;
@@ -3498,6 +3504,7 @@ void TeleportLocalPlayerToSafeStreet(ArenaMapId arena,
 	player->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
 	player->m_collPoly.valid = false;
 	player->m_pCurrentPhysSurface = nil;
+	player->m_pCurSurface = nil;
 	player->bIsStanding = true;
 	player->bWasStanding = true;
 	player->bIsInTheAir = false;
@@ -3932,8 +3939,11 @@ bool PullDrivenVehicleBackInsideArena(CPlayerPed *player,
 			veh->m_vecTurnFriction = CVector(0.0f, 0.0f, 0.0f);
 			veh->GetMatrix().UpdateRW();
 			veh->UpdateRwFrame();
+			veh->m_pCurGroundEntity = nil;
 			CWorld::Add(veh);
 			player->SetPosition(dest);
+			player->m_pCurSurface = nil;
+			player->m_pCurrentPhysSurface = nil;
 			player->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 			CStreaming::LoadScene(dest);
 			TheCamera.RestoreWithJumpCut();
@@ -5954,6 +5964,7 @@ void OnDistributedPostWorldPhysics()
 
 		const NetVehicleSnapshot &snap = proxy.pendingPostPhysicsSnap;
 		veh->SetPosition(ClampToSafeWorldSectorBounds(snap.position));
+		veh->m_pCurGroundEntity = nil;
 		VrRemoteBodyIK::Vec3 r{}, f{}, u{};
 		VrRemoteBodyIK::QuatToBasis(NormalizeQuat(snap.orientation), r, f, u);
 		veh->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
@@ -6513,6 +6524,8 @@ static void DriveDraggedOutPuller(CPed *puller, int32 pullerRef, CVehicle *veh, 
 	const float a = std::clamp(alignAlpha, 0.0f, 1.0f);
 	const CVector blendedPos = gPaxDragPullerStartPos + (doorSpot - gPaxDragPullerStartPos) * a;
 	puller->SetPosition(ClampToSafeWorldSectorBounds({ blendedPos.x, blendedPos.y, blendedPos.z }));
+	puller->m_pCurSurface = nil;
+	puller->m_pCurrentPhysSurface = nil;
 
 	// Match CPed::LineUpPedWithCar() (PedAI.cpp:3056-3071): CAR_OPEN_DOOR_* and CAR_PULL_OUT_PED_*
 	// are authored facing parallel to the car's forward axis; once the pull animation finishes,
@@ -8296,6 +8309,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						const bool shouldRest = !hasDriverOrCustodian && remoteSpeed < 0.15f;
 
 						veh->SetPosition(ClampToSafeWorldSectorBounds(remoteSnap.position));
+						veh->m_pCurGroundEntity = nil;
 						VrRemoteBodyIK::Vec3 r{}, f{}, u{};
 						VrRemoteBodyIK::QuatToBasis(NormalizeQuat(remoteSnap.orientation), r, f, u);
 						veh->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
@@ -8641,6 +8655,8 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						ped->m_fHealth = 0.0f;
 						ped->bUsesCollision = false;
 						ped->bIsVisible = true;
+						ped->m_pCurSurface = nil;
+						ped->m_pCurrentPhysSurface = nil;
 						// Prevent remote client's CPopulation from fading out/deleting this corpse
 						// independently of the owner's 60 s singleplayer lifetime & EntityDespawn.
 						ped->bFadeOut = false;
@@ -8699,6 +8715,8 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					}else if(hasPedSnap){
 							const CVector safePedPos = ClampToSafeWorldSectorBounds(rps.position);
 							ped->SetPosition(safePedPos);
+							ped->m_pCurSurface = nil;
+							ped->m_pCurrentPhysSurface = nil;
 							ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 							ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
 							ped->SetObjective(OBJECTIVE_NONE);
@@ -11105,6 +11123,7 @@ void FinalizePassengerExitNow(CVehicle *veh, uint16_t vehId, uint8_t seat)
 		localPed->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
 		localPed->m_collPoly.valid = false;
 		localPed->m_pCurrentPhysSurface = nil;
+		localPed->m_pCurSurface = nil;
 		localPed->bIsStanding = true;
 		localPed->bWasStanding = true;
 		localPed->bIsInTheAir = false;
@@ -11195,6 +11214,9 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 	localPed->bIsDucking = false;
 	localPed->m_collPoly.valid = false;
 	localPed->m_pCurrentPhysSurface = nil;
+	// Clear stale cull-zone surface from before boarding so CCullZones (Chinatown, Portland
+	// Police/Hospital, etc.) never cull the passenger while riding with bUsesCollision=false.
+	localPed->m_pCurSurface = nil;
 	gPassengerCollisionSuspended = true;
 	if(!postPhysics && !localPed->DyingOrDead()){
 		if(VrRagdoll::Owns(localPed))
@@ -12491,6 +12513,7 @@ bool UnflipOrResetLocalVehicle()
 
 	veh->SetOrientation(0.0f, 0.0f, heading);
 	veh->SetPosition(ClampToSafeWorldSectorBounds({ vp.x, vp.y, safeZ }));
+	veh->m_pCurGroundEntity = nil;
 	veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 	veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
 	if(veh->m_pCarFire != nil){
@@ -14927,6 +14950,8 @@ void Tick()
 					}
 				}
 				proxyPed->SetPosition(targetPedPos);
+				proxyPed->m_pCurSurface = nil;
+				proxyPed->m_pCurrentPhysSurface = nil;
 				proxyPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 				proxyPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
 				proxyPed->m_fRotationCur = targetPedYaw;

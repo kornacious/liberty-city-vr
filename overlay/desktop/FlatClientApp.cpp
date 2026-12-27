@@ -1636,6 +1636,10 @@ int Run(const StartupOptions &opts)
 					t->bAffectedByGravity = false;
 					t->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 					t->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+					lp->m_pCurSurface = nil;
+					lp->m_pCurrentPhysSurface = nil;
+					if(lp->bInVehicle && lp->m_pMyVehicle != nil)
+						lp->m_pMyVehicle->m_pCurGroundEntity = nil;
 				}
 			}
 

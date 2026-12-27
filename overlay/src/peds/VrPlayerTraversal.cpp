@@ -77,6 +77,7 @@ static void Place(CPlayerPed *player,const CVector &position)
     player->m_vecTurnSpeed=CVector(0,0,0);
     player->m_collPoly.valid=false;
     player->m_pCurrentPhysSurface=nil;
+    player->m_pCurSurface=nil;
     player->bIsInTheAir=false;
     player->bIsLanding=false;
 }
