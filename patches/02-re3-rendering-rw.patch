@@ -49,15 +49,16 @@ index 5e30aca2acba0c6208bc39562765b6b20c8a9732..a9b25d2f12763445ac721eb5057f7dac
  		}
  	}
 diff --git a/src/renderer/Clouds.cpp b/src/renderer/Clouds.cpp
-index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802a18dcbf3 100644
+index 957844a..e474a40 100644
 --- a/src/renderer/Clouds.cpp
 +++ b/src/renderer/Clouds.cpp
-@@ -14,6 +14,149 @@
+@@ -14,6 +14,150 @@
  #include "Renderer.h"
  #include "Clouds.h"
  
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 +#include "GameRenderCommand.h"
++#include "WorldSession.h"
 +
 +namespace androidgame { bool VrHasTrackedSceneCamera(void); }
 +namespace androidgame { bool VrShouldUseTheaterMode(void); }
@@ -202,7 +203,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  #define SMALLSTRIPHEIGHT 4.0f
  #define HORIZSTRIPHEIGHT 48.0f
  
-@@ -27,6 +170,30 @@ float CClouds::ms_horizonZ;
+@@ -27,6 +171,30 @@ float CClouds::ms_horizonZ;
  CRGBA CClouds::ms_colourTop;
  CRGBA CClouds::ms_colourBottom;
  
@@ -233,7 +234,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  void
  CClouds::Init(void)
  {
-@@ -137,6 +304,33 @@ CClouds::Render(void)
+@@ -137,6 +305,33 @@ CClouds::Render(void)
  
  	int minute = CClock::GetHours()*60 + CClock::GetMinutes();
  	RwV3d campos = TheCamera.GetPosition();
@@ -267,18 +268,18 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  
  	// Moon
  	int moonfadeout = Abs(minute - 180);	// fully visible at 3AM
-@@ -206,6 +400,10 @@ CClouds::Render(void)
+@@ -206,6 +401,10 @@ CClouds::Render(void)
  	int r = CTimeCycle::GetLowCloudsRed() * lowcloudintensity;
  	int g = CTimeCycle::GetLowCloudsGreen() * lowcloudintensity;
  	int b = CTimeCycle::GetLowCloudsBlue() * lowcloudintensity;
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+	const bool renderWorldClouds = androidgame::VrHasTrackedSceneCamera();
++	const bool renderWorldClouds = WorldSession::worldSpaceClouds;
 +	WorldCloudBatch worldCloudBatch;
 +#endif
  	for(int cloudtype = 0; cloudtype < 3; cloudtype++){
  		for(i = cloudtype; i < 12; i += 3){
  			RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCloudTex[cloudtype]));
-@@ -213,10 +411,25 @@ CClouds::Render(void)
+@@ -213,10 +412,25 @@ CClouds::Render(void)
  			worldpos.x = campos.x + pos.x;
  			worldpos.y = campos.y + pos.y;
  			worldpos.z = 40.0f + pos.z;
@@ -304,7 +305,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  		CSprite::FlushSpriteBuffer();
  	}
  
-@@ -227,6 +440,11 @@ CClouds::Render(void)
+@@ -227,6 +441,11 @@ CClouds::Render(void)
  	if(fluffyalpha != 0){
  		static bool bCloudOnScreen[37];
  		float hilight;
@@ -316,7 +317,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  
  		RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
  		RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
-@@ -237,6 +455,43 @@ CClouds::Render(void)
+@@ -237,6 +456,43 @@ CClouds::Render(void)
  			worldpos.y = pos.x*rot_sin - pos.y*rot_cos + campos.y;
  			worldpos.z = pos.z;
  
@@ -360,7 +361,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  			if(CSprite::CalcScreenCoors(worldpos, &screenpos, &szx, &szy, false)){
  				float sundist = Sqrt(sq(screenpos.x-CCoronas::SunScreenX) + sq(screenpos.y-CCoronas::SunScreenY));
  				int tr = CTimeCycle::GetFluffyCloudsTopRed();
-@@ -267,6 +522,11 @@ CClouds::Render(void)
+@@ -267,6 +523,11 @@ CClouds::Render(void)
  			}else
  				bCloudOnScreen[i] = false;
  		}
@@ -372,7 +373,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  		CSprite::FlushSpriteBuffer();
  
  		// Highlights
-@@ -275,6 +535,20 @@ CClouds::Render(void)
+@@ -275,6 +536,20 @@ CClouds::Render(void)
  		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCloudTex[3]));
  
  		for(i = 0; i < 37; i++){
@@ -393,7 +394,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  			RwV3d pos = { 2.0f*CoorsOffsetX[i], 2.0f*CoorsOffsetY[i], 40.0f*CoorsOffsetZ[i] + 40.0f };
  			worldpos.x = pos.x*rot_cos + pos.y*rot_sin + campos.x;
  			worldpos.y = pos.x*rot_sin - pos.y*rot_cos + campos.y;
-@@ -289,6 +563,11 @@ CClouds::Render(void)
+@@ -289,6 +564,11 @@ CClouds::Render(void)
  				}
  			}
  		}
@@ -405,7 +406,7 @@ index 957844a5dc438bde3d69f584cc20119bcfb6d5c3..a194959c97fc6648f09f247f30dfb802
  		CSprite::FlushSpriteBuffer();
  	}
  
-@@ -329,13 +608,7 @@ CClouds::RenderBackground(int16 topred, int16 topgreen, int16 topblue,
+@@ -329,13 +609,7 @@ CClouds::RenderBackground(int16 topred, int16 topgreen, int16 topblue,
  {
  	PUSH_RENDERGROUP("CClouds::RenderBackground");
  

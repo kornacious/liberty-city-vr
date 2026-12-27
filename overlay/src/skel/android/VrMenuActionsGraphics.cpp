@@ -541,6 +541,21 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 		}else if(gVrLightingSelection == VR_LIGHTING_FOG){
 			gDistanceFog = !gDistanceFog;
 			SaveVrInteger("DistanceFog", gDistanceFog ? 1 : 0);
+		}else if(gVrLightingSelection == VR_LIGHTING_PARTICLES){
+			WorldSession::renderParticles = !WorldSession::renderParticles;
+			SaveVrInteger("RenderParticles", WorldSession::renderParticles ? 1 : 0);
+		}else if(gVrLightingSelection == VR_LIGHTING_CLOUDS){
+			WorldSession::renderClouds = !WorldSession::renderClouds;
+			SaveVrInteger("RenderClouds", WorldSession::renderClouds ? 1 : 0);
+		}else if(gVrLightingSelection == VR_LIGHTING_WORLD_CLOUDS){
+			WorldSession::worldSpaceClouds = !WorldSession::worldSpaceClouds;
+			SaveVrInteger("WorldSpaceClouds", WorldSession::worldSpaceClouds ? 1 : 0);
+		}else if(gVrLightingSelection == VR_LIGHTING_CORONAS){
+			WorldSession::renderCoronas = !WorldSession::renderCoronas;
+			SaveVrInteger("RenderCoronas", WorldSession::renderCoronas ? 1 : 0);
+		}else if(gVrLightingSelection == VR_LIGHTING_WEATHER_FX){
+			WorldSession::renderWeatherFx = !WorldSession::renderWeatherFx;
+			SaveVrInteger("RenderWeatherFx", WorldSession::renderWeatherFx ? 1 : 0);
 		}else if(gVrLightingSelection == VR_LIGHTING_BACK){
 			gVrMenuPage = VR_MENU_PAGE_GRAPHICS;
 		}

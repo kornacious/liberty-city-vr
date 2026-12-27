@@ -218,7 +218,22 @@ int Run(Scenario scenario,const std::string &user,const std::string &output,bool
         c.Graphics(true);c.SnapshotSettings();c.activeSettings=c.scenario.settings;c.activeProfile=c.scenario.questProfile;std::snprintf(c.profile,sizeof(c.profile),"%s",c.scenario.questProfile.c_str());
         auto &o=Desktop::Settings();o.panel=!batch;o.capture=false;o.statistics=!batch;o.fitSource=true;o.vsync=c.scenario.settings.vsync;c.ApplyDisplay();Desktop::SetMode(Desktop::WindowMode(c.scenario.settings.windowMode));SDL_SetWindowSize(static_cast<SDL_Window*>(Desktop::WindowHandle()),c.scenario.settings.windowWidth,c.scenario.settings.windowHeight);SDL_SetWindowTitle(static_cast<SDL_Window*>(Desktop::WindowHandle()),"Liberty City renderer debug viewer");
         gpu.Open(c.activeSettings);c.device=gpu.deviceName;
-        auto &a=gpu.context;sessionGraphics={a.instance,a.physicalDevice,a.device,a.fragmentStoresAndAtomicsEnabled,a.fragmentDensityMapEnabled,a.enabledFeatures,a.maxSamplerAnisotropy,a.queue,a.queueFamilyIndex,a.width,a.height,a.renderScaleEffectivePercent,a.viewCount,a.colourFormat};
+        auto &a=gpu.context;
+        sessionGraphics={};
+        sessionGraphics.instance=a.instance;
+        sessionGraphics.physicalDevice=a.physicalDevice;
+        sessionGraphics.device=a.device;
+        sessionGraphics.fragmentStoresAndAtomicsEnabled=a.fragmentStoresAndAtomicsEnabled;
+        sessionGraphics.fragmentDensityMapEnabled=a.fragmentDensityMapEnabled;
+        sessionGraphics.enabledFeatures=a.enabledFeatures;
+        sessionGraphics.maxSamplerAnisotropy=a.maxSamplerAnisotropy;
+        sessionGraphics.queue=a.queue;
+        sessionGraphics.queueFamilyIndex=a.queueFamilyIndex;
+        sessionGraphics.width=a.width;
+        sessionGraphics.height=a.height;
+        sessionGraphics.renderScaleEffectivePercent=a.renderScaleEffectivePercent;
+        sessionGraphics.viewCount=a.viewCount;
+        sessionGraphics.colourFormat=a.colourFormat;
         androidgame::QuestProfilerSetLogDirectory(user.c_str());Check(androidgame::Initialise(a),"Initialize shared renderer");engine=true;InitializeWorld();if(!batch)ResetWorld(c.scenario.settings,c.camera);c.AnglesFromCamera();
         auto bookmarks=std::filesystem::u8path(user)/"bookmarks.json";if(std::filesystem::exists(bookmarks)){auto j=DebugJson::Load(bookmarks);j.At("version").Int(1,1);for(auto &entry:j.At("bookmarks").object)c.bookmarks[entry.first]=DecodeCamera(entry.second);}
         Desktop::SetToolUi(DrawUi);androidgame::QuestProfilerSetEnabled(false);androidgame::QuestProfilerSetDisplayMode(0);androidgame::QuestProfilerSetDesktopObserver(c.scenario.settings.profiling);

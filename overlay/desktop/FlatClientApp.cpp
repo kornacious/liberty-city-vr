@@ -16,6 +16,7 @@
 #include "XrMath.h"
 #include "xr_vulkan_session.h"
 #include "vulkan/rwvk.h"
+#include "DesktopIm2D.h"
 #include "imgui.h"
 
 #include "Camera.h"
@@ -205,6 +206,9 @@ void ApplyMonoscopicCameraPose(const ActiveFlatCamera &cam, float nearClip, floa
 	CDraw::SetAspectRatio(float(cam.width) / float(std::max(1, cam.height)));
 	TheCamera.CalculateDerivedValues();
 
+	const float viewWindowX = float(std::tan(double(cam.fovDeg) * 3.141592653589793 / 360.0));
+	const float viewWindowY = float(double(viewWindowX) * double(cam.height) / double(std::max(1, cam.width)));
+
 	if(Scene.camera != nil){
 		RwFrame *frame = RwCameraGetFrame(Scene.camera);
 		RwMatrix *matrix = RwFrameGetMatrix(frame);
@@ -219,10 +223,7 @@ void ApplyMonoscopicCameraPose(const ActiveFlatCamera &cam, float nearClip, floa
 		RwCameraSetFogDistance(Scene.camera, std::min(farClip, CTimeCycle::GetFogStart()));
 		CDraw::SetNearClipZ(nearClip);
 		CDraw::SetFarClipZ(farClip);
-		RwV2d window = {
-			float(std::tan(double(cam.fovDeg) * 3.141592653589793 / 360.0)),
-			float(std::tan(double(cam.fovDeg) * 3.141592653589793 / 360.0) * double(cam.height) / double(std::max(1, cam.width)))
-		};
+		RwV2d window = { viewWindowX, viewWindowY };
 		RwCameraSetViewWindow(Scene.camera, &window);
 	}
 
@@ -243,6 +244,10 @@ void ApplyMonoscopicCameraPose(const ActiveFlatCamera &cam, float nearClip, floa
 	}
 	rw::vulkan::setStereoViewProjection(vp[0].m, vp[1].m);
 	rw::vulkan::setSgsrHorizontalFovDegrees(cam.fovDeg);
+	DesktopIm2D::ApplyFromViewWindow(
+		viewWindowX, viewWindowY,
+		RsGlobal.width > 0 ? RsGlobal.width : cam.width,
+		RsGlobal.height > 0 ? RsGlobal.height : cam.height);
 }
 
 bool ProjectWorldToScreen(const ActiveFlatCamera &cam, const Vec3 &worldPos,
@@ -1083,6 +1088,45 @@ struct FlatClientState {
 				SyncSpectatorToPlayer();
 			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
 			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
+			if(ImGui::CollapsingHeader("Rendering & FX")){
+				size_t ctrlCount = 0;
+				const auto *ctrls = RendererSettings::Controls(ctrlCount);
+				auto findCtrl = [&](const char *name) -> const RendererSettings::Control * {
+					for(size_t ci = 0; ci < ctrlCount; ++ci)
+						if(std::strcmp(ctrls[ci].name, name) == 0)
+							return &ctrls[ci];
+					return nullptr;
+				};
+				auto drawBoolCtrl = [&](const char *label, const char *name) {
+					if(const auto *c = findCtrl(name)){
+						bool v = c->get() != 0;
+						if(ImGui::Checkbox(label, &v)){
+							c->set(v ? 1 : 0);
+							RendererSettings::ApplySideEffects();
+						}
+					}
+				};
+				drawBoolCtrl("Particles & Effects", "RenderParticles");
+				drawBoolCtrl("Clouds & Sky", "RenderClouds");
+				drawBoolCtrl("3D World Clouds", "WorldSpaceClouds");
+				drawBoolCtrl("Coronas & Glow", "RenderCoronas");
+				drawBoolCtrl("Weather FX (Rain / Rubbish)", "RenderWeatherFx");
+				drawBoolCtrl("World Shadows", "ShadowsEnabled");
+				drawBoolCtrl("Distance Fog", "DistanceFog");
+				drawBoolCtrl("Modern Water", "ModernWater");
+				drawBoolCtrl("Color Filter", "ColorFilter");
+				if(const auto *dl = findCtrl("DynamicLights")){
+					int mode = dl->get();
+					static const char *const kDlNames[] = { "OFF", "ON", "ON + AIR GLOW" };
+					const int idx = std::clamp(mode, 0, 2);
+					char dlLbl[48];
+					std::snprintf(dlLbl, sizeof(dlLbl), "Dynamic Lights: %s", kDlNames[idx]);
+					if(ImGui::SmallButton(dlLbl)){
+						dl->set((idx + 1) % 3);
+						RendererSettings::ApplySideEffects();
+					}
+				}
+			}
 			if(snap.connected && lcvr::net::IsTeamGameMode(snap.selectedMode) && !lcvr::net::IsCooperativeMode(snap.selectedMode)){
 				const bool cnc = (snap.selectedMode == lcvr::net::GameModeId::CopsAndCrooks);
 				ImGui::Text("Team: %s", cnc
@@ -1673,9 +1717,16 @@ int Run(const StartupOptions &opts)
 			}
 
 			ApplyMonoscopicCameraPose(st.activeCam, 0.12f, 1500.0f);
+			androidgame::VrPushDynamicLights();
+			rw::vulkan::setPlayerInVehicle(
+				(player != nil && (player->bInVehicle || NetGameSession::IsLocalPlayerPassenger())) ? 1 : 0);
 
 			RenderDebug::Check(rw::vulkan::beginFrame(target.image, target.layerView[0]), "Begin flat client frame");
 			VrWorldLod::BeginFrame(androidgame::VrWorldLodMode());
+			RendererSettings::ApplyFrame(false);
+			rw::vulkan::setFogParams(
+				androidgame::VrDistanceFogEnabled() ? CTimeCycle::GetFogStart() : 0.0f,
+				androidgame::VrDistanceFogEnabled() ? 1500.0f : 0.0f);
 			rw::vulkan::uploadFinishedMips();
 			SetLightsWithTimeOfDayColour(Scene.world);
 			CRenderer::ConstructRenderList();
@@ -1707,10 +1758,6 @@ int Run(const StartupOptions &opts)
 			}
 
 			RwCameraEndUpdate(Scene.camera);
-			RendererSettings::ApplyFrame(false);
-			rw::vulkan::setFogParams(
-				androidgame::VrDistanceFogEnabled() ? CTimeCycle::GetFogStart() : 0.0f,
-				androidgame::VrDistanceFogEnabled() ? 1500.0f : 0.0f);
 			rw::vulkan::endFrame();
 
 			if(player != nil && hidPlayer){

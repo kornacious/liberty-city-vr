@@ -92,6 +92,14 @@ inline bool singlePlayerHighStarEvasionDecay = false;
 inline bool singlePlayerAutoUnflipCar = false;
 inline bool comfortCurbDragRecovery = true;
 
+// Shared persistent world rendering toggles (VR menu, RenderDebug Graphics, FlatClient F1).
+// Intentionally preserved across ClearDistributedClientHooks() so user preferences persist.
+inline bool renderParticles = true;
+inline bool renderClouds = true;
+inline bool worldSpaceClouds = true;
+inline bool renderCoronas = true;
+inline bool renderWeatherFx = true;
+
 inline void ClearDistributedClientHooks() {
     onWorldEntityAdded = nullptr;
     onWorldEntityRemoved = nullptr;

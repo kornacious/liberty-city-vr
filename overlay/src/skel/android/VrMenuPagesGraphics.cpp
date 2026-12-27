@@ -488,9 +488,19 @@ DrawQuestLightingPage(void)
 		"COLOR FILTER  < %s >", gViceCityColorEnabled ? "ON" : "OFF");
 	snprintf(rows[VR_LIGHTING_FOG], sizeof(rows[0]),
 		"DISTANCE FOG  < %s >", gDistanceFog ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_PARTICLES], sizeof(rows[0]),
+		"PARTICLES & EFFECTS  < %s >", WorldSession::renderParticles ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_CLOUDS], sizeof(rows[0]),
+		"CLOUDS & SKY  < %s >", WorldSession::renderClouds ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_WORLD_CLOUDS], sizeof(rows[0]),
+		"3D WORLD CLOUDS  < %s >", WorldSession::worldSpaceClouds ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_CORONAS], sizeof(rows[0]),
+		"CORONAS & GLOW  < %s >", WorldSession::renderCoronas ? "ON" : "OFF");
+	snprintf(rows[VR_LIGHTING_WEATHER_FX], sizeof(rows[0]),
+		"WEATHER FX (RAIN/RUBBISH)  < %s >", WorldSession::renderWeatherFx ? "ON" : "OFF");
 	strcpy(rows[VR_LIGHTING_BACK], "BACK TO GRAPHICS");
 	for(int item = 0; item < VR_LIGHTING_ITEM_COUNT; item++)
-		DrawFullVrMenuRow(rows[item], 166+item*24, 2,
+		DrawFullVrMenuRow(rows[item], 154+item*20, 2,
 			item == gVrLightingSelection, true, false);
 	DrawVrMenuText("INTENSITY TAMES NEON-DENSE STREETS LIKE OCEAN DRIVE",
 		VR_MENU_WIDTH/2, 620, 2, 210, 190, 145);

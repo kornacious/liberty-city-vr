@@ -9,6 +9,7 @@
 #include "Renderer.h"
 #include "RwHelper.h"
 #include "Shadows.h"
+#include "WorldSession.h"
 #include "VrWorldLod.h"
 #include "CutsceneMgr.h"
 #include "Camera.h"
@@ -73,6 +74,11 @@ static const Control controls[]={
 {"OcclusionCullingModeV2",0,3,false,[](){LoadVrSettings();return int(gOcclusionCullingMode);},[](int value){gOcclusionCullingMode=static_cast<decltype(gOcclusionCullingMode)>(value);}},
 {"DistanceFog",0,1,false,[](){LoadVrSettings();return int(gDistanceFog);},[](int value){gDistanceFog=value!=0;}},
 {"ShadowsEnabled",0,1,false,[](){LoadVrSettings();return CShadows::IsRenderEnabled()?1:0;},[](int value){CShadows::SetRenderEnabled(value!=0);}},
+{"RenderParticles",0,1,false,[](){LoadVrSettings();return WorldSession::renderParticles?1:0;},[](int value){WorldSession::renderParticles=value!=0;}},
+{"RenderClouds",0,1,false,[](){LoadVrSettings();return WorldSession::renderClouds?1:0;},[](int value){WorldSession::renderClouds=value!=0;}},
+{"WorldSpaceClouds",0,1,false,[](){LoadVrSettings();return WorldSession::worldSpaceClouds?1:0;},[](int value){WorldSession::worldSpaceClouds=value!=0;}},
+{"RenderCoronas",0,1,false,[](){LoadVrSettings();return WorldSession::renderCoronas?1:0;},[](int value){WorldSession::renderCoronas=value!=0;}},
+{"RenderWeatherFx",0,1,false,[](){LoadVrSettings();return WorldSession::renderWeatherFx?1:0;},[](int value){WorldSession::renderWeatherFx=value!=0;}},
 {"StickDeadzonePercent",VrStickResponse::kMinDeadzonePercent,VrStickResponse::kMaxDeadzonePercent,false,[](){LoadVrSettings();return gStickDeadzonePercent;},[](int value){gStickDeadzonePercent=clamp(value,VrStickResponse::kMinDeadzonePercent,VrStickResponse::kMaxDeadzonePercent);}},
 {"StickResponseCurvePercent",VrStickResponse::kMinCurvePercent,VrStickResponse::kMaxCurvePercent,false,[](){LoadVrSettings();return gStickResponseCurvePercent;},[](int value){gStickResponseCurvePercent=clamp(value,VrStickResponse::kMinCurvePercent,VrStickResponse::kMaxCurvePercent);}},
 {"SouthpawMode",0,1,false,[](){LoadVrSettings();return gSouthpawMode;},[](int value){gSouthpawMode=value!=0?1:0;}},

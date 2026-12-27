@@ -30,6 +30,12 @@
 #include "PointLights.h"
 #include "Fluff.h"
 #include "SpecialFX.h"
+#include "Skidmarks.h"
+#include "Antennas.h"
+#include "Glass.h"
+#include "Rubbish.h"
+#include "WaterCannon.h"
+#include "Fire.h"
 #include "Population.h"
 #include "CarCtrl.h"
 #include "Frontend.h"
@@ -40,6 +46,7 @@
 #include "xr_vulkan_session.h"
 #include "vulkan/rwvk.h"
 #include "vulkan/DebugVisualization.h"
+#include "DesktopIm2D.h"
 #include <cstring>
 
 extern bool DoRWStuffStartOfFrame_Horizon(int16,int16,int16,int16,int16,int16,int16);
@@ -77,6 +84,7 @@ void SetView(const Camera &c,const Settings &s){
         vp[i]=XrMath::multiply(XrMath::projectionFromFov(fov,float(s.nearClip),float(s.farClip)),XrMath::viewFromPose(pose));
     }
     rw::vulkan::setStereoViewProjection(vp[0].m,vp[1].m);rw::vulkan::setSgsrHorizontalFovDegrees(float(fov));
+    DesktopIm2D::ApplyFromViewWindow(window.x,window.y,RsGlobal.width>0?RsGlobal.width:s.width,RsGlobal.height>0?RsGlobal.height:s.height);
 }
 void InitializeWorld(){
     Check(WorldSession::IsRenderDebugViewer(),"Observation world session was not selected");
@@ -125,7 +133,7 @@ void UpdateWorld(const Settings &s,const Camera &c,double elapsed,double step,co
     androidgame::QuestProfilerBeginPhase(androidgame::QUEST_PROFILER_PHASE_STREAMING);CStreaming::Update();androidgame::QuestProfilerEndPhase(androidgame::QUEST_PROFILER_PHASE_STREAMING);
     androidgame::VrPushDynamicLights();
     CSprite2d::InitPerFrame();CFont::InitPerFrame();CPointLights::InitPerFrame();
-    if(!s.paused){CClouds::Update();CMovingThings::Update();CParticle::Update();CSpecialFX::Update();CCoronas::DoSunAndMoon();CCoronas::Update();CShadows::UpdateStaticShadows();CShadows::UpdatePermanentShadows();
+    if(!s.paused){CClouds::Update();CMovingThings::Update();CParticle::Update();CSpecialFX::Update();CSkidmarks::Update();CAntennas::Update();CGlass::Update();gFireManager.Update();CWaterCannons::Update();CRubbish::Update();CCoronas::DoSunAndMoon();CCoronas::Update();CShadows::UpdateStaticShadows();CShadows::UpdatePermanentShadows();
         if(s.pedestrians){
             if(opt.multiAnchorMode&&!opt.allowPedSpawn){
                 const int32 savedMaxPeds=CPopulation::MaxNumberOfPedsInUse;
@@ -152,12 +160,12 @@ void UpdateWorld(const Settings &s,const Camera &c,double elapsed,double step,co
 void RenderWorld(const Settings &s){
     VrWorldLod::BeginFrame(androidgame::VrWorldLodMode());
     auto &v=rw::vulkan::DebugVisualization::Get();v.mesh=decltype(v.mesh)(s.mesh);v.shading=decltype(v.shading)(s.shading);v.bounds=s.bounds;v.collision=s.collision;v.velocity=s.velocity;v.range=s.range;for(int i=0;i<9;++i)v.visible[i]=s.layers[i];
+    RendererSettings::ApplyFrame(false);
+    rw::vulkan::setFogParams(androidgame::VrDistanceFogEnabled()?CTimeCycle::GetFogStart():0,androidgame::VrDistanceFogEnabled()?float(s.farClip):0);
     rw::vulkan::uploadFinishedMips();SetLightsWithTimeOfDayColour(Scene.world);
     androidgame::QuestProfilerBeginPhase(androidgame::QUEST_PROFILER_PHASE_WORLD_LIST);CRenderer::ConstructRenderList();androidgame::QuestProfilerEndPhase(androidgame::QUEST_PROFILER_PHASE_WORLD_LIST);
     CRenderer::PreRender();
     Check(DoRWStuffStartOfFrame_Horizon(CTimeCycle::GetSkyTopRed(),CTimeCycle::GetSkyTopGreen(),CTimeCycle::GetSkyTopBlue(),CTimeCycle::GetSkyBottomRed(),CTimeCycle::GetSkyBottomGreen(),CTimeCycle::GetSkyBottomBlue(),255),"Begin shared world camera");
     DefinedState();CRenderer::SetVrPerViewCulling(true);RenderScene();RenderEffects();CRenderer::SetVrPerViewCulling(false);RwCameraEndUpdate(Scene.camera);
-    RendererSettings::ApplyFrame(false);
-    rw::vulkan::setFogParams(androidgame::VrDistanceFogEnabled()?CTimeCycle::GetFogStart():0,androidgame::VrDistanceFogEnabled()?float(s.farClip):0);
 }
 }

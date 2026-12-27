@@ -636,6 +636,16 @@ LoadVrSettings(void)
 		"SinglePlayerAutoUnflipCar", 0, ".\\vr_settings.ini") != 0;
 	WorldSession::comfortCurbDragRecovery = GetPrivateProfileIntA("VR",
 		"ComfortCurbDragRecovery", 1, ".\\vr_settings.ini") != 0;
+	WorldSession::renderParticles = GetPrivateProfileIntA("VR",
+		"RenderParticles", 1, ".\\vr_settings.ini") != 0;
+	WorldSession::renderClouds = GetPrivateProfileIntA("VR",
+		"RenderClouds", 1, ".\\vr_settings.ini") != 0;
+	WorldSession::worldSpaceClouds = GetPrivateProfileIntA("VR",
+		"WorldSpaceClouds", 1, ".\\vr_settings.ini") != 0;
+	WorldSession::renderCoronas = GetPrivateProfileIntA("VR",
+		"RenderCoronas", 1, ".\\vr_settings.ini") != 0;
+	WorldSession::renderWeatherFx = GetPrivateProfileIntA("VR",
+		"RenderWeatherFx", 1, ".\\vr_settings.ini") != 0;
 	gVrWelcomePending = GetPrivateProfileIntA("VR", "WelcomeShown", 0,
 		".\\vr_settings.ini") == 0;
 	gVrWelcomeFirstRun = gVrWelcomePending;
