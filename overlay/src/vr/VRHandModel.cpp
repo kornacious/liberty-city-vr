@@ -5,6 +5,7 @@
 #include "Timecycle.h"
 #include "rtpng.h"
 #include "VRHandModel.h"
+#include "PlayerAvatarModel.h"
 #include "QuestPda.h"
 #include "VrStickResponse.h"
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
@@ -25,6 +26,7 @@ namespace
 {
 enum {
 	HAND_COUNT = 2,
+	HAND_VARIANT_COUNT = 2, // 0 = Male (BigHand), 1 = Optional Female/Slim (SlimHand)
 	POSE_COUNT_V1 = 4,
 	POSE_COUNT_V2 = 9,
 	MAX_POSE_COUNT = POSE_COUNT_V2,
@@ -77,9 +79,11 @@ struct HandMesh
 	HandMesh(void) : attempted(false), loaded(false), gridSize(2) {}
 };
 
-HandMesh gHands[HAND_COUNT];
-RwTexture *gAlbedo;
-bool gAlbedoAttempted;
+HandMesh gHands[HAND_VARIANT_COUNT][HAND_COUNT];
+RwTexture *gClaudeAlbedo;
+bool gClaudeAlbedoAttempted;
+RwTexture *gNeutralAlbedo;
+bool gNeutralAlbedoAttempted;
 
 static_assert(sizeof(DiskHeader) == 16, "Unexpected UXRH header layout");
 static_assert(sizeof(DiskVertexV1) == sizeof(float)*26, "Unexpected UXRH v1 vertex layout");
@@ -109,18 +113,25 @@ ReadExact(int file, void *destination, size_t size)
 }
 
 bool
-LoadHand(int hand)
+LoadHandVariant(int variant, int hand)
 {
-	if(hand < 0 || hand >= HAND_COUNT)
+	if(variant < 0 || variant >= HAND_VARIANT_COUNT || hand < 0 || hand >= HAND_COUNT)
 		return false;
-	HandMesh &mesh = gHands[hand];
+	HandMesh &mesh = gHands[variant][hand];
 	if(mesh.attempted)
 		return mesh.loaded;
 	mesh.attempted = true;
 
-	const char *path = hand == 0 ?
-		"models\\vrhands\\BigHandLeft.uxrh" :
-		"models\\vrhands\\BigHandRight.uxrh";
+	const char *path = nullptr;
+	if(variant == 1){
+		path = hand == 0 ?
+			"models\\vrhands\\SlimHandLeft.uxrh" :
+			"models\\vrhands\\SlimHandRight.uxrh";
+	}else{
+		path = hand == 0 ?
+			"models\\vrhands\\BigHandLeft.uxrh" :
+			"models\\vrhands\\BigHandRight.uxrh";
+	}
 	const int file = CFileMgr::OpenFile(path, "rb");
 	if(file == 0)
 		return false;
@@ -200,17 +211,28 @@ LoadHand(int hand)
 }
 
 bool
-LoadAlbedo(void)
+ResolveHandMesh(int hand, PlayerAvatar::HandMeshClass meshClass,
+                HandMesh *&outMesh, bool &outUsingDedicatedSlim)
 {
-	if(gAlbedoAttempted)
-		return gAlbedo != nil;
-	gAlbedoAttempted = true;
-	RwImage *image = RtPNGImageRead("models\\vrhands\\ClaudeHandsAlbedo.png");
-	if(image == nil)
-		image = RtPNGImageRead("models\\vrhands\\BigHandsAlbedo.png");
-	if(image == nil)
-		return false;
+	outMesh = nullptr;
+	outUsingDedicatedSlim = false;
+	if(meshClass == PlayerAvatar::HandMeshClass::Female && LoadHandVariant(1, hand)){
+		outMesh = &gHands[1][hand];
+		outUsingDedicatedSlim = true;
+		return true;
+	}
+	if(LoadHandVariant(0, hand)){
+		outMesh = &gHands[0][hand];
+		return true;
+	}
+	return false;
+}
 
+RwTexture *
+CreateTextureFromRwImage(RwImage *image)
+{
+	if(image == nil)
+		return nil;
 	int32 width, height, depth, format;
 	RwImageFindRasterFormat(image, rwRASTERTYPETEXTURE,
 		&width, &height, &depth, &format);
@@ -218,16 +240,86 @@ LoadAlbedo(void)
 	if(raster == nil || RwRasterSetFromImage(raster, image) == nil){
 		if(raster) RwRasterDestroy(raster);
 		RwImageDestroy(image);
-		return false;
+		return nil;
 	}
 	RwImageDestroy(image);
-	gAlbedo = RwTextureCreate(raster);
-	if(gAlbedo == nil){
+	RwTexture *tex = RwTextureCreate(raster);
+	if(tex == nil){
 		RwRasterDestroy(raster);
-		return false;
+		return nil;
 	}
-	RwTextureSetFilterMode(gAlbedo, rwFILTERLINEAR);
-	return true;
+	RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+	return tex;
+}
+
+bool
+LoadClaudeAlbedo(void)
+{
+	if(gClaudeAlbedoAttempted)
+		return gClaudeAlbedo != nil;
+	gClaudeAlbedoAttempted = true;
+	RwImage *image = RtPNGImageRead("models\\vrhands\\ClaudeHandsAlbedo.png");
+	if(image == nil)
+		image = RtPNGImageRead("models\\vrhands\\BigHandsAlbedo.png");
+	gClaudeAlbedo = CreateTextureFromRwImage(image);
+	return gClaudeAlbedo != nil;
+}
+
+// Neutral luminance-balanced base albedo derived once from BigHandsAlbedo.png so runtime
+// per-vertex skin-tone & tactical-glove tints reproduce cleanly without pinkish cast.
+bool
+LoadNeutralAlbedo(void)
+{
+	if(gNeutralAlbedoAttempted)
+		return gNeutralAlbedo != nil;
+	gNeutralAlbedoAttempted = true;
+	RwImage *image = RtPNGImageRead("models\\vrhands\\BigHandsAlbedo.png");
+	if(image == nil)
+		image = RtPNGImageRead("models\\vrhands\\ClaudeHandsAlbedo.png");
+	if(image == nil)
+		return false;
+
+	const int32 w = RwImageGetWidth(image);
+	const int32 h = RwImageGetHeight(image);
+	const int32 depth = RwImageGetDepth(image);
+	const int32 stride = RwImageGetStride(image);
+	uint8 *pixels = RwImageGetPixels(image);
+	if(pixels != nil && (depth == 24 || depth == 32)){
+		const int32 bpp = depth / 8;
+		for(int32 y = 0; y < h; ++y){
+			uint8 *row = pixels + y * stride;
+			for(int32 x = 0; x < w; ++x){
+				uint8 *px = row + x * bpp;
+				const float lum = 0.299f * float(px[0]) + 0.587f * float(px[1]) + 0.114f * float(px[2]);
+				int val = int(lum * 1.18f + 0.5f);
+				if(val > 255) val = 255;
+				if(val < 0) val = 0;
+				const uint8 u = uint8(val);
+				px[0] = u;
+				px[1] = u;
+				px[2] = u;
+			}
+		}
+	}
+	gNeutralAlbedo = CreateTextureFromRwImage(image);
+	return gNeutralAlbedo != nil;
+}
+
+RwTexture *
+ResolveAlbedo(bool useClaudeAlbedo)
+{
+	if(useClaudeAlbedo){
+		if(LoadClaudeAlbedo())
+			return gClaudeAlbedo;
+		if(LoadNeutralAlbedo())
+			return gNeutralAlbedo;
+		return nil;
+	}
+	if(LoadNeutralAlbedo())
+		return gNeutralAlbedo;
+	if(LoadClaudeAlbedo())
+		return gClaudeAlbedo;
+	return nil;
 }
 
 CVector
@@ -311,18 +403,25 @@ ApplyPdaHandRotation(int hand, CVector &right, CVector &up, CVector &forward)
 void
 Shutdown(void)
 {
-	if(gAlbedo){
-		RwTextureDestroy(gAlbedo);
-		gAlbedo = nil;
+	if(gClaudeAlbedo){
+		RwTextureDestroy(gClaudeAlbedo);
+		gClaudeAlbedo = nil;
 	}
-	gAlbedoAttempted = false;
-	for(int hand = 0; hand < HAND_COUNT; hand++){
-		HandMesh &mesh = gHands[hand];
-		mesh.attempted = false;
-		mesh.loaded = false;
-		std::vector<HandVertex>().swap(mesh.vertices);
-		std::vector<RwImVertexIndex>().swap(mesh.indices);
-		std::vector<RwIm3DVertex>().swap(mesh.renderVertices);
+	gClaudeAlbedoAttempted = false;
+	if(gNeutralAlbedo){
+		RwTextureDestroy(gNeutralAlbedo);
+		gNeutralAlbedo = nil;
+	}
+	gNeutralAlbedoAttempted = false;
+	for(int v = 0; v < HAND_VARIANT_COUNT; ++v){
+		for(int hand = 0; hand < HAND_COUNT; hand++){
+			HandMesh &mesh = gHands[v][hand];
+			mesh.attempted = false;
+			mesh.loaded = false;
+			std::vector<HandVertex>().swap(mesh.vertices);
+			std::vector<RwImVertexIndex>().swap(mesh.indices);
+			std::vector<RwIm3DVertex>().swap(mesh.renderVertices);
+		}
 	}
 }
 
@@ -334,9 +433,18 @@ IndexTip(int hand, const CVector &position, const CVector &rightIn,
     CVector right = rightIn, up = upIn, forward = forwardIn;
     ApplyPdaHandRotation(hand, right, up, forward);
     grip=Clamp01(grip); trigger=Clamp01(trigger);
-    if(LoadHand(hand) && LoadAlbedo()) {
-        const HandMesh &mesh=gHands[hand];
-        const CVector local=InterpolatePose(mesh.vertices[mesh.indexTip].position,mesh.gridSize,grip,trigger);
+    const PlayerAvatar::VrHandAppearance app = PlayerAvatarModel::GetActiveLocalHandAppearance();
+    HandMesh *meshPtr = nullptr;
+    bool usingDedicatedSlim = false;
+    if(ResolveHandMesh(hand, app.meshClass, meshPtr, usingDedicatedSlim) &&
+       ResolveAlbedo(app.useClaudeAlbedo) != nil) {
+        const HandMesh &mesh = *meshPtr;
+        CVector local=InterpolatePose(mesh.vertices[mesh.indexTip].position,mesh.gridSize,grip,trigger);
+        if(!usingDedicatedSlim){
+            local.x *= app.scaleX;
+            local.y *= app.scaleY;
+            local.z *= app.scaleZ;
+        }
         *tip=position+forward*(local.x-.055f)+right*local.z-up*local.y;
     } else {
         // Same two index segments as the procedural fallback in main.cpp.
@@ -352,11 +460,20 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 	const CVector &upIn, const CVector &forwardIn, float grip, float trigger,
 	bool triggerTouch, bool thumbTouch, bool hasCapacitiveTouch)
 {
-	if(hand < 0 || hand >= HAND_COUNT || !LoadHand(hand) || !LoadAlbedo())
+	if(hand < 0 || hand >= HAND_COUNT)
+		return false;
+	const PlayerAvatar::VrHandAppearance app = PlayerAvatarModel::GetActiveLocalHandAppearance();
+	HandMesh *meshPtr = nullptr;
+	bool usingDedicatedSlim = false;
+	RwTexture *albedo = ResolveAlbedo(app.useClaudeAlbedo);
+	if(!ResolveHandMesh(hand, app.meshClass, meshPtr, usingDedicatedSlim) || albedo == nil)
 		return false;
 	CVector right = rightIn, up = upIn, forward = forwardIn;
 	ApplyPdaHandRotation(hand, right, up, forward);
-	HandMesh &mesh = gHands[hand];
+	HandMesh &mesh = *meshPtr;
+	const float sx = usingDedicatedSlim ? 1.0f : app.scaleX;
+	const float sy = usingDedicatedSlim ? 1.0f : app.scaleY;
+	const float sz = usingDedicatedSlim ? 1.0f : app.scaleZ;
 	grip = Clamp01(grip);
 #if defined(GTA_VR_WEAPONS) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 	if(!hasCapacitiveTouch){
@@ -463,6 +580,10 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 		if(localNormal.MagnitudeSqr() > 0.000001f)
 			localNormal.Normalise();
 
+		localPosition.x *= sx;
+		localPosition.y *= sy;
+		localPosition.z *= sz;
+
 		// Local +X runs along the fingers, +Y along the palm normal and +Z across
 		// the palm. Anchor the wrist pivot 5.5 cm behind the controller origin.
 		const CVector handOffset = forward * localPosition.x +
@@ -490,16 +611,19 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 		const float diffuse = DotProduct(worldNormal, lightDirection);
 		const float posDiffuse = diffuse > 0.0f ? diffuse : 0.0f;
 		const float backFill = diffuse < 0.0f ? (-diffuse * 0.12f) : 0.0f;
-		const float baseShade = 0.70f + 0.30f*posDiffuse + backFill;
+		const float baseShade = app.gloved
+			? (0.58f + 0.42f*posDiffuse + backFill * 0.7f)
+			: (0.70f + 0.30f*posDiffuse + backFill);
 
-		// Soft shadow where the wrist tucks into Claude's black leather jacket cuff.
+		// Soft shadow where the wrist tucks into the active outfit's sleeve cuff.
 		const float cuffT = Clamp01((localPosition.x - 0.002f) / 0.024f);
 		const float cuffSmooth = cuffT * cuffT * (3.0f - 2.0f * cuffT);
-		const float cuffShade = 0.22f + 0.78f * cuffSmooth;
+		const float cuffMin = Clamp01(app.cuffShadeMin);
+		const float cuffShade = cuffMin + (1.0f - cuffMin) * cuffSmooth;
 
-		const float shadeR = baseShade * cuffShade * (0.72f*tcAmbR + 0.28f*tcDirR);
-		const float shadeG = baseShade * cuffShade * (0.72f*tcAmbG + 0.28f*tcDirG);
-		const float shadeB = baseShade * cuffShade * (0.72f*tcAmbB + 0.28f*tcDirB);
+		const float shadeR = baseShade * cuffShade * app.tintR * (0.72f*tcAmbR + 0.28f*tcDirR);
+		const float shadeG = baseShade * cuffShade * app.tintG * (0.72f*tcAmbG + 0.28f*tcDirG);
+		const float shadeB = baseShade * cuffShade * app.tintB * (0.72f*tcAmbB + 0.28f*tcDirB);
 
 		RwIm3DVertex &destination = mesh.renderVertices[i];
 		RwIm3DVertexSetPos(&destination, worldPosition.x, worldPosition.y, worldPosition.z);
@@ -509,7 +633,7 @@ Render(int hand, const CVector &position, const CVector &rightIn,
 			ShadeChannel(shadeR), ShadeChannel(shadeG), ShadeChannel(shadeB), 255);
 	}
 
-	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gAlbedo));
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(albedo));
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);

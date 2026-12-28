@@ -15,6 +15,7 @@
 #include "VrCheatWeapons.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "NetGameSession.h"
+#include "PlayerAvatarModel.h"
 
 namespace androidgame {
 
@@ -427,11 +428,40 @@ DrawQuestCheatPage(void)
 				snprintf(row, sizeof(row), "%s",
 					item == VrCheatMenu::CATEGORY_COUNT ?
 					"MISSION SELECTOR  < OPEN >" : "BACK TO SETTINGS");
-			DrawFullVrMenuRow(row, 166+item*49, 2,
+			DrawFullVrMenuRow(row, 158+item*44, 2,
 				item == gVrCheatCategorySelection);
 		}
 		DrawVrMenuText(gVrCheatStatusFrames > 0 ? gVrCheatStatus :
 			"STICK UP/DOWN SELECT   A ACTIVATE/OPEN   B BACK TO SETTINGS",
+			VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
+		return;
+	}
+	if(gVrCheatCategory == VrCheatMenu::PLAYER_MODEL_SELECTOR){
+		BeginFullVrMenuPage("PLAYER MODEL (COSMETIC)",
+			"SAVING STAYS ENABLED - ALWAYS SAVES & LOADS AS CLAUDE");
+		char activeRow[96];
+		snprintf(activeRow, sizeof(activeRow), "RESTORE CLAUDE (ACTIVE: %s)",
+			PlayerAvatarModel::GetActiveDisplayName());
+		DrawFullVrMenuRow(activeRow, 158, 2,
+			gVrCheatSelection == 0, true, false, PlayerAvatarModel::GetCosmeticAvatarId() == 0u);
+		const int pageSize = PlayerModelPageSize();
+		const uint16_t curId = PlayerAvatarModel::GetCosmeticAvatarId();
+		for(int row = 0; row < pageSize; ++row){
+			const int rosterIdx = 1 + gVrPlayerModelPage * 10 + row;
+			const auto &entry = PlayerAvatar::GetAvatarEntry(rosterIdx);
+			const bool avail = PlayerAvatarModel::IsAvatarAvailable(entry.avatarId);
+			char label[96];
+			snprintf(label, sizeof(label), "[%s] %s%s",
+				entry.category, entry.displayName,
+				!avail ? " (N/A)" : (entry.avatarId == curId ? "  [ACTIVE]" : ""));
+			DrawFullVrMenuRow(label, 198+row*42, 2, gVrCheatSelection == row+1,
+				avail, false, entry.avatarId == curId);
+		}
+		char page[48];
+		snprintf(page, sizeof(page), "PAGE %d OF %d", gVrPlayerModelPage+1, PlayerModelPageCount());
+		DrawVrMenuText(page, VR_MENU_WIDTH/2, 680, 2, 240, 178, 48);
+		DrawVrMenuText(gVrCheatStatusFrames > 0 ? gVrCheatStatus :
+			"STICK SELECT   LEFT/RIGHT PAGE   A EQUIP   B BACK",
 			VR_MENU_WIDTH/2, 718, 2, 210, 190, 145);
 		return;
 	}

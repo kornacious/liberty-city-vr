@@ -417,6 +417,9 @@ DrawQuestWeaponsPage(void)
 		"VIRTUAL SHOULDER STOCK  < %s >", gVirtualStock ? "ON" : "OFF");
 	snprintf(rows[VR_WEAPONS_AIM_SMOOTHING], sizeof(rows[0]),
 		"TWO-HAND AIM SMOOTHING  < %s >", gAimSmoothing ? "ON" : "OFF");
+	snprintf(rows[VR_WEAPONS_HAND_STYLE], sizeof(rows[0]),
+		"VR HAND STYLE  < %s >",
+		WorldSession::vrHandStyle != 0 ? "PED OUTFIT HANDS" : "AUTO-MATCHED VR");
 	strcpy(rows[VR_WEAPONS_CALIBRATION], "WEAPON CALIBRATION  < OPEN >");
 	strcpy(rows[VR_WEAPONS_BACK], "BACK TO SETTINGS");
 	int visibleRow = 0;
@@ -425,7 +428,7 @@ DrawQuestWeaponsPage(void)
 #if defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP))
 		if(!IsMenuItemVisible(VR_MENU_PAGE_WEAPONS, item)) continue;
 #endif
-		DrawFullVrMenuRow(rows[item], 160+visibleRow++*41, 3,
+		DrawFullVrMenuRow(rows[item], 156+visibleRow++*37, 3,
 			item == gVrWeaponsSelection);
 	}
 }

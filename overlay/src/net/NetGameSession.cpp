@@ -32,6 +32,7 @@
 #include "PlatformServices.h"
 #include "OculusVR.h"
 #include "VrBodyIK.h"
+#include "PlayerAvatarModel.h"
 #include "VrRagdoll.h"
 #include "VrRemoteBodyIK.h"
 #include "AnimBlendAssociation.h"
@@ -136,6 +137,7 @@ struct RemoteAvatarProxy {
 	uint8_t teamId = 0;
 	int32 pedPoolRef = -1; // Generation-checked CPools::GetPedRef handle (never raw CPed*)
 	int32 spawnedModelId = -1;
+	uint16_t spawnedAvatarId = 0;
 	int32 radarBlip = 0;
 	int32 radarBlipColor = -1;
 	bool radarBlipVisible = false;
@@ -1874,7 +1876,8 @@ int32 EnsureSalvatoreModelLoaded()
 }
 
 int32 ResolveAvatarModelForMode(GameModeId mode, uint8_t pid, uint8_t teamId,
-                                uint8_t bossPlayerId, uint8_t captainPlayerId = kInvalidPlayerId)
+                                uint8_t bossPlayerId, uint8_t captainPlayerId = kInvalidPlayerId,
+                                uint16_t customAvatarId = 0u)
 {
 	if(mode == GameModeId::CopsAndCrooks){
 		if((teamId % 2u) == 1u) return (pid == captainPlayerId) ? MI_SWAT : MI_COP;
@@ -1883,8 +1886,22 @@ int32 ResolveAvatarModelForMode(GameModeId mode, uint8_t pid, uint8_t teamId,
 	if(IsPvpCombatMode(mode) && IsTeamGameMode(mode)){
 		return ((teamId % 2u) == 0u) ? MI_GANG05 : MI_GANG03; // Red = Diablos, Blue = Triads
 	}
+	if(customAvatarId != 0u){
+		// Use special slots 2..3 for remote custom story characters so slot 0 (Salvatore)
+		// and slot 1 (local player special char) never collide.
+		const uint8_t remoteSpecSlot = static_cast<uint8_t>(2u + (pid % 2u));
+		return PlayerAvatarModel::ResolveAndLoadModelForAvatarId(customAvatarId, true, remoteSpecSlot);
+	}
 	return kClaudeModelId;
 }
+
+bool IsRoleLockedAvatarMode(GameModeId mode)
+{
+	return (mode == GameModeId::CopsAndCrooks) || (IsPvpCombatMode(mode) && IsTeamGameMode(mode));
+}
+
+uint16_t gLastSentAvatarId = 0xFFFFu;
+bool gAvatarHooksInitialized = false;
 
 CPed *SpawnRemotePlayerAvatar(const Vec3 &pos, int32 preferredModelId = -1)
 {
@@ -13163,6 +13180,39 @@ void CycleShowPlayerNameplates(int /*direction*/)
 	gShowPlayerNameplates = !gShowPlayerNameplates;
 }
 
+void CycleLocalAvatarModel(int direction)
+{
+	const uint16_t nextId = PlayerAvatarModel::CycleCosmeticAvatar(direction);
+	if(gClient && gClient->GetState() == NetClientSession::State::Connected &&
+	   !IsRoleLockedAvatarMode(gClient->ServerManifest().mode)){
+		gClient->SendPlayerAvatarSync(nextId);
+		gLastSentAvatarId = nextId;
+	}
+}
+
+bool SetLocalAvatarModel(uint16_t avatarId)
+{
+	if(!PlayerAvatarModel::SetCosmeticAvatarId(avatarId))
+		return false;
+	const uint16_t curId = PlayerAvatarModel::GetCosmeticAvatarId();
+	if(gClient && gClient->GetState() == NetClientSession::State::Connected &&
+	   !IsRoleLockedAvatarMode(gClient->ServerManifest().mode)){
+		gClient->SendPlayerAvatarSync(curId);
+		gLastSentAvatarId = curId;
+	}
+	return true;
+}
+
+uint16_t GetLocalAvatarModelId()
+{
+	return PlayerAvatarModel::GetCosmeticAvatarId();
+}
+
+const char *GetLocalAvatarModelName()
+{
+	return PlayerAvatarModel::GetActiveDisplayName();
+}
+
 GameModeId SelectedMode() { return gSelectedMode; }
 ArenaMapId SelectedArena() { return gSelectedArena; }
 TrafficDensityMode SelectedTraffic() { return gSelectedTraffic; }
@@ -13778,6 +13828,8 @@ void Disconnect()
 		gHostCoordinator.reset();
 	}
 	gRole = SessionRole::Offline;
+	gLastSentAvatarId = 0xFFFFu;
+	PlayerAvatarModel::ClearModeForcedModel();
 	gBoundaryWarning = false;
 	gInitialArenaSpawnDone = false;
 	gLastBoundaryTeleportMs = 0;
@@ -13911,6 +13963,7 @@ bool ExecutePendingWorldTransition()
 
 	// 1. Cleanly tear down active ENet session & destroy all MP proxies BEFORE engine restart.
 	Disconnect();
+	PlayerAvatarModel::ResetForWorldReload(req.EntersMultiplayer());
 	CPad::ResetCheats();
 	CPad::StopPadsShaking();
 	DMAudio.ChangeMusicMode(MUSICMODE_DISABLE);
@@ -14089,6 +14142,11 @@ UiSnapshot GetUiSnapshot()
 	}
 	out.spAutoUnflipCar = WorldSession::singlePlayerAutoUnflipCar;
 	out.comfortCurbDragRecovery = WorldSession::comfortCurbDragRecovery;
+	out.localAvatarId = PlayerAvatarModel::GetCosmeticAvatarId();
+	out.localAvatarName = PlayerAvatarModel::GetActiveDisplayName();
+	out.avatarLockedByMode = (gRole != SessionRole::Offline && gClient &&
+		gClient->GetState() == NetClientSession::State::Connected &&
+		IsRoleLockedAvatarMode(gClient->ServerManifest().mode));
 	out.targetJoinRoomCode = gTargetJoinRoomCode;
 	out.arenaBoundaryWarning = gBoundaryWarning;
 	out.lanServers = gLanScanner.Servers();
@@ -14204,7 +14262,13 @@ void Tick()
 		}
 	}
 
+	if(!gAvatarHooksInitialized){
+		PlayerAvatarModel::InitializeHooks();
+		gAvatarHooksInitialized = true;
+	}
+
 	if(gRole == SessionRole::Offline){
+		PlayerAvatarModel::ClearModeForcedModel();
 		CPlayerPed *spPed = FindPlayerPed();
 		if(gSpAllIslandsUnlocked && gSpAllIslandsOwnerPed != nil && spPed != gSpAllIslandsOwnerPed){
 			// World reloaded (New Game / Load Save): drop stale pool refs cleanly.
@@ -14228,6 +14292,7 @@ void Tick()
 			StepSinglePlayerTacticalPingAndMapMarkers(spPed);
 			StepSinglePlayerPropVfx(spPed, nowMs);
 			StepSinglePlayerVehicleAutoUnflip(spPed, nowMs);
+			PlayerAvatarModel::Tick(false);
 		}
 		return;
 	}
@@ -14718,6 +14783,31 @@ void Tick()
 	StepDistributedAmbientWorld(nowMs);
 	SyncWorldEntitiesAndPassengers(nowMs);
 
+	// Keep the local player's first-person & third-person body model matched to their role/team
+	// in Cops 'n' Crooks / Team modes, or to their synced custom cosmetic avatar in Free Roam / FFA.
+	if(IsRoleLockedAvatarMode(srvManifest.mode)){
+		const uint8_t bossPid = (srvManifest.mode == GameModeId::CopsAndCrooks)
+			? gClient->CurrentObjectiveState().bossPlayerId : kInvalidPlayerId;
+		const uint8_t captainPid = (srvManifest.mode == GameModeId::CopsAndCrooks)
+			? gClient->CurrentObjectiveState().captainPlayerId : kInvalidPlayerId;
+		const int32 localModeModel = ResolveAvatarModelForMode(
+			srvManifest.mode, gClient->LocalPlayerId(), gClient->LocalTeamId(),
+			bossPid, captainPid, 0u);
+		if(localModeModel == MI_SPECIAL01){
+			PlayerAvatarModel::SetModeForcedModel(MI_GANG01, "frankie");
+		}else{
+			PlayerAvatarModel::SetModeForcedModel(localModeModel);
+		}
+	}else{
+		PlayerAvatarModel::ClearModeForcedModel();
+		const uint16_t curAvatar = PlayerAvatarModel::GetCosmeticAvatarId();
+		if(gLastSentAvatarId != curAvatar){
+			if(gClient->SendPlayerAvatarSync(curAvatar))
+				gLastSentAvatarId = curAvatar;
+		}
+	}
+	PlayerAvatarModel::Tick(true);
+
 	// Reconcile remote VR player proxies (Claude model 0 + held weapons + seated/on-foot + full 6DoF VrBodyIK).
 	CVehiclePool *vPool = CPools::GetVehiclePool();
 	auto findVehicleByNetId = [&](uint16_t netVehId) -> CVehicle * {
@@ -14760,11 +14850,14 @@ void Tick()
 		const bool farAwayAvatar = (proxyPed != nil)
 			? (remoteDistSq > 240.0f * 240.0f)
 			: (remoteDistSq > 220.0f * 220.0f);
+		const uint16_t remoteAvatarId = gClient->GetPlayerAvatarId(pid);
 		const int32 desiredModel = ResolveAvatarModelForMode(
 			srvManifest.mode, pid, proxy.teamId,
 			(srvManifest.mode == GameModeId::CopsAndCrooks) ? gClient->CurrentObjectiveState().bossPlayerId : kInvalidPlayerId,
-			(srvManifest.mode == GameModeId::CopsAndCrooks) ? gClient->CurrentObjectiveState().captainPlayerId : kInvalidPlayerId);
-		const bool modelChanged = (proxyPed != nil && proxy.spawnedModelId >= 0 && proxy.spawnedModelId != desiredModel);
+			(srvManifest.mode == GameModeId::CopsAndCrooks) ? gClient->CurrentObjectiveState().captainPlayerId : kInvalidPlayerId,
+			remoteAvatarId);
+		const bool avatarChanged = (!IsRoleLockedAvatarMode(srvManifest.mode) && proxy.spawnedAvatarId != remoteAvatarId);
+		const bool modelChanged = (proxyPed != nil && ((proxy.spawnedModelId >= 0 && proxy.spawnedModelId != desiredModel) || avatarChanged));
 		if(proxyPed != nil && (farAwayAvatar || modelChanged || proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || proxyPed->GetClump() == nil)){
 			ClearProxyLeftWeapon(proxyPed, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
 			VrBodyIK::UnregisterRemoteRig(proxyPed);
@@ -14779,6 +14872,7 @@ void Tick()
 			proxyPed = nil;
 			proxy.pedPoolRef = -1;
 			proxy.spawnedModelId = -1;
+			proxy.spawnedAvatarId = 0;
 			proxy.lastAnimId = -1;
 			proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
 		}
@@ -14788,6 +14882,7 @@ void Tick()
 			proxyPed = SpawnRemotePlayerAvatar(sampled.rootPos, desiredModel);
 			proxy.pedPoolRef = (proxyPed != nil) ? CPools::GetPedRef(proxyPed) : -1;
 			proxy.spawnedModelId = (proxyPed != nil) ? desiredModel : -1;
+			proxy.spawnedAvatarId = (proxyPed != nil) ? remoteAvatarId : 0;
 			proxy.lastAnimId = -1;
 			proxy.equippedWeaponType = WEAPONTYPE_UNARMED;
 			proxy.equippedLeftWeaponType = WEAPONTYPE_UNARMED;

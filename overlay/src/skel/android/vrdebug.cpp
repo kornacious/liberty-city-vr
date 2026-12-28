@@ -33,6 +33,7 @@
 #include "VrRagdoll.h"
 #include "VrCheatMenu.h"
 #include "VrCheatWeapons.h"
+#include "PlayerAvatarModel.h"
 #include "NetGameSession.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "VrWorldLod.h"
@@ -250,6 +251,7 @@ bool gVrTriPackSaveFailed;
 bool gVrUpstateAvailable, gVrUpstateRequested, gVrUpstateSaveFailed;
 int gVrCheatSelection;
 int gVrSpawnVehiclePage;
+int gVrPlayerModelPage;
 bool gVrSpawnInsideVehicle;
 int gVrCheatCategory = -1;
 int gVrCheatCategorySelection;
@@ -821,9 +823,32 @@ SpawnVehiclePageSize(void)
 	return Max(0, Min((int)VR_SPAWN_VEHICLES_PER_PAGE, GetVrSpawnVehicleCount()-gVrSpawnVehiclePage*VR_SPAWN_VEHICLES_PER_PAGE));
 }
 
+enum { VR_PLAYER_MODELS_PER_PAGE = 10 };
+
+int
+PlayerModelPageCount(void)
+{
+	const int selectable = Max(1, PlayerAvatar::kAvatarRosterCount - 1);
+	return Max(1, (selectable + VR_PLAYER_MODELS_PER_PAGE - 1) / VR_PLAYER_MODELS_PER_PAGE);
+}
+
+int
+PlayerModelPageSize(void)
+{
+	const int selectable = Max(0, PlayerAvatar::kAvatarRosterCount - 1);
+	return Max(0, Min((int)VR_PLAYER_MODELS_PER_PAGE, selectable - gVrPlayerModelPage * VR_PLAYER_MODELS_PER_PAGE));
+}
+
 bool
 CycleQuestCheatMenuSelection(int direction)
 {
+	if(gVrCheatCategory == VrCheatMenu::PLAYER_MODEL_SELECTOR){
+		if(direction == 0) return false;
+		const int pages = PlayerModelPageCount();
+		gVrPlayerModelPage = (gVrPlayerModelPage + pages + (direction > 0 ? 1 : -1)) % pages;
+		gVrCheatSelection = 0;
+		return true;
+	}
 	if(NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
 		snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "CHEATS DISALLOWED IN MULTIPLAYER");
 		gVrCheatStatusFrames = 120;
@@ -867,17 +892,41 @@ ActivateQuestCheatMenuSelection(void)
 			gVrMissionSelection = 0;
 		}else if(gVrCheatCategorySelection >= 0 &&
 		         gVrCheatCategorySelection < VrCheatMenu::CATEGORY_COUNT){
-			if(NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
+			// Player model selection is purely cosmetic and stays accessible even when MP cheats are off.
+			if(gVrCheatCategorySelection != VrCheatMenu::PLAYER_MODEL_SELECTOR &&
+			   NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
 				snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "CHEATS DISALLOWED IN MULTIPLAYER");
 				gVrCheatStatusFrames = 120;
 				return;
 			}
 			gVrCheatCategory = gVrCheatCategorySelection;
 			gVrSpawnVehiclePage = 0;
+			gVrPlayerModelPage = 0;
 			gVrCheatSelection = 0;
 		}
 		gVrCheatStatusFrames = 0;
 		ResetMenuNavigationRepeat();
+		return;
+	}
+	if(gVrCheatCategory == VrCheatMenu::PLAYER_MODEL_SELECTOR){
+		if(PlayerAvatarModel::HasModeForcedModel()){
+			snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "MODEL LOCKED BY GAME MODE ROLE");
+			gVrCheatStatusFrames = 120;
+			return;
+		}
+		const int pageCount = PlayerModelPageSize();
+		if(gVrCheatSelection == 0){
+			NetGameSession::SetLocalAvatarModel(0u);
+			snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "RESTORED CLAUDE (COSMETIC ONLY)");
+			gVrCheatStatusFrames = 120;
+		}else if(gVrCheatSelection > 0 && gVrCheatSelection <= pageCount){
+			const int rosterIdx = 1 + gVrPlayerModelPage * VR_PLAYER_MODELS_PER_PAGE + (gVrCheatSelection - 1);
+			const auto &entry = PlayerAvatar::GetAvatarEntry(rosterIdx);
+			const bool ok = NetGameSession::SetLocalAvatarModel(entry.avatarId);
+			snprintf(gVrCheatStatus, sizeof(gVrCheatStatus), "%s",
+				ok ? "PLAYER MODEL APPLIED (SAVES AS CLAUDE)" : "MODEL UNAVAILABLE IN THIS ASSET SET");
+			gVrCheatStatusFrames = 120;
+		}
 		return;
 	}
 	if(NetGameSession::IsActive() && !NetGameSession::AreCheatsAllowed()){
@@ -1031,6 +1080,7 @@ CurrentMenuItemCount(void)
 		return OculusVR::GetQuestHolsterPointCount()+3;
 	case VR_MENU_PAGE_CHEATS:
 		return gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR ? SpawnVehiclePageSize()+1 :
+			gVrCheatCategory == VrCheatMenu::PLAYER_MODEL_SELECTOR ? PlayerModelPageSize()+1 :
 			gVrCheatCategory < 0 ? VrCheatMenu::CATEGORY_COUNT+2 :
 			gVrCheatCategory == VrCheatMenu::WEAPONS ?
 				VrCheatMenu::Count(gVrCheatCategory, GetVrCheatCount())+VrCheatWeapons::Count() :

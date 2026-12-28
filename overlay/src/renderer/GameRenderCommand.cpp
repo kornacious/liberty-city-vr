@@ -14,6 +14,9 @@
 #if defined(GTA_VR_OCULUS) || defined(GTA_VR_WEAPONS)
 #include "PlayerPed.h"
 #include "PedModelInfo.h"
+#ifdef PED_SKIN
+#include "Bones.h"
+#endif
 #include "VrBodyIK.h"
 #include "OculusVR.h"
 #endif
@@ -221,7 +224,7 @@ public:
 							if(VrBodyIK::BeginSelfieSkinnedPose(player)) {
 								RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(player->GetClump());
 								RwMatrix *mats = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
-								int idx = (hier && player->m_pFrames[PED_HEAD]) ? RpHAnimIDGetIndex(hier, player->m_pFrames[PED_HEAD]->nodeID) : -1;
+								int idx = hier ? RpHAnimIDGetIndex(hier, player->m_pFrames[PED_HEAD] ? player->m_pFrames[PED_HEAD]->nodeID : BONE_head) : -1;
 								if(mats && idx >= 0) {
 									RwFrame *hFrame = RpAtomicGetFrame(detachedHead);
 									*RwFrameGetMatrix(hFrame) = mats[idx];
@@ -277,7 +280,7 @@ public:
 							} else if(VrBodyIK::BeginSelfieSkinnedPose(player)) {
 								RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(player->GetClump());
 								RwMatrix *mats = hier ? RpHAnimHierarchyGetMatrixArray(hier) : nil;
-								int idx = (hier && player->m_pFrames[PED_HEAD]) ? RpHAnimIDGetIndex(hier, player->m_pFrames[PED_HEAD]->nodeID) : -1;
+								int idx = hier ? RpHAnimIDGetIndex(hier, player->m_pFrames[PED_HEAD] ? player->m_pFrames[PED_HEAD]->nodeID : BONE_head) : -1;
 								if(mats && idx >= 0) {
 									RwFrame *hFrame = RpAtomicGetFrame(detachedHead);
 									*RwFrameGetMatrix(hFrame) = mats[idx];

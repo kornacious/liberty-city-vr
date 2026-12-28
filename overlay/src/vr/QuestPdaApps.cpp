@@ -768,6 +768,7 @@ enum class NetRowAction : uint8_t {
 	CycleVoiceInputMode,
 	CycleMasterVoiceVolume,
 	CycleNameplates,
+	CycleAvatarModel,
 	CyclePeerVoiceVolume,
 	SendPing,
 	ResetRaceCar,
@@ -864,6 +865,7 @@ void RefreshNetRows() {
 			action == NetRowAction::CycleVoiceInputMode ||
 			action == NetRowAction::CycleMasterVoiceVolume ||
 			action == NetRowAction::CycleNameplates ||
+			action == NetRowAction::CycleAvatarModel ||
 			action == NetRowAction::CyclePeerVoiceVolume ||
 			action == NetRowAction::CycleCoopActivity ||
 			action == NetRowAction::CycleInviteOnly ||
@@ -1007,6 +1009,9 @@ void RefreshNetRows() {
 			pushRow("VOICE VOLUME", volBuf, true, NetRowAction::CycleMasterVoiceVolume);
 		}
 		pushRow("PLAYER NAMEPLATES", snap.showPlayerNameplates ? "ON" : "OFF", true, NetRowAction::CycleNameplates);
+		pushRow("PLAYER AVATAR",
+			snap.avatarLockedByMode ? (snap.localAvatarName + " (ROLE)") : snap.localAvatarName,
+			!snap.avatarLockedByMode, NetRowAction::CycleAvatarModel);
 		if(snap.connected) {
 			if(snap.selectedMode == lcvr::net::GameModeId::FreeRoamCoop) {
 				const char *actLabel = snap.coopActivityState.active
@@ -1326,6 +1331,9 @@ bool CycleNetRow(int rowIndex, int direction) {
 		break;
 	case NetRowAction::CycleNameplates:
 		NetGameSession::CycleShowPlayerNameplates(direction);
+		break;
+	case NetRowAction::CycleAvatarModel:
+		NetGameSession::CycleLocalAvatarModel(direction);
 		break;
 	case NetRowAction::CyclePeerVoiceVolume:
 		if(b.lanIndex >= 0 && b.lanIndex < 255)

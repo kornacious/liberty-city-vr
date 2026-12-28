@@ -348,5 +348,49 @@ int main(){
     Near(carried[3].right,native[3].right,"stabilized walking head right axis ignores pelvis sway",.001f);
     Near(carried[3].up,native[3].up,"stabilized walking head up axis ignores pelvis sway",.001f);
     Near(carried[3].at,native[3].at,"stabilized walking head forward axis ignores pelvis sway",.001f);
+
+    // Original Xbox Maria curved spine: standing upright must preserve the exact
+    // authored curve (no +2.5cm forward mid/chest thrust), and crouching must keep
+    // all bone lengths intact.
+    {
+        Input maria = Standing();
+        maria.spine[0] = {0.0f, 0.0339f, 0.9994f}; // Swaist
+        maria.spine[1] = {0.0f, 0.0038f, 1.1018f}; // Smid
+        maria.spine[2] = {0.0f, 0.0028f, 1.2854f}; // Storso
+        maria.spine[3] = {0.0f, 0.0700f, 1.5264f}; // Shead
+        maria.hasHeadTarget = true;
+        maria.headTarget = maria.spine[3];
+        maria.balance.valid = true;
+        for(int i=0; i<4; ++i)
+            maria.balance.spineFromWaist[i] = maria.spine[i] - maria.spine[0];
+        maria.balance.headFromWaist = maria.balance.spineFromWaist[3];
+        maria.balance.feetFromWaist = (maria.foot[0] + maria.foot[1]) * 0.5f - maria.spine[0];
+        Output mariaOut;
+        Require(Solve(maria, mariaOut), "Maria standing spine solves");
+        Near(mariaOut.spine[1], maria.spine[1], "Maria standing mid-spine not pushed forward", 0.0005f);
+        Near(mariaOut.spine[2], maria.spine[2], "Maria standing torso not distorted", 0.0005f);
+        Near(mariaOut.spine[3], maria.spine[3], "Maria standing head exact", 0.0005f);
+
+        Input mariaCrouch = maria;
+        mariaCrouch.delta = {0.0f, 0.0f, -0.30f};
+        mariaCrouch.headTarget = maria.spine[3] + mariaCrouch.delta;
+        Output mariaCrouchOut;
+        Require(Solve(mariaCrouch, mariaCrouchOut), "Maria crouch solves");
+        Near(mariaCrouchOut.spine[3], mariaCrouch.headTarget, "Maria crouch keeps head target", 0.0005f);
+        for(int i=0; i<3; ++i)
+            Require(std::fabs((mariaCrouchOut.spine[i+1]-mariaCrouchOut.spine[i]).Magnitude() -
+                (maria.spine[i+1]-maria.spine[i]).Magnitude()) < 0.0002f, "Maria crouch preserves spine segment lengths");
+    }
+
+    // Original Xbox female01 has a very short (~3mm) Swaist->Smid bone; solver must support it.
+    {
+        Input fem = Standing();
+        fem.spine[0] = {0.0f, 0.0000f, 1.0340f};
+        fem.spine[1] = {0.0f, -0.0027f, 1.0331f};
+        fem.spine[2] = {0.0f, -0.0193f, 1.2412f};
+        fem.spine[3] = {0.0f, -0.0231f, 1.5904f};
+        Output femOut;
+        Require(Solve(fem, femOut), "short waist-to-mid female skeleton solves");
+    }
     std::printf("PASS %u body posture checks\n",checks);
 }

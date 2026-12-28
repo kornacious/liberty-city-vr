@@ -1498,10 +1498,15 @@ VrUpdateFirstPersonAnchor(bool postPhysics)
 						baseRoot = player->GetMatrix() * CVector(waistLocal.x, waistLocal.y, waistLocal.z);
 					}
 				}
+#ifdef GTA_VR_WEAPONS
+				const float standEyeHeight = VrBodyIK::GetClassicStandingEyeHeight(player);
+#else
+				const float standEyeHeight = 0.68f;
+#endif
 				if(player->bIsDucking && !OculusVR::AreTrackedHandsEnabled()){
-					head = baseRoot + up * 0.32f;
+					head = baseRoot + up * (0.32f * (standEyeHeight / 0.68f));
 				}else{
-					head = baseRoot + up * 0.68f;
+					head = baseRoot + up * standEyeHeight;
 				}
 				const float seatedHeightOffset =
 					(androidgame::VrSeatedModeEnabled() ? 0.35f : 0.0f) +

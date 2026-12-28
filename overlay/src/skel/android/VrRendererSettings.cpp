@@ -79,6 +79,7 @@ static const Control controls[]={
 {"WorldSpaceClouds",0,1,false,[](){LoadVrSettings();return WorldSession::worldSpaceClouds?1:0;},[](int value){WorldSession::worldSpaceClouds=value!=0;}},
 {"RenderCoronas",0,1,false,[](){LoadVrSettings();return WorldSession::renderCoronas?1:0;},[](int value){WorldSession::renderCoronas=value!=0;}},
 {"RenderWeatherFx",0,1,false,[](){LoadVrSettings();return WorldSession::renderWeatherFx?1:0;},[](int value){WorldSession::renderWeatherFx=value!=0;}},
+{"VrHandStyle",0,1,false,[](){LoadVrSettings();return WorldSession::vrHandStyle?1:0;},[](int value){WorldSession::vrHandStyle=value!=0?1:0;}},
 {"StickDeadzonePercent",VrStickResponse::kMinDeadzonePercent,VrStickResponse::kMaxDeadzonePercent,false,[](){LoadVrSettings();return gStickDeadzonePercent;},[](int value){gStickDeadzonePercent=clamp(value,VrStickResponse::kMinDeadzonePercent,VrStickResponse::kMaxDeadzonePercent);}},
 {"StickResponseCurvePercent",VrStickResponse::kMinCurvePercent,VrStickResponse::kMaxCurvePercent,false,[](){LoadVrSettings();return gStickResponseCurvePercent;},[](int value){gStickResponseCurvePercent=clamp(value,VrStickResponse::kMinCurvePercent,VrStickResponse::kMaxCurvePercent);}},
 {"SouthpawMode",0,1,false,[](){LoadVrSettings();return gSouthpawMode;},[](int value){gSouthpawMode=value!=0?1:0;}},

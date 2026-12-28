@@ -399,6 +399,9 @@ HandleVrMenuActionsGraphics(const VrMenuActionContext &ctx)
 			}else if(gVrWeaponsSelection == VR_WEAPONS_AIM_SMOOTHING){
 				gAimSmoothing = gAimSmoothing ? 0 : 1;
 				SaveVrInteger("AimSmoothing", gAimSmoothing);
+			}else if(gVrWeaponsSelection == VR_WEAPONS_HAND_STYLE){
+				WorldSession::vrHandStyle = WorldSession::vrHandStyle != 0 ? 0 : 1;
+				SaveVrInteger("VrHandStyle", WorldSession::vrHandStyle);
 			}else if(gVrWeaponsSelection == VR_WEAPONS_CALIBRATION){
 				gVrMenuPage = VR_MENU_PAGE_CALIBRATION;
 				gVrCalibrationSelection = 0;

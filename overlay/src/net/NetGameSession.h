@@ -95,6 +95,9 @@ struct UiSnapshot {
 	float spPingDistanceM = 0.0f;
 	bool spAutoUnflipCar = false;
 	bool comfortCurbDragRecovery = true;
+	uint16_t localAvatarId = 0;
+	std::string localAvatarName;
+	bool avatarLockedByMode = false;
 	std::string targetJoinRoomCode;
 	bool arenaBoundaryWarning = false;
 	struct PeerVoiceUiState {
@@ -171,6 +174,10 @@ void CyclePeerVoiceVolume(uint8_t playerId, int direction = 1);
 void TogglePeerMuted(uint8_t playerId);
 void SetLocalPushToTalkHeld(bool held);
 void CycleShowPlayerNameplates(int direction = 1);
+void CycleLocalAvatarModel(int direction = 1);
+bool SetLocalAvatarModel(uint16_t avatarId);
+uint16_t GetLocalAvatarModelId();
+const char *GetLocalAvatarModelName();
 bool RequestSelectTeam(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto
 bool HostForceStartMatch();
 bool HostRestartMatch();

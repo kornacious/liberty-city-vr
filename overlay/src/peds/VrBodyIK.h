@@ -34,6 +34,8 @@ bool GetVehicleNeckWorld(CPed *ped, CVector *position);
 // Original Xbox native pose, sampled before presentation IK/head hiding.
 bool GetCameraHeadPose(CPed *ped, CVector *position, CVector *right,
 	CVector *up, CVector *forward, bool postPhysics);
+// Per-model standing eye height (relative to ped root) for Classic PC rigid models.
+float GetClassicStandingEyeHeight(CPed *ped);
 // Unscaled skinned pose captured right before CPed::PreRender collapses the head,
 // used only when rendering the player's own head for the LovePad Camera selfie pass.
 bool HasSelfieSkinnedPose(CPed *ped);

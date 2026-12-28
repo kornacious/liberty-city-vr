@@ -1088,6 +1088,17 @@ struct FlatClientState {
 				SyncSpectatorToPlayer();
 			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
 			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
+			{
+				if(!snap.avatarLockedByMode){
+					if(ImGui::SmallButton("<##avatar")) NetGameSession::CycleLocalAvatarModel(-1);
+					ImGui::SameLine();
+					if(ImGui::SmallButton(">##avatar")) NetGameSession::CycleLocalAvatarModel(1);
+					ImGui::SameLine();
+				}
+				ImGui::Text("Avatar: %s%s",
+					snap.localAvatarName.empty() ? "CLAUDE (DEFAULT)" : snap.localAvatarName.c_str(),
+					snap.avatarLockedByMode ? " [ROLE]" : "");
+			}
 			if(ImGui::CollapsingHeader("Rendering & FX")){
 				size_t ctrlCount = 0;
 				const auto *ctrls = RendererSettings::Controls(ctrlCount);

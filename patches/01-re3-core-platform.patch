@@ -7672,10 +7672,17 @@ index 34c1fa648d54d69e21bf07a5ae934c8f237c4427..0da806592ad11392731755adff622b45
  	static CParticleObject *AddObject(uint16 type, CVector const &pos,                                                                          uint8 remove);
  	static CParticleObject *AddObject(uint16 type, CVector const &pos,                        float size,                                       uint8 remove);
 diff --git a/src/save/GenericGameStorage.cpp b/src/save/GenericGameStorage.cpp
-index 2913b8d..83e114d 100644
+index 2913b8d..14ed594 100644
 --- a/src/save/GenericGameStorage.cpp
 +++ b/src/save/GenericGameStorage.cpp
-@@ -9,6 +9,7 @@
+@@ -1,5 +1,6 @@
+ #define WITHWINDOWS
+ #include "common.h"
++#include "WorldSession.h"
+ #include "crossplatform.h"
+ #include "main.h"
+ 
+@@ -9,6 +10,7 @@
  #include "CarGen.h"
  #include "Cranes.h"
  #include "Clock.h"
@@ -7683,7 +7690,7 @@ index 2913b8d..83e114d 100644
  #include "Date.h"
  #include "FileMgr.h"
  #include "Font.h"
-@@ -16,7 +17,9 @@
+@@ -16,7 +18,9 @@
  #include "GameLogic.h"
  #include "Gangs.h"
  #include "Garages.h"
@@ -7693,7 +7700,7 @@ index 2913b8d..83e114d 100644
  #include "Pad.h"
  #include "Particle.h"
  #include "ParticleObject.h"
-@@ -34,14 +37,34 @@
+@@ -34,14 +38,34 @@
  #include "Streaming.h"
  #include "Timer.h"
  #include "TimeStep.h"
@@ -7730,7 +7737,7 @@ index 2913b8d..83e114d 100644
  
  #ifdef MISSION_REPLAY
  int8 IsQuickSave;
-@@ -65,6 +87,105 @@ bool StillToFadeOut;
+@@ -65,6 +89,105 @@ bool StillToFadeOut;
  uint32 TimeStartedCountingForFade;
  uint32 TimeToStayFadedBeforeFadeOut = 1750;
  
@@ -7836,7 +7843,7 @@ index 2913b8d..83e114d 100644
  #define ReadDataFromBufferPointer(buf, to) memcpy(&to, buf, sizeof(to)); buf += align4bytes(sizeof(to));
  #define WriteDataToBufferPointer(buf, from) memcpy(buf, &from, sizeof(from)); buf += align4bytes(sizeof(from));
  
-@@ -72,9 +193,16 @@ uint32 TimeToStayFadedBeforeFadeOut = 1750;
+@@ -72,9 +195,16 @@ uint32 TimeToStayFadedBeforeFadeOut = 1750;
  do {\
  	if (!ReadDataFromFile(file, (uint8 *) &size, 4))\
  		return false;\
@@ -7853,7 +7860,7 @@ index 2913b8d..83e114d 100644
  	buf = work_buff;\
  } while (0)
  
-@@ -82,7 +210,9 @@ do {\
+@@ -82,7 +212,9 @@ do {\
  do {\
  	debug(msg);\
  	ReadDataFromBufferPointer(buf, size);\
@@ -7863,7 +7870,15 @@ index 2913b8d..83e114d 100644
  	size = align4bytes(size);\
  	buf += size;\
  } while (0)
-@@ -110,7 +240,7 @@ GenericSave(int file)
+@@ -102,6 +234,7 @@ do {\
+ bool
+ GenericSave(int file)
+ {
++	WorldSession::ScopedSaveAvatarGuard saveAvatarGuard;
+ 	uint8 *buf, *presize, *postsize;
+ 	uint32 size;
+ 	uint32 reserved;
+@@ -110,7 +243,7 @@ GenericSave(int file)
  	
  	wchar *lastMissionPassed;
  	wchar suffix[6];
@@ -7872,7 +7887,7 @@ index 2913b8d..83e114d 100644
  	SYSTEMTIME saveTime;
  	CPad *currPad;
  
-@@ -119,8 +249,8 @@ GenericSave(int file)
+@@ -119,8 +252,8 @@ GenericSave(int file)
  	reserved = 0;
  
  	// Save simple vars
@@ -7883,7 +7898,7 @@ index 2913b8d..83e114d 100644
  		AsciiToUnicode("...'", suffix);
  #ifdef FIX_BUGS
  		// fix buffer overflow
-@@ -136,6 +266,8 @@ GenericSave(int file)
+@@ -136,6 +269,8 @@ GenericSave(int file)
  		if (len > ARRAY_SIZE(saveName)-2)
  			TextCopy(&saveName[ARRAY_SIZE(saveName)-ARRAY_SIZE(suffix)], suffix);
  		saveName[ARRAY_SIZE(saveName)-1] = '\0';
@@ -7892,7 +7907,7 @@ index 2913b8d..83e114d 100644
  	}
  	WriteDataToBufferPointer(buf, saveName);
  	GetLocalTime(&saveTime);
-@@ -263,16 +395,30 @@ GenericLoad()
+@@ -263,16 +398,31 @@ GenericLoad()
  	int32 saveSize;
  	CPad *currPad;
  
@@ -7904,6 +7919,7 @@ index 2913b8d..83e114d 100644
  	CheckSum = 0;
  	CDate dummy; // unused
  	CPad::ResetCheats();
++	WorldSession::NotifyAfterLoad();
  	if (!ReadInSizeofSaveFileBuffer(file, size))
  		return false;
 +	SAVELOG("first outer block declared=%u", size);
@@ -7924,7 +7940,7 @@ index 2913b8d..83e114d 100644
  #ifdef MISSION_REPLAY // a hack to keep compatibility but get new data from save
  	qs = saveSize >> 24;
  #endif
-@@ -375,8 +522,13 @@ GenericLoad()
+@@ -375,8 +525,13 @@ GenericLoad()
  		return false;
  	}
  
@@ -7938,7 +7954,7 @@ index 2913b8d..83e114d 100644
  	return true;
  }
  
-@@ -469,12 +617,32 @@ DoGameSpecificStuffBeforeSave()
+@@ -469,12 +624,32 @@ DoGameSpecificStuffBeforeSave()
  }
  
  
@@ -7973,7 +7989,7 @@ index 2913b8d..83e114d 100644
  }
  
  wchar *
-@@ -489,32 +657,39 @@ GetNameOfSavedGame(int32 slot)
+@@ -489,32 +664,39 @@ GetNameOfSavedGame(int32 slot)
  	return SlotFileName[slot];
  }
  
@@ -8025,7 +8041,7 @@ index 2913b8d..83e114d 100644
  		if (!ReadDataFromFile(file, work_buff, align4bytes(blocksize))) {
  			CloseFile(file);
  			return false;
-@@ -534,9 +709,15 @@ CheckDataNotCorrupt(int32 slot, char *name)
+@@ -534,9 +716,15 @@ CheckDataNotCorrupt(int32 slot, char *name)
  			memcpy(&level, work_buff+4, sizeof(level));
  		blocknum++;
  	}
@@ -8041,7 +8057,7 @@ index 2913b8d..83e114d 100644
  			if (CheckSum == _checkSum) {
  				m_LevelToLoad = level;
  				return true;
-@@ -550,6 +731,25 @@ CheckDataNotCorrupt(int32 slot, char *name)
+@@ -550,6 +738,25 @@ CheckDataNotCorrupt(int32 slot, char *name)
  	return false;
  }
  
@@ -8067,7 +8083,7 @@ index 2913b8d..83e114d 100644
  bool
  RestoreForStartLoad()
  {
-@@ -1159,7 +1359,11 @@ bool SaveGameForPause(int type)
+@@ -1159,7 +1366,11 @@ bool SaveGameForPause(int type)
  	if (type != SAVE_TYPE_QUICKSAVE_FOR_MISSION_REPLAY && WaitForSave > CTimer::GetTimeInMilliseconds())
  		return false;
  	WaitForSave = 0;
@@ -8080,7 +8096,7 @@ index 2913b8d..83e114d 100644
  		DisplaySaveResult(3, CStats::LastMissionPassedName);
  		return false;
  	}
-@@ -1169,6 +1373,305 @@ bool SaveGameForPause(int type)
+@@ -1169,6 +1380,305 @@ bool SaveGameForPause(int type)
  	PcSaveHelper.PopulateSlotInfo();
  	IsQuickSave = 0;
  	DisplaySaveResult(res, CStats::LastMissionPassedName);

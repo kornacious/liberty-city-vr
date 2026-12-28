@@ -30,6 +30,7 @@ extern void VrUpdateFirstPersonAnchor(bool postPhysics);
 #include "QuestBodyPosture.h"
 #include "QuestPda.h"
 #include "NetGameSession.h"
+#include "WorldSession.h"
 #ifdef RW_VULKAN
 #include "vulkan/rwvk.h"
 #endif
@@ -62,6 +63,8 @@ UsesOutfitHands(void)
 		return true;
 	if(!WeaponOwnershipActive())
 		return false;
+	if(WorldSession::vrHandStyle != 0)
+		return true;
 	// Special player models reuse the player slot. Inspect its live streamed
 	// name so changing out of the jumpsuit immediately restores the VR mesh,
 	// for both Classic rigid and Original Xbox skinned models.
@@ -84,7 +87,8 @@ static uint32 gSelfiePoseFrame = 0;
 static void CaptureSelfieSkinnedPose(CPed *ped)
 {
 #if defined(RW_VULKAN) && defined(PED_SKIN)
-	if(!rw::vulkan::isPdaCameraCaptureActive())
+	if(!rw::vulkan::isPdaCameraCaptureActive() &&
+	   rw::vulkan::getSunShadowActiveRange() <= 0.0f)
 		return;
 	if(ped == nil || !ped->IsPlayer() || ped->GetClump() == nil ||
 	   !IsClumpSkinned(ped->GetClump()))
@@ -368,6 +372,109 @@ ResolveHandPoseDeg(int handIndex, float grip)
 }
 
 static CPed *gLastPlayer;
+static RpClump *gLastClump;
+
+struct ClassicStandingAnatomy
+{
+	bool valid = false;
+	int32 modelIndex = -1;
+	RpClump *templateClump = nil;
+	char modelName[32]{};
+	float eyeHeight = 0.68f;
+	CVector midPosLocal = CVector(0.0004f, 0.0348f, -0.068f);
+	CVector torsoPosLocal = CVector(0.0004f, 0.2182f, -0.068f);
+};
+static ClassicStandingAnatomy gClassicStand;
+
+static bool ComputeTemplateFrameLocalPos(RpClump *clump, RwFrame *frame, CVector &outPos)
+{
+	if(clump == nil || frame == nil)
+		return false;
+	RwFrame *root = RpClumpGetFrame(clump);
+	if(root == nil)
+		return false;
+	RwV3d p = { 0.0f, 0.0f, 0.0f };
+	int guard = 0;
+	for(RwFrame *cur = frame; cur != nil && cur != root && guard < 32; cur = RwFrameGetParent(cur), ++guard){
+		RwV3d next;
+		RwV3dTransformPoints(&next, &p, 1, RwFrameGetMatrix(cur));
+		p = next;
+	}
+	if(guard >= 32)
+		return false;
+	outPos = CVector(p.x, p.y, p.z);
+	return isfinite(outPos.x) && isfinite(outPos.y) && isfinite(outPos.z);
+}
+
+static const ClassicStandingAnatomy &ResolveClassicStandingAnatomy(CPed *ped)
+{
+	static const ClassicStandingAnatomy kDefault{};
+	if(ped == nil || ped->GetModelIndex() < 0)
+		return kDefault;
+#ifdef PED_SKIN
+	if(ped->GetClump() != nil && IsClumpSkinned(ped->GetClump()))
+		return kDefault;
+#endif
+	const int32 miId = ped->GetModelIndex();
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(miId);
+	if(mi == nil || mi->GetRwObject() == nil)
+		return kDefault;
+	RpClump *tmpl = (RpClump *)mi->GetRwObject();
+	const char *name = mi->GetModelName() ? mi->GetModelName() : "";
+
+	if(gClassicStand.valid && gClassicStand.modelIndex == miId &&
+	   gClassicStand.templateClump == tmpl &&
+	   strcmp(gClassicStand.modelName, name) == 0){
+		return gClassicStand;
+	}
+
+	ClassicStandingAnatomy next{};
+	next.valid = true;
+	next.modelIndex = miId;
+	next.templateClump = tmpl;
+	snprintf(next.modelName, sizeof(next.modelName), "%s", name);
+
+	RwFrame *headFrame = CClumpModelInfo::GetFrameFromId(tmpl, PED_HEAD);
+	RwFrame *midFrame = CClumpModelInfo::GetFrameFromId(tmpl, PED_MID);
+	RwFrame *torsoFrame = headFrame ? RwFrameGetParent(headFrame) : nil;
+
+	CVector headPos(0.0f, 0.0456f, 0.6553f);
+	const bool hasHead = ComputeTemplateFrameLocalPos(tmpl, headFrame, headPos);
+	if(hasHead){
+		const float eyeH = headPos.z + 0.025f;
+		if(eyeH >= 0.35f && eyeH <= 0.95f)
+			next.eyeHeight = eyeH < 0.42f ? 0.42f : (eyeH > 0.85f ? 0.85f : eyeH);
+	}
+
+	CVector midPos(0.0004f, -0.0481f, 0.0340f);
+	const bool hasMid = ComputeTemplateFrameLocalPos(tmpl, midFrame, midPos);
+	if(hasMid){
+		float midFwd = midPos.y - 0.020f;
+		if(midFwd < -0.10f) midFwd = -0.10f;
+		if(midFwd > -0.025f) midFwd = -0.025f;
+		next.midPosLocal = CVector(0.0f, midPos.z, midFwd);
+	}
+
+	CVector torsoPos(0.0004f, -0.0518f, 0.2425f);
+	if(ComputeTemplateFrameLocalPos(tmpl, torsoFrame, torsoPos)){
+		float neckScale = 1.0f;
+		if(hasHead){
+			neckScale = (headPos.z - torsoPos.z) / 0.41f;
+			if(neckScale < 0.4f) neckScale = 0.4f;
+			if(neckScale > 1.0f) neckScale = 1.0f;
+		}
+		float torsoY = torsoPos.z - 0.024f * neckScale;
+		if(hasMid && midFrame != torsoFrame && torsoY < next.midPosLocal.y + 0.04f)
+			torsoY = next.midPosLocal.y + 0.04f;
+		float torsoFwd = torsoPos.y - 0.020f;
+		if(torsoFwd < -0.10f) torsoFwd = -0.10f;
+		if(torsoFwd > -0.025f) torsoFwd = -0.025f;
+		next.torsoPosLocal = CVector(0.0f, torsoY, torsoFwd);
+	}
+
+	gClassicStand = next;
+	return gClassicStand;
+}
 
 static float ClampF(float v, float lo, float hi)
 {
@@ -876,9 +983,11 @@ static bool StabilizeUpperBody(CPed *ped, RpHAnimHierarchy *hier, RwMatrix *mats
 	torso.pos = visualRoot +
 		FromBasisLocal(torsoLocal, visualBody);
 
-	CVector torsoRetractUp = visualBody.GetUp();
-	torsoRetractUp = Unit(torsoRetractUp, CVector(0.0f, 0.0f, 1.0f));
-	torso.pos = CVector(torso.pos) - torsoRetractUp*0.025f;
+	if(!UsesNativeCameraHead(ped)){
+		CVector torsoRetractUp = visualBody.GetUp();
+		torsoRetractUp = Unit(torsoRetractUp, CVector(0.0f, 0.0f, 1.0f));
+		torso.pos = CVector(torso.pos) - torsoRetractUp*0.025f;
+	}
 
 	torso.right = FromBasisLocal(gUpperBody.torsoRightLocal, visualBody);
 	torso.up = FromBasisLocal(gUpperBody.torsoUpLocal, visualBody);
@@ -1431,6 +1540,13 @@ void Reset(void)
 	gHandPose[0] = HandDescendantPose();
 	gHandPose[1] = HandDescendantPose();
 	gLastPlayer = nil;
+	gLastClump = nil;
+	gClassicStand = ClassicStandingAnatomy();
+}
+
+float GetClassicStandingEyeHeight(CPed *ped)
+{
+	return ResolveClassicStandingAnatomy(ped).eyeHeight;
 }
 
 void ResetVehicleTransition(void)
@@ -2138,13 +2254,14 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 		// animations do not lean the torso or neck forward into the player's view
 		if(!authoredButtonCrouch){
 			const CVector visualRoot = visualBody.GetPosition();
+			const ClassicStandingAnatomy &classicStand = ResolveClassicStandingAnatomy(ped);
 			RwFrame *midFrame = ped->m_pFrames[PED_MID] ? ped->m_pFrames[PED_MID]->frame : nil;
 			RwFrame *headFrame = ped->m_pFrames[PED_HEAD] ? ped->m_pFrames[PED_HEAD]->frame : nil;
 			RwFrame *torsoFrame = headFrame ? RwFrameGetParent(headFrame) : nil;
 
 			if(midFrame && midFrame != torsoFrame){
 				RwMatrix midWorld;
-				midWorld.pos = visualRoot + FromBasisLocal(CVector(0.0004f, 0.0348f, -0.068f), visualBody);
+				midWorld.pos = visualRoot + FromBasisLocal(classicStand.midPosLocal, visualBody);
 				midWorld.right = FromBasisLocal(CVector(0.0f, 1.0f, 0.0f), visualBody);
 				midWorld.up = FromBasisLocal(CVector(0.0f, 0.0f, 1.0f), visualBody);
 				midWorld.at = FromBasisLocal(CVector(-1.0f, 0.0f, 0.0f), visualBody);
@@ -2163,7 +2280,7 @@ static void ApplyNonSkinned(CPed *ped, bool onFootIK, bool vehicleIK)
 
 			if(torsoFrame){
 				RwMatrix torsoWorld;
-				torsoWorld.pos = visualRoot + FromBasisLocal(CVector(0.0004f, 0.2182f, -0.068f), visualBody);
+				torsoWorld.pos = visualRoot + FromBasisLocal(classicStand.torsoPosLocal, visualBody);
 				torsoWorld.right = FromBasisLocal(CVector(0.0f, 1.0f, 0.0f), visualBody);
 				torsoWorld.up = FromBasisLocal(CVector(0.0f, 0.0f, 1.0f), visualBody);
 				torsoWorld.at = FromBasisLocal(CVector(-1.0f, 0.0f, 0.0f), visualBody);
@@ -2521,19 +2638,6 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 			SolveArmMatricesWithAnchor(cache.arm[handIndex],
 				mats[b.upper], mats[b.forearm], mats[b.hand],
 				handIndex, desiredHand, visualBody, handR, false, holdingWeaponOnThisHand);
-			if(handIndex == 0 && ped->m_pFrames[PED_HANDL] != nil && ped->m_pFrames[PED_HANDL]->frame != nil){
-				RwFrame *lhFrame = ped->m_pFrames[PED_HANDL]->frame;
-				RwFrame *lhParent = RwFrameGetParent(lhFrame);
-				if(lhParent != nil){
-					RwMatrix invParent, localHand;
-					rw::Matrix::invert(&invParent, RwFrameGetLTM(lhParent));
-					rw::Matrix::mult(&localHand, &mats[b.hand], &invParent);
-					*RwFrameGetMatrix(lhFrame) = localHand;
-				}else{
-					*RwFrameGetMatrix(lhFrame) = mats[b.hand];
-				}
-				RwFrameUpdateObjects(lhFrame);
-			}
 		}
 #endif
 		return;
@@ -2561,12 +2665,13 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 	RwFrame *headFrame = ped->m_pFrames[PED_HEAD] ? ped->m_pFrames[PED_HEAD]->frame : nil;
 	RwFrame *torsoFrame = headFrame ? RwFrameGetParent(headFrame) : nil;
 	const CVector visualRoot = visualBody.GetPosition();
+	const ClassicStandingAnatomy &classicStand = ResolveClassicStandingAnatomy(ped);
 
 	if(midFrame && midFrame != torsoFrame){
 		RwFrame *midParent = RwFrameGetParent(midFrame);
 		if(midParent){
 			RwMatrix midWorld;
-			midWorld.pos = visualRoot + FromBasisLocal(CVector(0.0004f, 0.0348f, -0.068f), visualBody);
+			midWorld.pos = visualRoot + FromBasisLocal(classicStand.midPosLocal, visualBody);
 			midWorld.right = FromBasisLocal(CVector(0.0f, 1.0f, 0.0f), visualBody);
 			midWorld.up = FromBasisLocal(CVector(0.0f, 0.0f, 1.0f), visualBody);
 			midWorld.at = FromBasisLocal(CVector(-1.0f, 0.0f, 0.0f), visualBody);
@@ -2583,7 +2688,7 @@ static void ApplyRemote(CPed *ped, const VrRemoteBodyIK::RemoteVrRigInput &rig)
 		RwFrame *torsoParent = RwFrameGetParent(torsoFrame);
 		if(torsoParent){
 			RwMatrix torsoWorld;
-			torsoWorld.pos = visualRoot + FromBasisLocal(CVector(0.0004f, 0.2182f, -0.068f), visualBody);
+			torsoWorld.pos = visualRoot + FromBasisLocal(classicStand.torsoPosLocal, visualBody);
 			torsoWorld.right = FromBasisLocal(CVector(0.0f, 1.0f, 0.0f), visualBody);
 			torsoWorld.up = FromBasisLocal(CVector(0.0f, 0.0f, 1.0f), visualBody);
 			torsoWorld.at = FromBasisLocal(CVector(-1.0f, 0.0f, 0.0f), visualBody);
@@ -2784,9 +2889,10 @@ void Apply(CPed *ped)
 	if(!onFootIK && !vehicleIK)
 		return;
 
-	if(gLastPlayer != ped){
+	if(gLastPlayer != ped || gLastClump != ped->GetClump()){
 		Reset();
 		gLastPlayer = ped;
+		gLastClump = ped->GetClump();
 	}
 
 	EnsureBakedCalibration();

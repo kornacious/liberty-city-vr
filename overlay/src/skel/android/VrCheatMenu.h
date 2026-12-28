@@ -5,7 +5,7 @@
 // use the original source index.
 namespace VrCheatMenu {
 enum Category {
-	GENERAL, WANTED, WEAPONS, WEATHER, VEHICLE_SELECTOR,
+	GENERAL, WANTED, WEAPONS, WEATHER, VEHICLE_SELECTOR, PLAYER_MODEL_SELECTOR,
 	VEHICLE_EFFECTS, PEDESTRIANS, CATEGORY_COUNT, HIDDEN = 255
 };
 
@@ -62,6 +62,7 @@ inline const char *CategoryName(int category)
 	case WEAPONS: return "WEAPONS";
 	case WEATHER: return "WEATHER / TIME";
 	case VEHICLE_SELECTOR: return "VEHICLE SPAWN";
+	case PLAYER_MODEL_SELECTOR: return "PLAYER MODEL (COSMETIC)";
 	case VEHICLE_EFFECTS: return "VEHICLE EFFECTS";
 	case PEDESTRIANS: return "PEDESTRIANS";
 	default: return "CHEATS";

@@ -100,6 +100,33 @@ inline bool worldSpaceClouds = true;
 inline bool renderCoronas = true;
 inline bool renderWeatherFx = true;
 
+// Shared persistent VR hand style (0 = Auto-Matched Articulated VR Hands, 1 = Ped Outfit Hands).
+inline int vrHandStyle = 0;
+
+// Save/load lifecycle hooks for session-only cosmetic player model overrides.
+using SaveLifecycleCallback = void (*)();
+inline SaveLifecycleCallback onBeforeSave = nullptr;
+inline SaveLifecycleCallback onAfterSave = nullptr;
+inline SaveLifecycleCallback onAfterLoad = nullptr;
+
+struct ScopedSaveAvatarGuard {
+    ScopedSaveAvatarGuard() {
+        if(onBeforeSave != nullptr)
+            onBeforeSave();
+    }
+    ~ScopedSaveAvatarGuard() {
+        if(onAfterSave != nullptr)
+            onAfterSave();
+    }
+    ScopedSaveAvatarGuard(const ScopedSaveAvatarGuard &) = delete;
+    ScopedSaveAvatarGuard &operator=(const ScopedSaveAvatarGuard &) = delete;
+};
+
+inline void NotifyAfterLoad() {
+    if(onAfterLoad != nullptr)
+        onAfterLoad();
+}
+
 inline void ClearDistributedClientHooks() {
     onWorldEntityAdded = nullptr;
     onWorldEntityRemoved = nullptr;

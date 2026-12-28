@@ -365,6 +365,7 @@ private:
 		PeerAuthState authState = PeerAuthState::AwaitingHello;
 		uint8_t playerId = kInvalidPlayerId;
 		uint8_t teamId = 0;
+		uint16_t avatarId = 0;
 		std::string name;
 		SessionManifest clientManifest{};
 		NetSessionCrypto crypto;
@@ -570,6 +571,8 @@ public:
 	                     uint16_t modelIndex = 0u, uint16_t quantity = 0u);
 	bool SendPlayerHealthSync(uint8_t health, uint8_t armour, bool alive,
 	                          bool invulnerable, uint16_t deathAnimId = 0xFFFFu);
+	bool SendPlayerAvatarSync(uint16_t avatarId);
+	uint16_t GetPlayerAvatarId(uint8_t playerId) const;
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
 	bool RequestTeamSelect(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto-Balance
 
@@ -657,6 +660,7 @@ private:
 	NetSessionCrypto crypto_;
 	std::array<uint8_t, 16> clientNonce_{};
 	std::unordered_map<uint8_t, VrRigSnapshotBuffer> remoteRigs_;
+	std::unordered_map<uint8_t, uint16_t> playerAvatars_;
 	std::unordered_map<uint16_t, ManagedNetEntity> knownEntities_;
 	std::unordered_map<uint16_t, VehicleSnapshotBuffer> remoteVehicles_;
 	std::unordered_map<uint16_t, AmbientPedSnapshotBuffer> remoteAmbientPeds_;

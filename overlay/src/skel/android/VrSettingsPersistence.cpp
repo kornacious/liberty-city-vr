@@ -646,6 +646,8 @@ LoadVrSettings(void)
 		"RenderCoronas", 1, ".\\vr_settings.ini") != 0;
 	WorldSession::renderWeatherFx = GetPrivateProfileIntA("VR",
 		"RenderWeatherFx", 1, ".\\vr_settings.ini") != 0;
+	WorldSession::vrHandStyle = GetPrivateProfileIntA("VR",
+		"VrHandStyle", 0, ".\\vr_settings.ini") != 0 ? 1 : 0;
 	gVrWelcomePending = GetPrivateProfileIntA("VR", "WelcomeShown", 0,
 		".\\vr_settings.ini") == 0;
 	gVrWelcomeFirstRun = gVrWelcomePending;

@@ -82,7 +82,7 @@ inline bool Solve(const Input &in, Output &out)
 		lengths[i] = in.hasHeadTarget && in.balance.valid ?
 			(in.balance.spineFromWaist[i+1]-in.balance.spineFromWaist[i]).Magnitude() :
 			(in.spine[i+1]-in.spine[i]).Magnitude();
-		if(!isfinite(lengths[i]) || lengths[i] < 0.005f) return false;
+		if(!isfinite(lengths[i]) || lengths[i] < 0.0005f) return false;
 		total += lengths[i];
 	}
 	for(int i=0; i<2; ++i){
@@ -164,9 +164,18 @@ inline bool Solve(const Input &in, Output &out)
 			out.spine[i]=root+in.balance.spineFromWaist[i];
 		}else out.spine[i]=in.spine[i]+pelvis;
 	}
-	// Seed a forward bend when compressing an otherwise straight spine.
-	if((target-root).Magnitude() < total-0.001f){
-		out.spine[1]+=forward*0.025f; out.spine[2]+=forward*0.025f;
+	// Seed a forward bend only when genuinely compressing below the skeleton's
+	// natural standing rest span. Curved skeletons (e.g. Maria) have
+	// |headFromWaist| < total even when standing straight; injecting +2.5cm
+	// forward at rest height thrusts the mid-spine/chest unnaturally forward.
+	const float restSpan = (in.hasHeadTarget && in.balance.valid) ?
+		in.balance.headFromWaist.Magnitude() : total;
+	const float targetSpan = (target - root).Magnitude();
+	if(targetSpan < restSpan - 0.004f){
+		const float compressBlend = Bounded((restSpan - targetSpan - 0.004f) / 0.05f, 0.0f, 1.0f);
+		const float seed = 0.025f * compressBlend;
+		out.spine[1] += forward * seed;
+		out.spine[2] += forward * seed;
 	}
 	for(int iteration=0; iteration<16; ++iteration){
 		out.spine[3]=target;

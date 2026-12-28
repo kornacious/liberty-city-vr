@@ -164,7 +164,8 @@ VrPdaCyclePage(int direction)
 {
 	if(!gVrMenuVisible || direction == 0) return false;
 	if(gVrMenuPage == VR_MENU_PAGE_CHEATS &&
-	   gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR) {
+	   (gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR ||
+	    gVrCheatCategory == VrCheatMenu::PLAYER_MODEL_SELECTOR)) {
 		const bool ok = CycleQuestCheatMenuSelection(direction);
 		NormalizeMenuSelection();
 		return ok;
@@ -186,6 +187,13 @@ VrPdaCanCyclePage(int *curPageOut, int *totalPagesOut)
 	   gVrCheatCategory == VrCheatMenu::VEHICLE_SELECTOR) {
 		const int total = SpawnVehiclePageCount();
 		if(curPageOut) *curPageOut = gVrSpawnVehiclePage + 1;
+		if(totalPagesOut) *totalPagesOut = total;
+		return total > 1;
+	}
+	if(gVrMenuPage == VR_MENU_PAGE_CHEATS &&
+	   gVrCheatCategory == VrCheatMenu::PLAYER_MODEL_SELECTOR) {
+		const int total = PlayerModelPageCount();
+		if(curPageOut) *curPageOut = gVrPlayerModelPage + 1;
 		if(totalPagesOut) *totalPagesOut = total;
 		return total > 1;
 	}

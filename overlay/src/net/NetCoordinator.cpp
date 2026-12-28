@@ -897,6 +897,18 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			coopActivity_.State().Encode(cw);
 			SendEncrypted(peer, Channel::Control, cw.Buffer());
 		}
+		// Sync existing peers' chosen cosmetic avatars to the newly joined player.
+		for(auto &ekv : peers_){
+			if(!ekv.second || ekv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			if(ekv.second->playerId == peer.playerId || ekv.second->avatarId == 0u)
+				continue;
+			ByteWriter avw(8);
+			avw.WriteU8(static_cast<uint8_t>(PacketType::PlayerAvatarSync));
+			avw.WriteU8(ekv.second->playerId);
+			avw.WriteU16(ekv.second->avatarId);
+			SendEncrypted(peer, Channel::Control, avw.Buffer());
+		}
 		if(hasWorldEnv_){
 			NetWorldEnvironmentSnapshot envNow = worldEnv_;
 			const uint32_t dtMs = (nowMs >= worldEnv_.serverTimeMs) ? (nowMs - worldEnv_.serverTimeMs) : 0u;
@@ -2117,6 +2129,22 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			if(kv.second->playerId == peer.playerId)
 				continue;
 			SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::PlayerAvatarSync: {
+		uint16_t avatarId = 0u;
+		if(!r.ReadU16(avatarId))
+			return;
+		peer.avatarId = avatarId;
+		ByteWriter out(8);
+		out.WriteU8(static_cast<uint8_t>(PacketType::PlayerAvatarSync));
+		out.WriteU8(peer.playerId);
+		out.WriteU16(avatarId);
+		for(auto &kv : peers_){
+			if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+				continue;
+			SendEncrypted(*kv.second, Channel::Control, out.Buffer());
 		}
 		break;
 	}
@@ -5481,6 +5509,14 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 				pendingPlayerHealths_.push_back(ev);
 			break;
 		}
+		case PacketType::PlayerAvatarSync: {
+			uint8_t pid = kInvalidPlayerId;
+			uint16_t avatarId = 0u;
+			if(!r.ReadU8(pid) || !r.ReadU16(avatarId))
+				return;
+			playerAvatars_[pid] = avatarId;
+			break;
+		}
 		case PacketType::VehicleRadioSync: {
 			VehicleRadioNotification ev{};
 			if(!r.ReadU8(ev.driverPlayerId) || !r.ReadU16(ev.vehicleId) || !r.ReadU8(ev.radioStation))
@@ -6134,6 +6170,23 @@ bool NetClientSession::SendPlayerHealthSync(uint8_t health, uint8_t armour, bool
 	w.WriteU8(static_cast<uint8_t>((alive ? 1u : 0u) | (invulnerable ? 2u : 0u)));
 	w.WriteU16(deathAnimId);
 	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendPlayerAvatarSync(uint16_t avatarId)
+{
+	if(state_ != State::Connected)
+		return false;
+	playerAvatars_[localPlayerId_] = avatarId;
+	ByteWriter w(8);
+	w.WriteU8(static_cast<uint8_t>(PacketType::PlayerAvatarSync));
+	w.WriteU16(avatarId);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+uint16_t NetClientSession::GetPlayerAvatarId(uint8_t playerId) const
+{
+	auto it = playerAvatars_.find(playerId);
+	return (it != playerAvatars_.end()) ? it->second : 0u;
 }
 
 bool NetClientSession::SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable)

@@ -9,6 +9,7 @@
 #include "NetVoiceSpatializer.h"
 #include "NetWantedEscalation.h"
 #include "WorldSession.h"
+#include "PlayerAvatarCatalog.h"
 #include "client/FlatVrRigInput.h"
 #include "client/NetClientTransition.h"
 
@@ -2640,6 +2641,99 @@ void TestSoloArcadeOfflineControllers()
 	std::printf("  [PASS] Singleplayer Backports #2-#8: Solo Arcade, Evasion Decay, Quick-Snapshot, Comfort Curb/Drag Recovery & Auto-Unflip\n");
 }
 
+void TestPlayerAvatarCatalogAndMultiplayerSync()
+{
+	// 1. Validate PlayerAvatarCatalog uniqueness, hand profiles, and special-char resolution.
+	assert(PlayerAvatar::kAvatarRosterCount >= 40);
+	for(int i = 0; i < PlayerAvatar::kAvatarRosterCount; ++i){
+		const auto &e = PlayerAvatar::GetAvatarEntry(i);
+		assert(e.displayName != nullptr && e.displayName[0] != '\0');
+		assert(PlayerAvatar::FindAvatarById(e.avatarId) == &e);
+		for(int j = i + 1; j < PlayerAvatar::kAvatarRosterCount; ++j)
+			assert(PlayerAvatar::GetAvatarEntry(j).avatarId != e.avatarId);
+	}
+	const auto claudeHand = PlayerAvatar::ResolveHandAppearance(PlayerAvatar::kMiPlayer, "player");
+	assert(claudeHand.useClaudeAlbedo && !claudeHand.gloved && claudeHand.meshClass == PlayerAvatar::HandMeshClass::Male);
+	const auto swatHand = PlayerAvatar::ResolveHandAppearance(PlayerAvatar::kMiSwat, nullptr);
+	assert(!swatHand.useClaudeAlbedo && swatHand.gloved && swatHand.scaleX > 1.0f);
+	const auto femaleHand = PlayerAvatar::ResolveHandAppearance(PlayerAvatar::kMiFemale01, nullptr);
+	assert(!femaleHand.useClaudeAlbedo && femaleHand.meshClass == PlayerAvatar::HandMeshClass::Female && femaleHand.scaleZ < 0.9f);
+	const auto asukaHand = PlayerAvatar::ResolveHandAppearance(PlayerAvatar::kMiSpecial01, "asuka");
+	assert(asukaHand.meshClass == PlayerAvatar::HandMeshClass::Female && asukaHand.scaleZ < 0.9f);
+	const auto eightHand = PlayerAvatar::ResolveHandAppearance(PlayerAvatar::kMiSpecial01, "eight");
+	assert(eightHand.meshClass == PlayerAvatar::HandMeshClass::Male && eightHand.tintR < 0.6f);
+	const auto ctWomHand = PlayerAvatar::ResolveHandAppearance(47, nullptr);
+	assert(ctWomHand.meshClass == PlayerAvatar::HandMeshClass::Female);
+
+	// 2. Verify WorldSession::ScopedSaveAvatarGuard & NotifyAfterLoad callbacks fire in exact order.
+	static int beforeSaveCalls = 0, afterSaveCalls = 0, afterLoadCalls = 0;
+	beforeSaveCalls = afterSaveCalls = afterLoadCalls = 0;
+	WorldSession::onBeforeSave = [](){ ++beforeSaveCalls; };
+	WorldSession::onAfterSave  = [](){ ++afterSaveCalls; };
+	WorldSession::onAfterLoad  = [](){ ++afterLoadCalls; };
+	{
+		WorldSession::ScopedSaveAvatarGuard guard;
+		assert(beforeSaveCalls == 1 && afterSaveCalls == 0);
+	}
+	assert(afterSaveCalls == 1);
+	WorldSession::NotifyAfterLoad();
+	assert(afterLoadCalls == 1);
+	WorldSession::onBeforeSave = nullptr;
+	WorldSession::onAfterSave = nullptr;
+	WorldSession::onAfterLoad = nullptr;
+
+	// 3. Verify live multiplayer PlayerAvatarSync broadcast AND automatic sync to late-joining peers.
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 12, 2, 0, 0xA7A7u });
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::FreeRoamCoop;
+	cfg.manifest.arena = ArenaMapId::LibertyCity;
+	cfg.manifest.protocolVersion = kProtocolVersion;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0x7171u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+
+	SessionManifest m = cfg.manifest;
+	m.hostTier = HostTier::DesktopPcvr;
+	NetClientSession c0(m, "Alice", std::make_unique<LoopbackSimTransport>(hub), 0x101u);
+	NetClientSession c1(m, "Bob",   std::make_unique<LoopbackSimTransport>(hub), 0x202u);
+	assert(c0.Connect("127.0.0.1", server.BoundPort()));
+	assert(c1.Connect("127.0.0.1", server.BoundPort()));
+
+	uint32_t nowMs = 0;
+	auto pump = [&](int ticks, NetClientSession *optC2 = nullptr) {
+		for(int t = 0; t < ticks; ++t){
+			nowMs += 33;
+			server.Step(nowMs);
+			c0.Step(nowMs);
+			c1.Step(nowMs);
+			if(optC2) optC2->Step(nowMs);
+		}
+	};
+	pump(20);
+	assert(c0.GetState() == NetClientSession::State::Connected);
+	assert(c1.GetState() == NetClientSession::State::Connected);
+
+	// Alice picks SWAT (id 2), Bob picks Asuka (id 28).
+	assert(c0.SendPlayerAvatarSync(2u));
+	assert(c1.SendPlayerAvatarSync(28u));
+	pump(10);
+	assert(c1.GetPlayerAvatarId(c0.LocalPlayerId()) == 2u);
+	assert(c0.GetPlayerAvatarId(c1.LocalPlayerId()) == 28u);
+
+	// Carol joins late -> must automatically receive both Alice's and Bob's avatar IDs after ServerWelcome!
+	NetClientSession c2(m, "Carol", std::make_unique<LoopbackSimTransport>(hub), 0x303u);
+	assert(c2.Connect("127.0.0.1", server.BoundPort()));
+	pump(25, &c2);
+	assert(c2.GetState() == NetClientSession::State::Connected);
+	assert(c2.GetPlayerAvatarId(c0.LocalPlayerId()) == 2u);
+	assert(c2.GetPlayerAvatarId(c1.LocalPlayerId()) == 28u);
+
+	std::printf("  [PASS] PlayerAvatarCatalog, SaveAvatarGuard & Multiplayer PlayerAvatarSync (live + late join)\n");
+}
+
 } // namespace
 
 int main()
@@ -2664,6 +2758,7 @@ int main()
 	TestV310OpenWorldActivitiesAndInfra();
 	TestV39WanRelayOpsAndFavorites();
 	TestSoloArcadeOfflineControllers();
+	TestPlayerAvatarCatalogAndMultiplayerSync();
 	std::printf("test-net-v3-distributed PASS\n");
 	return 0;
 }
