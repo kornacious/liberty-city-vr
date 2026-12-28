@@ -29,6 +29,13 @@
 - **Qualcomm SGSR2 research code** — adapted under the BSD 3-Clause License.
   It is disabled in the release player path; the original notice is preserved
   at `librw/src/vulkan/SGSR_LICENSE.txt`.
+- **ENet 1.3.18** — MIT License, copyright Lee Salzman. Vendored under
+  `overlay/vendor/enet-1.3.18/` for cross-platform UDP multiplayer transport;
+  its original license is preserved at `overlay/vendor/enet-1.3.18/LICENSE`.
+- **Monocypher 4.0.2** — dual-licensed under CC0-1.0 / BSD-2-Clause, copyright
+  Loup Vaillant. Vendored under `overlay/vendor/monocypher-4.0.2/` for
+  multiplayer X25519 key exchange, BLAKE2b hashing, and AEAD encryption; its
+  original license is preserved at `overlay/vendor/monocypher-4.0.2/LICENCE.md`.
 - **VR hand meshes** (`overlay/gamefiles/models/vrhands/`) — adapted from
   [Free Pack - VR Hands (Rigged)](https://sketchfab.com/3d-models/free-pack-vr-hands-rigged-b3b8309e59c748e3956531c8f57dd233)
   by **PolyOne Studio**, licensed under
@@ -40,6 +47,7 @@
   - **GeT_RiCh** — Original author (based on his Discord account) of the [vice-city-vr-quest](https://github.com/dubrovskiy-yevhen-stakelogic/vice-city-vr-quest) VR port for the major implementation made for GTA Vice City using the reVC engine as a contribution for VR support.
   - **whachuvr** — For the full body IK implementation fork on top of GeT_RiCh's repository ([whachuvr/vice-city-vr-quest](https://github.com/whachuvr/vice-city-vr-quest)).
   - **re3 and reVC teams** — For their amazing effort and reverse-engineering work.
+  - **[noxxUY](https://github.com/noxxUY) ([CoopIII](https://github.com/noxxUY/CoopIII))** — Architectural inspiration for Liberty City VR's V3 distributed client-authoritative multiplayer design (ambient population seams, native `STATUS_PHYSICS` vehicle custody, police/wanted handoff concepts, and locomotion blend sync). No CoopIII source code is included; all multiplayer code in this repository was implemented independently from scratch.
   - **Gemini 4 Argon and Gemini 3.8 Flash** — For porting GeT_RiCh and whachuvr's work from reVC / Vice City to re3 / GTA 3.
   - Their collective work offered a huge contribution for a solid starting point for the GTA III VR for standalone Quest porting efforts.
   - **OpenAI Codex** — Assisted with earlier Liberty City VR development,

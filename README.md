@@ -397,6 +397,7 @@ removed; active build compatibility aliases remain where required.
 - **GeT_RiCh** — Original author (based on his Discord account) of the [vice-city-vr-quest](https://github.com/dubrovskiy-yevhen-stakelogic/vice-city-vr-quest) VR port for the major implementation made for GTA Vice City using the reVC engine as a contribution for VR support.
 - **whachuvr** — For the full body IK implementation fork on top of GeT_RiCh's repository ([whachuvr/vice-city-vr-quest](https://github.com/whachuvr/vice-city-vr-quest)).
 - **re3 and reVC teams** — Huge thanks for their amazing effort and groundbreaking reverse-engineering work.
+- **[noxxUY](https://github.com/noxxUY) ([CoopIII](https://github.com/noxxUY/CoopIII))** — Architectural inspiration for Liberty City VR's V3 distributed client-authoritative multiplayer design (ambient population seams, native `STATUS_PHYSICS` vehicle custody, police/wanted handoff concepts, and locomotion blend sync). All multiplayer networking, VR replication, and game modes in Liberty City VR were implemented independently from scratch (no CoopIII source code is included).
 - **Gemini 4 Argon and Gemini 3.8 Flash** — Huge thanks for porting GeT_RiCh and whachuvr's work from reVC / Vice City to re3 / GTA 3.
 - Their collective work offered a huge contribution for a solid starting point for the GTA III VR for standalone Quest porting efforts.
 - **UnflatVR team** — Huge thanks for adding Liberty City VR for shoutout and
