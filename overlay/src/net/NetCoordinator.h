@@ -478,6 +478,7 @@ private:
 	CoopActivityController coopActivity_;
 	StoryCoopCoordinatorState storyCoop_;
 	CoopCutsceneSyncEvent activeCutsceneStart_{};
+	uint32_t activeCutsceneStartServerMs_ = 0;
 	bool hasActiveCutsceneStart_ = false;
 	std::unordered_map<uint8_t, CoopReviveActionInput> activeReviveInputs_;
 	uint32_t lastStoryCoopStepMs_ = 0;
@@ -602,6 +603,7 @@ public:
 	bool SendCoopSaveChunkData(const CoopSaveChunkDataPacket &chunk);
 	bool SendCoopSaveChunkAck(const CoopSaveChunkAckPacket &ack);
 	bool SendVehicleNpcPassengers(const VehicleNpcPassengersPacket &pkt);
+	bool SendCoopScriptedCamera(const CoopScriptedCameraState &cam);
 	uint8_t ScriptLeadPlayerId() const { return scriptLeadPlayerId_; }
 	bool IsLocalScriptLead() const {
 		return state_ == State::Connected &&
@@ -611,6 +613,8 @@ public:
 	}
 	const CoopMissionStateSnapshot &CurrentStoryCoopMissionState() const { return storyCoopMissionState_; }
 	const CoopMissionBlipBatch &CurrentStoryCoopBlips() const { return storyCoopBlips_; }
+	const CoopScriptedCameraState &CurrentStoryCoopScriptedCamera() const { return storyCoopScriptedCam_; }
+	uint32_t StoryCoopScriptedCameraSeq() const { return storyCoopScriptedCamSeq_; }
 	const CoopHideoutGarageSnapshot &CurrentStoryCoopGarages() const { return storyCoopGarages_; }
 	const std::unordered_map<uint8_t, CoopPlayerDownedState> &CurrentStoryCoopDownedStates() const { return storyCoopDowned_; }
 	bool PopCoopLeadAssignEvent(CoopLeadAssignEvent &out);
@@ -759,6 +763,8 @@ private:
 	uint8_t scriptLeadPlayerId_ = kInvalidPlayerId;
 	CoopMissionStateSnapshot storyCoopMissionState_{};
 	CoopMissionBlipBatch storyCoopBlips_{};
+	CoopScriptedCameraState storyCoopScriptedCam_{};
+	uint32_t storyCoopScriptedCamSeq_ = 0;
 	CoopHideoutGarageSnapshot storyCoopGarages_{};
 	std::unordered_map<uint8_t, CoopPlayerDownedState> storyCoopDowned_;
 	std::deque<CoopLeadAssignEvent> pendingCoopLeadAssigns_;

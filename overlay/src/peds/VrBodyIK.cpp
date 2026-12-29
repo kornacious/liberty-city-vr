@@ -18,6 +18,7 @@
 #include "Timer.h"
 #include "Camera.h"
 #include "CutsceneMgr.h"
+#include "Pad.h"
 #include "ModelSets.h"
 #include "ModelInfo.h"
 
@@ -207,8 +208,11 @@ BodyIKGameplayContext(void)
 	// Stereo cutscenes deliberately run through the first-person rendering path,
 	// so gVrFirstPersonActive by itself is NOT proof that gameplay IK should run.
 	// Native cutscene/scripted animation must own the player while those sequences
-	// play.
-	return !CCutsceneMgr::IsRunning() &&
+	// play (including pre-cutscene script-driven walks where DisablePlayerControls != 0).
+	const bool scriptDrivenControls =
+		(CPad::GetPad(0) != nil && CPad::GetPad(0)->DisablePlayerControls != 0);
+	return !scriptDrivenControls &&
+		!CCutsceneMgr::IsRunning() &&
 		!CCutsceneMgr::IsCutsceneProcessing() &&
 		!TheCamera.m_WideScreenOn &&
 		androidgame::VrCutsceneCameraActor() == nil;

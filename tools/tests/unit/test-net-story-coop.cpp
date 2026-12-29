@@ -348,7 +348,14 @@ int main()
 		CoopMissionStateSnapshot ms{};
 		ms.phase = CoopMissionPhase::MissionActive;
 		ms.specialCharNames = { "misty", "eight", "", "luigi" };
-		ByteWriter w(256);
+		ms.leadWearingPrisonOutfit = true;
+		ms.leadPlayingIntro = true;
+		ms.buildingSwapHash = 0x12345678u;
+		ms.buildingSwaps.push_back({ { 890.9f, -416.9f, 15.0f }, 1200u, 1201u });
+		ms.hiddenEntities.push_back({ { 892.9f, -425.9f, 14.5f }, 1368u });
+		ms.missionObjectsHash = 0xCAFEBABEu;
+		ms.missionObjects.push_back({ 1370u, { 720.0f, -938.0f, 36.0f }, { 0.0f, 0.0f, 0.0f, 1.0f }, 1u });
+		ByteWriter w(512);
 		ms.Encode(w);
 		ByteReader r(w.Buffer().data(), w.Buffer().size());
 		CoopMissionStateSnapshot out{};
@@ -357,6 +364,13 @@ int main()
 		assert(out.specialCharNames[1] == "eight");
 		assert(out.specialCharNames[2].empty());
 		assert(out.specialCharNames[3] == "luigi");
+		assert(out.leadWearingPrisonOutfit);
+		assert(out.leadPlayingIntro);
+		assert(out.buildingSwapHash == 0x12345678u);
+		assert(out.buildingSwaps.size() == 1u && out.buildingSwaps[0].oldModelId == 1200u && out.buildingSwaps[0].newModelId == 1201u);
+		assert(out.hiddenEntities.size() == 1u && out.hiddenEntities[0].modelId == 1368u);
+		assert(out.missionObjectsHash == 0xCAFEBABEu);
+		assert(out.missionObjects.size() == 1u && out.missionObjects[0].modelId == 1370u);
 	}
 	{
 		CoopMissionBlipBatch bb{};
@@ -376,24 +390,50 @@ int main()
 		CoopCutsceneSyncEvent ce{};
 		ce.action = CoopCutsceneAction::Start;
 		ce.cutsceneName = "L1_LG";
+		ce.cutsceneTimeMs = 4250u;
 		ce.cutsceneOffset = { 892.7f, -425.2f, 14.1f };
+		ce.currLevel = 2;
+		ce.camStartPos = { 340.0f, -938.0f, 36.0f };
 		ce.specialModelNames[0] = "luigi";
 		ce.specialModelNames[1] = "misty";
 		ce.cutObjModelNames[0] = "cs_luigih";
 		ce.actors.push_back({ 109u, 0u, -1, "luigi", "luigi" });
 		ce.actors.push_back({ 113u, 1u, 0, "cs_luigih", "luigih" });
+		ce.doors.push_back({ 1368u, { 892.9f, -425.9f, 14.5f }, 1.57f });
 		ByteWriter w(512);
 		ce.Encode(w);
 		ByteReader r(w.Buffer().data(), w.Buffer().size());
 		CoopCutsceneSyncEvent out{};
 		assert(out.Decode(r));
 		assert(out.cutsceneName == "L1_LG");
+		assert(out.cutsceneTimeMs == 4250u);
 		assert(std::fabs(out.cutsceneOffset.x - 892.7f) < 0.01f);
+		assert(out.currLevel == 2);
+		assert(std::fabs(out.camStartPos.x - 340.0f) < 0.01f);
 		assert(out.specialModelNames[0] == "luigi");
 		assert(out.specialModelNames[1] == "misty");
 		assert(out.cutObjModelNames[0] == "cs_luigih");
 		assert(out.actors.size() == 2u);
 		assert(out.actors[1].isHead == 1u && out.actors[1].parentIdx == 0);
+		assert(out.doors.size() == 1u && out.doors[0].modelId == 1368u);
+		assert(std::fabs(out.doors[0].headingRad - 1.57f) < 0.02f);
+	}
+	{
+		CoopScriptedCameraState sc{};
+		sc.active = true;
+		sc.pos = { 895.0f, -430.0f, 16.5f };
+		sc.forward = { 0.0f, 1.0f, -0.15f };
+		sc.up = { 0.0f, 0.15f, 1.0f };
+		sc.fovDeg = 55.0f;
+		ByteWriter w(128);
+		sc.Encode(w);
+		ByteReader r(w.Buffer().data(), w.Buffer().size());
+		CoopScriptedCameraState out{};
+		assert(out.Decode(r));
+		assert(out.active);
+		assert(std::fabs(out.pos.x - 895.0f) < 0.01f);
+		assert(std::fabs(out.forward.y - 1.0f) < 0.01f);
+		assert(std::fabs(out.fovDeg - 55.0f) < 0.1f);
 	}
 
 	// 9. Vehicle NPC passenger seat conflict resolution & disconnect non-civilian ped adoption

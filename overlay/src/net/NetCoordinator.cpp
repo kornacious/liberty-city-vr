@@ -998,9 +998,12 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				SendEncrypted(peer, Channel::Control, bw.Buffer());
 			}
 			if(hasActiveCutsceneStart_ && storyCoop_.CutsceneActive()){
+				CoopCutsceneSyncEvent lateStart = activeCutsceneStart_;
+				if(nowMs >= activeCutsceneStartServerMs_)
+					lateStart.cutsceneTimeMs = nowMs - activeCutsceneStartServerMs_;
 				ByteWriter cw(1024);
 				cw.WriteU8(static_cast<uint8_t>(PacketType::CoopCutsceneSync));
-				activeCutsceneStart_.Encode(cw);
+				lateStart.Encode(cw);
 				SendEncrypted(peer, Channel::Control, cw.Buffer());
 			}
 			{
@@ -2550,6 +2553,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(ev.action == CoopCutsceneAction::Start){
 			storyCoop_.ResetCutsceneState(true);
 			activeCutsceneStart_ = ev;
+			activeCutsceneStartServerMs_ = nowMs;
 			hasActiveCutsceneStart_ = true;
 		}else if(ev.action == CoopCutsceneAction::EndAndRegroup){
 			storyCoop_.ResetCutsceneState(false);
@@ -2612,6 +2616,22 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		for(auto &kv : peers_){
 			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
 				SendEncrypted(*kv.second, Channel::Control, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopScriptedCameraSync: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopScriptedCameraState cam{};
+		if(!cam.Decode(r))
+			return;
+		ByteWriter out(48);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopScriptedCameraSync));
+		cam.Encode(out);
+		const Channel ch = cam.active ? Channel::Snapshots : Channel::Control;
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, ch, out.Buffer());
 		}
 		break;
 	}
@@ -2962,10 +2982,14 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 		(ent->pedType == static_cast<uint8_t>(AmbientPedKind::WaveEnemy));
 
 	// Prevent infinite EntityAdopt <-> EntityReleaseRequest ping-pong AND never adopt Lead-deleted
-	// mission/intro entities (when Lead cleans up a mission Kuruma or 8-Ball, despawn it cleanly
-	// instead of handing it over to another player as a duplicate random car/ped!).
+	// mission/intro/special-story entities (when Lead cleans up a mission Kuruma or 8-Ball, despawn it
+	// cleanly instead of handing it over to another player as a duplicate car/ped!).
+	const bool isSpecialStoryPed = (ent->kind == NetEntityKind::AmbientPed) &&
+		(ent->modelId >= 26u && ent->modelId <= 29u); // MI_SPECIAL01..MI_SPECIAL04
 	bool allowAdopt = !ent->destroyed && !isWaveEnemyPed;
-	if(!ownerDisconnected && ent->isMissionEntity)
+	if(!ownerDisconnected && (ent->isMissionEntity || isSpecialStoryPed))
+		allowAdopt = false;
+	if(cfg_.manifest.mode == GameModeId::StoryCoop && storyCoop_.CutsceneActive())
 		allowAdopt = false;
 	if(isNonCivPed && !ownerDisconnected)
 		allowAdopt = false;
@@ -6137,6 +6161,13 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			}
 			break;
 		}
+		case PacketType::CoopScriptedCameraSync: {
+			CoopScriptedCameraState cam{};
+			if(!cam.Decode(r)) return;
+			storyCoopScriptedCam_ = cam;
+			++storyCoopScriptedCamSeq_;
+			break;
+		}
 		case PacketType::CoopPlayerDownedSync: {
 			uint8_t sharedLives = 0u, wipedFlag = 0u, count = 0u;
 			if(!r.ReadU8(sharedLives) || !r.ReadU8(wipedFlag) || !r.ReadU8(count))
@@ -7000,6 +7031,16 @@ bool NetClientSession::SendVehicleNpcPassengers(const VehicleNpcPassengersPacket
 	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleNpcPassengers));
 	pkt.Encode(w);
 	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopScriptedCamera(const CoopScriptedCameraState &cam)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(48);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopScriptedCameraSync));
+	cam.Encode(w);
+	return SendEncrypted(cam.active ? Channel::Snapshots : Channel::Control, w.Buffer());
 }
 
 bool NetClientSession::SendCoopObjectiveTrigger(const CoopObjectiveTriggerEvent &ev)

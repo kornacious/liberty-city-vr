@@ -54,6 +54,7 @@
 #include "CutsceneMgr.h"
 #include "Directory.h"
 #include "DMAudio.h"
+#include "Dummy.h"
 #include "Explosion.h"
 #include "FileMgr.h"
 #include "Fire.h"
@@ -327,6 +328,28 @@ struct LeadHighlightedAreaEntry {
 };
 std::vector<LeadHighlightedAreaEntry> gLeadHighlightedAreas;
 std::unordered_map<uint16_t, VehicleNpcPassengersPacket> gLastSentNpcPaxByVehNetId;
+struct LeadCutsceneHeadRecord {
+	void *parentObj = nullptr;
+	int32 modelId = 0;
+	std::string animName;
+};
+std::unordered_map<void *, LeadCutsceneHeadRecord> gLeadCutsceneHeads;
+uint32_t gPendingCutsceneSeekMs = 0;
+bool gPrevLeadScriptedCamActive = false;
+uint32_t gLastLeadScriptedCamSendMs = 0;
+bool gLocalApplyingScriptedCam = false;
+std::vector<int32> gHiddenCutsceneStaticDoorRefs;
+CVector gLastCutsceneStreamCamPos(0.0f, 0.0f, 0.0f);
+bool gHasLastCutsceneStreamCamPos = false;
+bool gPrevLeadPrisonOutfit = false;
+bool gPrevAppliedPrisonOutfit = false;
+bool gPrevLeadPlayingIntro = false;
+bool gNonLeadIntroTrafficSuppressed = false;
+uint32_t gLastLeadBuildingSwapHash = 0;
+uint32_t gLastAppliedBuildingSwapHash = 0;
+uint32_t gLastLeadMissionObjectsHash = 0;
+uint32_t gLastAppliedMissionObjectsHash = 0;
+std::vector<int32> gSyncedCoopMissionObjectRefs;
 bool gLocalCoopDowned = false;
 bool gLocalCoopSpectating = false;
 bool gPrevLeadOnMission = false;
@@ -1393,11 +1416,20 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 		}
 	}
 
+	const bool scriptDrivenPresentation =
+		CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+		TheCamera.m_WideScreenOn ||
+		(CPad::GetPad(0) != nil && CPad::GetPad(0)->DisablePlayerControls != 0);
 	const Quat invBodyQ = InverseYawQuat(yaw);
-	const CMatrix &camMat = TheCamera.GetMatrix();
-	const Vec3 headLocal = WorldToBodyLocal(camMat.GetPosition(), pos, yaw);
-	snap.headLocalOffset = ClampHeadLocalOffset({ headLocal.x, headLocal.y, headLocal.z - kStandingPelvisToEyeZ });
-	snap.headRot = VrRemoteBodyIK::MulQuat(invBodyQ, MatrixToQuat(camMat));
+	if(scriptDrivenPresentation){
+		snap.headLocalOffset = { 0.0f, 0.0f, 0.0f };
+		snap.headRot = { 0.0f, 0.0f, 0.0f, 1.0f };
+	}else{
+		const CMatrix &camMat = TheCamera.GetMatrix();
+		const Vec3 headLocal = WorldToBodyLocal(camMat.GetPosition(), pos, yaw);
+		snap.headLocalOffset = ClampHeadLocalOffset({ headLocal.x, headLocal.y, headLocal.z - kStandingPelvisToEyeZ });
+		snap.headRot = VrRemoteBodyIK::MulQuat(invBodyQ, MatrixToQuat(camMat));
+	}
 
 	auto fillHand = [&](int handIdx, NetVrHandPose &out) {
 		CMatrix handMat;
@@ -1489,14 +1521,14 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			}
 		}
 	};
-	if(gLocalSimulatedRig.active){
+	if(gLocalSimulatedRig.active && !scriptDrivenPresentation){
 		snap.headLocalOffset = ClampHeadLocalOffset(gLocalSimulatedRig.headLocalOffset);
 		snap.headRot = gLocalSimulatedRig.headRot;
 		snap.leftHand = gLocalSimulatedRig.leftHand;
 		snap.rightHand = gLocalSimulatedRig.rightHand;
 		if(gLocalSimulatedRig.laserOn) snap.postureFlags |= VR_POSTURE_LASER_ON;
 		if(gLocalSimulatedRig.scopeAim) snap.postureFlags |= VR_POSTURE_SCOPE_AIM;
-	}else{
+	}else if(!scriptDrivenPresentation){
 		fillHand(0, snap.leftHand);
 		fillHand(1, snap.rightHand);
 	}
@@ -1884,11 +1916,28 @@ bool EnsureClaudeModelLoaded()
 	if(mi == nil)
 		return false;
 
-	// If main.scm left MI_PLAYER bound to "playerp" (orange prison jumpsuit from a skipped
-	// intro cutscene), undress the local player and any active Claude avatars, reload "player"
-	// with its matching TXD/hand atomics, and re-dress them cleanly. Without this, binding
-	// RenderPlayerCB on playerp.dff maps default Claude's skin onto prison UVs (black hands).
-	const bool wrongModelName = (CGeneral::faststrcmp(mi->GetModelName(), "player") != 0);
+	// Determine whether Story Co-op should keep/load "playerp" (orange prison jumpsuit during
+	// Give Me Liberty) or default "player" (leather jacket). On Story Co-op Lead, preserve
+	// whatever main.scm loaded into MI_PLAYER; on Non-Lead, mirror Lead's outfit state!
+	const char *desiredModelName = "player";
+	const bool inStoryCoop =
+		(gClient && gClient->GetState() == NetClientSession::State::Connected &&
+		 gClient->ServerManifest().mode == GameModeId::StoryCoop) ||
+		(gRole == SessionRole::HostListenServer && gSelectedMode == GameModeId::StoryCoop);
+	if(inStoryCoop){
+		const bool isLead =
+			(gClient && gClient->IsLocalScriptLead()) ||
+			(gRole == SessionRole::HostListenServer && gSelectedMode == GameModeId::StoryCoop);
+		if(isLead){
+			if(mi->GetModelName() != nil && CGeneral::faststricmp(mi->GetModelName(), "playerp") == 0)
+				desiredModelName = "playerp";
+		}else if(gClient && gClient->CurrentStoryCoopMissionState().leadWearingPrisonOutfit){
+			desiredModelName = "playerp";
+		}
+	}
+	const bool wantPrison = (CGeneral::faststricmp(desiredModelName, "playerp") == 0);
+	const bool wrongModelName = (mi->GetModelName() == nil ||
+	                             CGeneral::faststricmp(mi->GetModelName(), desiredModelName) != 0);
 	if(wrongModelName || !CStreaming::HasModelLoaded(kClaudeModelId) || mi->GetRwObject() == nil){
 		CPlayerPed *localPed = FindPlayerPed();
 		const bool redressLocal = (localPed != nil && localPed->GetModelIndex() == kClaudeModelId);
@@ -1909,27 +1958,32 @@ bool EnsureClaudeModelLoaded()
 			}
 		}
 
-		CStreaming::RequestSpecialModel(kClaudeModelId, "player", STREAMFLAGS_DONT_REMOVE | STREAMFLAGS_DEPENDENCY);
+		CStreaming::RequestSpecialModel(kClaudeModelId, desiredModelName, STREAMFLAGS_DONT_REMOVE | STREAMFLAGS_DEPENDENCY);
 		CStreaming::LoadAllRequestedModels(false);
 		CWorld::Players[0].LoadPlayerSkin();
 
-		if(redressLocal){
-			localPed->m_modelIndex = -1;
-			localPed->SetModelIndex(kClaudeModelId);
-			if(savedLocalWep != WEAPONTYPE_UNARMED)
-				localPed->SetCurrentWeapon(savedLocalWep);
-			CWorld::Add(localPed);
-		}
-		for(CPed *pp : redressProxies){
-			pp->m_modelIndex = -1;
-			pp->SetModelIndex(kClaudeModelId);
-			if(SafeGetClump(pp) != nil){
-				RpClumpForAllAtomics(
-					SafeGetClump(pp),
-					CClumpModelInfo::SetAtomicRendererCB,
-					(void *)CVisibilityPlugins::RenderPlayerCB);
+		if(CStreaming::HasModelLoaded(kClaudeModelId) && mi->GetRwObject() != nil){
+			ScopedReplicaGuard guard;
+			if(redressLocal){
+				localPed->m_modelIndex = -1;
+				localPed->SetModelIndex(kClaudeModelId);
+				if(savedLocalWep != WEAPONTYPE_UNARMED)
+					localPed->SetCurrentWeapon(savedLocalWep);
+				CWorld::Add(localPed);
 			}
-			CWorld::Add(pp);
+			for(CPed *pp : redressProxies){
+				pp->m_modelIndex = -1;
+				pp->SetModelIndex(kClaudeModelId);
+				// Only bind RenderPlayerCB on default "player" (binding it onto "playerp" maps
+				// leather-jacket skin UVs onto the orange jumpsuit and causes black hands!).
+				if(!wantPrison && SafeGetClump(pp) != nil){
+					RpClumpForAllAtomics(
+						SafeGetClump(pp),
+						CClumpModelInfo::SetAtomicRendererCB,
+						(void *)CVisibilityPlugins::RenderPlayerCB);
+				}
+				CWorld::Add(pp);
+			}
 		}
 	}
 	return CStreaming::HasModelLoaded(kClaudeModelId) && mi->GetRwObject() != nil;
@@ -2026,10 +2080,15 @@ CPed *SpawnRemotePlayerAvatar(const Vec3 &pos, int32 preferredModelId = -1)
 		}
 	}
 	if(modelId == kClaudeModelId && SafeGetClump(ped) != nil){
-		RpClumpForAllAtomics(
-			SafeGetClump(ped),
-			CClumpModelInfo::SetAtomicRendererCB,
-			(void *)CVisibilityPlugins::RenderPlayerCB);
+		CBaseModelInfo *cmi = CModelInfo::GetModelInfo(kClaudeModelId);
+		const bool isPrisonOutfit = (cmi != nil && cmi->GetModelName() != nil &&
+		                             CGeneral::faststricmp(cmi->GetModelName(), "playerp") == 0);
+		if(!isPrisonOutfit){
+			RpClumpForAllAtomics(
+				SafeGetClump(ped),
+				CClumpModelInfo::SetAtomicRendererCB,
+				(void *)CVisibilityPlugins::RenderPlayerCB);
+		}
 	}
 	ped->SetPosition(ClampToSafeWorldSectorBounds(pos));
 	ped->SetObjective(OBJECTIVE_NONE);
@@ -3236,7 +3295,7 @@ void SetEntityKinematicMode(CPhysical *phys, bool kinematic, bool &isKinematicFl
 			isKinematicFlag = true;
 		}
 		phys->bUsesCollision = true;
-	}else if(isKinematicFlag){
+	}else if(isKinematicFlag || phys->GetIsStatic() || phys->m_movingListNode == nil){
 		phys->SetIsStatic(false);
 		if(phys->m_movingListNode == nil)
 			phys->AddToMovingList();
@@ -3668,6 +3727,57 @@ void TeleportLocalPlayerToSafeStreet(ArenaMapId arena,
 	}
 }
 
+// Finds a solid, wall-clear ground spot near `leadPos` so joined/regrouping players never
+// spawn inside a building wall or narrow doorway after cutscenes or on initial join.
+CVector FindSafeCoopRegroupSpot(const CVector &leadPos, float leadYawRad, uint8_t slotIndex)
+{
+	const CVector safeLead = ClampToSafeWorldSectorBounds({ leadPos.x, leadPos.y, leadPos.z });
+	const CVector leadEye(safeLead.x, safeLead.y, safeLead.z + 0.65f);
+	auto isSpotClearAndGrounded = [&](const CVector &cand, CVector &outGrounded) -> bool {
+		const CVector c = ClampToSafeWorldSectorBounds({ cand.x, cand.y, cand.z });
+		const CVector candEye(c.x, c.y, safeLead.z + 0.65f);
+		CColPoint hitPt{};
+		CEntity *hitEnt = nil;
+		// Reject any offset separated from Lead by a building wall or solid object!
+		if(CWorld::ProcessLineOfSight(leadEye, candEye, hitPt, hitEnt, true, false, false, true, false, false, true))
+			return false;
+		// Probe solid ground near Lead's elevation (reject rooftops / underground voids).
+		bool foundGround = false;
+		const float gz = CWorld::FindGroundZFor3DCoord(c.x, c.y, safeLead.z + 1.8f, &foundGround);
+		if(!foundGround || !std::isfinite(gz) || std::fabs((gz + 1.0f) - safeLead.z) > 1.8f)
+			return false;
+		const CVector gPos(c.x, c.y, gz + 1.0f);
+		// Verify vertical headroom (no wall thickness / low solid overhang).
+		if(CWorld::ProcessLineOfSight(CVector(gPos.x, gPos.y, gz + 0.25f),
+		                              CVector(gPos.x, gPos.y, gz + 1.75f),
+		                              hitPt, hitEnt, true, false, false, true, false, false, true))
+			return false;
+		// Re-check LOS at the actual grounded height.
+		if(CWorld::ProcessLineOfSight(leadEye, CVector(gPos.x, gPos.y, gz + 1.15f),
+		                              hitPt, hitEnt, true, false, false, true, false, false, true))
+			return false;
+		outGrounded = gPos;
+		return true;
+	};
+
+	const Vec3 pref = ComputeCrewRegroupOffsetPos({ safeLead.x, safeLead.y, safeLead.z }, leadYawRad, slotIndex);
+	CVector grounded{};
+	if(isSpotClearAndGrounded(CVector(pref.x, pref.y, pref.z), grounded))
+		return grounded;
+
+	static constexpr float kRadii[] = { 1.35f, 2.0f, 2.6f };
+	for(float rad : kRadii){
+		for(int k = 0; k < 8; ++k){
+			const float ang = leadYawRad + (static_cast<float>((k + slotIndex) % 8) * (kTwoPi / 8.0f));
+			const CVector cand(safeLead.x + std::cos(ang) * rad, safeLead.y + std::sin(ang) * rad, safeLead.z);
+			if(isSpotClearAndGrounded(cand, grounded))
+				return grounded;
+		}
+	}
+	// Narrow doorway/alley fallback: stand on Lead's own verified valid position.
+	return safeLead;
+}
+
 void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float leadYawRad)
 {
 	CPlayerPed *player = FindPlayerPed();
@@ -3675,22 +3785,24 @@ void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float l
 		return;
 	DetachLocalPlayerFromVehicle(player);
 
-	const Vec3 regroup = ComputeCrewRegroupOffsetPos(
-		leadPos, leadYawRad, static_cast<uint8_t>((localPid % 3u) + 1u));
-	CVector target = ClampToSafeWorldSectorBounds(regroup);
+	CVector leadTarget = ClampToSafeWorldSectorBounds(leadPos);
 
-	// Ensure target island collision is loaded before probing ground Z (supports Staunton & Shoreside!).
-	const eLevelName targetLevel = CTheZones::GetLevelFromPosition(&target);
+	// Ensure target island collision is loaded before probing ground Z & building walls (supports Staunton & Shoreside!).
+	const eLevelName targetLevel = CTheZones::GetLevelFromPosition(&leadTarget);
 	if(targetLevel != CGame::currLevel){
 		CTimer::Suspend();
 		CGame::currLevel = targetLevel;
 		CCollision::SortOutCollisionAfterLoad();
-		CStreaming::LoadScene(target);
+		CStreaming::LoadScene(leadTarget);
 		CStreaming::LoadAllRequestedModels(false);
 		CTimer::Resume();
 	}else{
-		CStreaming::LoadScene(target);
+		CStreaming::LoadScene(leadTarget);
 	}
+
+	const CVector safeSpot = FindSafeCoopRegroupSpot(
+		leadTarget, leadYawRad, static_cast<uint8_t>((localPid % 3u) + 1u));
+	CVector target = safeSpot;
 
 	bool foundGround = false;
 	const float gz = CWorld::FindGroundZFor3DCoord(target.x, target.y, target.z + 3.0f, &foundGround);
@@ -5786,14 +5898,21 @@ bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate)
 {
 	if(gReplicaConstructGuard > 0 || v == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
-	// Never claim transient vehicles while the intro sequence or a cutscene is running/loading!
-	if(CGame::playingIntro || CCutsceneMgr::IsRunning() ||
-	   CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded())
-		return false;
 	const bool isStoryMissionVeh =
 		(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
 		 gClient->IsLocalScriptLead() &&
 		 v->VehicleCreatedBy == MISSION_VEHICLE);
+	// Never claim transient ambient vehicles while the intro sequence or a cutscene is running/loading;
+	// DO allow Story Co-op Lead to claim MISSION_VEHICLEs (e.g. JB police convoy & bridge wreckage) so
+	// joined players see every scripted convoy car and burning wreck in sync!
+	const bool inIntroOrCutscene =
+		CGame::playingIntro || CCutsceneMgr::IsRunning() ||
+		CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded() ||
+		(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+		 (gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::CutscenePlaying ||
+		  gClient->CurrentStoryCoopMissionState().leadPlayingIntro));
+	if(!isStoryMissionVeh && inIntroOrCutscene)
+		return false;
 	if(!isStoryMissionVeh && !bypassTrafficGate && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
 		return false;
 	if((!v->IsCar() && !v->IsBoat()) || v->IsTrain() || v->IsHeli() || v->IsRealPlane())
@@ -5844,7 +5963,10 @@ bool ClaimLocalPedIfEligible(CPed *p)
 	// Never claim player peds, in-vehicle peds, or peds while the intro or a cutscene is loading/running
 	// (prevents claiming transient intro/cutscene actors or creating leftover non-colliding clones).
 	if(p->IsPlayer() || p->bInVehicle || CGame::playingIntro ||
-	   CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded())
+	   CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded() ||
+	   (gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+	    (gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::CutscenePlaying ||
+	     gClient->CurrentStoryCoopMissionState().leadPlayingIntro)))
 		return false;
 	const int32 ref = CPools::GetPedRef(p);
 	if(ref < 0 || gHostedPedRefToTempId.count(ref))
@@ -5853,14 +5975,23 @@ bool ClaimLocalPedIfEligible(CPed *p)
 	// Claiming them would bounce a player's own avatar back as an NPC ("Stand") or clone peers' peds.
 	if(IsRemoteAvatarPedRef(ref) || IsRemoteWorldReplicaPedRef(ref))
 		return false;
+	const int32 pedMid = p->GetModelIndex();
+	const bool isSpecialStoryPed = (p->m_nPedType == PEDTYPE_SPECIAL ||
+	                                (pedMid >= MI_SPECIAL01 && pedMid <= MI_SPECIAL04));
 	const bool isStoryMissionPed =
 		(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
 		 gClient->IsLocalScriptLead() &&
-		 p->CharCreatedBy == MISSION_CHAR);
+		 (p->CharCreatedBy == MISSION_CHAR || isSpecialStoryPed));
 	if(!isStoryMissionPed && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
 		return false;
 	if(!isStoryMissionPed && p->CharCreatedBy != RANDOM_CHAR)
 		return false;
+	// On non-lead Story Co-op clients, never claim special/story character models (e.g. 8-Ball M:26
+	// or MI_SPECIAL01..04) so non-host clients can never spawn duplicate story characters.
+	if(gClient->ServerManifest().mode == GameModeId::StoryCoop && !gClient->IsLocalScriptLead()){
+		if(isSpecialStoryPed || pedMid == MI_CRIMINAL01)
+			return false;
+	}
 	if(!IsInsideSafeWorldSectorBounds(p->GetPosition()))
 		return false;
 
@@ -5925,27 +6056,12 @@ void OnDistributedWorldEntityAdded(CEntity *ent)
 
 void OnDistributedWorldEntityRemoved(CEntity *ent)
 {
-	if(gReplicaConstructGuard > 0 || ent == nil || !gClient ||
-	   gClient->GetState() != NetClientSession::State::Connected)
-		return;
-	if(ent->IsVehicle()){
-		const int32 ref = CPools::GetVehicleRef(static_cast<CVehicle *>(ent));
-		if(auto it = gHostedVehRefToTempId.find(ref); it != gHostedVehRefToTempId.end()){
-			EraseHostedRecordByTempId(it->second, true);
-		}else if(auto vIt = gVehRefToNetId.find(ref); vIt != gVehRefToNetId.end()){
-			const uint16_t nid = vIt->second;
-			const ManagedNetEntity *me = gClient->FindEntity(nid);
-			if(me != nullptr && me->ownerPlayerId == gClient->LocalPlayerId()){
-				gClient->ReleaseAmbientEntity(nid);
-				gWorldEntities.erase(nid);
-				gVehRefToNetId.erase(vIt);
-			}
-		}
-	}else if(ent->IsPed()){
-		const int32 ref = CPools::GetPedRef(static_cast<CPed *>(ent));
-		if(auto it = gHostedPedRefToTempId.find(ref); it != gHostedPedRefToTempId.end())
-			EraseHostedRecordByTempId(it->second, true);
-	}
+	// Do NOT release hosted entities synchronously inside CWorld::Remove(ent)!
+	// GTA III calls CWorld::Remove() + CWorld::Add() on every RemoveAndAdd(), Teleport(),
+	// SetPosition(), and WarpPedIntoCar() while the entity is still alive in CPools.
+	// StepDistributedAmbientWorld()'s end-of-tick liveness sweep (checking GetAt(poolRef) == nil)
+	// cleanly releases genuinely deleted entities without duplicating teleported mission cars/peds.
+	(void)ent;
 }
 
 void OnDistributedPedSay(CPed *ped, uint16_t soundId)
@@ -7195,14 +7311,59 @@ void ClearSyncedCoopMissionBlips()
 	gSyncedCoopMissionBlips.clear();
 }
 
+void RestoreHiddenCutsceneStaticDoors()
+{
+	if(gHiddenCutsceneStaticDoorRefs.empty())
+		return;
+	if(CObjectPool *oPool = CPools::GetObjectPool()){
+		for(int32 oref : gHiddenCutsceneStaticDoorRefs){
+			if(CObject *obj = oPool->GetAt(oref))
+				obj->bIsVisible = true;
+		}
+	}
+	gHiddenCutsceneStaticDoorRefs.clear();
+}
+
+void ClearSyncedCoopMissionObjects()
+{
+	if(gSyncedCoopMissionObjectRefs.empty())
+		return;
+	if(CObjectPool *oPool = CPools::GetObjectPool()){
+		ScopedReplicaGuard guard;
+		for(int32 oref : gSyncedCoopMissionObjectRefs){
+			if(CObject *obj = oPool->GetAt(oref)){
+				CWorld::Remove(obj);
+				delete obj;
+			}
+		}
+	}
+	gSyncedCoopMissionObjectRefs.clear();
+}
+
 void ResetStoryCoopRuntimeState()
 {
 	ClearSyncedCoopMissionBlips();
+	RestoreHiddenCutsceneStaticDoors();
+	ClearSyncedCoopMissionObjects();
 	gScaledMissionPedRefs.clear();
 	gLastLeadSpecialNames = {};
 	gAppliedCoopSpecialNames = {};
 	gLeadHighlightedAreas.clear();
 	gLastSentNpcPaxByVehNetId.clear();
+	gLeadCutsceneHeads.clear();
+	gPendingCutsceneSeekMs = 0;
+	gPrevLeadScriptedCamActive = false;
+	gLastLeadScriptedCamSendMs = 0;
+	gLocalApplyingScriptedCam = false;
+	gHasLastCutsceneStreamCamPos = false;
+	gPrevLeadPrisonOutfit = false;
+	gPrevAppliedPrisonOutfit = false;
+	gPrevLeadPlayingIntro = false;
+	gNonLeadIntroTrafficSuppressed = false;
+	gLastLeadBuildingSwapHash = 0;
+	gLastAppliedBuildingSwapHash = 0;
+	gLastLeadMissionObjectsHash = 0;
+	gLastAppliedMissionObjectsHash = 0;
 	gLocalCoopDowned = false;
 	gLocalCoopSpectating = false;
 	gPrevLeadOnMission = false;
@@ -7781,6 +7942,47 @@ void SyncOwnedVehicleNpcPassengers(uint16_t vehNetId, CVehicle *v)
 	gClient->SendVehicleNpcPassengers(pkt);
 }
 
+void OnCutsceneHeadAdded(void *parentObj, void *headObj, int32 modelId)
+{
+	if(parentObj == nullptr || headObj == nullptr)
+		return;
+	auto &rec = gLeadCutsceneHeads[headObj];
+	rec.parentObj = parentObj;
+	rec.modelId = modelId;
+}
+
+void OnCutsceneHeadAnimSet(void *headObj, const char *animName)
+{
+	if(headObj == nullptr || animName == nullptr)
+		return;
+	gLeadCutsceneHeads[headObj].animName = std::string(animName, strnlen(animName, 23));
+}
+
+bool OnAreAllCoopPlayersOutsideGarage(float x1, float y1, float z1, float x2, float y2, float z2, float margin)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return true;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop || !gClient->IsLocalScriptLead())
+		return true;
+	const float minX = std::min(x1, x2) - margin;
+	const float maxX = std::max(x1, x2) + margin;
+	const float minY = std::min(y1, y2) - margin;
+	const float maxY = std::max(y1, y2) + margin;
+	const float minZ = std::min(z1, z2) - 1.0f;
+	const float maxZ = std::max(z1, z2) + 2.5f;
+	for(const auto &kv : gRemoteProxies){
+		const auto &snap = kv.second.lastSampled;
+		if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
+			continue;
+		if(snap.rootPos.x >= minX && snap.rootPos.x <= maxX &&
+		   snap.rootPos.y >= minY && snap.rootPos.y <= maxY &&
+		   snap.rootPos.z >= minZ && snap.rootPos.z <= maxZ){
+			return false;
+		}
+	}
+	return true;
+}
+
 void EnsureCoopSpecialCharSlotLoaded(size_t slotIdx, const std::string &name)
 {
 	if(slotIdx >= 4u || name.empty())
@@ -7893,14 +8095,11 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			CoopCutsceneSyncEvent ce{};
 			ce.action = CoopCutsceneAction::Start;
 			ce.cutsceneName = gLastLeadCutsceneName;
-			// Capture exact CCutsceneMgr / TheCamera cutscene offset (NOT localPed pos!)
+			// Capture exact CCutsceneMgr / TheCamera cutscene offset verbatim — NEVER substitute
+			// localPed->GetPosition() when cutOff is (0,0,0), because world-space intro cutscenes
+			// (BET, JB) use an exact (0,0,0) offset and adding player coords shifts them into the ocean!
 			const CVector cutOff = TheCamera.m_vecCutSceneOffset;
-			if(std::fabs(cutOff.x) > 0.1f || std::fabs(cutOff.y) > 0.1f || std::fabs(cutOff.z) > 0.1f){
-				ce.cutsceneOffset = { cutOff.x, cutOff.y, cutOff.z };
-			}else if(localPed != nil){
-				const CVector lp = localPed->GetPosition();
-				ce.cutsceneOffset = { lp.x, lp.y, lp.z };
-			}
+			ce.cutsceneOffset = { cutOff.x, cutOff.y, cutOff.z };
 			if(localPed != nil){
 				const CVector lp = localPed->GetPosition();
 				ce.regroupPos = { lp.x, lp.y, lp.z };
@@ -7927,11 +8126,16 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					}
 				}
 			}
-			// Capture every cutscene object/head + its animation name for full non-lead cutscene replay
+			// Capture every cutscene object/head + its animation name (including CCutsceneHead lip-sync!)
+			ce.currLevel = static_cast<int8_t>(std::clamp<int>(CGame::currLevel, 1, 3));
+			{
+				const CVector camP = TheCamera.GetPosition();
+				if(std::fabs(camP.x) > 0.1f || std::fabs(camP.y) > 0.1f)
+					ce.camStartPos = { camP.x, camP.y, camP.z };
+			}
 			const int32 numObjs = std::min<int32>(CCutsceneMgr::GetNumCutsceneObjects(), static_cast<int32>(CoopCutsceneSyncEvent::kMaxActors));
-			std::string headPrefix = gLastLeadCutsceneName + "_";
-			for(char &ch : headPrefix) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-			int8_t lastBodyIdx = -1;
+			std::vector<CCutsceneObject *> capturedPtrs;
+			capturedPtrs.reserve(static_cast<size_t>(numObjs));
 			for(int32 oi = 0; oi < numObjs; ++oi){
 				CCutsceneObject *cobj = CCutsceneMgr::GetCutsceneObject(oi);
 				if(cobj == nil) continue;
@@ -7942,28 +8146,75 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					if(mn != nil && mn[0] != '\0')
 						ae.modelName = std::string(mn, strnlen(mn, 23));
 				}
-				if(RpClump *cl = SafeGetClump(cobj)){
-					if(CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation(cl)){
-						if(assoc->hierarchy != nil && assoc->hierarchy->name[0] != '\0')
-							ae.animName = std::string(assoc->hierarchy->name, strnlen(assoc->hierarchy->name, 23));
-					}
-				}
-				std::string animLower = ae.animName;
-				for(char &ch : animLower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-				if(!headPrefix.empty() && animLower.size() > headPrefix.size() &&
-				   animLower.compare(0, headPrefix.size(), headPrefix) == 0 && lastBodyIdx >= 0){
+				if(auto hit = gLeadCutsceneHeads.find(cobj); hit != gLeadCutsceneHeads.end()){
 					ae.isHead = 1u;
-					ae.parentIdx = lastBodyIdx;
-					ae.animName = ae.animName.substr(headPrefix.size());
+					ae.animName = hit->second.animName;
+					ae.parentIdx = -1;
+					for(size_t pi = 0; pi < capturedPtrs.size(); ++pi){
+						if(capturedPtrs[pi] == hit->second.parentObj){
+							ae.parentIdx = static_cast<int8_t>(pi);
+							break;
+						}
+					}
 				}else{
 					ae.isHead = 0u;
 					ae.parentIdx = -1;
-					lastBodyIdx = static_cast<int8_t>(ce.actors.size());
+					if(RpClump *cl = SafeGetClump(cobj)){
+						if(CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation(cl)){
+							if(assoc->hierarchy != nil && assoc->hierarchy->name[0] != '\0')
+								ae.animName = std::string(assoc->hierarchy->name, strnlen(assoc->hierarchy->name, 23));
+						}
+					}
 				}
+				capturedPtrs.push_back(cobj);
 				ce.actors.push_back(std::move(ae));
+			}
+			// Capture nearby scripted door/mission objects (e.g. Luigi's Club back alley door) within 35 m
+			if(CObjectPool *oPool = CPools::GetObjectPool()){
+				const int32 oSize = oPool->GetSize();
+				for(int32 oi = 0; oi < oSize && ce.doors.size() < CoopCutsceneSyncEvent::kMaxDoors; ++oi){
+					CObject *obj = oPool->GetSlot(oi);
+					if(obj == nil) continue;
+					if(obj->ObjectCreatedBy != MISSION_OBJECT && obj->ObjectCreatedBy != GAME_OBJECT)
+						continue;
+					const CVector op = obj->GetPosition();
+					const float dx = op.x - ce.cutsceneOffset.x;
+					const float dy = op.y - ce.cutsceneOffset.y;
+					if(dx * dx + dy * dy > 35.0f * 35.0f)
+						continue;
+					if(CBaseModelInfo *omi = CModelInfo::GetModelInfo(obj->GetModelIndex())){
+						const char *omn = omi->GetModelName();
+						bool looksLikeDoor = (obj->ObjectCreatedBy == MISSION_OBJECT);
+						if(!looksLikeDoor && omn != nil){
+							std::string s(omn);
+							for(char &ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+							if(s.find("door") != std::string::npos || s.find("gate") != std::string::npos)
+								looksLikeDoor = true;
+						}
+						if(looksLikeDoor){
+							CoopCutsceneDoorState ds{};
+							ds.modelId = static_cast<uint16_t>(std::max<int32>(0, obj->GetModelIndex()));
+							ds.pos = { op.x, op.y, op.z };
+							ds.headingRad = obj->GetForward().Heading();
+							ce.doors.push_back(ds);
+						}
+					}
+				}
+			}
+			// Push all currently open/moving garages immediately so cutscene garage doors match!
+			const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+			for(uint32 gi = 0u; gi < numGar; ++gi){
+				CGarage &g = CGarages::aGarages[gi];
+				if(g.m_eGarageState != GS_FULLYCLOSED){
+					const float ratio = (g.m_fDoorHeight > 0.05f)
+						? std::clamp(g.m_fDoorPos / g.m_fDoorHeight, 0.0f, 1.0f) : 1.0f;
+					gClient->SendGarageDoorSync(static_cast<uint8_t>(gi), g.m_eGarageState,
+					                            static_cast<uint8_t>(std::lround(ratio * 255.0f)));
+				}
 			}
 			gClient->SendCoopCutsceneSync(ce);
 		}else if(!cutNow && gPrevLeadCutsceneRunning){
+			gLeadCutsceneHeads.clear();
 			CoopCutsceneSyncEvent ce{};
 			ce.action = CoopCutsceneAction::EndAndRegroup;
 			ce.cutsceneName = gLastLeadCutsceneName;
@@ -7975,6 +8226,28 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			gClient->SendCoopCutsceneSync(ce);
 		}
 		gPrevLeadCutsceneRunning = cutNow;
+
+		// 3a2. Semi-cutscene scripted widescreen camera sync (SET_FIXED_CAMERA_POSITION + Widescreen)
+		const bool scriptedCamNow = !cutNow && !CCutsceneMgr::IsCutsceneProcessing() && TheCamera.m_WideScreenOn;
+		if(scriptedCamNow && (!gPrevLeadScriptedCamActive || nowMs - gLastLeadScriptedCamSendMs >= 50u)){
+			gLastLeadScriptedCamSendMs = nowMs;
+			CoopScriptedCameraState cs{};
+			cs.active = true;
+			const CVector cp = TheCamera.GetPosition();
+			const CVector cf = TheCamera.GetForward();
+			const CVector cu = TheCamera.GetUp();
+			cs.pos = { cp.x, cp.y, cp.z };
+			cs.forward = { cf.x, cf.y, cf.z };
+			cs.up = { cu.x, cu.y, cu.z };
+			const float fov = TheCamera.Cams[TheCamera.ActiveCam].FOV;
+			cs.fovDeg = (fov >= 20.0f && fov <= 120.0f) ? fov : 70.0f;
+			gClient->SendCoopScriptedCamera(cs);
+		}else if(!scriptedCamNow && gPrevLeadScriptedCamActive){
+			CoopScriptedCameraState cs{};
+			cs.active = false;
+			gClient->SendCoopScriptedCamera(cs);
+		}
+		gPrevLeadScriptedCamActive = scriptedCamNow;
 
 		// 3b. Mission State & Special Character Model Sync (500 ms or immediate transition/special model change)
 		std::array<std::string, 4> curSpecialNames{};
@@ -7990,10 +8263,148 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			if(curSpecialNames[static_cast<size_t>(s)] != gLastLeadSpecialNames[static_cast<size_t>(s)])
 				specialChanged = true;
 		}
-		if(onMissionNow != gPrevLeadOnMission || specialChanged || nowMs - gLastCoopMissionStateSyncMs >= 500u){
+		bool leadPrisonNow = gPrevLeadPrisonOutfit;
+		bool leadPlayerModelReady = false;
+		if(CBaseModelInfo *pmi = CModelInfo::GetModelInfo(kClaudeModelId)){
+			// Wait until MI_PLAYER finishes loading after main.scm Undress()/RequestSpecialModel()
+			// — calling SetModelIndex while pmi->GetRwObject() == nil crashes in CEntity::GetClump()!
+			if(CStreaming::HasModelLoaded(kClaudeModelId) && pmi->GetRwObject() != nil){
+				leadPlayerModelReady = true;
+				leadPrisonNow = (pmi->GetModelName() != nil &&
+				                 CGeneral::faststricmp(pmi->GetModelName(), "playerp") == 0);
+			}
+		}
+		// When main.scm finishes swapping Lead's MI_PLAYER between "playerp" (prison jumpsuit) and
+		// "player" (leather jacket), immediately re-dress any Claude remote player proxies on Lead too!
+		if(leadPlayerModelReady && leadPrisonNow != gPrevLeadPrisonOutfit){
+			ScopedReplicaGuard guard;
+			for(auto &kv : gRemoteProxies){
+				if(CPed *pp = ResolveAvatarProxyPed(kv.second)){
+					if(pp->GetModelIndex() == kClaudeModelId){
+						pp->DeleteRwObject();
+						CWorld::Remove(pp);
+						pp->m_modelIndex = -1;
+						pp->SetModelIndex(kClaudeModelId);
+						if(!leadPrisonNow && SafeGetClump(pp) != nil){
+							RpClumpForAllAtomics(
+								SafeGetClump(pp),
+								CClumpModelInfo::SetAtomicRendererCB,
+								(void *)CVisibilityPlugins::RenderPlayerCB);
+						}
+						CWorld::Add(pp);
+					}
+				}
+			}
+		}
+
+		// Capture active SWAP_NEAREST_BUILDING_MODEL & hidden-entity entries (e.g. Luigi's Club
+		// back alley door luigiclubout <-> luigiclubin, Callahan Bridge repaired/broken, etc.)
+		std::vector<CoopBuildingSwapEntry> curSwaps;
+		std::vector<CoopHiddenEntityEntry> curHidden;
+		uint32_t swapHash = 2166136261u;
+		auto mixHash = [&](uint32_t v) {
+			swapHash ^= v;
+			swapHash *= 16777619u;
+		};
+		for(int32 si = 0; si < MAX_NUM_BUILDING_SWAPS; ++si){
+			const tBuildingSwap &bs = CTheScripts::BuildingSwapArray[si];
+			if(bs.m_pBuilding == nil)
+				continue;
+			const CVector bp = bs.m_pBuilding->GetPosition();
+			CoopBuildingSwapEntry e{};
+			e.pos = { bp.x, bp.y, bp.z };
+			e.oldModelId = static_cast<uint16_t>(std::max<int32>(0, bs.m_nOldModel));
+			e.newModelId = static_cast<uint16_t>(std::max<int32>(0, bs.m_nNewModel));
+			curSwaps.push_back(e);
+			mixHash(static_cast<uint32_t>(e.oldModelId) | (static_cast<uint32_t>(e.newModelId) << 16u));
+			mixHash(static_cast<uint32_t>(std::lround(bp.x)));
+			mixHash(static_cast<uint32_t>(std::lround(bp.y)));
+		}
+		for(int32 hi = 0; hi < MAX_NUM_INVISIBILITY_SETTINGS; ++hi){
+			CEntity *he = CTheScripts::InvisibilitySettingArray[hi];
+			if(he == nil)
+				continue;
+			const CVector hp = he->GetPosition();
+			CoopHiddenEntityEntry e{};
+			e.pos = { hp.x, hp.y, hp.z };
+			e.modelId = static_cast<uint16_t>(std::max<int32>(0, he->GetModelIndex()));
+			curHidden.push_back(e);
+			mixHash(static_cast<uint32_t>(e.modelId) ^ 0xA5A5u);
+			mixHash(static_cast<uint32_t>(std::lround(hp.x)));
+			mixHash(static_cast<uint32_t>(std::lround(hp.y)));
+		}
+
+		// Capture active MISSION_OBJECT props (Callahan Bridge debris, roadblocks, mission props)
+		// excluding pickups and active CCutsceneObject actors so non-lead peers see all mission debris!
+		std::vector<CoopMissionObjectEntry> curMissionObjs;
+		uint32_t missionObjHash = 2166136261u;
+		auto mixObjHash = [&](uint32_t v) {
+			missionObjHash ^= v;
+			missionObjHash *= 16777619u;
+		};
+		if(CObjectPool *oPool = CPools::GetObjectPool()){
+			std::unordered_set<const CObject *> cutObjPtrs;
+			const int32 nCut = CCutsceneMgr::GetNumCutsceneObjects();
+			for(int32 ci = 0; ci < nCut; ++ci){
+				if(CCutsceneObject *co = CCutsceneMgr::GetCutsceneObject(ci))
+					cutObjPtrs.insert(co);
+			}
+			const CVector refPos = (cutNow || CGame::playingIntro)
+				? TheCamera.GetPosition()
+				: (localPed != nil ? localPed->GetPosition() : TheCamera.GetPosition());
+			struct CandObj { float d2; CoopMissionObjectEntry entry; };
+			std::vector<CandObj> cands;
+			const int32 oSize = oPool->GetSize();
+			for(int32 oi = 0; oi < oSize; ++oi){
+				CObject *obj = oPool->GetSlot(oi);
+				if(obj == nil || obj->ObjectCreatedBy != MISSION_OBJECT || obj->bIsPickup)
+					continue;
+				if(cutObjPtrs.count(obj))
+					continue;
+				const int32 mid = obj->GetModelIndex();
+				if(mid <= 0 || CModelInfo::GetModelInfo(mid) == nil)
+					continue;
+				const CVector op = obj->GetPosition();
+				const float dx = op.x - refPos.x;
+				const float dy = op.y - refPos.y;
+				const float d2 = dx * dx + dy * dy;
+				if(d2 > 360.0f * 360.0f)
+					continue;
+				CoopMissionObjectEntry me{};
+				me.modelId = static_cast<uint16_t>(mid);
+				me.pos = { op.x, op.y, op.z };
+				me.rot = MatrixToQuat(obj->GetMatrix());
+				me.flags = obj->bIsVisible ? 1u : 0u;
+				cands.push_back({ d2, me });
+			}
+			std::sort(cands.begin(), cands.end(), [](const CandObj &a, const CandObj &b) {
+				if(a.entry.modelId != b.entry.modelId) return a.entry.modelId < b.entry.modelId;
+				return a.d2 < b.d2;
+			});
+			const size_t keepN = std::min(cands.size(), CoopMissionStateSnapshot::kMaxMissionObjects);
+			curMissionObjs.reserve(keepN);
+			for(size_t ci = 0; ci < keepN; ++ci){
+				const auto &me = cands[ci].entry;
+				curMissionObjs.push_back(me);
+				mixObjHash(static_cast<uint32_t>(me.modelId) | (static_cast<uint32_t>(me.flags) << 16u));
+				mixObjHash(static_cast<uint32_t>(std::lround(me.pos.x * 4.0f)));
+				mixObjHash(static_cast<uint32_t>(std::lround(me.pos.y * 4.0f)));
+				mixObjHash(static_cast<uint32_t>(std::lround(me.pos.z * 4.0f)));
+			}
+		}
+
+		const bool leadIntroNow = CGame::playingIntro;
+		if(onMissionNow != gPrevLeadOnMission || specialChanged || leadPrisonNow != gPrevLeadPrisonOutfit ||
+		   leadIntroNow != gPrevLeadPlayingIntro ||
+		   swapHash != gLastLeadBuildingSwapHash || missionObjHash != gLastLeadMissionObjectsHash ||
+		   nowMs - gLastCoopMissionStateSyncMs >= 500u){
 			if(onMissionNow && !gPrevLeadOnMission)
 				++gCoopMissionSeq;
 			gPrevLeadOnMission = onMissionNow;
+			gPrevLeadPrisonOutfit = leadPrisonNow;
+			gPrevLeadPlayingIntro = leadIntroNow;
+			gLastLeadBuildingSwapHash = swapHash;
+			gLastLeadMissionObjectsHash = missionObjHash;
 			gLastLeadSpecialNames = curSpecialNames;
 			gLastCoopMissionStateSyncMs = nowMs;
 
@@ -8006,9 +8417,16 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				(CStats::IndustrialPassed ? 1u : 0u) |
 				(CStats::CommercialPassed ? 2u : 0u) |
 				(CStats::SuburbanPassed ? 4u : 0u);
+			snap.buildingSwapHash = swapHash;
 			snap.sharedLivesRemaining = gClient->CurrentStoryCoopMissionState().sharedLivesRemaining;
 			snap.sharedLivesMax = gClient->ServerManifest().coopSharedLives;
 			snap.specialCharNames = curSpecialNames;
+			snap.leadWearingPrisonOutfit = leadPrisonNow;
+			snap.leadPlayingIntro = leadIntroNow;
+			snap.buildingSwaps = std::move(curSwaps);
+			snap.hiddenEntities = std::move(curHidden);
+			snap.missionObjectsHash = missionObjHash;
+			snap.missionObjects = std::move(curMissionObjs);
 			gClient->SendCoopMissionState(snap);
 		}
 
@@ -8017,10 +8435,17 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			gLastCoopMissionBlipSyncMs = nowMs;
 			CoopMissionBlipBatch batch{};
 			batch.missionSeq = gCoopMissionSeq;
+			// Collect mission-giver contact point positions so we hide both their radar icons AND
+			// their 3D mission-start cylinders while a story mission is active (matching stock Lead radar!).
+			std::vector<CVector> hiddenContactPositions;
 			for(int32 i = 0; i < NUMRADARBLIPS && batch.blips.size() < CoopMissionBlipBatch::kMaxBlips; ++i){
 				const sRadarTrace &tr = CRadar::ms_RadarTrace[i];
 				if(!tr.m_bInUse || tr.m_eBlipDisplay == BLIP_DISPLAY_NEITHER)
 					continue;
+				if(tr.m_eBlipType == BLIP_CONTACT_POINT && onMissionNow){
+					hiddenContactPositions.push_back(tr.m_vecPos);
+					continue;
+				}
 				if(tr.m_eBlipType != BLIP_COORD && tr.m_eBlipType != BLIP_CONTACT_POINT &&
 				   tr.m_eBlipType != BLIP_CAR && tr.m_eBlipType != BLIP_CHAR)
 					continue;
@@ -8059,11 +8484,25 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				}
 				++it;
 			}
-			// Pack active script spheres (ADD_SPHERE — purple mission-start coronas like Luigi/Joey/Payphones)
+			// Pack active script spheres (ADD_SPHERE — purple mission-start coronas like Luigi/Joey/Payphones),
+			// suppressing contact-point mission-start cylinders while a mission is active!
 			for(int32 si = 0; si < MAX_NUM_SCRIPT_SPHERES && batch.markers.size() < CoopMissionBlipBatch::kMaxMarkers; ++si){
 				const script_sphere_struct &sp = CTheScripts::ScriptSphereArray[si];
 				if(!sp.m_bInUse)
 					continue;
+				if(onMissionNow){
+					bool isMissionGiverSphere = false;
+					for(const CVector &cp : hiddenContactPositions){
+						const float dx = sp.m_vecCenter.x - cp.x;
+						const float dy = sp.m_vecCenter.y - cp.y;
+						if(dx * dx + dy * dy <= 10.0f * 10.0f){
+							isMissionGiverSphere = true;
+							break;
+						}
+					}
+					if(isMissionGiverSphere)
+						continue;
+				}
 				CoopMissionMarkerEntry me{};
 				me.pos = { sp.m_vecCenter.x, sp.m_vecCenter.y, sp.m_vecCenter.z };
 				me.radius = std::clamp(sp.m_fRadius, 0.8f, 12.0f);
@@ -8177,14 +8616,149 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 	}else{
 		// 4. Non-Lead Story Co-op client loop
 		const CoopMissionStateSnapshot &ms = gClient->CurrentStoryCoopMissionState();
-		// 4a. Sync story island unlocks & MI_SPECIAL01..04 story character models (Misty, 8-Ball, Luigi, etc.)
+		// 4a. Sync story island unlocks, building swaps / hidden doors (Luigi's Club, Callahan Bridge),
+		//     MI_SPECIAL01..04 story character models, and Claude's prison jumpsuit vs leather jacket!
 		CStats::IndustrialPassed = (ms.islandUnlockMask & 1u) ? 1 : 0;
 		CStats::CommercialPassed = (ms.islandUnlockMask & 2u) ? 1 : 0;
 		CStats::SuburbanPassed = (ms.islandUnlockMask & 4u) ? 1 : 0;
+		if(ms.buildingSwapHash != 0u && ms.buildingSwapHash != gLastAppliedBuildingSwapHash){
+			gLastAppliedBuildingSwapHash = ms.buildingSwapHash;
+			CTheScripts::UndoBuildingSwaps();
+			CTheScripts::UndoEntityInvisibilitySettings();
+			if(CBuildingPool *bPool = CPools::GetBuildingPool()){
+				const int32 bSize = bPool->GetSize();
+				for(const auto &bs : ms.buildingSwaps){
+					CBuilding *best = nil;
+					float bestD2 = 6.0f * 6.0f;
+					for(int32 bi = 0; bi < bSize; ++bi){
+						CBuilding *b = bPool->GetSlot(bi);
+						if(b == nil || b->GetModelIndex() != static_cast<int32>(bs.oldModelId))
+							continue;
+						const CVector bp = b->GetPosition();
+						const float dx = bp.x - bs.pos.x;
+						const float dy = bp.y - bs.pos.y;
+						const float dz = bp.z - bs.pos.z;
+						const float d2 = dx * dx + dy * dy + dz * dz;
+						if(d2 < bestD2){
+							bestD2 = d2;
+							best = b;
+						}
+					}
+					if(best != nil && CModelInfo::GetModelInfo(bs.newModelId) != nil){
+						if(!CStreaming::HasModelLoaded(bs.newModelId)){
+							CStreaming::RequestModel(bs.newModelId, STREAMFLAGS_DEPENDENCY);
+							CStreaming::LoadAllRequestedModels(false);
+						}
+						best->ReplaceWithNewModel(bs.newModelId);
+						CTheScripts::AddToBuildingSwapArray(best, bs.newModelId, bs.oldModelId);
+					}
+				}
+			}
+			for(const auto &he : ms.hiddenEntities){
+				CEntity *best = nil;
+				float bestD2 = 6.0f * 6.0f;
+				auto scanPool = [&](auto *pool) {
+					if(pool == nil) return;
+					const int32 sz = pool->GetSize();
+					for(int32 i = 0; i < sz; ++i){
+						auto *ent = pool->GetSlot(i);
+						if(ent == nil || ent->GetModelIndex() != static_cast<int32>(he.modelId))
+							continue;
+						const CVector ep = ent->GetPosition();
+						const float dx = ep.x - he.pos.x;
+						const float dy = ep.y - he.pos.y;
+						const float dz = ep.z - he.pos.z;
+						const float d2 = dx * dx + dy * dy + dz * dz;
+						if(d2 < bestD2){
+							bestD2 = d2;
+							best = ent;
+						}
+					}
+				};
+				scanPool(CPools::GetBuildingPool());
+				scanPool(CPools::GetObjectPool());
+				scanPool(CPools::GetDummyPool());
+				if(best != nil){
+					best->bIsVisible = false;
+					CTheScripts::AddToInvisibilitySwapArray(best, false);
+				}
+			}
+		}
+		// Suppress local ambient traffic on non-lead while Lead's intro sequence (BET -> JB -> Give Me Liberty)
+		// is running so non-lead never spawns a stray Kuruma on Callahan Bridge in the gap between cutscenes!
+		if(ms.leadPlayingIntro){
+			if(!gNonLeadIntroTrafficSuppressed){
+				gNonLeadIntroTrafficSuppressed = true;
+				QuestTrafficVisibility::SetMultiplayerNoTraffic(true);
+			}
+			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+				ScopedReplicaGuard guard;
+				for(int32 vi = vPool->GetSize() - 1; vi >= 0; --vi){
+					CVehicle *v = vPool->GetSlot(vi);
+					if(v == nil) continue;
+					const int32 vref = CPools::GetVehicleRef(v);
+					if(gVehRefToNetId.count(vref)) continue;
+					if(v->VehicleCreatedBy == RANDOM_VEHICLE || v->VehicleCreatedBy == PARKED_VEHICLE){
+						CWorld::Remove(v);
+						delete v;
+					}
+				}
+			}
+		}else if(gNonLeadIntroTrafficSuppressed){
+			gNonLeadIntroTrafficSuppressed = false;
+			ApplyMultiplayerWorldPolicies(true, gClient->ServerManifest().traffic,
+			                              gClient->ServerManifest().hostTier, 2);
+		}
+
+		// Mirror Lead's active MISSION_OBJECT props (Callahan Bridge debris, barriers, mission props)
+		if(ms.missionObjectsHash != 0u && ms.missionObjectsHash != gLastAppliedMissionObjectsHash){
+			gLastAppliedMissionObjectsHash = ms.missionObjectsHash;
+			ClearSyncedCoopMissionObjects();
+			if(CObjectPool *oPool = CPools::GetObjectPool()){
+				ScopedReplicaGuard guard;
+				for(const auto &mo : ms.missionObjects){
+					if(oPool->GetNoOfFreeSpaces() <= 8)
+						break;
+					const int32 mid = static_cast<int32>(mo.modelId);
+					CBaseModelInfo *mi = (mid > 0) ? CModelInfo::GetModelInfo(mid) : nil;
+					if(mi == nil)
+						continue;
+					if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil){
+						CStreaming::RequestModel(mid, STREAMFLAGS_DEPENDENCY);
+						CStreaming::LoadAllRequestedModels(false);
+					}
+					if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
+						continue;
+					CObject *obj = new CObject(mid, false);
+					if(obj == nil)
+						continue;
+					obj->ObjectCreatedBy = MISSION_OBJECT;
+					obj->bIsVisible = (mo.flags & 1u) != 0u;
+					obj->bUsesCollision = obj->bIsVisible;
+					VrRemoteBodyIK::Vec3 r{}, f{}, u{};
+					VrRemoteBodyIK::QuatToBasis(NormalizeQuat(mo.rot), r, f, u);
+					obj->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
+					obj->GetMatrix().GetForward() = CVector(f.x, f.y, f.z);
+					obj->GetMatrix().GetUp() = CVector(u.x, u.y, u.z);
+					obj->SetPosition(ClampToSafeWorldSectorBounds(mo.pos));
+					obj->GetMatrix().UpdateRW();
+					obj->UpdateRwFrame();
+					CWorld::Add(obj);
+					obj->RemoveFromMovingList();
+					obj->SetIsStatic(true);
+					gSyncedCoopMissionObjectRefs.push_back(CPools::GetObjectRef(obj));
+				}
+			}
+		}
+
 		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
 			for(size_t s = 0; s < 4u; ++s){
 				if(!ms.specialCharNames[s].empty())
 					EnsureCoopSpecialCharSlotLoaded(s, ms.specialCharNames[s]);
+			}
+			if(ms.leadWearingPrisonOutfit != gPrevAppliedPrisonOutfit){
+				gPrevAppliedPrisonOutfit = ms.leadWearingPrisonOutfit;
+				EnsureClaudeModelLoaded();
 			}
 		}
 
@@ -8259,16 +8833,129 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				}
 				const Vec3 cutAnchor = (std::fabs(ce.cutsceneOffset.x) > 0.1f || std::fabs(ce.cutsceneOffset.y) > 0.1f)
 					? ce.cutsceneOffset : ce.regroupPos;
-				if(std::fabs(cutAnchor.x) > 0.1f || std::fabs(cutAnchor.y) > 0.1f)
-					CStreaming::LoadScene(ClampToSafeWorldSectorBounds(cutAnchor));
 				CStreaming::LoadAllRequestedModels(false);
 
-				// 2. Load cutscene IFP/DAT/audio and apply exact Lead cutscene offset
+				// 2. Load cutscene IFP/DAT/audio FIRST (it calls DrasticTidyUpMemory(true)!), THEN
+				//    switch CGame::currLevel + LoadScene around the cutscene camera & anchor so
+				//    multi-island cutscenes (e.g. JB Staunton Bank -> Callahan Bridge) render the full city!
+				//    CRITICAL: Pass ce.cutsceneOffset VERBATIM to CCutsceneMgr::SetCutsceneOffset()
+				//    (world-space cutscenes like BET/JB legitimately use (0,0,0) offset!).
+				RestoreHiddenCutsceneStaticDoors();
 				CCutsceneMgr::LoadCutsceneData(ce.cutsceneName.c_str());
-				if(std::fabs(cutAnchor.x) > 0.1f || std::fabs(cutAnchor.y) > 0.1f)
-					CCutsceneMgr::SetCutsceneOffset(ClampToSafeWorldSectorBounds(cutAnchor));
+				const bool isJbIntro = (strcasecmp(ce.cutsceneName.c_str(), "jb") == 0);
+				const bool hasNonZeroOffset = (std::fabs(ce.cutsceneOffset.x) > 0.1f ||
+				                               std::fabs(ce.cutsceneOffset.y) > 0.1f ||
+				                               std::fabs(ce.cutsceneOffset.z) > 0.1f);
+				const bool hasCamStart = (std::fabs(ce.camStartPos.x) > 0.1f || std::fabs(ce.camStartPos.y) > 0.1f);
+				const bool hasAnchor = (std::fabs(cutAnchor.x) > 0.1f || std::fabs(cutAnchor.y) > 0.1f);
+				if(hasCamStart || hasAnchor || isJbIntro){
+					const CVector anchorVec = hasAnchor
+						? ClampToSafeWorldSectorBounds(cutAnchor)
+						: CVector(700.0f, -938.0f, 36.0f);
+					eLevelName targetLevel = static_cast<eLevelName>(std::clamp<int>(ce.currLevel, 1, 3));
+					if(isJbIntro)
+						targetLevel = LEVEL_COMMERCIAL;
+					CVector streamVec = hasCamStart
+						? ClampToSafeWorldSectorBounds(ce.camStartPos)
+						: (isJbIntro ? CVector(340.0f, -938.0f, 36.0f) : anchorVec);
+					if(isJbIntro && CTheZones::GetLevelFromPosition(&streamVec) != LEVEL_COMMERCIAL)
+						streamVec = CVector(340.0f, -938.0f, 36.0f);
+					if(targetLevel != CGame::currLevel){
+						CTimer::Suspend();
+						CGame::currLevel = targetLevel;
+						CCollision::SortOutCollisionAfterLoad();
+						CTimer::Resume();
+					}
+					// Move hidden local player near streamVec so CStreaming::Update() keeps
+					// buildings around the cutscene camera streamed (EndAndRegroup restores spot!).
+					if(localPed != nil)
+						localPed->Teleport(streamVec);
+					CStreaming::LoadScene(streamVec);
+					if(isJbIntro){
+						// JB spans BOTH Staunton Island (Commercial) and Callahan Bridge (Industrial):
+						// keep both island big-building sets & bridge sectors loaded simultaneously!
+						CStreaming::RequestBigBuildings(LEVEL_COMMERCIAL);
+						CStreaming::RequestBigBuildings(LEVEL_INDUSTRIAL);
+						CStreaming::AddModelsToRequestList(CVector(340.0f, -938.0f, 36.0f));
+						CStreaming::AddModelsToRequestList(CVector(540.0f, -938.0f, 36.0f));
+						CStreaming::AddModelsToRequestList(CVector(700.0f, -938.0f, 36.0f));
+						CStreaming::AddModelsToRequestList(anchorVec);
+					}else{
+						CStreaming::RequestBigBuildings(targetLevel);
+						if(hasAnchor && hasCamStart)
+							CStreaming::AddModelsToRequestList(anchorVec);
+					}
+					CStreaming::LoadAllRequestedModels(false);
+					CCutsceneMgr::SetCutsceneOffset(
+						hasNonZeroOffset
+							? ClampToSafeWorldSectorBounds(ce.cutsceneOffset)
+							: CVector(0.0f, 0.0f, 0.0f));
+					gLastCutsceneStreamCamPos = streamVec;
+					gHasLastCutsceneStreamCamPos = true;
+				}
 
-				// 3. Reconstruct cutscene actors & heads cleanly
+				// 2b. Synchronize nearby cutscene doors (e.g. Luigi's Club back alley door) AND
+				//     temporarily hide any static IPL door sitting in the same doorway as a cutscene door!
+				if(CObjectPool *oPool = CPools::GetObjectPool()){
+					const int32 oSize = oPool->GetSize();
+					std::unordered_set<int32> syncedDoorRefs;
+					for(const auto &ds : ce.doors){
+						for(int32 oi = 0; oi < oSize; ++oi){
+							CObject *obj = oPool->GetSlot(oi);
+							if(obj == nil || obj->GetModelIndex() != static_cast<int32>(ds.modelId))
+								continue;
+							const CVector op = obj->GetPosition();
+							const float dx = op.x - ds.pos.x;
+							const float dy = op.y - ds.pos.y;
+							if(dx * dx + dy * dy <= 6.0f * 6.0f){
+								obj->SetPosition(ClampToSafeWorldSectorBounds(ds.pos));
+								obj->SetHeading(ds.headingRad);
+								obj->GetMatrix().UpdateRW();
+								obj->UpdateRwFrame();
+								obj->RemoveAndAdd();
+								syncedDoorRefs.insert(CPools::GetObjectRef(obj));
+								break;
+							}
+						}
+					}
+					// If the cutscene animates a door actor (or Lead moved/deleted a static door), hide
+					// any duplicate untouched static door within 8 m of cutAnchor so no closed twin stays stuck!
+					bool hasCutsceneDoorActor = false;
+					for(const auto &ae : ce.actors){
+						std::string an = ae.modelName;
+						for(char &ch : an) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+						if(an.find("door") != std::string::npos || an.find("gate") != std::string::npos){
+							hasCutsceneDoorActor = true;
+							break;
+						}
+					}
+					if((hasCutsceneDoorActor || !ce.doors.empty()) && hasAnchor){
+						for(int32 oi = 0; oi < oSize; ++oi){
+							CObject *obj = oPool->GetSlot(oi);
+							if(obj == nil || !obj->bIsVisible)
+								continue;
+							const int32 oref = CPools::GetObjectRef(obj);
+							if(syncedDoorRefs.count(oref))
+								continue;
+							const CVector op = obj->GetPosition();
+							const float dx = op.x - cutAnchor.x;
+							const float dy = op.y - cutAnchor.y;
+							if(dx * dx + dy * dy > 10.0f * 10.0f)
+								continue;
+							CBaseModelInfo *omi = CModelInfo::GetModelInfo(obj->GetModelIndex());
+							if(omi == nil || omi->GetModelName() == nil)
+								continue;
+							std::string s(omi->GetModelName());
+							for(char &ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+							if(s.find("door") != std::string::npos || s.find("gate") != std::string::npos){
+								obj->bIsVisible = false;
+								gHiddenCutsceneStaticDoorRefs.push_back(oref);
+							}
+						}
+					}
+				}
+
+				// 3. Reconstruct cutscene actors & lip-synced heads cleanly
 				std::vector<CCutsceneObject *> spawnedActors(ce.actors.size(), nil);
 				for(size_t ai = 0; ai < ce.actors.size(); ++ai){
 					const auto &ae = ce.actors[ai];
@@ -8290,25 +8977,33 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					}
 				}
 				// 4. Arm cutscene playback cleanly (matching COMMAND_START_CUTSCENE: ms_cutsceneLoadStatus = 1)
-				//    so CCutsceneMgr::Update() invokes SetupCutsceneToStart() + cutscene audio once on the next tick!
+				//    and queue mid-cutscene timeframe seek for late joiners!
+				gPendingCutsceneSeekMs = ce.cutsceneTimeMs;
 				CCutsceneMgr::StartCutsceneProcessing();
 				CCutsceneMgr::ms_cutsceneLoadStatus = 1;
 				TheCamera.Fade(0.0f, FADE_IN);
 			}else if(ce.action == CoopCutsceneAction::EndAndRegroup){
+				gPendingCutsceneSeekMs = 0u;
+				gHasLastCutsceneStreamCamPos = false;
+				RestoreHiddenCutsceneStaticDoors();
 				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
 					CCutsceneMgr::FinishCutscene();
 				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
 					CCutsceneMgr::DeleteCutsceneData();
 				if(localPed != nil && (std::fabs(ce.regroupPos.x) > 0.1f || std::fabs(ce.regroupPos.y) > 0.1f)){
-					const Vec3 rp = ComputeCrewRegroupOffsetPos(ce.regroupPos, ce.regroupHeadingRad,
-					                                            static_cast<uint8_t>((localPid % 3u) + 1u));
-					CVector safe = ClampToSafeWorldSectorBounds(rp);
+					CVector leadTarget = ClampToSafeWorldSectorBounds(ce.regroupPos);
 					DetachLocalPlayerFromVehicle(localPed);
-					CStreaming::LoadScene(safe);
-					bool foundGround = false;
-					const float gz = CWorld::FindGroundZFor3DCoord(safe.x, safe.y, safe.z + 2.5f, &foundGround);
-					if(foundGround && std::isfinite(gz))
-						safe.z = gz + 1.0f;
+					const eLevelName targetLevel = CTheZones::GetLevelFromPosition(&leadTarget);
+					if(targetLevel != CGame::currLevel){
+						CTimer::Suspend();
+						CGame::currLevel = targetLevel;
+						CCollision::SortOutCollisionAfterLoad();
+						CTimer::Resume();
+					}
+					CStreaming::LoadScene(leadTarget);
+					CStreaming::LoadAllRequestedModels(false);
+					const CVector safe = FindSafeCoopRegroupSpot(
+						leadTarget, ce.regroupHeadingRad, static_cast<uint8_t>((localPid % 3u) + 1u));
 					localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 					localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
 					localPed->Teleport(safe);
@@ -8320,6 +9015,68 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}else if(ce.action == CoopCutsceneAction::SkipVote && CCutsceneMgr::IsRunning()){
 				if(ce.senderPlayerId == gClient->ScriptLeadPlayerId())
 					CCutsceneMgr::FinishCutscene();
+			}
+		}
+
+		// 4c1. Apply pending mid-cutscene timeframe seek (camera, actors, AND MP3 audio stream!)
+		//      and keep buildings streamed along moving cutscene camera splines (e.g. JB bridge flight).
+		if(CCutsceneMgr::IsRunning()){
+			const CVector camNow = TheCamera.GetPosition();
+			if(!gHasLastCutsceneStreamCamPos ||
+			   (camNow - gLastCutsceneStreamCamPos).MagnitudeSqr2D() >= 45.0f * 45.0f){
+				gLastCutsceneStreamCamPos = camNow;
+				gHasLastCutsceneStreamCamPos = true;
+				CStreaming::AddModelsToRequestList(camNow);
+				CStreaming::LoadRequestedModels();
+			}
+		}
+		if(gPendingCutsceneSeekMs > 250u && CCutsceneMgr::IsRunning() && TheCamera.m_bStartingSpline){
+			const float seekMsF = static_cast<float>(gPendingCutsceneSeekMs);
+			const float seekSec = seekMsF * 0.001f;
+			TheCamera.Cams[TheCamera.ActiveCam].m_fTimeElapsedFloat = seekMsF;
+			const int32 nObjs = CCutsceneMgr::GetNumCutsceneObjects();
+			for(int32 oi = 0; oi < nObjs; ++oi){
+				CCutsceneObject *cobj = CCutsceneMgr::GetCutsceneObject(oi);
+				if(RpClump *cl = SafeGetClump(cobj)){
+					if(CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation(cl)){
+						const float clamped = (assoc->hierarchy != nil && assoc->hierarchy->totalLength > 0.0f)
+							? std::min(seekSec, assoc->hierarchy->totalLength)
+							: seekSec;
+						assoc->SetCurrentTime(clamped);
+					}
+				}
+			}
+			if(MusicManager.m_nMusicMode == MUSICMODE_CUTSCENE &&
+			   MusicManager.m_nNextTrack < TOTAL_STREAMED_SOUNDS){
+				SampleManager.StartStreamedFile(MusicManager.m_nNextTrack, gPendingCutsceneSeekMs);
+				SampleManager.SetStreamedVolumeAndPan(MAX_VOLUME, 63, TRUE);
+			}
+			gPendingCutsceneSeekMs = 0u;
+		}
+
+		// 4c2. Apply Lead's semi-cutscene scripted widescreen camera (SET_FIXED_CAMERA_POSITION)
+		//      via native TakeControlNoEntity(MODE_FIXED) so TheCamera.Process() preserves it!
+		const CoopScriptedCameraState &scam = gClient->CurrentStoryCoopScriptedCamera();
+		if(scam.active && !CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			gLocalApplyingScriptedCam = true;
+			if(CPad::GetPad(0) != nil)
+				CPad::GetPad(0)->SetDisablePlayerControls(PLAYERCONTROL_CUTSCENE);
+			CVector fwd(scam.forward.x, scam.forward.y, scam.forward.z);
+			if(fwd.MagnitudeSqr() > 1e-6f) fwd.Normalise();
+			else fwd = CVector(0.0f, 1.0f, 0.0f);
+			const CVector pos = ClampToSafeWorldSectorBounds(scam.pos);
+			const CVector lookAt = pos + fwd * 12.0f;
+			TheCamera.SetWideScreenOn();
+			TheCamera.SetCamPositionForFixedMode(pos, CVector(0.0f, 0.0f, 0.0f));
+			TheCamera.TakeControlNoEntity(lookAt, JUMP_CUT, CAMCONTROL_SCRIPT);
+			TheCamera.Cams[TheCamera.ActiveCam].FOV = std::clamp(scam.fovDeg, 20.0f, 120.0f);
+		}else if(gLocalApplyingScriptedCam && (!scam.active || CCutsceneMgr::IsRunning())){
+			gLocalApplyingScriptedCam = false;
+			if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+				TheCamera.SetWideScreenOff();
+				TheCamera.RestoreWithJumpCut();
+				if(CPad::GetPad(0) != nil)
+					CPad::GetPad(0)->SetEnablePlayerControls(PLAYERCONTROL_CUTSCENE);
 			}
 		}
 
@@ -8415,6 +9172,9 @@ void InstallDistributedWorldHooks()
 	WorldSession::onStoryCoopMissionPassedAutosave = &OnStoryCoopMissionPassedAutosave;
 	WorldSession::onImportantAreaHighlighted = &OnImportantAreaHighlighted;
 	WorldSession::onResolveNpcPassengerSeat = &OnResolveNpcPassengerSeat;
+	WorldSession::onCutsceneHeadAdded = &OnCutsceneHeadAdded;
+	WorldSession::onCutsceneHeadAnimSet = &OnCutsceneHeadAnimSet;
+	WorldSession::areAllCoopPlayersOutsideGarage = &OnAreAllCoopPlayersOutsideGarage;
 }
 
 void RemoveLocalAiDriverCleanly(CVehicle *v)
@@ -8551,11 +9311,18 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 	}
 
 	// 3. Drain ownership adoption events (distance-reap handoff / peer disconnect / cop handover).
+	const bool inCutsceneAdoptBlock =
+		CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+		CCutsceneMgr::HasLoaded() || CGame::playingIntro;
 	EntityAdoptEvent adoptEv{};
 	while(gClient->PopEntityAdoptEvent(adoptEv)){
 		if(adoptEv.newOwnerPlayerId == localPid){
 			if(gHostedNetToTempId.count(adoptEv.entityId))
 				continue;
+			if(inCutsceneAdoptBlock){
+				gClient->ReleaseAmbientEntity(adoptEv.entityId);
+				continue;
+			}
 			const ManagedNetEntity *me = gClient->FindEntity(adoptEv.entityId);
 			auto wIt = gWorldEntities.find(adoptEv.entityId);
 			const bool haveRow = (me != nullptr);
@@ -8567,6 +9334,7 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 				const bool localAtWheel = (localPed != nil && v != nil && v->pDriver == localPed);
 				const AdoptPlan plan = PlanCarAdoption(haveRow, v != nil, destroyed, localAtWheel);
 				if(plan == AdoptPlan::Convert){
+					const bool hadRemoteDriver = (wIt->second.driverPoolRef >= 0);
 					if(wIt->second.driverPoolRef >= 0 && pPool != nil){
 						ScopedReplicaGuard guard;
 						if(CPed *dp = pPool->GetAt(wIt->second.driverPoolRef)){
@@ -8616,7 +9384,10 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 						default:           return isPedModelReady(MI_MALE01);
 						}
 					};
-					if(v->pDriver == nil && me->seatOccupants[0] == kInvalidPlayerId && canSetUpDriverSafely()){
+					// Only spawn a replacement AI driver if the vehicle actually had a moving AI driver
+					// before adoption and is NOT an empty/parked, session, or mission vehicle!
+					if(hadRemoteDriver && !me->isMissionEntity && !me->isSessionVehicle &&
+					   v->pDriver == nil && me->seatOccupants[0] == kInvalidPlayerId && canSetUpDriverSafely()){
 						ScopedReplicaGuard guard;
 						v->SetUpDriver();
 					}
@@ -8655,10 +9426,14 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 					/*allowNonCivConvert=*/adoptEv.pursuitHandover);
 				if(plan == AdoptPlan::Convert){
 					SetEntityKinematicMode(p, false, wIt->second.isKinematic);
+					p->SetIsStatic(false);
+					if(p->m_movingListNode == nil)
+						p->AddToMovingList();
 					p->CharCreatedBy = RANDOM_CHAR;
 					p->bUsesCollision = true;
 					p->bRespondsToThreats = true;
 					p->SetObjective(OBJECTIVE_NONE);
+					p->SetMoveState(PEDMOVE_WALK);
 					p->SetWanderPath(CGeneral::GetRandomNumber() & 7);
 					const int32 ref = wIt->second.poolRef;
 					const uint32_t tempId = gNextAmbientTempId++;
@@ -9662,7 +10437,10 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 	//    rebuild unbuilt-spot collision guards, and stream owned session vehicles.
 	gUnbuiltCarSpots.clear();
 	gUnbuiltPedSpots.clear();
-	const CVector anchorCenter = FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
+	const CVector anchorCenter =
+		(CCutsceneMgr::IsRunning() || gLocalApplyingScriptedCam)
+			? TheCamera.GetPosition()
+			: FindPlayerCentreOfWorld(CWorld::PlayerInFocus);
 	std::vector<NetAmbientPedSnapshot> ownedCruisePeds;
 	std::vector<NetVehicleSnapshot> ownedCruiseCars;
 	std::vector<uint16_t> entitiesToRelease;
@@ -9701,7 +10479,10 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 			const bool wasBuilt = (pIt != gWorldEntities.end() && pIt->second.poolRef >= 0);
 			const float dx = checkPos.x - anchorCenter.x;
 			const float dy = checkPos.y - anchorCenter.y;
-			if(!ReplicaInRange(wasBuilt, dx, dy)){
+			const bool inRange = ent.isMissionEntity
+				? (dx * dx + dy * dy <= 420.0f * 420.0f)
+				: ReplicaInRange(wasBuilt, dx, dy);
+			if(!inRange){
 				if(wasBuilt){
 					ScopedReplicaGuard replicaGuard;
 					destroyProxyDriver(pIt->second);
@@ -12210,14 +12991,15 @@ void SyncPingsAndVoice(uint32_t nowMs)
 		}
 	}
 
-	// Phase V3-10: Shared Pay'n'Spray, 8-Ball Bomb Shop & Safehouse Garage door synchronization.
+	// Phase V3-10 / V3-11: Shared Garage door synchronization (all mission/story/hideout/shop garages on Story Co-op Lead).
 	if(localPed != nil && (gLastGarageScanMs == 0u || nowMs - gLastGarageScanMs >= 200u)){
 		gLastGarageScanMs = nowMs;
 		const CVector lp = localPed->GetPosition();
+		const bool isStoryLead = (gClient->ServerManifest().mode == GameModeId::StoryCoop && gClient->IsLocalScriptLead());
 		const uint32 numGarages = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
 		for(uint32 i = 0u; i < numGarages; ++i){
 			CGarage &g = CGarages::aGarages[i];
-			const bool syncableType =
+			const bool syncableType = isStoryLead ||
 				(g.m_eGarageType == GARAGE_RESPRAY) ||
 				(g.m_eGarageType == GARAGE_BOMBSHOP1) ||
 				(g.m_eGarageType == GARAGE_BOMBSHOP2) ||
@@ -12229,13 +13011,22 @@ void SyncPingsAndVoice(uint32_t nowMs)
 				continue;
 			const float dx = lp.x - g.GetGarageCenterX();
 			const float dy = lp.y - g.GetGarageCenterY();
-			if(dx * dx + dy * dy > 32.0f * 32.0f)
+			const float maxRange = isStoryLead ? 160.0f : 32.0f;
+			if(dx * dx + dy * dy > maxRange * maxRange)
 				continue;
 			if(nowMs < gRemoteGarageOverrideUntilMs[i])
 				continue;
+			const bool activelyMovingOrOpen = isStoryLead &&
+				(g.m_eGarageState == GS_OPENING || g.m_eGarageState == GS_CLOSING || g.m_eGarageState == GS_OPENED);
 			if(gLastGarageStates[i] == 0xFFu){
 				gLastGarageStates[i] = g.m_eGarageState;
-			}else if(g.m_eGarageState != gLastGarageStates[i]){
+				if(activelyMovingOrOpen){
+					const float ratio = (g.m_fDoorHeight > 0.05f)
+						? std::clamp(g.m_fDoorPos / g.m_fDoorHeight, 0.0f, 1.0f) : 0.0f;
+					gClient->SendGarageDoorSync(static_cast<uint8_t>(i), g.m_eGarageState,
+					                            static_cast<uint8_t>(std::lround(ratio * 255.0f)));
+				}
+			}else if(g.m_eGarageState != gLastGarageStates[i] || activelyMovingOrOpen){
 				gLastGarageStates[i] = g.m_eGarageState;
 				const float ratio = (g.m_fDoorHeight > 0.05f)
 					? std::clamp(g.m_fDoorPos / g.m_fDoorHeight, 0.0f, 1.0f)
@@ -15926,6 +16717,29 @@ bool ExecutePendingWorldTransition()
 		for(int i = 0; i < 4 && (FindPlayerPed() == nil || CGarages::NumGarages == 0); ++i)
 			CTheScripts::Process();
 		QuestSetMultiplayerMissionless(!isStoryCoopHost);
+		if(!isStoryCoopHost){
+			// Purge any intro/mission peds or vehicles (e.g. Callahan Bridge 8-Ball & Kuruma)
+			// spawned during those bootstrap ticks so non-host clients never create duplicate story entities!
+			ScopedReplicaGuard guard;
+			if(CPedPool *pPool = CPools::GetPedPool()){
+				for(int32 i = pPool->GetSize() - 1; i >= 0; --i){
+					if(CPed *p = pPool->GetSlot(i)){
+						if(!p->IsPlayer()){
+							CWorld::Remove(p);
+							delete p;
+						}
+					}
+				}
+			}
+			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+				for(int32 i = vPool->GetSize() - 1; i >= 0; --i){
+					if(CVehicle *v = vPool->GetSlot(i)){
+						CWorld::Remove(v);
+						delete v;
+					}
+				}
+			}
+		}
 		EnsureMultiplayerRestartPoints();
 		EnsureClaudeModelLoaded();
 		if(!isStoryCoopHost &&
@@ -17951,6 +18765,35 @@ bool IsStoryCoopActive()
 bool IsLocalScriptLead()
 {
 	return gClient && gClient->IsLocalScriptLead();
+}
+
+bool GetActiveCoopScriptedCamera(float outPos[3], float outFwd[3], float outUp[3], float &outFovDeg)
+{
+	if(!gLocalApplyingScriptedCam || !gClient ||
+	   gClient->GetState() != NetClientSession::State::Connected ||
+	   gClient->ServerManifest().mode != GameModeId::StoryCoop ||
+	   gClient->IsLocalScriptLead())
+		return false;
+	const CoopScriptedCameraState &sc = gClient->CurrentStoryCoopScriptedCamera();
+	if(!sc.active)
+		return false;
+	if(outPos){
+		outPos[0] = sc.pos.x;
+		outPos[1] = sc.pos.y;
+		outPos[2] = sc.pos.z;
+	}
+	if(outFwd){
+		outFwd[0] = sc.forward.x;
+		outFwd[1] = sc.forward.y;
+		outFwd[2] = sc.forward.z;
+	}
+	if(outUp){
+		outUp[0] = sc.up.x;
+		outUp[1] = sc.up.y;
+		outUp[2] = sc.up.z;
+	}
+	outFovDeg = std::clamp(sc.fovDeg, 20.0f, 120.0f);
+	return true;
 }
 
 MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSoloArcade)

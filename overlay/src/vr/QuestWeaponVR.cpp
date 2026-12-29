@@ -301,7 +301,8 @@ IsGameplayAvailable()
 		!androidgame::VrKnockdownPresentationActive() &&
 		!FrontEndMenuManager.m_bMenuActive &&
 		!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
-		!TheCamera.m_WideScreenOn && !CTimer::GetIsPaused();
+		!TheCamera.m_WideScreenOn && !CTimer::GetIsPaused() &&
+		!(CPad::GetPad(0) != nil && CPad::GetPad(0)->DisablePlayerControls != 0);
 }
 
 static void

@@ -76,6 +76,9 @@ using StoryCoopOpcodeCallback = int8_t (*)(CRunningScript *script, int32_t comma
 using StoryCoopMissionPassedAutosaveCallback = bool (*)();
 using ImportantAreaHighlightedCallback = void (*)(float x1, float y1, float x2, float y2, float z);
 using ResolveNpcPassengerSeatCallback = int32_t (*)(CVehicle *veh, CPed *passenger, int32_t requestedSeat);
+using CutsceneHeadAddedCallback = void (*)(void *parentObj, void *headObj, int32_t modelId);
+using CutsceneHeadAnimSetCallback = void (*)(void *headObj, const char *animName);
+using AllCoopPlayersOutsideGarageCallback = bool (*)(float x1, float y1, float z1, float x2, float y2, float z2, float margin);
 
 inline WorldEntityLifecycleCallback onWorldEntityAdded = nullptr;
 inline WorldEntityLifecycleCallback onWorldEntityRemoved = nullptr;
@@ -97,6 +100,9 @@ inline StoryCoopOpcodeCallback onStoryCoopScriptOpcode = nullptr;
 inline StoryCoopMissionPassedAutosaveCallback onStoryCoopMissionPassedAutosave = nullptr;
 inline ImportantAreaHighlightedCallback onImportantAreaHighlighted = nullptr;
 inline ResolveNpcPassengerSeatCallback onResolveNpcPassengerSeat = nullptr;
+inline CutsceneHeadAddedCallback onCutsceneHeadAdded = nullptr;
+inline CutsceneHeadAnimSetCallback onCutsceneHeadAnimSet = nullptr;
+inline AllCoopPlayersOutsideGarageCallback areAllCoopPlayersOutsideGarage = nullptr;
 inline bool allowHighStarEvasionDecay = false;
 inline bool singlePlayerHighStarEvasionDecay = false;
 inline bool singlePlayerAutoUnflipCar = false;
@@ -158,6 +164,9 @@ inline void ClearDistributedClientHooks() {
     onStoryCoopMissionPassedAutosave = nullptr;
     onImportantAreaHighlighted = nullptr;
     onResolveNpcPassengerSeat = nullptr;
+    onCutsceneHeadAdded = nullptr;
+    onCutsceneHeadAnimSet = nullptr;
+    areAllCoopPlayersOutsideGarage = nullptr;
     allowHighStarEvasionDecay = false;
 }
 
@@ -261,6 +270,22 @@ inline int32_t ResolveNpcPassengerSeat(CVehicle *veh, CPed *passenger, int32_t r
     if(!IsMultiplayerClient() || onResolveNpcPassengerSeat == nullptr || veh == nullptr || passenger == nullptr)
         return requestedSeat;
     return onResolveNpcPassengerSeat(veh, passenger, requestedSeat);
+}
+
+inline void NotifyCutsceneHeadAdded(void *parentObj, void *headObj, int32_t modelId) {
+    if(IsMultiplayerClient() && onCutsceneHeadAdded != nullptr && parentObj != nullptr && headObj != nullptr)
+        onCutsceneHeadAdded(parentObj, headObj, modelId);
+}
+
+inline void NotifyCutsceneHeadAnimSet(void *headObj, const char *animName) {
+    if(IsMultiplayerClient() && onCutsceneHeadAnimSet != nullptr && headObj != nullptr && animName != nullptr)
+        onCutsceneHeadAnimSet(headObj, animName);
+}
+
+inline bool AreAllCoopPlayersOutsideGarage(float x1, float y1, float z1, float x2, float y2, float z2, float margin) {
+    if(!IsMultiplayerClient() || areAllCoopPlayersOutsideGarage == nullptr)
+        return true;
+    return areAllCoopPlayersOutsideGarage(x1, y1, z1, x2, y2, z2, margin);
 }
 
 inline bool AllowHighStarEvasionDecay() {

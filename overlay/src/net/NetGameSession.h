@@ -162,6 +162,7 @@ bool RequestTransferScriptLead(uint8_t newLeadPlayerId);
 bool RequestSaveCoopCampaignNow(std::string *outNotice = nullptr);
 bool IsStoryCoopActive();
 bool IsLocalScriptLead();
+bool GetActiveCoopScriptedCamera(float outPos[3], float outFwd[3], float outUp[3], float &outFovDeg);
 lcvr::net::MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSoloArcade);
 bool CycleMultiplayerMenuAction(lcvr::net::MpMenuRowAction action, int auxIndex, int direction,
                                 bool inMainMenu, std::string &outNotice);

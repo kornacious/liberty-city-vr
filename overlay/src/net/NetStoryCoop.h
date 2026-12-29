@@ -57,7 +57,78 @@ struct CoopLeadAssignEvent {
 	}
 };
 
+struct CoopBuildingSwapEntry {
+	Vec3 pos{};
+	uint16_t oldModelId = 0;
+	uint16_t newModelId = 0;
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteF32(pos.x);
+		w.WriteF32(pos.y);
+		w.WriteF32(pos.z);
+		w.WriteU16(oldModelId);
+		w.WriteU16(newModelId);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		return r.ReadF32(pos.x) && r.ReadF32(pos.y) && r.ReadF32(pos.z) &&
+		       r.ReadU16(oldModelId) && r.ReadU16(newModelId);
+	}
+};
+
+struct CoopHiddenEntityEntry {
+	Vec3 pos{};
+	uint16_t modelId = 0;
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteF32(pos.x);
+		w.WriteF32(pos.y);
+		w.WriteF32(pos.z);
+		w.WriteU16(modelId);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		return r.ReadF32(pos.x) && r.ReadF32(pos.y) && r.ReadF32(pos.z) &&
+		       r.ReadU16(modelId);
+	}
+};
+
+struct CoopMissionObjectEntry {
+	uint16_t modelId = 0;
+	Vec3 pos{};
+	Quat rot{ 0.0f, 0.0f, 0.0f, 1.0f };
+	uint8_t flags = 1u; // bit 0: visible
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteU16(modelId);
+		w.WriteF32(pos.x);
+		w.WriteF32(pos.y);
+		w.WriteF32(pos.z);
+		w.WriteF32(rot.x);
+		w.WriteF32(rot.y);
+		w.WriteF32(rot.z);
+		w.WriteF32(rot.w);
+		w.WriteU8(flags);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		return r.ReadU16(modelId) &&
+		       r.ReadF32(pos.x) && r.ReadF32(pos.y) && r.ReadF32(pos.z) &&
+		       r.ReadF32(rot.x) && r.ReadF32(rot.y) && r.ReadF32(rot.z) && r.ReadF32(rot.w) &&
+		       r.ReadU8(flags);
+	}
+};
+
 struct CoopMissionStateSnapshot {
+	static constexpr size_t kMaxBuildingSwaps = 25u;
+	static constexpr size_t kMaxHiddenEntities = 20u;
+	static constexpr size_t kMaxMissionObjects = 32u;
 	CoopMissionPhase phase = CoopMissionPhase::FreeRoamBetweenMissions;
 	uint16_t missionSeq = 0;
 	std::string missionTitle;
@@ -75,6 +146,16 @@ struct CoopMissionStateSnapshot {
 	uint16_t hiddenPackagesCollected = 0;
 	// Active story special character model names loaded on Lead into MI_SPECIAL01..04 (e.g. "misty", "eight", "luigi")
 	std::array<std::string, 4> specialCharNames{};
+	// True when Lead's MI_PLAYER is currently "playerp" (orange prison jumpsuit during Give Me Liberty)
+	bool leadWearingPrisonOutfit = false;
+	// True while Lead's CGame::playingIntro is active (blocks non-lead bridge traffic spawns between BET & JB)
+	bool leadPlayingIntro = false;
+	// Active SWAP_NEAREST_BUILDING_MODEL & hidden-entity entries (e.g. Luigi's Club door, Callahan Bridge)
+	std::vector<CoopBuildingSwapEntry> buildingSwaps;
+	std::vector<CoopHiddenEntityEntry> hiddenEntities;
+	// Active MISSION_OBJECT props spawned by Lead's main.scm (bridge debris, roadblocks, mission props)
+	uint32_t missionObjectsHash = 0;
+	std::vector<CoopMissionObjectEntry> missionObjects;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -94,6 +175,23 @@ struct CoopMissionStateSnapshot {
 		w.WriteU16(hiddenPackagesCollected);
 		for(size_t i = 0; i < 4; ++i)
 			w.WriteString(specialCharNames[i], 15);
+		const uint8_t leadFlags =
+			(leadWearingPrisonOutfit ? 1u : 0u) |
+			(leadPlayingIntro ? 2u : 0u);
+		w.WriteU8(leadFlags);
+		const uint8_t bsc = static_cast<uint8_t>(std::min(buildingSwaps.size(), kMaxBuildingSwaps));
+		w.WriteU8(bsc);
+		for(uint8_t i = 0; i < bsc; ++i)
+			buildingSwaps[i].Encode(w);
+		const uint8_t hec = static_cast<uint8_t>(std::min(hiddenEntities.size(), kMaxHiddenEntities));
+		w.WriteU8(hec);
+		for(uint8_t i = 0; i < hec; ++i)
+			hiddenEntities[i].Encode(w);
+		w.WriteU32(missionObjectsHash);
+		const uint8_t moc = static_cast<uint8_t>(std::min(missionObjects.size(), kMaxMissionObjects));
+		w.WriteU8(moc);
+		for(uint8_t i = 0; i < moc; ++i)
+			missionObjects[i].Encode(w);
 	}
 
 	bool Decode(ByteReader &r)
@@ -115,6 +213,53 @@ struct CoopMissionStateSnapshot {
 					return false;
 			}else{
 				specialCharNames[i].clear();
+			}
+		}
+		leadWearingPrisonOutfit = false;
+		leadPlayingIntro = false;
+		buildingSwaps.clear();
+		hiddenEntities.clear();
+		missionObjectsHash = 0;
+		missionObjects.clear();
+		if(r.Remaining() >= 1){
+			uint8_t leadFlags = 0;
+			if(!r.ReadU8(leadFlags))
+				return false;
+			leadWearingPrisonOutfit = (leadFlags & 1u) != 0u;
+			leadPlayingIntro = (leadFlags & 2u) != 0u;
+		}
+		if(r.Remaining() >= 2){
+			uint8_t bsc = 0;
+			if(!r.ReadU8(bsc) || bsc > kMaxBuildingSwaps)
+				return false;
+			buildingSwaps.reserve(bsc);
+			for(uint8_t i = 0; i < bsc; ++i){
+				CoopBuildingSwapEntry bs{};
+				if(!bs.Decode(r))
+					return false;
+				buildingSwaps.push_back(bs);
+			}
+			uint8_t hec = 0;
+			if(!r.ReadU8(hec) || hec > kMaxHiddenEntities)
+				return false;
+			hiddenEntities.reserve(hec);
+			for(uint8_t i = 0; i < hec; ++i){
+				CoopHiddenEntityEntry he{};
+				if(!he.Decode(r))
+					return false;
+				hiddenEntities.push_back(he);
+			}
+			if(r.Remaining() >= 5){
+				uint8_t moc = 0;
+				if(!r.ReadU32(missionObjectsHash) || !r.ReadU8(moc) || moc > kMaxMissionObjects)
+					return false;
+				missionObjects.reserve(moc);
+				for(uint8_t i = 0; i < moc; ++i){
+					CoopMissionObjectEntry mo{};
+					if(!mo.Decode(r))
+						return false;
+					missionObjects.push_back(mo);
+				}
 			}
 		}
 		phase = static_cast<CoopMissionPhase>(ph);
@@ -283,8 +428,31 @@ struct CoopCutsceneActorEntry {
 	}
 };
 
+struct CoopCutsceneDoorState {
+	uint16_t modelId = 0;
+	Vec3 pos{};
+	float headingRad = 0.0f;
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteU16(modelId);
+		w.WriteF32(pos.x);
+		w.WriteF32(pos.y);
+		w.WriteF32(pos.z);
+		w.WriteF32(headingRad);
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		return r.ReadU16(modelId) &&
+		       r.ReadF32(pos.x) && r.ReadF32(pos.y) && r.ReadF32(pos.z) &&
+		       r.ReadF32(headingRad);
+	}
+};
+
 struct CoopCutsceneSyncEvent {
 	static constexpr size_t kMaxActors = 32u;
+	static constexpr size_t kMaxDoors = 8u;
 	CoopCutsceneAction action = CoopCutsceneAction::Start;
 	std::string cutsceneName;
 	uint32_t cutsceneTimeMs = 0;
@@ -295,9 +463,12 @@ struct CoopCutsceneSyncEvent {
 	uint8_t senderPlayerId = kInvalidPlayerId;
 	// Full cutscene replication payload (populated for Start):
 	Vec3 cutsceneOffset{};
+	int8_t currLevel = 1; // Lead's CGame::currLevel (Portland=1, Staunton=2, Shoreside=3)
+	Vec3 camStartPos{};   // Lead's initial cutscene camera world position for exact island streaming
 	std::array<std::string, 4> specialModelNames{}; // MI_SPECIAL01..04
 	std::array<std::string, 5> cutObjModelNames{};  // MI_CUTOBJ01..05
 	std::vector<CoopCutsceneActorEntry> actors;
+	std::vector<CoopCutsceneDoorState> doors;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -322,6 +493,14 @@ struct CoopCutsceneSyncEvent {
 		w.WriteU8(ac);
 		for(uint8_t i = 0; i < ac; ++i)
 			actors[i].Encode(w);
+		w.WriteI8(currLevel);
+		const uint8_t dc = static_cast<uint8_t>(std::min(doors.size(), kMaxDoors));
+		w.WriteU8(dc);
+		for(uint8_t i = 0; i < dc; ++i)
+			doors[i].Encode(w);
+		w.WriteF32(camStartPos.x);
+		w.WriteF32(camStartPos.y);
+		w.WriteF32(camStartPos.z);
 	}
 
 	bool Decode(ByteReader &r)
@@ -336,6 +515,9 @@ struct CoopCutsceneSyncEvent {
 			return false;
 		action = static_cast<CoopCutsceneAction>(act);
 		actors.clear();
+		doors.clear();
+		currLevel = 1;
+		camStartPos = {};
 		if(r.Remaining() >= 12){
 			if(!r.ReadF32(cutsceneOffset.x) || !r.ReadF32(cutsceneOffset.y) || !r.ReadF32(cutsceneOffset.z))
 				return false;
@@ -357,6 +539,59 @@ struct CoopCutsceneSyncEvent {
 					return false;
 				actors.push_back(std::move(ae));
 			}
+			if(r.Remaining() >= 2){
+				uint8_t dc = 0;
+				if(!r.ReadI8(currLevel) || !r.ReadU8(dc) || dc > kMaxDoors)
+					return false;
+				doors.reserve(dc);
+				for(uint8_t i = 0; i < dc; ++i){
+					CoopCutsceneDoorState ds{};
+					if(!ds.Decode(r))
+						return false;
+					doors.push_back(ds);
+				}
+				if(r.Remaining() >= 12){
+					if(!r.ReadF32(camStartPos.x) || !r.ReadF32(camStartPos.y) || !r.ReadF32(camStartPos.z))
+						return false;
+				}
+			}
+		}
+		return true;
+	}
+};
+
+struct CoopScriptedCameraState {
+	bool active = false;
+	Vec3 pos{};
+	Vec3 forward{ 0.0f, 1.0f, 0.0f };
+	Vec3 up{ 0.0f, 0.0f, 1.0f };
+	float fovDeg = 70.0f;
+
+	void Encode(ByteWriter &w) const
+	{
+		w.WriteU8(active ? 1u : 0u);
+		if(active){
+			w.WriteF32(pos.x); w.WriteF32(pos.y); w.WriteF32(pos.z);
+			w.WriteF32(forward.x); w.WriteF32(forward.y); w.WriteF32(forward.z);
+			w.WriteF32(up.x); w.WriteF32(up.y); w.WriteF32(up.z);
+			w.WriteF32(fovDeg);
+		}
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		uint8_t a = 0;
+		if(!r.ReadU8(a))
+			return false;
+		active = (a != 0u);
+		if(active){
+			if(!r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z) ||
+			   !r.ReadF32(forward.x) || !r.ReadF32(forward.y) || !r.ReadF32(forward.z) ||
+			   !r.ReadF32(up.x) || !r.ReadF32(up.y) || !r.ReadF32(up.z) ||
+			   !r.ReadF32(fovDeg))
+				return false;
+			if(!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))
+				return false;
 		}
 		return true;
 	}

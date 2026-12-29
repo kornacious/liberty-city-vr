@@ -359,7 +359,8 @@ enum class PacketType : uint8_t {
 	CoopSaveChunkMeta = 89,
 	CoopSaveChunkData = 90,
 	CoopSaveChunkAck = 91,
-	VehicleNpcPassengers = 92
+	VehicleNpcPassengers = 92,
+	CoopScriptedCameraSync = 93
 };
 
 enum class RejectReason : uint8_t {

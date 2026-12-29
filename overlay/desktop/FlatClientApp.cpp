@@ -1677,8 +1677,12 @@ int Run(const StartupOptions &opts)
 			st.activeCam.width = renderSettings.width;
 			st.activeCam.height = renderSettings.height;
 
+			float scPos[3]{}, scFwd[3]{}, scUp[3]{};
+			float scFov = 70.0f;
+			const bool coopScriptedCam = !st.spectatorMode && !CCutsceneMgr::IsRunning() &&
+				NetGameSession::GetActiveCoopScriptedCamera(scPos, scFwd, scUp, scFov);
 			const bool flatCutsceneCam = !st.spectatorMode &&
-				(CCutsceneMgr::IsRunning() || TheCamera.m_WideScreenOn ||
+				(coopScriptedCam || CCutsceneMgr::IsRunning() || TheCamera.m_WideScreenOn ||
 				 TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_FLYBY);
 
 			if(st.spectatorMode){
@@ -1694,6 +1698,23 @@ int Run(const StartupOptions &opts)
 				st.activeCam.forward = forward;
 				st.activeCam.up = up;
 				st.activeCam.fovDeg = 78.0f;
+			}else if(coopScriptedCam){
+				CVector fwd(scFwd[0], scFwd[1], scFwd[2]);
+				if(fwd.MagnitudeSqr() > 1e-6f) fwd.Normalise();
+				else fwd = CVector(0.0f, 1.0f, 0.0f);
+				CVector up(scUp[0], scUp[1], scUp[2]);
+				if(up.MagnitudeSqr() > 1e-6f) up.Normalise();
+				else up = CVector(0.0f, 0.0f, 1.0f);
+				CVector right = CrossProduct(fwd, up);
+				if(right.MagnitudeSqr() > 1e-6f) right.Normalise();
+				else right = CVector(1.0f, 0.0f, 0.0f);
+				up = CrossProduct(right, fwd);
+				up.Normalise();
+				st.activeCam.pos = CVector(scPos[0], scPos[1], scPos[2]);
+				st.activeCam.forward = fwd;
+				st.activeCam.up = up;
+				st.activeCam.right = right;
+				st.activeCam.fovDeg = std::clamp(scFov, 20.0f, 120.0f);
 			}else if(flatCutsceneCam){
 				st.activeCam.pos = TheCamera.GetPosition();
 				st.activeCam.forward = TheCamera.GetForward();
@@ -1798,8 +1819,9 @@ int Run(const StartupOptions &opts)
 			RenderEffects();
 
 			// Render authentic stock GTA III 2D HUD & Radar (health, armour, money, clock, wanted stars,
-			// equipped weapon/ammo, and bottom-left minimap with blips) directly onto the flatscreen frame!
-			if(st.showGameHud && !st.spectatorMode){
+			// equipped weapon/ammo, and bottom-left minimap with blips) directly onto the flatscreen frame,
+			// suppressing it during cutscenes and scripted widescreen cameras!
+			if(st.showGameHud && !st.spectatorMode && !flatCutsceneCam){
 				RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
 				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
 				RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);

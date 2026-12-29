@@ -68,7 +68,21 @@ diff --git a/src/animation/CutsceneMgr.cpp b/src/animation/CutsceneMgr.cpp
 index 7a81bc2..4d2c9e1 100644
 --- a/src/animation/CutsceneMgr.cpp
 +++ b/src/animation/CutsceneMgr.cpp
-@@ -264,6 +264,8 @@ CCutsceneMgr::SetupCutsceneToStart(void)
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "General.h"
+ #include "CutsceneMgr.h"
+@@ -240,6 +241,7 @@ CCutsceneMgr::SetHeadAnim(const char *animName, CObject *pObject)
+ 	CCutsceneHead *pCutsceneHead = (CCutsceneHead*)pObject;
+ 	char szAnim[CUTSCENENAMESIZE * 2];
+ 
++	WorldSession::NotifyCutsceneHeadAnimSet(pObject, animName);
+ 	sprintf(szAnim, "%s_%s", ms_cutsceneName, animName);
+ 	pCutsceneHead->PlayAnimation(szAnim);
+ }
+@@ -264,6 +266,8 @@ CCutsceneMgr::SetupCutsceneToStart(void)
  	ms_cutsceneOffset.z++;
  
  	for (int i = ms_numCutsceneObjs - 1; i >= 0; i--) {
@@ -77,7 +91,7 @@ index 7a81bc2..4d2c9e1 100644
  		assert(RwObjectGetType(ms_pCutsceneObjects[i]->m_rwObject) == rpCLUMP);
  		if (CAnimBlendAssociation *pAnimBlendAssoc = RpAnimBlendClumpGetFirstAssociation((RpClump*)ms_pCutsceneObjects[i]->m_rwObject)) {
  			assert(pAnimBlendAssoc->hierarchy->sequences[0].HasTranslation());
-@@ -287,10 +289,14 @@ CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
+@@ -287,10 +291,14 @@ CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
  	CAnimBlendAssociation *pNewAnim;
  	CAnimBlendClumpData *pAnimBlendClumpData;
  
@@ -92,7 +106,15 @@ index 7a81bc2..4d2c9e1 100644
  	pNewAnim->SetCurrentTime(0.0f);
  	pNewAnim->flags |= ASSOC_HAS_TRANSLATION;
  	pNewAnim->flags &= ~ASSOC_RUNNING;
-@@ -342,6 +348,8 @@ CCutsceneMgr::CreateCutsceneObject(int modelId)
+@@ -305,6 +313,7 @@ CCutsceneMgr::AddCutsceneHead(CObject *pObject, int modelId)
+ 	CCutsceneHead *pHead = new CCutsceneHead(pObject);
+ 	pHead->SetModelIndex(modelId);
+ 	CWorld::Add(pHead);
++	WorldSession::NotifyCutsceneHeadAdded(pObject, pHead, modelId);
+ 	ms_pCutsceneObjects[ms_numCutsceneObjs++] = pHead;
+ 	return pHead;
+ }
+@@ -342,6 +351,8 @@ CCutsceneMgr::CreateCutsceneObject(int modelId)
  void
  CCutsceneMgr::DeleteCutsceneData(void)
  {
@@ -163,6 +185,35 @@ index 0e0c21a..65e734c 100644
  				m_bResprayHappened = true;
  			}
  			CWorld::CallOffChaseForArea(
+@@ -595,15 +598,17 @@ void CGarage::Update()
+ 	case GARAGE_MISSION:
+ 		switch (m_eGarageState) {
+ 		case GS_OPENED:
+-			if (((CVector2D)FindPlayerCoors() - CVector2D(GetGarageCenterX(), GetGarageCenterY())).MagnitudeSqr() > SQR(DISTANCE_TO_CLOSE_MISSION_GARAGE)) {
++			if (((CVector2D)FindPlayerCoors() - CVector2D(GetGarageCenterX(), GetGarageCenterY())).MagnitudeSqr() > SQR(DISTANCE_TO_CLOSE_MISSION_GARAGE) &&
++			    WorldSession::AreAllCoopPlayersOutsideGarage(m_fX1, m_fY1, m_fZ1, m_fX2, m_fY2, m_fZ2, 2.0f)) {
+ 				if (QuestGameTime::Due(32, 0) && !IsAnyOtherCarTouchingGarage(nil)) {
+ 					m_eGarageState = GS_CLOSING;
+ 					m_bClosingWithoutTargetCar = true;
+ 				}
+ 			}
+ 			else if (!FindPlayerVehicle() && m_pTarget && IsEntityEntirelyInside3D(m_pTarget, 0.0f) &&
+ 				!IsAnyOtherCarTouchingGarage(m_pTarget) && IsEntityEntirelyOutside(FindPlayerPed(), 2.0f) &&
+-				!IsAnyOtherCarTouchingGarage(m_pTarget)) {
++				!IsAnyOtherCarTouchingGarage(m_pTarget) &&
++				WorldSession::AreAllCoopPlayersOutsideGarage(m_fX1, m_fY1, m_fZ1, m_fX2, m_fY2, m_fZ2, 2.0f)) {
+ 				CPad::GetPad(0)->SetDisablePlayerControls(PLAYERCONTROL_GARAGE);
+ 				FindPlayerPed()->m_pWanted->m_bIgnoredByCops = true;
+ 				m_eGarageState = GS_CLOSING;
+@@ -1307,6 +1312,8 @@ bool CGarage::IsAnyCarBlockingDoor()
+ 
+ bool CGarage::IsPlayerOutsideGarage()
+ {
++	if (!WorldSession::AreAllCoopPlayersOutsideGarage(m_fX1, m_fY1, m_fZ1, m_fX2, m_fY2, m_fZ2, 0.0f))
++		return false;
+ 	if (FindPlayerVehicle())
+ 		return IsEntityEntirelyOutside(FindPlayerVehicle(), 0.0f);
+ 	return IsEntityEntirelyOutside(FindPlayerPed(), 0.0f);
 diff --git a/src/control/Pickups.cpp b/src/control/Pickups.cpp
 index dcd037b..67ae7d1 100644
 --- a/src/control/Pickups.cpp
