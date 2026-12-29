@@ -24,9 +24,10 @@ enum class NetEntityKind : uint8_t {
 };
 
 enum class OwnershipTier : uint8_t {
-	CruiseOwned = 0,    // 5-10 Hz ambient rail/walk updates
-	PromotedActive = 1, // 20-30 Hz interacted/combat/carjack/police chase updates
-	Despawned = 2
+	CruiseOwned = 0,         // 5-10 Hz ambient rail/walk updates
+	PromotedActive = 1,      // 20-30 Hz interacted/combat/carjack/police chase updates
+	Despawned = 2,
+	MissionAuthoritative = 3 // Story Co-op main.scm entity: never distance-reaped, Lead-owned
 };
 
 struct ClusterSpawnQuota {
@@ -257,6 +258,15 @@ struct ManagedNetEntity {
 	uint32_t radioSyncedServerMs = 0u;
 	uint32_t radioCustomTrackHash = 0u;
 	uint8_t bombType = 0u;        // CARBOMB_NONE..CARBOMB_ONIGNITIONACTIVE
+	bool isMissionEntity = false; // Story Co-op MISSION_CHAR / MISSION_VEHICLE (never distance-reaped)
+	std::array<uint16_t, 3> npcPassengerModels{ 0u, 0u, 0u }; // NPC passengers in seats 1..3 (e.g. 8-Ball, Misty)
+	uint8_t npcPassengerDeadMask = 0u;
+	uint8_t npcPassengerMissionMask = 0u;
+
+	bool IsSeatBlockedByNpc(uint8_t seat) const
+	{
+		return seat >= 1u && seat <= 3u && npcPassengerModels[seat - 1u] != 0u;
+	}
 };
 
 struct SeatClaimOutcome {
@@ -291,6 +301,7 @@ public:
 		e.ownerPlayerId = ownerPlayerId;
 		e.leaseEpoch = 1;
 		e.tier = initialTier;
+		e.isMissionEntity = (initialTier == OwnershipTier::MissionAuthoritative);
 		e.position = pos;
 		e.health = (kind == NetEntityKind::Vehicle) ? 1000u : 100u;
 		e.destroyed = false;
@@ -493,6 +504,20 @@ public:
 		}
 
 		uint8_t targetSeat = requestedSeat;
+		// Never seat a player on top of an occupying story/ambient NPC passenger; route to the
+		// next open seat or deny boarding cleanly if all passenger seats are already occupied.
+		if(targetSeat >= 1u && v.IsSeatBlockedByNpc(targetSeat)){
+			bool foundAlt = false;
+			for(uint8_t s = 1; s < seatLimit; ++s){
+				if(v.seatOccupants[s] == kInvalidPlayerId && !v.IsSeatBlockedByNpc(s)){
+					targetSeat = s;
+					foundAlt = true;
+					break;
+				}
+			}
+			if(!foundAlt)
+				return out;
+		}
 		const uint8_t existing = v.seatOccupants[targetSeat];
 		if(existing != kInvalidPlayerId && existing != claimantPlayerId){
 			const bool sameTeam = (claimantTeamId == occupantTeamId) && !friendlyFireAllowed;
@@ -501,7 +526,7 @@ public:
 				// within this vehicle's real seat capacity (e.g. max 2 seats on a 2-door Banshee).
 				bool foundAlt = false;
 				for(uint8_t s = 1; s < seatLimit; ++s){
-					if(v.seatOccupants[s] == kInvalidPlayerId){
+					if(v.seatOccupants[s] == kInvalidPlayerId && !v.IsSeatBlockedByNpc(s)){
 						targetSeat = s;
 						foundAlt = true;
 						break;
@@ -518,7 +543,8 @@ public:
 		v.seatOccupants[targetSeat] = claimantPlayerId;
 		v.lastSeatClaimTick = serverTick;
 		v.lastSeatClaimant = claimantPlayerId;
-		v.tier = OwnershipTier::PromotedActive;
+		if(!v.isMissionEntity)
+			v.tier = OwnershipTier::PromotedActive;
 		if(targetSeat == 0 && v.ownerPlayerId != claimantPlayerId){
 			v.ownerPlayerId = claimantPlayerId;
 			++v.leaseEpoch;
@@ -543,8 +569,8 @@ public:
 
 		for(auto &kv : entities_){
 			ManagedNetEntity &e = kv.second;
-			if(e.ownerPlayerId == kServerWorldOwnerId)
-				continue; // Managed directly by server world authority unless claimed by a player
+			if(e.ownerPlayerId == kServerWorldOwnerId || e.isMissionEntity)
+				continue; // Managed by server world or Story Co-op Script Lead (never distance-reaped)
 			float ownerDist = 1e9f;
 			float nearestDist = 1e9f;
 			uint8_t nearestPlayer = kInvalidPlayerId;

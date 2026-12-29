@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <random>
 
@@ -98,9 +99,11 @@ void FillSecureRandom(uint8_t *out, size_t len, uint64_t deterministicSeed)
 NetCoordinator::NetCoordinator(CoordinatorConfig cfg, std::unique_ptr<INetTransport> transport)
 	: cfg_(std::move(cfg)), transport_(std::move(transport))
 {
-	const uint8_t tierCap = MaxPlayersForTier(cfg_.manifest.hostTier);
+	const uint8_t tierCap = MaxPlayersForMode(cfg_.manifest.mode, cfg_.manifest.hostTier);
 	if(cfg_.manifest.maxPlayers == 0 || cfg_.manifest.maxPlayers > tierCap)
 		cfg_.manifest.maxPlayers = tierCap;
+	if(cfg_.manifest.mode == GameModeId::StoryCoop)
+		cfg_.manifest.arena = ArenaMapId::LibertyCity;
 
 	uint8_t roomSeedBytes[8]{};
 	FillSecureRandom(roomSeedBytes, sizeof(roomSeedBytes),
@@ -135,6 +138,9 @@ bool NetCoordinator::Start()
 		static_cast<uint32_t>(cfg_.deterministicCryptoSeed ^ 0xA511E9B3u),
 		cfg_.manifest.objectiveTargetValue);
 	coopActivity_.Reset();
+	storyCoop_.Reset(cfg_.manifest.coopCampaignId, cfg_.manifest.coopSharedLives);
+	activeReviveInputs_.clear();
+	lastStoryCoopStepMs_ = 0u;
 	matchState_ = MatchLifecycleState{};
 	matchState_.killLimit = cfg_.matchKillLimit;
 	matchState_.timeLimitSec = cfg_.matchTimeLimitSec;
@@ -200,6 +206,9 @@ void NetCoordinator::Stop()
 		static_cast<uint32_t>(tickCounter_ ^ 0x51F15E5u),
 		cfg_.manifest.objectiveTargetValue);
 	coopActivity_.Reset();
+	storyCoop_.Reset(cfg_.manifest.coopCampaignId, cfg_.manifest.coopSharedLives);
+	activeReviveInputs_.clear();
+	lastStoryCoopStepMs_ = 0u;
 	matchState_ = MatchLifecycleState{};
 	matchPhaseStartedMs_ = 0;
 	matchLastBroadcastSec_ = 0xFFFFFFFFu;
@@ -268,6 +277,8 @@ LanDiscoveryBeacon NetCoordinator::BuildDiscoveryBeacon() const
 	b.arena = cfg_.manifest.arena;
 	b.roomCode = roomCode_;
 	b.serverName = cfg_.serverName;
+	b.engine = cfg_.manifest.engine;
+	b.weapons = cfg_.manifest.weapons;
 	return b;
 }
 
@@ -549,6 +560,27 @@ void NetCoordinator::Step(uint32_t nowMs)
 		}
 	}
 
+	// Phase V3-11: Step Story Co-op Downed / Bleedout / VR Revive / Team-Wipe state machine.
+	if(cfg_.manifest.mode == GameModeId::StoryCoop){
+		const uint32_t dtMs = (lastStoryCoopStepMs_ > 0u && nowMs > lastStoryCoopStepMs_)
+			? std::min<uint32_t>(nowMs - lastStoryCoopStepMs_, 250u)
+			: 0u;
+		lastStoryCoopStepMs_ = nowMs;
+		if(dtMs > 0u && storyCoop_.Downed().IsMissionActive()){
+			std::vector<CoopReviveActionInput> revInputs;
+			revInputs.reserve(activeReviveInputs_.size());
+			for(const auto &kv : activeReviveInputs_)
+				revInputs.push_back(kv.second);
+			activeReviveInputs_.clear();
+			const auto dEv = storyCoop_.Downed().Step(dtMs, revInputs);
+			if(dEv.stateChanged){
+				storyCoop_.MutableMissionState().sharedLivesRemaining = storyCoop_.Downed().SharedLivesRemaining();
+				BroadcastCoopDownedStates();
+				BroadcastCoopMissionState();
+			}
+		}
+	}
+
 	// Phase V3-9: Idle timeout watchdog (runs every ~1 s when idleTimeoutSec > 0).
 	if(cfg_.idleTimeoutSec > 0u && (tickCounter_ % 30u) == 0u){
 		const uint32_t timeoutMs = cfg_.idleTimeoutSec * 1000u;
@@ -646,6 +678,16 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 				for(uint16_t vid : vehiclesWithLeaver){
 					uint8_t releasedSeat = 7;
 					if(ownership_.ReleaseVehicleSeat(vid, leavingId, &releasedSeat)){
+						if(releasedSeat == 0u && cfg_.manifest.mode == GameModeId::StoryCoop){
+							if(const ManagedNetEntity *mv = ownership_.Find(vid);
+							   mv != nullptr && mv->isMissionEntity &&
+							   storyCoop_.ScriptLeadPlayerId() != kInvalidPlayerId &&
+							   storyCoop_.ScriptLeadPlayerId() != leavingId){
+								uint16_t newEp = 0;
+								if(ownership_.TransferOwner(vid, storyCoop_.ScriptLeadPlayerId(), &newEp))
+									BroadcastEntityAdopt(vid, storyCoop_.ScriptLeadPlayerId(), newEp, false);
+							}
+						}
 						const ManagedNetEntity *vent = ownership_.Find(vid);
 						ByteWriter res(16);
 						res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
@@ -665,6 +707,27 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 				}
 				for(uint16_t eid : ownedByLeaver){
 					HandleAmbientReleaseOrAdopt(eid, leavingId, /*ownerDisconnected=*/true, nowMs);
+				}
+				if(cfg_.manifest.mode == GameModeId::StoryCoop){
+					activeReviveInputs_.erase(leavingId);
+					std::vector<uint8_t> remainingIds;
+					for(const auto &pkv : peers_){
+						if(pkv.second && pkv.second->authState == PeerAuthState::Authenticated)
+							remainingIds.push_back(pkv.second->playerId);
+					}
+					CoopLeadAssignEvent failAssign{};
+					if(storyCoop_.OnPlayerLeft(leavingId, remainingIds, failAssign)){
+						BroadcastCoopLeadAssign(failAssign);
+						for(const auto &ekv : ownership_.Entities()){
+							if(ekv.second.isMissionEntity && ekv.second.ownerPlayerId == leavingId){
+								uint16_t newEp = 0;
+								if(ownership_.TransferOwner(ekv.first, failAssign.leadPlayerId, &newEp))
+									BroadcastEntityAdopt(ekv.first, failAssign.leadPlayerId, newEp, false);
+							}
+						}
+					}
+					if(storyCoop_.Downed().IsMissionActive())
+						BroadcastCoopDownedStates();
 				}
 				if(cfg_.manifest.mode == GameModeId::WaveSurvival && ConnectedPlayerCount() == 0u){
 					DespawnAllActiveWaveEnemies();
@@ -694,13 +757,23 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 			peer.pktWindowStartMs = nowMs;
 		}
 		peer.pktsThisSec = static_cast<uint16_t>(std::min<uint32_t>(65535u, peer.pktsThisSec + 1u));
-		if(cfg_.maxPacketsPerSec > 0u && peer.pktsThisSec > cfg_.maxPacketsPerSec){
+		const bool isListenHostLocalPeer =
+			(cfg_.manifest.hostTier != HostTier::DedicatedServer &&
+			 peer.authState == PeerAuthState::Authenticated &&
+			 peer.playerId == 0u);
+		if(!isListenHostLocalPeer && cfg_.maxPacketsPerSec > 0u && peer.pktsThisSec > cfg_.maxPacketsPerSec){
 			if(peer.pktsThisSec == cfg_.maxPacketsPerSec + 1u){
+				std::fprintf(stderr, "[NetCoord] RATE_LIMIT throttled peer '%s' (%u pkt/s)\n",
+					peer.name.empty() ? std::to_string(ev.peer).c_str() : peer.name.c_str(),
+					unsigned(peer.pktsThisSec));
 				opsLog_.Record(nowMs, "RATE_LIMIT",
 					"Throttled peer " + (peer.name.empty() ? std::to_string(ev.peer) : peer.name) +
 					" (" + std::to_string(peer.pktsThisSec) + " pkt/s)");
 			}
 			if(peer.pktsThisSec > static_cast<uint16_t>(cfg_.maxPacketsPerSec * 2u)){
+				std::fprintf(stderr, "[NetCoord] RATE_LIMIT kicking peer '%s' (%u pkt/s)\n",
+					peer.name.empty() ? std::to_string(ev.peer).c_str() : peer.name.c_str(),
+					unsigned(peer.pktsThisSec));
 				if(peer.authState == PeerAuthState::Authenticated){
 					ByteWriter bye(4);
 					bye.WriteU8(static_cast<uint8_t>(PacketType::Disconnect));
@@ -896,6 +969,77 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			cw.WriteU8(static_cast<uint8_t>(PacketType::CoopActivityUpdate));
 			coopActivity_.State().Encode(cw);
 			SendEncrypted(peer, Channel::Control, cw.Buffer());
+		}
+		if(cfg_.manifest.mode == GameModeId::StoryCoop){
+			const bool isListenZero = (cfg_.manifest.hostTier != HostTier::DedicatedServer);
+			CoopLeadAssignEvent assignEv{};
+			if(storyCoop_.OnPlayerJoined(peer.playerId, isListenZero, assignEv)){
+				BroadcastCoopLeadAssign(assignEv);
+			}else if(storyCoop_.ScriptLeadPlayerId() != kInvalidPlayerId){
+				CoopLeadAssignEvent curLead{};
+				curLead.leadPlayerId = storyCoop_.ScriptLeadPlayerId();
+				curLead.campaignId = storyCoop_.CampaignId();
+				curLead.reason = CoopLeadReason::InitialHost;
+				ByteWriter lw(16);
+				lw.WriteU8(static_cast<uint8_t>(PacketType::CoopLeadAssign));
+				curLead.Encode(lw);
+				SendEncrypted(peer, Channel::Control, lw.Buffer());
+			}
+			{
+				ByteWriter mw(256);
+				mw.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionStateSync));
+				storyCoop_.MissionState().Encode(mw);
+				SendEncrypted(peer, Channel::Control, mw.Buffer());
+			}
+			if(!storyCoop_.BlipBatch().blips.empty() || !storyCoop_.BlipBatch().markers.empty()){
+				ByteWriter bw(512);
+				bw.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionBlipSync));
+				storyCoop_.BlipBatch().Encode(bw);
+				SendEncrypted(peer, Channel::Control, bw.Buffer());
+			}
+			if(hasActiveCutsceneStart_ && storyCoop_.CutsceneActive()){
+				ByteWriter cw(1024);
+				cw.WriteU8(static_cast<uint8_t>(PacketType::CoopCutsceneSync));
+				activeCutsceneStart_.Encode(cw);
+				SendEncrypted(peer, Channel::Control, cw.Buffer());
+			}
+			{
+				ByteWriter gw(192);
+				gw.WriteU8(static_cast<uint8_t>(PacketType::CoopHideoutGarageSync));
+				storyCoop_.GarageSnapshot().Encode(gw);
+				SendEncrypted(peer, Channel::Control, gw.Buffer());
+			}
+			// Immediately push the Script Lead's (or any active teammate's) latest rig pose so
+			// newly joined Story Co-op players spawn right beside the host on frame 0!
+			{
+				const uint8_t leadPid = storyCoop_.ScriptLeadPlayerId();
+				const PeerSession *anchorPeer = nullptr;
+				if(leadPid != kInvalidPlayerId && leadPid != peer.playerId){
+					if(auto phIt = playerToPeer_.find(leadPid); phIt != playerToPeer_.end()){
+						if(auto pIt = peers_.find(phIt->second);
+						   pIt != peers_.end() && pIt->second && pIt->second->hasSnapshot){
+							anchorPeer = pIt->second.get();
+						}
+					}
+				}
+				if(anchorPeer == nullptr){
+					for(const auto &pkv : peers_){
+						if(pkv.second && pkv.second->authState == PeerAuthState::Authenticated &&
+						   pkv.second->playerId != peer.playerId && pkv.second->hasSnapshot){
+							anchorPeer = pkv.second.get();
+							break;
+						}
+					}
+				}
+				if(anchorPeer != nullptr){
+					ByteWriter rw(160);
+					rw.WriteU8(static_cast<uint8_t>(PacketType::VrRigSnapshot));
+					rw.WriteU32(nowMs);
+					anchorPeer->latestSnap.Encode(rw);
+					SendEncrypted(peer, Channel::Control, rw.Buffer());
+				}
+			}
+			BroadcastCoopDownedStates();
 		}
 		// Sync existing peers' chosen cosmetic avatars to the newly joined player.
 		for(auto &ekv : peers_){
@@ -1186,8 +1330,11 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		   !r.ReadU8(colour1) || !r.ReadU8(colour2) || !r.ReadI8(extra0) || !r.ReadI8(extra1))
 			return;
 		if(kindRaw > static_cast<uint8_t>(NetEntityKind::ThrownWeapon) ||
-		   tierRaw > static_cast<uint8_t>(OwnershipTier::PromotedActive))
+		   tierRaw > static_cast<uint8_t>(OwnershipTier::MissionAuthoritative))
 			return;
+		if(tierRaw == static_cast<uint8_t>(OwnershipTier::MissionAuthoritative) &&
+		   (cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId()))
+			tierRaw = static_cast<uint8_t>(OwnershipTier::PromotedActive);
 
 		const NetEntityKind kind = static_cast<NetEntityKind>(kindRaw);
 		const OwnershipTier tier = static_cast<OwnershipTier>(tierRaw);
@@ -1437,7 +1584,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 
 		const bool wasAmbientCar = [&]() {
 			const ManagedNetEntity *cur = ownership_.Find(vehicleId);
-			return cur != nullptr && cur->kind == NetEntityKind::Vehicle && !cur->isSessionVehicle;
+			return cur != nullptr && cur->kind == NetEntityKind::Vehicle &&
+			       !cur->isSessionVehicle && !cur->isMissionEntity;
 		}();
 
 		const bool allowCarjackFriendlyFire = !IsTeamGameMode(cfg_.manifest.mode);
@@ -1505,6 +1653,16 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			return;
 		uint8_t releasedSeat = 7;
 		if(ownership_.ReleaseVehicleSeat(vehicleId, peer.playerId, &releasedSeat)){
+			if(releasedSeat == 0u && cfg_.manifest.mode == GameModeId::StoryCoop){
+				if(const ManagedNetEntity *mv = ownership_.Find(vehicleId);
+				   mv != nullptr && mv->isMissionEntity &&
+				   storyCoop_.ScriptLeadPlayerId() != kInvalidPlayerId &&
+				   mv->ownerPlayerId != storyCoop_.ScriptLeadPlayerId()){
+					uint16_t newEp = 0;
+					if(ownership_.TransferOwner(vehicleId, storyCoop_.ScriptLeadPlayerId(), &newEp))
+						BroadcastEntityAdopt(vehicleId, storyCoop_.ScriptLeadPlayerId(), newEp, false);
+				}
+			}
 			const ManagedNetEntity *ent = ownership_.Find(vehicleId);
 			ByteWriter res(16);
 			res.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
@@ -1516,8 +1674,9 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			res.WriteU16(ent ? ent->leaseEpoch : 0u);
 			BroadcastEncrypted(Channel::Control, res.Buffer());
 
-			// Grant short-lived custodian ownership to the exiting driver until the car comes to rest.
-			if(releasedSeat == 0 && ent != nullptr && !ent->destroyed){
+			// Grant short-lived custodian ownership to the exiting driver until the car comes to rest
+			// (for Story Co-op mission vehicles, custody already returned directly to the Script Lead).
+			if(releasedSeat == 0 && ent != nullptr && !ent->destroyed && !ent->isMissionEntity){
 				ownership_.SetVehicleCustodian(vehicleId, peer.playerId);
 				const ManagedNetEntity *updated = ownership_.Find(vehicleId);
 				BroadcastVehicleCustody(vehicleId, peer.playerId, updated ? updated->leaseEpoch : 1u);
@@ -1549,6 +1708,11 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(ent->destroyed)
 			return;
 		ent->health = (damageAmount >= ent->health) ? 0u : static_cast<uint16_t>(ent->health - damageAmount);
+		const NetEntityKind entKind = ent->kind;
+		const uint16_t entModelId = ent->modelId;
+		const Vec3 entPos = ent->position;
+		const uint16_t entHealth = ent->health;
+		const bool entDestroyed = (ent->health == 0u) || ent->destroyed;
 		if(ent->health == 0u){
 			ent->destroyed = true;
 			if(waveEnemyIds_.find(entityId) != waveEnemyIds_.end()){
@@ -1566,10 +1730,10 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				uint32_t actCash = 0u;
 				bool actChanged = false;
 				if(coopActivity_.State().kind == CoopActivityKind::Rampage &&
-				   (ent->kind == NetEntityKind::AmbientPed || ent->kind == NetEntityKind::Vehicle)){
-					actChanged = coopActivity_.RecordProgressEvent(CoopActivityKind::Rampage, ent->position, nowMs, actCash);
+				   (entKind == NetEntityKind::AmbientPed || entKind == NetEntityKind::Vehicle)){
+					actChanged = coopActivity_.RecordProgressEvent(CoopActivityKind::Rampage, entPos, nowMs, actCash);
 				}else if(coopActivity_.State().kind == CoopActivityKind::Vigilante){
-					actChanged = coopActivity_.RecordProgressEvent(CoopActivityKind::Vigilante, ent->position, nowMs, actCash);
+					actChanged = coopActivity_.RecordProgressEvent(CoopActivityKind::Vigilante, entPos, nowMs, actCash);
 				}
 				if(actChanged){
 					if(actCash > 0u){
@@ -1584,24 +1748,24 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			}
 		}
 		if(cfg_.manifest.wanted != WantedPolicy::Disabled && peer.playerId != kInvalidPlayerId){
-			if(ent->kind == NetEntityKind::AmbientPed){
-				if(IsPolicePedModelId(ent->modelId))
-					ServerRecordCrime(peer.playerId, ent->destroyed ? CrimeKind::PoliceKilled : CrimeKind::PoliceAssaulted, nowMs);
-				else if(ent->destroyed)
+			if(entKind == NetEntityKind::AmbientPed){
+				if(IsPolicePedModelId(entModelId))
+					ServerRecordCrime(peer.playerId, entDestroyed ? CrimeKind::PoliceKilled : CrimeKind::PoliceAssaulted, nowMs);
+				else if(entDestroyed)
 					ServerRecordCrime(peer.playerId, CrimeKind::CivilianKilled, nowMs);
-			}else if(ent->kind == NetEntityKind::Vehicle){
-				if(ent->destroyed)
+			}else if(entKind == NetEntityKind::Vehicle){
+				if(entDestroyed)
 					ServerRecordCrime(peer.playerId, CrimeKind::VehicleDestroyed, nowMs);
-				else if(IsPoliceVehicleModelId(ent->modelId))
+				else if(IsPoliceVehicleModelId(entModelId))
 					ServerRecordCrime(peer.playerId, CrimeKind::PoliceAssaulted, nowMs);
 			}
 		}
 		WorldEntityDamageEvent ev{};
 		ev.entityId = entityId;
-		ev.remainingHealth = ent->health;
+		ev.remainingHealth = entHealth;
 		ev.attackerPlayerId = peer.playerId;
 		ev.weaponType = weaponType;
-		ev.destroyed = ent->destroyed;
+		ev.destroyed = entDestroyed;
 		if(serverEntityDamageQueue_.size() < 256u)
 			serverEntityDamageQueue_.push_back(ev);
 
@@ -1897,8 +2061,17 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			return;
 		if(kindRaw > static_cast<uint8_t>(NetEntityKind::ThrownWeapon))
 			return;
+		uint8_t missionFlag = 0u;
+		if(r.Remaining() >= 1u)
+			r.ReadU8(missionFlag);
+		const bool allowMission = (missionFlag != 0u &&
+		                           cfg_.manifest.mode == GameModeId::StoryCoop &&
+		                           peer.playerId == storyCoop_.ScriptLeadPlayerId());
+		const OwnershipTier initTier = allowMission
+			? OwnershipTier::MissionAuthoritative
+			: OwnershipTier::CruiseOwned;
 		const uint16_t assignedId = ownership_.SpawnEntity(
-			static_cast<NetEntityKind>(kindRaw), modelId, peer.playerId, pos, OwnershipTier::CruiseOwned);
+			static_cast<NetEntityKind>(kindRaw), modelId, peer.playerId, pos, initTier);
 		ownership_.SetEntityVisualAppearance(assignedId, c1, c2, e0, e1);
 		if(ManagedNetEntity *ent = ownership_.FindMutable(assignedId)){
 			ent->pedType = pedType;
@@ -2308,6 +2481,285 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		StepMatchLifecycle(nowMs);
 		break;
 	}
+	case PacketType::CoopLeadAssign: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop)
+			return;
+		CoopLeadAssignEvent req{};
+		if(!req.Decode(r)) return;
+		const bool authorized = (peer.playerId == storyCoop_.ScriptLeadPlayerId()) ||
+		                        (cfg_.manifest.hostTier != HostTier::DedicatedServer && peer.playerId == 0u);
+		if(!authorized)
+			return;
+		TransferScriptLead(req.leadPlayerId);
+		break;
+	}
+	case PacketType::CoopMissionStateSync: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopMissionStateSnapshot snap{};
+		if(!snap.Decode(r)) return;
+		std::vector<uint8_t> connectedIds;
+		for(const auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+				connectedIds.push_back(kv.second->playerId);
+		}
+		storyCoop_.ApplyMissionStateFromLead(snap, connectedIds, cfg_.manifest.coopSharedLives);
+		BroadcastCoopMissionState();
+		BroadcastCoopDownedStates();
+		break;
+	}
+	case PacketType::CoopMissionBlipSync: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopMissionBlipBatch batch{};
+		if(!batch.Decode(r)) return;
+		storyCoop_.SetBlipBatch(batch);
+		ByteWriter out(512);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionBlipSync));
+		batch.Encode(out);
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopCutsceneSync: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop)
+			return;
+		CoopCutsceneSyncEvent ev{};
+		if(!ev.Decode(r)) return;
+		ev.senderPlayerId = peer.playerId;
+		const bool isLead = (peer.playerId == storyCoop_.ScriptLeadPlayerId());
+		if(ev.action == CoopCutsceneAction::SkipVote){
+			const uint8_t totalP = static_cast<uint8_t>(std::max<size_t>(1u, ConnectedPlayerCount()));
+			const bool reached = storyCoop_.RecordCutsceneSkipVote(peer.playerId, totalP, isLead);
+			ev.skipVoteMask = storyCoop_.CutsceneSkipVoteMask();
+			ev.requiredVotes = std::max<uint8_t>(1u, static_cast<uint8_t>((totalP / 2u) + 1u));
+			if(reached){
+				storyCoop_.ResetCutsceneState(false);
+				hasActiveCutsceneStart_ = false;
+			}
+			ByteWriter out(256);
+			out.WriteU8(static_cast<uint8_t>(PacketType::CoopCutsceneSync));
+			ev.Encode(out);
+			BroadcastEncrypted(Channel::Control, out.Buffer());
+			break;
+		}
+		if(!isLead)
+			return;
+		if(ev.action == CoopCutsceneAction::Start){
+			storyCoop_.ResetCutsceneState(true);
+			activeCutsceneStart_ = ev;
+			hasActiveCutsceneStart_ = true;
+		}else if(ev.action == CoopCutsceneAction::EndAndRegroup){
+			storyCoop_.ResetCutsceneState(false);
+			hasActiveCutsceneStart_ = false;
+		}
+		ByteWriter out(1024);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopCutsceneSync));
+		ev.Encode(out);
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, Channel::Control, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::VehicleNpcPassengers: {
+		VehicleNpcPassengersPacket pkt{};
+		if(!pkt.Decode(r))
+			return;
+		ManagedNetEntity *vent = ownership_.FindMutable(pkt.vehicleNetId);
+		if(vent == nullptr || vent->kind != NetEntityKind::Vehicle)
+			return;
+		const bool allowed = (vent->ownerPlayerId == peer.playerId) ||
+		                     (cfg_.manifest.mode == GameModeId::StoryCoop && peer.playerId == storyCoop_.ScriptLeadPlayerId());
+		if(!allowed)
+			return;
+		vent->npcPassengerModels = pkt.passengerModels;
+		vent->npcPassengerDeadMask = pkt.deadMask;
+		vent->npcPassengerMissionMask = pkt.missionMask;
+		// If a mission/story NPC now occupies a passenger seat that a non-lead player was sitting in,
+		// automatically relocate that player to the next open passenger seat (or vacate cleanly).
+		for(uint8_t s = 1u; s <= 3u; ++s){
+			const uint8_t bit = static_cast<uint8_t>(1u << (s - 1u));
+			if(vent->npcPassengerModels[s - 1u] != 0u && (vent->npcPassengerMissionMask & bit) != 0u){
+				const uint8_t occ = vent->seatOccupants[s];
+				if(occ != kInvalidPlayerId){
+					vent->seatOccupants[s] = kInvalidPlayerId;
+					uint8_t newSeat = 7u;
+					for(uint8_t alt = 1u; alt <= 3u; ++alt){
+						if(vent->seatOccupants[alt] == kInvalidPlayerId && !vent->IsSeatBlockedByNpc(alt)){
+							vent->seatOccupants[alt] = occ;
+							newSeat = alt;
+							break;
+						}
+					}
+					ByteWriter sr(16);
+					sr.WriteU8(static_cast<uint8_t>(PacketType::SeatClaimResult));
+					sr.WriteU16(vent->entityId);
+					sr.WriteU8(occ);
+					sr.WriteU8(1u);
+					sr.WriteU8(newSeat);
+					sr.WriteU8(kInvalidPlayerId);
+					sr.WriteU16(vent->leaseEpoch);
+					BroadcastEncrypted(Channel::Control, sr.Buffer());
+				}
+			}
+		}
+		ByteWriter out(20);
+		out.WriteU8(static_cast<uint8_t>(PacketType::VehicleNpcPassengers));
+		pkt.Encode(out);
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, Channel::Control, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopObjectiveTrigger: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop)
+			return;
+		CoopObjectiveTriggerEvent ev{};
+		if(!ev.Decode(r)) return;
+		ev.senderPlayerId = peer.playerId;
+		if(ev.kind == CoopObjectiveTriggerKind::RequestLeadTransfer){
+			const bool authorized = (peer.playerId == storyCoop_.ScriptLeadPlayerId()) ||
+			                        (cfg_.manifest.hostTier != HostTier::DedicatedServer && peer.playerId == 0u);
+			if(authorized)
+				TransferScriptLead(ev.auxByte);
+			break;
+		}
+		if(ev.kind == CoopObjectiveTriggerKind::DownedReported){
+			const Vec3 p = peer.hasSnapshot ? peer.latestSnap.rootPos : ev.pos;
+			if(storyCoop_.Downed().OnPlayerDowned(peer.playerId, p)){
+				storyCoop_.MutableMissionState().sharedLivesRemaining = storyCoop_.Downed().SharedLivesRemaining();
+				BroadcastCoopDownedStates();
+				BroadcastCoopMissionState();
+			}
+			break;
+		}
+		if(ev.kind == CoopObjectiveTriggerKind::BustedReported){
+			const Vec3 p = peer.hasSnapshot ? peer.latestSnap.rootPos : ev.pos;
+			if(storyCoop_.Downed().OnPlayerBusted(peer.playerId, p)){
+				storyCoop_.MutableMissionState().sharedLivesRemaining = storyCoop_.Downed().SharedLivesRemaining();
+				BroadcastCoopDownedStates();
+				BroadcastCoopMissionState();
+			}
+			break;
+		}
+		if(ev.kind == CoopObjectiveTriggerKind::ReviveHoldPulse){
+			CoopReviveActionInput ri{};
+			ri.helperPlayerId = peer.playerId;
+			ri.targetPlayerId = ev.auxByte;
+			ri.helperPos = peer.hasSnapshot ? peer.latestSnap.rootPos : ev.pos;
+			ri.holdingRevive = true;
+			activeReviveInputs_[peer.playerId] = ri;
+			break;
+		}
+		const uint8_t leadId = storyCoop_.ScriptLeadPlayerId();
+		if(leadId != kInvalidPlayerId){
+			auto phIt = playerToPeer_.find(leadId);
+			if(phIt != playerToPeer_.end()){
+				auto dstIt = peers_.find(phIt->second);
+				if(dstIt != peers_.end() && dstIt->second &&
+				   dstIt->second->authState == PeerAuthState::Authenticated){
+					ByteWriter out(64);
+					out.WriteU8(static_cast<uint8_t>(PacketType::CoopObjectiveTrigger));
+					ev.Encode(out);
+					SendEncrypted(*dstIt->second, Channel::Events, out.Buffer());
+				}
+			}
+		}
+		break;
+	}
+	case PacketType::CoopMoneyEvent: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopMoneyNotification ev{};
+		if(!ev.Decode(r)) return;
+		ByteWriter out(72);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopMoneyEvent));
+		ev.Encode(out);
+		if(ev.targetPlayerId != kInvalidPlayerId){
+			auto phIt = playerToPeer_.find(ev.targetPlayerId);
+			if(phIt != playerToPeer_.end()){
+				auto dstIt = peers_.find(phIt->second);
+				if(dstIt != peers_.end() && dstIt->second &&
+				   dstIt->second->authState == PeerAuthState::Authenticated)
+					SendEncrypted(*dstIt->second, Channel::Events, out.Buffer());
+			}
+		}else{
+			for(auto &kv : peers_){
+				if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+					SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+			}
+		}
+		break;
+	}
+	case PacketType::CoopHideoutGarageSync: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopHideoutGarageSnapshot snap{};
+		if(!snap.Decode(r)) return;
+		storyCoop_.SetGarageSnapshot(snap);
+		ByteWriter out(256);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopHideoutGarageSync));
+		snap.Encode(out);
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, Channel::Control, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopSaveChunkMeta: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopSaveChunkMetaPacket meta{};
+		if(!meta.Decode(r)) return;
+		ByteWriter out(1100);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopSaveChunkMeta));
+		meta.Encode(out);
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, Channel::Control, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopSaveChunkData: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop || peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		CoopSaveChunkDataPacket chunk{};
+		if(!chunk.Decode(r)) return;
+		ByteWriter out(1024);
+		out.WriteU8(static_cast<uint8_t>(PacketType::CoopSaveChunkData));
+		chunk.Encode(out);
+		for(auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated && kv.second->playerId != peer.playerId)
+				SendEncrypted(*kv.second, Channel::Control, out.Buffer());
+		}
+		break;
+	}
+	case PacketType::CoopSaveChunkAck: {
+		if(cfg_.manifest.mode != GameModeId::StoryCoop)
+			return;
+		CoopSaveChunkAckPacket ack{};
+		if(!ack.Decode(r)) return;
+		ack.playerId = peer.playerId;
+		const uint8_t leadId = storyCoop_.ScriptLeadPlayerId();
+		if(leadId != kInvalidPlayerId && leadId != peer.playerId){
+			auto phIt = playerToPeer_.find(leadId);
+			if(phIt != playerToPeer_.end()){
+				auto dstIt = peers_.find(phIt->second);
+				if(dstIt != peers_.end() && dstIt->second &&
+				   dstIt->second->authState == PeerAuthState::Authenticated){
+					ByteWriter out(16);
+					out.WriteU8(static_cast<uint8_t>(PacketType::CoopSaveChunkAck));
+					ack.Encode(out);
+					SendEncrypted(*dstIt->second, Channel::Control, out.Buffer());
+				}
+			}
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -2323,6 +2775,8 @@ void NetCoordinator::BroadcastEncrypted(Channel ch, const std::vector<uint8_t> &
 
 bool NetCoordinator::IsHighPriorityEntityForPeer(const ManagedNetEntity &entity, const PeerSession &peer) const
 {
+	if(entity.isMissionEntity || entity.tier == OwnershipTier::MissionAuthoritative)
+		return true;
 	if(entity.ownerPlayerId == peer.playerId)
 		return true;
 	if(waveEnemyIds_.find(entity.entityId) != waveEnemyIds_.end())
@@ -2359,7 +2813,8 @@ void NetCoordinator::SendEntitySpawnToPeer(PeerSession &peer, const ManagedNetEn
 	w.WriteU8(entity.custodianPlayerId);
 	const uint8_t metaFlags =
 		(entity.isSessionVehicle ? 1u : 0u) |
-		(entity.destroyed ? 2u : 0u);
+		(entity.destroyed ? 2u : 0u) |
+		(entity.isMissionEntity ? 4u : 0u);
 	w.WriteU8(metaFlags);
 	w.WriteU16(entity.health);
 	w.WriteU16(entity.deathAnimId);
@@ -2368,6 +2823,17 @@ void NetCoordinator::SendEntitySpawnToPeer(PeerSession &peer, const ManagedNetEn
 	peer.lastEntitySentMs.erase(entity.entityId);
 
 	if(entity.kind == NetEntityKind::Vehicle){
+		if(entity.npcPassengerModels[0] != 0u || entity.npcPassengerModels[1] != 0u || entity.npcPassengerModels[2] != 0u){
+			VehicleNpcPassengersPacket np{};
+			np.vehicleNetId = entity.entityId;
+			np.passengerModels = entity.npcPassengerModels;
+			np.deadMask = entity.npcPassengerDeadMask;
+			np.missionMask = entity.npcPassengerMissionMask;
+			ByteWriter nw(20);
+			nw.WriteU8(static_cast<uint8_t>(PacketType::VehicleNpcPassengers));
+			np.Encode(nw);
+			SendEncrypted(peer, Channel::Control, nw.Buffer());
+		}
 		for(uint8_t s = 0; s < 4; ++s){
 			if(entity.seatOccupants[s] != kInvalidPlayerId){
 				ByteWriter sr(16);
@@ -2492,17 +2958,16 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 
 	const bool isNonCivPed = (ent->kind == NetEntityKind::AmbientPed) &&
 		(ent->pedType != static_cast<uint8_t>(AmbientPedKind::Civilian));
-	const bool isCopPed = (ent->kind == NetEntityKind::AmbientPed) &&
-		(ent->pedType == static_cast<uint8_t>(AmbientPedKind::Cop));
+	const bool isWaveEnemyPed = (ent->kind == NetEntityKind::AmbientPed) &&
+		(ent->pedType == static_cast<uint8_t>(AmbientPedKind::WaveEnemy));
 
-	// Prevent infinite EntityAdopt <-> EntityReleaseRequest ping-pong:
-	// 1. Live release of a Cop/Medic/Fireman (e.g. cop entered a cruiser, died, or rejected adoption)
-	//    must despawn cleanly rather than bouncing to another peer (only explicit CopHandover or
-	//    owner disconnect transfers a cop with pursuitHandover=true).
-	// 2. If any entity was adopted within the last 1.5 s and the adopter immediately released it,
-	//    despawn cleanly instead of bouncing back to the previous owner.
-	bool allowAdopt = !ent->destroyed;
-	if(isNonCivPed && !(ownerDisconnected && isCopPed))
+	// Prevent infinite EntityAdopt <-> EntityReleaseRequest ping-pong AND never adopt Lead-deleted
+	// mission/intro entities (when Lead cleans up a mission Kuruma or 8-Ball, despawn it cleanly
+	// instead of handing it over to another player as a duplicate random car/ped!).
+	bool allowAdopt = !ent->destroyed && !isWaveEnemyPed;
+	if(!ownerDisconnected && ent->isMissionEntity)
+		allowAdopt = false;
+	if(isNonCivPed && !ownerDisconnected)
 		allowAdopt = false;
 	if(allowAdopt && !ownerDisconnected){
 		if(auto aIt = lastEntityAdoptMs_.find(entityId);
@@ -2523,7 +2988,8 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 			candidates.push_back({ kv.second->playerId, pos, kv.second->hasSnapshot });
 		}
 
-		const uint8_t adopter = SelectBestAdopter(ent->position, leavingOwnerId, candidates, kMaxAmbientAdoptDistMeters);
+		const float maxAdoptDist = ownerDisconnected ? 250.0f : kMaxAmbientAdoptDistMeters;
+		const uint8_t adopter = SelectBestAdopter(ent->position, leavingOwnerId, candidates, maxAdoptDist);
 		if(adopter != kInvalidPlayerId){
 			uint16_t newEpoch = 1;
 			if(ownership_.TransferOwner(entityId, adopter, &newEpoch)){
@@ -2543,7 +3009,7 @@ void NetCoordinator::HandleAmbientReleaseOrAdopt(uint16_t entityId, uint8_t leav
 							SendEntitySpawnToPeer(*pIt->second, *updated);
 					}
 				}
-				BroadcastEntityAdopt(entityId, adopter, newEpoch, ownerDisconnected && isCopPed);
+				BroadcastEntityAdopt(entityId, adopter, newEpoch, ownerDisconnected);
 				return;
 			}
 		}
@@ -2668,6 +3134,60 @@ void NetCoordinator::BroadcastCoopActivityState()
 	w.WriteU8(static_cast<uint8_t>(PacketType::CoopActivityUpdate));
 	coopActivity_.State().Encode(w);
 	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastCoopLeadAssign(const CoopLeadAssignEvent &ev)
+{
+	ByteWriter w(16);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopLeadAssign));
+	ev.Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastCoopMissionState()
+{
+	ByteWriter w(256);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionStateSync));
+	storyCoop_.MissionState().Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+void NetCoordinator::BroadcastCoopDownedStates()
+{
+	const auto states = storyCoop_.Downed().AllStates();
+	ByteWriter w(64 + states.size() * 24);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopPlayerDownedSync));
+	w.WriteU8(storyCoop_.Downed().SharedLivesRemaining());
+	w.WriteU8(storyCoop_.Downed().IsTeamWiped() ? 1u : 0u);
+	const uint8_t count = static_cast<uint8_t>(std::min<size_t>(states.size(), 8u));
+	w.WriteU8(count);
+	for(uint8_t i = 0; i < count; ++i)
+		states[i].Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetCoordinator::TransferScriptLead(uint8_t newLeadPlayerId)
+{
+	if(cfg_.manifest.mode != GameModeId::StoryCoop)
+		return false;
+	const uint8_t oldLead = storyCoop_.ScriptLeadPlayerId();
+	std::vector<uint8_t> connectedIds;
+	for(const auto &kv : peers_){
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
+			connectedIds.push_back(kv.second->playerId);
+	}
+	CoopLeadAssignEvent ev{};
+	if(!storyCoop_.TransferLead(newLeadPlayerId, connectedIds, ev))
+		return false;
+	BroadcastCoopLeadAssign(ev);
+	for(const auto &ekv : ownership_.Entities()){
+		if(ekv.second.isMissionEntity && ekv.second.ownerPlayerId == oldLead){
+			uint16_t newEp = 0;
+			if(ownership_.TransferOwner(ekv.first, newLeadPlayerId, &newEp))
+				BroadcastEntityAdopt(ekv.first, newLeadPlayerId, newEp, false);
+		}
+	}
+	return true;
 }
 
 void NetCoordinator::BroadcastMatchLifecycle()
@@ -4955,6 +5475,8 @@ void NetClientSession::Step(uint32_t nowMs)
 		if(lastServerRecvMs_ == 0u)
 			lastServerRecvMs_ = nowMs;
 		else if(nowMs >= lastServerRecvMs_ && (nowMs - lastServerRecvMs_) >= kServerResponseTimeoutMs){
+			std::fprintf(stderr, "[NetClient] Disconnecting '%s': server response timeout (%u ms)\n",
+				playerName_.c_str(), unsigned(nowMs - lastServerRecvMs_));
 			unexpectedDisconnect_ = true;
 			Disconnect();
 		}
@@ -4962,6 +5484,8 @@ void NetClientSession::Step(uint32_t nowMs)
 		if(connectStartMs_ == 0u)
 			connectStartMs_ = nowMs;
 		else if(nowMs >= connectStartMs_ && (nowMs - connectStartMs_) >= kServerResponseTimeoutMs){
+			std::fprintf(stderr, "[NetClient] Disconnecting '%s': handshake timeout (%u ms, state=%d)\n",
+				playerName_.c_str(), unsigned(nowMs - connectStartMs_), int(state_));
 			unexpectedDisconnect_ = true;
 			Disconnect();
 		}
@@ -4985,8 +5509,11 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 	}
 
 	if(ev.type == TransportEvent::Type::Disconnected){
-		if(everConnected_ && state_ != State::Rejected)
+		if(everConnected_ && state_ != State::Rejected){
+			std::fprintf(stderr, "[NetClient] Transport disconnected '%s' (state=%d)\n",
+				playerName_.c_str(), int(state_));
 			unexpectedDisconnect_ = true;
+		}
 		if(state_ != State::Rejected)
 			state_ = State::Disconnected;
 		serverPeer_ = kInvalidPeerHandle;
@@ -5056,6 +5583,8 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			uint8_t reasonRaw = 0u;
 			if(r.Remaining() >= 1u && r.ReadU8(reasonRaw) && reasonRaw != 0u)
 				rejectReason_ = static_cast<RejectReason>(reasonRaw);
+			std::fprintf(stderr, "[NetClient] Received server Disconnect for '%s' (reason=%s)\n",
+				playerName_.c_str(), RejectReasonName(rejectReason_));
 			if(everConnected_)
 				unexpectedDisconnect_ = true;
 			Disconnect();
@@ -5134,6 +5663,20 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 					break;
 				scoreboard_.push_back(std::move(row));
 			}
+			// Drop stale remote rig buffers for players no longer in the authoritative scoreboard.
+			for(auto it = remoteRigs_.begin(); it != remoteRigs_.end(); ){
+				bool stillConnected = false;
+				for(const auto &se : scoreboard_){
+					if(se.playerId == it->first){
+						stillConnected = true;
+						break;
+					}
+				}
+				if(!stillConnected)
+					it = remoteRigs_.erase(it);
+				else
+					++it;
+			}
 			break;
 		}
 		case PacketType::EntitySpawn: {
@@ -5150,6 +5693,7 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			e.tier = static_cast<OwnershipTier>(tierRaw);
 			e.isSessionVehicle = (metaFlags & 1u) != 0u;
 			e.destroyed = (metaFlags & 2u) != 0u;
+			e.isMissionEntity = (metaFlags & 4u) != 0u || (e.tier == OwnershipTier::MissionAuthoritative);
 			knownEntities_[e.entityId] = e;
 			break;
 		}
@@ -5554,6 +6098,100 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			CoopActivityState cs{};
 			if(!cs.Decode(r)) return;
 			coopActivityState_ = cs;
+			break;
+		}
+		case PacketType::CoopLeadAssign: {
+			CoopLeadAssignEvent ev{};
+			if(!ev.Decode(r)) return;
+			scriptLeadPlayerId_ = ev.leadPlayerId;
+			if(pendingCoopLeadAssigns_.size() < 16u)
+				pendingCoopLeadAssigns_.push_back(ev);
+			break;
+		}
+		case PacketType::CoopMissionStateSync: {
+			CoopMissionStateSnapshot snap{};
+			if(!snap.Decode(r)) return;
+			storyCoopMissionState_ = std::move(snap);
+			break;
+		}
+		case PacketType::CoopMissionBlipSync: {
+			CoopMissionBlipBatch batch{};
+			if(!batch.Decode(r)) return;
+			storyCoopBlips_ = std::move(batch);
+			break;
+		}
+		case PacketType::CoopCutsceneSync: {
+			CoopCutsceneSyncEvent ev{};
+			if(!ev.Decode(r)) return;
+			if(pendingCoopCutscenes_.size() < 32u)
+				pendingCoopCutscenes_.push_back(std::move(ev));
+			break;
+		}
+		case PacketType::VehicleNpcPassengers: {
+			VehicleNpcPassengersPacket pkt{};
+			if(!pkt.Decode(r)) return;
+			if(auto it = knownEntities_.find(pkt.vehicleNetId); it != knownEntities_.end()){
+				it->second.npcPassengerModels = pkt.passengerModels;
+				it->second.npcPassengerDeadMask = pkt.deadMask;
+				it->second.npcPassengerMissionMask = pkt.missionMask;
+			}
+			break;
+		}
+		case PacketType::CoopPlayerDownedSync: {
+			uint8_t sharedLives = 0u, wipedFlag = 0u, count = 0u;
+			if(!r.ReadU8(sharedLives) || !r.ReadU8(wipedFlag) || !r.ReadU8(count))
+				return;
+			storyCoopMissionState_.sharedLivesRemaining = sharedLives;
+			storyCoopDowned_.clear();
+			for(uint8_t i = 0; i < count && i < 8u; ++i){
+				CoopPlayerDownedState st{};
+				if(!st.Decode(r)) break;
+				storyCoopDowned_[st.playerId] = st;
+			}
+			(void)wipedFlag;
+			break;
+		}
+		case PacketType::CoopObjectiveTrigger: {
+			CoopObjectiveTriggerEvent ev{};
+			if(!ev.Decode(r)) return;
+			if(pendingCoopTriggers_.size() < 64u)
+				pendingCoopTriggers_.push_back(ev);
+			break;
+		}
+		case PacketType::CoopMoneyEvent: {
+			CoopMoneyNotification ev{};
+			if(!ev.Decode(r)) return;
+			if(pendingCoopMoney_.size() < 64u)
+				pendingCoopMoney_.push_back(std::move(ev));
+			break;
+		}
+		case PacketType::CoopHideoutGarageSync: {
+			CoopHideoutGarageSnapshot snap{};
+			if(!snap.Decode(r)) return;
+			storyCoopGarages_ = snap;
+			if(pendingCoopGarages_.size() < 16u)
+				pendingCoopGarages_.push_back(std::move(snap));
+			break;
+		}
+		case PacketType::CoopSaveChunkMeta: {
+			CoopSaveChunkMetaPacket meta{};
+			if(!meta.Decode(r)) return;
+			if(pendingCoopSaveMetas_.size() < 8u)
+				pendingCoopSaveMetas_.push_back(std::move(meta));
+			break;
+		}
+		case PacketType::CoopSaveChunkData: {
+			CoopSaveChunkDataPacket chunk{};
+			if(!chunk.Decode(r)) return;
+			if(pendingCoopSaveChunks_.size() < 1200u)
+				pendingCoopSaveChunks_.push_back(std::move(chunk));
+			break;
+		}
+		case PacketType::CoopSaveChunkAck: {
+			CoopSaveChunkAckPacket ack{};
+			if(!ack.Decode(r)) return;
+			if(pendingCoopSaveAcks_.size() < 32u)
+				pendingCoopSaveAcks_.push_back(ack);
 			break;
 		}
 		default:
@@ -5992,11 +6630,12 @@ bool NetClientSession::PopVoicePacket(VoiceWirePacket &out)
 bool NetClientSession::ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind kind, uint16_t modelId,
                                                const Vec3 &pos, uint8_t pedType,
                                                uint8_t colour1, uint8_t colour2,
-                                               int8_t extra0, int8_t extra1)
+                                               int8_t extra0, int8_t extra1,
+                                               bool isMissionEntity)
 {
 	if(state_ != State::Connected)
 		return false;
-	ByteWriter w(32);
+	ByteWriter w(36);
 	w.WriteU8(static_cast<uint8_t>(PacketType::EntityTempClaim));
 	w.WriteU32(tempId);
 	w.WriteU8(static_cast<uint8_t>(kind));
@@ -6009,6 +6648,7 @@ bool NetClientSession::ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind ki
 	w.WriteU8(colour2);
 	w.WriteI8(extra0);
 	w.WriteI8(extra1);
+	w.WriteU8(isMissionEntity ? 1u : 0u);
 	if(!SendEncrypted(Channel::Control, w.Buffer()))
 		return false;
 	ManagedNetEntity pending{};
@@ -6017,7 +6657,8 @@ bool NetClientSession::ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind ki
 	pending.modelId = modelId;
 	pending.ownerPlayerId = localPlayerId_;
 	pending.leaseEpoch = 1;
-	pending.tier = OwnershipTier::CruiseOwned;
+	pending.tier = isMissionEntity ? OwnershipTier::MissionAuthoritative : OwnershipTier::CruiseOwned;
+	pending.isMissionEntity = isMissionEntity;
 	pending.position = pos;
 	pending.colour1 = colour1;
 	pending.colour2 = colour2;
@@ -6303,6 +6944,187 @@ bool NetClientSession::RequestTeamSelect(uint8_t teamOrAuto)
 	w.WriteU8(static_cast<uint8_t>(PacketType::TeamSelectRequest));
 	w.WriteU8(teamOrAuto);
 	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopLeadTransferRequest(uint8_t newLeadPlayerId)
+{
+	if(state_ != State::Connected)
+		return false;
+	CoopLeadAssignEvent ev{};
+	ev.leadPlayerId = newLeadPlayerId;
+	ev.campaignId = serverManifest_.coopCampaignId;
+	ev.reason = CoopLeadReason::ManualTransfer;
+	ByteWriter w(16);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopLeadAssign));
+	ev.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopMissionState(const CoopMissionStateSnapshot &snap)
+{
+	if(state_ != State::Connected)
+		return false;
+	storyCoopMissionState_ = snap;
+	ByteWriter w(256);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionStateSync));
+	snap.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopMissionBlips(const CoopMissionBlipBatch &batch)
+{
+	if(state_ != State::Connected)
+		return false;
+	storyCoopBlips_ = batch;
+	ByteWriter w(512);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionBlipSync));
+	batch.Encode(w);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendCoopCutsceneSync(const CoopCutsceneSyncEvent &ev)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(1024);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopCutsceneSync));
+	ev.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendVehicleNpcPassengers(const VehicleNpcPassengersPacket &pkt)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(20);
+	w.WriteU8(static_cast<uint8_t>(PacketType::VehicleNpcPassengers));
+	pkt.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopObjectiveTrigger(const CoopObjectiveTriggerEvent &ev)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(64);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopObjectiveTrigger));
+	ev.Encode(w);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendCoopMoneyEvent(const CoopMoneyNotification &ev)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(72);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopMoneyEvent));
+	ev.Encode(w);
+	return SendEncrypted(Channel::Events, w.Buffer());
+}
+
+bool NetClientSession::SendCoopHideoutGarageSync(const CoopHideoutGarageSnapshot &snap)
+{
+	if(state_ != State::Connected)
+		return false;
+	storyCoopGarages_ = snap;
+	ByteWriter w(256);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopHideoutGarageSync));
+	snap.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopSaveChunkMeta(const CoopSaveChunkMetaPacket &meta)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(1100);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopSaveChunkMeta));
+	meta.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopSaveChunkData(const CoopSaveChunkDataPacket &chunk)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(1024);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopSaveChunkData));
+	chunk.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::SendCoopSaveChunkAck(const CoopSaveChunkAckPacket &ack)
+{
+	if(state_ != State::Connected)
+		return false;
+	ByteWriter w(16);
+	w.WriteU8(static_cast<uint8_t>(PacketType::CoopSaveChunkAck));
+	ack.Encode(w);
+	return SendEncrypted(Channel::Control, w.Buffer());
+}
+
+bool NetClientSession::PopCoopLeadAssignEvent(CoopLeadAssignEvent &out)
+{
+	if(pendingCoopLeadAssigns_.empty()) return false;
+	out = pendingCoopLeadAssigns_.front();
+	pendingCoopLeadAssigns_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopCutsceneEvent(CoopCutsceneSyncEvent &out)
+{
+	if(pendingCoopCutscenes_.empty()) return false;
+	out = std::move(pendingCoopCutscenes_.front());
+	pendingCoopCutscenes_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopObjectiveTriggerEvent(CoopObjectiveTriggerEvent &out)
+{
+	if(pendingCoopTriggers_.empty()) return false;
+	out = pendingCoopTriggers_.front();
+	pendingCoopTriggers_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopMoneyEvent(CoopMoneyNotification &out)
+{
+	if(pendingCoopMoney_.empty()) return false;
+	out = std::move(pendingCoopMoney_.front());
+	pendingCoopMoney_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopHideoutGarageEvent(CoopHideoutGarageSnapshot &out)
+{
+	if(pendingCoopGarages_.empty()) return false;
+	out = std::move(pendingCoopGarages_.front());
+	pendingCoopGarages_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopSaveChunkMetaEvent(CoopSaveChunkMetaPacket &out)
+{
+	if(pendingCoopSaveMetas_.empty()) return false;
+	out = std::move(pendingCoopSaveMetas_.front());
+	pendingCoopSaveMetas_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopSaveChunkDataEvent(CoopSaveChunkDataPacket &out)
+{
+	if(pendingCoopSaveChunks_.empty()) return false;
+	out = std::move(pendingCoopSaveChunks_.front());
+	pendingCoopSaveChunks_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopCoopSaveChunkAckEvent(CoopSaveChunkAckPacket &out)
+{
+	if(pendingCoopSaveAcks_.empty()) return false;
+	out = pendingCoopSaveAcks_.front();
+	pendingCoopSaveAcks_.pop_front();
+	return true;
 }
 
 TransportStats NetClientSession::GetTransportStats() const

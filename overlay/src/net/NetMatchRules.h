@@ -522,6 +522,7 @@ inline const char *GameModeDisplayName(GameModeId mode)
 	case GameModeId::WaveSurvival:               return "WAVE SURVIVAL";
 	case GameModeId::GtaRace:                    return "GTA RACE";
 	case GameModeId::CopsAndCrooks:              return "COPS N CROOKS";
+	case GameModeId::StoryCoop:                  return "STORY CO-OP";
 	}
 	return "FREE ROAM";
 }

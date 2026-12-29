@@ -31,6 +31,7 @@
 #include "crossplatform.h"
 #include "VehiclePlacement.h"
 #include "VrWorldLod.h"
+#include "NetGameSession.h"
 #endif
 
 namespace {
@@ -749,6 +750,10 @@ gameThreadMain(android_app *app, AppState *state)
 				// and other logic-only updates must not reuse the last rendered pad.
 				androidgame::SetPadInput(androidgame::PadInput{});
 				androidgame::Step();
+			}else if(gameStarted){
+				// Even while headset is paused/asleep, keep hosted multiplayer sockets
+				// and client heartbeats alive so peers never time out.
+				NetGameSession::PollBackgroundNetwork();
 			}
 #endif
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1219,6 +1224,10 @@ int RunWindowsGame(unsigned frameLimit)
         if(!xrvk::pollEvents()) break;
         if(xrvk::shouldRender()) { xrvk::renderFrame(); ++frames; }
         else { androidgame::SetPadInput(androidgame::PadInput{}); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        // Keep multiplayer coordinator & client heartbeats pumping even when the XR headset
+        // is taken off / unfocused / frameState.shouldRender == XR_FALSE (otherwise clients
+        // and the host's loopback connection time out after 15 s!).
+        NetGameSession::PollBackgroundNetwork();
         Desktop::EndUi();
     }
     LOGI("Windows game frames completed: %u",frames);

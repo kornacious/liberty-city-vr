@@ -2,6 +2,7 @@
 #ifndef LIBERTYVR_NET_TRANSPORT_H
 #define LIBERTYVR_NET_TRANSPORT_H
 
+#include "NetManifest.h"
 #include "NetProtocol.h"
 
 #include <cstdint>
@@ -68,6 +69,8 @@ struct LanDiscoveryBeacon {
 	ArenaMapId arena = ArenaMapId::LibertyCity;
 	std::string roomCode;
 	std::string serverName;
+	EngineVariant engine = EngineVariant::Classic;
+	WeaponTableVariant weapons = WeaponTableVariant::StockGta3;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -82,6 +85,8 @@ struct LanDiscoveryBeacon {
 		w.WriteU8(static_cast<uint8_t>(arena));
 		w.WriteString(roomCode, 16);
 		w.WriteString(serverName, 48);
+		w.WriteU8(static_cast<uint8_t>(engine));
+		w.WriteU8(static_cast<uint8_t>(weapons));
 	}
 
 	bool Decode(ByteReader &r)
@@ -94,13 +99,22 @@ struct LanDiscoveryBeacon {
 		   !r.ReadU8(tier) || !r.ReadU8(gm) || !r.ReadU8(ar) ||
 		   !r.ReadString(roomCode, 16) || !r.ReadString(serverName, 48))
 			return false;
+		uint8_t eng = 0, wep = 0;
+		if(r.Remaining() >= 2u){
+			if(!r.ReadU8(eng) || !r.ReadU8(wep))
+				return false;
+		}
 		if(tier > static_cast<uint8_t>(HostTier::DedicatedServer) ||
-		   gm > static_cast<uint8_t>(GameModeId::CopsAndCrooks) ||
-		   ar > static_cast<uint8_t>(kMaxArenaMapId))
+		   gm > static_cast<uint8_t>(GameModeId::StoryCoop) ||
+		   ar > static_cast<uint8_t>(kMaxArenaMapId) ||
+		   eng > static_cast<uint8_t>(EngineVariant::Upstate) ||
+		   wep > static_cast<uint8_t>(WeaponTableVariant::TriPack3))
 			return false;
 		hostTier = static_cast<HostTier>(tier);
 		mode = static_cast<GameModeId>(gm);
 		arena = static_cast<ArenaMapId>(ar);
+		engine = static_cast<EngineVariant>(eng);
+		weapons = static_cast<WeaponTableVariant>(wep);
 		return true;
 	}
 };

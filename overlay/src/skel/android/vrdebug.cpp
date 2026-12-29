@@ -34,6 +34,7 @@
 #include "VrCheatMenu.h"
 #include "VrCheatWeapons.h"
 #include "PlayerAvatarModel.h"
+#include "QuestNativeMultiplayer.h"
 #include "NetGameSession.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "VrWorldLod.h"
@@ -58,6 +59,7 @@ bool gVrRightTrackpadWasDown;
 bool gVrMenuVisible;
 bool gSettingsFromFrontend;
 bool gSettingsReleaseGate;
+bool gMultiplayerReleaseGate;
 bool gVrMenuShortcutDown;
 bool gVrCheatShortcutDown;
 bool gVrReplayShortcutDown;
@@ -1508,6 +1510,88 @@ ServiceFrontendSettings(const PadInput &in)
 	return false;
 }
 
+static bool
+ServiceFrontendMultiplayer(const PadInput &in)
+{
+	static bool sWasOpen = false;
+	static bool sPrevUp = false;
+	static bool sPrevDown = false;
+	static bool sPrevLeft = false;
+	static bool sPrevRight = false;
+	static bool sPrevSel = false;
+	static bool sPrevBack = false;
+	static bool sPrevTabPrev = false;
+	static bool sPrevTabNext = false;
+
+	const bool isOpen = FrontEndMenuManager.m_bMenuActive &&
+		FrontEndMenuManager.m_bMultiplayerMenuActive &&
+		VrIsNativeMultiplayerOpen();
+
+	if(!isOpen){
+		if(sWasOpen){
+			sWasOpen = false;
+			gMultiplayerReleaseGate = true;
+		}
+		if(gMultiplayerReleaseGate){
+			if(!AnyVrAboutButtonDown(in) &&
+			   fabsf(in.leftStickX) < 0.35f && fabsf(in.leftStickY) < 0.35f &&
+			   fabsf(in.rightStickX) < 0.35f && fabsf(in.rightStickY) < 0.35f)
+				gMultiplayerReleaseGate = false;
+			return true;
+		}
+		return false;
+	}
+
+	const bool upNow = (in.leftStickY >= 0.55f || in.rightStickY >= 0.55f);
+	const bool downNow = (in.leftStickY <= -0.55f || in.rightStickY <= -0.55f);
+	const bool leftNow = (in.leftStickX <= -0.60f || in.rightStickX <= -0.60f);
+	const bool rightNow = (in.leftStickX >= 0.60f || in.rightStickX >= 0.60f);
+	const bool selNow = (in.a || in.rightStickClick);
+	const bool backNow = (in.b || in.leftStickClick);
+	const bool tabPrevNow = (in.leftTrigger >= 0.60f || in.x);
+	const bool tabNextNow = (in.rightTrigger >= 0.60f || in.y);
+
+	// Latch currently held controls on the frame the menu opens so the opening
+	// A/stick input never triggers row 0 or skips a row on entry.
+	if(!sWasOpen){
+		sWasOpen = true;
+		sPrevUp = upNow;
+		sPrevDown = downNow;
+		sPrevLeft = leftNow;
+		sPrevRight = rightNow;
+		sPrevSel = selNow;
+		sPrevBack = backNow;
+		sPrevTabPrev = tabPrevNow;
+		sPrevTabNext = tabNextNow;
+		return true;
+	}
+
+	const bool upEdge = upNow && !sPrevUp;
+	const bool downEdge = downNow && !sPrevDown;
+	const bool leftEdge = leftNow && !sPrevLeft;
+	const bool rightEdge = rightNow && !sPrevRight;
+	const bool selEdge = selNow && !sPrevSel;
+	const bool backEdge = backNow && !sPrevBack;
+	const bool tabPrevEdge = tabPrevNow && !sPrevTabPrev;
+	const bool tabNextEdge = tabNextNow && !sPrevTabNext;
+
+	sPrevUp = upNow;
+	sPrevDown = downNow;
+	sPrevLeft = leftNow;
+	sPrevRight = rightNow;
+	sPrevSel = selNow;
+	sPrevBack = backNow;
+	sPrevTabPrev = tabPrevNow;
+	sPrevTabNext = tabNextNow;
+
+	if(upEdge || downEdge || leftEdge || rightEdge || selEdge || backEdge || tabPrevEdge || tabNextEdge){
+		VrHandleNativeMultiplayerVrInput(
+			upEdge, downEdge, leftEdge, rightEdge,
+			tabPrevEdge, tabNextEdge, selEdge, backEdge);
+	}
+	return true;
+}
+
 // Runs once per rendered frame from the pad path. All menu state changes are
 // edge/repeat driven so a tap remains one exact step while a held trigger can
 // traverse large calibration ranges without hundreds of clicks.
@@ -1534,6 +1618,7 @@ VrDebugUpdate(const PadInput &in)
 	QuestGameSettings::ServiceFrontendAudioPreview(gSettingsFromFrontend && gVrMenuVisible &&
 		FrontEndMenuManager.m_bMenuActive && FrontEndMenuManager.m_nCurrScreen == MENUPAGE_OPTIONS &&
 		gVrMenuPage == VR_MENU_PAGE_AUDIO);
+	if(ServiceFrontendMultiplayer(in)) return;
 	if(ServiceFrontendSettings(in)) return;
 	OculusVR::UpdateQuestTrainCamera(in.rightStickClick,
 		gVrMenuVisible || FrontEndMenuManager.m_bMenuActive ||

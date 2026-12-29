@@ -11,6 +11,7 @@
 #include "VrBodyIK.h"
 #include "VrWeaponCalibrationMenu.h"
 #include "NetGameSession.h"
+#include "xr_vulkan_session.h"
 
 namespace androidgame {
 
@@ -142,6 +143,11 @@ HandleVrMenuActionsControls(const VrMenuActionContext &ctx)
 			SavePersistentBodyIKSettings();
 			// Never reuse body/arm caches across an ownership switch.
 			VrBodyIK::Reset();
+			break;
+		case VR_LOCOMOTION_HAND_TRACKING:
+			gHandTrackingInput = !gHandTrackingInput;
+			SaveVrInteger("HandTrackingInput", gHandTrackingInput);
+			xrvk::setHandTrackingInputEnabled(gHandTrackingInput != 0);
 			break;
 		case VR_LOCOMOTION_HEAD_CALIBRATION:
 			LoadXboxHeadFit();

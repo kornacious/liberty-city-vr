@@ -7,6 +7,7 @@
 class CCopPed;
 class CEntity;
 class CPed;
+class CRunningScript;
 class CVehicle;
 class CWanted;
 
@@ -70,6 +71,11 @@ using ShouldBlockVehicleBlowUpCallback = bool (*)(CVehicle *veh, CEntity *culpri
 using VehicleResprayedCallback = void (*)(CVehicle *veh, uint8_t colour1, uint8_t colour2);
 using PickupTakenCallback = void (*)(int16_t modelIndex, float x, float y, float z);
 using PassengerArrestCallback = bool (*)(CVehicle *veh, CCopPed *cop);
+// Phase V3-11: Story / Mission Co-op hooks (all null/no-op in single-player & missionless MP).
+using StoryCoopOpcodeCallback = int8_t (*)(CRunningScript *script, int32_t command);
+using StoryCoopMissionPassedAutosaveCallback = bool (*)();
+using ImportantAreaHighlightedCallback = void (*)(float x1, float y1, float x2, float y2, float z);
+using ResolveNpcPassengerSeatCallback = int32_t (*)(CVehicle *veh, CPed *passenger, int32_t requestedSeat);
 
 inline WorldEntityLifecycleCallback onWorldEntityAdded = nullptr;
 inline WorldEntityLifecycleCallback onWorldEntityRemoved = nullptr;
@@ -87,6 +93,10 @@ inline ShouldBlockVehicleBlowUpCallback shouldBlockVehicleBlowUp = nullptr;
 inline VehicleResprayedCallback onVehicleResprayed = nullptr;
 inline PickupTakenCallback onPickupTaken = nullptr;
 inline PassengerArrestCallback onTryArrestLocalPassenger = nullptr;
+inline StoryCoopOpcodeCallback onStoryCoopScriptOpcode = nullptr;
+inline StoryCoopMissionPassedAutosaveCallback onStoryCoopMissionPassedAutosave = nullptr;
+inline ImportantAreaHighlightedCallback onImportantAreaHighlighted = nullptr;
+inline ResolveNpcPassengerSeatCallback onResolveNpcPassengerSeat = nullptr;
 inline bool allowHighStarEvasionDecay = false;
 inline bool singlePlayerHighStarEvasionDecay = false;
 inline bool singlePlayerAutoUnflipCar = false;
@@ -144,6 +154,10 @@ inline void ClearDistributedClientHooks() {
     onVehicleResprayed = nullptr;
     onPickupTaken = nullptr;
     onTryArrestLocalPassenger = nullptr;
+    onStoryCoopScriptOpcode = nullptr;
+    onStoryCoopMissionPassedAutosave = nullptr;
+    onImportantAreaHighlighted = nullptr;
+    onResolveNpcPassengerSeat = nullptr;
     allowHighStarEvasionDecay = false;
 }
 
@@ -224,6 +238,29 @@ inline bool TryArrestLocalPassenger(CVehicle *veh, CCopPed *cop) {
     if(!IsMultiplayerClient() || onTryArrestLocalPassenger == nullptr || veh == nullptr || cop == nullptr)
         return false;
     return onTryArrestLocalPassenger(veh, cop);
+}
+
+inline int8_t HandleStoryCoopScriptOpcode(CRunningScript *script, int32_t command) {
+    if(!IsMultiplayerClient() || onStoryCoopScriptOpcode == nullptr || script == nullptr)
+        return -1;
+    return onStoryCoopScriptOpcode(script, command);
+}
+
+inline bool OnStoryCoopMissionPassedAutosave() {
+    if(!IsMultiplayerClient() || onStoryCoopMissionPassedAutosave == nullptr)
+        return false;
+    return onStoryCoopMissionPassedAutosave();
+}
+
+inline void NotifyImportantAreaHighlighted(float x1, float y1, float x2, float y2, float z) {
+    if(IsMultiplayerClient() && onImportantAreaHighlighted != nullptr)
+        onImportantAreaHighlighted(x1, y1, x2, y2, z);
+}
+
+inline int32_t ResolveNpcPassengerSeat(CVehicle *veh, CPed *passenger, int32_t requestedSeat) {
+    if(!IsMultiplayerClient() || onResolveNpcPassengerSeat == nullptr || veh == nullptr || passenger == nullptr)
+        return requestedSeat;
+    return onResolveNpcPassengerSeat(veh, passenger, requestedSeat);
 }
 
 inline bool AllowHighStarEvasionDecay() {

@@ -282,6 +282,9 @@ LoadVrSettings(void)
 		"FoliageSoftness", 0, ".\\vr_settings.ini"), 0, 3);
 	gCutsceneMode = clamp((int)(int32)GetPrivateProfileIntA("VR",
 		"CutsceneMode", 1, ".\\vr_settings.ini"), 0, 1);
+	gHandTrackingInput = GetPrivateProfileIntA("VR",
+		"HandTrackingInput", 0, ".\\vr_settings.ini") != 0 ? 1 : 0;
+	xrvk::setHandTrackingInputEnabled(gHandTrackingInput != 0);
 	// These Android-specific settings live in gameDataRoot-backed files,
 	// rather than relying on a possibly relative process working directory.
 	LoadPersistentCutsceneModeSettings();

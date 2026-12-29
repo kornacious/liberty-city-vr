@@ -851,13 +851,14 @@ diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
 index 666774f..5a4f577 100644
 --- a/src/core/Frontend.cpp
 +++ b/src/core/Frontend.cpp
-@@ -34,6 +34,15 @@
+@@ -34,6 +34,16 @@
  #include "Messages.h"
  #include "FileLoader.h"
  #include "frontendoption.h"
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
 +#include "ModelSets.h"
 +#include "QuestNativeSettings.h"
++#include "QuestNativeMultiplayer.h"
 +#include "QuestGameSettings.h"
 +#include "QuestUpstate.h"
 +#endif
@@ -885,11 +886,12 @@ index 666774f..5a4f577 100644
  		case MENUPAGE_PAUSE_MENU:
  			columnWidth = 320;
 -			headerHeight = 117;
-+			headerHeight = 82;
- 			lineHeight = 24;
+-			lineHeight = 24;
++			headerHeight = 52;
++			lineHeight = 22;
  			CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
  			CFont::SetScale(MENU_X(MENU_TEXT_SIZE_X = BIGTEXT_X_SCALE), MENU_Y(MENU_TEXT_SIZE_Y = BIGTEXT_Y_SCALE));
-@@ -1367,6 +1380,10 @@ CMenuManager::Draw()
+@@ -1367,6 +1381,14 @@ CMenuManager::Draw()
  					sprintf(gString, "FEM_SL%d", i);
  					leftText = TheText.Get(gString);
  				}
@@ -897,6 +899,10 @@ index 666774f..5a4f577 100644
 +				static wchar autosaveLabel[32];
 +				AsciiToUnicode("LOAD AUTOSAVE", autosaveLabel);
 +				leftText = autosaveLabel;
++			} else if(aScreens[m_nCurrScreen].m_aEntries[i].m_Action == MENUACTION_MULTIPLAYER){
++				static wchar mpLabel[32];
++				AsciiToUnicode("MULTIPLAYER", mpLabel);
++				leftText = mpLabel;
  			} else {
  				leftText = TheText.Get(aScreens[m_nCurrScreen].m_aEntries[i].m_EntryName);
  			}
@@ -911,28 +917,33 @@ index 666774f..5a4f577 100644
  					CFont::SetColor(CRGBA(SELECTEDMENUOPTION_COLOR.r, SELECTEDMENUOPTION_COLOR.g, SELECTEDMENUOPTION_COLOR.b, FadeIn(255)));
  				} else {
  					CFont::SetColor(CRGBA(MENUOPTION_COLOR.r, MENUOPTION_COLOR.g, MENUOPTION_COLOR.b, FadeIn(255)));
-@@ -2540,6 +2559,10 @@ CMenuManager::DrawControllerSetupScreen()
+@@ -2540,6 +2564,11 @@ CMenuManager::DrawControllerSetupScreen()
  void
  CMenuManager::DrawFrontEnd()
  {
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
-+	// Use the native frontend presenter with the shared Quest settings model.
++	// Use the native frontend presenter with the shared Quest settings & multiplayer models.
++	if(m_bMultiplayerMenuActive) { androidgame::VrDrawNativeMultiplayer(); return; }
 +	if(m_nCurrScreen == MENUPAGE_OPTIONS) { androidgame::VrDrawNativeSettings(); return; }
 +#endif
  	CFont::SetAlphaFade(255.0f);
  
  #ifdef PS2_LIKE_MENU
-@@ -3009,10 +3032,11 @@ CMenuManager::DrawFrontEndNormal()
+@@ -3009,10 +3032,15 @@ CMenuManager::DrawFrontEndNormal()
  	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
  	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
  	if (m_nCurrScreen == MENUPAGE_START_MENU || m_nCurrScreen == MENUPAGE_PAUSE_MENU) {
-+		const float logoShiftY = m_nCurrScreen == MENUPAGE_PAUSE_MENU ? 40.0f : 0.0f;
++		const bool compactPause = (m_nCurrScreen == MENUPAGE_PAUSE_MENU);
  		if (CGame::frenchGame || CGame::germanGame || !CGame::nastyGame)
 -			m_aMenuSprites[MENUSPRITE_GTA3LOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(205.0f), MENU_Y(70.0f), MENU_X_LEFT_ALIGNED(435.0f), MENU_Y(180.0f)), CRGBA(255, 255, 255, FadeIn(255)));
-+			m_aMenuSprites[MENUSPRITE_GTA3LOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(205.0f), MENU_Y(70.0f - logoShiftY), MENU_X_LEFT_ALIGNED(435.0f), MENU_Y(180.0f - logoShiftY)), CRGBA(255, 255, 255, FadeIn(255)));
++			m_aMenuSprites[MENUSPRITE_GTA3LOGO].Draw(compactPause
++				? CRect(MENU_X_LEFT_ALIGNED(228.0f), MENU_Y(18.0f), MENU_X_LEFT_ALIGNED(412.0f), MENU_Y(106.0f))
++				: CRect(MENU_X_LEFT_ALIGNED(205.0f), MENU_Y(70.0f), MENU_X_LEFT_ALIGNED(435.0f), MENU_Y(180.0f)), CRGBA(255, 255, 255, FadeIn(255)));
  		else
 -			m_aMenuSprites[MENUSPRITE_GTALOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(225.0f), MENU_Y(40.0f), MENU_X_LEFT_ALIGNED(415.0f), MENU_Y(210.0f)), CRGBA(255, 255, 255, FadeIn(255)));
-+			m_aMenuSprites[MENUSPRITE_GTALOGO].Draw(CRect(MENU_X_LEFT_ALIGNED(225.0f), MENU_Y(40.0f - logoShiftY), MENU_X_LEFT_ALIGNED(415.0f), MENU_Y(210.0f - logoShiftY)), CRGBA(255, 255, 255, FadeIn(255)));
++			m_aMenuSprites[MENUSPRITE_GTALOGO].Draw(compactPause
++				? CRect(MENU_X_LEFT_ALIGNED(244.0f), MENU_Y(-2.0f), MENU_X_LEFT_ALIGNED(396.0f), MENU_Y(134.0f))
++				: CRect(MENU_X_LEFT_ALIGNED(225.0f), MENU_Y(40.0f), MENU_X_LEFT_ALIGNED(415.0f), MENU_Y(210.0f)), CRGBA(255, 255, 255, FadeIn(255)));
  	}
  
  	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERNEAREST);
@@ -966,7 +977,7 @@ index 666774f..5a4f577 100644
  	// Draw mouse
  	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
  	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void*)rwTEXTUREADDRESSCLAMP);
-@@ -3647,12 +3694,36 @@ CMenuManager::LoadAllTextures()
+@@ -3647,12 +3700,46 @@ CMenuManager::LoadAllTextures()
  		m_aMenuSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
  	}
  #ifdef MENU_MAP
@@ -994,6 +1005,16 @@ index 666774f..5a4f577 100644
 +		RwStreamClose(hdMapStream, nil);
 +	}
 +#endif
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	static bool mpOptionAdded = false;
++	if (!mpOptionAdded) {
++		FrontendOptionSetCursor(MENUPAGE_START_MENU, 1, false);
++		FrontendOptionAddBuiltinAction("FEN_NET", MENUACTION_MULTIPLAYER, MENUPAGE_NONE, SAVESLOT_NONE);
++		FrontendOptionSetCursor(MENUPAGE_PAUSE_MENU, 6, false);
++		FrontendOptionAddBuiltinAction("FEN_NET", MENUACTION_MULTIPLAYER, MENUPAGE_NONE, SAVESLOT_NONE);
++		mpOptionAdded = true;
++	}
++#endif
  	static bool menuOptionAdded = false;
  	for (int i = 0; i < ARRAY_SIZE(MapFilenames); i++) {
  		RwTexture *firstTile;
@@ -1004,11 +1025,15 @@ index 666774f..5a4f577 100644
  			FrontendOptionAddBuiltinAction("FEG_MAP", MENUACTION_CHANGEMENU, MENUPAGE_MAP, SAVESLOT_NONE);
  			menuOptionAdded = true;
  		}
-@@ -4135,6 +4206,13 @@ CMenuManager::PrintStats()
+@@ -4135,6 +4221,17 @@ CMenuManager::PrintStats()
  void
  CMenuManager::Process(void)
  {
 +#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++	if(m_bMenuActive && m_bMultiplayerMenuActive) {
++		androidgame::VrProcessNativeMultiplayerFrontend();
++		return;
++	}
 +	// Keep frontend pause ownership; the shared menu owns Options input.
 +	if(m_bMenuActive && m_nCurrScreen == MENUPAGE_OPTIONS) {
 +		QuestGameSettings::ServiceFrontendAudioFrame();
@@ -1034,10 +1059,12 @@ index 666774f..5a4f577 100644
  			if (SaveSlot)
  				ChangeScreen(MENUPAGE_SAVE_SUCCESSFUL, 0, true, false);
  			else
-@@ -4808,6 +4891,14 @@ CMenuManager::ProcessButtonPresses(void)
+@@ -4808,6 +4910,16 @@ CMenuManager::ProcessButtonPresses(void)
  					DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
  				}
  			}
++		} else if (option == MENUACTION_MULTIPLAYER) {
++			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
 +		} else if (option == MENUACTION_QUICKSAVE) {
 +			if (CanQuickSaveGame()) {
 +				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
@@ -1049,7 +1076,7 @@ index 666774f..5a4f577 100644
  		} else if (option != MENUACTION_CHANGEMENU && option != MENUACTION_BRIGHTNESS && option != MENUACTION_DRAWDIST
  			&& option != MENUACTION_MUSICVOLUME && option != MENUACTION_SFXVOLUME
  			&& option != MENUACTION_CHECKSAVE && option != MENUACTION_UNK24
-@@ -4964,12 +5055,23 @@ CMenuManager::ProcessButtonPresses(void)
+@@ -4964,12 +5076,29 @@ CMenuManager::ProcessButtonPresses(void)
  
  					if (saveSlot >= 2 && saveSlot <= 9) {
  						m_nCurrSaveSlot = saveSlot - 2;
@@ -1060,6 +1087,12 @@ index 666774f..5a4f577 100644
  					}
  					break;
  				}
++				case MENUACTION_MULTIPLAYER:
++#if defined(RW_VULKAN) && (defined(__ANDROID__) || (defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)))
++					m_bMultiplayerMenuActive = true;
++					androidgame::VrOpenNativeMultiplayer(m_bGameNotLoaded);
++#endif
++					break;
 +				case MENUACTION_LOADAUTOSAVE:
 +					m_nCurrSaveSlot = AUTOSAVE_SLOT;
 +					ChangeScreen(MENUPAGE_LOAD_SLOT_CONFIRM, 0, true, true);
@@ -1126,19 +1159,21 @@ index 666774f..5a4f577 100644
  			RequestFrontEndShutDown();
  		}
  		// It's now in ThingsToDoBeforeGoingBack()
-@@ -5653,6 +5782,7 @@ CMenuManager::ShutdownJustMenu()
+@@ -5653,6 +5809,8 @@ CMenuManager::ShutdownJustMenu()
  	glfwSetInputMode(PSGLOBAL(window), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
  #endif
  	m_bMenuActive = false;
 +	m_bQuickSaveMenu = false;
++	m_bMultiplayerMenuActive = false;
  	CTimer::EndUserPause();
  }
  
-@@ -5735,6 +5865,7 @@ CMenuManager::SwitchMenuOnAndOff()
+@@ -5735,6 +5893,8 @@ CMenuManager::SwitchMenuOnAndOff()
  	// Just entered the save/safe zone
  	if (m_bSaveMenuActive && !m_bQuitGameNoCD) {
  		m_bSaveMenuActive = false;
 +		m_bQuickSaveMenu = false;
++		m_bMultiplayerMenuActive = false;
  		m_bMenuActive = true;
  		CTimer::StartUserPause();
  #ifdef PS2_SAVE_DIALOG
@@ -1352,20 +1387,22 @@ diff --git a/src/core/Frontend.h b/src/core/Frontend.h
 index 8b3eb2909bfdafce165be04e17f84d33e1de9a0e..6daf94889540cdca3a8ad256680ce5733b2888f8 100644
 --- a/src/core/Frontend.h
 +++ b/src/core/Frontend.h
-@@ -379,6 +379,8 @@ enum eMenuAction
+@@ -379,6 +379,9 @@ enum eMenuAction
  	MENUACTION_UNK112,
  	MENUACTION_REJECT_RETRY,
  	MENUACTION_UNK114,
 +	MENUACTION_LOADAUTOSAVE,
 +	MENUACTION_QUICKSAVE,
++	MENUACTION_MULTIPLAYER,
  //#ifdef ANISOTROPIC_FILTERING
  //	MENUACTION_MIPMAPS,
  //	MENUACTION_TEXTURE_FILTERING,
-@@ -625,6 +627,7 @@ public:
+@@ -625,6 +628,8 @@ public:
  	bool m_bQuitGameNoCD;
   bool m_bRenderGameInMenu;
  	bool m_bSaveMenuActive;
 +	bool m_bQuickSaveMenu;
++	bool m_bMultiplayerMenuActive;
  	bool m_bWantToLoad;
   char field_455;
  	bool m_bStartWaitingForKeyBind;

@@ -3,14 +3,18 @@
 #define LIBERTYVR_NET_GAME_SESSION_H
 
 #include "NetCoopActivities.h"
+#include "NetCoopDifficulty.h"
+#include "NetCoopDowned.h"
 #include "NetCoordinator.h"
 #include "NetDiscovery.h"
 #include "NetMatchRules.h"
+#include "NetMultiplayerMenuModel.h"
 #include "NetObjectiveModes.h"
 #include "NetProtocol.h"
 #include "NetRoomBroker.h"
 #include "NetServerFavorites.h"
 #include "NetSoloArcade.h"
+#include "NetStoryCoop.h"
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
 #include "NetWaveSurvival.h"
@@ -140,9 +144,29 @@ void RequestJoinWithReload(const std::string &hostIp,
                            uint16_t port = lcvr::net::kDefaultGamePort);
 void RequestJoinByRoomCodeWithReload(const std::string &roomCode);
 void RequestDisconnectToSinglePlayerWithReload();
+void RequestDisconnectToMainMenuOrSpWithReload();
 bool HasPendingWorldTransition();
+bool IsPendingTransitionReturnToMainMenu();
 // Executed at the top of the main frame loop (outside CGame::Process / CWorld::Process).
 bool ExecutePendingWorldTransition();
+
+// Story Co-op & Shared 5-Tab Multiplayer Hub Controls:
+void CycleSelectedCoopDifficulty(int direction);
+void CycleSelectedCoopSharedLives(int direction);
+void CycleSelectedMaxPlayers(int direction);
+void RefreshCoopSaveChoices();
+void CycleSelectedCoopSave(int direction);
+bool ImportSelectedSpSaveToCoop(std::string *outNotice = nullptr);
+bool DeleteSelectedCoopSave(std::string *outNotice = nullptr);
+bool RequestTransferScriptLead(uint8_t newLeadPlayerId);
+bool RequestSaveCoopCampaignNow(std::string *outNotice = nullptr);
+bool IsStoryCoopActive();
+bool IsLocalScriptLead();
+lcvr::net::MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSoloArcade);
+bool CycleMultiplayerMenuAction(lcvr::net::MpMenuRowAction action, int auxIndex, int direction,
+                                bool inMainMenu, std::string &outNotice);
+bool ActivateMultiplayerMenuAction(lcvr::net::MpMenuRowAction action, int auxIndex,
+                                   bool inMainMenu, bool skipConfirm, std::string &outNotice);
 
 void CycleSelectedMode(int direction);
 void CycleSelectedArena(int direction);

@@ -177,6 +177,9 @@ public:
 					handle = nextPeerHandle_++;
 					ev.peer->data = reinterpret_cast<void *>(static_cast<uintptr_t>(handle));
 				}
+				// Detect crashed clients promptly (~5-8 s) so orphaned peds/vehicles hand over quickly
+				// instead of stalling for ENet's 30 s default while still tolerating brief load spikes.
+				enet_peer_timeout(ev.peer, 12, 4500, 8000);
 				peers_[handle] = ev.peer;
 				outEvents.push_back({ TransportEvent::Type::Connected, handle, Channel::Control, {} });
 				break;

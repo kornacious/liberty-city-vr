@@ -196,14 +196,18 @@ inline uint8_t SelectBestAdopter(const Vec3 &entityPos,
 }
 
 inline AdoptPlan PlanPedAdoption(bool haveRow, bool haveBuiltReplica, bool dead,
-                                 AmbientPedKind pedKind, bool pursuitHandover = false)
+                                 AmbientPedKind pedKind, bool pursuitHandover = false,
+                                 bool allowNonCivConvert = false)
 {
 	if(!haveRow || !haveBuiltReplica || dead)
 		return AdoptPlan::Release;
 	if(pursuitHandover && pedKind == AmbientPedKind::Cop)
 		return AdoptPlan::RebuildAsCop;
-	if(pedKind != AmbientPedKind::Civilian)
+	if(pedKind != AmbientPedKind::Civilian){
+		if(allowNonCivConvert && pedKind != AmbientPedKind::WaveEnemy)
+			return (pedKind == AmbientPedKind::Cop) ? AdoptPlan::RebuildAsCop : AdoptPlan::Convert;
 		return AdoptPlan::Release;
+	}
 	return AdoptPlan::Convert;
 }
 

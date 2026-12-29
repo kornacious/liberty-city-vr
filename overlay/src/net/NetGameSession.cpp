@@ -10,6 +10,7 @@
 #include "NetObjectiveModes.h"
 #include "NetQuantize.h"
 #include "NetRoomBroker.h"
+#include "NetMpConfigStore.h"
 #include "NetServerFavorites.h"
 #include "NetSoloArcade.h"
 #include "NetSpawnResolver.h"
@@ -49,6 +50,7 @@
 #include "ColPoint.h"
 #include "Collision.h"
 #include "CopPed.h"
+#include "CutsceneHead.h"
 #include "CutsceneMgr.h"
 #include "Directory.h"
 #include "DMAudio.h"
@@ -103,12 +105,15 @@
 #include "World.h"
 #include "NetPedAnimSync.h"
 #include "Zones.h"
+#include "CoopSaveManager.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -171,6 +176,11 @@ struct RemoteAvatarProxy {
 std::string gLocalPlayerName = "ClientVR";
 FlatSimulatedRigPose gLocalSimulatedRig{};
 
+inline RpClump *SafeGetClump(CEntity *e)
+{
+	return (e != nil && e->m_rwObject != nil) ? e->GetClump() : nil;
+}
+
 inline CPed *ResolveAvatarProxyPed(RemoteAvatarProxy &proxy)
 {
 	return ResolvePedPoolRef(proxy.pedPoolRef);
@@ -192,6 +202,9 @@ struct SyncedWorldEntityProxy {
 	int32 driverPoolRef = -1;
 	uint16_t driverModelId = 0;
 	int32 driverLastAnimId = -1;
+	std::array<int32, 3> passengerPoolRefs{ -1, -1, -1 };
+	std::array<uint16_t, 3> passengerModelIds{ 0u, 0u, 0u };
+	std::array<int32, 3> passengerLastAnimIds{ -1, -1, -1 };
 	bool isKinematic = false;
 	uint8_t appliedDamageMask = 0;
 	uint32_t localHitPredictUntilMs = 0;
@@ -240,6 +253,7 @@ constexpr int32 kClaudeModelId = 0;
 // Clean 10-mode roster: FreeRoamNoTraffic retired (use Traffic: Off in Co-op Sandbox),
 // Stealth DM/TDM folded into the Stealth Ruleset toggle under Deathmatch & Team Deathmatch.
 constexpr GameModeId kSelectableModes[] = {
+	GameModeId::StoryCoop,
 	GameModeId::FreeRoamCoop,
 	GameModeId::WaveSurvival,
 	GameModeId::FenTy0_Deathmatch,
@@ -281,6 +295,55 @@ bool gSelectedStealthRuleset = false;
 bool gSelectedFriendlyFire = false;
 uint8_t gSelectedMinPlayers = 1;
 uint8_t gSelectedTargetRounds = 6;
+// Phase V3-11: Story / Mission Co-op & Main Menu Hub state
+CoopDifficultyPreset gSelectedCoopDifficulty = CoopDifficultyPreset::CoopBalanced;
+uint8_t gSelectedCoopSharedLives = 3;
+uint8_t gSelectedMaxPlayers = 4;
+bool gMpConfigLoaded = false;
+std::string gSavedCoopSavePathPref;
+uint32_t gStoryCoopSpawnWaitStartMs = 0;
+
+bool gEnteredMpFromMainMenu = false;
+struct CoopSavePickerChoice {
+	coopsave::CoopStartSource source = coopsave::CoopStartSource::NewCampaign;
+	int slotIndex = 0;
+	std::string savePath;
+	std::string label = "NEW CO-OP CAMPAIGN";
+	uint64_t campaignId = 0;
+};
+std::vector<CoopSavePickerChoice> gCoopSaveChoices;
+size_t gSelectedCoopSaveChoiceIdx = 0;
+uint64_t gActiveCoopCampaignId = 0;
+std::string gActiveCoopSavePath;
+coopsave::CoopSaveMetadata gActiveCoopMeta{};
+std::unordered_set<int32> gScaledMissionPedRefs;
+std::vector<int32> gSyncedCoopMissionBlips;
+std::array<std::string, 4> gLastLeadSpecialNames{};
+std::array<std::string, 4> gAppliedCoopSpecialNames{};
+struct LeadHighlightedAreaEntry {
+	Vec3 pos{};
+	float radius = 2.0f;
+	uint32_t seenAtMs = 0;
+};
+std::vector<LeadHighlightedAreaEntry> gLeadHighlightedAreas;
+std::unordered_map<uint16_t, VehicleNpcPassengersPacket> gLastSentNpcPaxByVehNetId;
+bool gLocalCoopDowned = false;
+bool gLocalCoopSpectating = false;
+bool gPrevLeadOnMission = false;
+bool gPrevLeadCutsceneRunning = false;
+std::string gLastLeadCutsceneName;
+uint16_t gCoopMissionSeq = 0;
+uint32_t gLastCoopMissionStateSyncMs = 0;
+uint32_t gLastCoopMissionBlipSyncMs = 0;
+uint32_t gLastCoopGarageSyncMs = 0;
+uint32_t gLastCoopProfileSyncMs = 0;
+uint32_t gLastCoopRevivePulseMs = 0;
+uint32_t gNextCoopSaveTransferId = 1;
+bool gCoopSaveTxActive = false;
+CoopSaveChunkMetaPacket gCoopSaveTxMeta{};
+std::vector<uint8_t> gCoopSaveTxBytes;
+uint16_t gCoopSaveTxNextChunk = 0;
+CoopSaveMirrorAssembler gCoopSaveRxAssembler;
 uint16_t gSelectedKillLimit = 20;
 uint16_t gSelectedTimeLimitMin = 5;
 uint16_t gSelectedObjectiveTarget = 0;
@@ -663,7 +726,7 @@ void RestoreLocalPassengerPhysicsState()
 			lp->RestoreHeadingRate();
 		}
 		lp->SetHeading(lp->m_fRotationCur);
-		if(RpClump *clump = lp->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+		if(RpClump *clump = SafeGetClump(lp); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 			if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
 				CAnimBlendLink *link = clumpData->link.next;
 				while(link != nil){
@@ -922,11 +985,15 @@ bool VerifyTempSaveFile(const std::string &path)
 
 bool SaveSinglePlayerTempSnapshot()
 {
-	if(FindPlayerPed() == nil || FrontEndMenuManager.m_bGameNotLoaded ||
-	   CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing()){
-		std::fprintf(stderr, "[NetSession] Temp SP save skipped (ped=%d notLoaded=%d cutscene=%d)\n",
+	const bool busyScriptOrCutscene =
+		CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+		CCutsceneMgr::HasLoaded() || CGame::playingIntro ||
+		CTheScripts::IsPlayerOnAMission();
+	if(FindPlayerPed() == nil || FrontEndMenuManager.m_bGameNotLoaded || busyScriptOrCutscene){
+		std::fprintf(stderr, "[NetSession] Temp SP save skipped (ped=%d notLoaded=%d cutscene=%d mission=%d intro=%d)\n",
 			FindPlayerPed() != nil ? 1 : 0, FrontEndMenuManager.m_bGameNotLoaded ? 1 : 0,
-			(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing()) ? 1 : 0);
+			(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded()) ? 1 : 0,
+			CTheScripts::IsPlayerOnAMission() ? 1 : 0, CGame::playingIntro ? 1 : 0);
 		return false;
 	}
 	const std::string path = GetTempSinglePlayerSavePath();
@@ -1134,8 +1201,14 @@ SessionManifest BuildLocalManifest(GameModeId mode, ArenaMapId arena)
 		: LocomotionPolicy::UnrestrictedDash;
 	m.hostTier = LocalHostTier();
 	m.mode = mode;
-	m.arena = arena;
-	m.maxPlayers = MaxPlayersForTier(m.hostTier);
+	m.arena = (mode == GameModeId::StoryCoop) ? ArenaMapId::LibertyCity : arena;
+	const uint8_t modeCap = MaxPlayersForMode(mode, m.hostTier);
+	m.maxPlayers = std::clamp<uint8_t>(gSelectedMaxPlayers, 2u, std::max<uint8_t>(2u, modeCap));
+	m.coopDifficulty = gSelectedCoopDifficulty;
+	m.coopSharedLives = std::clamp<uint8_t>(gSelectedCoopSharedLives, 0u, 10u);
+	m.coopCampaignId = gActiveCoopCampaignId;
+	if(mode == GameModeId::StoryCoop)
+		m.unlockAllIslands = false;
 	return m;
 }
 
@@ -1241,7 +1314,7 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 			bodyMode = NetPlayerBodyAnimMode::Knockdown;
 		}else if(player->m_nPedState == PED_GETUP){
 			bodyMode = NetPlayerBodyAnimMode::GetUp;
-		}else if(RpClump *clump = player->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+		}else if(RpClump *clump = SafeGetClump(player); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 			if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIGHIMPACT_FRONT) != nil ||
 			   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIT_FLOOR) != nil ||
 			   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_FALL_COLLAPSE) != nil ||
@@ -1300,7 +1373,7 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 	// When driving in button drive-by mode (ANIM_STD_CAR_DRIVEBY_LEFT/RIGHT), stream that exact
 	// lean-out animation layer so remote players & Studio animate the driver leaning out the window.
 	if(player->bInVehicle && !localDead){
-		if(RpClump *clump = player->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+		if(RpClump *clump = SafeGetClump(player); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 			CAnimBlendAssociation *dbAssoc = RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_LEFT);
 			if(dbAssoc == nil)
 				dbAssoc = RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_RIGHT);
@@ -1511,8 +1584,8 @@ NetVrRigSnapshot SampleLocalPlayerRig()
 void ClearProxyLeftWeapon(CPed *ped, RpAtomic *&leftWeaponAtomic, int32 &equippedLeftWeaponType)
 {
 	if(leftWeaponAtomic != nil){
-		if(ped != nil && ped->GetClump() != nil)
-			RpClumpRemoveAtomic(ped->GetClump(), leftWeaponAtomic);
+		if(ped != nil && SafeGetClump(ped) != nil)
+			RpClumpRemoveAtomic(SafeGetClump(ped), leftWeaponAtomic);
 		RpAtomicSetFrame(leftWeaponAtomic, nil);
 		RpAtomicDestroy(leftWeaponAtomic);
 		leftWeaponAtomic = nil;
@@ -1550,6 +1623,16 @@ void DestroyAllWorldEntities()
 				delete dp;
 			}
 		}
+		if(pPool != nil){
+			for(int32 pref : kv.second.passengerPoolRefs){
+				if(pref >= 0){
+					if(CPed *pp = pPool->GetAt(pref)){
+						CWorld::Remove(pp);
+						delete pp;
+					}
+				}
+			}
+		}
 		if(kv.second.poolRef < 0) continue;
 		if(kv.second.kind == NetEntityKind::Vehicle && vPool){
 			if(CVehicle *v = vPool->GetAt(kv.second.poolRef)){
@@ -1568,6 +1651,7 @@ void DestroyAllWorldEntities()
 	gHostedByTempId.clear();
 	gHostedNetToTempId.clear();
 	gHostedVehRefToTempId.clear();
+	gLastSentNpcPaxByVehNetId.clear();
 	gHostedPedRefToTempId.clear();
 	gNextAmbientTempId = 1;
 	gPendingClaimVehRefs.clear();
@@ -1839,9 +1923,9 @@ bool EnsureClaudeModelLoaded()
 		for(CPed *pp : redressProxies){
 			pp->m_modelIndex = -1;
 			pp->SetModelIndex(kClaudeModelId);
-			if(pp->GetClump() != nil){
+			if(SafeGetClump(pp) != nil){
 				RpClumpForAllAtomics(
-					pp->GetClump(),
+					SafeGetClump(pp),
 					CClumpModelInfo::SetAtomicRendererCB,
 					(void *)CVisibilityPlugins::RenderPlayerCB);
 			}
@@ -1926,9 +2010,24 @@ CPed *SpawnRemotePlayerAvatar(const Vec3 &pos, int32 preferredModelId = -1)
 	CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, modelId);
 	if(ped == nil)
 		return nil;
-	if(modelId == kClaudeModelId && ped->GetClump() != nil){
+	if(CPedModelInfo *pmi = static_cast<CPedModelInfo *>(CModelInfo::GetModelInfo(modelId))){
+		if(pmi->GetHitColModel() == nil){
+			if(RpClump *clump = SafeGetClump(ped)){
+#ifdef PED_SKIN
+				if(IsClumpSkinned(clump))
+					pmi->CreateHitColModelSkinned(clump);
+				else if(pmi->GetRwObject() != nil)
+					pmi->CreateHitColModel();
+#else
+				if(pmi->GetRwObject() != nil)
+					pmi->CreateHitColModel();
+#endif
+			}
+		}
+	}
+	if(modelId == kClaudeModelId && SafeGetClump(ped) != nil){
 		RpClumpForAllAtomics(
-			ped->GetClump(),
+			SafeGetClump(ped),
 			CClumpModelInfo::SetAtomicRendererCB,
 			(void *)CVisibilityPlugins::RenderPlayerCB);
 	}
@@ -1956,7 +2055,7 @@ void UpdatePedLocomotionAnim(CPed *ped, int32 &lastAnimId, float horizSpeed, boo
 {
 	if(ped == nil)
 		return;
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetClump(ped);
 	if(clump == nil)
 		return;
 	CVisibilityPlugins::SetClumpAlpha(clump, 255);
@@ -2083,7 +2182,7 @@ uint8_t ClassifyPedAnimState(CPed *p, bool hitStaggerActive)
 		return static_cast<uint8_t>(NetPedAnimState::GetUp);
 	if(hitStaggerActive || p->m_nPedState == PED_STAGGER)
 		return static_cast<uint8_t>(NetPedAnimState::HitStagger);
-	if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+	if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIT_FRONT) != nil ||
 		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HIT_BACK) != nil ||
 		   RpAnimBlendClumpGetAssociation(clump, ANIM_STD_HITBYGUN_FRONT) != nil ||
@@ -2106,7 +2205,7 @@ uint8_t ClassifyPedAnimState(CPed *p, bool hitStaggerActive)
 		return static_cast<uint8_t>(NetPedAnimState::DuckCower);
 	if(p->m_nPedState == PED_ATTACK || p->m_nPedState == PED_FIGHT)
 		return static_cast<uint8_t>(NetPedAnimState::MeleeAttack);
-	if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+	if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_PUNCH) != nil)
 			return static_cast<uint8_t>(NetPedAnimState::MeleeAttack);
 		if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CHAT) != nil)
@@ -2149,7 +2248,7 @@ void ApplyAuthoritativePedInteraction(CPed *p, const EntityInteractionNotificati
 			p->m_fleeTimer = CTimer::GetTimeInMilliseconds() + 15000u;
 		}else{
 			p->Say(SOUND_PED_EVADE);
-			if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump))
+			if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump))
 				CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_HIT_FRONT, 8.0f);
 			p->m_fRotationDest = awayYaw;
 			p->SetFlee(threatPos, 15000);
@@ -2158,7 +2257,7 @@ void ApplyAuthoritativePedInteraction(CPed *p, const EntityInteractionNotificati
 		}
 	}else if(ev.kind == EntityInteractionKind::MeleeHit || ev.kind == EntityInteractionKind::BulletHit){
 		p->Say(ev.kind == EntityInteractionKind::BulletHit ? SOUND_PED_BULLET_HIT : SOUND_PED_HIT);
-		if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+		if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 			const AnimationId hitAnim = (ev.kind == EntityInteractionKind::BulletHit)
 				? ANIM_STD_HITBYGUN_FRONT
 				: ANIM_STD_HIT_FRONT;
@@ -2235,7 +2334,7 @@ void SyncProxyHeldWeapon(CPed *ped, int32 &equippedWeaponType,
 	}
 	if(desiredLeft != equippedLeftWeaponType){
 		ClearProxyLeftWeapon(ped, leftWeaponAtomic, equippedLeftWeaponType);
-		if(desiredLeft != WEAPONTYPE_UNARMED && ped->GetClump() != nil &&
+		if(desiredLeft != WEAPONTYPE_UNARMED && SafeGetClump(ped) != nil &&
 		   ped->m_pFrames[PED_HANDL] != nil && ped->m_pFrames[PED_HANDL]->frame != nil){
 			if(CBaseModelInfo *mi = ensureWeaponModelLoaded(desiredLeft)){
 				RpAtomic *atomic = (RpAtomic *)(mi->CreateInstance());
@@ -2244,7 +2343,7 @@ void SyncProxyHeldWeapon(CPed *ped, int32 &equippedWeaponType,
 					RpAtomicSetFrame(atomic, ped->m_pFrames[PED_HANDL]->frame);
 					if(oldFrame != nil)
 						RwFrameDestroy(oldFrame);
-					RpClumpAddAtomic(ped->GetClump(), atomic);
+					RpClumpAddAtomic(SafeGetClump(ped), atomic);
 					leftWeaponAtomic = atomic;
 					equippedLeftWeaponType = desiredLeft;
 				}
@@ -2420,8 +2519,18 @@ CPed *SpawnSeatedVehicleDriverProxy(uint16_t modelId, const CVector &pos)
 	// Stream ambient ped models asynchronously without STREAMFLAGS_DONT_REMOVE so
 	// streaming memory never fills up and force-evicts live scene buildings.
 	if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil){
-		CStreaming::RequestModel(mid, 0);
-		return nil;
+		if(mid >= MI_SPECIAL01 && mid <= MI_SPECIAL04){
+			const std::string &sname = gAppliedCoopSpecialNames[static_cast<size_t>(mid - MI_SPECIAL01)];
+			if(!sname.empty()){
+				CStreaming::RequestSpecialModel(mid, sname.c_str(), STREAMFLAGS_DEPENDENCY);
+				CStreaming::LoadAllRequestedModels(false);
+			}
+			if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
+				return nil;
+		}else{
+			CStreaming::RequestModel(mid, 0);
+			return nil;
+		}
 	}
 
 	CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, mid);
@@ -2505,8 +2614,18 @@ CPed *SpawnRemoteProxyPed(const Vec3 &pos, int32 modelIndex = MI_MALE01)
 	if(mi == nil)
 		return nil;
 	if(!CStreaming::HasModelLoaded(modelIndex) || mi->GetRwObject() == nil){
-		CStreaming::RequestModel(modelIndex, 0);
-		return nil;
+		if(modelIndex >= MI_SPECIAL01 && modelIndex <= MI_SPECIAL04){
+			const std::string &sname = gAppliedCoopSpecialNames[static_cast<size_t>(modelIndex - MI_SPECIAL01)];
+			if(!sname.empty()){
+				CStreaming::RequestSpecialModel(modelIndex, sname.c_str(), STREAMFLAGS_DEPENDENCY);
+				CStreaming::LoadAllRequestedModels(false);
+			}
+			if(!CStreaming::HasModelLoaded(modelIndex) || mi->GetRwObject() == nil)
+				return nil;
+		}else{
+			CStreaming::RequestModel(modelIndex, 0);
+			return nil;
+		}
 	}
 
 	CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, modelIndex);
@@ -2707,7 +2826,8 @@ int32 ActiveSessionRaceVehicleModel()
 
 void GrantModeStarterLoadout(GameModeId mode, uint8_t teamId, CPlayerPed *ped, bool spawnModeVehicle)
 {
-	if(ped == nil || mode == GameModeId::FreeRoamCoop || mode == GameModeId::FreeRoamNoTraffic)
+	if(ped == nil || mode == GameModeId::FreeRoamCoop || mode == GameModeId::FreeRoamNoTraffic ||
+	   mode == GameModeId::StoryCoop)
 		return;
 	if(mode == GameModeId::FenTy1_DeathmatchStealth || mode == GameModeId::FenTy3_TeamDeathmatchStealth){
 		GiveWeaponLoaded(ped, WEAPONTYPE_BASEBALLBAT, 1);
@@ -2785,8 +2905,18 @@ CPed *SpawnOwnedWaveCombatantPed(const ManagedNetEntity &ent)
 	if(mi == nil)
 		return nil;
 	if(!CStreaming::HasModelLoaded(modelIndex) || mi->GetRwObject() == nil){
-		CStreaming::RequestModel(modelIndex, 0);
-		return nil;
+		if(modelIndex >= MI_SPECIAL01 && modelIndex <= MI_SPECIAL04){
+			const std::string &sname = gAppliedCoopSpecialNames[static_cast<size_t>(modelIndex - MI_SPECIAL01)];
+			if(!sname.empty()){
+				CStreaming::RequestSpecialModel(modelIndex, sname.c_str(), STREAMFLAGS_DEPENDENCY);
+				CStreaming::LoadAllRequestedModels(false);
+			}
+			if(!CStreaming::HasModelLoaded(modelIndex) || mi->GetRwObject() == nil)
+				return nil;
+		}else{
+			CStreaming::RequestModel(modelIndex, 0);
+			return nil;
+		}
 	}
 
 	const eWeaponType wt = (ent.extra0 >= static_cast<int8_t>(WEAPONTYPE_COLT45) &&
@@ -3235,7 +3365,11 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 void ApplyMultiplayerWorldPolicies(bool active, TrafficDensityMode traffic,
                                    HostTier /*lowestTier*/, uint8_t /*playerCount*/)
 {
-	QuestSetMultiplayerMissionless(active);
+	const bool keepStoryScripts = active &&
+		((gClient && gClient->GetState() == NetClientSession::State::Connected &&
+		  gClient->ServerManifest().mode == GameModeId::StoryCoop && gClient->IsLocalScriptLead()) ||
+		 (gRole == SessionRole::HostListenServer && gSelectedMode == GameModeId::StoryCoop));
+	QuestSetMultiplayerMissionless(active && !keepStoryScripts);
 	WorldSession::SetMode(active
 		? WorldSession::EngineMode::MultiplayerClient
 		: WorldSession::EngineMode::SinglePlayer);
@@ -3532,6 +3666,60 @@ void TeleportLocalPlayerToSafeStreet(ArenaMapId arena,
 	}else{
 		TheCamera.RestoreWithJumpCut();
 	}
+}
+
+void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float leadYawRad)
+{
+	CPlayerPed *player = FindPlayerPed();
+	if(player == nil)
+		return;
+	DetachLocalPlayerFromVehicle(player);
+
+	const Vec3 regroup = ComputeCrewRegroupOffsetPos(
+		leadPos, leadYawRad, static_cast<uint8_t>((localPid % 3u) + 1u));
+	CVector target = ClampToSafeWorldSectorBounds(regroup);
+
+	// Ensure target island collision is loaded before probing ground Z (supports Staunton & Shoreside!).
+	const eLevelName targetLevel = CTheZones::GetLevelFromPosition(&target);
+	if(targetLevel != CGame::currLevel){
+		CTimer::Suspend();
+		CGame::currLevel = targetLevel;
+		CCollision::SortOutCollisionAfterLoad();
+		CStreaming::LoadScene(target);
+		CStreaming::LoadAllRequestedModels(false);
+		CTimer::Resume();
+	}else{
+		CStreaming::LoadScene(target);
+	}
+
+	bool foundGround = false;
+	const float gz = CWorld::FindGroundZFor3DCoord(target.x, target.y, target.z + 3.0f, &foundGround);
+	float waterZ = -1000.0f;
+	const bool hasWater = CWaterLevel::GetWaterLevelNoWaves(target.x, target.y, target.z, &waterZ);
+	const bool aboveWater = (!hasWater || gz > waterZ + 0.35f);
+	const float feetOffset = std::max(0.95f, player->GetDistanceFromCentreOfMassToBaseOfModel());
+	if(foundGround && std::isfinite(gz) && aboveWater && std::fabs(gz - leadPos.z) <= 5.0f){
+		target.z = gz + feetOffset;
+		player->Teleport(target);
+		player->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+		player->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+		player->m_collPoly.valid = false;
+		player->m_pCurrentPhysSurface = nil;
+		player->m_pCurSurface = nil;
+		player->bIsStanding = true;
+		player->bWasStanding = true;
+		player->bIsInTheAir = false;
+		player->bIsLanding = false;
+		player->m_fRotationCur = leadYawRad;
+		player->m_fRotationDest = leadYawRad;
+		player->SetHeading(leadYawRad);
+		CStreaming::LoadScene(target);
+		TheCamera.Fade(0.0f, FADE_IN);
+		TheCamera.RestoreWithJumpCut();
+		return;
+	}
+	// Fallback (e.g. host is in water, mid-air, or narrow interior): spawn on nearest safe street beside host.
+	TeleportLocalPlayerToSafeStreet(ArenaMapId::LibertyCity, localPid, &leadPos, &leadYawRad);
 }
 
 // Snaps a vehicle spawn anchor strictly onto a ground-level asphalt PATH_CAR road lane
@@ -5224,7 +5412,7 @@ void BridgeHostAmbientWorld(uint32_t nowMs)
 				}
 				if((nowMs - rd.lastAttackMs) >= 1150u){
 					rd.lastAttackMs = nowMs;
-					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+					if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 						if(CAnimBlendAssociation *pa = CAnimManager::BlendAnimation(clump, ASSOCGRP_STD, ANIM_STD_PUNCH, 8.0f))
 							pa->speed = 1.0f;
 					}
@@ -5591,21 +5779,36 @@ void EraseHostedRecordByTempId(uint32_t tempId, bool releaseOnServer)
 	gHostedByTempId.erase(it);
 }
 
+bool IsRemoteAvatarPedRef(int32 pedRef);
+bool IsRemoteWorldReplicaPedRef(int32 pedRef, uint8_t *outAnimState = nullptr);
+
 bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate)
 {
-	if(v == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+	if(gReplicaConstructGuard > 0 || v == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
-	if(!bypassTrafficGate && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
+	// Never claim transient vehicles while the intro sequence or a cutscene is running/loading!
+	if(CGame::playingIntro || CCutsceneMgr::IsRunning() ||
+	   CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded())
+		return false;
+	const bool isStoryMissionVeh =
+		(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+		 gClient->IsLocalScriptLead() &&
+		 v->VehicleCreatedBy == MISSION_VEHICLE);
+	if(!isStoryMissionVeh && !bypassTrafficGate && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
 		return false;
 	if((!v->IsCar() && !v->IsBoat()) || v->IsTrain() || v->IsHeli() || v->IsRealPlane())
 		return false;
-	if(v->VehicleCreatedBy != RANDOM_VEHICLE || v->bIsLocked)
+	if(!isStoryMissionVeh && (v->VehicleCreatedBy != RANDOM_VEHICLE || v->bIsLocked))
 		return false;
 	if(!IsInsideSafeWorldSectorBounds(v->GetPosition()))
 		return false;
 	const int32 ref = CPools::GetVehicleRef(v);
 	if(ref < 0 || gVehRefToNetId.count(ref) || gHostedVehRefToTempId.count(ref))
 		return false;
+	for(const auto &wkv : gWorldEntities){
+		if(wkv.second.kind == NetEntityKind::Vehicle && wkv.second.poolRef == ref)
+			return false;
+	}
 
 	const uint32_t tempId = gNextAmbientTempId++;
 	const CVector vp = v->GetPosition();
@@ -5616,7 +5819,7 @@ bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate)
 	const int8_t e1 = static_cast<int8_t>(v->m_aExtras[1]);
 	if(!gClient->ClaimLocalAmbientEntity(
 			tempId, NetEntityKind::Vehicle, modelId,
-			{ vp.x, vp.y, vp.z }, 0u, c1, c2, e0, e1))
+			{ vp.x, vp.y, vp.z }, 0u, c1, c2, e0, e1, isStoryMissionVeh))
 		return false;
 
 	HostedAmbientEntity h{};
@@ -5636,17 +5839,49 @@ bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate)
 
 bool ClaimLocalPedIfEligible(CPed *p)
 {
-	if(p == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+	if(gReplicaConstructGuard > 0 || p == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return false;
-	if(gClient->ServerManifest().traffic == TrafficDensityMode::Off)
-		return false;
-	if(p->IsPlayer() || p->bInVehicle || p->CharCreatedBy != RANDOM_CHAR)
-		return false;
-	if(!IsInsideSafeWorldSectorBounds(p->GetPosition()))
+	// Never claim player peds, in-vehicle peds, or peds while the intro or a cutscene is loading/running
+	// (prevents claiming transient intro/cutscene actors or creating leftover non-colliding clones).
+	if(p->IsPlayer() || p->bInVehicle || CGame::playingIntro ||
+	   CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded())
 		return false;
 	const int32 ref = CPools::GetPedRef(p);
 	if(ref < 0 || gHostedPedRefToTempId.count(ref))
 		return false;
+	// Never claim remote player avatar proxies (which use MISSION_CHAR) or remote world replicas!
+	// Claiming them would bounce a player's own avatar back as an NPC ("Stand") or clone peers' peds.
+	if(IsRemoteAvatarPedRef(ref) || IsRemoteWorldReplicaPedRef(ref))
+		return false;
+	const bool isStoryMissionPed =
+		(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+		 gClient->IsLocalScriptLead() &&
+		 p->CharCreatedBy == MISSION_CHAR);
+	if(!isStoryMissionPed && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
+		return false;
+	if(!isStoryMissionPed && p->CharCreatedBy != RANDOM_CHAR)
+		return false;
+	if(!IsInsideSafeWorldSectorBounds(p->GetPosition()))
+		return false;
+
+	// Phase V3-11: Apply Dynamic Difficulty scaling once to hostile MISSION_CHAR peds on Lead.
+	if(isStoryMissionPed && !gScaledMissionPedRefs.count(ref)){
+		gScaledMissionPedRefs.insert(ref);
+		const bool isGangOrCrim = (p->m_nPedType >= PEDTYPE_GANG1 && p->m_nPedType <= PEDTYPE_GANG9) ||
+		                          p->m_nPedType == PEDTYPE_CRIMINAL;
+		const bool threatensPlayer = (p->m_pSeekTarget != nil && p->m_pSeekTarget == FindPlayerPed());
+		const bool friendlyOrEscort = (p->m_nPedType == PEDTYPE_SPECIAL || p->m_nPedType == PEDTYPE_CIVFEMALE ||
+		                               p->m_nPedType == PEDTYPE_CIVMALE || p->m_nPedType == PEDTYPE_PROSTITUTE) &&
+		                              !threatensPlayer;
+		if(ShouldScaleMissionPedForDifficulty(true, false, friendlyOrEscort, threatensPlayer, isGangOrCrim)){
+			const uint8_t activeCrew = static_cast<uint8_t>(std::clamp<size_t>(gRemoteProxies.size() + 1u, 1u, 4u));
+			const auto diff = ComputeCoopDifficultyScaling(gClient->ServerManifest().coopDifficulty, activeCrew);
+			p->m_fHealth = ScaleMissionPedHealth(p->m_fHealth, diff);
+			if(diff.enemyArmourFlat > 0.0f && p->m_fArmour < diff.enemyArmourFlat)
+				p->m_fArmour = diff.enemyArmourFlat;
+			p->m_wepAccuracy = ScaleMissionPedAccuracy(p->m_wepAccuracy, diff);
+		}
+	}
 
 	const uint32_t tempId = gNextAmbientTempId++;
 	const CVector pp = p->GetPosition();
@@ -5654,7 +5889,7 @@ bool ClaimLocalPedIfEligible(CPed *p)
 	const uint8_t pedType = static_cast<uint8_t>(ClassifyAmbientPedKind(p));
 	if(!gClient->ClaimLocalAmbientEntity(
 			tempId, NetEntityKind::AmbientPed, modelId,
-			{ pp.x, pp.y, pp.z }, pedType))
+			{ pp.x, pp.y, pp.z }, pedType, 0xFFu, 0xFFu, -2, -2, isStoryMissionPed))
 		return false;
 
 	HostedAmbientEntity h{};
@@ -5663,7 +5898,7 @@ bool ClaimLocalPedIfEligible(CPed *p)
 	h.poolRef = ref;
 	h.modelId = modelId;
 	h.pedType = pedType;
-	h.lastHealth = static_cast<uint16_t>(std::clamp(p->m_fHealth, 0.0f, 255.0f));
+	h.lastHealth = static_cast<uint16_t>(std::clamp(p->m_fHealth, 0.0f, 600.0f));
 	h.lastDeadOrWrecked = p->DyingOrDead() || p->m_fHealth <= 0.0f;
 	gHostedByTempId[tempId] = h;
 	gHostedPedRefToTempId[ref] = tempId;
@@ -6029,6 +6264,39 @@ bool OnDistributedShouldBlockPedDamage(CPed *ped, CEntity *attacker, int32_t wea
 	if(ped == localPed){
 		if(gClient->ServerManifest().allowCheats && IsLocalPlayerInvulnerable(localPed))
 			return true;
+		// Phase V3-11: Story Co-op dynamic incoming NPC damage scaling + Downed/Bleedout gate
+		// (prevents instant Player-0 deatharrest mission failure while crew can still revive!).
+		if(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+		   gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::MissionActive){
+			if(gLocalCoopDowned || gLocalCoopSpectating)
+				return true;
+			const uint8_t activeCrew = static_cast<uint8_t>(std::clamp<size_t>(gRemoteProxies.size() + 1u, 1u, 4u));
+			const auto diff = ComputeCoopDifficultyScaling(gClient->ServerManifest().coopDifficulty, activeCrew);
+			const float scaledDmg = ScaleIncomingNpcDamage(damage, diff);
+			const float extraDmg = std::max(0.0f, scaledDmg - damage);
+			if(extraDmg > 0.0f){
+				if(localPed->m_fArmour >= extraDmg)
+					localPed->m_fArmour -= extraDmg;
+				else{
+					const float rem = extraDmg - localPed->m_fArmour;
+					localPed->m_fArmour = 0.0f;
+					localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth - rem);
+				}
+			}
+			const float effectivePool = localPed->m_fHealth + localPed->m_fArmour;
+			if(effectivePool - damage <= 1.0f && !gRemoteProxies.empty()){
+				localPed->m_fArmour = 0.0f;
+				localPed->m_fHealth = 1.0f;
+				gLocalCoopDowned = true;
+				const CVector lp = localPed->GetPosition();
+				CoopObjectiveTriggerEvent dev{};
+				dev.kind = CoopObjectiveTriggerKind::DownedReported;
+				dev.pos = { lp.x, lp.y, lp.z };
+				gClient->SendCoopObjectiveTrigger(dev);
+				ShowModeHudBanner("DOWNED! WAIT FOR TEAMMATE VR REVIVE", 3000u, SOUND_FRONTEND_FAIL);
+				return true;
+			}
+		}
 		return false;
 	}
 	uint16_t netId = kInvalidEntityId;
@@ -6217,6 +6485,7 @@ void OnDistributedPickupTaken(int16_t modelIndex, float x, float y, float z)
 {
 	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return;
+	const bool isStoryCoop = (gClient->ServerManifest().mode == GameModeId::StoryCoop);
 	SharedPickupKind kind{};
 	bool syncable = false;
 	if(modelIndex == MI_PICKUP_BRIBE){
@@ -6227,18 +6496,34 @@ void OnDistributedPickupTaken(int16_t modelIndex, float x, float y, float z)
 			? static_cast<uint8_t>(std::clamp<int>(lp->m_pWanted->GetWantedLevel(), 0, 6))
 			: 0u;
 		ArmAllWantedPeerHolds(newStars, SessionClockMs());
-	}else if(modelIndex == MI_PICKUP_HEALTH){
-		kind = SharedPickupKind::Health;
-		syncable = true;
-	}else if(modelIndex == MI_PICKUP_BODYARMOUR){
-		kind = SharedPickupKind::Armour;
-		syncable = true;
 	}else if(modelIndex == MI_COLLECTABLE1){
 		kind = SharedPickupKind::HiddenPackage;
 		syncable = true;
+		if(isStoryCoop && !gClient->IsLocalScriptLead()){
+			CoopObjectiveTriggerEvent ev{};
+			ev.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
+			ev.modelIndex = static_cast<uint16_t>(MI_COLLECTABLE1);
+			ev.pos = { x, y, z };
+			gClient->SendCoopObjectiveTrigger(ev);
+		}
+	}else if(modelIndex == MI_PICKUP_HEALTH){
+		kind = SharedPickupKind::Health;
+		// Hybrid Co-op Pickups: Health/Armour/Weapons are per-player instanced in Story Co-op!
+		syncable = !isStoryCoop;
+	}else if(modelIndex == MI_PICKUP_BODYARMOUR){
+		kind = SharedPickupKind::Armour;
+		syncable = !isStoryCoop;
 	}else if(CPickups::WeaponForModel(modelIndex) != WEAPONTYPE_UNARMED){
 		kind = SharedPickupKind::Weapon;
-		syncable = true;
+		syncable = !isStoryCoop;
+	}else if(isStoryCoop && !gClient->IsLocalScriptLead() &&
+	         gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::MissionActive){
+		// Non-weapon scripted mission objective pickup (e.g. Evidence / Packages) -> forward to Lead!
+		CoopObjectiveTriggerEvent ev{};
+		ev.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
+		ev.modelIndex = static_cast<uint16_t>(std::max<int16_t>(0, modelIndex));
+		ev.pos = { x, y, z };
+		gClient->SendCoopObjectiveTrigger(ev);
 	}
 	if(syncable)
 		gClient->SendPickupTaken(kind, { x, y, z }, 0xFFu, static_cast<uint16_t>(std::max<int16_t>(0, modelIndex)), 0u);
@@ -6266,7 +6551,7 @@ bool IsRemoteAvatarPedRef(int32 pedRef)
 	return false;
 }
 
-bool IsRemoteWorldReplicaPedRef(int32 pedRef, uint8_t *outAnimState = nullptr)
+bool IsRemoteWorldReplicaPedRef(int32 pedRef, uint8_t *outAnimState)
 {
 	if(pedRef < 0)
 		return false;
@@ -6276,8 +6561,13 @@ bool IsRemoteWorldReplicaPedRef(int32 pedRef, uint8_t *outAnimState = nullptr)
 				*outAnimState = kv.second.lastAnimState;
 			return true;
 		}
-		if(kv.second.kind == NetEntityKind::Vehicle && kv.second.driverPoolRef == pedRef){
-			return true;
+		if(kv.second.kind == NetEntityKind::Vehicle){
+			if(kv.second.driverPoolRef == pedRef)
+				return true;
+			for(int32 pref : kv.second.passengerPoolRefs){
+				if(pref == pedRef)
+					return true;
+			}
 		}
 	}
 	return false;
@@ -6383,7 +6673,7 @@ void RevivePedCleanlyForMultiplayer(CPed *p, float restoredHp, bool isOwner)
 	p->bKnockedUpIntoAir = false;
 	p->bFadeOut = false;
 	p->m_pCollidingEntity = nil;
-	if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+	if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 		if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
 			CAnimBlendLink *link = clumpData->link.next;
 			while(link != nil){
@@ -6481,7 +6771,7 @@ void ReleaseDraggedOutPuller(int32 pullerRef)
 		return;
 	if(!puller->DyingOrDead())
 		puller->bUsesCollision = true;
-	if(RpClump *clump = puller->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+	if(RpClump *clump = SafeGetClump(puller); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 		if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
 			CAnimBlendLink *link = clumpData->link.next;
 			while(link != nil){
@@ -6560,7 +6850,7 @@ static void DriveDraggedOutPuller(CPed *puller, int32 pullerRef, CVehicle *veh, 
 	puller->UpdateRwFrame();
 	puller->RemoveAndAdd();
 
-	RpClump *clump = puller->GetClump();
+	RpClump *clump = SafeGetClump(puller);
 	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
 		return;
 	if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
@@ -6875,6 +7165,1234 @@ void StepLocalPassengerThreatAndArrest(uint32_t nowMs)
 	}
 }
 
+// ============================================================================
+// Phase V3-11: Story / Mission Co-op Runtime (Lead Script Authority, Multi-Player
+// Objective Opcodes, Synced Cutscenes, Downed/Revive, Shared Garages & Save Mirror)
+// ============================================================================
+
+std::string GetActiveSavePrefixString()
+{
+	std::string prefix;
+	if(DefaultPCSaveFileName[0] != '\0'){
+		prefix = DefaultPCSaveFileName;
+	}else{
+		const char *root = platform::storageRoot();
+		if(root != nullptr && root[0] != '\0')
+			prefix = std::string(root) + "/";
+	}
+	for(char &c : prefix){
+		if(c == '\\') c = '/';
+	}
+	return prefix;
+}
+
+void ClearSyncedCoopMissionBlips()
+{
+	for(int32 b : gSyncedCoopMissionBlips){
+		if(b != 0)
+			CRadar::ClearBlip(b);
+	}
+	gSyncedCoopMissionBlips.clear();
+}
+
+void ResetStoryCoopRuntimeState()
+{
+	ClearSyncedCoopMissionBlips();
+	gScaledMissionPedRefs.clear();
+	gLastLeadSpecialNames = {};
+	gAppliedCoopSpecialNames = {};
+	gLeadHighlightedAreas.clear();
+	gLastSentNpcPaxByVehNetId.clear();
+	gLocalCoopDowned = false;
+	gLocalCoopSpectating = false;
+	gPrevLeadOnMission = false;
+	gPrevLeadCutsceneRunning = false;
+	gLastLeadCutsceneName.clear();
+	gCoopMissionSeq = 0;
+	gLastCoopMissionStateSyncMs = 0;
+	gLastCoopMissionBlipSyncMs = 0;
+	gLastCoopGarageSyncMs = 0;
+	gLastCoopProfileSyncMs = 0;
+	gLastCoopRevivePulseMs = 0;
+	gCoopSaveTxActive = false;
+	gCoopSaveTxBytes.clear();
+	gCoopSaveTxNextChunk = 0;
+	gCoopSaveRxAssembler.Reset();
+}
+
+coopsave::CoopPlayerProfileEntry CaptureLocalPlayerProfile()
+{
+	coopsave::CoopPlayerProfileEntry pe{};
+	pe.playerName = gLocalPlayerName.empty() ? "HostVR" : gLocalPlayerName;
+	pe.money = CWorld::Players[0].m_nMoney;
+	pe.avatarId = GetLocalAvatarModelId();
+	if(CPlayerPed *lp = FindPlayerPed()){
+		pe.health = static_cast<uint8_t>(std::clamp(lp->m_fHealth, 1.0f, 100.0f));
+		pe.armour = static_cast<uint8_t>(std::clamp(lp->m_fArmour, 0.0f, 100.0f));
+		pe.weaponMask = 0u;
+		for(int s = 0; s < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS && s < 13; ++s){
+			const CWeapon &w = lp->m_weapons[s];
+			if(w.m_eWeaponType != WEAPONTYPE_UNARMED){
+				pe.weaponMask |= static_cast<uint16_t>(1u << s);
+				pe.weaponAmmo[s] = static_cast<uint16_t>(std::clamp<int32>(w.m_nAmmoTotal, 0, 9999));
+			}
+		}
+	}
+	return pe;
+}
+
+bool TriggerCoopSaveAndMirrorSync(const std::string &overridePath, bool isAutosave, std::string *outNotice)
+{
+	if(!gClient || !gClient->IsLocalScriptLead())
+		return false;
+	if(FindPlayerPed() == nil || CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing()){
+		if(outNotice) *outNotice = "CANNOT SAVE DURING CUTSCENE";
+		return false;
+	}
+	const std::string savePrefix = GetActiveSavePrefixString();
+	const std::string coopDir = coopsave::ResolveCoopDirectoryFromSavePrefix(savePrefix);
+	std::error_code ec;
+	std::filesystem::create_directories(std::filesystem::u8path(coopDir), ec);
+
+	const std::string targetPath = !overridePath.empty()
+		? overridePath
+		: (isAutosave ? coopsave::CoopAutosavePath(coopDir)
+		              : (!gActiveCoopSavePath.empty() ? gActiveCoopSavePath : coopsave::CoopAutosavePath(coopDir)));
+	if(targetPath.empty() || targetPath.size() >= sizeof(LoadFileName))
+		return false;
+
+	const std::string tmpPath = targetPath + ".coop.tmp";
+	CFileMgr::SetDir("");
+	const int file = CFileMgr::OpenFile(tmpPath.c_str(), "wb");
+	if(file == 0)
+		return false;
+	CGame::TidyUpMemory(true, false);
+	const bool ok = GenericSave(file);
+	const bool closedOk = (CFileMgr::CloseFile(file) == 0);
+	const bool valid = ok && closedOk && VerifyTempSaveFile(tmpPath);
+	if(!valid){
+		std::remove(tmpPath.c_str());
+		if(outNotice) *outNotice = "CO-OP SAVE FAILED";
+		return false;
+	}
+
+	std::filesystem::rename(std::filesystem::u8path(tmpPath), std::filesystem::u8path(targetPath), ec);
+	if(ec){
+		std::filesystem::remove(std::filesystem::u8path(targetPath), ec);
+		ec.clear();
+		std::filesystem::rename(std::filesystem::u8path(tmpPath), std::filesystem::u8path(targetPath), ec);
+		if(ec){
+			std::remove(tmpPath.c_str());
+			return false;
+		}
+	}
+
+	if(gActiveCoopCampaignId == 0u)
+		gActiveCoopCampaignId = coopsave::GenerateCampaignId(static_cast<uint64_t>(SessionClockMs()));
+	gActiveCoopMeta.campaignId = gActiveCoopCampaignId;
+	gActiveCoopMeta.upstateVariant = QuestUpstate::Active();
+	gActiveCoopMeta.leadPlayerName = gLocalPlayerName.empty() ? "HostVR" : gLocalPlayerName;
+	gActiveCoopMeta.difficultyPreset = static_cast<uint8_t>(gClient->ServerManifest().coopDifficulty);
+	gActiveCoopMeta.sharedLives = gClient->ServerManifest().coopSharedLives;
+	gActiveCoopMeta.updatedUnixSec = static_cast<uint64_t>(std::time(nullptr));
+	gActiveCoopMeta.isSyncedMirror = false;
+	if(CStats::LastMissionPassedName[0] != '\0'){
+		const wchar *wtitle = TheText.Get(CStats::LastMissionPassedName);
+		std::string ascii;
+		if(wtitle != nil){
+			for(int i = 0; i < 48 && wtitle[i] != 0; ++i){
+				if(wtitle[i] >= 0x20 && wtitle[i] < 0x7F)
+					ascii.push_back(static_cast<char>(wtitle[i]));
+			}
+		}
+		if(!ascii.empty())
+			gActiveCoopMeta.lastMissionName = ascii;
+	}
+	coopsave::UpsertCrewProfile(gActiveCoopMeta, CaptureLocalPlayerProfile());
+	coopsave::WriteMetadataAtomic(coopsave::MetaPathForSave(targetPath), gActiveCoopMeta);
+
+	// Queue chunked BLAKE2b-256 verified mirror transfer to all joined non-lead crew members.
+	if(!gRemoteProxies.empty()){
+		std::ifstream rf(targetPath, std::ios::binary);
+		if(rf){
+			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+			if(!bytes.empty() && bytes.size() <= kCoopSaveMaxBytes){
+				gCoopSaveTxBytes = std::move(bytes);
+				gCoopSaveTxMeta = CoopSaveChunkMetaPacket{};
+				gCoopSaveTxMeta.transferId = gNextCoopSaveTransferId++;
+				gCoopSaveTxMeta.campaignId = gActiveCoopCampaignId;
+				gCoopSaveTxMeta.upstateVariant = QuestUpstate::Active();
+				gCoopSaveTxMeta.totalBytes = static_cast<uint32_t>(gCoopSaveTxBytes.size());
+				gCoopSaveTxMeta.totalChunks = static_cast<uint16_t>(
+					(gCoopSaveTxBytes.size() + kCoopSaveChunkBytes - 1u) / kCoopSaveChunkBytes);
+				gCoopSaveTxMeta.blake2bHash = ComputeCoopSaveDigest(gCoopSaveTxBytes.data(), gCoopSaveTxBytes.size());
+				gCoopSaveTxMeta.missionLabel = gActiveCoopMeta.lastMissionName;
+				gCoopSaveTxMeta.metadataText = coopsave::SerializeMetadata(gActiveCoopMeta);
+				gCoopSaveTxNextChunk = 0u;
+				gCoopSaveTxActive = gClient->SendCoopSaveChunkMeta(gCoopSaveTxMeta);
+			}
+		}
+	}
+
+	if(outNotice) *outNotice = "CO-OP CAMPAIGN SAVED & SYNCING";
+	ShowModeHudBanner("CO-OP CAMPAIGN SAVED!", 2200u, SOUND_CLOCK_TICK);
+	return true;
+}
+
+bool OnStoryCoopMissionPassedAutosave()
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop)
+		return false;
+	if(!gClient->IsLocalScriptLead())
+		return true; // Non-lead never runs SP AutoSaveGame
+	TriggerCoopSaveAndMirrorSync({}, /*isAutosave=*/true, nullptr);
+	return true;
+}
+
+// Evaluates whether Lead (with exact stock re3 parity) OR, for highlighted objectives,
+// any active living remote crew member satisfies a spatial mission check.
+bool AnyCoopPlayerMatchesLocation(int32 playerIdx, float x, float y, float z,
+                                  float rx, float ry, float rz,
+                                  bool check3D, bool onFootOnly, bool inCarOnly, bool stoppedOnly,
+                                  bool allowRemoteTeammates)
+{
+	const int32 safeIdx = (playerIdx >= 0 && playerIdx < NUMPLAYERS) ? playerIdx : 0;
+	CPlayerInfo *pPlayerInfo = &CWorld::Players[safeIdx];
+	if(pPlayerInfo->m_pPed != nil){
+		bool leadOk = !stoppedOnly || CTheScripts::IsPlayerStopped(pPlayerInfo);
+		if(leadOk){
+			const CVector p = pPlayerInfo->GetPos();
+			const bool inArea = (x - rx <= p.x && x + rx >= p.x &&
+			                     y - ry <= p.y && y + ry >= p.y &&
+			                     (!check3D || (z - rz <= p.z && z + rz >= p.z)));
+			if(inArea){
+				const bool inVeh = pPlayerInfo->m_pPed->bInVehicle;
+				if((!onFootOnly || !inVeh) && (!inCarOnly || inVeh))
+					return true;
+			}
+		}
+	}
+	if(!allowRemoteTeammates || !CTheScripts::IsPlayerOnAMission())
+		return false;
+
+	for(const auto &kv : gRemoteProxies){
+		const auto &snap = kv.second.lastSampled;
+		if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
+			continue;
+		if(onFootOnly && snap.inVehicle) continue;
+		if(inCarOnly && !snap.inVehicle) continue;
+		const float spd = std::hypot(snap.velocity.x, snap.velocity.y);
+		if(stoppedOnly && spd > 0.35f) continue;
+		if(x - rx <= snap.rootPos.x && x + rx >= snap.rootPos.x &&
+		   y - ry <= snap.rootPos.y && y + ry >= snap.rootPos.y &&
+		   (!check3D || (z - rz <= snap.rootPos.z && z + rz >= snap.rootPos.z)))
+			return true;
+	}
+	return false;
+}
+
+bool AnyCoopPlayerMatchesArea(int32 playerIdx, float x1, float y1, float z1,
+                              float x2, float y2, float z2,
+                              bool check3D, bool onFootOnly, bool inCarOnly, bool stoppedOnly,
+                              bool allowRemoteTeammates)
+{
+	const float minX = std::min(x1, x2), maxX = std::max(x1, x2);
+	const float minY = std::min(y1, y2), maxY = std::max(y1, y2);
+	const float minZ = std::min(z1, z2), maxZ = std::max(z1, z2);
+	const int32 safeIdx = (playerIdx >= 0 && playerIdx < NUMPLAYERS) ? playerIdx : 0;
+	CPlayerInfo *pPlayerInfo = &CWorld::Players[safeIdx];
+	if(pPlayerInfo->m_pPed != nil){
+		bool leadOk = !stoppedOnly || CTheScripts::IsPlayerStopped(pPlayerInfo);
+		if(leadOk){
+			const CVector p = pPlayerInfo->GetPos();
+			const bool inArea = (minX <= p.x && p.x <= maxX &&
+			                     minY <= p.y && p.y <= maxY &&
+			                     (!check3D || (minZ <= p.z && p.z <= maxZ)));
+			if(inArea){
+				const bool inVeh = pPlayerInfo->m_pPed->bInVehicle;
+				if((!onFootOnly || !inVeh) && (!inCarOnly || inVeh))
+					return true;
+			}
+		}
+	}
+	if(!allowRemoteTeammates || !CTheScripts::IsPlayerOnAMission())
+		return false;
+
+	for(const auto &kv : gRemoteProxies){
+		const auto &snap = kv.second.lastSampled;
+		if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
+			continue;
+		if(onFootOnly && snap.inVehicle) continue;
+		if(inCarOnly && !snap.inVehicle) continue;
+		const float spd = std::hypot(snap.velocity.x, snap.velocity.y);
+		if(stoppedOnly && spd > 0.35f) continue;
+		if(minX <= snap.rootPos.x && snap.rootPos.x <= maxX &&
+		   minY <= snap.rootPos.y && snap.rootPos.y <= maxY &&
+		   (!check3D || (minZ <= snap.rootPos.z && snap.rootPos.z <= maxZ)))
+			return true;
+	}
+	return false;
+}
+
+CVehicle *FindSyncedVehicleByNetId(uint16_t netId);
+
+int8_t OnStoryCoopScriptOpcode(CRunningScript *script, int32_t command)
+{
+	if(script == nil || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return -1;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop || !gClient->IsLocalScriptLead())
+		return -1;
+
+	// Shared Mission / Scripted Cash Payouts (ADD_SCORE): credit Lead AND broadcast to all joined crew!
+	if(command == COMMAND_ADD_SCORE){
+		script->CollectParameters(&script->m_nIp, 2);
+		const int32 playerIdx = ScriptParams[0];
+		const int32 amount = ScriptParams[1];
+		if(playerIdx >= 0 && playerIdx < NUMPLAYERS)
+			CWorld::Players[playerIdx].m_nMoney += amount;
+		if(amount > 0 && !gRemoteProxies.empty()){
+			CoopMoneyNotification ev{};
+			ev.deltaOrAmount = amount;
+			ev.reason = CTheScripts::IsPlayerOnAMission()
+				? CoopMoneyReason::MissionPayout
+				: CoopMoneyReason::SideBonus;
+			ev.targetPlayerId = kInvalidPlayerId;
+			ev.label = gActiveCoopMeta.lastMissionName;
+			gClient->SendCoopMoneyEvent(ev);
+		}
+		return 0;
+	}
+
+	// Only broaden player-centric spatial & vehicle checks to teammates DURING an active story mission
+	// (leaving mission-start coronas strictly Lead-initiated!).
+	if(!CTheScripts::IsPlayerOnAMission() || gRemoteProxies.empty())
+		return -1;
+
+	switch(command){
+	case COMMAND_LOCATE_PLAYER_ANY_MEANS_2D:
+	case COMMAND_LOCATE_PLAYER_ON_FOOT_2D:
+	case COMMAND_LOCATE_PLAYER_IN_CAR_2D:
+	case COMMAND_LOCATE_STOPPED_PLAYER_ANY_MEANS_2D:
+	case COMMAND_LOCATE_STOPPED_PLAYER_ON_FOOT_2D:
+	case COMMAND_LOCATE_STOPPED_PLAYER_IN_CAR_2D: {
+		script->CollectParameters(&script->m_nIp, 6);
+		const int32 playerIdx = ScriptParams[0];
+		const float x = *(float *)&ScriptParams[1];
+		const float y = *(float *)&ScriptParams[2];
+		const float rx = *(float *)&ScriptParams[3];
+		const float ry = *(float *)&ScriptParams[4];
+		const bool drawSphere = (ScriptParams[5] != 0);
+		const bool onFoot = (command == COMMAND_LOCATE_PLAYER_ON_FOOT_2D || command == COMMAND_LOCATE_STOPPED_PLAYER_ON_FOOT_2D);
+		const bool inCar = (command == COMMAND_LOCATE_PLAYER_IN_CAR_2D || command == COMMAND_LOCATE_STOPPED_PLAYER_IN_CAR_2D);
+		const bool stopped = (command == COMMAND_LOCATE_STOPPED_PLAYER_ANY_MEANS_2D ||
+		                      command == COMMAND_LOCATE_STOPPED_PLAYER_ON_FOOT_2D ||
+		                      command == COMMAND_LOCATE_STOPPED_PLAYER_IN_CAR_2D);
+		script->UpdateCompareFlag(AnyCoopPlayerMatchesLocation(playerIdx, x, y, 0.0f, rx, ry, 1000.0f, false, onFoot, inCar, stopped, drawSphere));
+		if(drawSphere)
+			CTheScripts::HighlightImportantArea((uintptr)script + script->m_nIp, x - rx, y - ry, x + rx, y + ry, MAP_Z_LOW_LIMIT);
+		return 0;
+	}
+	case COMMAND_LOCATE_PLAYER_ANY_MEANS_3D:
+	case COMMAND_LOCATE_PLAYER_ON_FOOT_3D:
+	case COMMAND_LOCATE_PLAYER_IN_CAR_3D:
+	case COMMAND_LOCATE_STOPPED_PLAYER_ANY_MEANS_3D:
+	case COMMAND_LOCATE_STOPPED_PLAYER_ON_FOOT_3D:
+	case COMMAND_LOCATE_STOPPED_PLAYER_IN_CAR_3D: {
+		script->CollectParameters(&script->m_nIp, 8);
+		const int32 playerIdx = ScriptParams[0];
+		const float x = *(float *)&ScriptParams[1];
+		const float y = *(float *)&ScriptParams[2];
+		const float z = *(float *)&ScriptParams[3];
+		const float rx = *(float *)&ScriptParams[4];
+		const float ry = *(float *)&ScriptParams[5];
+		const float rz = *(float *)&ScriptParams[6];
+		const bool drawSphere = (ScriptParams[7] != 0);
+		const bool onFoot = (command == COMMAND_LOCATE_PLAYER_ON_FOOT_3D || command == COMMAND_LOCATE_STOPPED_PLAYER_ON_FOOT_3D);
+		const bool inCar = (command == COMMAND_LOCATE_PLAYER_IN_CAR_3D || command == COMMAND_LOCATE_STOPPED_PLAYER_IN_CAR_3D);
+		const bool stopped = (command == COMMAND_LOCATE_STOPPED_PLAYER_ANY_MEANS_3D ||
+		                      command == COMMAND_LOCATE_STOPPED_PLAYER_ON_FOOT_3D ||
+		                      command == COMMAND_LOCATE_STOPPED_PLAYER_IN_CAR_3D);
+		script->UpdateCompareFlag(AnyCoopPlayerMatchesLocation(playerIdx, x, y, z, rx, ry, rz, true, onFoot, inCar, stopped, drawSphere));
+		if(drawSphere)
+			CTheScripts::HighlightImportantArea((uintptr)script + script->m_nIp, x - rx, y - ry, x + rx, y + ry, z);
+		return 0;
+	}
+	case COMMAND_IS_PLAYER_IN_AREA_2D:
+	case COMMAND_IS_PLAYER_IN_AREA_ON_FOOT_2D:
+	case COMMAND_IS_PLAYER_IN_AREA_IN_CAR_2D:
+	case COMMAND_IS_PLAYER_STOPPED_IN_AREA_2D:
+	case COMMAND_IS_PLAYER_STOPPED_IN_AREA_ON_FOOT_2D:
+	case COMMAND_IS_PLAYER_STOPPED_IN_AREA_IN_CAR_2D: {
+		script->CollectParameters(&script->m_nIp, 6);
+		const int32 playerIdx = ScriptParams[0];
+		const float x1 = *(float *)&ScriptParams[1];
+		const float y1 = *(float *)&ScriptParams[2];
+		const float x2 = *(float *)&ScriptParams[3];
+		const float y2 = *(float *)&ScriptParams[4];
+		const bool drawSphere = (ScriptParams[5] != 0);
+		const bool onFoot = (command == COMMAND_IS_PLAYER_IN_AREA_ON_FOOT_2D || command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_ON_FOOT_2D);
+		const bool inCar = (command == COMMAND_IS_PLAYER_IN_AREA_IN_CAR_2D || command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_IN_CAR_2D);
+		const bool stopped = (command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_2D ||
+		                      command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_ON_FOOT_2D ||
+		                      command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_IN_CAR_2D);
+		script->UpdateCompareFlag(AnyCoopPlayerMatchesArea(playerIdx, x1, y1, -1000.0f, x2, y2, 1000.0f, false, onFoot, inCar, stopped, drawSphere));
+		if(drawSphere)
+			CTheScripts::HighlightImportantArea((uintptr)script + script->m_nIp, x1, y1, x2, y2, MAP_Z_LOW_LIMIT);
+		return 0;
+	}
+	case COMMAND_IS_PLAYER_IN_AREA_3D:
+	case COMMAND_IS_PLAYER_IN_AREA_ON_FOOT_3D:
+	case COMMAND_IS_PLAYER_IN_AREA_IN_CAR_3D:
+	case COMMAND_IS_PLAYER_STOPPED_IN_AREA_3D:
+	case COMMAND_IS_PLAYER_STOPPED_IN_AREA_ON_FOOT_3D:
+	case COMMAND_IS_PLAYER_STOPPED_IN_AREA_IN_CAR_3D: {
+		script->CollectParameters(&script->m_nIp, 8);
+		const int32 playerIdx = ScriptParams[0];
+		const float x1 = *(float *)&ScriptParams[1];
+		const float y1 = *(float *)&ScriptParams[2];
+		const float z1 = *(float *)&ScriptParams[3];
+		const float x2 = *(float *)&ScriptParams[4];
+		const float y2 = *(float *)&ScriptParams[5];
+		const float z2 = *(float *)&ScriptParams[6];
+		const bool drawSphere = (ScriptParams[7] != 0);
+		const bool onFoot = (command == COMMAND_IS_PLAYER_IN_AREA_ON_FOOT_3D || command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_ON_FOOT_3D);
+		const bool inCar = (command == COMMAND_IS_PLAYER_IN_AREA_IN_CAR_3D || command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_IN_CAR_3D);
+		const bool stopped = (command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_3D ||
+		                      command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_ON_FOOT_3D ||
+		                      command == COMMAND_IS_PLAYER_STOPPED_IN_AREA_IN_CAR_3D);
+		script->UpdateCompareFlag(AnyCoopPlayerMatchesArea(playerIdx, x1, y1, z1, x2, y2, z2, true, onFoot, inCar, stopped, drawSphere));
+		if(drawSphere)
+			CTheScripts::HighlightImportantArea((uintptr)script + script->m_nIp, x1, y1, x2, y2, (z1 + z2) * 0.5f);
+		return 0;
+	}
+	case COMMAND_IS_PLAYER_IN_CAR: {
+		script->CollectParameters(&script->m_nIp, 2);
+		CVehicle *targetVeh = CPools::GetVehiclePool()->GetAt(ScriptParams[1]);
+		bool matched = false;
+		if(targetVeh != nil){
+			CPlayerPed *lp = FindPlayerPed();
+			if(lp != nil && lp->bInVehicle && lp->m_pMyVehicle == targetVeh)
+				matched = true;
+			if(!matched){
+				const int32 tref = CPools::GetVehicleRef(targetVeh);
+				uint16_t tNetId = kInvalidEntityId;
+				if(auto it = gVehRefToNetId.find(tref); it != gVehRefToNetId.end())
+					tNetId = it->second;
+				else if(auto ht = gHostedVehRefToTempId.find(tref); ht != gHostedVehRefToTempId.end()){
+					if(auto h = gHostedByTempId.find(ht->second); h != gHostedByTempId.end())
+						tNetId = h->second.netId;
+				}
+				if(tNetId != kInvalidEntityId){
+					for(const auto &kv : gRemoteProxies){
+						if((kv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0u &&
+						   kv.second.lastSampled.inVehicle &&
+						   kv.second.lastSampled.vehicleNetId == tNetId){
+							matched = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+		script->UpdateCompareFlag(matched);
+		return 0;
+	}
+	case COMMAND_IS_PLAYER_IN_MODEL: {
+		if(script->m_bNotFlag)
+			return -1; // Never let a teammate driving a matching model block a Lead "not in model" exit check
+		script->CollectParameters(&script->m_nIp, 2);
+		const int32 wantModel = ScriptParams[1];
+		bool matched = false;
+		if(CPlayerPed *lp = FindPlayerPed(); lp != nil && lp->bInVehicle && lp->m_pMyVehicle != nil &&
+		   lp->m_pMyVehicle->GetModelIndex() == wantModel)
+			matched = true;
+		if(!matched){
+			for(const auto &kv : gRemoteProxies){
+				const auto &snap = kv.second.lastSampled;
+				if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u || !snap.inVehicle ||
+				   snap.vehicleNetId == kInvalidEntityId)
+					continue;
+				if(CVehicle *rv = FindSyncedVehicleByNetId(snap.vehicleNetId);
+				   rv != nil && rv->GetModelIndex() == wantModel){
+					matched = true;
+					break;
+				}
+			}
+		}
+		script->UpdateCompareFlag(matched);
+		return 0;
+	}
+	case COMMAND_IS_PLAYER_IN_ANY_CAR: {
+		if(script->m_bNotFlag)
+			return -1; // Never let a teammate riding a random car block a Lead "got out of car" check
+		script->CollectParameters(&script->m_nIp, 1);
+		bool matched = (FindPlayerPed() != nil && FindPlayerPed()->bInVehicle && FindPlayerPed()->m_pMyVehicle != nil);
+		if(!matched){
+			for(const auto &kv : gRemoteProxies){
+				const auto &snap = kv.second.lastSampled;
+				if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u ||
+				   !snap.inVehicle || snap.vehicleNetId == kInvalidEntityId)
+					continue;
+				if(FindSyncedVehicleByNetId(snap.vehicleNetId) != nil){
+					matched = true;
+					break;
+				}
+			}
+		}
+		script->UpdateCompareFlag(matched);
+		return 0;
+	}
+	case COMMAND_STORE_CAR_PLAYER_IS_IN:
+	case COMMAND_STORE_CAR_PLAYER_IS_IN_NO_SAVE: {
+		// If Lead is already inside a vehicle, let stock re3 handle it natively.
+		if(CPlayerPed *lp = FindPlayerPed(); lp != nil && lp->bInVehicle && lp->m_pMyVehicle != nil)
+			return -1;
+		// Otherwise, a non-lead teammate likely satisfied IS_PLAYER_IN_ANY_CAR / IS_PLAYER_IN_MODEL
+		// / LOCATE_PLAYER_IN_CAR; return that teammate's synced vehicle handle instead of letting
+		// stock re3 crash in CPools::GetVehiclePool()->GetIndex(nil)!
+		script->CollectParameters(&script->m_nIp, 1);
+		CVehicle *foundVeh = nil;
+		for(const auto &kv : gRemoteProxies){
+			const auto &snap = kv.second.lastSampled;
+			if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u || !snap.inVehicle ||
+			   snap.vehicleNetId == kInvalidEntityId)
+				continue;
+			if(CVehicle *rv = FindSyncedVehicleByNetId(snap.vehicleNetId)){
+				foundVeh = rv;
+				break;
+			}
+		}
+		ScriptParams[0] = (foundVeh != nil) ? CPools::GetVehiclePool()->GetIndex(foundVeh) : -1;
+		script->StoreParameters(&script->m_nIp, 1);
+		return 0;
+	}
+	default:
+		return -1;
+	}
+}
+
+void OnImportantAreaHighlighted(float x1, float y1, float x2, float y2, float z)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop || !gClient->IsLocalScriptLead())
+		return;
+	const float cx = (x1 + x2) * 0.5f;
+	const float cy = (y1 + y2) * 0.5f;
+	const float rad = std::clamp(std::max(std::fabs(x2 - x1), std::fabs(y2 - y1)) * 0.5f, 0.8f, 12.0f);
+	const uint32_t nowMs = SessionClockMs();
+	for(auto &e : gLeadHighlightedAreas){
+		const float dx = e.pos.x - cx;
+		const float dy = e.pos.y - cy;
+		if(dx * dx + dy * dy <= 2.25f){
+			e.pos = { cx, cy, z };
+			e.radius = rad;
+			e.seenAtMs = nowMs;
+			return;
+		}
+	}
+	if(gLeadHighlightedAreas.size() < CoopMissionBlipBatch::kMaxMarkers)
+		gLeadHighlightedAreas.push_back({ { cx, cy, z }, rad, nowMs });
+}
+
+int32 OnResolveNpcPassengerSeat(CVehicle *veh, CPed *passenger, int32 requestedSeat)
+{
+	if(veh == nil || passenger == nil || passenger->IsPlayer() ||
+	   !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return requestedSeat;
+	const int32 vref = CPools::GetVehicleRef(veh);
+	if(vref < 0)
+		return requestedSeat;
+	uint16_t netId = kInvalidEntityId;
+	if(auto it = gVehRefToNetId.find(vref); it != gVehRefToNetId.end())
+		netId = it->second;
+	else if(auto ht = gHostedVehRefToTempId.find(vref); ht != gHostedVehRefToTempId.end()){
+		if(auto h = gHostedByTempId.find(ht->second); h != gHostedByTempId.end())
+			netId = h->second.netId;
+	}
+	if(netId == kInvalidEntityId)
+		return requestedSeat;
+	const ManagedNetEntity *me = gClient->FindEntity(netId);
+	if(me == nullptr)
+		return requestedSeat;
+
+	auto seatFreeOfPlayers = [&](int32 paxIdx) -> bool {
+		if(paxIdx < 0 || paxIdx >= 3)
+			return false;
+		return me->seatOccupants[static_cast<size_t>(paxIdx + 1)] == kInvalidPlayerId;
+	};
+	const int32 maxPax = std::clamp<int32>(veh->m_nNumMaxPassengers, 0, 3);
+	const bool isMissionNpc = (passenger->CharCreatedBy == MISSION_CHAR);
+
+	if(requestedSeat >= 0 && requestedSeat < maxPax){
+		if(veh->pPassengers[requestedSeat] == nil && seatFreeOfPlayers(requestedSeat))
+			return requestedSeat;
+		for(int32 s = 0; s < maxPax; ++s){
+			if(veh->pPassengers[s] == nil && seatFreeOfPlayers(s))
+				return s;
+		}
+		// All passenger seats are occupied by real players: mission-critical NPCs claim the
+		// requested seat (server relocates/vacates the player cleanly on VehicleNpcPassengers),
+		// while ambient NPCs decline to sit on top of a player.
+		return isMissionNpc ? requestedSeat : -2;
+	}
+
+	for(int32 s = 0; s < maxPax; ++s){
+		if(veh->pPassengers[s] == nil && seatFreeOfPlayers(s))
+			return s;
+	}
+	return isMissionNpc ? -1 : -2;
+}
+
+void SyncOwnedVehicleNpcPassengers(uint16_t vehNetId, CVehicle *v)
+{
+	if(v == nil || vehNetId == kInvalidEntityId || !gClient ||
+	   gClient->GetState() != NetClientSession::State::Connected)
+		return;
+	VehicleNpcPassengersPacket pkt{};
+	pkt.vehicleNetId = vehNetId;
+	const int32 maxPax = std::clamp<int32>(v->m_nNumMaxPassengers, 0, 3);
+	for(int32 s = 0; s < maxPax; ++s){
+		CPed *pax = v->pPassengers[s];
+		if(pax == nil || pax->IsPlayer())
+			continue;
+		const int32 pref = CPools::GetPedRef(pax);
+		if(IsRemoteAvatarPedRef(pref))
+			continue;
+		const int32 mid = pax->GetModelIndex();
+		if(mid <= 0 || mid > 4095)
+			continue;
+		pkt.passengerModels[static_cast<size_t>(s)] = static_cast<uint16_t>(mid);
+		if(pax->DyingOrDead() || pax->m_fHealth <= 0.0f)
+			pkt.deadMask |= static_cast<uint8_t>(1u << s);
+		if(pax->CharCreatedBy == MISSION_CHAR)
+			pkt.missionMask |= static_cast<uint8_t>(1u << s);
+	}
+	auto it = gLastSentNpcPaxByVehNetId.find(vehNetId);
+	if(it != gLastSentNpcPaxByVehNetId.end() &&
+	   it->second.passengerModels == pkt.passengerModels &&
+	   it->second.deadMask == pkt.deadMask &&
+	   it->second.missionMask == pkt.missionMask){
+		return;
+	}
+	gLastSentNpcPaxByVehNetId[vehNetId] = pkt;
+	gClient->SendVehicleNpcPassengers(pkt);
+}
+
+void EnsureCoopSpecialCharSlotLoaded(size_t slotIdx, const std::string &name)
+{
+	if(slotIdx >= 4u || name.empty())
+		return;
+	const int32 modelId = MI_SPECIAL01 + static_cast<int32>(slotIdx);
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+	if(gAppliedCoopSpecialNames[slotIdx] == name &&
+	   CStreaming::HasModelLoaded(modelId) && mi != nil && mi->GetRwObject() != nil){
+		return;
+	}
+	gAppliedCoopSpecialNames[slotIdx] = name;
+	CStreaming::RequestSpecialModel(modelId, name.c_str(), STREAMFLAGS_DEPENDENCY);
+	CStreaming::LoadAllRequestedModels(false);
+}
+
+void StepStoryCoopRuntime(uint32_t nowMs)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop)
+		return;
+
+	const bool isLead = gClient->IsLocalScriptLead();
+	const uint8_t localPid = gClient->LocalPlayerId();
+	CPlayerPed *localPed = FindPlayerPed();
+
+	// 1. Keep QuestSetMultiplayerMissionless synchronized with Lead role (supports transfer & failover!).
+	CoopLeadAssignEvent leadEv{};
+	while(gClient->PopCoopLeadAssignEvent(leadEv)){
+		if(leadEv.campaignId != 0u)
+			gActiveCoopCampaignId = leadEv.campaignId;
+		char msg[80]{};
+		if(leadEv.leadPlayerId == localPid)
+			std::snprintf(msg, sizeof(msg), "YOU ARE NOW THE STORY SCRIPT LEAD!");
+		else
+			std::snprintf(msg, sizeof(msg), "P%u IS NOW THE STORY SCRIPT LEAD", unsigned(leadEv.leadPlayerId));
+		ShowModeHudBanner(msg, 2400u, SOUND_CLOCK_TICK);
+	}
+	const bool shouldBeMissionless = !isLead;
+	if(QuestIsMultiplayerMissionless() != shouldBeMissionless)
+		QuestSetMultiplayerMissionless(shouldBeMissionless);
+
+	// 2. Downed / VR Proximity Revive / Respawn handling (both Lead and Non-Lead).
+	const auto &downedStates = gClient->CurrentStoryCoopDownedStates();
+	auto myDIt = downedStates.find(localPid);
+	if(myDIt != downedStates.end()){
+		const CoopPlayerDownedState &mySt = myDIt->second;
+		const bool wasDown = gLocalCoopDowned;
+		gLocalCoopDowned = (mySt.lifeState == CoopPlayerLifeState::Downed);
+		gLocalCoopSpectating = (mySt.lifeState == CoopPlayerLifeState::Spectating ||
+		                        mySt.lifeState == CoopPlayerLifeState::Respawning);
+		if(wasDown && mySt.lifeState == CoopPlayerLifeState::Alive && localPed != nil){
+			localPed->m_fHealth = static_cast<float>(CoopDownedController::kRevivedHealth);
+			ShowModeHudBanner("REVIVED BY TEAMMATE!", 2200u, SOUND_CLOCK_TICK);
+		}
+		if(gLocalCoopDowned && localPed != nil){
+			localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth);
+			char downTip[96]{};
+			if(mySt.reviveProgressPct > 0u)
+				std::snprintf(downTip, sizeof(downTip), "BEING REVIVED... %u%%", unsigned(mySt.reviveProgressPct));
+			else
+				std::snprintf(downTip, sizeof(downTip), "DOWNED (%us) - TEAMMATE CAN REVIVE YOU",
+				              unsigned((mySt.bleedoutRemainingMs + 999u) / 1000u));
+			ShowPersistentModeHudTip(downTip, nowMs, 400u);
+		}
+	}
+	// If local player is Alive, check proximity to any Downed teammate to send VR ReviveHoldPulse!
+	if(localPed != nil && !gLocalCoopDowned && !gLocalCoopSpectating &&
+	   nowMs - gLastCoopRevivePulseMs >= 100u){
+		const CVector lp = localPed->GetPosition();
+		CPad *pad = CPad::GetPad(0);
+		const bool holdingInteract = (pad != nil && (pad->GetTriangle() || pad->GetCross() || pad->GetSprint()));
+		for(const auto &dkv : downedStates){
+			if(dkv.first == localPid || dkv.second.lifeState != CoopPlayerLifeState::Downed)
+				continue;
+			const float dx = lp.x - dkv.second.downedPos.x;
+			const float dy = lp.y - dkv.second.downedPos.y;
+			const float dz = lp.z - dkv.second.downedPos.z;
+			if(dx * dx + dy * dy + dz * dz <= CoopDownedController::kReviveMaxDistanceMeters * CoopDownedController::kReviveMaxDistanceMeters){
+				if(holdingInteract){
+					gLastCoopRevivePulseMs = nowMs;
+					CoopObjectiveTriggerEvent rev{};
+					rev.kind = CoopObjectiveTriggerKind::ReviveHoldPulse;
+					rev.auxByte = dkv.first;
+					rev.pos = { lp.x, lp.y, lp.z };
+					gClient->SendCoopObjectiveTrigger(rev);
+					char rtip[64]{};
+					std::snprintf(rtip, sizeof(rtip), "REVIVING P%u... %u%%",
+					              unsigned(dkv.first), unsigned(dkv.second.reviveProgressPct));
+					ShowPersistentModeHudTip(rtip, nowMs, 250u);
+				}else{
+					char rtip[64]{};
+					std::snprintf(rtip, sizeof(rtip), "HOLD ACTION/INTERACT TO REVIVE P%u", unsigned(dkv.first));
+					ShowPersistentModeHudTip(rtip, nowMs, 500u);
+				}
+				break;
+			}
+		}
+	}
+
+	// 3. Lead-side Story Co-op authority loop
+	if(isLead){
+		const bool onMissionNow = CTheScripts::IsPlayerOnAMission();
+		const bool cutNow = CCutsceneMgr::IsRunning();
+
+		// 3a. Synced Cutscene Start & End+Regroup broadcast
+		if(cutNow && !gPrevLeadCutsceneRunning){
+			const char *cname = CCutsceneMgr::GetCutsceneName();
+			gLastLeadCutsceneName = (cname != nil) ? std::string(cname, strnlen(cname, CUTSCENENAMESIZE)) : "";
+			CoopCutsceneSyncEvent ce{};
+			ce.action = CoopCutsceneAction::Start;
+			ce.cutsceneName = gLastLeadCutsceneName;
+			// Capture exact CCutsceneMgr / TheCamera cutscene offset (NOT localPed pos!)
+			const CVector cutOff = TheCamera.m_vecCutSceneOffset;
+			if(std::fabs(cutOff.x) > 0.1f || std::fabs(cutOff.y) > 0.1f || std::fabs(cutOff.z) > 0.1f){
+				ce.cutsceneOffset = { cutOff.x, cutOff.y, cutOff.z };
+			}else if(localPed != nil){
+				const CVector lp = localPed->GetPosition();
+				ce.cutsceneOffset = { lp.x, lp.y, lp.z };
+			}
+			if(localPed != nil){
+				const CVector lp = localPed->GetPosition();
+				ce.regroupPos = { lp.x, lp.y, lp.z };
+				ce.regroupHeadingRad = localPed->m_fRotationCur;
+			}
+			// Capture MI_SPECIAL01..04 & MI_CUTOBJ01..05 model names currently loaded on Lead
+			for(int s = 0; s < 4; ++s){
+				const int32 mid = MI_SPECIAL01 + s;
+				if(CStreaming::HasModelLoaded(mid)){
+					if(CBaseModelInfo *mi = CModelInfo::GetModelInfo(mid)){
+						const char *mn = mi->GetModelName();
+						if(mn != nil && mn[0] != '\0')
+							ce.specialModelNames[static_cast<size_t>(s)] = std::string(mn, strnlen(mn, 15));
+					}
+				}
+			}
+			for(int c = 0; c < 5; ++c){
+				const int32 mid = MI_CUTOBJ01 + c;
+				if(CStreaming::HasModelLoaded(mid)){
+					if(CBaseModelInfo *mi = CModelInfo::GetModelInfo(mid)){
+						const char *mn = mi->GetModelName();
+						if(mn != nil && mn[0] != '\0')
+							ce.cutObjModelNames[static_cast<size_t>(c)] = std::string(mn, strnlen(mn, 15));
+					}
+				}
+			}
+			// Capture every cutscene object/head + its animation name for full non-lead cutscene replay
+			const int32 numObjs = std::min<int32>(CCutsceneMgr::GetNumCutsceneObjects(), static_cast<int32>(CoopCutsceneSyncEvent::kMaxActors));
+			std::string headPrefix = gLastLeadCutsceneName + "_";
+			for(char &ch : headPrefix) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+			int8_t lastBodyIdx = -1;
+			for(int32 oi = 0; oi < numObjs; ++oi){
+				CCutsceneObject *cobj = CCutsceneMgr::GetCutsceneObject(oi);
+				if(cobj == nil) continue;
+				CoopCutsceneActorEntry ae{};
+				ae.modelId = static_cast<uint16_t>(std::max<int32>(0, cobj->GetModelIndex()));
+				if(CBaseModelInfo *mi = CModelInfo::GetModelInfo(cobj->GetModelIndex())){
+					const char *mn = mi->GetModelName();
+					if(mn != nil && mn[0] != '\0')
+						ae.modelName = std::string(mn, strnlen(mn, 23));
+				}
+				if(RpClump *cl = SafeGetClump(cobj)){
+					if(CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation(cl)){
+						if(assoc->hierarchy != nil && assoc->hierarchy->name[0] != '\0')
+							ae.animName = std::string(assoc->hierarchy->name, strnlen(assoc->hierarchy->name, 23));
+					}
+				}
+				std::string animLower = ae.animName;
+				for(char &ch : animLower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+				if(!headPrefix.empty() && animLower.size() > headPrefix.size() &&
+				   animLower.compare(0, headPrefix.size(), headPrefix) == 0 && lastBodyIdx >= 0){
+					ae.isHead = 1u;
+					ae.parentIdx = lastBodyIdx;
+					ae.animName = ae.animName.substr(headPrefix.size());
+				}else{
+					ae.isHead = 0u;
+					ae.parentIdx = -1;
+					lastBodyIdx = static_cast<int8_t>(ce.actors.size());
+				}
+				ce.actors.push_back(std::move(ae));
+			}
+			gClient->SendCoopCutsceneSync(ce);
+		}else if(!cutNow && gPrevLeadCutsceneRunning){
+			CoopCutsceneSyncEvent ce{};
+			ce.action = CoopCutsceneAction::EndAndRegroup;
+			ce.cutsceneName = gLastLeadCutsceneName;
+			if(localPed != nil){
+				const CVector lp = localPed->GetPosition();
+				ce.regroupPos = { lp.x, lp.y, lp.z };
+				ce.regroupHeadingRad = localPed->m_fRotationCur;
+			}
+			gClient->SendCoopCutsceneSync(ce);
+		}
+		gPrevLeadCutsceneRunning = cutNow;
+
+		// 3b. Mission State & Special Character Model Sync (500 ms or immediate transition/special model change)
+		std::array<std::string, 4> curSpecialNames{};
+		bool specialChanged = false;
+		for(int s = 0; s < 4; ++s){
+			const int32 mid = MI_SPECIAL01 + s;
+			if(CStreaming::HasModelLoaded(mid)){
+				if(CBaseModelInfo *mi = CModelInfo::GetModelInfo(mid)){
+					if(mi->GetRwObject() != nil && mi->GetModelName() != nil && mi->GetModelName()[0] != '\0')
+						curSpecialNames[static_cast<size_t>(s)] = std::string(mi->GetModelName(), strnlen(mi->GetModelName(), 15));
+				}
+			}
+			if(curSpecialNames[static_cast<size_t>(s)] != gLastLeadSpecialNames[static_cast<size_t>(s)])
+				specialChanged = true;
+		}
+		if(onMissionNow != gPrevLeadOnMission || specialChanged || nowMs - gLastCoopMissionStateSyncMs >= 500u){
+			if(onMissionNow && !gPrevLeadOnMission)
+				++gCoopMissionSeq;
+			gPrevLeadOnMission = onMissionNow;
+			gLastLeadSpecialNames = curSpecialNames;
+			gLastCoopMissionStateSyncMs = nowMs;
+
+			CoopMissionStateSnapshot snap{};
+			snap.phase = cutNow ? CoopMissionPhase::CutscenePlaying
+				: (onMissionNow ? CoopMissionPhase::MissionActive : CoopMissionPhase::FreeRoamBetweenMissions);
+			snap.missionSeq = gCoopMissionSeq;
+			snap.missionTitle = gActiveCoopMeta.lastMissionName;
+			snap.islandUnlockMask =
+				(CStats::IndustrialPassed ? 1u : 0u) |
+				(CStats::CommercialPassed ? 2u : 0u) |
+				(CStats::SuburbanPassed ? 4u : 0u);
+			snap.sharedLivesRemaining = gClient->CurrentStoryCoopMissionState().sharedLivesRemaining;
+			snap.sharedLivesMax = gClient->ServerManifest().coopSharedLives;
+			snap.specialCharNames = curSpecialNames;
+			gClient->SendCoopMissionState(snap);
+		}
+
+		// 3c. Mission Radar Blips + 3D World Markers Sync (250 ms)
+		if(nowMs - gLastCoopMissionBlipSyncMs >= 250u && !gRemoteProxies.empty()){
+			gLastCoopMissionBlipSyncMs = nowMs;
+			CoopMissionBlipBatch batch{};
+			batch.missionSeq = gCoopMissionSeq;
+			for(int32 i = 0; i < NUMRADARBLIPS && batch.blips.size() < CoopMissionBlipBatch::kMaxBlips; ++i){
+				const sRadarTrace &tr = CRadar::ms_RadarTrace[i];
+				if(!tr.m_bInUse || tr.m_eBlipDisplay == BLIP_DISPLAY_NEITHER)
+					continue;
+				if(tr.m_eBlipType != BLIP_COORD && tr.m_eBlipType != BLIP_CONTACT_POINT &&
+				   tr.m_eBlipType != BLIP_CAR && tr.m_eBlipType != BLIP_CHAR)
+					continue;
+				CoopMissionBlipEntry be{};
+				be.blipIndex = static_cast<uint8_t>(i);
+				be.colour = static_cast<uint8_t>(tr.m_nColor);
+				be.sprite = static_cast<uint8_t>(tr.m_eRadarSprite);
+				be.displayMode = static_cast<uint8_t>(tr.m_eBlipDisplay);
+				be.bright = !tr.m_bDim;
+				be.kind = (tr.m_eBlipType == BLIP_CAR || tr.m_eBlipType == BLIP_CHAR)
+					? CoopBlipKind::Entity
+					: (tr.m_eBlipType == BLIP_CONTACT_POINT ? CoopBlipKind::MissionCorona : CoopBlipKind::Coord);
+				CVector bp = tr.m_vecPos;
+				if(tr.m_eBlipType == BLIP_CAR){
+					if(CVehicle *v = CPools::GetVehiclePool()->GetAt(tr.m_nEntityHandle))
+						bp = v->GetPosition();
+				}else if(tr.m_eBlipType == BLIP_CHAR){
+					if(CPed *p = CPools::GetPedPool()->GetAt(tr.m_nEntityHandle))
+						bp = p->GetPosition();
+				}
+				be.pos = { bp.x, bp.y, bp.z };
+				batch.blips.push_back(be);
+			}
+			// Pack active HighlightImportantArea blue rings (both mission-start & active mission checkpoints)
+			for(auto it = gLeadHighlightedAreas.begin(); it != gLeadHighlightedAreas.end(); ){
+				if(nowMs >= it->seenAtMs && (nowMs - it->seenAtMs) > 400u){
+					it = gLeadHighlightedAreas.erase(it);
+					continue;
+				}
+				if(batch.markers.size() < CoopMissionBlipBatch::kMaxMarkers){
+					CoopMissionMarkerEntry me{};
+					me.pos = it->pos;
+					me.radius = it->radius;
+					me.kind = CoopWorldMarkerKind::ObjectiveBlue;
+					batch.markers.push_back(me);
+				}
+				++it;
+			}
+			// Pack active script spheres (ADD_SPHERE — purple mission-start coronas like Luigi/Joey/Payphones)
+			for(int32 si = 0; si < MAX_NUM_SCRIPT_SPHERES && batch.markers.size() < CoopMissionBlipBatch::kMaxMarkers; ++si){
+				const script_sphere_struct &sp = CTheScripts::ScriptSphereArray[si];
+				if(!sp.m_bInUse)
+					continue;
+				CoopMissionMarkerEntry me{};
+				me.pos = { sp.m_vecCenter.x, sp.m_vecCenter.y, sp.m_vecCenter.z };
+				me.radius = std::clamp(sp.m_fRadius, 0.8f, 12.0f);
+				me.kind = CoopWorldMarkerKind::MissionStartPurple;
+				batch.markers.push_back(me);
+			}
+			gClient->SendCoopMissionBlips(batch);
+		}
+
+		// 3d. Shared Hideout Garages: open hideout garage door when ANY remote teammate approaches!
+		if(nowMs - gLastCoopGarageSyncMs >= 300u && !gRemoteProxies.empty()){
+			gLastCoopGarageSyncMs = nowMs;
+			const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+			for(uint32 i = 0u; i < numGar; ++i){
+				CGarage &g = CGarages::aGarages[i];
+				const bool isHideout =
+					(g.m_eGarageType == GARAGE_HIDEOUT_ONE) ||
+					(g.m_eGarageType == GARAGE_HIDEOUT_TWO) ||
+					(g.m_eGarageType == GARAGE_HIDEOUT_THREE);
+				if(!isHideout || g.m_eGarageState != GS_FULLYCLOSED)
+					continue;
+				for(const auto &kv : gRemoteProxies){
+					const Vec3 &rp = kv.second.lastSampled.rootPos;
+					const float dx = rp.x - g.GetGarageCenterX();
+					const float dy = rp.y - g.GetGarageCenterY();
+					if(dx * dx + dy * dy <= 11.0f * 11.0f){
+						g.m_eGarageState = GS_OPENING;
+						break;
+					}
+				}
+			}
+			// Broadcast Import/Export & Hideout stored car summary periodically
+			CoopHideoutGarageSnapshot gsnap{};
+			gsnap.importExportBitmask0 = CGarages::CarTypesCollected[0];
+			gsnap.importExportBitmask1 = CGarages::CarTypesCollected[1];
+			gsnap.craneBitmask = CGarages::CarTypesCollected[2];
+			gClient->SendCoopHideoutGarageSync(gsnap);
+		}
+
+		// 3e. Drain non-lead objective triggers (mission pickups, crew profile sync)
+		CoopObjectiveTriggerEvent trig{};
+		while(gClient->PopCoopObjectiveTriggerEvent(trig)){
+			if(trig.kind == CoopObjectiveTriggerKind::MissionPickupCollected){
+				for(int32 i = 0; i < NUMPICKUPS; ++i){
+					CPickup &pk = CPickups::aPickUps[i];
+					if(pk.m_bRemoved || pk.m_pObject == nil) continue;
+					const CVector op = pk.m_pObject->GetPosition();
+					const float dx = op.x - trig.pos.x;
+					const float dy = op.y - trig.pos.y;
+					if(dx * dx + dy * dy <= 4.0f * 4.0f){
+						CWorld::Remove(pk.m_pObject);
+						delete pk.m_pObject;
+						pk.m_pObject = nil;
+						pk.m_bRemoved = true;
+						CPickups::AddToCollectedPickupsArray(i);
+						if(trig.modelIndex == MI_COLLECTABLE1){
+							CWorld::Players[0].m_nMoney += 1000;
+							CoopMoneyNotification mv{};
+							mv.deltaOrAmount = 1000;
+							mv.reason = CoopMoneyReason::HiddenPackage;
+							mv.targetPlayerId = kInvalidPlayerId;
+							mv.label = "HIDDEN PACKAGE";
+							gClient->SendCoopMoneyEvent(mv);
+						}
+						break;
+					}
+				}
+			}else if(trig.kind == CoopObjectiveTriggerKind::PlayerProfileSync){
+				coopsave::CoopPlayerProfileEntry pe{};
+				pe.playerName = "P" + std::to_string(unsigned(trig.senderPlayerId));
+				for(const auto &r : gClient->LastScoreboard()){
+					if(r.playerId == trig.senderPlayerId && !r.name.empty()){
+						pe.playerName = r.name;
+						break;
+					}
+				}
+				pe.money = trig.money;
+				pe.health = trig.health;
+				pe.armour = trig.armour;
+				pe.weaponMask = trig.weaponMask;
+				coopsave::UpsertCrewProfile(gActiveCoopMeta, pe);
+			}
+		}
+
+		// 3f. Pump chunked Co-op save mirror sender (up to 12 chunks/tick = ~350 KB/s, stutter-free)
+		if(gCoopSaveTxActive){
+			for(int burst = 0; burst < 12 && gCoopSaveTxNextChunk < gCoopSaveTxMeta.totalChunks; ++burst){
+				const size_t off = static_cast<size_t>(gCoopSaveTxNextChunk) * kCoopSaveChunkBytes;
+				const size_t len = std::min(kCoopSaveChunkBytes, gCoopSaveTxBytes.size() - off);
+				CoopSaveChunkDataPacket ch{};
+				ch.transferId = gCoopSaveTxMeta.transferId;
+				ch.chunkIndex = gCoopSaveTxNextChunk;
+				ch.bytes.assign(gCoopSaveTxBytes.begin() + off, gCoopSaveTxBytes.begin() + off + len);
+				if(!gClient->SendCoopSaveChunkData(ch))
+					break;
+				++gCoopSaveTxNextChunk;
+			}
+			if(gCoopSaveTxNextChunk >= gCoopSaveTxMeta.totalChunks){
+				gCoopSaveTxActive = false;
+				gCoopSaveTxBytes.clear();
+			}
+		}
+		CoopSaveChunkAckPacket ack{};
+		while(gClient->PopCoopSaveChunkAckEvent(ack)){
+			if(ack.verifiedOk){
+				char amsg[64]{};
+				std::snprintf(amsg, sizeof(amsg), "P%u SYNCED CO-OP SAVE MIRROR", unsigned(ack.playerId));
+				PushNetPager(amsg);
+			}
+		}
+	}else{
+		// 4. Non-Lead Story Co-op client loop
+		const CoopMissionStateSnapshot &ms = gClient->CurrentStoryCoopMissionState();
+		// 4a. Sync story island unlocks & MI_SPECIAL01..04 story character models (Misty, 8-Ball, Luigi, etc.)
+		CStats::IndustrialPassed = (ms.islandUnlockMask & 1u) ? 1 : 0;
+		CStats::CommercialPassed = (ms.islandUnlockMask & 2u) ? 1 : 0;
+		CStats::SuburbanPassed = (ms.islandUnlockMask & 4u) ? 1 : 0;
+		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			for(size_t s = 0; s < 4u; ++s){
+				if(!ms.specialCharNames[s].empty())
+					EnsureCoopSpecialCharSlotLoaded(s, ms.specialCharNames[s]);
+			}
+		}
+
+		// 4b. Mirror Lead's active mission radar blips (250 ms) AND 3D world mission markers (every frame!)
+		const auto &bb = gClient->CurrentStoryCoopBlips();
+		if(nowMs - gLastCoopMissionBlipSyncMs >= 250u){
+			gLastCoopMissionBlipSyncMs = nowMs;
+			ClearSyncedCoopMissionBlips();
+			for(const auto &be : bb.blips){
+				const eBlipType btype = (be.kind == CoopBlipKind::MissionCorona) ? BLIP_CONTACT_POINT : BLIP_COORD;
+				const int32 bh = CRadar::SetCoordBlip(
+					btype, CVector(be.pos.x, be.pos.y, be.pos.z),
+					static_cast<uint32>(be.colour), static_cast<eBlipDisplay>(be.displayMode));
+				if(bh != 0){
+					if(be.sprite != RADAR_SPRITE_NONE)
+						CRadar::SetBlipSprite(bh, static_cast<int32>(be.sprite));
+					gSyncedCoopMissionBlips.push_back(bh);
+				}
+			}
+		}
+		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			for(size_t mi = 0; mi < bb.markers.size(); ++mi){
+				const auto &m = bb.markers[mi];
+				const float rad = std::clamp(m.radius, 0.8f, 12.0f);
+				if(m.kind == CoopWorldMarkerKind::ObjectiveBlue){
+					CTheScripts::HighlightImportantArea(
+						0x7C000000u + static_cast<uint32>(mi),
+						m.pos.x - rad, m.pos.y - rad, m.pos.x + rad, m.pos.y + rad, m.pos.z);
+				}else{
+					CVector mp(m.pos.x, m.pos.y, m.pos.z);
+					C3dMarkers::PlaceMarkerSet(
+						0x7C000100u + static_cast<uint32>(mi), MARKERTYPE_CYLINDER, mp, rad,
+						255, 0, 255, 220, 2048, 0.2f, 0);
+				}
+			}
+		}
+
+		// 4c. Synced Cutscenes & Post-Cutscene Crew Regroup
+		CoopCutsceneSyncEvent ce{};
+		while(gClient->PopCoopCutsceneEvent(ce)){
+			if(ce.action == CoopCutsceneAction::Start && !ce.cutsceneName.empty()){
+				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+					CCutsceneMgr::FinishCutscene();
+				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
+					CCutsceneMgr::DeleteCutsceneData();
+
+				if(localPed != nil && localPed->bInVehicle)
+					DetachLocalPlayerFromVehicle(localPed);
+
+				// 1. Preload all MI_SPECIAL01..04, MI_CUTOBJ01..05, and actor models BEFORE LoadCutsceneData
+				//    so CAnimBlendAssocGroup::CreateAssociations finds every model cleanly!
+				for(int s = 0; s < 4; ++s){
+					if(!ce.specialModelNames[static_cast<size_t>(s)].empty()){
+						gAppliedCoopSpecialNames[static_cast<size_t>(s)] = ce.specialModelNames[static_cast<size_t>(s)];
+						CStreaming::RequestSpecialModel(
+							MI_SPECIAL01 + s, ce.specialModelNames[static_cast<size_t>(s)].c_str(), STREAMFLAGS_DEPENDENCY);
+					}
+				}
+				for(int c = 0; c < 5; ++c){
+					if(!ce.cutObjModelNames[static_cast<size_t>(c)].empty()){
+						CStreaming::RequestSpecialModel(
+							MI_CUTOBJ01 + c, ce.cutObjModelNames[static_cast<size_t>(c)].c_str(), STREAMFLAGS_DEPENDENCY);
+					}
+				}
+				for(const auto &ae : ce.actors){
+					const int32 mid = static_cast<int32>(ae.modelId);
+					if(mid > 0 && !(mid >= MI_SPECIAL01 && mid <= MI_SPECIAL04) &&
+					   !(mid >= MI_CUTOBJ01 && mid <= MI_CUTOBJ05) &&
+					   CModelInfo::GetModelInfo(mid) != nil && !CStreaming::HasModelLoaded(mid)){
+						CStreaming::RequestModel(mid, STREAMFLAGS_DEPENDENCY);
+					}
+				}
+				const Vec3 cutAnchor = (std::fabs(ce.cutsceneOffset.x) > 0.1f || std::fabs(ce.cutsceneOffset.y) > 0.1f)
+					? ce.cutsceneOffset : ce.regroupPos;
+				if(std::fabs(cutAnchor.x) > 0.1f || std::fabs(cutAnchor.y) > 0.1f)
+					CStreaming::LoadScene(ClampToSafeWorldSectorBounds(cutAnchor));
+				CStreaming::LoadAllRequestedModels(false);
+
+				// 2. Load cutscene IFP/DAT/audio and apply exact Lead cutscene offset
+				CCutsceneMgr::LoadCutsceneData(ce.cutsceneName.c_str());
+				if(std::fabs(cutAnchor.x) > 0.1f || std::fabs(cutAnchor.y) > 0.1f)
+					CCutsceneMgr::SetCutsceneOffset(ClampToSafeWorldSectorBounds(cutAnchor));
+
+				// 3. Reconstruct cutscene actors & heads cleanly
+				std::vector<CCutsceneObject *> spawnedActors(ce.actors.size(), nil);
+				for(size_t ai = 0; ai < ce.actors.size(); ++ai){
+					const auto &ae = ce.actors[ai];
+					const int32 mid = static_cast<int32>(ae.modelId);
+					CBaseModelInfo *mi = (mid >= 0) ? CModelInfo::GetModelInfo(mid) : nil;
+					if(mi == nil || !CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
+						continue;
+					if(ae.isHead != 0u && ae.parentIdx >= 0 && static_cast<size_t>(ae.parentIdx) < spawnedActors.size() &&
+					   spawnedActors[static_cast<size_t>(ae.parentIdx)] != nil){
+						CCutsceneHead *hd = CCutsceneMgr::AddCutsceneHead(spawnedActors[static_cast<size_t>(ae.parentIdx)], mid);
+						spawnedActors[ai] = hd;
+						if(hd != nil && !ae.animName.empty())
+							CCutsceneMgr::SetHeadAnim(ae.animName.c_str(), hd);
+					}else{
+						CCutsceneObject *obj = CCutsceneMgr::CreateCutsceneObject(mid);
+						spawnedActors[ai] = obj;
+						if(obj != nil && !ae.animName.empty())
+							CCutsceneMgr::SetCutsceneAnim(ae.animName.c_str(), obj);
+					}
+				}
+				// 4. Arm cutscene playback cleanly (matching COMMAND_START_CUTSCENE: ms_cutsceneLoadStatus = 1)
+				//    so CCutsceneMgr::Update() invokes SetupCutsceneToStart() + cutscene audio once on the next tick!
+				CCutsceneMgr::StartCutsceneProcessing();
+				CCutsceneMgr::ms_cutsceneLoadStatus = 1;
+				TheCamera.Fade(0.0f, FADE_IN);
+			}else if(ce.action == CoopCutsceneAction::EndAndRegroup){
+				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+					CCutsceneMgr::FinishCutscene();
+				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
+					CCutsceneMgr::DeleteCutsceneData();
+				if(localPed != nil && (std::fabs(ce.regroupPos.x) > 0.1f || std::fabs(ce.regroupPos.y) > 0.1f)){
+					const Vec3 rp = ComputeCrewRegroupOffsetPos(ce.regroupPos, ce.regroupHeadingRad,
+					                                            static_cast<uint8_t>((localPid % 3u) + 1u));
+					CVector safe = ClampToSafeWorldSectorBounds(rp);
+					DetachLocalPlayerFromVehicle(localPed);
+					CStreaming::LoadScene(safe);
+					bool foundGround = false;
+					const float gz = CWorld::FindGroundZFor3DCoord(safe.x, safe.y, safe.z + 2.5f, &foundGround);
+					if(foundGround && std::isfinite(gz))
+						safe.z = gz + 1.0f;
+					localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+					localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+					localPed->Teleport(safe);
+					localPed->m_fRotationCur = ce.regroupHeadingRad;
+					localPed->m_fRotationDest = ce.regroupHeadingRad;
+					TheCamera.Fade(0.0f, FADE_IN);
+					TheCamera.RestoreWithJumpCut();
+				}
+			}else if(ce.action == CoopCutsceneAction::SkipVote && CCutsceneMgr::IsRunning()){
+				if(ce.senderPlayerId == gClient->ScriptLeadPlayerId())
+					CCutsceneMgr::FinishCutscene();
+			}
+		}
+
+		// 4d. Shared Mission/Package Cash Payouts
+		CoopMoneyNotification mev{};
+		while(gClient->PopCoopMoneyEvent(mev)){
+			if(mev.targetPlayerId == kInvalidPlayerId || mev.targetPlayerId == localPid){
+				if(mev.reason == CoopMoneyReason::ProfileRestore)
+					CWorld::Players[0].m_nMoney = mev.deltaOrAmount;
+				else
+					CWorld::Players[0].m_nMoney += mev.deltaOrAmount;
+				char mbuf[80]{};
+				std::snprintf(mbuf, sizeof(mbuf), "+$%d %s",
+				              mev.deltaOrAmount,
+				              mev.label.empty() ? "CO-OP PAYOUT" : mev.label.c_str());
+				ShowModeHudBanner(mbuf, 2400u, SOUND_CLOCK_TICK);
+			}
+		}
+
+		// 4e. Synced Import/Export bitmasks
+		CoopHideoutGarageSnapshot gsnap{};
+		while(gClient->PopCoopHideoutGarageEvent(gsnap)){
+			CGarages::CarTypesCollected[0] = gsnap.importExportBitmask0;
+			CGarages::CarTypesCollected[1] = gsnap.importExportBitmask1;
+			CGarages::CarTypesCollected[2] = gsnap.craneBitmask;
+		}
+
+		// 4f. Receive & atomically persist chunked Co-op save mirror
+		CoopSaveChunkMetaPacket rxMeta{};
+		while(gClient->PopCoopSaveChunkMetaEvent(rxMeta)){
+			gCoopSaveRxAssembler.Begin(rxMeta);
+		}
+		CoopSaveChunkDataPacket rxChunk{};
+		while(gClient->PopCoopSaveChunkDataEvent(rxChunk)){
+			bool complete = false, hashOk = false;
+			if(gCoopSaveRxAssembler.AcceptChunk(rxChunk, complete, hashOk) && complete){
+				bool savedOk = false;
+				if(hashOk){
+					coopsave::CoopSaveMetadata meta{};
+					if(!coopsave::DeserializeMetadata(gCoopSaveRxAssembler.Meta().metadataText, meta)){
+						meta.campaignId = gCoopSaveRxAssembler.Meta().campaignId;
+						meta.lastMissionName = gCoopSaveRxAssembler.Meta().missionLabel;
+					}
+					savedOk = coopsave::WriteMirroredCoopSaveAtomic(
+						GetActiveSavePrefixString(),
+						gCoopSaveRxAssembler.Meta().campaignId,
+						QuestUpstate::Active(),
+						gCoopSaveRxAssembler.Buffer().data(),
+						gCoopSaveRxAssembler.Buffer().size(),
+						meta);
+				}
+				gClient->SendCoopSaveChunkAck({ gCoopSaveRxAssembler.Meta().transferId, localPid, savedOk });
+				gCoopSaveRxAssembler.Reset();
+				if(savedOk)
+					ShowModeHudBanner("CO-OP PROGRESS SAVED & SYNCED!", 2200u, SOUND_CLOCK_TICK);
+			}
+		}
+
+		// 4g. Periodically send personal wallet/loadout profile to Lead for sidecar persistence
+		if(localPed != nil && nowMs - gLastCoopProfileSyncMs >= 5000u){
+			gLastCoopProfileSyncMs = nowMs;
+			const auto prof = CaptureLocalPlayerProfile();
+			CoopObjectiveTriggerEvent pev{};
+			pev.kind = CoopObjectiveTriggerKind::PlayerProfileSync;
+			pev.money = prof.money;
+			pev.health = prof.health;
+			pev.armour = prof.armour;
+			pev.weaponMask = prof.weaponMask;
+			gClient->SendCoopObjectiveTrigger(pev);
+		}
+	}
+}
+
 void InstallDistributedWorldHooks()
 {
 	WorldSession::onWorldEntityAdded = &OnDistributedWorldEntityAdded;
@@ -6893,6 +8411,10 @@ void InstallDistributedWorldHooks()
 	WorldSession::onVehicleResprayed = &OnDistributedVehicleResprayed;
 	WorldSession::onPickupTaken = &OnDistributedPickupTaken;
 	WorldSession::onTryArrestLocalPassenger = &OnDistributedTryArrestLocalPassenger;
+	WorldSession::onStoryCoopScriptOpcode = &OnStoryCoopScriptOpcode;
+	WorldSession::onStoryCoopMissionPassedAutosave = &OnStoryCoopMissionPassedAutosave;
+	WorldSession::onImportantAreaHighlighted = &OnImportantAreaHighlighted;
+	WorldSession::onResolveNpcPassengerSeat = &OnResolveNpcPassengerSeat;
 }
 
 void RemoveLocalAiDriverCleanly(CVehicle *v)
@@ -7053,15 +8575,55 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 						}
 						wIt->second.driverPoolRef = -1;
 					}
+					if(pPool != nil){
+						ScopedReplicaGuard guard;
+						for(int s = 0; s < 3; ++s){
+							if(wIt->second.passengerPoolRefs[s] >= 0){
+								if(CPed *pp = pPool->GetAt(wIt->second.passengerPoolRefs[s])){
+									CWorld::Remove(pp);
+									delete pp;
+								}
+								wIt->second.passengerPoolRefs[s] = -1;
+								wIt->second.passengerModelIds[s] = 0u;
+								wIt->second.passengerLastAnimIds[s] = -1;
+							}
+						}
+					}
 					SetEntityKinematicMode(v, false, wIt->second.isKinematic);
 					v->bIsLocked = false;
-					v->VehicleCreatedBy = RANDOM_VEHICLE;
+					if(!me->isMissionEntity)
+						v->VehicleCreatedBy = RANDOM_VEHICLE;
 					v->SetStatus(STATUS_PHYSICS);
-					if(v->pDriver == nil && me->seatOccupants[0] == kInvalidPlayerId){
+					auto isPedModelReady = [](int32 mid) -> bool {
+						CBaseModelInfo *pmi = CModelInfo::GetModelInfo(mid);
+						return pmi != nil && CStreaming::HasModelLoaded(mid) && pmi->GetRwObject() != nil;
+					};
+					auto canSetUpDriverSafely = [&]() -> bool {
+						if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+						   CCutsceneMgr::HasLoaded() || CGame::playingIntro)
+							return false;
+						switch(v->GetModelIndex()){
+						case MI_FIRETRUCK: return isPedModelReady(MI_FIREMAN);
+						case MI_AMBULAN:   return isPedModelReady(MI_MEDIC);
+						case MI_FBICAR:    return isPedModelReady(MI_FBI);
+						case MI_POLICE:    return isPedModelReady(MI_COP);
+						case MI_ENFORCER:  return isPedModelReady(MI_SWAT);
+						case MI_RHINO:
+						case MI_BARRACKS:  return isPedModelReady(MI_ARMY);
+						case MI_TAXI:
+						case MI_CABBIE:
+						case MI_BORGNINE:  return isPedModelReady(MI_TAXI_D) && isPedModelReady(MI_MALE01);
+						default:           return isPedModelReady(MI_MALE01);
+						}
+					};
+					if(v->pDriver == nil && me->seatOccupants[0] == kInvalidPlayerId && canSetUpDriverSafely()){
 						ScopedReplicaGuard guard;
 						v->SetUpDriver();
 					}
-					CCarCtrl::JoinCarWithRoadSystem(v);
+					if(v->pDriver != nil)
+						CCarCtrl::JoinCarWithRoadSystem(v);
+					else
+						v->SetStatus(STATUS_ABANDONED);
 					const int32 ref = wIt->second.poolRef;
 					const uint32_t tempId = gNextAmbientTempId++;
 					HostedAmbientEntity h{};
@@ -7089,7 +8651,8 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 				const bool dead = (p == nil) || me->destroyed || p->DyingOrDead() || p->m_fHealth <= 0.0f;
 				const AdoptPlan plan = PlanPedAdoption(
 					haveRow, p != nil, dead,
-					static_cast<AmbientPedKind>(me->pedType), adoptEv.pursuitHandover);
+					static_cast<AmbientPedKind>(me->pedType), adoptEv.pursuitHandover,
+					/*allowNonCivConvert=*/adoptEv.pursuitHandover);
 				if(plan == AdoptPlan::Convert){
 					SetEntityKinematicMode(p, false, wIt->second.isKinematic);
 					p->CharCreatedBy = RANDOM_CHAR;
@@ -7751,6 +9314,7 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 			v->m_fBrakePedal > 0.1f || v->bIsHandbrakeOn != 0);
 		vs.damageMask = ExtractVehicleDamageMask(v);
 		carBatch.push_back(vs);
+		SyncOwnedVehicleNpcPassengers(h.netId, v);
 	}
 
 	if(!pedBatch.empty() || !carBatch.empty())
@@ -7785,6 +9349,12 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					if(CPed *p = pPool->GetAt(h.poolRef)){
 						p->m_fHealth = static_cast<float>(dmgEv.remainingHealth);
 						h.lastHealth = dmgEv.remainingHealth;
+						// Story Co-op: attribute non-lead mission ped damage to Lead's FindPlayerPed()
+						// so main.scm HAS_CHAR_BEEN_DAMAGED_BY_* and IS_CHAR_DEAD fire authentically!
+						if(p->CharCreatedBy == MISSION_CHAR && gClient->IsLocalScriptLead() && FindPlayerPed() != nil){
+							p->m_pDamageEntity = FindPlayerPed();
+							p->m_lastWepDam = static_cast<int8>(std::clamp<int>(dmgEv.weaponType, 0, WEAPONTYPE_FLAMETHROWER));
+						}
 						if(dmgEv.destroyed && !p->DyingOrDead()){
 							const AnimationId dieAnim = (dmgEv.weaponType <= WEAPONTYPE_BASEBALLBAT)
 								? ANIM_STD_KO_FRONT
@@ -7809,7 +9379,9 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							CCarCtrl::SwitchVehicleToRealPhysics(v);
 						}
 						if(dmgEv.destroyed){
-							TriggerFullVehicleBlowUp(v, nil, nowMs);
+							CEntity *culprit = (v->VehicleCreatedBy == MISSION_VEHICLE && gClient->IsLocalScriptLead())
+								? static_cast<CEntity *>(FindPlayerPed()) : nil;
+							TriggerFullVehicleBlowUp(v, culprit, nowMs);
 							h.lastDeadOrWrecked = true;
 						}
 					}
@@ -7831,7 +9403,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					p->SetDead();
 					p->bFadeOut = false;
 					p->m_bloodyFootprintCountOrDeathTime = CTimer::GetTimeInMilliseconds();
-					if(RpClump *clump = p->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+					if(RpClump *clump = SafeGetClump(p); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 						if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
 							CAnimBlendLink *link = clumpData->link.next;
 							while(link != nil){
@@ -7956,6 +9528,20 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 		sp.driverPoolRef = -1;
 		sp.driverModelId = 0;
 		sp.driverLastAnimId = -1;
+		if(pPool != nil){
+			ScopedReplicaGuard replicaGuard;
+			for(int s = 0; s < 3; ++s){
+				if(sp.passengerPoolRefs[s] >= 0){
+					if(CPed *pp = pPool->GetAt(sp.passengerPoolRefs[s])){
+						CWorld::Remove(pp);
+						delete pp;
+					}
+					sp.passengerPoolRefs[s] = -1;
+					sp.passengerModelIds[s] = 0u;
+					sp.passengerLastAnimIds[s] = -1;
+				}
+			}
+		}
 	};
 
 	// 1b. Hook standard button car entry (not just VR door grab) for 0 ms optimistic hijack & clean exit release.
@@ -7999,14 +9585,23 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					}
 					if(friendlyDriver){
 						const uint8_t maxSeats = MaxTotalSeatsForVehicle(enterVeh);
-						if(maxSeats >= 2u){
-							if(localPed->EnteringCar())
-								localPed->QuitEnteringCar();
-							localPed->ClearObjective();
-							localPed->SetPedState(PED_IDLE);
-							localPed->SetMoveState(PEDMOVE_STILL);
-							gClient->RequestVehicleSeat(netId, 1, maxSeats);
+						uint8_t openSeat = 7u;
+						for(uint8_t s = 1u; s < maxSeats; ++s){
+							if(me->seatOccupants[s] == kInvalidPlayerId && !me->IsSeatBlockedByNpc(s)){
+								openSeat = s;
+								break;
+							}
+						}
+						if(localPed->EnteringCar())
+							localPed->QuitEnteringCar();
+						localPed->ClearObjective();
+						localPed->SetPedState(PED_IDLE);
+						localPed->SetMoveState(PEDMOVE_STILL);
+						if(openSeat < maxSeats){
+							gClient->RequestVehicleSeat(netId, openSeat, maxSeats);
 							PushNetPager("BOARDING TEAMMATE VEHICLE (PASSENGER)");
+						}else{
+							ShowModeHudBanner("VEHICLE FULL - MISSION CREW", 1800u, SOUND_FRONTEND_FAIL);
 						}
 					}else{
 						gOptimisticHijackVehId = netId;
@@ -8232,6 +9827,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 					}else if(sendAmbientTick){
 						ownedCruiseCars.push_back(vs);
 					}
+					SyncOwnedVehicleNpcPassengers(ent.entityId, veh);
 					// Player-to-player vehicle ramming reconciliation: when our driven car impacts another
 					// player-driven vehicle at closing speed > 3.5 m/s, forward a VehicleRam impulse.
 					if(localPed != nil && veh->pDriver == localPed && (nowMs - gLastVehRamSendMs) >= 280u){
@@ -8405,6 +10001,45 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 							}
 							if(drv != nil){
 								PositionPedInVehicleSeat(drv, veh, 0u, proxy.driverLastAnimId, dtSec, !remoteSnap.DriverDead());
+							}
+						}
+						// Render synchronized NPC passengers (e.g. 8-Ball, Misty, gang crew) locked to seats 1..3!
+						if(pPool != nil){
+							for(int s = 0; s < 3; ++s){
+								const uint16_t wantPaxModel = ent.npcPassengerModels[static_cast<size_t>(s)];
+								const bool paxDead = (ent.npcPassengerDeadMask & (1u << s)) != 0u;
+								CPed *pax = (proxy.passengerPoolRefs[s] >= 0) ? pPool->GetAt(proxy.passengerPoolRefs[s]) : nil;
+								if(wantPaxModel == 0u){
+									if(pax != nil){
+										ScopedReplicaGuard guard;
+										CWorld::Remove(pax);
+										delete pax;
+									}
+									proxy.passengerPoolRefs[s] = -1;
+									proxy.passengerModelIds[s] = 0u;
+									proxy.passengerLastAnimIds[s] = -1;
+									continue;
+								}
+								if(pax != nil && proxy.passengerModelIds[s] != wantPaxModel){
+									ScopedReplicaGuard guard;
+									CWorld::Remove(pax);
+									delete pax;
+									pax = nil;
+									proxy.passengerPoolRefs[s] = -1;
+									proxy.passengerModelIds[s] = 0u;
+									proxy.passengerLastAnimIds[s] = -1;
+								}
+								if(pax == nil){
+									pax = SpawnSeatedVehicleDriverProxy(wantPaxModel, veh->GetPosition());
+									if(pax != nil){
+										proxy.passengerPoolRefs[s] = CPools::GetPedRef(pax);
+										proxy.passengerModelIds[s] = wantPaxModel;
+										proxy.passengerLastAnimIds[s] = -1;
+									}
+								}
+								if(pax != nil){
+									PositionPedInVehicleSeat(pax, veh, static_cast<uint8_t>(s + 1), proxy.passengerLastAnimIds[s], dtSec, !paxDead);
+								}
 							}
 						}
 					}
@@ -8691,7 +10326,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						const bool appliedDeadStack = snapIsDead &&
 							anim_sync::ApplyReplicatedPedAnimStack(ped, rps, proxy.lastAnimId, dtSec);
 						if(!appliedDeadStack){
-							if(RpClump *clump = ped->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+							if(RpClump *clump = SafeGetClump(ped); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 								bool hasDeathAnim = false;
 								if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
 									CAnimBlendLink *link = clumpData->link.next;
@@ -8725,7 +10360,7 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						ped->GetMatrix().UpdateRW();
 						ped->UpdateRwFrame();
 #ifdef PED_SKIN
-						if(ped->GetClump() != nil && IsClumpSkinned(ped->GetClump()))
+						if(SafeGetClump(ped) != nil && IsClumpSkinned(SafeGetClump(ped)))
 							ped->UpdateRpHAnim();
 #endif
 						ped->RemoveAndAdd();
@@ -10985,7 +12620,7 @@ static void PlayLocalPassengerAnim(CPlayerPed *localPed, AnimationId targetAnim,
 {
 	if(localPed == nil)
 		return;
-	RpClump *clump = localPed->GetClump();
+	RpClump *clump = SafeGetClump(localPed);
 	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
 		return;
 	if(CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump)){
@@ -11466,14 +13101,14 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 					// When Horizon-Locked Comfort Curb & Drag-Out Recovery is enabled, play the
 					// authentic ANIM_STD_GET_UP recovery animation with PedGetupCB and hold the
 					// puller for 1.25 s before attacking instead of raw immediate tumble/punching.
-					if(recovery.useAnimatedGetUp && localPed->CanSetPedState() && localPed->GetClump() != nil){
+					if(recovery.useAnimatedGetUp && localPed->CanSetPedState() && SafeGetClump(localPed) != nil){
 						localPed->SetStoredState();
 						localPed->SetPedState(PED_GETUP);
 						localPed->bGetUpAnimStarted = true;
 						if(CAnimBlendAssociation *getupAssoc = CAnimManager::BlendAnimation(
-								localPed->GetClump(), ASSOCGRP_STD, ANIM_STD_GET_UP, 1000.0f)){
+								SafeGetClump(localPed), ASSOCGRP_STD, ANIM_STD_GET_UP, 1000.0f)){
 							getupAssoc->SetFinishCallback(CPed::PedGetupCB, localPed);
-							RpAnimBlendClumpUpdateAnimations(localPed->GetClump(), 0.001f);
+							RpAnimBlendClumpUpdateAnimations(SafeGetClump(localPed), 0.001f);
 						}
 					}
 					if(recovery.pullerPostHoldMs > 0u &&
@@ -11540,9 +13175,9 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 	    gPassengerPhase == PassengerTransitionPhase::DraggedOut)){
 		CVector waistOffLocal(0.0f, 0.0f, 0.0f);
 		if(localPed->m_pFrames[PED_MID] != nil && localPed->m_pFrames[PED_MID]->frame != nil &&
-		   localPed->GetClump() != nil){
+		   SafeGetClump(localPed) != nil){
 			RwFrame *waistFrame = RwFrameGetParent(localPed->m_pFrames[PED_MID]->frame);
-			if(waistFrame != nil && waistFrame != RpClumpGetFrame(localPed->GetClump())){
+			if(waistFrame != nil && waistFrame != RpClumpGetFrame(SafeGetClump(localPed))){
 				const RwV3d &wPos = RwFrameGetMatrix(waistFrame)->pos;
 				waistOffLocal = CVector(std::clamp(wPos.x, -1.2f, 1.2f), std::clamp(wPos.y, -1.2f, 1.2f), 0.0f);
 			}
@@ -11558,14 +13193,14 @@ static void SyncLocalPassengerSeatPoseImpl(bool postPhysics, bool preRenderRefre
 		if(!preRenderRefresh)
 			localPed->RemoveAndAdd();
 #ifdef PED_SKIN
-		if(localPed->GetClump() != nil && IsClumpSkinned(localPed->GetClump()))
+		if(SafeGetClump(localPed) != nil && IsClumpSkinned(SafeGetClump(localPed)))
 			localPed->UpdateRpHAnim();
 #endif
-	}else if(localPed->GetClump() != nil){
+	}else if(SafeGetClump(localPed) != nil){
 		// Post-physics runs AFTER CPed::PreRender() / VrBodyIK::Apply() has already solved
 		// the passenger's arms to the VR hands. Update ONLY the clump root translation/basis
 		// so the seated body stays locked to a moving vehicle without wiping out VrBodyIK arms!
-		if(RwFrame *clumpFrame = RpClumpGetFrame(localPed->GetClump())){
+		if(RwFrame *clumpFrame = RpClumpGetFrame(SafeGetClump(localPed))){
 			RwMatrix *m = RwFrameGetMatrix(clumpFrame);
 			m->right = localPed->GetRight();
 			m->up = localPed->GetForward();
@@ -11696,7 +13331,13 @@ void ApplySmartDefaultsForMode(GameModeId mode)
 {
 	gSelectedMinPlayers = DefaultMinPlayersForMode(mode);
 	gSelectedObjectiveTarget = DefaultObjectiveTargetForMode(mode);
-	if(mode == GameModeId::FreeRoamCoop){
+	if(mode == GameModeId::StoryCoop){
+		gSelectedArena = ArenaMapId::LibertyCity;
+		gSelectedTraffic = TrafficDensityMode::Normal;
+		gSelectedWanted = WantedPolicy::PerPlayer;
+		gSelectedUnlockAllIslands = false;
+		gSelectedMaxPlayers = std::clamp<uint8_t>(gSelectedMaxPlayers, 2u, kStoryCoopMaxPlayers);
+	}else if(mode == GameModeId::FreeRoamCoop){
 		gSelectedArena = ArenaMapId::LibertyCity;
 		gSelectedTraffic = TrafficDensityMode::Normal;
 		gSelectedWanted = WantedPolicy::PerPlayer;
@@ -13251,6 +14892,95 @@ void EnsureFavoritesLoaded()
 	LoadFavoriteServersFromFile(GetFavoritesFilePath(), gFavoriteServers);
 }
 
+std::string GetMpConfigFilePath()
+{
+	const char *root = platform::storageRoot();
+	std::string path = (root != nullptr && root[0] != '\0')
+		? (std::string(root) + "/lcvr_mp_config.ini")
+		: std::string("lcvr_mp_config.ini");
+	for(char &c : path){
+		if(c == '\\') c = '/';
+	}
+	return path;
+}
+
+void EnsureMpConfigLoaded()
+{
+	if(gMpConfigLoaded)
+		return;
+	gMpConfigLoaded = true;
+	SavedMultiplayerConfig cfg{};
+	if(!LoadMultiplayerConfigFromFile(GetMpConfigFilePath(), cfg))
+		return;
+	gSelectedMode = cfg.mode;
+	gSelectedArena = cfg.arena;
+	gSelectedMaxPlayers = cfg.maxPlayers;
+	gSelectedCoopDifficulty = cfg.coopDifficulty;
+	gSelectedCoopSharedLives = cfg.coopSharedLives;
+	gSavedCoopSavePathPref = cfg.coopSavePath;
+	gSelectedTraffic = cfg.traffic;
+	gSelectedWanted = cfg.wanted;
+	gSelectedMaxWantedStars = cfg.maxWantedStars;
+	gSelectedCheatsAllowed = cfg.cheatsAllowed;
+	gSelectedUnlockAllIslands = cfg.unlockAllIslands;
+	gSelectedFriendlyFire = cfg.friendlyFire;
+	gSelectedStealthRuleset = cfg.stealthRuleset;
+	gSelectedMinPlayers = cfg.minPlayers;
+	gSelectedTargetRounds = cfg.targetRounds;
+	gSelectedKillLimit = cfg.killLimit;
+	gSelectedTimeLimitMin = cfg.timeLimitMin;
+	gSelectedObjectiveTarget = cfg.objectiveTarget;
+	gSelectedRaceVehicleClass = cfg.raceVehicleClass;
+	gSelectedRequireStrictEvenTeams = cfg.strictEvenTeams;
+	gSelectedInviteOnly = cfg.inviteOnly;
+	gLobbyPassword = cfg.lobbyPassword;
+	gSelectedVoice = cfg.voiceMode;
+	gSelectedVoiceInputMode = cfg.voiceInputMode;
+	gMasterVoiceVolumePct = cfg.masterVoiceVolumePct;
+	gShowPlayerNameplates = cfg.showPlayerNameplates;
+	if(!cfg.directHostIp.empty()) gDirectHostIp = cfg.directHostIp;
+	if(cfg.directPort != 0u) gDirectPort = cfg.directPort;
+}
+
+void SaveMpConfigNow()
+{
+	EnsureMpConfigLoaded();
+	SavedMultiplayerConfig cfg{};
+	cfg.mode = gSelectedMode;
+	cfg.arena = gSelectedArena;
+	cfg.maxPlayers = gSelectedMaxPlayers;
+	cfg.coopDifficulty = gSelectedCoopDifficulty;
+	cfg.coopSharedLives = gSelectedCoopSharedLives;
+	if(gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size())
+		cfg.coopSavePath = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].savePath;
+	else
+		cfg.coopSavePath = gSavedCoopSavePathPref;
+	gSavedCoopSavePathPref = cfg.coopSavePath;
+	cfg.traffic = gSelectedTraffic;
+	cfg.wanted = gSelectedWanted;
+	cfg.maxWantedStars = gSelectedMaxWantedStars;
+	cfg.cheatsAllowed = gSelectedCheatsAllowed;
+	cfg.unlockAllIslands = gSelectedUnlockAllIslands;
+	cfg.friendlyFire = gSelectedFriendlyFire;
+	cfg.stealthRuleset = gSelectedStealthRuleset;
+	cfg.minPlayers = gSelectedMinPlayers;
+	cfg.targetRounds = gSelectedTargetRounds;
+	cfg.killLimit = gSelectedKillLimit;
+	cfg.timeLimitMin = gSelectedTimeLimitMin;
+	cfg.objectiveTarget = gSelectedObjectiveTarget;
+	cfg.raceVehicleClass = gSelectedRaceVehicleClass;
+	cfg.strictEvenTeams = gSelectedRequireStrictEvenTeams;
+	cfg.inviteOnly = gSelectedInviteOnly;
+	cfg.lobbyPassword = gLobbyPassword;
+	cfg.voiceMode = gSelectedVoice;
+	cfg.voiceInputMode = gSelectedVoiceInputMode;
+	cfg.masterVoiceVolumePct = gMasterVoiceVolumePct;
+	cfg.showPlayerNameplates = gShowPlayerNameplates;
+	cfg.directHostIp = gDirectHostIp;
+	cfg.directPort = gDirectPort;
+	SaveMultiplayerConfigToFile(GetMpConfigFilePath(), cfg);
+}
+
 constexpr const char *kVrPasswordPresets[5] = { "", "1234", "2001", "3333", "8BALL" };
 
 std::string CyclePasswordPresetValue(const std::string &current, int direction)
@@ -13299,6 +15029,7 @@ void CycleJoinPasswordPreset(int direction)
 
 bool SaveCurrentTargetAsFavorite(const std::string &customName)
 {
+	EnsureMpConfigLoaded();
 	EnsureFavoritesLoaded();
 	if(gDirectHostIp.empty() && gTargetJoinRoomCode.empty())
 		return false;
@@ -13318,6 +15049,7 @@ bool SaveCurrentTargetAsFavorite(const std::string &customName)
 
 bool RemoveFavoriteServer(size_t index)
 {
+	EnsureMpConfigLoaded();
 	EnsureFavoritesLoaded();
 	if(index >= gFavoriteServers.size())
 		return false;
@@ -13507,11 +15239,37 @@ bool OnExteriorDoorGrabTriggered(CVehicle *vehicle, bool grabbedRightSide, bool 
 	}
 
 	// Respect the vehicle's actual seat capacity (e.g. 2-door Banshee = seats 0..1 only;
-	// 1-seat vehicles = driver seat 0 only).
+	// 1-seat vehicles = driver seat 0 only) and never seat a player on top of a mission/NPC passenger.
 	if(preferredSeat >= maxSeats){
 		if(maxSeats <= 1u)
 			return false;
 		preferredSeat = 1u;
+	}
+	if(preferredSeat >= 1u){
+		const ManagedNetEntity *me = gClient->FindEntity(netId);
+		auto seatBlockedLocally = [&](uint8_t s) -> bool {
+			if(s < 1u || s >= maxSeats) return true;
+			if(me != nullptr && (me->IsSeatBlockedByNpc(s) ||
+			   (me->seatOccupants[s] != kInvalidPlayerId && me->seatOccupants[s] != gClient->LocalPlayerId())))
+				return true;
+			if(s - 1u < static_cast<uint8_t>(vehicle->m_nNumMaxPassengers) && vehicle->pPassengers[s - 1u] != nil)
+				return true;
+			return false;
+		};
+		if(seatBlockedLocally(preferredSeat)){
+			uint8_t altSeat = 7u;
+			for(uint8_t s = 1u; s < maxSeats; ++s){
+				if(!seatBlockedLocally(s)){
+					altSeat = s;
+					break;
+				}
+			}
+			if(altSeat >= maxSeats){
+				ShowModeHudBanner("VEHICLE FULL - MISSION CREW", 1800u, SOUND_FRONTEND_FAIL);
+				return true;
+			}
+			preferredSeat = altSeat;
+		}
 	}
 
 	const bool requestPassenger = (preferredSeat >= 1);
@@ -13582,11 +15340,34 @@ void TriggerLanScan(bool forceRestartSweep)
 		gLanScanner.SendBroadcastQueries(kDefaultDiscoveryPort, forceRestartSweep);
 }
 
+uint32_t gLastNetPumpMonoMs = 0;
+
 void PollBackgroundNetwork()
 {
 	const uint32_t monoMs = MonotonicClockMs();
 	if(gLanScanner.IsRunning())
 		gLanScanner.Poll(monoMs, 10000u);
+	// Keep ENet host coordinator & client heartbeats alive whenever NetGameSession::Tick()
+	// has not run recently (>= 25 ms) — covers Pause Menu, Main Menu, Multiplayer Hub, loading
+	// screens, cutscenes, and taking off the VR headset (!shouldRender()).
+	if(gRole != SessionRole::Offline &&
+	   (gLastNetPumpMonoMs == 0u || monoMs - gLastNetPumpMonoMs >= 25u)){
+		gLastNetPumpMonoMs = monoMs;
+		const uint32_t netNowMs = SessionClockMs();
+		if(gHostCoordinator)
+			gHostCoordinator->Step(netNowMs);
+		if(gClient){
+			gClient->Step(netNowMs);
+			if(gRole == SessionRole::HostListenServer && gHostCoordinator &&
+			   gClient->GetState() == NetClientSession::State::Disconnected){
+				const uint16_t bp = gHostCoordinator->BoundPort();
+				if(bp != 0u){
+					std::fprintf(stderr, "[NetSession] Host loopback client dropped in background; reconnecting to 127.0.0.1:%u\n", unsigned(bp));
+					gClient->Connect("127.0.0.1", bp);
+				}
+			}
+		}
+	}
 	if(gHostCoordinator && gLanResponder.IsRunning() && !gHostCoordinator->IsInviteOnly()){
 		const LanDiscoveryBeacon beacon = gHostCoordinator->BuildDiscoveryBeacon();
 		gLanResponder.PollAndRespond(beacon);
@@ -13600,7 +15381,19 @@ void PollBackgroundNetwork()
 bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 {
 	QuestPda::ForceCloseAll();
+	// Preserve Story Co-op campaign selection across internal Disconnect() cleanup.
+	const uint64_t savedCampaignId = gActiveCoopCampaignId;
+	const std::string savedCoopPath = gActiveCoopSavePath;
+	const coopsave::CoopSaveMetadata savedCoopMeta = gActiveCoopMeta;
 	Disconnect();
+	if(mode == GameModeId::StoryCoop){
+		gActiveCoopCampaignId = savedCampaignId
+			? savedCampaignId
+			: coopsave::GenerateCampaignId(static_cast<uint64_t>(MonotonicClockMs()));
+		gActiveCoopSavePath = savedCoopPath;
+		gActiveCoopMeta = savedCoopMeta;
+		gActiveCoopMeta.campaignId = gActiveCoopCampaignId;
+	}
 	gSelectedMode = mode;
 	gSelectedArena = arena;
 
@@ -13615,6 +15408,7 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 
 	auto srv = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
 	if(!srv->Start()){
+		std::fprintf(stderr, "[NetSession] HostSession bind failed on UDP %u\n", unsigned(port));
 		gStatusText = "HOST BIND FAILED";
 		return false;
 	}
@@ -13624,10 +15418,25 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 		cfg.manifest, "HostVR", CreateEnetUdpTransport(), 0);
 	cli->SetLobbyPassword(gLobbyPassword);
 	if(!cli->Connect("127.0.0.1", boundPort)){
+		std::fprintf(stderr, "[NetSession] HostSession loopback connect failed on 127.0.0.1:%u\n", unsigned(boundPort));
 		srv->Stop();
 		gStatusText = "LOOPBACK CONNECT FAILED";
 		return false;
 	}
+	// Complete the fast 127.0.0.1 loopback ENet handshake immediately so the host registers
+	// as 1/N players (and Script Lead P0 in Story Co-op) from frame 0 before any cutscene/UI renders!
+	for(int h = 0; h < 20 && cli->GetState() != NetClientSession::State::Connected &&
+	               cli->GetState() != NetClientSession::State::Rejected; ++h){
+		const uint32_t tMs = static_cast<uint32_t>(h * 2);
+		srv->Step(tMs);
+		cli->Step(tMs);
+		if(cli->GetState() == NetClientSession::State::Connected)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	std::fprintf(stderr, "[NetSession] HostSession room=%s port=%u mode=%s players=%zu/%u clientState=%d\n",
+		srv->RoomCode().c_str(), unsigned(boundPort), GameModeDisplayName(cfg.manifest.mode),
+		srv->ConnectedPlayerCount(), unsigned(cfg.manifest.maxPlayers), int(cli->GetState()));
 
 	gHostCoordinator = std::move(srv);
 	gClient = std::move(cli);
@@ -13690,7 +15499,11 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	if(cfg.manifest.traffic == TrafficDensityMode::Off){
 		PruneExistingAmbientWorld(arena, cfg.manifest.traffic, cfg.manifest.wanted, cfg.manifest.hostTier, 1, true);
 	}
-	if(!IsPvpCombatMode(cfg.manifest.mode)){
+	if(cfg.manifest.mode == GameModeId::StoryCoop){
+		// Story Co-op Listen-Host is the Script Lead (ClientId 0): keep main.scm active!
+		QuestSetMultiplayerMissionless(false);
+		gInitialArenaSpawnDone = true;
+	}else if(!IsPvpCombatMode(cfg.manifest.mode)){
 		TeleportLocalPlayerToSafeStreet(arena, 0, nullptr);
 		gInitialArenaSpawnDone = true;
 	}else{
@@ -13703,7 +15516,9 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	}
 	RecordPrunedAmbientPolicy(arena, cfg.manifest.traffic, cfg.manifest.wanted, cfg.manifest.hostTier, 1);
 	gLastBoundaryTeleportMs = 0;
+	gStoryCoopSpawnWaitStartMs = 0;
 
+	SaveMpConfigNow();
 	gStatusText = "HOSTING " + gHostCoordinator->RoomCode();
 	PushNetPager(
 		std::string("NET HOST STARTED - ROOM ") + gHostCoordinator->RoomCode() +
@@ -13723,9 +15538,12 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 		m, displayName, CreateEnetUdpTransport(), 0);
 	cli->SetLobbyPassword(gJoinPassword);
 	if(!cli->Connect(gDirectHostIp, gDirectPort)){
+		std::fprintf(stderr, "[NetSession] JoinSession connect failed -> %s:%u\n", gDirectHostIp.c_str(), unsigned(gDirectPort));
 		gStatusText = "CONNECT FAILED";
 		return false;
 	}
+	std::fprintf(stderr, "[NetSession] JoinSession connecting -> %s:%u (name=%s)\n",
+		gDirectHostIp.c_str(), unsigned(gDirectPort), displayName.c_str());
 
 	gClient = std::move(cli);
 	gRole = SessionRole::RemoteClient;
@@ -13767,6 +15585,7 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	gPendingCountdownRoundSpawn = false;
 	gInitialArenaSpawnDone = false;
 	gLastBoundaryTeleportMs = 0;
+	gStoryCoopSpawnWaitStartMs = 0;
 	gLastPrunedPolicyValid = false;
 	gStatusText = "CONNECTING TO " + gDirectHostIp;
 	return true;
@@ -13833,6 +15652,7 @@ void Disconnect()
 	gBoundaryWarning = false;
 	gInitialArenaSpawnDone = false;
 	gLastBoundaryTeleportMs = 0;
+	gStoryCoopSpawnWaitStartMs = 0;
 	gLastPrunedPolicyValid = false;
 	gDisallowedCheatsResetDone = false;
 	if(CBuildingPool *bPool = CPools::GetBuildingPool()){
@@ -13863,6 +15683,7 @@ void Disconnect()
 		gSavedSinglePlayerWantedCapValid = false;
 	}
 	gStatusText = "OFFLINE";
+	ResetStoryCoopRuntimeState();
 	ApplyMultiplayerWorldPolicies(false, TrafficDensityMode::Normal, HostTier::DesktopPcvr, 1);
 }
 
@@ -13875,8 +15696,18 @@ void RequestHostWithReload(GameModeId mode, ArenaMapId arena, uint16_t port)
 	gPendingTransition.Clear();
 	gPendingTransition.kind = SessionTransitionKind::HostListenServer;
 	gPendingTransition.mode = mode;
-	gPendingTransition.arena = arena;
+	gPendingTransition.arena = (mode == GameModeId::StoryCoop) ? ArenaMapId::LibertyCity : arena;
 	gPendingTransition.port = port;
+	gPendingTransition.fromMainMenu = FrontEndMenuManager.m_bGameNotLoaded;
+	if(mode == GameModeId::StoryCoop && gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size()){
+		const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
+		if(ch.source == coopsave::CoopStartSource::CoopAutosave ||
+		   ch.source == coopsave::CoopStartSource::CoopManualSlot ||
+		   ch.source == coopsave::CoopStartSource::CoopMirrorSlot){
+			gPendingTransition.coopSavePath = ch.savePath;
+			gPendingTransition.coopCampaignId = ch.campaignId;
+		}
+	}
 	gStatusText = "RELOADING WORLD FOR HOST...";
 }
 
@@ -13886,6 +15717,7 @@ void RequestJoinWithReload(const std::string &hostIp, uint16_t port)
 	gPendingTransition.kind = SessionTransitionKind::JoinDirect;
 	gPendingTransition.hostIp = hostIp;
 	gPendingTransition.port = port;
+	gPendingTransition.fromMainMenu = FrontEndMenuManager.m_bGameNotLoaded;
 	gStatusText = "RELOADING WORLD TO JOIN...";
 }
 
@@ -13897,6 +15729,7 @@ void RequestJoinByRoomCodeWithReload(const std::string &roomCode)
 	gPendingTransition.Clear();
 	gPendingTransition.kind = SessionTransitionKind::JoinRoomCode;
 	gPendingTransition.roomCode = code;
+	gPendingTransition.fromMainMenu = FrontEndMenuManager.m_bGameNotLoaded;
 	gStatusText = "RELOADING WORLD FOR " + code + "...";
 }
 
@@ -13905,6 +15738,23 @@ void RequestDisconnectToSinglePlayerWithReload()
 	gPendingTransition.Clear();
 	gPendingTransition.kind = SessionTransitionKind::ReturnToSinglePlayer;
 	gStatusText = "RELOADING SINGLEPLAYER WORLD...";
+}
+
+void RequestDisconnectToMainMenuOrSpWithReload()
+{
+	gPendingTransition.Clear();
+	if(gEnteredMpFromMainMenu){
+		gPendingTransition.kind = SessionTransitionKind::ReturnToMainMenu;
+		gStatusText = "RETURNING TO MAIN MENU...";
+	}else{
+		gPendingTransition.kind = SessionTransitionKind::ReturnToSinglePlayer;
+		gStatusText = "RELOADING SINGLEPLAYER WORLD...";
+	}
+}
+
+bool IsPendingTransitionReturnToMainMenu()
+{
+	return gPendingTransition.kind == SessionTransitionKind::ReturnToMainMenu;
 }
 
 bool RequestRestoreQuickSnapshot()
@@ -13955,14 +15805,36 @@ bool ExecutePendingWorldTransition()
 	QuestPda::ForceCloseAll();
 	FrontEndMenuManager.m_bMenuActive = false;
 
+	if(req.kind == SessionTransitionKind::ReturnToMainMenu){
+		Disconnect();
+		gEnteredMpFromMainMenu = false;
+		QuestSetMultiplayerMissionless(false);
+		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+		return true;
+	}
+
 	// If transitioning from Singleplayer into Multiplayer, seamlessly auto-save the current
 	// SP state as-is into a hidden temporary file so returning to SP restores it cleanly.
+	// If launching directly from Main Menu (m_bGameNotLoaded), remember to return to Main Menu on disconnect!
 	if(req.EntersMultiplayer() && gRole == SessionRole::Offline){
-		SaveSinglePlayerTempSnapshot();
+		if(req.fromMainMenu || FrontEndMenuManager.m_bGameNotLoaded){
+			gEnteredMpFromMainMenu = true;
+		}else{
+			gEnteredMpFromMainMenu = false;
+			SaveSinglePlayerTempSnapshot();
+		}
 	}
 
 	// 1. Cleanly tear down active ENet session & destroy all MP proxies BEFORE engine restart.
 	Disconnect();
+	// Cleanly release any active/loaded cutscene BEFORE CGame::ShutDownForRestart() deletes
+	// FindPlayerPed() — otherwise CWorld::ClearForRestart -> CCutsceneMgr::DeleteCutsceneData()
+	// dereferences a null FindPlayerPed()!
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded()){
+		if(CCutsceneMgr::IsRunning())
+			CCutsceneMgr::FinishCutscene();
+		CCutsceneMgr::DeleteCutsceneData();
+	}
 	PlayerAvatarModel::ResetForWorldReload(req.EntersMultiplayer());
 	CPad::ResetCheats();
 	CPad::StopPadsShaking();
@@ -13976,10 +15848,33 @@ bool ExecutePendingWorldTransition()
 	WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
 
 	bool restoredTempSpSave = false;
+	bool loadedStoryCoopSave = false;
 	const bool hadTempSave = gHasTempSinglePlayerSave;
 	const bool isQuickSnapRestore = (req.kind == SessionTransitionKind::RestoreQuickSnapshot);
 	std::string tempPath;
 	bool verified = false;
+	if(req.kind == SessionTransitionKind::HostListenServer &&
+	   req.mode == GameModeId::StoryCoop && !req.coopSavePath.empty()){
+		if(VerifyTempSaveFile(req.coopSavePath)){
+			CStreaming::DeleteAllRwObjects();
+			CFileMgr::SetDir("");
+			std::snprintf(LoadFileName, sizeof(LoadFileName), "%s", req.coopSavePath.c_str());
+			FrontEndMenuManager.m_bWantToLoad = true;
+			b_FoundRecentSavedGameWantToLoad = true;
+			loadedStoryCoopSave = true;
+			gActiveCoopSavePath = req.coopSavePath;
+			gActiveCoopCampaignId = req.coopCampaignId
+				? req.coopCampaignId
+				: coopsave::GenerateCampaignId(static_cast<uint64_t>(SessionClockMs()));
+			coopsave::ReadMetadata(coopsave::MetaPathForSave(req.coopSavePath), gActiveCoopMeta);
+		}
+	}else if(req.kind == SessionTransitionKind::HostListenServer && req.mode == GameModeId::StoryCoop){
+		gActiveCoopSavePath.clear();
+		gActiveCoopCampaignId = coopsave::GenerateCampaignId(static_cast<uint64_t>(SessionClockMs()));
+		gActiveCoopMeta = coopsave::CoopSaveMetadata{};
+		gActiveCoopMeta.campaignId = gActiveCoopCampaignId;
+		gActiveCoopMeta.lastMissionName = "NEW CO-OP CAMPAIGN";
+	}
 	if(isQuickSnapRestore){
 		tempPath = GetQuickSnapshotSavePath();
 		verified = !tempPath.empty() && VerifyTempSaveFile(tempPath);
@@ -14024,24 +15919,32 @@ bool ExecutePendingWorldTransition()
 	}
 	DMAudio.ChangeMusicMode(MUSICMODE_GAME);
 	if(req.EntersMultiplayer()){
+		const bool isStoryCoopHost =
+			(req.kind == SessionTransitionKind::HostListenServer && req.mode == GameModeId::StoryCoop);
 		// Run main.scm initialization ticks BEFORE enabling missionless mode so retail GTA III
 		// registers all 3 Pay'n'Spray garages, Bomb Shops, and street Bribe/Health/Armour pickups!
 		for(int i = 0; i < 4 && (FindPlayerPed() == nil || CGarages::NumGarages == 0); ++i)
 			CTheScripts::Process();
-		QuestSetMultiplayerMissionless(true);
+		QuestSetMultiplayerMissionless(!isStoryCoopHost);
 		EnsureMultiplayerRestartPoints();
 		EnsureClaudeModelLoaded();
-		if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+		if(!isStoryCoopHost &&
+		   (CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded())){
+			if(CCutsceneMgr::IsRunning())
+				CCutsceneMgr::FinishCutscene();
 			CCutsceneMgr::DeleteCutsceneData();
-		CGame::playingIntro = false;
-		TheCamera.m_WideScreenOn = false;
-		TheCamera.Fade(0.0f, FADE_IN);
-		TheCamera.RestoreWithJumpCut();
+		}
+		if(!isStoryCoopHost || loadedStoryCoopSave){
+			CGame::playingIntro = false;
+			TheCamera.m_WideScreenOn = false;
+			TheCamera.Fade(0.0f, FADE_IN);
+			TheCamera.RestoreWithJumpCut();
+		}
 		FrontEndMenuManager.m_bMenuActive = false;
 		FrontEndMenuManager.m_bGameNotLoaded = false;
 		CWorld::Players[0].MakePlayerSafe(false);
-		// Ensure starting multiplayer cash covers Pay'n'Spray ($1000) and Bomb Shops right away.
-		if(CWorld::Players[0].m_nMoney < 10000)
+		// Ensure starting non-story multiplayer cash covers Pay'n'Spray ($1000) and Bomb Shops right away.
+		if(!isStoryCoopHost && CWorld::Players[0].m_nMoney < 10000)
 			CWorld::Players[0].m_nMoney = 10000;
 	}else if(tempSpLoadSucceeded){
 		TheCamera.m_WideScreenOn = false;
@@ -14091,6 +15994,7 @@ UiSnapshot GetUiSnapshot()
 	out.selectedTraffic = gSelectedTraffic;
 	out.selectedWanted = gSelectedWanted;
 	out.selectedMaxWantedStars = gSelectedMaxWantedStars;
+	EnsureMpConfigLoaded();
 	EnsureFavoritesLoaded();
 	out.selectedCheatsAllowed = gSelectedCheatsAllowed;
 	out.selectedUnlockAllIslands = gSelectedUnlockAllIslands;
@@ -14297,6 +16201,7 @@ void Tick()
 		return;
 	}
 
+	gLastNetPumpMonoMs = MonotonicClockMs();
 	if(gHostCoordinator){
 		gHostCoordinator->Step(nowMs);
 		if(!gBrokerIp.empty() && gBrokerClient.IsRunning() && nowMs - gLastBrokerRegisterMs >= 5000u){
@@ -14312,6 +16217,7 @@ void Tick()
 
 	if(gClient->GetState() == NetClientSession::State::Rejected){
 		const char *why = RejectReasonName(gClient->LastRejectReason());
+		std::fprintf(stderr, "[NetSession] Client rejected by server: %s\n", why);
 		gStatusText = std::string("REJECTED: ") + why;
 		PushNetPager(std::string("NET REJECTED - ") + why);
 		ShowModeHudBanner(gStatusText.c_str(), 2800u, SOUND_FRONTEND_FAIL);
@@ -14319,7 +16225,20 @@ void Tick()
 		return;
 	}
 
+	// If the Listen-Host's own loopback client ever gets disconnected (e.g. after a long OS pause),
+	// automatically reconnect it to 127.0.0.1 instead of stranding the host at 0/N players.
+	if(gRole == SessionRole::HostListenServer && gHostCoordinator &&
+	   gClient->GetState() == NetClientSession::State::Disconnected){
+		const uint16_t bp = gHostCoordinator->BoundPort();
+		if(bp != 0u){
+			std::fprintf(stderr, "[NetSession] Host loopback client dropped; reconnecting to 127.0.0.1:%u\n", unsigned(bp));
+			gClient->Connect("127.0.0.1", bp);
+		}
+		return;
+	}
+
 	if(gRole == SessionRole::RemoteClient && gClient->WasUnexpectedlyDisconnected()){
+		std::fprintf(stderr, "[NetSession] Remote client unexpectedly disconnected (state=%d)\n", int(gClient->GetState()));
 		QuestPda::ForceCloseAll();
 		if(NativeAudioOutput::IsMicCaptureActive())
 			NativeAudioOutput::StopMicCapture();
@@ -14458,22 +16377,59 @@ void Tick()
 		  gClient->CurrentMatchState().phase == MatchPhase::WaitingForTeams ||
 		  !gClient->CurrentObjectiveState().crewAssignments.empty()));
 	if(!gInitialArenaSpawnDone && localPed != nil && objectiveStateReady){
-		const TrafficDensityMode effTraffic = srvManifest.traffic;
-		if(effTraffic == TrafficDensityMode::Off){
-			PruneExistingAmbientWorld(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount, true);
+		const bool isStoryCoopJoiner = (srvManifest.mode == GameModeId::StoryCoop && !gClient->IsLocalScriptLead());
+		bool haveLeadAnchor = false;
+		NetVrRigSnapshot leadAnchor{};
+		if(isStoryCoopJoiner){
+			const uint32_t sampleServerMs = gClient->EstimatedServerTimeMs(nowMs);
+			const uint8_t leadPid = gClient->ScriptLeadPlayerId();
+			if(leadPid != kInvalidPlayerId && leadPid != gClient->LocalPlayerId() &&
+			   gClient->SampleRemoteRig(leadPid, sampleServerMs, leadAnchor)){
+				haveLeadAnchor = true;
+			}else{
+				for(uint8_t pid = 0; pid < srvManifest.maxPlayers; ++pid){
+					if(pid != gClient->LocalPlayerId() &&
+					   gClient->SampleRemoteRig(pid, sampleServerMs, leadAnchor)){
+						haveLeadAnchor = true;
+						break;
+					}
+				}
+			}
+			if(!haveLeadAnchor){
+				if(gStoryCoopSpawnWaitStartMs == 0u)
+					gStoryCoopSpawnWaitStartMs = nowMs;
+				// Wait briefly (up to 1.5 s) for the Host/Lead's rig pose so we spawn beside them
+				// rather than falling back to Luigi's Club!
+				if(nowMs >= gStoryCoopSpawnWaitStartMs && (nowMs - gStoryCoopSpawnWaitStartMs) < 1500u){
+					haveLeadAnchor = false;
+				}
+			}
 		}
-		SpawnLocalPlayerForMode(srvManifest.mode, srvManifest.arena, gClient->LocalPlayerId(), gClient->LocalTeamId());
-		gStarterLoadoutApplied = true;
-		if(effTraffic == TrafficDensityMode::Off || srvManifest.wanted == WantedPolicy::Disabled){
-			PruneExistingAmbientWorld(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount, true);
+		const bool readyToSpawnNow = !isStoryCoopJoiner || haveLeadAnchor ||
+			(gStoryCoopSpawnWaitStartMs != 0u && nowMs >= gStoryCoopSpawnWaitStartMs &&
+			 (nowMs - gStoryCoopSpawnWaitStartMs) >= 1500u);
+		if(readyToSpawnNow){
+			const TrafficDensityMode effTraffic = srvManifest.traffic;
+			if(effTraffic == TrafficDensityMode::Off){
+				PruneExistingAmbientWorld(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount, true);
+			}
+			if(isStoryCoopJoiner && haveLeadAnchor){
+				SpawnLocalPlayerNearCoopLead(gClient->LocalPlayerId(), leadAnchor.rootPos, leadAnchor.bodyYawRad);
+			}else{
+				SpawnLocalPlayerForMode(srvManifest.mode, srvManifest.arena, gClient->LocalPlayerId(), gClient->LocalTeamId());
+			}
+			gStarterLoadoutApplied = true;
+			if(effTraffic == TrafficDensityMode::Off || srvManifest.wanted == WantedPolicy::Disabled){
+				PruneExistingAmbientWorld(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount, true);
+			}
+			RecordPrunedAmbientPolicy(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount);
+			gInitialArenaSpawnDone = true;
+			gLastNotifiedMatchRound = gClient->CurrentMatchState().roundNumber;
+			gLastNotifiedMatchPhase = gClient->CurrentMatchState().phase;
+			if(IsObjectiveGameMode(srvManifest.mode))
+				gLastNotifiedObjectiveRound = gClient->CurrentObjectiveState().roundNumber;
+			gLastBoundaryTeleportMs = nowMs;
 		}
-		RecordPrunedAmbientPolicy(srvManifest.arena, effTraffic, srvManifest.wanted, lowestTier, activeCount);
-		gInitialArenaSpawnDone = true;
-		gLastNotifiedMatchRound = gClient->CurrentMatchState().roundNumber;
-		gLastNotifiedMatchPhase = gClient->CurrentMatchState().phase;
-		if(IsObjectiveGameMode(srvManifest.mode))
-			gLastNotifiedObjectiveRound = gClient->CurrentObjectiveState().roundNumber;
-		gLastBoundaryTeleportMs = nowMs;
 	}
 	if(gInitialArenaSpawnDone && !gStarterLoadoutApplied && localPed != nil){
 		gStarterLoadoutApplied = true;
@@ -14496,9 +16452,9 @@ void Tick()
 	}
 
 	// Suppress ambient gang hostility (Cartel, Mafia, Triads, Diablos, Yakuza, Yardies, Hoods) against
-	// players in all non-Co-op Sandbox modes so story/Claude gang grudges never interfere with competitive modes.
+	// players in all non-Co-op Sandbox/Story modes so story/Claude gang grudges never interfere with competitive modes.
 	{
-		const bool suppressGangs = (srvManifest.mode != GameModeId::FreeRoamCoop);
+		const bool suppressGangs = (srvManifest.mode != GameModeId::FreeRoamCoop && srvManifest.mode != GameModeId::StoryCoop);
 		if(suppressGangs){
 			if(!gGangHostilitySuppressed || (nowMs - gLastGangNeutralizeMs >= 300u)){
 				constexpr uint32 kAllPlayerFlags =
@@ -14782,6 +16738,7 @@ void Tick()
 
 	StepDistributedAmbientWorld(nowMs);
 	SyncWorldEntitiesAndPassengers(nowMs);
+	StepStoryCoopRuntime(nowMs);
 
 	// Keep the local player's first-person & third-person body model matched to their role/team
 	// in Cops 'n' Crooks / Team modes, or to their synced custom cosmetic avatar in Free Roam / FFA.
@@ -14858,7 +16815,7 @@ void Tick()
 			remoteAvatarId);
 		const bool avatarChanged = (!IsRoleLockedAvatarMode(srvManifest.mode) && proxy.spawnedAvatarId != remoteAvatarId);
 		const bool modelChanged = (proxyPed != nil && ((proxy.spawnedModelId >= 0 && proxy.spawnedModelId != desiredModel) || avatarChanged));
-		if(proxyPed != nil && (farAwayAvatar || modelChanged || proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || proxyPed->GetClump() == nil)){
+		if(proxyPed != nil && (farAwayAvatar || modelChanged || proxyPed->DyingOrDead() || proxyPed->m_rwObject == nil || SafeGetClump(proxyPed) == nil)){
 			ClearProxyLeftWeapon(proxyPed, proxy.leftWeaponAtomic, proxy.equippedLeftWeaponType);
 			VrBodyIK::UnregisterRemoteRig(proxyPed);
 			if(proxy.radarBlip != 0){
@@ -14981,6 +16938,7 @@ void Tick()
 					seatVeh = nearestOwnedVeh;
 			}
 
+			const bool cutsceneActive = CCutsceneMgr::IsRunning() || CCutsceneMgr::HasLoaded() || CGame::playingIntro;
 			if(seatVeh != nil){
 				proxy.onTrain = false;
 				proxyPed->bUsesCollision = false;
@@ -14996,7 +16954,9 @@ void Tick()
 				proxy.onTrain = false;
 				proxyPed->bInVehicle = false;
 				proxyPed->m_pMyVehicle = nil;
-				proxyPed->bUsesCollision = alive && !fullBodyOverride && !sampled.inVehicle && !remoteOnTrain;
+				CPedModelInfo *proxyMi = static_cast<CPedModelInfo *>(CModelInfo::GetModelInfo(proxyPed->GetModelIndex()));
+				const bool hasSafeCol = (SafeGetClump(proxyPed) != nil && proxyMi != nil && proxyMi->GetHitColModel() != nil);
+				proxyPed->bUsesCollision = alive && !cutsceneActive && hasSafeCol && !fullBodyOverride && !sampled.inVehicle && !remoteOnTrain;
 				if(!proxyPed->GetIsStatic() || proxyPed->m_movingListNode != nil){
 					proxyPed->RemoveFromMovingList();
 					proxyPed->SetIsStatic(true);
@@ -15073,6 +17033,10 @@ void Tick()
 				proxyPed->GetMatrix().UpdateRW();
 				proxyPed->UpdateRwFrame();
 				proxyPed->RemoveAndAdd();
+			}
+			if(cutsceneActive){
+				proxyPed->bUsesCollision = false;
+				proxyPed->bIsVisible = false;
 			}
 
 			// Smooth remote passenger/driver door swing handoff whenever an occupant boards or exits a seat.
@@ -15158,6 +17122,29 @@ void Tick()
 				proxy.radarBlip = 0;
 				proxy.radarBlipColor = -1;
 				proxy.radarBlipVisible = false;
+			}
+		}
+	}
+
+	// Evict remote player avatars promptly when a peer disconnects (removed from authoritative
+	// scoreboard or silent for >4 s), so disconnected players never leave frozen clones behind!
+	{
+		const auto &sb = gClient->LastScoreboard();
+		for(auto it = gRemoteProxies.begin(); it != gRemoteProxies.end(); ){
+			const uint8_t pid = it->first;
+			bool inScoreboard = sb.empty();
+			for(const auto &se : sb){
+				if(se.playerId == pid){
+					inScoreboard = true;
+					break;
+				}
+			}
+			const bool timedOut = (nowMs > it->second.lastSeenMs && (nowMs - it->second.lastSeenMs) >= 4000u);
+			if(!inScoreboard || timedOut){
+				DestroyProxy(it->second);
+				it = gRemoteProxies.erase(it);
+			}else{
+				++it;
 			}
 		}
 	}
@@ -15268,9 +17255,23 @@ void Tick()
 			}
 			gHostCoordinator->ServerUpdateWorldEnvironment(env, nowMs);
 		}
-	}else if(!localAmbientAuth && gClient->HasWorldEnvironment() && gClient->WorldEnvironmentSeq() != gLastAppliedEnvSeq){
-		gLastAppliedEnvSeq = gClient->WorldEnvironmentSeq();
-		ApplyRemoteWorldEnvironment(gClient->WorldEnvironment());
+	}else if(!localAmbientAuth && gClient->HasWorldEnvironment()){
+		const NetWorldEnvironmentSnapshot &env = gClient->WorldEnvironment();
+		if(gClient->WorldEnvironmentSeq() != gLastAppliedEnvSeq){
+			gLastAppliedEnvSeq = gClient->WorldEnvironmentSeq();
+			ApplyRemoteWorldEnvironment(env);
+		}
+		// Pin authoritative host weather every single tick AND keep ForcedWeatherType set to
+		// env.newWeather so CWeather::Update() crossing :59 -> :00 can never roll a local
+		// random weather type and flicker between 1 Hz environment updates!
+		const int16 oldW = std::clamp<int16>(env.oldWeather, 0, 3);
+		const int16 newW = std::clamp<int16>(env.newWeather, 0, 3);
+		CWeather::OldWeatherType = oldW;
+		CWeather::NewWeatherType = newW;
+		CWeather::ForcedWeatherType = (env.forcedWeather >= 0 && env.forcedWeather <= 3)
+			? static_cast<int16>(env.forcedWeather)
+			: newW;
+		CWeather::InterpolationValue = env.WeatherInterp();
 	}
 
 	// Drain incoming remote explosions, fires, projectiles, and destructible prop breaks, and poll local projectiles/props.
@@ -15316,7 +17317,7 @@ void Tick()
 			const int btnDir = OculusVR::GetQuestVehicleButtonFireDirection(lp->m_pMyVehicle);
 			bool driveByAnimActive = false;
 			int animDir = btnDir;
-			if(RpClump *clump = lp->GetClump(); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
+			if(RpClump *clump = SafeGetClump(lp); clump != nil && RpAnimBlendClumpIsInitialized(clump)){
 				if(RpAnimBlendClumpGetAssociation(clump, ANIM_STD_CAR_DRIVEBY_LEFT) != nil){
 					driveByAnimActive = true;
 					if(animDir < 0) animDir = 1;
@@ -15773,6 +17774,689 @@ void GetInspectorTargets(std::vector<InspectorLabelTarget> &out)
 				unsigned(ent.modelId), unsigned(ent.ownerPlayerId));
 			out.push_back({ pos, buf, static_cast<uint8_t>(isCop ? 3u : 2u), mine });
 		}
+	}
+}
+
+// ============================================================================
+// Phase A / V3-11: Unified 5-Tab Multiplayer Hub & Story Co-op Save Picker API
+// ============================================================================
+
+void CycleSelectedCoopDifficulty(int direction)
+{
+	const int n = static_cast<int>(kCoopDifficultyPresetCount);
+	const int cur = static_cast<int>(gSelectedCoopDifficulty);
+	gSelectedCoopDifficulty = static_cast<CoopDifficultyPreset>((cur + n + (direction % n)) % n);
+	const auto defScale = ComputeCoopDifficultyScaling(gSelectedCoopDifficulty, 2u);
+	gSelectedCoopSharedLives = defScale.defaultSharedLives;
+}
+
+void CycleSelectedCoopSharedLives(int direction)
+{
+	const int cur = static_cast<int>(gSelectedCoopSharedLives);
+	gSelectedCoopSharedLives = static_cast<uint8_t>((cur + 11 + (direction % 11)) % 11);
+}
+
+void CycleSelectedMaxPlayers(int direction)
+{
+	const uint8_t cap = MaxPlayersForMode(gSelectedMode, LocalHostTier());
+	const int minP = 2;
+	const int span = std::max(1, static_cast<int>(cap) - minP + 1);
+	const int cur = std::clamp<int>(static_cast<int>(gSelectedMaxPlayers), minP, static_cast<int>(cap)) - minP;
+	gSelectedMaxPlayers = static_cast<uint8_t>(minP + ((cur + span + (direction % span)) % span));
+}
+
+void RefreshCoopSaveChoices()
+{
+	EnsureMpConfigLoaded();
+	const std::string prevPath = (gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size())
+		? gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].savePath
+		: gSavedCoopSavePathPref;
+	gCoopSaveChoices.clear();
+	gCoopSaveChoices.push_back({ coopsave::CoopStartSource::NewCampaign, 0, "", "NEW CO-OP CAMPAIGN", 0u });
+
+	const std::string prefix = GetActiveSavePrefixString();
+	const bool upstate = QuestUpstate::Active();
+	const auto coopSlots = coopsave::ScanCoopSlots(prefix, upstate);
+	for(const auto &s : coopSlots){
+		if(s.health != coopsave::SlotHealth::Valid)
+			continue;
+		CoopSavePickerChoice ch{};
+		ch.source = s.source;
+		ch.slotIndex = s.slotIndex;
+		ch.savePath = s.savePath;
+		ch.campaignId = s.meta.campaignId;
+		if(s.source == coopsave::CoopStartSource::CoopAutosave)
+			ch.label = "AUTO: " + s.displayLabel;
+		else if(s.source == coopsave::CoopStartSource::CoopMirrorSlot)
+			ch.label = "[SYNC] " + s.displayLabel;
+		else
+			ch.label = "COOP " + std::to_string(s.slotIndex) + ": " + s.displayLabel;
+		gCoopSaveChoices.push_back(std::move(ch));
+	}
+	const auto spSlots = coopsave::ScanSinglePlayerImportableSlots(prefix, upstate);
+	for(const auto &s : spSlots){
+		CoopSavePickerChoice ch{};
+		ch.source = coopsave::CoopStartSource::ImportSinglePlayerSlot;
+		ch.slotIndex = s.slotIndex;
+		ch.savePath = s.savePath;
+		ch.label = (s.slotIndex == 0 ? "IMPORT SP AUTO: " : ("IMPORT SP " + std::to_string(s.slotIndex) + ": ")) + s.displayLabel;
+		gCoopSaveChoices.push_back(std::move(ch));
+	}
+	if(!prevPath.empty()){
+		for(size_t i = 0; i < gCoopSaveChoices.size(); ++i){
+			if(gCoopSaveChoices[i].savePath == prevPath){
+				gSelectedCoopSaveChoiceIdx = i;
+				break;
+			}
+		}
+	}
+	if(gSelectedCoopSaveChoiceIdx >= gCoopSaveChoices.size())
+		gSelectedCoopSaveChoiceIdx = 0;
+}
+
+void CycleSelectedCoopSave(int direction)
+{
+	if(gCoopSaveChoices.empty())
+		RefreshCoopSaveChoices();
+	if(gCoopSaveChoices.empty())
+		return;
+	const int n = static_cast<int>(gCoopSaveChoices.size());
+	const int cur = static_cast<int>(gSelectedCoopSaveChoiceIdx);
+	gSelectedCoopSaveChoiceIdx = static_cast<size_t>((cur + n + (direction % n)) % n);
+	gSavedCoopSavePathPref = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].savePath;
+}
+
+bool ImportSelectedSpSaveToCoop(std::string *outNotice)
+{
+	if(gSelectedCoopSaveChoiceIdx >= gCoopSaveChoices.size())
+		return false;
+	const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
+	if(ch.source != coopsave::CoopStartSource::ImportSinglePlayerSlot)
+		return false;
+	const std::string prefix = GetActiveSavePrefixString();
+	const bool upstate = QuestUpstate::Active();
+	// Find first empty manual Co-op slot (1..8), else slot 1.
+	int targetSlot = 1;
+	const auto existing = coopsave::ScanCoopSlots(prefix, upstate);
+	for(const auto &s : existing){
+		if(s.source == coopsave::CoopStartSource::CoopManualSlot && s.health == coopsave::SlotHealth::Empty){
+			targetSlot = s.slotIndex;
+			break;
+		}
+	}
+	std::string newPath;
+	uint64_t newCampId = 0;
+	const bool ok = coopsave::CloneSinglePlayerSlotToCoop(
+		ch.savePath, prefix, targetSlot, upstate,
+		gLocalPlayerName.empty() ? "HostVR" : gLocalPlayerName,
+		static_cast<uint8_t>(gSelectedCoopDifficulty),
+		gSelectedCoopSharedLives,
+		&newPath, &newCampId);
+	if(ok){
+		RefreshCoopSaveChoices();
+		for(size_t i = 0; i < gCoopSaveChoices.size(); ++i){
+			if(gCoopSaveChoices[i].savePath == newPath){
+				gSelectedCoopSaveChoiceIdx = i;
+				break;
+			}
+		}
+		if(gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size())
+			gSavedCoopSavePathPref = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].savePath;
+		SaveMpConfigNow();
+		if(outNotice) *outNotice = "CLONED SP SAVE TO CO-OP SLOT " + std::to_string(targetSlot);
+	}else if(outNotice){
+		*outNotice = "FAILED TO CLONE SP SAVE";
+	}
+	return ok;
+}
+
+bool DeleteSelectedCoopSave(std::string *outNotice)
+{
+	if(gSelectedCoopSaveChoiceIdx >= gCoopSaveChoices.size())
+		return false;
+	const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
+	if(ch.source != coopsave::CoopStartSource::CoopAutosave &&
+	   ch.source != coopsave::CoopStartSource::CoopManualSlot &&
+	   ch.source != coopsave::CoopStartSource::CoopMirrorSlot)
+		return false;
+	const bool ok = coopsave::DeleteCoopSlot(ch.savePath);
+	RefreshCoopSaveChoices();
+	gSelectedCoopSaveChoiceIdx = 0;
+	gSavedCoopSavePathPref.clear();
+	SaveMpConfigNow();
+	if(outNotice) *outNotice = ok ? "CO-OP SAVE DELETED" : "COULD NOT DELETE SAVE";
+	return ok;
+}
+
+bool RequestTransferScriptLead(uint8_t newLeadPlayerId)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	if(gHostCoordinator && gHostCoordinator->Manifest().mode == GameModeId::StoryCoop)
+		return gHostCoordinator->TransferScriptLead(newLeadPlayerId);
+	return gClient->SendCoopLeadTransferRequest(newLeadPlayerId);
+}
+
+bool RequestSaveCoopCampaignNow(std::string *outNotice)
+{
+	return TriggerCoopSaveAndMirrorSync({}, /*isAutosave=*/false, outNotice);
+}
+
+bool IsStoryCoopActive()
+{
+	return gClient && gClient->GetState() == NetClientSession::State::Connected &&
+	       gClient->ServerManifest().mode == GameModeId::StoryCoop;
+}
+
+bool IsLocalScriptLead()
+{
+	return gClient && gClient->IsLocalScriptLead();
+}
+
+MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSoloArcade)
+{
+	if(gCoopSaveChoices.empty())
+		RefreshCoopSaveChoices();
+
+	const UiSnapshot u = GetUiSnapshot();
+	MpMenuSnapshotInput out{};
+	out.inMainMenu = inMainMenu;
+	out.offline = (u.role == SessionRole::Offline);
+	out.isHost = (u.role == SessionRole::HostListenServer);
+	out.isScriptLead = IsLocalScriptLead();
+	out.connected = u.connected;
+	out.includeSoloArcadeTab = includeSoloArcade;
+	out.localEngineVariant = QuestUpstate::Active() ? EngineVariant::Upstate : EngineVariant::Classic;
+	out.localWeaponVariant = WeaponTableVariant::StockGta3;
+	out.localHostTier = LocalHostTier();
+	out.statusText = u.statusText;
+	out.roomCode = u.roomCode;
+	{
+		static std::string cachedIp;
+		static uint32_t cachedAtMs = 0u;
+		const uint32_t nowMs = SessionClockMs();
+		if(cachedIp.empty() || nowMs - cachedAtMs >= 5000u){
+			cachedAtMs = nowMs;
+			cachedIp = GetPrimaryLocalLanIpv4();
+		}
+		out.localLanIp = cachedIp;
+	}
+	out.directHostIp = u.directHostIp;
+	out.directPort = u.directPort;
+	out.targetJoinRoomCode = u.targetJoinRoomCode;
+	out.lobbyPassword = u.lobbyPassword;
+	out.joinPassword = u.joinPassword;
+	out.selectedMode = u.selectedMode;
+	out.selectedArena = u.selectedArena;
+	out.selectedTraffic = u.selectedTraffic;
+	out.selectedWanted = u.selectedWanted;
+	out.selectedMaxWantedStars = u.selectedMaxWantedStars;
+	out.selectedMaxPlayers = gSelectedMaxPlayers;
+	out.selectedCoopDifficulty = gSelectedCoopDifficulty;
+	out.selectedCoopSharedLives = gSelectedCoopSharedLives;
+	out.selectedCheatsAllowed = u.selectedCheatsAllowed;
+	out.selectedUnlockAllIslands = u.selectedUnlockAllIslands;
+	out.selectedInviteOnly = u.selectedInviteOnly;
+	out.selectedStealthRuleset = u.selectedStealthRuleset;
+	out.selectedFriendlyFire = u.selectedFriendlyFire;
+	out.selectedMinPlayers = u.selectedMinPlayers;
+	out.selectedTargetRounds = u.selectedTargetRounds;
+	out.selectedKillLimit = u.selectedKillLimit;
+	out.selectedTimeLimitMin = u.selectedTimeLimitMin;
+	out.selectedObjectiveTarget = u.selectedObjectiveTarget;
+	out.selectedRaceVehicleClass = u.selectedRaceVehicleClass;
+	out.selectedRequireStrictEvenTeams = u.selectedRequireStrictEvenTeams;
+	out.selectedVoice = u.selectedVoice;
+	out.selectedVoiceInputMode = u.selectedVoiceInputMode;
+	out.masterVoiceVolumePct = u.masterVoiceVolumePct;
+	out.localMicTransmitting = u.localMicTransmitting;
+	out.localMicCaptureReady = u.localMicCaptureReady;
+	out.showPlayerNameplates = u.showPlayerNameplates;
+	out.localPlayerId = u.localPlayerId;
+	out.scriptLeadPlayerId = gClient ? gClient->ScriptLeadPlayerId() : kInvalidPlayerId;
+	out.activePlayers = u.activePlayers;
+	out.maxPlayers = u.maxPlayers;
+	out.effectiveWantedStars = u.effectiveWantedStars;
+	out.localTeamId = u.localTeamId;
+	out.syncedEntityCount = u.syncedEntityCount;
+	out.localAvatarName = u.localAvatarName;
+	out.avatarLockedByMode = u.avatarLockedByMode;
+	out.matchSummary = u.matchSummary;
+	out.objectiveSummary = u.objectiveSummary;
+	if(gClient && IsStoryCoopActive()){
+		const auto &ms = gClient->CurrentStoryCoopMissionState();
+		out.coopMissionSummary = (ms.phase == CoopMissionPhase::MissionActive)
+			? (ms.missionTitle.empty() ? "MISSION ACTIVE" : ms.missionTitle)
+			: "FREE ROAM (BETWEEN MISSIONS)";
+	}
+	out.waveState = u.waveState;
+	out.matchState = u.matchState;
+	out.coopActivityState = u.coopActivityState;
+	if(gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size()){
+		const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
+		out.selectedCoopSaveLabel = ch.label;
+		out.selectedCoopSaveIsExisting =
+			(ch.source == coopsave::CoopStartSource::CoopAutosave ||
+			 ch.source == coopsave::CoopStartSource::CoopManualSlot ||
+			 ch.source == coopsave::CoopStartSource::CoopMirrorSlot);
+		out.selectedCoopSaveIsImportSp =
+			(ch.source == coopsave::CoopStartSource::ImportSinglePlayerSlot);
+	}
+	out.lanServers = u.lanServers;
+	out.favoriteServers = u.favoriteServers;
+
+	const auto &downedMap = gClient ? gClient->CurrentStoryCoopDownedStates()
+	                                : std::unordered_map<uint8_t, CoopPlayerDownedState>{};
+	for(const auto &r : u.scoreboard){
+		MpMenuRosterEntry re{};
+		re.playerId = r.playerId;
+		re.teamId = r.teamId;
+		re.name = r.name;
+		re.kills = r.kills;
+		re.deaths = r.deaths;
+		re.score = r.score;
+		re.alive = r.alive;
+		re.isLead = (gClient && gClient->ScriptLeadPlayerId() == r.playerId);
+		if(auto dit = downedMap.find(r.playerId); dit != downedMap.end())
+			re.lifeState = dit->second.lifeState;
+		for(const auto &pv : u.peerVoiceStates){
+			if(pv.playerId == r.playerId){
+				re.speaking = pv.speaking;
+				re.muted = pv.muted;
+				re.voiceVolumePct = pv.volumePct;
+				break;
+			}
+		}
+		out.roster.push_back(std::move(re));
+	}
+
+	out.soloArcadeMode = u.soloArcadeMode;
+	out.soloArcadeMissionBlocked = u.soloArcadeMissionBlocked;
+	out.soloWaveArena = u.soloWaveArena;
+	out.soloRaceArena = u.soloRaceArena;
+	out.soloRaceVehicleClass = u.soloRaceVehicleClass;
+	out.soloRaceLaps = u.soloRaceLaps;
+	out.soloArcadeSummary = u.soloArcadeSummary;
+	out.soloArcadeNotice = u.soloArcadeNotice;
+	out.spAllIslandsUnlocked = u.spAllIslandsUnlocked;
+	out.spHighStarEvasionDecay = u.spHighStarEvasionDecay;
+	out.quickSnapshotAvailable = u.quickSnapshotAvailable;
+	out.quickSnapshotLabel = u.quickSnapshotLabel;
+	out.canSaveQuickSnapshot = CanSaveQuickSnapshot();
+	out.spPingActive = u.spPingActive;
+	out.spPingDistanceM = u.spPingDistanceM;
+	out.spAutoUnflipCar = u.spAutoUnflipCar;
+	return out;
+}
+
+bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int direction,
+                                    bool /*inMainMenu*/, std::string &outNotice)
+{
+	if(direction == 0) return false;
+	EnsureMpConfigLoaded();
+	const bool editableOffline = (gRole == SessionRole::Offline);
+	switch(action){
+	case MpMenuRowAction::CycleMode:
+		if(!editableOffline) return false;
+		CycleSelectedMode(direction);
+		return true;
+	case MpMenuRowAction::CycleArena:
+		if(!editableOffline) return false;
+		CycleSelectedArena(direction);
+		return true;
+	case MpMenuRowAction::CycleCoopSaveSource:
+		if(!editableOffline) return false;
+		CycleSelectedCoopSave(direction);
+		return true;
+	case MpMenuRowAction::CycleCoopDifficulty:
+		if(!editableOffline) return false;
+		CycleSelectedCoopDifficulty(direction);
+		return true;
+	case MpMenuRowAction::CycleCoopSharedLives:
+		if(!editableOffline) return false;
+		CycleSelectedCoopSharedLives(direction);
+		return true;
+	case MpMenuRowAction::CycleMaxPlayers:
+		if(!editableOffline) return false;
+		CycleSelectedMaxPlayers(direction);
+		return true;
+	case MpMenuRowAction::CycleTraffic:
+		if(!editableOffline) return false;
+		CycleSelectedTraffic(direction);
+		return true;
+	case MpMenuRowAction::CycleWanted:
+		if(!editableOffline) return false;
+		CycleSelectedWanted(direction);
+		return true;
+	case MpMenuRowAction::CycleMaxWanted:
+		if(!editableOffline) return false;
+		CycleSelectedMaxWantedStars(direction);
+		return true;
+	case MpMenuRowAction::CycleUnlockIslands:
+		if(!editableOffline) return false;
+		CycleSelectedUnlockAllIslands(direction);
+		return true;
+	case MpMenuRowAction::CycleCheats:
+		if(!editableOffline) return false;
+		CycleSelectedCheatsAllowed(direction);
+		return true;
+	case MpMenuRowAction::CycleStealthRuleset:
+		if(!editableOffline) return false;
+		CycleSelectedStealthRuleset(direction);
+		return true;
+	case MpMenuRowAction::CycleFriendlyFire:
+		if(!editableOffline) return false;
+		CycleSelectedFriendlyFire(direction);
+		return true;
+	case MpMenuRowAction::CycleMinPlayers:
+		if(!editableOffline) return false;
+		CycleSelectedMinPlayers(direction);
+		return true;
+	case MpMenuRowAction::CycleTargetRounds:
+		if(!editableOffline) return false;
+		CycleSelectedTargetRounds(direction);
+		return true;
+	case MpMenuRowAction::CycleKillLimit:
+		if(!editableOffline) return false;
+		CycleSelectedKillLimit(direction);
+		return true;
+	case MpMenuRowAction::CycleTimeLimit:
+		if(!editableOffline) return false;
+		CycleSelectedTimeLimitMin(direction);
+		return true;
+	case MpMenuRowAction::CycleObjectiveTarget:
+		if(!editableOffline) return false;
+		CycleSelectedObjectiveTarget(direction);
+		return true;
+	case MpMenuRowAction::CycleRaceVehicleClass:
+		if(!editableOffline) return false;
+		CycleSelectedRaceVehicleClass(direction);
+		return true;
+	case MpMenuRowAction::CycleStrictEvenTeams:
+		if(!editableOffline) return false;
+		CycleSelectedStrictEvenTeams(direction);
+		return true;
+	case MpMenuRowAction::CycleInviteOnly:
+		if(!editableOffline) return false;
+		CycleSelectedInviteOnly(direction);
+		return true;
+	case MpMenuRowAction::CycleLobbyPassword:
+		if(!editableOffline) return false;
+		CycleLobbyPasswordPreset(direction);
+		return true;
+	case MpMenuRowAction::CycleJoinPassword:
+		if(!editableOffline) return false;
+		CycleJoinPasswordPreset(direction);
+		return true;
+	case MpMenuRowAction::SwitchTeam: {
+		if(!gClient || gClient->GetState() != NetClientSession::State::Connected) return false;
+		RequestSelectTeam(static_cast<uint8_t>((gClient->LocalTeamId() + 1u) % 2u));
+		return true;
+	}
+	case MpMenuRowAction::CycleVoice:
+		CycleVoiceMode(direction);
+		return true;
+	case MpMenuRowAction::CycleVoiceInputMode:
+		CycleVoiceInputMode(direction);
+		return true;
+	case MpMenuRowAction::CycleMasterVoiceVolume:
+		CycleMasterVoiceVolume(direction);
+		return true;
+	case MpMenuRowAction::CycleNameplates:
+		CycleShowPlayerNameplates(direction);
+		return true;
+	case MpMenuRowAction::CycleAvatarModel:
+		CycleLocalAvatarModel(direction);
+		return true;
+	case MpMenuRowAction::CyclePeerVoiceVolume:
+		if(auxIndex >= 0 && auxIndex < 255){
+			CyclePeerVoiceVolume(static_cast<uint8_t>(auxIndex), direction);
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::CycleCoopActivity:
+		CycleCoopActivity(direction);
+		return true;
+	case MpMenuRowAction::CycleDirectIpOctet: {
+		if(!editableOffline) return false;
+		std::string ip = gDirectHostIp;
+		size_t lastDot = ip.rfind('.');
+		if(lastDot == std::string::npos || ip == "127.0.0.1"){
+			const std::string localIp = GetPrimaryLocalLanIpv4();
+			const size_t ld = localIp.rfind('.');
+			if(ld != std::string::npos){
+				ip = localIp.substr(0, ld + 1) + "1";
+				lastDot = ld;
+			}
+		}
+		if(lastDot != std::string::npos){
+			int octet = std::atoi(ip.c_str() + lastDot + 1);
+			if(octet < 1 || octet > 254) octet = 1;
+			octet = ((octet - 1 + direction) % 254 + 254) % 254 + 1;
+			SetDirectConnectTarget(ip.substr(0, lastDot + 1) + std::to_string(octet), gDirectPort);
+			return true;
+		}
+		return false;
+	}
+	case MpMenuRowAction::SoloCycleWaveArena:
+		if(!editableOffline) return false;
+		CycleSoloWaveArena(direction);
+		return true;
+	case MpMenuRowAction::SoloCycleRaceArena:
+		if(!editableOffline) return false;
+		CycleSoloRaceArena(direction);
+		return true;
+	case MpMenuRowAction::SoloCycleRaceVehicle:
+		if(!editableOffline) return false;
+		CycleSoloRaceVehicleClass(direction);
+		return true;
+	case MpMenuRowAction::SoloCycleRaceLaps:
+		if(!editableOffline) return false;
+		CycleSoloRaceLaps(direction);
+		return true;
+	case MpMenuRowAction::SoloToggleAllIslands:
+		if(!editableOffline) return false;
+		ToggleSinglePlayerAllIslandsUnlocked();
+		return true;
+	case MpMenuRowAction::SoloToggleEvasionDecay:
+		if(!editableOffline) return false;
+		ToggleSinglePlayerHighStarEvasionDecay();
+		return true;
+	case MpMenuRowAction::SoloToggleAutoUnflip:
+		if(!editableOffline) return false;
+		ToggleSinglePlayerAutoUnflipCar();
+		return true;
+	default:
+		(void)outNotice;
+		return false;
+	}
+}
+
+bool CycleMultiplayerMenuAction(MpMenuRowAction action, int auxIndex, int direction,
+                                bool inMainMenu, std::string &outNotice)
+{
+	const bool changed = CycleMultiplayerMenuActionImpl(action, auxIndex, direction, inMainMenu, outNotice);
+	if(changed &&
+	   action != MpMenuRowAction::SwitchTeam &&
+	   action != MpMenuRowAction::CyclePeerVoiceVolume &&
+	   action != MpMenuRowAction::CycleCoopActivity &&
+	   action != MpMenuRowAction::CycleAvatarModel &&
+	   action != MpMenuRowAction::SoloCycleWaveArena &&
+	   action != MpMenuRowAction::SoloCycleRaceArena &&
+	   action != MpMenuRowAction::SoloCycleRaceVehicle &&
+	   action != MpMenuRowAction::SoloCycleRaceLaps &&
+	   action != MpMenuRowAction::SoloToggleAllIslands &&
+	   action != MpMenuRowAction::SoloToggleEvasionDecay &&
+	   action != MpMenuRowAction::SoloToggleAutoUnflip){
+		SaveMpConfigNow();
+	}
+	return changed;
+}
+
+bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
+                                   bool inMainMenu, bool /*skipConfirm*/, std::string &outNotice)
+{
+	if(action == MpMenuRowAction::CycleDirectIpOctet)
+		return CycleMultiplayerMenuAction(action, auxIndex, 10, inMainMenu, outNotice);
+	if(CycleMultiplayerMenuAction(action, auxIndex, 1, inMainMenu, outNotice))
+		return true;
+
+	const UiSnapshot snap = GetUiSnapshot();
+	switch(action){
+	case MpMenuRowAction::HostOrDisconnect:
+		if(snap.role == SessionRole::Offline){
+			if(gSelectedMode == GameModeId::StoryCoop &&
+			   gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size() &&
+			   gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].source == coopsave::CoopStartSource::ImportSinglePlayerSlot){
+				// Automatically clone selected SP save into a Co-op slot before launching!
+				std::string cloneMsg;
+				if(!ImportSelectedSpSaveToCoop(&cloneMsg)){
+					outNotice = cloneMsg;
+					return false;
+				}
+			}
+			RequestHostWithReload(gSelectedMode, gSelectedArena, kDefaultGamePort);
+			outNotice = "LAUNCHING HOST SESSION...";
+			return true;
+		}
+		RequestDisconnectToMainMenuOrSpWithReload();
+		outNotice = gEnteredMpFromMainMenu ? "RETURNING TO MAIN MENU..." : "RETURNING TO SINGLEPLAYER...";
+		return true;
+	case MpMenuRowAction::ImportSpSaveToCoop:
+		return ImportSelectedSpSaveToCoop(&outNotice);
+	case MpMenuRowAction::DeleteSelectedCoopSave:
+		return DeleteSelectedCoopSave(&outNotice);
+	case MpMenuRowAction::ScanLan:
+		TriggerLanScan(true);
+		outNotice = "SCANNING LAN (UDP 23315)...";
+		return true;
+	case MpMenuRowAction::DirectConnect:
+		RequestJoinWithReload(snap.directHostIp, snap.directPort);
+		outNotice = "JOINING " + snap.directHostIp + "...";
+		return true;
+	case MpMenuRowAction::JoinRoomCode: {
+		const std::string code = !snap.targetJoinRoomCode.empty()
+			? snap.targetJoinRoomCode
+			: (!snap.lanServers.empty() ? snap.lanServers[0].beacon.roomCode : "");
+		if(code.empty()){
+			outNotice = "NO MATCHING ROOM CODE";
+			return false;
+		}
+		RequestJoinByRoomCodeWithReload(code);
+		outNotice = "JOINING ROOM " + code + "...";
+		return true;
+	}
+	case MpMenuRowAction::JoinLanServer:
+		if(auxIndex >= 0 && auxIndex < static_cast<int>(snap.lanServers.size())){
+			const auto &srv = snap.lanServers[auxIndex];
+			RequestJoinWithReload(srv.hostIp, srv.beacon.gamePort);
+			outNotice = "JOINING " + (srv.beacon.serverName.empty() ? srv.hostIp : srv.beacon.serverName) + "...";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::SaveFavorite:
+		if(SaveCurrentTargetAsFavorite()){
+			outNotice = "SAVED FAVORITE " + snap.directHostIp;
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::JoinFavorite:
+		if(auxIndex >= 0 && auxIndex < static_cast<int>(snap.favoriteServers.size())){
+			const auto &fav = snap.favoriteServers[auxIndex];
+			SetJoinPassword(fav.password);
+			if(!fav.brokerIp.empty())
+				SetBrokerEndpoint(fav.brokerIp, fav.brokerPort);
+			if(!fav.hostIp.empty())
+				RequestJoinWithReload(fav.hostIp, fav.port);
+			else
+				RequestJoinByRoomCodeWithReload(fav.roomCode);
+			outNotice = "JOINING " + fav.name + "...";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::TransferLeadToPeer:
+		if(auxIndex >= 0 && auxIndex < 255 && RequestTransferScriptLead(static_cast<uint8_t>(auxIndex))){
+			outNotice = "TRANSFERRED SCRIPT LEAD TO P" + std::to_string(auxIndex);
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::SaveCoopCampaignNow:
+		return RequestSaveCoopCampaignNow(&outNotice);
+	case MpMenuRowAction::SendPing:
+		if(snap.connected && SendTacticalPingAtAimOrPos()){
+			outNotice = "3D TACTICAL PING SENT";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::ResetRaceCar:
+		if(ResetLocalRaceVehicle()){
+			outNotice = "RACE VEHICLE RESET";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::HostForceStart:
+		if(HostForceStartMatch()){
+			outNotice = "FORCE STARTED MATCH";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::HostRestartMatch:
+		if(HostRestartMatch()){
+			outNotice = "MATCH RESTARTED";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::HostAutoBalance:
+		if(HostAutoBalanceTeams()){
+			outNotice = "TEAMS AUTO-BALANCED";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::SoloStopArcade:
+		if(StopSoloArcade()){ outNotice = "SOLO ARCADE STOPPED"; return true; }
+		return false;
+	case MpMenuRowAction::SoloStartWave:
+		outNotice = StartSoloWaveSurvival(snap.soloWaveArena) ? "SOLO WAVE SURVIVAL STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloStartRampage:
+		outNotice = StartSoloSideActivity(CoopActivityKind::Rampage) ? "SOLO RAMPAGE STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloStartVigilante:
+		outNotice = StartSoloSideActivity(CoopActivityKind::Vigilante) ? "SOLO VIGILANTE STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloStartParamedic:
+		outNotice = StartSoloSideActivity(CoopActivityKind::Paramedic) ? "SOLO PARAMEDIC STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloStartFirefighter:
+		outNotice = StartSoloSideActivity(CoopActivityKind::Firefighter) ? "SOLO FIREFIGHTER STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloStartTaxi:
+		outNotice = StartSoloSideActivity(CoopActivityKind::Taxi) ? "SOLO TAXI STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloStartRace:
+		outNotice = StartSoloStreetRace(snap.soloRaceArena, snap.soloRaceVehicleClass, snap.soloRaceLaps)
+			? "SOLO STREET RACE STARTED" : "FINISH STORY MISSION FIRST";
+		return true;
+	case MpMenuRowAction::SoloResetRaceCar:
+		if(ResetSoloRaceVehicle()){ outNotice = "RACE VEHICLE RESET"; return true; }
+		return false;
+	case MpMenuRowAction::SoloSaveQuickSnapshot:
+		outNotice = SaveQuickSnapshot() ? "QUICK SNAPSHOT SAVED" : "SNAPSHOT UNAVAILABLE RIGHT NOW";
+		return true;
+	case MpMenuRowAction::SoloRestoreQuickSnapshot:
+		outNotice = RequestRestoreQuickSnapshot() ? "RESTORING QUICK SNAPSHOT..." : "NO QUICK SNAPSHOT SAVED";
+		return true;
+	case MpMenuRowAction::SoloPlacePing:
+		if(SendTacticalPingAtAimOrPos()){ outNotice = "3D TACTICAL PING PLACED"; return true; }
+		return false;
+	case MpMenuRowAction::SoloClearPing:
+		if(ClearLocalTacticalPing()){ outNotice = "3D PING CLEARED"; return true; }
+		return false;
+	case MpMenuRowAction::SoloUnflipCar:
+		outNotice = UnflipOrResetLocalVehicle() ? "VEHICLE UNFLIPPED" : "NO NEARBY CAR TO UNFLIP";
+		return true;
+	default:
+		return false;
 	}
 }
 

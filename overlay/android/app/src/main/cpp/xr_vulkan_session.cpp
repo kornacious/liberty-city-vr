@@ -1120,6 +1120,18 @@ getInputContext(void)
 }
 
 void
+setHandTrackingInputEnabled(bool enabled)
+{
+	g.handTrackingInputEnabled = enabled;
+}
+
+bool
+getHandTrackingInputEnabled(void)
+{
+	return g.handTrackingInputEnabled;
+}
+
+void
 setPreferredDisplayRefreshRate(float hz)
 {
 	if(hz < 60.0f || hz > 144.0f ||

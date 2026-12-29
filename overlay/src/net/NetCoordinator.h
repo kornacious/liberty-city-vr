@@ -11,6 +11,7 @@
 #include "NetProjectileSync.h"
 #include "NetProtocol.h"
 #include "NetServerOps.h"
+#include "NetStoryCoop.h"
 #include "NetTransport.h"
 #include "NetVoiceChat.h"
 #include "NetVrPassenger.h"
@@ -262,6 +263,11 @@ public:
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveController_.State(); }
 	const CoopActivityState &CurrentCoopActivityState() const { return coopActivity_.State(); }
 	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
+	// Phase V3-11: Story Co-op data-free coordinator state & Lead control:
+	uint8_t ScriptLeadPlayerId() const { return storyCoop_.ScriptLeadPlayerId(); }
+	const CoopMissionStateSnapshot &CurrentStoryCoopMissionState() const { return storyCoop_.MissionState(); }
+	const CoopDownedController &StoryCoopDowned() const { return storyCoop_.Downed(); }
+	bool TransferScriptLead(uint8_t newLeadPlayerId);
 	void RestartMatch(uint32_t nowMs);
 	void AutoBalanceTeams(uint32_t nowMs);
 	void ForceStartMatch(uint32_t nowMs);
@@ -436,6 +442,9 @@ private:
 	void RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs);
 	void BroadcastObjectiveState();
 	void BroadcastCoopActivityState();
+	void BroadcastCoopLeadAssign(const CoopLeadAssignEvent &ev);
+	void BroadcastCoopMissionState();
+	void BroadcastCoopDownedStates();
 	void BroadcastMatchLifecycle();
 	void BroadcastTeamAssignment(uint8_t playerId, uint8_t teamId);
 	void EvaluateStartReadiness(MatchWaitReason &outReason, uint8_t &outT0, uint8_t &outT1) const;
@@ -467,6 +476,11 @@ private:
 	WaveSurvivalController waveController_;
 	ObjectiveModeController objectiveController_;
 	CoopActivityController coopActivity_;
+	StoryCoopCoordinatorState storyCoop_;
+	CoopCutsceneSyncEvent activeCutsceneStart_{};
+	bool hasActiveCutsceneStart_ = false;
+	std::unordered_map<uint8_t, CoopReviveActionInput> activeReviveInputs_;
+	uint32_t lastStoryCoopStepMs_ = 0;
 	MatchLifecycleState matchState_{};
 	uint32_t matchPhaseStartedMs_ = 0;
 	uint32_t matchLastBroadcastSec_ = 0xFFFFFFFFu;
@@ -556,7 +570,8 @@ public:
 	bool ClaimLocalAmbientEntity(uint32_t tempId, NetEntityKind kind, uint16_t modelId,
 	                             const Vec3 &pos, uint8_t pedType = 0,
 	                             uint8_t colour1 = 0xFFu, uint8_t colour2 = 0xFFu,
-	                             int8_t extra0 = -2, int8_t extra1 = -2);
+	                             int8_t extra0 = -2, int8_t extra1 = -2,
+	                             bool isMissionEntity = false);
 	bool ReleaseAmbientEntity(uint16_t entityId);
 	bool SendVehicleSettled(uint16_t vehicleId);
 	bool SendCopHandover(uint16_t copEntityId, uint16_t cruiserEntityId, uint8_t targetPlayerId);
@@ -575,6 +590,37 @@ public:
 	uint16_t GetPlayerAvatarId(uint8_t playerId) const;
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
 	bool RequestTeamSelect(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto-Balance
+	// Phase V3-11: Story / Mission Co-op client commands & state:
+	bool SendCoopLeadTransferRequest(uint8_t newLeadPlayerId);
+	bool SendCoopMissionState(const CoopMissionStateSnapshot &snap);
+	bool SendCoopMissionBlips(const CoopMissionBlipBatch &batch);
+	bool SendCoopCutsceneSync(const CoopCutsceneSyncEvent &ev);
+	bool SendCoopObjectiveTrigger(const CoopObjectiveTriggerEvent &ev);
+	bool SendCoopMoneyEvent(const CoopMoneyNotification &ev);
+	bool SendCoopHideoutGarageSync(const CoopHideoutGarageSnapshot &snap);
+	bool SendCoopSaveChunkMeta(const CoopSaveChunkMetaPacket &meta);
+	bool SendCoopSaveChunkData(const CoopSaveChunkDataPacket &chunk);
+	bool SendCoopSaveChunkAck(const CoopSaveChunkAckPacket &ack);
+	bool SendVehicleNpcPassengers(const VehicleNpcPassengersPacket &pkt);
+	uint8_t ScriptLeadPlayerId() const { return scriptLeadPlayerId_; }
+	bool IsLocalScriptLead() const {
+		return state_ == State::Connected &&
+		       serverManifest_.mode == GameModeId::StoryCoop &&
+		       localPlayerId_ != kInvalidPlayerId &&
+		       scriptLeadPlayerId_ == localPlayerId_;
+	}
+	const CoopMissionStateSnapshot &CurrentStoryCoopMissionState() const { return storyCoopMissionState_; }
+	const CoopMissionBlipBatch &CurrentStoryCoopBlips() const { return storyCoopBlips_; }
+	const CoopHideoutGarageSnapshot &CurrentStoryCoopGarages() const { return storyCoopGarages_; }
+	const std::unordered_map<uint8_t, CoopPlayerDownedState> &CurrentStoryCoopDownedStates() const { return storyCoopDowned_; }
+	bool PopCoopLeadAssignEvent(CoopLeadAssignEvent &out);
+	bool PopCoopCutsceneEvent(CoopCutsceneSyncEvent &out);
+	bool PopCoopObjectiveTriggerEvent(CoopObjectiveTriggerEvent &out);
+	bool PopCoopMoneyEvent(CoopMoneyNotification &out);
+	bool PopCoopHideoutGarageEvent(CoopHideoutGarageSnapshot &out);
+	bool PopCoopSaveChunkMetaEvent(CoopSaveChunkMetaPacket &out);
+	bool PopCoopSaveChunkDataEvent(CoopSaveChunkDataPacket &out);
+	bool PopCoopSaveChunkAckEvent(CoopSaveChunkAckPacket &out);
 
 	static constexpr uint32_t kServerResponseTimeoutMs = 15000u;
 
@@ -709,6 +755,20 @@ private:
 	std::deque<PlayerHealthNotification> pendingPlayerHealths_;
 	std::vector<DamageOutcome> damageEvents_;
 	std::vector<PlayerScoreEntry> scoreboard_;
+	// Phase V3-11: Story / Mission Co-op client state & queues
+	uint8_t scriptLeadPlayerId_ = kInvalidPlayerId;
+	CoopMissionStateSnapshot storyCoopMissionState_{};
+	CoopMissionBlipBatch storyCoopBlips_{};
+	CoopHideoutGarageSnapshot storyCoopGarages_{};
+	std::unordered_map<uint8_t, CoopPlayerDownedState> storyCoopDowned_;
+	std::deque<CoopLeadAssignEvent> pendingCoopLeadAssigns_;
+	std::deque<CoopCutsceneSyncEvent> pendingCoopCutscenes_;
+	std::deque<CoopObjectiveTriggerEvent> pendingCoopTriggers_;
+	std::deque<CoopMoneyNotification> pendingCoopMoney_;
+	std::deque<CoopHideoutGarageSnapshot> pendingCoopGarages_;
+	std::deque<CoopSaveChunkMetaPacket> pendingCoopSaveMetas_;
+	std::deque<CoopSaveChunkDataPacket> pendingCoopSaveChunks_;
+	std::deque<CoopSaveChunkAckPacket> pendingCoopSaveAcks_;
 };
 
 } // namespace lcvr::net

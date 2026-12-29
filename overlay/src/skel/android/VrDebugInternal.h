@@ -77,6 +77,7 @@ extern bool gVrRightTrackpadWasDown;
 extern bool gVrMenuVisible;
 extern bool gSettingsFromFrontend;
 extern bool gSettingsReleaseGate;
+extern bool gMultiplayerReleaseGate;
 extern bool gVrMenuShortcutDown;
 extern bool gVrCheatShortcutDown;
 extern bool gVrReplayShortcutDown;

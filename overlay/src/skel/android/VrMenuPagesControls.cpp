@@ -85,6 +85,8 @@ DrawQuestLocomotionPage(void)
 		gCutsceneMode ? "STEREO  R3 CAMERA  L3 KEEP" : "CINEMA SCREEN");
 	snprintf(rows[VR_LOCOMOTION_BODY_IK], sizeof(rows[0]),
 		"BODY IK  < %s >", gBodyIKEnabled ? "ON" : "OFF");
+	snprintf(rows[VR_LOCOMOTION_HAND_TRACKING], sizeof(rows[0]),
+		"HAND TRACKING INPUT  < %s >", gHandTrackingInput ? "ON" : "OFF");
 	strcpy(rows[VR_LOCOMOTION_HEAD_CALIBRATION],"XBOX HEAD / BODY FIT  < OPEN >");
 	strcpy(rows[VR_LOCOMOTION_RECENTER], "RECENTER VIEW");
 	snprintf(rows[VR_LOCOMOTION_BORDERS], sizeof(rows[0]), "CINEMA SCREEN BORDERS  < %s >", CMenuManager::m_PrefsCutsceneBorders ? "ON" : "OFF");
@@ -117,6 +119,10 @@ DrawQuestLocomotionPage(void)
 	else if(gVrLocomotionSelection == VR_LOCOMOTION_COMFORT_CURB_DRAG)
 		DrawVrMenuText(
 			"LOCKS HORIZON & EASES CURB EJECT / CARJACK DRAG-OUT RECOVERY",
+			VR_MENU_WIDTH/2, 668, 2, 210, 235, 195);
+	else if(gVrLocomotionSelection == VR_LOCOMOTION_HAND_TRACKING)
+		DrawVrMenuText(
+			"ALLOW HAND TRACKING / SIMPLE FALLBACK WHEN CONTROLLERS SLEEP (OFF DEFAULT)",
 			VR_MENU_WIDTH/2, 668, 2, 210, 235, 195);
 	else if(!gNativeSettingsPage && total > visibleWindow){
 		char pageBuf[32];

@@ -364,10 +364,10 @@ inline Rect HomeTileRect(int index) {
 	return { x0, 240.0f, x0 + kTileW, 240.0f + kTileH };
 }
 
-// App tab strip (Game: 3 tabs, Music: 2 tabs, Logs: 3 tabs, Net: 4 tabs [LOBBY, JOIN, SCORE, ARCADE])
+// App tab strip (Game: 3 tabs, Music: 2 tabs, Logs: 3 tabs, Net: 6 tabs [PLAY, JOIN, RULES, CREW, VOICE, ARCADE])
 constexpr int GameTabCount = 3;
 constexpr int LogsTabCount = 3;
-constexpr int NetTabCount = 4;
+constexpr int NetTabCount = 6;
 constexpr float AppTabTop = 40.0f;
 constexpr float AppTabBottom = 70.0f;
 constexpr float AppTabLeft = 10.0f;

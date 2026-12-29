@@ -21,6 +21,7 @@ bool gCutsceneModeSettingsLoaded = false;
 int gCutsceneMode = 1;
 int gBodyIKEnabled = 1;
 int gVehicleBodyIKEnabled = 1;
+int gHandTrackingInput = 0;
 static bool
 GetBodyIKSettingsPath(char *out, size_t outSize)
 {

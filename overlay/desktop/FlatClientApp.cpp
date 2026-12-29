@@ -512,7 +512,8 @@ struct FlatClientState {
 
 		ApplyFlatCheats(player);
 
-		if(!starterWeaponsGiven && NetGameSession::IsActive() && player->m_rwObject != nil){
+		if(!starterWeaponsGiven && NetGameSession::IsActive() && !NetGameSession::IsStoryCoopActive() &&
+		   player->m_rwObject != nil){
 			GiveStarterTestWeapons(player);
 			starterWeaponsGiven = true;
 		}
@@ -615,7 +616,7 @@ struct FlatClientState {
 		for(int k = 1; k <= 9; ++k){
 			if(edgeKey('0' + k, prevNumKeys[k])){
 				if(player->m_rwObject != nil){
-					if(!starterWeaponsGiven){
+					if(!starterWeaponsGiven && !NetGameSession::IsStoryCoopActive()){
 						GiveStarterTestWeapons(player);
 						starterWeaponsGiven = true;
 					}
@@ -1432,7 +1433,8 @@ int Run(const StartupOptions &opts)
 		FrontEndMenuManager.m_bGameNotLoaded = false;
 		FrontEndMenuManager.m_bMenuActive = false;
 		CGame::playingIntro = false;
-		TheCamera.m_WideScreenOn = false;
+		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing())
+			TheCamera.m_WideScreenOn = false;
 		gGameState = GS_PLAYING_GAME;
 		CTimer::Initialise();
 		DMAudio.ChangeMusicMode(MUSICMODE_GAME);
@@ -1608,6 +1610,7 @@ int Run(const StartupOptions &opts)
 
 			Desktop::Pump();
 			Desktop::BeginUi();
+			NetGameSession::PollBackgroundNetwork();
 
 			// Top-of-frame hard SP <-> MP world reload (exact same boundary as VR android.cpp).
 			if(NetGameSession::HasPendingWorldTransition()){
@@ -1674,6 +1677,10 @@ int Run(const StartupOptions &opts)
 			st.activeCam.width = renderSettings.width;
 			st.activeCam.height = renderSettings.height;
 
+			const bool flatCutsceneCam = !st.spectatorMode &&
+				(CCutsceneMgr::IsRunning() || TheCamera.m_WideScreenOn ||
+				 TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_FLYBY);
+
 			if(st.spectatorMode){
 				const Vec3 fwdV = flat_math::ForwardFromYawPitch(st.spectatorYaw, st.spectatorPitch);
 				const CVector forward(fwdV.x, fwdV.y, fwdV.z);
@@ -1687,6 +1694,13 @@ int Run(const StartupOptions &opts)
 				st.activeCam.forward = forward;
 				st.activeCam.up = up;
 				st.activeCam.fovDeg = 78.0f;
+			}else if(flatCutsceneCam){
+				st.activeCam.pos = TheCamera.GetPosition();
+				st.activeCam.forward = TheCamera.GetForward();
+				st.activeCam.up = TheCamera.GetUp();
+				st.activeCam.right = -TheCamera.GetRight();
+				const float camFov = TheCamera.Cams[TheCamera.ActiveCam].FOV;
+				st.activeCam.fovDeg = (camFov >= 20.0f && camFov <= 120.0f) ? camFov : 70.0f;
 			}else if(player != nil){
 				const CVector pPos = player->GetPosition();
 				const bool seated = player->bInVehicle || NetGameSession::IsLocalPlayerPassenger();
@@ -1731,7 +1745,36 @@ int Run(const StartupOptions &opts)
 				st.activeCam.up = up;
 			}
 
-			ApplyMonoscopicCameraPose(st.activeCam, 0.12f, 1500.0f);
+			if(flatCutsceneCam){
+				// Keep TheCamera's native cutscene spline matrix intact and sync only Scene.camera.
+				const float fovDeg = st.activeCam.fovDeg;
+				const float nearClip = 0.12f;
+				const float farClip = 1500.0f;
+				CDraw::SetFOV(fovDeg);
+				CDraw::SetAspectRatio(float(st.activeCam.width) / float(std::max(1, st.activeCam.height)));
+				const float viewWindowX = float(std::tan(double(fovDeg) * 3.141592653589793 / 360.0));
+				const float viewWindowY = float(double(viewWindowX) * double(st.activeCam.height) / double(std::max(1, st.activeCam.width)));
+				if(Scene.camera != nil){
+					RwFrame *frame = RwCameraGetFrame(Scene.camera);
+					RwMatrix *matrix = RwFrameGetMatrix(frame);
+					*RwMatrixGetPos(matrix) = st.activeCam.pos;
+					*RwMatrixGetAt(matrix) = st.activeCam.forward;
+					*RwMatrixGetUp(matrix) = st.activeCam.up;
+					*RwMatrixGetRight(matrix) = -st.activeCam.right;
+					RwMatrixUpdate(matrix);
+					RwFrameUpdateObjects(frame);
+					RwCameraSetNearClipPlane(Scene.camera, nearClip);
+					RwCameraSetFarClipPlane(Scene.camera, farClip);
+					RwCameraSetFogDistance(Scene.camera, std::min(farClip, CTimeCycle::GetFogStart()));
+					CDraw::SetNearClipZ(nearClip);
+					CDraw::SetFarClipZ(farClip);
+					RwV2d window = { viewWindowX, viewWindowY };
+					RwCameraSetViewWindow(Scene.camera, &window);
+				}
+				rw::vulkan::setFirstPersonAnchor(nullptr, 0, 0, 0);
+			}else{
+				ApplyMonoscopicCameraPose(st.activeCam, 0.12f, 1500.0f);
+			}
 			androidgame::VrPushDynamicLights();
 			rw::vulkan::setPlayerInVehicle(
 				(player != nil && (player->bInVehicle || NetGameSession::IsLocalPlayerPassenger())) ? 1 : 0);

@@ -13,7 +13,8 @@
 namespace lcvr::net {
 
 constexpr uint32_t kProtocolMagic = 0x4C435652u; // "LCVR"
-constexpr uint16_t kProtocolVersion = 27;
+constexpr uint16_t kProtocolVersion = 28;
+constexpr uint8_t kStoryCoopMaxPlayers = 4u;
 constexpr uint16_t kDefaultGamePort = 23314;
 constexpr uint16_t kDefaultDiscoveryPort = 23315;
 constexpr uint16_t kDefaultBrokerPort = 23316;
@@ -79,7 +80,8 @@ enum class GameModeId : uint8_t {
 	FenTy7_Domination = 9,
 	WaveSurvival = 10,
 	GtaRace = 11,
-	CopsAndCrooks = 12
+	CopsAndCrooks = 12,
+	StoryCoop = 13
 };
 
 inline bool IsFreeRoamMode(GameModeId mode)
@@ -88,16 +90,23 @@ inline bool IsFreeRoamMode(GameModeId mode)
 	       mode == GameModeId::FreeRoamNoTraffic;
 }
 
+inline bool IsStoryCoopMode(GameModeId mode)
+{
+	return mode == GameModeId::StoryCoop;
+}
+
 inline bool IsCooperativeMode(GameModeId mode)
 {
 	return mode == GameModeId::FreeRoamCoop ||
 	       mode == GameModeId::FreeRoamNoTraffic ||
-	       mode == GameModeId::WaveSurvival;
+	       mode == GameModeId::WaveSurvival ||
+	       mode == GameModeId::StoryCoop;
 }
 
 inline bool IsTeamGameMode(GameModeId mode)
 {
 	return mode == GameModeId::FreeRoamCoop ||
+	       mode == GameModeId::StoryCoop ||
 	       mode == GameModeId::FenTy2_TeamDeathmatch ||
 	       mode == GameModeId::FenTy3_TeamDeathmatchStealth ||
 	       mode == GameModeId::FenTy5_CaptureTheFlag ||
@@ -138,7 +147,15 @@ inline bool IsPvpCombatMode(GameModeId mode)
 
 inline bool IsPvpDamageAllowed(GameModeId mode, bool coopFriendlyFire)
 {
-	return IsPvpCombatMode(mode) || (IsFreeRoamMode(mode) && coopFriendlyFire);
+	return IsPvpCombatMode(mode) || ((IsFreeRoamMode(mode) || IsStoryCoopMode(mode)) && coopFriendlyFire);
+}
+
+inline uint8_t MaxPlayersForMode(GameModeId mode, HostTier tier)
+{
+	const uint8_t tierMax = MaxPlayersForTier(tier);
+	if(mode == GameModeId::StoryCoop)
+		return std::min<uint8_t>(tierMax, kStoryCoopMaxPlayers);
+	return tierMax;
 }
 
 inline uint8_t DefaultMinPlayersForMode(GameModeId mode)
@@ -329,7 +346,20 @@ enum class PacketType : uint8_t {
 	GarageDoorSync = 77,
 	CoopActivityAction = 78,
 	CoopActivityUpdate = 79,
-	PlayerAvatarSync = 80
+	PlayerAvatarSync = 80,
+	// Phase V3-11: Story / Mission Co-op (Protocol v28)
+	CoopLeadAssign = 81,
+	CoopMissionStateSync = 82,
+	CoopMissionBlipSync = 83,
+	CoopCutsceneSync = 84,
+	CoopPlayerDownedSync = 85,
+	CoopObjectiveTrigger = 86,
+	CoopMoneyEvent = 87,
+	CoopHideoutGarageSync = 88,
+	CoopSaveChunkMeta = 89,
+	CoopSaveChunkData = 90,
+	CoopSaveChunkAck = 91,
+	VehicleNpcPassengers = 92
 };
 
 enum class RejectReason : uint8_t {

@@ -19,6 +19,7 @@ struct RowView {
 	bool available = true;
 	bool hasStepper = false;
 	float sliderProgress = -1.0f;
+	bool isSectionHeader = false;
 };
 
 struct RenderState {
@@ -520,7 +521,7 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 		const int tabCount = (app == AppGame) ? GameTabCount : (app == AppNet ? NetTabCount : LogsTabCount);
 		static const char *kGameTabs[GameTabCount] = { "NEW / LOAD", "SAVE", "DELETE" };
 		static const char *kLogsTabs[LogsTabCount] = { "STATS", "BRIEF", "PAGER" };
-		static const char *kNetTabs[NetTabCount]   = { "LOBBY", "JOIN", "SCORE", "ARCADE" };
+		static const char *kNetTabs[NetTabCount]   = { "PLAY", "JOIN", "RULES", "CREW", "VOICE", "ARCADE" };
 		for(int i = 0; i < tabCount; ++i) {
 			const Rect r = AppTabRect(i, tabCount);
 			const bool active = (state.appSubTab == i);
@@ -563,11 +564,13 @@ inline void Render(const RenderState &state, uint8_t *rgbaOut) {
 			if(idx >= totalRows) break;
 			const Rect r = AppRowRect(vis + startVis);
 			const RowView &row = state.rows[idx];
-			const bool hoveredRow = (state.hover.kind == HitTarget::RowBody && state.hover.index == (vis + startVis));
-			const bool highlight = (hoveredRow || row.selected) && row.available;
-			const Color rowBg = !row.available && row.label.empty() ? pal.bgAlt
-				: (highlight ? pal.invertBg : ((vis & 1) ? pal.bgAlt : pal.bg));
-			const Color rowFg = !row.available ? pal.inkMuted : (highlight ? pal.invertInk : pal.ink);
+			const bool hoveredRow = !row.isSectionHeader && (state.hover.kind == HitTarget::RowBody && state.hover.index == (vis + startVis));
+			const bool highlight = !row.isSectionHeader && (hoveredRow || row.selected) && row.available;
+			const Color rowBg = row.isSectionHeader ? pal.panel
+				: (!row.available && row.label.empty() ? pal.bgAlt
+				: (highlight ? pal.invertBg : ((vis & 1) ? pal.bgAlt : pal.bg)));
+			const Color rowFg = row.isSectionHeader ? pal.accent
+				: (!row.available ? pal.inkMuted : (highlight ? pal.invertInk : pal.ink));
 			c.Fill((int)r.left, (int)r.top, (int)r.right, (int)r.bottom, rowBg);
 			c.Fill((int)r.left, (int)r.bottom, (int)r.right, (int)r.bottom + 1, pal.border);
 			const int labelX = (int)r.left + 8;

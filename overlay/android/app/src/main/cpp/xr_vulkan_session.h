@@ -308,6 +308,10 @@ enum InputContext
 };
 void setInputContext(int context);
 int getInputContext(void);
+// Explicit opt-in for OpenXR hand tracking / simple-controller fallback input when motion controllers
+// sleep or go out of sight (OFF by default to prevent phantom hand poses/clicks on Quest & WiVRn).
+void setHandTrackingInputEnabled(bool enabled);
+bool getHandTrackingInputEnabled(void);
 
 // Draws the contents of one frame, called between swapchain image acquire and
 // release with the image already waited on. viewProj holds the per-eye

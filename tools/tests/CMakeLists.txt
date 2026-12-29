@@ -153,6 +153,11 @@ add_test(NAME libertyvr-server-selftest COMMAND libertyvr-server --self-test)
 set_tests_properties(libertyvr-server-help libertyvr-server-selftest PROPERTIES TIMEOUT 30)
 
 set(LIBERTY_NET_HOST_TESTS
+	test-coop-difficulty
+	test-coop-downed
+	test-coop-saves
+	test-mp-menu-model
+	test-net-story-coop
 	test-net-quantize
 	test-net-manifest
 	test-net-ownership

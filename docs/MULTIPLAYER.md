@@ -1,6 +1,6 @@
 # Liberty City VR — Cross-Platform Multiplayer V3 Architecture & Roadmap
 
-> **Status**: Experimental (`feature/multiplayer-v3`, **Protocol v27**) — **Phases V3-1 through V3-10, Unified Player Avatars & Auto-Matched VR Hands, Singleplayer Backports, and Patch Separation (`06-multiplayer-world.patch`) Implemented**. Single-player `0.9.17` Release Candidate defaults remain unchanged.
+> **Status**: Experimental (`feature/multiplayer-v3`, **Protocol v28**) — **Phases V3-1 through V3-11 (Full Story/Mission Co-op), Main Menu / Pause Menu / LovePad Tabbed Multiplayer Hub, Unified Player Avatars & Auto-Matched VR Hands, Singleplayer Backports, and Patch Separation (`06-multiplayer-world.patch`) Implemented**. Single-player `0.9.17` Release Candidate defaults remain unchanged.
 
 This document specifies the **V3 Distributed Client-Authoritative** multiplayer architecture enabling **Linux PCVR**, **Windows PCVR** *(unvalidated on Windows runtime)*, and **standalone Android ARM64 headsets** (Quest 3, Quest 2, Pico 4, Pico 4 Pro) to play together across LAN and Internet sessions, grounded in the `re3` engine, Liberty City VR's 6DoF tracked VR interaction layer, and Rockstar North's shelved 2001 GTA III multiplayer design.
 
@@ -46,7 +46,7 @@ flowchart LR
 - **Native `STATUS_PHYSICS` vehicles & real seats**: Remote vehicles run on GTA III's real physics with wheels, suspension, brake/reverse lights, horns, 3D Doppler sirens, smooth pose/velocity convergence (`CorrectRemoteVehicle` / `RestRemoteVehicle`), in-place carjack promotion (`CarPromoted`), driver → custodian → parked handoff (`VehicleSettled`), and real door/seat limits (4-door vs 2-door vs 1-seat, pulling out occupying NPC passengers).
 - **Authentic singleplayer police & emergency services**: Native `CWanted`, `CCopPed`, `CRoadBlocks`, `CHeli::pHelis[0..1]` (`20 Hz` sync), `Pay'n'Spray` (`ResprayEvent`), Police Bribes, `Ambulances` (including synchronized Paramedic CPR revives), `Firetrucks`, `PlanWanted` (`PerPlayer` / `SharedCoop` / `Disabled`), configurable `MaxWantedLevel` (`1★–6★`), optional `HighStarEvasionDecay`, `CopHandover`, and lockstep `60 s` corpse/wreck lifetimes.
 - **Full 6DoF VR & cross-asset play**: Quantized HMD + dual hands + calibrated right/left/dual/two-handed weapon poses (`NetVrRigCodec`) allow **Classic PC** rigid-model players and **Original Xbox** skinned-model players to play together seamlessly with local `VrRemoteBodyIK`, 5-channel leg locomotion blend capture (`NetPedAnimSync.h`), unified 1st/3rd-person player avatars + auto-matched VR hands (`PlayerAvatarModel`), interactive 4-seat VR doors, animated passenger drag-out/get-up, and drive-by own-car collision bypass.
-- **Clean SP ↔ MP lifecycle**: Hard world reload (`CGame::ShutDownForRestart()` + `CGame::InitialiseWhenRestarting()`), hidden temporary singleplayer auto-save & restore (`GTA3sf_mp_resume.tmp`), `15 s` server-timeout detection with `3-2-1` disconnect countdown, and automatic LovePad/overlay dismissal on connect/host/disconnect.
+- **Clean SP ↔ MP & Main Menu lifecycle**: Direct **MULTIPLAYER** entry on both `MENUPAGE_START_MENU` (Main Menu) and `MENUPAGE_PAUSE_MENU` (Pause Menu) backed by a shared 5-tab grouped Multiplayer Hub (`PLAY | JOIN | RULES | CREW | VOICE`) mirrored into the LovePad PDA Net App (`+ ARCADE` offline SP tab), active Classic vs Upstate variant compatibility badges, isolated per-variant Co-op save slots (`coop/`) with SP-save cloning and automatic chunked BLAKE2b-256 save mirroring, hard world reload (`CGame::ShutDownForRestart()` + `CGame::InitialiseWhenRestarting()`), clean return to Main Menu (when launched from Main Menu) or hidden temporary singleplayer auto-save & restore (`GTA3sf_mp_resume.tmp`), `15 s` server-timeout detection with `3-2-1` disconnect countdown, and automatic LovePad/overlay dismissal on connect/host/disconnect.
 
 ---
 
@@ -81,7 +81,7 @@ Liberty City VR preserves the surviving 2001 `american.gxt` modes (`FEN_TY0..7`)
 - **ENet 1.3.18** (`overlay/vendor/enet-1.3.18/`, MIT License) — Archive SHA-256: `28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd`
 - **Monocypher 4.0.2** (`overlay/vendor/monocypher-4.0.2/`, CC0-1.0 / BSD-2-Clause) — Archive SHA-256: `38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c`
 
-### 3.2 ENet 4-Channel Layout (`MTU <= 1200 B`, Protocol `v27`)
+### 3.2 ENet 4-Channel Layout (`MTU <= 1200 B`, Protocol `v28`)
 Default ports: **Game UDP `23314`**, **LAN Discovery UDP `23315`**, **Room Broker/Relay UDP `23316`**.
 
 | Channel | ENet Delivery | Rate | Contents |
@@ -101,6 +101,7 @@ Default ports: **Game UDP `23314`**, **LAN Discovery UDP `23315`**, **Room Broke
 | **Discovery, WAN & Server Ops** | `overlay/src/net/NetDiscovery.h/.cpp`, `NetRoomBroker.h/.cpp`, `NetServerOps.h`, `NetServerFavorites.h`, `NetStudioConfig.h`, `NetScriptHash.h` |
 | **Game Modes & Activities** | `overlay/src/net/NetMatchRules.h`, `NetObjectiveModes.h`, `NetWaveSurvival.h`, `NetCoopActivities.h`, `NetSoloArcade.h`, `NetSpawnResolver.h` |
 | **Client Engine Integration** | `overlay/src/net/NetGameSession.h/.cpp`, `NetPedAnimSync.h`, `NetProjectileSync.h`, `NetWantedEscalation.h`, `NetVrPassenger.h`, `NetAoiRelevancy.h`, `overlay/src/net/client/` (`NetClientPoolGuards.h`, `NetClientTransition.h`, `FlatVrRigInput.h`) |
+| **Story Co-op & Tabbed Hub** | `overlay/src/net/NetStoryCoop.h`, `NetCoopDifficulty.h`, `NetCoopDowned.h`, `NetMultiplayerMenuModel.h`, `overlay/src/save/CoopSaveManager.h`, `overlay/src/core/QuestNativeMultiplayer.h/.cpp` |
 | **Voice & Social VR** | `overlay/src/net/NetVoiceChat.h`, `NetVoiceSpatializer.h`, `overlay/src/vr/QuestPdaApps.cpp` (LovePad Net App) |
 | **Unified Avatars & VR Hands** | `overlay/src/peds/PlayerAvatarCatalog.h`, `PlayerAvatarModel.h/.cpp`, `VrBodyIK.h/.cpp`, `QuestBodyPosture.h`, `overlay/src/vr/VRHandModel.cpp` |
 | **Standalone Tools & Patches** | `overlay/server/server_main.cpp` (`libertyvr-server`), `overlay/desktop/FlatClientApp.*` (`libertyvr-flat-client`), `patches/06-multiplayer-world.patch` |
@@ -122,7 +123,7 @@ Default ports: **Game UDP `23314`**, **LAN Discovery UDP `23315`**, **Room Broke
 | **V3-9** | WAN NAT traversal & `LC-XXXX` room broker/UDP relay (`NetRoomBroker`), server ops hardening (`NetServerOps.h`: kick/ban, rate limiting, lobby password, hot-reload), and saved server favorites (`NetServerFavorites.h`). | **Done** |
 | **V3-10** | Shared open-world activities (`NetCoopActivities.h`: Rampage, Vigilante, Paramedic, Firefighter, Taxi), shared pickups/garages/8-Ball bombs, synchronized El-Train/Subway (`CTrain`) + train onboarding posture, Shoreside Vale lift bridge sync, and sample-accurate stock car radio sync. | **Done** |
 | **Singleplayer Backports & Polish** | Multi-door passenger riding + NPC ride-along + drive-by self-collision bypass, offline Solo Arcade via LovePad (`NetSoloArcade.h`), High-Star Evasion Decay, All-3-Islands Unlock, Quick-Snapshot Save/Restore, 3D Tactical Ping, Prop VFX & Car Unflip, Comfort Curb/Drag-Out toggle, `06-multiplayer-world.patch` split, shared FX toggles, passenger cull-zone fix, and unified 1st/3rd-person Player Avatars + Auto-Matched VR Hands (Classic PC & Original Xbox). | **Done** |
-| **V3-11** | **Full Co-op Story Missions (`main.scm` host replication)** — Host-authoritative `CTheScripts` with `MISSION_CHAR`/`MISSION_VEHICLE` replication, script HUD/blip/timer RPCs, multi-player objective progress, and shared cutscene/save sync. | **Deferred / Out of Scope** |
+| **V3-11** | **Full Co-op Story Missions (`main.scm` Lead-Player Script Authority, 2–4p Cap) & Main Menu Tabbed Multiplayer Hub** — Listen-Host or Dedicated-Server Designated Script Lead (`ClientId 0` or auto-elected/transferable) running `CTheScripts` with `MissionAuthoritative` entity replication, temporary non-lead mission-vehicle driving custody, multi-player active-mission script opcode hooks (`LOCATE_PLAYER_*`, `IS_PLAYER_IN_AREA_*`, `IS_PLAYER_IN_CAR/MODEL/ANY_CAR`, `ADD_SCORE`), synced cutscenes & crew regroup, Downed/30 s Bleedout + VR Revive + Shared Lives team-wipe gate, Dynamic Difficulty scaling (4 presets × 1–4p, hostiles only), Individual Wallets + Shared Mission/Package Payouts, Hybrid Pickups, Shared Lead-Authoritative Hideout & Import/Export Garages, isolated per-variant Co-op save slots (`coop/`) with SP-save cloning & chunked BLAKE2b-256 save mirroring, plus the shared 5-tab Main Menu / Pause Menu / LovePad Multiplayer Hub. *(Host C++17, ASan/UBSan & Linux PCVR compile validated; Windows PCVR & standalone headset runtime testing pending.)* | **Done (Linux PCVR / Host Tests)** |
 
 ---
 
@@ -132,17 +133,18 @@ Default ports: **Game UDP `23314`**, **LAN Discovery UDP `23315`**, **Room Broke
 # Configure, build, and run C++17 multiplayer, posture, and PDA host unit tests
 cmake -S tools/tests --preset host-tests
 cmake --build out/host-tests -j
-ctest --test-dir out/host-tests -R "test-net|test-body-posture|test-pda-layout|test-traffic-visibility|test-ambient-camera|libertyvr-server" --output-on-failure
+ctest --test-dir out/host-tests -R "test-net|test-coop|test-mp-menu|test-body-posture|test-pda-layout|test-traffic-visibility|test-ambient-camera|libertyvr-server" --output-on-failure
 
-# Run Clang AddressSanitizer + UndefinedBehaviorSanitizer across NetCore, ENet & Monocypher
+# Run Clang AddressSanitizer + UndefinedBehaviorSanitizer across NetCore, Story Co-op, ENet & Monocypher
 cmake -S tools/tests -B out/host-tests-asan -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DLIBERTYVR_ASAN=ON -DLIBERTYVR_UBSAN=ON -DLIBERTYVR_THIN_LTO=OFF
 cmake --build out/host-tests-asan --target \
+  test-coop-difficulty test-coop-downed test-coop-saves test-mp-menu-model test-net-story-coop \
   test-net-quantize test-net-manifest test-net-ownership test-net-coordinator-loopback \
   test-net-phase1b test-net-phase2 test-net-phase3 test-net-spawn-resolver \
   test-net-v3-distributed test-net-wanted test-pda-layout libertyvr-server
-ctest --test-dir out/host-tests-asan -R "test-net|test-pda-layout|libertyvr-server" --output-on-failure
+ctest --test-dir out/host-tests-asan -R "test-coop|test-mp-menu|test-net|test-pda-layout|libertyvr-server" --output-on-failure
 
 # Standalone data-free server & LC-XXXX room broker self-tests
 ./out/host-tests/libertyvr-server --help

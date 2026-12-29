@@ -481,21 +481,60 @@ createActions(void)
 	return true;
 }
 
+static bool
+isHandOrFallbackProfilePath(const char *path, const char *systemName, bool sawFullController)
+{
+	if(!path || path[0] == '\0')
+		return false;
+	if(strstr(path, "hand_interaction") != nullptr || strstr(path, "/hand/") != nullptr)
+		return true;
+	if(strcmp(path, "/interaction_profiles/khr/simple_controller") == 0){
+		if(sawFullController)
+			return true;
+		// On known motion-controller headsets & PCVR bridges (Quest, WiVRn, Monado, Pico, Vive, Index, PSVR2),
+		// /interaction_profiles/khr/simple_controller is synthesized as a hand-tracking / sleeping-controller fallback.
+		if(systemName && systemName[0] != '\0'){
+			char lower[256] = {};
+			for(size_t i = 0; i < sizeof(lower) - 1 && systemName[i]; ++i){
+				char c = systemName[i];
+				lower[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+			}
+			if(strstr(lower, "quest") || strstr(lower, "oculus") || strstr(lower, "meta") ||
+			   strstr(lower, "wivrn") || strstr(lower, "monado") || strstr(lower, "pico") ||
+			   strstr(lower, "vive") || strstr(lower, "index") || strstr(lower, "valve") ||
+			   strstr(lower, "psvr") || strstr(lower, "steamvr"))
+				return true;
+		}
+	}
+	return false;
+}
+
 void
 refreshActiveInteractionProfile(void)
 {
 	if(g.instance == XR_NULL_HANDLE || g.session == XR_NULL_HANDLE)
 		return;
-	XrInteractionProfileState state = { XR_TYPE_INTERACTION_PROFILE_STATE };
 	XrPath activeProfile = XR_NULL_PATH;
 	for(int hand = 0; hand < 2; ++hand){
+		g.handProfilePath[hand][0] = '\0';
+		g.handIsHandOrSimpleFallback[hand] = false;
 		if(g.handPath[hand] == XR_NULL_PATH)
 			continue;
-		state = { XR_TYPE_INTERACTION_PROFILE_STATE };
+		XrInteractionProfileState state = { XR_TYPE_INTERACTION_PROFILE_STATE };
 		if(XR_SUCCEEDED(xrGetCurrentInteractionProfile(g.session, g.handPath[hand], &state)) &&
 		   state.interactionProfile != XR_NULL_PATH){
-			activeProfile = state.interactionProfile;
-			break;
+			if(activeProfile == XR_NULL_PATH)
+				activeProfile = state.interactionProfile;
+			uint32_t hlen = 0;
+			if(XR_SUCCEEDED(xrPathToString(g.instance, state.interactionProfile,
+			                               sizeof(g.handProfilePath[hand]), &hlen, g.handProfilePath[hand]))){
+				g.handProfilePath[hand][sizeof(g.handProfilePath[hand]) - 1] = '\0';
+				const bool fallbackOrHand = isHandOrFallbackProfilePath(
+					g.handProfilePath[hand], g.systemName, g.sawFullControllerProfile);
+				if(!fallbackOrHand)
+					g.sawFullControllerProfile = true;
+				g.handIsHandOrSimpleFallback[hand] = fallbackOrHand;
+			}
 		}
 	}
 	if(activeProfile == XR_NULL_PATH){
@@ -524,11 +563,14 @@ refreshActiveInteractionProfile(void)
 		}
 		g.detectedController = static_cast<int>(ctrl);
 		g.detectedControllerKnown = known;
-		LOGI("input: active interaction profile '%s' (system '%s') -> %s (%s)",
+		LOGI("input: active interaction profile '%s' (system '%s') -> %s (%s, handFallback=%d/%d handTrackOptIn=%d)",
 		     g.activeInteractionProfilePath,
 		     g.systemName,
 		     VrControllerProfiles::GetControllerDescriptor(ctrl).displayName,
-		     known ? "known" : "fallback");
+		     known ? "known" : "fallback",
+		     g.handIsHandOrSimpleFallback[0] ? 1 : 0,
+		     g.handIsHandOrSimpleFallback[1] ? 1 : 0,
+		     g.handTrackingInputEnabled ? 1 : 0);
 	}
 }
 
@@ -615,39 +657,52 @@ syncInput(void)
 	if(xrSyncActions(g.session, &syncInfo) != XR_SUCCESS)
 		return;
 
-	readVec2(ga.thumbstick, 0, &g.input.leftStickX, &g.input.leftStickY);
-	readVec2(ga.thumbstick, 1, &g.input.rightStickX, &g.input.rightStickY);
-	g.input.leftTrigger = readFloat(ga.trigger, 0);
-	g.input.rightTrigger = readFloat(ga.trigger, 1);
-	g.input.leftGrip = readFloat(ga.squeeze, 0);
-	g.input.rightGrip = readFloat(ga.squeeze, 1);
-	g.input.leftGripForce = readFloat(ga.squeezeForce, 0);
-	g.input.rightGripForce = readFloat(ga.squeezeForce, 1);
-	readVec2(ga.trackpad, 0, &g.input.leftTrackpadX, &g.input.leftTrackpadY);
-	readVec2(ga.trackpad, 1, &g.input.rightTrackpadX, &g.input.rightTrackpadY);
-	g.input.leftTrackpadForce = readFloat(ga.trackpadForce, 0);
-	g.input.rightTrackpadForce = readFloat(ga.trackpadForce, 1);
-	g.input.leftTrackpadTouch = readBool(ga.trackpadTouch, 0);
-	g.input.rightTrackpadTouch = readBool(ga.trackpadTouch, 1);
-	g.input.leftStickClick = readBool(ga.thumbClick, 0);
-	g.input.rightStickClick = readBool(ga.thumbClick, 1);
-	g.input.a = readBool(ga.a, -1);
-	g.input.b = readBool(ga.b, -1);
-	g.input.x = readBool(ga.x, -1);
-	g.input.y = readBool(ga.y, -1);
-	g.input.menu = readBool(g.menuAction, -1);
+	const bool allowHand[2] = {
+		g.handTrackingInputEnabled || !g.handIsHandOrSimpleFallback[0],
+		g.handTrackingInputEnabled || !g.handIsHandOrSimpleFallback[1]
+	};
+
+	if(allowHand[0]){
+		readVec2(ga.thumbstick, 0, &g.input.leftStickX, &g.input.leftStickY);
+		g.input.leftTrigger = readFloat(ga.trigger, 0);
+		g.input.leftGrip = readFloat(ga.squeeze, 0);
+		g.input.leftGripForce = readFloat(ga.squeezeForce, 0);
+		readVec2(ga.trackpad, 0, &g.input.leftTrackpadX, &g.input.leftTrackpadY);
+		g.input.leftTrackpadForce = readFloat(ga.trackpadForce, 0);
+		g.input.leftTrackpadTouch = readBool(ga.trackpadTouch, 0);
+		g.input.leftStickClick = readBool(ga.thumbClick, 0);
+		g.input.x = readBool(ga.x, -1);
+		g.input.y = readBool(ga.y, -1);
+		g.input.menu = readBool(g.menuAction, -1);
+	}
+	if(allowHand[1]){
+		readVec2(ga.thumbstick, 1, &g.input.rightStickX, &g.input.rightStickY);
+		g.input.rightTrigger = readFloat(ga.trigger, 1);
+		g.input.rightGrip = readFloat(ga.squeeze, 1);
+		g.input.rightGripForce = readFloat(ga.squeezeForce, 1);
+		readVec2(ga.trackpad, 1, &g.input.rightTrackpadX, &g.input.rightTrackpadY);
+		g.input.rightTrackpadForce = readFloat(ga.trackpadForce, 1);
+		g.input.rightTrackpadTouch = readBool(ga.trackpadTouch, 1);
+		g.input.rightStickClick = readBool(ga.thumbClick, 1);
+		g.input.a = readBool(ga.a, -1);
+		g.input.b = readBool(ga.b, -1);
+	}
 
 	bool trigActiveL = false, trigActiveR = false;
 	bool thumbActiveL = false, thumbActiveR = false;
 	bool restActiveL = false, restActiveR = false;
-	g.input.leftTriggerTouch = readBool(g.triggerTouchAction, 0, &trigActiveL);
-	g.input.rightTriggerTouch = readBool(g.triggerTouchAction, 1, &trigActiveR);
-	const bool stickTouchL = readBool(g.thumbstickTouchAction, 0, &thumbActiveL);
-	const bool stickTouchR = readBool(g.thumbstickTouchAction, 1, &thumbActiveR);
-	const bool restTouchL = readBool(g.thumbrestTouchAction, 0, &restActiveL);
-	const bool restTouchR = readBool(g.thumbrestTouchAction, 1, &restActiveR);
-	g.input.leftThumbTouch = stickTouchL || restTouchL || g.input.leftTrackpadTouch || g.input.x || g.input.y;
-	g.input.rightThumbTouch = stickTouchR || restTouchR || g.input.rightTrackpadTouch || g.input.a || g.input.b;
+	if(allowHand[0]){
+		g.input.leftTriggerTouch = readBool(g.triggerTouchAction, 0, &trigActiveL);
+		const bool stickTouchL = readBool(g.thumbstickTouchAction, 0, &thumbActiveL);
+		const bool restTouchL = readBool(g.thumbrestTouchAction, 0, &restActiveL);
+		g.input.leftThumbTouch = stickTouchL || restTouchL || g.input.leftTrackpadTouch || g.input.x || g.input.y;
+	}
+	if(allowHand[1]){
+		g.input.rightTriggerTouch = readBool(g.triggerTouchAction, 1, &trigActiveR);
+		const bool stickTouchR = readBool(g.thumbstickTouchAction, 1, &thumbActiveR);
+		const bool restTouchR = readBool(g.thumbrestTouchAction, 1, &restActiveR);
+		g.input.rightThumbTouch = stickTouchR || restTouchR || g.input.rightTrackpadTouch || g.input.a || g.input.b;
+	}
 	g.input.hasCapacitiveTouch = trigActiveL || trigActiveR || thumbActiveL || thumbActiveR || restActiveL || restActiveR;
 
 	g.input.detectedController = g.detectedController;
@@ -671,6 +726,13 @@ locateTrackedPose(XrSpace actionSpace, XrSpace baseSpace, XrTime time,
 		XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
 	if((location.locationFlags & required) != required)
 		return;
+	if(!g.handTrackingInputEnabled){
+		const XrSpaceLocationFlags trackedAny =
+			XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
+			XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+		if((location.locationFlags & trackedAny) == 0)
+			return;
+	}
 
 	out->position[0] = location.pose.position.x;
 	out->position[1] = location.pose.position.y;
@@ -704,6 +766,12 @@ locateControllerPoses(XrSpace baseSpace, XrTime time)
 		return;
 	}
 	for(int hand = 0; hand < 2; hand++){
+		if(!g.handTrackingInputEnabled && g.handIsHandOrSimpleFallback[hand]){
+			g.input.gripPose[hand].valid = false;
+			g.input.aimPose[hand].valid = false;
+			g.input.palmPose[hand].valid = false;
+			continue;
+		}
 		if(isPoseActionActive(g.gripPoseAction, hand))
 			locateTrackedPose(g.gripSpace[hand], baseSpace, time,
 			                 &g.input.gripPose[hand]);

@@ -2,6 +2,7 @@
 #ifndef LIBERTYVR_NET_MANIFEST_H
 #define LIBERTYVR_NET_MANIFEST_H
 
+#include "NetCoopDifficulty.h"
 #include "NetProtocol.h"
 #include "monocypher.h"
 
@@ -123,6 +124,10 @@ struct SessionManifest {
 	uint16_t matchTimeLimitSec = 300; // Match/round time limit in seconds (60..1800)
 	uint16_t objectiveTargetValue = 0; // 0 = mode smart default; else Stash $, CTF caps, Rat sec, Dom pts, Race laps
 	RaceVehicleClass raceVehicleClass = RaceVehicleClass::Sports;
+	// Phase V3-11: Story / Mission Co-op settings (Protocol v28)
+	CoopDifficultyPreset coopDifficulty = CoopDifficultyPreset::CoopBalanced;
+	uint8_t coopSharedLives = 3; // 0..10 shared mission lives before spectate/team-wipe
+	uint64_t coopCampaignId = 0; // Campaign identifier for synced Co-op save mirroring
 
 	void Serialize(ByteWriter &w) const
 	{
@@ -152,6 +157,9 @@ struct SessionManifest {
 		w.WriteU16(static_cast<uint16_t>(std::clamp<uint16_t>(matchTimeLimitSec, 0u, 1800u)));
 		w.WriteU16(objectiveTargetValue);
 		w.WriteU8(static_cast<uint8_t>(std::min<uint8_t>(static_cast<uint8_t>(raceVehicleClass), kRaceVehicleClassCount - 1u)));
+		w.WriteU8(static_cast<uint8_t>(ClampCoopDifficultyPreset(static_cast<uint8_t>(coopDifficulty))));
+		w.WriteU8(static_cast<uint8_t>(std::clamp<uint8_t>(coopSharedLives, 0u, 10u)));
+		w.WriteU64(coopCampaignId);
 	}
 
 	bool Deserialize(ByteReader &r)
@@ -160,6 +168,9 @@ struct SessionManifest {
 		uint8_t tier = 0, gm = 0, ar = 0, tpOnly = 0, cheats = 0, maxStars = 0, highDecay = 0, flags = 1, minP = 1, tgtR = 6;
 		uint16_t killLim = 20, timeLimSec = 300, objTgt = 0;
 		uint8_t raceCls = 0;
+		uint8_t coopDiff = static_cast<uint8_t>(CoopDifficultyPreset::CoopBalanced);
+		uint8_t coopLives = 3u;
+		uint64_t campId = 0u;
 		if(!r.ReadU16(protocolVersion) ||
 		   !r.ReadU8(eng) || !r.ReadU8(wep) || !r.ReadU8(asset) ||
 		   !r.ReadU32(handlingHash) || !r.ReadU32(allowedScriptManifestHash) ||
@@ -181,6 +192,10 @@ struct SessionManifest {
 			if(!r.ReadU16(killLim) || !r.ReadU16(timeLimSec) || !r.ReadU16(objTgt) || !r.ReadU8(raceCls))
 				return false;
 		}
+		if(r.Remaining() >= 10u){
+			if(!r.ReadU8(coopDiff) || !r.ReadU8(coopLives) || !r.ReadU64(campId))
+				return false;
+		}
 		if(eng > static_cast<uint8_t>(EngineVariant::Upstate) ||
 		   wep > static_cast<uint8_t>(WeaponTableVariant::TriPack3) ||
 		   asset > static_cast<uint8_t>(AssetPackVariant::OriginalXboxSkinned) ||
@@ -188,7 +203,7 @@ struct SessionManifest {
 		   want > static_cast<uint8_t>(WantedPolicy::SharedCoop) ||
 		   loco > static_cast<uint8_t>(LocomotionPolicy::SmoothOnly) ||
 		   tier > static_cast<uint8_t>(HostTier::DedicatedServer) ||
-		   gm > static_cast<uint8_t>(GameModeId::CopsAndCrooks) ||
+		   gm > static_cast<uint8_t>(GameModeId::StoryCoop) ||
 		   ar > static_cast<uint8_t>(kMaxArenaMapId) ||
 		   maxStars < 1u || maxStars > 6u)
 			return false;
@@ -214,6 +229,9 @@ struct SessionManifest {
 		matchTimeLimitSec = static_cast<uint16_t>(std::clamp<uint16_t>(timeLimSec, 0u, 1800u));
 		objectiveTargetValue = objTgt;
 		raceVehicleClass = static_cast<RaceVehicleClass>(std::min<uint8_t>(raceCls, kRaceVehicleClassCount - 1u));
+		coopDifficulty = ClampCoopDifficultyPreset(coopDiff);
+		coopSharedLives = static_cast<uint8_t>(std::clamp<uint8_t>(coopLives, 0u, 10u));
+		coopCampaignId = campId;
 		return true;
 	}
 };

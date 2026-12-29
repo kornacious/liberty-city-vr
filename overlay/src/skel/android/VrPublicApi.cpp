@@ -9,6 +9,7 @@
 #include "QuestPda.h"
 #include "QuestGameSettings.h"
 #include "QuestNativeSettings.h"
+#include "QuestNativeMultiplayer.h"
 #include "VrComfortPresets.h"
 #include "VrComfortVignette.h"
 #include "VrStickResponse.h"
@@ -39,7 +40,8 @@ VrMenuConsumesInput(void)
 	// When the in-game 3D LovePad 2001 is open, gameplay stays active and only
 	// hands actively interacting with the PDA are suppressed.
 	const bool modalMenu = gVrMenuVisible && (!QuestPda::IsActive() || QuestPda::IsLockModeActive());
-	return modalMenu || gSettingsReleaseGate || gVrMenuShortcutDown ||
+	return modalMenu || gSettingsReleaseGate || gMultiplayerReleaseGate ||
+		androidgame::VrIsNativeMultiplayerOpen() || gVrMenuShortcutDown ||
 		gVrCheatShortcutDown || gVrReplayShortcutDown ||
 		gVrAboutReleaseGate ||
 		gCutsceneAnchorConsumeUntilRelease ||

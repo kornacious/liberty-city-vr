@@ -1,0 +1,423 @@
+#include "NetCoordinator.h"
+#include "NetMpConfigStore.h"
+
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <thread>
+#include <vector>
+
+int main()
+{
+	using namespace lcvr::net;
+
+	// Use DedicatedServer tier to verify StoryCoop enforces hard 4-player cap AND
+	// supports Designated Script Lead election, manual transfer, and failover!
+	auto hub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 10, 0, 0, 0xC00B28u });
+
+	CoordinatorConfig cfg{};
+	cfg.manifest.hostTier = HostTier::DedicatedServer;
+	cfg.manifest.mode = GameModeId::StoryCoop;
+	cfg.manifest.arena = ArenaMapId::Portland; // Should force LibertyCity
+	cfg.manifest.maxPlayers = 16;              // Should clamp to 4
+	cfg.manifest.coopDifficulty = CoopDifficultyPreset::Hard;
+	cfg.manifest.coopSharedLives = 2;
+	cfg.manifest.coopCampaignId = 0x1122334455667788ull;
+	cfg.port = kDefaultGamePort;
+	cfg.deterministicCryptoSeed = 0x5100u;
+
+	NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+	assert(server.Start());
+	assert(server.Manifest().maxPlayers == 4u);
+	assert(server.Manifest().arena == ArenaMapId::LibertyCity);
+
+	SessionManifest clientMan{};
+	clientMan.hostTier = HostTier::DesktopPcvr;
+	clientMan.mode = GameModeId::StoryCoop;
+
+	std::vector<std::unique_ptr<NetClientSession>> clients;
+	for(int i = 0; i < 5; ++i){
+		clients.push_back(std::make_unique<NetClientSession>(
+			clientMan, "Crew" + std::to_string(i),
+			std::make_unique<LoopbackSimTransport>(hub), 0x7000u + static_cast<uint64_t>(i) * 17u));
+	}
+
+	uint32_t t = 100u;
+	auto pump = [&](int steps, uint32_t dt = 20u) {
+		for(int s = 0; s < steps; ++s){
+			t += dt;
+			server.Step(t);
+			for(auto &c : clients){
+				if(c) c->Step(t);
+			}
+		}
+	};
+
+	// Connect 4 clients -> all succeed; 5th client must be rejected as ServerFull!
+	for(int i = 0; i < 4; ++i)
+		assert(clients[i]->Connect("127.0.0.1", kDefaultGamePort));
+	pump(15);
+	for(int i = 0; i < 4; ++i)
+		assert(clients[i]->GetState() == NetClientSession::State::Connected);
+
+	// 5th client must be blocked by the 4-player hard cap (either at transport bind slot limit or ServerFull reject).
+	if(clients[4]->Connect("127.0.0.1", kDefaultGamePort)){
+		pump(15);
+		assert(clients[4]->GetState() == NetClientSession::State::Rejected);
+		assert(clients[4]->LastRejectReason() == RejectReason::ServerFull);
+	}
+	assert(server.ConnectedPlayerCount() == 4u);
+
+	// 1. Dedicated server auto-elected Client 0 as Script Lead.
+	assert(server.ScriptLeadPlayerId() == clients[0]->LocalPlayerId());
+	assert(clients[0]->IsLocalScriptLead());
+	assert(!clients[1]->IsLocalScriptLead());
+
+	// 2. Lead claims a MISSION_VEHICLE -> MissionAuthoritative, never reaped, non-lead can drive it
+	//    and custody cleanly returns to Lead on exit!
+	assert(clients[0]->ClaimLocalAmbientEntity(1001u, NetEntityKind::Vehicle, 110u,
+	                                           { 892.0f, -426.0f, 15.0f }, 0u, 1u, 1u, -2, -2,
+	                                           /*isMissionEntity=*/true));
+	pump(10);
+	EntityAssignNetIdEvent assigned{};
+	assert(clients[0]->PopAssignedEntityNetId(assigned));
+	const uint16_t missionVehId = assigned.entityId;
+	const ManagedNetEntity *mv = server.Ownership().Find(missionVehId);
+	assert(mv != nullptr && mv->isMissionEntity && mv->tier == OwnershipTier::MissionAuthoritative);
+
+	// Non-lead client 1 takes driver seat 0 of mission vehicle.
+	assert(clients[1]->RequestVehicleSeat(missionVehId, 0u, 4u));
+	pump(10);
+	mv = server.Ownership().Find(missionVehId);
+	assert(mv != nullptr && mv->ownerPlayerId == clients[1]->LocalPlayerId() && mv->isMissionEntity);
+
+	// Non-lead exits -> ownership automatically returns to Script Lead (client 0)!
+	assert(clients[1]->RequestLeaveVehicleSeat(missionVehId));
+	pump(10);
+	mv = server.Ownership().Find(missionVehId);
+	assert(mv != nullptr && mv->ownerPlayerId == clients[0]->LocalPlayerId());
+
+	// 3. Lead starts a mission & broadcasts blips, cutscene, money payout, and hideout garages.
+	CoopMissionStateSnapshot ms{};
+	ms.phase = CoopMissionPhase::MissionActive;
+	ms.missionSeq = 1u;
+	ms.missionTitle = "DRIVE MISTY FOR ME";
+	ms.objectiveText = "PICK UP MISTY AT THE CLINIC";
+	ms.islandUnlockMask = 0x01u;
+	assert(clients[0]->SendCoopMissionState(ms));
+
+	CoopMissionBlipBatch bb{};
+	bb.missionSeq = 1u;
+	bb.blips.push_back({ 0u, CoopBlipKind::Entity, missionVehId, { 892.0f, -426.0f, 15.0f }, 2u, 0u, 3u, true, 1.5f });
+	assert(clients[0]->SendCoopMissionBlips(bb));
+
+	CoopCutsceneSyncEvent cut{};
+	cut.action = CoopCutsceneAction::Start;
+	cut.cutsceneName = "L1_LG";
+	cut.regroupPos = { 895.0f, -420.0f, 15.0f };
+	assert(clients[0]->SendCoopCutsceneSync(cut));
+
+	CoopMoneyNotification money{};
+	money.deltaOrAmount = 5000;
+	money.reason = CoopMoneyReason::MissionPayout;
+	money.label = "DRIVE MISTY FOR ME";
+	assert(clients[0]->SendCoopMoneyEvent(money));
+
+	CoopHideoutGarageSnapshot gar{};
+	gar.importExportBitmask0 = 0x00000005u;
+	gar.storedCars.push_back({ 0u, 0u, 110u, 3u, 3u, -2, -2, 0u, 0x01u });
+	assert(clients[0]->SendCoopHideoutGarageSync(gar));
+
+	pump(10);
+	assert(clients[1]->CurrentStoryCoopMissionState().missionTitle == "DRIVE MISTY FOR ME");
+	assert(clients[1]->CurrentStoryCoopBlips().blips.size() == 1u);
+	assert(clients[1]->CurrentStoryCoopGarages().storedCars.size() == 1u);
+	CoopCutsceneSyncEvent rxCut{};
+	assert(clients[1]->PopCoopCutsceneEvent(rxCut) && rxCut.cutsceneName == "L1_LG");
+	CoopMoneyNotification rxMoney{};
+	assert(clients[1]->PopCoopMoneyEvent(rxMoney) && rxMoney.deltaOrAmount == 5000);
+
+	// 4. Non-lead client 2 reports objective pickup -> routed to Script Lead!
+	CoopObjectiveTriggerEvent trig{};
+	trig.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
+	trig.modelIndex = 1365u;
+	trig.pos = { 910.0f, -440.0f, 15.0f };
+	assert(clients[2]->SendCoopObjectiveTrigger(trig));
+	pump(10);
+	CoopObjectiveTriggerEvent leadRxTrig{};
+	assert(clients[0]->PopCoopObjectiveTriggerEvent(leadRxTrig));
+	assert(leadRxTrig.senderPlayerId == clients[2]->LocalPlayerId());
+	assert(leadRxTrig.kind == CoopObjectiveTriggerKind::MissionPickupCollected);
+
+	// 5. Downed & Revive through coordinator!
+	CoopObjectiveTriggerEvent downEv{};
+	downEv.kind = CoopObjectiveTriggerKind::DownedReported;
+	downEv.pos = { 900.0f, -420.0f, 15.0f };
+	assert(clients[1]->SendCoopObjectiveTrigger(downEv));
+	pump(5);
+	const auto &downedMap = clients[0]->CurrentStoryCoopDownedStates();
+	auto dIt = downedMap.find(clients[1]->LocalPlayerId());
+	assert(dIt != downedMap.end() && dIt->second.lifeState == CoopPlayerLifeState::Downed);
+
+	// 6. End-to-end chunked Co-op save mirror transfer from Lead -> Clients + Ack back to Lead!
+	std::vector<uint8_t> fakeSave(10240u, 0x5Au);
+	for(size_t i = 0; i < fakeSave.size(); ++i)
+		fakeSave[i] = static_cast<uint8_t>((i * 31u + 7u) & 0xFFu);
+
+	CoopSaveChunkMetaPacket smeta{};
+	smeta.transferId = 9u;
+	smeta.campaignId = cfg.manifest.coopCampaignId;
+	smeta.upstateVariant = false;
+	smeta.totalBytes = static_cast<uint32_t>(fakeSave.size());
+	smeta.totalChunks = static_cast<uint16_t>((fakeSave.size() + kCoopSaveChunkBytes - 1u) / kCoopSaveChunkBytes);
+	smeta.blake2bHash = ComputeCoopSaveDigest(fakeSave.data(), fakeSave.size());
+	smeta.missionLabel = "DRIVE MISTY FOR ME";
+	assert(clients[0]->SendCoopSaveChunkMeta(smeta));
+	for(uint16_t ci = 0; ci < smeta.totalChunks; ++ci){
+		const size_t off = static_cast<size_t>(ci) * kCoopSaveChunkBytes;
+		const size_t len = std::min(kCoopSaveChunkBytes, fakeSave.size() - off);
+		CoopSaveChunkDataPacket ch{};
+		ch.transferId = smeta.transferId;
+		ch.chunkIndex = ci;
+		ch.bytes.assign(fakeSave.begin() + off, fakeSave.begin() + off + len);
+		assert(clients[0]->SendCoopSaveChunkData(ch));
+	}
+	pump(15);
+
+	CoopSaveChunkMetaPacket rxMeta{};
+	assert(clients[1]->PopCoopSaveChunkMetaEvent(rxMeta));
+	CoopSaveMirrorAssembler asm1;
+	assert(asm1.Begin(rxMeta));
+	CoopSaveChunkDataPacket rxCh{};
+	bool done = false, hashOk = false;
+	while(clients[1]->PopCoopSaveChunkDataEvent(rxCh)){
+		assert(asm1.AcceptChunk(rxCh, done, hashOk));
+	}
+	assert(done && hashOk);
+	assert(asm1.Buffer() == fakeSave);
+	assert(clients[1]->SendCoopSaveChunkAck({ smeta.transferId, clients[1]->LocalPlayerId(), true }));
+	pump(10);
+	CoopSaveChunkAckPacket rxAck{};
+	assert(clients[0]->PopCoopSaveChunkAckEvent(rxAck) && rxAck.verifiedOk);
+
+	// 7. Manual Lead Transfer (client 0 -> client 2) and Failover (client 2 disconnects -> client 0)!
+	assert(clients[0]->SendCoopLeadTransferRequest(clients[2]->LocalPlayerId()));
+	pump(10);
+	assert(server.ScriptLeadPlayerId() == clients[2]->LocalPlayerId());
+	assert(clients[2]->IsLocalScriptLead());
+	assert(!clients[0]->IsLocalScriptLead());
+
+	clients[2]->Disconnect();
+	pump(15);
+	assert(server.ScriptLeadPlayerId() == clients[0]->LocalPlayerId());
+	assert(clients[0]->IsLocalScriptLead());
+
+	// 8. Real ENet UDP Story Co-op Listen-Host (HostVR on 127.0.0.1) + FlatClient join smoke!
+	{
+		CoordinatorConfig enetCfg{};
+		enetCfg.manifest.hostTier = HostTier::DesktopPcvr;
+		enetCfg.manifest.mode = GameModeId::StoryCoop;
+		enetCfg.manifest.arena = ArenaMapId::LibertyCity;
+		enetCfg.manifest.maxPlayers = 4;
+		enetCfg.manifest.coopDifficulty = CoopDifficultyPreset::CoopBalanced;
+		enetCfg.manifest.coopSharedLives = 3;
+		enetCfg.manifest.coopCampaignId = 0xAABBCCDDEEFF0011ull;
+		enetCfg.port = 0; // Ephemeral free UDP port
+
+		NetCoordinator enetSrv(enetCfg, CreateEnetUdpTransport());
+		assert(enetSrv.Start());
+		const uint16_t boundPort = enetSrv.BoundPort();
+		assert(boundPort != 0u);
+
+		NetClientSession hostCli(enetCfg.manifest, "HostVR", CreateEnetUdpTransport(), 0);
+		assert(hostCli.Connect("127.0.0.1", boundPort));
+
+		// Let host connect & publish a Staunton Island rig pose BEFORE FlatClient joins,
+		// so we verify the server immediately pushes Lead's pose on welcome for near-host spawn!
+		uint32_t et = 0;
+		for(int i = 0; i < 40 && hostCli.GetState() != NetClientSession::State::Connected; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		assert(hostCli.GetState() == NetClientSession::State::Connected);
+		NetVrRigSnapshot hostPose{};
+		hostPose.playerId = hostCli.LocalPlayerId();
+		hostPose.rootPos = { 105.0f, -640.0f, 26.0f }; // Staunton Island
+		hostPose.bodyYawRad = 1.25f;
+		hostPose.postureFlags = VR_POSTURE_ALIVE | VR_POSTURE_GROUNDED;
+		assert(hostCli.SendVrRigSnapshot(hostPose));
+		for(int i = 0; i < 6; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			std::this_thread::sleep_for(std::chrono::milliseconds(3));
+		}
+
+		SessionManifest flatMan{};
+		flatMan.hostTier = HostTier::DesktopPcvr;
+		flatMan.mode = GameModeId::FreeRoamCoop; // Client may have a different default mode selected pre-join!
+		flatMan.coopCampaignId = 0;
+		NetClientSession flatCli(flatMan, "FlatClient", CreateEnetUdpTransport(), 0);
+		assert(flatCli.Connect("127.0.0.1", boundPort));
+
+		for(int i = 0; i < 60; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			flatCli.Step(et);
+			if(flatCli.GetState() == NetClientSession::State::Connected)
+				break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		assert(hostCli.GetState() == NetClientSession::State::Connected);
+		assert(flatCli.GetState() == NetClientSession::State::Connected);
+		assert(enetSrv.ConnectedPlayerCount() == 2u);
+		assert(hostCli.IsLocalScriptLead());
+		assert(!flatCli.IsLocalScriptLead());
+		assert(flatCli.ServerManifest().mode == GameModeId::StoryCoop);
+		assert(flatCli.ServerManifest().maxPlayers == 4u);
+		// Verify Lead's Staunton Island pose arrived immediately with welcome burst!
+		NetVrRigSnapshot rxLeadPose{};
+		assert(flatCli.SampleRemoteRig(hostCli.LocalPlayerId(), flatCli.EstimatedServerTimeMs(et), rxLeadPose));
+		assert(std::fabs(rxLeadPose.rootPos.x - 105.0f) < 1.5f);
+		assert(std::fabs(rxLeadPose.rootPos.y - (-640.0f)) < 1.5f);
+		flatCli.Disconnect();
+		hostCli.Disconnect();
+		enetSrv.Stop();
+	}
+
+	// 9. Multiplayer auto-saved configuration round-trip persistence test
+	{
+		SavedMultiplayerConfig cfg{};
+		cfg.mode = GameModeId::StoryCoop;
+		cfg.arena = ArenaMapId::Staunton;
+		cfg.maxPlayers = 4;
+		cfg.coopDifficulty = CoopDifficultyPreset::Hard;
+		cfg.coopSharedLives = 2;
+		cfg.coopSavePath = "/tmp/coop/coop_slot2.b";
+		cfg.traffic = TrafficDensityMode::Low;
+		cfg.wanted = WantedPolicy::SharedCoop;
+		cfg.maxWantedStars = 4;
+		cfg.cheatsAllowed = true;
+		cfg.unlockAllIslands = false;
+		cfg.friendlyFire = true;
+		cfg.inviteOnly = true;
+		cfg.lobbyPassword = "2001";
+		cfg.voiceMode = VoiceChannelMode::TeamRadio;
+		cfg.voiceInputMode = VoiceInputMode::PushToTalk;
+		cfg.masterVoiceVolumePct = 80;
+		cfg.showPlayerNameplates = false;
+		cfg.directHostIp = "192.168.1.206";
+		cfg.directPort = 23319;
+
+		const std::string tmpPath = (std::filesystem::temp_directory_path() / "lcvr_test_mp_cfg.ini").string();
+		assert(SaveMultiplayerConfigToFile(tmpPath, cfg));
+		SavedMultiplayerConfig loaded{};
+		assert(LoadMultiplayerConfigFromFile(tmpPath, loaded));
+		std::error_code ec;
+		std::filesystem::remove(tmpPath, ec);
+
+		assert(loaded.mode == GameModeId::StoryCoop);
+		assert(loaded.arena == ArenaMapId::Staunton);
+		assert(loaded.maxPlayers == 4u);
+		assert(loaded.coopDifficulty == CoopDifficultyPreset::Hard);
+		assert(loaded.coopSharedLives == 2u);
+		assert(loaded.coopSavePath == "/tmp/coop/coop_slot2.b");
+		assert(loaded.traffic == TrafficDensityMode::Low);
+		assert(loaded.wanted == WantedPolicy::SharedCoop);
+		assert(loaded.maxWantedStars == 4u);
+		assert(loaded.cheatsAllowed == true);
+		assert(loaded.unlockAllIslands == false);
+		assert(loaded.friendlyFire == true);
+		assert(loaded.inviteOnly == true);
+		assert(loaded.lobbyPassword == "2001");
+		assert(loaded.voiceMode == VoiceChannelMode::TeamRadio);
+		assert(loaded.voiceInputMode == VoiceInputMode::PushToTalk);
+		assert(loaded.masterVoiceVolumePct == 80u);
+		assert(loaded.showPlayerNameplates == false);
+		assert(loaded.directHostIp == "192.168.1.206");
+		assert(loaded.directPort == 23319u);
+	}
+
+	// 8. Extended Story Co-op codec round-trips (special models, 3D markers, full cutscene actors, NPC passengers)
+	{
+		CoopMissionStateSnapshot ms{};
+		ms.phase = CoopMissionPhase::MissionActive;
+		ms.specialCharNames = { "misty", "eight", "", "luigi" };
+		ByteWriter w(256);
+		ms.Encode(w);
+		ByteReader r(w.Buffer().data(), w.Buffer().size());
+		CoopMissionStateSnapshot out{};
+		assert(out.Decode(r));
+		assert(out.specialCharNames[0] == "misty");
+		assert(out.specialCharNames[1] == "eight");
+		assert(out.specialCharNames[2].empty());
+		assert(out.specialCharNames[3] == "luigi");
+	}
+	{
+		CoopMissionBlipBatch bb{};
+		bb.missionSeq = 7;
+		bb.markers.push_back({ { 875.5f, -309.0f, 8.6f }, 3.5f, CoopWorldMarkerKind::ObjectiveBlue });
+		bb.markers.push_back({ { 892.0f, -425.0f, 15.0f }, 1.5f, CoopWorldMarkerKind::MissionStartPurple });
+		ByteWriter w(256);
+		bb.Encode(w);
+		ByteReader r(w.Buffer().data(), w.Buffer().size());
+		CoopMissionBlipBatch out{};
+		assert(out.Decode(r));
+		assert(out.markers.size() == 2u);
+		assert(out.markers[0].kind == CoopWorldMarkerKind::ObjectiveBlue);
+		assert(out.markers[1].kind == CoopWorldMarkerKind::MissionStartPurple);
+	}
+	{
+		CoopCutsceneSyncEvent ce{};
+		ce.action = CoopCutsceneAction::Start;
+		ce.cutsceneName = "L1_LG";
+		ce.cutsceneOffset = { 892.7f, -425.2f, 14.1f };
+		ce.specialModelNames[0] = "luigi";
+		ce.specialModelNames[1] = "misty";
+		ce.cutObjModelNames[0] = "cs_luigih";
+		ce.actors.push_back({ 109u, 0u, -1, "luigi", "luigi" });
+		ce.actors.push_back({ 113u, 1u, 0, "cs_luigih", "luigih" });
+		ByteWriter w(512);
+		ce.Encode(w);
+		ByteReader r(w.Buffer().data(), w.Buffer().size());
+		CoopCutsceneSyncEvent out{};
+		assert(out.Decode(r));
+		assert(out.cutsceneName == "L1_LG");
+		assert(std::fabs(out.cutsceneOffset.x - 892.7f) < 0.01f);
+		assert(out.specialModelNames[0] == "luigi");
+		assert(out.specialModelNames[1] == "misty");
+		assert(out.cutObjModelNames[0] == "cs_luigih");
+		assert(out.actors.size() == 2u);
+		assert(out.actors[1].isHead == 1u && out.actors[1].parentIdx == 0);
+	}
+
+	// 9. Vehicle NPC passenger seat conflict resolution & disconnect non-civilian ped adoption
+	{
+		OwnershipLeaseManager tbl;
+		const uint16_t vid = tbl.SpawnEntity(NetEntityKind::Vehicle, 111u, 0u, { 0, 0, 0 }, OwnershipTier::PromotedActive);
+		ManagedNetEntity *ve = tbl.FindMutable(vid);
+		assert(ve != nullptr);
+		ve->seatOccupants[0] = 0u; // Host driving
+		ve->npcPassengerModels = { 109u, 0u, 0u }; // Misty in seat 1
+		// Player 1 requests seat 1 -> routed to free seat 2 (never sits on top of Misty!)
+		SeatClaimOutcome s1 = tbl.TryClaimVehicleSeat(vid, 1u, 1u, 0u, 0u, false, 10u, 4u);
+		assert(s1.granted && s1.assignedSeat == 2u);
+		// Fill seats 1, 2, 3 with 3 mission NPCs -> player 2 denied boarding cleanly
+		ve->npcPassengerModels = { 109u, 110u, 111u };
+		ve->seatOccupants[2] = kInvalidPlayerId;
+		SeatClaimOutcome s2 = tbl.TryClaimVehicleSeat(vid, 1u, 2u, 0u, 0u, false, 11u, 4u);
+		assert(!s2.granted);
+
+		assert(PlanPedAdoption(true, true, false, AmbientPedKind::Medic, false, true) == AdoptPlan::Convert);
+		assert(PlanPedAdoption(true, true, false, AmbientPedKind::Fireman, false, true) == AdoptPlan::Convert);
+		assert(PlanPedAdoption(true, true, false, AmbientPedKind::Cop, true, true) == AdoptPlan::RebuildAsCop);
+	}
+
+	std::printf("PASS test-net-story-coop\n");
+	return 0;
+}

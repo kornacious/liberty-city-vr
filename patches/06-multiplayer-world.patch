@@ -1,3 +1,106 @@
+diff --git a/src/animation/AnimBlendAssocGroup.cpp b/src/animation/AnimBlendAssocGroup.cpp
+index 3e109a3..5f4b7e2 100644
+--- a/src/animation/AnimBlendAssocGroup.cpp
++++ b/src/animation/AnimBlendAssocGroup.cpp
+@@ -131,25 +131,40 @@ CAnimBlendAssocGroup::CreateAssociations(const char *name)
+ 		DestroyAssociations();
+ 
+ 	animBlock = CAnimManager::GetAnimationBlock(name);
+-	assocList = new CAnimBlendAssociation[animBlock->numAnims];
++	int validCount = 0;
++	for(i = 0; i < animBlock->numAnims; i++){
++		CAnimBlendHierarchy *anim = CAnimManager::GetAnimation(animBlock->firstIndex + i);
++		CBaseModelInfo *model = GetModelFromName(anim->name);
++		if(model && model->GetRwObject())
++			validCount++;
++	}
++	if(validCount <= 0){
++		assocList = nil;
++		numAssociations = 0;
++		return;
++	}
++	assocList = new CAnimBlendAssociation[validCount];
+ 	numAssociations = 0;
+ 
+ 	for(i = 0; i < animBlock->numAnims; i++){
+ 		CAnimBlendHierarchy *anim = CAnimManager::GetAnimation(animBlock->firstIndex + i);
+ 		CBaseModelInfo *model = GetModelFromName(anim->name);
+-		assert(model);
++		if(!model || !model->GetRwObject())
++			continue;
+ 		printf("Associated anim %s with model %s\n", anim->name, model->GetModelName());
+ 		RpClump *clump = (RpClump*)model->CreateInstance();
++		if(!clump)
++			continue;
+ #ifdef PED_SKIN
+ 		if(IsClumpSkinned(clump))
+ 			RpClumpForAllAtomics(clump, AtomicRemoveAnimFromSkinCB, nil);
+ #endif
+ 		RpAnimBlendClumpInit(clump);
+-		assocList[i].Init(clump, anim);
++		assocList[numAssociations].Init(clump, anim);
+ 		RpClumpDestroy(clump);
+-		assocList[i].animId = i;
++		assocList[numAssociations].animId = i;
++		numAssociations++;
+ 	}
+-	numAssociations = animBlock->numAnims;
+ }
+ 
+ // Create associations from hierarchies for a given clump
+diff --git a/src/animation/AnimBlendAssociation.cpp b/src/animation/AnimBlendAssociation.cpp
+index 9f840d1..a3c12b4 100644
+--- a/src/animation/AnimBlendAssociation.cpp
++++ b/src/animation/AnimBlendAssociation.cpp
+@@ -54,8 +54,10 @@ CAnimBlendAssociation::AllocateAnimBlendNodeArray(int n)
+ void
+ CAnimBlendAssociation::FreeAnimBlendNodeArray(void)
+ {
+-	assert(nodes != nil);
++	if(nodes == nil)
++		return;
+ 	RwFreeAlign(nodes);
++	nodes = nil;
+ }
+ 
+ void
+diff --git a/src/animation/CutsceneMgr.cpp b/src/animation/CutsceneMgr.cpp
+index 7a81bc2..4d2c9e1 100644
+--- a/src/animation/CutsceneMgr.cpp
++++ b/src/animation/CutsceneMgr.cpp
+@@ -264,6 +264,8 @@ CCutsceneMgr::SetupCutsceneToStart(void)
+ 	ms_cutsceneOffset.z++;
+ 
+ 	for (int i = ms_numCutsceneObjs - 1; i >= 0; i--) {
++		if (ms_pCutsceneObjects[i] == nil || ms_pCutsceneObjects[i]->m_rwObject == nil)
++			continue;
+ 		assert(RwObjectGetType(ms_pCutsceneObjects[i]->m_rwObject) == rpCLUMP);
+ 		if (CAnimBlendAssociation *pAnimBlendAssoc = RpAnimBlendClumpGetFirstAssociation((RpClump*)ms_pCutsceneObjects[i]->m_rwObject)) {
+ 			assert(pAnimBlendAssoc->hierarchy->sequences[0].HasTranslation());
+@@ -287,10 +289,14 @@ CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
+ 	CAnimBlendAssociation *pNewAnim;
+ 	CAnimBlendClumpData *pAnimBlendClumpData;
+ 
++	if (pObject == nil || pObject->m_rwObject == nil)
++		return;
+ 	assert(RwObjectGetType(pObject->m_rwObject) == rpCLUMP);
+ 	RpAnimBlendClumpRemoveAllAssociations((RpClump*)pObject->m_rwObject);
+ 
+ 	pNewAnim = ms_cutsceneAssociations.CopyAnimation(animName);
++	if (pNewAnim == nil)
++		return;
+ 	pNewAnim->SetCurrentTime(0.0f);
+ 	pNewAnim->flags |= ASSOC_HAS_TRANSLATION;
+ 	pNewAnim->flags &= ~ASSOC_RUNNING;
+@@ -342,6 +348,8 @@ CCutsceneMgr::CreateCutsceneObject(int modelId)
+ void
+ CCutsceneMgr::DeleteCutsceneData(void)
+ {
++	ms_cutsceneLoadStatus = 0;
++	ms_cutsceneProcessing = false;
+ 	if (!ms_loaded) return;
+ 
+ 	ms_cutsceneProcessing = false;
 diff --git a/src/control/CarAI.cpp b/src/control/CarAI.cpp
 index cf4e258..a5c344b 100644
 --- a/src/control/CarAI.cpp
@@ -79,6 +182,57 @@ index dcd037b..67ae7d1 100644
  				result = true;
  				CWorld::Remove(m_pObject);
  				delete m_pObject;
+diff --git a/src/control/Script.cpp b/src/control/Script.cpp
+index 5ae0813..b42d901 100644
+--- a/src/control/Script.cpp
++++ b/src/control/Script.cpp
+@@ -1,6 +1,7 @@
+ #include "common.h"
+ #include "QuestUpstate.h"
+ #include "VrScriptingRuntime.h"
++#include "WorldSession.h"
+ 
+ #include "Script.h"
+ #include "ScriptCommands.h"
+@@ -778,6 +779,10 @@ int8 CRunningScript::ProcessOneCommand()
+ 		const int8 cleoResult = VrScripting::HandleCleoOpcode(this, command);
+ 		if (cleoResult >= 0)
+ 			return cleoResult;
++	} else {
++		const int8 coopResult = WorldSession::HandleStoryCoopScriptOpcode(this, command);
++		if (coopResult >= 0)
++			return coopResult;
+ 	}
+ 	const int shopTransitionParams = QuestShopTransitionParameterCount(m_abScriptName, m_bMissionFlag, command);
+ 	if (shopTransitionParams >= 0) {
+@@ -1312,7 +1318,8 @@ int8 CRunningScript::ProcessCommands0To99(int32 command)
+ 			if (CTheScripts::bMissionPassedForAutosave) {
+ 				CTheScripts::bMissionPassedForAutosave = false;
+ 				if (!m_bDeatharrestExecuted) {
+-					AutoSaveGame();
++					if (!WorldSession::OnStoryCoopMissionPassedAutosave())
++						AutoSaveGame();
+ 				}
+ 			}
+ 		}
+diff --git a/src/control/Script5.cpp b/src/control/Script5.cpp
+index a41e82f..91f3c20 100644
+--- a/src/control/Script5.cpp
++++ b/src/control/Script5.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "Script.h"
+ #include "ScriptCommands.h"
+@@ -2252,6 +2253,7 @@ void CTheScripts::HighlightImportantArea(uint32 id, float x1, float y1, float x2
+ 	center.y = (infY + supY) / 2;
+ 	center.z = (z <= MAP_Z_LOW_LIMIT) ? CWorld::FindGroundZForCoord(center.x, center.y) : z;
+ 	CShadows::RenderIndicatorShadow(id, 2, gpGoalTex, &center, supX - center.x, 0.0f, 0.0f, center.y - supY, 0);
++	WorldSession::NotifyImportantAreaHighlighted(infX, infY, supX, supY, center.z);
+ }
+ 
+ void CTheScripts::HighlightImportantAngledArea(uint32 id, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, float z)
 diff --git a/src/core/Wanted.cpp b/src/core/Wanted.cpp
 index 20f807a..d1d593a 100644
 --- a/src/core/Wanted.cpp
@@ -161,7 +315,32 @@ index 44ebc7c..1d0518e 100644
  	m_entryInfoList.Flush();
  }
  
-@@ -288,7 +289,8 @@ CPhysical::GetBoundRect(void)
+@@ -218,14 +219,20 @@ CPhysical::RemoveAndAdd(void)
+ 	CRect bounds = GetBoundRect();
+ 	xstart = CWorld::GetSectorIndexX(bounds.left);
+ 	xend   = CWorld::GetSectorIndexX(bounds.right);
+ 	xmid   = CWorld::GetSectorIndexX((bounds.left + bounds.right)/2.0f);
+ 	ystart = CWorld::GetSectorIndexY(bounds.top);
+ 	yend   = CWorld::GetSectorIndexY(bounds.bottom);
+ 	ymid   = CWorld::GetSectorIndexY((bounds.top + bounds.bottom)/2.0f);
+-	assert(xstart >= 0);
+-	assert(xend < NUMSECTORS_X);
+-	assert(ystart >= 0);
+-	assert(yend < NUMSECTORS_Y);
++	if (xstart < 0 || xend >= NUMSECTORS_X || ystart < 0 || yend >= NUMSECTORS_Y) {
++		xstart = Clamp(xstart, 0, NUMSECTORS_X - 1);
++		xend   = Clamp(xend,   0, NUMSECTORS_X - 1);
++		xmid   = Clamp(xmid,   0, NUMSECTORS_X - 1);
++		ystart = Clamp(ystart, 0, NUMSECTORS_Y - 1);
++		yend   = Clamp(yend,   0, NUMSECTORS_Y - 1);
++		ymid   = Clamp(ymid,   0, NUMSECTORS_Y - 1);
++		if (xstart > xend) xstart = xend = xmid;
++		if (ystart > yend) ystart = yend = ymid;
++	}
+ 
+ 	// we'll try to recycle nodes from here
+ 	CEntryInfoNode *next = m_entryInfoList.first;
+@@ -288,7 +295,8 @@ CPhysical::GetBoundRect(void)
  void
  CPhysical::AddToMovingList(void)
  {
@@ -171,6 +350,28 @@ index 44ebc7c..1d0518e 100644
  }
  
  void
+diff --git a/src/modelinfo/PedModelInfo.cpp b/src/modelinfo/PedModelInfo.cpp
+index b7d1be1..9c3f1a2 100644
+--- a/src/modelinfo/PedModelInfo.cpp
++++ b/src/modelinfo/PedModelInfo.cpp
+@@ -270,6 +270,8 @@ CPedModelInfo::CreateHitColModel(void)
+ CColModel*
+ CPedModelInfo::AnimatePedColModel(CColModel* colmodel, RwFrame* frame)
+ {
++	if (colmodel == nil || colmodel->spheres == nil || frame == nil)
++		return nil;
+ 	RwObjectNameAssociation nameAssoc;
+ 	RwObjectIdAssociation idAssoc;
+ 	RwMatrix* mat = RwMatrixCreate();
+@@ -350,6 +352,8 @@ CPedModelInfo::CreateHitColModelSkinned(RpClump *clump)
+ CColModel*
+ CPedModelInfo::AnimatePedColModelSkinned(RpClump *clump)
+ {
++	if (clump == nil)
++		return nil;
+ 	if(m_hitColModel == nil){
+ 		CreateHitColModelSkinned(clump);
+ 		return m_hitColModel;
 diff --git a/src/peds/CopPed.cpp b/src/peds/CopPed.cpp
 index add7280..80c8f9f 100644
 --- a/src/peds/CopPed.cpp
@@ -309,3 +510,32 @@ index c763b22..917f5e9 100644
  	if (!bCanBeDamaged)
  		return;
  	if (bOnlyDamagedByPlayer && (damagedBy != FindPlayerPed() && damagedBy != FindPlayerVehicle()))
+@@ -1139,6 +1142,15 @@ CVehicle::AddPassenger(CPed *passenger)
+ 		passenger->GetPosition().y - GetPosition().y,
+ 		0.0f);
+ 
++	int32 resolvedSeat = WorldSession::ResolveNpcPassengerSeat(this, passenger, -1);
++	if(resolvedSeat == -2)
++		return false;
++	if(resolvedSeat >= 0 && resolvedSeat < m_nNumMaxPassengers && pPassengers[resolvedSeat] == nil){
++		pPassengers[resolvedSeat] = passenger;
++		m_nNumPassengers++;
++		return true;
++	}
++
+ 	for(i = 0; i < m_nNumMaxPassengers; i++)
+ 		if(pPassengers[i] == nil){
+ 			pPassengers[i] = passenger;
+@@ -1158,6 +1170,12 @@ CVehicle::AddPassenger(CPed *passenger, uint8 n)
+ 		passenger->GetPosition().y - GetPosition().y,
+ 		0.0f);
+ 
++	int32 resolvedSeat = WorldSession::ResolveNpcPassengerSeat(this, passenger, (int32)n);
++	if(resolvedSeat == -2)
++		return false;
++	if(resolvedSeat >= 0 && resolvedSeat < m_nNumMaxPassengers)
++		n = (uint8)resolvedSeat;
++
+ 	if(n < m_nNumMaxPassengers && pPassengers[n] == nil){
+ 		pPassengers[n] = passenger;
+ 		m_nNumPassengers++;

@@ -2986,9 +2986,22 @@ Step(void)
 	// Keep LAN discovery & listen-host responder alive every frame even in frontend/pause/LovePad.
 	NetGameSession::PollBackgroundNetwork();
 
-	// Hard SP <-> MP world-reload transition requested from LovePad (outside CGame::Process).
+	// Hard SP <-> MP / Main Menu world-reload transition requested from Main Menu, Pause Menu, or LovePad.
 	if(NetGameSession::HasPendingWorldTransition()){
 		gVehicleSeatRecenter.Reset();
+		if(NetGameSession::IsPendingTransitionReturnToMainMenu()){
+			NetGameSession::ExecutePendingWorldTransition();
+			if(gGameState == GS_PLAYING_GAME)
+				CGame::ShutDown();
+			CTimer::Stop();
+			FrontEndMenuManager.m_bGameNotLoaded = true;
+			FrontEndMenuManager.m_bMenuActive = true;
+			FrontEndMenuManager.m_bMultiplayerMenuActive = false;
+			FrontEndMenuManager.m_nCurrScreen = MENUPAGE_START_MENU;
+			FrontEndMenuManager.m_nCurrOption = 0;
+			gGameState = GS_FRONTEND;
+			return;
+		}
 		LoadingScreen("Switching World", nil, "loadsc0");
 		if(gGameState != GS_PLAYING_GAME){
 			ALOG("initialising baseline world before multiplayer transition (state=%u)", gGameState);

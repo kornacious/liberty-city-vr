@@ -423,6 +423,10 @@ struct State
 	GameplayActions onFootActions;
 	GameplayActions vehicleActions;
 	char activeInteractionProfilePath[256] = {};
+	char handProfilePath[2][256] = {};
+	bool handIsHandOrSimpleFallback[2] = { false, false };
+	bool sawFullControllerProfile = false;
+	bool handTrackingInputEnabled = false;
 	int detectedController = VrControllerProfiles::CONTROLLER_QUEST_TOUCH;
 	bool detectedControllerKnown = false;
 	ControllerInput input = {};

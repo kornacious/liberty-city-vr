@@ -43,8 +43,10 @@ void PrintHelp()
 		"  --max-players <1..32>          Max connected players (default: 16, max: 32)\n"
 		"  --engine <classic|upstate>     Required world engine variant (default: classic)\n"
 		"  --weapons <stock|tripack>      Required weapon table variant (default: stock)\n"
-		"  --mode <name>                  freeroam|coop|dm|stealth-dm|tdm|stealth-tdm|\n"
+		"  --mode <name>                  freeroam|coop|story-coop|dm|stealth-dm|tdm|stealth-tdm|\n"
 		"                                 stash-cash|ctf|rat-race|domination|survival|race|cnc\n"
+		"  --coop-difficulty <name>       classic|balanced|hard|nightmare (Story Co-op, default: balanced)\n"
+		"  --coop-lives <0..10>           Shared mission lives for Story Co-op (default: 3)\n"
 		"  --arena <name>                 liberty-city|portland|staunton|shoreside\n"
 		"  --traffic <off|low|normal>     Ambient pedestrian/traffic density (default: normal)\n"
 		"  --wanted <off|per-player|shared> Police wanted policy (default: per-player)\n"
@@ -82,6 +84,7 @@ bool ParseMode(const std::string &s, lcvr::net::GameModeId &out)
 	if(s == "survival")    { out = GameModeId::WaveSurvival; return true; }
 	if(s == "race")        { out = GameModeId::GtaRace; return true; }
 	if(s == "cnc")         { out = GameModeId::CopsAndCrooks; return true; }
+	if(s == "story-coop" || s == "story") { out = GameModeId::StoryCoop; return true; }
 	return false;
 }
 
@@ -277,6 +280,20 @@ int main(int argc, char **argv)
 				std::fprintf(stderr, "Unknown mode '%s'\n", v ? v : "");
 				return 2;
 			}
+		}else if(arg == "--coop-difficulty"){
+			const char *v = needValue("--coop-difficulty");
+			if(!v) return 2;
+			if(std::strcmp(v, "classic") == 0) cfg.manifest.coopDifficulty = CoopDifficultyPreset::Classic;
+			else if(std::strcmp(v, "balanced") == 0) cfg.manifest.coopDifficulty = CoopDifficultyPreset::CoopBalanced;
+			else if(std::strcmp(v, "hard") == 0) cfg.manifest.coopDifficulty = CoopDifficultyPreset::Hard;
+			else if(std::strcmp(v, "nightmare") == 0) cfg.manifest.coopDifficulty = CoopDifficultyPreset::LibertyNightmare;
+			else { std::fprintf(stderr, "Unknown coop-difficulty '%s'\n", v); return 2; }
+		}else if(arg == "--coop-lives"){
+			const char *v = needValue("--coop-lives");
+			if(!v) return 2;
+			const int lives = std::atoi(v);
+			if(lives < 0 || lives > 10){ std::fprintf(stderr, "Invalid --coop-lives '%s' (0..10)\n", v); return 2; }
+			cfg.manifest.coopSharedLives = static_cast<uint8_t>(lives);
 		}else if(arg == "--arena"){
 			const char *v = needValue("--arena");
 			if(!v || !ParseArena(v, cfg.manifest.arena)){

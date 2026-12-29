@@ -20,7 +20,8 @@ enum class SessionTransitionKind : uint8_t {
 	JoinDirect = 2,
 	JoinRoomCode = 3,
 	ReturnToSinglePlayer = 4,
-	RestoreQuickSnapshot = 5
+	RestoreQuickSnapshot = 5,
+	ReturnToMainMenu = 6
 };
 
 struct SessionTransitionRequest {
@@ -30,6 +31,10 @@ struct SessionTransitionRequest {
 	std::string hostIp = "127.0.0.1";
 	uint16_t port = kDefaultGamePort;
 	std::string roomCode;
+	// Story Co-op campaign start save path (empty = New Co-op Campaign)
+	std::string coopSavePath;
+	uint64_t coopCampaignId = 0;
+	bool fromMainMenu = false;
 
 	bool Pending() const { return kind != SessionTransitionKind::None; }
 	void Clear() { *this = SessionTransitionRequest{}; }

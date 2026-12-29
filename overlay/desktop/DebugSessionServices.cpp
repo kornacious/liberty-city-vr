@@ -20,6 +20,7 @@ void setVisibilityMaskEnabled(bool){}bool getVisibilityMaskEnabled(){return fals
 void setDepthLayerEnabled(bool){}bool getDepthLayerEnabled(){return false;}bool isDepthLayerSupported(){return false;}bool getCurrentDepthLayerTarget(VkImageView*,unsigned int*,unsigned int*,VkFormat*,VkImage*,bool*){return false;}void notifyDepthLayerRecorded(bool){}
 void setSpaceWarpEnabled(bool){}bool getSpaceWarpEnabled(){return false;}bool isSpaceWarpSupported(){return false;}bool getCurrentSpaceWarpTargets(VkImageView*,VkImageView*,unsigned int*,unsigned int*,VkFormat*){return false;}void notifySpaceWarpRecorded(bool,bool,const float[3],const float[4]){}
 void setInputContext(int){}int getInputContext(){return INPUT_CONTEXT_ON_FOOT;}
+void setHandTrackingInputEnabled(bool){}bool getHandTrackingInputEnabled(){return false;}
 bool shouldRender(){return true;}bool hasTrackedGameplayHeadPose(){return false;}void renderFrame(){}
 bool getContext(GraphicsContext *out){if(!out)return false;*out=RenderDebug::sessionGraphics;return out->device!=VK_NULL_HANDLE;}
 bool writeQuestProfile(const char*){return false;}

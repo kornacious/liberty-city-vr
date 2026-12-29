@@ -11,6 +11,11 @@
 
 namespace lcvr::net::anim_sync {
 
+inline RpClump *SafeGetPedClump(CPed *ped)
+{
+	return (ped != nil && ped->m_rwObject != nil) ? ped->GetClump() : nil;
+}
+
 inline AssocGroupId ClampSafeAnimGroup(int32 rawGroup)
 {
 	if(rawGroup < 0 || rawGroup > static_cast<int32>(kMaxSafeAnimGroup))
@@ -71,7 +76,7 @@ inline void CaptureLivePedAnimStack(CPed *ped, NetAmbientPedSnapshot &outSnap)
 		return;
 	outSnap.animGroup = static_cast<uint8_t>(ClampSafeAnimGroup(static_cast<int32>(ped->m_animGroup)));
 
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetPedClump(ped);
 	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
 		return;
 	CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump);
@@ -134,7 +139,7 @@ inline void CapturePrimaryPlayerBodyAnim(CPed *ped, NetPedAnimLayer &outLayer)
 	outLayer = {};
 	if(ped == nil)
 		return;
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetPedClump(ped);
 	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
 		return;
 	CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump);
@@ -262,7 +267,7 @@ inline bool ApplyReplicatedPedAnimStack(CPed *ped,
 {
 	if(ped == nil || snap.animLayerCount == 0)
 		return false;
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetPedClump(ped);
 	if(clump == nil)
 		return false;
 	CVisibilityPlugins::SetClumpAlpha(clump, 255);
@@ -366,7 +371,7 @@ inline bool ApplyReplicatedPlayerBodyAnim(CPed *ped,
 {
 	if(ped == nil || !layer.Valid())
 		return false;
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetPedClump(ped);
 	if(clump == nil)
 		return false;
 	CVisibilityPlugins::SetClumpAlpha(clump, 255);
@@ -413,7 +418,7 @@ inline void CaptureLocomotionLegs(CPed *ped,
 	outPhase = 0u;
 	if(ped == nil)
 		return;
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetPedClump(ped);
 	if(clump == nil || !RpAnimBlendClumpIsInitialized(clump))
 		return;
 	CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump);
@@ -477,7 +482,7 @@ inline bool ApplyLocomotionLegs(CPed *ped,
 	if(sum == 0u)
 		return false;
 
-	RpClump *clump = ped->GetClump();
+	RpClump *clump = SafeGetPedClump(ped);
 	if(clump == nil)
 		return false;
 	CVisibilityPlugins::SetClumpAlpha(clump, 255);
