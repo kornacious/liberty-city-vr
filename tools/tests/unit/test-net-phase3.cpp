@@ -1150,6 +1150,153 @@ void TestTier5SecurityTofuPinningAndAntiCheat()
 	std::printf("  [PASS] Tier 5 TOFU server key pinning & anti-cheat validation\n");
 }
 
+void TestPostTier5WanBrowserAndPostMatchVoting()
+{
+	// 1. Opt-in Public WAN Server Browser (private/invite-only rooms stay hidden)
+	{
+		NetRoomBroker broker;
+		assert(broker.Start(0));
+		const uint16_t bPort = broker.BoundPort();
+
+		NetRoomBrokerClient hostPub, hostPriv, browserCli;
+		assert(hostPub.Start(0));
+		assert(hostPriv.Start(0));
+		assert(browserCli.Start(0));
+
+		LanDiscoveryBeacon pubB{};
+		pubB.roomCode = "LC-PUB7";
+		pubB.gamePort = 23314;
+		pubB.hostTier = HostTier::DedicatedServer;
+		pubB.engine = EngineVariant::Classic;
+		pubB.weapons = WeaponTableVariant::StockGta3;
+		pubB.mode = GameModeId::FenTy2_TeamDeathmatch;
+		pubB.arena = ArenaMapId::Chinatown;
+		pubB.activePlayers = 5;
+		pubB.maxPlayers = 16;
+		pubB.serverName = "Public TDM";
+		std::array<uint8_t, 16> tok1{}; tok1.fill(0x11u);
+		assert(hostPub.SendRegister("127.0.0.1", bPort, pubB, tok1, /*publicListed=*/true, /*hasPassword=*/false));
+
+		LanDiscoveryBeacon privB = pubB;
+		privB.roomCode = "LC-PRV9";
+		privB.serverName = "Invite Only Crew";
+		std::array<uint8_t, 16> tok2{}; tok2.fill(0x22u);
+		assert(hostPriv.SendRegister("127.0.0.1", bPort, privB, tok2, /*publicListed=*/false, /*hasPassword=*/true));
+
+		for(int i = 0; i < 10; ++i){
+			broker.Poll(100u + static_cast<uint32_t>(i * 10));
+			hostPub.Poll(100u);
+			hostPriv.Poll(100u);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		assert(hostPub.LastRegisterAccepted() && hostPriv.LastRegisterAccepted());
+
+		assert(browserCli.SendPublicRoomListRequest("127.0.0.1", bPort));
+		for(int i = 0; i < 15 && !browserCli.HasPublicRoomList(); ++i){
+			broker.Poll(300u + static_cast<uint32_t>(i * 10));
+			browserCli.Poll(300u);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		assert(browserCli.HasPublicRoomList());
+		assert(browserCli.PublicRooms().size() == 1u);
+		const auto &listed = browserCli.PublicRooms()[0];
+		assert(listed.roomCode == "LC-PUB7");
+		assert(listed.serverName == "Public TDM");
+		assert(listed.activePlayers == 5u && listed.maxPlayers == 16u);
+		assert(listed.mode == GameModeId::FenTy2_TeamDeathmatch && listed.arena == ArenaMapId::Chinatown);
+		assert(!listed.hasPassword);
+
+		browserCli.Stop();
+		hostPub.Stop();
+		hostPriv.Stop();
+		broker.Stop();
+	}
+
+	// 2. Post-Match Map / Mode Voting & Automatic Rotation on Rematch
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>();
+		CoordinatorConfig cfg{};
+		cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+		cfg.manifest.arena = ArenaMapId::Portland;
+		cfg.manifest.minPlayersToStart = 1;
+		cfg.manifest.matchKillLimit = 5;
+		cfg.matchKillLimit = 5;
+		cfg.port = 24722;
+		cfg.deterministicCryptoSeed = 0x6011u;
+
+		NetCoordinator srv(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(srv.Start());
+		NetClientSession c0(cfg.manifest, "VoterA", std::make_unique<LoopbackSimTransport>(hub), 0x6022u);
+		NetClientSession c1(cfg.manifest, "VoterB", std::make_unique<LoopbackSimTransport>(hub), 0x6033u);
+		assert(c0.Connect("127.0.0.1", srv.BoundPort()));
+		assert(c1.Connect("127.0.0.1", srv.BoundPort()));
+		uint32_t t = 0;
+		auto pump = [&](int n) {
+			for(int i = 0; i < n; ++i){ t += 33; srv.Step(t); c0.Step(t); c1.Step(t); }
+		};
+		pump(20);
+		// Let 7 s spawn shield expire
+		for(int s = 0; s < 9; ++s){ t += 1000u; pump(2); }
+
+		// Position both players and score 5 quick headshot kills to trigger PostMatch
+		NetVrRigSnapshot r0{}, r1{};
+		r0.rootPos = { 1000.0f, -690.0f, 15.0f }; r0.postureFlags = VR_POSTURE_ALIVE;
+		r1.rootPos = { 1006.0f, -690.0f, 15.0f }; r1.postureFlags = VR_POSTURE_ALIVE;
+		for(int k = 0; k < 5; ++k){
+			c1.SendPlayerHealthSync(100u, 0u, true, false);
+			for(int f = 0; f < 4; ++f){
+				c0.SendVrRigSnapshot(r0);
+				c1.SendVrRigSnapshot(r1);
+				pump(2);
+			}
+			// Wait past 7 s respawn shield for subsequent kills
+			if(k > 0){
+				for(int s = 0; s < 8; ++s){ t += 1000u; pump(2); }
+				c0.SendVrRigSnapshot(r0);
+				c1.SendVrRigSnapshot(r1);
+				pump(2);
+			}
+			DamageClaim hs{};
+			hs.targetPlayerId = c1.LocalPlayerId();
+			hs.clientShotServerTimeMs = t;
+			hs.rayOrigin = { 1000.0f, -690.0f, r1.WorldHeadCenter().z };
+			hs.rayDir = { 1.0f, 0.0f, 0.0f };
+			hs.maxRangeMeters = 30.0f;
+			hs.weaponType = 2u;
+			hs.baseDamage = 100u;
+			assert(c0.SendDamageClaim(hs));
+			pump(5);
+			// Mark c1 alive again for next kill
+			if(k < 4){
+				c1.SendPlayerHealthSync(0u, 0u, false, false);
+				pump(2);
+				c1.SendPlayerHealthSync(100u, 0u, true, false);
+				pump(2);
+			}
+		}
+		assert(srv.CurrentMatchState().phase == MatchPhase::PostMatch);
+		assert(c0.CurrentMapVoteState().active && c0.CurrentMapVoteState().optionCount == 3u);
+
+		const MapVoteCandidate chosen = c0.CurrentMapVoteState().options[1];
+		assert(c0.SendMapVote(1u));
+		assert(c1.SendMapVote(1u));
+		pump(6);
+		assert(c0.CurrentMapVoteState().options[1].votes == 2u);
+		assert(c0.CurrentMapVoteState().winningIndex == 1u);
+
+		// Advance past 8 s PostMatch podium -> server rotates mode & arena to option 1!
+		for(int s = 0; s < 10; ++s){ t += 1000u; pump(2); }
+		assert(srv.Manifest().mode == chosen.mode);
+		assert(srv.Manifest().arena == chosen.arena);
+		assert(c0.MapVoteRotationSeq() >= 1u);
+		assert(c0.ServerManifest().mode == chosen.mode && c0.ServerManifest().arena == chosen.arena);
+		assert(c1.ServerManifest().mode == chosen.mode && c1.ServerManifest().arena == chosen.arena);
+		srv.Stop();
+	}
+
+	std::printf("  [PASS] Post-Tier 5 opt-in public WAN server browser & post-match map/mode voting\n");
+}
+
 } // namespace
 
 int main()
@@ -1163,6 +1310,7 @@ int main()
 	TestTier3SingleSocketWanPunchObjectivesAndSecurity();
 	TestTier4HybridRelayVoiceDspAndModePolish();
 	TestTier5SecurityTofuPinningAndAntiCheat();
+	TestPostTier5WanBrowserAndPostMatchVoting();
 	std::printf("All Phase 3 multiplayer tests PASSED.\n");
 	return 0;
 }

@@ -9,6 +9,7 @@
 #include "NetManifest.h"
 #include "NetMatchRules.h"
 #include "NetProtocol.h"
+#include "NetRoomBroker.h"
 #include "NetServerFavorites.h"
 #include "NetSoloArcade.h"
 #include "NetVoiceChat.h"
@@ -101,6 +102,8 @@ enum class MpMenuRowAction : uint8_t {
 	SaveFavorite,
 	JoinRoomCode,
 	JoinLanServer,
+	RefreshWanDirectory,
+	JoinPublicWanServer,
 	JoinFavorite,
 	DeleteFavorite,
 	EditPlayerName,
@@ -116,11 +119,13 @@ enum class MpMenuRowAction : uint8_t {
 	HostAutoBalance,
 	HostKickPeer,
 	HostBanPeer,
+	CastMapVote,
 	CycleVoice,
 	CycleVoiceInputMode,
 	CycleMasterVoiceVolume,
 	CyclePeerVoiceVolume,
 	CycleNameplates,
+	CycleMpHudStrip,
 	CycleAvatarModel,
 	// Offline Singleplayer Solo Arcade (LovePad only)
 	SoloStopArcade,
@@ -237,6 +242,7 @@ struct MpMenuSnapshotInput {
 	bool localMicTransmitting = false;
 	bool localMicCaptureReady = false;
 	bool showPlayerNameplates = true;
+	bool showMpHudStrip = true;
 	uint8_t localPlayerId = kInvalidPlayerId;
 	uint8_t scriptLeadPlayerId = kInvalidPlayerId;
 	uint8_t activePlayers = 0;
@@ -252,6 +258,8 @@ struct MpMenuSnapshotInput {
 	std::string coopMissionSummary;
 	WaveState waveState{};
 	MatchLifecycleState matchState{};
+	MapVoteState mapVoteState{};
+	uint8_t localVotedMapOption = 0xFFu;
 	CoopActivityState coopActivityState{};
 	// Story Co-op Save Selection
 	std::string selectedCoopSaveLabel = "NEW CO-OP CAMPAIGN";
@@ -261,6 +269,7 @@ struct MpMenuSnapshotInput {
 	size_t availableSpImportCount = 0;
 	// Network listings & roster
 	std::vector<DiscoveredLanServer> lanServers;
+	std::vector<PublicRoomListing> publicWanServers;
 	std::vector<SavedFavoriteServer> favoriteServers;
 	std::vector<MpMenuRosterEntry> roster;
 	// Offline Solo Arcade fields (LovePad)
@@ -325,6 +334,7 @@ inline bool IsMpRowStepperAction(MpMenuRowAction action)
 	case MpMenuRowAction::CycleMasterVoiceVolume:
 	case MpMenuRowAction::CyclePeerVoiceVolume:
 	case MpMenuRowAction::CycleNameplates:
+	case MpMenuRowAction::CycleMpHudStrip:
 	case MpMenuRowAction::CycleAvatarModel:
 	case MpMenuRowAction::SoloCycleWaveArena:
 	case MpMenuRowAction::SoloCycleRaceArena:
@@ -541,6 +551,35 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		        MpMenuRowAction::JoinRoomCode);
 		pushRow("SAVE TO FAVORITES", "SAVE IP", editableOffline, MpMenuRowAction::SaveFavorite);
 
+		if(!s.brokerIp.empty()){
+			pushHeader("PUBLIC WAN SERVER BROWSER");
+			pushRow("REFRESH WAN DIRECTORY", s.brokerIp, true, MpMenuRowAction::RefreshWanDirectory);
+			if(s.publicWanServers.empty()){
+				pushRow("NO PUBLIC WAN SERVERS", "PRESS REFRESH", false);
+			}else{
+				for(int wi = 0; wi < static_cast<int>(s.publicWanServers.size()); ++wi){
+					const auto &ws = s.publicWanServers[wi];
+					const bool compat = (ws.engine == s.localEngineVariant && ws.weapons == s.localWeaponVariant);
+					char tag[64]{};
+					if(!compat){
+						std::snprintf(tag, sizeof(tag), "%s",
+							ws.engine != s.localEngineVariant
+								? (ws.engine == EngineVariant::Upstate ? "[UPSTATE]" : "[CLASSIC]")
+								: "[WEAPONS DIFF]");
+					}else{
+						std::snprintf(tag, sizeof(tag), "%s%s %u/%u",
+							ws.hasPassword ? "[PW] " : "",
+							ws.roomCode.c_str(),
+							static_cast<unsigned>(ws.activePlayers),
+							static_cast<unsigned>(ws.maxPlayers));
+					}
+					const std::string title = std::string("[WAN] ") +
+						(ws.serverName.empty() ? ws.roomCode : ws.serverName);
+					pushRow(title, tag, editableOffline && compat, MpMenuRowAction::JoinPublicWanServer, wi);
+				}
+			}
+		}
+
 		if(!s.favoriteServers.empty()){
 			pushHeader("SAVED FAVORITES");
 			for(int fi = 0; fi < static_cast<int>(s.favoriteServers.size()); ++fi){
@@ -654,6 +693,23 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		pushRow("LOBBY PASSWORD", s.lobbyPassword.empty() ? "NONE" : s.lobbyPassword,
 		        editableOffline || liveHostEditable, MpMenuRowAction::CycleLobbyPassword);
 	}else if(tab == MpHubTab::Crew){
+		if(s.connected && s.mapVoteState.active && s.mapVoteState.optionCount > 0u){
+			pushHeader("VOTE NEXT MAP / MODE");
+			for(uint8_t vi = 0; vi < s.mapVoteState.optionCount && vi < MapVoteState::kMaxOptions; ++vi){
+				const auto &opt = s.mapVoteState.options[vi];
+				const bool picked = (s.localVotedMapOption == vi);
+				char vLabel[72]{};
+				std::snprintf(vLabel, sizeof(vLabel), "%s[%u] %s",
+					picked ? "* " : "",
+					static_cast<unsigned>(vi + 1u),
+					GameModeDisplayName(opt.mode));
+				char vVal[56]{};
+				std::snprintf(vVal, sizeof(vVal), "%s (%u)",
+					ArenaDisplayName(opt.arena),
+					static_cast<unsigned>(opt.votes));
+				pushRow(vLabel, vVal, true, MpMenuRowAction::CastMapVote, static_cast<int>(vi));
+			}
+		}
 		pushHeader("SESSION ACTIONS");
 		if(s.connected){
 			if(isStory && s.isScriptLead){
@@ -760,6 +816,7 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		pushRow("PLAYER NAME (A:TYPE)", s.playerName.empty() ? "DEFAULT VR" : s.playerName,
 		        editableOffline, MpMenuRowAction::EditPlayerName);
 		pushRow("PLAYER NAMEPLATES", s.showPlayerNameplates ? "ON" : "OFF", true, MpMenuRowAction::CycleNameplates);
+		pushRow("VR MATCH HUD STRIP", s.showMpHudStrip ? "ON" : "OFF", true, MpMenuRowAction::CycleMpHudStrip);
 		pushRow("PLAYER AVATAR",
 		        s.avatarLockedByMode ? (s.localAvatarName + " (ROLE)") : s.localAvatarName,
 		        !s.avatarLockedByMode, MpMenuRowAction::CycleAvatarModel);

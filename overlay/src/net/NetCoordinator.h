@@ -266,6 +266,7 @@ public:
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveController_.State(); }
 	const CoopActivityState &CurrentCoopActivityState() const { return coopActivity_.State(); }
 	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
+	const MapVoteState &CurrentMapVoteState() const { return mapVoteState_; }
 	// Phase V3-11: Story Co-op data-free coordinator state & Lead control:
 	uint8_t ScriptLeadPlayerId() const { return storyCoop_.ScriptLeadPlayerId(); }
 	const CoopMissionStateSnapshot &CurrentStoryCoopMissionState() const { return storyCoop_.MissionState(); }
@@ -410,6 +411,7 @@ private:
 		uint32_t lastPickupHealUntilMs = 0;
 		uint32_t lastGarageSyncMs = 0;
 		bool hasReceivedInitialHealthSync = false;
+		uint8_t votedMapOption = 0xFFu;
 		// Phase V3-9: Server Ops hardening (IP tracking, idle timeout, rate/malformed flood protection).
 		std::string remoteIp;
 		uint32_t lastActivityMs = 0;
@@ -455,6 +457,9 @@ private:
 	void BroadcastCoopMissionState();
 	void BroadcastCoopDownedStates();
 	void BroadcastMatchLifecycle();
+	void BeginPostMatchVote(uint32_t nowMs);
+	bool ApplyPostMatchVoteWinner();
+	void BroadcastMapVoteState();
 	void BroadcastTeamAssignment(uint8_t playerId, uint8_t teamId);
 	void EvaluateStartReadiness(MatchWaitReason &outReason, uint8_t &outT0, uint8_t &outT1) const;
 	void StepMatchLifecycle(uint32_t nowMs);
@@ -498,6 +503,7 @@ private:
 	std::unordered_map<uint8_t, ActiveReviveHold> activeReviveInputs_;
 	uint32_t lastStoryCoopStepMs_ = 0;
 	MatchLifecycleState matchState_{};
+	MapVoteState mapVoteState_{};
 	uint32_t matchPhaseStartedMs_ = 0;
 	uint32_t matchLastBroadcastSec_ = 0xFFFFFFFFu;
 	uint32_t matchEffectiveTimeLimitSec_ = 0;
@@ -614,6 +620,7 @@ public:
 	uint16_t GetPlayerAvatarId(uint8_t playerId) const;
 	bool SendPoliceHeliUpdate(const NetPoliceHeliState &state, bool reliable = false);
 	bool RequestTeamSelect(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto-Balance
+	bool SendMapVote(uint8_t optionIndex); // 0..2 during PostMatch
 	// Phase V3-11: Story / Mission Co-op client commands & state:
 	bool SendCoopLeadTransferRequest(uint8_t newLeadPlayerId);
 	bool SendCoopMissionState(const CoopMissionStateSnapshot &snap);
@@ -667,6 +674,8 @@ public:
 	const ObjectiveStateSnapshot &CurrentObjectiveState() const { return objectiveState_; }
 	const CoopActivityState &CurrentCoopActivityState() const { return coopActivityState_; }
 	const MatchLifecycleState &CurrentMatchState() const { return matchState_; }
+	const MapVoteState &CurrentMapVoteState() const { return mapVoteState_; }
+	uint32_t MapVoteRotationSeq() const { return mapVoteRotationSeq_; }
 	const std::string &ServerRoomCode() const { return serverRoomCode_; }
 	const SessionManifest &ServerManifest() const { return serverManifest_; }
 	TransportStats GetTransportStats() const;
@@ -758,6 +767,8 @@ private:
 	bool hasObjectiveState_ = false;
 	bool localTeamChanged_ = false;
 	MatchLifecycleState matchState_{};
+	MapVoteState mapVoteState_{};
+	uint32_t mapVoteRotationSeq_ = 0u;
 	std::vector<SeatTransitionEvent> seatEvents_;
 	std::vector<SeatTransitionEvent> pendingEjects_;
 	std::deque<WorldEntityDamageEvent> pendingEntityDamages_;

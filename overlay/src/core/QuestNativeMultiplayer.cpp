@@ -347,6 +347,7 @@ static bool ActionNeedsWorldReloadConfirm(MpMenuRowAction action)
 	       action == MpMenuRowAction::DirectConnect ||
 	       action == MpMenuRowAction::JoinRoomCode ||
 	       action == MpMenuRowAction::JoinLanServer ||
+	       action == MpMenuRowAction::JoinPublicWanServer ||
 	       action == MpMenuRowAction::JoinFavorite;
 }
 

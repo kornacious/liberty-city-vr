@@ -515,7 +515,10 @@ int main(int argc, char **argv)
 			}
 			if(!brokerIp.empty() && (lastBrokerRegMs == 0u || nowMs - lastBrokerRegMs >= 5000u)){
 				lastBrokerRegMs = nowMs;
-				brokerClient.SendRegister(brokerIp, brokerPort, server.BuildDiscoveryBeacon(), brokerToken);
+				brokerClient.SendRegister(
+					brokerIp, brokerPort, server.BuildDiscoveryBeacon(), brokerToken,
+					/*publicListed=*/!server.IsInviteOnly(),
+					/*hasPassword=*/server.HasLobbyPassword());
 			}
 		}
 		if(statusIntervalSec > 0u && (lastStatusMs == 0u || nowMs - lastStatusMs >= statusIntervalSec * 1000u)){

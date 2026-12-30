@@ -241,6 +241,21 @@ void NetRoomBroker::HandlePacket(const uint8_t *buf, size_t len, uint32_t fromIp
 		   !r.ReadU8(arenaRaw) || !r.ReadU8(activePlayers) || !r.ReadU8(maxPlayers) ||
 		   !r.ReadString(serverName, 40))
 			return;
+		bool publicListed = false;
+		bool hasPassword = false;
+		EngineVariant engineVar = EngineVariant::Classic;
+		WeaponTableVariant wepVar = WeaponTableVariant::StockGta3;
+		if(r.Remaining() >= 3u){
+			uint8_t regFlags = 0, engRaw = 0, wepRaw = 0;
+			if(r.ReadU8(regFlags) && r.ReadU8(engRaw) && r.ReadU8(wepRaw)){
+				publicListed = (regFlags & 1u) != 0u;
+				hasPassword = (regFlags & 2u) != 0u;
+				engineVar = (engRaw <= static_cast<uint8_t>(EngineVariant::Upstate))
+					? static_cast<EngineVariant>(engRaw) : EngineVariant::Classic;
+				wepVar = (wepRaw <= static_cast<uint8_t>(WeaponTableVariant::TriPack3))
+					? static_cast<WeaponTableVariant>(wepRaw) : WeaponTableVariant::StockGta3;
+			}
+		}
 
 		const std::string code = NormalizeRoomCode(rawCode);
 		bool accepted = false;
@@ -256,10 +271,14 @@ void NetRoomBroker::HandlePacket(const uint8_t *buf, size_t len, uint32_t fromIp
 					e.hostPublicPort = fromPortHost;
 					e.hostLocalGamePort = localGamePort;
 					e.hostTier = static_cast<HostTier>(tierRaw);
+					e.engine = engineVar;
+					e.weapons = wepVar;
 					e.mode = static_cast<GameModeId>(modeRaw);
 					e.arena = static_cast<ArenaMapId>(arenaRaw);
 					e.activePlayers = activePlayers;
 					e.maxPlayers = maxPlayers;
+					e.publicListed = publicListed;
+					e.hasPassword = hasPassword;
 					e.serverName = serverName;
 					e.lastRefreshMs = nowMs;
 					e.relayWindowStartMs = nowMs;
@@ -273,10 +292,14 @@ void NetRoomBroker::HandlePacket(const uint8_t *buf, size_t len, uint32_t fromIp
 				e.hostPublicPort = fromPortHost;
 				e.hostLocalGamePort = localGamePort;
 				e.hostTier = static_cast<HostTier>(tierRaw);
+				e.engine = engineVar;
+				e.weapons = wepVar;
 				e.mode = static_cast<GameModeId>(modeRaw);
 				e.arena = static_cast<ArenaMapId>(arenaRaw);
 				e.activePlayers = activePlayers;
 				e.maxPlayers = maxPlayers;
+				e.publicListed = publicListed;
+				e.hasPassword = hasPassword;
 				e.serverName = serverName;
 				e.lastRefreshMs = nowMs;
 				accepted = true;
@@ -396,6 +419,42 @@ void NetRoomBroker::HandlePacket(const uint8_t *buf, size_t len, uint32_t fromIp
 			SendTo(cit->second.endpoint.ipv4NetOrder, cit->second.endpoint.portNetOrder,
 			       fwd.Buffer().data(), fwd.Size());
 		}
+		break;
+	}
+	case PacketType::RoomListRequest: {
+		std::vector<const RoomEntry *> pub;
+		pub.reserve(rooms_.size());
+		for(const auto &kv : rooms_){
+			if(kv.second.publicListed)
+				pub.push_back(&kv.second);
+		}
+		std::sort(pub.begin(), pub.end(), [](const RoomEntry *a, const RoomEntry *b) {
+			if(a->activePlayers != b->activePlayers)
+				return a->activePlayers > b->activePlayers;
+			return a->lastRefreshMs > b->lastRefreshMs;
+		});
+		const size_t maxSend = std::min<size_t>(pub.size(), 12u);
+		ByteWriter resp(64u + maxSend * 84u);
+		resp.WriteU32(kProtocolMagic);
+		resp.WriteU8(static_cast<uint8_t>(PacketType::RoomListResponse));
+		resp.WriteU8(static_cast<uint8_t>(maxSend));
+		for(size_t i = 0; i < maxSend; ++i){
+			const RoomEntry &e = *pub[i];
+			resp.WriteString(e.roomCode, 16);
+			resp.WriteString(e.hostPublicIp, 40);
+			resp.WriteU16(e.hostPublicPort);
+			resp.WriteU16(e.hostLocalGamePort);
+			resp.WriteU8(static_cast<uint8_t>(e.hostTier));
+			resp.WriteU8(static_cast<uint8_t>(e.engine));
+			resp.WriteU8(static_cast<uint8_t>(e.weapons));
+			resp.WriteU8(static_cast<uint8_t>(e.mode));
+			resp.WriteU8(static_cast<uint8_t>(e.arena));
+			resp.WriteU8(e.activePlayers);
+			resp.WriteU8(e.maxPlayers);
+			resp.WriteU8(e.hasPassword ? 1u : 0u);
+			resp.WriteString(e.serverName, 40);
+		}
+		SendTo(fromIpNet, fromPortNet, resp.Buffer().data(), resp.Size());
 		break;
 	}
 	default:
@@ -518,9 +577,11 @@ bool NetRoomBrokerClient::SendStunProbe(const std::string &brokerIp, uint16_t br
 
 bool NetRoomBrokerClient::SendRegister(const std::string &brokerIp, uint16_t brokerPort,
                                        const LanDiscoveryBeacon &beacon,
-                                       const std::array<uint8_t, 16> &hostToken)
+                                       const std::array<uint8_t, 16> &hostToken,
+                                       bool publicListed,
+                                       bool hasPassword)
 {
-	ByteWriter w(128);
+	ByteWriter w(144);
 	w.WriteU32(kProtocolMagic);
 	w.WriteU8(static_cast<uint8_t>(PacketType::RoomRegisterRequest));
 	w.WriteString(NormalizeRoomCode(beacon.roomCode), 16);
@@ -532,6 +593,10 @@ bool NetRoomBrokerClient::SendRegister(const std::string &brokerIp, uint16_t bro
 	w.WriteU8(beacon.activePlayers);
 	w.WriteU8(beacon.maxPlayers);
 	w.WriteString(beacon.serverName, 40);
+	const uint8_t regFlags = static_cast<uint8_t>((publicListed ? 1u : 0u) | (hasPassword ? 2u : 0u));
+	w.WriteU8(regFlags);
+	w.WriteU8(static_cast<uint8_t>(beacon.engine));
+	w.WriteU8(static_cast<uint8_t>(beacon.weapons));
 	return SendPacket(brokerIp, brokerPort, w.Buffer());
 }
 
@@ -543,6 +608,14 @@ bool NetRoomBrokerClient::SendLookup(const std::string &brokerIp, uint16_t broke
 	w.WriteU8(static_cast<uint8_t>(PacketType::RoomLookupRequest));
 	w.WriteString(NormalizeRoomCode(roomCode), 16);
 	w.WriteU16(clientLocalPort);
+	return SendPacket(brokerIp, brokerPort, w.Buffer());
+}
+
+bool NetRoomBrokerClient::SendPublicRoomListRequest(const std::string &brokerIp, uint16_t brokerPort)
+{
+	ByteWriter w(8);
+	w.WriteU32(kProtocolMagic);
+	w.WriteU8(static_cast<uint8_t>(PacketType::RoomListRequest));
 	return SendPacket(brokerIp, brokerPort, w.Buffer());
 }
 
@@ -657,6 +730,38 @@ bool NetRoomBrokerClient::ProcessIncomingDatagram(const uint8_t *buf, size_t len
 		d.payload.resize(payloadLen);
 		if(r.ReadBytes(d.payload.data(), payloadLen) && relayedFrames_.size() < 64u)
 			relayedFrames_.push_back(std::move(d));
+		return true;
+	}
+	case PacketType::RoomListResponse: {
+		uint8_t count = 0;
+		if(!r.ReadU8(count))
+			return false;
+		std::vector<PublicRoomListing> list;
+		list.reserve(std::min<uint8_t>(count, 16u));
+		for(uint8_t i = 0; i < count && i < 16u; ++i){
+			PublicRoomListing item{};
+			uint8_t tierRaw = 0, engRaw = 0, wepRaw = 0, modeRaw = 0, arenaRaw = 0, pwRaw = 0;
+			if(!r.ReadString(item.roomCode, 16) || !r.ReadString(item.hostPublicIp, 40) ||
+			   !r.ReadU16(item.hostPublicPort) || !r.ReadU16(item.hostLocalGamePort) ||
+			   !r.ReadU8(tierRaw) || !r.ReadU8(engRaw) || !r.ReadU8(wepRaw) ||
+			   !r.ReadU8(modeRaw) || !r.ReadU8(arenaRaw) ||
+			   !r.ReadU8(item.activePlayers) || !r.ReadU8(item.maxPlayers) ||
+			   !r.ReadU8(pwRaw) || !r.ReadString(item.serverName, 40))
+				break;
+			item.hostTier = static_cast<HostTier>(tierRaw);
+			item.engine = (engRaw <= static_cast<uint8_t>(EngineVariant::Upstate))
+				? static_cast<EngineVariant>(engRaw) : EngineVariant::Classic;
+			item.weapons = (wepRaw <= static_cast<uint8_t>(WeaponTableVariant::TriPack3))
+				? static_cast<WeaponTableVariant>(wepRaw) : WeaponTableVariant::StockGta3;
+			item.mode = (modeRaw <= static_cast<uint8_t>(GameModeId::StoryCoop))
+				? static_cast<GameModeId>(modeRaw) : GameModeId::FreeRoamCoop;
+			item.arena = (arenaRaw <= static_cast<uint8_t>(kMaxArenaMapId))
+				? static_cast<ArenaMapId>(arenaRaw) : ArenaMapId::LibertyCity;
+			item.hasPassword = (pwRaw != 0u);
+			list.push_back(std::move(item));
+		}
+		publicRooms_ = std::move(list);
+		hasPublicRoomList_ = true;
 		return true;
 	}
 	default:

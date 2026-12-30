@@ -944,7 +944,9 @@ struct ServerUiState {
 				lastBrokerRegMs = nowMs;
 				brokerClient.SendRegister(
 					brokerIpBuf, static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535)),
-					server->BuildDiscoveryBeacon(), brokerToken);
+					server->BuildDiscoveryBeacon(), brokerToken,
+					/*publicListed=*/!server->IsInviteOnly(),
+					/*hasPassword=*/server->HasLobbyPassword());
 			}
 		}
 

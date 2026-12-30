@@ -410,6 +410,12 @@ uint8_t gMasterVoiceVolumePct = 100;
 bool gLocalPttHeld = false;
 uint32_t gLocalMicSpeakingUntilMs = 0;
 bool gShowPlayerNameplates = true;
+bool gShowMpHudStrip = true;
+uint8_t gLocalVotedMapOption = 0xFFu;
+uint32_t gLastAppliedMapVoteRotationSeq = 0u;
+bool gCompSpectateCamActive = false;
+uint8_t gCompSpectateTargetPid = kInvalidPlayerId;
+uint32_t gLastCompSpectateSwitchMs = 0u;
 Vec3 gActivePingPos{};
 uint8_t gActivePingSender = kInvalidPlayerId;
 uint8_t gActivePingKind = 0;
@@ -17254,6 +17260,120 @@ void CycleShowPlayerNameplates(int /*direction*/)
 	gShowPlayerNameplates = !gShowPlayerNameplates;
 }
 
+void CycleShowMpHudStrip(int /*direction*/)
+{
+	gShowMpHudStrip = !gShowMpHudStrip;
+}
+
+bool IsShowMpHudStripEnabled()
+{
+	return gShowMpHudStrip;
+}
+
+bool FormatPersistentVrHudStrip(char *line1, size_t line1Cap, char *line2, size_t line2Cap)
+{
+	if(line1 != nullptr && line1Cap > 0u) line1[0] = '\0';
+	if(line2 != nullptr && line2Cap > 0u) line2[0] = '\0';
+	if(!gShowMpHudStrip || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+
+	const uint32_t nowMs = SessionClockMs();
+	const auto &m = gClient->ServerManifest();
+	const auto &ms = gClient->CurrentMatchState();
+	const auto &mv = gClient->CurrentMapVoteState();
+
+	// Line 1: Mode / Match / Staging / Vote / Mission / Objective
+	if(line1 != nullptr && line1Cap > 0u){
+		if(ms.phase == MatchPhase::PostMatch && mv.active && mv.optionCount > 0u){
+			std::snprintf(line1, line1Cap, "VOTE NEXT MAP IN CREW! (%us)", unsigned(ms.remainingSec));
+		}else if(ms.phase == MatchPhase::WaitingForTeams){
+			const char *reason = (ms.waitReason == MatchWaitReason::TeamsUnbalanced)
+				? "BALANCE TEAMS"
+				: (gRole == SessionRole::HostListenServer ? "HOST: FORCE START" : "NEED PLAYERS");
+			std::snprintf(line1, line1Cap, "STAGING LOBBY %u/%u | %s",
+				unsigned(ms.connectedPlayers), unsigned(ms.minPlayersRequired), reason);
+		}else if(m.mode == GameModeId::StoryCoop){
+			const auto &cs = gClient->CurrentStoryCoopMissionState();
+			const char *mTitle = (cs.phase == CoopMissionPhase::MissionActive && !cs.missionTitle.empty())
+				? cs.missionTitle.c_str() : "FREE ROAM";
+			std::snprintf(line1, line1Cap, "CO-OP | %s | %u LIVES",
+				mTitle, unsigned(cs.sharedLivesRemaining));
+		}else if(IsPvpCombatMode(m.mode) || m.mode == GameModeId::WaveSurvival){
+			const std::string summary = GetMatchSummary();
+			if(ms.phase == MatchPhase::Active && ms.remainingSec > 0u){
+				std::snprintf(line1, line1Cap, "%s | %u:%02u",
+					summary.c_str(), unsigned(ms.remainingSec / 60u), unsigned(ms.remainingSec % 60u));
+			}else{
+				std::snprintf(line1, line1Cap, "%s", summary.c_str());
+			}
+		}else if(gClient->CurrentCoopActivityState().active){
+			const auto &ca = gClient->CurrentCoopActivityState();
+			std::snprintf(line1, line1Cap, "%s LVL %u | %u/%u",
+				CoopActivityName(ca.kind), unsigned(ca.level),
+				unsigned(ca.progress), unsigned(ca.target));
+		}else{
+			std::snprintf(line1, line1Cap, "FREE ROAM | %zu/%u | ROOM %s",
+				gClient->LastScoreboard().size(), unsigned(m.maxPlayers),
+				gClient->ServerRoomCode().c_str());
+		}
+	}
+
+	// Line 2: Local stats / Spectator / Voice speaking status
+	if(line2 != nullptr && line2Cap > 0u){
+		std::string voiceTag;
+		if(gLocalMicSpeakingUntilMs != 0u && nowMs <= gLocalMicSpeakingUntilMs){
+			voiceTag = "MIC LIVE";
+		}else{
+			for(uint8_t pid = 0; pid < kMaxVoiceSpeakerSlots; ++pid){
+				const auto &slot = gVoiceSlots[pid];
+				const uint32_t lastMs = slot.lastVoiceActiveMs.load(std::memory_order_relaxed);
+				if(!slot.muted.load(std::memory_order_relaxed) && lastMs != 0u && nowMs <= lastMs + 380u){
+					voiceTag = "TALK: " + ResolveCrewMemberDisplayName(pid);
+					break;
+				}
+			}
+		}
+		if(gCompSpectateCamActive && gCompSpectateTargetPid != kInvalidPlayerId){
+			std::snprintf(line2, line2Cap, "SPEC: %s (L/R SWITCH)%s%s",
+				ResolveCrewMemberDisplayName(gCompSpectateTargetPid).c_str(),
+				voiceTag.empty() ? "" : " | ", voiceTag.c_str());
+		}else{
+			uint16_t myK = 0, myD = 0;
+			uint32_t myS = 0;
+			for(const auto &sc : gClient->LastScoreboard()){
+				if(sc.playerId == gClient->LocalPlayerId()){
+					myK = sc.kills; myD = sc.deaths; myS = sc.score;
+					break;
+				}
+			}
+			if(IsPvpCombatMode(m.mode) || m.mode == GameModeId::WaveSurvival){
+				std::snprintf(line2, line2Cap, "K:%u D:%u PTS:%u%s%s",
+					unsigned(myK), unsigned(myD), unsigned(myS),
+					voiceTag.empty() ? "" : " | ", voiceTag.c_str());
+			}else{
+				std::snprintf(line2, line2Cap, "ROOM %s%s%s",
+					gClient->ServerRoomCode().c_str(),
+					voiceTag.empty() ? "" : " | ", voiceTag.c_str());
+			}
+		}
+	}
+	return true;
+}
+
+bool CastPostMatchMapVote(uint8_t optionIndex)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	const auto &mv = gClient->CurrentMapVoteState();
+	if(!mv.active || optionIndex >= mv.optionCount)
+		return false;
+	if(gClient->SendMapVote(optionIndex)){
+		gLocalVotedMapOption = optionIndex;
+		return true;
+	}
+	return false;
+}
+
 void CycleLocalAvatarModel(int direction)
 {
 	const uint16_t nextId = PlayerAvatarModel::CycleCosmeticAvatar(direction);
@@ -17512,6 +17632,17 @@ void SetBrokerEndpoint(const std::string &brokerIp, uint16_t brokerPort)
 	gBrokerIp = brokerIp;
 	if(brokerPort != 0) gBrokerPort = brokerPort;
 	SaveMpConfigNow();
+}
+
+void TriggerWanDirectoryRefresh()
+{
+	EnsureMpConfigLoaded();
+	if(gBrokerIp.empty())
+		return;
+	const uint16_t bp = gBrokerPort ? gBrokerPort : kDefaultBrokerPort;
+	if(!gBrokerClient.IsRunning())
+		gBrokerClient.Start(0);
+	gBrokerClient.SendPublicRoomListRequest(gBrokerIp, bp);
 }
 
 void SetTargetJoinRoomCode(const std::string &roomCode)
@@ -17800,6 +17931,8 @@ void PollBackgroundNetwork()
 	const uint32_t monoMs = MonotonicClockMs();
 	if(gLanScanner.IsRunning())
 		gLanScanner.Poll(monoMs, 10000u);
+	if(gRole == SessionRole::Offline && gBrokerClient.IsRunning())
+		gBrokerClient.Poll(monoMs);
 	// Keep ENet host coordinator & client heartbeats alive whenever NetGameSession::Tick()
 	// has not run recently (>= 25 ms) — covers Pause Menu, Main Menu, Multiplayer Hub, loading
 	// screens, cutscenes, and taking off the VR headset (!shouldRender()).
@@ -17957,7 +18090,10 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 		gBrokerClient.SetRawSender([](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
 			return gHostCoordinator && gHostCoordinator->SendRawDatagram(ip, p, data, len);
 		});
-		gBrokerClient.SendRegister(gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken);
+		gBrokerClient.SendRegister(
+			gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken,
+			/*publicListed=*/!gHostCoordinator->IsInviteOnly(),
+			/*hasPassword=*/gHostCoordinator->HasLobbyPassword());
 	}
 	ApplyMultiplayerWorldPolicies(true, cfg.manifest.traffic, cfg.manifest.hostTier, 1);
 	InstallDistributedWorldHooks();
@@ -18186,6 +18322,13 @@ void Disconnect()
 	}
 	gStatusText = "OFFLINE";
 	ResetStoryCoopRuntimeState();
+	if(gCompSpectateCamActive){
+		gCompSpectateCamActive = false;
+		gCompSpectateTargetPid = kInvalidPlayerId;
+		TheCamera.RestoreWithJumpCut();
+	}
+	gLocalVotedMapOption = 0xFFu;
+	gLastAppliedMapVoteRotationSeq = 0u;
 	ApplyMultiplayerWorldPolicies(false, TrafficDensityMode::Normal, HostTier::DesktopPcvr, 1);
 }
 
@@ -18692,6 +18835,8 @@ bool ExecutePendingWorldTransition()
 	const bool tempSpLoadSucceeded = restoredTempSpSave && FrontEndMenuManager.m_bWantToLoad;
 	FrontEndMenuManager.m_bWantToLoad = false;
 	b_FoundRecentSavedGameWantToLoad = false;
+	FrontEndMenuManager.m_bWantToRestart = false;
+	FrontEndMenuManager.m_bFirstTime = false;
 	if(req.kind == SessionTransitionKind::ReturnToSinglePlayer){
 		std::fprintf(stderr, "[NetSession] Temp SP restore: has=%d verified=%d attempted=%d succeeded=%d\n",
 			hadTempSave ? 1 : 0, verified ? 1 : 0,
@@ -19061,7 +19206,10 @@ void Tick()
 			gBrokerClient.SetRawSender([](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
 				return gHostCoordinator && gHostCoordinator->SendRawDatagram(ip, p, data, len);
 			});
-			gBrokerClient.SendRegister(gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken);
+			gBrokerClient.SendRegister(
+			gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken,
+			/*publicListed=*/!gHostCoordinator->IsInviteOnly(),
+			/*hasPassword=*/gHostCoordinator->HasLobbyPassword());
 		}
 	}
 
@@ -19178,6 +19326,22 @@ void Tick()
 		   srvManifest.mode == GameModeId::FenTy2_TeamDeathmatch)
 			gSelectedStealthRuleset = false;
 	}
+	if(gClient->MapVoteRotationSeq() != gLastAppliedMapVoteRotationSeq){
+		gLastAppliedMapVoteRotationSeq = gClient->MapVoteRotationSeq();
+		gLocalVotedMapOption = 0xFFu;
+		gPickups.LoadArena(srvManifest.arena, IsStealthRadarMode(srvManifest.mode));
+		gModeRoleIntroShown = false;
+		gInitialArenaSpawnDone = false;
+		char rotMsg[96]{};
+		std::snprintf(rotMsg, sizeof(rotMsg), "NEXT MATCH: %s @ %s",
+			GameModeDisplayName(srvManifest.mode), ArenaDisplayName(srvManifest.arena));
+		PushNetPager(rotMsg);
+		ShowModeHudBanner(rotMsg, 2800u, SOUND_PART_MISSION_COMPLETE);
+	}
+	if(!gClient->CurrentMapVoteState().active)
+		gLocalVotedMapOption = 0xFFu;
+
+	gSelectedMode = srvManifest.mode;
 	gSelectedArena = srvManifest.arena;
 	gSelectedTraffic = srvManifest.traffic;
 	gSelectedWanted = srvManifest.wanted;
@@ -19208,6 +19372,11 @@ void Tick()
 			}
 			if(gWaveDeathRespawnAtMs != 0u && nowMs >= gWaveDeathRespawnAtMs){
 				gWaveDeathRespawnAtMs = 0u;
+				if(gCompSpectateCamActive){
+					gCompSpectateCamActive = false;
+					gCompSpectateTargetPid = kInvalidPlayerId;
+					TheCamera.RestoreWithJumpCut();
+				}
 				CWorld::Players[CWorld::PlayerInFocus].m_WBState = WBSTATE_PLAYING;
 				localPed->m_fHealth = 100.0f;
 				localPed->m_fArmour = 50.0f;
@@ -19228,6 +19397,66 @@ void Tick()
 		}
 
 		const uint8_t curWb = CWorld::Players[CWorld::PlayerInFocus].m_WBState;
+		// Competitive VR Spectator Camera while dead/waiting to respawn in PvP & Wave Survival!
+		const bool canCompSpectate = (IsPvpCombatMode(srvManifest.mode) || srvManifest.mode == GameModeId::WaveSurvival) &&
+			gInitialArenaSpawnDone && localPed != nil &&
+			(localPed->DyingOrDead() || localPed->m_fHealth <= 0.0f ||
+			 curWb == WBSTATE_WASTED || gWaveDeathRespawnAtMs != 0u);
+		if(canCompSpectate){
+			std::vector<uint8_t> targets;
+			const bool preferTeam = IsTeamGameMode(srvManifest.mode) && !IsCooperativeMode(srvManifest.mode);
+			for(const auto &rkv : gRemoteProxies){
+				if((rkv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) == 0)
+					continue;
+				if(preferTeam && (rkv.second.teamId % 2u) != (gClient->LocalTeamId() % 2u))
+					continue;
+				targets.push_back(rkv.first);
+			}
+			if(targets.empty()){
+				for(const auto &rkv : gRemoteProxies){
+					if((rkv.second.lastSampled.postureFlags & VR_POSTURE_ALIVE) != 0)
+						targets.push_back(rkv.first);
+				}
+			}
+			std::sort(targets.begin(), targets.end());
+			if(!targets.empty()){
+				auto foundIt = std::find(targets.begin(), targets.end(), gCompSpectateTargetPid);
+				if(foundIt == targets.end())
+					gCompSpectateTargetPid = targets.front();
+				if(targets.size() > 1u && nowMs - gLastCompSpectateSwitchMs >= 260u){
+					if(CPad *pad = CPad::GetPad(0)){
+						const bool prevBtn = pad->GetDPadLeftJustDown() || pad->GetLeftStickX() < -90;
+						const bool nextBtn = pad->GetDPadRightJustDown() || pad->GetLeftStickX() > 90;
+						if(prevBtn || nextBtn){
+							auto it = std::find(targets.begin(), targets.end(), gCompSpectateTargetPid);
+							size_t idx = (it != targets.end()) ? static_cast<size_t>(std::distance(targets.begin(), it)) : 0u;
+							idx = nextBtn ? ((idx + 1u) % targets.size()) : ((idx + targets.size() - 1u) % targets.size());
+							gCompSpectateTargetPid = targets[idx];
+							gLastCompSpectateSwitchMs = nowMs;
+						}
+					}
+				}
+				if(auto tIt = gRemoteProxies.find(gCompSpectateTargetPid); tIt != gRemoteProxies.end()){
+					const NetVrRigSnapshot &ts = tIt->second.lastSampled;
+					const float fwdX = -std::sin(ts.bodyYawRad);
+					const float fwdY = std::cos(ts.bodyYawRad);
+					const CVector lookAt = ClampToSafeWorldSectorBounds({ ts.rootPos.x, ts.rootPos.y, ts.rootPos.z + 0.85f });
+					const CVector camPos = ClampToSafeWorldSectorBounds({
+						ts.rootPos.x - fwdX * 4.4f,
+						ts.rootPos.y - fwdY * 4.4f,
+						ts.rootPos.z + 2.3f
+					});
+					gCompSpectateCamActive = true;
+					TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
+					TheCamera.TakeControlNoEntity(lookAt, JUMP_CUT, CAMCONTROL_SCRIPT);
+				}
+			}
+		}else if(gCompSpectateCamActive){
+			gCompSpectateCamActive = false;
+			gCompSpectateTargetPid = kInvalidPlayerId;
+			TheCamera.RestoreWithJumpCut();
+		}
+
 		if(gLastLocalWbState != WBSTATE_PLAYING && curWb == WBSTATE_PLAYING){
 			ArmAllWantedPeerHolds(0u, nowMs);
 			gLastAppliedWantedStars = 0;
@@ -20953,6 +21182,7 @@ MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSo
 	out.localMicTransmitting = u.localMicTransmitting;
 	out.localMicCaptureReady = u.localMicCaptureReady;
 	out.showPlayerNameplates = u.showPlayerNameplates;
+	out.showMpHudStrip = gShowMpHudStrip;
 	out.localPlayerId = u.localPlayerId;
 	out.scriptLeadPlayerId = gClient ? gClient->ScriptLeadPlayerId() : kInvalidPlayerId;
 	out.activePlayers = u.activePlayers;
@@ -20973,6 +21203,10 @@ MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSo
 	}
 	out.waveState = u.waveState;
 	out.matchState = u.matchState;
+	if(gClient){
+		out.mapVoteState = gClient->CurrentMapVoteState();
+		out.localVotedMapOption = gLocalVotedMapOption;
+	}
 	out.coopActivityState = u.coopActivityState;
 	if(gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size()){
 		const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
@@ -20985,6 +21219,7 @@ MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSo
 			(ch.source == coopsave::CoopStartSource::ImportSinglePlayerSlot);
 	}
 	out.lanServers = u.lanServers;
+	out.publicWanServers = gBrokerClient.PublicRooms();
 	out.favoriteServers = u.favoriteServers;
 
 	const auto &downedMap = gClient ? gClient->CurrentStoryCoopDownedStates()
@@ -21161,6 +21396,9 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		return true;
 	case MpMenuRowAction::CycleNameplates:
 		CycleShowPlayerNameplates(direction);
+		return true;
+	case MpMenuRowAction::CycleMpHudStrip:
+		CycleShowMpHudStrip(direction);
 		return true;
 	case MpMenuRowAction::CycleAvatarModel:
 		CycleLocalAvatarModel(direction);
@@ -21364,6 +21602,27 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 			const auto &srv = snap.lanServers[auxIndex];
 			RequestJoinWithReload(srv.hostIp, srv.beacon.gamePort);
 			outNotice = "JOINING " + (srv.beacon.serverName.empty() ? srv.hostIp : srv.beacon.serverName) + "...";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::RefreshWanDirectory:
+		TriggerWanDirectoryRefresh();
+		outNotice = gBrokerIp.empty() ? "SET WAN BROKER FIRST" : ("REFRESHING WAN (" + gBrokerIp + ")...");
+		return !gBrokerIp.empty();
+	case MpMenuRowAction::JoinPublicWanServer: {
+		const auto &wanList = gBrokerClient.PublicRooms();
+		if(auxIndex >= 0 && auxIndex < static_cast<int>(wanList.size())){
+			const auto &ws = wanList[auxIndex];
+			RequestJoinByRoomCodeWithReload(ws.roomCode);
+			outNotice = "JOINING WAN " + (ws.serverName.empty() ? ws.roomCode : ws.serverName) + "...";
+			return true;
+		}
+		return false;
+	}
+	case MpMenuRowAction::CastMapVote:
+		if(auxIndex >= 0 && auxIndex < static_cast<int>(MapVoteState::kMaxOptions) &&
+		   CastPostMatchMapVote(static_cast<uint8_t>(auxIndex))){
+			outNotice = "VOTED FOR OPTION " + std::to_string(auxIndex + 1);
 			return true;
 		}
 		return false;

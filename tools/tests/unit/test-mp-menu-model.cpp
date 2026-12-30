@@ -272,6 +272,61 @@ int main()
 		assert(legacyFavs.size() == 1u && legacyFavs[0].serverKeyFingerprint == 0u);
 	}
 
+	// 9. Post-Tier 5: Opt-in Public WAN Server Browser, Post-Match Map Voting, and VR Match HUD Strip toggle.
+	{
+		MpMenuSnapshotInput wanIn{};
+		wanIn.offline = true;
+		wanIn.brokerIp = "broker.libertyvr.example";
+		wanIn.localEngineVariant = EngineVariant::Classic;
+		wanIn.localWeaponVariant = WeaponTableVariant::StockGta3;
+		PublicRoomListing pubGood{};
+		pubGood.roomCode = "LC-PUB1";
+		pubGood.serverName = "Liberty Public";
+		pubGood.engine = EngineVariant::Classic;
+		pubGood.weapons = WeaponTableVariant::StockGta3;
+		pubGood.activePlayers = 3;
+		pubGood.maxPlayers = 16;
+		PublicRoomListing pubUpstate{};
+		pubUpstate.roomCode = "LC-UPS2";
+		pubUpstate.serverName = "Upstate Crew";
+		pubUpstate.engine = EngineVariant::Upstate;
+		pubUpstate.weapons = WeaponTableVariant::StockGta3;
+		wanIn.publicWanServers = { pubGood, pubUpstate };
+
+		const auto joinWan = BuildMultiplayerMenuPage(MpHubTab::Join, wanIn);
+		bool sawRefresh = false, sawGoodWan = false, sawIncompatWan = false;
+		for(const auto &r : joinWan.rows){
+			if(r.action == MpMenuRowAction::RefreshWanDirectory && r.available) sawRefresh = true;
+			if(r.action == MpMenuRowAction::JoinPublicWanServer && r.auxIndex == 0 && r.available) sawGoodWan = true;
+			if(r.action == MpMenuRowAction::JoinPublicWanServer && r.auxIndex == 1 && !r.available) sawIncompatWan = true;
+		}
+		assert(sawRefresh && sawGoodWan && sawIncompatWan);
+
+		MpMenuSnapshotInput voteIn{};
+		voteIn.offline = false;
+		voteIn.connected = true;
+		voteIn.mapVoteState = BuildPostMatchVoteCandidates(GameModeId::FenTy0_Deathmatch, ArenaMapId::Portland, 42u);
+		voteIn.mapVoteState.options[1].votes = 2u;
+		voteIn.localVotedMapOption = 1u;
+		const auto crewVote = BuildMultiplayerMenuPage(MpHubTab::Crew, voteIn);
+		int voteRowCount = 0;
+		bool sawSelectedStar = false;
+		for(const auto &r : crewVote.rows){
+			if(r.action == MpMenuRowAction::CastMapVote && r.available){
+				++voteRowCount;
+				if(r.auxIndex == 1 && r.label.rfind("* ", 0) == 0) sawSelectedStar = true;
+			}
+		}
+		assert(voteRowCount == 3 && sawSelectedStar);
+
+		const auto voicePage = BuildMultiplayerMenuPage(MpHubTab::VoiceAvatar, voteIn);
+		bool sawHudStrip = false;
+		for(const auto &r : voicePage.rows){
+			if(r.action == MpMenuRowAction::CycleMpHudStrip && r.available) sawHudStrip = true;
+		}
+		assert(sawHudStrip);
+	}
+
 	std::printf("PASS test-mp-menu-model\n");
 	return 0;
 }

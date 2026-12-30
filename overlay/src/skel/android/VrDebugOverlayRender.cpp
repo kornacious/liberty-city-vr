@@ -22,6 +22,7 @@
 #include "vulkan/rwvk.h"
 #include "Frontend.h"
 #include "WorldSession.h"
+#include "NetGameSession.h"
 #include "PointLights.h"
 #include "Timecycle.h"
 #include "VrCheatMenu.h"
@@ -62,8 +63,36 @@ VrDebugPixels(int *width, int *height)
 		(gProfilerDisplayMode == 3 ? VR_DETAILS_HEIGHT :
 		 minimalProfiler ? VR_MINIMAL_HEIGHT :
 		 profilerVisible ? VR_DEBUG_HEIGHT : VR_FPS_HEIGHT);
-	if(!gDebugVisible && !legacyQuadMenu && !profilerVisible)
+	if(!gDebugVisible && !legacyQuadMenu && !profilerVisible){
+		char mpLine1[96]{};
+		char mpLine2[96]{};
+		if(NetGameSession::FormatPersistentVrHudStrip(mpLine1, sizeof(mpLine1), mpLine2, sizeof(mpLine2))){
+			*width = VR_DEBUG_WIDTH;
+			*height = VR_MINIMAL_HEIGHT;
+			for(int y = 0; y < VR_MINIMAL_HEIGHT; ++y){
+				const bool topBar = (y < 3);
+				for(int x = 0; x < VR_DEBUG_WIDTH; ++x){
+					const int idx = (y * VR_DEBUG_WIDTH + x) * 4;
+					if(topBar){
+						gDebugPixels[idx + 0] = 245;
+						gDebugPixels[idx + 1] = 195;
+						gDebugPixels[idx + 2] = 65;
+						gDebugPixels[idx + 3] = 235;
+					}else{
+						gDebugPixels[idx + 0] = 8;
+						gDebugPixels[idx + 1] = 12;
+						gDebugPixels[idx + 2] = 20;
+						gDebugPixels[idx + 3] = 205;
+					}
+				}
+			}
+			DrawDebugText(mpLine1, VR_DEBUG_WIDTH / 2, 10, 2, 255, 224, 96);
+			if(mpLine2[0] != '\0')
+				DrawDebugText(mpLine2, VR_DEBUG_WIDTH / 2, 36, 2, 160, 232, 255);
+			return gDebugPixels;
+		}
 		return nil;
+	}
 
 	if(legacyQuadMenu){
 		DrawSharedSettingsPage();

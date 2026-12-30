@@ -246,6 +246,7 @@ void NetCoordinator::Stop()
 	activeReviveInputs_.clear();
 	lastStoryCoopStepMs_ = 0u;
 	matchState_ = MatchLifecycleState{};
+	mapVoteState_ = MapVoteState{};
 	matchPhaseStartedMs_ = 0;
 	matchLastBroadcastSec_ = 0xFFFFFFFFu;
 	matchEffectiveTimeLimitSec_ = 0;
@@ -521,6 +522,10 @@ void NetCoordinator::Step(uint32_t nowMs)
 					matchLastBroadcastSec_ = 8u;
 					BroadcastObjectiveState();
 					BroadcastMatchLifecycle();
+					const bool seriesFinished = (cfg_.manifest.mode != GameModeId::CopsAndCrooks) ||
+						(objectiveController_.State().roundNumber >= cfg_.manifest.matchTargetRounds);
+					if(seriesFinished)
+						BeginPostMatchVote(nowMs);
 				}
 				const bool roundAutoRolled = wasEnded && !objectiveController_.State().roundEnded &&
 					(objectiveController_.State().roundNumber != prevRound);
@@ -528,6 +533,10 @@ void NetCoordinator::Step(uint32_t nowMs)
 					const bool resetSeriesScoreboard =
 						(cfg_.manifest.mode != GameModeId::CopsAndCrooks) ||
 						(objectiveController_.State().roundNumber <= 1u);
+					if(resetSeriesScoreboard && ApplyPostMatchVoteWinner()){
+						RestartMatch(nowMs);
+						return;
+					}
 					// Restore all players alive BEFORE computing rotated Boss/Captain/Driver seats
 					// so Boss position & live tracking initialize cleanly at the new round's Point A!
 					for(auto &kv : peers_){
@@ -2694,6 +2703,34 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		StepMatchLifecycle(nowMs);
 		break;
 	}
+	case PacketType::MapVoteCast: {
+		uint8_t optionIdx = 0xFFu;
+		if(!r.ReadU8(optionIdx))
+			return;
+		if(!mapVoteState_.active || optionIdx >= mapVoteState_.optionCount || optionIdx >= MapVoteState::kMaxOptions)
+			return;
+		peer.votedMapOption = optionIdx;
+		for(uint8_t i = 0; i < MapVoteState::kMaxOptions; ++i)
+			mapVoteState_.options[i].votes = 0u;
+		for(const auto &kv : peers_){
+			if(kv.second && kv.second->authState == PeerAuthState::Authenticated &&
+			   kv.second->votedMapOption < mapVoteState_.optionCount &&
+			   kv.second->votedMapOption < MapVoteState::kMaxOptions){
+				if(mapVoteState_.options[kv.second->votedMapOption].votes < 255u)
+					mapVoteState_.options[kv.second->votedMapOption].votes += 1u;
+			}
+		}
+		uint8_t bestIdx = 0u, bestVotes = 0u;
+		for(uint8_t i = 0; i < mapVoteState_.optionCount && i < MapVoteState::kMaxOptions; ++i){
+			if(mapVoteState_.options[i].votes > bestVotes){
+				bestVotes = mapVoteState_.options[i].votes;
+				bestIdx = i;
+			}
+		}
+		mapVoteState_.winningIndex = bestIdx;
+		BroadcastMapVoteState();
+		break;
+	}
 	case PacketType::CoopLeadAssign: {
 		if(cfg_.manifest.mode != GameModeId::StoryCoop)
 			return;
@@ -3639,8 +3676,68 @@ void NetCoordinator::ForceStartMatch(uint32_t nowMs)
 	BroadcastScoreboard();
 }
 
+void NetCoordinator::BeginPostMatchVote(uint32_t nowMs)
+{
+	if(!IsPvpCombatMode(cfg_.manifest.mode))
+		return;
+	mapVoteState_ = BuildPostMatchVoteCandidates(
+		cfg_.manifest.mode, cfg_.manifest.arena,
+		static_cast<uint32_t>(nowMs ^ (tickCounter_ * 2654435761u) ^ matchState_.roundNumber));
+	for(auto &kv : peers_){
+		if(kv.second)
+			kv.second->votedMapOption = 0xFFu;
+	}
+	BroadcastMapVoteState();
+}
+
+bool NetCoordinator::ApplyPostMatchVoteWinner()
+{
+	if(!mapVoteState_.active || mapVoteState_.optionCount == 0u)
+		return false;
+	uint8_t bestIdx = 0u;
+	uint8_t bestVotes = 0u;
+	uint32_t totalVotes = 0u;
+	for(uint8_t i = 0; i < mapVoteState_.optionCount && i < MapVoteState::kMaxOptions; ++i){
+		totalVotes += mapVoteState_.options[i].votes;
+		if(mapVoteState_.options[i].votes > bestVotes){
+			bestVotes = mapVoteState_.options[i].votes;
+			bestIdx = i;
+		}
+	}
+	mapVoteState_.active = false;
+	mapVoteState_.winningIndex = bestIdx;
+	if(totalVotes == 0u){
+		mapVoteState_.appliedRotation = false;
+		mapVoteState_.appliedMode = cfg_.manifest.mode;
+		mapVoteState_.appliedArena = cfg_.manifest.arena;
+		BroadcastMapVoteState();
+		return false;
+	}
+	const MapVoteCandidate win = mapVoteState_.options[bestIdx];
+	cfg_.manifest.mode = win.mode;
+	cfg_.manifest.arena = win.arena;
+	mapVoteState_.appliedRotation = true;
+	mapVoteState_.appliedMode = win.mode;
+	mapVoteState_.appliedArena = win.arena;
+	opsLog_.Record(lastStepNowMs_, "MAP_VOTE",
+		"Rotated match to " + std::string(GameModeDisplayName(win.mode)) +
+		" on " + std::string(ArenaDisplayName(win.arena)) +
+		" (" + std::to_string(unsigned(bestVotes)) + " votes)");
+	BroadcastMapVoteState();
+	return true;
+}
+
+void NetCoordinator::BroadcastMapVoteState()
+{
+	ByteWriter w(32);
+	w.WriteU8(static_cast<uint8_t>(PacketType::MapVoteUpdate));
+	mapVoteState_.Encode(w);
+	BroadcastEncrypted(Channel::Control, w.Buffer());
+}
+
 void NetCoordinator::RestartMatch(uint32_t nowMs)
 {
+	(void)ApplyPostMatchVoteWinner();
 	matchOvertimeActive_ = false;
 	matchEffectiveTimeLimitSec_ = (cfg_.manifest.mode == GameModeId::CopsAndCrooks && cfg_.matchTimeLimitSec == 0u)
 		? 300u : cfg_.matchTimeLimitSec;
@@ -3806,6 +3903,10 @@ void NetCoordinator::StepMatchLifecycle(uint32_t nowMs)
 				matchLastBroadcastSec_ = 8u;
 				BroadcastObjectiveState();
 				BroadcastMatchLifecycle();
+				const bool seriesFinished = (cfg_.manifest.mode != GameModeId::CopsAndCrooks) ||
+					(objectiveController_.State().roundNumber >= cfg_.manifest.matchTargetRounds);
+				if(seriesFinished)
+					BeginPostMatchVote(nowMs);
 				return;
 			}
 		}
@@ -3854,6 +3955,7 @@ void NetCoordinator::StepMatchLifecycle(uint32_t nowMs)
 			matchPhaseStartedMs_ = nowMs;
 			matchLastBroadcastSec_ = 8u;
 			BroadcastMatchLifecycle();
+			BeginPostMatchVote(nowMs);
 		}else if(remSec != matchLastBroadcastSec_){
 			matchState_.remainingSec = remSec;
 			matchLastBroadcastSec_ = remSec;
@@ -6321,6 +6423,17 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			matchState_ = ms;
 			break;
 		}
+		case PacketType::MapVoteUpdate: {
+			MapVoteState mv{};
+			if(!mv.Decode(r)) return;
+			mapVoteState_ = mv;
+			if(mv.appliedRotation){
+				serverManifest_.mode = mv.appliedMode;
+				serverManifest_.arena = mv.appliedArena;
+				++mapVoteRotationSeq_;
+			}
+			break;
+		}
 		case PacketType::TeamAssignmentUpdate: {
 			uint8_t pid = kInvalidPlayerId, newTeam = 0;
 			if(!r.ReadU8(pid) || !r.ReadU8(newTeam)) return;
@@ -7325,6 +7438,16 @@ bool NetClientSession::SendPoliceHeliUpdate(const NetPoliceHeliState &state, boo
 	w.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliUpdate));
 	state.Encode(w);
 	return SendEncrypted(reliable ? Channel::Events : Channel::Snapshots, w.Buffer());
+}
+
+bool NetClientSession::SendMapVote(uint8_t optionIndex)
+{
+	if(state_ != State::Connected || optionIndex >= MapVoteState::kMaxOptions)
+		return false;
+	ByteWriter w(4);
+	w.WriteU8(static_cast<uint8_t>(PacketType::MapVoteCast));
+	w.WriteU8(optionIndex);
+	return SendEncrypted(Channel::Control, w.Buffer());
 }
 
 bool NetClientSession::PopAssignedEntityNetId(EntityAssignNetIdEvent &out)

@@ -3,6 +3,7 @@
 #define LIBERTYVR_NET_PROTOCOL_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -325,6 +326,8 @@ enum class PacketType : uint8_t {
 	RoomLookupResponse = 55,
 	RoomPunchHint = 56,
 	RoomRelayFrame = 57,
+	RoomListRequest = 58,
+	RoomListResponse = 59,
 	// V3 Distributed Client-Authoritative World packets (Protocol v20)
 	EntityTempClaim = 60,
 	EntityAssignNetId = 61,
@@ -360,7 +363,9 @@ enum class PacketType : uint8_t {
 	CoopSaveChunkData = 90,
 	CoopSaveChunkAck = 91,
 	VehicleNpcPassengers = 92,
-	CoopScriptedCameraSync = 93
+	CoopScriptedCameraSync = 93,
+	MapVoteUpdate = 94,
+	MapVoteCast = 95
 };
 
 enum class RejectReason : uint8_t {
@@ -634,6 +639,123 @@ struct MatchLifecycleState {
 		return true;
 	}
 };
+
+struct MapVoteCandidate {
+	GameModeId mode = GameModeId::FenTy0_Deathmatch;
+	ArenaMapId arena = ArenaMapId::Portland;
+	uint8_t votes = 0;
+};
+
+struct MapVoteState {
+	static constexpr uint8_t kMaxOptions = 3u;
+	bool active = false;
+	uint8_t optionCount = 0;
+	std::array<MapVoteCandidate, kMaxOptions> options{};
+	uint8_t winningIndex = 0;
+	bool appliedRotation = false;
+	GameModeId appliedMode = GameModeId::FenTy0_Deathmatch;
+	ArenaMapId appliedArena = ArenaMapId::Portland;
+
+	void Encode(ByteWriter &w) const
+	{
+		const uint8_t flags = static_cast<uint8_t>((active ? 1u : 0u) | (appliedRotation ? 2u : 0u));
+		const uint8_t cnt = std::min<uint8_t>(optionCount, kMaxOptions);
+		w.WriteU8(flags);
+		w.WriteU8(cnt);
+		w.WriteU8(winningIndex < cnt ? winningIndex : 0u);
+		w.WriteU8(static_cast<uint8_t>(appliedMode));
+		w.WriteU8(static_cast<uint8_t>(appliedArena));
+		for(uint8_t i = 0; i < cnt; ++i){
+			w.WriteU8(static_cast<uint8_t>(options[i].mode));
+			w.WriteU8(static_cast<uint8_t>(options[i].arena));
+			w.WriteU8(options[i].votes);
+		}
+	}
+
+	bool Decode(ByteReader &r)
+	{
+		uint8_t flags = 0, cnt = 0, winIdx = 0, appMode = 0, appArena = 0;
+		if(!r.ReadU8(flags) || !r.ReadU8(cnt) || !r.ReadU8(winIdx) ||
+		   !r.ReadU8(appMode) || !r.ReadU8(appArena))
+			return false;
+		if(cnt > kMaxOptions)
+			return false;
+		active = (flags & 1u) != 0u;
+		appliedRotation = (flags & 2u) != 0u;
+		optionCount = cnt;
+		winningIndex = (cnt > 0u && winIdx < cnt) ? winIdx : 0u;
+		appliedMode = (appMode <= static_cast<uint8_t>(GameModeId::StoryCoop))
+			? static_cast<GameModeId>(appMode) : GameModeId::FenTy0_Deathmatch;
+		appliedArena = (appArena <= static_cast<uint8_t>(kMaxArenaMapId))
+			? static_cast<ArenaMapId>(appArena) : ArenaMapId::Portland;
+		for(uint8_t i = 0; i < cnt; ++i){
+			uint8_t m = 0, a = 0, v = 0;
+			if(!r.ReadU8(m) || !r.ReadU8(a) || !r.ReadU8(v))
+				return false;
+			options[i].mode = (m <= static_cast<uint8_t>(GameModeId::StoryCoop))
+				? static_cast<GameModeId>(m) : GameModeId::FenTy0_Deathmatch;
+			options[i].arena = (a <= static_cast<uint8_t>(kMaxArenaMapId))
+				? static_cast<ArenaMapId>(a) : ArenaMapId::Portland;
+			options[i].votes = v;
+		}
+		return true;
+	}
+};
+
+inline MapVoteState BuildPostMatchVoteCandidates(GameModeId curMode, ArenaMapId curArena, uint32_t seed)
+{
+	static constexpr ArenaMapId kCompactArenas[] = {
+		ArenaMapId::RedLight, ArenaMapId::Chinatown, ArenaMapId::TheDocks,
+		ArenaMapId::BellevillePark, ArenaMapId::FortStaunton, ArenaMapId::Torrington,
+		ArenaMapId::FrancisAirport, ArenaMapId::CochraneDam
+	};
+	static constexpr ArenaMapId kIslandArenas[] = {
+		ArenaMapId::Portland, ArenaMapId::Staunton, ArenaMapId::Shoreside
+	};
+	static constexpr GameModeId kPvpPool[] = {
+		GameModeId::FenTy0_Deathmatch,
+		GameModeId::FenTy2_TeamDeathmatch,
+		GameModeId::FenTy4_StashTheCash,
+		GameModeId::FenTy5_CaptureTheFlag,
+		GameModeId::FenTy6_RatRace,
+		GameModeId::FenTy7_Domination,
+		GameModeId::GtaRace
+	};
+	auto pickArenaForMode = [&](GameModeId m, uint32_t s, ArenaMapId avoid) -> ArenaMapId {
+		if(m == GameModeId::GtaRace || m == GameModeId::CopsAndCrooks){
+			for(size_t i = 0; i < 3u; ++i){
+				const ArenaMapId a = kIslandArenas[(s + i) % 3u];
+				if(a != avoid) return a;
+			}
+			return kIslandArenas[0];
+		}
+		for(size_t i = 0; i < 8u; ++i){
+			const ArenaMapId a = kCompactArenas[(s + i) % 8u];
+			if(a != avoid) return a;
+		}
+		return kCompactArenas[0];
+	};
+
+	MapVoteState st{};
+	st.active = true;
+	st.optionCount = 3u;
+	// Slot 0: Same mode on a fresh arena
+	st.options[0] = { curMode, pickArenaForMode(curMode, seed, curArena), 0u };
+	// Slot 1 & 2: Distinct PvP/Objective modes with matching arenas
+	GameModeId m1 = curMode;
+	for(size_t i = 0; i < 7u; ++i){
+		const GameModeId cand = kPvpPool[(seed + 1u + i) % 7u];
+		if(cand != curMode){ m1 = cand; break; }
+	}
+	st.options[1] = { m1, pickArenaForMode(m1, seed + 3u, st.options[0].arena), 0u };
+	GameModeId m2 = curMode;
+	for(size_t i = 0; i < 7u; ++i){
+		const GameModeId cand = kPvpPool[(seed + 4u + i) % 7u];
+		if(cand != curMode && cand != m1){ m2 = cand; break; }
+	}
+	st.options[2] = { m2, pickArenaForMode(m2, seed + 5u, st.options[1].arena), 0u };
+	return st;
+}
 
 // Authentic GTA III PvP weapon base damage (precision firearm headshots deal 100 dmg).
 inline uint8_t PvpWeaponBaseDamage(uint8_t weaponType, bool headshot)

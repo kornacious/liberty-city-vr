@@ -42,6 +42,22 @@ struct RoomLookupInfo {
 	std::string serverName;
 };
 
+struct PublicRoomListing {
+	std::string roomCode;
+	std::string hostPublicIp;
+	uint16_t hostPublicPort = 0;
+	uint16_t hostLocalGamePort = 0;
+	HostTier hostTier = HostTier::DesktopPcvr;
+	EngineVariant engine = EngineVariant::Classic;
+	WeaponTableVariant weapons = WeaponTableVariant::StockGta3;
+	GameModeId mode = GameModeId::FreeRoamCoop;
+	ArenaMapId arena = ArenaMapId::LibertyCity;
+	uint8_t activePlayers = 0;
+	uint8_t maxPlayers = 4;
+	bool hasPassword = false;
+	std::string serverName;
+};
+
 struct RoomPunchHintInfo {
 	std::string roomCode;
 	std::string clientPublicIp;
@@ -102,10 +118,14 @@ private:
 		uint16_t hostPublicPort = 0;
 		uint16_t hostLocalGamePort = 0;
 		HostTier hostTier = HostTier::StandaloneHeadset;
+		EngineVariant engine = EngineVariant::Classic;
+		WeaponTableVariant weapons = WeaponTableVariant::StockGta3;
 		GameModeId mode = GameModeId::FreeRoamNoTraffic;
 		ArenaMapId arena = ArenaMapId::LibertyCity;
 		uint8_t activePlayers = 0;
 		uint8_t maxPlayers = 4;
+		bool publicListed = false;
+		bool hasPassword = false;
 		std::string serverName;
 		uint32_t lastRefreshMs = 0;
 		uint32_t relayWindowStartMs = 0;
@@ -149,9 +169,12 @@ public:
 	bool SendStunProbe(const std::string &brokerIp, uint16_t brokerPort, uint64_t txnId);
 	bool SendRegister(const std::string &brokerIp, uint16_t brokerPort,
 	                  const LanDiscoveryBeacon &beacon,
-	                  const std::array<uint8_t, 16> &hostToken);
+	                  const std::array<uint8_t, 16> &hostToken,
+	                  bool publicListed = false,
+	                  bool hasPassword = false);
 	bool SendLookup(const std::string &brokerIp, uint16_t brokerPort,
 	                const std::string &roomCode, uint16_t clientLocalPort = 0);
+	bool SendPublicRoomListRequest(const std::string &brokerIp, uint16_t brokerPort);
 	bool SendRelayToHost(const std::string &brokerIp, uint16_t brokerPort,
 	                     const std::string &roomCode, uint64_t clientSlotToken,
 	                     const uint8_t *data, size_t len);
@@ -165,6 +188,9 @@ public:
 	bool LastRegisterAccepted() const { return lastRegisterAccepted_; }
 	const RoomLookupInfo &LastLookupResult() const { return lastLookup_; }
 	void ClearLookupResult() { lastLookup_ = RoomLookupInfo{}; }
+	bool HasPublicRoomList() const { return hasPublicRoomList_; }
+	const std::vector<PublicRoomListing> &PublicRooms() const { return publicRooms_; }
+	void ClearPublicRoomList() { hasPublicRoomList_ = false; publicRooms_.clear(); }
 	bool PopPunchHint(RoomPunchHintInfo &out);
 	bool PopRelayedFrame(RelayedDatagram &out);
 
@@ -178,6 +204,8 @@ private:
 	StunReflexiveEndpoint lastStun_{};
 	bool lastRegisterAccepted_ = false;
 	RoomLookupInfo lastLookup_{};
+	bool hasPublicRoomList_ = false;
+	std::vector<PublicRoomListing> publicRooms_;
 	std::deque<RoomPunchHintInfo> punchHints_;
 	std::deque<RelayedDatagram> relayedFrames_;
 };

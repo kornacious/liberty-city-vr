@@ -757,7 +757,171 @@ struct NetPendingConfirm {
 static std::vector<NetRowBinding> gNetRowBindings;
 static NetPendingConfirm gNetConfirm;
 
-static void ClearNetConfirm() { gNetConfirm.Clear(); }
+enum class PdaOskTarget : uint8_t {
+	None = 0,
+	PlayerName,
+	DirectIp,
+	DirectPort,
+	RoomCode,
+	BrokerIp,
+	JoinPassword,
+	LobbyPassword
+};
+
+struct NetPdaOskState {
+	bool open = false;
+	bool numericOnly = false;
+	PdaOskTarget target = PdaOskTarget::None;
+	std::string title;
+	std::string buffer;
+	size_t maxLen = 32;
+	int charIdx = 0;
+
+	void Clear() {
+		open = false;
+		numericOnly = false;
+		target = PdaOskTarget::None;
+		title.clear();
+		buffer.clear();
+		charIdx = 0;
+	}
+};
+
+static NetPdaOskState gNetOsk;
+static constexpr const char *kPdaOskFullAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-_ ";
+static constexpr const char *kPdaOskNumAlphabet  = "0123456789";
+
+static const char *PdaOskAlphabet() {
+	return gNetOsk.numericOnly ? kPdaOskNumAlphabet : kPdaOskFullAlphabet;
+}
+
+static bool TryOpenPdaOsk(lcvr::net::MpMenuRowAction action) {
+	using namespace lcvr::net;
+	const auto snap = NetGameSession::BuildMultiplayerMenuSnapshot(false, true);
+	switch(action) {
+	case MpMenuRowAction::EditPlayerName:
+		gNetOsk.target = PdaOskTarget::PlayerName;
+		gNetOsk.numericOnly = false;
+		gNetOsk.title = "NAME";
+		gNetOsk.buffer = snap.playerName;
+		gNetOsk.maxLen = 20;
+		break;
+	case MpMenuRowAction::CycleDirectIpOctet:
+		gNetOsk.target = PdaOskTarget::DirectIp;
+		gNetOsk.numericOnly = false;
+		gNetOsk.title = "HOST IP";
+		gNetOsk.buffer = snap.directHostIp;
+		gNetOsk.maxLen = 48;
+		break;
+	case MpMenuRowAction::EditDirectPort: {
+		gNetOsk.target = PdaOskTarget::DirectPort;
+		gNetOsk.numericOnly = true;
+		gNetOsk.title = "PORT";
+		char pb[16]{};
+		std::snprintf(pb, sizeof(pb), "%u", unsigned(snap.directPort));
+		gNetOsk.buffer = pb;
+		gNetOsk.maxLen = 5;
+		break;
+	}
+	case MpMenuRowAction::EditRoomCode:
+		gNetOsk.target = PdaOskTarget::RoomCode;
+		gNetOsk.numericOnly = false;
+		gNetOsk.title = "ROOM";
+		gNetOsk.buffer = snap.targetJoinRoomCode.empty() ? "LC-" : snap.targetJoinRoomCode;
+		gNetOsk.maxLen = 10;
+		break;
+	case MpMenuRowAction::EditBrokerIp:
+		gNetOsk.target = PdaOskTarget::BrokerIp;
+		gNetOsk.numericOnly = false;
+		gNetOsk.title = "BROKER";
+		gNetOsk.buffer = snap.brokerIp;
+		if(!snap.brokerIp.empty() && snap.brokerPort != 0u && snap.brokerPort != kDefaultBrokerPort)
+			gNetOsk.buffer += ":" + std::to_string(snap.brokerPort);
+		gNetOsk.maxLen = 48;
+		break;
+	case MpMenuRowAction::CycleJoinPassword:
+		gNetOsk.target = PdaOskTarget::JoinPassword;
+		gNetOsk.numericOnly = false;
+		gNetOsk.title = "JOIN PW";
+		gNetOsk.buffer = snap.joinPassword;
+		gNetOsk.maxLen = 24;
+		break;
+	case MpMenuRowAction::CycleLobbyPassword:
+		gNetOsk.target = PdaOskTarget::LobbyPassword;
+		gNetOsk.numericOnly = false;
+		gNetOsk.title = "HOST PW";
+		gNetOsk.buffer = snap.lobbyPassword;
+		gNetOsk.maxLen = 24;
+		break;
+	default:
+		return false;
+	}
+	gNetOsk.open = true;
+	gNetOsk.charIdx = 0;
+	gNetSelection = 0;
+	gNetScroll = 0;
+	return true;
+}
+
+static void CommitPdaOsk() {
+	using namespace lcvr::net;
+	switch(gNetOsk.target) {
+	case PdaOskTarget::PlayerName:
+		NetGameSession::SetLocalPlayerName(gNetOsk.buffer);
+		std::snprintf(gNotice, sizeof(gNotice), "NAME: %s", gNetOsk.buffer.empty() ? "DEFAULT" : gNetOsk.buffer.c_str());
+		break;
+	case PdaOskTarget::DirectIp:
+		if(!gNetOsk.buffer.empty()) {
+			const auto snap = NetGameSession::BuildMultiplayerMenuSnapshot(false, true);
+			NetGameSession::SetDirectConnectTarget(gNetOsk.buffer, snap.directPort);
+			std::snprintf(gNotice, sizeof(gNotice), "HOST: %s", gNetOsk.buffer.c_str());
+		}
+		break;
+	case PdaOskTarget::DirectPort: {
+		const int p = std::atoi(gNetOsk.buffer.c_str());
+		if(p >= 1 && p <= 65535) {
+			const auto snap = NetGameSession::BuildMultiplayerMenuSnapshot(false, true);
+			NetGameSession::SetDirectConnectTarget(snap.directHostIp, static_cast<uint16_t>(p));
+			std::snprintf(gNotice, sizeof(gNotice), "PORT: %d", p);
+		} else {
+			std::snprintf(gNotice, sizeof(gNotice), "INVALID PORT (1-65535)");
+		}
+		break;
+	}
+	case PdaOskTarget::RoomCode:
+		NetGameSession::SetTargetJoinRoomCode(gNetOsk.buffer);
+		std::snprintf(gNotice, sizeof(gNotice), "ROOM: %s", gNetOsk.buffer.c_str());
+		break;
+	case PdaOskTarget::BrokerIp: {
+		std::string host = gNetOsk.buffer;
+		uint16_t port = kDefaultBrokerPort;
+		const size_t colon = host.rfind(':');
+		if(colon != std::string::npos) {
+			const int parsedPort = std::atoi(host.substr(colon + 1).c_str());
+			if(parsedPort >= 1 && parsedPort <= 65535) {
+				port = static_cast<uint16_t>(parsedPort);
+				host = host.substr(0, colon);
+			}
+		}
+		NetGameSession::SetBrokerEndpoint(host, port);
+		std::snprintf(gNotice, sizeof(gNotice), "%s", host.empty() ? "WAN BROKER CLEARED" : ("BROKER: " + host).c_str());
+		break;
+	}
+	case PdaOskTarget::JoinPassword:
+		NetGameSession::SetJoinPassword(gNetOsk.buffer);
+		std::snprintf(gNotice, sizeof(gNotice), "%s", gNetOsk.buffer.empty() ? "JOIN PW CLEARED" : "JOIN PW UPDATED");
+		break;
+	case PdaOskTarget::LobbyPassword:
+		NetGameSession::SetLobbyPassword(gNetOsk.buffer);
+		std::snprintf(gNotice, sizeof(gNotice), "%s", gNetOsk.buffer.empty() ? "HOST PW CLEARED" : "HOST PW UPDATED");
+		break;
+	default:
+		break;
+	}
+	gNetOsk.Clear();
+}
+
+static void ClearNetConfirm() { gNetConfirm.Clear(); gNetOsk.Clear(); }
 
 static bool PdaActionNeedsConfirm(lcvr::net::MpMenuRowAction action) {
 	using lcvr::net::MpMenuRowAction;
@@ -766,6 +930,7 @@ static bool PdaActionNeedsConfirm(lcvr::net::MpMenuRowAction action) {
 	       action == MpMenuRowAction::DirectConnect ||
 	       action == MpMenuRowAction::JoinRoomCode ||
 	       action == MpMenuRowAction::JoinLanServer ||
+	       action == MpMenuRowAction::JoinPublicWanServer ||
 	       action == MpMenuRowAction::JoinFavorite;
 }
 
@@ -773,6 +938,45 @@ void RefreshNetRows() {
 	using namespace lcvr::net;
 	gNetRows.clear();
 	gNetRowBindings.clear();
+
+	if(gNetOsk.open) {
+		gNetHeader = gNetOsk.title + ": " + gNetOsk.buffer + "_";
+		const char *alpha = PdaOskAlphabet();
+		const int alphaLen = static_cast<int>(std::strlen(alpha));
+		gNetOsk.charIdx = ((gNetOsk.charIdx % alphaLen) + alphaLen) % alphaLen;
+		const char ch = alpha[gNetOsk.charIdx];
+		std::string chLabel = (ch == ' ') ? "SPACE" : std::string(1, ch);
+
+		auto pushOsk = [&](const std::string &lbl, const std::string &val, bool stepper, int opCode) {
+			QuestPdaUi::RowView rv;
+			rv.label = lbl;
+			rv.value = val;
+			rv.available = true;
+			rv.hasStepper = stepper;
+			rv.selected = (gLockMode && (int)gNetRows.size() == gNetSelection);
+			gNetRows.push_back(std::move(rv));
+			gNetRowBindings.push_back({ MpMenuRowAction::None, opCode });
+		};
+		pushOsk("APPEND CHARACTER (A:ADD)", chLabel, true, 100);
+		if(!gNetOsk.numericOnly) {
+			const char *grp = (gNetOsk.charIdx < 13) ? "A-M" :
+			                  (gNetOsk.charIdx < 26) ? "N-Z" :
+			                  (gNetOsk.charIdx < 36) ? "0-9" : "SYMBOLS";
+			pushOsk("JUMP CHAR BANK", grp, true, 101);
+		}
+		if(gNetOsk.target == PdaOskTarget::DirectIp)
+			pushOsk("QUICK PREFIX", "192.168.", false, 106);
+		else if(gNetOsk.target == PdaOskTarget::RoomCode)
+			pushOsk("QUICK PREFIX", "LC-", false, 106);
+		pushOsk("BACKSPACE", "DEL LAST", false, 102);
+		pushOsk("CLEAR TEXT", "ERASE ALL", false, 103);
+		pushOsk("SAVE & APPLY", gNetOsk.buffer.empty() ? "(EMPTY)" : gNetOsk.buffer, false, 104);
+		pushOsk("CANCEL", "DISCARD", false, 105);
+
+		gNetSelection = std::clamp(gNetSelection, 0, std::max(0, (int)gNetRows.size() - 1));
+		gNetScroll = 0;
+		return;
+	}
 
 	if(gNetConfirm.Active()) {
 		const bool isReloadCoop = (gNetConfirm.action == MpMenuRowAction::ReloadStoryCoopWorld);
@@ -863,6 +1067,24 @@ bool CycleNetRow(int rowIndex, int direction) {
 	if(direction == 0 || rowIndex < 0 || rowIndex >= (int)gNetRowBindings.size())
 		return false;
 	const NetRowBinding &b = gNetRowBindings[rowIndex];
+	if(gNetOsk.open) {
+		const char *alpha = PdaOskAlphabet();
+		const int alphaLen = static_cast<int>(std::strlen(alpha));
+		if(b.auxIndex == 100) {
+			gNetOsk.charIdx = ((gNetOsk.charIdx + direction) % alphaLen + alphaLen) % alphaLen;
+			RefreshNetRows();
+			return true;
+		}
+		if(b.auxIndex == 101 && !gNetOsk.numericOnly) {
+			static constexpr int kBankStarts[4] = { 0, 13, 26, 36 };
+			int bank = (gNetOsk.charIdx < 13) ? 0 : (gNetOsk.charIdx < 26 ? 1 : (gNetOsk.charIdx < 36 ? 2 : 3));
+			bank = ((bank + direction) % 4 + 4) % 4;
+			gNetOsk.charIdx = kBankStarts[bank];
+			RefreshNetRows();
+			return true;
+		}
+		return false;
+	}
 	std::string msg;
 	if(!NetGameSession::CycleMultiplayerMenuAction(b.action, b.auxIndex, direction, /*inMainMenu=*/false, msg))
 		return false;
@@ -877,10 +1099,55 @@ void ActivateNetRow(int rowIndex) {
 	if(rowIndex < 0 || rowIndex >= (int)gNetRowBindings.size())
 		return;
 	const NetRowBinding b = gNetRowBindings[rowIndex];
+	if(gNetOsk.open) {
+		const char *alpha = PdaOskAlphabet();
+		const int alphaLen = static_cast<int>(std::strlen(alpha));
+		switch(b.auxIndex) {
+		case 100:
+			if(gNetOsk.buffer.size() < gNetOsk.maxLen && alphaLen > 0)
+				gNetOsk.buffer.push_back(alpha[((gNetOsk.charIdx % alphaLen) + alphaLen) % alphaLen]);
+			break;
+		case 101:
+			CycleNetRow(rowIndex, 1);
+			return;
+		case 102:
+			if(!gNetOsk.buffer.empty())
+				gNetOsk.buffer.pop_back();
+			break;
+		case 103:
+			gNetOsk.buffer.clear();
+			break;
+		case 104:
+			CommitPdaOsk();
+			break;
+		case 105:
+			gNetOsk.Clear();
+			std::snprintf(gNotice, sizeof(gNotice), "EDIT CANCELLED");
+			break;
+		case 106:
+			if(gNetOsk.target == PdaOskTarget::DirectIp)
+				gNetOsk.buffer = "192.168.";
+			else if(gNetOsk.target == PdaOskTarget::RoomCode)
+				gNetOsk.buffer = "LC-";
+			break;
+		default:
+			break;
+		}
+		RefreshNetRows();
+		return;
+	}
 	if(b.action == MpMenuRowAction::SectionHeader || b.action == MpMenuRowAction::None)
 		return;
-	if(b.action == MpMenuRowAction::CycleDirectIpOctet) {
-		CycleNetRow(rowIndex, 10);
+	if(b.action == MpMenuRowAction::SendQuickComms) {
+		std::string msg;
+		NetGameSession::ActivateMultiplayerMenuAction(b.action, b.auxIndex, /*inMainMenu=*/false, /*skipConfirm=*/true, msg);
+		if(!msg.empty())
+			std::snprintf(gNotice, sizeof(gNotice), "%s", msg.c_str());
+		RefreshNetRows();
+		return;
+	}
+	if(gNetRows[rowIndex].available && TryOpenPdaOsk(b.action)) {
+		RefreshNetRows();
 		return;
 	}
 	if(b.action == MpMenuRowAction::ConfirmTransition) {
