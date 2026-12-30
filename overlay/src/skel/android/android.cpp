@@ -3017,6 +3017,19 @@ Step(void)
 	// continuing the current state machine. Mirrors the desktop skeleton's
 	// handling of the same flag.
 	if(FrontEndMenuManager.m_bWantToRestart){
+		// Story Co-op Listen-Host: intercept Pause Menu / LovePad Start New Game & Load Game
+		// so the world reloads in-session without shutting down the server or dropping peers!
+		if(NetGameSession::IsStoryCoopActive() &&
+		   NetGameSession::Role() == NetGameSession::SessionRole::HostListenServer &&
+		   NetGameSession::RequestHostStoryCoopMenuRestart(
+			   FrontEndMenuManager.m_bWantToLoad, FrontEndMenuManager.m_nCurrSaveSlot)){
+			gVehicleSeatRecenter.Reset();
+			FrontEndMenuManager.m_bFirstTime = false;
+			FrontEndMenuManager.m_bWantToRestart = false;
+			FrontEndMenuManager.m_bWantToLoad = false;
+			FrontEndMenuManager.m_bMenuActive = false;
+			return;
+		}
 		gVehicleSeatRecenter.Reset();
 		ALOG("restart requested (load=%d, firstTime=%d)",
 		     (int)FrontEndMenuManager.m_bWantToLoad,

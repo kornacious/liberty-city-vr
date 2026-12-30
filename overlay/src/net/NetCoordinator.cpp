@@ -3214,6 +3214,75 @@ bool NetCoordinator::TransferScriptLead(uint8_t newLeadPlayerId)
 	return true;
 }
 
+bool NetCoordinator::ResetWorldForCoopReload(uint64_t newCampaignId, bool isNewGame)
+{
+	if(cfg_.manifest.mode != GameModeId::StoryCoop)
+		return false;
+
+	// Despawn every replicated world vehicle & ped so connected peers clear the previous world cleanly
+	// while keeping the ENet server, room code, LAN responder, and all authenticated peers connected!
+	std::vector<uint16_t> entityIds;
+	entityIds.reserve(ownership_.Entities().size());
+	for(const auto &kv : ownership_.Entities())
+		entityIds.push_back(kv.first);
+	for(uint16_t eid : entityIds)
+		ServerDespawnWorldEntity(eid);
+	pendingDeadDespawns_.clear();
+
+	activeReviveInputs_.clear();
+	hasActiveCutsceneStart_ = false;
+	activeCutsceneStart_ = {};
+	activeCutsceneStartServerMs_ = 0u;
+	sharedWantedStars_ = 0u;
+
+	std::vector<uint8_t> connectedIds;
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		PeerSession &p = *kv.second;
+		connectedIds.push_back(p.playerId);
+		p.health = 100u;
+		if(isNewGame)
+			p.armour = 0u;
+		p.alive = true;
+		p.wantedStars = 0u;
+		wantedCrimeTracker_.ForceStars(p.playerId, 0u, lastStepNowMs_);
+	}
+
+	cfg_.manifest.coopCampaignId = newCampaignId;
+	storyCoop_.ResetForWorldReload(newCampaignId, connectedIds, cfg_.manifest.coopSharedLives, isNewGame);
+
+	// Broadcast cleared mission blips, cleared scripted camera, wanted reset, downed reset,
+	// and the bumped worldReloadSeq mission state snapshot to every connected peer!
+	{
+		ByteWriter bw(16);
+		bw.WriteU8(static_cast<uint8_t>(PacketType::CoopMissionBlipSync));
+		storyCoop_.BlipBatch().Encode(bw);
+		BroadcastEncrypted(Channel::Events, bw.Buffer());
+	}
+	{
+		CoopScriptedCameraState clearCam{};
+		clearCam.active = false;
+		ByteWriter cw(8);
+		cw.WriteU8(static_cast<uint8_t>(PacketType::CoopScriptedCameraSync));
+		clearCam.Encode(cw);
+		BroadcastEncrypted(Channel::Events, cw.Buffer());
+	}
+	for(auto &kv : peers_){
+		if(!kv.second || kv.second->authState != PeerAuthState::Authenticated)
+			continue;
+		ByteWriter ww(8);
+		ww.WriteU8(static_cast<uint8_t>(PacketType::WantedLevelUpdate));
+		ww.WriteU8(kv.second->playerId);
+		ww.WriteU8(0u);
+		ww.WriteU8(cfg_.manifest.wanted == WantedPolicy::SharedCoop ? 1u : 0u);
+		SendEncrypted(*kv.second, Channel::Control, ww.Buffer());
+	}
+	BroadcastCoopDownedStates();
+	BroadcastCoopMissionState();
+	return true;
+}
+
 void NetCoordinator::BroadcastMatchLifecycle()
 {
 	ByteWriter w(32);
@@ -5423,6 +5492,7 @@ bool NetClientSession::Connect(const std::string &host, uint16_t port)
 	connectStartMs_ = 0;
 	everConnected_ = false;
 	unexpectedDisconnect_ = false;
+	hasReceivedCoopMissionState_ = false;
 	if(!transport_->ConnectClient(host, port)){
 		state_ = State::Disconnected;
 		return false;
@@ -5459,6 +5529,36 @@ void NetClientSession::Disconnect()
 	pendingPickups_.clear();
 	pendingPlayerHealths_.clear();
 	coopActivityState_ = {};
+	hasReceivedCoopMissionState_ = false;
+}
+
+void NetClientSession::ClearTransientWorldStateForCoopReload()
+{
+	knownEntities_.clear();
+	remoteVehicles_.clear();
+	remoteAmbientPeds_.clear();
+	localVehicleId_ = kInvalidEntityId;
+	localVehicleSeat_ = 7u;
+	effectiveWantedStars_ = 0u;
+	pendingWorldEffects_.clear();
+	pendingProjectiles_.clear();
+	pendingTempClaims_.clear();
+	pendingAssignedIds_.clear();
+	pendingAdopts_.clear();
+	pendingCustodies_.clear();
+	pendingCarPromotions_.clear();
+	pendingPedSpeeches_.clear();
+	pendingResprays_.clear();
+	pendingVehicleRadios_.clear();
+	pendingVehicleBombs_.clear();
+	pendingGarageDoors_.clear();
+	pendingPickups_.clear();
+	pendingCoopCutscenes_.clear();
+	pendingCoopTriggers_.clear();
+	storyCoopBlips_ = {};
+	storyCoopScriptedCam_ = {};
+	storyCoopDowned_.clear();
+	storyCoopTeamWiped_ = false;
 }
 
 void NetClientSession::UpdateServerClock(uint32_t serverTimeMs, uint32_t localNowMs, bool hardReset)
@@ -6135,6 +6235,7 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 		case PacketType::CoopMissionStateSync: {
 			CoopMissionStateSnapshot snap{};
 			if(!snap.Decode(r)) return;
+			hasReceivedCoopMissionState_ = true;
 			storyCoopMissionState_ = std::move(snap);
 			if(storyCoopMissionState_.phase != CoopMissionPhase::MissionActive){
 				storyCoopTeamWiped_ = false;

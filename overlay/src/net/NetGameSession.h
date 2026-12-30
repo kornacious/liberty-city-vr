@@ -145,6 +145,10 @@ void RequestJoinWithReload(const std::string &hostIp,
 void RequestJoinByRoomCodeWithReload(const std::string &roomCode);
 void RequestDisconnectToSinglePlayerWithReload();
 void RequestDisconnectToMainMenuOrSpWithReload();
+bool RequestReloadStoryCoopHostWorld(const std::string &coopSavePath,
+                                     uint64_t campaignId = 0,
+                                     bool fromSpSlot = false);
+bool RequestHostStoryCoopMenuRestart(bool wantToLoad, int32_t saveSlot);
 bool HasPendingWorldTransition();
 bool IsPendingTransitionReturnToMainMenu();
 // Executed at the top of the main frame loop (outside CGame::Process / CWorld::Process).

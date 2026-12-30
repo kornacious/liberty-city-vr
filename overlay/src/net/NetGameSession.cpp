@@ -345,6 +345,12 @@ bool gPrevLeadPrisonOutfit = false;
 bool gPrevAppliedPrisonOutfit = false;
 bool gPrevLeadPlayingIntro = false;
 bool gNonLeadIntroTrafficSuppressed = false;
+bool gHasInitializedCoopWorldReloadSeq = false;
+uint16_t gLastAppliedCoopWorldReloadSeq = 0;
+bool gPendingCoopReloadRegroup = false;
+bool gPendingCoopReloadIsNewGame = false;
+uint32_t gPendingCoopReloadRegroupSinceMs = 0;
+Vec3 gCoopReloadOldLeadPos{};
 uint32_t gLastLeadBuildingSwapHash = 0;
 uint32_t gLastAppliedBuildingSwapHash = 0;
 uint32_t gLastLeadMissionObjectsHash = 0;
@@ -7401,6 +7407,12 @@ void ResetStoryCoopRuntimeState()
 	gPrevAppliedPrisonOutfit = false;
 	gPrevLeadPlayingIntro = false;
 	gNonLeadIntroTrafficSuppressed = false;
+	gHasInitializedCoopWorldReloadSeq = false;
+	gLastAppliedCoopWorldReloadSeq = 0;
+	gPendingCoopReloadRegroup = false;
+	gPendingCoopReloadIsNewGame = false;
+	gPendingCoopReloadRegroupSinceMs = 0;
+	gCoopReloadOldLeadPos = {};
 	gLastLeadBuildingSwapHash = 0;
 	gLastAppliedBuildingSwapHash = 0;
 	gLastLeadMissionObjectsHash = 0;
@@ -8924,6 +8936,129 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 	}else{
 		// 4. Non-Lead Story Co-op client loop
 		const CoopMissionStateSnapshot &ms = gClient->CurrentStoryCoopMissionState();
+
+		// 4a0. In-session Story Co-op world reload triggered by Listen-Host (New Game or Load Save
+		//      without shutting down the server or disconnecting peers).
+		if(gClient->HasReceivedCoopMissionState()){
+			if(!gHasInitializedCoopWorldReloadSeq){
+				gHasInitializedCoopWorldReloadSeq = true;
+				gLastAppliedCoopWorldReloadSeq = ms.worldReloadSeq;
+			}else if(ms.worldReloadSeq != gLastAppliedCoopWorldReloadSeq){
+				gLastAppliedCoopWorldReloadSeq = ms.worldReloadSeq;
+				gPendingCutsceneSeekMs = 0u;
+				gHasLastCutsceneStreamCamPos = false;
+				RestoreHiddenCutsceneStaticDoors();
+				ClearSyncedCoopMissionBlips();
+				ClearSyncedCoopMissionObjects();
+				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+					CCutsceneMgr::FinishCutscene();
+				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
+					CCutsceneMgr::DeleteCutsceneData();
+				if(gLocalApplyingScriptedCam){
+					gLocalApplyingScriptedCam = false;
+					TheCamera.SetWideScreenOff();
+					TheCamera.RestoreWithJumpCut();
+					if(CPad::GetPad(0) != nil)
+						CPad::GetPad(0)->SetEnablePlayerControls(PLAYERCONTROL_CUTSCENE);
+				}
+				if(IsLocalPlayerPassenger()){
+					CVehicle *pv = nil;
+					uint8_t ps = 7u;
+					GetLocalPassengerVehicleAndSeat(&pv, &ps);
+					FinalizePassengerExitNow(pv, gClient->LocalVehicleId(), ps);
+				}
+				if(localPed != nil && localPed->bInVehicle)
+					DetachLocalPlayerFromVehicle(localPed);
+				CTheScripts::UndoBuildingSwaps();
+				CTheScripts::UndoEntityInvisibilitySettings();
+				gLastAppliedBuildingSwapHash = 0u;
+				gLastAppliedMissionObjectsHash = 0u;
+				gAppliedCoopSpecialNames = {};
+				gLocalCoopDowned = false;
+				gLocalCoopSpectating = false;
+				gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
+				gHandledCoopTeamWipe = false;
+				gReportedLocalBustedInMission = false;
+
+				// Purge stale world entities from the previous save while keeping active remote player avatars.
+				DestroyAllWorldEntities();
+				{
+					ScopedReplicaGuard guard;
+					if(CPedPool *pPool = CPools::GetPedPool()){
+						for(int32 i = pPool->GetSize() - 1; i >= 0; --i){
+							CPed *p = pPool->GetSlot(i);
+							if(p == nil || p->IsPlayer()) continue;
+							bool isRemotePlayer = false;
+							for(auto &rkv : gRemoteProxies){
+								if(ResolveAvatarProxyPed(rkv.second) == p){
+									isRemotePlayer = true;
+									break;
+								}
+							}
+							if(isRemotePlayer) continue;
+							CWorld::Remove(p);
+							delete p;
+						}
+					}
+					if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+						for(int32 i = vPool->GetSize() - 1; i >= 0; --i){
+							CVehicle *v = vPool->GetSlot(i);
+							if(v == nil || v->IsTrain()) continue;
+							CWorld::Remove(v);
+							delete v;
+						}
+					}
+				}
+
+				if(localPed != nil){
+					localPed->m_fHealth = 100.0f;
+					if(localPed->m_pWanted != nil)
+						localPed->m_pWanted->SetWantedLevel(0);
+					if(ms.worldReloadIsNewGame){
+						localPed->ClearWeapons();
+						localPed->m_fArmour = 0.0f;
+						CWorld::Players[0].m_nMoney = 0;
+					}
+				}
+				if(ms.worldReloadIsNewGame){
+					gNonLeadIntroTrafficSuppressed = true;
+					QuestTrafficVisibility::SetMultiplayerNoTraffic(true);
+					gPrevAppliedPrisonOutfit = false;
+				}
+				gCoopReloadOldLeadPos = {};
+				const uint8_t leadId = gClient->ScriptLeadPlayerId();
+				if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u)
+					gCoopReloadOldLeadPos = lIt->second.lastSampled.rootPos;
+				gPendingCoopReloadRegroup = true;
+				gPendingCoopReloadIsNewGame = ms.worldReloadIsNewGame;
+				gPendingCoopReloadRegroupSinceMs = nowMs;
+				ShowModeHudBanner(ms.worldReloadIsNewGame
+				                      ? "HOST STARTED A NEW CO-OP GAME!"
+				                      : "HOST LOADED A CO-OP SAVE - REGROUPING...",
+				                  2600u, SOUND_CLOCK_TICK);
+			}
+		}
+
+		// Complete deferred post-reload regroup once Lead's new world position arrives (and not in intro/cutscene).
+		if(gPendingCoopReloadRegroup && !CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			if(!gPendingCoopReloadIsNewGame || !ms.leadPlayingIntro){
+				const uint8_t leadId = gClient->ScriptLeadPlayerId();
+				if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u){
+					const Vec3 &lp = lIt->second.lastSampled.rootPos;
+					const float dx = lp.x - gCoopReloadOldLeadPos.x;
+					const float dy = lp.y - gCoopReloadOldLeadPos.y;
+					const float dz = lp.z - gCoopReloadOldLeadPos.z;
+					const bool movedToNewWorld = (dx * dx + dy * dy + dz * dz) > (2.0f * 2.0f);
+					const bool waitedEnough = (nowMs >= gPendingCoopReloadRegroupSinceMs &&
+					                           (nowMs - gPendingCoopReloadRegroupSinceMs) >= 650u);
+					if((std::fabs(lp.x) > 0.1f || std::fabs(lp.y) > 0.1f) && (movedToNewWorld || waitedEnough)){
+						SpawnLocalPlayerNearCoopLead(localPid, lp, lIt->second.lastSampled.bodyYawRad);
+						gPendingCoopReloadRegroup = false;
+					}
+				}
+			}
+		}
+
 		// 4a. Sync story island unlocks, building swaps / hidden doors (Luigi's Club, Callahan Bridge),
 		//     MI_SPECIAL01..04 story character models, and Claude's prison jumpsuit vs leather jacket!
 		CStats::IndustrialPassed = (ms.islandUnlockMask & 1u) ? 1 : 0;
@@ -9351,6 +9486,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}else if(ce.action == CoopCutsceneAction::EndAndRegroup){
 				gPendingCutsceneSeekMs = 0u;
 				gHasLastCutsceneStreamCamPos = false;
+				gPendingCoopReloadRegroup = false;
 				RestoreHiddenCutsceneStaticDoors();
 				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
 					CCutsceneMgr::FinishCutscene();
@@ -16933,6 +17069,42 @@ bool IsPendingTransitionReturnToMainMenu()
 	return gPendingTransition.kind == SessionTransitionKind::ReturnToMainMenu;
 }
 
+bool RequestReloadStoryCoopHostWorld(const std::string &coopSavePath,
+                                     uint64_t campaignId,
+                                     bool fromSpSlot)
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator || !gClient ||
+	   gHostCoordinator->Manifest().mode != GameModeId::StoryCoop)
+		return false;
+	gPendingTransition.Clear();
+	gPendingTransition.kind = SessionTransitionKind::ReloadStoryCoopHostWorld;
+	gPendingTransition.mode = GameModeId::StoryCoop;
+	gPendingTransition.arena = ArenaMapId::LibertyCity;
+	gPendingTransition.coopSavePath = coopSavePath;
+	gPendingTransition.coopCampaignId = campaignId;
+	gPendingTransition.coopReloadFromSpSlot = fromSpSlot;
+	gStatusText = coopSavePath.empty() ? "STARTING NEW CO-OP GAME..." : "LOADING CO-OP SAVE...";
+	return true;
+}
+
+bool RequestHostStoryCoopMenuRestart(bool wantToLoad, int32_t saveSlot)
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator || !gClient ||
+	   gHostCoordinator->Manifest().mode != GameModeId::StoryCoop)
+		return false;
+	if(!wantToLoad)
+		return RequestReloadStoryCoopHostWorld("", 0u, false);
+	MakeValidSaveName(saveSlot);
+	std::string spPath(ValidSaveName);
+	if(spPath.empty() || !VerifyTempSaveFile(spPath)){
+		if(LoadFileName[0] != '\0' && VerifyTempSaveFile(LoadFileName))
+			spPath = LoadFileName;
+		else
+			return false;
+	}
+	return RequestReloadStoryCoopHostWorld(spPath, 0u, /*fromSpSlot=*/true);
+}
+
 bool RequestRestoreQuickSnapshot()
 {
 	if(gRole != SessionRole::Offline || !HasQuickSnapshot())
@@ -16986,6 +17158,149 @@ bool ExecutePendingWorldTransition()
 		gEnteredMpFromMainMenu = false;
 		QuestSetMultiplayerMissionless(false);
 		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+		return true;
+	}
+
+	// Story Co-op Listen-Host in-session world reload (New Game or Load Save) WITHOUT
+	// shutting down the listen server, dropping the room code, or disconnecting joined peers!
+	if(req.kind == SessionTransitionKind::ReloadStoryCoopHostWorld){
+		if(gRole != SessionRole::HostListenServer || !gHostCoordinator || !gClient ||
+		   gHostCoordinator->Manifest().mode != GameModeId::StoryCoop)
+			return false;
+
+		// Ensure Host (P0) owns Script Lead so the newly reloaded main.scm is authoritative.
+		if(gHostCoordinator->ScriptLeadPlayerId() != 0u)
+			gHostCoordinator->TransferScriptLead(0u);
+
+		// Release any active cutscene BEFORE CGame::ShutDownForRestart() deletes FindPlayerPed().
+		if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded()){
+			if(CCutsceneMgr::IsRunning())
+				CCutsceneMgr::FinishCutscene();
+			CCutsceneMgr::DeleteCutsceneData();
+		}
+
+		// Destroy local rendered proxies & world mirrors without disconnecting ENet or stopping the coordinator.
+		WorldSession::ClearDistributedClientHooks();
+		DestroyAllProxies();
+		ResetStoryCoopRuntimeState();
+		gClient->ClearTransientWorldStateForCoopReload();
+		PlayerAvatarModel::ResetForWorldReload(true);
+		CPad::ResetCheats();
+		CPad::StopPadsShaking();
+		DMAudio.ChangeMusicMode(MUSICMODE_DISABLE);
+		CTimer::Stop();
+
+		bool loadedStoryCoopSave = false;
+		if(!req.coopSavePath.empty() && VerifyTempSaveFile(req.coopSavePath)){
+			CStreaming::DeleteAllRwObjects();
+			CFileMgr::SetDir("");
+			std::snprintf(LoadFileName, sizeof(LoadFileName), "%s", req.coopSavePath.c_str());
+			FrontEndMenuManager.m_bWantToLoad = true;
+			b_FoundRecentSavedGameWantToLoad = true;
+			loadedStoryCoopSave = true;
+			if(req.coopReloadFromSpSlot){
+				// Loading an SP slot in-session: never overwrite the user's SP slot on Co-op autosave!
+				gActiveCoopSavePath.clear();
+				gActiveCoopCampaignId = coopsave::GenerateCampaignId(static_cast<uint64_t>(SessionClockMs()));
+				gActiveCoopMeta = coopsave::CoopSaveMetadata{};
+				gActiveCoopMeta.campaignId = gActiveCoopCampaignId;
+				gActiveCoopMeta.lastMissionName = "CO-OP CAMPAIGN";
+			}else{
+				gActiveCoopSavePath = req.coopSavePath;
+				gActiveCoopCampaignId = req.coopCampaignId
+					? req.coopCampaignId
+					: coopsave::GenerateCampaignId(static_cast<uint64_t>(SessionClockMs()));
+				coopsave::ReadMetadata(coopsave::MetaPathForSave(req.coopSavePath), gActiveCoopMeta);
+			}
+		}else{
+			FrontEndMenuManager.m_bWantToLoad = false;
+			b_FoundRecentSavedGameWantToLoad = false;
+			gActiveCoopSavePath.clear();
+			gActiveCoopCampaignId = coopsave::GenerateCampaignId(static_cast<uint64_t>(SessionClockMs()));
+			gActiveCoopMeta = coopsave::CoopSaveMetadata{};
+			gActiveCoopMeta.campaignId = gActiveCoopCampaignId;
+			gActiveCoopMeta.lastMissionName = "NEW CO-OP CAMPAIGN";
+		}
+
+		// Reset server world entities & broadcast the bumped worldReloadSeq to all connected peers
+		// BEFORE the blocking restart so peers immediately purge the previous world and stay alive!
+		gHostCoordinator->ResetWorldForCoopReload(gActiveCoopCampaignId, !loadedStoryCoopSave);
+		for(int p = 0; p < 4; ++p){
+			const uint32_t tNow = SessionClockMs();
+			gHostCoordinator->Step(tNow);
+			gClient->Step(tNow);
+		}
+
+		QuestSetMultiplayerMissionless(false);
+		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
+		gInWorldTransition = true;
+		CGame::ShutDownForRestart();
+		CGame::InitialiseWhenRestarting();
+		gInWorldTransition = false;
+		const bool loadSucceeded = loadedStoryCoopSave && FrontEndMenuManager.m_bWantToLoad;
+		FrontEndMenuManager.m_bWantToLoad = false;
+		b_FoundRecentSavedGameWantToLoad = false;
+		FrontEndMenuManager.m_bWantToRestart = false;
+		FrontEndMenuManager.m_bFirstTime = false;
+		DMAudio.ChangeMusicMode(MUSICMODE_GAME);
+
+		// If an attempted save load failed and GTA III fell back to New Game, notify peers as New Game.
+		if(loadedStoryCoopSave && !loadSucceeded)
+			gHostCoordinator->ResetWorldForCoopReload(gActiveCoopCampaignId, true);
+
+		// Pump network right after reload so ENet heartbeats never time out during heavy save loads.
+		for(int p = 0; p < 4; ++p){
+			const uint32_t tNow = SessionClockMs();
+			gHostCoordinator->Step(tNow);
+			gClient->Step(tNow);
+		}
+
+		WorldSession::SetMode(WorldSession::EngineMode::MultiplayerClient);
+		for(int i = 0; i < 4 && (FindPlayerPed() == nil || CGarages::NumGarages == 0); ++i)
+			CTheScripts::Process();
+		QuestSetMultiplayerMissionless(false);
+
+		const SessionManifest &m = gHostCoordinator->Manifest();
+		const size_t playerCount = std::max<size_t>(1u, gHostCoordinator->ConnectedPlayerCount());
+		ApplyMultiplayerWorldPolicies(true, m.traffic, m.hostTier, playerCount);
+		InstallDistributedWorldHooks();
+		EnsureMultiplayerRestartPoints();
+		EnsureClaudeModelLoaded();
+		gDisallowedCheatsResetDone = false;
+		gAllIslandsUnlockedApplied = false;
+		EnforceMultiplayerCheatPolicy(m.allowCheats);
+		ApplyUnlockAllIslandsIfNeeded(m.unlockAllIslands);
+		if(m.wanted == WantedPolicy::Disabled){
+			CWanted::SetMaximumWantedLevel(0);
+		}else{
+			CWanted::SetMaximumWantedLevel(static_cast<int32>(std::clamp<uint8_t>(m.maxWantedStars, 1u, 6u)));
+		}
+		if(loadSucceeded){
+			CGame::playingIntro = false;
+			TheCamera.m_WideScreenOn = false;
+			TheCamera.Fade(0.0f, FADE_IN);
+			TheCamera.RestoreWithJumpCut();
+		}
+		FrontEndMenuManager.m_bMenuActive = false;
+		FrontEndMenuManager.m_bGameNotLoaded = false;
+		FrontEndMenuManager.m_bMultiplayerMenuActive = false;
+		CWorld::Players[0].MakePlayerSafe(false);
+
+		gInitialArenaSpawnDone = true;
+		gStarterLoadoutApplied = true;
+		gLastRigSendMs = 0u;
+		gLastAmbientSendMs = 0u;
+		gLastDriverVehSendMs = 0u;
+		gLastCoopMissionStateSyncMs = 0u;
+		gLastCoopMissionBlipSyncMs = 0u;
+		gLastCoopGarageSyncMs = 0u;
+		gLastPrunedPolicyValid = false;
+		gStatusText = "HOSTING " + gHostCoordinator->RoomCode();
+		ShowModeHudBanner(loadSucceeded ? "CO-OP SAVE LOADED - SERVER KEPT!" : "NEW CO-OP GAME STARTED!",
+		                  2400u, SOUND_CLOCK_TICK);
+		std::fprintf(stderr, "[NetSession] Story Co-op host in-session reload complete (load=%d succeeded=%d players=%zu)\n",
+			loadedStoryCoopSave ? 1 : 0, loadSucceeded ? 1 : 0, gHostCoordinator->ConnectedPlayerCount());
+		QuestPda::ForceCloseAll();
 		return true;
 	}
 
@@ -19335,10 +19650,14 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		if(!editableOffline) return false;
 		CycleSelectedArena(direction);
 		return true;
-	case MpMenuRowAction::CycleCoopSaveSource:
-		if(!editableOffline) return false;
+	case MpMenuRowAction::CycleCoopSaveSource: {
+		const bool canEditCoopHost = (gRole == SessionRole::HostListenServer &&
+		                              gHostCoordinator &&
+		                              gHostCoordinator->Manifest().mode == GameModeId::StoryCoop);
+		if(!editableOffline && !canEditCoopHost) return false;
 		CycleSelectedCoopSave(direction);
 		return true;
+	}
 	case MpMenuRowAction::CycleCoopDifficulty:
 		if(!editableOffline) return false;
 		CycleSelectedCoopDifficulty(direction);
@@ -19553,6 +19872,38 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 		RequestDisconnectToMainMenuOrSpWithReload();
 		outNotice = gEnteredMpFromMainMenu ? "RETURNING TO MAIN MENU..." : "RETURNING TO SINGLEPLAYER...";
 		return true;
+	case MpMenuRowAction::ReloadStoryCoopWorld: {
+		if(gRole != SessionRole::HostListenServer || !gHostCoordinator ||
+		   gHostCoordinator->Manifest().mode != GameModeId::StoryCoop){
+			outNotice = "STORY CO-OP HOST ONLY";
+			return false;
+		}
+		if(gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size() &&
+		   gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].source == coopsave::CoopStartSource::ImportSinglePlayerSlot){
+			std::string cloneMsg;
+			if(!ImportSelectedSpSaveToCoop(&cloneMsg)){
+				outNotice = cloneMsg;
+				return false;
+			}
+		}
+		std::string savePath;
+		uint64_t campId = 0;
+		if(gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size()){
+			const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
+			if(ch.source == coopsave::CoopStartSource::CoopAutosave ||
+			   ch.source == coopsave::CoopStartSource::CoopManualSlot ||
+			   ch.source == coopsave::CoopStartSource::CoopMirrorSlot){
+				savePath = ch.savePath;
+				campId = ch.campaignId;
+			}
+		}
+		if(!RequestReloadStoryCoopHostWorld(savePath, campId, false)){
+			outNotice = "WORLD RELOAD UNAVAILABLE";
+			return false;
+		}
+		outNotice = savePath.empty() ? "STARTING NEW CO-OP GAME..." : "LOADING CO-OP SAVE...";
+		return true;
+	}
 	case MpMenuRowAction::ImportSpSaveToCoop:
 		return ImportSelectedSpSaveToCoop(&outNotice);
 	case MpMenuRowAction::DeleteSelectedCoopSave:

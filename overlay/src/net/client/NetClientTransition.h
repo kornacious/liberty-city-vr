@@ -21,7 +21,8 @@ enum class SessionTransitionKind : uint8_t {
 	JoinRoomCode = 3,
 	ReturnToSinglePlayer = 4,
 	RestoreQuickSnapshot = 5,
-	ReturnToMainMenu = 6
+	ReturnToMainMenu = 6,
+	ReloadStoryCoopHostWorld = 7
 };
 
 struct SessionTransitionRequest {
@@ -34,6 +35,7 @@ struct SessionTransitionRequest {
 	// Story Co-op campaign start save path (empty = New Co-op Campaign)
 	std::string coopSavePath;
 	uint64_t coopCampaignId = 0;
+	bool coopReloadFromSpSlot = false;
 	bool fromMainMenu = false;
 
 	bool Pending() const { return kind != SessionTransitionKind::None; }

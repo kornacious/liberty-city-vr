@@ -156,6 +156,10 @@ struct CoopMissionStateSnapshot {
 	// Active MISSION_OBJECT props spawned by Lead's main.scm (bridge debris, roadblocks, mission props)
 	uint32_t missionObjectsHash = 0;
 	std::vector<CoopMissionObjectEntry> missionObjects;
+	// Monotonic sequence bumped when Listen-Host reloads the Story Co-op world in-session
+	// (New Game or Load Save) without shutting down the server or disconnecting peers.
+	uint16_t worldReloadSeq = 0;
+	bool worldReloadIsNewGame = false;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -192,6 +196,8 @@ struct CoopMissionStateSnapshot {
 		w.WriteU8(moc);
 		for(uint8_t i = 0; i < moc; ++i)
 			missionObjects[i].Encode(w);
+		w.WriteU16(worldReloadSeq);
+		w.WriteU8(worldReloadIsNewGame ? 1u : 0u);
 	}
 
 	bool Decode(ByteReader &r)
@@ -221,6 +227,8 @@ struct CoopMissionStateSnapshot {
 		hiddenEntities.clear();
 		missionObjectsHash = 0;
 		missionObjects.clear();
+		worldReloadSeq = 0;
+		worldReloadIsNewGame = false;
 		if(r.Remaining() >= 1){
 			uint8_t leadFlags = 0;
 			if(!r.ReadU8(leadFlags))
@@ -259,6 +267,12 @@ struct CoopMissionStateSnapshot {
 					if(!mo.Decode(r))
 						return false;
 					missionObjects.push_back(mo);
+				}
+				if(r.Remaining() >= 3){
+					uint8_t isNew = 0;
+					if(!r.ReadU16(worldReloadSeq) || !r.ReadU8(isNew))
+						return false;
+					worldReloadIsNewGame = (isNew != 0u);
 				}
 			}
 		}
@@ -981,6 +995,8 @@ public:
 	{
 		campaignId_ = campaignId;
 		scriptLeadPlayerId_ = kInvalidPlayerId;
+		worldReloadSeq_ = 0u;
+		worldReloadIsNewGame_ = false;
 		missionState_ = CoopMissionStateSnapshot{};
 		missionState_.sharedLivesMax = sharedLivesMax;
 		missionState_.sharedLivesRemaining = sharedLivesMax;
@@ -989,6 +1005,32 @@ public:
 		cutsceneActive_ = false;
 		cutsceneSkipVoteMask_ = 0u;
 		downed_.Reset(sharedLivesMax);
+	}
+
+	void ResetForWorldReload(uint64_t newCampaignId,
+	                         const std::vector<uint8_t> &connectedIds,
+	                         uint8_t sharedLivesMax,
+	                         bool isNewGame)
+	{
+		campaignId_ = newCampaignId;
+		++worldReloadSeq_;
+		if(worldReloadSeq_ == 0u)
+			worldReloadSeq_ = 1u;
+		worldReloadIsNewGame_ = isNewGame;
+		missionState_ = CoopMissionStateSnapshot{};
+		missionState_.phase = CoopMissionPhase::FreeRoamBetweenMissions;
+		missionState_.sharedLivesMax = sharedLivesMax;
+		missionState_.sharedLivesRemaining = sharedLivesMax;
+		missionState_.leadPlayingIntro = isNewGame;
+		missionState_.worldReloadSeq = worldReloadSeq_;
+		missionState_.worldReloadIsNewGame = worldReloadIsNewGame_;
+		blipBatch_ = CoopMissionBlipBatch{};
+		garageSnapshot_ = CoopHideoutGarageSnapshot{};
+		cutsceneActive_ = false;
+		cutsceneSkipVoteMask_ = 0u;
+		downed_.Reset(sharedLivesMax);
+		for(uint8_t pid : connectedIds)
+			downed_.AddPlayer(pid);
 	}
 
 	uint8_t ScriptLeadPlayerId() const { return scriptLeadPlayerId_; }
@@ -1059,6 +1101,8 @@ public:
 		}
 		missionState_.sharedLivesRemaining = downed_.SharedLivesRemaining();
 		missionState_.sharedLivesMax = downed_.SharedLivesMax();
+		missionState_.worldReloadSeq = worldReloadSeq_;
+		missionState_.worldReloadIsNewGame = worldReloadIsNewGame_;
 	}
 
 	void SetBlipBatch(const CoopMissionBlipBatch &batch) { blipBatch_ = batch; }
@@ -1098,6 +1142,8 @@ public:
 private:
 	uint64_t campaignId_ = 0;
 	uint8_t scriptLeadPlayerId_ = kInvalidPlayerId;
+	uint16_t worldReloadSeq_ = 0;
+	bool worldReloadIsNewGame_ = false;
 	CoopMissionStateSnapshot missionState_{};
 	CoopMissionBlipBatch blipBatch_{};
 	CoopHideoutGarageSnapshot garageSnapshot_{};

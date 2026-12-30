@@ -762,6 +762,7 @@ static void ClearNetConfirm() { gNetConfirm.Clear(); }
 static bool PdaActionNeedsConfirm(lcvr::net::MpMenuRowAction action) {
 	using lcvr::net::MpMenuRowAction;
 	return action == MpMenuRowAction::HostOrDisconnect ||
+	       action == MpMenuRowAction::ReloadStoryCoopWorld ||
 	       action == MpMenuRowAction::DirectConnect ||
 	       action == MpMenuRowAction::JoinRoomCode ||
 	       action == MpMenuRowAction::JoinLanServer ||
@@ -774,10 +775,12 @@ void RefreshNetRows() {
 	gNetRowBindings.clear();
 
 	if(gNetConfirm.Active()) {
+		const bool isReloadCoop = (gNetConfirm.action == MpMenuRowAction::ReloadStoryCoopWorld);
 		const bool isLeave = (gNetConfirm.action == MpMenuRowAction::HostOrDisconnect && NetGameSession::IsActive());
-		gNetHeader = isLeave
-			? "LEAVE MULTIPLAYER & RESTORE SINGLEPLAYER?"
-			: "ENTER MULTIPLAYER SESSION?";
+		gNetHeader = isReloadCoop
+			? "RELOAD CO-OP WORLD IN-SESSION?"
+			: (isLeave ? "LEAVE MULTIPLAYER & RESTORE SINGLEPLAYER?"
+			           : "ENTER MULTIPLAYER SESSION?");
 		auto pushConfirm = [&](const std::string &lbl, const std::string &val, bool avail, MpMenuRowAction act) {
 			QuestPdaUi::RowView rv;
 			rv.label = lbl;
@@ -787,7 +790,12 @@ void RefreshNetRows() {
 			gNetRows.push_back(std::move(rv));
 			gNetRowBindings.push_back({ act, -1 });
 		};
-		if(isLeave) {
+		if(isReloadCoop) {
+			pushConfirm("CONFIRM RELOAD", "KEEP SERVER", true, MpMenuRowAction::ConfirmTransition);
+			pushConfirm("CANCEL", "STAY IN WORLD", true, MpMenuRowAction::CancelTransition);
+			pushConfirm("TARGET", gNetConfirm.label, false, MpMenuRowAction::None);
+			pushConfirm("NOTE", "PLAYERS STAY CONNECTED", false, MpMenuRowAction::None);
+		} else if(isLeave) {
 			pushConfirm("CONFIRM LEAVE", "RETURN TO SP", true, MpMenuRowAction::ConfirmTransition);
 			pushConfirm("CANCEL", "STAY IN MP", true, MpMenuRowAction::CancelTransition);
 			pushConfirm("NOTE", "RESTORES TEMP SP SNAPSHOT", false, MpMenuRowAction::None);

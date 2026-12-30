@@ -268,6 +268,7 @@ public:
 	const CoopMissionStateSnapshot &CurrentStoryCoopMissionState() const { return storyCoop_.MissionState(); }
 	const CoopDownedController &StoryCoopDowned() const { return storyCoop_.Downed(); }
 	bool TransferScriptLead(uint8_t newLeadPlayerId);
+	bool ResetWorldForCoopReload(uint64_t newCampaignId, bool isNewGame);
 	void RestartMatch(uint32_t nowMs);
 	void AutoBalanceTeams(uint32_t nowMs);
 	void ForceStartMatch(uint32_t nowMs);
@@ -612,6 +613,8 @@ public:
 		       scriptLeadPlayerId_ == localPlayerId_;
 	}
 	const CoopMissionStateSnapshot &CurrentStoryCoopMissionState() const { return storyCoopMissionState_; }
+	bool HasReceivedCoopMissionState() const { return hasReceivedCoopMissionState_; }
+	void ClearTransientWorldStateForCoopReload();
 	const CoopMissionBlipBatch &CurrentStoryCoopBlips() const { return storyCoopBlips_; }
 	const CoopScriptedCameraState &CurrentStoryCoopScriptedCamera() const { return storyCoopScriptedCam_; }
 	uint32_t StoryCoopScriptedCameraSeq() const { return storyCoopScriptedCamSeq_; }
@@ -762,6 +765,7 @@ private:
 	std::vector<PlayerScoreEntry> scoreboard_;
 	// Phase V3-11: Story / Mission Co-op client state & queues
 	uint8_t scriptLeadPlayerId_ = kInvalidPlayerId;
+	bool hasReceivedCoopMissionState_ = false;
 	CoopMissionStateSnapshot storyCoopMissionState_{};
 	CoopMissionBlipBatch storyCoopBlips_{};
 	CoopScriptedCameraState storyCoopScriptedCam_{};

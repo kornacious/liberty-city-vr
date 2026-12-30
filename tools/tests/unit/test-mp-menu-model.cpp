@@ -111,6 +111,40 @@ int main()
 	}
 	assert(sawVoice && sawAvatar);
 
+	// 6. Live Story Co-op Host can switch save or start a New Game in-session without stopping the server;
+	//    non-host clients cannot.
+	{
+		in.selectedCoopSaveIsExisting = true;
+		in.selectedCoopSaveIsImportSp = false;
+		const auto hostPlayExisting = BuildMultiplayerMenuPage(MpHubTab::PlayHost, in);
+		bool sawEditablePicker = false, sawLoadAction = false;
+		for(const auto &r : hostPlayExisting.rows){
+			if(r.action == MpMenuRowAction::CycleCoopSaveSource && r.available) sawEditablePicker = true;
+			if(r.action == MpMenuRowAction::ReloadStoryCoopWorld && r.available &&
+			   r.label == "LOAD SELECTED CO-OP SAVE" && r.value == "KEEP SERVER")
+				sawLoadAction = true;
+		}
+		assert(sawEditablePicker && sawLoadAction);
+
+		in.selectedCoopSaveIsExisting = false;
+		const auto hostPlayNew = BuildMultiplayerMenuPage(MpHubTab::PlayHost, in);
+		bool sawNewAction = false;
+		for(const auto &r : hostPlayNew.rows){
+			if(r.action == MpMenuRowAction::ReloadStoryCoopWorld && r.available &&
+			   r.label == "START NEW CO-OP GAME" && r.value == "KEEP SERVER")
+				sawNewAction = true;
+		}
+		assert(sawNewAction);
+
+		in.isHost = false;
+		const auto clientPlay = BuildMultiplayerMenuPage(MpHubTab::PlayHost, in);
+		for(const auto &r : clientPlay.rows){
+			assert(r.action != MpMenuRowAction::ReloadStoryCoopWorld);
+			if(r.action == MpMenuRowAction::CycleCoopSaveSource)
+				assert(!r.available);
+		}
+	}
+
 	std::printf("PASS test-mp-menu-model\n");
 	return 0;
 }

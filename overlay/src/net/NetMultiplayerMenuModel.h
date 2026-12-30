@@ -68,6 +68,7 @@ enum class MpMenuRowAction : uint8_t {
 	CycleMode,
 	CycleArena,
 	CycleCoopSaveSource,
+	ReloadStoryCoopWorld,
 	ImportSpSaveToCoop,
 	DeleteSelectedCoopSave,
 	CycleCoopDifficulty,
@@ -422,12 +423,18 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		pushRow("ACTIVE VARIANT", page.variantBadge, false);
 
 		if(isStory){
+			const bool canEditCoopSave = editableOffline || s.isHost;
 			pushHeader("CO-OP CAMPAIGN SAVE");
-			pushRow("CAMPAIGN SAVE", s.selectedCoopSaveLabel, editableOffline, MpMenuRowAction::CycleCoopSaveSource);
-			if(editableOffline && s.selectedCoopSaveIsImportSp){
+			pushRow("CAMPAIGN SAVE", s.selectedCoopSaveLabel, canEditCoopSave, MpMenuRowAction::CycleCoopSaveSource);
+			if(!editableOffline && s.isHost){
+				const bool isLoad = s.selectedCoopSaveIsExisting || s.selectedCoopSaveIsImportSp;
+				pushRow(isLoad ? "LOAD SELECTED CO-OP SAVE" : "START NEW CO-OP GAME",
+				        "KEEP SERVER", true, MpMenuRowAction::ReloadStoryCoopWorld);
+			}
+			if(canEditCoopSave && s.selectedCoopSaveIsImportSp){
 				pushRow("CLONE SP SAVE TO CO-OP", "COPY NOW", true, MpMenuRowAction::ImportSpSaveToCoop);
 			}
-			if(editableOffline && s.selectedCoopSaveIsExisting){
+			if(canEditCoopSave && s.selectedCoopSaveIsExisting){
 				pushRow("DELETE SELECTED CO-OP SAVE", "REMOVE", true, MpMenuRowAction::DeleteSelectedCoopSave);
 			}
 			pushRow("DIFFICULTY", CoopDifficultyPresetName(s.selectedCoopDifficulty),

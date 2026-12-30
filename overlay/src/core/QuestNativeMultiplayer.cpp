@@ -111,6 +111,7 @@ static void ClampSelectionAndScroll(const MpMenuPageView &page)
 static bool ActionNeedsWorldReloadConfirm(MpMenuRowAction action)
 {
 	return action == MpMenuRowAction::HostOrDisconnect ||
+	       action == MpMenuRowAction::ReloadStoryCoopWorld ||
 	       action == MpMenuRowAction::DirectConnect ||
 	       action == MpMenuRowAction::JoinRoomCode ||
 	       action == MpMenuRowAction::JoinLanServer ||
@@ -378,17 +379,26 @@ void VrDrawNativeMultiplayer()
 	             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(210, 195, 150, 255));
 
 	if(gMp.confirmOpen){
+		const bool isReloadCoop = (gMp.pendingAction == MpMenuRowAction::ReloadStoryCoopWorld);
+		const bool isLeaveMp = (gMp.pendingAction == MpMenuRowAction::HostOrDisconnect && NetGameSession::IsActive());
 		CSprite2d::DrawRect(CRect(X(50), Y(96), X(590), Y(260)), CRGBA(12, 16, 22, 220));
 		CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
-		NativeMpText("CONFIRM WORLD RELOAD", 320.0f, 112.0f,
+		NativeMpText(isReloadCoop ? "CONFIRM CO-OP WORLD RELOAD" : "CONFIRM WORLD RELOAD", 320.0f, 112.0f,
 		             BIGTEXT_X_SCALE, BIGTEXT_Y_SCALE, CRGBA(255, 217, 106, 255), false, true);
 		CFont::SetFontStyle(FONT_BANK);
 		NativeMpText(gMp.pendingLabel, 320.0f, 146.0f,
 		             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(225, 215, 185, 255), false, true);
-		NativeMpText("SINGLEPLAYER STATE WILL BE AUTO-SAVED TO TEMP SLOT", 320.0f, 166.0f,
+		const char *noteText = isReloadCoop
+			? "SERVER STAYS ONLINE - CONNECTED PLAYERS STAY JOINED"
+			: (isLeaveMp ? "RESTORES TEMP SINGLEPLAYER SNAPSHOT"
+			             : "SINGLEPLAYER STATE WILL BE AUTO-SAVED TO TEMP SLOT");
+		NativeMpText(noteText, 320.0f, 166.0f,
 		             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(185, 175, 145, 255), false, true);
 
-		const char *choices[2] = { "CONFIRM & ENTER MULTIPLAYER", "CANCEL" };
+		const char *confirmBtn = isReloadCoop
+			? "CONFIRM & RELOAD CO-OP WORLD"
+			: (isLeaveMp ? "CONFIRM & LEAVE MULTIPLAYER" : "CONFIRM & ENTER MULTIPLAYER");
+		const char *choices[2] = { confirmBtn, "CANCEL" };
 		CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
 		for(int c = 0; c < 2; ++c){
 			const float cy = 196.0f + c * 26.0f;

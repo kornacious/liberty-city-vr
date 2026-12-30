@@ -285,6 +285,64 @@ int main()
 		assert(flatCli.SampleRemoteRig(hostCli.LocalPlayerId(), flatCli.EstimatedServerTimeMs(et), rxLeadPose));
 		assert(std::fabs(rxLeadPose.rootPos.x - 105.0f) < 1.5f);
 		assert(std::fabs(rxLeadPose.rootPos.y - (-640.0f)) < 1.5f);
+
+		// Verify Story Co-op Listen-Host in-session reload (New Game & Load Save) keeps all
+		// peers connected, despawns stale world entities, and bumps worldReloadSeq cleanly!
+		const uint16_t oldVehId = enetSrv.ServerSpawnWorldEntity(
+			NetEntityKind::Vehicle, 111u, { 108.0f, -642.0f, 26.0f }, OwnershipTier::CruiseOwned);
+		assert(oldVehId != kInvalidEntityId);
+		for(int i = 0; i < 12; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			flatCli.Step(et);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(!enetSrv.Ownership().Entities().empty());
+
+		assert(enetSrv.ResetWorldForCoopReload(0x1122334455667788ull, /*isNewGame=*/true));
+		for(int i = 0; i < 15; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			flatCli.Step(et);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(hostCli.GetState() == NetClientSession::State::Connected);
+		assert(flatCli.GetState() == NetClientSession::State::Connected);
+		assert(enetSrv.ConnectedPlayerCount() == 2u);
+		assert(enetSrv.Ownership().Entities().empty());
+		assert(flatCli.KnownEntities().empty());
+		assert(flatCli.HasReceivedCoopMissionState());
+		assert(flatCli.CurrentStoryCoopMissionState().worldReloadSeq == 1u);
+		assert(flatCli.CurrentStoryCoopMissionState().worldReloadIsNewGame);
+
+		// Second reload (Load Save) increments worldReloadSeq to 2 and preserves it across normal Lead syncs!
+		assert(enetSrv.ResetWorldForCoopReload(0x9988776655443322ull, /*isNewGame=*/false));
+		for(int i = 0; i < 12; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			flatCli.Step(et);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(flatCli.CurrentStoryCoopMissionState().worldReloadSeq == 2u);
+		assert(!flatCli.CurrentStoryCoopMissionState().worldReloadIsNewGame);
+
+		CoopMissionStateSnapshot regularLeadSnap{};
+		regularLeadSnap.phase = CoopMissionPhase::FreeRoamBetweenMissions;
+		regularLeadSnap.worldReloadSeq = 0u; // Lead sends 0; coordinator must preserve authoritative seq=2!
+		assert(hostCli.SendCoopMissionState(regularLeadSnap));
+		for(int i = 0; i < 12; ++i){
+			et += 5u;
+			enetSrv.Step(et);
+			hostCli.Step(et);
+			flatCli.Step(et);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		assert(flatCli.CurrentStoryCoopMissionState().worldReloadSeq == 2u);
+		assert(!flatCli.CurrentStoryCoopMissionState().worldReloadIsNewGame);
+
 		flatCli.Disconnect();
 		hostCli.Disconnect();
 		enetSrv.Stop();
