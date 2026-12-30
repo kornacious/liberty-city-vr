@@ -355,6 +355,11 @@ std::vector<int32> gHiddenByMissionObjectBldgRefs;
 std::vector<int32> gHiddenByMissionObjectDummyRefs;
 bool gLocalCoopDowned = false;
 bool gLocalCoopSpectating = false;
+CoopPlayerLifeState gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
+bool gHandledCoopTeamWipe = false;
+bool gReportedLocalBustedInMission = false;
+bool gLeadHadMissionFlagScript = false;
+uint32_t gLeadOrphanOnMissionSinceMs = 0;
 bool gPrevLeadOnMission = false;
 bool gPrevLeadCutsceneRunning = false;
 std::string gLastLeadCutsceneName;
@@ -7402,7 +7407,18 @@ void ResetStoryCoopRuntimeState()
 	gLastAppliedMissionObjectsHash = 0;
 	gLocalCoopDowned = false;
 	gLocalCoopSpectating = false;
+	gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
+	gHandledCoopTeamWipe = false;
+	gReportedLocalBustedInMission = false;
+	gLeadHadMissionFlagScript = false;
+	gLeadOrphanOnMissionSinceMs = 0;
 	gPrevLeadOnMission = false;
+#ifdef MISSION_REPLAY
+	AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
+	doingMissionRetry = false;
+	WaitForMissionActivate = 0;
+	WaitForSave = 0;
+#endif
 	gPrevLeadCutsceneRunning = false;
 	gLastLeadCutsceneName.clear();
 	gCoopMissionSeq = 0;
@@ -7545,6 +7561,103 @@ bool OnStoryCoopMissionPassedAutosave()
 	if(!gClient->IsLocalScriptLead())
 		return true; // Non-lead never runs SP AutoSaveGame
 	TriggerCoopSaveAndMirrorSync({}, /*isAutosave=*/true, nullptr);
+	return true;
+}
+
+void OnStoryCoopMissionTerminated(bool wasMissionFlag, bool deatharrestExecuted)
+{
+	(void)deatharrestExecuted;
+	if(!wasMissionFlag || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop || !gClient->IsLocalScriptLead())
+		return;
+	// Guarantee a terminating story mission script never leaves OnAMissionFlag stuck at 1
+	// (which would hide all contact-point mission givers L/J/8 on both Lead and Non-Lead radars!).
+	bool anyOtherMissionFlag = false;
+	for(CRunningScript *s = CTheScripts::pActiveScripts; s != nil; s = s->GetNext()){
+		if(s->m_bMissionFlag){
+			anyOtherMissionFlag = true;
+			break;
+		}
+	}
+	if(!anyOtherMissionFlag){
+		CTheScripts::bAlreadyRunningAMissionScript = false;
+		if(CTheScripts::OnAMissionFlag != 0u &&
+		   *(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] != 0){
+			*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+		}
+		gLeadHadMissionFlagScript = false;
+		gLeadOrphanOnMissionSinceMs = 0u;
+	}
+	gLocalCoopDowned = false;
+	gLocalCoopSpectating = false;
+	gHandledCoopTeamWipe = false;
+	gReportedLocalBustedInMission = false;
+	gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
+	gLastCoopMissionStateSyncMs = 0u;
+	gLastCoopMissionBlipSyncMs = 0u;
+}
+
+bool OnStoryCoopMissionRetry(int32_t missionScriptIndex)
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop)
+		return false;
+	// Never let stock SP MENUPAGE_MISSION_RETRY execute CGame::ShutDownForRestart() + SP slot 9 load
+	// inside an active Story Co-op session; instead retry cleanly in-session on Lead!
+	if(!gClient->IsLocalScriptLead())
+		return true;
+
+	gLocalCoopDowned = false;
+	gLocalCoopSpectating = false;
+	gHandledCoopTeamWipe = false;
+	gReportedLocalBustedInMission = false;
+	gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
+	gLeadHadMissionFlagScript = false;
+	gLeadOrphanOnMissionSinceMs = 0u;
+
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded()){
+		if(CCutsceneMgr::IsRunning())
+			CCutsceneMgr::FinishCutscene();
+		CCutsceneMgr::DeleteCutsceneData();
+	}
+	CTheScripts::MissionCleanUp.Process();
+	if(CTheScripts::OnAMissionFlag != 0u)
+		*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+	CTheScripts::bAlreadyRunningAMissionScript = false;
+
+	CPlayerInfo &pi = CWorld::Players[CWorld::PlayerInFocus];
+	pi.m_WBState = WBSTATE_PLAYING;
+	pi.MakePlayerSafe(false);
+	if(CPad *pad = CPad::GetPad(0))
+		pad->DisablePlayerControls = PLAYERCONTROL_ENABLED;
+	if(CPlayerPed *lp = FindPlayerPed()){
+		if(lp->m_fHealth < 100.0f)
+			lp->m_fHealth = 100.0f;
+		lp->bFadeOut = false;
+		if(lp->m_pWanted != nil)
+			lp->m_pWanted->SetWantedLevel(0);
+	}
+	TheCamera.m_WideScreenOn = false;
+	TheCamera.Fade(0.0f, FADE_IN);
+	TheCamera.RestoreWithJumpCut();
+
+	bool launched = false;
+#ifdef MISSION_SWITCHER
+	if(missionScriptIndex > 0){
+		launched = CTheScripts::TrySwitchToMission(missionScriptIndex);
+		if(launched && CTheScripts::OnAMissionFlag != 0u)
+			*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 1;
+	}
+#endif
+	gLastCoopMissionStateSyncMs = 0u;
+	gLastCoopMissionBlipSyncMs = 0u;
+	if(launched){
+		ShowModeHudBanner("RETRYING MISSION...", 2200u, SOUND_CLOCK_TICK);
+	}else{
+		ShowModeHudBanner("RETURN TO MISSION MARKER TO RETRY", 2400u, SOUND_CLOCK_TICK);
+	}
 	return true;
 }
 
@@ -8093,59 +8206,94 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 		QuestSetMultiplayerMissionless(shouldBeMissionless);
 
 	// 2. Downed / VR Proximity Revive / Respawn handling (both Lead and Non-Lead).
-	const auto &downedStates = gClient->CurrentStoryCoopDownedStates();
-	auto myDIt = downedStates.find(localPid);
-	if(myDIt != downedStates.end()){
-		const CoopPlayerDownedState &mySt = myDIt->second;
-		const bool wasDown = gLocalCoopDowned;
-		gLocalCoopDowned = (mySt.lifeState == CoopPlayerLifeState::Downed);
-		gLocalCoopSpectating = (mySt.lifeState == CoopPlayerLifeState::Spectating ||
-		                        mySt.lifeState == CoopPlayerLifeState::Respawning);
-		if(wasDown && mySt.lifeState == CoopPlayerLifeState::Alive && localPed != nil){
+	const bool missionActiveLocal = isLead
+		? CTheScripts::IsPlayerOnAMission()
+		: (gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::MissionActive);
+	if(!missionActiveLocal){
+		if((gLocalCoopDowned || gLocalCoopSpectating) && localPed != nil &&
+		   !localPed->DyingOrDead() && localPed->m_fHealth <= 1.0f){
 			localPed->m_fHealth = static_cast<float>(CoopDownedController::kRevivedHealth);
-			ShowModeHudBanner("REVIVED BY TEAMMATE!", 2200u, SOUND_CLOCK_TICK);
 		}
-		if(gLocalCoopDowned && localPed != nil){
-			localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth);
-			char downTip[96]{};
-			if(mySt.reviveProgressPct > 0u)
-				std::snprintf(downTip, sizeof(downTip), "BEING REVIVED... %u%%", unsigned(mySt.reviveProgressPct));
-			else
-				std::snprintf(downTip, sizeof(downTip), "DOWNED (%us) - TEAMMATE CAN REVIVE YOU",
-				              unsigned((mySt.bleedoutRemainingMs + 999u) / 1000u));
-			ShowPersistentModeHudTip(downTip, nowMs, 400u);
-		}
-	}
-	// If local player is Alive, check proximity to any Downed teammate to send VR ReviveHoldPulse!
-	if(localPed != nil && !gLocalCoopDowned && !gLocalCoopSpectating &&
-	   nowMs - gLastCoopRevivePulseMs >= 100u){
-		const CVector lp = localPed->GetPosition();
-		CPad *pad = CPad::GetPad(0);
-		const bool holdingInteract = (pad != nil && (pad->GetTriangle() || pad->GetCross() || pad->GetSprint()));
-		for(const auto &dkv : downedStates){
-			if(dkv.first == localPid || dkv.second.lifeState != CoopPlayerLifeState::Downed)
-				continue;
-			const float dx = lp.x - dkv.second.downedPos.x;
-			const float dy = lp.y - dkv.second.downedPos.y;
-			const float dz = lp.z - dkv.second.downedPos.z;
-			if(dx * dx + dy * dy + dz * dz <= CoopDownedController::kReviveMaxDistanceMeters * CoopDownedController::kReviveMaxDistanceMeters){
-				if(holdingInteract){
-					gLastCoopRevivePulseMs = nowMs;
-					CoopObjectiveTriggerEvent rev{};
-					rev.kind = CoopObjectiveTriggerKind::ReviveHoldPulse;
-					rev.auxByte = dkv.first;
-					rev.pos = { lp.x, lp.y, lp.z };
-					gClient->SendCoopObjectiveTrigger(rev);
-					char rtip[64]{};
-					std::snprintf(rtip, sizeof(rtip), "REVIVING P%u... %u%%",
-					              unsigned(dkv.first), unsigned(dkv.second.reviveProgressPct));
-					ShowPersistentModeHudTip(rtip, nowMs, 250u);
-				}else{
-					char rtip[64]{};
-					std::snprintf(rtip, sizeof(rtip), "HOLD ACTION/INTERACT TO REVIVE P%u", unsigned(dkv.first));
-					ShowPersistentModeHudTip(rtip, nowMs, 500u);
+		gLocalCoopDowned = false;
+		gLocalCoopSpectating = false;
+		gHandledCoopTeamWipe = false;
+		gReportedLocalBustedInMission = false;
+		gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
+	}else{
+		const auto &downedStates = gClient->CurrentStoryCoopDownedStates();
+		auto myDIt = downedStates.find(localPid);
+		if(myDIt != downedStates.end()){
+			const CoopPlayerDownedState &mySt = myDIt->second;
+			const CoopPlayerLifeState prevLife = gPrevLocalCoopLifeState;
+			gPrevLocalCoopLifeState = mySt.lifeState;
+			gLocalCoopDowned = (mySt.lifeState == CoopPlayerLifeState::Downed);
+			gLocalCoopSpectating = (mySt.lifeState == CoopPlayerLifeState::Spectating ||
+			                        mySt.lifeState == CoopPlayerLifeState::Respawning);
+			if(mySt.lifeState == CoopPlayerLifeState::Alive && localPed != nil){
+				if(prevLife == CoopPlayerLifeState::Downed){
+					localPed->m_fHealth = static_cast<float>(CoopDownedController::kRevivedHealth);
+					ShowModeHudBanner("REVIVED BY TEAMMATE!", 2200u, SOUND_CLOCK_TICK);
+				}else if(prevLife == CoopPlayerLifeState::Respawning || prevLife == CoopPlayerLifeState::Spectating){
+					localPed->m_fHealth = 100.0f;
+					ShowModeHudBanner("RESPAWNED (SHARED LIFE USED)", 2200u, SOUND_CLOCK_TICK);
 				}
-				break;
+			}
+			if(gLocalCoopDowned && localPed != nil){
+				localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth);
+				char downTip[96]{};
+				if(mySt.reviveProgressPct > 0u)
+					std::snprintf(downTip, sizeof(downTip), "BEING REVIVED... %u%%", unsigned(mySt.reviveProgressPct));
+				else
+					std::snprintf(downTip, sizeof(downTip), "DOWNED (%us) - TEAMMATE CAN REVIVE YOU",
+					              unsigned((mySt.bleedoutRemainingMs + 999u) / 1000u));
+				ShowPersistentModeHudTip(downTip, nowMs, 400u);
+			}
+		}
+		// Report local bust during an active mission so CoopDownedController tracks shared lives / wipe.
+		const bool localBustedNow = (localPed != nil &&
+			(localPed->m_nPedState == PED_ARRESTED ||
+			 CWorld::Players[CWorld::PlayerInFocus].m_WBState == WBSTATE_BUSTED));
+		if(localBustedNow && !gReportedLocalBustedInMission){
+			gReportedLocalBustedInMission = true;
+			const CVector lp = localPed->GetPosition();
+			CoopObjectiveTriggerEvent bev{};
+			bev.kind = CoopObjectiveTriggerKind::BustedReported;
+			bev.pos = { lp.x, lp.y, lp.z };
+			gClient->SendCoopObjectiveTrigger(bev);
+		}else if(!localBustedNow){
+			gReportedLocalBustedInMission = false;
+		}
+		// If local player is Alive, check proximity to any Downed teammate to send VR ReviveHoldPulse!
+		if(localPed != nil && !gLocalCoopDowned && !gLocalCoopSpectating &&
+		   nowMs - gLastCoopRevivePulseMs >= 100u){
+			const CVector lp = localPed->GetPosition();
+			CPad *pad = CPad::GetPad(0);
+			const bool holdingInteract = (pad != nil && (pad->GetTriangle() || pad->GetCross() || pad->GetSprint()));
+			for(const auto &dkv : downedStates){
+				if(dkv.first == localPid || dkv.second.lifeState != CoopPlayerLifeState::Downed)
+					continue;
+				const float dx = lp.x - dkv.second.downedPos.x;
+				const float dy = lp.y - dkv.second.downedPos.y;
+				const float dz = lp.z - dkv.second.downedPos.z;
+				if(dx * dx + dy * dy + dz * dz <= CoopDownedController::kReviveMaxDistanceMeters * CoopDownedController::kReviveMaxDistanceMeters){
+					if(holdingInteract){
+						gLastCoopRevivePulseMs = nowMs;
+						CoopObjectiveTriggerEvent rev{};
+						rev.kind = CoopObjectiveTriggerKind::ReviveHoldPulse;
+						rev.auxByte = dkv.first;
+						rev.pos = { lp.x, lp.y, lp.z };
+						gClient->SendCoopObjectiveTrigger(rev);
+						char rtip[64]{};
+						std::snprintf(rtip, sizeof(rtip), "REVIVING P%u... %u%%",
+						              unsigned(dkv.first), unsigned(dkv.second.reviveProgressPct));
+						ShowPersistentModeHudTip(rtip, nowMs, 250u);
+					}else{
+						char rtip[64]{};
+						std::snprintf(rtip, sizeof(rtip), "HOLD ACTION/INTERACT TO REVIVE P%u", unsigned(dkv.first));
+						ShowPersistentModeHudTip(rtip, nowMs, 500u);
+					}
+					break;
+				}
 			}
 		}
 	}
@@ -8154,6 +8302,99 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 	if(isLead){
 		const bool onMissionNow = CTheScripts::IsPlayerOnAMission();
 		const bool cutNow = CCutsceneMgr::IsRunning();
+
+		// 3.0 Team-wipe mission failure & MISSION_REPLAY / orphan OnAMissionFlag safety watchdogs
+		if(onMissionNow && gClient->IsStoryCoopTeamWiped() && !gHandledCoopTeamWipe){
+			gHandledCoopTeamWipe = true;
+			gLocalCoopDowned = false;
+			gLocalCoopSpectating = false;
+			if(localPed != nil){
+				localPed->m_fHealth = 100.0f;
+				localPed->bFadeOut = false;
+			}
+			CWorld::Players[0].MakePlayerSafe(false);
+			if(CPad *pad = CPad::GetPad(0))
+				pad->DisablePlayerControls = PLAYERCONTROL_ENABLED;
+
+			bool unwoundMissionScript = false;
+			for(CRunningScript *s = CTheScripts::pActiveScripts; s != nil; s = s->GetNext()){
+				if(!s->m_bMissionFlag)
+					continue;
+				CTheScripts::bMissionPassedForAutosave = false;
+#ifdef MISSION_REPLAY
+				if(AllowMissionReplay == MISSION_RETRY_STAGE_WAIT_FOR_USER){
+					AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
+					doingMissionRetry = false;
+				}
+				if(s->CanAllowMissionReplay())
+					AllowMissionReplay = MISSION_RETRY_STAGE_WAIT_FOR_SCRIPT_TO_TERMINATE;
+#endif
+				if(s->m_nStackPointer > 0){
+					while(s->m_nStackPointer > 1)
+						--s->m_nStackPointer;
+					s->m_nIp = s->m_anStack[--s->m_nStackPointer];
+					s->m_bDeatharrestExecuted = true;
+					s->m_nWakeTime = 0;
+					unwoundMissionScript = true;
+				}
+			}
+			if(CTheScripts::OnAMissionFlag != 0u)
+				*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+			if(!unwoundMissionScript){
+				CTheScripts::bAlreadyRunningAMissionScript = false;
+				CTheScripts::MissionCleanUp.Process();
+			}
+			gLastCoopMissionStateSyncMs = 0u;
+			gLastCoopMissionBlipSyncMs = 0u;
+			ShowModeHudBanner("TEAM WIPED - MISSION FAILED!", 3200u, SOUND_FRONTEND_FAIL);
+		}
+
+		// Track whether an actual story mission script (m_bMissionFlag) is active so if it
+		// ever disappears while OnAMissionFlag stays stuck at 1, we recover cleanly instead of
+		// soft-locking mission-giver markers!
+		bool hasMissionFlagScript = false;
+		for(CRunningScript *s = CTheScripts::pActiveScripts; s != nil; s = s->GetNext()){
+			if(s->m_bMissionFlag){
+				hasMissionFlagScript = true;
+				break;
+			}
+		}
+		if(hasMissionFlagScript){
+			gLeadHadMissionFlagScript = true;
+			gLeadOrphanOnMissionSinceMs = 0u;
+		}else if(gLeadHadMissionFlagScript && onMissionNow &&
+		         !cutNow && !CCutsceneMgr::IsCutsceneProcessing()){
+			if(gLeadOrphanOnMissionSinceMs == 0u){
+				gLeadOrphanOnMissionSinceMs = nowMs;
+			}else if(nowMs >= gLeadOrphanOnMissionSinceMs && (nowMs - gLeadOrphanOnMissionSinceMs) >= 1500u){
+				CTheScripts::bAlreadyRunningAMissionScript = false;
+				if(CTheScripts::OnAMissionFlag != 0u)
+					*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+				CTheScripts::MissionCleanUp.Process();
+				gLeadHadMissionFlagScript = false;
+				gLeadOrphanOnMissionSinceMs = 0u;
+				gLastCoopMissionStateSyncMs = 0u;
+				gLastCoopMissionBlipSyncMs = 0u;
+			}
+		}else if(!onMissionNow){
+			gLeadHadMissionFlagScript = false;
+			gLeadOrphanOnMissionSinceMs = 0u;
+		}
+
+#ifdef MISSION_REPLAY
+		// Never let AllowMissionReplay stay stuck in WAIT_FOR_USER if the menu was closed/interrupted,
+		// or stuck in WAIT_FOR_SCRIPT_TO_TERMINATE after the mission script already exited.
+		if(AllowMissionReplay == MISSION_RETRY_STAGE_WAIT_FOR_USER &&
+		   !FrontEndMenuManager.m_bMenuActive &&
+		   !FrontEndMenuManager.m_bStartUpFrontEndRequested){
+			AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
+			doingMissionRetry = false;
+		}
+		if(AllowMissionReplay == MISSION_RETRY_STAGE_WAIT_FOR_SCRIPT_TO_TERMINATE &&
+		   !hasMissionFlagScript && !CTheScripts::bAlreadyRunningAMissionScript){
+			AllowMissionReplay = MISSION_RETRY_STAGE_START_PROCESSING;
+		}
+#endif
 
 		// 3a. Synced Cutscene Start & End+Regroup broadcast
 		if(cutNow && !gPrevLeadCutsceneRunning){
@@ -9295,6 +9536,8 @@ void InstallDistributedWorldHooks()
 	WorldSession::onTryArrestLocalPassenger = &OnDistributedTryArrestLocalPassenger;
 	WorldSession::onStoryCoopScriptOpcode = &OnStoryCoopScriptOpcode;
 	WorldSession::onStoryCoopMissionPassedAutosave = &OnStoryCoopMissionPassedAutosave;
+	WorldSession::onStoryCoopMissionRetry = &OnStoryCoopMissionRetry;
+	WorldSession::onStoryCoopMissionTerminated = &OnStoryCoopMissionTerminated;
 	WorldSession::onImportantAreaHighlighted = &OnImportantAreaHighlighted;
 	WorldSession::onResolveNpcPassengerSeat = &OnResolveNpcPassengerSeat;
 	WorldSession::onCutsceneHeadAdded = &OnCutsceneHeadAdded;

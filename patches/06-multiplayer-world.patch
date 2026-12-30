@@ -265,7 +265,21 @@ index 5ae0813..b42d901 100644
  
  #include "Script.h"
  #include "ScriptCommands.h"
-@@ -778,6 +779,10 @@ int8 CRunningScript::ProcessOneCommand()
+@@ -530,6 +531,13 @@ void CTheScripts::Init()
+ 	UpsideDownCars.Init();
+ 	StuckCars.Init();
+ 	bMissionPassedForAutosave = false;
++#ifdef MISSION_REPLAY
++	AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
++	doingMissionRetry = false;
++	WaitForMissionActivate = 0;
++	WaitForSave = 0;
++	missionRetryScriptIndex = 0;
++#endif
+ 	VrScripting::OnGameInit();
+ #ifdef USE_DEBUG_SCRIPT_LOADER
+ 	// glfwGetKey doesn't work because of CGame::Initialise is blocking
+@@ -778,6 +786,10 @@ int8 CRunningScript::ProcessOneCommand()
  		const int8 cleoResult = VrScripting::HandleCleoOpcode(this, command);
  		if (cleoResult >= 0)
  			return cleoResult;
@@ -276,7 +290,7 @@ index 5ae0813..b42d901 100644
  	}
  	const int shopTransitionParams = QuestShopTransitionParameterCount(m_abScriptName, m_bMissionFlag, command);
  	if (shopTransitionParams >= 0) {
-@@ -1312,7 +1318,8 @@ int8 CRunningScript::ProcessCommands0To99(int32 command)
+@@ -1312,9 +1324,11 @@ int8 CRunningScript::ProcessCommands0To99(int32 command)
  			if (CTheScripts::bMissionPassedForAutosave) {
  				CTheScripts::bMissionPassedForAutosave = false;
  				if (!m_bDeatharrestExecuted) {
@@ -285,7 +299,31 @@ index 5ae0813..b42d901 100644
 +						AutoSaveGame();
  				}
  			}
++			WorldSession::NotifyStoryCoopMissionTerminated(true, m_bDeatharrestExecuted);
  		}
+ #ifdef MISSION_REPLAY
+ 		if (m_bMissionFlag) {
+@@ -3004,7 +3018,8 @@ bool CRunningScript::CanAllowMissionReplay()
+ {
+ 	if (AllowMissionReplay != MISSION_RETRY_STAGE_NORMAL)
+ 		return false;
+-	if (CStats::LastMissionPassedName[0] == '\0')
++	if (CStats::LastMissionPassedName[0] == '\0' &&
++	    !(WorldSession::IsMultiplayerClient() && m_bMissionFlag && missionRetryScriptIndex > 0))
+ 		return false;
+ 	for (int i = 0; i < ARRAY_SIZE(nonMissionScripts); i++) {
+ 		if (strcmp(m_abScriptName, nonMissionScripts[i]) == 0)
+@@ -3025,7 +3040,10 @@ void RetryMission(int type, int unk)
+ {
+ 	if (type == MISSION_RETRY_TYPE_SUGGEST_TO_PLAYER) {
+ 		doingMissionRetry = true;
++		FrontEndMenuManager.m_bMultiplayerMenuActive = false;
++		FrontEndMenuManager.m_bQuickSaveMenu = false;
+ 		FrontEndMenuManager.m_nCurrScreen = MENUPAGE_MISSION_RETRY;
++		FrontEndMenuManager.m_nCurrOption = 1;
+ 		FrontEndMenuManager.RequestFrontEndStartUp();
+ 	}
+ 	else if (type == MISSION_RETRY_TYPE_BEGIN_RESTARTING) {
 diff --git a/src/control/Script5.cpp b/src/control/Script5.cpp
 index a41e82f..91f3c20 100644
 --- a/src/control/Script5.cpp
@@ -296,7 +334,18 @@ index a41e82f..91f3c20 100644
  
  #include "Script.h"
  #include "ScriptCommands.h"
-@@ -2252,6 +2253,7 @@ void CTheScripts::HighlightImportantArea(uint32 id, float x1, float y1, float x2
+@@ -1243,6 +1244,10 @@ void CRunningScript::DoDeatharrestCheck()
+ 	if (!pPlayer->IsRestartingAfterDeath() && !pPlayer->IsRestartingAfterArrest() && !CTheScripts::UpsideDownCars.AreAnyCarsUpsideDown())
+ 		return;
+ #ifdef MISSION_REPLAY
++	if (AllowMissionReplay == MISSION_RETRY_STAGE_WAIT_FOR_USER) {
++		AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
++		doingMissionRetry = false;
++	}
+ 	if (AllowMissionReplay != MISSION_RETRY_STAGE_NORMAL)
+ 		return;
+ 	if (CanAllowMissionReplay())
+@@ -2252,6 +2257,7 @@ void CTheScripts::HighlightImportantArea(uint32 id, float x1, float y1, float x2
  	center.y = (infY + supY) / 2;
  	center.z = (z <= MAP_Z_LOW_LIMIT) ? CWorld::FindGroundZForCoord(center.x, center.y) : z;
  	CShadows::RenderIndicatorShadow(id, 2, gpGoalTex, &center, supX - center.x, 0.0f, 0.0f, center.y - supY, 0);
@@ -304,6 +353,108 @@ index a41e82f..91f3c20 100644
  }
  
  void CTheScripts::HighlightImportantAngledArea(uint32 id, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, float z)
+diff --git a/src/control/Script6.cpp b/src/control/Script6.cpp
+index 9e1f23a..4a7b81c 100644
+--- a/src/control/Script6.cpp
++++ b/src/control/Script6.cpp
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include "WorldSession.h"
+ 
+ #include "Script.h"
+ #include "ScriptCommands.h"
+@@ -83,7 +84,8 @@ int8 CRunningScript::ProcessCommands1000To1099(int32 command)
+ 		CollectParameters(&m_nIp, 1);
+ #ifdef MISSION_REPLAY
+ 		AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
+-		SaveGameForPause(SAVE_TYPE_QUICKSAVE_FOR_MISSION_REPLAY);
++		if (!WorldSession::IsMultiplayerClient())
++			SaveGameForPause(SAVE_TYPE_QUICKSAVE_FOR_MISSION_REPLAY);
+ #endif
+ 		CPlayerInfo* pPlayerInfo = &CWorld::Players[ScriptParams[0]];
+ 		CPad::GetPad(ScriptParams[0])->SetDisablePlayerControls(PLAYERCONTROL_CUTSCENE);
+@@ -290,6 +292,8 @@ int8 CRunningScript::ProcessCommands1000To1099(int32 command)
+ 	{
+ 		CollectParameters(&m_nIp, 1);
+ #ifdef MISSION_REPLAY
++		AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
++		doingMissionRetry = false;
+ 		missionRetryScriptIndex = ScriptParams[0];
+ 		if (missionRetryScriptIndex == 19)
+ 			CStats::LastMissionPassedName[0] = '\0';
+diff --git a/src/core/Frontend.cpp b/src/core/Frontend.cpp
+index 5a4f577..8c2d914 100644
+--- a/src/core/Frontend.cpp
++++ b/src/core/Frontend.cpp
+@@ -2,6 +2,7 @@
+ #define WITHWINDOWS
+ #define WITHDINPUT
+ #include "common.h"
++#include "WorldSession.h"
+ #ifndef PS2_MENU
+ #include "crossplatform.h"
+ #include "platform.h"
+@@ -4259,14 +4260,21 @@ CMenuManager::Process(void)
+ 				SaveLoadFileError_SetUpErrorScreen();
+ 		}
+ 		if (m_nCurrScreen == MENUPAGE_LOADING_IN_PROGRESS) {
++			bool handledCoopMissionRetry = false;
+ #ifdef MISSION_REPLAY
+ 			if (doingMissionRetry) {
+-				RetryMission(MISSION_RETRY_TYPE_BEGIN_RESTARTING);
+-				m_nCurrSaveSlot = SLOT_COUNT;
+ 				doingMissionRetry = false;
++				if (WorldSession::HandleStoryCoopMissionRetry(missionRetryScriptIndex)) {
++					AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
++					RequestFrontEndShutDown();
++					handledCoopMissionRetry = true;
++				} else {
++					RetryMission(MISSION_RETRY_TYPE_BEGIN_RESTARTING);
++					m_nCurrSaveSlot = SLOT_COUNT;
++				}
+ 			}
+ #endif
+-			if (CheckSlotDataValid(m_nCurrSaveSlot)) {
++			if (!handledCoopMissionRetry && CheckSlotDataValid(m_nCurrSaveSlot)) {
+ #ifdef USE_DEBUG_SCRIPT_LOADER
+ 				CTheScripts::ScriptToLoad = 0;
+ #endif
+@@ -4281,7 +4289,7 @@ CMenuManager::Process(void)
+ 				DMAudio.SetEffectsFadeVol(0);
+ 				DMAudio.SetMusicFadeVol(0);
+ 				DMAudio.ResetTimers(CTimer::GetTimeInMilliseconds());
+-			} else
++			} else if (!handledCoopMissionRetry)
+ 				SaveLoadFileError_SetUpErrorScreen();
+ 		}
+ 
+@@ -5384,6 +5392,14 @@ CMenuManager::ProcessButtonPresses(void)
+ 			}
+ 			RequestFrontEndShutDown();
+ 		}
++#ifdef MISSION_REPLAY
++		else if (m_nCurrScreen == MENUPAGE_MISSION_RETRY) {
++			doingMissionRetry = false;
++			AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
++			RequestFrontEndShutDown();
++			return;
++		}
++#endif
+ 		// It's now in ThingsToDoBeforeGoingBack()
+ #ifndef TIDY_UP_PBP
+ 		else if (m_nCurrScreen == MENUPAGE_SOUND_SETTINGS) {
+@@ -5810,5 +5826,11 @@ CMenuManager::ShutdownJustMenu()
+ 	m_bMenuActive = false;
+ 	m_bQuickSaveMenu = false;
+ 	m_bMultiplayerMenuActive = false;
++#ifdef MISSION_REPLAY
++	if (doingMissionRetry && AllowMissionReplay == MISSION_RETRY_STAGE_WAIT_FOR_USER) {
++		doingMissionRetry = false;
++		AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
++	}
++#endif
+ 	CTimer::EndUserPause();
+ }
 diff --git a/src/core/Wanted.cpp b/src/core/Wanted.cpp
 index 20f807a..d1d593a 100644
 --- a/src/core/Wanted.cpp

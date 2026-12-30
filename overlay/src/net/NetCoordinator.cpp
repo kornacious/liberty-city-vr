@@ -6136,6 +6136,10 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			CoopMissionStateSnapshot snap{};
 			if(!snap.Decode(r)) return;
 			storyCoopMissionState_ = std::move(snap);
+			if(storyCoopMissionState_.phase != CoopMissionPhase::MissionActive){
+				storyCoopTeamWiped_ = false;
+				storyCoopDowned_.clear();
+			}
 			break;
 		}
 		case PacketType::CoopMissionBlipSync: {
@@ -6173,13 +6177,13 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			if(!r.ReadU8(sharedLives) || !r.ReadU8(wipedFlag) || !r.ReadU8(count))
 				return;
 			storyCoopMissionState_.sharedLivesRemaining = sharedLives;
+			storyCoopTeamWiped_ = (wipedFlag != 0u);
 			storyCoopDowned_.clear();
 			for(uint8_t i = 0; i < count && i < 8u; ++i){
 				CoopPlayerDownedState st{};
 				if(!st.Decode(r)) break;
 				storyCoopDowned_[st.playerId] = st;
 			}
-			(void)wipedFlag;
 			break;
 		}
 		case PacketType::CoopObjectiveTrigger: {

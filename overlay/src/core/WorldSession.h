@@ -74,6 +74,8 @@ using PassengerArrestCallback = bool (*)(CVehicle *veh, CCopPed *cop);
 // Phase V3-11: Story / Mission Co-op hooks (all null/no-op in single-player & missionless MP).
 using StoryCoopOpcodeCallback = int8_t (*)(CRunningScript *script, int32_t command);
 using StoryCoopMissionPassedAutosaveCallback = bool (*)();
+using StoryCoopMissionRetryCallback = bool (*)(int32_t missionScriptIndex);
+using StoryCoopMissionTerminatedCallback = void (*)(bool wasMissionFlag, bool deatharrestExecuted);
 using ImportantAreaHighlightedCallback = void (*)(float x1, float y1, float x2, float y2, float z);
 using ResolveNpcPassengerSeatCallback = int32_t (*)(CVehicle *veh, CPed *passenger, int32_t requestedSeat);
 using CutsceneHeadAddedCallback = void (*)(void *parentObj, void *headObj, int32_t modelId);
@@ -98,6 +100,8 @@ inline PickupTakenCallback onPickupTaken = nullptr;
 inline PassengerArrestCallback onTryArrestLocalPassenger = nullptr;
 inline StoryCoopOpcodeCallback onStoryCoopScriptOpcode = nullptr;
 inline StoryCoopMissionPassedAutosaveCallback onStoryCoopMissionPassedAutosave = nullptr;
+inline StoryCoopMissionRetryCallback onStoryCoopMissionRetry = nullptr;
+inline StoryCoopMissionTerminatedCallback onStoryCoopMissionTerminated = nullptr;
 inline ImportantAreaHighlightedCallback onImportantAreaHighlighted = nullptr;
 inline ResolveNpcPassengerSeatCallback onResolveNpcPassengerSeat = nullptr;
 inline CutsceneHeadAddedCallback onCutsceneHeadAdded = nullptr;
@@ -162,6 +166,8 @@ inline void ClearDistributedClientHooks() {
     onTryArrestLocalPassenger = nullptr;
     onStoryCoopScriptOpcode = nullptr;
     onStoryCoopMissionPassedAutosave = nullptr;
+    onStoryCoopMissionRetry = nullptr;
+    onStoryCoopMissionTerminated = nullptr;
     onImportantAreaHighlighted = nullptr;
     onResolveNpcPassengerSeat = nullptr;
     onCutsceneHeadAdded = nullptr;
@@ -259,6 +265,17 @@ inline bool OnStoryCoopMissionPassedAutosave() {
     if(!IsMultiplayerClient() || onStoryCoopMissionPassedAutosave == nullptr)
         return false;
     return onStoryCoopMissionPassedAutosave();
+}
+
+inline bool HandleStoryCoopMissionRetry(int32_t missionScriptIndex) {
+    if(!IsMultiplayerClient() || onStoryCoopMissionRetry == nullptr)
+        return false;
+    return onStoryCoopMissionRetry(missionScriptIndex);
+}
+
+inline void NotifyStoryCoopMissionTerminated(bool wasMissionFlag, bool deatharrestExecuted) {
+    if(IsMultiplayerClient() && onStoryCoopMissionTerminated != nullptr)
+        onStoryCoopMissionTerminated(wasMissionFlag, deatharrestExecuted);
 }
 
 inline void NotifyImportantAreaHighlighted(float x1, float y1, float x2, float y2, float z) {

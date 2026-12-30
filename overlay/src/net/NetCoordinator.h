@@ -617,6 +617,7 @@ public:
 	uint32_t StoryCoopScriptedCameraSeq() const { return storyCoopScriptedCamSeq_; }
 	const CoopHideoutGarageSnapshot &CurrentStoryCoopGarages() const { return storyCoopGarages_; }
 	const std::unordered_map<uint8_t, CoopPlayerDownedState> &CurrentStoryCoopDownedStates() const { return storyCoopDowned_; }
+	bool IsStoryCoopTeamWiped() const { return storyCoopTeamWiped_; }
 	bool PopCoopLeadAssignEvent(CoopLeadAssignEvent &out);
 	bool PopCoopCutsceneEvent(CoopCutsceneSyncEvent &out);
 	bool PopCoopObjectiveTriggerEvent(CoopObjectiveTriggerEvent &out);
@@ -767,6 +768,7 @@ private:
 	uint32_t storyCoopScriptedCamSeq_ = 0;
 	CoopHideoutGarageSnapshot storyCoopGarages_{};
 	std::unordered_map<uint8_t, CoopPlayerDownedState> storyCoopDowned_;
+	bool storyCoopTeamWiped_ = false;
 	std::deque<CoopLeadAssignEvent> pendingCoopLeadAssigns_;
 	std::deque<CoopCutsceneSyncEvent> pendingCoopCutscenes_;
 	std::deque<CoopObjectiveTriggerEvent> pendingCoopTriggers_;
