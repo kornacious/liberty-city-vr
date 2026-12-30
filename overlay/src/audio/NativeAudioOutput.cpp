@@ -177,6 +177,7 @@ int32_t gMicHwRate = 16000;
 int32_t gMicHwChannels = 1;
 double gMicResamplePhase = 0.0;
 int16_t gMicPrevSample = 0;
+float gMicAntiAliasLpf = 0.0f;
 
 void pushMicSample16k(int16_t sample)
 {
@@ -201,9 +202,15 @@ onMicData(AAudioStream *, void *, void *data, int32_t frames)
 		return AAUDIO_CALLBACK_RESULT_CONTINUE;
 	}
 	const double step = static_cast<double>(gMicHwRate) / 16000.0;
+	// 1-pole anti-aliasing low-pass filter (~6.5 kHz cutoff) before downsampling >16 kHz mics.
+	const float lpfAlpha = (gMicHwRate > 16000)
+		? std::clamp(static_cast<float>(16000.0 / (double(gMicHwRate) * 1.15)), 0.12f, 0.85f)
+		: 1.0f;
 	double phase = gMicResamplePhase;
 	for(int32_t i = 0; i < frames; ++i){
-		const int16_t cur = in[i * ch];
+		const float raw = static_cast<float>(in[i * ch]);
+		gMicAntiAliasLpf += (raw - gMicAntiAliasLpf) * lpfAlpha;
+		const int16_t cur = static_cast<int16_t>(std::clamp(gMicAntiAliasLpf, -32768.0f, 32767.0f));
 		while(phase < 1.0){
 			const double t = std::clamp(phase, 0.0, 1.0);
 			const double s = static_cast<double>(gMicPrevSample) * (1.0 - t) + static_cast<double>(cur) * t;
@@ -229,6 +236,7 @@ void closeMicLocked()
 	gMicReadIdx.store(0u, std::memory_order_release);
 	gMicResamplePhase = 0.0;
 	gMicPrevSample = 0;
+	gMicAntiAliasLpf = 0.0f;
 }
 
 bool tryOpenMicStream(int32_t requestedRate, bool voiceCommPreset)

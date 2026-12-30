@@ -42,6 +42,7 @@ struct CoopActivityPlayerInput {
 	Vec3 position{};
 	bool alive = true;
 	bool inVehicle = false;
+	float speedMps = 0.0f;
 };
 
 struct CoopActivityState {
@@ -237,12 +238,12 @@ public:
 			return true;
 		}
 		if(matchKind == CoopActivityKind::Vigilante){
-			if(Dist2DSq(eventPos, state_.targetPos) > 45.0f * 45.0f)
+			if(Dist2DSq(eventPos, state_.targetPos) > 45.0f * 45.0f || std::fabs(eventPos.z - state_.targetPos.z) > 10.0f)
 				return false;
 			return AdvanceLevel(nowMs, 500u * state_.level, 45u, eventPos, outCashAwarded);
 		}
 		if(matchKind == CoopActivityKind::Firefighter){
-			if(Dist2DSq(eventPos, state_.targetPos) > 22.0f * 22.0f)
+			if(Dist2DSq(eventPos, state_.targetPos) > 22.0f * 22.0f || std::fabs(eventPos.z - state_.targetPos.z) > 8.0f)
 				return false;
 			return AdvanceLevel(nowMs, 400u * state_.level, 40u, eventPos, outCashAwarded);
 		}
@@ -274,7 +275,9 @@ public:
 			if(!state_.carryingTarget){
 				for(const auto &p : players){
 					if(!p.alive || !p.inVehicle) continue;
-					if(Dist2DSq(p.position, state_.targetPos) <= 10.0f * 10.0f){
+					if(p.speedMps > 7.5f) continue; // Slow down to pick up patient / fare cleanly!
+					if(Dist2DSq(p.position, state_.targetPos) <= 10.0f * 10.0f &&
+					   std::fabs(p.position.z - state_.targetPos.z) <= 6.0f){
 						state_.carryingTarget = true;
 						state_.carrierPlayerId = p.playerId;
 						deadlineMs_ += (state_.kind == CoopActivityKind::Paramedic ? 25000u : 20000u);
@@ -290,7 +293,9 @@ public:
 					if(p.playerId != state_.carrierPlayerId) continue;
 					if(p.alive){
 						carrierAlive = true;
-						if(Dist2DSq(p.position, state_.dropoffPos) <= 12.0f * 12.0f){
+						if(p.speedMps <= 10.0f &&
+						   Dist2DSq(p.position, state_.dropoffPos) <= 12.0f * 12.0f &&
+						   std::fabs(p.position.z - state_.dropoffPos.z) <= 6.0f){
 							const uint32_t reward = (state_.kind == CoopActivityKind::Paramedic)
 								? (350u * state_.level)
 								: (300u * state_.level);

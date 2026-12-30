@@ -138,6 +138,7 @@ bool NetCoordinator::Start()
 		static_cast<uint32_t>(cfg_.deterministicCryptoSeed ^ 0xA511E9B3u),
 		cfg_.manifest.objectiveTargetValue);
 	coopActivity_.Reset();
+	arenaPickupRespawnAtMs_.fill(0u);
 	storyCoop_.Reset(cfg_.manifest.coopCampaignId, cfg_.manifest.coopSharedLives);
 	activeReviveInputs_.clear();
 	lastStoryCoopStepMs_ = 0u;
@@ -206,6 +207,7 @@ void NetCoordinator::Stop()
 		static_cast<uint32_t>(tickCounter_ ^ 0x51F15E5u),
 		cfg_.manifest.objectiveTargetValue);
 	coopActivity_.Reset();
+	arenaPickupRespawnAtMs_.fill(0u);
 	storyCoop_.Reset(cfg_.manifest.coopCampaignId, cfg_.manifest.coopSharedLives);
 	activeReviveInputs_.clear();
 	lastStoryCoopStepMs_ = 0u;
@@ -552,8 +554,13 @@ void NetCoordinator::Step(uint32_t nowMs)
 		}
 	}
 
-	// Step Co-op Side-Activities (Rampage / Vigilante / Paramedic / Firefighter / Taxi) in FreeRoamCoop.
-	if(cfg_.manifest.mode == GameModeId::FreeRoamCoop && coopActivity_.State().active && (tickCounter_ % 6u) == 0u){
+	// Step Co-op Side-Activities (Rampage / Vigilante / Paramedic / Firefighter / Taxi) in FreeRoamCoop
+	// and between missions in StoryCoop!
+	const bool coopActivityModeAllowed =
+		(cfg_.manifest.mode == GameModeId::FreeRoamCoop) ||
+		(cfg_.manifest.mode == GameModeId::StoryCoop &&
+		 storyCoop_.MissionState().phase == CoopMissionPhase::FreeRoamBetweenMissions);
+	if(coopActivityModeAllowed && coopActivity_.State().active && (tickCounter_ % 6u) == 0u){
 		std::vector<CoopActivityPlayerInput> cInputs;
 		cInputs.reserve(peers_.size());
 		for(const auto &kv : peers_){
@@ -564,7 +571,8 @@ void NetCoordinator::Step(uint32_t nowMs)
 				p.playerId,
 				p.latestSnap.rootPos,
 				p.alive,
-				p.latestSnap.inVehicle
+				p.latestSnap.inVehicle,
+				std::hypot(p.latestSnap.velocity.x, p.latestSnap.velocity.y)
 			});
 		}
 		uint32_t cashAwarded = 0u;
@@ -1009,7 +1017,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			matchState_.Encode(ms);
 			SendEncrypted(peer, Channel::Control, ms.Buffer());
 		}
-		if(cfg_.manifest.mode == GameModeId::FreeRoamCoop && coopActivity_.State().active){
+		if((cfg_.manifest.mode == GameModeId::FreeRoamCoop || cfg_.manifest.mode == GameModeId::StoryCoop) &&
+		   coopActivity_.State().active){
 			ByteWriter cw(64);
 			cw.WriteU8(static_cast<uint8_t>(PacketType::CoopActivityUpdate));
 			coopActivity_.State().Encode(cw);
@@ -1774,7 +1783,10 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				pendingDeadDespawns_[entityId] = nowMs + deadLifetimeMs;
 			}
 			// Auto-credit Co-op Rampage & Vigilante side-activities on ambient ped/vehicle kills.
-			if(cfg_.manifest.mode == GameModeId::FreeRoamCoop && coopActivity_.State().active){
+			if((cfg_.manifest.mode == GameModeId::FreeRoamCoop ||
+			    (cfg_.manifest.mode == GameModeId::StoryCoop &&
+			     storyCoop_.MissionState().phase == CoopMissionPhase::FreeRoamBetweenMissions)) &&
+			   coopActivity_.State().active){
 				uint32_t actCash = 0u;
 				bool actChanged = false;
 				if(coopActivity_.State().kind == CoopActivityKind::Rampage &&
@@ -2274,6 +2286,12 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			(void)r.ReadU16(modelIndex);
 			(void)r.ReadU16(quantity);
 		}
+		// Authoritative arena pickup deduplication & 15 s server respawn cooldown (slots 0..7).
+		if(pickupId < 8u && IsPvpCombatMode(cfg_.manifest.mode)){
+			if(arenaPickupRespawnAtMs_[pickupId] != 0u && nowMs < arenaPickupRespawnAtMs_[pickupId])
+				return;
+			arenaPickupRespawnAtMs_[pickupId] = nowMs + ArenaPickupManager::kDefaultRespawnMs;
+		}
 		if(kindRaw == static_cast<uint8_t>(SharedPickupKind::HiddenPackage) &&
 		   cfg_.manifest.mode == GameModeId::FreeRoamCoop){
 			// Co-op Hidden Package discovery awards $1,000 squad score!
@@ -2499,7 +2517,11 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(!r.ReadU8(action) || !r.ReadU8(kindRaw) ||
 		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z))
 			return;
-		if(cfg_.manifest.mode != GameModeId::FreeRoamCoop)
+		const bool actAllowed =
+			(cfg_.manifest.mode == GameModeId::FreeRoamCoop) ||
+			(cfg_.manifest.mode == GameModeId::StoryCoop &&
+			 storyCoop_.MissionState().phase == CoopMissionPhase::FreeRoamBetweenMissions);
+		if(!actAllowed)
 			return;
 		if(kindRaw > static_cast<uint8_t>(CoopActivityKind::Taxi))
 			return;
@@ -2550,6 +2572,9 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(!stagingOrPost && targetCount > otherCount)
 			return;
 		peer.teamId = targetTeam;
+		if(cfg_.manifest.mode == GameModeId::FenTy5_CaptureTheFlag &&
+		   objectiveController_.OnPlayerDisconnected(peer.playerId, peer.latestSnap.rootPos, nowMs))
+			BroadcastObjectiveState();
 		BroadcastTeamAssignment(peer.playerId, peer.teamId);
 		BroadcastScoreboard();
 		StepMatchLifecycle(nowMs);
@@ -2744,6 +2769,19 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			ri.helperPos = peer.hasSnapshot ? peer.latestSnap.rootPos : ev.pos;
 			ri.holdingRevive = true;
 			activeReviveInputs_[peer.playerId] = { ri, nowMs + kReviveHoldTtlMs };
+			break;
+		}
+		if(ev.kind == CoopObjectiveTriggerKind::CrewWarpToCoord){
+			if(peer.playerId == storyCoop_.ScriptLeadPlayerId()){
+				ByteWriter out(64);
+				out.WriteU8(static_cast<uint8_t>(PacketType::CoopObjectiveTrigger));
+				ev.Encode(out);
+				for(auto &kv : peers_){
+					if(kv.second && kv.second->authState == PeerAuthState::Authenticated &&
+					   kv.second->playerId != peer.playerId)
+						SendEncrypted(*kv.second, Channel::Events, out.Buffer());
+				}
+			}
 			break;
 		}
 		const uint8_t leadId = storyCoop_.ScriptLeadPlayerId();
@@ -3420,13 +3458,19 @@ void NetCoordinator::AutoBalanceTeams(uint32_t nowMs)
 	std::sort(authed.begin(), authed.end(), [](const PeerSession *a, const PeerSession *b) {
 		return a->playerId < b->playerId;
 	});
+	bool objDirty = false;
 	for(size_t i = 0; i < authed.size(); ++i){
 		const uint8_t newTeam = static_cast<uint8_t>(i % 2u);
 		if(authed[i]->teamId != newTeam){
 			authed[i]->teamId = newTeam;
+			if(cfg_.manifest.mode == GameModeId::FenTy5_CaptureTheFlag &&
+			   objectiveController_.OnPlayerDisconnected(authed[i]->playerId, authed[i]->latestSnap.rootPos, nowMs))
+				objDirty = true;
 			BroadcastTeamAssignment(authed[i]->playerId, newTeam);
 		}
 	}
+	if(objDirty)
+		BroadcastObjectiveState();
 	BroadcastScoreboard();
 	StepMatchLifecycle(nowMs);
 }
@@ -3435,11 +3479,14 @@ void NetCoordinator::RefreshCopsAndCrooksStagingAssignments(uint32_t nowMs)
 {
 	if(cfg_.manifest.mode != GameModeId::CopsAndCrooks)
 		return;
+	const auto &st = objectiveController_.State();
 	std::vector<ObjectivePlayerInput> inputs;
 	inputs.reserve(peers_.size());
 	for(const auto &kv : peers_){
-		if(kv.second && kv.second->authState == PeerAuthState::Authenticated)
-			inputs.push_back({ kv.second->playerId, kv.second->teamId, { 0.0f, 0.0f, 0.0f }, true, false });
+		if(kv.second && kv.second->authState == PeerAuthState::Authenticated){
+			const Vec3 sp = ((kv.second->teamId % 2u) == 0u) ? st.crooksSpawnPos : st.copsSpawnPos;
+			inputs.push_back({ kv.second->playerId, kv.second->teamId, sp, true, false });
+		}
 	}
 	if(!inputs.empty()){
 		std::vector<ObjectiveScoreAward> ignored;
@@ -4747,9 +4794,8 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 			res.accepted = true;
 			res.shooterId = instigatorPlayerId;
 			res.targetId = target.playerId;
-			res.damageApplied = dmg;
-			if(dmg >= target.health){
-				target.health = 0;
+			res.damageApplied = ApplyPvpDamageWithArmour(target.health, target.armour, dmg, false);
+			if(target.health == 0u){
 				target.deaths += 1;
 				if(shooterPeer != nullptr){
 					shooterPeer->kills += 1;
@@ -4757,9 +4803,11 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 				}
 				res.killed = true;
 				res.remainingHealth = 0;
+				res.remainingArmour = 0;
 				res.deathPos = target.latestSnap.rootPos;
 				res.respawnPos = ChooseDistributedRespawn(target.playerId);
 				target.health = 100;
+				target.armour = 0;
 				target.alive = true;
 				target.spawnProtectedUntilMs = nowMs + 7000u;
 				BroadcastPlayerShieldState(target, nowMs);
@@ -4767,8 +4815,8 @@ void NetCoordinator::ApplyServerExplosionBlast(uint8_t instigatorPlayerId, NetPr
 				playerGrid_.Upsert(target.playerId, res.respawnPos);
 				scoreboardDirty = true;
 			}else{
-				target.health = static_cast<uint8_t>(target.health - dmg);
 				res.remainingHealth = target.health;
+				res.remainingArmour = target.armour;
 			}
 
 			target.lastPvpDamageMs = nowMs;
@@ -5190,7 +5238,17 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 		return out;
 
 	const bool isHeadshot = hitHead && (!hitTorso || headDist <= torsoDist + 0.15f);
-	const bool isStealthMeleeTakedown = IsStealthRadarMode(cfg_.manifest.mode) && (claim.weaponType == 1u);
+	bool isStealthMeleeTakedown = false;
+	if(IsStealthRadarMode(cfg_.manifest.mode) && claim.weaponType == 1u){
+		// Silent 1-hit Stealth Bat takedown from behind (same facing dot > 0.25) or crouched ambush!
+		const float sFwdX = -std::sin(shooter.latestSnap.bodyYawRad);
+		const float sFwdY =  std::cos(shooter.latestSnap.bodyYawRad);
+		const float tFwdX = -std::sin(rewound.bodyYawRad);
+		const float tFwdY =  std::cos(rewound.bodyYawRad);
+		const float facingDot = sFwdX * tFwdX + sFwdY * tFwdY;
+		isStealthMeleeTakedown = (!shooter.hasSnapshot) || (facingDot > 0.25f) ||
+			(shooter.latestSnap.crouchFraction >= 0.45f);
+	}
 	// Authoritative server weapon damage table (ignores spoofed client claim.baseDamage).
 	const uint8_t rawDmg = isStealthMeleeTakedown
 		? 100u

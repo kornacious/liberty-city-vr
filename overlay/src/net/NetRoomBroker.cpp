@@ -709,9 +709,84 @@ bool NetRoomBrokerClient::PopRelayedFrame(RelayedDatagram &out)
 
 namespace {
 
-// Wire framing inside RoomRelayFrame payload: [0xA9, 0x56, kind(0=data,1=connect,2=disconnect), channel, payload...]
+// Wire framing inside RoomRelayFrame payload:
+//   [0xA9, 0x56, kind(0=unrel,1=connect,2=disconnect,3=relData,4=relAck), channel, ...]
+// For kind==3 (relData): [seqLo, seqHi, payload...]
+// For kind==4 (relAck):  [seqLo, seqHi]
 constexpr uint8_t kRelayMagic0 = 0xA9u;
 constexpr uint8_t kRelayMagic1 = 0x56u;
+constexpr uint8_t kRelayKindUnrel = 0u;
+constexpr uint8_t kRelayKindConnect = 1u;
+constexpr uint8_t kRelayKindDisconnect = 2u;
+constexpr uint8_t kRelayKindRelData = 3u;
+constexpr uint8_t kRelayKindRelAck = 4u;
+constexpr uint32_t kRelayRetransmitMs = 220u;
+constexpr uint8_t kRelayMaxRetries = 28u;
+
+inline bool IsReliableRelayChannel(Channel ch)
+{
+	return ch == Channel::Control || ch == Channel::Events;
+}
+
+struct RelayPeerArqState {
+	struct PendingRel {
+		uint16_t seq = 0;
+		Channel ch = Channel::Control;
+		std::vector<uint8_t> frame;
+		uint32_t lastSentMs = 0;
+		uint8_t retries = 0;
+	};
+	uint16_t nextTxSeq = 1u;
+	uint16_t highestRxSeq = 0u;
+	uint64_t rxWindowBits = 0u;
+	bool hasRxSeq = false;
+	std::deque<PendingRel> pending;
+
+	void Reset()
+	{
+		nextTxSeq = 1u;
+		highestRxSeq = 0u;
+		rxWindowBits = 0u;
+		hasRxSeq = false;
+		pending.clear();
+	}
+
+	// Returns true if this reliable sequence number has not been seen before.
+	bool AcceptRxSeq(uint16_t seq)
+	{
+		if(!hasRxSeq){
+			hasRxSeq = true;
+			highestRxSeq = seq;
+			rxWindowBits = 1ull;
+			return true;
+		}
+		const int16_t diff = static_cast<int16_t>(seq - highestRxSeq);
+		if(diff > 0){
+			const uint16_t shift = static_cast<uint16_t>(diff);
+			rxWindowBits = (shift >= 64u) ? 1ull : ((rxWindowBits << shift) | 1ull);
+			highestRxSeq = seq;
+			return true;
+		}
+		const uint16_t age = static_cast<uint16_t>(-diff);
+		if(age >= 64u)
+			return false;
+		const uint64_t mask = (1ull << age);
+		if((rxWindowBits & mask) != 0ull)
+			return false;
+		rxWindowBits |= mask;
+		return true;
+	}
+
+	void OnAck(uint16_t seq)
+	{
+		for(auto it = pending.begin(); it != pending.end(); ++it){
+			if(it->seq == seq){
+				pending.erase(it);
+				return;
+			}
+		}
+	}
+};
 
 class BrokerRelayTransport final : public INetTransport {
 public:
@@ -759,8 +834,9 @@ public:
 			return false;
 		isServer_ = false;
 		pendingClientConnect_ = true;
+		clientArq_.Reset();
 		// Send lightweight relay hello so host emits TransportEvent::Connected immediately.
-		uint8_t hello[4] = { kRelayMagic0, kRelayMagic1, 1u, static_cast<uint8_t>(Channel::Control) };
+		uint8_t hello[4] = { kRelayMagic0, kRelayMagic1, kRelayKindConnect, static_cast<uint8_t>(Channel::Control) };
 		brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, clientSlotToken_, hello, sizeof(hello));
 		return true;
 	}
@@ -769,16 +845,18 @@ public:
 	{
 		if(!brokerClient_.IsRunning())
 			return;
-		uint8_t bye[4] = { kRelayMagic0, kRelayMagic1, 2u, static_cast<uint8_t>(Channel::Control) };
+		uint8_t bye[4] = { kRelayMagic0, kRelayMagic1, kRelayKindDisconnect, static_cast<uint8_t>(Channel::Control) };
 		if(isServer_){
 			auto it = handleToSlot_.find(peer);
 			if(it != handleToSlot_.end()){
 				brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, it->second, bye, sizeof(bye));
 				slotToHandle_.erase(it->second);
 				handleToSlot_.erase(it);
+				peerArq_.erase(peer);
 			}
 		}else{
 			brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, clientSlotToken_, bye, sizeof(bye));
+			clientArq_.Reset();
 		}
 	}
 
@@ -787,21 +865,40 @@ public:
 		brokerClient_.Stop();
 		slotToHandle_.clear();
 		handleToSlot_.clear();
+		peerArq_.clear();
+		clientArq_.Reset();
 		pendingClientConnect_ = false;
 		isServer_ = false;
 	}
 
 	bool Send(PeerHandle peer, Channel channel, const uint8_t *data, size_t size) override
 	{
-		if(!brokerClient_.IsRunning() || data == nullptr || size == 0u || size + 4u > kMaxSafeMtu)
+		if(!brokerClient_.IsRunning() || data == nullptr || size == 0u || size + 6u > kMaxSafeMtu)
 			return false;
+		const bool reliable = IsReliableRelayChannel(channel);
 		std::vector<uint8_t> frame;
-		frame.reserve(4u + size);
-		frame.push_back(kRelayMagic0);
-		frame.push_back(kRelayMagic1);
-		frame.push_back(0u); // data
-		frame.push_back(static_cast<uint8_t>(channel));
-		frame.insert(frame.end(), data, data + size);
+		uint16_t relSeq = 0u;
+		RelayPeerArqState *arq = nullptr;
+		if(reliable){
+			arq = isServer_ ? &peerArq_[peer] : &clientArq_;
+			relSeq = arq->nextTxSeq++;
+			if(relSeq == 0u) relSeq = arq->nextTxSeq++;
+			frame.reserve(6u + size);
+			frame.push_back(kRelayMagic0);
+			frame.push_back(kRelayMagic1);
+			frame.push_back(kRelayKindRelData);
+			frame.push_back(static_cast<uint8_t>(channel));
+			frame.push_back(static_cast<uint8_t>(relSeq & 0xFFu));
+			frame.push_back(static_cast<uint8_t>((relSeq >> 8u) & 0xFFu));
+			frame.insert(frame.end(), data, data + size);
+		}else{
+			frame.reserve(4u + size);
+			frame.push_back(kRelayMagic0);
+			frame.push_back(kRelayMagic1);
+			frame.push_back(kRelayKindUnrel);
+			frame.push_back(static_cast<uint8_t>(channel));
+			frame.insert(frame.end(), data, data + size);
+		}
 
 		bool ok = false;
 		if(isServer_){
@@ -815,6 +912,11 @@ public:
 		if(ok){
 			stats_.packetsSent += 1u;
 			stats_.bytesSent += frame.size() + 32u;
+			if(reliable && arq != nullptr){
+				if(arq->pending.size() >= 128u)
+					arq->pending.pop_front();
+				arq->pending.push_back({ relSeq, channel, std::move(frame), lastNowMs_, 0u });
+			}
 		}
 		return ok;
 	}
@@ -822,6 +924,7 @@ public:
 	void Poll(uint32_t nowMs, std::vector<TransportEvent> &outEvents) override
 	{
 		outEvents.clear();
+		lastNowMs_ = nowMs;
 		if(!brokerClient_.IsRunning())
 			return;
 		if(isServer_ && (lastRegisterMs_ == 0u || nowMs - lastRegisterMs_ >= 5000u)){
@@ -832,6 +935,37 @@ public:
 			pendingClientConnect_ = false;
 			outEvents.push_back({ TransportEvent::Type::Connected, 1u, Channel::Control, {} });
 		}
+
+		// Retransmit unacked reliable frames every kRelayRetransmitMs.
+		auto pumpRetransmits = [&](RelayPeerArqState &arq, uint64_t slotToken, bool toClient) {
+			for(auto it = arq.pending.begin(); it != arq.pending.end(); ){
+				if(nowMs >= it->lastSentMs && (nowMs - it->lastSentMs) >= kRelayRetransmitMs){
+					if(it->retries >= kRelayMaxRetries){
+						it = arq.pending.erase(it);
+						continue;
+					}
+					it->lastSentMs = nowMs;
+					++it->retries;
+					if(toClient)
+						brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, slotToken, it->frame.data(), it->frame.size());
+					else
+						brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, slotToken, it->frame.data(), it->frame.size());
+					stats_.packetsSent += 1u;
+					stats_.bytesSent += it->frame.size() + 32u;
+				}
+				++it;
+			}
+		};
+		if(isServer_){
+			for(auto &kv : peerArq_){
+				auto sit = handleToSlot_.find(kv.first);
+				if(sit != handleToSlot_.end())
+					pumpRetransmits(kv.second, sit->second, true);
+			}
+		}else{
+			pumpRetransmits(clientArq_, clientSlotToken_, false);
+		}
+
 		brokerClient_.Poll(nowMs);
 		RelayedDatagram dg{};
 		while(brokerClient_.PopRelayedFrame(dg)){
@@ -849,28 +983,56 @@ public:
 				auto sit = slotToHandle_.find(dg.clientSlotToken);
 				PeerHandle h = kInvalidPeerHandle;
 				if(sit == slotToHandle_.end()){
-					if(kind == 2u || slotToHandle_.size() >= maxPeers_)
+					if(kind == kRelayKindDisconnect || slotToHandle_.size() >= maxPeers_)
 						continue;
 					h = nextPeerHandle_++;
 					slotToHandle_[dg.clientSlotToken] = h;
 					handleToSlot_[h] = dg.clientSlotToken;
+					peerArq_[h].Reset();
 					outEvents.push_back({ TransportEvent::Type::Connected, h, Channel::Control, {} });
 				}else{
 					h = sit->second;
 				}
-				if(kind == 2u){
+				if(kind == kRelayKindDisconnect){
 					slotToHandle_.erase(dg.clientSlotToken);
 					handleToSlot_.erase(h);
+					peerArq_.erase(h);
 					outEvents.push_back({ TransportEvent::Type::Disconnected, h, Channel::Control, {} });
-				}else if(kind == 0u && dg.payload.size() > 4u){
+				}else if(kind == kRelayKindRelAck && dg.payload.size() >= 6u){
+					const uint16_t ackSeq = static_cast<uint16_t>(dg.payload[4]) |
+					                        (static_cast<uint16_t>(dg.payload[5]) << 8u);
+					peerArq_[h].OnAck(ackSeq);
+				}else if(kind == kRelayKindRelData && dg.payload.size() > 6u){
+					const uint16_t seq = static_cast<uint16_t>(dg.payload[4]) |
+					                     (static_cast<uint16_t>(dg.payload[5]) << 8u);
+					uint8_t ack[6] = { kRelayMagic0, kRelayMagic1, kRelayKindRelAck, dg.payload[3], dg.payload[4], dg.payload[5] };
+					brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, dg.clientSlotToken, ack, sizeof(ack));
+					if(peerArq_[h].AcceptRxSeq(seq)){
+						std::vector<uint8_t> body(dg.payload.begin() + 6, dg.payload.end());
+						outEvents.push_back({ TransportEvent::Type::Packet, h, ch, std::move(body) });
+					}
+				}else if(kind == kRelayKindUnrel && dg.payload.size() > 4u){
 					std::vector<uint8_t> body(dg.payload.begin() + 4, dg.payload.end());
 					outEvents.push_back({ TransportEvent::Type::Packet, h, ch, std::move(body) });
 				}
 			}else{
 				if(!dg.fromHost || dg.clientSlotToken != clientSlotToken_) continue;
-				if(kind == 2u){
+				if(kind == kRelayKindDisconnect){
 					outEvents.push_back({ TransportEvent::Type::Disconnected, 1u, Channel::Control, {} });
-				}else if(kind == 0u && dg.payload.size() > 4u){
+				}else if(kind == kRelayKindRelAck && dg.payload.size() >= 6u){
+					const uint16_t ackSeq = static_cast<uint16_t>(dg.payload[4]) |
+					                        (static_cast<uint16_t>(dg.payload[5]) << 8u);
+					clientArq_.OnAck(ackSeq);
+				}else if(kind == kRelayKindRelData && dg.payload.size() > 6u){
+					const uint16_t seq = static_cast<uint16_t>(dg.payload[4]) |
+					                     (static_cast<uint16_t>(dg.payload[5]) << 8u);
+					uint8_t ack[6] = { kRelayMagic0, kRelayMagic1, kRelayKindRelAck, dg.payload[3], dg.payload[4], dg.payload[5] };
+					brokerClient_.SendRelayToHost(brokerIp_, brokerPort_, roomCode_, clientSlotToken_, ack, sizeof(ack));
+					if(clientArq_.AcceptRxSeq(seq)){
+						std::vector<uint8_t> body(dg.payload.begin() + 6, dg.payload.end());
+						outEvents.push_back({ TransportEvent::Type::Packet, 1u, ch, std::move(body) });
+					}
+				}else if(kind == kRelayKindUnrel && dg.payload.size() > 4u){
 					std::vector<uint8_t> body(dg.payload.begin() + 4, dg.payload.end());
 					outEvents.push_back({ TransportEvent::Type::Packet, 1u, ch, std::move(body) });
 				}
@@ -903,10 +1065,280 @@ private:
 	uint8_t maxPeers_ = 16;
 	bool pendingClientConnect_ = false;
 	uint32_t lastRegisterMs_ = 0u;
+	uint32_t lastNowMs_ = 0u;
 	PeerHandle nextPeerHandle_ = 1u;
 	std::unordered_map<uint64_t, PeerHandle> slotToHandle_;
 	std::unordered_map<PeerHandle, uint64_t> handleToSlot_;
+	std::unordered_map<PeerHandle, RelayPeerArqState> peerArq_;
+	RelayPeerArqState clientArq_{};
 	TransportStats stats_{};
+};
+
+// Hybrid Host Transport: serves direct ENet peers (< 0x80000000) AND reliable broker-relayed
+// peers (>= 0x80000001) simultaneously on the single ENet UDP socket!
+class HybridEnetRelayTransport final : public INetTransport {
+public:
+	static constexpr PeerHandle kRelayHandleBase = 0x80000001u;
+
+	HybridEnetRelayTransport(std::unique_ptr<INetTransport> enetPrimary,
+	                         std::string brokerIp, uint16_t brokerPort, std::string roomCode,
+	                         LanDiscoveryBeacon hostBeacon, std::array<uint8_t, 16> hostToken)
+		: primary_(std::move(enetPrimary)),
+		  brokerIp_(std::move(brokerIp)),
+		  brokerPort_(brokerPort),
+		  roomCode_(NormalizeRoomCode(roomCode)),
+		  hostBeacon_(std::move(hostBeacon)),
+		  hostToken_(hostToken)
+	{
+		hostBeacon_.roomCode = roomCode_;
+		brokerClient_.SetRawSender([this](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+			return primary_ && primary_->SendRawDatagram(ip, p, data, len);
+		});
+	}
+
+	~HybridEnetRelayTransport() override { Shutdown(); }
+
+	bool BindServer(uint16_t port, uint8_t maxPeers) override
+	{
+		if(!primary_ || !primary_->BindServer(port, maxPeers))
+			return false;
+		maxPeers_ = maxPeers;
+		hostBeacon_.gamePort = primary_->LocalBoundPort();
+		lastRegisterMs_ = 0u;
+		if(!brokerIp_.empty() && !roomCode_.empty())
+			brokerClient_.SendRegister(brokerIp_, brokerPort_, hostBeacon_, hostToken_);
+		return true;
+	}
+
+	bool ConnectClient(const std::string &host, uint16_t port) override
+	{
+		return primary_ && primary_->ConnectClient(host, port);
+	}
+
+	void Disconnect(PeerHandle peer) override
+	{
+		if(peer >= kRelayHandleBase){
+			auto it = handleToSlot_.find(peer);
+			if(it != handleToSlot_.end()){
+				uint8_t bye[4] = { kRelayMagic0, kRelayMagic1, kRelayKindDisconnect, static_cast<uint8_t>(Channel::Control) };
+				brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, it->second, bye, sizeof(bye));
+				slotToHandle_.erase(it->second);
+				handleToSlot_.erase(it);
+				peerArq_.erase(peer);
+			}
+			return;
+		}
+		if(primary_)
+			primary_->Disconnect(peer);
+	}
+
+	void Shutdown() override
+	{
+		slotToHandle_.clear();
+		handleToSlot_.clear();
+		peerArq_.clear();
+		passthroughRaw_.clear();
+		if(primary_)
+			primary_->Shutdown();
+	}
+
+	bool Send(PeerHandle peer, Channel channel, const uint8_t *data, size_t size) override
+	{
+		if(peer < kRelayHandleBase)
+			return primary_ && primary_->Send(peer, channel, data, size);
+		if(data == nullptr || size == 0u || size + 6u > kMaxSafeMtu)
+			return false;
+		auto it = handleToSlot_.find(peer);
+		if(it == handleToSlot_.end())
+			return false;
+		const bool reliable = IsReliableRelayChannel(channel);
+		std::vector<uint8_t> frame;
+		uint16_t relSeq = 0u;
+		RelayPeerArqState *arq = nullptr;
+		if(reliable){
+			arq = &peerArq_[peer];
+			relSeq = arq->nextTxSeq++;
+			if(relSeq == 0u) relSeq = arq->nextTxSeq++;
+			frame.reserve(6u + size);
+			frame.push_back(kRelayMagic0);
+			frame.push_back(kRelayMagic1);
+			frame.push_back(kRelayKindRelData);
+			frame.push_back(static_cast<uint8_t>(channel));
+			frame.push_back(static_cast<uint8_t>(relSeq & 0xFFu));
+			frame.push_back(static_cast<uint8_t>((relSeq >> 8u) & 0xFFu));
+			frame.insert(frame.end(), data, data + size);
+		}else{
+			frame.reserve(4u + size);
+			frame.push_back(kRelayMagic0);
+			frame.push_back(kRelayMagic1);
+			frame.push_back(kRelayKindUnrel);
+			frame.push_back(static_cast<uint8_t>(channel));
+			frame.insert(frame.end(), data, data + size);
+		}
+		const bool ok = brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, it->second, frame.data(), frame.size());
+		if(ok){
+			relayStats_.packetsSent += 1u;
+			relayStats_.bytesSent += frame.size() + 32u;
+			if(reliable && arq != nullptr){
+				if(arq->pending.size() >= 128u) arq->pending.pop_front();
+				arq->pending.push_back({ relSeq, channel, std::move(frame), lastNowMs_, 0u });
+			}
+		}
+		return ok;
+	}
+
+	void Flush() override
+	{
+		if(primary_) primary_->Flush();
+	}
+
+	void Poll(uint32_t nowMs, std::vector<TransportEvent> &outEvents) override
+	{
+		outEvents.clear();
+		lastNowMs_ = nowMs;
+		if(!primary_)
+			return;
+		primary_->Poll(nowMs, outEvents);
+
+		// Retransmit pending reliable relay frames.
+		for(auto &kv : peerArq_){
+			auto sit = handleToSlot_.find(kv.first);
+			if(sit == handleToSlot_.end()) continue;
+			for(auto it = kv.second.pending.begin(); it != kv.second.pending.end(); ){
+				if(nowMs >= it->lastSentMs && (nowMs - it->lastSentMs) >= kRelayRetransmitMs){
+					if(it->retries >= kRelayMaxRetries){
+						it = kv.second.pending.erase(it);
+						continue;
+					}
+					it->lastSentMs = nowMs;
+					++it->retries;
+					brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, sit->second, it->frame.data(), it->frame.size());
+					relayStats_.packetsSent += 1u;
+					relayStats_.bytesSent += it->frame.size() + 32u;
+				}
+				++it;
+			}
+		}
+
+		// Demux intercepted raw datagrams on the ENet socket: RoomRelayFrame is handled here,
+		// while RoomRegisterAck / RoomPunchHint are forwarded to passthroughRaw_ for callers!
+		RawDatagram raw{};
+		while(primary_->PopInterceptedRawDatagram(raw)){
+			if(raw.data.size() >= 5u && raw.data[4] == static_cast<uint8_t>(PacketType::RoomRelayFrame)){
+				brokerClient_.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+			}else{
+				if(passthroughRaw_.size() < 64u)
+					passthroughRaw_.push_back(std::move(raw));
+			}
+		}
+
+		RelayedDatagram dg{};
+		while(brokerClient_.PopRelayedFrame(dg)){
+			if(dg.fromHost || dg.payload.size() < 4u ||
+			   dg.payload[0] != kRelayMagic0 || dg.payload[1] != kRelayMagic1)
+				continue;
+			if(roomCode_.empty() && !dg.roomCode.empty())
+				roomCode_ = NormalizeRoomCode(dg.roomCode);
+			const uint8_t kind = dg.payload[2];
+			const Channel ch = dg.payload[3] < static_cast<uint8_t>(Channel::Count)
+				? static_cast<Channel>(dg.payload[3])
+				: Channel::Control;
+			relayStats_.packetsReceived += 1u;
+			relayStats_.bytesReceived += dg.payload.size() + 32u;
+
+			auto sit = slotToHandle_.find(dg.clientSlotToken);
+			PeerHandle h = kInvalidPeerHandle;
+			if(sit == slotToHandle_.end()){
+				if(kind == kRelayKindDisconnect || slotToHandle_.size() >= maxPeers_)
+					continue;
+				h = nextRelayHandle_++;
+				slotToHandle_[dg.clientSlotToken] = h;
+				handleToSlot_[h] = dg.clientSlotToken;
+				peerArq_[h].Reset();
+				outEvents.push_back({ TransportEvent::Type::Connected, h, Channel::Control, {} });
+			}else{
+				h = sit->second;
+			}
+			if(kind == kRelayKindDisconnect){
+				slotToHandle_.erase(dg.clientSlotToken);
+				handleToSlot_.erase(h);
+				peerArq_.erase(h);
+				outEvents.push_back({ TransportEvent::Type::Disconnected, h, Channel::Control, {} });
+			}else if(kind == kRelayKindRelAck && dg.payload.size() >= 6u){
+				const uint16_t ackSeq = static_cast<uint16_t>(dg.payload[4]) |
+				                        (static_cast<uint16_t>(dg.payload[5]) << 8u);
+				peerArq_[h].OnAck(ackSeq);
+			}else if(kind == kRelayKindRelData && dg.payload.size() > 6u){
+				const uint16_t seq = static_cast<uint16_t>(dg.payload[4]) |
+				                     (static_cast<uint16_t>(dg.payload[5]) << 8u);
+				uint8_t ack[6] = { kRelayMagic0, kRelayMagic1, kRelayKindRelAck, dg.payload[3], dg.payload[4], dg.payload[5] };
+				brokerClient_.SendRelayToClient(brokerIp_, brokerPort_, roomCode_, dg.clientSlotToken, ack, sizeof(ack));
+				if(peerArq_[h].AcceptRxSeq(seq)){
+					std::vector<uint8_t> body(dg.payload.begin() + 6, dg.payload.end());
+					outEvents.push_back({ TransportEvent::Type::Packet, h, ch, std::move(body) });
+				}
+			}else if(kind == kRelayKindUnrel && dg.payload.size() > 4u){
+				std::vector<uint8_t> body(dg.payload.begin() + 4, dg.payload.end());
+				outEvents.push_back({ TransportEvent::Type::Packet, h, ch, std::move(body) });
+			}
+		}
+	}
+
+	uint16_t LocalBoundPort() const override { return primary_ ? primary_->LocalBoundPort() : 0u; }
+	TransportStats GetStats() const override
+	{
+		TransportStats s = primary_ ? primary_->GetStats() : TransportStats{};
+		s.bytesSent += relayStats_.bytesSent;
+		s.bytesReceived += relayStats_.bytesReceived;
+		s.packetsSent += relayStats_.packetsSent;
+		s.packetsReceived += relayStats_.packetsReceived;
+		return s;
+	}
+	bool SendRawPunchDatagram(const std::string &ip, uint16_t port) override
+	{
+		return primary_ && primary_->SendRawPunchDatagram(ip, port);
+	}
+	bool SendRawDatagram(const std::string &host, uint16_t port, const uint8_t *data, size_t len) override
+	{
+		return primary_ && primary_->SendRawDatagram(host, port, data, len);
+	}
+	bool PopInterceptedRawDatagram(RawDatagram &out) override
+	{
+		if(!passthroughRaw_.empty()){
+			out = std::move(passthroughRaw_.front());
+			passthroughRaw_.pop_front();
+			return true;
+		}
+		return primary_ && primary_->PopInterceptedRawDatagram(out);
+	}
+	std::string GetPeerRemoteIp(PeerHandle peer) const override
+	{
+		if(peer >= kRelayHandleBase){
+			auto it = handleToSlot_.find(peer);
+			if(it != handleToSlot_.end())
+				return "relay:" + std::to_string(it->second);
+			return "relay:" + brokerIp_;
+		}
+		return primary_ ? primary_->GetPeerRemoteIp(peer) : std::string{};
+	}
+
+private:
+	std::unique_ptr<INetTransport> primary_;
+	std::string brokerIp_;
+	uint16_t brokerPort_ = kDefaultBrokerPort;
+	std::string roomCode_;
+	LanDiscoveryBeacon hostBeacon_{};
+	std::array<uint8_t, 16> hostToken_{};
+	NetRoomBrokerClient brokerClient_;
+	uint8_t maxPeers_ = 16;
+	uint32_t lastRegisterMs_ = 0u;
+	uint32_t lastNowMs_ = 0u;
+	PeerHandle nextRelayHandle_ = kRelayHandleBase;
+	std::unordered_map<uint64_t, PeerHandle> slotToHandle_;
+	std::unordered_map<PeerHandle, uint64_t> handleToSlot_;
+	std::unordered_map<PeerHandle, RelayPeerArqState> peerArq_;
+	std::deque<RawDatagram> passthroughRaw_;
+	TransportStats relayStats_{};
 };
 
 } // namespace
@@ -921,6 +1353,18 @@ std::unique_ptr<INetTransport> CreateBrokerRelayTransport(
 {
 	return std::make_unique<BrokerRelayTransport>(
 		brokerIp, brokerPort, roomCode, clientSlotToken, hostBeacon, hostToken);
+}
+
+std::unique_ptr<INetTransport> CreateHybridEnetRelayTransport(
+	std::unique_ptr<INetTransport> enetPrimary,
+	const std::string &brokerIp,
+	uint16_t brokerPort,
+	const std::string &roomCode,
+	const LanDiscoveryBeacon &hostBeacon,
+	const std::array<uint8_t, 16> &hostToken)
+{
+	return std::make_unique<HybridEnetRelayTransport>(
+		std::move(enetPrimary), brokerIp, brokerPort, roomCode, hostBeacon, hostToken);
 }
 
 } // namespace lcvr::net

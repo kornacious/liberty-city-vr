@@ -843,7 +843,24 @@ struct ServerUiState {
 		cfg.maxPacketsPerSec = static_cast<uint16_t>(std::clamp(maxPacketsPerSec, 60, 2000));
 		cfg.adminLogFile = adminLogFileBuf;
 
-		server = std::make_unique<NetCoordinator>(cfg, CreateEnetUdpTransport());
+		std::unique_ptr<INetTransport> srvTransport = CreateEnetUdpTransport();
+		if(brokerIpBuf[0] != '\0'){
+			FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
+			LanDiscoveryBeacon preBeacon{};
+			preBeacon.gamePort = cfg.port ? cfg.port : kDefaultGamePort;
+			preBeacon.maxPlayers = cfg.manifest.maxPlayers;
+			preBeacon.hostTier = cfg.manifest.hostTier;
+			preBeacon.mode = cfg.manifest.mode;
+			preBeacon.arena = cfg.manifest.arena;
+			preBeacon.serverName = cfg.serverName;
+			preBeacon.engine = cfg.manifest.engine;
+			preBeacon.weapons = cfg.manifest.weapons;
+			srvTransport = CreateHybridEnetRelayTransport(
+				std::move(srvTransport), brokerIpBuf,
+				static_cast<uint16_t>(std::clamp(brokerPort, 1, 65535)),
+				"", preBeacon, brokerToken);
+		}
+		server = std::make_unique<NetCoordinator>(cfg, std::move(srvTransport));
 		if(!server->Start()){
 			server.reset();
 			statusBanner = "ERROR: Failed to bind UDP port " + std::to_string(cfg.port);
@@ -853,7 +870,6 @@ struct ServerUiState {
 		if(!inviteOnly)
 			lanResponder.Start(kDefaultDiscoveryPort);
 		if(brokerIpBuf[0] != '\0'){
-			FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
 			brokerClient.SetRawSender([this](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
 				return server && server->SendRawDatagram(ip, p, data, len);
 			});

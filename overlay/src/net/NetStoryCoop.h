@@ -160,6 +160,8 @@ struct CoopMissionStateSnapshot {
 	// (New Game or Load Save) without shutting down the server or disconnecting peers.
 	uint16_t worldReloadSeq = 0;
 	bool worldReloadIsNewGame = false;
+	// Active CPager text on Lead (replicated to non-lead CUserDisplay::Pager)
+	std::string pagerText;
 
 	void Encode(ByteWriter &w) const
 	{
@@ -198,6 +200,7 @@ struct CoopMissionStateSnapshot {
 			missionObjects[i].Encode(w);
 		w.WriteU16(worldReloadSeq);
 		w.WriteU8(worldReloadIsNewGame ? 1u : 0u);
+		w.WriteString(pagerText, 96);
 	}
 
 	bool Decode(ByteReader &r)
@@ -229,6 +232,7 @@ struct CoopMissionStateSnapshot {
 		missionObjects.clear();
 		worldReloadSeq = 0;
 		worldReloadIsNewGame = false;
+		pagerText.clear();
 		if(r.Remaining() >= 1){
 			uint8_t leadFlags = 0;
 			if(!r.ReadU8(leadFlags))
@@ -273,6 +277,10 @@ struct CoopMissionStateSnapshot {
 					if(!r.ReadU16(worldReloadSeq) || !r.ReadU8(isNew))
 						return false;
 					worldReloadIsNewGame = (isNew != 0u);
+					if(r.Remaining() >= 1){
+						if(!r.ReadString(pagerText, 96))
+							return false;
+					}
 				}
 			}
 		}
@@ -647,7 +655,9 @@ enum class CoopObjectiveTriggerKind : uint8_t {
 	BustedReported = 5,
 	ReviveHoldPulse = 6,
 	RequestLeadTransfer = 7,
-	PlayerProfileSync = 8
+	PlayerProfileSync = 8,
+	CrewWarpToCoord = 9,
+	MissionObjectDamaged = 10
 };
 
 struct CoopObjectiveTriggerEvent {
@@ -662,6 +672,8 @@ struct CoopObjectiveTriggerEvent {
 	uint8_t health = 100;
 	uint8_t armour = 0;
 	uint16_t weaponMask = 0;
+	uint16_t avatarId = 0;
+	std::array<uint16_t, 13> weaponAmmo{};
 
 	void Encode(ByteWriter &w) const
 	{
@@ -677,6 +689,11 @@ struct CoopObjectiveTriggerEvent {
 		w.WriteU8(health);
 		w.WriteU8(armour);
 		w.WriteU16(weaponMask);
+		if(kind == CoopObjectiveTriggerKind::PlayerProfileSync){
+			w.WriteU16(avatarId);
+			for(uint16_t a : weaponAmmo)
+				w.WriteU16(a);
+		}
 	}
 
 	bool Decode(ByteReader &r)
@@ -688,10 +705,20 @@ struct CoopObjectiveTriggerEvent {
 		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z) ||
 		   !r.ReadU32(rawMoney) || !r.ReadU8(health) || !r.ReadU8(armour) || !r.ReadU16(weaponMask))
 			return false;
-		if(k > static_cast<uint8_t>(CoopObjectiveTriggerKind::PlayerProfileSync))
+		if(k > static_cast<uint8_t>(CoopObjectiveTriggerKind::MissionObjectDamaged))
 			return false;
 		kind = static_cast<CoopObjectiveTriggerKind>(k);
 		money = static_cast<int32_t>(rawMoney);
+		avatarId = 0;
+		weaponAmmo.fill(0u);
+		if(kind == CoopObjectiveTriggerKind::PlayerProfileSync && r.Remaining() >= 28u){
+			if(!r.ReadU16(avatarId))
+				return false;
+			for(size_t i = 0; i < weaponAmmo.size(); ++i){
+				if(!r.ReadU16(weaponAmmo[i]))
+					return false;
+			}
+		}
 		return true;
 	}
 };
@@ -826,7 +853,7 @@ struct CoopSaveChunkMetaPacket {
 		w.WriteU16(totalChunks);
 		w.WriteBytes(blake2bHash.data(), blake2bHash.size());
 		w.WriteString(missionLabel, 48);
-		const uint16_t metaLen = static_cast<uint16_t>(std::min<size_t>(metadataText.size(), 900u));
+		const uint16_t metaLen = static_cast<uint16_t>(std::min<size_t>(metadataText.size(), 1050u));
 		w.WriteU16(metaLen);
 		if(metaLen > 0u)
 			w.WriteBytes(reinterpret_cast<const uint8_t *>(metadataText.data()), metaLen);
@@ -841,7 +868,7 @@ struct CoopSaveChunkMetaPacket {
 		   !r.ReadBytes(blake2bHash.data(), blake2bHash.size()) ||
 		   !r.ReadString(missionLabel, 48) || !r.ReadU16(metaLen))
 			return false;
-		if(totalBytes == 0u || totalBytes > kCoopSaveMaxBytes || totalChunks == 0u || metaLen > 900u)
+		if(totalBytes == 0u || totalBytes > kCoopSaveMaxBytes || totalChunks == 0u || metaLen > 1050u)
 			return false;
 		if(r.Remaining() < metaLen)
 			return false;

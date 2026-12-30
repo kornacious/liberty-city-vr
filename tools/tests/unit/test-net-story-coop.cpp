@@ -672,6 +672,74 @@ int main()
 		CoopMoneyNotification rxMon{};
 		assert(mate.PopCoopMoneyEvent(rxMon));
 		assert(rxMon.reason == CoopMoneyReason::ProfileRestore && rxMon.deltaOrAmount == 42500);
+
+		// Tier 4.1 regressions: CPager text sync, CrewWarpToCoord Lead->Crew broadcast,
+		// MissionObjectDamaged Crew->Lead relay, PlayerProfileSync avatarId+weaponAmmo,
+		// 1020-byte .coopmeta wire round-trip, and Co-op Side-Activity between Story Co-op missions!
+		hudSnap.pagerText = "EIGHT-BALL: MEET ME AT HARWOOD GARAGE.";
+		hudSnap.phase = CoopMissionPhase::FreeRoamBetweenMissions;
+		assert(lead.SendCoopMissionState(hudSnap));
+		CoopObjectiveTriggerEvent warpEv{};
+		warpEv.kind = CoopObjectiveTriggerKind::CrewWarpToCoord;
+		warpEv.pos = { 1205.0f, -315.0f, 25.0f };
+		assert(lead.SendCoopObjectiveTrigger(warpEv));
+
+		CoopObjectiveTriggerEvent objDmgEv{};
+		objDmgEv.kind = CoopObjectiveTriggerKind::MissionObjectDamaged;
+		objDmgEv.modelIndex = 1361u;
+		objDmgEv.pos = { 105.0f, -640.0f, 26.0f };
+		assert(mate.SendCoopObjectiveTrigger(objDmgEv));
+
+		CoopObjectiveTriggerEvent profEv{};
+		profEv.kind = CoopObjectiveTriggerKind::PlayerProfileSync;
+		profEv.money = 12345;
+		profEv.avatarId = 14u;
+		profEv.weaponMask = 0x001Cu;
+		profEv.weaponAmmo[2] = 180u;
+		profEv.weaponAmmo[4] = 48u;
+		assert(mate.SendCoopObjectiveTrigger(profEv));
+
+		step30(6);
+		assert(mate.CurrentStoryCoopMissionState().pagerText == "EIGHT-BALL: MEET ME AT HARWOOD GARAGE.");
+		bool gotWarp = false;
+		CoopObjectiveTriggerEvent rxMateTrig{};
+		while(mate.PopCoopObjectiveTriggerEvent(rxMateTrig)){
+			if(rxMateTrig.kind == CoopObjectiveTriggerKind::CrewWarpToCoord &&
+			   std::fabs(rxMateTrig.pos.x - 1205.0f) < 0.25f)
+				gotWarp = true;
+		}
+		assert(gotWarp);
+
+		bool gotObjDmg = false, gotRichProf = false;
+		CoopObjectiveTriggerEvent rxLeadTrig{};
+		while(lead.PopCoopObjectiveTriggerEvent(rxLeadTrig)){
+			if(rxLeadTrig.kind == CoopObjectiveTriggerKind::MissionObjectDamaged && rxLeadTrig.modelIndex == 1361u)
+				gotObjDmg = true;
+			if(rxLeadTrig.kind == CoopObjectiveTriggerKind::PlayerProfileSync &&
+			   rxLeadTrig.avatarId == 14u && rxLeadTrig.weaponAmmo[2] == 180u && rxLeadTrig.weaponAmmo[4] == 48u)
+				gotRichProf = true;
+		}
+		assert(gotObjDmg && gotRichProf);
+
+		// Co-op Side-Activity allowed between Story Co-op missions!
+		assert(lead.SendCoopActivityAction(1u, CoopActivityKind::Rampage, { 900.0f, -425.0f, 15.0f }));
+		step30(5);
+		assert(mate.CurrentCoopActivityState().active &&
+		       mate.CurrentCoopActivityState().kind == CoopActivityKind::Rampage);
+
+		// 1020-byte .coopmeta wire round-trip (> old 900 B truncation).
+		CoopSaveChunkMetaPacket bigMeta{};
+		bigMeta.transferId = 99u;
+		bigMeta.campaignId = 0xDEADBEEFull;
+		bigMeta.totalBytes = 4096u;
+		bigMeta.totalChunks = 5u;
+		bigMeta.metadataText.assign(1020u, 'M');
+		ByteWriter bw(1200);
+		bigMeta.Encode(bw);
+		ByteReader br(bw.Buffer().data(), bw.Size());
+		CoopSaveChunkMetaPacket decMeta{};
+		assert(decMeta.Decode(br));
+		assert(decMeta.metadataText.size() == 1020u);
 	}
 
 	std::printf("PASS test-net-story-coop\n");

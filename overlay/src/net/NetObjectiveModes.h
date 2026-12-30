@@ -1310,14 +1310,26 @@ public:
 			if(victimId < 32u && state_.playerCarriedCash[victimId] > 0){
 				const uint16_t droppedVal = state_.playerCarriedCash[victimId];
 				state_.playerCarriedCash[victimId] = 0;
-				// Drop the FULL carried loot into an inactive slot (or slot 0) so cash is never destroyed.
-				int dropSlot = 0;
+				// Drop carried loot into an inactive slot; if all 4 slots are active, merge into
+				// the nearest active briefcase instead of overwriting slot 0 and deleting cash!
+				int dropSlot = -1;
 				for(int i = 0; i < 4; ++i){
 					if((state_.activeCashMask & (1u << i)) == 0){ dropSlot = i; break; }
 				}
-				state_.cashPositions[dropSlot] = { deathPos.x + 1.5f, deathPos.y, deathPos.z };
-				state_.cashValues[dropSlot] = droppedVal;
-				state_.activeCashMask |= static_cast<uint8_t>(1u << dropSlot);
+				if(dropSlot >= 0){
+					state_.cashPositions[dropSlot] = { deathPos.x + 1.5f, deathPos.y, deathPos.z };
+					state_.cashValues[dropSlot] = droppedVal;
+					state_.activeCashMask |= static_cast<uint8_t>(1u << dropSlot);
+				}else{
+					int bestSlot = 0;
+					float bestD2 = 1e18f;
+					for(int i = 0; i < 4; ++i){
+						const float d2 = Dist2DSq(deathPos, state_.cashPositions[i]);
+						if(d2 < bestD2){ bestD2 = d2; bestSlot = i; }
+					}
+					state_.cashValues[bestSlot] = static_cast<uint16_t>(
+						std::min<uint32_t>(60000u, uint32_t(state_.cashValues[bestSlot]) + uint32_t(droppedVal)));
+				}
 				changed = true;
 			}
 			break;
@@ -1380,13 +1392,24 @@ public:
 			if(playerId < 32u && state_.playerCarriedCash[playerId] > 0u){
 				const uint16_t droppedVal = state_.playerCarriedCash[playerId];
 				state_.playerCarriedCash[playerId] = 0u;
-				int dropSlot = 0;
+				int dropSlot = -1;
 				for(int i = 0; i < 4; ++i){
 					if((state_.activeCashMask & (1u << i)) == 0){ dropSlot = i; break; }
 				}
-				state_.cashPositions[dropSlot] = { lastPos.x + 1.5f, lastPos.y, lastPos.z };
-				state_.cashValues[dropSlot] = droppedVal;
-				state_.activeCashMask |= static_cast<uint8_t>(1u << dropSlot);
+				if(dropSlot >= 0){
+					state_.cashPositions[dropSlot] = { lastPos.x + 1.5f, lastPos.y, lastPos.z };
+					state_.cashValues[dropSlot] = droppedVal;
+					state_.activeCashMask |= static_cast<uint8_t>(1u << dropSlot);
+				}else{
+					int bestSlot = 0;
+					float bestD2 = 1e18f;
+					for(int i = 0; i < 4; ++i){
+						const float d2 = Dist2DSq(lastPos, state_.cashPositions[i]);
+						if(d2 < bestD2){ bestD2 = d2; bestSlot = i; }
+					}
+					state_.cashValues[bestSlot] = static_cast<uint16_t>(
+						std::min<uint32_t>(60000u, uint32_t(state_.cashValues[bestSlot]) + uint32_t(droppedVal)));
+				}
 				changed = true;
 			}
 			break;

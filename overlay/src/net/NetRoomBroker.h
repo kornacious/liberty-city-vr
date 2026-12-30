@@ -193,6 +193,16 @@ std::unique_ptr<INetTransport> CreateBrokerRelayTransport(
 	const LanDiscoveryBeacon *hostBeacon = nullptr,
 	const std::array<uint8_t, 16> *hostToken = nullptr);
 
+// Hybrid host transport combining direct ENet UDP peers (LAN + NAT-punched WAN) AND reliable
+// broker-relayed peers (strict symmetric NAT / CGNAT) over the exact same ENet UDP socket.
+std::unique_ptr<INetTransport> CreateHybridEnetRelayTransport(
+	std::unique_ptr<INetTransport> enetPrimary,
+	const std::string &brokerIp,
+	uint16_t brokerPort,
+	const std::string &roomCode,
+	const LanDiscoveryBeacon &hostBeacon,
+	const std::array<uint8_t, 16> &hostToken);
+
 } // namespace lcvr::net
 
 #endif // LIBERTYVR_NET_ROOM_BROKER_H

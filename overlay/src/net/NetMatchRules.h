@@ -340,6 +340,30 @@ public:
 					{ -690.0f, 130.0f, 59.0f }
 				};
 				break;
+			case ArenaMapId::RedLight:
+				pts = {
+					{ 892.75f, -425.75f, 14.8f },
+					{ 912.0f,  -395.0f,  14.8f },
+					{ 870.0f,  -455.0f,  14.8f },
+					{ 940.0f,  -425.0f,  14.8f },
+					{ 885.0f,  -375.0f,  14.8f },
+					{ 925.0f,  -465.0f,  14.8f },
+					{ 855.0f,  -415.0f,  14.8f },
+					{ 955.0f,  -390.0f,  14.8f }
+				};
+				break;
+			case ArenaMapId::TheSewer:
+				pts = {
+					{ 1045.0f, -210.0f, 14.8f },
+					{ 1020.0f, -235.0f, 14.8f },
+					{ 1075.0f, -185.0f, 14.8f },
+					{ 1015.0f, -190.0f, 14.8f },
+					{ 1070.0f, -240.0f, 14.8f },
+					{ 1045.0f, -165.0f, 14.8f },
+					{ 1045.0f, -255.0f, 14.8f },
+					{ 1000.0f, -215.0f, 14.8f }
+				};
+				break;
 			default:
 				break;
 			}
@@ -367,6 +391,22 @@ public:
 			s.respawnAtMs = 0;
 			slots_.push_back(s);
 		}
+	}
+
+	// Authoritative slot claim with automatic 15 s respawn cooldown (prevents double-claim races).
+	bool TryClaimSlot(uint8_t pickupId, uint32_t nowMs)
+	{
+		for(auto &s : slots_){
+			if(s.pickupId != pickupId) continue;
+			if(!s.available && nowMs >= s.respawnAtMs)
+				s.available = true;
+			if(!s.available)
+				return false;
+			s.available = false;
+			s.respawnAtMs = nowMs + kDefaultRespawnMs;
+			return true;
+		}
+		return false;
 	}
 
 	const std::vector<ArenaPickupSlot> &Slots() const { return slots_; }

@@ -433,7 +433,23 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	NetCoordinator server(cfg, CreateEnetUdpTransport());
+	std::array<uint8_t, 16> brokerToken{};
+	std::unique_ptr<INetTransport> srvTransport = CreateEnetUdpTransport();
+	if(!brokerIp.empty()){
+		FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
+		LanDiscoveryBeacon preBeacon{};
+		preBeacon.gamePort = cfg.port ? cfg.port : kDefaultGamePort;
+		preBeacon.maxPlayers = cfg.manifest.maxPlayers;
+		preBeacon.hostTier = cfg.manifest.hostTier;
+		preBeacon.mode = cfg.manifest.mode;
+		preBeacon.arena = cfg.manifest.arena;
+		preBeacon.serverName = cfg.serverName;
+		preBeacon.engine = cfg.manifest.engine;
+		preBeacon.weapons = cfg.manifest.weapons;
+		srvTransport = CreateHybridEnetRelayTransport(
+			std::move(srvTransport), brokerIp, brokerPort, "", preBeacon, brokerToken);
+	}
+	NetCoordinator server(cfg, std::move(srvTransport));
 	for(const auto &ip : initialBans)
 		server.BanIp(ip);
 	if(!server.Start()){
@@ -447,9 +463,7 @@ int main(int argc, char **argv)
 		lanResponder.Start(kDefaultDiscoveryPort);
 
 	NetRoomBrokerClient brokerClient;
-	std::array<uint8_t, 16> brokerToken{};
 	if(!brokerIp.empty()){
-		FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
 		brokerClient.SetRawSender([&server](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
 			return server.SendRawDatagram(ip, p, data, len);
 		});

@@ -478,6 +478,7 @@ private:
 	OwnershipLeaseManager ownership_;
 	WaveSurvivalController waveController_;
 	ObjectiveModeController objectiveController_;
+	std::array<uint32_t, 8> arenaPickupRespawnAtMs_{};
 	CoopActivityController coopActivity_;
 	StoryCoopCoordinatorState storyCoop_;
 	CoopCutsceneSyncEvent activeCutsceneStart_{};

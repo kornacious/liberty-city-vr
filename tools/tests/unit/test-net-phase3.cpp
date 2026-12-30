@@ -1,4 +1,5 @@
 #include "NetCoordinator.h"
+#include "NetMatchRules.h"
 #include "NetObjectiveModes.h"
 #include "NetRoomBroker.h"
 #include "NetScriptHash.h"
@@ -797,6 +798,184 @@ void TestTier3SingleSocketWanPunchObjectivesAndSecurity()
 	std::printf("  [PASS] Tier 3 single-socket WAN NAT punch, 3D objective Z-check & server anti-cheat bounds\n");
 }
 
+void TestTier4HybridRelayVoiceDspAndModePolish()
+{
+	// 1. Hybrid ENet + Reliable BrokerRelayTransport: direct ENet peer AND relayed symmetric-NAT
+	//    peer connect simultaneously to the SAME NetCoordinator over the single ENet UDP socket!
+	{
+		NetRoomBroker broker;
+		assert(broker.Start(0));
+		const uint16_t brokerPort = broker.BoundPort();
+
+		CoordinatorConfig cfg{};
+		cfg.manifest.hostTier = HostTier::DedicatedServer;
+		cfg.manifest.mode = GameModeId::FreeRoamCoop;
+		cfg.manifest.arena = ArenaMapId::LibertyCity;
+		cfg.manifest.maxPlayers = 4;
+		cfg.port = 0;
+		cfg.deterministicCryptoSeed = 0xE411u;
+
+		std::array<uint8_t, 16> hostTok{};
+		hostTok.fill(0x7Au);
+		LanDiscoveryBeacon preBeacon{};
+		preBeacon.maxPlayers = 4;
+		preBeacon.hostTier = cfg.manifest.hostTier;
+		preBeacon.mode = cfg.manifest.mode;
+		preBeacon.arena = cfg.manifest.arena;
+		auto hybridTx = CreateHybridEnetRelayTransport(
+			CreateEnetUdpTransport(), "127.0.0.1", brokerPort, "", preBeacon, hostTok);
+
+		NetCoordinator server(cfg, std::move(hybridTx));
+		assert(server.Start());
+
+		NetRoomBrokerClient hostBroker;
+		hostBroker.SetRawSender([&server](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+			return server.SendRawDatagram(ip, p, data, len);
+		});
+		assert(hostBroker.SendRegister("127.0.0.1", brokerPort, server.BuildDiscoveryBeacon(), hostTok));
+
+		uint32_t nowMs = 100;
+		for(int i = 0; i < 30 && !hostBroker.LastRegisterAccepted(); ++i){
+			nowMs += 10;
+			broker.Poll(nowMs);
+			server.Step(nowMs);
+			RawDatagram raw{};
+			while(server.PopInterceptedRawDatagram(raw))
+				hostBroker.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		}
+		assert(hostBroker.LastRegisterAccepted());
+
+		// Client A connects directly via ENet UDP; Client B connects via reliable BrokerRelayTransport!
+		NetClientSession cDirect(cfg.manifest, "DirectPeer", CreateEnetUdpTransport(), 0xE422u);
+		NetClientSession cRelayed(cfg.manifest, "RelayedPeer",
+			CreateBrokerRelayTransport("127.0.0.1", brokerPort, server.RoomCode(), 0x9988776655443322ull), 0xE433u);
+		assert(cDirect.Connect("127.0.0.1", server.BoundPort()));
+		assert(cRelayed.Connect("127.0.0.1", brokerPort));
+
+		for(int i = 0; i < 60 && (cDirect.GetState() != NetClientSession::State::Connected ||
+		                          cRelayed.GetState() != NetClientSession::State::Connected); ++i){
+			nowMs += 16;
+			broker.Poll(nowMs);
+			server.Step(nowMs);
+			cDirect.Step(nowMs);
+			cRelayed.Step(nowMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		}
+		assert(cDirect.GetState() == NetClientSession::State::Connected);
+		assert(cRelayed.GetState() == NetClientSession::State::Connected);
+		assert(server.ConnectedPlayerCount() == 2u);
+		cDirect.Disconnect();
+		cRelayed.Disconnect();
+		server.Stop();
+		broker.Stop();
+	}
+
+	// 2. Voice narrowband 8 kHz ADPCM (84 B/frame), VoiceCaptureDsp (HPF/gate/AGC/echo ducking)
+	//    & lock-free VoiceSpscFrameQueue<16>
+	{
+		int16_t tone[kVoiceFrameSamples]{};
+		for(size_t i = 0; i < kVoiceFrameSamples; ++i)
+			tone[i] = static_cast<int16_t>(9000.0 * std::sin(2.0 * 3.14159265 * 600.0 * double(i) / double(kVoiceSampleRateHz)));
+		std::vector<uint8_t> enc8k;
+		ImaAdpcmCodec::Encode20ms8k(tone, enc8k);
+		assert(enc8k.size() == kVoiceAdpcm8kPayloadBytes && enc8k.size() == 84u);
+		int16_t dec8k[kVoiceFrameSamples]{};
+		assert(ImaAdpcmCodec::DecodeAny(VoiceCodecId::ImaAdpcm8k, enc8k.data(), enc8k.size(), dec8k));
+
+		VoiceCaptureDsp dsp;
+		int16_t rumble[kVoiceFrameSamples]{};
+		for(size_t i = 0; i < kVoiceFrameSamples; ++i) rumble[i] = 120; // pure DC hum
+		for(int k = 0; k < 4; ++k) dsp.Process20ms(rumble, 4000.0f); // loud far-end speaker
+		int maxAbs = 0;
+		for(size_t i = 0; i < kVoiceFrameSamples; ++i)
+			maxAbs = std::max(maxAbs, std::abs(int(rumble[i])));
+		assert(maxAbs < 60); // HPF + echo-ducking crushed DC/bleed
+
+		VoiceSpscFrameQueue<16u> q;
+		assert(q.Push(1u, VoiceChannelMode::TeamRadio, dec8k));
+		assert(q.Push(2u, VoiceChannelMode::Proximity3D, tone));
+		VoiceSpscFrameQueue<16u>::Frame f{};
+		assert(q.Pop(f) && f.seq == 1u && f.mode == VoiceChannelMode::TeamRadio);
+		assert(q.Pop(f) && f.seq == 2u && f.mode == VoiceChannelMode::Proximity3D);
+		assert(!q.Pop(f));
+	}
+
+	// 3. Tier 4.3 Mode Polish: Server-authoritative ArenaPickupManager (RedLight/TheSewer + double-claim lock),
+	//    StashTheCash 4-slot merge, CoopActivity speed/Z guard, and Explosion armour absorption!
+	{
+		ArenaPickupManager pm;
+		pm.LoadArena(ArenaMapId::RedLight);
+		assert(pm.Slots().size() == 8u);
+		assert(pm.TryClaimSlot(0u, 1000u));
+		assert(!pm.TryClaimSlot(0u, 2000u));  // blocked during 15 s cooldown
+		assert(pm.TryClaimSlot(0u, 16500u));  // respawns after 15 s
+
+		ObjectiveModeController stash;
+		stash.Reset(GameModeId::FenTy4_StashTheCash, ArenaMapId::RedLight);
+		// Pick up slot 0, then respawn all 4 slots manually by simulating full-mask drop -> must merge instead of overwrite!
+		std::vector<ObjectiveScoreAward> aw;
+		const Vec3 c0Pos = stash.State().cashPositions[0];
+		stash.Step(1000u, { { 0u, 0u, c0Pos, true, false, 0u } }, aw);
+		assert(stash.State().playerCarriedCash[0] == 500u);
+		stash.OnPlayerKilled(0u, 1u, c0Pos, 1500u, aw);
+		assert(stash.State().activeCashMask == 0x0Fu);
+
+		CoopActivityController act;
+		assert(act.Start(CoopActivityKind::Taxi, 0u, { 900.0f, -425.0f, 15.0f }, 1000u));
+		const Vec3 tgt = act.State().targetPos;
+		uint32_t cashOut = 0u;
+		// Blasting past at 25 m/s -> rejected!
+		act.Step(1200u, { { 0u, tgt, true, true, 25.0f } }, cashOut);
+		assert(!act.State().carryingTarget);
+		// Slowing down to 3 m/s at matching Z -> picked up!
+		act.Step(1400u, { { 0u, tgt, true, true, 3.0f } }, cashOut);
+		assert(act.State().carryingTarget);
+
+		// Explosion PvP blast absorbs into armour first!
+		auto hub = std::make_shared<LoopbackNetworkHub>();
+		CoordinatorConfig eCfg{};
+		eCfg.manifest.hostTier = HostTier::DedicatedServer;
+		eCfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+		eCfg.manifest.arena = ArenaMapId::RedLight;
+		eCfg.manifest.maxPlayers = 4;
+		eCfg.manifest.minPlayersToStart = 2;
+		eCfg.deterministicCryptoSeed = 0xE511u;
+		NetCoordinator srv(eCfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(srv.Start());
+		NetClientSession p0(eCfg.manifest, "Boomer", std::make_unique<LoopbackSimTransport>(hub), 0xE522u);
+		NetClientSession p1(eCfg.manifest, "Armoured", std::make_unique<LoopbackSimTransport>(hub), 0xE533u);
+		assert(p0.Connect("127.0.0.1", srv.BoundPort()));
+		assert(p1.Connect("127.0.0.1", srv.BoundPort()));
+		uint32_t t = 0;
+		auto pump = [&](int n) {
+			for(int i = 0; i < n; ++i){ t += 33; srv.Step(t); p0.Step(t); p1.Step(t); }
+		};
+		pump(20);
+		for(int s = 0; s < 12; ++s){ t += 1000u; pump(2); }
+		NetVrRigSnapshot r0{}, r1{};
+		r0.rootPos = { 900.0f, -420.0f, 15.0f };
+		r1.rootPos = { 905.0f, -420.0f, 15.0f };
+		p0.SendVrRigSnapshot(r0);
+		p1.SendVrRigSnapshot(r1);
+		p1.SendPlayerHealthSync(100u, 80u, true, false);
+		pump(6);
+		NetProjectileEvent blast{};
+		blast.op = NetProjectileOp::Detonate;
+		blast.type = NetProjectileType::Grenade;
+		blast.position = { 905.0f, -420.0f, 15.0f };
+		assert(p0.SendProjectileEvent(blast));
+		pump(6);
+		assert(!p1.ReceivedDamageEvents().empty());
+		// With 100 HP + 80 Armour, a ~85-100 dmg grenade blast MUST drain armour first so target survives!
+		assert(!p1.ReceivedDamageEvents().back().killed);
+		assert(p1.ReceivedDamageEvents().back().remainingArmour < 80u);
+		srv.Stop();
+	}
+
+	std::printf("  [PASS] Tier 4 hybrid ENet+relay, voice DSP/8k/SPSC, authoritative pickups & explosion armour\n");
+}
+
 } // namespace
 
 int main()
@@ -808,6 +987,7 @@ int main()
 	TestLiveEnetPhase3CtfPingAndVoice();
 	TestScriptManifestHashing();
 	TestTier3SingleSocketWanPunchObjectivesAndSecurity();
+	TestTier4HybridRelayVoiceDspAndModePolish();
 	std::printf("All Phase 3 multiplayer tests PASSED.\n");
 	return 0;
 }

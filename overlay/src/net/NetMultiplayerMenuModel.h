@@ -629,7 +629,9 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 			if(isStory && s.isScriptLead){
 				pushRow("SAVE & SYNC CO-OP CAMPAIGN", "SAVE NOW", true, MpMenuRowAction::SaveCoopCampaignNow);
 			}
-			if(s.selectedMode == GameModeId::FreeRoamCoop){
+			const bool storyBetweenMissions = isStory &&
+				(s.coopMissionSummary.empty() || s.coopMissionSummary.find("FREE ROAM") != std::string::npos);
+			if(s.selectedMode == GameModeId::FreeRoamCoop || storyBetweenMissions){
 				const char *actLabel = s.coopActivityState.active
 					? CoopActivityName(s.coopActivityState.kind)
 					: "NONE (START)";

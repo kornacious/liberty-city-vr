@@ -204,6 +204,10 @@ void Shutdown(){
 std::vector<std::string> Devices(){std::vector<std::string> result;if(!audioReady)return result;int count=0;auto ids=SDL_GetAudioPlaybackDevices(&count);for(int i=0;i<count;++i)if(auto name=SDL_GetAudioDeviceName(ids[i]))result.emplace_back(name);SDL_free(ids);return result;}
 const std::string &Preference(){return preference;}
 void Select(const std::string &name){preference=name;std::ofstream file(std::filesystem::u8path(preferenceFile+".partial"));file<<name<<'\n';file.close();if(file)SDL_RenamePath((preferenceFile+".partial").c_str(),preferenceFile.c_str());if(audioReady)OpenOutput();}
+std::string micPreference;
+std::vector<std::string> MicDevices(){std::vector<std::string> result;if(!audioReady)return result;int count=0;auto ids=SDL_GetAudioRecordingDevices(&count);for(int i=0;i<count;++i)if(auto name=SDL_GetAudioDeviceName(ids[i]))result.emplace_back(name);SDL_free(ids);return result;}
+const std::string &MicPreference(){return micPreference;}
+void SelectMic(const std::string &name){micPreference=name;if(NativeAudioOutput::IsMicCaptureActive()){NativeAudioOutput::StopMicCapture();NativeAudioOutput::StartMicCapture();}}
 const char *Status(){return status.c_str();}
 void Pump(){if(!initialized)return;static auto previous=std::chrono::steady_clock::now();static std::vector<std::string> old;auto now=std::chrono::steady_clock::now();if(now-previous<std::chrono::seconds(1))return;previous=now;if(!audioReady)audioReady=SDL_InitSubSystem(SDL_INIT_AUDIO);auto devices=Devices();if(audioReady && (!device || (!preference.empty() && devices!=old)))OpenOutput();old=std::move(devices);}
 }
@@ -227,7 +231,20 @@ bool StartMicCapture(){
   if(!audioReady)
     return false;
   SDL_AudioSpec micSpec{ SDL_AUDIO_S16, 1, 16000 };
-  micStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &micSpec, nullptr, nullptr);
+  SDL_AudioDeviceID chosenRec = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+  if(!DesktopAudio::MicPreference().empty()){
+    int count = 0;
+    if(auto ids = SDL_GetAudioRecordingDevices(&count)){
+      for(int i = 0; i < count; ++i){
+        if(const char *nm = SDL_GetAudioDeviceName(ids[i]); nm && DesktopAudio::MicPreference() == nm){
+          chosenRec = ids[i];
+          break;
+        }
+      }
+      SDL_free(ids);
+    }
+  }
+  micStream = SDL_OpenAudioDeviceStream(chosenRec, &micSpec, nullptr, nullptr);
   if(!micStream)
     return false;
   if(!SDL_ResumeAudioStreamDevice(micStream)){
