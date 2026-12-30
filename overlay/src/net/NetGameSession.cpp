@@ -350,6 +350,9 @@ uint32_t gLastAppliedBuildingSwapHash = 0;
 uint32_t gLastLeadMissionObjectsHash = 0;
 uint32_t gLastAppliedMissionObjectsHash = 0;
 std::vector<int32> gSyncedCoopMissionObjectRefs;
+std::vector<int32> gHiddenByMissionObjectObjRefs;
+std::vector<int32> gHiddenByMissionObjectBldgRefs;
+std::vector<int32> gHiddenByMissionObjectDummyRefs;
 bool gLocalCoopDowned = false;
 bool gLocalCoopSpectating = false;
 bool gPrevLeadOnMission = false;
@@ -7326,18 +7329,51 @@ void RestoreHiddenCutsceneStaticDoors()
 
 void ClearSyncedCoopMissionObjects()
 {
-	if(gSyncedCoopMissionObjectRefs.empty())
-		return;
-	if(CObjectPool *oPool = CPools::GetObjectPool()){
-		ScopedReplicaGuard guard;
-		for(int32 oref : gSyncedCoopMissionObjectRefs){
-			if(CObject *obj = oPool->GetAt(oref)){
-				CWorld::Remove(obj);
-				delete obj;
+	if(!gSyncedCoopMissionObjectRefs.empty()){
+		if(CObjectPool *oPool = CPools::GetObjectPool()){
+			ScopedReplicaGuard guard;
+			for(int32 oref : gSyncedCoopMissionObjectRefs){
+				if(CObject *obj = oPool->GetAt(oref)){
+					CWorld::Remove(obj);
+					delete obj;
+				}
 			}
 		}
+		gSyncedCoopMissionObjectRefs.clear();
 	}
-	gSyncedCoopMissionObjectRefs.clear();
+	if(!gHiddenByMissionObjectObjRefs.empty()){
+		if(CObjectPool *oPool = CPools::GetObjectPool()){
+			for(int32 oref : gHiddenByMissionObjectObjRefs){
+				if(CObject *obj = oPool->GetAt(oref)){
+					obj->bIsVisible = true;
+					obj->bUsesCollision = true;
+				}
+			}
+		}
+		gHiddenByMissionObjectObjRefs.clear();
+	}
+	if(!gHiddenByMissionObjectBldgRefs.empty()){
+		if(CBuildingPool *bPool = CPools::GetBuildingPool()){
+			for(int32 bref : gHiddenByMissionObjectBldgRefs){
+				if(CBuilding *b = bPool->GetAt(bref)){
+					b->bIsVisible = true;
+					b->bUsesCollision = true;
+				}
+			}
+		}
+		gHiddenByMissionObjectBldgRefs.clear();
+	}
+	if(!gHiddenByMissionObjectDummyRefs.empty()){
+		if(CDummyPool *dPool = CPools::GetDummyPool()){
+			for(int32 dref : gHiddenByMissionObjectDummyRefs){
+				if(CDummy *d = dPool->GetAt(dref)){
+					d->bIsVisible = true;
+					d->bUsesCollision = true;
+				}
+			}
+		}
+		gHiddenByMissionObjectDummyRefs.clear();
+	}
 }
 
 void ResetStoryCoopRuntimeState()
@@ -7989,13 +8025,44 @@ void EnsureCoopSpecialCharSlotLoaded(size_t slotIdx, const std::string &name)
 		return;
 	const int32 modelId = MI_SPECIAL01 + static_cast<int32>(slotIdx);
 	CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
-	if(gAppliedCoopSpecialNames[slotIdx] == name &&
-	   CStreaming::HasModelLoaded(modelId) && mi != nil && mi->GetRwObject() != nil){
+	const bool nameMatchesLoaded =
+		(mi != nil && mi->GetModelName() != nil &&
+		 CGeneral::faststricmp(mi->GetModelName(), name.c_str()) == 0);
+	if(nameMatchesLoaded &&
+	   CStreaming::HasModelLoaded(modelId) && mi->GetRwObject() != nil){
+		gAppliedCoopSpecialNames[slotIdx] = name;
 		return;
 	}
 	gAppliedCoopSpecialNames[slotIdx] = name;
+
+	// Undress any active non-player peds currently referencing this MI_SPECIAL01..04 slot
+	// (e.g. MI_SPECIAL02 switching from "luigi" after L1_LG to "misty" for Drive Misty For Me)
+	// so RequestSpecialModel() can cleanly evict the old special model and re-dress them!
+	ScopedReplicaGuard guard;
+	std::vector<CPed *> redressPeds;
+	if(CPedPool *pPool = CPools::GetPedPool()){
+		const int32 pSize = pPool->GetSize();
+		for(int32 pi = 0; pi < pSize; ++pi){
+			CPed *p = pPool->GetSlot(pi);
+			if(p != nil && !p->IsPlayer() && p->GetModelIndex() == modelId){
+				p->DeleteRwObject();
+				CWorld::Remove(p);
+				redressPeds.push_back(p);
+			}
+		}
+	}
+	CStreaming::SetMissionDoesntRequireModel(modelId);
+	CStreaming::SetModelIsDeletable(modelId);
 	CStreaming::RequestSpecialModel(modelId, name.c_str(), STREAMFLAGS_DEPENDENCY);
 	CStreaming::LoadAllRequestedModels(false);
+
+	if(mi != nil && CStreaming::HasModelLoaded(modelId) && mi->GetRwObject() != nil){
+		for(CPed *p : redressPeds){
+			p->m_modelIndex = -1;
+			p->SetModelIndex(modelId);
+			CWorld::Add(p);
+		}
+	}
 }
 
 void StepStoryCoopRuntime(uint32_t nowMs)
@@ -8512,7 +8579,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			gClient->SendCoopMissionBlips(batch);
 		}
 
-		// 3d. Shared Hideout Garages: open hideout garage door when ANY remote teammate approaches!
+		// 3d. Shared Hideout Garages: open (or reopen if closing) hideout garage door when ANY remote teammate approaches!
 		if(nowMs - gLastCoopGarageSyncMs >= 300u && !gRemoteProxies.empty()){
 			gLastCoopGarageSyncMs = nowMs;
 			const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
@@ -8522,7 +8589,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					(g.m_eGarageType == GARAGE_HIDEOUT_ONE) ||
 					(g.m_eGarageType == GARAGE_HIDEOUT_TWO) ||
 					(g.m_eGarageType == GARAGE_HIDEOUT_THREE);
-				if(!isHideout || g.m_eGarageState != GS_FULLYCLOSED)
+				if(!isHideout || (g.m_eGarageState != GS_FULLYCLOSED && g.m_eGarageState != GS_CLOSING))
 					continue;
 				for(const auto &kv : gRemoteProxies){
 					const Vec3 &rp = kv.second.lastSampled.rootPos;
@@ -8695,7 +8762,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				ScopedReplicaGuard guard;
 				for(int32 vi = vPool->GetSize() - 1; vi >= 0; --vi){
 					CVehicle *v = vPool->GetSlot(vi);
-					if(v == nil) continue;
+					if(v == nil || v->IsTrain()) continue;
 					const int32 vref = CPools::GetVehicleRef(v);
 					if(gVehRefToNetId.count(vref)) continue;
 					if(v->VehicleCreatedBy == RANDOM_VEHICLE || v->VehicleCreatedBy == PARKED_VEHICLE){
@@ -8710,12 +8777,13 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			                              gClient->ServerManifest().hostTier, 2);
 		}
 
-		// Mirror Lead's active MISSION_OBJECT props (Callahan Bridge debris, barriers, mission props)
+		// Mirror Lead's active MISSION_OBJECT props (Callahan Bridge debris, barriers, mission doors/props)
 		if(ms.missionObjectsHash != 0u && ms.missionObjectsHash != gLastAppliedMissionObjectsHash){
 			gLastAppliedMissionObjectsHash = ms.missionObjectsHash;
 			ClearSyncedCoopMissionObjects();
 			if(CObjectPool *oPool = CPools::GetObjectPool()){
 				ScopedReplicaGuard guard;
+				std::unordered_set<int32> newlySpawnedRefs;
 				for(const auto &mo : ms.missionObjects){
 					if(oPool->GetNoOfFreeSpaces() <= 8)
 						break;
@@ -8729,6 +8797,61 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					}
 					if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
 						continue;
+					// Hide any overlapping existing CObject (including bootstrap doors), CBuilding,
+					// or IPL CDummy with the same modelId within 5 m (e.g. Portland safehouse door
+					// ind_plyrwoor in Give Me Liberty) while never hiding sibling synced props!
+					const int32 oSize = oPool->GetSize();
+					for(int32 oi = 0; oi < oSize; ++oi){
+						CObject *ex = oPool->GetSlot(oi);
+						if(ex == nil || !ex->bIsVisible || ex->GetModelIndex() != mid)
+							continue;
+						const int32 exRef = CPools::GetObjectRef(ex);
+						if(newlySpawnedRefs.count(exRef))
+							continue;
+						const CVector ep = ex->GetPosition();
+						const float dx = ep.x - mo.pos.x;
+						const float dy = ep.y - mo.pos.y;
+						const float dz = ep.z - mo.pos.z;
+						if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
+							ex->bIsVisible = false;
+							ex->bUsesCollision = false;
+							gHiddenByMissionObjectObjRefs.push_back(exRef);
+						}
+					}
+					if(CBuildingPool *bPool = CPools::GetBuildingPool()){
+						const int32 bSize = bPool->GetSize();
+						for(int32 bi = 0; bi < bSize; ++bi){
+							CBuilding *eb = bPool->GetSlot(bi);
+							if(eb == nil || !eb->bIsVisible || eb->GetModelIndex() != mid)
+								continue;
+							const CVector ep = eb->GetPosition();
+							const float dx = ep.x - mo.pos.x;
+							const float dy = ep.y - mo.pos.y;
+							const float dz = ep.z - mo.pos.z;
+							if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
+								eb->bIsVisible = false;
+								eb->bUsesCollision = false;
+								gHiddenByMissionObjectBldgRefs.push_back(bPool->GetIndex(eb));
+							}
+						}
+					}
+					if(CDummyPool *dPool = CPools::GetDummyPool()){
+						const int32 dSize = dPool->GetSize();
+						for(int32 di = 0; di < dSize; ++di){
+							CDummy *ed = dPool->GetSlot(di);
+							if(ed == nil || !ed->bIsVisible || ed->GetModelIndex() != mid)
+								continue;
+							const CVector ep = ed->GetPosition();
+							const float dx = ep.x - mo.pos.x;
+							const float dy = ep.y - mo.pos.y;
+							const float dz = ep.z - mo.pos.z;
+							if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
+								ed->bIsVisible = false;
+								ed->bUsesCollision = false;
+								gHiddenByMissionObjectDummyRefs.push_back(dPool->GetIndex(ed));
+							}
+						}
+					}
 					CObject *obj = new CObject(mid, false);
 					if(obj == nil)
 						continue;
@@ -8746,7 +8869,9 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					CWorld::Add(obj);
 					obj->RemoveFromMovingList();
 					obj->SetIsStatic(true);
-					gSyncedCoopMissionObjectRefs.push_back(CPools::GetObjectRef(obj));
+					const int32 newRef = CPools::GetObjectRef(obj);
+					newlySpawnedRefs.insert(newRef);
+					gSyncedCoopMissionObjectRefs.push_back(newRef);
 				}
 			}
 		}
@@ -12995,7 +13120,11 @@ void SyncPingsAndVoice(uint32_t nowMs)
 	if(localPed != nil && (gLastGarageScanMs == 0u || nowMs - gLastGarageScanMs >= 200u)){
 		gLastGarageScanMs = nowMs;
 		const CVector lp = localPed->GetPosition();
-		const bool isStoryLead = (gClient->ServerManifest().mode == GameModeId::StoryCoop && gClient->IsLocalScriptLead());
+		const bool isStoryCoopMode = (gClient->ServerManifest().mode == GameModeId::StoryCoop);
+		const bool isStoryLead = (isStoryCoopMode && gClient->IsLocalScriptLead());
+		// In Story Co-op, Lead is the single authority for hideout/mission/shop garage states so
+		// non-lead clients never send competing state packets that cause open/close ping-pong!
+		if(!isStoryCoopMode || isStoryLead){
 		const uint32 numGarages = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
 		for(uint32 i = 0u; i < numGarages; ++i){
 			CGarage &g = CGarages::aGarages[i];
@@ -13012,7 +13141,19 @@ void SyncPingsAndVoice(uint32_t nowMs)
 			const float dx = lp.x - g.GetGarageCenterX();
 			const float dy = lp.y - g.GetGarageCenterY();
 			const float maxRange = isStoryLead ? 160.0f : 32.0f;
-			if(dx * dx + dy * dy > maxRange * maxRange)
+			bool inRange = (dx * dx + dy * dy <= maxRange * maxRange);
+			if(!inRange && isStoryLead){
+				for(const auto &rkv : gRemoteProxies){
+					const Vec3 &rp = rkv.second.lastSampled.rootPos;
+					const float rdx = rp.x - g.GetGarageCenterX();
+					const float rdy = rp.y - g.GetGarageCenterY();
+					if(rdx * rdx + rdy * rdy <= 160.0f * 160.0f){
+						inRange = true;
+						break;
+					}
+				}
+			}
+			if(!inRange)
 				continue;
 			if(nowMs < gRemoteGarageOverrideUntilMs[i])
 				continue;
@@ -13036,6 +13177,7 @@ void SyncPingsAndVoice(uint32_t nowMs)
 					g.m_eGarageState,
 					static_cast<uint8_t>(std::lround(ratio * 255.0f)));
 			}
+		}
 		}
 	}
 	GarageDoorNotification gEv{};
@@ -16734,6 +16876,9 @@ bool ExecutePendingWorldTransition()
 			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
 				for(int32 i = vPool->GetSize() - 1; i >= 0; --i){
 					if(CVehicle *v = vPool->GetSlot(i)){
+						// Never delete CTrain wagons initialized by CTrain::InitTrains()!
+						if(v->IsTrain())
+							continue;
 						CWorld::Remove(v);
 						delete v;
 					}

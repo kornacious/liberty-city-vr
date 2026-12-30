@@ -205,7 +205,27 @@ index 0e0c21a..65e734c 100644
  				CPad::GetPad(0)->SetDisablePlayerControls(PLAYERCONTROL_GARAGE);
  				FindPlayerPed()->m_pWanted->m_bIgnoredByCops = true;
  				m_eGarageState = GS_CLOSING;
-@@ -1307,6 +1312,8 @@ bool CGarage::IsAnyCarBlockingDoor()
+@@ -1062,15 +1067,17 @@ void CGarage::Update()
+ 			// Close car doors either if player is far, or if he is in vehicle and garage is full,
+ 			// or if player is very very far so that we can remove whatever is blocking garage door without him noticing
+ 			if ((distance > SQR(DISTANCE_TO_CLOSE_HIDEOUT_GARAGE_IN_CAR) ||
+ 				!FindPlayerVehicle() && distance > SQR(DISTANCE_TO_CLOSE_HIDEOUT_GARAGE_ON_FOOT)) &&
+-				!IsAnyCarBlockingDoor())
++				!IsAnyCarBlockingDoor() &&
++				WorldSession::AreAllCoopPlayersOutsideGarage(m_fX1, m_fY1, m_fZ1, m_fX2, m_fY2, m_fZ2, 12.0f))
+ 				m_eGarageState = GS_CLOSING;
+ 			else if (FindPlayerVehicle() &&
+ 				CountCarsWithCenterPointWithinGarage(FindPlayerVehicle()) >=
+ 				CGarages::FindMaxNumStoredCarsForGarage(m_eGarageType)) {
+ 				m_eGarageState = GS_CLOSING;
+ 			}
+-			else if (distance > SQR(DISTANCE_TO_FORCE_CLOSE_HIDEOUT_GARAGE)) {
++			else if (distance > SQR(DISTANCE_TO_FORCE_CLOSE_HIDEOUT_GARAGE) &&
++				WorldSession::AreAllCoopPlayersOutsideGarage(m_fX1, m_fY1, m_fZ1, m_fX2, m_fY2, m_fZ2, 12.0f)) {
+ 				m_eGarageState = GS_CLOSING;
+ 				RemoveCarsBlockingDoorNotInside();
+ 			}
+@@ -1307,6 +1314,8 @@ bool CGarage::IsAnyCarBlockingDoor()
  
  bool CGarage::IsPlayerOutsideGarage()
  {
