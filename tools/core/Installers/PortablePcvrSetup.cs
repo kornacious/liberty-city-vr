@@ -15,6 +15,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
         "vr_cutscene_camera_anchors.cfg", "vr_cutscene_mode.cfg", "desktop-preview.cfg",
         "radio_board.ini", "vr_input_profiles.ini",
         "vehicle_placements.template.ini", "vehicle_placements.personal.ini", "vehicle_placements.personal.ini.bak"];
+    internal static readonly string[] PersonalUserRootFiles = ["lcvr_mp_config.ini", "lcvr_mp_favorites.ini"];
     private GameTarget Target => selection.Target;
     private string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(selection.InstallRoot ?? settings.Workplace));
     private string Scratch => Path.Combine(Root, "tools");
@@ -190,6 +191,13 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
                     var previous = Paths.Child(old.User, name);
                     if (File.Exists(configured)) IniMerge.MigratePersonalFile(configured, Paths.Child(configs, name), mergeIfBothExist: name == "vr_settings.ini");
                     else if (File.Exists(previous)) IniMerge.MigratePersonalFile(previous, Paths.Child(configs, name), mergeIfBothExist: name == "vr_settings.ini");
+                }
+                foreach (var name in PersonalUserRootFiles)
+                {
+                    var srcFile = Paths.Child(old.User, name);
+                    var dstFile = Paths.Child(user, name);
+                    if (File.Exists(srcFile) && !File.Exists(dstFile))
+                        File.Copy(srcFile, dstFile, overwrite: false);
                 }
             }
             foreach (var name in PersonalConfigs)

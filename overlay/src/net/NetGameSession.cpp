@@ -467,6 +467,8 @@ std::string gJoinPassword;
 std::vector<SavedFavoriteServer> gFavoriteServers;
 bool gFavoritesLoaded = false;
 std::string gTargetJoinRoomCode;
+uint64_t gPendingExpectedServerKeyFingerprint = 0u;
+uint8_t gSelectedQuickCommsIdx = 0u;
 std::string gPendingBrokerLookupCode;
 uint32_t gPendingBrokerLookupStartMs = 0u;
 std::string gWanRelayFallbackRoomCode;
@@ -14242,16 +14244,31 @@ void SyncPingsAndVoice(uint32_t nowMs)
 	while(gClient->PopPingEvent(pn)){
 		if(gPingRadarBlip != 0)
 			CRadar::ClearBlip(gPingRadarBlip);
+		const bool isQuickComms = (pn.pingKind >= kQuickCommsPingKindBase &&
+		                           pn.pingKind < static_cast<uint8_t>(kQuickCommsPingKindBase + kQuickCommsCount));
 		gPingRadarBlip = CRadar::SetCoordBlip(
-			BLIP_COORD, CVector(pn.worldPos.x, pn.worldPos.y, pn.worldPos.z), 4, BLIP_DISPLAY_BLIP_ONLY);
+			BLIP_COORD, CVector(pn.worldPos.x, pn.worldPos.y, pn.worldPos.z),
+			isQuickComms ? 5u : 4u, BLIP_DISPLAY_BLIP_ONLY);
 		gPingBlipExpireMs = nowMs + 8000u;
 		gActivePingPos = pn.worldPos;
 		gActivePingSender = pn.senderPlayerId;
 		gActivePingKind = pn.pingKind;
-		char msg[80];
-		std::snprintf(msg, sizeof(msg), "TACTICAL PING FROM P%u", static_cast<unsigned>(pn.senderPlayerId));
+		std::string senderTag = "P" + std::to_string(static_cast<unsigned>(pn.senderPlayerId));
+		for(const auto &sc : gClient->LastScoreboard()){
+			if(sc.playerId == pn.senderPlayerId && !sc.name.empty()){
+				senderTag = sc.name;
+				break;
+			}
+		}
+		char msg[96];
+		if(isQuickComms){
+			const char *callout = QuickCommsLabel(static_cast<uint8_t>(pn.pingKind - kQuickCommsPingKindBase));
+			std::snprintf(msg, sizeof(msg), "%s: %s", senderTag.c_str(), callout);
+		}else{
+			std::snprintf(msg, sizeof(msg), "TACTICAL PING FROM %s", senderTag.c_str());
+		}
 		PushNetPager(msg);
-		ShowModeHudBanner(msg, 1800u, SOUND_CLOCK_TICK);
+		ShowModeHudBanner(msg, isQuickComms ? 2400u : 1800u, SOUND_CLOCK_TICK);
 		VrScripting::NotifyMultiplayerEvent("ping_3d", static_cast<int>(pn.senderPlayerId), static_cast<int>(pn.pingKind));
 	}
 
@@ -17430,7 +17447,10 @@ void SetLobbyPassword(const std::string &password)
 {
 	EnsureMpConfigLoaded();
 	gLobbyPassword = password.substr(0, 32);
-	SaveMpConfigNow();
+	if(gRole == SessionRole::HostListenServer && gHostCoordinator)
+		HostApplyLiveHotReload();
+	else
+		SaveMpConfigNow();
 }
 
 void SetJoinPassword(const std::string &password)
@@ -17467,6 +17487,8 @@ bool SaveCurrentTargetAsFavorite(const std::string &customName)
 	fav.brokerPort = gBrokerPort ? gBrokerPort : kDefaultBrokerPort;
 	fav.roomCode = gTargetJoinRoomCode;
 	fav.password = gJoinPassword;
+	if(gClient && gClient->GetState() == NetClientSession::State::Connected)
+		fav.serverKeyFingerprint = gClient->ConnectedServerKeyFingerprint();
 	fav.name = !customName.empty()
 		? customName
 		: (!fav.roomCode.empty() ? ("ROOM " + fav.roomCode) : (fav.hostIp + ":" + std::to_string(fav.port)));
@@ -17990,6 +18012,10 @@ bool JoinSessionWithTransport(const std::string &hostIp, uint16_t port,
 	auto cli = std::make_unique<NetClientSession>(
 		m, displayName, preboundTransport ? std::move(preboundTransport) : CreateEnetUdpTransport(), 0);
 	cli->SetLobbyPassword(gJoinPassword);
+	if(gPendingExpectedServerKeyFingerprint != 0u){
+		cli->SetExpectedServerKeyFingerprint(gPendingExpectedServerKeyFingerprint);
+		gPendingExpectedServerKeyFingerprint = 0u;
+	}
 	if(!cli->Connect(gDirectHostIp, gDirectPort)){
 		std::fprintf(stderr, "[NetSession] JoinSession connect failed -> %s:%u\n", gDirectHostIp.c_str(), unsigned(gDirectPort));
 		gStatusText = "CONNECT FAILED";
@@ -18166,6 +18192,103 @@ void Disconnect()
 namespace {
 SessionTransitionRequest gPendingTransition{};
 } // namespace
+
+bool HostKickPlayer(uint8_t playerId)
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator || playerId == kInvalidPlayerId)
+		return false;
+	if(gClient && playerId == gClient->LocalPlayerId())
+		return false;
+	return gHostCoordinator->KickPlayer(playerId, "Kicked by VR host");
+}
+
+bool HostBanPlayer(uint8_t playerId)
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator || playerId == kInvalidPlayerId)
+		return false;
+	if(gClient && playerId == gClient->LocalPlayerId())
+		return false;
+	return gHostCoordinator->BanPlayer(playerId, "Banned by VR host");
+}
+
+bool HostApplyLiveHotReload()
+{
+	if(gRole != SessionRole::HostListenServer || !gHostCoordinator)
+		return false;
+	const std::string serverName = gLocalPlayerName.empty() ? "LibertyVR Host" : (gLocalPlayerName + "'s Lobby");
+	gHostCoordinator->HotReloadSettings(
+		serverName,
+		gLobbyPassword,
+		gSelectedInviteOnly,
+		/*idleTimeoutSec=*/0u,
+		/*maxPacketsPerSec=*/240u,
+		gSelectedCheatsAllowed,
+		gSelectedFriendlyFire,
+		static_cast<uint8_t>(std::clamp<uint8_t>(gSelectedMaxWantedStars, 1u, 6u)),
+		gSelectedKillLimit,
+		static_cast<uint16_t>(gSelectedTimeLimitMin * 60u),
+		SessionClockMs());
+	EnforceMultiplayerCheatPolicy(gSelectedCheatsAllowed);
+	if(gHostCoordinator->Manifest().wanted != WantedPolicy::Disabled){
+		CWanted::SetMaximumWantedLevel(
+			static_cast<int32>(std::clamp<uint8_t>(gSelectedMaxWantedStars, 1u, 6u)));
+	}
+	if(gSelectedInviteOnly){
+		if(gLanResponder.IsRunning())
+			gLanResponder.Stop();
+	}else{
+		if(!gLanResponder.IsRunning())
+			gLanResponder.Start(kDefaultDiscoveryPort);
+	}
+	SaveMpConfigNow();
+	return true;
+}
+
+bool CancelPendingConnect()
+{
+	const bool pendingJoin = gPendingTransition.Pending() &&
+		(gPendingTransition.kind == SessionTransitionKind::JoinDirect ||
+		 gPendingTransition.kind == SessionTransitionKind::JoinRoomCode);
+	const bool activeConnecting = (gRole != SessionRole::Offline) &&
+		(!gClient || gClient->GetState() != NetClientSession::State::Connected);
+	if(!pendingJoin && !activeConnecting)
+		return false;
+	if(pendingJoin)
+		gPendingTransition.Clear();
+	gPendingExpectedServerKeyFingerprint = 0u;
+	if(activeConnecting)
+		Disconnect();
+	gStatusText = "CONNECTION CANCELLED";
+	PushNetPager("MULTIPLAYER CONNECTION CANCELLED");
+	return true;
+}
+
+void CycleSelectedQuickComms(int direction)
+{
+	const int cur = static_cast<int>(gSelectedQuickCommsIdx);
+	gSelectedQuickCommsIdx = static_cast<uint8_t>(
+		((cur + direction) % static_cast<int>(kQuickCommsCount) + static_cast<int>(kQuickCommsCount)) %
+		static_cast<int>(kQuickCommsCount));
+}
+
+bool SendQuickCommsCallout(uint8_t calloutIndex)
+{
+	if(!IsActive() || !gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	CPlayerPed *p = FindPlayerPed();
+	if(p == nil)
+		return false;
+	const CVector pos = p->GetPosition();
+	const uint8_t idx = static_cast<uint8_t>(calloutIndex % kQuickCommsCount);
+	const uint8_t pingKind = static_cast<uint8_t>(kQuickCommsPingKindBase + idx);
+	if(gClient->SendPing3d({ pos.x, pos.y, pos.z + 1.4f }, pingKind)){
+		const std::string msg = std::string("QUICK COMMS: ") + QuickCommsLabel(idx);
+		PushNetPager(msg);
+		ShowModeHudBanner(msg.c_str(), 1800u, SOUND_CLOCK_TICK);
+		return true;
+	}
+	return false;
+}
 
 void RequestHostWithReload(GameModeId mode, ArenaMapId arena, uint16_t port)
 {
@@ -20836,6 +20959,7 @@ MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSo
 	out.maxPlayers = u.maxPlayers;
 	out.effectiveWantedStars = u.effectiveWantedStars;
 	out.localTeamId = u.localTeamId;
+	out.selectedQuickCommsIdx = gSelectedQuickCommsIdx;
 	out.syncedEntityCount = u.syncedEntityCount;
 	out.localAvatarName = u.localAvatarName;
 	out.avatarLockedByMode = u.avatarLockedByMode;
@@ -20913,6 +21037,10 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 	if(direction == 0) return false;
 	EnsureMpConfigLoaded();
 	const bool editableOffline = (gRole == SessionRole::Offline);
+	const bool liveHostEditable = (gRole == SessionRole::HostListenServer &&
+	                               gHostCoordinator &&
+	                               gClient &&
+	                               gClient->GetState() == NetClientSession::State::Connected);
 	switch(action){
 	case MpMenuRowAction::CycleMode:
 		if(!editableOffline) return false;
@@ -20951,24 +21079,27 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		CycleSelectedWanted(direction);
 		return true;
 	case MpMenuRowAction::CycleMaxWanted:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleSelectedMaxWantedStars(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE MAX WANTED UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleUnlockIslands:
 		if(!editableOffline) return false;
 		CycleSelectedUnlockAllIslands(direction);
 		return true;
 	case MpMenuRowAction::CycleCheats:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleSelectedCheatsAllowed(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE CHEATS POLICY UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleStealthRuleset:
 		if(!editableOffline) return false;
 		CycleSelectedStealthRuleset(direction);
 		return true;
 	case MpMenuRowAction::CycleFriendlyFire:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleSelectedFriendlyFire(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE FRIENDLY FIRE UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleMinPlayers:
 		if(!editableOffline) return false;
@@ -20979,12 +21110,14 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		CycleSelectedTargetRounds(direction);
 		return true;
 	case MpMenuRowAction::CycleKillLimit:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleSelectedKillLimit(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE KILL LIMIT UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleTimeLimit:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleSelectedTimeLimitMin(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE TIME LIMIT UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleObjectiveTarget:
 		if(!editableOffline) return false;
@@ -20999,12 +21132,14 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		CycleSelectedStrictEvenTeams(direction);
 		return true;
 	case MpMenuRowAction::CycleInviteOnly:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleSelectedInviteOnly(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE INVITE-ONLY UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleLobbyPassword:
-		if(!editableOffline) return false;
+		if(!editableOffline && !liveHostEditable) return false;
 		CycleLobbyPasswordPreset(direction);
+		if(liveHostEditable){ HostApplyLiveHotReload(); outNotice = "LIVE LOBBY PASSWORD UPDATED"; }
 		return true;
 	case MpMenuRowAction::CycleJoinPassword:
 		if(!editableOffline) return false;
@@ -21038,6 +21173,9 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		return false;
 	case MpMenuRowAction::CycleCoopActivity:
 		CycleCoopActivity(direction);
+		return true;
+	case MpMenuRowAction::SendQuickComms:
+		CycleSelectedQuickComms(direction);
 		return true;
 	case MpMenuRowAction::CycleDirectIpOctet: {
 		if(!editableOffline) return false;
@@ -21128,11 +21266,24 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 {
 	if(action == MpMenuRowAction::CycleDirectIpOctet)
 		return CycleMultiplayerMenuAction(action, auxIndex, 10, inMainMenu, outNotice);
+	if(action == MpMenuRowAction::SendQuickComms){
+		if(SendQuickCommsCallout(gSelectedQuickCommsIdx)){
+			outNotice = std::string("SENT: ") + QuickCommsLabel(gSelectedQuickCommsIdx);
+			return true;
+		}
+		return false;
+	}
 	if(CycleMultiplayerMenuAction(action, auxIndex, 1, inMainMenu, outNotice))
 		return true;
 
 	const UiSnapshot snap = GetUiSnapshot();
 	switch(action){
+	case MpMenuRowAction::CancelConnect:
+		if(CancelPendingConnect()){
+			outNotice = "CONNECTION CANCELLED";
+			return true;
+		}
+		return false;
 	case MpMenuRowAction::HostOrDisconnect:
 		if(snap.role == SessionRole::Offline){
 			if(gSelectedMode == GameModeId::StoryCoop &&
@@ -21226,6 +21377,7 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 		if(auxIndex >= 0 && auxIndex < static_cast<int>(snap.favoriteServers.size())){
 			const auto &fav = snap.favoriteServers[auxIndex];
 			SetJoinPassword(fav.password);
+			gPendingExpectedServerKeyFingerprint = fav.serverKeyFingerprint;
 			if(!fav.brokerIp.empty())
 				SetBrokerEndpoint(fav.brokerIp, fav.brokerPort);
 			if(!fav.hostIp.empty())
@@ -21282,6 +21434,18 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 	case MpMenuRowAction::HostAutoBalance:
 		if(HostAutoBalanceTeams()){
 			outNotice = "TEAMS AUTO-BALANCED";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::HostKickPeer:
+		if(auxIndex >= 0 && auxIndex < 255 && HostKickPlayer(static_cast<uint8_t>(auxIndex))){
+			outNotice = "KICKED P" + std::to_string(auxIndex);
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::HostBanPeer:
+		if(auxIndex >= 0 && auxIndex < 255 && HostBanPlayer(static_cast<uint8_t>(auxIndex))){
+			outNotice = "BANNED P" + std::to_string(auxIndex);
 			return true;
 		}
 		return false;

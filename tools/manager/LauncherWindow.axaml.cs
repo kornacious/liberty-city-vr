@@ -10,7 +10,7 @@ using LibertyManager.ViewModels;
 namespace LibertyManager;
 
 public enum LauncherViewMode { Home, Configuration }
-public enum ConfigSection { BuildAndInstall, Appearance, Mods, ManageMusic, TransferSaves, Update, Diagnostics, Settings }
+public enum ConfigSection { BuildAndInstall, Appearance, Mods, Multiplayer, ManageMusic, TransferSaves, Update, Diagnostics, Settings }
 public enum AppearanceTab { BaseAndMode, TriPack }
 public enum ModsTab { Curated, Custom }
 public enum SettingsToolTab { Android, Pcvr, Common }
@@ -278,6 +278,7 @@ public sealed partial class LauncherWindow : Window, IDisposable
             ConfigSection.BuildAndInstall => BuildInstallPage(),
             ConfigSection.Appearance => BuildAppearancePage(),
             ConfigSection.Mods => BuildModsPage(),
+            ConfigSection.Multiplayer => BuildMultiplayerPage(),
             ConfigSection.ManageMusic => BuildMusicPage(),
             ConfigSection.TransferSaves => BuildTransferSavesPage(),
             ConfigSection.Update => BuildUpdatePage(),

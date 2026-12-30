@@ -760,6 +760,7 @@ public sealed class LauncherViewModel : ObservableObject
             "buildandinstall" or "build" => ConfigSection.BuildAndInstall,
             "appearance" or "assets" or "tripack" or "tri-pack" => ConfigSection.Appearance,
             "managemods" or "mods" => ConfigSection.Mods,
+            "multiplayer" or "mp" or "server" => ConfigSection.Multiplayer,
             "managemusic" or "music" => ConfigSection.ManageMusic,
             "transfersave" or "saves" or "questtopc" or "pctoquest" => ConfigSection.TransferSaves,
             "update" => ConfigSection.Update,
@@ -852,6 +853,7 @@ public sealed class LauncherViewModel : ObservableObject
             Add(ConfigSection.BuildAndInstall, IsInstalled ? "Install & Build" : "Build & Install");
             Add(ConfigSection.Appearance, "Appearance");
             Add(ConfigSection.Mods, "Mods");
+            Add(ConfigSection.Multiplayer, "Multiplayer");
             Add(ConfigSection.ManageMusic, "Manage Music");
             Add(ConfigSection.TransferSaves, "Transfer & Saves");
             Add(ConfigSection.Update, "Update", hasUpdate ? "1" : null, "pill-amber");
@@ -862,6 +864,7 @@ public sealed class LauncherViewModel : ObservableObject
         {
             Add(ConfigSection.Appearance, "Appearance");
             Add(ConfigSection.Mods, "Mods");
+            Add(ConfigSection.Multiplayer, "Multiplayer");
             Add(ConfigSection.TransferSaves, "Transfer & Saves");
             Add(ConfigSection.Update, "Update", hasUpdate ? "1" : null, "pill-amber");
             Add(ConfigSection.Diagnostics, "Diagnostics");

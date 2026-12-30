@@ -842,6 +842,7 @@ struct ServerUiState {
 		cfg.idleTimeoutSec = static_cast<uint32_t>(std::clamp(idleTimeoutSec, 0, 7200));
 		cfg.maxPacketsPerSec = static_cast<uint16_t>(std::clamp(maxPacketsPerSec, 60, 2000));
 		cfg.adminLogFile = adminLogFileBuf;
+		cfg.identityKeyFile = "lcvr_server_identity.key";
 
 		std::unique_ptr<INetTransport> srvTransport = CreateEnetUdpTransport();
 		if(brokerIpBuf[0] != '\0'){
@@ -878,7 +879,8 @@ struct ServerUiState {
 		serverRunning = true;
 		lastEnvSyncMs = 0;
 		statusBanner = "HOSTING ROOM " + server->RoomCode() + " ON UDP " + std::to_string(port) +
-			" (Protocol v" + std::to_string(kProtocolVersion) + " — Distributed Data-Free)";
+			" (FP " + FormatKeyFingerprintHex(server->ServerKeyFingerprint()) + " | Protocol v" +
+			std::to_string(kProtocolVersion) + ")";
 		return true;
 	}
 

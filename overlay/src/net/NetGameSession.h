@@ -211,6 +211,12 @@ bool RequestSelectTeam(uint8_t teamOrAuto); // 0=Red/Crooks, 1=Blue/Cops, 2=Auto
 bool HostForceStartMatch();
 bool HostRestartMatch();
 bool HostAutoBalanceTeams();
+bool HostKickPlayer(uint8_t playerId);
+bool HostBanPlayer(uint8_t playerId);
+bool HostApplyLiveHotReload();
+bool CancelPendingConnect();
+void CycleSelectedQuickComms(int direction);
+bool SendQuickCommsCallout(uint8_t calloutIndex);
 bool ResetLocalRaceVehicle();
 bool StartCoopActivity(lcvr::net::CoopActivityKind kind);
 bool StopCoopActivity();

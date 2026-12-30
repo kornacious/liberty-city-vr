@@ -6,11 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <random>
-
-#if defined(__linux__) || defined(__ANDROID__)
 #include <fstream>
-#endif
+#include <random>
 
 namespace lcvr::net {
 
@@ -112,17 +109,51 @@ NetCoordinator::NetCoordinator(CoordinatorConfig cfg, std::unique_ptr<INetTransp
 	for(int i = 0; i < 8; ++i)
 		roomSeed |= (static_cast<uint64_t>(roomSeedBytes[i]) << (i * 8));
 	roomCode_ = GenerateRoomCode(roomSeed);
+	policeHeliOwnerPlayerId_.fill(kInvalidPlayerId);
+	policeHeliLastUpdateMs_.fill(0u);
 }
 
 NetCoordinator::~NetCoordinator()
 {
 	Stop();
+	crypto_wipe(serverIdentitySecret_.data(), serverIdentitySecret_.size());
 }
 
 bool NetCoordinator::Start()
 {
 	if(!transport_)
 		return false;
+	// Initialize stable server X25519 identity keypair (persisted to identityKeyFile when set)
+	// so TOFU clients can pin ServerKeyFingerprint() across connections and restarts.
+	bool loadedIdentity = false;
+	if(!cfg_.identityKeyFile.empty()){
+		std::ifstream ifs(cfg_.identityKeyFile, std::ios::binary);
+		if(ifs){
+			std::array<uint8_t, 32> fileKey{};
+			if(ifs.read(reinterpret_cast<char *>(fileKey.data()), 32) && ifs.gcount() == 32){
+				uint8_t nz = 0;
+				for(uint8_t b : fileKey) nz |= b;
+				if(nz != 0u){
+					serverIdentitySecret_ = fileKey;
+					loadedIdentity = true;
+				}
+			}
+		}
+	}
+	if(!loadedIdentity){
+		const uint64_t idSeed = cfg_.deterministicCryptoSeed
+			? (cfg_.deterministicCryptoSeed ^ 0x5EED1D01u)
+			: 0u;
+		FillSecureRandom(serverIdentitySecret_.data(), serverIdentitySecret_.size(), idSeed);
+		if(!cfg_.identityKeyFile.empty()){
+			std::ofstream ofs(cfg_.identityKeyFile, std::ios::binary | std::ios::trunc);
+			if(ofs)
+				ofs.write(reinterpret_cast<const char *>(serverIdentitySecret_.data()), 32);
+		}
+	}
+	crypto_x25519_public_key(serverIdentityPublic_.data(), serverIdentitySecret_.data());
+	hasServerIdentity_ = true;
+
 	if(!transport_->BindServer(cfg_.port, cfg_.manifest.maxPlayers))
 		return false;
 	// Synchronize manifest & coordinator kill/time limits cleanly regardless of which side set them.
@@ -172,6 +203,7 @@ bool NetCoordinator::Start()
 	opsLog_.Record(0u, "START",
 		"Room " + roomCode_ + " bound on UDP " + std::to_string(BoundPort()) +
 		" (" + GameModeDisplayName(cfg_.manifest.mode) +
+		", FP=" + FormatKeyFingerprintHex(ServerKeyFingerprint()) +
 		(cfg_.lobbyPassword.empty() ? "" : ", PASSWORDED") +
 		(cfg_.inviteOnly ? ", INVITE-ONLY" : "") + ")");
 	running_ = true;
@@ -197,6 +229,8 @@ void NetCoordinator::Stop()
 	sharedWantedStars_ = 0;
 	wantedCrimeTracker_.Reset();
 	policeHeliStates_ = {};
+	policeHeliOwnerPlayerId_.fill(kInvalidPlayerId);
+	policeHeliLastUpdateMs_.fill(0u);
 	serverPoliceHeliDamageQueue_.clear();
 	peers_.clear();
 	playerToPeer_.clear();
@@ -501,6 +535,8 @@ void NetCoordinator::Step(uint32_t nowMs)
 							kv.second->health = 100;
 							kv.second->armour = 0;
 							kv.second->alive = true;
+							kv.second->lastPvpDamageMs = 0u;
+							kv.second->hasReceivedInitialHealthSync = false;
 							kv.second->spawnProtectedUntilMs = nowMs + 7000u;
 							if(resetSeriesScoreboard){
 								kv.second->kills = 0;
@@ -673,12 +709,10 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 		peer->remoteIp = remoteIp;
 		peer->lastActivityMs = nowMs;
 		peer->pktWindowStartMs = nowMs;
-		uint8_t keySeed[32]{};
 		const uint64_t seed = cfg_.deterministicCryptoSeed
 			? (cfg_.deterministicCryptoSeed + (rngSeq_++ * 0x10001u))
 			: 0u;
-		FillSecureRandom(keySeed, sizeof(keySeed), seed);
-		peer->crypto.GenerateKeyPairFromSeed(keySeed);
+		peer->crypto.GenerateKeyPairFromSeed(serverIdentitySecret_.data());
 		FillSecureRandom(peer->serverNonce.data(), peer->serverNonce.size(),
 			cfg_.deterministicCryptoSeed ? (seed ^ 0x7777u) : 0u);
 		peers_[ev.peer] = std::move(peer);
@@ -1747,9 +1781,20 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		uint8_t weaponType = 0;
 		if(!r.ReadU16(entityId) || !r.ReadU16(damageAmount) || !r.ReadU8(weaponType))
 			return;
+		if(damageAmount > 2500u)
+			return;
 		ManagedNetEntity *ent = ownership_.FindMutable(entityId);
 		if(!ent)
 			return;
+		if(peer.hasSnapshot){
+			const float dx = peer.latestSnap.rootPos.x - ent->position.x;
+			const float dy = peer.latestSnap.rootPos.y - ent->position.y;
+			const float dz = peer.latestSnap.rootPos.z - ent->position.z;
+			const float distSq = dx * dx + dy * dy + dz * dz;
+			const float maxRange = (damageAmount == 0u) ? 35.0f : 165.0f;
+			if(distSq > maxRange * maxRange)
+				return;
+		}
 		if(damageAmount == 0u){
 			// Authoritative Paramedic CPR revive reported by a client (restored HP in weaponType).
 			if(ent->kind != NetEntityKind::AmbientPed || !ent->destroyed || weaponType == 0u)
@@ -2257,13 +2302,28 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		uint8_t c1 = 0xFFu, c2 = 0xFFu;
 		if(!r.ReadU16(vehicleId) || !r.ReadU8(c1) || !r.ReadU8(c2))
 			return;
-		if(ManagedNetEntity *vent = ownership_.FindMutable(vehicleId)){
-			vent->colour1 = c1;
-			vent->colour2 = c2;
-			vent->health = 1000u;
-			vent->damagePanels = 0u;
-			vent->damageDoors = 0u;
+		ManagedNetEntity *vent = ownership_.FindMutable(vehicleId);
+		if(!vent || vent->kind != NetEntityKind::Vehicle)
+			return;
+		bool authorized = (vent->ownerPlayerId == peer.playerId ||
+		                   vent->custodianPlayerId == peer.playerId);
+		for(uint8_t occ : vent->seatOccupants){
+			if(occ == peer.playerId) authorized = true;
 		}
+		if(!authorized && peer.hasSnapshot){
+			const float dx = peer.latestSnap.rootPos.x - vent->position.x;
+			const float dy = peer.latestSnap.rootPos.y - vent->position.y;
+			const float dz = peer.latestSnap.rootPos.z - vent->position.z;
+			if(dx * dx + dy * dy + dz * dz <= 18.0f * 18.0f)
+				authorized = true;
+		}
+		if(!authorized)
+			return;
+		vent->colour1 = c1;
+		vent->colour2 = c2;
+		vent->health = 1000u;
+		vent->damagePanels = 0u;
+		vent->damageDoors = 0u;
 		ByteWriter out(12);
 		out.WriteU8(static_cast<uint8_t>(PacketType::ResprayEvent));
 		out.WriteU8(peer.playerId);
@@ -2292,6 +2352,10 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 				return;
 			arenaPickupRespawnAtMs_[pickupId] = nowMs + ArenaPickupManager::kDefaultRespawnMs;
 		}
+		if(kindRaw == static_cast<uint8_t>(SharedPickupKind::Health) ||
+		   kindRaw == static_cast<uint8_t>(SharedPickupKind::Armour)){
+			peer.lastPickupHealUntilMs = nowMs + 3000u;
+		}
 		if(kindRaw == static_cast<uint8_t>(SharedPickupKind::HiddenPackage) &&
 		   cfg_.manifest.mode == GameModeId::FreeRoamCoop){
 			// Co-op Hidden Package discovery awards $1,000 squad score!
@@ -2319,13 +2383,26 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		uint16_t deathAnim = 0xFFFFu;
 		if(!r.ReadU8(hp) || !r.ReadU8(arm) || !r.ReadU8(flags) || !r.ReadU16(deathAnim))
 			return;
+		hp = std::min<uint8_t>(hp, 100u);
+		arm = std::min<uint8_t>(arm, 100u);
 		const bool wasAlive = peer.alive;
 		const bool aliveNow = (flags & 1u) != 0u;
-		// Prevent an in-flight stale client PlayerHealthSync from overwriting fresh server-authoritative
-		// PvP damage back to 100 HP / full armour while DamageAppliedEvent is still in transit!
+		// Prevent stale client PlayerHealthSync or client-side self-heal tampering in PvP modes:
+		// initial spawn / respawn sync is accepted once, and mid-life PvP heals require a recent
+		// server-verified Health/Armour PickupTakenEvent outside the 1.5 s post-damage window.
 		const bool recentPvpHit = IsPvpCombatMode(cfg_.manifest.mode) &&
 			peer.lastPvpDamageMs != 0u && nowMs < peer.lastPvpDamageMs + 1500u;
-		if(recentPvpHit && aliveNow){
+		const bool isInitialOrRespawn =
+			(!peer.hasReceivedInitialHealthSync && peer.lastPvpDamageMs == 0u) ||
+			(!wasAlive && aliveNow);
+		const bool hasRecentPickupHeal = (peer.lastPickupHealUntilMs != 0u && nowMs <= peer.lastPickupHealUntilMs);
+		if(isInitialOrRespawn){
+			peer.health = hp;
+			peer.armour = arm;
+			peer.hasReceivedInitialHealthSync = true;
+			if(!wasAlive && aliveNow)
+				peer.lastPvpDamageMs = 0u;
+		}else if(IsPvpCombatMode(cfg_.manifest.mode) && aliveNow && (recentPvpHit || !hasRecentPickupHeal)){
 			peer.health = std::min(peer.health, hp);
 			peer.armour = std::min(peer.armour, arm);
 		}else{
@@ -2417,8 +2494,23 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		NetPoliceHeliState hs{};
 		if(!hs.Decode(r))
 			return;
-		if(hs.heliSlot < kMaxPoliceHeliSlots)
-			policeHeliStates_[hs.heliSlot] = hs;
+		if(hs.heliSlot >= kMaxPoliceHeliSlots)
+			return;
+		auto finiteCoord = [](const Vec3 &v) {
+			return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+		};
+		if(!finiteCoord(hs.position) || !finiteCoord(hs.velocity) ||
+		   std::fabs(hs.position.x) > 3500.0f || std::fabs(hs.position.y) > 3500.0f ||
+		   hs.position.z < -200.0f || hs.position.z > 1200.0f)
+			return;
+		const uint8_t curOwner = policeHeliOwnerPlayerId_[hs.heliSlot];
+		if(policeHeliStates_[hs.heliSlot].IsActive() &&
+		   curOwner != kInvalidPlayerId && curOwner != peer.playerId &&
+		   nowMs < policeHeliLastUpdateMs_[hs.heliSlot] + 5000u)
+			return;
+		policeHeliStates_[hs.heliSlot] = hs;
+		policeHeliOwnerPlayerId_[hs.heliSlot] = hs.IsActive() ? peer.playerId : kInvalidPlayerId;
+		policeHeliLastUpdateMs_[hs.heliSlot] = nowMs;
 		ByteWriter out(64);
 		out.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliUpdate));
 		hs.Encode(out);
@@ -2475,6 +2567,20 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		ManagedNetEntity *ent = ownership_.FindMutable(vehicleId);
 		if(!ent || ent->kind != NetEntityKind::Vehicle)
 			return;
+		bool authorized = (ent->ownerPlayerId == peer.playerId ||
+		                   ent->custodianPlayerId == peer.playerId);
+		for(uint8_t occ : ent->seatOccupants){
+			if(occ == peer.playerId) authorized = true;
+		}
+		if(!authorized && peer.hasSnapshot){
+			const float dx = peer.latestSnap.rootPos.x - ent->position.x;
+			const float dy = peer.latestSnap.rootPos.y - ent->position.y;
+			const float dz = peer.latestSnap.rootPos.z - ent->position.z;
+			if(dx * dx + dy * dy + dz * dz <= 18.0f * 18.0f)
+				authorized = true;
+		}
+		if(!authorized)
+			return;
 		const bool detonating = (flags & 1u) != 0u;
 		ent->bombType = detonating ? 0u : bombType;
 		ByteWriter out(8);
@@ -2496,6 +2602,14 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		uint8_t garageIndex = 0u, garageState = 0u, doorPosQ = 0u;
 		if(!r.ReadU8(garageIndex) || !r.ReadU8(garageState) || !r.ReadU8(doorPosQ))
 			return;
+		if(garageIndex >= 32u)
+			return;
+		if(cfg_.manifest.mode == GameModeId::StoryCoop &&
+		   peer.playerId != storyCoop_.ScriptLeadPlayerId())
+			return;
+		if(peer.lastGarageSyncMs != 0u && nowMs < peer.lastGarageSyncMs + 120u)
+			return;
+		peer.lastGarageSyncMs = nowMs;
 		ByteWriter out(8);
 		out.WriteU8(static_cast<uint8_t>(PacketType::GarageDoorSync));
 		out.WriteU8(peer.playerId);
@@ -5697,6 +5811,7 @@ bool NetClientSession::Connect(const std::string &host, uint16_t port)
 		return false;
 	state_ = State::Connecting;
 	rejectReason_ = RejectReason::None;
+	connectedServerKeyFingerprint_ = 0u;
 	lastServerRecvMs_ = 0;
 	connectStartMs_ = 0;
 	everConnected_ = false;
@@ -5717,6 +5832,7 @@ void NetClientSession::Disconnect()
 		transport_->Shutdown();
 	serverPeer_ = kInvalidPeerHandle;
 	state_ = State::Disconnected;
+	connectedServerKeyFingerprint_ = 0u;
 	hasServerClock_ = false;
 	serverClockOffsetMs_ = 0;
 	hasWorldEnv_ = false;
@@ -5877,6 +5993,20 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			if(!r.ReadBytes(serverPub, 32) || !r.ReadBytes(serverNonce, 16) ||
 			   !serverManifest_.Deserialize(r))
 				return;
+			const uint64_t srvFp = ComputeServerKeyFingerprint(serverPub);
+			if(expectedServerKeyFingerprint_ != 0u && srvFp != expectedServerKeyFingerprint_){
+				std::fprintf(stderr,
+					"[NetClient] Server public-key fingerprint mismatch (expected=%016llX got=%016llX) - aborting before auth!\n",
+					static_cast<unsigned long long>(expectedServerKeyFingerprint_),
+					static_cast<unsigned long long>(srvFp));
+				rejectReason_ = RejectReason::CryptoAuthFailed;
+				state_ = State::Rejected;
+				if(transport_ && serverPeer_ != kInvalidPeerHandle)
+					transport_->Disconnect(serverPeer_);
+				serverPeer_ = kInvalidPeerHandle;
+				return;
+			}
+			connectedServerKeyFingerprint_ = srvFp;
 			if(!crypto_.DeriveSessionKeys(/*isServer=*/false, serverPub,
 			                              clientNonce_.data(), serverNonce))
 				return;

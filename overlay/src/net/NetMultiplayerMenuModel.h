@@ -107,11 +107,15 @@ enum class MpMenuRowAction : uint8_t {
 	TransferLeadToPeer,
 	SaveCoopCampaignNow,
 	SendPing,
+	SendQuickComms,
+	CancelConnect,
 	ResetRaceCar,
 	CycleCoopActivity,
 	HostForceStart,
 	HostRestartMatch,
 	HostAutoBalance,
+	HostKickPeer,
+	HostBanPeer,
 	CycleVoice,
 	CycleVoiceInputMode,
 	CycleMasterVoiceVolume,
@@ -144,6 +148,22 @@ enum class MpMenuRowAction : uint8_t {
 	ConfirmTransition,
 	CancelTransition
 };
+
+constexpr uint8_t kQuickCommsPingKindBase = 4u;
+constexpr uint8_t kQuickCommsCount = 6u;
+
+inline const char *QuickCommsLabel(uint8_t index)
+{
+	static constexpr const char *kLabels[kQuickCommsCount] = {
+		"FOLLOW ME",
+		"GET IN CAR",
+		"NEED HELP!",
+		"ENEMY SPOTTED",
+		"REGROUP",
+		"NICE!"
+	};
+	return kLabels[index % kQuickCommsCount];
+}
 
 struct MpMenuRow {
 	std::string label;
@@ -223,6 +243,7 @@ struct MpMenuSnapshotInput {
 	uint8_t maxPlayers = 4;
 	uint8_t effectiveWantedStars = 0;
 	uint8_t localTeamId = 0;
+	uint8_t selectedQuickCommsIdx = 0;
 	size_t syncedEntityCount = 0;
 	std::string localAvatarName = "CLAUDE";
 	bool avatarLockedByMode = false;
@@ -298,6 +319,7 @@ inline bool IsMpRowStepperAction(MpMenuRowAction action)
 	case MpMenuRowAction::EditDirectPort:
 	case MpMenuRowAction::CycleJoinPassword:
 	case MpMenuRowAction::CycleCoopActivity:
+	case MpMenuRowAction::SendQuickComms:
 	case MpMenuRowAction::CycleVoice:
 	case MpMenuRowAction::CycleVoiceInputMode:
 	case MpMenuRowAction::CycleMasterVoiceVolume:
@@ -373,6 +395,8 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 	page.variantBadge = FormatVariantBadge(s.localEngineVariant, s.localWeaponVariant);
 
 	const bool editableOffline = s.offline;
+	const bool connectingNotYetJoined = (!s.offline && !s.connected);
+	const bool liveHostEditable = (s.isHost && s.connected);
 	const bool isStory = (s.selectedMode == GameModeId::StoryCoop);
 
 	if(s.offline){
@@ -418,6 +442,8 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 			pushRow(isStory ? "HOST STORY CO-OP" : "START LISTEN SERVER",
 			        s.inMainMenu ? "LAUNCH NOW" : "HOST NOW",
 			        true, MpMenuRowAction::HostOrDisconnect);
+		}else if(connectingNotYetJoined){
+			pushRow("CANCEL CONNECTION", "ABORT NOW", true, MpMenuRowAction::CancelConnect);
 		}else{
 			pushRow("DISCONNECT SESSION",
 			        s.inMainMenu ? "TO MAIN MENU" : "LEAVE TO SP",
@@ -472,6 +498,10 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		}
 		pushRow("STATUS", s.statusText, false);
 	}else if(tab == MpHubTab::Join){
+		if(connectingNotYetJoined){
+			pushHeader("CONNECTING");
+			pushRow("CANCEL CONNECTION", "ABORT NOW", true, MpMenuRowAction::CancelConnect);
+		}
 		pushHeader("LAN SERVER BROWSER");
 		pushRow("SCAN LOCAL LAN", "REFRESH", true, MpMenuRowAction::ScanLan);
 		if(s.lanServers.empty()){
@@ -536,7 +566,7 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 			char starBuf[24]{};
 			const unsigned st = static_cast<unsigned>(std::clamp<uint8_t>(s.selectedMaxWantedStars, 1u, 6u));
 			std::snprintf(starBuf, sizeof(starBuf), "%u %s", st, st == 1u ? "STAR" : "STARS");
-			pushRow("MAX WANTED LEVEL", starBuf, editableOffline, MpMenuRowAction::CycleMaxWanted);
+			pushRow("MAX WANTED LEVEL", starBuf, editableOffline || liveHostEditable, MpMenuRowAction::CycleMaxWanted);
 		}
 		if(isStory){
 			pushRow("ISLAND UNLOCKS", "STORY PROGRESS", false);
@@ -545,7 +575,7 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 			        editableOffline, MpMenuRowAction::CycleUnlockIslands);
 		}
 		pushRow("CHEATS", s.selectedCheatsAllowed ? "ALLOWED" : "DISALLOWED",
-		        editableOffline, MpMenuRowAction::CycleCheats);
+		        editableOffline || liveHostEditable, MpMenuRowAction::CycleCheats);
 
 		pushHeader(isStory ? "STORY CO-OP RULES" : "MATCH RULES");
 		if(isStory){
@@ -555,10 +585,10 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 			std::snprintf(livesBuf, sizeof(livesBuf), "%u LIVES", static_cast<unsigned>(s.selectedCoopSharedLives));
 			pushRow("SHARED MISSION LIVES", livesBuf, editableOffline, MpMenuRowAction::CycleCoopSharedLives);
 			pushRow("FRIENDLY FIRE", s.selectedFriendlyFire ? "ON" : "OFF",
-			        editableOffline, MpMenuRowAction::CycleFriendlyFire);
+			        editableOffline || liveHostEditable, MpMenuRowAction::CycleFriendlyFire);
 		}else if(s.selectedMode == GameModeId::FreeRoamCoop){
 			pushRow("FRIENDLY FIRE", s.selectedFriendlyFire ? "ON (CO-OP PVP)" : "OFF",
-			        editableOffline, MpMenuRowAction::CycleFriendlyFire);
+			        editableOffline || liveHostEditable, MpMenuRowAction::CycleFriendlyFire);
 		}
 		if(s.selectedMode == GameModeId::FenTy0_Deathmatch ||
 		   s.selectedMode == GameModeId::FenTy2_TeamDeathmatch){
@@ -566,12 +596,12 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 			        editableOffline, MpMenuRowAction::CycleStealthRuleset);
 			char killBuf[24]{};
 			std::snprintf(killBuf, sizeof(killBuf), "%u KILLS", static_cast<unsigned>(s.selectedKillLimit));
-			pushRow("KILL LIMIT", killBuf, editableOffline, MpMenuRowAction::CycleKillLimit);
+			pushRow("KILL LIMIT", killBuf, editableOffline || liveHostEditable, MpMenuRowAction::CycleKillLimit);
 		}
 		if(IsPvpCombatMode(s.selectedMode)){
 			char timeBuf[24]{};
 			std::snprintf(timeBuf, sizeof(timeBuf), "%u MIN", static_cast<unsigned>(s.selectedTimeLimitMin));
-			pushRow("TIME LIMIT", timeBuf, editableOffline, MpMenuRowAction::CycleTimeLimit);
+			pushRow("TIME LIMIT", timeBuf, editableOffline || liveHostEditable, MpMenuRowAction::CycleTimeLimit);
 			char minBuf[24]{};
 			std::snprintf(minBuf, sizeof(minBuf), "%u PLAYERS", static_cast<unsigned>(s.selectedMinPlayers));
 			pushRow("MIN PLAYERS", minBuf, editableOffline, MpMenuRowAction::CycleMinPlayers);
@@ -620,9 +650,9 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		              static_cast<unsigned>(effMaxP), static_cast<unsigned>(modeCap));
 		pushRow("MAX PLAYERS", maxPBuf, editableOffline, MpMenuRowAction::CycleMaxPlayers);
 		pushRow("INVITE ONLY", s.selectedInviteOnly ? "ON (CODE/IP)" : "OFF (LAN)",
-		        editableOffline, MpMenuRowAction::CycleInviteOnly);
+		        editableOffline || liveHostEditable, MpMenuRowAction::CycleInviteOnly);
 		pushRow("LOBBY PASSWORD", s.lobbyPassword.empty() ? "NONE" : s.lobbyPassword,
-		        editableOffline, MpMenuRowAction::CycleLobbyPassword);
+		        editableOffline || liveHostEditable, MpMenuRowAction::CycleLobbyPassword);
 	}else if(tab == MpHubTab::Crew){
 		pushHeader("SESSION ACTIONS");
 		if(s.connected){
@@ -638,6 +668,8 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 				pushRow("CO-OP SIDE ACTIVITY", actLabel, true, MpMenuRowAction::CycleCoopActivity);
 			}
 			pushRow("TACTICAL 3D PING", "SEND PING", true, MpMenuRowAction::SendPing);
+			pushRow("QUICK COMMS (A:SEND)", QuickCommsLabel(s.selectedQuickCommsIdx),
+			        true, MpMenuRowAction::SendQuickComms);
 			if(s.selectedMode == GameModeId::GtaRace){
 				pushRow("RESET RACE CAR", std::string("SPAWN ") + RaceVehicleShortName(s.selectedRaceVehicleClass),
 				        true, MpMenuRowAction::ResetRaceCar);
@@ -701,6 +733,12 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 					if(isStory && (s.isHost || s.isScriptLead) && !r.isLead){
 						pushRow("  -> PROMOTE TO SCRIPT LEAD", r.name, true,
 						        MpMenuRowAction::TransferLeadToPeer, static_cast<int>(r.playerId));
+					}
+					if(s.isHost){
+						pushRow("  -> KICK PLAYER", r.name, true,
+						        MpMenuRowAction::HostKickPeer, static_cast<int>(r.playerId));
+						pushRow("  -> BAN PLAYER", r.name, true,
+						        MpMenuRowAction::HostBanPeer, static_cast<int>(r.playerId));
 					}
 				}
 			}

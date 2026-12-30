@@ -8,7 +8,10 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace lcvr::net {
@@ -501,6 +504,55 @@ private:
 	std::array<uint64_t, kMaxChannels> txSeq_{};
 	std::array<ReplayWindow64, kMaxChannels> rxReplay_{};
 };
+
+// Computes a non-zero 64-bit BLAKE2b fingerprint of a server's 32-byte X25519 public key
+// for TOFU (Trust-On-First-Use) server identity pinning before ClientAuth / lobby passwords are sent.
+inline uint64_t ComputeServerKeyFingerprint(const uint8_t pubKey[32])
+{
+	if(pubKey == nullptr)
+		return 0u;
+	static constexpr char kTag[] = "LCVR-SRVKEY-FP1";
+	uint8_t digest[8]{};
+	crypto_blake2b_ctx ctx;
+	crypto_blake2b_init(&ctx, sizeof(digest));
+	crypto_blake2b_update(&ctx, reinterpret_cast<const uint8_t *>(kTag), sizeof(kTag) - 1u);
+	crypto_blake2b_update(&ctx, pubKey, 32u);
+	crypto_blake2b_final(&ctx, digest);
+	uint64_t fp = 0u;
+	for(int i = 0; i < 8; ++i)
+		fp |= (static_cast<uint64_t>(digest[i]) << (i * 8));
+	return (fp == 0u) ? 1u : fp;
+}
+
+inline uint64_t ComputeServerKeyFingerprint(const std::array<uint8_t, 32> &pubKey)
+{
+	return ComputeServerKeyFingerprint(pubKey.data());
+}
+
+inline std::string FormatKeyFingerprintHex(uint64_t fp)
+{
+	if(fp == 0u)
+		return std::string{};
+	char buf[20]{};
+	std::snprintf(buf, sizeof(buf), "%016llX", static_cast<unsigned long long>(fp));
+	return std::string(buf);
+}
+
+inline uint64_t ParseKeyFingerprintHex(const std::string &hex)
+{
+	if(hex.empty() || hex.size() > 16u)
+		return 0u;
+	uint64_t out = 0u;
+	for(char c : hex){
+		uint8_t nib = 0u;
+		if(c >= '0' && c <= '9') nib = static_cast<uint8_t>(c - '0');
+		else if(c >= 'A' && c <= 'F') nib = static_cast<uint8_t>(10 + (c - 'A'));
+		else if(c >= 'a' && c <= 'f') nib = static_cast<uint8_t>(10 + (c - 'a'));
+		else return 0u;
+		out = (out << 4) | nib;
+	}
+	return out;
+}
 
 } // namespace lcvr::net
 

@@ -153,7 +153,11 @@ public sealed class LauncherViewModelTests
             XAssert.Equal(ConfigSection.Mods, fullVm.ConfigSection);
             XAssert.Contains("Configuration", fullVm.WindowTitle, StringComparison.Ordinal);
             XAssert.Contains("v0.9.12", fullVm.WindowTitle, StringComparison.Ordinal);
-            XAssert.Equal(8, fullVm.GetVisibleNavItems().Count);
+            XAssert.Equal(9, fullVm.GetVisibleNavItems().Count);
+            XAssert.Contains(fullVm.GetVisibleNavItems(), n => n.Section == ConfigSection.Multiplayer);
+
+            fullVm.ApplyInitialPage("multiplayer");
+            XAssert.Equal(ConfigSection.Multiplayer, fullVm.ConfigSection);
 
             fullVm.ApplyInitialPage("Home");
             XAssert.Equal(LauncherViewMode.Home, fullVm.ViewMode);
@@ -179,6 +183,7 @@ public sealed class LauncherViewModelTests
             var portableNav = portableVm.GetVisibleNavItems();
             XAssert.DoesNotContain(portableNav, n => n.Section == ConfigSection.BuildAndInstall);
             XAssert.DoesNotContain(portableNav, n => n.Section == ConfigSection.ManageMusic);
+            XAssert.Contains(portableNav, n => n.Section == ConfigSection.Multiplayer);
             XAssert.Contains("Portable PCVR", portableVm.SidebarFooterText, StringComparison.Ordinal);
 
             portableVm.PortableReleases =
@@ -788,6 +793,75 @@ public sealed class LauncherViewModelTests
             XAssert.True(vm.SaveSettingsFromDraft());
             XAssert.Equal(Path.Combine(installRoot, "pcvr", "app"), vm.Profile.PortablePcvrPaths!.Install);
             XAssert.Equal(Path.Combine(installRoot, "standalone", "source"), vm.Profile.StandalonePaths!.SourceDirectory);
+        }
+        finally
+        {
+            TestCleanup.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void MultiplayerConfigStorePreservesExistingKeysAndFindsCompanions()
+    {
+        var root = CreateTempRoot("mp-config");
+        try
+        {
+            var userDir = Path.Combine(root, "user");
+            var appDir = Path.Combine(root, "app");
+            Directory.CreateDirectory(userDir);
+            Directory.CreateDirectory(appDir);
+
+            var cfgPath = MultiplayerConfigStore.ResolveConfigPath(userDir);
+            File.WriteAllText(cfgPath,
+                "# Liberty City VR Multiplayer Configuration (auto-saved)\n" +
+                "version=1\n" +
+                "mode=10\n" +
+                "coop_difficulty=2\n" +
+                "voice_mode=1\n" +
+                "direct_host_ip=127.0.0.1\n");
+
+            var updated = new MultiplayerConfig
+            {
+                PlayerName = "ClaudeHost",
+                DirectHostIp = "192.168.1.42",
+                DirectPort = 24500,
+                BrokerIp = "broker.libertyvr.example",
+                BrokerPort = 24600,
+                LobbyPassword = "CREW",
+                InviteOnly = true,
+                MaxPlayers = 8
+            };
+            MultiplayerConfigStore.Save(cfgPath, updated);
+
+            var rawText = File.ReadAllText(cfgPath);
+            XAssert.Contains("mode=10", rawText, StringComparison.Ordinal);
+            XAssert.Contains("coop_difficulty=2", rawText, StringComparison.Ordinal);
+            XAssert.Contains("voice_mode=1", rawText, StringComparison.Ordinal);
+
+            var reloaded = MultiplayerConfigStore.Load(cfgPath);
+            XAssert.Equal("ClaudeHost", reloaded.PlayerName);
+            XAssert.Equal("192.168.1.42", reloaded.DirectHostIp);
+            XAssert.Equal(24500, reloaded.DirectPort);
+            XAssert.Equal("broker.libertyvr.example", reloaded.BrokerIp);
+            XAssert.Equal(24600, reloaded.BrokerPort);
+            XAssert.Equal("CREW", reloaded.LobbyPassword);
+            XAssert.True(reloaded.InviteOnly);
+            XAssert.Equal(8, reloaded.MaxPlayers);
+
+            var target = OperatingSystem.IsWindows() ? GameTarget.WindowsPcvr : GameTarget.LinuxPcvr;
+            var srvFile = Path.Combine(appDir, MultiplayerTools.ExecutableName(MultiplayerTools.DedicatedServerBaseName, target));
+            File.WriteAllText(srvFile, "stub");
+            XAssert.Equal(srvFile, MultiplayerTools.FindCompanionExecutable(appDir, MultiplayerTools.DedicatedServerBaseName, target));
+
+            var srvArgs = MultiplayerTools.BuildServerLaunchArgs(reloaded, headless: true);
+            XAssert.Contains("--headless", srvArgs);
+            XAssert.Contains("--invite-only", srvArgs);
+            XAssert.Contains("broker.libertyvr.example", srvArgs);
+
+            var flatArgs = MultiplayerTools.BuildFlatClientLaunchArgs(reloaded);
+            XAssert.Contains("--connect", flatArgs);
+            XAssert.Contains("192.168.1.42", flatArgs);
+            XAssert.Contains("ClaudeHost", flatArgs);
         }
         finally
         {

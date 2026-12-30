@@ -976,6 +976,180 @@ void TestTier4HybridRelayVoiceDspAndModePolish()
 	std::printf("  [PASS] Tier 4 hybrid ENet+relay, voice DSP/8k/SPSC, authoritative pickups & explosion armour\n");
 }
 
+void TestTier5SecurityTofuPinningAndAntiCheat()
+{
+	// 1. TOFU server public-key fingerprint pinning (accept matching, reject MITM before auth)
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>();
+		CoordinatorConfig cfg{};
+		cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+		cfg.manifest.arena = ArenaMapId::Portland;
+		cfg.manifest.minPlayersToStart = 1;
+		cfg.lobbyPassword = "TOPSECRET";
+		cfg.port = 24710;
+		cfg.deterministicCryptoSeed = 0x5011u;
+
+		NetCoordinator srv(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(srv.Start());
+		const uint64_t fp = srv.ServerKeyFingerprint();
+		assert(fp != 0u);
+		assert(ParseKeyFingerprintHex(FormatKeyFingerprintHex(fp)) == fp);
+
+		// Matching pinned fingerprint connects cleanly and records the server fingerprint
+		NetClientSession cGood(cfg.manifest, "PinnedGood", std::make_unique<LoopbackSimTransport>(hub), 0x5022u);
+		cGood.SetLobbyPassword("TOPSECRET");
+		cGood.SetExpectedServerKeyFingerprint(fp);
+		assert(cGood.Connect("127.0.0.1", srv.BoundPort()));
+
+		// Mismatched fingerprint (MITM/impersonator) MUST reject before sending ClientAuth/password!
+		NetClientSession cMitm(cfg.manifest, "PinnedMitm", std::make_unique<LoopbackSimTransport>(hub), 0x5033u);
+		cMitm.SetLobbyPassword("TOPSECRET");
+		cMitm.SetExpectedServerKeyFingerprint(fp ^ 0x12345678ull);
+		assert(cMitm.Connect("127.0.0.1", srv.BoundPort()));
+
+		uint32_t t = 0;
+		for(int i = 0; i < 20; ++i){
+			t += 33;
+			srv.Step(t);
+			cGood.Step(t);
+			cMitm.Step(t);
+		}
+		assert(cGood.GetState() == NetClientSession::State::Connected);
+		assert(cGood.ConnectedServerKeyFingerprint() == fp);
+		assert(cMitm.GetState() == NetClientSession::State::Rejected);
+		assert(cMitm.LastRejectReason() == RejectReason::CryptoAuthFailed);
+		assert(srv.ConnectedPlayerCount() == 1u);
+
+		// 2. PvP PlayerHealthSync self-heal clamping + WorldEntityDamage/Respray/Bomb/PoliceHeli anti-cheat
+		NetClientSession cAttacker(cfg.manifest, "Attacker", std::make_unique<LoopbackSimTransport>(hub), 0x5044u);
+		cAttacker.SetLobbyPassword("TOPSECRET");
+		assert(cAttacker.Connect("127.0.0.1", srv.BoundPort()));
+		auto pump = [&](int n) {
+			for(int i = 0; i < n; ++i){
+				t += 33;
+				srv.Step(t);
+				cGood.Step(t);
+				cAttacker.Step(t);
+			}
+		};
+		pump(20);
+		assert(cAttacker.GetState() == NetClientSession::State::Connected);
+		// Let 7 s spawn shield expire
+		for(int s = 0; s < 9; ++s){ t += 1000u; pump(2); }
+
+		NetVrRigSnapshot rGood{}, rAtk{};
+		rGood.rootPos = { 1000.0f, -690.0f, 15.0f }; rGood.postureFlags = VR_POSTURE_ALIVE;
+		rAtk.rootPos = { 1006.0f, -690.0f, 15.0f }; rAtk.postureFlags = VR_POSTURE_ALIVE;
+		cGood.SendVrRigSnapshot(rGood);
+		cAttacker.SendVrRigSnapshot(rAtk);
+		cGood.SendPlayerHealthSync(100u, 0u, true, false);
+		pump(6);
+
+		// Shoot cGood once for 25 dmg (HP 100 -> 75)
+		DamageClaim shot{};
+		shot.targetPlayerId = cGood.LocalPlayerId();
+		shot.clientShotServerTimeMs = t;
+		shot.rayOrigin = { 1006.0f, -690.0f, 15.14f };
+		shot.rayDir = { -1.0f, 0.0f, 0.0f };
+		shot.maxRangeMeters = 30.0f;
+		shot.weaponType = 2u;
+		shot.baseDamage = 25u;
+		assert(cAttacker.SendDamageClaim(shot));
+		pump(6);
+		assert(!cGood.ReceivedDamageEvents().empty());
+		assert(cGood.ReceivedDamageEvents().back().remainingHealth == 75u);
+
+		// Wait > 2 s past recentPvpHit, then attempt unauthorized self-heal back to 100 HP / 100 Armour
+		t += 2200u;
+		pump(2);
+		cGood.SendPlayerHealthSync(100u, 100u, true, false);
+		pump(4);
+		// Shoot again for 25 dmg -> must drop from 75 -> 50 (self-heal was clamped!)
+		shot.clientShotServerTimeMs = t;
+		assert(cAttacker.SendDamageClaim(shot));
+		pump(6);
+		assert(cGood.ReceivedDamageEvents().back().remainingHealth == 50u);
+
+		// Now take an authoritative Health pickup, wait past 1.5 s hit window, then sync 100 HP -> allowed!
+		t += 1600u;
+		pump(2);
+		cGood.SendPickupTaken(SharedPickupKind::Health, rGood.rootPos, 0u);
+		pump(3);
+		cGood.SendPlayerHealthSync(100u, 0u, true, false);
+		pump(4);
+		shot.clientShotServerTimeMs = t;
+		assert(cAttacker.SendDamageClaim(shot));
+		pump(6);
+		assert(cGood.ReceivedDamageEvents().back().remainingHealth == 75u);
+
+		// Far-away vehicle respray, bomb, and excessive WorldEntityDamage MUST be rejected
+		const uint16_t farVehId = srv.ServerSpawnWorldEntity(NetEntityKind::Vehicle, 110u, { 1400.0f, -690.0f, 15.0f });
+		assert(farVehId != kInvalidEntityId);
+		cAttacker.SendWorldEntityDamage(farVehId, 5000u, 2u); // > 1000 dmg
+		cAttacker.SendWorldEntityDamage(farVehId, 200u, 2u);  // > 165 m range
+		cAttacker.SendRespray(farVehId, 3u, 4u);              // > 18 m, not owner
+		cAttacker.SendVehicleBombSync(farVehId, 1u, false);   // > 18 m, not owner
+		pump(6);
+		const ManagedNetEntity *farVeh = srv.Ownership().Find(farVehId);
+		assert(farVeh != nullptr && farVeh->health == 1000u && farVeh->colour1 == 0xFFu && farVeh->bombType == 0u);
+
+		// PoliceHeliUpdate: non-finite rejected, and active slot cannot be hijacked by another peer
+		NetPoliceHeliState badHeli{};
+		badHeli.heliSlot = 0u;
+		badHeli.phase = HELI_PHASE_ACTIVE;
+		badHeli.position = { std::numeric_limits<float>::quiet_NaN(), 0.0f, 50.0f };
+		cGood.SendPoliceHeliUpdate(badHeli, true);
+		pump(4);
+		assert(!srv.CurrentPoliceHeliState(0u).IsActive());
+
+		NetPoliceHeliState validHeli{};
+		validHeli.heliSlot = 0u;
+		validHeli.phase = HELI_PHASE_ACTIVE;
+		validHeli.heliId = 77u;
+		validHeli.position = { 1010.0f, -690.0f, 45.0f };
+		cGood.SendPoliceHeliUpdate(validHeli, true);
+		pump(4);
+		assert(srv.CurrentPoliceHeliState(0u).heliId == 77u);
+
+		NetPoliceHeliState hijackHeli = validHeli;
+		hijackHeli.heliId = 88u;
+		cAttacker.SendPoliceHeliUpdate(hijackHeli, true);
+		pump(4);
+		assert(srv.CurrentPoliceHeliState(0u).heliId == 77u); // Hijack blocked!
+
+		srv.Stop();
+	}
+
+	// 3. StoryCoop GarageDoorSync restricted to Script Lead only
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>();
+		CoordinatorConfig scfg{};
+		scfg.manifest.mode = GameModeId::StoryCoop;
+		scfg.manifest.arena = ArenaMapId::LibertyCity;
+		scfg.port = 24715;
+		scfg.deterministicCryptoSeed = 0x5099u;
+		NetCoordinator srv(scfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(srv.Start());
+		NetClientSession lead(scfg.manifest, "Lead", std::make_unique<LoopbackSimTransport>(hub), 0x50AAu);
+		NetClientSession crew(scfg.manifest, "Crew", std::make_unique<LoopbackSimTransport>(hub), 0x50BBu);
+		assert(lead.Connect("127.0.0.1", srv.BoundPort()));
+		assert(crew.Connect("127.0.0.1", srv.BoundPort()));
+		uint32_t t = 0;
+		for(int i = 0; i < 20; ++i){ t += 33; srv.Step(t); lead.Step(t); crew.Step(t); }
+		assert(lead.IsLocalScriptLead() && !crew.IsLocalScriptLead());
+		crew.SendGarageDoorSync(5u, 1u, 128u);
+		for(int i = 0; i < 6; ++i){ t += 33; srv.Step(t); lead.Step(t); crew.Step(t); }
+		GarageDoorNotification gn{};
+		assert(!lead.PopGarageDoorEvent(gn)); // Non-lead blocked!
+		lead.SendGarageDoorSync(5u, 1u, 200u);
+		for(int i = 0; i < 6; ++i){ t += 33; srv.Step(t); lead.Step(t); crew.Step(t); }
+		assert(crew.PopGarageDoorEvent(gn) && gn.garageIndex == 5u && gn.doorRatioQ == 200u);
+		srv.Stop();
+	}
+
+	std::printf("  [PASS] Tier 5 TOFU server key pinning & anti-cheat validation\n");
+}
+
 } // namespace
 
 int main()
@@ -988,6 +1162,7 @@ int main()
 	TestScriptManifestHashing();
 	TestTier3SingleSocketWanPunchObjectivesAndSecurity();
 	TestTier4HybridRelayVoiceDspAndModePolish();
+	TestTier5SecurityTofuPinningAndAntiCheat();
 	std::printf("All Phase 3 multiplayer tests PASSED.\n");
 	return 0;
 }

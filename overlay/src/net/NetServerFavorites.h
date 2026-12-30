@@ -2,6 +2,7 @@
 #ifndef LIBERTYVR_NET_SERVER_FAVORITES_H
 #define LIBERTYVR_NET_SERVER_FAVORITES_H
 
+#include "NetManifest.h"
 #include "NetProtocol.h"
 
 #include <algorithm>
@@ -23,6 +24,7 @@ struct SavedFavoriteServer {
 	uint16_t brokerPort = kDefaultBrokerPort;
 	std::string roomCode;
 	std::string password;
+	uint64_t serverKeyFingerprint = 0u; // Optional TOFU pinned 64-bit server public-key fingerprint
 };
 
 namespace detail {
@@ -50,7 +52,10 @@ inline std::string SerializeFavoriteServers(const std::vector<SavedFavoriteServe
 		   << detail::CleanFavField(f.brokerIp, 63u) << "|"
 		   << static_cast<unsigned>(f.brokerPort) << "|"
 		   << detail::CleanFavField(f.roomCode, 16u) << "|"
-		   << detail::CleanFavField(f.password, 32u) << "\n";
+		   << detail::CleanFavField(f.password, 32u);
+		if(f.serverKeyFingerprint != 0u)
+			os << "|" << FormatKeyFingerprintHex(f.serverKeyFingerprint);
+		os << "\n";
 	}
 	return os.str();
 }
@@ -87,6 +92,8 @@ inline std::vector<SavedFavoriteServer> ParseFavoriteServers(const std::string &
 			f.brokerPort = static_cast<uint16_t>(std::clamp<long>(std::strtol(cols[4].c_str(), nullptr, 10), 1, 65535));
 		if(cols.size() >= 6u) f.roomCode = detail::CleanFavField(cols[5], 16u);
 		if(cols.size() >= 7u) f.password = detail::CleanFavField(cols[6], 32u);
+		if(cols.size() >= 8u && !cols[7].empty())
+			f.serverKeyFingerprint = ParseKeyFingerprintHex(cols[7]);
 		if(f.name.empty())
 			f.name = f.hostIp + ":" + std::to_string(f.port);
 		if(!f.hostIp.empty() || !f.roomCode.empty()){

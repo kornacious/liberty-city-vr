@@ -197,6 +197,81 @@ int main()
 		assert(sawPlayerName);
 	}
 
+	// 8. Tier 5: CancelConnect during connecting, Live Host RULES editing, Crew Kick/Ban/QuickComms,
+	//    and TOFU serverKeyFingerprint round-trip in SavedFavoriteServer.
+	{
+		MpMenuSnapshotInput connIn{};
+		connIn.offline = false;
+		connIn.connected = false;
+		connIn.isHost = false;
+		const auto playConn = BuildMultiplayerMenuPage(MpHubTab::PlayHost, connIn);
+		const auto joinConn = BuildMultiplayerMenuPage(MpHubTab::Join, connIn);
+		bool sawCancelPlay = false, sawCancelJoin = false;
+		for(const auto &r : playConn.rows)
+			if(r.action == MpMenuRowAction::CancelConnect && r.available) sawCancelPlay = true;
+		for(const auto &r : joinConn.rows)
+			if(r.action == MpMenuRowAction::CancelConnect && r.available) sawCancelJoin = true;
+		assert(sawCancelPlay && sawCancelJoin);
+
+		// Live Host RULES editing
+		MpMenuSnapshotInput hostIn{};
+		hostIn.offline = false;
+		hostIn.connected = true;
+		hostIn.isHost = true;
+		hostIn.selectedMode = GameModeId::FenTy0_Deathmatch;
+		hostIn.selectedWanted = WantedPolicy::PerPlayer;
+		hostIn.localPlayerId = 0;
+		hostIn.selectedQuickCommsIdx = 2; // NEED HELP!
+		hostIn.roster = {
+			{ 0, 0, "HostVR", 3, 1, 300, true, false, CoopPlayerLifeState::Alive, false, false, 100 },
+			{ 1, 0, "GuestVR", 1, 2, 100, true, false, CoopPlayerLifeState::Alive, false, false, 100 }
+		};
+		const auto hostRules = BuildMultiplayerMenuPage(MpHubTab::Rules, hostIn);
+		bool liveCheats = false, liveWanted = false, liveKill = false, liveTime = false, liveInvite = false, livePw = false;
+		for(const auto &r : hostRules.rows){
+			if(r.action == MpMenuRowAction::CycleCheats && r.available) liveCheats = true;
+			if(r.action == MpMenuRowAction::CycleMaxWanted && r.available) liveWanted = true;
+			if(r.action == MpMenuRowAction::CycleKillLimit && r.available) liveKill = true;
+			if(r.action == MpMenuRowAction::CycleTimeLimit && r.available) liveTime = true;
+			if(r.action == MpMenuRowAction::CycleInviteOnly && r.available) liveInvite = true;
+			if(r.action == MpMenuRowAction::CycleLobbyPassword && r.available) livePw = true;
+		}
+		assert(liveCheats && liveWanted && liveKill && liveTime && liveInvite && livePw);
+
+		const auto hostCrew = BuildMultiplayerMenuPage(MpHubTab::Crew, hostIn);
+		bool sawQuick = false, sawKick = false, sawBan = false;
+		for(const auto &r : hostCrew.rows){
+			if(r.action == MpMenuRowAction::SendQuickComms && r.value == "NEED HELP!" && r.available) sawQuick = true;
+			if(r.action == MpMenuRowAction::HostKickPeer && r.auxIndex == 1 && r.available) sawKick = true;
+			if(r.action == MpMenuRowAction::HostBanPeer && r.auxIndex == 1 && r.available) sawBan = true;
+		}
+		assert(sawQuick && sawKick && sawBan);
+
+		// Non-host client must NOT have Kick/Ban or live Rules editing
+		hostIn.isHost = false;
+		const auto cliRules = BuildMultiplayerMenuPage(MpHubTab::Rules, hostIn);
+		for(const auto &r : cliRules.rows)
+			assert(!r.available);
+		const auto cliCrew = BuildMultiplayerMenuPage(MpHubTab::Crew, hostIn);
+		for(const auto &r : cliCrew.rows){
+			assert(r.action != MpMenuRowAction::HostKickPeer);
+			assert(r.action != MpMenuRowAction::HostBanPeer);
+		}
+
+		// TOFU serverKeyFingerprint round-trip & backward compatibility
+		SavedFavoriteServer pinned{};
+		pinned.name = "Public DedSrv";
+		pinned.hostIp = "203.0.113.10";
+		pinned.port = 23314u;
+		pinned.serverKeyFingerprint = 0xDEADBEEFCAFE1234ull;
+		const std::string favText = SerializeFavoriteServers({ pinned });
+		const auto parsedFavs = ParseFavoriteServers(favText);
+		assert(parsedFavs.size() == 1u);
+		assert(parsedFavs[0].serverKeyFingerprint == 0xDEADBEEFCAFE1234ull);
+		const auto legacyFavs = ParseFavoriteServers("Legacy|10.0.0.5|23314||23316||\n");
+		assert(legacyFavs.size() == 1u && legacyFavs[0].serverKeyFingerprint == 0u);
+	}
+
 	std::printf("PASS test-mp-menu-model\n");
 	return 0;
 }

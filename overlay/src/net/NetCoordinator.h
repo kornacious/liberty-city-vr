@@ -230,6 +230,7 @@ struct CoordinatorConfig {
 	uint32_t idleTimeoutSec = 0u;        // 0 = disabled; else kick inactive players after N sec
 	uint16_t maxPacketsPerSec = 240u;    // Per-peer flood cap (0 = disabled)
 	std::string adminLogFile;            // Optional JSONL structured ops log path
+	std::string identityKeyFile;         // Optional 32-byte server X25519 identity seed for stable TOFU pinning
 };
 
 // Shared Data-Free Authoritative Server Core:
@@ -248,6 +249,8 @@ public:
 
 	uint16_t BoundPort() const;
 	const std::string &RoomCode() const { return roomCode_; }
+	const std::array<uint8_t, 32> &ServerIdentityPublicKey() const { return serverIdentityPublic_; }
+	uint64_t ServerKeyFingerprint() const { return hasServerIdentity_ ? ComputeServerKeyFingerprint(serverIdentityPublic_) : 0u; }
 	const SessionManifest &Manifest() const { return cfg_.manifest; }
 	size_t ConnectedPlayerCount() const;
 	HostTier LowestConnectedTier() const;
@@ -404,6 +407,9 @@ private:
 		uint32_t lastFlameDamageMs = 0;
 		uint32_t lastFlameGroundFireMs = 0;
 		uint32_t lastPvpDamageMs = 0;
+		uint32_t lastPickupHealUntilMs = 0;
+		uint32_t lastGarageSyncMs = 0;
+		bool hasReceivedInitialHealthSync = false;
 		// Phase V3-9: Server Ops hardening (IP tracking, idle timeout, rate/malformed flood protection).
 		std::string remoteIp;
 		uint32_t lastActivityMs = 0;
@@ -514,11 +520,16 @@ private:
 	bool hasWorldEnv_ = false;
 	WantedCrimeTracker wantedCrimeTracker_;
 	std::array<NetPoliceHeliState, kMaxPoliceHeliSlots> policeHeliStates_{};
+	std::array<uint8_t, kMaxPoliceHeliSlots> policeHeliOwnerPlayerId_{};
+	std::array<uint32_t, kMaxPoliceHeliSlots> policeHeliLastUpdateMs_{};
 	std::deque<PoliceHeliDamageEvent> serverPoliceHeliDamageQueue_;
 	uint16_t npcShotSeq_ = 0;
 	std::unordered_set<std::string> bannedIps_;
 	ServerOpsLog opsLog_;
 	uint32_t lastStepNowMs_ = 0;
+	std::array<uint8_t, 32> serverIdentitySecret_{};
+	std::array<uint8_t, 32> serverIdentityPublic_{};
+	bool hasServerIdentity_ = false;
 };
 
 // Lightweight client-side protocol session used by game clients and host integration tests.
@@ -540,6 +551,9 @@ public:
 
 	bool Connect(const std::string &host, uint16_t port);
 	void SetLobbyPassword(const std::string &password) { lobbyPassword_ = password; }
+	void SetExpectedServerKeyFingerprint(uint64_t fp) { expectedServerKeyFingerprint_ = fp; }
+	uint64_t ExpectedServerKeyFingerprint() const { return expectedServerKeyFingerprint_; }
+	uint64_t ConnectedServerKeyFingerprint() const { return connectedServerKeyFingerprint_; }
 	void Disconnect();
 	void Step(uint32_t nowMs);
 
@@ -722,6 +736,8 @@ private:
 	std::string serverRoomCode_;
 	NetSessionCrypto crypto_;
 	std::array<uint8_t, 16> clientNonce_{};
+	uint64_t expectedServerKeyFingerprint_ = 0u;
+	uint64_t connectedServerKeyFingerprint_ = 0u;
 	std::unordered_map<uint8_t, VrRigSnapshotBuffer> remoteRigs_;
 	std::unordered_map<uint8_t, uint16_t> playerAvatars_;
 	std::unordered_map<uint16_t, ManagedNetEntity> knownEntities_;

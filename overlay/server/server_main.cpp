@@ -357,6 +357,10 @@ int main(int argc, char **argv)
 			const char *v = needValue("--log-file");
 			if(!v) return 2;
 			cfg.adminLogFile = v;
+		}else if(arg == "--identity-key"){
+			const char *v = needValue("--identity-key");
+			if(!v) return 2;
+			cfg.identityKeyFile = v;
 		}else if(arg == "--broker-ip"){
 			const char *v = needValue("--broker-ip");
 			if(!v) return 2;
@@ -469,9 +473,10 @@ int main(int argc, char **argv)
 		});
 	}
 
-	std::printf("libertyvr-server listening on UDP %u (room=%s, maxPlayers=%u, arena=%s%s%s)\n",
+	std::printf("libertyvr-server listening on UDP %u (room=%s, fp=%s, maxPlayers=%u, arena=%s%s%s)\n",
 		static_cast<unsigned>(server.BoundPort()),
 		server.RoomCode().c_str(),
+		FormatKeyFingerprintHex(server.ServerKeyFingerprint()).c_str(),
 		static_cast<unsigned>(server.Manifest().maxPlayers),
 		GetArenaBounds(server.Manifest().arena).name,
 		cfg.lobbyPassword.empty() ? "" : ", passworded",
