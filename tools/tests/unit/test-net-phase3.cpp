@@ -518,6 +518,285 @@ void TestScriptManifestHashing()
 	std::printf("  [PASS] Script manifest hashing (order-independent BLAKE2b + UnauthorizedScripts enforcement)\n");
 }
 
+void TestTier3SingleSocketWanPunchObjectivesAndSecurity()
+{
+	// 1. Single-socket ENet WAN NAT hole-punching + DNS ("localhost") resolution
+	{
+		NetRoomBroker broker;
+		assert(broker.Start(0));
+		const uint16_t brokerPort = broker.BoundPort();
+
+		CoordinatorConfig cfg{};
+		cfg.manifest.hostTier = HostTier::DesktopPcvr;
+		cfg.manifest.mode = GameModeId::FreeRoamCoop;
+		cfg.manifest.arena = ArenaMapId::LibertyCity;
+		cfg.manifest.maxPlayers = 4;
+		cfg.port = 0;
+		cfg.deterministicCryptoSeed = 0xAB11u;
+
+		NetCoordinator server(cfg, CreateEnetUdpTransport());
+		assert(server.Start());
+		const uint16_t srvPort = server.BoundPort();
+
+		NetRoomBrokerClient hostBroker;
+		hostBroker.SetRawSender([&server](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+			return server.SendRawDatagram(ip, p, data, len);
+		});
+		std::array<uint8_t, 16> hostTok{};
+		hostTok.fill(0x3Cu);
+		assert(hostBroker.SendRegister("localhost", brokerPort, server.BuildDiscoveryBeacon(), hostTok));
+
+		uint32_t nowMs = 100;
+		for(int i = 0; i < 30 && !hostBroker.LastRegisterAccepted(); ++i){
+			nowMs += 10;
+			broker.Poll(nowMs);
+			server.Step(nowMs);
+			RawDatagram raw{};
+			while(server.PopInterceptedRawDatagram(raw))
+				hostBroker.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		}
+		assert(hostBroker.LastRegisterAccepted());
+		assert(hostBroker.LastStunEndpoint().publicPort == srvPort);
+
+		auto cliTransport = CreateEnetUdpTransport();
+		assert(cliTransport->BindClientEphemeral());
+		NetRoomBrokerClient cliBroker;
+		cliBroker.SetRawSender([&cliTransport](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+			return cliTransport->SendRawDatagram(ip, p, data, len);
+		});
+		assert(cliBroker.SendLookup("localhost", brokerPort, server.RoomCode(), cliTransport->LocalBoundPort()));
+
+		RoomPunchHintInfo hint{};
+		bool gotHint = false;
+		for(int i = 0; i < 30 && (!cliBroker.LastLookupResult().received || !gotHint); ++i){
+			nowMs += 10;
+			broker.Poll(nowMs);
+			server.Step(nowMs);
+			std::vector<TransportEvent> evs;
+			cliTransport->Poll(nowMs, evs);
+			RawDatagram raw{};
+			while(server.PopInterceptedRawDatagram(raw))
+				hostBroker.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+			while(cliTransport->PopInterceptedRawDatagram(raw))
+				cliBroker.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+			if(hostBroker.PopPunchHint(hint))
+				gotHint = true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		}
+		assert(cliBroker.LastLookupResult().found);
+		assert(cliBroker.LastLookupResult().hostPublicPort == srvPort);
+		assert(gotHint && hint.clientPublicPort != 0u);
+
+		// Exchange raw NAT punch packets on both ENet sockets, then connect reusing the SAME client socket!
+		assert(server.SendNatPunchTo(hint.clientPublicIp, hint.clientPublicPort));
+		assert(cliTransport->SendRawPunchDatagram(cliBroker.LastLookupResult().hostPublicIp,
+		                                          cliBroker.LastLookupResult().hostPublicPort));
+
+		NetClientSession cli(cfg.manifest, "WanJoiner", std::move(cliTransport), 0xAB22u);
+		assert(cli.Connect(cliBroker.LastLookupResult().hostPublicIp,
+		                   cliBroker.LastLookupResult().hostPublicPort));
+		for(int i = 0; i < 40 && cli.GetState() != NetClientSession::State::Connected; ++i){
+			nowMs += 16;
+			server.Step(nowMs);
+			cli.Step(nowMs);
+			std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		}
+		assert(cli.GetState() == NetClientSession::State::Connected);
+		cli.Disconnect();
+		server.Stop();
+		broker.Stop();
+	}
+
+	// 2. 3D Z-check prevents capturing objectives from stacked bridges/tunnels
+	{
+		ObjectiveModeController ctf;
+		ctf.Reset(GameModeId::FenTy5_CaptureTheFlag, ArenaMapId::RedLight);
+		const Vec3 blueFlag = ctf.State().flagPos[1];
+		std::vector<ObjectiveScoreAward> awards;
+		// 12 m vertically above Blue flag -> MUST NOT grab!
+		ctf.Step(1000u, { { 0, 0, { blueFlag.x, blueFlag.y, blueFlag.z + 12.0f }, true, false, 0 } }, awards);
+		assert(ctf.State().flagStatus[1] == CtfFlagStatus::AtBase);
+		// Within 1.5 m vertically -> grabs cleanly!
+		ctf.Step(1100u, { { 0, 0, { blueFlag.x, blueFlag.y, blueFlag.z + 1.5f }, true, false, 0 } }, awards);
+		assert(ctf.State().flagStatus[1] == CtfFlagStatus::Carried);
+	}
+
+	// 3. Server-side anti-cheat sanity bounds (rayOrigin spoof, baseDamage spoof, remote id=0 detonate, EntityTempClaim cap)
+	//    + Objective mode PostMatch PvP damage block.
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>();
+		CoordinatorConfig cfg{};
+		cfg.manifest.hostTier = HostTier::DedicatedServer;
+		cfg.manifest.mode = GameModeId::FenTy0_Deathmatch;
+		cfg.manifest.arena = ArenaMapId::RedLight;
+		cfg.manifest.maxPlayers = 4;
+		cfg.manifest.minPlayersToStart = 2;
+		cfg.matchKillLimit = 10;
+		cfg.deterministicCryptoSeed = 0xCD11u;
+
+		NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(server.Start());
+		NetClientSession c0(cfg.manifest, "Shooter", std::make_unique<LoopbackSimTransport>(hub), 0xCD22u);
+		NetClientSession c1(cfg.manifest, "Target", std::make_unique<LoopbackSimTransport>(hub), 0xCD33u);
+		assert(c0.Connect("127.0.0.1", server.BoundPort()));
+		assert(c1.Connect("127.0.0.1", server.BoundPort()));
+
+		uint32_t t = 0;
+		auto pump = [&](int n) {
+			for(int i = 0; i < n; ++i){
+				t += 33;
+				server.Step(t);
+				c0.Step(t);
+				c1.Step(t);
+			}
+		};
+		pump(20);
+		assert(c0.GetState() == NetClientSession::State::Connected);
+		assert(c1.GetState() == NetClientSession::State::Connected);
+		// Clear 3 s countdown + 7 s spawn protection
+		for(int s = 0; s < 12; ++s){ t += 1000u; pump(2); }
+		assert(server.CurrentMatchState().phase == MatchPhase::Active);
+
+		NetVrRigSnapshot r0{}, r1{};
+		r0.rootPos = { 900.0f, -420.0f, 15.0f };
+		r1.rootPos = { 910.0f, -420.0f, 15.0f };
+		for(int i = 0; i < 4; ++i){
+			r0.tickSeq = static_cast<uint16_t>(i + 1);
+			r1.tickSeq = static_cast<uint16_t>(i + 1);
+			c0.SendVrRigSnapshot(r0);
+			c1.SendVrRigSnapshot(r1);
+			pump(1);
+		}
+
+		// 3a. Spoofed rayOrigin 80 m away from shooter's rootPos MUST be rejected!
+		DamageClaim spoofOrigin{};
+		spoofOrigin.targetPlayerId = c1.LocalPlayerId();
+		spoofOrigin.clientShotServerTimeMs = t;
+		spoofOrigin.rayOrigin = { 990.0f, -420.0f, 15.14f };
+		spoofOrigin.rayDir = { -1.0f, 0.0f, 0.0f };
+		spoofOrigin.maxRangeMeters = 100.0f;
+		spoofOrigin.weaponType = 2u;
+		spoofOrigin.baseDamage = 100u;
+		assert(c0.SendDamageClaim(spoofOrigin));
+		pump(6);
+		assert(c1.ReceivedDamageEvents().empty());
+
+		// 3b. Valid rayOrigin but spoofed baseDamage=100 on Colt 45 body shot -> clamped to authoritative 25 dmg!
+		DamageClaim spoofDmg{};
+		spoofDmg.targetPlayerId = c1.LocalPlayerId();
+		spoofDmg.clientShotServerTimeMs = t;
+		spoofDmg.rayOrigin = { 900.5f, -420.0f, 15.14f };
+		spoofDmg.rayDir = { 1.0f, 0.0f, 0.0f };
+		spoofDmg.maxRangeMeters = 40.0f;
+		spoofDmg.weaponType = 2u; // Colt 45 = 25 body dmg
+		spoofDmg.baseDamage = 100u;
+		assert(c0.SendDamageClaim(spoofDmg));
+		pump(6);
+		assert(c1.ReceivedDamageEvents().size() == 1u);
+		assert(c1.ReceivedDamageEvents().back().damageApplied == 25u);
+		assert(c1.ReceivedDamageEvents().back().remainingHealth == 75u);
+
+		// 3c. Remote untracked ProjectileEvent(Detonate, id=0) 80 m away -> rejected!
+		NetProjectileEvent spoofBlast{};
+		spoofBlast.op = NetProjectileOp::Detonate;
+		spoofBlast.type = NetProjectileType::Rocket;
+		spoofBlast.projectileId = 0u;
+		spoofBlast.position = { 980.0f, -420.0f, 15.0f };
+		assert(c0.SendProjectileEvent(spoofBlast));
+		pump(6);
+		NetProjectileEvent rxBlast{};
+		assert(!c1.PopProjectileEvent(rxBlast));
+
+		// 3d. EntityTempClaim out-of-bounds rejected & global entity cap enforced (<= 192).
+		assert(c0.ClaimLocalAmbientEntity(9999u, NetEntityKind::Vehicle, 100u, { 99999.0f, 0.0f, 15.0f }));
+		pump(3);
+		assert(server.Ownership().ActiveCount() == 0u);
+		for(uint32_t k = 1; k <= 210u; ++k){
+			c0.ClaimLocalAmbientEntity(k, NetEntityKind::Vehicle, 100u, { 900.0f + float(k % 10), -420.0f, 15.0f });
+			if((k % 20u) == 0u) pump(1);
+		}
+		pump(6);
+		assert(server.Ownership().ActiveCount() <= 192u);
+		server.Stop();
+	}
+
+	// 4. Objective mode enters PostMatch during 8 s intermission (blocking PvP farming) and resets scoreboard on rollover.
+	{
+		auto hub = std::make_shared<LoopbackNetworkHub>();
+		CoordinatorConfig cfg{};
+		cfg.manifest.hostTier = HostTier::DedicatedServer;
+		cfg.manifest.mode = GameModeId::FenTy5_CaptureTheFlag;
+		cfg.manifest.arena = ArenaMapId::RedLight;
+		cfg.manifest.maxPlayers = 4;
+		cfg.manifest.minPlayersToStart = 2;
+		cfg.manifest.objectiveTargetValue = 1; // 1 capture wins round
+		cfg.deterministicCryptoSeed = 0xCE11u;
+
+		NetCoordinator server(cfg, std::make_unique<LoopbackSimTransport>(hub));
+		assert(server.Start());
+		NetClientSession c0(cfg.manifest, "RedCap", std::make_unique<LoopbackSimTransport>(hub), 0xCE22u);
+		NetClientSession c1(cfg.manifest, "BlueDef", std::make_unique<LoopbackSimTransport>(hub), 0xCE33u);
+		assert(c0.Connect("127.0.0.1", server.BoundPort()));
+		assert(c1.Connect("127.0.0.1", server.BoundPort()));
+
+		uint32_t t = 0;
+		auto pump = [&](int n) {
+			for(int i = 0; i < n; ++i){
+				t += 33;
+				server.Step(t);
+				c0.Step(t);
+				c1.Step(t);
+			}
+		};
+		pump(20);
+		for(int s = 0; s < 12; ++s){ t += 1000u; pump(2); }
+		assert(server.CurrentMatchState().phase == MatchPhase::Active);
+
+		const Vec3 redBase = server.CurrentObjectiveState().basePos[0];
+		const Vec3 bluBase = server.CurrentObjectiveState().basePos[1];
+		NetVrRigSnapshot r0{}, r1{};
+		r0.rootPos = bluBase;
+		r1.rootPos = { redBase.x + 8.0f, redBase.y, redBase.z };
+		c0.SendVrRigSnapshot(r0);
+		c1.SendVrRigSnapshot(r1);
+		pump(10);
+		assert(server.CurrentObjectiveState().flagStatus[1] == CtfFlagStatus::Carried);
+
+		// Score the winning capture -> server enters MatchPhase::PostMatch!
+		r0.tickSeq = 2;
+		r0.rootPos = redBase;
+		c0.SendVrRigSnapshot(r0);
+		pump(10);
+		assert(server.CurrentObjectiveState().roundEnded);
+		assert(server.CurrentMatchState().phase == MatchPhase::PostMatch);
+
+		// PvP damage claim during PostMatch intermission MUST be rejected!
+		DamageClaim postShot{};
+		postShot.targetPlayerId = c1.LocalPlayerId();
+		postShot.clientShotServerTimeMs = t;
+		postShot.rayOrigin = { redBase.x, redBase.y, redBase.z + 0.14f };
+		postShot.rayDir = { 1.0f, 0.0f, 0.0f };
+		postShot.maxRangeMeters = 20.0f;
+		postShot.weaponType = 2u;
+		postShot.baseDamage = 25u;
+		assert(c0.SendDamageClaim(postShot));
+		pump(6);
+		assert(c1.ReceivedDamageEvents().empty());
+
+		// After 8 s intermission, round auto-rolls to Countdown -> scoreboard resets to 0!
+		for(int s = 0; s < 9; ++s){ t += 1000u; pump(4); }
+		assert(!server.CurrentObjectiveState().roundEnded);
+		assert(server.CurrentMatchState().phase == MatchPhase::Countdown);
+		PlayerScoreEntry sc0{};
+		assert(server.GetPlayerScore(c0.LocalPlayerId(), sc0));
+		assert(sc0.score == 0u && sc0.kills == 0u && sc0.deaths == 0u);
+		server.Stop();
+	}
+
+	std::printf("  [PASS] Tier 3 single-socket WAN NAT punch, 3D objective Z-check & server anti-cheat bounds\n");
+}
+
 } // namespace
 
 int main()
@@ -528,6 +807,7 @@ int main()
 	TestLiveUdpRoomBroker();
 	TestLiveEnetPhase3CtfPingAndVoice();
 	TestScriptManifestHashing();
+	TestTier3SingleSocketWanPunchObjectivesAndSecurity();
 	std::printf("All Phase 3 multiplayer tests PASSED.\n");
 	return 0;
 }

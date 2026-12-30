@@ -314,6 +314,7 @@ public:
 	static constexpr size_t kNonceBytes = 16;
 	static constexpr size_t kMacBytes = 16;
 	static constexpr size_t kEnvelopeOverhead = 8 + kMacBytes;
+	static constexpr size_t kMaxChannels = static_cast<size_t>(Channel::Count);
 
 	NetSessionCrypto() = default;
 	~NetSessionCrypto() { Wipe(); }
@@ -329,8 +330,9 @@ public:
 		crypto_wipe(txSalt_.data(), txSalt_.size());
 		crypto_wipe(rxSalt_.data(), rxSalt_.size());
 		ready_ = false;
-		txSeq_ = 0;
-		rxReplay_.Reset();
+		txSeq_.fill(0);
+		for(auto &rw : rxReplay_)
+			rw.Reset();
 	}
 
 	// Deterministic seed injection allows reproducible host tests while runtime uses OS CSPRNG.
@@ -390,8 +392,9 @@ public:
 			deriveDir("LCVR-S2C-V1", rxKey_.data(), rxSalt_.data());
 		}
 		crypto_wipe(rawShared, sizeof(rawShared));
-		txSeq_ = 1;
-		rxReplay_.Reset();
+		txSeq_.fill(1);
+		for(auto &rw : rxReplay_)
+			rw.Reset();
 		ready_ = true;
 		return true;
 	}
@@ -399,11 +402,11 @@ public:
 	bool SealPacket(const uint8_t *plain, size_t plainLen,
 	                uint8_t channelTag, std::vector<uint8_t> &outEnvelope)
 	{
-		if(!ready_)
+		if(!ready_ || channelTag >= kMaxChannels)
 			return false;
-		const uint64_t seq = txSeq_++;
+		const uint64_t seq = txSeq_[channelTag]++;
 		uint8_t nonce12[12]{};
-		BuildIetfNonce(txSalt_.data(), seq, nonce12);
+		BuildIetfNonce(txSalt_.data(), channelTag, seq, nonce12);
 
 		uint8_t ad[9]{};
 		ad[0] = channelTag;
@@ -426,7 +429,7 @@ public:
 	bool OpenPacket(const uint8_t *envelope, size_t envelopeLen,
 	                uint8_t channelTag, std::vector<uint8_t> &outPlain)
 	{
-		if(!ready_ || envelope == nullptr || envelopeLen < kEnvelopeOverhead)
+		if(!ready_ || channelTag >= kMaxChannels || envelope == nullptr || envelopeLen < kEnvelopeOverhead)
 			return false;
 
 		const uint64_t seq = ReadLe64(envelope);
@@ -434,7 +437,7 @@ public:
 			return false;
 
 		uint8_t nonce12[12]{};
-		BuildIetfNonce(rxSalt_.data(), seq, nonce12);
+		BuildIetfNonce(rxSalt_.data(), channelTag, seq, nonce12);
 
 		uint8_t ad[9]{};
 		ad[0] = channelTag;
@@ -455,8 +458,8 @@ public:
 		if(status != 0)
 			return false;
 
-		// Only update anti-replay window after Poly1305 authentication passes!
-		if(!rxReplay_.CheckAndAccept(seq))
+		// Only update per-channel anti-replay window after Poly1305 authentication passes!
+		if(!rxReplay_[channelTag].CheckAndAccept(seq))
 			return false;
 
 		outPlain = std::move(decrypted);
@@ -478,9 +481,12 @@ private:
 		return v;
 	}
 
-	static void BuildIetfNonce(const uint8_t salt[4], uint64_t seq, uint8_t out12[12])
+	// Domain-separates each ENet channel's 96-bit RFC 8439 nonce subspace by XORing
+	// channelTag into salt[3], guaranteeing unique (key, nonce) pairs with per-channel sequences.
+	static void BuildIetfNonce(const uint8_t salt[4], uint8_t channelTag, uint64_t seq, uint8_t out12[12])
 	{
 		std::memcpy(out12, salt, 4);
+		out12[3] ^= channelTag;
 		WriteLe64(out12 + 4, seq);
 	}
 
@@ -492,8 +498,8 @@ private:
 	std::array<uint8_t, 32> rxKey_{};
 	std::array<uint8_t, 4> txSalt_{};
 	std::array<uint8_t, 4> rxSalt_{};
-	uint64_t txSeq_ = 0;
-	ReplayWindow64 rxReplay_;
+	std::array<uint64_t, kMaxChannels> txSeq_{};
+	std::array<ReplayWindow64, kMaxChannels> rxReplay_{};
 };
 
 } // namespace lcvr::net

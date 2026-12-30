@@ -122,6 +122,23 @@ void TestMonocypherX25519AeadAndReplayWindow()
 	assert(serverCrypto.OpenPacket(envs[63].data(), envs[63].size(), static_cast<uint8_t>(Channel::Snapshots), plainOut));
 	assert(!serverCrypto.OpenPacket(envs[0].data(), envs[0].size(), static_cast<uint8_t>(Channel::Snapshots), plainOut));
 
+	// Per-channel replay isolation: a delayed reliable Control packet MUST NOT be evicted
+	// by 100+ unreliable Snapshots/AmbientVoice packets arriving first!
+	std::vector<uint8_t> ctrlEnv;
+	const std::vector<uint8_t> ctrlPayload = { 0x10, 0x20, 0x30, 0x40 };
+	assert(clientCrypto.SealPacket(ctrlPayload.data(), ctrlPayload.size(), static_cast<uint8_t>(Channel::Control), ctrlEnv));
+	for(int i = 0; i < 100; ++i){
+		std::vector<uint8_t> snapEnv, voiceEnv;
+		assert(clientCrypto.SealPacket(payload.data(), payload.size(), static_cast<uint8_t>(Channel::Snapshots), snapEnv));
+		assert(clientCrypto.SealPacket(payload.data(), payload.size(), static_cast<uint8_t>(Channel::AmbientVoice), voiceEnv));
+		assert(serverCrypto.OpenPacket(snapEnv.data(), snapEnv.size(), static_cast<uint8_t>(Channel::Snapshots), plainOut));
+		assert(serverCrypto.OpenPacket(voiceEnv.data(), voiceEnv.size(), static_cast<uint8_t>(Channel::AmbientVoice), plainOut));
+	}
+	assert(serverCrypto.OpenPacket(ctrlEnv.data(), ctrlEnv.size(), static_cast<uint8_t>(Channel::Control), plainOut));
+	assert(plainOut == ctrlPayload);
+	// Replaying the same Control packet still fails on Channel::Control's own window.
+	assert(!serverCrypto.OpenPacket(ctrlEnv.data(), ctrlEnv.size(), static_cast<uint8_t>(Channel::Control), plainOut));
+
 	// Low-order all-zero Curve25519 peer public key must be rejected.
 	uint8_t zeroPub[32]{};
 	NetSessionCrypto badPeer;

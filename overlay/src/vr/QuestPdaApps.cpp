@@ -803,7 +803,10 @@ void RefreshNetRows() {
 			pushConfirm("CONFIRM ENTER", "ENTER MP NOW", true, MpMenuRowAction::ConfirmTransition);
 			pushConfirm("CANCEL", "STAY IN SP", true, MpMenuRowAction::CancelTransition);
 			pushConfirm("TARGET", gNetConfirm.label, false, MpMenuRowAction::None);
-			pushConfirm("AUTO-SAVE", "SP SAVED TO TEMP SLOT", false, MpMenuRowAction::None);
+			if(NetGameSession::CanSaveQuickSnapshot())
+				pushConfirm("AUTO-SAVE", "SP SAVED TO TEMP SLOT", false, MpMenuRowAction::None);
+			else
+				pushConfirm("WARNING", "UNSAVED MISSION LOST!", false, MpMenuRowAction::None);
 		}
 		if(!gNetRows.empty()) {
 			gNetSelection = std::clamp(gNetSelection, 0, (int)gNetRows.size() - 1);

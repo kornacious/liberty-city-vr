@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -459,14 +460,42 @@ void NetRoomBrokerClient::Stop()
 	relayedFrames_.clear();
 }
 
+bool ResolveIpv4Address(const std::string &host, in_addr &outAddr)
+{
+	if(host.empty())
+		return false;
+	if(::inet_pton(AF_INET, host.c_str(), &outAddr) == 1)
+		return true;
+	addrinfo hints{};
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+	addrinfo *res = nullptr;
+	if(::getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || res == nullptr)
+		return false;
+	bool ok = false;
+	for(addrinfo *p = res; p != nullptr; p = p->ai_next){
+		if(p->ai_family == AF_INET && p->ai_addr != nullptr){
+			outAddr = reinterpret_cast<const sockaddr_in *>(p->ai_addr)->sin_addr;
+			ok = true;
+			break;
+		}
+	}
+	::freeaddrinfo(res);
+	return ok;
+}
+
 bool NetRoomBrokerClient::SendPacket(const std::string &ip, uint16_t port, const std::vector<uint8_t> &buf)
 {
-	if(!socketValid_ || buf.empty())
+	if(buf.empty() || ip.empty() || port == 0u)
+		return false;
+	if(rawSender_)
+		return rawSender_(ip, port, buf.data(), buf.size());
+	if(!socketValid_)
 		return false;
 	sockaddr_in dst{};
 	dst.sin_family = AF_INET;
 	dst.sin_port = htons(port);
-	if(::inet_pton(AF_INET, ip.c_str(), &dst.sin_addr) != 1)
+	if(!ResolveIpv4Address(ip, dst.sin_addr))
 		return false;
 	const auto sent = ::sendto(
 		static_cast<NativeSocket>(sock_),
@@ -551,6 +580,90 @@ bool NetRoomBrokerClient::SendRelayToClient(const std::string &brokerIp, uint16_
 	return SendPacket(brokerIp, brokerPort, w.Buffer());
 }
 
+bool NetRoomBrokerClient::ProcessIncomingDatagram(const uint8_t *buf, size_t len)
+{
+	if(buf == nullptr || len < 5u)
+		return false;
+	ByteReader r(buf, len);
+	uint32_t magic = 0;
+	uint8_t ptypeRaw = 0;
+	if(!r.ReadU32(magic) || magic != kProtocolMagic || !r.ReadU8(ptypeRaw))
+		return false;
+
+	switch(static_cast<PacketType>(ptypeRaw)){
+	case PacketType::RoomStunBindingResponse: {
+		StunReflexiveEndpoint ep{};
+		if(r.ReadU64(ep.txnId) && r.ReadString(ep.publicIp, 40) && r.ReadU16(ep.publicPort)){
+			ep.valid = true;
+			lastStun_ = std::move(ep);
+		}
+		return true;
+	}
+	case PacketType::RoomRegisterAck: {
+		uint8_t acc = 0;
+		std::string code, pubIp;
+		uint16_t pubPort = 0;
+		if(r.ReadU8(acc) && r.ReadString(code, 16) && r.ReadString(pubIp, 40) && r.ReadU16(pubPort)){
+			lastRegisterAccepted_ = (acc != 0);
+			if(lastRegisterAccepted_){
+				lastStun_.valid = true;
+				lastStun_.publicIp = pubIp;
+				lastStun_.publicPort = pubPort;
+			}
+		}
+		return true;
+	}
+	case PacketType::RoomLookupResponse: {
+		RoomLookupInfo info{};
+		uint8_t foundRaw = 0;
+		if(!r.ReadU8(foundRaw) || !r.ReadString(info.roomCode, 16))
+			return false;
+		info.received = true;
+		info.found = (foundRaw != 0);
+		if(info.found){
+			uint8_t tierRaw = 0, modeRaw = 0, arenaRaw = 0;
+			if(!r.ReadString(info.hostPublicIp, 40) || !r.ReadU16(info.hostPublicPort) ||
+			   !r.ReadU16(info.hostLocalGamePort) || !r.ReadU16(info.relayPort) ||
+			   !r.ReadU8(tierRaw) || !r.ReadU8(modeRaw) || !r.ReadU8(arenaRaw) ||
+			   !r.ReadU8(info.activePlayers) || !r.ReadU8(info.maxPlayers) ||
+			   !r.ReadString(info.serverName, 40))
+				return false;
+			info.hostTier = static_cast<HostTier>(tierRaw);
+			info.mode = static_cast<GameModeId>(modeRaw);
+			info.arena = static_cast<ArenaMapId>(arenaRaw);
+		}
+		lastLookup_ = std::move(info);
+		return true;
+	}
+	case PacketType::RoomPunchHint: {
+		RoomPunchHintInfo hint{};
+		if(r.ReadString(hint.roomCode, 16) && r.ReadString(hint.clientPublicIp, 40) &&
+		   r.ReadU16(hint.clientPublicPort)){
+			if(punchHints_.size() < 32u)
+				punchHints_.push_back(std::move(hint));
+		}
+		return true;
+	}
+	case PacketType::RoomRelayFrame: {
+		RelayedDatagram d{};
+		uint8_t fromHostRaw = 0;
+		uint16_t payloadLen = 0;
+		if(!r.ReadString(d.roomCode, 16) || !r.ReadU8(fromHostRaw) ||
+		   !r.ReadU64(d.clientSlotToken) || !r.ReadU16(payloadLen))
+			return false;
+		if(payloadLen == 0 || payloadLen > kMaxSafeMtu || r.Remaining() < payloadLen)
+			return false;
+		d.fromHost = (fromHostRaw != 0);
+		d.payload.resize(payloadLen);
+		if(r.ReadBytes(d.payload.data(), payloadLen) && relayedFrames_.size() < 64u)
+			relayedFrames_.push_back(std::move(d));
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
 int NetRoomBrokerClient::Poll(uint32_t /*nowMs*/)
 {
 	if(!socketValid_)
@@ -570,86 +683,8 @@ int NetRoomBrokerClient::Poll(uint32_t /*nowMs*/)
 			&fromLen);
 		if(n <= 0)
 			break;
-
-		ByteReader r(buf, static_cast<size_t>(n));
-		uint32_t magic = 0;
-		uint8_t ptypeRaw = 0;
-		if(!r.ReadU32(magic) || magic != kProtocolMagic || !r.ReadU8(ptypeRaw))
-			continue;
-
-		switch(static_cast<PacketType>(ptypeRaw)){
-		case PacketType::RoomStunBindingResponse: {
-			StunReflexiveEndpoint ep{};
-			if(r.ReadU64(ep.txnId) && r.ReadString(ep.publicIp, 40) && r.ReadU16(ep.publicPort)){
-				ep.valid = true;
-				lastStun_ = std::move(ep);
-			}
-			break;
-		}
-		case PacketType::RoomRegisterAck: {
-			uint8_t acc = 0;
-			std::string code, pubIp;
-			uint16_t pubPort = 0;
-			if(r.ReadU8(acc) && r.ReadString(code, 16) && r.ReadString(pubIp, 40) && r.ReadU16(pubPort)){
-				lastRegisterAccepted_ = (acc != 0);
-				if(lastRegisterAccepted_){
-					lastStun_.valid = true;
-					lastStun_.publicIp = pubIp;
-					lastStun_.publicPort = pubPort;
-				}
-			}
-			break;
-		}
-		case PacketType::RoomLookupResponse: {
-			RoomLookupInfo info{};
-			uint8_t foundRaw = 0;
-			if(!r.ReadU8(foundRaw) || !r.ReadString(info.roomCode, 16))
-				break;
-			info.received = true;
-			info.found = (foundRaw != 0);
-			if(info.found){
-				uint8_t tierRaw = 0, modeRaw = 0, arenaRaw = 0;
-				if(!r.ReadString(info.hostPublicIp, 40) || !r.ReadU16(info.hostPublicPort) ||
-				   !r.ReadU16(info.hostLocalGamePort) || !r.ReadU16(info.relayPort) ||
-				   !r.ReadU8(tierRaw) || !r.ReadU8(modeRaw) || !r.ReadU8(arenaRaw) ||
-				   !r.ReadU8(info.activePlayers) || !r.ReadU8(info.maxPlayers) ||
-				   !r.ReadString(info.serverName, 40))
-					break;
-				info.hostTier = static_cast<HostTier>(tierRaw);
-				info.mode = static_cast<GameModeId>(modeRaw);
-				info.arena = static_cast<ArenaMapId>(arenaRaw);
-			}
-			lastLookup_ = std::move(info);
-			break;
-		}
-		case PacketType::RoomPunchHint: {
-			RoomPunchHintInfo hint{};
-			if(r.ReadString(hint.roomCode, 16) && r.ReadString(hint.clientPublicIp, 40) &&
-			   r.ReadU16(hint.clientPublicPort)){
-				if(punchHints_.size() < 32u)
-					punchHints_.push_back(std::move(hint));
-			}
-			break;
-		}
-		case PacketType::RoomRelayFrame: {
-			RelayedDatagram d{};
-			uint8_t fromHostRaw = 0;
-			uint16_t payloadLen = 0;
-			if(!r.ReadString(d.roomCode, 16) || !r.ReadU8(fromHostRaw) ||
-			   !r.ReadU64(d.clientSlotToken) || !r.ReadU16(payloadLen))
-				break;
-			if(payloadLen == 0 || payloadLen > kMaxSafeMtu || r.Remaining() < payloadLen)
-				break;
-			d.fromHost = (fromHostRaw != 0);
-			d.payload.resize(payloadLen);
-			if(r.ReadBytes(d.payload.data(), payloadLen) && relayedFrames_.size() < 64u)
-				relayedFrames_.push_back(std::move(d));
-			break;
-		}
-		default:
-			break;
-		}
-		++received;
+		if(ProcessIncomingDatagram(buf, static_cast<size_t>(n)))
+			++received;
 	}
 	return received;
 }

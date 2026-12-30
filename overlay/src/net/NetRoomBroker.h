@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -133,10 +134,17 @@ public:
 	NetRoomBrokerClient(const NetRoomBrokerClient &) = delete;
 	NetRoomBrokerClient &operator=(const NetRoomBrokerClient &) = delete;
 
+	using RawSendFn = std::function<bool(const std::string &, uint16_t, const uint8_t *, size_t)>;
+
 	bool Start(uint16_t localPort = 0);
 	void Stop();
-	bool IsRunning() const { return socketValid_; }
+	bool IsRunning() const { return socketValid_ || static_cast<bool>(rawSender_); }
 	uint16_t BoundPort() const { return boundPort_; }
+
+	// Route broker sends over an external UDP socket (e.g. ENet host_->socket) for single-socket NAT punching.
+	void SetRawSender(RawSendFn sender) { rawSender_ = std::move(sender); }
+	void ClearRawSender() { rawSender_ = nullptr; }
+	bool ProcessIncomingDatagram(const uint8_t *buf, size_t len);
 
 	bool SendStunProbe(const std::string &brokerIp, uint16_t brokerPort, uint64_t txnId);
 	bool SendRegister(const std::string &brokerIp, uint16_t brokerPort,
@@ -166,6 +174,7 @@ private:
 	intptr_t sock_ = -1;
 	bool socketValid_ = false;
 	uint16_t boundPort_ = 0;
+	RawSendFn rawSender_{};
 	StunReflexiveEndpoint lastStun_{};
 	bool lastRegisterAccepted_ = false;
 	RoomLookupInfo lastLookup_{};

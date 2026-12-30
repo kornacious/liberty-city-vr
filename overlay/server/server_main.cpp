@@ -319,6 +319,12 @@ int main(int argc, char **argv)
 			if(!v) return 2;
 			const unsigned long n = std::strtoul(v, nullptr, 10);
 			cfg.manifest.maxWantedStars = static_cast<uint8_t>(std::clamp<unsigned long>(n, 1, 6));
+		}else if(arg == "--high-star-decay"){
+			const char *v = needValue("--high-star-decay");
+			if(!v) return 2;
+			if(std::strcmp(v, "on") == 0) cfg.manifest.highStarEvasionDecay = true;
+			else if(std::strcmp(v, "off") == 0) cfg.manifest.highStarEvasionDecay = false;
+			else { std::fprintf(stderr, "Unknown high-star-decay '%s' (expected on|off)\n", v); return 2; }
 		}else if(arg == "--cheats"){
 			const char *v = needValue("--cheats");
 			if(!v) return 2;
@@ -444,7 +450,9 @@ int main(int argc, char **argv)
 	std::array<uint8_t, 16> brokerToken{};
 	if(!brokerIp.empty()){
 		FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
-		brokerClient.Start(0);
+		brokerClient.SetRawSender([&server](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+			return server.SendRawDatagram(ip, p, data, len);
+		});
 	}
 
 	std::printf("libertyvr-server listening on UDP %u (room=%s, maxPlayers=%u, arena=%s%s%s)\n",
@@ -477,6 +485,9 @@ int main(int argc, char **argv)
 			}
 		}
 		if(brokerClient.IsRunning()){
+			RawDatagram raw{};
+			while(server.PopInterceptedRawDatagram(raw))
+				brokerClient.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
 			brokerClient.Poll(nowMs);
 			RoomPunchHintInfo hint{};
 			while(brokerClient.PopPunchHint(hint)){

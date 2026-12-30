@@ -81,6 +81,7 @@ using ResolveNpcPassengerSeatCallback = int32_t (*)(CVehicle *veh, CPed *passeng
 using CutsceneHeadAddedCallback = void (*)(void *parentObj, void *headObj, int32_t modelId);
 using CutsceneHeadAnimSetCallback = void (*)(void *headObj, const char *animName);
 using AllCoopPlayersOutsideGarageCallback = bool (*)(float x1, float y1, float z1, float x2, float y2, float z2, float margin);
+using ShouldSuppressStoryCoopDeathArrestCallback = bool (*)();
 
 inline WorldEntityLifecycleCallback onWorldEntityAdded = nullptr;
 inline WorldEntityLifecycleCallback onWorldEntityRemoved = nullptr;
@@ -107,6 +108,7 @@ inline ResolveNpcPassengerSeatCallback onResolveNpcPassengerSeat = nullptr;
 inline CutsceneHeadAddedCallback onCutsceneHeadAdded = nullptr;
 inline CutsceneHeadAnimSetCallback onCutsceneHeadAnimSet = nullptr;
 inline AllCoopPlayersOutsideGarageCallback areAllCoopPlayersOutsideGarage = nullptr;
+inline ShouldSuppressStoryCoopDeathArrestCallback shouldSuppressStoryCoopDeathArrest = nullptr;
 inline bool allowHighStarEvasionDecay = false;
 inline bool singlePlayerHighStarEvasionDecay = false;
 inline bool singlePlayerAutoUnflipCar = false;
@@ -173,6 +175,7 @@ inline void ClearDistributedClientHooks() {
     onCutsceneHeadAdded = nullptr;
     onCutsceneHeadAnimSet = nullptr;
     areAllCoopPlayersOutsideGarage = nullptr;
+    shouldSuppressStoryCoopDeathArrest = nullptr;
     allowHighStarEvasionDecay = false;
 }
 
@@ -303,6 +306,12 @@ inline bool AreAllCoopPlayersOutsideGarage(float x1, float y1, float z1, float x
     if(!IsMultiplayerClient() || areAllCoopPlayersOutsideGarage == nullptr)
         return true;
     return areAllCoopPlayersOutsideGarage(x1, y1, z1, x2, y2, z2, margin);
+}
+
+inline bool ShouldSuppressStoryCoopDeathArrest() {
+    if(!IsMultiplayerClient() || shouldSuppressStoryCoopDeathArrest == nullptr)
+        return false;
+    return shouldSuppressStoryCoopDeathArrest();
 }
 
 inline bool AllowHighStarEvasionDecay() {

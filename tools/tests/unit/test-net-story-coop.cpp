@@ -516,6 +516,164 @@ int main()
 		assert(PlanPedAdoption(true, true, false, AmbientPedKind::Cop, true, true) == AdoptPlan::RebuildAsCop);
 	}
 
+	// 10. Regression: 30 Hz coordinator stepping + 100 ms ReviveHoldPulse completes full VR revive
+	//     AND Dedicated-Server Script Lead Control channel save-mirror burst is exempt from rate-limit kick!
+	{
+		auto revHub = std::make_shared<LoopbackNetworkHub>(LoopbackSimConfig{ 0, 0, 0, 0xCAFEu });
+		CoordinatorConfig dCfg{};
+		dCfg.manifest.hostTier = HostTier::DedicatedServer;
+		dCfg.manifest.mode = GameModeId::StoryCoop;
+		dCfg.manifest.maxPlayers = 4;
+		dCfg.manifest.coopSharedLives = 3;
+		dCfg.maxPacketsPerSec = 100u; // Low cap to verify Script Lead Control exemption
+		dCfg.deterministicCryptoSeed = 0x9100u;
+		NetCoordinator dedSrv(dCfg, std::make_unique<LoopbackSimTransport>(revHub));
+		assert(dedSrv.Start());
+
+		NetClientSession lead(dCfg.manifest, "DedLead", std::make_unique<LoopbackSimTransport>(revHub), 0x9101u);
+		NetClientSession mate(dCfg.manifest, "DedMate", std::make_unique<LoopbackSimTransport>(revHub), 0x9102u);
+		assert(lead.Connect("127.0.0.1", dedSrv.BoundPort()));
+		assert(mate.Connect("127.0.0.1", dedSrv.BoundPort()));
+
+		uint32_t rt = 1000u;
+		auto step30 = [&](int ticks) {
+			for(int i = 0; i < ticks; ++i){
+				rt += 33u;
+				dedSrv.Step(rt);
+				lead.Step(rt);
+				mate.Step(rt);
+			}
+		};
+		step30(15);
+		assert(lead.GetState() == NetClientSession::State::Connected);
+		assert(mate.GetState() == NetClientSession::State::Connected);
+		assert(lead.IsLocalScriptLead());
+
+		// Activate mission and place both players side-by-side.
+		CoopMissionStateSnapshot mActive{};
+		mActive.phase = CoopMissionPhase::MissionActive;
+		mActive.missionSeq = 1u;
+		mActive.missionTitle = "GIVE ME LIBERTY";
+		assert(lead.SendCoopMissionState(mActive));
+		NetVrRigSnapshot rL{}, rM{};
+		rL.rootPos = { 900.0f, -425.0f, 15.0f };
+		rM.rootPos = { 901.0f, -425.0f, 15.0f };
+		lead.SendVrRigSnapshot(rL);
+		mate.SendVrRigSnapshot(rM);
+		step30(4);
+
+		// Down mate, then pulse ReviveHoldPulse from lead every ~100 ms (every 3 ticks at 30 Hz) for 3 s.
+		CoopObjectiveTriggerEvent downEv{};
+		downEv.kind = CoopObjectiveTriggerKind::DownedReported;
+		downEv.pos = rM.rootPos;
+		assert(mate.SendCoopObjectiveTrigger(downEv));
+		step30(2);
+		{
+			const auto &ds = mate.CurrentStoryCoopDownedStates();
+			auto it = ds.find(mate.LocalPlayerId());
+			assert(it != ds.end() && it->second.lifeState == CoopPlayerLifeState::Downed);
+		}
+		bool revived = false;
+		for(int t = 0; t < 110; ++t){
+			if((t % 3) == 0){
+				CoopObjectiveTriggerEvent revEv{};
+				revEv.kind = CoopObjectiveTriggerKind::ReviveHoldPulse;
+				revEv.auxByte = mate.LocalPlayerId();
+				revEv.pos = rL.rootPos;
+				assert(lead.SendCoopObjectiveTrigger(revEv));
+			}
+			step30(1);
+			const auto &ds = mate.CurrentStoryCoopDownedStates();
+			auto it = ds.find(mate.LocalPlayerId());
+			if(it != ds.end() && it->second.lifeState == CoopPlayerLifeState::Alive){
+				revived = true;
+				break;
+			}
+		}
+		assert(revived);
+
+		// Send 260 save chunks in a burst (> 2x maxPacketsPerSec=100) from Dedicated-Server Script Lead:
+		// must NOT be throttled or kicked, and all 260 chunks must reach mate!
+		CoopSaveChunkMetaPacket meta{};
+		meta.transferId = 77u;
+		meta.campaignId = 0x12345678ull;
+		meta.totalBytes = 260u * kCoopSaveChunkBytes;
+		meta.totalChunks = 260u;
+		assert(lead.SendCoopSaveChunkMeta(meta));
+		for(uint16_t ci = 0; ci < 260u; ++ci){
+			CoopSaveChunkDataPacket ch{};
+			ch.transferId = 77u;
+			ch.chunkIndex = ci;
+			ch.bytes.assign(16u, static_cast<uint8_t>(ci & 0xFFu));
+			assert(lead.SendCoopSaveChunkData(ch));
+		}
+		step30(10);
+		assert(lead.GetState() == NetClientSession::State::Connected);
+		assert(dedSrv.ConnectedPlayerCount() == 2u);
+		size_t rxChunkCount = 0;
+		CoopSaveChunkDataPacket rxCh{};
+		while(mate.PopCoopSaveChunkDataEvent(rxCh))
+			++rxChunkCount;
+		assert(rxChunkCount == 260u);
+
+		// Verify Tier 2 Story Co-op mission HUD/timer/counter/pickup-flag + hideout storedCars + ProfileRestore!
+		CoopMissionStateSnapshot hudSnap{};
+		hudSnap.phase = CoopMissionPhase::MissionActive;
+		hudSnap.missionSeq = 2u;
+		hudSnap.missionTitle = "ESPRESSO-2-GO!";
+		hudSnap.objectiveText = "Destroy all 9 Cartel coffee stalls across Liberty City.";
+		hudSnap.timerActive = true;
+		hudSnap.timerMs = 420000u;
+		hudSnap.counterValue = 4u;
+		hudSnap.counterMax = 0u;
+		hudSnap.counterLabel = "STALLS";
+		hudSnap.hiddenPackagesCollected = 23u;
+		CoopMissionObjectEntry pickupObj{};
+		pickupObj.modelId = 1361u;
+		pickupObj.pos = { 105.0f, -640.0f, 26.0f };
+		pickupObj.flags = 3u; // visible + collectible mission pickup
+		hudSnap.missionObjects.push_back(pickupObj);
+		hudSnap.missionObjectsHash = 0x55AA1234u;
+		assert(lead.SendCoopMissionState(hudSnap));
+
+		CoopHideoutGarageSnapshot gSnap{};
+		gSnap.importExportBitmask0 = 0x0Fu;
+		CoopStoredCarEntry sc{};
+		sc.hideoutIndex = 0u;
+		sc.slotIndex = 0u;
+		sc.modelId = 111u;
+		sc.colour1 = 3u;
+		sc.colour2 = 6u;
+		gSnap.storedCars.push_back(sc);
+		assert(lead.SendCoopHideoutGarageSync(gSnap));
+
+		CoopMoneyNotification profRestore{};
+		profRestore.deltaOrAmount = 42500;
+		profRestore.reason = CoopMoneyReason::ProfileRestore;
+		profRestore.targetPlayerId = mate.LocalPlayerId();
+		profRestore.label = "CREW PROFILE RESTORED";
+		assert(lead.SendCoopMoneyEvent(profRestore));
+
+		step30(6);
+		const auto &rxMs = mate.CurrentStoryCoopMissionState();
+		assert(rxMs.missionTitle == "ESPRESSO-2-GO!");
+		assert(rxMs.objectiveText == "Destroy all 9 Cartel coffee stalls across Liberty City.");
+		assert(rxMs.timerActive && rxMs.timerMs == 420000u);
+		assert(rxMs.counterValue == 4u && rxMs.counterLabel == "STALLS");
+		assert(rxMs.hiddenPackagesCollected == 23u);
+		assert(rxMs.missionObjects.size() == 1u && (rxMs.missionObjects[0].flags & 2u) != 0u);
+
+		CoopHideoutGarageSnapshot rxGar{};
+		bool gotGar = false;
+		while(mate.PopCoopHideoutGarageEvent(rxGar))
+			gotGar = true;
+		assert(gotGar && rxGar.storedCars.size() == 1u && rxGar.storedCars[0].modelId == 111u);
+
+		CoopMoneyNotification rxMon{};
+		assert(mate.PopCoopMoneyEvent(rxMon));
+		assert(rxMon.reason == CoopMoneyReason::ProfileRestore && rxMon.deltaOrAmount == 42500);
+	}
+
 	std::printf("PASS test-net-story-coop\n");
 	return 0;
 }

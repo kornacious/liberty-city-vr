@@ -1,3 +1,4 @@
+#include "NetMpConfigStore.h"
 #include "NetMultiplayerMenuModel.h"
 
 #include <cassert>
@@ -143,6 +144,57 @@ int main()
 			if(r.action == MpMenuRowAction::CycleCoopSaveSource)
 				assert(!r.available);
 		}
+	}
+
+	// 7. Tier 3: Persistent VR config round-trip (playerName, brokerIp, brokerPort, port, password)
+	//    and editable JOIN / VOICE&AVATAR VR OSK rows + favorite deletion.
+	{
+		SavedMultiplayerConfig cfg{};
+		cfg.playerName = "ClaudeVR99";
+		cfg.brokerIp = "broker.libertyvr.example";
+		cfg.brokerPort = 24400u;
+		cfg.directHostIp = "10.0.0.25";
+		cfg.directPort = 24555u;
+		cfg.lobbyPassword = "MYPASS";
+		const std::string serialized = SerializeMultiplayerConfig(cfg);
+		const SavedMultiplayerConfig loaded = ParseMultiplayerConfig(serialized);
+		assert(loaded.playerName == "ClaudeVR99");
+		assert(loaded.brokerIp == "broker.libertyvr.example");
+		assert(loaded.brokerPort == 24400u);
+		assert(loaded.directHostIp == "10.0.0.25");
+		assert(loaded.directPort == 24555u);
+		assert(loaded.lobbyPassword == "MYPASS");
+
+		MpMenuSnapshotInput oskIn{};
+		oskIn.offline = true;
+		oskIn.playerName = "ClaudeVR99";
+		oskIn.directHostIp = "10.0.0.25";
+		oskIn.directPort = 24555u;
+		oskIn.brokerIp = "broker.libertyvr.example";
+		oskIn.brokerPort = 24400u;
+		oskIn.targetJoinRoomCode = "LC-9X4B";
+		SavedFavoriteServer fav{};
+		fav.name = "Crew Box";
+		fav.hostIp = "10.0.0.25";
+		fav.port = 24555u;
+		oskIn.favoriteServers = { fav };
+
+		const auto joinOsk = BuildMultiplayerMenuPage(MpHubTab::Join, oskIn);
+		bool sawPort = false, sawRoom = false, sawBroker = false, sawDelFav = false;
+		for(const auto &r : joinOsk.rows){
+			if(r.action == MpMenuRowAction::EditDirectPort && r.value == "24555") sawPort = true;
+			if(r.action == MpMenuRowAction::EditRoomCode && r.value == "LC-9X4B") sawRoom = true;
+			if(r.action == MpMenuRowAction::EditBrokerIp && r.value.find("broker.libertyvr.example") != std::string::npos) sawBroker = true;
+			if(r.action == MpMenuRowAction::DeleteFavorite && r.auxIndex == 0) sawDelFav = true;
+		}
+		assert(sawPort && sawRoom && sawBroker && sawDelFav);
+
+		const auto voiceOsk = BuildMultiplayerMenuPage(MpHubTab::VoiceAvatar, oskIn);
+		bool sawPlayerName = false;
+		for(const auto &r : voiceOsk.rows){
+			if(r.action == MpMenuRowAction::EditPlayerName && r.value == "ClaudeVR99") sawPlayerName = true;
+		}
+		assert(sawPlayerName);
 	}
 
 	std::printf("PASS test-mp-menu-model\n");

@@ -21,8 +21,12 @@ struct NetStudioSavedConfig {
 	std::string serverName = "LCVR Dedicated Server";
 	uint16_t port = kDefaultGamePort;
 	uint8_t maxPlayers = 16;
-	int modeIdx = 0;           // 0=FreeRoamCoop (FreeRoamNoTraffic retired)
+	int modeIdx = 0;           // 0=FreeRoamCoop..10=StoryCoop (FreeRoamNoTraffic retired)
 	int arenaIdx = 0;          // 0=LibertyCity..12=CochraneDam
+	int engineVariantIdx = 0;  // 0=Classic, 1=Upstate
+	int weaponVariantIdx = 0;  // 0=StockGta3, 1=TriPack3
+	int coopDifficultyIdx = 1; // 0=Classic, 1=CoopBalanced, 2=Hard, 3=LibertyNightmare
+	int coopSharedLives = 2;   // 0..10 (0 = solo bleedout fails immediately)
 	int trafficIdx = 2;        // Normal
 	int wantedIdx = 1;         // PerPlayer
 	int maxWantedStars = 6;
@@ -97,6 +101,10 @@ inline std::string SerializeNetStudioConfig(const NetStudioSavedConfig &cfg)
 	os << "MaxPlayers=" << static_cast<unsigned>(std::clamp<int>(cfg.maxPlayers, 2, 32)) << "\n";
 	os << "ModeIdx=" << std::clamp(cfg.modeIdx, 0, 12) << "\n";
 	os << "ArenaIdx=" << std::clamp(cfg.arenaIdx, 0, 15) << "\n";
+	os << "EngineVariantIdx=" << std::clamp(cfg.engineVariantIdx, 0, 1) << "\n";
+	os << "WeaponVariantIdx=" << std::clamp(cfg.weaponVariantIdx, 0, 1) << "\n";
+	os << "CoopDifficultyIdx=" << std::clamp(cfg.coopDifficultyIdx, 0, 3) << "\n";
+	os << "CoopSharedLives=" << std::clamp(cfg.coopSharedLives, 0, 10) << "\n";
 	os << "TrafficIdx=" << std::clamp(cfg.trafficIdx, 0, 2) << "\n";
 	os << "WantedIdx=" << std::clamp(cfg.wantedIdx, 0, 2) << "\n";
 	os << "MaxWantedStars=" << std::clamp(cfg.maxWantedStars, 1, 6) << "\n";
@@ -167,6 +175,18 @@ inline bool ParseNetStudioConfig(const std::string &text, NetStudioSavedConfig &
 			anyKey = true;
 		}else if(key == "ArenaIdx"){
 			out.arenaIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 15));
+			anyKey = true;
+		}else if(key == "EngineVariantIdx"){
+			out.engineVariantIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 1));
+			anyKey = true;
+		}else if(key == "WeaponVariantIdx"){
+			out.weaponVariantIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 1));
+			anyKey = true;
+		}else if(key == "CoopDifficultyIdx"){
+			out.coopDifficultyIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 3));
+			anyKey = true;
+		}else if(key == "CoopSharedLives"){
+			out.coopSharedLives = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 10));
 			anyKey = true;
 		}else if(key == "TrafficIdx"){
 			out.trafficIdx = static_cast<int>(std::clamp<long>(std::strtol(val.c_str(), nullptr, 10), 0, 2));

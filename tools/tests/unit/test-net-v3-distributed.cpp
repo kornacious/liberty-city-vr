@@ -757,9 +757,12 @@ void TestV37CompetitiveAndWaveLifecycle()
 
 	// Immediate follow-up shot during 7 s anti-spawn-camp protection must be rejected (even if victim fires)!
 	const Vec3 respawnPos = c1.ReceivedDamageEvents().back().respawnPos;
+	r0.rootPos = { respawnPos.x - 5.0f, respawnPos.y, respawnPos.z };
 	r1.rootPos = respawnPos;
 	for(int i = 0; i < 4; ++i){
+		r0.tickSeq = static_cast<uint16_t>(20 + i);
 		r1.tickSeq = static_cast<uint16_t>(20 + i);
+		c0.SendVrRigSnapshot(r0);
 		c1.SendVrRigSnapshot(r1);
 		pump(1);
 	}

@@ -37,6 +37,12 @@ struct TransportStats {
 	uint64_t packetsDroppedSim = 0;
 };
 
+struct RawDatagram {
+	std::string fromIp;
+	uint16_t fromPort = 0;
+	std::vector<uint8_t> data;
+};
+
 class INetTransport {
 public:
 	virtual ~INetTransport() = default;
@@ -47,13 +53,19 @@ public:
 	virtual void Shutdown() = 0;
 
 	virtual bool Send(PeerHandle peer, Channel channel, const uint8_t *data, size_t size) = 0;
+	virtual void Flush() {}
 	virtual void Poll(uint32_t nowMs, std::vector<TransportEvent> &outEvents) = 0;
 
 	virtual uint16_t LocalBoundPort() const = 0;
 	virtual TransportStats GetStats() const = 0;
 
-	// Optional NAT hole-punch & peer IP inspection (supported by EnetUdpTransport; no-op in loopback).
+	// Optional NAT hole-punch, raw single-socket broker mux & peer IP inspection
+	// (supported by EnetUdpTransport; no-op in loopback).
+	virtual bool BindClientEphemeral() { return false; }
 	virtual bool SendRawPunchDatagram(const std::string &/*ip*/, uint16_t /*port*/) { return false; }
+	virtual bool SendRawDatagram(const std::string &/*host*/, uint16_t /*port*/,
+	                             const uint8_t * /*data*/, size_t /*len*/) { return false; }
+	virtual bool PopInterceptedRawDatagram(RawDatagram &/*out*/) { return false; }
 	virtual std::string GetPeerRemoteIp(PeerHandle /*peer*/) const { return {}; }
 };
 

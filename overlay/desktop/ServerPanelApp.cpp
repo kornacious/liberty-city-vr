@@ -86,7 +86,7 @@ constexpr const char *kServerArenaLabels[] = {
 	"COCHRANE DAM / CEDAR GROVE (SHORESIDE ARENA)"
 };
 
-// Clean 10-mode roster: FreeRoamNoTraffic retired (use Traffic: Off inside Co-op Sandbox);
+// Clean 11-mode roster: FreeRoamNoTraffic retired (use Traffic: Off inside Co-op Sandbox);
 // Stealth DM / TDM folded into the Stealth Ruleset checkbox under DM / TDM.
 constexpr GameModeId kServerSelectableModes[] = {
 	GameModeId::FreeRoamCoop,
@@ -98,7 +98,8 @@ constexpr GameModeId kServerSelectableModes[] = {
 	GameModeId::FenTy6_RatRace,
 	GameModeId::FenTy7_Domination,
 	GameModeId::GtaRace,
-	GameModeId::CopsAndCrooks
+	GameModeId::CopsAndCrooks,
+	GameModeId::StoryCoop
 };
 constexpr int kServerModeCount = static_cast<int>(sizeof(kServerSelectableModes) / sizeof(kServerSelectableModes[0]));
 
@@ -593,6 +594,10 @@ struct ServerUiState {
 	int maxPlayers = 16;
 	int modeIdx = 0;    // FreeRoamCoop
 	int arenaIdx = 0;   // LibertyCity
+	int engineVariantIdx = 0;  // 0=Classic, 1=Upstate
+	int weaponVariantIdx = 0;  // 0=StockGta3, 1=TriPack3
+	int coopDifficultyIdx = 1; // CoopBalanced
+	int coopSharedLives = 2;   // 0..10
 	int trafficIdx = 2; // Normal
 	int wantedIdx = 1;  // PerPlayer
 	int maxWantedStars = 6;
@@ -667,6 +672,10 @@ struct ServerUiState {
 		cfg.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
 		cfg.modeIdx = std::clamp(modeIdx, 0, kServerModeCount - 1);
 		cfg.arenaIdx = std::clamp(arenaIdx, 0, kServerArenaCount - 1);
+		cfg.engineVariantIdx = std::clamp(engineVariantIdx, 0, 1);
+		cfg.weaponVariantIdx = std::clamp(weaponVariantIdx, 0, 1);
+		cfg.coopDifficultyIdx = std::clamp(coopDifficultyIdx, 0, 3);
+		cfg.coopSharedLives = std::clamp(coopSharedLives, 0, 10);
 		cfg.trafficIdx = std::clamp(trafficIdx, 0, 2);
 		cfg.wantedIdx = std::clamp(wantedIdx, 0, 2);
 		cfg.maxWantedStars = std::clamp(maxWantedStars, 1, 6);
@@ -704,6 +713,10 @@ struct ServerUiState {
 		maxPlayers = std::clamp<int>(cfg.maxPlayers, 2, 32);
 		modeIdx = std::clamp(cfg.modeIdx, 0, kServerModeCount - 1);
 		arenaIdx = std::clamp(cfg.arenaIdx, 0, kServerArenaCount - 1);
+		engineVariantIdx = std::clamp(cfg.engineVariantIdx, 0, 1);
+		weaponVariantIdx = std::clamp(cfg.weaponVariantIdx, 0, 1);
+		coopDifficultyIdx = std::clamp(cfg.coopDifficultyIdx, 0, 3);
+		coopSharedLives = std::clamp(cfg.coopSharedLives, 0, 10);
 		trafficIdx = std::clamp(cfg.trafficIdx, 0, 2);
 		wantedIdx = std::clamp(cfg.wantedIdx, 0, 2);
 		maxWantedStars = std::clamp(cfg.maxWantedStars, 1, 6);
@@ -747,10 +760,14 @@ struct ServerUiState {
 	{
 		minPlayersToStart = static_cast<int>(DefaultMinPlayersForMode(mode));
 		objectiveTargetValue = static_cast<int>(DefaultObjectiveTargetForMode(mode));
-		if(mode == GameModeId::FreeRoamCoop){
+		if(mode == GameModeId::FreeRoamCoop || mode == GameModeId::StoryCoop){
 			arenaIdx = 0; // Liberty City
 			trafficIdx = 2; // Normal
 			wantedIdx = 1; // PerPlayer
+			if(mode == GameModeId::StoryCoop){
+				maxPlayers = std::min(maxPlayers, int(kStoryCoopMaxPlayers));
+				unlockAllIslands = false;
+			}
 		}else if(mode == GameModeId::WaveSurvival){
 			if(arenaIdx == 0) arenaIdx = 4; // Chinatown
 			trafficIdx = 0;
@@ -792,9 +809,16 @@ struct ServerUiState {
 		cfg.port = static_cast<uint16_t>(std::clamp(port, 0, 65535));
 		cfg.manifest.protocolVersion = kProtocolVersion;
 		cfg.manifest.hostTier = HostTier::DedicatedServer;
-		cfg.manifest.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, 32));
+		cfg.manifest.engine = (engineVariantIdx == 1) ? EngineVariant::Upstate : EngineVariant::Classic;
+		cfg.manifest.weapons = (weaponVariantIdx == 1) ? WeaponTableVariant::TriPack3 : WeaponTableVariant::StockGta3;
+		const int maxCap = (effMode == GameModeId::StoryCoop) ? int(kStoryCoopMaxPlayers) : 32;
+		cfg.manifest.maxPlayers = static_cast<uint8_t>(std::clamp(maxPlayers, 2, maxCap));
 		cfg.manifest.mode = effMode;
-		cfg.manifest.arena = kServerSelectableArenas[std::clamp(arenaIdx, 0, kServerArenaCount - 1)];
+		cfg.manifest.coopDifficulty = static_cast<CoopDifficultyPreset>(std::clamp(coopDifficultyIdx, 0, 3));
+		cfg.manifest.coopSharedLives = static_cast<uint8_t>(std::clamp(coopSharedLives, 0, 10));
+		cfg.manifest.arena = (effMode == GameModeId::StoryCoop)
+			? ArenaMapId::LibertyCity
+			: kServerSelectableArenas[std::clamp(arenaIdx, 0, kServerArenaCount - 1)];
 		cfg.manifest.traffic = static_cast<TrafficDensityMode>(std::clamp(trafficIdx, 0, 2));
 		cfg.manifest.wanted = (effMode == GameModeId::WaveSurvival)
 			? WantedPolicy::Disabled
@@ -830,7 +854,9 @@ struct ServerUiState {
 			lanResponder.Start(kDefaultDiscoveryPort);
 		if(brokerIpBuf[0] != '\0'){
 			FillSecureRandom(brokerToken.data(), brokerToken.size(), 0);
-			brokerClient.Start();
+			brokerClient.SetRawSender([this](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+				return server && server->SendRawDatagram(ip, p, data, len);
+			});
 			lastBrokerRegMs = 0;
 		}
 		serverRunning = true;
@@ -887,6 +913,9 @@ struct ServerUiState {
 			}
 		}
 		if(brokerClient.IsRunning()){
+			RawDatagram raw{};
+			while(server->PopInterceptedRawDatagram(raw))
+				brokerClient.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
 			brokerClient.Poll(nowMs);
 			RoomPunchHintInfo hint{};
 			while(brokerClient.PopPunchHint(hint)){
@@ -968,16 +997,25 @@ struct ServerUiState {
 				static const char *kModeNames[kServerModeCount] = {
 					"CO-OP SANDBOX", "WAVE SURVIVAL", "DEATHMATCH", "TEAM DEATHMATCH",
 					"STASH THE CASH", "CAPTURE THE FLAG", "RAT RACE (KEEPAWAY)",
-					"DOMINATION", "GTA RACE", "COPS N CROOKS"
+					"DOMINATION", "GTA RACE", "COPS N CROOKS", "STORY CO-OP (CAMPAIGN)"
 				};
 				if(ImGui::Combo("Game Mode", &modeIdx, kModeNames, kServerModeCount)){
 					ApplySmartDefaultsForServerMode(kServerSelectableModes[std::clamp(modeIdx, 0, kServerModeCount - 1)]);
 				}
+				static const char *kEngineNames[2] = { "CLASSIC GTA III", "UPSTATE LIBERTY" };
+				ImGui::Combo("Engine Variant", &engineVariantIdx, kEngineNames, 2);
+				static const char *kWeaponNames[2] = { "STOCK GTA III", "TRI-PACK III" };
+				ImGui::Combo("Weapon Table", &weaponVariantIdx, kWeaponNames, 2);
 				ImGui::Combo("Spawn / Arena", &arenaIdx, kServerArenaLabels, kServerArenaCount);
 				{
 					const GameModeId baseMode = kServerSelectableModes[std::clamp(modeIdx, 0, kServerModeCount - 1)];
-					if(baseMode == GameModeId::FreeRoamCoop){
+					if(baseMode == GameModeId::FreeRoamCoop || baseMode == GameModeId::StoryCoop){
 						ImGui::Checkbox("Co-op Friendly Fire (Allow Player PvP)", &friendlyFire);
+					}
+					if(baseMode == GameModeId::StoryCoop){
+						static const char *kCoopDiffNames[4] = { "CLASSIC (1.0x)", "CO-OP BALANCED", "HARD", "LIBERTY NIGHTMARE" };
+						ImGui::Combo("Co-op Difficulty", &coopDifficultyIdx, kCoopDiffNames, 4);
+						ImGui::SliderInt("Mission Shared Lives", &coopSharedLives, 0, 10);
 					}
 					if(baseMode == GameModeId::FenTy0_Deathmatch || baseMode == GameModeId::FenTy2_TeamDeathmatch){
 						if(ImGui::Checkbox("Stealth Ruleset (Night/Fog + Hidden Radar/Tags + Silent Bat)", &stealthRuleset)){

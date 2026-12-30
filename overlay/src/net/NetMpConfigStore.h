@@ -45,6 +45,9 @@ struct SavedMultiplayerConfig {
 	bool showPlayerNameplates = true;
 	std::string directHostIp = "127.0.0.1";
 	uint16_t directPort = kDefaultGamePort;
+	std::string playerName; // Empty = HostVR / ClientVR default
+	std::string brokerIp;
+	uint16_t brokerPort = kDefaultBrokerPort;
 };
 
 namespace detail {
@@ -94,6 +97,9 @@ inline std::string SerializeMultiplayerConfig(const SavedMultiplayerConfig &cfg)
 	os << "show_nameplates=" << (cfg.showPlayerNameplates ? 1u : 0u) << "\n";
 	os << "direct_host_ip=" << detail::CleanCfgLineValue(cfg.directHostIp, 63u) << "\n";
 	os << "direct_port=" << static_cast<unsigned>(cfg.directPort) << "\n";
+	os << "player_name=" << detail::CleanCfgLineValue(cfg.playerName, 23u) << "\n";
+	os << "broker_ip=" << detail::CleanCfgLineValue(cfg.brokerIp, 63u) << "\n";
+	os << "broker_port=" << static_cast<unsigned>(cfg.brokerPort) << "\n";
 	return os.str();
 }
 
@@ -187,6 +193,12 @@ inline SavedMultiplayerConfig ParseMultiplayerConfig(const std::string &text)
 				cfg.directHostIp = clean;
 		}else if(k == "direct_port"){
 			cfg.directPort = static_cast<uint16_t>(std::clamp<long>(asLong(kDefaultGamePort), 1, 65535));
+		}else if(k == "player_name"){
+			cfg.playerName = detail::CleanCfgLineValue(v, 23u);
+		}else if(k == "broker_ip"){
+			cfg.brokerIp = detail::CleanCfgLineValue(v, 63u);
+		}else if(k == "broker_port"){
+			cfg.brokerPort = static_cast<uint16_t>(std::clamp<long>(asLong(kDefaultBrokerPort), 1, 65535));
 		}
 	}
 	return cfg;

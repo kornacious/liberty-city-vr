@@ -51,6 +51,17 @@ static void NativeMpText(const std::string &text, float x, float y,
 	CFont::PrintString(X(x), Y(y), value);
 }
 
+enum class OskTarget : uint8_t {
+	None = 0,
+	PlayerName,
+	DirectIp,
+	DirectPort,
+	RoomCode,
+	BrokerIp,
+	JoinPassword,
+	LobbyPassword
+};
+
 struct NativeMpState {
 	bool open = false;
 	bool fromMainMenu = false;
@@ -62,6 +73,15 @@ struct NativeMpState {
 	MpMenuRowAction pendingAction = MpMenuRowAction::None;
 	int pendingAux = -1;
 	std::string pendingLabel;
+	// On-screen VR Virtual Keyboard / Numeric Keypad modal
+	bool oskOpen = false;
+	OskTarget oskTarget = OskTarget::None;
+	bool oskNumericOnly = false;
+	std::string oskTitle;
+	std::string oskBuffer;
+	size_t oskMaxLen = 32;
+	int oskRow = 0;
+	int oskCol = 0;
 	std::string notice;
 	uint32_t lastLanAutoScanMs = 0;
 	// Edge-detection latches for desktop keyboard/gamepad input
@@ -77,6 +97,218 @@ struct NativeMpState {
 
 static NativeMpState gMp;
 static constexpr int kRowsPerPage = 10;
+
+static constexpr int kOskQwertyRows = 5;
+static constexpr int kOskQwertyCols = 10;
+static const char *const kOskQwertyKeys[kOskQwertyRows][kOskQwertyCols] = {
+	{ "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+	{ "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" },
+	{ "A", "S", "D", "F", "G", "H", "J", "K", "L", "-" },
+	{ "Z", "X", "C", "V", "B", "N", "M", ".", "_", ":" },
+	{ "SPC", "BKSP", "CLR", "DONE", "ESC", "SPC", "BKSP", "CLR", "DONE", "ESC" }
+};
+static constexpr int kOskNumRows = 4;
+static constexpr int kOskNumCols = 4;
+static const char *const kOskNumKeys[kOskNumRows][kOskNumCols] = {
+	{ "1", "2", "3", "BKSP" },
+	{ "4", "5", "6", "CLR" },
+	{ "7", "8", "9", "DONE" },
+	{ "0", ".", ":", "ESC" }
+};
+
+static bool OpenOskForRowAction(MpMenuRowAction action)
+{
+	const auto snap = NetGameSession::BuildMultiplayerMenuSnapshot(gMp.fromMainMenu, false);
+	switch(action){
+	case MpMenuRowAction::EditPlayerName:
+		gMp.oskTarget = OskTarget::PlayerName;
+		gMp.oskNumericOnly = false;
+		gMp.oskTitle = "EDIT PLAYER NAME";
+		gMp.oskBuffer = snap.playerName;
+		gMp.oskMaxLen = 20;
+		break;
+	case MpMenuRowAction::CycleDirectIpOctet:
+		gMp.oskTarget = OskTarget::DirectIp;
+		gMp.oskNumericOnly = false;
+		gMp.oskTitle = "TARGET IP OR HOSTNAME";
+		gMp.oskBuffer = snap.directHostIp;
+		gMp.oskMaxLen = 48;
+		break;
+	case MpMenuRowAction::EditDirectPort: {
+		gMp.oskTarget = OskTarget::DirectPort;
+		gMp.oskNumericOnly = true;
+		gMp.oskTitle = "TARGET UDP PORT (1-65535)";
+		char pb[16]{};
+		std::snprintf(pb, sizeof(pb), "%u", unsigned(snap.directPort));
+		gMp.oskBuffer = pb;
+		gMp.oskMaxLen = 5;
+		break;
+	}
+	case MpMenuRowAction::EditRoomCode:
+		gMp.oskTarget = OskTarget::RoomCode;
+		gMp.oskNumericOnly = false;
+		gMp.oskTitle = "ENTER ROOM CODE (LC-XXXX)";
+		gMp.oskBuffer = snap.targetJoinRoomCode.empty() ? "LC-" : snap.targetJoinRoomCode;
+		gMp.oskMaxLen = 10;
+		break;
+	case MpMenuRowAction::EditBrokerIp:
+		gMp.oskTarget = OskTarget::BrokerIp;
+		gMp.oskNumericOnly = false;
+		gMp.oskTitle = "WAN BROKER HOST[:PORT]";
+		gMp.oskBuffer = snap.brokerIp;
+		if(!snap.brokerIp.empty() && snap.brokerPort != 0u && snap.brokerPort != kDefaultBrokerPort)
+			gMp.oskBuffer += ":" + std::to_string(snap.brokerPort);
+		gMp.oskMaxLen = 48;
+		break;
+	case MpMenuRowAction::CycleJoinPassword:
+		gMp.oskTarget = OskTarget::JoinPassword;
+		gMp.oskNumericOnly = false;
+		gMp.oskTitle = "JOIN LOBBY PASSWORD";
+		gMp.oskBuffer = snap.joinPassword;
+		gMp.oskMaxLen = 24;
+		break;
+	case MpMenuRowAction::CycleLobbyPassword:
+		gMp.oskTarget = OskTarget::LobbyPassword;
+		gMp.oskNumericOnly = false;
+		gMp.oskTitle = "HOST LOBBY PASSWORD";
+		gMp.oskBuffer = snap.lobbyPassword;
+		gMp.oskMaxLen = 24;
+		break;
+	default:
+		return false;
+	}
+	gMp.oskOpen = true;
+	gMp.oskRow = 0;
+	gMp.oskCol = 0;
+	DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NEW_PAGE, 0);
+	return true;
+}
+
+static void CommitOskBuffer()
+{
+	switch(gMp.oskTarget){
+	case OskTarget::PlayerName:
+		NetGameSession::SetLocalPlayerName(gMp.oskBuffer);
+		gMp.notice = gMp.oskBuffer.empty() ? "PLAYER NAME RESET TO DEFAULT" : ("NAME SET: " + gMp.oskBuffer);
+		break;
+	case OskTarget::DirectIp:
+		if(!gMp.oskBuffer.empty()){
+			const auto snap = NetGameSession::BuildMultiplayerMenuSnapshot(gMp.fromMainMenu, false);
+			NetGameSession::SetDirectConnectTarget(gMp.oskBuffer, snap.directPort);
+			gMp.notice = "TARGET HOST: " + gMp.oskBuffer;
+		}
+		break;
+	case OskTarget::DirectPort: {
+		const int p = std::atoi(gMp.oskBuffer.c_str());
+		if(p >= 1 && p <= 65535){
+			const auto snap = NetGameSession::BuildMultiplayerMenuSnapshot(gMp.fromMainMenu, false);
+			NetGameSession::SetDirectConnectTarget(snap.directHostIp, static_cast<uint16_t>(p));
+			gMp.notice = "TARGET PORT: " + std::to_string(p);
+		}else{
+			gMp.notice = "INVALID PORT (1-65535)";
+		}
+		break;
+	}
+	case OskTarget::RoomCode:
+		NetGameSession::SetTargetJoinRoomCode(gMp.oskBuffer);
+		gMp.notice = gMp.oskBuffer.empty() ? "ROOM CODE CLEARED" : ("ROOM CODE: " + gMp.oskBuffer);
+		break;
+	case OskTarget::BrokerIp: {
+		std::string host = gMp.oskBuffer;
+		uint16_t port = kDefaultBrokerPort;
+		const size_t colon = host.rfind(':');
+		if(colon != std::string::npos){
+			const int parsedPort = std::atoi(host.substr(colon + 1).c_str());
+			if(parsedPort >= 1 && parsedPort <= 65535){
+				port = static_cast<uint16_t>(parsedPort);
+				host = host.substr(0, colon);
+			}
+		}
+		NetGameSession::SetBrokerEndpoint(host, port);
+		gMp.notice = host.empty() ? "WAN BROKER CLEARED" : ("WAN BROKER: " + host + ":" + std::to_string(port));
+		break;
+	}
+	case OskTarget::JoinPassword:
+		NetGameSession::SetJoinPassword(gMp.oskBuffer);
+		gMp.notice = gMp.oskBuffer.empty() ? "JOIN PASSWORD CLEARED" : "JOIN PASSWORD UPDATED";
+		break;
+	case OskTarget::LobbyPassword:
+		NetGameSession::SetLobbyPassword(gMp.oskBuffer);
+		gMp.notice = gMp.oskBuffer.empty() ? "LOBBY PASSWORD CLEARED" : "LOBBY PASSWORD UPDATED";
+		break;
+	default:
+		break;
+	}
+	gMp.oskOpen = false;
+	gMp.oskTarget = OskTarget::None;
+	DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+}
+
+static void StepOskInput(bool navUp, bool navDown, bool adjustLeft, bool adjustRight,
+                         bool tabPrev, bool tabNext, bool selectPulse, bool backPulse)
+{
+	const int rows = gMp.oskNumericOnly ? kOskNumRows : kOskQwertyRows;
+	const int cols = gMp.oskNumericOnly ? kOskNumCols : kOskQwertyCols;
+	if(navUp || navDown){
+		gMp.oskRow = (gMp.oskRow + rows + (navDown ? 1 : -1)) % rows;
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NAVIGATION, 0);
+	}
+	if(adjustLeft || adjustRight){
+		gMp.oskCol = (gMp.oskCol + cols + (adjustRight ? 1 : -1)) % cols;
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NAVIGATION, 0);
+	}
+	if(tabPrev){
+		if(!gMp.oskBuffer.empty()) gMp.oskBuffer.pop_back();
+		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+		return;
+	}
+	if(tabNext){
+		CommitOskBuffer();
+		return;
+	}
+	if(backPulse){
+		if(!gMp.oskBuffer.empty()){
+			gMp.oskBuffer.pop_back();
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+		}else{
+			gMp.oskOpen = false;
+			gMp.oskTarget = OskTarget::None;
+			gMp.notice = "CANCELLED";
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+		}
+		return;
+	}
+	if(selectPulse){
+		const char *key = gMp.oskNumericOnly
+			? kOskNumKeys[gMp.oskRow][gMp.oskCol]
+			: kOskQwertyKeys[gMp.oskRow][gMp.oskCol];
+		if(std::strcmp(key, "BKSP") == 0){
+			if(!gMp.oskBuffer.empty()) gMp.oskBuffer.pop_back();
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+		}else if(std::strcmp(key, "CLR") == 0){
+			gMp.oskBuffer.clear();
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+		}else if(std::strcmp(key, "DONE") == 0){
+			CommitOskBuffer();
+		}else if(std::strcmp(key, "ESC") == 0){
+			gMp.oskOpen = false;
+			gMp.oskTarget = OskTarget::None;
+			gMp.notice = "CANCELLED";
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
+		}else if(std::strcmp(key, "SPC") == 0){
+			if(gMp.oskBuffer.size() < gMp.oskMaxLen)
+				gMp.oskBuffer.push_back(' ');
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+		}else if(key[0] != '\0'){
+			if(gMp.oskNumericOnly && (key[0] < '0' || key[0] > '9') && gMp.oskTarget == OskTarget::DirectPort){
+				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
+			}else if(gMp.oskBuffer.size() < gMp.oskMaxLen){
+				gMp.oskBuffer.push_back(key[0]);
+				DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
+			}
+		}
+	}
+}
 
 static MpMenuPageView BuildCurrentPage()
 {
@@ -122,6 +354,8 @@ static void CloseAndReturnToFrontend()
 {
 	gMp.open = false;
 	gMp.confirmOpen = false;
+	gMp.oskOpen = false;
+	gMp.oskTarget = OskTarget::None;
 	FrontEndMenuManager.m_bMultiplayerMenuActive = false;
 	DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_BACK, 0);
 }
@@ -134,7 +368,54 @@ static void StepInput(bool navUp, bool navDown,
 	if(!gMp.open)
 		return;
 
-	if(gMp.confirmOpen){
+	if(gMp.oskOpen){
+		StepOskInput(navUp, navDown, adjustLeft, adjustRight, tabPrev, tabNext, selectPulse, backPulse);
+		return;
+	}
+
+	if(gMp.oskOpen){
+		CSprite2d::DrawRect(CRect(X(40), Y(76), X(600), Y(356)), CRGBA(10, 14, 20, 235));
+		CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
+		NativeMpText(gMp.oskTitle, 320.0f, 84.0f, MEDIUMTEXT_X_SCALE, MEDIUMTEXT_Y_SCALE,
+		             CRGBA(255, 217, 106, 255), false, true);
+		CSprite2d::DrawRect(CRect(X(64), Y(112), X(576), Y(140)), CRGBA(26, 36, 48, 225));
+		CFont::SetFontStyle(FONT_BANK);
+		NativeMpText(gMp.oskBuffer + "_", 76.0f, 118.0f,
+		             SMALLESTTEXT_X_SCALE * 1.25f, SMALLESTTEXT_Y_SCALE * 1.25f,
+		             CRGBA(245, 245, 245, 255));
+
+		const int rows = gMp.oskNumericOnly ? kOskNumRows : kOskQwertyRows;
+		const int cols = gMp.oskNumericOnly ? kOskNumCols : kOskQwertyCols;
+		const float gridLeft = gMp.oskNumericOnly ? 160.0f : 56.0f;
+		const float gridRight = gMp.oskNumericOnly ? 480.0f : 584.0f;
+		const float gridTop = 152.0f;
+		const float cellW = (gridRight - gridLeft) / static_cast<float>(cols);
+		const float cellH = gMp.oskNumericOnly ? 40.0f : 34.0f;
+		CFont::SetFontStyle(FONT_BANK);
+		for(int r = 0; r < rows; ++r){
+			for(int c = 0; c < cols; ++c){
+				const char *lbl = gMp.oskNumericOnly ? kOskNumKeys[r][c] : kOskQwertyKeys[r][c];
+				const bool sel = (r == gMp.oskRow && c == gMp.oskCol);
+				const float x0 = gridLeft + c * cellW + 2.0f;
+				const float x1 = gridLeft + (c + 1) * cellW - 2.0f;
+				const float y0 = gridTop + r * cellH + 2.0f;
+				const float y1 = gridTop + (r + 1) * cellH - 2.0f;
+				const bool isDone = (std::strcmp(lbl, "DONE") == 0);
+				const bool isEsc = (std::strcmp(lbl, "ESC") == 0);
+				CRGBA bg = sel
+					? CRGBA(235, 175, 55, 235)
+					: (isDone ? CRGBA(40, 110, 55, 200)
+					          : (isEsc ? CRGBA(110, 40, 40, 200) : CRGBA(28, 36, 46, 205)));
+				CSprite2d::DrawRect(CRect(X(x0), Y(y0), X(x1), Y(y1)), bg);
+				NativeMpText(lbl, (x0 + x1) * 0.5f, y0 + (cellH - 16.0f) * 0.5f,
+				             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE,
+				             sel ? CRGBA(15, 15, 15, 255) : CRGBA(230, 220, 195, 255), false, true);
+			}
+		}
+		NativeMpText("STICK MOVE   A TYPE   B/L1 BKSP   R1 DONE",
+		             320.0f, 336.0f, SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE,
+		             CRGBA(185, 215, 235, 255), false, true);
+	}else if(gMp.confirmOpen){
 		if(navUp || navDown){
 			gMp.confirmSelection = (gMp.confirmSelection == 0) ? 1 : 0;
 			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_NAVIGATION, 0);
@@ -209,6 +490,9 @@ static void StepInput(bool navUp, bool navDown,
 	}
 
 	if(selectPulse && row.available){
+		// Open VR On-Screen Virtual Keyboard for free-text / IP / port / room-code / password rows!
+		if(OpenOskForRowAction(row.action))
+			return;
 		// If entering MP from an active Singleplayer game, prompt before reloading SP -> MP.
 		// If launching directly from Main Menu, skip confirmation and launch immediately!
 		if(!gMp.fromMainMenu && ActionNeedsWorldReloadConfirm(row.action)){
@@ -240,6 +524,8 @@ void VrOpenNativeMultiplayer(bool fromMainMenu)
 	gMp.open = true;
 	gMp.fromMainMenu = fromMainMenu;
 	gMp.confirmOpen = false;
+	gMp.oskOpen = false;
+	gMp.oskTarget = OskTarget::None;
 	gMp.selection = 0;
 	gMp.scroll = 0;
 	gMp.notice.clear();
@@ -378,7 +664,49 @@ void VrDrawNativeMultiplayer()
 	NativeMpText(page.headerBanner, 40.0f, 48.0f,
 	             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(210, 195, 150, 255));
 
-	if(gMp.confirmOpen){
+	if(gMp.oskOpen){
+		CSprite2d::DrawRect(CRect(X(40), Y(76), X(600), Y(356)), CRGBA(10, 14, 20, 235));
+		CFont::SetFontStyle(FONT_LOCALE(FONT_HEADING));
+		NativeMpText(gMp.oskTitle, 320.0f, 84.0f, MEDIUMTEXT_X_SCALE, MEDIUMTEXT_Y_SCALE,
+		             CRGBA(255, 217, 106, 255), false, true);
+		CSprite2d::DrawRect(CRect(X(64), Y(112), X(576), Y(140)), CRGBA(26, 36, 48, 225));
+		CFont::SetFontStyle(FONT_BANK);
+		NativeMpText(gMp.oskBuffer + "_", 76.0f, 118.0f,
+		             SMALLESTTEXT_X_SCALE * 1.25f, SMALLESTTEXT_Y_SCALE * 1.25f,
+		             CRGBA(245, 245, 245, 255));
+
+		const int rows = gMp.oskNumericOnly ? kOskNumRows : kOskQwertyRows;
+		const int cols = gMp.oskNumericOnly ? kOskNumCols : kOskQwertyCols;
+		const float gridLeft = gMp.oskNumericOnly ? 160.0f : 56.0f;
+		const float gridRight = gMp.oskNumericOnly ? 480.0f : 584.0f;
+		const float gridTop = 152.0f;
+		const float cellW = (gridRight - gridLeft) / static_cast<float>(cols);
+		const float cellH = gMp.oskNumericOnly ? 40.0f : 34.0f;
+		CFont::SetFontStyle(FONT_BANK);
+		for(int r = 0; r < rows; ++r){
+			for(int c = 0; c < cols; ++c){
+				const char *lbl = gMp.oskNumericOnly ? kOskNumKeys[r][c] : kOskQwertyKeys[r][c];
+				const bool sel = (r == gMp.oskRow && c == gMp.oskCol);
+				const float x0 = gridLeft + c * cellW + 2.0f;
+				const float x1 = gridLeft + (c + 1) * cellW - 2.0f;
+				const float y0 = gridTop + r * cellH + 2.0f;
+				const float y1 = gridTop + (r + 1) * cellH - 2.0f;
+				const bool isDone = (std::strcmp(lbl, "DONE") == 0);
+				const bool isEsc = (std::strcmp(lbl, "ESC") == 0);
+				CRGBA bg = sel
+					? CRGBA(235, 175, 55, 235)
+					: (isDone ? CRGBA(40, 110, 55, 200)
+					          : (isEsc ? CRGBA(110, 40, 40, 200) : CRGBA(28, 36, 46, 205)));
+				CSprite2d::DrawRect(CRect(X(x0), Y(y0), X(x1), Y(y1)), bg);
+				NativeMpText(lbl, (x0 + x1) * 0.5f, y0 + (cellH - 16.0f) * 0.5f,
+				             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE,
+				             sel ? CRGBA(15, 15, 15, 255) : CRGBA(230, 220, 195, 255), false, true);
+			}
+		}
+		NativeMpText("STICK MOVE   A TYPE   B/L1 BKSP   R1 DONE",
+		             320.0f, 336.0f, SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE,
+		             CRGBA(185, 215, 235, 255), false, true);
+	}else if(gMp.confirmOpen){
 		const bool isReloadCoop = (gMp.pendingAction == MpMenuRowAction::ReloadStoryCoopWorld);
 		const bool isLeaveMp = (gMp.pendingAction == MpMenuRowAction::HostOrDisconnect && NetGameSession::IsActive());
 		CSprite2d::DrawRect(CRect(X(50), Y(96), X(590), Y(260)), CRGBA(12, 16, 22, 220));
@@ -391,7 +719,9 @@ void VrDrawNativeMultiplayer()
 		const char *noteText = isReloadCoop
 			? "SERVER STAYS ONLINE - CONNECTED PLAYERS STAY JOINED"
 			: (isLeaveMp ? "RESTORES TEMP SINGLEPLAYER SNAPSHOT"
-			             : "SINGLEPLAYER STATE WILL BE AUTO-SAVED TO TEMP SLOT");
+			             : (NetGameSession::CanSaveQuickSnapshot()
+			                ? "SINGLEPLAYER STATE WILL BE AUTO-SAVED TO TEMP SLOT"
+			                : "WARNING: ACTIVE MISSION/CUTSCENE CANNOT AUTO-SAVE!"));
 		NativeMpText(noteText, 320.0f, 166.0f,
 		             SMALLESTTEXT_X_SCALE, SMALLESTTEXT_Y_SCALE, CRGBA(185, 175, 145, 255), false, true);
 

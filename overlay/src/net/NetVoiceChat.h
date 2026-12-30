@@ -247,6 +247,13 @@ public:
 		int16_t decoded[kVoiceFrameSamples]{};
 		if(!ImaAdpcmCodec::Decode20ms(data, len, decoded))
 			return false;
+		return PushDecodedPcm(seq, decoded);
+	}
+
+	bool PushDecodedPcm(uint16_t seq, const int16_t decoded[kVoiceFrameSamples])
+	{
+		if(decoded == nullptr)
+			return false;
 
 		if(!hasReadSeq_){
 			nextReadSeq_ = seq;
@@ -269,7 +276,7 @@ public:
 			if(!slot.valid) ++queuedCount_;
 			slot.valid = true;
 			slot.seq = seq;
-			std::memcpy(slot.pcm.data(), decoded, sizeof(decoded));
+			std::memcpy(slot.pcm.data(), decoded, sizeof(int16_t) * kVoiceFrameSamples);
 		}
 		if(queuedCount_ >= kPrebufferFrames)
 			primed_ = true;

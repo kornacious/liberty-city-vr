@@ -419,7 +419,33 @@ void TestLiveEnetWantedHeliAndEmergencyLoopback()
 	}
 	assert(sawRevive);
 
-	std::printf("  [PASS] Live ENet Milestone #8 loopback (wanted heat, Rhino HP, Police Heli, WaterCannon/HeliTracer, CPR revive)\n");
+	// 6. Remote teammate shoots P0's Police Helicopter -> server relays PoliceHeliDamage back to P0!
+	NetClientSession c1(m0, "PlayerOne", CreateEnetUdpTransport(), 0x7711u);
+	assert(c1.Connect("127.0.0.1", port));
+	for(int i = 0; i < 25; ++i){
+		nowMs += 33;
+		server.Step(nowMs);
+		c0.Step(nowMs);
+		c1.Step(nowMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(4));
+	}
+	assert(c1.GetState() == NetClientSession::State::Connected);
+	const uint8_t p1 = c1.LocalPlayerId();
+	assert(c1.SendPoliceHeliDamage(3, 140, kWeaponM16));
+	for(int i = 0; i < 12; ++i){
+		nowMs += 33;
+		server.Step(nowMs);
+		c0.Step(nowMs);
+		c1.Step(nowMs);
+		std::this_thread::sleep_for(std::chrono::milliseconds(4));
+	}
+	PoliceHeliDamageEvent rxHeliDmg{};
+	assert(c0.PopPoliceHeliDamageEvent(rxHeliDmg));
+	assert(rxHeliDmg.attackerPlayerId == p1 && rxHeliDmg.heliId == 3 &&
+	       rxHeliDmg.damageAmount == 140 && rxHeliDmg.weaponType == kWeaponM16);
+	c1.Disconnect();
+
+	std::printf("  [PASS] Live ENet Milestone #8 loopback (wanted heat, Rhino HP, Police Heli + remote damage relay, WaterCannon/HeliTracer, CPR revive)\n");
 }
 
 } // namespace

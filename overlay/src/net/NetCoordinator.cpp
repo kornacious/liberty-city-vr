@@ -349,13 +349,7 @@ void NetCoordinator::Step(uint32_t nowMs)
 			for(uint16_t migratedId : leaseEvents.migratedEntities){
 				const ManagedNetEntity *ent = ownership_.Find(migratedId);
 				if(!ent) continue;
-				ByteWriter lu(16);
-				lu.WriteU8(static_cast<uint8_t>(PacketType::LeaseUpdate));
-				lu.WriteU16(ent->entityId);
-				lu.WriteU8(ent->ownerPlayerId);
-				lu.WriteU16(ent->leaseEpoch);
-				lu.WriteU8(static_cast<uint8_t>(ent->tier));
-				BroadcastEncrypted(Channel::Control, lu.Buffer());
+				BroadcastEntityAdopt(ent->entityId, ent->ownerPlayerId, ent->leaseEpoch, false);
 			}
 			for(uint16_t despawnedId : leaseEvents.despawnedEntities){
 				const bool wasWaveEnemy = (waveEnemyIds_.erase(despawnedId) > 0u);
@@ -446,11 +440,11 @@ void NetCoordinator::Step(uint32_t nowMs)
 	}
 
 	// Step objective modes (FEN_TY4..7, GtaRace, CopsAndCrooks) at ~10 Hz.
-	// Pause objective scoring/capture/escape while waiting in pre-match staging or countdown.
+	// Pause objective scoring/capture/escape while waiting in pre-match staging or countdown,
+	// while still stepping the 8 s post-round intermission during PostMatch so auto-rollover triggers cleanly.
 	const bool objectivesActive =
-		(matchState_.phase != MatchPhase::WaitingForTeams &&
-		 matchState_.phase != MatchPhase::Countdown &&
-		 matchState_.phase != MatchPhase::PostMatch);
+		(matchState_.phase == MatchPhase::Active) ||
+		(matchState_.phase == MatchPhase::PostMatch && objectiveController_.State().roundEnded);
 	if(IsObjectiveGameMode(cfg_.manifest.mode) && (tickCounter_ % 3u) == 0u){
 		std::vector<ObjectivePlayerInput> objInputs;
 		objInputs.reserve(peers_.size());
@@ -481,9 +475,23 @@ void NetCoordinator::Step(uint32_t nowMs)
 					}
 					BroadcastScoreboard();
 				}
+				if(!wasEnded && objectiveController_.State().roundEnded){
+					// Enter authoritative PostMatch phase during the 8 s intermission so PvP damage is blocked!
+					matchState_.phase = MatchPhase::PostMatch;
+					matchState_.remainingSec = 8u;
+					matchState_.winnerIdOrTeam = objectiveController_.State().winnerIdOrTeam;
+					matchState_.winnerIsTeam = IsTeamGameMode(cfg_.manifest.mode);
+					matchPhaseStartedMs_ = nowMs;
+					matchLastBroadcastSec_ = 8u;
+					BroadcastObjectiveState();
+					BroadcastMatchLifecycle();
+				}
 				const bool roundAutoRolled = wasEnded && !objectiveController_.State().roundEnded &&
 					(objectiveController_.State().roundNumber != prevRound);
 				if(roundAutoRolled){
+					const bool resetSeriesScoreboard =
+						(cfg_.manifest.mode != GameModeId::CopsAndCrooks) ||
+						(objectiveController_.State().roundNumber <= 1u);
 					// Restore all players alive BEFORE computing rotated Boss/Captain/Driver seats
 					// so Boss position & live tracking initialize cleanly at the new round's Point A!
 					for(auto &kv : peers_){
@@ -492,8 +500,15 @@ void NetCoordinator::Step(uint32_t nowMs)
 							kv.second->armour = 0;
 							kv.second->alive = true;
 							kv.second->spawnProtectedUntilMs = nowMs + 7000u;
+							if(resetSeriesScoreboard){
+								kv.second->kills = 0;
+								kv.second->deaths = 0;
+								kv.second->score = 0;
+							}
 						}
 					}
+					if(resetSeriesScoreboard)
+						BroadcastScoreboard();
 					if(cfg_.manifest.mode == GameModeId::CopsAndCrooks){
 						const auto &st = objectiveController_.State();
 						std::vector<ObjectivePlayerInput> stagingInputs = objInputs;
@@ -521,10 +536,15 @@ void NetCoordinator::Step(uint32_t nowMs)
 				}
 			}else if(cfg_.manifest.mode == GameModeId::CopsAndCrooks && (tickCounter_ % 15u) == 0u){
 				// Keep Cops & Crooks crew seat assignments & Boss role fresh during staging/countdown
-				// without allowing Boss escape before the match is active.
+				// using team staging positions (never {0,0,0} ocean coords) so Boss radar markers stay accurate
+				// while preventing early Boss escape before the match goes Active.
+				const auto &st = objectiveController_.State();
 				std::vector<ObjectivePlayerInput> stagingInputs = objInputs;
-				for(auto &si : stagingInputs)
-					si.position = { 0.0f, 0.0f, 0.0f };
+				for(auto &si : stagingInputs){
+					si.alive = true;
+					si.inVehicle = false;
+					si.position = ((si.teamId % 2u) == 0u) ? st.crooksSpawnPos : st.copsSpawnPos;
+				}
 				std::vector<ObjectiveScoreAward> ignoredAwards;
 				objectiveController_.Step(nowMs, stagingInputs, ignoredAwards);
 				BroadcastObjectiveState();
@@ -569,15 +589,29 @@ void NetCoordinator::Step(uint32_t nowMs)
 		if(dtMs > 0u && storyCoop_.Downed().IsMissionActive()){
 			std::vector<CoopReviveActionInput> revInputs;
 			revInputs.reserve(activeReviveInputs_.size());
-			for(const auto &kv : activeReviveInputs_)
-				revInputs.push_back(kv.second);
-			activeReviveInputs_.clear();
+			for(auto it = activeReviveInputs_.begin(); it != activeReviveInputs_.end(); ){
+				if(nowMs > it->second.expiresAtMs){
+					it = activeReviveInputs_.erase(it);
+					continue;
+				}
+				// Refresh helper position from live rig snapshot so walking away immediately breaks revive.
+				auto phIt = playerToPeer_.find(it->first);
+				if(phIt != playerToPeer_.end()){
+					auto pIt = peers_.find(phIt->second);
+					if(pIt != peers_.end() && pIt->second && pIt->second->hasSnapshot)
+						it->second.input.helperPos = pIt->second->latestSnap.rootPos;
+				}
+				revInputs.push_back(it->second.input);
+				++it;
+			}
 			const auto dEv = storyCoop_.Downed().Step(dtMs, revInputs);
 			if(dEv.stateChanged){
 				storyCoop_.MutableMissionState().sharedLivesRemaining = storyCoop_.Downed().SharedLivesRemaining();
 				BroadcastCoopDownedStates();
 				BroadcastCoopMissionState();
 			}
+		}else if(!storyCoop_.Downed().IsMissionActive() && !activeReviveInputs_.empty()){
+			activeReviveInputs_.clear();
 		}
 	}
 
@@ -613,6 +647,8 @@ void NetCoordinator::Step(uint32_t nowMs)
 
 	// Step DM / TDM match lifecycle (timer, kill-limit victory, 8 s podium, 3 s rematch countdown).
 	StepMatchLifecycle(nowMs);
+	if(transport_)
+		transport_->Flush();
 }
 
 void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t nowMs)
@@ -756,12 +792,21 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 			peer.pktsThisSec = 0u;
 			peer.pktWindowStartMs = nowMs;
 		}
-		peer.pktsThisSec = static_cast<uint16_t>(std::min<uint32_t>(65535u, peer.pktsThisSec + 1u));
 		const bool isListenHostLocalPeer =
 			(cfg_.manifest.hostTier != HostTier::DedicatedServer &&
 			 peer.authState == PeerAuthState::Authenticated &&
 			 peer.playerId == 0u);
-		if(!isListenHostLocalPeer && cfg_.maxPacketsPerSec > 0u && peer.pktsThisSec > cfg_.maxPacketsPerSec){
+		// Exempt Story Co-op Script Lead's reliable Control channel (e.g. chunked BLAKE2b save mirror
+		// transfers) so dedicated-server or transferred Leads are never throttled or kicked mid-save.
+		const bool isStoryCoopLeadControl =
+			(cfg_.manifest.mode == GameModeId::StoryCoop &&
+			 peer.authState == PeerAuthState::Authenticated &&
+			 peer.playerId == storyCoop_.ScriptLeadPlayerId() &&
+			 ev.channel == Channel::Control);
+		if(!isStoryCoopLeadControl)
+			peer.pktsThisSec = static_cast<uint16_t>(std::min<uint32_t>(65535u, peer.pktsThisSec + 1u));
+		if(!isListenHostLocalPeer && !isStoryCoopLeadControl &&
+		   cfg_.maxPacketsPerSec > 0u && peer.pktsThisSec > cfg_.maxPacketsPerSec){
 			if(peer.pktsThisSec == cfg_.maxPacketsPerSec + 1u){
 				std::fprintf(stderr, "[NetCoord] RATE_LIMIT throttled peer '%s' (%u pkt/s)\n",
 					peer.name.empty() ? std::to_string(ev.peer).c_str() : peer.name.c_str(),
@@ -770,7 +815,7 @@ void NetCoordinator::HandleTransportEvent(const TransportEvent &ev, uint32_t now
 					"Throttled peer " + (peer.name.empty() ? std::to_string(ev.peer) : peer.name) +
 					" (" + std::to_string(peer.pktsThisSec) + " pkt/s)");
 			}
-			if(peer.pktsThisSec > static_cast<uint16_t>(cfg_.maxPacketsPerSec * 2u)){
+			if(static_cast<uint32_t>(peer.pktsThisSec) > static_cast<uint32_t>(cfg_.maxPacketsPerSec) * 2u){
 				std::fprintf(stderr, "[NetCoord] RATE_LIMIT kicking peer '%s' (%u pkt/s)\n",
 					peer.name.empty() ? std::to_string(ev.peer).c_str() : peer.name.c_str(),
 					unsigned(peer.pktsThisSec));
@@ -1908,15 +1953,35 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		if(!r.ReadU16(heliId) || !r.ReadU16(dmgAmt) || !r.ReadU8(wType) || dmgAmt == 0u)
 			return;
 		bool matchedHeli = false;
+		uint8_t heliOwnerPlayerId = kInvalidPlayerId;
 		for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
 			if(policeHeliStates_[slot].IsActive() && policeHeliStates_[slot].heliId == heliId){
 				matchedHeli = true;
+				heliOwnerPlayerId = policeHeliStates_[slot].targetPlayerId;
 				break;
 			}
 		}
 		if(matchedHeli){
+			const uint16_t clampedDmg = std::min<uint16_t>(dmgAmt, 500u);
 			if(serverPoliceHeliDamageQueue_.size() < 64u)
-				serverPoliceHeliDamageQueue_.push_back({ peer.playerId, heliId, std::min<uint16_t>(dmgAmt, 500u), wType });
+				serverPoliceHeliDamageQueue_.push_back({ peer.playerId, heliId, clampedDmg, wType });
+			// Relay remote damage back to the client owning CHeli::pHelis[slot] so teammates can shoot down each other's choppers!
+			if(heliOwnerPlayerId != kInvalidPlayerId && heliOwnerPlayerId != peer.playerId){
+				auto phIt = playerToPeer_.find(heliOwnerPlayerId);
+				if(phIt != playerToPeer_.end()){
+					auto dstIt = peers_.find(phIt->second);
+					if(dstIt != peers_.end() && dstIt->second &&
+					   dstIt->second->authState == PeerAuthState::Authenticated){
+						ByteWriter out(10);
+						out.WriteU8(static_cast<uint8_t>(PacketType::PoliceHeliDamage));
+						out.WriteU8(peer.playerId);
+						out.WriteU16(heliId);
+						out.WriteU16(clampedDmg);
+						out.WriteU8(wType);
+						SendEncrypted(*dstIt->second, Channel::Events, out.Buffer());
+					}
+				}
+			}
 			if(cfg_.manifest.wanted != WantedPolicy::Disabled)
 				ServerRecordCrime(peer.playerId, CrimeKind::PoliceAssaulted, nowMs);
 		}
@@ -2063,6 +2128,12 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 		   !r.ReadU8(c1) || !r.ReadU8(c2) || !r.ReadI8(e0) || !r.ReadI8(e1))
 			return;
 		if(kindRaw > static_cast<uint8_t>(NetEntityKind::ThrownWeapon))
+			return;
+		if(!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
+		   std::fabs(pos.x) > 3500.0f || std::fabs(pos.y) > 3500.0f || pos.z < -200.0f || pos.z > 1000.0f)
+			return;
+		// Cap global distributed entities so malicious clients cannot flood EntityTempClaim.
+		if(ownership_.ActiveCount() >= 192u)
 			return;
 		uint8_t missionFlag = 0u;
 		if(r.Remaining() >= 1u)
@@ -2672,7 +2743,7 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			ri.targetPlayerId = ev.auxByte;
 			ri.helperPos = peer.hasSnapshot ? peer.latestSnap.rootPos : ev.pos;
 			ri.holdingRevive = true;
-			activeReviveInputs_[peer.playerId] = ri;
+			activeReviveInputs_[peer.playerId] = { ri, nowMs + kReviveHoldTtlMs };
 			break;
 		}
 		const uint8_t leadId = storyCoop_.ScriptLeadPlayerId();
@@ -3566,12 +3637,25 @@ void NetCoordinator::StepMatchLifecycle(uint32_t nowMs)
 				return;
 			}
 			if(concluded){
-				matchState_.remainingSec = 0u;
-				matchLastBroadcastSec_ = 0u;
+				matchState_.phase = MatchPhase::PostMatch;
+				matchState_.remainingSec = 8u;
+				matchState_.winnerIdOrTeam = objectiveController_.State().winnerIdOrTeam;
+				matchState_.winnerIsTeam = IsTeamGameMode(cfg_.manifest.mode);
+				matchPhaseStartedMs_ = nowMs;
+				matchLastBroadcastSec_ = 8u;
 				BroadcastObjectiveState();
 				BroadcastMatchLifecycle();
 				return;
 			}
+		}
+		if(matchState_.phase == MatchPhase::PostMatch){
+			const uint16_t secLeft = static_cast<uint16_t>(8u - std::min<uint32_t>(7u, elapsedMs / 1000u));
+			if(secLeft != matchLastBroadcastSec_){
+				matchState_.remainingSec = secLeft;
+				matchLastBroadcastSec_ = secLeft;
+				BroadcastMatchLifecycle();
+			}
+			return;
 		}
 		const uint16_t remSec = (matchEffectiveTimeLimitSec_ > elapsedSec)
 			? static_cast<uint16_t>(std::min<uint32_t>(65535u, matchEffectiveTimeLimitSec_ - elapsedSec))
@@ -3653,6 +3737,20 @@ bool NetCoordinator::SendNatPunchTo(const std::string &ip, uint16_t port)
 	if(!running_ || !transport_ || ip.empty() || port == 0u)
 		return false;
 	return transport_->SendRawPunchDatagram(ip, port);
+}
+
+bool NetCoordinator::SendRawDatagram(const std::string &host, uint16_t port, const uint8_t *data, size_t len)
+{
+	if(!running_ || !transport_ || host.empty() || port == 0u || data == nullptr || len == 0u)
+		return false;
+	return transport_->SendRawDatagram(host, port, data, len);
+}
+
+bool NetCoordinator::PopInterceptedRawDatagram(RawDatagram &out)
+{
+	if(!running_ || !transport_)
+		return false;
+	return transport_->PopInterceptedRawDatagram(out);
 }
 
 bool NetCoordinator::KickPlayer(uint8_t playerId, const std::string &reason)
@@ -4415,10 +4513,20 @@ void NetCoordinator::RelayProjectileEvent(const NetProjectileEvent &ev, uint8_t 
 
 void NetCoordinator::HandleProjectileEvent(PeerSession &peer, const NetProjectileEvent &inEv, uint32_t nowMs)
 {
+	if(!std::isfinite(inEv.position.x) || !std::isfinite(inEv.position.y) || !std::isfinite(inEv.position.z) ||
+	   !std::isfinite(inEv.velocity.x) || !std::isfinite(inEv.velocity.y) || !std::isfinite(inEv.velocity.z))
+		return;
 	NetProjectileEvent ev = inEv;
 	ev.instigatorPlayerId = peer.playerId;
 
 	if(ev.op == NetProjectileOp::Launch){
+		if(peer.hasSnapshot){
+			const float dx = ev.position.x - peer.latestSnap.rootPos.x;
+			const float dy = ev.position.y - peer.latestSnap.rootPos.y;
+			const float dz = ev.position.z - peer.latestSnap.rootPos.z;
+			if(dx * dx + dy * dy + dz * dz > 6.5f * 6.5f)
+				return;
+		}
 		const ProjectileSpec spec = GetProjectileSpec(ev.type);
 		uint16_t assignedId = nextProjectileId_++;
 		if(assignedId == 0u)
@@ -4500,7 +4608,15 @@ void NetCoordinator::HandleProjectileEvent(PeerSession &peer, const NetProjectil
 			// Already detonated by timeout or duplicate client packet -> deduplicate cleanly.
 			return;
 		}else{
-			// Immediate point-blank detonation (e.g. RPG fired against a close wall without flight slot).
+			// Immediate close-range detonation (e.g. RPG fired against a close wall without flight slot).
+			// Anti-cheat bound: reject spoofed map-wide remote detonations without a tracked Launch.
+			if(peer.hasSnapshot){
+				const float dx = ev.position.x - peer.latestSnap.rootPos.x;
+				const float dy = ev.position.y - peer.latestSnap.rootPos.y;
+				const float dz = ev.position.z - peer.latestSnap.rootPos.z;
+				if(dx * dx + dy * dy + dz * dz > 25.0f * 25.0f)
+					return;
+			}
 			uint16_t assignedId = nextProjectileId_++;
 			if(assignedId == 0u)
 				assignedId = nextProjectileId_++;
@@ -5034,6 +5150,27 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 	if(!SampleHistoricalRig(target, evalTime, rewound))
 		return out;
 
+	if(!std::isfinite(claim.rayOrigin.x) || !std::isfinite(claim.rayOrigin.y) || !std::isfinite(claim.rayOrigin.z) ||
+	   !std::isfinite(claim.rayDir.x) || !std::isfinite(claim.rayDir.y) || !std::isfinite(claim.rayDir.z))
+		return out;
+
+	// Anti-cheat bound: shooter's weapon rayOrigin must originate near the shooter's live or rewound pose.
+	if(shooter.hasSnapshot){
+		auto distSq3 = [](const Vec3 &a, const Vec3 &b) {
+			const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+			return dx * dx + dy * dy + dz * dz;
+		};
+		constexpr float kMaxOriginOffsetSq = 4.5f * 4.5f;
+		bool originPlausible = (distSq3(claim.rayOrigin, shooter.latestSnap.rootPos) <= kMaxOriginOffsetSq);
+		if(!originPlausible){
+			NetVrRigSnapshot shooterRewound{};
+			if(SampleHistoricalRig(shooter, evalTime, shooterRewound))
+				originPlausible = (distSq3(claim.rayOrigin, shooterRewound.rootPos) <= kMaxOriginOffsetSq);
+		}
+		if(!originPlausible)
+			return out;
+	}
+
 	const Vec3 dir = NormalizeDir(claim.rayDir);
 	const bool isMeleeWeapon = (claim.weaponType <= 1u);
 	const float maxRange = isMeleeWeapon
@@ -5054,11 +5191,10 @@ DamageOutcome NetCoordinator::EvaluateLagCompensatedHit(uint8_t shooterId, const
 
 	const bool isHeadshot = hitHead && (!hitTorso || headDist <= torsoDist + 0.15f);
 	const bool isStealthMeleeTakedown = IsStealthRadarMode(cfg_.manifest.mode) && (claim.weaponType == 1u);
+	// Authoritative server weapon damage table (ignores spoofed client claim.baseDamage).
 	const uint8_t rawDmg = isStealthMeleeTakedown
 		? 100u
-		: (isHeadshot
-			? PvpWeaponBaseDamage(claim.weaponType, true)
-			: std::min<uint8_t>(100u, std::max<uint8_t>(1u, claim.baseDamage)));
+		: PvpWeaponBaseDamage(claim.weaponType, isHeadshot);
 
 	out.accepted = true;
 	out.headshot = isHeadshot || isStealthMeleeTakedown;
@@ -5204,9 +5340,9 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 				res.accepted = true;
 				res.shooterId = shooter.playerId;
 				res.targetId = target.playerId;
-				res.damageApplied = dmg;
-				if(dmg >= target.health){
-					target.health = 0;
+				res.damageApplied = ApplyPvpDamageWithArmour(target.health, target.armour, dmg, false);
+				if(target.health == 0u){
+					target.armour = 0;
 					target.deaths += 1;
 					shooter.kills += 1;
 					shooter.score += 100;
@@ -5221,8 +5357,21 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 					target.latestSnap.rootPos = res.respawnPos;
 					playerGrid_.Upsert(target.playerId, res.respawnPos);
 					scoreboardDirty = true;
+					if(IsObjectiveGameMode(cfg_.manifest.mode)){
+						std::vector<ObjectiveScoreAward> objAwards;
+						if(objectiveController_.OnPlayerKilled(target.playerId, shooter.playerId, res.deathPos, nowMs, objAwards)){
+							for(const auto &a : objAwards){
+								auto phIt = playerToPeer_.find(a.playerId);
+								if(phIt != playerToPeer_.end()){
+									auto pIt = peers_.find(phIt->second);
+									if(pIt != peers_.end() && pIt->second)
+										pIt->second->score += a.points;
+								}
+							}
+							BroadcastObjectiveState();
+						}
+					}
 				}else{
-					target.health = static_cast<uint8_t>(target.health - dmg);
 					res.remainingHealth = target.health;
 				}
 				target.lastPvpDamageMs = nowMs;
@@ -5242,8 +5391,10 @@ void NetCoordinator::ValidateWeaponFireWorldRewind(PeerSession &shooter,
 						SendEncrypted(*dkv.second, Channel::Events, dmgMsg.Buffer());
 				}
 			}
-			if(scoreboardDirty)
+			if(scoreboardDirty){
 				BroadcastScoreboard();
+				StepMatchLifecycle(nowMs);
+			}
 		}
 
 		// Ignite synchronized ground fire where the flamethrower stream hits ground/objects (throttled every 380 ms).
@@ -5528,6 +5679,7 @@ void NetClientSession::Disconnect()
 	pendingGarageDoors_.clear();
 	pendingPickups_.clear();
 	pendingPlayerHealths_.clear();
+	pendingPoliceHeliDamages_.clear();
 	coopActivityState_ = {};
 	hasReceivedCoopMissionState_ = false;
 }
@@ -5614,6 +5766,8 @@ void NetClientSession::Step(uint32_t nowMs)
 			Disconnect();
 		}
 	}
+	if(transport_)
+		transport_->Flush();
 }
 
 void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
@@ -5949,6 +6103,15 @@ void NetClientSession::HandleEvent(const TransportEvent &ev, uint32_t nowMs)
 			policeHeliStates_[slot] = hs;
 			hasPoliceHeliState_[slot] = true;
 			policeHeliLastUpdateMs_[slot] = nowMs;
+			break;
+		}
+		case PacketType::PoliceHeliDamage: {
+			PoliceHeliDamageEvent hd{};
+			if(!r.ReadU8(hd.attackerPlayerId) || !r.ReadU16(hd.heliId) ||
+			   !r.ReadU16(hd.damageAmount) || !r.ReadU8(hd.weaponType))
+				return;
+			if(pendingPoliceHeliDamages_.size() < 64u)
+				pendingPoliceHeliDamages_.push_back(hd);
 			break;
 		}
 		case PacketType::WaveStateUpdate: {
@@ -7270,6 +7433,14 @@ bool NetClientSession::PopCoopSaveChunkAckEvent(CoopSaveChunkAckPacket &out)
 	if(pendingCoopSaveAcks_.empty()) return false;
 	out = pendingCoopSaveAcks_.front();
 	pendingCoopSaveAcks_.pop_front();
+	return true;
+}
+
+bool NetClientSession::PopPoliceHeliDamageEvent(PoliceHeliDamageEvent &out)
+{
+	if(pendingPoliceHeliDamages_.empty()) return false;
+	out = pendingPoliceHeliDamages_.front();
+	pendingPoliceHeliDamages_.pop_front();
 	return true;
 }
 

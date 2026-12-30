@@ -629,6 +629,28 @@ void TestDriveByAndPassengerPolish()
 	std::printf("  drive-by geometry, 4-door mapping, friendly passenger board, enter/exit curves & comfort filter PASS\n");
 }
 
+void TestWorldHeadCenterYawRotation()
+{
+	// Verify WorldHeadCenter() rotates body-local headLocalOffset by bodyYawRad (matching VrRemoteBodyIK).
+	NetVrRigSnapshot s{};
+	s.rootPos = { 100.0f, 200.0f, 15.0f };
+	s.headLocalOffset = { 0.40f, 0.0f, 0.0f }; // 40 cm lean to body-right (+X)
+
+	s.bodyYawRad = 0.0f;
+	Vec3 h0 = s.WorldHeadCenter();
+	assert(std::fabs(h0.x - 100.40f) < 1e-4f && std::fabs(h0.y - 200.0f) < 1e-4f);
+
+	s.bodyYawRad = 3.14159265f * 0.5f; // +90 deg CCW -> local +X rotates to world +Y
+	Vec3 h90 = s.WorldHeadCenter();
+	assert(std::fabs(h90.x - 100.0f) < 1e-4f && std::fabs(h90.y - 200.40f) < 1e-4f);
+
+	s.bodyYawRad = 3.14159265f; // +180 deg -> local +X rotates to world -X
+	Vec3 h180 = s.WorldHeadCenter();
+	assert(std::fabs(h180.x - 99.60f) < 1e-4f && std::fabs(h180.y - 200.0f) < 1e-4f);
+
+	std::printf("  WorldHeadCenter bodyYawRad rotation alignment PASS\n");
+}
+
 } // namespace
 
 int main()
@@ -643,6 +665,7 @@ int main()
 	TestV3RigLocomotionAndWantedCodec();
 	TestProjectileAndFlamethrowerSync();
 	TestDriveByAndPassengerPolish();
+	TestWorldHeadCenterYawRotation();
 	std::printf("test-net-quantize PASS\n");
 	return 0;
 }

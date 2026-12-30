@@ -274,6 +274,8 @@ public:
 	void ForceStartMatch(uint32_t nowMs);
 	// Phase V3-9: WAN NAT hole-punch & Dedicated Server Production Hardening API:
 	bool SendNatPunchTo(const std::string &ip, uint16_t port);
+	bool SendRawDatagram(const std::string &host, uint16_t port, const uint8_t *data, size_t len);
+	bool PopInterceptedRawDatagram(RawDatagram &out);
 	bool KickPlayer(uint8_t playerId, const std::string &reason = "");
 	bool BanPlayer(uint8_t playerId, const std::string &reason = "");
 	void BanIp(const std::string &ip);
@@ -481,7 +483,12 @@ private:
 	CoopCutsceneSyncEvent activeCutsceneStart_{};
 	uint32_t activeCutsceneStartServerMs_ = 0;
 	bool hasActiveCutsceneStart_ = false;
-	std::unordered_map<uint8_t, CoopReviveActionInput> activeReviveInputs_;
+	static constexpr uint32_t kReviveHoldTtlMs = 350u;
+	struct ActiveReviveHold {
+		CoopReviveActionInput input{};
+		uint32_t expiresAtMs = 0;
+	};
+	std::unordered_map<uint8_t, ActiveReviveHold> activeReviveInputs_;
 	uint32_t lastStoryCoopStepMs_ = 0;
 	MatchLifecycleState matchState_{};
 	uint32_t matchPhaseStartedMs_ = 0;
@@ -676,6 +683,7 @@ public:
 	const NetPoliceHeliState &CurrentPoliceHeliState(uint8_t slot = 0u) const { return policeHeliStates_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
 	bool HasPoliceHeliState(uint8_t slot = 0u) const { return hasPoliceHeliState_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
 	uint32_t PoliceHeliLastUpdateMs(uint8_t slot = 0u) const { return policeHeliLastUpdateMs_[slot < kMaxPoliceHeliSlots ? slot : 0u]; }
+	bool PopPoliceHeliDamageEvent(PoliceHeliDamageEvent &out);
 	bool PopPingEvent(Ping3dNotification &out);
 	bool PopVoicePacket(VoiceWirePacket &out);
 	bool PopAssignedEntityNetId(EntityAssignNetIdEvent &out);
@@ -747,6 +755,7 @@ private:
 	std::array<NetPoliceHeliState, kMaxPoliceHeliSlots> policeHeliStates_{};
 	std::array<bool, kMaxPoliceHeliSlots> hasPoliceHeliState_{};
 	std::array<uint32_t, kMaxPoliceHeliSlots> policeHeliLastUpdateMs_{};
+	std::deque<PoliceHeliDamageEvent> pendingPoliceHeliDamages_;
 	std::deque<Ping3dNotification> pendingPings_;
 	std::deque<VoiceWirePacket> pendingVoice_;
 	std::deque<EntityAssignNetIdEvent> pendingAssignedIds_;

@@ -380,15 +380,19 @@ struct NetVrRigSnapshot {
 			(invulnerable ? (1u << 4u) : 0u));
 	}
 
-	// Returns world-space head center (incorporating crouch and clamped roomscale offset)
-	// for VR-aligned lag-compensated head hitbox checks.
+	// Returns world-space head center (incorporating crouch and yaw-rotated clamped roomscale offset)
+	// for VR-aligned lag-compensated head hitbox checks matching VrRemoteBodyIK.
 	Vec3 WorldHeadCenter() const
 	{
 		const Vec3 clamped = ClampHeadLocalOffset(headLocalOffset);
+		const float c = std::cos(bodyYawRad);
+		const float s = std::sin(bodyYawRad);
+		const float worldOffX = clamped.x * c - clamped.y * s;
+		const float worldOffY = clamped.x * s + clamped.y * c;
 		const float standingEyeZ = kStandingPelvisToEyeZ - ClampF(crouchFraction, 0.0f, 1.0f) * kCrouchEyeDropZ;
 		return {
-			rootPos.x + clamped.x,
-			rootPos.y + clamped.y,
+			rootPos.x + worldOffX,
+			rootPos.y + worldOffY,
 			rootPos.z + standingEyeZ + clamped.z
 		};
 	}

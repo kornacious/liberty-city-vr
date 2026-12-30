@@ -93,12 +93,17 @@ enum class MpMenuRowAction : uint8_t {
 	SwitchTeam,
 	ScanLan,
 	CycleDirectIpOctet,
+	EditDirectPort,
+	EditRoomCode,
+	EditBrokerIp,
 	CycleJoinPassword,
 	DirectConnect,
 	SaveFavorite,
 	JoinRoomCode,
 	JoinLanServer,
 	JoinFavorite,
+	DeleteFavorite,
+	EditPlayerName,
 	TransferLeadToPeer,
 	SaveCoopCampaignNow,
 	SendPing,
@@ -181,6 +186,9 @@ struct MpMenuSnapshotInput {
 	std::string directHostIp = "127.0.0.1";
 	uint16_t directPort = kDefaultGamePort;
 	std::string targetJoinRoomCode;
+	std::string brokerIp;
+	uint16_t brokerPort = kDefaultBrokerPort;
+	std::string playerName;
 	std::string lobbyPassword;
 	std::string joinPassword;
 	GameModeId selectedMode = GameModeId::StoryCoop;
@@ -287,6 +295,7 @@ inline bool IsMpRowStepperAction(MpMenuRowAction action)
 	case MpMenuRowAction::CycleLobbyPassword:
 	case MpMenuRowAction::SwitchTeam:
 	case MpMenuRowAction::CycleDirectIpOctet:
+	case MpMenuRowAction::EditDirectPort:
 	case MpMenuRowAction::CycleJoinPassword:
 	case MpMenuRowAction::CycleCoopActivity:
 	case MpMenuRowAction::CycleVoice:
@@ -481,8 +490,11 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		}
 
 		pushHeader("DIRECT IP & ROOM CODE");
-		pushRow("TARGET IP (-/+ | TAP +10)", s.directHostIp, editableOffline, MpMenuRowAction::CycleDirectIpOctet);
-		pushRow("JOIN PASSWORD", s.joinPassword.empty() ? "NONE" : s.joinPassword,
+		pushRow("TARGET IP / HOST (A:TYPE)", s.directHostIp, editableOffline, MpMenuRowAction::CycleDirectIpOctet);
+		char portBuf[16]{};
+		std::snprintf(portBuf, sizeof(portBuf), "%u", static_cast<unsigned>(s.directPort));
+		pushRow("TARGET PORT (A:TYPE)", portBuf, editableOffline, MpMenuRowAction::EditDirectPort);
+		pushRow("JOIN PASSWORD (A:TYPE)", s.joinPassword.empty() ? "NONE" : s.joinPassword,
 		        editableOffline, MpMenuRowAction::CycleJoinPassword);
 		char directBuf[48]{};
 		std::snprintf(directBuf, sizeof(directBuf), "%s:%u",
@@ -491,6 +503,9 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		const std::string codeVal = !s.targetJoinRoomCode.empty()
 			? s.targetJoinRoomCode
 			: (!s.lanServers.empty() ? s.lanServers[0].beacon.roomCode : "LC-XXXX");
+		pushRow("ROOM CODE (A:TYPE)", codeVal, editableOffline, MpMenuRowAction::EditRoomCode);
+		pushRow("WAN BROKER (A:TYPE)", s.brokerIp.empty() ? "NONE (LAN ONLY)" : s.brokerIp,
+		        editableOffline, MpMenuRowAction::EditBrokerIp);
 		pushRow("JOIN ROOM CODE", codeVal,
 		        editableOffline && (!s.targetJoinRoomCode.empty() || !s.lanServers.empty()),
 		        MpMenuRowAction::JoinRoomCode);
@@ -504,6 +519,7 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 				std::snprintf(fval, sizeof(fval), "%s:%u",
 				              fav.hostIp.c_str(), static_cast<unsigned>(fav.port));
 				pushRow(std::string("[FAV] ") + fav.name, fval, editableOffline, MpMenuRowAction::JoinFavorite, fi);
+				pushRow("  -> REMOVE FAVORITE", fav.name, editableOffline, MpMenuRowAction::DeleteFavorite, fi);
 			}
 		}
 	}else if(tab == MpHubTab::Rules){
@@ -701,6 +717,8 @@ inline MpMenuPageView BuildMultiplayerMenuPage(MpHubTab tab, const MpMenuSnapsho
 		        false);
 
 		pushHeader("IDENTITY & DISPLAY");
+		pushRow("PLAYER NAME (A:TYPE)", s.playerName.empty() ? "DEFAULT VR" : s.playerName,
+		        editableOffline, MpMenuRowAction::EditPlayerName);
 		pushRow("PLAYER NAMEPLATES", s.showPlayerNameplates ? "ON" : "OFF", true, MpMenuRowAction::CycleNameplates);
 		pushRow("PLAYER AVATAR",
 		        s.avatarLockedByMode ? (s.localAvatarName + " (ROLE)") : s.localAvatarName,

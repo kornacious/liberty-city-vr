@@ -11,6 +11,7 @@
 #include "QuestUpstate.h"
 #include "NetGameSession.h"
 #include "NetMatchRules.h"
+#include "NetMultiplayerMenuModel.h"
 #include "NetObjectiveModes.h"
 #include "client/FlatVrRigInput.h"
 #include "XrMath.h"
@@ -1070,12 +1071,20 @@ struct FlatClientState {
 			if(!snap.lanServers.empty() && snap.role == NetGameSession::SessionRole::Offline){
 				ImGui::Separator();
 				ImGui::Text("LAN Servers (%zu):", snap.lanServers.size());
-				for(const auto &s : snap.lanServers){
-					char label[128];
-					std::snprintf(label, sizeof(label), "Join %s (%s %u/%u)",
-						s.beacon.serverName.c_str(), s.beacon.roomCode.c_str(),
-						unsigned(s.beacon.activePlayers), unsigned(s.beacon.maxPlayers));
-					if(ImGui::Button(label)){
+				const EngineVariant localEng = QuestUpstate::Active() ? EngineVariant::Upstate : EngineVariant::Classic;
+				const WeaponTableVariant localWep = WeaponTableVariant::StockGta3;
+				for(size_t si = 0; si < snap.lanServers.size(); ++si){
+					const auto &s = snap.lanServers[si];
+					const bool compat = (s.beacon.protocolVersion == kProtocolVersion &&
+					                     s.beacon.engine == localEng &&
+					                     s.beacon.weapons == localWep);
+					const std::string tag = FormatLanServerCompatTag(s.beacon, localEng, localWep);
+					char label[160];
+					std::snprintf(label, sizeof(label), "Join %s (%s)##lan%zu",
+						s.beacon.serverName.c_str(), tag.c_str(), si);
+					if(!compat){
+						ImGui::TextDisabled("%s (%s)", s.beacon.serverName.c_str(), tag.c_str());
+					}else if(ImGui::Button(label)){
 						NetGameSession::SetLocalPlayerName(playerNameBuf);
 						NetGameSession::RequestJoinWithReload(s.hostIp, s.beacon.gamePort);
 					}

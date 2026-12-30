@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 
@@ -80,8 +81,26 @@ public:
 		if(host_ == nullptr)
 			return false;
 		host_->mtu = kMaxSafeMtu;
+		host_->intercept = &EnetUdpTransport::InterceptCallback;
 		boundPort_ = host_->address.port;
 		isServer_ = true;
+		return true;
+	}
+
+	bool BindClientEphemeral() override
+	{
+		if(!initialized_)
+			return false;
+		if(host_ != nullptr && !isServer_ && peers_.empty())
+			return true;
+		Shutdown();
+		host_ = enet_host_create(nullptr, 1, static_cast<size_t>(Channel::Count), 0, 0);
+		if(host_ == nullptr)
+			return false;
+		host_->mtu = kMaxSafeMtu;
+		host_->intercept = &EnetUdpTransport::InterceptCallback;
+		boundPort_ = host_->address.port;
+		isServer_ = false;
 		return true;
 	}
 
@@ -89,12 +108,16 @@ public:
 	{
 		if(!initialized_)
 			return false;
-		Shutdown();
-
-		host_ = enet_host_create(nullptr, 1, static_cast<size_t>(Channel::Count), 0, 0);
-		if(host_ == nullptr)
-			return false;
-		host_->mtu = kMaxSafeMtu;
+		// Reuse a pre-bound ephemeral client ENetHost (used for single-socket WAN NAT hole-punching)
+		// so the outbound ENet connect leaves from the exact same NAT-mapped UDP port!
+		if(host_ == nullptr || isServer_ || !peers_.empty()){
+			Shutdown();
+			host_ = enet_host_create(nullptr, 1, static_cast<size_t>(Channel::Count), 0, 0);
+			if(host_ == nullptr)
+				return false;
+			host_->mtu = kMaxSafeMtu;
+			host_->intercept = &EnetUdpTransport::InterceptCallback;
+		}
 
 		ENetAddress addr{};
 		if(enet_address_set_host(&addr, hostStr.c_str()) != 0){
@@ -112,6 +135,7 @@ public:
 		const PeerHandle handle = nextPeerHandle_++;
 		peer->data = reinterpret_cast<void *>(static_cast<uintptr_t>(handle));
 		peers_[handle] = peer;
+		enet_host_flush(host_);
 		return true;
 	}
 
@@ -120,8 +144,12 @@ public:
 		auto it = peers_.find(peerHandle);
 		if(it == peers_.end())
 			return;
+		if(host_ != nullptr)
+			enet_host_flush(host_);
 		if(it->second != nullptr)
-			enet_peer_disconnect(it->second, 0);
+			enet_peer_disconnect_later(it->second, 0);
+		if(host_ != nullptr)
+			enet_host_flush(host_);
 		peers_.erase(it);
 	}
 
@@ -136,6 +164,7 @@ public:
 			enet_host_destroy(host_);
 			host_ = nullptr;
 		}
+		interceptedRaw_.clear();
 		boundPort_ = 0;
 		isServer_ = false;
 	}
@@ -156,10 +185,16 @@ public:
 			enet_packet_destroy(pkt);
 			return false;
 		}
-		enet_host_flush(host_);
+		// Coalesce per-tick outbound ENet commands; Flush() / Poll() dispatches them together.
 		stats_.bytesSent += size + 40u;
 		stats_.packetsSent += 1u;
 		return true;
+	}
+
+	void Flush() override
+	{
+		if(host_ != nullptr)
+			enet_host_flush(host_);
 	}
 
 	void Poll(uint32_t /*nowMs*/, std::vector<TransportEvent> &outEvents) override
@@ -167,6 +202,12 @@ public:
 		outEvents.clear();
 		if(host_ == nullptr)
 			return;
+
+		struct ActivePollGuard {
+			EnetUdpTransport *prev;
+			explicit ActivePollGuard(EnetUdpTransport *cur) : prev(tActivePollTransport) { tActivePollTransport = cur; }
+			~ActivePollGuard() { tActivePollTransport = prev; }
+		} pollGuard(this);
 
 		ENetEvent ev{};
 		while(enet_host_service(host_, &ev, 0) > 0){
@@ -223,17 +264,32 @@ public:
 
 	bool SendRawPunchDatagram(const std::string &ip, uint16_t port) override
 	{
-		if(host_ == nullptr || ip.empty() || port == 0u)
+		static const uint8_t kPunchMagic[4] = { 'L', 'C', 'V', 'P' };
+		return SendRawDatagram(ip, port, kPunchMagic, sizeof(kPunchMagic));
+	}
+
+	bool SendRawDatagram(const std::string &hostStr, uint16_t port,
+	                     const uint8_t *data, size_t len) override
+	{
+		if(host_ == nullptr || hostStr.empty() || port == 0u || data == nullptr || len == 0u)
 			return false;
 		ENetAddress dst{};
-		if(enet_address_set_host(&dst, ip.c_str()) != 0)
+		if(enet_address_set_host(&dst, hostStr.c_str()) != 0)
 			return false;
 		dst.port = port;
-		static const uint8_t kPunchMagic[4] = { 'L', 'C', 'V', 'P' };
 		ENetBuffer buf{};
-		buf.data = const_cast<uint8_t *>(kPunchMagic);
-		buf.dataLength = sizeof(kPunchMagic);
+		buf.data = const_cast<uint8_t *>(data);
+		buf.dataLength = len;
 		return enet_socket_send(host_->socket, &dst, &buf, 1) >= 0;
+	}
+
+	bool PopInterceptedRawDatagram(RawDatagram &out) override
+	{
+		if(interceptedRaw_.empty())
+			return false;
+		out = std::move(interceptedRaw_.front());
+		interceptedRaw_.pop_front();
+		return true;
 	}
 
 	std::string GetPeerRemoteIp(PeerHandle peerHandle) const override
@@ -248,12 +304,45 @@ public:
 	}
 
 private:
+	static int ENET_CALLBACK InterceptCallback(ENetHost *host, ENetEvent * /*event*/)
+	{
+		if(host == nullptr || host->receivedData == nullptr || host->receivedDataLength < 4u)
+			return 0;
+		const uint8_t *d = host->receivedData;
+		// Swallow NAT hole-punch probe datagrams silently before ENet header validation.
+		if(d[0] == 'L' && d[1] == 'C' && d[2] == 'V' && d[3] == 'P')
+			return 1;
+		// Intercept little-endian kProtocolMagic (0x4C435652u) raw broker datagrams sharing the ENet socket.
+		const uint32_t magicLe =
+			static_cast<uint32_t>(d[0]) |
+			(static_cast<uint32_t>(d[1]) << 8u) |
+			(static_cast<uint32_t>(d[2]) << 16u) |
+			(static_cast<uint32_t>(d[3]) << 24u);
+		if(magicLe == kProtocolMagic){
+			if(tActivePollTransport != nullptr && tActivePollTransport->host_ == host &&
+			   tActivePollTransport->interceptedRaw_.size() < 64u){
+				RawDatagram raw{};
+				char ipBuf[64]{};
+				if(enet_address_get_host_ip(&host->receivedAddress, ipBuf, sizeof(ipBuf)) == 0)
+					raw.fromIp = ipBuf;
+				raw.fromPort = host->receivedAddress.port;
+				raw.data.assign(d, d + host->receivedDataLength);
+				tActivePollTransport->interceptedRaw_.push_back(std::move(raw));
+			}
+			return 1;
+		}
+		return 0;
+	}
+
+	static inline thread_local EnetUdpTransport *tActivePollTransport = nullptr;
+
 	bool initialized_ = false;
 	bool isServer_ = false;
 	ENetHost *host_ = nullptr;
 	uint16_t boundPort_ = 0;
 	PeerHandle nextPeerHandle_ = 1;
 	std::unordered_map<PeerHandle, ENetPeer *> peers_;
+	std::deque<RawDatagram> interceptedRaw_;
 	TransportStats stats_{};
 };
 

@@ -70,12 +70,14 @@
 #include "ModelIndices.h"
 #include "ModelInfo.h"
 #include "Object.h"
+#include "OnscreenTimer.h"
 #include "Pad.h"
 #include "Particle.h"
 #include "PathFind.h"
 #include "Ped.h"
 #include "PedType.h"
 #include "Pickups.h"
+#include "Plane.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
 #include "PointLights.h"
@@ -95,6 +97,7 @@
 #include "Text.h"
 #include "Timer.h"
 #include "Train.h"
+#include "User.h"
 #include "Vehicle.h"
 #include "VehicleModelInfo.h"
 #include "VisibilityPlugins.h"
@@ -464,6 +467,7 @@ std::vector<SavedFavoriteServer> gFavoriteServers;
 bool gFavoritesLoaded = false;
 std::string gTargetJoinRoomCode;
 std::string gPendingBrokerLookupCode;
+uint32_t gPendingBrokerLookupStartMs = 0u;
 std::array<uint8_t, 16> gHostBrokerToken{};
 uint32_t gLastBrokerRegisterMs = 0;
 std::string gStatusText = "OFFLINE";
@@ -471,6 +475,7 @@ bool gBoundaryWarning = false;
 
 std::unique_ptr<NetCoordinator> gHostCoordinator;
 std::unique_ptr<NetClientSession> gClient;
+std::unique_ptr<INetTransport> gPendingWanTransport;
 LanDiscoveryResponder gLanResponder;
 LanDiscoveryScanner gLanScanner;
 NetRoomBrokerClient gBrokerClient;
@@ -537,6 +542,7 @@ uint8_t gLastAppliedWantedStars = 0;
 uint8_t gOwnEarnedWantedStars = 0;
 bool gLocalWantedBorrowed = false;
 std::unordered_map<uint8_t, WantedPeerHold> gWantedPeerHolds;
+WantedPeerHold gServerWantedHold{};
 uint32_t gLastCopHandoverScanMs = 0;
 uint32_t gLastNativeHeliBroadcastMs = 0;
 std::array<bool, kMaxPoliceHeliSlots> gLocalNativeHeliWasActive{};
@@ -1069,13 +1075,20 @@ bool SaveSinglePlayerTempSnapshot()
 
 void PushNetPager(const std::string &msg);
 
+std::string gDisconnectBannerPrefix = "Disconnected from server";
+uint32_t gLastLocalWaterCannonMs = 0;
+
 void ShowDisconnectCountdownBanner(int secLeft)
 {
-	char msg[128];
+	char msg[160];
+	const char *prefix = gDisconnectBannerPrefix.empty()
+		? "Disconnected from server"
+		: gDisconnectBannerPrefix.c_str();
+	const char *dest = gEnteredMpFromMainMenu ? "main menu" : "singleplayer";
 	std::snprintf(msg, sizeof(msg),
-		"Disconnected from server, returning to singleplayer in %d", secLeft);
+		"%s, returning to %s in %d", prefix, dest, secLeft);
 	PushNetPager(msg);
-	wchar wmsg[128];
+	wchar wmsg[160];
 	AsciiToUnicode(msg, wmsg);
 	CMessages::AddMessageJumpQ(wmsg, 1100, 0);
 	if(DMAudio.IsAudioInitialised())
@@ -1715,6 +1728,7 @@ void DestroyAllWorldEntities()
 	gOwnEarnedWantedStars = 0;
 	gLocalWantedBorrowed = false;
 	gWantedPeerHolds.clear();
+	gServerWantedHold = WantedPeerHold{};
 	gLastCopHandoverScanMs = 0;
 	gLastNativeHeliBroadcastMs = 0;
 	gLocalNativeHeliWasActive.fill(false);
@@ -2902,6 +2916,8 @@ void GrantModeStarterLoadout(GameModeId mode, uint8_t teamId, CPlayerPed *ped, b
 	if(ped == nil || mode == GameModeId::FreeRoamCoop || mode == GameModeId::FreeRoamNoTraffic ||
 	   mode == GameModeId::StoryCoop)
 		return;
+	// Strip leftover weapons from singleplayer or prior competitive rounds so starter loadouts stay fair.
+	ped->ClearWeapons();
 	if(mode == GameModeId::FenTy1_DeathmatchStealth || mode == GameModeId::FenTy3_TeamDeathmatchStealth){
 		GiveWeaponLoaded(ped, WEAPONTYPE_BASEBALLBAT, 1);
 		GiveWeaponLoaded(ped, WEAPONTYPE_COLT45, 120);
@@ -3397,7 +3413,9 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 	if(mi == nil || mi->GetModelType() != MITYPE_VEHICLE)
 		return nil;
 	CVehicleModelInfo *vmi = static_cast<CVehicleModelInfo *>(mi);
-	if(vmi->m_vehicleType != VEHICLE_TYPE_CAR && vmi->m_vehicleType != VEHICLE_TYPE_BOAT)
+	const bool isMissionAir = !ambientReplica &&
+		(vmi->m_vehicleType == VEHICLE_TYPE_HELI || vmi->m_vehicleType == VEHICLE_TYPE_PLANE);
+	if(vmi->m_vehicleType != VEHICLE_TYPE_CAR && vmi->m_vehicleType != VEHICLE_TYPE_BOAT && !isMissionAir)
 		return nil;
 	if(!CStreaming::HasModelLoaded(modelId) || mi->GetRwObject() == nil){
 		const bool urgentModeVeh = !ambientReplica ||
@@ -3415,10 +3433,12 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 	// increments CCarCtrl::NumRandomCars just like native traffic and prevents 2x city doubling),
 	// with bIsLocked = true so local GTA III reapers never delete an active remote replica.
 	CVehicle *veh = nil;
-	const bool isBoat = (mi->GetModelType() == MITYPE_VEHICLE &&
-	                     static_cast<CVehicleModelInfo *>(mi)->m_vehicleType == VEHICLE_TYPE_BOAT);
-	if(isBoat)
+	if(vmi->m_vehicleType == VEHICLE_TYPE_BOAT)
 		veh = new CBoat(modelId, ambientReplica ? RANDOM_VEHICLE : MISSION_VEHICLE);
+	else if(vmi->m_vehicleType == VEHICLE_TYPE_HELI)
+		veh = new CHeli(modelId, MISSION_VEHICLE);
+	else if(vmi->m_vehicleType == VEHICLE_TYPE_PLANE)
+		veh = new CPlane(modelId, MISSION_VEHICLE);
 	else
 		veh = new CAutomobile(modelId, ambientReplica ? RANDOM_VEHICLE : MISSION_VEHICLE);
 	ResetVehicleExtrasAfterSpawn();
@@ -3432,6 +3452,13 @@ CVehicle *SpawnSyncedVehicle(uint16_t modelId, const Vec3 &pos,
 	veh->m_nDoorLock = CARLOCK_UNLOCKED;
 	veh->m_bSirenOrAlarm = false;
 	CWorld::Add(veh);
+	if(isMissionAir){
+		// Prevent local flight/heli autopilot from fighting Lead's 6DoF mission aircraft poses,
+		// while keeping collision enabled so non-lead rockets/bullets can hit S.A.M. / The Exchange!
+		veh->RemoveFromMovingList();
+		veh->SetIsStatic(true);
+		veh->bUsesCollision = true;
+	}
 	return veh;
 }
 
@@ -5929,7 +5956,8 @@ bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate)
 		return false;
 	if(!isStoryMissionVeh && !bypassTrafficGate && gClient->ServerManifest().traffic == TrafficDensityMode::Off)
 		return false;
-	if((!v->IsCar() && !v->IsBoat()) || v->IsTrain() || v->IsHeli() || v->IsRealPlane())
+	const bool allowedMissionAir = isStoryMissionVeh && (v->IsHeli() || v->IsRealPlane());
+	if((!v->IsCar() && !v->IsBoat() && !allowedMissionAir) || v->IsTrain())
 		return false;
 	if(!isStoryMissionVeh && (v->VehicleCreatedBy != RANDOM_VEHICLE || v->bIsLocked))
 		return false;
@@ -6011,14 +6039,23 @@ bool ClaimLocalPedIfEligible(CPed *p)
 
 	// Phase V3-11: Apply Dynamic Difficulty scaling once to hostile MISSION_CHAR peds on Lead.
 	if(isStoryMissionPed && !gScaledMissionPedRefs.count(ref)){
-		gScaledMissionPedRefs.insert(ref);
+		CPlayerPed *lp = FindPlayerPed();
 		const bool isGangOrCrim = (p->m_nPedType >= PEDTYPE_GANG1 && p->m_nPedType <= PEDTYPE_GANG9) ||
 		                          p->m_nPedType == PEDTYPE_CRIMINAL;
-		const bool threatensPlayer = (p->m_pSeekTarget != nil && p->m_pSeekTarget == FindPlayerPed());
+		const bool armedWithFirearm = (p->GetWeapon() != nil &&
+		                               p->GetWeapon()->m_eWeaponType >= WEAPONTYPE_COLT45 &&
+		                               p->GetWeapon()->m_eWeaponType <= WEAPONTYPE_FLAMETHROWER);
+		const bool threatensPlayer =
+			(lp != nil && (p->m_pSeekTarget == lp || p->m_threatEntity == lp ||
+			               p->m_pedInObjective == lp || p->m_pPointGunAt == lp)) ||
+			p->m_objective == OBJECTIVE_KILL_CHAR_ON_FOOT ||
+			p->m_objective == OBJECTIVE_KILL_CHAR_ANY_MEANS ||
+			(armedWithFirearm && (isGangOrCrim || p->m_nPedType == PEDTYPE_SPECIAL));
 		const bool friendlyOrEscort = (p->m_nPedType == PEDTYPE_SPECIAL || p->m_nPedType == PEDTYPE_CIVFEMALE ||
 		                               p->m_nPedType == PEDTYPE_CIVMALE || p->m_nPedType == PEDTYPE_PROSTITUTE) &&
 		                              !threatensPlayer;
 		if(ShouldScaleMissionPedForDifficulty(true, false, friendlyOrEscort, threatensPlayer, isGangOrCrim)){
+			gScaledMissionPedRefs.insert(ref);
 			const uint8_t activeCrew = static_cast<uint8_t>(std::clamp<size_t>(gRemoteProxies.size() + 1u, 1u, 4u));
 			const auto diff = ComputeCoopDifficultyScaling(gClient->ServerManifest().coopDifficulty, activeCrew);
 			p->m_fHealth = ScaleMissionPedHealth(p->m_fHealth, diff);
@@ -6400,21 +6437,44 @@ bool OnDistributedShouldBlockPedDamage(CPed *ped, CEntity *attacker, int32_t wea
 		   gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::MissionActive){
 			if(gLocalCoopDowned || gLocalCoopSpectating)
 				return true;
-			const uint8_t activeCrew = static_cast<uint8_t>(std::clamp<size_t>(gRemoteProxies.size() + 1u, 1u, 4u));
-			const auto diff = ComputeCoopDifficultyScaling(gClient->ServerManifest().coopDifficulty, activeCrew);
-			const float scaledDmg = ScaleIncomingNpcDamage(damage, diff);
-			const float extraDmg = std::max(0.0f, scaledDmg - damage);
-			if(extraDmg > 0.0f){
-				if(localPed->m_fArmour >= extraDmg)
-					localPed->m_fArmour -= extraDmg;
-				else{
-					const float rem = extraDmg - localPed->m_fArmour;
-					localPed->m_fArmour = 0.0f;
-					localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth - rem);
+			// Only apply incoming NPC difficulty scaling to actual NPC/enemy attackers
+			// (never multiplying fall damage, drowning, self-grenades, environmental fire, or parked car crashes!).
+			bool attackerIsHostileNpc = false;
+			if(attacker != nil && attacker != localPed){
+				if(attacker->IsPed()){
+					CPed *aped = static_cast<CPed *>(attacker);
+					bool isRemotePlayer = false;
+					FindRemotePedReplicaInfo(aped, nullptr, &isRemotePlayer, nullptr);
+					attackerIsHostileNpc = !aped->IsPlayer() && !isRemotePlayer;
+				}else if(attacker->IsVehicle()){
+					CVehicle *aveh = static_cast<CVehicle *>(attacker);
+					if(aveh->pDriver != nil){
+						bool isRemotePlayer = false;
+						FindRemotePedReplicaInfo(aveh->pDriver, nullptr, &isRemotePlayer, nullptr);
+						attackerIsHostileNpc = !aveh->pDriver->IsPlayer() && !isRemotePlayer;
+					}
+				}
+			}
+			if(attackerIsHostileNpc){
+				const uint8_t activeCrew = static_cast<uint8_t>(std::clamp<size_t>(gRemoteProxies.size() + 1u, 1u, 4u));
+				const auto diff = ComputeCoopDifficultyScaling(gClient->ServerManifest().coopDifficulty, activeCrew);
+				const float scaledDmg = ScaleIncomingNpcDamage(damage, diff);
+				const float extraDmg = std::max(0.0f, scaledDmg - damage);
+				if(extraDmg > 0.0f){
+					if(localPed->m_fArmour >= extraDmg)
+						localPed->m_fArmour -= extraDmg;
+					else{
+						const float rem = extraDmg - localPed->m_fArmour;
+						localPed->m_fArmour = 0.0f;
+						localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth - rem);
+					}
 				}
 			}
 			const float effectivePool = localPed->m_fHealth + localPed->m_fArmour;
-			if(effectivePool - damage <= 1.0f && !gRemoteProxies.empty()){
+			const bool canUseDownedOrLives =
+				!gClient->IsStoryCoopTeamWiped() &&
+				(!gRemoteProxies.empty() || gClient->CurrentStoryCoopMissionState().sharedLivesRemaining > 0u);
+			if(effectivePool - damage <= 1.0f && canUseDownedOrLives){
 				localPed->m_fArmour = 0.0f;
 				localPed->m_fHealth = 1.0f;
 				gLocalCoopDowned = true;
@@ -6423,7 +6483,9 @@ bool OnDistributedShouldBlockPedDamage(CPed *ped, CEntity *attacker, int32_t wea
 				dev.kind = CoopObjectiveTriggerKind::DownedReported;
 				dev.pos = { lp.x, lp.y, lp.z };
 				gClient->SendCoopObjectiveTrigger(dev);
-				ShowModeHudBanner("DOWNED! WAIT FOR TEAMMATE VR REVIVE", 3000u, SOUND_FRONTEND_FAIL);
+				ShowModeHudBanner(gRemoteProxies.empty()
+					? "DOWNED! USING SHARED LIFE..."
+					: "DOWNED! WAIT FOR TEAMMATE VR REVIVE", 3000u, SOUND_FRONTEND_FAIL);
 				return true;
 			}
 		}
@@ -6509,14 +6571,53 @@ bool OnDistributedShouldBlockPedDamage(CPed *ped, CEntity *attacker, int32_t wea
 	return true; // Remote ped replica is proofed against local physics/AI out-of-sync damage.
 }
 
+bool OnShouldSuppressStoryCoopDeathArrest()
+{
+	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
+		return false;
+	if(gClient->ServerManifest().mode != GameModeId::StoryCoop)
+		return false;
+	if(!CTheScripts::IsPlayerOnAMission())
+		return false;
+	if(gClient->IsStoryCoopTeamWiped())
+		return false;
+	return !gRemoteProxies.empty() || gClient->CurrentStoryCoopMissionState().sharedLivesRemaining > 0u;
+}
+
 bool OnDistributedShouldBlockPedSetDie(CPed *ped)
 {
 	if(gAllowReplicaDamageGuard > 0 || ped == nil || !gClient ||
 	   gClient->GetState() != NetClientSession::State::Connected)
 		return false;
 	CPlayerPed *localPed = FindPlayerPed();
-	if(ped == localPed)
-		return gClient->ServerManifest().allowCheats && IsLocalPlayerInvulnerable(localPed);
+	if(ped == localPed){
+		if(gClient->ServerManifest().allowCheats && IsLocalPlayerInvulnerable(localPed))
+			return true;
+		// In Story Co-op during an active mission, intercept lethal non-InflictDamage deaths
+		// (drowning, car explosions, script/fall kills) into the Downed/Shared-Lives gate instead
+		// of instantly killing Lead and failing the mission while teammates/lives remain!
+		if(gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+		   gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::MissionActive){
+			if(gLocalCoopDowned || gLocalCoopSpectating)
+				return true;
+			if(!gClient->IsStoryCoopTeamWiped() &&
+			   (!gRemoteProxies.empty() || gClient->CurrentStoryCoopMissionState().sharedLivesRemaining > 0u)){
+				localPed->m_fArmour = 0.0f;
+				localPed->m_fHealth = 1.0f;
+				gLocalCoopDowned = true;
+				const CVector lp = localPed->GetPosition();
+				CoopObjectiveTriggerEvent dev{};
+				dev.kind = CoopObjectiveTriggerKind::DownedReported;
+				dev.pos = { lp.x, lp.y, lp.z };
+				gClient->SendCoopObjectiveTrigger(dev);
+				ShowModeHudBanner(gRemoteProxies.empty()
+					? "DOWNED! USING SHARED LIFE..."
+					: "DOWNED! WAIT FOR TEAMMATE VR REVIVE", 3000u, SOUND_FRONTEND_FAIL);
+				return true;
+			}
+		}
+		return false;
+	}
 	return FindRemotePedReplicaInfo(ped);
 }
 
@@ -6598,6 +6699,11 @@ void ArmAllWantedPeerHolds(uint8_t newLocalTargetStars, uint32_t nowMs)
 		if(peerStars > newLocalTargetStars)
 			HoldWantedPeer(gWantedPeerHolds[kv.first], peerStars, newLocalTargetStars, nowMs);
 	}
+	if(gClient && gClient->GetState() == NetClientSession::State::Connected){
+		const uint8_t srvStars = gClient->EffectiveWantedStars();
+		if(srvStars > newLocalTargetStars)
+			HoldWantedPeer(gServerWantedHold, srvStars, newLocalTargetStars, nowMs);
+	}
 }
 
 void OnDistributedVehicleResprayed(CVehicle *veh, uint8_t colour1, uint8_t colour2)
@@ -6629,12 +6735,22 @@ void OnDistributedPickupTaken(int16_t modelIndex, float x, float y, float z)
 	}else if(modelIndex == MI_COLLECTABLE1){
 		kind = SharedPickupKind::HiddenPackage;
 		syncable = true;
-		if(isStoryCoop && !gClient->IsLocalScriptLead()){
-			CoopObjectiveTriggerEvent ev{};
-			ev.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
-			ev.modelIndex = static_cast<uint16_t>(MI_COLLECTABLE1);
-			ev.pos = { x, y, z };
-			gClient->SendCoopObjectiveTrigger(ev);
+		if(isStoryCoop){
+			if(gClient->IsLocalScriptLead()){
+				// Share $1,000 Hidden Package discovery bonus with all joined non-lead crew members.
+				CoopMoneyNotification mv{};
+				mv.deltaOrAmount = 1000;
+				mv.reason = CoopMoneyReason::HiddenPackage;
+				mv.targetPlayerId = kInvalidPlayerId;
+				mv.label = "HIDDEN PACKAGE";
+				gClient->SendCoopMoneyEvent(mv);
+			}else{
+				CoopObjectiveTriggerEvent ev{};
+				ev.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
+				ev.modelIndex = static_cast<uint16_t>(MI_COLLECTABLE1);
+				ev.pos = { x, y, z };
+				gClient->SendCoopObjectiveTrigger(ev);
+			}
 		}
 	}else if(modelIndex == MI_PICKUP_HEALTH){
 		kind = SharedPickupKind::Health;
@@ -7387,12 +7503,110 @@ void ClearSyncedCoopMissionObjects()
 	}
 }
 
+bool gCoopDownedLockedControls = false;
+bool gCoopSpectateCamActive = false;
+uint8_t gCoopSpectateTargetPid = kInvalidPlayerId;
+bool gCoopSpectatePrevLatch = false;
+bool gCoopSpectateNextLatch = false;
+bool gPrevCoopTeamWipedSeen = false;
+bool gWasLocalScriptLeadPrev = false;
+std::string gLastLeadSyncedSubtitle;
+std::string gLastLeadSyncedBigTitle;
+std::string gLastNonLeadAppliedSubtitle;
+std::string gLastNonLeadAppliedBigTitle;
+std::vector<std::pair<uint16_t, Vec3>> gSyncedCoopMissionPickups;
+uint32_t gLastMissionPickupForwardMs = 0;
+std::unordered_set<uint8_t> gRestoredCoopCrewPeers;
+
+std::string WideToCleanAsciiCoop(const wchar *w, size_t maxLen)
+{
+	if(w == nil)
+		return {};
+	std::string out;
+	out.reserve(std::min<size_t>(maxLen, 64u));
+	while(*w != 0 && out.size() < maxLen){
+		const uint16 ch = static_cast<uint16>(*w++);
+		if(ch == '~'){
+			while(*w != 0 && *w != '~')
+				++w;
+			if(*w == '~')
+				++w;
+			continue;
+		}
+		if(ch == '\r' || ch == '\n' || ch == '\t'){
+			if(!out.empty() && out.back() != ' ')
+				out.push_back(' ');
+		}else if(ch >= 0x20u && ch < 0x7Fu){
+			out.push_back(static_cast<char>(ch));
+		}
+	}
+	while(!out.empty() && out.back() == ' ')
+		out.pop_back();
+	return out;
+}
+
+std::string ResolveCrewMemberDisplayName(uint8_t pid)
+{
+	if(gClient){
+		for(const auto &r : gClient->LastScoreboard()){
+			if(r.playerId == pid && !r.name.empty())
+				return r.name;
+		}
+	}
+	return "P" + std::to_string(unsigned(pid));
+}
+
+void ReleaseStoryCoopDownedAndSpectatePresentation()
+{
+	if(gCoopSpectateCamActive){
+		gCoopSpectateCamActive = false;
+		gCoopSpectateTargetPid = kInvalidPlayerId;
+		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing() && !gLocalApplyingScriptedCam){
+			TheCamera.RestoreWithJumpCut();
+		}
+	}
+	if(gCoopDownedLockedControls){
+		gCoopDownedLockedControls = false;
+		if(CPad *pad = CPad::GetPad(0)){
+			if(!CCutsceneMgr::IsRunning() && !gLocalApplyingScriptedCam)
+				pad->SetEnablePlayerControls(PLAYERCONTROL_CUTSCENE);
+		}
+	}
+}
+
+void ApplyRestoredCoopCrewProfile(const coopsave::CoopPlayerProfileEntry &prof)
+{
+	CWorld::Players[0].m_nMoney = prof.money;
+	if(CPlayerPed *lp = FindPlayerPed()){
+		lp->m_fHealth = std::clamp(static_cast<float>(prof.health), 50.0f, 100.0f);
+		lp->m_fArmour = std::clamp(static_cast<float>(prof.armour), 0.0f, 100.0f);
+		for(int s = 1; s < WEAPONTYPE_TOTAL_INVENTORY_WEAPONS && s < 13; ++s){
+			if((prof.weaponMask & (1u << s)) != 0u){
+				const int32 ammo = (prof.weaponAmmo[s] > 0u) ? static_cast<int32>(prof.weaponAmmo[s]) : 60;
+				GiveWeaponLoaded(lp, static_cast<eWeaponType>(s), ammo);
+			}
+		}
+	}
+}
+
 void ResetStoryCoopRuntimeState()
 {
+	ReleaseStoryCoopDownedAndSpectatePresentation();
 	ClearSyncedCoopMissionBlips();
 	RestoreHiddenCutsceneStaticDoors();
 	ClearSyncedCoopMissionObjects();
 	gScaledMissionPedRefs.clear();
+	gSyncedCoopMissionPickups.clear();
+	gLastMissionPickupForwardMs = 0;
+	gRestoredCoopCrewPeers.clear();
+	gLastLeadSyncedSubtitle.clear();
+	gLastLeadSyncedBigTitle.clear();
+	gLastNonLeadAppliedSubtitle.clear();
+	gLastNonLeadAppliedBigTitle.clear();
+	gCoopSpectatePrevLatch = false;
+	gCoopSpectateNextLatch = false;
+	gPrevCoopTeamWipedSeen = false;
+	gWasLocalScriptLeadPrev = false;
 	gLastLeadSpecialNames = {};
 	gAppliedCoopSpecialNames = {};
 	gLeadHighlightedAreas.clear();
@@ -7474,6 +7688,10 @@ bool TriggerCoopSaveAndMirrorSync(const std::string &overridePath, bool isAutosa
 		if(outNotice) *outNotice = "CANNOT SAVE DURING CUTSCENE";
 		return false;
 	}
+	if(!isAutosave && CTheScripts::IsPlayerOnAMission()){
+		if(outNotice) *outNotice = "FINISH MISSION BEFORE SAVING";
+		return false;
+	}
 	const std::string savePrefix = GetActiveSavePrefixString();
 	const std::string coopDir = coopsave::ResolveCoopDirectoryFromSavePrefix(savePrefix);
 	std::error_code ec;
@@ -7519,6 +7737,7 @@ bool TriggerCoopSaveAndMirrorSync(const std::string &overridePath, bool isAutosa
 	gActiveCoopMeta.leadPlayerName = gLocalPlayerName.empty() ? "HostVR" : gLocalPlayerName;
 	gActiveCoopMeta.difficultyPreset = static_cast<uint8_t>(gClient->ServerManifest().coopDifficulty);
 	gActiveCoopMeta.sharedLives = gClient->ServerManifest().coopSharedLives;
+	gActiveCoopMeta.hiddenPackagesCollected = static_cast<uint16_t>(std::clamp<int32>(CWorld::Players[0].m_nCollectedPackages, 0, 100));
 	gActiveCoopMeta.updatedUnixSec = static_cast<uint64_t>(std::time(nullptr));
 	gActiveCoopMeta.isSyncedMirror = false;
 	if(CStats::LastMissionPassedName[0] != '\0'){
@@ -7601,9 +7820,11 @@ void OnStoryCoopMissionTerminated(bool wasMissionFlag, bool deatharrestExecuted)
 		gLeadHadMissionFlagScript = false;
 		gLeadOrphanOnMissionSinceMs = 0u;
 	}
+	ReleaseStoryCoopDownedAndSpectatePresentation();
 	gLocalCoopDowned = false;
 	gLocalCoopSpectating = false;
 	gHandledCoopTeamWipe = false;
+	gPrevCoopTeamWipedSeen = false;
 	gReportedLocalBustedInMission = false;
 	gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
 	gLastCoopMissionStateSyncMs = 0u;
@@ -7784,6 +8005,24 @@ int8_t OnStoryCoopScriptOpcode(CRunningScript *script, int32_t command)
 			ev.label = gActiveCoopMeta.lastMissionName;
 			gClient->SendCoopMoneyEvent(ev);
 		}
+		return 0;
+	}
+
+	// Replicate scripted main.scm explosions (Bomb Da Base, Mike Lips, Callahan Bridge, etc.) to crew!
+	if(command == COMMAND_ADD_EXPLOSION && !gRemoteProxies.empty()){
+		script->CollectParameters(&script->m_nIp, 4);
+		const float ex = *(float *)&ScriptParams[0];
+		const float ey = *(float *)&ScriptParams[1];
+		const float ez = *(float *)&ScriptParams[2];
+		const int32 etype = ScriptParams[3];
+		CExplosion::AddExplosion(nil, nil, static_cast<eExplosionType>(etype), CVector(ex, ey, ez), 0);
+		gClient->SendWorldEffect(
+			WorldEffectKind::Explosion,
+			static_cast<uint8_t>(std::clamp<int32>(etype, 0, 255)),
+			0u,
+			{ ex, ey, ez },
+			{ 0.0f, 0.0f, 1.0f },
+			1.0f);
 		return 0;
 	}
 
@@ -8201,23 +8440,56 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 	const uint8_t localPid = gClient->LocalPlayerId();
 	CPlayerPed *localPed = FindPlayerPed();
 
-	// 1. Keep QuestSetMultiplayerMissionless synchronized with Lead role (supports transfer & failover!).
+	// 1. Keep QuestSetMultiplayerMissionless synchronized with Lead role (supports safe transfer & failover!).
 	CoopLeadAssignEvent leadEv{};
 	while(gClient->PopCoopLeadAssignEvent(leadEv)){
 		if(leadEv.campaignId != 0u)
 			gActiveCoopCampaignId = leadEv.campaignId;
-		char msg[80]{};
-		if(leadEv.leadPlayerId == localPid)
-			std::snprintf(msg, sizeof(msg), "YOU ARE NOW THE STORY SCRIPT LEAD!");
-		else
-			std::snprintf(msg, sizeof(msg), "P%u IS NOW THE STORY SCRIPT LEAD", unsigned(leadEv.leadPlayerId));
-		ShowModeHudBanner(msg, 2400u, SOUND_CLOCK_TICK);
+		char msg[96]{};
+		if(leadEv.leadPlayerId == localPid){
+			const bool promotedFromNonLead = !gWasLocalScriptLeadPrev &&
+				(leadEv.reason == CoopLeadReason::Failover || leadEv.reason == CoopLeadReason::ManualTransfer);
+			if(promotedFromNonLead){
+				const std::string coopDir = coopsave::ResolveCoopDirectoryFromSavePrefix(GetActiveSavePrefixString());
+				const std::string mirrorPath = (gActiveCoopCampaignId != 0u)
+					? coopsave::CoopMirrorSlotPath(coopDir, gActiveCoopCampaignId)
+					: std::string{};
+				if(gRole == SessionRole::HostListenServer && !mirrorPath.empty() && VerifyTempSaveFile(mirrorPath)){
+					std::snprintf(msg, sizeof(msg), "SCRIPT LEAD ASSIGNED - LOADING MIRRORED CAMPAIGN...");
+					RequestReloadStoryCoopHostWorld(mirrorPath, gActiveCoopCampaignId, false);
+				}else{
+					// Clear any frozen tick-4 intro/mission flags so dedicated-server Lead transfer
+					// resumes cleanly in open Liberty City instead of Callahan Bridge intro!
+					CGame::playingIntro = false;
+					CTheScripts::bAlreadyRunningAMissionScript = false;
+					if(CTheScripts::OnAMissionFlag != 0u)
+						*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+					CTheScripts::MissionCleanUp.Process();
+					std::snprintf(msg, sizeof(msg), "YOU ARE NOW THE STORY SCRIPT LEAD!");
+				}
+			}else{
+				std::snprintf(msg, sizeof(msg), "YOU ARE NOW THE STORY SCRIPT LEAD!");
+			}
+		}else{
+			if(gWasLocalScriptLeadPrev){
+				// Stepping down from Lead on ManualTransfer: clean up active local mission cleanly
+				// instead of freezing main.scm mid-opcode!
+				CTheScripts::bAlreadyRunningAMissionScript = false;
+				if(CTheScripts::OnAMissionFlag != 0u)
+					*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+				CTheScripts::MissionCleanUp.Process();
+			}
+			const std::string leadName = ResolveCrewMemberDisplayName(leadEv.leadPlayerId);
+			std::snprintf(msg, sizeof(msg), "%s IS NOW THE STORY SCRIPT LEAD", leadName.c_str());
+		}
+		ShowModeHudBanner(msg, 2600u, SOUND_CLOCK_TICK);
 	}
+	gWasLocalScriptLeadPrev = isLead;
 	const bool shouldBeMissionless = !isLead;
 	if(QuestIsMultiplayerMissionless() != shouldBeMissionless)
 		QuestSetMultiplayerMissionless(shouldBeMissionless);
 
-	// 2. Downed / VR Proximity Revive / Respawn handling (both Lead and Non-Lead).
+	// 2. Downed immobilization / VR Hand-Proximity Revive / Teammate-Follow Spectator Camera / Respawn
 	const bool missionActiveLocal = isLead
 		? CTheScripts::IsPlayerOnAMission()
 		: (gClient->CurrentStoryCoopMissionState().phase == CoopMissionPhase::MissionActive);
@@ -8226,13 +8498,21 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 		   !localPed->DyingOrDead() && localPed->m_fHealth <= 1.0f){
 			localPed->m_fHealth = static_cast<float>(CoopDownedController::kRevivedHealth);
 		}
+		ReleaseStoryCoopDownedAndSpectatePresentation();
 		gLocalCoopDowned = false;
 		gLocalCoopSpectating = false;
 		gHandledCoopTeamWipe = false;
+		gPrevCoopTeamWipedSeen = false;
 		gReportedLocalBustedInMission = false;
 		gPrevLocalCoopLifeState = CoopPlayerLifeState::Alive;
 	}else{
 		const auto &downedStates = gClient->CurrentStoryCoopDownedStates();
+		const bool teamWipedNow = gClient->IsStoryCoopTeamWiped();
+		if(teamWipedNow && !gPrevCoopTeamWipedSeen){
+			gPrevCoopTeamWipedSeen = true;
+			if(!isLead)
+				ShowModeHudBanner("TEAM WIPED - MISSION FAILED!", 3200u, SOUND_FRONTEND_FAIL);
+		}
 		auto myDIt = downedStates.find(localPid);
 		if(myDIt != downedStates.end()){
 			const CoopPlayerDownedState &mySt = myDIt->second;
@@ -8243,22 +8523,132 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			                        mySt.lifeState == CoopPlayerLifeState::Respawning);
 			if(mySt.lifeState == CoopPlayerLifeState::Alive && localPed != nil){
 				if(prevLife == CoopPlayerLifeState::Downed){
+					ReleaseStoryCoopDownedAndSpectatePresentation();
 					localPed->m_fHealth = static_cast<float>(CoopDownedController::kRevivedHealth);
 					ShowModeHudBanner("REVIVED BY TEAMMATE!", 2200u, SOUND_CLOCK_TICK);
 				}else if(prevLife == CoopPlayerLifeState::Respawning || prevLife == CoopPlayerLifeState::Spectating){
+					ReleaseStoryCoopDownedAndSpectatePresentation();
 					localPed->m_fHealth = 100.0f;
-					ShowModeHudBanner("RESPAWNED (SHARED LIFE USED)", 2200u, SOUND_CLOCK_TICK);
+					// Teleport respawned player safely near an alive teammate (preferring Script Lead).
+					Vec3 anchorPos{};
+					bool hasAnchor = false;
+					const uint8_t leadPid = gClient->ScriptLeadPlayerId();
+					if(auto lIt = gRemoteProxies.find(leadPid);
+					   lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u){
+						auto ldIt = downedStates.find(leadPid);
+						if(ldIt == downedStates.end() || ldIt->second.lifeState == CoopPlayerLifeState::Alive){
+							anchorPos = lIt->second.lastSampled.rootPos;
+							hasAnchor = true;
+						}
+					}
+					if(!hasAnchor){
+						for(const auto &rkv : gRemoteProxies){
+							if(rkv.second.lastSeenMs == 0u) continue;
+							auto rdIt = downedStates.find(rkv.first);
+							if(rdIt == downedStates.end() || rdIt->second.lifeState == CoopPlayerLifeState::Alive){
+								anchorPos = rkv.second.lastSampled.rootPos;
+								hasAnchor = true;
+								break;
+							}
+						}
+					}
+					if(hasAnchor)
+						TeleportLocalPlayerToSafeStreet(ArenaMapId::LibertyCity, localPid, &anchorPos, nullptr);
+					ShowModeHudBanner("RESPAWNED NEAR CREW (SHARED LIFE USED)", 2200u, SOUND_CLOCK_TICK);
 				}
 			}
+			// Immobilize Downed players so they cannot roam, shoot, or drive while bleeding out!
 			if(gLocalCoopDowned && localPed != nil){
 				localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth);
+				localPed->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+				if(localPed->bInVehicle && localPed->m_pMyVehicle != nil){
+					localPed->m_pMyVehicle->m_fGasPedal = 0.0f;
+					localPed->m_pMyVehicle->m_fBrakePedal = 1.0f;
+				}
+				if(!gCoopDownedLockedControls){
+					if(CPad *pad = CPad::GetPad(0)){
+						pad->SetDisablePlayerControls(PLAYERCONTROL_CUTSCENE);
+						gCoopDownedLockedControls = true;
+					}
+				}
 				char downTip[96]{};
 				if(mySt.reviveProgressPct > 0u)
 					std::snprintf(downTip, sizeof(downTip), "BEING REVIVED... %u%%", unsigned(mySt.reviveProgressPct));
 				else
 					std::snprintf(downTip, sizeof(downTip), "DOWNED (%us) - TEAMMATE CAN REVIVE YOU",
 					              unsigned((mySt.bleedoutRemainingMs + 999u) / 1000u));
-				ShowPersistentModeHudTip(downTip, nowMs, 400u);
+				ShowPersistentModeHudTip(downTip, nowMs, 350u);
+			}else if(gLocalCoopSpectating && localPed != nil){
+				// Immobilize local ped and attach a live teammate-follow spectator camera!
+				localPed->m_fHealth = std::max(1.0f, localPed->m_fHealth);
+				localPed->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+				if(!gCoopDownedLockedControls){
+					if(CPad *pad = CPad::GetPad(0)){
+						pad->SetDisablePlayerControls(PLAYERCONTROL_CUTSCENE);
+						gCoopDownedLockedControls = true;
+					}
+				}
+				std::vector<uint8_t> aliveTeammates;
+				for(const auto &rkv : gRemoteProxies){
+					if(rkv.first == localPid || rkv.second.lastSeenMs == 0u)
+						continue;
+					auto dIt = downedStates.find(rkv.first);
+					if(dIt == downedStates.end() || dIt->second.lifeState == CoopPlayerLifeState::Alive)
+						aliveTeammates.push_back(rkv.first);
+				}
+				std::sort(aliveTeammates.begin(), aliveTeammates.end());
+				if(!aliveTeammates.empty() && !CCutsceneMgr::IsRunning() && !gLocalApplyingScriptedCam){
+					int curIdx = 0;
+					for(size_t i = 0; i < aliveTeammates.size(); ++i){
+						if(aliveTeammates[i] == gCoopSpectateTargetPid){
+							curIdx = static_cast<int>(i);
+							break;
+						}
+					}
+					if(CPad *pad = CPad::GetPad(0)){
+						const bool prevNow = pad->GetDPadLeft() || pad->GetLeftStickX() < -80;
+						const bool nextNow = pad->GetDPadRight() || pad->GetLeftStickX() > 80;
+						if(prevNow && !gCoopSpectatePrevLatch)
+							curIdx = (curIdx + static_cast<int>(aliveTeammates.size()) - 1) % static_cast<int>(aliveTeammates.size());
+						else if(nextNow && !gCoopSpectateNextLatch)
+							curIdx = (curIdx + 1) % static_cast<int>(aliveTeammates.size());
+						gCoopSpectatePrevLatch = prevNow;
+						gCoopSpectateNextLatch = nextNow;
+					}
+					gCoopSpectateTargetPid = aliveTeammates[curIdx];
+					if(auto tIt = gRemoteProxies.find(gCoopSpectateTargetPid); tIt != gRemoteProxies.end()){
+						const NetVrRigSnapshot &ts = tIt->second.lastSampled;
+						const float fwdX = -std::sin(ts.bodyYawRad);
+						const float fwdY = std::cos(ts.bodyYawRad);
+						const CVector lookAt = ClampToSafeWorldSectorBounds({ ts.rootPos.x, ts.rootPos.y, ts.rootPos.z + 0.85f });
+						const CVector camPos = ClampToSafeWorldSectorBounds({
+							ts.rootPos.x - fwdX * 4.4f,
+							ts.rootPos.y - fwdY * 4.4f,
+							ts.rootPos.z + 2.3f
+						});
+						gCoopSpectateCamActive = true;
+						TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
+						TheCamera.TakeControlNoEntity(lookAt, JUMP_CUT, CAMCONTROL_SCRIPT);
+					}
+					const std::string tName = ResolveCrewMemberDisplayName(gCoopSpectateTargetPid);
+					char specTip[112]{};
+					if(mySt.lifeState == CoopPlayerLifeState::Respawning){
+						std::snprintf(specTip, sizeof(specTip), "RESPAWNING NEAR %s IN %us...",
+						              tName.c_str(), unsigned((mySt.respawnDelayMs + 999u) / 1000u));
+					}else{
+						std::snprintf(specTip, sizeof(specTip), "SPECTATING %s (0 LIVES)%s",
+						              tName.c_str(),
+						              aliveTeammates.size() > 1u ? " | L/R SWITCH" : "");
+					}
+					ShowPersistentModeHudTip(specTip, nowMs, 350u);
+				}else if(mySt.lifeState == CoopPlayerLifeState::Respawning){
+					char specTip[80]{};
+					std::snprintf(specTip, sizeof(specTip), "RESPAWNING IN %us...",
+					              unsigned((mySt.respawnDelayMs + 999u) / 1000u));
+					ShowPersistentModeHudTip(specTip, nowMs, 350u);
+				}
+			}else if(gCoopDownedLockedControls || gCoopSpectateCamActive){
+				ReleaseStoryCoopDownedAndSpectatePresentation();
 			}
 		}
 		// Report local bust during an active mission so CoopDownedController tracks shared lives / wipe.
@@ -8275,12 +8665,12 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 		}else if(!localBustedNow){
 			gReportedLocalBustedInMission = false;
 		}
-		// If local player is Alive, check proximity to any Downed teammate to send VR ReviveHoldPulse!
+		// If local player is Alive, check proximity to any Downed teammate to send VR/Button ReviveHoldPulse!
 		if(localPed != nil && !gLocalCoopDowned && !gLocalCoopSpectating &&
 		   nowMs - gLastCoopRevivePulseMs >= 100u){
 			const CVector lp = localPed->GetPosition();
 			CPad *pad = CPad::GetPad(0);
-			const bool holdingInteract = (pad != nil && (pad->GetTriangle() || pad->GetCross() || pad->GetSprint()));
+			const bool holdingButton = (pad != nil && (pad->GetTriangle() || pad->GetCross() || pad->GetSprint()));
 			for(const auto &dkv : downedStates){
 				if(dkv.first == localPid || dkv.second.lifeState != CoopPlayerLifeState::Downed)
 					continue;
@@ -8288,21 +8678,39 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				const float dy = lp.y - dkv.second.downedPos.y;
 				const float dz = lp.z - dkv.second.downedPos.z;
 				if(dx * dx + dy * dy + dz * dz <= CoopDownedController::kReviveMaxDistanceMeters * CoopDownedController::kReviveMaxDistanceMeters){
-					if(holdingInteract){
+					// Also support hands-on VR proximity revive: reach toward downed teammate & hold grip/trigger!
+					bool holdingVrHandRevive = false;
+					for(int h = 0; h < 2; ++h){
+						CMatrix hm;
+						float grip = 0.0f, trig = 0.0f;
+						if(OculusVR::GetTrackedVisualHandMatrix(h, &hm, &grip, &trig) &&
+						   (grip >= 0.45f || trig >= 0.45f)){
+							const CVector hp = hm.GetPosition();
+							const float hdx = hp.x - dkv.second.downedPos.x;
+							const float hdy = hp.y - dkv.second.downedPos.y;
+							const float hdz = hp.z - dkv.second.downedPos.z;
+							if(hdx * hdx + hdy * hdy + hdz * hdz <= 1.35f * 1.35f){
+								holdingVrHandRevive = true;
+								break;
+							}
+						}
+					}
+					const std::string mateName = ResolveCrewMemberDisplayName(dkv.first);
+					if(holdingButton || holdingVrHandRevive){
 						gLastCoopRevivePulseMs = nowMs;
 						CoopObjectiveTriggerEvent rev{};
 						rev.kind = CoopObjectiveTriggerKind::ReviveHoldPulse;
 						rev.auxByte = dkv.first;
 						rev.pos = { lp.x, lp.y, lp.z };
 						gClient->SendCoopObjectiveTrigger(rev);
-						char rtip[64]{};
-						std::snprintf(rtip, sizeof(rtip), "REVIVING P%u... %u%%",
-						              unsigned(dkv.first), unsigned(dkv.second.reviveProgressPct));
+						char rtip[80]{};
+						std::snprintf(rtip, sizeof(rtip), "REVIVING %s... %u%%",
+						              mateName.c_str(), unsigned(dkv.second.reviveProgressPct));
 						ShowPersistentModeHudTip(rtip, nowMs, 250u);
 					}else{
-						char rtip[64]{};
-						std::snprintf(rtip, sizeof(rtip), "HOLD ACTION/INTERACT TO REVIVE P%u", unsigned(dkv.first));
-						ShowPersistentModeHudTip(rtip, nowMs, 500u);
+						char rtip[96]{};
+						std::snprintf(rtip, sizeof(rtip), "HOLD ACTION OR GRAB TO REVIVE %s", mateName.c_str());
+						ShowPersistentModeHudTip(rtip, nowMs, 450u);
 					}
 					break;
 				}
@@ -8697,6 +9105,33 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				me.flags = obj->bIsVisible ? 1u : 0u;
 				cands.push_back({ d2, me });
 			}
+			// Also replicate active scripted mission pickups (Evidence Dash, A Drop in the Ocean,
+			// mission weapons/packages) tagged with flags bit 1 so non-lead players see & collect them!
+			if(onMissionNow){
+				for(int32 pi = 0; pi < NUMPICKUPS; ++pi){
+					const CPickup &pk = CPickups::aPickUps[pi];
+					if(pk.m_bRemoved || pk.m_pObject == nil)
+						continue;
+					if(pk.m_eType != PICKUP_ONCE && pk.m_eType != PICKUP_ONCE_TIMEOUT)
+						continue;
+					const int32 mid = pk.m_eModelIndex;
+					if(mid <= 0 || mid == MI_COLLECTABLE1 || mid == MI_PICKUP_BRIBE ||
+					   mid == MI_PICKUP_HEALTH || mid == MI_PICKUP_BODYARMOUR)
+						continue;
+					const CVector op = pk.m_pObject->GetPosition();
+					const float dx = op.x - refPos.x;
+					const float dy = op.y - refPos.y;
+					const float d2 = dx * dx + dy * dy;
+					if(d2 > 360.0f * 360.0f)
+						continue;
+					CoopMissionObjectEntry me{};
+					me.modelId = static_cast<uint16_t>(mid);
+					me.pos = { op.x, op.y, op.z };
+					me.rot = { 0.0f, 0.0f, 0.0f, 1.0f };
+					me.flags = 3u; // bit 0 = visible | bit 1 = collectible mission pickup
+					cands.push_back({ d2, me });
+				}
+			}
 			std::sort(cands.begin(), cands.end(), [](const CandObj &a, const CandObj &b) {
 				if(a.entry.modelId != b.entry.modelId) return a.entry.modelId < b.entry.modelId;
 				return a.d2 < b.d2;
@@ -8713,9 +9148,76 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
+		// Capture active main.scm mission subtitle, big mission title, and onscreen timer/counter!
+		std::string curSubtitle;
+		if(!cutNow && CMessages::BriefMessages[0].m_pText != nil){
+			wchar fmtBuf[256]{};
+			CMessages::InsertNumberInString(
+				CMessages::BriefMessages[0].m_pText,
+				CMessages::BriefMessages[0].m_nNumber[0],
+				CMessages::BriefMessages[0].m_nNumber[1],
+				CMessages::BriefMessages[0].m_nNumber[2],
+				CMessages::BriefMessages[0].m_nNumber[3],
+				CMessages::BriefMessages[0].m_nNumber[4],
+				CMessages::BriefMessages[0].m_nNumber[5],
+				fmtBuf);
+			CMessages::InsertStringInString(fmtBuf, CMessages::BriefMessages[0].m_pString);
+			curSubtitle = WideToCleanAsciiCoop(fmtBuf, 128u);
+		}
+		std::string curBigTitle;
+		for(int bigSlot : { 1, 0 }){
+			if(CMessages::BIGMessages[bigSlot].m_Stack[0].m_pText != nil){
+				wchar fmtBuf[128]{};
+				CMessages::InsertNumberInString(
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_pText,
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_nNumber[0],
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_nNumber[1],
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_nNumber[2],
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_nNumber[3],
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_nNumber[4],
+					CMessages::BIGMessages[bigSlot].m_Stack[0].m_nNumber[5],
+					fmtBuf);
+				curBigTitle = WideToCleanAsciiCoop(fmtBuf, 48u);
+				if(!curBigTitle.empty())
+					break;
+			}
+		}
+		const std::string effectiveTitle = !curBigTitle.empty() ? curBigTitle : gActiveCoopMeta.lastMissionName;
+		const bool subtitleChanged = (curSubtitle != gLastLeadSyncedSubtitle);
+		const bool bigTitleChanged = (curBigTitle != gLastLeadSyncedBigTitle);
+
+		bool timerActiveNow = false;
+		uint32_t timerMsNow = 0u;
+		uint16_t counterValNow = 0u;
+		uint16_t counterMaxNow = 0u;
+		std::string counterLabelNow;
+		if(CUserDisplay::OnscnTimer.m_bProcessed && !CUserDisplay::OnscnTimer.m_bDisabled){
+			const COnscreenTimerEntry &te = CUserDisplay::OnscnTimer.m_sEntries[0];
+			if(te.m_bTimerProcessed && te.m_nTimerOffset != 0u &&
+			   te.m_nTimerOffset + sizeof(int32) <= CTheScripts::MainScriptSize){
+				const int32 rawTimer = *(const int32 *)&CTheScripts::ScriptSpace[te.m_nTimerOffset];
+				if(rawTimer > 0){
+					timerActiveNow = true;
+					timerMsNow = static_cast<uint32_t>(rawTimer);
+				}
+			}
+			if(te.m_bCounterProcessed && te.m_nCounterOffset != 0u &&
+			   te.m_nCounterOffset + sizeof(int32) <= CTheScripts::MainScriptSize){
+				const int32 rawCnt = *(const int32 *)&CTheScripts::ScriptSpace[te.m_nCounterOffset];
+				counterValNow = static_cast<uint16_t>(std::clamp<int32>(rawCnt, 0, 65535));
+				counterMaxNow = (te.m_nType == COUNTER_DISPLAY_BAR) ? 100u : 0u;
+				if(te.m_aCounterText[0] != '\0'){
+					if(const wchar *lbl = TheText.Get(te.m_aCounterText))
+						counterLabelNow = WideToCleanAsciiCoop(lbl, 24u);
+				}
+				if(counterLabelNow.empty())
+					counterLabelNow = "COUNTER";
+			}
+		}
+
 		const bool leadIntroNow = CGame::playingIntro;
 		if(onMissionNow != gPrevLeadOnMission || specialChanged || leadPrisonNow != gPrevLeadPrisonOutfit ||
-		   leadIntroNow != gPrevLeadPlayingIntro ||
+		   leadIntroNow != gPrevLeadPlayingIntro || subtitleChanged || bigTitleChanged ||
 		   swapHash != gLastLeadBuildingSwapHash || missionObjHash != gLastLeadMissionObjectsHash ||
 		   nowMs - gLastCoopMissionStateSyncMs >= 500u){
 			if(onMissionNow && !gPrevLeadOnMission)
@@ -8726,13 +9228,21 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			gLastLeadBuildingSwapHash = swapHash;
 			gLastLeadMissionObjectsHash = missionObjHash;
 			gLastLeadSpecialNames = curSpecialNames;
+			gLastLeadSyncedSubtitle = curSubtitle;
+			gLastLeadSyncedBigTitle = curBigTitle;
 			gLastCoopMissionStateSyncMs = nowMs;
 
 			CoopMissionStateSnapshot snap{};
 			snap.phase = cutNow ? CoopMissionPhase::CutscenePlaying
 				: (onMissionNow ? CoopMissionPhase::MissionActive : CoopMissionPhase::FreeRoamBetweenMissions);
 			snap.missionSeq = gCoopMissionSeq;
-			snap.missionTitle = gActiveCoopMeta.lastMissionName;
+			snap.missionTitle = effectiveTitle;
+			snap.objectiveText = curSubtitle;
+			snap.timerMs = timerMsNow;
+			snap.timerActive = timerActiveNow;
+			snap.counterValue = counterValNow;
+			snap.counterMax = counterMaxNow;
+			snap.counterLabel = counterLabelNow;
 			snap.islandUnlockMask =
 				(CStats::IndustrialPassed ? 1u : 0u) |
 				(CStats::CommercialPassed ? 2u : 0u) |
@@ -8740,6 +9250,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			snap.buildingSwapHash = swapHash;
 			snap.sharedLivesRemaining = gClient->CurrentStoryCoopMissionState().sharedLivesRemaining;
 			snap.sharedLivesMax = gClient->ServerManifest().coopSharedLives;
+			snap.hiddenPackagesCollected = static_cast<uint16_t>(std::clamp<int32>(CWorld::Players[0].m_nCollectedPackages, 0, 100));
 			snap.specialCharNames = curSpecialNames;
 			snap.leadWearingPrisonOutfit = leadPrisonNow;
 			snap.leadPlayingIntro = leadIntroNow;
@@ -8767,7 +9278,8 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					continue;
 				}
 				if(tr.m_eBlipType != BLIP_COORD && tr.m_eBlipType != BLIP_CONTACT_POINT &&
-				   tr.m_eBlipType != BLIP_CAR && tr.m_eBlipType != BLIP_CHAR)
+				   tr.m_eBlipType != BLIP_CAR && tr.m_eBlipType != BLIP_CHAR &&
+				   tr.m_eBlipType != BLIP_OBJECT)
 					continue;
 				CoopMissionBlipEntry be{};
 				be.blipIndex = static_cast<uint8_t>(i);
@@ -8775,7 +9287,8 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				be.sprite = static_cast<uint8_t>(tr.m_eRadarSprite);
 				be.displayMode = static_cast<uint8_t>(tr.m_eBlipDisplay);
 				be.bright = !tr.m_bDim;
-				be.kind = (tr.m_eBlipType == BLIP_CAR || tr.m_eBlipType == BLIP_CHAR)
+				be.kind = (tr.m_eBlipType == BLIP_CAR || tr.m_eBlipType == BLIP_CHAR ||
+				           tr.m_eBlipType == BLIP_OBJECT)
 					? CoopBlipKind::Entity
 					: (tr.m_eBlipType == BLIP_CONTACT_POINT ? CoopBlipKind::MissionCorona : CoopBlipKind::Coord);
 				CVector bp = tr.m_vecPos;
@@ -8785,6 +9298,9 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				}else if(tr.m_eBlipType == BLIP_CHAR){
 					if(CPed *p = CPools::GetPedPool()->GetAt(tr.m_nEntityHandle))
 						bp = p->GetPosition();
+				}else if(tr.m_eBlipType == BLIP_OBJECT){
+					if(CObject *o = CPools::GetObjectPool()->GetAt(tr.m_nEntityHandle))
+						bp = o->GetPosition();
 				}
 				be.pos = { bp.x, bp.y, bp.z };
 				batch.blips.push_back(be);
@@ -8854,11 +9370,56 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					}
 				}
 			}
-			// Broadcast Import/Export & Hideout stored car summary periodically
+			// Broadcast Import/Export & live Hideout stored car summary periodically
 			CoopHideoutGarageSnapshot gsnap{};
 			gsnap.importExportBitmask0 = CGarages::CarTypesCollected[0];
 			gsnap.importExportBitmask1 = CGarages::CarTypesCollected[1];
 			gsnap.craneBitmask = CGarages::CarTypesCollected[2];
+			if(CVehiclePool *vPool = CPools::GetVehiclePool()){
+				for(uint32 gi = 0u; gi < numGar; ++gi){
+					CGarage &g = CGarages::aGarages[gi];
+					uint8_t hIdx = 0xFFu;
+					if(g.m_eGarageType == GARAGE_HIDEOUT_ONE) hIdx = 0u;
+					else if(g.m_eGarageType == GARAGE_HIDEOUT_TWO) hIdx = 1u;
+					else if(g.m_eGarageType == GARAGE_HIDEOUT_THREE) hIdx = 2u;
+					if(hIdx == 0xFFu)
+						continue;
+					const float minX = std::min(g.m_fX1, g.m_fX2);
+					const float maxX = std::max(g.m_fX1, g.m_fX2);
+					const float minY = std::min(g.m_fY1, g.m_fY2);
+					const float maxY = std::max(g.m_fY1, g.m_fY2);
+					const float minZ = std::min(g.m_fZ1, g.m_fZ2);
+					const float maxZ = std::max(g.m_fZ1, g.m_fZ2);
+					uint8_t slotIdx = 0u;
+					const int32 vSize = vPool->GetSize();
+					for(int32 vi = 0; vi < vSize && gsnap.storedCars.size() < CoopHideoutGarageSnapshot::kMaxStoredCars; ++vi){
+						CVehicle *v = vPool->GetSlot(vi);
+						if(v == nil || !v->IsCar())
+							continue;
+						const CVector vp = v->GetPosition();
+						if(vp.x < minX || vp.x > maxX || vp.y < minY || vp.y > maxY || vp.z < minZ || vp.z > maxZ)
+							continue;
+						// Ensure hideout-restored cars replicate live to all teammates!
+						ClaimLocalVehicleIfEligible(v, true);
+						CoopStoredCarEntry sc{};
+						sc.hideoutIndex = hIdx;
+						sc.slotIndex = slotIdx++;
+						sc.modelId = static_cast<uint16_t>(v->GetModelIndex());
+						sc.colour1 = v->m_currentColour1;
+						sc.colour2 = v->m_currentColour2;
+						sc.extra0 = static_cast<int8_t>(v->m_aExtras[0]);
+						sc.extra1 = static_cast<int8_t>(v->m_aExtras[1]);
+						sc.bombType = static_cast<uint8_t>(static_cast<CAutomobile *>(v)->m_bombType);
+						sc.flags =
+							(v->bBulletProof ? 1u : 0u) |
+							(v->bFireProof ? 2u : 0u) |
+							(v->bExplosionProof ? 4u : 0u) |
+							(v->bCollisionProof ? 8u : 0u) |
+							(v->bMeleeProof ? 16u : 0u);
+						gsnap.storedCars.push_back(sc);
+					}
+				}
+			}
 			gClient->SendCoopHideoutGarageSync(gsnap);
 		}
 
@@ -8879,26 +9440,48 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 						pk.m_bRemoved = true;
 						CPickups::AddToCollectedPickupsArray(i);
 						if(trig.modelIndex == MI_COLLECTABLE1){
+							CWorld::Players[0].m_nCollectedPackages++;
 							CWorld::Players[0].m_nMoney += 1000;
-							CoopMoneyNotification mv{};
-							mv.deltaOrAmount = 1000;
-							mv.reason = CoopMoneyReason::HiddenPackage;
-							mv.targetPlayerId = kInvalidPlayerId;
-							mv.label = "HIDDEN PACKAGE";
-							gClient->SendCoopMoneyEvent(mv);
+							// Pay all OTHER non-lead crew members (skipping trig.senderPlayerId, who
+							// was already credited locally by CPickup::Update() to prevent double-pay).
+							const uint8_t localPid = gClient->LocalPlayerId();
+							for(const auto &r : gClient->LastScoreboard()){
+								if(r.playerId == localPid || r.playerId == trig.senderPlayerId)
+									continue;
+								CoopMoneyNotification mv{};
+								mv.deltaOrAmount = 1000;
+								mv.reason = CoopMoneyReason::HiddenPackage;
+								mv.targetPlayerId = r.playerId;
+								mv.label = "HIDDEN PACKAGE";
+								gClient->SendCoopMoneyEvent(mv);
+							}
+							char pkgMsg[72];
+							std::snprintf(pkgMsg, sizeof(pkgMsg), "HIDDEN PACKAGE FOUND BY P%u (+$1000)",
+							              unsigned(trig.senderPlayerId));
+							PushNetPager(pkgMsg);
+							ShowModeHudBanner(pkgMsg, 2200u, SOUND_CLOCK_TICK);
 						}
 						break;
 					}
 				}
 			}else if(trig.kind == CoopObjectiveTriggerKind::PlayerProfileSync){
-				coopsave::CoopPlayerProfileEntry pe{};
-				pe.playerName = "P" + std::to_string(unsigned(trig.senderPlayerId));
-				for(const auto &r : gClient->LastScoreboard()){
-					if(r.playerId == trig.senderPlayerId && !r.name.empty()){
-						pe.playerName = r.name;
-						break;
+				const std::string peerName = ResolveCrewMemberDisplayName(trig.senderPlayerId);
+				if(!gRestoredCoopCrewPeers.count(trig.senderPlayerId)){
+					gRestoredCoopCrewPeers.insert(trig.senderPlayerId);
+					coopsave::CoopPlayerProfileEntry savedProf{};
+					if(coopsave::FindCrewProfile(gActiveCoopMeta, peerName, savedProf) &&
+					   savedProf.money != trig.money){
+						CoopMoneyNotification rv{};
+						rv.deltaOrAmount = savedProf.money;
+						rv.reason = CoopMoneyReason::ProfileRestore;
+						rv.targetPlayerId = trig.senderPlayerId;
+						rv.label = "CREW PROFILE RESTORED";
+						gClient->SendCoopMoneyEvent(rv);
+						continue;
 					}
 				}
+				coopsave::CoopPlayerProfileEntry pe{};
+				pe.playerName = peerName;
 				pe.money = trig.money;
 				pe.health = trig.health;
 				pe.armour = trig.armour;
@@ -8907,9 +9490,9 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
-		// 3f. Pump chunked Co-op save mirror sender (up to 12 chunks/tick = ~350 KB/s, stutter-free)
+		// 3f. Pump chunked Co-op save mirror sender (up to 4 chunks/tick = ~115 KB/s, ENet & Wi-Fi friendly)
 		if(gCoopSaveTxActive){
-			for(int burst = 0; burst < 12 && gCoopSaveTxNextChunk < gCoopSaveTxMeta.totalChunks; ++burst){
+			for(int burst = 0; burst < 4 && gCoopSaveTxNextChunk < gCoopSaveTxMeta.totalChunks; ++burst){
 				const size_t off = static_cast<size_t>(gCoopSaveTxNextChunk) * kCoopSaveChunkBytes;
 				const size_t len = std::min(kCoopSaveChunkBytes, gCoopSaveTxBytes.size() - off);
 				CoopSaveChunkDataPacket ch{};
@@ -9153,10 +9736,11 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			                              gClient->ServerManifest().hostTier, 2);
 		}
 
-		// Mirror Lead's active MISSION_OBJECT props (Callahan Bridge debris, barriers, mission doors/props)
+		// Mirror Lead's active MISSION_OBJECT props & scripted mission pickups!
 		if(ms.missionObjectsHash != 0u && ms.missionObjectsHash != gLastAppliedMissionObjectsHash){
 			gLastAppliedMissionObjectsHash = ms.missionObjectsHash;
 			ClearSyncedCoopMissionObjects();
+			gSyncedCoopMissionPickups.clear();
 			if(CObjectPool *oPool = CPools::GetObjectPool()){
 				ScopedReplicaGuard guard;
 				std::unordered_set<int32> newlySpawnedRefs;
@@ -9173,9 +9757,13 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					}
 					if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
 						continue;
+					const bool isMissionPickup = (mo.flags & 2u) != 0u;
+					if(isMissionPickup)
+						gSyncedCoopMissionPickups.emplace_back(mo.modelId, mo.pos);
 					// Hide any overlapping existing CObject (including bootstrap doors), CBuilding,
 					// or IPL CDummy with the same modelId within 5 m (e.g. Portland safehouse door
 					// ind_plyrwoor in Give Me Liberty) while never hiding sibling synced props!
+					if(!isMissionPickup){
 					const int32 oSize = oPool->GetSize();
 					for(int32 oi = 0; oi < oSize; ++oi){
 						CObject *ex = oPool->GetSlot(oi);
@@ -9228,12 +9816,13 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 							}
 						}
 					}
+					}
 					CObject *obj = new CObject(mid, false);
 					if(obj == nil)
 						continue;
 					obj->ObjectCreatedBy = MISSION_OBJECT;
 					obj->bIsVisible = (mo.flags & 1u) != 0u;
-					obj->bUsesCollision = obj->bIsVisible;
+					obj->bUsesCollision = obj->bIsVisible && !isMissionPickup;
 					VrRemoteBodyIK::Vec3 r{}, f{}, u{};
 					VrRemoteBodyIK::QuatToBasis(NormalizeQuat(mo.rot), r, f, u);
 					obj->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
@@ -9249,6 +9838,71 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					newlySpawnedRefs.insert(newRef);
 					gSyncedCoopMissionObjectRefs.push_back(newRef);
 				}
+			}
+		}
+
+		// Forward non-lead touch of replicated scripted mission pickups to Lead!
+		if(localPed != nil && !gLocalCoopDowned && !gLocalCoopSpectating &&
+		   !gSyncedCoopMissionPickups.empty() &&
+		   (gLastMissionPickupForwardMs == 0u || nowMs - gLastMissionPickupForwardMs >= 650u)){
+			const CVector lp = localPed->GetPosition();
+			for(const auto &mp : gSyncedCoopMissionPickups){
+				const float dx = lp.x - mp.second.x;
+				const float dy = lp.y - mp.second.y;
+				const float dz = lp.z - mp.second.z;
+				if(dx * dx + dy * dy <= 2.4f * 2.4f && std::fabs(dz) <= 2.5f){
+					gLastMissionPickupForwardMs = nowMs;
+					CoopObjectiveTriggerEvent pev{};
+					pev.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
+					pev.modelIndex = mp.first;
+					pev.pos = mp.second;
+					gClient->SendCoopObjectiveTrigger(pev);
+					if(DMAudio.IsAudioInitialised())
+						DMAudio.PlayFrontEndSound(SOUND_PART_MISSION_COMPLETE, 0);
+					break;
+				}
+			}
+		}
+
+		// Mirror Lead's main.scm subtitles, big mission titles, hidden packages count, and live timer/counter!
+		if(ms.hiddenPackagesCollected > static_cast<uint16_t>(std::max<int32>(0, CWorld::Players[0].m_nCollectedPackages)))
+			CWorld::Players[0].m_nCollectedPackages = static_cast<int32>(ms.hiddenPackagesCollected);
+		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			if(!ms.objectiveText.empty() && ms.objectiveText != gLastNonLeadAppliedSubtitle){
+				gLastNonLeadAppliedSubtitle = ms.objectiveText;
+				wchar wsub[160]{};
+				AsciiToUnicode(ms.objectiveText.c_str(), wsub);
+				CMessages::AddMessageJumpQ(wsub, 4500, 0);
+				PushNetPager(ms.objectiveText);
+			}else if(ms.objectiveText.empty()){
+				gLastNonLeadAppliedSubtitle.clear();
+			}
+			if(!ms.missionTitle.empty() && ms.missionTitle != gLastNonLeadAppliedBigTitle &&
+			   (ms.phase == CoopMissionPhase::MissionActive ||
+			    ms.missionTitle.find("MISSION") != std::string::npos)){
+				gLastNonLeadAppliedBigTitle = ms.missionTitle;
+				wchar wtit[64]{};
+				AsciiToUnicode(ms.missionTitle.c_str(), wtit);
+				CMessages::AddBigMessage(wtit, 3500, 1);
+			}
+			if(!gLocalCoopDowned && !gLocalCoopSpectating &&
+			   (ms.timerActive || !ms.counterLabel.empty())){
+				char hudBuf[112]{};
+				if(ms.timerActive && !ms.counterLabel.empty()){
+					const unsigned totalSec = (ms.timerMs + 999u) / 1000u;
+					std::snprintf(hudBuf, sizeof(hudBuf), "TIME %u:%02u | %s: %u%s",
+					              totalSec / 60u, totalSec % 60u,
+					              ms.counterLabel.c_str(), unsigned(ms.counterValue),
+					              ms.counterMax == 100u ? "%" : "");
+				}else if(ms.timerActive){
+					const unsigned totalSec = (ms.timerMs + 999u) / 1000u;
+					std::snprintf(hudBuf, sizeof(hudBuf), "MISSION TIME %u:%02u", totalSec / 60u, totalSec % 60u);
+				}else{
+					std::snprintf(hudBuf, sizeof(hudBuf), "%s: %u%s",
+					              ms.counterLabel.c_str(), unsigned(ms.counterValue),
+					              ms.counterMax == 100u ? "%" : "");
+				}
+				ShowPersistentModeHudTip(hudBuf, nowMs, 450u);
 			}
 		}
 
@@ -9598,7 +10252,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
-		// 4e. Synced Import/Export bitmasks
+		// 4e. Synced Import/Export bitmasks & Hideout stored car inventory (live cars replicate via Lead vehicle sync)
 		CoopHideoutGarageSnapshot gsnap{};
 		while(gClient->PopCoopHideoutGarageEvent(gsnap)){
 			CGarages::CarTypesCollected[0] = gsnap.importExportBitmask0;
@@ -9679,6 +10333,7 @@ void InstallDistributedWorldHooks()
 	WorldSession::onCutsceneHeadAdded = &OnCutsceneHeadAdded;
 	WorldSession::onCutsceneHeadAnimSet = &OnCutsceneHeadAnimSet;
 	WorldSession::areAllCoopPlayersOutsideGarage = &OnAreAllCoopPlayersOutsideGarage;
+	WorldSession::shouldSuppressStoryCoopDeathArrest = &OnShouldSuppressStoryCoopDeathArrest;
 }
 
 void RemoveLocalAiDriverCleanly(CVehicle *v)
@@ -10250,7 +10905,14 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 			  ((pickupEv.kind == SharedPickupKind::Health) ? MI_PICKUP_HEALTH :
 			  ((pickupEv.kind == SharedPickupKind::Armour) ? MI_PICKUP_BODYARMOUR :
 			  ((pickupEv.kind == SharedPickupKind::HiddenPackage) ? MI_COLLECTABLE1 : 0))));
-		if(wantModel != 0){
+		// In Story Co-op, Lead removes & accounts for Hidden Packages authoritatively via
+		// CoopObjectiveTrigger(MissionPickupCollected) in StepStoryCoopRuntime; do NOT delete
+		// pk.m_pObject early here before StepStoryCoopRuntime runs on the same tick!
+		const bool deferHiddenPackageToStoryLead =
+			(pickupEv.kind == SharedPickupKind::HiddenPackage &&
+			 gClient->ServerManifest().mode == GameModeId::StoryCoop &&
+			 gClient->IsLocalScriptLead());
+		if(wantModel != 0 && !deferHiddenPackageToStoryLead){
 			for(int32 i = 0; i < NUMPICKUPS; ++i){
 				CPickup &pk = CPickups::aPickUps[i];
 				if(pk.m_bRemoved || pk.m_pObject == nil || pk.m_eModelIndex != wantModel)
@@ -11941,6 +12603,23 @@ void SyncPoliceHeliVisualAndListenHost(uint32_t nowMs, float /*dtSec*/)
 		return;
 
 	const uint8_t localPid = gClient->LocalPlayerId();
+
+	// Drain remote teammates' hits on our locally simulated native CHeli::pHelis[0..1]
+	// so crewmates can damage and shoot down each other's pursuing police helicopters!
+	PoliceHeliDamageEvent heliDmg{};
+	while(gClient->PopPoliceHeliDamageEvent(heliDmg)){
+		for(uint8_t slot = 0u; slot < kMaxPoliceHeliSlots; ++slot){
+			CHeli *nativeHeli = CHeli::pHelis[slot];
+			if(nativeHeli == nil || !gLocalNativeHeliWasActive[slot] ||
+			   gLocalNativeHeliSeqIds[slot] != heliDmg.heliId)
+				continue;
+			const uint32_t addDmg = (heliDmg.weaponType == static_cast<uint8_t>(WEAPONTYPE_ROCKETLAUNCHER))
+				? 750u : static_cast<uint32_t>(heliDmg.damageAmount);
+			nativeHeli->m_nBulletDamage += addDmg;
+			break;
+		}
+	}
+
 	const bool publishNativeHelis = (nowMs - gLastNativeHeliBroadcastMs >= 50u);
 	if(publishNativeHelis)
 		gLastNativeHeliBroadcastMs = nowMs;
@@ -12255,6 +12934,11 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					if(myVehId != kInvalidEntityId && rig.inVehicle && rig.vehicleNetId == myVehId)
 						vehicleCoOccupantMax = std::max<uint8_t>(vehicleCoOccupantMax, counted);
 				}
+				if(m.wanted == WantedPolicy::SharedCoop){
+					const uint8_t serverStars = CountedWantedLevel(
+						gServerWantedHold, gClient->EffectiveWantedStars(), nowMs);
+					sessionNonBorrowedMax = std::max<uint8_t>(sessionNonBorrowedMax, serverStars);
+				}
 
 				WantedPlanInput planIn{};
 				planIn.policy = m.wanted;
@@ -12462,9 +13146,13 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					SpawnLocalPlayerForMode(m.mode, m.arena, gClient->LocalPlayerId(), gClient->LocalTeamId());
 				}
 			}
-			// Freeze GTA Race cars on the starting grid & hold Cops during the 5 s Crooks head start!
-			const bool holdGridCar = (m.mode == GameModeId::GtaRace) ||
-				(m.mode == GameModeId::CopsAndCrooks && (gClient->LocalTeamId() % 2u) == 1u);
+			// Freeze GTA Race cars on the starting grid, hold Cops for the full 5 s Crooks head start,
+			// and briefly hold Crooks during the first ~1-2 s of Countdown (remainingSec >= 4) so Seat 1..3
+			// passengers (including the Boss!) finish auto-seating before the Crooks Driver can pull away!
+			const bool isCnCCrooks = (m.mode == GameModeId::CopsAndCrooks && (gClient->LocalTeamId() % 2u) == 0u);
+			const bool isCnCCops = (m.mode == GameModeId::CopsAndCrooks && (gClient->LocalTeamId() % 2u) == 1u);
+			const bool holdCrooksBoarding = isCnCCrooks && (ms.remainingSec >= 4u || gPendingCrewPassengerModel != 0u);
+			const bool holdGridCar = (m.mode == GameModeId::GtaRace) || isCnCCops || holdCrooksBoarding;
 			if(holdGridCar && localPed != nil){
 				if(localPed->bInVehicle && localPed->m_pMyVehicle != nil){
 					localPed->m_pMyVehicle->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
@@ -12474,12 +13162,21 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 				}else if(m.mode == GameModeId::CopsAndCrooks){
 					localPed->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
 				}
+			}else if(isCnCCrooks && localPed != nil && localPed->bInVehicle && localPed->m_pMyVehicle != nil){
+				localPed->m_pMyVehicle->m_fBrakePedal = 0.0f;
+				localPed->m_pMyVehicle->SetStatus(STATUS_PLAYER);
 			}
 			if(ms.remainingSec != gLastMatchCountdownSec){
 				gLastMatchCountdownSec = ms.remainingSec;
 				char msg[96];
-				if(m.mode == GameModeId::CopsAndCrooks && (gClient->LocalTeamId() % 2u) == 1u)
+				if(isCnCCops)
 					std::snprintf(msg, sizeof(msg), "CROOKS HEAD START - COPS RELEASE IN %u...", unsigned(ms.remainingSec));
+				else if(isCnCCrooks && ms.remainingSec >= 4u)
+					std::snprintf(msg, sizeof(msg), "CREW BOARDING... HEAD START IN %u", unsigned(ms.remainingSec - 3u));
+				else if(isCnCCrooks && ms.remainingSec == 3u)
+					std::snprintf(msg, sizeof(msg), "GO! CROOKS HEAD START (%us BEFORE COPS)!", unsigned(ms.remainingSec));
+				else if(isCnCCrooks)
+					std::snprintf(msg, sizeof(msg), "COPS RELEASE IN %u...", unsigned(ms.remainingSec));
 				else if(m.mode == GameModeId::GtaRace)
 					std::snprintf(msg, sizeof(msg), "RACE STARTING IN %u...", unsigned(ms.remainingSec));
 				else
@@ -12550,30 +13247,13 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					: "BLUE TEAM: STEAL THE RED FLAG & RETURN HOME!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy7_Domination){
 				ShowModeHudBanner("DOMINATION: CAPTURE ZONES A-E! HOLD ALL 5 FOR 30s TO WIN!", 3800u, SOUND_PART_MISSION_COMPLETE);
-			}else if(os.mode == GameModeId::FenTy6_RatRace){
-			// Live hunter warnings at 45s / 50s / 55s hold milestones so players know the carrier is close to winning!
-			if(os.ratCarrierPlayerId < 32u && !os.roundEnded){
-				const uint16_t held = os.ratHoldScores[os.ratCarrierPlayerId];
-				uint16_t thresh = 0u;
-				if(held >= 55u) thresh = 55u;
-				else if(held >= 50u) thresh = 50u;
-				else if(held >= 45u) thresh = 45u;
-				if(thresh > gLastRatWarnThreshold){
-					gLastRatWarnThreshold = thresh;
-					char wmsg[96];
-					if(os.ratCarrierPlayerId == localPid)
-						std::snprintf(wmsg, sizeof(wmsg), "HOLD ON! %us / %us - ALMOST THERE!", unsigned(held), unsigned(os.ratTargetScore));
-					else
-						std::snprintf(wmsg, sizeof(wmsg), "STOP P%u! RAT HELD %us / %us!", unsigned(os.ratCarrierPlayerId), unsigned(held), unsigned(os.ratTargetScore));
-					ShowModeHudBanner(wmsg, 2400u, SOUND_CLOCK_TICK);
-				}
-			}else if(os.ratCarrierPlayerId == kInvalidPlayerId){
-				gLastRatWarnThreshold = 0u;
-			}
-		}else if(os.mode == GameModeId::FenTy4_StashTheCash){
+			}else if(os.mode == GameModeId::FenTy4_StashTheCash){
 				ShowModeHudBanner("STASH THE CASH: GRAB BRIEFCASES & BANK AT YELLOW STASH!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::FenTy6_RatRace){
-				ShowModeHudBanner("RAT RACE: HOLD THE GOLDEN BULLION FOR 60 SECONDS!", 3500u, SOUND_PART_MISSION_COMPLETE);
+				char rbuf[88];
+				std::snprintf(rbuf, sizeof(rbuf), "RAT RACE: HOLD THE GOLDEN BULLION FOR %u SECONDS!",
+				              unsigned(os.ratTargetScore));
+				ShowModeHudBanner(rbuf, 3500u, SOUND_PART_MISSION_COMPLETE);
 			}else if(os.mode == GameModeId::GtaRace){
 				ShowModeHudBanner("GTA RACE: HIT ALL CHECKPOINTS - WEAPONS ALLOWED!", 3500u, SOUND_PART_MISSION_COMPLETE);
 			}
@@ -12756,7 +13436,7 @@ void SyncWantedAndWaveState(uint32_t nowMs)
 					if(upZ < 0.15f && spdMps < 3.0f){
 						if(gRaceFlippedSinceMs == 0u){
 							gRaceFlippedSinceMs = nowMs;
-							ShowModeHudBanner("CAR FLIPPED! AUTO-RECOVERY IN 3s (OR PRESS R)...", 2200u, SOUND_CLOCK_TICK);
+							ShowModeHudBanner("CAR FLIPPED! AUTO-RECOVERY IN 3s (OR USE LOVEPAD)...", 2200u, SOUND_CLOCK_TICK);
 						}else if(nowMs - gRaceFlippedSinceMs >= 3000u){
 							gRaceFlippedSinceMs = 0u;
 							gLastRaceManualResetMs = 0u;
@@ -13579,9 +14259,41 @@ void SyncPingsAndVoice(uint32_t nowMs)
 		}
 	}
 
+	// Replicate local Firetruck water cannon bursts (~5.5 Hz) so peers see water streams
+	// and NetCoordinator credits Co-op Firefighter fire-extinguishing progress!
+	if(localPed != nil && localPed->bInVehicle && localPed->m_pMyVehicle != nil &&
+	   localPed->m_pMyVehicle->GetModelIndex() == MI_FIRETRUCK &&
+	   localPed->m_pMyVehicle->IsCar() &&
+	   CPad::GetPad(0) != nil && CPad::GetPad(0)->GetCarGunFired() &&
+	   (gLastLocalWaterCannonMs == 0u || nowMs - gLastLocalWaterCannonMs >= 180u)){
+		gLastLocalWaterCannonMs = nowMs;
+		CAutomobile *truck = static_cast<CAutomobile *>(localPed->m_pMyVehicle);
+		const CVector nozzle = truck->GetPosition() + truck->GetUp() * 2.5f + truck->GetForward() * 1.4f;
+		const float lr = truck->m_fCarGunLR;
+		const float ud = truck->m_fCarGunUD;
+		const float cosUd = std::cos(ud);
+		CVector sprayDir =
+			truck->GetRight() * (std::sin(lr) * cosUd) +
+			truck->GetForward() * (std::cos(lr) * cosUd) +
+			truck->GetUp() * std::sin(ud);
+		if(sprayDir.MagnitudeSqr() > 1e-6f)
+			sprayDir.Normalise();
+		else
+			sprayDir = truck->GetForward();
+		gClient->SendWorldEffect(
+			WorldEffectKind::WaterCannon,
+			0u,
+			static_cast<uint16_t>(gClient->LocalPlayerId() + 1u),
+			{ nozzle.x, nozzle.y, nozzle.z },
+			{ sprayDir.x, sprayDir.y, sprayDir.z },
+			1.0f);
+	}
+
 	// Phase V3-10: Shared Co-op Side-Activities (Rampage / Vigilante / Paramedic / Firefighter / Taxi).
 	if(gClient->ServerManifest().mode == GameModeId::FreeRoamCoop){
 		const CoopActivityState &cs = gClient->CurrentCoopActivityState();
+		if(cs.totalRewardCash < gCoopActivityPaidCash)
+			gCoopActivityPaidCash = 0u;
 		if(cs.totalRewardCash > gCoopActivityPaidCash){
 			const uint32_t delta = cs.totalRewardCash - gCoopActivityPaidCash;
 			gCoopActivityPaidCash = cs.totalRewardCash;
@@ -13632,9 +14344,15 @@ void SyncPingsAndVoice(uint32_t nowMs)
 				if(cs.kind == CoopActivityKind::Vigilante){ rCol = 245u; gCol = 55u; bCol = 55u; }
 				else if(cs.kind == CoopActivityKind::Paramedic){ rCol = 55u; gCol = 235u; bCol = 95u; }
 				else if(cs.kind == CoopActivityKind::Firefighter){ rCol = 255u; gCol = 120u; bCol = 30u; }
-				C3dMarkers::PlaceMarkerSet(0x5B000001u, MARKERTYPE_CYLINDER, mPos,
+				// Derive unique marker ID per (kind, level, carryingTarget) so re3 PlaceMarkerSet
+				// moves and recolors the 3D cylinder whenever pickup->dropoff or level advances!
+				const uint32_t dynMarkerBase = 0x5B000000u |
+					((static_cast<uint32_t>(cs.kind) & 0x0Fu) << 12u) |
+					((static_cast<uint32_t>(cs.level) & 0xFFu) << 3u) |
+					(cs.carryingTarget ? 2u : 0u);
+				C3dMarkers::PlaceMarkerSet(dynMarkerBase, MARKERTYPE_CYLINDER, mPos,
 					cs.carryingTarget ? 3.5f : 2.8f, rCol, gCol, bCol, 200, 512, 0.2f, 0);
-				C3dMarkers::PlaceMarker(0x5B000002u, MARKERTYPE_ARROW, mArrow,
+				C3dMarkers::PlaceMarker(dynMarkerBase | 1u, MARKERTYPE_ARROW, mArrow,
 					2.4f, rCol, gCol, bCol, 240, 512, 0.28f, 0);
 
 				// Keep a live fire burning at the Firefighter target spot for water-cannon extinguishing.
@@ -13726,61 +14444,113 @@ void SyncPingsAndVoice(uint32_t nowMs)
 		gLocalMicSpeakingUntilMs = 0u;
 	}
 
-	// Update listener & speaker spatial poses under gVoiceMixMutex and drain incoming voice packets.
+	// Gather camera pose, remote head positions, and decode incoming ADPCM voice packets BEFORE
+	// taking gVoiceMixMutex so the real-time audio callback (try_to_lock) never stalls on decode.
+	const CMatrix &camMat = TheCamera.GetMatrix();
+	const CVector lp = camMat.GetPosition();
+	const CVector lr = camMat.GetRight();
+	const CVector lf = camMat.GetForward();
+	const CVector lu = camMat.GetUp();
+	const float masterScale = static_cast<float>(gMasterVoiceVolumePct) * 0.01f;
+	const uint16_t localVehId = gClient->LocalVehicleId();
+
+	struct DecodedVoicePacket {
+		uint8_t speakerPlayerId = 0;
+		uint16_t seq = 0;
+		VoiceChannelMode mode = VoiceChannelMode::Proximity3D;
+		bool muted = false;
+		float gainMultiplier = 1.0f;
+		bool hasPose = false;
+		Vec3 headPos{};
+		bool sameVehicle = false;
+		int16_t pcm[kVoiceFrameSamples]{};
+	};
+	std::vector<DecodedVoicePacket> decodedPackets;
+	VoiceWirePacket vp{};
+	while(gClient->PopVoicePacket(vp)){
+		if(!playbackOn)
+			continue;
+		const auto prefIt = gPeerVoicePrefs.find(vp.speakerPlayerId);
+		const PeerVoicePref pref = (prefIt != gPeerVoicePrefs.end()) ? prefIt->second : PeerVoicePref{};
+		DecodedVoicePacket dp{};
+		dp.speakerPlayerId = vp.speakerPlayerId;
+		dp.seq = vp.seq;
+		dp.mode = (vp.mode == VoiceChannelMode::TeamRadio)
+			? VoiceChannelMode::TeamRadio
+			: VoiceChannelMode::Proximity3D;
+		dp.muted = pref.muted;
+		dp.gainMultiplier = pref.muted ? 0.0f : (masterScale * static_cast<float>(pref.volumePct) * 0.01f);
+		auto rIt = gRemoteProxies.find(vp.speakerPlayerId);
+		if(rIt != gRemoteProxies.end()){
+			dp.hasPose = true;
+			dp.headPos = rIt->second.lastSampled.WorldHeadCenter();
+			dp.sameVehicle =
+				(localVehId != kInvalidEntityId) &&
+				rIt->second.lastSampled.inVehicle &&
+				(rIt->second.lastSampled.vehicleNetId == localVehId);
+		}
+		if(!dp.muted){
+			if(vp.codec != VoiceCodecId::ImaAdpcm16k ||
+			   !ImaAdpcmCodec::Decode20ms(vp.encoded.data(), vp.encoded.size(), dp.pcm))
+				continue;
+		}
+		decodedPackets.push_back(dp);
+	}
+
+	struct SpeakerPoseSnapshot {
+		uint8_t playerId = 0;
+		bool muted = false;
+		float gainMultiplier = 1.0f;
+		Vec3 headPos{};
+		bool sameVehicle = false;
+	};
+	std::vector<SpeakerPoseSnapshot> poseUpdates;
+	poseUpdates.reserve(gRemoteProxies.size());
+	for(const auto &rkv : gRemoteProxies){
+		const auto prefIt = gPeerVoicePrefs.find(rkv.first);
+		const PeerVoicePref pref = (prefIt != gPeerVoicePrefs.end()) ? prefIt->second : PeerVoicePref{};
+		SpeakerPoseSnapshot s{};
+		s.playerId = rkv.first;
+		s.muted = pref.muted;
+		s.gainMultiplier = pref.muted ? 0.0f : (masterScale * static_cast<float>(pref.volumePct) * 0.01f);
+		s.headPos = rkv.second.lastSampled.WorldHeadCenter();
+		s.sameVehicle =
+			(localVehId != kInvalidEntityId) &&
+			rkv.second.lastSampled.inVehicle &&
+			(rkv.second.lastSampled.vehicleNetId == localVehId);
+		poseUpdates.push_back(s);
+	}
+
 	std::vector<std::pair<uint8_t, Vec3>> activeSpeakers3d;
 	{
 		std::lock_guard<std::mutex> lk(gVoiceMixMutex);
-		const CMatrix &camMat = TheCamera.GetMatrix();
-		const CVector lp = camMat.GetPosition();
-		const CVector lr = camMat.GetRight();
-		const CVector lf = camMat.GetForward();
-		const CVector lu = camMat.GetUp();
 		gVoiceListenerPos = { lp.x, lp.y, lp.z };
 		gVoiceListenerRight = { lr.x, lr.y, lr.z };
 		gVoiceListenerForward = { lf.x, lf.y, lf.z };
 		gVoiceListenerUp = { lu.x, lu.y, lu.z };
 		gVoiceListenerValid = playbackOn;
 
-		const float masterScale = static_cast<float>(gMasterVoiceVolumePct) * 0.01f;
-		const uint16_t localVehId = gClient->LocalVehicleId();
-		for(auto &kv : gVoiceStreams){
-			const auto prefIt = gPeerVoicePrefs.find(kv.first);
-			const PeerVoicePref pref = (prefIt != gPeerVoicePrefs.end()) ? prefIt->second : PeerVoicePref{};
-			kv.second.muted = pref.muted;
-			kv.second.gainMultiplier = pref.muted ? 0.0f : (masterScale * static_cast<float>(pref.volumePct) * 0.01f);
-			auto rIt = gRemoteProxies.find(kv.first);
-			if(rIt != gRemoteProxies.end()){
-				kv.second.headPos = rIt->second.lastSampled.WorldHeadCenter();
-				kv.second.sameVehicle =
-					(localVehId != kInvalidEntityId) &&
-					rIt->second.lastSampled.inVehicle &&
-					(rIt->second.lastSampled.vehicleNetId == localVehId);
-			}
+		for(const auto &pu : poseUpdates){
+			auto sIt = gVoiceStreams.find(pu.playerId);
+			if(sIt == gVoiceStreams.end()) continue;
+			sIt->second.muted = pu.muted;
+			sIt->second.gainMultiplier = pu.gainMultiplier;
+			sIt->second.headPos = pu.headPos;
+			sIt->second.sameVehicle = pu.sameVehicle;
 		}
 
-		VoiceWirePacket vp{};
-		while(gClient->PopVoicePacket(vp)){
-			if(!playbackOn)
-				continue;
-			const auto prefIt = gPeerVoicePrefs.find(vp.speakerPlayerId);
-			const PeerVoicePref pref = (prefIt != gPeerVoicePrefs.end()) ? prefIt->second : PeerVoicePref{};
-			VoiceSpeakerRuntime &sp = gVoiceStreams[vp.speakerPlayerId];
-			sp.muted = pref.muted;
-			sp.gainMultiplier = pref.muted ? 0.0f : (masterScale * static_cast<float>(pref.volumePct) * 0.01f);
-			sp.mode = (vp.mode == VoiceChannelMode::TeamRadio)
-				? VoiceChannelMode::TeamRadio
-				: VoiceChannelMode::Proximity3D;
+		for(const auto &dp : decodedPackets){
+			VoiceSpeakerRuntime &sp = gVoiceStreams[dp.speakerPlayerId];
+			sp.muted = dp.muted;
+			sp.gainMultiplier = dp.gainMultiplier;
+			sp.mode = dp.mode;
 			sp.lastVoiceActiveMs = nowMs;
-			auto rIt = gRemoteProxies.find(vp.speakerPlayerId);
-			if(rIt != gRemoteProxies.end()){
-				sp.headPos = rIt->second.lastSampled.WorldHeadCenter();
-				sp.sameVehicle =
-					(localVehId != kInvalidEntityId) &&
-					rIt->second.lastSampled.inVehicle &&
-					(rIt->second.lastSampled.vehicleNetId == localVehId);
+			if(dp.hasPose){
+				sp.headPos = dp.headPos;
+				sp.sameVehicle = dp.sameVehicle;
 			}
 			if(!sp.muted)
-				sp.stream.PushPacket(vp);
+				sp.stream.PushDecodedPacket(dp.seq, dp.mode, dp.pcm);
 		}
 
 		for(const auto &kv : gVoiceStreams){
@@ -14839,6 +15609,8 @@ bool ResetLocalRaceVehicle()
 		return false;
 	const auto &m = gClient->ServerManifest();
 	if(m.mode != GameModeId::GtaRace)
+		return false;
+	if(gClient->CurrentMatchState().phase == MatchPhase::Countdown)
 		return false;
 	const uint32_t nowMs = SessionClockMs();
 	if(gLastRaceManualResetMs != 0u && nowMs - gLastRaceManualResetMs < 2500u)
@@ -15914,9 +16686,13 @@ void StepSoloArcade(CPlayerPed *localPed, uint32_t nowMs)
 			if(cur.kind == CoopActivityKind::Vigilante){ rCol = 245u; gCol = 55u; bCol = 55u; }
 			else if(cur.kind == CoopActivityKind::Paramedic){ rCol = 55u; gCol = 235u; bCol = 95u; }
 			else if(cur.kind == CoopActivityKind::Firefighter){ rCol = 255u; gCol = 120u; bCol = 30u; }
-			C3dMarkers::PlaceMarkerSet(0x5C000010u, MARKERTYPE_CYLINDER, mPos,
+			const uint32_t soloMarkerBase = 0x5C000000u |
+				((static_cast<uint32_t>(cur.kind) & 0x0Fu) << 12u) |
+				((static_cast<uint32_t>(cur.level) & 0xFFu) << 3u) |
+				(cur.carryingTarget ? 2u : 0u);
+			C3dMarkers::PlaceMarkerSet(soloMarkerBase, MARKERTYPE_CYLINDER, mPos,
 				cur.carryingTarget ? 3.5f : 2.8f, rCol, gCol, bCol, 200, 512, 0.2f, 0);
-			C3dMarkers::PlaceMarker(0x5C000011u, MARKERTYPE_ARROW, mArrow,
+			C3dMarkers::PlaceMarker(soloMarkerBase | 1u, MARKERTYPE_ARROW, mArrow,
 				2.4f, rCol, gCol, bCol, 240, 512, 0.28f, 0);
 
 			const float wdx = lp.x - mPos.x;
@@ -16252,6 +17028,9 @@ void EnsureMpConfigLoaded()
 	gShowPlayerNameplates = cfg.showPlayerNameplates;
 	if(!cfg.directHostIp.empty()) gDirectHostIp = cfg.directHostIp;
 	if(cfg.directPort != 0u) gDirectPort = cfg.directPort;
+	if(!cfg.playerName.empty()) gLocalPlayerName = cfg.playerName.substr(0, 23);
+	gBrokerIp = cfg.brokerIp;
+	if(cfg.brokerPort != 0u) gBrokerPort = cfg.brokerPort;
 }
 
 void SaveMpConfigNow()
@@ -16290,6 +17069,9 @@ void SaveMpConfigNow()
 	cfg.showPlayerNameplates = gShowPlayerNameplates;
 	cfg.directHostIp = gDirectHostIp;
 	cfg.directPort = gDirectPort;
+	cfg.playerName = gLocalPlayerName;
+	cfg.brokerIp = gBrokerIp;
+	cfg.brokerPort = gBrokerPort;
 	SaveMultiplayerConfigToFile(GetMpConfigFilePath(), cfg);
 }
 
@@ -16310,17 +17092,22 @@ std::string CyclePasswordPresetValue(const std::string &current, int direction)
 
 void SetDirectConnectTarget(const std::string &hostIp, uint16_t port)
 {
+	EnsureMpConfigLoaded();
 	if(!hostIp.empty()) gDirectHostIp = hostIp;
 	if(port != 0) gDirectPort = port;
+	SaveMpConfigNow();
 }
 
 void SetLobbyPassword(const std::string &password)
 {
+	EnsureMpConfigLoaded();
 	gLobbyPassword = password.substr(0, 32);
+	SaveMpConfigNow();
 }
 
 void SetJoinPassword(const std::string &password)
 {
+	EnsureMpConfigLoaded();
 	gJoinPassword = password.substr(0, 32);
 }
 
@@ -16371,8 +17158,10 @@ bool RemoveFavoriteServer(size_t index)
 
 void SetBrokerEndpoint(const std::string &brokerIp, uint16_t brokerPort)
 {
+	EnsureMpConfigLoaded();
 	gBrokerIp = brokerIp;
 	if(brokerPort != 0) gBrokerPort = brokerPort;
+	SaveMpConfigNow();
 }
 
 void SetTargetJoinRoomCode(const std::string &roomCode)
@@ -16382,7 +17171,9 @@ void SetTargetJoinRoomCode(const std::string &roomCode)
 
 void SetLocalPlayerName(const std::string &name)
 {
+	EnsureMpConfigLoaded();
 	gLocalPlayerName = name.empty() ? "ClientVR" : name.substr(0, 23);
+	SaveMpConfigNow();
 }
 
 void SetLocalSimulatedRigPose(const FlatSimulatedRigPose *overridePose)
@@ -16726,8 +17517,11 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	}
 
 	const uint16_t boundPort = srv->BoundPort();
+	EnsureMpConfigLoaded();
+	const std::string hostDisplayName =
+		(!gLocalPlayerName.empty() && gLocalPlayerName != "ClientVR") ? gLocalPlayerName : std::string("HostVR");
 	auto cli = std::make_unique<NetClientSession>(
-		cfg.manifest, "HostVR", CreateEnetUdpTransport(), 0);
+		cfg.manifest, hostDisplayName, CreateEnetUdpTransport(), 0);
 	cli->SetLobbyPassword(gLobbyPassword);
 	if(!cli->Connect("127.0.0.1", boundPort)){
 		std::fprintf(stderr, "[NetSession] HostSession loopback connect failed on 127.0.0.1:%u\n", unsigned(boundPort));
@@ -16794,7 +17588,9 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 		gLanResponder.Start(kDefaultDiscoveryPort);
 	gLastLanBeaconBroadcastMs = 0;
 	if(!gBrokerIp.empty()){
-		if(!gBrokerClient.IsRunning()) gBrokerClient.Start(0);
+		gBrokerClient.SetRawSender([](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+			return gHostCoordinator && gHostCoordinator->SendRawDatagram(ip, p, data, len);
+		});
 		gBrokerClient.SendRegister(gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken);
 	}
 	ApplyMultiplayerWorldPolicies(true, cfg.manifest.traffic, cfg.manifest.hostTier, 1);
@@ -16838,7 +17634,8 @@ bool HostSession(GameModeId mode, ArenaMapId arena, uint16_t port)
 	return true;
 }
 
-bool JoinSession(const std::string &hostIp, uint16_t port)
+bool JoinSessionWithTransport(const std::string &hostIp, uint16_t port,
+                              std::unique_ptr<INetTransport> preboundTransport)
 {
 	QuestPda::ForceCloseAll();
 	Disconnect();
@@ -16847,7 +17644,7 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	SessionManifest m = BuildLocalManifest(gSelectedMode, gSelectedArena);
 	const std::string displayName = gLocalPlayerName.empty() ? "ClientVR" : gLocalPlayerName;
 	auto cli = std::make_unique<NetClientSession>(
-		m, displayName, CreateEnetUdpTransport(), 0);
+		m, displayName, preboundTransport ? std::move(preboundTransport) : CreateEnetUdpTransport(), 0);
 	cli->SetLobbyPassword(gJoinPassword);
 	if(!cli->Connect(gDirectHostIp, gDirectPort)){
 		std::fprintf(stderr, "[NetSession] JoinSession connect failed -> %s:%u\n", gDirectHostIp.c_str(), unsigned(gDirectPort));
@@ -16903,6 +17700,11 @@ bool JoinSession(const std::string &hostIp, uint16_t port)
 	return true;
 }
 
+bool JoinSession(const std::string &hostIp, uint16_t port)
+{
+	return JoinSessionWithTransport(hostIp, port, nullptr);
+}
+
 bool JoinByRoomCode(const std::string &roomCode)
 {
 	const std::string code = NormalizeRoomCode(roomCode);
@@ -16916,14 +17718,26 @@ bool JoinByRoomCode(const std::string &roomCode)
 			return JoinSession(srv.hostIp, srv.beacon.gamePort);
 	}
 
-	// Fallback: query configured LC-XXXX Room-Code STUN/Relay broker.
+	// Fallback: query configured LC-XXXX Room-Code STUN/Relay broker over a pre-bound ENet UDP socket
+	// so the NAT port mapping matches the exact socket used for ENet hole-punching and handshake!
 	if(!gBrokerIp.empty()){
-		if(!gBrokerClient.IsRunning() && !gBrokerClient.Start(0))
-			return false;
+		gPendingWanTransport = CreateEnetUdpTransport();
+		if(gPendingWanTransport && gPendingWanTransport->BindClientEphemeral()){
+			gBrokerClient.SetRawSender([](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+				return gPendingWanTransport && gPendingWanTransport->SendRawDatagram(ip, p, data, len);
+			});
+		}else{
+			gPendingWanTransport.reset();
+			gBrokerClient.ClearRawSender();
+			if(!gBrokerClient.IsRunning() && !gBrokerClient.Start(0))
+				return false;
+		}
 		gBrokerClient.ClearLookupResult();
 		gPendingBrokerLookupCode = code;
+		gPendingBrokerLookupStartMs = SessionClockMs();
 		gStatusText = "LOOKING UP " + code;
-		return gBrokerClient.SendLookup(gBrokerIp, gBrokerPort, code, 0);
+		return gBrokerClient.SendLookup(gBrokerIp, gBrokerPort, code,
+			gPendingWanTransport ? gPendingWanTransport->LocalBoundPort() : 0u);
 	}
 	gStatusText = "ROOM " + code + " NOT FOUND ON LAN";
 	return false;
@@ -16950,6 +17764,9 @@ void Disconnect()
 	if(!gLanScanner.IsRunning())
 		platform::setLanMulticastLock(false);
 	gPendingBrokerLookupCode.clear();
+	gPendingBrokerLookupStartMs = 0u;
+	gPendingWanTransport.reset();
+	gBrokerClient.ClearRawSender();
 	if(gClient){
 		gClient->Disconnect();
 		gClient.reset();
@@ -17280,6 +18097,12 @@ bool ExecutePendingWorldTransition()
 			TheCamera.m_WideScreenOn = false;
 			TheCamera.Fade(0.0f, FADE_IN);
 			TheCamera.RestoreWithJumpCut();
+			if(gActiveCoopMeta.isSyncedMirror){
+				const std::string localName = gLocalPlayerName.empty() ? "HostVR" : gLocalPlayerName;
+				coopsave::CoopPlayerProfileEntry myProf{};
+				if(coopsave::FindCrewProfile(gActiveCoopMeta, localName, myProf))
+					ApplyRestoredCoopCrewProfile(myProf);
+			}
 		}
 		FrontEndMenuManager.m_bMenuActive = false;
 		FrontEndMenuManager.m_bGameNotLoaded = false;
@@ -17456,6 +18279,12 @@ bool ExecutePendingWorldTransition()
 			TheCamera.m_WideScreenOn = false;
 			TheCamera.Fade(0.0f, FADE_IN);
 			TheCamera.RestoreWithJumpCut();
+			if(isStoryCoopHost && loadedStoryCoopSave && gActiveCoopMeta.isSyncedMirror){
+				const std::string localName = gLocalPlayerName.empty() ? "HostVR" : gLocalPlayerName;
+				coopsave::CoopPlayerProfileEntry myProf{};
+				if(coopsave::FindCrewProfile(gActiveCoopMeta, localName, myProf))
+					ApplyRestoredCoopCrewProfile(myProf);
+			}
 		}
 		FrontEndMenuManager.m_bMenuActive = false;
 		FrontEndMenuManager.m_bGameNotLoaded = false;
@@ -17649,7 +18478,7 @@ void Tick()
 		if(elapsedMs >= 3000u){
 			gDisconnectCountdownActive = false;
 			gDisconnectCountdownLastSec = 0;
-			RequestDisconnectToSinglePlayerWithReload();
+			RequestDisconnectToMainMenuOrSpWithReload();
 		}else{
 			const int secLeft = 3 - static_cast<int>(elapsedMs / 1000u);
 			if(secLeft != gDisconnectCountdownLastSec){
@@ -17660,9 +18489,19 @@ void Tick()
 		return;
 	}
 
+	if(gPendingWanTransport){
+		std::vector<TransportEvent> ignoredEvents;
+		gPendingWanTransport->Poll(nowMs, ignoredEvents);
+		RawDatagram raw{};
+		while(gPendingWanTransport->PopInterceptedRawDatagram(raw))
+			gBrokerClient.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+	}
 	if(gBrokerClient.IsRunning()){
 		gBrokerClient.Poll(nowMs);
 		if(gHostCoordinator){
+			RawDatagram raw{};
+			while(gHostCoordinator->PopInterceptedRawDatagram(raw))
+				gBrokerClient.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
 			RoomPunchHintInfo hint{};
 			while(gBrokerClient.PopPunchHint(hint)){
 				for(int p = 0; p < 3; ++p)
@@ -17673,12 +18512,28 @@ void Tick()
 			const auto &res = gBrokerClient.LastLookupResult();
 			if(res.received && NormalizeRoomCode(res.roomCode) == gPendingBrokerLookupCode){
 				gPendingBrokerLookupCode.clear();
+				gPendingBrokerLookupStartMs = 0u;
 				if(res.found){
-					const uint16_t connectPort = res.hostLocalGamePort ? res.hostLocalGamePort : res.hostPublicPort;
-					JoinSession(res.hostPublicIp, connectPort);
+					// Prefer hostPublicPort (NAT-mapped port of the single-socket ENet host), falling back to local port.
+					const uint16_t connectPort = res.hostPublicPort ? res.hostPublicPort : res.hostLocalGamePort;
+					std::unique_ptr<INetTransport> punched = std::move(gPendingWanTransport);
+					if(punched){
+						for(int p = 0; p < 3; ++p)
+							punched->SendRawPunchDatagram(res.hostPublicIp, connectPort);
+					}
+					JoinSessionWithTransport(res.hostPublicIp, connectPort, std::move(punched));
 				}else{
+					gPendingWanTransport.reset();
+					gBrokerClient.ClearRawSender();
 					gStatusText = "ROOM NOT FOUND ON BROKER";
 				}
+			}else if(gPendingBrokerLookupStartMs != 0u && nowMs >= gPendingBrokerLookupStartMs &&
+			         (nowMs - gPendingBrokerLookupStartMs) >= 8000u){
+				gPendingBrokerLookupCode.clear();
+				gPendingBrokerLookupStartMs = 0u;
+				gPendingWanTransport.reset();
+				gBrokerClient.ClearRawSender();
+				gStatusText = "BROKER LOOKUP TIMED OUT";
 			}
 		}
 	}
@@ -17721,8 +18576,19 @@ void Tick()
 	gLastNetPumpMonoMs = MonotonicClockMs();
 	if(gHostCoordinator){
 		gHostCoordinator->Step(nowMs);
-		if(!gBrokerIp.empty() && gBrokerClient.IsRunning() && nowMs - gLastBrokerRegisterMs >= 5000u){
+		RawDatagram raw{};
+		while(gHostCoordinator->PopInterceptedRawDatagram(raw))
+			gBrokerClient.ProcessIncomingDatagram(raw.data.data(), raw.data.size());
+		RoomPunchHintInfo hint{};
+		while(gBrokerClient.PopPunchHint(hint)){
+			for(int p = 0; p < 3; ++p)
+				gHostCoordinator->SendNatPunchTo(hint.clientPublicIp, hint.clientPublicPort);
+		}
+		if(!gBrokerIp.empty() && nowMs - gLastBrokerRegisterMs >= 5000u){
 			gLastBrokerRegisterMs = nowMs;
+			gBrokerClient.SetRawSender([](const std::string &ip, uint16_t p, const uint8_t *data, size_t len) {
+				return gHostCoordinator && gHostCoordinator->SendRawDatagram(ip, p, data, len);
+			});
 			gBrokerClient.SendRegister(gBrokerIp, gBrokerPort, gHostCoordinator->BuildDiscoveryBeacon(), gHostBrokerToken);
 		}
 	}
@@ -17735,10 +18601,24 @@ void Tick()
 	if(gClient->GetState() == NetClientSession::State::Rejected){
 		const char *why = RejectReasonName(gClient->LastRejectReason());
 		std::fprintf(stderr, "[NetSession] Client rejected by server: %s\n", why);
+		QuestPda::ForceCloseAll();
+		if(NativeAudioOutput::IsMicCaptureActive())
+			NativeAudioOutput::StopMicCapture();
+		if(gVoiceMixRegistered){
+			QuestAudio::SetVoiceMixCallback(nullptr);
+			gVoiceMixRegistered = false;
+		}
+		gClient->Disconnect();
+		gClient.reset();
 		gStatusText = std::string("REJECTED: ") + why;
+		gDisconnectBannerPrefix = gStatusText;
 		PushNetPager(std::string("NET REJECTED - ") + why);
-		ShowModeHudBanner(gStatusText.c_str(), 2800u, SOUND_FRONTEND_FAIL);
-		Disconnect();
+		gDisconnectCountdownActive = true;
+		gDisconnectCountdownStartMs = nowMs;
+		gDisconnectCountdownLastSec = 3;
+		ShowDisconnectCountdownBanner(3);
+		if(DMAudio.IsAudioInitialised())
+			DMAudio.PlayFrontEndSound(SOUND_FRONTEND_FAIL, 0);
 		return;
 	}
 
@@ -17755,7 +18635,9 @@ void Tick()
 	}
 
 	if(gRole == SessionRole::RemoteClient && gClient->WasUnexpectedlyDisconnected()){
-		std::fprintf(stderr, "[NetSession] Remote client unexpectedly disconnected (state=%d)\n", int(gClient->GetState()));
+		const RejectReason dcReason = gClient->LastRejectReason();
+		std::fprintf(stderr, "[NetSession] Remote client unexpectedly disconnected (state=%d reason=%s)\n",
+			int(gClient->GetState()), RejectReasonName(dcReason));
 		QuestPda::ForceCloseAll();
 		if(NativeAudioOutput::IsMicCaptureActive())
 			NativeAudioOutput::StopMicCapture();
@@ -17765,7 +18647,13 @@ void Tick()
 		}
 		gClient->Disconnect();
 		gClient.reset();
-		gStatusText = "DISCONNECTED FROM SERVER";
+		if(dcReason != RejectReason::None){
+			gStatusText = RejectReasonName(dcReason);
+			gDisconnectBannerPrefix = gStatusText;
+		}else{
+			gStatusText = "DISCONNECTED FROM SERVER";
+			gDisconnectBannerPrefix = "Disconnected from server";
+		}
 		gDisconnectCountdownActive = true;
 		gDisconnectCountdownStartMs = nowMs;
 		gDisconnectCountdownLastSec = 3;
@@ -17785,7 +18673,18 @@ void Tick()
 	// V3 Distributed World: every client runs native GTA III population/traffic according to srvManifest.traffic.
 	ApplyMultiplayerWorldPolicies(true, srvManifest.traffic, lowestTier, activeCount);
 
-	gSelectedMode = srvManifest.mode;
+	if(srvManifest.mode == GameModeId::FenTy1_DeathmatchStealth){
+		gSelectedMode = GameModeId::FenTy0_Deathmatch;
+		gSelectedStealthRuleset = true;
+	}else if(srvManifest.mode == GameModeId::FenTy3_TeamDeathmatchStealth){
+		gSelectedMode = GameModeId::FenTy2_TeamDeathmatch;
+		gSelectedStealthRuleset = true;
+	}else{
+		gSelectedMode = srvManifest.mode;
+		if(srvManifest.mode == GameModeId::FenTy0_Deathmatch ||
+		   srvManifest.mode == GameModeId::FenTy2_TeamDeathmatch)
+			gSelectedStealthRuleset = false;
+	}
 	gSelectedArena = srvManifest.arena;
 	gSelectedTraffic = srvManifest.traffic;
 	gSelectedWanted = srvManifest.wanted;
@@ -19529,6 +20428,9 @@ MpMenuSnapshotInput BuildMultiplayerMenuSnapshot(bool inMainMenu, bool includeSo
 	}
 	out.directHostIp = u.directHostIp;
 	out.directPort = u.directPort;
+	out.brokerIp = gBrokerIp;
+	out.brokerPort = gBrokerPort;
+	out.playerName = gLocalPlayerName;
 	out.targetJoinRoomCode = u.targetJoinRoomCode;
 	out.lobbyPassword = u.lobbyPassword;
 	out.joinPassword = u.joinPassword;
@@ -19788,6 +20690,14 @@ bool CycleMultiplayerMenuActionImpl(MpMenuRowAction action, int auxIndex, int di
 		}
 		return false;
 	}
+	case MpMenuRowAction::EditDirectPort: {
+		if(!editableOffline) return false;
+		int p = static_cast<int>(gDirectPort) + direction;
+		if(p < 1024) p = 65535;
+		if(p > 65535) p = 1024;
+		SetDirectConnectTarget(gDirectHostIp, static_cast<uint16_t>(p));
+		return true;
+	}
 	case MpMenuRowAction::SoloCycleWaveArena:
 		if(!editableOffline) return false;
 		CycleSoloWaveArena(direction);
@@ -19955,6 +20865,17 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 			outNotice = "JOINING " + fav.name + "...";
 			return true;
 		}
+		return false;
+	case MpMenuRowAction::DeleteFavorite:
+		if(auxIndex >= 0 && RemoveFavoriteServer(static_cast<size_t>(auxIndex))){
+			outNotice = "REMOVED FAVORITE";
+			return true;
+		}
+		return false;
+	case MpMenuRowAction::EditPlayerName:
+	case MpMenuRowAction::EditRoomCode:
+	case MpMenuRowAction::EditBrokerIp:
+		outNotice = "USE PAUSE/MAIN MP KEYBOARD TO TYPE";
 		return false;
 	case MpMenuRowAction::TransferLeadToPeer:
 		if(auxIndex >= 0 && auxIndex < 255 && RequestTransferScriptLead(static_cast<uint8_t>(auxIndex))){

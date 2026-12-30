@@ -1613,7 +1613,8 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 
 	if(gActiveApp == AppNet) {
 		if(xEdge || yEdge) {
-			gNetTab = (gNetTab + 1) % NetTabCount;
+			const int tabDir = xEdge ? -1 : 1;
+			gNetTab = (gNetTab + NetTabCount + tabDir) % NetTabCount;
 			gNetScroll = 0;
 			gNetSelection = 0;
 			RefreshNetRows();
@@ -1622,7 +1623,15 @@ void UpdateLockedInput(const androidgame::PadInput &in, double now,
 		}
 		if(navPulseY && !gNetRows.empty()) {
 			const int count = (int)gNetRows.size();
-			gNetSelection = (gNetSelection + count + dirY) % count;
+			const int step = dirY > 0 ? 1 : -1;
+			int nextSel = std::clamp(gNetSelection, 0, count - 1);
+			for(int tries = 0; tries < count; ++tries) {
+				nextSel = (nextSel + count + step) % count;
+				if(!gNetRows[nextSel].isSectionHeader) {
+					gNetSelection = nextSel;
+					break;
+				}
+			}
 			const int visCap = !gNetHeader.empty() ? (AppRowsVisible - 1) : AppRowsVisible;
 			if(gNetSelection < gNetScroll) gNetScroll = gNetSelection;
 			else if(gNetSelection >= gNetScroll + visCap) gNetScroll = gNetSelection - visCap + 1;

@@ -334,9 +334,11 @@ index a41e82f..91f3c20 100644
  
  #include "Script.h"
  #include "ScriptCommands.h"
-@@ -1243,6 +1244,10 @@ void CRunningScript::DoDeatharrestCheck()
+@@ -1243,6 +1244,12 @@ void CRunningScript::DoDeatharrestCheck()
  	if (!pPlayer->IsRestartingAfterDeath() && !pPlayer->IsRestartingAfterArrest() && !CTheScripts::UpsideDownCars.AreAnyCarsUpsideDown())
  		return;
++	if (WorldSession::ShouldSuppressStoryCoopDeathArrest())
++		return;
  #ifdef MISSION_REPLAY
 +	if (AllowMissionReplay == MISSION_RETRY_STAGE_WAIT_FOR_USER) {
 +		AllowMissionReplay = MISSION_RETRY_STAGE_NORMAL;
@@ -345,7 +347,7 @@ index a41e82f..91f3c20 100644
  	if (AllowMissionReplay != MISSION_RETRY_STAGE_NORMAL)
  		return;
  	if (CanAllowMissionReplay())
-@@ -2252,6 +2257,7 @@ void CTheScripts::HighlightImportantArea(uint32 id, float x1, float y1, float x2
+@@ -2252,6 +2259,7 @@ void CTheScripts::HighlightImportantArea(uint32 id, float x1, float y1, float x2
  	center.y = (infY + supY) / 2;
  	center.z = (z <= MAP_Z_LOW_LIMIT) ? CWorld::FindGroundZForCoord(center.x, center.y) : z;
  	CShadows::RenderIndicatorShadow(id, 2, gpGoalTex, &center, supX - center.x, 0.0f, 0.0f, center.y - supY, 0);

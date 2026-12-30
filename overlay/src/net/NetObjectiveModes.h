@@ -1609,6 +1609,11 @@ private:
 		return dx * dx + dy * dy;
 	}
 
+	static bool WithinProximity3D(const Vec3 &a, const Vec3 &b, float radius2D, float maxDz = 6.0f)
+	{
+		return Dist2DSq(a, b) <= radius2D * radius2D && std::fabs(a.z - b.z) <= maxDz;
+	}
+
 	bool StepStashTheCash(uint32_t nowMs,
 	                      const std::vector<ObjectivePlayerInput> &players,
 	                      std::vector<ObjectiveScoreAward> &awardsOut)
@@ -1630,7 +1635,7 @@ private:
 			if(!p.alive || p.playerId >= 32u) continue;
 			for(int i = 0; i < 4; ++i){
 				if((state_.activeCashMask & (1u << i)) == 0) continue;
-				if(Dist2DSq(p.position, state_.cashPositions[i]) <= 2.4f * 2.4f){
+				if(WithinProximity3D(p.position, state_.cashPositions[i], 2.4f)){
 					const uint16_t bagVal = state_.cashValues[i] > 0 ? state_.cashValues[i] : kBriefcaseValue;
 					state_.activeCashMask &= static_cast<uint8_t>(~(1u << i));
 					state_.cashValues[i] = kBriefcaseValue;
@@ -1640,7 +1645,7 @@ private:
 				}
 			}
 			if(state_.playerCarriedCash[p.playerId] > 0 &&
-			   Dist2DSq(p.position, state_.stashZonePos) <= 4.2f * 4.2f){
+			   WithinProximity3D(p.position, state_.stashZonePos, 4.2f)){
 				const uint16_t rawCarried = state_.playerCarriedCash[p.playerId];
 				// Risk/reward high-roller bonus (+25%) for banking 2+ briefcases ($1000+) at once!
 				const uint32_t banked = (rawCarried >= 1000u)
@@ -1701,7 +1706,7 @@ private:
 				}else{
 					state_.flagPos[enemyTeam] = p.position;
 					if(state_.flagStatus[myTeam] == CtfFlagStatus::AtBase &&
-					   Dist2DSq(p.position, state_.basePos[myTeam]) <= 3.5f * 3.5f){
+					   WithinProximity3D(p.position, state_.basePos[myTeam], 3.5f)){
 						state_.teamCaptures[myTeam] += 1;
 						state_.flagStatus[enemyTeam] = CtfFlagStatus::AtBase;
 						state_.flagPos[enemyTeam] = state_.basePos[enemyTeam];
@@ -1721,7 +1726,7 @@ private:
 			// Grab enemy flag if AtBase or Dropped (on-foot or passenger only — never from driver seat!).
 			if(!isDriving &&
 			   state_.flagStatus[enemyTeam] != CtfFlagStatus::Carried &&
-			   Dist2DSq(p.position, state_.flagPos[enemyTeam]) <= 2.5f * 2.5f){
+			   WithinProximity3D(p.position, state_.flagPos[enemyTeam], 2.5f)){
 				state_.flagStatus[enemyTeam] = CtfFlagStatus::Carried;
 				state_.carrierPlayerId[enemyTeam] = p.playerId;
 				state_.flagPos[enemyTeam] = p.position;
@@ -1730,7 +1735,7 @@ private:
 
 			// Defender touch-returns own Dropped flag.
 			if(state_.flagStatus[myTeam] == CtfFlagStatus::Dropped &&
-			   Dist2DSq(p.position, state_.flagPos[myTeam]) <= 2.5f * 2.5f){
+			   WithinProximity3D(p.position, state_.flagPos[myTeam], 2.5f)){
 				state_.flagStatus[myTeam] = CtfFlagStatus::AtBase;
 				state_.flagPos[myTeam] = state_.basePos[myTeam];
 				state_.carrierPlayerId[myTeam] = kInvalidPlayerId;
@@ -1770,7 +1775,7 @@ private:
 				if(!p.alive || p.playerId >= 32u) continue;
 				// Rat bullion carrier must be on-foot or passenger (no driving while holding!).
 				if(p.inVehicle && p.vehicleSeat == 0u) continue;
-				if(Dist2DSq(p.position, state_.ratPos) <= 2.5f * 2.5f){
+				if(WithinProximity3D(p.position, state_.ratPos, 2.5f)){
 					state_.ratCarrierPlayerId = p.playerId;
 					state_.ratPos = p.position;
 					state_.primaryObjectivePos = p.position;
@@ -1831,7 +1836,7 @@ private:
 			int teamCount[2] = { 0, 0 };
 			for(const auto &p : players){
 				if(!p.alive) continue;
-				if(Dist2DSq(p.position, state_.domZonePos[z]) <= 6.8f * 6.8f){
+				if(WithinProximity3D(p.position, state_.domZonePos[z], 6.8f)){
 					teamCount[p.teamId % 2u] += 1;
 				}
 			}
@@ -1860,7 +1865,7 @@ private:
 					state_.domOwnerTeam[z] = 0u;
 					for(const auto &p : players){
 						if(p.alive && (p.teamId % 2u) == 0u &&
-						   Dist2DSq(p.position, state_.domZonePos[z]) <= 6.8f * 6.8f){
+						   WithinProximity3D(p.position, state_.domZonePos[z], 6.8f)){
 							awardsOut.push_back({ p.playerId, 0u, 50u });
 						}
 					}
@@ -1889,7 +1894,7 @@ private:
 					state_.domOwnerTeam[z] = 1u;
 					for(const auto &p : players){
 						if(p.alive && (p.teamId % 2u) == 1u &&
-						   Dist2DSq(p.position, state_.domZonePos[z]) <= 6.8f * 6.8f){
+						   WithinProximity3D(p.position, state_.domZonePos[z], 6.8f)){
 							awardsOut.push_back({ p.playerId, 1u, 50u });
 						}
 					}
@@ -1998,7 +2003,7 @@ private:
 			if(!p.inVehicle)
 				continue;
 			// 16 m road-width capture radius matches the 10 m cyan gate cylinder across multi-lane streets.
-			if(Dist2DSq(p.position, state_.checkpoints[cp]) <= 16.0f * 16.0f){
+			if(WithinProximity3D(p.position, state_.checkpoints[cp], 16.0f, 8.0f)){
 				uint32_t pts = 50u;
 				const bool crossedFinishLine = (cp == 0u);
 				if(crossedFinishLine){
@@ -2203,7 +2208,7 @@ private:
 
 			// Require at least 1 Cop & 1 Crook before Boss can complete the escape.
 			if(state_.bothTeamsPresent &&
-			   Dist2DSq(bossInput->position, state_.getawayPos) <= 6.5f * 6.5f){
+			   WithinProximity3D(bossInput->position, state_.getawayPos, 6.5f, 7.0f)){
 				ConcludeCopsAndCrooksRound(0u, nowMs);
 				awardsOut.push_back({ bossInput->playerId, 0u, 300u });
 				return true;

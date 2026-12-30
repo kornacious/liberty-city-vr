@@ -48,6 +48,12 @@ public:
 		return jitter_.PushEncoded(pkt.seq, pkt.codec, pkt.encoded.data(), pkt.encoded.size());
 	}
 
+	bool PushDecodedPacket(uint16_t seq, VoiceChannelMode mode, const int16_t pcm[kVoiceFrameSamples])
+	{
+		lastMode_ = mode;
+		return jitter_.PushDecodedPcm(seq, pcm);
+	}
+
 	VoiceJitterBuffer &Jitter() { return jitter_; }
 	const VoiceJitterBuffer &Jitter() const { return jitter_; }
 
