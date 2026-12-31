@@ -158,9 +158,13 @@ if(WIN32)
     target_link_libraries(libertyvr-common PUBLIC winhttp ws2_32 winmm)
 endif()
 if(MINGW)
-    target_link_options(libertyvr-common PRIVATE
-        -Wl,--export-all-symbols
-        -Wl,--exclude-libs,libc++.a:libstdc++.a:libunwind.a:libgcc.a:libgcc_eh.a:libwinpthread.a:libpthread.a)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "-Wl,--exclude-libs,ALL" LIBERTYVR_LINKER_SUPPORTS_EXCLUDE_LIBS)
+    target_link_options(libertyvr-common PRIVATE -Wl,--export-all-symbols)
+    if(LIBERTYVR_LINKER_SUPPORTS_EXCLUDE_LIBS)
+        target_link_options(libertyvr-common PRIVATE
+            -Wl,--exclude-libs,libc++.a:libstdc++.a:libunwind.a:libgcc.a:libgcc_eh.a:libwinpthread.a:libpthread.a)
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(libertyvr-common PRIVATE -g -gcodeview)
         target_link_options(libertyvr-common PRIVATE -Wl,--pdb=)
@@ -374,7 +378,10 @@ if(LIBERTYVR_BUILD_DEDICATED_SERVER)
     endif()
 
     set(_lcvr_wireframe_gen_cmd "")
-    if(NOT CMAKE_CROSSCOMPILING)
+    # llvm-mingw-x64.cmake sets CMAKE_SYSTEM_NAME=Windows, which causes CMake to set
+    # CMAKE_CROSSCOMPILING=TRUE even on a native Windows x64 host. Only treat it as
+    # cross-compiling when host and target OS actually differ.
+    if(NOT CMAKE_CROSSCOMPILING OR (CMAKE_HOST_WIN32 AND WIN32))
         add_executable(gen-server-wireframe-map gen_server_wireframe_map.cpp)
         target_compile_features(gen-server-wireframe-map PRIVATE cxx_std_17)
         if(NOT MSVC)
