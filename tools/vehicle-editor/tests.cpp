@@ -299,6 +299,15 @@ int main() {
               "redo invalidates modified review");
         history.capture(doc, reviewed);
         check(!history.redo(doc, reviewed), "branching edit clears redo");
+        {
+            LiveStore unconfigured;
+            const auto prevCwd = editor::fs::current_path();
+            editor::fs::current_path(root);
+            const bool polled = unconfigured.poll(true);
+            editor::fs::current_path(prevCwd);
+            check(!polled && !editor::fs::exists(root / "vehicle_placements.live.ini"),
+                  "unconfigured live store never writes vehicle_placements.live.ini to cwd");
+        }
         LiveStore live;
         live.root = live.personalRoot = root.string();
         Pack liveTemplate, livePersonal;

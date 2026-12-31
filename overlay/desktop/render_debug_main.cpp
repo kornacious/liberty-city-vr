@@ -8,6 +8,7 @@
 #include "PcvrStartup.h"
 #include "AssetVariants.h"
 #include "QuestUpstatePackage.h"
+#include "VehiclePlacement.h"
 #include <iostream>
 #include <cstdlib>
 [[noreturn]] static void Finish(int result){std::cout.flush();std::cerr.flush();std::_Exit(result);}
@@ -59,6 +60,7 @@ int main(int argc,char **argv){
         if(scenario.content=="classic")RenderDebug::Check(variant==0,"Scenario requires the Classic variant");if(scenario.content=="xbox")RenderDebug::Check(variant==1,"Scenario requires the Original Xbox variant");
         WorldSession::SetMode(WorldSession::EngineMode::RenderDebugViewer);WorldSession::settings=scenario.settings.graphics;
         failure=1;RenderDebug::Check(platform::configureDesktop(data,user),"Cannot configure local viewer data/services");configured=true;
+        VehiclePlacement::configureRuntime(data, user);
         RenderDebug::Check(Desktop::Open(user),"Cannot create SDL viewer window");
         int result=RenderDebug::Run(scenario,user,output,!scenarioFile.empty(),frames);
         Desktop::Close();platform::shutdownDesktop();Finish(result);

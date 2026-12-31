@@ -7,6 +7,7 @@
 #include "PcvrStartup.h"
 #include "AssetVariants.h"
 #include "QuestUpstatePackage.h"
+#include "VehiclePlacement.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -126,6 +127,7 @@ int main(int argc, char **argv)
 		failure = 1;
 		RenderDebug::Check(platform::configureDesktop(data, user), "Cannot configure local flat-client desktop services");
 		configured = true;
+		VehiclePlacement::configureRuntime(data, user);
 		RenderDebug::Check(Desktop::Open(user), "Cannot create SDL flat-client window");
 		const int rc = FlatClient::Run(opts);
 		Desktop::Close();

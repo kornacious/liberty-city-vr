@@ -242,9 +242,11 @@ public static class AssetVerification
     {
         if (unexpected.Count > 0)
         {
+            var preview = string.Join(", ", unexpected.Take(3));
+            if (unexpected.Count > 3) preview += $", +{unexpected.Count - 3} more";
             return new(id, VariantInstallState.FullReinstallNeeded,
                 new Dictionary<string, string>(), [], [], unexpected, wantAstc, id == "xbox", false,
-                $"Variant has {unexpected.Count} unmanifested file(s).", hashes, meta);
+                $"Variant has {unexpected.Count} unmanifested file(s): {preview}.", hashes, meta);
         }
 
         if (missingOrCorrupt.Contains(VariantInstaller.Marker, StringComparer.Ordinal) ||

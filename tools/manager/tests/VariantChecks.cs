@@ -100,6 +100,15 @@ internal static class VariantChecks
             check(File.ReadAllText(Paths.Child(variantDir, "data/handling.cfg")) == "source-data/handling.cfg");
             check(AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false).State == VariantInstallState.UpToDate);
 
+            var strayFile = Paths.Child(variantDir, "vehicle_placements.live.ini");
+            File.WriteAllText(strayFile, "stray");
+            var unexpected = AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false);
+            check(unexpected.State == VariantInstallState.FullReinstallNeeded &&
+                  unexpected.UnexpectedFiles.SequenceEqual(["vehicle_placements.live.ini"]) &&
+                  unexpected.Reason.Contains("vehicle_placements.live.ini", StringComparison.Ordinal));
+            File.Delete(strayFile);
+            check(AssetVerification.InspectLocalVariant(variantDir, "pc", repo, null, false, false, false).State == VariantInstallState.UpToDate);
+
             var expectedRemote = new Dictionary<string, string>
             {
                 ["data/main.scm"] = "AAAA",

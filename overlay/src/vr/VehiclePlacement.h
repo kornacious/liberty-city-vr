@@ -463,8 +463,8 @@ struct LiveStore {
         bool operator!=(const FileStamp &other) const { return !(*this == other); }
     };
     Store store;
-    std::string root = ".", acknowledged;
-    std::string personalRoot = ".";
+    std::string root, acknowledged;
+    std::string personalRoot;
     uint64_t revision = 0;
     std::string hashes[3];
     std::chrono::steady_clock::time_point lastPoll{};
@@ -489,6 +489,8 @@ struct LiveStore {
         return true;
     }
     bool poll(bool force = false) {
+        if (root.empty() || personalRoot.empty())
+            return false;
         auto now = std::chrono::steady_clock::now();
         if (!force && now - lastPoll < std::chrono::milliseconds(250))
             return false;
@@ -605,14 +607,18 @@ inline Store &runtime() {
     return live.store;
 }
 inline std::string personalPath() {
-    return liveRuntime().personalRoot + "/vehicle_placements.personal.ini";
+    const auto &root = liveRuntime().personalRoot;
+    return root.empty() ? std::string() : root + "/vehicle_placements.personal.ini";
 }
 inline bool savePersonal(int set, int model, const std::string &key, float value) {
+    const std::string path = personalPath();
+    if (path.empty())
+        return false;
     Store &s = runtime();
     Pack next = s.personal;
     next.entries[section(set, model)][key] = value;
     std::string error;
-    if (!next.save(personalPath(), error))
+    if (!next.save(path, error))
         return false;
     s.personal = next;
     return true;
