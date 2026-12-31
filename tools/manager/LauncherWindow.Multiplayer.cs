@@ -52,8 +52,7 @@ public sealed partial class LauncherWindow
 
         var target = PcvrWorkflow.HostTarget;
         var serverExe = MultiplayerTools.FindCompanionExecutable(appDir, MultiplayerTools.DedicatedServerBaseName, target);
-        var flatClassicExe = MultiplayerTools.FindCompanionExecutable(appDir, MultiplayerTools.FlatClientClassicBaseName, target);
-        var flatUpstateExe = MultiplayerTools.FindCompanionExecutable(appDir, MultiplayerTools.FlatClientUpstateBaseName, target);
+        var flatClientExe = MultiplayerTools.FindCompanionExecutable(appDir, MultiplayerTools.FlatClientBaseName, target);
 
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         header.Children.Add(VStack(4,
@@ -210,31 +209,22 @@ public sealed partial class LauncherWindow
         });
         launchServerHeadlessBtn.IsEnabled = !IsBusy && serverExe is not null;
 
-        var launchFlatBtn = MakeButton("Launch Flatscreen Test Client", () =>
+        var launchFlatBtn = MakeButton("Launch Flatscreen Client", () =>
         {
             var latest = CaptureDraft();
             mpDraft = latest;
-            if (flatClassicExe is not null)
-                LaunchCompanion(flatClassicExe, MultiplayerTools.BuildFlatClientLaunchArgs(latest), "Flatscreen Client (Classic)");
+            if (flatClientExe is not null)
+                LaunchCompanion(flatClientExe, MultiplayerTools.BuildFlatClientLaunchArgs(latest), "Flatscreen Client");
         });
-        launchFlatBtn.IsEnabled = !IsBusy && flatClassicExe is not null;
-
-        var launchFlatUpstateBtn = MakeButton("Launch Flatscreen (Upstate)", () =>
-        {
-            var latest = CaptureDraft();
-            mpDraft = latest;
-            if (flatUpstateExe is not null)
-                LaunchCompanion(flatUpstateExe, MultiplayerTools.BuildFlatClientLaunchArgs(latest), "Flatscreen Client (Upstate)");
-        });
-        launchFlatUpstateBtn.IsEnabled = !IsBusy && flatUpstateExe is not null;
+        launchFlatBtn.IsEnabled = !IsBusy && flatClientExe is not null;
 
         var serverCard = Card(VStack(12,
             Copy("DEDICATED SERVER & COMPANION TOOLS", "section"),
-            Copy("The dedicated server runs data-free (zero GTA III files required) with live ImGui admin panel or --headless CLI mode, TOFU key pinning, and LAN + WAN room-broker support.", "caption"),
+            Copy("The dedicated server runs data-free (zero GTA III files required) with live ImGui admin panel or --headless CLI mode, TOFU key pinning, and LAN + WAN room-broker support. The flatscreen client automatically selects Classic or Upstate based on your active mod settings.", "caption"),
             HStack(8,
                 Pill(serverExe is not null ? "Dedicated Server: Ready" : "Dedicated Server: Not found", serverExe is not null ? "pill-green" : "pill-muted"),
-                Pill(flatClassicExe is not null ? "Flat Client: Ready" : "Flat Client: Full builds only", flatClassicExe is not null ? "pill-cyan" : "pill-muted")),
-            HStack(10, launchServerGuiBtn, launchServerHeadlessBtn, launchFlatBtn, launchFlatUpstateBtn)));
+                Pill(flatClientExe is not null ? "Flat Client: Ready" : "Flat Client: Not found", flatClientExe is not null ? "pill-cyan" : "pill-muted")),
+            HStack(10, launchServerGuiBtn, launchServerHeadlessBtn, launchFlatBtn)));
 
         var page = VStack(14, header, profileCard, serverCard);
         if (!string.IsNullOrWhiteSpace(mpStatusBanner))

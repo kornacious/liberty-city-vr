@@ -119,8 +119,12 @@ internal static class WindowsPeValidator
         }
 
         CheckImage("libertyvr-game.exe", expectDll: false);
+        foreach (var optionalExe in new[] { "libertyvr-flat-client.exe", "libertyvr-server.exe" })
+            if (File.Exists(Paths.Child(appDirectory, optionalExe)))
+                CheckImage(optionalExe, expectDll: false);
         foreach (var dll in new[]
         {
+            "libertyvr-common.dll",
             "libertyvr-engine-classic.dll",
             "libertyvr-engine-upstate.dll",
             "openxr_loader.dll",

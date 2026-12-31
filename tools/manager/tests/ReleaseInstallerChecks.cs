@@ -159,8 +159,11 @@ internal static class ReleaseInstallerChecks
             var appDir = Path.Combine(peDir, "portable-app");
             Directory.CreateDirectory(appDir);
             WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-game.exe"), isDll: false, "KERNEL32.dll", "SHELL32.dll");
-            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-classic.dll"), isDll: true, "KERNEL32.dll", "vulkan-1.dll", "openxr_loader.dll", "SDL3.dll", "avformat-63.dll", "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "winhttp.dll", "dbghelp.dll");
-            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-upstate.dll"), isDll: true, "KERNEL32.dll", "vulkan-1.dll", "openxr_loader.dll", "SDL3.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-flat-client.exe"), isDll: false, "KERNEL32.dll", "SHELL32.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-server.exe"), isDll: false, "KERNEL32.dll", "SHELL32.dll", "libertyvr-common.dll", "vulkan-1.dll", "SDL3.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-common.dll"), isDll: true, "KERNEL32.dll", "vulkan-1.dll", "SDL3.dll", "avformat-63.dll", "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "winhttp.dll", "WS2_32.dll", "WINMM.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-classic.dll"), isDll: true, "KERNEL32.dll", "libertyvr-common.dll", "openxr_loader.dll", "dbghelp.dll", "SHELL32.dll");
+            WriteSyntheticPe64(Path.Combine(appDir, "libertyvr-engine-upstate.dll"), isDll: true, "KERNEL32.dll", "libertyvr-common.dll", "openxr_loader.dll", "dbghelp.dll", "SHELL32.dll");
             WriteSyntheticPe64(Path.Combine(appDir, "openxr_loader.dll"), isDll: true, "KERNEL32.dll", "ADVAPI32.dll");
             WriteSyntheticPe64(Path.Combine(appDir, "SDL3.dll"), isDll: true, "KERNEL32.dll", "USER32.dll", "GDI32.dll");
             WriteSyntheticPe64(Path.Combine(appDir, "avformat-63.dll"), isDll: true, "KERNEL32.dll", "avcodec-63.dll", "avutil-61.dll");

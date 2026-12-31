@@ -95,5 +95,31 @@ internal static class PcvrModChecks
             Reject(() => PcvrMods.Install(paths, mod, source, default));
             Check(File.ReadAllText(Path.Combine(payload, "personal.txt")) == "keep"); return Task.CompletedTask;
         });
+        await test("PCVR modular DLL install selects consolidated launcher and respects upstate-liberty/0 capability gate", () =>
+        {
+            var modHome = Path.Combine(root, "pcvr-mods-modular");
+            var modPaths = new PcvrPaths(Path.Combine(modHome, "app"), Path.Combine(modHome, "data"), Path.Combine(modHome, "user"));
+            Directory.CreateDirectory(modPaths.Data);
+            Directory.CreateDirectory(modPaths.User);
+            var modVersion = Path.Combine(modPaths.Install, "versions/modular");
+            foreach (var name in new[] { "libertyvr-game.exe", "libertyvr-pcvr.exe", "libertyvr-common.dll",
+                "libertyvr-engine-classic.dll", "libertyvr-engine-upstate.dll", "openxr_loader.dll",
+                "openxr-notices/LICENSE", "openxr-notices/JsonCpp-LICENSE", "IMGUI_LICENSE.txt", "LIBRW_LICENSE.txt", PcvrMods.Capabilities })
+            {
+                var path = Path.Combine(modVersion, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, name == PcvrMods.Capabilities ? "upstate-liberty/1\ntri-pack-iii/1\nportable-engine/1\n" : "synthetic");
+            }
+            PcvrWorkflow.PublishInstallation(modPaths.Install, "versions/modular");
+            Check(PcvrMods.Install(modPaths, mod, source, default).Enabled);
+            // Consolidated launcher is returned even for versioned (non-portable-root) installs when modular engine DLLs are present.
+            Check(PcvrMods.SelectEngine(modPaths) == "libertyvr-game.exe");
+            // Setting upstate-liberty/0 disables Upstate support.
+            File.WriteAllText(Path.Combine(modVersion, PcvrMods.Capabilities), "upstate-liberty/0\ntri-pack-iii/1\nportable-engine/1\n");
+            Check(!PcvrMods.Status(modPaths, mod).Supported);
+            File.Delete(Path.Combine(modVersion, PcvrMods.Capabilities));
+            Check(!PcvrMods.Status(modPaths, mod).Supported);
+            return Task.CompletedTask;
+        });
     }
 }

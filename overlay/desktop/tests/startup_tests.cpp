@@ -1,4 +1,5 @@
 #include "PcvrStartup.h"
+#include "EngineLauncher.h"
 #include <chrono>
 #include <iostream>
 
@@ -32,6 +33,30 @@ int main(int argc,char **argv) {
         write("version=1\ndata=one\ndata=two\nuser=user\n"); reject([&]{pcvrstartup::Defaults(directory,data,user);});
         write("version=1\ndata=\nuser=user\n"); reject([&]{pcvrstartup::Defaults(directory,data,user);});
         write("version=1\ndata="+std::string(33000,'a')); reject([&]{pcvrstartup::Defaults(directory,data,user);});
+        // Capability gate and variant selection checks
+        const auto appDir = directory / "app";
+        const auto dataDir = directory / "data";
+        std::filesystem::create_directories(appDir);
+        std::filesystem::create_directories(dataDir / "mods");
+        require(!desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), false));
+        // Enable marker present, but pcvr-mod-capabilities.txt missing -> graceful fallback to stock
+        std::ofstream(dataDir / "mods/upstate-liberty.enabled", std::ios::binary) << questpackage::UpstateMarker << "\n";
+        require(!desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), false));
+        reject([&]{ desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), true); });
+        // Explicit upstate-liberty/0 -> graceful fallback to stock
+        std::ofstream(appDir / "pcvr-mod-capabilities.txt", std::ios::binary) << "upstate-liberty/0\nportable-engine/1\n";
+        require(!desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), false));
+        reject([&]{ desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), true); });
+        // Missing upstate-liberty key -> graceful fallback to stock
+        std::ofstream(appDir / "pcvr-mod-capabilities.txt", std::ios::binary) << "tri-pack-iii/1\nportable-engine/1\n";
+        require(!desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), false));
+        // upstate-liberty/1 present, engine library missing -> graceful fallback when optional, error when required
+        std::ofstream(appDir / "pcvr-mod-capabilities.txt", std::ios::binary) << "upstate-liberty/1\nportable-engine/1\n";
+        require(!desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), false));
+        reject([&]{ desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), true); });
+        // upstate-liberty/1 + engine library present, but package files invalid -> rejects tampering
+        std::ofstream(appDir / questpackage::PortableUpstateLibrary, std::ios::binary) << "stub";
+        reject([&]{ desktop_launcher::SelectUpstateVariant(appDir, dataDir.u8string(), false); });
 #ifdef _WIN32
         auto sibling=directory/"fake engine.exe";
         std::filesystem::copy_file(pcvrstartup::ExecutableDirectory()/"desktop-startup-tests.exe",sibling);

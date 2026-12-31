@@ -19,6 +19,7 @@ void PrintHelp()
 		"  --self-test                    Run in-memory V3 protocol & adoption self-test and exit\n"
 		"  --port <0..65535>              UDP listen port (default: %u; 0 = ephemeral)\n"
 		"  --max-players <2..32>          Max connected players (default: 16)\n"
+		"  --engine <classic|upstate>     Required world engine variant (default: auto from install / classic)\n"
 		"  --name <string>                Server display name\n"
 		"  --config <path>                INI config path (default: libertyvr_server.ini next to binary)\n"
 		"  --broker-port <1..65535>       Also host LC-XXXX Room Broker on UDP port\n"
@@ -70,6 +71,17 @@ int main(int argc, char **argv)
 			const char *v = needVal("--max-players");
 			if(!v) return 2;
 			opts.maxPlayers = static_cast<uint8_t>(std::clamp<unsigned long>(std::strtoul(v, nullptr, 10), 2, 32));
+		}else if(arg == "--engine"){
+			const char *v = needVal("--engine");
+			if(!v) return 2;
+			if(std::strcmp(v, "classic") == 0 || std::strcmp(v, "stock") == 0){
+				opts.engineVariant = 0;
+			}else if(std::strcmp(v, "upstate") == 0){
+				opts.engineVariant = 1;
+			}else{
+				std::fprintf(stderr, "Invalid --engine value '%s' (expected 'classic' or 'upstate')\n", v);
+				return 2;
+			}
 		}else if(arg == "--name"){
 			const char *v = needVal("--name");
 			if(!v) return 2;

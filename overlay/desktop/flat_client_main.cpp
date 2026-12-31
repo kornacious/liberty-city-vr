@@ -10,21 +10,42 @@
 #include "VehiclePlacement.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
+namespace RenderDebug { extern bool sessionActive; }
+
+namespace {
+struct FlatClientSessionScope {
+	FlatClientSessionScope() { RenderDebug::sessionActive = true; }
+	~FlatClientSessionScope() { RenderDebug::sessionActive = false; }
+};
+}
+
 [[noreturn]] static void FinishFlatClient(int code)
 {
 	std::cout.flush();
 	std::cerr.flush();
+#if defined(LIBERTYVR_SHARED_ENGINE) && defined(_WIN32)
+	std::fflush(nullptr);
+	TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#endif
 	std::_Exit(code);
 }
 
+#if defined(LIBERTYVR_SHARED_ENGINE) && defined(_WIN32)
+extern "C" __declspec(dllexport) int LibertyVrRunFlatClient(int argc, char **argv)
+#elif defined(LIBERTYVR_SHARED_ENGINE)
+extern "C" __attribute__((visibility("default"))) int LibertyVrRunFlatClient(int argc, char **argv)
+#else
 int main(int argc, char **argv)
+#endif
 {
+	FlatClientSessionScope sessionScope;
 	bool configured = false;
 	int failure = 2;
 	try {
@@ -107,7 +128,7 @@ int main(int argc, char **argv)
 		const bool upstateEnabled = questpackage::Enabled(data);
 #ifdef LCVR_UPSTATE_ENGINE
 		RenderDebug::Check(questpackage::CanActivate(data), "Upstate package is disabled or changed");
-#else
+#elif !defined(LIBERTYVR_SHARED_ENGINE)
 		if(upstateEnabled){
 			const auto sibling = pcvrstartup::ExecutableDirectory() /
 #ifdef _WIN32
@@ -118,6 +139,11 @@ int main(int argc, char **argv)
 			FinishFlatClient(pcvrstartup::DispatchSibling(
 				sibling, argc, argv, data, std::filesystem::u8path(user).parent_path().u8string()));
 		}
+#else
+		(void)upstateEnabled;
+#endif
+#ifdef LIBERTYVR_PORTABLE_ENGINE
+		assetvariants::settingsRoot = (std::filesystem::u8path(user) / "configs").u8string();
 #endif
 		const int variant = assetvariants::Select(data);
 		RenderDebug::Check(variant >= 0, "Prepared Classic/Original Xbox data is missing or incomplete");

@@ -15,7 +15,6 @@
 namespace {
 std::string dataRoot,userRoot;
 volatile std::sig_atomic_t quit=0;
-std::atomic<const char*> checkpoint{"startup"};
 void interrupted(int){quit=1;}
 }
 namespace platform {
@@ -29,7 +28,7 @@ bool configureDesktop(const std::string &data,const std::string &user){
 #endif
   for(const char *dir:{"simulation-replays","renderdoc-captures","perf-captures"})std::filesystem::create_directories(std::filesystem::u8path(userRoot)/dir);
   quit=0;std::signal(SIGINT,interrupted);std::signal(SIGTERM,interrupted);
-  installNativeDiagnostics(&checkpoint, userRoot.c_str());
+  installNativeDiagnostics(platform::checkpointAddress(), userRoot.c_str());
   return DesktopAudio::Initialize(userRoot);
 }
 void shutdownDesktop(){DesktopAudio::Shutdown();}
@@ -38,7 +37,6 @@ void requestExit(){quit=1;}
 void redirectStdioToLog(){}
 void setStorageRoot(const char *root){userRoot=root?root:"";}
 void setNativeActivity(ANativeActivity*){}
-void setCheckpoint(const char *label){checkpoint.store(label,std::memory_order_relaxed);}
 void startStallWatchdog(){}
 const char *storageRoot(){return userRoot.c_str();}
 const char *gameDataRoot(){return dataRoot.c_str();}

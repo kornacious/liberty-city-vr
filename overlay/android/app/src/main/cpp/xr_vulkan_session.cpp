@@ -23,6 +23,14 @@
 
 #include <vector>
 
+#ifdef LIBERTYVR_DESKTOP
+namespace RenderDebug {
+xrvk::GraphicsContext sessionGraphics{};
+long long sessionTime = 0;
+bool sessionActive = false;
+}
+#endif
+
 namespace xrvk {
 namespace detail {
 
@@ -729,6 +737,14 @@ create(android_app *app)
 bool
 getContext(GraphicsContext *out)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive){
+		if(out == nullptr)
+			return false;
+		*out = RenderDebug::sessionGraphics;
+		return out->device != VK_NULL_HANDLE;
+	}
+#endif
 	if(out == nullptr || g.device == VK_NULL_HANDLE)
 		return false;
 	out->instance = g.vkInstance;
@@ -792,6 +808,18 @@ bool writeQuestProfile(const char *path)
 bool
 getRenderScaleStatus(RenderScaleStatus *out)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive){
+		if(out == nullptr)
+			return false;
+		*out = {};
+		out->requestedPercent = out->selectedPresetPercent = 100;
+		out->effectivePercent = 100;
+		out->actualWidth = out->recommendedWidth = RenderDebug::sessionGraphics.width;
+		out->actualHeight = out->recommendedHeight = RenderDebug::sessionGraphics.height;
+		return true;
+	}
+#endif
 	if(out == nullptr || g.renderWidth == 0 || g.renderHeight == 0)
 		return false;
 	out->requestedPercent = g.renderScaleRequestedPercent;
@@ -901,6 +929,10 @@ getPerformanceMetrics(PerformanceMetrics *out)
 long long
 getPredictedDisplayTimeNs(void)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive)
+		return RenderDebug::sessionTime;
+#endif
 	return g.lastPredictedDisplayTimeNs;
 }
 
@@ -1415,12 +1447,20 @@ getEyeTrackedFoveationCenter(float outCenterNorm[2][2])
 bool
 isUserPresent(void)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive)
+		return true;
+#endif
 	return !g.userPresenceSupported || g.userPresent;
 }
 
 bool
 isSessionFocused(void)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive)
+		return true;
+#endif
 	return g.sessionState == XR_SESSION_STATE_FOCUSED;
 }
 
@@ -1551,6 +1591,15 @@ getDynamicResolutionScale(void)
 void
 getActiveRenderExtent(unsigned int *outWidth, unsigned int *outHeight)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive){
+		if(outWidth)
+			*outWidth = RenderDebug::sessionGraphics.width;
+		if(outHeight)
+			*outHeight = RenderDebug::sessionGraphics.height;
+		return;
+	}
+#endif
 	const bool scaled = g.drsEnabled && !g.fragmentDensityMapEnabled && !g.theaterMode &&
 	                    g.activeRenderWidth > 0 && g.activeRenderHeight > 0;
 	if(outWidth)
@@ -1835,6 +1884,17 @@ getCurrentEyeFovTangents(float outTanLrtb[2][4])
 {
 	if(!outTanLrtb)
 		return;
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive){
+		for(int i = 0; i < 2; ++i){
+			outTanLrtb[i][0] = -1.0f;
+			outTanLrtb[i][1] = 1.0f;
+			outTanLrtb[i][2] = 1.0f;
+			outTanLrtb[i][3] = -1.0f;
+		}
+		return;
+	}
+#endif
 	memcpy(outTanLrtb, g.currentEyeFovTanLrtb, sizeof(g.currentEyeFovTanLrtb));
 }
 
@@ -2164,6 +2224,10 @@ pollEvents(void)
 bool
 shouldRender(void)
 {
+#ifdef LIBERTYVR_DESKTOP
+	if(RenderDebug::sessionActive)
+		return true;
+#endif
 	// Keep pumping xrWaitFrame/xrBeginFrame/xrEndFrame while a requested panel
 	// refresh change is pending.  Quest does not advance the session to
 	// FOCUSED or deliver the changed event until frames are pumped.

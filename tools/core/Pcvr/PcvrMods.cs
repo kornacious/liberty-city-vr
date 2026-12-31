@@ -8,6 +8,8 @@ public static class PcvrMods
 {
     public const string Engine = "libertyvr-upstate.exe";
     public static string EngineFor(GameTarget target)=>target==GameTarget.LinuxPcvr?"libertyvr-upstate":Engine;
+    internal static string CommonLibrary(GameTarget target) =>
+        target == GameTarget.LinuxPcvr ? "libertyvr-common.so" : "libertyvr-common.dll";
     internal static string PortableEngine(GameTarget target, string mode) =>
         target == GameTarget.LinuxPcvr ? "libertyvr-engine-" + mode + ".so" : "libertyvr-engine-" + mode + ".dll";
     public const string Capabilities = "pcvr-mod-capabilities.txt";
@@ -23,7 +25,9 @@ public static class PcvrMods
     }
     internal static void RequireStopped()
     {
-        foreach (var name in OperatingSystem.IsLinux()?new[]{"libertyvr-game","libertyvr-upstate","libertyvr-upstat"}:new[] { "libertyvr-game", "libertyvr-upstate" })
+        foreach (var name in OperatingSystem.IsLinux()
+            ? new[]{"libertyvr-game","libertyvr-upstate","libertyvr-upstat","libertyvr-flat-client"}
+            : new[] { "libertyvr-game", "libertyvr-upstate", "libertyvr-flat-client" })
         {
             var processes = Process.GetProcessesByName(name);
             try { if (processes.Length > 0) throw new IOException("Quit PCVR before changing mods."); }
@@ -46,22 +50,39 @@ public static class PcvrMods
         }
         return new(installed, enabled, supported);
     }
+    internal static bool CapabilityEnabled(string capabilitiesPath, string capability)
+    {
+        if (!File.Exists(capabilitiesPath)) return false;
+        var slash = capability.LastIndexOf('/');
+        var prefix = slash > 0 ? capability[..(slash + 1)] : null;
+        var enabled = false;
+        foreach (var raw in File.ReadAllLines(capabilitiesPath))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line == capability) enabled = true;
+            else if (prefix is not null && line == prefix + "0") enabled = false;
+        }
+        return enabled;
+    }
     internal static bool Supports(string install, GameTarget target, CuratedMod mod)
     {
         var capabilities = Paths.Child(install, Capabilities);
-        return (File.Exists(Paths.Child(install, EngineFor(target))) || File.Exists(Paths.Child(install, PortableEngine(target, "upstate")))) && File.Exists(capabilities) &&
-            File.ReadAllLines(capabilities).Contains(mod.Capability, StringComparer.Ordinal);
+        return (File.Exists(Paths.Child(install, EngineFor(target))) || File.Exists(Paths.Child(install, PortableEngine(target, "upstate")))) &&
+            CapabilityEnabled(capabilities, mod.Capability);
     }
     public static string SelectEngine(PcvrPaths paths)
     {
         var mod = CuratedMods.Upstate;
-        if (!File.Exists(Enabled(paths.Data, mod))) return paths.Target==GameTarget.LinuxPcvr?"libertyvr-game":"libertyvr-game.exe";
+        var gameExe = paths.Target == GameTarget.LinuxPcvr ? "libertyvr-game" : "libertyvr-game.exe";
+        if (!File.Exists(Enabled(paths.Data, mod))) return gameExe;
         var status = Status(paths, mod);
         if (!status.Enabled || !status.Installed || !status.Supported)
             throw new IOException("Upstate activation or PCVR engine is unavailable. Disable the mod or rebuild/install PCVR from the manager.");
         CuratedMods.ValidatePackage(Payload(paths.Data, mod), mod);
-        return PcvrWorkflow.IsPortableInstall(paths.Install, paths.Target)
-            ? paths.Target == GameTarget.LinuxPcvr ? "libertyvr-game" : "libertyvr-game.exe"
+        var install = PcvrWorkflow.IsPortableInstall(paths.Install, paths.Target)
+            ? paths.Install : PcvrWorkflow.ResolveInstallation(paths.Install, paths.Target);
+        return File.Exists(Paths.Child(install, PortableEngine(paths.Target, "upstate")))
+            ? gameExe
             : EngineFor(paths.Target);
     }
     public static ModStatus Install(PcvrPaths paths, CuratedMod mod, string source, CancellationToken token)

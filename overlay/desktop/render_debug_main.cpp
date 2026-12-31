@@ -10,9 +10,32 @@
 #include "QuestUpstatePackage.h"
 #include "VehiclePlacement.h"
 #include <iostream>
+#include <cstdio>
 #include <cstdlib>
-[[noreturn]] static void Finish(int result){std::cout.flush();std::cerr.flush();std::_Exit(result);}
+namespace RenderDebug { extern bool sessionActive; }
+namespace {
+struct RenderDebugSessionScope {
+    RenderDebugSessionScope() { RenderDebug::sessionActive = true; }
+    ~RenderDebugSessionScope() { RenderDebug::sessionActive = false; }
+};
+}
+[[noreturn]] static void Finish(int result){
+    std::cout.flush();
+    std::cerr.flush();
+#if defined(LIBERTYVR_SHARED_ENGINE) && defined(_WIN32)
+    std::fflush(nullptr);
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(result));
+#endif
+    std::_Exit(result);
+}
+#if defined(LIBERTYVR_SHARED_ENGINE) && defined(_WIN32)
+extern "C" __declspec(dllexport) int LibertyVrRunRenderDebug(int argc,char **argv){
+#elif defined(LIBERTYVR_SHARED_ENGINE)
+extern "C" __attribute__((visibility("default"))) int LibertyVrRunRenderDebug(int argc,char **argv){
+#else
 int main(int argc,char **argv){
+#endif
+    RenderDebugSessionScope sessionScope;
     bool configured=false;int failure=2;
     try {
         pcvrstartup::Arguments utf8(argc,argv);argc=int(utf8.values.size());argv=utf8.pointers.data();
@@ -50,8 +73,10 @@ int main(int argc,char **argv){
         const bool useUpstate=scenario.content=="upstate" || (scenario.content=="selected" && upstate);
 #ifdef LCVR_UPSTATE_ENGINE
         RenderDebug::Check(questpackage::CanActivate(data),"Upstate package is disabled or changed");
-#else
+#elif !defined(LIBERTYVR_SHARED_ENGINE)
         if(useUpstate)Finish(pcvrstartup::DispatchUpstate(argc,argv,data,std::filesystem::u8path(user).parent_path().u8string()));
+#else
+        (void)useUpstate;
 #endif
         if(scenario.content=="classic")assetvariants::sessionSelection=0;
         if(scenario.content=="xbox")assetvariants::sessionSelection=1;

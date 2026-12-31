@@ -167,8 +167,8 @@ public static class MultiplayerConfigStore
 public static class MultiplayerTools
 {
     public const string DedicatedServerBaseName = "libertyvr-server";
-    public const string FlatClientClassicBaseName = "libertyvr-flat-client";
-    public const string FlatClientUpstateBaseName = "libertyvr-flat-client-upstate";
+    public const string FlatClientBaseName = "libertyvr-flat-client";
+    public const string FlatClientClassicBaseName = FlatClientBaseName;
 
     public static string ExecutableName(string baseName, GameTarget target) =>
         target == GameTarget.WindowsPcvr ? baseName + ".exe" : baseName;
@@ -176,8 +176,7 @@ public static class MultiplayerTools
     public static string[] OptionalCompanionExecutables(GameTarget target) =>
     [
         ExecutableName(DedicatedServerBaseName, target),
-        ExecutableName(FlatClientClassicBaseName, target),
-        ExecutableName(FlatClientUpstateBaseName, target)
+        ExecutableName(FlatClientBaseName, target)
     ];
 
     public static string? FindCompanionExecutable(string? appDirectory, string baseName, GameTarget target)

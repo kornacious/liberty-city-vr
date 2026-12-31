@@ -19,6 +19,7 @@ struct StartupOptions {
 	bool portExplicit = false;
 	uint16_t brokerPort = lcvr::net::kDefaultBrokerPort;
 	uint8_t maxPlayers = 16;
+	int engineVariant = -1; // -1 = auto (INI or capability/enabled state), 0 = Classic, 1 = Upstate
 	std::string serverName = "LCVR Dedicated Server";
 	std::string configPath;
 	uint64_t maxTicks = 0; // 0 = run until exit/signal

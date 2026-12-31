@@ -73,21 +73,15 @@ bool Available(const char *root) {
     return true;
 #elif defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
     try {
-#ifdef LIBERTYVR_PORTABLE_ENGINE
-        return questpackage::SupportsPortableEngine(pcvrstartup::ExecutableDirectory());
-#else
+        const auto directory = pcvrstartup::ExecutableDirectory();
+        if (questpackage::SupportsUpstateEngine(directory)) return true;
 #ifdef _WIN32
-        const char *engine="libertyvr-upstate.exe";
+        const char *legacyEngine = "libertyvr-upstate.exe";
 #else
-        const char *engine="libertyvr-upstate";
+        const char *legacyEngine = "libertyvr-upstate";
 #endif
-        const auto directory=pcvrstartup::ExecutableDirectory();
-        if(!questpackage::Regular(directory/engine)) return false;
-        std::ifstream capabilities(directory/"pcvr-mod-capabilities.txt");
-        std::string line;
-        while(std::getline(capabilities,line))
-            if(line=="upstate-liberty/1" || line=="upstate-liberty/1\r") return true;
-#endif
+        return questpackage::UpstateCapabilityEnabled(directory) &&
+               questpackage::Regular(directory / legacyEngine);
     } catch(const std::exception&) {}
     return false;
 #else

@@ -22,12 +22,7 @@
 #include <vector>
 #include <filesystem>
 
-// librw's application-owned stall checkpoint hook. Keep diagnostics cheap;
-// unlike Android, this initial desktop target has no background watchdog.
-namespace platform {
-std::atomic<const char*> lastCheckpoint{"startup"};
-void setCheckpoint(const char *label) { lastCheckpoint.store(label, std::memory_order_relaxed); }
-}
+// librw's stall checkpoint hook (platform::setCheckpoint) is provided by libertyvr-common.
 
 namespace {
 std::atomic<bool> interrupted{false};

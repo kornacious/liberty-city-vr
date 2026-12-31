@@ -61,6 +61,23 @@ int main(int argc,char **argv) {
     std::ofstream(root/"mods/upstate-liberty.enabled",std::ios::binary)<<UpstateMarker<<"\nextra\n";
     require(!Enabled(root.string()),"appended marker data rejected");
     require(!CanActivate(root.string()),"invalid package cannot select expanded engine");
+    // pcvr-mod-capabilities.txt capability gate checks
+    fs::path appDir = root / "app";
+    fs::create_directories(appDir);
+    require(!UpstateCapabilityEnabled(appDir),"missing pcvr-mod-capabilities.txt defaults to stock (upstate-liberty/0)");
+    std::ofstream(appDir/"pcvr-mod-capabilities.txt") << "tri-pack-iii/1\nportable-engine/1\n";
+    require(!UpstateCapabilityEnabled(appDir),"missing upstate-liberty key defaults to stock (upstate-liberty/0)");
+    std::ofstream(appDir/"pcvr-mod-capabilities.txt") << "upstate-liberty/0\nportable-engine/1\n";
+    require(!UpstateCapabilityEnabled(appDir),"explicit upstate-liberty/0 selects stock");
+    std::ofstream(appDir/"pcvr-mod-capabilities.txt") << "upstate-liberty/1\nportable-engine/1\n";
+    require(UpstateCapabilityEnabled(appDir),"upstate-liberty/1 enables Upstate capability");
+    require(!SupportsUpstateEngine(appDir),"missing Upstate engine library reports unsupported");
+    std::ofstream(appDir/PortableUpstateLibrary) << "stub";
+    require(SupportsUpstateEngine(appDir),"upstate-liberty/1 + library reports supported");
+    std::ofstream(appDir/"pcvr-mod-capabilities.txt") << "upstate-liberty/1\nupstate-liberty/0\nportable-engine/1\n";
+    require(!UpstateCapabilityEnabled(appDir),"later upstate-liberty/0 disables Upstate capability");
+    require(!SupportsUpstateEngine(appDir),"disabled capability overrides library presence");
+    require(!SupportsPortableEngine(appDir),"disabled capability disables SupportsPortableEngine");
     fs::remove_all(root);
     if(argc==2) for(const auto &file:UpstateFiles) {
         fs::path path=fs::path(argv[1])/file.path;

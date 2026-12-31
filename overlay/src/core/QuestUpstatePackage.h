@@ -48,12 +48,31 @@ inline bool Regular(const std::filesystem::path &path) {
     return std::filesystem::is_regular_file(std::filesystem::symlink_status(path,error)) && !error;
 }
 #ifdef _WIN32
+inline constexpr char CommonLibrary[] = "libertyvr-common.dll";
 inline constexpr char PortableClassicLibrary[] = "libertyvr-engine-classic.dll";
 inline constexpr char PortableUpstateLibrary[] = "libertyvr-engine-upstate.dll";
 #else
+inline constexpr char CommonLibrary[] = "libertyvr-common.so";
 inline constexpr char PortableClassicLibrary[] = "libertyvr-engine-classic.so";
 inline constexpr char PortableUpstateLibrary[] = "libertyvr-engine-upstate.so";
 #endif
+inline bool UpstateCapabilityEnabled(const std::filesystem::path &app) {
+    const auto path = app / "pcvr-mod-capabilities.txt";
+    if (!Regular(path)) return false;
+    std::ifstream capabilities(path);
+    if (!capabilities) return false;
+    bool enabled = false;
+    std::string line;
+    while (std::getline(capabilities, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "upstate-liberty/1") enabled = true;
+        else if (line == "upstate-liberty/0") enabled = false;
+    }
+    return enabled;
+}
+inline bool SupportsUpstateEngine(const std::filesystem::path &app) {
+    return UpstateCapabilityEnabled(app) && Regular(app / PortableUpstateLibrary);
+}
 inline bool SupportsPortableEngine(const std::filesystem::path &app) {
     const auto path = app / "pcvr-mod-capabilities.txt";
     if (!Regular(path) || !Regular(app / PortableUpstateLibrary)) return false;
@@ -62,7 +81,8 @@ inline bool SupportsPortableEngine(const std::filesystem::path &app) {
     std::string line;
     while (std::getline(capabilities, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        upstate |= line == "upstate-liberty/1";
+        if (line == "upstate-liberty/1") upstate = true;
+        else if (line == "upstate-liberty/0") upstate = false;
         portable |= line == "portable-engine/1";
     }
     return upstate && portable;

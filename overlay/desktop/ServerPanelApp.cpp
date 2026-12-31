@@ -1,5 +1,7 @@
 #include "ServerPanelApp.h"
 #include "DesktopMirror.h"
+#include "PcvrStartup.h"
+#include "QuestUpstatePackage.h"
 #include "NetCoordinator.h"
 #include "NetDiscovery.h"
 #include "NetDistributedWorld.h"
@@ -459,8 +461,7 @@ size_t TerminateLaunchedFlatClients(std::vector<LaunchedFlatClient> &clients)
 	}
 	clients.clear();
 #else
-	// Send SIGTERM to each child's process group (-pid) so both libertyvr-flat-client
-	// and any dispatched sibling (e.g., libertyvr-flat-client-upstate) exit cleanly.
+	// Send SIGTERM to each child's process group (-pid) so libertyvr-flat-client exits cleanly.
 	for(const auto &c : clients){
 		if(c.pid > 0)
 			::kill(-c.pid, SIGTERM);
@@ -1398,11 +1399,23 @@ int Run(const StartupOptions &opts)
 		: opts.configPath;
 
 	NetStudioSavedConfig savedCfg{};
-	if(LoadNetStudioConfigFile(st.configPath, savedCfg)){
-		st.ApplyConfig(savedCfg);
-	}else{
-		st.ApplyConfig(savedCfg);
+	const bool loadedConfig = LoadNetStudioConfigFile(st.configPath, savedCfg);
+	st.ApplyConfig(savedCfg);
+	if(!loadedConfig){
+		// Default engine variant from local install capability + Upstate enable marker
+		// (missing pcvr-mod-capabilities.txt or upstate-liberty/0 defaults to stock Classic).
+		const auto appDir = ExecutableDir();
+		if(questpackage::UpstateCapabilityEnabled(appDir)){
+			try {
+				std::string data, user;
+				pcvrstartup::Defaults(appDir, data, user);
+				if(!data.empty() && questpackage::Enabled(data))
+					st.engineVariantIdx = 1;
+			}catch(const std::exception &){}
+		}
 	}
+	if(opts.engineVariant == 0 || opts.engineVariant == 1)
+		st.engineVariantIdx = opts.engineVariant;
 	if(!opts.serverName.empty() && opts.serverName != "LCVR Dedicated Server")
 		std::snprintf(st.serverNameBuf, sizeof(st.serverNameBuf), "%s", opts.serverName.c_str());
 	if(opts.portExplicit)

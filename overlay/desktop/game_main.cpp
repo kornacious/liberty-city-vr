@@ -20,7 +20,7 @@ int RunDesktopGame(unsigned frameLimit);
 [[noreturn]] static void FinishStartup(int code) {
     std::cout.flush();
     std::cerr.flush();
-#if defined(LIBERTYVR_PORTABLE_ENGINE) && defined(_WIN32)
+#if (defined(LIBERTYVR_PORTABLE_ENGINE) || defined(LIBERTYVR_SHARED_ENGINE)) && defined(_WIN32)
     // ExitProcess runs DLL detach handlers even when called by the CRT's _Exit.
     // RenderWare may never have initialized the engine's global allocators.
     std::fflush(nullptr);
@@ -28,9 +28,9 @@ int RunDesktopGame(unsigned frameLimit);
 #endif
     std::_Exit(code);
 }
-#if defined(LIBERTYVR_PORTABLE_ENGINE) && defined(_WIN32)
+#if (defined(LIBERTYVR_PORTABLE_ENGINE) || defined(LIBERTYVR_SHARED_ENGINE)) && defined(_WIN32)
 extern "C" __declspec(dllexport) int LibertyVrRun(int argc,char **argv) {
-#elif defined(LIBERTYVR_PORTABLE_ENGINE)
+#elif defined(LIBERTYVR_PORTABLE_ENGINE) || defined(LIBERTYVR_SHARED_ENGINE)
 extern "C" __attribute__((visibility("default"))) int LibertyVrRun(int argc,char **argv) {
 #else
 int main(int argc,char **argv) {
@@ -74,7 +74,7 @@ int main(int argc,char **argv) {
         }
 #else
         if(checkUpstateArchive) throw std::runtime_error("Use the Upstate executable for --check-upstate-archive.");
-#ifndef LIBERTYVR_PORTABLE_ENGINE
+#if !defined(LIBERTYVR_PORTABLE_ENGINE) && !defined(LIBERTYVR_SHARED_ENGINE)
         if(questpackage::Enabled(data)) FinishStartup(pcvrstartup::DispatchUpstate(argc,argv,data,user));
 #endif
 #endif
@@ -101,7 +101,7 @@ int main(int argc,char **argv) {
             SDL_DestroySurface(icon);
         }
         int result=RunDesktopGame(frames); Desktop::Close(); platform::shutdownDesktop();
-#ifdef LIBERTYVR_PORTABLE_ENGINE
+#if defined(LIBERTYVR_PORTABLE_ENGINE) || defined(LIBERTYVR_SHARED_ENGINE)
         FinishStartup(result);
 #else
         if(result!=0) FinishStartup(result);
