@@ -313,7 +313,7 @@ public sealed partial class LauncherWindow
         Control leftCorner;
         if (IsFullMode)
         {
-            var editorInfo = AuxiliaryBuildDetector.DetectVehicleEditor(settings, settings.Actions.GetValueOrDefault(ManagerAction.BuildVehicleEditor));
+            var editorInfo = AuxiliaryBuildDetector.DetectVehicleEditor(settings, settings.Actions.GetValueOrDefault(ManagerAction.BuildVehicleEditor), selectedBuildDir);
             var renderDebugInfo = AuxiliaryBuildDetector.DetectRenderDebug(settings, PcvrWorkflow.HostTarget, selectedBuildDir);
 
             var editorBtn = MakeToolCornerButton("Vehicle Editor", editorInfo.IsBuilt, () => _ = LaunchOrBuildVehicleEditorAsync());
@@ -951,7 +951,7 @@ public sealed partial class LauncherWindow
         var editorOpts = settings.Actions.TryGetValue(ManagerAction.BuildVehicleEditor, out var saved)
             ? saved with { }
             : new ActionOptions { PackageEditor = false };
-        var detected = AuxiliaryBuildDetector.DetectVehicleEditor(settings, editorOpts);
+        var detected = AuxiliaryBuildDetector.DetectVehicleEditor(settings, editorOpts, selectedBuildDir);
         if (detected.IsBuilt && detected.ExecutablePath is not null)
         {
             StartDetachedExecutable(detected.ExecutablePath, detected.WorkingDirectory, "Vehicle Editor");
@@ -971,7 +971,7 @@ public sealed partial class LauncherWindow
             await new Workflows(settings, runner, log, ChooseHeadsetDialogAsync).Perform(ManagerAction.BuildVehicleEditor, editorOpts, token);
         }, onSuccess: () =>
         {
-            var built = AuxiliaryBuildDetector.DetectVehicleEditor(settings, editorOpts);
+            var built = AuxiliaryBuildDetector.DetectVehicleEditor(settings, editorOpts, selectedBuildDir);
             if (built.IsBuilt && built.ExecutablePath is not null)
                 StartDetachedExecutable(built.ExecutablePath, built.WorkingDirectory, "Vehicle Editor");
         });

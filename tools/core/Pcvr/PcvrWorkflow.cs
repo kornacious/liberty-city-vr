@@ -132,7 +132,7 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
             else if(name=="libopenxr_loader.so.1") ValidateBundledLibrary(directory,Path.Combine(directory,name));
             else if (!File.Exists(Paths.Child(directory,name)))
                 throw new IOException(viewer && name is "libertyvr-render-debug" or "libertyvr-render-debug.exe"
-                    ? "This PCVR build does not include the renderer debug viewer. Enable \"Build renderer debug viewer\" under Build and install and rebuild."
+                    ? "This PCVR build does not include the renderer debug viewer. Rebuild from source under Build & Install to include it."
                     : "PCVR installation is incomplete: " + name);
         if (portable)
             foreach (var mode in new[] { "classic", "upstate" })
@@ -243,9 +243,10 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
                 "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_MAKE_PROGRAM="+found.Ninja,
                 ..(found.Mingw is null ? Array.Empty<string>() : LlvmMingwTools.CMakeArguments(assembled, found.Mingw)),
                 "-DLIBERTYVR_RE3_ROOT="+assembled,
+                "-DLIBERTYVR_VEHICLE_EDITOR_DIR="+Path.Combine(settings.Repository,"tools","vehicle-editor"),
                 "-DLIBERTYVR_DESKTOP_PREFIX="+Prefix,"-DGLSLC="+found.Shader,
                 "-DCMAKE_DISABLE_FIND_PACKAGE_OpenXR=TRUE","-DFETCHCONTENT_SOURCE_DIR_OPENXR_SDK="+sdk,
-                "-DFETCHCONTENT_FULLY_DISCONNECTED=ON","-DLIBERTYVR_BUILD_RENDER_DEBUG="+(options.PcvrBuildRenderDebug ? "ON" : "OFF"),
+                "-DFETCHCONTENT_FULLY_DISCONNECTED=ON","-DLIBERTYVR_BUILD_RENDER_DEBUG=ON","-DLIBERTYVR_BUILD_VEHICLE_EDITOR=ON",
                 "-DLIBERTYVR_GPU_TESTS="+(options.PcvrGpuTests && !CrossWindows ? "ON" : "OFF"),
                 "-DLIBERTYVR_AUDIO_TESTS="+(options.PcvrAudioTests && !CrossWindows ? "ON" : "OFF"),
                 "-DBUILD_TESTING="+(CrossWindows ? "OFF" : "ON"),

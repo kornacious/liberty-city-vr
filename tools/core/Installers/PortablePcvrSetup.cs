@@ -105,7 +105,7 @@ internal sealed class PortablePcvrSetup(ManagerSettings settings, SetupSelection
             !PcvrMods.Supports(app, target, CuratedMods.Upstate))
             throw new InvalidDataException("The PCVR package is missing its portable engine libraries. Extract the matching Setup kit.");
         var suffix = target == GameTarget.WindowsPcvr ? ".exe" : "";
-        foreach (var name in new[] { "libertyvr-pcvr", "libertyvr-upstate", "libertyvr-flat-client-upstate", "libertyvr-render-debug", "libertyvr-render-debug-upstate" })
+        foreach (var name in new[] { "libertyvr-pcvr", "libertyvr-upstate", "libertyvr-flat-client-upstate", "libertyvr-render-debug", "libertyvr-render-debug-upstate", "liberty-vehicle-editor" })
             if (File.Exists(Paths.Child(app, name + suffix)))
                 throw new InvalidDataException("The portable PCVR package contains a developer executable.");
     }

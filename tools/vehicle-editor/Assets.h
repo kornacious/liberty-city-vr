@@ -162,6 +162,10 @@ struct Assets {
         if (lower(root.parent_path().filename().string()) == "variants" &&
             fs::is_regular_file(casePath(root, "VARIANT_INFO.txt")))
             root = root.parent_path().parent_path();
+        else if (lower(root.filename().string()) == "variants" &&
+                 (fs::is_regular_file(casePath(casePath(root, "pc"), "VARIANT_INFO.txt")) ||
+                  fs::is_regular_file(casePath(casePath(root, "xbox"), "VARIANT_INFO.txt"))))
+            root = root.parent_path();
         const fs::path variants = casePath(root, "variants");
         const fs::path classic = casePath(variants, "pc");
         const fs::path xbox = casePath(variants, "xbox");

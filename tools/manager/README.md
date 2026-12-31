@@ -101,10 +101,9 @@ includes its license notices. Choose a local complete OpenXR-SDK source
 directory for offline builds, or allow the existing pinned download/cache
 workflow.
 
-The desktop build assembles fresh sources, compiles Release and always runs
-CPU/CLI checks. **Build renderer debug viewer (slower build)** defaults off in
-the manager to avoid compiling the extra viewer executables during normal PCVR
-builds; enable it before using **Renderer debug viewer**. GPU and audio checks
+The desktop build assembles fresh sources, compiles Release, always includes
+the **Renderer debug viewer** (thin launcher backed by the shared engine
+libraries), and always runs CPU/CLI checks. GPU and audio checks
 are opt-in because they require an active Vulkan GPU/audio endpoint. Build only
 skips installation and data preparation. It does not request Android licenses,
 build an APK, or invoke ADB.

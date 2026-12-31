@@ -12,12 +12,14 @@
 #undef near
 #undef far
 #endif
-#include "imgui/ImGuizmo.h"
+#include "DesktopMirror.h"
+#include "imgui.h"
+#include "ImGuizmo.h"
 #include <chrono>
 #include <future>
 #include <rw.h>
 #include <set>
-#include <skeleton.h>
+#include "vulkan/rwvk.h"
 
 using namespace VehiclePlacement;
 using namespace editor;
@@ -75,8 +77,13 @@ extern bool modelTextures;
 extern bool modelWheels;
 extern bool smokeAll;
 extern int smokeIndex, smokeFailures;
+extern int viewportWidth, viewportHeight;
+extern bool editorQuit;
+extern float gizmoView[16], gizmoProj[16];
+extern fs::path editorExecutableFolder;
 
 // Preferences & workspace helpers (main.cpp)
+fs::path resolveEditorPath(const char *path);
 fs::path targetWorkspace(int target);
 Preferences capturePreferences();
 void applyPreferences(const Preferences &p);
@@ -116,6 +123,8 @@ void renderPlacement();
 void gizmo();
 void fitPickedMirror(int mirror, Vec origin, Vec direction);
 void draw(float dt);
+void drawUiOverlay();
+void shutdownEditorRender();
 
 // ImGui UI & device bridge commands (EditorUi.cpp)
 std::string status(int s, const Vehicle &car);

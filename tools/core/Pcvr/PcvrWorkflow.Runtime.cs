@@ -94,7 +94,7 @@ public sealed partial class PcvrWorkflow
         if(!string.IsNullOrWhiteSpace(options.PcvrLaunchUser))paths=paths with {User=Path.GetFullPath(options.PcvrLaunchUser)};
         paths.Validate(settings);ValidatePreparedData(paths.Data);var install=ResolveInstallation(paths.Install,target,viewer:true);
         var executable=Path.Combine(install,Executable("libertyvr-render-debug"));
-        if(!File.Exists(executable))throw new IOException("This PCVR build does not include the renderer debug viewer. Enable \"Build renderer debug viewer\" under Build and install and rebuild.");
+        if(!File.Exists(executable))throw new IOException("This PCVR build does not include the renderer debug viewer. Rebuild from source under Build & Install to include it.");
         var arguments=LaunchArguments(paths,options.PcvrFrameLimit,options.PcvrQuestProfile).ToList();
         if(!string.IsNullOrWhiteSpace(options.RenderDebugScenario)) {Paths.NoLinks(options.RenderDebugScenario);if(!File.Exists(options.RenderDebugScenario))throw new IOException("Scenario file is missing.");arguments.AddRange(["--scenario",Path.GetFullPath(options.RenderDebugScenario)]);}
         if(!string.IsNullOrWhiteSpace(options.RenderDebugOutput)) {Paths.NoLinks(options.RenderDebugOutput);arguments.AddRange(["--output",Path.GetFullPath(options.RenderDebugOutput)]);}

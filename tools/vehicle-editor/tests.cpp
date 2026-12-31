@@ -241,6 +241,10 @@ int main() {
         }
         std::ofstream(managed / "variants" / "pc" / "models" / "pc-only.txd") << "classic";
         editor::Assets prepared;
+        prepared.open(managed / "variants");
+        check(prepared.managed && prepared.read(0, "kuruma.dff") == std::vector<uint8_t>({'p', 'c'}) &&
+                  prepared.read(2, "kuruma.dff") == std::vector<uint8_t>({'x', 'b', 'o', 'x'}),
+              "opening data/variants directly loads both pc (Classic) and xbox (Original Xbox) variants");
         prepared.open(managed / "variants" / "xbox");
         const auto shippedXbox = prepared.read(2, "kuruma.dff");
         check(std::string(shippedXbox.begin(), shippedXbox.end()) == "xbox" &&

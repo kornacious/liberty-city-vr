@@ -19,7 +19,8 @@
         "LIBERTYVR_THIN_LTO": "OFF",
         "LIBERTYVR_THIN_LTO_CACHE": "ON",
         "LIBERTYVR_PCH": "ON",
-        "LIBERTYVR_BUILD_RENDER_DEBUG": "OFF",
+        "LIBERTYVR_BUILD_RENDER_DEBUG": "ON",
+        "LIBERTYVR_BUILD_VEHICLE_EDITOR": "ON",
         "BUILD_TESTING": "ON"
       }
     },
@@ -42,7 +43,8 @@
         "LIBERTYVR_THIN_LTO": "OFF",
         "LIBERTYVR_THIN_LTO_CACHE": "ON",
         "LIBERTYVR_PCH": "ON",
-        "LIBERTYVR_BUILD_RENDER_DEBUG": "OFF",
+        "LIBERTYVR_BUILD_RENDER_DEBUG": "ON",
+        "LIBERTYVR_BUILD_VEHICLE_EDITOR": "ON",
         "BUILD_TESTING": "ON"
       }
     }

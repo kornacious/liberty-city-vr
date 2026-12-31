@@ -430,68 +430,22 @@ public sealed partial class Workflows(ManagerSettings settings, CommandRunner ru
 
     private async Task Editor(ActionOptions options, CancellationToken token)
     {
-        LlvmMingwLayout? mingw = OperatingSystem.IsWindows()
-            ? await new LlvmMingwTools(settings, runner, log).Resolve(token)
-            : null;
-        var cmake = await tools.EnsureCMake(token);
-        var bin = Path.GetDirectoryName(cmake)!;
-        var ctest = Path.Combine(bin, "ctest" + (OperatingSystem.IsWindows() ? ".exe" : ""));
-        var cpack = Path.Combine(bin, "cpack" + (OperatingSystem.IsWindows() ? ".exe" : ""));
-        var build = Path.Combine(settings.Workplace, OperatingSystem.IsWindows() ? "vehicle-editor-mingw-build" : "vehicle-editor-linux-build");
-        var cache = Path.Combine(build, "CMakeCache.txt");
-        if (File.Exists(cache) && !File.ReadAllText(cache).Contains("CMAKE_GENERATOR:INTERNAL=Ninja", StringComparison.Ordinal))
+        // liberty-vehicle-editor now links shared libertyvr-common (Vulkan librw + SDL3 + ImGui)
+        // and builds cleanly as part of the host PCVR desktop build rather than a separate GLFW/GL3 tree.
+        var desktopTarget = PcvrWorkflow.HostTarget;
+        var pcvrOptions = options with
         {
-            build = Path.Combine(settings.Workplace, "vehicle-editor-ninja-build");
-            if (File.Exists(Path.Combine(build, "CMakeCache.txt")) && !File.ReadAllText(Path.Combine(build, "CMakeCache.txt")).Contains("CMAKE_GENERATOR:INTERNAL=Ninja", StringComparison.Ordinal))
-                throw new IOException("The alternate editor build uses another generator. Preserve it and select a different workplace.");
-            log.Write("Preserving the existing editor generator configuration; using " + build);
-        }
-        var output = string.IsNullOrWhiteSpace(options.EditorOutput) ? Path.Combine(settings.Workplace, "vehicle-editor") : Path.GetFullPath(options.EditorOutput);
-        if (Paths.Within(settings.Repository, output) || Paths.Within(output, settings.Repository) || Paths.Within(build, output) || Paths.Within(output, build))
-            throw new IOException("Editor output must be separate from the repository and its build directory.");
-        Paths.NoLinks(build); Paths.NoLinks(output);
-        List<string> arguments = ["-S", Path.Combine(settings.Repository, "tools/vehicle-editor"), "-B", build, "-DCMAKE_BUILD_TYPE=Release"];
-        if (mingw is not null) arguments.AddRange(LlvmMingwTools.CMakeArguments(settings.Repository, mingw));
-        if(!string.IsNullOrWhiteSpace(settings.Python))arguments.Add("-DPython3_EXECUTABLE="+settings.Python);
-        var managerRuntime = Path.Combine(settings.Workplace, "editor-manager-runtime-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(managerRuntime);
-        try
-        {
-            var cliProject = Path.Combine(settings.Repository, "tools", "cli", "LibertyCli.csproj");
-            var dotnetExe = Paths.FindExecutable("dotnet");
-            if (File.Exists(cliProject) && dotnetExe is not null)
-            {
-                await runner.Run(dotnetExe, ["build", cliProject, "-c", "Release", "-o", managerRuntime], settings.Repository, token: token);
-            }
-            else
-            {
-                foreach (var file in Directory.GetFiles(AppContext.BaseDirectory).Where(p => !p.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) &&
-                             !Path.GetFileName(p).StartsWith("LibertyManager.previous", StringComparison.OrdinalIgnoreCase)))
-                    File.Copy(file, Path.Combine(managerRuntime, Path.GetFileName(file)));
-                foreach (var directory in Directory.GetDirectories(AppContext.BaseDirectory).Where(d => Directory.GetFiles(d, "*.resources.dll").Length > 0))
-                    Paths.CopyTree(directory, Path.Combine(managerRuntime, Path.GetFileName(directory)), token);
-            }
-            arguments.Add("-DVEHICLE_EDITOR_MANAGER_RUNTIME=" + managerRuntime);
-            if (!File.Exists(Path.Combine(build, "CMakeCache.txt")))
-                arguments.AddRange(["-G", "Ninja"]);
-            var ninja = await tools.EnsureNinja(cmake, token);
-            arguments.Add("-DCMAKE_MAKE_PROGRAM=" + ninja);
-            await runner.Run(cmake, arguments, token: token);
-            await runner.Run(cmake, ["--build", build, "--config", "Release", "--target", "liberty-vehicle-editor", "placement-tests", "placement-runtime-tests", "placement-process-tests", "speedometer-tests", "--parallel"], token: token);
-            await runner.Run(ctest, ["--test-dir", build, "-C", "Release", "--output-on-failure"], token: token);
-            await runner.Run(cmake, ["--install", build, "--config", "Release", "--prefix", output], token: token);
-            if (options.PackageEditor) await runner.Run(cpack, ["-G", "ZIP", "-C", "Release"], build, token: token);
-            log.Write("Vehicle editor installed: " + output);
-        }
-        finally
-        {
-            if (Directory.Exists(managerRuntime))
-            {
-                try { Directory.Delete(managerRuntime, recursive: true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
+            Target = desktopTarget,
+            PcvrBuildOnly = false,
+            PcvrBuildRenderDebug = true,
+            PcvrGpuTests = false,
+            PcvrAudioTests = false,
+            InstallPcVariant = false,
+            InstallXboxVariant = false,
+            CopyGameData = false,
+            PcvrPrepareData = false
+        };
+        await new PcvrWorkflow(settings, runner, log, desktopTarget).Build(pcvrOptions, token);
     }
 
     private async Task Update(ActionOptions options, CancellationToken token)

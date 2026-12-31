@@ -24,7 +24,7 @@ internal static class PcvrChecks
         await test("Legacy settings retain Quest defaults and PCVR options remain separate",()=>
         {
             var old=JsonSerializer.Deserialize<ActionOptions>("{\"BuildOnly\":true,\"Release\":true,\"CopyGameData\":true}")!;
-            Check(old.Target==GameTarget.Quest && !old.PcvrBuildOnly && !old.PcvrBuildRenderDebug && !old.PcvrPrepareData);
+            Check(old.Target==GameTarget.Quest && !old.PcvrBuildOnly && old.PcvrBuildRenderDebug && !old.PcvrPrepareData);
             old.Target=GameTarget.WindowsPcvr; old.PcvrBuildOnly=true; old.PcvrBuildRenderDebug=true;
             var copy=JsonSerializer.Deserialize<ActionOptions>(JsonSerializer.Serialize(old))!;
             Check(copy.Target==GameTarget.WindowsPcvr && copy.BuildOnly && copy.Release && copy.CopyGameData && copy.PcvrBuildOnly && copy.PcvrBuildRenderDebug);
@@ -37,7 +37,7 @@ internal static class PcvrChecks
             { var path=Path.Combine(gameOnly,name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path,"synthetic"); }
             PcvrWorkflow.ValidateBinaries(gameOnly,GameTarget.WindowsPcvr,viewer:false);
             try { PcvrWorkflow.ValidateBinaries(gameOnly,GameTarget.WindowsPcvr,viewer:true); throw new Exception("Expected missing viewer rejection."); }
-            catch (IOException error) { Check(error.Message.Contains("Build renderer debug viewer")); }
+            catch (IOException error) { Check(error.Message.Contains("renderer debug viewer")); }
             return Task.CompletedTask;
         });
         await test("Portable Vulkan SDK resolves configured, cached and auto-download states for Windows and Linux",async()=>

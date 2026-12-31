@@ -1,4 +1,39 @@
 #include "EditorState.h"
+#include "XrMath.h"
+
+namespace {
+rw::Texture *gFontTexture = nullptr;
+
+rw::Texture *ensurePanelFontTexture() {
+    if (gFontTexture)
+        return gFontTexture;
+    unsigned char *pixels = nullptr;
+    int texW = 0, texH = 0;
+    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &texW, &texH);
+    if (!pixels || texW <= 0 || texH <= 0)
+        return nullptr;
+    rw::Image *img = rw::Image::create(texW, texH, 32);
+    if (!img)
+        return nullptr;
+    img->allocate();
+    std::memcpy(img->pixels, pixels, size_t(texW) * size_t(texH) * 4u);
+    rw::Raster *raster = rw::Raster::createFromImage(img);
+    img->destroy();
+    if (!raster)
+        return nullptr;
+    gFontTexture = rw::Texture::create(raster);
+    if (gFontTexture)
+        gFontTexture->setFilter(rw::Texture::LINEAR);
+    return gFontTexture;
+}
+} // namespace
+
+void shutdownEditorRender() {
+    if (gFontTexture) {
+        gFontTexture->destroy();
+        gFontTexture = nullptr;
+    }
+}
 
 bool visible(rw::Atomic *a) {
     std::string n = lower(node(a->getFrame()));
@@ -63,8 +98,8 @@ static void quad(Vec tl, Vec tr, Vec br, Vec bl, rw::RGBA color, rw::Raster *tex
 }
 static void panelText(const Basis &p, float width, float height, const char *text) {
     auto font = ImGui::GetFont();
-    auto texture = (rw::Texture *)ImGui::GetIO().Fonts->TexID;
-    if (!texture)
+    auto texture = ensurePanelFontTexture();
+    if (!font || !texture)
         return;
     float scale = width / (float)std::max<size_t>(std::strlen(text) * 8, 40), x = -width * .44f;
     for (const char *c = text; *c; c++) {
@@ -219,9 +254,9 @@ void gizmo() {
     float m[16] = {
         b.right.x,    b.right.y,    b.right.z,    0, b.up.x,       b.up.y,       b.up.z,       0,
         -b.forward.x, -b.forward.y, -b.forward.z, 0, b.position.x, b.position.y, b.position.z, 1};
-    // OpenGL camera matrices are exactly those used to draw the preview.
-    ImGuizmo::SetRect(0, 0, (float)sk::globals.width, (float)sk::globals.height);
-    ImGuizmo::Manipulate((float *)&camera->devView, (float *)&camera->devProj,
+    // OpenGL-convention view/projection matrices matching the Vulkan camera frustum.
+    ImGuizmo::SetRect(0, 0, (float)viewportWidth, (float)viewportHeight);
+    ImGuizmo::Manipulate(gizmoView, gizmoProj,
                          operation == 0 ? ImGuizmo::TRANSLATE : ImGuizmo::ROTATE, ImGuizmo::WORLD, m);
     if (ImGuizmo::IsUsing()) {
         remember();
@@ -399,14 +434,26 @@ void fitPickedMirror(int mirror, Vec origin, Vec direction) {
 }
 
 
-void draw(float dt) {
-    if (glfwWindowShouldClose(*engineOpenParams.window)) {
-        glfwSetWindowShouldClose(*engineOpenParams.window, GLFW_FALSE);
-        closeRequested = true;
-    }
-    ImGui_ImplRW_NewFrame(dt);
+void drawUiOverlay() {
     ImGuizmo::BeginFrame();
+    ui();
+    gizmo();
+}
+
+void draw(float dt) {
     auto &io = ImGui::GetIO();
+    const auto &in = Desktop::Input();
+    static bool escPrev = false;
+    const bool escNow = in.focused && in.keys[Desktop::Key_Escape];
+    if (escNow && !escPrev)
+        closeRequested = true;
+    escPrev = escNow;
+
+    if (Desktop::Settings().vsync != vsync) {
+        Desktop::Settings().vsync = vsync;
+        Desktop::RequestResize();
+    }
+
     Vec forward(std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch));
     Vec right = unit(cross(forward, Vec(0, 0, 1))), up = cross(right, forward);
     float mouseX = io.MouseDelta.x * (invertX ? -1.f : 1.f),
@@ -440,6 +487,16 @@ void draw(float dt) {
         if (io.KeysDown['D'])
             eye = eye + right * step;
     }
+
+    unsigned clientW = 0, clientH = 0;
+    Desktop::ClientSize(clientW, clientH);
+    if (clientW > 0 && clientH > 0) {
+        viewportWidth = (int)clientW;
+        viewportHeight = (int)clientH;
+    }
+    const float w = std::max(1.f, (float)viewportWidth);
+    const float hPx = std::max(1.f, (float)viewportHeight);
+
     // RenderWare cameras store the screen-left axis in matrix.right.
     auto frame = camera->getFrame();
     frame->matrix.right = rwv(right * (-1));
@@ -448,27 +505,53 @@ void draw(float dt) {
     frame->matrix.pos = rwv(eye);
     frame->matrix.update();
     frame->updateObjects();
-    float h = std::tan(fov * .00872664626f);
-    rw::V2d vw = {h, h * sk::globals.height / std::max(1.f, (float)sk::globals.width)};
+
+    const float nearClip = 0.01f;
+    const float farClip = 200.0f;
+    const float tanHalfX = std::tan(fov * .00872664626f);
+    const float tanHalfY = tanHalfX * hPx / w;
+    rw::V2d vw = {tanHalfX, tanHalfY};
     camera->setViewWindow(&vw);
-    auto clear = rw::makeRGBA((int)(background[0] * 255), (int)(background[1] * 255),
-                              (int)(background[2] * 255), 255);
-    camera->clear(&clear, rw::Camera::CLEARIMAGE | rw::Camera::CLEARZ);
+
+    // Column-major OpenGL-convention view & projection matrices for ImGuizmo.
+    const float viewMat[16] = {
+        right.x, up.x, -forward.x, 0.f,
+        right.y, up.y, -forward.y, 0.f,
+        right.z, up.z, -forward.z, 0.f,
+        -dot(right, eye), -dot(up, eye), dot(forward, eye), 1.f
+    };
+    float projMat[16] = {};
+    projMat[0] = 1.f / tanHalfX;
+    projMat[5] = 1.f / tanHalfY;
+    projMat[10] = -(farClip + nearClip) / (farClip - nearClip);
+    projMat[11] = -1.f;
+    projMat[14] = -(2.f * farClip * nearClip) / (farClip - nearClip);
+    std::memcpy(gizmoView, viewMat, sizeof(gizmoView));
+    std::memcpy(gizmoProj, projMat, sizeof(gizmoProj));
+
+    // Vulkan mono projection matching the exact same frustum.
+    XrPosef xrPose{};
+    xrPose.orientation.w = 1.0f;
+    const float halfX = std::atan(tanHalfX);
+    const float halfY = std::atan(tanHalfY);
+    XrFovf xrFov{-halfX, halfX, halfY, -halfY};
+    const XrMath::Mat4 vp = XrMath::multiply(
+        XrMath::projectionFromFov(xrFov, nearClip, farClip),
+        XrMath::viewFromPose(xrPose));
+    rw::vulkan::setStereoViewProjection(vp.m, vp.m);
+
     camera->beginUpdate();
     renderModel();
     if (mirrorPick >= 0 && (mirrorPickModel != selected || mirrorPickSet != set || element != 8+mirrorPick))
         mirrorPick = -1;
     if (mirrorPick >= 0 && !io.WantCaptureMouse && ImGui::IsMouseClicked(0)) {
-        const float x = (2*io.MousePos.x/std::max(1.0f, io.DisplaySize.x)-1)*vw.x;
-        const float y = (1-2*io.MousePos.y/std::max(1.0f, io.DisplaySize.y))*vw.y;
-        fitPickedMirror(mirrorPick, eye, unit(forward+right*x+up*y));
+        const float x = (2 * io.MousePos.x / std::max(1.0f, io.DisplaySize.x) - 1) * vw.x;
+        const float y = (1 - 2 * io.MousePos.y / std::max(1.0f, io.DisplaySize.y)) * vw.y;
+        fitPickedMirror(mirrorPick, eye, unit(forward + right * x + up * y));
     }
     renderPlacement();
-    ui();
-    gizmo();
-    ImGui::Render();
     camera->endUpdate();
-    camera->showRaster(vsync ? rw::Raster::FLIPWAITVSYNCH : 0);
+
     savePreferences();
     if (smokeAll) {
         int total = (int)assets.vehicles.size() * 2;
@@ -487,8 +570,9 @@ void draw(float dt) {
         }
         if (smokeIndex >= total) {
             std::printf("Preview catalogue validation: failures=%d\n", smokeFailures);
-            sk::globals.quit = 1;
+            editorQuit = true;
         }
-    } else if (smokeFrames && ++smokeCount >= smokeFrames)
-        sk::globals.quit = 1;
+    } else if (smokeFrames && ++smokeCount >= smokeFrames) {
+        editorQuit = true;
+    }
 }

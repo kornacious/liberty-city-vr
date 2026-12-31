@@ -125,7 +125,7 @@ public sealed record ActionOptions
     public bool CompleteVariant { get; set; }
     public GameTarget Target { get; set; }
     public bool PcvrBuildOnly { get; set; }
-    public bool PcvrBuildRenderDebug { get; set; }
+    public bool PcvrBuildRenderDebug { get; set; } = true;
     public bool PcvrDesktopShortcut { get; set; }
     public string PcvrLaunchApp { get; set; } = "";
     public string PcvrLaunchData { get; set; } = "";

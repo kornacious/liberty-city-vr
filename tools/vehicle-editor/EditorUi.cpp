@@ -152,7 +152,7 @@ void ui() {
     if (ImGui::Button("Read local game assets")) {
         try {
             Assets next;
-            next.open(gamePath);
+            next.open(resolveEditorPath(gamePath));
             if (!next.available[set] && next.available[set == 0 ? 2 : 0]) set = set == 0 ? 2 : 0;
             clearModel();
             for (int i = 0; i < 3; i++) {
@@ -635,17 +635,17 @@ void ui() {
         if (dirty)
             ImGui::OpenPopup("Unsaved placements");
         else
-            sk::globals.quit = 1;
+            editorQuit = true;
     }
     if (ImGui::BeginPopupModal("Unsaved placements", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Save before closing?");
         if (ImGui::Button("Save and close")) {
             if (save())
-                sk::globals.quit = 1;
+                editorQuit = true;
         }
         ImGui::SameLine();
         if (ImGui::Button("Discard"))
-            sk::globals.quit = 1;
+            editorQuit = true;
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) {
             closeRequested = false;
