@@ -420,12 +420,27 @@ psMouseSetPos(RwV2d *pos)
 	(void)pos;
 }
 
+static bool (*gFlatscreenLoadingBeginFrame)(void) = nil;
+static void (*gFlatscreenLoadingPresentFrame)(void) = nil;
+static bool gFlatscreenLoadingFrameActive = false;
+
 RwBool
 psCameraBeginUpdate(RwCamera *camera)
 {
+	if(androidgame::IsNonVrFlatscreenMode() &&
+	   gFlatscreenLoadingBeginFrame != nil &&
+	   !gFlatscreenLoadingFrameActive){
+		if(gFlatscreenLoadingBeginFrame())
+			gFlatscreenLoadingFrameActive = true;
+	}
 	// The OpenXR layer has already opened the multiview render pass by the time
 	// the game reaches here, so the camera update is unconditional.
 	if(!RwCameraBeginUpdate(camera)){
+		if(gFlatscreenLoadingFrameActive){
+			gFlatscreenLoadingFrameActive = false;
+			if(gFlatscreenLoadingPresentFrame != nil)
+				gFlatscreenLoadingPresentFrame();
+		}
 		gForegroundApp = FALSE;
 		return FALSE;
 	}
@@ -435,6 +450,12 @@ psCameraBeginUpdate(RwCamera *camera)
 void
 psCameraShowRaster(RwCamera *camera)
 {
+	if(gFlatscreenLoadingFrameActive){
+		gFlatscreenLoadingFrameActive = false;
+		if(gFlatscreenLoadingPresentFrame != nil)
+			gFlatscreenLoadingPresentFrame();
+		return;
+	}
 	// Presentation belongs to xrEndFrame; nothing to flip here.
 	(void)camera;
 }
@@ -1030,6 +1051,16 @@ bool
 androidgame::IsNonVrFlatscreenMode(void)
 {
 	return gNonVrFlatscreenMode;
+}
+
+void
+androidgame::SetFlatscreenLoadingFrameCallbacks(bool (*onBeginFrame)(void),
+                                                void (*onPresentFrame)(void))
+{
+	gFlatscreenLoadingBeginFrame = onBeginFrame;
+	gFlatscreenLoadingPresentFrame = onPresentFrame;
+	if(onBeginFrame == nil || onPresentFrame == nil)
+		gFlatscreenLoadingFrameActive = false;
 }
 
 bool

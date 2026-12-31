@@ -14,13 +14,14 @@ struct Entry {
 	std::string text;
 	int hour = 0;
 	int minute = 0;
+	bool fromNativePager = false;
 };
 
 class Inbox {
 public:
 	static constexpr size_t kMaxEntries = 16u;
 
-	void Push(const std::string &text, int hour, int minute)
+	void Push(const std::string &text, int hour, int minute, bool fromNativePager = false)
 	{
 		if(text.empty())
 			return;
@@ -29,7 +30,7 @@ public:
 			return;
 		if(entries_.size() >= kMaxEntries)
 			entries_.erase(entries_.begin());
-		entries_.push_back({ text, hour < 0 ? 0 : (hour % 24), minute < 0 ? 0 : (minute % 60) });
+		entries_.push_back({ text, hour < 0 ? 0 : (hour % 24), minute < 0 ? 0 : (minute % 60), fromNativePager });
 		++unread_;
 	}
 
@@ -93,7 +94,7 @@ inline void RecordWide(const WideCharT *w, int hour, int minute)
 {
 	const std::string clean = FoldWidePagerString(w);
 	if(!clean.empty())
-		Instance().Push(clean, hour, minute);
+		Instance().Push(clean, hour, minute, true);
 }
 
 inline std::string FormatTimestamp(int hour, int minute)

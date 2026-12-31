@@ -18,6 +18,7 @@ include(CTest)
 
 set(LIBERTY_HOST_TEST_INCLUDES
 	"${CMAKE_CURRENT_SOURCE_DIR}"
+	"${LIBERTYVR_OVERLAY_DIR}/desktop"
 	"${LIBERTYVR_OVERLAY_DIR}/src"
 	"${LIBERTYVR_OVERLAY_DIR}/src/audio"
 	"${LIBERTYVR_OVERLAY_DIR}/src/control"
@@ -57,6 +58,7 @@ set(LIBERTY_STANDALONE_HOST_TESTS
 	test-cd-stream-sync
 	test-damaged-hood
 	test-drawcall-budget
+	test-flat-overlay-settings
 	test-gta3-ragdoll-rig
 	test-hrtf-profiles
 	test-minimal-profiler

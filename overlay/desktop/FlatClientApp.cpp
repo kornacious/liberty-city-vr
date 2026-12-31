@@ -1,5 +1,6 @@
 #include "common.h"
 #include "FlatClientApp.h"
+#include "FlatOverlaySettings.h"
 #include "DebugVulkan.h"
 #include "DesktopMirror.h"
 #include "RenderDebugCore.h"
@@ -9,6 +10,7 @@
 #include "platform_desktop.h"
 #include "WorldSession.h"
 #include "QuestUpstate.h"
+#include "QuestPagerInbox.h"
 #include "NetGameSession.h"
 #include "NetMatchRules.h"
 #include "NetMultiplayerMenuModel.h"
@@ -40,10 +42,12 @@
 #include "Ped.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
+#include "PointLights.h"
 #include "Pools.h"
 #include "Radar.h"
 #include "Renderer.h"
 #include "Script.h"
+#include "Sprite2d.h"
 #include "Streaming.h"
 #include "Timecycle.h"
 #include "Timer.h"
@@ -66,6 +70,9 @@
 extern bool DoRWStuffStartOfFrame_Horizon(int16, int16, int16, int16, int16, int16, int16);
 extern void RenderScene();
 extern void RenderEffects();
+extern void Render2dStuff();
+extern void Render2dStuffAfterFade();
+extern void DoFade();
 extern void DefinedState();
 
 namespace RenderDebug {
@@ -192,6 +199,37 @@ struct ActiveFlatCamera {
 	int height = 720;
 };
 
+void ApplyVulkanMonoscopicProjection(const ActiveFlatCamera &cam, float viewWindowX,
+                                     float viewWindowY, float nearClip, float farClip)
+{
+	rw::vulkan::setFirstPersonAnchor(nullptr, 0, 0, 0);
+	rw::vulkan::clearFirstPersonEyePoses();
+	float origin[3] = {}, identity[4] = { 0, 0, 0, 1 };
+	rw::vulkan::setHeadPose(origin, 0, identity);
+	XrMath::Mat4 vp[2];
+	const float half = float(double(cam.fovDeg) * 3.141592653589793 / 360.0);
+	const float vertical = std::atan(std::tan(half) * float(cam.height) / float(std::max(1, cam.width)));
+	const XrFovf xrFov{ -half, half, vertical, -vertical };
+	for(int i = 0; i < 2; ++i){
+		XrPosef pose{};
+		pose.orientation.w = 1.0f;
+		vp[i] = XrMath::multiply(
+			XrMath::projectionFromFov(xrFov, nearClip, farClip),
+			XrMath::viewFromPose(pose));
+	}
+	rw::vulkan::setStereoViewProjection(vp[0].m, vp[1].m);
+	rw::vulkan::setSgsrHorizontalFovDegrees(cam.fovDeg);
+	const int screenW = RsGlobal.width > 0 ? RsGlobal.width : cam.width;
+	const int screenH = RsGlobal.height > 0 ? RsGlobal.height : cam.height;
+	float im2dWorld[16];
+	float im2dOrigin[3];
+	float im2dDist = 2.0f;
+	DesktopIm2D::BuildTransformFromViewWindow(
+		viewWindowX, viewWindowY, screenW, screenH, im2dWorld, im2dOrigin, im2dDist);
+	rw::vulkan::setIm2DTransform(im2dWorld, im2dDist, im2dOrigin);
+	rw::vulkan::setLoadingScreenPlane(im2dWorld, float(screenW), float(screenH), true);
+}
+
 void ApplyMonoscopicCameraPose(const ActiveFlatCamera &cam, float nearClip, float farClip)
 {
 	TheCamera.GetMatrix().GetRight() = -cam.right;
@@ -228,27 +266,49 @@ void ApplyMonoscopicCameraPose(const ActiveFlatCamera &cam, float nearClip, floa
 		RwCameraSetViewWindow(Scene.camera, &window);
 	}
 
-	rw::vulkan::setFirstPersonAnchor(nullptr, 0, 0, 0);
-	rw::vulkan::clearFirstPersonEyePoses();
-	float origin[3] = {}, identity[4] = { 0, 0, 0, 1 };
-	rw::vulkan::setHeadPose(origin, 0, identity);
-	XrMath::Mat4 vp[2];
-	const float half = float(double(cam.fovDeg) * 3.141592653589793 / 360.0);
-	const float vertical = std::atan(std::tan(half) * float(cam.height) / float(std::max(1, cam.width)));
-	const XrFovf xrFov{ -half, half, vertical, -vertical };
-	for(int i = 0; i < 2; ++i){
-		XrPosef pose{};
-		pose.orientation.w = 1.0f;
-		vp[i] = XrMath::multiply(
-			XrMath::projectionFromFov(xrFov, nearClip, farClip),
-			XrMath::viewFromPose(pose));
-	}
-	rw::vulkan::setStereoViewProjection(vp[0].m, vp[1].m);
-	rw::vulkan::setSgsrHorizontalFovDegrees(cam.fovDeg);
-	DesktopIm2D::ApplyFromViewWindow(
-		viewWindowX, viewWindowY,
-		RsGlobal.width > 0 ? RsGlobal.width : cam.width,
-		RsGlobal.height > 0 ? RsGlobal.height : cam.height);
+	ApplyVulkanMonoscopicProjection(cam, viewWindowX, viewWindowY, nearClip, farClip);
+}
+
+struct FlatLoadingBridge {
+	FlatRenderTarget *target = nullptr;
+	bool inMainFrame = false;
+	bool inLoadingFrame = false;
+	bool allowLoadingScreens = true;
+};
+static FlatLoadingBridge gFlatLoading{};
+
+static bool BeginFlatLoadingFrame()
+{
+	if(!gFlatLoading.target || !gFlatLoading.allowLoadingScreens ||
+	   gFlatLoading.inMainFrame || gFlatLoading.inLoadingFrame)
+		return false;
+	Desktop::Pump();
+	ActiveFlatCamera loadCam{};
+	loadCam.fovDeg = 70.0f;
+	loadCam.width = static_cast<int>(gFlatLoading.target->width);
+	loadCam.height = static_cast<int>(gFlatLoading.target->height);
+	const float viewWindowX = float(std::tan(double(loadCam.fovDeg) * 3.141592653589793 / 360.0));
+	const float viewWindowY = float(double(viewWindowX) * double(loadCam.height) / double(std::max(1, loadCam.width)));
+	ApplyVulkanMonoscopicProjection(loadCam, viewWindowX, viewWindowY, 0.12f, 1500.0f);
+	if(!rw::vulkan::beginFrame(gFlatLoading.target->image, gFlatLoading.target->layerView[0]))
+		return false;
+	rw::vulkan::setClearColour(0, 0, 0);
+	rw::vulkan::setPostFx(0, 0, 0, 0, 0, 1.0f);
+	rw::vulkan::setIm2DSafeAreaScale(1.0f);
+	gFlatLoading.inLoadingFrame = true;
+	return true;
+}
+
+static void PresentFlatLoadingFrame()
+{
+	if(!gFlatLoading.inLoadingFrame || !gFlatLoading.target)
+		return;
+	gFlatLoading.inLoadingFrame = false;
+	rw::vulkan::endFrame();
+	Desktop::Settings().sideBySide = false;
+	Desktop::Settings().eye = 0;
+	Desktop::Present(gFlatLoading.target->image, gFlatLoading.target->arrayView,
+	                 gFlatLoading.target->width, gFlatLoading.target->height, 0.0f, 2);
 }
 
 bool ProjectWorldToScreen(const ActiveFlatCamera &cam, const Vec3 &worldPos,
@@ -348,13 +408,13 @@ struct FlatClientState {
 	int brokerPort = kDefaultBrokerPort;
 
 	bool showConnectPanel = true;
-	bool showGameHud = true;
+	OverlaySettings overlays{};
+	std::filesystem::path overlaySettingsPath;
 	bool firstPersonView = false; // Stock 3rd-person by default so Claude & weapons are visible!
 	bool spectatorMode = false;   // F2: Free-Fly Spectator & 3D Entity-Owner Inspector
 	bool noclipFlyMode = false;   // N: No-Clip + Free Fly for rapid cross-island testing
 	bool prevNoclipFlyMode = false;
 	int32 noclipVehPoolRef = -1;
-	bool showEntityLabels = true;
 	bool mouseCaptured = false;
 	bool crouchToggled = false;
 	bool invulnerableCheat = false;
@@ -386,6 +446,8 @@ struct FlatClientState {
 	bool prevNumKeys[10]{};
 	bool starterWeaponsGiven = false;
 	uint8_t prevWbState = WBSTATE_PLAYING;
+	std::string pagerToastText;
+	uint32_t pagerToastUntilMs = 0;
 	double lastFrameMs = 0.0;
 	Clock::time_point startTime = Clock::now();
 
@@ -393,6 +455,36 @@ struct FlatClientState {
 	{
 		return static_cast<uint32_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - startTime).count());
+	}
+
+	void ApplyOverlaySettings()
+	{
+		androidgame::FlatscreenHudOverrides ov{};
+		ov.gameplayHud = overlays.gameplayHud;
+		ov.weaponPanel = overlays.weaponPanel;
+		ov.clock = overlays.clock;
+		ov.areaName = overlays.areaNames;
+		ov.vehicleName = overlays.vehicleNames;
+		ov.missionTitle = overlays.missionTitle;
+		ov.missionPassed = overlays.missionPassed;
+		ov.tips = overlays.helpHints;
+		ov.radioStation = overlays.radioStationName;
+		androidgame::SetFlatscreenHudOverrides(ov);
+		gFlatLoading.allowLoadingScreens = overlays.loadingScreens;
+		FrontEndMenuManager.m_PrefsShowSubtitles = overlays.subtitles;
+#ifdef CUTSCENE_BORDERS_SWITCH
+		CMenuManager::m_PrefsCutsceneBorders = overlays.cutsceneBorders;
+#endif
+		if(!overlays.netPagerAlerts){
+			pagerToastText.clear();
+			pagerToastUntilMs = 0u;
+		}
+	}
+
+	void PersistOverlaySettings()
+	{
+		ApplyOverlaySettings();
+		SaveOverlaySettings(overlaySettingsPath, overlays);
 	}
 
 	void RestoreNoclipPhysics(CPlayerPed *player)
@@ -873,8 +965,8 @@ struct FlatClientState {
 		const ImGuiIO &io = ImGui::GetIO();
 		ImDrawList *ovl = ImGui::GetOverlayDrawList();
 
-		// 3D Floating Entity-Owner & Player Labels when in Spectator mode (or enabled in panel).
-		if((spectatorMode || showEntityLabels) && snap.connected){
+		// 3D Floating Entity-Owner & Player Labels when enabled.
+		if(overlays.entityOwnerLabels && snap.connected){
 			std::vector<NetGameSession::InspectorLabelTarget> labels;
 			NetGameSession::GetInspectorTargets(labels);
 			Desktop::Picture pic = Desktop::CurrentPicture();
@@ -918,7 +1010,7 @@ struct FlatClientState {
 				ovl->AddText(ImVec2(cx - ts.x * 0.5f, 12.0f), IM_COL32(255, 210, 110, 255), banner);
 			}
 			// P1-5: Always-visible lightweight top-center mode HUD strip (visible even when F1 panel is hidden!).
-			if(snap.connected && !snap.matchSummary.empty() && !lcvr::net::IsFreeRoamMode(snap.selectedMode)){
+			if(overlays.mpModeAndVoiceHud && snap.connected && !snap.matchSummary.empty() && !lcvr::net::IsFreeRoamMode(snap.selectedMode)){
 				char hudStrip[160];
 				if(snap.selectedMode == lcvr::net::GameModeId::GtaRace)
 					std::snprintf(hudStrip, sizeof(hudStrip), "%s | %s  [R: Reset Car]",
@@ -935,7 +1027,8 @@ struct FlatClientState {
 				ovl->AddText(ImVec2(cx - ts.x * 0.5f, yTop + 4.0f), IM_COL32(255, 220, 100, 255), hudStrip);
 			}
 			// P3-8: Lightweight voice / mic status pill at bottom-left when connected with active voice or speakers.
-			if(snap.connected){
+			bool hasVoicePill = false;
+			if(overlays.mpModeAndVoiceHud && snap.connected){
 				std::string voiceStatus;
 				if(snap.localMicTransmitting){
 					voiceStatus = std::string("[MIC LIVE: ") + lcvr::net::VoiceChannelModeName(snap.selectedVoice) + "]";
@@ -950,6 +1043,7 @@ struct FlatClientState {
 					}
 				}
 				if(!voiceStatus.empty()){
+					hasVoicePill = true;
 					const ImVec2 ts = ImGui::CalcTextSize(voiceStatus.c_str());
 					const float yBot = io.DisplaySize.y - 34.0f;
 					ovl->AddRectFilled(ImVec2(14.0f, yBot), ImVec2(14.0f + ts.x + 18.0f, yBot + 22.0f),
@@ -957,10 +1051,37 @@ struct FlatClientState {
 					ovl->AddText(ImVec2(23.0f, yBot + 4.0f), IM_COL32(80, 255, 185, 255), voiceStatus.c_str());
 				}
 			}
-			// Crisp center aim crosshair when aiming or captured.
+			// Surface VR LovePad/NetGameSession pager notifications (e.g. Pay 'n' Spray, bribes,
+			// sandbox/MP alerts) that are not already drawn by GTA III's native CPager HUD.
+			if(QuestPagerInbox::Instance().UnreadCount() > 0){
+				const auto *newest = QuestPagerInbox::Instance().GetNewestFirst(0);
+				QuestPagerInbox::Instance().MarkAllRead();
+				if(overlays.netPagerAlerts && newest != nullptr && !newest->text.empty() && !newest->fromNativePager){
+					pagerToastText = newest->text;
+					pagerToastUntilMs = ElapsedMs() + 3600u;
+				}
+			}
+			if(overlays.netPagerAlerts && !pagerToastText.empty() && ElapsedMs() < pagerToastUntilMs){
+				const std::string pill = "[PAGER] " + pagerToastText;
+				const ImVec2 ts = ImGui::CalcTextSize(pill.c_str());
+				const float yBot = io.DisplaySize.y - (hasVoicePill ? 62.0f : 34.0f);
+				ovl->AddRectFilled(ImVec2(14.0f, yBot), ImVec2(14.0f + ts.x + 18.0f, yBot + 22.0f),
+					IM_COL32(10, 32, 16, 220), 4.0f);
+				ovl->AddText(ImVec2(23.0f, yBot + 4.0f), IM_COL32(115, 255, 130, 255), pill.c_str());
+			}
+			// Crisp center aim crosshair when aiming or captured (suppressed during cutscenes or
+			// when GTA III's native optical sniper/rocket/M16 sight is active).
 			const auto &in = Desktop::Input();
 			const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
-			if(firstPersonView || aiming || mouseCaptured){
+			const bool inCutscene = CCutsceneMgr::IsRunning() || TheCamera.m_WideScreenOn ||
+				TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_FLYBY;
+			const bool onFoot = player != nil && !player->bInVehicle && !NetGameSession::IsLocalPlayerPassenger();
+			const eWeaponType heldWep = (player != nil) ? player->GetWeapon()->m_eWeaponType : WEAPONTYPE_UNARMED;
+			const bool nativeScopeActive = overlays.weaponScopes && overlays.gameplayHud &&
+				onFoot && aiming && !inCutscene &&
+				(heldWep == WEAPONTYPE_SNIPERRIFLE ||
+				 (firstPersonView && (heldWep == WEAPONTYPE_ROCKETLAUNCHER || heldWep == WEAPONTYPE_M16)));
+			if(overlays.aimCrosshair && !inCutscene && !nativeScopeActive && (firstPersonView || aiming || mouseCaptured)){
 				const ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
 				const ImU32 col = aiming ? IM_COL32(255, 235, 95, 235) : IM_COL32(255, 255, 255, 190);
 				ovl->AddLine(ImVec2(c.x - 8, c.y), ImVec2(c.x - 2, c.y), col, 1.5f);
@@ -1092,12 +1213,10 @@ struct FlatClientState {
 			}
 
 			ImGui::Separator();
-			ImGui::Checkbox("Stock GTA III HUD & Radar", &showGameHud);
 			ImGui::Checkbox("First-Person View (V) [Off = Stock 3rd-Person]", &firstPersonView);
 			if(ImGui::Checkbox("Free-Fly Spectator & Inspector (F2)", &spectatorMode) && spectatorMode)
 				SyncSpectatorToPlayer();
 			ImGui::Checkbox("No-Clip + Fly (N)", &noclipFlyMode);
-			ImGui::Checkbox("Show 3D Entity-Owner Labels", &showEntityLabels);
 			{
 				if(!snap.avatarLockedByMode){
 					if(ImGui::SmallButton("<##avatar")) NetGameSession::CycleLocalAvatarModel(-1);
@@ -1108,6 +1227,43 @@ struct FlatClientState {
 				ImGui::Text("Avatar: %s%s",
 					snap.localAvatarName.empty() ? "CLAUDE (DEFAULT)" : snap.localAvatarName.c_str(),
 					snap.avatarLockedByMode ? " [ROLE]" : "");
+			}
+			if(ImGui::CollapsingHeader("HUD & Overlays")){
+				auto drawOverlayToggle = [&](const char *label, bool &field) {
+					if(ImGui::Checkbox(label, &field))
+						PersistOverlaySettings();
+				};
+				drawOverlayToggle("HUD & Radar (Health, Money, Wanted, Map)", overlays.gameplayHud);
+				drawOverlayToggle("Weapon Icon & Ammo", overlays.weaponPanel);
+				drawOverlayToggle("In-Game Clock", overlays.clock);
+				drawOverlayToggle("Subtitles (Cutscenes & Missions)", overlays.subtitles);
+				drawOverlayToggle("Cutscene Widescreen Borders", overlays.cutsceneBorders);
+				drawOverlayToggle("Loading Screens", overlays.loadingScreens);
+				drawOverlayToggle("Screen & Splash Fades", overlays.screenFades);
+				drawOverlayToggle("Help-Box Hints & Tips", overlays.helpHints);
+				drawOverlayToggle("Mission Start Titles", overlays.missionTitle);
+				drawOverlayToggle("Mission Passed Banners", overlays.missionPassed);
+				drawOverlayToggle("Area / Zone Names", overlays.areaNames);
+				drawOverlayToggle("Vehicle Names", overlays.vehicleNames);
+				drawOverlayToggle("Radio Station Name", overlays.radioStationName);
+				drawOverlayToggle("Weapon Scopes & Reticles", overlays.weaponScopes);
+				drawOverlayToggle("Center Aim Crosshair", overlays.aimCrosshair);
+				drawOverlayToggle("Net / Sandbox Pager Toasts", overlays.netPagerAlerts);
+				drawOverlayToggle("MP Mode Strip & Voice Pill", overlays.mpModeAndVoiceHud);
+				drawOverlayToggle("3D Entity-Owner Labels", overlays.entityOwnerLabels);
+				if(ImGui::SmallButton("All On##overlays")){
+					overlays = OverlaySettings{};
+					PersistOverlaySettings();
+				}
+				ImGui::SameLine();
+				if(ImGui::SmallButton("All Off##overlays")){
+					overlays = OverlaySettings{
+						false, false, false, false, false, false,
+						false, false, false, false, false, false,
+						false, false, false, false, false, false
+					};
+					PersistOverlaySettings();
+				}
 			}
 			if(ImGui::CollapsingHeader("Rendering & FX")){
 				size_t ctrlCount = 0;
@@ -1371,6 +1527,8 @@ int Run(const StartupOptions &opts)
 {
 	FlatClientState st{};
 	st.opts = opts;
+	st.overlaySettingsPath = OverlaySettingsPath(opts.userDir);
+	LoadOverlaySettings(st.overlaySettingsPath, st.overlays);
 	std::snprintf(st.hostIpBuf, sizeof(st.hostIpBuf), "%s", opts.connectIp.c_str());
 	st.port = static_cast<int>(opts.connectPort);
 	std::snprintf(st.playerNameBuf, sizeof(st.playerNameBuf), "%s", opts.playerName.c_str());
@@ -1432,12 +1590,24 @@ int Run(const StartupOptions &opts)
 		RenderDebug::Check(androidgame::Initialise(a), "Initialize shared renderer");
 		engineInitialized = true;
 
+		gFlatLoading.target = &target;
+		gFlatLoading.inMainFrame = false;
+		gFlatLoading.inLoadingFrame = false;
+		st.ApplyOverlaySettings();
+		androidgame::SetFlatscreenLoadingFrameCallbacks(&BeginFlatLoadingFrame, &PresentFlatLoadingFrame);
+
+		// Present initial loading splash immediately while game services and world data initialize.
+		if(st.overlays.loadingScreens)
+			LoadingScreen(nil, nil, "loadsc0");
+
 		// Boot standard GTA III singleplayer world first so main.scm allocates Players[0].m_pPed.
 		WorldSession::SetMode(WorldSession::EngineMode::SinglePlayer);
 		RenderDebug::Check(CGame::InitialiseOnceAfterRW(), "Initialize game services");
 		Desktop::InitializeGameInput();
 		RenderDebug::Check(CGame::Initialise("DATA\\GTA3.DAT"), "Initialize GTA III game world");
 		gameInitialized = true;
+		// Re-apply saved flatscreen overlay preferences after re3.ini loading.
+		st.ApplyOverlaySettings();
 
 		FrontEndMenuManager.m_bGameNotLoaded = false;
 		FrontEndMenuManager.m_bMenuActive = false;
@@ -1618,7 +1788,6 @@ int Run(const StartupOptions &opts)
 			prevClock = frameStart;
 
 			Desktop::Pump();
-			Desktop::BeginUi();
 			NetGameSession::PollBackgroundNetwork();
 
 			// Top-of-frame hard SP <-> MP world reload (exact same boundary as VR android.cpp).
@@ -1628,12 +1797,18 @@ int Run(const StartupOptions &opts)
 				st.prevNoclipFlyMode = false;
 				st.noclipVehPoolRef = -1;
 				st.invincibleVehPoolRef = -1;
+				if(st.overlays.loadingScreens)
+					LoadingScreen("Switching World", nil, "loadsc0");
 				NetGameSession::ExecutePendingWorldTransition();
+				st.ApplyOverlaySettings();
 				if(CPlayerPed *p = FindPlayerPed()){
 					st.lookYaw = p->m_fRotationCur;
 					if(st.spectatorMode) st.SyncSpectatorToPlayer();
 				}
+				continue;
 			}
+
+			Desktop::BeginUi();
 
 			// Suppress stock pause/settings menu so flatscreen test client never pauses MP!
 			FrontEndMenuManager.m_bMenuActive = false;
@@ -1646,6 +1821,7 @@ int Run(const StartupOptions &opts)
 			st.ApplyCameraAndControls(dt, st.ElapsedMs());
 
 			// Step full native re3 simulation + VrScripting::OnGameTick() -> NetGameSession::Tick()!
+			CPointLights::InitPerFrame();
 			CGame::Process();
 
 			// Keep No-Clip + Fly velocity/gravity pinned after CGame::Process() so native physics
@@ -1745,13 +1921,16 @@ int Run(const StartupOptions &opts)
 
 				const auto &in = Desktop::Input();
 				const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
+				const eWeaponType heldWep = player->GetWeapon()->m_eWeaponType;
+				const bool sniperScoped = st.overlays.weaponScopes && st.overlays.gameplayHud &&
+					!seated && aiming && heldWep == WEAPONTYPE_SNIPERRIFLE;
 				const CVector pivot = pPos + CVector(0.0f, 0.0f, eyeZ);
 				CVector camPos = pivot;
-				if(st.firstPersonView){
+				if(st.firstPersonView || sniperScoped){
 					prevPlayerVis = player->bIsVisible;
 					player->bIsVisible = false;
 					hidPlayer = true;
-					st.activeCam.fovDeg = aiming ? 64.0f : 80.0f;
+					st.activeCam.fovDeg = sniperScoped ? 22.0f : (aiming ? 64.0f : 80.0f);
 				}else{
 					const float dist = seated ? 5.8f : (aiming ? 2.15f : 3.75f);
 					const float shoulderRight = seated ? 0.0f : (aiming ? 0.48f : 0.18f);
@@ -1775,8 +1954,23 @@ int Run(const StartupOptions &opts)
 				st.activeCam.up = up;
 			}
 
+			int16 flatScopeCamMode = CCam::MODE_NONE;
+			if(st.overlays.weaponScopes && st.overlays.gameplayHud &&
+			   !st.spectatorMode && !flatCutsceneCam && player != nil &&
+			   !player->bInVehicle && !NetGameSession::IsLocalPlayerPassenger()){
+				const auto &in = Desktop::Input();
+				const bool aiming = in.focused && !in.wantMouse && in.buttons[1];
+				const eWeaponType heldWep = player->GetWeapon()->m_eWeaponType;
+				if(aiming && heldWep == WEAPONTYPE_SNIPERRIFLE)
+					flatScopeCamMode = CCam::MODE_SNIPER;
+				else if(aiming && st.firstPersonView && heldWep == WEAPONTYPE_ROCKETLAUNCHER)
+					flatScopeCamMode = CCam::MODE_ROCKETLAUNCHER;
+				else if(aiming && st.firstPersonView && heldWep == WEAPONTYPE_M16)
+					flatScopeCamMode = CCam::MODE_M16_1STPERSON;
+			}
+
 			if(flatCutsceneCam){
-				// Keep TheCamera's native cutscene spline matrix intact and sync only Scene.camera.
+				// Keep TheCamera's native cutscene spline matrix intact and sync Scene.camera + Vulkan projection.
 				const float fovDeg = st.activeCam.fovDeg;
 				const float nearClip = 0.12f;
 				const float farClip = 1500.0f;
@@ -1801,7 +1995,7 @@ int Run(const StartupOptions &opts)
 					RwV2d window = { viewWindowX, viewWindowY };
 					RwCameraSetViewWindow(Scene.camera, &window);
 				}
-				rw::vulkan::setFirstPersonAnchor(nullptr, 0, 0, 0);
+				ApplyVulkanMonoscopicProjection(st.activeCam, viewWindowX, viewWindowY, nearClip, farClip);
 			}else{
 				ApplyMonoscopicCameraPose(st.activeCam, 0.12f, 1500.0f);
 			}
@@ -1809,6 +2003,7 @@ int Run(const StartupOptions &opts)
 			rw::vulkan::setPlayerInVehicle(
 				(player != nil && (player->bInVehicle || NetGameSession::IsLocalPlayerPassenger())) ? 1 : 0);
 
+			gFlatLoading.inMainFrame = true;
 			RenderDebug::Check(rw::vulkan::beginFrame(target.image, target.layerView[0]), "Begin flat client frame");
 			VrWorldLod::BeginFrame(androidgame::VrWorldLodMode());
 			RendererSettings::ApplyFrame(false);
@@ -1827,27 +2022,42 @@ int Run(const StartupOptions &opts)
 			RenderScene();
 			RenderEffects();
 
-			// Render authentic stock GTA III 2D HUD & Radar (health, armour, money, clock, wanted stars,
-			// equipped weapon/ammo, and bottom-left minimap with blips) directly onto the flatscreen frame,
-			// suppressing it during cutscenes and scripted widescreen cameras!
-			if(st.showGameHud && !st.spectatorMode && !flatCutsceneCam){
-				RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
-				RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
-				RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
-				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
-				RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
-				RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
-				rw::vulkan::setImmediate2DFullscreen(true, float(RsGlobal.width), float(RsGlobal.height));
-				rw::vulkan::setIm2DSafeAreaScale(1.0f);
-				CHud::Draw();
-				CHud::DrawAfterFade();
-				CFont::DrawFonts();
-				rw::vulkan::setImmediate2DFullscreen(false, 0.0f, 0.0f);
+			// Render stock GTA III 2D overlays via the real re3 pipeline: HUD & radar,
+			// subtitles (cutscenes & missions), big messages (WASTED/BUSTED/mission titles),
+			// radio station names, garage & rampage messages, widescreen letterbox bars,
+			// screen/splash fades, and post-fade overlays (help-box hints & pager).
+			{
+				const bool savedWantsHud = CHud::m_Wants_To_Draw_Hud;
+				const int16 savedCamMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+				if(!st.overlays.gameplayHud || st.spectatorMode || flatCutsceneCam)
+					CHud::m_Wants_To_Draw_Hud = false;
+				if(flatScopeCamMode != CCam::MODE_NONE)
+					TheCamera.Cams[TheCamera.ActiveCam].Mode = flatScopeCamMode;
+
+				CSprite2d::InitPerFrame();
+				CFont::InitPerFrame();
+				if(!st.spectatorMode){
+					rw::vulkan::setImmediate2DFullscreen(true, float(RsGlobal.width), float(RsGlobal.height));
+					rw::vulkan::setIm2DSafeAreaScale(1.0f);
+					Render2dStuff();
+					rw::vulkan::setImmediate2DFullscreen(false, 0.0f, 0.0f);
+				}
+				if(st.overlays.screenFades)
+					DoFade();
+				if(!st.spectatorMode){
+					rw::vulkan::setImmediate2DFullscreen(true, float(RsGlobal.width), float(RsGlobal.height));
+					rw::vulkan::setIm2DSafeAreaScale(1.0f);
+					Render2dStuffAfterFade();
+					rw::vulkan::setImmediate2DFullscreen(false, 0.0f, 0.0f);
+				}
+
+				TheCamera.Cams[TheCamera.ActiveCam].Mode = savedCamMode;
+				CHud::m_Wants_To_Draw_Hud = savedWantsHud;
 			}
 
 			RwCameraEndUpdate(Scene.camera);
 			rw::vulkan::endFrame();
+			gFlatLoading.inMainFrame = false;
 
 			if(player != nil && hidPlayer){
 				player->bIsVisible = prevPlayerVis;
@@ -1869,6 +2079,9 @@ int Run(const StartupOptions &opts)
 				unsigned(endSnap.role), endSnap.statusText.c_str());
 		}
 
+		androidgame::SetFlatscreenLoadingFrameCallbacks(nullptr, nullptr);
+		androidgame::SetFlatscreenHudOverrides(androidgame::FlatscreenHudOverrides{});
+		gFlatLoading = {};
 		NetGameSession::SetLocalSimulatedRigPose(nullptr);
 		NetGameSession::Shutdown();
 		androidgame::SetNonVrFlatscreenMode(false);
@@ -1887,6 +2100,9 @@ int Run(const StartupOptions &opts)
 		gFlatClient = nullptr;
 		return 0;
 	}catch(...){
+		androidgame::SetFlatscreenLoadingFrameCallbacks(nullptr, nullptr);
+		androidgame::SetFlatscreenHudOverrides(androidgame::FlatscreenHudOverrides{});
+		gFlatLoading = {};
 		NetGameSession::SetLocalSimulatedRigPose(nullptr);
 		NetGameSession::Shutdown();
 		androidgame::SetNonVrFlatscreenMode(false);

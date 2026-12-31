@@ -352,9 +352,24 @@ float VrScopeZoomFactor(void);
 // Frontend, loading and cinematic frames are flat content. They are rendered
 // once and submitted to both eyes on a world-locked cinema quad instead of
 // being interpreted as an immersive stereo world.
+struct FlatscreenHudOverrides {
+	bool gameplayHud = true;
+	bool weaponPanel = true;
+	bool clock = true;
+	bool areaName = true;
+	bool vehicleName = true;
+	bool missionTitle = true;
+	bool missionPassed = true;
+	bool tips = true;
+	bool radioStation = true;
+};
+
 bool VrShouldUseTheaterMode(void);
 void SetNonVrFlatscreenMode(bool enabled);
 bool IsNonVrFlatscreenMode(void);
+void SetFlatscreenHudOverrides(const FlatscreenHudOverrides &overrides);
+void SetFlatscreenLoadingFrameCallbacks(bool (*onBeginFrame)(void),
+                                        void (*onPresentFrame)(void));
 bool VrHasPendingPdaGameTransition(void);
 bool VrHasTrackedSceneCamera(void);
 

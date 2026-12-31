@@ -86,6 +86,7 @@ VrCutsceneCamera(void)
 int
 VrCutsceneMode(void)
 {
+	if(IsNonVrFlatscreenMode()) return 0;
 	LoadVrSettings();
 	return gCutsceneMode;
 }
@@ -453,10 +454,18 @@ VrDistanceFogEnabled(void)
 	return gDistanceFog;
 }
 
+static FlatscreenHudOverrides gFlatscreenHudOverrides{};
+
+void
+SetFlatscreenHudOverrides(const FlatscreenHudOverrides &overrides)
+{
+	gFlatscreenHudOverrides = overrides;
+}
+
 bool
 VrHudWeaponPanelEnabled(void)
 {
-	if(IsNonVrFlatscreenMode()) return true;
+	if(IsNonVrFlatscreenMode()) return gFlatscreenHudOverrides.weaponPanel;
 	LoadVrSettings();
 	return gHudWeaponPanel;
 }
@@ -464,7 +473,7 @@ VrHudWeaponPanelEnabled(void)
 bool
 VrHudClockEnabled(void)
 {
-	if(IsNonVrFlatscreenMode()) return true;
+	if(IsNonVrFlatscreenMode()) return gFlatscreenHudOverrides.clock;
 	LoadVrSettings();
 	return gHudClock;
 }
@@ -472,6 +481,17 @@ VrHudClockEnabled(void)
 bool
 VrHudNotificationEnabled(HudNotification notification)
 {
+	if(IsNonVrFlatscreenMode()){
+		switch(notification){
+		case HudNotification::AreaName: return gFlatscreenHudOverrides.areaName;
+		case HudNotification::VehicleName: return gFlatscreenHudOverrides.vehicleName;
+		case HudNotification::MissionTitle: return gFlatscreenHudOverrides.missionTitle;
+		case HudNotification::MissionPassed: return gFlatscreenHudOverrides.missionPassed;
+		case HudNotification::Tips: return gFlatscreenHudOverrides.tips;
+		case HudNotification::RadioStation: return gFlatscreenHudOverrides.radioStation;
+		default: return true;
+		}
+	}
 	LoadVrSettings();
 	return gHudNotifications[static_cast<int>(notification)].enabled;
 }
@@ -479,7 +499,7 @@ VrHudNotificationEnabled(HudNotification notification)
 bool
 VrGameplayHudEnabled(void)
 {
-	if(IsNonVrFlatscreenMode()) return true;
+	if(IsNonVrFlatscreenMode()) return gFlatscreenHudOverrides.gameplayHud;
 	LoadVrSettings();
 	return gGameplayHudEnabled;
 }
