@@ -230,6 +230,11 @@ constexpr uint8_t kVehStatusSimple = 2u;
 constexpr uint8_t kVehStatusPhysics = 3u;
 constexpr uint8_t kVehStatusAbandoned = 4u;
 constexpr uint8_t kVehStatusWrecked = 5u;
+constexpr uint8_t kVehStatusPlayerDisabled = 11u;
+
+constexpr uint8_t kCarMissionNone = 0u;
+constexpr uint8_t kCarMissionCruise = 1u;
+constexpr uint8_t kTempActionNone = 0u;
 
 // Status to leave a vehicle in after seating a ped:
 // - Wrecked stays wrecked.
@@ -249,6 +254,34 @@ inline constexpr bool CarAiMayRun(uint8_t status, bool isRemoteCopy, bool localP
 	if(status != kVehStatusPhysics)
 		return true;
 	return !isRemoteCopy || localPlayerDrives;
+}
+
+// Returns true when a locally owned vehicle's native AutoPilot (m_nCarMission,
+// m_nTempAction, m_nCruiseSpeed, STATUS_PHYSICS) is driven by a mission script,
+// garage sequence, or in-game cutscene (e.g. Cipriani's Chauffeur driving out of
+// Joey's garage) and must NOT be cleared when a player occupies or owns the car.
+// Leftover ambient traffic cruise (MISSION_CRUISE with no temp action during
+// normal gameplay) still returns false so hijacked traffic never drives off driverless.
+inline constexpr bool ShouldPreserveLocalScriptedAutopilot(
+    uint8_t status,
+    uint8_t carMission,
+    uint8_t tempAction,
+    bool isMissionVehicle,
+    bool playerControlDisabled,
+    bool widescreenOrCutscene)
+{
+	if(tempAction != kTempActionNone)
+		return true;
+	if(status == kVehStatusPlayerDisabled)
+		return true;
+	const bool hasScriptedMission =
+		(carMission != kCarMissionNone && carMission != kCarMissionCruise);
+	if(hasScriptedMission && (isMissionVehicle || widescreenOrCutscene || playerControlDisabled))
+		return true;
+	if((widescreenOrCutscene || playerControlDisabled) &&
+	   (carMission != kCarMissionNone || isMissionVehicle))
+		return true;
+	return false;
 }
 
 // ============================================================================

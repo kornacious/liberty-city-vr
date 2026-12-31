@@ -100,6 +100,30 @@ void TestAdoptionStatusAndCopHandoverPolicies()
 	assert(CarAiMayRun(kVehStatusPhysics, true, true));
 	assert(CarAiMayRun(kVehStatusPhysics, false, false));
 
+	// Scripted in-game cutscene / garage autopilot preservation vs. hijacked ambient cruise clearing:
+	// - Cipriani's Chauffeur & garage exits (TEMPACT_GOFORWARD, MISSION_GOTOCOORDS, STATUS_PLAYER_DISABLED,
+	//   or widescreen/player-control-disabled sequences) must preserve native AutoPilot.
+	constexpr uint8_t kMissionGotoCoords = 8u;
+	constexpr uint8_t kTempActGoForward = 8u;
+	assert(ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPhysics, kCarMissionNone, kTempActGoForward, true, true, true));
+	assert(ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPhysics, kMissionGotoCoords, kTempActionNone, true, true, true));
+	assert(ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPlayerDisabled, kCarMissionNone, kTempActionNone, true, true, true));
+	assert(ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPhysics, kCarMissionNone, kTempActGoForward, false, true, false));
+	assert(ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPhysics, kMissionGotoCoords, kTempActionNone, true, false, false));
+	// - Normal gameplay hijacking an ambient cruising car or exiting a parked session car
+	//   must still clear leftover ambient AI cruise so it never drives off driverless.
+	assert(!ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPlayer, kCarMissionCruise, kTempActionNone, false, false, false));
+	assert(!ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPhysics, kCarMissionCruise, kTempActionNone, false, false, false));
+	assert(!ShouldPreserveLocalScriptedAutopilot(
+		kVehStatusPhysics, kCarMissionNone, kTempActionNone, false, false, false));
+
 	// Cop handover: peer wanted within 30 m & host unwanted -> hand over to peer; respects 10 s cooldown.
 	std::vector<CopHandoverPeer> copPeers = {
 		{ 1, { 10.0f, 0.0f, 15.0f }, 3u, true },

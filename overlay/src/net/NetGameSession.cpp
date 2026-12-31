@@ -6431,6 +6431,25 @@ bool OnDistributedCanRunCarAi(const CVehicle *veh)
 	return CarAiMayRun(veh->GetStatus(), isRemoteCopy, localPlayerDrives);
 }
 
+bool ShouldPreserveLocalVehicleAutopilot(const CVehicle *veh, bool isMissionEntity)
+{
+	if(veh == nil)
+		return false;
+	const bool isMissionVeh = isMissionEntity || (veh->VehicleCreatedBy == MISSION_VEHICLE);
+	const bool playerControlDisabled =
+		(CPad::GetPad(0) != nil && CPad::GetPad(0)->DisablePlayerControls != 0);
+	const bool widescreenOrCutscene =
+		TheCamera.m_WideScreenOn || CCutsceneMgr::IsRunning() ||
+		CCutsceneMgr::IsCutsceneProcessing() || CGame::playingIntro;
+	return ShouldPreserveLocalScriptedAutopilot(
+		static_cast<uint8_t>(veh->GetStatus()),
+		static_cast<uint8_t>(veh->AutoPilot.m_nCarMission),
+		static_cast<uint8_t>(veh->AutoPilot.m_nTempAction),
+		isMissionVeh,
+		playerControlDisabled,
+		widescreenOrCutscene);
+}
+
 void OnDistributedPostWorldPhysics()
 {
 	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
@@ -8186,6 +8205,12 @@ int8_t OnStoryCoopScriptOpcode(CRunningScript *script, int32_t command)
 		return -1;
 	}
 
+	// During widescreen in-game cutscenes or full cutscenes, non-lead players have
+	// controls locked (PLAYERCONTROL_CUTSCENE) and cannot move; let stock re3 evaluate
+	// Lead directly so a frozen teammate cannot keep a cutscene spatial loop stuck.
+	if(TheCamera.m_WideScreenOn || CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+		return -1;
+
 	const bool allowSilentRemoteTrigger = !script->m_bNotFlag;
 	switch(command){
 	case COMMAND_LOCATE_PLAYER_ANY_MEANS_2D:
@@ -8560,6 +8585,10 @@ bool OnAreAllCoopPlayersOutsideGarage(float x1, float y1, float z1, float x2, fl
 	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
 		return true;
 	if(gClient->ServerManifest().mode != GameModeId::StoryCoop || !gClient->IsLocalScriptLead())
+		return true;
+	// During cutscenes or widescreen scripted sequences, non-lead players have locked controls
+	// and cannot step out of a garage on their own; never deadlock a scripted garage close.
+	if(TheCamera.m_WideScreenOn || CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
 		return true;
 	const float minX = std::min(x1, x2) - margin;
 	const float maxX = std::max(x1, x2) + margin;
@@ -9171,6 +9200,49 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			CoopScriptedCameraState cs{};
 			cs.active = false;
 			gClient->SendCoopScriptedCamera(cs);
+			// If a widescreen in-game cutscene drove Lead out of a garage (e.g. Cipriani's Chauffeur
+			// exiting Joey's garage) and left a locked teammate inside a closing/closed garage,
+			// regroup that teammate right beside Lead so they are never sealed inside!
+			if(localPed != nil && !gRemoteProxies.empty()){
+				const CVector lp = localPed->GetPosition();
+				const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+				for(const auto &rkv : gRemoteProxies){
+					const auto &snap = rkv.second.lastSampled;
+					if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u || snap.inVehicle)
+						continue;
+					bool trappedInGarage = false;
+					for(uint32 gi = 0u; gi < numGar; ++gi){
+						const CGarage &g = CGarages::aGarages[gi];
+						if(g.m_eGarageState == GS_OPENED)
+							continue;
+						const float minX = std::min(g.m_fX1, g.m_fX2);
+						const float maxX = std::max(g.m_fX1, g.m_fX2);
+						const float minY = std::min(g.m_fY1, g.m_fY2);
+						const float maxY = std::max(g.m_fY1, g.m_fY2);
+						const float minZ = std::min(g.m_fZ1, g.m_fZ2) - 1.0f;
+						const float maxZ = std::max(g.m_fZ1, g.m_fZ2) + 2.5f;
+						const bool remoteInside =
+							(snap.rootPos.x >= minX && snap.rootPos.x <= maxX &&
+							 snap.rootPos.y >= minY && snap.rootPos.y <= maxY &&
+							 snap.rootPos.z >= minZ && snap.rootPos.z <= maxZ);
+						const bool leadInside =
+							(lp.x >= minX && lp.x <= maxX &&
+							 lp.y >= minY && lp.y <= maxY &&
+							 lp.z >= minZ && lp.z <= maxZ);
+						if(remoteInside && !leadInside){
+							trappedInGarage = true;
+							break;
+						}
+					}
+					if(trappedInGarage){
+						CoopObjectiveTriggerEvent wev{};
+						wev.kind = CoopObjectiveTriggerKind::CrewWarpToCoord;
+						wev.auxByte = static_cast<uint8_t>(rkv.first + 1u);
+						wev.pos = { lp.x, lp.y, lp.z };
+						gClient->SendCoopObjectiveTrigger(wev);
+					}
+				}
+			}
 		}
 		gPrevLeadScriptedCamActive = scriptedCamNow;
 
@@ -10570,10 +10642,13 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 		while(gClient->PopCoopObjectiveTriggerEvent(rxTrig)){
 			if(rxTrig.kind == CoopObjectiveTriggerKind::CrewWarpToCoord && localPed != nil &&
 			   !gLocalCoopDowned && !gLocalCoopSpectating){
+				const bool targetedForceRegroup = (rxTrig.auxByte == static_cast<uint8_t>(localPid + 1u));
+				if(rxTrig.auxByte != 0u && !targetedForceRegroup)
+					continue;
 				const CVector lp = localPed->GetPosition();
 				const float dx = lp.x - rxTrig.pos.x;
 				const float dy = lp.y - rxTrig.pos.y;
-				if(dx * dx + dy * dy > 35.0f * 35.0f){
+				if(targetedForceRegroup || dx * dx + dy * dy > 35.0f * 35.0f){
 					const float ang = static_cast<float>(localPid) * 1.57f;
 					const Vec3 warpPos{ rxTrig.pos.x + std::cos(ang) * 2.5f,
 					                    rxTrig.pos.y + std::sin(ang) * 2.5f,
@@ -11037,9 +11112,11 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 				EraseHostedRecordByTempId(rec.tempId, false);
 				if(rec.kind == NetEntityKind::Vehicle && vPool != nil && rec.poolRef >= 0){
 					if(CVehicle *v = vPool->GetAt(rec.poolRef)){
-						v->AutoPilot.m_nCarMission = MISSION_NONE;
-						v->AutoPilot.m_nTempAction = TEMPACT_NONE;
-						v->AutoPilot.m_nCruiseSpeed = 0;
+						if(promoEv.driverPlayerId != localPid || !ShouldPreserveLocalVehicleAutopilot(v, false)){
+							v->AutoPilot.m_nCarMission = MISSION_NONE;
+							v->AutoPilot.m_nTempAction = TEMPACT_NONE;
+							v->AutoPilot.m_nCruiseSpeed = 0;
+						}
 						if(promoEv.driverPlayerId == localPid){
 							v->bIsLocked = false;
 							v->VehicleCreatedBy = MISSION_VEHICLE;
@@ -11061,9 +11138,11 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 		}else if(auto wIt = gWorldEntities.find(promoEv.vehicleId);
 		         wIt != gWorldEntities.end() && wIt->second.poolRef >= 0 && vPool != nil){
 			if(CVehicle *v = vPool->GetAt(wIt->second.poolRef)){
-				v->AutoPilot.m_nCarMission = MISSION_NONE;
-				v->AutoPilot.m_nTempAction = TEMPACT_NONE;
-				v->AutoPilot.m_nCruiseSpeed = 0;
+				if(promoEv.driverPlayerId != localPid || !ShouldPreserveLocalVehicleAutopilot(v, false)){
+					v->AutoPilot.m_nCarMission = MISSION_NONE;
+					v->AutoPilot.m_nTempAction = TEMPACT_NONE;
+					v->AutoPilot.m_nCruiseSpeed = 0;
+				}
 				if(promoEv.driverPlayerId == localPid){
 					v->bIsLocked = false;
 					v->VehicleCreatedBy = MISSION_VEHICLE;
@@ -11364,10 +11443,15 @@ void StepDistributedAmbientWorld(uint32_t nowMs)
 				const int32 ref = h.poolRef;
 				const bool wasDead = h.lastDeadOrWrecked;
 				EraseHostedRecordByTempId(tid, false);
-				// Clear AI cruise autopilot immediately so a player-claimed car never drives off driverless.
-				v->AutoPilot.m_nCarMission = MISSION_NONE;
-				v->AutoPilot.m_nTempAction = TEMPACT_NONE;
-				v->AutoPilot.m_nCruiseSpeed = 0;
+				// Clear AI cruise autopilot immediately so a player-claimed ambient car never drives off
+				// driverless, while preserving active mission/cutscene/garage scripted autopilot.
+				const bool remoteOwnedNow = (me != nullptr && me->ownerPlayerId != localPid);
+				const bool isMissionEnt = (me != nullptr && me->isMissionEntity);
+				if(remoteOwnedNow || !ShouldPreserveLocalVehicleAutopilot(v, isMissionEnt)){
+					v->AutoPilot.m_nCarMission = MISSION_NONE;
+					v->AutoPilot.m_nTempAction = TEMPACT_NONE;
+					v->AutoPilot.m_nCruiseSpeed = 0;
+				}
 				if(me != nullptr && me->ownerPlayerId != localPid){
 					v->bIsLocked = true;
 					v->SetMoveSpeed(0.0f, 0.0f, 0.0f);
@@ -11874,9 +11958,12 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						auto wIt = gWorldEntities.find(netId);
 						if(wIt != gWorldEntities.end()){
 							SetEntityKinematicMode(enterVeh, false, wIt->second.isKinematic);
-							enterVeh->AutoPilot.m_nCarMission = MISSION_NONE;
-							enterVeh->AutoPilot.m_nTempAction = TEMPACT_NONE;
-							enterVeh->AutoPilot.m_nCruiseSpeed = 0;
+							if(me->ownerPlayerId != gClient->LocalPlayerId() ||
+							   !ShouldPreserveLocalVehicleAutopilot(enterVeh, me->isMissionEntity)){
+								enterVeh->AutoPilot.m_nCarMission = MISSION_NONE;
+								enterVeh->AutoPilot.m_nTempAction = TEMPACT_NONE;
+								enterVeh->AutoPilot.m_nCruiseSpeed = 0;
+							}
 							if(me->ownerPlayerId != gClient->LocalPlayerId()){
 								enterVeh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
 								enterVeh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
@@ -12041,11 +12128,13 @@ void SyncWorldEntitiesAndPassengers(uint32_t nowMs)
 						(gCustodianVehicles.find(ent.entityId) != gCustodianVehicles.end());
 					if(ent.isSessionVehicle || ent.seatOccupants[0] != kInvalidPlayerId || isCustodian ||
 					   (localPed != nil && veh->pDriver == localPed)){
-						veh->AutoPilot.m_nCarMission = MISSION_NONE;
-						veh->AutoPilot.m_nTempAction = TEMPACT_NONE;
-						veh->AutoPilot.m_nCruiseSpeed = 0;
-						if(veh->pDriver == nil && !isCustodian && veh->GetStatus() == STATUS_PHYSICS)
-							veh->SetStatus(STATUS_ABANDONED);
+						if(!ShouldPreserveLocalVehicleAutopilot(veh, ent.isMissionEntity)){
+							veh->AutoPilot.m_nCarMission = MISSION_NONE;
+							veh->AutoPilot.m_nTempAction = TEMPACT_NONE;
+							veh->AutoPilot.m_nCruiseSpeed = 0;
+							if(veh->pDriver == nil && !isCustodian && veh->GetStatus() == STATUS_PHYSICS)
+								veh->SetStatus(STATUS_ABANDONED);
+						}
 					}
 					if(proxy.driverPoolRef >= 0)
 						destroyProxyDriver(proxy);
@@ -20077,7 +20166,8 @@ void Tick()
 					seatVeh = nearestOwnedVeh;
 			}
 
-			const bool cutsceneActive = CCutsceneMgr::IsRunning() || CCutsceneMgr::HasLoaded() || CGame::playingIntro;
+			const bool cutsceneActive = CCutsceneMgr::IsRunning() || CCutsceneMgr::HasLoaded() ||
+				CGame::playingIntro || TheCamera.m_WideScreenOn || gLocalApplyingScriptedCam;
 			if(seatVeh != nil){
 				proxy.onTrain = false;
 				proxyPed->bUsesCollision = false;
