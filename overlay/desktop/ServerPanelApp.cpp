@@ -1,4 +1,5 @@
 #include "ServerPanelApp.h"
+#include "ServerWireframeMapData.inc"
 #include "DesktopMirror.h"
 #include "PcvrStartup.h"
 #include "QuestUpstatePackage.h"
@@ -584,8 +585,33 @@ int RunSelfTest()
 		return 1;
 	}
 
-	std::printf("libertyvr-server V3 self-test PASS (room=%s, proto=v%u, rigBytes=%zu)\n",
-		server.RoomCode().c_str(), unsigned(kProtocolVersion), kVrRigSnapshotWireBytes);
+	auto validateWireframe = [](const ServerWireframeMap::MapDataset &ds, bool expected) -> bool {
+		if(!expected) return ds.pointCount == 0u && ds.coastlineCount == 0u && ds.roadCount == 0u;
+		if(!ds.points || ds.pointCount == 0u || !ds.coastlines || ds.coastlineCount == 0u) return false;
+		auto checkPolys = [&](const ServerWireframeMap::MapPolyline *polys, uint32_t count) -> bool {
+			for(uint32_t i = 0; i < count; ++i){
+				if(polys[i].count < 2u || polys[i].offset + polys[i].count > ds.pointCount) return false;
+			}
+			return true;
+		};
+		if(!checkPolys(ds.coastlines, ds.coastlineCount)) return false;
+		if(ds.roadCount > 0u && (!ds.roads || !checkPolys(ds.roads, ds.roadCount))) return false;
+		for(uint32_t i = 0; i < ds.pointCount; ++i){
+			if(ds.points[i].x < -2000 || ds.points[i].x > 2000 || ds.points[i].y < -2000 || ds.points[i].y > 2000)
+				return false;
+		}
+		return true;
+	};
+	if(!validateWireframe(ServerWireframeMap::kStockWireframe, ServerWireframeMap::kHasStockWireframe) ||
+	   !validateWireframe(ServerWireframeMap::kUpstateWireframe, ServerWireframeMap::kHasUpstateWireframe)){
+		std::fprintf(stderr, "self-test FAIL: embedded wireframe map dataset integrity check\n");
+		return 1;
+	}
+
+	std::printf("libertyvr-server V3 self-test PASS (room=%s, proto=v%u, rigBytes=%zu, wireframe=stock:%s,upstate:%s)\n",
+		server.RoomCode().c_str(), unsigned(kProtocolVersion), kVrRigSnapshotWireBytes,
+		ServerWireframeMap::kHasStockWireframe ? "yes" : "no",
+		ServerWireframeMap::kHasUpstateWireframe ? "yes" : "no");
 	return 0;
 }
 
@@ -635,6 +661,8 @@ struct ServerUiState {
 	std::vector<LaunchedFlatClient> launchedFlatClients;
 	std::string configPath;
 	std::string statusBanner = "Server stopped (zero game data required)";
+	bool showWireframeRoads = true;
+	std::vector<ImVec2> mapPolyScratch;
 
 	bool serverRunning = false;
 	std::unique_ptr<NetCoordinator> server;
@@ -1323,25 +1351,81 @@ struct ServerUiState {
 				}
 
 				ImGui::Separator();
-				ImGui::Text("2D Liberty City Live Ownership Map (Green=Players, Cyan=Vehicles, Amber=Peds, Blue=Cops):");
+				const bool isUpstateMap = (server->Manifest().engine == EngineVariant::Upstate);
+				const ServerWireframeMap::MapDataset *wireframe = nullptr;
+				bool wireframeFallbackToClassic = false;
+				if(isUpstateMap){
+					if(ServerWireframeMap::kHasUpstateWireframe){
+						wireframe = &ServerWireframeMap::kUpstateWireframe;
+					}else if(ServerWireframeMap::kHasStockWireframe){
+						wireframe = &ServerWireframeMap::kStockWireframe;
+						wireframeFallbackToClassic = true;
+					}
+				}else if(ServerWireframeMap::kHasStockWireframe){
+					wireframe = &ServerWireframeMap::kStockWireframe;
+				}
+
+				ImGui::Text("2D Liberty City Live Ownership Map (%s | Green=Players, Cyan=Vehicles, Amber=Peds, Blue=Cops)",
+					isUpstateMap ? "Upstate Liberty" : "Classic GTA III");
+				if(wireframe && wireframe->roadCount > 0u){
+					ImGui::SameLine();
+					ImGui::Checkbox("Roads", &showWireframeRoads);
+				}
+
 				const ImVec2 avail = ImGui::GetContentRegionAvail();
 				const float mapSize = std::max(220.0f, std::min(avail.x - 8.0f, avail.y - 8.0f));
 				const ImVec2 origin = ImGui::GetCursorScreenPos();
+				const ImVec2 mapMax(origin.x + mapSize, origin.y + mapSize);
 				ImDrawList *dl = ImGui::GetWindowDrawList();
-				dl->AddRectFilled(origin, ImVec2(origin.x + mapSize, origin.y + mapSize), IM_COL32(14, 22, 34, 255), 4.0f);
-				dl->AddRect(origin, ImVec2(origin.x + mapSize, origin.y + mapSize), IM_COL32(70, 95, 130, 255), 4.0f);
+				dl->AddRectFilled(origin, mapMax, IM_COL32(12, 20, 32, 255), 4.0f);
 
-				// Map world [-1800..+1800] x [-1800..+1800] onto square canvas.
+				// Map world [-2000..+2000] x [-2000..+2000] onto square canvas (matches GTA III / Upstate radar bounds).
+				constexpr float kMapHalfSpan = 2000.0f;
+				constexpr float kMapFullSpan = 4000.0f;
 				auto toCanvas = [&](float wx, float wy) -> ImVec2 {
-					const float nx = std::clamp((wx + 1800.0f) / 3600.0f, 0.0f, 1.0f);
-					const float ny = std::clamp(1.0f - (wy + 1800.0f) / 3600.0f, 0.0f, 1.0f);
+					const float nx = std::clamp((wx + kMapHalfSpan) / kMapFullSpan, 0.0f, 1.0f);
+					const float ny = std::clamp(1.0f - (wy + kMapHalfSpan) / kMapFullSpan, 0.0f, 1.0f);
 					return ImVec2(origin.x + nx * mapSize, origin.y + ny * mapSize);
 				};
 
-				// Draw subtle island region labels (Shoreside, Staunton, Portland).
-				dl->AddText(toCanvas(-1200.0f, 200.0f), IM_COL32(90, 120, 155, 160), "SHORESIDE");
-				dl->AddText(toCanvas(60.0f, -600.0f), IM_COL32(90, 120, 155, 160), "STAUNTON");
-				dl->AddText(toCanvas(1000.0f, -400.0f), IM_COL32(90, 120, 155, 160), "PORTLAND");
+				dl->PushClipRect(origin, mapMax, true);
+
+				// Subtle 1000m world coordinate grid.
+				const ImU32 gridCol = IM_COL32(34, 54, 80, 65);
+				for(float g = -1000.0f; g <= 1000.0f; g += 1000.0f){
+					dl->AddLine(toCanvas(g, -kMapHalfSpan), toCanvas(g, kMapHalfSpan), gridCol, 1.0f);
+					dl->AddLine(toCanvas(-kMapHalfSpan, g), toCanvas(kMapHalfSpan, g), gridCol, 1.0f);
+				}
+
+				// Draw build-time baked wireframe roads and island/bridge coastlines (zero runtime game data).
+				if(wireframe && wireframe->points){
+					auto drawPolylines = [&](const ServerWireframeMap::MapPolyline *polys, uint32_t count, ImU32 col, float thickness) {
+						if(!polys || count == 0u) return;
+						for(uint32_t i = 0; i < count; ++i){
+							const auto &pl = polys[i];
+							if(pl.count < 2u || pl.offset + pl.count > wireframe->pointCount) continue;
+							mapPolyScratch.resize(pl.count);
+							for(uint16_t k = 0; k < pl.count; ++k){
+								const auto &wp = wireframe->points[pl.offset + k];
+								mapPolyScratch[k] = toCanvas(static_cast<float>(wp.x), static_cast<float>(wp.y));
+							}
+							dl->AddPolyline(mapPolyScratch.data(), static_cast<int>(pl.count), col, pl.closed != 0u, thickness);
+						}
+					};
+					if(showWireframeRoads)
+						drawPolylines(wireframe->roads, wireframe->roadCount, IM_COL32(52, 118, 152, 165), 1.0f);
+					drawPolylines(wireframe->coastlines, wireframe->coastlineCount, IM_COL32(95, 190, 240, 225), 1.5f);
+				}
+
+				// Draw subtle island region labels.
+				dl->AddText(toCanvas(-1420.0f, -260.0f), IM_COL32(110, 155, 195, 155), "SHORESIDE");
+				dl->AddText(toCanvas(-120.0f, -1380.0f), IM_COL32(110, 155, 195, 155), "STAUNTON");
+				dl->AddText(toCanvas(860.0f, -1120.0f), IM_COL32(110, 155, 195, 155), "PORTLAND");
+				if(isUpstateMap)
+					dl->AddText(toCanvas(-180.0f, 1480.0f), IM_COL32(110, 155, 195, 155), "UPSTATE");
+				if(wireframeFallbackToClassic)
+					dl->AddText(ImVec2(origin.x + 8.0f, mapMax.y - 18.0f), IM_COL32(180, 165, 110, 190),
+						"Upstate wireframe not included in this build (showing Classic)");
 
 				for(const auto &kv : server->Ownership().Entities()){
 					const ManagedNetEntity &e = kv.second;
@@ -1362,11 +1446,13 @@ struct ServerUiState {
 						continue;
 					const ImVec2 pt = toCanvas(rig.rootPos.x, rig.rootPos.y);
 					dl->AddCircleFilled(pt, 5.0f, IM_COL32(75, 255, 110, 255));
-					dl->AddCircle(pt, 160.0f / 3600.0f * mapSize, IM_COL32(75, 255, 110, 75));
+					dl->AddCircle(pt, 160.0f / kMapFullSpan * mapSize, IM_COL32(75, 255, 110, 75));
 					char lbl[32];
 					std::snprintf(lbl, sizeof(lbl), "P%u %s", unsigned(row.playerId), row.name.c_str());
 					dl->AddText(ImVec2(pt.x + 7.0f, pt.y - 6.0f), IM_COL32(220, 255, 225, 255), lbl);
 				}
+				dl->PopClipRect();
+				dl->AddRect(origin, mapMax, IM_COL32(70, 95, 130, 255), 4.0f);
 				ImGui::Dummy(ImVec2(mapSize, mapSize));
 			}else{
 				ImGui::TextDisabled("Start the dedicated server on the left to inspect connected players and distributed entities.");

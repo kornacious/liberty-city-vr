@@ -149,5 +149,48 @@ internal static class PcvrBuildChecks
             finally {if(Directory.Exists(fixture))Directory.Delete(fixture,true);}
             return Task.CompletedTask;
         });
+        await test("Server wireframe map CMake arguments resolve menu.txd and cached/installed Upstate archives",()=>
+        {
+            var fixture=Path.Combine(root,"server-wireframe-args");
+            var workplace=Path.Combine(fixture,"workplace");
+            var dataDir=Path.Combine(fixture,"data");
+            var menuTxd=Path.Combine(fixture,"menu.txd");
+            Directory.CreateDirectory(workplace);
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(menuTxd,"stub");
+
+            var settings=new ManagerSettings { Repository=root, Workplace=workplace };
+            var log=new PrivateLog(Path.Combine(fixture,"log.txt"));
+            var workflow=new PcvrWorkflow(settings,new CommandRunner(log),log,GameTarget.LinuxPcvr);
+            var paths=new PcvrPaths(Path.Combine(fixture,"app"),dataDir,Path.Combine(fixture,"user"),GameTarget.LinuxPcvr);
+
+            Check(workflow.FindServerMapUpstateArchive(paths) is null);
+            var stockOnly=PcvrWorkflow.ServerMapCMakeArguments(menuTxd,null);
+            Check(stockOnly.Length==1 && stockOnly[0]=="-DLIBERTYVR_SERVER_MAP_MENU_TXD="+menuTxd);
+
+            // Workplace curated Upstate cache fallback
+            var cachedUl=Path.Combine(workplace,"mods",CuratedMods.Upstate.Id+"-"+CuratedMods.Upstate.Version,"data","maps","UL");
+            Directory.CreateDirectory(cachedUl);
+            var cachedDir=Path.Combine(cachedUl,"ul.dir");
+            var cachedImg=Path.Combine(cachedUl,"ul.img");
+            File.WriteAllText(cachedDir,"dir");
+            File.WriteAllText(cachedImg,"img");
+            var fromCache=workflow.FindServerMapUpstateArchive(paths);
+            Check(fromCache==(cachedDir,cachedImg));
+            var bothArgs=PcvrWorkflow.ServerMapCMakeArguments(menuTxd,fromCache);
+            Check(bothArgs.Length==3 &&
+                bothArgs[1]=="-DLIBERTYVR_SERVER_MAP_UL_DIR="+cachedDir &&
+                bothArgs[2]=="-DLIBERTYVR_SERVER_MAP_UL_IMG="+cachedImg);
+
+            // Installed PCVR data Upstate takes precedence over workplace cache
+            var installedUl=Path.Combine(dataDir,"mods","upstate-liberty","data","maps","UL");
+            Directory.CreateDirectory(installedUl);
+            var instDir=Path.Combine(installedUl,"ul.dir");
+            var instImg=Path.Combine(installedUl,"ul.img");
+            File.WriteAllText(instDir,"dir");
+            File.WriteAllText(instImg,"img");
+            Check(workflow.FindServerMapUpstateArchive(paths)==(instDir,instImg));
+            return Task.CompletedTask;
+        });
     }
 }

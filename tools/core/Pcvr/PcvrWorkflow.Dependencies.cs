@@ -35,6 +35,34 @@ public sealed partial class PcvrWorkflow
             " found. No Android tools or headset deployment required.");
         return (cmake, ninja, vulkan.Include, vulkan.Library, vulkan.Shader, mingw);
     }
+    internal (string DirPath, string ImgPath)? FindServerMapUpstateArchive(PcvrPaths? paths = null)
+    {
+        if (paths is not null && HdMenuMapGenerator.FindUpstateArchive(paths.Data) is { } installed)
+            return installed;
+        if (!string.IsNullOrWhiteSpace(settings.Workplace))
+        {
+            var cachedRoot = Path.Combine(settings.Workplace, "mods", CuratedMods.Upstate.Id + "-" + CuratedMods.Upstate.Version);
+            var ulDir = Paths.Child(cachedRoot, "data/maps/UL/ul.dir");
+            var ulImg = Paths.Child(cachedRoot, "data/maps/UL/ul.img");
+            if (File.Exists(ulDir) && File.Exists(ulImg))
+                return (ulDir, ulImg);
+        }
+        return null;
+    }
+
+    internal static string[] ServerMapCMakeArguments(string? menuTxd, (string DirPath, string ImgPath)? upstate)
+    {
+        var args = new List<string>();
+        if (!string.IsNullOrWhiteSpace(menuTxd) && File.Exists(menuTxd))
+            args.Add("-DLIBERTYVR_SERVER_MAP_MENU_TXD=" + menuTxd);
+        if (upstate is { } ul && File.Exists(ul.DirPath) && File.Exists(ul.ImgPath))
+        {
+            args.Add("-DLIBERTYVR_SERVER_MAP_UL_DIR=" + ul.DirPath);
+            args.Add("-DLIBERTYVR_SERVER_MAP_UL_IMG=" + ul.ImgPath);
+        }
+        return args.ToArray();
+    }
+
     internal async Task<string> BuildPortablePackage(string package, CancellationToken token, bool runChecks = true, string? buildRoot = null)
     {
         RequireHost(allowCrossWindows: true);
@@ -47,12 +75,30 @@ public sealed partial class PcvrWorkflow
         var assembled = Paths.Child(scratch, "portable-source");
         var build = Paths.Child(scratch, "portable-build");
         await Workflows.Assemble(settings.Repository, source, assembled, await tools.Git(token), runner, log, token);
+        var upstateServerMap = FindServerMapUpstateArchive();
+        if (upstateServerMap is null && settings.AllowToolDownloads)
+        {
+            try
+            {
+                var prepared = await new CuratedMods(settings, runner, log).Prepare(CuratedMods.Upstate, "", token);
+                var ulDir = Paths.Child(prepared, "data/maps/UL/ul.dir");
+                var ulImg = Paths.Child(prepared, "data/maps/UL/ul.img");
+                if (File.Exists(ulDir) && File.Exists(ulImg))
+                    upstateServerMap = (ulDir, ulImg);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or HttpRequestException)
+            {
+                log.Write("Optional Upstate wireframe map input unavailable; continuing with Classic wireframe: " + ex.Message);
+            }
+        }
+        var serverMapArgs = ServerMapCMakeArguments(Path.Combine(assembled, "gamefiles/models/menu.txd"), upstateServerMap);
         await runner.Run(found.Cmake, ["-S", Path.Combine(assembled, "desktop"), "-B", build, "-G", "Ninja",
             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MAKE_PROGRAM=" + found.Ninja,
             .. (found.Mingw is null ? Array.Empty<string>() : LlvmMingwTools.CMakeArguments(assembled, found.Mingw)),
             "-DLIBERTYVR_RE3_ROOT=" + assembled, "-DLIBERTYVR_DESKTOP_PREFIX=" + Prefix, "-DGLSLC=" + found.Shader,
             "-DCMAKE_DISABLE_FIND_PACKAGE_OpenXR=TRUE", "-DFETCHCONTENT_SOURCE_DIR_OPENXR_SDK=" + sdk,
             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON", "-DLIBERTYVR_PORTABLE_SETUP=ON", "-DBUILD_TESTING=" + (runChecks && !CrossWindows ? "ON" : "OFF"),
+            .. serverMapArgs,
             .. (string.IsNullOrWhiteSpace(found.Include) ? Array.Empty<string>() : new[] { "-DVulkan_INCLUDE_DIR=" + found.Include, "-DVulkan_LIBRARY=" + found.Library })], token: token);
         await runner.Run(found.Cmake, ["--build", build, "--parallel", "8"], token: token);
         if (runChecks && !CrossWindows)

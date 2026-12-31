@@ -236,6 +236,9 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
         if (setupBundle is null)
         {
             progress?.Report(InstallStage.BuildingGame);
+            var serverMapArgs = ServerMapCMakeArguments(
+                Path.Combine(assembled, "gamefiles/models/menu.txd"),
+                FindServerMapUpstateArchive(paths));
             await runner.Run(found.Cmake,["-S",Path.Combine(assembled,"desktop"),"-B",build,"-G","Ninja",
                 "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_MAKE_PROGRAM="+found.Ninja,
                 ..(found.Mingw is null ? Array.Empty<string>() : LlvmMingwTools.CMakeArguments(assembled, found.Mingw)),
@@ -246,6 +249,7 @@ public sealed partial class PcvrWorkflow(ManagerSettings settings, CommandRunner
                 "-DLIBERTYVR_GPU_TESTS="+(options.PcvrGpuTests && !CrossWindows ? "ON" : "OFF"),
                 "-DLIBERTYVR_AUDIO_TESTS="+(options.PcvrAudioTests && !CrossWindows ? "ON" : "OFF"),
                 "-DBUILD_TESTING="+(CrossWindows ? "OFF" : "ON"),
+                ..serverMapArgs,
                 ..(string.IsNullOrWhiteSpace(found.Include)?Array.Empty<string>():new[]{"-DVulkan_INCLUDE_DIR="+found.Include,"-DVulkan_LIBRARY="+found.Library})],token:token);
             await runner.Run(found.Cmake,["--build",build,"--parallel","8"],token:token);
             if (!CrossWindows)

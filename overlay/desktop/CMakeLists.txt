@@ -26,6 +26,9 @@ option(LIBERTYVR_STRIP_RELEASE_DEBUG "Split DWARF debug info out of Linux Releas
 option(LIBERTYVR_GPU_TESTS "Run offscreen tests requiring a working Vulkan GPU" OFF)
 option(LIBERTYVR_AUDIO_TESTS "Run additional SDL platform test requiring an audio output device" OFF)
 set(LIBERTYVR_RE3_ROOT "" CACHE PATH "Manager-assembled patched re3 tree for the experimental game")
+set(LIBERTYVR_SERVER_MAP_MENU_TXD "" CACHE FILEPATH "Optional menu.txd used at build time to bake Classic wireframe map into libertyvr-server")
+set(LIBERTYVR_SERVER_MAP_UL_DIR "" CACHE FILEPATH "Optional Upstate Liberty ul.dir used at build time to bake Upstate wireframe map into libertyvr-server")
+set(LIBERTYVR_SERVER_MAP_UL_IMG "" CACHE FILEPATH "Optional Upstate Liberty ul.img used at build time to bake Upstate wireframe map into libertyvr-server")
 
 set(_lcvr_enable_render_debug OFF)
 if(LIBERTYVR_BUILD_RENDER_DEBUG AND NOT LIBERTYVR_PORTABLE_SETUP)
@@ -344,11 +347,79 @@ if(NOT LIBERTYVR_PORTABLE_SETUP OR BUILD_TESTING)
 endif()
 
 if(LIBERTYVR_BUILD_DEDICATED_SERVER)
+    # Build-time wireframe map generation: bakes compact vector coastlines (islands/bridges)
+    # and road centerlines into a generated header so libertyvr-server needs zero game data
+    # at runtime.
+    set(_lcvr_wireframe_inc "${CMAKE_CURRENT_BINARY_DIR}/ServerWireframeMapData.inc")
+    set(_lcvr_wireframe_menu_txd "${LIBERTYVR_SERVER_MAP_MENU_TXD}")
+    if(NOT _lcvr_wireframe_menu_txd AND LIBERTYVR_RE3_ROOT AND EXISTS "${LIBERTYVR_RE3_ROOT}/gamefiles/models/menu.txd")
+        set(_lcvr_wireframe_menu_txd "${LIBERTYVR_RE3_ROOT}/gamefiles/models/menu.txd")
+    endif()
+    set(_lcvr_wireframe_args --output "${_lcvr_wireframe_inc}")
+    set(_lcvr_wireframe_deps "${CMAKE_CURRENT_SOURCE_DIR}/gen_server_wireframe_map.cpp")
+    if(_lcvr_wireframe_menu_txd AND EXISTS "${_lcvr_wireframe_menu_txd}")
+        list(APPEND _lcvr_wireframe_args --menu-txd "${_lcvr_wireframe_menu_txd}")
+        list(APPEND _lcvr_wireframe_deps "${_lcvr_wireframe_menu_txd}")
+    endif()
+    if(LIBERTYVR_SERVER_MAP_UL_DIR AND LIBERTYVR_SERVER_MAP_UL_IMG AND
+       EXISTS "${LIBERTYVR_SERVER_MAP_UL_DIR}" AND EXISTS "${LIBERTYVR_SERVER_MAP_UL_IMG}")
+        list(APPEND _lcvr_wireframe_args --ul-dir "${LIBERTYVR_SERVER_MAP_UL_DIR}" --ul-img "${LIBERTYVR_SERVER_MAP_UL_IMG}")
+        list(APPEND _lcvr_wireframe_deps "${LIBERTYVR_SERVER_MAP_UL_DIR}" "${LIBERTYVR_SERVER_MAP_UL_IMG}")
+    endif()
+
+    set(_lcvr_wireframe_gen_cmd "")
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_executable(gen-server-wireframe-map gen_server_wireframe_map.cpp)
+        target_compile_features(gen-server-wireframe-map PRIVATE cxx_std_17)
+        if(NOT MSVC)
+            target_compile_options(gen-server-wireframe-map PRIVATE -O2)
+        endif()
+        set(_lcvr_wireframe_gen_cmd gen-server-wireframe-map)
+        list(APPEND _lcvr_wireframe_deps gen-server-wireframe-map)
+    else()
+        find_program(LIBERTYVR_HOST_CXX NAMES c++ g++ clang++)
+        if(LIBERTYVR_HOST_CXX)
+            set(_lcvr_wireframe_gen_bin "${CMAKE_CURRENT_BINARY_DIR}/gen-server-wireframe-map-host")
+            add_custom_command(
+                OUTPUT "${_lcvr_wireframe_gen_bin}"
+                COMMAND "${LIBERTYVR_HOST_CXX}" -std=c++17 -O2
+                    "${CMAKE_CURRENT_SOURCE_DIR}/gen_server_wireframe_map.cpp"
+                    -o "${_lcvr_wireframe_gen_bin}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gen_server_wireframe_map.cpp"
+                COMMENT "Building host server wireframe map generator")
+            set(_lcvr_wireframe_gen_cmd "${_lcvr_wireframe_gen_bin}")
+            list(APPEND _lcvr_wireframe_deps "${_lcvr_wireframe_gen_bin}")
+        endif()
+    endif()
+
+    if(_lcvr_wireframe_gen_cmd)
+        add_custom_command(
+            OUTPUT "${_lcvr_wireframe_inc}"
+            COMMAND ${_lcvr_wireframe_gen_cmd} ${_lcvr_wireframe_args}
+            DEPENDS ${_lcvr_wireframe_deps}
+            COMMENT "Generating data-free server wireframe map header")
+    else()
+        message(STATUS "libertyvr: no host C++ compiler found during cross-compile; emitting empty server wireframe map header")
+        file(WRITE "${_lcvr_wireframe_inc}"
+            "// Fallback empty wireframe header\n#pragma once\n#include <cstdint>\n"
+            "namespace ServerWireframeMap {\n"
+            "struct MapPoint { int16_t x; int16_t y; };\n"
+            "struct MapPolyline { uint32_t offset; uint16_t count; uint8_t closed; };\n"
+            "struct MapDataset { const MapPoint *points; uint32_t pointCount; const MapPolyline *coastlines; uint32_t coastlineCount; const MapPolyline *roads; uint32_t roadCount; };\n"
+            "inline constexpr bool kHasStockWireframe = false;\n"
+            "inline constexpr MapDataset kStockWireframe{ nullptr, 0u, nullptr, 0u, nullptr, 0u };\n"
+            "inline constexpr bool kHasUpstateWireframe = false;\n"
+            "inline constexpr MapDataset kUpstateWireframe{ nullptr, 0u, nullptr, 0u, nullptr, 0u };\n"
+            "}\n")
+    endif()
+    add_custom_target(server_wireframe_map DEPENDS "${_lcvr_wireframe_inc}")
+
     # Zero-re3, zero-game-data V3 dedicated server (supports both Classic and Upstate
     # via --engine / GUI selector / pcvr-mod-capabilities.txt auto-default).
     add_executable(libertyvr-server server_desktop_main.cpp ServerPanelApp.cpp)
+    add_dependencies(libertyvr-server server_wireframe_map)
     target_compile_features(libertyvr-server PRIVATE cxx_std_17)
-    target_include_directories(libertyvr-server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${DESKTOP_IMGUI}" "${LIBERTYVR_OVERLAY_DIR}/src/core")
+    target_include_directories(libertyvr-server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${DESKTOP_IMGUI}" "${LIBERTYVR_OVERLAY_DIR}/src/core")
     target_link_libraries(libertyvr-server PRIVATE libertyvr-common Vulkan::Vulkan SDL3::SDL3 Threads::Threads)
     if(WIN32)
         target_link_libraries(libertyvr-server PRIVATE shell32)
@@ -451,6 +522,9 @@ if(BUILD_TESTING)
         if(TARGET libertyvr-server)
             add_test(NAME server-help COMMAND libertyvr-server --help)
             add_test(NAME server-selftest COMMAND libertyvr-server --self-test)
+        endif()
+        if(TARGET gen-server-wireframe-map)
+            add_test(NAME server-wireframe-gen-selftest COMMAND gen-server-wireframe-map --self-test)
         endif()
         if(TARGET libertyvr-flat-client)
             add_test(NAME flat-client-help COMMAND libertyvr-flat-client --help)
