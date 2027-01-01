@@ -2922,7 +2922,8 @@ void NetCoordinator::HandleEncryptedPacket(PeerSession &peer, Channel ch,
 			activeReviveInputs_[peer.playerId] = { ri, nowMs + kReviveHoldTtlMs };
 			break;
 		}
-		if(ev.kind == CoopObjectiveTriggerKind::CrewWarpToCoord){
+		if(ev.kind == CoopObjectiveTriggerKind::CrewWarpToCoord ||
+		   ev.kind == CoopObjectiveTriggerKind::CutsceneVehicleYield){
 			if(peer.playerId == storyCoop_.ScriptLeadPlayerId()){
 				ByteWriter out(64);
 				out.WriteU8(static_cast<uint8_t>(PacketType::CoopObjectiveTrigger));

@@ -355,6 +355,54 @@ bool gPendingCoopReloadRegroup = false;
 bool gPendingCoopReloadIsNewGame = false;
 uint32_t gPendingCoopReloadRegroupSinceMs = 0;
 Vec3 gCoopReloadOldLeadPos{};
+
+struct CoopPreCutsceneSavedState {
+	bool valid = false;
+	Vec3 pedPos{};
+	float pedYawRad = 0.0f;
+	eLevelName level = LEVEL_INDUSTRIAL;
+	bool wasDriver = false;
+	bool wasPassenger = false;
+	int32 vehPoolRef = -1;
+	uint16_t vehNetId = kInvalidEntityId;
+	uint8_t seat = 7u;
+	uint8_t driverPlayerId = kInvalidPlayerId;
+	Vec3 vehPos{};
+	float vehYawRad = 0.0f;
+	uint8 prevVehicleCreatedBy = RANDOM_VEHICLE;
+	bool pinnedDespawn = false;
+	bool vehIsRoad = false;
+};
+CoopPreCutsceneSavedState gPreCutsceneSavedState{};
+
+struct PendingCoopPassengerFollow {
+	bool active = false;
+	uint16_t vehNetId = kInvalidEntityId;
+	uint8_t seat = 7u;
+	uint8_t driverPlayerId = kInvalidPlayerId;
+	Vec3 fallbackLeadPos{};
+	float fallbackLeadYawRad = 0.0f;
+	CoopObstructionZone avoidZone{};
+	bool wasObstructed = false;
+	bool returnToSavedSpot = false;
+	uint32_t deadlineMs = 0;
+	uint32_t lastRequestMs = 0;
+};
+PendingCoopPassengerFollow gPendingCoopPassengerFollow{};
+
+struct PendingLeadPromotionRegroup {
+	bool active = false;
+	uint8_t newLeadPlayerId = kInvalidPlayerId;
+	uint32_t sinceMs = 0;
+	bool hadCutsceneSavedState = false;
+	CoopPreCutsceneSavedState cutsceneSavedState{};
+};
+PendingLeadPromotionRegroup gPendingLeadPromotionRegroup{};
+
+bool gHasInitializedNonLeadMissionSeq = false;
+uint32_t gLastNonLeadMissionSeq = 0u;
+uint32_t gLastCutsceneEndMissionSeq = 0u;
+std::unordered_map<uint8_t, uint32_t> gLastLeadYieldSentMsByPid;
 uint32_t gLastLeadBuildingSwapHash = 0;
 uint32_t gLastAppliedBuildingSwapHash = 0;
 uint32_t gLastLeadMissionObjectsHash = 0;
@@ -1080,6 +1128,21 @@ bool VerifyTempSaveFile(const std::string &path)
 		}
 		if(blocknum == 0 && alignedSize >= 8)
 			std::memcpy(&level, blockBuf.data() + 4, sizeof(level));
+		// Block 1 is PedPool (uint32 innerSize + int32 numPeds + ...). Reject saves with
+		// 0 peds (missing CPlayerPed), which would otherwise leave CWorld::Players[0].m_pPed
+		// null during GenericLoad() -> CTheScripts::Process() and crash on the first player opcode.
+		if(blocknum == 1){
+			if(alignedSize < 8){
+				ok = false;
+				break;
+			}
+			int32 numPeds = 0;
+			std::memcpy(&numPeds, blockBuf.data() + 4, sizeof(numPeds));
+			if(numPeds <= 0){
+				ok = false;
+				break;
+			}
+		}
 		++blocknum;
 	}
 
@@ -2832,7 +2895,7 @@ void GiveWeaponLoaded(CPlayerPed *ped, eWeaponType wt, int32 ammo)
 bool ClaimLocalVehicleIfEligible(CVehicle *v, bool bypassTrafficGate = false);
 
 // Checks if any active vehicle already sits within minClearanceM (2D) of pos.
-bool IsVehicleSpotOccupied(const CVector &pos, float minClearanceM)
+bool IsVehicleSpotOccupied(const CVector &pos, float minClearanceM, CVehicle *ignoreVeh = nil)
 {
 	CVehiclePool *vPool = CPools::GetVehiclePool();
 	if(vPool == nil)
@@ -2841,7 +2904,7 @@ bool IsVehicleSpotOccupied(const CVector &pos, float minClearanceM)
 	const int size = vPool->GetSize();
 	for(int i = 0; i < size; ++i){
 		CVehicle *other = vPool->GetSlot(i);
-		if(other == nil)
+		if(other == nil || other == ignoreVeh)
 			continue;
 		const CVector op = other->GetPosition();
 		const float dx = op.x - pos.x;
@@ -3846,50 +3909,205 @@ void TeleportLocalPlayerToSafeStreet(ArenaMapId arena,
 	}
 }
 
-// Finds a solid, wall-clear ground spot near `leadPos` so joined/regrouping players never
-// spawn inside a building wall or narrow doorway after cutscenes or on initial join.
-CVector FindSafeCoopRegroupSpot(const CVector &leadPos, float leadYawRad, uint8_t slotIndex)
+bool IsRoadVehicleEligibleForCoopTeleport(CVehicle *veh)
+{
+	if(veh == nil)
+		return false;
+	if((!veh->IsCar() && !veh->IsBike()) || veh->IsTrain() || veh->IsBoat() || veh->IsRealPlane())
+		return false;
+	if(veh->GetStatus() == STATUS_WRECKED || veh->bRenderScorched || veh->m_fHealth <= 0.0f)
+		return false;
+	return true;
+}
+
+bool IsPointInsideAnyClosedGarage(const CVector &p, float margin = 1.5f)
+{
+	const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+	for(uint32 gi = 0u; gi < numGar; ++gi){
+		const CGarage &g = CGarages::aGarages[gi];
+		if(g.m_eGarageState == GS_OPENED)
+			continue;
+		const float minX = std::min(g.m_fX1, g.m_fX2) - margin;
+		const float maxX = std::max(g.m_fX1, g.m_fX2) + margin;
+		const float minY = std::min(g.m_fY1, g.m_fY2) - margin;
+		const float maxY = std::max(g.m_fY1, g.m_fY2) + margin;
+		const float minZ = std::min(g.m_fZ1, g.m_fZ2) - 1.0f;
+		const float maxZ = std::max(g.m_fZ1, g.m_fZ2) + 2.5f;
+		if(p.x >= minX && p.x <= maxX &&
+		   p.y >= minY && p.y <= maxY &&
+		   p.z >= minZ && p.z <= maxZ){
+			return true;
+		}
+	}
+	return false;
+}
+
+void ResolveVehiclePoolAndNetId(CVehicle *veh, int32 &outPoolRef, uint16_t &outNetId)
+{
+	outPoolRef = -1;
+	outNetId = kInvalidEntityId;
+	if(veh == nil)
+		return;
+	outPoolRef = CPools::GetVehicleRef(veh);
+	if(outPoolRef < 0)
+		return;
+	if(auto it = gVehRefToNetId.find(outPoolRef); it != gVehRefToNetId.end()){
+		outNetId = it->second;
+	}else if(auto ht = gHostedVehRefToTempId.find(outPoolRef); ht != gHostedVehRefToTempId.end()){
+		if(auto h = gHostedByTempId.find(ht->second); h != gHostedByTempId.end())
+			outNetId = h->second.netId;
+	}
+}
+
+CVehicle *ResolveSavedCutsceneVehicle(const CoopPreCutsceneSavedState &st)
+{
+	if(st.vehNetId != kInvalidEntityId){
+		if(CVehicle *v = FindSyncedVehicleByNetId(st.vehNetId))
+			return v;
+	}
+	if(st.vehPoolRef >= 0 && CPools::GetVehiclePool() != nil)
+		return CPools::GetVehiclePool()->GetAt(st.vehPoolRef);
+	return nil;
+}
+
+void ReleaseCutsceneSavedVehiclePin(CoopPreCutsceneSavedState &st)
+{
+	if(!st.pinnedDespawn)
+		return;
+	if(CVehicle *v = ResolveSavedCutsceneVehicle(st)){
+		v->VehicleCreatedBy = st.prevVehicleCreatedBy;
+	}
+	st.pinnedDespawn = false;
+}
+
+bool SeatLocalPlayerInDriverSeatClean(CPlayerPed *player, CVehicle *veh)
+{
+	if(player == nil || veh == nil)
+		return false;
+	if(veh->GetStatus() == STATUS_WRECKED || veh->bRenderScorched || veh->m_fHealth <= 0.0f)
+		return false;
+	if(veh->pDriver != nil && veh->pDriver != player)
+		return false;
+	if(IsLocalPlayerPassenger()){
+		CVehicle *pv = nil;
+		uint8_t ps = 7u;
+		GetLocalPassengerVehicleAndSeat(&pv, &ps);
+		FinalizePassengerExitNow(pv, gClient ? gClient->LocalVehicleId() : kInvalidEntityId, ps);
+	}
+	if(player->bInVehicle && player->m_pMyVehicle != veh)
+		DetachLocalPlayerFromVehicle(player);
+
+	if(!(player->bInVehicle && player->m_pMyVehicle == veh && veh->pDriver == player)){
+		veh->SetStatus(STATUS_ABANDONED);
+		veh->m_nDoorLock = CARLOCK_UNLOCKED;
+		veh->bEngineOn = true;
+		player->m_objective = OBJECTIVE_NONE;
+		player->m_prevObjective = OBJECTIVE_NONE;
+		player->m_carInObjective = nil;
+		player->m_pSeekTarget = nil;
+		player->bObjectiveCompleted = false;
+		player->SetObjective(OBJECTIVE_ENTER_CAR_AS_DRIVER, veh);
+		player->WarpPedIntoCar(veh);
+		if(veh->pDriver != player)
+			veh->SetDriver(player);
+		veh->SetStatus(STATUS_PLAYER);
+		veh->bEngineOn = true;
+		player->ClearObjective();
+		player->m_objective = OBJECTIVE_NONE;
+		player->m_prevObjective = OBJECTIVE_NONE;
+		player->m_carInObjective = nil;
+		player->m_pSeekTarget = nil;
+		player->bObjectiveCompleted = false;
+	}
+	ClaimLocalVehicleIfEligible(veh, true);
+	return (player->bInVehicle && player->m_pMyVehicle == veh);
+}
+
+// Finds a solid, wall-clear, vehicle-clear ground spot near `leadPos` so joined/regrouping players
+// never spawn inside a building wall, vehicle, water, or active cutscene-vehicle obstruction corridor.
+CVector FindSafeCoopRegroupSpot(const CVector &leadPos,
+                                float leadYawRad,
+                                uint8_t slotIndex,
+                                const CoopObstructionZone *avoidZone = nullptr)
 {
 	const CVector safeLead = ClampToSafeWorldSectorBounds({ leadPos.x, leadPos.y, leadPos.z });
 	const CVector leadEye(safeLead.x, safeLead.y, safeLead.z + 0.65f);
-	auto isSpotClearAndGrounded = [&](const CVector &cand, CVector &outGrounded) -> bool {
+	const bool leadInsideAvoid =
+		(avoidZone != nullptr && IsPointInCoopObstructionZone({ safeLead.x, safeLead.y, safeLead.z }, 0.8f, *avoidZone));
+	CPlayerPed *localPed = FindPlayerPed();
+
+	auto isSpotClearAndGrounded = [&](const CVector &cand, bool requireLosToLead, CVector &outGrounded) -> bool {
 		const CVector c = ClampToSafeWorldSectorBounds({ cand.x, cand.y, cand.z });
 		const CVector candEye(c.x, c.y, safeLead.z + 0.65f);
 		CColPoint hitPt{};
 		CEntity *hitEnt = nil;
-		// Reject any offset separated from Lead by a building wall or solid object!
-		if(CWorld::ProcessLineOfSight(leadEye, candEye, hitPt, hitEnt, true, false, false, true, false, false, true))
-			return false;
+		if(requireLosToLead){
+			// Reject any offset separated from Lead by a building wall or solid object!
+			if(CWorld::ProcessLineOfSight(leadEye, candEye, hitPt, hitEnt, true, false, false, true, false, false, true))
+				return false;
+		}
 		// Probe solid ground near Lead's elevation (reject rooftops / underground voids).
 		bool foundGround = false;
-		const float gz = CWorld::FindGroundZFor3DCoord(c.x, c.y, safeLead.z + 1.8f, &foundGround);
-		if(!foundGround || !std::isfinite(gz) || std::fabs((gz + 1.0f) - safeLead.z) > 1.8f)
+		const float gz = CWorld::FindGroundZFor3DCoord(c.x, c.y, safeLead.z + 2.2f, &foundGround);
+		const float maxZDiff = requireLosToLead ? 1.8f : 4.0f;
+		if(!foundGround || !std::isfinite(gz) || std::fabs((gz + 1.0f) - safeLead.z) > maxZDiff)
+			return false;
+		float waterZ = -1000.0f;
+		if(CWaterLevel::GetWaterLevelNoWaves(c.x, c.y, gz + 0.5f, &waterZ) && gz <= waterZ + 0.35f)
 			return false;
 		const CVector gPos(c.x, c.y, gz + 1.0f);
-		// Verify vertical headroom (no wall thickness / low solid overhang).
+		if(avoidZone != nullptr && IsPointInCoopObstructionZone({ gPos.x, gPos.y, gPos.z }, 1.15f, *avoidZone))
+			return false;
+		if(IsPointInsideAnyClosedGarage(gPos, 1.5f))
+			return false;
+		// Verify vertical headroom and reject spawning inside vehicles, buildings, or solid props.
 		if(CWorld::ProcessLineOfSight(CVector(gPos.x, gPos.y, gz + 0.25f),
 		                              CVector(gPos.x, gPos.y, gz + 1.75f),
-		                              hitPt, hitEnt, true, false, false, true, false, false, true))
+		                              hitPt, hitEnt, true, true, false, true, false, false, true))
 			return false;
-		// Re-check LOS at the actual grounded height.
-		if(CWorld::ProcessLineOfSight(leadEye, CVector(gPos.x, gPos.y, gz + 1.15f),
-		                              hitPt, hitEnt, true, false, false, true, false, false, true))
+		CEntity *savedIgnore = CWorld::pIgnoreEntity;
+		CWorld::pIgnoreEntity = localPed;
+		const bool sphereBlocked = (CWorld::TestSphereAgainstWorld(
+			CVector(gPos.x, gPos.y, gz + 0.95f), 0.65f, localPed,
+			/*buildings=*/true, /*vehicles=*/true, /*peds=*/false,
+			/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false) != nil);
+		CWorld::pIgnoreEntity = savedIgnore;
+		if(sphereBlocked)
 			return false;
+		if(requireLosToLead){
+			// Re-check LOS at the actual grounded height.
+			if(CWorld::ProcessLineOfSight(leadEye, CVector(gPos.x, gPos.y, gz + 1.15f),
+			                              hitPt, hitEnt, true, false, false, true, false, false, true))
+				return false;
+		}
 		outGrounded = gPos;
 		return true;
 	};
 
 	const Vec3 pref = ComputeCrewRegroupOffsetPos({ safeLead.x, safeLead.y, safeLead.z }, leadYawRad, slotIndex);
 	CVector grounded{};
-	if(isSpotClearAndGrounded(CVector(pref.x, pref.y, pref.z), grounded))
+	if(!leadInsideAvoid && isSpotClearAndGrounded(CVector(pref.x, pref.y, pref.z), true, grounded))
 		return grounded;
 
-	static constexpr float kRadii[] = { 1.35f, 2.0f, 2.6f };
-	for(float rad : kRadii){
-		for(int k = 0; k < 8; ++k){
-			const float ang = leadYawRad + (static_cast<float>((k + slotIndex) % 8) * (kTwoPi / 8.0f));
+	if(!leadInsideAvoid){
+		static constexpr float kTightRadii[] = { 1.35f, 2.0f, 2.8f, 4.2f };
+		for(float rad : kTightRadii){
+			for(int k = 0; k < 8; ++k){
+				const float ang = leadYawRad + (static_cast<float>((k + slotIndex) % 8) * (kTwoPi / 8.0f));
+				const CVector cand(safeLead.x + std::cos(ang) * rad, safeLead.y + std::sin(ang) * rad, safeLead.z);
+				if(isSpotClearAndGrounded(cand, true, grounded))
+					return grounded;
+			}
+		}
+	}
+
+	// Wider clear-spot search (also handles Lead inside a garage/obstruction corridor like Joey's garage).
+	static constexpr float kWideRadii[] = { 5.0f, 9.0f, 13.5f, 18.0f, 24.0f, 30.0f };
+	for(float rad : kWideRadii){
+		for(int k = 0; k < 12; ++k){
+			const float ang = leadYawRad + (static_cast<float>((k + slotIndex * 3u) % 12u) * (kTwoPi / 12.0f));
 			const CVector cand(safeLead.x + std::cos(ang) * rad, safeLead.y + std::sin(ang) * rad, safeLead.z);
-			if(isSpotClearAndGrounded(cand, grounded))
+			if(isSpotClearAndGrounded(cand, false, grounded))
 				return grounded;
 		}
 	}
@@ -3897,11 +4115,20 @@ CVector FindSafeCoopRegroupSpot(const CVector &leadPos, float leadYawRad, uint8_
 	return safeLead;
 }
 
-void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float leadYawRad)
+void SpawnLocalPlayerNearCoopLead(uint8_t localPid,
+                                  const Vec3 &leadPos,
+                                  float leadYawRad,
+                                  const CoopObstructionZone *avoidZone = nullptr)
 {
 	CPlayerPed *player = FindPlayerPed();
 	if(player == nil)
 		return;
+	if(IsLocalPlayerPassenger()){
+		CVehicle *pv = nil;
+		uint8_t ps = 7u;
+		GetLocalPassengerVehicleAndSeat(&pv, &ps);
+		FinalizePassengerExitNow(pv, gClient ? gClient->LocalVehicleId() : kInvalidEntityId, ps);
+	}
 	DetachLocalPlayerFromVehicle(player);
 
 	CVector leadTarget = ClampToSafeWorldSectorBounds(leadPos);
@@ -3920,7 +4147,7 @@ void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float l
 	}
 
 	const CVector safeSpot = FindSafeCoopRegroupSpot(
-		leadTarget, leadYawRad, static_cast<uint8_t>((localPid % 3u) + 1u));
+		leadTarget, leadYawRad, static_cast<uint8_t>((localPid % 3u) + 1u), avoidZone);
 	CVector target = safeSpot;
 
 	bool foundGround = false;
@@ -3928,8 +4155,10 @@ void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float l
 	float waterZ = -1000.0f;
 	const bool hasWater = CWaterLevel::GetWaterLevelNoWaves(target.x, target.y, target.z, &waterZ);
 	const bool aboveWater = (!hasWater || gz > waterZ + 0.35f);
+	const bool clearOfAvoid = (avoidZone == nullptr ||
+		!IsPointInCoopObstructionZone({ target.x, target.y, gz + 1.0f }, 1.0f, *avoidZone));
 	const float feetOffset = std::max(0.95f, player->GetDistanceFromCentreOfMassToBaseOfModel());
-	if(foundGround && std::isfinite(gz) && aboveWater && std::fabs(gz - leadPos.z) <= 5.0f){
+	if(foundGround && std::isfinite(gz) && aboveWater && clearOfAvoid && std::fabs(gz - leadPos.z) <= 6.0f){
 		target.z = gz + feetOffset;
 		player->Teleport(target);
 		player->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
@@ -3949,8 +4178,211 @@ void SpawnLocalPlayerNearCoopLead(uint8_t localPid, const Vec3 &leadPos, float l
 		TheCamera.RestoreWithJumpCut();
 		return;
 	}
-	// Fallback (e.g. host is in water, mid-air, or narrow interior): spawn on nearest safe street beside host.
-	TeleportLocalPlayerToSafeStreet(ArenaMapId::LibertyCity, localPid, &leadPos, &leadYawRad);
+	// Fallback (e.g. host is in water, mid-air, or narrow interior): spawn on nearest safe street beside host
+	// while keeping clear of any active obstruction zone.
+	Vec3 streetHint = leadPos;
+	if(avoidZone != nullptr && avoidZone->active &&
+	   IsPointInCoopObstructionZone(streetHint, 2.0f, *avoidZone)){
+		const float sideSign = ((localPid & 1u) == 0u) ? 1.0f : -1.0f;
+		const float sideDist = avoidZone->halfWidth + 8.0f;
+		streetHint.x = avoidZone->center.x + avoidZone->forwardY * sideDist * sideSign;
+		streetHint.y = avoidZone->center.y - avoidZone->forwardX * sideDist * sideSign;
+	}
+	TeleportLocalPlayerToSafeStreet(ArenaMapId::LibertyCity, localPid, &streetHint, &leadYawRad);
+}
+
+// Attempts to teleport a player's driven road vehicle (car/bike) into a verified, unoccupied,
+// open-sky, above-water PATH_CAR road lane within 65 m & +-18 m Z of targetPos, strictly outside
+// any closed garage or active cutscene-vehicle obstruction zone. Returns false if no road is
+// close-by or no clear slot fits, so callers can cleanly fall back to on-foot teleport.
+bool TryTeleportDrivenVehicleToSafeRoadNearTarget(CPlayerPed *player,
+                                                  CVehicle *veh,
+                                                  const Vec3 &targetPos,
+                                                  float targetYawRad,
+                                                  uint8_t localPid,
+                                                  const CoopObstructionZone *avoidZone = nullptr)
+{
+	if(player == nil || !IsRoadVehicleEligibleForCoopTeleport(veh))
+		return false;
+	if(veh->pDriver != nil && veh->pDriver != player)
+		return false;
+
+	Re3SpawnQueryState st{};
+	st.ignoreEntity = veh;
+	Re3EnsureSceneLoaded(targetPos, &st);
+
+	constexpr float kMaxRoadDist = kCoopVehicleRoadSearchRadiusMeters;
+	constexpr float kMaxRoadDistSq = kMaxRoadDist * kMaxRoadDist;
+	constexpr float kMaxHeightDelta = kCoopVehicleRoadMaxHeightDeltaMeters;
+
+	// Gather unique candidate PATH_CAR nodes around targetPos, rotated deterministically by localPid
+	// so multiple distant teammates arriving together pick distinct spots rather than colliding.
+	std::vector<int32> candidateNodes;
+	candidateNodes.reserve(24);
+	auto addNodeForProbe = [&](const Vec3 &probe) {
+		const int32 node = ThePaths.FindNodeClosestToCoors(
+			CVector(probe.x, probe.y, probe.z), PATH_CAR, kMaxRoadDist, false, false);
+		if(node < 0 || node >= ThePaths.m_numPathNodes)
+			return;
+		if(std::find(candidateNodes.begin(), candidateNodes.end(), node) != candidateNodes.end())
+			return;
+		const CVector np = ThePaths.m_pathNodes[node].GetPosition();
+		const float dx = np.x - targetPos.x;
+		const float dy = np.y - targetPos.y;
+		if(dx * dx + dy * dy > kMaxRoadDistSq)
+			return;
+		if(std::fabs(np.z - targetPos.z) > kMaxHeightDelta)
+			return;
+		candidateNodes.push_back(node);
+	};
+
+	addNodeForProbe(targetPos);
+	static constexpr float kProbeRings[] = { 18.0f, 36.0f, 54.0f };
+	for(size_t ri = 0; ri < 3u; ++ri){
+		const int steps = (ri == 0u) ? 6 : 8;
+		const float baseAng = static_cast<float>(localPid) * (kTwoPi / static_cast<float>(steps));
+		for(int k = 0; k < steps; ++k){
+			const float ang = baseAng + (static_cast<float>(k) / static_cast<float>(steps)) * kTwoPi;
+			addNodeForProbe({
+				targetPos.x + std::cos(ang) * kProbeRings[ri],
+				targetPos.y + std::sin(ang) * kProbeRings[ri],
+				targetPos.z
+			});
+		}
+	}
+	if(candidateNodes.empty())
+		return false;
+
+	// Prefer closer road nodes first while preserving per-player deterministic tie order.
+	std::sort(candidateNodes.begin(), candidateNodes.end(), [&](int32 a, int32 b) {
+		const CVector pa = ThePaths.m_pathNodes[a].GetPosition();
+		const CVector pb = ThePaths.m_pathNodes[b].GetPosition();
+		const float da = (pa.x - targetPos.x) * (pa.x - targetPos.x) + (pa.y - targetPos.y) * (pa.y - targetPos.y);
+		const float db = (pb.x - targetPos.x) * (pb.x - targetPos.x) + (pb.y - targetPos.y) * (pb.y - targetPos.y);
+		return da < db;
+	});
+
+	auto computeRoadYaw = [&](int32 nodeIdx, const CVector &nodePos) -> float {
+		static constexpr float kDirProbes[4][2] = {
+			{ 14.0f, 0.0f }, { -14.0f, 0.0f }, { 0.0f, 14.0f }, { 0.0f, -14.0f }
+		};
+		float bestD2 = 28.0f * 28.0f;
+		float bestYaw = targetYawRad;
+		for(const auto &dp : kDirProbes){
+			const int32 nb = ThePaths.FindNodeClosestToCoors(
+				CVector(nodePos.x + dp[0], nodePos.y + dp[1], nodePos.z), PATH_CAR, 26.0f, false, false);
+			if(nb < 0 || nb >= ThePaths.m_numPathNodes || nb == nodeIdx)
+				continue;
+			const CVector nbp = ThePaths.m_pathNodes[nb].GetPosition();
+			if(std::fabs(nbp.z - nodePos.z) > 4.0f)
+				continue;
+			const float dx = nbp.x - nodePos.x;
+			const float dy = nbp.y - nodePos.y;
+			const float d2 = dx * dx + dy * dy;
+			if(d2 >= 4.0f && d2 < bestD2){
+				bestD2 = d2;
+				bestYaw = std::atan2(-dx, dy);
+			}
+		}
+		return bestYaw;
+	};
+
+	const float baseOffset = std::max(0.75f, veh->GetDistanceFromCentreOfMassToBaseOfModel());
+	static constexpr float kLaneOffsets[][2] = {
+		{  0.0f,  0.0f }, {  8.0f,  0.0f }, { -8.0f,  0.0f },
+		{  0.0f,  3.2f }, {  0.0f, -3.2f },
+		{ 15.0f,  0.0f }, {-15.0f,  0.0f },
+		{  8.0f,  3.2f }, { -8.0f, -3.2f }
+	};
+	constexpr size_t kNumOffsets = sizeof(kLaneOffsets) / sizeof(kLaneOffsets[0]);
+	const size_t startOffsetIdx = static_cast<size_t>(localPid % kNumOffsets);
+
+	for(int32 nodeIdx : candidateNodes){
+		const CVector nodePos = ThePaths.m_pathNodes[nodeIdx].GetPosition();
+		Re3EnsureSceneLoaded({ nodePos.x, nodePos.y, nodePos.z }, &st);
+		const float roadYaw = computeRoadYaw(nodeIdx, nodePos);
+		const float fwdX = -std::sin(roadYaw);
+		const float fwdY = std::cos(roadYaw);
+		const float rightX = fwdY;
+		const float rightY = -fwdX;
+
+		for(size_t oi = 0; oi < kNumOffsets; ++oi){
+			const auto &off = kLaneOffsets[(startOffsetIdx + oi) % kNumOffsets];
+			const float rx = nodePos.x + fwdX * off[0] + rightX * off[1];
+			const float ry = nodePos.y + fwdY * off[0] + rightY * off[1];
+			const float dtx = rx - targetPos.x;
+			const float dty = ry - targetPos.y;
+			if(dtx * dtx + dty * dty > kMaxRoadDistSq)
+				continue;
+
+			float groundZ = nodePos.z;
+			float normalZ = 1.0f;
+			if(!Re3ProbeGround(rx, ry, nodePos.z, groundZ, normalZ, &st) || normalZ < 0.72f)
+				continue;
+			if(std::fabs(groundZ - nodePos.z) > 3.5f || std::fabs(groundZ - targetPos.z) > kMaxHeightDelta)
+				continue;
+
+			float waterZ = -1000.0f;
+			if(Re3QueryWater(rx, ry, groundZ + 0.5f, waterZ, &st) && groundZ <= waterZ + 0.50f)
+				continue;
+
+			if(!Re3HasSkyClearance({ rx, ry, groundZ + 0.5f }, 4.2f, &st))
+				continue;
+
+			const CVector checkPos(rx, ry, groundZ + 1.0f);
+			if(avoidZone != nullptr && IsPointInCoopObstructionZone({ rx, ry, groundZ + 1.0f }, 2.8f, *avoidZone))
+				continue;
+			if(IsPointInsideAnyClosedGarage(checkPos, 2.5f))
+				continue;
+			if(IsVehicleSpotOccupied(checkPos, 6.0f, veh))
+				continue;
+			if(Re3IsNearOtherPed({ rx, ry, groundZ + 1.0f }, 3.2f, &st))
+				continue;
+
+			CEntity *savedIgnore = CWorld::pIgnoreEntity;
+			CWorld::pIgnoreEntity = veh;
+			const bool clear = (CWorld::TestSphereAgainstWorld(
+				CVector(rx, ry, groundZ + 1.35f), 2.25f, veh,
+				/*buildings=*/true, /*vehicles=*/true, /*peds=*/false,
+				/*objects=*/true, /*dummies=*/true, /*seeThrough=*/false) == nil);
+			CWorld::pIgnoreEntity = savedIgnore;
+			if(!clear)
+				continue;
+
+			const CVector dest = ClampToSafeWorldSectorBounds({ rx, ry, groundZ + baseOffset + 0.08f });
+			Re3EnsureSceneLoaded({ dest.x, dest.y, dest.z }, &st);
+			veh->Teleport(dest);
+			CWorld::Remove(veh);
+			veh->SetPosition(dest);
+			veh->SetOrientation(0.0f, 0.0f, roadYaw);
+			veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+			veh->m_vecMoveFriction = CVector(0.0f, 0.0f, 0.0f);
+			veh->m_vecTurnFriction = CVector(0.0f, 0.0f, 0.0f);
+			veh->GetMatrix().UpdateRW();
+			veh->UpdateRwFrame();
+			veh->m_pCurGroundEntity = nil;
+			CWorld::Add(veh);
+
+			if(player->bInVehicle && player->m_pMyVehicle == veh && veh->pDriver == player){
+				player->SetPosition(dest);
+				player->m_pCurSurface = nil;
+				player->m_pCurrentPhysSurface = nil;
+				player->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+				player->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+				player->SetHeading(roadYaw);
+				ClaimLocalVehicleIfEligible(veh, true);
+			}else{
+				if(!SeatLocalPlayerInDriverSeatClean(player, veh))
+					return false;
+			}
+			CStreaming::LoadScene(dest);
+			TheCamera.Fade(0.0f, FADE_IN);
+			TheCamera.RestoreWithJumpCut();
+			return true;
+		}
+	}
+	return false;
 }
 
 // Snaps a vehicle spawn anchor strictly onto a ground-level asphalt PATH_CAR road lane
@@ -7744,6 +8176,15 @@ void ResetStoryCoopRuntimeState()
 	gPendingCoopReloadIsNewGame = false;
 	gPendingCoopReloadRegroupSinceMs = 0;
 	gCoopReloadOldLeadPos = {};
+	ReleaseCutsceneSavedVehiclePin(gPreCutsceneSavedState);
+	gPreCutsceneSavedState = {};
+	ReleaseCutsceneSavedVehiclePin(gPendingLeadPromotionRegroup.cutsceneSavedState);
+	gPendingLeadPromotionRegroup = {};
+	gPendingCoopPassengerFollow = {};
+	gHasInitializedNonLeadMissionSeq = false;
+	gLastNonLeadMissionSeq = 0u;
+	gLastCutsceneEndMissionSeq = 0u;
+	gLastLeadYieldSentMsByPid.clear();
 	gLastLeadBuildingSwapHash = 0;
 	gLastAppliedBuildingSwapHash = 0;
 	gLastLeadMissionObjectsHash = 0;
@@ -7827,7 +8268,14 @@ bool TriggerCoopSaveAndMirrorSync(const std::string &overridePath, bool isAutosa
 	if(file == 0)
 		return false;
 	CGame::TidyUpMemory(true, false);
+#ifdef MISSION_REPLAY
+	const int8 prevQuickSave = IsQuickSave;
+	IsQuickSave = SAVE_TYPE_QUICKSAVE;
+#endif
 	const bool ok = GenericSave(file);
+#ifdef MISSION_REPLAY
+	IsQuickSave = prevQuickSave;
+#endif
 	const bool closedOk = (CFileMgr::CloseFile(file) == 0);
 	const bool valid = ok && closedOk && VerifyTempSaveFile(tmpPath);
 	if(!valid){
@@ -8655,6 +9103,397 @@ void EnsureCoopSpecialCharSlotLoaded(size_t slotIdx, const std::string &name)
 	}
 }
 
+void SnapshotPreCutsceneLocalState(CPlayerPed *localPed)
+{
+	if(localPed == nil || gPreCutsceneSavedState.valid)
+		return;
+	CoopPreCutsceneSavedState st{};
+	st.valid = true;
+	const CVector lp = localPed->GetPosition();
+	st.pedPos = { lp.x, lp.y, lp.z };
+	st.pedYawRad = localPed->m_fRotationCur;
+	st.level = CGame::currLevel;
+
+	if(IsLocalPlayerPassenger()){
+		CVehicle *pv = nil;
+		uint8_t pSeat = 7u;
+		GetLocalPassengerVehicleAndSeat(&pv, &pSeat);
+		st.wasPassenger = true;
+		st.seat = pSeat;
+		st.vehNetId = gClient ? gClient->LocalVehicleId() : kInvalidEntityId;
+		if(pv != nil){
+			const CVector vp = pv->GetPosition();
+			st.vehPos = { vp.x, vp.y, vp.z };
+			st.vehYawRad = pv->GetForward().Heading();
+			st.vehPoolRef = CPools::GetVehicleRef(pv);
+			st.vehIsRoad = IsRoadVehicleEligibleForCoopTeleport(pv);
+		}
+		if(gClient && st.vehNetId != kInvalidEntityId){
+			if(const ManagedNetEntity *me = gClient->FindEntity(st.vehNetId)){
+				st.driverPlayerId = me->seatOccupants[0];
+			}
+		}
+		// Cleanly exit local passenger physics so SyncLocalPassengerSeatPose never fights the cutscene camera.
+		FinalizePassengerExitNow(pv, st.vehNetId, pSeat);
+	}else if(localPed->bInVehicle && localPed->m_pMyVehicle != nil && localPed->m_pMyVehicle->pDriver == localPed){
+		CVehicle *veh = localPed->m_pMyVehicle;
+		st.wasDriver = true;
+		st.seat = 0u;
+		st.driverPlayerId = gClient ? gClient->LocalPlayerId() : kInvalidPlayerId;
+		ResolveVehiclePoolAndNetId(veh, st.vehPoolRef, st.vehNetId);
+		const CVector vp = veh->GetPosition();
+		st.vehPos = { vp.x, vp.y, vp.z };
+		st.vehYawRad = veh->GetForward().Heading();
+		st.vehIsRoad = IsRoadVehicleEligibleForCoopTeleport(veh);
+		st.prevVehicleCreatedBy = veh->VehicleCreatedBy;
+		// Freeze and despawn-protect the driven vehicle while localPed streams the cutscene.
+		veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+		veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+		veh->VehicleCreatedBy = MISSION_VEHICLE;
+		veh->bRemoveFromWorld = false;
+		st.pinnedDespawn = true;
+		DetachLocalPlayerFromVehicle(localPed);
+	}else if(localPed->bInVehicle){
+		DetachLocalPlayerFromVehicle(localPed);
+	}
+
+	gPreCutsceneSavedState = st;
+}
+
+void RestoreSavedCutscenePositionOnly(CPlayerPed *localPed,
+                                      CoopPreCutsceneSavedState &saved,
+                                      uint32_t nowMs)
+{
+	if(localPed == nil || !saved.valid)
+		return;
+
+	Re3SpawnQueryState st{};
+	st.ignoreEntity = localPed;
+	const Vec3 restoreAnchor = (saved.wasDriver || saved.wasPassenger) &&
+		(std::fabs(saved.vehPos.x) > 0.1f || std::fabs(saved.vehPos.y) > 0.1f)
+		? saved.vehPos : saved.pedPos;
+	Re3EnsureSceneLoaded(restoreAnchor, &st);
+
+	if(saved.wasDriver){
+		CVehicle *veh = ResolveSavedCutsceneVehicle(saved);
+		ReleaseCutsceneSavedVehiclePin(saved);
+		if(veh != nil && veh->GetStatus() != STATUS_WRECKED && !veh->bRenderScorched && veh->m_fHealth > 0.0f){
+			const CVector curVp = veh->GetPosition();
+			const float dx = curVp.x - saved.vehPos.x;
+			const float dy = curVp.y - saved.vehPos.y;
+			if(dx * dx + dy * dy > 2.5f * 2.5f){
+				const CVector vdest = ClampToSafeWorldSectorBounds(saved.vehPos);
+				veh->Teleport(vdest);
+				CWorld::Remove(veh);
+				veh->SetPosition(vdest);
+				veh->SetOrientation(0.0f, 0.0f, saved.vehYawRad);
+				veh->GetMatrix().UpdateRW();
+				veh->UpdateRwFrame();
+				CWorld::Add(veh);
+			}
+			veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+			if(SeatLocalPlayerInDriverSeatClean(localPed, veh)){
+				TheCamera.Fade(0.0f, FADE_IN);
+				TheCamera.RestoreWithJumpCut();
+				return;
+			}
+		}
+	}else if(saved.wasPassenger && saved.vehNetId != kInvalidEntityId && saved.seat >= 1u && saved.seat <= 3u){
+		CVehicle *veh = FindSyncedVehicleByNetId(saved.vehNetId);
+		if(veh != nil && veh->GetStatus() != STATUS_WRECKED && !veh->bRenderScorched && veh->m_fHealth > 0.0f){
+			const CVector vp = veh->GetPosition();
+			const CVector doorSpot = ComputeSafeDoorExitWorldPos(veh, saved.seat, localPed);
+			localPed->Teleport(ClampToSafeWorldSectorBounds({ doorSpot.x, doorSpot.y, doorSpot.z }));
+			localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+			localPed->SetHeading(saved.pedYawRad);
+			CStreaming::LoadScene(vp);
+			TheCamera.Fade(0.0f, FADE_IN);
+			TheCamera.RestoreWithJumpCut();
+
+			gPendingCoopPassengerFollow = {};
+			gPendingCoopPassengerFollow.active = true;
+			gPendingCoopPassengerFollow.vehNetId = saved.vehNetId;
+			gPendingCoopPassengerFollow.seat = saved.seat;
+			gPendingCoopPassengerFollow.driverPlayerId = saved.driverPlayerId;
+			gPendingCoopPassengerFollow.fallbackLeadPos = saved.pedPos;
+			gPendingCoopPassengerFollow.fallbackLeadYawRad = saved.pedYawRad;
+			gPendingCoopPassengerFollow.returnToSavedSpot = true;
+			gPendingCoopPassengerFollow.deadlineMs = nowMs + 2000u;
+			if(gClient)
+				gClient->RequestVehicleSeat(saved.vehNetId, saved.seat, 4u);
+			gPendingCoopPassengerFollow.lastRequestMs = nowMs;
+			return;
+		}
+	}
+
+	ReleaseCutsceneSavedVehiclePin(saved);
+	const CVector dest = ClampToSafeWorldSectorBounds(saved.pedPos);
+	localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+	localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+	localPed->Teleport(dest);
+	localPed->m_fRotationCur = saved.pedYawRad;
+	localPed->m_fRotationDest = saved.pedYawRad;
+	localPed->SetHeading(saved.pedYawRad);
+	CStreaming::LoadScene(dest);
+	TheCamera.Fade(0.0f, FADE_IN);
+	TheCamera.RestoreWithJumpCut();
+}
+
+void ExecuteStoryCoopProximityRegroup(CoopRegroupTriggerReason reason,
+                                     const Vec3 &leadPos,
+                                     float leadYawRad,
+                                     const CoopObstructionZone *avoidZone,
+                                     CoopPreCutsceneSavedState *savedCutsceneState,
+                                     uint32_t nowMs,
+                                     bool mandatoryIntroOrReload = false,
+                                     bool forcedYield = false)
+{
+	CPlayerPed *localPed = FindPlayerPed();
+	if(localPed == nil || !gClient)
+		return;
+	const uint8_t localPid = gClient->LocalPlayerId();
+	const uint8_t leadPid = gClient->ScriptLeadPlayerId();
+	const bool fromCutscene = (savedCutsceneState != nullptr && savedCutsceneState->valid);
+
+	// 1. Resolve effective player position, vehicle role, and vehicle pointer/netId.
+	Vec3 effectivePos{};
+	CoopPlayerVehicleRole role = CoopPlayerVehicleRole::OnFoot;
+	CVehicle *drivenVeh = nil;
+	uint16_t paxVehNetId = kInvalidEntityId;
+	uint8_t paxSeat = 7u;
+	uint8_t paxDriverPid = kInvalidPlayerId;
+	float entityRadius = 0.8f;
+
+	if(fromCutscene){
+		effectivePos = (savedCutsceneState->wasDriver || savedCutsceneState->wasPassenger) &&
+			(std::fabs(savedCutsceneState->vehPos.x) > 0.1f || std::fabs(savedCutsceneState->vehPos.y) > 0.1f)
+			? savedCutsceneState->vehPos
+			: savedCutsceneState->pedPos;
+		if(savedCutsceneState->wasDriver){
+			drivenVeh = ResolveSavedCutsceneVehicle(*savedCutsceneState);
+			ReleaseCutsceneSavedVehiclePin(*savedCutsceneState);
+			if(drivenVeh != nil){
+				entityRadius = 2.6f;
+				role = IsRoadVehicleEligibleForCoopTeleport(drivenVeh)
+					? CoopPlayerVehicleRole::DriverRoadVehicle
+					: CoopPlayerVehicleRole::DriverNonRoadVehicle;
+			}
+		}else if(savedCutsceneState->wasPassenger){
+			paxVehNetId = savedCutsceneState->vehNetId;
+			paxSeat = savedCutsceneState->seat;
+			paxDriverPid = savedCutsceneState->driverPlayerId;
+			// Refresh current driver seat occupant from live coordinator snapshot if available.
+			if(paxVehNetId != kInvalidEntityId){
+				if(const ManagedNetEntity *me = gClient->FindEntity(paxVehNetId))
+					paxDriverPid = me->seatOccupants[0];
+			}
+			const bool hasLiveNonLeadPlayerDriver =
+				(paxVehNetId != kInvalidEntityId &&
+				 paxDriverPid != kInvalidPlayerId &&
+				 paxDriverPid != localPid &&
+				 paxDriverPid != leadPid);
+			entityRadius = 2.6f;
+			role = (hasLiveNonLeadPlayerDriver && savedCutsceneState->vehIsRoad)
+				? CoopPlayerVehicleRole::PassengerInPlayerVehicle
+				: CoopPlayerVehicleRole::PassengerInNpcOrNonRoadVehicle;
+		}
+	}else{
+		const CVector lp = localPed->GetPosition();
+		effectivePos = { lp.x, lp.y, lp.z };
+		if(IsLocalPlayerPassenger()){
+			CVehicle *pv = nil;
+			uint8_t ps = 7u;
+			GetLocalPassengerVehicleAndSeat(&pv, &ps);
+			paxVehNetId = gClient->LocalVehicleId();
+			paxSeat = ps;
+			if(pv != nil){
+				const CVector vp = pv->GetPosition();
+				effectivePos = { vp.x, vp.y, vp.z };
+			}
+			if(paxVehNetId != kInvalidEntityId){
+				if(const ManagedNetEntity *me = gClient->FindEntity(paxVehNetId))
+					paxDriverPid = me->seatOccupants[0];
+			}
+			const bool hasLiveNonLeadPlayerDriver =
+				(paxVehNetId != kInvalidEntityId &&
+				 paxDriverPid != kInvalidPlayerId &&
+				 paxDriverPid != localPid &&
+				 paxDriverPid != leadPid);
+			entityRadius = 2.6f;
+			role = (hasLiveNonLeadPlayerDriver && IsRoadVehicleEligibleForCoopTeleport(pv))
+				? CoopPlayerVehicleRole::PassengerInPlayerVehicle
+				: CoopPlayerVehicleRole::PassengerInNpcOrNonRoadVehicle;
+		}else if(localPed->bInVehicle && localPed->m_pMyVehicle != nil && localPed->m_pMyVehicle->pDriver == localPed){
+			drivenVeh = localPed->m_pMyVehicle;
+			const CVector vp = drivenVeh->GetPosition();
+			effectivePos = { vp.x, vp.y, vp.z };
+			entityRadius = 2.6f;
+			role = IsRoadVehicleEligibleForCoopTeleport(drivenVeh)
+				? CoopPlayerVehicleRole::DriverRoadVehicle
+				: CoopPlayerVehicleRole::DriverNonRoadVehicle;
+		}
+	}
+
+	// 2. Evaluate the pure Story Co-op regroup decision policy.
+	CoopRegroupInput in{};
+	in.reason = reason;
+	in.vehicleRole = role;
+	in.playerPos = effectivePos;
+	in.leadPos = leadPos;
+	in.maxRetainDistMeters = kCoopRetainPositionMaxDistMeters;
+	in.mandatoryIntroOrReload = mandatoryIntroOrReload;
+	in.forcedYield = forcedYield;
+	if(avoidZone != nullptr)
+		in.obstructionZone = *avoidZone;
+	in.entityRadiusMeters = entityRadius;
+
+	const CoopRegroupDecisionKind decision = DecideCoopNonLeadRegroup(in);
+	const CoopObstructionZone *effectiveAvoid = (avoidZone != nullptr && avoidZone->active) ? avoidZone : nullptr;
+
+	// 3. Execute decision cleanly.
+	switch(decision){
+	case CoopRegroupDecisionKind::RetainPosition: {
+		if(fromCutscene)
+			RestoreSavedCutscenePositionOnly(localPed, *savedCutsceneState, nowMs);
+		break;
+	}
+	case CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle: {
+		if(drivenVeh != nil &&
+		   TryTeleportDrivenVehicleToSafeRoadNearTarget(localPed, drivenVeh, leadPos, leadYawRad, localPid, effectiveAvoid)){
+			ShowModeHudBanner("MOVED VEHICLE CLEAR OF CUTSCENE PATH", 2200u, SOUND_CLOCK_TICK);
+		}else{
+			SpawnLocalPlayerNearCoopLead(localPid, leadPos, leadYawRad, effectiveAvoid);
+			ShowModeHudBanner("MOVED CLEAR OF CUTSCENE VEHICLE", 2200u, SOUND_CLOCK_TICK);
+		}
+		break;
+	}
+	case CoopRegroupDecisionKind::NudgeClearOfObstructionOnFoot: {
+		SpawnLocalPlayerNearCoopLead(localPid, leadPos, leadYawRad, effectiveAvoid);
+		ShowModeHudBanner("MOVED CLEAR OF CUTSCENE VEHICLE", 2200u, SOUND_CLOCK_TICK);
+		break;
+	}
+	case CoopRegroupDecisionKind::TeleportWithVehicleToRoadNearLead: {
+		if(drivenVeh != nil &&
+		   TryTeleportDrivenVehicleToSafeRoadNearTarget(localPed, drivenVeh, leadPos, leadYawRad, localPid, effectiveAvoid)){
+			ShowModeHudBanner("TELEPORTED WITH VEHICLE NEAR SCRIPT LEAD", 2200u, SOUND_CLOCK_TICK);
+		}else{
+			SpawnLocalPlayerNearCoopLead(localPid, leadPos, leadYawRad, effectiveAvoid);
+			ShowModeHudBanner("NO SAFE ROAD NEARBY - TELEPORTED ON FOOT", 2400u, SOUND_CLOCK_TICK);
+		}
+		break;
+	}
+	case CoopRegroupDecisionKind::FollowDriverVehicle: {
+		gPendingCoopPassengerFollow = {};
+		gPendingCoopPassengerFollow.active = true;
+		gPendingCoopPassengerFollow.vehNetId = paxVehNetId;
+		gPendingCoopPassengerFollow.seat = paxSeat;
+		gPendingCoopPassengerFollow.driverPlayerId = paxDriverPid;
+		gPendingCoopPassengerFollow.fallbackLeadPos = leadPos;
+		gPendingCoopPassengerFollow.fallbackLeadYawRad = leadYawRad;
+		if(effectiveAvoid != nullptr)
+			gPendingCoopPassengerFollow.avoidZone = *effectiveAvoid;
+		gPendingCoopPassengerFollow.wasObstructed =
+			(reason == CoopRegroupTriggerReason::CutsceneVehicleObstruction || forcedYield ||
+			 (effectiveAvoid != nullptr && IsPointInCoopObstructionZone(effectivePos, 2.6f, *effectiveAvoid)));
+		gPendingCoopPassengerFollow.returnToSavedSpot = false;
+		gPendingCoopPassengerFollow.deadlineMs = nowMs + 2500u;
+		break;
+	}
+	case CoopRegroupDecisionKind::TeleportOnFootNearLead: {
+		SpawnLocalPlayerNearCoopLead(localPid, leadPos, leadYawRad, effectiveAvoid);
+		if(!mandatoryIntroOrReload && reason != CoopRegroupTriggerReason::IntroOrReloadForced){
+			if(role == CoopPlayerVehicleRole::DriverNonRoadVehicle ||
+			   role == CoopPlayerVehicleRole::PassengerInNpcOrNonRoadVehicle){
+				ShowModeHudBanner("NO SAFE ROAD NEARBY - TELEPORTED ON FOOT", 2400u, SOUND_CLOCK_TICK);
+			}else{
+				ShowModeHudBanner("TELEPORTED NEAR SCRIPT LEAD", 2000u, SOUND_CLOCK_TICK);
+			}
+		}
+		break;
+	}
+	}
+
+	if(savedCutsceneState != nullptr)
+		*savedCutsceneState = {};
+}
+
+void StepPendingCoopPassengerFollow(CPlayerPed *localPed, uint8_t localPid, uint32_t nowMs)
+{
+	if(!gPendingCoopPassengerFollow.active || localPed == nil || !gClient)
+		return;
+	auto &pf = gPendingCoopPassengerFollow;
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+		return;
+
+	CVehicle *veh = (pf.vehNetId != kInvalidEntityId) ? FindSyncedVehicleByNetId(pf.vehNetId) : nil;
+	const bool vehAlive = (veh != nil && veh->GetStatus() != STATUS_WRECKED &&
+	                       !veh->bRenderScorched && veh->m_fHealth > 0.0f);
+
+	auto fallbackNow = [&]() {
+		const Vec3 fbPos = pf.fallbackLeadPos;
+		const float fbYaw = pf.fallbackLeadYawRad;
+		const CoopObstructionZone az = pf.avoidZone;
+		const bool wasObs = pf.wasObstructed;
+		const bool retSaved = pf.returnToSavedSpot;
+		pf = {};
+		if(retSaved){
+			const CVector dest = ClampToSafeWorldSectorBounds(fbPos);
+			localPed->Teleport(dest);
+			localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+			localPed->SetHeading(fbYaw);
+			CStreaming::LoadScene(dest);
+			TheCamera.Fade(0.0f, FADE_IN);
+			TheCamera.RestoreWithJumpCut();
+			return;
+		}
+		SpawnLocalPlayerNearCoopLead(localPid, fbPos, fbYaw, az.active ? &az : nullptr);
+		ShowModeHudBanner(wasObs ? "MOVED CLEAR OF CUTSCENE VEHICLE"
+		                         : "NO SAFE ROAD NEARBY - TELEPORTED ON FOOT",
+		                  2400u, SOUND_CLOCK_TICK);
+	};
+
+	if(!vehAlive){
+		fallbackNow();
+		return;
+	}
+
+	const CVector vp = veh->GetPosition();
+	const float dx = vp.x - pf.fallbackLeadPos.x;
+	const float dy = vp.y - pf.fallbackLeadPos.y;
+	const bool vehInRange = (dx * dx + dy * dy) <= (kCoopRetainPositionMaxDistMeters * kCoopRetainPositionMaxDistMeters);
+	const bool vehClearOfAvoid = !pf.avoidZone.active ||
+		!IsPointInCoopObstructionZone({ vp.x, vp.y, vp.z }, 2.6f, pf.avoidZone);
+
+	if(vehInRange && vehClearOfAvoid){
+		if(IsLocalPlayerPassenger() && gClient->LocalVehicleId() == pf.vehNetId){
+			pf = {};
+			return;
+		}
+		if(pf.lastRequestMs == 0u || nowMs - pf.lastRequestMs >= 350u){
+			const CVector doorSpot = ComputeSafeDoorExitWorldPos(veh, pf.seat, localPed);
+			Re3SpawnQueryState st{};
+			st.ignoreEntity = localPed;
+			Re3EnsureSceneLoaded({ vp.x, vp.y, vp.z }, &st);
+			localPed->Teleport(ClampToSafeWorldSectorBounds({ doorSpot.x, doorSpot.y, doorSpot.z }));
+			localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+			localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+			gClient->RequestVehicleSeat(pf.vehNetId, pf.seat, 4u);
+			pf.lastRequestMs = nowMs;
+		}
+	}
+
+	if(nowMs >= pf.deadlineMs){
+		if(IsLocalPlayerPassenger() && gClient->LocalVehicleId() == pf.vehNetId && vehInRange && vehClearOfAvoid){
+			pf = {};
+			return;
+		}
+		fallbackNow();
+	}
+}
+
 void StepStoryCoopRuntime(uint32_t nowMs)
 {
 	if(!gClient || gClient->GetState() != NetClientSession::State::Connected)
@@ -8673,6 +9512,22 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			gActiveCoopCampaignId = leadEv.campaignId;
 		char msg[96]{};
 		if(leadEv.leadPlayerId == localPid){
+			// If we were watching a replicated non-lead cutscene when promoted to Script Lead
+			// (e.g., old Lead disconnected mid-cutscene), cleanly exit and restore our true spot!
+			if(gPreCutsceneSavedState.valid ||
+			   (!gWasLocalScriptLeadPrev && (CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded()))){
+				gPendingCutsceneSeekMs = 0u;
+				gHasLastCutsceneStreamCamPos = false;
+				RestoreHiddenCutsceneStaticDoors();
+				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+					CCutsceneMgr::FinishCutscene();
+				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
+					CCutsceneMgr::DeleteCutsceneData();
+				if(gPreCutsceneSavedState.valid){
+					RestoreSavedCutscenePositionOnly(localPed, gPreCutsceneSavedState, nowMs);
+					gPreCutsceneSavedState = {};
+				}
+			}
 			const bool promotedFromNonLead = !gWasLocalScriptLeadPrev &&
 				(leadEv.reason == CoopLeadReason::Failover || leadEv.reason == CoopLeadReason::ManualTransfer);
 			if(promotedFromNonLead){
@@ -8704,6 +9559,36 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				if(CTheScripts::OnAMissionFlag != 0u)
 					*(int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
 				CTheScripts::MissionCleanUp.Process();
+			}
+			// If the previous Lead disconnected or transferred mid-cutscene, exit the replicated
+			// cutscene immediately so this peer is never stranded at streamVec.
+			CoopPreCutsceneSavedState interruptedCutsceneState{};
+			bool exitedMidCutscene = false;
+			if(gPreCutsceneSavedState.valid || CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CCutsceneMgr::HasLoaded()){
+				gPendingCutsceneSeekMs = 0u;
+				gHasLastCutsceneStreamCamPos = false;
+				RestoreHiddenCutsceneStaticDoors();
+				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
+					CCutsceneMgr::FinishCutscene();
+				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
+					CCutsceneMgr::DeleteCutsceneData();
+				if(gPreCutsceneSavedState.valid){
+					interruptedCutsceneState = gPreCutsceneSavedState;
+					gPreCutsceneSavedState = {};
+					exitedMidCutscene = true;
+				}
+			}
+			if(leadEv.reason == CoopLeadReason::Failover || leadEv.reason == CoopLeadReason::ManualTransfer){
+				ReleaseCutsceneSavedVehiclePin(gPendingLeadPromotionRegroup.cutsceneSavedState);
+				gPendingLeadPromotionRegroup = {};
+				gPendingLeadPromotionRegroup.active = true;
+				gPendingLeadPromotionRegroup.newLeadPlayerId = leadEv.leadPlayerId;
+				gPendingLeadPromotionRegroup.sinceMs = nowMs;
+				gPendingLeadPromotionRegroup.hadCutsceneSavedState = exitedMidCutscene;
+				if(exitedMidCutscene)
+					gPendingLeadPromotionRegroup.cutsceneSavedState = interruptedCutsceneState;
+			}else if(exitedMidCutscene){
+				RestoreSavedCutscenePositionOnly(localPed, interruptedCutsceneState, nowMs);
 			}
 			const std::string leadName = ResolveCrewMemberDisplayName(leadEv.leadPlayerId);
 			std::snprintf(msg, sizeof(msg), "%s IS NOW THE STORY SCRIPT LEAD", leadName.c_str());
@@ -9196,19 +10081,70 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			const float fov = TheCamera.Cams[TheCamera.ActiveCam].FOV;
 			cs.fovDeg = (fov >= 20.0f && fov <= 120.0f) ? fov : 70.0f;
 			gClient->SendCoopScriptedCamera(cs);
+		}
+		// While Lead is in a widescreen scripted vehicle sequence (e.g., Cipriani's Chauffeur
+		// driving Toni's Mafia Sentinel out of Joey's garage, or any scripted autopilot car),
+		// proactively nudge any obstructing non-lead player (on foot OR in a vehicle) clear of the path!
+		if(scriptedCamNow && localPed != nil && !gRemoteProxies.empty()){
+			const CVector lp = localPed->GetPosition();
+			const CoopObstructionZone joeyZone = MakeCiprianiChauffeurJoeyGarageCorridor();
+			const bool nearJoeyGarage =
+				IsPointInCoopObstructionZone({ lp.x, lp.y, lp.z }, 4.0f, joeyZone);
+			CoopObstructionZone liveVehZone{};
+			if(localPed->bInVehicle && localPed->m_pMyVehicle != nil){
+				CVehicle *lv = localPed->m_pMyVehicle;
+				const bool ctrlDisabled = (CPad::GetPad(0) != nil && CPad::GetPad(0)->DisablePlayerControls != 0);
+				const bool scriptedAuto = ShouldPreserveLocalScriptedAutopilot(
+					lv->GetStatus(), lv->AutoPilot.m_nCarMission, lv->AutoPilot.m_nTempAction,
+					lv->VehicleCreatedBy == MISSION_VEHICLE, ctrlDisabled, true);
+				if(scriptedAuto || nearJoeyGarage){
+					const CVector vp = lv->GetPosition();
+					const CVector vf = lv->GetForward();
+					const CVector &dest = lv->AutoPilot.m_vecDestinationCoors;
+					const bool hasDest = (std::fabs(dest.x) > 0.1f || std::fabs(dest.y) > 0.1f);
+					const Vec3 destVec{ dest.x, dest.y, dest.z };
+					liveVehZone = MakeScriptedVehicleCorridor(
+						{ vp.x, vp.y, vp.z }, { vf.x, vf.y, vf.z },
+						hasDest ? &destVec : nullptr);
+				}
+			}
+			if(liveVehZone.active || nearJoeyGarage){
+				for(const auto &rkv : gRemoteProxies){
+					const auto &snap = rkv.second.lastSampled;
+					if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
+						continue;
+					const float rad = snap.inVehicle ? 2.6f : 0.85f;
+					const bool inLive = liveVehZone.active &&
+						IsPointInCoopObstructionZone(snap.rootPos, rad, liveVehZone);
+					const bool inJoey = nearJoeyGarage &&
+						IsPointInCoopObstructionZone(snap.rootPos, rad, joeyZone);
+					if(!inLive && !inJoey)
+						continue;
+					const uint32_t lastSent = gLastLeadYieldSentMsByPid[rkv.first];
+					if(lastSent != 0u && nowMs >= lastSent && (nowMs - lastSent) < 1500u)
+						continue;
+					gLastLeadYieldSentMsByPid[rkv.first] = nowMs;
+					CoopObjectiveTriggerEvent yev{};
+					yev.kind = CoopObjectiveTriggerKind::CutsceneVehicleYield;
+					yev.auxByte = static_cast<uint8_t>(rkv.first + 1u);
+					yev.pos = { lp.x, lp.y, lp.z };
+					gClient->SendCoopObjectiveTrigger(yev);
+				}
+			}
 		}else if(!scriptedCamNow && gPrevLeadScriptedCamActive){
+			gLastLeadYieldSentMsByPid.clear();
 			CoopScriptedCameraState cs{};
 			cs.active = false;
 			gClient->SendCoopScriptedCamera(cs);
 			// If a widescreen in-game cutscene drove Lead out of a garage (e.g. Cipriani's Chauffeur
-			// exiting Joey's garage) and left a locked teammate inside a closing/closed garage,
-			// regroup that teammate right beside Lead so they are never sealed inside!
+			// exiting Joey's garage) and left a teammate (on foot OR seated in a vehicle!) inside a
+			// closing/closed garage, rescue that teammate cleanly so they are never sealed inside!
 			if(localPed != nil && !gRemoteProxies.empty()){
 				const CVector lp = localPed->GetPosition();
 				const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
 				for(const auto &rkv : gRemoteProxies){
 					const auto &snap = rkv.second.lastSampled;
-					if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u || snap.inVehicle)
+					if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
 						continue;
 					bool trappedInGarage = false;
 					for(uint32 gi = 0u; gi < numGar; ++gi){
@@ -9868,6 +10804,12 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				gLastAppliedCoopWorldReloadSeq = ms.worldReloadSeq;
 				gPendingCutsceneSeekMs = 0u;
 				gHasLastCutsceneStreamCamPos = false;
+				ReleaseCutsceneSavedVehiclePin(gPreCutsceneSavedState);
+				gPreCutsceneSavedState = {};
+				ReleaseCutsceneSavedVehiclePin(gPendingLeadPromotionRegroup.cutsceneSavedState);
+				gPendingLeadPromotionRegroup = {};
+				gPendingCoopPassengerFollow = {};
+				gLastCutsceneEndMissionSeq = 0u;
 				RestoreHiddenCutsceneStaticDoors();
 				ClearSyncedCoopMissionBlips();
 				ClearSyncedCoopMissionObjects();
@@ -9975,10 +10917,65 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					if((std::fabs(lp.x) > 0.1f || std::fabs(lp.y) > 0.1f) && (movedToNewWorld || waitedEnough)){
 						SpawnLocalPlayerNearCoopLead(localPid, lp, lIt->second.lastSampled.bodyYawRad);
 						gPendingCoopReloadRegroup = false;
+						gPendingCoopReloadIsNewGame = false;
 					}
 				}
 			}
 		}
+
+		// Complete deferred Script Lead promotion/failover regroup (250 m retention + road vehicle teleport).
+		if(gPendingLeadPromotionRegroup.active && !gPendingCoopReloadRegroup &&
+		   !CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			const uint8_t newLeadId = gPendingLeadPromotionRegroup.newLeadPlayerId;
+			if(auto lIt = gRemoteProxies.find(newLeadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u){
+				const Vec3 &lp = lIt->second.lastSampled.rootPos;
+				if(std::fabs(lp.x) > 0.1f || std::fabs(lp.y) > 0.1f){
+					CoopPreCutsceneSavedState *savedPtr = gPendingLeadPromotionRegroup.hadCutsceneSavedState
+						? &gPendingLeadPromotionRegroup.cutsceneSavedState
+						: nullptr;
+					ExecuteStoryCoopProximityRegroup(
+						CoopRegroupTriggerReason::ScriptLeadPromoted,
+						lp, lIt->second.lastSampled.bodyYawRad,
+						nullptr, savedPtr, nowMs);
+					gPendingLeadPromotionRegroup = {};
+				}
+			}else if(nowMs >= gPendingLeadPromotionRegroup.sinceMs &&
+			         (nowMs - gPendingLeadPromotionRegroup.sinceMs) >= 2500u){
+				if(gPendingLeadPromotionRegroup.hadCutsceneSavedState)
+					RestoreSavedCutscenePositionOnly(localPed, gPendingLeadPromotionRegroup.cutsceneSavedState, nowMs);
+				gPendingLeadPromotionRegroup = {};
+			}
+		}
+
+		// Detect cutscene-less mission starts (e.g. payphone missions) so teammates >250 m away
+		// still regroup (with their road vehicle if possible) while close-by crew stay untouched.
+		if(gClient->HasReceivedCoopMissionState()){
+			if(!gHasInitializedNonLeadMissionSeq){
+				gHasInitializedNonLeadMissionSeq = true;
+				gLastNonLeadMissionSeq = ms.missionSeq;
+			}else if(ms.missionSeq != gLastNonLeadMissionSeq){
+				gLastNonLeadMissionSeq = ms.missionSeq;
+				if(ms.phase == CoopMissionPhase::MissionActive &&
+				   ms.missionSeq != gLastCutsceneEndMissionSeq &&
+				   !gPendingCoopReloadRegroup && !ms.leadPlayingIntro &&
+				   !CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
+				   !gLocalCoopDowned && !gLocalCoopSpectating){
+					const uint8_t leadId = gClient->ScriptLeadPlayerId();
+					if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u){
+						const Vec3 &lp = lIt->second.lastSampled.rootPos;
+						if(std::fabs(lp.x) > 0.1f || std::fabs(lp.y) > 0.1f){
+							ExecuteStoryCoopProximityRegroup(
+								CoopRegroupTriggerReason::MissionStartNoCutscene,
+								lp, lIt->second.lastSampled.bodyYawRad,
+								nullptr, nullptr, nowMs);
+						}
+					}
+				}
+			}
+		}
+
+		// Pump passenger follow/re-seat after driver vehicle teleport or cutscene restoration.
+		StepPendingCoopPassengerFollow(localPed, localPid, nowMs);
 
 		// 4a. Sync story island unlocks, building swaps / hidden doors (Luigi's Club, Callahan Bridge),
 		//     MI_SPECIAL01..04 story character models, and Claude's prison jumpsuit vs leather jacket!
@@ -10306,8 +11303,11 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
 					CCutsceneMgr::DeleteCutsceneData();
 
-				if(localPed != nil && localPed->bInVehicle)
-					DetachLocalPlayerFromVehicle(localPed);
+				// Snapshot pre-cutscene position & driver/passenger vehicle BEFORE moving localPed
+				// to streamVec so close-by players retain their spot/car and >250 m drivers can
+				// teleport with their road vehicle once the cutscene ends.
+				gPendingCoopPassengerFollow = {};
+				SnapshotPreCutsceneLocalState(localPed);
 
 				// 1. Preload all MI_SPECIAL01..04, MI_CUTOBJ01..05, and actor models BEFORE LoadCutsceneData
 				//    so CAnimBlendAssocGroup::CreateAssociations finds every model cleanly!
@@ -10486,33 +11486,31 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}else if(ce.action == CoopCutsceneAction::EndAndRegroup){
 				gPendingCutsceneSeekMs = 0u;
 				gHasLastCutsceneStreamCamPos = false;
+				gLastCutsceneEndMissionSeq = ms.missionSeq;
+				const bool mandatoryIntroOrReload =
+					IsIntroCutsceneRequiringMandatoryRegroup(ce.cutsceneName) ||
+					gPendingCoopReloadRegroup || ms.leadPlayingIntro;
 				gPendingCoopReloadRegroup = false;
+				gPendingCoopReloadIsNewGame = false;
 				RestoreHiddenCutsceneStaticDoors();
 				if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing())
 					CCutsceneMgr::FinishCutscene();
 				if(CCutsceneMgr::HasLoaded() || CCutsceneMgr::ms_cutsceneLoadStatus != 0u)
 					CCutsceneMgr::DeleteCutsceneData();
 				if(localPed != nil && (std::fabs(ce.regroupPos.x) > 0.1f || std::fabs(ce.regroupPos.y) > 0.1f)){
-					CVector leadTarget = ClampToSafeWorldSectorBounds(ce.regroupPos);
-					DetachLocalPlayerFromVehicle(localPed);
-					const eLevelName targetLevel = CTheZones::GetLevelFromPosition(&leadTarget);
-					if(targetLevel != CGame::currLevel){
-						CTimer::Suspend();
-						CGame::currLevel = targetLevel;
-						CCollision::SortOutCollisionAfterLoad();
-						CTimer::Resume();
-					}
-					CStreaming::LoadScene(leadTarget);
-					CStreaming::LoadAllRequestedModels(false);
-					const CVector safe = FindSafeCoopRegroupSpot(
-						leadTarget, ce.regroupHeadingRad, static_cast<uint8_t>((localPid % 3u) + 1u));
-					localPed->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-					localPed->SetTurnSpeed(0.0f, 0.0f, 0.0f);
-					localPed->Teleport(safe);
-					localPed->m_fRotationCur = ce.regroupHeadingRad;
-					localPed->m_fRotationDest = ce.regroupHeadingRad;
-					TheCamera.Fade(0.0f, FADE_IN);
-					TheCamera.RestoreWithJumpCut();
+					const CoopObstructionZone joeyZone = MakeCiprianiChauffeurJoeyGarageCorridor();
+					const bool isCipriani = IsCiprianiChauffeurCutscene(ce.cutsceneName, ms.missionTitle);
+					const CoopObstructionZone *avoidZone = isCipriani ? &joeyZone : nullptr;
+					ExecuteStoryCoopProximityRegroup(
+						CoopRegroupTriggerReason::CutsceneEnd,
+						ce.regroupPos, ce.regroupHeadingRad,
+						avoidZone,
+						gPreCutsceneSavedState.valid ? &gPreCutsceneSavedState : nullptr,
+						nowMs,
+						mandatoryIntroOrReload);
+				}else if(gPreCutsceneSavedState.valid){
+					RestoreSavedCutscenePositionOnly(localPed, gPreCutsceneSavedState, nowMs);
+					gPreCutsceneSavedState = {};
 				}
 			}else if(ce.action == CoopCutsceneAction::SkipVote && CCutsceneMgr::IsRunning()){
 				if(ce.senderPlayerId == gClient->ScriptLeadPlayerId())
@@ -10637,25 +11635,41 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
-		// 4g. Drain Lead-broadcast objective triggers (e.g. CrewWarpToCoord on mission teleports)
+		// 4g. Drain Lead-broadcast objective triggers (CrewWarpToCoord & live CutsceneVehicleYield)
 		CoopObjectiveTriggerEvent rxTrig{};
 		while(gClient->PopCoopObjectiveTriggerEvent(rxTrig)){
-			if(rxTrig.kind == CoopObjectiveTriggerKind::CrewWarpToCoord && localPed != nil &&
-			   !gLocalCoopDowned && !gLocalCoopSpectating){
+			if(localPed == nil || gLocalCoopDowned || gLocalCoopSpectating)
+				continue;
+			if(rxTrig.kind == CoopObjectiveTriggerKind::CrewWarpToCoord){
 				const bool targetedForceRegroup = (rxTrig.auxByte == static_cast<uint8_t>(localPid + 1u));
 				if(rxTrig.auxByte != 0u && !targetedForceRegroup)
 					continue;
-				const CVector lp = localPed->GetPosition();
-				const float dx = lp.x - rxTrig.pos.x;
-				const float dy = lp.y - rxTrig.pos.y;
-				if(targetedForceRegroup || dx * dx + dy * dy > 35.0f * 35.0f){
-					const float ang = static_cast<float>(localPid) * 1.57f;
-					const Vec3 warpPos{ rxTrig.pos.x + std::cos(ang) * 2.5f,
-					                    rxTrig.pos.y + std::sin(ang) * 2.5f,
-					                    rxTrig.pos.z + 0.5f };
-					TeleportLocalPlayerToSafeStreet(ArenaMapId::LibertyCity, localPid, &warpPos);
-					ShowModeHudBanner("REGROUPED WITH SCRIPT LEAD", 1800u, SOUND_CLOCK_TICK);
-				}
+				float leadYaw = localPed->m_fRotationCur;
+				const uint8_t leadId = gClient->ScriptLeadPlayerId();
+				if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u)
+					leadYaw = lIt->second.lastSampled.bodyYawRad;
+				ExecuteStoryCoopProximityRegroup(
+					targetedForceRegroup ? CoopRegroupTriggerReason::GarageTrapForced
+					                     : CoopRegroupTriggerReason::CrewWarpToCoord,
+					rxTrig.pos, leadYaw,
+					nullptr, nullptr, nowMs);
+			}else if(rxTrig.kind == CoopObjectiveTriggerKind::CutsceneVehicleYield){
+				const bool targetedMe = (rxTrig.auxByte == static_cast<uint8_t>(localPid + 1u));
+				if(rxTrig.auxByte != 0u && !targetedMe)
+					continue;
+				float leadYaw = localPed->m_fRotationCur;
+				const uint8_t leadId = gClient->ScriptLeadPlayerId();
+				if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u)
+					leadYaw = lIt->second.lastSampled.bodyYawRad;
+				const CoopObstructionZone joeyZone = MakeCiprianiChauffeurJoeyGarageCorridor();
+				const bool nearJoey = IsPointInCoopObstructionZone(rxTrig.pos, 4.0f, joeyZone);
+				CoopObstructionZone avoidZone = nearJoey
+					? joeyZone
+					: MakeScriptedVehicleCorridor(rxTrig.pos, { -std::sin(leadYaw), std::cos(leadYaw), 0.0f });
+				ExecuteStoryCoopProximityRegroup(
+					CoopRegroupTriggerReason::CutsceneVehicleObstruction,
+					rxTrig.pos, leadYaw,
+					&avoidZone, nullptr, nowMs, false, true);
 			}
 		}
 
@@ -18595,6 +19609,10 @@ bool RequestReloadStoryCoopHostWorld(const std::string &coopSavePath,
 	if(gRole != SessionRole::HostListenServer || !gHostCoordinator || !gClient ||
 	   gHostCoordinator->Manifest().mode != GameModeId::StoryCoop)
 		return false;
+	if(!coopSavePath.empty() && !VerifyTempSaveFile(coopSavePath)){
+		ShowModeHudBanner("CANNOT LOAD SAVE - CORRUPT OR MISSING PLAYER DATA", 3200u, SOUND_FRONTEND_FAIL);
+		return false;
+	}
 	gPendingTransition.Clear();
 	gPendingTransition.kind = SessionTransitionKind::ReloadStoryCoopHostWorld;
 	gPendingTransition.mode = GameModeId::StoryCoop;
@@ -18686,6 +19704,10 @@ bool ExecutePendingWorldTransition()
 		if(gRole != SessionRole::HostListenServer || !gHostCoordinator || !gClient ||
 		   gHostCoordinator->Manifest().mode != GameModeId::StoryCoop)
 			return false;
+		if(!req.coopSavePath.empty() && !VerifyTempSaveFile(req.coopSavePath)){
+			ShowModeHudBanner("CANNOT LOAD SAVE - CORRUPT OR MISSING PLAYER DATA", 3200u, SOUND_FRONTEND_FAIL);
+			return false;
+		}
 
 		// Ensure Host (P0) owns Script Lead so the newly reloaded main.scm is authoritative.
 		if(gHostCoordinator->ScriptLeadPlayerId() != 0u)
@@ -21615,12 +22637,17 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 	case MpMenuRowAction::HostOrDisconnect:
 		if(snap.role == SessionRole::Offline){
 			if(gSelectedMode == GameModeId::StoryCoop &&
-			   gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size() &&
-			   gCoopSaveChoices[gSelectedCoopSaveChoiceIdx].source == coopsave::CoopStartSource::ImportSinglePlayerSlot){
-				// Automatically clone selected SP save into a Co-op slot before launching!
-				std::string cloneMsg;
-				if(!ImportSelectedSpSaveToCoop(&cloneMsg)){
-					outNotice = cloneMsg;
+			   gSelectedCoopSaveChoiceIdx < gCoopSaveChoices.size()){
+				const auto &ch = gCoopSaveChoices[gSelectedCoopSaveChoiceIdx];
+				if(ch.source == coopsave::CoopStartSource::ImportSinglePlayerSlot){
+					// Automatically clone selected SP save into a Co-op slot before launching!
+					std::string cloneMsg;
+					if(!ImportSelectedSpSaveToCoop(&cloneMsg)){
+						outNotice = cloneMsg;
+						return false;
+					}
+				}else if(!ch.savePath.empty() && !VerifyTempSaveFile(ch.savePath)){
+					outNotice = "SAVE CORRUPT (MISSING PLAYER DATA)";
 					return false;
 				}
 			}
@@ -21657,7 +22684,9 @@ bool ActivateMultiplayerMenuAction(MpMenuRowAction action, int auxIndex,
 			}
 		}
 		if(!RequestReloadStoryCoopHostWorld(savePath, campId, false)){
-			outNotice = "WORLD RELOAD UNAVAILABLE";
+			outNotice = (!savePath.empty() && !VerifyTempSaveFile(savePath))
+				? "SAVE CORRUPT (MISSING PLAYER DATA)"
+				: "WORLD RELOAD UNAVAILABLE";
 			return false;
 		}
 		outNotice = savePath.empty() ? "STARTING NEW CO-OP GAME..." : "LOADING CO-OP SAVE...";

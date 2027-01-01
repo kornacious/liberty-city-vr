@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -657,7 +659,8 @@ enum class CoopObjectiveTriggerKind : uint8_t {
 	RequestLeadTransfer = 7,
 	PlayerProfileSync = 8,
 	CrewWarpToCoord = 9,
-	MissionObjectDamaged = 10
+	MissionObjectDamaged = 10,
+	CutsceneVehicleYield = 11
 };
 
 struct CoopObjectiveTriggerEvent {
@@ -705,7 +708,7 @@ struct CoopObjectiveTriggerEvent {
 		   !r.ReadF32(pos.x) || !r.ReadF32(pos.y) || !r.ReadF32(pos.z) ||
 		   !r.ReadU32(rawMoney) || !r.ReadU8(health) || !r.ReadU8(armour) || !r.ReadU16(weaponMask))
 			return false;
-		if(k > static_cast<uint8_t>(CoopObjectiveTriggerKind::MissionObjectDamaged))
+		if(k > static_cast<uint8_t>(CoopObjectiveTriggerKind::CutsceneVehicleYield))
 			return false;
 		kind = static_cast<CoopObjectiveTriggerKind>(k);
 		money = static_cast<int32_t>(rawMoney);
@@ -1013,6 +1016,207 @@ inline Vec3 ComputeCrewRegroupOffsetPos(const Vec3 &leadPos, float leadHeadingRa
 		leadPos.y + std::cos(ang) * radius,
 		leadPos.z
 	};
+}
+
+// Story Co-op proximity retention & vehicle-aware regroup policy constants.
+constexpr float kCoopRetainPositionMaxDistMeters = 250.0f;
+constexpr float kCoopVehicleRoadSearchRadiusMeters = 65.0f;
+constexpr float kCoopVehicleRoadMaxHeightDeltaMeters = 18.0f;
+
+// Oriented 2D corridor + Z band representing a cutscene vehicle's exclusion zone
+// (e.g., Joey's garage interior + driveway exit for Cipriani's Chauffeur, or any live
+// scripted/widescreen cutscene vehicle trajectory).
+struct CoopObstructionZone {
+	bool active = false;
+	Vec3 center{};
+	float forwardX = 0.0f;
+	float forwardY = 1.0f;
+	float halfWidth = 0.0f;
+	float halfLength = 0.0f;
+	float minZ = -1000.0f;
+	float maxZ = 1000.0f;
+};
+
+inline bool IsPointInCoopObstructionZone(const Vec3 &pos, float entityRadiusM, const CoopObstructionZone &zone)
+{
+	if(!zone.active)
+		return false;
+	const float pad = std::max(0.0f, entityRadiusM);
+	if(pos.z + pad < zone.minZ || pos.z - pad > zone.maxZ)
+		return false;
+	const float dx = pos.x - zone.center.x;
+	const float dy = pos.y - zone.center.y;
+	const float along = dx * zone.forwardX + dy * zone.forwardY;
+	const float across = dx * zone.forwardY - dy * zone.forwardX;
+	return std::fabs(along) <= (zone.halfLength + pad) &&
+	       std::fabs(across) <= (zone.halfWidth + pad);
+}
+
+// Covers Joey's garage interior, doorway, and driveway exit onto the Trenton road
+// where Toni's Mafia Sentinel drives out in Cipriani's Chauffeur (x in [1181.5, 1201.5],
+// y in [-879.0, -844.0], z in [12.0, 20.0]).
+inline CoopObstructionZone MakeCiprianiChauffeurJoeyGarageCorridor()
+{
+	CoopObstructionZone z{};
+	z.active = true;
+	z.center = { 1191.5f, -861.5f, 15.0f };
+	z.forwardX = 0.0f;
+	z.forwardY = 1.0f;
+	z.halfWidth = 10.0f;
+	z.halfLength = 17.5f;
+	z.minZ = 12.0f;
+	z.maxZ = 20.0f;
+	return z;
+}
+
+// Builds an oriented corridor along any live scripted/widescreen cutscene vehicle path.
+inline CoopObstructionZone MakeScriptedVehicleCorridor(const Vec3 &vehPos,
+                                                       const Vec3 &vehForward,
+                                                       const Vec3 *destPos = nullptr,
+                                                       float halfWidthM = 4.2f,
+                                                       float backMarginM = 5.0f,
+                                                       float forwardLengthM = 22.0f)
+{
+	float fx = vehForward.x;
+	float fy = vehForward.y;
+	float fwdLen = forwardLengthM;
+	if(destPos != nullptr){
+		const float ddx = destPos->x - vehPos.x;
+		const float ddy = destPos->y - vehPos.y;
+		const float dlen = std::sqrt(ddx * ddx + ddy * ddy);
+		if(dlen >= 2.0f && dlen <= 60.0f){
+			fx = ddx / dlen;
+			fy = ddy / dlen;
+			fwdLen = std::max(forwardLengthM, dlen + 6.0f);
+		}
+	}
+	const float flen = std::sqrt(fx * fx + fy * fy);
+	if(flen > 1e-4f){
+		fx /= flen;
+		fy /= flen;
+	}else{
+		fx = 0.0f;
+		fy = 1.0f;
+	}
+	const float back = std::max(2.0f, backMarginM);
+	const float totalLen = back + fwdLen;
+	const float centerOffset = (fwdLen - back) * 0.5f;
+	CoopObstructionZone z{};
+	z.active = true;
+	z.center = { vehPos.x + fx * centerOffset, vehPos.y + fy * centerOffset, vehPos.z };
+	z.forwardX = fx;
+	z.forwardY = fy;
+	z.halfWidth = std::max(2.0f, halfWidthM);
+	z.halfLength = totalLen * 0.5f;
+	z.minZ = vehPos.z - 3.0f;
+	z.maxZ = vehPos.z + 5.0f;
+	return z;
+}
+
+inline std::string ToLowerAsciiCoop(const std::string &in)
+{
+	std::string out;
+	out.reserve(in.size());
+	for(unsigned char ch : in)
+		out.push_back(static_cast<char>(std::tolower(ch)));
+	return out;
+}
+
+// Intro cutscenes (Bank Robbery / Callahan Bridge prison break) always require full regroup.
+inline bool IsIntroCutsceneRequiringMandatoryRegroup(const std::string &cutsceneName)
+{
+	const std::string lower = ToLowerAsciiCoop(cutsceneName);
+	return lower == "bet" || lower == "jb";
+}
+
+// Matches Cipriani's Chauffeur cutscene/mission identifiers (Joey's 4th mission).
+inline bool IsCiprianiChauffeurCutscene(const std::string &cutsceneName, const std::string &missionTitle)
+{
+	const std::string cn = ToLowerAsciiCoop(cutsceneName);
+	if(cn == "j4_eth" || cn == "joey4" || cn == "j4_tbc" || cn.rfind("j4_", 0) == 0)
+		return true;
+	const std::string mt = ToLowerAsciiCoop(missionTitle);
+	if(mt.find("cipriani") != std::string::npos || mt.find("chauffeur") != std::string::npos)
+		return true;
+	return false;
+}
+
+enum class CoopRegroupTriggerReason : uint8_t {
+	CutsceneEnd = 0,
+	MissionStartNoCutscene = 1,
+	CrewWarpToCoord = 2,
+	ScriptLeadPromoted = 3,
+	CutsceneVehicleObstruction = 4,
+	GarageTrapForced = 5,
+	IntroOrReloadForced = 6
+};
+
+enum class CoopPlayerVehicleRole : uint8_t {
+	OnFoot = 0,
+	DriverRoadVehicle = 1,
+	DriverNonRoadVehicle = 2,
+	PassengerInPlayerVehicle = 3,
+	PassengerInNpcOrNonRoadVehicle = 4
+};
+
+enum class CoopRegroupDecisionKind : uint8_t {
+	RetainPosition = 0,
+	NudgeClearOfObstructionWithVehicle = 1,
+	NudgeClearOfObstructionOnFoot = 2,
+	TeleportWithVehicleToRoadNearLead = 3,
+	FollowDriverVehicle = 4,
+	TeleportOnFootNearLead = 5
+};
+
+struct CoopRegroupInput {
+	CoopRegroupTriggerReason reason = CoopRegroupTriggerReason::CutsceneEnd;
+	CoopPlayerVehicleRole vehicleRole = CoopPlayerVehicleRole::OnFoot;
+	Vec3 playerPos{};
+	Vec3 leadPos{};
+	float maxRetainDistMeters = kCoopRetainPositionMaxDistMeters;
+	bool mandatoryIntroOrReload = false;
+	bool forcedYield = false;
+	CoopObstructionZone obstructionZone{};
+	float entityRadiusMeters = 0.8f;
+};
+
+inline CoopRegroupDecisionKind DecideCoopNonLeadRegroup(const CoopRegroupInput &in)
+{
+	if(in.mandatoryIntroOrReload || in.reason == CoopRegroupTriggerReason::IntroOrReloadForced)
+		return CoopRegroupDecisionKind::TeleportOnFootNearLead;
+
+	if(in.reason == CoopRegroupTriggerReason::GarageTrapForced){
+		if(in.vehicleRole == CoopPlayerVehicleRole::DriverRoadVehicle)
+			return CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle;
+		if(in.vehicleRole == CoopPlayerVehicleRole::PassengerInPlayerVehicle)
+			return CoopRegroupDecisionKind::FollowDriverVehicle;
+		return CoopRegroupDecisionKind::TeleportOnFootNearLead;
+	}
+
+	const float dx = in.playerPos.x - in.leadPos.x;
+	const float dy = in.playerPos.y - in.leadPos.y;
+	const float maxD = std::max(0.0f, in.maxRetainDistMeters);
+	const bool withinRange = (dx * dx + dy * dy) <= (maxD * maxD);
+	const bool obstructed =
+		(in.reason == CoopRegroupTriggerReason::CutsceneVehicleObstruction) ||
+		in.forcedYield ||
+		IsPointInCoopObstructionZone(in.playerPos, in.entityRadiusMeters, in.obstructionZone);
+
+	if(withinRange){
+		if(!obstructed)
+			return CoopRegroupDecisionKind::RetainPosition;
+		if(in.vehicleRole == CoopPlayerVehicleRole::DriverRoadVehicle)
+			return CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle;
+		if(in.vehicleRole == CoopPlayerVehicleRole::PassengerInPlayerVehicle)
+			return CoopRegroupDecisionKind::FollowDriverVehicle;
+		return CoopRegroupDecisionKind::NudgeClearOfObstructionOnFoot;
+	}
+
+	if(in.vehicleRole == CoopPlayerVehicleRole::DriverRoadVehicle)
+		return CoopRegroupDecisionKind::TeleportWithVehicleToRoadNearLead;
+	if(in.vehicleRole == CoopPlayerVehicleRole::PassengerInPlayerVehicle)
+		return CoopRegroupDecisionKind::FollowDriverVehicle;
+	return CoopRegroupDecisionKind::TeleportOnFootNearLead;
 }
 
 // Data-free server-side Story Co-op session coordinator state (runs identically in Listen-Host and libertyvr-server).

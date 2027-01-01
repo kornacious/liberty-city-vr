@@ -740,6 +740,134 @@ int main()
 		CoopSaveChunkMetaPacket decMeta{};
 		assert(decMeta.Decode(br));
 		assert(decMeta.metadataText.size() == 1020u);
+
+		// CutsceneVehicleYield: Lead->Crew relay works; non-lead cannot spoof it.
+		CoopObjectiveTriggerEvent yieldEv{};
+		yieldEv.kind = CoopObjectiveTriggerKind::CutsceneVehicleYield;
+		yieldEv.auxByte = static_cast<uint8_t>(mate.LocalPlayerId() + 1u);
+		yieldEv.pos = { 1191.5f, -870.0f, 15.0f };
+		assert(lead.SendCoopObjectiveTrigger(yieldEv));
+		CoopObjectiveTriggerEvent spoofYield = yieldEv;
+		spoofYield.auxByte = static_cast<uint8_t>(lead.LocalPlayerId() + 1u);
+		assert(mate.SendCoopObjectiveTrigger(spoofYield));
+		step30(6);
+		bool gotYieldOnMate = false;
+		while(mate.PopCoopObjectiveTriggerEvent(rxMateTrig)){
+			if(rxMateTrig.kind == CoopObjectiveTriggerKind::CutsceneVehicleYield &&
+			   rxMateTrig.auxByte == static_cast<uint8_t>(mate.LocalPlayerId() + 1u) &&
+			   std::fabs(rxMateTrig.pos.x - 1191.5f) < 0.25f)
+				gotYieldOnMate = true;
+		}
+		assert(gotYieldOnMate);
+		bool leadGotSpoofYield = false;
+		while(lead.PopCoopObjectiveTriggerEvent(rxLeadTrig)){
+			if(rxLeadTrig.kind == CoopObjectiveTriggerKind::CutsceneVehicleYield)
+				leadGotSpoofYield = true;
+		}
+		assert(!leadGotSpoofYield);
+	}
+
+	// 11. Non-lead proximity retention (<=250 m), Cipriani's Chauffeur & live vehicle obstruction,
+	//     >250 m road-vehicle teleport vs on-foot fallback, passenger follow, and Lead promotion policy.
+	{
+		assert(IsIntroCutsceneRequiringMandatoryRegroup("BET"));
+		assert(IsIntroCutsceneRequiringMandatoryRegroup("jb"));
+		assert(!IsIntroCutsceneRequiringMandatoryRegroup("L1_LG"));
+		assert(!IsIntroCutsceneRequiringMandatoryRegroup("J4_ETH"));
+
+		assert(IsCiprianiChauffeurCutscene("J4_ETH", ""));
+		assert(IsCiprianiChauffeurCutscene("joey4", ""));
+		assert(IsCiprianiChauffeurCutscene("", "Cipriani's Chauffeur"));
+		assert(!IsCiprianiChauffeurCutscene("L1_LG", "Luigi's Girls"));
+
+		const CoopObstructionZone joey = MakeCiprianiChauffeurJoeyGarageCorridor();
+		assert(joey.active);
+		assert(IsPointInCoopObstructionZone({ 1191.5f, -870.0f, 15.0f }, 0.8f, joey)); // inside garage
+		assert(IsPointInCoopObstructionZone({ 1191.5f, -850.0f, 15.0f }, 2.6f, joey)); // driveway exit
+		assert(!IsPointInCoopObstructionZone({ 1210.0f, -855.0f, 15.0f }, 0.8f, joey)); // across sidewalk
+		assert(!IsPointInCoopObstructionZone({ 1191.5f, -830.0f, 15.0f }, 0.8f, joey)); // far north street
+		assert(!IsPointInCoopObstructionZone({ 1191.5f, -860.0f, 32.0f }, 0.8f, joey)); // elevated Z
+
+		const Vec3 vehDest{ 1040.0f, -500.0f, 15.0f };
+		const CoopObstructionZone dyn = MakeScriptedVehicleCorridor(
+			{ 1000.0f, -500.0f, 15.0f }, { 0.0f, 1.0f, 0.0f }, &vehDest);
+		assert(dyn.active);
+		assert(IsPointInCoopObstructionZone({ 1020.0f, -500.0f, 15.0f }, 0.8f, dyn)); // in path toward dest
+		assert(!IsPointInCoopObstructionZone({ 1020.0f, -512.0f, 15.0f }, 0.8f, dyn)); // beside corridor
+
+		const Vec3 leadPos{ 1191.7f, -870.0f, 15.0f };
+
+		// Within 250 m (no obstruction): retain regardless of foot/car/non-road/passenger
+		CoopRegroupInput in{};
+		in.reason = CoopRegroupTriggerReason::CutsceneEnd;
+		in.leadPos = leadPos;
+		in.playerPos = { leadPos.x + 180.0f, leadPos.y + 120.0f, leadPos.z }; // ~216 m <= 250 m
+		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
+		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
+		in.vehicleRole = CoopPlayerVehicleRole::DriverNonRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
+		in.vehicleRole = CoopPlayerVehicleRole::PassengerInPlayerVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
+
+		// Cipriani's Chauffeur obstruction check within 250 m:
+		// Outside Joey's garage exit -> retained; inside corridor -> nudged clear!
+		in.obstructionZone = joey;
+		in.playerPos = { 1212.0f, -855.0f, 15.0f };
+		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
+		in.entityRadiusMeters = 0.8f;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
+
+		in.playerPos = { 1191.5f, -856.0f, 15.0f }; // standing in driveway exit
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionOnFoot);
+
+		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;
+		in.entityRadiusMeters = 2.6f;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle);
+
+		in.vehicleRole = CoopPlayerVehicleRole::PassengerInPlayerVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::FollowDriverVehicle);
+
+		// Beyond 250 m: road driver -> vehicle road teleport; passenger -> follow driver; others -> on foot
+		in.obstructionZone = {};
+		in.playerPos = { leadPos.x + 300.0f, leadPos.y, leadPos.z }; // 300 m > 250 m
+		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportWithVehicleToRoadNearLead);
+
+		in.vehicleRole = CoopPlayerVehicleRole::PassengerInPlayerVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::FollowDriverVehicle);
+
+		in.vehicleRole = CoopPlayerVehicleRole::DriverNonRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportOnFootNearLead);
+
+		in.vehicleRole = CoopPlayerVehicleRole::PassengerInNpcOrNonRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportOnFootNearLead);
+
+		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportOnFootNearLead);
+
+		// Script Lead promotion/failover follows the exact same 250 m + road vehicle rules
+		in.reason = CoopRegroupTriggerReason::ScriptLeadPromoted;
+		in.playerPos = { leadPos.x + 100.0f, leadPos.y, leadPos.z };
+		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
+		in.playerPos = { leadPos.x + 260.0f, leadPos.y, leadPos.z };
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportWithVehicleToRoadNearLead);
+
+		// Mandatory intro/reload forces on-foot regroup even within 250 m
+		in.reason = CoopRegroupTriggerReason::CutsceneEnd;
+		in.playerPos = { leadPos.x + 20.0f, leadPos.y, leadPos.z };
+		in.mandatoryIntroOrReload = true;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportOnFootNearLead);
+
+		// Garage trap rescue: road driver nudges vehicle clear, on-foot teleports near Lead
+		in.mandatoryIntroOrReload = false;
+		in.reason = CoopRegroupTriggerReason::GarageTrapForced;
+		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle);
+		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportOnFootNearLead);
 	}
 
 	std::printf("PASS test-net-story-coop\n");
