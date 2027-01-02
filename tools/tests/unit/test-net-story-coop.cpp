@@ -780,13 +780,24 @@ int main()
 		assert(IsCiprianiChauffeurCutscene("", "Cipriani's Chauffeur"));
 		assert(!IsCiprianiChauffeurCutscene("L1_LG", "Luigi's Girls"));
 
+		const CoopObstructionZone joeyInt = MakeJoeyGarageInteriorZone();
+		assert(joeyInt.active);
+		assert(IsPointInsideJoeyGarageInterior({ 1185.0f, -859.0f, 15.0f }, 0.5f));  // interior center
+		assert(IsPointInsideJoeyGarageInterior({ 1191.54f, -866.05f, 14.0f }, 0.5f)); // jogarageint
+		assert(IsPointInsideJoeyGarageInterior({ 1191.18f, -851.10f, 14.0f }, 0.5f)); // jolightbeams
+		assert(IsPointInsideJoeyGarageInterior({ 1191.43f, -867.41f, 15.0f }, 0.5f)); // joeysdoor threshold
+		assert(!IsPointInsideJoeyGarageInterior({ 1191.69f, -870.0f, 15.0f }, 0.5f)); // outside mission marker
+		assert(!IsPointInsideJoeyGarageInterior({ 1197.79f, -879.08f, 14.0f }, 0.5f)); // outside Trenton road
+		assert(!IsPointInsideJoeyGarageInterior({ 1185.0f, -859.0f, 32.0f }, 0.5f));  // elevated Z
+
 		const CoopObstructionZone joey = MakeCiprianiChauffeurJoeyGarageCorridor();
 		assert(joey.active);
-		assert(IsPointInCoopObstructionZone({ 1191.5f, -870.0f, 15.0f }, 0.8f, joey)); // inside garage
-		assert(IsPointInCoopObstructionZone({ 1191.5f, -850.0f, 15.0f }, 2.6f, joey)); // driveway exit
-		assert(!IsPointInCoopObstructionZone({ 1210.0f, -855.0f, 15.0f }, 0.8f, joey)); // across sidewalk
-		assert(!IsPointInCoopObstructionZone({ 1191.5f, -830.0f, 15.0f }, 0.8f, joey)); // far north street
-		assert(!IsPointInCoopObstructionZone({ 1191.5f, -860.0f, 32.0f }, 0.8f, joey)); // elevated Z
+		assert(IsPointInCoopObstructionZone({ 1185.0f, -859.0f, 15.0f }, 0.8f, joey));  // inside garage
+		assert(IsPointInCoopObstructionZone({ 1195.0f, -873.0f, 15.0f }, 2.6f, joey));  // SE driveway exit
+		assert(IsPointInCoopObstructionZone({ 1197.79f, -879.08f, 14.5f }, 2.6f, joey)); // street apron in front
+		assert(!IsPointInCoopObstructionZone({ 1215.0f, -892.0f, 15.0f }, 0.8f, joey)); // far across street
+		assert(!IsPointInCoopObstructionZone({ 1215.0f, -850.0f, 15.0f }, 0.8f, joey)); // street NE of building
+		assert(!IsPointInCoopObstructionZone({ 1185.0f, -859.0f, 32.0f }, 0.8f, joey)); // elevated Z
 
 		const Vec3 vehDest{ 1040.0f, -500.0f, 15.0f };
 		const CoopObstructionZone dyn = MakeScriptedVehicleCorridor(
@@ -795,7 +806,7 @@ int main()
 		assert(IsPointInCoopObstructionZone({ 1020.0f, -500.0f, 15.0f }, 0.8f, dyn)); // in path toward dest
 		assert(!IsPointInCoopObstructionZone({ 1020.0f, -512.0f, 15.0f }, 0.8f, dyn)); // beside corridor
 
-		const Vec3 leadPos{ 1191.7f, -870.0f, 15.0f };
+		const Vec3 leadPos{ 1197.8f, -879.1f, 14.5f };
 
 		// Within 250 m (no obstruction): retain regardless of foot/car/non-road/passenger
 		CoopRegroupInput in{};
@@ -811,15 +822,25 @@ int main()
 		in.vehicleRole = CoopPlayerVehicleRole::PassengerInPlayerVehicle;
 		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
 
+		// Sealed garage interior (e.g., Dead Skunk in the Trunk at Joey's garage, 16 m from Lead):
+		// NEVER retain inside a sealed garage even when close-by!
+		in.playerPos = { 1185.0f, -859.0f, 15.0f };
+		in.playerInsideSealedGarage = true;
+		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionOnFoot);
+		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;
+		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle);
+		in.playerInsideSealedGarage = false;
+
 		// Cipriani's Chauffeur obstruction check within 250 m:
 		// Outside Joey's garage exit -> retained; inside corridor -> nudged clear!
 		in.obstructionZone = joey;
-		in.playerPos = { 1212.0f, -855.0f, 15.0f };
+		in.playerPos = { 1215.0f, -892.0f, 15.0f };
 		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
 		in.entityRadiusMeters = 0.8f;
 		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::RetainPosition);
 
-		in.playerPos = { 1191.5f, -856.0f, 15.0f }; // standing in driveway exit
+		in.playerPos = { 1195.0f, -873.0f, 15.0f }; // standing in SE driveway exit
 		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionOnFoot);
 
 		in.vehicleRole = CoopPlayerVehicleRole::DriverRoadVehicle;

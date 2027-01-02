@@ -403,6 +403,11 @@ bool gHasInitializedNonLeadMissionSeq = false;
 uint32_t gLastNonLeadMissionSeq = 0u;
 uint32_t gLastCutsceneEndMissionSeq = 0u;
 std::unordered_map<uint8_t, uint32_t> gLastLeadYieldSentMsByPid;
+uint32_t gLastLeadGarageTrapCheckMs = 0u;
+std::unordered_map<uint8_t, uint32_t> gLastLeadGarageRescueSentMsByPid;
+uint32_t gCutsceneEndedWithoutRegroupSinceMs = 0u;
+uint32_t gNonLeadInsideSealedGarageSinceMs = 0u;
+uint32_t gLastNonLeadGarageSelfRescueMs = 0u;
 uint32_t gLastLeadBuildingSwapHash = 0;
 uint32_t gLastAppliedBuildingSwapHash = 0;
 uint32_t gLastLeadMissionObjectsHash = 0;
@@ -3920,13 +3925,28 @@ bool IsRoadVehicleEligibleForCoopTeleport(CVehicle *veh)
 	return true;
 }
 
-bool IsPointInsideAnyClosedGarage(const CVector &p, float margin = 1.5f)
+bool IsHideoutGarageType(uint8 garageType)
 {
+	return garageType == GARAGE_HIDEOUT_ONE ||
+	       garageType == GARAGE_HIDEOUT_TWO ||
+	       garageType == GARAGE_HIDEOUT_THREE;
+}
+
+bool IsPointInsideAnyClosedGarage(const CVector &p, float margin = 1.5f, bool includeOpenNonHideout = false)
+{
+	if(IsPointInsideJoeyGarageInterior({ p.x, p.y, p.z }, margin))
+		return true;
 	const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
 	for(uint32 gi = 0u; gi < numGar; ++gi){
 		const CGarage &g = CGarages::aGarages[gi];
-		if(g.m_eGarageState == GS_OPENED)
+		const bool isHideout = IsHideoutGarageType(g.m_eGarageType);
+		if(isHideout){
+			if(g.m_eGarageState == GS_OPENED || g.m_eGarageState == GS_OPENING)
+				continue;
+		}else if(!includeOpenNonHideout &&
+		         (g.m_eGarageState == GS_OPENED || g.m_eGarageState == GS_OPENING)){
 			continue;
+		}
 		const float minX = std::min(g.m_fX1, g.m_fX2) - margin;
 		const float maxX = std::max(g.m_fX1, g.m_fX2) + margin;
 		const float minY = std::min(g.m_fY1, g.m_fY2) - margin;
@@ -4033,7 +4053,8 @@ CVector FindSafeCoopRegroupSpot(const CVector &leadPos,
 	const CVector safeLead = ClampToSafeWorldSectorBounds({ leadPos.x, leadPos.y, leadPos.z });
 	const CVector leadEye(safeLead.x, safeLead.y, safeLead.z + 0.65f);
 	const bool leadInsideAvoid =
-		(avoidZone != nullptr && IsPointInCoopObstructionZone({ safeLead.x, safeLead.y, safeLead.z }, 0.8f, *avoidZone));
+		(avoidZone != nullptr && IsPointInCoopObstructionZone({ safeLead.x, safeLead.y, safeLead.z }, 0.8f, *avoidZone)) ||
+		IsPointInsideAnyClosedGarage(safeLead, 1.5f, true);
 	CPlayerPed *localPed = FindPlayerPed();
 
 	auto isSpotClearAndGrounded = [&](const CVector &cand, bool requireLosToLead, CVector &outGrounded) -> bool {
@@ -4058,7 +4079,7 @@ CVector FindSafeCoopRegroupSpot(const CVector &leadPos,
 		const CVector gPos(c.x, c.y, gz + 1.0f);
 		if(avoidZone != nullptr && IsPointInCoopObstructionZone({ gPos.x, gPos.y, gPos.z }, 1.15f, *avoidZone))
 			return false;
-		if(IsPointInsideAnyClosedGarage(gPos, 1.5f))
+		if(IsPointInsideAnyClosedGarage(gPos, 1.5f, true))
 			return false;
 		// Verify vertical headroom and reject spawning inside vehicles, buildings, or solid props.
 		if(CWorld::ProcessLineOfSight(CVector(gPos.x, gPos.y, gz + 0.25f),
@@ -4332,7 +4353,7 @@ bool TryTeleportDrivenVehicleToSafeRoadNearTarget(CPlayerPed *player,
 			const CVector checkPos(rx, ry, groundZ + 1.0f);
 			if(avoidZone != nullptr && IsPointInCoopObstructionZone({ rx, ry, groundZ + 1.0f }, 2.8f, *avoidZone))
 				continue;
-			if(IsPointInsideAnyClosedGarage(checkPos, 2.5f))
+			if(IsPointInsideAnyClosedGarage(checkPos, 2.5f, true))
 				continue;
 			if(IsVehicleSpotOccupied(checkPos, 6.0f, veh))
 				continue;
@@ -8185,6 +8206,11 @@ void ResetStoryCoopRuntimeState()
 	gLastNonLeadMissionSeq = 0u;
 	gLastCutsceneEndMissionSeq = 0u;
 	gLastLeadYieldSentMsByPid.clear();
+	gLastLeadGarageTrapCheckMs = 0u;
+	gLastLeadGarageRescueSentMsByPid.clear();
+	gCutsceneEndedWithoutRegroupSinceMs = 0u;
+	gNonLeadInsideSealedGarageSinceMs = 0u;
+	gLastNonLeadGarageSelfRescueMs = 0u;
 	gLastLeadBuildingSwapHash = 0;
 	gLastAppliedBuildingSwapHash = 0;
 	gLastLeadMissionObjectsHash = 0;
@@ -9345,12 +9371,21 @@ void ExecuteStoryCoopProximityRegroup(CoopRegroupTriggerReason reason,
 	in.maxRetainDistMeters = kCoopRetainPositionMaxDistMeters;
 	in.mandatoryIntroOrReload = mandatoryIntroOrReload;
 	in.forcedYield = forcedYield;
-	if(avoidZone != nullptr)
-		in.obstructionZone = *avoidZone;
+	const bool checkOpenMissionGarages = (reason == CoopRegroupTriggerReason::CutsceneEnd ||
+	                                      reason == CoopRegroupTriggerReason::GarageTrapForced);
+	in.playerInsideSealedGarage = IsPointInsideAnyClosedGarage(
+		CVector(effectivePos.x, effectivePos.y, effectivePos.z), 0.5f, checkOpenMissionGarages);
+	CoopObstructionZone synthesizedAvoid{};
+	if(avoidZone != nullptr && avoidZone->active){
+		synthesizedAvoid = *avoidZone;
+	}else if(IsPointInsideJoeyGarageInterior(effectivePos, 1.0f)){
+		synthesizedAvoid = MakeJoeyGarageInteriorZone();
+	}
+	in.obstructionZone = synthesizedAvoid;
 	in.entityRadiusMeters = entityRadius;
 
 	const CoopRegroupDecisionKind decision = DecideCoopNonLeadRegroup(in);
-	const CoopObstructionZone *effectiveAvoid = (avoidZone != nullptr && avoidZone->active) ? avoidZone : nullptr;
+	const CoopObstructionZone *effectiveAvoid = synthesizedAvoid.active ? &synthesizedAvoid : nullptr;
 
 	// 3. Execute decision cleanly.
 	switch(decision){
@@ -10136,20 +10171,35 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			CoopScriptedCameraState cs{};
 			cs.active = false;
 			gClient->SendCoopScriptedCamera(cs);
-			// If a widescreen in-game cutscene drove Lead out of a garage (e.g. Cipriani's Chauffeur
-			// exiting Joey's garage) and left a teammate (on foot OR seated in a vehicle!) inside a
-			// closing/closed garage, rescue that teammate cleanly so they are never sealed inside!
-			if(localPed != nil && !gRemoteProxies.empty()){
-				const CVector lp = localPed->GetPosition();
-				const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
-				for(const auto &rkv : gRemoteProxies){
-					const auto &snap = rkv.second.lastSampled;
-					if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
-						continue;
-					bool trappedInGarage = false;
+			// Force immediate post-widescreen garage-trap check on this frame.
+			gLastLeadGarageTrapCheckMs = 0u;
+		}
+		gPrevLeadScriptedCamActive = scriptedCamNow;
+
+		// 3a3. Continuous sealed-garage trap rescue (covers Joey's garage interior across ALL
+		//      Joey missions like Dead Skunk in the Trunk & Cipriani's Chauffeur, plus any closed
+		//      non-hideout CGarage — both on foot and seated in a vehicle!).
+		if(!cutNow && !CCutsceneMgr::IsCutsceneProcessing() &&
+		   localPed != nil && !gRemoteProxies.empty() &&
+		   (gLastLeadGarageTrapCheckMs == 0u || nowMs - gLastLeadGarageTrapCheckMs >= 500u)){
+			gLastLeadGarageTrapCheckMs = nowMs;
+			const CVector lp = localPed->GetPosition();
+			const bool leadInJoey = IsPointInsideJoeyGarageInterior({ lp.x, lp.y, lp.z }, 0.5f);
+			const uint32 numGar = std::min<uint32>(CGarages::NumGarages, NUM_GARAGES);
+			for(const auto &rkv : gRemoteProxies){
+				const auto &snap = rkv.second.lastSampled;
+				if((snap.postureFlags & VR_POSTURE_ALIVE) == 0u)
+					continue;
+				bool trappedInGarage = false;
+				if(!leadInJoey && IsPointInsideJoeyGarageInterior(snap.rootPos, snap.inVehicle ? 1.5f : 0.5f)){
+					trappedInGarage = true;
+				}
+				if(!trappedInGarage){
 					for(uint32 gi = 0u; gi < numGar; ++gi){
 						const CGarage &g = CGarages::aGarages[gi];
-						if(g.m_eGarageState == GS_OPENED)
+						if(IsHideoutGarageType(g.m_eGarageType))
+							continue;
+						if(g.m_eGarageState == GS_OPENED || g.m_eGarageState == GS_OPENING)
 							continue;
 						const float minX = std::min(g.m_fX1, g.m_fX2);
 						const float maxX = std::max(g.m_fX1, g.m_fX2);
@@ -10170,17 +10220,20 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 							break;
 						}
 					}
-					if(trappedInGarage){
-						CoopObjectiveTriggerEvent wev{};
-						wev.kind = CoopObjectiveTriggerKind::CrewWarpToCoord;
-						wev.auxByte = static_cast<uint8_t>(rkv.first + 1u);
-						wev.pos = { lp.x, lp.y, lp.z };
-						gClient->SendCoopObjectiveTrigger(wev);
-					}
+				}
+				if(trappedInGarage){
+					const uint32_t lastSent = gLastLeadGarageRescueSentMsByPid[rkv.first];
+					if(lastSent != 0u && nowMs >= lastSent && (nowMs - lastSent) < 2000u)
+						continue;
+					gLastLeadGarageRescueSentMsByPid[rkv.first] = nowMs;
+					CoopObjectiveTriggerEvent wev{};
+					wev.kind = CoopObjectiveTriggerKind::CrewWarpToCoord;
+					wev.auxByte = static_cast<uint8_t>(rkv.first + 1u);
+					wev.pos = { lp.x, lp.y, lp.z };
+					gClient->SendCoopObjectiveTrigger(wev);
 				}
 			}
 		}
-		gPrevLeadScriptedCamActive = scriptedCamNow;
 
 		// 3b. Mission State & Special Character Model Sync (500 ms or immediate transition/special model change)
 		std::array<std::string, 4> curSpecialNames{};
@@ -10974,8 +11027,87 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
-		// Pump passenger follow/re-seat after driver vehicle teleport or cutscene restoration.
+				// Pump passenger follow/re-seat after driver vehicle teleport or cutscene restoration.
 		StepPendingCoopPassengerFollow(localPed, localPid, nowMs);
+
+		// Safety watchdog: if a replicated cutscene finishes locally (e.g., via SkipVote or timer)
+		// without EndAndRegroup arriving shortly after, restore saved pre-cutscene state cleanly.
+		if(gPreCutsceneSavedState.valid && !CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+			if(gCutsceneEndedWithoutRegroupSinceMs == 0u){
+				gCutsceneEndedWithoutRegroupSinceMs = nowMs;
+			}else if(nowMs >= gCutsceneEndedWithoutRegroupSinceMs &&
+			         (nowMs - gCutsceneEndedWithoutRegroupSinceMs) >= 450u){
+				gCutsceneEndedWithoutRegroupSinceMs = 0u;
+				const uint8_t leadId = gClient->ScriptLeadPlayerId();
+				Vec3 anchorPos = gPreCutsceneSavedState.pedPos;
+				float anchorYaw = gPreCutsceneSavedState.pedYawRad;
+				if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u){
+					const Vec3 &lp = lIt->second.lastSampled.rootPos;
+					if(std::fabs(lp.x) > 0.1f || std::fabs(lp.y) > 0.1f){
+						anchorPos = lp;
+						anchorYaw = lIt->second.lastSampled.bodyYawRad;
+					}
+				}
+				ExecuteStoryCoopProximityRegroup(
+					CoopRegroupTriggerReason::CutsceneEnd,
+					anchorPos, anchorYaw,
+					nullptr, &gPreCutsceneSavedState, nowMs);
+			}
+		}else{
+			gCutsceneEndedWithoutRegroupSinceMs = 0u;
+		}
+
+		// Continuous non-lead sealed-garage self-rescue: never allow a non-lead player to stay
+		// sealed inside Joey's garage interior or any closed non-hideout CGarage during gameplay.
+		if(localPed != nil && !CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
+		   !gLocalApplyingScriptedCam && !gLocalCoopDowned && !gLocalCoopSpectating &&
+		   !gPendingCoopReloadRegroup && !gPreCutsceneSavedState.valid){
+			const CVector myPos = localPed->GetPosition();
+			const float rad = localPed->bInVehicle ? 1.2f : 0.5f;
+			const bool inJoeyInt = IsPointInsideJoeyGarageInterior({ myPos.x, myPos.y, myPos.z }, rad);
+			const bool inClosedNonHideout = !inJoeyInt && IsPointInsideAnyClosedGarage(myPos, 0.5f, false);
+			bool trappedNow = false;
+			const uint8_t leadId = gClient->ScriptLeadPlayerId();
+			Vec3 rescueTarget{ 1197.8f, -879.1f, 14.5f };
+			float rescueYaw = localPed->m_fRotationCur;
+			bool haveLeadOutside = false;
+			if(auto lIt = gRemoteProxies.find(leadId); lIt != gRemoteProxies.end() && lIt->second.lastSeenMs != 0u){
+				const Vec3 &lp = lIt->second.lastSampled.rootPos;
+				if(std::fabs(lp.x) > 0.1f || std::fabs(lp.y) > 0.1f){
+					const bool leadInJoey = IsPointInsideJoeyGarageInterior(lp, 0.5f);
+					const bool leadInClosed = IsPointInsideAnyClosedGarage(CVector(lp.x, lp.y, lp.z), 0.5f, false);
+					if((inJoeyInt && !leadInJoey) || (inClosedNonHideout && !leadInClosed)){
+						haveLeadOutside = true;
+						rescueTarget = lp;
+						rescueYaw = lIt->second.lastSampled.bodyYawRad;
+					}
+				}
+			}
+			// Joey's garage interior is ALWAYS off-limits to non-lead outside cutscenes; other
+			// closed non-hideout garages rescue whenever Lead is outside them.
+			if(inJoeyInt || (inClosedNonHideout && haveLeadOutside))
+				trappedNow = true;
+			if(trappedNow){
+				if(gNonLeadInsideSealedGarageSinceMs == 0u){
+					gNonLeadInsideSealedGarageSinceMs = nowMs;
+				}else if(nowMs >= gNonLeadInsideSealedGarageSinceMs &&
+				         (nowMs - gNonLeadInsideSealedGarageSinceMs) >= 450u &&
+				         (gLastNonLeadGarageSelfRescueMs == 0u || nowMs - gLastNonLeadGarageSelfRescueMs >= 2000u)){
+					gNonLeadInsideSealedGarageSinceMs = 0u;
+					gLastNonLeadGarageSelfRescueMs = nowMs;
+					const CoopObstructionZone joeyZone = MakeJoeyGarageInteriorZone();
+					ExecuteStoryCoopProximityRegroup(
+						CoopRegroupTriggerReason::GarageTrapForced,
+						rescueTarget, rescueYaw,
+						inJoeyInt ? &joeyZone : nullptr,
+						nullptr, nowMs);
+				}
+			}else{
+				gNonLeadInsideSealedGarageSinceMs = 0u;
+			}
+		}else{
+			gNonLeadInsideSealedGarageSinceMs = 0u;
+		}
 
 		// 4a. Sync story island unlocks, building swaps / hidden doors (Luigi's Club, Callahan Bridge),
 		//     MI_SPECIAL01..04 story character models, and Claude's prison jumpsuit vs leather jacket!
@@ -11361,16 +11493,31 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 						: (isJbIntro ? CVector(340.0f, -938.0f, 36.0f) : anchorVec);
 					if(isJbIntro && CTheZones::GetLevelFromPosition(&streamVec) != LEVEL_COMMERCIAL)
 						streamVec = CVector(340.0f, -938.0f, 36.0f);
-					if(targetLevel != CGame::currLevel){
+					const bool levelChangedForCutscene = (targetLevel != CGame::currLevel);
+					if(levelChangedForCutscene){
 						CTimer::Suspend();
 						CGame::currLevel = targetLevel;
 						CCollision::SortOutCollisionAfterLoad();
 						CTimer::Resume();
 					}
-					// Move hidden local player near streamVec so CStreaming::Update() keeps
-					// buildings around the cutscene camera streamed (EndAndRegroup restores spot!).
-					if(localPed != nil)
-						localPed->Teleport(streamVec);
+					// Only relocate hidden localPed during cutscene streaming when on a different
+					// island or >180 m away — and NEVER teleport localPed into Joey's sealed garage
+					// interior (`streamVec` is inside jogarageint for every Joey cutscene!).
+					if(localPed != nil){
+						const CVector curP = localPed->GetPosition();
+						const float sdx = curP.x - streamVec.x;
+						const float sdy = curP.y - streamVec.y;
+						const bool curInsideJoey = IsPointInsideJoeyGarageInterior({ curP.x, curP.y, curP.z }, 1.0f);
+						const bool needStreamingReloc = levelChangedForCutscene || curInsideJoey ||
+							(sdx * sdx + sdy * sdy > 180.0f * 180.0f);
+						if(needStreamingReloc){
+							CVector safeStreamPedPos = streamVec;
+							if(IsPointInsideJoeyGarageInterior({ safeStreamPedPos.x, safeStreamPedPos.y, safeStreamPedPos.z }, 1.5f)){
+								safeStreamPedPos = CVector(1197.8f, -879.1f, 14.5f);
+							}
+							localPed->Teleport(safeStreamPedPos);
+						}
+					}
 					CStreaming::LoadScene(streamVec);
 					if(isJbIntro){
 						// JB spans BOTH Staunton Island (Commercial) and Callahan Bridge (Industrial):

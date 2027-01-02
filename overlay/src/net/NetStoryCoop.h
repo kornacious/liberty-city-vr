@@ -1052,20 +1052,43 @@ inline bool IsPointInCoopObstructionZone(const Vec3 &pos, float entityRadiusM, c
 	       std::fabs(across) <= (zone.halfWidth + pad);
 }
 
-// Covers Joey's garage interior, doorway, and driveway exit onto the Trenton road
-// where Toni's Mafia Sentinel drives out in Cipriani's Chauffeur (x in [1181.5, 1201.5],
-// y in [-879.0, -844.0], z in [12.0, 20.0]).
+// Covers Joey's sealed garage interior (jogarageint / jolightbeams / joeysdoor threshold)
+// oriented 45 deg facing Southeast (+0.7071, -0.7071) toward Trenton street (rd_Road1A50).
+// Note: Joey's garage uses scripted door objects (joeysdoor) rather than CGarages::aGarages[],
+// so non-lead players must never be placed or retained inside this interior box.
+inline CoopObstructionZone MakeJoeyGarageInteriorZone()
+{
+	CoopObstructionZone z{};
+	z.active = true;
+	z.center = { 1184.5f, -859.0f, 15.0f };
+	z.forwardX = 0.70710678f;
+	z.forwardY = -0.70710678f;
+	z.halfWidth = 11.5f;
+	z.halfLength = 10.5f;
+	z.minZ = 12.0f;
+	z.maxZ = 21.0f;
+	return z;
+}
+
+inline bool IsPointInsideJoeyGarageInterior(const Vec3 &pos, float entityRadiusM = 0.5f)
+{
+	return IsPointInCoopObstructionZone(pos, entityRadiusM, MakeJoeyGarageInteriorZone());
+}
+
+// Covers Joey's garage interior, doorway (joeysdoor ~1191.4, -867.4), and Southeast driveway
+// exit out onto rd_Road1A50 (~1197.8, -879.1) where Toni's Mafia Sentinel drives out in
+// Cipriani's Chauffeur.
 inline CoopObstructionZone MakeCiprianiChauffeurJoeyGarageCorridor()
 {
 	CoopObstructionZone z{};
 	z.active = true;
-	z.center = { 1191.5f, -861.5f, 15.0f };
-	z.forwardX = 0.0f;
-	z.forwardY = 1.0f;
-	z.halfWidth = 10.0f;
-	z.halfLength = 17.5f;
+	z.center = { 1189.0f, -865.0f, 15.0f };
+	z.forwardX = 0.70710678f;
+	z.forwardY = -0.70710678f;
+	z.halfWidth = 11.5f;
+	z.halfLength = 19.5f;
 	z.minZ = 12.0f;
-	z.maxZ = 20.0f;
+	z.maxZ = 21.0f;
 	return z;
 }
 
@@ -1176,6 +1199,7 @@ struct CoopRegroupInput {
 	float maxRetainDistMeters = kCoopRetainPositionMaxDistMeters;
 	bool mandatoryIntroOrReload = false;
 	bool forcedYield = false;
+	bool playerInsideSealedGarage = false;
 	CoopObstructionZone obstructionZone{};
 	float entityRadiusMeters = 0.8f;
 };
@@ -1200,6 +1224,7 @@ inline CoopRegroupDecisionKind DecideCoopNonLeadRegroup(const CoopRegroupInput &
 	const bool obstructed =
 		(in.reason == CoopRegroupTriggerReason::CutsceneVehicleObstruction) ||
 		in.forcedYield ||
+		in.playerInsideSealedGarage ||
 		IsPointInCoopObstructionZone(in.playerPos, in.entityRadiusMeters, in.obstructionZone);
 
 	if(withinRange){
