@@ -1219,6 +1219,50 @@ void PushNetPager(const std::string &msg);
 std::string gDisconnectBannerPrefix = "Disconnected from server";
 uint32_t gLastLocalWaterCannonMs = 0;
 
+// GTA III's CMessages::AddMessage*, AddBigMessage*, and CPager::AddMessage store raw wchar*
+// pointers without copying the string. Use persistent static ring buffers so synced subtitles,
+// big titles, HUD banners, and pager messages never dangle into overwritten stack memory!
+static wchar gNetSubtitleRing[4][256]{};
+static size_t gNetSubtitleRingIdx = 0;
+
+static wchar *AllocPersistentSubtitleWchar(const std::string &ascii)
+{
+	wchar *dst = gNetSubtitleRing[gNetSubtitleRingIdx++ & 3u];
+	const std::string clipped = ascii.substr(0, 250u);
+	AsciiToUnicode(clipped.c_str(), dst);
+	return dst;
+}
+
+static bool IsNetSyntheticSubtitlePtr(const wchar *p)
+{
+	if(p == nil)
+		return false;
+	const uintptr_t addr = reinterpret_cast<uintptr_t>(p);
+	const uintptr_t base = reinterpret_cast<uintptr_t>(&gNetSubtitleRing[0][0]);
+	const uintptr_t end = base + sizeof(gNetSubtitleRing);
+	return addr >= base && addr < end;
+}
+
+static wchar *AllocPersistentBigTitleWchar(const std::string &ascii)
+{
+	static wchar sRing[4][128]{};
+	static size_t sIdx = 0;
+	wchar *dst = sRing[sIdx++ & 3u];
+	const std::string clipped = ascii.substr(0, 120u);
+	AsciiToUnicode(clipped.c_str(), dst);
+	return dst;
+}
+
+static wchar *AllocPersistentPagerWchar(const std::string &ascii)
+{
+	static wchar sRing[4][256]{};
+	static size_t sIdx = 0;
+	wchar *dst = sRing[sIdx++ & 3u];
+	const std::string clipped = ascii.substr(0, 250u);
+	AsciiToUnicode(clipped.c_str(), dst);
+	return dst;
+}
+
 void ShowDisconnectCountdownBanner(int secLeft)
 {
 	char msg[160];
@@ -1229,9 +1273,7 @@ void ShowDisconnectCountdownBanner(int secLeft)
 	std::snprintf(msg, sizeof(msg),
 		"%s, returning to %s in %d", prefix, dest, secLeft);
 	PushNetPager(msg);
-	wchar wmsg[160];
-	AsciiToUnicode(msg, wmsg);
-	CMessages::AddMessageJumpQ(wmsg, 1100, 0);
+	CMessages::AddMessageJumpQ(AllocPersistentSubtitleWchar(msg), 1100, 0);
 	if(DMAudio.IsAudioInitialised())
 		DMAudio.PlayFrontEndSound(SOUND_CLOCK_TICK, 0);
 }
@@ -2878,9 +2920,7 @@ void ShowModeHudBanner(const char *msg, uint32 durationMs = 2400u, int soundId =
 {
 	if(msg == nullptr || msg[0] == '\0')
 		return;
-	wchar wmsg[160]{};
-	AsciiToUnicode(msg, wmsg);
-	CMessages::AddMessageJumpQ(wmsg, durationMs, 0);
+	CMessages::AddMessageJumpQ(AllocPersistentSubtitleWchar(msg), durationMs, 0);
 	if(soundId >= 0 && DMAudio.IsAudioInitialised())
 		DMAudio.PlayFrontEndSound(soundId, 0);
 }
@@ -8073,15 +8113,53 @@ bool gWasLocalScriptLeadPrev = false;
 std::string gLastLeadSyncedSubtitle;
 std::string gLastLeadSyncedBigTitle;
 std::string gLastLeadSyncedPagerText;
+uint16_t gLastLeadSyncedPagerSeq = 0u;
+uint32_t gLastLeadNativePagerSeq = 0u;
+uint16_t gLeadActivePagerSeq = 0u;
+uint32_t gLeadPagerBroadcastUntilMs = 0u;
+std::string gActiveLeadNativePagerText;
 std::string gLastNonLeadAppliedSubtitle;
+bool gNonLeadAppliedCutsceneSubtitle = false;
 std::string gLastNonLeadAppliedBigTitle;
 std::string gLastNonLeadAppliedPagerText;
+uint16_t gLastNonLeadAppliedPagerSeq = 0u;
 uint32_t gLastCrewWarpSentMs = 0u;
 uint32_t gLastNonLeadMissionObjDmgMs = 0u;
 uint32_t gLastNonLeadIeGarageMs = 0u;
-std::vector<std::pair<uint16_t, Vec3>> gSyncedCoopMissionPickups;
+struct SyncedCoopMissionPickup {
+	uint16_t modelId = 0;
+	Vec3 pos{};
+	int32 objRef = -1;
+};
+struct LocallyCollectedCoopPickup {
+	uint16_t modelId = 0;
+	Vec3 pos{};
+	uint32_t suppressUntilMs = 0;
+};
+std::vector<SyncedCoopMissionPickup> gSyncedCoopMissionPickups;
+std::vector<LocallyCollectedCoopPickup> gLocallyCollectedCoopPickups;
+uint32_t gLastAppliedMissionPickupsHash = 0u;
 uint32_t gLastMissionPickupForwardMs = 0;
 std::unordered_set<uint8_t> gRestoredCoopCrewPeers;
+
+void ClearSyncedCoopMissionPickups()
+{
+	if(!gSyncedCoopMissionPickups.empty()){
+		if(CObjectPool *oPool = CPools::GetObjectPool()){
+			ScopedReplicaGuard guard;
+			for(const auto &sp : gSyncedCoopMissionPickups){
+				if(sp.objRef >= 0){
+					if(CObject *obj = oPool->GetAt(sp.objRef)){
+						CWorld::Remove(obj);
+						delete obj;
+					}
+				}
+			}
+		}
+		gSyncedCoopMissionPickups.clear();
+	}
+	gLastAppliedMissionPickupsHash = 0u;
+}
 
 std::string WideToCleanAsciiCoop(const wchar *w, size_t maxLen)
 {
@@ -8092,6 +8170,55 @@ std::string WideToCleanAsciiCoop(const wchar *w, size_t maxLen)
 	while(*w != 0 && out.size() < maxLen){
 		const uint16 ch = static_cast<uint16>(*w++);
 		if(ch == '~'){
+			const uint16 tagCh = static_cast<uint16>(*w);
+			const bool isNewline = (tagCh == 'n' || tagCh == 'N') && w[1] == '~';
+			while(*w != 0 && *w != '~')
+				++w;
+			if(*w == '~')
+				++w;
+			if(isNewline && !out.empty() && out.back() != ' ')
+				out.push_back(' ');
+			continue;
+		}
+		if(ch == '\r' || ch == '\n' || ch == '\t'){
+			if(!out.empty() && out.back() != ' ')
+				out.push_back(' ');
+		}else if(ch >= 0x20u && ch < 0x7Fu){
+			out.push_back(static_cast<char>(ch));
+		}
+	}
+	while(!out.empty() && out.back() == ' ')
+		out.pop_back();
+	return out;
+}
+
+// Preserves GTA III single-letter subtitle color/newline tags (~r~, ~b~, ~y~, ~g~, ~w~, ~p~, ~l~, ~h~, ~s~, ~n~)
+// while stripping keybind/input tokens (~k~...~) and non-printable bytes so non-lead subtitles match Lead identically.
+std::string WideToSubtitleAsciiPreserveColors(const wchar *w, size_t maxLen)
+{
+	if(w == nil)
+		return {};
+	std::string out;
+	out.reserve(std::min<size_t>(maxLen, 96u));
+	while(*w != 0 && out.size() < maxLen){
+		const uint16 ch = static_cast<uint16>(*w++);
+		if(ch == '~'){
+			const uint16 code = static_cast<uint16>(*w);
+			if(code != 0 && w[1] == '~'){
+				const char c = static_cast<char>(code);
+				const bool keepTag = (c == 'r' || c == 'R' || c == 'g' || c == 'G' ||
+				                      c == 'b' || c == 'B' || c == 'w' || c == 'W' ||
+				                      c == 'y' || c == 'Y' || c == 'p' || c == 'P' ||
+				                      c == 'l' || c == 'L' || c == 'h' || c == 'H' ||
+				                      c == 's' || c == 'S' || c == 'n' || c == 'N');
+				w += 2;
+				if(keepTag && out.size() + 3u <= maxLen){
+					out.push_back('~');
+					out.push_back(c);
+					out.push_back('~');
+				}
+				continue;
+			}
 			while(*w != 0 && *w != '~')
 				++w;
 			if(*w == '~')
@@ -8160,16 +8287,28 @@ void ResetStoryCoopRuntimeState()
 	ClearSyncedCoopMissionBlips();
 	RestoreHiddenCutsceneStaticDoors();
 	ClearSyncedCoopMissionObjects();
+	ClearSyncedCoopMissionPickups();
 	gScaledMissionPedRefs.clear();
-	gSyncedCoopMissionPickups.clear();
+	gLocallyCollectedCoopPickups.clear();
 	gLastMissionPickupForwardMs = 0;
 	gRestoredCoopCrewPeers.clear();
 	gLastLeadSyncedSubtitle.clear();
 	gLastLeadSyncedBigTitle.clear();
 	gLastLeadSyncedPagerText.clear();
+	gLastLeadSyncedPagerSeq = 0u;
+	gLastLeadNativePagerSeq = QuestPagerInbox::Instance().LatestNativePagerSeq();
+	gLeadActivePagerSeq = 0u;
+	gLeadPagerBroadcastUntilMs = 0u;
+	gActiveLeadNativePagerText.clear();
 	gLastNonLeadAppliedSubtitle.clear();
+	if(gNonLeadAppliedCutsceneSubtitle){
+		gNonLeadAppliedCutsceneSubtitle = false;
+		static wchar sEmptyHudMsg[1] = { 0 };
+		CHud::SetMessage(sEmptyHudMsg);
+	}
 	gLastNonLeadAppliedBigTitle.clear();
 	gLastNonLeadAppliedPagerText.clear();
+	gLastNonLeadAppliedPagerSeq = 0u;
 	gLastCrewWarpSentMs = 0u;
 	gLastNonLeadMissionObjDmgMs = 0u;
 	gLastNonLeadIeGarageMs = 0u;
@@ -10365,10 +10504,12 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 			// Also replicate active scripted mission pickups (Evidence Dash, A Drop in the Ocean,
 			// mission weapons/packages) tagged with flags bit 1 so non-lead players see & collect them!
+			// Read pk.m_vecPos when pk.m_pObject is streamed out (>100m from Lead) so pickups never
+			// blink out for a non-lead player who is standing right next to them!
 			if(onMissionNow){
 				for(int32 pi = 0; pi < NUMPICKUPS; ++pi){
 					const CPickup &pk = CPickups::aPickUps[pi];
-					if(pk.m_bRemoved || pk.m_pObject == nil)
+					if(pk.m_bRemoved || pk.m_eType == PICKUP_NONE)
 						continue;
 					if(pk.m_eType != PICKUP_ONCE && pk.m_eType != PICKUP_ONCE_TIMEOUT)
 						continue;
@@ -10376,11 +10517,13 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 					if(mid <= 0 || mid == MI_COLLECTABLE1 || mid == MI_PICKUP_BRIBE ||
 					   mid == MI_PICKUP_HEALTH || mid == MI_PICKUP_BODYARMOUR)
 						continue;
-					const CVector op = pk.m_pObject->GetPosition();
+					const CVector op = (pk.m_pObject != nil) ? pk.m_pObject->GetPosition() : pk.m_vecPos;
+					if(op.x == 0.0f && op.y == 0.0f && op.z == 0.0f)
+						continue;
 					const float dx = op.x - refPos.x;
 					const float dy = op.y - refPos.y;
 					const float d2 = dx * dx + dy * dy;
-					if(d2 > 360.0f * 360.0f)
+					if(d2 > 600.0f * 600.0f)
 						continue;
 					CoopMissionObjectEntry me{};
 					me.modelId = static_cast<uint16_t>(mid);
@@ -10408,9 +10551,31 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
-		// Capture active main.scm mission subtitle, big mission title, and onscreen timer/counter!
+		// Capture active cutscene & main.scm mission subtitle, big mission title, pager, and onscreen timer/counter!
+		// During cutscenes, CCutsceneMgr::Update() writes subtitles directly into CHud::m_Message
+		// (bypassing CMessages::BriefMessages[0]). Outside cutscenes, read CMessages::BriefMessages[0]
+		// while ignoring synthetic multiplayer ShowModeHudBanner pointers.
 		std::string curSubtitle;
-		if(!cutNow && CMessages::BriefMessages[0].m_pText != nil){
+		if(cutNow){
+			if(CHud::m_Message[0] != 0)
+				curSubtitle = WideToSubtitleAsciiPreserveColors(CHud::m_Message, 240u);
+			if(curSubtitle.empty() && CMessages::BriefMessages[0].m_pText != nil &&
+			   !IsNetSyntheticSubtitlePtr(CMessages::BriefMessages[0].m_pText)){
+				wchar fmtBuf[256]{};
+				CMessages::InsertNumberInString(
+					CMessages::BriefMessages[0].m_pText,
+					CMessages::BriefMessages[0].m_nNumber[0],
+					CMessages::BriefMessages[0].m_nNumber[1],
+					CMessages::BriefMessages[0].m_nNumber[2],
+					CMessages::BriefMessages[0].m_nNumber[3],
+					CMessages::BriefMessages[0].m_nNumber[4],
+					CMessages::BriefMessages[0].m_nNumber[5],
+					fmtBuf);
+				CMessages::InsertStringInString(fmtBuf, CMessages::BriefMessages[0].m_pString);
+				curSubtitle = WideToSubtitleAsciiPreserveColors(fmtBuf, 240u);
+			}
+		}else if(CMessages::BriefMessages[0].m_pText != nil &&
+		         !IsNetSyntheticSubtitlePtr(CMessages::BriefMessages[0].m_pText)){
 			wchar fmtBuf[256]{};
 			CMessages::InsertNumberInString(
 				CMessages::BriefMessages[0].m_pText,
@@ -10422,7 +10587,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 				CMessages::BriefMessages[0].m_nNumber[5],
 				fmtBuf);
 			CMessages::InsertStringInString(fmtBuf, CMessages::BriefMessages[0].m_pString);
-			curSubtitle = WideToCleanAsciiCoop(fmtBuf, 128u);
+			curSubtitle = WideToSubtitleAsciiPreserveColors(fmtBuf, 240u);
 		}
 		std::string curBigTitle;
 		for(int bigSlot : { 1, 0 }){
@@ -10443,14 +10608,31 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 		const std::string effectiveTitle = !curBigTitle.empty() ? curBigTitle : gActiveCoopMeta.lastMissionName;
+		// Only replicate genuine native GTA III CPager messages (never synthetic PushNetPager alerts!),
+		// tagging each distinct message with a monotonic pagerSeq and broadcasting for 3.5 s so
+		// peers display each pager strictly once and never loop if snapshots stall.
+		const uint32_t curNativePagerSeq = QuestPagerInbox::Instance().LatestNativePagerSeq();
+		if(curNativePagerSeq != gLastLeadNativePagerSeq){
+			gLastLeadNativePagerSeq = curNativePagerSeq;
+			gActiveLeadNativePagerText = QuestPagerInbox::Instance().LatestNativePagerText().substr(0, 192u);
+			if(!gActiveLeadNativePagerText.empty()){
+				++gLeadActivePagerSeq;
+				if(gLeadActivePagerSeq == 0u)
+					gLeadActivePagerSeq = 1u;
+				gLeadPagerBroadcastUntilMs = nowMs + 3500u;
+			}else{
+				gLeadPagerBroadcastUntilMs = 0u;
+			}
+		}
 		std::string curPagerText;
-		if(const auto *pe = QuestPagerInbox::Instance().GetNewestFirst(0); pe != nil && !pe->text.empty()){
-			if(pe->text.rfind("NET ", 0) != 0 && pe->text.rfind("P", 0) != 0)
-				curPagerText = pe->text.substr(0, 96u);
+		uint16_t curPagerSeq = 0u;
+		if(!gActiveLeadNativePagerText.empty() && gLeadPagerBroadcastUntilMs != 0u && nowMs <= gLeadPagerBroadcastUntilMs){
+			curPagerText = gActiveLeadNativePagerText;
+			curPagerSeq = gLeadActivePagerSeq;
 		}
 		const bool subtitleChanged = (curSubtitle != gLastLeadSyncedSubtitle);
 		const bool bigTitleChanged = (curBigTitle != gLastLeadSyncedBigTitle);
-		const bool pagerChanged = (curPagerText != gLastLeadSyncedPagerText);
+		const bool pagerChanged = (curPagerText != gLastLeadSyncedPagerText || curPagerSeq != gLastLeadSyncedPagerSeq);
 
 		bool timerActiveNow = false;
 		uint32_t timerMsNow = 0u;
@@ -10497,6 +10679,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			gLastLeadSyncedSubtitle = curSubtitle;
 			gLastLeadSyncedBigTitle = curBigTitle;
 			gLastLeadSyncedPagerText = curPagerText;
+			gLastLeadSyncedPagerSeq = curPagerSeq;
 			gLastCoopMissionStateSyncMs = nowMs;
 
 			CoopMissionStateSnapshot snap{};
@@ -10506,6 +10689,7 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			snap.missionTitle = effectiveTitle;
 			snap.objectiveText = curSubtitle;
 			snap.pagerText = curPagerText;
+			snap.pagerSeq = curPagerSeq;
 			snap.timerMs = timerMsNow;
 			snap.timerActive = timerActiveNow;
 			snap.counterValue = counterValNow;
@@ -10723,16 +10907,25 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			if(trig.kind == CoopObjectiveTriggerKind::MissionPickupCollected){
 				for(int32 i = 0; i < NUMPICKUPS; ++i){
 					CPickup &pk = CPickups::aPickUps[i];
-					if(pk.m_bRemoved || pk.m_pObject == nil) continue;
-					const CVector op = pk.m_pObject->GetPosition();
+					if(pk.m_bRemoved || pk.m_eType == PICKUP_NONE) continue;
+					if(trig.modelIndex != 0u && pk.m_eModelIndex != static_cast<int16>(trig.modelIndex))
+						continue;
+					const CVector op = (pk.m_pObject != nil) ? pk.m_pObject->GetPosition() : pk.m_vecPos;
 					const float dx = op.x - trig.pos.x;
 					const float dy = op.y - trig.pos.y;
-					if(dx * dx + dy * dy <= 4.0f * 4.0f){
-						CWorld::Remove(pk.m_pObject);
-						delete pk.m_pObject;
-						pk.m_pObject = nil;
+					if(dx * dx + dy * dy <= 4.5f * 4.5f){
+						if(pk.m_pObject != nil){
+							CWorld::Remove(pk.m_pObject);
+							delete pk.m_pObject;
+							pk.m_pObject = nil;
+						}
 						pk.m_bRemoved = true;
+						pk.m_nTimer = CTimer::GetTimeInMilliseconds() + 720000u;
 						CPickups::AddToCollectedPickupsArray(i);
+						if(pk.m_eType == PICKUP_ONCE || pk.m_eType == PICKUP_ONCE_TIMEOUT)
+							pk.m_eType = PICKUP_NONE;
+						// Force an immediate mission-state broadcast so non-lead sees removal right away.
+						gLastCoopMissionStateSyncMs = 0u;
 						if(trig.modelIndex == MI_COLLECTABLE1){
 							CWorld::Players[0].m_nCollectedPackages++;
 							CWorld::Players[0].m_nMoney += 1000;
@@ -11203,126 +11396,212 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			                              gClient->ServerManifest().hostTier, 2);
 		}
 
-		// Mirror Lead's active MISSION_OBJECT props & scripted mission pickups!
-		if(ms.missionObjectsHash != 0u && ms.missionObjectsHash != gLastAppliedMissionObjectsHash){
-			gLastAppliedMissionObjectsHash = ms.missionObjectsHash;
-			ClearSyncedCoopMissionObjects();
-			gSyncedCoopMissionPickups.clear();
-			if(CObjectPool *oPool = CPools::GetObjectPool()){
-				ScopedReplicaGuard guard;
-				std::unordered_set<int32> newlySpawnedRefs;
-				for(const auto &mo : ms.missionObjects){
-					if(oPool->GetNoOfFreeSpaces() <= 8)
-						break;
-					const int32 mid = static_cast<int32>(mo.modelId);
-					CBaseModelInfo *mi = (mid > 0) ? CModelInfo::GetModelInfo(mid) : nil;
-					if(mi == nil)
+		// Mirror Lead's active MISSION_OBJECT props & scripted mission pickups separately so
+		// rotating/moving props NEVER destroy & recreate mission pickups (stopping blink/spam)!
+		{
+			uint32_t propsHash = 2166136261u;
+			uint32_t pickupsHash = 2166136261u;
+			auto mixH = [](uint32_t &h, uint32_t v) { h ^= v; h *= 16777619u; };
+			for(auto it = gLocallyCollectedCoopPickups.begin(); it != gLocallyCollectedCoopPickups.end(); ){
+				if(nowMs >= it->suppressUntilMs) it = gLocallyCollectedCoopPickups.erase(it);
+				else ++it;
+			}
+			auto isLocallySuppressedPickup = [&](uint16_t mid, const Vec3 &pos) -> bool {
+				for(const auto &lc : gLocallyCollectedCoopPickups){
+					if(lc.modelId != mid) continue;
+					const float dx = lc.pos.x - pos.x;
+					const float dy = lc.pos.y - pos.y;
+					if(dx * dx + dy * dy <= 3.0f * 3.0f) return true;
+				}
+				return false;
+			};
+			for(const auto &mo : ms.missionObjects){
+				const bool isMissionPickup = (mo.flags & 2u) != 0u;
+				if(isMissionPickup){
+					if(isLocallySuppressedPickup(mo.modelId, mo.pos))
 						continue;
-					if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil){
-						CStreaming::RequestModel(mid, STREAMFLAGS_DEPENDENCY);
-						CStreaming::LoadAllRequestedModels(false);
-					}
-					if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
-						continue;
-					const bool isMissionPickup = (mo.flags & 2u) != 0u;
-					if(isMissionPickup)
-						gSyncedCoopMissionPickups.emplace_back(mo.modelId, mo.pos);
-					// Hide any overlapping existing CObject (including bootstrap doors), CBuilding,
-					// or IPL CDummy with the same modelId within 5 m (e.g. Portland safehouse door
-					// ind_plyrwoor in Give Me Liberty) while never hiding sibling synced props!
-					if(!isMissionPickup){
-					const int32 oSize = oPool->GetSize();
-					for(int32 oi = 0; oi < oSize; ++oi){
-						CObject *ex = oPool->GetSlot(oi);
-						if(ex == nil || !ex->bIsVisible || ex->GetModelIndex() != mid)
+					mixH(pickupsHash, static_cast<uint32_t>(mo.modelId) | (static_cast<uint32_t>(mo.flags) << 16u));
+					mixH(pickupsHash, static_cast<uint32_t>(std::lround(mo.pos.x * 2.0f)));
+					mixH(pickupsHash, static_cast<uint32_t>(std::lround(mo.pos.y * 2.0f)));
+					mixH(pickupsHash, static_cast<uint32_t>(std::lround(mo.pos.z * 2.0f)));
+				}else{
+					mixH(propsHash, static_cast<uint32_t>(mo.modelId) | (static_cast<uint32_t>(mo.flags) << 16u));
+					mixH(propsHash, static_cast<uint32_t>(std::lround(mo.pos.x * 4.0f)));
+					mixH(propsHash, static_cast<uint32_t>(std::lround(mo.pos.y * 4.0f)));
+					mixH(propsHash, static_cast<uint32_t>(std::lround(mo.pos.z * 4.0f)));
+					mixH(propsHash, static_cast<uint32_t>(std::lround(mo.rot.z * 100.0f)));
+					mixH(propsHash, static_cast<uint32_t>(std::lround(mo.rot.w * 100.0f)));
+				}
+			}
+
+			if(propsHash != gLastAppliedMissionObjectsHash){
+				gLastAppliedMissionObjectsHash = propsHash;
+				ClearSyncedCoopMissionObjects();
+				if(CObjectPool *oPool = CPools::GetObjectPool()){
+					ScopedReplicaGuard guard;
+					std::unordered_set<int32> newlySpawnedRefs;
+					for(const auto &mo : ms.missionObjects){
+						if((mo.flags & 2u) != 0u)
 							continue;
-						const int32 exRef = CPools::GetObjectRef(ex);
-						if(newlySpawnedRefs.count(exRef))
+						if(oPool->GetNoOfFreeSpaces() <= 8)
+							break;
+						const int32 mid = static_cast<int32>(mo.modelId);
+						CBaseModelInfo *mi = (mid > 0) ? CModelInfo::GetModelInfo(mid) : nil;
+						if(mi == nil)
 							continue;
-						const CVector ep = ex->GetPosition();
-						const float dx = ep.x - mo.pos.x;
-						const float dy = ep.y - mo.pos.y;
-						const float dz = ep.z - mo.pos.z;
-						if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
-							ex->bIsVisible = false;
-							ex->bUsesCollision = false;
-							gHiddenByMissionObjectObjRefs.push_back(exRef);
+						if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil){
+							CStreaming::RequestModel(mid, STREAMFLAGS_DEPENDENCY);
+							CStreaming::LoadAllRequestedModels(false);
 						}
-					}
-					if(CBuildingPool *bPool = CPools::GetBuildingPool()){
-						const int32 bSize = bPool->GetSize();
-						for(int32 bi = 0; bi < bSize; ++bi){
-							CBuilding *eb = bPool->GetSlot(bi);
-							if(eb == nil || !eb->bIsVisible || eb->GetModelIndex() != mid)
+						if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
+							continue;
+						const int32 oSize = oPool->GetSize();
+						for(int32 oi = 0; oi < oSize; ++oi){
+							CObject *ex = oPool->GetSlot(oi);
+							if(ex == nil || !ex->bIsVisible || ex->GetModelIndex() != mid)
 								continue;
-							const CVector ep = eb->GetPosition();
+							const int32 exRef = CPools::GetObjectRef(ex);
+							if(newlySpawnedRefs.count(exRef))
+								continue;
+							const CVector ep = ex->GetPosition();
 							const float dx = ep.x - mo.pos.x;
 							const float dy = ep.y - mo.pos.y;
 							const float dz = ep.z - mo.pos.z;
 							if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
-								eb->bIsVisible = false;
-								eb->bUsesCollision = false;
-								gHiddenByMissionObjectBldgRefs.push_back(bPool->GetIndex(eb));
+								ex->bIsVisible = false;
+								ex->bUsesCollision = false;
+								gHiddenByMissionObjectObjRefs.push_back(exRef);
 							}
 						}
-					}
-					if(CDummyPool *dPool = CPools::GetDummyPool()){
-						const int32 dSize = dPool->GetSize();
-						for(int32 di = 0; di < dSize; ++di){
-							CDummy *ed = dPool->GetSlot(di);
-							if(ed == nil || !ed->bIsVisible || ed->GetModelIndex() != mid)
-								continue;
-							const CVector ep = ed->GetPosition();
-							const float dx = ep.x - mo.pos.x;
-							const float dy = ep.y - mo.pos.y;
-							const float dz = ep.z - mo.pos.z;
-							if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
-								ed->bIsVisible = false;
-								ed->bUsesCollision = false;
-								gHiddenByMissionObjectDummyRefs.push_back(dPool->GetIndex(ed));
+						if(CBuildingPool *bPool = CPools::GetBuildingPool()){
+							const int32 bSize = bPool->GetSize();
+							for(int32 bi = 0; bi < bSize; ++bi){
+								CBuilding *eb = bPool->GetSlot(bi);
+								if(eb == nil || !eb->bIsVisible || eb->GetModelIndex() != mid)
+									continue;
+								const CVector ep = eb->GetPosition();
+								const float dx = ep.x - mo.pos.x;
+								const float dy = ep.y - mo.pos.y;
+								const float dz = ep.z - mo.pos.z;
+								if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
+									eb->bIsVisible = false;
+									eb->bUsesCollision = false;
+									gHiddenByMissionObjectBldgRefs.push_back(bPool->GetIndex(eb));
+								}
 							}
 						}
+						if(CDummyPool *dPool = CPools::GetDummyPool()){
+							const int32 dSize = dPool->GetSize();
+							for(int32 di = 0; di < dSize; ++di){
+								CDummy *ed = dPool->GetSlot(di);
+								if(ed == nil || !ed->bIsVisible || ed->GetModelIndex() != mid)
+									continue;
+								const CVector ep = ed->GetPosition();
+								const float dx = ep.x - mo.pos.x;
+								const float dy = ep.y - mo.pos.y;
+								const float dz = ep.z - mo.pos.z;
+								if(dx * dx + dy * dy + dz * dz <= 5.0f * 5.0f){
+									ed->bIsVisible = false;
+									ed->bUsesCollision = false;
+									gHiddenByMissionObjectDummyRefs.push_back(dPool->GetIndex(ed));
+								}
+							}
+						}
+						CObject *obj = new CObject(mid, false);
+						if(obj == nil)
+							continue;
+						obj->ObjectCreatedBy = MISSION_OBJECT;
+						obj->bIsVisible = (mo.flags & 1u) != 0u;
+						obj->bUsesCollision = obj->bIsVisible;
+						VrRemoteBodyIK::Vec3 r{}, f{}, u{};
+						VrRemoteBodyIK::QuatToBasis(NormalizeQuat(mo.rot), r, f, u);
+						obj->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
+						obj->GetMatrix().GetForward() = CVector(f.x, f.y, f.z);
+						obj->GetMatrix().GetUp() = CVector(u.x, u.y, u.z);
+						obj->SetPosition(ClampToSafeWorldSectorBounds(mo.pos));
+						obj->GetMatrix().UpdateRW();
+						obj->UpdateRwFrame();
+						CWorld::Add(obj);
+						obj->RemoveFromMovingList();
+						obj->SetIsStatic(true);
+						const int32 newRef = CPools::GetObjectRef(obj);
+						newlySpawnedRefs.insert(newRef);
+						gSyncedCoopMissionObjectRefs.push_back(newRef);
 					}
+				}
+			}
+
+			if(pickupsHash != gLastAppliedMissionPickupsHash){
+				ClearSyncedCoopMissionPickups();
+				gLastAppliedMissionPickupsHash = pickupsHash;
+				if(CObjectPool *oPool = CPools::GetObjectPool()){
+					ScopedReplicaGuard guard;
+					for(const auto &mo : ms.missionObjects){
+						if((mo.flags & 2u) == 0u || isLocallySuppressedPickup(mo.modelId, mo.pos))
+							continue;
+						if(oPool->GetNoOfFreeSpaces() <= 8)
+							break;
+						const int32 mid = static_cast<int32>(mo.modelId);
+						CBaseModelInfo *mi = (mid > 0) ? CModelInfo::GetModelInfo(mid) : nil;
+						if(mi == nil)
+							continue;
+						if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil){
+							CStreaming::RequestModel(mid, STREAMFLAGS_DEPENDENCY);
+							CStreaming::LoadAllRequestedModels(false);
+						}
+						if(!CStreaming::HasModelLoaded(mid) || mi->GetRwObject() == nil)
+							continue;
+						CObject *obj = new CObject(mid, false);
+						if(obj == nil)
+							continue;
+						obj->ObjectCreatedBy = MISSION_OBJECT;
+						obj->bIsVisible = (mo.flags & 1u) != 0u;
+						obj->bUsesCollision = false;
+						obj->SetPosition(ClampToSafeWorldSectorBounds(mo.pos));
+						obj->GetMatrix().UpdateRW();
+						obj->UpdateRwFrame();
+						CWorld::Add(obj);
+						obj->RemoveFromMovingList();
+						obj->SetIsStatic(true);
+						gSyncedCoopMissionPickups.push_back({ mo.modelId, mo.pos, CPools::GetObjectRef(obj) });
 					}
-					CObject *obj = new CObject(mid, false);
-					if(obj == nil)
-						continue;
-					obj->ObjectCreatedBy = MISSION_OBJECT;
-					obj->bIsVisible = (mo.flags & 1u) != 0u;
-					obj->bUsesCollision = obj->bIsVisible && !isMissionPickup;
-					VrRemoteBodyIK::Vec3 r{}, f{}, u{};
-					VrRemoteBodyIK::QuatToBasis(NormalizeQuat(mo.rot), r, f, u);
-					obj->GetMatrix().GetRight() = CVector(r.x, r.y, r.z);
-					obj->GetMatrix().GetForward() = CVector(f.x, f.y, f.z);
-					obj->GetMatrix().GetUp() = CVector(u.x, u.y, u.z);
-					obj->SetPosition(ClampToSafeWorldSectorBounds(mo.pos));
-					obj->GetMatrix().UpdateRW();
-					obj->UpdateRwFrame();
-					CWorld::Add(obj);
-					obj->RemoveFromMovingList();
-					obj->SetIsStatic(true);
-					const int32 newRef = CPools::GetObjectRef(obj);
-					newlySpawnedRefs.insert(newRef);
-					gSyncedCoopMissionObjectRefs.push_back(newRef);
 				}
 			}
 		}
 
-		// Forward non-lead touch of replicated scripted mission pickups to Lead!
+		// Forward non-lead touch of replicated scripted mission pickups to Lead ONCE,
+		// hiding/suppressing the local visual immediately so the blip sound NEVER spams!
 		if(localPed != nil && !gLocalCoopDowned && !gLocalCoopSpectating &&
 		   !gSyncedCoopMissionPickups.empty() &&
-		   (gLastMissionPickupForwardMs == 0u || nowMs - gLastMissionPickupForwardMs >= 650u)){
+		   (gLastMissionPickupForwardMs == 0u || nowMs - gLastMissionPickupForwardMs >= 350u)){
 			const CVector lp = localPed->GetPosition();
-			for(const auto &mp : gSyncedCoopMissionPickups){
-				const float dx = lp.x - mp.second.x;
-				const float dy = lp.y - mp.second.y;
-				const float dz = lp.z - mp.second.z;
-				if(dx * dx + dy * dy <= 2.4f * 2.4f && std::fabs(dz) <= 2.5f){
+			for(size_t idx = 0; idx < gSyncedCoopMissionPickups.size(); ++idx){
+				const auto mp = gSyncedCoopMissionPickups[idx];
+				const float dx = lp.x - mp.pos.x;
+				const float dy = lp.y - mp.pos.y;
+				const float dz = lp.z - mp.pos.z;
+				if(dx * dx + dy * dy <= 2.2f * 2.2f && std::fabs(dz) <= 2.2f){
 					gLastMissionPickupForwardMs = nowMs;
+					// Immediately remove the local visual and suppress re-spawn for 4.5 s while Lead commits.
+					if(mp.objRef >= 0){
+						if(CObjectPool *oPool = CPools::GetObjectPool()){
+							if(CObject *obj = oPool->GetAt(mp.objRef)){
+								ScopedReplicaGuard guard;
+								CWorld::Remove(obj);
+								delete obj;
+							}
+						}
+					}
+					gSyncedCoopMissionPickups.erase(gSyncedCoopMissionPickups.begin() + static_cast<ptrdiff_t>(idx));
+					gLocallyCollectedCoopPickups.push_back({ mp.modelId, mp.pos, nowMs + 4500u });
+					// If this scripted mission pickup is a weapon (e.g. Baseball Bat, Sniper, RPG), grant it locally!
+					const eWeaponType wt = CPickups::WeaponForModel(static_cast<int32>(mp.modelId));
+					if(wt >= WEAPONTYPE_BASEBALLBAT && wt <= WEAPONTYPE_FLAMETHROWER)
+						GiveWeaponLoaded(localPed, wt, 60);
 					CoopObjectiveTriggerEvent pev{};
 					pev.kind = CoopObjectiveTriggerKind::MissionPickupCollected;
-					pev.modelIndex = mp.first;
-					pev.pos = mp.second;
+					pev.modelIndex = mp.modelId;
+					pev.pos = mp.pos;
 					gClient->SendCoopObjectiveTrigger(pev);
 					if(DMAudio.IsAudioInitialised())
 						DMAudio.PlayFrontEndSound(SOUND_PART_MISSION_COMPLETE, 0);
@@ -11331,34 +11610,62 @@ void StepStoryCoopRuntime(uint32_t nowMs)
 			}
 		}
 
-		// Mirror Lead's main.scm subtitles, big mission titles, hidden packages count, and live timer/counter!
+		// Mirror Lead's cutscene & main.scm subtitles, big mission titles, native pager, hidden packages, and timer/counter!
 		if(ms.hiddenPackagesCollected > static_cast<uint16_t>(std::max<int32>(0, CWorld::Players[0].m_nCollectedPackages)))
 			CWorld::Players[0].m_nCollectedPackages = static_cast<int32>(ms.hiddenPackagesCollected);
-		if(!CCutsceneMgr::IsRunning() && !CCutsceneMgr::IsCutsceneProcessing()){
+		const bool inNonLeadCutscene = CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing();
+		static wchar sEmptyCutsceneHudMsg[1] = { 0 };
+		if(inNonLeadCutscene){
+			// Non-lead's CCutsceneMgr::Update() clears CHud::m_Message each tick because only Lead ran
+			// ADD_TEXT_FOR_CUTSCENE; reapply Lead's active cutscene subtitle cleanly each frame.
+			static wchar sCutsceneSubBuf[256]{};
+			if(FrontEndMenuManager.m_PrefsShowSubtitles && !ms.objectiveText.empty()){
+				if(ms.objectiveText != gLastNonLeadAppliedSubtitle || !gNonLeadAppliedCutsceneSubtitle){
+					const std::string clipped = ms.objectiveText.substr(0, 250u);
+					AsciiToUnicode(clipped.c_str(), sCutsceneSubBuf);
+					gLastNonLeadAppliedSubtitle = ms.objectiveText;
+				}
+				CHud::SetMessage(sCutsceneSubBuf);
+				gNonLeadAppliedCutsceneSubtitle = true;
+			}else if(gNonLeadAppliedCutsceneSubtitle){
+				CHud::SetMessage(sEmptyCutsceneHudMsg);
+				gNonLeadAppliedCutsceneSubtitle = false;
+				gLastNonLeadAppliedSubtitle.clear();
+			}
+		}else{
+			if(gNonLeadAppliedCutsceneSubtitle){
+				CHud::SetMessage(sEmptyCutsceneHudMsg);
+				gNonLeadAppliedCutsceneSubtitle = false;
+				gLastNonLeadAppliedSubtitle.clear();
+			}
 			if(!ms.objectiveText.empty() && ms.objectiveText != gLastNonLeadAppliedSubtitle){
 				gLastNonLeadAppliedSubtitle = ms.objectiveText;
-				wchar wsub[160]{};
-				AsciiToUnicode(ms.objectiveText.c_str(), wsub);
-				CMessages::AddMessageJumpQ(wsub, 4500, 0);
-				PushNetPager(ms.objectiveText);
-			}else if(ms.objectiveText.empty()){
+				CMessages::AddMessageJumpQ(AllocPersistentSubtitleWchar(ms.objectiveText), 5500, 0);
+			}else if(ms.objectiveText.empty() && !gLastNonLeadAppliedSubtitle.empty()){
 				gLastNonLeadAppliedSubtitle.clear();
+				if(IsNetSyntheticSubtitlePtr(CMessages::BriefMessages[0].m_pText))
+					CMessages::ClearSmallMessagesOnly();
 			}
 			if(!ms.missionTitle.empty() && ms.missionTitle != gLastNonLeadAppliedBigTitle &&
 			   (ms.phase == CoopMissionPhase::MissionActive ||
 			    ms.missionTitle.find("MISSION") != std::string::npos)){
 				gLastNonLeadAppliedBigTitle = ms.missionTitle;
-				wchar wtit[64]{};
-				AsciiToUnicode(ms.missionTitle.c_str(), wtit);
-				CMessages::AddBigMessage(wtit, 3500, 1);
+				const uint16 style = (ms.missionTitle.find("PASSED") != std::string::npos ||
+				                      ms.missionTitle.find("FAILED") != std::string::npos) ? 0u : 1u;
+				CMessages::AddBigMessage(AllocPersistentBigTitleWchar(ms.missionTitle), 3500, style);
 			}
-			if(!ms.pagerText.empty() && ms.pagerText != gLastNonLeadAppliedPagerText){
-				gLastNonLeadAppliedPagerText = ms.pagerText;
-				wchar wpager[128]{};
-				AsciiToUnicode(ms.pagerText.c_str(), wpager);
-				CUserDisplay::Pager.AddMessage(wpager, 140, 2, 0);
-			}else if(ms.pagerText.empty()){
+			if(ms.pagerText.empty()){
 				gLastNonLeadAppliedPagerText.clear();
+			}else{
+				const bool isNewPager = (ms.pagerSeq != 0u)
+					? (ms.pagerSeq != gLastNonLeadAppliedPagerSeq)
+					: (ms.pagerText != gLastNonLeadAppliedPagerText);
+				if(isNewPager){
+					if(ms.pagerSeq != 0u)
+						gLastNonLeadAppliedPagerSeq = ms.pagerSeq;
+					gLastNonLeadAppliedPagerText = ms.pagerText;
+					CUserDisplay::Pager.AddMessage(AllocPersistentPagerWchar(ms.pagerText), 140, 2, 0);
+				}
 			}
 			if(!gLocalCoopDowned && !gLocalCoopSpectating &&
 			   (ms.timerActive || !ms.counterLabel.empty())){

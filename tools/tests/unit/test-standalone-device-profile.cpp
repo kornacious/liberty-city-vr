@@ -78,10 +78,19 @@ int main() {
 	Expect(AllowsMetaEyeTrackedFoveation("Oculus Mobile OpenXR", "Meta"), true,
 	       "Meta Quest runtime allows XR_META_foveation_eye_tracked");
 
+	Expect(AllowsHapticPcmExtension("WiVRn"), false,
+	       "WiVRn runtime disables XR_FB_haptic_pcm (Monado IPC framing bug)");
+	Expect(AllowsHapticPcmExtension("Monado(XRT) by Collabora et al"), false,
+	       "Monado runtime disables XR_FB_haptic_pcm (IPC framing bug)");
+	Expect(AllowsHapticPcmExtension("Oculus Mobile OpenXR"), true,
+	       "Meta Quest runtime allows XR_FB_haptic_pcm");
+	Expect(AllowsHapticPcmExtension("SteamVR/OpenXR"), true,
+	       "SteamVR runtime allows XR_FB_haptic_pcm");
+
 	if (gFailures != 0) {
 		std::fprintf(stderr, "Total failures: %d\n", gFailures);
 		return 1;
 	}
-	std::printf("test-standalone-device-profile: all 27 assertions passed.\n");
+	std::printf("test-standalone-device-profile: all 31 assertions passed.\n");
 	return 0;
 }

@@ -2074,17 +2074,35 @@ triggerHapticPcm(int hand, const float *samples, unsigned int sampleCount,
 		}
 		if(effectiveRate <= 0.0f)
 			effectiveRate = 4000.0f;
+		// Back the PCM payload with a static zero-padded buffer of full
+		// XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB capacity so even a misbehaving runtime
+		// cannot read past the caller's stack array.
+		static float sPcmStaging[XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB] = {};
+		static uint32_t sPrevWritten = 0;
+		const uint32_t clampedCount = sampleCount > XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB ?
+			XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB : sampleCount;
+		memcpy(sPcmStaging, samples, clampedCount * sizeof(float));
+		if(clampedCount < sPrevWritten)
+			memset(sPcmStaging + clampedCount, 0, (sPrevWritten - clampedCount) * sizeof(float));
+		sPrevWritten = clampedCount;
 		uint32_t consumed = 0;
 		XrHapticPcmVibrationFB pcm = { XR_TYPE_HAPTIC_PCM_VIBRATION_FB };
-		pcm.bufferSize = sampleCount > XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB ?
-			XR_MAX_HAPTIC_PCM_BUFFER_SIZE_FB : sampleCount;
-		pcm.buffer = samples;
+		pcm.bufferSize = clampedCount;
+		pcm.buffer = sPcmStaging;
 		pcm.sampleRate = effectiveRate;
 		pcm.append = append ? XR_TRUE : XR_FALSE;
 		pcm.samplesConsumed = &consumed;
-		if(XR_SUCCEEDED(xrApplyHapticFeedback(g.session, &info,
-		                                      (const XrHapticBaseHeader *)&pcm)))
+		const XrResult res = xrApplyHapticFeedback(g.session, &info,
+		                                           (const XrHapticBaseHeader *)&pcm);
+		if(XR_SUCCEEDED(res))
 			return;
+		if(res == XR_ERROR_FUNCTION_UNSUPPORTED || res == XR_ERROR_FEATURE_UNSUPPORTED ||
+		   res == XR_ERROR_RUNTIME_FAILURE){
+			LOGW("xrApplyHapticFeedback(PCM) failed (%d); falling back to standard vibration haptics",
+			     (int)res);
+			g.hasHapticPcmExt = false;
+			g.getDeviceSampleRate = nullptr;
+		}
 	}
 	// Graceful fallback: peak amplitude & approximate duration on standard vibration.
 	float peak = 0.0f;
@@ -2103,8 +2121,20 @@ pollEvents(void)
 	XrEventDataBuffer event;
 	for(;;){
 		event = { XR_TYPE_EVENT_DATA_BUFFER };
-		if(xrPollEvent(g.instance, &event) != XR_SUCCESS)
+		const XrResult pollRes = xrPollEvent(g.instance, &event);
+		if(pollRes == XR_EVENT_UNAVAILABLE)
 			break;
+		if(pollRes != XR_SUCCESS){
+			if(pollRes == XR_ERROR_INSTANCE_LOST ||
+			   pollRes == XR_ERROR_SESSION_LOST ||
+			   pollRes == XR_ERROR_HANDLE_INVALID){
+				LOGE("xrPollEvent fatal OpenXR loss (%d); stopping session for clean shutdown",
+				     (int)pollRes);
+				g.running = false;
+				g.exitRequested = true;
+			}
+			break;
+		}
 
 		switch(event.type){
 		case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
@@ -2256,8 +2286,18 @@ renderFrame(void)
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 	const int64_t pacingStart = monotonicTimeNs();
 #endif
-	if(XR_FAILED(xrWaitFrame(g.session, &waitInfo, &frameState)))
+	const XrResult waitRes = xrWaitFrame(g.session, &waitInfo, &frameState);
+	if(XR_FAILED(waitRes)){
+		if(waitRes == XR_ERROR_SESSION_LOST ||
+		   waitRes == XR_ERROR_INSTANCE_LOST ||
+		   waitRes == XR_ERROR_HANDLE_INVALID){
+			LOGE("xrWaitFrame fatal OpenXR loss (%d); stopping session for clean shutdown",
+			     (int)waitRes);
+			g.running = false;
+			g.exitRequested = true;
+		}
 		return;
+	}
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 	const int64_t pacingWaitEnd = monotonicTimeNs();
 #endif
@@ -2299,8 +2339,18 @@ renderFrame(void)
 	}
 
 	XrFrameBeginInfo beginInfo = { XR_TYPE_FRAME_BEGIN_INFO };
-	if(XR_FAILED(xrBeginFrame(g.session, &beginInfo)))
+	const XrResult beginRes = xrBeginFrame(g.session, &beginInfo);
+	if(XR_FAILED(beginRes)){
+		if(beginRes == XR_ERROR_SESSION_LOST ||
+		   beginRes == XR_ERROR_INSTANCE_LOST ||
+		   beginRes == XR_ERROR_HANDLE_INVALID){
+			LOGE("xrBeginFrame fatal OpenXR loss (%d); stopping session for clean shutdown",
+			     (int)beginRes);
+			g.running = false;
+			g.exitRequested = true;
+		}
 		return;
+	}
 #if defined(LIBERTYVR_WINDOWS) || defined(LIBERTYVR_DESKTOP)
 	const int64_t pacingBeginEnd = monotonicTimeNs();
 #endif
@@ -2704,6 +2754,14 @@ renderFrame(void)
 		if(reportedEnd < 5){
 			reportedEnd++;
 			LOGE("xrEndFrame failed: %d", (int)ended);
+		}
+		if(ended == XR_ERROR_SESSION_LOST ||
+		   ended == XR_ERROR_INSTANCE_LOST ||
+		   ended == XR_ERROR_HANDLE_INVALID){
+			LOGE("xrEndFrame fatal OpenXR loss (%d); stopping session for clean shutdown",
+			     (int)ended);
+			g.running = false;
+			g.exitRequested = true;
 		}
 	}
 

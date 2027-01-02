@@ -59,6 +59,18 @@ inline bool AllowsMetaEyeTrackedFoveation(const char *runtimeName, const char *m
 	return !IsPicoRuntime(runtimeName, manufacturer);
 }
 
+// Monado / WiVRn's IPC client (ipc_send_device_set_haptic_output_locked) packs
+// value.pcm.sample_rate (e.g. 4000 Hz) as the IPC payload float count instead of
+// value.pcm.buffer_size, reading past the caller's sample buffer and triggering
+// an IPC framing mismatch ("wrong size '24', expected '16000'") that disconnects
+// the OpenXR client. Fall back to standard XR_TYPE_HAPTIC_VIBRATION on Monado/WiVRn.
+inline bool AllowsHapticPcmExtension(const char *runtimeName) {
+	if (!runtimeName || !*runtimeName)
+		return true;
+	return !ContainsIgnoreCase(runtimeName, "WiVRn") &&
+	       !ContainsIgnoreCase(runtimeName, "Monado");
+}
+
 inline bool IsPico4Ultra(const char *manufacturer, const char *model, const char *device) {
 	if (!IsPicoManufacturer(manufacturer))
 		return false;

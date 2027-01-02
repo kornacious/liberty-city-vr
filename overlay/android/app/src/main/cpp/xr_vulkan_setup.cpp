@@ -495,6 +495,12 @@ createInstance(android_app *app)
 #endif
 	if(g.isPicoRuntime)
 		LOGI("Detected Pico OpenXR runtime/device profile");
+	if(g.hasHapticPcmExt && !StandaloneDeviceProfile::AllowsHapticPcmExtension(runtimeName)){
+		LOGI("Disabling XR_FB_haptic_pcm on %s runtime (Monado/WiVRn IPC PCM framing bug); using standard vibration haptics",
+		     runtimeName);
+		g.hasHapticPcmExt = false;
+		g.getDeviceSampleRate = nullptr;
+	}
 	return true;
 }
 

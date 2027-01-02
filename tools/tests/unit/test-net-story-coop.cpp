@@ -1,5 +1,6 @@
 #include "NetCoordinator.h"
 #include "NetMpConfigStore.h"
+#include "QuestPagerInbox.h"
 
 #include <cassert>
 #include <chrono>
@@ -889,6 +890,49 @@ int main()
 		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::NudgeClearOfObstructionWithVehicle);
 		in.vehicleRole = CoopPlayerVehicleRole::OnFoot;
 		assert(DecideCoopNonLeadRegroup(in) == CoopRegroupDecisionKind::TeleportOnFootNearLead);
+	}
+
+	// 12. Cutscene color-tagged long subtitle (<=240 B) + long native pager (<=192 B) round-trip
+	//     and QuestPagerInbox native-only sequence tracking (ignoring synthetic net alerts).
+	{
+		CoopMissionStateSnapshot snap{};
+		snap.phase = CoopMissionPhase::CutscenePlaying;
+		snap.objectiveText = "~r~One of my girls needs a ride so grab a car and pick up Misty from the clinic. Then bring her back here, and do not scratch the paint on the way back to Luigi's Club!";
+		snap.pagerText = "8-Ball: Drop by my place in Harwood when you've got a moment, I've got some work lined up with Joey Leone down in Trenton.";
+		snap.pagerSeq = 7u;
+		ByteWriter w(512);
+		snap.Encode(w);
+		ByteReader r(w.Buffer().data(), w.Buffer().size());
+		CoopMissionStateSnapshot dec{};
+		assert(dec.Decode(r));
+		assert(dec.phase == CoopMissionPhase::CutscenePlaying);
+		assert(dec.objectiveText == snap.objectiveText);
+		assert(dec.pagerText == snap.pagerText);
+		assert(dec.pagerSeq == 7u);
+
+		// Backward-compatibility: packet without trailing pagerSeq still decodes with pagerSeq == 0.
+		assert(w.Buffer().size() > 2u);
+		ByteReader legacyR(w.Buffer().data(), w.Buffer().size() - 2u);
+		CoopMissionStateSnapshot legacyDec{};
+		legacyDec.pagerSeq = 99u;
+		assert(legacyDec.Decode(legacyR));
+		assert(legacyDec.pagerText == snap.pagerText);
+		assert(legacyDec.pagerSeq == 0u);
+
+		auto &inbox = QuestPagerInbox::Instance();
+		inbox.Clear();
+		assert(inbox.LatestNativePagerSeq() == 0u);
+		inbox.Push("NET HOST STARTED", 12, 0, /*fromNativePager=*/false);
+		assert(inbox.LatestNativePagerSeq() == 0u);
+		assert(inbox.LatestNativePagerText().empty());
+		const uint16_t wideNative[] = { 'J','o','e','y',':',' ','C','o','m','e',' ','s','e','e',' ','m','e', 0 };
+		QuestPagerInbox::RecordWide(wideNative, 14, 30);
+		assert(inbox.LatestNativePagerSeq() == 1u);
+		assert(inbox.LatestNativePagerText() == "Joey: Come see me");
+		inbox.Push("CO-OP CAMPAIGN SAVED", 14, 31, /*fromNativePager=*/false);
+		assert(inbox.LatestNativePagerSeq() == 1u);
+		assert(inbox.LatestNativePagerText() == "Joey: Come see me");
+		inbox.Clear();
 	}
 
 	std::printf("PASS test-net-story-coop\n");

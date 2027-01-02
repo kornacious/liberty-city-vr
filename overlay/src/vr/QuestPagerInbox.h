@@ -32,11 +32,17 @@ public:
 			entries_.erase(entries_.begin());
 		entries_.push_back({ text, hour < 0 ? 0 : (hour % 24), minute < 0 ? 0 : (minute % 60), fromNativePager });
 		++unread_;
+		if(fromNativePager){
+			++nativeSeq_;
+			latestNativeText_ = text;
+		}
 	}
 
 	int UnreadCount() const { return unread_; }
 	void MarkAllRead() { unread_ = 0; }
 	size_t Count() const { return entries_.size(); }
+	uint32_t LatestNativePagerSeq() const { return nativeSeq_; }
+	const std::string &LatestNativePagerText() const { return latestNativeText_; }
 
 	// Index 0 returns the newest pager message.
 	const Entry *GetNewestFirst(size_t index) const
@@ -50,11 +56,15 @@ public:
 	{
 		entries_.clear();
 		unread_ = 0;
+		nativeSeq_ = 0u;
+		latestNativeText_.clear();
 	}
 
 private:
 	std::vector<Entry> entries_;
 	int unread_ = 0;
+	uint32_t nativeSeq_ = 0u;
+	std::string latestNativeText_;
 };
 
 inline Inbox &Instance()

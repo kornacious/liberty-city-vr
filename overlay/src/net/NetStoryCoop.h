@@ -164,13 +164,16 @@ struct CoopMissionStateSnapshot {
 	bool worldReloadIsNewGame = false;
 	// Active CPager text on Lead (replicated to non-lead CUserDisplay::Pager)
 	std::string pagerText;
+	// Monotonic sequence bumped for each distinct native CPager message on Lead
+	// (0 when no pager is active); prevents non-lead peers from ever repeating a pager.
+	uint16_t pagerSeq = 0;
 
 	void Encode(ByteWriter &w) const
 	{
 		w.WriteU8(static_cast<uint8_t>(phase));
 		w.WriteU16(missionSeq);
 		w.WriteString(missionTitle, 48);
-		w.WriteString(objectiveText, 128);
+		w.WriteString(objectiveText, 240);
 		w.WriteU32(timerMs);
 		w.WriteU8(timerActive ? 1u : 0u);
 		w.WriteU16(counterValue);
@@ -202,14 +205,15 @@ struct CoopMissionStateSnapshot {
 			missionObjects[i].Encode(w);
 		w.WriteU16(worldReloadSeq);
 		w.WriteU8(worldReloadIsNewGame ? 1u : 0u);
-		w.WriteString(pagerText, 96);
+		w.WriteString(pagerText, 192);
+		w.WriteU16(pagerSeq);
 	}
 
 	bool Decode(ByteReader &r)
 	{
 		uint8_t ph = 0, tAct = 0;
 		if(!r.ReadU8(ph) || !r.ReadU16(missionSeq) ||
-		   !r.ReadString(missionTitle, 48) || !r.ReadString(objectiveText, 128) ||
+		   !r.ReadString(missionTitle, 48) || !r.ReadString(objectiveText, 240) ||
 		   !r.ReadU32(timerMs) || !r.ReadU8(tAct) ||
 		   !r.ReadU16(counterValue) || !r.ReadU16(counterMax) ||
 		   !r.ReadString(counterLabel, 24) || !r.ReadU8(islandUnlockMask) ||
@@ -235,6 +239,7 @@ struct CoopMissionStateSnapshot {
 		worldReloadSeq = 0;
 		worldReloadIsNewGame = false;
 		pagerText.clear();
+		pagerSeq = 0;
 		if(r.Remaining() >= 1){
 			uint8_t leadFlags = 0;
 			if(!r.ReadU8(leadFlags))
@@ -280,8 +285,12 @@ struct CoopMissionStateSnapshot {
 						return false;
 					worldReloadIsNewGame = (isNew != 0u);
 					if(r.Remaining() >= 1){
-						if(!r.ReadString(pagerText, 96))
+						if(!r.ReadString(pagerText, 192))
 							return false;
+						if(r.Remaining() >= 2){
+							if(!r.ReadU16(pagerSeq))
+								return false;
+						}
 					}
 				}
 			}
